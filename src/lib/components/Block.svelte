@@ -110,12 +110,6 @@
 	const block = $derived(
 		preview ? previewViewOf(preview) : id === undefined ? undefined : blockViewOf(edytor, id)
 	);
-	/** The suggestions shown at this block (none in a preview). */
-	const shown = $derived(preview || id === undefined ? null : edytor.suggestions.at(id));
-	/**
-	 * The children: a preview's own, else the cell's ids with the suggestions
-	 * shown around them and inside this block (`suggestions.around`).
-	 */
 	const kids = $derived(
 		preview
 			? preview.children
@@ -124,50 +118,33 @@
 				: edytor.suggestions.around(edytor.cells?.get(id)?.childIds ?? [], id)
 	);
 	const definition = $derived(cell && edytor.definitionOf(cell.type));
-	// The core renders the block element from the definition; the snippet renders inside it.
 	const element = $derived(
 		definition && id !== undefined
 			? elementOf(definition.element ?? 'div', cell?.data, id)
 			: undefined
 	);
-	/** The element's tag: none until the block has a cell and a definition. */
-	const tag = $derived((cell && element && element.tag) || undefined);
-	// The element around the block's own text (a heading's `h2`): the core's, so an override keeps it.
+	const tag = $derived(element?.tag || undefined);
 	const contentElement = $derived(
 		definition && id !== undefined
 			? elementOf(definition.contentElement, cell?.data, id)
 			: undefined
 	);
-	/**
-	 * Registers the block element (one element per block, re-registered when
-	 * the tag changes) with what it owns: the core's attributes below, not
-	 * the kind's (`surface/attributes.ts` heals them).
-	 */
 	const register = (node: HTMLElement) =>
 		block?.handle?.attach(node, (): Owned => {
 			const owned: Record<string, string | null> = {};
+			const own = element?.attributes;
 			for (const [name, value] of Object.entries(attributes ?? {}))
-				if (!(name in (element?.attributes ?? {}))) owned[name] = (value as string) ?? null;
+				if (!own || !(name in own)) owned[name] = (value as string) ?? null;
 			return { strict: false, owned, style: userSelect ? { 'user-select': userSelect } : {} };
 		});
-	/**
-	 * Whether the selection holds this block, and whether it touches it: one
-	 * boolean each, read from the block's own membership (`isSelected`,
-	 * `isFocused`), so a selection change re-runs only the blocks it enters and
-	 * leaves (a set's `has` re-runs the reader of every block outside it when
-	 * its members change: a caret moving to another block re-ran every block's).
-	 */
+	// One boolean each, read from the block's own membership (`isSelected`, `isFocused`).
 	const selected = $derived(!!block?.handle && edytor.selection.isSelected(block.handle));
 	const focused = $derived(!!block?.handle && edytor.selection.isFocused(block.handle));
-	/**
-	 * Its colour and background by palette name (`block/colors.ts`), from its
-	 * data; written below as two properties (a second spread in the object
-	 * literal takes the engine's slow copy, three times the attributes' cost).
-	 */
-	const colors = $derived(colorAttributes(cell?.data));
-	/** The block element's attributes: the kind's, then the core's. */
-	const attributes = $derived(
-		element && {
+	const attributes = $derived.by(() => {
+		if (!element) return undefined;
+		const colors = colorAttributes(cell?.data);
+		const shown = preview || id === undefined ? null : edytor.suggestions.at(id);
+		return {
 			...element.attributes,
 			'data-edytor-color': colors['data-edytor-color'],
 			'data-edytor-background': colors['data-edytor-background'],
@@ -179,14 +156,11 @@
 			'data-edytor-focused': focused ? 'true' : undefined,
 			'data-edytor-suggestion-replaced': shown ? (replacedMark(shown) ?? undefined) : undefined,
 			contenteditable: definition?.void ? ('false' as const) : undefined,
-			// Its direction from its own text (`blockDir`, bidi), absent without one: none in a preview.
 			dir: (!preview && blockDir(ownText(cell?.runs ?? []))) || undefined
-		}
-	);
+		};
+	});
 	const userSelect = $derived(definition?.void ? 'none' : undefined);
-	/** What renders inside the element: the kind's snippet, or a kind this view does not register. */
 	const body = $derived(definition?.snippet ?? (definition === UNKNOWN_KIND ? unknown : undefined));
-	/** The kind snippet's payload: its view object, its text, its children (none: `null`). */
 	const payload = $derived({
 		block: block!,
 		content: contentElement ? wrappedContent : content,

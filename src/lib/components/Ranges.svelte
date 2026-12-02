@@ -59,10 +59,7 @@
 		<span
 			{...{ [`data-edytor-${name}`]: '' }}
 			data-current={rect.current || undefined}
-			style:left={`${rect.left}px`}
-			style:top={`${rect.top}px`}
-			style:width={`${rect.width}px`}
-			style:height={`${rect.height}px`}
+			style={`left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px`}
 		></span>
 	{/each}
 </div>

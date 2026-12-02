@@ -114,6 +114,7 @@ export const HEADING_LEVELS = ['h1', 'h2', 'h3'] as const;
  * `li` would be an orphan list item to assistive technology (WCAG 1.3.1);
  * the tags stay for styles and the HTML export.
  */
+/* @__NO_SIDE_EFFECTS__ */
 export const unlisted = (tag: 'li' | 'ul' | 'ol') => ({ tag, attributes: { role: 'none' } });
 
 /** A tag wrapping `inner`. */
@@ -176,7 +177,6 @@ export const toggleHeadingRead: Form = {
 export const calloutWrite = (icon: (data: Data) => string): Form => ({
 	html: (block, content, children) => calloutHtml(icon(block.data), content, children)
 });
-// Its own export, the icon in its attribute.
 export const calloutRead: Form = {
 	parse: claims('[data-edytor-callout]', (el) => ({
 		icon: el.getAttribute('data-edytor-callout')!
@@ -185,7 +185,6 @@ export const calloutRead: Form = {
 export const quoteWrite: Form = { html: 'blockquote' };
 export const quoteRead: Form = { contentElement: 'blockquote' };
 export const dividerWrite: Form = { html: () => '<hr>', plain: () => '---' };
-// Their roles are the semantics' (`richTextKinds`), spread beside them where a record is built.
 export const dividerRead: Form = { element: 'hr' };
 export const orderedRead: Form = { element: unlisted('ol') };
 export const unorderedRead: Form = { element: unlisted('ul') };

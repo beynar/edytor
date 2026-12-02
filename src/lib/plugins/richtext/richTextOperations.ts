@@ -168,130 +168,122 @@ const stageAtCaret = (edytor: Edytor, next: (marks: Marks) => Marks): boolean =>
 	return true;
 };
 
-export const richTextOperations = (edytor: Edytor) => ({
-	/**
-	 * Insert a `divider` void block at the caret — the native
-	 * `insertHorizontalRule` semantic — as one command (`insertDivider`, one
-	 * plan). Splitting at the caret (or inserting before/after at the edges)
-	 * preserves the block's content; converting it would silently delete text,
-	 * inline atoms and children. A block that holds nothing (`holdsNothing`),
-	 * or a list's item (a list holds only its items), is placed as Turn into
-	 * places a divider (`placing`): in the block's place
-	 * when it holds nothing, else right after it, out of the list, the item
-	 * whole.
-	 */
-	insertDividerAtSelection: () => {
-		const { startText, yStart } = edytor.selection.textRange();
-		const { isCollapsed } = edytor.selection.projection;
-		const block = startText?.parent;
-		if (!block?.convertible || !block.parent || !isCollapsed) return null;
-		const { facade, dispatcher } = edytor;
-		const [self, parent] = [block.id, block.parent.isRoot ? null : block.parent.id];
-		const divider = { id: id('b'), type: 'divider', data: {}, content: [], children: [] };
-		const paragraph = { id: id('b'), type: edytor.defaultChild(block.parent) };
-		const slot = (after: number, specs: BlockSpec[]) =>
-			facade.prepare.insertBlocks({ parent, index: block.index + after }, specs);
-		const offset = startText ? startText.segStart + yStart : 0;
-		const next = block.parent.children[block.index + 1];
-		// The block offset decides (an inline atom counts); the caret lands in
-		// `caret` (a block id), or stays at `yStart` in its text.
-		let caret: string | undefined = paragraph.id;
-		let prepare: () => Prepared;
-		const empty = holdsNothing(edytor, block);
-		if (empty || !facade.fits(parent, 'divider'))
-			prepare = () => placing(block, divider, !empty, paragraph.id);
-		else if (offset === 0) {
-			caret = undefined;
-			prepare = () => slot(0, [divider]);
-		} else if (offset < facade.displayLength(self)) {
-			// Split at the caret with the divider between: one flow.
-			const lines = [{ id: id('b'), content: [] }, divider, { ...paragraph, content: [] }];
-			prepare = () => facade.prepare.insertFlow({ block: self, offset }, { lines }, viewOf(edytor));
-		} else {
-			// At the end — continue after the divider, in the next block or a fresh paragraph.
-			caret = next?.id ?? paragraph.id;
-			prepare = () => slot(1, next ? [divider] : [divider, paragraph]);
-		}
-		if (dispatcher.plan('insertDivider', {}, prepare, block).status !== 'applied') return null;
-		const text = caret ? edytor.idToBlock.get(caret)?.firstText : startText;
-		dispatcher.caretIn(text, caret ? 0 : yStart);
-		return block;
-	},
-	removeAllMarksAtRange: () => {
-		const { yStart, startText } = edytor.selection.textRange();
-		const { isCollapsed } = edytor.selection.projection;
-		if (isCollapsed) {
-			if (startText && !selectsBlocks(edytor)) {
-				edytor.selection.stage({});
-				edytor.selection.selectText(startText, yStart);
+export const richTextOperations = (edytor: Edytor) => {
+	const format = (
+		mark: string,
+		value: SerializableContent | null | undefined,
+		toggle = false
+	) => formatSelectedTextRange(edytor, mark, value, toggle);
+	return {
+		/**
+		 * Insert a `divider` void block at the caret — the native
+		 * `insertHorizontalRule` semantic — as one command (`insertDivider`, one
+		 * plan). Splitting at the caret (or inserting before/after at the edges)
+		 * preserves the block's content; converting it would silently delete text,
+		 * inline atoms and children. A block that holds nothing (`holdsNothing`),
+		 * or a list's item (a list holds only its items), is placed as Turn into
+		 * places a divider (`placing`): in the block's place
+		 * when it holds nothing, else right after it, out of the list, the item
+		 * whole.
+		 */
+		insertDividerAtSelection: () => {
+			const { startText, yStart } = edytor.selection.textRange();
+			const block = startText?.parent;
+			if (!block?.convertible || !block.parent || !edytor.selection.projection.isCollapsed)
+				return null;
+			const { facade, dispatcher } = edytor;
+			const [self, parent] = [block.id, block.parent.isRoot ? null : block.parent.id];
+			const divider = { id: id('b'), type: 'divider', data: {}, content: [], children: [] };
+			const paragraph = { id: id('b'), type: edytor.defaultChild(block.parent) };
+			const slot = (after: number, specs: BlockSpec[]) =>
+				facade.prepare.insertBlocks({ parent, index: block.index + after }, specs);
+			const offset = startText!.segStart + yStart;
+			const next = block.parent.children[block.index + 1];
+			let caret: string | undefined = paragraph.id;
+			let prepare: () => Prepared;
+			const empty = holdsNothing(edytor, block);
+			if (empty || !facade.fits(parent, 'divider'))
+				prepare = () => placing(block, divider, !empty, paragraph.id);
+			else if (offset === 0) {
+				caret = undefined;
+				prepare = () => slot(0, [divider]);
+			} else if (offset < facade.displayLength(self))
+				prepare = () =>
+					facade.prepare.insertFlow(
+						{ block: self, offset },
+						{ lines: [{ id: id('b'), content: [] }, divider, { ...paragraph, content: [] }] },
+						viewOf(edytor)
+					);
+			else {
+				caret = next?.id ?? paragraph.id;
+				prepare = () => slot(1, next ? [divider] : [divider, paragraph]);
 			}
-			return;
+			if (dispatcher.plan('insertDivider', {}, prepare, block).status !== 'applied') return null;
+			dispatcher.caretIn(caret ? edytor.idToBlock.get(caret)?.firstText : startText, caret ? 0 : yStart);
+			return block;
+		},
+		removeAllMarksAtRange: () => {
+			const { yStart, startText } = edytor.selection.textRange();
+			if (edytor.selection.projection.isCollapsed) {
+				if (startText && !selectsBlocks(edytor)) {
+					edytor.selection.stage({});
+					edytor.selection.selectText(startText, yStart);
+				}
+				return;
+			}
+			edytor.dispatcher.each('format', selectedTextSpans(edytor), ({ text, start, end }) => {
+				if (end > start) edytor.clearMarks(text.parent.id, text.segStart + start, end - start);
+			});
+		},
+		setLinkAtRange: (link: RichTextLink) => {
+			const href = sanitizeLinkHref(link.href);
+			if (href !== null)
+				format('link', { href, ...(link.target ? { target: link.target } : {}) });
+		},
+		removeLinkAtRange: () => format('link', null),
+		/**
+		 * Link `start`–`end` of `text` to `href`, as an undo step of its own
+		 * (autolink): undo gives the plain text back. An unsafe href links nothing.
+		 */
+		linkText: (text: Text, start: number, end: number, href: string) => {
+			const safe = sanitizeLinkHref(href);
+			if (safe !== null && end > start)
+				edytor.dispatcher.run('autolink', () =>
+					markText(edytor, text, start, end, 'link', { href: safe })
+				);
+		},
+		/** Unlink `start`–`end` of `text` (the link card's Remove), one undo step; the selection stays. */
+		unlinkText: (text: Text, start: number, end: number) => {
+			edytor.dispatcher.run('format', () => markText(edytor, text, start, end, 'link', null));
+		},
+		/** Remove one mark (a color, a highlight…) from the selected range. */
+		removeMarkAtRange: (mark: RichTextMark) => {
+			if (!edytor.selection.projection.isCollapsed) format(mark, null);
+		},
+		/**
+		 * Non-toggle valued-mark write — native `formatFontColor`/
+		 * `formatBackColor` commands carry the desired value, so re-applying
+		 * the same color must set, never remove. A collapsed caret stages the
+		 * mark for the next insert (mirroring `removeAllMarksAtRange`).
+		 */
+		setMarkValueAtRange: (mark: RichTextMark, value: SerializableContent) => {
+			const safeValue =
+				mark === 'color' || mark === 'highlight' ? sanitizeCssColorValue(value) : value;
+			if (
+				safeValue !== null &&
+				!stageAtCaret(edytor, (marks) => ({ ...marks, [mark]: safeValue }))
+			)
+				format(mark, safeValue);
+		},
+		/**
+		 * Toggle `mark` (any mark the editor defines: the rich text ones are
+		 * typed) over the selection, each text segment it spans; at a caret,
+		 * stage it for the next character typed.
+		 */
+		setMarkAtRange: (mark: RichTextMark | (string & {}), value?: SerializableContent) => {
+			const toggled = ({ [mark]: current = null, ...rest }: Marks) =>
+				current !== null ? rest : { ...rest, [mark]: markValue(value) };
+			if (!stageAtCaret(edytor, toggled)) format(mark, value, true);
 		}
-
-		edytor.dispatcher.each('format', selectedTextSpans(edytor), ({ text, start, end }) => {
-			if (end > start) edytor.clearMarks(text.parent.id, text.segStart + start, end - start);
-		});
-	},
-	setLinkAtRange: (link: RichTextLink) => {
-		// Reject scriptable/empty hrefs at the write boundary — the model
-		// never stores a poisoned link. (The render boundary sanitizes too
-		// for marks arriving via paste or sync.)
-		const href = sanitizeLinkHref(link.href);
-		if (href === null) return;
-		formatSelectedTextRange(
-			edytor,
-			'link',
-			{ href, ...(link.target ? { target: link.target } : {}) },
-			false
-		);
-	},
-	removeLinkAtRange: () => {
-		formatSelectedTextRange(edytor, 'link', null, false);
-	},
-	/**
-	 * Link `start`–`end` of `text` to `href`, as an undo step of its own
-	 * (autolink): undo gives the plain text back. An unsafe href links nothing.
-	 */
-	linkText: (text: Text, start: number, end: number, href: string) => {
-		const safe = sanitizeLinkHref(href);
-		if (safe === null || end <= start) return;
-		edytor.dispatcher.run('autolink', () =>
-			markText(edytor, text, start, end, 'link', { href: safe })
-		);
-	},
-	/** Unlink `start`–`end` of `text` (the link card's Remove), one undo step; the selection stays. */
-	unlinkText: (text: Text, start: number, end: number) => {
-		edytor.dispatcher.run('format', () => markText(edytor, text, start, end, 'link', null));
-	},
-	/** Remove one mark (a color, a highlight…) from the selected range. */
-	removeMarkAtRange: (mark: RichTextMark) => {
-		if (!edytor.selection.projection.isCollapsed)
-			formatSelectedTextRange(edytor, mark, null, false);
-	},
-	/**
-	 * Non-toggle valued-mark write — native `formatFontColor`/
-	 * `formatBackColor` commands carry the desired value, so re-applying
-	 * the same color must set, never remove. A collapsed caret stages the
-	 * mark for the next insert (mirroring `removeAllMarksAtRange`).
-	 */
-	setMarkValueAtRange: (mark: RichTextMark, value: SerializableContent) => {
-		// `color`/`highlight` values render inside `style="..."` —
-		// sanitize at the write boundary so a hostile payload (native
-		// command `data`, programmatic calls) never reaches the model.
-		const safeValue =
-			mark === 'color' || mark === 'highlight' ? sanitizeCssColorValue(value) : value;
-		if (safeValue === null) return;
-		if (!stageAtCaret(edytor, (marks) => ({ ...marks, [mark]: safeValue })))
-			formatSelectedTextRange(edytor, mark, safeValue, false);
-	},
-	/**
-	 * Toggle `mark` (any mark the editor defines: the rich text ones are
-	 * typed) over the selection, each text segment it spans; at a caret,
-	 * stage it for the next character typed.
-	 */
-	setMarkAtRange: (mark: RichTextMark | (string & {}), value?: SerializableContent) => {
-		const toggled = ({ [mark]: current = null, ...rest }: Marks) =>
-			current !== null ? rest : { ...rest, [mark]: markValue(value) };
-		if (!stageAtCaret(edytor, toggled)) formatSelectedTextRange(edytor, mark, value, true);
-	}
-});
+	};
+};

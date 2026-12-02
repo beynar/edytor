@@ -24,14 +24,10 @@
 	const edytor = getContext<Edytor>('edytor');
 	const mark = $derived(delta.marks[index]);
 	const definition = $derived(edytor.marks.get(mark?.[0] ?? ''));
-	/** Another mark inside this one. */
-	const inner = $derived(index + 1 < delta.marks.length);
-	/** The text, as `content()`'s own text node when no mark is inside. */
-	const own = $derived(inner ? '' : delta.text);
 	const register = (node: HTMLElement) => registerMark(edytor, text, node, mark?.[0]);
 </script>
 
-{#snippet content()}{own}{#if !inner}{:else if customAt(edytor, delta, index + 1)}<CustomMark
+{#snippet content()}{index + 1 < delta.marks.length ? '' : delta.text}{#if index + 1 >= delta.marks.length}{:else if customAt(edytor, delta, index + 1)}<CustomMark
 			index={index + 1}
 			{delta}
 			{text}

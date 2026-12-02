@@ -182,6 +182,27 @@
 		return branded('richText', plugin);
 	};
 
+	const MARK_KEYS: readonly [string, RichTextMark, SerializableContent?][] = [
+		['mod+b', 'bold'],
+		['mod+i', 'italic'],
+		['mod+u', 'underline'],
+		['mod+e', 'code'],
+		['mod+shift+s', 'strike'],
+		['mod+shift+x', 'strike'],
+		['mod+shift+h', 'color', 'red']
+	];
+	const TOOLBAR_MARKS: readonly [
+		'bold' | 'italic' | 'underline' | 'strike' | 'code',
+		string
+	][] = [
+		['bold', 'B'],
+		['italic', 'I'],
+		['underline', 'U'],
+		['strike', 'S'],
+		['code', '</>']
+	];
+	const SUBSCRIPTS = ['₁', '₂', '₃'] as const;
+
 	/** The rich text records of `edytor`, in `labels`, its presets' keywords the view's. */
 	const richText = (
 		edytor: Edytor,
@@ -189,14 +210,9 @@
 		{ callout: calloutOptions, checkbox, calloutIcon, emptyBody }: RichTextPluginOptions
 	): ReturnType<Plugin> => {
 		const { kinds, marks: words } = labels;
-		const marks = richTextMarkForms;
-		/** A new callout's icon. */
 		const icon = calloutOptions?.icon ?? DEFAULT_CALLOUT_ICON;
-		/** The block this view is retyping into a disclosure (`body.open`), until it applied. */
 		let retyping: string | null = null;
-		/** The disclosures this view created, opened once drawn (`onBlockAttached`). */
 		const opening = new Set<string>();
-		/** Each kind's presets, their keywords the view's (`labels`) where it names some. */
 		const named = (blocks: Record<string, BlockDefinition>) => {
 			for (const [type, kind] of Object.entries(blocks))
 				kind.presets = kind.presets?.map((row, index, rows) => {
@@ -206,87 +222,60 @@
 			return blocks;
 		};
 		const operations = richTextOperations(edytor);
-		/** The space an autolink types itself: its own insertion is not looked at again. */
 		let autolinking = false;
-		/**
-		 * Where a link may be written at the caret: a text selection outside code
-		 * blocks and voids (where the toolbar offers one), with the `link` mark
-		 * defined. A caret whose next character would carry a link or inline code
-		 * (typing inside either) links nothing new.
-		 */
 		const linkable = () => {
 			const { value, projection } = edytor.selection;
 			return (
 				value.kind === 'text' &&
-				projection.islandRoot === null &&
-				projection.voidRoot === null &&
+				!projection.islandRoot &&
+				!projection.voidRoot &&
 				edytor.marks.has('link')
 			);
 		};
-		const plainAt = (text: Text, offset: number) => {
-			const marks = marksForInsertion(text, offset, { pending: edytor.selection.pending });
-			return !marks.link && !marks.code;
-		};
-		const setMarkAndSelect =
-			(mark: RichTextMark, value?: SerializableContent): HotKey =>
-			({ prevent }) =>
-				prevent(() => operations.setMarkAtRange(mark, value));
-		return {
-			hotkeys: {
-				'mod+b': setMarkAndSelect('bold'),
-				'mod+i': setMarkAndSelect('italic'),
-				'mod+u': setMarkAndSelect('underline'),
-				'mod+e': setMarkAndSelect('code'),
-				'mod+shift+s': setMarkAndSelect('strike'),
-				'mod+shift+x': setMarkAndSelect('strike'),
-				'mod+shift+h': setMarkAndSelect('color', 'red'),
-				// ArrowDown on the last line of a header whose body shows and is empty
-				// (an open toggle, a callout) goes into that body, as its hint's click
-				// does (`body.down`): one command, one undo step. Elsewhere the key
-				// moves as usual.
-				arrowdown: ({ prevent }) => {
-					const header = onLastLine(edytor);
-					if (!header || header.hasChildren || !bodyShows(header)) return;
-					if (!edytor.dispatcher.permits()) return;
+		const hotkeys: Record<string, HotKey> = {
+			arrowdown: ({ prevent }) => {
+				const header = onLastLine(edytor);
+				if (header && !header.hasChildren && bodyShows(header) && edytor.dispatcher.permits())
 					prevent(() => void openBody(header));
-				},
-				// Mod+Enter checks or unchecks each shown to-do it is in (Notion): the
-				// selected blocks', else the caret's; the toggles among them open or
-				// close as with the built-in binding, in the same key.
-				'mod+enter': ({ prevent }) => {
-					const blocks = shownSelectionBlocks(edytor);
-					const todos = blocks.filter((b) => b.type === 'todo-item');
-					if (!todos.length) return;
+			},
+			'mod+enter': ({ prevent }) => {
+				const blocks = shownSelectionBlocks(edytor);
+				const todos = blocks.filter((b) => b.type === 'todo-item');
+				if (todos.length)
 					prevent(() => {
 						edytor.dispatcher.each('setBlock', todos, toggleTodo);
 						flipToggles(blocks);
 					});
-				},
-				...Object.fromEntries(
-					TURN_INTO.map((type, digit): [string, HotKey] => [
-						`mod+alt+${digit}`,
-						({ prevent }) => {
-							const id = `block.${type}`;
-							if (edytor.commands.has(id)) prevent(() => void edytor.runCommand(id));
-						}
-					])
-				)
-			},
-			// Pasting a link (Notion), where the toolbar offers one: a text range
-			// outside code blocks and voids. Over selected text it links the text;
-			// at a caret it inserts the URL, then links it as a step of its own, so
-			// undo gives the plain URL back (`link.autolink.pasted`).
+			}
+		};
+		for (const [key, mark, value] of MARK_KEYS)
+			hotkeys[key] = ({ prevent }) => prevent(() => operations.setMarkAtRange(mark, value));
+		TURN_INTO.forEach((type, digit) => {
+			const id = `block.${type}`;
+			hotkeys[`mod+alt+${digit}`] = ({ prevent }) => {
+				if (edytor.commands.has(id)) prevent(() => void edytor.runCommand(id));
+			};
+		});
+		const marks: NonNullable<ReturnType<Plugin>['marks']> = { ...richTextMarkForms };
+		for (const [name, icon] of TOOLBAR_MARKS)
+			marks[name] = { ...richTextMarkForms[name], toolbar: { label: words[name], icon } };
+		const headings = [kinds.heading1, kinds.heading2, kinds.heading3];
+		const toggleHeadings = [kinds.toggleHeading1, kinds.toggleHeading2, kinds.toggleHeading3];
+		return {
+			hotkeys,
+			// Pasting a link (Notion), where the toolbar offers one (`link.autolink.pasted`).
 			onPaste: ({ e, prevent }) => {
 				if (!linkable()) return;
 				const href = pastedLink(e.clipboardData?.getData('text/plain'));
 				if (!href) return;
 				const { startText: text, yStart } = edytor.selection.textRange();
-				const { isCollapsed } = edytor.selection.projection;
-				if (!isCollapsed)
+				if (!edytor.selection.projection.isCollapsed)
 					return prevent(() =>
 						edytor.dispatcher.run('insertFromPaste', () => operations.setLinkAtRange({ href }))
 					);
-				if (!text || !plainAt(text, yStart)) return;
+				const current =
+					text && marksForInsertion(text, yStart, { pending: edytor.selection.pending });
+				if (!current || current.link || current.code) return;
 				prevent(() => {
 					const end = yStart + href.length;
 					edytor.dispatcher.run('insertFromPaste', () => {
@@ -297,36 +286,36 @@
 						operations.linkText(text, yStart, end, href);
 				});
 			},
-			// A URL typed before a space becomes a link when the space is typed, as
-			// a step of its own after the typing: undo gives the plain text back
-			// (`link.autolink.typed`, Notion).
+			// A URL typed before a space becomes a link (`link.autolink.typed`); disclosures open (`body.open`).
 			onBeforeOperation: (change) => {
-				// A block without children retyped into a disclosure from another kind (the
-				// slash menu, a markdown shortcut, Turn into: their planned `setBlockType`):
-				// the toggle it becomes opens on its empty body (`body.open`). One with
-				// children keeps them out of sight.
 				if (change.operation === 'setBlockType') {
 					const [, type] = change.payload;
-					const opens =
-						DISCLOSURES.has(type) &&
-						!DISCLOSURES.has(change.block.type) &&
-						!change.block.hasChildren;
-					retyping = opens ? change.block.id : null;
+					retyping =
+						DISCLOSURES.has(type) && !DISCLOSURES.has(change.block.type) && !change.block.hasChildren
+							? change.block.id
+							: null;
 				}
 				if (autolinking || change.operation !== 'insertText') return;
 				const { payload, text, prevent } = change;
 				if (payload[2] !== ' ' || !linkable()) return;
 				const { startText, yStart } = edytor.selection.textRange();
-				const { isCollapsed } = edytor.selection.projection;
-				if (!isCollapsed || !text || text !== startText) return;
-				if (payload[1] !== text.segStart + yStart) return;
+				if (
+					!edytor.selection.projection.isCollapsed ||
+					!text ||
+					text !== startText ||
+					payload[1] !== text.segStart + yStart
+				)
+					return;
 				const found = typedLink(text.stringContent.slice(0, yStart));
 				const end = found && found.start + found.href.length;
-				if (!found || !end) return;
-				const marked = text
-					.getMarksAtRange(found.start, end)
-					.some(({ marks }) => marks && ('link' in marks || 'code' in marks));
-				if (marked) return;
+				if (
+					!found ||
+					!end ||
+					text
+						.getMarksAtRange(found.start, end)
+						.some(({ marks }) => marks && ('link' in marks || 'code' in marks))
+				)
+					return;
 				prevent(() => {
 					autolinking = true;
 					try {
@@ -343,67 +332,52 @@
 				retyping = null;
 				if (DISCLOSURES.has(change.block.type)) opening.add(change.block.id);
 			},
-			// A disclosure this view created opens as it is drawn (the browser owns `open`
-			// from then on: the user's to close).
 			onBlockAttached: ({ node, block }) => {
-				if (!opening.delete(block.id)) return;
-				if (node instanceof HTMLDetailsElement) node.open = true;
+				if (opening.delete(block.id) && node instanceof HTMLDetailsElement) node.open = true;
 			},
-			// Mod+click on a link opens it in a new tab (`link.mod-click`): a plain
-			// click places the caret, as in Notion. Mod is read as the keymap reads
-			// it: Meta, or Ctrl off a Mac.
-			onEdytorAttached: ({ node }) => {
-				const click = (event: MouseEvent) => {
+			// Mod+click on a link opens it in a new tab (`link.mod-click`).
+			onEdytorAttached: ({ node }) =>
+				listen(node, 'click', (event: MouseEvent) => {
 					if (!event.metaKey && !(event.ctrlKey && !edytor.keymap.isMac)) return;
-					const target = event.target instanceof Element ? event.target : null;
-					const anchor = target?.closest('a[href][data-edytor-mark]');
+					const anchor =
+						event.target instanceof Element ? event.target.closest('a[href][data-edytor-mark]') : null;
 					const href = anchor && node.contains(anchor) && anchor.getAttribute('href');
 					if (!href) return;
 					event.preventDefault();
 					openLink(href, node.ownerDocument.defaultView);
-				};
-				return listen(node, 'click', click);
-			},
+				}),
 			onBeforeInput: ({ e, prevent }) => {
 				const { inputType, data } = e;
-				if (inputType in nativeFormatMarks) {
-					const mark = nativeFormatMarks[inputType as keyof typeof nativeFormatMarks];
-					prevent(() => operations.setMarkAtRange(mark));
-				} else if (inputType === 'formatRemove') {
-					prevent(() => operations.removeAllMarksAtRange());
-				} else if (inputType === 'formatFontColor' || inputType === 'formatBackColor') {
-					// Native color commands carry the CSS color in `data` and are
-					// set-semantics: the color/highlight marks' non-toggle op.
-					const mark = inputType === 'formatFontColor' ? 'color' : 'highlight';
-					if (data) prevent(() => operations.setMarkValueAtRange(mark, data));
+				if (inputType in nativeFormatMarks)
+					prevent(() =>
+						operations.setMarkAtRange(nativeFormatMarks[inputType as keyof typeof nativeFormatMarks])
+					);
+				else if (inputType === 'formatRemove') prevent(() => operations.removeAllMarksAtRange());
+				else if (inputType === 'formatFontColor' || inputType === 'formatBackColor') {
+					if (data)
+						prevent(() =>
+							operations.setMarkValueAtRange(
+								inputType === 'formatFontColor' ? 'color' : 'highlight',
+								data
+							)
+						);
 				} else if (inputType === 'insertLink') {
 					const href =
 						data ??
 						firstUriListEntry(e.dataTransfer?.getData('text/uri-list')) ??
 						e.dataTransfer?.getData('text/plain');
 					if (href) prevent(() => operations.setLinkAtRange({ href }));
-				} else if (inputType === 'insertOrderedList' || inputType === 'insertUnorderedList') {
-					const type =
-						inputType === 'insertOrderedList' ? 'numbered-list-item' : 'bulleted-list-item';
-					prevent(() => void edytor.runCommand(`block.${type}`));
-				} else if (inputType === 'insertHorizontalRule') {
+				} else if (inputType === 'insertOrderedList' || inputType === 'insertUnorderedList')
+					prevent(
+						() =>
+							void edytor.runCommand(
+								`block.${inputType === 'insertOrderedList' ? 'numbered' : 'bulleted'}-list-item`
+							)
+					);
+				else if (inputType === 'insertHorizontalRule')
 					prevent(() => void operations.insertDividerAtSelection());
-				}
 			},
-			// Toolbar buttons and export wrapping follow this order (first innermost).
-			marks: {
-				...marks,
-				// The toolbar's marks, by their icons.
-				...Object.fromEntries(
-					(['bold', 'italic', 'underline', 'strike', 'code'] as const).map((name, i) => [
-						name,
-						{
-							...marks[name],
-							toolbar: { label: words[name], icon: ['B', 'I', 'U', 'S', '</>'][i]! }
-						}
-					])
-				)
-			},
+			marks,
 			blocks: named({
 				paragraph: {
 					snippet: paragraph,
@@ -413,12 +387,12 @@
 					...headingRead,
 					...headingWrite,
 					snippet: textThenChildren,
-					presets: HEADING_LEVELS.map((level, index) => ({
-						label: [kinds.heading1, kinds.heading2, kinds.heading3][index]!,
-						icon: `H${['₁', '₂', '₃'][index]}`,
-						keywords: [level, ...[['title'], ['subtitle'], []][index]!],
+					presets: HEADING_LEVELS.map((level, i) => ({
+						label: headings[i]!,
+						icon: `H${SUBSCRIPTS[i]}`,
+						keywords: [level, ...[['title'], ['subtitle'], []][i]!],
 						data: { level },
-						markdown: [`${'#'.repeat(index + 1)} `]
+						markdown: [`${'#'.repeat(i + 1)} `]
 					}))
 				},
 				'bulleted-list-item': {
@@ -452,7 +426,6 @@
 				'todo-item': {
 					...todoWrite,
 					continues: true,
-					// The app's control markup, if any, through its own snippet: the default costs no branch.
 					snippet: checkbox ? todoItemOwn : todoItem,
 					presets: [
 						{
@@ -479,43 +452,32 @@
 						}
 					]
 				},
-				// Notion's toggle headings: a heading's text as a toggle's header over its
-				// children. From a heading, `>` + space at its start makes it one (its level
-				// kept); from a toggle, `#`, `##` or `###` + space; so `> # ` typed on a new
-				// line is a toggle heading 1.
 				'toggle-heading': {
 					...toggleHeadingRead,
 					...toggleHeadingWrite,
 					container: true,
 					snippet: emptyBody ? detailsOwn : details,
 					...disclosure,
-					presets: HEADING_LEVELS.map((level, index) => {
-						const hashes = '#'.repeat(index + 1);
+					presets: HEADING_LEVELS.map((level, i) => {
+						const hashes = `${'#'.repeat(i + 1)} `;
 						return {
-							label: [kinds.toggleHeading1, kinds.toggleHeading2, kinds.toggleHeading3][index]!,
-							icon: `▸H${['₁', '₂', '₃'][index]}`,
+							label: toggleHeadings[i]!,
+							icon: `▸H${SUBSCRIPTS[i]}`,
 							keywords: ['toggle', 'heading', 'collapse'],
 							data: { level },
-							markdownFrom: {
-								heading: ['> '],
-								toggle: [`${hashes} `],
-								'toggle-heading': [`${hashes} `]
-							}
+							markdownFrom: { heading: ['> '], toggle: [hashes], 'toggle-heading': [hashes] }
 						};
 					})
 				},
-				// Notion's callout: an icon (`data.icon`, the picker's), a title (its own
-				// text) and a content (its children, any blocks), which shows even empty
-				// (`body`): Enter at the end of the title goes into it.
 				callout: {
 					...calloutRead,
 					container: true,
 					body: true,
 					snippet: calloutIcon || emptyBody ? calloutOwn : callout,
-					presets: [{ label: kinds.callout, icon: '✦', keywords: ['note', 'tip'], data: { icon } }],
-					// A callout without its own icon exports the view's.
+					presets: [
+						{ label: kinds.callout, icon: '✦', keywords: ['note', 'tip'], data: { icon } }
+					],
 					...calloutWrite((data) => iconOf(data, edytor)),
-					// The block menu's Change icon, while the view lists a picker: the keyboard's way to it.
 					menu: (block) => {
 						const picker = calloutPickers.get(edytor);
 						return picker
@@ -535,7 +497,6 @@
 					...quoteWrite,
 					container: true,
 					snippet: textThenChildren,
-					// Notion: `"` + space is a quote; `>` + space is a toggle.
 					presets: [{ label: kinds.quote, icon: '❝', markdown: ['" '] }]
 				},
 				divider: {
@@ -543,7 +504,12 @@
 					...dividerRead,
 					...dividerWrite,
 					presets: [
-						{ label: kinds.divider, icon: '—', keywords: ['hr', 'separator'], markdown: ['---'] }
+						{
+							label: kinds.divider,
+							icon: '—',
+							keywords: ['hr', 'separator'],
+							markdown: ['---']
+						}
 					],
 					empty: { content: [], children: [] }
 				},

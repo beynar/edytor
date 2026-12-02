@@ -8,7 +8,8 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
-import Edytor, { type EdytorProps } from '$lib/components/Edytor.svelte';
+import Edytor from '$lib/components/CollaborativeEdytor.svelte';
+import type { CollaborativeEdytorProps as EdytorProps } from '$lib/components/CollaborativeEdytorSession.svelte';
 import { Y } from '$lib/crdt/engine.js';
 import { createDocument, type EdytorSync, type EdytorSyncPayload } from '$lib/crdt/index.js';
 import type { JSONDoc } from '$lib/utils/json.js';

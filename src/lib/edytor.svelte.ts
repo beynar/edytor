@@ -40,27 +40,21 @@ import Ranges from './components/Ranges.svelte';
 import type { Block } from './block/block.svelte.js';
 import type { Text } from './text/text.svelte.js';
 import { Handles } from './session/handles.js';
-import { cleanups, id } from './utils.js';
-import { Y } from '$lib/crdt/engine.js';
-import { markName } from '$lib/crdt/text/marks.js';
-import { callEach } from '$lib/crdt/protocols/observable.js';
-import {
-	attachDocument,
-	SemanticConflictError,
-	type Awareness,
-	type DocChange,
-	type DocumentActor,
-	type EdytorDocument,
-	type OrderPolicy,
-	type YDoc,
-	type YUndoManager
+import { callEach, cleanups, id } from './utils.js';
+import { createLocalDocument } from './local/document.js';
+import { SemanticConflictError } from '$lib/crdt/semantics.js';
+import type {
+	Awareness,
+	DocChange,
+	DocumentActor,
+	EdytorDocument,
+	OrderPolicy,
+	YDoc,
+	YUndoManager
 } from '$lib/crdt/index.js';
-import { whenDocumentReady } from '$lib/collaboration/documentSync.js';
 import type { PresenceWriter } from '$lib/collaboration/awarenessSelection.js';
 import { canMove, move, type BlockMoveRequest } from './session/moves.js';
 import type { DocumentWrites } from './crdt/operations.js';
-import { SUGGEST_ROOT } from './crdt/schema.js';
-import { asEngineDoc } from './crdt/structs.js';
 import type {
 	Plugin,
 	InitializedPlugin,
@@ -162,6 +156,11 @@ const define = <T extends object>(into: Map<string, T>, definitions: object = {}
 			...(typeof value === 'object' ? value : { snippet: value }),
 			...into.get(key)
 		});
+};
+
+const markName = (key: string): string => {
+	const at = key.indexOf(':');
+	return at > 0 ? key.slice(0, at) : key;
 };
 
 /**
@@ -447,7 +446,7 @@ export class Edytor {
 			this.document = document;
 			this.#owned = ownDocument === true;
 		} else {
-			this.document = attachDocument(new Y.Doc(), { actor, requireHydration });
+			this.document = createLocalDocument({ actor });
 			this.#owned = true;
 		}
 		// The writes (`DocumentWrites`): every op the document prepares, dispatched.
@@ -533,8 +532,10 @@ export class Edytor {
 			// providers of its sibling views attached).
 			if (this.#owned && !sync) {
 				this.sync(value || { children: [] });
+			} else if (this.document.ready && !this.document.destroyed) {
+				if (!this.destroyed) this.sync(value || { children: [] });
 			} else {
-				this.#readinessRelease = whenDocumentReady(this.document, () => {
+				this.#readinessRelease = this.document.onReady(() => {
 					if (!this.destroyed) this.sync(value || { children: [] });
 				});
 			}
@@ -653,9 +654,19 @@ export class Edytor {
 		this.root = this.idToBlock.root;
 		this.#offCommit = this.facade.onChange(this.#onCommit);
 		// Without its plugin, a view reads a document's shared suggestions as plain content.
-		if (DEV && !this.suggestions.shared) {
+		if (DEV && !this.suggestions.shared && typeof (this.document.doc as { get?: unknown }).get === 'function') {
 			const warn = () => {
-				if (asEngineDoc(this.document.doc).get(SUGGEST_ROOT).attrKeys().next().done) return;
+				if (
+					(
+						this.document.doc as unknown as {
+							get: (k: string) => { attrKeys: () => Iterator<string> };
+						}
+					)
+						.get('suggest')
+						.attrKeys()
+						.next().done
+				)
+					return;
 				console.warn(
 					'[edytor] this document holds shared suggestions: without createSharedSuggestionsPlugin() the view shows their text as plain content and exports it'
 				);

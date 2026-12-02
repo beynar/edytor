@@ -28,6 +28,7 @@ export const CONTEXTS = [
 	['sync', /^crdt\/(providers|protocols)\//],
 	['sync', /^cloudflare\//],
 	['doc', /^crdt\//],
+	['doc', /^local\//],
 	['shared', /^(utils|constants|labels)(\/|\.[jt]s$)/],
 	['surface', /^collaboration\/(remoteSelection\.ts|RemoteSelections\.svelte)$/],
 	['plugins', /^collaboration\/history\//],

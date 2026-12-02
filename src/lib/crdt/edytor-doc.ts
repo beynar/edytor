@@ -2,16 +2,21 @@ import { setMarkEdges } from './text/marks.js';
 import type { EngineApi, EngineDoc, YDoc } from './engine-api.js';
 import { keepingReplaced } from './incarnations.js';
 import { clientsOf } from './structs.js';
-import { SCHEMA } from './schema.js';
+import { SCHEMA, TYPE } from './schema.js';
 import {
 	bindModel,
+	blockNodeOf,
 	blockText,
+	collides,
 	crdtId,
+	isSelfOrDescendant,
 	listBlockIds,
 	project,
 	resolveBlock,
 	type BlockId
 } from './placement/model.js';
+import { leafKey, patchWrites, readData } from './data.js';
+import { randOf } from './rand.js';
 import { bindText } from './text/model.js';
 import { bindPurge, readHorizon } from './purge.js';
 import { restoreDocument } from './restore.js';
@@ -199,7 +204,38 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 		const base: DocBase = { Y, doc, runsView, roles, roleOf, rendersContentOf };
 		const r = docReads(base);
 		const reads = { ...base, ...r };
-		const ops = docOps(reads);
+		const ops = docOps({
+			...r,
+			roles,
+			version: () => runsView.version(),
+			orderInfo: () => r.view().order,
+			displayType: (id) => runsView.displayType(id),
+			storedType: (id) => blockNodeOf(doc, id)?.getAttr(TYPE) as string | undefined,
+			collides: (specs) => collides(doc, specs),
+			isSelfOrDescendant: (desc, anc) => {
+				const v = r.view();
+				return isSelfOrDescendant(v.placements, v.own, desc, anc);
+			},
+			displaysOf: (id) => r.view().displays(id),
+			rawDataOf: (id) => {
+				const rec = r.view().blocks.get(id);
+				return rec ? readData(rec.node) : undefined;
+			},
+			planData: (id, inlineId, patches) => {
+				const node = r.dataNode(id, inlineId);
+				const type = inlineId === undefined && id !== undefined ? r.blockTypeOf(id) : undefined;
+				const atomic = (type === undefined ? undefined : roleOf(type)?.atomic) ?? [];
+				return node
+					? patchWrites(
+							node,
+							patches,
+							doc.clientID,
+							randOf(doc),
+							atomic.map((p) => leafKey(typeof p === 'string' ? [p] : p))
+						)
+					: [];
+			}
+		});
 		const funnel = writeFunnel({ ...reads, BA, config });
 		const { write, apply } = funnel;
 		const events = docEvents({ runsView });

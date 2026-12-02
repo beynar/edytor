@@ -1,7 +1,7 @@
 import type { BlockId, BlockSpec, DocChange, ProjectedBlock } from '../crdt/index.js';
 import type { DocAnchor, DocFacade, EdytorDoc, Prepared } from '../crdt/edytor-doc.js';
 import { placedEnd, type Flow, type FlowTarget } from '../crdt/flow.js';
-import { applyPatch } from '../crdt/data.js';
+import { applyDataPatches as applyPatch } from '../utils/dataPatch.js';
 import { REFUSED } from '../crdt/doc/plan.js';
 import { id } from '../utils.js';
 import { asBlockSpec } from '../utils/json.js';

@@ -32,6 +32,7 @@ import { DocumentDestroyedError, type WriteFunnel } from './funnel.js';
 import type { DocBase } from './reads.js';
 import { registryOf, withdrawOnUndo } from '../placement/model.js';
 import { getOr } from '../../utils.js';
+import { getUnixTime } from '../bin.js';
 
 /** The undo steps a document's history keeps by default: older ones are released. */
 export const DEFAULT_HISTORY_LIMIT = 200;
@@ -156,7 +157,7 @@ export class UndoManager {
 		getOr(openSteps, rules.doc, () => new Set()).add(this.#open);
 	}
 
-	#openStep(now = Date.now()): StackItem | undefined {
+	#openStep(now = getUnixTime()): StackItem | undefined {
 		const top = this.undoStack.at(-1);
 		return top &&
 			!this.undoing &&
@@ -280,7 +281,7 @@ export class UndoManager {
 		const stack = undoing ? this.redoStack : this.undoStack;
 		if (undoing) this.lastChange = 0;
 		else if (!redoing) this.#release(this.redoStack.splice(0));
-		const now = Date.now();
+		const now = getUnixTime();
 		const open = this.#openStep(now);
 		if (open) {
 			open.deletes = ops.merge([open.deletes, tr.deleteSet]);

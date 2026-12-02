@@ -23,6 +23,7 @@
 		inputmode?: 'none' | 'text' | 'decimal' | 'numeric' | 'tel' | 'search' | 'email' | 'url';
 		enterkeyhint?: 'enter' | 'done' | 'go' | 'next' | 'previous' | 'search' | 'send';
 		document?: EdytorDocument;
+		ownDocument?: boolean;
 		sync?: EdytorSync;
 		presence?: PresenceOptions;
 		onChange?: (value: JSONDoc) => void;
@@ -57,6 +58,7 @@
 		inputmode,
 		enterkeyhint,
 		document: edytorDocument,
+		ownDocument,
 		sync,
 		presence,
 		onChange,
@@ -105,6 +107,7 @@
 	{inputmode}
 	{enterkeyhint}
 	document={edytorDocument}
+	{ownDocument}
 	{sync}
 	{onChange}
 	{onDocChange}

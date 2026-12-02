@@ -47,6 +47,8 @@ export type RenderDomEdytorOptions = {
 	doc?: YDoc;
 	awareness?: Awareness;
 	document?: EdytorDocument;
+	/** Use a CRDT document (`attachDocument(new Y.Doc())`) instead of `<Edytor />`'s default local document. */
+	crdt?: boolean;
 	sync?: EdytorSync;
 	/** The view's presence options (rows about what is published pass `{ throttle: 0 }`). */
 	presence?: PresenceOptions;
@@ -351,9 +353,10 @@ export const setNativeSelection = async (
 	await flushDomUpdates();
 };
 
-/** The document a `doc`/`awareness` fixture composes, decided with `value` unless a sync owns it. */
+/** The document a `doc`/`awareness`/`sync`/`presence`/`crdt` fixture composes, decided with `value` unless a sync owns it. */
 const owned = (options: RenderDomEdytorOptions, value: JSONDoc) => {
-	if (!options.doc && !options.awareness) return undefined;
+	if (!options.doc && !options.awareness && !options.sync && !options.presence && !options.crdt)
+		return undefined;
 	const document = attachDocument(options.doc ?? new Y.Doc(), { awareness: options.awareness });
 	if (!options.sync) document.sync(value);
 	return document;
@@ -390,8 +393,13 @@ export const renderDomEdytor = async (
 			inputmode: options.inputmode,
 			enterkeyhint: options.enterkeyhint,
 			document: options.document ?? owned(options, value),
+			ownDocument:
+				!options.document &&
+				!options.doc &&
+				!options.awareness &&
+				Boolean(options.sync || options.presence || options.crdt),
 			sync: options.sync,
-			presence: options.presence,
+			presence: options.presence ?? (options.awareness ? {} : undefined),
 			onChange: options.onChange,
 			onDocChange: options.onDocChange,
 			onSelectionChange: options.onSelectionChange,

@@ -77,7 +77,11 @@ const contract = (): JSONBlock[] => [
 	p('Z')
 ];
 
-const render = (children: JSONBlock[] = contract(), plugins: Plugin[] = []) =>
+const render = (
+	children: JSONBlock[] = contract(),
+	plugins: Plugin[] = [],
+	extra: Parameters<typeof renderDomEdytor>[1] = {}
+) =>
 	renderDomEdytor(
 		<root>
 			<paragraph>|</paragraph>
@@ -85,7 +89,8 @@ const render = (children: JSONBlock[] = contract(), plugins: Plugin[] = []) =>
 		{
 			plugins: [...plugins, tablePlugin, richTextPlugin],
 			value: { children },
-			autoSelectFixture: false
+			autoSelectFixture: false,
+			...extra
 		}
 	);
 
@@ -449,7 +454,7 @@ describe('the cell placeholder and the columns the view shows', () => {
 	});
 
 	it('a column an undo took out of the list while a peer typed in it shows last (table.cell)', async () => {
-		const a = await render(contract());
+		const a = await render(contract(), [], { crdt: true });
 		const doc = keepingReplaced(new Y.Doc());
 		Y.applyUpdate(doc, Y.encodeStateAsUpdate(a.edytor.doc));
 		const b = await renderDomEdytor(

@@ -10,7 +10,7 @@ import {
 	serializeClipboardFragmentToPlainText,
 	type ExportKinds
 } from './serializeClipboardFragment.js';
-import { isObject } from '$lib/crdt/data.js';
+import { isRecord as isObject } from '$lib/utils/json.js';
 
 const decodeJson = <T>(value: string): T => JSON.parse(decodeURIComponent(atob(value))) as T;
 

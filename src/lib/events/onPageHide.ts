@@ -11,7 +11,7 @@
  * before the providers' teardown whatever order they subscribed in, so the
  * release goes out on a socket or store that is still open.
  */
-import { onPageLeave } from '../crdt/providers/room.js';
+import { onPageLeave } from '../utils/pageLeave.js';
 import type { Edytor } from '../edytor.svelte.js';
 
 /** End the view's session when its page leaves for good; answers the teardown. */

@@ -14,9 +14,10 @@ import {
 	dispatchDomBeforeInput,
 	dispatchDomKeyDown,
 	flushDomUpdates,
-	renderDomEdytor,
+	renderDomEdytor as _renderDomEdytor,
 	setNativeSelection
 } from '../../dom/test.utils.js';
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) => _renderDomEdytor(jsx, { crdt: true, ...opts });
 import type { EngineDoc, EngineNode } from '$lib/crdt/engine-api.js';
 import { selectionState } from '../../selection.js';
 import { blockNodeOf } from '../../../lib/crdt/placement/model.js';

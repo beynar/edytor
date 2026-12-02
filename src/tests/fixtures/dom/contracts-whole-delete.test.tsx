@@ -19,10 +19,11 @@ import {
 	dispatchCut,
 	dispatchDomKeyDown,
 	flushDomUpdates,
-	renderDomEdytor,
+	renderDomEdytor as _renderDomEdytor,
 	setNativeSelection,
 	type CanonicalBlock
 } from '../../dom/test.utils.js';
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) => _renderDomEdytor(jsx, { crdt: true, ...opts });
 import { selectionState } from '../../selection.js';
 import { keepingReplaced } from '../../../lib/crdt/incarnations.js';
 

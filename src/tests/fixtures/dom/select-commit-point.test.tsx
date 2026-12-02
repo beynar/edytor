@@ -34,9 +34,10 @@ import {
 	dispatchDomBeforeInput,
 	dispatchDomKeyDown,
 	flushDomUpdates,
-	renderDomEdytor,
+	renderDomEdytor as _renderDomEdytor,
 	setNativeSelection
 } from '../../dom/test.utils.js';
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) => _renderDomEdytor(jsx, { crdt: true, ...opts });
 import { endSuggestion, suggestEnd } from '../../test.utils.js';
 import { selectionState, selectBlocks } from '../../selection.js';
 import { codePlugin, richTextPlugin } from '$registry/edytor/chrome/plugins.js';

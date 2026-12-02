@@ -7,21 +7,8 @@
  * a presence broadcast, or the engine's `update` cleanup (SW16-rest-1).
  */
 import { Observable } from '../bin.js';
-
-/** Run each of `listeners` with `args`; one that throws is logged as `<label> listener failed`, never rethrown. */
-export const callEach = <A extends unknown[]>(
-	label: string,
-	listeners: Iterable<(...args: A) => void>,
-	...args: A
-): void => {
-	for (const listener of listeners) {
-		try {
-			listener(...args);
-		} catch (error) {
-			console.error(`${label} listener failed; continuing`, error);
-		}
-	}
-};
+import { callEach } from '../../utils.js';
+export { callEach };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Events<E> = { [K in keyof E]: (...args: any[]) => void };

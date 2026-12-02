@@ -39,9 +39,10 @@ import {
 	dispatchDomBeforeInput,
 	dispatchDomInput,
 	flushDomUpdates,
-	renderDomEdytor,
+	renderDomEdytor as _renderDomEdytor,
 	setNativeSelection
 } from '../../dom/test.utils.js';
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) => _renderDomEdytor(jsx, { crdt: true, ...opts });
 import { selectionState } from '../../selection.js';
 import { codePlugin, richTextPlugin, slashMenuPlugin } from '$registry/edytor/chrome/plugins.js';
 import { keepingReplaced } from '../../../lib/crdt/incarnations.js';

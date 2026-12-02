@@ -35,3 +35,4 @@ export const peekVarUint = (d: Decoder): number => {
 	d.pos = pos;
 	return n;
 };
+export const getUnixTime = (): number => Date.now();

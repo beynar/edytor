@@ -26,9 +26,10 @@ import { asEngineDoc } from '$lib/crdt/structs.js';
 import {
 	dispatchDomKeyDown,
 	flushDomUpdates,
-	renderDomEdytor,
+	renderDomEdytor as _renderDomEdytor,
 	setNativeSelection
 } from '../../dom/test.utils.js';
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) => _renderDomEdytor(jsx, { crdt: true, ...opts });
 
 afterEach(() => {
 	document.body.innerHTML = '';

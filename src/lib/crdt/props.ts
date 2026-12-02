@@ -1,5 +1,6 @@
-import { isObject, itemish, keySegment, segmentKey, type DataPatch } from './data.js';
-import { jsonEquals } from '../utils/json.js';
+import type { DataPatch } from './data.js';
+import { itemish, keySegment, segmentKey } from '../utils/dataPatch.js';
+import { isRecord as isObject, jsonEquals } from '../utils/json.js';
 import { getOr } from '../utils.js';
 
 type Json = Record<string, unknown>;

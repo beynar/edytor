@@ -18,8 +18,8 @@ import { Suggestions, type SuggestionRange } from './session/suggestions.svelte.
 import { type JSONDoc } from '$lib/utils/json.js';
 import { onKeyDown } from '$lib/events/onKeyDown.js';
 import { EdytorSelection } from './selection/selection.svelte.js';
-import { Projector } from './surface/projector.svelte.js';
-import { SurfaceObserver } from './surface/observer.svelte.js';
+import { createProjector, type Projector } from './surface/projector.svelte.js';
+import { createSurfaceObserver, type SurfaceObserver } from './surface/observer.svelte.js';
 import { virtualLens, type ViewDoc } from './session/virtual.js';
 import {
 	createCells,
@@ -29,7 +29,7 @@ import {
 	type RenderDelta,
 	type Segment
 } from './surface/cells.js';
-import { Pin } from './surface/pin.svelte.js';
+import { createPin } from './surface/pin.svelte.js';
 import { Overlay } from './surface/overlay.js';
 import { Popups } from './surface/popups.svelte.js';
 import { onOneLine } from './surface/lines.js';
@@ -218,9 +218,9 @@ export class Edytor {
 	}
 	selection: EdytorSelection;
 	/** @internal The only writer of the DOM selection (`surface/projector`). */
-	readonly projector: Projector = new Projector(this);
+	readonly projector: Projector = createProjector(this);
 	/** @internal The compare-to-truth observer: registry, the render epoch, the passes, the only adopter. */
-	readonly surface: SurfaceObserver = new SurfaceObserver(this);
+	readonly surface: SurfaceObserver = createSurfaceObserver(this);
 	/**
 	 * @internal What the session asks of the surface and the input commands
 	 * (`session/ports.ts`): the session never imports them, the root wires them here.
@@ -263,7 +263,7 @@ export class Edytor {
 		return (this.#dataProxy ??= this.dataWrites.proxy<EdytorDocData>(null, this.docData));
 	}
 	/** @internal The IME host pin (`surface/pin`): the composing cell's segment list and render, frozen. */
-	readonly pin = new Pin();
+	readonly pin = createPin();
 	/** The chrome layer outside the host: handles, menus, remote carets. */
 	readonly overlay = new Overlay();
 	/** The chrome popups open on this view (`surface/popups`): what the root's ARIA names. */

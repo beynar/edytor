@@ -27,7 +27,8 @@
  */
 
 // ── The editor ─────────────────────────────────────────────────────────
-export { default as Edytor } from './components/EdytorRoot.svelte';
+export { default as Edytor } from './components/Edytor.svelte';
+export { default as CollaborativeEdytor } from './components/CollaborativeEdytor.svelte';
 export { useEdytor } from './edytor.svelte.js';
 /** The editor instance plugins, hotkeys and `bind:edytor` receive (`Edytor` names the component). */
 export type { Edytor as EdytorInstance, EdytorDocData } from './edytor.svelte.js';
@@ -94,6 +95,7 @@ export {
 	type CalloutIconPayload,
 	type EmptyBodyPayload,
 	createArrowMovePlugin,
+	createPresencePlugin,
 	createCodePlugin,
 	CODE_LANGUAGES,
 	loadCodeLanguage,
@@ -340,6 +342,7 @@ export {
 // The types a consumer meets through a prop, an option, a member or a
 // callback above, exported so an app can name them.
 export type { EdytorProps } from './components/Edytor.svelte';
+export type { CollaborativeEdytorProps } from './components/CollaborativeEdytorSession.svelte';
 export type { EdytorOptions } from './edytor.svelte.js';
 export type {
 	BlockMenuLabels,

@@ -36,7 +36,6 @@ import { onOneLine } from './surface/lines.js';
 import { Announcer as AnnouncerState } from './session/announcer.svelte.js';
 import type { PartialLabels } from './labels.js';
 import Announcer from './components/Announcer.svelte';
-import RemoteSelections from './collaboration/RemoteSelections.svelte';
 import Ranges from './components/Ranges.svelte';
 import type { Block } from './block/block.svelte.js';
 import type { Text } from './text/text.svelte.js';
@@ -57,11 +56,7 @@ import {
 	type YUndoManager
 } from '$lib/crdt/index.js';
 import { whenDocumentReady } from '$lib/collaboration/documentSync.js';
-import {
-	mintPresenceKey,
-	PresenceWriter,
-	type PresenceOptions
-} from '$lib/collaboration/awarenessSelection.js';
+import type { PresenceWriter } from '$lib/collaboration/awarenessSelection.js';
 import { canMove, move, type BlockMoveRequest } from './session/moves.js';
 import type { DocumentWrites } from './crdt/operations.js';
 import { SUGGEST_ROOT } from './crdt/schema.js';
@@ -93,6 +88,7 @@ import {
 
 /** A consumer that is set (a prop or a plugin hook left out is `undefined`). */
 const isListener = <F>(listener: F | undefined): listener is F => listener !== undefined;
+let presenceKeys = 0;
 
 export type EdytorOptions = {
 	readonly?: boolean;
@@ -115,12 +111,12 @@ export type EdytorOptions = {
 	 * resources. When absent the view owns a fresh one.
 	 */
 	document?: EdytorDocument;
+	/** @internal `CollaborativeEdytorSession` hands ownership of its created document to the view. */
+	ownDocument?: boolean;
 	/** The local author of a view-owned document (with `document`, set it there). */
 	actor?: DocumentActor;
 	/** A view-owned document's `requireHydration` (with `document`, set it there). */
 	requireHydration?: boolean;
-	/** What this view shares of its selection with peers, and how often (`edytor.presence`). */
-	presence?: PresenceOptions;
 	sync?: boolean;
 	value?: JSONDoc;
 	/**
@@ -429,9 +425,9 @@ export class Edytor {
 			hotkeys,
 			plugins,
 			document,
+			ownDocument,
 			actor,
 			requireHydration,
-			presence,
 			sync,
 			value,
 			onSelectionChange,
@@ -443,12 +439,13 @@ export class Edytor {
 		if (labels) this.labels = labels;
 		this.allowNesting = allowNesting === true;
 		if (document !== undefined) {
-			if (DEV && (actor !== undefined || requireHydration !== undefined)) {
+			if (DEV && !ownDocument && (actor !== undefined || requireHydration !== undefined)) {
 				throw new Error(
 					'EdytorOptions: `document` cannot be combined with `actor`/`requireHydration`: set them on the document.'
 				);
 			}
 			this.document = document;
+			this.#owned = ownDocument === true;
 		} else {
 			this.document = attachDocument(new Y.Doc(), { actor, requireHydration });
 			this.#owned = true;
@@ -461,7 +458,6 @@ export class Edytor {
 		this.readonly = readonly || false;
 		this.onChange = onChange;
 		this.onDocChange = onDocChange;
-		this.presence = new PresenceWriter(this.awareness, this.presenceKey, presence);
 
 		// From here on a throw must unwind what this view already claimed
 		// on the shared document: the enrolled history origin and the
@@ -990,7 +986,6 @@ export class Edytor {
 		const target = this.overlay.layer!;
 		const mounted = (
 			[
-				[RemoteSelections, { edytor: this }],
 				[Ranges, { edytor: this, name: 'suggestion-range', z: 19, ranges: this.#replaced }],
 				[Announcer, { announcer: this.announcer }]
 			] as [Component<never>, object][]
@@ -1024,9 +1019,9 @@ export class Edytor {
 	/** @internal */
 	destroyed = false;
 	/** @internal The key of this view's presence entry — minted here, written only by this view. */
-	readonly presenceKey = mintPresenceKey();
-	/** This view's presence writer: what it shares (`share`) and how often (`throttle`, ms); both settable. */
-	presence!: PresenceWriter;
+	readonly presenceKey = `view-${++presenceKeys}`;
+	/** This view's presence writer (attached by `createPresencePlugin()` or `<CollaborativeEdytor>`). */
+	presence?: PresenceWriter;
 	/**
 	 * Edytor-lifetime teardown. `Edytor.svelte` owns the instance and calls
 	 * this from its `onDestroy` (after a server render too); consumers
@@ -1046,7 +1041,7 @@ export class Edytor {
 		if (this.destroyed) return;
 		this.destroyed = true;
 		// This view's presence entry — its own key, cleared by its own teardown.
-		this.presence.clear();
+		this.presence?.clear();
 
 		// A pending readiness binding must not resurrect a dead view.
 		this.#readinessRelease?.();

@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { render, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
-import Edytor from '$lib/components/Edytor.svelte';
+import Edytor from '$lib/components/CollaborativeEdytor.svelte';
 import ExpiredTokenView from './ExpiredTokenView.svelte';
 import { createDocument, SyncRefusedError } from '$lib/crdt/index.js';
 import { attachDocument } from '$lib/crdt/document.js';

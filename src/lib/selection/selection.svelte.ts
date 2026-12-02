@@ -577,7 +577,7 @@ export class EdytorSelection {
 			if (!changed) return;
 			if (!edytor.destroyed) {
 				const focus = proj.isReversed ? proj.start : proj.end;
-				edytor.presence.write(serialize(value, proj), focus?.block ?? null);
+				edytor.presence?.write(serialize(value, proj), focus?.block ?? null);
 			}
 			edytorOnSelectionChange?.(this);
 			for (const p of edytor.plugins) p.onSelectionChange?.(this);

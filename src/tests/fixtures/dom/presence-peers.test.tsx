@@ -17,6 +17,7 @@ import {
 	encodeAwarenessUpdate,
 	removeAwarenessStates
 } from '$lib/crdt/protocols/awareness.js';
+import { createPresencePlugin } from '$lib/plugins/presence/presencePlugin.js';
 import { createTestEdytor } from '../../test.utils.js';
 import PeersList from '../../dom/PeersList.svelte';
 
@@ -36,7 +37,7 @@ const setup = () => {
 		<root>
 			<paragraph>Hi</paragraph>
 		</root>,
-		{ doc, awareness }
+		{ doc, awareness, plugins: [createPresencePlugin()] }
 	);
 	const other = new Awareness(new Y.Doc());
 	const relay = () =>
@@ -50,7 +51,7 @@ describe('presence.peers', () => {
 		awareness.setLocalState({ ...awareness.getLocalState(), user: { name: 'Me' } });
 		other.setLocalState({ user: { name: 'Ada', color: '#f00', role: 'editor' } });
 		relay();
-		expect(edytor.presence.peers).toEqual([
+		expect(edytor.presence!.peers).toEqual([
 			{ clientId: other.clientID, name: 'Ada', color: '#f00', role: 'editor' }
 		]);
 	});
@@ -61,9 +62,9 @@ describe('presence.peers', () => {
 		relay();
 		other.setLocalState({ user: { name: 'Grace' } });
 		relay();
-		expect(edytor.presence.peers.map((p) => p.name)).toEqual(['Grace']);
+		expect(edytor.presence!.peers.map((p) => p.name)).toEqual(['Grace']);
 		removeAwarenessStates(awareness, [other.clientID], 'left');
-		expect(edytor.presence.peers).toEqual([]);
+		expect(edytor.presence!.peers).toEqual([]);
 	});
 
 	it('is reactive in a component and listens only while it is read', () => {

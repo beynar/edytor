@@ -18,7 +18,7 @@
 	// The theme's variables on your shadcn tokens: the blocks follow `.dark` with the menus.
 	import '../chrome/tokens.css';
 	import { onMount, tick, untrack } from 'svelte';
-	import { Edytor, sharedSuggestionsController } from 'edytor';
+	import { CollaborativeEdytor as Edytor, sharedSuggestionsController } from 'edytor';
 	import { starterPlugins } from './starterPlugins.js';
 	import ImageIcon from '@lucide/svelte/icons/image';
 	import SmileIcon from '@lucide/svelte/icons/smile';

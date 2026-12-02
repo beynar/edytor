@@ -13,7 +13,7 @@ import type {
 	CommentsClient,
 	CommentsPluginOptions,
 	EdytorInstance,
-	EdytorProps,
+	CollaborativeEdytorProps,
 	EmbedPluginOptions,
 	EquationPluginOptions,
 	FilePluginOptions,
@@ -206,7 +206,7 @@ export type StarterPropertiesPayload = {
 /** A page part: `false` hides it, a snippet replaces its markup. */
 export type StarterPart<T> = boolean | Snippet<[T]>;
 
-export type StarterEditorProps = Omit<EdytorProps, 'plugins' | 'edytor'> & {
+export type StarterEditorProps = Omit<CollaborativeEdytorProps, 'plugins' | 'edytor'> & {
 	/** The bundled plugins on or off, and their options. */
 	plugins?: StarterPlugins;
 	/** Your own plugins, listed before the bundled ones (their kinds and keys win). */

@@ -30,7 +30,8 @@ const publishRemoteSelectionFromLocalSelection = async (
 describe('collaboration remote presence rendering', () => {
 	it('renders a remote cursor from awareness selection state', async () => {
 		const { container, edytor } = await renderDomEdytor(input, {
-			autoSelectFixture: false
+			autoSelectFixture: false,
+			presence: {}
 		});
 		const text = edytor.root!.children[0]!.firstText!;
 
@@ -47,7 +48,8 @@ describe('collaboration remote presence rendering', () => {
 
 	it('renders and removes a remote expanded selection when awareness changes', async () => {
 		const { container, edytor } = await renderDomEdytor(input, {
-			autoSelectFixture: false
+			autoSelectFixture: false,
+			presence: {}
 		});
 		const text = edytor.root!.children[0]!.firstText!;
 
@@ -76,7 +78,7 @@ describe('collaboration remote presence rendering', () => {
 	});
 
 	it('publishes selection endpoints as JSON-safe backing-text anchors', async () => {
-		const { edytor } = await renderDomEdytor(input, { autoSelectFixture: false });
+		const { edytor } = await renderDomEdytor(input, { autoSelectFixture: false, presence: {} });
 		const text = edytor.root!.children[0]!.firstText!;
 
 		await setNativeSelection(edytor, text, 5);
@@ -119,7 +121,8 @@ describe('collaboration remote presence rendering', () => {
 
 	it('a remote caret anchor follows a local insert before its position', async () => {
 		const { container, edytor } = await renderDomEdytor(input, {
-			autoSelectFixture: false
+			autoSelectFixture: false,
+			presence: {}
 		});
 		const text = edytor.root!.children[0]!.firstText!;
 
@@ -147,7 +150,8 @@ describe('collaboration remote presence rendering', () => {
 
 	it('ignores malformed anchor payloads and legacy fields (D-16: no id/offset fallback)', async () => {
 		const { container, edytor } = await renderDomEdytor(input, {
-			autoSelectFixture: false
+			autoSelectFixture: false,
+			presence: {}
 		});
 		const text = edytor.root!.children[0]!.firstText!;
 
@@ -185,7 +189,8 @@ describe('collaboration remote presence rendering', () => {
 
 	it('drops a remote selection whose payload cannot resolve at all', async () => {
 		const { container, edytor } = await renderDomEdytor(input, {
-			autoSelectFixture: false
+			autoSelectFixture: false,
+			presence: {}
 		});
 		const text = edytor.root!.children[0]!.firstText!;
 
@@ -217,7 +222,7 @@ describe('collaboration remote presence rendering', () => {
 	});
 
 	it('clears the published local selection when the editor is destroyed', async () => {
-		const { edytor } = await renderDomEdytor(input, { autoSelectFixture: false });
+		const { edytor } = await renderDomEdytor(input, { autoSelectFixture: false, presence: {} });
 		const text = edytor.root!.children[0]!.firstText!;
 
 		await setNativeSelection(edytor, text, 3);

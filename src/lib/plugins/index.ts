@@ -13,6 +13,7 @@ export {
 	type CalloutIconPicker,
 	type CalloutIconsOptions
 } from './richtext/calloutIcons.svelte.js';
+export { createPresencePlugin } from './presence/presencePlugin.js';
 export { createArrowMovePlugin } from './arrowMove/arrowMove.js';
 export type { ChromeAnchor, MenuItemPayload } from './chrome.js';
 export {

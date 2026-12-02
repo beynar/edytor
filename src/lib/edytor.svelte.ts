@@ -12,8 +12,8 @@ import { attachPageHide } from './events/onPageHide.js';
 import { insertLineBreak, runIntent } from './events/beforeInputCommands.js';
 import { textPointAt } from './selection/selection.utils.js';
 import type { SessionPorts } from './session/ports.js';
-import { Attempts } from './session/attempt.js';
-import { Composition } from './session/composition.svelte.js';
+import { createAttempts } from './session/attempt.js';
+import { createComposition, type Composition } from './session/composition.svelte.js';
 import { Suggestions, type SuggestionRange } from './session/suggestions.svelte.js';
 import { type JSONDoc } from '$lib/utils/json.js';
 import { onKeyDown } from '$lib/events/onKeyDown.js';
@@ -279,7 +279,7 @@ export class Edytor {
 	private onDocChange?: (change: DocChange) => void;
 	placeholder?: Placeholder;
 	/** @internal The view's composition session: at most one, live then tail. */
-	readonly composition: Composition = new Composition(this);
+	readonly composition: Composition = createComposition(this);
 	/** A composition session is live. */
 	get isComposing() {
 		return this.composition.live;
@@ -306,7 +306,7 @@ export class Edytor {
 	/** The view's suggestions (`session/suggestions`): proposed content, shown here until accepted. */
 	readonly suggestions: Suggestions = new Suggestions(this);
 	/** @internal The view's input attempts: one per user occurrence. */
-	readonly attempts = new Attempts(() => this.surface.signal());
+	readonly attempts = createAttempts(() => this.surface.signal());
 
 	// CRDT (v14) — the document is the composition owner: it holds the ONE
 	// engine doc, the shared facade (only structural read/write surface),
@@ -743,170 +743,82 @@ export class Edytor {
 
 	/** @internal */
 	onBeforeInput = onBeforeInput.bind(this);
-	/** @internal */
-	onCopy = onCopy.bind(this);
-	/** @internal */
-	onCut = onCut.bind(this);
-	/** @internal */
-	onInput = onInput.bind(this);
-	/** @internal */
-	onPaste = onPaste.bind(this);
-	/**
-	 * Mark the synchronous extent of a real user-input event — see
-	 * `isHandlingUserInput`. Deferred (rAF/timeout) work intentionally
-	 * runs with the flag cleared so async restores can't trigger typing
-	 * affordances long after the gesture ended.
-	 */
 	#userInputHandlingDepth = 0;
-	#withUserInput = <A extends unknown[]>(handler: (...args: A) => unknown, bumpSerial = true) => {
-		return (...args: A): unknown => {
-			// Depth-counted: a synchronous wrapped listener landing inside an
-			// awaited handler's hold window must not end the window the outer
-			// handler still needs.
+	#withUserInput =
+		<A extends unknown[]>(handler: (...args: A) => unknown, bumpSerial = true) =>
+		(...args: A): unknown => {
 			this.#userInputHandlingDepth++;
-			if (bumpSerial) this.markUserGesture();
+			if (bumpSerial) this.intentSerial++;
 			const clear = () => {
-				// A display the window held back gets its pass now.
 				if (--this.#userInputHandlingDepth === 0) this.projector.inputHandled();
 			};
 			try {
-				const result = handler(...args);
-				// Async handlers keep the flag until they settle — the
-				// awaited model ops + selection writes are still "the
-				// user's input". Timer/rAF-deferred restores run after
-				// settlement and stay unflagged.
-				if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-					// A failed async handler (a command's hook or write) surfaces
-					// through the platform's error reporting; the DOM ignores
-					// the listener's promise. Read when one fails: a test DOM
-					// without it (happy-dom) only meets it then.
-					void Promise.resolve(result)
+				const res = handler(...args);
+				if (res && typeof (res as PromiseLike<unknown>).then === 'function')
+					void Promise.resolve(res)
 						.finally(clear)
-						.catch((error) => reportError(error));
-				} else {
-					clear();
-				}
-				return result;
-			} catch (error) {
+						.catch((e) => reportError(e));
+				else clear();
+				return res;
+			} catch (e) {
 				clear();
-				throw error;
+				throw e;
 			}
 		};
-	};
-	/**
-	 * Bump the gesture serial without claiming input handling — pointer
-	 * and focus gestures don't write model text, but they must disarm
-	 * pending deferred selection restores. Public so event modules
-	 * (onKeyDown) can mark real keys AFTER swallow checks — a swallowed
-	 * phantom composition key is not a gesture.
-	 * @internal
-	 */
+	/** @internal */
 	markUserGesture = () => {
 		this.intentSerial++;
 	};
-	/**
-	 * The next `focusin` was caused by the editor's own `.focus()` call —
-	 * a selection write refocusing its text host is programmatic
-	 * housekeeping, not a user gesture. Armed immediately before the
-	 * call; `focusin` dispatches synchronously inside it, so the flag is
-	 * consumed there; the microtask reset covers a focus that never
-	 * fires (element already focused).
-	 */
 	#expectInternalFocusArmed = false;
-	/** @internal Armed, and `element` (the host, an editing host in it) focused without scrolling. */
+	/** @internal */
 	expectInternalFocus = (element?: HTMLElement | null) => {
 		this.#expectInternalFocusArmed = true;
-		queueMicrotask(() => {
-			this.#expectInternalFocusArmed = false;
-		});
+		queueMicrotask(() => (this.#expectInternalFocusArmed = false));
 		element?.focus({ preventScroll: true });
 	};
-	/** @internal A `focusin` consumes the armed flag: `true` when the editor focused itself. */
+	/** @internal */
 	consumeInternalFocus = (): boolean => {
 		const armed = this.#expectInternalFocusArmed;
 		this.#expectInternalFocusArmed = false;
 		return armed;
 	};
-	/**
-	 * The one gesture serial (Surface bookkeeping): pointer, focus, key,
-	 * `beforeinput`, cut, paste and drop bump it; an `input` does not (it
-	 * records what the browser did, not where the user wants the selection).
-	 * Attempts are per occurrence (`attempts`), not counted here.
-	 * @internal
-	 */
+	/** @internal */
 	intentSerial = 0;
-	/**
-	 * The last pointerdown landed outside the editor (or focus moved to a
-	 * relatedTarget outside it) — subsequent focus/selection state is
-	 * user-owned until an inside gesture or focusin returns it. Repair
-	 * restores must not steal it back. This is deliberately DOM evidence,
-	 * not a gesture count: a foreign mutation that blurs the editor (e.g.
-	 * removing `contenteditable` from the root) produces the same
-	 * focusout signal as a user blur but must still be repaired.
-	 * @internal
-	 */
+	/** @internal */
 	lastUserGestureOutsideEditor = false;
-	/** @internal Run `body` as part of the user's input (deferred work of an occurrence). */
+	/** @internal */
 	userInput = <T>(body: () => T) => this.#withUserInput(body, false)();
-	/**
-	 * A commit's caret: select it (the projector displays it once the pin's
-	 * render lands) and arm the IME post-commit jump rule — a move right after
-	 * the commit with no gesture since is displayed back (`surface/projector`).
-	 * @internal
-	 */
+	/** @internal */
 	stabilizeCompositionSelection = (text: Text, offset: number) => {
 		if (this.readonly || this.isComposing || !text.isInDocument) return;
-		const active = getActiveElement(this.node);
-		const ours = (node?: Node | null) => Boolean(node && this.node?.contains(node));
-		// Focus left for a foreign element with no selection of ours, or moved
-		// into a nested editable island (its own caret): the user owns it.
+		const { node } = this;
+		const active = getActiveElement(node);
+		const ours = (n?: Node | null) => Boolean(n && node?.contains(n));
 		if (
 			(active &&
-				!focusIn(this.node) &&
-				!ours(getDomSelection(this.node)?.anchorNode) &&
+				!focusIn(node) &&
+				!ours(getDomSelection(node)?.anchorNode) &&
 				!ours(this.selection.textRange().startText?.node)) ||
-			isKindControl(this.node, active)
+			isKindControl(node, active)
 		)
 			return;
 		this.projector.committed();
 		this.selection.selectText(text, Math.min(offset, text.length));
 	};
-	/** An event of this view's own composition (not a native control's, not a nested island's). */
-	#ownComposition = (event?: Event) => !event || !isControlEvent(this.node, event);
-
 	/** @internal */
-	onCompositionStart = (event?: CompositionEvent) => {
-		if (!this.#ownComposition(event)) return;
-		this.composition.start(() => getDomSelectionSnapshot(this.node));
-	};
-
-	/** @internal `compositionend`: the live session's commit, or its explicit cancel; the tail swallows a late one. */
-	onCompositionEnd = (event?: CompositionEvent) => {
-		if (!this.#ownComposition(event) || this.readonly) return;
-		const value = event?.data ?? this.composition.preview;
-		if (value) this.composition.commit(value);
-		else this.composition.cancel();
-	};
-
-	/** @internal The handle of the `ordinal`-th text segment of block `id` (the element a cell segment renders). */
 	textAt = (id: string, ordinal: number): Text => this.idToBlock.text(id, ordinal);
-
-	/** @internal The cell segment the element of `text` renders (the frozen list while pinned). */
+	/** @internal */
 	segmentOf = (text: Text): { cell: Cell; segment: Segment } | null => {
 		const cell = this.cells?.get(text.parent.id);
 		const part = cell && this.pin.parts(cell).filter((p) => p.kind === 'text')[text.ordinal];
 		return cell && part?.kind === 'text' ? { cell, segment: part } : null;
 	};
-
-	/** @internal The render deltas the element of `text` shows. */
+	/** @internal */
 	deltasOf = (text: Text): readonly RenderDelta[] => {
 		const at = this.segmentOf(text);
-		if (!at) return [];
-		const { cell, segment } = at;
-		return this.pin.shown(cell, segment, this.definitionOf(cell.type).transformText);
+		return at ? this.pin.shown(at.cell, at.segment, this.definitionOf(at.cell.type).transformText) : [];
 	};
-
-	/** @internal The handle of inline atom `atom`, shown in block `id`. */
+	/** @internal */
 	atomAt = (id: string, atom: string): InlineBlock => this.idToBlock.atom(id, atom);
 
 	/**
@@ -970,28 +882,34 @@ export class Edytor {
 		const keydown = user(onKeyDown.bind(this), false);
 		const { pointer } = this.selection;
 		const drop = (event: DragEvent) => preventUnsupportedDrop(event, this);
-		/** The host's listeners; the user-input ones run inside its window (`isHandlingUserInput`). */
+		const ownComp = (e?: Event) => !e || !isControlEvent(this.node, e);
 		const host: [string, (event: never) => unknown][] = [
 			['mousedown', pointer.preventTripleClick],
 			['click', pointer.tripleClick],
-			// Settle queued mutation repairs before the native menu opens —
-			// spellcheck suggestions are computed against the DOM at this
-			// moment (PM flushes its DOM observer on contextmenu for the
-			// same reason).
 			['contextmenu', () => void this.surface.flush()],
 			['beforeinput', user(this.onBeforeInput)],
-			// An `input` records what the browser did; it says nothing new about
-			// where the user wants the selection (a display still to land wins).
-			['input', user(this.onInput, false)],
-			['copy', this.onCopy],
-			['cut', user(this.onCut)],
-			['paste', user(this.onPaste)],
-			['dragstart', (event: DragEvent) => onTextDragStart(this, event)],
+			['input', user(onInput.bind(this), false)],
+			['copy', onCopy.bind(this)],
+			['cut', user(onCut.bind(this))],
+			['paste', user(onPaste.bind(this))],
+			['dragstart', (e: DragEvent) => onTextDragStart(this, e)],
 			['dragend', () => onTextDragEnd(this)],
 			['dragover', drop],
 			['drop', user(drop)],
-			['compositionstart', this.onCompositionStart],
-			['compositionend', this.onCompositionEnd]
+			[
+				'compositionstart',
+				(e?: CompositionEvent) =>
+					ownComp(e) && this.composition.start(() => getDomSelectionSnapshot(this.node))
+			],
+			[
+				'compositionend',
+				(e?: CompositionEvent) => {
+					if (!ownComp(e) || this.readonly) return;
+					const v = e?.data ?? this.composition.preview;
+					if (v) this.composition.commit(v);
+					else this.composition.cancel();
+				}
+			]
 		];
 		const detachSurface = this.surface.attach(node);
 		this.off.push(

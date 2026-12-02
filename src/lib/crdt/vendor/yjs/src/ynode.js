@@ -387,61 +387,32 @@ export const plantSearchMarker = (parent, p, index, formats) => {
  * @param {number} index
  */
 export const findMarker = (yarray, index) => {
-  if (yarray._start === null || index === 0 || yarray._searchMarker === null) {
-    return null
-  }
-  const marker = yarray._searchMarker.length === 0 ? null : yarray._searchMarker.reduce((a, b) => Math.abs(index - a.index) < Math.abs(index - b.index) ? a : b)
+  if (yarray._start === null || index === 0 || yarray._searchMarker === null) return null
+  const ms = yarray._searchMarker
+  const marker = ms.length === 0 ? null : ms.reduce((a, b) => Math.abs(index - a.index) < Math.abs(index - b.index) ? a : b)
   let p = yarray._start
   let pindex = 0
-  /** @type {Map<string,any>?} */
-  let walkFormats = marker === null ? new Map() : (marker.formats === null ? null : new Map(marker.formats))
   if (marker !== null) {
     p = marker.p
     pindex = marker.index
-    refreshMarkerTimestamp(marker) // we used it, we might need to use it again
+    refreshMarkerTimestamp(marker)
   }
-  // iterate to right if possible
   while (p.right !== null && pindex < index) {
     if (!p.deleted && p.countable) {
-      if (index < pindex + p.length) {
-        break
-      }
+      if (index < pindex + p.length) break
       pindex += p.length
-    }
-    if (walkFormats !== null && !p.deleted && p.content.constructor === ContentFormat) {
-      updateCurrentFormats(walkFormats, /** @type {ContentFormat} */ (p.content))
     }
     p = p.right
   }
-  // iterate to left if necessary (might be that pindex > index)
-  while (p.left !== null && pindex > index) {
+  while (p.left !== null && (pindex > index || (p.left.id.client === p.id.client && p.left.id.clock + p.left.length === p.id.clock))) {
     p = p.left
-    walkFormats = null // position moved left — snapshot no longer derivable
-    if (!p.deleted && p.countable) {
-      pindex -= p.length
-    }
+    if (!p.deleted && p.countable) pindex -= p.length
   }
-  // we want to make sure that p can't be merged with left, because that would screw up everything
-  // in that cas just return what we have (it is most likely the best marker anyway)
-  // iterate to left until p can't be merged with left
-  while (p.left !== null && p.left.id.client === p.id.client && p.left.id.clock + p.left.length === p.id.clock) {
-    p = p.left
-    walkFormats = null // position moved left — snapshot no longer derivable
-    if (!p.deleted && p.countable) {
-      pindex -= p.length
-    }
-  }
-  if (marker !== null && Math.abs(marker.index - pindex) < /** @type {any} */ (p.parent).length / maxSearchMarker) {
-    // adjust existing marker
-    overwriteMarker(marker, p, pindex)
-    marker.formats = walkFormats
-    return marker
-  } else {
-    // create new marker
-    const m = markPosition(yarray._searchMarker, p, pindex)
-    m.formats = walkFormats
-    return m
-  }
+  const m = marker !== null && Math.abs(marker.index - pindex) < /** @type {any} */ (p.parent).length / maxSearchMarker
+    ? (overwriteMarker(marker, p, pindex), marker)
+    : markPosition(ms, p, pindex)
+  m.formats = null
+  return m
 }
 
 /**
@@ -923,33 +894,13 @@ export const nodeMapDelete = (transaction, parent, key) => {
 export const nodeMapSet = (transaction, parent, key, value) => {
   const left = parent._map.get(key) || null
   const doc = transaction.doc
-  const ownClientId = doc.clientID
-  let content
-  if (value == null) {
-    content = new ContentAny([value])
-  } else {
-    switch (value.constructor) {
-      case Number:
-      case Object:
-      case Boolean:
-      case Array:
-      case String:
-      case Date:
-      case BigInt:
-        content = new ContentAny([value])
-        break
-      case Uint8Array:
-        content = new ContentBinary(/** @type {Uint8Array} */ (value))
-        break
-      default:
-        if (value instanceof YNode) {
-          content = new ContentType(/** @type {any} */ (value))
-        } else {
-          throw new Error('Unexpected content type')
-        }
-    }
-  }
-  new Item(createID(ownClientId, doc.store.getClock(ownClientId)), left, left && left.lastId, null, null, parent, key, content).integrate(transaction, 0)
+  const cid = doc.clientID
+  const content = value instanceof YNode
+    ? new ContentType(value)
+    : value instanceof Uint8Array
+      ? new ContentBinary(value)
+      : new ContentAny([value])
+  new Item(createID(cid, doc.store.getClock(cid)), left, left && left.lastId, null, null, parent, key, content).integrate(transaction, 0)
 }
 
 /**

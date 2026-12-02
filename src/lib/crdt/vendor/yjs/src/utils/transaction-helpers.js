@@ -226,24 +226,14 @@ export const tryToMergeWithLefts = (structs, pos) => {
  * @param {function(Item):boolean} gcFilter
  */
 export const tryGcDeleteSet = (tr, ds, gcFilter) => {
-  for (const [client, _deleteItems] of ds.clients.entries()) {
-    const deleteItems = _deleteItems.getIds()
+  for (const [client, dr] of ds.clients) {
+    const items = dr.getIds()
     const structs = /** @type {Array<Item>} */ (tr.doc.store.clients.get(client))
-    for (let di = deleteItems.length - 1; di >= 0; di--) {
-      const deleteItem = deleteItems[di]
-      const endDeleteItemClock = deleteItem.clock + deleteItem.len
-      for (
-        let si = findIndexSS(structs, deleteItem.clock), struct = structs[si];
-        si < structs.length && struct.id.clock < endDeleteItemClock;
-        struct = structs[++si]
-      ) {
-        const struct = structs[si]
-        if (deleteItem.clock + deleteItem.len <= struct.id.clock) {
-          break
-        }
-        if (struct.isItem && struct.removed && !(struct).keep && !isKeptReplaced(/** @type {Item} */ (struct)) && gcFilter(/** @type {Item} */ (struct))) { // YP14, YP20: removed
-          /** @type {Item} */ (struct).gc(tr, false)
-        }
+    for (let di = items.length - 1; di >= 0; di--) {
+      const { clock, len } = items[di]
+      for (let si = findIndexSS(structs, clock); si < structs.length && structs[si].id.clock < clock + len; si++) {
+        const s = structs[si]
+        if (s.isItem && s.removed && !s.keep && !isKeptReplaced(s) && gcFilter(s)) s.gc(tr, false)
       }
     }
   }

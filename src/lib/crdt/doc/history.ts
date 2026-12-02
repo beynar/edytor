@@ -1,4 +1,3 @@
-import { getUnixTime } from 'lib0-v14/time';
 import type { EngineApi, EngineDoc, EngineNode } from '../engine-api.js';
 import { openSteps, ownTextIds } from '../text/model.js';
 import { readHorizon } from '../purge.js';
@@ -157,7 +156,7 @@ export class UndoManager {
 		getOr(openSteps, rules.doc, () => new Set()).add(this.#open);
 	}
 
-	#openStep(now = getUnixTime()): StackItem | undefined {
+	#openStep(now = Date.now()): StackItem | undefined {
 		const top = this.undoStack.at(-1);
 		return top &&
 			!this.undoing &&
@@ -281,7 +280,7 @@ export class UndoManager {
 		const stack = undoing ? this.redoStack : this.undoStack;
 		if (undoing) this.lastChange = 0;
 		else if (!redoing) this.#release(this.redoStack.splice(0));
-		const now = getUnixTime();
+		const now = Date.now();
 		const open = this.#openStep(now);
 		if (open) {
 			open.deletes = ops.merge([open.deletes, tr.deleteSet]);

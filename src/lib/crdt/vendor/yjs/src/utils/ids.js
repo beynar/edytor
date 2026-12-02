@@ -197,25 +197,23 @@ export class IdSet {
  */
 export const _deleteRangeFromIdSet = (set, client, clock, len) => {
   const dr = set.clients.get(client)
-  if (dr && len > 0) {
-    const ids = dr.getIds()
-    let index = findRangeStartInIdRanges(ids, clock)
-    if (index != null) {
-      for (let r = ids[index]; index < ids.length && r.clock < clock + len; r = ids[++index]) {
-        if (r.clock < clock) {
-          ids[index] = new IdRange(r.clock, clock - r.clock)
-          if (clock + len < r.clock + r.len) {
-            ids.splice(index + 1, 0, new IdRange(clock + len, r.clock + r.len - clock - len))
-          }
-        } else if (clock + len < r.clock + r.len) {
-          ids[index] = new IdRange(clock + len, r.clock + r.len - clock - len)
-        } else if (ids.length === 1) {
-          set.clients.delete(client)
-          return
-        } else {
-          ids.splice(index--, 1)
-        }
-      }
+  if (!dr || len <= 0) return
+  const ids = dr.getIds()
+  let i = findRangeStartInIdRanges(ids, clock)
+  if (i == null) return
+  for (const end = clock + len; i < ids.length && ids[i].clock < end; i++) {
+    const r = ids[i]
+    const rEnd = r.clock + r.len
+    if (r.clock < clock) {
+      ids[i] = new IdRange(r.clock, clock - r.clock)
+      if (end < rEnd) ids.splice(i + 1, 0, new IdRange(end, rEnd - end))
+    } else if (end < rEnd) {
+      ids[i] = new IdRange(end, rEnd - end)
+    } else if (ids.length === 1) {
+      set.clients.delete(client)
+      return
+    } else {
+      ids.splice(i--, 1)
     }
   }
 }
@@ -329,55 +327,37 @@ export const insertIntoIdSet = _insertIntoIdSet
  */
 export const _diffSet = (set, exclude) => {
   const res = new IdSet()
-  set.clients.forEach((_setRanges, client) => {
-    /**
-     * @type {Array<IdRange>}
-     */
-    let resRanges = []
-    const _excludedRanges = exclude.clients.get(client)
-    const setRanges = _setRanges.getIds()
-    if (_excludedRanges == null) {
-      resRanges = setRanges.slice()
-    } else {
-      const excludedRanges = _excludedRanges.getIds()
-      let i = 0; let j = 0
-      let currRange = setRanges[0]
-      while (i < setRanges.length && j < excludedRanges.length) {
-        const e = excludedRanges[j]
-        if (currRange.clock + currRange.len <= e.clock) { // no overlapping, use next range item
-          if (currRange.len > 0) resRanges.push(currRange)
-          currRange = setRanges[++i]
-        } else if (e.clock + e.len <= currRange.clock) { // no overlapping, use next excluded item
+  set.clients.forEach((sr, client) => {
+    const er = exclude.clients.get(client)
+    const a = sr.getIds()
+    if (er == null) {
+      if (a.length > 0) res.clients.set(client, new IdRanges(a.slice()))
+      return
+    }
+    const b = er.getIds()
+    /** @type {Array<IdRange>} */
+    const out = []
+    let i = 0; let j = 0; let cur = a[0]
+    while (cur != null && j < b.length) {
+      const e = b[j]; const cEnd = cur.clock + cur.len; const eEnd = e.clock + e.len
+      if (cEnd <= e.clock) {
+        if (cur.len > 0) out.push(cur)
+        cur = a[++i]
+      } else if (eEnd <= cur.clock) {
+        j++
+      } else {
+        if (cur.clock < e.clock) out.push(new IdRange(cur.clock, e.clock - cur.clock))
+        if (eEnd < cEnd) {
+          cur = new IdRange(eEnd, cEnd - eEnd)
           j++
-        } else if (e.clock <= currRange.clock) { // exclude laps into range (we already know that the ranges somehow collide)
-          const newClock = e.clock + e.len
-          const newLen = currRange.clock + currRange.len - newClock
-          if (newLen > 0) {
-            currRange = new IdRange(newClock, newLen)
-            j++
-          } else {
-            // this item is completely overwritten. len=0. We can jump to the next range
-            currRange = setRanges[++i]
-          }
-        } else { // currRange.clock < e.clock -- range laps into exclude => adjust len
-          // beginning can't be empty, add it to the result
-          const nextLen = e.clock - currRange.clock
-          resRanges.push(new IdRange(currRange.clock, nextLen))
-          // retain the remaining length after exclude in currRange
-          currRange = new IdRange(currRange.clock + e.len + nextLen, Math.max(currRange.len - e.len - nextLen, 0))
-          if (currRange.len === 0) currRange = setRanges[++i]
-          else j++
+        } else {
+          cur = a[++i]
         }
       }
-      if (currRange != null) {
-        resRanges.push(currRange)
-      }
-      i++
-      while (i < setRanges.length) {
-        resRanges.push(setRanges[i++])
-      }
     }
-    if (resRanges.length > 0) res.clients.set(client, new IdRanges(resRanges))
+    if (cur != null) out.push(cur)
+    while (++i < a.length) out.push(a[i])
+    if (out.length > 0) res.clients.set(client, new IdRanges(out))
   })
   return res
 }
@@ -397,32 +377,21 @@ export const diffIdSet = _diffSet
  */
 export const _intersectSets = (setA, setB) => {
   const res = new IdSet()
-  setA.clients.forEach((_aRanges, client) => {
-    /**
-     * @type {Array<IdRange>}
-     */
-    const resRanges = []
-    const _bRanges = setB.clients.get(client)
-    const aRanges = _aRanges.getIds()
-    if (_bRanges != null) {
-      const bRanges = _bRanges.getIds()
-      for (let a = 0, b = 0; a < aRanges.length && b < bRanges.length;) {
-        const aRange = aRanges[a]
-        const bRange = bRanges[b]
-        // construct overlap
-        const clock = Math.max(aRange.clock, bRange.clock)
-        const len = Math.min(aRange.len - (clock - aRange.clock), bRange.len - (clock - bRange.clock))
-        if (len > 0) {
-          resRanges.push(new IdRange(clock, len))
-        }
-        if (aRange.clock + aRange.len < bRange.clock + bRange.len) {
-          a++
-        } else {
-          b++
-        }
-      }
+  setA.clients.forEach((ar, client) => {
+    const br = setB.clients.get(client)
+    if (br == null) return
+    const a = ar.getIds(); const b = br.getIds()
+    /** @type {Array<IdRange>} */
+    const out = []
+    for (let i = 0, j = 0; i < a.length && j < b.length;) {
+      const ra = a[i]; const rb = b[j]
+      const c = Math.max(ra.clock, rb.clock)
+      const aEnd = ra.clock + ra.len; const bEnd = rb.clock + rb.len
+      const len = Math.min(aEnd, bEnd) - c
+      if (len > 0) out.push(new IdRange(c, len))
+      if (aEnd < bEnd) i++; else j++
     }
-    if (resRanges.length > 0) res.clients.set(client, new IdRanges(resRanges))
+    if (out.length > 0) res.clients.set(client, new IdRanges(out))
   })
   return res
 }
@@ -531,60 +500,41 @@ export const readIdSet = decoder => {
  */
 export const readAndApplyDeleteSet = (decoder, transaction, store) => {
   const unappliedDS = new IdSet()
-  const numClients = decoding.readVarUint(decoder.restDecoder)
-  for (let i = 0; i < numClients; i++) {
-    decoder.resetDsCurVal()
-    const client = decoder.readDsClient() // YP26
-    const numberOfDeletes = decoding.readVarUint(decoder.restDecoder)
+  const ds = readIdSet(decoder)
+  ds.clients.forEach((dr, client) => {
     const structs = store.clients.get(client) || []
     const state = store.getClock(client)
-    for (let i = 0; i < numberOfDeletes; i++) {
-      const clock = decoder.readDsClock()
-      const clockEnd = clock + decoder.readDsLen()
-      if (clock < state) {
-        if (state < clockEnd) {
-          unappliedDS.add(client, state, clockEnd - state)
-        }
-        let index = findIndexSS(structs, clock)
-        /**
-         * We can ignore the case of GC and Delete structs, because we are going to skip them
-         * @type {Item | GC | Skip}
-         */
-        let struct = structs[index]
-        // split the first item if necessary
-        if (!struct.removed && struct.id.clock < clock && struct.isItem) { // YP20: removed, not held
-          // increment index, we now want to use the next struct
-          structs.splice(++index, 0, /** @type {Item} */ (struct).split(transaction, clock - struct.id.clock))
-        }
-        while (index < structs.length) {
-          // @ts-ignore
-          struct = structs[index++]
-          if (struct.id.clock < clockEnd) {
-            if (!struct.removed) { // YP20
-              if (struct.isItem) {
-                if (clockEnd < struct.id.clock + struct.length) {
-                  structs.splice(index, 0, /** @type {Item} */ (struct).split(transaction, clockEnd - struct.id.clock))
-                }
-                struct.delete(transaction)
-              } else { // is a Skip - add range to unappliedDS
-                const c = Math.max(struct.id.clock, clock)
-                unappliedDS.add(client, c, Math.min(struct.length, clockEnd - c))
-              }
-            }
-          } else {
-            break
+    for (const { clock, len } of dr.getIds()) {
+      const clockEnd = clock + len
+      if (clock >= state) {
+        unappliedDS.add(client, clock, len)
+        continue
+      }
+      if (state < clockEnd) unappliedDS.add(client, state, clockEnd - state)
+      let index = findIndexSS(structs, clock)
+      let struct = structs[index]
+      if (!struct.removed && struct.id.clock < clock && struct.isItem) {
+        structs.splice(++index, 0, /** @type {Item} */ (struct).split(transaction, clock - struct.id.clock))
+      }
+      while (index < structs.length && (struct = structs[index++]).id.clock < clockEnd) {
+        if (struct.removed) continue
+        if (struct.isItem) {
+          if (clockEnd < struct.id.clock + struct.length) {
+            structs.splice(index, 0, /** @type {Item} */ (struct).split(transaction, clockEnd - struct.id.clock))
           }
+          struct.delete(transaction)
+        } else {
+          const c = Math.max(struct.id.clock, clock)
+          unappliedDS.add(client, c, Math.min(struct.length, clockEnd - c))
         }
-      } else {
-        unappliedDS.add(client, clock, clockEnd - clock)
       }
     }
-  }
+  })
   if (unappliedDS.clients.size > 0) {
-    const ds = new UpdateEncoder()
-    encoding.writeVarUint(ds.restEncoder, 0) // encode 0 structs
-    writeIdSet(ds, unappliedDS)
-    return ds.toUint8Array()
+    const out = new UpdateEncoder()
+    encoding.writeVarUint(out.restEncoder, 0)
+    writeIdSet(out, unappliedDS)
+    return out.toUint8Array()
   }
   return null
 }

@@ -61,8 +61,8 @@ const frozen = <T>(value: T): T => {
 	return value;
 };
 
-const VOID = { void: true } as const;
-const VOID_EMPTY = { void: true, rendersContent: false } as const;
+const VOID = { void: true as const };
+const VOID_EMPTY = { void: true as const, rendersContent: false as const };
 
 export const richTextKinds = frozen({
 	divider: VOID_EMPTY,

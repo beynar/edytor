@@ -44,8 +44,9 @@ export const sanitizeProfile = (value: unknown): ActorProfile => {
 
 export const profileOf = (actor: AttributionActor): ActorProfile => sanitizeProfile(actor);
 
-export const bindAttribution = (_Y: EngineApi) => ({
-	attach(doc: EngineDoc, { actor }: { actor: AttributionActor }): AttributionController {
+export const bindAttribution = (_Y: EngineApi) => {
+	const attach = (doc: EngineDoc, opts: { actor: AttributionActor }): AttributionController => {
+		const actor = opts.actor;
 		const root = doc.get(ATTRIBUTION_ROOT);
 		let destroyed = false;
 		let bound: number | null = null;
@@ -99,7 +100,8 @@ export const bindAttribution = (_Y: EngineApi) => ({
 				if (localActors.get(doc) === actor.id) localActors.delete(doc);
 			}
 		};
-	}
-});
+	};
+	return { attach };
+};
 
 export type AttributionBinding = ReturnType<typeof bindAttribution>;

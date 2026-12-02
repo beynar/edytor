@@ -2024,7 +2024,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			reachable
 		}));
 
-	const ctx: ModelView = {
+	const ctx: ModelView & { readonly slots: typeof slots } = {
 		blocks,
 		own: ownShim,
 		get placements() {

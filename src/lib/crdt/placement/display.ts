@@ -10,8 +10,9 @@ import type {
 } from './model.js';
 import { getOr } from '../../utils.js';
 
-export const isLiveIn = (v: Pick<ModelView, 'placements' | 'own' | 'slots'>, id: BlockId): boolean => {
-	if (v.slots) return v.slots.has(id);
+export const isLiveIn = (v: Pick<ModelView, 'placements' | 'own'>, id: BlockId): boolean => {
+	const slots = (v as { slots?: ReadonlyMap<BlockId, unknown> }).slots;
+	if (slots) return slots.has(id);
 	const { placements, own } = v;
 	const seen = new Set<BlockId>();
 	for (let cur: BlockId | null = id; cur !== null; ) {

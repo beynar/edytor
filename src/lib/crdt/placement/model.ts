@@ -113,10 +113,10 @@ export type ModelView = {
 	own: DisplayOwnership;
 	placements: Map<BlockId, ResolvedPlacement>;
 	kids: Map<BlockId | null, ChildSlot[]>;
-	slots?: ReadonlyMap<BlockId, { parent: BlockId | null; rank: string; reset?: BlockId }>;
 	order: DocOrder;
 	intern: <T>(value: T) => T;
 	displays: (owner: BlockId) => readonly BlockId[];
+	/** @internal */
 	accepted: (id: BlockId) => Edge | null;
 };
 
@@ -471,8 +471,9 @@ export const ownText = (doc: EngineDoc, id: BlockId) => ownTextOf(doc, view(doc)
 export const project = (doc: EngineDoc): ProjectedDoc => ({ children: indexOf(doc).project() });
 
 export const positionInView = (v: ModelView, id: BlockId): Destination | null => {
-	const slot = v.slots
-		? v.slots.get(id)
+	const slots = (v as { slots?: ReadonlyMap<BlockId, { parent: BlockId | null; rank: string; reset?: BlockId }> }).slots;
+	const slot = slots
+		? slots.get(id)
 		: isLiveIn(v, id)
 			? displaySlotOf(v.own, v.placements, v.placements.get(id)!, id)
 			: undefined;

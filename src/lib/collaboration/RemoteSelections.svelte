@@ -8,16 +8,12 @@
 	} from './remoteSelection.js';
 
 	let { edytor }: { edytor: Edytor } = $props();
-
-	/** The peers' carets and ranges, positioned by the overlay once per frame. */
 	let selections: RenderedRemoteSelection[] = $state([]);
 
-	const rectKey = (rect: RemoteSelectionRect) =>
-		`${rect.left}:${rect.top}:${rect.width}:${rect.height}`;
+	const box = (r: RemoteSelectionRect, color: string, width?: boolean) =>
+		`left:${r.left}px;top:${r.top}px;${width ? `width:${r.width}px;` : ''}height:${r.height}px;--edytor-remote-color:${color}`;
 
 	onMount(() => {
-		// A peer change ('change': an entry added, removed or changed) repositions;
-		// commits, resizes and scrolls reach the overlay on their own.
 		const off = edytor.overlay.add((origin) => {
 			const next = getRenderedRemoteSelections(edytor, origin);
 			if (next.length || selections.length) return () => (selections = next);
@@ -31,31 +27,18 @@
 </script>
 
 <div data-edytor-remote-presence contenteditable="false" aria-hidden="true">
-	{#each selections as selection (selection.clientId)}
-		{#each selection.rects as rect, rectIndex (`${rectIndex}:${rectKey(rect)}`)}
-			<span
-				data-edytor-remote-selection
-				data-client-id={selection.clientId}
-				style:left="{rect.left}px"
-				style:top="{rect.top}px"
-				style:width="{rect.width}px"
-				style:height="{rect.height}px"
-				style:--edytor-remote-color={selection.color}
+	{#each selections as s (s.clientId)}
+		{#each s.rects as r, i (`${i}:${r.left}:${r.top}:${r.width}:${r.height}`)}
+			<span data-edytor-remote-selection data-client-id={s.clientId} style={box(r, s.color, true)}
 			></span>
 		{/each}
-		<!-- The peer's colour is a variable a theme paints with (its label inherits it). -->
 		<span
 			data-edytor-remote-cursor
-			data-edytor-remote-block={selection.block ? '' : undefined}
-			data-client-id={selection.clientId}
-			style:left="{selection.cursor.left}px"
-			style:top="{selection.cursor.top}px"
-			style:height="{selection.cursor.height}px"
-			style:--edytor-remote-color={selection.color}
+			data-edytor-remote-block={s.block ? '' : undefined}
+			data-client-id={s.clientId}
+			style={box(s.cursor, s.color)}
 		>
-			{#if selection.label}
-				<span data-edytor-remote-cursor-label>{selection.label}</span>
-			{/if}
+			{#if s.label}<span data-edytor-remote-cursor-label>{s.label}</span>{/if}
 		</span>
 	{/each}
 </div>
@@ -68,18 +51,13 @@
 		position: absolute;
 		z-index: 20;
 	}
-
-	/* Placed here; painted by a theme in each peer's `--edytor-remote-color`
-	 * (`edytor/themes/notion.css`). */
 	[data-edytor-remote-selection] {
 		position: absolute;
 	}
-
 	[data-edytor-remote-cursor] {
 		position: absolute;
 		width: 2px;
 	}
-
 	[data-edytor-remote-cursor-label] {
 		left: 0;
 		position: absolute;

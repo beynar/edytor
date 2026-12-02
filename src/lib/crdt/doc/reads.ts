@@ -104,8 +104,9 @@ export const docReads = (c: DocBase) => {
 
 	const ancestorsOf = (id: BlockId, v: ModelView = view()): BlockId[] => {
 		const out: BlockId[] = [];
-		if (v.slots) {
-			for (let p = v.slots.get(id)?.parent ?? null; p !== null; p = v.slots.get(p)?.parent ?? null)
+		const slots = (v as { slots?: ReadonlyMap<BlockId, { parent: BlockId | null }> }).slots;
+		if (slots) {
+			for (let p = slots.get(id)?.parent ?? null; p !== null; p = slots.get(p)?.parent ?? null)
 				out.push(p);
 			return out;
 		}

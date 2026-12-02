@@ -111,14 +111,26 @@ export const bindProviders = (Y: EngineApi) => {
 			holdBound,
 			access
 		}: EdytorSyncPayload) => {
-			const { disableBc, onExpired, ...wsOpts } = options;
+			const {
+				disableBc,
+				onExpired,
+				params,
+				WebSocketPolyfill,
+				maxBackoffTime,
+				connectTimeout,
+				maxFrameBytes
+			} = options;
 			const local =
 				persistName !== undefined && typeof indexedDB !== 'undefined'
 					? localSync(persistName, { disableBc })
 					: undefined;
 			const provider = new ws.WebsocketProvider(serverUrl, roomName, doc, {
-				...wsOpts,
 				awareness,
+				params,
+				WebSocketPolyfill,
+				maxBackoffTime,
+				connectTimeout,
+				maxFrameBytes,
 				disableBc: disableBc || !!local,
 				connect: !local
 			});

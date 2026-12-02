@@ -1,18 +1,3 @@
-/**
- * The selection value and its projection.
- *
- * A selection is a value: none, a text range of two anchors (the anchor where
- * it started, the focus that moves) with optional pending marks, one inline
- * atom, or a set of block ids. Anchors are the document's codec (`DocAnchor`,
- * `{b, a}`: one item plus a side); nothing else is stored. Everything a
- * command reads — endpoints as *(block, display offset)*, direction,
- * collapsed, covered blocks and segments, edge flags, island/void root, and
- * lazily the marks at the caret and the selected string — is `project(value,
- * doc)`, a pure function memoized per (value, index version).
- *
- * The view's `commit(value, cause)` (public: `select(value)`) is the only writer; the
- * presence payload is `serialize(value)`.
- */
 import type { BlockId, ContentRun } from '$lib/crdt/index.js';
 import { partsOf, segmentAt } from '$lib/crdt/parts.js';
 import type { DocAnchor, EdytorDoc } from '$lib/crdt/edytor-doc.js';
@@ -68,6 +53,9 @@ export const pointOf = (text: Text, offset: number): SelectionPoint => ({
 	block: text.blockId,
 	offset: text.segStart + offset
 });
+
+export const comparePoints = (doc: Pick<EdytorDoc, 'compare'>, a: SelectionPoint, b: SelectionPoint) =>
+	a.block === b.block ? a.offset - b.offset : doc.compare(a.block, b.block);
 
 type TextRun = Extract<ContentRun, { kind: 'text' }>;
 
@@ -157,12 +145,11 @@ const lazy = (
 	}) as SelectionProjection;
 };
 
-/** Marks over `[from, to)` of a text segment, or of the run holding `from` when empty (union, later runs win). */
-const marksOver = (segment: TextSegment, from: number, to: number): Marks => {
+const marksOver = (seg: TextSegment, from: number, to: number): Marks => {
 	const marks: Marks = {};
-	let offset = segment.start;
+	let offset = seg.start;
 	let entered = false;
-	for (const run of segment.runs) {
+	for (const run of seg.runs) {
 		const end = offset + run.text.length;
 		if (!entered && from >= offset && from < end) entered = true;
 		else if (entered && offset >= to) break;
@@ -172,17 +159,6 @@ const marksOver = (segment: TextSegment, from: number, to: number): Marks => {
 	return marks;
 };
 
-const between = (doc: ProjectionDoc, start: BlockId, end: BlockId): BlockId[] => {
-	// One block (a caret): no walk of the document order.
-	if (start === end) return [start];
-	const ids = doc.order();
-	const from = ids.indexOf(start);
-	if (from < 0) return [start];
-	const to = ids.indexOf(end, from);
-	return ids.slice(from, to < 0 ? undefined : to + 1);
-};
-
-/** Project a range between two resolved points (in any order) at the current version. */
 const projectRange = (
 	doc: ProjectionDoc,
 	kind: SelectionValue['kind'],
@@ -190,26 +166,35 @@ const projectRange = (
 	focus: SelectionPoint,
 	atomic: boolean
 ): SelectionProjection => {
-	const order =
-		anchor.block === focus.block
-			? anchor.offset - focus.offset
-			: doc.compare(anchor.block, focus.block);
+	const order = comparePoints(doc, anchor, focus);
 	const isReversed = order > 0;
 	const [start, end] = isReversed ? [focus, anchor] : [anchor, focus];
 	const isCollapsed = !atomic && order === 0;
-	const blocks = between(doc, start.block, end.block);
-	const partsOf = new Map(blocks.map((id) => [id, segmentsOf(doc, id)]));
-	const startSegments = partsOf.get(start.block) ?? segmentsOf(doc, start.block);
-	const endSegments = partsOf.get(end.block) ?? segmentsOf(doc, end.block);
-	const first = segmentAt(startSegments, start.offset);
-	const last = segmentAt(endSegments, end.offset);
-	const all = blocks.flatMap((id) => partsOf.get(id)!);
+	const single = start.block === end.block;
+	let blocks: BlockId[];
+	let startSegs: SelectionSegment[];
+	let endSegs: SelectionSegment[];
+	let all: SelectionSegment[];
+	if (single) {
+		blocks = [start.block];
+		all = startSegs = endSegs = segmentsOf(doc, start.block);
+	} else {
+		const ids = doc.order();
+		const from = ids.indexOf(start.block);
+		const to = from < 0 ? -1 : ids.indexOf(end.block, from);
+		blocks = from < 0 ? [start.block] : ids.slice(from, to < 0 ? undefined : to + 1);
+		const byId = new Map(blocks.map((id) => [id, segmentsOf(doc, id)]));
+		startSegs = byId.get(start.block) ?? segmentsOf(doc, start.block);
+		endSegs = byId.get(end.block) ?? segmentsOf(doc, end.block);
+		all = blocks.flatMap((id) => byId.get(id)!);
+	}
+	const first = segmentAt(startSegs, start.offset);
+	const last = segmentAt(endSegs, end.offset);
 	const from = all.indexOf(first);
 	const to = all.indexOf(last);
 	const segments =
 		from !== -1 && to >= from ? all.slice(from, to + 1) : first === last ? [first] : [first, last];
 	const ancestry = [start.block, ...doc.ancestorsOf(start.block)];
-	const lastText = endSegments[endSegments.length - 1];
 	return lazy(
 		{
 			kind,
@@ -222,19 +207,19 @@ const projectRange = (
 			isAtStartOfText: start.offset === first.start,
 			isAtEndOfText: end.offset === last.end,
 			isAtStartOfBlock: first.segOrd === 0 && start.offset === 0,
-			isAtEndOfBlock: last === lastText && end.offset === last.end,
+			isAtEndOfBlock: last === endSegs.at(-1) && end.offset === last.end,
 			isTextSpanning: first !== last,
-			isBlockSpanning: start.block !== end.block,
+			isBlockSpanning: !single,
 			islandRoot: ancestry.find((id) => doc.isIsland(id)) ?? null,
 			voidRoot: ancestry.find((id) => doc.isVoid(id)) ?? null
 		},
 		() => {
 			if (atomic) return {};
-			const to = first === last ? end.offset : first.end;
+			const endOff = first === last ? end.offset : first.end;
 			return marksOver(
 				first,
-				start.offset === to ? Math.max(start.offset - 1, first.start) : start.offset,
-				to
+				start.offset === endOff ? Math.max(start.offset - 1, first.start) : start.offset,
+				endOff
 			);
 		},
 		() =>
@@ -242,13 +227,15 @@ const projectRange = (
 				? ''
 				: segments
 						.filter((s): s is TextSegment => s.kind === 'text')
-						.map((s) => {
-							const text = s.runs.map((r) => r.text).join('');
-							return text.slice(
-								(s === first ? start.offset : s.start) - s.start,
-								(s === last ? end.offset : s.end) - s.start
-							);
-						})
+						.map((s) =>
+							s.runs
+								.map((r) => r.text)
+								.join('')
+								.slice(
+									(s === first ? start.offset : s.start) - s.start,
+									(s === last ? end.offset : s.end) - s.start
+								)
+						)
 						.join('')
 	);
 };
@@ -263,27 +250,26 @@ const compute = (doc: ProjectionDoc, value: SelectionValue): SelectionProjection
 	if (value.kind === 'text') {
 		const a = doc.resolveAnchor(value.anchor);
 		const f = value.focus === value.anchor ? a : doc.resolveAnchor(value.focus);
-		// One unresolvable endpoint collapses the range to the survivor (anchor contract rule 5);
-		// neither resolving is the vanished-endpoint seam, not projected here.
 		const anchor = a ?? f;
 		const focus = f ?? a;
 		if (!anchor || !focus) return none();
-		const at = (p: { blockId: BlockId; offset: number }): SelectionPoint => ({
-			block: p.blockId,
-			offset: p.offset
-		});
-		return projectRange(doc, 'text', at(anchor), at(focus), false);
+		return projectRange(
+			doc,
+			'text',
+			{ block: anchor.blockId, offset: anchor.offset },
+			{ block: focus.blockId, offset: focus.offset },
+			false
+		);
 	}
 	if (value.kind === 'blocks') {
 		const ids = value.ids.filter((id) => doc.isVisibleBlock(id)).sort((x, y) => doc.compare(x, y));
-		if (ids.length === 0) return none();
-		const endParts = segmentsOf(doc, ids[ids.length - 1]);
-		const end = endParts[endParts.length - 1].end;
+		if (!ids.length) return none();
+		const lastId = ids.at(-1)!;
 		return projectRange(
 			doc,
 			'blocks',
-			{ block: ids[0], offset: 0 },
-			{ block: ids[ids.length - 1], offset: end },
+			{ block: ids[0]!, offset: 0 },
+			{ block: lastId, offset: segmentsOf(doc, lastId).at(-1)!.end },
 			true
 		);
 	}
@@ -326,13 +312,12 @@ export const project = (value: SelectionValue, doc: ProjectionDoc): SelectionPro
 
 /** Two projections show the same endpoints (block and offset; two unresolved ones count as the same). */
 export const sameEnds = (a: SelectionProjection, b: SelectionProjection) =>
-	[a.start, a.end].every((p, i) => {
-		const q = i ? b.end : b.start;
-		return p?.block === q?.block && p?.offset === q?.offset;
-	});
+	a.start?.block === b.start?.block &&
+	a.start?.offset === b.start?.offset &&
+	a.end?.block === b.end?.block &&
+	a.end?.offset === b.end?.offset;
 
 /** Why a selection was written. */
-
 export type SelectCause = 'dom' | 'model' | 'repair' | 'history';
 
 /**
@@ -371,12 +356,14 @@ export const anchorsInOrder = (
 export const serialize = (
 	value: SelectionValue,
 	projection: SelectionProjection
-): PresenceSelection | null => {
-	if (value.kind === 'text') {
-		const [start, end] = anchorsInOrder(value, projection);
-		return { start, end, collapsed: projection.isCollapsed, reversed: projection.isReversed };
-	}
-	if (value.kind === 'blocks') return { blocks: [...value.ids] };
-	if (value.kind === 'atom') return { atom: value.atomId, block: value.blockId };
-	return null;
-};
+): PresenceSelection | null =>
+	value.kind === 'text'
+		? (() => {
+				const [start, end] = anchorsInOrder(value, projection);
+				return { start, end, collapsed: projection.isCollapsed, reversed: projection.isReversed };
+			})()
+		: value.kind === 'blocks'
+			? { blocks: [...value.ids] }
+			: value.kind === 'atom'
+				? { atom: value.atomId, block: value.blockId }
+				: null;

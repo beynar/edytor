@@ -1,23 +1,3 @@
-/**
- * Suggestions (site `editor/suggestions`): content proposed at a position —
- * AI output, a completion, a collaborator's edit to review — in one list,
- * each one view-local or shared (`shared`).
- *
- * - **View-local** (the default): shown only in this view until accepted.
- *   Session state: nothing reaches the document, its history, presence,
- *   `onChange` or another view before `accept()`, one command
- *   (`acceptSuggestion`: admission, hooks, one transaction, one undo step)
- *   placing the content as a paste places it (`flow.place`, `flow.slot`,
- *   `flow.inline`). Anchored by block ids (a text range by its anchors): it
- *   survives selection changes and edits elsewhere, and is dropped when its
- *   block dies.
- * - **Shared** (with the shared suggestions plugin,
- *   `plugins/suggestions/shared.svelte.ts`, `sugg.*`): in the document, so
- *   every replica sees it and its author is known. The plugin adds them and
- *   lists them here (`shared`, the port it sets).
- *
- * The layer owns the list; the surface renders it.
- */
 import { DEV } from 'esm-env';
 import type { BlockId, DocAnchor, OpResult } from '../crdt/index.js';
 import type { Flow, FlowLine, FlowTarget } from '../crdt/flow.js';
@@ -29,7 +9,7 @@ import { textToBlocks } from '../clipboard/textBlocks.js';
 import { selectedMembers, viewOf } from '../selection/visibility.js';
 import { project, textSelection } from './selection.js';
 import { cloneJson, jsonBlockToSpec, type JSONBlock } from '../utils/json.js';
-import { id as mint } from '../utils.js';
+import { getOr, id as mint } from '../utils.js';
 
 /** A text range, by its anchors (a text selection's). */
 export type SuggestionRange = { readonly anchor: DocAnchor; readonly focus: DocAnchor };
@@ -72,7 +52,7 @@ export type SuggestionsAt = {
 	/** It removes only blocks that hold nothing (an empty line): the preview shows in their place. */
 	readonly inPlace: boolean;
 };
-/** The block's `data-edytor-suggestion-replaced` (`empty`: folded, the preview stands in its place). */
+
 export const replacedMark = ({ replaced, inPlace }: SuggestionsAt) =>
 	replaced ? (inPlace ? 'empty' : '') : null;
 
@@ -88,12 +68,9 @@ const place = (): Place => ({
 	inPlace: false
 });
 const NONE: SuggestionsAt = Object.freeze(place());
-
-/** The block positions, in the order a position names its side. */
 const SIDES = ['after', 'before', 'inside', 'end'] as const;
-/** The side and block a block position names (none: a `replace`). */
 const sideOf = (at: ResolvedAt) => {
-	const side = SIDES.find((side) => side in at);
+	const side = SIDES.find((s) => s in at);
 	return side && ([side, (at as Record<typeof side, BlockId>)[side]] as const);
 };
 
@@ -108,7 +85,6 @@ export class Suggestion {
 	#content = $state.raw<readonly JSONBlock[]>([]);
 	#status = $state<SuggestionStatus>('ready');
 	#layer: Suggestions;
-	/** The kind a string's paragraphs take: the anchor's parent's default child. */
 	#kind: string;
 	#onRetry: SuggestionOptions['onRetry'];
 
@@ -233,15 +209,8 @@ export class Suggestions {
 	#list = $state.raw<readonly Suggestion[]>([]);
 	/** Bumped by every change of a suggestion (and of the document's): the surface's passes re-run. */
 	revision = $state(0);
-	/**
-	 * @internal The shared suggestions plugin's part (`createSharedSuggestionsPlugin`):
-	 * the list with the shared ones after this view's own.
-	 */
-	shared: ((mine: readonly Suggestion[]) => readonly AnySuggestion[]) | undefined;
-
 	/** @internal */
-	constructor(readonly edytor: Edytor) {}
-
+	shared: ((mine: readonly Suggestion[]) => readonly AnySuggestion[]) | undefined;
 	/** Every suggestion, view-local and shared, oldest first (reactive). */
 	get list(): readonly AnySuggestion[] {
 		return this.shared?.(this.#list) ?? this.#list;
@@ -257,210 +226,194 @@ export class Suggestions {
 	 * block, a block that holds no children (`inside` a void or a code line),
 	 * or no selection (`replace: 'selection'` with none).
 	 */
-	add = (at: SuggestionAt, content?: SuggestionContent, options: SuggestionOptions = {}) => {
-		const resolved = this.resolve(at);
-		const { facade, document } = this.edytor;
-		const anchor = this.#blocks(resolved)[0]!;
-		const parent = 'inside' in resolved ? anchor : (facade.parentOf(anchor) ?? null);
-		const kind = document.defaultChild(
-			parent === null ? null : (facade.blockTypeOf(parent) ?? null)
-		);
-		const status = options.status ?? (content === undefined ? 'streaming' : 'ready');
-		const suggestion = new Suggestion(this, resolved, kind, options, status);
-		this.#list = [...this.#list.filter((s) => s.id !== suggestion.id), suggestion];
-		if (content !== undefined) suggestion.update(content);
-		this.revision++;
-		return suggestion;
-	};
-
+	add!: (at: SuggestionAt, content?: SuggestionContent, options?: SuggestionOptions) => Suggestion;
 	/** Discard every suggestion. */
-	clear = () => {
-		this.#list = [];
-		this.revision++;
-	};
-
+	clear!: () => void;
 	/** @internal Drop `suggestion` from the list. */
-	drop = (suggestion: Suggestion) => {
-		if (!this.#list.includes(suggestion)) return;
-		this.#list = this.#list.filter((s) => s !== suggestion);
-		this.revision++;
-	};
-
+	drop!: (suggestion: Suggestion) => void;
 	/** After a commit: a suggestion whose block (or range) died is dropped. */
-	prune = () => {
-		if (!this.#list.length) return;
-		const kept = this.#list.filter((s) => this.#alive(s.at));
-		if (kept.length !== this.#list.length) {
-			this.#list = kept;
-			this.revision++;
-		}
-	};
-
-	/** Where suggestions show, by block (reactive; follows the document while any is listed). */
-	#places = $derived.by(() => {
-		const places = new Map<BlockId, Place>();
-		if (!this.#list.length) return places;
-		void this.edytor.valueRevision;
-		const at = (id: BlockId) => places.get(id) ?? places.set(id, place()).get(id)!;
-		for (const s of this.#list) {
-			const { at: where } = s;
-			const named = sideOf(where);
-			if (named) {
-				const [side, id] = named;
-				at(id)[side].push(s);
-				// Blocks past the first follow the block, as accepting places them.
-				if (side === 'end' && s.content.length > 1) at(id).after.push(s);
-			} else if ('replace' in where) {
-				const ids = this.#blocks(where);
-				if (Array.isArray(where.replace)) {
-					const inPlace = ids.every((id) => this.edytor.idToBlock.get(id)?.isEmpty);
-					for (const id of ids) Object.assign(at(id), { replaced: true, inPlace });
-				}
-				const last = ids.toSorted(this.edytor.facade.compare).at(-1);
-				if (last) at(last).after.push(s);
-			}
-		}
-		return places;
-	});
-
+	prune!: () => void;
 	/** The suggestions shown at block `id`. */
-	at = (id: BlockId): SuggestionsAt => this.#places.get(id) ?? NONE;
-
-	/**
-	 * Sibling blocks `ids` in the flow with the suggestions shown before and
-	 * after each, then those shown inside `parent` (its last children): `ids`
-	 * itself while none is listed, so a children list reads one fact.
-	 * @internal
-	 */
-	around = (ids: readonly BlockId[], parent?: BlockId): readonly (BlockId | Suggestion)[] => {
-		const places = this.#places;
-		if (!places.size) return ids;
-		const flow: (BlockId | Suggestion)[] = [];
-		for (const id of ids) {
-			const place = places.get(id);
-			if (place) flow.push(...place.before, id, ...place.after);
-			else flow.push(id);
-		}
-		if (parent !== undefined) flow.push(...(places.get(parent)?.inside ?? []));
-		return flow;
-	};
-
+	at!: (id: BlockId) => SuggestionsAt;
+	/** @internal */
+	around!: (ids: readonly BlockId[], parent?: BlockId) => readonly (BlockId | Suggestion)[];
 	/**
 	 * The one command (`acceptSuggestion`) that writes a suggestion: refused
 	 * by a readonly view or a vetoing hook (the suggestion stays); else the
 	 * content goes in with fresh ids, the suggestion goes, and the caret ends
 	 * the content.
 	 */
-	accept = (suggestion: Suggestion): OpResult => {
-		const { edytor } = this;
-		if (!suggestion.live) return REFUSED;
-		const { at } = suggestion;
-		const flow: Flow = { lines: suggestion.content.map((block) => jsonBlockToSpec(block, true)) };
-		const range =
-			'replace' in at && !Array.isArray(at.replace)
-				? this.#range(at.replace as SuggestionRange)
-				: null;
-		const view = viewOf(edytor);
-		let ids: readonly BlockId[] = [];
-		const place = (target: FlowTarget, lines = flow) => {
-			const plan = edytor.facade.prepare.insertFlow(target, lines, view);
-			ids = plan.ids;
-			return plan;
+	accept!: (suggestion: Suggestion) => OpResult;
+	/** @internal */
+	resolve!: (at: SuggestionAt) => ResolvedAt;
+
+	/** @internal */
+	constructor(readonly edytor: Edytor) {
+		const rangeOf = ({ anchor, focus }: SuggestionRange) => {
+			const { start, end } = project(textSelection(anchor, focus), edytor.facade);
+			return start && end ? { start, end } : null;
 		};
-		/** The flow's plan, or for a text range its deletion's (the flow is placed at its caret). */
-		const prepare = (): Prepared => {
-			if (range) return edytor.facade.prepare.replaceRange(range.start, range.end, view);
-			return place(this.#target(at, flow));
+		const blocksOf = (at: ResolvedAt): BlockId[] => {
+			const named = sideOf(at);
+			if (named) return [named[1]];
+			const { replace } = at as { replace: readonly BlockId[] | SuggestionRange };
+			if (Array.isArray(replace)) return [...replace];
+			const r = rangeOf(replace as SuggestionRange);
+			return r ? [r.start.block, r.end.block] : [];
 		};
-		const target = this.#blocks(at)[0];
-		const block = (target && edytor.idToBlock.get(target)) || edytor.root!;
-		const payload = { suggestion: { id: suggestion.id, at, content: suggestion.content } };
-		const out = edytor.dispatcher.dispatch(
-			'acceptSuggestion',
-			payload,
-			{ block },
-			(_payload, plan = prepare()) => {
-				/** Write a stage in the command; answers the caret it decides. */
-				const write = (plan: Prepared) => {
-					if (!('writes' in plan) || !plan.at) return null;
-					edytor.dispatcher.write(plan);
-					return plan.at;
-				};
-				const caret = write(plan);
-				return range && caret ? write(place(caret)) : caret;
-			},
-			prepare
-		);
-		if (out === undefined || (out === null && edytor.dispatcher.last?.status === 'refused'))
-			return REFUSED;
-		this.drop(suggestion);
-		if (out) edytor.dispatcher.caret(out);
-		const status = edytor.dispatcher.last?.status === 'applied' ? 'applied' : 'noop';
-		return { status, ids: status === 'applied' ? ids : [] };
-	};
-
-	/** The flow target of a block position (at an `end`, the first block's content joins the text). */
-	#target = (at: ResolvedAt, flow: Flow): FlowTarget => {
-		const { facade } = this.edytor;
-		const [side, id] = sideOf(at) ?? [];
-		if (side === 'end') {
-			const [first, ...rest] = flow.lines;
-			if (first)
-				flow.lines = [
-					{ id: first.id, content: first.content, children: first.children } as FlowLine,
-					...rest
-				];
-			return { block: id!, offset: facade.displayLength(id!) };
-		}
-		if (!id) return { replace: (at as { replace: readonly BlockId[] }).replace };
-		if (side === 'inside') return { slot: { parent: id, index: facade.childrenIds(id).length } };
-		const { parent, index } = facade.positionOf(id) ?? { parent: null, index: 0 };
-		return { slot: { parent, index: index + (side === 'after' ? 1 : 0) } };
-	};
-
-	/** A range's endpoints in document order, or null when one no longer resolves. */
-	#range = ({ anchor, focus }: SuggestionRange) => {
-		const { start, end } = project(textSelection(anchor, focus), this.edytor.facade);
-		return start && end ? { start, end } : null;
-	};
-
-	/** The blocks a position names (a range: its endpoints' blocks). */
-	#blocks = (at: ResolvedAt): BlockId[] => {
-		const named = sideOf(at);
-		if (named) return [named[1]];
-		const { replace } = at as { replace: readonly BlockId[] | SuggestionRange };
-		if (Array.isArray(replace)) return [...replace];
-		const range = this.#range(replace as SuggestionRange);
-		return range ? [range.start.block, range.end.block] : [];
-	};
-
-	#alive = (at: ResolvedAt) => {
-		const blocks = this.#blocks(at);
-		return blocks.length > 0 && blocks.every((id) => this.edytor.facade.isVisibleBlock(id));
-	};
-
-	/** @internal `at` resolved: a selection read, a position checked (throws when it names nothing shown). */
-	resolve = (at: SuggestionAt): ResolvedAt => {
-		const { edytor } = this;
-		const fail = (why: string): never => {
-			throw new RangeError(`[edytor] suggestions.add: ${why}`);
+		const alive = (at: ResolvedAt) => {
+			const ids = blocksOf(at);
+			return ids.length > 0 && ids.every((id) => edytor.facade.isVisibleBlock(id));
 		};
-		let resolved: ResolvedAt;
-		if ('replace' in at && at.replace === 'selection') {
-			const { value, projection } = edytor.selection;
-			if (value.kind === 'blocks') resolved = { replace: selectedMembers(edytor).map((b) => b.id) };
-			else if (value.kind === 'text' && !projection.isCollapsed)
-				resolved = { replace: { anchor: value.anchor, focus: value.focus } };
-			else {
-				const block = value.kind === 'atom' ? value.blockId : projection.start?.block;
-				resolved = block ? { after: block } : fail(DEV ? 'no selection to replace' : '');
+		const places = $derived.by(() => {
+			const map = new Map<BlockId, Place>();
+			if (!this.#list.length) return map;
+			void edytor.valueRevision;
+			const at = (id: BlockId) => getOr(map, id, place);
+			for (const s of this.#list) {
+				const where = s.at;
+				const named = sideOf(where);
+				if (named) {
+					at(named[1])[named[0]].push(s);
+					if (named[0] === 'end' && s.content.length > 1) at(named[1]).after.push(s);
+				} else if ('replace' in where) {
+					const ids = blocksOf(where);
+					if (Array.isArray(where.replace)) {
+						const inPlace = ids.every((id) => edytor.idToBlock.get(id)?.isEmpty);
+						for (const id of ids) Object.assign(at(id), { replaced: true, inPlace });
+					}
+					const last = ids.toSorted(edytor.facade.compare).at(-1);
+					if (last) at(last).after.push(s);
+				}
 			}
-		} else resolved = at as ResolvedAt;
-		if (!this.#alive(resolved)) fail(DEV ? 'the position names no shown block' : '');
-		if ('inside' in resolved) {
-			const probe = edytor.facade.prepare.insertBlocks({ parent: resolved.inside, index: 0 }, []);
-			if (!('writes' in probe)) fail(DEV ? `block "${resolved.inside}" holds no children` : '');
-		}
-		return resolved;
-	};
+			return map;
+		});
+
+		const drop = (s: Suggestion) => {
+			if (!this.#list.includes(s)) return;
+			this.#list = this.#list.filter((x) => x !== s);
+			this.revision++;
+		};
+		const resolve = (at: SuggestionAt): ResolvedAt => {
+			const fail = (why: string): never => {
+				throw new RangeError(`[edytor] suggestions.add: ${why}`);
+			};
+			let resolved: ResolvedAt;
+			if ('replace' in at && at.replace === 'selection') {
+				const { value, projection } = edytor.selection;
+				if (value.kind === 'blocks') resolved = { replace: selectedMembers(edytor).map((b) => b.id) };
+				else if (value.kind === 'text' && !projection.isCollapsed)
+					resolved = { replace: { anchor: value.anchor, focus: value.focus } };
+				else {
+					const block = value.kind === 'atom' ? value.blockId : projection.start?.block;
+					resolved = block ? { after: block } : fail(DEV ? 'no selection to replace' : '');
+				}
+			} else resolved = at as ResolvedAt;
+			if (!alive(resolved)) fail(DEV ? 'the position names no shown block' : '');
+			if ('inside' in resolved && !('writes' in edytor.facade.prepare.insertBlocks({ parent: resolved.inside, index: 0 }, [])))
+				fail(DEV ? `block "${resolved.inside}" holds no children` : '');
+			return resolved;
+		};
+		this.resolve = resolve;
+		this.drop = drop;
+		this.add = (at, content, options = {}) => {
+			const resolved = resolve(at);
+			const { facade, document } = edytor;
+			const anchor = blocksOf(resolved)[0]!;
+			const parent = 'inside' in resolved ? anchor : (facade.parentOf(anchor) ?? null);
+			const kind = document.defaultChild(
+				parent === null ? null : (facade.blockTypeOf(parent) ?? null)
+			);
+			const s = new Suggestion(
+				this,
+				resolved,
+				kind,
+				options,
+				options.status ?? (content === undefined ? 'streaming' : 'ready')
+			);
+			this.#list = [...this.#list.filter((x) => x.id !== s.id), s];
+			if (content !== undefined) s.update(content);
+			this.revision++;
+			return s;
+		};
+		this.clear = () => {
+			this.#list = [];
+			this.revision++;
+		};
+		this.prune = () => {
+			if (!this.#list.length) return;
+			const kept = this.#list.filter((s) => alive(s.at));
+			if (kept.length !== this.#list.length) {
+				this.#list = kept;
+				this.revision++;
+			}
+		};
+		this.at = (id) => places.get(id) ?? NONE;
+		this.around = (ids, parent) => {
+			if (!places.size) return ids;
+			const flow: (BlockId | Suggestion)[] = [];
+			for (const id of ids) {
+				const p = places.get(id);
+				if (p) flow.push(...p.before, id, ...p.after);
+				else flow.push(id);
+			}
+			if (parent !== undefined) flow.push(...(places.get(parent)?.inside ?? []));
+			return flow;
+		};
+		this.accept = (s) => {
+			if (!s.live) return REFUSED;
+			const { at } = s;
+			const { facade, dispatcher } = edytor;
+			const flow: Flow = { lines: s.content.map((b) => jsonBlockToSpec(b, true)) };
+			const range =
+				'replace' in at && !Array.isArray(at.replace) ? rangeOf(at.replace as SuggestionRange) : null;
+			const view = viewOf(edytor);
+			let ids: readonly BlockId[] = [];
+			const placeFlow = (target: FlowTarget) => {
+				const plan = facade.prepare.insertFlow(target, flow, view);
+				ids = plan.ids;
+				return plan;
+			};
+			const targetOf = (): FlowTarget => {
+				const [side, id] = sideOf(at) ?? [];
+				if (side === 'end') {
+					const [first, ...rest] = flow.lines;
+					if (first)
+						flow.lines = [
+							{ id: first.id, content: first.content, children: first.children } as FlowLine,
+							...rest
+						];
+					return { block: id!, offset: facade.displayLength(id!) };
+				}
+				if (!id) return { replace: (at as { replace: readonly BlockId[] }).replace };
+				if (side === 'inside') return { slot: { parent: id, index: facade.childrenIds(id).length } };
+				const { parent, index } = facade.positionOf(id) ?? { parent: null, index: 0 };
+				return { slot: { parent, index: index + (side === 'after' ? 1 : 0) } };
+			};
+			const prepare = (): Prepared =>
+				range ? facade.prepare.replaceRange(range.start, range.end, view) : placeFlow(targetOf());
+			const target = blocksOf(at)[0];
+			const block = (target && edytor.idToBlock.get(target)) || edytor.root!;
+			const out = dispatcher.dispatch(
+				'acceptSuggestion',
+				{ suggestion: { id: s.id, at, content: s.content } },
+				{ block },
+				(_p, plan = prepare()) => {
+					const write = (pl: Prepared) => {
+						if (!('writes' in pl) || !pl.at) return null;
+						dispatcher.write(pl);
+						return pl.at;
+					};
+					const caret = write(plan);
+					return range && caret ? write(placeFlow(caret)) : caret;
+				},
+				prepare
+			);
+			if (out === undefined || (out === null && dispatcher.last?.status === 'refused')) return REFUSED;
+			drop(s);
+			if (out) dispatcher.caret(out);
+			const status = dispatcher.last?.status === 'applied' ? 'applied' : 'noop';
+			return { status, ids: status === 'applied' ? ids : [] };
+		};
+	}
 }

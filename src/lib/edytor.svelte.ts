@@ -80,8 +80,8 @@ import { Keymap, type HotKey, type HotKeyCombination } from './session/keymap.js
 import { TRANSACTION } from './constants.js';
 import type { InlineBlock } from './block/inlineBlock.svelte.js';
 import { Dispatcher } from './session/commands.js';
-import { History } from './session/history.js';
-import { DataWrites } from './session/props.js';
+import { createHistory } from './session/history.js';
+import { createDataWrites, type DataWrites } from './session/props.js';
 import { kindCatalogue, kindCommand, UNKNOWN_KIND, type KindRow } from './kinds.js';
 import {
 	clearDomSelection,
@@ -250,7 +250,7 @@ export class Edytor {
 		return this.facade.docData();
 	};
 	/** @internal The view's property writes (`session/props`): the data proxies' one queue. */
-	readonly dataWrites: DataWrites = new DataWrites(this);
+	readonly dataWrites: DataWrites = createDataWrites(this);
 	#dataProxy?: EdytorDocData;
 	/**
 	 * The document's properties, as plain state: reactive at any depth, and
@@ -407,7 +407,7 @@ export class Edytor {
 	move = (request: BlockMoveRequest): Block[] => move(this, request);
 
 	/** @internal This view's history (the named exception to commands through the dispatcher): bare engine undo/redo, one restorer. */
-	readonly history = new History(this);
+	readonly history = createHistory(this);
 
 	/**
 	 * Undo/redo through THIS view: the only history entry points that restore

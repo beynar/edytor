@@ -22,18 +22,29 @@ export type HtmlParser = new () => {
 	parseFromString(html: string, type: 'text/html'): { body: Node | null };
 };
 
+/** Element and text nodes by their type, not their realm: a server parser's nodes are not this global's. */
 const isElement = (node: Node | null | undefined): node is HTMLElement => node?.nodeType === 1;
 type Values = Record<string, SerializableContent>;
 type Line = { type?: string; data?: Values; content: JSONContentPart[]; children?: Line[] };
+/** A kind claiming an element; `lines`: a container whose default child takes each text line. */
 type Claim = { type: string; kind: BlockForms; data: Values; lines?: string };
+/**
+ * Where inline content goes: the line being read, and how a void kind's
+ * element met inside it (an `<img>`, at any depth of inline markup) ends it
+ * (`flow.html.void`).
+ */
 type Cursor = { line: () => Line; apart: (element: HTMLElement, claim: Claim) => void };
 
+/** Never content: their text is code, metadata or form state. */
 const SKIP =
 	/^(script|style|template|noscript|svg|math|iframe|object|embed|canvas|video|audio|img|input|button|select|textarea|head|title|meta|link|base)$/;
+/** HTML's block-level elements: they start a line (a kind's tag does too). */
 const BLOCK =
 	/^(address|article|aside|blockquote|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hgroup|hr|li|main|nav|ol|p|pre|section|table|tbody|td|tfoot|th|thead|tr|ul)$/;
+/** An alt made of emoji only (with their joiners, variation selectors and skin tones). */
 const EMOJI_ALT =
 	/^(?:[\p{Extended_Pictographic}\p{Regional_Indicator}\s]|\u200d|\ufe0f|\u20e3|\p{Emoji_Modifier})+$/u;
+/** Tags that carry no meaning of their own: a kind rendering one is not found by it. */
 const GENERIC = /^(div|span)$/;
 
 const sizeOf = (img: HTMLElement, side: 'width' | 'height') => {
@@ -42,11 +53,19 @@ const sizeOf = (img: HTMLElement, side: 'width' | 'height') => {
 	);
 	return m ? Number(m[1]) : undefined;
 };
+/**
+ * An inline glyph image (`flow.html.glyph`): an emoji drawn as an image (an
+ * emoji-only alt, an `emoji` class or `data-emoji`, as X, Gmail, Slack and
+ * WordPress write them), or an image no larger than a glyph (an icon, an
+ * email's tracking pixel). It is text, its `alt`, never a block.
+ */
 const isGlyph = (node: Node): boolean => {
 	if (!isElement(node) || node.localName !== 'img') return false;
 	const alt = node.getAttribute('alt')?.trim() ?? '';
 	if (
-		(alt && EMOJI_ALT.test(alt) && /[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(alt)) ||
+		(alt &&
+			EMOJI_ALT.test(alt) &&
+			/[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(alt)) ||
 		/emoji/i.test(node.className) ||
 		node.hasAttribute('data-emoji')
 	)
@@ -55,6 +74,12 @@ const isGlyph = (node: Node): boolean => {
 	return sides.length > 0 && sides.every((n) => n <= 32);
 };
 
+/**
+ * The tag a kind writes for `data`: its export form's first tag, else its
+ * element's, else its content element's. A generic one (`div`, `span`) is
+ * none: an export form written as one (a callout's `<div data-edytor-callout>`)
+ * is found by its `parse` hook only.
+ */
 export const tagOf = (type: string, kind: BlockForms, data: Values) => {
 	const { html, element, contentElement } = kind;
 	if (typeof html === 'string') return html;
@@ -74,6 +99,20 @@ export const tagOf = (type: string, kind: BlockForms, data: Values) => {
 	return undefined;
 };
 
+/**
+ * External HTML as lines (JSON blocks; a line without a `type` is its
+ * parent's default child): `parser` parses (inert: no script
+ * runs, nothing loads), and the tag tables are the records inverted — a
+ * catalogue kind's tag per preset (a content-less container takes its
+ * default child's tag, one child per text line), a value-less mark's
+ * `tag`, and each record's `parse` hook first (aliases, sanitized values).
+ * A void kind with a `parse` hook (an image, an embed, a video) is found
+ * by its hook only, and a void takes only its `figcaption`'s text; an
+ * `iframe`, `video` or `audio` no hook claims carries nothing. An atom
+ * kind's `parse` hook claims inline elements (an equation's `<math>`): the
+ * atom, never its text. Unknown
+ * elements degrade to text runs; whitespace collapses as HTML renders it. `null` when the HTML carries nothing (`flow.shape`).
+ */
 export const linesOfHtml = (
 	kinds: ImportKinds,
 	html: string | undefined,
@@ -141,7 +180,8 @@ export const linesOfHtml = (
 		if (node.localName === 'br') return text(at.line(), '\n', m, true);
 		const inner = { ...m };
 		for (const [name, mk] of marks) {
-			const v = mk.parse?.(node) ?? (!mk.attributes && mk.tag === node.localName ? true : undefined);
+			const v =
+				mk.parse?.(node) ?? (!mk.attributes && mk.tag === node.localName ? true : undefined);
 			if (v != null && v !== false) inner[name] = v;
 		}
 		for (const child of node.childNodes) inline(child, at, inner, pre || node.localName === 'pre');
@@ -195,7 +235,9 @@ export const linesOfHtml = (
 		}
 		if (claim?.kind.rendersContent === false) {
 			const children = linesOf(el, kinds.document.defaultChild(claim.type));
-			return [{ type: claim.type, data: claim.data, content: [], ...(children.length && { children }) }];
+			return [
+				{ type: claim.type, data: claim.data, content: [], ...(children.length && { children }) }
+			];
 		}
 		const wraps = (e: HTMLElement) => [...e.children].some(isBlock);
 		if (!claim && wraps(el)) return linesOf(el, type);
@@ -221,7 +263,13 @@ export const linesOfHtml = (
 			const nc = isElement(node) ? kindOf(node) : undefined;
 			if (nc?.kind.void) at.apart(node as HTMLElement, nc);
 			else if (!isBlock(node)) inline(node, at, {}, pre);
-			else if (!led && !current.content.length && !current.children?.length && !nc && !wraps(node)) {
+			else if (
+				!led &&
+				!current.content.length &&
+				!current.children?.length &&
+				!nc &&
+				!wraps(node)
+			) {
 				led = true;
 				for (const child of node.childNodes) inline(child, at, {}, pre);
 			} else (current.children ??= []).push(...blockOf(node, childType, nc));
@@ -236,10 +284,13 @@ export const linesOfHtml = (
 	if (!body) return null;
 	const lines = linesOf(body, undefined);
 	const carries = (l: Line): boolean =>
-		l.content.length > 0 || Boolean(l.children?.some(carries)) || Boolean(l.type && blocks.get(l.type)?.void);
+		l.content.length > 0 ||
+		Boolean(l.children?.some(carries)) ||
+		Boolean(l.type && blocks.get(l.type)?.void);
 	return lines.some(carries) ? (lines as JSONBlock[]) : null;
 };
 
+/** External HTML as a flow (the paste's): {@link linesOfHtml}, with the browser's parser. */
 export const flowOfHtml = (kinds: ImportKinds, html: string | undefined): Flow | null => {
 	const lines = linesOfHtml(kinds, html);
 	return lines ? { lines: lines.map((l) => jsonBlockToSpec(l, true)) } : null;

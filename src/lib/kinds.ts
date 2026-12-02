@@ -50,6 +50,7 @@ export const kindCatalogue = (blocks: Map<string, BlockDefinition>): KindRow[] =
 		}))
 	);
 
+/** A label's or keyword's words: lowercase, hyphens dropped (`To-do` reads `todo`). */
 const wordsOf = (v: string) => v.replace(/-/g, '').toLowerCase().split(/\s+/).filter(Boolean);
 
 /**
@@ -70,7 +71,9 @@ export const matchesQuery = (
 			(rest.startsWith(wanted[i]!) && from(i + 1, j, rest.slice(wanted[i]!.length))) ||
 			words
 				.slice(j)
-				.some((w, k) => w.startsWith(wanted[i]!) && from(i + 1, j + k + 1, w.slice(wanted[i]!.length)));
+				.some(
+					(w, k) => w.startsWith(wanted[i]!) && from(i + 1, j + k + 1, w.slice(wanted[i]!.length))
+				);
 		return from(0, 0, '');
 	};
 	return [label, ...keywords].some((v) => fits(wordsOf(v)));
@@ -88,7 +91,17 @@ export const convertibleKinds = (edytor: Edytor): KindRow[] =>
 export const turnCommands = (edytor: Edytor, blocks: Block[]): KindRow[] =>
 	[...edytor.commands.values()].flatMap((c) =>
 		c.turnsInto?.(blocks)
-			? [{ id: c.id, label: c.label, icon: c.icon, keywords: c.keywords, value: { type: '' }, replaces: false, command: c }]
+			? [
+					{
+						id: c.id,
+						label: c.label,
+						icon: c.icon,
+						keywords: c.keywords,
+						value: { type: '' },
+						replaces: false,
+						command: c
+					}
+				]
 			: []
 	);
 
@@ -99,7 +112,12 @@ export const turnCommands = (edytor: Edytor, blocks: Block[]): KindRow[] =>
  * block, at least two).
  */
 export const wrappable = (edytor: Edytor, blocks: Block[], kind?: string, columns?: number) =>
-	'writes' in edytor.facade.prepare.wrapInLayout(blocks.map((b) => b.id), kind, columns);
+	'writes' in
+	edytor.facade.prepare.wrapInLayout(
+		blocks.map((b) => b.id),
+		kind,
+		columns
+	);
 
 /**
  * Wrap `blocks` in a new layout of `columns` items (default one per block),
@@ -109,13 +127,24 @@ export const wrappable = (edytor: Edytor, blocks: Block[], kind?: string, column
  * it applied.
  */
 export const wrapBlocks = (edytor: Edytor, blocks: Block[], kind?: string, columns?: number) => {
-	if (!blocks.length || edytor.wrapInLayout(blocks.map((b) => b.id), kind, columns).status !== 'applied')
+	if (
+		!blocks.length ||
+		edytor.wrapInLayout(
+			blocks.map((b) => b.id),
+			kind,
+			columns
+		).status !== 'applied'
+	)
 		return false;
 	const live = blocks.flatMap((b) => edytor.idToBlock.get(b.id) ?? []);
 	edytor.selection.select(blockSelection(live.sort(edytor.compareBlocks).map((b) => b.id)));
 	return true;
 };
 
+/**
+ * The kind `block` shows as: its own, or an item's list's `itemKind` (a
+ * `list-item` of an `ordered-list` is a numbered item).
+ */
 const shownKind = (block: Block) => block.list?.definition.itemKind ?? block.type;
 
 /**
@@ -151,6 +180,11 @@ export const kindLabel = (edytor: Edytor, block: Block | null | undefined): stri
 	return words.charAt(0).toUpperCase() + words.slice(1);
 };
 
+/**
+ * Whether converting `block` loses nothing: it has no children, and no
+ * content (text or inline atoms) but what the pending lead (a slash query)
+ * removes with it. Turn into and the horizontal rule share it.
+ */
 export const holdsNothing = (edytor: Edytor, block: Block) => {
 	if (block.hasChildren) return false;
 	const removed = (edytor.dispatcher.pendingLead?.writes ?? []).reduce(
@@ -160,7 +194,23 @@ export const holdsNothing = (edytor: Edytor, block: Block) => {
 	return edytor.facade.displayLength(block.id) <= removed;
 };
 
-export const placing = (block: Block, payload: Partial<JSONBlock>, after: boolean, next: string) => {
+/**
+ * The plan putting `payload` (a kind, `block`'s own when it names none) at
+ * `block`'s place: `block` retyped in place or, `after`, the payload
+ * inserted right after it, where its kind fits (the
+ * document's `liftOut`: a list holds only its items, so an item leaves its
+ * list, and a block inserted after one splits the list there). A kind
+ * rendering no content (a divider) holds no caret: block `next`, of the
+ * default kind where it lands, follows it. An emptied document's line
+ * creates them. Turn into and the horizontal rule share it,
+ * and prepare it from the payload hooks leave.
+ */
+export const placing = (
+	block: Block,
+	payload: Partial<JSONBlock>,
+	after: boolean,
+	next: string
+) => {
 	const { facade, document } = block.edytor;
 	const value = { ...payload, type: payload.type ?? block.type };
 	const { parent } = facade.landingOf(block.id, value.type, after);
@@ -270,6 +320,11 @@ export const convertBlocks = (edytor: Edytor, blocks: Iterable<Block>, row: Kind
 	return applied.some(Boolean);
 };
 
+/**
+ * A row as a command on the selection: the caret's block, or every block
+ * of a block selection or of a text range (`convertedBlocks`; a kind that
+ * replaces content converts only the block holding the selection's start).
+ */
 export const kindCommand = (edytor: Edytor, row: KindRow): EditorCommand => ({
 	id: row.id,
 	label: row.label,

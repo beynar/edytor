@@ -1291,19 +1291,7 @@ export type Destination = {
 // session/commands.d.ts
 export declare class Dispatcher {
     #private;
-    private edytor;
     get last(): CommandResult | null;
-    private active;
-    private running;
-    private kind;
-    private applied;
-    private depth;
-    private replacing;
-    private queue;
-    private current;
-    private leading;
-    private patched;
-    private untracked;
     outside: <T>(body: () => T) => T;
     permits: () => boolean;
     run: <T>(kind: string, body: () => T) => T | undefined;
@@ -1318,11 +1306,6 @@ export declare class Dispatcher {
         taken: boolean;
     };
     caret: (caret: Caret | DocPosition | null | undefined, ops?: () => OpResult) => OpResult | undefined;
-    private policy;
-    private decide;
-    private settle;
-    private replace;
-    private steps;
 }
 ```
 
@@ -1835,31 +1818,30 @@ export type EdytorProps = {
 // selection/selection.svelte.d.ts
 export declare class EdytorSelection {
     #private;
-    private edytorOnSelectionChange?;
     edytor: Edytor;
     get focusedBlocks(): ReadonlySet<Block>;
     get selectedBlocks(): ReadonlySet<Block>;
     get selectedMembers(): Block[];
     selectedInlineBlock: SvelteSet<InlineBlock>;
     get value(): SelectionValue;
-    constructor(edytor: Edytor, edytorOnSelectionChange?: ((selection: EdytorSelection) => void) | undefined);
     get projection(): SelectionProjection;
-    select: (next: SelectionValue) => void;
     get caret(): Caret | null;
-    setCaret: (caret: Caret | null | undefined) => void;
     get pending(): PendingMarks | undefined;
-    stage: (pending: Marks | undefined) => void;
-    textValue: (startText: Text, yStart: number, endText?: Text, yEnd?: number, isReversed?: boolean, startAffinity?: "left" | "right") => SelectionValue;
     get dragging(): boolean;
+    select: (next: SelectionValue) => void;
+    setCaret: (caret: Caret | null | undefined) => void;
+    stage: (pending: Marks | undefined) => void;
+    textValue: (startText: Text, yStart: number, endText?: Text, yEnd?: number, isReversed?: boolean, startAffinity?: 'left' | 'right') => SelectionValue;
     clearInlineBlockSelection: () => void;
     selectInlineBlock: (inlineBlock: InlineBlock, from?: AtomSide) => void;
-    createTextAnchor: (text: Text, offset: number, affinity?: "left" | "right") => TextAnchor | null;
+    createTextAnchor: (text: Text, offset: number, affinity?: 'left' | 'right') => TextAnchor | null;
     resolveTextAnchor: (anchor: TextAnchor) => {
         text: Text;
         offset: number;
     } | null;
     displayable: (id: string) => boolean;
     rtl: (text: Text) => boolean;
+    constructor(edytor: Edytor, edytorOnSelectionChange?: (selection: EdytorSelection) => void);
 }
 ```
 
@@ -2177,10 +2159,7 @@ export type FlowView = RangeView & {
 ```ts
 // session/handles.d.ts
 export declare class Handles {
-    #private;
-    private edytor;
     readonly root: Block;
-    constructor(edytor: Edytor);
     block: (id: string) => Block;
     get: (id: string) => Block | undefined;
     has: (id: string) => boolean;
@@ -2190,6 +2169,7 @@ export declare class Handles {
     parts: (id: string) => readonly Part[];
     prune: (change: DocChange) => void;
     clear: () => void;
+    constructor(edytor: Edytor);
 }
 ```
 
@@ -3013,13 +2993,13 @@ export type OrderPolicy = {
 ```ts
 // surface/overlay.d.ts
 export declare class Overlay {
-    #private;
     layer: HTMLElement | null;
     observe: (node: Element) => () => void;
-    add: (measure: Measure) => () => undefined;
+    add: (measure: Measure) => () => void;
     invalidate: () => void;
     mount: <Props extends Record<string, unknown>>(component: Component<Props>, props: Props, name: string, zIndex: number, measure: (host: HTMLElement, origin: DOMRect) => (() => void) | void) => () => void;
     attach: (host: HTMLElement) => () => void;
+    constructor();
 }
 ```
 

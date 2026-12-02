@@ -13,6 +13,13 @@ import {
 	getPreviousWordStartOffset
 } from '$lib/text/wordBoundary.js';
 
+/**
+ * Merge `from` into a collapsed toggle's header `into`, as the key's merge:
+ * one plan that deletes the seam from the header's end to `from`'s start,
+ * the hidden body outside it (`del.range.hidden-body`). `from`'s children
+ * take its slot, still displayed, and its content joins the header; a veto
+ * refuses all of it. Nothing when the document refuses the merge (an island).
+ */
 const mergeIntoHeader = (edytor: Edytor, from: Block, into: Block, backward: boolean) => {
 	const { facade, dispatcher } = edytor;
 	const [end, start] = [into.lastText, from.firstText];
@@ -23,9 +30,18 @@ const mergeIntoHeader = (edytor: Edytor, from: Block, into: Block, backward: boo
 			{ block: from.id, offset: start.segStart },
 			viewOf(edytor)
 		);
-	dispatcher.plan(backward ? 'mergeBackward' : 'mergeForward', [backward ? from.id : into.id], seam, backward ? from : into);
+	dispatcher.plan(
+		backward ? 'mergeBackward' : 'mergeForward',
+		[backward ? from.id : into.id],
+		seam,
+		backward ? from : into
+	);
 };
 
+/**
+ * Delete at the caret's text edge, one character inside it: the inline
+ * atom beside the edge, else the character, the caret staying at its side.
+ */
 export const deleteInText = (
 	edytor: Edytor,
 	text: Text,
@@ -98,7 +114,8 @@ const deleteContentBackward = (edytor: Edytor, snapshot: Attempt) => {
 	const inCol = !!parent && !parent.isRoot && facade.isLayoutItem(parent.id);
 	const last = !!at && at.index === facade.childrenIds(at.parent).length - 1;
 	if (parent !== root && last && !island && !inCol) {
-		if (edytor.unNestBlock(block.id).status === 'applied') edytor.selection.selectText(block.firstText, 0);
+		if (edytor.unNestBlock(block.id).status === 'applied')
+			edytor.selection.selectText(block.firstText, 0);
 		return;
 	}
 	if (island && island.children.length === 1)
@@ -119,18 +136,41 @@ const deleteContentBackward = (edytor: Edytor, snapshot: Attempt) => {
 	else if (prev === parent) caretAt(edytor, block.firstText, 0);
 };
 
+/**
+ * The caret's line edge in one direction (`del.unit.soft-line`): a soft line
+ * ends at the nearest `\n` of the block's texts, a hard line at the block's
+ * edge. Visual wraps stay browser-owned.
+ */
 const lineEdge = (text: Text, at: number, back: boolean, soft: boolean): [Text, number] => {
 	const texts = text.parent.content.filter((p): p is Text => p instanceof Text);
 	const own = texts.findIndex((p) => p.id === text.id);
 	for (let i = own; ; i += back ? -1 : 1) {
 		const v = texts[i]!.stringContent;
 		const from = i === own ? at : back ? v.length : 0;
-		const k = !soft || (back && from === 0) ? -1 : back ? v.lastIndexOf('\n', from - 1) : v.indexOf('\n', from);
+		const k =
+			!soft || (back && from === 0)
+				? -1
+				: back
+					? v.lastIndexOf('\n', from - 1)
+					: v.indexOf('\n', from);
 		if (k >= 0) return [texts[i]!, back ? k + 1 : k];
 		if (back ? i === 0 : i === texts.length - 1) return [texts[i]!, back ? 0 : v.length];
 	}
 };
 
+/**
+ * The model command of a delete intent. A block selection: every delete key
+ * (a word or line chord too) deletes the blocks as Backspace does —
+ * `onDeleteSelectedBlocks` first, children promoted (a drag or composition
+ * fragment is not a key). A range: the document's range deletion (a forward
+ * one needs its text). A collapsed caret: the intent's unit (`del.unit.*`),
+ * whose extent the model owns — a character; a word run from the caret's own
+ * text, the caret's line to either side, or the whole block, deleted as one
+ * range, the caret at its start; a cut, drag or composition fragment deletes
+ * nothing. A unit with nothing of the caret's own text in its direction
+ * (next to an inline atom, at the block's edge) is the neighbour, deleted
+ * like a character (atom, merge, unnest).
+ */
 export const runBeforeInputDeleteCommand = (edytor: Edytor, snapshot: Attempt) => {
 	edytor.projector.deleted(snapshot);
 	const { inputType, startText: text, yStart } = snapshot;
@@ -138,7 +178,8 @@ export const runBeforeInputDeleteCommand = (edytor: Edytor, snapshot: Attempt) =
 	const back = !unit || dir === 'back';
 	if (edytor.selection.selectedBlocks.size && !/^delete(ByDrag|ByComposition)$/.test(inputType))
 		return deleteSelectedBlocks(edytor);
-	if (!snapshot.isCollapsed) return void ((back || text) && deleteSelectedRange(edytor, { selection: snapshot }));
+	if (!snapshot.isCollapsed)
+		return void ((back || text) && deleteSelectedRange(edytor, { selection: snapshot }));
 	if (!unit || !text) return;
 	const byChar = () =>
 		back ? deleteContentBackward(edytor, snapshot) : deleteContentForward(edytor, snapshot);
@@ -146,7 +187,10 @@ export const runBeforeInputDeleteCommand = (edytor: Edytor, snapshot: Attempt) =
 	const [first, last] = [text.parent.firstText!, text.parent.lastText!];
 	const edge: [Text, number] =
 		unit === 'word'
-			? [text, (back ? getPreviousWordStartOffset : getNextWordEndOffset)(text.stringContent, yStart)]
+			? [
+					text,
+					(back ? getPreviousWordStartOffset : getNextWordEndOffset)(text.stringContent, yStart)
+				]
 			: lineEdge(text, yStart, back, unit === 'soft');
 	const [from, to]: [Text, number][] =
 		unit === 'line'

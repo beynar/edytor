@@ -9,7 +9,6 @@
 	import { branded } from '../brand.js';
 	import type { Edytor } from '$lib/edytor.svelte.js';
 	import { presetId } from '$lib/kinds.js';
-	import type { Text } from '$lib/text/text.svelte.js';
 	import type { SerializableContent } from '$lib/utils/json.js';
 	import type { HotKey } from '$lib/session/keymap.js';
 	import {
@@ -191,10 +190,7 @@
 		['mod+shift+x', 'strike'],
 		['mod+shift+h', 'color', 'red']
 	];
-	const TOOLBAR_MARKS: readonly [
-		'bold' | 'italic' | 'underline' | 'strike' | 'code',
-		string
-	][] = [
+	const TOOLBAR_MARKS: readonly ['bold' | 'italic' | 'underline' | 'strike' | 'code', string][] = [
 		['bold', 'B'],
 		['italic', 'I'],
 		['underline', 'U'],
@@ -291,7 +287,9 @@
 				if (change.operation === 'setBlockType') {
 					const [, type] = change.payload;
 					retyping =
-						DISCLOSURES.has(type) && !DISCLOSURES.has(change.block.type) && !change.block.hasChildren
+						DISCLOSURES.has(type) &&
+						!DISCLOSURES.has(change.block.type) &&
+						!change.block.hasChildren
 							? change.block.id
 							: null;
 				}
@@ -340,7 +338,9 @@
 				listen(node, 'click', (event: MouseEvent) => {
 					if (!event.metaKey && !(event.ctrlKey && !edytor.keymap.isMac)) return;
 					const anchor =
-						event.target instanceof Element ? event.target.closest('a[href][data-edytor-mark]') : null;
+						event.target instanceof Element
+							? event.target.closest('a[href][data-edytor-mark]')
+							: null;
 					const href = anchor && node.contains(anchor) && anchor.getAttribute('href');
 					if (!href) return;
 					event.preventDefault();
@@ -350,7 +350,9 @@
 				const { inputType, data } = e;
 				if (inputType in nativeFormatMarks)
 					prevent(() =>
-						operations.setMarkAtRange(nativeFormatMarks[inputType as keyof typeof nativeFormatMarks])
+						operations.setMarkAtRange(
+							nativeFormatMarks[inputType as keyof typeof nativeFormatMarks]
+						)
 					);
 				else if (inputType === 'formatRemove') prevent(() => operations.removeAllMarksAtRange());
 				else if (inputType === 'formatFontColor' || inputType === 'formatBackColor') {
@@ -474,9 +476,7 @@
 					container: true,
 					body: true,
 					snippet: calloutIcon || emptyBody ? calloutOwn : callout,
-					presets: [
-						{ label: kinds.callout, icon: '✦', keywords: ['note', 'tip'], data: { icon } }
-					],
+					presets: [{ label: kinds.callout, icon: '✦', keywords: ['note', 'tip'], data: { icon } }],
 					...calloutWrite((data) => iconOf(data, edytor)),
 					menu: (block) => {
 						const picker = calloutPickers.get(edytor);

@@ -6,8 +6,10 @@ import { REFUSED } from '../crdt/doc/plan.js';
 import { id } from '../utils.js';
 import { asBlockSpec } from '../utils/json.js';
 
+/** A virtual paragraph's id (materialized blocks keep theirs): what a peer's caret names. */
 export const isVirtualId = (value: string): boolean => value.startsWith('v_');
 
+/** The document as a view reads it: `virtual()` names the shown virtual paragraph, if any. */
 export type ViewDoc = DocFacade & { virtual: () => BlockId | null };
 
 export const virtualLens = (

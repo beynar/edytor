@@ -3,30 +3,82 @@ import { ATTRIBUTION_ROOT } from '../schema.js';
 import { blockAttributionOf, type BlockAttribution } from './block.js';
 
 export { ATTRIBUTION_ROOT };
+/**
+ * Origin of the profile writes this module performs on its own
+ * (`setProfile`; the binding joins the transaction of the replica's first
+ * write, whatever its origin). Kept out of undo capture; tooling classifies
+ * it as bookkeeping.
+ */
 export const ATTRIBUTION_ORIGIN = Symbol('edytor.attribution');
 export const ACTOR_PREFIX = 'u/';
 export const CLIENT_PREFIX = 'c/';
 
+/** The stable application-level author identity (mirrors `DocumentActor`). */
 export type AttributionActor = { id: string; name?: string; color?: string };
+/** Replicated actor profile record payload (`u/` values). */
 export type ActorProfile = { name?: string; color?: string };
 
+/**
+ * The document-level attribution surface. `actors`/`actorOf`/`block`
+ * read replicated doc state directly — they resolve remote-applied
+ * records identically and stay correct as old replicas append records.
+ */
 export type DocumentAttribution = {
+	/**
+	 * actorId → profile — the replicated actor dictionary (`u/` records): the
+	 * actors whose replicas wrote, each published with its replica's first
+	 * write (or `setProfile`).
+	 */
 	readonly actors: ReadonlyMap<string, ActorProfile>;
+	/**
+	 * Resolve an item's inserting replica (clientID) to an actor id (`c/`
+	 * records). A replica's binding is written with its first write, so every
+	 * client id that wrote a struct resolves; one that never wrote does not.
+	 */
 	actorOf(client: number): string | undefined;
+	/**
+	 * Re-publish the local actor's profile record (`u/<actorId>` — LWW), a
+	 * write of this replica (its binding goes with it, as with any first
+	 * write). Attribution is never relabeled: historical records keep the
+	 * stable actor id; only the resolvable profile changes.
+	 */
 	setProfile(profile: ActorProfile): void;
+	/**
+	 * Compact per-block attribution for `blockId`
+	 * (`{createdBy, contributors, lastChangedBy}` — durable actor ids,
+	 * never replica clientIDs), or `undefined` for system/foreign blocks
+	 * that carry no record. O(1) per call; reads replicated state directly
+	 * so remote-applied attribution resolves identically.
+	 *
+	 * `contributors` is block-identity LINEAGE — actors who committed an
+	 * edit addressing this block id, plus the pre-split snapshot a
+	 * split/merge copies to siblings. It is not authorship of the text
+	 * currently rendered in the block: a concurrent split can carry an
+	 * actor's atoms into a sibling the actor never addressed. Do not
+	 * present it as "written by" for visible text.
+	 */
 	block(blockId: string): BlockAttribution | undefined;
 };
 
 export type AttributionController = {
+	/** The public read surface handed to `EdytorDocument.attribution`. */
 	readonly view: DocumentAttribution;
+	/** Re-publish the local actor's profile record (`u/<actorId>` LWW). */
 	setProfile(profile: ActorProfile): void;
+	/** Release the controller; `setProfile` becomes a no-op. Reads stay live. */
 	destroy(): void;
 };
 
+/** The actor each attached document's replica writes for (its attribution controller's). */
 const localActors = new WeakMap<object, string>();
 const nonEmpty = (v: unknown): string | undefined =>
 	typeof v === 'string' && v.length > 0 ? v : undefined;
 
+/**
+ * The actor `doc`'s own replica writes for: its binding (`c/<clientID>`),
+ * else, before its first write, the actor its attribution controller was
+ * attached with (`undefined`: a raw doc). The provider's `saved` reads it.
+ */
 export const writerOf = (doc: EngineDoc): string | undefined => {
 	const bound = (doc as { share?: Map<string, unknown> }).share?.has(ATTRIBUTION_ROOT)
 		? doc.get(ATTRIBUTION_ROOT).getAttr(`${CLIENT_PREFIX}${doc.clientID}`)
@@ -42,8 +94,15 @@ export const sanitizeProfile = (value: unknown): ActorProfile => {
 	return out;
 };
 
+/** The display profile of `actor`: its name and color, those it has. */
 export const profileOf = (actor: AttributionActor): ActorProfile => sanitizeProfile(actor);
 
+/**
+ * Bind the attribution service to a concrete engine — same injection
+ * pattern as `bindEdytorDoc`/`bindDocument`. Lifecycle is owned by the
+ * calling document: one controller per `EdytorDocument`, attached in the
+ * constructor, released on destroy.
+ */
 export const bindAttribution = (_Y: EngineApi) => {
 	const attach = (doc: EngineDoc, opts: { actor: AttributionActor }): AttributionController => {
 		const actor = opts.actor;

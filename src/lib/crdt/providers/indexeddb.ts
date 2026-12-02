@@ -45,12 +45,17 @@ type IdbPersistenceLike = {
 
 export type IndexeddbPersistenceOptions = {
 	awareness?: Awareness;
+	/** Stay off the BroadcastChannel room (no cross-tab sync): storage only. */
 	disableBc?: boolean;
 };
 
 export type IndexeddbProvider = ReturnType<typeof bindIndexeddbProvider>;
+/** Instance type of the bound provider class. */
 export type IndexeddbPersistenceApi = InstanceType<IndexeddbProvider['IndexeddbPersistence']>;
 
+/**
+ * Bind the IndexedDB persistence provider to the vendored v14 engine module.
+ */
 export const bindIndexeddbProvider = (Y: EngineApi) => {
 	const syncProtocol: SyncProtocol = bindSync(Y);
 	const room = bindRoomProtocol<IndexeddbPersistence>(syncProtocol, {
@@ -151,7 +156,11 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 		disableBc: boolean;
 		_ownsAwareness: boolean;
 		_bcSubscriber!: (data: ArrayBuffer | Uint8Array, origin: unknown) => void;
-		messageHandlers: Record<number, RoomMessageHandler<IndexeddbPersistence>> = room.messageHandlers;
+		get synced(): boolean {
+			return this.hasSynced;
+		}
+		messageHandlers: Record<number, RoomMessageHandler<IndexeddbPersistence>> =
+			room.messageHandlers;
 
 		constructor(name: string, doc: YDoc, options: IndexeddbPersistenceOptions = {}) {
 			super();
@@ -214,9 +223,6 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 			doc.on('destroy', onDocDestroy);
 		}
 
-		get synced(): boolean {
-			return this.hasSynced;
-		}
 		readMessage = (buf: Uint8Array, emitSynced: boolean): encoding.Encoder =>
 			room.readMessage(this, buf, emitSynced);
 		broadcastMessage(buf: Uint8Array) {
@@ -236,7 +242,10 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 			if (onDocDestroy) this.doc.off('destroy', onDocDestroy);
 			this.disconnectBc();
 			if (this._ownsAwareness) this.awareness.destroy();
-			return this._db.then((db) => void db.close(), () => {});
+			return this._db.then(
+				(db) => void db.close(),
+				() => {}
+			);
 		}
 	}
 

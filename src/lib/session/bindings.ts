@@ -21,6 +21,11 @@ import {
 import { shown } from '$lib/selection/visibility.js';
 import type { HotKey } from './keymap.js';
 
+/**
+ * Remove the selected inline atom as one command: the caret lands where
+ * the atom was; a printable key types `value` there. Answers whether an atom
+ * was selected.
+ */
 export const replaceSelectedAtom = (edytor: Edytor, value = '') => {
 	const selected = edytor.selection.inlineBlockDeletionTarget;
 	if (!selected) return false;
@@ -36,6 +41,7 @@ export const replaceSelectedAtom = (edytor: Edytor, value = '') => {
 	return true;
 };
 
+/** The selection is the editor's own: an inline atom or blocks (no DOM range shows it). */
 const owned = ({ selection }: Edytor) =>
 	selection.selectedBlocks.size > 0 || selection.inlineBlockDeletionTarget !== null;
 
@@ -44,7 +50,17 @@ const history =
 	({ edytor, prevent }) =>
 		prevent(() => (dir === 'undo' ? edytor.historyUndo() : edytor.historyRedo()));
 
+/**
+ * Block-selection keys walk the document order with the island seal,
+ * past a collapsed toggle's hidden body.
+ */
 const SEALED = { sealed: true } as const;
+/**
+ * The next block a block-selection key steps onto: the next shown block in
+ * document order (`shown`, sealed), past a layout and its columns, which show
+ * no line and no highlight of their own (Notion): a selection holding every
+ * block of a layout stands for it (`liftLayouts`).
+ */
 const stepOnto = (block: Block, dir: Dir) => {
 	const { facade } = block.edytor;
 	const step = dir > 0 ? 'blockAfter' : 'blockBefore';
@@ -54,6 +70,7 @@ const stepOnto = (block: Block, dir: Dir) => {
 	return next;
 };
 
+/** Move a single block selection to its sealed neighbour in document order. */
 const moveBlockSelection =
 	(dir: Dir): HotKey =>
 	({ edytor, prevent }) => {
@@ -67,6 +84,15 @@ const moveBlockSelection =
 const arrowUp = vertical(-1, moveBlockSelection(-1));
 const arrowDown = vertical(1, moveBlockSelection(1));
 
+/**
+ * Shift+ArrowUp/Down over a block selection. Its first member is the
+ * anchor and its last the focus (insertion order): a key moving the focus
+ * back toward the anchor shrinks the selection, otherwise it extends past
+ * the selection's edge in document order, one block at a time — a
+ * parent and its children are separate members (`sel.blocks.exact`).
+ * Without a block selection the editor owns vertical extension (Shift+ArrowDown
+ * at the end of a text right before a void selects the void).
+ */
 const extend =
 	(dir: Dir): HotKey =>
 	({ edytor, prevent }) => {
@@ -95,6 +121,12 @@ const extend =
 		});
 	};
 
+/**
+ * Tab / Shift+Tab, with `allowNesting`: nest or unnest the selected block, or the caret's block.
+ * Selected blocks, or the blocks a text range spans, move one level per
+ * group of siblings, a selected block's selected descendants with it, as
+ * one command; the selection stays (its anchors moved with the blocks).
+ */
 const nest =
 	(operation: 'nestBlock' | 'unNestBlock'): HotKey =>
 	({ edytor, prevent }) =>
@@ -131,11 +163,17 @@ const nest =
 			else if (at) caretAt(edytor, block.content[at.text.index] as Text, at.offset);
 		});
 
+/**
+ * Backspace/Delete over an editor-owned selection: the selected atom, or
+ * the selected blocks (the caret lands at the end of the block before them).
+ * The command runs the hooks and authors its caret; the projector displays it.
+ */
 const deleteSelection: HotKey = ({ edytor, prevent }) => {
 	if (edytor.selection.inlineBlockDeletionTarget) prevent(() => replaceSelectedAtom(edytor));
 	else if (edytor.selection.selectedBlocks.size) prevent(() => deleteSelectedBlocks(edytor));
 };
 
+/** An Emacs kill (ctrl+h/d/k): a delete intent, or the owned selection's delete. */
 const kill =
 	(inputType: (projection: Edytor['selection']['projection']) => string): HotKey =>
 	(payload) => {

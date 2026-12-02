@@ -10,6 +10,11 @@ import { getOr } from '../utils.js';
 export type TextRunItem = { text: string; marks?: Record<string, unknown> };
 export type { Part as ContentPart } from '../crdt/parts.js';
 
+/**
+ * A text segment's items as `JSONText` runs (`text.value`): empty items
+ * dropped, adjacent runs with the same marks joined, each run's marks a
+ * copy (none when it has no mark).
+ */
 export const segmentJSON = (items: readonly TextRunItem[]): JSONText[] => {
 	const out: JSONText[] = [];
 	for (const { text, marks = {} } of items) {
@@ -26,6 +31,7 @@ export const segmentJSON = (items: readonly TextRunItem[]): JSONText[] => {
 
 const ROOT = partsOf([]);
 
+/** The destination right after `block` among its siblings (`after: false`, right before it). */
 export const siblingSlot = (block: Block, after = true): Destination => {
 	const parent = block.parent;
 	return {

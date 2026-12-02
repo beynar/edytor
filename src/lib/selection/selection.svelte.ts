@@ -76,6 +76,11 @@ export type Caret = { block: Block; offset: number };
 /** A text range's endpoints and the texts it covers, in text-segment offsets. @internal */
 export type TextRange = RangeEndpoints & { texts: Text[] };
 
+/**
+ * Whether a DOM selection runs backward (focus before anchor in document
+ * order), comparing boundary points — a focus on an ancestor element of the
+ * anchor (`(textElement, childCount)`) is after it.
+ */
 export const isBackward = ({
 	anchorNode,
 	anchorOffset,
@@ -98,6 +103,7 @@ export const isBackward = ({
 	}
 };
 
+/** A text suggestion's preview at a DOM point: around it, or the child at either side of it. */
 const overlayAt = (node: Node | null, offset: number): HTMLElement | null => {
 	const own = getElementFromNode(node)?.closest<HTMLElement>(SYNTHETIC_TEXT_OVERLAY_SELECTOR);
 	if (own || !(node instanceof Element)) return own ?? null;
@@ -110,6 +116,7 @@ const overlayAt = (node: Node | null, offset: number): HTMLElement | null => {
 	return null;
 };
 
+/** The one inline atom between the end of `start` and the start of `end`, in one block. */
 const atomBetween = (start: Text, end: Text | null, yStart: number, yEnd: number) => {
 	if (!end || start.parent !== end.parent || yStart !== start.length || yEnd !== 0) return null;
 	const content = start.parent.content;
@@ -118,6 +125,7 @@ const atomBetween = (start: Text, end: Text | null, yStart: number, yEnd: number
 	return part instanceof InlineBlock ? part : null;
 };
 
+/** One block's membership of the selected and focused sets, as its own two signals. */
 class Membership {
 	selected = $state(false);
 	focused = $state(false);
@@ -150,8 +158,16 @@ export class EdytorSelection {
 	/** @internal */
 	inlineBlockDeletionTarget: InlineBlock | null = null;
 	/** @internal */
+	/**
+	 * Set for the synchronous window of THIS view's history command
+	 * (`session/history`): the replay commits under the history's origin, so
+	 * the remote-apply and repair restores stand aside — the view's recorded
+	 * value is selected right after.
+	 * @internal
+	 */
 	expectHistoryRestore = false;
 	/** @internal */
+	/** @internal The selection under a pointer: a press, its drag and its release. */
 	readonly pointer: SelectionPointer;
 	/**
 	 * The selection: a value — none, a text range of two anchors,
@@ -163,14 +179,32 @@ export class EdytorSelection {
 	}
 	#value = $state.raw<SelectionValue>(noSelection);
 	/** @internal */
+	/** @internal Advanced by every `select()`. */
 	epoch = 0;
 	/** @internal */
+	/**
+	 * Advanced by every `select()` that did not come from the DOM: the
+	 * projector displays the current value after the flush.
+	 * @internal
+	 */
 	request = $state(0);
 	/** @internal */
+	/** @internal The last display request came from a user-input frame: the display may scroll. */
 	scrollOnDisplay = false;
 	/** @internal */
+	/** @internal The intent serial (gestures but `input`) when the last display was requested. */
 	requestSerial = 0;
 	/** @internal */
+	/**
+	 * The block selection value over which the DOM caret was put — a primary
+	 * pointer press in the editor, or a foreign `selectionchange` (a script's,
+	 * no gesture) showing a collapsed caret in it (the block selection itself
+	 * ignores both): a
+	 * collapsed DOM caret a paste finds over it is the user's only then
+	 * (`onPaste`), never the one a browser makes up at the editable's start
+	 * when the block selection shows no DOM range (for the paste's own keys).
+	 * @internal
+	 */
 	placedOver: SelectionValue | null = null;
 
 	/** The projection of the current value at the current document version. */
@@ -179,11 +213,13 @@ export class EdytorSelection {
 		return project(this.#value, this.edytor.facade);
 	}
 	/** @internal */
+	/** @internal The mark-edge side the DOM showed the current caret with (`marksForInsertion`). */
 	get edge(): EdgeSide | undefined {
 		return this.#getEdge();
 	}
 	#getEdge!: () => EdgeSide | undefined;
 	/** @internal */
+	/** @internal Focus is in a void block's own `input` or `textarea`. */
 	get voidField(): boolean {
 		return (
 			this.projection.voidRoot !== null &&
@@ -197,7 +233,8 @@ export class EdytorSelection {
 	 */
 	get caret(): Caret | null {
 		const { start, isCollapsed, kind } = this.projection;
-		const block = kind === 'text' && isCollapsed && start ? this.edytor.idToBlock.get(start.block) : undefined;
+		const block =
+			kind === 'text' && isCollapsed && start ? this.edytor.idToBlock.get(start.block) : undefined;
 		return block ? { block, offset: start!.offset } : null;
 	}
 	/** The marks the next insertion at the caret takes (values kept). */
@@ -215,8 +252,19 @@ export class EdytorSelection {
 	}
 
 	/** @internal */
+	/**
+	 * The text segment and the offset in it that a projection point shows
+	 * (`block.textAtOffset`, the one offset → segment mapper).
+	 * @internal
+	 */
 	textAt!: (point: SelectionPoint | null | undefined) => SelectionInsertionTarget | null;
 	/** @internal */
+	/**
+	 * A projection's endpoints in text segments (`textAt`) and the texts it
+	 * covers (an atom's: the texts on its two sides): what the text-handle
+	 * operations take.
+	 * @internal
+	 */
 	textRange!: (projection?: SelectionProjection) => TextRange;
 	/**
 	 * Replace the selection with `next` (none, a text range of two anchors,
@@ -225,6 +273,13 @@ export class EdytorSelection {
 	 */
 	select!: (next: SelectionValue) => void;
 	/** @internal */
+	/**
+	 * The one commit point: replaces the value, advances the epoch and
+	 * applies every side effect once — the selected, atom and focused sets
+	 * (hooks and attributes), and, when the value changed, presence and `onSelectionChange`.
+	 * `surface` carries the mark-edge side the value was observed with.
+	 * @internal
+	 */
 	commit!: (
 		next: SelectionValue,
 		cause?: SelectCause,
@@ -239,12 +294,27 @@ export class EdytorSelection {
 	/** Stage (or, with `undefined`, clear) the caret's pending marks: a new value, same anchors. */
 	stage!: (pending: Marks | undefined) => void;
 	/** @internal */
+	/**
+	 * Keep `block`'s membership as its own signals (a rendered block's
+	 * attachment): `isSelected` and `isFocused` then follow only its changes.
+	 * Created outside any reactive read — a signal a reaction creates is not
+	 * its dependency — and answered only when there.
+	 * @internal
+	 */
 	keep!: (block: Block) => Membership | undefined;
 	/** @internal */
+	/** Whether `block` is in the selected set (reactive: follows that block's membership). @internal */
 	isSelected!: (block: Block) => boolean;
 	/** @internal */
+	/** Whether `block` is in the focused set (reactive: follows that block's membership). @internal */
 	isFocused!: (block: Block) => boolean;
 	/** @internal */
+	/**
+	 * A text value from block-offset points (an inline atom counting 1): the
+	 * start binds right (boundary inserts stay outside), the end and a caret
+	 * bind left; `none` when the start does not anchor (the root, an unknown block).
+	 * @internal
+	 */
 	valueAt!: (
 		start: SelectionPoint,
 		end?: SelectionPoint,
@@ -265,8 +335,24 @@ export class EdytorSelection {
 		startAffinity?: 'left' | 'right'
 	) => SelectionValue;
 	/** @internal */
+	/**
+	 * Select from `start` to `end` (block offsets, a caret by default;
+	 * `isReversed` makes the end the anchor), else the seam of the start's
+	 * block. The projector displays it after the flush.
+	 * @internal
+	 */
 	selectAt!: (start: SelectionPoint, end?: SelectionPoint, isReversed?: boolean) => void;
 	/** @internal */
+	/**
+	 * Select from `yStart` of `startText` to `yEnd` of `endText` (a caret by
+	 * default; endpoints in document order, `isReversed` makes the end the
+	 * anchor; offsets clamped to each text). The anchors are minted now from
+	 * each text's block record, live or not — the atoms of a text that died
+	 * to a merge live on in the block that claimed them, so resolution follows
+	 * them — else the selection lands at the seam of the start's block. The
+	 * projector displays it after the flush.
+	 * @internal
+	 */
 	selectText!: (
 		startText: Text | null | undefined,
 		yStart: number,
@@ -275,10 +361,19 @@ export class EdytorSelection {
 		isReversed?: boolean
 	) => void;
 	/** @internal */
+	/**
+	 * Select `block`'s lines (Mod+A, a triple click): from its first shown
+	 * line's start to its last's end (a list's items, a code block's lines),
+	 * the start bound left so text typed before it stays inside. A block that
+	 * shows no line keeps the current value.
+	 * @internal
+	 */
 	selectLines!: (block: Block | null | undefined) => void;
 	/** @internal */
+	/** @internal Ask the projector to display the current value after the flush. */
 	display!: () => void;
 	/** @internal */
+	/** @internal The mark-edge side a display showed the current value with. */
 	observed!: (surface: { edge?: EdgeSide }) => void;
 	/** @internal */
 	destroy!: () => void;
@@ -292,10 +387,18 @@ export class EdytorSelection {
 	/** @internal */
 	getTextOfNode: (node: Node | null, offset?: number) => Text | null;
 	/** @internal */
+	/** @internal The block whose element holds `node`, in this editor. */
 	getBlockOfNode!: (node: Node | null) => Block | null;
 	/** @internal */
 	init!: () => void;
 	/** @internal */
+	/**
+	 * One classifier (the projector): an echo or a DOM state older than a
+	 * display still to land is ignored, and so is a move while a composition
+	 * session is live (the IME's; the session's end displays); drift is
+	 * displayed again; a foreign write or intent is adopted.
+	 * @internal
+	 */
 	onSelectionChange!: () => void;
 	/** @internal */
 	applySelectionSnapshot!: (
@@ -303,6 +406,12 @@ export class EdytorSelection {
 		options?: { restoreNormalizedDomRange?: boolean }
 	) => void;
 	/** @internal */
+	/**
+	 * Whether the live model selection was derived from a node-bound
+	 * native range — the shape whose Shift+Arrow extension is
+	 * engine-defined and therefore intercepted by the hotkey layer.
+	 * @internal
+	 */
 	hasNativeNodeSelection!: () => boolean;
 	/**
 	 * Anchor a text position into the BACKING text that owns the atom at
@@ -325,14 +434,29 @@ export class EdytorSelection {
 	/** The text's computed direction (a Surface fact): arrow and word keys are visual. */
 	rtl!: (text: Text) => boolean;
 	/** @internal */
+	/**
+	 * Post-mirror-flush repair of the endpoints this view did not author
+	 * (a command that declared its result selection authors its own), through
+	 * `select()`. Text endpoints follow their anchors by projection; what is
+	 * repaired is a range whose content died (a caret at that point) and a
+	 * value that no longer resolves: a block set keeps its live
+	 * members, an atom that vanished leaves a caret at its block's start, and
+	 * otherwise the selection lands at the seam of the block it last resolved in
+	 * (`doc/anchors`: the replicated slot, displayable stops only). The model is
+	 * written at once; the projector displays it (also when the text the caret
+	 * was displayed in died while its anchor moved on).
+	 * @internal
+	 */
 	restoreDeadSelectionEndpoints!: () => void;
 	/** @internal */
+	/**
+	 * Anchors from a DOM selection, without selecting them: the projector mints
+	 * an unobserved native move before a transaction it did not issue.
+	 * @internal
+	 */
 	mint!: (snapshot: DomSelectionSnapshot) => SelectionValue | null;
 
-	constructor(
-		edytor: Edytor,
-		edytorOnSelectionChange?: (selection: EdytorSelection) => void
-	) {
+	constructor(edytor: Edytor, edytorOnSelectionChange?: (selection: EdytorSelection) => void) {
 		this.edytor = edytor;
 		const pointer = (this.pointer = createSelectionPointer(this));
 		const members = new WeakMap<Block, Membership>();
@@ -342,7 +466,8 @@ export class EdytorSelection {
 
 		const getText = (this.getTextOfNode = getTextOfNode.bind(this));
 		const getBlock = (this.getBlockOfNode = (node) => edytor.surface.blockOf(node));
-		const textAt = (this.textAt = (p) => (p && edytor.idToBlock.get(p.block)?.textAtOffset(p.offset)) || null);
+		const textAt = (this.textAt = (p) =>
+			(p && edytor.idToBlock.get(p.block)?.textAtOffset(p.offset)) || null);
 		const display = (this.display = () => {
 			this.scrollOnDisplay = edytor.isHandlingUserInput && edytor.suppressCaretScrollDepth === 0;
 			this.requestSerial = edytor.intentSerial;
@@ -383,7 +508,9 @@ export class EdytorSelection {
 					: (caretBeside(block, 'blockAfter') ?? caretBeside(block, 'blockBefore'));
 				return to && createAnchor(to.text, to.offset);
 			};
-			const [first, last] = isReversed ? (['last', 'first'] as const) : (['first', 'last'] as const);
+			const [first, last] = isReversed
+				? (['last', 'first'] as const)
+				: (['first', 'last'] as const);
 			const a = moved(isReversed ? end : start, next.anchor, first);
 			const f = caret ? a : moved(isReversed ? start : end, next.focus, last);
 			return a === next.anchor && f === next.focus
@@ -434,7 +561,9 @@ export class EdytorSelection {
 			sync(this.#selected, blocksOf(value.kind === 'blocks' ? value.ids : []), 'selected');
 			sync(
 				this.#focused,
-				blocksOf(value.kind === 'text' ? proj.blocks : value.kind === 'atom' ? [value.blockId] : []),
+				blocksOf(
+					value.kind === 'text' ? proj.blocks : value.kind === 'atom' ? [value.blockId] : []
+				),
 				'focused'
 			);
 			if (atom !== this.inlineBlockDeletionTarget || (!atom && this.selectedInlineBlock.size)) {
@@ -500,7 +629,11 @@ export class EdytorSelection {
 		const hasNative = (this.hasNativeNodeSelection = () =>
 			surface?.value === this.#value && surface.nodeBound === true);
 		const read = (dom: DomSelectionSnapshot | null) => {
-			if (!dom || !isOwnPoint(edytor.node, dom.anchorNode) || !isOwnPoint(edytor.node, dom.focusNode))
+			if (
+				!dom ||
+				!isOwnPoint(edytor.node, dom.anchorNode) ||
+				!isOwnPoint(edytor.node, dom.focusNode)
+			)
 				return null;
 			const isReversed = isBackward(dom);
 			const ends = ordered(dom, isReversed);
@@ -552,7 +685,8 @@ export class EdytorSelection {
 			const r = edytor.facade?.resolveAnchor(anchor);
 			return r ? textAt({ block: r.blockId, offset: r.offset }) : null;
 		};
-		this.rtl = (text) => !!text.node?.isConnected && getComputedStyle(text.node).direction === 'rtl';
+		this.rtl = (text) =>
+			!!text.node?.isConnected && getComputedStyle(text.node).direction === 'rtl';
 		this.applySelectionSnapshot = (sel, opts = {}) => {
 			if (pointer.dragging && pointer.dragAcross(sel)) return;
 			if (this.#selected.size > 0 && !(pointer.dragging && pointer.across)) return;
@@ -568,7 +702,10 @@ export class EdytorSelection {
 			)
 				return;
 			const { isReversed, startNode, start, endNode, end } = rd;
-			const atom = getInlineBlockInSelectedRange(edytor, rangeCount ? sel!.getRangeAt(0) : undefined);
+			const atom = getInlineBlockInSelectedRange(
+				edytor,
+				rangeCount ? sel!.getRangeAt(0) : undefined
+			);
 			const startText = atom ? null : rd.startText;
 			let endText = startText && rd.endText;
 			const toAtom = (ib: InlineBlock, from?: AtomSide) => {
@@ -592,14 +729,20 @@ export class EdytorSelection {
 			}
 			const rawS = getYIndex(startText, startNode, start);
 			const rawE = isCollapsed ? rawS : getYIndex(endText, endNode, end);
-			const yStart = normalizeUtf16Boundary(startText.stringContent, rawS, isCollapsed ? 'forward' : 'backward');
+			const yStart = normalizeUtf16Boundary(
+				startText.stringContent,
+				rawS,
+				isCollapsed ? 'forward' : 'backward'
+			);
 			let yEnd = isCollapsed
 				? yStart
 				: endText
 					? normalizeUtf16Boundary(endText.stringContent, rawE, 'forward')
 					: rawE;
 			let restore =
-				yStart !== rawS || yEnd !== rawE || (!isCollapsed && startText === endText && yStart === yEnd);
+				yStart !== rawS ||
+				yEnd !== rawE ||
+				(!isCollapsed && startText === endText && yStart === yEnd);
 			if (
 				!isCollapsed &&
 				endText &&
@@ -666,7 +809,9 @@ export class EdytorSelection {
 				dead = value.ids[0] ?? null;
 			} else if (value.kind === 'atom') {
 				if (at) return;
-				const a = facade.isVisibleBlock(value.blockId) ? facade.anchorAt(value.blockId, 0, 'left') : null;
+				const a = facade.isVisibleBlock(value.blockId)
+					? facade.anchorAt(value.blockId, 0, 'left')
+					: null;
 				if (a) return land(textSelection(a));
 				dead = value.blockId;
 			} else if (value.kind === 'text') {

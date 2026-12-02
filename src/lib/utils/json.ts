@@ -422,5 +422,4 @@ export const asContentItem = (part: ContentItem | JSONText | JSONInlineBlock): C
 	'kind' in part ? part : toItem(part, false);
 
 /** A `BlockSpec`, or the `JSONBlock` shape as one (ids kept, minted where missing). */
-export const asBlockSpec = (block: BlockSpec | JSONBlock): BlockSpec =>
-	toSpec(block, false);
+export const asBlockSpec = (block: BlockSpec | JSONBlock): BlockSpec => toSpec(block, false);

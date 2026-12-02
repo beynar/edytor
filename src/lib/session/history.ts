@@ -5,6 +5,7 @@ type Entry = { before: SelectionValue; after?: SelectionValue };
 type StackItem = { meta: Map<string, unknown> };
 
 const KEY = 'edytor:selection';
+/** A stack item's last dispatched write was an insertion (`wrote`): typing may continue it. */
 const INSERTING = 'edytor:inserting';
 const entries = (item: StackItem): Map<unknown, Entry> => {
 	let map = item.meta.get(KEY) as Map<unknown, Entry> | undefined;

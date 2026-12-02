@@ -30,15 +30,28 @@ import {
 	type DropAt
 } from '$lib/session/attempt.js';
 
+/** A kind's fresh data: its first preset's (a new to-do is unchecked). */
 const freshData = (b: Block): NonNullable<JSONBlock['data']> => ({
 	...(b.definition.presets?.[0]?.data ?? {})
 });
+/**
+ * The line Enter starts after `block` (a split's tail, a new sibling): a
+ * list-like kind (`continues`) itself, with fresh data; any other, its
+ * parent's default child.
+ */
 const nextLine = (b: Block): JSONBlock =>
 	b.definition.continues
 		? { type: b.type, data: freshData(b) }
 		: { type: b.edytor.defaultChild(b.parent!) };
+/** The block an operation answered first (inserted, split off), once written. */
 const blockOf = (edytor: Edytor, res: OpResult) => edytor.idToBlock.get(res.ids[0] ?? '');
 
+/**
+ * Type `value` at the insertion target (the selection it replaces removed
+ * first) with the insertion's marks; `. ` after a space or a dot replaces
+ * it (the auto-dot: autocorrect replaces the character before). Answers
+ * where it went.
+ */
 const type = (edytor: Edytor, snapshot: Attempt, value: string) => {
 	const marks = insertionMarks(edytor, snapshot);
 	const target = replaceSelectionForInsertion(edytor, snapshot);
@@ -51,6 +64,12 @@ const type = (edytor: Edytor, snapshot: Attempt, value: string) => {
 	return { text, offset, end: offset + (autoDot ? 1 : value.length) };
 };
 
+/**
+ * Enter or Shift+Enter over a block selection edits the text (Notion): the
+ * caret goes to the end of the first selected block's line and nothing is
+ * removed; over selected voids with no line (dividers), a line after the
+ * last. Answers whether there was a block selection.
+ */
 const editSelectedBlocks = (edytor: Edytor) => {
 	const last = getSelectedBlocksInDocumentOrder(edytor).at(-1);
 	if (!last) return false;
@@ -68,6 +87,12 @@ const editSelectedBlocks = (edytor: Edytor) => {
 	return true;
 };
 
+/**
+ * A soft break; the caret lands after it, or before it (Emacs open-line).
+ * When normalization splits the block on the break (code lines: the break is
+ * gone from its text), "after" is the new block's start and "before" the
+ * source block's trailing edge.
+ */
 export const insertLineBreak = (
 	edytor: Edytor,
 	snapshot: Attempt,
@@ -80,7 +105,9 @@ export const insertLineBreak = (
 	const before = caret === 'before';
 	if (text.stringContent[offset] === '\n') return caretAt(edytor, text, offset + (before ? 0 : 1));
 	const block = text.parent;
-	const line = before ? (block.lastText ?? text) : block.parent?.children[block.index + 1]?.firstText;
+	const line = before
+		? (block.lastText ?? text)
+		: block.parent?.children[block.index + 1]?.firstText;
 	caretAt(edytor, line, before ? (line?.length ?? 0) : 0);
 };
 
@@ -90,6 +117,21 @@ const runPastePlugins = (edytor: Edytor, dataTransfer: DataTransfer, at?: DropAt
 		vetoable((prevent) => p.onPaste?.({ prevent, e: event, ...(at && { at }) }));
 };
 
+/**
+ * A paste occurrence inserts the plain text (or the URI, as a link) the
+ * paste handler left to it. A drop replays the paste pipeline: an embedded Edytor
+ * fragment round-trips (cross-editor drags), files and html route through the
+ * plugin `onPaste` hook (claimed via `prevent`: the recorded veto aborts
+ * this function and is caught by the beforeinput caller), unclaimed
+ * `text/html` is imported, `text/plain` inserts as text and `text/uri-list`
+ * as a link when a `link` mark is registered. Unclaimed files insert nothing
+ * rather than degrading to file-name text. A paste's text takes the caret's
+ * insertion marks and consumes its pending ones, as typing does. A drop over
+ * selected blocks or an atom lands at its point (the declared-range sync
+ * skips a block selection: the DOM caret sits in a selected block), never
+ * over them; the view's own text drag dropped is a move (a copy with Alt) of
+ * its range.
+ */
 const insertPayload = async (edytor: Edytor, snapshot: Attempt) => {
 	const { selection } = edytor;
 	const paste = snapshot.inputType === 'insertFromPaste';
@@ -98,7 +140,10 @@ const insertPayload = async (edytor: Edytor, snapshot: Attempt) => {
 		r && edytor.node?.contains(r.startContainer)
 			? selection.getTextOfNode(r.startContainer, r.startOffset)
 			: null;
-	const point = ptText && { text: ptText, offset: offsetIn(ptText, r!.startContainer, r!.startOffset) };
+	const point = ptText && {
+		text: ptText,
+		offset: offsetIn(ptText, r!.startContainer, r!.startOffset)
+	};
 	const drag = textDragOf(edytor);
 	if (drag?.dropping && snapshot.inputType === 'insertFromDrop') {
 		drag.dropping = false;
@@ -148,13 +193,24 @@ const insertPayload = async (edytor: Edytor, snapshot: Attempt) => {
 	await pasteFlow(edytor, flow, { at, selection: snapshot });
 };
 
+/**
+ * Enter in the middle of a container's header: the children stay with it.
+ * The tail becomes its first child (its default child kind); a closed
+ * toggle's goes to a toggle after it instead. One plan, dispatched as the
+ * `splitBlock` it is.
+ */
 const splitHeader = (block: Block, text: Text, index: number, open: boolean | undefined) => {
 	const { edytor } = block;
 	const inside = open !== false;
 	const tail: SplitTail = inside
 		? { type: edytor.defaultChild(block), data: {} }
 		: { type: block.type, data: freshData(block) };
-	const args: [string, number, string, SplitTail] = [block.id, text.segStart + index, id('b'), tail];
+	const args: [string, number, string, SplitTail] = [
+		block.id,
+		text.segStart + index,
+		id('b'),
+		tail
+	];
 	const prepare = ([bid, off, born, t]: typeof args): Prepared => {
 		const { facade } = edytor;
 		const split = facade.prepare.splitBlock(bid, off, born, t);
@@ -204,7 +260,10 @@ const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
 	}
 	const item = Boolean(current.list);
 	if ((continues || item) && isAtEndOfBlock && isAtStartOfBlock && !current.hasChildren) {
-		if ((item || current.parent?.definition.continues) && edytor.unNestBlock(current.id).status === 'applied')
+		if (
+			(item || current.parent?.definition.continues) &&
+			edytor.unNestBlock(current.id).status === 'applied'
+		)
 			return caretAt(edytor, current.firstText, 0);
 		if (item) return;
 		edytor.setBlock(current.id, { type: defaultBlock, data: {} });
@@ -217,7 +276,9 @@ const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
 			const opened =
 				open === false
 					? edytor.insertBlocks(siblingSlot(current), [sibling])
-					: edytor.insertBlocks({ parent: current.id, index: 0 }, [{ type: edytor.defaultChild(current) }]);
+					: edytor.insertBlocks({ parent: current.id, index: 0 }, [
+							{ type: edytor.defaultChild(current) }
+						]);
 			return caretAt(edytor, blockOf(edytor, opened)?.firstText, 0);
 		}
 		if (current.hasChildren && current.hasContent) {
@@ -247,6 +308,7 @@ const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
 	caretAt(edytor, newBlock?.firstText, 0);
 };
 
+/** The model command for a `beforeinput`, run as one user command (undo policy, prevention scope). */
 export const runBeforeInputCommand = (edytor: Edytor, snapshot: Attempt) =>
 	edytor.dispatcher.run(snapshot.inputType, () => {
 		const { inputType, data } = snapshot;
@@ -272,5 +334,6 @@ export const runBeforeInputCommand = (edytor: Edytor, snapshot: Attempt) =>
 		}
 	});
 
+/** An editing intent at the current selection (a key binding's command): no event to fabricate. */
 export const runIntent = (edytor: Edytor, inputType: string) =>
 	runBeforeInputCommand(edytor, intentSnapshot(edytor, inputType));

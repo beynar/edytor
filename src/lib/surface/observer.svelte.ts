@@ -15,8 +15,18 @@ import { getTextContentOffsetAtPoint, textLeaves } from '../events/domTextOffset
 import { FILLER, rendersMark, type Cell, type Patched, type Replaced } from './cells.js';
 import { getOr } from '../utils.js';
 
+/**
+ * What a text divergence asks for: adopted (`attempt`: claimed by the
+ * browser-owned attempt on its host), the cell restored, or compared again
+ * once a model-owned attempt's window closed.
+ */
 type Verdict = 'adopt' | 'attempt' | 'invert' | 'defer';
+/** Where an adopted edit lands: the block and offset its anchor resolves to now. */
 type Place = { block: string; at: number; remove: number; insert: string };
+/**
+ * A registered element; `owned`: the attributes its render owns (a block's,
+ * `Block.svelte`); `handle`: the text or atom it renders (the one node → handle map).
+ */
 type Entry = {
 	kind: Kind;
 	block: string;
@@ -24,7 +34,13 @@ type Entry = {
 	owned?: () => Owned;
 	handle?: Text | InlineBlock;
 };
+/** A content's last rendered text, and the browser edit seen on it while the model equalled it. */
 type Base = { text: string; edit: { dom: string; anchor: DocAnchor | null } | null };
+/**
+ * A record that removed registered elements or the render's anchors: what it
+ * removed and added, and where; `foreign`: the editor did not write it (taken
+ * outside its own writes, `#own`).
+ */
 type Removal = {
 	parent: Node;
 	nodes: Node[];
@@ -35,6 +51,7 @@ type Removal = {
 };
 type Replacement = { nodes: Node[]; value: string; caret: number | undefined };
 
+/** The empty filler (and the trailing newline's marker). */
 const ZWSP = '\u200B';
 const ATOM = '\uFFFC';
 const IDENTITY_ATTRS = [
@@ -45,12 +62,21 @@ const IDENTITY_ATTRS = [
 	'data-edytor-mark'
 ];
 const IDENTITY = IDENTITY_ATTRS.map((n) => `[${n}]`).join(',');
+/** View-only content the core renders in the host: an `end` ghost text, a block suggestion's preview. */
 const SUGGESTION = '[data-edytor-text-suggestion],[data-edytor-suggestion]';
+/** The rest a live composition merged into its host, rendered after it (`pin.rest`). */
 const REST = '[data-edytor-composition-rest]';
 
+/** The text a cell renders: characters, an atom one unit, fillers stripped. */
 const textOf = (cell: Cell) => ownText(cell.runs, ATOM).replaceAll(ZWSP, '');
+/** Svelte's anchors: comments and empty text nodes are never input and never removed. */
 const isAnchor = (node: Node) => node.nodeType === 8 || (node.nodeType === 3 && !node.nodeValue);
 
+/**
+ * What the browser shows for `text`: its element's text nodes in order (WebKit's
+ * converted-space wrappers read as plain spaces), the empty filler and the
+ * trailing-newline marker stripped.
+ */
 export const readDomText = (text: Text) => {
 	let value = '';
 	for (const leaf of text.node ? textLeaves(text.node) : [])
@@ -71,6 +97,7 @@ export const getCollapsedDomTextSelection = (edytor: Edytor) => {
 	return text?.node ? { text, offset: domOffsetIn(text, node!, sel!.anchorOffset) } : null;
 };
 
+/** A native line break (a diff inserting only newlines at `at`) runs as the key's occurrence. */
 export const lineBreak = async (edytor: Edytor, text: Text, value: string, at: number) => {
 	if (!text.isInDocument) return;
 	const inputType =
@@ -84,6 +111,7 @@ export const lineBreak = async (edytor: Edytor, text: Text, value: string, at: n
 
 const settle = (p: Promise<unknown>[]) => Promise.all(p).then(() => undefined);
 
+/** The collapsed DOM caret's text offset inside `nodes` (a replacement's), if it is there. */
 const caretIn = (nodes: Node[]) => {
 	const sel = nodes[0]!.ownerDocument?.getSelection();
 	let offset = 0;
@@ -125,7 +153,8 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 
 	const update = () => void epoch++;
 	const signal = () => void records++;
-	const liveId = () => (edytor.composition.live ? (edytor.composition.host?.parent.id ?? null) : null);
+	const liveId = () =>
+		edytor.composition.live ? (edytor.composition.host?.parent.id ?? null) : null;
 
 	const near = (node: Node | null): Entry | null | undefined => {
 		for (let at = node; at; at = at.parentNode) {
@@ -175,7 +204,10 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 		const dom = read(id)?.text;
 		if (dom === undefined || dom === text || base.edit?.dom === dom) return;
 		const at = diffText(text, dom)!.at;
-		base.edit = { dom, anchor: edytor.facade.anchorAt(id, at, at < text.length ? 'right' : 'left') };
+		base.edit = {
+			dom,
+			anchor: edytor.facade.anchorAt(id, at, at < text.length ? 'right' : 'left')
+		};
 	};
 
 	const intake = (record: MutationRecord, own: boolean) => {
@@ -291,7 +323,8 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 			const deltas = edytor.deltasOf(t);
 			const shown = deltas.length ? deltas : FILLER;
 			const nodes = [...el.childNodes].filter(
-				(n) => !isAnchor(n) && !(n instanceof Element && n.hasAttribute('data-edytor-trailing-newline'))
+				(n) =>
+					!isAnchor(n) && !(n instanceof Element && n.hasAttribute('data-edytor-trailing-newline'))
 			);
 			if (nodes.length !== shown.length) return true;
 			for (const [i, delta] of shown.entries()) {
@@ -344,7 +377,10 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 		};
 		if (again())
 			setTimeout(() => {
-				if (edytor.intentSerial === serial && !edytor.node?.ownerDocument.getSelection()?.rangeCount)
+				if (
+					edytor.intentSerial === serial &&
+					!edytor.node?.ownerDocument.getSelection()?.rangeCount
+				)
 					again();
 			});
 	};
@@ -370,7 +406,11 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 					counted();
 					if (el === edytor.node) refocus();
 				}
-			} else if (IDENTITY_ATTRS.includes(name) && el.hasAttribute(name) && !el.closest(SUGGESTION)) {
+			} else if (
+				IDENTITY_ATTRS.includes(name) &&
+				el.hasAttribute(name) &&
+				!el.closest(SUGGESTION)
+			) {
 				el.removeAttribute(name);
 				counted();
 			}
@@ -563,7 +603,8 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 		registry.set(node, entry);
 		if (kind === 'text') heal(node as HTMLElement, ownedOf(edytor, node, entry)!);
 		if (kind === 'block') blocks.set(block, node);
-		else if (kind !== 'anchor' && kind !== 'preview') getOr(contents, block, () => new Set()).add(node);
+		else if (kind !== 'anchor' && kind !== 'preview')
+			getOr(contents, block, () => new Set()).add(node);
 		return () => {
 			if (registry.get(node)?.block !== block) return;
 			registry.delete(node);
@@ -638,6 +679,7 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 };
 export type SurfaceObserver = ReturnType<typeof createSurfaceObserver>;
 
+/** The rendered marks (a tag or a snippet) the browser shows at `at` of `text`: the element chain of its node there. */
 const shownMarks = (text: Text, at: number) => {
 	const el = text.node;
 	let off = 0;
@@ -651,12 +693,25 @@ const shownMarks = (text: Text, at: number) => {
 	return names.sort().join();
 };
 
+/** The rendered marks the model gives the character at `at` of `text`. */
 const modelMarks = (edytor: Edytor, text: Text, at: number) =>
 	Object.keys(activeMarks(text.getMarksAtRange(at, at + 1)[0]?.marks))
 		.filter((n) => rendersMark(edytor.marks, n))
 		.sort()
 		.join();
 
+/**
+ * Adopt what the browser made of `text` — the only adopter: one
+ * user command through the dispatcher (hooks, undo policy — a change no input
+ * occurrence owns is its own undo step —, marks for insertion), placed by the
+ * prefix/suffix diff that prefers the owning attempt's target (else `prefer`,
+ * else the DOM caret). A browser-owned attempt expecting this host owns the
+ * change: its anchored target is the command's selection (history's
+ * `before`), and its expected text wins over a model-owned attempt's drift on
+ * the host. A vetoed or replaced change re-renders the text from the model.
+ * The caret lands where the browser put it (`domCaret`), else, for an
+ * attempt, where the change ends — unless a gesture came since.
+ */
 export const adopt = async (
 	edytor: Edytor,
 	text: Text,

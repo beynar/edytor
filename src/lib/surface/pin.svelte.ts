@@ -14,18 +14,25 @@ import {
 type Item = { text: string; marks?: Record<string, unknown> };
 type Preview = { text: string; marks?: Record<string, unknown>; native: boolean };
 type Held = {
+	/** The host cell and its segment. */
 	block: BlockId;
 	key: string;
+	/** The host cell's segment list at the start. */
 	parts: readonly Part[];
+	/** The host segment's render at the start. */
 	frozen: RenderDelta[];
+	/** The frozen render before and after the start target (the preview goes between). */
 	head: Item[];
 	tail: Item[];
+	/** What the first write merged in after the host's own text, shown after its element (`merge`). */
 	merged: Item[];
+	/** The element the IME owns, and the session's preview (none before the first). */
 	element: HTMLElement | null;
 	preview: Preview | null;
 };
 
 const textOf = (items: readonly { text: string }[]) => items.map((i) => i.text).join('');
+/** The items of `deltas` before and after unit `at`. */
 const cut = (deltas: readonly RenderDelta[], at: number): [Item[], Item[]] => {
 	const out: [Item[], Item[]] = [[], []];
 	let pos = 0;
@@ -75,7 +82,11 @@ export const createPin = () => {
 		owns: (node: Node | null | undefined) => Boolean(node && held?.element?.contains(node)),
 		parts: (cell: Cell): readonly Part[] =>
 			held?.block === cell.id ? held.parts : partsOf(cell.runs),
-		shown(cell: Cell, segment: Segment, transform: TextTransform | undefined): readonly RenderDelta[] {
+		shown(
+			cell: Cell,
+			segment: Segment,
+			transform: TextTransform | undefined
+		): readonly RenderDelta[] {
 			if (held?.block !== cell.id || held.key !== segment.key)
 				return segmentDeltas(cell, segment, transform);
 			const { preview, head, tail } = held;

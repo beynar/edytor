@@ -8,13 +8,19 @@ import { asEngineDoc, attrItems } from '../structs.js';
 export type SyncProtocol = ReturnType<typeof bindSync>;
 type Id = { client: number; clock: number };
 type Attr = { id: Id; deleted: boolean; parentSub?: string | null; left?: Attr | null };
+/** A decoded update: its structs and its delete set. */
 type Decoded = ReturnType<EngineApi['decodeUpdate']>;
+/** An engine id set (a delete set). */
 export type IdSet = Decoded['ds'];
 
+/** Sync message subtypes (the varuint after `messageSync`). */
 export const messageYjsSyncStep1 = 0;
 export const messageYjsSyncStep2 = 1;
 export const messageYjsUpdate = 2;
 
+/**
+ * Bind the sync protocol to a concrete engine module (the vendored v14 `Y`).
+ */
 export const bindSync = (Y: EngineApi) => {
 	const remoteApplyOrigin = Symbol('edytor-remote-apply');
 	const writeMsg = (e: encoding.Encoder, type: number, bytes: Uint8Array) => {
@@ -28,7 +34,8 @@ export const bindSync = (Y: EngineApi) => {
 		const deleted = ({ client, clock }: Id) => parts.some((p) => p.ds.has(client, clock));
 		const keyOf = new Map<string, unknown>();
 		for (const item of meta.values())
-			for (let it: Attr | null | undefined = item; it; it = it.left) keyOf.set(at(it.id), it.parentSub);
+			for (let it: Attr | null | undefined = item; it; it = it.left)
+				keyOf.set(at(it.id), it.parentSub);
 		const { version, schema } = SCHEMA.metaAttrs;
 		const written = new Set<unknown>();
 		const rewritten = new Set<unknown>();
@@ -37,7 +44,8 @@ export const bindSync = (Y: EngineApi) => {
 			grew = false;
 			for (const s of structs) {
 				if (!(s instanceof Y.Item) || keyOf.has(at(s.id))) continue;
-				const key = s.parent === SCHEMA.roots.meta ? s.parentSub : s.origin && keyOf.get(at(s.origin));
+				const key =
+					s.parent === SCHEMA.roots.meta ? s.parentSub : s.origin && keyOf.get(at(s.origin));
 				if (key == null) continue;
 				keyOf.set(at(s.id), key);
 				grew = true;
@@ -55,7 +63,9 @@ export const bindSync = (Y: EngineApi) => {
 			const item = meta.get(key as string);
 			const live = !!item && !item.deleted;
 			if ((live || written.has(key)) && !(live && !deleted(item!.id)) && !rewritten.has(key))
-				return key === version ? { kind: 'unversioned' } : { kind: 'foreign', version: SCHEMA_VERSION };
+				return key === version
+					? { kind: 'unversioned' }
+					: { kind: 'foreign', version: SCHEMA_VERSION };
 		}
 		return null;
 	};
@@ -71,11 +81,6 @@ export const bindSync = (Y: EngineApi) => {
 			writeMsg(encoder, messageYjsSyncStep2, Y.encodeStateAsUpdate(doc, encodedStateVector)),
 		writeUpdate: (encoder: encoding.Encoder, update: Uint8Array) =>
 			writeMsg(encoder, messageYjsUpdate, update),
-		lacks: (doc: YDoc, sv: Uint8Array): boolean => {
-			const ours = Y.decodeStateVector(Y.encodeStateVector(doc));
-			for (const [c, k] of Y.decodeStateVector(sv)) if ((ours.get(c) ?? 0) < k) return true;
-			return false;
-		},
 		applyRemote: (
 			doc: YDoc,
 			update: Uint8Array,
@@ -92,12 +97,19 @@ export const bindSync = (Y: EngineApi) => {
 				const discarded = pending.length ? foreignStamp(doc, [own, ...pending]) : null;
 				if (discarded) doc.store.pendingStructs = doc.store.pendingDs = null;
 				Y.applyUpdate(doc, update, transactionOrigin ?? remoteApplyOrigin);
-				return discarded ? { applied: true, problem: null, discarded } : { applied: true, problem: null };
+				return discarded
+					? { applied: true, problem: null, discarded }
+					: { applied: true, problem: null };
 			} catch (error) {
 				errorHandler?.(error as Error);
 				console.error('Caught error while handling a Yjs update', error);
 				return { applied: false, problem: null };
 			}
+		},
+		lacks: (doc: YDoc, sv: Uint8Array): boolean => {
+			const ours = Y.decodeStateVector(Y.encodeStateVector(doc));
+			for (const [c, k] of Y.decodeStateVector(sv)) if ((ours.get(c) ?? 0) < k) return true;
+			return false;
 		},
 		writeSaved: (
 			encoder: encoding.Encoder,
@@ -115,7 +127,9 @@ export const bindSync = (Y: EngineApi) => {
 		},
 		readSaved: (decoder: decoding.Decoder): { stateVector: Uint8Array; deletes: IdSet | null } => ({
 			stateVector: decoding.readVarUint8Array(decoder),
-			deletes: decoding.hasContent(decoder) ? Y.decodeUpdate(decoding.readVarUint8Array(decoder)).ds : null
+			deletes: decoding.hasContent(decoder)
+				? Y.decodeUpdate(decoding.readVarUint8Array(decoder)).ds
+				: null
 		})
 	};
 };

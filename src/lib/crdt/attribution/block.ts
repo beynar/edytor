@@ -3,19 +3,31 @@ import { REGISTRY_KEY, type BlockId } from '../placement/model.js';
 import { BLOCK_ATTR_ROOT, isNodeLike, LAST_CHANGED_ATTR, NONCE } from '../schema.js';
 import { attrItems, newNode as makeNode } from '../structs.js';
 
+/** The durable per-block attribution record a replica sees. */
 export type ActorId = string;
 
 export type BlockAttribution = {
+	/** The actor that created the block — assigned at creation, never rewritten. */
 	createdBy?: ActorId;
+	/**
+	 * Union set of actors that committed an edit addressing this block id,
+	 * plus the pre-split snapshot a split/merge copies to siblings —
+	 * block-identity LINEAGE, add-only. Not authorship of the text
+	 * currently rendered here (a concurrent split can carry an actor's
+	 * atoms into a sibling the actor never addressed).
+	 */
 	contributors: ReadonlySet<ActorId>;
+	/** The actor whose state change currently wins the LWW resolution. */
 	lastChangedBy?: ActorId;
 };
 
 export { BLOCK_ATTR_ROOT, LAST_CHANGED_ATTR };
 
 const REC_NODE = 'brec';
+/** A record's `createdBy` key, and the prefix of its contributors' (a re-seed copies them: `crdt/reseed.ts`). */
 export const CREATED_KEY = 'c';
 export const CONTRIBUTOR_PREFIX = 'k/';
+/** Incarnation stamp on a record: the nonce `n` of the node it belongs to. */
 const INCARNATION_KEY = 'i';
 
 const nodeAt = (doc: EngineDoc, root: string, id: BlockId): EngineNode | null => {
@@ -23,6 +35,7 @@ const nodeAt = (doc: EngineDoc, root: string, id: BlockId): EngineNode | null =>
 	return isNodeLike(v) ? v : null;
 };
 
+/** The `k/` member set on a `b/` record node. */
 export const contributorsOfRecord = (rec: EngineNode | null): Set<ActorId> => {
 	const out = new Set<ActorId>();
 	if (rec)
@@ -32,6 +45,11 @@ export const contributorsOfRecord = (rec: EngineNode | null): Set<ActorId> => {
 	return out;
 };
 
+/**
+ * Read one block's attribution. O(1) in doc size — one root-attr lookup
+ * plus one block-node attr lookup. Returns `undefined` when the block
+ * carries no attribution at all (system/foreign content stays unlabeled).
+ */
 export const blockAttributionOf = (doc: EngineDoc, id: BlockId): BlockAttribution | undefined => {
 	const l = nodeAt(doc, REGISTRY_KEY, id)?.getAttr(LAST_CHANGED_ATTR);
 	const rec = nodeAt(doc, BLOCK_ATTR_ROOT, id);
@@ -52,11 +70,21 @@ const addContributor = (rec: EngineNode, actorId: ActorId): void => {
 const stampLastChanged = (doc: EngineDoc, node: EngineNode, actorId: ActorId): void => {
 	type Tip = { id?: { client: number }; deleted?: boolean };
 	const item = attrItems<Tip | null>(node).get(LAST_CHANGED_ATTR);
-	if (node.getAttr(LAST_CHANGED_ATTR) === actorId && item && !item.deleted && item.id?.client === doc.clientID)
+	if (
+		node.getAttr(LAST_CHANGED_ATTR) === actorId &&
+		item &&
+		!item.deleted &&
+		item.id?.client === doc.clientID
+	)
 		return;
 	node.setAttr(LAST_CHANGED_ATTR, actorId);
 };
 
+/**
+ * Bound write helpers. `stampChange`/`stampCreated`/`unionContributors`
+ * must be called INSIDE the operation's `doc.transact` — they perform
+ * plain setAttrs so the metadata commits in the same update.
+ */
 export const bindBlockAttribution = (Y: EngineApi) => {
 	const ensureRecord = (doc: EngineDoc, id: BlockId, node?: EngineNode | null): EngineNode => {
 		const n = (node === undefined ? nodeAt(doc, REGISTRY_KEY, id) : node)?.getAttr(NONCE);

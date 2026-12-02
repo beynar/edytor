@@ -1,8 +1,16 @@
 import { mount, unmount, type Component } from 'svelte';
 
+/**
+ * Whether the browser does not render `node`: an ancestor's
+ * `content-visibility: auto` skips it off screen, or it is not
+ * displayed. Its geometry is not computed — reading it would force a layout
+ * of that subtree, every frame a measure asks — so measures read its nearest
+ * rendered ancestor instead (`checkVisibility`).
+ */
 export const renderSkipped = (node: Element): boolean =>
 	!node.checkVisibility({ contentVisibilityAuto: true });
 
+/** `node`, or its nearest ancestor whose rendering the browser does not skip. */
 export const rendered = (node: Element): Element => {
 	let at: Element = node;
 	while (at.parentElement !== null && renderSkipped(at)) at = at.parentElement;
@@ -12,6 +20,13 @@ export const rendered = (node: Element): Element => {
 /** Reads layout with the layer's origin; returns the writes to apply after every read. */
 export type Measure = (origin: DOMRect) => (() => void) | void;
 
+/**
+ * The run of `count` items in vertical order (a parent's children, the
+ * top-level blocks) whose boxes (`boxAt`, client px) meet the band from
+ * `top` to `bottom`, edges included unless `strict`: two binary searches,
+ * O(log n) boxes read, an item without a box counted as above the band.
+ * Answers its first index and the index after its last.
+ */
 export const bandRun = (
 	count: number,
 	boxAt: (index: number) => DOMRect | undefined,
@@ -66,6 +81,12 @@ export class Overlay {
 	 */
 	observe!: (node: Element) => () => void;
 	/** @internal */
+	/**
+	 * The host's children within `NEAR_SCREENS` of the viewport, above or
+	 * below, as this frame measured them (before any measure runs): the
+	 * chrome that lives only near the viewport reads it (the block handles).
+	 * @internal
+	 */
 	near: readonly Element[] = [];
 	/** Run `measure` on every invalidated frame, starting with the next one. */
 	add!: (measure: Measure) => () => void;

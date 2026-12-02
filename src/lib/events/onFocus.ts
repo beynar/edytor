@@ -11,14 +11,30 @@ import { getYIndex } from '../selection/selection.utils.js';
 import { noSelection } from '../session/selection.js';
 import { observeInternalDragSources } from './onDrop.js';
 
+/** The DOM selection has an endpoint inside `node`. */
 export const selectionIsInside = (node: HTMLElement) => {
 	const sel = getDomSelection(node);
 	return Boolean(
 		sel?.anchorNode &&
-			(node.contains(sel.anchorNode) || (sel.focusNode && node.contains(sel.focusNode)))
+		(node.contains(sel.anchorNode) || (sel.focusNode && node.contains(sel.focusNode)))
 	);
 };
 
+/**
+ * The editor takes the keys back: after a pointer gesture on its chrome (a
+ * block drop, a column resize, a grip click no menu answers), a menu, panel,
+ * toolbar or field of the chrome giving them back, or `edytor.focus()`. The
+ * one way to focus the host from code: its host gets the
+ * focus, without scrolling, as the editor's own focus (`focusin` restores
+ * no cached caret and counts no gesture), so Mod+Z, Mod+Shift+Z and the
+ * block-selection keys act at once, whatever the selection (a block
+ * selection, or none: an undo giving back "no selection" keeps them). The
+ * caret the browser parks for that focus (at the host's start) is drift,
+ * never adopted, and the value is displayed over it: a key typed right
+ * after lands at the selection, not at the host's start. The projector
+ * stays the only DOM-selection writer. Nothing when the host already has
+ * the focus (a kind's own control inside it does not), or the view is gone.
+ */
 export const takeKeys = (edytor: Edytor) => {
 	const { node } = edytor;
 	if (!node?.isConnected || edytor.destroyed || getActiveElement(node) === node) return;
@@ -28,8 +44,22 @@ export const takeKeys = (edytor: Edytor) => {
 };
 
 const lonePresses = new WeakMap<Edytor, MouseEvent>();
+/**
+ * Whether `event` is the press of a primary `mousedown` no `pointerdown`
+ * came before (WebKit's first press after a drag). Asked during the
+ * event's dispatch, after the document's capture phase saw it: by a
+ * listener the view's attach installs later (a plugin's `onEdytorAttached`)
+ * or by an element's own (bubbling, target phase), such as the chrome in the
+ * overlay, which starts from it as from a `pointerdown`.
+ */
 export const isLonePress = (edytor: Edytor, event: MouseEvent) => lonePresses.get(edytor) === event;
 
+/**
+ * Every press on `target` (`isLonePress`): its `pointerdown`, or the lone
+ * `mousedown` standing for a missing one, never both for one press. For a
+ * listener installed after the view's attach (a plugin's press outside its
+ * menu). Answers the teardown.
+ */
 export const onPress = (
 	edytor: Edytor,
 	target: EventTarget,
@@ -54,7 +84,9 @@ export const attachFocus = (edytor: Edytor, node: HTMLElement): (() => void)[] =
 
 	const onDocPress = (e: MouseEvent) => {
 		edytor.markUserGesture();
-		edytor.lastUserGestureOutsideEditor = Boolean(e.target instanceof Node && !edytor.node?.contains(e.target));
+		edytor.lastUserGestureOutsideEditor = Boolean(
+			e.target instanceof Node && !edytor.node?.contains(e.target)
+		);
 		const { target } = e;
 		if (
 			edytor.selection.value.kind !== 'blocks' ||

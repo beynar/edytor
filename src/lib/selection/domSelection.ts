@@ -1,7 +1,13 @@
+/**
+ * The DOM selection of the document or shadow root holding a node, and a
+ * snapshot of it: its endpoints as plain values and its ranges, a
+ * multi-range selection (Firefox) read as its bounding range.
+ */
 type Root = ShadowRoot & { getSelection?: () => Selection | null };
 
 const ownerOf = (node?: Node | null): Document | null =>
 	node?.ownerDocument ?? (typeof document === 'undefined' ? null : document);
+/** The shadow root holding `node`, if any. */
 const shadowOf = (node?: Node | null): Root | null => {
 	const root = node?.getRootNode();
 	return typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot ? root : null;
@@ -18,6 +24,7 @@ export const getDomSelection = (node?: Node | null): Selection | null =>
 export const getActiveElement = (node?: Node | null): Element | null =>
 	shadowOf(node)?.activeElement ?? ownerOf(node)?.activeElement ?? null;
 
+/** The focused element when it is `node` or inside it (the editor's own focus), else `null`. */
 export const focusIn = (node?: Node | null): Element | null => {
 	const active = getActiveElement(node);
 	return active && node?.contains(active) ? active : null;
@@ -27,6 +34,11 @@ export const clearDomSelection = (node?: Node | null) => {
 	getDomSelection(node)?.removeAllRanges();
 };
 
+/**
+ * The caret point under (`x`, `y`): `caretPositionFromPoint` (Firefox,
+ * Chromium 128, Safari 26.2), else `caretRangeFromPoint` (the supported
+ * Chromium and Safari before those).
+ */
 export const caretAtPoint = (doc: Document, x: number, y: number) => {
 	const at = doc as Document & {
 		caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
@@ -38,8 +50,10 @@ export const caretAtPoint = (doc: Document, x: number, y: number) => {
 	return r ? { node: r.startContainer, offset: r.startOffset } : null;
 };
 
+/** A range in `node`'s document (a node always has one). */
 export const createDomRange = (node: Node): Range => ownerOf(node)!.createRange();
 
+/** A snapshot of one range, forward. */
 export const createDomSelectionSnapshotFromRange = (range: Range): DomSelectionSnapshot => ({
 	anchorNode: range.startContainer,
 	anchorOffset: range.startOffset,
@@ -50,6 +64,12 @@ export const createDomSelectionSnapshotFromRange = (range: Range): DomSelectionS
 	getRangeAt: () => range
 });
 
+/**
+ * A snapshot of `selection`. Several ranges inside `container` are read as
+ * their bounding range, and the DOM is canonicalized to it too, so what the
+ * user sees matches what the model derives (the editor has no multi-range
+ * model); one is read alone.
+ */
 const snapshotOf = (sel: Selection, container?: Node | null): DomSelectionSnapshot => {
 	const ranges: Range[] = [];
 	for (let i = 0; sel.rangeCount > 1 && i < sel.rangeCount; i++) {
@@ -83,6 +103,23 @@ const snapshotOf = (sel: Selection, container?: Node | null): DomSelectionSnapsh
 	};
 };
 
+/**
+ * Scroll the caret into view after a programmatic selection write.
+ *
+ * Browsers scroll on NATIVE input — but on the event-first path every
+ * keystroke is `preventDefault`ed and the caret is re-written through
+ * `selection.addRange`/`setBaseAndExtent`, which never scrolls. Without
+ * this, typing past the bottom of the scrollport walks the caret
+ * offscreen (PM `scrollRectIntoView` / Lexical `scrollIntoViewIfNeeded`
+ * do this on every selection-affecting transaction).
+ *
+ * Gates:
+ * - only when the editor root holds focus — a selection write from a
+ *   non-issuing view (remote sync, programmatic API on an unfocused
+ *   editor) must never move the page under the user;
+ * - only when the caret rect is actually clipped — `scrollIntoView` with
+ *   `block:'nearest'` otherwise still nudges scroll containers.
+ */
 export const scrollCaretIntoView = (root: Element | null | undefined) => {
 	const sel = root && getDomSelection(root);
 	const focusNode = sel?.focusNode;
@@ -113,7 +150,9 @@ export const scrollCaretIntoView = (root: Element | null | undefined) => {
 		a = a.parentElement
 	) {
 		const { overflow, overflowX, overflowY } = view.getComputedStyle(a);
-		clipped = /(auto|scroll|hidden)/.test(`${overflow} ${overflowX} ${overflowY}`) && clips(a.getBoundingClientRect());
+		clipped =
+			/(auto|scroll|hidden)/.test(`${overflow} ${overflowX} ${overflowY}`) &&
+			clips(a.getBoundingClientRect());
 	}
 	if (clipped) el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 };

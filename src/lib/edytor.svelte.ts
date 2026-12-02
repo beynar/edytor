@@ -743,6 +743,12 @@ export class Edytor {
 
 	/** @internal */
 	onBeforeInput = onBeforeInput.bind(this);
+	/**
+	 * Mark the synchronous extent of a real user-input event — see
+	 * `isHandlingUserInput`. Deferred (rAF/timeout) work intentionally
+	 * runs with the flag cleared so async restores can't trigger typing
+	 * affordances long after the gesture ended.
+	 */
 	#userInputHandlingDepth = 0;
 	#withUserInput =
 		<A extends unknown[]>(handler: (...args: A) => unknown, bumpSerial = true) =>
@@ -766,29 +772,71 @@ export class Edytor {
 			}
 		};
 	/** @internal */
+	/**
+	 * Bump the gesture serial without claiming input handling — pointer
+	 * and focus gestures don't write model text, but they must disarm
+	 * pending deferred selection restores. Public so event modules
+	 * (onKeyDown) can mark real keys AFTER swallow checks — a swallowed
+	 * phantom composition key is not a gesture.
+	 * @internal
+	 */
 	markUserGesture = () => {
 		this.intentSerial++;
 	};
+	/**
+	 * The next `focusin` was caused by the editor's own `.focus()` call —
+	 * a selection write refocusing its text host is programmatic
+	 * housekeeping, not a user gesture. Armed immediately before the
+	 * call; `focusin` dispatches synchronously inside it, so the flag is
+	 * consumed there; the microtask reset covers a focus that never
+	 * fires (element already focused).
+	 */
 	#expectInternalFocusArmed = false;
 	/** @internal */
+	/** @internal Armed, and `element` (the host, an editing host in it) focused without scrolling. */
 	expectInternalFocus = (element?: HTMLElement | null) => {
 		this.#expectInternalFocusArmed = true;
 		queueMicrotask(() => (this.#expectInternalFocusArmed = false));
 		element?.focus({ preventScroll: true });
 	};
 	/** @internal */
+	/** @internal A `focusin` consumes the armed flag: `true` when the editor focused itself. */
 	consumeInternalFocus = (): boolean => {
 		const armed = this.#expectInternalFocusArmed;
 		this.#expectInternalFocusArmed = false;
 		return armed;
 	};
 	/** @internal */
+	/**
+	 * The one gesture serial (Surface bookkeeping): pointer, focus, key,
+	 * `beforeinput`, cut, paste and drop bump it; an `input` does not (it
+	 * records what the browser did, not where the user wants the selection).
+	 * Attempts are per occurrence (`attempts`), not counted here.
+	 * @internal
+	 */
 	intentSerial = 0;
 	/** @internal */
+	/**
+	 * The last pointerdown landed outside the editor (or focus moved to a
+	 * relatedTarget outside it) — subsequent focus/selection state is
+	 * user-owned until an inside gesture or focusin returns it. Repair
+	 * restores must not steal it back. This is deliberately DOM evidence,
+	 * not a gesture count: a foreign mutation that blurs the editor (e.g.
+	 * removing `contenteditable` from the root) produces the same
+	 * focusout signal as a user blur but must still be repaired.
+	 * @internal
+	 */
 	lastUserGestureOutsideEditor = false;
 	/** @internal */
+	/** @internal Run `body` as part of the user's input (deferred work of an occurrence). */
 	userInput = <T>(body: () => T) => this.#withUserInput(body, false)();
 	/** @internal */
+	/**
+	 * A commit's caret: select it (the projector displays it once the pin's
+	 * render lands) and arm the IME post-commit jump rule — a move right after
+	 * the commit with no gesture since is displayed back (`surface/projector`).
+	 * @internal
+	 */
 	stabilizeCompositionSelection = (text: Text, offset: number) => {
 		if (this.readonly || this.isComposing || !text.isInDocument) return;
 		const { node } = this;
@@ -806,19 +854,25 @@ export class Edytor {
 		this.selection.selectText(text, Math.min(offset, text.length));
 	};
 	/** @internal */
+	/** @internal The handle of the `ordinal`-th text segment of block `id` (the element a cell segment renders). */
 	textAt = (id: string, ordinal: number): Text => this.idToBlock.text(id, ordinal);
 	/** @internal */
+	/** @internal The cell segment the element of `text` renders (the frozen list while pinned). */
 	segmentOf = (text: Text): { cell: Cell; segment: Segment } | null => {
 		const cell = this.cells?.get(text.parent.id);
 		const part = cell && this.pin.parts(cell).filter((p) => p.kind === 'text')[text.ordinal];
 		return cell && part?.kind === 'text' ? { cell, segment: part } : null;
 	};
 	/** @internal */
+	/** @internal The render deltas the element of `text` shows. */
 	deltasOf = (text: Text): readonly RenderDelta[] => {
 		const at = this.segmentOf(text);
-		return at ? this.pin.shown(at.cell, at.segment, this.definitionOf(at.cell.type).transformText) : [];
+		return at
+			? this.pin.shown(at.cell, at.segment, this.definitionOf(at.cell.type).transformText)
+			: [];
 	};
 	/** @internal */
+	/** @internal The handle of inline atom `atom`, shown in block `id`. */
 	atomAt = (id: string, atom: string): InlineBlock => this.idToBlock.atom(id, atom);
 
 	/**

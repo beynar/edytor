@@ -2,13 +2,17 @@ import type { BlockId, BlockSpec, ContentItem, InlineSpec } from '../placement/m
 import type { OpResult, PlanEffect, PlanStep, Prepared } from './types.js';
 import { sanitizeWireJson, sanitizeWireString } from '../../utils/json.js';
 
+/** Shared frozen empty child list for `DocChange.order` tombstone entries. */
 export const EMPTY_IDS = Object.freeze([]) as readonly BlockId[];
+/** An op body's refusal: `null`, or the reason it names. */
 export type Refusal = null | string;
 export const NOOP: OpResult = Object.freeze({ status: 'noop', ids: EMPTY_IDS });
 export const refused = (reason: Refusal): OpResult =>
 	Object.freeze({ status: 'refused', ids: EMPTY_IDS, ...(reason !== null && { reason }) });
+/** A refusal that names no reason (one shared value). */
 export const REFUSED = refused(null);
 
+/** Each prepared op, applied: the op itself. */
 export type Applied<P> = {
 	[K in keyof P]: P[K] extends (...args: infer A) => Prepared ? (...args: A) => OpResult : never;
 };
@@ -20,8 +24,16 @@ export const applied = <P extends Record<string, (...args: never[]) => Prepared>
 		Object.entries(prepare).map(([name, op]) => [name, (...args: never[]) => apply(op(...args))])
 	) as Applied<P>;
 
+/** The effect summary of `writes`. */
 export const effectOf = (writes: readonly PlanStep[]): PlanEffect => {
-	const e: PlanEffect = { creates: [], removes: [], merges: [], moves: [], meta: [], textRanges: [] };
+	const e: PlanEffect = {
+		creates: [],
+		removes: [],
+		merges: [],
+		moves: [],
+		meta: [],
+		textRanges: []
+	};
 	const text = (block: BlockId, offset: number, length: number) =>
 		length > 0 && e.textRanges.push({ block, offset, length });
 	const created = (sp: BlockSpec) => {
@@ -69,6 +81,10 @@ export const effectOf = (writes: readonly PlanStep[]): PlanEffect => {
 	return e;
 };
 
+/**
+ * Ingress for an id reference: it normalizes exactly like a stored id
+ * (`sanitizeSpec`), so a write and a later lookup by the same string agree.
+ */
 export const ref = <I extends string | null>(id: I): I =>
 	(id === null ? id : sanitizeWireString(id)) as I;
 
@@ -79,7 +95,12 @@ export const sanitizeInline = <I extends InlineSpec>(item: I): I => ({
 	...(item.data !== undefined && { data: sanitizeWireJson(item.data) })
 });
 
+/** A replacement content item normalized at ingress. */
 export const sanitizeItem = (item: ContentItem): ContentItem =>
 	item.kind === 'text'
-		? { kind: 'text', text: ref(item.text), ...(item.marks && { marks: sanitizeWireJson(item.marks) }) }
+		? {
+				kind: 'text',
+				text: ref(item.text),
+				...(item.marks && { marks: sanitizeWireJson(item.marks) })
+			}
 		: sanitizeInline(item);

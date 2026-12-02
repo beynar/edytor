@@ -97,7 +97,10 @@ export class Text {
 		for (const { text, marks } of this.value) {
 			const until = offset + text.length;
 			if (out.length ? offset < end : start >= offset && start < until)
-				out.push({ text: text.slice(Math.max(0, start - offset), end - offset), marks: { ...marks } });
+				out.push({
+					text: text.slice(Math.max(0, start - offset), end - offset),
+					marks: { ...marks }
+				});
 			offset = until;
 		}
 		return out;
@@ -107,7 +110,14 @@ export class Text {
 	attach(node: HTMLElement) {
 		this.node = node;
 		const { edytor } = this;
-		const release = edytor.surface.register(node, 'text', this.parent.id, undefined, undefined, this);
+		const release = edytor.surface.register(
+			node,
+			'text',
+			this.parent.id,
+			undefined,
+			undefined,
+			this
+		);
 		const off = cleanups(edytor.plugins, (p) => p.onTextAttached?.({ node, text: this }));
 		edytor.projector?.mounted(this);
 		return {

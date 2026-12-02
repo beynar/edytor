@@ -1147,8 +1147,6 @@ export type DocumentActor = {
 };
 ```
 
-- `id`: Stable author identifier (used by awareness and, later, native attribution).
-
 ## DocumentAttribution
 
 The document-level attribution surface. `actors`/`actorOf`/`block`
@@ -2216,8 +2214,6 @@ export declare class SemanticConflictError extends Error {
 }
 ```
 
-- `subject`: What conflicted (e.g.
-
 ## semanticsDigest
 
 A config's facts as one short hash per kind, per mark (`mark:<name>`) and
@@ -2302,9 +2298,6 @@ export declare class SyncRefusedError extends Error {
 }
 ```
 
-- `code`: The close code.
-- `reason`: The close reason the server gave, e.g.
-
 ## tableBlock
 
 A table block in the document JSON: `rows × columns` cells, the table's
@@ -2383,9 +2376,8 @@ declare const tableSemantics: {
 
 ## toBlockSpec
 
-A canonical `JSONBlock` (from `facade.toJSON()`/`blockJSON`, a template, an
-import) as the `BlockSpec` `facade.insertBlocks` takes: ids are kept, and
-minted where missing; `freshIds` mints every id (a duplicate).
+A canonical `JSONBlock` as the `BlockSpec` `facade.insertBlocks` takes:
+ids are kept, and minted where missing; `freshIds` mints every id.
 
 ```ts
 declare const toBlockSpec: (block: JSONBlock, { freshIds }?: {

@@ -25,6 +25,7 @@ export type BlockMoveRequest = {
 const isBeside = (p: BlockMovePosition): p is 'left' | 'right' => p === 'left' || p === 'right';
 const POSITIONS: readonly BlockMovePosition[] = ['before', 'after', 'inside', 'left', 'right'];
 
+/** A relative step as its (target, position); a group must be siblings. */
 const placement = (edytor: Edytor, req: BlockMoveRequest) => {
 	if (!('direction' in req)) return req;
 	const blocks = req.blocks.toSorted(edytor.compareBlocks);
@@ -45,6 +46,16 @@ const placement = (edytor: Edytor, req: BlockMoveRequest) => {
 	return step?.[0] ? { blocks, target: step[0], position: step[1] } : null;
 };
 
+/**
+ * The view's nesting rule (`allowNesting`, off by default): whether a user
+ * gesture may place `blocks` under `parent`. With nesting off, blocks land
+ * only at the root or in a block made to hold children — a container (a
+ * list, a column, a toggle's or a callout's body: `isContainer`, the kind's
+ * `container`), an island (a code block's lines) — or stay under the parent
+ * they already have (a document holding nested blocks still edits them).
+ * Every move (`destination`: keys, drops, menus, `edytor.move`) and every
+ * new block a drop places (`canPlaceNew`) reads it.
+ */
 export const nestsInto = (edytor: Edytor, parent: Block, blocks: readonly Block[] = []) =>
 	edytor.allowNesting ||
 	parent.isRoot ||
@@ -53,6 +64,14 @@ export const nestsInto = (edytor: Edytor, parent: Block, blocks: readonly Block[
 	edytor.facade.isIsland(parent.id) ||
 	(blocks.length > 0 && blocks.every((b) => b.parent === parent));
 
+/**
+ * The document write a move request is, or `null` when refused: a
+ * well-formed request, then the document's one structural answer
+ * (`canPlace` — the predicate the move applies at execution; an `out` step
+ * asks the outdent plan, which places the blocks as the kind they take
+ * there: a paragraph outdented into a list is its item; `left`/`right` ask
+ * the beside plan, `placeBeside`). Extensions may still veto it.
+ */
 const destination = (edytor: Edytor, req: BlockMoveRequest) => {
 	const m = placement(edytor, req);
 	if (!m || edytor.readonly || !POSITIONS.includes(m.position)) return null;
@@ -78,13 +97,20 @@ const destination = (edytor: Edytor, req: BlockMoveRequest) => {
 			? { blocks, write: () => edytor.unNestBlocks(ids) }
 			: null;
 	const to = parent?.isRoot ? null : parent?.id;
-	if (!parent || !nestsInto(edytor, parent, blocks) || !edytor.facade.canPlace(ids, to)) return null;
+	if (!parent || !nestsInto(edytor, parent, blocks) || !edytor.facade.canPlace(ids, to))
+		return null;
 	const at =
 		position === 'inside' ? parent.children.length : target.index + (position === 'after' ? 1 : 0);
 	const index = at - blocks.filter((b) => b.parent === parent && b.index < at).length;
 	return { blocks, write: () => edytor.moveBlocks(ids, { parent: to!, index }) };
 };
 
+/**
+ * An `in` or `out` step over siblings as its runs of adjacent ones:
+ * siblings with another block between them move apart, as Tab and
+ * Shift+Tab do, so the step never reorders the text. Any
+ * other request is one part.
+ */
 const parts = (edytor: Edytor, req: BlockMoveRequest): BlockMoveRequest[] => {
 	if (!('direction' in req) || (req.direction !== 'in' && req.direction !== 'out')) return [req];
 	const { blocks, direction } = req;
@@ -98,6 +124,7 @@ const parts = (edytor: Edytor, req: BlockMoveRequest): BlockMoveRequest[] => {
 	return runs.map((run) => ({ blocks: run, direction }));
 };
 
+/** Whether the move is allowed: for runs (`parts`), whether one of them may move. */
 export const canMove = (edytor: Edytor, request: BlockMoveRequest): boolean =>
 	parts(edytor, request).some((p) => destination(edytor, p) !== null);
 
@@ -113,13 +140,21 @@ const place = (edytor: Edytor, req: BlockMoveRequest): Block[] => {
 	return m.write().status === 'applied' ? m.blocks : [];
 };
 
+/**
+ * One move: the document's `moveBlocks`, an `out` step's outdent
+ * (`unNestBlocks`) or a beside placement (`placeBeside`), dispatched as the
+ * view's write — identity kept, one undo step, a closed toggle the blocks
+ * land in or that adopts blocks opening (every caller — keys, drops, menus,
+ * the public command — shows the moved blocks); `[]` when refused or
+ * vetoed. Runs (`parts`) move one by one, a run that cannot move staying, as
+ * Tab does (`dispatcher.each`). The view announces what moved
+ * (`announcer.moved`).
+ */
 export const move = (edytor: Edytor, request: BlockMoveRequest): Block[] => {
 	const runs = parts(edytor, request);
 	const moved =
 		runs.length > 1
-			? edytor.dispatcher
-					.each('moveBlocks', runs, (r) => place(edytor, r))
-					.flatMap((m) => m ?? [])
+			? edytor.dispatcher.each('moveBlocks', runs, (r) => place(edytor, r)).flatMap((m) => m ?? [])
 			: place(edytor, runs[0] ?? request);
 	edytor.announcer.moved(request, moved);
 	return moved;
@@ -128,6 +163,14 @@ export const move = (edytor: Edytor, request: BlockMoveRequest): Block[] => {
 /** A new block a drop places (`placeNew`): its kind, and its id when the caller names it. */
 export type NewBlock = { type: string; id?: string };
 
+/**
+ * Whether new blocks of `kinds` may land at `target`'s `position` (a file
+ * dropped there, `placeNew`): the move's places (`destination`) asked of
+ * blocks not yet in the document — the container rule (`fits`) of the
+ * parent they land in, never inside a void or an island; beside, a layout
+ * kind and a target outside any island (`placeBeside` takes any block a
+ * column holds).
+ */
 export const canPlaceNew = (
 	edytor: Edytor,
 	kinds: readonly string[],
@@ -142,16 +185,34 @@ export const canPlaceNew = (
 	const parent = position === 'inside' ? target : target.parent;
 	if (!parent || !nestsInto(edytor, parent)) return false;
 	const to = parent.isRoot ? null : parent.id;
-	return !(to !== null && (facade.isVoid(to) || facade.isIsland(to))) && kinds.every((k) => facade.fits(to, k));
+	return (
+		!(to !== null && (facade.isVoid(to) || facade.isIsland(to))) &&
+		kinds.every((k) => facade.fits(to, k))
+	);
 };
 
+/**
+ * Insert new blocks at `target`'s `position` (a file drop's placement):
+ * before or after it, inside it (its last children), or beside it — inserted
+ * after the block it stands beside (`besideAt`) and moved there by the one
+ * move path (`layout.place-beside`) — in one transaction. The caller's
+ * command makes it one undo step. Answers the ids placed (none: refused).
+ */
 export const placeNew = (
 	edytor: Edytor,
 	blocks: readonly NewBlock[],
 	target: Block,
 	position: BlockMovePosition
 ): string[] => {
-	if (!canPlaceNew(edytor, blocks.map((b) => b.type), target, position)) return [];
+	if (
+		!canPlaceNew(
+			edytor,
+			blocks.map((b) => b.type),
+			target,
+			position
+		)
+	)
+		return [];
 	const beside = isBeside(position);
 	const at = beside ? (edytor.idToBlock.get(edytor.facade.besideAt(target.id)) ?? target) : target;
 	const parent = position === 'inside' ? target : at.parent;

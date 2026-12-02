@@ -17,6 +17,7 @@ export type Phase = 'live' | 'tail' | 'gone';
 type Marks = Record<string, unknown>;
 type Place = [id: string, type: string | undefined, kids: readonly string[]][];
 
+/** How long the tail owns late signals of an engine that sends no next occurrence (compared at use). */
 const TAIL_MS = 500;
 const now = () => performance.now();
 const isAppleWebKit = () =>
@@ -297,7 +298,8 @@ export const createComposition = (edytor: Edytor) => {
 			})
 		);
 		const pos = at();
-		if (pos) edytor.selection.select(edytor.selection.textValue(pos.text, pos.offset + value.length));
+		if (pos)
+			edytor.selection.select(edytor.selection.textValue(pos.text, pos.offset + value.length));
 	};
 
 	return {
@@ -337,21 +339,30 @@ export const createComposition = (edytor: Edytor) => {
 		},
 		occurred,
 		restructured(change: DocChange) {
-			if (!isLive() || !(change.removed.size || change.moved.size || change.meta.size) || !replaced())
+			if (
+				!isLive() ||
+				!(change.removed.size || change.moved.size || change.meta.size) ||
+				!replaced()
+			)
 				return;
 			const shown = edytor.pin.imeBuffer() ?? preview;
 			const { facade, selection } = edytor;
 			const s = region && facade.resolveAnchor(region.start);
 			const e = region && facade.resolveAnchor(region.end);
 			const kept =
-				s && e?.blockId === s.blockId && facade.isVisibleBlock(s.blockId) && units().length === preview.length
+				s &&
+				e?.blockId === s.blockId &&
+				facade.isVisibleBlock(s.blockId) &&
+				units().length === preview.length
 					? at()
 					: null;
 			const lost = !kept && preview ? 'lost' : null;
 			if (!kept) region = null;
 			end(kept ? shown : '');
 			resume =
-				kept && shown ? selection.textValue(kept.text, kept.offset, kept.text, kept.offset + shown.length) : lost;
+				kept && shown
+					? selection.textValue(kept.text, kept.offset, kept.text, kept.offset + shown.length)
+					: lost;
 		},
 		tail,
 		input(event: InputEvent): 'live' | 'late' | null {
@@ -371,7 +382,10 @@ export const createComposition = (edytor: Edytor) => {
 			if (!tail() || !savedCaret) return null;
 			const { attempts } = edytor;
 			attempts.drift(
-				attempts.admit(attemptOf(edytor, { inputType: event.inputType, cancelable: false }), 'model'),
+				attempts.admit(
+					attemptOf(edytor, { inputType: event.inputType, cancelable: false }),
+					'model'
+				),
 				'restore',
 				0
 			);

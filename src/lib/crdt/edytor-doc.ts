@@ -109,15 +109,30 @@ export type {
 };
 
 export type EdytorDoc = ReturnType<EdytorDocBinding['create']>;
+/** A facade as the editor reads it: every member but the public binding's engine layers. */
 export type DocFacade = Omit<EdytorDoc, 'model' | 'text'>;
 export type EdytorDocBinding = ReturnType<typeof bindEdytorDoc>;
 export type DocModelBinding = ReturnType<typeof bindDocModel>;
 
+/**
+ * The engine layers a facade lists as `model` and `text`: the public
+ * binding's ({@link bindDocModel}); an editor's facade lists none, so its
+ * graph holds neither object.
+ */
 type Layers = {
 	model: ReturnType<typeof bindModel> | undefined;
 	text: ReturnType<typeof bindText> | undefined;
 };
 
+/**
+ * Give `doc` edytor's rule — a registry value a concurrent creation replaced
+ * keeps its subtree (fork patch YP14, `keepingReplaced`) — or refuse it
+ * loudly when it has integrated updates without it: the engine decides what
+ * a replaced value keeps when it integrates, so a document that took updates
+ * under the engine's default could lose a subtree its peers keep, forever.
+ * Create it with `createDoc()` (or `createDocument`/`loadDocument`), never
+ * `new Y.Doc()`.
+ */
 export const adoptRules = <D extends object>(doc: D): D => {
 	const d = doc as { keepReplaced?: unknown };
 	if (d.keepReplaced == null && clientsOf(doc as never).size > 0)
@@ -222,7 +237,8 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 		};
 
 		const toJSON = (options?: { suggestions?: boolean }): JSONDoc => {
-			const baseDoc = !options?.suggestions && part.base?.((other) => other.toJSON({ suggestions: true }));
+			const baseDoc =
+				!options?.suggestions && part.base?.((other) => other.toJSON({ suggestions: true }));
 			if (baseDoc) return baseDoc;
 			const data = r.docData();
 			const children = r.childrenIds(null).map(r.blockJSON);
@@ -245,7 +261,9 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 			docData: r.docData,
 			dataItemIds: r.dataItemIds,
 			dataPreview: r.dataPreview,
-			blockAttribution: byRef((id: BlockId): BlockAttribution | undefined => blockAttributionOf(doc, id)),
+			blockAttribution: byRef((id: BlockId): BlockAttribution | undefined =>
+				blockAttributionOf(doc, id)
+			),
 			displayLength: byRef(r.displayLength),
 			contentItems: byRef(r.contentItems),
 			hasBlock: byRef(r.hasBlock),
@@ -275,8 +293,10 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 			canMerge: (from: BlockId, into: BlockId) => ops.canMerge(ref(from), ref(into)),
 			fits: (parent: BlockId | null, kind: string) =>
 				ops.fits(parent == null ? null : ref(parent), ref(kind)),
-			nestParent: (ids: readonly BlockId[], parent: BlockId) => ops.nestParent(ids.map(ref), ref(parent)),
-			landingOf: (id: BlockId, kind: string, after?: boolean) => ops.landingOf(ref(id), ref(kind), after),
+			nestParent: (ids: readonly BlockId[], parent: BlockId) =>
+				ops.nestParent(ids.map(ref), ref(parent)),
+			landingOf: (id: BlockId, kind: string, after?: boolean) =>
+				ops.landingOf(ref(id), ref(kind), after),
 			runs: byRef(runsView.runs),
 			onChange: events.onChange,
 			...applied(prepare, apply),
@@ -291,7 +311,8 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 
 		const internal = {
 			init: (opts?: Parameters<typeof init>[1]) => write(() => init(doc, opts)),
-			seed: (value: JSONBlock[], data?: JsonObj) => write(() => seed(doc, value, defaultType, data)),
+			seed: (value: JSONBlock[], data?: JsonObj) =>
+				write(() => seed(doc, value, defaultType, data)),
 			isInitialized: () => isInitialized(doc),
 			schemaVersion: () => schemaVersion(doc),
 			checkSchema: () => checkSchema(doc),
@@ -324,6 +345,12 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 	return create;
 };
 
+/**
+ * Bind the assembled model to a concrete engine surface. `Y` must be the
+ * vendored v14 module — injected so this file type-checks structurally and
+ * never imports vendor `.js` (see `engine-api.ts`). A document composes
+ * this binding; {@link bindEdytorDoc} adds the room's purge and restore.
+ */
 export const bindDocModel = (Y: EngineApi) => {
 	const M = bindModel(Y);
 	const T = bindText(Y);
@@ -352,6 +379,10 @@ export const bindDocModel = (Y: EngineApi) => {
 	};
 };
 
+/**
+ * {@link bindDocModel} with the room's tasks: only the public binding
+ * (`bindCrdt(Y).doc`) reaches them, so an editor's graph holds neither.
+ */
 export const bindEdytorDoc = (Y: EngineApi) => {
 	const { model, text, runs, ...binding } = bindDocModel(Y);
 	return {

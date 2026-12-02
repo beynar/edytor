@@ -336,6 +336,12 @@ export class Block {
 	#viewState: [string, string][] = [];
 
 	/** @internal */
+	/**
+	 * Register the element the core rendered for this block and run the
+	 * attach hooks. A re-rendered block (moved, re-parented) keeps its declared
+	 * view state: an open toggle stays open.
+	 * @internal
+	 */
 	attach(node: HTMLElement, owned?: () => Owned) {
 		const { edytor } = this;
 		const names = this.definition.viewState ?? [];

@@ -53,7 +53,9 @@
 	data-edytor-mark-void={definition?.void ? '' : undefined}
 	contenteditable={definition?.void ? 'false' : undefined}
 	use:register
-	>{index + 1 < delta.marks.length ? '' : delta.text}{#if index + 1 >= delta.marks.length}{:else if customAt(edytor, delta, index + 1)}<CustomMark
+	>{index + 1 < delta.marks.length
+		? ''
+		: delta.text}{#if index + 1 >= delta.marks.length}{:else if customAt(edytor, delta, index + 1)}<CustomMark
 			index={index + 1}
 			{delta}
 			{text}

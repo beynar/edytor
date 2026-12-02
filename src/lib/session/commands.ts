@@ -33,7 +33,12 @@ export type CommandResult = {
 /** A document write's name. */
 export type Write = keyof DocumentWrites;
 
+/** A command the view refused (readonly, a read-only document) or a hook prevented. */
 const PREVENTED = refused('view');
+/**
+ * What a hook sees: an operation name, its payload, the block (and text) it
+ * is about and, on a prepared command, its effect.
+ */
 type Change = {
 	operation: string;
 	payload: unknown;
@@ -42,21 +47,46 @@ type Change = {
 	effect?: Plan['effect'];
 };
 const CUT_BOTH = new Set(['insertParagraph', 'moveText', 'acceptSuggestion', 'foreignChange']);
+/** The origin of `Dispatcher.outside`'s transactions: no history tracks it. */
 const OUTSIDE_HISTORY = Symbol('edytor.outsideHistory');
+/**
+ * The kinds that may continue a step: the input types that insert text
+ * (`insertText`, the operation too), a soft break, an atom and a link.
+ */
 const insertion = (k: string) =>
 	kindOf(k) === 'text' || k === 'insertLineBreak' || k === 'insertInline' || k === 'insertLink';
 type Policy = 'before' | 'both' | 'continue' | undefined;
+/**
+ * Whether a `kind` command's writes are text editing an insertion may
+ * continue (`history.continues`): the insertions, a composition and a text
+ * deletion (Delete then typing is one step), never a led conversion.
+ * Anything else — a paste, a structural edit, a data write such as a
+ * column resize — ends the step for the typing after it.
+ */
 const inserts = (k: string, led: boolean) =>
 	!led && (k.includes('Composition') || insertion(k) || kindOf(k) === 'delete');
 const policyOf = (k: string): Policy =>
-	CUT_BOTH.has(k) ? 'both' : k.includes('Composition') ? undefined : insertion(k) ? 'continue' : 'before';
+	CUT_BOTH.has(k)
+		? 'both'
+		: k.includes('Composition')
+			? undefined
+			: insertion(k)
+				? 'continue'
+				: 'before';
 
+/** The one place a `prevent()` is recognized; anything else propagates. */
 const prevented = (e: unknown): PreventionError => {
 	if (e instanceof PreventionError) return e;
 	throw e;
 };
 
+/** A text `patchData`: its target and paths (`key`) and the strings it sets. */
 type TextPatch = { key: string; values: string[] };
+/**
+ * What a text `patchData` writes, or `null`: only a patch setting strings can
+ * be typing into a bound field; a flag, a number, a delete or an object is a
+ * discrete edit, its own step.
+ */
 const textPatch = (args: unknown): TextPatch | null => {
 	const [target, ops] = args as [unknown, { path?: unknown; value?: unknown }[]];
 	if (!Array.isArray(ops) || !ops.length || ops.some((o) => typeof o?.value !== 'string'))
@@ -66,6 +96,11 @@ const textPatch = (args: unknown): TextPatch | null => {
 		values: ops.map((o) => o.value as string)
 	};
 };
+/**
+ * `patch` continues `previous`: the same paths, each string edited by typing
+ * (one contiguous run typed in or deleted, what typing and Backspace produce;
+ * another value, 'todo' → 'done', is not).
+ */
 const continuesTyping = (prev: TextPatch | null, patch: TextPatch | null) =>
 	!!patch &&
 	!!prev &&
@@ -78,8 +113,13 @@ const continuesTyping = (prev: TextPatch | null, patch: TextPatch | null) =>
 /** A kind's normalizer (`BlockDefinition.normalizeContent`/`normalizeChildren`). */
 export type Normalizer = 'normalizeContent' | 'normalizeChildren';
 type Pass = [id: string, normalize: Normalizer];
+/** Passes one normalizer may take on one block per command: the first and 50 re-requests. */
 const MAX_PASSES = 51;
 
+/**
+ * The block a write's first argument names: a block, a list's first, a
+ * destination's parent, a position's or a target's block (`null`: the root).
+ */
 const subjectOf = (arg: unknown): BlockId | null => {
 	if (typeof arg === 'string') return arg;
 	if (Array.isArray(arg)) return subjectOf(arg[0]);
@@ -124,10 +164,26 @@ export class Dispatcher {
 	}
 	#getLast!: () => CommandResult | null;
 	/** @internal */
+	/**
+	 * Record `result` as the last operation's: a refusal or result decided
+	 * outside a dispatch (a key or input no command took, a gesture the
+	 * layout refused, a history replay).
+	 * @internal
+	 */
 	record!: (result: CommandResult | null) => void;
 	/** @internal */
+	/**
+	 * The result selection a command in flight declared before its operations: the seam repair leaves this view's endpoints to it.
+	 * @internal
+	 */
 	authoring: SelectionValue | null = null;
 	/** @internal */
+	/**
+	 * A plugin that writes plans itself (the shared suggestions' suggesting
+	 * mode): a plan's result (its `at` set to where its caret stands now),
+	 * or `null` to write it as prepared. Set by the plugin.
+	 * @internal
+	 */
 	writer?: (plan: Plan) => OpResult | null;
 	/**
 	 * Run `body`'s commands outside the undo history (one transaction of
@@ -145,6 +201,10 @@ export class Dispatcher {
 	 */
 	outside!: <T>(body: () => T) => T;
 	/** @internal */
+	/**
+	 * The plan `lead` holds for the next dispatched operation (a slash trigger's removal), if any.
+	 * @internal
+	 */
 	get pendingLead(): Plan | null {
 		return this.#getLead();
 	}
@@ -156,10 +216,24 @@ export class Dispatcher {
 	 */
 	permits!: () => boolean;
 	/** @internal */
+	/**
+	 * Apply the undo policy's cut before a `kind` command writes.
+	 * @internal
+	 */
 	cut!: (kind: string, phase?: 'before' | 'after') => void;
 	/** @internal */
+	/**
+	 * Run `body` as a prevention scope: a `prevent()` from a hook in it, or a
+	 * veto of an operation it issues, aborts it; `onPrevent` runs, then the
+	 * replacement callback.
+	 * @internal
+	 */
 	scope!: <T>(body: () => T, onPrevent?: () => void) => T | undefined;
 	/** @internal */
+	/**
+	 * Run every extension's `call`; answer whether one of them prevented.
+	 * @internal
+	 */
 	intercept!: (call: (plugin: InitializedPlugin) => void, onPrevent?: () => void) => boolean;
 	/**
 	 * A user command: admission, the undo policy around it, and one
@@ -206,8 +280,24 @@ export class Dispatcher {
 		text?: Text
 	) => OpResult;
 	/** @internal */
+	/**
+	 * Dispatch the document write `operation` with `args` (`edytor.<op>(…)`):
+	 * the view's own arguments filled in — an insertion without marks takes
+	 * the insertion's (`marksForInsertion`), a range or a flow is read in
+	 * this view (`viewOf`) — then {@link plan}.
+	 * @internal
+	 */
 	operate!: <K extends Write>(operation: K, args: Parameters<DocumentWrites[K]>) => OpResult;
 	/** @internal */
+	/**
+	 * Write `plan` in the running command's transaction (a composed command's
+	 * body writes its stages here): request the normalization of what its
+	 * steps touch (read before the write), apply it, and show the blocks it
+	 * moved. The caret's pending marks are a text insertion's at the caret,
+	 * which consumes them; an atom inserted at the caret passes them to the
+	 * caret after it. A refusal passes through.
+	 * @internal
+	 */
 	write!: (plan: Prepared) => OpResult;
 	/**
 	 * Run `body` with `lead` (a plan prepared now) composed into the first
@@ -217,8 +307,14 @@ export class Dispatcher {
 	 */
 	lead!: <T>(lead: Prepared, body: () => T) => { out: T | undefined; taken: boolean };
 	/** @internal */
+	/**
+	 * @internal Run `body` with the first operation it dispatches a step of
+	 * its own, as a led one is, even inside a command: an input rule's
+	 * replacement of the typed text alone, which no removal leads.
+	 */
 	alone!: <T>(body: () => T) => T;
 	/** @internal */
+	/** @internal The running user command's kind (`insertText`, `insertFromPaste`, …), `null` outside one. */
 	get command(): string | null {
 		return this.#getCmd();
 	}
@@ -231,12 +327,35 @@ export class Dispatcher {
 	 * is live, so it survives them — and written only when they applied;
 	 * meanwhile the seam repair leaves this view's endpoints to it.
 	 */
-	caret!: (caret: Caret | DocPosition | null | undefined, ops?: () => OpResult) => OpResult | undefined;
+	caret!: (
+		caret: Caret | DocPosition | null | undefined,
+		ops?: () => OpResult
+	) => OpResult | undefined;
 	/** @internal */
-	caretIn!: (text: Text | null | undefined, offset: number, ops?: () => OpResult) => OpResult | undefined;
+	/** @internal `caret` at an offset inside a text segment. */
+	caretIn!: (
+		text: Text | null | undefined,
+		offset: number,
+		ops?: () => OpResult
+	) => OpResult | undefined;
 	/** @internal */
+	/**
+	 * Request a normalization pass of block `id` (deduped against the pending
+	 * ones): it runs at the end of the command's transaction, inside it.
+	 * @internal
+	 */
 	request!: (id: string, normalize: Normalizer) => void;
 	/** @internal */
+	/**
+	 * Run the requested normalization at the end of the outermost transaction,
+	 * inside it, also when the transaction's callback threw: its writes stay.
+	 * A pass is the block's kind's normalizer, over handles that read the
+	 * index, so it sees what the command (and the previous pass) wrote; the
+	 * work it answers runs in the same transaction (its operations are
+	 * steps), and the block is normalized again, at most {@link MAX_PASSES}
+	 * times.
+	 * @internal
+	 */
 	drain!: () => void;
 
 	/** @internal */
@@ -259,7 +378,11 @@ export class Dispatcher {
 		const markRefused = (operation: string): CommandResult =>
 			(last = { operation, status: 'refused' });
 		const decide = (p: Policy) =>
-			p !== 'continue' ? p : edytor.history.continues(edytor.selection.value) ? undefined : 'before';
+			p !== 'continue'
+				? p
+				: edytor.history.continues(edytor.selection.value)
+					? undefined
+					: 'before';
 		const opPolicy = (op: string, led: boolean) =>
 			edytor.composition.live || untracked
 				? undefined
@@ -387,7 +510,8 @@ export class Dispatcher {
 		const cut = (k: string, phase: 'before' | 'after' = 'before') => {
 			if (untracked) return;
 			const p = decide(policyOf(k));
-			if (p === 'both' || (phase === 'before' && p === 'before')) edytor.undoManager?.stopCapturing();
+			if (p === 'both' || (phase === 'before' && p === 'before'))
+				edytor.undoManager?.stopCapturing();
 		};
 		this.cut = cut;
 		const scope = <T>(body: () => T, onPrevent?: () => void): T | undefined => {
@@ -437,7 +561,8 @@ export class Dispatcher {
 			return out;
 		};
 		this.run = run;
-		this.each = (k, parts, part) => run(k, () => parts.map((item) => scope(() => part(item)))) ?? [];
+		this.each = (k, parts, part) =>
+			run(k, () => parts.map((item) => scope(() => part(item)))) ?? [];
 		const dispatch = <P, R>(
 			operation: string,
 			payload: P,
@@ -463,7 +588,10 @@ export class Dispatcher {
 						: []
 				);
 				return facade.compose(
-					{ ...lead, writes: lead.writes.filter((w) => !('id' in w && w.id && whole.includes(w.id))) },
+					{
+						...lead,
+						writes: lead.writes.filter((w) => !('id' in w && w.id && whole.includes(w.id)))
+					},
 					own
 				);
 			};
@@ -490,7 +618,8 @@ export class Dispatcher {
 						} catch (error) {
 							const stop = prevented(error);
 							if (stop.cb && replacing.has(plugin)) {
-								if (DEV) console.warn(`[edytor] ${operation}: an extension replaces a command once`);
+								if (DEV)
+									console.warn(`[edytor] ${operation}: an extension replaces a command once`);
 								continue;
 							}
 							stop.by = plugin;
@@ -569,7 +698,9 @@ export class Dispatcher {
 			const atOp = (op: 'insertText' | 'insertInline') =>
 				!!pending &&
 				!!caret &&
-				plan.writes.some((w) => w.op === op && w.id === caret.block.id && w.offset === caret.offset);
+				plan.writes.some(
+					(w) => w.op === op && w.id === caret.block.id && w.offset === caret.offset
+				);
 			const [typed, atom] = [atOp('insertText'), atOp('insertInline')];
 			const result = this.writer?.(plan) ?? facade.apply(plan);
 			for (const [id, hook] of touched) request(id, hook);
@@ -610,9 +741,9 @@ export class Dispatcher {
 		this.plan = plan;
 		this.operate = (operation, args) => {
 			edytor.dataWrites.flush();
-			const own = (edytor.facade.prepare as unknown as Record<string, (...a: unknown[]) => Prepared>)[
-				operation
-			]!;
+			const own = (
+				edytor.facade.prepare as unknown as Record<string, (...a: unknown[]) => Prepared>
+			)[operation]!;
 			const prepare = (a: unknown[]) =>
 				operation === 'insertText' && a[3] === undefined
 					? own(a[0], a[1], a[2], insertionMarksAt(edytor, a[0] as BlockId, a[1] as number))

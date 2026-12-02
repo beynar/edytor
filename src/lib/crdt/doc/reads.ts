@@ -23,15 +23,21 @@ import { cloneJsonSafe, type JSONBlock } from '../../utils/json.js';
 import { ref } from './plan.js';
 import type { BlockRole, DataTarget, JsonObj, OrderPolicy } from './types.js';
 
+/** What every part of a document facade is built over: one doc, its engine layers, its index and its roles. */
 export type DocBase = {
 	Y: EngineApi;
 	doc: EngineDoc;
+	/** The doc's index (`text/runs.ts`): the one owner of derived state. */
 	runsView: RunView;
+	/** The role table the display and every guard ask of a block's shown kind. */
 	roles: DisplayRoles;
+	/** A kind's structural role, as configured. */
 	roleOf: (type: string) => BlockRole | undefined;
+	/** The adopted `rendersContent` per kind. */
 	rendersContentOf: (type: string) => boolean;
 };
 
+/** The reads of the facade over `c.doc`. */
 export const docReads = (c: DocBase) => {
 	const { doc, runsView, roles } = c;
 	const view = (): ModelView => runsView.view();
@@ -194,7 +200,10 @@ export const docReads = (c: DocBase) => {
 			const columns = Array.from({ length: Math.max(0, ...cells.map((c) => c.length)) }, (_, i) =>
 				String(i)
 			);
-			return { columns, rows: rows.map((id, i) => ({ id, cells: columns.map((_, j) => cells[i]![j] ?? null) })) };
+			return {
+				columns,
+				rows: rows.map((id, i) => ({ id, cells: columns.map((_, j) => cells[i]![j] ?? null) }))
+			};
 		}
 		const ids = new Set(listed.map((c) => c.id));
 		const shown = rows.map((id) => {
@@ -209,7 +218,10 @@ export const docReads = (c: DocBase) => {
 			...ids,
 			...unlistedOrder(shown.flatMap(({ by }) => [...by.keys()].filter((c) => !ids.has(c))))
 		];
-		return { columns, rows: shown.map(({ id, by }) => ({ id, cells: columns.map((c) => by.get(c) ?? null) })) };
+		return {
+			columns,
+			rows: shown.map(({ id, by }) => ({ id, cells: columns.map((c) => by.get(c) ?? null) }))
+		};
 	};
 
 	const order = (): readonly BlockId[] => view().order.ids;

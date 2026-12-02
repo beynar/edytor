@@ -169,11 +169,8 @@ const stageAtCaret = (edytor: Edytor, next: (marks: Marks) => Marks): boolean =>
 };
 
 export const richTextOperations = (edytor: Edytor) => {
-	const format = (
-		mark: string,
-		value: SerializableContent | null | undefined,
-		toggle = false
-	) => formatSelectedTextRange(edytor, mark, value, toggle);
+	const format = (mark: string, value: SerializableContent | null | undefined, toggle = false) =>
+		formatSelectedTextRange(edytor, mark, value, toggle);
 	return {
 		/**
 		 * Insert a `divider` void block at the caret — the native
@@ -219,7 +216,10 @@ export const richTextOperations = (edytor: Edytor) => {
 				prepare = () => slot(1, next ? [divider] : [divider, paragraph]);
 			}
 			if (dispatcher.plan('insertDivider', {}, prepare, block).status !== 'applied') return null;
-			dispatcher.caretIn(caret ? edytor.idToBlock.get(caret)?.firstText : startText, caret ? 0 : yStart);
+			dispatcher.caretIn(
+				caret ? edytor.idToBlock.get(caret)?.firstText : startText,
+				caret ? 0 : yStart
+			);
 			return block;
 		},
 		removeAllMarksAtRange: () => {
@@ -237,8 +237,7 @@ export const richTextOperations = (edytor: Edytor) => {
 		},
 		setLinkAtRange: (link: RichTextLink) => {
 			const href = sanitizeLinkHref(link.href);
-			if (href !== null)
-				format('link', { href, ...(link.target ? { target: link.target } : {}) });
+			if (href !== null) format('link', { href, ...(link.target ? { target: link.target } : {}) });
 		},
 		removeLinkAtRange: () => format('link', null),
 		/**
@@ -269,10 +268,7 @@ export const richTextOperations = (edytor: Edytor) => {
 		setMarkValueAtRange: (mark: RichTextMark, value: SerializableContent) => {
 			const safeValue =
 				mark === 'color' || mark === 'highlight' ? sanitizeCssColorValue(value) : value;
-			if (
-				safeValue !== null &&
-				!stageAtCaret(edytor, (marks) => ({ ...marks, [mark]: safeValue }))
-			)
+			if (safeValue !== null && !stageAtCaret(edytor, (marks) => ({ ...marks, [mark]: safeValue })))
 				format(mark, safeValue);
 		},
 		/**

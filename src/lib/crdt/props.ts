@@ -3,14 +3,22 @@ import { jsonEquals } from '../utils/json.js';
 import { getOr } from '../utils.js';
 
 type Json = Record<string, unknown>;
+/** A plain JSON copy (proxies included), or `undefined`. */
 const plain = (v: unknown) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
 
 type Op = Omit<DataPatch, 'path'> & { at?: string };
 type Mutator = (n: number, args: unknown[], was: unknown[], out: unknown) => Op | Op[];
 
+/** The items of `now` that differ from `was`, as writes of those items. */
 const changed: Mutator = (_, __, was, now) =>
-	(now as unknown[]).flatMap((value, i) => (jsonEquals(value, was[i]) ? [] : [{ at: `${i}`, value }]));
+	(now as unknown[]).flatMap((value, i) =>
+		jsonEquals(value, was[i]) ? [] : [{ at: `${i}`, value }]
+	);
 
+/**
+ * Each array mutator as the patches of the array (or of its items `at`),
+ * from its length `n`, the call's `args`, the array `was` and the result `out`.
+ */
 const MUTATORS: Record<string, Mutator> = {
 	push: (n, args) => ({ splice: [n, 0, ...args] }),
 	pop: (n) => ({ splice: [Math.max(n - 1, 0), n && 1] }),
@@ -89,10 +97,9 @@ export const propsProxy = <T extends object = Json>(
 							const was = plain(current()) as unknown[];
 							const next = [...was];
 							args = args.map((a) => (a !== null && typeof a === 'object' ? plain(a) : a));
-							const out = ((Array.prototype as unknown as Json)[k] as (...a: unknown[]) => unknown).apply(
-								next,
-								args
-							);
+							const out = (
+								(Array.prototype as unknown as Json)[k] as (...a: unknown[]) => unknown
+							).apply(next, args);
 							if (!jsonEquals(was, next))
 								write(
 									[MUTATORS[k]!(was.length, args, was, out)]
@@ -113,7 +120,11 @@ export const propsProxy = <T extends object = Json>(
 						write([
 							{
 								path,
-								splice: [Math.min(value, n), Math.max(n - value, 0), ...Array(Math.max(value - n, 0)).fill(null)]
+								splice: [
+									Math.min(value, n),
+									Math.max(n - value, 0),
+									...Array(Math.max(value - n, 0)).fill(null)
+								]
 							}
 						]);
 					} else put([...path, keySegment(k)], value);
@@ -137,7 +148,12 @@ export const propsProxy = <T extends object = Json>(
 							}
 						);
 					return typeof k === 'string' && own(k)
-						? { value: wrap(child(k), (current() as Json)[k]), writable: true, enumerable: true, configurable: true }
+						? {
+								value: wrap(child(k), (current() as Json)[k]),
+								writable: true,
+								enumerable: true,
+								configurable: true
+							}
 						: undefined;
 				}
 			});

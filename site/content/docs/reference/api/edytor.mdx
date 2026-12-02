@@ -2233,19 +2233,7 @@ export type Destination = {
 ```ts
 export declare class Dispatcher {
     #private;
-    private edytor;
     get last(): CommandResult | null;
-    private active;
-    private running;
-    private kind;
-    private applied;
-    private depth;
-    private replacing;
-    private queue;
-    private current;
-    private leading;
-    private patched;
-    private untracked;
     outside: <T>(body: () => T) => T;
     permits: () => boolean;
     run: <T>(kind: string, body: () => T) => T | undefined;
@@ -2260,11 +2248,6 @@ export declare class Dispatcher {
         taken: boolean;
     };
     caret: (caret: Caret | DocPosition | null | undefined, ops?: () => OpResult) => OpResult | undefined;
-    private policy;
-    private decide;
-    private settle;
-    private replace;
-    private steps;
 }
 ```
 
@@ -2354,8 +2337,6 @@ export type DocumentActor = {
     color?: string;
 };
 ```
-
-- `id`: Stable author identifier (used by awareness and, later, native attribution).
 
 ## DocumentAttribution
 
@@ -2980,31 +2961,30 @@ export type EdytorProps = {
 ```ts
 export declare class EdytorSelection {
     #private;
-    private edytorOnSelectionChange?;
     edytor: Edytor;
     get focusedBlocks(): ReadonlySet<Block>;
     get selectedBlocks(): ReadonlySet<Block>;
     get selectedMembers(): Block[];
     selectedInlineBlock: SvelteSet<InlineBlock>;
     get value(): SelectionValue;
-    constructor(edytor: Edytor, edytorOnSelectionChange?: ((selection: EdytorSelection) => void) | undefined);
     get projection(): SelectionProjection;
-    select: (next: SelectionValue) => void;
     get caret(): Caret | null;
-    setCaret: (caret: Caret | null | undefined) => void;
     get pending(): PendingMarks | undefined;
-    stage: (pending: Marks | undefined) => void;
-    textValue: (startText: Text, yStart: number, endText?: Text, yEnd?: number, isReversed?: boolean, startAffinity?: "left" | "right") => SelectionValue;
     get dragging(): boolean;
+    select: (next: SelectionValue) => void;
+    setCaret: (caret: Caret | null | undefined) => void;
+    stage: (pending: Marks | undefined) => void;
+    textValue: (startText: Text, yStart: number, endText?: Text, yEnd?: number, isReversed?: boolean, startAffinity?: 'left' | 'right') => SelectionValue;
     clearInlineBlockSelection: () => void;
     selectInlineBlock: (inlineBlock: InlineBlock, from?: AtomSide) => void;
-    createTextAnchor: (text: Text, offset: number, affinity?: "left" | "right") => TextAnchor | null;
+    createTextAnchor: (text: Text, offset: number, affinity?: 'left' | 'right') => TextAnchor | null;
     resolveTextAnchor: (anchor: TextAnchor) => {
         text: Text;
         offset: number;
     } | null;
     displayable: (id: string) => boolean;
     rtl: (text: Text) => boolean;
+    constructor(edytor: Edytor, edytorOnSelectionChange?: (selection: EdytorSelection) => void);
 }
 ```
 
@@ -3013,13 +2993,13 @@ export declare class EdytorSelection {
 - `selectedMembers`: The blocks a command over the block selection acts on, in document order: the selected blocks, a selected list or code block with its whole subtree (`sel.blocks.exact`).
 - `value`: The selection: a value — none, a text range of two anchors, one inline atom, or a set of block ids.
 - `projection`: The projection of the current value at the current document version.
-- `select`: Replace the selection with `next` (none, a text range of two anchors, one inline atom, or a set of block ids), keeping the selected and focused blocks, presence and `onSelectionChange` in step.
 - `caret`: The collapsed text caret in block offsets (`{ block, offset }`, an inline atom counting 1), or `null` when the selection is not a caret (a range, an atom, blocks, none).
-- `setCaret`: Select a caret at `caret.offset` of `caret.block` (block offsets, an inline atom counting 1; clamped to the block's content).
 - `pending`: The marks the next insertion at the caret takes (values kept).
+- `dragging`: A pointer drag is in progress (a press in the host, until its release): the projector does not display under it, and the overlay chrome (block handles, column resize bands) takes no pointer, so the native selection is computed against the host.
+- `select`: Replace the selection with `next` (none, a text range of two anchors, one inline atom, or a set of block ids), keeping the selected and focused blocks, presence and `onSelectionChange` in step.
+- `setCaret`: Select a caret at `caret.offset` of `caret.block` (block offsets, an inline atom counting 1; clamped to the block's content).
 - `stage`: Stage (or, with `undefined`, clear) the caret's pending marks: a new value, same anchors.
 - `textValue`: A text value from wrapper endpoints (offsets inside text segments): the start binds right (boundary inserts stay outside), the end and a caret bind left; `none` when the start text is not bound to the document.
-- `dragging`: A pointer drag is in progress (a press in the host, until its release): the projector does not display under it, and the overlay chrome (block handles, column resize bands) takes no pointer, so the native selection is computed against the host.
 - `clearInlineBlockSelection`: Leave an atom selection: a caret at the atom's start (the end of the text before it), else none.
 - `createTextAnchor`: Anchor a text position into the BACKING text that owns the atom at that display position — the v14 replacement for `Y.createRelativePositionFromTypeIndex(yText, offset, -1)`.
 - `resolveTextAnchor`: Resolve a `TextAnchor` → `{text, offset}` (offset within the text segment).
@@ -3548,10 +3528,7 @@ export type FlowView = RangeView & {
 
 ```ts
 export declare class Handles {
-    #private;
-    private edytor;
     readonly root: Block;
-    constructor(edytor: Edytor);
     block: (id: string) => Block;
     get: (id: string) => Block | undefined;
     has: (id: string) => boolean;
@@ -3561,6 +3538,7 @@ export declare class Handles {
     parts: (id: string) => readonly Part[];
     prune: (change: DocChange) => void;
     clear: () => void;
+    constructor(edytor: Edytor);
 }
 ```
 
@@ -4730,13 +4708,13 @@ export type OrderPolicy = {
 
 ```ts
 export declare class Overlay {
-    #private;
     layer: HTMLElement | null;
     observe: (node: Element) => () => void;
-    add: (measure: Measure) => () => undefined;
+    add: (measure: Measure) => () => void;
     invalidate: () => void;
     mount: <Props extends Record<string, unknown>>(component: Component<Props>, props: Props, name: string, zIndex: number, measure: (host: HTMLElement, origin: DOMRect) => (() => void) | void) => () => void;
     attach: (host: HTMLElement) => () => void;
+    constructor();
 }
 ```
 
@@ -5223,15 +5201,14 @@ export type Prepared = Plan | OpResult;
 
 ## PresenceOptions
 
+`'caret'` (default): the selection; `'block'`: the focused block only, so moving inside it publishes nothing; `'none'`: nothing.
+
 ```ts
 export type PresenceOptions = {
     share?: PresenceShare;
     throttle?: number;
 };
 ```
-
-- `share`: `'caret'` (default): the selection; `'block'`: the focused block only, so moving inside it publishes nothing; `'none'`: nothing.
-- `throttle`: Minimum ms between two presence writes (default `DEFAULT_PRESENCE_THROTTLE`, 50; `0`: every change).
 
 ## PresencePeer
 
@@ -5709,8 +5686,6 @@ export declare class SemanticConflictError extends Error {
 }
 ```
 
-- `subject`: What conflicted (e.g.
-
 ## semanticsOf
 
 Kind tables (`type → row`) as one `DocumentSemanticsConfig`, deeply
@@ -6116,9 +6091,6 @@ export declare class SyncRefusedError extends Error {
     constructor(code: number, reason?: string);
 }
 ```
-
-- `code`: The close code.
-- `reason`: The close reason the server gave, e.g.
 
 ## TableAddPayload
 
@@ -7039,9 +7011,6 @@ export type WebsocketTarget = {
     room: string;
 };
 ```
-
-- `server`: The sync server's base URL (`wss://…/rooms`).
-- `room`: The room (document) id.
 
 ## withRulesAndTriggers
 

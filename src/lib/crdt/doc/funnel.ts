@@ -18,6 +18,14 @@ import type { EdytorDocConfig, OpResult, PlanStep, Prepared } from './types.js';
 import type { DocBase, DocReads } from './reads.js';
 import { claimInto, deleteRange, formatRangeIn, insertIntoText } from '../text/model.js';
 
+/**
+ * Raised when an operation runs against a torn-down document: every attach
+ * reference released, or its facade disposed (terminal for writes; reads
+ * stay dead-safe: a stale handle may still be inspected). Distinct from
+ * `DocumentNotReadyError`: destroyed is terminal, pending may still resolve.
+ * Kept in this module because a bare `bindEdytorDoc` facade has no document
+ * layer above it.
+ */
 export class DocumentDestroyedError extends Error {
 	constructor(service?: string) {
 		super(`${service ?? 'document'}: the document is destroyed`);
@@ -25,11 +33,13 @@ export class DocumentDestroyedError extends Error {
 	}
 }
 
+/** What the write funnel writes with: the reads, the attribution writer and the facade's configuration. */
 export type FunnelContext = DocBase &
 	DocReads & { BA: BlockAttributionApi; config: EdytorDocConfig };
 
 const SKIP_CHANGE = new Set([ENTRY_FACET, SEQ_FACET, ID, LAST_CHANGED_ATTR]);
 
+/** The write funnel of one facade. */
 export const writeFunnel = ({ doc, runsView, dataNode, BA, config }: FunnelContext) => {
 	let disposed = false;
 
@@ -78,7 +88,9 @@ export const writeFunnel = ({ doc, runsView, dataNode, BA, config }: FunnelConte
 
 	const writeStep = (w: PlanStep, f: Frame): void => {
 		if (w.op === 'deleteBlock')
-			return w.marks.forEach((id) => blockNodeOf(doc, id)!.setAttr(DEL_PREFIX + doc.clientID, true));
+			return w.marks.forEach((id) =>
+				blockNodeOf(doc, id)!.setAttr(DEL_PREFIX + doc.clientID, true)
+			);
 		if (w.op === 'splitBlock' || w.op === 'insertText' || w.op === 'insertInline') needStream(w.id);
 		if (w.op === 'mergeBlocks') needStream(w.into, true);
 		const v = modelView(doc);
@@ -94,7 +106,16 @@ export const writeFunnel = ({ doc, runsView, dataNode, BA, config }: FunnelConte
 					w.split === undefined ? null : (f.bounds.get(w.split) ?? null)
 				);
 			case 'moveBlocks':
-				return moveBlocksTo(doc, v, w.ids, w.parent, w.index, w.side ?? 0, w.part ?? 0, w.at ?? null);
+				return moveBlocksTo(
+					doc,
+					v,
+					w.ids,
+					w.parent,
+					w.index,
+					w.side ?? 0,
+					w.part ?? 0,
+					w.at ?? null
+				);
 			case 'splitBlock':
 				f.inherit.set(w.newId, w.id);
 				f.bounds.set(w.newId, writeSplit(doc, w.id, w.offset, w.newId, w.tail, w.parent, w.index));

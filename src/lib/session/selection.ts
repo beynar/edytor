@@ -54,8 +54,11 @@ export const pointOf = (text: Text, offset: number): SelectionPoint => ({
 	offset: text.segStart + offset
 });
 
-export const comparePoints = (doc: Pick<EdytorDoc, 'compare'>, a: SelectionPoint, b: SelectionPoint) =>
-	a.block === b.block ? a.offset - b.offset : doc.compare(a.block, b.block);
+export const comparePoints = (
+	doc: Pick<EdytorDoc, 'compare'>,
+	a: SelectionPoint,
+	b: SelectionPoint
+) => (a.block === b.block ? a.offset - b.offset : doc.compare(a.block, b.block));
 
 type TextRun = Extract<ContentRun, { kind: 'text' }>;
 
@@ -145,6 +148,7 @@ const lazy = (
 	}) as SelectionProjection;
 };
 
+/** Marks over `[from, to)` of a text segment, or of the run holding `from` when empty (union, later runs win). */
 const marksOver = (seg: TextSegment, from: number, to: number): Marks => {
 	const marks: Marks = {};
 	let offset = seg.start;
@@ -159,6 +163,7 @@ const marksOver = (seg: TextSegment, from: number, to: number): Marks => {
 	return marks;
 };
 
+/** Project a range between two resolved points (in any order) at the current version. */
 const projectRange = (
 	doc: ProjectionDoc,
 	kind: SelectionValue['kind'],

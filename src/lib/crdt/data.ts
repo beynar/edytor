@@ -16,6 +16,12 @@ import { getOr } from '../utils.js';
 
 type JsonObj = Record<string, unknown>;
 
+/**
+ * One data edit at `path` (object keys and array indexes from the data's
+ * root): `splice` takes `Array.prototype.splice`'s arguments and `order`
+ * the array's current indexes in their new order; else it sets `value`, or
+ * deletes the key or removes the item when there is none.
+ */
 export type DataPatch = {
 	readonly path: readonly string[];
 	readonly value?: unknown;
@@ -23,16 +29,28 @@ export type DataPatch = {
 	readonly order?: readonly number[];
 };
 
+/** An attr write a patch plans: the key and its value, `undefined` to delete it. */
 export type LeafWrite = readonly [key: string, value: unknown];
+/**
+ * A sequence write a patch plans (`placement/slots.ts`): new items' slots
+ * after item `after` (`null`: first) of the array at `path`, a move of items
+ * there, or the removal of items' slots.
+ */
 export type SlotWrite =
 	| { seq: 'insert'; path: string; after: string | null; ids: string[] }
 	| { seq: 'move'; path: string; after: string | null; ids: string[] }
 	| { seq: 'remove'; path: string; ids: string[] };
+/** One write a data patch plans. */
 export type DataWrite = LeafWrite | SlotWrite;
 
 export const isObject = (v: unknown): v is JsonObj =>
 	v !== null && typeof v === 'object' && !Array.isArray(v);
 
+/**
+ * A path of the data as a tree: its leaf (`v`), its segments' subtrees, its
+ * items in order (`items`, when it is an array) and, among them, those whose
+ * slot is not written yet (`unslotted`: derived from a closed leaf).
+ */
 type Tree = {
 	p: string;
 	v?: unknown;
@@ -44,19 +62,26 @@ type Entry_ = { id?: string; keep?: boolean; value?: unknown };
 type EditCtx = { rand?: () => number; client: number; out?: SlotWrite[] };
 
 const tree = (p = '', v?: unknown): Tree => ({ p, v, k: new Map() });
-const kid = (t: Tree, s: string): Tree =>
-	getOr(t.k, s, () => tree(t.p ? `${t.p}/${s}` : s));
+const kid = (t: Tree, s: string): Tree => getOr(t.k, s, () => tree(t.p ? `${t.p}/${s}` : s));
 const enc = (k: string) => k.replace(/~/g, '~0').replace(/\//g, '~1');
 const dec = (s: string) => s.replace(/~1/g, '/').replace(/~0/g, '~');
 export const itemish = (s: string) => /^~[a-z]/.test(s);
+/**
+ * Key `k` as a patch path segment: a leading `~` as `~0` (RFC 6901), so a
+ * key spelled like an item id (`~abc`) never names one.
+ */
 export const keySegment = (k: string) => (k.startsWith('~') ? `~0${k.slice(1)}` : k);
+/** The object key a path segment names (`keySegment`'s inverse). */
 export const segmentKey = (s: string) => (s.startsWith('~0') ? `~${s.slice(2)}` : s);
 const index = (k: string) => (/^(0|[1-9]\d*)$/.test(k) ? Number(k) : -1);
+/** `t`'s live items in order. */
 const itemsOf = (t: Tree): string[] => t.items ?? [];
 const isArr = (t: Tree) => Array.isArray(t.v) || itemsOf(t).length > 0;
+/** The item `seg` names among `items`: by its id (`~…`) or by its index. */
 const itemAt = (items: string[], seg: string): string | undefined =>
 	itemish(seg) ? items.find((i) => i === seg) : items[index(seg)];
 
+/** Whether `t` holds a non-empty object or array as one leaf (no subtree under it). */
 const closed = (t: Tree): boolean =>
 	t.k.size === 0 &&
 	itemsOf(t).length === 0 &&
@@ -64,6 +89,7 @@ const closed = (t: Tree): boolean =>
 	typeof t.v === 'object' &&
 	Object.keys(t.v).length > 0;
 
+/** `t` with a container leaf's value as its subtree: its keys, or derived items (slotless until written). */
 const open = (t: Tree): Tree => {
 	if (closed(t)) {
 		const value = t.v;
@@ -74,6 +100,7 @@ const open = (t: Tree): Tree => {
 	return t;
 };
 
+/** The JSON `t` reads as (`undefined` for nothing): a fresh value. */
 const valueOf = (t: Tree): unknown => {
 	if (closed(t)) return valueOf(open(tree(t.p, t.v)));
 	const items = itemsOf(t);
@@ -88,13 +115,13 @@ const valueOf = (t: Tree): unknown => {
 	return keys.length ? Object.fromEntries(keys) : t.v;
 };
 
+/** The ordered item ids per array path, read from the owner's sequence (the first live slot of an id counts). */
 type Slots = Map<string, string[]>;
 const treeOf = (leaves: Map<string, unknown>, slots: Slots): Tree => {
 	const root = tree();
 	for (const [key, v] of [...leaves].sort(([a], [b]) => (a < b ? -1 : 1)))
 		key.slice(DATA_LEAF_PREFIX.length).split('/').reduce(kid, root).v = v;
-	for (const [p, ids] of slots)
-		(p ? p.split('/').reduce(kid, root) : root).items = ids;
+	for (const [p, ids] of slots) (p ? p.split('/').reduce(kid, root) : root).items = ids;
 	return root;
 };
 const leavesFrom = (t: Tree, prefix = DATA_LEAF_PREFIX, out = new Map<string, unknown>()) => {
@@ -105,7 +132,21 @@ const leavesFrom = (t: Tree, prefix = DATA_LEAF_PREFIX, out = new Map<string, un
 	return out;
 };
 
+/**
+ * Past this many candidate pairs (equal elements of the two middles),
+ * `common` pairs nothing between the prefix and the suffix.
+ */
 const PAIRS_BOUND = 1 << 18;
+/**
+ * A common subsequence of `a` and `b`, as index pairs, in time and memory
+ * linear in their lengths: the common prefix and suffix, then
+ * between them a longest common subsequence (Hunt–Szymanski: the candidate
+ * pairs, each element of `b` against the equal ones of `a`, read as a
+ * longest increasing run, `O(r log n)` for `r` pairs), exact while there
+ * are at most `PAIRS_BOUND` candidates (always when `a`'s middle values are
+ * distinct, as `order`'s ids are); past it nothing between them pairs, so
+ * `arrange` pairs those items by position.
+ */
 export const common = (a: readonly string[], b: readonly string[]): [number, number][] => {
 	let n = a.length;
 	let m = b.length;
@@ -150,6 +191,7 @@ export const common = (a: readonly string[], b: readonly string[]): [number, num
 	return out;
 };
 
+/** New items holding `values`. */
 const added = (values: unknown[]): Entry_[] => values.map((value) => ({ value }));
 const DERIVED: EditCtx = { client: 0 };
 
@@ -232,8 +274,7 @@ const assign = (ctx: EditCtx, t: Tree, value: unknown): void => {
 		}
 	t.v = object ? undefined : Array.isArray(value) ? [] : value;
 	if (object) for (const [k, v] of Object.entries(value)) assign(ctx, kid(t, enc(k)), v);
-	if (Array.isArray(value))
-		lay({ client: hash32(canonKey(value)), out: ctx.out }, t, added(value));
+	if (Array.isArray(value)) lay({ client: hash32(canonKey(value)), out: ctx.out }, t, added(value));
 };
 
 const walk = (t: Tree | undefined, path: readonly string[], create?: boolean): Tree | undefined => {
@@ -260,9 +301,19 @@ const applyOne = (ctx: EditCtx, root: Tree, { path, value, splice, order }: Data
 	const k = path.at(-1);
 	if (order) {
 		const ids = Array.isArray(order) ? order.map((i) => list[i]?.id) : [];
-		if (!items || ids.length !== list.length || new Set(ids).size !== list.length || ids.includes(undefined))
+		if (
+			!items ||
+			ids.length !== list.length ||
+			new Set(ids).size !== list.length ||
+			ids.includes(undefined)
+		)
 			return false;
-		const kept = new Set(common(list.map((e) => e.id!), ids as string[]).map(([, p]) => p));
+		const kept = new Set(
+			common(
+				list.map((e) => e.id!),
+				ids as string[]
+			).map(([, p]) => p)
+		);
 		list.splice(0, list.length, ...ids.map((id, p) => ({ id, keep: kept.has(p) })));
 	} else if (splice) {
 		const [start, count, ...values] = Array.isArray(splice) ? splice : [];
@@ -303,6 +354,7 @@ const leavesOf = (node: EngineNode): Map<string, unknown> => {
 	return out;
 };
 
+/** The data slots of `node`'s sequence as displayed: per array path, its item ids in order (an id once), and each id's entries. */
 const slotsOf = (node: EngineNode): { slots: Slots; entries: Map<string, Entry[]> } => {
 	const slots: Slots = new Map();
 	const entries = new Map<string, Entry[]>();
@@ -327,6 +379,7 @@ const readNode = (node?: EngineNode) => {
 	return { now, slots, root: treeOf(now, slots) };
 };
 
+/** A new node's data, as the writes that give it (its leaves and its arrays' slots). */
 export const dataWrites = (data: unknown): DataWrite[] => {
 	const t = tree();
 	const out: SlotWrite[] = [];
@@ -334,11 +387,17 @@ export const dataWrites = (data: unknown): DataWrite[] => {
 	return [...leavesFrom(t), ...out];
 };
 
+/** A path of the data as a leaf key (`d/` and its pointer). */
 export const leafKey = (path: readonly string[]): string =>
 	DATA_LEAF_PREFIX + path.map(enc).join('/');
 
+/** A path of the data as a slot's `p` (its pointer without `d/`). */
 const slotPath = (key: string): string => key.slice(DATA_LEAF_PREFIX.length);
 
+/**
+ * The leaves of `root` with every atomic path (`data.atomic`: a leaf key a
+ * kind declares) holding one leaf: the value of everything at and under it.
+ */
 const collapse = (root: Tree, atomic: readonly string[]) => {
 	for (const key of atomic) {
 		let t: Tree | undefined = root;
@@ -351,18 +410,30 @@ const collapse = (root: Tree, atomic: readonly string[]) => {
 	return leavesFrom(root);
 };
 
+/** Whether `path` (a slot's `p`) lies at or under one of the atomic leaf keys. */
 const underAtomic = (path: string, atomic: readonly string[]): boolean =>
 	atomic.some((key) => {
 		const a = slotPath(key);
 		return path === a || path.startsWith(`${a}/`);
 	});
 
+/** `node`'s data (`undefined` when it has none). */
 export const readData = (node: EngineNode): JsonObj | undefined =>
 	valueOf(readNode(node).root) as JsonObj | undefined;
 
+/**
+ * The ids of the items of the array at `path` (keys, item indexes or ids)
+ * in `node`'s data, in order; `[]` where no array is.
+ */
 export const itemIds = (node: EngineNode, path: readonly string[]): string[] =>
 	itemsOf(walk(readNode(node).root, path) ?? tree());
 
+/**
+ * `node`'s data as it reads once `patches` are applied (nothing written),
+ * with the ids of the array items at a path (`itemIds`): an item a patch
+ * makes has no slot yet (`''`), so a later patch names it by index.
+ * `null` when a patch fits no value.
+ */
 export const previewData = (
 	node: EngineNode | undefined,
 	patches: readonly DataPatch[]
@@ -376,6 +447,7 @@ export const previewData = (
 	};
 };
 
+/** `data` with `patches` applied in order, as a fresh value (a root patch replaces it); `null` when one fits no value. */
 export const applyPatch = (data: JsonObj, patches: readonly DataPatch[]): JsonObj | null => {
 	const root = tree();
 	assign(DERIVED, root, data);
@@ -383,6 +455,15 @@ export const applyPatch = (data: JsonObj, patches: readonly DataPatch[]): JsonOb
 	return (valueOf(root) as JsonObj | undefined) ?? {};
 };
 
+/**
+ * The writes that give `node` the data `patches` make of its own (new
+ * items get ids from `rand`), or `null` when a patch fits no value there:
+ * only the leaves of the keys and items a patch touches change, so a
+ * concurrent edit of another key or item is kept, and only the slots of
+ * the items it makes, moves or removes. An atomic path is written as one
+ * leaf and the leaves and slots under it are dropped. An unchanged value
+ * writes nothing.
+ */
 export const patchWrites = (
 	node: EngineNode,
 	patches: readonly DataPatch[],
@@ -403,6 +484,12 @@ export const patchWrites = (
 	return [...leaves, ...seq.filter((w) => !underAtomic(w.path, atomic))];
 };
 
+/**
+ * Write `writes` on `node`: its attrs, and its arrays' slots in its one
+ * sequence (`placement/slots.ts`). On a detached node (a block or atom being
+ * created) the slots are appended in order; on an integrated one each write
+ * goes after the item it names, read from the sequence as it stands.
+ */
 export const writeData = (node: EngineNode, writes: Iterable<DataWrite>): void => {
 	let appended = 0;
 	for (const w of writes) {
@@ -435,7 +522,15 @@ export const writeData = (node: EngineNode, writes: Iterable<DataWrite>): void =
 			after === null ? null : (of(after)[0] ?? null),
 			after === null ? (of(slots.get(path)?.[0])[0] ?? null) : null,
 			seq === 'insert' ? payloads : null,
-			seq === 'move' ? triples(ids.flatMap((id) => of(id).slice(0, 1).map((e) => e.unit))) : null
+			seq === 'move'
+				? triples(
+						ids.flatMap((id) =>
+							of(id)
+								.slice(0, 1)
+								.map((e) => e.unit)
+						)
+					)
+				: null
 		);
 	}
 };

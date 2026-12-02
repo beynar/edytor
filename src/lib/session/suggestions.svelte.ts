@@ -53,6 +53,7 @@ export type SuggestionsAt = {
 	readonly inPlace: boolean;
 };
 
+/** The block's `data-edytor-suggestion-replaced` (`empty`: folded, the preview stands in its place). */
 export const replacedMark = ({ replaced, inPlace }: SuggestionsAt) =>
 	replaced ? (inPlace ? 'empty' : '') : null;
 
@@ -68,7 +69,9 @@ const place = (): Place => ({
 	inPlace: false
 });
 const NONE: SuggestionsAt = Object.freeze(place());
+/** The block positions, in the order a position names its side. */
 const SIDES = ['after', 'before', 'inside', 'end'] as const;
+/** The side and block a block position names (none: a `replace`). */
 const sideOf = (at: ResolvedAt) => {
 	const side = SIDES.find((s) => s in at);
 	return side && ([side, (at as Record<typeof side, BlockId>)[side]] as const);
@@ -85,6 +88,7 @@ export class Suggestion {
 	#content = $state.raw<readonly JSONBlock[]>([]);
 	#status = $state<SuggestionStatus>('ready');
 	#layer: Suggestions;
+	/** The kind a string's paragraphs take: the anchor's parent's default child. */
 	#kind: string;
 	#onRetry: SuggestionOptions['onRetry'];
 
@@ -210,6 +214,10 @@ export class Suggestions {
 	/** Bumped by every change of a suggestion (and of the document's): the surface's passes re-run. */
 	revision = $state(0);
 	/** @internal */
+	/**
+	 * @internal The shared suggestions plugin's part (`createSharedSuggestionsPlugin`):
+	 * the list with the shared ones after this view's own.
+	 */
 	shared: ((mine: readonly Suggestion[]) => readonly AnySuggestion[]) | undefined;
 	/** Every suggestion, view-local and shared, oldest first (reactive). */
 	get list(): readonly AnySuggestion[] {
@@ -236,6 +244,12 @@ export class Suggestions {
 	/** The suggestions shown at block `id`. */
 	at!: (id: BlockId) => SuggestionsAt;
 	/** @internal */
+	/**
+	 * Sibling blocks `ids` in the flow with the suggestions shown before and
+	 * after each, then those shown inside `parent` (its last children): `ids`
+	 * itself while none is listed, so a children list reads one fact.
+	 * @internal
+	 */
 	around!: (ids: readonly BlockId[], parent?: BlockId) => readonly (BlockId | Suggestion)[];
 	/**
 	 * The one command (`acceptSuggestion`) that writes a suggestion: refused
@@ -245,6 +259,7 @@ export class Suggestions {
 	 */
 	accept!: (suggestion: Suggestion) => OpResult;
 	/** @internal */
+	/** @internal `at` resolved: a selection read, a position checked (throws when it names nothing shown). */
 	resolve!: (at: SuggestionAt) => ResolvedAt;
 
 	/** @internal */
@@ -301,7 +316,8 @@ export class Suggestions {
 			let resolved: ResolvedAt;
 			if ('replace' in at && at.replace === 'selection') {
 				const { value, projection } = edytor.selection;
-				if (value.kind === 'blocks') resolved = { replace: selectedMembers(edytor).map((b) => b.id) };
+				if (value.kind === 'blocks')
+					resolved = { replace: selectedMembers(edytor).map((b) => b.id) };
 				else if (value.kind === 'text' && !projection.isCollapsed)
 					resolved = { replace: { anchor: value.anchor, focus: value.focus } };
 				else {
@@ -310,7 +326,10 @@ export class Suggestions {
 				}
 			} else resolved = at as ResolvedAt;
 			if (!alive(resolved)) fail(DEV ? 'the position names no shown block' : '');
-			if ('inside' in resolved && !('writes' in edytor.facade.prepare.insertBlocks({ parent: resolved.inside, index: 0 }, [])))
+			if (
+				'inside' in resolved &&
+				!('writes' in edytor.facade.prepare.insertBlocks({ parent: resolved.inside, index: 0 }, []))
+			)
 				fail(DEV ? `block "${resolved.inside}" holds no children` : '');
 			return resolved;
 		};
@@ -366,7 +385,9 @@ export class Suggestions {
 			const { facade, dispatcher } = edytor;
 			const flow: Flow = { lines: s.content.map((b) => jsonBlockToSpec(b, true)) };
 			const range =
-				'replace' in at && !Array.isArray(at.replace) ? rangeOf(at.replace as SuggestionRange) : null;
+				'replace' in at && !Array.isArray(at.replace)
+					? rangeOf(at.replace as SuggestionRange)
+					: null;
 			const view = viewOf(edytor);
 			let ids: readonly BlockId[] = [];
 			const placeFlow = (target: FlowTarget) => {
@@ -386,7 +407,8 @@ export class Suggestions {
 					return { block: id!, offset: facade.displayLength(id!) };
 				}
 				if (!id) return { replace: (at as { replace: readonly BlockId[] }).replace };
-				if (side === 'inside') return { slot: { parent: id, index: facade.childrenIds(id).length } };
+				if (side === 'inside')
+					return { slot: { parent: id, index: facade.childrenIds(id).length } };
 				const { parent, index } = facade.positionOf(id) ?? { parent: null, index: 0 };
 				return { slot: { parent, index: index + (side === 'after' ? 1 : 0) } };
 			};
@@ -409,7 +431,8 @@ export class Suggestions {
 				},
 				prepare
 			);
-			if (out === undefined || (out === null && dispatcher.last?.status === 'refused')) return REFUSED;
+			if (out === undefined || (out === null && dispatcher.last?.status === 'refused'))
+				return REFUSED;
 			drop(s);
 			if (out) dispatcher.caret(out);
 			const status = dispatcher.last?.status === 'applied' ? 'applied' : 'noop';

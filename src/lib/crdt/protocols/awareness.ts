@@ -5,7 +5,16 @@ import { readUtf8, writeUtf8 } from './envelope.js';
 import { IsolatedObservable } from './observable.js';
 
 export const outdatedTimeout = 30000;
-export type MetaClientState = { clock: number; lastUpdated: number };
+export type MetaClientState = {
+	clock: number;
+	/** unix timestamp */
+	lastUpdated: number;
+};
+/**
+ * Structural minimum an Awareness host must satisfy. `Y.Doc` (vendored v14)
+ * satisfies this; the structural type keeps Awareness free of any engine
+ * runtime import.
+ */
 export interface AwarenessDoc {
 	clientID: number;
 	on(name: 'destroy', f: (doc: unknown) => void): void;
@@ -18,9 +27,11 @@ type AwarenessEvents = {
 	change: (changes: AwarenessUpdate, origin: unknown) => void;
 };
 
+/** The clients an awareness change touched: `changed`, the updated ones whose state differs. */
 type Changes = { added: number[]; updated: number[]; changed: number[]; removed: number[] };
 const noChanges = (): Changes => ({ added: [], updated: [], changed: [], removed: [] });
 
+/** Write client `clientID`'s `state` (`null`: removed) at `clock`, heard `now`. */
 const put = (
 	awareness: Awareness,
 	clientID: number,
@@ -33,6 +44,10 @@ const put = (
 	awareness.meta.set(clientID, { clock, lastUpdated: now });
 };
 
+/**
+ * Emit a change: `change` when a client was added, removed or changed its
+ * state, `update` when one was touched at all (`always`: even when none was).
+ */
 const emitChanges = (
 	awareness: Awareness,
 	{ added, updated, changed, removed }: Changes,
@@ -45,30 +60,52 @@ const emitChanges = (
 		awareness.emit('update', [{ added, updated, removed }, origin]);
 };
 
+/**
+ * Simple shared state protocol for non-persistent data (cursor, username,
+ * status…). Semantics are verbatim upstream: clock-ordered LWW per client,
+ * remote `null` states mark peers offline, local state is re-published when
+ * outdated, and remote states expire after {@link outdatedTimeout}.
+ */
 export class Awareness extends IsolatedObservable<AwarenessEvents> {
 	doc: AwarenessDoc;
 	clientID: number;
+	/** Maps from client id to client state */
 	states: AwarenessStates = new Map();
 	meta = new Map<number, MetaClientState>();
 	#checkInterval: ReturnType<typeof setInterval>;
+	/**
+	 * Idempotence guard — `destroy()` is reachable twice through the
+	 * OWNED-doc + OWNED-awareness composition: `EdytorDocument.destroy()`
+	 * runs `awareness.destroy()` and the subsequent `doc.destroy()` re-fires
+	 * this instance's `doc.on('destroy')` hook. Without the guard the second
+	 * call re-emits 'destroy' + 'change'/'update' (a duplicate
+	 * `removed: [clientID]` broadcast) and re-runs `setLocalState(null)`.
+	 */
 	private _destroyed = false;
 
 	constructor(doc: AwarenessDoc) {
 		super();
 		this.doc = doc;
 		this.clientID = doc.clientID;
-		this.#checkInterval = setInterval(() => {
-			const now = Date.now();
-			const local = this.getLocalState();
-			const localMeta = this.meta.get(this.clientID);
-			if (local && localMeta && outdatedTimeout / 2 <= now - localMeta.lastUpdated)
-				this.setLocalState(local);
-			const remove: number[] = [];
-			for (const [id, meta] of this.meta)
-				if (id !== this.clientID && outdatedTimeout <= now - meta.lastUpdated && this.states.has(id))
-					remove.push(id);
-			if (remove.length) removeAwarenessStates(this, remove, 'timeout');
-		}, Math.floor(outdatedTimeout / 10));
+		this.#checkInterval = setInterval(
+			() => {
+				const now = Date.now();
+				const local = this.getLocalState();
+				const localMeta = this.meta.get(this.clientID);
+				if (local && localMeta && outdatedTimeout / 2 <= now - localMeta.lastUpdated)
+					this.setLocalState(local);
+				const remove: number[] = [];
+				for (const [id, meta] of this.meta)
+					if (
+						id !== this.clientID &&
+						outdatedTimeout <= now - meta.lastUpdated &&
+						this.states.has(id)
+					)
+						remove.push(id);
+				if (remove.length) removeAwarenessStates(this, remove, 'timeout');
+			},
+			Math.floor(outdatedTimeout / 10)
+		);
 		(this.#checkInterval as { unref?: () => void }).unref?.();
 		doc.on('destroy', () => this.destroy());
 		this.setLocalState({});
@@ -111,18 +148,37 @@ export class Awareness extends IsolatedObservable<AwarenessEvents> {
 	}
 }
 
-export const removeAwarenessStates = (awareness: Awareness, clients: number[], origin: unknown): void => {
+/**
+ * Mark (remote) clients as inactive and remove them from the list of active
+ * peers. This change is propagated to remote clients.
+ */
+export const removeAwarenessStates = (
+	awareness: Awareness,
+	clients: number[],
+	origin: unknown
+): void => {
 	const c = noChanges();
 	for (const id of clients)
 		if (awareness.states.delete(id)) {
-			if (id === awareness.clientID) put(awareness, id, awareness.meta.get(id)!.clock + 1, null, Date.now());
+			if (id === awareness.clientID)
+				put(awareness, id, awareness.meta.get(id)!.clock + 1, null, Date.now());
 			c.removed.push(id);
 		}
 	emitChanges(awareness, c, origin);
 };
 
-export type AwarenessEntry = { clientID: number; clock: number; state: Record<string, unknown> | null };
+/** One awareness entry on the wire: a client's clock and state (`null` = removed). */
+export type AwarenessEntry = {
+	clientID: number;
+	clock: number;
+	state: Record<string, unknown> | null;
+};
 
+/**
+ * Instance-free awareness codec: decode an update into its entries. Pure —
+ * no `Awareness` (whose constructor starts an interval), so a relay that
+ * must not hold timers (a hibernating Durable Object) can track presence.
+ */
 export const readAwarenessEntries = (update: Uint8Array): AwarenessEntry[] => {
 	const d = decoding.createDecoder(update);
 	return Array.from({ length: decoding.readVarUint(d) }, () => ({
@@ -132,6 +188,7 @@ export const readAwarenessEntries = (update: Uint8Array): AwarenessEntry[] => {
 	}));
 };
 
+/** Instance-free awareness codec: encode entries as an update. */
 export const writeAwarenessEntries = (entries: readonly AwarenessEntry[]): Uint8Array =>
 	encoding.encode((e) => {
 		encoding.writeVarUint(e, entries.length);
@@ -142,6 +199,7 @@ export const writeAwarenessEntries = (entries: readonly AwarenessEntry[]): Uint8
 		}
 	});
 
+/** The update carrying `clients`' entries of `awareness` (their states in `states`). */
 export const encodeAwarenessUpdate = (
 	awareness: Awareness,
 	clients: number[],
@@ -155,7 +213,15 @@ export const encodeAwarenessUpdate = (
 		}))
 	);
 
-export const applyAwarenessUpdate = (awareness: Awareness, update: Uint8Array, origin: unknown): void => {
+/**
+ * Apply an encoded awareness update. `origin` is forwarded on the emitted
+ * change/update events.
+ */
+export const applyAwarenessUpdate = (
+	awareness: Awareness,
+	update: Uint8Array,
+	origin: unknown
+): void => {
 	const now = Date.now();
 	const c = noChanges();
 	for (const { clientID, clock, state } of readAwarenessEntries(update)) {

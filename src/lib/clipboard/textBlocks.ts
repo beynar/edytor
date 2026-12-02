@@ -9,8 +9,10 @@ export type TextToBlocksOptions = {
 
 const INLINE =
 	/\*\*([^*]+)\*\*|`([^`]+)`|\*([^*\s][^*]*)\*|(?<!\w)_([^_\s][^_]*)_(?!\w)|\[([^\]]+)\]\(([^)\s]+)\)/g;
+/** A line that opens block markdown: a heading, a list or to-do item, a quote, a fence, a divider. */
 const BLOCK_LINE = /^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>|```|(?:-{3,}|\*{3,}|_{3,})\s*$)/;
 
+/** Inline markdown as text runs. */
 const runs = (text: string): JSONText[] => {
 	const out: JSONText[] = [];
 	let at = 0;
@@ -32,9 +34,15 @@ const runs = (text: string): JSONText[] => {
 	return out;
 };
 
+/** Whether `text` holds block markdown (one line of it is enough), as a paste reads it. */
 export const hasBlockMarkdown = (text: string): boolean =>
 	text.split(/\r?\n/).some((line) => BLOCK_LINE.test(line));
 
+/**
+ * One line's kind, data and text, or `null` for a paragraph line: the one
+ * reading of a markdown line's block marker (`edytor/export`'s full reader
+ * reads its lines with it too).
+ */
 export const lineKind = (line: string): (Omit<JSONBlock, 'content'> & { text: string }) | null => {
 	let m: RegExpExecArray | null;
 	if ((m = /^(#{1,6})\s+(.*)$/.exec(line)))

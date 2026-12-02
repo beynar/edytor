@@ -24,16 +24,34 @@ export const messageSync = 0;
 export const messageAwareness = 1;
 export const messageAuth = 2;
 export const messageQueryAwareness = 3;
+/** Server → client: the room persisted everything under this state vector (store-before-ack). */
 export const messageSaved = 4;
+/** Server → client: one piece of a frame too large to send whole (bounded catch-up). */
 export const messageChunk = 5;
+/**
+ * Both ways: a document's comment threads (`protocols/comments.ts`): a
+ * client subscribes, the room answers every thread, then each change. The
+ * room sends it only to a socket that subscribed.
+ */
 export const messageComments = 6;
+/**
+ * Client → server, after a re-seed (`room.reseed.protocol`): the client's
+ * whole old document, its unsaved edits in it, for the room to rebase onto
+ * the current epoch. Sent only when the room asks (its epoch notice).
+ */
 export const messageRebase = 7;
 
+/** A WebSocket message limit on Cloudflare (32 MiB): a larger frame is sent as chunks. */
 export const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const chunkStart = 0;
 const chunkPart = 1;
 const chunkEnd = 2;
 
+/**
+ * Split `whole` (a complete frame) into frames of at most `maxFrameBytes`:
+ * itself when it fits, else `start(total)`, `part(bytes)`…, `end`. A
+ * receiver applies the reassembled frame only once `end` arrives.
+ */
 export const chunkFrame = (whole: Uint8Array, maxFrameBytes = MAX_FRAME_BYTES): Uint8Array[] => {
 	if (whole.length <= maxFrameBytes) return [whole];
 	const size = Math.max(1, maxFrameBytes - 16);
@@ -54,21 +72,44 @@ export const chunkFrame = (whole: Uint8Array, maxFrameBytes = MAX_FRAME_BYTES): 
 	return frames;
 };
 
+/**
+ * A chunk sequence its reader refuses ({@link createChunkReader}): one
+ * announcing a frame larger than the reader takes (`total` over `limit`),
+ * or a part or end with no sequence started (one lost, or never sent).
+ */
 export class ChunkError extends Error {
 	constructor(
 		readonly total?: number,
 		readonly limit?: number
 	) {
-		super(limit === undefined ? 'chunk without a start' : `chunked frame of ${total} bytes exceeds ${limit}`);
+		super(
+			limit === undefined
+				? 'chunk without a start'
+				: `chunked frame of ${total} bytes exceeds ${limit}`
+		);
 		this.name = 'ChunkError';
 	}
 }
 
+/** A chunk reader ({@link createChunkReader}): feed it chunk bodies; `buffered` is what it holds. */
 export type ChunkReader = {
 	(decoder: decoding.Decoder): Uint8Array | null;
+	/** Bytes held for the sequence in flight: its announced size, allocated at its start (0: none). */
 	readonly buffered: number;
 };
 
+/**
+ * The receiving half of {@link chunkFrame}, one per connection: feed it
+ * each chunk frame's body (after the message type); it returns the whole
+ * frame on `end`, `null` before. An out-of-order or oversized sequence
+ * throws and resets; a sequence announcing more than `maxBytes` throws
+ * {@link ChunkError} at its start, before anything is buffered. A
+ * sequence is assembled into ONE buffer of its announced size, allocated
+ * at its start (`buffered`), never into parts copied at its end.
+ * `admit(total)` is asked at each start, before that allocation: it may
+ * throw to refuse the sequence, or return `false` to skip it (its parts
+ * are read and dropped, and its end returns `null`).
+ */
 export const createChunkReader = (
 	maxBytes = Infinity,
 	admit: (total: number) => boolean = () => true
@@ -115,13 +156,22 @@ export const createChunkReader = (
 };
 
 export type ProtocolMismatch = { expected: number; found: number | null };
+/**
+ * Inbound refusal detail — emitted on `'schema-mismatch'` (and mirrored
+ * through `'message-error'` as a {@link SchemaMismatchError}) when a
+ * received update would write a foreign schema stamp (`unsupported`
+ * version, `foreign` manifest, or a deleted stamp — `unversioned`). The
+ * update is never integrated, persisted, or rebroadcast.
+ */
 export type SchemaMismatchDetail = { docName: string; problem: SchemaProblem };
 
+/** An awareness frame carrying `clients`' entries of `states` (default: their current ones). */
 const awarenessFrame = (awareness: Awareness, clients: number[], states?: AwarenessStates) =>
 	frame(messageAwareness, (e) =>
 		encoding.writeVarUint8Array(e, encodeAwarenessUpdate(awareness, clients, states))
 	);
 
+/** A tab channel's subscriber: the bytes and who published them (`null`: another tab). */
 type TabSubscriber = (data: ArrayBuffer | Uint8Array, origin: unknown) => void;
 const channels = new Map<string, { bc: BroadcastChannel; subs: Set<TabSubscriber> }>();
 const channelNamed = (room: string) =>
@@ -132,6 +182,11 @@ const channelNamed = (room: string) =>
 		return { bc, subs };
 	});
 
+/**
+ * The tabs of one browser, by room name: one `BroadcastChannel` per room,
+ * shared by this tab's subscribers. A publish reaches the other tabs and,
+ * at once, this tab's other subscribers (with the publisher as origin).
+ */
 export const tabs = {
 	subscribe: (room: string, f: TabSubscriber): void => void channelNamed(room).subs.add(f),
 	unsubscribe: (room: string, f: TabSubscriber): void => {
@@ -148,10 +203,14 @@ export const tabs = {
 	}
 };
 
+/** The outbound quarantine: a read-only document does not spread. */
 export const quarantined = (doc: YDoc): boolean => checkSchema(asEngineDoc(doc)) !== null;
 
+/** The lifecycle a provider carries — installed by {@link initLifecycle}. */
 export type LifecycleHost = {
+	/** Lifetime: the provider has held the room's (or its store's) state once. */
 	hasSynced: boolean;
+	/** Resolves on the first sync; rejects on the terminal failure. */
 	whenSynced: Promise<unknown>;
 	_destroyed: boolean;
 	_failedEmitted?: boolean;
@@ -165,20 +224,42 @@ type PageEvents = {
 	addEventListener?(e: string, f: (event: { persisted?: boolean }) => void): void;
 	removeEventListener?(e: string, f: (event: { persisted?: boolean }) => void): void;
 };
+/** When a subscriber of {@link onPageLeave} runs: a session's last writes, then the transports. */
 export type PageLeavePhase = 'write' | 'transport';
+/** One page's departure: its subscribers by phase, and the listener's removal. */
 type Departure = { leaving: Record<PageLeavePhase, Set<() => void>>; uninstall: () => void };
+/**
+ * The departures installed, by the page's `addEventListener` (one per realm
+ * in a browser; a harness simulating several pages in one realm gives each
+ * its own) or, in Node, by the process.
+ */
 const departures = new WeakMap<object, Departure>();
+/** The page (Node: the process) leaves for good: the writes first, then the transports, each isolated. */
 const leave = (d: Departure) => {
 	for (const phase of ['write', 'transport'] as const)
 		callEach(`[edytor] page leave (${phase})`, [...d.leaving[phase]]);
 };
 
+/**
+ * Be told when the page leaves for good: a `pagehide` of a page the
+ * back/forward cache keeps nothing of (a kept page may come back as it was),
+ * or, in Node, the process's `exit`. One listener for the page; its
+ * subscribers run in two phases whatever order they subscribed in — a
+ * session's last writes (`write`: a history's release, `hist.release.end`)
+ * before the transports' teardown (`transport`: each provider), so those
+ * writes go out while the sockets and stores are still open (listener order
+ * on the window is registration order in Chromium, capturing or not).
+ * Returns the unsubscribe.
+ */
 export const onPageLeave = (fn: () => void, phase: PageLeavePhase): (() => void) => {
 	const page = globalThis as PageEvents;
 	const proc = (globalThis as { process?: Listeners }).process ?? {};
 	const key: object = page.addEventListener ?? proc;
 	const own = getOr(departures, key, () => {
-		const created: Departure = { leaving: { write: new Set(), transport: new Set() }, uninstall: () => {} };
+		const created: Departure = {
+			leaving: { write: new Set(), transport: new Set() },
+			uninstall: () => {}
+		};
 		if (page.addEventListener) {
 			const hide = (e: { persisted?: boolean }) => void (e.persisted || leave(created));
 			const remove = page.removeEventListener;
@@ -201,6 +282,14 @@ export const onPageLeave = (fn: () => void, phase: PageLeavePhase): (() => void)
 	};
 };
 
+/**
+ * Install the lifecycle on a provider: `hasSynced`, `whenSynced`, and the
+ * departure announcement. `beforeunload` only announces it (`depart`): an
+ * app's unsaved-changes prompt fires it and the user may stay, so the
+ * provider keeps running and its presence returns at the next renewal.
+ * Leaving the page for good ({@link onPageLeave}'s `transport` phase)
+ * destroys the provider, whose teardown announces it.
+ */
 export const initLifecycle = (
 	host: LifecycleHost,
 	destroy: () => unknown,
@@ -220,6 +309,7 @@ export const initLifecycle = (
 	};
 };
 
+/** The first sync — lifetime. Returns `true` only the first time. */
 export const markSynced = (host: LifecycleHost): boolean => {
 	if (host.hasSynced) return false;
 	host.hasSynced = true;
@@ -227,17 +317,26 @@ export const markSynced = (host: LifecycleHost): boolean => {
 	return true;
 };
 
+/** Report `error` on `provider`'s error channel (`'message-error'`): a frame, a payload or a storage failure. */
 export const fault = (
 	provider: { emit?(event: 'message-error', args: [unknown, unknown]): void },
 	error: unknown
 ): void => provider.emit?.('message-error', [error, provider]);
 
+/** A message type no handler claims inside a valid envelope: protocol skew, reported, never dropped silently. */
 export const unknownType = (
 	provider: { emit?(event: 'message-error', args: [unknown, unknown]): void },
 	what: string,
 	type: number
 ): void => fault(provider, new Error(`Unknown ${what} message type ${type}`));
 
+/**
+ * Terminal `'failed'` emission (the sync-failure contract): fires at
+ * most once per provider, only while it has never synced — destroy before
+ * sync, a persistence load failure, or a permission-denied auth verdict.
+ * A transient disconnect never reaches here, and a provider that synced
+ * once never fails (`hasSynced`, not the connection's `synced`).
+ */
 export const emitFailed = (host: LifecycleHost, error: unknown): void => {
 	if (host._failedEmitted || host.hasSynced) return;
 	host._failedEmitted = true;
@@ -245,6 +344,11 @@ export const emitFailed = (host: LifecycleHost, error: unknown): void => {
 	host.emit?.('failed', [error, host]);
 };
 
+/**
+ * The close codes of the edytor room (`edytor/cloudflare`) and its router,
+ * as the websocket provider reads them. Only `expired` and `fault` are
+ * redialed; every other code here is a {@link isRefusal refusal}.
+ */
 export const CLOSE = {
 	refused: 1008,
 	fault: 1011,
@@ -257,9 +361,17 @@ export const CLOSE = {
 	quota: 4413
 } as const;
 
+/**
+ * Whether a room (document) id can reach its own room: 1–256 characters,
+ * not `.` or `..` — URL parsing collapses a dot segment (`%2E` included),
+ * so the dial would reach another path — and no lone surrogate, which
+ * `encodeURIComponent` cannot encode. The provider refuses any other id at
+ * construction; `routeDocumentSocket` closes it `4400`.
+ */
 export const validRoomId = (id: string): boolean =>
 	id.length > 0 && id.length <= 256 && id !== '.' && id !== '..' && !/\p{Cs}/u.test(id);
 
+/** Throw a clear error for a room id no dial can carry ({@link validRoomId}). */
 export const assertRoomId = (id: string): void => {
 	if (!validRoomId(id))
 		throw new TypeError(
@@ -267,9 +379,16 @@ export const assertRoomId = (id: string): void => {
 		);
 };
 
+/** A close code that refuses this client for good: policy (`1008`) or an application code (`4xxx`) but `expired`. */
 export const isRefusal = (code: number): boolean =>
 	code === CLOSE.refused || (code >= 4000 && code < 5000 && code !== CLOSE.expired);
 
+/**
+ * A terminal refusal: the server closed the socket with a policy code
+ * ({@link isRefusal}), so the next dial would be refused the same way (a
+ * stale generation, another user's replica, a foreign stamp). The provider
+ * stops dialing and the document does not seed.
+ */
 export class SyncRefusedError extends Error {
 	constructor(
 		public code: number,
@@ -280,8 +399,19 @@ export class SyncRefusedError extends Error {
 	}
 }
 
+/**
+ * The awareness origin of presences dropped because this replica lost its
+ * transport (a closed socket, a destroyed provider). They are gone for this
+ * replica only: no provider relays the removal, so sibling tabs sharing the
+ * store's channel keep the peers they still hear.
+ */
 export const LOCAL_PRESENCE_LOSS = Symbol('local presence loss');
 
+/**
+ * The destroy guard: `false` when already destroyed; otherwise marks the
+ * provider destroyed, drops the departure hook, and reports the terminal
+ * failure of a provider that never synced.
+ */
 export const beginDestroy = (host: LifecycleHost, name: string): boolean => {
 	if (host._destroyed) return false;
 	host._destroyed = true;
@@ -290,6 +420,10 @@ export const beginDestroy = (host: LifecycleHost, name: string): boolean => {
 	return true;
 };
 
+/**
+ * One dispatch-table entry: decode `decoder`, write any reply into
+ * `encoder`; a returned frame is a follow-up sent after the reply.
+ */
 export type RoomMessageHandler<P> = (
 	encoder: encoding.Encoder,
 	decoder: decoding.Decoder,
@@ -297,6 +431,7 @@ export type RoomMessageHandler<P> = (
 	emitSynced: boolean
 ) => Uint8Array | void;
 
+/** The provider surface the room protocol drives. */
 export type RoomProvider<P> = LifecycleHost & {
 	doc: YDoc;
 	awareness: Awareness;
@@ -307,20 +442,39 @@ export type RoomProvider<P> = LifecycleHost & {
 	emit?(event: 'failed', args: [unknown, unknown]): void;
 };
 
+/** A provider that joins the BroadcastChannel room. */
 export type BcMember = {
 	bcconnected: boolean;
 	_bcSubscriber: (data: ArrayBuffer | Uint8Array, origin: unknown) => void;
 };
 
+/** Per-provider hooks — the real differences between the two transports. */
 export type RoomBehavior<P> = {
+	/** Logical document/room name for `SchemaMismatchDetail` + errors. */
 	docName(provider: P): string;
+	/** The BroadcastChannel room the provider syncs on. */
 	roomChannel?(provider: P): string;
+	/** Provider-originated room traffic: ws sends on the socket and the BC channel; idb on the BC channel. */
 	broadcast(provider: P, buf: Uint8Array): void;
+	/** The transaction origin of an update heard on the BC channel (default: the provider). */
 	tabOrigin?(provider: P): unknown;
+	/** Extra dispatch entries beyond sync/query-awareness/awareness (ws: auth). */
 	handlers?: Record<number, RoomMessageHandler<P>>;
+	/**
+	 * The provider now holds a room member's state, learned on its
+	 * `emitSynced` channel: an applied Step2, or a Step1 whose state vector
+	 * it covers. ws claims its connection's `synced` here; idb leaves it
+	 * unset (its `synced` is the local-hydration claim).
+	 */
 	heard?(provider: P): void;
 };
 
+/**
+ * Bind the shared room protocol for one provider class. The returned
+ * handle owns: message dispatch (`readMessage`/`messageHandlers`), the
+ * sync handler (join rule, inbound refusal), awareness message flow, the
+ * BC subscriber + the join/leave sequences (outbound quarantine).
+ */
 export const bindRoomProtocol = <P extends RoomProvider<P>>(
 	syncProtocol: SyncProtocol,
 	behavior: RoomBehavior<P>
@@ -351,14 +505,18 @@ export const bindRoomProtocol = <P extends RoomProvider<P>>(
 					provider.emit?.('schema-mismatch', [{ docName, problem: refused }, provider]);
 					fault(provider, new SchemaMismatchError(docName, refused));
 				}
-				if (emitSynced && applied && type === syncProtocol.messageYjsSyncStep2) behavior.heard?.(provider);
+				if (emitSynced && applied && type === syncProtocol.messageYjsSyncStep2)
+					behavior.heard?.(provider);
 				return;
 			}
 			unknownType(provider, 'sync', type);
 		},
 		[messageQueryAwareness]: (encoder, _d, p) => {
 			encoding.writeVarUint(encoder, messageAwareness);
-			encoding.writeVarUint8Array(encoder, encodeAwarenessUpdate(p.awareness, [...p.awareness.getStates().keys()]));
+			encoding.writeVarUint8Array(
+				encoder,
+				encodeAwarenessUpdate(p.awareness, [...p.awareness.getStates().keys()])
+			);
 		},
 		[messageAwareness]: (_e, decoder, p) =>
 			applyAwarenessUpdate(p.awareness, decoding.readVarUint8Array(decoder), p),
@@ -414,7 +572,11 @@ export const bindRoomProtocol = <P extends RoomProvider<P>>(
 		update: Uint8Array,
 		via: (provider: P, buf: Uint8Array) => void = behavior.broadcast
 	): void => {
-		if (!quarantined(p.doc)) via(p, frame(messageSync, (e) => syncProtocol.writeUpdate(e, update)));
+		if (!quarantined(p.doc))
+			via(
+				p,
+				frame(messageSync, (e) => syncProtocol.writeUpdate(e, update))
+			);
 	};
 	const hello = (p: P): Uint8Array[] => [step1(p), awarenessFrame(p.awareness, [p.doc.clientID])];
 	const depart = (p: P): void =>
@@ -448,7 +610,12 @@ export const bindRoomProtocol = <P extends RoomProvider<P>>(
 		},
 		listen(
 			p: P & BcMember,
-			onUpdate: (update: Uint8Array, origin: unknown, doc?: unknown, tr?: { local: boolean }) => void
+			onUpdate: (
+				update: Uint8Array,
+				origin: unknown,
+				doc?: unknown,
+				tr?: { local: boolean }
+			) => void
 		): () => void {
 			p._bcSubscriber = bcSubscriber(p);
 			const onPresence = awarenessUpdateHandler(p);

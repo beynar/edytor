@@ -24,10 +24,12 @@ import { isAndroidChromeBrowser } from '../events/events.utils.js';
 import { isKindControl, isOwnPoint } from '../events/nativeInteractiveControl.js';
 import { textLeaves } from '../events/domTextOffset.js';
 
+/** What a `selectionchange` is. Drift is displayed again; foreign writes and intent are adopted. */
 export type Observation = 'echo' | 'drift' | 'composition' | 'foreign' | 'intent';
 type Point = [node: Node, offset: number];
 type Points = { anchor: Point; focus: Point };
 
+/** The DOM point of a text-segment offset: its text leaf, else the element itself. */
 export const domPointOf = (element: HTMLElement, offset: number): Point => {
 	let at = 0;
 	for (const leaf of textLeaves(element)) {
@@ -39,6 +41,7 @@ export const domPointOf = (element: HTMLElement, offset: number): Point => {
 };
 
 const samePoint = (a: Point, node: Node | null, offset: number) => a[0] === node && a[1] === offset;
+/** `node` is a point a display of `text` writes: one of its leaves (its element when it has none). */
 const shown = (text: Text, node: Node) => {
 	const el = text.node;
 	return Boolean(el?.contains(node)) && (node.nodeType === 3 || domPointOf(el!, 0)[0] === el);
@@ -133,7 +136,9 @@ export const createProjector = (edytor: Edytor) => {
 			try {
 				dom.setBaseAndExtent(anchor[0], anchor[1], focus[0], focus[1]);
 				return;
-			} catch {}
+			} catch {
+				// fallback to Range
+			}
 		}
 		const range = createDomRange(anchor[0]);
 		const backward =
@@ -185,7 +190,10 @@ export const createProjector = (edytor: Edytor) => {
 		if (value.kind !== 'text') {
 			if (requested && value.kind !== 'blocks' && focusIn(node)) parking = true;
 			const inside = !!dom?.anchorNode && node.contains(dom.anchorNode);
-			if ((value.kind === 'none' ? requested && inside : inside || dom?.rangeCount === 0) && ours(requested)) {
+			if (
+				(value.kind === 'none' ? requested && inside : inside || dom?.rangeCount === 0) &&
+				ours(requested)
+			) {
 				if (inside) clearDomSelection(node);
 				displayed = null;
 				note();
@@ -213,7 +221,9 @@ export const createProjector = (edytor: Edytor) => {
 		displayed = { ...points, epoch: selection.epoch };
 		seen = flushes;
 		note();
-		selection.observed({ edge: isCollapsed ? getMarkEdgeSide(startText, s[0], yStart) : undefined });
+		selection.observed({
+			edge: isCollapsed ? getMarkEdgeSide(startText, s[0], yStart) : undefined
+		});
 		return true;
 	};
 	const snapBack = (dom: DomSelectionSnapshot) => {
@@ -229,12 +239,12 @@ export const createProjector = (edytor: Edytor) => {
 		const { startText, yStart } = edytor.selection.textRange();
 		return Boolean(
 			attempt.isCollapsed &&
-				attempt.yStart === 0 &&
-				edytor.selection.projection.isCollapsed &&
-				startText &&
-				startText !== attempt.startText &&
-				edytor.selection.getTextOfNode(dom.anchorNode) === startText &&
-				getYIndex(startText, dom.anchorNode, dom.anchorOffset) === yStart + 1
+			attempt.yStart === 0 &&
+			edytor.selection.projection.isCollapsed &&
+			startText &&
+			startText !== attempt.startText &&
+			edytor.selection.getTextOfNode(dom.anchorNode) === startText &&
+			getYIndex(startText, dom.anchorNode, dom.anchorOffset) === yStart + 1
 		);
 	};
 	const inputHandled = () => {
@@ -305,7 +315,11 @@ export const createProjector = (edytor: Edytor) => {
 			if (
 				edytor.intentSerial === serial &&
 				(snapBack(dom) ||
-					Boolean(committedEv && committedEv.serial === edytor.intentSerial && Date.now() - committedEv.at <= 100))
+					Boolean(
+						committedEv &&
+						committedEv.serial === edytor.intentSerial &&
+						Date.now() - committedEv.at <= 100
+					))
 			)
 				return 'drift';
 			if (edytor.intentSerial !== serial || selection.dragging) return observed('intent');

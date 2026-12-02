@@ -34,11 +34,20 @@ import type { DocBase } from './reads.js';
 import { registryOf, withdrawOnUndo } from '../placement/model.js';
 import { getOr } from '../../utils.js';
 
+/** The undo steps a document's history keeps by default: older ones are released. */
 export const DEFAULT_HISTORY_LIMIT = 200;
+/** The origin of the transaction that releases a dropped history step's content. */
 const HISTORY_TRIM = Symbol('edytor.history.trim');
 
+/** One undo or redo step: what its transactions inserted and deleted, and what the views keep on it. */
 export class StackItem {
+	/** Per-view metadata (`session/history.ts`: the selections around the step). */
 	readonly meta = new Map<string, unknown>();
+	/**
+	 * The client it was written under when that is not the replica's own (a
+	 * suggestion's writer: its transaction's `writer`): it replays under it,
+	 * and its records release with the history's.
+	 */
 	writer?: number;
 	constructor(
 		public inserts: IdSetOf,
@@ -46,11 +55,14 @@ export class StackItem {
 	) {}
 }
 
+/** A step taken into a stack: added (a new step) or updated (the open one took a transaction). */
 export type StepEvent = { stackItem: StackItem; origin: unknown; type: 'undo' | 'redo' };
 
+/** What a history captures: its transaction view. */
 type Tr = {
 	origin: unknown;
 	local: boolean;
+	/** The client a part wrote it under, when not the replica's own (a suggestion's writer). */
 	writer?: number;
 	insertSet: IdSetOf;
 	deleteSet: IdSetOf;
@@ -58,26 +70,36 @@ type Tr = {
 };
 
 export type HistoryOptions = {
+	/** The origins whose transactions are captured (by identity, or by constructor). Default `{ null }`. */
 	trackedOrigins?: Set<unknown>;
+	/** Transactions closer together than this many milliseconds merge into one step. Default 500. */
 	captureTimeout?: number;
+	/** The undo steps kept; older ones are released. Default {@link DEFAULT_HISTORY_LIMIT}. */
 	limit?: number;
+	/** Whether a tracked transaction is captured at all. Default: every one. */
 	captureTransaction?: (tr: { local?: boolean; origin?: unknown }) => boolean;
 };
 
+/** What a history is made over: the document and the rules of its replay. */
 export type Rules = {
 	Y: EngineApi;
 	doc: EngineDoc;
 	scope: EngineNode[];
+	/** The records list a replay's text holds go to (fork patch YP20). */
 	records: EngineNode;
+	/** Whether an item a replay would delete is withdrawn instead (`hist.undo.withdraw`). */
 	withdraw(item: StoreStruct, step: StackItem): boolean;
+	/** Repair the attrs a replay left undefined. */
 	repair(step: StackItem): void;
 };
 
+/** The single-value attrs a history step must never leave undefined. */
 const REPAIRED: Record<string, readonly string[]> = {
 	[BLOCK_NODE]: [TYPE, LAST_CHANGED_ATTR],
 	[INLINE_NODE]: [TYPE]
 };
 
+/** A unit of a block's text: a character or an inline atom (what a hold record holds). */
 const isUnit = (it: StoreStruct): boolean => {
 	const content = (it as { content?: { str?: unknown; type?: { name?: string } } }).content;
 	return (
@@ -87,12 +109,21 @@ const isUnit = (it: StoreStruct): boolean => {
 	);
 };
 
+/**
+ * A document's undo manager: the undo and redo stacks of the tracked local
+ * transactions in its scope. `undo()`/`redo()` replay the top step and
+ * return it (`null`: nothing changed); `stopCapturing()` closes the open
+ * step; `clear()` drops every step and releases what they kept.
+ */
 export class UndoManager {
 	undoStack: StackItem[] = [];
 	redoStack: StackItem[] = [];
+	/** Whether an `undo()` is replaying (its transaction is captured into the redo stack). */
 	undoing = false;
 	redoing = false;
+	/** The step a replay applies, while its transaction runs. */
 	currStackItem: StackItem | null = null;
+	/** When the open step last took a transaction (ms since the epoch; 0: no open step). */
 	lastChange = 0;
 	captureTimeout: number;
 	readonly trackedOrigins: Set<unknown>;
@@ -102,9 +133,12 @@ export class UndoManager {
 	readonly #rules: Rules;
 	readonly #ops: ReturnType<typeof engineOps>;
 	readonly #observers = new Set<(event: StepEvent, added: boolean) => void>();
+	/** What dropped steps released (an item is released once every step that deleted it is gone). */
 	readonly #released: IdSetOf;
 	readonly #horizon: EngineNode;
+	/** A captured step wrote a block's delete or withdraw mark: the session's end records its release. */
 	#marked = false;
+	/** The session ended (`end()`): nothing more is released. */
 	#ended = false;
 
 	constructor(rules: Rules, options: HistoryOptions = {}) {
@@ -125,18 +159,25 @@ export class UndoManager {
 
 	#openStep(now = getUnixTime()): StackItem | undefined {
 		const top = this.undoStack.at(-1);
-		return top && !this.undoing && !this.redoing && this.lastChange > 0 && now - this.lastChange < this.captureTimeout
+		return top &&
+			!this.undoing &&
+			!this.redoing &&
+			this.lastChange > 0 &&
+			now - this.lastChange < this.captureTimeout
 			? top
 			: undefined;
 	}
 
+	/** What the step still capturing inserted (`null`: none is open): a text delete there removes. */
 	#open = (): IdSetOf | null => this.#openStep()?.inserts ?? null;
 
+	/** Be told of every step taken into a stack (added, or the open one updated). Returns the unsubscribe. */
 	observe(f: (event: StepEvent, added: boolean) => void): () => void {
 		this.#observers.add(f);
 		return () => this.#observers.delete(f);
 	}
 
+	/** The next transaction starts a step of its own. */
 	stopCapturing(): void {
 		this.lastChange = 0;
 	}
@@ -159,10 +200,12 @@ export class UndoManager {
 		}
 	}
 
+	/** Replay the top undo step; the step, or `null` when nothing changed. */
 	undo(): StackItem | null {
 		return this.#replay(false);
 	}
 
+	/** Replay the top redo step; the step, or `null` when nothing changed. */
 	redo(): StackItem | null {
 		return this.#replay(true);
 	}
@@ -171,10 +214,25 @@ export class UndoManager {
 		return [...this.undoStack.splice(0), ...this.redoStack.splice(0)];
 	}
 
+	/** Drop every step (undo and redo) and release what they kept for their replay. */
 	clear(): void {
 		this.#release(this.#drain());
 	}
 
+	/**
+	 * The session ends: its page left for good (`hist.release.end`). Every
+	 * step is dropped and released as a dropped step is (`#release`: what
+	 * they kept is collected, the text this writer's records hold is
+	 * deleted for good), in one transaction that, when a step marked a block
+	 * deleted or withdrawn, also appends one release record (the
+	 * {@link RELEASE_ROOT} list): its id names this writer and the clock the
+	 * history ended at, so the room's purge removes what those marks hide at
+	 * its next tick, past the horizon or not. Then the manager stops
+	 * capturing (it is destroyed; the document attaches a fresh one if asked).
+	 * A history that captured nothing writes nothing. Only for a page that
+	 * cannot come back: a page the back/forward cache keeps, or one that
+	 * only lost its connection, keeps its history.
+	 */
 	end(): void {
 		if (this.#ended) return;
 		this.#ended = true;
@@ -215,7 +273,8 @@ export class UndoManager {
 		if (
 			!this.captureTransaction(tr) ||
 			!changedUnder(tr, this.#rules.scope) ||
-			(!this.trackedOrigins.has(origin) && (!origin || !this.trackedOrigins.has(origin.constructor)))
+			(!this.trackedOrigins.has(origin) &&
+				(!origin || !this.trackedOrigins.has(origin.constructor)))
 		)
 			return;
 		const { undoing, redoing } = this;
@@ -232,7 +291,10 @@ export class UndoManager {
 		if (!this.#marked)
 			for (const keys of tr.changed.values())
 				for (const key of keys)
-					if (typeof key === 'string' && (key.startsWith(DEL_PREFIX) || key.startsWith(WITHDRAW_PREFIX)))
+					if (
+						typeof key === 'string' &&
+						(key.startsWith(DEL_PREFIX) || key.startsWith(WITHDRAW_PREFIX))
+					)
 						this.#marked = true;
 		ops.iterate(tr, tr.deleteSet, (item) => {
 			if (ops.isItem(item) && this.#inScope(item)) ops.keep(item);
@@ -243,10 +305,21 @@ export class UndoManager {
 		if (own) step.inserts = ops.diff(step.inserts, own);
 		const over = this.undoStack.length - this.limit;
 		if (!open && !undoing && over > 0) this.#release(this.undoStack.splice(0, over));
-		const event: StepEvent = { stackItem: step, origin: tr.origin, type: undoing ? 'redo' : 'undo' };
+		const event: StepEvent = {
+			stackItem: step,
+			origin: tr.origin,
+			type: undoing ? 'redo' : 'undo'
+		};
 		for (const f of this.#observers) f(event, !open);
 	}
 
+	/**
+	 * Replay the top step of `stack` in one transaction (origin: this
+	 * manager): what it inserted is deleted (text: held by a record of this
+	 * writer; a block: withdrawn), what it deleted comes back (a text delete
+	 * was a record: deleting it shows the text), the overwritten attrs are
+	 * repaired. A step that changes nothing is skipped for the one below.
+	 */
 	#pop(stack: StackItem[]): StackItem | null {
 		const ops = this.#ops;
 		const { records, withdraw, repair } = this.#rules;
@@ -271,7 +344,11 @@ export class UndoManager {
 						if (!ops.isItem(struct)) return;
 						const item = ops.latest(tr, struct);
 						const atom = (item.parent as EngineNode | undefined)?._item;
-						if (atom?.id && isUnit(atom as StoreStruct) && step.inserts.has(atom.id.client, atom.id.clock))
+						if (
+							atom?.id &&
+							isUnit(atom as StoreStruct) &&
+							step.inserts.has(atom.id.client, atom.id.clock)
+						)
 							return;
 						if (!item.deleted && this.#inScope(item)) remove.push(item);
 					});
@@ -285,7 +362,8 @@ export class UndoManager {
 							restore.add(struct);
 					});
 					for (const item of restore)
-						changed = ops.redo(tr, item, restore, step.inserts, deletedByHistory) !== null || changed;
+						changed =
+							ops.redo(tr, item, restore, step.inserts, deletedByHistory) !== null || changed;
 					for (let i = remove.length - 1; i >= 0; i--) {
 						const item = remove[i]!;
 						if (isUnit(item)) held.push(item.id.client, item.id.clock, item.length);
@@ -306,6 +384,16 @@ export class UndoManager {
 		return step;
 	}
 
+	/**
+	 * Release what dropped steps kept for their replay: the engine collects
+	 * that content now, as it would have at the delete without a history
+	 * (the doc's `gcFilter` still decides), and the text their hold records
+	 * hold is deleted for good. An item is released only
+	 * once every step that deleted part of it was dropped (the engine merges
+	 * deleted items across steps): never split, so the store keeps its
+	 * merged items. Only the items themselves are released: a kept
+	 * container's flag may guard a newer step's items inside it.
+	 */
 	#release(dropped: StackItem[]): void {
 		if (!dropped.length) return;
 		const { Y, doc, records } = this.#rules;
@@ -354,6 +442,12 @@ export class UndoManager {
 		}, HISTORY_TRIM);
 	}
 
+	/**
+	 * The purge horizon (`hist.purge.horizon`): every step all of whose
+	 * inserts the room stored before it is dropped and released — a replay
+	 * of it would bring back content the purge removed. A step that inserted
+	 * nothing is kept.
+	 */
 	#prune(): void {
 		const horizon = readHorizon(this.doc);
 		if (!horizon) return;
@@ -374,11 +468,18 @@ export class UndoManager {
 	}
 }
 
+/** What a facade's history is made over: its doc, the write funnel and the bound engine layers. */
 export type HistoryContext = DocBase &
 	Pick<WriteFunnel, 'write' | 'disposed'> & {
 		init: (doc: EngineDoc) => void;
 	};
 
+/**
+ * The document's history rules over `doc` (the one set every history of an
+ * edytor document runs): its scope (the block registry, the text hold
+ * records, the document's data), the records a replay's text holds go to,
+ * the withdraw rule (`hist.undo.withdraw`) and the attr repair below.
+ */
 export const historyRules = (Y: EngineApi, doc: EngineDoc): Rules => {
 	const records = doc.get(TEXT_DELETES_ROOT);
 	return {
@@ -411,6 +512,7 @@ export const historyRules = (Y: EngineApi, doc: EngineDoc): Rules => {
 	};
 };
 
+/** The history factory of one facade. */
 export const docHistory = ({ Y, doc, init, write, disposed }: HistoryContext) => ({
 	createUndoManager(options: HistoryOptions = {}): UndoManager {
 		if (disposed()) throw new DocumentDestroyedError('createUndoManager');

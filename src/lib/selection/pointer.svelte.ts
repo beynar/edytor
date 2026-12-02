@@ -22,11 +22,14 @@ import {
 } from './selection.utils.js';
 import type { EdytorSelection } from './selection.svelte.js';
 
+/** A text point under the pointer, with where the pointer was. */
 export type PointerTextPoint = { text: Text; offset: number; clientX: number; clientY: number };
+/** Where a press was, and its modifiers: what a margin click reads at its release. */
 export type MarginPoint = Pick<
 	MouseEvent,
 	'clientX' | 'clientY' | 'shiftKey' | 'altKey' | 'metaKey' | 'ctrlKey'
 >;
+/** A gesture a press in the host's own area starts: answers whether it takes the press. */
 export type MarginClaim = (event: MouseEvent) => boolean;
 
 export const createSelectionPointer = (selection: EdytorSelection) => {
@@ -270,7 +273,10 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 		},
 		onSelectStart(e: Event) {
 			if (isNativeInteractiveEvent(e) || ownPress(e)) return;
-			if (editableBoundary(e.target instanceof Node ? e.target : null, selection.edytor.node)?.editable === false)
+			if (
+				editableBoundary(e.target instanceof Node ? e.target : null, selection.edytor.node)
+					?.editable === false
+			)
 				e.preventDefault();
 		}
 	};

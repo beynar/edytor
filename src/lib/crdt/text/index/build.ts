@@ -142,17 +142,24 @@ import { callEach } from '../../protocols/observable.js';
 export type TextEdit = { item: RowItem; n: number };
 export type TextEdits = { edits: TextEdit[]; scan: boolean; opaque: boolean };
 
+/** One fold's effects: invalidated blocks, rescanned texts, rebuilt facets. */
 export type FoldCtx = {
 	invalidated: Set<BlockId>;
+	/** Per home block: its text's edits, whether it rescans, whether every reader re-reads. */
 	texts: Map<BlockId, { edits: TextEdit[]; scan: boolean; opaque: boolean; seen: Set<TextEdits> }>;
+	/** The blocks whose entry or nonce changed: their delimiters are re-decided. */
 	named: Set<BlockId>;
 	table: boolean;
+	/** The winning parents, before and after, of the blocks the fold touched. */
 	parents: Set<BlockId>;
 };
 
+/** A slot in a children index: its display parent, rank and the island it displays out of. */
 export type Slot = { parent: BlockId | null; rank: string; reset?: BlockId };
+/** Each row's segments at its last placement: segment 0's block, then each cut's key and block. */
 export type Placed = { head: BlockId | null; keys: string[]; blocks: (BlockId | null)[] };
 
+/** The tree the change report last published. */
 export type Published = {
 	nodes: Map<
 		BlockId,
@@ -165,16 +172,25 @@ export type Published = {
 		}
 	>;
 	order: Map<BlockId | null, readonly BlockId[]>;
+	/** The children index version it was taken at. */
 	kids: number;
 };
 
+/** A transaction as the fold reads it. */
 export type Tx = {
 	changed?: EngineTransaction['changed'];
+	/** What the transaction did to items, in order: per item `kind, client, clock, len` (fork patch YP33). */
 	log?: number[];
 };
 
+/** The index's self-checks (`indexChecks`), run after each fold and each report. */
 export type SelfChecks = { check: () => void; checkPublished: (pub: Published) => void };
 
+/**
+ * What the self-checks read of one index: the facts it maintains
+ * incrementally (compared with their rebuild from the replicated state) and
+ * the reads they compare through.
+ */
 export type IndexFacts = {
 	doc: EngineDoc;
 	registry: EngineNode;
@@ -207,7 +223,9 @@ export type IndexFacts = {
 	reachable: (prev?: Published['nodes']) => Published;
 };
 
+/** One index per engine doc, shared by every binding (the doc's lifetime). */
 const indexes = new WeakMap<EngineDoc, RunView>();
+/** The doc's index — built on first use, torn down when the doc is destroyed. */
 export const indexOf = (doc: EngineDoc): RunView => getOr(indexes, doc, () => buildIndex(doc));
 
 const NOOP = () => {};
@@ -632,7 +650,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 					if (!ctx.columns) shows = true;
 					else {
 						const col = columnOf(id);
-						shows = col !== undefined && (ctx.columns.has(col) || shells.has(id)) && !ctx.seen.has(col);
+						shows =
+							col !== undefined && (ctx.columns.has(col) || shells.has(id)) && !ctx.seen.has(col);
 						if (shows) ctx.seen.add(col!);
 					}
 				}
@@ -663,7 +682,12 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	};
 	const dissolve = (kids: Map<BlockId | null, ChildSlot[]>): Set<BlockId> => {
 		const out = new Set<BlockId>();
-		dissolveVisit(kids, out, (kids.get(null) ?? []).map((k) => k.id), false);
+		dissolveVisit(
+			kids,
+			out,
+			(kids.get(null) ?? []).map((k) => k.id),
+			false
+		);
 		return out;
 	};
 	const redissolve = (
@@ -674,7 +698,11 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		const roots = new Set<BlockId>();
 		const climb = (b: BlockId | null | undefined): void => {
 			let top: BlockId | undefined;
-			for (let x = b; typeof x === 'string' && (kindBits.get(x) ?? 0) !== 0; x = slots0.get(x)?.parent)
+			for (
+				let x = b;
+				typeof x === 'string' && (kindBits.get(x) ?? 0) !== 0;
+				x = slots0.get(x)?.parent
+			)
 				top = x;
 			if (top !== undefined) roots.add(top);
 		};
@@ -769,7 +797,11 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		const pl = placementsMap.get(id);
 		if (!pl || !blocks.has(id) || own.hidden(id)) return undefined;
 		const { parent, rank, reset } = displaySlotOf(own, placementsMap, pl, id);
-		return parent === DEAD ? undefined : reset === null ? { parent, rank } : { parent, rank, reset };
+		return parent === DEAD
+			? undefined
+			: reset === null
+				? { parent, rank }
+				: { parent, rank, reset };
 	};
 	const seek = (list: readonly ChildSlot[], x: { id: BlockId; rank: string }): number => {
 		let lo = 0;
@@ -781,14 +813,17 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		}
 		return lo;
 	};
-	const buildKids = (own: DisplayOwnership): [Map<BlockId | null, ChildSlot[]>, Map<BlockId, Slot>] => {
+	const buildKids = (
+		own: DisplayOwnership
+	): [Map<BlockId | null, ChildSlot[]>, Map<BlockId, Slot>] => {
 		const kids = new Map<BlockId | null, ChildSlot[]>();
 		const at = new Map<BlockId, Slot>();
 		for (const id of placementsMap.keys()) {
 			const s = slotIn(own, id);
 			if (!s) continue;
 			at.set(id, s);
-			const slot: ChildSlot = s.reset === undefined ? { id, rank: s.rank } : { id, rank: s.rank, reset: s.reset };
+			const slot: ChildSlot =
+				s.reset === undefined ? { id, rank: s.rank } : { id, rank: s.rank, reset: s.reset };
 			getOr(kids, s.parent, () => []).push(slot);
 		}
 		for (const list of kids.values()) list.sort(bySlot);
@@ -802,7 +837,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	): Map<BlockId, [BlockId | null | undefined, BlockId | null | undefined]> => {
 		const changed = new Map<BlockId, [BlockId | null | undefined, BlockId | null | undefined]>();
 		const copies = new Map<BlockId | null, ChildSlot[]>();
-		const list = (p: BlockId | null): ChildSlot[] => getOr(copies, p, () => [...(kids.get(p) ?? [])]);
+		const list = (p: BlockId | null): ChildSlot[] =>
+			getOr(copies, p, () => [...(kids.get(p) ?? [])]);
 		for (const id of affected) {
 			const old = slotMap.get(id);
 			const next = slotIn(own, id);
@@ -821,7 +857,9 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			if (next) {
 				const l = list(next.parent);
 				const slot: ChildSlot =
-					next.reset === undefined ? { id, rank: next.rank } : { id, rank: next.rank, reset: next.reset };
+					next.reset === undefined
+						? { id, rank: next.rank }
+						: { id, rank: next.rank, reset: next.reset };
 				l.splice(seek(l, slot), 0, slot);
 				slotMap.set(id, next);
 			} else {
@@ -962,7 +1000,9 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		let at = 0;
 		while (at < tail.length && byTail(tail[at]!, me) < 0) at++;
 		const prev =
-			at > 0 ? placementsMap.get(tail[at - 1]!.id)?.rank : list[list.length - tail.length - 1]?.rank;
+			at > 0
+				? placementsMap.get(tail[at - 1]!.id)?.rank
+				: list[list.length - tail.length - 1]?.rank;
 		return keyBetween(prev, at < tail.length ? placementsMap.get(tail[at]!.id)?.rank : undefined);
 	};
 	const reject = (id: BlockId, edge: Edge | null): void => {
@@ -976,7 +1016,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		a.parent === b.parent && a.via === b.via && cmpSlotStamp(a.stamp, b.stamp) === 0;
 	const admits = (id: BlockId, edge: Edge): { ok: boolean; drop: BlockId | null } => {
 		const parent = edge.parent;
-		if (parent === undefined || (parent !== null && !blocks.has(parent))) return { ok: false, drop: null };
+		if (parent === undefined || (parent !== null && !blocks.has(parent)))
+			return { ok: false, drop: null };
 		const cycle = cycleThrough(placementsMap, ownerOf, id, parent);
 		if (!cycle) return { ok: true, drop: null };
 		let min = id;
@@ -1020,7 +1061,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			for (const { id } of below) {
 				const cands = candidatesFor(id);
 				const now = edges.get(id);
-				const at = rejected.has(id) || !now ? cands.length : cands.findIndex((c) => sameEdge(c, now));
+				const at =
+					rejected.has(id) || !now ? cands.length : cands.findIndex((c) => sameEdge(c, now));
 				let rises = false;
 				for (let n = 0; n < (at < 0 ? cands.length : at); n++)
 					if (admits(id, cands[n]!).ok) {
@@ -1056,8 +1098,11 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		specialBlocks = 0;
 		for (const b of blocks.keys()) noteKind(b);
 		placementFull = false;
-		const { slots: found, items, places } =
-			collected && collectedAt === seqEpoch ? collected : collectSlots(doc, blocks.values());
+		const {
+			slots: found,
+			items,
+			places
+		} = collected && collectedAt === seqEpoch ? collected : collectSlots(doc, blocks.values());
 		collected = null;
 		slotsByBlock.clear();
 		for (const [b, refs] of found) slotsByBlock.set(b, refs);
@@ -1135,7 +1180,12 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		for (const o of ownerChanged)
 			for (const c of [...(rawOrder.get(o) ?? [])]) {
 				const edge = edges.get(c.id);
-				if (edge && !rejected.has(c.id) && edge.parent !== undefined && cycleThrough(placementsMap, ownerOf, c.id, edge.parent))
+				if (
+					edge &&
+					!rejected.has(c.id) &&
+					edge.parent !== undefined &&
+					cycleThrough(placementsMap, ownerOf, c.id, edge.parent)
+				)
 					for (const x of settle(c.id, NOOP)) moved.add(x);
 			}
 		if (rejected.size + fallen.size > 0 && (moved.size > 0 || ownerChanged.size > 0))
@@ -1185,14 +1235,20 @@ const buildIndex = (doc: EngineDoc): RunView => {
 				if (t.container && t.child === stored && stored !== plain) return stored;
 			}
 		const kind = roles.of(under === null ? null : typeOf(under)).child;
-		return roles.of(kind).rendersContent || !roles.of(stored).rendersContent ? kind : lined ? plain : stored;
+		return roles.of(kind).rendersContent || !roles.of(stored).rendersContent
+			? kind
+			: lined
+				? plain
+				: stored;
 	};
 	const order = (): DocOrder => (orderCache ??= documentOrder(kidsMap));
 
 	// ── block records ────────────────────────────────────────────
 	const nodeAt = (id: BlockId): unknown => {
 		const v = registry.getAttr(id);
-		return isNodeLike(v) || !isIncarnationId(id) ? v : (incarnationNode(registry, id, kept) ?? undefined);
+		return isNodeLike(v) || !isIncarnationId(id)
+			? v
+			: (incarnationNode(registry, id, kept) ?? undefined);
 	};
 	const buildRec = (id: BlockId, node: EngineNode): BlockRec => {
 		const content = node.getAttr(CONTENT);
@@ -1200,7 +1256,10 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		const keyDeleted = derived ? (blocks.get(baseIdOf(id))?.deleted ?? true) : false;
 		const implicit: Claim[] = derived
 			? []
-			: incarnationsOf(registry, id, kept).map((x, i) => ({ m: x.id, stamp: { c: -1, k: -1 - i } }));
+			: incarnationsOf(registry, id, kept).map((x, i) => ({
+					m: x.id,
+					stamp: { c: -1, k: -1 - i }
+				}));
 		return {
 			id,
 			node,
@@ -1284,7 +1343,12 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			return frames.size;
 		},
 		reset() {
-			debug.recomputes = debug.folds = debug.foldedPairs = debug.foldedStructs = debug.placements = 0;
+			debug.recomputes =
+				debug.folds =
+				debug.foldedPairs =
+				debug.foldedStructs =
+				debug.placements =
+					0;
 			rangeStats.items = rangeStats.markers = 0;
 			debug.recomputed.clear();
 		}
@@ -1315,7 +1379,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			if (item.kind === 'text') {
 				const last = fresh[fresh.length - 1];
 				const marks = item.marks === undefined ? undefined : intern(item.marks);
-				if (last?.kind === 'text' && last.marks === marks) (last as { text: string }).text += item.text;
+				if (last?.kind === 'text' && last.marks === marks)
+					(last as { text: string }).text += item.text;
 				else fresh.push({ kind: 'text', text: item.text, ...(marks && { marks }) } as ContentRun);
 			} else {
 				fresh.push({
@@ -1328,7 +1393,10 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		}
 		return { fresh, deps };
 	};
-	const reconcile = (old: readonly ContentRun[] | undefined, fresh: ContentRun[]): readonly ContentRun[] => {
+	const reconcile = (
+		old: readonly ContentRun[] | undefined,
+		fresh: ContentRun[]
+	): readonly ContentRun[] => {
 		if (!old) return Object.freeze(fresh.map((r) => Object.freeze(r)));
 		let s = 0;
 		const n = Math.min(old.length, fresh.length);
@@ -1637,7 +1705,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 					if (item.id.client < LIVE_WRITERS) return null;
 					id = incarnationId(id, item);
 				}
-				if (!below) return [id, sub === CONTENT ? CONTENT_ATTR : sub === null ? SEQ_FACET : sub, false];
+				if (!below)
+					return [id, sub === CONTENT ? CONTENT_ATTR : sub === null ? SEQ_FACET : sub, false];
 				const facet = below._item?.parentSub ?? CONTENT;
 				return [id, facet, sub === null && below === type && facet === CONTENT];
 			}
@@ -1663,7 +1732,9 @@ const buildIndex = (doc: EngineDoc): RunView => {
 				const [id, facet, seq] = hit;
 				getOr(touched, id, () => new Set()).add(facet);
 				if (facet === CONTENT)
-					getOr(edits, id, () => []).push(seq ? (editsOf.texts.get(type as EngineNode) ?? NO_EDITS) : null);
+					getOr(edits, id, () => []).push(
+						seq ? (editsOf.texts.get(type as EngineNode) ?? NO_EDITS) : null
+					);
 			}
 		}
 		const ctx: FoldCtx = {
@@ -1855,7 +1926,13 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		const add = (b: ProjectedBlock, parent: BlockId | null, index: number): void => {
 			if (!nodes.has(b.id)) {
 				covered.add(b.id);
-				nodes.set(b.id, { parent, index, type: typeOf(b.id), data: blocks.get(b.id)!.data, runs: runs(b.id) });
+				nodes.set(b.id, {
+					parent,
+					index,
+					type: typeOf(b.id),
+					data: blocks.get(b.id)!.data,
+					runs: runs(b.id)
+				});
 			}
 			if (b.children.length && !orderMap.has(b.id)) {
 				const ids = Object.freeze(b.children.map((c) => c.id));
@@ -1866,7 +1943,11 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		};
 		for (const [id, at] of fresh) {
 			let under = false;
-			for (let c = slots.get(id)?.parent ?? null; c !== null && !under; c = slots.get(c)?.parent ?? null)
+			for (
+				let c = slots.get(id)?.parent ?? null;
+				c !== null && !under;
+				c = slots.get(c)?.parent ?? null
+			)
 				under = fresh.has(c);
 			if (under || covered.has(id)) continue;
 			const b = projectBlock(id);
@@ -1947,8 +2028,12 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		leftLists.clear();
 		allListsDirty = false;
 		if (DEV && indexChecks.on) checker().checkPublished(pub);
-		return r.added.size + r.removed.size + r.moved.size + r.meta.size + r.content.size + r.order.size ||
-			r.data
+		return r.added.size +
+			r.removed.size +
+			r.moved.size +
+			r.meta.size +
+			r.content.size +
+			r.order.size || r.data
 			? r
 			: null;
 	};
@@ -1961,7 +2046,9 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		if ((tr as Tx).changed?.has(dataRoot)) dataChanged = true;
 		publish(origin, (tr as { local?: boolean }).local === true);
 	};
-	const onReport = (cb: (r: IndexReport, origin: unknown, local: boolean) => void): (() => void) => {
+	const onReport = (
+		cb: (r: IndexReport, origin: unknown, local: boolean) => void
+	): (() => void) => {
 		if (!reportSubs.size) {
 			syncAll();
 			published = reachable();

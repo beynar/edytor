@@ -29,8 +29,8 @@ const isEventFromEditor = (edytor: Edytor, e: KeyboardEvent) => {
 		(focused &&
 			Boolean(
 				selection.selectedBlocks.size ||
-					selection.selectedInlineBlock.size ||
-					((e.metaKey || e.ctrlKey) && selection.textRange().startText?.node)
+				selection.selectedInlineBlock.size ||
+				((e.metaKey || e.ctrlKey) && selection.textRange().startText?.node)
 			)) ||
 		e.composedPath().includes(node) ||
 		(e.target instanceof Node && node.contains(e.target)) ||

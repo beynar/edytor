@@ -5,7 +5,6 @@ import type { Block } from './block.svelte.js';
 import type { Text } from '$lib/text/text.svelte.js';
 import type { AtomPart } from '$lib/crdt/parts.js';
 
-const INLINE_EDGE_CARET_THRESHOLD_PX = 4;
 const isTextPart = (part: Block['content'][number] | undefined): part is Text =>
 	part !== undefined && !(part instanceof InlineBlock);
 
@@ -25,6 +24,7 @@ export class InlineBlock {
 	blockId: string;
 	node: HTMLElement | undefined;
 	#attachedNodes = new Set<HTMLElement>();
+	#props?: Record<string, any>;
 
 	constructor(edytor: Edytor, blockId: string, id: string) {
 		this.edytor = edytor;
@@ -40,7 +40,7 @@ export class InlineBlock {
 		if ($effect.tracking()) this.edytor.cells?.get(this.blockId);
 		return this.edytor.idToBlock
 			.parts(this.blockId)
-			.find((part): part is AtomPart => part.kind === 'inline' && part.id === this.id);
+			.find((p): p is AtomPart => p.kind === 'inline' && p.id === this.id);
 	}
 
 	get selected() {
@@ -51,7 +51,6 @@ export class InlineBlock {
 		return this.#item?.type ?? '';
 	}
 
-	#props?: Record<string, any>;
 	/**
 	 * The atom's `data` as plain state: reactive at any depth (through its
 	 * block's cell), and writable; each write is its `patchData` operation
@@ -83,54 +82,40 @@ export class InlineBlock {
 	}
 
 	/** @internal */
-	attach = (node: HTMLElement) => {
+	attach(node: HTMLElement) {
+		const { edytor } = this;
 		node.setAttribute('contenteditable', 'false');
 		node.dataset.edytorId = this.id;
 		node.dataset.edytorInlineBlock = this.type;
 		this.#attachedNodes.add(node);
 		this.node = node;
-		const release = this.edytor.surface.register(
-			node,
-			'atom',
-			this.blockId,
-			undefined,
-			undefined,
-			this
-		);
-
-		const selectInlineBlock = (event: PointerEvent) => {
-			if (event.button !== 0) return;
-			event.preventDefault();
-			event.stopPropagation();
-			this.edytor.expectInternalFocus();
-			this.edytor.node?.focus();
-			// A press on the atom's edge places the caret beside it; elsewhere it selects the atom.
-			const rect = node.getBoundingClientRect();
-			const { content } = this.parent;
-			const index = content.indexOf(this);
-			const [before, after] = [content[index - 1], content[index + 1]];
-			const { selection } = this.edytor;
-			if (event.clientX <= rect.left + INLINE_EDGE_CARET_THRESHOLD_PX && isTextPart(before))
+		const release = edytor.surface.register(node, 'atom', this.blockId, undefined, undefined, this);
+		const onDown = (e: PointerEvent) => {
+			if (e.button !== 0) return;
+			e.preventDefault();
+			e.stopPropagation();
+			edytor.expectInternalFocus();
+			edytor.node?.focus();
+			const r = node.getBoundingClientRect();
+			const content = this.parent.content;
+			const i = content.indexOf(this);
+			const [before, after] = [content[i - 1], content[i + 1]];
+			const { selection } = edytor;
+			if (e.clientX <= r.left + 4 && isTextPart(before))
 				return selection.selectText(before, before.length);
-			if (event.clientX >= rect.right - INLINE_EDGE_CARET_THRESHOLD_PX && isTextPart(after))
-				return selection.selectText(after, 0);
+			if (e.clientX >= r.right - 4 && isTextPart(after)) return selection.selectText(after, 0);
 			selection.selectInlineBlock(this);
-			this.edytor.ports.surface.clear();
-			// The atom took the press: the caret the browser still leaves for it
-			// (Chromium parks one at the host's start before the release) is its own.
-			this.edytor.ports.surface.parked();
+			edytor.ports.surface.clear();
+			edytor.ports.surface.parked();
 		};
-		node.addEventListener('pointerdown', selectInlineBlock);
-
+		node.addEventListener('pointerdown', onDown);
 		return {
 			destroy: () => {
-				node.removeEventListener('pointerdown', selectInlineBlock);
+				node.removeEventListener('pointerdown', onDown);
 				this.#attachedNodes.delete(node);
-				if (this.node === node) {
-					this.node = this.#attachedNodes.values().next().value;
-				}
+				if (this.node === node) this.node = this.#attachedNodes.values().next().value;
 				release();
 			}
 		};
-	};
+	}
 }

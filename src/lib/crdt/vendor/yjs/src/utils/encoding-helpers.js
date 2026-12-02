@@ -1,4 +1,4 @@
-import * as encoding from 'lib0-v14/encoding'
+import * as encoding from './bin.js'
 
 import { findIndexSS } from './transaction-helpers.js'
 import { Skip } from '../structs/Skip.js'

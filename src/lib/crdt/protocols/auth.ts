@@ -9,8 +9,8 @@
  * the doc parameter is `unknown` and simply forwarded to the handler — no
  * engine dependency at all.
  */
-import * as encoding from 'lib0-v14/encoding';
-import * as decoding from 'lib0-v14/decoding';
+import * as encoding from '../bin.js';
+import * as decoding from '../bin.js';
 import { readUtf8, writeUtf8 } from './envelope.js';
 
 export const messagePermissionDenied = 0;

@@ -78,8 +78,8 @@ describe('YP26 — one client table per update', () => {
 		e.writeClient(5);
 		encoding.writeVarUint(e.restEncoder, 1);
 		e.writeInfo(4 | 0x80);
-		e.clientEncoder.write(4);
-		e.leftClockEncoder.write(0);
+		encoding.writeVarUint(e.restEncoder, 4);
+		encoding.writeVarInt(e.restEncoder, 0);
 		e.writeString('x');
 		encoding.writeVarUint(e.restEncoder, 0);
 		expect(() => Y.decodeUpdate(e.toUint8Array())).toThrow(/an unknown client/);

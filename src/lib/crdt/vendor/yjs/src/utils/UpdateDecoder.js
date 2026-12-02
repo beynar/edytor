@@ -1,55 +1,21 @@
-import * as decoding from 'lib0-v14/decoding'
+import * as bin from './bin.js'
 
 import { ID } from './ID.js'
-import { UPDATE_ENCODING } from './UpdateEncoder.js' // YP24
+import { UPDATE_ENCODING } from './UpdateEncoder.js'
 
-const utf8 = new TextDecoder('utf-8', { ignoreBOM: true })
-
-/**
- * Compact UTF-8 string column decoder (wire-compatible with lib0 `StringDecoder`).
- */
-class StringColDecoder {
-  /** @param {Uint8Array} uint8Array */
-  constructor (uint8Array) {
-    this.decoder = new decoding.UintOptRleDecoder(uint8Array)
-    this.str = utf8.decode(decoding.readVarUint8Array(this.decoder))
-    this.spos = 0
-  }
-
-  /** @return {string} */
-  read () {
-    const end = this.spos + this.decoder.read()
-    const res = this.str.slice(this.spos, end)
-    this.spos = end
-    return res
-  }
-}
-
-/**
- * @param {decoding.Decoder} dec
- * @param {number} size
- * @return {DataView}
- */
+/** @param {bin.Decoder} dec @param {number} size */
 const viewOf = (dec, size) => {
-  const bytes = decoding.readUint8Array(dec, size)
+  const bytes = bin.readUint8Array(dec, size)
   return new DataView(bytes.buffer, bytes.byteOffset, size)
 }
 
-// YP24 begin (edytor fork: one string table per update — see UPSTREAM.md YP24)
-/**
- * Read a content value written by `writeValue` (lib0's `readAny` layout, its
- * strings and object keys from the update's string table).
- *
- * @param {UpdateDecoder} decoder
- * @return {any}
- */
+/** @param {UpdateDecoder} decoder @return {any} */
 const readValue = decoder => {
   const rest = decoder.restDecoder
-  switch (decoding.readUint8(rest)) {
+  switch (bin.readUint8(rest)) {
     case 127: return undefined
     case 126: return null
-    case 125: return decoding.readVarInt(rest)
-    case 124: return viewOf(rest, 4).getFloat32(0, false)
+    case 125: return bin.readVarInt(rest)
     case 123: return viewOf(rest, 8).getFloat64(0, false)
     case 122: return viewOf(rest, 8).getBigInt64(0, false)
     case 121: return false
@@ -58,137 +24,106 @@ const readValue = decoder => {
     case 118: {
       /** @type {Object<string,any>} */
       const obj = {}
-      for (let n = decoding.readVarUint(rest); n > 0; n--) obj[decoder.readKey()] = readValue(decoder)
+      for (let n = bin.readVarUint(rest); n > 0; n--) obj[decoder.readKey()] = readValue(decoder)
       return obj
     }
     case 117: {
       const arr = []
-      for (let n = decoding.readVarUint(rest); n > 0; n--) arr.push(readValue(decoder))
+      for (let n = bin.readVarUint(rest); n > 0; n--) arr.push(readValue(decoder))
       return arr
     }
-    case 116: return decoding.readVarUint8Array(rest)
-    case 115: return decoding.readVarUint(rest) // YP28: a large integer
-    case 114: return [decoder.readClient(), decoding.readVarUint(rest)] // YP28: [client, clock]
+    case 116: return bin.readVarUint8Array(rest)
+    case 115: return bin.readVarUint(rest)
+    case 114: return [decoder.readClient(), bin.readVarUint(rest)]
     default: throw new Error('Unexpected case')
   }
 }
-// YP24 end
 
 export class UpdateDecoder {
-  /**
-   * @param {decoding.Decoder} decoder
-   */
+  /** @param {bin.Decoder} decoder */
   constructor (decoder) {
     this.dsCurrVal = 0
+    /** @type {Array<number>} */
+    this._lc = []
+    /** @type {Array<number>} */
+    this._rc = []
+    this._lIdx = 0
     this.restDecoder = decoder
     /** @type {Array<string>} */
     this.keys = []
-    // YP24: the feature flag names the encoding; another one (upstream's `0`) is refused
-    if (decoding.readVarUint(decoder) !== UPDATE_ENCODING) throw new Error('an update of another encoding')
-    const col = () => decoding.readVarUint8Array(decoder)
-    this.keyClockDecoder = new decoding.UintOptRleDecoder(col()) // YP24
-    this.clientDecoder = new decoding.UintOptRleDecoder(col())
-    this.leftClockDecoder = new decoding.IntDiffOptRleDecoder(col())
-    this.rightClockDecoder = new decoding.IntDiffOptRleDecoder(col())
-    this.infoDecoder = new decoding.RleDecoder(col(), decoding.readUint8)
-    this.stringDecoder = new StringColDecoder(col())
-    this.typeRefDecoder = new decoding.UintOptRleDecoder(col())
-    this.lenDecoder = new decoding.UintOptRleDecoder(col())
-    // YP26 begin: the update's client table, read as its indices are
+    if (bin.readVarUint(decoder) !== UPDATE_ENCODING) throw new Error('an update of another encoding')
     /** @type {Array<number>} */
     this.clients = []
-    // YP26 end
   }
 
-  resetDsCurVal () {
-    this.dsCurrVal = 0
-  }
+  resetDsCurVal () { this.dsCurrVal = 0 }
 
   /** @return {number} */
   readDsClock () {
-    this.dsCurrVal += decoding.readVarUint(this.restDecoder)
-    return this.dsCurrVal
+    return (this.dsCurrVal += bin.readVarUint(this.restDecoder))
   }
 
   /** @return {number} */
   readDsLen () {
-    const diff = decoding.readVarUint(this.restDecoder) + 1
+    const diff = bin.readVarUint(this.restDecoder) + 1
     this.dsCurrVal += diff
     return diff
   }
 
-  /** @return {ID} */
-  readLeftID () {
-    return new ID(this.readClient(), this.leftClockDecoder.read())
+  /** @return {number} */
+  _readClientIndex () {
+    const index = bin.readVarUint(this.restDecoder)
+    const clients = this.clients
+    if (index === clients.length) {
+      clients.push(bin.readVarUint(this.restDecoder))
+      this._lc.push(0)
+      this._rc.push(0)
+    } else if (index > clients.length) throw new Error('an unknown client')
+    return index
+  }
+
+  /** @param {boolean} [same] @return {ID} */
+  readLeftID (same = false) {
+    const i = same ? this._lIdx : (this._lIdx = this._readClientIndex())
+    return new ID(this.clients[i], (this._lc[i] += bin.readVarInt(this.restDecoder)))
   }
 
   /** @return {ID} */
   readRightID () {
-    return new ID(this.readClient(), this.rightClockDecoder.read())
-  }
-
-  /**
-   * Read the next client id.
-   * YP26: an index in the update's client table (a new one's id follows it).
-   *
-   * @return {number}
-   */
-  readClient () {
-    const index = this.clientDecoder.read()
-    const clients = this.clients
-    if (index === clients.length) clients.push(this.clientDecoder.read())
-    else if (index > clients.length) throw new Error('an unknown client')
-    return clients[index]
-  }
-
-  /**
-   * YP26: a delete set's client, from the client table.
-   * @return {number}
-   */
-  readDsClient () {
-    return this.readClient()
-  }
-
-  /** @return {number} info An unsigned 8-bit integer */
-  readInfo () {
-    return /** @type {number} */ (this.infoDecoder.read())
-  }
-
-  /** @return {string} */
-  readString () {
-    return this.stringDecoder.read()
-  }
-
-  /** @return {number} An unsigned 8-bit integer */
-  readTypeRef () {
-    return this.typeRefDecoder.read()
+    const i = this._readClientIndex()
+    return new ID(this.clients[i], (this._rc[i] += bin.readVarInt(this.restDecoder)))
   }
 
   /** @return {number} */
-  readLen () {
-    return this.lenDecoder.read()
+  readClient () {
+    return this.clients[this._readClientIndex()]
   }
 
+  /** @return {number} */
+  readDsClient () { return this.readClient() }
+  /** @return {number} */
+  readInfo () { return bin.readUint8(this.restDecoder) }
+  /** @return {string} */
+  readString () { return bin.readVarString(this.restDecoder) }
+  /** @return {number} */
+  readTypeRef () { return bin.readVarUint(this.restDecoder) }
+  /** @return {number} */
+  readLen () { return bin.readVarUint(this.restDecoder) }
   /** @return {any} */
-  readAny () {
-    return readValue(this) // YP24
-  }
-
+  readAny () { return readValue(this) }
   /** @return {Uint8Array} */
-  readBuf () {
-    return decoding.readVarUint8Array(this.restDecoder)
-  }
+  readBuf () { return bin.readVarUint8Array(this.restDecoder) }
 
   /** @return {string} */
   readKey () {
-    // YP24: `0` a new string, else the index of a known one plus one
-    const keyClock = this.keyClockDecoder.read()
-    if (keyClock === 0) {
-      const key = this.stringDecoder.read()
+    const word = bin.readVarUint(this.restDecoder)
+    if ((word & 1) === 0) {
+      const key = bin.utf8Dec.decode(bin.readUint8Array(this.restDecoder, word / 2))
       this.keys.push(key)
       return key
     }
-    if (keyClock > this.keys.length) throw new Error('an unknown key')
-    return this.keys[keyClock - 1]
+    const index = (word - 1) / 2
+    if (index >= this.keys.length) throw new Error('an unknown key')
+    return this.keys[index]
   }
 }

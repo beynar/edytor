@@ -439,17 +439,17 @@ export class Item extends AbstractStruct {
     const rightOrigin = this.rightOrigin
     const parentSub = this.parentSub
     const parent = /** @type {any} */ (this.parent)
-    // YP27: an item written with its parent says in bit 5 whether the parent is
-    // a root (its name follows) or an item (its id follows): no parentInfo column
-    const named = origin === null && rightOrigin === null && (parent.constructor === String || parent._item === null)
-    const info = (/** @type {any} */ (this.content).getRef() & 15) | // YP27: content refs fit four bits
-      (origin === null ? 0 : 128) |
-      (rightOrigin === null ? 0 : 64) |
-      (parentSub === null ? 0 : 32) |
-      (named ? 16 : 0)
+    const hasOrigin = origin !== null
+    const hasRight = rightOrigin !== null
+    const sameLeft = hasOrigin && origin.client === encoder._lClient
+    const named = !hasOrigin && !hasRight && (parent.constructor === String || parent._item === null)
+    const info = (/** @type {any} */ (this.content).getRef() & 15) |
+      (hasOrigin ? 128 : 0) |
+      (hasRight ? 64 : 0) |
+      (hasOrigin || hasRight ? (sameLeft ? 32 : 0) : (parentSub === null ? 0 : 32) | (named ? 16 : 0))
     encoder.writeInfo(info)
-    if (origin !== null) encoder.writeLeftID(origin)
-    if (rightOrigin !== null) encoder.writeRightID(rightOrigin)
+    if (hasOrigin) encoder.writeLeftID(origin, sameLeft)
+    if (hasRight) encoder.writeRightID(rightOrigin)
     if (origin === null && rightOrigin === null) {
       if (named) {
         encoder.writeKey(parent.constructor === String ? /** @type {string} */ (parent) : findRootTypeKey(parent))

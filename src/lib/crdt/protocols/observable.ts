@@ -6,7 +6,7 @@
  * the emit: a consumer's callback must not stop a redial, a readiness hold,
  * a presence broadcast, or the engine's `update` cleanup (SW16-rest-1).
  */
-import { ObservableV2 } from 'lib0-v14/observable';
+import { Observable } from '../bin.js';
 
 /** Run each of `listeners` with `args`; one that throws is logged as `<label> listener failed`, never rethrown. */
 export const callEach = <A extends unknown[]>(
@@ -27,7 +27,7 @@ export const callEach = <A extends unknown[]>(
 type Events<E> = { [K in keyof E]: (...args: any[]) => void };
 
 /** lib0's `ObservableV2` with an isolated `emit` (lib0 leaves this as a `@todo`). */
-export class IsolatedObservable<E extends Events<E>> extends ObservableV2<E> {
+export class IsolatedObservable<E extends Events<E>> extends Observable<E> {
 	emit<N extends keyof E & string>(name: N, args: Parameters<E[N]>): void {
 		callEach(`[edytor] "${name}"`, Array.from(this._observers.get(name) ?? []) as E[N][], ...args);
 	}

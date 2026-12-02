@@ -1,5 +1,5 @@
-import * as encoding from 'lib0-v14/encoding'
-import * as decoding from 'lib0-v14/decoding'
+import * as encoding from './bin.js'
+import * as decoding from './bin.js'
 
 import { iterateStructs, findIndexSS } from './transaction-helpers.js'
 import { UpdateEncoder } from './UpdateEncoder.js'

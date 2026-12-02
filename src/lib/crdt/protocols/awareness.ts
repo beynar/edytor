@@ -1,6 +1,6 @@
 import { jsonEquals } from '../../utils/json.js';
-import * as encoding from 'lib0-v14/encoding';
-import * as decoding from 'lib0-v14/decoding';
+import * as encoding from '../bin.js';
+import * as decoding from '../bin.js';
 import { readUtf8, writeUtf8 } from './envelope.js';
 import { IsolatedObservable } from './observable.js';
 

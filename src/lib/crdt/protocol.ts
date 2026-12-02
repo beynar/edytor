@@ -117,8 +117,14 @@ export {
 // Minimal wire codec for frame bodies (lib0 — the codec the frames are
 // written with): read the header/subtype/payload, write a payload into a
 // `frame` callback's encoder.
-export { createDecoder, readVarUint, readVarUint8Array, type Decoder } from 'lib0-v14/decoding';
-export { writeVarUint8Array, type Encoder } from 'lib0-v14/encoding';
+export {
+	createDecoder,
+	readVarUint,
+	readVarUint8Array,
+	writeVarUint8Array,
+	type Decoder,
+	type Encoder
+} from './bin.js';
 
 // ── The admission gates ────────────────────────────────────────────────
 //

@@ -1,23 +1,16 @@
-/**
- * The update encoding this fork writes and reads, in upstream's reserved
- * feature-flag varuint (upstream writes `0`): `1`, a string table per update.
- */
-export const UPDATE_ENCODING: 1;
+export const UPDATE_ENCODING: 2;
 export class UpdateEncoder {
-    restEncoder: encoding.Encoder;
+    restEncoder: bin.Encoder;
     dsCurrVal: number;
+    /** @type {Array<number>} */
+    _lc: Array<number>;
+    /** @type {Array<number>} */
+    _rc: Array<number>;
+    _lClient: number;
+    _lIdx: number;
     /** @type {Map<string,number>} */
     keyMap: Map<string, number>;
-    /** @type {number} */
     keyClock: number;
-    keyClockEncoder: encoding.UintOptRleEncoder;
-    clientEncoder: encoding.UintOptRleEncoder;
-    leftClockEncoder: encoding.IntDiffOptRleEncoder;
-    rightClockEncoder: encoding.IntDiffOptRleEncoder;
-    infoEncoder: encoding.RleEncoder<number>;
-    stringEncoder: StringColEncoder;
-    typeRefEncoder: encoding.UintOptRleEncoder;
-    lenEncoder: encoding.UintOptRleEncoder;
     /** @type {Map<number,number>} */
     clientTable: Map<number, number>;
     resetIdSetCurVal(): void;
@@ -25,31 +18,22 @@ export class UpdateEncoder {
     writeIdSetClock(clock: number): void;
     /** @param {number} len */
     writeIdSetLen(len: number): void;
-    /**
-     * YP26: write `client` to the client column as its index in the update's
-     * client table, in first-use order: a new client's index (the table's
-     * size) is followed by its id, once.
-     *
-     * @param {number} client
-     */
-    clientIndex(client: number): void;
+    /** @param {number} client @return {number} */
+    clientIndex(client: number): number;
     toUint8Array(): Uint8Array<ArrayBuffer>;
-    /** @param {ID} id */
-    writeLeftID(id: ID): void;
+    /** @param {ID} id @param {boolean} [same] */
+    writeLeftID(id: ID, same?: boolean): void;
     /** @param {ID} id */
     writeRightID(id: ID): void;
     /** @param {number} client */
     writeClient(client: number): void;
-    /**
-     * YP26: a delete set's client goes through the client table too.
-     * @param {number} client
-     */
+    /** @param {number} client */
     writeDsClient(client: number): void;
-    /** @param {number} info An unsigned 8-bit integer */
+    /** @param {number} info */
     writeInfo(info: number): void;
     /** @param {string} s */
     writeString(s: string): void;
-    /** @param {number} info An unsigned 8-bit integer */
+    /** @param {number} info */
     writeTypeRef(info: number): void;
     /** @param {number} len */
     writeLen(len: number): void;
@@ -60,17 +44,4 @@ export class UpdateEncoder {
     /** @param {string} key */
     writeKey(key: string): void;
 }
-import * as encoding from 'lib0-v14/encoding';
-/**
- * Compact UTF-8 string column encoder (wire-compatible with lib0 `StringEncoder`).
- */
-declare class StringColEncoder {
-    /** @type {Array<string>} */
-    sarr: Array<string>;
-    s: string;
-    lensE: encoding.UintOptRleEncoder;
-    /** @param {string} str */
-    write(str: string): void;
-    toUint8Array(): Uint8Array<ArrayBuffer>;
-}
-export {};
+import * as bin from './bin.js';

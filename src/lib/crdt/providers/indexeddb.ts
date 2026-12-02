@@ -1,4 +1,4 @@
-import * as encoding from 'lib0-v14/encoding';
+import * as encoding from '../bin.js';
 import { Awareness } from '../protocols/awareness.js';
 import { IsolatedObservable } from '../protocols/observable.js';
 import { bindSync, type SyncProtocol } from '../protocols/sync.js';

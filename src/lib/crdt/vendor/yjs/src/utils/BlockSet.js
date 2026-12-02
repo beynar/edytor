@@ -1,5 +1,5 @@
-import * as decoding from 'lib0-v14/decoding'
-import * as encoding from 'lib0-v14/encoding'
+import * as decoding from './bin.js'
+import * as encoding from './bin.js'
 
 import { createID, ID } from './ID.js'
 import { Item } from '../structs/Item.js'
@@ -47,7 +47,7 @@ export const readBlockSet = (decoder) => {
           const block = new Item(
             createID(client, clock),
             null,
-            (info & 128) === 128 ? decoder.readLeftID() : null,
+            (info & 128) === 128 ? decoder.readLeftID((info & 32) === 32) : null,
             null,
             (info & 64) === 64 ? decoder.readRightID() : null,
             cantCopyParentInfo ? ((info & 16) === 16 ? decoder.readKey() : decoder.readLeftID()) : null,

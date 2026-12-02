@@ -40,8 +40,8 @@ import { Y } from './engine.js';
 import { clipUpdate, diffUpdate } from './engine-room.js';
 import type { EngineDoc } from './engine-api.js';
 import { asYDoc } from './structs.js';
-import * as encoding from 'lib0-v14/encoding';
-import * as decoding from 'lib0-v14/decoding';
+import * as encoding from './bin.js';
+import * as decoding from './bin.js';
 import { blockNodeOf, view as modelView, type BlockId } from './placement/model.js';
 import {
 	bindBlockAttribution,

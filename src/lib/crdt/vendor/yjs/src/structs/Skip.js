@@ -1,4 +1,4 @@
-import * as encoding from 'lib0-v14/encoding'
+import * as encoding from '../utils/bin.js'
 
 import { AbstractStruct } from './AbstractStruct.js'
 

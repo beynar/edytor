@@ -3,7 +3,7 @@
  * while reading the client's bytes is theirs (`malformed`), never the
  * room's.
  */
-import * as encoding from 'lib0-v14/encoding';
+import * as encoding from '../../crdt/bin.js';
 import { writeUtf8 } from '../../crdt/protocols/envelope.js';
 import { READ_ONLY_DENIAL, SUGGEST_ONLY_DENIAL } from '../../crdt/protocols/auth.js';
 import * as E from '../../crdt/protocol.js';

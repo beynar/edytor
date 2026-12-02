@@ -1,4 +1,4 @@
-import * as decoding from 'lib0-v14/decoding'
+import * as decoding from './bin.js'
 
 import { readIdSet } from './ids.js'
 import { UpdateDecoder } from './UpdateDecoder.js'

@@ -1,20 +1,15 @@
 export class UpdateDecoder {
-    /**
-     * @param {decoding.Decoder} decoder
-     */
-    constructor(decoder: decoding.Decoder);
+    /** @param {bin.Decoder} decoder */
+    constructor(decoder: bin.Decoder);
     dsCurrVal: number;
-    restDecoder: decoding.Decoder<ArrayBufferLike>;
+    /** @type {Array<number>} */
+    _lc: Array<number>;
+    /** @type {Array<number>} */
+    _rc: Array<number>;
+    _lIdx: number;
+    restDecoder: bin.Decoder;
     /** @type {Array<string>} */
     keys: Array<string>;
-    keyClockDecoder: decoding.UintOptRleDecoder;
-    clientDecoder: decoding.UintOptRleDecoder;
-    leftClockDecoder: decoding.IntDiffOptRleDecoder;
-    rightClockDecoder: decoding.IntDiffOptRleDecoder;
-    infoDecoder: decoding.RleDecoder<number>;
-    stringDecoder: StringColDecoder;
-    typeRefDecoder: decoding.UintOptRleDecoder;
-    lenDecoder: decoding.UintOptRleDecoder;
     /** @type {Array<number>} */
     clients: Array<number>;
     resetDsCurVal(): void;
@@ -22,27 +17,21 @@ export class UpdateDecoder {
     readDsClock(): number;
     /** @return {number} */
     readDsLen(): number;
-    /** @return {ID} */
-    readLeftID(): ID;
+    /** @return {number} */
+    _readClientIndex(): number;
+    /** @param {boolean} [same] @return {ID} */
+    readLeftID(same?: boolean): ID;
     /** @return {ID} */
     readRightID(): ID;
-    /**
-     * Read the next client id.
-     * YP26: an index in the update's client table (a new one's id follows it).
-     *
-     * @return {number}
-     */
+    /** @return {number} */
     readClient(): number;
-    /**
-     * YP26: a delete set's client, from the client table.
-     * @return {number}
-     */
+    /** @return {number} */
     readDsClient(): number;
-    /** @return {number} info An unsigned 8-bit integer */
+    /** @return {number} */
     readInfo(): number;
     /** @return {string} */
     readString(): string;
-    /** @return {number} An unsigned 8-bit integer */
+    /** @return {number} */
     readTypeRef(): number;
     /** @return {number} */
     readLen(): number;
@@ -53,18 +42,5 @@ export class UpdateDecoder {
     /** @return {string} */
     readKey(): string;
 }
-import * as decoding from 'lib0-v14/decoding';
-/**
- * Compact UTF-8 string column decoder (wire-compatible with lib0 `StringDecoder`).
- */
-declare class StringColDecoder {
-    /** @param {Uint8Array} uint8Array */
-    constructor(uint8Array: Uint8Array);
-    decoder: decoding.UintOptRleDecoder;
-    str: string;
-    spos: number;
-    /** @return {string} */
-    read(): string;
-}
+import * as bin from './bin.js';
 import { ID } from './ID.js';
-export {};

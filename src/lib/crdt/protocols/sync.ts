@@ -1,5 +1,5 @@
-import * as encoding from 'lib0-v14/encoding';
-import * as decoding from 'lib0-v14/decoding';
+import * as encoding from '../bin.js';
+import * as decoding from '../bin.js';
 import { SCHEMA, SCHEMA_NAME, SCHEMA_VERSION } from '../edytor-doc.js';
 import type { SchemaProblem } from '../admission.js';
 import type { EngineApi, YDoc } from '../engine-api.js';

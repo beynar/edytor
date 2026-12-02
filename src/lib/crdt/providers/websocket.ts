@@ -1,5 +1,5 @@
-import * as decoding from 'lib0-v14/decoding';
-import * as encoding from 'lib0-v14/encoding';
+import * as decoding from '../bin.js';
+import * as encoding from '../bin.js';
 import { Awareness, removeAwarenessStates } from '../protocols/awareness.js';
 import { IsolatedObservable } from '../protocols/observable.js';
 import {

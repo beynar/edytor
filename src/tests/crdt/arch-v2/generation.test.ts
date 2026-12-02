@@ -40,8 +40,8 @@ const VALUE = JSON.parse(new TextDecoder().decode(fixture('value.json')));
 
 describe('generation 11', () => {
 	it('is schema 11, wire word 14011; no other generation’s record is this one’s', () => {
-		expect(SCHEMA_VERSION).toBe(11);
-		expect(GENERATION).toBe(14011);
+		expect(SCHEMA_VERSION).toBe(12);
+		expect(GENERATION).toBe(14012);
 		expect(isGenerationRecord({ ...GENERATION_RECORD, schema: 10 })).toBe(false);
 		expect(isGenerationRecord(GENERATION_RECORD)).toBe(true);
 		expect(isGenerationRecord({ ...GENERATION_RECORD, schema: 9 })).toBe(false);

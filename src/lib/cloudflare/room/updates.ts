@@ -3,7 +3,7 @@
  * the room holds, what waits for a dependency — pure functions over a
  * room document and a decoded update (no storage, no sockets).
  */
-import * as encoding from 'lib0-v14/encoding';
+import * as encoding from '../../crdt/bin.js';
 import { Y } from '../../crdt/engine.js';
 import type { YDoc } from '../../crdt/index.js';
 import { keepFromCollection, structAt as storeStructAt } from '../../crdt/structs.js';

@@ -18,9 +18,9 @@
  * A Yjs instance handles the state of shared data. YP19: no subdocuments,
  * no load/sync state, no guid — a document is its store, its root nodes and
  * its transaction events.
- * @extends ObservableV2<DocEvents>
+ * @extends Observable<DocEvents>
  */
-export class Doc extends ObservableV2<DocEvents> {
+export class Doc extends Observable<DocEvents> {
     /**
      * YP14: the default of every document's `keepReplaced` (`null`: no node is
      * kept, upstream's semantics). A binder sets it once for its documents.
@@ -104,6 +104,6 @@ export type DocEvents = {
     afterTransaction: (arg0: Transaction, arg1: Doc) => void;
     afterAllTransactions: (arg0: Doc, arg1: Array<Transaction>) => void;
 };
-import { ObservableV2 } from 'lib0-v14/observable';
+import { Observable } from './bin.js';
 import { YNode } from '../ynode.js';
 import { StructStore } from './StructStore.js';

@@ -3,7 +3,6 @@
  */
 
 import { ObservableV2 } from 'lib0-v14/observable'
-import * as map from 'lib0-v14/map'
 
 import { StructStore } from './StructStore.js'
 import { transact, generateNewClientId } from './Transaction.js'
@@ -103,11 +102,13 @@ export class Doc extends ObservableV2 {
    * @return {YNode}
    */
   get (key = '') {
-    return map.setIfUndefined(this.share, key, () => {
-      const t = new YNode(null)
+    let t = this.share.get(key)
+    if (t === undefined) {
+      t = new YNode(null)
       t._integrate(this, null)
-      return t
-    })
+      this.share.set(key, t)
+    }
+    return t
   }
 
   /**

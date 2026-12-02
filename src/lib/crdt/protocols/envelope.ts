@@ -118,3 +118,15 @@ export const BARE_REPLY_LENGTH =
  */
 export const readProtocolVersion = (decoder: decoding.Decoder): boolean =>
 	decoding.readVarUint(decoder) === GENERATION;
+
+const utf8Enc = new TextEncoder();
+const utf8Dec = new TextDecoder('utf-8', { ignoreBOM: true });
+
+/** Write `s` as a var-length UTF-8 byte sequence (wire-compatible with lib0 `writeVarString`). */
+export const writeUtf8 = (encoder: encoding.Encoder, s: string): void => {
+	encoding.writeVarUint8Array(encoder, utf8Enc.encode(s));
+};
+
+/** Read a var-length UTF-8 byte sequence (wire-compatible with lib0 `readVarString`). */
+export const readUtf8 = (decoder: decoding.Decoder): string =>
+	utf8Dec.decode(decoding.readVarUint8Array(decoder));

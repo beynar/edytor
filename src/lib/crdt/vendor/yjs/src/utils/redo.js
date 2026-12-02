@@ -118,7 +118,7 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, deletedByH
     right, right && right.id,
     parentType,
     item.parentSub,
-    item.content.copy()
+    /** @type {any} */ (item.content).copy()
   )
   item.redone = nextId
   keepItem(redoneItem, true)

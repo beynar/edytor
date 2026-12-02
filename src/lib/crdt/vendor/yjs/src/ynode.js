@@ -1,7 +1,3 @@
-import * as binary from 'lib0-v14/binary'
-import * as error from 'lib0-v14/error'
-import * as map from 'lib0-v14/map'
-import * as math from 'lib0-v14/math'
 import {
   Item,
   ContentAny,
@@ -15,11 +11,10 @@ import {
   hideIds, // YP32
   readFormatValue, // YP25
   YXmlFragmentRefID,
-  YXmlElementRefID,
-  YXmlHookRefID
+  YXmlElementRefID
 } from './structs/Item.js'
 import { createID } from './utils/ID.js'
-import { getItemCleanStart, liveLength, updateCurrentFormats } from './utils/transaction-helpers.js'
+import { getItemCleanStart, updateCurrentFormats } from './utils/transaction-helpers.js'
 import { transact } from './utils/Transaction.js'
 import { markClass, MARK_START, MARK_END, SIDE_LEFT } from './utils/marks.js' // YP13
 
@@ -28,78 +23,7 @@ import { markClass, MARK_START, MARK_END, SIDE_LEFT } from './utils/marks.js' //
  */
 
 const maxSearchMarker = 80
-
-/**
- * A unique timestamp that identifies each marker.
- *
- * Time is relative,.. this is more like an ever-increasing clock.
- *
- * @type {number}
- */
 let globalSearchMarkerTimestamp = 0
-
-export class ItemTextListPosition {
-  /**
-   * @param {Item|null} left
-   * @param {Item|null} right
-   * @param {number} index
-   * @param {Map<string,any>} currentFormats
-   */
-  constructor (left, right, index, currentFormats) {
-    this.left = left
-    this.right = right
-    this.index = index
-    this.currentFormats = currentFormats
-  }
-
-  /**
-   * Only call this if you know that this.right is defined
-   */
-  forward () {
-    if (this.right === null) {
-      error.unexpectedCase()
-    }
-    switch (this.right.content.constructor) {
-      case ContentFormat:
-        if (!this.right.deleted) {
-          updateCurrentFormats(this.currentFormats, /** @type {ContentFormat} */ (this.right.content))
-        }
-        break
-      default:
-        this.index += liveLength(this.right)
-        break
-    }
-    this.left = this.right
-    this.right = this.right.right
-  }
-
-  /**
-   * Move past `length` live units, splitting the item the last one ends in,
-   * and past the deleted items around them (YP19: the positioning of every
-   * write; mark items are folded, never rewritten).
-   *
-   * @param {Transaction} transaction
-   * @param {number} length
-   */
-  advance (transaction, length) {
-    while (this.right !== null && this.right.deleted) this.forward()
-    while (this.right !== null && length > 0) {
-      const item = this.right
-      const len = liveLength(item)
-      if (length < len) {
-        getItemCleanStart(transaction, createID(item.id.client, item.id.clock + length))
-        length = 0
-      } else {
-        length -= len
-      }
-      this.forward()
-    }
-    if (length > 0) {
-      throw new Error('Exceeded content range')
-    }
-    while (this.right !== null && this.right.deleted) this.forward()
-  }
-}
 
 // YP13 begin (edytor fork: paired marks — see UPSTREAM.md YP13)
 /**
@@ -274,25 +198,9 @@ const markHelper = (transaction, parent, index, length, mark, value, startSide, 
  * @param {import('./structs/Item.js').AbstractContent} content
  */
 export const insertAtGapEndHelper = (transaction, parent, index, content) => {
-  const currPos = new ItemTextListPosition(null, parent._start, 0, new Map())
-  let n = index
-  while (n > 0 && currPos.right !== null) {
-    const item = currPos.right
-    if (!item.deleted && item.countable) {
-      if (n < item.length) getItemCleanStart(transaction, createID(item.id.client, item.id.clock + n))
-      n -= item.length
-    }
-    currPos.forward()
-  }
-  if (n > 0) throw new Error('Exceeded content range')
-  while (currPos.right !== null && (currPos.right.deleted || currPos.right.content.constructor === ContentFormat)) {
-    currPos.forward()
-  }
-  if (parent._searchMarker) updateMarkerChanges(parent._searchMarker, currPos.index, content.getLength())
-  const doc = transaction.doc
-  const { left, right } = currPos
-  const item = new Item(createID(doc.clientID, doc.store.getClock(doc.clientID)), left, left && left.lastId, right, right && right.id, parent, null, content)
-  item.integrate(transaction, 0)
+  const gap = gapAt(transaction, parent, index)
+  if (parent._searchMarker) updateMarkerChanges(parent._searchMarker, index, content.getLength())
+  integrateBetween(transaction, parent, gap.last, gap.right, content)
 }
 // YP7 end
 
@@ -308,8 +216,8 @@ export const insertAtGapEndHelper = (transaction, parent, index, content) => {
  */
 const runEnd = (set, client, clock, end) => {
   for (const r of set.clients.get(client)?.getIds() ?? []) {
-    if (r.clock > clock) return math.min(r.clock, end)
-    if (r.clock + r.len > clock) return math.min(r.clock + r.len, end)
+    if (r.clock > clock) return Math.min(r.clock, end)
+    if (r.clock + r.len > clock) return Math.min(r.clock + r.len, end)
   }
   return end
 }
@@ -327,57 +235,42 @@ const holdHelper = (transaction, list, ids) => {
 // YP20 end
 
 /**
- * With `held`, the live units are not deleted: their ids go to `held`
- * (`client, clock, len`), except those `fresh` names (YP20). YP32: with
- * `sort` (a suggestion's delete), `sort`'s `1` goes to `held`, `2` to
- * `proposed` and `hidden`, `3` to `hidden`.
+ * Delete (or hold/propose) `length` live units starting at live index `index`.
  *
  * @param {Transaction} transaction
- * @param {ItemTextListPosition} currPos
+ * @param {YNode} parent
+ * @param {number} index
  * @param {number} length
  * @param {Array<number>|null} [held]
  * @param {import('./utils/ids.js').IdSet|null} [fresh]
- * @param {((client: number, clock: number) => number)|null} [sort] YP32: a suggestion's delete sorts each unit
- * @param {Array<number>|null} [proposed] YP32: the units it proposes
- * @param {Array<number>|null} [hidden] YP32: the units it hides until `unhide`
- * @return {ItemTextListPosition}
- *
- * @private
- * @function
+ * @param {((client: number, clock: number) => number)|null} [sort]
+ * @param {Array<number>|null} [proposed]
+ * @param {Array<number>|null} [hidden]
  */
-export const deleteText = (transaction, currPos, length, held = null, fresh = null, sort = null, proposed = null, hidden = null) => {
+const deleteRange = (transaction, parent, index, length, held = null, fresh = null, sort = null, proposed = null, hidden = null) => {
   const startLength = length
-  let kept = 0 // YP20
-  while (length > 0 && currPos.right !== null) {
-    const item = currPos.right
+  let p = gapAt(transaction, parent, index).right
+  while (length > 0 && p !== null) {
+    const item = p
     if (!item.deleted && item.countable) {
       const { client, clock } = item.id
-      // YP20: a held run ends where the open step's inserts start or end
-      let n = fresh === null ? math.min(length, item.length) : runEnd(fresh, client, clock, clock + math.min(length, item.length)) - clock
-      // YP32: a suggestion's delete sorts each unit — held (`1`), proposed (`2`) or stepped over (`3`)
+      let n = fresh === null ? Math.min(length, item.length) : runEnd(fresh, client, clock, clock + Math.min(length, item.length)) - clock
       const kind = held === null || (fresh !== null && fresh.has(client, clock)) ? 0 : sort === null ? 1 : sort(client, clock)
       if (kind !== 0 && sort !== null) for (let k = 1; k < n; k++) if (sort(client, clock + k) !== kind) n = k
-      if (n < item.length) {
-        getItemCleanStart(transaction, createID(client, clock + n))
-      }
+      if (n < item.length) getItemCleanStart(transaction, createID(client, clock + n))
       length -= item.length
       if (kind === 0) {
         item.delete(transaction)
       } else {
         if (kind === 2) /** @type {Array<number>} */ (proposed).push(client, clock, item.length)
         ;/** @type {Array<number>} */ (kind === 1 ? held : hidden).push(client, clock, item.length)
-        kept += item.length
       }
     }
-    currPos.forward()
+    p = item.right
   }
-  // YP20: the held units hide when their record integrates
-  currPos.index -= kept
-  const parent = /** @type {YNode} */ (/** @type {Item} */ (currPos.left || currPos.right).parent)
   if (parent._searchMarker) {
-    updateMarkerChanges(parent._searchMarker, currPos.index, -startLength + length)
+    updateMarkerChanges(parent._searchMarker, index, -startLength + length)
   }
-  return currPos
 }
 
 export class ArraySearchMarker {
@@ -461,61 +354,10 @@ const markPosition = (searchMarker, p, index) => {
 }
 
 /**
- * Plant a format-aware marker at the cursor's current position, reusing an
- * existing record at the same index when present (avoids duplicates). Only
- * call at quiescent points of an applyDelta walk — after an op completes —
- * where `currPos.currentFormats` is the authoritative state at the left edge
- * of `currPos.right`. Never mid-mutation: in-flight `currentFormats` is
- * transient.
- *
  * @param {YNode} parent
- * @param {ItemTextListPosition} currPos
- */
-export const plantMarker = (parent, currPos) => {
-  const ms = parent._searchMarker
-  if (ms === null) return
-  let p = currPos.right
-  let index = currPos.index
-  if (p === null) {
-    // Tail position — the sequential-append case, where every quiescent
-    // point sits at the end of the list. Anchor on the last item instead:
-    // a marker's index is the left edge of `p`, and a countable non-deleted
-    // item doesn't change format state, so `currentFormats` at the tail is
-    // also the state at that item's left edge. Format/deleted anchors are
-    // rejected (state at their left edge isn't derivable from here).
-    p = currPos.left
-    if (p === null || p.deleted || !p.countable) return
-    index -= p.length
-  }
-  let m = null
-  for (let i = 0; i < ms.length; i++) {
-    if (ms[i].index === index) { m = ms[i]; break }
-  }
-  if (m === null) {
-    m = markPosition(ms, p, index)
-  } else {
-    overwriteMarker(m, p, index)
-  }
-  m.formats = map.copy(currPos.currentFormats)
-}
-
-/**
- * Plant a format-aware marker at an exact list position — the read-side
- * counterpart of {@link plantMarker} (UPSTREAM.md YP5), used by
- * `RangeCursor`'s bounded reads to leave sparse checkpoints behind cold
- * walks. Unlike `plantMarker` this takes the position directly (no
- * `ItemTextListPosition` — a read cursor carries `{p, index,
- * currentFormats}` instead), dedupes same-index records the same way, and
- * copies the caller's format map.
- *
- * The marker's `index` is `p`'s left edge in the raw countable space — the
- * same space every marker consumer records — so callers must only plant
- * while walking the live (countable, non-deleted) interpretation.
- *
- * @param {YNode} parent
- * @param {Item} p - item the marker anchors on (the marker's `index` is its left edge)
+ * @param {Item} p
  * @param {number} index
- * @param {Map<string,any>} formats - format state at `p`'s left edge (copied)
+ * @param {Map<string,any>} formats
  */
 export const plantSearchMarker = (parent, p, index, formats) => {
   const ms = parent._searchMarker
@@ -529,7 +371,7 @@ export const plantSearchMarker = (parent, p, index, formats) => {
   } else {
     overwriteMarker(m, p, index)
   }
-  m.formats = map.copy(formats)
+  m.formats = new Map(formats)
 }
 
 /**
@@ -548,19 +390,11 @@ export const findMarker = (yarray, index) => {
   if (yarray._start === null || index === 0 || yarray._searchMarker === null) {
     return null
   }
-  const marker = yarray._searchMarker.length === 0 ? null : yarray._searchMarker.reduce((a, b) => math.abs(index - a.index) < math.abs(index - b.index) ? a : b)
+  const marker = yarray._searchMarker.length === 0 ? null : yarray._searchMarker.reduce((a, b) => Math.abs(index - a.index) < Math.abs(index - b.index) ? a : b)
   let p = yarray._start
   let pindex = 0
-  /**
-   * Format state folded forward while walking right from a marker carrying a
-   * snapshot — lets the returned marker record the format state at its new
-   * position (consumed by `applyDelta`'s cursor seeding). `null` when the
-   * start marker has no snapshot or the walk went left: format state is not
-   * reconstructable walking backwards.
-   *
-   * @type {Map<string,any>?}
-   */
-  let walkFormats = marker === null ? map.create() : (marker.formats === null ? null : map.copy(marker.formats))
+  /** @type {Map<string,any>?} */
+  let walkFormats = marker === null ? new Map() : (marker.formats === null ? null : new Map(marker.formats))
   if (marker !== null) {
     p = marker.p
     pindex = marker.index
@@ -597,7 +431,7 @@ export const findMarker = (yarray, index) => {
       pindex -= p.length
     }
   }
-  if (marker !== null && math.abs(marker.index - pindex) < /** @type {any} */ (p.parent).length / maxSearchMarker) {
+  if (marker !== null && Math.abs(marker.index - pindex) < /** @type {any} */ (p.parent).length / maxSearchMarker) {
     // adjust existing marker
     overwriteMarker(marker, p, pindex)
     marker.formats = walkFormats
@@ -651,7 +485,7 @@ export const updateMarkerChanges = (searchMarker, index, len) => {
       p.marker = true
     }
     if (index < m.index || (len > 0 && index === m.index)) { // a simple index <= m.index check would actually suffice
-      m.index = math.max(index, m.index + len)
+      m.index = Math.max(index, m.index + len)
     }
   }
 }
@@ -708,68 +542,6 @@ const mergeRuns = runs => {
       runs.splice(i - 1, 2, typeof a === 'string' ? a + b : a.concat(b))
     }
   }
-}
-
-/**
- * A cursor at live index `index` of `node` — the positioning step of a delete. A distant index
- * seeds the cursor from a format-aware search marker (UPSTREAM.md YP4): a marker at-or-left of the
- * target carrying a formats snapshot starts the walk there, provided its anchor is the first item
- * at its index (the walk from `_start` stops on the first unprocessed item at the target, format
- * markers and deleted items included).
- *
- * @param {Transaction} transaction
- * @param {YNode} node
- * @param {number} index
- * @return {ItemTextListPosition}
- */
-export const cursorAt = (transaction, node, index) => {
-  const currPos = new ItemTextListPosition(null, node._start, 0, new Map())
-  if (!(index > 0)) return currPos
-  let adjust = 0
-  const ms = node._searchMarker
-  if (ms !== null) {
-    // A marker anchored right of the target can still seed when the gap is crossed by stepping
-    // left over countable/non-deleted items only — format state does not change across pure
-    // content (a format marker or tombstone in the gap stops the walk and rejects the marker).
-    // Anchor linkage is verified because records can outlive their items.
-    let best = null
-    /** @type {Item|null} */
-    let bestP = null
-    let bestIndex = 0
-    for (let i = 0; i < ms.length; i++) {
-      const m = ms[i]
-      if (m.formats === null || m.index <= 0) continue
-      let p = m.p
-      let idx = m.index
-      let steps = 0
-      while (idx > index && p.left !== null && !p.left.deleted && p.left.countable && steps < 64) {
-        p = p.left
-        idx -= p.length
-        steps++
-      }
-      if (
-        idx <= index && (best === null || idx > bestIndex) &&
-        (p.left === null ? node._start === p : p.left.right === p) &&
-        (p.right === null || p.right.left === p) &&
-        (p.left === null || (!p.left.deleted && p.left.countable))
-      ) {
-        best = m
-        bestP = p
-        bestIndex = idx
-      }
-    }
-    if (best !== null) {
-      currPos.left = /** @type {Item} */ (bestP).left
-      currPos.right = bestP
-      currPos.index = bestIndex
-      currPos.currentFormats = map.copy(/** @type {Map<string,any>} */ (best.formats))
-      adjust = bestIndex
-    }
-  }
-  currPos.advance(transaction, index - adjust)
-  // quiescent point at a positioning boundary — a later write near it seeds from this marker
-  plantMarker(node, currPos)
-  return currPos
 }
 
 /**
@@ -1031,12 +803,11 @@ export class YNode {
     }
     if (this._item !== null && this._item.deleted) return
     transact(this.doc, transaction => {
-      const currPos = cursorAt(transaction, this, index)
       const held = into === null ? null : [] // YP20
       const [proposed, hidden] = [[], []] // YP32
-      deleteText(transaction, currPos, length, held, fresh, propose && propose.sort, proposed, hidden)
+      deleteRange(transaction, this, index, length, held, fresh, propose && propose.sort, proposed, hidden)
       if (held !== null && held.length > 0) {
-        // YP20: `deleteText` moved the markers as for a delete; the hold keeps them
+        // YP20: `deleteRange` moved the markers as for a delete; the hold keeps them
         const ms = this._searchMarker === null ? null : this._searchMarker.slice()
         holdHelper(transaction, /** @type {YNode} */ (into), held)
         if (ms !== null && this._searchMarker !== null) this._searchMarker.splice(0, this._searchMarker.length, ...ms)
@@ -1044,7 +815,6 @@ export class YNode {
       // YP32: the proposal, then what it hides until `unhide`
       if (proposed.length > 0) holdHelper(transaction, /** @type {any} */ (propose).into, proposed)
       if (hidden.length > 0) hideIds(transaction, hidden)
-      plantMarker(this, currPos)
     })
   }
 
@@ -1120,13 +890,7 @@ export class YNode {
    */
   _write (encoder) {
     encoder.writeTypeRef(this._legacyTypeRef)
-    switch (this._legacyTypeRef) {
-      case YXmlElementRefID:
-      case YXmlHookRefID: {
-        encoder.writeKey(/** @type {string} */ (this.name))
-        break
-      }
-    }
+    if (this._legacyTypeRef === YXmlElementRefID) encoder.writeKey(/** @type {string} */ (this.name))
   }
 }
 
@@ -1294,7 +1058,7 @@ export const readContentClass = decoder => {
   return new ContentDeleted(Math.floor(word / 4), word % 4)
 }
 
-const refused = () => { error.unexpectedCase() }
+const refused = () => { throw new Error('Unexpected case') }
 
 /**
  * A lookup map for reading Item content. YP19: JSON (2), embed (5) and
@@ -1326,7 +1090,7 @@ export const contentRefs = [
  * @param {number} info
  * @param {import('./utils/ID.js').ID} id YP25: the item's id (a format item reads it)
  */
-export const readItemContent = (decoder, info, id) => contentRefs[info & binary.BITS4](decoder, id) // YP27: four bits
+export const readItemContent = (decoder, info, id) => contentRefs[info & 15](decoder, id) // YP27: four bits
 
 /**
  * @param {UpdateDecoder} decoder
@@ -1337,7 +1101,7 @@ export const readItemContent = (decoder, info, id) => contentRefs[info & binary.
  */
 export const readYNode = decoder => {
   const typeRef = decoder.readTypeRef()
-  const ynode = new YNode(typeRef === YXmlElementRefID || typeRef === YXmlHookRefID ? decoder.readKey() : null)
+  const ynode = new YNode(typeRef === YXmlElementRefID ? decoder.readKey() : null)
   ynode._legacyTypeRef = typeRef
   return ynode
 }

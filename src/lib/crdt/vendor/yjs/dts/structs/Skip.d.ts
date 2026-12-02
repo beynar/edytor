@@ -3,25 +3,17 @@ export const structSkipRefNumber: 10;
  * @private
  */
 export class Skip extends AbstractStruct {
-    delete(): void;
+    get deleted(): boolean;
     /**
-     * @param {Skip} right
-     * @return {boolean}
+     * @param {Transaction} transaction
+     * @param {number} _offset
      */
-    mergeWith(right: Skip): boolean;
+    integrate(transaction: Transaction, _offset: number): void;
     /**
      * @param {UpdateEncoder} encoder
      * @param {number} offset
      */
     write(encoder: UpdateEncoder, offset: number): void;
-    /**
-     * @param {number} diff
-     */
-    splice(diff: number): Skip;
-    /**
-     * @type {10}
-     */
-    ref: 10;
     /**
      * @type {false}
      */

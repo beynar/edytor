@@ -25,9 +25,6 @@
  * `findMarker` (`typeListGet`, position resolution) — non-replicated,
  * behavior-invisible cache state.
  */
-import * as math from 'lib0-v14/math'
-import * as map from 'lib0-v14/map'
-
 import { ContentFormat } from '../structs/Item.js'
 import { plantSearchMarker } from '../ynode.js'
 
@@ -180,7 +177,7 @@ export class RangeCursor {
       this.index = bestIndex
       // Private copy — the cursor's own folds must never corrupt the
       // marker's snapshot for other consumers.
-      this.currentFormats = map.copy(/** @type {Map<string,any>} */ (bestFormats))
+      this.currentFormats = new Map(/** @type {Map<string,any>} */ (bestFormats))
       this._formatsObj = null
     }
   }
@@ -293,36 +290,20 @@ export class RangeCursor {
       const content = item.content
       if (content.constructor === ContentFormat) {
         this._foldItem(item, stats)
-      } else if (!item.deleted) {
-        const plen = content.isCountable() ? content.getLength() : 0
-        if (plen === 0) {
-          if (start >= i0 && start < i1) {
-            out.push({
-              content,
-              id: item.id,
-              index: start,
-              offset: 0,
-              len: 0,
-              deleted: false,
-              attrs: null,
-              formats: this._emitFormats()
-            })
-          }
-        } else {
-          const lo = math.max(i0, start)
-          const hi = math.min(i1, start + plen)
-          if (lo < hi) {
-            out.push({
-              content,
-              id: createID(item.id.client, item.id.clock + (lo - start)),
-              index: lo,
-              offset: lo - start,
-              len: hi - lo,
-              deleted: false,
-              attrs: null,
-              formats: this._emitFormats()
-            })
-          }
+      } else if (!item.deleted && content.isCountable()) {
+        const lo = Math.max(i0, start)
+        const hi = Math.min(i1, start + content.getLength())
+        if (lo < hi) {
+          out.push({
+            content,
+            id: createID(item.id.client, item.id.clock + (lo - start)),
+            index: lo,
+            offset: lo - start,
+            len: hi - lo,
+            deleted: false,
+            attrs: null,
+            formats: this._emitFormats()
+          })
         }
       }
       if (end > i1) return out // range ends inside this item — stay parked at its left edge

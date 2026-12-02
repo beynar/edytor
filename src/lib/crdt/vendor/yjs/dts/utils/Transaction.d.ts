@@ -1,4 +1,4 @@
-export const generateNewClientId: typeof random.uint53;
+export function generateNewClientId(): number;
 /**
  * A transaction is created for every change on the Yjs model. It is possible
  * to bundle changes on the Yjs model in a single transaction to
@@ -65,4 +65,3 @@ export class Transaction {
     local: boolean;
 }
 export function transact<T>(doc: Doc, f: (arg0: Transaction) => T, origin?: any, local?: boolean): T;
-import * as random from 'lib0-v14/random';

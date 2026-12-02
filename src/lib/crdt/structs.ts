@@ -334,24 +334,14 @@ export const engineOps = (Y: EngineApi) => {
 	type Tr = Parameters<EngineApi['iterateStructsByIdSet']>[0];
 	type Item = Parameters<EngineApi['redoItem']>[1];
 	return {
-		/** A new empty id set. */
-		idSet: (): IdSetOf => Y.createIdSet() as unknown as IdSetOf,
-		/** The ids of `a` that are not in `b`. */
-		diff: (a: IdSetLike, b: IdSetLike): IdSetOf =>
-			Y.diffIdSet(a as unknown as V, b as unknown as V) as unknown as IdSetOf,
-		/** Add the ids of `from` to `into`. */
-		insertInto: (into: IdSetLike, from: IdSetLike): void =>
-			Y.insertIntoIdSet(into as unknown as V, from as unknown as V),
-		/** Each struct `ids` covers, split at its edges, inside `tr`. */
-		iterate: <I = StoreStruct>(tr: unknown, ids: IdSetLike, f: (item: I) => void): void =>
-			Y.iterateStructsByIdSet(tr as Tr, ids as unknown as V, f as unknown as (s: unknown) => void),
-		/**
-		 * Re-create deleted `item` (`redoItem`, fork patch YP18): its copy, or
-		 * `null` when it cannot come back. `items` are re-created with it (a
-		 * parent among them first); an attr does not come back over a later
-		 * write unless `skipped` (the step's inserts) or `deletedByHistory`
-		 * holds that write.
-		 */
+		idSet: Y.createIdSet as unknown as () => IdSetOf,
+		diff: Y.diffIdSet as unknown as (a: IdSetLike, b: IdSetLike) => IdSetOf,
+		insertInto: Y.insertIntoIdSet as unknown as (into: IdSetLike, from: IdSetLike) => void,
+		iterate: Y.iterateStructsByIdSet as unknown as <I = StoreStruct>(
+			tr: unknown,
+			ids: IdSetLike,
+			f: (item: I) => void
+		) => void,
 		redo: <I = StoreStruct>(
 			tr: unknown,
 			item: I,
@@ -366,19 +356,11 @@ export const engineOps = (Y: EngineApi) => {
 				skipped as unknown as V,
 				deletedByHistory as never
 			) as unknown as I | null,
-		/** Merge id sets into a new one. */
-		merge: (sets: IdSetLike[]): IdSetOf =>
-			Y.mergeIdSets(sets as unknown as V[]) as unknown as IdSetOf,
-		/** Whether a store struct is an item (not a GC or a Skip). */
+		merge: Y.mergeIdSets as unknown as (sets: IdSetLike[]) => IdSetOf,
 		isItem: (struct: unknown): struct is StoreStruct => struct instanceof Y.Item,
-		/** Show again what a suggestion's deletes in `tr` proposed (fork patch YP32). */
-		unhide: (tr: unknown): void => Y.unhide(tr as Tr),
-		/** Whether `item` sits in `node`'s subtree. */
-		inside: (node: EngineNode, item: StoreStruct): boolean =>
-			Y.isParentOf(asYNode(node), item as unknown as Item),
-		/** Keep `item` (and its parents) from collection (`keepItem`). */
+		unhide: Y.unhide as unknown as (tr: unknown) => void,
+		inside: Y.isParentOf as unknown as (node: EngineNode, item: StoreStruct) => boolean,
 		keep: (item: StoreStruct): void => Y.keepItem(item as unknown as Item, true),
-		/** The newest copy a local undo or redo made of `item` (its `redone` chain), split there, inside `tr`. */
 		latest: (tr: unknown, item: StoreStruct): StoreStruct => {
 			if (!item.redone) return item;
 			const store = (tr as { doc: { store: unknown } }).doc.store;
@@ -387,14 +369,11 @@ export const engineOps = (Y: EngineApi) => {
 				? Y.getItemCleanStart(tr as Tr, Y.createID(copy.id.client, copy.id.clock + diff))
 				: copy) as unknown as StoreStruct;
 		},
-		/** Delete `item` inside `tr`. */
 		remove: (tr: unknown, item: StoreStruct): void => (item as unknown as Item).delete(tr as Tr),
-		/** Listen to a doc event (vendor `on`/`off`), with the caller's view of its arguments. */
 		on: (doc: EngineDoc, event: string, f: (...args: never[]) => void): void =>
 			(doc as unknown as Events).on(event, f),
 		off: (doc: EngineDoc, event: string, f: (...args: never[]) => void): void =>
 			(doc as unknown as Events).off(event, f),
-		/** Whether `item` is a node value a concurrent write replaced and its doc keeps. */
-		isKeptReplaced: (item: unknown): boolean => Y.isKeptReplaced(item as Item)
+		isKeptReplaced: Y.isKeptReplaced as unknown as (item: unknown) => boolean
 	};
 };

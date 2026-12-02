@@ -1,5 +1,3 @@
-import * as error from 'lib0-v14/error'
-
 export class ID {
   /**
    * @param {number} client client id
@@ -55,5 +53,5 @@ export const findRootTypeKey = type => {
       return key
     }
   }
-  throw error.unexpectedCase()
+  throw new Error('Unexpected case')
 }

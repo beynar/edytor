@@ -1,34 +1,24 @@
 export function readBlockSet(decoder: UpdateDecoder): BlockSet;
 export function writeBlockSet(encoder: UpdateEncoder, blocks: BlockSet): void;
+export class BlockRange {
+    /** @param {Array<Item|GC|Skip>} refs */
+    constructor(refs: Array<Item | GC | Skip>);
+    i: number;
+    /** @type {Array<Item | GC | Skip>} */
+    refs: Array<Item | GC | Skip>;
+}
 export class BlockSet {
-    /**
-     * @type {Map<number, BlockRange>}
-     */
+    /** @type {Map<number, BlockRange>} */
     clients: Map<number, BlockRange>;
-    toIdSet(): import("./ids.js").IdSet;
     /**
      * Remove id-ranges from update - convert them to skip if applicable.
      *
      * @param {IdSet} exclude
      */
     exclude(exclude: IdSet): void;
-    /**
-     * @param {BlockSet} inserts
-     */
+    /** @param {BlockSet} inserts */
     insertInto(inserts: BlockSet): void;
-}
-declare class BlockRange {
-    /**
-     * @param {Array<Item|GC|Skip>} refs
-     */
-    constructor(refs: Array<Item | GC | Skip>);
-    i: number;
-    /**
-     * @type {Array<Item | GC | Skip>}
-     */
-    refs: Array<Item | GC | Skip>;
 }
 import { Item } from '../structs/Item.js';
 import { GC } from '../structs/GC.js';
 import { Skip } from '../structs/Skip.js';
-export {};

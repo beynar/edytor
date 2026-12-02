@@ -9,8 +9,8 @@ declare type ContentIds = import('./src/utils/ids.js').ContentIds
 declare type BlockSet = import('./src/utils/BlockSet.js').BlockSet
 declare type UpdateDecoder = import('./src/utils/UpdateDecoder.js').UpdateDecoder
 declare type UpdateEncoder = import('./src/utils/UpdateEncoder.js').UpdateEncoder
-declare type IdSetEncoder = import('./src/utils/UpdateEncoder.js').IdSetEncoder
-declare type IdSetDecoder = import('./src/utils/UpdateDecoder.js').IdSetDecoder
+declare type IdSetEncoder = UpdateEncoder
+declare type IdSetDecoder = UpdateDecoder
 
 declare type ID = import('./src/utils/ID.js').ID
 declare type Transaction = import('./src/utils/Transaction.js').Transaction

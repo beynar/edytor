@@ -34,7 +34,6 @@
  * The engine module is injected (`bindIndexeddbProvider(Y)`) — `src/lib`
  * never runtime-imports the vendored `.js`.
  */
-import * as promise from 'lib0-v14/promise';
 import * as encoding from 'lib0-v14/encoding';
 import { Awareness } from '../protocols/awareness.js';
 import { IsolatedObservable } from '../protocols/observable.js';
@@ -133,7 +132,7 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 					([last, cnt]) => {
 						idbPersistence._dbref = Number(last) + 1;
 						idbPersistence._dbsize = cnt;
-						return promise.all(rows.map(readRow));
+						return Promise.all(rows.map(readRow));
 					}
 				);
 			})
@@ -157,13 +156,13 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 		const [updatesStore] = storesOf(db, [updatesStoreName]);
 		// Track transaction commit: listeners attach while it is still active.
 		const tx = updatesStore.transaction;
-		const transactionDone = promise.create((resolve, reject) => {
+		const transactionDone = new Promise<void>((resolve, reject) => {
 			tx.addEventListener('complete', () => resolve(undefined));
 			tx.addEventListener('abort', () =>
 				reject(new Error(`IndexedDB transaction aborted${tx.error ? `: ${String(tx.error)}` : ''}`))
 			);
 		});
-		return promise
+		return Promise
 			.all([
 				rtop(updatesStore.add(row))
 					.then(() => rtop(updatesStore.delete(IDBKeyRange.upperBound(below, true))))
@@ -194,8 +193,8 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 	 * transaction failures reject; the timed caller surfaces them on
 	 * 'message-error'.
 	 */
-	const storeState = (idbPersistence: IdbPersistenceLike, forceStore = true) =>
-		promise
+	const storeState = (idbPersistence: IdbPersistenceLike, forceStore = true): Promise<void> =>
+		Promise
 			.resolve(null)
 			// Deferred: a synchronous transact/fetch failure (closed or
 			// missing handle) must surface as a rejection, not a throw.
@@ -326,7 +325,7 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 					// handle, transact failure) reaches the same .catch — every
 					// load failure lands on 'load-error', not an unhandled
 					// rejection inside this .then.
-					promise
+					Promise
 						.resolve(null)
 						.then(() => fetchUpdates(this, beforeApplyUpdatesCallback, afterApplyUpdatesCallback))
 						.catch(onLoadError);

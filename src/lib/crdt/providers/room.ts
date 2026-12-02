@@ -43,7 +43,6 @@
  */
 import * as encoding from 'lib0-v14/encoding';
 import * as decoding from 'lib0-v14/decoding';
-import * as promise from 'lib0-v14/promise';
 import {
 	applyAwarenessUpdate,
 	encodeAwarenessUpdate,
@@ -355,7 +354,7 @@ export const initLifecycle = (
 ): void => {
 	host.hasSynced = false;
 	host._destroyed = false;
-	host.whenSynced = promise.create((resolve, reject) => {
+	host.whenSynced = new Promise((resolve, reject) => {
 		host._settleSynced = [resolve, reject];
 	});
 	// A consumer that never attaches a catch must not crash the process.

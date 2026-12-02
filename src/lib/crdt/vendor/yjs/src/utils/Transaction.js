@@ -1,13 +1,13 @@
-import * as math from 'lib0-v14/math'
-import { callAll } from 'lib0-v14/function'
-
 import { createIdSet } from './ids.js'
 import { writeUpdateMessageFromTransaction } from './encoding-helpers.js'
 import { UpdateEncoder } from './UpdateEncoder.js'
 import { findIndexSS, tryGcDeleteSet, tryMerge, tryToMergeWithLefts } from './transaction-helpers.js'
-import * as random from 'lib0-v14/random'
 
-export const generateNewClientId = random.uint53
+const randBuf = new Uint32Array(2)
+export const generateNewClientId = () => {
+  crypto.getRandomValues(randBuf)
+  return (randBuf[0] & 0x1fffff) * 0x100000000 + randBuf[1]
+}
 
 /**
  * A transaction is created for every change on the Yjs model. It is possible
@@ -98,10 +98,10 @@ const cleanupTransactions = (transactionCleanups, i) => {
         })
       }
       // Each listener runs even if another throws (the first error is rethrown).
-      callAll([
-        () => doc.emit('commit', [transaction, doc]),
-        () => doc.emit('afterTransaction', [transaction, doc])
-      ], [])
+      let err
+      try { doc.emit('commit', [transaction, doc]) } catch (e) { err = e }
+      try { doc.emit('afterTransaction', [transaction, doc]) } catch (e) { err ??= e }
+      if (err !== undefined) throw err
     } finally {
       // Replace deleted items with ItemDeleted / GC.
       // This is where content is actually remove from the Yjs Doc.
@@ -115,7 +115,7 @@ const cleanupTransactions = (transactionCleanups, i) => {
         const firstClock = ids.getIds()[0].clock
         const structs = /** @type {Array<GC|Item>} */ (store.clients.get(client))
         // we iterate from right to left so we can safely remove entries
-        const firstChangePos = math.max(findIndexSS(structs, firstClock), 1)
+        const firstChangePos = Math.max(findIndexSS(structs, firstClock), 1)
         for (let i = structs.length - 1; i >= firstChangePos;) {
           i -= 1 + tryToMergeWithLefts(structs, i)
         }

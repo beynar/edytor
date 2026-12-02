@@ -1,7 +1,6 @@
 import * as encoding from 'lib0-v14/encoding'
 
 import { AbstractStruct } from './AbstractStruct.js'
-import { createID } from '../utils/ID.js'
 
 export const structSkipRefNumber = 10
 
@@ -13,29 +12,11 @@ export class Skip extends AbstractStruct {
     return false
   }
 
-  delete () {}
-
-  /**
-   * @param {Skip} right
-   * @return {boolean}
-   */
-  mergeWith (right) {
-    if (this.constructor !== right.constructor) {
-      return false
-    }
-    this.length += right.length
-    return true
-  }
-
   /**
    * @param {Transaction} transaction
-   * @param {number} offset
+   * @param {number} _offset
    */
-  integrate (transaction, offset) {
-    if (offset > 0) {
-      this.id.clock += offset
-      this.length -= offset
-    }
+  integrate (transaction, _offset) {
     const store = transaction.doc.store
     store.skips.add(this.id.client, this.id.clock, this.length)
     store.add(this)
@@ -50,21 +31,7 @@ export class Skip extends AbstractStruct {
     // write as VarUint because Skips can't make use of predictable length-encoding
     encoding.writeVarUint(encoder.restEncoder, this.length - offset)
   }
-
-  /**
-   * @param {number} diff
-   */
-  splice (diff) {
-    const other = new Skip(createID(this.id.client, this.id.clock + diff), this.length - diff)
-    this.length = diff
-    return other
-  }
 }
-
-/**
- * @type {10}
- */
-Skip.prototype.ref = structSkipRefNumber
 
 /**
  * @type {false}

@@ -1,10 +1,16 @@
-import * as math from 'lib0-v14/math'
 import * as encoding from 'lib0-v14/encoding'
 import * as decoding from 'lib0-v14/decoding'
-import * as array from 'lib0-v14/array'
 
 import { iterateStructs, findIndexSS } from './transaction-helpers.js'
 import { UpdateEncoder } from './UpdateEncoder.js'
+
+/**
+ * Entries of `m` sorted by descending numeric key.
+ * @template V
+ * @param {Map<number, V>} m
+ * @return {Array<[number, V]>}
+ */
+export const descEntries = m => Array.from(m.entries()).sort((a, b) => b[0] - a[0])
 
 /**
  * @typedef {{ inserts: IdSet, deletes: IdSet }} ContentIds
@@ -16,22 +22,10 @@ export class IdRange {
    * @param {number} len
    */
   constructor (clock, len) {
-    /**
-     * @type {number}
-     */
+    /** @type {number} */
     this.clock = clock
-    /**
-     * @type {number}
-     */
+    /** @type {number} */
     this.len = len
-  }
-
-  /**
-   * @param {number} clock
-   * @param {number} len
-   */
-  copyWith (clock, len) {
-    return new IdRange(clock, len)
   }
 }
 
@@ -143,7 +137,9 @@ export class IdSet {
   has (client, clock) {
     const dr = this.clients.get(client)
     if (dr) {
-      return findIndexInIdRanges(dr.getIds(), clock) !== null
+      const ranges = dr.getIds()
+      const i = findRangeStartInIdRanges(ranges, clock)
+      return i !== null && ranges[i].clock <= clock
     }
     return false
   }
@@ -207,13 +203,12 @@ export const _deleteRangeFromIdSet = (set, client, clock, len) => {
     if (index != null) {
       for (let r = ids[index]; index < ids.length && r.clock < clock + len; r = ids[++index]) {
         if (r.clock < clock) {
-          ids[index] = r.copyWith(r.clock, clock - r.clock)
+          ids[index] = new IdRange(r.clock, clock - r.clock)
           if (clock + len < r.clock + r.len) {
-            ids.splice(index + 1, 0, r.copyWith(clock + len, r.clock + r.len - clock - len))
+            ids.splice(index + 1, 0, new IdRange(clock + len, r.clock + r.len - clock - len))
           }
         } else if (clock + len < r.clock + r.len) {
-          // need to retain end
-          ids[index] = r.copyWith(clock + len, r.clock + r.len - clock - len)
+          ids[index] = new IdRange(clock + len, r.clock + r.len - clock - len)
         } else if (ids.length === 1) {
           set.clients.delete(client)
           return
@@ -247,33 +242,6 @@ export const iterateStructsByIdSet = (transaction, ds, f) =>
   })
 
 /**
- * @param {Array<IdRange>} dis
- * @param {number} clock
- * @return {number|null}
- *
- * @private
- * @function
- */
-export const findIndexInIdRanges = (dis, clock) => {
-  let left = 0
-  let right = dis.length - 1
-  while (left <= right) {
-    const midindex = math.floor((left + right) / 2)
-    const mid = dis[midindex]
-    const midclock = mid.clock
-    if (midclock <= clock) {
-      if (clock < midclock + mid.len) {
-        return midindex
-      }
-      left = midindex + 1
-    } else {
-      right = midindex - 1
-    }
-  }
-  return null
-}
-
-/**
  * Find the first range that contains clock or comes after clock.
  *
  * @param {Array<IdRange>} dis
@@ -287,13 +255,11 @@ export const findRangeStartInIdRanges = (dis, clock) => {
   let left = 0
   let right = dis.length - 1
   while (left <= right) {
-    const midindex = math.floor((left + right) / 2)
+    const midindex = (left + right) >> 1
     const mid = dis[midindex]
     const midclock = mid.clock
     if (midclock <= clock) {
-      if (clock < midclock + mid.len) {
-        return midindex
-      }
+      if (clock < midclock + mid.len) return midindex
       left = midindex + 1
     } else {
       right = midindex - 1
@@ -317,7 +283,7 @@ export const mergeIdSets = idSets => {
         for (let i = dssI + 1; i < idSets.length; i++) {
           const nextIds = idSets[i].clients.get(client)
           if (nextIds) {
-            array.appendTo(ids, nextIds.getIds())
+            ids.push(...nextIds.getIds())
           }
         }
         merged.clients.set(client, new IdRanges(ids))
@@ -335,7 +301,7 @@ const _insertIntoIdSet = (dest, src) => {
   src.clients.forEach((srcRanges, client) => {
     const targetRanges = dest.clients.get(client)
     if (targetRanges) {
-      array.appendTo(targetRanges.getIds(), srcRanges.getIds())
+      targetRanges.getIds().push(...srcRanges.getIds())
       targetRanges.sorted = false
     } else {
       // order first
@@ -387,7 +353,7 @@ export const _diffSet = (set, exclude) => {
           const newClock = e.clock + e.len
           const newLen = currRange.clock + currRange.len - newClock
           if (newLen > 0) {
-            currRange = currRange.copyWith(newClock, newLen)
+            currRange = new IdRange(newClock, newLen)
             j++
           } else {
             // this item is completely overwritten. len=0. We can jump to the next range
@@ -396,9 +362,9 @@ export const _diffSet = (set, exclude) => {
         } else { // currRange.clock < e.clock -- range laps into exclude => adjust len
           // beginning can't be empty, add it to the result
           const nextLen = e.clock - currRange.clock
-          resRanges.push(currRange.copyWith(currRange.clock, nextLen))
+          resRanges.push(new IdRange(currRange.clock, nextLen))
           // retain the remaining length after exclude in currRange
-          currRange = currRange.copyWith(currRange.clock + e.len + nextLen, math.max(currRange.len - e.len - nextLen, 0))
+          currRange = new IdRange(currRange.clock + e.len + nextLen, Math.max(currRange.len - e.len - nextLen, 0))
           if (currRange.len === 0) currRange = setRanges[++i]
           else j++
         }
@@ -444,8 +410,8 @@ export const _intersectSets = (setA, setB) => {
         const aRange = aRanges[a]
         const bRange = bRanges[b]
         // construct overlap
-        const clock = math.max(aRange.clock, bRange.clock)
-        const len = math.min(aRange.len - (clock - aRange.clock), bRange.len - (clock - bRange.clock))
+        const clock = Math.max(aRange.clock, bRange.clock)
+        const len = Math.min(aRange.len - (clock - aRange.clock), bRange.len - (clock - bRange.clock))
         if (len > 0) {
           resRanges.push(new IdRange(clock, len))
         }
@@ -508,21 +474,18 @@ export const createDeleteSetFromStructStore = ss => {
  */
 export const writeIdSet = (encoder, idSet) => {
   encoding.writeVarUint(encoder.restEncoder, idSet.clients.size)
-  // Ensure that the delete set is written in a deterministic order
-  array.from(idSet.clients.entries())
-    .sort((a, b) => b[0] - a[0])
-    .forEach(([client, _idRanges]) => {
-      const idRanges = _idRanges.getIds()
-      encoder.resetIdSetCurVal()
-      encoder.writeDsClient(client) // YP26
-      const len = idRanges.length
-      encoding.writeVarUint(encoder.restEncoder, len)
-      for (let i = 0; i < len; i++) {
-        const item = idRanges[i]
-        encoder.writeIdSetClock(item.clock)
-        encoder.writeIdSetLen(item.len)
-      }
-    })
+  for (const [client, _idRanges] of descEntries(idSet.clients)) {
+    const idRanges = _idRanges.getIds()
+    encoder.resetIdSetCurVal()
+    encoder.writeDsClient(client)
+    const len = idRanges.length
+    encoding.writeVarUint(encoder.restEncoder, len)
+    for (let i = 0; i < len; i++) {
+      const item = idRanges[i]
+      encoder.writeIdSetClock(item.clock)
+      encoder.writeIdSetLen(item.len)
+    }
+  }
 }
 
 /**
@@ -604,8 +567,8 @@ export const readAndApplyDeleteSet = (decoder, transaction, store) => {
                 }
                 struct.delete(transaction)
               } else { // is a Skip - add range to unappliedDS
-                const c = math.max(struct.id.clock, clock)
-                unappliedDS.add(client, c, math.min(struct.length, clockEnd - c))
+                const c = Math.max(struct.id.clock, clock)
+                unappliedDS.add(client, c, Math.min(struct.length, clockEnd - c))
               }
             }
           } else {

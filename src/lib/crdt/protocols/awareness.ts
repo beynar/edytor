@@ -17,8 +17,7 @@
 import { jsonEquals } from '../../utils/json.js';
 import * as encoding from 'lib0-v14/encoding';
 import * as decoding from 'lib0-v14/decoding';
-import * as time from 'lib0-v14/time';
-import * as math from 'lib0-v14/math';
+import { readUtf8, writeUtf8 } from './envelope.js';
 import { IsolatedObservable } from './observable.js';
 
 export const outdatedTimeout = 30000;
@@ -84,7 +83,7 @@ export class Awareness extends IsolatedObservable<AwarenessEvents> {
 		this.meta = new Map();
 		this.#checkInterval = setInterval(
 			() => {
-				const now = time.getUnixTime();
+				const now = Date.now();
 				const localMeta = this.meta.get(this.clientID);
 				if (
 					this.getLocalState() !== null &&
@@ -108,7 +107,7 @@ export class Awareness extends IsolatedObservable<AwarenessEvents> {
 					removeAwarenessStates(this, remove, 'timeout');
 				}
 			},
-			math.floor(outdatedTimeout / 10)
+			Math.floor(outdatedTimeout / 10)
 		);
 		// Node returns a `Timeout` (has `unref`), browsers a number — a stale-
 		// state sweep must never be the thing keeping a node/SSR process alive
@@ -138,7 +137,7 @@ export class Awareness extends IsolatedObservable<AwarenessEvents> {
 	setLocalState(state: Record<string, unknown> | null): void {
 		const clientID = this.clientID;
 		const prevState = this.states.get(clientID);
-		put(this, clientID, (this.meta.get(clientID)?.clock ?? -1) + 1, state, time.getUnixTime());
+		put(this, clientID, (this.meta.get(clientID)?.clock ?? -1) + 1, state, Date.now());
 		const changes = noChanges();
 		if (state === null) changes.removed.push(clientID);
 		else if (prevState == null) changes.added.push(clientID);
@@ -212,7 +211,7 @@ export const removeAwarenessStates = (
 		if (awareness.states.has(clientID)) {
 			awareness.states.delete(clientID);
 			if (clientID === awareness.clientID)
-				put(awareness, clientID, awareness.meta.get(clientID)!.clock + 1, null, time.getUnixTime());
+				put(awareness, clientID, awareness.meta.get(clientID)!.clock + 1, null, Date.now());
 			changes.removed.push(clientID);
 		}
 	}
@@ -250,7 +249,7 @@ export const readAwarenessEntries = (update: Uint8Array): AwarenessEntry[] => {
 	return Array.from({ length: decoding.readVarUint(decoder) }, () => ({
 		clientID: decoding.readVarUint(decoder),
 		clock: decoding.readVarUint(decoder),
-		state: JSON.parse(decoding.readVarString(decoder))
+		state: JSON.parse(readUtf8(decoder))
 	}));
 };
 
@@ -261,7 +260,7 @@ export const writeAwarenessEntries = (entries: readonly AwarenessEntry[]): Uint8
 		for (const { clientID, clock, state } of entries) {
 			encoding.writeVarUint(encoder, clientID);
 			encoding.writeVarUint(encoder, clock);
-			encoding.writeVarString(encoder, JSON.stringify(state));
+			writeUtf8(encoder, JSON.stringify(state));
 		}
 	});
 
@@ -274,7 +273,7 @@ export const applyAwarenessUpdate = (
 	update: Uint8Array,
 	origin: unknown
 ): void => {
-	const timestamp = time.getUnixTime();
+	const timestamp = Date.now();
 	const changes = noChanges();
 	const { added, updated, changed, removed } = changes;
 	for (const { clientID, clock, state } of readAwarenessEntries(update)) {

@@ -48,9 +48,6 @@
  */
 import * as decoding from 'lib0-v14/decoding';
 import * as encoding from 'lib0-v14/encoding';
-import * as time from 'lib0-v14/time';
-import * as math from 'lib0-v14/math';
-import * as url from 'lib0-v14/url';
 import { Awareness, removeAwarenessStates } from '../protocols/awareness.js';
 import { IsolatedObservable } from '../protocols/observable.js';
 import {
@@ -418,7 +415,7 @@ export const bindWebsocketProvider = (Y: EngineApi) => {
 					? stored[Y.findIndexSS(stored, clock)]
 					: null;
 			if (item instanceof Y.Item && item.parent === dictionary) continue;
-			sv.set(client, math.max(sv.get(client) ?? 0, clock + struct.length));
+			sv.set(client, Math.max(sv.get(client) ?? 0, clock + struct.length));
 		}
 		return sv;
 	};
@@ -542,12 +539,12 @@ export const bindWebsocketProvider = (Y: EngineApi) => {
 	 */
 	const reconnectDelay = (provider: Provider) => {
 		const n = provider.wsUnsuccessfulReconnects + provider._writes.faults;
-		const grown = provider.maxBackoffTime * math.pow(2, n - unreachableAfter);
+		const grown = provider.maxBackoffTime * Math.pow(2, n - unreachableAfter);
 		const cap =
 			n > unreachableAfter
-				? math.max(provider.maxBackoffTime, math.min(unreachableBackoffTime, grown))
+				? Math.max(provider.maxBackoffTime, Math.min(unreachableBackoffTime, grown))
 				: provider.maxBackoffTime;
-		return math.min(math.pow(2, n) * 100, cap);
+		return Math.min(Math.pow(2, n) * 100, cap);
 	};
 
 	/**
@@ -632,7 +629,7 @@ export const bindWebsocketProvider = (Y: EngineApi) => {
 			}
 
 			websocket.onmessage = (event) => {
-				provider.wsLastMessageReceived = time.getUnixTime();
+				provider.wsLastMessageReceived = Date.now();
 				// A keepalive reply (a server's text auto-response): liveness only.
 				if (event.data === 'pong') return;
 				try {
@@ -651,7 +648,7 @@ export const bindWebsocketProvider = (Y: EngineApi) => {
 			};
 			websocket.onopen = () => {
 				clearTimeout(provider._connectTimer);
-				provider.wsLastMessageReceived = time.getUnixTime();
+				provider.wsLastMessageReceived = Date.now();
 				provider.wsconnected = true;
 				provider.emit('status', [{ status: 'connected' }]);
 				// The join rule: say hello; the members answer what we lack.
@@ -781,7 +778,7 @@ export const bindWebsocketProvider = (Y: EngineApi) => {
 			this._unlisten = room.listen(this, onUpdate);
 			this._checkInterval = setInterval(() => {
 				if (!this.wsconnected) return;
-				const now = time.getUnixTime();
+				const now = Date.now();
 				const silence = now - this.wsLastMessageReceived;
 				if (messageReconnectTimeout < silence) {
 					// no message received in a long time - not even the answer to
@@ -821,7 +818,7 @@ export const bindWebsocketProvider = (Y: EngineApi) => {
 			};
 			// In its place, but no param of the app's names it instead.
 			query.epoch = epoch;
-			return `${this.serverUrl}/${encodeURIComponent(this.roomname)}?${url.encodeQueryParams(query)}`;
+			return `${this.serverUrl}/${encodeURIComponent(this.roomname)}?${new URLSearchParams(query).toString()}`;
 		}
 
 		/** Updates of this document's actor the room has not acknowledged as persisted yet. */

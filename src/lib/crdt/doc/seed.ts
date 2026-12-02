@@ -28,6 +28,7 @@ import { asEngineDoc, asYDoc } from '../structs.js';
 import { DOC_DATA_ROOT, SCHEMA } from '../schema.js';
 import { dataWrites, isObject, writeData } from '../data.js';
 import {
+	canonKey,
 	jsonBlockToSpec,
 	sanitizeSpec,
 	sanitizeWireJson,
@@ -107,20 +108,14 @@ export const bindSeed = (Y: EngineApi, BA: BlockAttributionApi) => {
 		defaultType = 'paragraph',
 		data?: JsonObj
 	): Uint8Array => {
-		// Canonical form (object keys sorted, arrays in order): the hash AND
-		// the build read it, so key order never splits one template.
-		const sorted = (_: string, v: unknown) =>
-			v && typeof v === 'object' && !Array.isArray(v)
-				? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
-				: v;
 		const blocks: JSONBlock[] = JSON.parse(
-			JSON.stringify(value.length > 0 ? value : [{ type: defaultType }], sorted)
+			canonKey(value.length > 0 ? value : [{ type: defaultType }])
 		);
 		// The document's data joins the hash only when it has some (seeds without it keep their
 		// writer), in the canonical form too: the build writes its leaves in that key order.
 		const own =
 			isObject(data) && Object.keys(data).length > 0
-				? (JSON.parse(JSON.stringify(sanitizeWireJson(data), sorted)) as JsonObj)
+				? (JSON.parse(canonKey(sanitizeWireJson(data))) as JsonObj)
 				: undefined;
 		const hashed = own === undefined ? blocks : { data: own, blocks };
 		// The writer lives in a low band, [1, 2^26): a registry race is won by

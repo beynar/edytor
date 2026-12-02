@@ -329,11 +329,18 @@ export const richTextEnglish: RichTextLabels = /* @__PURE__ */ frozen({
 export const blockMenuEnglish: BlockMenuLabels = /* @__PURE__ */ frozen({
 	turnInto: 'Turn into',
 	color: 'Color',
-	colors: Object.fromEntries(
-		['Default', 'Gray', 'Brown', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple', 'Pink', 'Red'].map(
-			(name) => [name.toLowerCase(), name]
-		)
-	),
+	colors: {
+		default: 'Default',
+		gray: 'Gray',
+		brown: 'Brown',
+		orange: 'Orange',
+		yellow: 'Yellow',
+		green: 'Green',
+		blue: 'Blue',
+		purple: 'Purple',
+		pink: 'Pink',
+		red: 'Red'
+	},
 	colorText: (color) => `${color} text`,
 	colorBackground: (color) => `${color} background`,
 	copyLink: 'Copy link to block',

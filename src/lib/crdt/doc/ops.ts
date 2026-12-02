@@ -45,7 +45,6 @@
  */
 import { id as newId } from '../../utils.js';
 import {
-	asBlockSpec,
 	asContentItem,
 	jsonEquals,
 	sanitizeSpec,
@@ -636,7 +635,7 @@ export const docOps = (c: DocBase & DocReads) => {
 	 */
 	const insertBlocks = (dest: Destination, specs: readonly (BlockSpec | JSONBlock)[]): Prepared => {
 		const parent = ref(dest.parent);
-		const clean = specs.map((spec) => sanitizeSpec(asBlockSpec(spec)));
+		const clean = specs.map((spec) => sanitizeSpec(spec));
 		if (parent !== null && (isVoid(parent) || isLine(parent))) return REFUSED;
 		if (clean.length === 0) return plan([], []);
 		if ((parent !== null && !live(parent)) || collides(doc, clean)) return REFUSED;
@@ -1473,7 +1472,7 @@ export const docOps = (c: DocBase & DocReads) => {
 	): Prepared => {
 		id = ref(id);
 		const content = value.content?.map((item) => sanitizeItem(asContentItem(item)));
-		const children = value.children?.map((child) => sanitizeSpec(asBlockSpec(child)));
+		const children = value.children?.map((child) => sanitizeSpec(child));
 		if (!live(id) || (content !== undefined && !contentTarget(id))) return REFUSED;
 		const type = value.type === undefined ? undefined : ref(value.type);
 		const toVoid = type === undefined ? isVoid(id) : roles.of(type).childless;

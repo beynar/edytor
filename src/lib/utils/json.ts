@@ -331,120 +331,96 @@ export const jsonEquals = (a: unknown, b: unknown): boolean => {
 	return ak.length === keys(b).length && ak.every((k) => jsonEquals(a[k], b[k]));
 };
 
-/**
- * Ingress for a `BlockSpec` (F2-M1): every caller-supplied string — ids,
- * types, `data`, content text/marks, inline atom fields, recursively through
- * `children` — is rewritten to well-formed UTF-16 (the update encoder applies
- * the same mapping on delivery, so a verbatim lone surrogate would decode
- * differently on every receiving replica), and every payload is cloned (the
- * engine stores payloads by reference). The caller's spec is not mutated.
- */
-export const sanitizeSpec = (spec: BlockSpec): BlockSpec => {
-	const out: BlockSpec = {
-		id: sanitizeWireString(spec.id),
-		type: sanitizeWireString(spec.type)
-	};
-	if (spec.data !== undefined) out.data = sanitizeWireJson(spec.data);
-	if (spec.content !== undefined) {
-		out.content = spec.content.map(
-			(item): ContentItem =>
-				item.kind === 'text'
-					? {
-							kind: 'text',
-							text: sanitizeWireString(item.text),
-							...(item.marks !== undefined ? { marks: sanitizeWireJson(item.marks) } : {})
-						}
-					: {
-							kind: 'inline',
-							id: sanitizeWireString(item.id),
-							type: sanitizeWireString(item.type),
-							...(item.data !== undefined ? { data: sanitizeWireJson(item.data) } : {})
-						}
-		);
+/** Canonical JSON string (keys sorted recursively, `undefined` object keys dropped). */
+export const canonKey = (v: unknown): string => {
+	if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
+	if (Array.isArray(v)) return `[${v.map(canonKey).join(',')}]`;
+	const o = v as Record<string, unknown>;
+	return `{${Object.keys(o)
+		.filter((k) => o[k] !== undefined)
+		.sort()
+		.map((k) => `${JSON.stringify(k)}:${canonKey(o[k])}`)
+		.join(',')}}`;
+};
+
+const toItem = (
+	part: ContentItem | JSONText | JSONInlineBlock,
+	wire: boolean,
+	freshIds = false,
+	mint: (prefix: 'b' | 'i') => string = id
+): ContentItem => {
+	const s = (v: string) => (wire ? sanitizeWireString(v) : v);
+	const j = <T>(v: T): T => (wire ? sanitizeWireJson(v) : cloneJson(v));
+	if ('kind' in part ? part.kind === 'inline' : 'type' in part) {
+		const inline = part as JSONInlineBlock;
+		return {
+			kind: 'inline',
+			id: s(freshIds || !inline.id ? mint('i') : inline.id),
+			type: s(inline.type),
+			...((wire ? inline.data !== undefined : !!inline.data) ? { data: j(inline.data) } : {})
+		};
 	}
-	if (spec.children !== undefined) out.children = spec.children.map(sanitizeSpec);
+	const text = part as JSONText;
+	return {
+		kind: 'text',
+		text: s(text.text),
+		...((wire ? text.marks !== undefined : !!text.marks) ? { marks: j(text.marks) } : {})
+	};
+};
+
+const toSpec = (
+	block: BlockSpec | JSONBlock,
+	wire: boolean,
+	freshIds = false,
+	mint: (prefix: 'b' | 'i') => string = id
+): BlockSpec => {
+	const s = (v: string) => (wire ? sanitizeWireString(v) : v);
+	const j = <T>(v: T): T => (wire ? sanitizeWireJson(v) : cloneJson(v));
+	const out: BlockSpec = {
+		id: s(freshIds || !block.id ? mint('b') : block.id),
+		type: s(block.type)
+	};
+	if (wire ? block.data !== undefined : !!block.data)
+		out.data = j(block.data) as Record<string, unknown>;
+	if (wire ? block.content !== undefined : !!block.content)
+		out.content = block.content!.map((p) => toItem(p, wire, freshIds, mint));
+	if (wire ? block.children !== undefined : !!block.children)
+		out.children = block.children!.map((c) => toSpec(c, wire, freshIds, mint));
 	return out;
 };
 
-// ── spec preparation (JSON → facade admission shapes) ──────────────────
-//
-// The converters below are the ONLY live path from caller JSON to the
-// document's `ContentItem`/`BlockSpec` admission surface. They mint the
-// runtime `id('b'|'i')` scheme where ids are missing and preserve caller
-// ids otherwise (`freshIds` forces fresh identity — paste/duplicate
-// semantics). Payloads (`data`, `marks`) cross the boundary through
-// {@link cloneJson}; wire-string normalization itself is applied later by
-// the facade's `sanitizeSpec`, so these stay faithful to caller input.
-//
-// Normalization is deliberately NOT done here: the document's projection
-// derives the content invariant (text-first/text-last, no adjacent
-// text/inline parts — `deriveContentParts` over `contentItemsOf`), so raw
-// JSON items are stored verbatim and read back normalized.
+/**
+ * Ingress for a `BlockSpec` (F2-M1): every caller-supplied string — ids,
+ * types, `data`, content text/marks, inline atom fields, recursively through
+ * `children` — is rewritten to well-formed UTF-16 and every payload is cloned.
+ */
+export const sanitizeSpec = (spec: BlockSpec | JSONBlock): BlockSpec => toSpec(spec, true);
 
 /** `(JSONText | JSONInlineBlock)[]` → facade `ContentItem[]` (ids minted where missing). */
 export const jsonContentToItems = (
 	content: (JSONText | JSONInlineBlock)[],
 	freshIds = false,
 	mint: (prefix: 'b' | 'i') => string = id
-): ContentItem[] =>
-	content.map((part): ContentItem => {
-		if ('type' in part) {
-			return {
-				kind: 'inline',
-				id: freshIds || !part.id ? mint('i') : part.id,
-				type: part.type,
-				...(part.data ? { data: cloneJson(part.data) } : {})
-			};
-		}
-		return {
-			kind: 'text',
-			text: part.text,
-			...(part.marks ? { marks: cloneJson(part.marks) } : {})
-		};
-	});
+): ContentItem[] => content.map((part) => toItem(part, false, freshIds, mint));
 
 /** `JSONBlock` → facade insert spec (ids `mint`ed where missing, recursively). */
 export const jsonBlockToSpec = (
 	block: JSONBlock,
 	freshIds = false,
 	mint: (prefix: 'b' | 'i') => string = id
-): BlockSpec => ({
-	id: freshIds || !block.id ? mint('b') : block.id,
-	type: block.type,
-	...(block.data ? { data: cloneJson(block.data) as Record<string, unknown> } : {}),
-	...(block.content ? { content: jsonContentToItems(block.content, freshIds, mint) } : {}),
-	...(block.children
-		? { children: block.children.map((c) => jsonBlockToSpec(c, freshIds, mint)) }
-		: {})
-});
+): BlockSpec => toSpec(block, false, freshIds, mint);
 
 /**
- * A canonical `JSONBlock` (from `facade.toJSON()`/`blockJSON`, a template, an
- * import) as the `BlockSpec` `facade.insertBlocks` takes: ids are kept, and
- * minted where missing; `freshIds` mints every id (a duplicate).
+ * A canonical `JSONBlock` as the `BlockSpec` `facade.insertBlocks` takes:
+ * ids are kept, and minted where missing; `freshIds` mints every id.
  */
 export const toBlockSpec = (block: JSONBlock, { freshIds = false } = {}): BlockSpec =>
-	jsonBlockToSpec(block, freshIds);
-
-/**
- * Whether `block` is a `BlockSpec` node: an id, and content items that name
- * their `kind`. Anything else is read as a `JSONBlock`.
- */
-const isSpecNode = (block: BlockSpec | JSONBlock): block is BlockSpec =>
-	typeof block.id === 'string' &&
-	(block.content ?? []).every(
-		(item) => typeof item === 'object' && item !== null && 'kind' in item
-	);
+	toSpec(block, false, freshIds);
 
 /** A content item from JSON content (a text run, an atom) or a facade item, as it is. */
 export const asContentItem = (part: ContentItem | JSONText | JSONInlineBlock): ContentItem =>
-	'kind' in part ? part : jsonContentToItems([part])[0]!;
+	'kind' in part ? part : toItem(part, false);
 
 /** A `BlockSpec`, or the `JSONBlock` shape as one (ids kept, minted where missing). */
-export const asBlockSpec = (block: BlockSpec | JSONBlock): BlockSpec => {
-	if (!isSpecNode(block)) return jsonBlockToSpec(block as JSONBlock);
-	const children = block.children?.map(asBlockSpec);
-	return children && children.some((child, i) => child !== block.children![i])
-		? { ...block, children }
-		: block;
-};
+export const asBlockSpec = (block: BlockSpec | JSONBlock): BlockSpec =>
+	toSpec(block, false);

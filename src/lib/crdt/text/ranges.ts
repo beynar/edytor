@@ -14,13 +14,8 @@ import { readData } from '../data.js';
 import { isRowMark } from './items.js';
 import type { RangeCursor, RangeItem, RangeReadStats } from './model.js';
 
-/** Canonical JSON key (sorted keys, recursive) — mark-set equality/interning. */
-export const canonKey = (v: unknown): string => {
-	if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
-	if (Array.isArray(v)) return `[${v.map(canonKey).join(',')}]`;
-	const keys = Object.keys(v as Record<string, unknown>).sort();
-	return `{${keys.map((k) => `${JSON.stringify(k)}:${canonKey((v as Record<string, unknown>)[k])}`).join(',')}}`;
-};
+import { canonKey } from '../../utils/json.js';
+export { canonKey };
 
 const marksEqual = (
 	a: Record<string, unknown> | undefined,

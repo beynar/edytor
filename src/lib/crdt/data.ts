@@ -33,7 +33,7 @@
 import type { EngineNode } from './engine-api.js';
 import { DATA_LEAF_PREFIX } from './schema.js';
 import { hash32 } from './rand.js';
-import { jsonEquals } from '../utils/json.js';
+import { canonKey, jsonEquals } from '../utils/json.js';
 import {
 	entriesOf,
 	isDataSlot,
@@ -219,9 +219,6 @@ export const common = (a: readonly string[], b: readonly string[]): [number, num
 	for (let k = 0; n + k < a.length; k++) out.push([n + k, m + k]);
 	return out;
 };
-/** `v` as JSON with sorted keys: equal values, equal strings. */
-const canon = (v: unknown) =>
-	JSON.stringify(v, (_, x) => (isObject(x) ? Object.fromEntries(Object.entries(x).sort()) : x));
 /** New items holding `values`. */
 const added = (values: unknown[]): Entry_[] => values.map((value) => ({ value }));
 
@@ -296,7 +293,7 @@ const edits = (rand?: () => number, client = 0, out?: SlotWrite[]) => {
 		t.v = object ? undefined : Array.isArray(value) ? [] : value;
 		if (object) for (const [k, v] of Object.entries(value)) assign(kid(t, enc(k)), v);
 		// A new array's items derive from it: two peers making the same one make one.
-		if (Array.isArray(value)) edits(undefined, hash32(canon(value)), out).lay(t, added(value));
+		if (Array.isArray(value)) edits(undefined, hash32(canonKey(value)), out).lay(t, added(value));
 	};
 	/**
 	 * An array reassigned: the items a longest common run keeps equal stay;
@@ -305,10 +302,10 @@ const edits = (rand?: () => number, client = 0, out?: SlotWrite[]) => {
 	 */
 	const arrange = (t: Tree, next: unknown[]): void => {
 		const old = itemsOf(t);
-		const was = old.map((id) => canon(valueOf(t.k.get(id) ?? tree()) ?? null));
+		const was = old.map((id) => canonKey(valueOf(t.k.get(id) ?? tree()) ?? null));
 		const entries: Entry_[] = [];
 		let [i, j] = [0, 0];
-		for (const [mi, mj] of [...common(was, next.map(canon)), [old.length, next.length]]) {
+		for (const [mi, mj] of [...common(was, next.map(canonKey)), [old.length, next.length]]) {
 			for (let n = 0; n < Math.max(mi - i, mj - j); n++) {
 				const o = i + n < mi ? old[i + n] : undefined;
 				if (j + n >= mj) remove(t, o!);

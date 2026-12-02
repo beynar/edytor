@@ -8,6 +8,7 @@
  * index's types and contracts. The self-checks (`indexChecks`) read the
  * maintained facts through {@link IndexFacts} and rebuild their own.
  */
+import { DEV } from 'esm-env';
 import type { EngineDoc, EngineNode, EngineTransaction } from '../../engine-api.js';
 import {
 	type BlockId,
@@ -2365,7 +2366,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 				ctx
 			);
 		for (const b of ctx.invalidated) dirty.add(b);
-		if (indexChecks.on) checker().check();
+		if (DEV && indexChecks.on) checker().check();
 		if (derived) version++;
 		if (reporting) {
 			for (const id of touched.keys()) candidates.add(id);
@@ -2715,7 +2716,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		dirtyLists.clear();
 		leftLists.clear();
 		allListsDirty = false;
-		if (indexChecks.on) checker().checkPublished(published!);
+		if (DEV && indexChecks.on) checker().checkPublished(published!);
 		const empty =
 			r.added.size + r.removed.size + r.moved.size + r.meta.size + r.content.size + r.order.size;
 		return empty === 0 && !r.data ? null : r;

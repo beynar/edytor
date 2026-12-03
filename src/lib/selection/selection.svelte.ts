@@ -154,7 +154,8 @@ export type EdytorSelection = {
 	/** @internal */
 	readonly projector: Projector;
 	/** @internal */
-	readonly selectedInlineBlock: Pick<ReadonlySet<InlineBlock>, 'has' | 'size'>;
+	readonly selectedInlineBlock: Pick<ReadonlySet<InlineBlock>, 'has' | 'size'> &
+		Iterable<InlineBlock>;
 	/** @internal */
 	inlineBlockDeletionTarget: InlineBlock | null;
 	/** @internal */
@@ -775,24 +776,21 @@ export const createSelection = (
 		selectedInlineBlock: {
 			has: (a: InlineBlock) => selectedAtom === a,
 			get size() {
-				return selectedAtom ? 1 : 0;
+				return +!!selectedAtom;
+			},
+			*[Symbol.iterator]() {
+				if (selectedAtom) yield selectedAtom;
 			}
 		},
 		inlineBlockDeletionTarget: null as InlineBlock | null,
 		expectHistoryRestore: false,
-		get pointer() {
-			return pointer;
-		},
+		pointer: null! as SelectionPointer,
 		get epoch() {
 			return epoch;
 		},
 		placedOver: null as SelectionValue | null,
-		get focusedBlocks(): ReadonlySet<Block> {
-			return focusedSet;
-		},
-		get selectedBlocks(): ReadonlySet<Block> {
-			return selectedSet;
-		},
+		focusedBlocks: focusedSet,
+		selectedBlocks: selectedSet,
 		get selectedMembers(): Block[] {
 			return visibility.selectedMembers(edytor);
 		},
@@ -807,15 +805,17 @@ export const createSelection = (
 		},
 		get voidField(): boolean {
 			return (
-				getProj().voidRoot !== null &&
+				!!getProj().voidRoot &&
 				/^(input|textarea)$/i.test(getActiveElement(edytor.node)?.tagName ?? '')
 			);
 		},
 		get caret(): Caret | null {
-			const { start, isCollapsed, kind } = getProj();
+			const p = getProj();
 			const block =
-				kind === 'text' && isCollapsed && start ? edytor.idToBlock.get(start.block) : undefined;
-			return block ? { block, offset: start!.offset } : null;
+				p.kind === 'text' && p.isCollapsed && p.start
+					? edytor.idToBlock.get(p.start.block)
+					: undefined;
+			return block ? { block, offset: p.start!.offset } : null;
 		},
 		get pending(): PendingMarks | undefined {
 			return value.kind === 'text' ? (value.pending as PendingMarks) : undefined;
@@ -1019,6 +1019,6 @@ export const createSelection = (
 		const endText = startText && api.getTextOfNode(ends.endNode, ends.end);
 		return { isReversed, ...ends, startText, endText };
 	};
-	pointer = createSelectionPointer(api);
+	(api as { pointer: SelectionPointer }).pointer = pointer = createSelectionPointer(api);
 	return api;
 };

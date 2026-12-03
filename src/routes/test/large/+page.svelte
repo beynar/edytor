@@ -12,6 +12,7 @@
 		richTextPlugin
 	} from '$registry/edytor/chrome/plugins.js';
 	import { createColumnsPlugin } from '$lib/plugins/columns/ColumnsPlugin.svelte';
+	import { createPresencePlugin } from '$lib/plugins/presence/presencePlugin.js';
 	import { createDocument, type EdytorDocument } from '$lib/crdt/index.js';
 	import { applyAwarenessUpdate, encodeAwarenessUpdate } from '$lib/crdt/protocol.js';
 	import type { JSONBlock, JSONDoc } from '$lib/utils/json.js';
@@ -44,7 +45,8 @@
 		blockHandlesPlugin,
 		codePlugin,
 		createColumnsPlugin(),
-		richTextPlugin
+		richTextPlugin,
+		...(withPeer ? [createPresencePlugin()] : [])
 	];
 
 	const start = performance.now();

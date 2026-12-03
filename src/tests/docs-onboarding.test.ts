@@ -216,7 +216,7 @@ describe('onboarding truth (WU-18)', () => {
 			'renders on the server and hydrates'
 		);
 		expect(read('site/content/docs/getting-started/sveltekit.mdx')).toContain(
-			'**`<Edytor>` renders on the server in every case, with no guard in your page.**'
+			'**`<Edytor>` and `<CollaborativeEdytor>` render on the server in every case, with no guard in your page.**'
 		);
 	});
 

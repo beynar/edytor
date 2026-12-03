@@ -35,16 +35,16 @@
 </div>
 
 <style>
-	/* A light page, as Notion's, in either site theme; room on the left for the handles. */
+	/* Follows the site's light and dark theme tokens; room on the left for the handles. */
 	.plugin-demo {
 		box-sizing: border-box;
 		min-height: 8rem;
 		margin: 1rem 0 1.5rem;
 		padding: 20px 24px 20px 56px;
-		border: 1px solid rgb(0 0 0 / 0.08);
+		border: 1px solid var(--border);
 		border-radius: 12px;
-		background: #fff;
-		color: #2c2c2b;
+		background: var(--background);
+		color: var(--foreground);
 		text-align: left;
 		box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
 	}
@@ -72,7 +72,7 @@
 		font-size: inherit;
 	}
 	.plugin-demo-error {
-		color: #b42318;
+		color: var(--destructive);
 		font-size: 14px;
 	}
 	@media (max-width: 640px) {

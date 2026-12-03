@@ -192,6 +192,7 @@ export type TableLabels = {
 	insertColumnRight: string;
 	deleteRow: string;
 	deleteColumn: string;
+	distributeColumns: string;
 	/** A column's resize band. */
 	resize: string;
 	/** A padded cell (a row showing none in a column): its first press creates it. */
@@ -408,6 +409,7 @@ export const tableEnglish: TableLabels = /* @__PURE__ */ frozen({
 	insertColumnRight: 'Insert column right',
 	deleteRow: 'Delete row',
 	deleteColumn: 'Delete column',
+	distributeColumns: 'Distribute columns',
 	resize: 'Resize column',
 	emptyCell: 'Empty cell'
 });

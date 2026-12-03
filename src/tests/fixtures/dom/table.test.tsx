@@ -361,6 +361,7 @@ describe('the block menu’s row and column actions', () => {
 			'table.insert-column-right',
 			'table.delete-row',
 			'table.delete-column',
+			'table.distribute-columns',
 			'table.header-row',
 			'table.header-column',
 			'table.full-width'
@@ -425,6 +426,44 @@ describe('the block menu’s row and column actions', () => {
 		await pick('table.header-row');
 		expect(edytor.facade.blockDataOf('T')!.headerRow).toBe(true);
 		expect(menuOpen()).toBe(true);
+	});
+
+	it('distribute columns equalizes column widths in one undoable step', async () => {
+		const { edytor, editor } = await render(
+			[
+				p('P'),
+				{
+					id: 'T',
+					type: 'table',
+					data: {
+						columns: [
+							{ id: 'c1', width: 210.5 },
+							{ id: 'c2', width: 59.5 },
+							{ id: 'c3', width: 90 }
+						]
+					},
+					children: [row('R1', cell('A', 'c1'), cell('B', 'c2'), cell('C', 'c3'))]
+				},
+				p('Z')
+			],
+			[createBlockMenuPlugin()]
+		);
+		const widths = () =>
+			(edytor.facade.blockDataOf('T')!.columns as { width?: number }[]).map((c) => c.width);
+		await openMenu(edytor, editor);
+		await pick('table.distribute-columns');
+		expect(menuOpen()).toBe(false);
+		expect(widths()).toEqual([120, 120, 120]);
+		const gridNode = node(editor, 'T').querySelector<HTMLElement>('[data-edytor-table-grid]')!;
+		expect(gridNode.style.gridTemplateColumns).toBe(
+			'minmax(48px, 120fr) minmax(48px, 120fr) minmax(48px, 120fr)'
+		);
+		// Already equal: running again is a no-op (single undo still restores original widths).
+		await openMenu(edytor, editor);
+		await pick('table.distribute-columns');
+		edytor.historyUndo();
+		await flushDomUpdates();
+		expect(widths()).toEqual([210.5, 59.5, 90]);
 	});
 });
 

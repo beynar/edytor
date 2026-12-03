@@ -150,6 +150,7 @@ export const fr: Labels = {
 		insertColumnRight: 'Insérer une colonne à droite',
 		deleteRow: 'Supprimer la ligne',
 		deleteColumn: 'Supprimer la colonne',
+		distributeColumns: 'Égaliser les colonnes',
 		resize: 'Redimensionner la colonne',
 		emptyCell: 'Cellule vide'
 	},

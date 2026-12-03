@@ -13,6 +13,7 @@ const REFUSED = refused(null);
 type Adopted = {
 	columns: TableColumn[];
 	raw: (string | null)[];
+	listed: boolean;
 	adopt: Prepared[];
 	first: DataPatch[];
 	grid: NonNullable<ReturnType<DocumentOperations['tableGrid']>>;
@@ -30,28 +31,23 @@ const adopted = (doc: Doc, table: BlockId): Adopted | null => {
 	const row = doc.blockTypeOf(head.id)!;
 	const cell = doc.blockTypeOf(sample)!;
 	const listed = doc.tableColumns(table);
-	if (listed !== null)
-		return {
-			columns: listed,
-			raw: columnIds(doc.blockDataOf(table))!,
-			adopt: [],
-			first: [],
-			grid,
-			row,
-			cell
-		};
-	const columns = grid.columns.map((_, i) => ({ id: `c${i + 1}` }));
+	const columns = listed ?? grid.columns.map((_, i) => ({ id: `c${i + 1}` }));
 	const cIds = columns.map((c) => c.id);
 	return {
 		columns,
-		raw: cIds,
-		adopt: grid.rows.flatMap((r) =>
-			r.cells.flatMap((cid, i) =>
-				cid === null ? [] : [doc.prepare.patchData(cid, [{ path: ['column'], value: cIds[i]! }])]
-			)
-		),
-		first: [{ path: ['columns'], value: columns }],
-		grid: { columns: cIds, rows: grid.rows },
+		raw: listed ? columnIds(doc.blockDataOf(table))! : cIds,
+		listed: listed !== null,
+		adopt: listed
+			? []
+			: grid.rows.flatMap((r) =>
+					r.cells.flatMap((cid, i) =>
+						cid === null
+							? []
+							: [doc.prepare.patchData(cid, [{ path: ['column'], value: cIds[i]! }])]
+					)
+				),
+		first: listed ? [] : [{ path: ['columns'], value: columns }],
+		grid: listed ? grid : { columns: cIds, rows: grid.rows },
 		row,
 		cell
 	};
@@ -73,8 +69,9 @@ const cellSpec = (a: Adopted, column: string): BlockSpec => ({
 	data: { column }
 });
 
-const posIn = (a: Adopted, listed: boolean, col: string | number) => {
-	const at = typeof col === 'number' ? col : listed ? a.grid.columns.indexOf(col) : Number(col);
+const posIn = (a: Adopted | null, col: string | number) => {
+	if (!a) return -1;
+	const at = typeof col === 'number' ? col : a.listed ? a.grid.columns.indexOf(col) : Number(col);
 	return Number.isInteger(at) && at >= 0 && at < a.grid.columns.length ? at : -1;
 };
 
@@ -147,13 +144,12 @@ export const insertTableColumn = (
 
 export const deleteTableColumn = (doc: Doc, table: BlockId, column: string | number): Prepared => {
 	table = ref(table);
-	const listed = doc.tableColumns(table) !== null;
 	const a = adopted(doc, table);
-	const at = a ? posIn(a, listed, column) : -1;
+	const at = posIn(a, column);
 	if (!a || at < 0) return REFUSED;
 	if (a.grid.columns.length === 1) return doc.prepare.deleteBlock(table, { keepChildren: false });
 	const id = a.grid.columns[at]!;
-	const items = listed ? doc.dataItemIds(table, ['columns']) : [];
+	const items = a.listed ? doc.dataItemIds(table, ['columns']) : [];
 	return planOf(
 		doc,
 		[table],
@@ -162,7 +158,7 @@ export const deleteTableColumn = (doc: Doc, table: BlockId, column: string | num
 				doc,
 				table,
 				a,
-				listed
+				a.listed
 					? a.raw.flatMap((c, i) =>
 							c === id && items[i] ? [{ path: ['columns', items[i]!] }] : []
 						)
@@ -180,9 +176,8 @@ export const moveTableColumn = (
 	to: number
 ): Prepared => {
 	table = ref(table);
-	const listed = doc.tableColumns(table) !== null;
 	const a = adopted(doc, table);
-	const from = a ? posIn(a, listed, column) : -1;
+	const from = posIn(a, column);
 	const dest = Math.trunc(to);
 	if (!a || from < 0 || from >= a.columns.length || !(dest >= 0 && dest < a.columns.length))
 		return REFUSED;
@@ -214,9 +209,8 @@ export const fillTableCell = (doc: Doc, row: BlockId, column: string | number): 
 	row = ref(row);
 	if (!doc.isTableRow(row)) return REFUSED;
 	const table = doc.parentOf(row)!;
-	const listed = doc.tableColumns(table) !== null;
 	const a = adopted(doc, table);
-	const at = a ? posIn(a, listed, column) : -1;
+	const at = posIn(a, column);
 	const shown = a?.grid.rows.find((r) => r.id === row);
 	if (!a || at < 0 || !shown || shown.cells[at] !== null) return REFUSED;
 	const id = a.grid.columns[at]!;

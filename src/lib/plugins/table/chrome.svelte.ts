@@ -14,6 +14,7 @@ import { all, listen } from '$lib/utils/listen.js';
 import { dragSource, ghost } from '../blockHandles/dragPreview.js';
 import {
 	caretCell,
+	columnWidths,
 	deleteColumn,
 	deleteRows,
 	gridOf,
@@ -22,6 +23,7 @@ import {
 	isFullWidth,
 	moveColumn,
 	moveRows,
+	patchColumnWidths,
 	widthOf
 } from './table.js';
 
@@ -83,12 +85,6 @@ const trackWidths = (g: HTMLElement, total = 0) => {
 };
 const gridNode = (t: Block | null | undefined) =>
 	t?.node?.querySelector<HTMLElement>('[data-edytor-table-grid]');
-const entriesOf = (t: Block): unknown[] => {
-	const s = t.edytor.facade.blockDataOf(t.id)?.columns;
-	return Array.isArray(s) ? s : [];
-};
-const entryIdx = (e: unknown[], id: string | undefined) =>
-	e.findIndex((c) => (c as { id?: unknown } | null)?.id === id);
 
 type Point = { clientX: number; clientY: number };
 
@@ -106,11 +102,6 @@ const nextW = (d: Drag, min: number) => {
 	return Math.max(Math.min(d.next, min), d.next - Math.max(0, dragW(d, min) - d.width - d.slack));
 };
 
-const widthsOf = (t: Block, def: number) => {
-	const e = entriesOf(t);
-	return (gridOf(t)?.columns ?? []).map((id) => widthOf(e[entryIdx(e, id)], def));
-};
-
 export const createTableChrome = (
 	edytor: Edytor,
 	columnWidth: number,
@@ -123,15 +114,14 @@ export const createTableChrome = (
 	let dragging = $state(false);
 	let moving = $state<TableMove | null>(null);
 	let index = $state(0);
-	let cell: string | null = null;
 	const band = createBandDrag<Drag>(edytor);
 	const gripNodes: Partial<Record<Kind, HTMLElement>> = {};
 	const gripsCache: Partial<Record<Kind, Attachment<HTMLElement>>> = {};
 	const releases: (() => void)[] = [];
 	const token = {};
 
-	const listId = () => edytor.popups.idOf('table-menu');
-	const rowId = (i: number) => edytor.popups.idOf(`table-menu-${i}`);
+	const pid = (s = '') => edytor.popups.idOf('table-menu' + s);
+	const rowId = (i: number) => pid('-' + i);
 	const popup = listPopup(edytor, 'table-menu', 'menu', (node) => {
 		const k = menu?.kind;
 		if (!k) return null;
@@ -188,17 +178,15 @@ export const createTableChrome = (
 		const [pre, post, back, forth] = row
 			? ['above', 'below', 'up', 'down']
 			: ['left', 'right', 'left', 'right'];
-		return [
-			{ id: `insert-${pre}`, disabled: false, run: () => ins(i) },
-			{ id: `insert-${post}`, disabled: false, run: () => ins(i + 1) },
-			{ id: `move-${back}`, disabled: i === 0, run: () => mov(i - 1) },
-			{ id: `move-${forth}`, disabled: i === last, run: () => mov(i + 1) },
-			{
-				id: `delete-${kind}`,
-				disabled: false,
-				run: () => (row ? deleteRows(t, [b!]) : deleteColumn(t, id))
-			}
-		];
+		return (
+			[
+				[`insert-${pre}`, false, () => ins(i)],
+				[`insert-${post}`, false, () => ins(i + 1)],
+				[`move-${back}`, i === 0, () => mov(i - 1)],
+				[`move-${forth}`, i === last, () => mov(i + 1)],
+				[`delete-${kind}`, false, () => (row ? deleteRows(t, [b!]) : deleteColumn(t, id))]
+			] as [string, boolean, () => unknown][]
+		).map(([rowKey, disabled, run]) => ({ id: rowKey, disabled, run }));
 	};
 
 	const readLayout = (o: DOMRect): TableLayout | null => {
@@ -240,7 +228,7 @@ export const createTableChrome = (
 
 	const resizeOf = (col: number, from: number, at: number): Drag | null => {
 		const t = block(layout?.table);
-		const ws = t ? widthsOf(t, columnWidth) : [];
+		const ws = t ? columnWidths(t, columnWidth) : [];
 		const width = ws[col];
 		if (!layout || !t || width === undefined) return null;
 		const next = ws[col + 1];
@@ -267,16 +255,12 @@ export const createTableChrome = (
 		const t = block(d.table);
 		const cols = gridOf(t)?.columns;
 		if (!t || !cols || cols[d.column] === undefined) return;
-		const e = entriesOf(t);
-		const items = t.edytor.facade.dataItemIds(t.id, ['columns']);
-		const ops = [dragW(d, minColumnWidth), nextW(d, minColumnWidth)].flatMap((w, i) => {
-			const at = entryIdx(e, cols[d.column + i]);
-			const item = items[at];
-			return at < 0 || item === undefined || w === undefined || w === widthOf(e[at], columnWidth)
-				? []
-				: [{ path: ['columns', item, 'width'], value: w }];
-		});
-		if (ops.length) edytor.patchData(t.id, ops);
+		patchColumnWidths(
+			t,
+			[cols[d.column], cols[d.column + 1]],
+			[dragW(d, minColumnWidth), nextW(d, minColumnWidth)],
+			columnWidth
+		);
 	};
 
 	const landingOf = (inp: Point | null) => {
@@ -396,7 +380,7 @@ export const createTableChrome = (
 				$effect(() => {
 					const open = menu?.kind === kind;
 					attribute(node, 'aria-expanded', String(open));
-					attribute(node, 'aria-controls', open ? listId() : undefined);
+					attribute(node, 'aria-controls', open ? pid() : undefined);
 					attribute(node, 'data-dragging', moving?.kind === kind ? 'true' : undefined);
 				});
 				const aim = (inp: Point | null) => {
@@ -431,7 +415,7 @@ export const createTableChrome = (
 							const ws =
 								layout?.table === t.id && layout.columns.length === grid.columns.length
 									? layout.columns.map((c) => c.width)
-									: widthsOf(t, columnWidth);
+									: columnWidths(t, columnWidth);
 							const cells = (
 								kind === 'row' ? grid.rows[idx]!.cells : grid.rows.map((r) => r.cells[idx])
 							).flatMap((cid) => (cid && edytor.idToBlock.get(cid)?.node) || []);
@@ -481,7 +465,7 @@ export const createTableChrome = (
 		() => (menu ? gripNodes[menu.kind] : undefined)
 	);
 
-	return {
+	const self = {
 		edytor,
 		band,
 		columnWidth,
@@ -497,11 +481,12 @@ export const createTableChrome = (
 		close,
 		block,
 		inView,
+		cell: null as string | null,
 		get readonly() {
 			return edytor.readonly;
 		},
 		get listId() {
-			return listId();
+			return pid();
 		},
 		get index() {
 			return index;
@@ -543,12 +528,6 @@ export const createTableChrome = (
 		},
 		set moving(v) {
 			moving = v;
-		},
-		get cell() {
-			return cell;
-		},
-		set cell(v) {
-			cell = v;
 		},
 		get drag() {
 			return band.drag;
@@ -607,7 +586,7 @@ export const createTableChrome = (
 					: null;
 		},
 		track: () => {
-			if (edytor.selection.value.kind === 'text') cell = caretCell(edytor)?.id ?? null;
+			if (edytor.selection.value.kind === 'text') self.cell = caretCell(edytor)?.id ?? null;
 		},
 		width: (table: string, i: number, col: unknown): number => {
 			const d = band.drag;
@@ -671,6 +650,7 @@ export const createTableChrome = (
 			if (d) releaseResize(d);
 		}
 	};
+	return self;
 };
 
 export type TableChrome = ReturnType<typeof createTableChrome>;

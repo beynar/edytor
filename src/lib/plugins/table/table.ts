@@ -65,33 +65,31 @@ const run = <O extends TableOp>(
 	t: Block,
 	op: O,
 	payload: Commands[O],
-	prep: (p: Commands[O]) => Prepared
+	prep: (f: Edytor['facade'], p: Commands[O]) => Prepared
 ) => {
-	const res = t.edytor.dispatcher.plan(op, payload, prep, t);
+	const res = t.edytor.dispatcher.plan(op, payload, (p) => prep(t.edytor.facade, p), t);
 	return res.status === 'refused' ? null : res;
 };
 
 export const insertRow = (t: Block, index: number, caret = false): Block | null => {
-	const p = run(t, 'insertTableRow', { index }, (x) =>
-		ops.insertTableRow(t.edytor.facade, t.id, x.index)
-	);
+	const p = run(t, 'insertTableRow', { index }, (f, x) => ops.insertTableRow(f, t.id, x.index));
 	const row = p ? (t.edytor.idToBlock.get(p.ids[0]!) ?? null) : null;
 	if (row && caret) t.edytor.dispatcher.caretIn(row.children[0]?.firstText, 0);
 	return row;
 };
 
 export const deleteRows = (t: Block, rows: readonly Block[]) =>
-	run(t, 'deleteTableRows', { rows: [...rows] }, (x) =>
+	run(t, 'deleteTableRows', { rows: [...rows] }, (f, x) =>
 		ops.deleteTableRows(
-			t.edytor.facade,
+			f,
 			x.rows.map((r) => r.id)
 		)
 	) !== null;
 
 export const insertColumn = (t: Block, index: number, width?: number, caret?: number) => {
 	const ok =
-		run(t, 'insertTableColumn', { index, width }, (x) =>
-			ops.insertTableColumn(t.edytor.facade, t.id, x.index, x.width)
+		run(t, 'insertTableColumn', { index, width }, (f, x) =>
+			ops.insertTableColumn(f, t.id, x.index, x.width)
 		) !== null;
 	const g = ok && caret !== undefined ? gridOf(t) : null;
 	if (g) {
@@ -103,27 +101,26 @@ export const insertColumn = (t: Block, index: number, width?: number, caret?: nu
 };
 
 export const deleteColumn = (t: Block, column: string | number) =>
-	run(t, 'deleteTableColumn', { column }, (x) =>
-		ops.deleteTableColumn(t.edytor.facade, t.id, x.column)
-	) !== null;
+	run(t, 'deleteTableColumn', { column }, (f, x) => ops.deleteTableColumn(f, t.id, x.column)) !==
+	null;
 
 export const moveColumn = (t: Block, column: string | number, to: number) =>
-	run(t, 'moveTableColumn', { column, to }, (x) =>
-		ops.moveTableColumn(t.edytor.facade, t.id, x.column, x.to)
+	run(t, 'moveTableColumn', { column, to }, (f, x) =>
+		ops.moveTableColumn(f, t.id, x.column, x.to)
 	) !== null;
 
 export const moveRows = (t: Block, rows: readonly Block[], to: number) =>
-	run(t, 'moveTableRows', { rows: [...rows], to }, (x) =>
+	run(t, 'moveTableRows', { rows: [...rows], to }, (f, x) =>
 		ops.moveTableRows(
-			t.edytor.facade,
+			f,
 			x.rows.map((r) => r.id),
 			x.to
 		)
 	) !== null;
 
 export const fillCell = (t: Block, row: string, column: string | number): Block | null => {
-	const p = run(t, 'fillTableCell', { row, column }, (x) =>
-		ops.fillTableCell(t.edytor.facade, x.row, x.column)
+	const p = run(t, 'fillTableCell', { row, column }, (f, x) =>
+		ops.fillTableCell(f, x.row, x.column)
 	);
 	const cell = p ? (t.edytor.idToBlock.get(p.ids[0]!) ?? null) : null;
 	if (cell) t.edytor.dispatcher.caretIn(cell.firstText, 0);
@@ -138,6 +135,53 @@ export const kebab = (key: string) => key.replace(/[A-Z]/g, (c) => `-${c.toLower
 export const widthOf = (col: unknown, fallback: number): number => {
 	const w = (col as { width?: unknown } | null)?.width;
 	return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : fallback;
+};
+
+const colId = (c: unknown) => (c as { id?: unknown } | null)?.id;
+const colEntries = (t: Block) => {
+	const s = t.edytor.facade.blockDataOf(t.id)?.columns;
+	return Array.isArray(s) ? s : [];
+};
+
+export const columnWidths = (t: Block, def: number) => {
+	const e = colEntries(t);
+	return (gridOf(t)?.columns ?? []).map((id) =>
+		widthOf(
+			e.find((c) => colId(c) === id),
+			def
+		)
+	);
+};
+
+export const patchColumnWidths = (
+	t: Block,
+	ids: readonly (string | undefined)[],
+	ws: number | readonly (number | undefined)[],
+	def: number
+) => {
+	const e = colEntries(t);
+	const items = t.edytor.facade.dataItemIds(t.id, ['columns']);
+	const ops = ids.flatMap((id, i) => {
+		const at = e.findIndex((c) => colId(c) === id);
+		const item = items[at];
+		const w = typeof ws === 'number' ? ws : ws[i];
+		return at < 0 || item === undefined || w === undefined || w === widthOf(e[at], def)
+			? []
+			: [{ path: ['columns', item, 'width'], value: w }];
+	});
+	if (ops.length) t.edytor.patchData(t.id, ops);
+};
+
+export const distributeColumns = (t: Block, def: number, min: number) => {
+	const cols = gridOf(t)?.columns;
+	if (!cols || cols.length < 2) return;
+	const ws = columnWidths(t, def);
+	patchColumnWidths(
+		t,
+		cols,
+		Math.max(min, Math.round(ws.reduce((s, x) => s + x, 0) / cols.length)),
+		def
+	);
 };
 
 export const tabFrom = (cell: Block, step: 1 | -1): boolean => {

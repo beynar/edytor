@@ -3772,6 +3772,7 @@ export type TableLabels = {
     insertColumnRight: string;
     deleteRow: string;
     deleteColumn: string;
+    distributeColumns: string;
     resize: string;
     emptyCell: string;
 };
@@ -5928,6 +5929,7 @@ declare const createTableChrome: (edytor: Edytor, columnWidth: number, minColumn
     close: () => void;
     block: (id: string | null | undefined) => Block | null;
     inView: (x: number) => boolean;
+    cell: string | null;
     readonly readonly: boolean;
     readonly listId: string;
     index: number;
@@ -5941,7 +5943,6 @@ declare const createTableChrome: (edytor: Edytor, columnWidth: number, minColumn
     layout: TableLayout | null;
     dragging: boolean;
     moving: TableMove | null;
-    cell: string | null;
     readonly drag: Drag | null;
     readonly table: string | null;
     readonly shown: boolean;

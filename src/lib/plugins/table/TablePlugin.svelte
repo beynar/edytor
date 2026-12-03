@@ -18,6 +18,7 @@
 		caretCell,
 		deleteColumn,
 		deleteRows,
+		distributeColumns,
 		fillCell,
 		gridOf,
 		insertColumn,
@@ -43,14 +44,16 @@
 	 * (the first entry of an id), then any a shown cell names that the
 	 * table no longer lists (`table.cell`); else by position.
 	 */
+	const cellOf = (edytor: Edytor, id: string) => edytor.cells?.get(id);
+
 	const columnsOfTable = (edytor: Edytor, table: string): string[] => {
-		const cell = edytor.cells?.get(table);
+		const cell = cellOf(edytor, table);
 		const listed = listedColumns(cell?.data);
 		if (listed !== null) {
 			const ids = new Set(listed);
 			const unlisted = (cell?.childIds ?? []).flatMap((row) =>
-				(edytor.cells?.get(row)?.childIds ?? []).flatMap((id) => {
-					const column = edytor.cells?.get(id)?.data?.column;
+				(cellOf(edytor, row)?.childIds ?? []).flatMap((id) => {
+					const column = cellOf(edytor, id)?.data?.column;
 					return typeof column === 'string' && !ids.has(column) ? [column] : [];
 				})
 			);
@@ -58,7 +61,7 @@
 		}
 		const widest = Math.max(
 			0,
-			...(cell?.childIds ?? []).map((row) => edytor.cells?.get(row)?.childIds.length ?? 0)
+			...(cell?.childIds ?? []).map((row) => cellOf(edytor, row)?.childIds.length ?? 0)
 		);
 		return Array.from({ length: widest }, (_, i) => String(i));
 	};
@@ -72,9 +75,9 @@
 	 * listed ones.
 	 */
 	const columnIndex = (edytor: Edytor, table: string, row: string, id: string): number => {
-		const ids = listedColumns(edytor.cells?.get(table)?.data);
-		if (ids === null) return edytor.cells?.get(row)?.childIds.indexOf(id) ?? -1;
-		const column = edytor.cells?.get(id)?.data?.column;
+		const ids = listedColumns(cellOf(edytor, table)?.data);
+		if (ids === null) return cellOf(edytor, row)?.childIds.indexOf(id) ?? -1;
+		const column = cellOf(edytor, id)?.data?.column;
 		if (typeof column !== 'string') return -1;
 		const index = ids.indexOf(column);
 		return index !== -1 ? index : columnsOfTable(edytor, table).indexOf(column);
@@ -114,7 +117,7 @@
 				const table = row?.parent?.id;
 				if (!id || !row?.id || !table)
 					return { tag: 'div', attributes: { 'data-edytor-table-cell': '' } };
-				const cell = edytor.cells?.get(table);
+				const cell = cellOf(edytor, table);
 				const column = columnIndex(edytor, table, row.id, id);
 				const headerRow = cell?.data?.headerRow === true && cell.childIds.indexOf(row.id) === 0;
 				const headerColumn = cell?.data?.headerColumn === true && column === 0;
@@ -169,6 +172,9 @@
 					),
 					action('deleteRow', 'action.delete', () => rowBlock && deleteRows(table, [rowBlock])),
 					action('deleteColumn', 'action.delete', () => deleteColumn(table, column)),
+					action('distributeColumns', 'table.distribute-columns', () =>
+						distributeColumns(table, columnWidth, minColumnWidth)
+					),
 					...switches
 				];
 			};
@@ -318,7 +324,7 @@
 		if (!edytor || !table) return [];
 		const columns = columnsOfTable(edytor, table);
 		const shown = new Set(
-			(edytor.cells?.get(view.id)?.childIds ?? []).map((cell) =>
+			(cellOf(edytor, view.id)?.childIds ?? []).map((cell) =>
 				columnIndex(edytor, table, view.id, cell)
 			)
 		);
@@ -363,8 +369,7 @@
 				contenteditable="false"
 				role="cell"
 				aria-label={labels.emptyCell}
-				style:grid-column={column + 1}
-				style:grid-row="1"
+				style={`grid-column:${column + 1};grid-row:1`}
 				onmousedown={(event) => fillPad(block, column, event)}
 			></div>
 		{/each}

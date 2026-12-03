@@ -2168,6 +2168,7 @@ export type TableLabels = {
     insertColumnRight: string;
     deleteRow: string;
     deleteColumn: string;
+    distributeColumns: string;
     resize: string;
     emptyCell: string;
 };

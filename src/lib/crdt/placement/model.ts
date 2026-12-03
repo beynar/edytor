@@ -1,67 +1,3 @@
-/**
- * Placement engine — the Edytor document model on vendored Yjs v14.
- *
- * Architecture: every block is a stable registry entry keyed by its logical
- * id; displayed structure is DERIVED from the order sequences (fork patch
- * YP22), never from physical nesting.
- *
- * ```
- * doc.get('blocks')                        registry — flat map, block-id → node
- *   │  [ {b: id}, {b: id}, R, … ]          its list part: the top-level blocks' home slots and move records
- *   └ <blockId>  node('block')             stable identity; survives every move
- *        ├ id / type / n                    payload attrs (n: incarnation nonce)
- *        ├ d/<pointer>                      data leaves (`crdt/data.ts`)
- *        ├ del.<writer>                     per-writer delete marks (any live mark = deleted)
- *        ├ content → node('content')       BACKING text of a block created fresh
- *        │                                  (its streams' boundaries `{s, n}`, claim items `{m}`)
- *        └ [ {b: child}, {p, i}, R, … ]    its list part: its children's home slots, its data
- *                                           arrays' item slots, and move records
- * ```
- *
- * Placement semantics (`placement/slots.ts`, `placement/resolve.ts`):
- *
- * - A block's home slot `{b: id}` is written once, at its creation, in its
- *   parent's sequence right after its left sibling's unit (YATA's origin
- *   rule). A move is one record in the destination's sequence naming the
- *   moved blocks' home slots in order; each slot shows at the record that
- *   wins its movers — the greatest `(priority, client, clock)` — and is
- *   hidden at home; deleting a record (an undo) hands the slot to the next
- *   record, else home. Replicas converge in any delivery order.
- * - Projection resolves the display edges greedily in that order: a block's
- *   candidates are its live records, strongest first, then its home slot,
- *   and it takes the first whose DISPLAY parent chain cannot reach back to
- *   the block through already accepted edges — the later move wins, and a
- *   block whose move a cycle drops is back where it stood (its previous
- *   record, else home); only a block every candidate of which closes a cycle
- *   shows at the root after the last top-level block (deterministic,
- *   acyclic, pure — no repair writes). The acyclic relation is the COMPOSED
- *   one — raw edges are acyclic but merge claims can redirect a display edge
- *   back into the block's own subtree.
- * - Delete marks `del.<writer>` are independent replicated attrs: a marked
- *   block is hidden regardless of where its slot shows — explicit deletion
- *   beats concurrent move. Deleting marks the block and every block it
- *   displays through merge claims, a whole-subtree delete every member; undo
- *   removes only the undoer's mark. An unmarked block under a marked one is
- *   promoted into its slot at read time (`displaySlotOf`), so a concurrent
- *   child is never hidden with it; a block under a void kind
- *   (`DisplayOwnership.childless`) likewise.
- *
- * Content ownership (`text/model.ts`): a block displays its stream —
- * delimited by boundary items in a backing text — then the displays of the
- * blocks it claims. A split inserts one boundary; a merge one claim item at
- * the end of the stream; no text is ever copied.
- *
- * The engine is the vendored one, read through `engine.js` (structural
- * types, `engine-api.ts`): this file never imports vendor `.js` (which
- * `pnpm check` must not traverse).
- *
- * The placement reads are `placement/resolve.ts` (the index decides), the sequences
- * `placement/slots.ts`, the order keys `placement/keys.ts`, where a block
- * displays `placement/display.ts` (re-exported here); this module declares
- * the model's types and its write and read primitives, each a function
- * edytor's modules import (the public binding's `model` lists them,
- * `bindModel`).
- */
 import type { EngineApi, EngineDoc, EngineItemRef, EngineNode } from '../engine-api.js';
 import {
 	BLOCK_NODE,
@@ -117,19 +53,16 @@ import { ownerOfNode, slotOwner, type Edge, type SlotRef } from './resolve.js';
 
 /** Logical block identifier — caller-assigned, immutable per block. */
 export type BlockId = string;
-
 /**
  * Where a block goes: `parent` = logical block id or `null` for root;
  * `index` among its children. `moveBlocks` counts them without the moved
  * blocks (within one parent, one place right of index `i` is `i + 1`).
  */
 export type Destination = { parent: BlockId | null; index: number };
-
 /** One inline content element in a block spec / projection. */
 export type ContentItem =
 	| { kind: 'text'; text: string; marks?: Record<string, unknown> }
 	| { kind: 'inline'; id: string; type: string; data?: Record<string, unknown> };
-
 /** Declarative block description used for inserts (and by seeders). */
 export type BlockSpec = {
 	id: BlockId;
@@ -138,12 +71,9 @@ export type BlockSpec = {
 	content?: ContentItem[];
 	children?: BlockSpec[];
 };
-
 export type InlineSpec = { id: string; type: string; data?: Record<string, unknown> };
-
 /** The tail block's type/data, decided once by a split (default: copied from the source). */
 export type SplitTail = { type: string; data?: Record<string, unknown> };
-
 /** Canonical projected block — the comparison surface for convergence. */
 export type ProjectedBlock = {
 	id: BlockId;
@@ -154,7 +84,6 @@ export type ProjectedBlock = {
 	/** Set when the registry node could not be read completely. */
 	malformed?: true;
 };
-
 export type ProjectedDoc = { children: ProjectedBlock[] };
 
 export { REGISTRY_KEY };
@@ -185,10 +114,7 @@ export type BlockRec = TextBlockRec & {
  * that shows the block (`null`: the root) and its order key there (an
  * in-memory key, `placement/keys.ts`: never stored).
  */
-export type ResolvedPlacement = {
-	parent: BlockId | null;
-	rank: string;
-};
+export type ResolvedPlacement = { parent: BlockId | null; rank: string };
 
 /**
  * Ownership as the display reads it, with the role table's answer for each
@@ -196,46 +122,12 @@ export type ResolvedPlacement = {
  * (pure engine behavior).
  */
 export type DisplayOwnership = Ownership & {
-	/**
-	 * The live block `b` displays no children (a void role): they
-	 * take its slot like a deleted parent's ({@link displaySlotOf}).
-	 */
 	childless?: (b: BlockId) => boolean;
-	/**
-	 * `b` (live or deleted) is an island: a block promoted or merged out of
-	 * it keeps no container-only kind (`reset`).
-	 */
 	island?: (b: BlockId) => boolean;
-	/**
-	 * `b` (live or deleted) is a container — it renders no content and is
-	 * neither void nor an island (a list): a block promoted out of it keeps
-	 * no container-only kind either (`reset`).
-	 */
 	container?: (b: BlockId) => boolean;
-	/**
-	 * The island `b` is declared `lines`: each direct child is a line, and a
-	 * line holds no children ({@link displaySlotOf}).
-	 */
 	lined?: (b: BlockId) => boolean;
-	/**
-	 * The live block `b` does not display by the layout rules — an empty or
-	 * bare item, a layout showing one item or none (`layout.empty-item`,
-	 * `layout.bare-item`, `layout.single`): it is hidden, and its children
-	 * take its slot like a deleted parent's ({@link displaySlotOf}).
-	 */
 	passes?: (b: BlockId) => boolean;
-	/**
-	 * The live layout `owner` does not display `child`, which is no item of
-	 * it (`layout.only-items`): `child` takes the layout's slot, right after
-	 * it ({@link displaySlotOf}).
-	 */
 	sheds?: (owner: BlockId, child: BlockId) => boolean;
-	/**
-	 * The rank `id` displays at directly under `owner`, its placement's own
-	 * parent, when a rule other than its placement orders it there (a
-	 * table's cell, at its column's position: `table.columns`); `undefined`:
-	 * its placement decides.
-	 */
 	slotRank?: (owner: BlockId, id: BlockId, rank: string) => string | undefined;
 };
 
@@ -271,6 +163,7 @@ export type ModelView = {
 	 * marks what its target displays; a block set deletes many).
 	 */
 	displays: (owner: BlockId) => readonly BlockId[];
+	/** @internal */
 	/**
 	 * The display edge block `id` shows at, as the index accepts it (its
 	 * strongest move record, or — a cycle dropped a later move — an older one
@@ -291,16 +184,16 @@ export type DocOrder = { ids: readonly BlockId[]; at: ReadonlyMap<BlockId, numbe
 
 const { isKeptReplaced } = engineOps(Y);
 
-// ── registry / record access ────────────────────────────────────────
-
 export const registryOf = (doc: EngineDoc): EngineNode => doc.get(REGISTRY_KEY);
 
 export const blockNodeOf = (doc: EngineDoc, id: BlockId): EngineNode | null => {
 	const registry = registryOf(doc);
 	const v = registry.getAttr(id);
-	if (isNodeLike(v)) return v;
-	// A losing incarnation under its derived id.
-	return isIncarnationId(id) ? incarnationNode(registry, id, isKeptReplaced) : null;
+	return isNodeLike(v)
+		? v
+		: isIncarnationId(id)
+			? incarnationNode(registry, id, isKeptReplaced)
+			: null;
 };
 
 /**
@@ -310,7 +203,7 @@ export const blockNodeOf = (doc: EngineDoc, id: BlockId): EngineNode | null => {
  */
 export const liveNodeOf = (doc: EngineDoc, id: BlockId): EngineNode | null => {
 	const n = blockNodeOf(doc, id);
-	return n !== null && !hasDeleteMark(n) ? n : null;
+	return n && !hasDeleteMark(n) ? n : null;
 };
 
 /** {@link isLiveIn} over the doc's current view. */
@@ -333,41 +226,35 @@ export const withdrawOnUndo =
 		stackItem: { inserts: { has(client: number, clock: number): boolean } }
 	): boolean => {
 		const registry = registryOf(doc);
-		const created = (id: BlockId): boolean => {
-			const node = registry.getAttr(id);
-			const entry = isNodeLike(node) ? node._item : null;
-			return !!entry?.id && stackItem.inserts.has(entry.id.client, entry.id.clock);
-		};
-		// A home slot of a block the step created stays with the block (withdrawn, not gone).
 		const seq = item as { parentSub?: string | null; content?: { arr?: unknown[] } } | null;
-		if (seq?.parentSub === null && seq.content?.arr !== undefined)
-			return seq.content.arr.every((v) => isBlockSlot(v) && created(v.b));
+		if (seq?.parentSub === null && seq.content?.arr)
+			return seq.content.arr.every((v) => {
+				if (!isBlockSlot(v)) return false;
+				const node = registry.getAttr(v.b);
+				const entry = isNodeLike(node) ? node._item : null;
+				return !!entry?.id && stackItem.inserts.has(entry.id.client, entry.id.clock);
+			});
 		let below: EngineItemRef = null;
 		let cur = item;
 		while (cur?.parent !== registry) {
 			below = cur;
 			cur = (cur?.parent as EngineNode | undefined)?._item ?? null;
-			if (cur === null) return false;
+			if (!cur) return false;
 		}
 		if (!cur.id || cur.parentSub === null || !stackItem.inserts.has(cur.id.client, cur.id.clock))
 			return false;
-		if (below === null) {
-			const node = (cur as { content: { type: EngineNode } }).content.type;
-			node.setAttr(WITHDRAW_PREFIX + doc.clientID, true);
+		if (!below) {
+			(cur as { content: { type: EngineNode } }).content.type.setAttr(
+				WITHDRAW_PREFIX + doc.clientID,
+				true
+			);
 			return true;
 		}
-		// The created node's own attrs stay (its content node among them); the records and data
-		// slots of its sequence go, and so does what the step wrote inside the content node.
-		if (below === item) return below.parentSub !== null;
-		return below.parentSub !== CONTENT;
+		return below === item ? below.parentSub !== null : below.parentSub !== CONTENT;
 	};
-
-// ── derived state ───────────────────────────────────────────────────
 
 /** The doc's index as a `ModelView` — folded up to the open transaction's last write. */
 export const view = (doc: EngineDoc): ModelView => indexOf(doc).view();
-
-// ── content (rich-text sequence) helpers ────────────────────────────
 
 /** A detached inline-atom node (inputs arrive normalized by the facade's ingress). */
 export const buildInline = (atom: InlineSpec): EngineNode => {
@@ -377,8 +264,6 @@ export const buildInline = (atom: InlineSpec): EngineNode => {
 	writeData(node, dataWrites(atom.data));
 	return node;
 };
-
-// ── structural predicates ───────────────────────────────────────────
 
 /**
  * True iff `maybeAncestor` is `id` itself or lies on `id`'s
@@ -401,21 +286,13 @@ export const isSelfOrDescendant = (
 		if (cur === maybeAncestor) return true;
 		seen.add(cur);
 		const pl = placements.get(cur);
-		if (pl === undefined) break;
+		if (!pl) break;
 		const dp = displayParentOf(own, pl, placements, cur);
-		if (dp === DEAD) break; // unknown ancestor — hidden, not cyclic
+		if (dp === DEAD) break;
 		cur = dp;
 	}
 	return false;
 };
-
-// ── write primitives ────────────────────────────────────────────────
-// The document's prepared plans decide every write; these only
-// perform one planned step and never refuse. Must run inside a transaction.
-
-/** The sequence node of `parent` (`null`: the root's). */
-const sequenceOf = (doc: EngineDoc, parent: BlockId | null): EngineNode =>
-	parent === null ? registryOf(doc) : blockNodeOf(doc, parent)!;
 
 /**
  * The block slots item `it` shows as `v` reads it: a record's, the units
@@ -436,13 +313,12 @@ const shownIn = (doc: EngineDoc, v: ModelView, it: SeqItem): Entry[] => {
 /** The entry block `id` displays as in `v` (its home slot, or its unit at the record it shows at), or `null`. */
 const anchorIn = (doc: EngineDoc, v: ModelView, id: BlockId): Entry | null => {
 	const home = v.blocks.get(id)?.home;
-	if (home === undefined || home === null) return null;
+	if (!home) return null;
 	const edge = v.accepted(id);
-	// At the root's tail (a cycle): the engine's place, the nearest one there is.
-	if (edge === null) return anchorOf(doc, home);
-	if (edge.via === null) {
+	if (!edge) return anchorOf(doc, home);
+	if (!edge.via) {
 		const u = unitOf(doc, home);
-		return u === null ? null : { value: u.value, unit: home, via: null, at: 0 };
+		return u ? { value: u.value, unit: home, via: null, at: 0 } : null;
 	}
 	return shownIn(doc, v, edge.via).find((e) => sameUnit(e.unit, home)) ?? null;
 };
@@ -451,19 +327,36 @@ const anchorIn = (doc: EngineDoc, v: ModelView, id: BlockId): Entry | null => {
 const beforeIn = (doc: EngineDoc, v: ModelView, e: Entry): Entry | null => {
 	const start = e.via ?? unitOf(doc, e.unit)!.item;
 	const own = shownIn(doc, v, start);
-	// A record's unit before `e`'s place; a slot item's last unit before `e`.
-	const before =
-		e.via === null
-			? own.findLast((x) => x.unit.k < e.unit.k)
-			: e.at > 0
-				? (own[e.at - 1] ?? null)
-				: undefined;
+	const before = !e.via
+		? own.findLast((x) => x.unit.k < e.unit.k)
+		: e.at > 0
+			? (own[e.at - 1] ?? null)
+			: undefined;
 	if (before !== undefined) return before;
 	for (let p = start.left; p !== null; p = p.left) {
 		const list = shownIn(doc, v, p);
-		if (list.length > 0) return list[list.length - 1]!;
+		if (list.length) return list[list.length - 1]!;
 	}
 	return null;
+};
+
+/**
+ * The chain a move record names for the engine's sort (fork patch YP22):
+ * the home slots from the root sequence down to unit `u`, outermost first —
+ * the slot of the block owning `u`'s sequence, that block's parent's, …
+ * Home slots never move, so every writer names one chain for one unit.
+ */
+const unitChain = (doc: EngineDoc, v: ModelView, u: Unit): Unit[] => {
+	const out: Unit[] = [u];
+	const item = unitOf(doc, u)?.item;
+	let owner = item ? ownerOfNode(registryOf(doc), isKeptReplaced, item.parent as EngineNode) : null;
+	for (let n = 0; owner != null && n < 4096; n++) {
+		const home = v.blocks.get(owner)?.home;
+		if (!home) break;
+		out.unshift({ c: home.c, k: home.k });
+		owner = home.parent;
+	}
+	return out;
 };
 
 /**
@@ -487,50 +380,28 @@ export const placeBlocks = (
 	part = 0,
 	at: Unit | null = null
 ): void => {
-	// Where `v` shows its blocks: a unit a cycle sent back elsewhere is neither an anchor nor carried.
 	const shown = (r: SeqItem) => shownIn(doc, v, r);
-	// The record stands at `at` (else its first unit), named with the home slots above it.
 	const chain = (first: Unit) => unitChain(doc, v, at ?? first);
 	const l = left === null ? null : anchorIn(doc, v, left);
-	if (l !== null)
-		return void placeAfter(doc, nodeOf(doc, l), l, null, slots, moved, side, part, chain, shown);
-	const r = right === null ? null : anchorIn(doc, v, right);
-	if (r !== null)
-		return void placeAfter(
-			doc,
-			nodeOf(doc, r),
-			beforeIn(doc, v, r),
-			r,
-			slots,
-			moved,
-			side,
-			part,
-			chain,
-			shown
-		);
-	placeAfter(doc, sequenceOf(doc, parent), null, null, slots, moved, side, part, chain, shown);
-};
-
-/**
- * The chain a move record names for the engine's sort (fork patch YP22):
- * the home slots from the root sequence down to unit `u`, outermost first —
- * the slot of the block owning `u`'s sequence, that block's parent's, …
- * Home slots never move, so every writer names one chain for one unit.
- */
-const unitChain = (doc: EngineDoc, v: ModelView, u: Unit): Unit[] => {
-	const out: Unit[] = [u];
-	const item = unitOf(doc, u)?.item;
-	let owner =
-		item === undefined
-			? null
-			: ownerOfNode(registryOf(doc), isKeptReplaced, item.parent as EngineNode);
-	for (let n = 0; owner != null && n < 4096; n++) {
-		const home = v.blocks.get(owner)?.home;
-		if (!home) break;
-		out.unshift({ c: home.c, k: home.k });
-		owner = home.parent;
-	}
-	return out;
+	const r = l || right === null ? null : anchorIn(doc, v, right);
+	placeAfter(
+		doc,
+		l
+			? nodeOf(doc, l)
+			: r
+				? nodeOf(doc, r)
+				: parent === null
+					? registryOf(doc)
+					: blockNodeOf(doc, parent)!,
+		l ?? (r ? beforeIn(doc, v, r) : null),
+		r,
+		slots,
+		moved,
+		side,
+		part,
+		chain,
+		shown
+	);
 };
 
 /**
@@ -545,7 +416,7 @@ const around = (
 	exclude: readonly BlockId[] = []
 ): [BlockId | null, BlockId | null] => {
 	const all = v.kids.get(parent) ?? [];
-	const list = exclude.length === 0 ? all : all.filter((k) => !exclude.includes(k.id));
+	const list = exclude.length ? all.filter((k) => !exclude.includes(k.id)) : all;
 	const i = Math.max(0, Math.min(index, list.length));
 	return [list[i - 1]?.id ?? null, list[i]?.id ?? null];
 };
@@ -571,8 +442,7 @@ export const moveBlocksTo = (
 		const home = v.blocks.get(id)?.home;
 		return home ? [home] : [];
 	});
-	if (units.length === 0) return;
-	const anchor = at === null ? null : (v.blocks.get(at)?.home ?? null);
+	if (!units.length) return;
 	placeBlocks(
 		doc,
 		v,
@@ -582,9 +452,33 @@ export const moveBlocksTo = (
 		triples(units),
 		side,
 		part,
-		anchor
+		at === null ? null : (v.blocks.get(at)?.home ?? null)
 	);
 };
+
+/** A detached backing text holding `items`, unmarked ({@link markText} marks it once integrated). */
+const textOf = (items: readonly ContentItem[]): EngineNode => {
+	const content = newNode(CONTENT_NODE);
+	let clen = 0;
+	for (const item of items) {
+		if (item.kind === 'text') {
+			content.insert(clen, item.text);
+			clen += item.text.length;
+		} else content.insert(clen++, [buildInline(item)]);
+	}
+	return content;
+};
+
+/** The marks of `items`, written as paired operations on their integrated text. */
+const markText = (doc: EngineDoc, content: EngineNode, items: readonly ContentItem[]): void =>
+	writeRunMarks(
+		doc,
+		content,
+		0,
+		items.map((item) =>
+			item.kind === 'text' ? { length: item.text.length, marks: item.marks } : { length: 1 }
+		)
+	);
 
 /**
  * One registry entry: the block node with its own backing text holding
@@ -600,51 +494,22 @@ const createBlock = (
 	items: readonly ContentItem[] | null,
 	n: number = nonceOf(doc)
 ): void => {
-	// The block's id is its registry key: the node writes none of its own.
 	const node = newNode(BLOCK_NODE);
 	node.setAttr(NONCE, n);
 	node.setAttr(TYPE, sp.type);
 	writeData(node, dataWrites(sp.data));
 	const content = items === null ? null : textOf(items);
-	if (content !== null) node.setAttr(CONTENT, content);
+	if (content) node.setAttr(CONTENT, content);
 	const children = sp.children ?? [];
-	if (children.length > 0)
+	if (children.length)
 		node.insert(
 			node.length,
 			children.map((c): BlockSlot => ({ b: c.id }))
 		);
 	for (const child of children) createBlock(doc, child, child.content ?? []);
 	registryOf(doc).setAttr(sp.id, node);
-	if (content !== null) markText(doc, content, items!);
+	if (content) markText(doc, content, items!);
 };
-
-/** A detached backing text holding `items`, unmarked ({@link markText} marks it once integrated). */
-const textOf = (items: readonly ContentItem[]): EngineNode => {
-	const content = newNode(CONTENT_NODE);
-	let clen = 0;
-	for (const item of items) {
-		if (item.kind === 'text') {
-			content.insert(clen, item.text);
-			clen += item.text.length;
-		} else {
-			content.insert(clen++, [buildInline(item)]);
-		}
-	}
-	return content;
-};
-
-/** The marks of `items`, written as paired operations on their integrated text. */
-const markText = (doc: EngineDoc, content: EngineNode, items: readonly ContentItem[]): void =>
-	writeRunMarks(
-		doc,
-		content,
-		0,
-		items.map((item) =>
-			item.kind === 'text'
-				? { length: item.text.length, marks: item.marks as Record<string, unknown> | undefined }
-				: { length: 1 }
-		)
-	);
 
 /**
  * Materialize `specs` (whole subtrees, in order) under `parent` at display
@@ -661,7 +526,7 @@ export const insertSpecsAt = (
 	specs: readonly BlockSpec[],
 	split: Unit | null = null
 ): void => {
-	if (specs.length === 0) return;
+	if (!specs.length) return;
 	const [left, right] = around(v, parent, index);
 	for (const sp of specs) createBlock(doc, sp, sp.content ?? []);
 	placeBlocks(
@@ -670,9 +535,7 @@ export const insertSpecsAt = (
 		parent,
 		left,
 		right,
-		specs.map(
-			(sp): BlockSlot => (split === null ? { b: sp.id } : { b: sp.id, s: [split.c, split.k] })
-		)
+		specs.map((sp): BlockSlot => (split ? { b: sp.id, s: [split.c, split.k] } : { b: sp.id }))
 	);
 };
 
@@ -699,20 +562,19 @@ export const restoreBlocks = (doc: EngineDoc, specs: BlockSpec[]): void =>
 				keep.add(sp.id);
 				let node = blockNodeOf(doc, sp.id);
 				const v = view(doc);
-				if (node === null) {
+				if (!node) {
 					createBlock(doc, { ...sp, children: [] }, []);
 					placeBlocks(doc, v, parent, left, null, [{ b: sp.id }]);
 					node = blockNodeOf(doc, sp.id)!;
 				} else {
 					deleteClaims(doc, blocks.get(sp.id)?.claims ?? []);
-					if (own.streamOf(sp.id)?.home !== sp.id && own.streamOf(sp.id) !== undefined)
-						node.setAttr(NONCE, nonceOf(doc));
+					const st = own.streamOf(sp.id);
+					if (st && st.home !== sp.id) node.setAttr(NONCE, nonceOf(doc));
 					const home = v.blocks.get(sp.id)?.home;
 					if (home) placeBlocks(doc, v, parent, left, null, null, triples([home]));
 				}
-				for (const key of [...node.attrKeys()]) {
+				for (const key of [...node.attrKeys()])
 					if (key.startsWith(DEL_PREFIX) || key.startsWith(WITHDRAW_PREFIX)) node.deleteAttr(key);
-				}
 				if (node.getAttr(TYPE) !== sp.type) node.setAttr(TYPE, sp.type);
 				writeData(node, patchWrites(node, [{ path: [], value: sp.data ?? {} }]) ?? []);
 				const text = textOf(sp.content ?? []);
@@ -724,9 +586,8 @@ export const restoreBlocks = (doc: EngineDoc, specs: BlockSpec[]): void =>
 		};
 		restore(specs, null);
 		registryOf(doc).forEachAttr((node: unknown, id: string) => {
-			if (!keep.has(id) && isNodeLike(node) && !hasDeleteMark(node)) {
+			if (!keep.has(id) && isNodeLike(node) && !hasDeleteMark(node))
 				node.setAttr(DEL_PREFIX + doc.clientID, true);
-			}
 		});
 	});
 
@@ -738,12 +599,11 @@ export const restoreBlocks = (doc: EngineDoc, specs: BlockSpec[]): void =>
 export const collides = (doc: EngineDoc, specs: readonly BlockSpec[]): boolean => {
 	const seen = new Set<BlockId>();
 	const stack = [...specs];
-	while (stack.length > 0) {
+	while (stack.length) {
 		const sp = stack.pop()!;
-		// A derived incarnation id (U+0000) is never a caller's.
-		if (seen.has(sp.id) || isIncarnationId(sp.id) || blockNodeOf(doc, sp.id) !== null) return true;
+		if (seen.has(sp.id) || isIncarnationId(sp.id) || blockNodeOf(doc, sp.id)) return true;
 		seen.add(sp.id);
-		stack.push(...(sp.children ?? []));
+		if (sp.children) stack.push(...sp.children);
 	}
 	return false;
 };
@@ -756,15 +616,11 @@ export const collides = (doc: EngineDoc, specs: readonly BlockSpec[]): boolean =
  * is not live or any id collides. Document operations never call it:
  * they prepare their inserts (`insertBlocks` in the facade).
  */
-export const insertBlocks = (doc: EngineDoc, dest: Destination, specs: BlockSpec[]): boolean => {
-	if (specs.length === 0) return true;
-	if (dest.parent !== null && !isLive(doc, dest.parent)) return false;
-	if (collides(doc, specs)) return false;
-	return doc.transact(() => {
-		insertSpecsAt(doc, view(doc), dest.parent, dest.index, specs);
-		return true;
-	});
-};
+export const insertBlocks = (doc: EngineDoc, dest: Destination, specs: BlockSpec[]): boolean =>
+	!specs.length ||
+	((dest.parent === null || isLive(doc, dest.parent)) &&
+		!collides(doc, specs) &&
+		doc.transact(() => (insertSpecsAt(doc, view(doc), dest.parent, dest.index, specs), true)));
 
 /** {@link insertBlocks} of one spec. */
 export const insertBlock = (doc: EngineDoc, dest: Destination, spec: BlockSpec): boolean =>
@@ -792,13 +648,18 @@ export const writeSplit = (
 ): Unit => {
 	const v = view(doc);
 	const n = nonceOf(doc);
-	// The boundary is the split's first write: its id is this writer's next.
 	const bound: Unit = { c: doc.clientID, k: storeOf(doc).getClock(doc.clientID) };
 	splitAt(doc, v.blocks, v.own, id, offset, newId, n);
-	const data = tail.data === undefined ? undefined : cloneJsonSafe(tail.data);
-	createBlock(doc, { id: newId, type: tail.type, data }, null, n);
-	// The tail's slot carries its boundary (`BlockSlot.s`): two peers' splits of
-	// one block sort by their boundaries' order in the text, in the gap after it.
+	createBlock(
+		doc,
+		{
+			id: newId,
+			type: tail.type,
+			data: tail.data === undefined ? undefined : cloneJsonSafe(tail.data)
+		},
+		null,
+		n
+	);
 	placeBlocks(doc, v, parent, ...around(v, parent, index), [{ b: newId, s: [bound.c, bound.k] }]);
 	return bound;
 };
@@ -808,9 +669,6 @@ export const writeSplit = (
  * writer, a re-minted nonce) — before the first write that needs a stream.
  */
 export const ownText = (doc: EngineDoc, id: BlockId) => ownTextOf(doc, view(doc).blocks.get(id)!);
-
-// ── queries ─────────────────────────────────────────────────────────
-
 /**
  * Canonical projection: pure derivation from replicated state — the
  * visible tree of live blocks in their sequences' order, children of a
@@ -825,11 +683,19 @@ export const project = (doc: EngineDoc): ProjectedDoc => ({ children: indexOf(do
  * list's own order), not a scan of its siblings.
  */
 export const positionInView = (v: ModelView, id: BlockId): Destination | null => {
-	if (!isLiveIn(v, id)) return null;
-	const slot = displaySlotOf(v.own, v.placements, v.placements.get(id)!, id);
+	const slots = (
+		v as { slots?: ReadonlyMap<BlockId, { parent: BlockId | null; rank: string; reset?: BlockId }> }
+	).slots;
+	const slot = slots
+		? slots.get(id)
+		: isLiveIn(v, id)
+			? displaySlotOf(v.own, v.placements, v.placements.get(id)!, id)
+			: undefined;
+	if (!slot) return null;
 	const dp = slot.parent as BlockId | null;
 	const list = v.kids.get(dp) ?? [];
-	let [lo, hi] = [0, list.length];
+	let lo = 0;
+	let hi = list.length;
 	while (lo < hi) {
 		const mid = (lo + hi) >> 1;
 		if (bySlot(list[mid], { id, rank: slot.rank }) < 0) lo = mid + 1;
@@ -863,10 +729,8 @@ export const blockText = (doc: EngineDoc, id: BlockId): string | null => {
  */
 export const crdtId = (doc: EngineDoc, id: BlockId): string | null => {
 	if (!isLive(doc, id)) return null;
-	const node = blockNodeOf(doc, id);
-	const item = node?._item;
-	if (!node || !item || item.deleted || !item.id) return null;
-	return `${item.id.client}:${item.id.clock}`;
+	const item = blockNodeOf(doc, id)?._item;
+	return item && !item.deleted && item.id ? `${item.id.client}:${item.id.clock}` : null;
 };
 
 /** Engine handle for a logical id, or null when absent or delete-marked (debug surface). */
@@ -884,11 +748,13 @@ export const recordsOf = (
 	v?: ModelView
 ): { item: SeqItem; stamp: Stamp; wins: boolean }[] => {
 	const out: { item: SeqItem; stamp: Stamp; wins: boolean }[] = [];
-	for (let it = firstItem<SeqItem>(node); it !== null; it = it.right) {
-		if (it.deleted || !isRecord(it)) continue;
-		const wins = (v !== undefined && shownIn(doc, v, it).length > 0) || shownBy(doc, it).length > 0;
-		out.push({ item: it, stamp: stampOf(it), wins });
-	}
+	for (let it = firstItem<SeqItem>(node); it !== null; it = it.right)
+		if (!it.deleted && isRecord(it))
+			out.push({
+				item: it,
+				stamp: stampOf(it),
+				wins: (v !== undefined && shownIn(doc, v, it).length > 0) || shownBy(doc, it).length > 0
+			});
 	return out;
 };
 
@@ -897,18 +763,14 @@ export const recordsOf = (
  * primitives above. Edytor's own modules import them directly.
  */
 export const bindModel = (_Y: EngineApi) => ({
-	// constants
 	REGISTRY_KEY,
-	// records / projection internals (exported for tests + ADR probes)
 	registryOf,
 	blockNodeOf,
 	liveNodeOf,
 	isLive,
-	/** The doc's index as a `ModelView`. */
 	view,
 	childrenIndex,
 	positionInView,
-	// write primitives (the document's prepared plans apply these)
 	buildInline,
 	isSelfOrDescendant,
 	placeBlocks,
@@ -919,11 +781,9 @@ export const bindModel = (_Y: EngineApi) => ({
 	writeSplit,
 	ownText,
 	recordsOf,
-	// the seed writer's bulk insert
 	insertBlocks,
 	insertBlock,
 	restoreBlocks,
-	// queries
 	project,
 	positionOf,
 	listBlockIds,

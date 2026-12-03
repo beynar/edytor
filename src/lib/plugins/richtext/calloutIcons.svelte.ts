@@ -1,27 +1,16 @@
-/**
- * The callout icon picker (`callout.icon` in the delete contract), its own
- * plugin: a menu in the overlay, under the icon of the callout it is open
- * on: a choice writes `data.icon` (one `patchData` command, one undo step)
- * and gives the keys back to the editor, with the selection it held;
- * Escape, a press outside or focus leaving closes it with nothing written.
- * Its markup is the app's `picker` snippet, which takes the keys and
- * publishes the popup through the controller's attachments (`keys`,
- * `popup`) and rows (`option`). A view without the plugin shows each
- * callout's icon, which opens nothing.
- */
 import { untrack, type Snippet } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
 import type { Block } from '$lib/block/block.svelte.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import type { SelectionValue } from '$lib/session/selection.js';
 import { takeKeys } from '$lib/events/onFocus.js';
-import { ChromeList, holdKeys, menuKey, optionAttachment } from '../list.svelte.js';
-import { Anchored } from '../anchored.svelte.js';
+import { holdKeys, listPopup, menuKey, optionAttachment } from '../list.svelte.js';
+import { createAnchored } from '../anchored.svelte.js';
 import type { Plugin } from '$lib/plugins.js';
 import { calloutPickers, iconOf } from './callouts.js';
+import { BLOCK_SEL } from '$lib/utils/dom.js';
 import { all, listen } from '$lib/utils/listen.js';
 
-/** The picker's choices unless `createCalloutIconsPlugin({ icons })` names others. */
 export const CALLOUT_ICONS: readonly string[] = [
 	'💡',
 	'⚠️',
@@ -55,204 +44,164 @@ export const CALLOUT_ICONS: readonly string[] = [
 	'🤔'
 ];
 
-/** The choices on a row of the picker: the arrows up and down move by a row (`picker.columns`). */
 export const ICON_COLUMNS = 8;
 
-/**
- * A view's callout icon picker: what a `callout.picker` snippet receives.
- * The callout it is open on (`block`), the choices (`icons`) and the icon
- * that callout shows (`current`); `set(icon)` and `remove()` write it and
- * close, `close()` closes with nothing written. Put `{@attach picker.keys}`
- * and `{@attach picker.popup}` on the picker's element (it takes the focus
- * and the keys, names the keyboard's row and is published to the view's
- * root), attach `picker.option(i)` to each row (`i` in `icons`,
- * `icons.length` for Remove icon) and run `picker.pick(i)` on its click.
- */
-export class CalloutIconPicker extends ChromeList {
-	/** The callout the picker is open on (its id), `null` when closed. */
-	target = $state<string | null>(null);
-	/** The choices on a row: ArrowUp and ArrowDown move by a row, so lay the icons out in as many columns. */
-	readonly columns = ICON_COLUMNS;
-	/**
-	 * The picker's panel under the target's icon (its block without one): its
-	 * place, and what closes it (a press or focus outside, the icon gone,
-	 * readonly).
-	 * @internal
-	 */
-	readonly panel: Anchored;
-	/** The selection the picker gives back when it closes. */
-	#before: SelectionValue | null = null;
+const createCalloutIconPicker = (edytor: Edytor, icons: readonly string[] = CALLOUT_ICONS) => {
+	let target = $state<string | null>(null);
+	let index = $state(0);
+	let before: SelectionValue | null = null;
 
-	constructor(
-		edytor: Edytor,
-		/** The picker's choices. */
-		readonly icons: readonly string[] = CALLOUT_ICONS
-	) {
-		super(edytor, 'callout-icons', 'menu');
-		this.panel = new Anchored(
-			edytor,
-			'edytor-callout-icons-host',
-			() => {
-				if (this.target === null) return undefined;
-				const node = this.block?.node;
-				const icon = [...(node?.querySelectorAll('[data-edytor-callout-icon]') ?? [])].find(
-					(element) => element.closest('[data-edytor-block="true"]') === node
-				);
-				return icon ?? node ?? null;
-			},
-			() => this.close(false)
-		);
-	}
-
-	/** Where the picker stands: the open callout's icon (`ChromeAnchor`), which your `picker` places itself under. */
-	get anchor() {
-		return this.panel.anchor;
-	}
-
-	/** Whether the picker is open (reactive). */
-	get isOpen() {
-		return this.target !== null;
-	}
-
-	/** The callout it is open on (reactive). */
-	get block(): Block | undefined {
-		const block = this.target ? this.edytor.idToBlock.get(this.target) : undefined;
-		return block?.isInTree ? block : undefined;
-	}
-
-	/** The icon that callout shows (`''`: none; reactive). */
-	get current(): string | undefined {
-		const block = this.block;
-		return block ? iconOf(block.data, this.edytor) : undefined;
-	}
-
-	/** The keyboard's rows: the icons, then Remove icon. */
-	protected get count() {
-		return this.icons.length + 1;
-	}
-
-	/** Open the picker on `block`, or close it when it is open there. */
-	toggle = (block: Block) => (this.target === block.id ? this.close() : this.open(block));
-
-	/** Open the picker on the callout `block`, its icon the keyboard's row (refused in a view that may not write). */
-	open = (block: Block) => {
-		if (!this.edytor.dispatcher.permits() || !block.isInTree) return;
-		const at = this.icons.indexOf(iconOf(block.data, this.edytor));
-		this.index = at === -1 ? 0 : at;
-		this.#before = null;
-		this.target = block.id;
-		this.edytor.overlay.invalidate();
+	const rowId = (i: number) => edytor.popups.idOf(`callout-icons-${i}`);
+	const popup = listPopup(edytor, 'callout-icons', 'menu');
+	const blockOf = (): Block | undefined => {
+		const b = target ? edytor.idToBlock.get(target) : undefined;
+		return b?.isInTree ? b : undefined;
 	};
-
-	/** Close the picker; with `keys` (by default), the editor takes the keys back, with its selection. */
-	close = (keys = true) => {
-		if (this.target === null) return;
-		const before = this.#before;
-		this.target = null;
-		this.#before = null;
-		this.edytor.overlay.invalidate();
+	const current = () => {
+		const b = blockOf();
+		return b ? iconOf(b.data, edytor) : undefined;
+	};
+	const close = (keys = true) => {
+		if (target === null) return;
+		const prev = before;
+		target = null;
+		before = null;
+		edytor.overlay.invalidate();
 		if (!keys) return;
-		if (before && before.kind !== 'none') this.edytor.selection.select(before);
-		takeKeys(this.edytor);
+		if (prev && prev.kind !== 'none') edytor.selection.select(prev);
+		takeKeys(edytor);
 	};
-
-	/** Write `icon` on the callout (one undo step), then close. */
-	set = (icon: string) => {
-		const block = this.block;
-		if (block && block.data.icon !== icon)
-			block.edytor.patchData(block.id, [{ path: ['icon'], value: icon }]);
-		this.close();
+	const open = (block: Block) => {
+		if (!edytor.dispatcher.permits() || !block.isInTree) return;
+		const at = icons.indexOf(iconOf(block.data, edytor));
+		index = at === -1 ? 0 : at;
+		before = null;
+		target = block.id;
+		edytor.overlay.invalidate();
 	};
-
-	/** Leave the callout without an icon (`data.icon` is `''`), then close. */
-	remove = () => this.set('');
-
-	/** Pick row `index`: its icon, or Remove icon (`icons.length`). */
-	pick = (index: number) => {
-		const icon = this.icons[index];
-		if (icon === undefined) this.remove();
-		else this.set(icon);
+	const set = (icon: string) => {
+		const b = blockOf();
+		if (b && b.data.icon !== icon) b.edytor.patchData(b.id, [{ path: ['icon'], value: icon }]);
+		close();
 	};
+	const pick = (i: number) => set(icons[i] ?? '');
 
-	/**
-	 * Row `index`'s attachment (`icons.length`: Remove icon), as every menu's
-	 * rows: its id, `menuitemradio` role and `aria-checked` (`menuitem` for
-	 * Remove icon); its highlight is the markup's (`index`).
-	 */
-	option(index: number): Attachment<HTMLElement> {
-		const icon = this.icons[index];
-		return optionAttachment(
-			this.rowId(index),
-			icon === undefined ? 'menuitem' : 'menuitemradio',
-			index === this.index,
-			icon === undefined ? {} : { 'aria-checked': icon === this.current },
-			false
-		);
-	}
-
-	/**
-	 * The picker's element (`{@attach picker.keys}`): it takes the focus as
-	 * it opens and names the keyboard's row (`aria-activedescendant`). The
-	 * arrows walk the rows (up and down by `ICON_COLUMNS`), Home and End
-	 * reach the ends, Enter or Space picks, Escape and Tab close; no key
-	 * reaches the page behind it. Focus leaving it closes it.
-	 */
-	keys: Attachment<HTMLElement> = (node) => untrack(() => this.#keys(node));
-
-	#keys = (node: HTMLElement) => {
-		const keydown = (event: KeyboardEvent) => {
-			event.stopPropagation();
-			const at = this.index;
-			menuKey(
-				event,
-				{
-					at,
-					count: this.count,
-					to: (index) => (this.index = index),
-					pick: () => this.pick(at),
-					close: this.close
-				},
-				// Left and right wrap; up and down stop at the first and last rows.
-				{ columns: ICON_COLUMNS }
+	const panel = createAnchored(
+		edytor,
+		'edytor-callout-icons-host',
+		() => {
+			if (target === null) return undefined;
+			const node = blockOf()?.node;
+			const icon = [...(node?.querySelectorAll('[data-edytor-callout-icon]') ?? [])].find(
+				(el) => el.closest(BLOCK_SEL) === node
 			);
-		};
-		// Focus leaving for somewhere else closes it (the window going to the background does not).
-		node.tabIndex = -1;
-		const off2 = listen(node, 'focusout', this.panel.blurred);
-		// It gives back the editor's selection as it is now: a block menu that
-		// opened it gave its caret back first.
-		this.#before ??= this.edytor.selection.value;
-		const off = holdKeys(node, keydown, () => this.rowId(this.index));
-		return all(off, off2);
+			return icon ?? node ?? null;
+		},
+		() => close(false)
+	);
+
+	return {
+		edytor,
+		icons,
+		columns: ICON_COLUMNS,
+		panel,
+		popup,
+		rowId,
+		open,
+		close,
+		set,
+		remove: () => set(''),
+		pick,
+		toggle: (b: Block) => (target === b.id ? close() : open(b)),
+		get readonly() {
+			return edytor.readonly;
+		},
+		get listId() {
+			return edytor.popups.idOf('callout-icons');
+		},
+		get anchor() {
+			return panel.anchor;
+		},
+		get target() {
+			return target;
+		},
+		set target(v) {
+			target = v;
+		},
+		get index() {
+			return index;
+		},
+		set index(v) {
+			index = v;
+		},
+		get isOpen() {
+			return target !== null;
+		},
+		get block() {
+			return blockOf();
+		},
+		get current() {
+			return current();
+		},
+		move: (step: number) => {
+			const c = icons.length + 1;
+			index = (index + step + c) % c;
+			return true;
+		},
+		option: (i: number): Attachment<HTMLElement> => {
+			const icon = icons[i];
+			return optionAttachment(
+				rowId(i),
+				icon === undefined ? 'menuitem' : 'menuitemradio',
+				i === index,
+				icon === undefined ? {} : { 'aria-checked': icon === current() },
+				false
+			);
+		},
+		keys: ((node) =>
+			untrack(() => {
+				node.tabIndex = -1;
+				before ??= edytor.selection.value;
+				return all(
+					holdKeys(
+						node,
+						(e) => {
+							e.stopPropagation();
+							const at = index;
+							menuKey(
+								e,
+								{
+									at,
+									count: icons.length + 1,
+									to: (i) => (index = i),
+									pick: () => pick(at),
+									close
+								},
+								{ columns: ICON_COLUMNS }
+							);
+						},
+						() => rowId(index)
+					),
+					listen(node, 'focusout', panel.blurred)
+				);
+			})) as Attachment<HTMLElement>
 	};
-}
+};
+
+export type CalloutIconPicker = ReturnType<typeof createCalloutIconPicker>;
 
 export type CalloutIconsOptions = {
-	/**
-	 * The icon picker's markup and its words: it renders while the picker is
-	 * open, placed under the icon (without it, the icon opens nothing). Put
-	 * `{@attach picker.keys}` and `{@attach picker.popup}` on its element and
-	 * attach `picker.option(i)` to each row (`picker.icons.length`: Remove icon).
-	 */
 	picker?: Snippet<[CalloutIconPicker]>;
-	/** The picker's choices (`CALLOUT_ICONS` by default). */
 	icons?: readonly string[];
 };
 
-/**
- * Callout icons (Notion's): a callout's icon opens the view's picker, and
- * its block menu has a Change icon row (rich text's, while a picker is
- * listed), the keyboard's way to it. The first plugin listed claims the
- * view's picker.
- */
 export const createCalloutIconsPlugin =
 	({ picker: menu, icons }: CalloutIconsOptions = {}): Plugin =>
 	(edytor) => {
-		const picker = edytor && !calloutPickers.has(edytor) && new CalloutIconPicker(edytor, icons);
+		const picker = edytor && !calloutPickers.has(edytor) && createCalloutIconPicker(edytor, icons);
 		if (!picker) return {};
 		calloutPickers.set(edytor, picker);
 		return {
-			// With the menus: above the handles and the image chrome.
 			onEdytorAttached: ({ node }) =>
 				menu && picker.panel.mount(node, menu, picker, () => picker.isOpen, 70)
 		};

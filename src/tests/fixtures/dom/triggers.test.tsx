@@ -828,3 +828,102 @@ describe('review fixes', () => {
 		expect(labels()).toEqual(['Grace Hopper']);
 	});
 });
+
+describe('trigger boundary', () => {
+	const triggerPlugin = (trigger: Partial<Trigger<string>> & { char: string }) =>
+		ruled(() => ({
+			triggers: [
+				{
+					items: (q) => ['prix', 'count'].filter((x) => x.startsWith(q.toLowerCase())),
+					onPick: (item, { edytor, block, from, caret }) => {
+						edytor.insertText(block.id, from, `[${item}]`);
+						caret(from + item.length + 2);
+					},
+					menu: chrome.triggerMenu,
+					...trigger
+				}
+			]
+		}));
+
+	it('default boundary opens at start and after whitespace, never inside a@b or 1/2', async () => {
+		const slash = triggerPlugin({ char: '/' });
+		const at = triggerPlugin({ char: '@' });
+		const { edytor, editor } = await render([p('a', '')], [at, slash]);
+		await caretAt(edytor, 'a', 0);
+		await type(editor, '@');
+		expect(labels()).toEqual(['prix', 'count']);
+		await dispatchDomKeyDown(document, { key: 'Escape' });
+		expect(labels()).toEqual([]);
+
+		// Inside a word (`a@b`) and `1/2` stay closed
+		await caretAt(edytor, 'a', 1);
+		await type(editor, ' a@b 1/2');
+		expect(labels()).toEqual([]);
+
+		// After whitespace opens again
+		await type(editor, ' @');
+		expect(labels()).toEqual(['prix', 'count']);
+	});
+
+	it('custom punctuation boundary opens on (@prix while keeping a@b closed', async () => {
+		const at = triggerPlugin({ char: '@', boundary: /[^\p{L}\p{N}_.+-]/u });
+		const { edytor, editor } = await render([p('a', '')], [at]);
+		await caretAt(edytor, 'a', 0);
+		await type(editor, 'a@b');
+		expect(labels()).toEqual([]);
+
+		await type(editor, ' (@pr');
+		expect(labels()).toEqual(['prix']);
+		await dispatchDomKeyDown(document, { key: 'Enter' });
+		expect(contentOf(edytor, 'a')).toBe('a@b ([prix]');
+	});
+
+	it('any-character boundary (/^[\\s\\S]$/) opens on €{prix and ({count', async () => {
+		const brace = triggerPlugin({ char: '{', boundary: /[\s\S]/ });
+		const { edytor, editor } = await render([p('a', '')], [brace]);
+		await caretAt(edytor, 'a', 0);
+		await type(editor, '€{pr');
+		expect(labels()).toEqual(['prix']);
+		await dispatchDomKeyDown(document, { key: 'Enter' });
+		expect(contentOf(edytor, 'a')).toBe('€[prix]');
+
+		await type(editor, ' ({co');
+		expect(labels()).toEqual(['count']);
+		await dispatchDomKeyDown(document, { key: 'Enter' });
+		expect(contentOf(edytor, 'a')).toBe('€[prix] ([count]');
+	});
+
+	it('strips stateful g/y flags from boundary so repeated triggers never skip', async () => {
+		const at = triggerPlugin({ char: '@', boundary: /[^\w]/g });
+		const { edytor, editor } = await render([p('a', '')], [at]);
+		await caretAt(edytor, 'a', 0);
+		await type(editor, '(@');
+		expect(labels()).toEqual(['prix', 'count']);
+		await dispatchDomKeyDown(document, { key: 'Escape' });
+		await type(editor, ' (@');
+		expect(labels()).toEqual(['prix', 'count']);
+	});
+
+	it('two-character triggers ([[) work with default and custom boundary', async () => {
+		const linkDefault = triggerPlugin({ char: '[[' });
+		const first = await render([p('a', '')], [linkDefault]);
+		await caretAt(first.edytor, 'a', 0);
+		await type(first.editor, 'a[[');
+		expect(labels()).toEqual([]);
+		await type(first.editor, ' [[pr');
+		expect(labels()).toEqual(['prix']);
+		await dispatchDomKeyDown(document, { key: 'Enter' });
+		expect(contentOf(first.edytor, 'a')).toBe('a[[ [prix]');
+
+		document.body.innerHTML = '';
+		const linkPunct = triggerPlugin({ char: '[[', boundary: /[^\p{L}\p{N}_]/u });
+		const second = await render([p('a', '')], [linkPunct]);
+		await caretAt(second.edytor, 'a', 0);
+		await type(second.editor, 'a[[');
+		expect(labels()).toEqual([]);
+		await type(second.editor, ' ([[co');
+		expect(labels()).toEqual(['count']);
+		await dispatchDomKeyDown(document, { key: 'Enter' });
+		expect(contentOf(second.edytor, 'a')).toBe('a[[ ([count]');
+	});
+});

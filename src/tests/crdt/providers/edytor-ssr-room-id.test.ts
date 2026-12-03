@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
-import Edytor from '$lib/components/Edytor.svelte';
+import Edytor from '$lib/components/CollaborativeEdytor.svelte';
 import { richTextPlugin } from '$registry/edytor/chrome/plugins.js';
 
 const value = { children: [{ type: 'paragraph', content: [{ text: 'seed value' }] }] };

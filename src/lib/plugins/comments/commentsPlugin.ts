@@ -7,7 +7,8 @@ import type { CommentsClient } from '$lib/collaboration/comments/client.js';
 import { commentsEnglish, labelsOf } from '$lib/labels.js';
 import CommentsSidebar from './CommentsSidebar.svelte';
 import {
-	CommentsController,
+	createCommentsController,
+	type CommentsController,
 	type CommentNotice,
 	type CommentUser,
 	type PlacedThread
@@ -86,7 +87,7 @@ export const createCommentsPlugin =
 	(edytor) => {
 		const labels = labelsOf(edytor, 'comments', commentsEnglish);
 		const user = typeof options.user === 'string' ? { id: options.user } : options.user;
-		const comments = new CommentsController(edytor, {
+		const comments = createCommentsController(edytor, {
 			client: options.client,
 			user,
 			users: options.users,

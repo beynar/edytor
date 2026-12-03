@@ -23,7 +23,7 @@ import {
 	EMBED_SANDBOX,
 	embedSourceOf,
 	type EmbedProvider
-} from '$lib/plugins/media/EmbedPlugin.svelte';
+} from '$lib/plugins/media/plugins.js';
 import { safeMediaSrc, safeWebUrl } from '$lib/plugins/media/media.js';
 import { defaultSemantics } from '$lib/crdt/semantics.js';
 import {

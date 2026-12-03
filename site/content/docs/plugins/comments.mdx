@@ -8,7 +8,7 @@ icon: message-square
 
 ```svelte title="Page.svelte" check
 <script lang="ts">
-	import { Edytor, createCommentsClient, createCommentsPlugin } from 'edytor';
+	import { CollaborativeEdytor, createCommentsClient, createCommentsPlugin } from 'edytor';
 
 	let { id, token, user }: { id: string; token: string; user: { id: string; name: string } } =
 		$props();
@@ -23,7 +23,7 @@ icon: message-square
 	});
 </script>
 
-<Edytor server="wss://example.com/rooms" room={id} params={{ token }} plugins={[comments]} />
+<CollaborativeEdytor server="wss://example.com/rooms" room={id} params={{ token }} plugins={[comments]} />
 ```
 
 It is opt-in, not a [default plugin](/docs/plugins#default-plugins). It needs a **client**, where the threads live, and the current **user**. The threads are kept by the [room](/docs/server/comments) beside the document, never in it: the document holds only each thread's anchor. A [toolbar](/docs/plugins/toolbar) lists its Comment button in `controller.marks` (its `toggleMark('comment')` starts a thread); without one, <kbd>Mod</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> and `commentsController(edytor).start()` do. Without a `card`, the threads are kept and highlighted and no sidebar shows.

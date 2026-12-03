@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { render, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
-import Edytor from '$lib/components/Edytor.svelte';
+import Edytor from '$lib/components/CollaborativeEdytor.svelte';
 import { SyncRefusedError } from '$lib/crdt/index.js';
 import { richTextPlugin } from '$registry/edytor/chrome/plugins.js';
 
@@ -64,7 +64,7 @@ describe('<Edytor server room> with an id no dial can carry (DR-sync-2)', () => 
 				]);
 				expect(refusals[0]).toBeInstanceOf(SyncRefusedError);
 				await waitFor(async () =>
-					expect(await databases()).toContain(`edytor-v14-g11:edytor:${server}/${room}`)
+					expect(await databases()).toContain(`edytor-v14-g12:edytor:${server}/${room}`)
 				);
 				// The refused, empty document is not seeded.
 				expect(view.container.querySelector('[data-edytor]')).toBeNull();

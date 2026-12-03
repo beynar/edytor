@@ -15,7 +15,7 @@
 			"type": "registry:block",
 			"title": "Edytor chrome",
 			"description": "The ready-made menus, toolbar, handles, panels and cards of every bundled edytor plugin, in shadcn-svelte components and tokens.",
-			"dependencies": ["edytor@^2.0.0", "@floating-ui/dom@^1.8.0"],
+			"dependencies": ["edytor@^8.0.0", "@floating-ui/dom@^1.8.0"],
 			"registryDependencies": ["button", "input", "kbd", "separator", "avatar", "textarea"],
 			"files": [
 				{
@@ -186,7 +186,7 @@
 			"type": "registry:block",
 			"title": "Edytor starter",
 			"description": "StarterEditor: a Notion-like page (cover, icon, title, typed properties, comments) with every edytor plugin and its chrome, in shadcn-svelte.",
-			"dependencies": ["edytor@^2.0.0", "@internationalized/date"],
+			"dependencies": ["edytor@^8.0.0", "@internationalized/date"],
 			"registryDependencies": [
 				"local:edytor-chrome",
 				"button",

@@ -42,10 +42,6 @@
 	const edytor = getContext<Edytor>('edytor');
 	const mark = $derived(delta.marks[index]);
 	const definition = $derived(edytor.marks.get(mark?.[0] ?? ''));
-	/** Another mark inside this one. */
-	const inner = $derived(index + 1 < delta.marks.length);
-	/** The text, the element's own text node when no mark is inside (no anchor of its own). */
-	const own = $derived(inner ? '' : delta.text);
 	const register = (node: HTMLElement) => registerMark(edytor, text, node, mark?.[0]);
 </script>
 
@@ -57,7 +53,9 @@
 	data-edytor-mark-void={definition?.void ? '' : undefined}
 	contenteditable={definition?.void ? 'false' : undefined}
 	use:register
-	>{own}{#if !inner}{:else if customAt(edytor, delta, index + 1)}<CustomMark
+	>{index + 1 < delta.marks.length
+		? ''
+		: delta.text}{#if index + 1 >= delta.marks.length}{:else if customAt(edytor, delta, index + 1)}<CustomMark
 			index={index + 1}
 			{delta}
 			{text}

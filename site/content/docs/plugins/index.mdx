@@ -4,7 +4,7 @@ description: What an Edytor plugin is, how to pass plugins to the editor, how pl
 icon: plug
 ---
 
-Everything the editor knows about content comes from plugins: block kinds, marks, inline atoms, key bindings, and hooks that can inspect or veto every edit. The core ships no block kinds of its own; `<Edytor>` adds the rich text and suggestions plugins by default, so `<Edytor />` alone is a working rich text editor.
+Everything the editor knows about content comes from plugins: block kinds, marks, inline atoms, key bindings, and hooks that can inspect or veto every edit. The core ships no block kinds of its own — every plugin is opt-in, so you only bundle what your editor uses.
 
 ## What a plugin is
 
@@ -44,14 +44,20 @@ Pass an array to the `plugins` prop of `<Edytor>`:
 ```svelte title="Editor.svelte" check
 <script lang="ts">
 	import {
-	Edytor,
-	createCodePlugin,
-	createSlashMenuPlugin,
-	createMarkdownShortcutsPlugin,
-	type SlashMenuController
-} from 'edytor';
+		Edytor,
+		createRichTextPlugin,
+		createCodePlugin,
+		createSlashMenuPlugin,
+		createMarkdownShortcutsPlugin,
+		type SlashMenuController
+	} from 'edytor';
 
-	const plugins = [createCodePlugin(), createMarkdownShortcutsPlugin(), createSlashMenuPlugin({ menu })];
+	const plugins = [
+		createRichTextPlugin(),
+		createCodePlugin(),
+		createMarkdownShortcutsPlugin(),
+		createSlashMenuPlugin({ menu })
+	];
 </script>
 
 {#snippet menu(slash: SlashMenuController)}
@@ -71,18 +77,15 @@ Plugins are read once, when the component mounts. Changing the array afterwards 
 
 ### Default plugins
 
-`<Edytor>` completes the list with the plugins every editor needs, after yours so your kinds, marks and keys take precedence, unless the list already has them:
+`<Edytor>` installs **no** plugins by default, keeping the bare bundle small (~205 KB min) and tree-shakeable. List the plugins your editor needs in `plugins`:
 
-| Plugin | Position | Replaced by |
-| --- | --- | --- |
-| [`createSuggestionsPlugin()`](/docs/editor/suggestions#the-default-ui) (its keys, no bar) | after yours | any `createSuggestionsPlugin(...)` in your list |
-| [`createRichTextPlugin()`](/docs/plugins/rich-text) | last | `createRichTextPlugin()` in your list |
+- [`createRichTextPlugin()`](/docs/plugins/rich-text) — paragraphs, headings, lists, to-dos, toggles, callouts, quotes, dividers, and ten marks.
+- [`createSuggestionsPlugin()`](/docs/editor/suggestions#the-default-ui) — keyboard shortcuts (<kbd>Mod</kbd>+<kbd>Enter</kbd>, <kbd>Escape</kbd>, <kbd>Tab</kbd>) for view-local suggestions.
+- [`createArrowMovePlugin()`](/docs/plugins/arrow-move) — move blocks up/down from the keyboard.
+- [`createPresencePlugin()`](/docs/collaboration/presence) — remote carets and selections (`<CollaborativeEdytor>` adds this automatically unless you list your own).
+- Any optional block, media, or chrome plugin: [`createImagePlugin({ upload })`](/docs/plugins/image), [`createColumnsPlugin()`](/docs/plugins/columns), [`createCodePlugin()`](/docs/plugins/code), [`createTablePlugin()`](/docs/plugins/table), [find](/docs/plugins/find), [`createMarqueePlugin()`](/docs/plugins/marquee), [comments](/docs/plugins/comments), [shared suggestions](/docs/editor/suggestions#shared-suggestions), media plugins ([embed](/docs/plugins/embed), [bookmark](/docs/plugins/bookmark), [file](/docs/plugins/file), [video](/docs/plugins/video), [audio](/docs/plugins/audio)), [page](/docs/plugins/page), [table of contents](/docs/plugins/table-of-contents), [equation](/docs/plugins/equation), block handles, block menu, slash menu, toolbar, and markdown shortcuts.
 
-The example above therefore runs your three plugins, then suggestions and rich text. A default you list yourself stays where you put it, so older code that passes `plugins={[createRichTextPlugin()]}` still works.
-
-Some bundled plugins are not defaults: list [`createImagePlugin({ upload })`](/docs/plugins/image), [`createArrowMovePlugin()`](/docs/plugins/arrow-move), [`createColumnsPlugin()`](/docs/plugins/columns), [`createCodePlugin()`](/docs/plugins/code), [find](/docs/plugins/find), [`createMarqueePlugin()`](/docs/plugins/marquee), [comments](/docs/plugins/comments), [shared suggestions](/docs/editor/suggestions#shared-suggestions), the media plugins ([embed](/docs/plugins/embed), [bookmark](/docs/plugins/bookmark), [file](/docs/plugins/file), [video](/docs/plugins/video), [audio](/docs/plugins/audio)), the [page](/docs/plugins/page), [table of contents](/docs/plugins/table-of-contents), [table](/docs/plugins/table) and [equation](/docs/plugins/equation) plugins, the block handles (drag and drop), the block menu, the slash menu, the toolbar and markdown shortcuts yourself when you want them. Nothing in the core adds any of them. So a bare `<Edytor />` leaves <kbd>Tab</kbd> to the browser (the focus moves on; nesting is the [`allowNesting`](/docs/editor/edytor-component) option, not a plugin), and ignores files dropped on it (dropping files needs a media plugin given an `upload`).
-
-Pass `defaultPlugins={false}` to get exactly your list. The defaults are added by the `<Edytor>` component, per view; the editor instance underneath has none of its own.
+If you want every bundled plugin pre-wired with Notion-style chrome, use [`<StarterEditor />`](/docs/starter).
 
 ## Plugin order
 
@@ -91,7 +94,7 @@ The array order is the precedence order. Two rules follow from it:
 - **Definitions: first wins.** When two plugins define the same block kind, mark or inline atom, the fields of the one listed first are used, and a field it leaves out is the later one's: a plugin naming only a kind's `snippet`, listed first, restyles a bundled kind and keeps the rest of its definition ([Restyling a kind](/docs/editor/edytor-component#restyling-a-kind)). A command id is the first plugin's whole.
 - **Prevention: first wins.** Hooks and key bindings run in list order. The first plugin that calls `prevent()` stops the operation or claims the key, and the plugins after it are not asked.
 
-Order therefore matters whenever two plugins touch the same thing: the same kind name, the same chord, or the same operation. A plugin that overrides or refuses something a bundled plugin does goes before it in the list. The two defaults are added after your plugins, so yours already come first; to let a default win over one of your plugins, list the default yourself before it.
+Order therefore matters whenever two plugins touch the same thing: the same kind name, the same chord, or the same operation. Put a plugin that overrides or refuses something a bundled plugin does **before** that bundled plugin in the array.
 
 One exception: two plugins that declare different `defaultChild` values for the same block kind are an error, whatever their order. The editor throws when it is created.
 

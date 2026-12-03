@@ -1,3 +1,4 @@
+export function descEntries<V>(m: Map<number, V>): Array<[number, V]>;
 /**
  * @typedef {{ inserts: IdSet, deletes: IdSet }} ContentIds
  */
@@ -7,19 +8,10 @@ export class IdRange {
      * @param {number} len
      */
     constructor(clock: number, len: number);
-    /**
-     * @type {number}
-     */
+    /** @type {number} */
     clock: number;
-    /**
-     * @type {number}
-     */
+    /** @type {number} */
     len: number;
-    /**
-     * @param {number} clock
-     * @param {number} len
-     */
-    copyWith(clock: number, len: number): IdRange;
 }
 export class IdRanges {
     /**
@@ -89,7 +81,6 @@ export class IdSet {
 }
 export function _deleteRangeFromIdSet(set: IdSet, client: number, clock: number, len: number): void;
 export function iterateStructsByIdSet(transaction: Transaction, ds: IdSet, f: (arg0: GC | Item) => void): void;
-export function findIndexInIdRanges(dis: Array<IdRange>, clock: number): number | null;
 export function findRangeStartInIdRanges(dis: Array<IdRange>, clock: number): number | null;
 export function mergeIdSets(idSets: Array<IdSet>): IdSet;
 /**

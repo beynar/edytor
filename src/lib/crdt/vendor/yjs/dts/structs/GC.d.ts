@@ -3,20 +3,18 @@ export const structGCRefNumber: 0;
  * @private
  */
 export class GC extends AbstractStruct {
-    delete(): void;
+    get deleted(): boolean;
     /**
-     * gc structs can't be spliced.
-     *
-     * If this feature is required in the future, then need to try to merge this struct after
-     * transaction.
-     *
-     * @param {number} diff
+     * @param {Transaction} transaction
+     * @param {number} _offset
      */
-    splice(diff: number): GC;
+    integrate(transaction: Transaction, _offset: number): void;
     /**
-     * @type {0}
+     * @param {UpdateEncoder} encoder
+     * @param {number} offset
+     * @param {number} offsetEnd
      */
-    ref: 0;
+    write(encoder: UpdateEncoder, offset: number, offsetEnd: number): void;
     /**
      * @type {false}
      */

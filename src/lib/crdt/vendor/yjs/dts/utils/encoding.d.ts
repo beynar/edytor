@@ -10,6 +10,6 @@ export function decodeStateVector(decodedState: Uint8Array): Map<number, number>
 export function encodeStateVector(doc: Doc | Map<number, number>): Uint8Array<ArrayBuffer>;
 import { UpdateEncoder } from './UpdateEncoder.js';
 import { StructStore } from './StructStore.js';
-import * as decoding from 'lib0-v14/decoding';
+import * as decoding from './bin.js';
 import { Doc } from './Doc.js';
 import { UpdateDecoder } from './UpdateDecoder.js';

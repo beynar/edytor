@@ -21,9 +21,11 @@ import {
 	dispatchClipboardPaste,
 	dispatchDomKeyDown,
 	flushDomUpdates,
-	renderDomEdytor,
+	renderDomEdytor as _renderDomEdytor,
 	type CanonicalBlock
 } from '../../dom/test.utils.js';
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) =>
+	_renderDomEdytor(jsx, { crdt: true, ...opts });
 import { selectionState } from '../../selection.js';
 import { keepingReplaced } from '../../../lib/crdt/incarnations.js';
 
@@ -200,7 +202,7 @@ describe('doc.empty.virtual — an emptied document shows a virtual paragraph', 
 	});
 
 	it('a peer’s caret in its own virtual paragraph shows in this one', async () => {
-		const { a, b } = await emptied();
+		const { a, b } = await emptied({ presence: { throttle: 0 } });
 		const state = a.edytor.document.awareness.getLocalState();
 		const peer = resolvePeerSelection(b.edytor, state);
 		if (!peer || 'blocks' in peer) throw new Error('expected a caret');

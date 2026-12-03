@@ -3,7 +3,7 @@ import type { Edytor } from '$lib/edytor.svelte.js';
 import type { Plugin } from '$lib/plugins.js';
 import Ranges, { runOf } from '$lib/components/Ranges.svelte';
 import { hidden } from '$lib/selection/visibility.js';
-import { FindController } from './FindController.svelte.js';
+import { createFindController, type FindController } from './FindController.svelte.js';
 import { mountChrome } from '../chrome.js';
 
 export type FindPluginOptions = {
@@ -36,7 +36,7 @@ export const findController = (edytor: Edytor): FindController | undefined =>
 export const createFindPlugin =
 	(options: FindPluginOptions = {}): Plugin =>
 	(edytor) => {
-		const find = new FindController(edytor);
+		const find = createFindController(edytor);
 		controllers.set(edytor, find);
 		return {
 			hotkeys: {

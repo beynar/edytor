@@ -118,10 +118,10 @@ describe('src/lib', () => {
 		const eslint = new ESLint({ cwd: root });
 		const code = [
 			"import { onKeyDown } from '$lib/events/onKeyDown.js';",
-			"import type { Projector } from '$lib/surface/projector.svelte.js';",
+			"import type { EdytorSelection } from '$lib/selection/selection.svelte.js';",
 			"import { type Overlay } from '$lib/surface/overlay.js';",
 			"import { caretAt } from '$lib/session/attempt.js';",
-			'export const used = [onKeyDown, caretAt] as unknown as [Projector, Overlay];',
+			'export const used = [onKeyDown, caretAt] as unknown as [EdytorSelection, Overlay];',
 			''
 		].join('\n');
 		const [result] = await eslint.lintText(code, {

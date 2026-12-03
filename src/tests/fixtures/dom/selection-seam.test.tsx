@@ -36,9 +36,11 @@ import { d3KindsPlugin } from '../../dom/D3KindsPlugin.svelte';
 import {
 	dispatchCut,
 	flushDomUpdates,
-	renderDomEdytor,
+	renderDomEdytor as _renderDomEdytor,
 	setNativeSelection
 } from '../../dom/test.utils.js';
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) =>
+	_renderDomEdytor(jsx, { crdt: true, ...opts });
 import { selectionState, selectBlocks } from '../../selection.js';
 import { richTextPlugin } from '$registry/edytor/chrome/plugins.js';
 import { keepingReplaced } from '../../../lib/crdt/incarnations.js';

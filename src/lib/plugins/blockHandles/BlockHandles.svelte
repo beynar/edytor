@@ -5,7 +5,6 @@
 	import type { Block } from '$lib/block/block.svelte.js';
 	import { Text } from '$lib/text/text.svelte.js';
 	import type { Snippet } from 'svelte';
-	import BlockHandle from './BlockHandle.svelte';
 	import type { BlockHandleSnippetPayload } from './blockHandlesPlugin.js';
 	import type { BlockHandleController } from './BlockHandleController.svelte.js';
 	import { gapBefore, handleSpan } from '../columns/gaps.js';
@@ -182,6 +181,7 @@
 </script>
 
 {#each ids as id (id)}
+	{@const block = handleOf(id)}
 	<span
 		contenteditable="false"
 		data-edytor-block-handle-host
@@ -196,7 +196,16 @@
 		use:place={id}
 		onfocusin={() => (focused = id)}
 		onfocusout={() => focused === id && (focused = null)}
-		><BlockHandle block={handleOf(id)} {controller} {handle} /></span
+		>{@render handle({
+			block,
+			label: controller.labelOf(block),
+			grip: controller.grip(block),
+			plus: controller.plus(block),
+			add: (alt = false, anchor) => controller.addBlock(block, alt, anchor ?? block.node ?? null),
+			beside: controller.addsColumn(block),
+			readonly: controller.readonly,
+			draggable: controller.draggable
+		})}</span
 	>
 {/each}
 

@@ -30,7 +30,6 @@ export type KindRow = KindPreset & {
 
 /** The definition of a kind the view does not register: no roles, no snippet (`edytor.definitionOf`). */
 export const UNKNOWN_KIND: BlockDefinition = Object.freeze({});
-
 /**
  * The group key of the kinds a preset puts in no group: the slash menu
  * lists it first and shows it in its labels' `groups`.
@@ -52,8 +51,7 @@ export const kindCatalogue = (blocks: Map<string, BlockDefinition>): KindRow[] =
 	);
 
 /** A label's or keyword's words: lowercase, hyphens dropped (`To-do` reads `todo`). */
-const wordsOf = (value: string) =>
-	value.replace(/-/g, '').toLowerCase().split(/\s+/).filter(Boolean);
+const wordsOf = (v: string) => v.replace(/-/g, '').toLowerCase().split(/\s+/).filter(Boolean);
 
 /**
  * Whether `query` names a row (a kind, a command, a menu action), as in
@@ -74,17 +72,16 @@ export const matchesQuery = (
 			words
 				.slice(j)
 				.some(
-					(word, k) =>
-						word.startsWith(wanted[i]!) && from(i + 1, j + k + 1, word.slice(wanted[i]!.length))
+					(w, k) => w.startsWith(wanted[i]!) && from(i + 1, j + k + 1, w.slice(wanted[i]!.length))
 				);
 		return from(0, 0, '');
 	};
-	return [label, ...keywords].some((value) => fits(wordsOf(value)));
+	return [label, ...keywords].some((v) => fits(wordsOf(v)));
 };
 
 /** The rows a block may turn into while keeping its content and children (the menus' list). */
 export const convertibleKinds = (edytor: Edytor): KindRow[] =>
-	edytor.kinds.filter((kind) => !kind.replaces);
+	edytor.kinds.filter((k) => !k.replaces);
 
 /**
  * The commands a Turn into over `blocks` (as clicked) offers besides the
@@ -92,17 +89,17 @@ export const convertibleKinds = (edytor: Edytor): KindRow[] =>
  * three sibling blocks.
  */
 export const turnCommands = (edytor: Edytor, blocks: Block[]): KindRow[] =>
-	[...edytor.commands.values()].flatMap((command) =>
-		command.turnsInto?.(blocks)
+	[...edytor.commands.values()].flatMap((c) =>
+		c.turnsInto?.(blocks)
 			? [
 					{
-						id: command.id,
-						label: command.label,
-						icon: command.icon,
-						keywords: command.keywords,
+						id: c.id,
+						label: c.label,
+						icon: c.icon,
+						keywords: c.keywords,
 						value: { type: '' },
 						replaces: false,
-						command
+						command: c
 					}
 				]
 			: []
@@ -117,7 +114,7 @@ export const turnCommands = (edytor: Edytor, blocks: Block[]): KindRow[] =>
 export const wrappable = (edytor: Edytor, blocks: Block[], kind?: string, columns?: number) =>
 	'writes' in
 	edytor.facade.prepare.wrapInLayout(
-		blocks.map((block) => block.id),
+		blocks.map((b) => b.id),
 		kind,
 		columns
 	);
@@ -130,11 +127,17 @@ export const wrappable = (edytor: Edytor, blocks: Block[], kind?: string, column
  * it applied.
  */
 export const wrapBlocks = (edytor: Edytor, blocks: Block[], kind?: string, columns?: number) => {
-	if (!blocks.length) return false;
-	const ids = blocks.map((block) => block.id);
-	if (edytor.wrapInLayout(ids, kind, columns).status !== 'applied') return false;
-	const live = blocks.flatMap((block) => edytor.idToBlock.get(block.id) ?? []);
-	edytor.selection.select(blockSelection(live.sort(edytor.compareBlocks).map((block) => block.id)));
+	if (
+		!blocks.length ||
+		edytor.wrapInLayout(
+			blocks.map((b) => b.id),
+			kind,
+			columns
+		).status !== 'applied'
+	)
+		return false;
+	const live = blocks.flatMap((b) => edytor.idToBlock.get(b.id) ?? []);
+	edytor.selection.select(blockSelection(live.sort(edytor.compareBlocks).map((b) => b.id)));
 	return true;
 };
 
@@ -158,7 +161,7 @@ export const rowOf = (edytor: Edytor, block: Block | null | undefined): KindRow 
 	const drawn = (of: JSONBlock['data']) => tagOf(block.type, block.definition, of ?? {});
 	const own = drawn(data);
 	const score = ({ value }: KindRow) =>
-		2 * Object.entries(value.data ?? {}).filter(([key, v]) => jsonEquals(data[key], v)).length +
+		2 * Object.entries(value.data ?? {}).filter(([k, v]) => jsonEquals(data[k], v)).length +
 		Number(own !== undefined && drawn(value.data) === own);
 	let best: KindRow | undefined;
 	for (const row of edytor.kinds)
@@ -211,8 +214,10 @@ export const placing = (
 	const { facade, document } = block.edytor;
 	const value = { ...payload, type: payload.type ?? block.type };
 	const { parent } = facade.landingOf(block.id, value.type, after);
-	const bare = !document.rendersContent(value.type) && !value.children?.length;
-	const tail = bare ? [{ id: next, type: facade.defaultChild(parent) }] : [];
+	const tail =
+		!document.rendersContent(value.type) && !value.children?.length
+			? [{ id: next, type: facade.defaultChild(parent) }]
+			: [];
 	const specs = [...(after ? [value] : []), ...tail].map((b) => jsonBlockToSpec(b));
 	const set = () => facade.prepare.setBlock(block.id, payload);
 	if (facade.virtual() === block.id)
@@ -246,18 +251,14 @@ export const convertToKind = (
 	if (!block?.convertible) return false;
 	const value = structuredClone(row.value);
 	const { parent: holder } = block;
-	// The kind an item already shows as keeps it in its list; a
-	// list's own flat kind makes a block shed into it its item (SW10-lists-1).
 	if (value.type === shownKind(block)) value.type = block.type;
 	else if (holder?.isContainer && value.type === holder.definition.itemKind)
 		value.type = edytor.defaultChild(holder);
 	const after = row.replaces && !holdsNothing(edytor, block);
 	const next = id('b');
-	// The kind as hooks leave it (the plan prepared last is theirs): placed and given the caret.
 	let kind: Partial<JSONBlock> & { id: string } = { ...value, id: id('b') };
-	const { dispatcher } = edytor;
 	const result = after
-		? dispatcher.plan(
+		? edytor.dispatcher.plan(
 				'insertBlocks',
 				[siblingSlot(block), [kind as JSONBlock]] as const,
 				([, [spec]]) => {
@@ -266,7 +267,7 @@ export const convertToKind = (
 				},
 				block
 			)
-		: dispatcher.plan(
+		: edytor.dispatcher.plan(
 				'setBlock',
 				[block.id, value] as const,
 				([, payload]) => {
@@ -279,7 +280,6 @@ export const convertToKind = (
 	const landing = edytor.idToBlock.get(next);
 	if (caret || after || landing) {
 		const at = landing ?? edytor.idToBlock.get(kind.id);
-		// Down to the first child that shows a line: a layout's first column holds none of its own.
 		let line = kind.children?.length ? at?.children[0] : at;
 		while (line && !line.rendersContent && !line.definition.void && line.children[0])
 			line = line.children[0];
@@ -295,7 +295,7 @@ export const convertToKind = (
  * A closed toggle's hidden body is skipped (Select all selects it).
  */
 export const convertedBlocks = (blocks: Iterable<Block>): Block[] =>
-	[...blocks].filter((block) => block.convertible && !hidden(block));
+	[...blocks].filter((b) => b.convertible && !hidden(b));
 
 /**
  * Convert several blocks (`convertedBlocks`) to a row's kind as one undo
@@ -309,15 +309,13 @@ export const convertedBlocks = (blocks: Iterable<Block>): Block[] =>
 export const convertBlocks = (edytor: Edytor, blocks: Iterable<Block>, row: KindRow) => {
 	const selection = edytor.selection.value;
 	const converted = convertedBlocks(blocks);
-	const applied = edytor.dispatcher.each('setBlock', converted, (block) =>
-		convertToKind(edytor, block, row, false)
+	const applied = edytor.dispatcher.each('setBlock', converted, (b) =>
+		convertToKind(edytor, b, row, false)
 	);
 	if (selection.kind === 'blocks') {
-		const ids = new Set([...selection.ids, ...converted.map((block) => block.id)]);
-		const live = [...ids].flatMap((id) => edytor.idToBlock.get(id) ?? []);
-		edytor.selection.select(
-			blockSelection(live.sort(edytor.compareBlocks).map((block) => block.id))
-		);
+		const ids = new Set([...selection.ids, ...converted.map((b) => b.id)]);
+		const live = [...ids].flatMap((i) => edytor.idToBlock.get(i) ?? []);
+		edytor.selection.select(blockSelection(live.sort(edytor.compareBlocks).map((b) => b.id)));
 	} else edytor.selection.select(selection);
 	return applied.some(Boolean);
 };
@@ -334,7 +332,6 @@ export const kindCommand = (edytor: Edytor, row: KindRow): EditorCommand => ({
 	keywords: row.keywords,
 	group: row.group ?? BASIC_BLOCKS,
 	hint: row.markdown?.[0]?.trim(),
-	// Asked of the view given (a `+`'s menu asks it of the block it adds).
 	isEnabled: (view = edytor) =>
 		row.replaces
 			? Boolean(view.selection.textRange().startText?.parent.convertible)

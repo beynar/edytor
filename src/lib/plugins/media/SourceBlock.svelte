@@ -146,21 +146,29 @@
 	bookmark's card, or the empty block until it has a source; its caption below.
 -->
 {#snippet source({ block, content }: BlockSnippetPayload<Record<string, unknown>>)}
+	{@const type = block.type}
 	{@const url = safeWebUrl(block.data.url)}
-	{@const src =
-		block.type === 'embed' || block.type === 'bookmark' ? url : safeMediaSrc(block.data.src)}
+	{@const src = type === 'embed' || type === 'bookmark' ? url : safeMediaSrc(block.data.src)}
 	{@const player =
-		block.type === 'embed' && block.handle ? embedSourceOf(url, providers(block.handle)) : null}
+		type === 'embed' && block.handle ? embedSourceOf(url, providers(block.handle)) : null}
 	{@const pending =
 		block.handle && !src ? fileUploads(block.handle.edytor)?.of(block.id) : undefined}
-	{#if player}
-		{@const { height, aspectRatio = '16 / 9' } = player.provider}
-		<div
-			use:block.void
-			data-edytor-embed
-			style:aspect-ratio={height ? undefined : aspectRatio}
-			style:height={height ? `${height}px` : undefined}
-		>
+	{@const uploading =
+		!src && pending?.status === 'uploading' && !emptyHosts.has(block.handle!.edytor)}
+	{@const attr = player
+		? 'embed'
+		: url && type === 'embed'
+			? 'embed-unsupported'
+			: src && (type === 'bookmark' || type === 'file' || type === 'video' || type === 'audio')
+				? type
+				: 'media-empty'}
+	{@const boxStyle = player
+		? player.provider.height
+			? `height:${player.provider.height}px`
+			: `aspect-ratio:${player.provider.aspectRatio ?? '16 / 9'}`
+		: undefined}
+	<div use:block.void {...{ [`data-edytor-${attr}`]: '' }} style={boxStyle}>
+		{#if player}
 			<iframe
 				src={player.src}
 				title={player.provider.name}
@@ -169,21 +177,15 @@
 				referrerpolicy="strict-origin-when-cross-origin"
 				loading="lazy"
 				allowfullscreen
-				style="display: block; width: 100%; height: 100%; border: 0"
+				style="display:block;width:100%;height:100%;border:0"
 			></iframe>
-		</div>
-	{:else if url && block.type === 'embed'}
-		<!-- A link no provider plays (a peer may store any), or a suggestion's preview (no handle, so no
-		view's allowlist): a plain link, never a frame. -->
-		<div use:block.void data-edytor-embed-unsupported>
+		{:else if url && type === 'embed'}
 			<Control
 				own={fallbackOf}
 				initial={link}
 				payload={{ block: block.handle, url, link: mediaLink() }}
 			/>
-		</div>
-	{:else if url && block.type === 'bookmark'}
-		<div use:block.void data-edytor-bookmark>
+		{:else if url && type === 'bookmark'}
 			<Control
 				own={cardOf}
 				initial={card}
@@ -194,9 +196,7 @@
 					link: mediaLink({ draggable: 'false' })
 				} as BookmarkCardPayload}
 			/>
-		</div>
-	{:else if src && block.type === 'file'}
-		<div use:block.void data-edytor-file>
+		{:else if src && type === 'file'}
 			<Control
 				own={rowOf}
 				{initial}
@@ -207,11 +207,8 @@
 					typeof block.data.size === 'number' ? block.data.size : undefined
 				)}
 			/>
-		</div>
-	{:else if !src && pending?.status === 'uploading' && !emptyHosts.has(block.handle!.edytor)}
-		<!-- An upload with no empty markup to draw it: the file's name and size at once, its progress. -->
-		<div use:block.void data-edytor-media-empty>
-			{#if block.type === 'file' && pending.preview}
+		{:else if uploading && pending}
+			{#if type === 'file' && pending.preview}
 				<Control
 					own={rowOf}
 					{initial}
@@ -226,9 +223,7 @@
 			{:else}
 				<UploadPreview upload={pending} />
 			{/if}
-		</div>
-	{:else if src && block.type === 'video'}
-		<div use:block.void data-edytor-video>
+		{:else if src && type === 'video'}
 			<!-- svelte-ignore a11y_media_has_caption -->
 			<video
 				{src}
@@ -236,23 +231,18 @@
 				preload="metadata"
 				playsinline
 				draggable="false"
-				style="display: block; width: 100%"
+				style="display:block;width:100%"
 			></video>
-		</div>
-	{:else if src}
-		<div use:block.void data-edytor-audio>
-			<audio {src} controls preload="metadata" style="display: block; width: 100%"></audio>
-		</div>
-	{:else}
-		<div use:block.void data-edytor-media-empty>
+		{:else if src}
+			<audio {src} controls preload="metadata" style="display:block;width:100%"></audio>
+		{:else}
 			<EmptySlot
 				block={block.handle}
-				kind={block.type as MediaKind}
-				viewOf={(edytor) => mediaView(edytor, block.type as MediaKind)}
+				kind={type as MediaKind}
+				viewOf={(edytor) => mediaView(edytor, type as MediaKind)}
 			/>
-		</div>
-	{/if}
-	<!-- The core renders the kind's <figure> around this markup. -->
+		{/if}
+	</div>
 	<!-- svelte-ignore a11y_figcaption_parent -->
 	<figcaption>{@render content()}</figcaption>
 {/snippet}

@@ -23,7 +23,7 @@ import { Y } from '$lib/crdt/engine.js';
 import { attachDocument, type Awareness, type OpResult, type YDoc } from '$lib/crdt/index.js';
 import { blocksBetween } from './order.helpers.js';
 import { selectionState } from './selection.js';
-import { richTextPlugin } from '$registry/edytor/chrome/plugins.js';
+import { richTextPlugin, suggestionsPlugin } from '$registry/edytor/chrome/plugins.js';
 
 type CursorPosition = {
 	path: number[];
@@ -87,7 +87,7 @@ export type MarkStateExpectation = {
 	};
 };
 
-export const defaultPlugins = [richTextPlugin, mentionPlugin];
+export const defaultPlugins = [richTextPlugin, mentionPlugin, suggestionsPlugin];
 
 const getAncestorBlockByDefinition = (
 	block: Block | null,

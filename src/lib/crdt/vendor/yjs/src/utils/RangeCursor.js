@@ -25,9 +25,6 @@
  * `findMarker` (`typeListGet`, position resolution) — non-replicated,
  * behavior-invisible cache state.
  */
-import * as math from 'lib0-v14/math'
-import * as map from 'lib0-v14/map'
-
 import { ContentFormat } from '../structs/Item.js'
 import { plantSearchMarker } from '../ynode.js'
 
@@ -180,7 +177,7 @@ export class RangeCursor {
       this.index = bestIndex
       // Private copy — the cursor's own folds must never corrupt the
       // marker's snapshot for other consumers.
-      this.currentFormats = map.copy(/** @type {Map<string,any>} */ (bestFormats))
+      this.currentFormats = new Map(/** @type {Map<string,any>} */ (bestFormats))
       this._formatsObj = null
     }
   }
@@ -241,98 +238,51 @@ export class RangeCursor {
    * @return {Array<RangePiece>}
    */
   read (i0, i1, stats = null) {
-    /**
-     * @type {Array<RangePiece>}
-     */
+    /** @type {Array<RangePiece>} */
     const out = []
     const parent = this.parent
     if (i1 <= i0 || parent.doc === null) return out
-    if (i0 < this.index) {
-      this.reset()
-    }
-    if (i0 > this.index) {
-      this.seek(i0)
-    }
-    // Items stepped since the cursor passed the last checkpoint — a sparse
-    // marker is recorded at every `READ_PLANT_GAP` boundary during a cold
-    // walk (the checkpoint pool only fills where work actually happens —
-    // `findMarker`'s merge-left rule cannot anchor mid-run in
-    // same-client-contiguous lists, so read-driven planting is what makes
-    // read-only workloads bounded). Index space is the raw countable one —
-    // the same space markers record.
-    let stepsSincePlant = 0
+    if (i0 < this.index) this.reset()
+    if (i0 > this.index) this.seek(i0)
+    let steps = 0
     const planting = parent._searchMarker !== null
+    /** @param {import('../structs/Item.js').Item} p @param {number} at */
+    const maybePlant = (p, at) => {
+      if (planting && ++steps >= READ_PLANT_GAP) {
+        plantSearchMarker(parent, p, at, this.currentFormats)
+        steps = 0
+      }
+    }
     while (this.p !== null) {
       const item = this.p
       const start = this.index
       const end = start + liveLength(item)
       if (stats !== null) stats.items++
-      if (end <= i0) {
-        // Boundary checkpoint — BEFORE folding the item (the snapshot is
-        // the format state at its left edge).
-        if (planting && ++stepsSincePlant >= READ_PLANT_GAP) {
-          plantSearchMarker(parent, item, start, this.currentFormats)
-          stepsSincePlant = 0
-        }
-        // Prefix item — only format state can matter.
-        if (item.content.constructor === ContentFormat) {
-          this._foldItem(item, stats)
-        }
-        this.index = end
-        this.p = item.right
-        continue
-      }
-      if (start >= i1) return out // park BEFORE this item — untouched
-      // Overlapping item — same boundary-checkpoint rule at its left edge.
-      if (planting && ++stepsSincePlant >= READ_PLANT_GAP) {
-        plantSearchMarker(parent, item, start, this.currentFormats)
-        stepsSincePlant = 0
-      }
-      // Overlapping item: a format marker folds (it occupies no position),
-      // a tombstone shows nothing, live content emits its part of the range.
+      if (start >= i1 && end > i0) return out
+      maybePlant(item, start)
       const content = item.content
       if (content.constructor === ContentFormat) {
         this._foldItem(item, stats)
-      } else if (!item.deleted) {
-        const plen = content.isCountable() ? content.getLength() : 0
-        if (plen === 0) {
-          if (start >= i0 && start < i1) {
-            out.push({
-              content,
-              id: item.id,
-              index: start,
-              offset: 0,
-              len: 0,
-              deleted: false,
-              attrs: null,
-              formats: this._emitFormats()
-            })
-          }
-        } else {
-          const lo = math.max(i0, start)
-          const hi = math.min(i1, start + plen)
-          if (lo < hi) {
-            out.push({
-              content,
-              id: createID(item.id.client, item.id.clock + (lo - start)),
-              index: lo,
-              offset: lo - start,
-              len: hi - lo,
-              deleted: false,
-              attrs: null,
-              formats: this._emitFormats()
-            })
-          }
+      } else if (end > i0 && !item.deleted && content.isCountable()) {
+        const lo = Math.max(i0, start)
+        const hi = Math.min(i1, start + content.getLength())
+        if (lo < hi) {
+          out.push({
+            content,
+            id: createID(item.id.client, item.id.clock + (lo - start)),
+            index: lo,
+            offset: lo - start,
+            len: hi - lo,
+            deleted: false,
+            attrs: null,
+            formats: this._emitFormats()
+          })
         }
       }
-      if (end > i1) return out // range ends inside this item — stay parked at its left edge
-      // Item fully consumed — the boundary at `end` is the next item's left
-      // edge (at the tail, the last item's own left edge — `plantMarker`'s
-      // tail-anchor convention).
-      if (planting && ++stepsSincePlant >= READ_PLANT_GAP) {
+      if (end > i1) return out
+      if (end > i0) {
         const next = item.right
-        plantSearchMarker(parent, next === null ? item : next, next === null ? start : end, this.currentFormats)
-        stepsSincePlant = 0
+        maybePlant(next === null ? item : next, next === null ? start : end)
       }
       this.index = end
       this.p = item.right

@@ -1,7 +1,7 @@
 <script lang="ts" module>
 	import { mount, unmount } from 'svelte';
 	import type { Plugin } from '$lib/plugins.js';
-	import type { SuggestionBarOptions } from './suggestionsPlugin.js';
+	import { installSuggestions, type SuggestionBarOptions } from './suggestionsPlugin.js';
 	import Self from './SuggestionBars.svelte';
 
 	/**
@@ -13,12 +13,19 @@
 	 */
 	export const createSuggestionBarPlugin =
 		({ bar }: SuggestionBarOptions): Plugin =>
-		(edytor) => ({
-			onEdytorAttached: () => {
-				const bars = mount(Self, { target: edytor.overlay.layer!, props: { edytor, bar } });
-				return () => void unmount(bars);
-			}
-		});
+		(edytor) => {
+			const mountRanges = installSuggestions(edytor);
+			return {
+				onEdytorAttached: () => {
+					const offRanges = mountRanges();
+					const bars = mount(Self, { target: edytor.overlay.layer!, props: { edytor, bar } });
+					return () => {
+						offRanges?.();
+						void unmount(bars);
+					};
+				}
+			};
+		};
 </script>
 
 <script lang="ts">
@@ -97,9 +104,7 @@
 		data-edytor-suggestion-bar={suggestion.id}
 		data-status={suggestion.status}
 		contenteditable="false"
-		style:left={`${place?.left ?? 0}px`}
-		style:top={`${place?.top ?? 0}px`}
-		style:visibility={place ? undefined : 'hidden'}
+		style={`left:${place?.left ?? 0}px;top:${place?.top ?? 0}px${place ? '' : ';visibility:hidden'}`}
 	>
 		{@render bar(payload(suggestion))}
 	</div>

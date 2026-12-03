@@ -221,6 +221,8 @@ describe('document-lifetime sync for injected documents', () => {
 			props: {
 				value,
 				plugins: [richTextPlugin],
+				document: createDocument(),
+				ownDocument: true,
 				sync,
 				onReady: (instance: Edytor) => {
 					edytor = instance;

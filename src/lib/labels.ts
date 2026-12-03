@@ -184,6 +184,7 @@ export type TableLabels = {
 	/** The block menu's switches. */
 	headerRow: string;
 	headerColumn: string;
+	fullWidth: string;
 	/** The block menu's rows: at the row and column of the cell the caret was in (else the last ones). */
 	insertRowAbove: string;
 	insertRowBelow: string;
@@ -191,6 +192,7 @@ export type TableLabels = {
 	insertColumnRight: string;
 	deleteRow: string;
 	deleteColumn: string;
+	distributeColumns: string;
 	/** A column's resize band. */
 	resize: string;
 	/** A padded cell (a row showing none in a column): its first press creates it. */
@@ -329,11 +331,18 @@ export const richTextEnglish: RichTextLabels = /* @__PURE__ */ frozen({
 export const blockMenuEnglish: BlockMenuLabels = /* @__PURE__ */ frozen({
 	turnInto: 'Turn into',
 	color: 'Color',
-	colors: Object.fromEntries(
-		['Default', 'Gray', 'Brown', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple', 'Pink', 'Red'].map(
-			(name) => [name.toLowerCase(), name]
-		)
-	),
+	colors: {
+		default: 'Default',
+		gray: 'Gray',
+		brown: 'Brown',
+		orange: 'Orange',
+		yellow: 'Yellow',
+		green: 'Green',
+		blue: 'Blue',
+		purple: 'Purple',
+		pink: 'Pink',
+		red: 'Red'
+	},
 	colorText: (color) => `${color} text`,
 	colorBackground: (color) => `${color} background`,
 	copyLink: 'Copy link to block',
@@ -393,12 +402,14 @@ export const tableEnglish: TableLabels = /* @__PURE__ */ frozen({
 	table: 'Table',
 	headerRow: 'Header row',
 	headerColumn: 'Header column',
+	fullWidth: 'Full width',
 	insertRowAbove: 'Insert row above',
 	insertRowBelow: 'Insert row below',
 	insertColumnLeft: 'Insert column left',
 	insertColumnRight: 'Insert column right',
 	deleteRow: 'Delete row',
 	deleteColumn: 'Delete column',
+	distributeColumns: 'Distribute columns',
 	resize: 'Resize column',
 	emptyCell: 'Empty cell'
 });

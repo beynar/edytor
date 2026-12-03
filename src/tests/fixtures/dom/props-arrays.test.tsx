@@ -17,7 +17,9 @@ import type { Edytor } from '$lib/edytor.svelte.js';
 import type { Plugin } from '$lib/plugins.js';
 import type { JSONDoc } from '$lib/utils/json.js';
 import { propsPlugin } from '../../dom/PropsKind.svelte';
-import { flushDomUpdates, renderDomEdytor } from '../../dom/test.utils.js';
+import { flushDomUpdates, renderDomEdytor as _renderDomEdytor } from '../../dom/test.utils.js';
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) =>
+	_renderDomEdytor(jsx, { crdt: true, ...opts });
 import { richTextPlugin } from '$registry/edytor/chrome/plugins.js';
 
 const tasks = [

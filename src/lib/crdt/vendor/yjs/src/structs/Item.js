@@ -1,17 +1,11 @@
-import * as error from 'lib0-v14/error'
-import * as binary from 'lib0-v14/binary'
-
 import { AbstractStruct, addStructToIdSet } from '../structs/AbstractStruct.js'
 
 import { ID, createID, compareIDs, findRootTypeKey } from '../utils/ID.js'
 import { GC } from '../structs/GC.js'
 import { sortsBefore, pairedRole, markClass } from '../utils/marks.js' // YP13, YP21
 
-import * as math from 'lib0-v14/math' // YP20
-
 import {
   replaceStruct,
-  getItemCleanEnd,
   getItemCleanStart, // YP20
   findIndexSS, // YP20
   addChangedTypeToTransaction,
@@ -110,108 +104,38 @@ export class Item extends AbstractStruct {
      * bit4: mark - mark node as fast-search-marker
      * @type {number} byte
      */
-    this.info = this.content.isCountable() ? binary.BIT2 : 0
-    /**
-     * YP20: how many live hold records (`ContentHold`) name this item. A
-     * held item reads as deleted; the count is local, never encoded (each
-     * replica counts the records it integrated).
-     * @type {number}
-     */
+    this.info = this.content.isCountable() ? 2 : 0
     this.holds = 0
-    /**
-     * YP22: the live move records (`ContentMove`) naming this item, the
-     * strongest first — the greatest `(priority, client, clock)` — or `null`.
-     * The first is its mover: the item shows there, hidden at home. Local,
-     * never encoded.
-     * @type {Array<Item>|null}
-     */
+    /** @type {Array<Item>|null} */
     this.movers = null
   }
 
-  /**
-   * This is used to mark the item as an indexed fast-search marker
-   *
-   * @type {boolean}
-   */
+  /** @type {boolean} */
   set marker (isMarked) {
-    if (((this.info & binary.BIT4) > 0) !== isMarked) {
-      this.info ^= binary.BIT4
-    }
+    if (((this.info & 8) > 0) !== isMarked) this.info ^= 8
   }
 
-  get marker () {
-    return (this.info & binary.BIT4) > 0
-  }
-
-  /**
-   * If true, do not garbage collect this Item.
-   */
-  get keep () {
-    return (this.info & binary.BIT1) > 0
-  }
+  get marker () { return (this.info & 8) > 0 }
+  get keep () { return (this.info & 1) > 0 }
 
   set keep (doKeep) {
-    if (this.keep !== doKeep) {
-      this.info ^= binary.BIT1
-    }
+    if (this.keep !== doKeep) this.info ^= 1
   }
 
-  get countable () {
-    return (this.info & binary.BIT2) > 0
-  }
+  get countable () { return (this.info & 2) > 0 }
+  get deleted () { return (this.info & 4) > 0 || this.holds > 0 || this.movers !== null }
+  get gone () { return (this.info & 4) > 0 || this.holds > 0 }
+  /** @type {Item|null} */
+  get mover () { return this.movers === null ? null : this.movers[0] }
+  get removed () { return (this.info & 4) > 0 }
 
-  /**
-   * Whether this item is hidden at home: removed, held by a live hold record
-   * (YP20), or moved by a live move record (YP22: it shows at its mover).
-   * @type {Boolean}
-   */
-  get deleted () {
-    return (this.info & binary.BIT3) > 0 || this.holds > 0 || this.movers !== null
-  }
-
-  /**
-   * Whether this item shows nowhere: removed or held (YP22; a moved item
-   * shows at its mover).
-   * @type {Boolean}
-   */
-  get gone () {
-    return (this.info & binary.BIT3) > 0 || this.holds > 0
-  }
-
-  /**
-   * YP22: the live move record this item shows at (the strongest of
-   * `movers`), or `null` at home.
-   * @type {Item|null}
-   */
-  get mover () {
-    return this.movers === null ? null : this.movers[0]
-  }
-
-  /**
-   * Whether the engine deleted this item (the delete set's fact; YP20: a held
-   * item is hidden, not removed).
-   * @type {Boolean}
-   */
-  get removed () {
-    return (this.info & binary.BIT3) > 0
-  }
-
-  markDeleted () {
-    this.info |= binary.BIT3
-  }
+  markDeleted () { this.info |= 4 }
 
   /**
    * @param {Transaction} transaction
-   * @param {number} offset
+   * @param {number} _offset
    */
-  integrate (transaction, offset) {
-    if (offset > 0) {
-      this.id.clock += offset
-      this.left = getItemCleanEnd(transaction, transaction.doc.store, createID(this.id.client, this.id.clock - 1))
-      this.origin = this.left.lastId
-      this.content = this.content.splice(offset)
-      this.length -= offset
-    }
+  integrate (transaction, _offset) {
 
     if (this.parent) {
       if ((!this.left && (!this.right || this.right.left !== null)) || (this.left && this.left.right !== this.right)) {
@@ -425,7 +349,7 @@ export class Item extends AbstractStruct {
    */
   gc (tr, parentGCd) {
     if (!this.removed) { // YP20
-      throw error.unexpectedCase()
+      throw new Error('Unexpected case')
     }
     this.content.gc(tr)
     if (parentGCd) {
@@ -515,419 +439,147 @@ export class Item extends AbstractStruct {
     const rightOrigin = this.rightOrigin
     const parentSub = this.parentSub
     const parent = /** @type {any} */ (this.parent)
-    // YP27: an item written with its parent says in bit 5 whether the parent is
-    // a root (its name follows) or an item (its id follows): no parentInfo column
-    const named = origin === null && rightOrigin === null && (parent.constructor === String || parent._item === null)
-    const info = (this.content.getRef() & binary.BITS4) | // YP27: content refs fit four bits
-      (origin === null ? 0 : binary.BIT8) | // origin is defined
-      (rightOrigin === null ? 0 : binary.BIT7) | // right origin is defined
-      (parentSub === null ? 0 : binary.BIT6) | // parentSub is non-null
-      (named ? binary.BIT5 : 0) // YP27: the parent is a root, by name
+    const hasOrigin = origin !== null
+    const hasRight = rightOrigin !== null
+    const sameLeft = hasOrigin && origin.client === encoder._lClient
+    const named = !hasOrigin && !hasRight && (parent.constructor === String || parent._item === null)
+    const info = (/** @type {any} */ (this.content).getRef() & 15) |
+      (hasOrigin ? 128 : 0) |
+      (hasRight ? 64 : 0) |
+      (hasOrigin || hasRight ? (sameLeft ? 32 : 0) : (parentSub === null ? 0 : 32) | (named ? 16 : 0))
     encoder.writeInfo(info)
-    if (origin !== null) {
-      encoder.writeLeftID(origin)
-    }
-    if (rightOrigin !== null) {
-      encoder.writeRightID(rightOrigin)
-    }
+    if (hasOrigin) encoder.writeLeftID(origin, sameLeft)
+    if (hasRight) encoder.writeRightID(rightOrigin)
     if (origin === null && rightOrigin === null) {
       if (named) {
-        // a root's name (a string parent: an edge case of differential updates)
-        encoder.writeKey(parent.constructor === String ? /** @type {string} */ (parent) : findRootTypeKey(parent)) // YP24
+        encoder.writeKey(parent.constructor === String ? /** @type {string} */ (parent) : findRootTypeKey(parent))
       } else if (parent.constructor === ID) {
         encoder.writeLeftID(parent)
       } else if (parent._item) {
         encoder.writeLeftID(parent._item.id)
       } else {
-        error.unexpectedCase()
+        throw new Error('Unexpected case')
       }
-      if (parentSub !== null) {
-        encoder.writeKey(parentSub) // YP24
-      }
+      if (parentSub !== null) encoder.writeKey(parentSub)
     }
-    this.content.write(encoder, offset, offsetEnd, this) // YP25: a format item reads its own id
-  }
-
-  get ref () {
-    return this.content.getRef()
+    /** @type {any} */ (this.content).write(encoder, offset, offsetEnd, this)
   }
 }
 
-/**
- * @type {true}
- */
+/** @type {true} */
 Item.prototype.isItem = true
 
-/**
- * Do not implement this class!
- */
 export class AbstractContent {
-  /**
-   * @return {number}
-   */
-  getLength () {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @return {Array<any>}
-   */
-  getContent () {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * Should return false if this Item is some kind of meta information
-   * (e.g. format information).
-   *
-   * * Whether this Item should be addressable via `yarray.get(i)`
-   * * Whether this Item should be counted when computing yarray.length
-   *
-   * @return {boolean}
-   */
-  isCountable () {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @return {AbstractContent}
-   */
-  copy () {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @param {number} _offset
-   * @return {AbstractContent}
-   */
-  splice (_offset) {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @param {AbstractContent} _right
-   * @return {boolean}
-   */
-  mergeWith (_right) {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @param {Transaction} _transaction
-   * @param {Item} _item
-   */
-  integrate (_transaction, _item) {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @param {Transaction} _transaction
-   * @param {Item} [_item] the item deleted (YP22: a move record reads it)
-   */
-  delete (_transaction, _item) {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @param {Transaction} _transaction
-   */
-  gc (_transaction) {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @param {UpdateEncoder} _encoder
-   * @param {number} _offset
-   * @param {number} _offsetEnd
-   * @param {Item} [_item] the item written (YP25: a format item reads its id)
-   */
-  write (_encoder, _offset, _offsetEnd, _item) {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @return {1|2|3|4|5|6|7|8|9|11|12|13}
-   */
-  getRef () { // YP20: 11, a hold record; YP22: 12, a move record; YP29: 13, a collected mark's class
-    throw error.methodUnimplemented()
-  }
+  /** @return {number} */
+  getLength () { return 1 }
+  /** @return {Array<any>} */
+  getContent () { return [] }
+  /** @return {boolean} */
+  isCountable () { return true }
+  /** @param {number} _offset @return {AbstractContent} */
+  splice (_offset) { throw new Error('Method unimplemented') }
+  /** @param {AbstractContent} _right @return {boolean} */
+  mergeWith (_right) { return false }
+  /** @param {Transaction} _transaction @param {Item} _item */
+  integrate (_transaction, _item) {}
+  /** @param {Transaction} _transaction @param {Item} [_item] */
+  delete (_transaction, _item) {}
+  /** @param {Transaction} _transaction */
+  gc (_transaction) {}
 }
 
-export class ContentAny {
-  /**
-   * @param {Array<any>} arr
-   */
+export class ContentAny extends AbstractContent {
+  /** @param {Array<any>} arr */
   constructor (arr) {
-    /**
-     * @type {Array<any>}
-     */
+    super()
+    /** @type {Array<any>} */
     this.arr = arr
-    // YP15: no development-mode deep freeze (a Uint8Array value cannot be frozen)
   }
 
-  /**
-   * @return {number}
-   */
-  getLength () {
-    return this.arr.length
-  }
+  getLength () { return this.arr.length }
+  getContent () { return this.arr }
+  copy () { return new ContentAny(this.arr) }
 
-  /**
-   * @return {Array<any>}
-   */
-  getContent () {
-    return this.arr
-  }
-
-  /**
-   * @return {boolean}
-   */
-  isCountable () {
-    return true
-  }
-
-  /**
-   * @return {ContentAny}
-   */
-  copy () {
-    return new ContentAny(this.arr)
-  }
-
-  /**
-   * @param {number} offset
-   * @return {ContentAny}
-   */
+  /** @param {number} offset */
   splice (offset) {
     const right = new ContentAny(this.arr.slice(offset))
     this.arr = this.arr.slice(0, offset)
     return right
   }
 
-  /**
-   * @param {ContentAny} right
-   * @return {boolean}
-   */
+  /** @param {ContentAny} right */
   mergeWith (right) {
     this.arr = this.arr.concat(right.arr)
     return true
   }
 
-  /**
-   * @param {Transaction} _transaction
-   * @param {Item} _item
-   */
-  integrate (_transaction, _item) {}
-  /**
-   * @param {Transaction} _transaction
-   */
-  delete (_transaction) {}
-  /**
-   * @param {Transaction} _tr
-   */
-  gc (_tr) {}
-  /**
-   * @param {UpdateEncoder} encoder
-   * @param {number} offset
-   * @param {number} offsetEnd
-   */
+  /** @param {UpdateEncoder} encoder @param {number} offset @param {number} offsetEnd */
   write (encoder, offset, offsetEnd) {
     const end = this.arr.length - offsetEnd
     encoder.writeLen(end - offset)
-    for (let i = offset; i < end; i++) {
-      const c = this.arr[i]
-      encoder.writeAny(c)
-    }
+    for (let i = offset; i < end; i++) encoder.writeAny(this.arr[i])
   }
 
-  /**
-   * @return {8}
-   */
-  getRef () {
-    return 8
-  }
+  /** @return {8} */
+  getRef () { return 8 }
 }
 
-export class ContentBinary {
-  /**
-   * @param {Uint8Array} content
-   */
+export class ContentBinary extends AbstractContent {
+  /** @param {Uint8Array} content */
   constructor (content) {
+    super()
     this.content = content
   }
 
-  /**
-   * @return {number}
-   */
-  getLength () {
-    return 1
-  }
-
-  /**
-   * @return {Array<any>}
-   */
-  getContent () {
-    return [this.content]
-  }
-
-  /**
-   * @return {boolean}
-   */
-  isCountable () {
-    return true
-  }
-
-  /**
-   * @return {ContentBinary}
-   */
-  copy () {
-    return new ContentBinary(this.content)
-  }
-
-  /**
-   * @param {number} _offset
-   * @return {ContentBinary}
-   */
-  splice (_offset) {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @param {ContentBinary} _right
-   * @return {boolean}
-   */
-  mergeWith (_right) {
-    return false
-  }
-
-  /**
-   * @param {Transaction} _transaction
-   * @param {Item} _item
-   */
-  integrate (_transaction, _item) {}
-  /**
-   * @param {Transaction} _transaction
-   */
-  delete (_transaction) {}
-  /**
-   * @param {Transaction} _tr
-   */
-  gc (_tr) {}
-  /**
-   * @param {UpdateEncoder} encoder
-   * @param {number} _offset
-   * @param {number} _offsetEnd
-   */
-  write (encoder, _offset, _offsetEnd) {
-    encoder.writeBuf(this.content)
-  }
-
-  /**
-   * @return {3}
-   */
-  getRef () {
-    return 3
-  }
+  getContent () { return [this.content] }
+  copy () { return new ContentBinary(this.content) }
+  /** @param {UpdateEncoder} encoder */
+  write (encoder) { encoder.writeBuf(this.content) }
+  /** @return {3} */
+  getRef () { return 3 }
 }
 
-export class ContentDeleted {
-  /**
-   * @param {number} len
-   * @param {number} [cls] YP29: a collected mark's or claim's sort class
-   */
+export class ContentDeleted extends AbstractContent {
+  /** @param {number} len @param {number} [cls] */
   constructor (len, cls) {
+    super()
     this.len = len
-    /**
-     * YP29: what a collected paired mark item or claim item keeps, for each
-     * of its units: its sort class (`markClass`: `0` a left-side mark, `2` a
-     * right-side one, `3` a claim), which orders concurrent inserts at its
-     * origin on every replica (`undefined`: none, any other deleted content).
-     *
-     * @type {number|undefined}
-     */
+    /** @type {number|undefined} */
     this.cls = cls
   }
 
-  /**
-   * @return {number}
-   */
-  getLength () {
-    return this.len
-  }
+  getLength () { return this.len }
+  isCountable () { return this.cls === 3 }
+  copy () { return new ContentDeleted(this.len, this.cls) }
 
-  /**
-   * @return {Array<any>}
-   */
-  getContent () {
-    return []
-  }
-
-  /**
-   * @return {boolean}
-   */
-  isCountable () {
-    return this.cls === 3 // YP29: a claim is a unit of its text
-  }
-
-  /**
-   * @return {ContentDeleted}
-   */
-  copy () {
-    return new ContentDeleted(this.len, this.cls)
-  }
-
-  /**
-   * @param {number} offset
-   * @return {ContentDeleted}
-   */
+  /** @param {number} offset */
   splice (offset) {
     const right = new ContentDeleted(this.len - offset, this.cls)
     this.len = offset
     return right
   }
 
-  /**
-   * @param {ContentDeleted} right
-   * @return {boolean}
-   */
+  /** @param {ContentDeleted} right */
   mergeWith (right) {
-    if (right.cls !== this.cls) return false // YP29
+    if (right.cls !== this.cls) return false
     this.len += right.len
     return true
   }
 
-  /**
-   * @param {Transaction} transaction
-   * @param {Item} item
-   */
+  /** @param {Transaction} transaction @param {Item} item */
   integrate (transaction, item) {
     transaction.deleteSet.add(item.id.client, item.id.clock, this.len)
     item.markDeleted()
   }
 
-  /**
-   * @param {Transaction} _transaction
-   */
-  delete (_transaction) {}
-  /**
-   * @param {Transaction} _tr
-   */
-  gc (_tr) {}
-  /**
-   * @param {UpdateEncoder} encoder
-   * @param {number} offset
-   * @param {number} offsetEnd
-   */
+  /** @param {UpdateEncoder} encoder @param {number} offset @param {number} offsetEnd */
   write (encoder, offset, offsetEnd) {
     const len = this.len - offset - offsetEnd
-    encoder.writeLen(this.cls === undefined ? len : len * 4 + this.cls) // YP29
+    encoder.writeLen(this.cls === undefined ? len : len * 4 + this.cls)
   }
 
-  /**
-   * @return {1|13}
-   */
-  getRef () {
-    return this.cls === undefined ? 1 : 13 // YP29: 13, a collected mark or claim
-  }
+  /** @return {1|13} */
+  getRef () { return this.cls === undefined ? 1 : 13 }
 }
 
 // YP20 begin (edytor fork: hold records — see UPSTREAM.md YP20)
@@ -949,7 +601,7 @@ const logItem = (tr, kind, item, len, mark = true) => {
   const log = tr.log
   const n = log.length
   const { client, clock } = item.id
-  if (log[n - 4] === kind && log[n - 3] === client && log[n - 2] + math.abs(log[n - 1]) === clock && log[n - 1] * len > 0) log[n - 1] += len
+  if (log[n - 4] === kind && log[n - 3] === client && log[n - 2] + Math.abs(log[n - 1]) === clock && log[n - 1] * len > 0) log[n - 1] += len
   else if (len !== 0) log.push(kind, client, clock, len)
   if (mark) addChangedTypeToTransaction(tr, /** @type {YNode} */ (item.parent), item.parentSub)
 }
@@ -1034,10 +686,10 @@ const holdRange = (tr, client, clock, len, delta, record = null) => {
   const structs = /** @type {Array<GC|Item>} */ (store.clients.get(client))
   const end = clock + len
   const state = store.getClock(client)
-  if (end > state) pendHold(store, client, math.max(clock, state), end, delta)
-  for (let k = clock; k < math.min(end, state);) {
+  if (end > state) pendHold(store, client, Math.max(clock, state), end, delta)
+  for (let k = clock; k < Math.min(end, state);) {
     let struct = structs[findIndexSS(structs, k)]
-    const to = math.min(struct.id.clock + struct.length, end)
+    const to = Math.min(struct.id.clock + struct.length, end)
     if (struct.isItem) {
       if (struct.id.clock < k) struct = getItemCleanStart(tr, createID(client, k))
       if (struct.id.clock + struct.length > to) getItemCleanStart(tr, createID(client, to))
@@ -1087,99 +739,51 @@ const writeIds = (encoder, ids, from, to) => {
  * integrates at once; what it names that has not arrived takes its hold when
  * it does (`applyPending`).
  */
-export class ContentHold {
-  /**
-   * @param {Array<number>} ids
-   */
+export class ContentHold extends AbstractContent {
+  /** @param {Array<number>} ids */
   constructor (ids) {
+    super()
     this.ids = ids
   }
 
-  /**
-   * @return {number}
-   */
-  getLength () {
-    return this.ids.length / 3
-  }
-
-  /**
-   * @return {Array<any>}
-   */
+  getLength () { return this.ids.length / 3 }
   getContent () {
     const out = []
     for (let i = 0; i < this.ids.length; i += 3) out.push(this.ids.slice(i, i + 3))
     return out
   }
+  copy () { return new ContentHold(this.ids) }
 
-  /**
-   * @return {boolean}
-   */
-  isCountable () {
-    return true
-  }
-
-  /**
-   * @return {ContentHold}
-   */
-  copy () {
-    return new ContentHold(this.ids)
-  }
-
-  /**
-   * @param {number} offset
-   * @return {ContentHold}
-   */
+  /** @param {number} offset */
   splice (offset) {
     const right = new ContentHold(this.ids.slice(offset * 3))
     this.ids = this.ids.slice(0, offset * 3)
     return right
   }
 
-  /**
-   * @param {ContentHold} right
-   * @return {boolean}
-   */
+  /** @param {ContentHold} right */
   mergeWith (right) {
     this.ids = this.ids.concat(right.ids)
     return true
   }
 
-  /**
-   * @param {Transaction} transaction
-   * @param {Item} item
-   */
+  /** @param {Transaction} transaction @param {Item} item */
   integrate (transaction, item) {
-    if (holding(item)) holdIds(transaction, this.ids, 1) // YP31
+    if (holding(item)) holdIds(transaction, this.ids, 1)
   }
 
-  /**
-   * @param {Transaction} transaction
-   * @param {Item} item
-   */
+  /** @param {Transaction} transaction @param {Item} item */
   delete (transaction, item) {
-    if (holding(item)) holdIds(transaction, this.ids, -1) // YP31
+    if (holding(item)) holdIds(transaction, this.ids, -1)
   }
 
-  /**
-   * @param {Transaction} _tr
-   */
-  gc (_tr) {}
-
-  /**
-   * @param {UpdateEncoder} encoder
-   * @param {number} offset
-   * @param {number} offsetEnd
-   */
+  /** @param {UpdateEncoder} encoder @param {number} offset @param {number} offsetEnd */
   write (encoder, offset, offsetEnd) {
     writeIds(encoder, this.ids, offset * 3, this.ids.length - offsetEnd * 3)
   }
 
-  /**
-   * @return {11}
-   */
-  getRef () {
-    return 11
-  }
+  /** @return {11} */
+  getRef () { return 11 }
 }
 // YP20 end
 
@@ -1282,15 +886,16 @@ export const applyPending = (tr, clients) => {
  * replicas converge in any order. The record's item is the one integrating
  * or deleting it (it is what the units' `movers` hold).
  */
-export class ContentMove {
+export class ContentMove extends AbstractContent {
   /**
    * @param {number} priority
    * @param {number} side
    * @param {Array<number>} ids
-   * @param {number} [part] the writer's order among the records standing at one unit (0–7)
-   * @param {Array<ID>|null} [at] the chain the record stands at, outermost first (`null`: the first unit it names)
+   * @param {number} [part]
+   * @param {Array<ID>|null} [at]
    */
   constructor (priority, side, ids, part = 0, at = null) {
+    super()
     this.priority = priority
     this.side = side
     this.ids = ids
@@ -1298,82 +903,23 @@ export class ContentMove {
     this.at = at
   }
 
-  /**
-   * @return {number}
-   */
-  getLength () {
-    return 1
-  }
+  getContent () { return [this] }
+  copy () { return new ContentMove(this.priority, this.side, this.ids, this.part, this.at) }
 
-  /**
-   * @return {Array<any>}
-   */
-  getContent () {
-    return [this]
-  }
-
-  /**
-   * @return {boolean}
-   */
-  isCountable () {
-    return true
-  }
-
-  /**
-   * @return {ContentMove}
-   */
-  copy () {
-    return new ContentMove(this.priority, this.side, this.ids, this.part, this.at)
-  }
-
-  /**
-   * @param {number} _offset
-   * @return {ContentMove}
-   */
-  splice (_offset) {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @param {ContentMove} _right
-   * @return {boolean}
-   */
-  mergeWith (_right) {
-    return false
-  }
-
-  /**
-   * @param {Transaction} transaction
-   * @param {Item} item
-   */
+  /** @param {Transaction} transaction @param {Item} item */
   integrate (transaction, item) {
     const doc = /** @type {any} */ (transaction.doc)
-    // A peer's record raises the clock; this writer's own leave it, so its
-    // next records stay level with these until it sees a peer's.
     if (!transaction.local && this.priority > doc._clock) doc._clock = this.priority
     holdIds(transaction, this.ids, 1, item)
   }
 
-  /**
-   * @param {Transaction} transaction
-   * @param {Item} item
-   */
+  /** @param {Transaction} transaction @param {Item} item */
   delete (transaction, item) {
     holdIds(transaction, this.ids, -1, item)
   }
 
-  /**
-   * @param {Transaction} _tr
-   */
-  gc (_tr) {}
-
-  /**
-   * @param {UpdateEncoder} encoder
-   * @param {number} _offset
-   * @param {number} _offsetEnd
-   */
-  write (encoder, _offset, _offsetEnd) {
-    // One varint: the priority, whether an anchor chain follows, the part, the side.
+  /** @param {UpdateEncoder} encoder */
+  write (encoder) {
     encoder.writeLen(this.priority * 32 + (this.at === null ? 0 : 16) + this.part * 2 + this.side)
     if (this.at !== null) {
       encoder.writeLen(this.at.length)
@@ -1382,12 +928,8 @@ export class ContentMove {
     writeIds(encoder, this.ids, 0, this.ids.length)
   }
 
-  /**
-   * @return {12}
-   */
-  getRef () {
-    return 12
-  }
+  /** @return {12} */
+  getRef () { return 12 }
 }
 // YP22 end
 
@@ -1425,7 +967,7 @@ const writeFormatValue = (encoder, content, item) => {
     encoder.writeLen(v[4] | (own ? 2 : 0) | tail)
     encoder.writeLen(v[1])
     if (!own) encoder.writeLeftID(createID(v[2], v[3]))
-    if (tail === 0) encoder.writeJSON(v[0])
+    if (tail === 0) encoder.writeAny(v[0])
   } else if (role === 1 && Array.isArray(v) && v.length === 3 && natural(v[0]) && natural(v[1]) && (v[2] === 0 || v[2] === 1)) {
     const near = item !== undefined && v[0] === item.id.client && v[1] <= item.id.clock
     encoder.writeLen(v[2] | (near ? 2 : 0))
@@ -1433,7 +975,7 @@ const writeFormatValue = (encoder, content, item) => {
     else encoder.writeLeftID(createID(v[0], v[1]))
   } else {
     encoder.writeLen(16)
-    encoder.writeJSON(v)
+    encoder.writeAny(v)
   }
 }
 
@@ -1447,84 +989,34 @@ const writeFormatValue = (encoder, content, item) => {
  */
 export const readFormatValue = (decoder, key, id) => {
   const flags = decoder.readLen()
-  if ((flags & 16) !== 0) return decoder.readJSON()
+  if ((flags & 16) !== 0) return decoder.readAny()
   const side = flags & 1
   const role = pairedRole({ key })
   if (role === 0) {
     const l = decoder.readLen()
     const at = (flags & 2) !== 0 ? id : decoder.readLeftID()
-    const v = (flags & 4) !== 0 ? true : (flags & 8) !== 0 ? null : decoder.readJSON()
+    const v = (flags & 4) !== 0 ? true : (flags & 8) !== 0 ? null : decoder.readAny()
     return [v, l, at.client, at.clock, side]
   }
-  if (role !== 1) error.unexpectedCase()
+  if (role !== 1) throw new Error('Unexpected case')
   const at = (flags & 2) !== 0 ? createID(id.client, id.clock - decoder.readLen()) : decoder.readLeftID()
   return [at.client, at.clock, side]
 }
 // YP25 end
 
-export class ContentFormat {
-  /**
-   * @param {string} key
-   * @param {Object} value
-   */
+export class ContentFormat extends AbstractContent {
+  /** @param {string} key @param {Object} value */
   constructor (key, value) {
+    super()
     this.key = key
     this.value = value
   }
 
-  /**
-   * @return {number}
-   */
-  getLength () {
-    return 1
-  }
+  isCountable () { return false }
+  copy () { return new ContentFormat(this.key, this.value) }
 
-  /**
-   * @return {Array<any>}
-   */
-  getContent () {
-    return []
-  }
-
-  /**
-   * @return {boolean}
-   */
-  isCountable () {
-    return false
-  }
-
-  /**
-   * @return {ContentFormat}
-   */
-  copy () {
-    return new ContentFormat(this.key, this.value)
-  }
-
-  /**
-   * @param {number} _offset
-   * @return {ContentFormat}
-   */
-  splice (_offset) {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @param {ContentFormat} _right
-   * @return {boolean}
-   */
-  mergeWith (_right) {
-    return false
-  }
-
-  /**
-   * @param {Transaction} _transaction
-   * @param {Item} item
-   */
-  integrate (_transaction, item) {
-    // Format items are non-countable: no marker index shifts (YP4).
-    // YP13: a paired mark's start carries its Lamport timestamp; the document
-    // keeps the greatest it saw (YP22: one clock with the move records), so the
-    // next mark or move it writes wins over it.
+  /** @param {Transaction} _transaction @param {Item} _item */
+  integrate (_transaction, _item) {
     if (pairedRole(this) === 0) {
       const doc = /** @type {any} */ (_transaction.doc)
       const l = /** @type {Array<any>} */ (this.value)[1]
@@ -1532,74 +1024,27 @@ export class ContentFormat {
     }
   }
 
-  /**
-   * @param {Transaction} _transaction
-   */
-  delete (_transaction) {}
-  /**
-   * @param {Transaction} _tr
-   */
-  gc (_tr) {}
-  /**
-   * @param {UpdateEncoder} encoder
-   * @param {number} _offset
-   * @param {number} _offsetEnd
-   * @param {Item} [item] YP25: the item, whose id a mark's operation id usually is
-   */
+  /** @param {UpdateEncoder} encoder @param {number} _offset @param {number} _offsetEnd @param {Item} [item] */
   write (encoder, _offset, _offsetEnd, item) {
     encoder.writeKey(this.key)
-    writeFormatValue(encoder, this, item) // YP25
+    writeFormatValue(encoder, this, item)
   }
 
-  /**
-   * @return {6}
-   */
-  getRef () {
-    return 6
-  }
+  /** @return {6} */
+  getRef () { return 6 }
 }
 
-/**
- * @private
- */
-export class ContentString {
-  /**
-   * @param {string} str
-   */
+export class ContentString extends AbstractContent {
+  /** @param {string} str */
   constructor (str) {
-    /**
-     * @type {string}
-     */
+    super()
+    /** @type {string} */
     this.str = str
   }
 
-  /**
-   * @return {number}
-   */
-  getLength () {
-    return this.str.length
-  }
-
-  /**
-   * @return {Array<any>}
-   */
-  getContent () {
-    return this.str.split('')
-  }
-
-  /**
-   * @return {boolean}
-   */
-  isCountable () {
-    return true
-  }
-
-  /**
-   * @return {ContentString}
-   */
-  copy () {
-    return new ContentString(this.str)
-  }
+  getLength () { return this.str.length }
+  getContent () { return this.str.split('') }
+  copy () { return new ContentString(this.str) }
 
   /**
    * @param {number} offset
@@ -1622,43 +1067,19 @@ export class ContentString {
     return right
   }
 
-  /**
-   * @param {ContentString} right
-   * @return {boolean}
-   */
+  /** @param {ContentString} right */
   mergeWith (right) {
     this.str += right.str
     return true
   }
 
-  /**
-   * @param {Transaction} _transaction
-   * @param {Item} _item
-   */
-  integrate (_transaction, _item) {}
-  /**
-   * @param {Transaction} _transaction
-   */
-  delete (_transaction) {}
-  /**
-   * @param {Transaction} _tr
-   */
-  gc (_tr) {}
-  /**
-   * @param {UpdateEncoder} encoder
-   * @param {number} offset
-   * @param {number} offsetEnd
-   */
+  /** @param {UpdateEncoder} encoder @param {number} offset @param {number} offsetEnd */
   write (encoder, offset, offsetEnd) {
     encoder.writeString((offset === 0 && offsetEnd === 0) ? this.str : this.str.slice(offset, this.str.length - offsetEnd))
   }
 
-  /**
-   * @return {4}
-   */
-  getRef () {
-    return 4
-  }
+  /** @return {4} */
+  getRef () { return 4 }
 }
 
 export const YArrayRefID = 0
@@ -1669,102 +1090,37 @@ export const YXmlFragmentRefID = 4
 export const YXmlHookRefID = 5
 export const YXmlTextRefID = 6
 
-/**
- * @private
- */
-export class ContentType {
-  /**
-   * @param {import('../ynode.js').YNode} type
-   */
+export class ContentType extends AbstractContent {
+  /** @param {import('../ynode.js').YNode} type */
   constructor (type) {
-    /**
-     * @type {import('../ynode.js').YNode}
-     */
+    super()
+    /** @type {import('../ynode.js').YNode} */
     this.type = type
   }
 
-  /**
-   * @return {number}
-   */
-  getLength () {
-    return 1
-  }
+  getContent () { return [this.type] }
+  copy () { return new ContentType(this.type._copy()) }
 
-  /**
-   * @return {Array<any>}
-   */
-  getContent () {
-    return [this.type]
-  }
-
-  /**
-   * @return {boolean}
-   */
-  isCountable () {
-    return true
-  }
-
-  /**
-   * @return {ContentType}
-   */
-  copy () {
-    return new ContentType(this.type._copy())
-  }
-
-  /**
-   * @param {number} _offset
-   * @return {ContentType}
-   */
-  splice (_offset) {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @param {ContentType} _right
-   * @return {boolean}
-   */
-  mergeWith (_right) {
-    return false
-  }
-
-  /**
-   * @param {Transaction} transaction
-   * @param {Item} item
-   */
+  /** @param {Transaction} transaction @param {Item} item */
   integrate (transaction, item) {
     this.type._integrate(transaction.doc, item)
   }
 
-  /**
-   * @param {Transaction} transaction
-   */
+  /** @param {Transaction} transaction */
   delete (transaction) {
     let item = this.type._start
     while (item !== null) {
-      if (!item.removed) { // YP20: a held child goes with its node
-        item.delete(transaction)
-      } else if (!transaction.insertSet.hasId(item.id)) {
-        // This will be gc'd later and we want to merge it if possible
-        // We try to merge all deleted items after each transaction,
-        // but we have no knowledge about that this needs to be merged
-        // since it is not in transaction.ds. Hence we add it to transaction._mergeStructs
-        transaction._mergeStructs.push(item)
-      }
+      if (!item.removed) item.delete(transaction)
+      else if (!transaction.insertSet.hasId(item.id)) transaction._mergeStructs.push(item)
       item = item.right
     }
     this.type._map.forEach(item => {
-      if (!item.removed) { // YP20
-        item.delete(transaction)
-      } else if (!transaction.insertSet.hasId(item.id)) {
-        // same as above
-        transaction._mergeStructs.push(item)
-      }
+      if (!item.removed) item.delete(transaction)
+      else if (!transaction.insertSet.hasId(item.id)) transaction._mergeStructs.push(item)
     })
   }
 
-  /**
-   * @param {Transaction} tr
-   */
+  /** @param {Transaction} tr */
   gc (tr) {
     let item = this.type._start
     while (item !== null) {
@@ -1781,19 +1137,8 @@ export class ContentType {
     this.type._map = new Map()
   }
 
-  /**
-   * @param {UpdateEncoder} encoder
-   * @param {number} _offset
-   * @param {number} _offsetEnd
-   */
-  write (encoder, _offset, _offsetEnd) {
-    this.type._write(encoder)
-  }
-
-  /**
-   * @return {7}
-   */
-  getRef () {
-    return 7
-  }
+  /** @param {UpdateEncoder} encoder */
+  write (encoder) { this.type._write(encoder) }
+  /** @return {7} */
+  getRef () { return 7 }
 }

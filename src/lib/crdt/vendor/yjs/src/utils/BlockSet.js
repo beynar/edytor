@@ -1,18 +1,12 @@
-import * as decoding from 'lib0-v14/decoding'
-import * as binary from 'lib0-v14/binary'
-import * as map from 'lib0-v14/map'
-import * as array from 'lib0-v14/array'
-import * as math from 'lib0-v14/math'
-import * as encoding from 'lib0-v14/encoding'
-import * as number from 'lib0-v14/number'
+import * as decoding from './bin.js'
+import * as encoding from './bin.js'
 
 import { createID, ID } from './ID.js'
 import { Item } from '../structs/Item.js'
 import { readItemContent } from '../ynode.js'
-import { findIndexCleanStart } from './transaction-helpers.js'
+import { findIndexCleanStart, splitStruct } from './transaction-helpers.js'
 import { Skip } from '../structs/Skip.js'
-import { createIdSet, IdRange } from './ids.js'
-import { sliceStruct } from './updates.js'
+import { IdRange, descEntries } from './ids.js'
 import { GC } from '../structs/GC.js'
 import { writeStructs } from './encoding-helpers.js'
 
@@ -28,51 +22,42 @@ export const readBlockSet = (decoder) => {
   const numOfStateUpdates = decoding.readVarUint(decoder.restDecoder)
   for (let i = 0; i < numOfStateUpdates; i++) {
     const numberOfBlocks = decoding.readVarUint(decoder.restDecoder)
-    /**
-     * @type {Array<GC|Item|Skip>}
-     */
-    const refs = new Array(numberOfBlocks)
+    if (numberOfBlocks > decoder.restDecoder.arr.length - decoder.restDecoder.pos) {
+      throw new Error('Unexpected end of array')
+    }
+    /** @type {Array<GC|Item|Skip>} */
+    const refs = []
     const client = decoder.readClient()
     let clock = decoding.readVarUint(decoder.restDecoder)
     clientRefs.clients.set(client, new BlockRange(refs))
-    for (let i = 0; i < numberOfBlocks; i++) {
+    for (let j = 0; j < numberOfBlocks; j++) {
       const info = decoder.readInfo()
-      switch (binary.BITS4 & info) { // YP27: content refs fit four bits
+      switch (15 & info) { // YP27: content refs fit four bits
         case 0: { // GC
           const len = decoder.readLen()
-          refs[i] = new GC(createID(client, clock), len)
+          refs.push(new GC(createID(client, clock), len))
           clock += len
           break
         }
-        case 10: { // Skip Block (nothing to apply)
-          // @todo we could reduce the amount of checks by adding Skip block to clientRefs so we know that something is missing.
+        case 10: { // Skip Block
           const len = decoding.readVarUint(decoder.restDecoder)
-          refs[i] = new Skip(createID(client, clock), len)
+          refs.push(new Skip(createID(client, clock), len))
           clock += len
           break
         }
         default: { // Item with content
-          /**
-           * The optimized implementation doesn't use any variables because inlining variables is faster.
-           * Below a non-optimized version is shown that implements the basic algorithm with
-           * a few comments
-           */
-          const cantCopyParentInfo = (info & (binary.BIT7 | binary.BIT8)) === 0
-          // If parent = null and neither left nor right are defined, then we know that `parent` is child of `y`
-          // and we read the next string as parentYKey.
-          // It indicates how we store/retrieve parent from `y.share`
-          // @type {string|null}
+          const cantCopyParentInfo = (info & 192) === 0
           const block = new Item(
             createID(client, clock),
-            null, // left
-            (info & binary.BIT8) === binary.BIT8 ? decoder.readLeftID() : null, // origin
-            null, // right
-            (info & binary.BIT7) === binary.BIT7 ? decoder.readRightID() : null, // right origin
-            cantCopyParentInfo ? ((info & binary.BIT5) === binary.BIT5 ? decoder.readKey() : decoder.readLeftID()) : null, // parent (YP27: bit 5 a root's name, YP24: a key)
-            cantCopyParentInfo && (info & binary.BIT6) === binary.BIT6 ? decoder.readKey() : null, // parentSub (YP24: a key)
-            readItemContent(decoder, info, createID(client, clock)) // item content (YP25: with its id)
+            null,
+            (info & 128) === 128 ? decoder.readLeftID((info & 32) === 32) : null,
+            null,
+            (info & 64) === 64 ? decoder.readRightID() : null,
+            cantCopyParentInfo ? ((info & 16) === 16 ? decoder.readKey() : decoder.readLeftID()) : null,
+            cantCopyParentInfo && (info & 32) === 32 ? decoder.readKey() : null,
+            readItemContent(decoder, info, createID(client, clock))
           )
-          refs[i] = block
+          refs.push(block)
           clock += block.length
         }
       }
@@ -86,55 +71,25 @@ export const readBlockSet = (decoder) => {
  * @param {BlockSet} blocks
  */
 export const writeBlockSet = (encoder, blocks) => {
-  // write # states that were updated
   encoding.writeVarUint(encoder.restEncoder, blocks.clients.size)
-  // Write items with higher client ids first
-  // This heavily improves the conflict algorithm.
-  array.from(blocks.clients.entries()).sort((a, b) => b[0] - a[0]).forEach(([client, blockrange]) => {
-    writeStructs(encoder, blockrange.refs, client, [new IdRange(0, number.MAX_SAFE_INTEGER)])
-  })
+  for (const [client, blockrange] of descEntries(blocks.clients)) {
+    writeStructs(encoder, blockrange.refs, client, [new IdRange(0, Number.MAX_SAFE_INTEGER)])
+  }
 }
 
-class BlockRange {
-  /**
-   * @param {Array<Item|GC|Skip>} refs
-   */
+export class BlockRange {
+  /** @param {Array<Item|GC|Skip>} refs */
   constructor (refs) {
     this.i = 0
-    /**
-     * @type {Array<Item | GC | Skip>}
-     */
+    /** @type {Array<Item | GC | Skip>} */
     this.refs = refs
   }
 }
 
 export class BlockSet {
   constructor () {
-    /**
-     * @type {Map<number, BlockRange>}
-     */
-    this.clients = map.create()
-  }
-
-  toIdSet () {
-    const inserts = createIdSet()
-    this.clients.forEach((ranges, clientid) => {
-      let lastClock = 0
-      let lastLen = 0
-      ranges.refs.forEach(block => {
-        if (block instanceof Skip) return
-        if (lastClock + lastLen === block.id.clock) {
-          // default case: extend prev entry
-          lastLen += block.length
-        } else {
-          lastLen > 0 && inserts.add(clientid, lastClock, lastLen)
-          lastClock = block.id.clock
-          lastLen = block.length
-        }
-      })
-      inserts.add(clientid, lastClock, lastLen)
-    })
-    return inserts
+    /** @type {Map<number, BlockRange>} */
+    this.clients = new Map()
   }
 
   /**
@@ -151,14 +106,6 @@ export class BlockSet {
       const idranges = range.getIds()
       for (let i = 0; i < idranges.length; i++) {
         const range = idranges[i]
-        // YP23: read the bounds per range, and the last struct again after
-        // the start's split — `findIndexCleanStart` splits a struct in place
-        // (the struct shrinks, a new one holds the rest), so bounds read
-        // before a split are stale: the next range was skipped (an arriving
-        // GC spanning a skip, known ids and the state's end integrated whole
-        // over the known middle, and its delete-set entry outran the store),
-        // or the end's split was skipped and the range's skip replaced the
-        // struct's tail too.
         const firstStruct = structs[0]
         let lastStruct = structs[structs.length - 1]
         if (range.clock >= lastStruct.id.clock + lastStruct.length) continue
@@ -168,24 +115,20 @@ export class BlockSet {
           startIndex = findIndexCleanStart(null, structs, range.clock)
         }
         lastStruct = structs[structs.length - 1]
-        let endIndex = structs.length // must be set here, after structs is modified
+        let endIndex = structs.length
         if (range.clock + range.len < lastStruct.id.clock + lastStruct.length) {
           endIndex = findIndexCleanStart(null, structs, range.clock + range.len)
         }
         if (startIndex < endIndex) {
           structs[startIndex] = new Skip(new ID(client, range.clock), range.len)
           const d = endIndex - startIndex
-          if (d > 1) {
-            structs.splice(startIndex + 1, d - 1)
-          }
+          if (d > 1) structs.splice(startIndex + 1, d - 1)
         }
       }
     }
   }
 
-  /**
-   * @param {BlockSet} inserts
-   */
+  /** @param {BlockSet} inserts */
   insertInto (inserts) {
     inserts.clients.forEach((newranges, clientid) => {
       const ranges = this.clients.get(clientid)
@@ -195,99 +138,51 @@ export class BlockSet {
         const localIsLeft = ranges.refs[0].id.clock < newranges.refs[0].id.clock
         const leftRanges = (localIsLeft ? ranges : newranges).refs
         const rightRanges = (localIsLeft ? newranges : ranges).refs
-        const lastBlockLeft = array.last(leftRanges)
+        const lastBlockLeft = leftRanges[leftRanges.length - 1]
         const firstBlockRight = rightRanges[0]
         const gapSize = firstBlockRight.id.clock - lastBlockLeft.id.clock - lastBlockLeft.length
         if (gapSize >= 0) {
-          // we can do a simple efficient merge
-          if (gapSize > 0) {
-            leftRanges.push(new Skip(new ID(clientid, lastBlockLeft.id.clock + lastBlockLeft.length), gapSize))
-          }
-          for (let i = 0; i < rightRanges.length; i++) {
-            leftRanges.push(rightRanges[i])
-          }
+          if (gapSize > 0) leftRanges.push(new Skip(new ID(clientid, lastBlockLeft.id.clock + lastBlockLeft.length), gapSize))
+          for (let i = 0; i < rightRanges.length; i++) leftRanges.push(rightRanges[i])
           ranges.refs = leftRanges
         } else {
-          // requires more computation because we need to filter duplicates
-          /**
-           * @type {Array<GC|Item|Skip>}
-           */
+          /** @type {Array<GC|Item|Skip>} */
           const result = []
           let nextExpectedClock = leftRanges[0].id.clock
-          /**
-           * @param {Item|GC|Skip} block
-           */
+          /** @param {Item|GC|Skip} block */
           const addToResult = block => {
             result.push(block)
             nextExpectedClock = block.id.clock + block.length
           }
-          let li = 0
-          let ri = 0
-          /**
-           * @type {Item|GC|Skip|undefined}
-           */
-          let lblock = leftRanges[li]
-          /**
-           * @type {Item|GC|Skip|undefined}
-           */
-          let rblock = rightRanges[ri]
-          const applyLeft = () => {
-            if (lblock === undefined) return
-            // first try to consume left
-            // left: filter skips and known ops
-            while (lblock !== undefined && (lblock.constructor === Skip || lblock.id.clock + lblock.length <= nextExpectedClock)) {
-              lblock = leftRanges[++li]
+          const sides = [
+            { r: leftRanges, i: 0, b: /** @type {Item|GC|Skip|undefined} */ (leftRanges[0]) },
+            { r: rightRanges, i: 0, b: /** @type {Item|GC|Skip|undefined} */ (rightRanges[0]) }
+          ]
+          /** @param {{ r: Array<Item|GC|Skip>, i: number, b: Item|GC|Skip|undefined }} s */
+          const apply = s => {
+            while (s.b !== undefined && (s.b.constructor === Skip || s.b.id.clock + s.b.length <= nextExpectedClock)) {
+              s.b = s.r[++s.i]
             }
-            // left: trim first op
-            if (lblock !== undefined && lblock.id.clock < nextExpectedClock && lblock.id.clock + lblock.length > nextExpectedClock) {
-              lblock = sliceStruct(lblock, lblock.id.clock + lblock.length - nextExpectedClock)
+            if (s.b !== undefined && s.b.id.clock < nextExpectedClock && s.b.id.clock + s.b.length > nextExpectedClock) {
+              s.b = splitStruct(null, s.b, s.b.id.clock + s.b.length - nextExpectedClock)
             }
-            // left: add to result
-            while (lblock !== undefined && lblock.id.clock === nextExpectedClock && lblock.constructor !== Skip) {
-              addToResult(lblock)
-              lblock = leftRanges[++li]
+            while (s.b !== undefined && s.b.id.clock === nextExpectedClock && s.b.constructor !== Skip) {
+              addToResult(s.b)
+              s.b = s.r[++s.i]
             }
           }
-          const applyRight = () => {
-            // right: filter skips and known ops
-            while (rblock !== undefined && (rblock.constructor === Skip || rblock.id.clock + rblock.length <= nextExpectedClock)) {
-              rblock = rightRanges[++ri]
-            }
-            // right: trim first op
-            if (rblock !== undefined && rblock.id.clock < nextExpectedClock && rblock.id.clock + rblock.length > nextExpectedClock) {
-              rblock = sliceStruct(rblock, rblock.id.clock + rblock.length - nextExpectedClock)
-            }
-            // right: add to result
-            while (rblock !== undefined && rblock.id.clock === nextExpectedClock && rblock.constructor !== Skip) {
-              addToResult(rblock)
-              rblock = rightRanges[++ri]
-            }
+          const [L, R] = sides
+          while (L.i < L.r.length && R.i < R.r.length) {
+            apply(L)
+            apply(R)
+            const gap = Math.min(L.b?.id.clock || 0, R.b?.id.clock || 0) - nextExpectedClock
+            if (gap > 0) addToResult(new Skip(new ID(clientid, nextExpectedClock), gap))
           }
-          for (; li < leftRanges.length && ri < rightRanges.length;) {
-            applyLeft()
-            applyRight()
-            // add skip if necessary
-            const minNextClock = math.min(lblock?.id.clock || 0, rblock?.id.clock || 0)
-            const gapSize = minNextClock - nextExpectedClock
-            if (gapSize > 0) {
-              addToResult(new Skip(new ID(clientid, nextExpectedClock), gapSize))
-            }
-          }
-          while (li < leftRanges.length) {
-            applyLeft()
-            if (lblock !== undefined) {
-              const gapSize = lblock.id.clock - nextExpectedClock
-              if (gapSize > 0) {
-                addToResult(new Skip(new ID(clientid, nextExpectedClock), gapSize))
-              }
-            }
-          }
-          while (ri < rightRanges.length) {
-            applyRight()
-            if (rblock !== undefined) {
-              const gapSize = rblock.id.clock - nextExpectedClock
-              if (gapSize > 0) {
-                addToResult(new Skip(new ID(clientid, nextExpectedClock), gapSize))
+          for (const s of sides) {
+            while (s.i < s.r.length) {
+              apply(s)
+              if (s.b !== undefined && s.b.id.clock > nextExpectedClock) {
+                addToResult(new Skip(new ID(clientid, nextExpectedClock), s.b.id.clock - nextExpectedClock))
               }
             }
           }

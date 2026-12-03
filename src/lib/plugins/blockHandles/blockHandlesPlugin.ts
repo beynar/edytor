@@ -4,7 +4,7 @@ import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import type { Plugin } from '$lib/plugins.js';
 import type { Block } from '$lib/block/block.svelte.js';
 import BlockHandles from './BlockHandles.svelte';
-import { BlockHandleController } from './BlockHandleController.svelte.js';
+import { createBlockHandleController } from './BlockHandleController.svelte.js';
 import { hidden } from '$lib/selection/visibility.js';
 import { isDropTarget } from '$lib/dnd/placement.js';
 import type { Attachment } from 'svelte/attachments';
@@ -66,7 +66,7 @@ export type BlockHandlesOptions = {
 export const createBlockHandlesPlugin =
 	(options: BlockHandlesOptions = {}): Plugin =>
 	(edytor) => {
-		const controller = new BlockHandleController(edytor, {
+		const controller = createBlockHandleController(edytor, {
 			draggable: options.draggable !== false
 		});
 		const blocks = new SvelteMap<string, Block>();

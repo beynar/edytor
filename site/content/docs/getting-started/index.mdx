@@ -4,10 +4,10 @@ description: Install the edytor package in a Svelte 5 project and check the requ
 icon: download
 ---
 
-Edytor ships as one npm package, `edytor`. It contains the `<Edytor>` component, the bundled plugins, the collaborative document API and its CRDT engine, and a Cloudflare Durable Object room.
+Edytor ships as one npm package, `edytor`. It contains the local-first `<Edytor>` component, the `<CollaborativeEdytor>` component, the bundled plugins, the collaborative document API and its CRDT engine, and a Cloudflare Durable Object room.
 
 :::warning[New release]
-Edytor `7.0.4` is on npm: its API follows semantic versioning, and every change is listed in the changelog. It has no production track record yet; read the [limitations](/docs/reference/limitations).
+Edytor `8.0.0` is on npm: its API follows semantic versioning, and every change is listed in the changelog. It has no production track record yet; read the [limitations](/docs/reference/limitations).
 
 These docs describe that release. `edytor@0.0.11`, the version `latest` named before it, predates it and uses a different API; the [changelog](/docs/reference/migration) lists every change.
 :::
@@ -39,7 +39,7 @@ npm i -D svelte
 
 Do not install `yjs` for Edytor. The collaboration engine (a fork of Yjs v14) is vendored inside the package and is available as [`edytor/crdt`](/docs/getting-started/entry-points). The `yjs` package on npm is v13, which cannot exchange updates with v14.
 
-The package pulls in a few runtime dependencies on its own: Atlassian's Pragmatic Drag and Drop (block handles), TanStack Highlight (code block highlighting) and `lib0`.
+The core editor ships with almost zero runtime dependencies (drag-and-drop and the binary CRDT codec are built in). Optional packages are only bundled when you import the feature that uses them: `@tanstack/highlight` (code block highlighting in `createCodePlugin`) and `@tanstack/markdown` (Markdown import in `edytor/export`).
 
 ## Next steps
 

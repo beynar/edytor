@@ -29,7 +29,7 @@ export const vclock = {
 	}
 };
 
-vi.mock('lib0-v14/time', async (importOriginal) => {
+vi.mock('$lib/crdt/bin.js', async (importOriginal) => {
 	const original = await importOriginal<Record<string, unknown>>();
 	return { ...original, getUnixTime: () => vclock.now };
 });

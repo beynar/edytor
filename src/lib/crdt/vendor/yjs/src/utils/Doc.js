@@ -2,8 +2,7 @@
  * @module Y
  */
 
-import { ObservableV2 } from 'lib0-v14/observable'
-import * as map from 'lib0-v14/map'
+import { Observable } from './bin.js'
 
 import { StructStore } from './StructStore.js'
 import { transact, generateNewClientId } from './Transaction.js'
@@ -31,9 +30,9 @@ import { YNode } from '../ynode.js'
  * A Yjs instance handles the state of shared data. YP19: no subdocuments,
  * no load/sync state, no guid — a document is its store, its root nodes and
  * its transaction events.
- * @extends ObservableV2<DocEvents>
+ * @extends Observable<DocEvents>
  */
-export class Doc extends ObservableV2 {
+export class Doc extends Observable {
   /**
    * YP14: the default of every document's `keepReplaced` (`null`: no node is
    * kept, upstream's semantics). A binder sets it once for its documents.
@@ -103,11 +102,13 @@ export class Doc extends ObservableV2 {
    * @return {YNode}
    */
   get (key = '') {
-    return map.setIfUndefined(this.share, key, () => {
-      const t = new YNode(null)
+    let t = this.share.get(key)
+    if (t === undefined) {
+      t = new YNode(null)
       t._integrate(this, null)
-      return t
-    })
+      this.share.set(key, t)
+    }
+    return t
   }
 
   /**

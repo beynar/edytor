@@ -32,6 +32,7 @@ import { Edytor } from '../../../lib/edytor.svelte.js';
 import { noSelection } from '../../../lib/session/selection.js';
 import type { JSONDoc } from '../../../lib/utils/json.js';
 import { richTextPlugin } from '$registry/edytor/chrome/plugins.js';
+import { createPresencePlugin } from '../../../lib/plugins/presence/presencePlugin.js';
 
 const docValue = (text = 'shared'): JSONDoc => ({
 	children: [{ type: 'paragraph', content: [{ text }] }]
@@ -39,7 +40,10 @@ const docValue = (text = 'shared'): JSONDoc => ({
 
 /** A headless view publishing every change at once: these rows test what is written, not when (P9). */
 const makeView = (document: EdytorDocument) =>
-	new Edytor({ document, plugins: [richTextPlugin], presence: { throttle: 0 } });
+	new Edytor({
+		document,
+		plugins: [richTextPlugin, createPresencePlugin({ throttle: 0 })]
+	});
 
 type PresenceSelections = Record<string, { t?: number; start?: unknown }>;
 

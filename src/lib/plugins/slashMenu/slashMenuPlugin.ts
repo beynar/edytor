@@ -1,6 +1,9 @@
 import type { Snippet } from 'svelte';
 import type { InitializedPlugin, Plugin } from '$lib/plugins.js';
-import { SlashMenuController } from './SlashMenuController.svelte.js';
+import {
+	createSlashMenuController,
+	type SlashMenuController
+} from './SlashMenuController.svelte.js';
 import { handleMenuEvents, mountChrome } from '../chrome.js';
 import { withTriggerMenus } from '../triggers/triggers.js';
 
@@ -21,7 +24,7 @@ export type SlashMenuOptions = {
 export const createSlashMenuPlugin =
 	(options: SlashMenuOptions = {}): Plugin =>
 	(edytor) => {
-		const controller = new SlashMenuController(edytor);
+		const controller = createSlashMenuController(edytor);
 
 		/**
 		 * Measured in the overlay's frame, written after: the close of a `+`

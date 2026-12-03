@@ -1,12 +1,7 @@
 import type { Edytor } from '../edytor.svelte.js';
 import { vetoable } from '$lib/utils.js';
 import { readEdytorClipboardFragment } from '$lib/clipboard/clipboard.js';
-import {
-	flowOfFragment,
-	flowOfMarkdown,
-	pasteFlow
-} from '$lib/clipboard/insertClipboardFragment.js';
-import { inCodeLines } from '$lib/session/inputRules.js';
+import { flowOfFragment, pasteFlow } from '$lib/clipboard/insertClipboardFragment.js';
 import { flowOfHtml } from '$lib/clipboard/htmlFlow.js';
 import { getDomSelectionSnapshot } from '$lib/selection/domSelection.js';
 import { getYIndex } from '$lib/selection/selection.utils.js';
@@ -14,40 +9,22 @@ import { runOccurrence } from './onBeforeInput.js';
 import { firstUriListEntry } from './dataTransferPayload.js';
 import { ownsEvent } from './nativeInteractiveControl.js';
 
-/**
- * Shift-paste requests a plain-text paste (PM input.ts:620-630 —
- * `mod-shift-v` and `Shift+Insert` keyCode 45 both take the plain branch).
- * `ClipboardEvent` carries no modifier state, so the Shift state is tracked
- * on the document's keydown/keyup capture (a shadow root's keys are composed:
- * the document sees them first, Shift included).
- */
-let shiftPasteModifierHeld = false;
-
+let shiftPaste = false;
 if (typeof document !== 'undefined') {
-	const track = (event: KeyboardEvent | FocusEvent) => {
-		shiftPasteModifierHeld = (event as KeyboardEvent).shiftKey === true;
-	};
+	const track = (e: Event) => (shiftPaste = (e as KeyboardEvent).shiftKey === true);
 	document.addEventListener('keydown', track, true);
 	document.addEventListener('keyup', track, true);
 	window.addEventListener('blur', track);
 }
 
-/**
- * A paste over a block selection lands at a collapsed DOM caret put outside
- * the selected blocks since the selection was made (a press, or a
- * `selectionchange` the editor adopted: `selection.placedOver`), not over
- * them. A caret nothing put there is the browser's own (a paste with no DOM
- * range gets one at the editable's start): the blocks are replaced
- * (`flow.slot`).
- */
-const syncCollapsedDomCaretForPaste = (edytor: Edytor) => {
+const syncCaretForPaste = (edytor: Edytor) => {
 	const { selectedBlocks } = edytor.selection;
 	if (!selectedBlocks.size || edytor.selection.placedOver !== edytor.selection.value) return;
 	const dom = getDomSelectionSnapshot(edytor.node);
 	const node = dom?.isCollapsed && dom.anchorNode;
 	if (!dom || !node || !edytor.node?.contains(node)) return;
 	const text = edytor.selection.getTextOfNode(node, dom.anchorOffset);
-	for (let block = text?.parent; block; block = block.parent) if (selectedBlocks.has(block)) return;
+	for (let b = text?.parent; b; b = b.parent) if (selectedBlocks.has(b)) return;
 	if (text) edytor.selection.selectText(text, getYIndex(text, node, dom.anchorOffset));
 };
 
@@ -68,17 +45,15 @@ const syncCollapsedDomCaretForPaste = (edytor: Edytor) => {
 export async function onPaste(this: Edytor, e: ClipboardEvent) {
 	if (this.readonly || this.selection.voidField || ownsEvent(this.node, e) || this.isComposing)
 		return;
-	syncCollapsedDomCaretForPaste(this);
+	syncCaretForPaste(this);
 	const data = e.clipboardData;
 	const plain = data?.getData('text/plain') ?? '';
 	let flow = null;
-	if (!(shiftPasteModifierHeld && plain)) {
+	if (!(shiftPaste && plain)) {
 		const fragment = readEdytorClipboardFragment(data);
 		if (!fragment) {
-			// The `pasteFirst` hooks (a pasted reference: page link's `fromPaste`), then the
-			// others in list order; the first that prevents claims the paste.
-			const claimed = (first: boolean) => (plugin: (typeof this.plugins)[number]) =>
-				!!plugin.pasteFirst === first && vetoable((prevent) => plugin.onPaste?.({ prevent, e }));
+			const claimed = (first: boolean) => (p: (typeof this.plugins)[number]) =>
+				!!p.pasteFirst === first && vetoable((prevent) => p.onPaste?.({ prevent, e }));
 			const stop = () => e.preventDefault();
 			if (
 				this.dispatcher.intercept(claimed(true), stop) ||
@@ -87,11 +62,9 @@ export async function onPaste(this: Edytor, e: ClipboardEvent) {
 				return;
 			if (data?.files?.length) return e.preventDefault();
 		}
-		const start = this.idToBlock.get(this.selection.projection.start?.block ?? '');
 		flow = fragment
 			? flowOfFragment(fragment)
-			: (flowOfHtml(this, data?.getData('text/html')) ??
-				(start && inCodeLines(this, start) ? null : flowOfMarkdown(this, plain)));
+			: (flowOfHtml(this, data?.getData('text/html')) ?? this.parseMarkdownPaste?.(plain) ?? null);
 	}
 	if (!flow && !plain && !firstUriListEntry(data?.getData('text/uri-list'))) return;
 	e.preventDefault();

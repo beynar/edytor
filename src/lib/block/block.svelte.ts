@@ -175,18 +175,13 @@ export class Block {
 	}
 
 	get depth(): number {
-		return this.parent ? this.parent.depth + 1 : 0;
+		return this.isRoot ? 0 : this.edytor.facade.ancestorsOf(this.id).length + 1;
 	}
 
 	get path(): number[] {
-		const start = [this.index];
-		let current = this.parent;
-		while (current instanceof Block && current.parent) {
-			start.push(current.index);
-			current = current.parent;
-		}
-
-		return start.toReversed();
+		if (this.isRoot) return [0];
+		this.#track();
+		return this.edytor.facade.pathOf(this.id) ?? [0];
 	}
 
 	/** The block is visible in the document (a dead handle answers false). */
@@ -254,9 +249,9 @@ export class Block {
 	}
 
 	isChildOf(block: Block): boolean {
-		for (let parent = this.parent; parent; parent = parent.parent)
-			if (parent === block) return true;
-		return false;
+		if (this.isRoot) return false;
+		if (block.isRoot) return this.isInTree;
+		return this.edytor.facade.ancestorsOf(this.id).includes(block.id);
 	}
 
 	/** Whether this kind renders its own content slot — the adopted capability. */
@@ -299,21 +294,18 @@ export class Block {
 		return this.parent?.type === this.type ? this.parent.list : undefined;
 	}
 
-	/**
-	 * The first text of this block's own content — none for a kind that
-	 * does not render its content (a list container, a divider): its slot
-	 * is never displayed, so no caret or endpoint may land there. A block
-	 * without a content slot (the root) answers with its first child's.
-	 */
 	get firstText(): Text | undefined {
-		if (!this.content.length) return this.children.at(0)?.firstText;
-		return this.rendersContent ? this.content.find((p) => p instanceof Text) : undefined;
+		return this.#edgeText(false);
 	}
-
-	/** The last text of this block's own content (see {@link firstText}). */
 	get lastText(): Text | undefined {
-		if (!this.content.length) return this.children.at(-1)?.lastText;
-		return this.rendersContent ? this.content.findLast((p) => p instanceof Text) : undefined;
+		return this.#edgeText(true);
+	}
+	#edgeText(last: boolean): Text | undefined {
+		if (!this.content.length)
+			return this.children.at(last ? -1 : 0)?.[last ? 'lastText' : 'firstText'];
+		return this.rendersContent
+			? this.content[last ? 'findLast' : 'find']((p) => p instanceof Text)
+			: undefined;
 	}
 
 	/** Mark an element inside the block's markup as non-editable chrome (a header, a caption bar). */
@@ -335,35 +327,33 @@ export class Block {
 	/** The declared view state (`open` on a `details`) the block's last element held. */
 	#viewState: [string, string][] = [];
 
+	/** @internal */
 	/**
 	 * Register the element the core rendered for this block and run the
 	 * attach hooks. A re-rendered block (moved, re-parented) keeps its declared
 	 * view state: an open toggle stays open.
 	 * @internal
 	 */
-	attach = (node: HTMLElement, owned?: () => Owned) => {
+	attach(node: HTMLElement, owned?: () => Owned) {
+		const { edytor } = this;
 		const names = this.definition.viewState ?? [];
 		const read = (from: HTMLElement): [string, string][] =>
-			names.flatMap((name) => (from.hasAttribute(name) ? [[name, from.getAttribute(name)!]] : []));
-		for (const [name, value] of this.node ? read(this.node) : this.#viewState)
-			if (names.includes(name)) node.setAttribute(name, value);
+			names.flatMap((n) => (from.hasAttribute(n) ? [[n, from.getAttribute(n)!]] : []));
+		for (const [n, v] of this.node ? read(this.node) : this.#viewState)
+			if (names.includes(n)) node.setAttribute(n, v);
 		this.node = node;
-		const release = this.edytor.surface.register(node, 'block', this.id, undefined, owned);
-		// Its attributes follow its own selected and focused membership.
-		this.edytor.selection.keep(this);
-		// A block laid out again with no commit moves the chrome beside it (the overlay measures).
-		const unobserve = this.edytor.overlay.observe(node);
-		const onDestroy = cleanups(this.edytor.plugins, (plugin) =>
-			plugin.onBlockAttached?.({ node, block: this })
-		);
+		const release = edytor.surface.register(node, 'block', this.id, undefined, owned);
+		edytor.selection.keep(this);
+		const unobserve = edytor.overlay.observe(node);
+		const onDestroy = cleanups(edytor.plugins, (p) => p.onBlockAttached?.({ node, block: this }));
 		return {
 			destroy: () => {
 				this.#viewState = read(node);
 				if (this.node === node) this.node = undefined;
 				release();
 				unobserve();
-				onDestroy.forEach((destroy) => destroy());
+				onDestroy.forEach((d) => d());
 			}
 		};
-	};
+	}
 }

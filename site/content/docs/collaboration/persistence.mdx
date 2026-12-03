@@ -12,12 +12,12 @@ A view with a `room` and no `server` stores the document under that name and res
 
 ```svelte title="src/routes/notes/+page.svelte" check
 <script lang="ts">
-  import { Edytor } from 'edytor';
+  import { CollaborativeEdytor } from 'edytor';
 
   const value = { children: [{ type: 'paragraph', content: [{ text: 'First note' }] }] };
 </script>
 
-<Edytor room="notes/today" {value} />
+<CollaborativeEdytor room="notes/today" {value} />
 ```
 
 `value` is the content of a brand-new document only. When the store already holds the document, the stored content wins and `value` is ignored. The same works without a view:
@@ -30,7 +30,7 @@ const document = createDocument();
 document.attachSync(createIndexeddbSync('notes/today'), { value });
 ```
 
-Every edit is written as it happens. Past 500 stored updates, the provider writes one compacted snapshot and drops the rows it replaces. The browser database is named `edytor-v14-g11:<name>` (each schema generation keeps its own, and an earlier one is left as it was). A new store starts empty: an earlier generation's store is not converted (a document a room keeps takes its state from the room; one stored only in the browser starts empty).
+Every edit is written as it happens. Past 500 stored updates, the provider writes one compacted snapshot and drops the rows it replaces. The browser database is named `edytor-v14-g12:<name>` (each schema generation keeps its own, and an earlier one is left as it was). A new store starts empty: an earlier generation's store is not converted (a document a room keeps takes its state from the room; one stored only in the browser starts empty).
 
 Every row holds an update in the engine's one (columnar) encoding; the snapshot is also gzip-compressed (`CompressionStream`), typically a fifth to a tenth of its uncompressed size. The edits written between snapshots stay one row each.
 
@@ -59,11 +59,11 @@ Where there is no `indexedDB` (Node, Workers, SSR), the store is skipped and the
 
 - **Starting offline.** When the local copy holds the document, the document is ready at once from it, with no server. When the store is empty, the document waits for the store's answer, then for the server's answer or the readiness bound (1 s), before it seeds `value`. The bound starts when the socket opens or first fails to, so a slow or cold server (one still loading the room when you dial) is waited for, up to the connect timeout (`connectTimeout`, 10 s by default), and its content hydrates the document instead of racing a seed. Raise `connectTimeout` for rooms that take longer to load.
 - **Refused.** A server that refuses the client (close `1008`, or `4xxx` other than `4401`) never gets a seed: an empty document stays `pending` and reports [`syncRefusal`](/docs/collaboration/documents#readiness) until that provider is released or syncs again.
-- **Expired credentials.** A `4401` before the first sync holds the seed too: the room may hold content, so an empty document waits for a dial that gets in. Refresh the token in `params` (`onSyncExpired` on `<Edytor>`, `onExpired` on `createWebsocketSync`); a token that is never refreshed leaves the document `pending`.
+- **Expired credentials.** A `4401` before the first sync holds the seed too: the room may hold content, so an empty document waits for a dial that gets in. Refresh the token in `params` (`onSyncExpired` on `<CollaborativeEdytor>`, `onExpired` on `createWebsocketSync`); a token that is never refreshed leaves the document `pending`.
 - **Editing offline.** Every edit is written to the local copy. Closing every tab loses nothing.
 - **Reconnecting.** On every connection the client and the room exchange what the other lacks, so edits made offline, including those restored from the local copy after a reload, reach the room without any replay logic on your side.
 - **Knowing it is saved.** The WebSocket provider reports when the room has stored your edits; see [saved state](/docs/collaboration/websocket#saved-state).
-- **Re-seeded meanwhile.** When the room [re-seeded](/docs/server/room#re-seeding) the document while the device was away, the reconnecting client hands its document over: the room merges its edits into the new epoch, then the client loads the new epoch into a new document (an `<Edytor>` that owns its document does it by itself) and its local copy starts over. A copy older than the cuts the room keeps (30 days) cannot merge: the room closes it `4410` too, and its edits are dropped with it.
+- **Re-seeded meanwhile.** When the room [re-seeded](/docs/server/room#re-seeding) the document while the device was away, the reconnecting client hands its document over: the room merges its edits into the new epoch, then the client loads the new epoch into a new document (a `<CollaborativeEdytor>` that owns its document does it by itself) and its local copy starts over. A copy older than the cuts the room keeps (30 days) cannot merge: the room closes it `4410` too, and its edits are dropped with it.
 - **Offline for more than 30 days.** The room purges content deleted more than 30 days ago, from itself and every client. A device that comes back after that keeps its edits to content that still exists; what it typed into content deleted and purged meanwhile is dropped. See [the purge](/docs/server/history#the-purge).
 
 :::warning

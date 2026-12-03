@@ -1,8 +1,8 @@
 import type { Snippet } from 'svelte';
 import type { Plugin } from '$lib/plugins.js';
 import { onPress } from '$lib/events/onFocus.js';
-import MarqueeBox from './MarqueeBox.svelte';
-import { MarqueeController, type MarqueeBoxPayload } from './MarqueeController.svelte.js';
+import Chrome from '../Chrome.svelte';
+import { createMarqueeController, type MarqueeBoxPayload } from './MarqueeController.svelte.js';
 
 export type MarqueePluginOptions = {
 	/**
@@ -39,7 +39,7 @@ const HANDLE_HOST = '[data-edytor-block-handle-host]';
 export const createMarqueePlugin =
 	(options: MarqueePluginOptions = {}): Plugin =>
 	(edytor) => {
-		const controller = new MarqueeController(edytor, options.threshold ?? 4);
+		const controller = createMarqueeController(edytor, options.threshold ?? 4);
 		return {
 			onEdytorAttached: ({ node }) => {
 				const layer = edytor.overlay.layer!;
@@ -68,8 +68,15 @@ export const createMarqueePlugin =
 				const { box } = options;
 				const unmount = box
 					? edytor.overlay.mount(
-							MarqueeBox,
-							{ controller, box },
+							Chrome,
+							{
+								edytor,
+								snippet: box as Snippet<[unknown]>,
+								get payload() {
+									return controller.payload!;
+								},
+								shown: () => controller.payload
+							},
 							'edytor-marquee-host',
 							6,
 							(host) => {

@@ -44,12 +44,12 @@ A readonly view connects to its room like an editable one: give it `room` and `s
 
 ```svelte title="LiveViewer.svelte" check
 <script lang="ts">
-	import { Edytor } from 'edytor';
+	import { CollaborativeEdytor } from 'edytor';
 
 	let { documentId, token } = $props();
 </script>
 
-<Edytor readonly server="wss://rooms.example.com/rooms" room={documentId} params={{ token }} />
+<CollaborativeEdytor readonly server="wss://rooms.example.com/rooms" room={documentId} params={{ token }} />
 ```
 
 It waits for its room as an editable view does: until the room answers (or its readiness bound passes) it renders nothing, or the `snapshot` you pass, and the server render shows only that `snapshot`. `value` is the seed of a room that has nothing yet, written by whichever view decides first. To keep a user from writing whatever view they open, let the server decide: an [`authorize`](/docs/server/authorization#read-only-sockets) that returns `readOnly: true` gives the socket updates only.

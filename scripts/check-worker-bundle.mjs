@@ -56,7 +56,7 @@ const loadRolldown = async () => {
 const WORKER_SAFE = [
 	/^crdt\//,
 	/^cloudflare\//,
-	/^utils\/json\.[jt]s$/,
+	/^utils\/(json|dataPatch|pageLeave)\.[jt]s$/,
 	/^utils\.[jt]s$/,
 	/^constants\.[jt]s$/
 ];

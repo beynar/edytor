@@ -1,44 +1,8 @@
-/**
- * Attribution surface: the actor dictionary and the per-block records.
- *
- * The per-edit capture pipeline of earlier builds (immutable `a/<nonce>/<seq>` ContentMap records
- * written in a follow-up transaction per committed edit, projected onto
- * text runs) is REMOVED: ordinary editing performs no attribution
- * writes at all — one transaction/update per keystroke, no observer hook,
- * no per-edit durable record. The durable block-level model lives in
- * `block.ts` and is unaffected.
- *
- * What this module still owns:
- *
- *   ACTOR DICTIONARY — the replicated `u/`/`c/` records remain the
- *   document's durable actor surface:
- *
- *     `c/<replicaClientID>`  → actor id — replica→actor binding.
- *     `u/<actorId>`          → profile `{name?, color?}` — one record per
- *                              stable application actor, referenced by id.
- *
- *   Published with the replica's first write: inside the first local
- *   transaction that writes under its client id (the engine's
- *   `beforeCommit`, fork patch YP30), so a replica that only reads writes
- *   nothing, and every struct it writes travels with its binding. Readable
- *   through `actors`/`actorOf`. These records also travel inside `encode()`
- *   output, so `loadDocument` restores the dictionary without
- *   republishing.
- *
- *   LEGACY RECORDS — documents saved by early builds carry `a/` per-edit
- *   records under the same root. They are plain replicated state, preserved
- *   verbatim by `encode()`/sync (no GC of the records themselves); nothing
- *   reads them. This build never writes new `a/` records; old replicas that
- *   still do simply append more keys — convergence is the ordinary
- *   attribute-record merge.
- */
 import type { EngineApi, EngineDoc } from '../engine-api.js';
 import { ATTRIBUTION_ROOT } from '../schema.js';
 import { blockAttributionOf, type BlockAttribution } from './block.js';
 
-/** Reserved replicated root for all attribution metadata (`SCHEMA.roots.attribution`). */
 export { ATTRIBUTION_ROOT };
-
 /**
  * Origin of the profile writes this module performs on its own
  * (`setProfile`; the binding joins the transaction of the replica's first
@@ -46,22 +10,13 @@ export { ATTRIBUTION_ROOT };
  * it as bookkeeping.
  */
 export const ATTRIBUTION_ORIGIN = Symbol('edytor.attribution');
-
-export const ACTOR_PREFIX = 'u/'; // actorId → profile records
-export const CLIENT_PREFIX = 'c/'; // replica clientID → actorId records
+export const ACTOR_PREFIX = 'u/';
+export const CLIENT_PREFIX = 'c/';
 
 /** The stable application-level author identity (mirrors `DocumentActor`). */
-export type AttributionActor = {
-	id: string;
-	name?: string;
-	color?: string;
-};
-
+export type AttributionActor = { id: string; name?: string; color?: string };
 /** Replicated actor profile record payload (`u/` values). */
-export type ActorProfile = {
-	name?: string;
-	color?: string;
-};
+export type ActorProfile = { name?: string; color?: string };
 
 /**
  * The document-level attribution surface. `actors`/`actorOf`/`block`
@@ -114,12 +69,10 @@ export type AttributionController = {
 	destroy(): void;
 };
 
-type AttachOptions = {
-	actor: AttributionActor;
-};
-
 /** The actor each attached document's replica writes for (its attribution controller's). */
 const localActors = new WeakMap<object, string>();
+const nonEmpty = (v: unknown): string | undefined =>
+	typeof v === 'string' && v.length > 0 ? v : undefined;
 
 /**
  * The actor `doc`'s own replica writes for: its binding (`c/<clientID>`),
@@ -127,15 +80,14 @@ const localActors = new WeakMap<object, string>();
  * attached with (`undefined`: a raw doc). The provider's `saved` reads it.
  */
 export const writerOf = (doc: EngineDoc): string | undefined => {
-	// A raw doc without the root gets none (reading would create it).
 	const bound = (doc as { share?: Map<string, unknown> }).share?.has(ATTRIBUTION_ROOT)
 		? doc.get(ATTRIBUTION_ROOT).getAttr(`${CLIENT_PREFIX}${doc.clientID}`)
 		: undefined;
-	return typeof bound === 'string' && bound.length > 0 ? bound : localActors.get(doc);
+	return nonEmpty(bound) ?? localActors.get(doc);
 };
 
 export const sanitizeProfile = (value: unknown): ActorProfile => {
-	const v = (value ?? undefined) as { name?: unknown; color?: unknown } | undefined;
+	const v = value as { name?: unknown; color?: unknown } | undefined;
 	const out: ActorProfile = {};
 	if (typeof v?.name === 'string') out.name = v.name;
 	if (typeof v?.color === 'string') out.color = v.color;
@@ -143,10 +95,7 @@ export const sanitizeProfile = (value: unknown): ActorProfile => {
 };
 
 /** The display profile of `actor`: its name and color, those it has. */
-export const profileOf = (actor: AttributionActor): ActorProfile => ({
-	...(actor.name !== undefined ? { name: actor.name } : {}),
-	...(actor.color !== undefined ? { color: actor.color } : {})
-});
+export const profileOf = (actor: AttributionActor): ActorProfile => sanitizeProfile(actor);
 
 /**
  * Bind the attribution service to a concrete engine — same injection
@@ -155,27 +104,11 @@ export const profileOf = (actor: AttributionActor): ActorProfile => ({
  * constructor, released on destroy.
  */
 export const bindAttribution = (_Y: EngineApi) => {
-	/**
-	 * Attach the actor dictionary to `doc` and return the read-through view.
-	 * This replica's `c/`+`u/` records are written with its first write
-	 * (`bind`, below), never at attach: a replica that only reads leaves the
-	 * document as it found it.
-	 */
-	const attach = (doc: EngineDoc, opts: AttachOptions): AttributionController => {
+	const attach = (doc: EngineDoc, opts: { actor: AttributionActor }): AttributionController => {
 		const actor = opts.actor;
 		const root = doc.get(ATTRIBUTION_ROOT);
 		let destroyed = false;
-		/** The client id this replica's binding was written for (`null`: none yet). */
 		let bound: number | null = null;
-
-		/**
-		 * The binding, inside the transaction of the replica's first write
-		 * under its client id (and again for a new client id, fork patch
-		 * YP15): `c/<clientID>`, and `u/<actorId>` when the stored profile
-		 * differs (it is not rewritten at every reload). A binding the
-		 * document already holds for the id (an attached doc, the room's
-		 * rebinding) stands.
-		 */
 		const bind = (transaction: never): void => {
 			const tr = transaction as {
 				local: boolean;
@@ -187,10 +120,9 @@ export const bindAttribution = (_Y: EngineApi) => {
 			bound = client;
 			if (root.getAttr(`${CLIENT_PREFIX}${client}`) !== undefined) return;
 			root.setAttr(`${CLIENT_PREFIX}${client}`, actor.id);
-			// A profile this transaction wrote (`setProfile`) stands.
 			const key = `${ACTOR_PREFIX}${actor.id}`;
 			if (tr.changed.get(root)?.has(key)) return;
-			const next = profileOf(actor);
+			const next = sanitizeProfile(actor);
 			const stored = sanitizeProfile(root.getAttr(key));
 			if (stored.name !== next.name || stored.color !== next.color) root.setAttr(key, next);
 		};
@@ -198,42 +130,36 @@ export const bindAttribution = (_Y: EngineApi) => {
 		localActors.set(doc, actor.id);
 
 		const setProfile = (profile: ActorProfile): void => {
-			if (destroyed) return;
-			doc.transact(() => {
-				root.setAttr(`${ACTOR_PREFIX}${actor.id}`, sanitizeProfile(profile));
-			}, ATTRIBUTION_ORIGIN);
+			if (!destroyed)
+				doc.transact(
+					() => root.setAttr(`${ACTOR_PREFIX}${actor.id}`, sanitizeProfile(profile)),
+					ATTRIBUTION_ORIGIN
+				);
 		};
 
 		const view: DocumentAttribution = {
 			get actors() {
 				const out = new Map<string, ActorProfile>();
-				for (const key of root.attrKeys()) {
-					if (!key.startsWith(ACTOR_PREFIX)) continue;
-					out.set(key.slice(ACTOR_PREFIX.length), sanitizeProfile(root.getAttr(key)));
-				}
+				for (const key of root.attrKeys())
+					if (key.startsWith(ACTOR_PREFIX))
+						out.set(key.slice(ACTOR_PREFIX.length), sanitizeProfile(root.getAttr(key)));
 				return out;
 			},
-			actorOf: (client) => {
-				const value = root.getAttr(`${CLIENT_PREFIX}${client}`);
-				return typeof value === 'string' && value.length > 0 ? value : undefined;
-			},
+			actorOf: (client) => nonEmpty(root.getAttr(`${CLIENT_PREFIX}${client}`)),
 			setProfile,
-			// block records live on the `blockattr` root and `l` on
-			// the block node — plain replicated reads, no observer needed.
 			block: (blockId) => blockAttributionOf(doc, blockId)
 		};
 
 		return {
 			view,
 			setProfile,
-			destroy: () => {
+			destroy() {
 				destroyed = true;
 				doc.off('beforeCommit', bind);
 				if (localActors.get(doc) === actor.id) localActors.delete(doc);
 			}
 		};
 	};
-
 	return { attach };
 };
 

@@ -1,11 +1,3 @@
-/**
- * Where a block displays: its display slot (read-time promotion out of a
- * deleted, childless or passing parent, the line and layout rules), the
- * children index and document order built from it, liveness, and the
- * inverse of the claim owners. Pure over replicated state and the
- * ownership the caller passes. The order of a text's pieces is the slots'
- * (`order.split.text`: a split-born slot's key, fork patch YP22).
- */
 import { DEAD, type Owner } from '../text/model.js';
 import { claimedRank, compareIds, promotedRank } from './keys.js';
 import type {
@@ -16,6 +8,7 @@ import type {
 	ModelView,
 	ResolvedPlacement
 } from './model.js';
+import { getOr } from '../../utils.js';
 
 /**
  * THE liveness answer: `id` carries no live delete mark, owns
@@ -25,17 +18,63 @@ import type {
  * O(depth).
  */
 export const isLiveIn = (v: Pick<ModelView, 'placements' | 'own'>, id: BlockId): boolean => {
+	const slots = (v as { slots?: ReadonlyMap<BlockId, unknown> }).slots;
+	if (slots) return slots.has(id);
 	const { placements, own } = v;
 	const seen = new Set<BlockId>();
 	for (let cur: BlockId | null = id; cur !== null; ) {
 		if (seen.has(cur) || own.hidden(cur)) return false;
 		seen.add(cur);
 		const pl = placements.get(cur);
-		const dp: Owner | null = pl === undefined ? DEAD : displayParentOf(own, pl, placements, cur);
+		const dp: Owner | null = pl ? displaySlotOf(own, placements, pl, cur).parent : DEAD;
 		if (dp === DEAD) return false;
 		cur = dp;
 	}
 	return true;
+};
+
+/**
+ * The claims from `owner` down to `parent` (a block it displays through
+ * merge claims), as each holder's claim index: the order the merged blocks'
+ * children take after the owner's own children.
+ */
+const claimPath = (
+	own: DisplayOwnership,
+	owner: BlockId | null,
+	parent: BlockId | null
+): number[] => {
+	const path: number[] = [];
+	for (let cur = parent, hops = 0; cur !== null && cur !== owner && hops < 256; hops++) {
+		const holder = own.top(cur);
+		if (holder === undefined) break;
+		path.unshift(Math.max(0, own.claimIndex(holder, cur)));
+		cur = holder;
+	}
+	return path;
+};
+
+const lineSlot = (
+	own: DisplayOwnership,
+	placements: ReadonlyMap<BlockId, ResolvedPlacement>,
+	b: BlockId,
+	shows: boolean
+): { parent: BlockId; rank: string } | null => {
+	const pl = placements.get(b);
+	if (!pl || pl.parent === null) return null;
+	const p = own.ownerOf(pl.parent);
+	if (!shows) return p === pl.parent && own.lined?.(p) ? { parent: p, rank: pl.rank } : null;
+	if (
+		p === pl.parent &&
+		!own.childless?.(p) &&
+		!own.lined?.(p) &&
+		!own.passes?.(p) &&
+		!own.sheds?.(p, b)
+	)
+		return null;
+	const slot = displaySlotOf(own, placements, pl, b);
+	return slot.parent !== null && slot.parent !== DEAD && own.lined?.(slot.parent)
+		? { parent: slot.parent, rank: slot.rank }
+		: null;
 };
 
 /**
@@ -83,15 +122,7 @@ export const displaySlotOf = (
 	id: BlockId
 ): { parent: Owner | null; rank: string; reset: BlockId | null } => {
 	let { parent, rank } = pl;
-	// A table's cell shown under its own placement's parent takes its column's rank
-	// (`table.columns`). Shown under its parent's claim owner (the parent merged away),
-	// it follows the owner's own children, by the claims down to its parent (`claimedRank`).
-	const direct = (owner: BlockId | null): string => {
-		if (owner !== pl.parent) return claimedRank(claimPath(own, owner, pl.parent), rank);
-		return (owner === null ? undefined : own.slotRank?.(owner, id, rank)) ?? rank;
-	};
 	let reset: BlockId | null = null;
-	/** The first parent it is promoted out of (a deleted or childless one). */
 	let promoted: BlockId | null = null;
 	const resets = (b: BlockId) => own.island?.(b) === true || own.container?.(b) === true;
 	for (let hops = 0; parent !== null; hops++) {
@@ -99,115 +130,37 @@ export const displaySlotOf = (
 		if (reset === null && owner !== parent && resets(parent)) reset = parent;
 		const out = owner === DEAD ? parent : owner;
 		const shows =
-			owner !== DEAD &&
-			own.childless?.(owner) !== true &&
-			own.passes?.(owner) !== true &&
-			own.sheds?.(owner, id) !== true;
-		// A line holds no children — a deleted or childless one
-		// neither: they take its island's slot, never the island.
-		const line =
-			own.lined &&
-			(shows ? lineSlotOf(own, placements, owner) : storedLineSlotOf(own, placements, out));
+			owner !== DEAD && !own.childless?.(owner) && !own.passes?.(owner) && !own.sheds?.(owner, id);
+		const line = own.lined && lineSlot(own, placements, shows ? owner : out, shows);
 		if (line) {
 			const slot = displaySlotOf(own, placements, placements.get(line.parent)!, line.parent);
-			const inner = promotedRank(line.rank, rank);
 			return {
 				parent: slot.parent,
-				rank: promotedRank(slot.rank, inner),
+				rank: promotedRank(slot.rank, promotedRank(line.rank, rank)),
 				reset: reset ?? line.parent
 			};
 		}
-		// Promoted into a container: it shows as one of its items.
-		if (shows && reset === null && promoted !== null && own.container?.(owner) === true)
-			reset = promoted;
-		// Under its parent's claim owner — promoted there or not — it is keyed in the
-		// owner's claimed space: the keys are local to one index, so a key of
-		// `parent`'s sequence compares with the owner's own children's on no replica
-		// but this one.
-		if (shows)
+		if (shows) {
+			if (reset === null && promoted !== null && own.container?.(owner)) reset = promoted;
 			return {
 				parent: owner,
 				rank:
 					owner !== parent
 						? claimedRank(claimPath(own, owner, parent), rank)
 						: hops === 0
-							? direct(owner)
+							? (own.slotRank?.(owner, id, rank) ?? rank)
 							: rank,
 				reset
 			};
+		}
 		promoted ??= out;
 		const up = placements.get(out);
-		if (up === undefined || hops > placements.size) return { parent: DEAD, rank, reset };
+		if (!up || hops > placements.size) return { parent: DEAD, rank, reset };
 		if (reset === null && resets(out)) reset = out;
 		rank = promotedRank(up.rank, rank);
 		parent = up.parent;
 	}
-	return { parent: null, rank: pl.parent === null ? direct(null) : rank, reset };
-};
-
-/**
- * The claims from `owner` down to `parent` (a block it displays through
- * merge claims), as each holder's claim index: the order the merged blocks'
- * children take after the owner's own children.
- */
-const claimPath = (
-	own: DisplayOwnership,
-	owner: BlockId | null,
-	parent: BlockId | null
-): number[] => {
-	const path: number[] = [];
-	for (let cur = parent, hops = 0; cur !== null && cur !== owner && hops < 256; hops++) {
-		const holder = own.top(cur);
-		if (holder === undefined) break;
-		path.unshift(Math.max(0, own.claimIndex(holder, cur)));
-		cur = holder;
-	}
-	return path;
-};
-
-/**
- * The slot of `b` when it is a line — it displays (or, deleted, would
- * display) directly under a `lines` island ({@link DisplayOwnership.lined}) — else
- * `null`. A block a peer nests under a line, while an undone delete or merge
- * of the island had made the line a plain block, displays right after the
- * island instead: visible, and outside the island's seal.
- */
-const lineSlotOf = (
-	own: DisplayOwnership,
-	placements: ReadonlyMap<BlockId, ResolvedPlacement>,
-	b: BlockId
-): { parent: BlockId; rank: string } | null => {
-	const pl = placements.get(b);
-	if (pl === undefined || pl.parent === null) return null;
-	// Fast path: a live parent that shows its children (`b` among them) and is no lined island.
-	const p = own.ownerOf(pl.parent);
-	if (
-		p === pl.parent &&
-		own.childless?.(p) !== true &&
-		own.lined?.(p) !== true &&
-		own.passes?.(p) !== true &&
-		own.sheds?.(p, b) !== true
-	)
-		return null;
-	const slot = displaySlotOf(own, placements, pl, b);
-	if (slot.parent === null || slot.parent === DEAD || own.lined?.(slot.parent) !== true)
-		return null;
-	return { parent: slot.parent, rank: slot.rank };
-};
-
-/**
- * The slot of a deleted or childless `b` when it is stored directly under a
- * live `lines` island, else `null` — one read, no walk: the promotion walk
- * asks it at every hop.
- */
-const storedLineSlotOf = (
-	own: DisplayOwnership,
-	placements: ReadonlyMap<BlockId, ResolvedPlacement>,
-	b: BlockId
-): { parent: BlockId; rank: string } | null => {
-	const pl = placements.get(b);
-	if (pl === undefined || pl.parent === null || own.ownerOf(pl.parent) !== pl.parent) return null;
-	return own.lined?.(pl.parent) === true ? { parent: pl.parent, rank: pl.rank } : null;
+	return { parent: null, rank, reset };
 };
 
 /** The parent under which block `id`'s placement DISPLAYS ({@link displaySlotOf}). */
@@ -233,10 +186,7 @@ export const childrenIndex = (
 		if (own.hidden(id)) continue;
 		const { parent, rank, reset } = displaySlotOf(own, placements, pl, id);
 		if (parent === DEAD) continue;
-		const slot: ChildSlot = reset === null ? { id, rank } : { id, rank, reset };
-		const bucket = index.get(parent);
-		if (bucket) bucket.push(slot);
-		else index.set(parent, [slot]);
+		getOr(index, parent, () => []).push(reset === null ? { id, rank } : { id, rank, reset });
 	}
 	for (const bucket of index.values()) bucket.sort(bySlot);
 	return index;

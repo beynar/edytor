@@ -161,8 +161,10 @@
 <style>
 	.live-editor-frame {
 		overflow: hidden;
+		border: 1px solid var(--border);
 		border-radius: 1.25rem;
-		background: #fff;
+		background: var(--background);
+		color: var(--foreground);
 		box-shadow:
 			0 1px 2px rgb(0 0 0 / 0.06),
 			0 12px 40px -12px rgb(0 0 0 / 0.18);
@@ -174,8 +176,9 @@
 		gap: 10px;
 		height: 44px;
 		padding: 0 12px 0 16px;
+		border-bottom: 1px solid var(--border);
 		font-size: 14px;
-		color: #2c2c2b;
+		color: var(--foreground);
 	}
 	.live-crumb {
 		overflow: hidden;
@@ -183,7 +186,7 @@
 		white-space: nowrap;
 	}
 	.live-room {
-		color: #a19e99;
+		color: var(--muted-foreground);
 		font-size: 12px;
 	}
 	.live-people {
@@ -198,13 +201,13 @@
 		height: 22px;
 		margin-left: -5px;
 		border-radius: 999px;
-		box-shadow: 0 0 0 2px #fff;
+		box-shadow: 0 0 0 2px var(--background);
 		color: #fff;
 		font-size: 11px;
 		font-weight: 600;
 	}
 	.live-count {
-		color: #a19e99;
+		color: var(--muted-foreground);
 		white-space: nowrap;
 	}
 	.live-ai {
@@ -212,7 +215,7 @@
 		padding: 0 10px;
 		border: 0;
 		border-radius: 6px;
-		background: rgba(35, 131, 226, 0.08);
+		background: rgba(35, 131, 226, 0.1);
 		color: #2383e2;
 		font: inherit;
 		font-size: 13px;
@@ -221,7 +224,14 @@
 		cursor: pointer;
 	}
 	.live-ai:hover {
-		background: rgba(35, 131, 226, 0.16);
+		background: rgba(35, 131, 226, 0.18);
+	}
+	:global(:root[data-theme='dark']) .live-ai {
+		background: rgba(96, 165, 250, 0.15);
+		color: #60a5fa;
+	}
+	:global(:root[data-theme='dark']) .live-ai:hover {
+		background: rgba(96, 165, 250, 0.24);
 	}
 	/* The page grows with its content, up to twice the viewport's height, then scrolls. */
 	.live-editor {

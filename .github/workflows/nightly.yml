@@ -30,13 +30,13 @@ jobs:
         include:
           - project: firefox
             browser: firefox
-            os: ubuntu-latest
+            os: ubuntu-24.04
           - project: webkit
             browser: webkit
             os: macos-latest
           - project: mobile-chromium
             browser: chromium
-            os: ubuntu-latest
+            os: ubuntu-24.04
           - project: mobile-webkit
             browser: webkit
             os: macos-latest
@@ -47,7 +47,7 @@ jobs:
             name: chromium (Svelte async mode)
             config: playwright.async.config.ts
             browser: chromium
-            os: ubuntu-latest
+            os: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup

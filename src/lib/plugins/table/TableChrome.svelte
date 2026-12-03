@@ -35,7 +35,8 @@
 		if (chrome.readonly) chrome.band.lock();
 	});
 
-	const px = (value: number | undefined) => (value === undefined ? undefined : `${value}px`);
+	const box = (left: number, top: number, width?: number, height?: number) =>
+		`left:${left}px;top:${top}px${width !== undefined ? `;width:${width}px` : ''}${height !== undefined ? `;height:${height}px` : ''}`;
 </script>
 
 <div
@@ -44,14 +45,9 @@
 	data-selecting={chrome.band.selecting ? 'true' : undefined}
 >
 	{#if chrome.shown && layout}
-		{#each grip ? chrome.grips : [] as place (place.kind)}
-			<!-- Centered on where the grip stands: its flex host is a point. -->
-			<div
-				data-edytor-table-grip-host={place.kind}
-				style:left={px(place.x)}
-				style:top={px(place.y)}
-			>
-				{#if grip}
+		{#if grip}
+			{#each chrome.grips as place (place.kind)}
+				<div data-edytor-table-grip-host={place.kind} style={box(place.x, place.y)}>
 					{@render grip({
 						kind: place.kind,
 						id: place.id,
@@ -62,38 +58,31 @@
 						grip: chrome.gripOf(place.kind),
 						chrome
 					})}
-				{/if}
-			</div>
-		{/each}
+				</div>
+			{/each}
+		{/if}
 		{#if line}
 			<div
 				data-edytor-table-drop={line.kind}
 				data-gap={line.gap}
 				aria-hidden="true"
-				style:left={px(line.left)}
-				style:top={px(line.top)}
-				style:width={px(line.width)}
-				style:height={px(line.height)}
+				style={box(line.left, line.top, line.width, line.height)}
 			></div>
 		{/if}
-		{#each add ? chrome.bars : [] as bar (bar.kind)}
-			<div
-				data-edytor-table-add-host={bar.kind}
-				role="presentation"
-				style:left={px(bar.left)}
-				style:top={px(bar.top)}
-				style:width={px(bar.width)}
-				style:height={px(bar.height)}
-				onmousedown={keepFocus}
-			>
-				{#if add}
+		{#if add}
+			{#each chrome.bars as bar (bar.kind)}
+				<div
+					data-edytor-table-add-host={bar.kind}
+					role="presentation"
+					style={box(bar.left, bar.top, bar.width, bar.height)}
+					onmousedown={keepFocus}
+				>
 					{@render add({ kind: bar.kind, add: () => chrome.add(bar.kind) })}
-				{/if}
-			</div>
-		{/each}
+				</div>
+			{/each}
+		{/if}
 		{#each layout.columns as column, index (column.id)}
-			{#if chrome.inView(column.left + column.width)}
-				<!-- A focusable separator is a widget (WAI-ARIA window splitter): its keys resize. -->
+			{#if (!layout.full || index < layout.columns.length - 1) && chrome.inView(column.left + column.width)}
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 				<div
 					data-edytor-table-resize={index}
@@ -104,9 +93,7 @@
 					aria-valuenow={Math.round(column.width)}
 					aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight"
 					data-dragging={chrome.drag?.column === index ? 'true' : undefined}
-					style:left={px(column.left + column.width - 4)}
-					style:top={px(layout.top)}
-					style:height={px(layout.height)}
+					style={box(column.left + column.width - 4, layout.top, undefined, layout.height)}
 					{@attach chrome.band.press((event) => chrome.start(event, index))}
 					onkeydown={(event) => chrome.key(event, index)}
 				></div>

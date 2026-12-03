@@ -11,7 +11,7 @@ import type { JSONBlock } from '$lib/utils/json.js';
 import { mentionPlugin } from '../../atMention.svelte';
 import {
 	BLOCK_ACTIVATE_EVENT,
-	BlockHandleController
+	createBlockHandleController
 } from '$lib/plugins/blockHandles/BlockHandleController.svelte.js';
 import {
 	canonicalTree,
@@ -187,7 +187,7 @@ describe('a handle drag over a selection holding a parent and its child (SW-menu
 		const [b, b1, c] = ['b', 'b1', 'c'].map((id) => edytor.idToBlock.get(id)!);
 		selectBlocks(edytor, b!, b1!, c!);
 		await flushDomUpdates();
-		const controller = new BlockHandleController(edytor, { draggable: true });
+		const controller = createBlockHandleController(edytor, { draggable: true });
 		expect(controller.dragBlocks(c!).map((block) => block.id)).toEqual(['b', 'c']);
 		expect(controller.dragBlocks(b1!).map((block) => block.id)).toEqual(['b', 'c']);
 	});

@@ -18,7 +18,10 @@ import type {
 } from '$lib/plugins.js';
 import type { HotKey, HotKeyCombination } from '$lib/session/keymap.js';
 import { inputRulesHook } from '$lib/session/inputRules.js';
-import { TriggerMenuController, type TextTriggerController } from './TriggerController.svelte.js';
+import {
+	createTriggerMenuController,
+	type TextTriggerController
+} from './TriggerController.svelte.js';
 import { listHotkeys, type HeldList } from '../list.svelte.js';
 import { mountChrome } from '../chrome.js';
 
@@ -79,7 +82,7 @@ export const withRulesAndTriggers = (
 	const controllers = triggers.map((trigger) => {
 		const n = counts.get(edytor) ?? 0;
 		counts.set(edytor, n + 1);
-		return new TriggerMenuController(edytor, trigger, `trigger-${n}`);
+		return createTriggerMenuController(edytor, trigger, `trigger-${n}`);
 	});
 	return withTriggerMenus(
 		edytor,

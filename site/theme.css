@@ -130,7 +130,7 @@
 :root[data-theme="dark"] .edytor-notion :is(.th-function, .th-type) {
 	color: #f497b0;
 }
-:is(.dark, :root .dark)
+:root[data-theme="dark"]
 	.edytor-notion
 	:is(.th-number, .th-literal, .th-tag, .th-property, .th-deleted) {
 	color: #e3a6d8;

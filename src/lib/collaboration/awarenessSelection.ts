@@ -13,12 +13,7 @@ import { createSubscriber } from 'svelte/reactivity';
  * freshest valid text entry, resolved here; geometry lives with the
  * remote-caret renderer.
  */
-
-export type EdytorAwarenessUser = {
-	name?: string;
-	color?: string;
-};
-
+export type EdytorAwarenessUser = { name?: string; color?: string };
 /**
  * A published text selection: anchors only — `start`/`end` in
  * document order (`DocAnchor` wire shape), plus collapsed/reversed. The
@@ -30,17 +25,13 @@ export type EdytorAwarenessSelection = {
 	collapsed: boolean;
 	reversed: boolean;
 };
-
 /**
  * One entry inside the per-view `selections` map — the selection payload
  * plus the local publish sequence `t`. `t` is a client-local monotonic
  * counter: within one client's presence map a higher `t` is always the
  * more recently changed view selection, which is what remote peers render.
  */
-export type EdytorAwarenessViewSelection = PresenceSelection & {
-	t?: number;
-};
-
+export type EdytorAwarenessViewSelection = PresenceSelection & { t?: number };
 export type EdytorAwarenessState = {
 	/** Durable actor identity — published once by the document. */
 	actor?: { id: string; name?: string; color?: string };
@@ -52,7 +43,6 @@ export type EdytorAwarenessState = {
 	 */
 	selections?: Record<string, EdytorAwarenessViewSelection>;
 };
-
 /**
  * Structural awareness surface used by `publishPresence` — the real
  * `Awareness` satisfies it; tests may substitute stubs.
@@ -61,7 +51,6 @@ export type AwarenessLike = {
 	getLocalState: () => Record<string, unknown> | null;
 	setLocalState: (state: Record<string, unknown> | null) => void;
 };
-
 /**
  * The awareness a view's presence writer reads and writes: its own state,
  * every client's state, and the `change` event (the real `Awareness`).
@@ -72,28 +61,39 @@ export type PresenceSource = AwarenessLike & {
 	on: (name: 'change', listener: () => void) => void;
 	off: (name: 'change', listener: () => void) => void;
 };
-
 /** Another person online: their client id and the fields of their `user` state (`name`, `color`, …), the document's actor name and colour when `user` has none. */
 export type PresencePeer = EdytorAwarenessUser & Record<string, unknown> & { clientId: number };
+/** What a view shares of its selection: the selection itself, the block holding its focus, or nothing. */
+export type PresenceShare = 'caret' | 'block' | 'none';
+/**
+ * The least ms between two presence writes of a view by default: a
+ * caret held down or a drag publishes about 20 writes a second instead of
+ * one per selection change, which every peer and the room relay.
+ */
+export const DEFAULT_PRESENCE_THROTTLE = 50;
+/** `'caret'` (default): the selection; `'block'`: the focused block only, so moving inside it publishes nothing; `'none'`: nothing. */
+export type PresenceOptions = { share?: PresenceShare; throttle?: number };
+export type PresencePoint = { text: Text; offset: number };
 
 /** Every client but this one, by client id. */
 const readPeers = (awareness: PresenceSource): PresencePeer[] =>
 	[...awareness.getStates()]
-		.filter(([clientId]) => clientId !== awareness.clientID)
+		.filter(([id]) => id !== awareness.clientID)
 		.sort(([a], [b]) => a - b)
 		.map(([clientId, state]) => {
 			const actor = isRecord(state.actor) ? state.actor : {};
 			const user = isRecord(state.user) ? state.user : {};
-			const peer: PresencePeer = { ...user, clientId };
-			if (peer.name === undefined && typeof actor.name === 'string') peer.name = actor.name;
-			if (peer.color === undefined && typeof actor.color === 'string') peer.color = actor.color;
-			return peer;
+			return {
+				...(typeof actor.name === 'string' && { name: actor.name }),
+				...(typeof actor.color === 'string' && { color: actor.color }),
+				...user,
+				clientId
+			};
 		});
 
 let presenceKeys = 0;
 /** A client-local presence key, minted once by the view that owns the entry. */
 export const mintPresenceKey = (): string => `view-${++presenceKeys}`;
-
 /** Local publish sequence — orders `selections` entries by write recency. */
 let publishSeq = 0;
 
@@ -112,36 +112,18 @@ export const publishPresence = (
 	const local = awareness.getLocalState();
 	if (!local) return false;
 	const { selections, ...state } = local;
-	const { [key]: previous, ...others } = isRecord(selections)
+	const { [key]: prev, ...others } = isRecord(selections)
 		? (selections as Record<string, EdytorAwarenessViewSelection>)
 		: {};
 	if (
 		payload === null
-			? previous === undefined
-			: previous !== undefined && jsonEquals({ ...previous, t: undefined }, payload)
-	) {
+			? prev === undefined
+			: prev !== undefined && jsonEquals({ ...prev, t: undefined }, payload)
+	)
 		return false;
-	}
 	const next = payload === null ? others : { ...others, [key]: { ...payload, t: ++publishSeq } };
-	awareness.setLocalState(Object.keys(next).length > 0 ? { ...state, selections: next } : state);
+	awareness.setLocalState(Object.keys(next).length ? { ...state, selections: next } : state);
 	return true;
-};
-
-/** What a view shares of its selection: the selection itself, the block holding its focus, or nothing. */
-export type PresenceShare = 'caret' | 'block' | 'none';
-
-/**
- * The least ms between two presence writes of a view by default: a
- * caret held down or a drag publishes about 20 writes a second instead of
- * one per selection change, which every peer and the room relay.
- */
-export const DEFAULT_PRESENCE_THROTTLE = 50;
-
-export type PresenceOptions = {
-	/** `'caret'` (default): the selection; `'block'`: the focused block only, so moving inside it publishes nothing; `'none'`: nothing. */
-	share?: PresenceShare;
-	/** Minimum ms between two presence writes (default {@link DEFAULT_PRESENCE_THROTTLE}, 50; `0`: every change). The first goes at once; later ones collapse into one write of the newest at the window's end. */
-	throttle?: number;
 };
 
 /**
@@ -152,26 +134,23 @@ export type PresenceOptions = {
 export class PresenceWriter {
 	throttle: number;
 	#share: PresenceShare;
-	#last = Number.NEGATIVE_INFINITY;
+	#last = -Infinity;
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	/** The newest payload a throttled window holds back (`undefined`: none). */
 	#held: PresenceSelection | null | undefined;
 	/** The last payload and focused block handed in, kept so a share change republishes at once. */
 	#latest: [PresenceSelection | null, string | null] = [null, null];
-
 	/** The peers while someone reads them reactively (`undefined`: recompute). */
 	#peers: PresencePeer[] | undefined;
 	#watched = false;
 	readonly #subscribe = createSubscriber((update) => {
-		const changed = () => {
-			this.#peers = undefined;
-			update();
-		};
+		const changed = () => ((this.#peers = undefined), update());
 		this.#watched = true;
 		this.awareness.on('change', changed);
 		return () => {
 			this.awareness.off('change', changed);
-			[this.#watched, this.#peers] = [false, undefined];
+			this.#watched = false;
+			this.#peers = undefined;
 		};
 	});
 
@@ -188,11 +167,8 @@ export class PresenceWriter {
 		return this.#share;
 	}
 	set share(share: PresenceShare) {
-		if (share === this.#share) return;
-		this.#share = share;
-		this.write(...this.#latest);
+		if (share !== this.#share) ((this.#share = share), this.write(...this.#latest));
 	}
-
 	/**
 	 * The other people online: every client but this one, by client id,
 	 * each `{ clientId, name?, color?, …user }`. Reactive: read in markup or
@@ -201,21 +177,28 @@ export class PresenceWriter {
 	 */
 	get peers(): PresencePeer[] {
 		this.#subscribe();
-		if (!this.#watched) return readPeers(this.awareness);
-		return (this.#peers ??= readPeers(this.awareness));
+		return this.#watched ? (this.#peers ??= readPeers(this.awareness)) : readPeers(this.awareness);
 	}
 
 	/** Publish `payload` (the full selection; `focus`: the block holding its focus) as this view shares it, within the throttle. */
 	write(payload: PresenceSelection | null, focus: string | null = null) {
 		this.#latest = [payload, focus];
-		const shared = this.#shared(payload, focus);
+		const shared =
+			this.#share === 'none' || !payload
+				? null
+				: this.#share === 'caret' || 'blocks' in payload
+					? payload
+					: 'atom' in payload
+						? { blocks: [payload.block] }
+						: focus
+							? { blocks: [focus] }
+							: null;
 		const wait = this.#last + this.throttle - Date.now();
 		if (this.#timer === undefined && wait <= 0) return this.#publish(shared);
 		this.#held = shared;
-		// Named rule (presence throttle): the window's one trailing write.
 		this.#timer ??= setTimeout(() => {
 			const held = this.#held;
-			[this.#timer, this.#held] = [undefined, undefined];
+			this.#timer = this.#held = undefined;
 			if (held !== undefined) this.#publish(held);
 		}, wait);
 	}
@@ -223,19 +206,13 @@ export class PresenceWriter {
 	/** Remove this view's entry and drop a held write (the view's teardown). */
 	clear() {
 		clearTimeout(this.#timer);
-		[this.#timer, this.#held, this.#latest] = [undefined, undefined, [null, null]];
+		this.#timer = this.#held = undefined;
+		this.#latest = [null, null];
 		publishPresence(this.awareness, this.key, null);
 	}
 
 	#publish(payload: PresenceSelection | null) {
 		if (publishPresence(this.awareness, this.key, payload)) this.#last = Date.now();
-	}
-
-	#shared(payload: PresenceSelection | null, focus: string | null): PresenceSelection | null {
-		if (this.#share === 'none' || !payload) return null;
-		if (this.#share === 'caret' || 'blocks' in payload) return payload;
-		if ('atom' in payload) return { blocks: [payload.block] };
-		return focus ? { blocks: [focus] } : null;
 	}
 }
 
@@ -244,16 +221,23 @@ export class PresenceWriter {
  * `end` must be present (a block set or an atom has none and is not
  * rendered as a caret); the flags coerce to their neutral value.
  */
-export const normalizeAwarenessSelection = (value: unknown): EdytorAwarenessSelection | null => {
-	if (!isRecord(value) || value.start === undefined || value.end === undefined) {
-		return null;
+export const normalizeAwarenessSelection = (v: unknown): EdytorAwarenessSelection | null =>
+	isRecord(v) && v.start !== undefined && v.end !== undefined
+		? { start: v.start, end: v.end, collapsed: v.collapsed === true, reversed: v.reversed === true }
+		: null;
+
+const freshestOf = <T>(
+	entries: Record<string, unknown>,
+	pick: (v: unknown) => T | null
+): T | null => {
+	let best: T | null = null;
+	let seq = -Infinity;
+	for (const entry of Object.values(entries)) {
+		const hit = pick(entry);
+		const t = isRecord(entry) && typeof entry.t === 'number' ? entry.t : 0;
+		if (hit !== null && t > seq) [best, seq] = [hit, t];
 	}
-	return {
-		start: value.start,
-		end: value.end,
-		collapsed: value.collapsed === true,
-		reversed: value.reversed === true
-	};
+	return best;
 };
 
 /**
@@ -263,66 +247,25 @@ export const normalizeAwarenessSelection = (value: unknown): EdytorAwarenessSele
  * publish sequence `t` wins — a missing `t` counts as 0 and the first valid
  * entry seeds the contest. `null` when no valid entry exists.
  */
-export const freshestPublishedSelection = (
-	selections: Record<string, unknown>
-): EdytorAwarenessSelection | null => {
-	let freshest: EdytorAwarenessSelection | null = null;
-	let freshestSeq = Number.NEGATIVE_INFINITY;
-	for (const entry of Object.values(selections)) {
-		const normalized = normalizeAwarenessSelection(entry);
-		if (normalized === null) {
-			continue;
-		}
-		const t = isRecord(entry) && typeof entry.t === 'number' ? entry.t : 0;
-		if (t > freshestSeq) {
-			freshest = normalized;
-			freshestSeq = t;
-		}
-	}
-	return freshest;
-};
+export const freshestPublishedSelection = (selections: Record<string, unknown>) =>
+	freshestOf(selections, normalizeAwarenessSelection);
 
-/**
- * Strict wire-shape guard for serialized selection anchors: `{b}`
- * is the backing text's home block id and `a` is the engine anchor
- * `{i: {c,k}|null, a: number}` (a < 0 = left affinity). Foreign presence
- * payloads — e.g. v13 `RelativePosition` objects shaped
- * `{type, item, assoc}` — fail this check, so mismatched formats are
- * safely ignored rather than interpreted with wrong offsets.
- */
-const isEngineAnchor = (value: unknown): value is TextAnchor['a'] =>
-	isRecord(value) &&
-	typeof value.a === 'number' &&
-	(value.i === null ||
-		(isRecord(value.i) && typeof value.i.c === 'number' && typeof value.i.k === 'number'));
+const isTextAnchor = (v: unknown): v is TextAnchor =>
+	isRecord(v) &&
+	typeof v.b === 'string' &&
+	isRecord(v.a) &&
+	typeof v.a.a === 'number' &&
+	(v.a.i === null ||
+		(isRecord(v.a.i) && typeof v.a.i.c === 'number' && typeof v.a.i.k === 'number'));
 
-const isTextAnchor = (value: unknown): value is TextAnchor =>
-	isRecord(value) && typeof value.b === 'string' && isEngineAnchor(value.a);
-
-export type PresencePoint = { text: Text; offset: number };
-
-const resolveAnchor = (edytor: Edytor, value: unknown): PresencePoint | null => {
+const resolveAnchor = (edytor: Edytor, v: unknown): PresencePoint | null => {
 	try {
-		const resolved = isTextAnchor(value) ? edytor.selection.resolveTextAnchor(value) : null;
-		return resolved
-			? {
-					text: resolved.text,
-					offset: Math.min(Math.max(resolved.offset, 0), resolved.text.length)
-				}
-			: null;
+		const r = isTextAnchor(v) ? edytor.selection.resolveTextAnchor(v) : null;
+		return r ? { text: r.text, offset: Math.min(Math.max(r.offset, 0), r.text.length) } : null;
 	} catch {
 		return null;
 	}
 };
-
-/** A published block set (`{ blocks }`: a block selection, or a view sharing blocks only). */
-const normalizeAwarenessBlocks = (value: unknown): string[] | null =>
-	isRecord(value) &&
-	Array.isArray(value.blocks) &&
-	value.blocks.length > 0 &&
-	value.blocks.every((id) => typeof id === 'string')
-		? (value.blocks as string[])
-		: null;
 
 /**
  * A peer's presence in this view, from the freshest valid entry of its
@@ -337,23 +280,24 @@ export const resolvePeerSelection = (
 	| { start: PresencePoint; end: PresencePoint; collapsed: boolean; reversed: boolean }
 	| { blocks: string[] }
 	| null => {
-	let selection: EdytorAwarenessSelection | null = null;
-	let blocks: string[] | null = null;
-	let seq = Number.NEGATIVE_INFINITY;
 	const entries = isRecord(state) && isRecord(state.selections) ? state.selections : {};
-	for (const entry of Object.values(entries)) {
-		const text = normalizeAwarenessSelection(entry);
-		const set = text ? null : normalizeAwarenessBlocks(entry);
-		const t = isRecord(entry) && typeof entry.t === 'number' ? entry.t : 0;
-		if ((text || set) && t > seq) [selection, blocks, seq] = [text, set, t];
-	}
-	if (blocks) {
-		const live = blocks.filter((id) => edytor.facade.isVisibleBlock(id));
+	const hit = freshestOf<EdytorAwarenessSelection | string[]>(
+		entries,
+		(v) =>
+			normalizeAwarenessSelection(v) ??
+			(isRecord(v) &&
+			Array.isArray(v.blocks) &&
+			v.blocks.length &&
+			v.blocks.every((x) => typeof x === 'string')
+				? (v.blocks as string[])
+				: null)
+	);
+	if (!hit) return null;
+	if (Array.isArray(hit)) {
+		const live = hit.filter((id) => edytor.facade.isVisibleBlock(id));
 		return live.length ? { blocks: live } : null;
 	}
-	if (!selection) return null;
-	const { collapsed, reversed } = selection;
-	const start = resolveAnchor(edytor, selection.start);
-	const end = start && resolveAnchor(edytor, selection.end);
-	return start && end ? { start, end, collapsed, reversed } : null;
+	const start = resolveAnchor(edytor, hit.start);
+	const end = start && resolveAnchor(edytor, hit.end);
+	return start && end ? { start, end, collapsed: hit.collapsed, reversed: hit.reversed } : null;
 };

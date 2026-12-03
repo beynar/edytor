@@ -4,18 +4,19 @@ description: Every prop of the Edytor component, with types and defaults, and ho
 icon: square-pen
 ---
 
-`<Edytor>` renders one editable (or readonly) view of a document. This page lists every prop it accepts, and how to replace how a kind renders.
+`<Edytor>` renders one editable (or readonly) view of a document. By default it uses a lightweight local document (zero Yjs) and installs only the plugins you pass. For real-time sync, IndexedDB persistence, and presence, use `<CollaborativeEdytor>` — it accepts every `<Edytor>` prop plus the collaboration props below.
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
-	import { Edytor, type JSONBlock } from 'edytor';
+	import { Edytor, createRichTextPlugin, type JSONBlock } from 'edytor';
 
 	const save = (doc: Partial<JSONBlock>) => fetch('/api/note', { method: 'PUT', body: JSON.stringify(doc) });
+	const plugins = [createRichTextPlugin(), () => ({ placeholder: 'Write something…' })];
 </script>
 
 <Edytor
 	value={{ children: [{ type: 'paragraph', content: [{ text: 'Hello' }] }] }}
-	plugins={[() => ({ placeholder: 'Write something…' })]}
+	{plugins}
 	onChange={({ data, children }) => save({ data, children })}
 />
 ```
@@ -24,52 +25,65 @@ icon: square-pen
 
 Most props are read once, when the component is created. Changing them later has no effect; recreate the component (for example with `{#key}`) to apply new ones. The **Live** column marks the props that follow updates.
 
+### Core props (`<Edytor>` and `<CollaborativeEdytor>`)
+
 | Prop | Type | Default | Live | Description |
 | --- | --- | --- | --- | --- |
-| `plugins` | `Plugin[]` | `[]` | | Block kinds, marks, inline blocks, hotkeys and hooks. Order matters: the first definition of a type wins. The view adds the rich text, arrow move and suggestions plugins unless the list has them. See [Plugins](/docs/plugins#default-plugins). |
-| `defaultPlugins` | `boolean` | `true` | | `false` renders exactly `plugins`, without the default rich text, arrow move and suggestions plugins. |
-| `value` | `JSONDoc` | `{ children: [] }` | | The initial content, and the document's [properties](/docs/concepts/properties) in `data`. Used only to seed a document that has none; an empty value seeds one paragraph. See [Document model](/docs/concepts/document-model). |
-| `document` | `EdytorDocument` | | | A document created with `createDocument`, `loadDocument` or `attachDocument`. Several views can share one. The view does not destroy it on unmount. |
-| `server` | `string` | | | The sync server's base URL (`wss://…/rooms`). With `room`, the view joins `<server>/<room>` over a WebSocket and keeps a local copy. Read once. See [WebSocket](/docs/collaboration/websocket). |
-| `room` | `string` | | | The document's id, 1 to 256 characters of any kind. Alone, it names a local IndexedDB copy; with `server`, the room to join (sent percent-encoded as one path segment). A URL collapses `.` and `..` and cannot encode a lone surrogate, so those ids, an empty one and one over 256 characters are never dialed: the view, editable or readonly, reports them through `onSyncRefused` as `4400` `invalid document id`. Read once. |
-| `params` | `Record<string, string>` | | Next dial | Query parameters sent with each connection, such as an auth token. |
-| `onSyncExpired` | `({ reason, attempts, nextRetryMs }) => void` | | Yes | With `server`: the room closed the connection with `4401` (expired credentials). Pass a fresh token in `params` before the redial, due in `nextRetryMs`. Until a dial gets in, an empty document is not seeded. If the callback throws, the error is logged and the redial still happens. See [WebSocket](/docs/collaboration/websocket#options). |
-| `onSyncRefused` | `(refusal: SyncRefusedError) => void` | | Yes | The server refused a provider of the view's document for good (`4403`, `4409`, `1008`…): called at mount for a refusal already standing, then for each new one. A callback that throws is logged and still hears the next refusal. See [refusals](/docs/collaboration/websocket#refusals). |
-| `requireHydration` | `boolean` | `false` | No | Seed nothing, and keep the view read-only, until its document was fetched once (a provider synced). For the document the view owns; with `document`, set it there. See [require hydration](/docs/collaboration/documents#require-hydration). |
-| `snapshot` | `JSONDoc` | | No | The document as JSON, shown read-only until the view's document is ready, then replaced by the live view: a first visit to a room paints at once. Fetch it with `documentSnapshot`. See [first paint from a snapshot](/docs/collaboration/persistence#first-paint-from-a-snapshot). |
-| `sync` | `EdytorSync` | | | Advanced: a custom provider factory such as `createIndexeddbSync(name)` or `createWebsocketSync(options)`. Attached in the browser when the view is editable; the view renders once the document is ready. See [Collaboration](/docs/collaboration). |
-| `actor` | `DocumentActor` | anonymous | | The local author `{ id, name?, color? }` of the view's own document: per-block attribution and the presence profile peers see. Cannot be combined with `document` (set it in `createDocument`). |
+| `plugins` | `Plugin[]` | `[]` | | Block kinds, marks, inline blocks, hotkeys, and hooks. Order matters: the first definition of a type wins. Every plugin is opt-in (list `createRichTextPlugin()` for paragraphs, headings, lists, and marks). See [Plugins](/docs/plugins#default-plugins). |
+| `value` | `JSONDoc` | `{ children: [] }` | | Initial content and document [properties](/docs/concepts/properties) in `data`. Used only to seed an empty document; an empty value seeds one paragraph. See [Document model](/docs/concepts/document-model). |
+| `document` | `EdytorDocument` | | | A document created with `createDocument`, `loadDocument`, or `attachDocument`. Several views can share one; the view does not destroy a document you pass in. |
 | `readonly` | `boolean` | `false` | Yes | Render the document without editing. See [Readonly mode](/docs/editor/readonly). |
-| `allowNesting` | `boolean` | `false` | No | Let users nest blocks under other blocks: <kbd>Tab</kbd> and <kbd>Shift</kbd> + <kbd>Tab</kbd> nest and unnest ([Keyboard shortcuts](/docs/customization/hotkeys)), and a [block handle](/docs/plugins/block-handles#keyboard-moves)'s drag or <kbd>Alt</kbd> + <kbd>→</kbd> may place a block inside another. Off, no gesture nests and <kbd>Tab</kbd> is left to the browser, which moves the focus out (a code line, a table cell or a suggestion still takes it). Lists, toggles, callouts and columns keep their bodies either way, and nested blocks already in the document still show and edit. Also `new Edytor({ allowNesting })`. |
-| `labels` | `PartialLabels` | English | | The words the package shows and says in this view, any entry of any section (the kinds' names, the placeholders, the [announcements](/docs/editor/accessibility#announcements) …), and the commands' slash `keywords` by id. See [Localization](/docs/customization/localization). |
-| `hotkeys` | `Partial<Record<HotKeyCombination, HotKey>>` | | | Key bindings (`'mod+s'`, `'alt+shift+arrowup'`, …) checked before the plugins' and the built-in ones. See [Hotkeys](/docs/customization/hotkeys#chord-syntax). |
-| `onChange` | `(value: JSONDoc) => void` | | | Called after every committed change, local or remote, with the document as a `JSONDoc`, the type `value` takes: `{ data?, children }` (the object also carries `type: 'root'`). `data` holds the document's [properties](/docs/concepts/properties). A stored value opens as `value` as it is. |
-| `onDocChange` | `(change: DocChange) => void` | | | Called after every committed change, local or remote, with what it changed (the change report: blocks added, removed, moved, retyped or edited) and no whole-document export, unlike `onChange`. The report is shared and read-only. A throw is logged and never stops the other consumers. Read `edytor.value` when you need the JSON. See [Reading state reactively](/docs/concepts/editor-instance#reading-state-reactively). |
+| `allowNesting` | `boolean` | `false` | No | Let users nest blocks under other blocks: <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> nest and unnest ([Keyboard shortcuts](/docs/customization/hotkeys)), and a [block handle](/docs/plugins/block-handles#keyboard-moves)'s drag or <kbd>Alt</kbd>+<kbd>→</kbd> can place a block inside another. Off, <kbd>Tab</kbd> stays with the browser (except code lines, table cells, and suggestions); containers keep their bodies either way. |
+| `hotkeys` | `Partial<Record<HotKeyCombination, HotKey>>` | | | Key bindings (`'mod+s'`, `'alt+shift+arrowup'`, …) checked before plugins and built-ins. See [Hotkeys](/docs/customization/hotkeys#chord-syntax). |
+| `labels` | `PartialLabels` | English | | Localized labels for any section (kind names, placeholders, [announcements](/docs/editor/accessibility#announcements)…) and slash `keywords` by command id. See [Localization](/docs/customization/localization). |
+| `actor` | `DocumentActor` | anonymous | | Local author `{ id, name?, color? }` of the view's own document: per-block attribution and presence profile. Cannot be combined with `document` (set it on the document instead). |
+| `onChange` | `(value: JSONDoc) => void` | | | Called after every committed change with the full document as `JSONDoc` (`{ data?, children }`). |
+| `onDocChange` | `(change: DocChange) => void` | | | Called after every committed change with the incremental `DocChange` report (no full JSON export). Read `edytor.value` when you need JSON. See [Reading state reactively](/docs/concepts/editor-instance#reading-state-reactively). |
 | `onSelectionChange` | `(selection: EdytorSelection) => void` | | | Called when the selection value changes. See [Selection](/docs/editor/selection). |
-| `edytor` | `Edytor` | | Bindable | The editor instance. Use `bind:edytor`. See [The editor instance](/docs/concepts/editor-instance). |
+| `edytor` | `Edytor` | | Bindable | The editor instance (`bind:edytor`). See [The editor instance](/docs/concepts/editor-instance). |
+| `snapshot` | `JSONDoc` | | No | Read-only JSON shown until a synced document is ready, then swapped for the live view for instant first paint. Fetch it with `documentSnapshot`. See [first paint from a snapshot](/docs/collaboration/persistence#first-paint-from-a-snapshot). |
+| `sync` | `EdytorSync` | | | Advanced: a custom provider factory (`createIndexeddbSync`, `createWebsocketSync`, or your own) attached in the browser. See [Collaboration](/docs/collaboration). |
+
+### Collaboration props (`<CollaborativeEdytor>`)
+
+`<CollaborativeEdytor>` creates a Yjs CRDT document (unless you pass `document`), automatically adds `createPresencePlugin(presence)`, attaches IndexedDB/WebSocket sync, and rebuilds on room re-seed (`4410`).
+
+| Prop | Type | Default | Live | Description |
+| --- | --- | --- | --- | --- |
+| `server` | `string` | | | Sync server base URL (`wss://…/rooms`). With `room`, joins `<server>/<room>` over WebSocket and keeps a local IndexedDB copy. Read once. See [WebSocket](/docs/collaboration/websocket). |
+| `room` | `string` | | | Document id, 1 to 256 characters of any kind. Alone, names a local IndexedDB copy; with `server`, the room to join (percent-encoded as one path segment). `.` and `..`, an empty id, one over 256 characters, or one with a lone surrogate are never dialed and report `4400` `invalid document id` via `onSyncRefused`. Read once. |
+| `params` | `Record<string, string>` | | Next dial | Query parameters sent with each dial (such as an auth token). |
+| `onSyncExpired` | `({ reason, attempts, nextRetryMs }) => void` | | Yes | With `server`: the room closed with `4401` (expired credentials). Refresh `params` before the redial in `nextRetryMs`. See [WebSocket](/docs/collaboration/websocket#options). |
+| `onSyncRefused` | `(refusal: SyncRefusedError) => void` | | Yes | The server refused a provider for good (`4403`, `4409`, `1008`…): called at mount for a standing refusal, then for each new one. See [refusals](/docs/collaboration/websocket#refusals). |
+| `requireHydration` | `boolean` | `false` | No | Keep the view read-only and seed nothing until synced once. For the view's own document; with `document`, set it there. See [require hydration](/docs/collaboration/documents#require-hydration). |
+| `presence` | `{ share?: 'caret' \| 'block' \| 'none'; throttle?: number }` | `{ share: 'caret', throttle: 50 }` | Yes | What this view shares of its selection with peers, and the minimum ms between writes. See [Sharing less at scale](/docs/collaboration/presence#sharing-less-at-scale). |
+
+### HTML and accessibility attributes
+
+| Prop | Type | Default | Live | Description |
+| --- | --- | --- | --- | --- |
 | `class` | `string` | | Yes | Class on the editable root element. |
-| `aria-label` | `string` | | Yes | The editor's accessible name (the root is a `textbox`). See [Accessibility](/docs/editor/accessibility#name-the-editor). |
-| `aria-labelledby` | `string` | | Yes | The id(s) of the element(s) naming the editor, such as the page title. |
-| `aria-describedby` | `string` | | Yes | The id(s) of the element(s) describing it, such as a hint. |
-| `id` | `string` | | Yes | The root element's id. |
+| `id` | `string` | | Yes | The root element's `id`. |
+| `aria-label` | `string` | | Yes | Accessible name of the root `textbox`. See [Accessibility](/docs/editor/accessibility#name-the-editor). |
+| `aria-labelledby` | `string` | | Yes | Element id(s) naming the root `textbox` (such as a page title). |
+| `aria-describedby` | `string` | | Yes | Element id(s) describing the root `textbox` (such as a hint). |
 | `spellcheck` | `boolean` | `true` | Yes | The root's `spellcheck` attribute. |
 | `autocorrect` | `'on' \| 'off'` | `'off'` | Yes | The root's `autocorrect` attribute. |
 | `autocomplete` | `'on' \| 'off'` | `'off'` | Yes | The root's `autocomplete` attribute. |
-| `autocapitalize` | `'off' \| 'none' \| 'on' \| 'sentences' \| 'words' \| 'characters'` | unset | Yes | The root's `autocapitalize` attribute. Unset, a phone's keyboard capitalizes sentences (its own default; a desktop browser ignores it). On iOS it applies to the whole editor, code blocks included, and is read when the editor takes the focus; pass `'none'` to keep the keyboard lowercase. |
-| `inputmode` | `'none' \| 'text' \| 'decimal' \| 'numeric' \| 'tel' \| 'search' \| 'email' \| 'url'` | unset | Yes | Virtual keyboard hint. Omitted from the DOM when unset. While the selection is a block selection (a tapped image), the root says `none`: a phone shows no keyboard over selected blocks, and a hardware keyboard's keys still act on them. |
-| `enterkeyhint` | `'enter' \| 'done' \| 'go' \| 'next' \| 'previous' \| 'search' \| 'send'` | unset | Yes | Label of the virtual keyboard's action key. Omitted when unset. |
-| `translate` | `'yes' \| 'no'` | `'no'` | Yes | The root's `translate` attribute. `'no'` keeps page translators from rewriting the editable text. |
-| `presence` | `{ share?: 'caret' \| 'block' \| 'none'; throttle?: number }` | `{ share: 'caret', throttle: 50 }` | | What this view shares of its selection with peers, and the least ms between two writes. Follows changes. See [Sharing less at scale](/docs/collaboration/presence#sharing-less-at-scale). |
+| `autocapitalize` | `'off' \| 'none' \| 'on' \| 'sentences' \| 'words' \| 'characters'` | unset | Yes | Forwarded to the root; unset lets mobile keyboards capitalize sentences by default. Pass `'none'` to keep lowercase. |
+| `inputmode` | `'none' \| 'text' \| 'decimal' \| 'numeric' \| 'tel' \| 'search' \| 'email' \| 'url'` | unset | Yes | Virtual keyboard hint (omitted when unset; set to `'none'` while blocks are selected so phones don't pop up the keyboard). |
+| `enterkeyhint` | `'enter' \| 'done' \| 'go' \| 'next' \| 'previous' \| 'search' \| 'send'` | unset | Yes | Virtual keyboard action-key label (omitted when unset). |
+| `translate` | `'yes' \| 'no'` | `'no'` | Yes | Keeps page translators from rewriting editable text. |
 
 `value` is the initial content, not a binding: `bind:value` fails type-checking. Read changes with `onChange` or `edytor.value`.
 
 ### `document`, `room`/`server`/`sync` and `value` together
 
-- **Only `value`**: the view creates its own document, seeds it, and destroys it on unmount.
-- **`room`, `server` or `sync`**: the view creates its own document and attaches the provider (`sync` overrides `room`/`server`). Stored or remote content wins; `value` seeds the document only when the provider has nothing, after it answered or timed out. Never pass a changing snapshot (`onChange` output) as `value` beside a room: a late seed of it can replace the room's edits. Pass a fixed template or nothing; see [deterministic seeds](/docs/collaboration/documents#deterministic-seeds).
-- **`document`**: the view renders that document once it is ready. If the document is still waiting for content and no provider is attached to it, the editable view seeds it with `value` when it mounts, unless a server refused it (`document.syncRefusal`): then an empty document stays waiting, and one that already holds content is shown. Passing `document` together with `actor` or `requireHydration` throws in development: set them on the document.
+- **Only `value` on `<Edytor>`**: the view creates its own local document, seeds it, and destroys it on unmount.
+- **`room`, `server` or `sync` on `<CollaborativeEdytor>`**: the view creates a CRDT document and attaches the provider (`sync` overrides `room`/`server`). Stored or remote content wins; `value` seeds the document only when the provider has nothing. Never pass a changing `onChange` snapshot as `value` beside a room — pass a fixed template or omit it; see [deterministic seeds](/docs/collaboration/documents#deterministic-seeds).
+- **`document`**: the view renders the document you pass (created with `createDocument`, `loadDocument`, or `attachDocument`). If it is still waiting for content with no provider attached, an editable view seeds it with `value` unless a server refused it (`document.syncRefusal`). Passing `document` together with `actor` or `requireHydration` throws in development: set them on the document.
 
-A readonly view connects the same way: with `room`, `server` or `sync` it is a live viewer of its room (see [Readonly mode](/docs/editor/readonly#a-live-viewer)).
+A readonly view connects the same way: with `room`, `server` or `sync` on `<CollaborativeEdytor>`, it is a live viewer of its room (see [Readonly mode](/docs/editor/readonly#a-live-viewer)).
 
 ### Block handles
 

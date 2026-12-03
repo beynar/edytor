@@ -22,9 +22,10 @@
  * IndexedDB containers carry the same generation in their `generation`
  * record (`{engine, protocol, schema}`), verified before any row applies.
  */
-import * as encoding from 'lib0-v14/encoding';
-import * as decoding from 'lib0-v14/decoding';
-import { SCHEMA_VERSION } from '../edytor-doc.js';
+import * as encoding from '../bin.js';
+import * as decoding from '../bin.js';
+import { SCHEMA } from '../schema.js';
+const SCHEMA_VERSION = SCHEMA.version;
 
 /**
  * Provider protocol generation. Chosen so it can never collide with a v13
@@ -118,3 +119,9 @@ export const BARE_REPLY_LENGTH =
  */
 export const readProtocolVersion = (decoder: decoding.Decoder): boolean =>
 	decoding.readVarUint(decoder) === GENERATION;
+
+/** Write `s` as a var-length UTF-8 byte sequence (wire-compatible with lib0 `writeVarString`). */
+export const writeUtf8: (e: encoding.Encoder, str: string) => void = encoding.writeVarString;
+
+/** Read a var-length UTF-8 byte sequence (wire-compatible with lib0 `readVarString`). */
+export const readUtf8: (d: decoding.Decoder) => string = decoding.readVarString;

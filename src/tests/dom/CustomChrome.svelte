@@ -1,15 +1,15 @@
 <script lang="ts">
 	import { float } from '$registry/edytor/chrome/float.js';
 	import Edytor, { type EdytorContext } from '$lib/components/Edytor.svelte';
+	import { createRichTextPlugin } from '$lib/plugins/richtext/RichTextPlugin.svelte';
 	import { createSlashMenuPlugin } from '$lib/plugins/slashMenu/slashMenuPlugin.js';
 	import { createBlockHandlesPlugin } from '$lib/plugins/blockHandles/blockHandlesPlugin.js';
 	import { createToolbarPlugin } from '$lib/plugins/toolbar/toolbarPlugin.js';
 	import { createBlockMenuPlugin } from '$lib/plugins/blockMenu/blockMenuPlugin.js';
 	import { createMentionPlugin } from '$lib/plugins/mention/MentionPlugin.svelte';
-	import { createEmbedPlugin } from '$lib/plugins/media/EmbedPlugin.svelte';
+	import { createEmbedPlugin, createMediaEmptyPlugin } from '$lib/plugins/media/plugins.js';
 	import { createImagePlugin } from '$lib/plugins/image/ImagePlugin.svelte';
 	import { createImageToolbarPlugin } from '$lib/plugins/image/toolbar.svelte.js';
-	import { createMediaEmptyPlugin } from '$lib/plugins/media/MediaEmpty.svelte';
 	import { createSuggestionsPlugin } from '$lib/plugins/suggestions/suggestionsPlugin.js';
 	import { createSuggestionBarPlugin } from '$lib/plugins/suggestions/SuggestionBars.svelte';
 	import { createTablePlugin } from '$lib/plugins/table/TablePlugin.svelte';
@@ -70,7 +70,8 @@
 		createSuggestionBarPlugin({ bar: suggestionBar }),
 		createTablePlugin({ grip: tableGrip, menu: tableMenu, add: tableAdd }),
 		createCodePlugin({ header: codeHeader, menu: languageMenu }),
-		createEquationPlugin({ katex: false, panel: equationPanel })
+		createEquationPlugin({ katex: false, panel: equationPanel }),
+		createRichTextPlugin()
 	];
 	const keep = (event: MouseEvent) => event.preventDefault();
 </script>

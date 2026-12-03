@@ -1,31 +1,4 @@
-export class ItemTextListPosition {
-    /**
-     * @param {Item|null} left
-     * @param {Item|null} right
-     * @param {number} index
-     * @param {Map<string,any>} currentFormats
-     */
-    constructor(left: Item | null, right: Item | null, index: number, currentFormats: Map<string, any>);
-    left: Item | null;
-    right: Item | null;
-    index: number;
-    currentFormats: Map<string, any>;
-    /**
-     * Only call this if you know that this.right is defined
-     */
-    forward(): void;
-    /**
-     * Move past `length` live units, splitting the item the last one ends in,
-     * and past the deleted items around them (YP19: the positioning of every
-     * write; mark items are folded, never rewritten).
-     *
-     * @param {Transaction} transaction
-     * @param {number} length
-     */
-    advance(transaction: Transaction, length: number): void;
-}
 export function insertAtGapEndHelper(transaction: Transaction, parent: YNode, index: number, content: import("./structs/Item.js").AbstractContent): void;
-export function deleteText(transaction: Transaction, currPos: ItemTextListPosition, length: number, held?: Array<number> | null, fresh?: import("./utils/ids.js").IdSet | null, sort?: ((client: number, clock: number) => number) | null, proposed?: Array<number> | null, hidden?: Array<number> | null): ItemTextListPosition;
 export class ArraySearchMarker {
     /**
      * @param {Item} p
@@ -62,11 +35,9 @@ export class ArraySearchMarker {
     formats: Map<string, any> | null;
     timestamp: number;
 }
-export function plantMarker(parent: YNode, currPos: ItemTextListPosition): void;
 export function plantSearchMarker(parent: YNode, p: Item, index: number, formats: Map<string, any>): void;
 export function findMarker(yarray: YNode, index: number): ArraySearchMarker | null;
 export function updateMarkerChanges(searchMarker: Array<ArraySearchMarker>, index: number, len: number): void;
-export function cursorAt(transaction: Transaction, node: YNode, index: number): ItemTextListPosition;
 /**
  * The engine's node: a sequence (text, elements, nested nodes) and a map of attributes. YP19: the
  * reads and writes edytor calls — no observers, no plain formats, no JSON or string renderings.

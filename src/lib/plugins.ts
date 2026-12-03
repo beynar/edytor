@@ -301,6 +301,14 @@ export type Trigger<T = any> = {
 	menu?: Snippet<[TriggerMenuController<T>]>;
 	/** Whether the menu may open in `block` (default: a block that is not void and not in a code block). */
 	enabled?: (block: Block) => boolean;
+	/**
+	 * The characters the trigger may follow, besides a text's start (default
+	 * whitespace: `/\s/`). Tested against the single character before the
+	 * trigger (for instance `/[^\p{L}\p{N}_.+-]/u` to open after punctuation
+	 * like `(@`, or `/[\s\S]/` to open after any character like `€{`). Stateful
+	 * `g`/`y` flags are stripped internally; omit them.
+	 */
+	boundary?: RegExp;
 };
 
 /**

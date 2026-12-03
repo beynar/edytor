@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { render, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
-import Edytor from '$lib/components/Edytor.svelte';
+import Edytor from '$lib/components/CollaborativeEdytor.svelte';
 import { createDocument } from '$lib/crdt/index.js';
 import { Y } from '$lib/crdt/engine.js';
 import type { EdytorSync } from '$lib/collaboration/index.js';

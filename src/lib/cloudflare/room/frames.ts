@@ -3,7 +3,8 @@
  * while reading the client's bytes is theirs (`malformed`), never the
  * room's.
  */
-import * as encoding from 'lib0-v14/encoding';
+import * as encoding from '../../crdt/bin.js';
+import { writeUtf8 } from '../../crdt/protocols/envelope.js';
 import { READ_ONLY_DENIAL, SUGGEST_ONLY_DENIAL } from '../../crdt/protocols/auth.js';
 import * as E from '../../crdt/protocol.js';
 import type { AwarenessEntry } from '../../crdt/protocol.js';
@@ -35,7 +36,7 @@ export const encodePresenceEntry = ({ clientID, clock, state }: AwarenessEntry):
 	encoding.encode((e) => {
 		encoding.writeVarUint(e, clientID);
 		encoding.writeVarUint(e, clock);
-		encoding.writeVarString(e, JSON.stringify(state));
+		writeUtf8(e, JSON.stringify(state));
 	});
 
 /** An awareness frame of entries encoded apart ({@link encodePresenceEntry}): the codec's bytes. */

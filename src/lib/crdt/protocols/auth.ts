@@ -9,8 +9,9 @@
  * the doc parameter is `unknown` and simply forwarded to the handler — no
  * engine dependency at all.
  */
-import * as encoding from 'lib0-v14/encoding';
-import * as decoding from 'lib0-v14/decoding';
+import * as encoding from '../bin.js';
+import * as decoding from '../bin.js';
+import { readUtf8, writeUtf8 } from './envelope.js';
 
 export const messagePermissionDenied = 0;
 
@@ -21,7 +22,7 @@ export const SUGGEST_ONLY_DENIAL = 'suggest-only';
 
 export const writePermissionDenied = (encoder: encoding.Encoder, reason: string): void => {
 	encoding.writeVarUint(encoder, messagePermissionDenied);
-	encoding.writeVarString(encoder, reason);
+	writeUtf8(encoder, reason);
 };
 
 /** The socket may read but not write: sent when it joins, before any write is refused. */
@@ -41,7 +42,7 @@ export const messageAccess = 2;
 
 export const writeAccess = (encoder: encoding.Encoder, access: string): void => {
 	encoding.writeVarUint(encoder, messageAccess);
-	encoding.writeVarString(encoder, access);
+	writeUtf8(encoder, access);
 };
 
 /**
@@ -75,14 +76,14 @@ export const readAuthMessage = (
 	const authMessageType = decoding.readVarUint(decoder);
 	switch (authMessageType) {
 		case messagePermissionDenied:
-			permissionDeniedHandler(y, decoding.readVarString(decoder));
+			permissionDeniedHandler(y, readUtf8(decoder));
 			break;
 		case messageReadOnly:
 			// Unclaimed, it is returned like any subtype the caller does not speak.
 			readOnlyHandler?.(y);
 			break;
 		case messageAccess:
-			accessHandler?.(decoding.readVarString(decoder));
+			accessHandler?.(readUtf8(decoder));
 			break;
 		case messageEpoch:
 			epochHandler?.(decoding.readVarUint(decoder));

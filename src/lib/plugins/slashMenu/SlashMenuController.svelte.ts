@@ -1,56 +1,50 @@
 import { untrack } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
-import type { Block } from '$lib/block/block.svelte.js';
 import type { Text } from '$lib/text/text.svelte.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import type { EditorCommand } from '$lib/plugins.js';
 import { noSelection, project, type SelectionValue } from '$lib/session/selection.js';
 import { BASIC_BLOCKS, matchesQuery } from '$lib/kinds.js';
 import type { BlockAddition } from '$lib/plugins/blockHandles/BlockHandleController.svelte.js';
-import { TextTriggerController } from '$lib/plugins/triggers/TriggerController.svelte.js';
-import type { Popup } from '$lib/surface/popups.svelte.js';
+import { createTextTrigger } from '$lib/plugins/triggers/TriggerController.svelte.js';
+import { caretRect } from '$lib/plugins/triggers/place.js';
 import { attribute, isField, keepFocus } from '../chrome.js';
 import { holdKeys } from '../list.svelte.js';
+import { rect } from '$lib/utils/dom.js';
 import { all, listen } from '$lib/utils/listen.js';
 import { takeKeys } from '$lib/events/onFocus.js';
 
-/**
- * The view a `+`'s menu asks `isEnabled` of: the editor, its selection a
- * caret at the start of the block the `+` adds, below `block` (a stand-in
- * over `block`: an empty block of the parent's default kind, at the next
- * index, since it does not exist yet), or `block` itself when the `+`
- * reuses it (already an empty block of that kind). Nothing is written.
- */
+const through = <T extends object>(target: T, own: Record<PropertyKey, unknown>): T =>
+	new Proxy(target, {
+		get: (object, key) => {
+			if (key in own) return own[key];
+			const value = Reflect.get(object, key, object);
+			return typeof value === 'function' ? value.bind(object) : value;
+		}
+	});
+
 const additionView = (edytor: Edytor, { block }: BlockAddition): Edytor => {
 	const type = block.parent && edytor.defaultChild(block.parent);
 	const reused = block.type === type && block.isEmpty;
-	const index = block.index + 1;
-	const stand: Record<PropertyKey, unknown> = {
-		id: '',
-		type,
-		index,
-		path: [...block.path.slice(0, -1), index],
-		data: {},
-		content: [],
-		children: [],
-		hasChildren: false,
-		isEmpty: true,
-		node: undefined,
-		firstText: undefined,
-		lastText: undefined,
-		movable: true,
-		convertible: true
-	};
-	const through = <T extends object>(target: T, own: Record<PropertyKey, unknown>): T =>
-		new Proxy(target, {
-			get: (object, key) => {
-				if (key in own) return own[key];
-				const value = Reflect.get(object, key, object);
-				return typeof value === 'function' ? value.bind(object) : value;
-			}
-		});
-	const added = reused ? block : through(block, stand);
-	// A caret at the added block's start (a stand-in text when it is not made yet).
+	const idx = block.index + 1;
+	const added = reused
+		? block
+		: through(block, {
+				id: '',
+				type,
+				index: idx,
+				path: [...block.path.slice(0, -1), idx],
+				data: {},
+				content: [],
+				children: [],
+				hasChildren: false,
+				isEmpty: true,
+				node: undefined,
+				firstText: undefined,
+				lastText: undefined,
+				movable: true,
+				convertible: true
+			});
 	const text = added.firstText ?? ({ parent: added } as Text);
 	const range = { startText: text, endText: text, yStart: 0, yEnd: 0, texts: [text] };
 	const selection = through(edytor.selection, {
@@ -59,216 +53,166 @@ const additionView = (edytor: Edytor, { block }: BlockAddition): Edytor => {
 		voidField: false,
 		value: noSelection,
 		projection: project(noSelection, edytor.facade),
-
 		selectedBlocks: new Set(),
 		selectedInlineBlock: new Set()
 	});
 	return through(edytor, { selection });
 };
 
-/**
- * The slash menu: the `/` trigger (`TextTriggerController`: the range, the
- * query, the keys, the pick), whose rows are the editor's commands, and the
- * menu a handle's `+` opens with a search field of its own (`addition`).
- */
-export class SlashMenuController extends TextTriggerController {
-	/**
-	 * Opened by a handle's `+` (`BLOCK_ADD_EVENT`): no `/` in the text, the
-	 * query is the menu's own field, and a picked row adds the block first.
-	 */
-	addition = $state<BlockAddition | null>(null);
-	/** The selection when a `+` opened the menu, given back when it closes unpicked. */
-	private held: SelectionValue = { kind: 'none' };
+export const createSlashMenuController = (edytor: Edytor) => {
+	let addition = $state<BlockAddition | null>(null);
+	let held: SelectionValue = { kind: 'none' };
 
-	constructor(edytor: Edytor) {
-		super(edytor, '/', 'slash-menu');
-	}
-
-	/** A `+`'s menu stands under the `+` (its block while the `+` is gone); a `/` menu at the caret. */
-	protected anchorRect(): DOMRect | undefined {
-		const { addition } = this;
-		const anchor = addition?.anchor?.isConnected ? addition.anchor : addition?.block.node;
-		const box = anchor?.getBoundingClientRect();
-		return box && (box.width || box.height) ? box : super.anchorRect();
-	}
-
-	/** A `+`'s menu names its highlighted row from its own field, and tells the `+` it opened it. */
-	protected popupOf(active: string | undefined): Popup {
-		const { addition } = this;
-		return addition
-			? {
-					id: this.listId,
-					haspopup: 'listbox',
-					opener: { block: addition.block.id, control: 'add' }
-				}
-			: { id: this.listId, haspopup: 'listbox', active };
-	}
-
-	/**
-	 * The element that holds a `+` menu's keyboard (`{@attach controller.keys}`:
-	 * its field, or the menu element itself). Focused when
-	 * it mounts, it takes the menu's keys (↑/↓ walk the rows, Enter runs the
-	 * highlighted one, Escape closes the menu and gives the selection back);
-	 * on an element that is not a field, typing and Backspace edit the query.
-	 * A field takes the keys of the whole menu, names the list and its highlighted row (`aria-controls`,
-	 * `aria-activedescendant`), and takes the focus back from any other part
-	 * of the menu (a row a click or a screen reader focused, which becomes
-	 * the highlighted one). Focus leaving the menu closes it. A `/` menu
-	 * leaves the keys to the editor: there it does nothing.
-	 */
-	keys: Attachment<HTMLElement> = (node) => {
-		if (!untrack(() => this.addition)) return;
-		const menu = node.closest<HTMLElement>('[data-edytor-slash-menu-host]') ?? node;
-		const field = isField(node);
-		const keydown = (event: KeyboardEvent) => {
-			// A key that ends an IME composition (Enter commits it, Escape cancels it) is the IME's.
-			if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-			const { key, ctrlKey, metaKey } = event;
-			const move = { ArrowDown: 1, ArrowUp: -1 }[key];
-			const typed = !field && event.target === node;
-			if (typed && key === 'Backspace') this.search(this.query.slice(0, -1));
-			else if (typed && key.length === 1 && !ctrlKey && !metaKey) this.search(this.query + key);
-			else if (move) this.move(move);
-			else if (key === 'Enter') void this.runSelected();
-			else if (key === 'Escape') this.dismiss();
-			else return;
-			event.preventDefault();
-		};
-		const focusin = (event: FocusEvent) => {
-			const target = event.target as HTMLElement;
-			if (!field || target === node) return;
-			const index = this.commands.findIndex(
-				(_, index) => target.closest?.(`[id="${this.rowId(index)}"]`) !== null
-			);
-			if (index !== -1) this.index = index;
-			node.focus({ preventScroll: true });
-		};
-		const focusout = (event: FocusEvent) => {
-			const to = event.relatedTarget;
-			if (this.addition && to instanceof Node && !menu.contains(to)) this.dismiss(false);
-		};
-		const off2 = listen(menu, 'focusin', focusin);
-		const off3 = listen(menu, 'focusout', focusout);
-		const off4 = listen(menu, 'mousedown', keepFocus);
-		if (field) attribute(node, 'aria-controls', this.listId);
-		// A field takes the keys of the whole menu (a row a screen reader focused); a wrapper, its own.
-		const off = holdKeys(
-			node,
-			keydown,
-			() => (field && this.count ? this.rowId(this.index) : undefined),
-			field ? menu : node
-		);
-		return all(off, off2, off3, off4);
-	};
-
-	protected get count() {
-		return this.isOpen ? this.commands.length : 0;
-	}
-
-	/** A `/` opens the menu in a block a kind can replace (`convertible`). */
-	protected admits(block: Block) {
-		return block.convertible;
-	}
-
-	/**
-	 * A query no command matches is prose (a URL, a path), and so is one
-	 * that opens with whitespace (`yes / no`) or holds only hyphens (`/-`):
-	 * the menu closes. Words after a space keep it open (`/to do`).
-	 */
-	protected queried(query: string) {
-		const commandCount = this.commands.length;
-		if (query && (commandCount === 0 || /^\s/.test(query) || !/[^-\s]/.test(query))) this.close();
-		else this.index = Math.max(0, Math.min(this.index, commandCount - 1));
-	}
-
-	/** Matching commands, grouped (groups in first-seen order): the menu's rows and keyboard order. */
-	get commands() {
-		// A `+`'s rows are the commands that can run in the block it adds.
-		const queried = Boolean(this.query.trim());
-		const matching = Array.from(this.edytor.commands.values()).filter(
-			(command) =>
-				(queried || !command.searchOnly) &&
-				this.enabled(command) &&
-				matchesQuery(command, this.query)
-		);
-		// Groups in first-seen order, Notion's "Basic blocks" first.
-		const groups = [...new Set(matching.map((command) => command.group ?? ''))].sort(
-			(a, b) => Number(b === BASIC_BLOCKS) - Number(a === BASIC_BLOCKS)
-		);
-		return matching.sort((a, b) => groups.indexOf(a.group ?? '') - groups.indexOf(b.group ?? ''));
-	}
-
-	/**
-	 * Whether `command` can run here: in a `+`'s menu, in the block it adds
-	 * (`additionView`; an `isEnabled` that throws on that stand-in does not).
-	 */
-	private enabled(command: EditorCommand) {
-		if (!this.addition) return command.isEnabled?.(this.edytor) !== false;
+	const enabled = (cmd: EditorCommand) => {
+		if (!addition) return cmd.isEnabled?.(edytor) !== false;
 		try {
-			return command.isEnabled?.(additionView(this.edytor, this.addition)) !== false;
+			return cmd.isEnabled?.(additionView(edytor, addition)) !== false;
 		} catch {
 			return false;
 		}
-	}
+	};
 
-	close() {
-		super.close();
-		this.addition = null;
-	}
+	const commands = () => {
+		const queried = Boolean(base.query.trim());
+		const matching = Array.from(edytor.commands.values()).filter(
+			(cmd) => (queried || !cmd.searchOnly) && enabled(cmd) && matchesQuery(cmd, base.query)
+		);
+		const groups = [...new Set(matching.map((c) => c.group ?? ''))].sort(
+			(a, b) => Number(b === BASIC_BLOCKS) - Number(a === BASIC_BLOCKS)
+		);
+		return matching.sort((a, b) => groups.indexOf(a.group ?? '') - groups.indexOf(b.group ?? ''));
+	};
 
-	/** Open for a `+`: nothing is added until a row is picked. */
-	offer(addition: BlockAddition) {
-		this.close();
-		[this.addition, this.isOpen] = [addition, true];
-		this.held = this.edytor.selection.value;
-	}
-
-	/** The `+`'s menu typed in its own field (a query that matches nothing shows "No results"). */
-	search(query: string) {
-		[this.query, this.index] = [query, 0];
-	}
-
-	/**
-	 * Close without picking. A `+`'s menu gives the selection back as it was
-	 * and, with `focus` (Escape, the footer), the editor its focus; a press
-	 * outside, focus moving away or readonly leave the focus where it went.
-	 */
-	dismiss(focus = true) {
-		const { addition, held } = this;
-		this.close();
-		if (!addition) return;
-		// A held place a delete removed (a peer's) gives way to the repaired selection.
-		if (held.kind === 'none' || project(held, this.edytor.facade).start)
-			this.edytor.selection.select(held);
-		if (!focus || this.edytor.readonly) return;
-		takeKeys(this.edytor);
-	}
-
-	runSelected() {
-		return this.run(this.commands[this.index]);
-	}
-
-	async run(command: EditorCommand | undefined) {
-		const { addition } = this;
-		if (addition && command) {
-			// One that cannot run in the block to add adds nothing (its row is not listed).
-			if (!this.enabled(command)) return false;
-			this.close();
-			// Disabled once the block is added: the addition is taken back.
-			const then = () =>
-				command.isEnabled?.(this.edytor) !== false && this.edytor.runCommand(command.id);
-			return (await addition.insert(then)) === true;
+	const base = createTextTrigger(edytor, '/', 'slash-menu', {
+		count: () => (base.isOpen ? commands().length : 0),
+		admits: (b) => b.convertible,
+		onClose: () => (addition = null),
+		anchorRect: () => {
+			const anchor = addition?.anchor?.isConnected ? addition.anchor : addition?.block.node;
+			const box = anchor && rect(anchor);
+			return box && (box.width || box.height) ? box : caretRect(edytor);
+		},
+		popupOf: (active) =>
+			addition
+				? {
+						id: base.listId,
+						haspopup: 'listbox',
+						opener: { block: addition.block.id, control: 'add' }
+					}
+				: { id: base.listId, haspopup: 'listbox', active },
+		queried: (q) => {
+			const n = commands().length;
+			if (q && (n === 0 || /^\s/.test(q) || !/[^-\s]/.test(q))) base.close();
+			else base.index = Math.max(0, Math.min(base.index, n - 1));
 		}
-		if (!this.range || !command) return false;
-		// The trigger's removal leads the command's first operation (one plan:
-		// refusing the command keeps the trigger); a command that plans
-		// nothing synchronously runs after it. The caret goes back to where the
-		// `/` was while it is still in its text: commands that replace the
-		// block (Code, a divider) keep their own.
-		const ran = await this.replaceTrigger(
-			() => this.edytor.runCommand(command.id),
-			(text) => this.edytor.selection.textRange().startText === text
+	});
+
+	const search = (q: string) => {
+		base.query = q;
+		base.index = 0;
+	};
+
+	const dismiss = (focus = true) => {
+		const add = addition;
+		const prev = held;
+		base.close();
+		if (!add) return;
+		if (prev.kind === 'none' || project(prev, edytor.facade).start) edytor.selection.select(prev);
+		if (!focus || edytor.readonly) return;
+		takeKeys(edytor);
+	};
+
+	const run = async (command: EditorCommand | undefined) => {
+		const add = addition;
+		if (add && command) {
+			if (!enabled(command)) return false;
+			base.close();
+			const then = () => command.isEnabled?.(edytor) !== false && edytor.runCommand(command.id);
+			return (await add.insert(then)) === true;
+		}
+		if (!base.getRange() || !command) return false;
+		const ran = await base.replaceTrigger(
+			() => edytor.runCommand(command.id),
+			(text) => edytor.selection.textRange().startText === text
 		);
 		return ran ?? false;
-	}
-}
+	};
+
+	const runSelected = () => run(commands()[base.index]);
+
+	const keys: Attachment<HTMLElement> = (node) => {
+		if (!untrack(() => addition)) return;
+		const menu = node.closest<HTMLElement>('[data-edytor-slash-menu-host]') ?? node;
+		const field = isField(node);
+		const keydown = (e: KeyboardEvent) => {
+			if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+			const { key, ctrlKey, metaKey } = e;
+			const mv = { ArrowDown: 1, ArrowUp: -1 }[key];
+			const typed = !field && e.target === node;
+			if (typed && key === 'Backspace') search(base.query.slice(0, -1));
+			else if (typed && key.length === 1 && !ctrlKey && !metaKey) search(base.query + key);
+			else if (mv) base.move(mv);
+			else if (key === 'Enter') void runSelected();
+			else if (key === 'Escape') dismiss();
+			else return;
+			e.preventDefault();
+		};
+		if (field) attribute(node, 'aria-controls', base.listId);
+		return all(
+			holdKeys(
+				node,
+				keydown,
+				() => (field && base.isOpen && commands().length ? base.rowId(base.index) : undefined),
+				field ? menu : node
+			),
+			listen(menu, 'focusin', (e: FocusEvent) => {
+				const t = e.target as HTMLElement;
+				if (!field || t === node) return;
+				const i = commands().findIndex(
+					(_, idx) => t.closest?.(`[id="${base.rowId(idx)}"]`) !== null
+				);
+				if (i !== -1) base.index = i;
+				node.focus({ preventScroll: true });
+			}),
+			listen(menu, 'focusout', (e: FocusEvent) => {
+				const to = e.relatedTarget;
+				if (addition && to instanceof Node && !menu.contains(to)) dismiss(false);
+			}),
+			listen(menu, 'mousedown', keepFocus)
+		);
+	};
+
+	return Object.defineProperties(base, {
+		addition: {
+			get: () => addition,
+			set: (v) => {
+				addition = v;
+			}
+		},
+		commands: { get: commands },
+		keys: { value: keys },
+		offer: {
+			value: (add: BlockAddition) => {
+				base.close();
+				addition = add;
+				base.isOpen = true;
+				held = edytor.selection.value;
+			}
+		},
+		search: { value: search },
+		dismiss: { value: dismiss },
+		runSelected: { value: runSelected },
+		run: { value: run }
+	}) as typeof base & {
+		addition: BlockAddition | null;
+		readonly commands: EditorCommand[];
+		readonly keys: Attachment<HTMLElement>;
+		offer: (addition: BlockAddition) => void;
+		search: (query: string) => void;
+		dismiss: (focus?: boolean) => void;
+		runSelected: () => Promise<boolean>;
+		run: (command: EditorCommand | undefined) => Promise<boolean>;
+	};
+};
+
+export type SlashMenuController = ReturnType<typeof createSlashMenuController>;

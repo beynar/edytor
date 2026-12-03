@@ -1,11 +1,9 @@
-import * as encoding from 'lib0-v14/encoding'
-import * as math from 'lib0-v14/math'
-import * as array from 'lib0-v14/array'
+import * as encoding from './bin.js'
 
 import { findIndexSS } from './transaction-helpers.js'
 import { Skip } from '../structs/Skip.js'
 import { createID } from './ID.js'
-import { writeIdSet } from './ids.js'
+import { writeIdSet, descEntries } from './ids.js'
 
 /**
  * @param {UpdateEncoder} encoder
@@ -17,36 +15,24 @@ import { writeIdSet } from './ids.js'
  */
 export const writeStructs = (encoder, structs, client, idranges) => {
   let structsToWrite = 0 // this accounts for the skips
-  /**
-   * @type {Array<{ start: number, end: number, startClock: number, endClock: number }>}
-   */
+  /** @type {Array<{ start: number, end: number, startClock: number, endClock: number }>} */
   const indexRanges = []
   const firstPossibleClock = structs[0].id.clock
-  const lastStruct = array.last(structs)
+  const lastStruct = structs[structs.length - 1]
   const lastPossibleClock = lastStruct.id.clock + lastStruct.length
   idranges.forEach(idrange => {
-    const startClock = math.max(idrange.clock, firstPossibleClock)
-    const endClock = math.min(idrange.clock + idrange.len, lastPossibleClock)
-    if (startClock >= endClock) return // structs for this range do not exist
-    // inclusive start
+    const startClock = Math.max(idrange.clock, firstPossibleClock)
+    const endClock = Math.min(idrange.clock + idrange.len, lastPossibleClock)
+    if (startClock >= endClock) return
     const start = findIndexSS(structs, startClock)
-    // exclusive end
     const end = findIndexSS(structs, endClock - 1) + 1
     structsToWrite += end - start
-    indexRanges.push({
-      start,
-      end,
-      startClock,
-      endClock
-    })
+    indexRanges.push({ start, end, startClock, endClock })
   })
   structsToWrite += idranges.length - 1
-  // start writing with this clock. this is updated to the next clock that we expect to write
   let clock = indexRanges[0].startClock
-  // write # encoded structs
   encoding.writeVarUint(encoder.restEncoder, structsToWrite)
   encoder.writeClient(client)
-  // write clock
   encoding.writeVarUint(encoder.restEncoder, clock)
   indexRanges.forEach(indexRange => {
     const skipLen = indexRange.startClock - clock
@@ -57,7 +43,7 @@ export const writeStructs = (encoder, structs, client, idranges) => {
     for (let i = indexRange.start; i < indexRange.end; i++) {
       const struct = structs[i]
       const structEnd = struct.id.clock + struct.length
-      const offsetEnd = math.max(structEnd - indexRange.endClock, 0)
+      const offsetEnd = Math.max(structEnd - indexRange.endClock, 0)
       struct.write(encoder, clock - struct.id.clock, offsetEnd)
       clock = structEnd - offsetEnd
     }
@@ -68,30 +54,18 @@ export const writeStructs = (encoder, structs, client, idranges) => {
  * @param {UpdateEncoder} encoder
  * @param {StructStore} store
  * @param {IdSet} idset
- *
- * @todo at the moment this writes the full deleteset range
- *
- * @private
- * @function
  */
 export const writeStructsFromIdSet = (encoder, store, idset) => {
-  // write # states that were updated
   encoding.writeVarUint(encoder.restEncoder, idset.clients.size)
-  // Write items with higher client ids first
-  // This heavily improves the conflict algorithm.
-  array.from(idset.clients.entries()).sort((a, b) => b[0] - a[0]).forEach(([client, ids]) => {
-    const idRanges = ids.getIds()
+  for (const [client, ids] of descEntries(idset.clients)) {
     const structs = /** @type {Array<GC|Item>} */ (store.clients.get(client))
-    writeStructs(encoder, structs, client, idRanges)
-  })
+    writeStructs(encoder, structs, client, ids.getIds())
+  }
 }
 
 /**
  * @param {UpdateEncoder} encoder
  * @param {Transaction} transaction
- *
- * @private
- * @function
  */
 export const writeStructsFromTransaction = (encoder, transaction) => writeStructsFromIdSet(encoder, transaction.doc.store, transaction.insertSet)
 

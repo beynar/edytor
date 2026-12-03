@@ -154,14 +154,14 @@ describe('nightly.yml — the slow lanes (D9)', () => {
 	it('WebKit, mobile WebKit, CDP and DST run on macOS: Apple WebKit, and the Mac keys the specs press', () => {
 		const runner = (project: string) => {
 			const entry = new RegExp(
-				`- project: ${project}\\n\\s+browser: \\w+\\n\\s+os: ([\\w-]+)`
+				`- project: ${project}\\n\\s+browser: \\w+\\n\\s+os: ([\\w.-]+)`
 			).exec(nightly);
 			return entry?.[1];
 		};
 		for (const project of ['webkit', 'mobile-webkit', 'cdp'])
 			expect(runner(project), project).toBe('macos-latest');
 		for (const project of ['firefox', 'mobile-chromium'])
-			expect(runner(project), project).toBe('ubuntu-latest');
+			expect(runner(project), project).toBe('ubuntu-24.04');
 		expect(nightly).toMatch(/runs-on: \$\{\{ matrix\.os \}\}/);
 		const [, dst] = [...jobs(nightly)].find(([, job]) => job.includes('pnpm test:dst'))!;
 		expect(dst).toMatch(/^ {4}runs-on: macos-latest$/m);

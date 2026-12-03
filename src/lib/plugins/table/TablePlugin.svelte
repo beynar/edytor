@@ -1,5 +1,6 @@
 <script module lang="ts">
 	import { tableForms } from '$lib/export/forms.js';
+	import { installLocalTable } from '$lib/crdt/doc/tableOps.js';
 	import './table.css';
 	import type { BlockSnippetPayload, BlockView, KindMenuAction, Plugin } from '$lib/plugins.js';
 	import type { Block } from '$lib/block/block.svelte.js';
@@ -12,20 +13,21 @@
 	import { tableEnglish, keywordsOf, labelsOf, type TableLabels } from '$lib/labels.js';
 	import { hoverChrome } from '../bands.svelte.js';
 	import TableChromeLayer from './TableChrome.svelte';
-	import { TableChrome } from './chrome.svelte.js';
+	import { createTableChrome, type TableChrome } from './chrome.svelte.js';
 	import {
 		caretCell,
 		deleteColumn,
 		deleteRows,
+		distributeColumns,
 		fillCell,
 		gridOf,
 		insertColumn,
 		insertRow,
+		isFullWidth,
 		kebab,
 		positionOf,
 		tableOf,
 		tabFrom,
-		toggleHeader,
 		verticalFrom,
 		widthOf,
 		type TablePluginOptions
@@ -42,14 +44,16 @@
 	 * (the first entry of an id), then any a shown cell names that the
 	 * table no longer lists (`table.cell`); else by position.
 	 */
+	const cellOf = (edytor: Edytor, id: string) => edytor.cells?.get(id);
+
 	const columnsOfTable = (edytor: Edytor, table: string): string[] => {
-		const cell = edytor.cells?.get(table);
+		const cell = cellOf(edytor, table);
 		const listed = listedColumns(cell?.data);
 		if (listed !== null) {
 			const ids = new Set(listed);
 			const unlisted = (cell?.childIds ?? []).flatMap((row) =>
-				(edytor.cells?.get(row)?.childIds ?? []).flatMap((id) => {
-					const column = edytor.cells?.get(id)?.data?.column;
+				(cellOf(edytor, row)?.childIds ?? []).flatMap((id) => {
+					const column = cellOf(edytor, id)?.data?.column;
 					return typeof column === 'string' && !ids.has(column) ? [column] : [];
 				})
 			);
@@ -57,7 +61,7 @@
 		}
 		const widest = Math.max(
 			0,
-			...(cell?.childIds ?? []).map((row) => edytor.cells?.get(row)?.childIds.length ?? 0)
+			...(cell?.childIds ?? []).map((row) => cellOf(edytor, row)?.childIds.length ?? 0)
 		);
 		return Array.from({ length: widest }, (_, i) => String(i));
 	};
@@ -71,9 +75,9 @@
 	 * listed ones.
 	 */
 	const columnIndex = (edytor: Edytor, table: string, row: string, id: string): number => {
-		const ids = listedColumns(edytor.cells?.get(table)?.data);
-		if (ids === null) return edytor.cells?.get(row)?.childIds.indexOf(id) ?? -1;
-		const column = edytor.cells?.get(id)?.data?.column;
+		const ids = listedColumns(cellOf(edytor, table)?.data);
+		if (ids === null) return cellOf(edytor, row)?.childIds.indexOf(id) ?? -1;
+		const column = cellOf(edytor, id)?.data?.column;
 		if (typeof column !== 'string') return -1;
 		const index = ids.indexOf(column);
 		return index !== -1 ? index : columnsOfTable(edytor, table).indexOf(column);
@@ -98,10 +102,13 @@
 	export const createTablePlugin = (options: TablePluginOptions = {}): Plugin => {
 		const columnWidth = options.columnWidth ?? 120;
 		const minColumnWidth = options.minColumnWidth ?? 48;
+		const fullWidth = options.fullWidth ?? true;
 		const fresh = tableBlock({ rows: options.rows ?? 3, columns: options.columns ?? 3 });
 		const plugin: Plugin = (edytor) => {
+			installLocalTable(edytor.document);
 			const labels = labelsOf(edytor, 'table', tableEnglish);
-			const chrome = chromes.get(edytor) ?? new TableChrome(edytor, columnWidth, minColumnWidth);
+			const chrome =
+				chromes.get(edytor) ?? createTableChrome(edytor, columnWidth, minColumnWidth, fullWidth);
 			chromes.set(edytor, chrome);
 			/** A cell's element: its role, its column, and whether a header row or column holds it. */
 			const cellElement = (_: unknown, id?: string) => {
@@ -110,7 +117,7 @@
 				const table = row?.parent?.id;
 				if (!id || !row?.id || !table)
 					return { tag: 'div', attributes: { 'data-edytor-table-cell': '' } };
-				const cell = edytor.cells?.get(table);
+				const cell = cellOf(edytor, table);
 				const column = columnIndex(edytor, table, row.id, id);
 				const headerRow = cell?.data?.headerRow === true && cell.childIds.indexOf(row.id) === 0;
 				const headerColumn = cell?.data?.headerColumn === true && column === 0;
@@ -137,10 +144,16 @@
 					icon,
 					run
 				});
-				const switches = (['headerRow', 'headerColumn'] as const).map((flag) => ({
-					...action(flag, `table.${kebab(flag)}`, () => toggleHeader(table, flag)),
-					checked: table.data[flag] === true
-				}));
+				const switches = (['headerRow', 'headerColumn', 'fullWidth'] as const).map((flag) => {
+					const on = (data: Record<string, unknown>) =>
+						flag === 'fullWidth' ? isFullWidth(data, fullWidth) : data[flag] === true;
+					return {
+						...action(flag, `table.${kebab(flag)}`, () =>
+							table.edytor.patchData(table.id, [{ path: [flag], value: !on(table.data) }])
+						),
+						checked: on(table.data)
+					};
+				});
 				const grid = gridOf(table);
 				if (!grid || grid.rows.length === 0) return switches;
 				const cell = chrome.cell ? edytor.idToBlock.get(chrome.cell) : undefined;
@@ -159,6 +172,9 @@
 					),
 					action('deleteRow', 'action.delete', () => rowBlock && deleteRows(table, [rowBlock])),
 					action('deleteColumn', 'action.delete', () => deleteColumn(table, column)),
+					action('distributeColumns', 'table.distribute-columns', () =>
+						distributeColumns(table, columnWidth, minColumnWidth)
+					),
 					...switches
 				];
 			};
@@ -191,6 +207,7 @@
 								'data-edytor-table': '',
 								'data-edytor-table-header-row': data.headerRow === true ? 'true' : undefined,
 								'data-edytor-table-header-column': data.headerColumn === true ? 'true' : undefined,
+								'data-edytor-table-full-width': isFullWidth(data, fullWidth) ? 'true' : undefined,
 								role: 'table',
 								'aria-label': labels.table
 							}
@@ -273,31 +290,31 @@
 	};
 
 	/**
-	 * `table`'s grid template: each column's width (the resize preview while a
-	 * band drags it). In a suggestion's preview, the widths its data lists.
+	 * `table`'s grid template and minimum width: proportional `minmax(min, w fr)`
+	 * tracks when full-width, fixed `px` tracks otherwise (the resize preview while
+	 * a band drags it). In a suggestion's preview, the widths its data lists.
 	 */
-	const templateOf = (view: BlockView) => {
+	const gridStyleOf = (view: BlockView) => {
 		const edytor = view.handle?.edytor;
 		const chrome = edytor && chromes.get(edytor);
-		const listed = view.data.columns;
+		const listed = Array.isArray(view.data.columns) ? view.data.columns : null;
 		const fallback = chrome?.columnWidth ?? 120;
+		const min = chrome?.minColumnWidth ?? 48;
+		const full = isFullWidth(view.data, chrome?.fullWidth ?? true);
 		// A suggestion's preview has no handle (no document grid): its listed columns, in order.
 		const columns = edytor
 			? columnsOfTable(edytor, view.id)
-			: Array.isArray(listed)
-				? listed.map((c, i) => String((c as { id?: unknown } | null)?.id ?? i))
-				: [];
-		if (Array.isArray(listed)) {
-			const entry = (id: string) => listed.find((c) => (c as { id?: unknown } | null)?.id === id);
-			return columns
-				.map((id, i) => {
-					const column = entry(id);
-					return `${chrome ? chrome.width(view.id, i, column) : widthOf(column, fallback)}px`;
+			: (listed ?? []).map((c, i) => String((c as { id?: unknown } | null)?.id ?? i));
+		const track = (w: number) =>
+			full ? `minmax(${min}px, ${w}fr)` : `${Math.max(min, Math.round(w))}px`;
+		const n = Math.max(1, columns.length);
+		const tpl = listed
+			? columns.map((id, i) => {
+					const column = listed.find((c) => (c as { id?: unknown } | null)?.id === id);
+					return track(chrome ? chrome.width(view.id, i, column) : widthOf(column, fallback));
 				})
-				.join(' ');
-		}
-		const count = columns.length;
-		return Array.from({ length: Math.max(1, count) }, () => `${fallback}px`).join(' ');
+			: Array.from({ length: n }, () => track(fallback));
+		return `grid-template-columns:${tpl.join(' ')}${full ? `;min-width:${n * min}px` : ''}`;
 	};
 
 	/** The columns a row shows no cell of (`table.pad`), by position, from the cells (reactive). */
@@ -307,7 +324,7 @@
 		if (!edytor || !table) return [];
 		const columns = columnsOfTable(edytor, table);
 		const shown = new Set(
-			(edytor.cells?.get(view.id)?.childIds ?? []).map((cell) =>
+			(cellOf(edytor, view.id)?.childIds ?? []).map((cell) =>
 				columnIndex(edytor, table, view.id, cell)
 			)
 		);
@@ -332,11 +349,7 @@
 -->
 {#snippet table({ block, children }: BlockSnippetPayload)}
 	<div data-edytor-table-scroll>
-		<div
-			data-edytor-children
-			data-edytor-table-grid
-			style:grid-template-columns={templateOf(block)}
-		>
+		<div data-edytor-children data-edytor-table-grid style={gridStyleOf(block)}>
 			{@render children?.()}
 		</div>
 	</div>
@@ -356,8 +369,7 @@
 				contenteditable="false"
 				role="cell"
 				aria-label={labels.emptyCell}
-				style:grid-column={column + 1}
-				style:grid-row="1"
+				style={`grid-column:${column + 1};grid-row:1`}
 				onmousedown={(event) => fillPad(block, column, event)}
 			></div>
 		{/each}

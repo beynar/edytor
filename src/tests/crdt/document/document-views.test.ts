@@ -172,14 +172,18 @@ describe('views sharing one document', () => {
 	it('an owned document takes the view `actor` (identity + presence profile)', () => {
 		const view = new Edytor({ actor: { id: 'u1', name: 'Ada' }, plugins: [richTextPlugin] });
 		expect(view.document.actor.id).toBe('u1');
-		expect(view.document.awareness.getLocalState()?.user?.name).toBe('Ada');
+		expect(view.document.actor.name).toBe('Ada');
 		view.destroy();
+		const doc = createDocument({ actor: { id: 'u1', name: 'Ada' } });
+		expect(doc.awareness.getLocalState()?.user?.name).toBe('Ada');
+		doc.destroy();
 	});
 });
 
 describe('view-owned vs borrowed teardown', () => {
 	it('a view-owned document is released exactly once with the view', () => {
-		const view = new Edytor({ plugins: [richTextPlugin], value: docValue() });
+		const doc = createDocument({ value: docValue() });
+		const view = new Edytor({ document: doc, ownDocument: true, plugins: [richTextPlugin] });
 		const document = view.document;
 		view.destroy();
 		view.destroy(); // safe

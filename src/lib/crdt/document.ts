@@ -1,144 +1,3 @@
-/**
- * `EdytorDocument` — the assembled document: one composition/lifecycle
- * owner binding the production engine once and composing the existing
- * domain facade, the default local history, one shared awareness, the
- * document-level semantic configuration (block roles + default type) and
- * the local actor identity (compact per-block attribution and the actor dictionary).
- *
- * Used headlessly or shared by any number of `Edytor` views:
- *
- * ```ts
- * const document = createDocument({ value, actor: { id: 'user-42', name: 'Ada' } });
- * document.facade.insertText(bootstrapId, 0, 'hello');
- * document.history.undo();
- * const saved = document.encode();
- * const restored = loadDocument(saved);
- * ```
- *
- * ```svelte
- * <Edytor {document} />
- * ```
- *
- * ── Owned vs borrowed ──────────────────────────────────────────────────
- *
- * `createDocument`/`loadDocument` allocate a FRESH engine doc — the
- * document owns it and `destroy()` releases everything exactly once
- * (undo manager, facade/run-view lease, awareness, doc, sync cleanups).
- * `attachDocument` composes the same services around a doc the CALLER
- * owns: `destroy()` releases the document-created services but never
- * `doc.destroy()`s the borrowed doc (borrowing grants no destruction
- * authority). The same rule applies to an injected
- * `awareness` (the `#ownsAwareness` convention already used by
- * `IndexeddbPersistence`).
- *
- * ── Readiness ──────────────────────────────────────────────────────────
- *
- * `createDocument({ value })` seeds synchronously (local-first) and is
- * `ready` on return. A document created WITHOUT a value stays `pending`:
- * no bootstrap is stamped, no version written, because a provider may
- * still hydrate it. `sync(value?)` is the single explicit readiness
- * transition — the same deferral `Edytor.sync()` had: assert-and-adopt
- * on an already-initialized (hydrated) doc, `init` on a still-fresh one,
- * then the history attaches (bootstrap-before-capture — `createUndoManager`
- * on the facade keeps that invariant internally too). `loadDocument`
- * validates the payload BEFORE the facade or any capture attaches, then
- * arrives ready.
- *
- * Per-state legality: `pending` — reads (`facade.project`/`toJSON`),
- * `attachSync`, `adoptSemantics`, `trackOrigin`, `sync()`, `destroy()`
- * are legal; `history` throws {@link DocumentNotReadyError}; nothing
- * bootstrap-shaped is written or broadcast, so writes made raw against a
- * pending doc produce unversioned state that `sync()` then refuses (see
- * below). `local`/`hydrated` — the full surface is legal; the only
- * difference is WHO decided the content. (The actor dictionary's
- * `c/<clientID>`/`u/<actorId>` records go with the replica's first write,
- * whatever it is: a document that is only read publishes nothing.)
- *
- * ── Admission boundary ────────────────────────────────────────────
- *
- * Every content-entry path crosses the one document-level admission gate
- * (`src/lib/crdt/admission.ts` — shared vocabulary with the transport
- * layer's staged-update gate):
- *
- * - `createDocument` — the fresh doc is trivially admitted;
- * - `loadDocument` — the payload is decoded+integrated onto a SCRATCH
- *   doc first (`admitUpdate`) and the gate runs on the merged result; a
- *   refusal ({@link UndecodableUpdateError},
- *   {@link SchemaMismatchError}) leaves nothing composed and never
- *   touches the caller's bytes;
- * - `attachDocument` — the borrowed doc is gated BEFORE any composition
- *   touches it; a refusal leaves it byte-identical (and re-attachable
- *   once its state heals). It never auto-seeds: the doc always attaches
- *   `pending` and only `sync()`/migration decides content state;
- * - `sync()` — re-runs the gate at the readiness decision: provider or
- *   raw writes may have landed since attach. A doc that fails now
- *   refuses readiness with the typed error (stays `pending`, content
- *   preserved) rather than `init` stamping a schema over unversioned
- *   content; a `'fresh'` verdict seeds (`local`), an `'initialized'`
- *   verdict adopts (`hydrated`). Idempotent once ready.
- *
- * Refusal preserves data — the gate reads are write-free: refused docs
- * keep their content, refused updates keep their bytes, and provider-side
- * refusals keep their stored rows (`IndexeddbPersistence` compaction
- * stays blocked while a refused row set cannot be represented by a
- * compacted snapshot).
- *
- * ── Semantic configuration ─────────────────────────────────────────────
- *
- * The adopted capability is document-level state that outlives
- * any single view: structural roles (`void`/`island`), whether a kind
- * renders its own content (`rendersContent`), the default child type per
- * parent type (`defaultChild`) and `defaultType`. Views contribute what
- * their plugin block definitions declare via {@link adoptSemantics}: the
- * first declaration for a type is adopted, a later CONFLICTING one is an
- * error, and a refused contribution adopts nothing (views cannot silently
- * impose incompatible structural rules on a shared document). Snippets
- * and DOM hooks stay view-side.
- *
- * ── History ────────────────────────────────────────────────────────────
- *
- * One registry-scoped undo manager per document (`doc/history.ts`, the
- * facade's supported seam). Capture is gated by TWO live checks, both consulted
- * on every committing transaction:
- *
- * - `trackedOrigins` — a LIVE per-document set checked by identity: the
- *   document's own headless origin, `null` (untyped local transactions)
- *   and every view's `TRANSACTION` instance registered via
- *   {@link trackOrigin} — each `Edytor` keeps its own instance so the
- *   mirror can still tell its own commits from a sibling view's, while
- *   identity tracking keeps undo LOCAL unless the document is actually
- *   shared.
- * - `captureTransaction` — `transaction.local !== false`. The engine
- *   marks every update-integration transaction non-local: `applyUpdate`
- *   runs `transact(..., local=false)` AND forces `transaction.local =
- *   false` on the in-flight transaction, so even an apply nested inside
- *   a local `transact` marks the whole commit non-local. This is the
- *   remote-exclusion contract: NO provider path or raw
- *   `applyUpdate(doc, u)` — stamped or originless — can ever enter the
- *   local user undo stack, and the guarantee cannot be bypassed by a
- *   provider forgetting to stamp an origin. (Provider paths still stamp
- *   their instance as origin — required anyway so `doc.on('update')`
- *   echo suppression keeps working — see `protocols/sync.ts`
- *   `remoteApplyOrigin` for the residual no-origin default.)
- *
- * `null` therefore carries only LOCAL untyped transactions now — direct
- * `document.facade.<op>` calls outside `document.transact`, raw
- * `doc.transact(fn)` writes. Keeping it tracked preserves the headless
- * contract (`document.facade.insertText(...)` stays undoable); callers
- * wanting per-action undo grouping should prefer `document.transact`.
- * Bookkeeping writes that must never enter user history run under an
- * UNTRACKED origin (the undo-ownership repair's `UNDO_REPAIR_ORIGIN`
- * Symbol and the actor-dictionary's `ATTRIBUTION_ORIGIN` are the existing
- * examples) or inside a non-local transaction; either channel is
- * sufficient and both are free of the local undo stack.
- *
- * History is lazy: it attaches at `sync()`, or on first `history` access
- * once the doc is initialized — it NEVER initializes content itself, so
- * bootstrap/hydration writes all predate capture and are naturally
- * excluded. The undo stack keeps `history.limit` steps; drop them all
- * via {@link clearHistory} / `history.clear()`, and tune the merge window
- * via `history.captureTimeout`.
- */
 import type { MarkEdge } from './text/marks.js';
 import { DEV } from 'esm-env';
 import { Y } from './engine.js';
@@ -178,7 +37,7 @@ import {
 	semanticsDigest
 } from './semantics.js';
 
-export { SemanticConflictError };
+export { SemanticConflictError, DocumentDestroyedError };
 
 /** Refuse `op` on a destroyed document. */
 const alive = (document: EdytorDocument, op: string): void => {
@@ -186,17 +45,7 @@ const alive = (document: EdytorDocument, op: string): void => {
 };
 
 /** Local actor identity — durable across replicas, independent of presence profiles. */
-export type DocumentActor = {
-	/**
-	 * Stable author identifier (used by awareness and, later, native
-	 * attribution). Absent actors get an opaque anonymous id — account-free
-	 * sessions stay valid, historic actor references stay resolvable.
-	 */
-	id: string;
-	name?: string;
-	color?: string;
-};
-
+export type DocumentActor = { id: string; name?: string; color?: string };
 /**
  * Document-level semantic configuration — the structural subset of what
  * plugin `BlockDefinition`s carry (roles, `rendersContent`, `defaultChild`)
@@ -218,7 +67,6 @@ export type DocumentSemanticsConfig = {
 	 */
 	marks?: Record<string, { edge?: MarkEdge }>;
 };
-
 export type DocumentOptions = {
 	/** Local actor — anonymous opaque id when absent. */
 	actor?: DocumentActor;
@@ -262,21 +110,8 @@ export type DocumentOptions = {
 	 */
 	requireHydration?: boolean;
 };
-
-export type CreateDocumentOptions = DocumentOptions & {
-	/**
-	 * Initial document content — when present the document is seeded
-	 * synchronously (local-first) and arrives `ready`. When absent the
-	 * document stays `pending` so a provider may hydrate it; call
-	 * {@link EdytorDocument.sync} (or attach a sync via `attachSync`) to
-	 * complete readiness.
-	 */
-	value?: JSONDoc;
-};
-
+export type CreateDocumentOptions = DocumentOptions & { value?: JSONDoc };
 export type LoadDocumentOptions = DocumentOptions;
-
-export { DocumentDestroyedError };
 
 /** Raised when a readiness-gated service is used on a pending document. */
 export class DocumentNotReadyError extends Error {
@@ -307,7 +142,6 @@ export class DocumentNotReadyError extends Error {
  * `pending`, and preserves the state — never silently becoming `local`.
  */
 export type DocumentReadiness = 'pending' | 'local' | 'hydrated';
-
 /**
  * How long (ms) an empty document waits for a provider that has not
  * settled before it decides without it (settle-or-bound) — the bound a
@@ -317,10 +151,6 @@ export type DocumentReadiness = 'pending' | 'local' | 'hydrated';
  * does: from the socket's open, so a slow dial never counts).
  */
 export const DEFAULT_READINESS_BOUND = 1000;
-
-const anonymousActor = (): DocumentActor => ({
-	id: `anon-${crypto.randomUUID()}`
-});
 
 /**
  * DEV: publish the digest of a document's roles in its presence
@@ -342,10 +172,7 @@ const advertise = (
  * (the default type, another kind's default child) would be recast.
  */
 const warnLines = (
-	capability: {
-		config: ReturnType<typeof mergeSemantics>;
-		of: ReturnType<typeof facadeConfigOf>;
-	},
+	capability: { config: ReturnType<typeof mergeSemantics>; of: ReturnType<typeof facadeConfigOf> },
 	defaultType: string
 ): void => {
 	const { roles, defaultChild } = capability.config;
@@ -366,12 +193,12 @@ const warnLines = (
 			);
 			continue;
 		}
-		const shared =
+		if (
 			line === defaultType ||
 			Object.entries(defaultChild).some(
 				([other, child]) => child === line && !capability.of.roleOf(other)?.lines
-			);
-		if (shared)
+			)
+		)
 			console.warn(
 				`[edytor] "${type}" holds lines of "${line}", a kind other blocks use: outside "${type}" they show as their parent's default child. Give its lines a kind of their own.`
 			);
@@ -402,10 +229,6 @@ export type EdytorDocumentInit = {
 };
 
 /**
- * The assembled document — see the module header for the lifecycle,
- * readiness and semantic-config contracts.
- */
-/**
  * The document's operations and reads are its own members
  * (`document.insertBlocks(…)`, `document.toJSON()`): see `DocumentOperations`.
  * `transact` is the document's (its local origin by default).
@@ -416,6 +239,7 @@ export interface EdytorDocument extends Omit<DocumentOperations, 'transact'> {}
 export class EdytorDocument {
 	/** The underlying engine doc — raw reads/providers borrow it; they never own it. */
 	readonly doc: YDoc;
+	/** @internal */
 	/**
 	 * The bound facade (one per document, shared by every view): the
 	 * operations below, the index and the engine hooks. Attaching it holds
@@ -453,7 +277,6 @@ export class EdytorDocument {
 	 * distinction.)
 	 */
 	readonly transaction = new TRANSACTION();
-
 	/**
 	 * The live `trackedOrigins` set handed to the undo manager — checked
 	 * live by the engine on every transaction, so origins may be added any
@@ -476,7 +299,6 @@ export class EdytorDocument {
 	 * origin stop capturing.
 	 */
 	readonly #trackedOrigins = new Set<unknown>([this.transaction, null]);
-
 	readonly #engine: EngineApi;
 	readonly #ownsDoc: boolean;
 	readonly #ownsAwareness: boolean;
@@ -513,8 +335,12 @@ export class EdytorDocument {
 	#pendingSyncs = 0;
 	#healOff: (() => void) | undefined;
 	#readyListeners = new Set<() => void>();
+	/** The standing refusal of each attached target that reported one, oldest first. */
+	#refusals = new Map<unknown, SyncRefusedError>();
+	#refusalListeners = new Set<(refusal: SyncRefusedError) => void>();
+	#data?: Record<string, any>;
 
-	/** @internal Construct through {@link createDocument}/{@link loadDocument}/{@link attachDocument}. */
+	/** @internal */
 	constructor(init: EdytorDocumentInit) {
 		this.#engine = init.engine;
 		this.doc = init.doc;
@@ -528,16 +354,9 @@ export class EdytorDocument {
 			defaultChildOf: (type) => of().defaultChildOf(type),
 			rendersContent: (type) => of().rendersContent(type),
 			markEdge: (mark) => of().markEdge(mark),
-			// The facade's block-attribution ops read the actor lazily —
-			// `this.actor` is assigned below, after facade construction.
 			actor: () => this.actor,
-			// The `writable` guard: a write on a read-only document refuses
-			// with the `SchemaMismatchError` naming the stamp.
 			assertWritable: () => assertSchema(asEngineDoc(this.doc), 'document')
 		});
-		// The document's own operations (the facade's `api`, which satisfies
-		// `DocumentOperations`): the bound facade's, read through so each
-		// call reaches the live binding.
 		for (const name in this.facade.api)
 			if (name !== 'transact')
 				Object.defineProperty(this, name, {
@@ -548,28 +367,15 @@ export class EdytorDocument {
 		this.#ownsAwareness = init.awareness === undefined;
 		this.#historyOptions = init.history;
 		this.requireHydration = init.requireHydration === true;
-		this.actor = init.actor ?? anonymousActor();
-		// Durable actor identity is separate from the presence profile: the
-		// `actor` field carries the stable id, `user`
-		// carries the display profile remote carets already read.
+		this.actor = init.actor ?? { id: `anon-${crypto.randomUUID()}` };
 		this.awareness.setLocalStateField('actor', this.actor);
 		const user = profileOf(this.actor);
 		if (Object.keys(user).length) this.awareness.setLocalStateField('user', user);
-		// Attribution service — attaches after the facade (which gates
-		// foreign docs) and after the actor is fixed. Publishes this
-		// replica's actor dictionary entries (`c/`+`u/`) inside its first
-		// write's transaction; ordinary edits perform no attribution work
-		// and per-block records are written inside the owning op's
-		// transaction by the facade.
-		this.#attributionCtl = init.attribution.attach(asEngineDoc(this.doc), {
-			actor: this.actor
-		});
-		if (init.semantics) {
-			this.adoptSemantics({ ...init.semantics, defaultType: undefined });
-		} else if (DEV) advertise(this.awareness, this.#capability.config, this.#defaultType);
+		this.#attributionCtl = init.attribution.attach(asEngineDoc(this.doc), { actor: this.actor });
+		if (init.semantics) this.adoptSemantics({ ...init.semantics, defaultType: undefined });
+		else if (DEV) advertise(this.awareness, this.#capability.config, this.#defaultType);
 	}
 
-	#data?: Record<string, any>;
 	/**
 	 * The document's properties as a live object (`crdt/props`): a read
 	 * follows the document, and a write at any depth (`document.data.title
@@ -589,7 +395,6 @@ export class EdytorDocument {
 	get clientID(): number {
 		return this.doc.clientID;
 	}
-
 	/**
 	 * `true` once the document's content state is decided — seeded locally
 	 * or hydrated then synced. `false` while pending (a provider may still
@@ -599,7 +404,6 @@ export class EdytorDocument {
 	get ready(): boolean {
 		return this.#_readiness !== 'pending';
 	}
-
 	/**
 	 * `pending` | `local` | `hydrated` — distinguishes a locally-seeded
 	 * ready from a provider-hydrated/restored ready (the contract consumers
@@ -608,11 +412,9 @@ export class EdytorDocument {
 	get readiness(): DocumentReadiness {
 		return this.#_readiness;
 	}
-
 	get destroyed(): boolean {
 		return this._destroyed;
 	}
-
 	/**
 	 * What this document's user may do, as its room said as it joined
 	 * (`'write'` until a room says otherwise): `'suggest'` writes only
@@ -620,7 +422,6 @@ export class EdytorDocument {
 	 * read it (the shared suggestions' suggesting mode, the comments).
 	 */
 	access: DocumentAccess = 'write';
-
 	/**
 	 * `false` while the document carries a schema stamp this build cannot
 	 * own (a foreign stamp got in despite the transport's inbound refusal):
@@ -648,6 +449,7 @@ export class EdytorDocument {
 		return () => this.doc.off('update', watch);
 	};
 
+	/** @internal */
 	/**
 	 * The capture timeout this document's history was configured with —
 	 * the `attachDocument` dedupe compatibility check reads it (a reattach
@@ -658,7 +460,6 @@ export class EdytorDocument {
 	get historyCaptureTimeout(): number | undefined {
 		return this.#historyOptions?.captureTimeout;
 	}
-
 	/**
 	 * The undo steps this document's history keeps: the configured
 	 * `history.limit`, else {@link DEFAULT_HISTORY_LIMIT}. The `attachDocument`
@@ -674,14 +475,14 @@ export class EdytorDocument {
 	 */
 	get semantics() {
 		const { roles, rendersContent, defaultChild, marks } = this.#capability.config;
-		const entries = <T, U>(table: Record<string, T>, f: (value: T) => U) =>
-			new Map(Object.entries(table).map(([key, value]) => [key, f(value)]));
 		return {
 			defaultType: this.#defaultType,
-			roles: entries<BlockRole, BlockRole>(roles, normalizeRole),
+			roles: new Map(Object.entries(roles).map(([k, v]) => [k, normalizeRole(v) as BlockRole])),
 			rendersContent: new Map(Object.entries(rendersContent)),
 			defaultChild: new Map(Object.entries(defaultChild)),
-			marks: entries(marks, (mark): MarkEdge => mark.edge ?? 'inclusive')
+			marks: new Map(
+				Object.entries(marks).map(([k, m]) => [k, (m.edge ?? 'inclusive') as MarkEdge])
+			)
 		};
 	}
 
@@ -716,23 +517,16 @@ export class EdytorDocument {
 	 */
 	adoptSemantics = (config: DocumentSemanticsConfig): void => {
 		alive(this, 'adoptSemantics');
-		if (config.defaultType !== undefined && config.defaultType !== this.#defaultType) {
+		if (config.defaultType !== undefined && config.defaultType !== this.#defaultType)
 			throw new SemanticConflictError('defaultType', this.#defaultType, config.defaultType);
-		}
 		const merged = mergeSemantics(this.#capability.config, { ...config, defaultType: undefined });
 		Object.assign(this.#capability, { config: merged, of: facadeConfigOf(merged) });
 		if (DEV) {
 			advertise(this.awareness, merged, this.#defaultType);
 			warnLines(this.#capability, this.#defaultType);
 		}
-		// A newly void kind sheds its children at read time; a block
-		// promoted out of a newly island kind displays as a default child; a
-		// newly layout kind displays only its items (`layout.*`), a newly
-		// table kind only its rows (`table.*`).
 		this.facade.rolesChanged(
-			Object.values(config.roles ?? {}).some(
-				(role) => role?.void || role?.island || role?.layout || role?.table
-			)
+			Object.values(config.roles ?? {}).some((r) => r?.void || r?.island || r?.layout || r?.table)
 		);
 	};
 
@@ -762,24 +556,15 @@ export class EdytorDocument {
 	 */
 	sync = (value: JSONDoc = { children: [] }): void => {
 		alive(this, 'sync');
-		if (this.#_readiness !== 'pending') {
-			return;
-		}
-		const verdict = assertAdmission(asEngineDoc(this.doc), 'document');
-		if (verdict === 'initialized') {
-			// Hydrated/loaded doc — asserted above; content is left alone.
+		if (this.#_readiness !== 'pending') return;
+		if (assertAdmission(asEngineDoc(this.doc), 'document') === 'initialized')
 			this.#_readiness = 'hydrated';
-		} else {
+		else {
 			this.facade.seed(value.children, value.data);
 			this.#_readiness = 'local';
 		}
 		this.#attachHistory();
-		// Readiness decided — wake waiters synchronously. The hydrated
-		// branch writes nothing to the doc, so `update`-based observation
-		// misses it; polling alone would leave sibling views stale for
-		// ~50 ms. Isolated per the listener-isolation convention: one
-		// throwing waiter must not starve the rest or break `sync()`.
-		const listeners = Array.from(this.#readyListeners);
+		const listeners = [...this.#readyListeners];
 		this.#readyListeners.clear();
 		callEach('[edytor-document] ready', listeners);
 	};
@@ -794,21 +579,9 @@ export class EdytorDocument {
 	get history(): YUndoManager {
 		alive(this, 'history');
 		let history = this.#_history;
-		// A manager enrolls itself in its tracked origins and leaves them on
-		// `destroy()` — an external teardown (misuse, or the engine's own
-		// `doc.destroy` cascade) shows there.
-		if (history !== undefined && !this.#trackedOrigins.has(history)) {
-			// The manager was destroyed externally — it no longer observes
-			// transactions or emits stack events, so returning it would
-			// silently disable capture. Reattach a fresh one (the dead
-			// manager's stacks are unrecoverable by definition).
-			this.#_history = undefined;
-			history = undefined;
-		}
-		if (history === undefined) {
-			if (this.#_readiness === 'pending') {
-				throw new DocumentNotReadyError('history');
-			}
+		if (history && !this.#trackedOrigins.has(history)) this.#_history = history = undefined;
+		if (!history) {
+			if (this.#_readiness === 'pending') throw new DocumentNotReadyError('history');
 			history = this.#attachHistory();
 		}
 		return history;
@@ -838,35 +611,17 @@ export class EdytorDocument {
 	 * throw — a dead document has already dropped its manager anyway).
 	 */
 	untrackOrigin = (origin: unknown): void => {
-		if (this._destroyed) {
-			return;
-		}
-		this.#trackedOrigins.delete(origin);
+		if (!this._destroyed) this.#trackedOrigins.delete(origin);
 	};
 
-	#attachHistory = (): YUndoManager => {
-		if (this.#_history !== undefined) {
-			return this.#_history;
-		}
-		// Two-layer capture rule (see the module header):
-		// - `trackedOrigins` — identity tracking: the document's headless
-		//   origin, `null` for untyped local transactions, every enrolled
-		//   view origin. Provider/remote origins stay untracked.
-		// - `captureTransaction` — `transaction.local !== false`: the engine
-		//   marks every update-integration non-local (applyUpdate runs
-		//   `local=false` and forces the flag on the in-flight transaction,
-		//   even nested inside a local transact), so no provider path or raw
-		//   `applyUpdate` — stamped or originless — can enter the local undo
-		//   stack. This is the actual remote-exclusion contract; untracked
-		//   remote origins are belt-and-suspenders on top of it.
-		this.#_history = this.facade.createUndoManager({
+	#attachHistory(): YUndoManager {
+		return (this.#_history ??= this.facade.createUndoManager({
 			trackedOrigins: this.#trackedOrigins,
 			captureTimeout: this.#historyOptions?.captureTimeout,
 			limit: this.historyLimit,
-			captureTransaction: (transaction: { local?: boolean }) => transaction.local !== false
-		});
-		return this.#_history;
-	};
+			captureTransaction: (tr: { local?: boolean }) => tr.local !== false
+		}));
+	}
 
 	/**
 	 * Drop the undo/redo stacks. The undo stack already keeps only its
@@ -892,8 +647,7 @@ export class EdytorDocument {
 	 * on a destroyed document.
 	 */
 	endHistory = (): void => {
-		if (this._destroyed) return;
-		this.#_history?.end();
+		if (!this._destroyed) this.#_history?.end();
 	};
 
 	/**
@@ -916,13 +670,9 @@ export class EdytorDocument {
 	 * break the transition.
 	 */
 	onReady = (listener: () => void): (() => void) => {
-		if (this._destroyed) {
-			return () => {};
-		}
+		if (this._destroyed) return () => {};
 		this.#readyListeners.add(listener);
-		return () => {
-			this.#readyListeners.delete(listener);
-		};
+		return () => void this.#readyListeners.delete(listener);
 	};
 
 	/**
@@ -932,11 +682,6 @@ export class EdytorDocument {
 	get syncPending(): boolean {
 		return this.#pendingSyncs > 0;
 	}
-
-	/** The standing refusal of each attached target that reported one, oldest first. */
-	#refusals = new Map<unknown, SyncRefusedError>();
-	#refusalListeners = new Set<(refusal: SyncRefusedError) => void>();
-
 	/**
 	 * The server's refusal of a provider (a `1008`/`4xxx` close — see
 	 * `SyncRefusedError`), the latest still standing: that provider
@@ -946,7 +691,7 @@ export class EdytorDocument {
 	 * after a refreshed token), lifts it.
 	 */
 	get syncRefusal(): SyncRefusedError | undefined {
-		return Array.from(this.#refusals.values()).at(-1);
+		return [...this.#refusals.values()].at(-1);
 	}
 
 	/**
@@ -956,7 +701,7 @@ export class EdytorDocument {
 	onSyncRefused = (listener: (refusal: SyncRefusedError) => void): (() => void) => {
 		if (this._destroyed) return () => {};
 		this.#refusalListeners.add(listener);
-		return () => this.#refusalListeners.delete(listener);
+		return () => void this.#refusalListeners.delete(listener);
 	};
 
 	/**
@@ -968,12 +713,14 @@ export class EdytorDocument {
 	 * decides again when it turns writable (the refusal propagates to the
 	 * reporting provider only).
 	 */
-	private _decide = (value: JSONDoc | undefined, report = false, synced = false): void => {
+	private _decide(value: JSONDoc | undefined, report = false, synced = false): void {
 		if (this._destroyed || this.ready) return;
-		// An empty document waits for a provider that synced.
-		if (this.requireHydration && !synced && !isInitialized(asEngineDoc(this.doc))) return;
-		const waiting = this.#pendingSyncs > 0 || this.#refusals.size > 0;
-		if (waiting && !isInitialized(asEngineDoc(this.doc))) return;
+		const init = isInitialized(asEngineDoc(this.doc));
+		if (
+			!init &&
+			((this.requireHydration && !synced) || this.#pendingSyncs > 0 || this.#refusals.size > 0)
+		)
+			return;
 		try {
 			this.sync(value);
 		} catch (error) {
@@ -985,7 +732,7 @@ export class EdytorDocument {
 			});
 			if (report) throw error;
 		}
-	};
+	}
 
 	/**
 	 * Attach a provider sync factory to this document (headless `EdytorSync`
@@ -1013,29 +760,18 @@ export class EdytorDocument {
 		alive(this, 'attachSync');
 		const target = sync.target ?? sync;
 		if (this.#providers.has(target)) return;
-		this.#pendingSyncs += 1;
+		this.#pendingSyncs++;
 		let pending = true;
 		const settle = (): boolean => {
 			if (!pending) return false;
 			pending = false;
 			clearTimeout(bound);
-			this.#pendingSyncs -= 1;
+			this.#pendingSyncs--;
 			return true;
 		};
 		const decide = () => settle() && this._decide(opts.value);
 		const ms = sync.bound ?? DEFAULT_READINESS_BOUND;
 		let bound = Number.isFinite(ms) ? setTimeout(decide, ms) : undefined;
-		const failed = (error: unknown) => {
-			if (!(error instanceof SyncRefusedError)) return void decide();
-			settle();
-			if (this._destroyed) return;
-			this.#refusals.delete(target);
-			this.#refusals.set(target, error);
-			callEach('[edytor-document] refusal', Array.from(this.#refusalListeners), error);
-			// A document that already holds content is decided (hydrated); an
-			// empty one stays pending while the refusal stands.
-			this._decide(opts.value);
-		};
 		let cleanup: ReturnType<EdytorSync>;
 		try {
 			cleanup = sync({
@@ -1046,7 +782,15 @@ export class EdytorDocument {
 					this.#refusals.delete(target);
 					this._decide(opts.value, true, true);
 				},
-				failed,
+				failed: (error: unknown) => {
+					if (!(error instanceof SyncRefusedError)) return void decide();
+					settle();
+					if (this._destroyed) return;
+					this.#refusals.delete(target);
+					this.#refusals.set(target, error);
+					callEach('[edytor-document] refusal', [...this.#refusalListeners], error);
+					this._decide(opts.value);
+				},
 				armBound: () => {
 					if (!pending) return;
 					clearTimeout(bound);
@@ -1064,18 +808,13 @@ export class EdytorDocument {
 			this.#providers.set(target, undefined);
 			return cleanup;
 		}
-		// The returned cleanup runs once and frees the target; tearing down
-		// an unsynced provider settles it like a failure. A released refusal
-		// lifts its hold: the providers still attached decide (with none, the
-		// next attach or `sync()` does). After the cleanup, which releases
-		// the provider's own companions.
 		const release = (): ReturnType<EdytorSyncCleanup> => {
 			if (this.#providers.get(target) !== release) return;
 			this.#providers.delete(target);
 			const refused = this.#refusals.delete(target);
 			decide();
 			const result = cleanup();
-			if (refused && this.#providers.size > 0) this._decide(opts.value);
+			if (refused && this.#providers.size) this._decide(opts.value);
 			return result;
 		};
 		this.#providers.set(target, release);
@@ -1099,14 +838,13 @@ export class EdytorDocument {
 	 */
 	retain = (): (() => void) => {
 		alive(this, 'retain');
-		this.#refs += 1;
+		this.#refs++;
 		let released = false;
 		return () => {
-			if (released) {
-				return;
+			if (!released) {
+				released = true;
+				this.#releaseReference();
 			}
-			released = true;
-			this.#releaseReference();
 		};
 	};
 
@@ -1129,69 +867,33 @@ export class EdytorDocument {
 	 * `attachDocument`/`{doc}`-injection paths skip it: borrowing a raw doc
 	 * grants no destruction authority). Post-teardown calls are a no-op.
 	 */
-	destroy = (): void => {
-		this.#releaseReference();
-	};
+	destroy = (): void => this.#releaseReference();
 
 	/** Shared reference release — `destroy()` and `retain()` closures land here. */
-	#releaseReference = (): void => {
-		if (this._destroyed) {
-			return;
-		}
-		this.#refs -= 1;
-		if (this.#refs > 0) {
-			return;
-		}
+	#releaseReference(): void {
+		if (this._destroyed || --this.#refs > 0) return;
 		this.#refs = 0;
 		this._destroyed = true;
-
-		// Waiters parked on the readiness transition are dropped silently —
-		// a destroyed document never decides, and their views check
-		// `destroyed` before binding anyway.
 		this.#readyListeners.clear();
 		this.#healOff?.();
-
-		// Provider/sync cleanups registered through `attachSync`.
-		const rethrowAsyncCleanupError = (error: unknown) => {
+		const rethrow = (error: unknown) =>
 			setTimeout(() => {
 				throw error;
 			});
-		};
 		for (const release of [...this.#providers.values()]) {
 			try {
-				const result = release?.();
-				if (result && typeof result === 'object' && 'catch' in result) {
-					void (result as Promise<void>).catch(rethrowAsyncCleanupError);
-				}
+				const r = release?.();
+				if (r && typeof r === 'object' && 'catch' in r) void (r as Promise<void>).catch(rethrow);
 			} catch (error) {
-				rethrowAsyncCleanupError(error);
+				rethrow(error);
 			}
 		}
-
-		// Doc observers held by the undo manager (absent before readiness).
 		this.#_history?.destroy();
-
-		// The attribution service controller — the view stays readable
-		// after release (a borrowed raw doc can outlive the document).
 		this.#attributionCtl.destroy();
-
-		// The facade's doc `update` subscriptions + this document's lease on
-		// the doc-shared run view (the view itself survives while another
-		// facade holds a lease, or until the doc dies).
 		this.facade.dispose();
-
-		// Awareness is document-shared — destroy it only when the document
-		// created it (an injected instance belongs to its caller).
-		if (this.#ownsAwareness) {
-			this.awareness.destroy();
-		}
-
-		// `doc.destroy()` only for document-allocated docs — a borrowed raw
-		// doc outlives this document by contract.
-		if (this.#ownsDoc) {
-			this.doc.destroy();
-		}
-	};
+		if (this.#ownsAwareness) this.awareness.destroy();
+		if (this.#ownsDoc) this.doc.destroy();
+	}
 }
 
 export type DocumentBinding = ReturnType<typeof bindDocument>;
@@ -1207,16 +909,8 @@ export const bindDocument = (Y: EngineApi) => {
 	const facade = docFacade(Y, { model: undefined, text: undefined });
 	const attribution = bindAttribution(Y);
 	const admission = bindAdmission(Y);
-	/**
-	 * One `EdytorDocument` per raw doc — the dedupe table. A raw doc can
-	 * only carry ONE maintained facade/history/awareness composition, so
-	 * every factory registers here and `attachDocument` reuses the live
-	 * entry (a dead entry is replaced by the next attach). Weak keys: the
-	 * raw doc is the identity; entries never outlive the doc itself.
-	 */
 	const attached = new WeakMap<YDoc, EdytorDocument>();
 
-	/** A document over `doc`, registered for `attachDocument`'s dedupe. */
 	const init = (
 		doc: YDoc,
 		ownsDoc: boolean,
@@ -1237,140 +931,63 @@ export const bindDocument = (Y: EngineApi) => {
 		return document;
 	};
 
-	/**
-	 * A reattach must not silently diverge from the live composition —
-	 * compatible declarations merge (semantics adopt onto the document,
-	 * conflicting ones throw from `adoptSemantics` itself); a DIFFERENT
-	 * actor, awareness instance or merge window is a conflict.
-	 */
-	const assertAttachCompatible = (existing: EdytorDocument, options: DocumentOptions): void => {
-		if (options.awareness !== undefined && options.awareness !== existing.awareness) {
-			// SemanticConflictError serializes its operands — the awareness
-			// objects themselves are circular; describe them instead.
-			throw new SemanticConflictError(
-				'awareness instance',
-				'the attached awareness',
-				'a different injected awareness'
-			);
+	const syncOrDestroy = (document: EdytorDocument, value?: JSONDoc): EdytorDocument => {
+		try {
+			document.sync(value);
+		} catch (error) {
+			document.destroy();
+			throw error;
 		}
-		const asked: [subject: string, live: unknown, wanted: unknown][] = [
-			['actor.id', existing.actor.id, options.actor?.id],
-			['history.captureTimeout', existing.historyCaptureTimeout, options.history?.captureTimeout],
-			['history.limit', existing.historyLimit, options.history?.limit],
-			['requireHydration', existing.requireHydration, options.requireHydration]
-		];
-		for (const [subject, live, wanted] of asked)
-			if (wanted !== undefined && wanted !== live)
-				throw new SemanticConflictError(subject, live, wanted);
-		if (options.semantics !== undefined) {
-			existing.adoptSemantics(options.semantics);
-		}
+		return document;
 	};
 
 	return {
-		/**
-		 * Fresh document, fresh replica identity — always allocates a new
-		 * raw doc (never deduplicated). `value` seeds synchronously
-		 * (local-first → `ready`); without it the document stays `pending`
-		 * until {@link EdytorDocument.sync} runs (view `sync` path or
-		 * provider `synced` → seed-if-empty).
-		 */
-		createDocument: (options: CreateDocumentOptions = {}): EdytorDocument => {
-			// Every entry path crosses the admission boundary — a fresh
-			// doc is trivially `'fresh'`; the uniform call keeps the gate
-			// structural rather than assumed.
+		createDocument(options: CreateDocumentOptions = {}): EdytorDocument {
 			const doc = new Y.Doc();
 			assertAdmission(asEngineDoc(doc), 'created document');
 			const document = init(doc, true, options, options.semantics ?? defaultSemantics);
-			if (options.value !== undefined) {
-				try {
-					document.sync(options.value);
-				} catch (error) {
-					document.destroy();
-					throw error;
-				}
-			}
-			return document;
+			return options.value !== undefined ? syncOrDestroy(document, options.value) : document;
 		},
 
-		/**
-		 * Restore a saved update on a FRESH replica (fresh `clientID` — the
-		 * local replica identity is never restored, only the replicated
-		 * state). Staged admission: the payload is
-		 * decoded+integrated onto a SCRATCH doc and the document admission
-		 * gate runs on the merged result — a corrupt payload
-		 * ({@link UndecodableUpdateError}, a v13 document's bytes among
-		 * them), or a schema claim this build cannot own ({@link SchemaMismatchError})
-		 * refuses BEFORE the facade/history/awareness ever compose, and
-		 * the caller's bytes are never touched. Only then does `sync()`
-		 * complete readiness (history attaches after the restored schema
-		 * is validated, never before).
-		 */
-		loadDocument: (update: Uint8Array, options: LoadDocumentOptions = {}): EdytorDocument => {
+		loadDocument(update: Uint8Array, options: LoadDocumentOptions = {}): EdytorDocument {
 			const doc = admission.admitUpdate(update, 'loaded document');
-			const document = init(doc, true, options, options.semantics ?? defaultSemantics);
-			try {
-				document.sync();
-			} catch (error) {
-				document.destroy();
-				throw error;
-			}
-			return document;
+			return syncOrDestroy(init(doc, true, options, options.semantics ?? defaultSemantics));
 		},
 
-		/**
-		 * Compose document services around a doc the CALLER owns — the
-		 * legacy `{doc}`/`{awareness}` injection path. The document creates
-		 * the facade, history and (unless injected) awareness around it;
-		 * `destroy()` releases those but never `doc.destroy()`s the
-		 * borrowed doc. Content state stays `pending` — the caller (view or
-		 * provider path) drives `sync()`.
-		 *
-		 * Admission runs BEFORE any composition touches the doc: an
-		 * unversioned/unsupported/foreign schema claim refuses with
-		 * {@link SchemaMismatchError} — the borrowed doc is left
-		 * byte-identical (the gate reads are write-free) and can be
-		 * attached once its state heals (e.g. a remote update supplies the
-		 * missing version stamp, or migration rewrites it). A doc with
-		 * foreign/unrelated ROOTS but no schema claim admits `pending`:
-		 * `sync()` then seeds the schema next to them, or a valid remote
-		 * update hydrates it.
-		 *
-		 * Deduplicated by raw doc: reattaching returns the SAME live
-		 * document and retains one more reference (released by that
-		 * holder's `destroy()`). Divergent reattach configuration —
-		 * another actor, another awareness instance, another merge
-		 * window, or conflicting semantics — raises
-		 * {@link SemanticConflictError}: two `EdytorDocument`s on one raw
-		 * doc are impossible through this API.
-		 */
-		attachDocument: (doc: YDoc, options: DocumentOptions = {}): EdytorDocument => {
-			// A destroyed raw doc cannot carry a maintained composition —
-			// its shared types and event handlers are already torn down.
-			if ((doc as { isDestroyed?: boolean }).isDestroyed === true) {
+		attachDocument(doc: YDoc, options: DocumentOptions = {}): EdytorDocument {
+			if ((doc as { isDestroyed?: boolean }).isDestroyed)
 				throw new DocumentDestroyedError('attachDocument');
-			}
 			const existing = attached.get(doc);
-			if (existing !== undefined && !existing.destroyed) {
-				assertAttachCompatible(existing, options);
+			if (existing && !existing.destroyed) {
+				if (options.awareness !== undefined && options.awareness !== existing.awareness)
+					throw new SemanticConflictError(
+						'awareness instance',
+						'the attached awareness',
+						'a different injected awareness'
+					);
+				for (const [subject, live, wanted] of [
+					['actor.id', existing.actor.id, options.actor?.id],
+					[
+						'history.captureTimeout',
+						existing.historyCaptureTimeout,
+						options.history?.captureTimeout
+					],
+					['history.limit', existing.historyLimit, options.history?.limit],
+					['requireHydration', existing.requireHydration, options.requireHydration]
+				] as const)
+					if (wanted !== undefined && wanted !== live)
+						throw new SemanticConflictError(subject, live, wanted);
+				if (options.semantics !== undefined) existing.adoptSemantics(options.semantics);
 				existing.retain();
 				return existing;
 			}
-			// Doc-level admission before composition — a refusal is typed
-			// and leaves the borrowed doc untouched (see the docstring).
 			assertAdmission(asEngineDoc(doc), 'attached document');
 			return init(doc, false, options);
 		}
 	};
 };
 
-// ── production binding (module singleton — bound ONCE) ─────────────────
-//
-// All documents share ONE `bindDocModel` binding, so the doc-shared
-// `RunView` (its `WeakMap<doc>` lease table) is maintained exactly once
-// per doc no matter how many documents/views compose it.
 const productionBinding = bindDocument(Y);
-
 /** See {@link DocumentBinding.createDocument}. */
 export const createDocument = productionBinding.createDocument;
 /** See {@link DocumentBinding.loadDocument}. */

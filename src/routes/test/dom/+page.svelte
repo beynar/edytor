@@ -429,7 +429,7 @@
 				{
 					id: 'T',
 					type: 'table',
-					data: { columns: [{ id: 'c1' }, { id: 'c2' }] },
+					data: { columns: [{ id: 'c1' }, { id: 'c2' }], fullWidth: false },
 					children: [
 						{
 							id: 'R1',

@@ -20,9 +20,10 @@
  * selection.
  */
 import type { BlockId } from './index.js';
-import { bySlot } from './placement/display.js';
-
 type Slot = { id: BlockId; rank: string };
+
+const bySlot = (a: Slot, b: Slot) =>
+	a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 
 /** The document reads the seam needs (the facade satisfies it). */
 export type SeamDoc = {

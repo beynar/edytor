@@ -26,13 +26,15 @@ import { vclock } from '../../crdt/harness/vclock.js';
 import { serializeTrace } from '../../crdt/harness/trace.js';
 import { RenderedNode } from '../../jsx/types.js';
 import {
-	renderDomEdytor,
+	renderDomEdytor as _renderDomEdytor,
 	setNativeSelection,
 	flushDomUpdates,
 	canonicalTree,
 	blockIdMap,
 	type CanonicalBlock
 } from '../../dom/test.utils.js';
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) =>
+	_renderDomEdytor(jsx, { crdt: true, ...opts });
 import {
 	createCommandPeers,
 	installDeterministicIds,

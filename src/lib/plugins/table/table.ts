@@ -1,12 +1,3 @@
-/**
- * The table plugin's commands and reads over its table ops (`ops.ts`,
- * `table.*` in the delete contract): each command is one dispatched plan
- * (hooks see it by its name: `insertTableRow`, `deleteTableRows`,
- * `insertTableColumn`, `deleteTableColumn`, `moveTableColumn`,
- * `moveTableRows`, `fillTableCell`), its own undo step, refused in a
- * readonly view. The grid is the document's (`facade.tableGrid`): a padded
- * cell is `null` there, and the first edit in it creates it.
- */
 import type { Snippet } from 'svelte';
 import type { Block } from '$lib/block/block.svelte.js';
 import type { TableAddPayload, TableChrome, TableGripPayload } from './chrome.svelte.js';
@@ -18,38 +9,17 @@ import type { Text } from '$lib/text/text.svelte.js';
 import { caretBox, sameLine } from '$lib/surface/lines.js';
 
 export type TablePluginOptions = {
-	/** The rows a new table has (default 3). */
 	rows?: number;
-	/** The columns a new table has (default 3). */
 	columns?: number;
-	/** A column's width when it sets none, in pixels (default 120, Notion's). */
 	columnWidth?: number;
-	/** The narrowest a column may be resized to, in pixels (default 48). */
 	minColumnWidth?: number;
-	/**
-	 * A row's or a column's grip: it renders centered where the grip stands
-	 * (left of the hovered row, above the hovered column; without it, no
-	 * grip). Put
-	 * `{@attach payload.grip}` on its element: the drag, the click that
-	 * opens its menu, its keys and its ARIA.
-	 */
+	fullWidth?: boolean;
 	grip?: Snippet<[TableGripPayload]>;
-	/**
-	 * A grip's menu: it renders under its grip while `chrome.menu` is set
-	 * (without it, nothing shows). Put `{@attach chrome.popup}` and
-	 * `{@attach chrome.keys}` on its element and `{@attach item.option}` on
-	 * each row of `chrome.items` (its highlight from `item.selected`).
-	 */
 	menu?: Snippet<[TableChrome]>;
-	/**
-	 * The `+` under the table (a row) and beside it (a column): it renders
-	 * along that edge (without it, no `+`).
-	 */
 	add?: Snippet<[TableAddPayload]>;
 };
 
-/** The table commands' operation names, as hooks see them. */
-type TableOperation =
+type TableOp =
 	| 'insertTableRow'
 	| 'deleteTableRows'
 	| 'insertTableColumn'
@@ -58,27 +28,17 @@ type TableOperation =
 	| 'moveTableRows'
 	| 'fillTableCell';
 
-/** A table's grid as the document shows it (`facade.tableGrid`). */
-export type TableGrid = {
-	columns: string[];
-	rows: { id: string; cells: (string | null)[] }[];
-};
-
-/** Where a cell stands in its table: the table, the cell's row and column positions. */
+export type TableGrid = { columns: string[]; rows: { id: string; cells: (string | null)[] }[] };
 export type CellPosition = { table: Block; grid: TableGrid; row: number; column: number };
 
-/** The table `block` is, or whose row or cell it is. */
-export const tableOf = (block: Block | null | undefined): Block | null => {
-	if (!block?.id) return null;
-	const id = block.edytor.facade.tableOf(block.id);
-	return id === null ? null : (block.edytor.idToBlock.get(id) ?? null);
+export const tableOf = (b: Block | null | undefined): Block | null => {
+	const id = b?.id ? b.edytor.facade.tableOf(b.id) : null;
+	return id === null ? null : (b!.edytor.idToBlock.get(id) ?? null);
 };
 
-/** The grid of `table` (the document's), or `null` when it is no shown table. */
-export const gridOf = (table: Block | null | undefined): TableGrid | null =>
-	table?.id ? table.edytor.facade.tableGrid(table.id) : null;
+export const gridOf = (t: Block | null | undefined): TableGrid | null =>
+	t?.id ? t.edytor.facade.tableGrid(t.id) : null;
 
-/** Where `cell` stands in its table, or `null` when it is no shown cell. */
 export const positionOf = (cell: Block | null | undefined): CellPosition | null => {
 	if (!cell?.id || !cell.edytor.facade.isTableCell(cell.id)) return null;
 	const table = tableOf(cell);
@@ -91,139 +51,148 @@ export const positionOf = (cell: Block | null | undefined): CellPosition | null 
 	return null;
 };
 
-/** The cell at `row`, `column` of `table`'s grid, `null` where the row shows none (padded). */
-export const cellAt = (table: Block, grid: TableGrid, row: number, column: number) => {
-	const id = grid.rows[row]?.cells[column];
-	return id ? (table.edytor.idToBlock.get(id) ?? null) : null;
+export const cellAt = (t: Block, g: TableGrid, r: number, c: number) => {
+	const id = g.rows[r]?.cells[c];
+	return id ? (t.edytor.idToBlock.get(id) ?? null) : null;
 };
 
-/** The cell holding the caret (or the selection's start), if it is a table's cell. */
-export const caretCell = (edytor: Edytor): Block | null => {
-	const block = edytor.selection.textRange().startText?.parent;
-	return block?.id && edytor.facade.isTableCell(block.id) ? block : null;
+export const caretCell = (e: Edytor): Block | null => {
+	const b = e.selection.textRange().startText?.parent;
+	return b?.id && e.facade.isTableCell(b.id) ? b : null;
 };
 
-/** `prepare` dispatched as `operation` on `table`: one plan, its own undo step; the plan's ids, or `null` when refused. */
-const run = <O extends TableOperation>(
-	table: Block,
-	operation: O,
+const run = <O extends TableOp>(
+	t: Block,
+	op: O,
 	payload: Commands[O],
-	prepare: (payload: Commands[O]) => Prepared
+	prep: (f: Edytor['facade'], p: Commands[O]) => Prepared
 ) => {
-	const result = table.edytor.dispatcher.plan(operation, payload, prepare, table);
-	return result.status === 'refused' ? null : result;
+	const res = t.edytor.dispatcher.plan(op, payload, (p) => prep(t.edytor.facade, p), t);
+	return res.status === 'refused' ? null : res;
 };
 
-/** Insert a row at `index` (`table.insert-row`); the caret goes to its first cell when `caret`. */
-export const insertRow = (table: Block, index: number, caret = false): Block | null => {
-	const { edytor } = table;
-	const plan = run(table, 'insertTableRow', { index }, (p) =>
-		ops.insertTableRow(edytor.facade, table.id, p.index)
-	);
-	const row = plan ? (edytor.idToBlock.get(plan.ids[0]!) ?? null) : null;
-	if (row && caret) edytor.dispatcher.caretIn(row.children[0]?.firstText, 0);
+export const insertRow = (t: Block, index: number, caret = false): Block | null => {
+	const p = run(t, 'insertTableRow', { index }, (f, x) => ops.insertTableRow(f, t.id, x.index));
+	const row = p ? (t.edytor.idToBlock.get(p.ids[0]!) ?? null) : null;
+	if (row && caret) t.edytor.dispatcher.caretIn(row.children[0]?.firstText, 0);
 	return row;
 };
 
-/** Delete `rows` with their cells (`table.delete-row`). */
-export const deleteRows = (table: Block, rows: readonly Block[]) =>
-	run(table, 'deleteTableRows', { rows: [...rows] }, (p) =>
+export const deleteRows = (t: Block, rows: readonly Block[]) =>
+	run(t, 'deleteTableRows', { rows: [...rows] }, (f, x) =>
 		ops.deleteTableRows(
-			table.edytor.facade,
-			p.rows.map((row) => row.id)
+			f,
+			x.rows.map((r) => r.id)
 		)
 	) !== null;
 
-/**
- * Insert a column at `index` (`table.insert-column`); with `caret` (a row's
- * position), the caret goes to the new column's cell in that row.
- */
-export const insertColumn = (table: Block, index: number, width?: number, caret?: number) => {
-	const applied =
-		run(table, 'insertTableColumn', { index, width }, (p) =>
-			ops.insertTableColumn(table.edytor.facade, table.id, p.index, p.width)
+export const insertColumn = (t: Block, index: number, width?: number, caret?: number) => {
+	const ok =
+		run(t, 'insertTableColumn', { index, width }, (f, x) =>
+			ops.insertTableColumn(f, t.id, x.index, x.width)
 		) !== null;
-	const grid = applied && caret !== undefined ? gridOf(table) : null;
-	if (grid) {
-		const at = Math.max(0, Math.min(Math.trunc(index) || 0, grid.columns.length - 1));
-		const text = cellAt(table, grid, caret!, at)?.firstText;
-		if (text) table.edytor.dispatcher.caretIn(text, 0);
+	const g = ok && caret !== undefined ? gridOf(t) : null;
+	if (g) {
+		const at = Math.max(0, Math.min(Math.trunc(index) || 0, g.columns.length - 1));
+		const text = cellAt(t, g, caret!, at)?.firstText;
+		if (text) t.edytor.dispatcher.caretIn(text, 0);
 	}
-	return applied;
+	return ok;
 };
 
-/** Delete a column, by id or position (`table.delete-column`). */
-export const deleteColumn = (table: Block, column: string | number) =>
-	run(table, 'deleteTableColumn', { column }, (p) =>
-		ops.deleteTableColumn(table.edytor.facade, table.id, p.column)
+export const deleteColumn = (t: Block, column: string | number) =>
+	run(t, 'deleteTableColumn', { column }, (f, x) => ops.deleteTableColumn(f, t.id, x.column)) !==
+	null;
+
+export const moveColumn = (t: Block, column: string | number, to: number) =>
+	run(t, 'moveTableColumn', { column, to }, (f, x) =>
+		ops.moveTableColumn(f, t.id, x.column, x.to)
 	) !== null;
 
-/** Move a column to position `to` (`table.move-column`). */
-export const moveColumn = (table: Block, column: string | number, to: number) =>
-	run(table, 'moveTableColumn', { column, to }, (p) =>
-		ops.moveTableColumn(table.edytor.facade, table.id, p.column, p.to)
-	) !== null;
-
-/** Move rows to position `to` among their table's rows (`table.move-row`). */
-export const moveRows = (table: Block, rows: readonly Block[], to: number) =>
-	run(table, 'moveTableRows', { rows: [...rows], to }, (p) =>
+export const moveRows = (t: Block, rows: readonly Block[], to: number) =>
+	run(t, 'moveTableRows', { rows: [...rows], to }, (f, x) =>
 		ops.moveTableRows(
-			table.edytor.facade,
-			p.rows.map((row) => row.id),
-			p.to
+			f,
+			x.rows.map((r) => r.id),
+			x.to
 		)
 	) !== null;
 
-/**
- * Fill the padded cell of `row` in `column` (`table.pad`): the cell is
- * created, the caret placed in it. Its block, or `null` when refused.
- */
-export const fillCell = (table: Block, row: string, column: string | number): Block | null => {
-	const { edytor } = table;
-	const plan = run(table, 'fillTableCell', { row, column }, (p) =>
-		ops.fillTableCell(edytor.facade, p.row, p.column)
+export const fillCell = (t: Block, row: string, column: string | number): Block | null => {
+	const p = run(t, 'fillTableCell', { row, column }, (f, x) =>
+		ops.fillTableCell(f, x.row, x.column)
 	);
-	const cell = plan ? (edytor.idToBlock.get(plan.ids[0]!) ?? null) : null;
-	if (cell) edytor.dispatcher.caretIn(cell.firstText, 0);
+	const cell = p ? (t.edytor.idToBlock.get(p.ids[0]!) ?? null) : null;
+	if (cell) t.edytor.dispatcher.caretIn(cell.firstText, 0);
 	return cell;
 };
 
-/** Toggle `flag` (`headerRow` or `headerColumn`) of `table`'s data (`table.header`). */
-export const toggleHeader = (table: Block, flag: 'headerRow' | 'headerColumn') => {
-	table.edytor.patchData(table.id, [{ path: [flag], value: table.data[flag] !== true }]);
-};
+export const isFullWidth = (data: Record<string, unknown> | undefined, fallback: boolean) =>
+	typeof data?.fullWidth === 'boolean' ? data.fullWidth : fallback;
 
-/** A label key as a row id: `insertRowAbove` → `insert-row-above`. */
 export const kebab = (key: string) => key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
-/** A cell's width as set, else `fallback`: `data.columns[i].width`. */
-export const widthOf = (column: unknown, fallback: number): number => {
-	const width = (column as { width?: unknown } | null)?.width;
-	return typeof width === 'number' && Number.isFinite(width) && width > 0 ? width : fallback;
+export const widthOf = (col: unknown, fallback: number): number => {
+	const w = (col as { width?: unknown } | null)?.width;
+	return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : fallback;
 };
 
-/**
- * Tab (`step` 1) or Shift+Tab (`-1`) from `cell` (`table.keys`): the caret
- * goes to the end of the next (previous) shown cell in reading order, row by
- * row; Tab in the last cell inserts a row after it and goes there (Notion).
- * Shift+Tab in the first cell leaves the selection as it is (the key is
- * claimed). `false` when `cell` is no shown cell.
- */
+const colId = (c: unknown) => (c as { id?: unknown } | null)?.id;
+const colEntries = (t: Block) => {
+	const s = t.edytor.facade.blockDataOf(t.id)?.columns;
+	return Array.isArray(s) ? s : [];
+};
+
+export const columnWidths = (t: Block, def: number) => {
+	const e = colEntries(t);
+	return (gridOf(t)?.columns ?? []).map((id) =>
+		widthOf(
+			e.find((c) => colId(c) === id),
+			def
+		)
+	);
+};
+
+export const patchColumnWidths = (
+	t: Block,
+	ids: readonly (string | undefined)[],
+	ws: number | readonly (number | undefined)[],
+	def: number
+) => {
+	const e = colEntries(t);
+	const items = t.edytor.facade.dataItemIds(t.id, ['columns']);
+	const ops = ids.flatMap((id, i) => {
+		const at = e.findIndex((c) => colId(c) === id);
+		const item = items[at];
+		const w = typeof ws === 'number' ? ws : ws[i];
+		return at < 0 || item === undefined || w === undefined || w === widthOf(e[at], def)
+			? []
+			: [{ path: ['columns', item, 'width'], value: w }];
+	});
+	if (ops.length) t.edytor.patchData(t.id, ops);
+};
+
+export const distributeColumns = (t: Block, def: number, min: number) => {
+	const cols = gridOf(t)?.columns;
+	if (!cols || cols.length < 2) return;
+	const ws = columnWidths(t, def);
+	patchColumnWidths(
+		t,
+		cols,
+		Math.max(min, Math.round(ws.reduce((s, x) => s + x, 0) / cols.length)),
+		def
+	);
+};
+
 export const tabFrom = (cell: Block, step: 1 | -1): boolean => {
 	const at = positionOf(cell);
 	if (!at) return false;
 	const { table, grid } = at;
-	const { edytor } = table;
-	const width = grid.columns.length;
-	for (
-		let i = at.row * width + at.column + step;
-		i >= 0 && i < grid.rows.length * width;
-		i += step
-	) {
-		const next = cellAt(table, grid, Math.floor(i / width), i % width);
-		const text = next?.lastText;
+	const w = grid.columns.length;
+	for (let i = at.row * w + at.column + step; i >= 0 && i < grid.rows.length * w; i += step) {
+		const text = cellAt(table, grid, Math.floor(i / w), i % w)?.lastText;
 		if (text) {
-			edytor.selection.selectText(text, text.length);
+			table.edytor.selection.selectText(text, text.length);
 			return true;
 		}
 	}
@@ -231,73 +200,51 @@ export const tabFrom = (cell: Block, step: 1 | -1): boolean => {
 	return true;
 };
 
-/**
- * ArrowUp (`step` -1) on a cell's first line, ArrowDown (`1`) on its last
- * (`table.keys`): the caret goes to the nearest shown cell above (below) in
- * the same column, on its last (first) line, at the caret's x. A line is a
- * line box, so a wrapped cell's other lines are the browser's to move
- * through (the key is not claimed there), except the offset where the edge
- * line wraps, which goes to the edge line; where nothing is laid out, the
- * lines are the text's line breaks and the column a character count.
- * `false` where no row is there: the browser moves out of the table.
- */
 export const verticalFrom = (cell: Block, step: 1 | -1): boolean => {
 	const at = positionOf(cell);
-	const { edytor } = cell;
-	const { startText, yStart } = edytor.selection.textRange();
-	const { isCollapsed } = edytor.selection.projection;
-	if (!at || !isCollapsed || !startText) return false;
+	const e = cell.edytor;
+	const { startText, yStart } = e.selection.textRange();
+	if (!at || !e.selection.projection.isCollapsed || !startText) return false;
 	if (step < 0 ? startText !== cell.firstText : startText !== cell.lastText) return false;
-	const value = startText.stringContent;
-	const column = yStart - value.lastIndexOf('\n', yStart - 1) - 1;
-	// Read on the line away from the edge first: a wrap offset is on both lines.
+	const val = startText.stringContent;
+	const col = yStart - val.lastIndexOf('\n', yStart - 1) - 1;
 	const caret = caretBox(startText, yStart, step < 0);
-	const edge = caret && caretBox(startText, step < 0 ? 0 : value.length, step < 0);
+	const edge = caret && caretBox(startText, step < 0 ? 0 : val.length, step < 0);
 	if (caret && edge) {
 		if (!sameLine(caret, edge)) {
-			// The offset where the edge line wraps shows at that line's end or at the
-			// next line's start, and the DOM does not say which (no affinity). The
-			// browser, shown on the edge line, would leave the cell to the line before
-			// (after) it in DOM order, the row's other cell: the caret goes to the edge
-			// line, at its x on the other line, as the browser moves it from there.
 			const other = caretBox(startText, yStart, step > 0);
 			if (!other || !sameLine(other, edge)) return false;
-			edytor.selection.selectText(startText, landing(startText, -step as 1 | -1, caret, column));
+			e.selection.selectText(startText, landing(startText, -step as 1 | -1, caret, col));
 			return true;
 		}
-	} else if (step < 0 ? value.lastIndexOf('\n', yStart - 1) >= 0 : value.indexOf('\n', yStart) >= 0)
+	} else if (step < 0 ? val.lastIndexOf('\n', yStart - 1) >= 0 : val.indexOf('\n', yStart) >= 0)
 		return false;
-	for (let row = at.row + step; row >= 0 && row < at.grid.rows.length; row += step) {
-		const target = cellAt(at.table, at.grid, row, at.column);
+	for (let r = at.row + step; r >= 0 && r < at.grid.rows.length; r += step) {
+		const target = cellAt(at.table, at.grid, r, at.column);
 		const text = step < 0 ? target?.lastText : target?.firstText;
 		if (!text) continue;
-		edytor.selection.selectText(text, landing(text, step, caret, column));
+		e.selection.selectText(text, landing(text, step, caret, col));
 		return true;
 	}
 	return false;
 };
 
-/**
- * Where the caret lands in `text` coming from above (`step` 1: its first
- * line) or below (`-1`: its last line): the offset on that line box nearest
- * the caret's x; without a layout, `column` characters into that line.
- */
-const landing = (text: Text, step: 1 | -1, caret: DOMRect | null, column: number): number => {
-	const content = text.stringContent;
-	const length = content.length;
-	const edge = caret && caretBox(text, step > 0 ? 0 : length, step > 0);
+const landing = (text: Text, step: 1 | -1, caret: DOMRect | null, col: number): number => {
+	const s = text.stringContent;
+	const len = s.length;
+	const edge = caret && caretBox(text, step > 0 ? 0 : len, step > 0);
 	if (caret && edge) {
-		let best = step > 0 ? 0 : length;
-		let distance = Infinity;
-		for (let o = step > 0 ? 0 : length; o >= 0 && o <= length; o += step) {
+		let best = step > 0 ? 0 : len;
+		let dist = Infinity;
+		for (let o = best; o >= 0 && o <= len; o += step) {
 			const box = caretBox(text, o, step > 0);
 			if (!box || !sameLine(box, edge)) break;
 			const d = Math.abs(box.left - caret.left);
-			if (d < distance) [best, distance] = [o, d];
+			if (d < dist) [best, dist] = [o, d];
 		}
 		return best;
 	}
-	const start = step < 0 ? content.lastIndexOf('\n') + 1 : 0;
-	const end = step < 0 ? length : (content.indexOf('\n') + 1 || length + 1) - 1;
-	return Math.min(start + column, end);
+	const start = step < 0 ? s.lastIndexOf('\n') + 1 : 0;
+	const end = step < 0 ? len : (s.indexOf('\n') + 1 || len + 1) - 1;
+	return Math.min(start + col, end);
 };

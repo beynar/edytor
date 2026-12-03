@@ -34,21 +34,15 @@ export class Text {
 		return this.edytor.idToBlock.block(this.blockId);
 	}
 
-	/** This segment in its block's parts. */
-	get #parts() {
-		if ($effect.tracking()) this.edytor.cells?.get(this.blockId);
-		return this.edytor.idToBlock.parts(this.blockId);
-	}
 	get #part(): Segment | undefined {
-		return this.#parts.find(
-			(part): part is Segment => part.kind === 'text' && part.segOrd === this.ordinal
-		);
+		if ($effect.tracking()) this.edytor.cells?.get(this.blockId);
+		const p = this.edytor.idToBlock.parts(this.blockId)[this.ordinal * 2];
+		return p?.kind === 'text' ? p : undefined;
 	}
 
 	/** Position among the block's content parts. */
 	get index(): number {
-		const parts = this.#parts;
-		return parts.indexOf(this.#part!);
+		return this.#part ? this.ordinal * 2 : -1;
 	}
 
 	get value(): JSONText[] {
@@ -89,8 +83,7 @@ export class Text {
 	 * the caret is a render the projector displays after (`mounted`).
 	 */
 	refreshFromModel = () => {
-		if (this.edytor.pin.owns(this.node)) return;
-		this.edytor.cells?.remount(this.parent.id);
+		if (!this.edytor.pin.owns(this.node)) this.edytor.cells?.remount(this.parent.id);
 	};
 
 	/**
@@ -99,26 +92,25 @@ export class Text {
 	 * `transformText` decorations (code tokens) are no marks of the text.
 	 */
 	getMarksAtRange = (start: number, end: number): JSONText[] => {
-		const result: JSONText[] = [];
+		const out: JSONText[] = [];
 		let offset = 0;
 		for (const { text, marks } of this.value) {
 			const until = offset + text.length;
-			// From the run holding `start`, every run starting before `end`.
-			if (result.length ? offset < end : start >= offset && start < until)
-				result.push({
+			if (out.length ? offset < end : start >= offset && start < until)
+				out.push({
 					text: text.slice(Math.max(0, start - offset), end - offset),
 					marks: { ...marks }
 				});
 			offset = until;
 		}
-		return result;
+		return out;
 	};
 
 	/** @internal */
-	attach = (node: HTMLElement) => {
+	attach(node: HTMLElement) {
 		this.node = node;
-		// Registered, it takes the attribute table's attributes (`surface/attributes.ts`).
-		const release = this.edytor.surface.register(
+		const { edytor } = this;
+		const release = edytor.surface.register(
 			node,
 			'text',
 			this.parent.id,
@@ -126,19 +118,14 @@ export class Text {
 			undefined,
 			this
 		);
-		const pluginDestroy = cleanups(this.edytor.plugins, (plugin) =>
-			plugin.onTextAttached?.({ node, text: this })
-		);
-
-		// A display that waited for a mounted destination runs in the next pass.
-		this.edytor.projector?.mounted(this);
-
+		const off = cleanups(edytor.plugins, (p) => p.onTextAttached?.({ node, text: this }));
+		edytor.projector?.mounted(this);
 		return {
 			destroy: () => {
 				if (this.node === node) this.node = undefined;
 				release();
-				pluginDestroy.forEach((destroy) => destroy());
+				off.forEach((fn) => fn());
 			}
 		};
-	};
+	}
 }

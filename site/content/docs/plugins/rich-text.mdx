@@ -4,18 +4,17 @@ description: The rich text plugin's block kinds, marks, Notion hotkeys, placehol
 icon: type
 ---
 
-`createRichTextPlugin()` defines the everyday document: paragraphs, headings, lists, to-dos, toggles, toggle headings, callouts, quotes, dividers, and ten marks, with Notion's shortcuts. The core defines no block kinds, so `<Edytor>` includes it by default, after your plugins:
+`createRichTextPlugin()` defines the everyday document: paragraphs, headings, lists, to-dos, toggles, toggle headings, callouts, quotes, dividers, and ten marks, with Notion's shortcuts. The core defines no block kinds, so pass it in `plugins`:
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
-	import { Edytor } from 'edytor';
+	import { Edytor, createRichTextPlugin } from 'edytor';
 </script>
 
-<!-- Rich text, with no plugins listed. -->
-<Edytor />
+<Edytor plugins={[createRichTextPlugin()]} />
 ```
 
-`createRichTextPlugin({ callout })` builds it with other callout icons (see [Toggles and callouts](#toggles-and-callouts)), and `createRichTextPlugin({ checkbox, calloutIcon, emptyBody })` with your markup for the controls inside its blocks (see [Your markup for its controls](#your-markup-for-its-controls)). Its words (the presets, the toolbar's mark buttons, the to-do checkbox, the placeholders) are the view's `richText` labels, and its slash keywords the view's `keywords` (see [Localization](/docs/customization/localization)). A listed instance replaces the default. List it yourself to translate it, to place it elsewhere in the order, or with `defaultPlugins={false}` (see [Default plugins](/docs/plugins#default-plugins)). To change one of its kinds, define a kind with the same name in any of your plugins, since they come before it, or override only its snippet (see [Blocks](/docs/customization/blocks#override-a-snippet)).
+`createRichTextPlugin({ callout })` builds it with other callout icons (see [Toggles and callouts](#toggles-and-callouts)), and `createRichTextPlugin({ checkbox, calloutIcon, emptyBody })` with your markup for the controls inside its blocks (see [Your markup for its controls](#your-markup-for-its-controls)). Its words (the presets, the toolbar's mark buttons, the to-do checkbox, the placeholders) are the view's `richText` labels, and its slash keywords the view's `keywords` (see [Localization](/docs/customization/localization)). To customize one of its kinds, list a plugin defining that kind (or just its snippet) **before** `createRichTextPlugin()` in `plugins` (see [Blocks](/docs/customization/blocks#override-a-snippet)).
 
 ## Try it
 

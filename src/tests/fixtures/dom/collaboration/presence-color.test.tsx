@@ -22,7 +22,10 @@ const input = (
  * them (none: the look is the theme's).
  */
 const presence = async (color: string) => {
-	const { container, edytor } = await renderDomEdytor(input, { autoSelectFixture: false });
+	const { container, edytor } = await renderDomEdytor(input, {
+		autoSelectFixture: false,
+		presence: {}
+	});
 	const text = edytor.root!.children[0]!.firstText!;
 	await setNativeSelection(edytor, text, 0, text, 5);
 	const selections = edytor.awareness.getLocalState()?.selections;

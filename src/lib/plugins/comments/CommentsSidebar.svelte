@@ -8,6 +8,7 @@
 	import type { CommentsController, PlacedThread } from './CommentsController.svelte.js';
 	import type { CommentCardPayload } from './commentsPlugin.js';
 	import { commentsEnglish, labelsOf } from '$lib/labels.js';
+	import { jsonEquals } from '$lib/utils/json.js';
 
 	/**
 	 * The comments' place in the overlay: the threads' highlight, the text of
@@ -145,7 +146,7 @@
 			cards,
 			header: hostTop
 		};
-		if (JSON.stringify(next) === JSON.stringify(layout)) return;
+		if (jsonEquals(next, layout)) return;
 		return () => (layout = next);
 	};
 
@@ -193,11 +194,10 @@
 	data-mode={layout.mode}
 	role="complementary"
 	aria-label={labels.sidebar}
-	style:left={`${layout.left}px`}
-	style:--edytor-comments-width={`${WIDTH}px`}
+	style={`left:${layout.left}px;--edytor-comments-width:${WIDTH}px`}
 >
 	{#if header && layout.mode === 'margin'}
-		<div bind:this={top} data-edytor-comments-header style:top={`${layout.header}px`}>
+		<div bind:this={top} data-edytor-comments-header style={`top:${layout.header}px`}>
 			{@render header(comments)}
 		</div>
 	{/if}
@@ -215,8 +215,7 @@
 			data-unplaced={at ? undefined : ''}
 			role={thread ? 'article' : undefined}
 			aria-label={thread ? labels.comment : undefined}
-			style:top={`${at?.top ?? 0}px`}
-			style:left={`${at?.left ?? 0}px`}
+			style={`top:${at?.top ?? 0}px;left:${at?.left ?? 0}px`}
 			onclick={(event) => {
 				if (thread && !(event.target as Element).closest('button, textarea'))
 					comments.focus(thread.id);

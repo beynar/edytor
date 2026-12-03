@@ -5,7 +5,7 @@
  * at most one layout. The menus still land where they did.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { Overlay } from '$lib/surface/overlay.js';
+import { createOverlay } from '$lib/surface/overlay.js';
 import { BLOCK_ACTIVATE_EVENT } from '$lib/plugins/blockHandles/BlockHandleController.svelte.js';
 import OverlayProbe from '../../dom/OverlayProbe.svelte';
 import { dispatchDomBeforeInput, flushDomUpdates, renderDomEdytor } from '../../dom/test.utils.js';
@@ -25,7 +25,7 @@ describe('overlay measures', () => {
 		const frames: FrameRequestCallback[] = [];
 		window.requestAnimationFrame = (callback) => frames.push(callback);
 		const host = document.body.appendChild(document.createElement('div'));
-		const overlay = new Overlay();
+		const overlay = createOverlay();
 		const detach = overlay.attach(host);
 		const log: string[] = [];
 		overlay.add(() => {

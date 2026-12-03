@@ -1,4 +1,4 @@
-import * as error from 'lib0-v14/error'
+import { createID } from '../utils/ID.js'
 
 export class AbstractStruct {
   /**
@@ -11,56 +11,37 @@ export class AbstractStruct {
   }
 
   /**
-   * @type {boolean}
-   */
-  get deleted () {
-    throw error.methodUnimplemented()
-  }
-
-  /**
    * Whether the engine deleted this struct (YP20: an item can be hidden without
    * being removed; a GC struct is removed, a Skip is not).
    *
    * @type {boolean}
    */
   get removed () {
-    return this.deleted
+    return /** @type {any} */ (this).deleted
   }
+
+  /** @param {Transaction} _transaction */
+  delete (_transaction) {}
 
   /**
    * Merge this struct with the item to the right.
-   * This method is already assuming that `this.id.clock + this.length === this.id.clock`.
-   * Also this method does *not* remove right from StructStore!
-   * @param {GC|Item|Skip} _right
+   * @param {GC|Item|Skip} right
    * @return {boolean} whether this merged with right
    */
-  mergeWith (_right) {
-    return false
+  mergeWith (right) {
+    if (this.constructor !== right.constructor) return false
+    this.length += right.length
+    return true
   }
 
   /**
-   * @param {UpdateEncoder} _encoder The encoder to write data to.
-   * @param {number} _offset
-   * @param {number} _encodingRef
-   */
-  write (_encoder, _offset, _encodingRef) {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @param {Transaction} _transaction
-   * @param {number} _offset
-   */
-  integrate (_transaction, _offset) {
-    throw error.methodUnimplemented()
-  }
-
-  /**
-   * @param {number} _diff
+   * @param {number} diff
    * @return {GC|Item|Skip}
    */
-  splice (_diff) {
-    throw error.methodUnimplemented()
+  splice (diff) {
+    const other = new /** @type {any} */ (this.constructor)(createID(this.id.client, this.id.clock + diff), this.length - diff)
+    this.length = diff
+    return other
   }
 }
 

@@ -64,3 +64,18 @@ export const cleanups = <T>(items: readonly T[], call: (item: T) => unknown): ((
 		const action = call(item);
 		return typeof action === 'function' ? [action as () => void] : [];
 	});
+
+/** Run each of `listeners` with `args`; one that throws is logged as `<label> listener failed`, never rethrown. */
+export const callEach = <A extends unknown[]>(
+	label: string,
+	listeners: Iterable<(...args: A) => void>,
+	...args: A
+): void => {
+	for (const listener of listeners) {
+		try {
+			listener(...args);
+		} catch (error) {
+			console.error(`${label} listener failed; continuing`, error);
+		}
+	}
+};

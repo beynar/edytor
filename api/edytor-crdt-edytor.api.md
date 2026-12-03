@@ -1203,7 +1203,7 @@ declare const bindCrdt: (Y: EngineApi) => {
     Awareness: typeof _Awareness;
     doc: {
         SCHEMA: {
-            readonly version: 11;
+            readonly version: 12;
             readonly name: "edytor-doc";
             readonly roots: {
                 readonly registry: "blocks";
@@ -1214,7 +1214,7 @@ declare const bindCrdt: (Y: EngineApi) => {
                 readonly schema: "schema";
             };
         };
-        SCHEMA_VERSION: 11;
+        SCHEMA_VERSION: 12;
         SCHEMA_NAME: "edytor-doc";
         META_KEY: "meta";
         init: (doc: import("./engine-api.js").EngineDoc, opts?: {
@@ -1452,7 +1452,7 @@ declare const bindCrdt: (Y: EngineApi) => {
             isLines: (id: string) => boolean;
             isLayout: (id: string) => boolean;
             isLayoutItem: (id: string) => boolean;
-            besideAt: (id: import("./index.js").BlockId, kind?: string) => string;
+            besideAt: (target: import("./index.js").BlockId, kind?: string) => import("./index.js").BlockId;
             islandOf: (id: string) => string | null;
             isTable: (id: string) => boolean;
             isTableRow: (id: string) => boolean;
@@ -1470,10 +1470,10 @@ declare const bindCrdt: (Y: EngineApi) => {
                 }[];
             } | null;
             insideIsland: (id: string) => boolean;
-            canPlace: (ids: readonly import("./index.js").BlockId[], parent?: import("./index.js").BlockId | null) => boolean;
-            canMerge: (from: import("./index.js").BlockId, into: import("./index.js").BlockId) => boolean;
-            fits: (parent: import("./index.js").BlockId | null, kind: string) => boolean;
-            nestParent: (ids: readonly import("./index.js").BlockId[], parent: import("./index.js").BlockId) => string;
+            canPlace: (ids: readonly import("./index.js").BlockId[], parent?: import("./index.js").BlockId | null, kindOf?: (id: import("./index.js").BlockId) => string | undefined) => boolean;
+            canMerge: (fromId: import("./index.js").BlockId, intoId: import("./index.js").BlockId) => boolean;
+            fits: (parent: import("./index.js").BlockId | null, kind: string | undefined) => boolean;
+            nestParent: (ids: readonly import("./index.js").BlockId[], parent: import("./index.js").BlockId) => import("./index.js").BlockId;
             landingOf: (id: import("./index.js").BlockId, kind: string, after?: boolean) => {
                 parent: string | null;
                 levels: string[];
@@ -1590,7 +1590,7 @@ declare const bindCrdt: (Y: EngineApi) => {
                 _bcSubscriber: (data: ArrayBuffer | Uint8Array, origin: unknown) => void;
                 get synced(): boolean;
                 messageHandlers: Record<number, import("./providers/room.js").RoomMessageHandler<any>>;
-                readMessage: (buf: Uint8Array, emitSynced: boolean) => import("lib0-v14/encoding").Encoder;
+                readMessage: (buf: Uint8Array, emitSynced: boolean) => import("./bin.js").Encoder;
                 broadcastMessage(buf: Uint8Array): void;
                 connectBc(): void;
                 disconnectBc(): void;
@@ -1603,7 +1603,7 @@ declare const bindCrdt: (Y: EngineApi) => {
                     'schema-mismatch': (detail: import("./protocol.js").SchemaMismatchDetail, provider: any) => void;
                     failed: (error: unknown, provider: any) => void;
                 }[N]>): void;
-                _observers: Map<string, Set<any>>;
+                _observers: Map<string, Set<(...args: any[]) => any>>;
                 on<NAME extends "failed" | "message-error" | "schema-mismatch" | "protocol-mismatch" | "synced" | "load-error">(name: NAME, f: {
                     synced: (provider: any) => void;
                     'protocol-mismatch': (mismatch: import("./protocol.js").ProtocolMismatch, provider: any) => void;
@@ -1700,7 +1700,7 @@ declare const bindCrdt: (Y: EngineApi) => {
                 disconnect(): void;
                 connect(): void;
                 emit<N extends "refused" | "status" | "failed" | "message-error" | "schema-mismatch" | "protocol-mismatch" | "synced" | "access" | "connection-close" | "connection-error" | "saved" | "permission-denied" | "expired" | "unreachable">(name: N, args: Parameters<import("./protocol.js").WebsocketProviderEvents[N]>): void;
-                _observers: Map<string, Set<any>>;
+                _observers: Map<string, Set<(...args: any[]) => any>>;
                 on<NAME extends "refused" | "status" | "failed" | "message-error" | "schema-mismatch" | "protocol-mismatch" | "synced" | "access" | "connection-close" | "connection-error" | "saved" | "permission-denied" | "expired" | "unreachable">(name: NAME, f: import("./protocol.js").WebsocketProviderEvents[NAME]): import("./protocol.js").WebsocketProviderEvents[NAME];
                 once<NAME extends "refused" | "status" | "failed" | "message-error" | "schema-mismatch" | "protocol-mismatch" | "synced" | "access" | "connection-close" | "connection-error" | "saved" | "permission-denied" | "expired" | "unreachable">(name: NAME, f: import("./protocol.js").WebsocketProviderEvents[NAME]): void;
                 off<NAME extends "refused" | "status" | "failed" | "message-error" | "schema-mismatch" | "protocol-mismatch" | "synced" | "access" | "connection-close" | "connection-error" | "saved" | "permission-denied" | "expired" | "unreachable">(name: NAME, f: import("./protocol.js").WebsocketProviderEvents[NAME]): void;
@@ -1725,17 +1725,17 @@ declare const bindCrdt: (Y: EngineApi) => {
         messageYjsSyncStep2: number;
         messageYjsUpdate: number;
         remoteApplyOrigin: symbol;
-        writeSyncStep1: (encoder: import("lib0-v14/encoding").Encoder, doc: YDoc) => void;
-        writeSyncStep2: (encoder: import("lib0-v14/encoding").Encoder, doc: YDoc, encodedStateVector?: Uint8Array) => void;
-        writeUpdate: (encoder: import("lib0-v14/encoding").Encoder, update: Uint8Array) => void;
+        writeSyncStep1: (encoder: import("./bin.js").Encoder, doc: YDoc) => void;
+        writeSyncStep2: (encoder: import("./bin.js").Encoder, doc: YDoc, encodedStateVector?: Uint8Array) => void;
+        writeUpdate: (encoder: import("./bin.js").Encoder, update: Uint8Array) => void;
         applyRemote: (doc: YDoc, update: Uint8Array, transactionOrigin: unknown, errorHandler?: (error: Error) => unknown) => {
             applied: boolean;
             problem: import("./edytor-doc.js").SchemaProblem | null;
             discarded?: import("./edytor-doc.js").SchemaProblem;
         };
         lacks: (doc: YDoc, sv: Uint8Array) => boolean;
-        writeSaved: (encoder: import("lib0-v14/encoding").Encoder, doc: YDoc, deletes?: import("./protocols/sync.js").IdSet, unstored?: import("./protocols/sync.js").IdSet | null) => void;
-        readSaved: (decoder: import("lib0-v14/decoding").Decoder) => {
+        writeSaved: (encoder: import("./bin.js").Encoder, doc: YDoc, deletes?: import("./protocols/sync.js").IdSet, unstored?: import("./protocols/sync.js").IdSet | null) => void;
+        readSaved: (decoder: import("./bin.js").Decoder) => {
             stateVector: Uint8Array;
             deletes: import("./protocols/sync.js").IdSet | null;
         };
@@ -2201,6 +2201,44 @@ export type DocReads = ReturnType<typeof docReads>;
 
 ```ts
 declare const docReads: (c: DocBase) => {
+    islandOf: (id: BlockId, v?: ModelView) => BlockId | null;
+    insideIsland: (id: BlockId, v?: ModelView) => boolean;
+    insideItem: (id: BlockId, v?: ModelView) => boolean;
+    tableColumns: (table: BlockId) => {
+        id: string;
+        width?: number;
+    }[] | null;
+    tableGrid: (table: BlockId) => {
+        columns: string[];
+        rows: {
+            id: BlockId;
+            cells: (BlockId | null)[];
+        }[];
+    } | null;
+    order: () => readonly BlockId[];
+    compare: (a: BlockId, b: BlockId) => number;
+    next: (id: BlockId, policy?: OrderPolicy) => string | null;
+    previous: (id: BlockId, policy?: OrderPolicy) => string | null;
+    displayLength: (id: BlockId) => number;
+    contentItems: (id: BlockId) => ContentItem[];
+    hasBlock: (id: BlockId) => boolean;
+    live: (id: BlockId) => boolean;
+    contentTarget: (id: BlockId) => boolean;
+    kindOf: (id: BlockId) => import("../text/runs.js").KindRole | undefined;
+    isVoid: (id: BlockId) => boolean;
+    isIsland: (id: BlockId) => boolean;
+    isLines: (id: BlockId) => boolean;
+    isLine: (id: BlockId) => boolean;
+    itemKindOf: (id: BlockId) => string | undefined;
+    isLayout: (id: BlockId) => boolean;
+    isLayoutItem: (id: BlockId) => boolean;
+    holdsLayout: (id: BlockId) => boolean;
+    isTable: (id: BlockId) => boolean;
+    isRowKind: (t: string | undefined) => boolean;
+    isCellKind: (t: string | undefined) => boolean;
+    isTableRow: (id: BlockId) => boolean;
+    isTableCell: (id: BlockId) => boolean;
+    tableOf: (id: BlockId) => BlockId | null;
     dataNode: (id?: BlockId, inlineId?: string) => EngineNode | undefined;
     blockJSON: (id: BlockId) => JSONBlock;
     view: () => ModelView;
@@ -2222,44 +2260,6 @@ declare const docReads: (c: DocBase) => {
         parent: BlockId | null;
         rank: string;
     } | null;
-    kindOf: (id: BlockId) => KindRole | undefined;
-    isVoid: (id: BlockId) => boolean;
-    isIsland: (id: BlockId) => boolean;
-    isLines: (id: BlockId) => boolean;
-    islandOf: (id: BlockId, v?: ModelView) => BlockId | null;
-    insideIsland: (id: BlockId, v?: ModelView) => boolean;
-    isLine: (id: BlockId) => boolean;
-    itemKindOf: (id: BlockId) => string | undefined;
-    isLayout: (id: BlockId) => boolean;
-    isLayoutItem: (id: BlockId) => boolean;
-    holdsLayout: (id: BlockId) => boolean;
-    insideItem: (id: BlockId, v?: ModelView) => boolean;
-    isTable: (id: BlockId) => boolean;
-    isRowKind: (type: string | undefined) => boolean;
-    isCellKind: (type: string | undefined) => boolean;
-    isTableRow: (id: BlockId) => boolean;
-    isTableCell: (id: BlockId) => boolean;
-    tableOf: (id: BlockId) => BlockId | null;
-    tableColumns: (table: BlockId) => {
-        id: string;
-        width?: number;
-    }[] | null;
-    tableGrid: (table: BlockId) => {
-        columns: string[];
-        rows: {
-            id: BlockId;
-            cells: (BlockId | null)[];
-        }[];
-    } | null;
-    order: () => readonly BlockId[];
-    compare: (a: BlockId, b: BlockId) => number;
-    next: (id: BlockId, policy?: OrderPolicy) => string | null;
-    previous: (id: BlockId, policy?: OrderPolicy) => string | null;
-    displayLength: (id: BlockId) => number;
-    contentItems: (id: BlockId) => ContentItem[];
-    hasBlock: (id: BlockId) => boolean;
-    live: (id: BlockId) => boolean;
-    contentTarget: (id: BlockId) => boolean;
 };
 ```
 
@@ -2436,7 +2436,7 @@ export type EdytorDocBinding = ReturnType<typeof bindEdytorDoc>;
 ```ts
 declare const bindEdytorDoc: (Y: EngineApi) => {
     SCHEMA: {
-        readonly version: 11;
+        readonly version: 12;
         readonly name: "edytor-doc";
         readonly roots: {
             readonly registry: "blocks";
@@ -2447,7 +2447,7 @@ declare const bindEdytorDoc: (Y: EngineApi) => {
             readonly schema: "schema";
         };
     };
-    SCHEMA_VERSION: 11;
+    SCHEMA_VERSION: 12;
     SCHEMA_NAME: "edytor-doc";
     META_KEY: "meta";
     init: (doc: EngineDoc, opts?: {
@@ -2685,7 +2685,7 @@ declare const bindEdytorDoc: (Y: EngineApi) => {
         isLines: (id: string) => boolean;
         isLayout: (id: string) => boolean;
         isLayoutItem: (id: string) => boolean;
-        besideAt: (id: BlockId, kind?: string) => string;
+        besideAt: (target: BlockId, kind?: string) => BlockId;
         islandOf: (id: string) => string | null;
         isTable: (id: string) => boolean;
         isTableRow: (id: string) => boolean;
@@ -2703,10 +2703,10 @@ declare const bindEdytorDoc: (Y: EngineApi) => {
             }[];
         } | null;
         insideIsland: (id: string) => boolean;
-        canPlace: (ids: readonly BlockId[], parent?: BlockId | null) => boolean;
-        canMerge: (from: BlockId, into: BlockId) => boolean;
-        fits: (parent: BlockId | null, kind: string) => boolean;
-        nestParent: (ids: readonly BlockId[], parent: BlockId) => string;
+        canPlace: (ids: readonly BlockId[], parent?: BlockId | null, kindOf?: (id: BlockId) => string | undefined) => boolean;
+        canMerge: (fromId: BlockId, intoId: BlockId) => boolean;
+        fits: (parent: BlockId | null, kind: string | undefined) => boolean;
+        nestParent: (ids: readonly BlockId[], parent: BlockId) => BlockId;
         landingOf: (id: BlockId, kind: string, after?: boolean) => {
             parent: string | null;
             levels: string[];
@@ -2947,7 +2947,7 @@ type Events<E> = {
 #### crdt/protocols/observable.d.ts#IsolatedObservable
 
 ```ts
-export declare class IsolatedObservable<E extends Events<E>> extends ObservableV2<E> {
+export declare class IsolatedObservable<E extends Events<E>> extends Observable<E> {
     emit<N extends keyof E & string>(name: N, args: Parameters<E[N]>): void;
 }
 ```
@@ -2991,7 +2991,7 @@ declare const bindProviders: (Y: EngineApi) => {
             _bcSubscriber: (data: ArrayBuffer | Uint8Array, origin: unknown) => void;
             get synced(): boolean;
             messageHandlers: Record<number, import("./room.js").RoomMessageHandler<any>>;
-            readMessage: (buf: Uint8Array, emitSynced: boolean) => import("lib0-v14/encoding").Encoder;
+            readMessage: (buf: Uint8Array, emitSynced: boolean) => import("../bin.js").Encoder;
             broadcastMessage(buf: Uint8Array): void;
             connectBc(): void;
             disconnectBc(): void;
@@ -3004,7 +3004,7 @@ declare const bindProviders: (Y: EngineApi) => {
                 'schema-mismatch': (detail: import("./room.js").SchemaMismatchDetail, provider: any) => void;
                 failed: (error: unknown, provider: any) => void;
             }[N]>): void;
-            _observers: Map<string, Set<any>>;
+            _observers: Map<string, Set<(...args: any[]) => any>>;
             on<NAME extends "failed" | "message-error" | "schema-mismatch" | "protocol-mismatch" | "synced" | "load-error">(name: NAME, f: {
                 synced: (provider: any) => void;
                 'protocol-mismatch': (mismatch: import("./room.js").ProtocolMismatch, provider: any) => void;
@@ -3101,7 +3101,7 @@ declare const bindProviders: (Y: EngineApi) => {
             disconnect(): void;
             connect(): void;
             emit<N extends "refused" | "status" | "failed" | "message-error" | "schema-mismatch" | "protocol-mismatch" | "synced" | "access" | "connection-close" | "connection-error" | "saved" | "permission-denied" | "expired" | "unreachable">(name: N, args: Parameters<WebsocketProviderEvents[N]>): void;
-            _observers: Map<string, Set<any>>;
+            _observers: Map<string, Set<(...args: any[]) => any>>;
             on<NAME extends "refused" | "status" | "failed" | "message-error" | "schema-mismatch" | "protocol-mismatch" | "synced" | "access" | "connection-close" | "connection-error" | "saved" | "permission-denied" | "expired" | "unreachable">(name: NAME, f: WebsocketProviderEvents[NAME]): WebsocketProviderEvents[NAME];
             once<NAME extends "refused" | "status" | "failed" | "message-error" | "schema-mismatch" | "protocol-mismatch" | "synced" | "access" | "connection-close" | "connection-error" | "saved" | "permission-denied" | "expired" | "unreachable">(name: NAME, f: WebsocketProviderEvents[NAME]): void;
             off<NAME extends "refused" | "status" | "failed" | "message-error" | "schema-mismatch" | "protocol-mismatch" | "synced" | "access" | "connection-close" | "connection-error" | "saved" | "permission-denied" | "expired" | "unreachable">(name: NAME, f: WebsocketProviderEvents[NAME]): void;

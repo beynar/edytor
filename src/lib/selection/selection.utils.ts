@@ -5,11 +5,9 @@ import type { DomSelectionSnapshot } from './domSelection.js';
 import type { EdgeSide } from '$lib/session/editing/text.js';
 import { getTextContentOffsetAtPoint, textLeaves } from '$lib/events/domTextOffset.js';
 
-const TRAILING_NEWLINE_SELECTOR = '[data-edytor-trailing-newline]';
 export const SYNTHETIC_TEXT_OVERLAY_SELECTOR = '[data-edytor-text-suggestion]';
 /** A block suggestion's preview group: view-only, never a selection endpoint (`session/suggestions`). */
 export const SUGGESTION = '[data-edytor-suggestion]';
-
 const TEXT = '[data-edytor-text]';
 const INLINE = '[data-edytor-inline-block]';
 const BLOCK = '[data-edytor-block]';
@@ -19,7 +17,7 @@ export const getElementFromNode = (node: Node | null) =>
 		? null
 		: node instanceof Element
 			? node
-			: node.nodeType === Node.TEXT_NODE
+			: node.nodeType === 3
 				? node.parentElement
 				: null;
 
@@ -37,26 +35,23 @@ export const editableBoundary = (node: Node | null, host: Element | null | undef
 	if (!host) return null;
 	for (let at = getElementFromNode(node); at && at !== host; at = at.parentElement) {
 		if (!host.contains(at)) return null;
-		const attribute = at.getAttribute('contenteditable');
-		const state = attribute?.toLowerCase() ?? (at as HTMLElement).contentEditable;
-		if (state === 'false') return { element: at, editable: false };
-		if (state === 'true' || state === 'plaintext-only' || state === '')
-			return { element: at, editable: true };
+		const s =
+			at.getAttribute('contenteditable')?.toLowerCase() ?? (at as HTMLElement).contentEditable;
+		if (s === 'false') return { element: at, editable: false };
+		if (s === 'true' || s === 'plaintext-only' || s === '') return { element: at, editable: true };
 	}
 	return null;
 };
 
 /** The element around `node` (itself included) matching `selector`. */
-const closestTo = (node: Node | null, selector: string) =>
-	getElementFromNode(node)?.closest<HTMLElement>(selector) ?? null;
-
+const closestTo = (node: Node | null, sel: string) =>
+	getElementFromNode(node)?.closest<HTMLElement>(sel) ?? null;
 /** `node` is an element matching `selector` or holding one. */
-const holds = (node: Node | null, selector: string) =>
-	node instanceof Element && (node.matches(selector) || !!node.querySelector(selector));
+const holds = (node: Node | null, sel: string) =>
+	node instanceof Element && (node.matches(sel) || !!node.querySelector(sel));
 
 export const isInsideTrailingNewlineMarker = (node: Node) =>
-	!!closestTo(node, TRAILING_NEWLINE_SELECTOR);
-
+	!!closestTo(node, '[data-edytor-trailing-newline]');
 /**
  * A selection endpoint counts as text-bound when it lives inside a
  * `data-edytor-text` element — either a text node inside it or an
@@ -67,28 +62,27 @@ export const isInsideTrailingNewlineMarker = (node: Node) =>
  */
 export const isTextBoundSelectionPoint = (node: Node | null) => !!closestTo(node, TEXT);
 
-/** A node a boundary looks past: a comment, blank text, a suggestion, an element with no editor content. */
-const isIgnoredBoundaryNode = (node: Node) =>
-	node.nodeType === Node.COMMENT_NODE ||
+const isIgnored = (node: Node) =>
+	node.nodeType === 8 ||
 	(node instanceof Element
-		? node.matches(SUGGESTION) || !holds(node, `${TEXT}, ${INLINE}, ${BLOCK}`)
-		: node.nodeType === Node.TEXT_NODE &&
+		? node.matches(SUGGESTION) || !holds(node, `${TEXT},${INLINE},${BLOCK}`)
+		: node.nodeType === 3 &&
 			!(node.textContent ?? '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim());
 
 /** The first child of `element` from `offset` in `step`'s direction a boundary does not look past. */
-const boundaryChild = (element: Element, offset: number, step: -1 | 1) => {
-	for (let i = step < 0 ? offset - 1 : offset; i >= 0 && i < element.childNodes.length; i += step)
-		if (!isIgnoredBoundaryNode(element.childNodes[i])) return element.childNodes[i];
+const boundaryChild = (el: Element, offset: number, step: -1 | 1) => {
+	for (let i = step < 0 ? offset - 1 : offset; i >= 0 && i < el.childNodes.length; i += step)
+		if (!isIgnored(el.childNodes[i]!)) return el.childNodes[i]!;
 	return null;
 };
 
 /** The first or last text element at `node`: itself, or one nested in it. */
 const edgeText = (edge: 'first' | 'last', node: Node | null): HTMLElement | null => {
-	const element = getElementFromNode(node);
-	if (!(element instanceof HTMLElement)) return null;
-	if (element.hasAttribute('data-edytor-text')) return element;
-	const nested = element.querySelectorAll<HTMLElement>(TEXT);
-	return nested[edge === 'first' ? 0 : nested.length - 1] ?? null;
+	const el = getElementFromNode(node);
+	if (!(el instanceof HTMLElement)) return null;
+	if (el.hasAttribute('data-edytor-text')) return el;
+	const list = el.querySelectorAll<HTMLElement>(TEXT);
+	return list[edge === 'first' ? 0 : list.length - 1] ?? null;
 };
 
 /** The children on either side of an element boundary, and the text elements they end and start with. */
@@ -103,11 +97,15 @@ const textAtBoundary = (node: Node, offset: number) => {
 	const at = boundaryOf(node, offset);
 	if (!at) return null;
 	const { previous, next, before, after } = at;
-	if (holds(previous, INLINE) && after) return after;
-	if (holds(next, INLINE) && before) return before;
-	if (holds(next, BLOCK) && after) return after;
-	if (holds(previous, BLOCK) && before) return before;
-	return before ?? after;
+	return holds(previous, INLINE) && after
+		? after
+		: holds(next, INLINE) && before
+			? before
+			: holds(next, BLOCK) && after
+				? after
+				: holds(previous, BLOCK) && before
+					? before
+					: (before ?? after);
 };
 
 /**
@@ -122,26 +120,14 @@ const textAtBoundary = (node: Node, offset: number) => {
  * nodes, and elements without editor content are skipped).
  */
 const strayText = (node: Node, container?: HTMLElement | null) => {
-	// The first non-ignored ELEMENT sibling of `current` in `step`'s direction.
-	// A non-empty stray text node stops the scan: the gap is ambiguous and
-	// the caller should look at the enclosing level instead.
-	const sibling = (parent: Element, index: number, step: -1 | 1) => {
-		for (let i = index + step; i >= 0 && i < parent.childNodes.length; i += step) {
-			const child = parent.childNodes[i];
-			if (!isIgnoredBoundaryNode(child)) return child instanceof Element ? child : null;
-		}
-		return null;
-	};
-	for (let current = node, parent = node.parentNode; parent instanceof Element; ) {
-		const index = Array.prototype.indexOf.call(parent.childNodes, current);
-		const element =
-			index !== -1 &&
-			(edgeText('last', sibling(parent, index, -1)) ??
-				edgeText('first', sibling(parent, index, 1)));
-		if (element) return element;
-		if (parent === container) break;
-		current = parent;
-		parent = current.parentNode;
+	for (let cur = node, p = node.parentNode; p instanceof Element; cur = p, p = cur.parentNode) {
+		const idx = Array.prototype.indexOf.call(p.childNodes, cur);
+		const el =
+			idx !== -1 &&
+			(edgeText('last', boundaryChild(p, idx, -1)) ??
+				edgeText('first', boundaryChild(p, idx + 1, 1)));
+		if (el) return el;
+		if (p === container) break;
 	}
 	return null;
 };
@@ -155,39 +141,38 @@ const strayText = (node: Node, container?: HTMLElement | null) => {
 export function getTextOfNode(this: EdytorSelection, node: Node | null, offset?: number) {
 	if (!node) return null;
 	const { edytor } = this;
-	const textOf = (element: Node | null) => edytor.surface.handleOf(element, 'text');
-	// A point in a suggestion's preview is the stray boundary the preview sits at.
+	const textOf = (el: Node | null) => edytor.surface.handleOf(el, 'text');
 	const preview = closestTo(node, SUGGESTION);
 	if (preview) return textOf(strayText(preview, edytor.node));
-	const element = node.nodeType !== Node.TEXT_NODE;
-	const overlay = element && !textOf(node) && closestTo(node, SYNTHETIC_TEXT_OVERLAY_SELECTOR);
+	const isEl = node.nodeType !== 3;
+	const overlay = isEl && !textOf(node) && closestTo(node, SYNTHETIC_TEXT_OVERLAY_SELECTOR);
 	if (overlay) return this.getBlockOfNode(overlay)?.lastText ?? null;
 	return (
 		textOf(closestTo(node, TEXT)) ??
-		(element && typeof offset === 'number' ? textOf(textAtBoundary(node, offset)) : null) ??
+		(isEl && typeof offset === 'number' ? textOf(textAtBoundary(node, offset)) : null) ??
 		textOf(strayText(node, edytor.node))
 	);
 }
 
 /** The inline atom at `node`: around it, or the first one inside it. */
 export const getInlineBlockOfNode = (edytor: Edytor, node: Node | null) => {
-	const element = getElementFromNode(node);
-	const around = element?.closest(INLINE);
-	const inline = around && edytor.node?.contains(around) ? around : element?.querySelector(INLINE);
-	return edytor.surface.handleOf(inline, 'atom');
+	const el = getElementFromNode(node);
+	const around = el?.closest(INLINE);
+	return edytor.surface.handleOf(
+		around && edytor.node?.contains(around) ? around : el?.querySelector(INLINE),
+		'atom'
+	);
 };
 
 /** The one inline atom a non-collapsed range covers, touching no text. */
 export const getInlineBlockInSelectedRange = (edytor: Edytor, range: Range | undefined) => {
 	const root = range && !range.collapsed ? getElementFromNode(range.commonAncestorContainer) : null;
 	if (!root) return null;
-	const inside = (selector: string) =>
-		[...(root.matches(selector) ? [root] : []), ...root.querySelectorAll(selector)].filter(
-			(element) => range!.intersectsNode(element)
+	const inside = (sel: string) =>
+		[...(root.matches(sel) ? [root] : []), ...root.querySelectorAll(sel)].filter((el) =>
+			range!.intersectsNode(el)
 		);
-	const atoms = new Set(
-		inside(INLINE).flatMap((element) => edytor.surface.handleOf(element, 'atom') ?? [])
-	);
+	const atoms = new Set(inside(INLINE).flatMap((el) => edytor.surface.handleOf(el, 'atom') ?? []));
 	return atoms.size === 1 && !inside(TEXT).length ? [...atoms][0] : null;
 };
 
@@ -203,11 +188,9 @@ export const getMarkEdgeSide = (text: Text, node: Node | null, offset: number) =
 			? textLeaves(text.node).find((l) => offset <= (start += l.length))
 			: undefined;
 	let side: EdgeSide | undefined;
-	for (let element = leaf?.parentElement; element && element !== text.node; ) {
-		if (element.hasAttribute('data-edytor-mark'))
-			side = element.contains(node) ? (side ?? 'inside') : 'outside';
-		element = element.parentElement;
-	}
+	for (let el = leaf?.parentElement; el && el !== text.node; el = el.parentElement)
+		if (el.hasAttribute('data-edytor-mark'))
+			side = el.contains(node) ? (side ?? 'inside') : 'outside';
 	return side;
 };
 
@@ -230,13 +213,11 @@ export const domOffsetIn = (text: Text, node: Node, offset: number) =>
  */
 export const getYIndex = (text: Text | null, node: Node | null, offset: number) => {
 	if (!text || !node) return offset;
-	const element = text.node!;
-	// A point inside the text element reads the text before it; the
-	// element-boundary rule is for points outside it.
-	if (!element.contains(node)) {
-		const boundary = boundaryOf(node, offset);
-		if (boundary?.before === element) return text.length;
-		if (boundary?.after === element) return 0;
+	const el = text.node!;
+	if (!el.contains(node)) {
+		const b = boundaryOf(node, offset);
+		if (b?.before === el) return text.length;
+		if (b?.after === el) return 0;
 	}
 	const at = domOffsetIn(text, node, offset);
 	return (at === 0 || at === 1) && text.isEmpty ? 0 : at;
@@ -254,20 +235,22 @@ export function textPointAt(this: EdytorSelection, node: Node, offset: number) {
 
 /** A DOM selection's endpoints in document order, and whether it runs backward. */
 export const ordered = (
-	selection: Pick<
-		DomSelectionSnapshot,
-		'anchorNode' | 'anchorOffset' | 'focusNode' | 'focusOffset'
-	>,
+	sel: Pick<DomSelectionSnapshot, 'anchorNode' | 'anchorOffset' | 'focusNode' | 'focusOffset'>,
 	reversed: boolean
-) => {
-	const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
-	return reversed
-		? { startNode: focusNode, start: focusOffset, endNode: anchorNode, end: anchorOffset }
-		: { startNode: anchorNode, start: anchorOffset, endNode: focusNode, end: focusOffset };
-};
-
-const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
-const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+) =>
+	reversed
+		? {
+				startNode: sel.focusNode,
+				start: sel.focusOffset,
+				endNode: sel.anchorNode,
+				end: sel.anchorOffset
+			}
+		: {
+				startNode: sel.anchorNode,
+				start: sel.anchorOffset,
+				endNode: sel.focusNode,
+				end: sel.focusOffset
+			};
 
 /**
  * DOM Range offsets use UTF-16 code units and programmatic ranges can land
@@ -279,15 +262,12 @@ export const normalizeUtf16Boundary = (
 	offset: number,
 	direction: 'backward' | 'forward'
 ) => {
-	const clamped = Math.min(Math.max(offset, 0), value.length);
-	if (
-		clamped === 0 ||
-		clamped === value.length ||
-		!isHighSurrogate(value.charCodeAt(clamped - 1)) ||
-		!isLowSurrogate(value.charCodeAt(clamped))
-	) {
-		return clamped;
-	}
-
-	return direction === 'backward' ? clamped - 1 : clamped + 1;
+	const c = Math.min(Math.max(offset, 0), value.length);
+	const hi = c > 0 ? value.charCodeAt(c - 1) : 0;
+	const lo = c < value.length ? value.charCodeAt(c) : 0;
+	return hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff
+		? direction === 'backward'
+			? c - 1
+			: c + 1
+		: c;
 };

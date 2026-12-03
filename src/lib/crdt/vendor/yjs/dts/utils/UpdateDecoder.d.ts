@@ -1,99 +1,46 @@
-export class IdSetDecoder {
-    /**
-     * @param {decoding.Decoder} decoder
-     */
-    constructor(decoder: decoding.Decoder);
-    /**
-     * @private
-     */
-    private dsCurrVal;
-    restDecoder: decoding.Decoder<ArrayBufferLike>;
-    resetDsCurVal(): void;
-    /**
-     * YP26: the client of a delete set's ranges.
-     *
-     * @return {number}
-     */
-    readDsClient(): number;
-    /**
-     * @return {number}
-     */
-    readDsClock(): number;
-    /**
-     * @return {number}
-     */
-    readDsLen(): number;
-}
-export class UpdateDecoder extends IdSetDecoder {
-    /**
-     * List of cached keys. If the keys[id] does not exist, we read a new key
-     * from stringEncoder and push it to keys.
-     *
-     * @type {Array<string>}
-     */
+export class UpdateDecoder {
+    /** @param {bin.Decoder} decoder */
+    constructor(decoder: bin.Decoder);
+    dsCurrVal: number;
+    /** @type {Array<number>} */
+    _lc: Array<number>;
+    /** @type {Array<number>} */
+    _rc: Array<number>;
+    _lIdx: number;
+    restDecoder: bin.Decoder;
+    /** @type {Array<string>} */
     keys: Array<string>;
-    keyClockDecoder: decoding.UintOptRleDecoder;
-    clientDecoder: decoding.UintOptRleDecoder;
-    leftClockDecoder: decoding.IntDiffOptRleDecoder;
-    rightClockDecoder: decoding.IntDiffOptRleDecoder;
-    infoDecoder: decoding.RleDecoder<number>;
-    stringDecoder: decoding.StringDecoder;
-    typeRefDecoder: decoding.UintOptRleDecoder;
-    lenDecoder: decoding.UintOptRleDecoder;
-    /**
-     * @type {Array<number>}
-     */
+    /** @type {Array<number>} */
     clients: Array<number>;
-    /**
-     * @return {ID}
-     */
-    readLeftID(): ID;
-    /**
-     * @return {ID}
-     */
+    resetDsCurVal(): void;
+    /** @return {number} */
+    readDsClock(): number;
+    /** @return {number} */
+    readDsLen(): number;
+    /** @return {number} */
+    _readClientIndex(): number;
+    /** @param {boolean} [same] @return {ID} */
+    readLeftID(same?: boolean): ID;
+    /** @return {ID} */
     readRightID(): ID;
-    /**
-     * Read the next client id.
-     * Use this in favor of readID whenever possible to reduce the number of objects created.
-     * YP26: an index in the update's client table (a new one's id follows it).
-     *
-     * @return {number}
-     */
+    /** @return {number} */
     readClient(): number;
-    /**
-     * @return {number} info An unsigned 8-bit integer
-     */
+    /** @return {number} */
+    readDsClient(): number;
+    /** @return {number} */
     readInfo(): number;
-    /**
-     * @return {string}
-     */
+    /** @return {string} */
     readString(): string;
-    /**
-     * @return {number} An unsigned 8-bit integer
-     */
+    /** @return {number} */
     readTypeRef(): number;
-    /**
-     * Write len of a struct - well suited for Opt RLE encoder.
-     *
-     * @return {number}
-     */
+    /** @return {number} */
     readLen(): number;
-    /**
-     * @return {any}
-     */
+    /** @return {any} */
     readAny(): any;
-    /**
-     * @return {Uint8Array}
-     */
+    /** @return {Uint8Array} */
     readBuf(): Uint8Array;
-    /**
-     * @return {any}
-     */
-    readJSON(): any;
-    /**
-     * @return {string}
-     */
+    /** @return {string} */
     readKey(): string;
 }
-import * as decoding from 'lib0-v14/decoding';
+import * as bin from './bin.js';
 import { ID } from './ID.js';

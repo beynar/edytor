@@ -1,19 +1,12 @@
-import * as error from 'lib0-v14/error'
-import * as encoding from 'lib0-v14/encoding'
+import * as bin from './bin.js'
 
-// YP24 begin (edytor fork: one string table per update — see UPSTREAM.md YP24)
-/**
- * The update encoding this fork writes and reads, in upstream's reserved
- * feature-flag varuint (upstream writes `0`): `1`, a string table per update.
- */
-export const UPDATE_ENCODING = 1
+// YP24, YP36: single-stream update encoding with per-update string and client tables.
+export const UPDATE_ENCODING = 2
 
-/**
- * YP28: whether `x` is an integer past 31 bits a varint holds exactly.
- *
- * @param {any} x
- * @return {boolean}
- */
+const dvBuf = new Uint8Array(8)
+const dv = new DataView(dvBuf.buffer)
+
+/** @param {any} x @return {boolean} */
 const large = x => Number.isInteger(x) && x > 0x7fffffff && x <= Number.MAX_SAFE_INTEGER
 
 /**
@@ -25,256 +18,150 @@ const large = x => Number.isInteger(x) && x > 0x7fffffff && x <= Number.MAX_SAFE
  */
 const writeValue = (encoder, data) => {
   const rest = encoder.restEncoder
-  if (typeof data === 'string') {
-    encoding.write(rest, 119)
+  const t = typeof data
+  if (t === 'string') {
+    bin.write(rest, 119)
     encoder.writeKey(data)
-  } else if (large(data)) {
-    // YP28: an integer past lib0's 31 bits (a float64 there) as a varint
-    encoding.write(rest, 115)
-    encoding.writeVarUint(rest, data)
-  } else if (data !== null && typeof data === 'object' && !(data instanceof Uint8Array)) {
-    if (Array.isArray(data) && data.length === 2 && large(data[0]) && Number.isInteger(data[1]) && data[1] >= 0) {
-      // YP28: a pair of a large integer and a clock (an item id, a block
-      // slot's split key) names its first through the client table
-      encoding.write(rest, 114)
-      encoder.clientIndex(data[0])
-      encoding.writeVarUint(rest, data[1])
-    } else if (Array.isArray(data)) {
-      encoding.write(rest, 117)
-      encoding.writeVarUint(rest, data.length)
-      for (let i = 0; i < data.length; i++) writeValue(encoder, data[i])
+  } else if (t === 'number') {
+    if (large(data)) {
+      bin.write(rest, 115)
+      bin.writeVarUint(rest, data)
+    } else if (Number.isInteger(data) && Math.abs(data) <= 0x7fffffff) {
+      bin.write(rest, 125)
+      bin.writeVarInt(rest, data)
     } else {
-      const keys = Object.keys(data)
-      encoding.write(rest, 118)
-      encoding.writeVarUint(rest, keys.length)
-      for (let i = 0; i < keys.length; i++) {
-        encoder.writeKey(keys[i])
-        writeValue(encoder, data[keys[i]])
-      }
+      bin.write(rest, 123)
+      dv.setFloat64(0, data, false)
+      for (let i = 0; i < 8; i++) bin.write(rest, dvBuf[i])
+    }
+  } else if (t === 'boolean') {
+    bin.write(rest, data ? 120 : 121)
+  } else if (t === 'bigint') {
+    bin.write(rest, 122)
+    dv.setBigInt64(0, data, false)
+    for (let i = 0; i < 8; i++) bin.write(rest, dvBuf[i])
+  } else if (t !== 'object') {
+    bin.write(rest, 127)
+  } else if (data === null) {
+    bin.write(rest, 126)
+  } else if (data instanceof Uint8Array) {
+    bin.write(rest, 116)
+    bin.writeVarUint8Array(rest, data)
+  } else if (Array.isArray(data)) {
+    if (data.length === 2 && large(data[0]) && Number.isInteger(data[1]) && data[1] >= 0) {
+      bin.write(rest, 114)
+      encoder.clientIndex(data[0])
+      bin.writeVarUint(rest, data[1])
+    } else {
+      bin.write(rest, 117)
+      bin.writeVarUint(rest, data.length)
+      for (let i = 0; i < data.length; i++) writeValue(encoder, data[i])
     }
   } else {
-    encoding.writeAny(rest, data)
+    const keys = Object.keys(data)
+    bin.write(rest, 118)
+    bin.writeVarUint(rest, keys.length)
+    for (let i = 0; i < keys.length; i++) {
+      encoder.writeKey(keys[i])
+      writeValue(encoder, data[keys[i]])
+    }
   }
 }
-// YP24 end
 
-export class IdSetEncoder {
+export class UpdateEncoder {
   constructor () {
-    this.restEncoder = encoding.createEncoder() // encodes all the rest / non-optimized
+    this.restEncoder = bin.createEncoder()
+    bin.writeVarUint(this.restEncoder, UPDATE_ENCODING)
     this.dsCurrVal = 0
+    /** @type {Array<number>} */
+    this._lc = []
+    /** @type {Array<number>} */
+    this._rc = []
+    this._lClient = -1
+    this._lIdx = 0
+    /** @type {Map<string,number>} */
+    this.keyMap = new Map()
+    this.keyClock = 0
+    /** @type {Map<number,number>} */
+    this.clientTable = new Map()
   }
 
-  toUint8Array () {
-    return encoding.toUint8Array(this.restEncoder)
-  }
+  resetIdSetCurVal () { this.dsCurrVal = 0 }
 
-  resetIdSetCurVal () {
-    this.dsCurrVal = 0
-  }
-
-  /**
-   * YP26: the client of a delete set's ranges.
-   *
-   * @param {number} client
-   */
-  writeDsClient (client) {
-    encoding.writeVarUint(this.restEncoder, client)
-  }
-
-  /**
-   * @param {number} clock
-   */
+  /** @param {number} clock */
   writeIdSetClock (clock) {
-    const diff = clock - this.dsCurrVal
+    bin.writeVarUint(this.restEncoder, clock - this.dsCurrVal)
     this.dsCurrVal = clock
-    encoding.writeVarUint(this.restEncoder, diff)
   }
 
-  /**
-   * @param {number} len
-   */
+  /** @param {number} len */
   writeIdSetLen (len) {
-    if (len === 0) {
-      error.unexpectedCase()
-    }
-    encoding.writeVarUint(this.restEncoder, len - 1)
+    if (len === 0) throw new Error('Unexpected case')
+    bin.writeVarUint(this.restEncoder, len - 1)
     this.dsCurrVal += len
   }
-}
 
-export class UpdateEncoder extends IdSetEncoder {
-  constructor () {
-    super()
-    /**
-     * @type {Map<string,number>}
-     */
-    this.keyMap = new Map()
-    /**
-     * Refers to the next unique key-identifier to me used.
-     * See writeKey method for more information.
-     *
-     * @type {number}
-     */
-    this.keyClock = 0
-    this.keyClockEncoder = new encoding.UintOptRleEncoder() // YP24: 0 a new string, else its index + 1
-    this.clientEncoder = new encoding.UintOptRleEncoder()
-    this.leftClockEncoder = new encoding.IntDiffOptRleEncoder()
-    this.rightClockEncoder = new encoding.IntDiffOptRleEncoder()
-    this.infoEncoder = new encoding.RleEncoder(encoding.writeUint8)
-    this.stringEncoder = new encoding.StringEncoder()
-    this.typeRefEncoder = new encoding.UintOptRleEncoder()
-    this.lenEncoder = new encoding.UintOptRleEncoder()
-    // YP26 begin: one client table per update
-    /**
-     * Each client's index, in first-use order.
-     *
-     * @type {Map<number,number>}
-     */
-    this.clientTable = new Map()
-    // YP26 end
-  }
-
-  /**
-   * YP26: write `client` to the client column as its index in the update's
-   * client table, in first-use order: a new client's index (the table's
-   * size) is followed by its id, once.
-   *
-   * @param {number} client
-   */
+  /** @param {number} client @return {number} */
   clientIndex (client) {
-    const index = this.clientTable.get(client)
+    let index = this.clientTable.get(client)
     if (index === undefined) {
-      const next = this.clientTable.size
-      this.clientTable.set(client, next)
-      this.clientEncoder.write(next)
-      this.clientEncoder.write(client)
+      index = this.clientTable.size
+      this.clientTable.set(client, index)
+      this._lc.push(0)
+      this._rc.push(0)
+      bin.writeVarUint(this.restEncoder, index)
+      bin.writeVarUint(this.restEncoder, client)
     } else {
-      this.clientEncoder.write(index)
+      bin.writeVarUint(this.restEncoder, index)
     }
+    return index
   }
 
   toUint8Array () {
-    const encoder = encoding.createEncoder()
-    encoding.writeVarUint(encoder, UPDATE_ENCODING) // YP24: the feature flag names the encoding
-    encoding.writeVarUint8Array(encoder, this.keyClockEncoder.toUint8Array())
-    encoding.writeVarUint8Array(encoder, this.clientEncoder.toUint8Array())
-    encoding.writeVarUint8Array(encoder, this.leftClockEncoder.toUint8Array())
-    encoding.writeVarUint8Array(encoder, this.rightClockEncoder.toUint8Array())
-    encoding.writeVarUint8Array(encoder, encoding.toUint8Array(this.infoEncoder))
-    encoding.writeVarUint8Array(encoder, this.stringEncoder.toUint8Array())
-    encoding.writeVarUint8Array(encoder, this.typeRefEncoder.toUint8Array())
-    encoding.writeVarUint8Array(encoder, this.lenEncoder.toUint8Array())
-    // @note The rest encoder is appended! (note the missing var)
-    encoding.writeUint8Array(encoder, encoding.toUint8Array(this.restEncoder))
-    return encoding.toUint8Array(encoder)
+    return bin.toUint8Array(this.restEncoder)
   }
 
-  /**
-   * @param {ID} id
-   */
-  writeLeftID (id) {
-    this.clientIndex(id.client) // YP26
-    this.leftClockEncoder.write(id.clock)
+  /** @param {ID} id @param {boolean} [same] */
+  writeLeftID (id, same = false) {
+    const i = same ? this._lIdx : (this._lClient = id.client, this._lIdx = this.clientIndex(id.client))
+    bin.writeVarInt(this.restEncoder, id.clock - this._lc[i])
+    this._lc[i] = id.clock
   }
 
-  /**
-   * @param {ID} id
-   */
+  /** @param {ID} id */
   writeRightID (id) {
-    this.clientIndex(id.client) // YP26
-    this.rightClockEncoder.write(id.clock)
+    const i = this.clientIndex(id.client)
+    bin.writeVarInt(this.restEncoder, id.clock - this._rc[i])
+    this._rc[i] = id.clock
   }
 
-  /**
-   * @param {number} client
-   */
-  writeClient (client) {
-    this.clientIndex(client) // YP26
-  }
+  /** @param {number} client */
+  writeClient (client) { this.clientIndex(client) }
+  /** @param {number} client */
+  writeDsClient (client) { this.clientIndex(client) }
+  /** @param {number} info */
+  writeInfo (info) { bin.write(this.restEncoder, info) }
+  /** @param {string} s */
+  writeString (s) { bin.writeVarString(this.restEncoder, s) }
+  /** @param {number} info */
+  writeTypeRef (info) { bin.writeVarUint(this.restEncoder, info) }
+  /** @param {number} len */
+  writeLen (len) { bin.writeVarUint(this.restEncoder, len) }
+  /** @param {any} any */
+  writeAny (any) { writeValue(this, any) }
+  /** @param {Uint8Array} buf */
+  writeBuf (buf) { bin.writeVarUint8Array(this.restEncoder, buf) }
 
-  /**
-   * YP26: a delete set's client goes through the client table too.
-   *
-   * @param {number} client
-   */
-  writeDsClient (client) {
-    this.writeClient(client)
-  }
-
-  /**
-   * @param {number} info An unsigned 8-bit integer
-   */
-  writeInfo (info) {
-    this.infoEncoder.write(info)
-  }
-
-  /**
-   * @param {string} s
-   */
-  writeString (s) {
-    this.stringEncoder.write(s)
-  }
-
-  /**
-   * @param {number} info An unsigned 8-bit integer
-   */
-  writeTypeRef (info) {
-    this.typeRefEncoder.write(info)
-  }
-
-  /**
-   * Write len of a struct - well suited for Opt RLE encoder.
-   *
-   * @param {number} len
-   */
-  writeLen (len) {
-    this.lenEncoder.write(len)
-  }
-
-  /**
-   * @param {any} any
-   */
-  writeAny (any) {
-    writeValue(this, any) // YP24
-  }
-
-  /**
-   * @param {Uint8Array} buf
-   */
-  writeBuf (buf) {
-    encoding.writeVarUint8Array(this.restEncoder, buf)
-  }
-
-  /**
-   * @param {any} embed
-   */
-  writeJSON (embed) {
-    writeValue(this, embed) // YP24
-  }
-
-  /**
-   * Property keys are often reused. For example, in y-prosemirror the key `bold` might
-   * occur very often. For a 3d application, the key `position` might occur very often.
-   *
-   * We cache these keys in a Map and refer to them via a unique number.
-   *
-   * YP24: the cache is on (upstream left it off for decoders older than its
-   * own), and every map key, root name and string of a content value goes
-   * through it: an update writes each distinct string once. The key column
-   * says `0` for a new string (the next in the string column) and the index
-   * of a known one plus one, so a key repeated block after block is the same
-   * small number every time.
-   *
-   * @param {string} key
-   */
+  /** @param {string} key */
   writeKey (key) {
     const clock = this.keyMap.get(key)
     if (clock === undefined) {
       this.keyMap.set(key, this.keyClock++)
-      this.keyClockEncoder.write(0)
-      this.stringEncoder.write(key)
+      const bytes = bin.utf8Enc.encode(key)
+      bin.writeVarUint(this.restEncoder, bytes.byteLength * 2)
+      bin.writeUint8Array(this.restEncoder, bytes)
     } else {
-      this.keyClockEncoder.write(clock + 1)
+      bin.writeVarUint(this.restEncoder, clock * 2 + 1)
     }
   }
 }

@@ -5,12 +5,27 @@
 	import { voidChrome, type Block as BlockHandle } from '../block/block.svelte.js';
 	import type { BlockDefinition, BlockSnippetPayload, BlockView } from '../plugins.js';
 	import type { PreviewCell } from '../surface/cells.js';
-	import { replacedMark, Suggestion } from '../session/suggestions.svelte.js';
+	import type { Suggestion } from '../session/suggestions.svelte.js';
+
+	const isSuggestion = (kid: Kid): kid is Suggestion =>
+		typeof kid === 'object' && kid !== null && 'accept' in kid;
 
 	const reported = new WeakMap<Edytor, Set<string>>();
 
-	/** A snippet's view object: declared values read from the cell and the selection. */
-	const blockViewOf = (edytor: Edytor, id: string): BlockView => {
+	/** A snippet's view object: declared values read from the cell/selection or preview. */
+	const blockViewOf = (edytor: Edytor, id: string, preview?: PreviewCell): BlockView => {
+		if (preview)
+			return {
+				id: preview.id,
+				type: preview.type,
+				get data() {
+					return structuredClone(preview.data ?? {});
+				},
+				selected: false,
+				focused: false,
+				handle: undefined,
+				void: voidChrome
+			};
 		const handle = edytor.idToBlock.block(id);
 		return {
 			id,
@@ -31,27 +46,13 @@
 		};
 	};
 
-	/** A suggestion's block (`preview`): its declared values, no handle, never selected. */
-	const previewViewOf = (cell: PreviewCell): BlockView => ({
-		id: cell.id,
-		type: cell.type,
-		get data() {
-			return structuredClone(cell.data ?? {});
-		},
-		selected: false,
-		focused: false,
-		handle: undefined,
-		void: voidChrome
-	});
-
 	/**
 	 * A child in the flow: a block's id, a block suggestion's preview in the
 	 * flow among its siblings (in place of a block), or a suggestion's own
 	 * block, rendered from its preview cell, never registered (`Suggestion`).
 	 */
 	export type Kid = string | Suggestion | PreviewCell;
-	const kidKey = (kid: Kid) =>
-		typeof kid === 'string' || kid instanceof Suggestion ? kid : kid.id;
+	const kidKey = (kid: Kid) => (typeof kid === 'string' || isSuggestion(kid) ? kid : kid.id);
 
 	/** Tags that take no content: the kind renders the element only. */
 	const VOID_TAGS = new Set(['area', 'br', 'col', 'embed', 'hr', 'img', 'input', 'wbr']);
@@ -93,12 +94,11 @@
 	import { getContext } from 'svelte';
 	import Child from './Block.svelte';
 	import Content from './Content.svelte';
-	import SuggestionPreview from './Suggestion.svelte';
 	import { blockDir, ownText, type Owned } from '../surface/attributes.js';
 	import { colorAttributes } from '../block/colors.js';
 
 	let { kid }: { kid: Kid } = $props();
-	const suggestion = $derived(kid instanceof Suggestion ? kid : undefined);
+	const suggestion = $derived(isSuggestion(kid) ? kid : undefined);
 	const preview = $derived(
 		typeof kid === 'string' || suggestion ? undefined : (kid as PreviewCell)
 	);
@@ -107,15 +107,7 @@
 	const edytor = getContext<Edytor>('edytor');
 	// The structure renders from the cell; the snippet receives a view object.
 	const cell = $derived(preview ?? (id === undefined ? undefined : edytor.cells?.get(id)));
-	const block = $derived(
-		preview ? previewViewOf(preview) : id === undefined ? undefined : blockViewOf(edytor, id)
-	);
-	/** The suggestions shown at this block (none in a preview). */
-	const shown = $derived(preview || id === undefined ? null : edytor.suggestions.at(id));
-	/**
-	 * The children: a preview's own, else the cell's ids with the suggestions
-	 * shown around them and inside this block (`suggestions.around`).
-	 */
+	const block = $derived(id === undefined ? undefined : blockViewOf(edytor, id, preview));
 	const kids = $derived(
 		preview
 			? preview.children
@@ -124,51 +116,35 @@
 				: edytor.suggestions.around(edytor.cells?.get(id)?.childIds ?? [], id)
 	);
 	const definition = $derived(cell && edytor.definitionOf(cell.type));
-	// The core renders the block element from the definition; the snippet renders inside it.
 	const element = $derived(
 		definition && id !== undefined
 			? elementOf(definition.element ?? 'div', cell?.data, id)
 			: undefined
 	);
-	/** The element's tag: none until the block has a cell and a definition. */
-	const tag = $derived((cell && element && element.tag) || undefined);
-	// The element around the block's own text (a heading's `h2`): the core's, so an override keeps it.
+	const tag = $derived(element?.tag || undefined);
 	const contentElement = $derived(
 		definition && id !== undefined
 			? elementOf(definition.contentElement, cell?.data, id)
 			: undefined
 	);
-	/**
-	 * Registers the block element (one element per block, re-registered when
-	 * the tag changes) with what it owns: the core's attributes below, not
-	 * the kind's (`surface/attributes.ts` heals them).
-	 */
 	const register = (node: HTMLElement) =>
-		block?.handle?.attach(node, (): Owned => {
-			const owned: Record<string, string | null> = {};
-			for (const [name, value] of Object.entries(attributes ?? {}))
-				if (!(name in (element?.attributes ?? {}))) owned[name] = (value as string) ?? null;
-			return { strict: false, owned, style: userSelect ? { 'user-select': userSelect } : {} };
-		});
-	/**
-	 * Whether the selection holds this block, and whether it touches it: one
-	 * boolean each, read from the block's own membership (`isSelected`,
-	 * `isFocused`), so a selection change re-runs only the blocks it enters and
-	 * leaves (a set's `has` re-runs the reader of every block outside it when
-	 * its members change: a caret moving to another block re-ran every block's).
-	 */
+		block?.handle?.attach(
+			node,
+			(): Owned => ({
+				strict: false,
+				owned: Object.fromEntries(
+					Object.entries(ownAttrs ?? {}).map(([k, v]) => [k, (v as string) ?? null])
+				),
+				style: definition?.void ? { 'user-select': 'none' } : {}
+			})
+		);
+	// One boolean each, read from the block's own membership (`isSelected`, `isFocused`).
 	const selected = $derived(!!block?.handle && edytor.selection.isSelected(block.handle));
 	const focused = $derived(!!block?.handle && edytor.selection.isFocused(block.handle));
-	/**
-	 * Its colour and background by palette name (`block/colors.ts`), from its
-	 * data; written below as two properties (a second spread in the object
-	 * literal takes the engine's slow copy, three times the attributes' cost).
-	 */
-	const colors = $derived(colorAttributes(cell?.data));
-	/** The block element's attributes: the kind's, then the core's. */
-	const attributes = $derived(
-		element && {
-			...element.attributes,
+	const ownAttrs = $derived.by(() => {
+		if (!element) return undefined;
+		const colors = colorAttributes(cell?.data);
+		return {
 			'data-edytor-color': colors['data-edytor-color'],
 			'data-edytor-background': colors['data-edytor-background'],
 			'data-edytor-block': 'true',
@@ -177,16 +153,23 @@
 			'data-edytor-void': definition?.void ? 'true' : undefined,
 			'data-edytor-selected': selected ? 'true' : undefined,
 			'data-edytor-focused': focused ? 'true' : undefined,
-			'data-edytor-suggestion-replaced': shown ? (replacedMark(shown) ?? undefined) : undefined,
+			'data-edytor-suggestion-replaced':
+				preview || id === undefined
+					? undefined
+					: (edytor.suggestions.replacedMark(id) ?? undefined),
 			contenteditable: definition?.void ? ('false' as const) : undefined,
-			// Its direction from its own text (`blockDir`, bidi), absent without one: none in a preview.
 			dir: (!preview && blockDir(ownText(cell?.runs ?? []))) || undefined
-		}
-	);
-	const userSelect = $derived(definition?.void ? 'none' : undefined);
-	/** What renders inside the element: the kind's snippet, or a kind this view does not register. */
+		};
+	});
+	const attributes = $derived.by(() => {
+		if (!ownAttrs) return undefined;
+		const base = element?.attributes;
+		const style = definition?.void
+			? [base?.style, 'user-select: none'].filter(Boolean).join('; ')
+			: base?.style;
+		return { ...base, ...ownAttrs, ...(style !== undefined && { style }) };
+	});
 	const body = $derived(definition?.snippet ?? (definition === UNKNOWN_KIND ? unknown : undefined));
-	/** The kind snippet's payload: its view object, its text, its children (none: `null`). */
 	const payload = $derived({
 		block: block!,
 		content: contentElement ? wrappedContent : content,
@@ -224,11 +207,7 @@
 	The kind's `contentElement` (a heading's `h2`) around the text.
 -->{#snippet wrappedContent()}
 	<svelte:element this={contentElement?.tag} {...contentElement?.attributes}>
-		<Content
-			id={id ?? ''}
-			preview={preview?.runs}
-			onrender={DEV ? () => (contentRenderedFor = cell?.type) : undefined}
-		/>
+		{@render content()}
 	</svelte:element>
 {/snippet}<!--
 -->{#snippet children()}
@@ -251,29 +230,30 @@
 	The block element: the bundled kinds' tags as static elements, any other
 	through `svelte:element` (a void tag, a divider's `hr`, takes no body).
 -->{#if suggestion}
-	<SuggestionPreview {suggestion} />
+	{@const Preview = edytor.suggestions.previewComponent}
+	{#if Preview}<Preview {suggestion} />{/if}
 {:else if tag === 'div'}
-	<div {...attributes} style:user-select={userSelect} use:register>
+	<div {...attributes} use:register>
 		{@render body?.(payload)}
 	</div>
 {:else if tag === 'li'}
-	<li {...attributes} style:user-select={userSelect} use:register>
+	<li {...attributes} use:register>
 		{@render body?.(payload)}
 	</li>
 {:else if tag === 'details'}
-	<details {...attributes} style:user-select={userSelect} use:register>
+	<details {...attributes} use:register>
 		{@render body?.(payload)}
 	</details>
 {:else if tag === 'figure'}
-	<figure {...attributes} style:user-select={userSelect} use:register>
+	<figure {...attributes} use:register>
 		{@render body?.(payload)}
 	</figure>
 {:else if tag === 'hr'}
-	<hr {...attributes} style:user-select={userSelect} use:register />
+	<hr {...attributes} use:register />
 {:else if tag && VOID_TAGS.has(tag)}
-	<svelte:element this={tag} {...attributes} style:user-select={userSelect} use:register />
+	<svelte:element this={tag} {...attributes} use:register />
 {:else if tag}
-	<svelte:element this={tag} {...attributes} style:user-select={userSelect} use:register>
+	<svelte:element this={tag} {...attributes} use:register>
 		{@render body?.(payload)}
 	</svelte:element>
 {/if}

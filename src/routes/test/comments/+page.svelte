@@ -10,6 +10,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import Edytor, { type EdytorContext } from '$lib/components/Edytor.svelte';
+	import { createRichTextPlugin } from '$lib/plugins/richtext/RichTextPlugin.svelte';
 	import { createDocument } from '$lib/crdt/index.js';
 	import { comments as commentsPlugin, toolbarPlugin } from '$registry/edytor/chrome/plugins.js';
 	import {
@@ -58,7 +59,7 @@
 	<Edytor
 		{document}
 		bind:edytor
-		plugins={[comments, toolbarPlugin]}
+		plugins={[createRichTextPlugin(), comments, toolbarPlugin]}
 		readonly={page.url.searchParams.get('readonly') === 'true'}
 		aria-label="Page"
 	/>

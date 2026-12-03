@@ -9,13 +9,13 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Edytor } from '$lib/edytor.svelte.js';
-import { Keymap, type HotKeyCombination } from '$lib/session/keymap.js';
+import { createKeymap, type HotKeyCombination } from '$lib/session/keymap.js';
 
 afterEach(() => vi.restoreAllMocks());
 
 const warnings = (chords: HotKeyCombination[]) => {
 	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	new Keymap({} as Edytor, Object.fromEntries(chords.map((at) => [at, () => {}])), []);
+	createKeymap({} as Edytor, Object.fromEntries(chords.map((at) => [at, () => {}])), []);
 	return warn.mock.calls.map(([message]) => String(message));
 };
 

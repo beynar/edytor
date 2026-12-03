@@ -3,52 +3,12 @@
 	// (the component + its bindable instance type) — an unaliased import
 	// collides there (TS2440 for bundler-resolution consumers).
 	import { Edytor as EdytorClass, useEdytor } from '../edytor.svelte.js';
-	import {
-		SyncRefusedError,
-		type DocChange,
-		type DocumentActor,
-		type EdytorDocument
-	} from '../crdt/index.js';
-	import { CLOSE, validRoomId } from '../crdt/providers/room.js';
-	import type { EdytorSync, WebsocketSyncOptions } from '$lib/collaboration/index.js';
-	import {
-		DEFAULT_PRESENCE_THROTTLE,
-		type PresenceOptions
-	} from '$lib/collaboration/awarenessSelection.js';
-	import { createIndexeddbSync, createWebsocketSync } from '$lib/collaboration/providers.js';
+	import { type DocChange, type DocumentActor, type EdytorDocument } from '../crdt/index.js';
+	import type { EdytorSync } from '$lib/collaboration/index.js';
 	export { EdytorClass as EdytorContext, useEdytor };
 	import type { Plugin } from '$lib/plugins.js';
-	import { brandOf } from '$lib/plugins/brand.js';
 	import type { PartialLabels } from '$lib/labels.js';
-	import { createRichTextPlugin } from '$lib/plugins/richtext/RichTextPlugin.svelte';
-	import { createSuggestionsPlugin } from '$lib/plugins/suggestions/suggestionsPlugin.js';
 
-	/**
-	 * The plugins every view has unless it lists one of their kind (or sets
-	 * `defaultPlugins={false}`), after the app's so its kinds and keys win:
-	 * the suggestion UI, then rich text (an app lists `createArrowMovePlugin()`
-	 * for block moves and `createImagePlugin({ upload })` for images itself).
-	 */
-	const DEFAULTS = [createSuggestionsPlugin(), createRichTextPlugin()];
-	const withDefaults = (plugins: Plugin[] = []): Plugin[] => {
-		const listed = new Set(plugins.map(brandOf));
-		return [...plugins, ...DEFAULTS.filter((plugin) => !listed.has(brandOf(plugin)))];
-	};
-	/**
-	 * The sync of a room id no dial can carry (`validRoomId`): no socket, the
-	 * refusal `routeDocumentSocket` would give (`4400`), and the local copy
-	 * where there is IndexedDB (as `createWebsocketSync` keeps one).
-	 */
-	const invalidRoom = (persistName: string): EdytorSync =>
-		Object.assign(
-			({ failed, attach }: Parameters<EdytorSync>[0]) => {
-				const release =
-					typeof indexedDB === 'undefined' ? undefined : attach?.(createIndexeddbSync(persistName));
-				failed?.(new SyncRefusedError(CLOSE.invalidDocument, 'invalid document id'), undefined);
-				return release ?? undefined;
-			},
-			{ bound: Infinity }
-		);
 	const defaultValue: JSONDoc = {
 		// Empty document — the facade seeds the canonical bootstrap block of
 		// the document's `defaultType` on `sync()`. No block types are
@@ -59,7 +19,7 @@
 
 	export type EdytorProps = {
 		plugins?: Plugin[];
-		/** Add rich text and the suggestion UI unless `plugins` lists them (default `true`). */
+		/** @deprecated No-op: pass `createRichTextPlugin()` and `createSuggestionsPlugin()` explicitly in `plugins`. */
 		defaultPlugins?: boolean;
 		class?: string;
 		/** The root textbox's accessible name (or name it with `aria-labelledby`). */
@@ -76,14 +36,8 @@
 		/** The local author (id, name, color) of the document this view owns: attribution and presence. */
 		actor?: DocumentActor;
 		/**
-		 * What this view shares of its selection with peers (`share`: `'caret'`,
-		 * `'block'` or `'none'`) and how often (`throttle`, ms). Follows changes.
-		 */
-		presence?: PresenceOptions;
-		/**
 		 * Refuse this view's edits. Follows changes. The view still attaches
-		 * its sync (`room`/`server`/`sync`): a live viewer, and a flip keeps
-		 * the connection.
+		 * its sync (`sync`): a live viewer, and a flip keeps the connection.
 		 */
 		readonly?: boolean;
 		/**
@@ -122,36 +76,8 @@
 		/** Virtual-keyboard action-key label — forwarded to the root
 		 *  `enterkeyhint` attribute; omitted from the DOM when unset. */
 		enterkeyhint?: 'enter' | 'done' | 'go' | 'next' | 'previous' | 'search' | 'send';
-		/**
-		 * The document's id. Alone: a local IndexedDB copy under that name. With
-		 * `server`: the room on that server, plus the local copy (1 to 256
-		 * characters, not `.` or `..`, with no lone surrogate: another id is
-		 * refused `4400` through `onSyncRefused`, never dialed). Read once.
-		 */
-		room?: string;
-		/** The sync server's base URL (`wss://…/rooms`); the view dials `<server>/<room>`. Read once. */
-		server?: string;
-		/** Query parameters sent with each dial (auth token…). Updates reach the next reconnect. */
-		params?: Record<string, string>;
-		/**
-		 * With `server`: the room closed the connection with `4401` (expired
-		 * credentials). Pass fresh `params` before the redial, due in `nextRetryMs`.
-		 */
-		onSyncExpired?: WebsocketSyncOptions['onExpired'];
-		/**
-		 * The server refused a provider of this view's document for good (see
-		 * `document.syncRefusal`): a refusal standing at mount, then each new one.
-		 */
-		onSyncRefused?: (refusal: SyncRefusedError) => void;
-		/** Advanced: a custom sync factory. Overrides `room`/`server`. */
+		/** Advanced: a custom sync factory. */
 		sync?: EdytorSync;
-		/**
-		 * Keep the view read-only, and seed nothing, until its document was
-		 * fetched once (a provider synced): a first visit offline shows no
-		 * `value` that the room's content would later duplicate. For the
-		 * document this view owns (with `document`, set it there). Read once.
-		 */
-		requireHydration?: boolean;
 		/**
 		 * The document as JSON, shown read-only until this view's document is
 		 * ready: a first visit to a room-backed document paints at once
@@ -188,17 +114,11 @@
 		value = defaultValue,
 		hotkeys,
 		sync,
-		room,
-		server,
-		params,
-		onSyncExpired,
-		onSyncRefused,
-		rebuild,
+		hasSync,
+		ownDocument,
 		adopt,
-		requireHydration,
 		snapshot,
 		actor,
-		presence,
 		onChange,
 		onDocChange,
 		onSelectionChange,
@@ -211,11 +131,13 @@
 		inputmode,
 		enterkeyhint
 	}: EdytorProps & {
-		/** The view's own rebuild (`EdytorRoot`): a new view on a new document. */
-		rebuild?: () => void;
+		/** Internal: `CollaborativeEdytorSession` hands ownership of its created document to the view. */
+		ownDocument?: boolean;
+		/** Internal: `CollaborativeEdytorSession` signals a provider is expected (e.g. SSR with `room`). */
+		hasSync?: boolean;
 		/**
-		 * Hands the view to `EdytorRoot`, which a binding cannot: on the server a
-		 * bound prop renders the tree twice, and the discarded view never ends.
+		 * Hands the view to a wrapper (`CollaborativeEdytor`), which a binding cannot:
+		 * on the server a bound prop renders the tree twice, and the discarded view never ends.
 		 */
 		adopt?: (view: EdytorClass) => void;
 	} = $props();
@@ -223,15 +145,15 @@
 	const initialEdytorOptions = untrack(() => ({
 		readonly,
 		allowNesting,
-		plugins: defaultPlugins ? withDefaults(userPlugins) : userPlugins,
+		plugins: userPlugins,
 		document: edytorDocument,
+		ownDocument,
 		actor,
-		requireHydration,
 		hotkeys,
 		onSelectionChange,
 		onChange,
 		onDocChange,
-		sync: !!sync || room !== undefined,
+		sync: Boolean(sync) || hasSync === true,
 		value,
 		labels
 	}));
@@ -239,65 +161,23 @@
 	edytor = new EdytorClass(initialEdytorOptions);
 	untrack(() => adopt)?.(edytor);
 
-	// ONE attach path for owned and injected documents: `attachSync`
-	// tracks the provider on the DOCUMENT's lifetime (one provider per
-	// transport target, settle-or-bound readiness). It attaches while the tree
-	// initializes (client only), so every sibling view's provider is in
-	// flight before any view decides on mount. A view-owned document still
-	// dies with the component: `edytor.destroy()` runs `document.destroy()`,
-	// which runs the tracked cleanup.
-	// Live query params: the provider reads this object at every dial.
-	const dialParams: Record<string, string> = untrack(() => ({ ...params }));
-	$effect(() => {
-		for (const key of Object.keys(dialParams)) delete dialParams[key];
-		Object.assign(dialParams, params);
-	});
-	const initialSync = untrack((): EdytorSync | undefined => {
-		// The server render builds no provider. A readonly view attaches its
-		// sync like an editable one (a live viewer): `readonly` refuses
-		// this view's writes, never the room's updates, so a flip keeps it.
-		if (typeof window === 'undefined') return undefined;
-		if (sync || room === undefined) return sync;
-		if (server === undefined) return createIndexeddbSync(room);
-		// Per author: the room refuses one user's socket delivering another's edits.
-		// Named from the server the socket dials (no trailing slash).
-		const persistName = `edytor:${actor ? `${actor.id}@` : ''}${server.replace(/\/+$/, '')}/${room}`;
-		// An id no dial can carry is refused as the router would (4400), never thrown
-		// from the view; its local copy is kept, as the socket's companion would be.
-		if (!validRoomId(room)) return invalidRoom(persistName);
-		return createWebsocketSync({
-			server,
-			room,
-			params: dialParams,
-			onExpired: (state) => onSyncExpired?.(state),
-			persistName
-		});
-	});
+	const initialSync = untrack((): EdytorSync | undefined =>
+		typeof window === 'undefined' ? undefined : sync
+	);
 	if (initialSync) edytor.document.attachSync(initialSync, { value: initialEdytorOptions.value });
 
-	let offRefused: (() => void) | undefined;
 	onMount(() => {
 		const { document } = edytor;
 		// An editable view without a provider decides an injected pending
 		// document only when no sibling's provider is in flight, and never
 		// over a refusal.
-		const refusal = document.syncRefusal;
-		if (!initialEdytorOptions.readonly && !initialSync && !document.syncPending && !refusal) {
+		if (
+			!initialEdytorOptions.readonly &&
+			!initialSync &&
+			!document.syncPending &&
+			!document.syncRefusal
+		) {
 			document.sync(initialEdytorOptions.value);
-		}
-		// Subscribe first, then replay the standing refusal isolated like the
-		// later ones: a throwing callback still hears the next refusal.
-		offRefused = document.onSyncRefused((next) => {
-			onSyncRefused?.(next);
-			// A re-seed (`4410`): a view that owns its document builds itself again on a new one.
-			if (next.code === CLOSE.reseeded && !edytorDocument) rebuild?.();
-		});
-		if (refusal) {
-			try {
-				onSyncRefused?.(refusal);
-			} catch (error) {
-				console.error('[edytor] onSyncRefused failed; continuing', error);
-			}
 		}
 	});
 
@@ -306,20 +186,11 @@
 	// `onDestroy` also runs after a server render: a view-owned document
 	// (and its awareness timer) must not outlive the request.
 	onDestroy(() => {
-		offRefused?.();
 		edytor.destroy();
 	});
 
 	$effect(() => {
 		edytor.readonly = readonly;
-	});
-	$effect(() => {
-		edytor.presence.throttle = presence?.throttle ?? DEFAULT_PRESENCE_THROTTLE;
-		edytor.presence.share = presence?.share ?? 'caret';
-	});
-	// A readonly change shows or hides chrome: the overlay repositions it.
-	$effect(() => {
-		void edytor.readonly;
 		edytor.overlay.invalidate();
 	});
 
@@ -339,43 +210,25 @@
 	$effect.pre(edytor.projector.pre);
 	$effect(edytor.surface.post);
 	$effect(edytor.projector.post);
-
-	/**
-	 * The root's browser hints, several of them unknown to Svelte's element
-	 * types; one left unset is absent (a guessed default would override the
-	 * browser's own choice).
-	 */
-	const browserAttributes = (node: HTMLElement, attributes: Record<string, unknown>) => {
-		const apply = (next: Record<string, unknown>) => {
-			for (const [name, value] of Object.entries(next))
-				if (value === undefined) node.removeAttribute(name);
-				else node.setAttribute(name, String(value));
-		};
-		apply(attributes);
-		return { update: apply };
-	};
 </script>
 
 {#if edytor.synced}
 	<!-- The editing host is focusable (contenteditable): no tabindex of its own. -->
-	<!-- svelte-ignore a11y_aria_activedescendant_has_tabindex -->
 	<!-- `selectstart`, fired before a drag-selection begins, keeps one from starting on
 	non-editable chrome (a press there is the press's: `events/onFocus.ts`). -->
 	<div
 		class={className}
 		use:edytor.attach
 		onselectstart={edytor.selection.pointer.onSelectStart}
-		use:browserAttributes={{
+		{...{
 			spellcheck,
 			autocorrect,
 			autocomplete,
 			autocapitalize,
-			// Selected blocks (a tapped image) open no virtual keyboard; the
-			// focus stays, so a hardware keyboard's keys still act on them.
 			inputmode: blocks ? 'none' : inputmode,
 			enterkeyhint
-		}}
-		data-edytor
+		} as Record<string, unknown>}
+		data-edytor=""
 		data-edytor-selection={blocks ? 'blocks' : undefined}
 		contenteditable={!readonly}
 		role="textbox"

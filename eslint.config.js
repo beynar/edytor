@@ -33,13 +33,15 @@ const WORKER_SAFE = [
 	'src/lib/crdt/**/*.{js,ts}',
 	'src/lib/cloudflare/**/*.ts',
 	'src/lib/utils/json.ts',
+	'src/lib/utils/dataPatch.ts',
+	'src/lib/utils/pageLeave.ts',
 	'src/lib/utils.ts',
 	'src/lib/constants.ts'
 ];
 const WORKER_SAFE_FILES = [
 	/^crdt\//,
 	/^cloudflare\//,
-	/^utils\/json\.[jt]s$/,
+	/^utils\/(json|dataPatch|pageLeave)\.[jt]s$/,
 	/^utils\.[jt]s$/,
 	/^constants\.[jt]s$/
 ];
@@ -190,8 +192,9 @@ const HOST_WRITERS = [
 	'src/lib/surface/observer.svelte.ts',
 	'src/lib/surface/attributes.ts',
 	'src/lib/surface/overlay.ts',
-	// The drop indicator draws in the overlay's layer, as chrome does.
-	'src/lib/dnd/dropIndicator.ts',
+	// The drop indicator draws in the overlay's layer, and pragmatic owns drag handle/preview DOM.
+	'src/lib/dnd/placement.ts',
+	'src/lib/dnd/pragmatic.ts',
 	'src/lib/plugins/**',
 	'src/lib/collaboration/**'
 ];
@@ -234,8 +237,6 @@ const repoConfig = [
 			'pnpm-lock.yaml',
 			'test-results/**',
 			'yarn.lock',
-			// the forked drag and drop is upstream's code as written (UPSTREAM.md)
-			'src/lib/dnd/vendor/**',
 			// the vendored upstream test suite is not held to repo lint rules
 			// (the vendored SOURCE is linted by the Worker-safe block only)
 			'vendor-tests/**',

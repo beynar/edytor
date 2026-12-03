@@ -128,6 +128,8 @@ const ICONS: Record<string, string> = {
 	'block.table': table('M2.5 8h15M2.5 12.3h15M7.5 3.5v13M12.5 3.5v13'),
 	'table.header-row': table('M2.5 8h15', 'M3 4h14v4H3z'),
 	'table.header-column': table('M7.5 3.5v13', 'M3 4h4.5v12H3z'),
+	'table.full-width': table('M5.5 10h9M7.5 8l-2 2 2 2M12.5 8l2 2-2 2'),
+	'table.distribute-columns': table('M7.5 3.5v13M12.5 3.5v13'),
 	'table.left': arrow(-90),
 	'table.right': arrow(90),
 	'columns.2': columns(2),

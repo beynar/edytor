@@ -1,8 +1,3 @@
-/**
- * The index's module-level helpers: the facets a changed attr enters
- * through, payload reads, run equality, the role shape a retype compares,
- * and the self-check switch.
- */
 import { cloneJsonSafe } from '../../../utils/json.js';
 import type { EngineNode } from '../../engine-api.js';
 import type { BlockId, BlockRec } from '../../placement/model.js';
@@ -16,7 +11,6 @@ import { getOr } from '../../../utils.js';
  * every other facet is named by the block attr it entered through.
  */
 export const ENTRY_FACET = '';
-
 /** The facet name of a write to a block's `content` attr itself (a streamless block's own text). */
 export const CONTENT_ATTR = '#content';
 /**
@@ -36,17 +30,16 @@ export const DATA_SEQ_FACET = '#data';
  */
 export type Facet = 'content' | 'structure' | 'seq' | 'meta' | 'ignore';
 
-export const facetOf = (attr: string): Facet => {
-	if (attr === CONTENT) return 'content';
-	if (attr === SEQ_FACET) return 'seq';
-	if (attr === DATA_SEQ_FACET) return 'ignore';
-	if (attr === ID || attr === TYPE || attr === DATA || attr.startsWith(DATA_LEAF_PREFIX))
-		return 'meta';
-	// The `l` lastChangedBy stamp is attribution bookkeeping only.
-	if (attr === LAST_CHANGED_ATTR) return 'ignore';
-	// `claims`, `n`, `#content`, delete marks and unknown attrs.
-	return 'structure';
-};
+export const facetOf = (attr: string): Facet =>
+	attr === CONTENT
+		? 'content'
+		: attr === SEQ_FACET
+			? 'seq'
+			: attr === DATA_SEQ_FACET || attr === LAST_CHANGED_ATTR
+				? 'ignore'
+				: attr === ID || attr === TYPE || attr === DATA || attr.startsWith(DATA_LEAF_PREFIX)
+					? 'meta'
+					: 'structure';
 
 /** A record's `data` as the projection publishes it: a total JSON clone, `undefined` when absent. */
 export const dataOf = (rec: BlockRec): Record<string, unknown> | undefined =>
@@ -58,17 +51,14 @@ export const typeAttr = (node: EngineNode): string => {
 	return typeof type === 'string' ? type : 'unknown';
 };
 
-export const runEquals = (a: ContentRun, b: ContentRun): boolean => {
-	if (a === b) return true;
-	if (a.kind !== b.kind) return false;
-	if (a.kind === 'text' && b.kind === 'text') {
-		return a.text === b.text && a.marks === b.marks;
-	}
-	if (a.kind === 'inline' && b.kind === 'inline') {
-		return a.id === b.id && a.type === b.type && a.data === b.data;
-	}
-	return false;
-};
+export const runEquals = (a: ContentRun, b: ContentRun): boolean =>
+	a === b ||
+	(a.kind === b.kind &&
+		(a.kind === 'text'
+			? a.text === (b as typeof a).text && a.marks === (b as typeof a).marks
+			: a.id === (b as typeof a).id &&
+				a.type === (b as typeof a).type &&
+				a.data === (b as typeof a).data));
 
 /** Shared empty snapshot — returned for absent/hidden blocks. */
 export const EMPTY_RUNS = Object.freeze([]) as readonly ContentRun[];
@@ -81,7 +71,6 @@ export const EMPTY_IDS = Object.freeze([]) as readonly BlockId[];
  * change to one of them invalidates the display.
  */
 export type Deps = { texts: Set<BlockId>; lists: Set<BlockId> };
-
 export type Cached = { runs: readonly ContentRun[]; deps: Deps };
 
 /**
@@ -123,14 +112,13 @@ export const indexChecks: { on: boolean; of?: (facts: IndexFacts) => SelfChecks 
 
 /** Add `value` to `key`'s set in `index`. */
 export const addTo = <K, V>(index: Map<K, Set<V>>, key: K, value: V): void => {
-	const set = getOr(index, key, () => new Set());
-	set.add(value);
+	getOr(index, key, () => new Set()).add(value);
 };
+
 /** Remove `value` from `key`'s set in `index` (the set goes once empty). */
 export const dropFrom = <K, V>(index: Map<K, Set<V>>, key: K, value: V): void => {
 	const set = index.get(key);
-	set?.delete(value);
-	if (set?.size === 0) index.delete(key);
+	if (set && set.delete(value) && !set.size) index.delete(key);
 };
 
 /** A total JSON key of `v` (what the report and the self-checks compare). */

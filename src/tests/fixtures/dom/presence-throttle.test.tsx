@@ -38,8 +38,8 @@ const caret = (edytor: Edytor, block: number, offset: number) =>
 
 /** A view; `throttle` set (the rows of other rules publish every change: `0`). */
 const mount = async (throttle?: number) => {
-	const view = await renderDomEdytor(input, { autoSelectFixture: false });
-	if (throttle !== undefined) view.edytor.presence.throttle = throttle;
+	const view = await renderDomEdytor(input, { autoSelectFixture: false, presence: {} });
+	if (throttle !== undefined) view.edytor.presence!.throttle = throttle;
 	const writes = vi.spyOn(view.edytor.awareness, 'setLocalState');
 	return { ...view, writes };
 };
@@ -48,7 +48,7 @@ describe('presence throttle', () => {
 	it('a view throttles its presence writes to one per 50 ms by default (P9)', async () => {
 		const { edytor, writes } = await mount();
 		expect(DEFAULT_PRESENCE_THROTTLE).toBe(50);
-		expect(edytor.presence.throttle).toBe(50);
+		expect(edytor.presence!.throttle).toBe(50);
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		caret(edytor, 0, 1);
 		caret(edytor, 0, 2);
@@ -59,7 +59,7 @@ describe('presence throttle', () => {
 		const [entry] = entries(edytor);
 		expect(entry!.start).toEqual((edytor.selection.value as { anchor: unknown }).anchor);
 		// `0` publishes every change at once.
-		edytor.presence.throttle = 0;
+		edytor.presence!.throttle = 0;
 		caret(edytor, 0, 4);
 		caret(edytor, 0, 5);
 		expect(writes).toHaveBeenCalledTimes(4);
@@ -68,7 +68,7 @@ describe('presence throttle', () => {
 	it('the first write goes at once; writes within the window collapse into one trailing write of the newest', async () => {
 		const { edytor, writes } = await mount();
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-		edytor.presence.throttle = 200;
+		edytor.presence!.throttle = 200;
 
 		caret(edytor, 0, 1);
 		expect(writes).toHaveBeenCalledTimes(1);
@@ -92,7 +92,7 @@ describe('presence throttle', () => {
 	it('a view destroyed with a write pending clears its entry and never writes again', async () => {
 		const { edytor, writes, unmount } = await mount();
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-		edytor.presence.throttle = 200;
+		edytor.presence!.throttle = 200;
 		caret(edytor, 0, 1);
 		caret(edytor, 0, 2);
 		unmount();
@@ -104,7 +104,7 @@ describe('presence throttle', () => {
 
 	it('no throttle (`0`) writes every change at once', async () => {
 		const { edytor, writes } = await mount(0);
-		expect(edytor.presence.throttle).toBe(0);
+		expect(edytor.presence!.throttle).toBe(0);
 		caret(edytor, 0, 1);
 		caret(edytor, 0, 2);
 		expect(writes).toHaveBeenCalledTimes(2);
@@ -114,7 +114,7 @@ describe('presence throttle', () => {
 describe("presence share: 'block'", () => {
 	it('publishes the focused block only; moving inside it publishes nothing', async () => {
 		const { edytor, writes } = await mount(0);
-		edytor.presence.share = 'block';
+		edytor.presence!.share = 'block';
 		const [first, second] = edytor.root!.children.map((block) => block.id);
 
 		caret(edytor, 0, 2);
@@ -129,7 +129,7 @@ describe("presence share: 'block'", () => {
 
 	it('a range across blocks publishes the block holding its focus', async () => {
 		const { edytor } = await mount(0);
-		edytor.presence.share = 'block';
+		edytor.presence!.share = 'block';
 		const [first, second] = edytor.root!.children;
 		edytor.selection.selectText(first!.firstText!, 2, second!.firstText!, 3);
 		expect(entries(edytor).map(strip)).toEqual([{ blocks: [second!.id] }]);
@@ -141,7 +141,7 @@ describe("presence share: 'block'", () => {
 		const { edytor } = await mount(0);
 		caret(edytor, 0, 2);
 		expect(entries(edytor)).toHaveLength(1);
-		edytor.presence.share = 'none';
+		edytor.presence!.share = 'none';
 		expect(entries(edytor)).toEqual([]);
 		caret(edytor, 0, 4);
 		expect(entries(edytor)).toEqual([]);

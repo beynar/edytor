@@ -1,6 +1,5 @@
 import type { Block } from '$lib/block/block.svelte.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
-import type { OpResult } from '$lib/crdt/edytor-doc.js';
 
 /**
  * Where a move places the blocks relative to its target: `before`, `after`,
@@ -9,12 +8,6 @@ import type { OpResult } from '$lib/crdt/edytor-doc.js';
  * the target is in, else a new layout wrapping the target).
  */
 export type BlockMovePosition = 'before' | 'after' | 'inside' | 'left' | 'right';
-
-/** The positions that place the blocks beside the target, in a layout. */
-const BESIDE: readonly BlockMovePosition[] = ['left', 'right'];
-const isBeside = (position: BlockMovePosition): position is 'left' | 'right' =>
-	BESIDE.includes(position);
-
 /**
  * One relative step: `up`/`down` pass the previous/next sibling, never
  * entering its children, and past the first/last sibling leave the parent
@@ -24,34 +17,34 @@ const isBeside = (position: BlockMovePosition): position is 'left' | 'right' =>
  * children (the document's outdent, `unNestBlocks`).
  */
 export type BlockMoveDirection = 'up' | 'down' | 'in' | 'out';
-
 export type BlockMoveRequest = {
 	/** Blocks are placed in this order (a relative step keeps document order). */
 	blocks: Block[];
 } & ({ target: Block; position: BlockMovePosition } | { direction: BlockMoveDirection });
 
+const isBeside = (p: BlockMovePosition): p is 'left' | 'right' => p === 'left' || p === 'right';
+const POSITIONS: readonly BlockMovePosition[] = ['before', 'after', 'inside', 'left', 'right'];
+
 /** A relative step as its (target, position); a group must be siblings. */
-const placement = (edytor: Edytor, request: BlockMoveRequest) => {
-	if (!('direction' in request)) return request;
-	const blocks = request.blocks.toSorted(edytor.compareBlocks);
+const placement = (edytor: Edytor, req: BlockMoveRequest) => {
+	if (!('direction' in req)) return req;
+	const blocks = req.blocks.toSorted(edytor.compareBlocks);
 	const [first, last] = [blocks[0], blocks.at(-1)!];
 	const parent = first?.parent;
-	if (!parent || blocks.some((block) => block.parent !== parent)) return null;
+	if (!parent || blocks.some((b) => b.parent !== parent)) return null;
 	const outer = parent.isRoot ? null : parent;
-	// Past a column's first or last block the step leaves its layout, the
-	// keyboard's way out of a column (nothing but a column sits in a layout).
 	const leaves = outer && edytor.facade.isLayoutItem(outer.id) ? outer.parent : outer;
 	const beyond = leaves?.isRoot ? null : leaves;
-	const step = {
-		up: [first.previousBlock ?? beyond, 'before'],
-		down: [last.nextBlock ?? beyond, 'after'],
-		in: [first.previousBlock, 'inside'],
-		out: [outer, 'after']
-	}[request.direction] as [Block | null | undefined, BlockMovePosition] | undefined;
+	const step = (
+		{
+			up: [first.previousBlock ?? beyond, 'before'],
+			down: [last.nextBlock ?? beyond, 'after'],
+			in: [first.previousBlock, 'inside'],
+			out: [outer, 'after']
+		} as Record<string, [Block | null | undefined, BlockMovePosition]>
+	)[req.direction];
 	return step?.[0] ? { blocks, target: step[0], position: step[1] } : null;
 };
-
-const POSITIONS: readonly BlockMovePosition[] = ['before', 'after', 'inside', ...BESIDE];
 
 /**
  * The view's nesting rule (`allowNesting`, off by default): whether a user
@@ -69,7 +62,7 @@ export const nestsInto = (edytor: Edytor, parent: Block, blocks: readonly Block[
 	parent.isContainer ||
 	!!parent.definition.container ||
 	edytor.facade.isIsland(parent.id) ||
-	(blocks.length > 0 && blocks.every((block) => block.parent === parent));
+	(blocks.length > 0 && blocks.every((b) => b.parent === parent));
 
 /**
  * The document write a move request is, or `null` when refused: a
@@ -79,30 +72,27 @@ export const nestsInto = (edytor: Edytor, parent: Block, blocks: readonly Block[
  * there: a paragraph outdented into a list is its item; `left`/`right` ask
  * the beside plan, `placeBeside`). Extensions may still veto it.
  */
-const destination = (edytor: Edytor, request: BlockMoveRequest) => {
-	const move = placement(edytor, request);
-	if (!move || edytor.readonly || !POSITIONS.includes(move.position)) return null;
-	const { blocks, target, position } = move;
-	const ids = blocks.map((block) => block.id);
+const destination = (edytor: Edytor, req: BlockMoveRequest) => {
+	const m = placement(edytor, req);
+	if (!m || edytor.readonly || !POSITIONS.includes(m.position)) return null;
+	const { blocks, target, position } = m;
+	const ids = blocks.map((b) => b.id);
 	if (
 		target.edytor !== edytor ||
 		!target.isInTree ||
 		target.isRoot ||
-		blocks.some((block) => block.edytor !== edytor || block === target)
+		blocks.some((b) => b.edytor !== edytor || b === target)
 	)
 		return null;
-	// Beside: the document resolves the target (its outermost block below the
-	// root or a column) and owns every refusal (fits, its own subtree).
-	if (isBeside(position)) {
+	if (isBeside(position))
 		return 'writes' in edytor.facade.prepare.placeBeside(ids, target.id, position)
 			? { blocks, write: () => edytor.placeBeside(ids, target.id, position) }
 			: null;
-	}
-	// Inside a container they are no items of: under its last item (Tab after a list).
-	const nest = () => edytor.idToBlock.get(edytor.facade.nestParent(ids, target.id));
-	const parent = position === 'inside' ? (nest() ?? target) : target.parent;
-	// The outdent plan: the siblings after the last block follow it.
-	if ('direction' in request && request.direction === 'out')
+	const parent =
+		position === 'inside'
+			? (edytor.idToBlock.get(edytor.facade.nestParent(ids, target.id)) ?? target)
+			: target.parent;
+	if ('direction' in req && req.direction === 'out')
 		return 'writes' in edytor.facade.prepare.unNestBlocks(ids)
 			? { blocks, write: () => edytor.unNestBlocks(ids) }
 			: null;
@@ -111,8 +101,7 @@ const destination = (edytor: Edytor, request: BlockMoveRequest) => {
 		return null;
 	const at =
 		position === 'inside' ? parent.children.length : target.index + (position === 'after' ? 1 : 0);
-	// The document counts the destination's children without the moved blocks.
-	const index = at - blocks.filter((block) => block.parent === parent && block.index < at).length;
+	const index = at - blocks.filter((b) => b.parent === parent && b.index < at).length;
 	return { blocks, write: () => edytor.moveBlocks(ids, { parent: to!, index }) };
 };
 
@@ -122,22 +111,34 @@ const destination = (edytor: Edytor, request: BlockMoveRequest) => {
  * Shift+Tab do, so the step never reorders the text. Any
  * other request is one part.
  */
-const parts = (edytor: Edytor, request: BlockMoveRequest): BlockMoveRequest[] => {
-	if (!('direction' in request) || !['in', 'out'].includes(request.direction)) return [request];
-	const { blocks, direction } = request;
-	if (blocks.some((block) => block.parent !== blocks[0]!.parent)) return [request];
+const parts = (edytor: Edytor, req: BlockMoveRequest): BlockMoveRequest[] => {
+	if (!('direction' in req) || (req.direction !== 'in' && req.direction !== 'out')) return [req];
+	const { blocks, direction } = req;
+	if (blocks.some((b) => b.parent !== blocks[0]!.parent)) return [req];
 	const runs: Block[][] = [];
-	for (const block of [...new Set(blocks)].toSorted(edytor.compareBlocks)) {
-		const run = runs.at(-1);
-		if (run?.at(-1)!.nextBlock === block) run.push(block);
-		else runs.push([block]);
+	for (const b of [...new Set(blocks)].toSorted(edytor.compareBlocks)) {
+		const r = runs.at(-1);
+		if (r?.at(-1)!.nextBlock === b) r.push(b);
+		else runs.push([b]);
 	}
 	return runs.map((run) => ({ blocks: run, direction }));
 };
 
 /** Whether the move is allowed: for runs (`parts`), whether one of them may move. */
 export const canMove = (edytor: Edytor, request: BlockMoveRequest): boolean =>
-	parts(edytor, request).some((part) => destination(edytor, part) !== null);
+	parts(edytor, request).some((p) => destination(edytor, p) !== null);
+
+const place = (edytor: Edytor, req: BlockMoveRequest): Block[] => {
+	const m = destination(edytor, req);
+	if (!m) {
+		edytor.dispatcher.record({
+			operation: 'moveBlocks',
+			status: req.blocks.length ? 'refused' : 'noop'
+		});
+		return [];
+	}
+	return m.write().status === 'applied' ? m.blocks : [];
+};
 
 /**
  * One move: the document's `moveBlocks`, an `out` step's outdent
@@ -153,25 +154,10 @@ export const move = (edytor: Edytor, request: BlockMoveRequest): Block[] => {
 	const runs = parts(edytor, request);
 	const moved =
 		runs.length > 1
-			? edytor.dispatcher
-					.each('moveBlocks', runs, (run) => place(edytor, run))
-					.flatMap((moved) => moved ?? [])
+			? edytor.dispatcher.each('moveBlocks', runs, (r) => place(edytor, r)).flatMap((m) => m ?? [])
 			: place(edytor, runs[0] ?? request);
-	// Said to assistive technology: what moved, and where (`session/announcer`).
 	edytor.announcer.moved(request, moved);
 	return moved;
-};
-
-const place = (edytor: Edytor, request: BlockMoveRequest): Block[] => {
-	const move = destination(edytor, request);
-	if (!move) {
-		// Refused before any command ran: `last` still reports it (commands#results).
-		const status = request.blocks.length ? 'refused' : 'noop';
-		edytor.dispatcher.record({ operation: 'moveBlocks', status });
-		return [];
-	}
-	const result: OpResult = move.write();
-	return result.status === 'applied' ? move.blocks : [];
 };
 
 /** A new block a drop places (`placeNew`): its kind, and its id when the caller names it. */
@@ -195,15 +181,14 @@ export const canPlaceNew = (
 	if (edytor.readonly || !kinds.length || !target.isInTree || target.isRoot) return false;
 	if (!POSITIONS.includes(position) || facade.insideIsland(target.id)) return false;
 	if (isBeside(position))
-		return (
-			[...edytor.blocks.values()].some((definition) => definition.layout) &&
-			!facade.isIsland(target.id)
-		);
+		return [...edytor.blocks.values()].some((d) => d.layout) && !facade.isIsland(target.id);
 	const parent = position === 'inside' ? target : target.parent;
 	if (!parent || !nestsInto(edytor, parent)) return false;
 	const to = parent.isRoot ? null : parent.id;
-	if (to !== null && (facade.isVoid(to) || facade.isIsland(to))) return false;
-	return kinds.every((kind) => facade.fits(to, kind));
+	return (
+		!(to !== null && (facade.isVoid(to) || facade.isIsland(to))) &&
+		kinds.every((k) => facade.fits(to, k))
+	);
 };
 
 /**
@@ -219,12 +204,19 @@ export const placeNew = (
 	target: Block,
 	position: BlockMovePosition
 ): string[] => {
-	const kinds = blocks.map((block) => block.type);
-	if (!canPlaceNew(edytor, kinds, target, position)) return [];
+	if (
+		!canPlaceNew(
+			edytor,
+			blocks.map((b) => b.type),
+			target,
+			position
+		)
+	)
+		return [];
 	const beside = isBeside(position);
 	const at = beside ? (edytor.idToBlock.get(edytor.facade.besideAt(target.id)) ?? target) : target;
 	const parent = position === 'inside' ? target : at.parent;
-	const destination =
+	const dest =
 		position === 'inside'
 			? { parent: target.id, index: target.children.length }
 			: {
@@ -233,12 +225,11 @@ export const placeNew = (
 				};
 	return edytor.transact((): string[] => {
 		const { ids } = edytor.insertBlocks(
-			destination,
-			blocks.map((block) => ({ ...block }))
+			dest,
+			blocks.map((b) => ({ ...b }))
 		);
 		if (!beside || !ids.length) return [...ids];
-		const placed = ids.flatMap((id) => edytor.idToBlock.get(id) ?? []);
-		move(edytor, { blocks: placed, target, position });
+		move(edytor, { blocks: ids.flatMap((id) => edytor.idToBlock.get(id) ?? []), target, position });
 		return [...ids];
 	});
 };

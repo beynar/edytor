@@ -33,7 +33,7 @@ is no longer a dependency of any kind: `tests/packed-consumer/smoke.js` and
 ## Layout
 
 ```text
-src/        upstream src/, plus patches YP1 (import specifiers), YP4, YP5, YP7, YP8 (pruning), YP9–YP15, YP16 (no delta layer), YP17 (one update encoding), YP18 (no undo manager), YP19 (only what edytor calls), YP20 (hold records), YP21 (claim items), YP22 (move records), YP23 (a block set's trim), YP24 (a string table per update), YP25 (paired marks written in parts), YP26 (a client table per update), YP27 (the parent kind in the info byte), YP28 (large integers in content values), YP29 (a collected mark or claim keeps its class), YP30 (a transaction's `beforeCommit`), YP31 (a hold inside a nested node holds nothing), YP32 (a delete that proposes), YP33 (one transaction log) and YP34 (an update read at an earlier state)
+src/        upstream src/, plus patches YP1 (import specifiers), YP4, YP5, YP7, YP8 (pruning), YP9–YP15, YP16 (no delta layer), YP17 (one update encoding), YP18 (no undo manager), YP19 (only what edytor calls), YP20 (hold records), YP21 (claim items), YP22 (move records), YP23 (a block set's trim), YP24 (a string table per update), YP25 (paired marks written in parts), YP26 (a client table per update), YP27 (the parent kind in the info byte), YP28 (large integers in content values), YP29 (a collected mark or claim keeps its class), YP30 (a transaction's `beforeCommit`), YP31 (a hold inside a nested node holds nothing), YP32 (a delete that proposes), YP33 (one transaction log), YP34 (an update read at an earlier state) and YP35 (compact codec/cursor/struct unification and native runtime primitives)
 global.d.ts upstream global.d.ts, plus patches YP1, YP8 and YP19
 dts/        generated TypeScript declarations (not upstream source — see below)
 LICENSE     upstream MIT license, verbatim
@@ -1693,6 +1693,27 @@ engine object does not hold it).
 Oracle: `src/tests/crdt/yp34-clip.test.ts` (an update read at an earlier
 state, its later deletes left out; a run cut at the state vector), the
 re-seed rows (`src/tests/crdt/reseed/`), the upstream suite unchanged.
+
+### YP35 — Trim unused engine surface and compact core loops
+
+Reason: Remove unused subdoc/GC/snapshot helpers and compact hot loops across
+`Doc.js`, `Item.js`, `StructStore.js`, `UpdateEncoder.js`, `UpdateDecoder.js`,
+and `ynode.js` with zero feature or performance loss.
+
+### YP36 — Zero-dependency binary codec (`bin.js`) and single-stream `UPDATE_ENCODING = 2`
+
+Reason: Eliminate the `lib0-v14` runtime dependency from the vendored engine
+and CRDT protocol layers, and replace the multi-stream `UpdateEncoderV2` /
+`UpdateDecoderV2` with a compact single-stream codec (`UPDATE_ENCODING = 2`,
+schema v12) using a shared string/client table and zero-dep `utils/bin.js`.
+
+Patch:
+- `utils/bin.js` — self-contained binary encoder/decoder, varint/string/any
+  codecs, observable, and helper utilities replacing all `lib0-v14/*` imports
+  in `src/lib/crdt/vendor/yjs/src/`.
+- `utils/UpdateEncoder.js`, `utils/UpdateDecoder.js`, `utils/encoding.js` —
+  single-stream `UPDATE_ENCODING = 2` format (`applyUpdate` ~32% faster on
+  `bench:scale`, smaller bundle with zero `lib0-v14` bytes).
 
 ## Generated declarations (`dts/`)
 

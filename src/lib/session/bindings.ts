@@ -1,10 +1,3 @@
-/**
- * The built-in key bindings, as rows of the
- * keymap: history, the select-all ladder, block-selection keys, Tab and
- * Shift+Tab, selection deletes, and the macOS Emacs table. They come last in
- * the keymap's precedence: the consumer's and every extension's bindings of
- * a chord run first.
- */
 import type { Edytor } from '$lib/edytor.svelte.js';
 import { blockSelection } from './selection.js';
 import type { Text } from '$lib/text/text.svelte.js';
@@ -40,8 +33,6 @@ export const replaceSelectedAtom = (edytor: Edytor, value = '') => {
 	const { parent } = selected;
 	const index = parent.content.indexOf(selected);
 	if (index === -1) return true;
-	// The text before the atom (a block's content starts with a text): the
-	// removal joins the text after the atom to it.
 	const text = parent.content[index - 1] as Text;
 	const offset = text.length;
 	edytor.removeInline(parent.id, selected.id);
@@ -55,16 +46,15 @@ const owned = ({ selection }: Edytor) =>
 	selection.selectedBlocks.size > 0 || selection.inlineBlockDeletionTarget !== null;
 
 const history =
-	(direction: 'undo' | 'redo'): HotKey =>
+	(dir: 'undo' | 'redo'): HotKey =>
 	({ edytor, prevent }) =>
-		prevent(() => (direction === 'undo' ? edytor.historyUndo() : edytor.historyRedo()));
+		prevent(() => (dir === 'undo' ? edytor.historyUndo() : edytor.historyRedo()));
 
 /**
  * Block-selection keys walk the document order with the island seal,
  * past a collapsed toggle's hidden body.
  */
 const SEALED = { sealed: true } as const;
-
 /**
  * The next block a block-selection key steps onto: the next shown block in
  * document order (`shown`, sealed), past a layout and its columns, which show
@@ -110,12 +100,18 @@ const extend =
 		const members = [...selection.selectedBlocks];
 		if (!members.length) {
 			stayWithoutTarget(edytor, prevent);
-			if ((dir > 0 && voidAfter(edytor)) || extendVertically(edytor, dir)) prevent();
+			const { start, isCollapsed, isAtEndOfText } = selection.projection;
+			const block =
+				dir > 0 && isCollapsed && isAtEndOfText && start && edytor.idToBlock.get(start.block);
+			const next = block ? shown(block, 'blockAfter') : null;
+			if (next?.definition.void) {
+				selection.select(blockSelection([next.id]));
+				prevent();
+			} else if (extendVertically(edytor, dir)) prevent();
 			return;
 		}
 		prevent(() => {
-			const { value } = selection;
-			const ids = value.kind === 'blocks' ? value.ids : [];
+			const ids = selection.value.kind === 'blocks' ? selection.value.ids : [];
 			const focus = members.at(-1)!;
 			if (Math.sign(edytor.compareBlocks(focus, members[0]!)) === -dir)
 				return selection.select(blockSelection(ids.filter((id) => id !== focus.id)));
@@ -124,33 +120,6 @@ const extend =
 			if (next && !ids.includes(next.id)) selection.select(blockSelection([...ids, next.id]));
 		});
 	};
-
-/** A caret at the end of a text whose block a void follows selects that void. */
-const voidAfter = (edytor: Edytor) => {
-	const { start, isCollapsed, isAtEndOfText } = edytor.selection.projection;
-	const block = isCollapsed && isAtEndOfText && start && edytor.idToBlock.get(start.block);
-	const next = block ? shown(block, 'blockAfter') : null;
-	if (!next?.definition.void) return false;
-	edytor.selection.select(blockSelection([next.id]));
-	return true;
-};
-
-/**
- * Move `blocks` one level, one group of siblings at a time (Notion: over
- * several nesting levels, each group that can move does, a vetoed one too:
- * `dispatcher.each`), as one undo step. A block inside another of them
- * moves with it; `edytor.move` moves siblings with an unselected block
- * between them apart, so no key reorders the text. Answers
- * the moved blocks.
- */
-const moveRoots = (edytor: Edytor, blocks: Block[], direction: 'in' | 'out') => {
-	const groups = new Map<Block | undefined, Block[]>();
-	for (const block of outermost(blocks).toSorted(edytor.compareBlocks))
-		groups.set(block.parent, [...(groups.get(block.parent) ?? []), block]);
-	return edytor.dispatcher
-		.each('moveBlocks', [...groups.values()], (group) => edytor.move({ blocks: group, direction }))
-		.flatMap((moved) => moved ?? []);
-};
 
 /**
  * Tab / Shift+Tab, with `allowNesting`: nest or unnest the selected block, or the caret's block.
@@ -161,7 +130,6 @@ const moveRoots = (edytor: Edytor, blocks: Block[], direction: 'in' | 'out') => 
 const nest =
 	(operation: 'nestBlock' | 'unNestBlock'): HotKey =>
 	({ edytor, prevent }) =>
-		// Nesting off (`allowNesting`, the default): the key is not the editor's, the browser moves the focus on.
 		edytor.allowNesting &&
 		prevent(() => {
 			const { selection } = edytor;
@@ -169,14 +137,19 @@ const nest =
 			const direction = operation === 'nestBlock' ? 'in' : 'out';
 			const blocks = getSelectionBlocks(edytor);
 			if (blocks.length > 1) {
-				if (moveRoots(edytor, blocks, direction).length) selection.select(value);
+				const groups = new Map<Block | undefined, Block[]>();
+				for (const b of outermost(blocks).toSorted(edytor.compareBlocks))
+					groups.set(b.parent, [...(groups.get(b.parent) ?? []), b]);
+				const moved = edytor.dispatcher
+					.each('moveBlocks', [...groups.values()], (g) => edytor.move({ blocks: g, direction }))
+					.flatMap((m) => m ?? []);
+				if (moved.length) selection.select(value);
 				return;
 			}
 			const [selected] = selection.selectedBlocks;
 			const at = selection.textAt(selection.projection.start);
 			const block = selected ?? at?.text.parent;
 			if (!block) return;
-			// Into the block before it; the view's move reveals a closed toggle it lands in or that adopts.
 			const into = block.previousBlock;
 			if (operation === 'nestBlock' && !into)
 				return edytor.dispatcher.record({ operation, status: 'refused' });
@@ -211,64 +184,16 @@ const kill =
 			prevent(() => edytor.ports.input.runIntent(inputType(projection)));
 	};
 
-/**
- * A word or line delete chord (Alt, Mod or Ctrl with Backspace/Delete) over an
- * editor-owned selection deletes it as Backspace does; over text it stays the
- * browser's word or line delete. Firefox and WebKit announce no `beforeinput`
- * without a DOM range, so the chord is claimed at its keydown. Shift+Delete
- * is not one (the Windows cut).
- */
-const wordAndLineDeletes: Record<string, HotKey> = Object.fromEntries(
-	['alt', 'mod', 'ctrl'].flatMap((modifier) =>
-		['backspace', 'delete'].map((key) => [`${modifier}+${key}`, deleteSelection])
-	)
-);
-
-/**
- * macOS Emacs/Cocoa text bindings. Bare `ctrl+` chords only resolve on
- * Apple platforms (the keymap folds Ctrl into `mod` elsewhere), so the table
- * is platform-gated by the chord encoding; its motions (ctrl+a/e/b/f) are
- * navigation rows. Not bound: `ctrl+t` (no transpose operation) and `ctrl+y`
- * (no kill ring).
- */
-const emacs: Record<string, HotKey> = {
-	'ctrl+h': kill(() => 'deleteContentBackward'),
-	'ctrl+d': kill(() => 'deleteContentForward'),
-	// Kill-line deletes to the paragraph end; at the end it joins the next block.
-	'ctrl+k': kill((at) =>
-		at.isCollapsed && at.isAtEndOfBlock ? 'deleteContentForward' : 'deleteHardLineForward'
-	),
-	// Open-line: a soft break with the caret kept before it.
-	'ctrl+o': ({ edytor, prevent }) => {
-		if (owned(edytor) || !edytor.selection.textAt(edytor.selection.projection.start)) return;
-		prevent(() =>
-			edytor.dispatcher.run('insertBlocks', () =>
-				edytor.ports.input.insertLineBreak(intentSnapshot(edytor, 'insertLineBreak'), 'before')
-			)
-		);
-	},
-	'ctrl+p': arrowUp,
-	'ctrl+n': arrowDown
-};
-
 export const builtInBindings: Record<string, HotKey> = {
 	'mod+z': history('undo'),
 	'mod+shift+z': history('redo'),
-	// Ctrl+Y redo is the Windows/Linux convention; on Apple Cmd+Y is not redo.
-	'mod+y': (payload) => (payload.edytor.keymap.isMac ? undefined : history('redo')(payload)),
-	// Mod+Enter modifies each shown block it is in (Notion): a toggle opens or
-	// closes, a to-do checks (the rich-text plugin's binding, which flips the
-	// toggles among them too). It never edits text or structure, and it claims
-	// the key everywhere: a browser's own Ctrl+Enter is a paragraph break.
+	'mod+y': (p) => (p.edytor.keymap.isMac ? undefined : history('redo')(p)),
 	'mod+enter': ({ edytor, prevent }) => prevent(() => flipToggles(shownSelectionBlocks(edytor))),
-	// The select-all ladder: the block's text, then the block, then every block
-	// (at once with no selection at all, as Notion).
 	'mod+a': ({ edytor, prevent }) =>
 		prevent(() => {
 			const { selection, idToBlock } = edytor;
 			const { start, islandRoot, isAtStartOfBlock, isAtEndOfBlock } = selection.projection;
 			const block = selection.textAt(start)?.text.parent;
-			// Every block, nested ones included: a block selection is exactly its members.
 			if (block ? selection.selectedBlocks.size : selection.value.kind === 'none')
 				selection.select(blockSelection(edytor.facade.order().filter((id) => idToBlock.has(id))));
 			else if (block && isAtStartOfBlock && isAtEndOfBlock)
@@ -282,8 +207,6 @@ export const builtInBindings: Record<string, HotKey> = {
 	arrowdown: arrowDown,
 	tab: nest('nestBlock'),
 	'shift+tab': nest('unNestBlock'),
-	// Escape leaves a block selection for a shown line (`selectedBlocksExit`);
-	// voids with no line beside them stay selected.
 	escape: ({ edytor, prevent }) => {
 		if (!edytor.selection.selectedBlocks.size) return;
 		prevent(() => {
@@ -293,6 +216,24 @@ export const builtInBindings: Record<string, HotKey> = {
 	},
 	backspace: deleteSelection,
 	delete: deleteSelection,
-	...wordAndLineDeletes,
-	...emacs
+	...Object.fromEntries(
+		['alt', 'mod', 'ctrl'].flatMap((m) =>
+			['backspace', 'delete'].map((k) => [`${m}+${k}`, deleteSelection])
+		)
+	),
+	'ctrl+h': kill(() => 'deleteContentBackward'),
+	'ctrl+d': kill(() => 'deleteContentForward'),
+	'ctrl+k': kill((at) =>
+		at.isCollapsed && at.isAtEndOfBlock ? 'deleteContentForward' : 'deleteHardLineForward'
+	),
+	'ctrl+o': ({ edytor, prevent }) => {
+		if (owned(edytor) || !edytor.selection.textAt(edytor.selection.projection.start)) return;
+		prevent(() =>
+			edytor.dispatcher.run('insertBlocks', () =>
+				edytor.ports.input.insertLineBreak(intentSnapshot(edytor, 'insertLineBreak'), 'before')
+			)
+		);
+	},
+	'ctrl+p': arrowUp,
+	'ctrl+n': arrowDown
 };

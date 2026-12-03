@@ -1,4 +1,4 @@
-import { getContext, hasContext, mount, unmount, type Component } from 'svelte';
+import { getContext, hasContext, mount, unmount } from 'svelte';
 import { DEV } from 'esm-env';
 import { onBeforeInput } from './events/onBeforeInput.js';
 import { onCopy } from './events/onCopy.js';
@@ -12,14 +12,17 @@ import { attachPageHide } from './events/onPageHide.js';
 import { insertLineBreak, runIntent } from './events/beforeInputCommands.js';
 import { textPointAt } from './selection/selection.utils.js';
 import type { SessionPorts } from './session/ports.js';
-import { Attempts } from './session/attempt.js';
-import { Composition } from './session/composition.svelte.js';
-import { Suggestions, type SuggestionRange } from './session/suggestions.svelte.js';
+import { createAttempts } from './session/attempt.js';
+import { createComposition, type Composition } from './session/composition.svelte.js';
+import type { Suggestions, SuggestionsAt } from './session/suggestions.svelte.js';
 import { type JSONDoc } from '$lib/utils/json.js';
 import { onKeyDown } from '$lib/events/onKeyDown.js';
-import { EdytorSelection } from './selection/selection.svelte.js';
-import { Projector } from './surface/projector.svelte.js';
-import { SurfaceObserver } from './surface/observer.svelte.js';
+import {
+	createSelection,
+	type EdytorSelection,
+	type Projector
+} from './selection/selection.svelte.js';
+import { createSurfaceObserver, type SurfaceObserver } from './surface/observer.svelte.js';
 import { virtualLens, type ViewDoc } from './session/virtual.js';
 import {
 	createCells,
@@ -29,43 +32,32 @@ import {
 	type RenderDelta,
 	type Segment
 } from './surface/cells.js';
-import { Pin } from './surface/pin.svelte.js';
-import { Overlay } from './surface/overlay.js';
-import { Popups } from './surface/popups.svelte.js';
+import { createPin } from './surface/pin.svelte.js';
+import { createOverlay, type Overlay } from './surface/overlay.js';
+import { createPopups, type Popups } from './surface/popups.svelte.js';
 import { onOneLine } from './surface/lines.js';
-import { Announcer as AnnouncerState } from './session/announcer.svelte.js';
+import { createAnnouncer, type Announcer as AnnouncerState } from './session/announcer.svelte.js';
 import type { PartialLabels } from './labels.js';
 import Announcer from './components/Announcer.svelte';
-import RemoteSelections from './collaboration/RemoteSelections.svelte';
-import Ranges from './components/Ranges.svelte';
 import type { Block } from './block/block.svelte.js';
 import type { Text } from './text/text.svelte.js';
-import { Handles } from './session/handles.js';
-import { cleanups, id } from './utils.js';
-import { Y } from '$lib/crdt/engine.js';
-import { markName } from '$lib/crdt/text/marks.js';
-import { callEach } from '$lib/crdt/protocols/observable.js';
-import {
-	attachDocument,
-	SemanticConflictError,
-	type Awareness,
-	type DocChange,
-	type DocumentActor,
-	type EdytorDocument,
-	type OrderPolicy,
-	type YDoc,
-	type YUndoManager
+import { createHandles, type Handles } from './session/handles.js';
+import { callEach, cleanups, id } from './utils.js';
+import { createLocalDocument } from './local/document.js';
+import { SemanticConflictError } from '$lib/crdt/semantics.js';
+import type {
+	Awareness,
+	DocChange,
+	DocumentActor,
+	EdytorDocument,
+	OrderPolicy,
+	YDoc,
+	YUndoManager
 } from '$lib/crdt/index.js';
-import { whenDocumentReady } from '$lib/collaboration/documentSync.js';
-import {
-	mintPresenceKey,
-	PresenceWriter,
-	type PresenceOptions
-} from '$lib/collaboration/awarenessSelection.js';
+import type { PresenceWriter } from '$lib/collaboration/awarenessSelection.js';
 import { canMove, move, type BlockMoveRequest } from './session/moves.js';
 import type { DocumentWrites } from './crdt/operations.js';
-import { SUGGEST_ROOT } from './crdt/schema.js';
-import { asEngineDoc } from './crdt/structs.js';
+import type { Flow } from './crdt/flow.js';
 import type {
 	Plugin,
 	InitializedPlugin,
@@ -76,12 +68,17 @@ import type {
 	Placeholder
 } from './plugins.js';
 import { on } from 'svelte/events';
-import { Keymap, type HotKey, type HotKeyCombination } from './session/keymap.js';
+import {
+	createKeymap,
+	type HotKey,
+	type HotKeyCombination,
+	type Keymap
+} from './session/keymap.js';
 import { TRANSACTION } from './constants.js';
 import type { InlineBlock } from './block/inlineBlock.svelte.js';
-import { Dispatcher } from './session/commands.js';
-import { History } from './session/history.js';
-import { DataWrites } from './session/props.js';
+import { createDispatcher, type Dispatcher } from './session/commands.js';
+import { createHistory } from './session/history.js';
+import { createDataWrites, type DataWrites } from './session/props.js';
 import { kindCatalogue, kindCommand, UNKNOWN_KIND, type KindRow } from './kinds.js';
 import {
 	clearDomSelection,
@@ -91,8 +88,36 @@ import {
 	getDomSelectionSnapshot
 } from './selection/domSelection.js';
 
+const EMPTY_SUGGESTIONS_AT: SuggestionsAt = {
+	before: [],
+	after: [],
+	inside: [],
+	end: [],
+	replaced: false,
+	inPlace: false
+};
+const noSuggestions = (): never => {
+	throw new Error('Edytor: add createSuggestionsPlugin() to use edytor.suggestions.');
+};
+const noop = () => {};
+const emptySuggestions = (): Suggestions =>
+	({
+		revision: 0,
+		list: [],
+		get: noop,
+		add: noSuggestions,
+		clear: noop,
+		drop: noop,
+		prune: noop,
+		at: () => EMPTY_SUGGESTIONS_AT,
+		around: <T>(ids: readonly T[]) => ids,
+		replacedMark: () => null,
+		accept: () => ({ status: 'refused' }),
+		resolve: noSuggestions
+	}) as unknown as Suggestions;
 /** A consumer that is set (a prop or a plugin hook left out is `undefined`). */
 const isListener = <F>(listener: F | undefined): listener is F => listener !== undefined;
+let presenceKeys = 0;
 
 export type EdytorOptions = {
 	readonly?: boolean;
@@ -115,12 +140,12 @@ export type EdytorOptions = {
 	 * resources. When absent the view owns a fresh one.
 	 */
 	document?: EdytorDocument;
+	/** @internal `CollaborativeEdytorSession` hands ownership of its created document to the view. */
+	ownDocument?: boolean;
 	/** The local author of a view-owned document (with `document`, set it there). */
 	actor?: DocumentActor;
 	/** A view-owned document's `requireHydration` (with `document`, set it there). */
 	requireHydration?: boolean;
-	/** What this view shares of its selection with peers, and how often (`edytor.presence`). */
-	presence?: PresenceOptions;
 	sync?: boolean;
 	value?: JSONDoc;
 	/**
@@ -168,6 +193,11 @@ const define = <T extends object>(into: Map<string, T>, definitions: object = {}
 		});
 };
 
+const markName = (key: string): string => {
+	const at = key.indexOf(':');
+	return at > 0 ? key.slice(0, at) : key;
+};
+
 /**
  * The mark records: a key `name:<id>` — a comment's, one mark per
  * comment so two never clip each other — reads the `name` record.
@@ -205,7 +235,7 @@ export class Edytor {
 	/** @internal */
 	plugins: InitializedPlugin[];
 	/** The view's handles: one id-only `Block` per live id, texts and atoms by position and id. */
-	idToBlock: Handles = new Handles(this);
+	idToBlock: Handles = createHandles(this);
 	/** @internal */
 	transaction = new TRANSACTION();
 	/** @internal The view's keymap: consumer bindings, then the extensions', then the built-in rows. */
@@ -217,10 +247,10 @@ export class Edytor {
 		return this.root !== undefined;
 	}
 	selection: EdytorSelection;
-	/** @internal The only writer of the DOM selection (`surface/projector`). */
-	readonly projector: Projector = new Projector(this);
+	/** @internal The only writer of the DOM selection (`selection/selection`). */
+	readonly projector: Projector;
 	/** @internal The compare-to-truth observer: registry, the render epoch, the passes, the only adopter. */
-	readonly surface: SurfaceObserver = new SurfaceObserver(this);
+	readonly surface: SurfaceObserver = createSurfaceObserver(this);
 	/**
 	 * @internal What the session asks of the surface and the input commands
 	 * (`session/ports.ts`): the session never imports them, the root wires them here.
@@ -229,8 +259,8 @@ export class Edytor {
 		surface: {
 			park: (text, offset) => this.projector.park(text, offset),
 			flush: () => void this.surface.flush(),
-			placed: this.projector.placed,
-			parked: this.projector.parked,
+			placed: () => this.projector.placed(),
+			parked: () => this.projector.parked(),
 			clear: () => clearDomSelection(this.node),
 			pointAt: (node, offset) => textPointAt.call(this.selection, node, offset),
 			sameLine: (a, b) => onOneLine(this.selection.textAt(a), this.selection.textAt(b))
@@ -250,7 +280,7 @@ export class Edytor {
 		return this.facade.docData();
 	};
 	/** @internal The view's property writes (`session/props`): the data proxies' one queue. */
-	readonly dataWrites: DataWrites = new DataWrites(this);
+	readonly dataWrites: DataWrites = createDataWrites(this);
 	#dataProxy?: EdytorDocData;
 	/**
 	 * The document's properties, as plain state: reactive at any depth, and
@@ -263,13 +293,13 @@ export class Edytor {
 		return (this.#dataProxy ??= this.dataWrites.proxy<EdytorDocData>(null, this.docData));
 	}
 	/** @internal The IME host pin (`surface/pin`): the composing cell's segment list and render, frozen. */
-	readonly pin = new Pin();
+	readonly pin = createPin();
 	/** The chrome layer outside the host: handles, menus, remote carets. */
-	readonly overlay = new Overlay();
+	readonly overlay: Overlay = createOverlay();
 	/** The chrome popups open on this view (`surface/popups`): what the root's ARIA names. */
-	readonly popups = new Popups();
+	readonly popups: Popups = createPopups();
 	/** What this view announces to assistive technology (`session/announcer`): its block moves and deletes. */
-	readonly announcer: AnnouncerState = new AnnouncerState(this);
+	readonly announcer: AnnouncerState = createAnnouncer(this);
 	/** The words the view was given (`<Edytor labels>`); its plugins read their section through `labelsOf`. */
 	readonly labels: PartialLabels = {};
 	/** Whether users may nest blocks (`allowNesting`, read once; the rule is `session/moves.ts` `nestsInto`). */
@@ -279,7 +309,7 @@ export class Edytor {
 	private onDocChange?: (change: DocChange) => void;
 	placeholder?: Placeholder;
 	/** @internal The view's composition session: at most one, live then tail. */
-	readonly composition: Composition = new Composition(this);
+	readonly composition: Composition = createComposition(this);
 	/** A composition session is live. */
 	get isComposing() {
 		return this.composition.live;
@@ -303,10 +333,13 @@ export class Edytor {
 	 * @internal
 	 */
 	suppressCaretScrollDepth = 0;
-	/** The view's suggestions (`session/suggestions`): proposed content, shown here until accepted. */
-	readonly suggestions: Suggestions = new Suggestions(this);
+	/** The view's suggestions (`session/suggestions`): installed by `createSuggestionsPlugin()`. */
+	suggestions: Suggestions = emptySuggestions();
+	/** @internal Markdown plain-text paste parser (installed by `createRichTextPlugin()`). */
+	/** @internal Markdown paste parser, installed by `createRichTextPlugin()`. */
+	parseMarkdownPaste?: (plain: string) => Flow | null;
 	/** @internal The view's input attempts: one per user occurrence. */
-	readonly attempts = new Attempts(() => this.surface.signal());
+	readonly attempts = createAttempts(() => this.surface.signal());
 
 	// CRDT (v14) — the document is the composition owner: it holds the ONE
 	// engine doc, the shared facade (only structural read/write surface),
@@ -359,7 +392,7 @@ export class Edytor {
 	 */
 	undoManager!: YUndoManager;
 	/** The view's command dispatcher: every mutation this view makes goes through it. */
-	readonly dispatcher: Dispatcher = new Dispatcher(this);
+	readonly dispatcher: Dispatcher = createDispatcher(this);
 
 	/** An outermost `transact` of this view is running. */
 	#transacting = false;
@@ -407,7 +440,7 @@ export class Edytor {
 	move = (request: BlockMoveRequest): Block[] => move(this, request);
 
 	/** @internal This view's history (the named exception to commands through the dispatcher): bare engine undo/redo, one restorer. */
-	readonly history = new History(this);
+	readonly history = createHistory(this);
 
 	/**
 	 * Undo/redo through THIS view: the only history entry points that restore
@@ -419,9 +452,9 @@ export class Edytor {
 	 */
 	historyUndo = (): void => this.#replay('undo');
 	historyRedo = (): void => this.#replay('redo');
-	#replay = (command: 'undo' | 'redo') => {
+	#replay(command: 'undo' | 'redo') {
 		this.dispatcher.record({ operation: command, status: this.history.replay(command) });
-	};
+	}
 
 	constructor(options: EdytorOptions) {
 		const {
@@ -429,9 +462,9 @@ export class Edytor {
 			hotkeys,
 			plugins,
 			document,
+			ownDocument,
 			actor,
 			requireHydration,
-			presence,
 			sync,
 			value,
 			onSelectionChange,
@@ -443,14 +476,15 @@ export class Edytor {
 		if (labels) this.labels = labels;
 		this.allowNesting = allowNesting === true;
 		if (document !== undefined) {
-			if (DEV && (actor !== undefined || requireHydration !== undefined)) {
+			if (DEV && !ownDocument && (actor !== undefined || requireHydration !== undefined)) {
 				throw new Error(
 					'EdytorOptions: `document` cannot be combined with `actor`/`requireHydration`: set them on the document.'
 				);
 			}
 			this.document = document;
+			this.#owned = ownDocument === true;
 		} else {
-			this.document = attachDocument(new Y.Doc(), { actor, requireHydration });
+			this.document = createLocalDocument({ actor });
 			this.#owned = true;
 		}
 		// The writes (`DocumentWrites`): every op the document prepares, dispatched.
@@ -461,7 +495,6 @@ export class Edytor {
 		this.readonly = readonly || false;
 		this.onChange = onChange;
 		this.onDocChange = onDocChange;
-		this.presence = new PresenceWriter(this.awareness, this.presenceKey, presence);
 
 		// From here on a throw must unwind what this view already claimed
 		// on the shared document: the enrolled history origin and the
@@ -498,31 +531,32 @@ export class Edytor {
 
 			this.placeholder = this.plugins.find((plugin) => plugin.placeholder)?.placeholder;
 
-			// Contribute this view's capability to the document — roles,
-			// `rendersContent` and default children outlive any single view.
-			// The first declaration for a type is adopted; a conflicting one is
-			// an error (views cannot silently impose incompatible structural
-			// rules on a shared document). Atomic: a conflict validates before
-			// ANYTHING is applied, so a failed view cannot half-seed semantics.
-			const blocks = Array.from(this.blocks);
-			this.document.adoptSemantics({
-				roles: Object.fromEntries(
-					blocks.map(([type, { void: v, island, lines, layout, table, atomic }]) => [
-						type,
-						{ void: v, island, lines, layout, table, atomic }
-					])
-				),
-				rendersContent: Object.fromEntries(
-					blocks.map(([type, definition]) => [type, definition.rendersContent !== false])
-				),
-				defaultChild,
-				// A mark's edge decides where a concurrent insert at its ends lands.
-				marks: Object.fromEntries(
-					Array.from(this.marks)
-						.filter(([, definition]) => definition.edge !== undefined)
-						.map(([mark, { edge }]) => [mark, { edge }])
-				)
-			});
+			const roles: Record<
+				string,
+				{
+					void?: boolean;
+					island?: boolean;
+					lines?: boolean;
+					layout?: boolean;
+					table?: boolean;
+					atomic?: BlockDefinition['atomic'];
+				}
+			> = {};
+			const rendersContent: Record<string, boolean> = {};
+			for (const [type, d] of this.blocks) {
+				roles[type] = {
+					void: d.void,
+					island: d.island,
+					lines: d.lines,
+					layout: d.layout,
+					table: d.table,
+					atomic: d.atomic
+				};
+				rendersContent[type] = d.rendersContent !== false;
+			}
+			const marks: Record<string, { edge?: MarkDefinition['edge'] }> = {};
+			for (const [mark, { edge }] of this.marks) if (edge !== undefined) marks[mark] = { edge };
+			this.document.adoptSemantics({ roles, rendersContent, defaultChild, marks });
 
 			// Enroll this view's local-edit origin in the document's history —
 			// AFTER semantic adoption: a conflicting view must not strand a
@@ -535,16 +569,13 @@ export class Edytor {
 			// decision; every other view binds on the one readiness event
 			// (`<Edytor>` decides an injected document at mount, once the
 			// providers of its sibling views attached).
-			if (this.#owned && !sync) {
-				this.sync(value || { children: [] });
-			} else {
-				this.#readinessRelease = whenDocumentReady(this.document, () => {
-					if (!this.destroyed) this.sync(value || { children: [] });
-				});
-			}
+			const syncDoc = () => !this.destroyed && this.sync(value || { children: [] });
+			if ((this.#owned && !sync) || (this.document.ready && !this.document.destroyed)) syncDoc();
+			else this.#readinessRelease = this.document.onReady(syncDoc);
 
-			this.selection = new EdytorSelection(this, onSelectionChange);
-			this.keymap = new Keymap(this, hotkeys, this.plugins);
+			this.selection = createSelection(this, onSelectionChange);
+			this.projector = this.selection.projector;
+			this.keymap = createKeymap(this, hotkeys, this.plugins);
 		} catch (error) {
 			// Constructor failure — release what the partial view claimed:
 			// the history origin (untracked live — already-captured commits
@@ -657,9 +688,23 @@ export class Edytor {
 		this.root = this.idToBlock.root;
 		this.#offCommit = this.facade.onChange(this.#onCommit);
 		// Without its plugin, a view reads a document's shared suggestions as plain content.
-		if (DEV && !this.suggestions.shared) {
+		if (
+			DEV &&
+			!this.suggestions.shared &&
+			typeof (this.document.doc as { get?: unknown }).get === 'function'
+		) {
 			const warn = () => {
-				if (asEngineDoc(this.document.doc).get(SUGGEST_ROOT).attrKeys().next().done) return;
+				if (
+					(
+						this.document.doc as unknown as {
+							get: (k: string) => { attrKeys: () => Iterator<string> };
+						}
+					)
+						.get('suggest')
+						.attrKeys()
+						.next().done
+				)
+					return;
 				console.warn(
 					'[edytor] this document holds shared suggestions: without createSharedSuggestionsPlugin() the view shows their text as plain content and exports it'
 				);
@@ -700,27 +745,14 @@ export class Edytor {
 		} finally {
 			this.suppressCaretScrollDepth--;
 		}
-		// The report itself: no export. Each consumer is isolated (logged,
-		// never rethrown), as the facade isolates its subscribers.
-		const reports = [this.onDocChange, ...this.plugins.map((plugin) => plugin.onDocChange)];
-		callEach('[edytor] onDocChange', reports.filter(isListener), change);
-		// `this.value` is a full-document export (O(doc) — ~17ms at 5k
-		// blocks) — compute it only when a consumer actually exists.
-		const values = [this.onChange, ...this.plugins.map((plugin) => plugin.onChange)].filter(
-			isListener
+		// The report itself: no export. Each consumer is isolated.
+		callEach(
+			'[edytor] onDocChange',
+			[this.onDocChange, ...this.plugins.map((p) => p.onDocChange)].filter(isListener),
+			change
 		);
-		if (values.length > 0) callEach('[edytor] onChange', values, this.value);
-	};
-
-	/** The text each range `replace` suggestion removes when accepted (`Ranges`); a shared one's are its runs. */
-	#replaced = () => {
-		void this.suggestions.revision;
-		return this.suggestions.list.flatMap(({ at, shared }) => {
-			if (shared || !('replace' in at) || Array.isArray(at.replace)) return [];
-			const { anchor, focus } = at.replace as SuggestionRange;
-			const [start, end] = [anchor, focus].map(this.selection.resolveTextAnchor);
-			return start && end ? [{ start, end }] : [];
-		});
+		const values = [this.onChange, ...this.plugins.map((p) => p.onChange)].filter(isListener);
+		if (values.length) callEach('[edytor] onChange', values, this.value);
 	};
 
 	/**
@@ -743,14 +775,6 @@ export class Edytor {
 
 	/** @internal */
 	onBeforeInput = onBeforeInput.bind(this);
-	/** @internal */
-	onCopy = onCopy.bind(this);
-	/** @internal */
-	onCut = onCut.bind(this);
-	/** @internal */
-	onInput = onInput.bind(this);
-	/** @internal */
-	onPaste = onPaste.bind(this);
 	/**
 	 * Mark the synchronous extent of a real user-input event — see
 	 * `isHandlingUserInput`. Deferred (rAF/timeout) work intentionally
@@ -758,41 +782,28 @@ export class Edytor {
 	 * affordances long after the gesture ended.
 	 */
 	#userInputHandlingDepth = 0;
-	#withUserInput = <A extends unknown[]>(handler: (...args: A) => unknown, bumpSerial = true) => {
+	#withUserInput<A extends unknown[]>(handler: (...args: A) => unknown, bumpSerial = true) {
 		return (...args: A): unknown => {
-			// Depth-counted: a synchronous wrapped listener landing inside an
-			// awaited handler's hold window must not end the window the outer
-			// handler still needs.
 			this.#userInputHandlingDepth++;
-			if (bumpSerial) this.markUserGesture();
+			if (bumpSerial) this.intentSerial++;
 			const clear = () => {
-				// A display the window held back gets its pass now.
 				if (--this.#userInputHandlingDepth === 0) this.projector.inputHandled();
 			};
 			try {
-				const result = handler(...args);
-				// Async handlers keep the flag until they settle — the
-				// awaited model ops + selection writes are still "the
-				// user's input". Timer/rAF-deferred restores run after
-				// settlement and stay unflagged.
-				if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-					// A failed async handler (a command's hook or write) surfaces
-					// through the platform's error reporting; the DOM ignores
-					// the listener's promise. Read when one fails: a test DOM
-					// without it (happy-dom) only meets it then.
-					void Promise.resolve(result)
+				const res = handler(...args);
+				if (res && typeof (res as PromiseLike<unknown>).then === 'function')
+					void Promise.resolve(res)
 						.finally(clear)
-						.catch((error) => reportError(error));
-				} else {
-					clear();
-				}
-				return result;
-			} catch (error) {
+						.catch((e) => reportError(e));
+				else clear();
+				return res;
+			} catch (e) {
 				clear();
-				throw error;
+				throw e;
 			}
 		};
-	};
+	}
+	/** @internal */
 	/**
 	 * Bump the gesture serial without claiming input handling — pointer
 	 * and focus gestures don't write model text, but they must disarm
@@ -813,20 +824,21 @@ export class Edytor {
 	 * fires (element already focused).
 	 */
 	#expectInternalFocusArmed = false;
+	/** @internal */
 	/** @internal Armed, and `element` (the host, an editing host in it) focused without scrolling. */
 	expectInternalFocus = (element?: HTMLElement | null) => {
 		this.#expectInternalFocusArmed = true;
-		queueMicrotask(() => {
-			this.#expectInternalFocusArmed = false;
-		});
+		queueMicrotask(() => (this.#expectInternalFocusArmed = false));
 		element?.focus({ preventScroll: true });
 	};
+	/** @internal */
 	/** @internal A `focusin` consumes the armed flag: `true` when the editor focused itself. */
 	consumeInternalFocus = (): boolean => {
 		const armed = this.#expectInternalFocusArmed;
 		this.#expectInternalFocusArmed = false;
 		return armed;
 	};
+	/** @internal */
 	/**
 	 * The one gesture serial (Surface bookkeeping): pointer, focus, key,
 	 * `beforeinput`, cut, paste and drop bump it; an `input` does not (it
@@ -835,6 +847,7 @@ export class Edytor {
 	 * @internal
 	 */
 	intentSerial = 0;
+	/** @internal */
 	/**
 	 * The last pointerdown landed outside the editor (or focus moved to a
 	 * relatedTarget outside it) — subsequent focus/selection state is
@@ -846,8 +859,10 @@ export class Edytor {
 	 * @internal
 	 */
 	lastUserGestureOutsideEditor = false;
+	/** @internal */
 	/** @internal Run `body` as part of the user's input (deferred work of an occurrence). */
 	userInput = <T>(body: () => T) => this.#withUserInput(body, false)();
+	/** @internal */
 	/**
 	 * A commit's caret: select it (the projector displays it once the pin's
 	 * render lands) and arm the IME post-commit jump rule — a move right after
@@ -856,56 +871,39 @@ export class Edytor {
 	 */
 	stabilizeCompositionSelection = (text: Text, offset: number) => {
 		if (this.readonly || this.isComposing || !text.isInDocument) return;
-		const active = getActiveElement(this.node);
-		const ours = (node?: Node | null) => Boolean(node && this.node?.contains(node));
-		// Focus left for a foreign element with no selection of ours, or moved
-		// into a nested editable island (its own caret): the user owns it.
+		const { node } = this;
+		const active = getActiveElement(node);
+		const ours = (n?: Node | null) => Boolean(n && node?.contains(n));
 		if (
 			(active &&
-				!focusIn(this.node) &&
-				!ours(getDomSelection(this.node)?.anchorNode) &&
+				!focusIn(node) &&
+				!ours(getDomSelection(node)?.anchorNode) &&
 				!ours(this.selection.textRange().startText?.node)) ||
-			isKindControl(this.node, active)
+			isKindControl(node, active)
 		)
 			return;
 		this.projector.committed();
 		this.selection.selectText(text, Math.min(offset, text.length));
 	};
-	/** An event of this view's own composition (not a native control's, not a nested island's). */
-	#ownComposition = (event?: Event) => !event || !isControlEvent(this.node, event);
-
 	/** @internal */
-	onCompositionStart = (event?: CompositionEvent) => {
-		if (!this.#ownComposition(event)) return;
-		this.composition.start(() => getDomSelectionSnapshot(this.node));
-	};
-
-	/** @internal `compositionend`: the live session's commit, or its explicit cancel; the tail swallows a late one. */
-	onCompositionEnd = (event?: CompositionEvent) => {
-		if (!this.#ownComposition(event) || this.readonly) return;
-		const value = event?.data ?? this.composition.preview;
-		if (value) this.composition.commit(value);
-		else this.composition.cancel();
-	};
-
 	/** @internal The handle of the `ordinal`-th text segment of block `id` (the element a cell segment renders). */
 	textAt = (id: string, ordinal: number): Text => this.idToBlock.text(id, ordinal);
-
+	/** @internal */
 	/** @internal The cell segment the element of `text` renders (the frozen list while pinned). */
 	segmentOf = (text: Text): { cell: Cell; segment: Segment } | null => {
 		const cell = this.cells?.get(text.parent.id);
 		const part = cell && this.pin.parts(cell).filter((p) => p.kind === 'text')[text.ordinal];
 		return cell && part?.kind === 'text' ? { cell, segment: part } : null;
 	};
-
+	/** @internal */
 	/** @internal The render deltas the element of `text` shows. */
 	deltasOf = (text: Text): readonly RenderDelta[] => {
 		const at = this.segmentOf(text);
-		if (!at) return [];
-		const { cell, segment } = at;
-		return this.pin.shown(cell, segment, this.definitionOf(cell.type).transformText);
+		return at
+			? this.pin.shown(at.cell, at.segment, this.definitionOf(at.cell.type).transformText)
+			: [];
 	};
-
+	/** @internal */
 	/** @internal The handle of inline atom `atom`, shown in block `id`. */
 	atomAt = (id: string, atom: string): InlineBlock => this.idToBlock.atom(id, atom);
 
@@ -946,85 +944,73 @@ export class Edytor {
 
 	/** @internal */
 	attach = (node: HTMLDivElement) => {
-		// A remount must not inherit a stale "user is outside" verdict —
-		// ownership is re-derived from live gestures from here on.
+		const { selection, projector, surface, composition, overlay, doc, off } = this;
 		this.lastUserGestureOutsideEditor = false;
 		this.node = node;
-		this.selection.init();
-		// The engine's transaction events the projector and the observer read.
+		selection.init();
 		const engine = [
-			['beforeAllTransactions', this.projector.opening],
-			['beforeTransaction', this.surface.pending],
-			['beforeTransaction', this.projector.before],
-			['afterTransaction', this.projector.after]
+			['beforeAllTransactions', projector.opening],
+			['beforeTransaction', surface.pending],
+			['beforeTransaction', projector.before],
+			['afterTransaction', projector.after]
 		] as const;
-		for (const [name, listener] of engine) this.doc.on(name, listener as never);
-		this.off.push(() => {
-			for (const [name, listener] of engine) this.doc.off(name, listener as never);
+		for (const [name, listener] of engine) doc.on(name, listener as never);
+		off.push(() => {
+			for (const [name, listener] of engine) doc.off(name, listener as never);
 		});
-		// Keydown serial bumps happen INSIDE onKeyDown, after the
-		// composition-phantom swallow — a swallowed trailing Enter/Backspace
-		// is a browser artifact, not a gesture, and must not disarm pending
-		// composition caret restores.
-		const user = this.#withUserInput;
+		const user = <A extends unknown[]>(fn: (...args: A) => unknown, bump?: boolean) =>
+			this.#withUserInput(fn, bump);
 		const keydown = user(onKeyDown.bind(this), false);
-		const { pointer } = this.selection;
+		const { pointer } = selection;
 		const drop = (event: DragEvent) => preventUnsupportedDrop(event, this);
-		/** The host's listeners; the user-input ones run inside its window (`isHandlingUserInput`). */
+		const ownComp = (e?: Event) => !e || !isControlEvent(this.node, e);
 		const host: [string, (event: never) => unknown][] = [
 			['mousedown', pointer.preventTripleClick],
-			['click', pointer.tripleClick],
-			// Settle queued mutation repairs before the native menu opens —
-			// spellcheck suggestions are computed against the DOM at this
-			// moment (PM flushes its DOM observer on contextmenu for the
-			// same reason).
-			['contextmenu', () => void this.surface.flush()],
+			['click', pointer.click],
+			['contextmenu', () => void surface.flush()],
 			['beforeinput', user(this.onBeforeInput)],
-			// An `input` records what the browser did; it says nothing new about
-			// where the user wants the selection (a display still to land wins).
-			['input', user(this.onInput, false)],
-			['copy', this.onCopy],
-			['cut', user(this.onCut)],
-			['paste', user(this.onPaste)],
-			['dragstart', (event: DragEvent) => onTextDragStart(this, event)],
+			['input', user(onInput.bind(this), false)],
+			['copy', onCopy.bind(this)],
+			['cut', user(onCut.bind(this))],
+			['paste', user(onPaste.bind(this))],
+			['dragstart', (e: DragEvent) => onTextDragStart(this, e)],
 			['dragend', () => onTextDragEnd(this)],
 			['dragover', drop],
 			['drop', user(drop)],
-			['compositionstart', this.onCompositionStart],
-			['compositionend', this.onCompositionEnd]
+			[
+				'compositionstart',
+				(e?: CompositionEvent) =>
+					ownComp(e) && composition.start(() => getDomSelectionSnapshot(this.node))
+			],
+			[
+				'compositionend',
+				(e?: CompositionEvent) => {
+					if (!ownComp(e) || this.readonly) return;
+					const v = e?.data ?? composition.preview;
+					if (v) composition.commit(v);
+					else composition.cancel();
+				}
+			]
 		];
-		const detachSurface = this.surface.attach(node);
-		this.off.push(
-			// One handler per keyboard occurrence: keys inside the editor at
-			// capture; the document sees only keys whose path misses it (a
-			// block selection with focus on the body).
+		const detachSurface = surface.attach(node);
+		const detachOverlay = overlay.attach(node);
+		const announcer = mount(Announcer, {
+			target: overlay.layer!,
+			props: { announcer: this.announcer }
+		});
+		off.push(
 			on(node, 'keydown', keydown, { capture: true }),
 			on(node.ownerDocument, 'keydown', (event: KeyboardEvent) => {
 				if (!event.composedPath().includes(node)) keydown(event);
 			}),
-			// Pointer and focus ownership, and the focus-time caret restore.
 			...attachFocus(this, node),
-			// The page leaving for good ends the session's history.
 			attachPageHide(this),
 			...host.map(([type, listener]) => on(node, type, listener as EventListener)),
-			detachSurface
+			detachSurface,
+			() => void unmount(announcer),
+			detachOverlay,
+			...cleanups(this.plugins, (plugin) => plugin.onEdytorAttached?.({ node }))
 		);
-
-		// Chrome lives in the overlay, outside the host: remote carets, the
-		// text a `replace` suggestion removes, marked beside the host, the
-		// polite live region (what this view's block moves and deletes did);
-		// the plugins' after them.
-		const detachOverlay = this.overlay.attach(node);
-		const target = this.overlay.layer!;
-		const mounted = (
-			[
-				[RemoteSelections, { edytor: this }],
-				[Ranges, { edytor: this, name: 'suggestion-range', z: 19, ranges: this.#replaced }],
-				[Announcer, { announcer: this.announcer }]
-			] as [Component<never>, object][]
-		).map(([component, props]) => mount(component, { target, props: props as never }));
-		this.off.push(() => mounted.forEach((instance) => void unmount(instance)), detachOverlay);
-		this.off.push(...cleanups(this.plugins, (plugin) => plugin.onEdytorAttached?.({ node })));
 
 		return {
 			destroy: () => {
@@ -1036,25 +1022,19 @@ export class Edytor {
 		};
 	};
 
-	/**
-	 * Release what an attach holds: the selection's listeners, the attempts,
-	 * the composition, then the attach-lifetime batch (DOM listeners, the
-	 * mutation observer, plugin actions), drained AND cleared (`destroy()`
-	 * runs it again).
-	 */
-	#detach = () => {
+	#detach() {
 		this.selection.destroy();
 		this.attempts.clear();
 		this.composition.reset();
 		this.off.splice(0).forEach((off) => off());
-	};
+	}
 
 	/** @internal */
 	destroyed = false;
 	/** @internal The key of this view's presence entry — minted here, written only by this view. */
-	readonly presenceKey = mintPresenceKey();
-	/** This view's presence writer: what it shares (`share`) and how often (`throttle`, ms); both settable. */
-	presence!: PresenceWriter;
+	readonly presenceKey = `view-${++presenceKeys}`;
+	/** This view's presence writer (attached by `createPresencePlugin()` or `<CollaborativeEdytor>`). */
+	presence?: PresenceWriter;
 	/**
 	 * Edytor-lifetime teardown. `Edytor.svelte` owns the instance and calls
 	 * this from its `onDestroy` (after a server render too); consumers
@@ -1074,7 +1054,7 @@ export class Edytor {
 		if (this.destroyed) return;
 		this.destroyed = true;
 		// This view's presence entry — its own key, cleared by its own teardown.
-		this.presence.clear();
+		this.presence?.clear();
 
 		// A pending readiness binding must not resurrect a dead view.
 		this.#readinessRelease?.();

@@ -1,16 +1,12 @@
 import type { Block } from '$lib/block/block.svelte.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
-import { Text } from '$lib/text/text.svelte.js';
+import type { Text } from '$lib/text/text.svelte.js';
 import type { OpResult } from '$lib/crdt/edytor-doc.js';
 import { id, vetoable } from '$lib/utils.js';
 import { blockSelection, noSelection, pointOf } from '$lib/session/selection.js';
 import { hidden, selectedMembers, shown } from './visibility.js';
 
-export type SelectionInsertionTarget = {
-	text: Text;
-	offset: number;
-};
-
+export type SelectionInsertionTarget = { text: Text; offset: number };
 /** The two endpoints of a range, as the selection holds them. */
 export type RangeEndpoints = {
 	startText: Text | null;
@@ -18,6 +14,8 @@ export type RangeEndpoints = {
 	yStart: number;
 	yEnd: number;
 };
+/** A range to replace (an attempt's target); none: the live selection. */
+export type SelectionReplacementState = RangeEndpoints & { isCollapsed: boolean };
 
 /**
  * The caret a write that decides one left (a range deletion, a placed flow:
@@ -28,9 +26,6 @@ export const caretLeft = (edytor: Edytor, result: OpResult): SelectionInsertionT
 	const { startText, yStart } = edytor.selection.textRange();
 	return result.status !== 'refused' && startText ? { text: startText, offset: yStart } : null;
 };
-
-/** A range to replace (an attempt's target); none: the live selection. */
-export type SelectionReplacementState = RangeEndpoints & { isCollapsed: boolean };
 
 /**
  * The selected blocks as clicked, in document order: a grip-selected list is
@@ -56,13 +51,12 @@ export const getSelectionBlocks = (edytor: Edytor): Block[] => {
 	if (selectedBlocks.size) return selectedMembers(edytor);
 	const { startText, endText } = edytor.selection.textRange(projection);
 	const [start, end] = [startText?.parent, endText?.parent];
-
 	if (projection.isCollapsed) return start ? [start] : [];
-	const enters = (block: Block) =>
-		block.isContainer && [start, end].some((edge) => edge?.isChildOf(block));
-	return projection.blocks.flatMap((id) => {
-		const block = edytor.idToBlock.get(id);
-		return block && !hidden(block) && !enters(block) ? [block] : [];
+	return projection.blocks.flatMap((bid) => {
+		const b = edytor.idToBlock.get(bid);
+		return b && !hidden(b) && !(b.isContainer && (start?.isChildOf(b) || end?.isChildOf(b)))
+			? [b]
+			: [];
 	});
 };
 
@@ -73,107 +67,73 @@ export const getSelectionBlocks = (edytor: Edytor): Block[] => {
  * (`flipToggles`); the rich-text plugin's also checks their to-dos.
  */
 export const shownSelectionBlocks = (edytor: Edytor): Block[] =>
-	getSelectionBlocks(edytor).filter((block) => !hidden(block));
+	getSelectionBlocks(edytor).filter((b) => !hidden(b));
 
-/** Open or close each toggle (`<details>`) among `blocks`: view state, not the document. */
 export const flipToggles = (blocks: readonly Block[]) => {
 	for (const { node } of blocks)
 		if (node?.tagName === 'DETAILS')
 			(node as HTMLDetailsElement).open = !(node as HTMLDetailsElement).open;
 };
 
-/**
- * `blocks` with every layout they cover whole standing for it (as
- * Notion): a set holding every shown block of every column of a layout (each
- * displayed item's children) holds the layout instead of them and their
- * descendants. A layout so lifted may
- * in turn fill a column of an outer layout. Decided from the roles
- * (`isLayout`/`isLayoutItem`). The move resolver (`outermost`), Copy and the
- * layout's selection highlight read it; content actions read the members
- * (`selectedMembers`).
- */
 export const liftLayouts = (blocks: Iterable<Block>): Block[] => {
 	const all = new Set(blocks);
 	for (let changed = true; changed; ) {
 		changed = false;
 		const layouts = new Set<Block>();
-		for (const block of all) {
-			for (let at = block.parent; at && !at.isRoot; at = at.parent) {
-				const facade = at.edytor.facade;
-				if (facade.isLayoutItem(at.id) && at.parent) layouts.add(at.parent);
-			}
-		}
-		for (const layout of layouts) {
-			if (all.has(layout)) continue;
-			const items = layout.children;
-			const whole =
-				items.length > 0 &&
-				items.every((item) => item.children.length > 0 && item.children.every((b) => all.has(b)));
-			if (!whole) continue;
-			for (const block of [...all]) if (block.isChildOf(layout)) all.delete(block);
-			all.add(layout);
+		for (const b of all)
+			for (let at = b.parent; at && !at.isRoot; at = at.parent)
+				if (at.edytor.facade.isLayoutItem(at.id) && at.parent) layouts.add(at.parent);
+		for (const l of layouts) {
+			if (all.has(l)) continue;
+			const items = l.children;
+			if (
+				!items.length ||
+				!items.every((it) => it.children.length > 0 && it.children.every((b) => all.has(b)))
+			)
+				continue;
+			for (const b of [...all]) if (b.isChildOf(l)) all.delete(b);
+			all.add(l);
 			changed = true;
 		}
 	}
 	return [...all];
 };
 
-/**
- * A pointer selection (a drag, a Shift+click) from `anchor` to `focus`,
- * Notion's rule (`sel.drag.across-columns`): once one end is in a column
- * and the other is not in that column (another column of its layout, or
- * outside the layout), it selects blocks — every shown block from one to
- * the other in reading order, but the layouts and columns themselves (each
- * block a member as `selectedMembers` reads it), so a sweep over every
- * block of every column lifts to the layout (`liftLayouts`). `null` (a
- * text range) while both ends lie in the same columns (one column, or none:
- * a range that runs over a whole layout from above it to below it stays
- * text). Decided from the roles (`isLayoutItem`).
- */
 export const acrossColumns = (anchor: Block, focus: Block): Block[] | null => {
 	const { edytor } = anchor;
 	const { facade } = edytor;
-	const columns = (block: Block) => {
-		const items = new Set<string>();
-		for (let at = block.parent; at && !at.isRoot; at = at.parent)
-			if (facade.isLayoutItem(at.id)) items.add(at.id);
-		return items;
+	const cols = (b: Block) => {
+		const s = new Set<string>();
+		for (let at = b.parent; at && !at.isRoot; at = at.parent)
+			if (facade.isLayoutItem(at.id)) s.add(at.id);
+		return s;
 	};
-	const [from, to] = [columns(anchor), columns(focus)];
-	if (from.size === to.size && [...from].every((id) => to.has(id))) return null;
+	const [from, to] = [cols(anchor), cols(focus)];
+	if (from.size === to.size && [...from].every((i) => to.has(i))) return null;
 	const [first, last] =
 		edytor.compareBlocks(anchor, focus) <= 0 ? [anchor, focus] : [focus, anchor];
-	const blocks: Block[] = [];
+	const out: Block[] = [];
 	for (
 		let at: Block | null = first;
 		at && edytor.compareBlocks(at, last) <= 0;
 		at = shown(at, 'blockAfter')
 	)
-		if (!facade.isLayout(at.id) && !facade.isLayoutItem(at.id)) blocks.push(at);
-	return blocks;
+		if (!facade.isLayout(at.id) && !facade.isLayoutItem(at.id)) out.push(at);
+	return out;
 };
 
-/** Whether a block selection holds `blocks`, a layout it covers whole counting as held. */
 export const holdsBlocks = (selected: Iterable<Block>, blocks: readonly Block[]) => {
 	const as = [...selected];
 	const held = new Set([...as, ...liftLayouts(as)]);
-	return blocks.every((block) => held.has(block));
+	return blocks.every((b) => held.has(b));
 };
 
-/**
- * The blocks not inside another of them: a block's descendants among them
- * move with it. A layout they cover whole stands for its blocks
- * (`liftLayouts`): every move (a grip's drag and Alt+arrows,
- * Mod+Shift+arrows, the block menu's Move) and Duplicate act on it.
- */
 export const outermost = (blocks: Iterable<Block>): Block[] => {
 	const all = new Set(liftLayouts(blocks));
-	const inside = (block: Block) => {
-		for (let parent = block.parent; parent; parent = parent.parent)
-			if (all.has(parent)) return true;
-		return false;
-	};
-	return [...all].filter((block) => !inside(block));
+	return [...all].filter((b) => {
+		for (let p = b.parent; p; p = p.parent) if (all.has(p)) return false;
+		return true;
+	});
 };
 
 /**
@@ -184,13 +144,12 @@ export const outermost = (blocks: Iterable<Block>): Block[] => {
  * travel with it (`outermost`).
  */
 export const movable = (blocks: Iterable<Block>): Block[] => {
-	const lifted = new Set<Block>();
-	for (const block of blocks) {
-		let at: Block | undefined = block;
-		while (at && !at.isRoot && !at.movable) at = at.parent;
-		if (at && !at.isRoot) lifted.add(at);
+	const out = new Set<Block>();
+	for (let at of blocks) {
+		while (at && !at.isRoot && !at.movable) at = at.parent!;
+		if (at && !at.isRoot) out.add(at);
 	}
-	return [...lifted];
+	return [...out];
 };
 
 /**
@@ -200,16 +159,10 @@ export const movable = (blocks: Iterable<Block>): Block[] => {
  */
 export const selectMoved = (edytor: Edytor, moved: Block[], before: Iterable<Block>) => {
 	const held = [...before];
-	const kept = held.filter((block) => moved.some((root) => block.isChildOf(root)));
-	// A layout moved for the blocks covering it whole stays selected as those blocks.
+	const kept = held.filter((b) => moved.some((r) => b.isChildOf(r)));
 	const lifted = new Set(liftLayouts(kept));
-	const roots = moved.filter((block) => !lifted.has(block) || held.includes(block));
-	edytor.selection.select(blockSelection([...roots, ...kept].map((block) => block.id)));
-};
-
-/** Open `block` when it is a closed toggle (`open` is view state). */
-const open = (block: Block) => {
-	if (block.node?.tagName === 'DETAILS') (block.node as HTMLDetailsElement).open = true;
+	const roots = moved.filter((b) => !lifted.has(b) || held.includes(b));
+	edytor.selection.select(blockSelection([...roots, ...kept].map((b) => b.id)));
 };
 
 /**
@@ -219,18 +172,8 @@ const open = (block: Block) => {
  * `open` is this view's state), find's current match (`plugins/find`).
  */
 export const reveal = (block: Block) => {
-	for (let parent = block.parent; parent; parent = parent.parent) open(parent);
-};
-
-export const replaceSelectionWithCollapsedTarget = (
-	edytor: Edytor,
-	range?: SelectionReplacementState
-): SelectionInsertionTarget | null => {
-	const { startText, yStart } = range ?? edytor.selection.textRange();
-	if (!startText || (range ?? edytor.selection.projection).isCollapsed) {
-		return startText && { text: startText, offset: yStart };
-	}
-	return deleteRange(edytor, true, range);
+	for (let p = block.parent; p; p = p.parent)
+		if (p.node?.tagName === 'DETAILS') (p.node as HTMLDetailsElement).open = true;
 };
 
 /**
@@ -242,15 +185,27 @@ export const replaceSelectionWithCollapsedTarget = (
 const deleteRange = (
 	edytor: Edytor,
 	replace: boolean,
-	selection?: RangeEndpoints
+	sel?: RangeEndpoints
 ): SelectionInsertionTarget | null => {
-	const { startText, endText, yStart, yEnd } = selection ?? edytor.selection.textRange();
+	const { startText, endText, yStart, yEnd } = sel ?? edytor.selection.textRange();
 	if (!startText || !endText) return null;
 	const [from, to] = [pointOf(startText, yStart), pointOf(endText, yEnd)];
-	const result = replace ? edytor.replaceRange(from, to) : edytor.deleteRange(from, to);
-	if (result.status === 'refused')
-		return result.reason === 'view' ? null : { text: startText, offset: yStart };
-	return caretLeft(edytor, result);
+	const res = replace ? edytor.replaceRange(from, to) : edytor.deleteRange(from, to);
+	return res.status === 'refused'
+		? res.reason === 'view'
+			? null
+			: { text: startText, offset: yStart }
+		: caretLeft(edytor, res);
+};
+
+export const replaceSelectionWithCollapsedTarget = (
+	edytor: Edytor,
+	range?: SelectionReplacementState
+): SelectionInsertionTarget | null => {
+	const { startText, yStart } = range ?? edytor.selection.textRange();
+	return !startText || (range ?? edytor.selection.projection).isCollapsed
+		? startText && { text: startText, offset: yStart }
+		: deleteRange(edytor, true, range);
 };
 
 /**
@@ -272,9 +227,9 @@ export const shownText = (
 	if (hidden(block)) return undefined;
 	const own = edge === 'first' ? block.firstText : block.lastText;
 	if (own && (edge === 'first' || !whole)) return own;
-	for (const child of edge === 'first' ? block.children : block.children.toReversed()) {
-		const text = shownText(child, edge, true);
-		if (text) return text;
+	for (const c of edge === 'first' ? block.children : block.children.toReversed()) {
+		const t = shownText(c, edge, true);
+		if (t) return t;
 	}
 	return own;
 };
@@ -288,7 +243,7 @@ export const shownText = (
  */
 export const selectedBlocksLine = (edytor: Edytor): Text | undefined =>
 	getSelectedBlocksInDocumentOrder(edytor)
-		.map((block) => shownText(block, 'last'))
+		.map((b) => shownText(b, 'last'))
 		.find(Boolean);
 
 /**
@@ -322,8 +277,9 @@ export const selectedBlocksExit = (edytor: Edytor): SelectionInsertionTarget | n
 	const line = selectedBlocksLine(edytor);
 	if (line) return { text: line, offset: line.length };
 	const blocks = getSelectedBlocksInDocumentOrder(edytor);
-	if (!blocks.length) return null;
-	return caretBeside(blocks.at(-1)!, 'blockAfter') ?? caretBeside(blocks[0]!, 'blockBefore');
+	return blocks.length
+		? (caretBeside(blocks.at(-1)!, 'blockAfter') ?? caretBeside(blocks[0]!, 'blockBefore'))
+		: null;
 };
 
 /**
@@ -337,13 +293,13 @@ export const caretAfterBlockDelete = (
 	blocks: readonly Block[]
 ): SelectionInsertionTarget | null => {
 	const removed = new Set(blocks);
-	const next = caretBeside(blocks[0], 'blockAfter', removed);
+	const next = caretBeside(blocks[0]!, 'blockAfter', removed);
 	let promoted = false;
 	for (let up = next?.text.parent.parent; up && !promoted; up = up.parent)
 		promoted = removed.has(up);
 	return (
 		(promoted ? next : null) ??
-		caretBeside(blocks[0], 'blockBefore', removed) ??
+		caretBeside(blocks[0]!, 'blockBefore', removed) ??
 		caretBeside(blocks.at(-1)!, 'blockAfter', removed)
 	);
 };
@@ -358,11 +314,27 @@ export const caretAfterBlockDelete = (
  * Enter and Shift+Enter remove none (`selectedBlocksLine`), so they never ask.
  */
 export const keepsSelectedBlocks = (edytor: Edytor, blocks: Block[]) => {
-	const kept = edytor.dispatcher.intercept((plugin) =>
-		vetoable((prevent) => plugin.onDeleteSelectedBlocks?.({ prevent, selectedBlocks: blocks }))
+	const kept = edytor.dispatcher.intercept((p) =>
+		vetoable((prevent) => p.onDeleteSelectedBlocks?.({ prevent, selectedBlocks: blocks }))
 	);
 	if (kept) edytor.dispatcher.record({ operation: 'deleteSelectedBlocks', status: 'refused' });
 	return kept;
+};
+
+/**
+ * The shown blocks beside `blocks` in `step`'s direction, nearest first, up
+ * to the first that is no container: a container the delete leaves with no
+ * child (a list whose only items go) goes with them
+ * (`del.range.empty-container`), so a survivor is looked for past it.
+ */
+const beside = (from: Block, step: 'blockBefore' | 'blockAfter', blocks: readonly Block[]) => {
+	const removed = new Set(blocks);
+	const found: Block[] = [];
+	for (let next = shown(from, step, { removed }); next; next = shown(next, step, { removed })) {
+		found.push(next);
+		if (!next.isContainer) break;
+	}
+	return found;
 };
 
 /**
@@ -389,37 +361,17 @@ export const deleteSelectedBlocks = (
 				...beside(blocks.at(-1)!, 'blockAfter', blocks)
 			];
 	const deleted = edytor.dispatcher.caretIn(at?.text, at?.offset ?? 0, () =>
-		edytor.deleteBlocks(blocks.map((block) => block.id))
+		edytor.deleteBlocks(blocks.map((b) => b.id))
 	);
 	if (deleted?.status !== 'applied') return null;
 	edytor.announcer.deleted(what);
 	if (at) return at.text;
-	// No line is left: the caret rests in an emptied document's virtual
-	// paragraph (`doc.empty.virtual`), else the nearest block beside them that
-	// survives (a divider) is selected, so the next key never lands on the
-	// deleted blocks.
 	const virtual = edytor.facade.virtual();
 	const text = virtual ? edytor.idToBlock.get(virtual)?.firstText : undefined;
-	const survivor = besides.find((block) => block.isInTree);
+	const survivor = besides.find((b) => b.isInTree);
 	if (text) edytor.dispatcher.caretIn(text, 0);
 	else if (survivor) edytor.selection.select(blockSelection([survivor.id]));
 	return text ?? null;
-};
-
-/**
- * The shown blocks beside `blocks` in `step`'s direction, nearest first, up
- * to the first that is no container: a container the delete leaves with no
- * child (a list whose only items go) goes with them
- * (`del.range.empty-container`), so a survivor is looked for past it.
- */
-const beside = (from: Block, step: 'blockBefore' | 'blockAfter', blocks: readonly Block[]) => {
-	const removed = new Set(blocks);
-	const found: Block[] = [];
-	for (let next = shown(from, step, { removed }); next; next = shown(next, step, { removed })) {
-		found.push(next);
-		if (!next.isContainer) break;
-	}
-	return found;
 };
 
 /** Delete the selected range (or `selection`) as Backspace does (`del.range.*`), then its caret. */
@@ -431,20 +383,17 @@ export const deleteSelectedRange = (
 	if (at) edytor.selection.selectText(at.text, at.offset);
 };
 
-/**
- * Typing or a composition over a block selection (`flow.slot`),
- * unless `keepsSelectedBlocks`: the selected blocks go and one
- * empty block takes the first one's slot, in ONE plan — deleting them first
- * would let the emptied parent normalize in a survivor beside the new block.
- */
-const replaceSelectedBlocksWithEmptyBlock = (edytor: Edytor): SelectionInsertionTarget | null => {
+/** Where typed text lands: over selected blocks, one empty block in their place; else the range replaced. */
+export const replaceSelectionForInsertion = (edytor: Edytor, state?: SelectionReplacementState) => {
+	if (!edytor.selection.selectedBlocks.size)
+		return replaceSelectionWithCollapsedTarget(edytor, state);
 	const selected = selectedMembers(edytor);
 	const parent = selected[0]?.parent;
 	if (!parent || keepsSelectedBlocks(edytor, selected)) return null;
 	const at = caretLeft(
 		edytor,
 		edytor.insertFlow(
-			{ replace: selected.map((block) => block.id) },
+			{ replace: selected.map((b) => b.id) },
 			{ lines: [{ id: id('b'), type: edytor.defaultChild(parent) }] }
 		)
 	);
@@ -452,9 +401,3 @@ const replaceSelectedBlocksWithEmptyBlock = (edytor: Edytor): SelectionInsertion
 	edytor.selection.select(noSelection);
 	return at;
 };
-
-/** Where typed text lands: over selected blocks, one empty block in their place; else the range replaced. */
-export const replaceSelectionForInsertion = (edytor: Edytor, state?: SelectionReplacementState) =>
-	edytor.selection.selectedBlocks.size
-		? replaceSelectedBlocksWithEmptyBlock(edytor)
-		: replaceSelectionWithCollapsedTarget(edytor, state);

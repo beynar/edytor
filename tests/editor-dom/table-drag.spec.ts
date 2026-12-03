@@ -30,6 +30,7 @@ const table = (widths: (number | undefined)[] = []) => ({
 	id: 'T',
 	type: 'table',
 	data: {
+		fullWidth: false,
 		columns: ['c1', 'c2', 'c3']
 			.slice(0, Math.max(2, widths.length))
 			.map((id, i) => (widths[i] ? { id, width: widths[i] } : { id }))

@@ -11,7 +11,7 @@ Presence is the short-lived state peers share while connected: who they are, and
 The simplest way is the document's `actor`: its `name` and `color` are published as the presence `user` field, which remote carets read.
 
 ```svelte
-<Edytor {server} {room} actor={{ id: 'user-42', name: 'Ada', color: '#dc2626' }} />
+<CollaborativeEdytor {server} {room} actor={{ id: 'user-42', name: 'Ada', color: '#dc2626' }} />
 ```
 
 A shared document takes it at creation instead: `createDocument({ actor: { … } })`.
@@ -31,7 +31,7 @@ edytor.awareness.setLocalStateField('user', { name: 'Ada', color: '#dc2626' });
 
 ## Remote carets and selections
 
-Every mounted `<Edytor>` view draws the other clients' selections, with no setup:
+`<CollaborativeEdytor>` automatically installs `createPresencePlugin()` and draws remote selections with no setup (when passing a shared CRDT `document` to `<Edytor>` directly, include `createPresencePlugin()` in `plugins`):
 
 - one caret per client, with its name label, in the client's color;
 - a translucent highlight over the text a client has selected;
@@ -63,7 +63,7 @@ The editor sets their positions inline, and each client's color as the variable 
 Every caret move is a presence write, and the room relays each one to every peer: with many people in one document, that traffic grows with the square of the crowd. A view writes its presence at most once every 50 ms by default (`DEFAULT_PRESENCE_THROTTLE`), so an arrow key held down or a drag costs about 20 writes a second instead of one per selection change, and the room, a single Durable Object per document, relays about 20 × (people − 1) writes a second for each person moving. Past a budget of frames (2,000 a second over all its sockets, `EDYTOR_MAX_PRESENCE_FANOUT`), the shipped room sends each peer the writes that waited together, the newest of each person, so a crowded room slows the remote carets down rather than its acknowledgements ([the room's presence](/docs/server/room#identity-and-presence)). The `presence` prop trims it further per view:
 
 ```svelte
-<Edytor {room} {server} presence={{ share: 'block', throttle: 250 }} />
+<CollaborativeEdytor {room} {server} presence={{ share: 'block', throttle: 250 }} />
 ```
 
 | Option | Values | Default | Effect |
@@ -71,7 +71,7 @@ Every caret move is a presence write, and the room relays each one to every peer
 | `share` | `'caret'`, `'block'`, `'none'` | `'caret'` | `'caret'` publishes the selection. `'block'` publishes only the block holding the selection's focus (`{ blocks: [id] }`; a block selection publishes its blocks): moving or typing inside a block publishes nothing, and peers see a bar beside the block instead of a caret. `'none'` publishes nothing and removes the view's entry. |
 | `throttle` | milliseconds | `50` | The least time between two presence writes of this view. The first write goes at once; later ones within the window collapse into one write of the newest selection at its end, so peers always end on where the user is. `0` writes every change at once. |
 
-The prop follows changes, so an app can narrow presence as a room fills up. Outside the component, set `edytor.presence.share` and `edytor.presence.throttle`, or pass `presence` to `new Edytor({ presence })`. Destroying the view drops a write still waiting and removes its entry. The `user` and `actor` fields are not affected: who is online stays visible with `'none'`.
+The prop follows changes, so an app can narrow presence as a room fills up. Outside `<CollaborativeEdytor>`, pass options to `createPresencePlugin({ share, throttle })` or set `edytor.presence.share` and `edytor.presence.throttle` directly. Destroying the view drops a write still waiting and removes its entry. The `user` and `actor` fields are not affected: who is online stays visible with `'none'`.
 
 ## Who is online
 
@@ -84,7 +84,7 @@ The prop follows changes, so an app can narrow presence as a room fills up. Outs
   let { edytor }: { edytor: EdytorInstance } = $props();
 </script>
 
-{#each edytor.presence.peers as person (person.clientId)}
+{#each edytor.presence?.peers ?? [] as person (person.clientId)}
   <span style:background={person.color}>{person.name ?? 'Anonymous'}</span>
 {/each}
 ```

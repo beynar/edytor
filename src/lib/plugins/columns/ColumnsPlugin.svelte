@@ -11,10 +11,11 @@
 		liftLayouts
 	} from '$lib/selection/replaceSelection.js';
 	import ColumnResizeStrips from './ColumnResize.svelte';
-	import { ColumnResize } from './resize.svelte.js';
+	import { createColumnResize } from './resize.svelte.js';
 	import { hoverChrome } from '../bands.svelte.js';
 	import { all, listen } from '$lib/utils/listen.js';
 	import { columnsEnglish, keywordsOf, labelsOf } from '$lib/labels.js';
+	import { installLocalLayout } from '$lib/crdt/doc/layoutOps.js';
 
 	export type ColumnsPluginOptions = {
 		/**
@@ -132,7 +133,8 @@
 	 */
 	export const createColumnsPlugin = (options: ColumnsPluginOptions = {}): Plugin => {
 		const plugin: Plugin = (edytor) => {
-			const resize = new ColumnResize(edytor, options.minWidth ?? 0.1);
+			installLocalLayout(edytor.document);
+			const resize = createColumnResize(edytor, options.minWidth ?? 0.1);
 			return {
 				commands: [2, 3, 4, 5].map((n) => layoutCommand(edytor, n)),
 				// The layout holding the caret shows its bands (the keyboard's way to them).

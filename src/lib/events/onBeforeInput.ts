@@ -31,18 +31,23 @@ import { runBeforeInputCommand } from './beforeInputCommands.js';
 import { deleteInText } from './beforeInputDeleteCommands.js';
 import { readDomText } from '$lib/surface/observer.svelte.js';
 
-/** The Android no-op-Backspace and model-owned drift deadlines (named, counted browser rules). */
-const NATIVE_INPUT_REPAIR_WINDOW_MS = 150;
-
-const dirOf = (inputType: string) => INTENTS[inputType]?.dir;
-
+const REPAIR_MS = 150;
+const dirOf = (t: string) => INTENTS[t]?.dir;
 /** An insertion at the caret the user placed (not a drop point, not a break). */
-const inserts = (inputType: string) => {
-	const kind = kindOf(inputType);
-	return (
-		inputType.startsWith('insert') && inputType !== 'insertFromDrop' && !!kind && kind !== 'break'
-	);
+const inserts = (t: string) => {
+	const k = kindOf(t);
+	return t.startsWith('insert') && t !== 'insertFromDrop' && !!k && k !== 'break';
 };
+
+/**
+ * Backspace right after a trailing soft break: the browser mishandles the
+ * `<br>` it renders, so the model deletes the break (a command hooks see).
+ */
+export const isTrailingSoftBreakBackward = ({ inputType, yStart, yEnd, startText }: Attempt) =>
+	inputType === 'deleteContentBackward' &&
+	yStart === yEnd &&
+	!!startText?.stringContent.endsWith('\n') &&
+	yStart === startText.length;
 
 /**
  * Whether the range the browser declared, not the model selection, is where
@@ -55,11 +60,11 @@ const inserts = (inputType: string) => {
  */
 const declares = (edytor: Edytor, a: Attempt, range: StaticRange) => {
 	const { reported, inputType: intent, isCollapsed } = a;
-	const insertion = inserts(intent);
+	const ins = inserts(intent);
 	if (kindOf(reported) === 'history') return false;
 	if (
 		!isCollapsed &&
-		(insertion ? intent !== 'insertReplacementText' : kindOf(intent) === 'break' || dirOf(intent))
+		(ins ? intent !== 'insertReplacementText' : kindOf(intent) === 'break' || dirOf(intent))
 	)
 		return false;
 	const start = edytor.selection.getTextOfNode(range.startContainer);
@@ -67,7 +72,7 @@ const declares = (edytor: Edytor, a: Attempt, range: StaticRange) => {
 	const from = getYIndex(start, range.startContainer, range.startOffset);
 	const to = getYIndex(end, range.endContainer, range.endOffset);
 	if (
-		insertion &&
+		ins &&
 		isCollapsed &&
 		start === a.startText &&
 		end === start &&
@@ -88,20 +93,20 @@ const declares = (edytor: Edytor, a: Attempt, range: StaticRange) => {
 };
 
 /** The declared range becomes the model selection: the DOM selection is not a transport. */
-const adoptDeclared = (edytor: Edytor, a: Attempt, declared: StaticRange) => {
-	const range = createDomRange(declared.startContainer);
-	const { startContainer, startOffset, endContainer, endOffset } = declared;
+const adoptDeclared = (edytor: Edytor, a: Attempt, d: StaticRange) => {
+	const r = createDomRange(d.startContainer);
 	const dir = dirOf(a.reported);
 	if (dir && a.isCollapsed) {
-		// A collapsed caret's delete: the declared range only locates its edge.
-		if (dir === 'back') range.setStart(endContainer, endOffset);
-		else range.setStart(startContainer, startOffset);
-		range.collapse(true);
+		r.setStart(
+			dir === 'back' ? d.endContainer : d.startContainer,
+			dir === 'back' ? d.endOffset : d.startOffset
+		);
+		r.collapse(true);
 	} else {
-		range.setStart(startContainer, startOffset);
-		range.setEnd(endContainer, endOffset);
+		r.setStart(d.startContainer, d.startOffset);
+		r.setEnd(d.endContainer, d.endOffset);
 	}
-	edytor.selection.applySelectionSnapshot(createDomSelectionSnapshotFromRange(range), {
+	edytor.selection.applySelectionSnapshot(createDomSelectionSnapshotFromRange(r), {
 		restoreNormalizedDomRange: false
 	});
 	reproject(edytor, a);
@@ -129,19 +134,6 @@ const isForeignHistory = (edytor: Edytor) => {
 		!node.contains(anchor)
 	);
 };
-
-/**
- * An input the browser performs alone: any in a kind's own control (a field
- * bound to `block.data`, a nested editable island: `ownsEvent`), whatever the
- * selection, or any other native control's while no block or atom is selected.
- * It returns before the selection sync, which would write the DOM selection
- * from the model and collapse the control's own range.
- */
-const isBrowserOwnedNativeInput = (edytor: Edytor, event: InputEvent) =>
-	ownsEvent(edytor.node, event) ||
-	(isNativeInteractiveEvent(event) &&
-		edytor.selection.selectedBlocks.size === 0 &&
-		edytor.selection.selectedInlineBlock.size === 0);
 
 /**
  * The owner rule, one answer per attempt: the browser performs a text-local
@@ -174,7 +166,7 @@ const nativeOf = (edytor: Edytor, a: Attempt): Expect | null | [Drift, number] =
 			a.data !== '\t' &&
 			!(a.data === '@' && edytor.inlineBlocks.has('mention'))
 		) {
-			const before = text!.stringContent;
+			const before = text.stringContent;
 			return change(before.slice(0, a.yStart) + a.data + before.slice(a.yStart));
 		}
 		if (isCollapsed && plain && type === 'insertReplacementText') return change();
@@ -199,53 +191,14 @@ const nativeOf = (edytor: Edytor, a: Attempt): Expect | null | [Drift, number] =
 	}
 	if (type === 'deleteCompositionText') return null;
 	if (cancelable) return ['refresh', 0];
-	if (kind === 'delete') return ['restore', NATIVE_INPUT_REPAIR_WINDOW_MS];
+	if (kind === 'delete') return ['restore', REPAIR_MS];
 	return [
 		'refresh',
 		kind === 'break' || kind === 'payload' || /^insert(Text|ReplacementText)$/.test(type)
-			? NATIVE_INPUT_REPAIR_WINDOW_MS
+			? REPAIR_MS
 			: 0
 	];
 };
-
-/**
- * Android can announce a non-cancelable Backspace it never performs. At the
- * deadline, the attempt that no adoption applied deletes one grapheme before
- * its anchored caret — unless the caret moved or a native change is pending.
- */
-const androidNoOpBackspaceDeadline = (edytor: Edytor, attempt: Attempt) => {
-	const text = attempt.startText!;
-	if (
-		!isAndroidChromeBrowser() ||
-		attempt.inputType !== 'deleteContentBackward' ||
-		!attempt.isCollapsed
-	)
-		return;
-	setTimeout(() => {
-		// Did this attempt's adoption apply (or refuse) a deletion?
-		if (
-			attempt.phase === 'applied' ||
-			attempt.phase === 'failed' ||
-			!text.isInDocument ||
-			!sameValue(edytor.selection.value, attempt.target) ||
-			readDomText(text) !== text.stringContent
-		)
-			return;
-		attempt.phase = 'applied';
-		edytor.attempts.drift(attempt, 'refresh', 0);
-		deleteInText(edytor, text, attempt.yStart, true, false);
-	}, NATIVE_INPUT_REPAIR_WINDOW_MS);
-};
-
-/**
- * Backspace right after a trailing soft break: the browser mishandles the
- * `<br>` it renders, so the model deletes the break (a command hooks see).
- */
-export const isTrailingSoftBreakBackward = ({ inputType, yStart, yEnd, startText }: Attempt) =>
-	inputType === 'deleteContentBackward' &&
-	yStart === yEnd &&
-	!!startText?.stringContent.endsWith('\n') &&
-	yStart === startText.length;
 
 /**
  * Perform a model-owned attempt as one user command (undo policy, prevention
@@ -259,71 +212,56 @@ const perform = (
 	edytor: Edytor,
 	attempt: Attempt,
 	offered: string | null,
-	[mode, window]: [Drift, number]
+	[mode, win]: [Drift, number]
 ) =>
 	edytor.dispatcher.run(attempt.inputType, async () => {
 		const { event, inputType, data } = attempt;
+		const { attempts, keymap, composition } = edytor;
 		const kind = kindOf(inputType);
 		attempt.phase = 'applied';
 		event?.preventDefault();
 		const key = inputType === 'insertText' && data === '\t' ? 'tab' : INTENTS[inputType]?.key;
-		// A binding claimed the intent: its command owns the result, the
-		// observer repairs what the browser did around it.
-		if (key && key !== offered && edytor.keymap.run(key)) return;
-		// The live composition host is the session's: no drift expectation on it.
-		if (kind !== 'composition') edytor.attempts.drift(attempt, mode, window);
+		if (key && key !== offered && keymap.run(key)) return;
+		if (kind !== 'composition') attempts.drift(attempt, mode, win);
 		if (kind === 'history') return edytor[inputType as 'historyUndo' | 'historyRedo']();
 		try {
 			if (event)
-				for (const plugin of edytor.plugins)
-					vetoable((prevent) => plugin.onBeforeInput?.({ prevent, e: event }));
+				for (const p of edytor.plugins)
+					vetoable((prevent) => p.onBeforeInput?.({ prevent, e: event }));
 			await runBeforeInputCommand(edytor, attempt);
-		} catch (error) {
+		} catch (e) {
 			attempt.phase = 'failed';
-			throw error;
+			throw e;
 		}
-		if (window) edytor.attempts.arm(attempt, window);
-		if (kind !== 'composition') edytor.composition.interrupt();
+		if (win) attempts.arm(attempt, win);
+		if (kind !== 'composition') composition.interrupt();
 	});
 
-/**
- * Admit one occurrence and run it: resolve its declared target, fix intent,
- * target and owner, then let the browser perform it or perform it here.
- * `key` is the keydown's attempt when that keydown announced the intent;
- * `reuse` is that attempt itself when its `beforeinput` never came.
- */
 const occur = (
 	edytor: Edytor,
-	occurrence: Occurrence,
+	occ: Occurrence,
 	key: Attempt | null,
 	offered: string | null,
 	reuse?: Attempt
 ) => {
-	const { event, declared } = occurrence;
-	const intent = intentOf(occurrence.inputType, occurrence.data ?? null, key?.inputType);
-	if (kindOf(intent) !== 'composition') edytor.composition.occurred(intent);
-	const drop = () => reuse && edytor.attempts.close(reuse);
-	// Admission: an intent with no target is refused before the declared range
-	// (where the browser parked its own caret) could become one. Nothing is
-	// written; a browser write that cannot be prevented is drift the model
-	// owns until the deadline (a composition's is its session's: the tail
-	// restores its pinned host).
+	const { event, declared } = occ;
+	const { attempts, dispatcher, composition, selection } = edytor;
+	const intent = intentOf(occ.inputType, occ.data ?? null, key?.inputType);
+	if (kindOf(intent) !== 'composition') composition.occurred(intent);
+	const drop = () => reuse && attempts.close(reuse);
 	if (targetless(edytor, intent)) {
 		drop();
-		edytor.dispatcher.record({ operation: occurrence.inputType, status: 'refused' });
-		// The caret the browser placed for this key is its own, never adopted.
+		dispatcher.record({ operation: occ.inputType, status: 'refused' });
 		edytor.projector.parked();
-		if (occurrence.cancelable || !event) return event?.preventDefault();
-		if (kindOf(occurrence.inputType) === 'composition') return;
-		const attempt = edytor.attempts.admit(attemptOf(edytor, occurrence, key?.inputType), 'model');
-		attempt.phase = 'failed';
-		return edytor.attempts.drift(attempt, 'refresh', NATIVE_INPUT_REPAIR_WINDOW_MS);
+		if (occ.cancelable || !event) return event?.preventDefault();
+		if (kindOf(occ.inputType) === 'composition') return;
+		const a = attempts.admit(attemptOf(edytor, occ, key?.inputType), 'model');
+		a.phase = 'failed';
+		return attempts.drift(a, 'refresh', REPAIR_MS);
 	}
-	const attempt = reuse ? reproject(edytor, reuse) : attemptOf(edytor, occurrence, key?.inputType);
+	const attempt = reuse ? reproject(edytor, reuse) : attemptOf(edytor, occ, key?.inputType);
 	if (!reuse && declared && declares(edytor, attempt, declared))
 		adoptDeclared(edytor, attempt, declared);
-	// A native control's input over a block or atom selection (the others are
-	// the browser's, before any admission) writes nothing either.
 	if (
 		edytor.readonly ||
 		attempt.isVoidEditableElement ||
@@ -332,73 +270,77 @@ const occur = (
 		return drop();
 	const native = nativeOf(edytor, attempt);
 	if (!Array.isArray(native)) {
-		edytor.dispatcher.cut(attempt.inputType);
-		edytor.attempts.admit(attempt, 'browser', native);
-		return androidNoOpBackspaceDeadline(edytor, attempt);
+		dispatcher.cut(attempt.inputType);
+		attempts.admit(attempt, 'browser', native);
+		if (
+			isAndroidChromeBrowser() &&
+			attempt.inputType === 'deleteContentBackward' &&
+			attempt.isCollapsed
+		) {
+			const text = attempt.startText!;
+			setTimeout(() => {
+				if (
+					attempt.phase === 'applied' ||
+					attempt.phase === 'failed' ||
+					!text.isInDocument ||
+					!sameValue(selection.value, attempt.target) ||
+					readDomText(text) !== text.stringContent
+				)
+					return;
+				attempt.phase = 'applied';
+				attempts.drift(attempt, 'refresh', 0);
+				deleteInText(edytor, text, attempt.yStart, true, false);
+			}, REPAIR_MS);
+		}
+		return;
 	}
-	if (!edytor.dispatcher.permits()) {
+	if (!dispatcher.permits()) {
 		event?.preventDefault();
 		return drop();
 	}
-	if (!reuse) edytor.attempts.admit(attempt, 'model');
+	if (!reuse) attempts.admit(attempt, 'model');
 	return perform(edytor, attempt, offered, native);
 };
 
-/** The keydown's attempt this occurrence confirms, and the chord it offered the bindings. */
 const keyed = (edytor: Edytor) => {
 	const offered = edytor.keymap.offered;
 	edytor.keymap.offered = null;
 	return [edytor.attempts.confirm(), offered] as const;
 };
 
-/** An occurrence with no `beforeinput` of its own (paste, drop, a line break found in the DOM). */
 export const runOccurrence = (edytor: Edytor, occurrence: Occurrence) =>
 	occur(edytor, occurrence, ...keyed(edytor));
 
-/**
- * A keydown whose intent some engines never announce (structural keys): an
- * attempt at the keydown's anchored target, run at the missing-`beforeinput`
- * deadline unless a `beforeinput` of the same occurrence confirms it first.
- */
 export const admitKeyAttempt = (edytor: Edytor, inputType: string, data?: string) => {
-	const attempt = edytor.attempts.admit(
+	const { attempts, selection } = edytor;
+	const attempt = attempts.admit(
 		attemptOf(edytor, { inputType, cancelable: false, data }, inputType),
 		'model'
 	);
-	edytor.attempts.drift(attempt, 'refresh', 50);
-	// The missing-`beforeinput` deadline (a named, counted browser rule).
-	setTimeout(() => void runKeyAttempt(edytor, attempt));
-};
-
-const runKeyAttempt = async (edytor: Edytor, attempt: Attempt) => {
-	if (edytor.attempts.key !== attempt) return;
-	edytor.attempts.arm(attempt, NATIVE_INPUT_REPAIR_WINDOW_MS);
-	// The browser may have moved the selection since the keydown: the key
-	// acts on its anchored target, which followed any concurrent edit.
-	edytor.selection.select(attempt.target);
-	// Its target is gone (a remote delete): a named no-op.
-	if (!edytor.selection.projection.start) return edytor.attempts.close(attempt);
-	// A real `beforeinput` or a newer key may have taken over meanwhile.
-	if (edytor.attempts.key !== attempt) return;
-	edytor.attempts.ran = attempt.inputType;
-	await edytor.userInput(() =>
-		occur(
-			edytor,
-			{ inputType: attempt.inputType, cancelable: false },
-			attempt,
-			INTENTS[attempt.inputType]?.key ?? null,
-			attempt
-		)
-	);
+	attempts.drift(attempt, 'refresh', 50);
+	setTimeout(async () => {
+		if (attempts.key !== attempt) return;
+		attempts.arm(attempt, REPAIR_MS);
+		selection.select(attempt.target);
+		if (!selection.projection.start) return attempts.close(attempt);
+		if (attempts.key !== attempt) return;
+		attempts.ran = attempt.inputType;
+		await edytor.userInput(() =>
+			occur(
+				edytor,
+				{ inputType: attempt.inputType, cancelable: false },
+				attempt,
+				INTENTS[attempt.inputType]?.key ?? null,
+				attempt
+			)
+		);
+	});
 };
 
 export async function onBeforeInput(this: Edytor, event: InputEvent) {
-	// The keydown of this occurrence may have admitted its attempt and offered its key.
 	const [key, offered] = keyed(this);
 	const { inputType } = event;
 	const kind = kindOf(inputType);
-	// The key the deadline ran, announced late (iOS's software keyboard,
-	// `sel.key.late-announcement`): that occurrence again, never run twice.
 	const ran = this.attempts.ran;
 	this.attempts.ran = null;
 	if (ran === inputType) return event.preventDefault();
@@ -406,21 +348,21 @@ export async function onBeforeInput(this: Edytor, event: InputEvent) {
 		event.preventDefault();
 		return this.selection.pointer.release();
 	}
-	if (isBrowserOwnedNativeInput(this, event))
-		return this.attempts.clear((attempt) => attempt.owner === 'browser');
+	if (
+		ownsEvent(this.node, event) ||
+		(isNativeInteractiveEvent(event) &&
+			!this.selection.selectedBlocks.size &&
+			!this.selection.selectedInlineBlock.size)
+	)
+		return this.attempts.clear((a) => a.owner === 'browser');
 	const declared = event.getTargetRanges?.()[0] ?? null;
-	const node = this.node;
+	const { node } = this;
 	if (
 		declared &&
 		!(node?.contains(declared.startContainer) && node.contains(declared.endContainer))
 	)
 		return event.preventDefault();
 	if (kind === 'history' && isForeignHistory(this)) return;
-	// A history command landing mid-composition would consume capture groups
-	// (and the preview's own model writes) while the IME still owns the DOM
-	// node: swallowed, undo applies cleanly after the commit. A paste or drop
-	// mid-composition is left to the browser (PM input.ts:656-660): the
-	// preview owns the write path, the observer reconciles it after the end.
 	if (this.isComposing && (kind === 'history' || kind === 'payload'))
 		return kind === 'history' ? event.preventDefault() : undefined;
 	return occur(

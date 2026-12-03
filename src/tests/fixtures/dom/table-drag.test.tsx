@@ -37,7 +37,10 @@ const row = (id: string, ...cells: JSONBlock[]): JSONBlock => ({
 	type: 'tableRow',
 	children: cells
 });
-const contract = (widths: (number | undefined)[] = [undefined, undefined]): JSONBlock[] => [
+const contract = (
+	widths: (number | undefined)[] = [undefined, undefined],
+	fullWidth = false
+): JSONBlock[] => [
 	p('P'),
 	{
 		id: 'T',
@@ -46,7 +49,8 @@ const contract = (widths: (number | undefined)[] = [undefined, undefined]): JSON
 			columns: ['c1', 'c2'].map((id, i): Record<string, string | number> => {
 				const width = widths[i];
 				return width ? { id, width } : { id };
-			})
+			}),
+			...(fullWidth ? {} : { fullWidth: false })
 		},
 		children: [
 			row('R1', cell('A', 'c1'), cell('B', 'c2')),
@@ -79,8 +83,15 @@ const lay = (room: number, scrolled = 0) => {
 	const table = node('T');
 	const scroller = table.querySelector<HTMLElement>('[data-edytor-table-scroll]')!;
 	const gridNode = table.querySelector<HTMLElement>('[data-edytor-table-grid]')!;
-	const widths = gridNode.style.gridTemplateColumns.split(' ').map((w) => Number.parseFloat(w));
-	const width = 1 + widths.reduce((sum, w) => sum + w, 0);
+	const raw = gridNode.style.gridTemplateColumns;
+	const full = table.dataset.edytorTableFullWidth === 'true';
+	const width = full
+		? Math.max(room, Number.parseFloat(gridNode.style.minWidth) || 0)
+		: 1 +
+			raw
+				.split(' ')
+				.map((w) => Number.parseFloat(w))
+				.reduce((sum, w) => sum + w, 0);
 	const rows = [...table.querySelectorAll<HTMLElement>('[data-edytor-table-row]')];
 	const height = 1 + rows.length * ROW;
 	rect(table, new DOMRect(0, 0, room, height + 22));
@@ -187,6 +198,75 @@ describe('table.width.fit — a resize keeps the table inside its place', () => 
 		await key(1, 'ArrowRight', true);
 		await key(1, 'ArrowRight', true);
 		expect(widths(edytor)).toEqual([null, 184]);
+	});
+});
+
+describe('table.full-width — tables fill their container by default and resize proportionally', () => {
+	it('renders full width by default, shows only internal resize bands, and redistributes on drag and keys', async () => {
+		const threeCols: JSONBlock[] = [
+			p('P'),
+			{
+				id: 'T',
+				type: 'table',
+				data: { columns: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }] },
+				children: [
+					row('R1', cell('A', 'c1'), cell('B', 'c2'), cell('E', 'c3')),
+					row('R2', cell('C', 'c1'), cell('D', 'c2'), cell('F', 'c3'))
+				]
+			},
+			p('Z')
+		];
+		const { edytor } = await render(threeCols);
+		const tableEl = node('T');
+		const gridNode = tableEl.querySelector<HTMLElement>('[data-edytor-table-grid]')!;
+		expect(tableEl.dataset.edytorTableFullWidth).toBe('true');
+		expect(gridNode.style.gridTemplateColumns).toBe(
+			'minmax(48px, 120fr) minmax(48px, 120fr) minmax(48px, 120fr)'
+		);
+		expect(gridNode.style.minWidth).toBe('144px');
+
+		// Hover over a 720px-wide container: 3 columns of 240px each, internal bands 0 and 1 only.
+		await hover(edytor, 'A', 720);
+		const bands = [...layer().querySelectorAll<HTMLElement>('[data-edytor-table-resize]')].map(
+			(b) => b.dataset.edytorTableResize
+		);
+		expect(bands).toEqual(['0', '1']);
+
+		// Drag band 0 right by +60px (30 weight units at scale 360/720 = 0.5): c1 grows, c2 shrinks, c3 untouched.
+		const band0 = layer().querySelector<HTMLElement>('[data-edytor-table-resize="0"]')!;
+		band0.dispatchEvent(
+			new PointerEvent('pointerdown', { bubbles: true, clientX: 240, button: 0 })
+		);
+		document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 300 }));
+		await flushDomUpdates();
+		expect(gridNode.style.gridTemplateColumns).toBe(
+			'minmax(48px, 150fr) minmax(48px, 90fr) minmax(48px, 120fr)'
+		);
+		// Drag left past start (-60px from 240 -> 180): c1 shrinks to 90fr, c2 grows to 150fr!
+		document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 180 }));
+		await flushDomUpdates();
+		expect(gridNode.style.gridTemplateColumns).toBe(
+			'minmax(48px, 90fr) minmax(48px, 150fr) minmax(48px, 120fr)'
+		);
+		// Drag all the way right: clamped at minColumnWidth (48px * 0.5 = 24 weight units -> 216 / 24).
+		document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 900 }));
+		await flushDomUpdates();
+		expect(gridNode.style.gridTemplateColumns).toBe(
+			'minmax(48px, 216fr) minmax(48px, 24fr) minmax(48px, 120fr)'
+		);
+		document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 900 }));
+		await flushDomUpdates();
+		expect(widths(edytor)).toEqual([216, 24, null]);
+
+		// Single undo step restores both columns cleanly.
+		edytor.historyUndo();
+		await flushDomUpdates();
+		expect(widths(edytor)).toEqual([null, null, null]);
+
+		// Keyboard ArrowLeft on band 0 shrinks c1 and grows c2 proportionally.
+		await hover(edytor, 'A', 720);
+		await key(0, 'ArrowLeft', true); // -32px * 0.5 = -16 weight units
+		expect(widths(edytor)).toEqual([104, 136, null]);
 	});
 });
 

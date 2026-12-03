@@ -9,8 +9,9 @@
  * the room (`edytor/cloudflare`), the default client and the memory client
  * share it.
  */
-import * as encoding from 'lib0-v14/encoding';
-import * as decoding from 'lib0-v14/decoding';
+import * as encoding from '../bin.js';
+import * as decoding from '../bin.js';
+import { readUtf8, writeUtf8 } from './envelope.js';
 
 /** The longest comment body, in UTF-16 code units. */
 export const MAX_COMMENT_LENGTH = 10_000;
@@ -474,12 +475,12 @@ export const writeCommentsSubscribe = (encoder: encoding.Encoder, on: boolean): 
 
 export const writeCommentsSnapshot = (encoder: encoding.Encoder, snapshot: CommentSnapshot) => {
 	encoding.writeVarUint(encoder, commentsSnapshot);
-	encoding.writeVarString(encoder, JSON.stringify(snapshot));
+	writeUtf8(encoder, JSON.stringify(snapshot));
 };
 
 export const writeCommentsChange = (encoder: encoding.Encoder, change: CommentChange) => {
 	encoding.writeVarUint(encoder, commentsChange);
-	encoding.writeVarString(encoder, JSON.stringify(change));
+	writeUtf8(encoder, JSON.stringify(change));
 };
 
 /** Read one comment message (after its message type); throws on bytes that do not decode. */
@@ -488,11 +489,11 @@ export const readCommentsMessage = (decoder: decoding.Decoder): CommentMessage =
 	if (type === commentsSubscribe)
 		return { type: 'subscribe', on: decoding.readVarUint(decoder) === 1 };
 	if (type === commentsSnapshot) {
-		const snapshot = JSON.parse(decoding.readVarString(decoder)) as CommentSnapshot;
+		const snapshot = JSON.parse(readUtf8(decoder)) as CommentSnapshot;
 		return { type: 'snapshot', seq: snapshot.seq, threads: snapshot.threads };
 	}
 	if (type === commentsChange) {
-		return { type: 'change', change: JSON.parse(decoding.readVarString(decoder)) as CommentChange };
+		return { type: 'change', change: JSON.parse(readUtf8(decoder)) as CommentChange };
 	}
 	throw new Error(`unknown comment message ${type}`);
 };

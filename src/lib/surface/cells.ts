@@ -21,7 +21,13 @@
  */
 import { SvelteMap, createSubscriber } from 'svelte/reactivity';
 import type { BlockId, ContentRun, DocChange, ProjectedBlock } from '../crdt/index.js';
-import { jsonContentToItems, sameItems, type JSONBlock, type JSONText } from '../utils/json.js';
+import {
+	canonKey,
+	jsonContentToItems,
+	sameItems,
+	type JSONBlock,
+	type JSONText
+} from '../utils/json.js';
 
 type Data = Readonly<Record<string, unknown>> | undefined;
 
@@ -209,16 +215,6 @@ export type RenderDelta = {
  */
 export const FILLER: readonly RenderDelta[] = [{ text: '\u200B', marks: [] }];
 
-/** Mark payloads compare by canonical value: key-sorted, `undefined` values dropped. */
-const marksKey = (marks: Record<string, unknown> | undefined) =>
-	marks
-		? JSON.stringify(
-				Object.entries(marks)
-					.filter(([, value]) => value !== undefined)
-					.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-			)
-		: '[]';
-
 /** One delta per maximal stretch of equal marks; empty runs render nothing. */
 export const renderDeltas = (
 	items: readonly { text: string; marks?: Record<string, unknown> }[]
@@ -226,8 +222,8 @@ export const renderDeltas = (
 	const deltas: { text: string; marks: [string, unknown][]; key: string }[] = [];
 	for (const item of items) {
 		if (!item.text) continue;
-		const key = marksKey(item.marks);
-		const last = deltas[deltas.length - 1];
+		const key = item.marks ? canonKey(item.marks) : '{}';
+		const last = deltas.at(-1);
 		if (last?.key === key) last.text += item.text;
 		else deltas.push({ text: item.text, marks: Object.entries(item.marks ?? {}), key });
 	}

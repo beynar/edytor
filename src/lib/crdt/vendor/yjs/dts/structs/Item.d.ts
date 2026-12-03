@@ -67,47 +67,25 @@ export class Item extends AbstractStruct {
      * @type {number} byte
      */
     info: number;
-    /**
-     * YP20: how many live hold records (`ContentHold`) name this item. A
-     * held item reads as deleted; the count is local, never encoded (each
-     * replica counts the records it integrated).
-     * @type {number}
-     */
     holds: number;
-    /**
-     * YP22: the live move records (`ContentMove`) naming this item, the
-     * strongest first — the greatest `(priority, client, clock)` — or `null`.
-     * The first is its mover: the item shows there, hidden at home. Local,
-     * never encoded.
-     * @type {Array<Item>|null}
-     */
+    /** @type {Array<Item>|null} */
     movers: Array<Item> | null;
-    /**
-     * This is used to mark the item as an indexed fast-search marker
-     *
-     * @type {boolean}
-     */
+    /** @type {boolean} */
     set marker(isMarked: boolean);
     get marker(): boolean;
     set keep(doKeep: boolean);
-    /**
-     * If true, do not garbage collect this Item.
-     */
     get keep(): boolean;
     get countable(): boolean;
-    /**
-     * Whether this item shows nowhere: removed or held (YP22; a moved item
-     * shows at its mover).
-     * @type {Boolean}
-     */
+    get deleted(): boolean;
     get gone(): boolean;
-    /**
-     * YP22: the live move record this item shows at (the strongest of
-     * `movers`), or `null` at home.
-     * @type {Item|null}
-     */
+    /** @type {Item|null} */
     get mover(): Item | null;
     markDeleted(): void;
+    /**
+     * @param {Transaction} transaction
+     * @param {number} _offset
+     */
+    integrate(transaction: Transaction, _offset: number): void;
     /**
      * Computes the last content address of this Item.
      */
@@ -120,12 +98,6 @@ export class Item extends AbstractStruct {
      */
     mergeWith(right: Item): boolean;
     /**
-     * Mark this Item as deleted.
-     *
-     * @param {Transaction} transaction
-     */
-    delete(transaction: Transaction): void;
-    /**
      * @param {Transaction} tr
      * @param {boolean} parentGCd
      */
@@ -137,253 +109,78 @@ export class Item extends AbstractStruct {
      * @return {Item}
      */
     split(transaction: Transaction | null, diff: number): Item;
-    get ref(): 2 | 1 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 | 12 | 13;
     /**
-     * @type {true}
+     * Transform the properties of this type to binary and write it to an
+     * BinaryEncoder.
+     *
+     * This is called when this Item is sent to a remote peer.
+     *
+     * @param {UpdateEncoder} encoder The encoder to write data to.
+     * @param {number} offset
+     * @param {number} offsetEnd
      */
+    write(encoder: UpdateEncoder, offset: number, offsetEnd: number): void;
+    /** @type {true} */
     isItem: true;
 }
-/**
- * Do not implement this class!
- */
 export class AbstractContent {
-    /**
-     * @return {number}
-     */
+    /** @return {number} */
     getLength(): number;
-    /**
-     * @return {Array<any>}
-     */
+    /** @return {Array<any>} */
     getContent(): Array<any>;
-    /**
-     * Should return false if this Item is some kind of meta information
-     * (e.g. format information).
-     *
-     * * Whether this Item should be addressable via `yarray.get(i)`
-     * * Whether this Item should be counted when computing yarray.length
-     *
-     * @return {boolean}
-     */
+    /** @return {boolean} */
     isCountable(): boolean;
-    /**
-     * @return {AbstractContent}
-     */
-    copy(): AbstractContent;
-    /**
-     * @param {number} _offset
-     * @return {AbstractContent}
-     */
+    /** @param {number} _offset @return {AbstractContent} */
     splice(_offset: number): AbstractContent;
-    /**
-     * @param {AbstractContent} _right
-     * @return {boolean}
-     */
+    /** @param {AbstractContent} _right @return {boolean} */
     mergeWith(_right: AbstractContent): boolean;
-    /**
-     * @param {Transaction} _transaction
-     * @param {Item} _item
-     */
+    /** @param {Transaction} _transaction @param {Item} _item */
     integrate(_transaction: Transaction, _item: Item): void;
-    /**
-     * @param {Transaction} _transaction
-     * @param {Item} [_item] the item deleted (YP22: a move record reads it)
-     */
+    /** @param {Transaction} _transaction @param {Item} [_item] */
     delete(_transaction: Transaction, _item?: Item): void;
-    /**
-     * @param {Transaction} _transaction
-     */
+    /** @param {Transaction} _transaction */
     gc(_transaction: Transaction): void;
-    /**
-     * @param {UpdateEncoder} _encoder
-     * @param {number} _offset
-     * @param {number} _offsetEnd
-     * @param {Item} [_item] the item written (YP25: a format item reads its id)
-     */
-    write(_encoder: UpdateEncoder, _offset: number, _offsetEnd: number, _item?: Item): void;
-    /**
-     * @return {1|2|3|4|5|6|7|8|9|11|12|13}
-     */
-    getRef(): 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 | 12 | 13;
 }
-export class ContentAny {
-    /**
-     * @param {Array<any>} arr
-     */
+export class ContentAny extends AbstractContent {
+    /** @param {Array<any>} arr */
     constructor(arr: Array<any>);
-    /**
-     * @type {Array<any>}
-     */
+    /** @type {Array<any>} */
     arr: Array<any>;
-    /**
-     * @return {number}
-     */
-    getLength(): number;
-    /**
-     * @return {Array<any>}
-     */
-    getContent(): Array<any>;
-    /**
-     * @return {boolean}
-     */
-    isCountable(): boolean;
-    /**
-     * @return {ContentAny}
-     */
     copy(): ContentAny;
-    /**
-     * @param {number} offset
-     * @return {ContentAny}
-     */
+    /** @param {number} offset */
     splice(offset: number): ContentAny;
-    /**
-     * @param {ContentAny} right
-     * @return {boolean}
-     */
+    /** @param {ContentAny} right */
     mergeWith(right: ContentAny): boolean;
-    /**
-     * @param {Transaction} _transaction
-     * @param {Item} _item
-     */
-    integrate(_transaction: Transaction, _item: Item): void;
-    /**
-     * @param {Transaction} _transaction
-     */
-    delete(_transaction: Transaction): void;
-    /**
-     * @param {Transaction} _tr
-     */
-    gc(_tr: Transaction): void;
-    /**
-     * @param {UpdateEncoder} encoder
-     * @param {number} offset
-     * @param {number} offsetEnd
-     */
+    /** @param {UpdateEncoder} encoder @param {number} offset @param {number} offsetEnd */
     write(encoder: UpdateEncoder, offset: number, offsetEnd: number): void;
-    /**
-     * @return {8}
-     */
+    /** @return {8} */
     getRef(): 8;
 }
-export class ContentBinary {
-    /**
-     * @param {Uint8Array} content
-     */
+export class ContentBinary extends AbstractContent {
+    /** @param {Uint8Array} content */
     constructor(content: Uint8Array);
     content: Uint8Array<ArrayBufferLike>;
-    /**
-     * @return {number}
-     */
-    getLength(): number;
-    /**
-     * @return {Array<any>}
-     */
-    getContent(): Array<any>;
-    /**
-     * @return {boolean}
-     */
-    isCountable(): boolean;
-    /**
-     * @return {ContentBinary}
-     */
+    getContent(): Uint8Array<ArrayBufferLike>[];
     copy(): ContentBinary;
-    /**
-     * @param {number} _offset
-     * @return {ContentBinary}
-     */
-    splice(_offset: number): ContentBinary;
-    /**
-     * @param {ContentBinary} _right
-     * @return {boolean}
-     */
-    mergeWith(_right: ContentBinary): boolean;
-    /**
-     * @param {Transaction} _transaction
-     * @param {Item} _item
-     */
-    integrate(_transaction: Transaction, _item: Item): void;
-    /**
-     * @param {Transaction} _transaction
-     */
-    delete(_transaction: Transaction): void;
-    /**
-     * @param {Transaction} _tr
-     */
-    gc(_tr: Transaction): void;
-    /**
-     * @param {UpdateEncoder} encoder
-     * @param {number} _offset
-     * @param {number} _offsetEnd
-     */
-    write(encoder: UpdateEncoder, _offset: number, _offsetEnd: number): void;
-    /**
-     * @return {3}
-     */
+    /** @param {UpdateEncoder} encoder */
+    write(encoder: UpdateEncoder): void;
+    /** @return {3} */
     getRef(): 3;
 }
-export class ContentDeleted {
-    /**
-     * @param {number} len
-     * @param {number} [cls] YP29: a collected mark's or claim's sort class
-     */
+export class ContentDeleted extends AbstractContent {
+    /** @param {number} len @param {number} [cls] */
     constructor(len: number, cls?: number);
     len: number;
-    /**
-     * YP29: what a collected paired mark item or claim item keeps, for each
-     * of its units: its sort class (`markClass`: `0` a left-side mark, `2` a
-     * right-side one, `3` a claim), which orders concurrent inserts at its
-     * origin on every replica (`undefined`: none, any other deleted content).
-     *
-     * @type {number|undefined}
-     */
+    /** @type {number|undefined} */
     cls: number | undefined;
-    /**
-     * @return {number}
-     */
-    getLength(): number;
-    /**
-     * @return {Array<any>}
-     */
-    getContent(): Array<any>;
-    /**
-     * @return {boolean}
-     */
-    isCountable(): boolean;
-    /**
-     * @return {ContentDeleted}
-     */
     copy(): ContentDeleted;
-    /**
-     * @param {number} offset
-     * @return {ContentDeleted}
-     */
+    /** @param {number} offset */
     splice(offset: number): ContentDeleted;
-    /**
-     * @param {ContentDeleted} right
-     * @return {boolean}
-     */
+    /** @param {ContentDeleted} right */
     mergeWith(right: ContentDeleted): boolean;
-    /**
-     * @param {Transaction} transaction
-     * @param {Item} item
-     */
-    integrate(transaction: Transaction, item: Item): void;
-    /**
-     * @param {Transaction} _transaction
-     */
-    delete(_transaction: Transaction): void;
-    /**
-     * @param {Transaction} _tr
-     */
-    gc(_tr: Transaction): void;
-    /**
-     * @param {UpdateEncoder} encoder
-     * @param {number} offset
-     * @param {number} offsetEnd
-     */
+    /** @param {UpdateEncoder} encoder @param {number} offset @param {number} offsetEnd */
     write(encoder: UpdateEncoder, offset: number, offsetEnd: number): void;
-    /**
-     * @return {1|13}
-     */
+    /** @return {1|13} */
     getRef(): 1 | 13;
 }
 /**
@@ -393,61 +190,21 @@ export class ContentDeleted {
  * integrates at once; what it names that has not arrived takes its hold when
  * it does (`applyPending`).
  */
-export class ContentHold {
-    /**
-     * @param {Array<number>} ids
-     */
+export class ContentHold extends AbstractContent {
+    /** @param {Array<number>} ids */
     constructor(ids: Array<number>);
     ids: number[];
-    /**
-     * @return {number}
-     */
-    getLength(): number;
-    /**
-     * @return {Array<any>}
-     */
-    getContent(): Array<any>;
-    /**
-     * @return {boolean}
-     */
-    isCountable(): boolean;
-    /**
-     * @return {ContentHold}
-     */
+    getContent(): number[][];
     copy(): ContentHold;
-    /**
-     * @param {number} offset
-     * @return {ContentHold}
-     */
+    /** @param {number} offset */
     splice(offset: number): ContentHold;
-    /**
-     * @param {ContentHold} right
-     * @return {boolean}
-     */
+    /** @param {ContentHold} right */
     mergeWith(right: ContentHold): boolean;
-    /**
-     * @param {Transaction} transaction
-     * @param {Item} item
-     */
-    integrate(transaction: Transaction, item: Item): void;
-    /**
-     * @param {Transaction} transaction
-     * @param {Item} item
-     */
+    /** @param {Transaction} transaction @param {Item} item */
     delete(transaction: Transaction, item: Item): void;
-    /**
-     * @param {Transaction} _tr
-     */
-    gc(_tr: Transaction): void;
-    /**
-     * @param {UpdateEncoder} encoder
-     * @param {number} offset
-     * @param {number} offsetEnd
-     */
+    /** @param {UpdateEncoder} encoder @param {number} offset @param {number} offsetEnd */
     write(encoder: UpdateEncoder, offset: number, offsetEnd: number): void;
-    /**
-     * @return {11}
-     */
+    /** @return {11} */
     getRef(): 11;
 }
 export function hideIds(tr: Transaction, ids: Array<number>): void;
@@ -470,13 +227,13 @@ export function applyPending(tr: Transaction, clients: Array<number>): void;
  * replicas converge in any order. The record's item is the one integrating
  * or deleting it (it is what the units' `movers` hold).
  */
-export class ContentMove {
+export class ContentMove extends AbstractContent {
     /**
      * @param {number} priority
      * @param {number} side
      * @param {Array<number>} ids
-     * @param {number} [part] the writer's order among the records standing at one unit (0–7)
-     * @param {Array<ID>|null} [at] the chain the record stands at, outermost first (`null`: the first unit it names)
+     * @param {number} [part]
+     * @param {Array<ID>|null} [at]
      */
     constructor(priority: number, side: number, ids: Array<number>, part?: number, at?: Array<ID> | null);
     priority: number;
@@ -484,177 +241,44 @@ export class ContentMove {
     ids: number[];
     part: number;
     at: ID[] | null;
-    /**
-     * @return {number}
-     */
-    getLength(): number;
-    /**
-     * @return {Array<any>}
-     */
-    getContent(): Array<any>;
-    /**
-     * @return {boolean}
-     */
-    isCountable(): boolean;
-    /**
-     * @return {ContentMove}
-     */
+    getContent(): this[];
     copy(): ContentMove;
-    /**
-     * @param {number} _offset
-     * @return {ContentMove}
-     */
-    splice(_offset: number): ContentMove;
-    /**
-     * @param {ContentMove} _right
-     * @return {boolean}
-     */
-    mergeWith(_right: ContentMove): boolean;
-    /**
-     * @param {Transaction} transaction
-     * @param {Item} item
-     */
-    integrate(transaction: Transaction, item: Item): void;
-    /**
-     * @param {Transaction} transaction
-     * @param {Item} item
-     */
+    /** @param {Transaction} transaction @param {Item} item */
     delete(transaction: Transaction, item: Item): void;
-    /**
-     * @param {Transaction} _tr
-     */
-    gc(_tr: Transaction): void;
-    /**
-     * @param {UpdateEncoder} encoder
-     * @param {number} _offset
-     * @param {number} _offsetEnd
-     */
-    write(encoder: UpdateEncoder, _offset: number, _offsetEnd: number): void;
-    /**
-     * @return {12}
-     */
+    /** @param {UpdateEncoder} encoder */
+    write(encoder: UpdateEncoder): void;
+    /** @return {12} */
     getRef(): 12;
 }
 export function readFormatValue(decoder: UpdateDecoder, key: string, id: ID): any;
-export class ContentFormat {
-    /**
-     * @param {string} key
-     * @param {Object} value
-     */
+export class ContentFormat extends AbstractContent {
+    /** @param {string} key @param {Object} value */
     constructor(key: string, value: Object);
     key: string;
     value: Object;
-    /**
-     * @return {number}
-     */
-    getLength(): number;
-    /**
-     * @return {Array<any>}
-     */
-    getContent(): Array<any>;
-    /**
-     * @return {boolean}
-     */
-    isCountable(): boolean;
-    /**
-     * @return {ContentFormat}
-     */
     copy(): ContentFormat;
-    /**
-     * @param {number} _offset
-     * @return {ContentFormat}
-     */
-    splice(_offset: number): ContentFormat;
-    /**
-     * @param {ContentFormat} _right
-     * @return {boolean}
-     */
-    mergeWith(_right: ContentFormat): boolean;
-    /**
-     * @param {Transaction} _transaction
-     * @param {Item} item
-     */
-    integrate(_transaction: Transaction, item: Item): void;
-    /**
-     * @param {Transaction} _transaction
-     */
-    delete(_transaction: Transaction): void;
-    /**
-     * @param {Transaction} _tr
-     */
-    gc(_tr: Transaction): void;
-    /**
-     * @param {UpdateEncoder} encoder
-     * @param {number} _offset
-     * @param {number} _offsetEnd
-     * @param {Item} [item] YP25: the item, whose id a mark's operation id usually is
-     */
+    /** @param {UpdateEncoder} encoder @param {number} _offset @param {number} _offsetEnd @param {Item} [item] */
     write(encoder: UpdateEncoder, _offset: number, _offsetEnd: number, item?: Item): void;
-    /**
-     * @return {6}
-     */
+    /** @return {6} */
     getRef(): 6;
 }
-/**
- * @private
- */
-export class ContentString {
-    /**
-     * @param {string} str
-     */
+export class ContentString extends AbstractContent {
+    /** @param {string} str */
     constructor(str: string);
-    /**
-     * @type {string}
-     */
+    /** @type {string} */
     str: string;
-    /**
-     * @return {number}
-     */
-    getLength(): number;
-    /**
-     * @return {Array<any>}
-     */
-    getContent(): Array<any>;
-    /**
-     * @return {boolean}
-     */
-    isCountable(): boolean;
-    /**
-     * @return {ContentString}
-     */
+    getContent(): string[];
     copy(): ContentString;
     /**
      * @param {number} offset
      * @return {ContentString}
      */
     splice(offset: number): ContentString;
-    /**
-     * @param {ContentString} right
-     * @return {boolean}
-     */
+    /** @param {ContentString} right */
     mergeWith(right: ContentString): boolean;
-    /**
-     * @param {Transaction} _transaction
-     * @param {Item} _item
-     */
-    integrate(_transaction: Transaction, _item: Item): void;
-    /**
-     * @param {Transaction} _transaction
-     */
-    delete(_transaction: Transaction): void;
-    /**
-     * @param {Transaction} _tr
-     */
-    gc(_tr: Transaction): void;
-    /**
-     * @param {UpdateEncoder} encoder
-     * @param {number} offset
-     * @param {number} offsetEnd
-     */
+    /** @param {UpdateEncoder} encoder @param {number} offset @param {number} offsetEnd */
     write(encoder: UpdateEncoder, offset: number, offsetEnd: number): void;
-    /**
-     * @return {4}
-     */
+    /** @return {4} */
     getRef(): 4;
 }
 export const YArrayRefID: 0;
@@ -664,66 +288,18 @@ export const YXmlElementRefID: 3;
 export const YXmlFragmentRefID: 4;
 export const YXmlHookRefID: 5;
 export const YXmlTextRefID: 6;
-/**
- * @private
- */
-export class ContentType {
-    /**
-     * @param {import('../ynode.js').YNode} type
-     */
+export class ContentType extends AbstractContent {
+    /** @param {import('../ynode.js').YNode} type */
     constructor(type: import("../ynode.js").YNode);
-    /**
-     * @type {import('../ynode.js').YNode}
-     */
+    /** @type {import('../ynode.js').YNode} */
     type: import("../ynode.js").YNode;
-    /**
-     * @return {number}
-     */
-    getLength(): number;
-    /**
-     * @return {Array<any>}
-     */
-    getContent(): Array<any>;
-    /**
-     * @return {boolean}
-     */
-    isCountable(): boolean;
-    /**
-     * @return {ContentType}
-     */
+    getContent(): import("../ynode.js").YNode[];
     copy(): ContentType;
-    /**
-     * @param {number} _offset
-     * @return {ContentType}
-     */
-    splice(_offset: number): ContentType;
-    /**
-     * @param {ContentType} _right
-     * @return {boolean}
-     */
-    mergeWith(_right: ContentType): boolean;
-    /**
-     * @param {Transaction} transaction
-     * @param {Item} item
-     */
-    integrate(transaction: Transaction, item: Item): void;
-    /**
-     * @param {Transaction} transaction
-     */
+    /** @param {Transaction} transaction */
     delete(transaction: Transaction): void;
-    /**
-     * @param {Transaction} tr
-     */
-    gc(tr: Transaction): void;
-    /**
-     * @param {UpdateEncoder} encoder
-     * @param {number} _offset
-     * @param {number} _offsetEnd
-     */
-    write(encoder: UpdateEncoder, _offset: number, _offsetEnd: number): void;
-    /**
-     * @return {7}
-     */
+    /** @param {UpdateEncoder} encoder */
+    write(encoder: UpdateEncoder): void;
+    /** @return {7} */
     getRef(): 7;
 }
 import { ID } from '../utils/ID.js';

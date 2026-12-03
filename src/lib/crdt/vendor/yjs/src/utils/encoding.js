@@ -14,22 +14,18 @@
  * 7: Item with Type
  */
 
-import * as encoding from 'lib0-v14/encoding'
-import * as decoding from 'lib0-v14/decoding'
-import * as map from 'lib0-v14/map'
-import * as math from 'lib0-v14/math'
-import * as array from 'lib0-v14/array'
+import * as encoding from './bin.js'
+import * as decoding from './bin.js'
 
 import { getStateVector, StructStore } from './StructStore.js'
-import { getItemCleanStart, getItemCleanEnd } from './transaction-helpers.js'
-import { createIdSet, IdRange, readAndApplyDeleteSet, readIdSet, mergeIdSets, writeIdSet, intersectSets } from './ids.js' // YP34: intersectSets
+import { getItemCleanStart, getItemCleanEnd, splitStruct } from './transaction-helpers.js'
+import { createIdSet, descEntries, IdRange, readAndApplyDeleteSet, readIdSet, mergeIdSets, writeIdSet, intersectSets } from './ids.js'
 import { createID, ID } from './ID.js'
 import { UpdateDecoder } from './UpdateDecoder.js'
 import { UpdateEncoder } from './UpdateEncoder.js'
-import { LazyStructReader, LazyStructWriter, writeStructToLazyStructWriter, finishLazyStructWriting } from './updates.js'
-import { readBlockSet, writeBlockSet } from './BlockSet.js'
+import { BlockRange, BlockSet, readBlockSet, writeBlockSet } from './BlockSet.js'
 import { Skip } from '../structs/Skip.js'
-import { Item, applyPending, ContentMove } from '../structs/Item.js' // YP20, YP22: applyPending, ContentMove
+import { Item, applyPending, ContentMove } from '../structs/Item.js'
 import { GC } from '../structs/GC.js'
 import { Doc } from './Doc.js'
 import { transact } from './Transaction.js'
@@ -61,11 +57,11 @@ export const writeClientsStructs = (encoder, store, _sm) => {
   encoding.writeVarUint(encoder.restEncoder, sm.size)
   // Write items with higher client ids first
   // This heavily improves the conflict algorithm.
-  array.from(sm.entries()).sort((a, b) => b[0] - a[0]).forEach(([client, clock]) => {
+  for (const [client, clock] of descEntries(sm)) {
     const structs = /** @type {Array<GC|Item>} */ (store.clients.get(client))
     const lastStruct = structs[structs.length - 1]
     writeStructs(encoder, structs, client, [new IdRange(clock, lastStruct.id.clock + lastStruct.length - clock)])
-  })
+  }
 }
 
 /**
@@ -107,7 +103,7 @@ const integrateStructs = (transaction, store, clientsStructRefs) => {
   const stackMissing = []
   // YP9 end
   // sort them so that we take the higher id first, in case of conflicts the lower id will probably not conflict with the id from the higher user.
-  let clientsStructRefsIds = array.from(clientsStructRefs.clients.keys()).sort((a, b) => a - b)
+  let clientsStructRefsIds = Array.from(clientsStructRefs.clients.keys()).sort((a, b) => a - b)
   if (clientsStructRefsIds.length === 0) {
     return null
   }
@@ -191,7 +187,8 @@ const integrateStructs = (transaction, store, clientsStructRefs) => {
   // iterate over all struct readers until we are done
   while (true) {
     if (stackHead.constructor !== Skip) {
-      const localClock = map.setIfUndefined(state, stackHead.id.client, () => store.getClock(stackHead.id.client))
+      let localClock = state.get(stackHead.id.client)
+      if (localClock === undefined) state.set(stackHead.id.client, localClock = store.getClock(stackHead.id.client))
       const offset = localClock - stackHead.id.clock
       const missing = getMissing(/** @type {any} */ (stackHead), transaction, store)
       if (missing !== null) {
@@ -218,7 +215,7 @@ const integrateStructs = (transaction, store, clientsStructRefs) => {
           skip.integrate(transaction, 0)
         }
         stackHead.integrate(transaction, 0)
-        state.set(stackHead.id.client, math.max(stackHead.id.clock + stackHead.length, localClock))
+        state.set(stackHead.id.client, Math.max(stackHead.id.clock + stackHead.length, localClock))
       }
     }
     // iterate to next stackHead
@@ -435,36 +432,23 @@ export const mergeUpdates = updates => {
  */
 export const diffUpdate = (update, sv) => {
   const state = decodeStateVector(sv)
-  const encoder = new UpdateEncoder()
-  const lazyStructWriter = new LazyStructWriter(encoder)
   const decoder = new UpdateDecoder(decoding.createDecoder(update))
-  const reader = new LazyStructReader(decoder, false)
-  while (reader.curr) {
-    const curr = reader.curr
-    const currClient = curr.id.client
-    const svClock = state.get(currClient) || 0
-    if (reader.curr.constructor === Skip) {
-      // the first written struct shouldn't be a skip
-      reader.next()
-      continue
-    }
-    if (curr.id.clock + curr.length > svClock) {
-      writeStructToLazyStructWriter(lazyStructWriter, curr, math.max(svClock - curr.id.clock, 0), 0)
-      reader.next()
-      while (reader.curr && reader.curr.id.client === currClient) {
-        writeStructToLazyStructWriter(lazyStructWriter, reader.curr, 0, 0)
-        reader.next()
-      }
-    } else {
-      // read until something new comes up
-      while (reader.curr && reader.curr.id.client === currClient && reader.curr.id.clock + reader.curr.length <= svClock) {
-        reader.next()
-      }
+  const bs = readBlockSet(decoder)
+  const ds = readIdSet(decoder)
+  const out = new BlockSet()
+  for (const [client, { refs }] of bs.clients) {
+    const svClock = state.get(client) || 0
+    let i = 0
+    while (i < refs.length && (refs[i].constructor === Skip || refs[i].id.clock + refs[i].length <= svClock)) i++
+    if (i < refs.length) {
+      const slice = refs.slice(i)
+      const off = svClock - slice[0].id.clock
+      if (off > 0) slice[0] = splitStruct(null, slice[0], off)
+      out.clients.set(client, new BlockRange(slice))
     }
   }
-  finishLazyStructWriting(lazyStructWriter)
-  // write ds
-  const ds = readIdSet(decoder)
+  const encoder = new UpdateEncoder()
+  writeBlockSet(encoder, out)
   writeIdSet(encoder, ds)
   return encoder.toUint8Array()
 }
@@ -472,10 +456,7 @@ export const diffUpdate = (update, sv) => {
 // YP34 begin
 /**
  * The part of `update` that the state vector `sv` covers, with only the
- * deletes `ds` also holds: `update` as it read at an earlier state (the
- * counterpart of `diffUpdate`). A struct that crosses the state vector is
- * cut at it; a skip is written only where a later struct of its client
- * follows it.
+ * deletes `ds` also holds: `update` as it read at an earlier state.
  *
  * @param {Uint8Array} update
  * @param {Uint8Array} sv
@@ -483,28 +464,29 @@ export const diffUpdate = (update, sv) => {
  */
 export const clipUpdate = (update, sv, ds) => {
   const state = decodeStateVector(sv)
-  const encoder = new UpdateEncoder()
-  const lazyStructWriter = new LazyStructWriter(encoder)
   const decoder = new UpdateDecoder(decoding.createDecoder(update))
-  const reader = new LazyStructReader(decoder, false)
-  /** @type {Array<Skip>} */
-  let skips = []
-  let client = -1
-  for (let curr = reader.curr; curr !== null; curr = reader.next()) {
-    if (curr.id.client !== client) [client, skips] = [curr.id.client, []]
+  const bs = readBlockSet(decoder)
+  const out = new BlockSet()
+  for (const [client, { refs }] of bs.clients) {
     const svClock = state.get(client) || 0
-    if (curr.id.clock >= svClock) continue
-    if (curr.constructor === Skip) {
-      skips.push(/** @type {Skip} */ (curr))
-      continue
+    if (svClock === 0) continue
+    /** @type {Array<Item|GC|Skip>} */
+    const kept = []
+    for (const s of refs) {
+      if (s.id.clock >= svClock) break
+      if (s.constructor === Skip && kept.length === 0) continue
+      kept.push(s)
     }
-    if (lazyStructWriter.written > 0 && lazyStructWriter.currClient === client) {
-      for (const skip of skips) writeStructToLazyStructWriter(lazyStructWriter, skip, 0, 0)
+    while (kept.length > 0 && kept[kept.length - 1].constructor === Skip) kept.pop()
+    if (kept.length > 0) {
+      const last = kept[kept.length - 1]
+      const cut = svClock - last.id.clock
+      if (cut < last.length) splitStruct(null, last, cut)
+      out.clients.set(client, new BlockRange(kept))
     }
-    skips = []
-    writeStructToLazyStructWriter(lazyStructWriter, curr, 0, math.max(curr.id.clock + curr.length - svClock, 0))
   }
-  finishLazyStructWriting(lazyStructWriter)
+  const encoder = new UpdateEncoder()
+  writeBlockSet(encoder, out)
   writeIdSet(encoder, intersectSets(readIdSet(decoder), ds))
   return encoder.toUint8Array()
 }
@@ -542,10 +524,10 @@ export const encodeStateVector = doc => {
   const sv = doc instanceof Map ? doc : getStateVector(doc.store)
   return encoding.encode(encoder => {
     encoding.writeVarUint(encoder, sv.size)
-    array.from(sv.entries()).sort((a, b) => b[0] - a[0]).forEach(([client, clock]) => {
+    for (const [client, clock] of descEntries(sv)) {
       encoding.writeVarUint(encoder, client)
       encoding.writeVarUint(encoder, clock)
-    })
+    }
   })
 }
 

@@ -1,7 +1,3 @@
-import * as math from 'lib0-v14/math'
-import * as error from 'lib0-v14/error'
-import * as map from 'lib0-v14/map'
-import * as set from 'lib0-v14/set'
 import { foldPaired } from './marks.js' // YP13
 import { compareIDs } from './ID.js' // YP14
 
@@ -49,7 +45,7 @@ export const findIndexSS = (structs, clock) => {
   // @todo does it even make sense to pivot the search?
   // If a good split misses, it might actually increase the time to find the correct item.
   // Currently, the only advantage is that search with pivoting might find the item on the first try.
-  let midindex = math.floor((clock / (midclock + mid.length - 1)) * right) // pivoting the search
+  let midindex = Math.floor((clock / (midclock + mid.length - 1)) * right) // pivoting the search
   while (left <= right) {
     mid = structs[midindex]
     midclock = mid.id.clock
@@ -61,11 +57,9 @@ export const findIndexSS = (structs, clock) => {
     } else {
       right = midindex - 1
     }
-    midindex = math.floor((left + right) / 2)
+    midindex = (left + right) >> 1
   }
-  // Always check state before looking for a struct in StructStore
-  // Therefore the case of not finding a struct is unexpected
-  throw error.unexpectedCase()
+  throw new Error('Unexpected case')
 }
 
 /**
@@ -192,7 +186,9 @@ export const splitStruct = (transaction, leftStruct, diff) => {
 export const addChangedTypeToTransaction = (transaction, type, parentSub) => {
   const item = type._item
   if (item === null || !transaction.insertSet.hasId(item.id)) {
-    map.setIfUndefined(transaction.changed, type, set.create).add(parentSub)
+    let s = transaction.changed.get(type)
+    if (s === undefined) transaction.changed.set(type, s = new Set())
+    s.add(parentSub)
   }
 }
 
@@ -230,24 +226,14 @@ export const tryToMergeWithLefts = (structs, pos) => {
  * @param {function(Item):boolean} gcFilter
  */
 export const tryGcDeleteSet = (tr, ds, gcFilter) => {
-  for (const [client, _deleteItems] of ds.clients.entries()) {
-    const deleteItems = _deleteItems.getIds()
+  for (const [client, dr] of ds.clients) {
+    const items = dr.getIds()
     const structs = /** @type {Array<Item>} */ (tr.doc.store.clients.get(client))
-    for (let di = deleteItems.length - 1; di >= 0; di--) {
-      const deleteItem = deleteItems[di]
-      const endDeleteItemClock = deleteItem.clock + deleteItem.len
-      for (
-        let si = findIndexSS(structs, deleteItem.clock), struct = structs[si];
-        si < structs.length && struct.id.clock < endDeleteItemClock;
-        struct = structs[++si]
-      ) {
-        const struct = structs[si]
-        if (deleteItem.clock + deleteItem.len <= struct.id.clock) {
-          break
-        }
-        if (struct.isItem && struct.removed && !(struct).keep && !isKeptReplaced(/** @type {Item} */ (struct)) && gcFilter(/** @type {Item} */ (struct))) { // YP14, YP20: removed
-          /** @type {Item} */ (struct).gc(tr, false)
-        }
+    for (let di = items.length - 1; di >= 0; di--) {
+      const { clock, len } = items[di]
+      for (let si = findIndexSS(structs, clock); si < structs.length && structs[si].id.clock < clock + len; si++) {
+        const s = structs[si]
+        if (s.isItem && s.removed && !s.keep && !isKeptReplaced(s) && gcFilter(s)) s.gc(tr, false)
       }
     }
   }
@@ -266,7 +252,7 @@ export const tryMerge = (ds, store) => {
     for (let di = deleteItems.length - 1; di >= 0; di--) {
       const deleteItem = deleteItems[di]
       // start with merging the item next to the last deleted item
-      const mostRightIndexToCheck = math.min(structs.length - 1, 1 + findIndexSS(structs, deleteItem.clock + deleteItem.len - 1))
+      const mostRightIndexToCheck = Math.min(structs.length - 1, 1 + findIndexSS(structs, deleteItem.clock + deleteItem.len - 1))
       for (
         let si = mostRightIndexToCheck, struct = structs[si];
         si > 0 && struct.id.clock >= deleteItem.clock;

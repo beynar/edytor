@@ -4,7 +4,7 @@ description: The starter editor in a room, with its page parts synced, a snapsho
 icon: users
 ---
 
-`<StarterEditor>` passes `room`, `server`, `params`, `snapshot`, `sync`, `document`, `presence`, `actor` and `readonly` to its `<Edytor>`, so it joins a room as any view does ([Collaboration](/docs/collaboration)). The page's parts are the document's data: two people editing different properties both keep their change, and a cover, an icon or a title changed by one shows for the other at once.
+`<StarterEditor>` passes `room`, `server`, `params`, `snapshot`, `sync`, `document`, `presence`, `actor` and `readonly` to its `<CollaborativeEdytor>`, so it joins a room as any collaborative view does ([Collaboration](/docs/collaboration)). The page's parts are the document's data: two people editing different properties both keep their change, and a cover, an icon or a title changed by one shows for the other at once.
 
 ```svelte title="src/routes/doc/[id]/+page.svelte" check
 <script lang="ts">

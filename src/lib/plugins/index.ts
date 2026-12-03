@@ -13,6 +13,7 @@ export {
 	type CalloutIconPicker,
 	type CalloutIconsOptions
 } from './richtext/calloutIcons.svelte.js';
+export { createPresencePlugin } from './presence/presencePlugin.js';
 export { createArrowMovePlugin } from './arrowMove/arrowMove.js';
 export type { ChromeAnchor, MenuItemPayload } from './chrome.js';
 export {
@@ -92,24 +93,23 @@ export {
 	embedSourceOf,
 	type EmbedProvider,
 	type EmbedPluginOptions,
-	type EmbedFallbackPayload
-} from './media/EmbedPlugin.svelte';
-export {
+	type EmbedFallbackPayload,
 	createBookmarkPlugin,
 	type BookmarkPluginOptions,
 	type BookmarkPreview,
-	type BookmarkCardPayload
-} from './media/BookmarkPlugin.svelte';
-export {
+	type BookmarkCardPayload,
 	createFilePlugin,
 	type FilePluginOptions,
-	type FileRowPayload
-} from './media/FilePlugin.svelte';
-export { createVideoPlugin, type VideoPluginOptions } from './media/VideoPlugin.svelte';
-export { createAudioPlugin, type AudioPluginOptions } from './media/AudioPlugin.svelte';
+	type FileRowPayload,
+	createVideoPlugin,
+	type VideoPluginOptions,
+	createAudioPlugin,
+	type AudioPluginOptions,
+	createMediaEmptyPlugin,
+	type MediaEmptyOptions
+} from './media/plugins.js';
 export { safeWebUrl, safeMediaSrc, type MediaKind } from './media/media.js';
 export type { MediaEmptyController, MediaEmptyFailure } from './media/empty.svelte.js';
-export { createMediaEmptyPlugin, type MediaEmptyOptions } from './media/MediaEmpty.svelte';
 export type { UrlPasteController, UrlPasteOffer, UrlPasteOption } from './media/urlPaste.svelte.js';
 export type { ImageControls, ImageBox } from './image/controls.svelte.js';
 export {

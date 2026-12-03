@@ -77,7 +77,11 @@ const contract = (): JSONBlock[] => [
 	p('Z')
 ];
 
-const render = (children: JSONBlock[] = contract(), plugins: Plugin[] = []) =>
+const render = (
+	children: JSONBlock[] = contract(),
+	plugins: Plugin[] = [],
+	extra: Parameters<typeof renderDomEdytor>[1] = {}
+) =>
 	renderDomEdytor(
 		<root>
 			<paragraph>|</paragraph>
@@ -85,7 +89,8 @@ const render = (children: JSONBlock[] = contract(), plugins: Plugin[] = []) =>
 		{
 			plugins: [...plugins, tablePlugin, richTextPlugin],
 			value: { children },
-			autoSelectFixture: false
+			autoSelectFixture: false,
+			...extra
 		}
 	);
 
@@ -113,12 +118,14 @@ describe('the table renders as a grid', () => {
 		]);
 		const t = node(editor, 'T');
 		expect(t.getAttribute('role')).toBe('table');
+		expect(t.dataset.edytorTableFullWidth).toBe('true');
 		expect(node(editor, 'R1').getAttribute('role')).toBe('row');
 		expect(node(editor, 'A').getAttribute('role')).toBe('cell');
 		expect(node(editor, 'A').dataset.edytorColumn).toBe('0');
 		expect(node(editor, 'B').dataset.edytorColumn).toBe('1');
 		const gridNode = t.querySelector<HTMLElement>('[data-edytor-table-grid]')!;
-		expect(gridNode.style.gridTemplateColumns).toBe('200px 120px');
+		expect(gridNode.style.gridTemplateColumns).toBe('minmax(48px, 200fr) minmax(48px, 120fr)');
+		expect(gridNode.style.minWidth).toBe('96px');
 	});
 
 	it('a header row’s cells are column headers, a header column’s row headers', async () => {
@@ -301,7 +308,8 @@ describe('the block menu’s header switches', () => {
 		const switches = () => t.definition.menu!(t).filter((r) => r.checked !== undefined);
 		expect(switches().map((r) => [r.id, r.checked])).toEqual([
 			['table.header-row', false],
-			['table.header-column', false]
+			['table.header-column', false],
+			['table.full-width', true]
 		]);
 		switches()[0]!.run();
 		await flushDomUpdates();
@@ -310,6 +318,15 @@ describe('the block menu’s header switches', () => {
 		edytor.historyUndo();
 		await flushDomUpdates();
 		expect(edytor.facade.blockDataOf('T')!.headerRow).toBeUndefined();
+		// Full width toggles off and undoes back to default (full width).
+		switches()[2]!.run();
+		await flushDomUpdates();
+		expect(edytor.facade.blockDataOf('T')!.fullWidth).toBe(false);
+		expect(switches()[2]!.checked).toBe(false);
+		edytor.historyUndo();
+		await flushDomUpdates();
+		expect(edytor.facade.blockDataOf('T')!.fullWidth).toBeUndefined();
+		expect(switches()[2]!.checked).toBe(true);
 	});
 });
 
@@ -344,8 +361,10 @@ describe('the block menu’s row and column actions', () => {
 			'table.insert-column-right',
 			'table.delete-row',
 			'table.delete-column',
+			'table.distribute-columns',
 			'table.header-row',
-			'table.header-column'
+			'table.header-column',
+			'table.full-width'
 		]);
 	});
 
@@ -408,6 +427,44 @@ describe('the block menu’s row and column actions', () => {
 		expect(edytor.facade.blockDataOf('T')!.headerRow).toBe(true);
 		expect(menuOpen()).toBe(true);
 	});
+
+	it('distribute columns equalizes column widths in one undoable step', async () => {
+		const { edytor, editor } = await render(
+			[
+				p('P'),
+				{
+					id: 'T',
+					type: 'table',
+					data: {
+						columns: [
+							{ id: 'c1', width: 210.5 },
+							{ id: 'c2', width: 59.5 },
+							{ id: 'c3', width: 90 }
+						]
+					},
+					children: [row('R1', cell('A', 'c1'), cell('B', 'c2'), cell('C', 'c3'))]
+				},
+				p('Z')
+			],
+			[createBlockMenuPlugin()]
+		);
+		const widths = () =>
+			(edytor.facade.blockDataOf('T')!.columns as { width?: number }[]).map((c) => c.width);
+		await openMenu(edytor, editor);
+		await pick('table.distribute-columns');
+		expect(menuOpen()).toBe(false);
+		expect(widths()).toEqual([120, 120, 120]);
+		const gridNode = node(editor, 'T').querySelector<HTMLElement>('[data-edytor-table-grid]')!;
+		expect(gridNode.style.gridTemplateColumns).toBe(
+			'minmax(48px, 120fr) minmax(48px, 120fr) minmax(48px, 120fr)'
+		);
+		// Already equal: running again is a no-op (single undo still restores original widths).
+		await openMenu(edytor, editor);
+		await pick('table.distribute-columns');
+		edytor.historyUndo();
+		await flushDomUpdates();
+		expect(widths()).toEqual([210.5, 59.5, 90]);
+	});
 });
 
 describe('the cell placeholder and the columns the view shows', () => {
@@ -431,7 +488,9 @@ describe('the cell placeholder and the columns the view shows', () => {
 
 	it('the resize writes the width on the column’s entry, whatever the array holds besides', async () => {
 		const { edytor, editor } = await render([
-			table('T', ['c1', 'c1', 'c2'], [row('R1', cell('A', 'c1'), cell('B', 'c2'))])
+			table('T', ['c1', 'c1', 'c2'], [row('R1', cell('A', 'c1'), cell('B', 'c2'))], {
+				fullWidth: false
+			})
 		]);
 		const gridNode = node(editor, 'T').querySelector<HTMLElement>('[data-edytor-table-grid]')!;
 		expect(gridNode.style.gridTemplateColumns).toBe('120px 120px');
@@ -449,7 +508,7 @@ describe('the cell placeholder and the columns the view shows', () => {
 	});
 
 	it('a column an undo took out of the list while a peer typed in it shows last (table.cell)', async () => {
-		const a = await render(contract());
+		const a = await render(contract(), [], { crdt: true });
 		const doc = keepingReplaced(new Y.Doc());
 		Y.applyUpdate(doc, Y.encodeStateAsUpdate(a.edytor.doc));
 		const b = await renderDomEdytor(
@@ -477,7 +536,7 @@ describe('the cell placeholder and the columns the view shows', () => {
 		const t = node(a.editor, 'T');
 		expect(
 			t.querySelector<HTMLElement>('[data-edytor-table-grid]')!.style.gridTemplateColumns
-		).toBe('120px 120px 120px');
+		).toBe('minmax(48px, 120fr) minmax(48px, 120fr) minmax(48px, 120fr)');
 		expect(node(a.editor, added).dataset.edytorColumn).toBe('2');
 		const pad = node(a.editor, 'R2').querySelector<HTMLElement>('[data-edytor-table-pad]')!;
 		expect(pad.dataset.edytorColumn).toBe('2');

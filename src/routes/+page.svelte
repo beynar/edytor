@@ -1,5 +1,6 @@
 <script lang="ts">
-	import Edytor, { type EdytorContext } from '$lib/components/Edytor.svelte';
+	import Edytor from '$lib/components/CollaborativeEdytor.svelte';
+	import type { EdytorContext } from '$lib/components/Edytor.svelte';
 	import type { JSONDoc } from '$lib/utils/json.js';
 	import { richTextPlaceholder } from '$lib/plugins/richtext/RichTextPlugin.svelte';
 	import { createArrowMovePlugin } from '$lib/plugins/arrowMove/arrowMove.js';

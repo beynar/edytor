@@ -1,23 +1,79 @@
-// Pragmatic drag and drop's external adapter (vendored with the element
-// adapter, on its core, `vendor/pragmatic/UPSTREAM.md`): drags that start
-// outside the window (files from the desktop). Only the media plugins that
-// take an upload import it (`plugins/fileDrop.ts`), so a view without them
-// ships none of it.
 import {
-	autoScrollForExternal,
-	autoScrollWindowForExternal
-} from './vendor/pragmatic/pragmatic-drag-and-drop-auto-scroll/entry-point/external.js';
-import type { Scrollers } from './autoScroll.js';
+	autoScrollFor,
+	dndState,
+	isOutsideWindow,
+	makeDropTargets,
+	onWin,
+	startLifecycle,
+	type DropTargetArgs
+} from './core.js';
 
-export { dropTargetForExternal } from './vendor/pragmatic/pragmatic-drag-and-drop/adapter/drop-target-for-external.js';
-export { containsFiles } from './vendor/pragmatic/pragmatic-drag-and-drop/public-utils/external/contains-files.js';
-export { getFiles } from './vendor/pragmatic/pragmatic-drag-and-drop/public-utils/external/get-files.js';
+export type ExternalDragPayload = {
+	types: readonly string[];
+	items: readonly DataTransferItem[];
+};
 
-/** The external adapter's auto-scroll, while `ours()` (the drag is over this editor). */
-export const externalScrollers = (ours: () => boolean): Scrollers => {
-	const canScroll = () => ours();
-	return {
-		window: () => autoScrollWindowForExternal({ canScroll }),
-		element: (element) => autoScrollForExternal({ element, canScroll })
+const targets = makeDropTargets<ExternalDragPayload>('copy');
+let count = 0;
+let offWin: (() => void) | null = null;
+let offCap: (() => void) | null = null;
+
+const onEnter = (event: DragEvent) => {
+	if (dndState.localDrag || dndState.active || !event.dataTransfer) return;
+	if (!isOutsideWindow(event.relatedTarget)) return;
+	const types = Array.from(event.dataTransfer.types ?? []);
+	if (!types.length) return;
+	const locked: ExternalDragPayload = {
+		types,
+		items: Array.from(event.dataTransfer.items ?? [], ({ kind, type }) => ({
+			kind,
+			type,
+			getAsFile: () => null,
+			getAsString: () => {}
+		})) as unknown as DataTransferItem[]
+	};
+	startLifecycle({
+		event,
+		source: locked,
+		isExternal: true,
+		targets,
+		getDropSource: (e) =>
+			e.dataTransfer ? { types, items: Array.from(e.dataTransfer.items ?? []) } : locked
+	});
+};
+
+export const dropTargetForExternal = (args: DropTargetArgs<ExternalDragPayload>) => {
+	if (count++ === 0) {
+		offCap = onWin(
+			[
+				['dragend', () => (dndState.localDrag = false)],
+				['drop', () => (dndState.localDrag = false)],
+				['pointerdown', () => (dndState.localDrag = false)]
+			],
+			true
+		);
+		offWin = onWin([
+			[
+				'dragstart',
+				(e: DragEvent) => {
+					if (!e.defaultPrevented) dndState.localDrag = true;
+				}
+			],
+			['dragenter', onEnter]
+		]);
+	}
+	const off = targets.register(args);
+	let done = false;
+	return () => {
+		if (done) return;
+		done = true;
+		off();
+		if (--count === 0) {
+			offCap?.();
+			offWin?.();
+			offCap = offWin = null;
+		}
 	};
 };
+
+export const autoScrollExternal = autoScrollFor;

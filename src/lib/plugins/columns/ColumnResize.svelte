@@ -35,11 +35,7 @@
 				aria-valuemin="0"
 				aria-valuemax="100"
 				aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Home End"
-				style:left="{strip.x}px"
-				style:top="{strip.top}px"
-				style:width="{strip.width}px"
-				style:height="{strip.height}px"
-				style:cursor="col-resize"
+				style={`left:${strip.x}px;top:${strip.top}px;width:${strip.width}px;height:${strip.height}px;cursor:col-resize`}
 				data-dragging={resize.band.drag ? 'true' : undefined}
 				data-selecting={resize.band.selecting ? 'true' : undefined}
 				{@attach resize.band.press((event) => resize.start(event, strip))}
@@ -53,9 +49,7 @@
 		<div
 			data-edytor-column-resize-guide
 			aria-hidden="true"
-			style:left="{resize.guide.x}px"
-			style:top="{resize.guide.top}px"
-			style:height="{resize.guide.height}px"
+			style={`left:${resize.guide.x}px;top:${resize.guide.top}px;height:${resize.guide.height}px`}
 		></div>
 	{/if}
 </div>

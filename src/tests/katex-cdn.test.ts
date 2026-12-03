@@ -10,7 +10,7 @@ const { importUrl } = vi.hoisted(() => ({ importUrl: vi.fn() }));
 vi.mock('$lib/plugins/equation/importUrl.js', () => ({ importUrl }));
 
 import { KATEX_CDN, KATEX_VERSION, cdnKatex } from '$lib/plugins/equation/katex.js';
-import { EquationRenderer } from '$lib/plugins/equation/equation.svelte.js';
+import { createEquationRenderer } from '$lib/plugins/equation/equation.svelte.js';
 
 describe('katex.cdn on a server', () => {
 	it('the default loader fetches nothing without a document', async () => {
@@ -20,7 +20,7 @@ describe('katex.cdn on a server', () => {
 
 	it('a renderer draws nothing and never calls its loader', () => {
 		const load = vi.fn(cdnKatex());
-		const renderer = new EquationRenderer(load, undefined);
+		const renderer = createEquationRenderer(load, undefined);
 		expect(renderer.draw('x^2', true)).toBeNull();
 		expect(load).not.toHaveBeenCalled();
 		expect(renderer.mathml('x^2', false)).toContain('<annotation encoding="application/x-tex">x^2');

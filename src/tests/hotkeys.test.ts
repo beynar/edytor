@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { Edytor } from '$lib/edytor.svelte.js';
 import type { InitializedPlugin } from '$lib/plugins.js';
-import { Keymap, type HotKey } from '$lib/session/keymap.js';
-import { Dispatcher } from '$lib/session/commands.js';
+import { createKeymap, type HotKey } from '$lib/session/keymap.js';
+import { createDispatcher, type Dispatcher } from '$lib/session/commands.js';
 
 /**
  * Pure `Keymap.handle`/`chordOf()` coverage — platform modifier
@@ -43,8 +43,8 @@ const createKeydown = (init: KeydownInit): KeyboardEvent => {
 const initHotKeys = (bindings: Record<string, HotKey>, { isMac = false } = {}) => {
 	// A bare view: the hotkey loop's prevention scope is the dispatcher's.
 	const edytor = {} as { dispatcher: Dispatcher };
-	edytor.dispatcher = new Dispatcher(edytor as unknown as Edytor);
-	const hotKeys = new Keymap(edytor as unknown as Edytor, bindings, []);
+	edytor.dispatcher = createDispatcher(edytor as unknown as Edytor);
+	const hotKeys = createKeymap(edytor as unknown as Edytor, bindings, []);
 	if (isMac) {
 		Object.defineProperty(hotKeys, 'isMac', { configurable: true, get: () => true });
 	}
@@ -210,11 +210,11 @@ describe('a binding that is not a function (RW-14)', () => {
 		const calls: string[] = [];
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const edytor = {} as { dispatcher: Dispatcher };
-		edytor.dispatcher = new Dispatcher(edytor as unknown as Edytor);
+		edytor.dispatcher = createDispatcher(edytor as unknown as Edytor);
 		// An optional callback left undefined (`hotKeys={{ 'mod+b': onBold }}`).
 		const onBold = undefined as unknown as HotKey;
 		const plugin = { hotkeys: { 'mod+b': handled(calls, 'plugin bold') } };
-		const hotKeys = new Keymap(edytor as unknown as Edytor, { 'mod+b': onBold }, [
+		const hotKeys = createKeymap(edytor as unknown as Edytor, { 'mod+b': onBold }, [
 			plugin as unknown as InitializedPlugin
 		]);
 		try {

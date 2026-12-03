@@ -2,8 +2,14 @@
 	import type { PresencePoint } from '$lib/collaboration/awarenessSelection.js';
 	import type { Edytor } from '$lib/edytor.svelte.js';
 
-	/** A run of text the overlay marks: its ends, and whether it is the current one (`data-current`). */
-	export type MarkedRange = { start: PresencePoint; end: PresencePoint; current?: boolean };
+	/** A run of text the overlay marks: its ends, whether it is the current one (`data-current`), optional attr suffix & color. */
+	export type MarkedRange = {
+		start: PresencePoint;
+		end: PresencePoint;
+		current?: boolean;
+		attr?: string;
+		color?: string;
+	};
 
 	/** The run of `length` at block offset `offset` of block `id` (none where it is not shown). */
 	export const runOf = (
@@ -21,7 +27,7 @@
 
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { rangeRects, type RemoteSelectionRect } from '$lib/collaboration/remoteSelection.js';
+	import { rangeRects, type RemoteSelectionRect } from '$lib/surface/rangeRects.js';
 
 	/**
 	 * Runs of text marked in the overlay (never inside the host), one
@@ -37,12 +43,13 @@
 		ranges
 	}: { edytor: Edytor; name: string; z: number; ranges: () => MarkedRange[] } = $props();
 
-	let rects: (RemoteSelectionRect & { current?: boolean })[] = $state([]);
+	let rects: (RemoteSelectionRect & { current?: boolean; attr?: string; color?: string })[] =
+		$state([]);
 
 	onMount(() =>
 		edytor.overlay.add((origin) => {
-			const next = ranges().flatMap(({ start, end, current }) =>
-				rangeRects(edytor, start, end, origin).map((rect) => ({ ...rect, current }))
+			const next = ranges().flatMap(({ start, end, current, attr, color }) =>
+				rangeRects(edytor, start, end, origin).map((rect) => ({ ...rect, current, attr, color }))
 			);
 			if (next.length || rects.length) return () => (rects = next);
 		})
@@ -54,15 +61,12 @@
 	});
 </script>
 
-<div data-edytor-ranges={name} contenteditable="false" aria-hidden="true" style:z-index={z}>
+<div data-edytor-ranges={name} contenteditable="false" aria-hidden="true" style="z-index:{z}">
 	{#each rects as rect, index (index)}
 		<span
-			{...{ [`data-edytor-${name}`]: '' }}
+			{...{ [`data-edytor-${rect.attr ?? name}`]: '' }}
 			data-current={rect.current || undefined}
-			style:left={`${rect.left}px`}
-			style:top={`${rect.top}px`}
-			style:width={`${rect.width}px`}
-			style:height={`${rect.height}px`}
+			style={`left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px${rect.color ? `;--edytor-range-color:${rect.color}` : ''}`}
 		></span>
 	{/each}
 </div>

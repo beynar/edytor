@@ -1,16 +1,8 @@
-/**
- * What the view shows (a Surface fact), and the one rule every path reads
- * from it (Notion): a block hidden by view state — a closed toggle's body, a
- * `hidden` subtree — is never in a range, and a closed toggle is one unit.
- * Editor code imports the predicate and the walk (`hidden`, `shown`; the
- * selection re-exposes them to extensions); the document's range and flow
- * ops ask it through `viewOf`; copy, marks and the toolbar through
- * `rangeCovers`.
- */
 import type { Block } from '$lib/block/block.svelte.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import type { TextRange } from './selection.svelte.js';
 import { Text } from '$lib/text/text.svelte.js';
+import { getOr } from '$lib/utils.js';
 
 /** Content hidden by view state: a collapsed toggle's body, a `hidden` subtree. */
 export const HIDDEN = '[hidden], details:not([open]) > :not(summary)';
@@ -23,8 +15,6 @@ export const HIDDEN = '[hidden], details:not([open]) > :not(summary)';
 export const hidden = (block: Block, removed?: ReadonlySet<Block>): boolean => {
 	const hider = block.node?.closest(HIDDEN);
 	if (!hider || !removed?.size) return !!hider;
-	// What hides: a `hidden` element itself, else the closed `<details>` it sits in
-	// (which a snippet may render children directly under).
 	const cause = hider.matches('[hidden]') ? hider : hider.parentElement!;
 	let owner: Block | undefined = block;
 	while (owner && !owner.node?.contains(cause)) owner = owner.parent;
@@ -59,8 +49,7 @@ export const shown = (
 export const bodyShows = (block: Block): boolean => {
 	const { container, body } = block.definition;
 	const open = (block.node as HTMLDetailsElement | undefined)?.open;
-	if (!container || open === false) return false;
-	return block.hasChildren || open === true || !!body;
+	return Boolean(container && open !== false && (block.hasChildren || open === true || body));
 };
 
 /**
@@ -74,25 +63,19 @@ export const bodyShows = (block: Block): boolean => {
  * Enter opens a first child), or `'closed'` for any closed `<details>`.
  */
 export const viewOf = (edytor: Edytor) => {
-	const blocks = new WeakMap<ReadonlySet<string>, Set<Block>>();
-	const blocksOf = (ids: ReadonlySet<string>) => {
-		if (!blocks.has(ids))
-			blocks.set(ids, new Set([...ids].flatMap((id) => edytor.idToBlock.get(id) ?? [])));
-		return blocks.get(ids)!;
-	};
+	const cache = new WeakMap<ReadonlySet<string>, Set<Block>>();
+	const ofIds = (ids: ReadonlySet<string>) =>
+		getOr(cache, ids, () => new Set([...ids].flatMap((id) => edytor.idToBlock.get(id) ?? [])));
 	return {
 		hidden: (id: string, removed?: ReadonlySet<string>) => {
-			const block = edytor.idToBlock.get(id);
-			return !!block && hidden(block, removed && blocksOf(removed));
+			const b = edytor.idToBlock.get(id);
+			return !!b && hidden(b, removed && ofIds(removed));
 		},
 		itemKind: (parent: string) => edytor.idToBlock.get(parent)?.definition.itemKind,
-		// A container's header whose body shows, where Enter opens a first child, or any
-		// closed `<details>`, which hides its body as `hidden` reads (`flow.header`): either
-		// keeps its kind when a paste fills it.
 		header: (id: string) => {
-			const block = edytor.idToBlock.get(id);
-			if ((block?.node as HTMLDetailsElement | undefined)?.open === false) return 'closed' as const;
-			return !!block && bodyShows(block);
+			const b = edytor.idToBlock.get(id);
+			if ((b?.node as HTMLDetailsElement | undefined)?.open === false) return 'closed' as const;
+			return !!b && bodyShows(b);
 		}
 	};
 };
@@ -111,12 +94,12 @@ export const selectedMembers = (
 	blocks: Iterable<Block> = edytor.selection.selectedBlocks
 ): Block[] => {
 	const members = new Set<Block>();
-	const add = (block: Block, whole: boolean) => {
-		members.add(block);
-		if (whole || (!block.rendersContent && !edytor.facade.isVoid(block.id)))
-			for (const child of block.children) add(child, true);
+	const add = (b: Block, whole: boolean) => {
+		members.add(b);
+		if (whole || (!b.rendersContent && !edytor.facade.isVoid(b.id)))
+			for (const c of b.children) add(c, true);
 	};
-	for (const block of blocks) add(block, false);
+	for (const b of blocks) add(b, false);
 	return [...members].sort(edytor.compareBlocks);
 };
 
@@ -136,18 +119,17 @@ export const rangeCovers = (edytor: Edytor, snapshot?: TextRange, { replace = fa
 	const { selection } = edytor;
 	if (!snapshot && selection.value.kind === 'blocks') {
 		const members = new Set(selectedMembers(edytor));
-		return (block: Block) =>
-			members.has(block) && (selection.selectedBlocks.has(block) || !hidden(block));
+		return (b: Block) => members.has(b) && (selection.selectedBlocks.has(b) || !hidden(b));
 	}
 	const range = snapshot ?? selection.textRange();
-	const members = new Set(range.texts.map((text) => text.parent));
+	const members = new Set(range.texts.map((t) => t.parent));
 	const head = range.startText?.parent;
 	const headDies = !replace && range.startText?.segStart === 0 && range.yStart === 0;
-	return (block: Block) => {
-		if (!hidden(block)) return true;
-		let hider = block.parent;
-		while (hider && hidden(hider)) hider = hider.parent;
-		return !!hider && members.has(hider) && (hider !== head || headDies);
+	return (b: Block) => {
+		if (!hidden(b)) return true;
+		let h = b.parent;
+		while (h && hidden(h)) h = h.parent;
+		return !!h && members.has(h) && (h !== head || headDies);
 	};
 };
 
@@ -163,11 +145,10 @@ export const selectedTextSpans = (
 ) => {
 	const covers = rangeCovers(edytor, snapshot, options);
 	const range = snapshot ?? edytor.selection.textRange();
-	// A block selection's texts are its members' own lines (a list's items too).
 	const texts =
 		!snapshot && edytor.selection.value.kind === 'blocks'
-			? selectedMembers(edytor).flatMap((block) =>
-					block.rendersContent ? block.content.filter((part) => part instanceof Text) : []
+			? selectedMembers(edytor).flatMap((b) =>
+					b.rendersContent ? b.content.filter((p) => p instanceof Text) : []
 				)
 			: range.texts;
 	return texts.flatMap((text) =>

@@ -550,9 +550,13 @@ describe('docs drift', () => {
 				' '
 			)
 		);
-		const props = keys(read('src/lib/components/Edytor.svelte'), 'export type EdytorProps').filter(
-			(key) => !old.has(key)
-		);
+		const props = [
+			...keys(read('src/lib/components/Edytor.svelte'), 'export type EdytorProps'),
+			...keys(
+				read('src/lib/components/CollaborativeEdytorSession.svelte'),
+				'export type CollaborativeEdytorProps'
+			)
+		].filter((key) => !old.has(key));
 		const providers = read('src/lib/crdt/providers/index.ts');
 		const options = keys(providers, 'export type WebsocketSyncOptions');
 		const payload = keys(providers, 'export type EdytorSyncPayload').filter(
@@ -1016,7 +1020,8 @@ describe('docs drift', () => {
 		const agents = guide();
 		const exceptions = agents.split('**DOM selection exceptions.**')[1]!.split('\n')[0]!;
 		for (const path of writers)
-			if (path !== 'surface/projector.svelte.ts') expect(exceptions, path).toContain(`\`${path}\``);
+			if (path !== 'selection/selection.svelte.ts')
+				expect(exceptions, path).toContain(`\`${path}\``);
 		expect(exceptions).toContain('`park`');
 		const contract = readFileSync(join(root, 'docs/editor-delete-contract.md'), 'utf8');
 		const ownership = contract.split('## Selection ownership and lifecycle')[1]!.split('\n## ')[0]!;

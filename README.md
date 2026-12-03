@@ -17,11 +17,11 @@
 
 Edytor aims to be for Svelte what Slate.js is for React: a heavily customizable editor with an API to build any kind of collaborative rich text editor.
 
-> **7.0.** Edytor `7.0.4` is on npm as `edytor`: its API follows semantic versioning, and every change is listed in the changelog. It has no production track record yet: read the [limitations](https://edytor.dev/docs/reference/limitations) before you build on it. Issues and PRs are welcome: when you report a bug, include the document's JSON value.
+> **8.0.** Edytor `8.0.0` is on npm as `edytor`: its API follows semantic versioning, and every change is listed in the changelog. It has no production track record yet: read the [limitations](https://edytor.dev/docs/reference/limitations) before you build on it. Issues and PRs are welcome: when you report a bug, include the document's JSON value.
 
 ## Features
 
-- **Notion-style editing out of the box.** `<Edytor />` alone is a rich text editor: headings, toggle headings, lists, to-dos, toggles, callouts, quotes, dividers, ten marks and Notion's hotkeys. Add the Notion theme and the plugins you want: block handles and a block menu (block colours; drag one block, or every block the selection covers), a slash menu, a selection toolbar, markdown shortcuts (`createMarkdownShortcutsPlugin()`), code blocks and images (`createImagePlugin({ upload })`). The package draws no chrome: each handle and menu is your snippet, or the ready-made registry item.
+- **Notion-style editing, opt-in by plugin.** Add `createRichTextPlugin()` for headings, toggle headings, lists, to-dos, toggles, callouts, quotes, dividers, ten marks and Notion's hotkeys, then add only what your app needs: block handles and a block menu (block colours; drag one block, or every block the selection covers), a slash menu, a selection toolbar, markdown shortcuts (`createMarkdownShortcutsPlugin()`), code blocks and images (`createImagePlugin({ upload })`). The package draws no chrome: each handle and menu is your snippet, or the ready-made registry item.
 - **Pages and a table of contents, opt-in.** `createPagePlugin` links a block to another document (a page per room, opened and named by your app), and `createTocPlugin()` lists the headings live ([Page](https://edytor.dev/docs/plugins/page), [Table of contents](https://edytor.dev/docs/plugins/table-of-contents)).
 - **Columns, opt-in.** List `createColumnsPlugin()` for Notion's multi-column layouts: drag a block to the edge of another to put them side by side, or pick "2 columns" to "5 columns"; drag the gap to resize. Layouts converge across collaborators and the room ([Columns](https://edytor.dev/docs/plugins/columns)).
 - **Tables, opt-in.** List `createTablePlugin()` for Notion's simple table: cells of text, <kbd>Tab</kbd> between them, rows and columns added, moved and deleted from the table's edges and grips, resizable columns, header row and column, HTML tables pasted and copied. Concurrent row and column edits converge on every replica ([Table](https://edytor.dev/docs/plugins/table)).
@@ -40,7 +40,7 @@ Edytor aims to be for Svelte what Slate.js is for React: a heavily customizable 
 
 ## Install
 
-Edytor `7.0.4` is on npm under `latest`:
+Edytor `8.0.0` is on npm under `latest`:
 
 ```bash
 pnpm add edytor
@@ -50,23 +50,36 @@ pnpm add edytor
 
 ## Quick start
 
+Pick the component that fits your app:
+
+| Component                 | Best for                    | What it ships                                                                  |
+| ------------------------- | --------------------------- | ------------------------------------------------------------------------------ |
+| `<Edytor />`              | Local / single-user editing | Lightweight local document (~205 KB min, zero Yjs) + only the plugins you pass |
+| `<CollaborativeEdytor />` | Real-time sync & offline    | Yjs v14 CRDT document, IndexedDB/WebSocket sync, presence + your plugins       |
+| `<StarterEditor />`       | Full Notion-style editor    | Every bundled plugin, ready-made shadcn chrome, comments & page properties     |
+
+### Local editor
+
 ```svelte
 <script lang="ts">
-	import { Edytor, createCodePlugin, type JSONDoc } from 'edytor';
+	import { Edytor, createRichTextPlugin, createCodePlugin, type JSONDoc } from 'edytor';
 
 	let value = $state<JSONDoc>({
 		children: [{ type: 'paragraph', content: [{ text: 'Hello, World!' }] }]
 	});
+	const plugins = [createRichTextPlugin(), createCodePlugin()];
 </script>
 
-<Edytor {value} plugins={[createCodePlugin()]} onChange={(next) => (value = next)} />
+<Edytor {value} {plugins} onChange={(next) => (value = next)} />
 
 <p>{value.children?.length ?? 0} blocks</p>
 ```
 
-`<Edytor>` renders on the server and hydrates, so it works in any route. It includes rich text; each other block kind, block moves from the keyboard (`createArrowMovePlugin()`), and file drops (a media plugin given an `upload`) is a plugin you add, here code blocks; nesting blocks (<kbd>Tab</kbd>, drops inside a block) is the `allowNesting` option, off by default. `onChange` hands you the document after every change ([quick start](https://edytor.dev/docs/getting-started/quick-start)).
+`<Edytor>` renders on the server and hydrates, so it works in any route. Every block kind, block moves from the keyboard (`createArrowMovePlugin()`), suggestions (`createSuggestionsPlugin()`), and file drops (a media plugin given an `upload`) is a plugin you opt into; nesting blocks (<kbd>Tab</kbd>, drops inside a block) is the `allowNesting` option, off by default. `onChange` hands you the document after every change ([quick start](https://edytor.dev/docs/getting-started/quick-start)).
 
 The package draws no menu, toolbar or block handle: each is a snippet you pass its plugin ([menus and handles](https://edytor.dev/docs/customization/menus)). Notion-style ones, in shadcn-svelte, are a registry item you add to your app (`npx shadcn-svelte@latest add https://edytor.dev/r/edytor-chrome.json`), as plugins for your `<Edytor>` ([ready-made menus](https://edytor.dev/docs/customization/ready-made-menus)).
+
+### Batteries-included starter
 
 The fastest way to a full editor is the starter, a [shadcn-svelte](https://www.shadcn-svelte.com) registry item: every plugin, the ready-made menus and handles, comments, and a page with a cover, an icon, a title and typed properties, in one component copied into your app (Tailwind v4 and `shadcn-svelte init` first; [starter editor](https://edytor.dev/docs/starter)):
 
@@ -82,10 +95,19 @@ npx shadcn-svelte@latest add https://edytor.dev/r/starter.json
 <StarterEditor />
 ```
 
-To collaborate, name a room and a server running the [`edytor/cloudflare` room](https://edytor.dev/docs/server/quick-start):
+### Real-time collaboration
+
+To sync across tabs, devices, or collaborators, switch to `<CollaborativeEdytor>` with a room and a server running the [`edytor/cloudflare` room](https://edytor.dev/docs/server/quick-start):
 
 ```svelte
-<Edytor
+<script lang="ts">
+	import { CollaborativeEdytor, createRichTextPlugin } from 'edytor';
+
+	const plugins = [createRichTextPlugin()];
+</script>
+
+<CollaborativeEdytor
+	{plugins}
 	server="wss://example.com/rooms"
 	room={documentId}
 	params={{ token }}

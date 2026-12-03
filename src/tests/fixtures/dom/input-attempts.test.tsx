@@ -32,7 +32,13 @@ import type { Edytor } from '$lib/edytor.svelte.js';
 import type { Plugin } from '$lib/plugins.js';
 import type { HotKey } from '$lib/session/keymap.js';
 import { mentionPlugin } from '../../atMention.svelte';
-import { flushDomUpdates, renderDomEdytor, setNativeSelection } from '../../dom/test.utils.js';
+import {
+	flushDomUpdates,
+	renderDomEdytor as _renderDomEdytor,
+	setNativeSelection
+} from '../../dom/test.utils.js';
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) =>
+	_renderDomEdytor(jsx, { crdt: true, ...opts });
 import { selectionState } from '../../selection.js';
 import { codePlugin, richTextPlugin } from '$registry/edytor/chrome/plugins.js';
 import { keepingReplaced } from '../../../lib/crdt/incarnations.js';

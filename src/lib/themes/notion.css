@@ -248,7 +248,7 @@
 	> div:first-of-type {
 	color: var(--notion-text-secondary);
 	text-decoration: line-through;
-	text-decoration-color: rgba(44, 44, 43, 0.25);
+	text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
 }
 
 /* Toggle (and toggle heading): a caret that turns as the toggle opens; children align with its text. */
@@ -631,7 +631,7 @@
 }
 .edytor-notion [data-edytor-equation]:hover,
 .edytor-notion [data-edytor-equation][data-editing='true'] {
-	background: rgba(55, 53, 47, 0.06);
+	background: var(--notion-hover);
 }
 .edytor-notion [data-edytor-inline-equation] {
 	border-radius: 3px;
@@ -649,7 +649,7 @@
 	gap: 8px;
 	padding: 8px 12px;
 	border-radius: 4px;
-	background: rgba(242, 241, 238, 0.6);
+	background: var(--notion-panel);
 	text-align: left;
 }
 .edytor-notion [data-edytor-equation-icon] {
@@ -702,7 +702,7 @@
 	bottom: 0.065em;
 	padding: 0.2em 0.4em;
 	border-radius: 4px;
-	background: rgba(33, 27, 23, 0.05);
+	background: var(--notion-hover);
 	color: var(--notion-inline-code);
 	font-family: var(--notion-mono);
 	font-size: 85%;
@@ -711,7 +711,7 @@
 [data-edytor]:is(.edytor-notion, .edytor-notion *) a {
 	color: inherit;
 	text-decoration: underline;
-	text-decoration-color: rgba(44, 44, 43, 0.4);
+	text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
 	text-decoration-thickness: 1px;
 	text-underline-offset: 2px;
 	opacity: 0.7;

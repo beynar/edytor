@@ -66,49 +66,23 @@ export const idAtIndex = (type, index, assoc = 0) => {
  */
 export const indexOfId = (doc, id, assoc = 0) => {
   const store = doc.store
-  if (store.getClock(id.client) <= id.clock) {
-    return null
-  }
+  if (store.getClock(id.client) <= id.clock) return null
   const right = store.getItem(id)
-  if (!(right instanceof Item)) {
-    return null
-  }
+  if (!(right instanceof Item)) return null
   const type = /** @type {YNode} */ (right.parent)
   let index = 0
-  // an index into a deleted type is meaningless
   if (type._item === null || !type._item.deleted) {
-    index = liveLength(right) === 0 ? 0 : (id.clock - right.id.clock + (assoc >= 0 ? 0 : 1)) // adjust position based on left association if necessary
-    let n = right.left
-    if (type._searchMarker !== null && type._searchMarker.length > 0) {
-      // Marker-assisted left walk: this loop
-      // accumulates countable/non-deleted length — the same space
-      // `marker.index` records — so the first marked item reached supplies
-      // the sum of everything left of it and the walk can stop early.
-      // Items whose flag outlived their record (wholesale marker clears
-      // leave the flag set) are simply walked past.
-      const markers = type._searchMarker
-      while (n !== null) {
-        if (n.marker) {
-          let m = null
-          for (let i = 0; i < markers.length; i++) {
-            if (markers[i].p === n) { m = markers[i]; break }
-          }
-          if (m !== null) {
-            // m.index is the left edge of n — the count of rendered units
-            // strictly before it — so n's own contribution is added too.
-            index += m.index + liveLength(n)
-            n = null
-            break
-          }
+    index = liveLength(right) === 0 ? 0 : (id.clock - right.id.clock + (assoc >= 0 ? 0 : 1))
+    const markers = type._searchMarker
+    for (let n = right.left; n !== null; n = n.left) {
+      if (n.marker && markers !== null) {
+        const m = markers.find(x => x.p === n)
+        if (m !== undefined) {
+          index += m.index + liveLength(n)
+          break
         }
-        index += liveLength(n)
-        n = n.left
       }
-    } else {
-      while (n !== null) {
-        index += liveLength(n)
-        n = n.left
-      }
+      index += liveLength(n)
     }
   }
   return { type, index }

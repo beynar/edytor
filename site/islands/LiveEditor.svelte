@@ -176,6 +176,7 @@
 		gap: 10px;
 		height: 44px;
 		padding: 0 12px 0 16px;
+		border-bottom: 1px solid var(--border);
 		font-size: 14px;
 		color: var(--foreground);
 	}

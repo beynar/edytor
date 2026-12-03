@@ -3,232 +3,178 @@ import type { Attachment } from 'svelte/attachments';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import { takeKeys } from '$lib/events/onFocus.js';
 import { attribute, type MenuItemPayload } from '../chrome.js';
-import { ChromeList, holdKeys, keysOf } from '../list.svelte.js';
-import { Anchored } from '../anchored.svelte.js';
+import { holdKeys, keysOf, listPopup, optionAttachment } from '../list.svelte.js';
+import { createAnchored } from '../anchored.svelte.js';
 import { languageOf, type CodeSettings } from './languages.js';
 import { all, listen } from '$lib/utils/listen.js';
 
-/** A row of the language list: a language id and its label as shown. */
 export type LanguageRow = { id: string; label: string };
+export type LanguageMenuItem = MenuItemPayload<LanguageRow> & { current: boolean };
 
-/**
- * One row of the language list, for your `menu`: the row shape every
- * menu shares (`item` is the language, `run` picks it), and whether it is
- * the block's own language (`current`, the demo's ✓).
- */
-export type LanguageMenuItem = MenuItemPayload<LanguageRow> & {
-	/** It is the block's language. */
-	current: boolean;
-};
+export const createLanguageMenu = (edytor: Edytor, settings: CodeSettings) => {
+	let open = $state.raw<{ block: string; keys: boolean } | null>(null);
+	let query = $state('');
+	let index = $state(0);
 
-/**
- * One view's code language list (Notion's): the header's language button
- * opens it in the overlay under the button, a search field over the
- * languages (by label or id), the block's own marked. The field holds the
- * keys: the arrows move the highlighted row, Enter picks it, Escape
- * closes. A pick writes the block's `data.language` (one `patchData`
- * command, one undo step). Opened by the keys, the list gives them back to
- * its button; opened by a press, to the editor. A press or a focus outside
- * closes it, as readonly does.
- *
- * What a `menu` snippet receives: the open list (`open`), the query
- * and its rows (`query`, `items`, each a `MenuItemPayload`), the keyboard's
- * row (`index`), `search`, `pick` and `close`, and
- * the attachments that give it the keys and the ARIA: `keys` on the
- * search field, `popup` on the list, `option(index)` on each row.
- */
-export class LanguageMenu extends ChromeList {
-	/** The code block whose list is open, and whether the keys opened it (reactive). */
-	open = $state.raw<{ block: string; keys: boolean } | null>(null);
-	/** The search field's text. */
-	query = $state('');
-	/**
-	 * The list's panel under its button: its place, and what closes it.
-	 * @internal
-	 */
-	readonly panel: Anchored;
+	const listId = () => edytor.popups.idOf('code-languages');
+	const rowId = (i: number) => edytor.popups.idOf(`code-languages-${i}`);
+	const popup = listPopup(edytor, 'code-languages', 'listbox');
+	const button = (block: string) =>
+		edytor.idToBlock
+			.get(block)
+			?.node?.querySelector<HTMLElement>('[data-edytor-code-language-button]') ?? null;
 
-	/** @internal */
-	constructor(
-		edytor: Edytor,
-		/** @internal */
-		readonly settings: CodeSettings
-	) {
-		super(edytor, 'code-languages', 'listbox');
-		this.panel = new Anchored(
-			edytor,
-			'edytor-code-language-host',
-			() => (this.open ? this.#button(this.open.block) : undefined),
-			() => this.close()
-		);
-	}
+	const current = (): string | null =>
+		open ? languageOf(edytor.idToBlock.get(open.block)?.data, settings) : null;
 
-	/**
-	 * Where the list stands: the open block's language button
-	 * (`ChromeAnchor`), which your `menu` places itself under.
-	 */
-	get anchor() {
-		return this.panel.anchor;
-	}
-
-	/** The open block's language id. */
-	get current(): string | null {
-		const open = this.open;
-		if (!open) return null;
-		return languageOf(this.edytor.idToBlock.get(open.block)?.data, this.settings);
-	}
-
-	/** The rows the query keeps: a language the plugin does not list first (the block's own), then the list. */
-	get rows(): readonly LanguageRow[] {
-		const current = this.current;
-		const listed = this.settings.languages;
-		const all =
-			current && !listed.some((row) => row.id === current)
-				? [{ id: current, label: current }, ...listed]
-				: listed;
-		const query = this.query.trim().toLowerCase();
-		if (!query) return all;
-		return all.filter(
-			(row) => row.label.toLowerCase().includes(query) || row.id.toLowerCase().includes(query)
-		);
-	}
-
-	/**
-	 * The rows for your `menu`: each the row shape every menu shares
-	 * (`run` picks it, `select` highlights it, `option` its attributes), and
-	 * whether it is the block's language (`current`).
-	 */
-	get items(): LanguageMenuItem[] {
-		const current = this.current;
-		return this.rows.map((row, index) => ({
-			item: row,
-			id: this.rowId(index),
-			selected: index === this.index,
-			current: row.id === current,
-			run: () => this.pick(row),
-			select: () => (this.index = index),
-			option: this.option(index)
-		}));
-	}
-
-	protected get count() {
-		return this.rows.length;
-	}
-
-	/** Whether `block`'s list is open. */
-	isOpenFor = (block: string) => this.open?.block === block;
-
-	/** Open `block`'s list (`keys`: the keyboard opened it), or close it when it is open. */
-	toggle = (block: string, keys: boolean) => {
-		if (this.isOpenFor(block)) return this.close(keys ? 'button' : 'editor');
-		if (!this.edytor.dispatcher.permits() || !this.edytor.idToBlock.get(block)?.isInTree) return;
-		this.query = '';
-		this.open = { block, keys };
-		this.index = Math.max(
-			0,
-			this.rows.findIndex((row) => row.id === this.current)
-		);
-		this.edytor.overlay.invalidate();
+	const rows = (): readonly LanguageRow[] => {
+		const cur = current();
+		const listed = settings.languages;
+		const full =
+			cur && !listed.some((r) => r.id === cur) ? [{ id: cur, label: cur }, ...listed] : listed;
+		const q = query.trim().toLowerCase();
+		return q
+			? full.filter((r) => r.label.toLowerCase().includes(q) || r.id.toLowerCase().includes(q))
+			: full;
 	};
 
-	/** A new query: the first row it keeps is highlighted. */
-	search = (query: string) => {
-		this.query = query;
-		this.index = 0;
-	};
-
-	/** Pick `row` (the highlighted one): the block's language, one undo step; the list closes. */
-	pick = (row: LanguageRow | undefined = this.rows[this.index]) => {
-		const open = this.open;
-		if (!open || !row) return;
-		const block = this.edytor.idToBlock.get(open.block);
-		if (block?.isInTree && row.id !== this.current)
-			block.edytor.patchData(block.id, [{ path: ['language'], value: row.id }]);
-		this.close(open.keys ? 'button' : 'editor');
-	};
-
-	/**
-	 * Close the list; the keys go back to its button (`button`), to the
-	 * editor (`editor`: its caret where it was), or stay where a press or a
-	 * focus put them (`null`).
-	 */
-	close = (keys: 'button' | 'editor' | null = null) => {
-		const open = this.open;
-		if (!open) return;
-		this.open = null;
-		this.query = '';
-		this.edytor.overlay.invalidate();
-		if (keys === 'button') this.#button(open.block)?.focus({ preventScroll: true });
+	const close = (keys: 'button' | 'editor' | null = null) => {
+		const o = open;
+		if (!o) return;
+		open = null;
+		query = '';
+		edytor.overlay.invalidate();
+		if (keys === 'button') button(o.block)?.focus({ preventScroll: true });
 		else if (keys === 'editor') {
-			takeKeys(this.edytor);
-			this.edytor.selection.display();
+			takeKeys(edytor);
+			edytor.selection.display();
 		}
 	};
 
-	/**
-	 * The search field (`{@attach menu.keys}`): it takes the focus as the
-	 * list opens and is its `combobox` (unless it has a role), naming the
-	 * list and the highlighted row (`aria-controls`,
-	 * `aria-activedescendant`). ArrowDown and ArrowUp move the highlighted
-	 * row (around the ends), Enter picks it, Escape closes the list (the
-	 * keys back to the button when they opened it, else to the editor);
-	 * none reaches the editor. Focus leaving the list and its button closes
-	 * it.
-	 */
-	keys: Attachment<HTMLElement> = (node) =>
-		untrack(() => {
-			if (!node.hasAttribute('role')) node.setAttribute('role', 'combobox');
-			node.setAttribute('aria-expanded', 'true');
-			node.setAttribute('aria-autocomplete', 'list');
-			attribute(node, 'aria-controls', this.listId);
-			const off2 = listen(node, 'focusout', this.panel.blurred);
-			const off = holdKeys(node, this.#keydown, () =>
-				this.rows.length ? this.rowId(this.index) : undefined
-			);
-			return all(off, off2);
-		});
+	const pick = (row: LanguageRow | undefined = rows()[index]) => {
+		const o = open;
+		if (!o || !row) return;
+		const b = edytor.idToBlock.get(o.block);
+		if (b?.isInTree && row.id !== current())
+			b.edytor.patchData(b.id, [{ path: ['language'], value: row.id }]);
+		close(o.keys ? 'button' : 'editor');
+	};
 
-	/** The search field's keys (`keys`). */
-	#keydown = keysOf(
+	const move = (step: number) => {
+		const c = rows().length;
+		if (c) index = (index + step + c) % c;
+		return c > 0;
+	};
+
+	const panel = createAnchored(
+		edytor,
+		'edytor-code-language-host',
+		() => (open ? button(open.block) : undefined),
+		() => close()
+	);
+
+	const option = (i: number): Attachment<HTMLElement> => optionAttachment(rowId(i), 'option', i === index);
+
+	const keydown = keysOf(
 		{
-			ArrowDown: () => this.move(1),
-			ArrowUp: () => this.move(-1),
-			Enter: () => this.pick(),
-			Escape: () => this.close(this.open?.keys ? 'button' : 'editor')
+			ArrowDown: () => move(1),
+			ArrowUp: () => move(-1),
+			Enter: () => pick(),
+			Escape: () => close(open?.keys ? 'button' : 'editor')
 		},
 		true
 	);
 
-	/**
-	 * The keys back to the editor from a language button (its Escape): the
-	 * host takes the focus, the caret shown where the selection is.
-	 * @internal
-	 */
-	release = () => {
-		this.close();
-		takeKeys(this.edytor);
+	return {
+		edytor,
+		settings,
+		panel,
+		popup,
+		rowId,
+		option,
+		move,
+		pick,
+		close,
+		get open() {
+			return open;
+		},
+		set open(v) {
+			open = v;
+		},
+		get query() {
+			return query;
+		},
+		set query(v) {
+			query = v;
+		},
+		get index() {
+			return index;
+		},
+		set index(v) {
+			index = v;
+		},
+		get readonly() {
+			return edytor.readonly;
+		},
+		get listId() {
+			return listId();
+		},
+		get anchor() {
+			return panel.anchor;
+		},
+		get current() {
+			return current();
+		},
+		get rows() {
+			return rows();
+		},
+		get items(): LanguageMenuItem[] {
+			const cur = current();
+			return rows().map((row, i) => ({
+				item: row,
+				id: rowId(i),
+				selected: i === index,
+				current: row.id === cur,
+				run: () => pick(row),
+				select: () => (index = i),
+				option: option(i)
+			}));
+		},
+		isOpenFor: (block: string) => open?.block === block,
+		toggle: (block: string, keys: boolean) => {
+			if (open?.block === block) return close(keys ? 'button' : 'editor');
+			if (!edytor.dispatcher.permits() || !edytor.idToBlock.get(block)?.isInTree) return;
+			query = '';
+			open = { block, keys };
+			index = Math.max(0, rows().findIndex((r) => r.id === current()));
+			edytor.overlay.invalidate();
+		},
+		search: (q: string) => {
+			query = q;
+			index = 0;
+		},
+		keys: ((node) =>
+			untrack(() => {
+				if (!node.hasAttribute('role')) node.setAttribute('role', 'combobox');
+				node.setAttribute('aria-expanded', 'true');
+				node.setAttribute('aria-autocomplete', 'list');
+				attribute(node, 'aria-controls', listId());
+				return all(
+					holdKeys(node, keydown, () => (rows().length ? rowId(index) : undefined)),
+					listen(node, 'focusout', panel.blurred)
+				);
+			})) as Attachment<HTMLElement>,
+		release: () => {
+			close();
+			takeKeys(edytor);
+		},
+		buttonAtCaret: (): HTMLElement | null => {
+			const b = edytor.selection.textRange().startText?.parent;
+			const code = b?.type === 'codeLine' ? b.parent : null;
+			return edytor.selection.projection.isCollapsed && code && !edytor.readonly ? button(code.id) : null;
+		}
 	};
+};
 
-	/**
-	 * The language button of the code block holding a caret (where Alt+F10
-	 * takes the keys, as to a toolbar), if any.
-	 * @internal
-	 */
-	buttonAtCaret = (): HTMLElement | null => {
-		const { startText } = this.edytor.selection.textRange();
-		const { isCollapsed } = this.edytor.selection.projection;
-		const startBlock = startText?.parent;
-		const code = startBlock?.type === 'codeLine' ? startBlock.parent : null;
-		if (!isCollapsed || !code || this.edytor.readonly) return null;
-		return this.#button(code.id);
-	};
-
-	/** The language button of code block `block`, in this view (the header's `button` attachment marks it). */
-	#button = (block: string) =>
-		this.edytor.idToBlock
-			.get(block)
-			?.node?.querySelector<HTMLElement>('[data-edytor-code-language-button]') ?? null;
-}
-
-/** Each view's language list (the first code plugin listed owns it). */
+export type LanguageMenu = ReturnType<typeof createLanguageMenu>;
 export const languageMenus = new WeakMap<Edytor, LanguageMenu>();

@@ -1,9 +1,3 @@
-/**
- * A code block's header (`code.language`): the block's language, a button
- * that opens the view's language list (`LanguageMenu`) and Copy. One per
- * rendered code block with the app's `header` snippet, whose attachment
- * (`button`) gives its markup the keys and the ARIA.
- */
 import { untrack } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
 import type { Block } from '$lib/block/block.svelte.js';
@@ -15,137 +9,93 @@ import type { LanguageMenu } from './languageMenu.svelte.js';
 import { all, listen } from '$lib/utils/listen.js';
 import { keysOf } from '../list.svelte.js';
 
-/** How long Copy reads Copied after a copy, in milliseconds. */
 const COPIED_FOR = 1200;
 
-/** A code block's text: its lines, joined by newlines. */
 const codeText = (code: Block) =>
 	code.children
-		.map((line) =>
-			line.content.map((part) => (part instanceof Text ? part.stringContent : '')).join('')
-		)
+		.map((l) => l.content.map((p) => (p instanceof Text ? p.stringContent : '')).join(''))
 		.join('\n');
 
-/**
- * What a code plugin's `header` snippet receives: the code block's
- * language (`language`, its id; `label`, as shown), whether the language may be changed here
- * (`editable`: an editable view, not a suggestion's preview), the list's
- * state (`expanded`), the actions (`toggle`, the list's own `pick`, `copy`, and
- * `copied` for a moment after a copy) and the plugin's `labels`. Put
- * `{@attach header.button}` on the element that opens the language list:
- * it opens it on a click, ArrowDown or ArrowUp, Escape gives the keys back
- * to the editor, the toolbar's shortcut at a caret in the block reaches it, and it carries
- * the ARIA (`aria-haspopup`, `aria-expanded`, `aria-controls`, its name).
- */
-export class CodeHeader {
-	/** Copy just copied: the button may read Copied (reactive, for a moment). */
-	copied = $state(false);
-	#timer: ReturnType<typeof setTimeout> | undefined;
+export const createCodeHeader = (
+	view: () => BlockView<{ language?: string }>,
+	settings: CodeSettings,
+	menu: LanguageMenu | undefined
+) => {
+	let copied = $state(false);
+	let timer: ReturnType<typeof setTimeout> | undefined;
 
-	/** @internal */
-	constructor(
-		/**
-		 * The code block as its snippet reads it.
-		 * @internal
-		 */
-		readonly view: () => BlockView<{ language?: string }>,
-		/** @internal */
-		readonly settings: CodeSettings,
-		/**
-		 * The view's language list (none in a view without one).
-		 * @internal
-		 */
-		readonly menu: LanguageMenu | undefined
-	) {}
-
-	/** The code block; `undefined` in a suggestion's preview. */
-	get block(): Block | undefined {
-		return this.view().handle;
-	}
-
-	/** The block's language id: its `data.language`, else the plugin's default (reactive). */
-	get language(): string {
-		return languageOf(this.view().data, this.settings);
-	}
-
-	/** The language's label; a language the plugin does not list shows its id (reactive). */
-	get label(): string {
-		const language = this.language;
-		return this.settings.languages.find((row) => row.id === language)?.label ?? language;
-	}
-
-	/** The view is readonly (reactive). */
-	get readonly(): boolean {
-		return this.view().handle?.edytor.readonly ?? true;
-	}
-
-	/** The language may be changed here: an editable view, not a suggestion's preview (reactive). */
-	get editable(): boolean {
-		return Boolean(this.menu && this.view().handle && !this.readonly);
-	}
-
-	/** The language list is open on this block (reactive). */
-	get expanded(): boolean {
-		const block = this.view().handle;
-		return Boolean(block && this.menu?.isOpenFor(block.id));
-	}
-
-	/**
-	 * Open the language list under the header's button, or close it (`keys`:
-	 * the keyboard opened it, so the keys go back to the button after).
-	 */
-	toggle = (keys = false) => {
-		const block = this.view().handle;
-		if (block && this.editable) this.menu?.toggle(block.id, keys);
+	const language = () => languageOf(view().data, settings);
+	const readonly = () => view().handle?.edytor.readonly ?? true;
+	const editable = () => Boolean(menu && view().handle && !readonly());
+	const expanded = () => {
+		const b = view().handle;
+		return Boolean(b && menu?.isOpenFor(b.id));
+	};
+	const toggle = (keys = false) => {
+		const b = view().handle;
+		if (b && editable()) menu?.toggle(b.id, keys);
 	};
 
-	/** Copy the block's code to the clipboard; `copied` reads true for a moment. */
-	copy = async () => {
-		const block = this.view().handle;
-		// A suggestion's preview has no block to copy.
-		if (!block) return;
-		await navigator.clipboard.writeText(codeText(block));
-		this.copied = true;
-		clearTimeout(this.#timer);
-		this.#timer = setTimeout(() => (this.copied = false), COPIED_FOR);
+	return {
+		view,
+		settings,
+		menu,
+		get copied() {
+			return copied;
+		},
+		set copied(v) {
+			copied = v;
+		},
+		get block() {
+			return view().handle;
+		},
+		get language() {
+			return language();
+		},
+		get label() {
+			const lang = language();
+			return settings.languages.find((r) => r.id === lang)?.label ?? lang;
+		},
+		get readonly() {
+			return readonly();
+		},
+		get editable() {
+			return editable();
+		},
+		get expanded() {
+			return expanded();
+		},
+		toggle,
+		copy: async () => {
+			const b = view().handle;
+			if (!b) return;
+			await navigator.clipboard.writeText(codeText(b));
+			copied = true;
+			clearTimeout(timer);
+			timer = setTimeout(() => (copied = false), COPIED_FOR);
+		},
+		button: ((node) =>
+			untrack(() => {
+				node.setAttribute('data-edytor-code-language-button', '');
+				node.setAttribute('aria-haspopup', 'listbox');
+				const open = () => expanded() || toggle(true);
+				$effect(() => {
+					const exp = expanded();
+					attribute(node, 'aria-expanded', String(exp));
+					attribute(node, 'aria-controls', exp ? menu?.listId : undefined);
+				});
+				return all(
+					listen(node, 'mousedown', (e: MouseEvent) => e.preventDefault()),
+					listen(node, 'click', (e: MouseEvent) => toggle(e.detail === 0)),
+					listen(
+						node,
+						'keydown',
+						keysOf({ ArrowDown: open, ArrowUp: open, Escape: () => menu?.release() })
+					)
+				);
+			})) as Attachment<HTMLElement>,
+		dispose: () => clearTimeout(timer)
 	};
+};
 
-	/**
-	 * The element that opens the language list (`{@attach header.button}`, a
-	 * `button`): a click opens or closes it (from Enter or Space, the keys
-	 * opened it and get it back), ArrowDown or ArrowUp opens it, Escape gives
-	 * the keys back to the editor; a press keeps the editor's selection. It
-	 * carries `aria-haspopup="listbox"`, `aria-expanded`, `aria-controls`
-	 * while the list is open, and its name ("Code language: SQL") unless
-	 * you set one; the toolbar's shortcut at a caret in the block focuses it.
-	 */
-	button: Attachment<HTMLElement> = (node) =>
-		untrack(() => {
-			node.setAttribute('data-edytor-code-language-button', '');
-			node.setAttribute('aria-haspopup', 'listbox');
-			const mousedown = (event: MouseEvent) => event.preventDefault();
-			// A click from Enter or Space has no pointer (`detail` 0): the keys opened it.
-			const click = (event: MouseEvent) => this.toggle(event.detail === 0);
-			const open = () => this.expanded || this.toggle(true);
-			const keydown = keysOf({
-				ArrowDown: open,
-				ArrowUp: open,
-				Escape: () => this.menu?.release()
-			});
-			const off = listen(node, 'mousedown', mousedown);
-			const off2 = listen(node, 'click', click);
-			const off3 = listen(node, 'keydown', keydown);
-			$effect(() => {
-				const expanded = this.expanded;
-				attribute(node, 'aria-expanded', String(expanded));
-				attribute(node, 'aria-controls', expanded ? this.menu?.listId : undefined);
-			});
-			return all(off, off2, off3);
-		});
-
-	/**
-	 * The header is gone: Copied's timer goes with it.
-	 * @internal
-	 */
-	dispose = () => clearTimeout(this.#timer);
-}
+export type CodeHeader = ReturnType<typeof createCodeHeader>;

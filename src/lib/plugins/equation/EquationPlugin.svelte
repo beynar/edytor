@@ -14,11 +14,12 @@
 	import { equationEnglish, keywordsOf, labelsOf } from '$lib/labels.js';
 	import { id } from '$lib/utils.js';
 	import {
-		EquationEditor,
-		EquationRenderer,
+		createEquationEditor,
+		createEquationRenderer,
 		equationViews,
 		expressionOf,
 		type EquationData,
+		type EquationEditor,
 		type EquationErrorPayload,
 		type EquationPlaceholderPayload,
 		type EquationPluginOptions,
@@ -136,14 +137,14 @@
 		(options: EquationPluginOptions = {}): Plugin =>
 		(edytor) => {
 			const labels = labelsOf(edytor, 'equation', equationEnglish);
-			const renderer = new EquationRenderer(katexLoaderOf(options.katex), options.macros);
+			const renderer = createEquationRenderer(katexLoaderOf(options.katex), options.macros);
 			/** The kinds' forms: MathML by KaTeX once it is loaded. */
 			const forms = equationForms(renderer.mathml);
 			// The records read with no view (`plugin(undefined)`) keep no state.
 			if (edytor && !equationViews.has(edytor))
 				equationViews.set(edytor, {
 					renderer,
-					editor: new EquationEditor(edytor, renderer),
+					editor: createEquationEditor(edytor, renderer),
 					placeholder: options.placeholder,
 					error: options.error
 				});

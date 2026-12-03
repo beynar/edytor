@@ -3,7 +3,7 @@
 	import type { Block } from '$lib/block/block.svelte.js';
 	import type { Edytor } from '$lib/edytor.svelte.js';
 	import type { MediaKind } from './media.js';
-	import { MediaEmptyController, type EmptyView } from './empty.svelte.js';
+	import { createMediaEmptyController, type EmptyView, type MediaEmptyController } from './empty.svelte.js';
 
 	/** Each view's empty-block markup (the first media empty plugin listed claims it). */
 	export const emptyHosts = new WeakMap<object, Snippet<[MediaEmptyController]>>();
@@ -37,7 +37,7 @@
 	} = $props();
 	const view = getContext<Edytor>('edytor');
 	const empty = untrack(() => emptyHosts.get(block?.edytor ?? view));
-	const panel = untrack(() => new MediaEmptyController(block, kind, viewOf(block?.edytor)));
+	const panel = untrack(() => createMediaEmptyController(block, kind, viewOf(block?.edytor)));
 	/** The upload of a pasted or dropped file into this block, if any. */
 	const pending = $derived(empty && panel.pending);
 	// After the flush that shows the block: never inside the transaction that showed it.

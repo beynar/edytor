@@ -9,7 +9,7 @@
 	import { caretBeside } from '$lib/selection/replaceSelection.js';
 	import { siblingSlot } from '$lib/session/handles.js';
 	import CodeHeader from './CodeHeader.svelte';
-	import { LanguageMenu, languageMenus } from './languageMenu.svelte.js';
+	import { createLanguageMenu, languageMenus } from './languageMenu.svelte.js';
 	import { codeEnglish, keywordsOf, labelsOf } from '$lib/labels.js';
 	import {
 		DEFAULT_CODE_SETTINGS,
@@ -50,7 +50,7 @@
 			// listed owns them, as it draws the kind (first listed wins); the
 			// header reads them from it.
 			if (edytor && !languageMenus.has(edytor))
-				languageMenus.set(edytor, new LanguageMenu(edytor, own));
+				languageMenus.set(edytor, createLanguageMenu(edytor, own));
 			const ownMenu = () => {
 				const menu = languageMenus.get(edytor);
 				return menu?.settings === own ? menu : undefined;

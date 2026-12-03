@@ -18,7 +18,7 @@
 		storableImageSrc,
 		type ImageAlign
 	} from './image.js';
-	import { ImageControls, imageControls } from './controls.svelte.js';
+	import { createImageControls, imageControls } from './controls.svelte.js';
 	import { MEDIA_ICONS } from '../media/empty.svelte.js';
 	import { imageEnglish, keywordsOf, labelsOf } from '$lib/labels.js';
 	import { listen } from '$lib/utils/listen.js';
@@ -64,7 +64,7 @@
 			// The view's image state (its source rule, the chrome): the first image
 			// plugin of a view owns it, as its kind's definition (first wins). The
 			// records read with no view (`plugin(undefined)`) keep no state.
-			const controls = new ImageControls(edytor);
+			const controls = createImageControls(edytor);
 			if (edytor && !imageControls.has(edytor)) imageControls.set(edytor, controls);
 			const owns = () => imageControls.get(edytor) === controls;
 			return {

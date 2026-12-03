@@ -13,226 +13,61 @@ import { takeKeys } from '$lib/events/onFocus.js';
 import { keysOf } from '../list.svelte.js';
 import { virtualAnchor } from '../chrome.js';
 
-/** What `replaceMatches` (one command, one undo step) writes: each match replaced by `replacement`. */
 export type ReplaceMatches = Commands['replaceMatches'];
 
-/**
- * The find bar's state and actions (`plugins/find`): the query, the matches
- * in reading order, the current one and the replacements. It reads the
- * document through the facade and the handles and writes it through one
- * dispatcher command; the bar and the highlights render from it.
- */
-export class FindController {
-	/**
-	 * Where the bar stands (`ChromeAnchor`): the editor, whose top right
-	 * your `bar` places itself in.
-	 */
-	readonly anchor = virtualAnchor(
-		() => this.edytor.node?.getBoundingClientRect(),
-		() => this.edytor.node
-	);
+export const createFindController = (edytor: Edytor) => {
+	let isOpen = $state(false);
+	let replacement = $state('');
+	let query = $state('');
+	let caseSensitive = $state(false);
+	let revision = $state(0);
+	let at = $state.raw<DocAnchor | null>(null);
+	let off: (() => void) | null = null;
+	let fieldNode: HTMLInputElement | null = null;
 
-	isOpen = $state(false);
-	/** The replacement text. */
-	replacement = $state('');
-	#query = $state('');
-	#caseSensitive = $state(false);
-	/** Bumped by every commit while the bar is open: the matches are read again. */
-	#revision = $state(0);
-	/**
-	 * Where the current match starts, by anchor, so it follows edits (a
-	 * peer's too): the current match is the first one at or after it.
-	 */
-	#at = $state.raw<DocAnchor | null>(null);
-	#off: (() => void) | null = null;
-	#field: HTMLInputElement | null = null;
-
-	constructor(private edytor: Edytor) {}
-
-	/** What the bar searches for; setting it shows the current match. */
-	get query() {
-		return this.#query;
-	}
-	set query(value: string) {
-		this.#query = value;
-		this.#show();
-	}
-
-	/** Match case exactly (default: ignore it). */
-	get caseSensitive() {
-		return this.#caseSensitive;
-	}
-	set caseSensitive(value: boolean) {
-		this.#caseSensitive = value;
-		this.#show();
-	}
-
-	/** Every match while the bar is open, in reading order (none while closed). */
-	readonly matches: FindMatch[] = $derived.by(() => {
-		void this.#revision;
-		if (!this.isOpen) return [];
-		return findMatches(this.edytor, this.#query, { caseSensitive: this.#caseSensitive });
+	const matches: FindMatch[] = $derived.by(() => {
+		void revision;
+		return isOpen ? findMatches(edytor, query, { caseSensitive }) : [];
 	});
 
-	/** The current match's index in `matches`; `-1` when there is none. */
-	readonly current: number = $derived.by(() => {
-		const { matches } = this;
+	const current: number = $derived.by(() => {
 		if (!matches.length) return -1;
-		const at = this.#at && this.edytor.facade.resolveAnchor(this.#at);
-		if (!at) return 0;
-		const { compare } = this.edytor.facade;
-		const index = matches.findIndex(
-			(match) =>
-				(match.block === at.blockId && match.offset >= at.offset) ||
-				(match.block !== at.blockId && compare(match.block, at.blockId) > 0)
+		const pos = at && edytor.facade.resolveAnchor(at);
+		if (!pos) return 0;
+		const { compare } = edytor.facade;
+		const i = matches.findIndex(
+			(m) =>
+				(m.block === pos.blockId && m.offset >= pos.offset) ||
+				(m.block !== pos.blockId && compare(m.block, pos.blockId) > 0)
 		);
-		// Past the last one: the search wraps.
-		return Math.max(index, 0);
+		return Math.max(i, 0);
 	});
 
-	/** Replacing is possible: an editable view of a writable document. */
-	get canReplace() {
-		return this.edytor.dispatcher.permits();
-	}
-
-	/**
-	 * Open the bar (or focus it again) and search from the caret. With
-	 * `query`, search for it.
-	 */
-	open = (query?: string) => {
-		if (!this.isOpen || query !== undefined) {
-			const { startText, yStart } = this.edytor.selection.textRange();
-			this.#at = startText?.isInDocument
-				? this.edytor.facade.anchorAt(startText.blockId, startText.segStart + yStart, 'right')
-				: null;
-		}
-		if (!this.isOpen) {
-			this.#off = this.edytor.facade.onChange(() => this.#revision++);
-			this.isOpen = true;
-		}
-		if (query !== undefined) this.#query = query;
-		this.#show();
-		this.#focus();
+	const show = () => {
+		const m = matches[current];
+		if (m) showText(edytor, m.block, m.offset);
+		edytor.overlay.invalidate();
 	};
 
-	/**
-	 * Close the bar. With `select` (the default), the current match becomes
-	 * the editor's selection and the editor takes the focus back.
-	 */
-	close = ({ select = true }: { select?: boolean } = {}) => {
-		if (!this.isOpen) return;
-		const match = this.matches[this.current];
-		this.isOpen = false;
-		this.#off?.();
-		this.#off = null;
-		if (!select) return;
-		const block = match && this.edytor.idToBlock.get(match.block);
-		const start = block?.textAtOffset(match!.offset);
-		const end = block?.textAtOffset(match!.offset + match!.length);
-		if (start && end)
-			this.edytor.selection.selectText(start.text, start.offset, end.text, end.offset);
-		takeKeys(this.edytor);
+	const focus = () => {
+		if (!isOpen || !fieldNode) return;
+		fieldNode.focus();
+		fieldNode.select();
 	};
 
-	/** The next match becomes the current one (after the last, the first). */
-	next = () => this.#step(1);
-
-	/** The previous match becomes the current one (before the first, the last). */
-	previous = () => this.#step(-1);
-
-	/**
-	 * Replace the current match, then go to the next one. Answers the
-	 * command's status (`noop` without a match).
-	 */
-	replace = (): CommandResult['status'] => {
-		const match = this.matches[this.current];
-		if (!match) return 'noop';
-		const status = this.#replace([match]);
-		if (status === 'applied') {
-			const offset = match.offset + this.replacement.length;
-			this.#at = this.edytor.facade.anchorAt(match.block, offset, 'left');
-			this.#show();
-		}
-		return status;
-	};
-
-	/** Replace every match: one command, one undo step. Answers its status. */
-	replaceAll = (): CommandResult['status'] => this.#replace(this.matches);
-
-	/** The query field (`{@attach find.field}`): focused on each Mod+F; Enter, Shift+Enter, Escape, Mod+F. */
-	field: Attachment<HTMLInputElement> = (node) =>
-		untrack(() => {
-			this.#field = node;
-			this.#focus();
-			const off = this.#keys(node, true);
-			return () => {
-				off();
-				if (this.#field === node) this.#field = null;
-			};
-		});
-
-	/** The replacement field (`{@attach find.replaceField}`): Enter replaces, Escape closes. */
-	replaceField: Attachment<HTMLInputElement> = (node) => this.#keys(node, false);
-
-	/**
-	 * A field's keys: Enter goes to the next match (Shift+Enter the previous
-	 * one) in the query field and replaces in the replacement field, Escape
-	 * closes, Mod+F selects the query.
-	 */
-	#keys = (node: HTMLInputElement, query: boolean) => {
-		const select = (event: KeyboardEvent) =>
-			query && (this.edytor.keymap.isMac ? event.metaKey : event.ctrlKey) && node.select();
-		const keydown = keysOf({
-			Enter: (event) => (query ? (event.shiftKey ? this.previous : this.next) : this.replace)(),
-			Escape: () => this.close(),
-			f: select,
-			F: select
-		});
-		return listen(node, 'keydown', keydown);
-	};
-
-	/** Stop following the document (the editor is going away). */
-	destroy = () => this.close({ select: false });
-
-	#step = (by: 1 | -1) => {
-		const { matches } = this;
+	const step = (by: 1 | -1) => {
 		if (!matches.length) return;
-		const index = (this.current + by + matches.length) % matches.length;
-		const match = matches[index]!;
-		this.#at = this.edytor.facade.anchorAt(match.block, match.offset, 'right');
-		this.#show();
+		const m = matches[(current + by + matches.length) % matches.length]!;
+		at = edytor.facade.anchorAt(m.block, m.offset, 'right');
+		show();
 	};
 
-	/**
-	 * The current match shows: the closed toggles it sits in open (Notion),
-	 * and it scrolls into view. The editor's selection stays where it was.
-	 */
-	#show = () => {
-		const match = this.matches[this.current];
-		if (match) showText(this.edytor, match.block, match.offset);
-		this.edytor.overlay.invalidate();
-	};
-
-	#focus = () => {
-		if (!this.isOpen || !this.#field) return;
-		this.#field.focus();
-		this.#field.select();
-	};
-
-	/**
-	 * The one write (`replaceMatches`): admission, hooks (the command, then
-	 * each `deleteText` and `insertText` step), one transaction,
-	 * one undo step. Each replacement takes the marks its match had in
-	 * common, as typing over a selection does (`marksForInsertion`).
-	 */
-	#replace = (matches: FindMatch[]): CommandResult['status'] => {
-		const { edytor } = this;
+	const doReplace = (list: FindMatch[]): CommandResult['status'] => {
 		const { facade, idToBlock } = edytor;
-		if (!matches.length) return 'noop';
-		const prepare = ({ matches, replacement }: ReplaceMatches): Prepared =>
-			// Last first: a step's offsets never depend on an earlier step's writes.
+		if (!list.length) return 'noop';
+		const prepare = (p: ReplaceMatches): Prepared =>
 			facade.compose(
-				...[...matches].reverse().flatMap(({ block, offset, length }) => {
+				...[...p.matches].reverse().flatMap(({ block, offset, length }) => {
 					const hit = idToBlock.get(block)?.textAtOffset(offset);
 					const marks = hit
 						? marksForInsertion(hit.text, hit.offset, {
@@ -241,12 +76,133 @@ export class FindController {
 						: undefined;
 					return [
 						facade.prepare.deleteText(block, offset, length),
-						facade.prepare.insertText(block, offset, replacement, marks)
+						facade.prepare.insertText(block, offset, p.replacement, marks)
 					];
 				})
 			);
-		const payload: ReplaceMatches = { matches, replacement: this.replacement };
-		const block = edytor.idToBlock.get(matches[0]!.block);
-		return edytor.dispatcher.plan('replaceMatches', payload, prepare, block).status;
+		return edytor.dispatcher.plan(
+			'replaceMatches',
+			{ matches: list, replacement },
+			prepare,
+			idToBlock.get(list[0]!.block)
+		).status;
 	};
-}
+
+	const close = ({ select = true }: { select?: boolean } = {}) => {
+		if (!isOpen) return;
+		const m = matches[current];
+		isOpen = false;
+		off?.();
+		off = null;
+		if (!select) return;
+		const b = m && edytor.idToBlock.get(m.block);
+		const s = b?.textAtOffset(m!.offset);
+		const e = b?.textAtOffset(m!.offset + m!.length);
+		if (s && e) edytor.selection.selectText(s.text, s.offset, e.text, e.offset);
+		takeKeys(edytor);
+	};
+
+	const next = () => step(1);
+	const previous = () => step(-1);
+	const replace = (): CommandResult['status'] => {
+		const m = matches[current];
+		if (!m) return 'noop';
+		const status = doReplace([m]);
+		if (status === 'applied') {
+			at = edytor.facade.anchorAt(m.block, m.offset + replacement.length, 'left');
+			show();
+		}
+		return status;
+	};
+
+	const bindKeys = (node: HTMLInputElement, isQuery: boolean) => {
+		const select = (e: KeyboardEvent) =>
+			isQuery && (edytor.keymap.isMac ? e.metaKey : e.ctrlKey) && node.select();
+		return listen(
+			node,
+			'keydown',
+			keysOf({
+				Enter: (e) => (isQuery ? (e.shiftKey ? previous : next) : replace)(),
+				Escape: () => close(),
+				f: select,
+				F: select
+			})
+		);
+	};
+
+	return {
+		anchor: virtualAnchor(
+			() => edytor.node?.getBoundingClientRect(),
+			() => edytor.node
+		),
+		get isOpen() {
+			return isOpen;
+		},
+		set isOpen(v) {
+			isOpen = v;
+		},
+		get replacement() {
+			return replacement;
+		},
+		set replacement(v) {
+			replacement = v;
+		},
+		get query() {
+			return query;
+		},
+		set query(v: string) {
+			query = v;
+			show();
+		},
+		get caseSensitive() {
+			return caseSensitive;
+		},
+		set caseSensitive(v: boolean) {
+			caseSensitive = v;
+			show();
+		},
+		get matches() {
+			return matches;
+		},
+		get current() {
+			return current;
+		},
+		get canReplace() {
+			return edytor.dispatcher.permits();
+		},
+		open: (q?: string) => {
+			if (!isOpen || q !== undefined) {
+				const { startText, yStart } = edytor.selection.textRange();
+				at = startText?.isInDocument
+					? edytor.facade.anchorAt(startText.blockId, startText.segStart + yStart, 'right')
+					: null;
+			}
+			if (!isOpen) {
+				off = edytor.facade.onChange(() => revision++);
+				isOpen = true;
+			}
+			if (q !== undefined) query = q;
+			show();
+			focus();
+		},
+		close,
+		next,
+		previous,
+		replace,
+		replaceAll: () => doReplace(matches),
+		field: ((node) =>
+			untrack(() => {
+				fieldNode = node;
+				focus();
+				const unbind = bindKeys(node, true);
+				return () => {
+					unbind();
+					if (fieldNode === node) fieldNode = null;
+				};
+			})) as Attachment<HTMLInputElement>,
+		replaceField: ((node) => bindKeys(node, false)) as Attachment<HTMLInputElement>,
+		destroy: () => close({ select: false })
+	};
+};
+
+export type FindController = ReturnType<typeof createFindController>;

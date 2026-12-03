@@ -1,4 +1,5 @@
 import type { Snippet } from 'svelte';
+import type { Attachment } from 'svelte/attachments';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import type { Block } from '$lib/block/block.svelte.js';
 import type { PluginDefinitions, PluginOperations } from '$lib/plugins.js';
@@ -6,89 +7,98 @@ import type { SerializableContent } from '$lib/utils/json.js';
 import { convertToKind, holdsNothing } from '$lib/kinds.js';
 import { pastedLink } from '../richtext/richTextOperations.js';
 import { safeWebUrl } from './media.js';
-import { mountChrome, onPressOutside, virtualAnchor } from '../chrome.js';
-import { ChromeList, inPage, listHotkeys } from '../list.svelte.js';
+import { mountChrome, onPressOutside, virtualAnchor, type ChromeAnchor } from '../chrome.js';
+import { inPage, listHotkeys, listPopup, optionAttachment } from '../list.svelte.js';
 
-/** A kind a pasted URL can turn its line into (the embed's, the bookmark's). */
 export type UrlPasteOffer = {
-	/** The kind the line becomes. */
 	type: string;
 	icon: string;
-	/** The block's data for `url`, or `null` when this kind takes no such URL (no provider plays it). */
 	data: (url: string) => Record<string, SerializableContent> | null;
-	/** After the line became the kind (a bookmark's unfurl). */
 	created?: (block: Block, url: string) => void;
 };
 
-/** One row of the menu: keep the link (`link`), or an offer (its kind). */
 export type UrlPasteOption = { id: string; icon: string; offer?: UrlPasteOffer };
 
-/**
- * Pasting a bare URL on an empty line (Notion): the URL lands as a link at
- * once (one `insertFromPaste` step, its own undo step) and a menu under the
- * line offers to keep it ("Link", the highlighted row) or to turn the line
- * into a kind an offer names (`Embed`, `Bookmark`), one `setBlock` command
- * (its own undo step, which gives the link back). Anything but a pick
- * closes the menu and keeps the link: Escape, a press outside, an
- * operation, a caret that leaves the URL's end, readonly.
- *
- * One controller per view, shared by the plugins that make offers: the
- * first one listed carries its hooks (`urlPaste`).
- */
-export class UrlPasteController extends ChromeList {
-	readonly offers: UrlPasteOffer[] = [];
-	/** The open menu: the line, the URL, the rows. */
-	open = $state<{ block: string; url: string; options: UrlPasteOption[] } | null>(null);
+export type UrlPasteController = {
+	readonly edytor: Edytor;
+	readonly offers: UrlPasteOffer[];
+	readonly popup: Attachment<HTMLElement>;
+	readonly rowId: (i: number) => string;
+	readonly close: () => void;
+	readonly move: (step: number) => boolean;
+	readonly pick: (opt?: UrlPasteOption) => void;
+	readonly readonly: boolean;
+	readonly listId: string;
+	open: { block: string; url: string; options: UrlPasteOption[] } | null;
+	index: number;
+	readonly option: (i: number) => Attachment<HTMLElement>;
+	readonly anchor: ChromeAnchor;
+	readonly claimMenu: (m: Snippet<[UrlPasteController]> | undefined) => void;
+	readonly hooks: () => PluginOperations & PluginDefinitions;
+};
 
-	constructor(edytor: Edytor) {
-		super(
-			edytor,
-			'url-paste',
-			'listbox',
-			(node) => this.open && { active: inPage(node, this.rowId(this.index)) }
-		);
-	}
+const createUrlPasteController = (edytor: Edytor): UrlPasteController => {
+	const offers: UrlPasteOffer[] = [];
+	let open = $state<{ block: string; url: string; options: UrlPasteOption[] } | null>(null);
+	let index = $state(0);
+	let menu: Snippet<[UrlPasteController]> | undefined;
 
-	protected get count() {
-		return this.open?.options.length ?? 0;
-	}
+	const rowId = (i: number) => edytor.popups.idOf(`url-paste-${i}`);
+	const popup = listPopup(
+		edytor,
+		'url-paste',
+		'listbox',
+		(node) => open && { active: inPage(node, rowId(index)) }
+	);
+	const close = () => {
+		if (open) open = null;
+	};
+	const move = (step: number) => {
+		const c = open?.options.length ?? 0;
+		if (c) index = (index + step + c) % c;
+		return c > 0;
+	};
+	const pick = (opt: UrlPasteOption | undefined = open?.options[index]) => {
+		const cur = open;
+		close();
+		const offer = opt?.offer;
+		if (!cur || !offer) return;
+		const b = edytor.idToBlock.get(cur.block);
+		const data = offer.data(cur.url);
+		if (!b?.isInTree || !b.convertible || !data) return;
+		const converted =
+			convertToKind(edytor, b, { value: { type: offer.type, data, content: [] }, replaces: false }, true) &&
+			edytor.idToBlock.get(b.id);
+		if (converted) offer.created?.(converted, cur.url);
+	};
+	const line = () => {
+		const b = open && edytor.idToBlock.get(open.block);
+		return b ? (b.firstText?.node ?? b.node) : undefined;
+	};
 
-	/** A custom menu (a media plugin's `menu`): the first one a plugin making an offer passed. */
-	#menu: Snippet<[UrlPasteController]> | undefined;
-
-	/** Take `menu` as the view's menu, unless a plugin listed before passed one. @internal */
-	claimMenu(menu: Snippet<[UrlPasteController]> | undefined) {
-		this.#menu ??= menu;
-	}
-
-	/** The rows for `url`: Link, then each offer that takes it. @internal */
-	#optionsFor = (url: string): UrlPasteOption[] => [
-		{ id: 'link', icon: '🔗' },
-		...this.offers.flatMap((offer) =>
-			offer.data(url) ? [{ id: offer.type, icon: offer.icon, offer }] : []
-		)
-	];
-
-	/**
-	 * The paste (plugin `onPaste`, so a Shift+paste never reaches it): a
-	 * caret on a line that holds nothing, outside islands and voids, and
-	 * plain text that is one `http(s)` URL some offer takes.
-	 * @internal
-	 */
-	paste: NonNullable<PluginOperations['onPaste']> = ({ e, prevent }) => {
-		const { edytor } = this;
+	const paste: NonNullable<PluginOperations['onPaste']> = ({ e, prevent }) => {
 		const { selection } = edytor;
-		if (selection.value.kind !== 'text' || !selection.projection.isCollapsed) return;
 		const { projection } = selection;
-		if (projection.islandRoot !== null || projection.voidRoot !== null) return;
+		if (
+			selection.value.kind !== 'text' ||
+			!projection.isCollapsed ||
+			projection.islandRoot !== null ||
+			projection.voidRoot !== null
+		)
+			return;
 		const { startText: text } = selection.textRange();
 		const block = text?.parent;
 		if (!block?.convertible || !text || !holdsNothing(edytor, block)) return;
 		const url = safeWebUrl(pastedLink(e.clipboardData?.getData('text/plain')));
-		const options = url ? this.#optionsFor(url) : [];
+		const options: UrlPasteOption[] = url
+			? [
+					{ id: 'link', icon: '🔗' },
+					...offers.flatMap((o) => (o.data(url) ? [{ id: o.type, icon: o.icon, offer: o }] : []))
+				]
+			: [];
 		if (!url || options.length < 2) return;
 		prevent(() => {
-			this.close();
+			close();
 			const marks: Record<string, SerializableContent> = edytor.marks.has('link')
 				? { link: { href: url } }
 				: {};
@@ -97,107 +107,90 @@ export class UrlPasteController extends ChromeList {
 				edytor.dispatcher.caretIn(edytor.idToBlock.get(block.id)?.firstText, url.length);
 			});
 			if (edytor.dispatcher.last?.status !== 'applied') return;
-			this.open = { block: block.id, url, options };
-			this.index = 0;
+			open = { block: block.id, url, options };
+			index = 0;
 			edytor.overlay.invalidate();
 		});
 	};
 
-	close = () => {
-		if (this.open) this.open = null;
-	};
-
-	/** The caret still rests at the end of the pasted URL, in its line. @internal */
-	stays = () => {
-		const { open, edytor } = this;
-		const { value, projection } = edytor.selection;
-		return Boolean(
-			open &&
-			value.kind === 'text' &&
-			projection.isCollapsed &&
-			projection.start?.block === open.block &&
-			projection.start.offset === open.url.length
-		);
-	};
-
-	/** Pick a row: keep the link, or turn the line into the offer's kind. */
-	pick = (option: UrlPasteOption | undefined = this.open?.options[this.index]) => {
-		const open = this.open;
-		this.close();
-		const offer = option?.offer;
-		if (!open || !offer) return;
-		const { edytor } = this;
-		const block = edytor.idToBlock.get(open.block);
-		const data = offer.data(open.url);
-		if (!block?.isInTree || !block.convertible || !data) return;
-		// Turn into the offer's kind, the caret at its start (the URL is the block's whole text).
-		const value = { type: offer.type, data, content: [] };
-		const converted =
-			convertToKind(edytor, block, { value, replaces: false }, true) &&
-			edytor.idToBlock.get(block.id);
-		if (converted) offer.created?.(converted, open.url);
-	};
-
-	/** The hooks of the plugin carrying the menu. @internal */
-	hooks = (): PluginOperations & PluginDefinitions => ({
-		onPaste: this.paste,
-		hotkeys: listHotkeys(
-			() => this.open !== null && { move: this.move, pick: () => this.pick(), close: this.close }
-		),
-		onAfterOperation: () => this.close(),
-		onSelectionChange: () => {
-			if (this.open && !this.stays()) this.close();
+	const api: UrlPasteController = {
+		edytor,
+		offers,
+		popup,
+		rowId,
+		close,
+		move,
+		pick,
+		get readonly() {
+			return edytor.readonly;
 		},
-		onEdytorAttached: ({ node }) => {
-			const offPress = onPressOutside(
-				this.edytor,
-				node.ownerDocument,
-				'[data-edytor-url-paste-host]',
-				this.close
-			);
-			const unmount = mountChrome(
-				this.edytor,
-				this.#menu,
-				this,
-				() => this.open,
-				{ name: 'edytor-url-paste-host', zIndex: 50, measure: this.measure },
-				this.close
-			);
-			return () => {
-				offPress();
-				unmount();
-				this.close();
-			};
-		}
-	});
-
-	/** A gone line closes the menu (measured in the overlay's frame). @internal */
-	measure = () => {
-		const { open, edytor } = this;
-		if (open && !edytor.idToBlock.get(open.block)?.isInTree) return () => this.close();
+		get listId() {
+			return edytor.popups.idOf('url-paste');
+		},
+		get open() {
+			return open;
+		},
+		set open(v) {
+			open = v;
+		},
+		get index() {
+			return index;
+		},
+		set index(v) {
+			index = v;
+		},
+		option: (i: number): Attachment<HTMLElement> => optionAttachment(rowId(i), 'option', i === index),
+		anchor: virtualAnchor(
+			() => line()?.getBoundingClientRect(),
+			() => line()
+		),
+		claimMenu: (m: Snippet<[UrlPasteController]> | undefined) => {
+			menu ??= m;
+		},
+		hooks: (): PluginOperations & PluginDefinitions => ({
+			onPaste: paste,
+			hotkeys: listHotkeys(() => open !== null && { move, pick: () => pick(), close }),
+			onAfterOperation: close,
+			onSelectionChange: () => {
+				const { value, projection } = edytor.selection;
+				if (
+					open &&
+					!(
+						value.kind === 'text' &&
+						projection.isCollapsed &&
+						projection.start?.block === open.block &&
+						projection.start.offset === open.url.length
+					)
+				)
+					close();
+			},
+			onEdytorAttached: ({ node }) => {
+				const offPress = onPressOutside(edytor, node.ownerDocument, '[data-edytor-url-paste-host]', close);
+				const unmount = mountChrome(
+					edytor,
+					menu,
+					api,
+					() => open,
+					{
+						name: 'edytor-url-paste-host',
+						zIndex: 50,
+						measure: () => (open && !edytor.idToBlock.get(open.block)?.isInTree ? close : undefined)
+					},
+					close
+				);
+				return () => {
+					offPress();
+					unmount();
+					close();
+				};
+			}
+		})
 	};
-
-	/** Where the menu stands (`ChromeAnchor`): the pasted line, which your `menu` places itself under. */
-	readonly anchor = virtualAnchor(
-		() => this.#line()?.getBoundingClientRect(),
-		() => this.#line()
-	);
-
-	#line = () => {
-		const block = this.open && this.edytor.idToBlock.get(this.open.block);
-		return block ? (block.firstText?.node ?? block.node) : undefined;
-	};
-}
+	return api;
+};
 
 const controllers = new WeakMap<Edytor, UrlPasteController>();
 
-/**
- * Register `offer` on `edytor`'s URL paste menu. The first plugin to offer
- * gets the menu's hooks to return (its paste, keys and overlay); the others
- * get none, so one view has one menu whatever the plugins listed. One offer
- * per kind: the first listed wins, as its definition does (a plugin listed
- * twice offers once). The menu's markup is the first `menu` passed.
- */
 export const urlPaste = (
 	edytor: Edytor,
 	offer: UrlPasteOffer,
@@ -209,7 +202,7 @@ export const urlPaste = (
 		known.claimMenu(menu);
 		return {};
 	}
-	const controller = new UrlPasteController(edytor);
+	const controller = createUrlPasteController(edytor);
 	controllers.set(edytor, controller);
 	controller.offers.push(offer);
 	controller.claimMenu(menu);

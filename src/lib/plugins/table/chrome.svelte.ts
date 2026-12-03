@@ -9,7 +9,7 @@ import { rect as boxOf, styleOf } from '$lib/utils/dom.js';
 import { jsonEquals } from '$lib/utils/json.js';
 import { attribute, virtualAnchor, type MenuItemPayload } from '../chrome.js';
 import { holdKeys, keysOf, listPopup, menuKey, optionAttachment } from '../list.svelte.js';
-import { BandDrag, bandKey } from '../bands.svelte.js';
+import { createBandDrag, bandKey } from '../bands.svelte.js';
 import { all, listen } from '$lib/utils/listen.js';
 import { dragSource, ghost } from '../blockHandles/dragPreview.js';
 import {
@@ -103,7 +103,7 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 	let moving = $state<TableMove | null>(null);
 	let index = $state(0);
 	let cell: string | null = null;
-	const band = new BandDrag<Drag>(edytor);
+	const band = createBandDrag<Drag>(edytor);
 	const gripNodes: Partial<Record<Kind, HTMLElement>> = {};
 	const gripsCache: Partial<Record<Kind, Attachment<HTMLElement>>> = {};
 	const releases: (() => void)[] = [];

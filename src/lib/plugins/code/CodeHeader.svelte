@@ -4,7 +4,7 @@
 	import type { Edytor } from '$lib/edytor.svelte.js';
 	import { DEFAULT_CODE_SETTINGS } from './languages.js';
 	import { languageMenus } from './languageMenu.svelte.js';
-	import { CodeHeader } from './header.svelte.js';
+	import { createCodeHeader } from './header.svelte.js';
 
 	/**
 	 * A code block's header (`CodeHeader`): the plugin's `header` snippet, in
@@ -17,7 +17,7 @@
 	// The first code plugin listed owns the view's options (it draws the kind).
 	const menu = languageMenus.get(edytor);
 	const settings = menu?.settings ?? DEFAULT_CODE_SETTINGS;
-	const header = new CodeHeader(() => block, settings, menu);
+	const header = createCodeHeader(() => block, settings, menu);
 	$effect(() => header.dispose);
 </script>
 

@@ -1,6 +1,6 @@
 import type { Snippet } from 'svelte';
 import type { Plugin } from '$lib/plugins.js';
-import { ToolbarController } from './ToolbarController.svelte.js';
+import { createToolbarController, type ToolbarController } from './ToolbarController.svelte.js';
 import { keepFocus, mountChrome } from '../chrome.js';
 import { all, listen } from '$lib/utils/listen.js';
 
@@ -29,7 +29,7 @@ export type ToolbarOptions = {
 export const createToolbarPlugin =
 	(options: ToolbarOptions = {}): Plugin =>
 	(edytor) => {
-		const controller = new ToolbarController(edytor);
+		const controller = createToolbarController(edytor);
 
 		/** A hovered link that left the page hides its card (measured in the overlay's frame). */
 		const positionCard = () => {

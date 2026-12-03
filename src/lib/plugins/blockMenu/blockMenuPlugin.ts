@@ -2,8 +2,8 @@ import type { Plugin } from '$lib/plugins.js';
 import { handleMenuEvents, mountChrome } from '../chrome.js';
 import { getSelectedBlocksInDocumentOrder } from '$lib/selection/replaceSelection.js';
 import {
-	BlockMenuController,
 	colorCommands,
+	createBlockMenuController,
 	type BlockMenuOptions
 } from './BlockMenuController.svelte.js';
 
@@ -17,7 +17,7 @@ import {
 export const createBlockMenuPlugin =
 	(options: BlockMenuOptions = {}): Plugin =>
 	(edytor) => {
-		const controller = new BlockMenuController(edytor, options);
+		const controller = createBlockMenuController(edytor, options);
 
 		/**
 		 * The menu places itself by `controller.anchor` (the handle), its

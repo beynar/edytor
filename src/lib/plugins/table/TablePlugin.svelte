@@ -13,7 +13,7 @@
 	import { tableEnglish, keywordsOf, labelsOf, type TableLabels } from '$lib/labels.js';
 	import { hoverChrome } from '../bands.svelte.js';
 	import TableChromeLayer from './TableChrome.svelte';
-	import { TableChrome } from './chrome.svelte.js';
+	import { createTableChrome, type TableChrome } from './chrome.svelte.js';
 	import {
 		caretCell,
 		deleteColumn,
@@ -103,7 +103,7 @@
 		const plugin: Plugin = (edytor) => {
 			installLocalTable(edytor.document);
 			const labels = labelsOf(edytor, 'table', tableEnglish);
-			const chrome = chromes.get(edytor) ?? new TableChrome(edytor, columnWidth, minColumnWidth);
+			const chrome = chromes.get(edytor) ?? createTableChrome(edytor, columnWidth, minColumnWidth);
 			chromes.set(edytor, chrome);
 			/** A cell's element: its role, its column, and whether a header row or column holds it. */
 			const cellElement = (_: unknown, id?: string) => {

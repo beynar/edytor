@@ -27,6 +27,7 @@ Edytor is pre-1.0: a release keeps no compatibility shim beyond the deprecated a
 - **`<CollaborativeEdytor>`** (`edytor`): drop-in collaborative component with CRDT document lifecycle, sync providers, presence, and room re-seed rebuilds.
 - **Modular layout and table document extensions.** Columns and table document operations tree-shake out unless `createColumnsPlugin()` or `createTablePlugin()` is installed.
 - **`Trigger.boundary` option.** Triggers accept an optional `boundary?: RegExp` tested against the single preceding character (default `/\s/`), allowing triggers after punctuation (`(@`) or any character (`€{`).
+- **Full-width tables by default.** Tables now fill 100% of the editor width by default (`createTablePlugin({ fullWidth })`, default `true`), with proportional column resizing between neighbours and a **Full width** switch in the table's block menu (`data.fullWidth`) to toggle between full-width and fixed pixel column widths.
 
 ### From 7.0.3
 

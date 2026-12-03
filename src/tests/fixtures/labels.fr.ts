@@ -143,6 +143,7 @@ export const fr: Labels = {
 		table: 'Tableau',
 		headerRow: 'Ligne d’en-tête',
 		headerColumn: 'Colonne d’en-tête',
+		fullWidth: 'Pleine largeur',
 		insertRowAbove: 'Insérer une ligne au-dessus',
 		insertRowBelow: 'Insérer une ligne en dessous',
 		insertColumnLeft: 'Insérer une colonne à gauche',

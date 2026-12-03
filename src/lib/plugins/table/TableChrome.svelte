@@ -82,7 +82,7 @@
 			</div>
 		{/each}
 		{#each layout.columns as column, index (column.id)}
-			{#if chrome.inView(column.left + column.width)}
+			{#if (!layout.full || index < layout.columns.length - 1) && chrome.inView(column.left + column.width)}
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 				<div
 					data-edytor-table-resize={index}

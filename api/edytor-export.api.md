@@ -2161,6 +2161,7 @@ export type TableLabels = {
     table: string;
     headerRow: string;
     headerColumn: string;
+    fullWidth: string;
     insertRowAbove: string;
     insertRowBelow: string;
     insertColumnLeft: string;

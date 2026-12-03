@@ -22,11 +22,11 @@
 		gridOf,
 		insertColumn,
 		insertRow,
+		isFullWidth,
 		kebab,
 		positionOf,
 		tableOf,
 		tabFrom,
-		toggleHeader,
 		verticalFrom,
 		widthOf,
 		type TablePluginOptions
@@ -99,11 +99,13 @@
 	export const createTablePlugin = (options: TablePluginOptions = {}): Plugin => {
 		const columnWidth = options.columnWidth ?? 120;
 		const minColumnWidth = options.minColumnWidth ?? 48;
+		const fullWidth = options.fullWidth ?? true;
 		const fresh = tableBlock({ rows: options.rows ?? 3, columns: options.columns ?? 3 });
 		const plugin: Plugin = (edytor) => {
 			installLocalTable(edytor.document);
 			const labels = labelsOf(edytor, 'table', tableEnglish);
-			const chrome = chromes.get(edytor) ?? createTableChrome(edytor, columnWidth, minColumnWidth);
+			const chrome =
+				chromes.get(edytor) ?? createTableChrome(edytor, columnWidth, minColumnWidth, fullWidth);
 			chromes.set(edytor, chrome);
 			/** A cell's element: its role, its column, and whether a header row or column holds it. */
 			const cellElement = (_: unknown, id?: string) => {
@@ -139,10 +141,16 @@
 					icon,
 					run
 				});
-				const switches = (['headerRow', 'headerColumn'] as const).map((flag) => ({
-					...action(flag, `table.${kebab(flag)}`, () => toggleHeader(table, flag)),
-					checked: table.data[flag] === true
-				}));
+				const switches = (['headerRow', 'headerColumn', 'fullWidth'] as const).map((flag) => {
+					const on = (data: Record<string, unknown>) =>
+						flag === 'fullWidth' ? isFullWidth(data, fullWidth) : data[flag] === true;
+					return {
+						...action(flag, `table.${kebab(flag)}`, () =>
+							table.edytor.patchData(table.id, [{ path: [flag], value: !on(table.data) }])
+						),
+						checked: on(table.data)
+					};
+				});
 				const grid = gridOf(table);
 				if (!grid || grid.rows.length === 0) return switches;
 				const cell = chrome.cell ? edytor.idToBlock.get(chrome.cell) : undefined;
@@ -193,6 +201,7 @@
 								'data-edytor-table': '',
 								'data-edytor-table-header-row': data.headerRow === true ? 'true' : undefined,
 								'data-edytor-table-header-column': data.headerColumn === true ? 'true' : undefined,
+								'data-edytor-table-full-width': isFullWidth(data, fullWidth) ? 'true' : undefined,
 								role: 'table',
 								'aria-label': labels.table
 							}
@@ -275,31 +284,31 @@
 	};
 
 	/**
-	 * `table`'s grid template: each column's width (the resize preview while a
-	 * band drags it). In a suggestion's preview, the widths its data lists.
+	 * `table`'s grid template and minimum width: proportional `minmax(min, w fr)`
+	 * tracks when full-width, fixed `px` tracks otherwise (the resize preview while
+	 * a band drags it). In a suggestion's preview, the widths its data lists.
 	 */
-	const templateOf = (view: BlockView) => {
+	const gridStyleOf = (view: BlockView) => {
 		const edytor = view.handle?.edytor;
 		const chrome = edytor && chromes.get(edytor);
-		const listed = view.data.columns;
+		const listed = Array.isArray(view.data.columns) ? view.data.columns : null;
 		const fallback = chrome?.columnWidth ?? 120;
+		const min = chrome?.minColumnWidth ?? 48;
+		const full = isFullWidth(view.data, chrome?.fullWidth ?? true);
 		// A suggestion's preview has no handle (no document grid): its listed columns, in order.
 		const columns = edytor
 			? columnsOfTable(edytor, view.id)
-			: Array.isArray(listed)
-				? listed.map((c, i) => String((c as { id?: unknown } | null)?.id ?? i))
-				: [];
-		if (Array.isArray(listed)) {
-			const entry = (id: string) => listed.find((c) => (c as { id?: unknown } | null)?.id === id);
-			return columns
-				.map((id, i) => {
-					const column = entry(id);
-					return `${chrome ? chrome.width(view.id, i, column) : widthOf(column, fallback)}px`;
+			: (listed ?? []).map((c, i) => String((c as { id?: unknown } | null)?.id ?? i));
+		const track = (w: number) =>
+			full ? `minmax(${min}px, ${w}fr)` : `${Math.max(min, Math.round(w))}px`;
+		const n = Math.max(1, columns.length);
+		const tpl = listed
+			? columns.map((id, i) => {
+					const column = listed.find((c) => (c as { id?: unknown } | null)?.id === id);
+					return track(chrome ? chrome.width(view.id, i, column) : widthOf(column, fallback));
 				})
-				.join(' ');
-		}
-		const count = columns.length;
-		return Array.from({ length: Math.max(1, count) }, () => `${fallback}px`).join(' ');
+			: Array.from({ length: n }, () => track(fallback));
+		return `grid-template-columns:${tpl.join(' ')}${full ? `;min-width:${n * min}px` : ''}`;
 	};
 
 	/** The columns a row shows no cell of (`table.pad`), by position, from the cells (reactive). */
@@ -334,11 +343,7 @@
 -->
 {#snippet table({ block, children }: BlockSnippetPayload)}
 	<div data-edytor-table-scroll>
-		<div
-			data-edytor-children
-			data-edytor-table-grid
-			style:grid-template-columns={templateOf(block)}
-		>
+		<div data-edytor-children data-edytor-table-grid style={gridStyleOf(block)}>
 			{@render children?.()}
 		</div>
 	</div>

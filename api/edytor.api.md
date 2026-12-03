@@ -3765,6 +3765,7 @@ export type TableLabels = {
     table: string;
     headerRow: string;
     headerColumn: string;
+    fullWidth: string;
     insertRowAbove: string;
     insertRowBelow: string;
     insertColumnLeft: string;
@@ -3815,6 +3816,7 @@ export type TablePluginOptions = {
     columns?: number;
     columnWidth?: number;
     minColumnWidth?: number;
+    fullWidth?: boolean;
     grip?: Snippet<[
         TableGripPayload
     ]>;
@@ -5851,6 +5853,8 @@ type Drag = {
     max: number;
     slack: number;
     next: number | undefined;
+    full: boolean;
+    scale: number;
 };
 ```
 
@@ -5884,6 +5888,7 @@ export type TableLayout = {
         right: number;
     };
     room: number;
+    full: boolean;
 };
 ```
 
@@ -5901,7 +5906,7 @@ export type TableMove = {
 #### plugins/table/chrome.svelte.d.ts#createTableChrome
 
 ```ts
-declare const createTableChrome: (edytor: Edytor, columnWidth: number, minColumnWidth: number) => {
+declare const createTableChrome: (edytor: Edytor, columnWidth: number, minColumnWidth: number, fullWidth?: boolean) => {
     edytor: Edytor;
     band: {
         drag: Drag | null;
@@ -5912,6 +5917,7 @@ declare const createTableChrome: (edytor: Edytor, columnWidth: number, minColumn
     };
     columnWidth: number;
     minColumnWidth: number;
+    fullWidth: boolean;
     popup: Attachment<HTMLElement>;
     anchor: import("../chrome.js").ChromeAnchor;
     rowId: (i: number) => string;

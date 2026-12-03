@@ -184,6 +184,7 @@ export type TableLabels = {
 	/** The block menu's switches. */
 	headerRow: string;
 	headerColumn: string;
+	fullWidth: string;
 	/** The block menu's rows: at the row and column of the cell the caret was in (else the last ones). */
 	insertRowAbove: string;
 	insertRowBelow: string;
@@ -400,6 +401,7 @@ export const tableEnglish: TableLabels = /* @__PURE__ */ frozen({
 	table: 'Table',
 	headerRow: 'Header row',
 	headerColumn: 'Header column',
+	fullWidth: 'Full width',
 	insertRowAbove: 'Insert row above',
 	insertRowBelow: 'Insert row below',
 	insertColumnLeft: 'Insert column left',

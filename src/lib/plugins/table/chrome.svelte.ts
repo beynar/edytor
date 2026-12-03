@@ -19,6 +19,7 @@ import {
 	gridOf,
 	insertColumn,
 	insertRow,
+	isFullWidth,
 	moveColumn,
 	moveRows,
 	widthOf
@@ -36,6 +37,7 @@ export type TableLayout = {
 	columns: { id: string; left: number; width: number }[];
 	view: { left: number; right: number };
 	room: number;
+	full: boolean;
 };
 
 type Drag = {
@@ -47,6 +49,8 @@ type Drag = {
 	max: number;
 	slack: number;
 	next: number | undefined;
+	full: boolean;
+	scale: number;
 };
 
 export type TableMove = { kind: Kind; table: string; id: string; gap: number | null };
@@ -70,11 +74,13 @@ export type TableAddPayload = { kind: Kind; add: () => void };
 const MOVE = Symbol('edytor table move');
 const GUTTER = 32;
 const px = (v: string | undefined) => Number.parseFloat(v ?? '') || 0;
-const trackWidths = (g: HTMLElement) =>
-	(styleOf(g)?.gridTemplateColumns ?? '')
-		.split(/\s+/)
-		.map(Number.parseFloat)
-		.filter(Number.isFinite);
+const trackWidths = (g: HTMLElement, total = 0) => {
+	const raw = styleOf(g)?.gridTemplateColumns ?? '';
+	if (!raw.includes('fr')) return raw.split(/\s+/).map(Number.parseFloat).filter(Number.isFinite);
+	const frs = raw.match(/[\d.]+(?=fr)/g)?.map(Number) ?? [];
+	const sum = frs.reduce((a, b) => a + b, 0);
+	return sum > 0 && total > 0 ? frs.map((w) => (w / sum) * total) : frs;
+};
 const gridNode = (t: Block | null | undefined) =>
 	t?.node?.querySelector<HTMLElement>('[data-edytor-table-grid]');
 const entriesOf = (t: Block): unknown[] => {
@@ -86,19 +92,31 @@ const entryIdx = (e: unknown[], id: string | undefined) =>
 
 type Point = { clientX: number; clientY: number };
 
-const dragW = (d: Drag, min: number) =>
-	Math.max(min, Math.min(d.max, Math.round(d.width + d.at - d.from)));
-const nextW = (d: Drag, min: number) =>
-	d.next === undefined
-		? undefined
-		: Math.max(Math.min(d.next, min), d.next - Math.max(0, dragW(d, min) - d.width - d.slack));
+const round1 = (n: number) => Math.round(n * 10) / 10;
+const dragW = (d: Drag, min: number) => {
+	if (!d.full || d.next === undefined)
+		return Math.max(min, Math.min(d.max, Math.round(d.width + d.at - d.from)));
+	const pair = round1(d.width + d.next);
+	const lo = Math.min(pair / 2, Math.max(1, round1(min * d.scale)));
+	return round1(Math.max(lo, Math.min(pair - lo, d.width + (d.at - d.from) * d.scale)));
+};
+const nextW = (d: Drag, min: number) => {
+	if (d.next === undefined) return undefined;
+	if (d.full) return round1(d.width + d.next - dragW(d, min));
+	return Math.max(Math.min(d.next, min), d.next - Math.max(0, dragW(d, min) - d.width - d.slack));
+};
 
 const widthsOf = (t: Block, def: number) => {
 	const e = entriesOf(t);
 	return (gridOf(t)?.columns ?? []).map((id) => widthOf(e[entryIdx(e, id)], def));
 };
 
-export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumnWidth: number) => {
+export const createTableChrome = (
+	edytor: Edytor,
+	columnWidth: number,
+	minColumnWidth: number,
+	fullWidth = true
+) => {
 	let hovered = $state<{ table: string; row: string | null; column: string | null } | null>(null);
 	let menu = $state<TableMenu | null>(null);
 	let layout = $state.raw<TableLayout | null>(null);
@@ -189,7 +207,7 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 		const colsIds = gridOf(t)?.columns;
 		if (!t || !grid?.isConnected || !colsIds) return null;
 		const box = boxOf(grid);
-		const ws = trackWidths(grid);
+		const ws = trackWidths(grid, box.width);
 		const left = box.left - o.left;
 		let x = left;
 		const columns = colsIds.map((id, i) => {
@@ -215,7 +233,8 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 			rows,
 			columns,
 			view: clip ? { left: at, right: at + inner } : { left: -Infinity, right: Infinity },
-			room: clip ? inner - px(st?.borderLeftWidth) - px(st?.borderRightWidth) : Infinity
+			room: clip ? inner - px(st?.borderLeftWidth) - px(st?.borderRightWidth) : Infinity,
+			full: isFullWidth(edytor.facade.blockDataOf(t.id), fullWidth)
 		};
 	};
 
@@ -225,7 +244,10 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 		const width = ws[col];
 		if (!layout || !t || width === undefined) return null;
 		const next = ws[col + 1];
-		const slack = Math.max(0, layout.room - ws.reduce((s, w) => s + w, 0));
+		const full = layout.full;
+		if (full && next === undefined) return null;
+		const total = ws.reduce((s, w) => s + w, 0);
+		const slack = Math.max(0, layout.room - total);
 		const gives = next === undefined ? 0 : next - Math.min(next, minColumnWidth);
 		return {
 			table: t.id,
@@ -235,7 +257,9 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 			width,
 			max: Math.floor(width + slack + gives),
 			slack,
-			next
+			next,
+			full,
+			scale: full && layout.width > 0 && Number.isFinite(layout.width) ? total / layout.width : 1
 		};
 	};
 
@@ -283,8 +307,9 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 			}
 		} else {
 			from = grid.columns.indexOf(m.id);
-			let left = boxOf(node).left + px(styleOf(node)?.borderLeftWidth);
-			for (const w of trackWidths(node)) if (x > (left += w) - w / 2) gap++;
+			const nb = boxOf(node);
+			let left = nb.left + px(styleOf(node)?.borderLeftWidth);
+			for (const w of trackWidths(node, nb.width)) if (x > (left += w) - w / 2) gap++;
 		}
 		return from < 0 || gap === from || gap === from + 1
 			? null
@@ -403,7 +428,10 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 							const { table: t, grid, id, index: idx } = s;
 							menu = null;
 							moving = { kind, table: t.id, id, gap: null };
-							const ws = widthsOf(t, columnWidth);
+							const ws =
+								layout?.table === t.id && layout.columns.length === grid.columns.length
+									? layout.columns.map((c) => c.width)
+									: widthsOf(t, columnWidth);
 							const cells = (
 								kind === 'row' ? grid.rows[idx]!.cells : grid.rows.map((r) => r.cells[idx])
 							).flatMap((cid) => (cid && edytor.idToBlock.get(cid)?.node) || []);
@@ -458,6 +486,7 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 		band,
 		columnWidth,
 		minColumnWidth,
+		fullWidth,
 		popup,
 		anchor,
 		rowId,
@@ -632,7 +661,7 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 			if (!d || w === undefined) return;
 			band.start(
 				event,
-				{ ...d, width: w, max: Math.max(d.max, w) },
+				d.full ? d : { ...d, width: w, max: Math.max(d.max, w) },
 				(res) => res && releaseResize(res)
 			);
 		},

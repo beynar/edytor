@@ -5266,6 +5266,7 @@ export type TableLabels = {
     table: string;
     headerRow: string;
     headerColumn: string;
+    fullWidth: string;
     insertRowAbove: string;
     insertRowBelow: string;
     insertColumnLeft: string;
@@ -5318,6 +5319,7 @@ export type TablePluginOptions = {
     columns?: number;
     columnWidth?: number;
     minColumnWidth?: number;
+    fullWidth?: boolean;
     grip?: Snippet<[
         TableGripPayload
     ]>;

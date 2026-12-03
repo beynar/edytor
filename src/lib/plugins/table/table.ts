@@ -13,6 +13,7 @@ export type TablePluginOptions = {
 	columns?: number;
 	columnWidth?: number;
 	minColumnWidth?: number;
+	fullWidth?: boolean;
 	grip?: Snippet<[TableGripPayload]>;
 	menu?: Snippet<[TableChrome]>;
 	add?: Snippet<[TableAddPayload]>;
@@ -129,8 +130,8 @@ export const fillCell = (t: Block, row: string, column: string | number): Block 
 	return cell;
 };
 
-export const toggleHeader = (t: Block, flag: 'headerRow' | 'headerColumn') =>
-	t.edytor.patchData(t.id, [{ path: [flag], value: t.data[flag] !== true }]);
+export const isFullWidth = (data: Record<string, unknown> | undefined, fallback: boolean) =>
+	typeof data?.fullWidth === 'boolean' ? data.fullWidth : fallback;
 
 export const kebab = (key: string) => key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 

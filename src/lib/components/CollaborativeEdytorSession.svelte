@@ -120,11 +120,10 @@
 		});
 	});
 
+	const ownPresence = untrack(() => !(userPlugins ?? []).some((p) => brandOf(p) === 'presence'));
 	const initialPlugins = untrack(() => {
 		const list = userPlugins ?? [];
-		return list.some((p) => brandOf(p) === 'presence')
-			? list
-			: [...list, createPresencePlugin(presence)];
+		return ownPresence ? [...list, createPresencePlugin(presence)] : list;
 	});
 
 	let offRefused: (() => void) | undefined;
@@ -147,7 +146,7 @@
 	});
 
 	$effect(() => {
-		if (!edytor?.presence) return;
+		if (!edytor?.presence || (!ownPresence && presence === undefined)) return;
 		edytor.presence.throttle = presence?.throttle ?? DEFAULT_PRESENCE_THROTTLE;
 		edytor.presence.share = presence?.share ?? 'caret';
 	});

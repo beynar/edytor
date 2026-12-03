@@ -14,6 +14,7 @@ export const keySegment = (k: string) => (k.startsWith('~') ? `~0${k.slice(1)}` 
 export const segmentKey = (s: string) => (s.startsWith('~0') ? `~${s.slice(2)}` : s);
 
 const idxOf = (k: string) => (/^(0|[1-9]\d*)$/.test(k) ? Number(k) : -1);
+const BAD_KEY = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** Return synthetic item ids (`~i0`, `~i1`, ...) for the array at `path` inside `data`, or `[]`. */
 export const arrayItemIds = (data: JsonObj | undefined, path: readonly string[]): string[] => {
@@ -23,8 +24,11 @@ export const arrayItemIds = (data: JsonObj | undefined, path: readonly string[])
 			const i = itemish(seg) ? Number(seg.slice(2)) : idxOf(seg);
 			if (!Number.isInteger(i) || i < 0 || i >= cur.length) return [];
 			cur = cur[i];
-		} else if (isRecord(cur)) cur = cur[segmentKey(seg)];
-		else return [];
+		} else if (isRecord(cur)) {
+			const k = segmentKey(seg);
+			if (BAD_KEY.has(k)) return [];
+			cur = cur[k];
+		} else return [];
 	}
 	return Array.isArray(cur) ? cur.map((_, i) => `~i${i}`) : [];
 };
@@ -53,6 +57,7 @@ export const applyDataPatches = (
 				cur = cur[n];
 			} else if (isRecord(cur)) {
 				const k = segmentKey(seg);
+				if (BAD_KEY.has(k)) return null;
 				if (cur[k] === undefined) {
 					if (!create) return undefined;
 					cur[k] = {};
@@ -120,6 +125,7 @@ export const applyDataPatches = (
 			} else return null;
 		} else if (isRecord(cur)) {
 			const k = segmentKey(last);
+			if (BAD_KEY.has(k)) return null;
 			if (value === undefined) delete cur[k];
 			else cur[k] = cloneJsonSafe(value);
 		} else return null;

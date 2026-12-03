@@ -11,7 +11,9 @@ export const decodeUpdate = (update) => {
   const dec = new UpdateDecoder(decoding.createDecoder(update))
   const bs = readBlockSet(dec)
   const structs = []
-  for (const r of bs.clients.values()) structs.push(...r.refs)
+  for (const r of bs.clients.values()) {
+    for (let i = 0; i < r.refs.length; i++) structs.push(r.refs[i])
+  }
   return {
     structs,
     ds: readIdSet(dec)

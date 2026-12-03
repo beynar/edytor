@@ -22,8 +22,11 @@ export const readBlockSet = (decoder) => {
   const numOfStateUpdates = decoding.readVarUint(decoder.restDecoder)
   for (let i = 0; i < numOfStateUpdates; i++) {
     const numberOfBlocks = decoding.readVarUint(decoder.restDecoder)
+    if (numberOfBlocks > decoder.restDecoder.arr.length - decoder.restDecoder.pos) {
+      throw new Error('Unexpected end of array')
+    }
     /** @type {Array<GC|Item|Skip>} */
-    const refs = new Array(numberOfBlocks)
+    const refs = []
     const client = decoder.readClient()
     let clock = decoding.readVarUint(decoder.restDecoder)
     clientRefs.clients.set(client, new BlockRange(refs))
@@ -32,13 +35,13 @@ export const readBlockSet = (decoder) => {
       switch (15 & info) { // YP27: content refs fit four bits
         case 0: { // GC
           const len = decoder.readLen()
-          refs[j] = new GC(createID(client, clock), len)
+          refs.push(new GC(createID(client, clock), len))
           clock += len
           break
         }
         case 10: { // Skip Block
           const len = decoding.readVarUint(decoder.restDecoder)
-          refs[j] = new Skip(createID(client, clock), len)
+          refs.push(new Skip(createID(client, clock), len))
           clock += len
           break
         }
@@ -54,7 +57,7 @@ export const readBlockSet = (decoder) => {
             cantCopyParentInfo && (info & 32) === 32 ? decoder.readKey() : null,
             readItemContent(decoder, info, createID(client, clock))
           )
-          refs[j] = block
+          refs.push(block)
           clock += block.length
         }
       }

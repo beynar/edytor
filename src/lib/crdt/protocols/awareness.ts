@@ -181,11 +181,17 @@ export type AwarenessEntry = {
  */
 export const readAwarenessEntries = (update: Uint8Array): AwarenessEntry[] => {
 	const d = decoding.createDecoder(update);
-	return Array.from({ length: decoding.readVarUint(d) }, () => ({
-		clientID: decoding.readVarUint(d),
-		clock: decoding.readVarUint(d),
-		state: JSON.parse(readUtf8(d))
-	}));
+	const count = decoding.readVarUint(d);
+	if (count > d.arr.length - d.pos) throw new Error('Unexpected end of array');
+	const out: AwarenessEntry[] = [];
+	for (let i = 0; i < count; i++) {
+		out.push({
+			clientID: decoding.readVarUint(d),
+			clock: decoding.readVarUint(d),
+			state: JSON.parse(readUtf8(d))
+		});
+	}
+	return out;
 };
 
 /** Instance-free awareness codec: encode entries as an update. */

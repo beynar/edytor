@@ -88,10 +88,7 @@ export const localTableExt = {
 		const listed = tableData ? listedColumns(tableData) : null;
 		if (!listed) return cells;
 		const by = rowCellMap(cells, getBlock);
-		const ids = new Set(listed);
-		return [...ids, ...unlistedOrder([...by.keys()].filter((c) => !ids.has(c)))].flatMap((c) =>
-			by.has(c) ? [by.get(c)!] : []
-		);
+		return listed.flatMap((c) => (by.has(c) ? [by.get(c)!] : []));
 	},
 	columnsChanged: (prev: JsonObj, next: JsonObj) =>
 		!jsonEquals(listedColumns(prev), listedColumns(next)),

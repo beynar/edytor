@@ -32,14 +32,14 @@ const writeValue = (encoder, data) => {
     } else {
       bin.write(rest, 123)
       dv.setFloat64(0, data, false)
-      bin.writeUint8Array(rest, dvBuf)
+      for (let i = 0; i < 8; i++) bin.write(rest, dvBuf[i])
     }
   } else if (t === 'boolean') {
     bin.write(rest, data ? 120 : 121)
   } else if (t === 'bigint') {
     bin.write(rest, 122)
     dv.setBigInt64(0, data, false)
-    bin.writeUint8Array(rest, dvBuf)
+    for (let i = 0; i < 8; i++) bin.write(rest, dvBuf[i])
   } else if (t !== 'object') {
     bin.write(rest, 127)
   } else if (data === null) {

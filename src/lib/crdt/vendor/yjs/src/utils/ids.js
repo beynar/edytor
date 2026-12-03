@@ -281,7 +281,8 @@ export const mergeIdSets = idSets => {
         for (let i = dssI + 1; i < idSets.length; i++) {
           const nextIds = idSets[i].clients.get(client)
           if (nextIds) {
-            ids.push(...nextIds.getIds())
+            const next = nextIds.getIds()
+            for (let j = 0; j < next.length; j++) ids.push(next[j])
           }
         }
         merged.clients.set(client, new IdRanges(ids))
@@ -299,7 +300,9 @@ const _insertIntoIdSet = (dest, src) => {
   src.clients.forEach((srcRanges, client) => {
     const targetRanges = dest.clients.get(client)
     if (targetRanges) {
-      targetRanges.getIds().push(...srcRanges.getIds())
+      const dst = targetRanges.getIds()
+      const add = srcRanges.getIds()
+      for (let j = 0; j < add.length; j++) dst.push(add[j])
       targetRanges.sorted = false
     } else {
       // order first

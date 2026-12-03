@@ -6503,6 +6503,7 @@ export type Trigger<T = any> = {
         TriggerMenuController<T>
     ]>;
     enabled?: (block: Block) => boolean;
+    boundary?: RegExp;
 };
 ```
 
@@ -6514,6 +6515,7 @@ export type Trigger<T = any> = {
 - `key`: A row's key, which keeps its markup across queries: default its `id`, else its label.
 - `menu`: The menu's markup and its words; it renders while `controller.isOpen`, placed at the caret (without it, nothing shows).
 - `enabled`: Whether the menu may open in `block` (default: a block that is not void and not in a code block).
+- `boundary`: The characters the trigger may follow, besides a text's start (default whitespace: `/\s/`).
 
 ## TriggerContext
 

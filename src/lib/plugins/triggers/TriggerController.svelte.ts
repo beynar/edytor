@@ -23,9 +23,12 @@ import { caretRect } from './place.js';
 /** Where the trigger is now: its text, the trigger's start and the query's end in it. */
 export type TriggerRange = { text: Text; triggerStart: number; queryEnd: number };
 
-/** A trigger opens at a text's start or after whitespace, never inside a word (`1/2`, `a@b`). */
-const startsTrigger = (text: Text, offset: number) =>
-	offset === 0 || /\s/.test(text.stringContent[offset - 1] ?? '');
+/**
+ * A trigger opens at a text's start or after whitespace, never inside a word (`1/2`, `a@b`).
+ * A trigger's own `boundary` says which characters it may follow instead (`(@`, `€{`).
+ */
+const startsTrigger = (text: Text, offset: number, boundary: RegExp = /\s/) =>
+	offset === 0 || boundary.test(text.stringContent[offset - 1] ?? '');
 
 /** What `items` and `onPick` read: the trigger's block, its range in block offsets, the query. */
 const contextOf = (
@@ -53,13 +56,17 @@ export abstract class TextTriggerController extends ChromeList {
 	#activeRange: { trigger: TextAnchor; end: TextAnchor } | null = null;
 	/** A pick is running: its own selection changes close nothing. */
 	protected picking = false;
+	/** Characters the trigger may follow besides a text's start (default `/\s/`). */
+	protected readonly boundary: RegExp;
 
 	constructor(
 		edytor: Edytor,
 		/** The text that opens the menu. */
 		readonly char: string,
 		/** The popup's owner name (`edytor.popups`), unique per view. */
-		owner: string
+		owner: string,
+		/** Characters the trigger may follow besides a text's start (default `/\s/`). */
+		boundary?: RegExp
 	) {
 		super(
 			edytor,
@@ -67,6 +74,9 @@ export abstract class TextTriggerController extends ChromeList {
 			'listbox',
 			(node) => this.isOpen && this.popupOf(inPage(node, this.rowId(this.index)))
 		);
+		this.boundary = boundary
+			? new RegExp(boundary.source, boundary.flags.replace(/[gy]/g, ''))
+			: /\s/;
 	}
 
 	/**
@@ -117,7 +127,7 @@ export abstract class TextTriggerController extends ChromeList {
 		const { char } = this;
 		for (let at = Math.max(0, start - char.length + 1); at <= start; at++) {
 			if (at + char.length > start + value.length) break;
-			if (content.startsWith(char, at) && startsTrigger(text, at)) return at;
+			if (content.startsWith(char, at) && startsTrigger(text, at, this.boundary)) return at;
 		}
 		return -1;
 	}
@@ -255,7 +265,7 @@ export class TriggerMenuController<T = unknown> extends TextTriggerController {
 		readonly trigger: Trigger<T>,
 		owner: string
 	) {
-		super(edytor, trigger.char, owner);
+		super(edytor, trigger.char, owner, trigger.boundary);
 	}
 
 	protected get count() {

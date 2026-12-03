@@ -26,6 +26,7 @@ Edytor is pre-1.0: a release keeps no compatibility shim beyond the deprecated a
 - **Half-size core bundle.** `<Edytor />` own minified bundle dropped by over 50% (412.9 KB → ~205 KB own min) with zero removed features and zero scale-benchmark regressions.
 - **`<CollaborativeEdytor>`** (`edytor`): drop-in collaborative component with CRDT document lifecycle, sync providers, presence, and room re-seed rebuilds.
 - **Modular layout and table document extensions.** Columns and table document operations tree-shake out unless `createColumnsPlugin()` or `createTablePlugin()` is installed.
+- **`Trigger.boundary` option.** Triggers accept an optional `boundary?: RegExp` tested against the single preceding character (default `/\s/`), allowing triggers after punctuation (`(@`) or any character (`€{`).
 
 ### From 7.0.3
 

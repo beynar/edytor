@@ -4338,6 +4338,7 @@ export type Trigger<T = any> = {
         TriggerMenuController<T>
     ]>;
     enabled?: (block: Block) => boolean;
+    boundary?: RegExp;
 };
 ```
 
@@ -5715,7 +5716,8 @@ export declare abstract class TextTriggerController extends ChromeList {
     isOpen: boolean;
     query: string;
     protected picking: boolean;
-    constructor(edytor: Edytor, char: string, owner: string);
+    protected readonly boundary: RegExp;
+    constructor(edytor: Edytor, char: string, owner: string, boundary?: RegExp);
     readonly anchor: import("../chrome.js").ChromeAnchor;
     protected anchorRect(): DOMRect | undefined;
     protected popupOf(active: string | undefined): Popup;

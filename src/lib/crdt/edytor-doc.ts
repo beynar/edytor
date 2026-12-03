@@ -55,7 +55,7 @@ import { docAnchors } from './doc/anchors.js';
 import { docOps } from './doc/ops.js';
 import { layoutOps } from './doc/layoutOps.js';
 import { tableOps } from './doc/tableOps.js';
-import type { SuggestContext } from './doc/suggest.js';
+import { suggestionsOf, type SuggestContext } from './doc/suggest.js';
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import type { EngineNode } from './engine-api.js';
 import type { ContentItem, InlineSpec, ModelView, SplitTail } from './placement/model.js';
@@ -373,10 +373,12 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 			runsView,
 			api: api as object
 		};
-		return Object.defineProperties(
+		const facade = Object.defineProperties(
 			internal,
 			Object.getOwnPropertyDescriptors(api)
 		) as typeof internal & typeof api;
+		part.suggestions = () => suggestionsOf(facade);
+		return facade;
 	};
 	return create;
 };

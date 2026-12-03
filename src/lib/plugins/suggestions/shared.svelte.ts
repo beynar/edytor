@@ -26,7 +26,7 @@ import { mount, unmount } from 'svelte';
 import type { ChangePayload, Plugin } from '$lib/plugins.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import { NOOP, REFUSED } from '$lib/crdt/doc/plan.js';
-import { suggestionsOf, type DocSuggest, type SuggestedChange } from '$lib/crdt/doc/suggest.js';
+import type { DocSuggest, SuggestedChange } from '$lib/crdt/doc/suggest.js';
 import type { BlockId } from '$lib/crdt/index.js';
 import type { OpResult, Plan, Prepared } from '$lib/crdt/edytor-doc.js';
 import type { DocPosition } from '$lib/crdt/rangeDelete.js';
@@ -215,7 +215,7 @@ export class SharedSuggestionsController {
 
 	/** @internal The document's shared suggestions (`crdt/doc/suggest.ts`). */
 	get part(): DocSuggest {
-		return suggestionsOf(this.edytor.facade);
+		return this.edytor.facade.part.suggestions!();
 	}
 
 	/**

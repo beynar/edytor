@@ -1,5 +1,5 @@
 import type { Text } from '$lib/text/text.svelte.js';
-import { domPointOf } from './projector.svelte.js';
+import { domPointOf } from '../selection/selection.svelte.js';
 import { renderSkipped, rendered } from './overlay.js';
 
 export type RemoteSelectionRect = { left: number; top: number; width: number; height: number };

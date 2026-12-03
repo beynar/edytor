@@ -17,8 +17,11 @@ import { createComposition, type Composition } from './session/composition.svelt
 import type { Suggestions, SuggestionsAt } from './session/suggestions.svelte.js';
 import { type JSONDoc } from '$lib/utils/json.js';
 import { onKeyDown } from '$lib/events/onKeyDown.js';
-import { createSelection, type EdytorSelection } from './selection/selection.svelte.js';
-import { createProjector, type Projector } from './surface/projector.svelte.js';
+import {
+	createSelection,
+	type EdytorSelection,
+	type Projector
+} from './selection/selection.svelte.js';
 import { createSurfaceObserver, type SurfaceObserver } from './surface/observer.svelte.js';
 import { virtualLens, type ViewDoc } from './session/virtual.js';
 import {
@@ -244,8 +247,8 @@ export class Edytor {
 		return this.root !== undefined;
 	}
 	selection: EdytorSelection;
-	/** @internal The only writer of the DOM selection (`surface/projector`). */
-	readonly projector: Projector = createProjector(this);
+	/** @internal The only writer of the DOM selection (`selection/selection`). */
+	readonly projector: Projector;
 	/** @internal The compare-to-truth observer: registry, the render epoch, the passes, the only adopter. */
 	readonly surface: SurfaceObserver = createSurfaceObserver(this);
 	/**
@@ -256,8 +259,8 @@ export class Edytor {
 		surface: {
 			park: (text, offset) => this.projector.park(text, offset),
 			flush: () => void this.surface.flush(),
-			placed: this.projector.placed,
-			parked: this.projector.parked,
+			placed: () => this.projector.placed(),
+			parked: () => this.projector.parked(),
 			clear: () => clearDomSelection(this.node),
 			pointAt: (node, offset) => textPointAt.call(this.selection, node, offset),
 			sameLine: (a, b) => onOneLine(this.selection.textAt(a), this.selection.textAt(b))
@@ -571,6 +574,7 @@ export class Edytor {
 			else this.#readinessRelease = this.document.onReady(syncDoc);
 
 			this.selection = createSelection(this, onSelectionChange);
+			this.projector = this.selection.projector;
 			this.keymap = createKeymap(this, hotkeys, this.plugins);
 		} catch (error) {
 			// Constructor failure — release what the partial view claimed:

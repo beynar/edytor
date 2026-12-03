@@ -13,14 +13,13 @@ import {
 	getDomSelectionSnapshot,
 	type DomSelectionSnapshot
 } from './domSelection.js';
-import { domPointOf } from '$lib/surface/projector.svelte.js';
+import { domPointOf, type EdytorSelection } from './selection.svelte.js';
 import {
 	editableBoundary,
 	isTextBoundSelectionPoint,
 	offsetIn,
 	SUGGESTION
 } from './selection.utils.js';
-import type { EdytorSelection } from './selection.svelte.js';
 
 /** A text point under the pointer, with where the pointer was. */
 export type PointerTextPoint = { text: Text; offset: number; clientX: number; clientY: number };

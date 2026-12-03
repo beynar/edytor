@@ -6,7 +6,7 @@ icon: server
 
 Edytor works in SvelteKit with no extra configuration: SvelteKit's Vite plugin compiles the `.svelte` files the package ships. This page covers what the component renders during server-side rendering (SSR).
 
-**`<Edytor>` renders on the server in every case, with no guard in your page.** An editor with a `value` server-renders it. An editor connected to a room (`room`, with or without `server`) server-renders the `snapshot` you pass it, or nothing; it opens IndexedDB and its socket only in the browser, then shows the room's live content in place of the snapshot. To have the document in the first HTML, load its snapshot in your server `load`:
+**`<Edytor>` and `<CollaborativeEdytor>` render on the server in every case, with no guard in your page.** An editor with a `value` server-renders it. A `<CollaborativeEdytor>` connected to a room (`room`, with or without `server`) server-renders the `snapshot` you pass it, or nothing; it opens IndexedDB and its socket only in the browser, then shows the room's live content in place of the snapshot. To have the document in the first HTML, load its snapshot in your server `load`:
 
 ```ts title="src/routes/rooms/[id]/+page.server.ts" check
 import { documentSnapshot } from 'edytor';

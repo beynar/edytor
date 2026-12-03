@@ -32,7 +32,7 @@ The props build a `createWebsocketSync` for you. Use the factory directly for th
 A room id is any string of 1 to 256 characters except `.`, `..` and one with a lone surrogate (half of an emoji, as `title.slice(0, 40)` can leave). It is percent-encoded (`encodeURIComponent`) into one path segment, so `/`, `%`, `#` and `?` in it reach their own room, and the server decodes it (see the [quick start](/docs/server/quick-start)).
 
 :::note
-A URL collapses a `.` or `..` segment (escaped as `%2E` too), and `encodeURIComponent` cannot encode a lone surrogate. So the provider and `createWebsocketSync` throw a `TypeError` for those ids, and for an empty one or one over 256 characters, instead of dialing a path no room answers. `<Edytor server room>` never throws for such an id, in the browser or in the server render: the view, editable or readonly, reports it through `onSyncRefused` as the `4400` refusal the server would send.
+A URL collapses a `.` or `..` segment (escaped as `%2E` too), and `encodeURIComponent` cannot encode a lone surrogate. So the provider and `createWebsocketSync` throw a `TypeError` for those ids, and for an empty one or one over 256 characters, instead of dialing a path no room answers. `<CollaborativeEdytor server room>` never throws for such an id, in the browser or in the server render: the view, editable or readonly, reports it through `onSyncRefused` as the `4400` refusal the server would send.
 :::
 
 ## Options
@@ -65,7 +65,7 @@ A URL collapses a `.` or `..` segment (escaped as `%2E` too), and `encodeURIComp
     },
     onExpired: {
       type: "({ reason, attempts, nextRetryMs }) => void",
-      description: "The room closed the socket with `4401` (expired credentials). Put a fresh token in `params` before the redial, due in `nextRetryMs`. `<Edytor>` takes it as `onSyncExpired`.",
+      description: "The room closed the socket with `4401` (expired credentials). Put a fresh token in `params` before the redial, due in `nextRetryMs`. `<CollaborativeEdytor>` takes it as `onSyncExpired`.",
     },
     disableBc: {
       type: "boolean",
@@ -104,7 +104,7 @@ const sync = createWebsocketSync({ server: 'wss://rooms.example.com/rooms', room
 setInterval(async () => (params.token = await getToken()), 10 * 60_000);
 ```
 
-With `<Edytor>`, refresh when the room reports the expiry: the `params` prop reaches the next dial.
+With `<CollaborativeEdytor>`, refresh when the room reports the expiry: the `params` prop reaches the next dial.
 
 ```svelte title="src/lib/RefreshingEditor.svelte" check
 <script lang="ts">
@@ -123,7 +123,7 @@ Browsers cannot set headers on a WebSocket, so tokens travel in `params` (or in 
 
 - On a lost connection the provider reconnects with exponential backoff: `100 ms × 2ⁿ`, capped at `maxBackoffTime`. `n` counts the dials in a row that never synced (refused upgrades, sockets that closed before the handshake finished); a dial that synced starts it over. Each dial that ends before it synced emits `unreachable` with `{ attempts, nextRetryMs }`, for a "Reconnecting in 2 s" indicator; a `4401` close emits `expired` instead, with the same fields. A room fault (`1011`) after the sync counts too, until the room acknowledges every local update again, so a fault that persists is not redialed every 100 ms.
 - After 8 such dials the cap doubles with each further one, up to 30 s, so an unreachable server, or one that refuses the upgrade with an HTTP error, is not dialed forever at full rate.
-- A close with a refusal code (`1008`, or `4000`–`4999`) is terminal: the provider stops dialing and emits `refused` (see [refusals](#refusals)). `4401` is the exception: the credentials expired, so the provider emits `expired` and redials after the backoff, reading `params` again. Put a fresh token in `params` when `expired` fires (`onExpired`, or `onSyncExpired` on `<Edytor>`). Before the first sync, an empty document does not seed meanwhile: it waits for a dial that gets in.
+- A close with a refusal code (`1008`, or `4000`–`4999`) is terminal: the provider stops dialing and emits `refused` (see [refusals](#refusals)). `4401` is the exception: the credentials expired, so the provider emits `expired` and redials after the backoff, reading `params` again. Put a fresh token in `params` when `expired` fires (`onExpired`, or `onSyncExpired` on `<CollaborativeEdytor>`). Before the first sync, an empty document does not seed meanwhile: it waits for a dial that gets in.
 - A dial that neither opens nor fails within `connectTimeout` (10 seconds by default; a connection the network silently drops, or a room still loading) is closed and counted like a failed dial: it emits `unreachable`, starts the readiness bound, and redials after the backoff.
 - A connection that receives nothing for 30 seconds is treated as dead and reopened. After 15 seconds of silence the provider sends one text `ping` frame; the edytor room answers `pong` without waking from hibernation, and a text `pong` counts as heard. The room also echoes each presence renewal (every 15 seconds), so even a client alone in its room hears from it in time. A server of your own should answer `ping` with `pong`, or ignore text frames.
 - Each (re)connection starts with a handshake in which both sides send what the other lacks. Nothing is replayed by hand and no periodic resync is needed.
@@ -245,7 +245,7 @@ A delete counts as saved only once the room names it in an acknowledgement.
 | Close `4403` `document access denied` | `authorize` returned `null`, or an [invalid identity](/docs/server/authorization#authorize): a `userId` that is empty or not a string, over 256 characters or with a lone surrogate, a `replica` that is not a client id, or an `expiresAt` that is not a finite number. | Terminal: `refused` fires once and the provider stops dialing. Refresh the token, then reload (or call `connect()`) to dial again. An empty document waits for that dial: it seeds only once the provider syncs, or is released while another attached provider has settled. A document that already holds content (a local copy, bytes it was attached over) is decided at the refusal, and a view shows it. |
 | Close `4403` `access revoked` or `origin not allowed` | The room [revoked the user's access](/docs/server/authorization#revoking-access) (`closeUser`, `setAccess(user, 'none')`), or the page's origin is not one the router [allows](/docs/server/authorization#origins-and-cookies). | Terminal: `refused` fires and the provider stops dialing. |
 | Close `4409` `replica bound to another user` | The replica belongs to another user. | Terminal: `refused` fires and the provider stops dialing. |
-| Close `4410` with the room's epoch | The room [re-seeded](/docs/server/room#re-seeding) the document: the document is of an earlier epoch (or of one the room cannot rebase: past the 30 days it keeps, or later than its own). | With unsaved edits, the provider dials once more to hand them over (the room asks: `messageEpoch`), then, or with none, it is terminal: `refused` fires with code `4410`, the provider stops, and `createWebsocketSync` deletes its local copy. An `<Edytor>` that owns its document builds itself again on a new one; with your own `document`, create a new one on that refusal (`onSyncRefused`). |
+| Close `4410` with the room's epoch | The room [re-seeded](/docs/server/room#re-seeding) the document: the document is of an earlier epoch (or of one the room cannot rebase: past the 30 days it keeps, or later than its own). | With unsaved edits, the provider dials once more to hand them over (the room asks: `messageEpoch`), then, or with none, it is terminal: `refused` fires with code `4410`, the provider stops, and `createWebsocketSync` deletes its local copy. A `<CollaborativeEdytor>` that owns its document builds itself again on a new one; with your own `document`, create a new one on that refusal (`onSyncRefused`). |
 | Close `4413` `quota: document`, `quota: rate` or `quota: frame` | A [room quota](/docs/server/room#quotas): the edit would take the document past its size limit, the socket sent sync messages faster than its rate allows, or one frame was larger than the room takes. The room did not apply it. | Terminal: `refused` fires and the provider stops dialing, so it never resends the same edit into the same quota. The edits stay in the document (and its local copy); `saved` stays `false`. Tell the user, trim the document or ask the operator to raise the quota, then reload. |
 | Read-only notice (auth subtype `1`) | The socket is read-only; sent when it joins. | `readOnly` turns `true`, `saved` reports `true` and `access` says `read`. The socket keeps syncing. |
 | Access notice (auth subtype `2`) | The socket's level (`write`, `suggest`, `comment`, `read`); sent when it joins, before the room's state (a `comment` or `read` socket's after its read-only notice), and after the read-only notice of a writer the room makes read-only in place. | `access` fires with the level. |
@@ -255,6 +255,6 @@ A delete counts as saved only once the room names it in an acknowledgement.
 | Close `1011` | The room could not store an update. | The provider reconnects and the handshake resends the edit, backing off while the fault repeats; each such close emits `unreachable`. |
 | Close `1012` `access changed` | The room [changed the user's access level](/docs/server/authorization#revoking-access) (`setAccess`), other than a writer's down to `read`. | The provider redials, and `authorize` grants the new access. Not a refusal. |
 
-`<Edytor>` reports a refusal of its document through `onSyncRefused(refusal)`: one already standing when the view mounts, then each new one.
+`<CollaborativeEdytor>` reports a refusal of its document through `onSyncRefused(refusal)`: one already standing when the view mounts, then each new one.
 
 See [Authorization](/docs/server/authorization) and [the room](/docs/server/room) for the server side.

@@ -103,7 +103,7 @@ if (!document.ready) {
 
 ### Require hydration
 
-`createDocument({ requireHydration: true })` (also `attachDocument`, and the `<Edytor requireHydration>` prop for the document a view owns) decides an empty document only when a provider *synced*: the room answered, or a local copy loaded. A provider's bound or failure never seeds it, so a first visit made offline writes nothing, instead of a `value` that a different seed in the room would later meet as duplicate blocks. The document stays `pending` until it is fetched once, and a view keeps it read-only meanwhile (its commands are refused). A document that holds content is decided as before, and an explicit `sync()` still decides. An empty room that answers is seeded with `value` as usual. A reattach naming another `requireHydration` is a `SemanticConflictError`.
+`createDocument({ requireHydration: true })` (also `attachDocument`, and the `<CollaborativeEdytor requireHydration>` prop for the document a view owns) decides an empty document only when a provider *synced*: the room answered, or a local copy loaded. A provider's bound or failure never seeds it, so a first visit made offline writes nothing, instead of a `value` that a different seed in the room would later meet as duplicate blocks. The document stays `pending` until it is fetched once, and a view keeps it read-only meanwhile (its commands are refused). A document that holds content is decided as before, and an explicit `sync()` still decides. An empty room that answers is seeded with `value` as usual. A reattach naming another `requireHydration` is a `SemanticConflictError`.
 
 ## Attach a provider
 

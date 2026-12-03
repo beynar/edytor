@@ -245,7 +245,7 @@ Every edit is tied to a client id, and the document's attribution root binds eac
 
 Each removal is logged as a `forged` entry in the room's [`refusals`](/docs/server/room#diagnostics) (`{ user, keys }`). The socket stays connected.
 
-So make the document's `actor.id` the `userId` your `authorize` returns: `createDocument({ actor: { id: userId } })`, or `<Edytor actor={{ id: userId }}>`. With another actor id, the room rebinds the client's ids to the user id, while the block records still name the actor id, and the client's own profile (`u/<actorId>`) is refused as another user's.
+So make the document's `actor.id` the `userId` your `authorize` returns: `createDocument({ actor: { id: userId } })`, or `<CollaborativeEdytor actor={{ id: userId }}>`. With another actor id, the room rebinds the client's ids to the user id, while the block records still name the actor id, and the client's own profile (`u/<actorId>`) is refused as another user's.
 
 The room does not verify the actor ids inside the block records (`createdBy`, `contributors`, `lastChangedBy`, read by `attribution.block(id)`): a modified client can write any actor id there. Display them as the client's claim, or derive authorship from the client ids, whose bindings the room does verify.
 
@@ -260,7 +260,7 @@ When `authorize` returns `access: 'read'` (or `readOnly: true`), and for a `comm
 Render read-only users with a read-only view. A `readonly` view connects to its room like an editable one, and the read-only socket keeps it a viewer whatever the page does:
 
 ```svelte
-<Edytor readonly server={serverUrl} room={documentId} {params} actor={{ id: userId }} />
+<CollaborativeEdytor readonly server={serverUrl} room={documentId} {params} actor={{ id: userId }} />
 ```
 
 ## What edytor does not do

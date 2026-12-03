@@ -79,7 +79,7 @@ It exports the document factories and errors (`SchemaMismatchError`, `SyncRefuse
 
 ## `edytor/protocol`
 
-The wire and coordinator vocabulary: the [protocol helpers](/docs/server/protocol#exported-helpers) (frames, message types, the chunk and awareness codecs, the lib0 readers and writers, the generation records, `CLOSE`), the admission gates (`assertAdmission`, `inspectAdmission`, `checkSchema`, `isInitialized`, …), `bindCrdt` and the raw provider classes `IndexeddbPersistence` and `WebsocketProvider` with their option and event types. A server of your own, a relay or a test client imports it; an application does not.
+The wire and coordinator vocabulary: the [protocol helpers](/docs/server/protocol#exported-helpers) (frames, message types, the chunk and awareness codecs, the binary readers and writers, the generation records, `CLOSE`), the admission gates (`assertAdmission`, `inspectAdmission`, `checkSchema`, `isInitialized`, …), `bindCrdt` and the raw provider classes `IndexeddbPersistence` and `WebsocketProvider` with their option and event types. A server of your own, a relay or a test client imports it; an application does not.
 
 ```ts
 import { IndexeddbPersistence, inspectAdmission } from 'edytor/protocol';

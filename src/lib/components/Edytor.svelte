@@ -19,7 +19,7 @@
 
 	export type EdytorProps = {
 		plugins?: Plugin[];
-		/** Add rich text and the suggestion UI unless `plugins` lists them (default `true`). */
+		/** @deprecated No-op: pass `createRichTextPlugin()` and `createSuggestionsPlugin()` explicitly in `plugins`. */
 		defaultPlugins?: boolean;
 		class?: string;
 		/** The root textbox's accessible name (or name it with `aria-labelledby`). */

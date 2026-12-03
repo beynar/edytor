@@ -194,7 +194,7 @@ Your markup renders inside the handle's host, `[data-edytor-block-handle-host]` 
 
 ## Drag and drop
 
-Drag and drop uses Atlassian's [Pragmatic drag and drop](https://atlassian.design/components/pragmatic-drag-and-drop/about) (a copy of its code inside the editor, not a dependency) and its [auto-scroll](#auto-scroll). Its drop zones follow the tree guidance of its [list item hitbox](https://atlassian.design/components/pragmatic-drag-and-drop/optional-packages/hitbox/about): each level of the tree is a list, and an expanded item offers no "after" on its own row. While you drag, each block is a drop target. As in Notion, the editor splits the block's own row (not its children) into two halves, and the pointer's horizontal position decides nesting and the level:
+Drag and drop uses Edytor's built-in native drag-and-drop engine and [auto-scroll](#auto-scroll) (zero external dependencies). Its drop zones follow tree-list rules: each level of the tree is a list, and an expanded item offers no "after" on its own row. While you drag, each block is a drop target. As in Notion, the editor splits the block's own row (not its children) into two halves, and the pointer's horizontal position decides nesting and the level:
 
 
 The placements that nest a block (inside a block, or among the children of a block that does not already hold it) need the view's [`allowNesting`](/docs/editor/edytor-component), off by default: without it a drop over a block is before or after it, never inside, except in a block made to hold children (a list, a toggle's or a callout's body, a column), and <kbd>Alt</kbd> + <kbd>→</kbd> moves nothing.
@@ -266,7 +266,7 @@ After a drop the editor holds the keys, as in Notion: its root takes the focus (
 
 ### The drag preview
 
-As in Notion, every handle drag shows a copy of the dragged blocks under the pointer, rendered as they look in the editor, never the grip alone: for one block, one selected block, or every block of a several-block drag in document order. Each block's rendered element is cloned with its whole subtree (its children, a toggle's shown body) when the drag starts, and removed once the browser has taken its picture, as Pragmatic drag and drop's `setCustomNativeDragPreview` does.
+As in Notion, every handle drag shows a copy of the dragged blocks under the pointer, rendered as they look in the editor, never the grip alone: for one block, one selected block, or every block of a several-block drag in document order. Each block's rendered element is cloned with its whole subtree (its children, a toggle's shown body) when the drag starts, and removed once the browser has taken its drag image.
 
 - **Look**: the blocks' own look, only scaled down to 0.8 from the top left: no card, background, shadow, border radius, opacity or fade is added (the browser applies its own drag-image translucency). The blocks are laid out at their own width (the widest of them, at most 600px: a block in a column keeps its column's width), the ghost is sized to the scaled box so the browser crops nothing, and content past 300px is cut cleanly. The pointer keeps its place on the first block, where you grabbed it.
 - **Theme**: the clones sit in a wrapper, `[data-edytor-drag-preview]` (with `data-count`), that carries the editor root's classes and its `data-edytor` attribute inside its ancestors' classes, with the root's text style and CSS variables. Theme rules such as `.edytor-notion [data-edytor-type='quote']` apply to it, and the default nesting indent too. The clones sit one level below that root, so root-child rules (the theme's leading Heading 1 as the page title) do not apply: a dragged title shows as a Heading 1.
@@ -330,7 +330,7 @@ Give it one plain color. Avoid `light-dark()`: CSS minifiers such as lightningcs
 
 ### Auto-scroll
 
-While you drag a block, the page scrolls when the pointer nears its top or bottom edge, and so does every scrolling element around the editor (the editor too, if it scrolls), the way Atlassian's [auto-scroll package](https://atlassian.design/components/pragmatic-drag-and-drop/optional-packages/auto-scroll/about) (`@atlaskit/pragmatic-drag-and-drop-auto-scroll`) does it:
+While you drag a block, the page scrolls when the pointer nears its top or bottom edge, and so does every scrolling element around the editor (the editor too, if it scrolls):
 
 - **Speed:** the closer the pointer is to the edge, and the longer it stays near it, the faster it scrolls, up to a limit, and at the same speed on 60 Hz and 120 Hz screens.
 - **Which element:** the innermost scrolling element under the pointer scrolls first, then the ones around it, one per direction.

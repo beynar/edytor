@@ -2,10 +2,13 @@
 import CodeBlock from "blume/components/content/CodeBlock.astro";
 
 const clientCode = `<script lang="ts">
-  import { Edytor } from "edytor";
+  import { CollaborativeEdytor, createRichTextPlugin } from "edytor";
+
+  const plugins = [createRichTextPlugin()];
 </script>
 
-<Edytor
+<CollaborativeEdytor
+  {plugins}
   server="wss://rooms.example.com/rooms"
   room={documentId}
   params={{ token }}

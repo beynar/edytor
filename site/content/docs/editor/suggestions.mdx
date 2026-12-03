@@ -29,7 +29,7 @@ A suggestion is a change proposed for review. `edytor.suggestions` holds two kin
 <Edytor bind:edytor />
 ```
 
-`<Edytor>` binds <kbd>Mod</kbd>+<kbd>Enter</kbd> and <kbd>Escape</kbd> to it, and a bar of yours can show under the preview (Accept, Discard): see [The default UI](#the-default-ui).
+Add `createSuggestionsPlugin()` to bind <kbd>Mod</kbd>+<kbd>Enter</kbd>, <kbd>Escape</kbd>, and <kbd>Tab</kbd> to it, and `createSuggestionBarPlugin({ bar })` to render a bar under the preview (Accept, Discard): see [Keyboard shortcuts and bar](#the-default-ui).
 
 ## Positions
 
@@ -139,7 +139,7 @@ Once accepted, the suggestion is gone from the list. Accepting while it streams 
 
 ## Shared suggestions
 
-Shared suggestions are a plugin, `createSharedSuggestionsPlugin()`: list it and the view reads and writes them; without it, the bare `<Edytor />` ships none of their code. Its controller, `sharedSuggestionsController(edytor)`, holds suggesting mode, the pending changes and the decisions:
+Shared suggestions are a plugin, `createSharedSuggestionsPlugin()`: list it and the view reads and writes them; without it, the bare `<Edytor />` ships none of their code. It requires a collaborative CRDT document — render `<CollaborativeEdytor>` or pass `document={createDocument()}` (mounting it on a local `<Edytor>` logs a warning in development and is a no-op). Its controller, `sharedSuggestionsController(edytor)`, holds suggesting mode, the pending changes and the decisions:
 
 ```svelte title="Review.svelte" check
 <script lang="ts">
@@ -368,7 +368,7 @@ A `SharedSuggestion` (`shared` is `true`) has the same members, and:
 
 ## The default UI
 
-`createSuggestionsPlugin()` is on by default in `<Edytor>`, with arrow moves and rich text ([Default plugins](/docs/plugins#default-plugins)): its keys. Its bar under each block suggestion, in the [overlay](/docs/customization/styling#the-overlay), is your `bar` snippet (below; the demo's shows the label, `AI is writing…` while it streams, **Accept**, **Discard**, and **Try again** when the suggestion has an `onRetry`, Discard only in a readonly view). An `end` suggestion has no bar: the keys accept it.
+`createSuggestionsPlugin()` is opt-in ([Plugins](/docs/plugins#default-plugins)): list it in `plugins` to bind the suggestion keyboard shortcuts. Its bar under each block suggestion, in the [overlay](/docs/customization/styling#the-overlay), is your `bar` snippet via `createSuggestionBarPlugin({ bar })` (below; the demo's shows the label, `AI is writing…` while it streams, **Accept**, **Discard**, and **Try again** when the suggestion has an `onRetry`, Discard only in a readonly view). An `end` suggestion has no bar: the keys accept it.
 
 | Keys | Action | Where |
 | --- | --- | --- |
@@ -428,7 +428,7 @@ Under a shared suggestion, show its author and Accept and Reject when `canDecide
 
 The [ready-made chrome](/docs/customization/ready-made-menus) draws this bar, and the [starter](/docs/starter/props)'s `review` controls the Editing and Suggesting switch with Accept all and Reject all.
 
-Prevent the buttons' `mousedown` so the editor keeps its focus and selection. `<Edytor labels>` (its `editor.suggestion`) translates a preview's accessible name when the suggestion has no `label` (see [Localization](/docs/customization/localization)). A plugin instance in `plugins` replaces the default one; `defaultPlugins={false}` removes it, and suggestions still show, without a bar or keys.
+Prevent the buttons' `mousedown` so the editor keeps its focus and selection. `<Edytor labels>` (its `editor.suggestion`) translates a preview's accessible name when the suggestion has no `label` (see [Localization](/docs/customization/localization)). Without `createSuggestionsPlugin()` or `createSuggestionBarPlugin({ bar })`, suggestions still render and can be accepted or discarded programmatically, without keyboard shortcuts or a bar.
 
 ## Rendering and styling
 

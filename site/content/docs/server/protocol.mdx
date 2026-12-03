@@ -8,13 +8,13 @@ The shipped provider and room speak a small binary protocol over WebSocket (and 
 
 ## Frames
 
-Every frame is three parts, written with lib0 variable-length integers:
+Every frame is three parts, written with variable-length integers:
 
 ```
 varuint GENERATION | varuint messageType | payload
 ```
 
-`GENERATION` names the engine, the wire protocol and the document schema together: `PROTOCOL_VERSION * 1000 + SCHEMA_VERSION`, which is `14011` in this release (`generationWord(SCHEMA_VERSION)`; `14010` at schema generation 10, and so on down). Check it before decoding anything else and drop frames of any other generation: a v13 `yjs` peer's first word is its message type (0 to 3), and another edytor schema writes `14000 + schema`. `readProtocolVersion(decoder)` reads and checks it.
+`GENERATION` names the engine, the wire protocol and the document schema together: `PROTOCOL_VERSION * 1000 + SCHEMA_VERSION`, which is `14012` in this release (`generationWord(SCHEMA_VERSION)`; `14011` at schema generation 11, and so on down). Check it before decoding anything else and drop frames of any other generation: a v13 `yjs` peer's first word is its message type (0 to 3), and another edytor schema writes `14000 + schema`. `readProtocolVersion(decoder)` reads and checks it.
 
 | Type | Constant | Direction | Payload |
 | --- | --- | --- | --- |
@@ -101,7 +101,7 @@ All from `edytor/protocol`:
 | `readAwarenessEntries`, `writeAwarenessEntries`, `applyAwarenessUpdate`, `encodeAwarenessUpdate` | The awareness codec. |
 | `chunkFrame`, `createChunkReader`, `MAX_FRAME_BYTES`, `ChunkError` | Chunked frames. |
 | `CLOSE` | The close codes the room and its router send, by name (`refused` `1008`, `fault` `1011`, `invalidDocument` `4400`, `expired` `4401`, `denied` `4403`, `replicaTaken` `4409`, `quota` `4413`; see [admission](/docs/server/room#admission)). |
-| `createDecoder`, `readVarUint`, `readVarUint8Array`, `writeVarUint8Array` | The lib0 helpers for frame bodies. |
+| `createDecoder`, `readVarUint`, `readVarUint8Array`, `writeVarUint8Array` | Binary codec helpers for frame bodies. |
 | `GENERATION_RECORD`, `GenerationMismatchError` | Tag and check stored containers of this generation. |
 | `bindCrdt(Y).doc.purge`, `.horizonOf`, `.restoreTo` | The shipped room's [purge](/docs/server/history#the-purge) (`purge(doc, facade, { at, sv })`, one transaction of yours, `sv` a state vector the room stored before `at`) and [restore](/docs/server/history#what-a-restore-does) (`restoreTo(doc, facade, json)`), for a room of your own; `facade` is `bindCrdt(Y).doc.create(doc)`, which publishes no author. |
 

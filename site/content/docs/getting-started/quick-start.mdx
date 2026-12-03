@@ -6,64 +6,80 @@ icon: zap
 
 Three steps, assuming you have [installed](/docs/getting-started) `edytor`.
 
-:::tip
-The fastest way to a full editor is the starter, a [shadcn-svelte](https://www.shadcn-svelte.com) registry item: `npx shadcn-svelte@latest add https://edytor.dev/r/starter.json` copies `<StarterEditor />` into your app, with every plugin, the Notion-style menus and handles, comments, and a page with a cover, an icon, a title and properties. See [Starter editor](/docs/starter). The steps below build your own, from the small `<Edytor />` up.
-:::
+## Pick your starting point
 
-## 1. Render an editor
+| Component | When to use it | What it includes |
+| --- | --- | --- |
+| [`<StarterEditor />`](/docs/starter) | Fastest path to a full Notion-style editor | Every bundled plugin, ready-made shadcn menus/handles, comments, and page header/properties (`npx shadcn-svelte@latest add https://edytor.dev/r/starter.json`) |
+| [`<Edytor />`](/docs/editor/edytor-component) | Lightweight local / single-user editor | Zero-Yjs local document (~205 KB min) + only the plugins you list |
+| [`<CollaborativeEdytor />`](/docs/collaboration) | Real-time sync, offline IndexedDB, presence | Yjs v14 CRDT document, sync providers, presence + your plugins |
+
+The steps below build up from `<Edytor />`.
+
+## 1. Render a rich text editor
 
 ```svelte title="src/routes/+page.svelte" check
 <script lang="ts">
-	import { Edytor } from 'edytor';
+	import { Edytor, createRichTextPlugin } from 'edytor';
 	import 'edytor/themes/notion.css';
+
+	const plugins = [createRichTextPlugin()];
 </script>
 
 <div class="edytor-notion">
-	<Edytor />
+	<Edytor {plugins} />
 </div>
 ```
 
-That is a rich text editor: headings, lists, to-dos, quotes, callouts, toggles, marks and links, with their shortcuts (<kbd>Mod</kbd>+<kbd>B</kbd>, <kbd>Mod</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>…). It renders on the server and hydrates in the browser. The theme is optional: without it the blocks work, unstyled.
+`createRichTextPlugin()` adds headings, lists, to-dos, quotes, callouts, toggles, marks, and links with Notion's shortcuts (<kbd>Mod</kbd>+<kbd>B</kbd>, <kbd>Mod</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>…). It renders on the server and hydrates in the browser. The theme is optional: without it the blocks still work, unstyled.
 
-The bare editor stays small on purpose. It has **no** menus, block handles, images or code blocks, and <kbd>Tab</kbd> does not nest blocks: each is one line away, below.
+`<Edytor>` stays small on purpose: it runs on a lightweight local document (no Yjs or sync code) and installs **no** plugins unless you list them.
 
-## 2. Add what you need
+## 2. Add the features you need
 
-Every block kind beyond rich text is a plugin, imported from `edytor` and passed in `plugins`. Nesting is one prop:
+Every capability is a plugin imported from `edytor` and passed in `plugins`. Nesting (<kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>) is one prop:
 
 ```svelte title="src/lib/Editor.svelte" check
 <script lang="ts">
-	import { Edytor, createCodePlugin, createTablePlugin } from 'edytor';
+	import {
+		Edytor,
+		createRichTextPlugin,
+		createCodePlugin,
+		createTablePlugin
+	} from 'edytor';
 	import 'edytor/themes/notion.css';
+
+	const plugins = [createRichTextPlugin(), createCodePlugin(), createTablePlugin()];
 </script>
 
 <div class="edytor-notion">
-	<Edytor allowNesting plugins={[createCodePlugin(), createTablePlugin()]} />
+	<Edytor allowNesting {plugins} />
 </div>
 ```
 
-[Plugins](/docs/plugins) lists them all: images and media, columns, mentions, comments, equations… Menus, toolbars and handles draw your own markup ([Menus and handles](/docs/customization/menus)); to start from Notion-style ones, add the [ready-made menus](/docs/customization/ready-made-menus) (the `edytor-chrome` registry item) and list them.
+[Plugins](/docs/plugins) lists every bundled plugin: images and media, columns, mentions, comments, equations, suggestions… Menus, toolbars, and handles render your own markup ([Menus and handles](/docs/customization/menus)); for ready-made Notion-style ones, install the `edytor-chrome` registry item ([Ready-made menus](/docs/customization/ready-made-menus)).
 
-## 3. Use the document
+## 3. Read and save the document
 
-Give the editor a first document as `value`, and keep each new one from `onChange` in a `$state`:
+Pass initial content as `value`, and keep updates from `onChange` in `$state`:
 
 ```svelte title="src/lib/EditorWithPreview.svelte" check
 <script lang="ts">
-	import { Edytor, type JSONDoc } from 'edytor';
+	import { Edytor, createRichTextPlugin, type JSONDoc } from 'edytor';
 
 	let value = $state<JSONDoc>({
 		children: [{ type: 'heading', data: { level: 'h1' }, content: [{ text: 'Notes' }] }]
 	});
+	const plugins = [createRichTextPlugin()];
 </script>
 
-<Edytor {value} onChange={(next) => (value = next)} />
+<Edytor {value} {plugins} onChange={(next) => (value = next)} />
 
 <p>{value.children?.length ?? 0} blocks</p>
 <pre>{JSON.stringify(value, null, 2)}</pre>
 ```
 
-`onChange` fires after every change, local, remote or undo, with the whole document as a `JSONDoc` ([Document model](/docs/concepts/document-model)): store it, and open it again as `value`. The editor reads `value` once, when it mounts. To change the content from code, use [commands](/docs/editor/commands).
+`onChange` fires after every committed change with the document as a `JSONDoc` ([Document model](/docs/concepts/document-model)). The editor reads `value` once on mount; to edit from code, use [commands](/docs/editor/commands). Need multi-tab persistence or real-time collaboration? Swap `<Edytor>` for [`<CollaborativeEdytor>`](/docs/collaboration).
 
 ## Next steps
 

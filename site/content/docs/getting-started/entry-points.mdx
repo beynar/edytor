@@ -8,7 +8,7 @@ The `edytor` package has five code entry points and one stylesheet. Only the roo
 
 | Import | Contains | Runs in |
 | --- | --- | --- |
-| `edytor` | The `<Edytor>` component, bundled plugins, handles, the document API, sync factories | A Svelte bundler (SvelteKit, Vite) |
+| `edytor` | `<Edytor>`, `<CollaborativeEdytor>`, bundled plugins, handles, the document API, sync factories | A Svelte bundler (SvelteKit, Vite) |
 | `edytor/crdt/edytor` | The document API and its full vocabulary, `bindCrdt`, awareness, attribution, migration | Browser, Node 22+, Workers |
 | `edytor/export` | `toHTML`, `toMarkdown`, `fromHTML`, `fromMarkdown`, `textToBlocks`, `mdxComponent` and the bundled kinds' forms ([Import and export](/docs/editor/import-export)) | Browser, Node 22+, Workers |
 | `edytor/protocol` | The wire vocabulary: frames, message types, codecs, generation records, the admission gates, the raw provider classes | Browser, Node 22+, Workers |
@@ -26,17 +26,18 @@ The root entry is what a Svelte app imports:
 
 ```ts title="imports.ts" check
 import {
-	Edytor, // the component
+	Edytor, // local-first editor component (zero Yjs)
+	CollaborativeEdytor, // collaborative editor with CRDT sync & presence
 	useEdytor, // the editor instance from inside the component tree
 	Block, Text, InlineBlock, // handle classes
-	createRichTextPlugin, createSuggestionsPlugin, // the default plugins
-	createArrowMovePlugin, // block moves from the keyboard, listed by the app
+	createRichTextPlugin, createSuggestionsPlugin, // opt-in content & suggestion plugins
+	createArrowMovePlugin, createPresencePlugin, // keyboard moves & presence
 	createImagePlugin,
 	textToBlocks, // a string or markdown as blocks (suggestions)
 	createCodePlugin, createMarkdownShortcutsPlugin,
 	createSlashMenuPlugin, createToolbarPlugin, createBlockMenuPlugin, createBlockHandlesPlugin,
 	richTextOperations, richTextPlaceholder, convertToKind,
-	createDocument, loadDocument, attachDocument, // the document API
+	createDocument, loadDocument, attachDocument, // CRDT document API
 	createIndexeddbSync, createWebsocketSync, clearDocument // sync factories
 } from 'edytor';
 ```
@@ -111,7 +112,7 @@ It exports:
 
 - `bindCrdt(Y)` and the engine typings it speaks;
 - the frame contract (`frame`, `GENERATION`, `generationWord`, `readProtocolVersion`, the generation records), the message types (`messageSync`, `messageAwareness`, `messageSaved`, `messageChunk`, …), the chunk codec and the close codes (`CLOSE`);
-- the lib0 helpers that read and write frame bodies, and the awareness codec that needs no `Awareness` instance;
+- the binary encoder/decoder helpers that read and write frame bodies, and the awareness codec that needs no `Awareness` instance;
 - the admission gates (`assertAdmission`, `inspectAdmission`, `checkSchema`, …);
 - the raw provider classes behind the sync factories, `IndexeddbPersistence` and `WebsocketProvider`, with their option and event types, and `storeState`.
 

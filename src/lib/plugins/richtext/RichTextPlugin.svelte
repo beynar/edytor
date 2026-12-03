@@ -202,8 +202,8 @@
 		const toggleHeadings = [kinds.toggleHeading1, kinds.toggleHeading2, kinds.toggleHeading3];
 		const forms = richTextForms((data) => iconOf(data, edytor));
 		const blocks: Record<string, BlockDefinition> = {
-			...forms,
 			paragraph: { snippet: paragraph },
+			...forms,
 			heading: {
 				...forms.heading,
 				snippet: textThenChildren,

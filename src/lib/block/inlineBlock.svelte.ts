@@ -2,11 +2,7 @@ import type { Edytor } from '$lib/edytor.svelte.js';
 import type { InlineBlockDefinition } from '$lib/plugins.js';
 import type { JSONInlineBlock } from '$lib/utils/json.js';
 import type { Block } from './block.svelte.js';
-import type { Text } from '$lib/text/text.svelte.js';
 import type { AtomPart } from '$lib/crdt/parts.js';
-
-const isTextPart = (part: Block['content'][number] | undefined): part is Text =>
-	part !== undefined && !(part instanceof InlineBlock);
 
 /**
  * An id-only, read-only inline-atom handle: atom `id`, shown in block
@@ -90,28 +86,8 @@ export class InlineBlock {
 		this.#attachedNodes.add(node);
 		this.node = node;
 		const release = edytor.surface.register(node, 'atom', this.blockId, undefined, undefined, this);
-		const onDown = (e: PointerEvent) => {
-			if (e.button !== 0) return;
-			e.preventDefault();
-			e.stopPropagation();
-			edytor.expectInternalFocus();
-			edytor.node?.focus();
-			const r = node.getBoundingClientRect();
-			const content = this.parent.content;
-			const i = content.indexOf(this);
-			const [before, after] = [content[i - 1], content[i + 1]];
-			const { selection } = edytor;
-			if (e.clientX <= r.left + 4 && isTextPart(before))
-				return selection.selectText(before, before.length);
-			if (e.clientX >= r.right - 4 && isTextPart(after)) return selection.selectText(after, 0);
-			selection.selectInlineBlock(this);
-			edytor.ports.surface.clear();
-			edytor.ports.surface.parked();
-		};
-		node.addEventListener('pointerdown', onDown);
 		return {
 			destroy: () => {
-				node.removeEventListener('pointerdown', onDown);
 				this.#attachedNodes.delete(node);
 				if (this.node === node) this.node = this.#attachedNodes.values().next().value;
 				release();

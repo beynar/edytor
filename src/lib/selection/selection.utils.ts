@@ -120,17 +120,11 @@ const textAtBoundary = (node: Node, offset: number) => {
  * nodes, and elements without editor content are skipped).
  */
 const strayText = (node: Node, container?: HTMLElement | null) => {
-	const sib = (parent: Element, idx: number, step: -1 | 1) => {
-		for (let i = idx + step; i >= 0 && i < parent.childNodes.length; i += step) {
-			const c = parent.childNodes[i]!;
-			if (!isIgnored(c)) return c instanceof Element ? c : null;
-		}
-		return null;
-	};
 	for (let cur = node, p = node.parentNode; p instanceof Element; cur = p, p = cur.parentNode) {
 		const idx = Array.prototype.indexOf.call(p.childNodes, cur);
 		const el =
-			idx !== -1 && (edgeText('last', sib(p, idx, -1)) ?? edgeText('first', sib(p, idx, 1)));
+			idx !== -1 &&
+			(edgeText('last', boundaryChild(p, idx, -1)) ?? edgeText('first', boundaryChild(p, idx + 1, 1)));
 		if (el) return el;
 		if (p === container) break;
 	}

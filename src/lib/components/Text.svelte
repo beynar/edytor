@@ -84,35 +84,6 @@
 		if (newline) items.push({ key: 'newline', delta: null });
 		return items;
 	});
-
-	/**
-	 * A plain click (no drag, no Shift, a single press) places the caret at
-	 * the pointer. A tap's is the platform's (`sel.press.touch`): iOS puts it
-	 * at the word's edge, and selects the word at a double tap's second tap,
-	 * whose click still says `detail` 1.
-	 */
-	const restoreTextSelectionFromClick = (node: HTMLElement) => {
-		let pointerStart: { clientX: number; clientY: number } | null = null;
-		const pointerdown = ({ button, shiftKey, clientX, clientY, pointerType }: PointerEvent) => {
-			pointerStart = button || shiftKey || pointerType === 'touch' ? null : { clientX, clientY };
-		};
-		const click = (event: MouseEvent) => {
-			const start = pointerStart;
-			pointerStart = null;
-			if (event.button || event.detail !== 1 || event.shiftKey || !start || !text) return;
-			// Moved less than 4px: no drag.
-			if (Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 4)
-				edytor.selection.pointer.placeAt(text, event.clientX, event.clientY);
-		};
-		node.addEventListener('pointerdown', pointerdown);
-		node.addEventListener('click', click);
-		return {
-			destroy: () => {
-				node.removeEventListener('pointerdown', pointerdown);
-				node.removeEventListener('click', click);
-			}
-		};
-	};
 </script>
 
 <!-- The comment blocks are needed to prevent unwanted text nodes with whitespace. -->
@@ -120,7 +91,6 @@
 
 <span
 	use:attachText={text}
-	use:restoreTextSelectionFromClick
 	data-edytor-text-empty={String(empty)}
 	data-placeholder={placeholder ?? undefined}
 	data-edytor-composition-rest={rest || undefined}

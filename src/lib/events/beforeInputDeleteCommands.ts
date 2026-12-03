@@ -6,6 +6,7 @@ import { deleteSelectedBlocks, deleteSelectedRange } from '$lib/selection/replac
 import { shown, viewOf } from '$lib/selection/visibility.js';
 import { blockSelection } from '$lib/session/selection.js';
 import { INTENTS, caretAt, type Attempt } from '$lib/session/attempt.js';
+import { lineBoundary } from '$lib/session/navigation.js';
 import {
 	getNextGraphemeEnd,
 	getNextWordEndOffset,
@@ -136,41 +137,6 @@ const deleteContentBackward = (edytor: Edytor, snapshot: Attempt) => {
 	else if (prev === parent) caretAt(edytor, block.firstText, 0);
 };
 
-/**
- * The caret's line edge in one direction (`del.unit.soft-line`): a soft line
- * ends at the nearest `\n` of the block's texts, a hard line at the block's
- * edge. Visual wraps stay browser-owned.
- */
-const lineEdge = (text: Text, at: number, back: boolean, soft: boolean): [Text, number] => {
-	const texts = text.parent.content.filter((p): p is Text => p instanceof Text);
-	const own = texts.findIndex((p) => p.id === text.id);
-	for (let i = own; ; i += back ? -1 : 1) {
-		const v = texts[i]!.stringContent;
-		const from = i === own ? at : back ? v.length : 0;
-		const k =
-			!soft || (back && from === 0)
-				? -1
-				: back
-					? v.lastIndexOf('\n', from - 1)
-					: v.indexOf('\n', from);
-		if (k >= 0) return [texts[i]!, back ? k + 1 : k];
-		if (back ? i === 0 : i === texts.length - 1) return [texts[i]!, back ? 0 : v.length];
-	}
-};
-
-/**
- * The model command of a delete intent. A block selection: every delete key
- * (a word or line chord too) deletes the blocks as Backspace does —
- * `onDeleteSelectedBlocks` first, children promoted (a drag or composition
- * fragment is not a key). A range: the document's range deletion (a forward
- * one needs its text). A collapsed caret: the intent's unit (`del.unit.*`),
- * whose extent the model owns — a character; a word run from the caret's own
- * text, the caret's line to either side, or the whole block, deleted as one
- * range, the caret at its start; a cut, drag or composition fragment deletes
- * nothing. A unit with nothing of the caret's own text in its direction
- * (next to an inline atom, at the block's edge) is the neighbour, deleted
- * like a character (atom, merge, unnest).
- */
 export const runBeforeInputDeleteCommand = (edytor: Edytor, snapshot: Attempt) => {
 	edytor.projector.deleted(snapshot);
 	const { inputType, startText: text, yStart } = snapshot;
@@ -184,25 +150,16 @@ export const runBeforeInputDeleteCommand = (edytor: Edytor, snapshot: Attempt) =
 	const byChar = () =>
 		back ? deleteContentBackward(edytor, snapshot) : deleteContentForward(edytor, snapshot);
 	if (unit === 'char') return byChar();
-	const [first, last] = [text.parent.firstText!, text.parent.lastText!];
-	const edge: [Text, number] =
+	const block = text.parent;
+	const cur = text.segStart + yStart;
+	const to =
 		unit === 'word'
-			? [
-					text,
-					(back ? getPreviousWordStartOffset : getNextWordEndOffset)(text.stringContent, yStart)
-				]
-			: lineEdge(text, yStart, back, unit === 'soft');
-	const [from, to]: [Text, number][] =
-		unit === 'line'
-			? [
-					[first, 0],
-					[last, last.length]
-				]
-			: back
-				? [edge, [text, yStart]]
-				: [[text, yStart], edge];
-	if (unit !== 'line' && from[0] === to[0] && from[1] === to[1]) return byChar();
-	const at = from[0]!.segStart + from[1]!;
-	edytor.deleteText(text.parent.id, at, to[0]!.segStart + to[1]! - at);
-	edytor.selection.selectText(...from);
+			? text.segStart + (back ? getPreviousWordStartOffset : getNextWordEndOffset)(text.stringContent, yStart)
+			: unit === 'line'
+				? edytor.facade.displayLength(block.id)
+				: lineBoundary(edytor, block.id, cur, back, unit === 'soft');
+	const [from, end] = unit === 'line' ? [0, to] : back ? [to, cur] : [cur, to];
+	if (unit !== 'line' && from === end) return byChar();
+	edytor.deleteText(block.id, from, end - from);
+	edytor.selection.selectAt({ block: block.id, offset: from });
 };

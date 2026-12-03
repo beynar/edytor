@@ -34,6 +34,7 @@ export type MarginClaim = (event: MouseEvent) => boolean;
 
 export const createSelectionPointer = (selection: EdytorSelection) => {
 	let dragStart = $state.raw<PointerTextPoint | null>(null);
+	let clickDown: { x: number; y: number; text: Text } | null = null;
 	let margin: MarginClaim | null = null;
 	let claimed = false;
 	let held = false;
@@ -211,7 +212,34 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 			selection.selectText(pt.text, pt.offset);
 		},
 		chromePress(e: MouseEvent) {
-			const block = chromeBlock(e.target instanceof Node ? e.target : null);
+			const target = e.target instanceof Node ? e.target : null;
+			const atomEl =
+				target instanceof Element
+					? target.closest<HTMLElement>('[data-edytor-inline-block]')
+					: target?.parentElement?.closest<HTMLElement>('[data-edytor-inline-block]');
+			const atom = atomEl && selection.edytor.surface.handleOf(atomEl, 'atom');
+			if (atom && atomEl) {
+				if (e.button !== 0) return;
+				e.preventDefault();
+				e.stopPropagation();
+				claimed = true;
+				const { edytor } = selection;
+				edytor.expectInternalFocus();
+				edytor.node?.focus();
+				const r = atomEl.getBoundingClientRect();
+				const content = atom.parent.content;
+				const i = content.indexOf(atom);
+				const [before, after] = [content[i - 1], content[i + 1]];
+				if (e.clientX <= r.left + 4 && before && 'segStart' in before)
+					return selection.selectText(before as Text, (before as Text).length);
+				if (e.clientX >= r.right - 4 && after && 'segStart' in after)
+					return selection.selectText(after as Text, 0);
+				selection.selectInlineBlock(atom);
+				edytor.ports.surface.clear();
+				edytor.ports.surface.parked();
+				return;
+			}
+			const block = chromeBlock(target);
 			if (block && selection.edytor.facade.isVoid(block.id)) return voidPress(e, block);
 			const text = block?.firstText;
 			if (!text || isNativeInteractiveEvent(e)) return;
@@ -220,26 +248,41 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 			selection.selectText(text, 0);
 		},
 		ownPress,
-		tripleClick(e: MouseEvent) {
-			if (e.detail < 3 || ownPress(e)) return;
-			const node = e.target instanceof Node ? e.target : null;
-			const block = selection.getBlockOfNode(node);
-			if (block?.definition.void && !isTextBoundSelectionPoint(node)) {
-				e.preventDefault();
-				return selection.select(blockSelection([block.id]));
+		click(e: MouseEvent) {
+			if (e.detail >= 3) {
+				clickDown = null;
+				if (ownPress(e)) return;
+				const node = e.target instanceof Node ? e.target : null;
+				const block = selection.getBlockOfNode(node);
+				if (block?.definition.void && !isTextBoundSelectionPoint(node)) {
+					e.preventDefault();
+					return selection.select(blockSelection([block.id]));
+				}
+				selection.selectLines(
+					node
+						? (selection.getTextOfNode(node)?.parent ?? block)
+						: selection.textAt(selection.projection.start)?.text.parent
+				);
+				return;
 			}
-			selection.selectLines(
-				node
-					? (selection.getTextOfNode(node)?.parent ?? block)
-					: selection.textAt(selection.projection.start)?.text.parent
-			);
+			const start = clickDown;
+			clickDown = null;
+			if (e.button || e.detail !== 1 || e.shiftKey || !start || !start.text.node) return;
+			if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4) placeAt(start.text, e.clientX, e.clientY);
 		},
 		preventTripleClick(e: MouseEvent) {
 			if (e.detail >= 3 && !ownPress(e)) e.preventDefault();
 		},
 		placeAt,
 		capture(e: MouseEvent) {
-			if (e.button !== 0) return (dragStart = null);
+			if (e.button !== 0) return ((dragStart = null), (clickDown = null));
+			const target = e.target instanceof Node ? e.target : null;
+			const textEl =
+				target instanceof Element
+					? target.closest('[data-edytor-text]')
+					: target?.parentElement?.closest('[data-edytor-text]');
+			const text = textEl && selection.edytor.surface.handleOf(textEl, 'text');
+			clickDown = !e.shiftKey && (e as PointerEvent).pointerType !== 'touch' && text ? { x: e.clientX, y: e.clientY, text } : null;
 			dragStart = pointAt(e.clientX, e.clientY);
 			across = false;
 			extending = e.shiftKey;

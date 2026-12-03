@@ -17,7 +17,7 @@ import { createComposition, type Composition } from './session/composition.svelt
 import type { Suggestions, SuggestionsAt } from './session/suggestions.svelte.js';
 import { type JSONDoc } from '$lib/utils/json.js';
 import { onKeyDown } from '$lib/events/onKeyDown.js';
-import { EdytorSelection } from './selection/selection.svelte.js';
+import { createSelection, type EdytorSelection } from './selection/selection.svelte.js';
 import { createProjector, type Projector } from './surface/projector.svelte.js';
 import { createSurfaceObserver, type SurfaceObserver } from './surface/observer.svelte.js';
 import { virtualLens, type ViewDoc } from './session/virtual.js';
@@ -64,10 +64,10 @@ import type {
 	Placeholder
 } from './plugins.js';
 import { on } from 'svelte/events';
-import { Keymap, type HotKey, type HotKeyCombination } from './session/keymap.js';
+import { createKeymap, type HotKey, type HotKeyCombination, type Keymap } from './session/keymap.js';
 import { TRANSACTION } from './constants.js';
 import type { InlineBlock } from './block/inlineBlock.svelte.js';
-import { Dispatcher } from './session/commands.js';
+import { createDispatcher, type Dispatcher } from './session/commands.js';
 import { createHistory } from './session/history.js';
 import { createDataWrites, type DataWrites } from './session/props.js';
 import { kindCatalogue, kindCommand, UNKNOWN_KIND, type KindRow } from './kinds.js';
@@ -375,7 +375,7 @@ export class Edytor {
 	 */
 	undoManager!: YUndoManager;
 	/** The view's command dispatcher: every mutation this view makes goes through it. */
-	readonly dispatcher: Dispatcher = new Dispatcher(this);
+	readonly dispatcher: Dispatcher = createDispatcher(this);
 
 	/** An outermost `transact` of this view is running. */
 	#transacting = false;
@@ -545,8 +545,8 @@ export class Edytor {
 				});
 			}
 
-			this.selection = new EdytorSelection(this, onSelectionChange);
-			this.keymap = new Keymap(this, hotkeys, this.plugins);
+			this.selection = createSelection(this, onSelectionChange);
+			this.keymap = createKeymap(this, hotkeys, this.plugins);
 		} catch (error) {
 			// Constructor failure — release what the partial view claimed:
 			// the history origin (untracked live — already-captured commits
@@ -934,7 +934,7 @@ export class Edytor {
 		const ownComp = (e?: Event) => !e || !isControlEvent(this.node, e);
 		const host: [string, (event: never) => unknown][] = [
 			['mousedown', pointer.preventTripleClick],
-			['click', pointer.tripleClick],
+			['click', pointer.click],
 			['contextmenu', () => void this.surface.flush()],
 			['beforeinput', user(this.onBeforeInput)],
 			['input', user(onInput.bind(this), false)],

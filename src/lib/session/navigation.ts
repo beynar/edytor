@@ -20,36 +20,25 @@ import { untargeted } from './attempt.js';
 import { siblingSlot } from './handles.js';
 import { partsOf } from '$lib/crdt/parts.js';
 
-/**
- * With no target (`untargeted`: the value is `none`, no gesture placed the
- * host's caret), a navigation key does nothing (Notion): it is claimed, so
- * the browser places no caret of its own to type at. The page keys keep
- * scrolling the page (a caret they park is never adopted, `projector.placed`).
- */
 export const stayWithoutTarget = (edytor: Edytor, prevent: () => void) => {
 	if (untargeted(edytor)) prevent();
 };
 
-/** A caret stop: a block and an offset in its content (an inline atom counts 1). */
 type Stop = SelectionPoint;
 export type Dir = 1 | -1;
 type Unit = 'char' | 'word' | 'line' | 'doc';
-/** An inline atom in a block's string. */
-const ATOM = '￼';
+const ATOM = '\uFFFC';
 
-/** A block's content as one string, each inline atom one `ATOM`. */
-const stringOf = (edytor: Edytor, block: string) =>
+export const stringOf = (edytor: Edytor, block: string) =>
 	partsOf(edytor.facade.runs(block))
 		.map((p) => (p.kind === 'text' ? p.text : ATOM))
 		.join('');
 
-/** A block's stop at its edge in `dir` (its end going forward, its start going backward). */
 const edge = (edytor: Edytor, block: string, dir: Dir): Stop => ({
 	block,
 	offset: dir > 0 ? edytor.facade.displayLength(block) : 0
 });
 
-/** The first displayable block after `from` in document order (`from` null: the document's edge). */
 const displayable = (edytor: Edytor, from: string | null, dir: Dir): string | null => {
 	const ids = edytor.facade.order();
 	const at = from ? ids.indexOf(from) : dir > 0 ? -1 : ids.length;
@@ -58,17 +47,15 @@ const displayable = (edytor: Edytor, from: string | null, dir: Dir): string | nu
 	return null;
 };
 
-/**
- * The next stop from `at`: a grapheme or word boundary inside its text (the
- * run between the atoms around it), else the near side of the atom next to
- * it, else the near edge of the next displayable block.
- */
-const step = (
-	edytor: Edytor,
-	{ block, offset }: Stop,
-	dir: Dir,
-	unit: 'char' | 'word'
-): Stop | null => {
+/** Step to the nearest boundary inside `block` (`soft` stops at `\n`, `hard` at block edges). */
+export const lineBoundary = (edytor: Edytor, block: string, offset: number, back: boolean, soft: boolean): number => {
+	const v = stringOf(edytor, block);
+	if (!soft) return back ? 0 : v.length;
+	const k = back ? (offset > 0 ? v.lastIndexOf('\n', offset - 1) : -1) : v.indexOf('\n', offset);
+	return k >= 0 ? (back ? k + 1 : k) : back ? 0 : v.length;
+};
+
+const step = (edytor: Edytor, { block, offset }: Stop, dir: Dir, unit: 'char' | 'word'): Stop | null => {
 	const value = stringOf(edytor, block);
 	const from = offset && value.lastIndexOf(ATOM, offset - 1) + 1;
 	const to = value.indexOf(ATOM, offset);
@@ -91,7 +78,6 @@ const step = (
 	return next ? edge(edytor, next, -dir as Dir) : null;
 };
 
-/** Select `anchor` → `focus`: a caret, the one atom the range covers, or the range. */
 const select = (edytor: Edytor, anchor: Stop, focus: Stop) => {
 	const { selection, facade } = edytor;
 	const order = comparePoints(facade, anchor, focus);
@@ -105,18 +91,7 @@ const select = (edytor: Edytor, anchor: Stop, focus: Stop) => {
 	selection.selectAt(start, end, order > 0);
 };
 
-/**
- * One apply step for `unit` in `dir` (`left`/`right`: visual). Answers whether
- * the step is the editor's: a grapheme step the browser takes itself (inside
- * one text, or collapsing a text range) is not claimed; the other units are
- * claimed whenever there is a text selection.
- */
-export const move = (
-	edytor: Edytor,
-	unit: Unit,
-	key: Dir | 'left' | 'right',
-	extend: boolean
-): boolean => {
+export const move = (edytor: Edytor, unit: Unit, key: Dir | 'left' | 'right', extend: boolean): boolean => {
 	const { selection } = edytor;
 	const { value, projection } = selection;
 	let { start, end } = projection;
@@ -132,15 +107,13 @@ export const move = (
 	if (!start || !end) return false;
 	const rtl = selection.rtl(selection.textAt(projection.isReversed ? start : end)!.text);
 	const dir: Dir = typeof key === 'number' ? key : (key === 'right') !== rtl ? 1 : -1;
-	const reversed =
-		value.kind === 'atom' ? value.from === 'after' : blocks ? dir < 0 : projection.isReversed;
+	const reversed = value.kind === 'atom' ? value.from === 'after' : blocks ? dir < 0 : projection.isReversed;
 	const [anchor, focus] = reversed ? [end, start] : [start, end];
 	const nodeBound = unit === 'char' && value.kind === 'text' && selection.hasNativeNodeSelection();
 	if (!extend && (blocks || !projection.isCollapsed) && unit !== 'line' && unit !== 'doc') {
 		if (unit === 'char' && value.kind === 'text' && !nodeBound) return false;
 		const to = dir > 0 ? end : start;
-		select(edytor, to, to);
-		return true;
+		return (select(edytor, to, to), true);
 	}
 	const first = unit === 'doc' ? displayable(edytor, null, -dir as Dir) : null;
 	let to =
@@ -156,7 +129,8 @@ export const move = (
 		unit === 'char' &&
 		!nodeBound &&
 		value.kind === 'text' &&
-		to?.block === focus.block &&
+		to &&
+		to.block === focus.block &&
 		text[Math.min(to.offset, focus.offset)] !== ATOM &&
 		!(dir > 0 && text[focus.offset - 1] === '\n')
 	)
@@ -179,7 +153,6 @@ export const move = (
 	return true;
 };
 
-/** A block's lines (split at its `\n` soft breaks: logical lines, not layout), as start and end offsets. */
 const linesOf = (edytor: Edytor, block: string) => {
 	let at = 0;
 	return stringOf(edytor, block)
@@ -189,74 +162,41 @@ const linesOf = (edytor: Edytor, block: string) => {
 const islandOf = (edytor: Edytor, block: string) =>
 	[block, ...edytor.facade.ancestorsOf(block)].find((id) => edytor.facade.isIsland(id));
 
-/**
- * The stop one line from `from` in `dir` at `goal` (default: its own column;
- * an atom is one column): the next line of its block, else the facing line
- * of the next displayable non-void block inside the same island, else its
- * own block's edge.
- */
 const lineStop = (edytor: Edytor, from: Stop, dir: Dir, goal?: number) => {
 	const lines = linesOf(edytor, from.block);
 	const idx = lines.findIndex(([s, e]) => from.offset >= s && from.offset <= e);
 	if (idx < 0) return null;
-	const column = goal ?? from.offset - lines[idx]![0];
+	const col = goal ?? from.offset - lines[idx]![0];
 	let block = from.block;
 	let line: (typeof lines)[number] | undefined = lines[idx + dir];
 	const island = islandOf(edytor, block);
-	for (
-		let next = line ? null : displayable(edytor, block, dir);
-		next && !line;
-		next = displayable(edytor, next, dir)
-	) {
+	for (let next = line ? null : displayable(edytor, block, dir); next && !line; next = displayable(edytor, next, dir)) {
 		if (islandOf(edytor, next) !== island) break;
-		if (!edytor.facade.isVoid(next))
-			[block, line] = [next, linesOf(edytor, next).at(dir > 0 ? 0 : -1)];
+		if (!edytor.facade.isVoid(next)) [block, line] = [next, linesOf(edytor, next).at(dir > 0 ? 0 : -1)];
 	}
 	const [s, e] = line ?? lines.at(dir > 0 ? -1 : 0)!;
-	return { block, offset: Math.min(Math.max(s + (line ? column : dir * Infinity), s), e), column };
+	return { block, offset: Math.min(Math.max(s + (line ? col : dir * Infinity), s), e), col };
 };
 
-const goals = new WeakMap<Edytor, { column: number; value: SelectionValue }>();
-/**
- * A plain vertical key is the browser's: it knows the visual lines. The
- * key's origin is noted until the next gesture (`vertical`); a native move
- * that lands on no caret stop — a foreign or kind line beside the slots
- * — is not the key's destination, the key's line stop from its origin
- * is (`landed`), so the key is never swallowed and the DOM shows a stop.
- */
-const natives = new WeakMap<Edytor, { serial: number; dir: Dir; value: SelectionValue }>();
+const goals = new WeakMap<Edytor, { c: number; v: SelectionValue }>();
+const natives = new WeakMap<Edytor, { s: number; d: Dir; v: SelectionValue }>();
 
-/**
- * Shift+ArrowUp/Down over a text selection. Native vertical
- * extension is engine-defined (Firefox collapses at the anchor or drops the
- * focus on stray boundary nodes), so the editor owns it with the horizontal
- * keys' rule: the focus moves one line and the anchor stays; consecutive
- * moves keep the goal column. Answers whether a text selection moved.
- */
 export const extendVertically = (edytor: Edytor, dir: Dir): boolean => {
 	const { value, projection } = edytor.selection;
 	const { start, end } = projection;
 	if (value.kind !== 'text' || !start || !end) return false;
 	const [anchor, focus] = projection.isReversed ? [end, start] : [start, end];
 	const kept = goals.get(edytor);
-	const to = lineStop(edytor, focus, dir, kept?.value === value ? kept.column : undefined);
+	const to = lineStop(edytor, focus, dir, kept && kept.v === value ? kept.c : undefined);
 	if (!to) return false;
 	select(edytor, anchor, to);
-	goals.set(edytor, { column: to.column, value: edytor.selection.value });
+	goals.set(edytor, { c: to.col, v: edytor.selection.value });
 	return true;
 };
 
-/**
- * Whether a caret stop shows below `block`: a displayable block after it in
- * document order that is not beside it — in another column of a layout it
- * sits in, or another cell of its table row (what follows the last column
- * or the last row is below).
- */
 const stopBelow = (edytor: Edytor, block: string): boolean => {
 	const { facade } = edytor;
-	const items = [block, ...facade.ancestorsOf(block)].filter(
-		(id) => facade.isLayoutItem(id) || facade.isTableCell(id)
-	);
+	const items = [block, ...facade.ancestorsOf(block)].filter((id) => facade.isLayoutItem(id) || facade.isTableCell(id));
 	const ids = facade.order();
 	const from = ids.indexOf(block);
 	if (from < 0) return true;
@@ -269,11 +209,6 @@ const stopBelow = (edytor: Edytor, block: string): boolean => {
 	return false;
 };
 
-/**
- * The block a collapsed text caret sits on the last line of (a line box
- * where the view lays one out, else a line break), if it does: where
- * ArrowDown leaves the block (`nav.trailing.exit`, `body.down`).
- */
 export const onLastLine = (edytor: Edytor): Block | undefined => {
 	const { value, projection } = edytor.selection;
 	const at = projection.start;
@@ -281,41 +216,21 @@ export const onLastLine = (edytor: Edytor): Block | undefined => {
 	if (value.kind !== 'text' || !projection.isCollapsed || !block) return;
 	const text = stringOf(edytor, at.block);
 	if (text.includes('\n', at.offset)) return;
-	return edytor.ports.surface.sameLine(at, { block: at.block, offset: text.length }) === false
-		? undefined
-		: block;
+	return edytor.ports.surface.sameLine(at, { block: at.block, offset: text.length }) === false ? undefined : block;
 };
 
-/**
- * The trailing paragraph (`nav.trailing`, Notion): the caret goes to an
- * empty top-level block of the root's default kind after the document's
- * last top-level block — that block itself when it is one, else a new one
- * inserted after it (one command, its own undo step: its undo gives the
- * caret back). Two peers doing it at once each insert theirs. Answers
- * whether the caret went there (refused in a view that writes nothing,
- * vetoed by a hook).
- */
 export const toTrailingParagraph = (edytor: Edytor): boolean => {
 	const { root } = edytor;
 	const last = root?.children.at(-1);
 	if (!root || !last) return false;
 	const kind = edytor.defaultChild(root);
-	if (last.type === kind && last.isEmpty && last.firstText) {
-		edytor.selection.selectText(last.firstText, 0);
-		return true;
-	}
+	if (last.type === kind && last.isEmpty && last.firstText)
+		return (edytor.selection.selectText(last.firstText, 0), true);
 	const { ids } = edytor.insertBlocks(siblingSlot(last), [{ type: kind }]);
 	const text = edytor.idToBlock.get(ids[0] ?? '')?.firstText;
-	if (!text) return false;
-	edytor.dispatcher.caretIn(text, 0);
-	return true;
+	return text ? (edytor.dispatcher.caretIn(text, 0), true) : false;
 };
 
-/**
- * Note a plain vertical key over a text selection, then run the
- * block-selection `binding`; ArrowDown at the document's last stop goes to
- * the trailing paragraph instead (`leavesLastStop`).
- */
 export const vertical =
 	(dir: Dir, binding: HotKey): HotKey =>
 	(payload) => {
@@ -334,29 +249,23 @@ export const vertical =
 				return payload.prevent(() => void toTrailingParagraph(edytor));
 		}
 		const { value } = edytor.selection;
-		if (value.kind === 'text') natives.set(edytor, { serial: edytor.intentSerial, dir, value });
+		if (value.kind === 'text') natives.set(edytor, { s: edytor.intentSerial, d: dir, v: value });
 		binding(payload);
 	};
 
-/**
- * The browser moved a caret for the noted vertical key onto no caret stop:
- * select the key's line stop from its origin. Answers whether it did.
- */
 export const landed = (edytor: Edytor): boolean => {
 	const native = natives.get(edytor);
 	const { selection } = edytor;
-	if (!native || native.serial !== edytor.intentSerial || native.value !== selection.value)
-		return false;
+	if (!native || native.s !== edytor.intentSerial || native.v !== selection.value) return false;
 	natives.delete(edytor);
 	const { start, end, isReversed } = selection.projection;
 	const focus = isReversed ? start : end;
 	if (!focus) return false;
-	const to = lineStop(edytor, focus, native.dir) ?? focus;
+	const to = lineStop(edytor, focus, native.d) ?? focus;
 	select(edytor, to, to);
 	return true;
 };
 
-/** `[unit, direction, platform]`: a navigation key as a row of the keymap. */
 type Row = readonly [Unit, Dir | 'left' | 'right', ('mac' | 'other')?];
 const bind =
 	([unit, key, platform]: Row, extend: boolean, page: boolean): HotKey =>
@@ -386,11 +295,11 @@ export const navigationBindings: Record<string, HotKey> = Object.fromEntries(
 			['ctrl+b', ['char', -1]],
 			['ctrl+f', ['char', 1]]
 		] as [string, Row][]
-	).flatMap(([chord, row]) => {
-		const page = chord.startsWith('page');
+	).flatMap(([c, row]) => {
+		const page = c.startsWith('page');
 		return [
-			[chord, bind(row, false, page)],
-			...(chord.startsWith('ctrl+') ? [] : [[`shift+${chord}`, bind(row, true, page)]])
+			[c, bind(row, false, page)],
+			...(c.startsWith('ctrl+') ? [] : [[`shift+${c}`, bind(row, true, page)]])
 		];
 	})
 );

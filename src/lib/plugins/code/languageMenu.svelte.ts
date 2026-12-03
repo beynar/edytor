@@ -73,7 +73,8 @@ export const createLanguageMenu = (edytor: Edytor, settings: CodeSettings) => {
 		() => close()
 	);
 
-	const option = (i: number): Attachment<HTMLElement> => optionAttachment(rowId(i), 'option', i === index);
+	const option = (i: number): Attachment<HTMLElement> =>
+		optionAttachment(rowId(i), 'option', i === index);
 
 	const keydown = keysOf(
 		{
@@ -146,7 +147,10 @@ export const createLanguageMenu = (edytor: Edytor, settings: CodeSettings) => {
 			if (!edytor.dispatcher.permits() || !edytor.idToBlock.get(block)?.isInTree) return;
 			query = '';
 			open = { block, keys };
-			index = Math.max(0, rows().findIndex((r) => r.id === current()));
+			index = Math.max(
+				0,
+				rows().findIndex((r) => r.id === current())
+			);
 			edytor.overlay.invalidate();
 		},
 		search: (q: string) => {
@@ -171,7 +175,9 @@ export const createLanguageMenu = (edytor: Edytor, settings: CodeSettings) => {
 		buttonAtCaret: (): HTMLElement | null => {
 			const b = edytor.selection.textRange().startText?.parent;
 			const code = b?.type === 'codeLine' ? b.parent : null;
-			return edytor.selection.projection.isCollapsed && code && !edytor.readonly ? button(code.id) : null;
+			return edytor.selection.projection.isCollapsed && code && !edytor.readonly
+				? button(code.id)
+				: null;
 		}
 	};
 };

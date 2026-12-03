@@ -12,9 +12,36 @@ import { BLOCK_SEL } from '$lib/utils/dom.js';
 import { all, listen } from '$lib/utils/listen.js';
 
 export const CALLOUT_ICONS: readonly string[] = [
-	'💡', '⚠️', '❗', '❓', 'ℹ️', '✅', '❌', '📌', '📝', '📣',
-	'🔔', '💬', '🔥', '⭐', '✨', '🚀', '🎯', '🎉', '❤️', '👍',
-	'👀', '⏰', '📅', '📚', '🧪', '🐛', '🛠️', '🔒', '🌱', '🤔'
+	'💡',
+	'⚠️',
+	'❗',
+	'❓',
+	'ℹ️',
+	'✅',
+	'❌',
+	'📌',
+	'📝',
+	'📣',
+	'🔔',
+	'💬',
+	'🔥',
+	'⭐',
+	'✨',
+	'🚀',
+	'🎯',
+	'🎉',
+	'❤️',
+	'👍',
+	'👀',
+	'⏰',
+	'📅',
+	'📚',
+	'🧪',
+	'🐛',
+	'🛠️',
+	'🔒',
+	'🌱',
+	'🤔'
 ];
 
 export const ICON_COLUMNS = 8;
@@ -143,7 +170,13 @@ const createCalloutIconPicker = (edytor: Edytor, icons: readonly string[] = CALL
 							const at = index;
 							menuKey(
 								e,
-								{ at, count: icons.length + 1, to: (i) => (index = i), pick: () => pick(at), close },
+								{
+									at,
+									count: icons.length + 1,
+									to: (i) => (index = i),
+									pick: () => pick(at),
+									close
+								},
 								{ columns: ICON_COLUMNS }
 							);
 						},

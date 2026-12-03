@@ -29,9 +29,14 @@ type Press = {
 
 const scrollerOf = (node: HTMLElement): Element | null => {
 	const { body, documentElement } = node.ownerDocument;
-	for (let at = node.parentElement; at && at !== body && at !== documentElement; at = at.parentElement) {
+	for (
+		let at = node.parentElement;
+		at && at !== body && at !== documentElement;
+		at = at.parentElement
+	) {
 		const s = styleOf(at);
-		if (s && /auto|scroll|overlay/.test(s.overflowY) && at.scrollHeight > at.clientHeight) return at;
+		if (s && /auto|scroll|overlay/.test(s.overflowY) && at.scrollHeight > at.clientHeight)
+			return at;
 	}
 	return null;
 };
@@ -82,8 +87,16 @@ export const createMarqueeController = (edytor: Edytor, threshold: number) => {
 			bottom: Math.max(y, py, Math.min(y, py) + 1)
 		};
 		const base = new Set(p.base);
-		const next = [...p.base, ...marqueeBlocks(edytor, area).flatMap((b) => (base.has(b.id) ? [] : [b.id]))];
-		boxRect = new DOMRectReadOnly(area.left, area.top, area.right - area.left, area.bottom - area.top);
+		const next = [
+			...p.base,
+			...marqueeBlocks(edytor, area).flatMap((b) => (base.has(b.id) ? [] : [b.id]))
+		];
+		boxRect = new DOMRectReadOnly(
+			area.left,
+			area.top,
+			area.right - area.left,
+			area.bottom - area.top
+		);
 		if (!sameItems(next, ids)) {
 			ids = next;
 			edytor.selection.select(next.length ? blockSelection(next) : noSelection);
@@ -154,7 +167,13 @@ export const createMarqueeController = (edytor: Edytor, threshold: number) => {
 		const node = edytor.node;
 		const doc = node?.ownerDocument;
 		const view = doc?.defaultView;
-		if (!node || !doc || !view || event.button !== 0 || (event as PointerEvent).pointerType === 'touch')
+		if (
+			!node ||
+			!doc ||
+			!view ||
+			event.button !== 0 ||
+			(event as PointerEvent).pointerType === 'touch'
+		)
 			return false;
 		end();
 		const box = boxOf(node);

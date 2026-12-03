@@ -32,10 +32,7 @@ export type DropTargetArgs<S> = {
 
 export const inputOf = (e: MouseEvent): DragInput => ({ clientX: e.clientX, clientY: e.clientY });
 
-export const onWin = (
-	evs: [string, (e: DragEvent) => void][],
-	capture = false
-): (() => void) => {
+export const onWin = (evs: [string, (e: DragEvent) => void][], capture = false): (() => void) => {
 	for (const [t, fn] of evs) window.addEventListener(t, fn as EventListener, capture);
 	return () => {
 		for (const [t, fn] of evs) window.removeEventListener(t, fn as EventListener, capture);
@@ -99,12 +96,7 @@ export const makeDropTargets = <S>(eff: DataTransfer['dropEffect']) => {
 		return out.reverse();
 	};
 
-	const notify = (
-		kind: 0 | 1 | 2,
-		source: S,
-		current: DragLocation,
-		prev: DropTargetRecord[]
-	) => {
+	const notify = (kind: 0 | 1 | 2, source: S, current: DragLocation, prev: DropTargetRecord[]) => {
 		const c = current.dropTargets;
 		const payload = { source, location: { current } };
 		if (!kind) {
@@ -297,7 +289,9 @@ const scrollTick = () => {
 	const { clientX: x, clientY: y } = scrollPointer;
 	for (const { target: el, canScroll } of [...scrollers].reverse()) {
 		if (!canScroll()) continue;
-		const r = el ? rect(el) : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+		const r = el
+			? rect(el)
+			: { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
 		const dx = axisStep(x, r.left, r.right);
 		const dy = axisStep(y, r.top, r.bottom);
 		if (!dx && !dy) continue;

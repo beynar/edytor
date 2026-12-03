@@ -75,7 +75,8 @@ export const createColumnResize = (edytor: Edytor, minWidth: number) => {
 		const ws = weightsOf(d);
 		if (!ws || !d.left.isInTree || !d.right.isInTree) return;
 		edytor.transact(() => {
-			for (const c of [d.left, d.right]) edytor.patchData(c.id, [{ path: ['width'], value: ws[c.id]! }]);
+			for (const c of [d.left, d.right])
+				edytor.patchData(c.id, [{ path: ['width'], value: ws[c.id]! }]);
 		});
 	};
 

@@ -1,6 +1,9 @@
 import type { Snippet } from 'svelte';
 import type { InitializedPlugin, Plugin } from '$lib/plugins.js';
-import { createSlashMenuController, type SlashMenuController } from './SlashMenuController.svelte.js';
+import {
+	createSlashMenuController,
+	type SlashMenuController
+} from './SlashMenuController.svelte.js';
 import { handleMenuEvents, mountChrome } from '../chrome.js';
 import { withTriggerMenus } from '../triggers/triggers.js';
 

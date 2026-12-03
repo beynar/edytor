@@ -60,13 +60,20 @@ export const caretCell = (e: Edytor): Block | null => {
 	return b?.id && e.facade.isTableCell(b.id) ? b : null;
 };
 
-const run = <O extends TableOp>(t: Block, op: O, payload: Commands[O], prep: (p: Commands[O]) => Prepared) => {
+const run = <O extends TableOp>(
+	t: Block,
+	op: O,
+	payload: Commands[O],
+	prep: (p: Commands[O]) => Prepared
+) => {
 	const res = t.edytor.dispatcher.plan(op, payload, prep, t);
 	return res.status === 'refused' ? null : res;
 };
 
 export const insertRow = (t: Block, index: number, caret = false): Block | null => {
-	const p = run(t, 'insertTableRow', { index }, (x) => ops.insertTableRow(t.edytor.facade, t.id, x.index));
+	const p = run(t, 'insertTableRow', { index }, (x) =>
+		ops.insertTableRow(t.edytor.facade, t.id, x.index)
+	);
 	const row = p ? (t.edytor.idToBlock.get(p.ids[0]!) ?? null) : null;
 	if (row && caret) t.edytor.dispatcher.caretIn(row.children[0]?.firstText, 0);
 	return row;
@@ -74,7 +81,10 @@ export const insertRow = (t: Block, index: number, caret = false): Block | null 
 
 export const deleteRows = (t: Block, rows: readonly Block[]) =>
 	run(t, 'deleteTableRows', { rows: [...rows] }, (x) =>
-		ops.deleteTableRows(t.edytor.facade, x.rows.map((r) => r.id))
+		ops.deleteTableRows(
+			t.edytor.facade,
+			x.rows.map((r) => r.id)
+		)
 	) !== null;
 
 export const insertColumn = (t: Block, index: number, width?: number, caret?: number) => {
@@ -92,19 +102,28 @@ export const insertColumn = (t: Block, index: number, width?: number, caret?: nu
 };
 
 export const deleteColumn = (t: Block, column: string | number) =>
-	run(t, 'deleteTableColumn', { column }, (x) => ops.deleteTableColumn(t.edytor.facade, t.id, x.column)) !== null;
+	run(t, 'deleteTableColumn', { column }, (x) =>
+		ops.deleteTableColumn(t.edytor.facade, t.id, x.column)
+	) !== null;
 
 export const moveColumn = (t: Block, column: string | number, to: number) =>
-	run(t, 'moveTableColumn', { column, to }, (x) => ops.moveTableColumn(t.edytor.facade, t.id, x.column, x.to)) !==
-	null;
+	run(t, 'moveTableColumn', { column, to }, (x) =>
+		ops.moveTableColumn(t.edytor.facade, t.id, x.column, x.to)
+	) !== null;
 
 export const moveRows = (t: Block, rows: readonly Block[], to: number) =>
 	run(t, 'moveTableRows', { rows: [...rows], to }, (x) =>
-		ops.moveTableRows(t.edytor.facade, x.rows.map((r) => r.id), x.to)
+		ops.moveTableRows(
+			t.edytor.facade,
+			x.rows.map((r) => r.id),
+			x.to
+		)
 	) !== null;
 
 export const fillCell = (t: Block, row: string, column: string | number): Block | null => {
-	const p = run(t, 'fillTableCell', { row, column }, (x) => ops.fillTableCell(t.edytor.facade, x.row, x.column));
+	const p = run(t, 'fillTableCell', { row, column }, (x) =>
+		ops.fillTableCell(t.edytor.facade, x.row, x.column)
+	);
 	const cell = p ? (t.edytor.idToBlock.get(p.ids[0]!) ?? null) : null;
 	if (cell) t.edytor.dispatcher.caretIn(cell.firstText, 0);
 	return cell;
@@ -150,10 +169,11 @@ export const verticalFrom = (cell: Block, step: 1 | -1): boolean => {
 		if (!sameLine(caret, edge)) {
 			const other = caretBox(startText, yStart, step > 0);
 			if (!other || !sameLine(other, edge)) return false;
-			e.selection.selectText(startText, landing(startText, (-step) as 1 | -1, caret, col));
+			e.selection.selectText(startText, landing(startText, -step as 1 | -1, caret, col));
 			return true;
 		}
-	} else if (step < 0 ? val.lastIndexOf('\n', yStart - 1) >= 0 : val.indexOf('\n', yStart) >= 0) return false;
+	} else if (step < 0 ? val.lastIndexOf('\n', yStart - 1) >= 0 : val.indexOf('\n', yStart) >= 0)
+		return false;
 	for (let r = at.row + step; r >= 0 && r < at.grid.rows.length; r += step) {
 		const target = cellAt(at.table, at.grid, r, at.column);
 		const text = step < 0 ? target?.lastText : target?.firstText;

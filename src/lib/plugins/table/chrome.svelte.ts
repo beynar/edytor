@@ -71,7 +71,10 @@ const MOVE = Symbol('edytor table move');
 const GUTTER = 32;
 const px = (v: string | undefined) => Number.parseFloat(v ?? '') || 0;
 const trackWidths = (g: HTMLElement) =>
-	(styleOf(g)?.gridTemplateColumns ?? '').split(/\s+/).map(Number.parseFloat).filter(Number.isFinite);
+	(styleOf(g)?.gridTemplateColumns ?? '')
+		.split(/\s+/)
+		.map(Number.parseFloat)
+		.filter(Number.isFinite);
 const gridNode = (t: Block | null | undefined) =>
 	t?.node?.querySelector<HTMLElement>('[data-edytor-table-grid]');
 const entriesOf = (t: Block): unknown[] => {
@@ -132,7 +135,10 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 	const span = () => {
 		if (!layout) return { left: 0, width: 0 };
 		const left = Math.max(layout.left, layout.view.left);
-		return { left, width: Math.max(0, Math.min(layout.left + layout.width, layout.view.right) - left) };
+		return {
+			left,
+			width: Math.max(0, Math.min(layout.left + layout.width, layout.view.right) - left)
+		};
 	};
 
 	const sourceOf = (kind: Kind) => {
@@ -169,7 +175,11 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 			{ id: `insert-${post}`, disabled: false, run: () => ins(i + 1) },
 			{ id: `move-${back}`, disabled: i === 0, run: () => mov(i - 1) },
 			{ id: `move-${forth}`, disabled: i === last, run: () => mov(i + 1) },
-			{ id: `delete-${kind}`, disabled: false, run: () => (row ? deleteRows(t, [b!]) : deleteColumn(t, id)) }
+			{
+				id: `delete-${kind}`,
+				disabled: false,
+				run: () => (row ? deleteRows(t, [b!]) : deleteColumn(t, id))
+			}
 		];
 	};
 
@@ -217,7 +227,16 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 		const next = ws[col + 1];
 		const slack = Math.max(0, layout.room - ws.reduce((s, w) => s + w, 0));
 		const gives = next === undefined ? 0 : next - Math.min(next, minColumnWidth);
-		return { table: t.id, column: col, from, at, width, max: Math.floor(width + slack + gives), slack, next };
+		return {
+			table: t.id,
+			column: col,
+			from,
+			at,
+			width,
+			max: Math.floor(width + slack + gives),
+			slack,
+			next
+		};
 	};
 
 	const releaseResize = (d: Drag) => {
@@ -244,7 +263,12 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 		const box = t?.node && boxOf(t.node);
 		if (!m || !inp || !box || !grid || !node) return null;
 		const { clientX: x, clientY: y } = inp;
-		if (x < box.left - GUTTER || x > box.right + GUTTER || y < box.top - GUTTER || y > box.bottom + GUTTER)
+		if (
+			x < box.left - GUTTER ||
+			x > box.right + GUTTER ||
+			y < box.top - GUTTER ||
+			y > box.bottom + GUTTER
+		)
 			return null;
 		let gap = 0;
 		let from: number;
@@ -262,11 +286,18 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 			let left = boxOf(node).left + px(styleOf(node)?.borderLeftWidth);
 			for (const w of trackWidths(node)) if (x > (left += w) - w / 2) gap++;
 		}
-		return from < 0 || gap === from || gap === from + 1 ? null : { gap, to: gap > from ? gap - 1 : gap };
+		return from < 0 || gap === from || gap === from + 1
+			? null
+			: { gap, to: gap > from ? gap - 1 : gap };
 	};
 
 	const option = (i: number): Attachment<HTMLElement> =>
-		optionAttachment(rowId(i), 'menuitem', i === index, rowsOf()[i]?.disabled ? { 'aria-disabled': true } : {});
+		optionAttachment(
+			rowId(i),
+			'menuitem',
+			i === index,
+			rowsOf()[i]?.disabled ? { 'aria-disabled': true } : {}
+		);
 
 	const close = () => {
 		menu = null;
@@ -277,7 +308,11 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 	const toggle = (kind: Kind) => {
 		const src = sourceOf(kind);
 		menu = menu?.kind === kind || !src ? null : { kind, table: src.table.id, id: src.id };
-		if (menu) index = Math.max(0, rowsOf().findIndex((r) => !r.disabled));
+		if (menu)
+			index = Math.max(
+				0,
+				rowsOf().findIndex((r) => !r.disabled)
+			);
 		edytor.overlay.invalidate();
 	};
 
@@ -354,7 +389,8 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 						keysOf({ Escape: close, ArrowDown: () => menu?.kind !== kind && toggle(kind) }, true)
 					),
 					dragSource(node, {
-						canDrag: () => !edytor.readonly && edytor.dispatcher.permits() && sourceOf(kind) !== null,
+						canDrag: () =>
+							!edytor.readonly && edytor.dispatcher.permits() && sourceOf(kind) !== null,
 						data: () => ({ [MOVE]: token }),
 						id: () => {
 							const s = sourceOf(kind);
@@ -368,9 +404,9 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 							menu = null;
 							moving = { kind, table: t.id, id, gap: null };
 							const ws = widthsOf(t, columnWidth);
-							const cells = (kind === 'row' ? grid.rows[idx]!.cells : grid.rows.map((r) => r.cells[idx])).flatMap(
-								(cid) => (cid && edytor.idToBlock.get(cid)?.node) || []
-							);
+							const cells = (
+								kind === 'row' ? grid.rows[idx]!.cells : grid.rows.map((r) => r.cells[idx])
+							).flatMap((cid) => (cid && edytor.idToBlock.get(cid)?.node) || []);
 							ghost(setImg, root, cells, ptr, kind === 'row' ? ws : [ws[idx]!]);
 							const ours = (d: Record<string | symbol, unknown>) => d[MOVE] === token;
 							releases.push(
@@ -507,7 +543,9 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 			const c = col?.layout.columns[col.index];
 			const x = c ? c.left + c.width / 2 : 0;
 			return [
-				...(row && r ? [{ ...row, kind: 'row' as const, x: span().left, y: r.top + r.height / 2 }] : []),
+				...(row && r
+					? [{ ...row, kind: 'row' as const, x: span().left, y: r.top + r.height / 2 }]
+					: []),
 				...(col && (moving?.kind === 'column' || inView(x))
 					? [{ ...col, kind: 'column' as const, x, y: col.layout.top }]
 					: [])
@@ -519,7 +557,9 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 			const right = layout.left + layout.width;
 			return [
 				{ kind: 'row', left, top: layout.top + layout.height + 2, width },
-				...(inView(right) ? [{ kind: 'column' as const, left: right + 2, top: layout.top, height: layout.height }] : [])
+				...(inView(right)
+					? [{ kind: 'column' as const, left: right + 2, top: layout.top, height: layout.height }]
+					: [])
 			];
 		},
 		get line() {
@@ -543,7 +583,8 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 		width: (table: string, i: number, col: unknown): number => {
 			const d = band.drag;
 			const at = d?.table === table ? i - d.column : -1;
-			const p = at === 0 ? dragW(d!, minColumnWidth) : at === 1 ? nextW(d!, minColumnWidth) : undefined;
+			const p =
+				at === 0 ? dragW(d!, minColumnWidth) : at === 1 ? nextW(d!, minColumnWidth) : undefined;
 			return p ?? widthOf(col, columnWidth);
 		},
 		hover: (target: EventTarget | null) => {
@@ -589,7 +630,11 @@ export const createTableChrome = (edytor: Edytor, columnWidth: number, minColumn
 			const d = band.drag ? null : resizeOf(column, event.clientX, event.clientX);
 			const w = layout?.columns[column]?.width;
 			if (!d || w === undefined) return;
-			band.start(event, { ...d, width: w, max: Math.max(d.max, w) }, (res) => res && releaseResize(res));
+			band.start(
+				event,
+				{ ...d, width: w, max: Math.max(d.max, w) },
+				(res) => res && releaseResize(res)
+			);
 		},
 		key: (event: KeyboardEvent, column: number) => {
 			const step = bandKey(edytor, band, event, { ArrowLeft: -1, ArrowRight: 1 });

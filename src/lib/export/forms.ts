@@ -13,7 +13,7 @@ import {
 	type MarkForms,
 	type SiblingsHtml
 } from '$lib/clipboard/serializeClipboardFragment.js';
-import type { BlockDefinition, InlineBlockDefinition, MarkDefinition } from '$lib/plugins.js';
+import type { BlockDefinition, MarkDefinition } from '$lib/plugins.js';
 import {
 	codeKinds,
 	equationKinds,
@@ -66,7 +66,9 @@ type Rows = Record<string, Form>;
 type BlockMarkdown = NonNullable<BlockDefinition['markdown']>;
 
 /* @__NO_SIDE_EFFECTS__ */
-export const joined = <T extends object = Form>(...tables: Record<string, Partial<NoInfer<T>>>[]): Record<string, T> => {
+export const joined = <T extends object = Form>(
+	...tables: Record<string, Partial<NoInfer<T>>>[]
+): Record<string, T> => {
 	const out: Record<string, T> = {};
 	for (const t of tables) for (const k in t) out[k] = { ...out[k], ...t[k] } as T;
 	return out;
@@ -74,7 +76,8 @@ export const joined = <T extends object = Form>(...tables: Record<string, Partia
 
 export const headingLevel = (l: unknown) =>
 	l === 'h1' || l === 'h2' || l === 'h3' ? l : l === undefined ? 'h1' : 'h3';
-export const languageOf = (n: unknown) => (typeof n === 'string' && /^[\w#+.-]{1,40}$/.test(n) ? n : undefined);
+export const languageOf = (n: unknown) =>
+	typeof n === 'string' && /^[\w#+.-]{1,40}$/.test(n) ? n : undefined;
 export const HEADING_LEVELS = ['h1', 'h2', 'h3'] as const;
 /* @__NO_SIDE_EFFECTS__ */
 export const unlisted = (tag: 'li' | 'ul' | 'ol') => ({ tag, attributes: { role: 'none' } });
@@ -88,17 +91,23 @@ const claims = (sel: string, data: (el: HTMLElement) => object | undefined = () 
 	((el: HTMLElement) => (el.matches(sel) ? data(el) : undefined)) as NonNullable<Form['parse']>;
 
 export const headingWrite: Form = { html: (b, c, ch) => wrap(levelOf(b.data), c) + ch };
-export const headingRead: Form = { contentElement: levelOf, parse: claims('h4,h5,h6', () => ({ level: 'h3' })) };
+export const headingRead: Form = {
+	contentElement: levelOf,
+	parse: claims('h4,h5,h6', () => ({ level: 'h3' }))
+};
 export const itemWrite: Form = { html: 'li' };
 export const itemRead: Form = { element: unlisted('li') };
 export const numberedRead: Form = { element: unlisted('li'), parse: claims('ol>li') };
 export const todoWrite: Form = {
 	html: (b, c, ch) =>
 		`<li data-edytor-todo-item="true"><input type="checkbox"${b.data?.checked === true ? ' checked' : ''}>${c}${ch}</li>`,
-	plain: (b, c, ch) => [`${b.data?.checked === true ? '[x]' : '[ ]'} ${c}`.trim(), ch].filter(Boolean).join('\n')
+	plain: (b, c, ch) =>
+		[`${b.data?.checked === true ? '[x]' : '[ ]'} ${c}`.trim(), ch].filter(Boolean).join('\n')
 };
 export const toggleRead: Form = { element: 'details' };
-export const toggleHeadingWrite: Form = { html: (b, c, ch) => disclosure(wrap(levelOf(b.data), c), ch) };
+export const toggleHeadingWrite: Form = {
+	html: (b, c, ch) => disclosure(wrap(levelOf(b.data), c), ch)
+};
 export const toggleHeadingRead: Form = {
 	element: 'details',
 	contentElement: levelOf,
@@ -111,7 +120,9 @@ export const calloutWrite = (icon: (d: Data) => string): Form => ({
 	html: (b, c, ch) => calloutHtml(icon(b.data), c, ch)
 });
 export const calloutRead: Form = {
-	parse: claims('[data-edytor-callout]', (el) => ({ icon: el.getAttribute('data-edytor-callout')! }))
+	parse: claims('[data-edytor-callout]', (el) => ({
+		icon: el.getAttribute('data-edytor-callout')!
+	}))
 };
 export const quoteWrite: Form = { html: 'blockquote' };
 export const quoteRead: Form = { contentElement: 'blockquote' };
@@ -152,19 +163,28 @@ const linkRead = (el: HTMLElement) => {
 	return href ? { href, ...(target ? { target } : {}) } : undefined;
 };
 const colorOf = (v: string | undefined, none: string) =>
-	!v || new RegExp(`^(initial|inherit|unset|revert|currentcolor|${none})$`).test(v.replace(/\s+/g, '').toLowerCase())
+	!v ||
+	new RegExp(`^(initial|inherit|unset|revert|currentcolor|${none})$`).test(
+		v.replace(/\s+/g, '').toLowerCase()
+	)
 		? undefined
 		: (sanitizeCssColorValue(v) ?? undefined);
-const colorRead = (el: HTMLElement) => colorOf(el.style.color, 'black|windowtext|#000|#000000|rgba?\\(0,0,0(,1)?\\)');
+const colorRead = (el: HTMLElement) =>
+	colorOf(el.style.color, 'black|windowtext|#000|#000000|rgba?\\(0,0,0(,1)?\\)');
 const highlightRead = (el: HTMLElement) =>
 	el.style.backgroundColor
-		? colorOf(el.style.backgroundColor, 'transparent|rgba\\(\\d+,\\d+,\\d+,0\\)|white|#fff|#ffffff|rgba?\\(255,255,255(,1)?\\)')
+		? colorOf(
+				el.style.backgroundColor,
+				'transparent|rgba\\(\\d+,\\d+,\\d+,0\\)|white|#fff|#ffffff|rgba?\\(255,255,255(,1)?\\)'
+			)
 		: el.localName === 'mark'
 			? 'yellow'
 			: undefined;
 /* @__NO_SIDE_EFFECTS__ */
-const alias = (tags: RegExp, p: 'fontWeight' | 'fontStyle' | 'textDecoration', v: RegExp) => (el: HTMLElement) =>
-	(tags.test(el.localName) && !el.style[p]) || v.test(el.style[p]) || undefined;
+const alias =
+	(tags: RegExp, p: 'fontWeight' | 'fontStyle' | 'textDecoration', v: RegExp) =>
+	(el: HTMLElement) =>
+		(tags.test(el.localName) && !el.style[p]) || v.test(el.style[p]) || undefined;
 const boldRead = alias(/^b$/, 'fontWeight', /^(bold|[6-9]00)$/);
 const italicRead = alias(/^i$/, 'fontStyle', /italic/);
 const underlineRead = alias(/^u$/, 'textDecoration', /underline/);
@@ -189,26 +209,34 @@ export const codeForms = (): Rows => ({ code: codeKinds.code, codeLine: codeLine
 export const tableHtml = (d: Record<string, unknown>, rows: string) => {
 	let h = rows;
 	if (d.headerColumn === true) h = h.replace(/<tr><td>([\s\S]*?)<\/td>/g, '<tr><th>$1</th>');
-	if (d.headerRow === true) h = h.replace(/^<tr>[\s\S]*?<\/tr>/, (r) => r.replace(/<(\/?)td>/g, '<$1th>'));
+	if (d.headerRow === true)
+		h = h.replace(/^<tr>[\s\S]*?<\/tr>/, (r) => r.replace(/<(\/?)td>/g, '<$1th>'));
 	return `<table><tbody>${h}</tbody></table>`;
 };
-const cellsOf = (r: Element | null | undefined) => [...(r?.children ?? [])].filter((c) => /^t[dh]$/.test(c.localName));
+const cellsOf = (r: Element | null | undefined) =>
+	[...(r?.children ?? [])].filter((c) => /^t[dh]$/.test(c.localName));
 export const parseTable = (t: HTMLElement) => {
 	const rows = [...t.querySelectorAll('tr')].filter((tr) => tr.closest('table') === t);
 	const w = Math.max(1, ...rows.map((tr) => cellsOf(tr).length));
 	const th = (c: Element | undefined) => c?.localName === 'th';
 	const headerRow = rows.length > 1 && cellsOf(rows[0]).every(th);
-	const headerColumn = rows.length > 0 && rows.slice(headerRow ? 1 : 0).every((tr) => th(cellsOf(tr)[0]));
+	const headerColumn =
+		rows.length > 0 && rows.slice(headerRow ? 1 : 0).every((tr) => th(cellsOf(tr)[0]));
 	return {
 		columns: Array.from({ length: w }, (_, i) => ({ id: `c${i + 1}` })),
 		...(headerRow && { headerRow: true }),
 		...(headerColumn && !headerRow && { headerColumn: true })
 	};
 };
-export const parseCell = (c: HTMLElement) => ({ column: `c${Math.max(0, cellsOf(c.parentElement).indexOf(c)) + 1}` });
+export const parseCell = (c: HTMLElement) => ({
+	column: `c${Math.max(0, cellsOf(c.parentElement).indexOf(c)) + 1}`
+});
 const tableWrite: Form = { html: (b, _, r) => tableHtml(b.data ?? {}, r), plain: children };
 const tableRead: Form = { parse: claims('table', parseTable) };
-const rowWrite: Form = { html: (_, __, c) => wrap('tr', c), plain: (_, __, c) => c.split('\n').join('\t') };
+const rowWrite: Form = {
+	html: (_, __, c) => wrap('tr', c),
+	plain: (_, __, c) => c.split('\n').join('\t')
+};
 const rowRead: Form = { parse: claims('tr') };
 const cellWrite: Form = { html: (_, c) => wrap('td', c), plain: (_, c) => c.replace(/\n/g, ' ') };
 const cellRead: Form = { parse: claims('td,th', parseCell) };
@@ -218,7 +246,8 @@ export const tableForms = (): Rows => ({
 	tableCell: { ...tableKinds.tableCell, ...cellWrite, ...cellRead }
 });
 
-const figure = (m: string, c: string, mark = '') => `<figure${mark}>${m}<figcaption>${c}</figcaption></figure>`;
+const figure = (m: string, c: string, mark = '') =>
+	`<figure${mark}>${m}<figcaption>${c}</figcaption></figure>`;
 const anchor = (href: string | null | undefined, text: string | null | undefined) =>
 	href ? `<a href="${escapeHtml(href)}">${escapeHtml(text ?? '')}</a>` : '';
 
@@ -227,7 +256,9 @@ const imageWrite: Form = {
 		const src = safeImageSrc(b.data?.src);
 		const w = imageWidthOf(b.data);
 		const a = imageAlignOf(b.data);
-		const img = src ? `<img src="${escapeHtml(src)}" alt="${escapeHtml(imageAltOf(b.data))}"${w ? ` width="${Math.round(w)}"` : ''}>` : '';
+		const img = src
+			? `<img src="${escapeHtml(src)}" alt="${escapeHtml(imageAltOf(b.data))}"${w ? ` width="${Math.round(w)}"` : ''}>`
+			: '';
 		return figure(img, c, a === 'center' ? '' : ` data-align="${a}"`);
 	}
 };
@@ -239,7 +270,9 @@ const imageRead: Form = {
 		return d ? (a === 'left' || a === 'right' ? { ...d, align: a } : d) : undefined;
 	}
 };
-export const imageForms = (): Rows => ({ image: { ...imageKinds.image, ...imageWrite, ...imageRead } });
+export const imageForms = (): Rows => ({
+	image: { ...imageKinds.image, ...imageWrite, ...imageRead }
+});
 
 export const capped = (v: unknown, max: number) =>
 	typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined;
@@ -251,7 +284,9 @@ const embedWrite = (ps: readonly EmbedProvider[]): Form => ({
 		const p = embedSourceOf(b.data?.url, ps);
 		const u = safeWebUrl(b.data?.url);
 		return figure(
-			p ? `<iframe src="${escapeHtml(p.src)}" title="${escapeHtml(p.provider.name)}" sandbox="${EMBED_SANDBOX}" allowfullscreen></iframe>` : anchor(u, u),
+			p
+				? `<iframe src="${escapeHtml(p.src)}" title="${escapeHtml(p.provider.name)}" sandbox="${EMBED_SANDBOX}" allowfullscreen></iframe>`
+				: anchor(u, u),
 			c
 		);
 	},
@@ -339,7 +374,10 @@ const equationWrite = (m: MathML): Form => ({
 	plain: (b) => expressionOf(b.data)
 });
 const equationRead: Form = { parse: (el) => parseEquation(el, true) };
-const inlineEqWrite = (m: MathML): AtomForms => ({ plain: expressionOf, html: (d) => m(expressionOf(d), false) });
+const inlineEqWrite = (m: MathML): AtomForms => ({
+	plain: expressionOf,
+	html: (d) => m(expressionOf(d), false)
+});
 const inlineEqRead: AtomForms = { parse: (el) => parseEquation(el, false) };
 export const equationForms = (m: MathML = sourceMathml) => ({
 	blocks: { equation: { ...equationKinds.equation, ...equationWrite(m), ...equationRead } },
@@ -350,9 +388,15 @@ export const weightOf = (d: Data) => {
 	const w = d?.width;
 	return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : 1;
 };
-const colsWrite: Form = { html: (_, __, i) => `<div data-edytor-columns>${i}</div>`, plain: children };
+const colsWrite: Form = {
+	html: (_, __, i) => `<div data-edytor-columns>${i}</div>`,
+	plain: children
+};
 const colsRead: Form = { parse: claims('[data-edytor-columns]') };
-const colWrite: Form = { html: (b, _, i) => `<div data-edytor-column data-width="${weightOf(b.data)}">${i}</div>`, plain: children };
+const colWrite: Form = {
+	html: (b, _, i) => `<div data-edytor-column data-width="${weightOf(b.data)}">${i}</div>`,
+	plain: children
+};
 const colRead: Form = {
 	parse: claims('[data-edytor-column]', (el) => {
 		const w = Number(el.getAttribute('data-width'));
@@ -380,7 +424,10 @@ const mentionRead = (kind: string, char: string): AtomForms => ({
 		const own = el.getAttribute('data-edytor-mention');
 		if (own === null || (own || 'mention') !== kind) return undefined;
 		const t = el.textContent ?? '';
-		return { id: el.getAttribute('data-mention-id') ?? '', label: t.startsWith(char) ? t.slice(char.length) : t };
+		return {
+			id: el.getAttribute('data-mention-id') ?? '',
+			label: t.startsWith(char) ? t.slice(char.length) : t
+		};
 	}
 });
 export const mentionForms = (kind = 'mention', char = '@'): AtomForms => ({
@@ -409,7 +456,11 @@ export const parseExtras = (): Rows => ({
 			const c = [...el.children].find((x) => x.localName === 'code');
 			const l = languageOf(
 				[el, c]
-					.map((a) => a?.getAttribute('data-language') ?? /(?:^|\s)(?:language|lang)-([\w#+.-]+)/.exec(a?.getAttribute('class') ?? '')?.[1])
+					.map(
+						(a) =>
+							a?.getAttribute('data-language') ??
+							/(?:^|\s)(?:language|lang)-([\w#+.-]+)/.exec(a?.getAttribute('class') ?? '')?.[1]
+					)
 					.find(Boolean)
 			);
 			return l ? { language: l } : {};
@@ -417,7 +468,9 @@ export const parseExtras = (): Rows => ({
 	},
 	'todo-item': {
 		parse: claims('li', (el) => {
-			const box = [...el.children].find((x) => x.localName === 'input' && x.getAttribute('type') === 'checkbox');
+			const box = [...el.children].find(
+				(x) => x.localName === 'input' && x.getAttribute('type') === 'checkbox'
+			);
 			return box ? { checked: box.hasAttribute('checked') } : undefined;
 		})
 	}
@@ -554,7 +607,8 @@ const item =
 		const o = mk(b, index);
 		return o + c + (ch && `\n${indent(ch, ' '.repeat(o.length))}`);
 	};
-const details = (s: string, c: string) => `<details>\n<summary>${s}</summary>\n\n${c && `${c}\n\n`}</details>`;
+const details = (s: string, c: string) =>
+	`<details>\n<summary>${s}</summary>\n\n${c && `${c}\n\n`}</details>`;
 const linkLine =
 	(read: (d: Data) => [string, string | null]): BlockMarkdown =>
 	(b, cap, ch) => {
@@ -576,7 +630,11 @@ const mdForms = (): Record<string, BlockMarkdown> => {
 		toggle: (_, c, ch) => details(c, ch),
 		'toggle-heading': (b, c, ch) => details(wrap(levelOf(b.data), c), ch),
 		callout: (b, c, ch) =>
-			quoted(['[!NOTE]', [iconOf(b.data), c].filter(Boolean).join(' '), ...(ch ? ['', ch] : [])].join('\n')),
+			quoted(
+				['[!NOTE]', [iconOf(b.data), c].filter(Boolean).join(' '), ...(ch ? ['', ch] : [])].join(
+					'\n'
+				)
+			),
 		quote: (_, c, ch) => quoted(apart(c, ch)),
 		divider: () => '---',
 		'ordered-list': (_, __, ch) => {
@@ -586,7 +644,9 @@ const mdForms = (): Record<string, BlockMarkdown> => {
 		'unordered-list': children,
 		code: (b) => {
 			const ls = linesOf(b);
-			const f = '`'.repeat(Math.max(3, ...[...ls.matchAll(/^\s*(`{3,})/gm)].map((m) => m[1]!.length + 1)));
+			const f = '`'.repeat(
+				Math.max(3, ...[...ls.matchAll(/^\s*(`{3,})/gm)].map((m) => m[1]!.length + 1))
+			);
 			return `${f}${languageOf(b.data?.language) ?? ''}\n${ls}${ls && '\n'}${f}`;
 		},
 		codeLine: textOf,
@@ -597,13 +657,20 @@ const mdForms = (): Record<string, BlockMarkdown> => {
 				.filter((id) => typeof id === 'string');
 			const rows = (b.children ?? []).map((r) => {
 				const cs = r.children ?? [];
-				return (cols.length ? cols.map((id) => cs.find((x) => x.data?.column === id)?.content) : cs.map((x) => x.content)).map(
-					(c) => inline(c ?? []).replace(/\|/g, '\\|').replace(/\\\n/g, '<br>')
+				return (
+					cols.length
+						? cols.map((id) => cs.find((x) => x.data?.column === id)?.content)
+						: cs.map((x) => x.content)
+				).map((c) =>
+					inline(c ?? [])
+						.replace(/\|/g, '\\|')
+						.replace(/\\\n/g, '<br>')
 				);
 			});
 			if (!rows.length) return '';
 			const w = Math.max(1, ...rows.map((r) => r.length));
-			const line = (r: string[]) => `| ${Array.from({ length: w }, (_, i) => r[i] ?? '').join(' | ')} |`;
+			const line = (r: string[]) =>
+				`| ${Array.from({ length: w }, (_, i) => r[i] ?? '').join(' | ')} |`;
 			return [line(rows[0]!), line(Array(w).fill('---')), ...rows.slice(1).map(line)].join('\n');
 		},
 		tableCell: (_, c) => c,
@@ -649,7 +716,10 @@ const markMd = (): Record<string, NonNullable<MarkDefinition['markdown']>> => ({
 });
 
 const rowsOf = <T>(fs: Record<string, unknown>) =>
-	Object.fromEntries(Object.entries(fs).map(([k, markdown]) => [k, { markdown }])) as Record<string, T>;
+	Object.fromEntries(Object.entries(fs).map(([k, markdown]) => [k, { markdown }])) as Record<
+		string,
+		T
+	>;
 
 export const markdownExtras = () => ({
 	blocks: rowsOf<BlockForms>(mdForms()),
@@ -661,6 +731,10 @@ export const bundledMarkdown = () => {
 	const f = markdownExtras();
 	return {
 		...f,
-		inlineBlocks: { mention: { plain: mentionWrite('mention', '@').plain }, pageLink: pageLinkForms(), ...f.inlineBlocks }
+		inlineBlocks: {
+			mention: { plain: mentionWrite('mention', '@').plain },
+			pageLink: pageLinkForms(),
+			...f.inlineBlocks
+		}
 	};
 };

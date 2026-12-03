@@ -60,7 +60,7 @@ declare const bundledForms: {
         };
         link: {
             tag: string;
-            attributes: (mark: {
+            attributes: (m: {
                 href?: unknown;
                 target?: string;
             }) => {
@@ -81,14 +81,14 @@ declare const bundledForms: {
         };
         color: {
             tag: string;
-            attributes: (value: unknown) => {
+            attributes: (v: unknown) => {
                 style: string | undefined;
             };
             parse: (el: HTMLElement) => string | undefined;
         };
         highlight: {
             tag: string;
-            attributes: (value: unknown) => {
+            attributes: (v: unknown) => {
                 style: string | undefined;
             };
             parse: (el: HTMLElement) => string | undefined;
@@ -109,15 +109,11 @@ declare const bundledForms: {
 
 ## codeForms
 
-The code plugin's forms: a block of `codeLine`s.
-
 ```ts
 declare const codeForms: () => Rows;
 ```
 
 ## columnsForms
-
-The columns plugin's forms.
 
 ```ts
 declare const columnsForms: () => Rows;
@@ -125,10 +121,8 @@ declare const columnsForms: () => Rows;
 
 ## equationForms
 
-The equation plugin's forms.
-
 ```ts
-declare const equationForms: (mathml?: MathML) => {
+declare const equationForms: (m?: MathML) => {
     blocks: {
         equation: {
             lines?: boolean;
@@ -239,8 +233,6 @@ export type HtmlParser = new () => {
 
 ## imageForms
 
-The image plugin's forms: a `figure`.
-
 ```ts
 declare const imageForms: () => Rows;
 ```
@@ -256,11 +248,6 @@ export type ImportOptions = ExportOptions & {
 ```
 
 ## KindForms
-
-Kind, mark and atom forms by name: what `toHTML`, `toMarkdown` and
-`fromHTML` read (`bundledForms` for the bundled ones). A kind
-record of your own plugin is a valid row: list your kinds beside the
-bundled ones (`{ blocks: { ...bundledForms.blocks, mine } }`).
 
 ```ts
 export type KindForms = {
@@ -338,8 +325,6 @@ export type MarkForms = Pick<MarkDefinition, 'tag' | 'attributes' | 'parse' | 'm
 
 ## MathML
 
-MathML for a TeX source: KaTeX's in a view once loaded, else the source in its annotation.
-
 ```ts
 export type MathML = (tex: string, display: boolean) => string;
 ```
@@ -360,15 +345,11 @@ declare const mdxComponent: (name: string, data?: Record<string, SerializableCon
 
 ## mediaForms
 
-The media plugins' forms; `providers` are the embed players the view allows.
-
 ```ts
-declare const mediaForms: (providers?: readonly EmbedProvider[]) => Rows;
+declare const mediaForms: (ps?: readonly EmbedProvider[]) => Rows;
 ```
 
 ## mentionForms
-
-A mention atom's forms (`@Ada`): `kind` is its atom type, `char` its trigger.
 
 ```ts
 declare const mentionForms: (kind?: string, char?: string) => AtomForms;
@@ -376,15 +357,11 @@ declare const mentionForms: (kind?: string, char?: string) => AtomForms;
 
 ## pageForms
 
-The page plugin's forms; `untitled` names a page without a title.
-
 ```ts
-declare const pageForms: (options?: PagePluginOptions, untitled?: string) => Rows;
+declare const pageForms: (o?: PagePluginOptions, u?: string) => Rows;
 ```
 
 ## pageLinkForms
-
-A page link atom's forms: its title.
 
 ```ts
 declare const pageLinkForms: () => AtomForms;
@@ -392,16 +369,11 @@ declare const pageLinkForms: () => AtomForms;
 
 ## richTextForms
 
-The rich text kinds' forms as one table (a server's). `callout` is the icon a
-callout without one of its own shows.
-
 ```ts
-declare const richTextForms: (callout: (data: Data) => string) => Rows;
+declare const richTextForms: (callout: (d: Data) => string) => Rows;
 ```
 
 ## richTextMarkForms
-
-The rich text marks' forms, in their registration order (export wraps the first innermost).
 
 ```ts
 declare const richTextMarkForms: {
@@ -426,7 +398,7 @@ declare const richTextMarkForms: {
     };
     link: {
         tag: string;
-        attributes: (mark: {
+        attributes: (m: {
             href?: unknown;
             target?: string;
         }) => {
@@ -447,14 +419,14 @@ declare const richTextMarkForms: {
     };
     color: {
         tag: string;
-        attributes: (value: unknown) => {
+        attributes: (v: unknown) => {
             style: string | undefined;
         };
         parse: (el: HTMLElement) => string | undefined;
     };
     highlight: {
         tag: string;
-        attributes: (value: unknown) => {
+        attributes: (v: unknown) => {
             style: string | undefined;
         };
         parse: (el: HTMLElement) => string | undefined;
@@ -463,8 +435,6 @@ declare const richTextMarkForms: {
 ```
 
 ## tableForms
-
-The table plugin's forms.
 
 ```ts
 declare const tableForms: () => Rows;
@@ -479,8 +449,6 @@ declare const textToBlocks: (text: string, { markdown, type, streaming, componen
 ```
 
 ## tocForms
-
-The table of contents plugin's forms: drawn from the document, never carried.
 
 ```ts
 declare const tocForms: () => Rows;

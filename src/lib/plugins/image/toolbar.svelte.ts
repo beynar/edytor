@@ -4,7 +4,13 @@ import type { Plugin } from '$lib/plugins.js';
 import { takeKeys } from '$lib/events/onFocus.js';
 import { imageAlignOf, imageAltOf, type ImageAlign } from './image.js';
 import { imageControls, type ImageControls } from './controls.svelte.js';
-import { identify, keepFocus, onPressOutside, virtualAnchor, type ChromeAnchor } from '../chrome.js';
+import {
+	identify,
+	keepFocus,
+	onPressOutside,
+	virtualAnchor,
+	type ChromeAnchor
+} from '../chrome.js';
 import { all, listen } from '$lib/utils/listen.js';
 import { keysOf } from '../list.svelte.js';
 
@@ -28,7 +34,10 @@ export type ImageToolbar = {
 const ALT_CHROME =
 	'[data-edytor-image-alt-panel], [data-edytor-image-toolbar], [data-edytor-image-alt]';
 
-const createImageToolbar = (controls: ImageControls, snippet: Snippet<[ImageToolbar]>): ImageToolbar => {
+const createImageToolbar = (
+	controls: ImageControls,
+	snippet: Snippet<[ImageToolbar]>
+): ImageToolbar => {
 	const edytor = controls.edytor;
 	const block = () => {
 		const id = controls.box?.id;
@@ -70,14 +79,16 @@ const createImageToolbar = (controls: ImageControls, snippet: Snippet<[ImageTool
 		},
 		align: (a: ImageAlign) => {
 			const b = block();
-			if (b && imageAlignOf(b.data) !== a) b.edytor.patchData(b.id, [{ path: ['align'], value: a }]);
+			if (b && imageAlignOf(b.data) !== a)
+				b.edytor.patchData(b.id, [{ path: ['align'], value: a }]);
 		},
 		get alt() {
 			return imageAltOf(block()?.data);
 		},
 		setAlt: (alt: string) => {
 			const b = block();
-			if (b && imageAltOf(b.data) !== alt) b.edytor.patchData(b.id, [{ path: ['alt'], value: alt }]);
+			if (b && imageAltOf(b.data) !== alt)
+				b.edytor.patchData(b.id, [{ path: ['alt'], value: alt }]);
 		},
 		toggleAlt: () => {
 			controls.held = controls.held ? null : (controls.box?.id ?? null);
@@ -111,10 +122,13 @@ export const createImageToolbarPlugin =
 		onEdytorAttached: ({ node }) => {
 			const controls = imageControls.get(edytor);
 			if (!controls || controls.toolbar) return;
-			const bar = (controls.toolbar = createImageToolbar(controls, toolbar));
+			const bar = createImageToolbar(controls, toolbar);
+			controls.toolbar = bar;
 			return all(
 				onPressOutside(edytor, node.ownerDocument, ALT_CHROME, () => bar.closeAlt()),
-				() => (controls.toolbar = undefined)
+				() => {
+					controls.toolbar = undefined;
+				}
 			);
 		}
 	});

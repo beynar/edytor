@@ -212,7 +212,10 @@ export const createEquationEditor = (edytor: Edytor, renderer: EquationRenderer)
 					listen(
 						el,
 						'keydown',
-						keysOf({ Enter: (e) => !(e.shiftKey && display()) && close(), Escape: () => close() }, true)
+						keysOf(
+							{ Enter: (e) => !(e.shiftKey && display()) && close(), Escape: () => close() },
+							true
+						)
 					),
 					listen(el, 'focusout', panel.blurred)
 				);

@@ -1,4 +1,14 @@
-import { mkEl } from '$lib/utils/dom.js';
+export const mkEl = <K extends keyof HTMLElementTagNameMap = 'div'>(
+	doc: Document,
+	tag: K = 'div' as K,
+	css?: string,
+	attrs?: Record<string, string>
+): HTMLElementTagNameMap[K] => {
+	const el = doc.createElement(tag);
+	if (css) el.style.cssText = css;
+	if (attrs) for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+	return el;
+};
 import {
 	autoScrollFor,
 	dndState,

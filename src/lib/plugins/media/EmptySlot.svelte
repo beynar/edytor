@@ -3,7 +3,11 @@
 	import type { Block } from '$lib/block/block.svelte.js';
 	import type { Edytor } from '$lib/edytor.svelte.js';
 	import type { MediaKind } from './media.js';
-	import { createMediaEmptyController, type EmptyView, type MediaEmptyController } from './empty.svelte.js';
+	import {
+		createMediaEmptyController,
+		type EmptyView,
+		type MediaEmptyController
+	} from './empty.svelte.js';
 
 	/** Each view's empty-block markup (the first media empty plugin listed claims it). */
 	export const emptyHosts = new WeakMap<object, Snippet<[MediaEmptyController]>>();

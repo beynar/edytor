@@ -13,7 +13,8 @@ import { project, textSelection } from '$lib/session/selection.js';
 import { installSuggestions } from './suggestionsPlugin.js';
 import Ranges, { type MarkedRange } from '$lib/components/Ranges.svelte';
 import {
-	Suggestion,
+	createSuggestion,
+	type Suggestion,
 	type AnySuggestion,
 	type ResolvedAt,
 	type SharedSuggestion,
@@ -41,7 +42,9 @@ const sameList = (a?: readonly JSONBlock[], b?: readonly JSONBlock[]): boolean =
 };
 
 const same = (a: JSONBlock, b: JSONBlock): boolean =>
-	sameMeta(a, b) && jsonEquals(a.content ?? [], b.content ?? []) && sameList(a.children, b.children);
+	sameMeta(a, b) &&
+	jsonEquals(a.content ?? [], b.content ?? []) &&
+	sameList(a.children, b.children);
 
 const withIds = (block: JSONBlock, spec: BlockSpec): JSONBlock => ({
 	...block,
@@ -183,7 +186,8 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 							: prepare.insertInline(block, offset, run as InlineSpec)
 					);
 				}
-			else if (children) sync(put, children, now.children ?? [], () => ({ parent: block, index: 0 }));
+			else if (children)
+				sync(put, children, now.children ?? [], () => ({ parent: block, index: 0 }));
 			if (runs || children) {
 				const kept = children ?? old.children;
 				prev[p++] = { ...now, id: block, ...(kept ? { children: kept } : {}) };
@@ -229,12 +233,14 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 		options: SharedSuggestionOptions,
 		status: SuggestionStatus
 	): SharedInst => {
-		const s = new Suggestion(layer, at as ResolvedAt, kind, options, status) as SharedInst;
+		const s = createSuggestion(layer, at as ResolvedAt, kind, options, status) as SharedInst;
 		s.written = [];
 		const fallbackVia = options.via ?? 'ai';
 		const record = () => {
 			void edytor.suggestions.revision;
-			return part().records().find((r) => r.id === s.id);
+			return part()
+				.records()
+				.find((r) => r.id === s.id);
 		};
 		const ownChanges = () => changes().filter((c) => c.suggestion === s.id);
 		const { update, append } = s;
@@ -272,12 +278,17 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 	};
 
 	const colorOf = (id: string): string | undefined =>
-		edytor.document.attribution.actors.get(part().records().find((r) => r.id === id)?.by as string)
-			?.color;
+		edytor.document.attribution.actors.get(
+			part()
+				.records()
+				.find((r) => r.id === id)?.by as string
+		)?.color;
 
 	const marked = (id: string): string | undefined => {
 		void [edytor.suggestions.revision, edytor.valueRevision];
-		const kind = part().at(id).find((c) => c.kind !== 'insert' && c.kind !== 'delete')?.kind;
+		const kind = part()
+			.at(id)
+			.find((c) => c.kind !== 'insert' && c.kind !== 'delete')?.kind;
 		return kind && (MARKS[kind] ?? kind);
 	};
 
@@ -333,7 +344,13 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 					others
 						.set(
 							id,
-							makeShared(edytor.suggestions, null, '', { id }, 'ready') as unknown as SharedSuggestion
+							makeShared(
+								edytor.suggestions,
+								null,
+								'',
+								{ id },
+								'ready'
+							) as unknown as SharedSuggestion
 						)
 						.get(id)!
 			);

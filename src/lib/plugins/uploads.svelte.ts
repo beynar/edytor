@@ -48,12 +48,21 @@ const createFileUploads = (edytor: Edytor) => {
 		[...edytor.blocks].flatMap(([type, { upload }]) => (upload ? [{ type, ...upload }] : []));
 	const kindOf = (file: File): UploadKind | undefined => {
 		const ks = kinds();
-		return ks.find((k) => !k.fallback && k.accepts(file)) ?? ks.find((k) => k.fallback && k.accepts(file));
+		return (
+			ks.find((k) => !k.fallback && k.accepts(file)) ??
+			ks.find((k) => k.fallback && k.accepts(file))
+		);
 	};
 
 	const run = (id: string, kind: KindUpload, file: File) => {
 		const preview = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
-		uploads.set(id, { status: 'uploading', preview, name: file.name, size: file.size, progress: null });
+		uploads.set(id, {
+			status: 'uploading',
+			preview,
+			name: file.name,
+			size: file.size,
+			progress: null
+		});
 		return kind.send(file, {
 			progress: (fraction) => {
 				const u = uploads.get(id);
@@ -72,7 +81,10 @@ const createFileUploads = (edytor: Edytor) => {
 
 	const write = (id: string, data: Record<string, unknown>) => {
 		edytor.dispatcher.outside(() =>
-			edytor.patchData(id, Object.entries(data).map(([k, v]) => ({ path: [k], value: v })))
+			edytor.patchData(
+				id,
+				Object.entries(data).map(([k, v]) => ({ path: [k], value: v }))
+			)
 		);
 		if (edytor.dispatcher.last?.status === 'applied') uploads.delete(id);
 		else uploads.set(id, { status: 'landed', data });
@@ -107,7 +119,12 @@ const createFileUploads = (edytor: Edytor) => {
 		const target = at && edytor.idToBlock.get(at.block);
 		if (at && target)
 			edytor.dispatcher.run('insertFromDrop', () =>
-				placeNew(edytor, placed.map(({ kind, id }) => ({ id, type: kind.type })), target, at.position)
+				placeNew(
+					edytor,
+					placed.map(({ kind, id }) => ({ id, type: kind.type })),
+					target,
+					at.position
+				)
 			);
 		else edytor.dispatcher.run('insertFromPaste', () => pasteFlow(edytor, { lines }));
 		for (const { file, kind, id } of placed)

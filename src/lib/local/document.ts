@@ -852,7 +852,7 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 			cur.d = next;
 			if (id !== undefined) tx?.tm.add(id);
 		}
-		if (d.s) ([cur.p, cur.c, cur.k] = [d.s[0], [...d.s[1]], d.s[2]]);
+		if (d.s) [cur.p, cur.c, cur.k] = [d.s[0], [...d.s[1]], d.s[2]];
 		if (d.x) ((cur.x = [...d.x]), (cur.r = cur.n = undefined), id !== undefined && tx?.tc.add(id));
 		return cur;
 	};

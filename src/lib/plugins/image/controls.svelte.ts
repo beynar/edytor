@@ -52,7 +52,9 @@ export const createImageControls = (edytor: Edytor) => {
 
 	const selected = () => {
 		const v = edytor.selection.value;
-		return v.kind === 'blocks' && v.ids.length === 1 && edytor.facade.blockTypeOf(v.ids[0]!) === 'image'
+		return v.kind === 'blocks' &&
+			v.ids.length === 1 &&
+			edytor.facade.blockTypeOf(v.ids[0]!) === 'image'
 			? v.ids[0]!
 			: null;
 	};
@@ -146,8 +148,7 @@ export const createImageControls = (edytor: Edytor) => {
 			const id = target();
 			const b = id ? edytor.idToBlock.get(id) : undefined;
 			const r = layerBox(imageOf(b?.node), origin);
-			const next: ImageBox | null =
-				id && b && r ? { id, ...r, align: imageAlignOf(b.data) } : null;
+			const next: ImageBox | null = id && b && r ? { id, ...r, align: imageAlignOf(b.data) } : null;
 			return () => {
 				pin(host);
 				if (!sameValues(next, box)) box = next;

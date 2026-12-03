@@ -149,9 +149,12 @@
 	{@const type = block.type}
 	{@const url = safeWebUrl(block.data.url)}
 	{@const src = type === 'embed' || type === 'bookmark' ? url : safeMediaSrc(block.data.src)}
-	{@const player = type === 'embed' && block.handle ? embedSourceOf(url, providers(block.handle)) : null}
-	{@const pending = block.handle && !src ? fileUploads(block.handle.edytor)?.of(block.id) : undefined}
-	{@const uploading = !src && pending?.status === 'uploading' && !emptyHosts.has(block.handle!.edytor)}
+	{@const player =
+		type === 'embed' && block.handle ? embedSourceOf(url, providers(block.handle)) : null}
+	{@const pending =
+		block.handle && !src ? fileUploads(block.handle.edytor)?.of(block.id) : undefined}
+	{@const uploading =
+		!src && pending?.status === 'uploading' && !emptyHosts.has(block.handle!.edytor)}
 	{@const attr = player
 		? 'embed'
 		: url && type === 'embed'
@@ -177,32 +180,67 @@
 				style="display:block;width:100%;height:100%;border:0"
 			></iframe>
 		{:else if url && type === 'embed'}
-			<Control own={fallbackOf} initial={link} payload={{ block: block.handle, url, link: mediaLink() }} />
+			<Control
+				own={fallbackOf}
+				initial={link}
+				payload={{ block: block.handle, url, link: mediaLink() }}
+			/>
 		{:else if url && type === 'bookmark'}
 			<Control
 				own={cardOf}
 				initial={card}
-				payload={{ block: block.handle, url, ...previewData(block.data), link: mediaLink({ draggable: 'false' }) } as BookmarkCardPayload}
+				payload={{
+					block: block.handle,
+					url,
+					...previewData(block.data),
+					link: mediaLink({ draggable: 'false' })
+				} as BookmarkCardPayload}
 			/>
 		{:else if src && type === 'file'}
 			<Control
 				own={rowOf}
 				{initial}
-				payload={fileRow(block.handle, src, fileNameFor(block.data, src), typeof block.data.size === 'number' ? block.data.size : undefined)}
+				payload={fileRow(
+					block.handle,
+					src,
+					fileNameFor(block.data, src),
+					typeof block.data.size === 'number' ? block.data.size : undefined
+				)}
 			/>
 		{:else if uploading && pending}
 			{#if type === 'file' && pending.preview}
-				<Control own={rowOf} {initial} payload={fileRow(block.handle, pending.preview, pending.name, pending.size, pending.progress)} />
+				<Control
+					own={rowOf}
+					{initial}
+					payload={fileRow(
+						block.handle,
+						pending.preview,
+						pending.name,
+						pending.size,
+						pending.progress
+					)}
+				/>
 			{:else}
 				<UploadPreview upload={pending} />
 			{/if}
 		{:else if src && type === 'video'}
 			<!-- svelte-ignore a11y_media_has_caption -->
-			<video {src} controls preload="metadata" playsinline draggable="false" style="display:block;width:100%"></video>
+			<video
+				{src}
+				controls
+				preload="metadata"
+				playsinline
+				draggable="false"
+				style="display:block;width:100%"
+			></video>
 		{:else if src}
 			<audio {src} controls preload="metadata" style="display:block;width:100%"></audio>
 		{:else}
-			<EmptySlot block={block.handle} kind={type as MediaKind} viewOf={(edytor) => mediaView(edytor, type as MediaKind)} />
+			<EmptySlot
+				block={block.handle}
+				kind={type as MediaKind}
+				viewOf={(edytor) => mediaView(edytor, type as MediaKind)}
+			/>
 		{/if}
 	</div>
 	<!-- svelte-ignore a11y_figcaption_parent -->

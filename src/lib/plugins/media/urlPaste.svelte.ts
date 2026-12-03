@@ -67,8 +67,12 @@ const createUrlPasteController = (edytor: Edytor): UrlPasteController => {
 		const data = offer.data(cur.url);
 		if (!b?.isInTree || !b.convertible || !data) return;
 		const converted =
-			convertToKind(edytor, b, { value: { type: offer.type, data, content: [] }, replaces: false }, true) &&
-			edytor.idToBlock.get(b.id);
+			convertToKind(
+				edytor,
+				b,
+				{ value: { type: offer.type, data, content: [] }, replaces: false },
+				true
+			) && edytor.idToBlock.get(b.id);
 		if (converted) offer.created?.(converted, cur.url);
 	};
 	const line = () => {
@@ -139,7 +143,8 @@ const createUrlPasteController = (edytor: Edytor): UrlPasteController => {
 		set index(v) {
 			index = v;
 		},
-		option: (i: number): Attachment<HTMLElement> => optionAttachment(rowId(i), 'option', i === index),
+		option: (i: number): Attachment<HTMLElement> =>
+			optionAttachment(rowId(i), 'option', i === index),
 		anchor: virtualAnchor(
 			() => line()?.getBoundingClientRect(),
 			() => line()
@@ -165,7 +170,12 @@ const createUrlPasteController = (edytor: Edytor): UrlPasteController => {
 					close();
 			},
 			onEdytorAttached: ({ node }) => {
-				const offPress = onPressOutside(edytor, node.ownerDocument, '[data-edytor-url-paste-host]', close);
+				const offPress = onPressOutside(
+					edytor,
+					node.ownerDocument,
+					'[data-edytor-url-paste-host]',
+					close
+				);
 				const unmount = mountChrome(
 					edytor,
 					menu,

@@ -1,6 +1,5 @@
 import { untrack } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
-import type { Block } from '$lib/block/block.svelte.js';
 import type { Text } from '$lib/text/text.svelte.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import type { EditorCommand } from '$lib/plugins.js';
@@ -95,7 +94,11 @@ export const createSlashMenuController = (edytor: Edytor) => {
 		},
 		popupOf: (active) =>
 			addition
-				? { id: base.listId, haspopup: 'listbox', opener: { block: addition.block.id, control: 'add' } }
+				? {
+						id: base.listId,
+						haspopup: 'listbox',
+						opener: { block: addition.block.id, control: 'add' }
+					}
 				: { id: base.listId, haspopup: 'listbox', active },
 		queried: (q) => {
 			const n = commands().length;
@@ -165,7 +168,9 @@ export const createSlashMenuController = (edytor: Edytor) => {
 			listen(menu, 'focusin', (e: FocusEvent) => {
 				const t = e.target as HTMLElement;
 				if (!field || t === node) return;
-				const i = commands().findIndex((_, idx) => t.closest?.(`[id="${base.rowId(idx)}"]`) !== null);
+				const i = commands().findIndex(
+					(_, idx) => t.closest?.(`[id="${base.rowId(idx)}"]`) !== null
+				);
 				if (i !== -1) base.index = i;
 				node.focus({ preventScroll: true });
 			}),
@@ -178,7 +183,12 @@ export const createSlashMenuController = (edytor: Edytor) => {
 	};
 
 	return Object.defineProperties(base, {
-		addition: { get: () => addition, set: (v) => (addition = v) },
+		addition: {
+			get: () => addition,
+			set: (v) => {
+				addition = v;
+			}
+		},
 		commands: { get: commands },
 		keys: { value: keys },
 		offer: {

@@ -1,6 +1,7 @@
 import { draggable, setCustomNativeDragPreview } from '$lib/dnd/pragmatic.js';
 import { EDYTOR_BLOCK_DRAG_MIME } from '$lib/events/onDrop.js';
-import { mkEl, rect, styleOf } from '$lib/utils/dom.js';
+import { mkEl } from '$lib/dnd/pragmatic.js';
+import { rect, styleOf } from '$lib/utils/dom.js';
 
 const MAX_W = 600;
 const MAX_H = 300;
@@ -23,12 +24,14 @@ const LIVE = new Set([
 		.map((s) => `data-edytor-${s}`)
 ]);
 
-const BOX = 'paddingTop,paddingRight,paddingBottom,paddingLeft,marginTop,marginRight,marginBottom,marginLeft'.split(
-	','
-) as (keyof CSSStyleDeclaration)[];
-const TEXT = 'color,fontFamily,fontSize,fontStyle,fontWeight,lineHeight,letterSpacing,wordSpacing,direction,textAlign,whiteSpace,wordBreak,overflowWrap'.split(
-	','
-) as (keyof CSSStyleDeclaration)[];
+const BOX =
+	'paddingTop,paddingRight,paddingBottom,paddingLeft,marginTop,marginRight,marginBottom,marginLeft'.split(
+		','
+	) as (keyof CSSStyleDeclaration)[];
+const TEXT =
+	'color,fontFamily,fontSize,fontStyle,fontWeight,lineHeight,letterSpacing,wordSpacing,direction,textAlign,whiteSpace,wordBreak,overflowWrap'.split(
+		','
+	) as (keyof CSSStyleDeclaration)[];
 const RESET =
 	'display:block;position:static;width:auto;height:auto;min-width:0;min-height:0;max-width:none;max-height:none;margin:0;padding:0;border:0;outline:0;background:none;box-shadow:none;transform:none;filter:none;opacity:1;overflow:visible';
 
@@ -39,7 +42,9 @@ const cloneBlock = (node: HTMLElement) => {
 	bs.forEach((b, i) => {
 		const s = styleOf(b);
 		const c = cs[i];
-		if (s && c) for (const p of BOX) (c.style as unknown as Record<string, string>)[p as string] = s[p] as string;
+		if (s && c)
+			for (const p of BOX)
+				(c.style as unknown as Record<string, string>)[p as string] = s[p] as string;
 	});
 	for (const el of clone.querySelectorAll(VIEW_ONLY)) el.remove();
 	for (const el of [clone, ...clone.querySelectorAll('*')])
@@ -50,7 +55,11 @@ const cloneBlock = (node: HTMLElement) => {
 const themed = (root: HTMLElement, content: HTMLElement) => {
 	const doc = root.ownerDocument;
 	const classes = new Set<string>();
-	for (let up = root.parentElement; up && up !== doc.body && up !== doc.documentElement; up = up.parentElement)
+	for (
+		let up = root.parentElement;
+		up && up !== doc.body && up !== doc.documentElement;
+		up = up.parentElement
+	)
 		up.classList.forEach((n) => classes.add(n));
 	const scope = mkEl(doc, 'div', RESET);
 	scope.className = [...classes].join(' ');
@@ -58,7 +67,8 @@ const themed = (root: HTMLElement, content: HTMLElement) => {
 	shell.className = root.className;
 	const s = styleOf(root);
 	if (s) {
-		for (const p of TEXT) (shell.style as unknown as Record<string, string>)[p as string] = s[p] as string;
+		for (const p of TEXT)
+			(shell.style as unknown as Record<string, string>)[p as string] = s[p] as string;
 		for (let i = 0; i < s.length; i++) {
 			const n = s[i]!;
 			if (n.startsWith('--')) shell.style.setProperty(n, s.getPropertyValue(n));
@@ -81,12 +91,16 @@ export const dragPreview = (
 	const first = nodes[0] && rect(nodes[0]);
 	const dx = first ? pointer.clientX - first.left : 0;
 	const dy = first ? pointer.clientY - first.top : 0;
-	const own = columns ? columns.reduce((s, w) => s + w, 0) : Math.max(0, ...nodes.map((n) => rect(n).width));
+	const own = columns
+		? columns.reduce((s, w) => s + w, 0)
+		: Math.max(0, ...nodes.map((n) => rect(n).width));
 	const w = Math.min(own || MAX_W, MAX_W);
 	const list = mkEl(
 		doc,
 		'div',
-		columns ? `display:grid;grid-template-columns:${columns.map((c) => `${c}px`).join(' ')}` : undefined
+		columns
+			? `display:grid;grid-template-columns:${columns.map((c) => `${c}px`).join(' ')}`
+			: undefined
 	);
 	let shown = 0;
 	for (const n of nodes) {
@@ -96,15 +110,28 @@ export const dragPreview = (
 		list.append(c);
 		shown += rect(n).height;
 	}
-	const scaled = mkEl(doc, 'div', `width:${w}px;transform:scale(${SCALE});transform-origin:top left`);
+	const scaled = mkEl(
+		doc,
+		'div',
+		`width:${w}px;transform:scale(${SCALE});transform-origin:top left`
+	);
 	scaled.append(themed(root, list));
-	const box = mkEl(doc, 'div', `position:relative;width:${w * SCALE}px;max-height:${MAX_H}px;overflow:hidden`);
+	const box = mkEl(
+		doc,
+		'div',
+		`position:relative;width:${w * SCALE}px;max-height:${MAX_H}px;overflow:hidden`
+	);
 	box.append(scaled);
 	const element = mkEl(
 		doc,
 		'div',
 		`width:max-content;padding-left:${Math.max(0, -dx)}px;padding-top:${Math.max(0, -dy)}px;pointer-events:none`,
-		{ 'data-edytor-drag-preview': 'true', 'data-count': String(nodes.length), 'aria-hidden': 'true', inert: '' }
+		{
+			'data-edytor-drag-preview': 'true',
+			'data-count': String(nodes.length),
+			'aria-hidden': 'true',
+			inert: ''
+		}
 	);
 	element.append(box);
 	return {
@@ -145,7 +172,8 @@ export const dragSource = (
 		canDrag,
 		getInitialData: data,
 		getInitialDataForExternal: () => ({ [EDYTOR_BLOCK_DRAG_MIME]: id() }),
-		onGenerateDragPreview: ({ nativeSetDragImage, location }) => begin(location.current.input, nativeSetDragImage),
+		onGenerateDragPreview: ({ nativeSetDragImage, location }) =>
+			begin(location.current.input, nativeSetDragImage),
 		onDragStart: start,
 		onDrop: ({ location }) => queueMicrotask(() => end(location.current.dropTargets.length > 0))
 	});

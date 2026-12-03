@@ -258,7 +258,9 @@ export const createToolbarController = (edytor: Edytor) => {
 			linkUrl = v;
 		},
 		get marks() {
-			return [...edytor.marks].flatMap(([mark, { toolbar }]) => (toolbar ? [{ mark, ...toolbar }] : []));
+			return [...edytor.marks].flatMap(([mark, { toolbar }]) =>
+				toolbar ? [{ mark, ...toolbar }] : []
+			);
 		},
 		isActive: (mark: string) => {
 			const runs = selectedTextSpans(edytor)
@@ -333,7 +335,9 @@ export const createToolbarController = (edytor: Edytor) => {
 		},
 		setColor: (mark: 'color' | 'highlight', value: string | null) => {
 			panel = null;
-			runWithSelection(() => (value ? ops.setMarkValueAtRange(mark, value) : ops.removeMarkAtRange(mark)));
+			runWithSelection(() =>
+				value ? ops.setMarkValueAtRange(mark, value) : ops.removeMarkAtRange(mark)
+			);
 		},
 		toggleMark: (mark: string) => {
 			const run = edytor.marks.get(mark)?.toolbar?.run;

@@ -30,26 +30,26 @@ export type Popup = {
 
 let views = 0;
 
-export class Popups {
-	/** Page-unique: two views on a page never share an id. */
-	readonly #prefix = `edytor-${++views}`;
-	#open = $state.raw<ReadonlyArray<readonly [owner: string, popup: Popup]>>([]);
+export type Popups = {
+	idOf: (name: string) => string;
+	set: (owner: string, popup: Popup | null) => void;
+	readonly current: Popup | undefined;
+	openedBy: (block: string, control: PopupOpener['control']) => Popup | undefined;
+};
 
-	/** This view's element id for `name` (any string: what an IDREF cannot hold is replaced). */
-	idOf = (name: string) => `${this.#prefix}-${name.replace(/[^\w-]/g, '_')}`;
-
-	/** Publish `owner`'s popup, or withdraw it with `null`. */
-	set = (owner: string, popup: Popup | null) => {
-		const rest = untrack(() => this.#open).filter(([name]) => name !== owner);
-		this.#open = popup ? [...rest, [owner, popup]] : rest;
+export const createPopups = (): Popups => {
+	const prefix = `edytor-${++views}`;
+	let open = $state.raw<ReadonlyArray<readonly [owner: string, popup: Popup]>>([]);
+	return {
+		idOf: (name) => `${prefix}-${name.replace(/[^\w-]/g, '_')}`,
+		set(owner, popup) {
+			const rest = untrack(() => open).filter(([name]) => name !== owner);
+			open = popup ? [...rest, [owner, popup]] : rest;
+		},
+		get current() {
+			return open.at(-1)?.[1];
+		},
+		openedBy: (block, control) =>
+			open.find(([, { opener }]) => opener?.block === block && opener.control === control)?.[1]
 	};
-
-	/** The newest popup open, if any (reactive). */
-	get current(): Popup | undefined {
-		return this.#open.at(-1)?.[1];
-	}
-
-	/** The popup the handle `control` of `block` opened, if one is open (reactive). */
-	openedBy = (block: string, control: PopupOpener['control']): Popup | undefined =>
-		this.#open.find(([, { opener }]) => opener?.block === block && opener.control === control)?.[1];
-}
+};

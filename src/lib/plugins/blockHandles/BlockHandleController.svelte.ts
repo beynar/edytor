@@ -29,7 +29,8 @@ import type { Popup, PopupOpener } from '$lib/surface/popups.svelte.js';
 import { dragSource, ghost } from './dragPreview.js';
 import { createDropSession, SLOP_X, SLOP_Y, type Drag, type Input } from '$lib/dnd/placement.js';
 import { getOwnRowBottom, ownRow, type DropPlacement } from '$lib/dnd/geometry.js';
-import { BLOCK_SEL, rect, setAttr, stopEv } from '$lib/utils/dom.js';
+import { attribute } from '../chrome.js';
+import { BLOCK_SEL, rect, stopEv } from '$lib/utils/dom.js';
 import { all, listen } from '$lib/utils/listen.js';
 import type { Attachment } from 'svelte/attachments';
 
@@ -106,9 +107,9 @@ export const createBlockHandleController = (
 	const opener = (node: HTMLElement, block: Block, control: PopupOpener['control']) => {
 		$effect(() => {
 			const popup = opened(block, control);
-			setAttr(node, 'aria-expanded', popup ? 'true' : undefined);
-			setAttr(node, 'aria-controls', popup?.id);
-			setAttr(node, 'aria-haspopup', popup?.haspopup);
+			attribute(node, 'aria-expanded', popup ? 'true' : undefined);
+			attribute(node, 'aria-controls', popup?.id);
+			attribute(node, 'aria-haspopup', popup?.haspopup);
 		});
 	};
 
@@ -143,7 +144,10 @@ export const createBlockHandleController = (
 
 	const dragOf = (source: Block): Drag => {
 		const g = moving(source);
-		return { group: g, fits: ({ target, position }) => edytor.canMove({ blocks: g, target, position }) };
+		return {
+			group: g,
+			fits: ({ target, position }) => edytor.canMove({ blocks: g, target, position })
+		};
 	};
 
 	const getDragSource = (data: Record<string, unknown>) =>
@@ -151,14 +155,22 @@ export const createBlockHandleController = (
 			? null
 			: (edytor.idToBlock.get(data.blockId) ?? null);
 
-	const placementOf = (record: DropTargetRecord, source: Block, input: Input): DropPlacement | null | false => {
+	const placementOf = (
+		record: DropTargetRecord,
+		source: Block,
+		input: Input
+	): DropPlacement | null | false => {
 		const d = dragOf(source);
 		if (record.data[MARGIN]) return drop.margin(d, input) ?? false;
 		const row = edytor.idToBlock.get(record.data[ROW] as string);
 		return row?.node ? drop.at(d, row, input, Boolean(record.data[BEFORE])) : null;
 	};
 
-	const showIndicator = (node: HTMLElement, location: DragLocation, data: Record<string, unknown>) => {
+	const showIndicator = (
+		node: HTMLElement,
+		location: DragLocation,
+		data: Record<string, unknown>
+	) => {
 		const [current] = location.current.dropTargets;
 		if (current?.element !== node) return;
 		const source = getDragSource(data);
@@ -188,7 +200,8 @@ export const createBlockHandleController = (
 			},
 			getIsSticky: ({ source, input }) => {
 				const active = drop.target;
-				if (!target || !getDragSource(source.data) || !active || !node.contains(active)) return false;
+				if (!target || !getDragSource(source.data) || !active || !node.contains(active))
+					return false;
 				const r = rect(node);
 				return (
 					input.clientX >= r.left - SLOP_X &&
@@ -196,7 +209,11 @@ export const createBlockHandleController = (
 					input.clientY >= r.top - SLOP_Y &&
 					(input.clientY <= r.bottom + SLOP_Y || endsDocument(target)) &&
 					!drop.overOtherColumn(target, input.clientX) &&
-					!overOtherRow(node, input, (over) => !edytor.idToBlock.get(over.dataset.edytorId ?? '')?.isContainer)
+					!overOtherRow(
+						node,
+						input,
+						(over) => !edytor.idToBlock.get(over.dataset.edytorId ?? '')?.isContainer
+					)
 				);
 			},
 			onDragEnter: show,
@@ -281,7 +298,8 @@ export const createBlockHandleController = (
 							: edytor.idToBlock.get(
 									edytor.insertBlocks(siblingSlot(block, !above), [{ type }]).ids[0] ?? ''
 								);
-						if (target && column) edytor.move({ blocks: [target], target: block, position: 'right' });
+						if (target && column)
+							edytor.move({ blocks: [target], target: block, position: 'right' });
 						if (target?.firstText) dispatcher.caretIn(target.firstText, 0);
 						if (!target || !then) return;
 						const [added, before] = [facade.version, dispatcher.last];
@@ -330,7 +348,12 @@ export const createBlockHandleController = (
 				handle = element.closest<HTMLElement>('[data-edytor-block-handle-host]') ?? element;
 				group = dragBlocks(block);
 				const root = edytor.node;
-				ghost(setImage, root, group.flatMap((m) => (m.node ? [m.node] : [])), pointer);
+				ghost(
+					setImage,
+					root,
+					group.flatMap((m) => (m.node ? [m.node] : [])),
+					pointer
+				);
 				for (const [node, target] of targets) registerDropTarget(node, target);
 				registerDropTarget(element.ownerDocument.body, null);
 				scrolling?.();

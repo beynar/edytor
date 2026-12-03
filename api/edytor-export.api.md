@@ -159,7 +159,7 @@ declare const bundledForms: {
         };
         link: {
             tag: string;
-            attributes: (mark: {
+            attributes: (m: {
                 href?: unknown;
                 target?: string;
             }) => {
@@ -180,14 +180,14 @@ declare const bundledForms: {
         };
         color: {
             tag: string;
-            attributes: (value: unknown) => {
+            attributes: (v: unknown) => {
                 style: string | undefined;
             };
             parse: (el: HTMLElement) => string | undefined;
         };
         highlight: {
             tag: string;
-            attributes: (value: unknown) => {
+            attributes: (v: unknown) => {
                 style: string | undefined;
             };
             parse: (el: HTMLElement) => string | undefined;
@@ -224,7 +224,7 @@ declare const columnsForms: () => Rows;
 
 ```ts
 // export/forms.d.ts
-declare const equationForms: (mathml?: MathML) => {
+declare const equationForms: (m?: MathML) => {
     blocks: {
         equation: {
             lines?: boolean;
@@ -291,7 +291,7 @@ declare const mdxComponent: (name: string, data?: Record<string, SerializableCon
 
 ```ts
 // export/forms.d.ts
-declare const mediaForms: (providers?: readonly EmbedProvider[]) => Rows;
+declare const mediaForms: (ps?: readonly EmbedProvider[]) => Rows;
 ```
 
 ### mentionForms
@@ -305,7 +305,7 @@ declare const mentionForms: (kind?: string, char?: string) => AtomForms;
 
 ```ts
 // export/forms.d.ts
-declare const pageForms: (options?: PagePluginOptions, untitled?: string) => Rows;
+declare const pageForms: (o?: PagePluginOptions, u?: string) => Rows;
 ```
 
 ### pageLinkForms
@@ -319,7 +319,7 @@ declare const pageLinkForms: () => AtomForms;
 
 ```ts
 // export/forms.d.ts
-declare const richTextForms: (callout: (data: Data) => string) => Rows;
+declare const richTextForms: (callout: (d: Data) => string) => Rows;
 ```
 
 ### richTextMarkForms
@@ -348,7 +348,7 @@ declare const richTextMarkForms: {
     };
     link: {
         tag: string;
-        attributes: (mark: {
+        attributes: (m: {
             href?: unknown;
             target?: string;
         }) => {
@@ -369,14 +369,14 @@ declare const richTextMarkForms: {
     };
     color: {
         tag: string;
-        attributes: (value: unknown) => {
+        attributes: (v: unknown) => {
             style: string | undefined;
         };
         parse: (el: HTMLElement) => string | undefined;
     };
     highlight: {
         tag: string;
-        attributes: (value: unknown) => {
+        attributes: (v: unknown) => {
             style: string | undefined;
         };
         parse: (el: HTMLElement) => string | undefined;
@@ -2691,17 +2691,14 @@ export type EdytorSelection = {
 #### session/announcer.svelte.d.ts#Announcer
 
 ```ts
-export declare class Announcer {
-    #private;
-    private edytor;
-    message: string;
-    serial: number;
-    constructor(edytor: Edytor);
+export type Announcer = {
+    readonly message: string;
+    readonly serial: number;
     say: (message: string) => void;
     what: (blocks: readonly Block[]) => string;
     moved: (request: BlockMoveRequest, moved: readonly Block[]) => void;
     deleted: (what: string) => void;
-}
+};
 ```
 
 #### session/commands.d.ts#CommandResult
@@ -3048,24 +3045,22 @@ export interface SharedSuggestion extends Omit<Suggestion, 'shared' | 'at'> {
 #### session/suggestions.svelte.d.ts#Suggestion
 
 ```ts
-export declare class Suggestion {
-    #private;
+export type Suggestion = {
     readonly id: string;
     readonly at: ResolvedAt;
     readonly label: string | undefined;
     readonly shared: false;
-    constructor(layer: Suggestions, at: ResolvedAt, kind: string, options: SuggestionOptions, status: SuggestionStatus);
-    get content(): readonly JSONBlock[];
-    get status(): SuggestionStatus;
-    get retryable(): boolean;
-    get live(): boolean;
+    readonly content: readonly JSONBlock[];
+    readonly status: SuggestionStatus;
+    readonly retryable: boolean;
+    readonly live: boolean;
     update: (content: SuggestionContent) => void;
     append: (text: string) => void;
     done: () => void;
     accept: () => OpResult;
     discard: () => void;
     retry: () => void;
-}
+};
 ```
 
 #### session/suggestions.svelte.d.ts#SuggestionAt
@@ -3119,19 +3114,18 @@ export type SuggestionStatus = 'streaming' | 'ready';
 #### session/suggestions.svelte.d.ts#Suggestions
 
 ```ts
-export declare class Suggestions {
-    #private;
+export type Suggestions = {
     readonly edytor: Edytor;
     revision: number;
-    get list(): readonly AnySuggestion[];
-    get latest(): Suggestion | undefined;
+    readonly list: readonly AnySuggestion[];
+    readonly latest: Suggestion | undefined;
     get: (id: string) => AnySuggestion | undefined;
     add: (at: SuggestionAt, content?: SuggestionContent, options?: SuggestionOptions) => Suggestion;
     clear: () => void;
     prune: () => void;
     at: (id: BlockId) => SuggestionsAt;
     accept: (suggestion: Suggestion) => OpResult;
-}
+};
 ```
 
 #### session/suggestions.svelte.d.ts#SuggestionsAt
@@ -3258,13 +3252,12 @@ export type PopupOpener = {
 #### surface/popups.svelte.d.ts#Popups
 
 ```ts
-export declare class Popups {
-    #private;
+export type Popups = {
     idOf: (name: string) => string;
     set: (owner: string, popup: Popup | null) => void;
-    get current(): Popup | undefined;
-    openedBy: (block: string, control: PopupOpener["control"]) => Popup | undefined;
-}
+    readonly current: Popup | undefined;
+    openedBy: (block: string, control: PopupOpener['control']) => Popup | undefined;
+};
 ```
 
 #### text/text.svelte.d.ts#Text

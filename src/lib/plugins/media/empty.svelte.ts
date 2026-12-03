@@ -29,7 +29,8 @@ export const createMediaEmptyController = (
 	let draft = $state('');
 	let failed = $state<MediaEmptyFailure | null>(null);
 
-	const pending = (): FileUpload | undefined => (block ? fileUploads(block.edytor)?.of(block.id) : undefined);
+	const pending = (): FileUpload | undefined =>
+		block ? fileUploads(block.edytor)?.of(block.id) : undefined;
 	const canUpload = () => Boolean(block && fileUploads(block.edytor) && block.definition.upload);
 	const store = (value: string, file?: File): MediaEmptyFailure | null =>
 		block && view ? view.store(block, value, file) : 'invalid';
@@ -95,7 +96,8 @@ export const createMediaEmptyController = (
 			});
 			if (!stored) failed = 'upload';
 		},
-		field: ((node) => listen(node, 'keydown', keysOf({ Enter: () => embed() }))) as Attachment<HTMLInputElement>
+		field: ((node) =>
+			listen(node, 'keydown', keysOf({ Enter: () => embed() }))) as Attachment<HTMLInputElement>
 	};
 };
 

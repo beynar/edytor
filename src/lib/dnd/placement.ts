@@ -2,7 +2,8 @@ import type { Block } from '$lib/block/block.svelte.js';
 import type { BlockMovePosition } from '$lib/session/moves.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import { HIDDEN, hidden } from '$lib/selection/visibility.js';
-import { BLOCK_SEL, mkEl, rect, styleOf } from '$lib/utils/dom.js';
+import { BLOCK_SEL, rect, styleOf } from '$lib/utils/dom.js';
+import { mkEl } from './pragmatic.js';
 import {
 	cssVar,
 	dropReach,
@@ -255,7 +256,12 @@ export const createDropSession = (
 			const width = w && rect(w).width;
 			if (width === undefined || stacks(width)) return;
 			let cur = row;
-			while (cur.parent && !cur.parent.isRoot && cur.parent.isContainer && !f.isLayoutItem(cur.parent.id))
+			while (
+				cur.parent &&
+				!cur.parent.isRoot &&
+				cur.parent.isContainer &&
+				!f.isLayoutItem(cur.parent.id)
+			)
 				cur = cur.parent;
 			const par = cur.parent;
 			const level = !par || par.isRoot || f.isLayoutItem(par.id);
@@ -263,7 +269,10 @@ export const createDropSession = (
 			const inside = root ? gutterOf(root, handle()).start : r.left;
 			if (band === 'right' || (!band && x >= r.right - Math.max(32, r.width * 0.15)))
 				p = { target: row, node: row.node, position: 'right' };
-			else if (level && (band === 'left' || (!band && x < r.left && x >= r.left - SLOP_X && x >= inside)))
+			else if (
+				level &&
+				(band === 'left' || (!band && x < r.left && x >= r.left - SLOP_X && x >= inside))
+			)
 				p = { target: row, node: row.node, position: 'left' };
 		}
 		if (!p) return;
@@ -296,7 +305,12 @@ export const createDropSession = (
 		return { before, after: nests ? [...inside, ...after] : [...after, ...inside] };
 	};
 
-	const at = (drag: Drag, row: Block, input: Input, before: boolean): DropPlacement | null | false => {
+	const at = (
+		drag: Drag,
+		row: Block,
+		input: Input,
+		before: boolean
+	): DropPlacement | null | false => {
 		const aside = beside(drag, row, input);
 		if (aside !== undefined) return aside ?? false;
 		const z = zones(drag, row, input);
@@ -361,17 +375,26 @@ export const createDropSession = (
 		}
 		if (facade.isLayout(row.id) || !row.node) return stay;
 		if (band) {
-			const aside = beside(drag, row, { clientX: right ? Infinity : -Infinity, clientY: y }, zone.side);
+			const aside = beside(
+				drag,
+				row,
+				{ clientX: right ? Infinity : -Infinity, clientY: y },
+				zone.side
+			);
 			if (aside !== undefined) return aside ?? undefined;
 		}
 		const r = ownRow(row.node);
 		const halves = (b: Block, inp: Input, rc: DOMRect, plain = false) => {
 			const z = zones(drag, b, inp);
 			const f = (h: DropPlacement[]) => (plain ? h.filter((p) => p.position !== 'inside') : h);
-			return inp.clientY < rc.top + rc.height / 2 ? [f(z.before), f(z.after)] : [f(z.after), f(z.before)];
+			return inp.clientY < rc.top + rc.height / 2
+				? [f(z.before), f(z.after)]
+				: [f(z.after), f(z.before)];
 		};
 		if (right)
-			return pickOf(drag, halves(row, { clientX: Math.min(x, r.right - 1), clientY: y }, r)) ?? undefined;
+			return (
+				pickOf(drag, halves(row, { clientX: Math.min(x, r.right - 1), clientY: y }, r)) ?? undefined
+			);
 		let h = halves(row, { clientX: x, clientY: y }, r, true);
 		for (
 			let cur = row.parent;
@@ -427,11 +450,20 @@ export const createDropSession = (
 
 export type DropSession = ReturnType<typeof createDropSession>;
 
-const nestParentOf = (edytor: Edytor, group: readonly Block[], { target, position }: DropPlacement) => {
+const nestParentOf = (
+	edytor: Edytor,
+	group: readonly Block[],
+	{ target, position }: DropPlacement
+) => {
 	if (isBeside(position)) return null;
 	const p =
 		position === 'inside'
-			? (edytor.idToBlock.get(edytor.facade.nestParent(group.map((b) => b.id), target.id)) ?? target)
+			? (edytor.idToBlock.get(
+					edytor.facade.nestParent(
+						group.map((b) => b.id),
+						target.id
+					)
+				) ?? target)
 			: target.parent;
 	if (!p?.node || p.isRoot || p.isContainer) return null;
 	return position !== 'inside' && group.every((b) => b.parent === p) ? null : p;

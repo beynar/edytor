@@ -3,7 +3,7 @@ import type { Edytor } from '$lib/edytor.svelte.js';
 import type { Plugin } from '$lib/plugins.js';
 import { branded } from '../brand.js';
 import {
-	Suggestions,
+	createSuggestions,
 	type AnySuggestion,
 	type SuggestionRange
 } from '$lib/session/suggestions.svelte.js';
@@ -40,8 +40,8 @@ const mounted = new WeakSet<Edytor>();
 
 /** @internal Install `Suggestions` on `edytor` once (idempotent). */
 export const installSuggestions = (edytor: Edytor) => {
-	if (!(edytor.suggestions instanceof Suggestions)) {
-		const s = new Suggestions(edytor);
+	if (!edytor.suggestions.previewComponent) {
+		const s = createSuggestions(edytor);
 		s.previewComponent = SuggestionPreview;
 		edytor.suggestions = s;
 	}

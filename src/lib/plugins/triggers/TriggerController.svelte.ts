@@ -193,7 +193,8 @@ export const createTextTrigger = (
 		getRange,
 		replaceTrigger,
 		close,
-		option: (i: number): Attachment<HTMLElement> => optionAttachment(rowId(i), 'option', i === index),
+		option: (i: number): Attachment<HTMLElement> =>
+			optionAttachment(rowId(i), 'option', i === index),
 		move: (step: number) => {
 			const c = hooks.count();
 			if (c) index = (index + step + c) % c;
@@ -310,8 +311,18 @@ export const createTriggerMenuController = <T = unknown>(
 
 	return Object.defineProperties(base, {
 		trigger: { value: trigger },
-		items: { get: () => items, set: (v) => (items = v) },
-		loading: { get: () => loading, set: (v) => (loading = v) },
+		items: {
+			get: () => items,
+			set: (v) => {
+				items = v;
+			}
+		},
+		loading: {
+			get: () => loading,
+			set: (v) => {
+				loading = v;
+			}
+		},
 		labelOf: { value: labelOf },
 		keyOf: { value: keyOf },
 		pickSelected: { value: pickSelected },

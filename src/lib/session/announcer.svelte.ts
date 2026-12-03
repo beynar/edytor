@@ -22,39 +22,37 @@ const MOVED = {
 	to: 'moved'
 } as const;
 
-export class Announcer {
-	/** The last announcement. */
-	message = $state('');
-	/** Bumped by each announcement: the live region renders it as a new node. */
-	serial = $state(0);
+export type Announcer = {
+	readonly message: string;
+	readonly serial: number;
+	say: (message: string) => void;
+	what: (blocks: readonly Block[]) => string;
+	moved: (request: BlockMoveRequest, moved: readonly Block[]) => void;
+	deleted: (what: string) => void;
+};
 
-	constructor(private edytor: Edytor) {}
-
-	get #labels() {
-		return labelsOf(this.edytor, 'editor', editorEnglish);
-	}
-
-	/** Announce `message` (politely: after what the screen reader is saying). */
-	say = (message: string) => {
-		this.message = message;
-		this.serial++;
+export const createAnnouncer = (edytor: Edytor): Announcer => {
+	let message = $state('');
+	let serial = $state(0);
+	const labels = () => labelsOf(edytor, 'editor', editorEnglish);
+	const say = (m: string) => ((message = m), serial++);
+	const what = (blocks: readonly Block[]) => {
+		const l = labels();
+		return blocks.length === 1 ? l.block(kindLabel(edytor, blocks[0])) : l.blocks(blocks.length);
 	};
-
-	/** `blocks` (one or several) as words: a kind's label for one, a count for several. */
-	what = (blocks: readonly Block[]) => {
-		const labels = this.#labels;
-		return blocks.length === 1
-			? labels.block(kindLabel(this.edytor, blocks[0]))
-			: labels.blocks(blocks.length);
+	return {
+		get message() {
+			return message;
+		},
+		get serial() {
+			return serial;
+		},
+		say,
+		what,
+		moved(request, moved) {
+			if (moved.length)
+				say(labels()[MOVED['direction' in request ? request.direction : 'to']](what(moved)));
+		},
+		deleted: (w) => say(labels().deleted(w))
 	};
-
-	/** `request`'s blocks moved (`moveBlocks` answered them). */
-	moved = (request: BlockMoveRequest, moved: readonly Block[]) => {
-		if (!moved.length) return;
-		const said = MOVED['direction' in request ? request.direction : 'to'];
-		this.say(this.#labels[said](this.what(moved)));
-	};
-
-	/** Blocks were deleted: `what` names them, read before they went. */
-	deleted = (what: string) => this.say(this.#labels.deleted(what));
-}
+};

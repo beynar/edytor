@@ -40,17 +40,14 @@ export type AnchorAffinity = 'left' | 'right';
 
 ```ts
 // session/announcer.svelte.d.ts
-export declare class Announcer {
-    #private;
-    private edytor;
-    message: string;
-    serial: number;
-    constructor(edytor: Edytor);
+export type Announcer = {
+    readonly message: string;
+    readonly serial: number;
     say: (message: string) => void;
     what: (blocks: readonly Block[]) => string;
     moved: (request: BlockMoveRequest, moved: readonly Block[]) => void;
     deleted: (what: string) => void;
-}
+};
 ```
 
 ### AnySuggestion
@@ -74,7 +71,7 @@ export type AttributionActor = {
 ### AudioPluginOptions
 
 ```ts
-// plugins/media/AudioPlugin.svelte.d.ts
+// plugins/media/plugins.d.ts
 export type AudioPluginOptions = {
     upload?: Uploader;
 };
@@ -315,38 +312,7 @@ export type BlockElement = string | {
 
 ```ts
 // plugins/blockHandles/BlockHandleController.svelte.d.ts
-export declare class BlockHandleController {
-    #private;
-    private edytor;
-    private options;
-    private readonly owner;
-    private readonly targets;
-    private readonly registered;
-    dragging: string | null;
-    private scrolling;
-    private group;
-    private readonly indicator;
-    private readonly drop;
-    private held;
-    private handle;
-    private gripped;
-    constructor(edytor: Edytor, options?: BlockHandleControllerOptions);
-    get readonly(): boolean;
-    get draggable(): boolean;
-    labelOf: (block: Block) => string;
-    opened: (block: Block, control: PopupOpener["control"]) => Popup | undefined;
-    grip: (block: Block) => Attachment<HTMLElement>;
-    plus: (block: Block) => Attachment<HTMLElement>;
-    addsColumn(block: Block): boolean;
-    addBlock(block: Block, alt?: boolean, anchor?: HTMLElement | null): void;
-    registerHandle(element: HTMLElement, block: Block): () => void;
-    addDropTarget(node: HTMLElement, target: Block): () => void;
-    private moving;
-    private covered;
-    dragBlocks(source: Block): Block[];
-    private select;
-    private placement;
-}
+export type BlockHandleController = ReturnType<typeof createBlockHandleController>;
 ```
 
 ### BlockHandleSnippetPayload
@@ -417,53 +383,7 @@ export type BlockMenuColor = {
 
 ```ts
 // plugins/blockMenu/BlockMenuController.svelte.d.ts
-export declare class BlockMenuController {
-    #private;
-    private edytor;
-    private options;
-    block: Block | null;
-    blocks: Block[];
-    anchor: HTMLElement | null;
-    query: string;
-    index: number;
-    flyout: false | "color" | "turn";
-    flyoutIndex: number;
-    constructor(edytor: Edytor, options?: BlockMenuOptions);
-    get isOpen(): boolean;
-    get readonly(): boolean;
-    get menuId(): string;
-    get flyoutId(): string;
-    rowId: (row: BlockMenuAction | KindRow | BlockMenuColor, flyout?: boolean) => string;
-    popup: Attachment<HTMLElement>;
-    flyoutMenu: Attachment<HTMLElement>;
-    keys: Attachment<HTMLElement>;
-    option: (index: number, flyout?: boolean) => Attachment<HTMLElement>;
-    search(query: string): void;
-    get members(): Block[];
-    get kinds(): KindRow[];
-    get colorable(): Block[];
-    get colors(): BlockMenuColor[];
-    isCurrentColor: (row: BlockMenuColor) => boolean;
-    get flyoutRows(): Array<KindRow | BlockMenuColor>;
-    get currentKind(): KindRow | undefined;
-    get actions(): BlockMenuAction[];
-    get matchingColors(): BlockMenuColor[];
-    get rows(): Array<BlockMenuAction | KindRow | BlockMenuColor>;
-    open(block: Block, anchor: HTMLElement): void;
-    close(restoreCaret?: boolean): void;
-    move(direction: 'up' | 'down'): void;
-    turnInto(kind: KindRow): void;
-    paint(row: BlockMenuColor): void;
-    duplicate(blocks: Block[], select: boolean): void;
-    remove(): void;
-    get linked(): Block | undefined;
-    copyLink(): Promise<void>;
-    run(row: BlockMenuAction | KindRow | BlockMenuColor | undefined): void;
-    openFlyout(which?: 'turn' | 'color'): void;
-    private restore;
-    private caret;
-    private focus;
-}
+export type BlockMenuController = ReturnType<typeof createBlockMenuController>;
 ```
 
 ### BlockMenuLabels
@@ -598,7 +518,7 @@ export type BookmarkCardPayload = {
 ### BookmarkPluginOptions
 
 ```ts
-// plugins/media/BookmarkPlugin.svelte.d.ts
+// plugins/media/plugins.d.ts
 export type BookmarkPluginOptions = {
     unfurl?: (url: string) => Promise<BookmarkPreview | null | undefined>;
     menu?: Snippet<[
@@ -613,7 +533,7 @@ export type BookmarkPluginOptions = {
 ### BookmarkPreview
 
 ```ts
-// plugins/media/BookmarkPlugin.svelte.d.ts
+// plugins/media/plugins.d.ts
 export type BookmarkPreview = {
     title?: string;
     description?: string;
@@ -655,26 +575,7 @@ export type CalloutIconPayload = {
 
 ```ts
 // plugins/richtext/calloutIcons.svelte.d.ts
-export declare class CalloutIconPicker extends ChromeList {
-    #private;
-    readonly icons: readonly string[];
-    target: string | null;
-    readonly columns = 8;
-    constructor(edytor: Edytor, icons?: readonly string[]);
-    get anchor(): import("../chrome.js").ChromeAnchor;
-    get isOpen(): boolean;
-    get block(): Block | undefined;
-    get current(): string | undefined;
-    protected get count(): number;
-    toggle: (block: Block) => void;
-    open: (block: Block) => void;
-    close: (keys?: boolean) => void;
-    set: (icon: string) => void;
-    remove: () => void;
-    pick: (index: number) => void;
-    option(index: number): Attachment<HTMLElement>;
-    keys: Attachment<HTMLElement>;
-}
+export type CalloutIconPicker = ReturnType<typeof createCalloutIconPicker>;
 ```
 
 ### CalloutIconsOptions
@@ -752,19 +653,7 @@ export type ChromeAnchor = {
 
 ```ts
 // plugins/code/header.svelte.d.ts
-export declare class CodeHeader {
-    #private;
-    copied: boolean;
-    get block(): Block | undefined;
-    get language(): string;
-    get label(): string;
-    get readonly(): boolean;
-    get editable(): boolean;
-    get expanded(): boolean;
-    toggle: (keys?: boolean) => void;
-    copy: () => Promise<void>;
-    button: Attachment<HTMLElement>;
-}
+export type CodeHeader = ReturnType<typeof createCodeHeader>;
 ```
 
 ### CodeLabels
@@ -1158,43 +1047,7 @@ export type CommentsClientOptions = {
 
 ```ts
 // plugins/comments/CommentsController.svelte.d.ts
-export declare class CommentsController {
-    #private;
-    private edytor;
-    private options;
-    active: string | null;
-    draft: CommentDraft | null;
-    showResolved: boolean;
-    error: string | null;
-    readonly client: CommentsClient;
-    readonly user: CommentUser;
-    constructor(edytor: Edytor, options: CommentsControllerOptions);
-    readonly anchors: Map<string, CommentRun[]>;
-    readonly threads: PlacedThread[];
-    readonly open: PlacedThread[];
-    readonly resolved: PlacedThread[];
-    readonly shown: PlacedThread[];
-    readonly anchor: import("../chrome.js").ChromeAnchor;
-    get canComment(): boolean;
-    thread(id: string): PlacedThread | undefined;
-    userOf: (id: string) => CommentUser;
-    mayDelete: (thread: CommentThread, comment: {
-        author: string;
-    }) => boolean;
-    connect: () => void;
-    destroy: () => void;
-    start: () => boolean;
-    cancel: () => void;
-    draftRuns: (draft?: CommentDraft | null) => CommentRun[];
-    submit: (body: string) => Promise<boolean>;
-    reply: (thread: string, body: string) => Promise<boolean>;
-    resolve: (thread: string) => Promise<boolean>;
-    reopen: (thread: string) => Promise<boolean>;
-    remove: (thread: string, comment?: string) => Promise<boolean>;
-    focus: (thread: string | null) => void;
-    follow: () => void;
-    readonly css: string;
-}
+export type CommentsController = ReturnType<typeof createCommentsController>;
 ```
 
 ### CommentsLabels
@@ -1882,7 +1735,7 @@ export type EmbedFallbackPayload = {
 ### EmbedPluginOptions
 
 ```ts
-// plugins/media/EmbedPlugin.svelte.d.ts
+// plugins/media/plugins.d.ts
 export type EmbedPluginOptions = {
     providers?: readonly EmbedProvider[];
     menu?: Snippet<[
@@ -1932,21 +1785,7 @@ export type EquationData = {
 
 ```ts
 // plugins/equation/equation.svelte.d.ts
-export declare class EquationEditor {
-    #private;
-    private edytor;
-    target: EquationTarget | null;
-    get readonly(): boolean;
-    get anchor(): import("../chrome.js").ChromeAnchor;
-    get display(): boolean;
-    get expression(): string;
-    get error(): string | null;
-    open: (target: EquationTarget) => void;
-    editing: (target: EquationTarget) => boolean;
-    set: (expression: string) => void;
-    close: (keys?: boolean) => void;
-    field: Attachment<HTMLTextAreaElement | HTMLInputElement>;
-}
+export type EquationEditor = ReturnType<typeof createEquationEditor>;
 ```
 
 ### EquationErrorPayload
@@ -2016,7 +1855,7 @@ export type EquationTarget = {
 ### FilePluginOptions
 
 ```ts
-// plugins/media/FilePlugin.svelte.d.ts
+// plugins/media/plugins.d.ts
 export type FilePluginOptions = {
     row?: Snippet<[
         FileRowPayload
@@ -2045,32 +1884,7 @@ export type FileRowPayload = {
 
 ```ts
 // plugins/find/FindController.svelte.d.ts
-export declare class FindController {
-    #private;
-    private edytor;
-    readonly anchor: import("../chrome.js").ChromeAnchor;
-    isOpen: boolean;
-    replacement: string;
-    constructor(edytor: Edytor);
-    get query(): string;
-    set query(value: string);
-    get caseSensitive(): boolean;
-    set caseSensitive(value: boolean);
-    readonly matches: FindMatch[];
-    readonly current: number;
-    get canReplace(): boolean;
-    open: (query?: string) => void;
-    close: ({ select }?: {
-        select?: boolean;
-    }) => void;
-    next: () => void;
-    previous: () => void;
-    replace: () => CommandResult["status"];
-    replaceAll: () => CommandResult["status"];
-    field: Attachment<HTMLInputElement>;
-    replaceField: Attachment<HTMLInputElement>;
-    destroy: () => void;
-}
+export type FindController = ReturnType<typeof createFindController>;
 ```
 
 ### FindMatch
@@ -2262,18 +2076,7 @@ export type ImageBox = {
 
 ```ts
 // plugins/image/controls.svelte.d.ts
-export declare class ImageControls {
-    #private;
-    hovered: string | null;
-    box: ImageBox | null;
-    constructor(edytor: Edytor);
-    get drag(): Drag | null;
-    get readonly(): boolean;
-    get selecting(): boolean;
-    get selected(): string | null;
-    get target(): string | null;
-    get shown(): boolean;
-}
+export type ImageControls = ReturnType<typeof createImageControls>;
 ```
 
 ### ImageLabels
@@ -2298,21 +2101,24 @@ export type ImagePluginOptions = {
 
 ```ts
 // plugins/image/toolbar.svelte.d.ts
-export declare class ImageToolbar {
-    #private;
-    readonly anchor: import("../chrome.js").ChromeAnchor;
-    get box(): import("./controls.svelte.js").ImageBox | null;
-    get readonly(): boolean;
-    get editing(): string | null;
-    set editing(id: string | null);
-    align: (align: ImageAlign) => void;
-    get alt(): string;
+export type ImageToolbar = {
+    readonly controls: ImageControls;
+    readonly snippet: Snippet<[
+        ImageToolbar
+    ]>;
+    readonly anchor: ChromeAnchor;
+    readonly box: ImageControls['box'];
+    readonly readonly: boolean;
+    editing: string | null;
+    align: (a: ImageAlign) => void;
+    readonly alt: string;
     setAlt: (alt: string) => void;
     toggleAlt: () => void;
-    bar: Attachment<HTMLElement>;
-    altField: Attachment<HTMLInputElement>;
+    blurred: (e: FocusEvent) => void;
+    readonly bar: Attachment<HTMLElement>;
+    readonly altField: Attachment<HTMLInputElement>;
     closeAlt: (keys?: boolean) => void;
-}
+};
 ```
 
 ### ImageToolbarOptions
@@ -2611,25 +2417,7 @@ export type Labels = {
 
 ```ts
 // plugins/code/languageMenu.svelte.d.ts
-export declare class LanguageMenu extends ChromeList {
-    #private;
-    open: {
-        block: string;
-        keys: boolean;
-    } | null;
-    query: string;
-    get anchor(): import("../chrome.js").ChromeAnchor;
-    get current(): string | null;
-    get rows(): readonly LanguageRow[];
-    get items(): LanguageMenuItem[];
-    protected get count(): number;
-    isOpenFor: (block: string) => boolean;
-    toggle: (block: string, keys: boolean) => void;
-    search: (query: string) => void;
-    pick: (row?: LanguageRow | undefined) => void;
-    close: (keys?: "button" | "editor" | null) => void;
-    keys: Attachment<HTMLElement>;
-}
+export type LanguageMenu = ReturnType<typeof createLanguageMenu>;
 ```
 
 ### LanguageMenuItem
@@ -2769,26 +2557,7 @@ export type Measure = (origin: DOMRect) => (() => void) | void;
 
 ```ts
 // plugins/media/empty.svelte.d.ts
-export declare class MediaEmptyController {
-    #private;
-    readonly block: Block | undefined;
-    readonly kind: MediaKind | 'image';
-    private view;
-    open: boolean;
-    draft: string;
-    failed: MediaEmptyFailure | null;
-    constructor(block: Block | undefined, kind: MediaKind | 'image', view: EmptyView | undefined);
-    get icon(): string;
-    get accept(): string | undefined;
-    get readonly(): boolean;
-    get canUpload(): boolean;
-    get pending(): FileUpload | undefined;
-    get preview(): string | null;
-    get progress(): number | null;
-    embed: (value?: string) => void;
-    upload: (picked: File) => Promise<void>;
-    field: Attachment<HTMLInputElement>;
-}
+export type MediaEmptyController = ReturnType<typeof createMediaEmptyController>;
 ```
 
 ### MediaEmptyFailure
@@ -2801,7 +2570,7 @@ export type MediaEmptyFailure = 'invalid' | 'inline' | 'upload';
 ### MediaEmptyOptions
 
 ```ts
-// plugins/media/MediaEmpty.svelte.d.ts
+// plugins/media/plugins.d.ts
 export type MediaEmptyOptions = {
     empty: Snippet<[
         MediaEmptyController
@@ -3317,13 +3086,12 @@ export type PopupOpener = {
 
 ```ts
 // surface/popups.svelte.d.ts
-export declare class Popups {
-    #private;
+export type Popups = {
     idOf: (name: string) => string;
     set: (owner: string, popup: Popup | null) => void;
-    get current(): Popup | undefined;
-    openedBy: (block: string, control: PopupOpener["control"]) => Popup | undefined;
-}
+    readonly current: Popup | undefined;
+    openedBy: (block: string, control: PopupOpener['control']) => Popup | undefined;
+};
 ```
 
 ### PrefetchOptions
@@ -3738,42 +3506,14 @@ export type SharedSuggestionOptions = SuggestionOptions & {
 
 ```ts
 // plugins/suggestions/shared.svelte.d.ts
-export declare class SharedSuggestionsController {
-    #private;
-    readonly edytor: Edytor;
-    get suggesting(): boolean;
-    set suggesting(on: boolean);
-    changes: () => readonly SuggestedChange[];
-    add: (at: SuggestionAt, content?: SuggestionContent, options?: SharedSuggestionOptions) => AnySuggestion;
-    decide: (changes: readonly SuggestedChange[], accept: boolean) => OpResult;
-    acceptAll: () => OpResult;
-    rejectAll: () => OpResult;
-}
+export type SharedSuggestionsController = ReturnType<typeof createSharedSuggestionsController>;
 ```
 
 ### SlashMenuController
 
 ```ts
 // plugins/slashMenu/SlashMenuController.svelte.d.ts
-export declare class SlashMenuController extends TextTriggerController {
-    addition: BlockAddition | null;
-    private held;
-    constructor(edytor: Edytor);
-    protected anchorRect(): DOMRect | undefined;
-    protected popupOf(active: string | undefined): Popup;
-    keys: Attachment<HTMLElement>;
-    protected get count(): number;
-    protected admits(block: Block): boolean;
-    protected queried(query: string): void;
-    get commands(): EditorCommand[];
-    private enabled;
-    close(): void;
-    offer(addition: BlockAddition): void;
-    search(query: string): void;
-    dismiss(focus?: boolean): void;
-    runSelected(): Promise<boolean>;
-    run(command: EditorCommand | undefined): Promise<boolean>;
-}
+export type SlashMenuController = ReturnType<typeof createSlashMenuController>;
 ```
 
 ### SlashMenuOptions
@@ -3815,24 +3555,22 @@ export type SuggestedChange = {
 
 ```ts
 // session/suggestions.svelte.d.ts
-export declare class Suggestion {
-    #private;
+export type Suggestion = {
     readonly id: string;
     readonly at: ResolvedAt;
     readonly label: string | undefined;
     readonly shared: false;
-    constructor(layer: Suggestions, at: ResolvedAt, kind: string, options: SuggestionOptions, status: SuggestionStatus);
-    get content(): readonly JSONBlock[];
-    get status(): SuggestionStatus;
-    get retryable(): boolean;
-    get live(): boolean;
+    readonly content: readonly JSONBlock[];
+    readonly status: SuggestionStatus;
+    readonly retryable: boolean;
+    readonly live: boolean;
     update: (content: SuggestionContent) => void;
     append: (text: string) => void;
     done: () => void;
     accept: () => OpResult;
     discard: () => void;
     retry: () => void;
-}
+};
 ```
 
 ### SuggestionAt
@@ -3924,19 +3662,18 @@ export type SuggestionStatus = 'streaming' | 'ready';
 
 ```ts
 // session/suggestions.svelte.d.ts
-export declare class Suggestions {
-    #private;
+export type Suggestions = {
     readonly edytor: Edytor;
     revision: number;
-    get list(): readonly AnySuggestion[];
-    get latest(): Suggestion | undefined;
+    readonly list: readonly AnySuggestion[];
+    readonly latest: Suggestion | undefined;
     get: (id: string) => AnySuggestion | undefined;
     add: (at: SuggestionAt, content?: SuggestionContent, options?: SuggestionOptions) => Suggestion;
     clear: () => void;
     prune: () => void;
     at: (id: BlockId) => SuggestionsAt;
     accept: (suggestion: Suggestion) => OpResult;
-}
+};
 ```
 
 ### SuggestionsAt
@@ -4001,20 +3738,7 @@ export type TableBlockOptions = {
 
 ```ts
 // plugins/table/chrome.svelte.d.ts
-export declare class TableChrome extends ChromeList {
-    #private;
-    menu: TableMenu | null;
-    constructor(edytor: Edytor, columnWidth: number, minColumnWidth: number);
-    protected get count(): number;
-    readonly anchor: import("../chrome.js").ChromeAnchor;
-    toggle: (kind: Kind) => void;
-    get isOpen(): boolean;
-    close: () => void;
-    get items(): TableMenuItem[];
-    option(index: number): Attachment<HTMLElement>;
-    keys: Attachment<HTMLElement>;
-    gripOf: (kind: Kind) => Attachment<HTMLElement>;
-}
+export type TableChrome = ReturnType<typeof createTableChrome>;
 ```
 
 ### TableGripPayload
@@ -4263,50 +3987,7 @@ export type TodoCheckboxPayload = {
 
 ```ts
 // plugins/toolbar/ToolbarController.svelte.d.ts
-export declare class ToolbarController {
-    #private;
-    private edytor;
-    private shown;
-    linkUrl: string;
-    panel: "color" | "link" | "turn" | null;
-    hovered: HTMLAnchorElement | null;
-    constructor(edytor: Edytor);
-    get isVisible(): boolean;
-    get barId(): string;
-    get linkFieldId(): string;
-    popup: Attachment<HTMLElement>;
-    keys: Attachment<HTMLElement>;
-    linkField: Attachment<HTMLInputElement>;
-    release(): void;
-    updateFromSelection(selection?: EdytorSelection): void;
-    setLinkUrl(value: string): void;
-    get marks(): {
-        label: string;
-        icon: string;
-        run?: (edytor: Edytor) => void;
-        mark: string;
-    }[];
-    isActive(mark: string): boolean;
-    get kinds(): KindRow[];
-    get currentKind(): KindRow | undefined;
-    togglePanel(panel: 'turn' | 'link' | 'color'): void;
-    takeFieldFocus(): boolean;
-    openLinkPanel(): boolean;
-    closePanel(focus?: boolean): void;
-    get card(): boolean;
-    get hoveredHref(): string;
-    readonly anchor: import("../chrome.js").ChromeAnchor;
-    readonly cardAnchor: import("../chrome.js").ChromeAnchor;
-    hover(anchor: HTMLAnchorElement | null): void;
-    openHovered(): void;
-    editHovered(): void;
-    removeHovered(): void;
-    turnInto(kind: KindRow): void;
-    setColor(mark: 'color' | 'highlight', value: string | null): void;
-    toggleMark(mark: string): void;
-    applyLink(): void;
-    removeLink(): void;
-}
+export type ToolbarController = ReturnType<typeof createToolbarController>;
 ```
 
 ### ToolbarOptions
@@ -4355,22 +4036,7 @@ export type TriggerContext = TextRuleContext & {
 
 ```ts
 // plugins/triggers/TriggerController.svelte.d.ts
-export declare class TriggerMenuController<T = unknown> extends TextTriggerController {
-    #private;
-    readonly trigger: Trigger<T>;
-    items: readonly T[];
-    loading: boolean;
-    constructor(edytor: Edytor, trigger: Trigger<T>, owner: string);
-    protected get count(): number;
-    protected admits(block: Block): boolean;
-    labelOf: (item: T) => string;
-    keyOf: (item: T) => string;
-    protected queried(query: string): void;
-    private answered;
-    close(): void;
-    pickSelected(): Promise<unknown>;
-    pick(item: T): Promise<unknown>;
-}
+export type TriggerMenuController<T = unknown> = ReturnType<typeof createTriggerMenuController<T>>;
 ```
 
 ### TriggerRange
@@ -4415,20 +4081,29 @@ export type Uploader = (file: File, report: UploadReport) => Promise<string>;
 
 ```ts
 // plugins/media/urlPaste.svelte.d.ts
-export declare class UrlPasteController extends ChromeList {
-    #private;
+export type UrlPasteController = {
+    readonly edytor: Edytor;
     readonly offers: UrlPasteOffer[];
+    readonly popup: Attachment<HTMLElement>;
+    readonly rowId: (i: number) => string;
+    readonly close: () => void;
+    readonly move: (step: number) => boolean;
+    readonly pick: (opt?: UrlPasteOption) => void;
+    readonly readonly: boolean;
+    readonly listId: string;
     open: {
         block: string;
         url: string;
         options: UrlPasteOption[];
     } | null;
-    constructor(edytor: Edytor);
-    protected get count(): number;
-    close: () => void;
-    pick: (option?: UrlPasteOption | undefined) => void;
-    readonly anchor: import("../chrome.js").ChromeAnchor;
-}
+    index: number;
+    readonly option: (i: number) => Attachment<HTMLElement>;
+    readonly anchor: ChromeAnchor;
+    readonly claimMenu: (m: Snippet<[
+        UrlPasteController
+    ]> | undefined) => void;
+    readonly hooks: () => PluginOperations & PluginDefinitions;
+};
 ```
 
 ### UrlPasteOffer
@@ -4533,7 +4208,7 @@ export type VersionHistoryStatus = '' | 'restoring' | 'restored' | 'unchanged' |
 ### VideoPluginOptions
 
 ```ts
-// plugins/media/VideoPlugin.svelte.d.ts
+// plugins/media/plugins.d.ts
 export type VideoPluginOptions = {
     upload?: Uploader;
 };
@@ -4612,7 +4287,7 @@ declare const createArrowMovePlugin: () => Plugin;
 ### createAudioPlugin
 
 ```ts
-// plugins/media/AudioPlugin.svelte.d.ts
+// plugins/media/plugins.d.ts
 declare const createAudioPlugin: ({ upload }?: AudioPluginOptions) => Plugin;
 ```
 
@@ -4633,7 +4308,7 @@ declare const createBlockMenuPlugin: (options?: BlockMenuOptions) => Plugin;
 ### createBookmarkPlugin
 
 ```ts
-// plugins/media/BookmarkPlugin.svelte.d.ts
+// plugins/media/plugins.d.ts
 declare const createBookmarkPlugin: (options?: BookmarkPluginOptions) => Plugin;
 ```
 
@@ -4682,7 +4357,7 @@ declare const createDocument: (options?: CreateDocumentOptions) => EdytorDocumen
 ### createEmbedPlugin
 
 ```ts
-// plugins/media/EmbedPlugin.svelte.d.ts
+// plugins/media/plugins.d.ts
 declare const createEmbedPlugin: (options?: EmbedPluginOptions) => Plugin;
 ```
 
@@ -4696,8 +4371,8 @@ declare const createEquationPlugin: (options?: EquationPluginOptions) => Plugin;
 ### createFilePlugin
 
 ```ts
-// plugins/media/FilePlugin.svelte.d.ts
-declare const createFilePlugin: (options?: FilePluginOptions) => Plugin;
+// plugins/media/plugins.d.ts
+declare const createFilePlugin: ({ row, upload }?: FilePluginOptions) => Plugin;
 ```
 
 ### createFindPlugin
@@ -4752,7 +4427,7 @@ declare const createMarqueePlugin: (options?: MarqueePluginOptions) => Plugin;
 ### createMediaEmptyPlugin
 
 ```ts
-// plugins/media/MediaEmpty.svelte.d.ts
+// plugins/media/plugins.d.ts
 declare const createMediaEmptyPlugin: ({ empty }: MediaEmptyOptions) => Plugin;
 ```
 
@@ -4850,7 +4525,7 @@ declare const createToolbarPlugin: (options?: ToolbarOptions) => Plugin;
 ### createVideoPlugin
 
 ```ts
-// plugins/media/VideoPlugin.svelte.d.ts
+// plugins/media/plugins.d.ts
 declare const createVideoPlugin: ({ upload }?: VideoPluginOptions) => Plugin;
 ```
 
@@ -4880,14 +4555,14 @@ declare const defaultSemantics: {
 
 ```ts
 // plugins/table/ops.d.ts
-declare const deleteTableColumn: (doc: Omit<DocumentOperations, "transact">, table: BlockId, column: string | number) => Prepared;
+declare const deleteTableColumn: (doc: Doc, table: BlockId, column: string | number) => Prepared;
 ```
 
 ### deleteTableRows
 
 ```ts
 // plugins/table/ops.d.ts
-declare const deleteTableRows: (doc: Omit<DocumentOperations, "transact">, rows: readonly BlockId[]) => Prepared;
+declare const deleteTableRows: (doc: Doc, rows: readonly BlockId[]) => Prepared;
 ```
 
 ### documentSnapshot
@@ -4918,7 +4593,7 @@ declare const englishLabels: Labels;
 
 ```ts
 // plugins/table/ops.d.ts
-declare const fillTableCell: (doc: Omit<DocumentOperations, "transact">, row: BlockId, column: string | number) => Prepared;
+declare const fillTableCell: (doc: Doc, row: BlockId, column: string | number) => Prepared;
 ```
 
 ### findController
@@ -4939,14 +4614,14 @@ declare const findMatches: (edytor: Edytor, query: string, { caseSensitive }?: F
 
 ```ts
 // plugins/table/ops.d.ts
-declare const insertTableColumn: (doc: Omit<DocumentOperations, "transact">, table: BlockId, index: number, width?: number) => Prepared;
+declare const insertTableColumn: (doc: Doc, table: BlockId, index: number, width?: number) => Prepared;
 ```
 
 ### insertTableRow
 
 ```ts
 // plugins/table/ops.d.ts
-declare const insertTableRow: (doc: Omit<DocumentOperations, "transact">, table: BlockId, index: number) => Prepared;
+declare const insertTableRow: (doc: Doc, table: BlockId, index: number) => Prepared;
 ```
 
 ### isPrevention
@@ -4988,14 +4663,14 @@ declare const mergeSemantics: (...configs: DocumentSemanticsConfig[]) => MergedS
 
 ```ts
 // plugins/table/ops.d.ts
-declare const moveTableColumn: (doc: Omit<DocumentOperations, "transact">, table: BlockId, column: string | number, to: number) => Prepared;
+declare const moveTableColumn: (doc: Doc, table: BlockId, column: string | number, to: number) => Prepared;
 ```
 
 ### moveTableRows
 
 ```ts
 // plugins/table/ops.d.ts
-declare const moveTableRows: (doc: Omit<DocumentOperations, "transact">, rows: readonly BlockId[], to: number) => Prepared;
+declare const moveTableRows: (doc: Doc, rows: readonly BlockId[], to: number) => Prepared;
 ```
 
 ### prefetch
@@ -5644,6 +5319,184 @@ type BlockHandleControllerOptions = {
 };
 ```
 
+#### plugins/blockHandles/BlockHandleController.svelte.d.ts#createBlockHandleController
+
+```ts
+declare const createBlockHandleController: (edytor: Edytor, options?: BlockHandleControllerOptions) => {
+    dragging: string | null;
+    readonly readonly: boolean;
+    readonly draggable: boolean;
+    labelOf: (block: Block) => string;
+    opened: (block: Block, control: PopupOpener["control"]) => Popup | undefined;
+    grip: (block: Block) => Attachment<HTMLElement>;
+    plus: (block: Block) => Attachment<HTMLElement>;
+    addsColumn: (block: Block) => boolean;
+    addBlock: (block: Block, alt?: boolean, anchor?: HTMLElement | null) => void;
+    registerHandle: (element: HTMLElement, block: Block) => (() => void);
+    addDropTarget: (node: HTMLElement, target: Block) => () => void;
+    dragBlocks: (source: Block) => Block[];
+};
+```
+
+#### plugins/blockMenu/BlockMenuController.svelte.d.ts#createBlockMenuController
+
+```ts
+declare const createBlockMenuController: (edytor: Edytor, options?: BlockMenuOptions) => {
+    block: Block | null;
+    blocks: Block[];
+    anchor: HTMLElement | null;
+    query: string;
+    index: number;
+    flyout: false | "color" | "turn";
+    flyoutIndex: number;
+    readonly isOpen: boolean;
+    readonly readonly: boolean;
+    readonly menuId: string;
+    readonly flyoutId: string;
+    rowId: (row: BlockMenuAction | KindRow | BlockMenuColor, isFlyout?: boolean) => string;
+    popup: Attachment<HTMLElement>;
+    flyoutMenu: Attachment<HTMLElement>;
+    keys: Attachment<HTMLElement>;
+    option: (i: number, isFlyout?: boolean) => Attachment<HTMLElement>;
+    search(q: string): void;
+    readonly members: Block[];
+    readonly kinds: KindRow[];
+    readonly colorable: Block[];
+    readonly colors: BlockMenuColor[];
+    isCurrentColor: (row: BlockMenuColor) => boolean;
+    readonly flyoutRows: (KindRow | BlockMenuColor)[];
+    readonly currentKind: KindRow | undefined;
+    readonly actions: BlockMenuAction[];
+    readonly matchingColors: BlockMenuColor[];
+    readonly rows: (KindRow | BlockMenuAction | BlockMenuColor)[];
+    readonly linked: Block | undefined;
+    open(b: Block, a: HTMLElement): void;
+    close: (restoreCaret?: boolean) => void;
+    move: (direction: "up" | "down") => void;
+    turnInto: (kind: KindRow) => void;
+    paint: (row: BlockMenuColor) => void;
+    duplicate: (bs: Block[], select: boolean) => void;
+    remove: () => void;
+    copyLink: () => Promise<void>;
+    run: (row: BlockMenuAction | KindRow | BlockMenuColor | undefined) => void;
+    openFlyout: (which?: "turn" | "color") => void;
+};
+```
+
+#### plugins/code/header.svelte.d.ts#createCodeHeader
+
+```ts
+declare const createCodeHeader: (view: () => BlockView<{
+    language?: string;
+}>, settings: CodeSettings, menu: LanguageMenu | undefined) => {
+    view: () => BlockView<{
+        language?: string;
+    }>;
+    settings: CodeSettings;
+    menu: {
+        edytor: import("../../edytor.svelte.js").Edytor;
+        settings: CodeSettings;
+        panel: {
+            anchor: import("../chrome.js").ChromeAnchor;
+            blurred: (e: FocusEvent) => void;
+            mount: <T>(node: HTMLElement, snippet: import("svelte").Snippet<[
+                T
+            ]>, payload: T, shown: () => unknown, zIndex?: number) => () => void;
+        };
+        popup: Attachment<HTMLElement>;
+        rowId: (i: number) => string;
+        option: (i: number) => Attachment<HTMLElement>;
+        move: (step: number) => boolean;
+        pick: (row?: import("./languageMenu.svelte.js").LanguageRow | undefined) => void;
+        close: (keys?: "button" | "editor" | null) => void;
+        open: {
+            block: string;
+            keys: boolean;
+        } | null;
+        query: string;
+        index: number;
+        readonly readonly: boolean;
+        readonly listId: string;
+        readonly anchor: import("../chrome.js").ChromeAnchor;
+        readonly current: string | null;
+        readonly rows: readonly import("./languageMenu.svelte.js").LanguageRow[];
+        readonly items: import("./languageMenu.svelte.js").LanguageMenuItem[];
+        isOpenFor: (block: string) => boolean;
+        toggle: (block: string, keys: boolean) => void;
+        search: (q: string) => void;
+        keys: Attachment<HTMLElement>;
+        release: () => void;
+        buttonAtCaret: () => HTMLElement | null;
+    } | undefined;
+    copied: boolean;
+    readonly block: Block | undefined;
+    readonly language: string;
+    readonly label: string;
+    readonly readonly: boolean;
+    readonly editable: boolean;
+    readonly expanded: boolean;
+    toggle: (keys?: boolean) => void;
+    copy: () => Promise<void>;
+    button: Attachment<HTMLElement>;
+    dispose: () => void;
+};
+```
+
+#### plugins/code/languageMenu.svelte.d.ts#createLanguageMenu
+
+```ts
+declare const createLanguageMenu: (edytor: Edytor, settings: CodeSettings) => {
+    edytor: Edytor;
+    settings: CodeSettings;
+    panel: {
+        anchor: import("../chrome.js").ChromeAnchor;
+        blurred: (e: FocusEvent) => void;
+        mount: <T>(node: HTMLElement, snippet: import("svelte").Snippet<[
+            T
+        ]>, payload: T, shown: () => unknown, zIndex?: number) => () => void;
+    };
+    popup: Attachment<HTMLElement>;
+    rowId: (i: number) => string;
+    option: (i: number) => Attachment<HTMLElement>;
+    move: (step: number) => boolean;
+    pick: (row?: LanguageRow | undefined) => void;
+    close: (keys?: "button" | "editor" | null) => void;
+    open: {
+        block: string;
+        keys: boolean;
+    } | null;
+    query: string;
+    index: number;
+    readonly readonly: boolean;
+    readonly listId: string;
+    readonly anchor: import("../chrome.js").ChromeAnchor;
+    readonly current: string | null;
+    readonly rows: readonly LanguageRow[];
+    readonly items: LanguageMenuItem[];
+    isOpenFor: (block: string) => boolean;
+    toggle: (block: string, keys: boolean) => void;
+    search: (q: string) => void;
+    keys: Attachment<HTMLElement>;
+    release: () => void;
+    buttonAtCaret: () => HTMLElement | null;
+};
+```
+
+#### plugins/code/languages.d.ts#CodeSettings
+
+```ts
+export type CodeSettings = {
+    languages: readonly CodeLanguage[];
+    defaultLanguage: string;
+    header?: Snippet<[
+        CodeHeader
+    ]>;
+    menu?: Snippet<[
+        LanguageMenu
+    ]>;
+};
+```
+
 #### plugins/comments/CommentsController.svelte.d.ts#CommentsControllerOptions
 
 ```ts
@@ -5652,6 +5505,126 @@ export type CommentsControllerOptions = {
     user: CommentUser;
     users?: (id: string) => Omit<CommentUser, 'id'> | undefined;
     onComment?: (change: CommentChange, notice: CommentNotice) => void;
+};
+```
+
+#### plugins/comments/CommentsController.svelte.d.ts#createCommentsController
+
+```ts
+declare const createCommentsController: (edytor: Edytor, options: CommentsControllerOptions) => {
+    client: CommentsClient;
+    user: CommentUser;
+    active: string | null;
+    draft: CommentDraft | null;
+    showResolved: boolean;
+    error: string | null;
+    readonly anchors: Map<string, CommentRun[]>;
+    readonly threads: PlacedThread[];
+    readonly open: PlacedThread[];
+    readonly resolved: PlacedThread[];
+    readonly shown: PlacedThread[];
+    readonly css: string;
+    anchor: import("../chrome.js").ChromeAnchor;
+    readonly canComment: boolean;
+    thread: (id: string) => PlacedThread | undefined;
+    userOf: (id: string) => CommentUser;
+    mayDelete: (thread: CommentThread, comment: {
+        author: string;
+    }) => boolean;
+    connect: () => void;
+    destroy: () => void;
+    start: () => boolean;
+    cancel: () => void;
+    draftRuns: (d?: CommentDraft | null) => CommentRun[];
+    submit: (body: string) => Promise<boolean>;
+    reply: (thread: string, body: string) => Promise<boolean>;
+    resolve: (thread: string) => Promise<boolean>;
+    reopen: (thread: string) => Promise<boolean>;
+    remove: (thread: string, comment?: string) => Promise<boolean>;
+    focus: (thread: string | null) => void;
+    follow: () => void;
+};
+```
+
+#### plugins/equation/equation.svelte.d.ts#Drawn
+
+```ts
+export type Drawn = {
+    html: string;
+} | {
+    error: string;
+} | null;
+```
+
+#### plugins/equation/equation.svelte.d.ts#EquationRenderer
+
+```ts
+export type EquationRenderer = ReturnType<typeof createEquationRenderer>;
+```
+
+#### plugins/equation/equation.svelte.d.ts#createEquationEditor
+
+```ts
+declare const createEquationEditor: (edytor: Edytor, renderer: EquationRenderer) => {
+    renderer: {
+        readonly katex: KatexLike | null;
+        draw: (tex: string, display: boolean) => Drawn;
+        mathml: (tex: string, display: boolean) => string;
+    };
+    panel: {
+        anchor: import("../chrome.js").ChromeAnchor;
+        blurred: (e: FocusEvent) => void;
+        mount: <T>(node: HTMLElement, snippet: Snippet<[
+            T
+        ]>, payload: T, shown: () => unknown, zIndex?: number) => () => void;
+    };
+    target: EquationTarget | null;
+    readonly readonly: boolean;
+    readonly anchor: import("../chrome.js").ChromeAnchor;
+    readonly display: boolean;
+    readonly expression: string;
+    readonly error: string | null;
+    open: (t: EquationTarget) => void;
+    editing: (t: EquationTarget) => boolean;
+    set: (expr: string) => void;
+    close: (keys?: boolean) => void;
+    field: Attachment<HTMLTextAreaElement | HTMLInputElement>;
+};
+```
+
+#### plugins/equation/equation.svelte.d.ts#createEquationRenderer
+
+```ts
+declare const createEquationRenderer: (load: KatexLoader | undefined, macros: Record<string, string> | undefined) => {
+    readonly katex: KatexLike | null;
+    draw: (tex: string, display: boolean) => Drawn;
+    mathml: (tex: string, display: boolean) => string;
+};
+```
+
+#### plugins/find/FindController.svelte.d.ts#createFindController
+
+```ts
+declare const createFindController: (edytor: Edytor) => {
+    anchor: import("../chrome.js").ChromeAnchor;
+    isOpen: boolean;
+    replacement: string;
+    query: string;
+    caseSensitive: boolean;
+    readonly matches: FindMatch[];
+    readonly current: number;
+    readonly canReplace: boolean;
+    open: (q?: string) => void;
+    close: ({ select }?: {
+        select?: boolean;
+    }) => void;
+    next: () => void;
+    previous: () => void;
+    replace: () => CommandResult["status"];
+    replaceAll: () => "refused" | "noop" | "applied" | "failed";
+    field: Attachment<HTMLInputElement>;
+    replaceField: Attachment<HTMLInputElement>;
+    destroy: () => void;
 };
 ```
 
@@ -5669,28 +5642,47 @@ type Drag = {
 };
 ```
 
+#### plugins/image/controls.svelte.d.ts#createImageControls
+
+```ts
+declare const createImageControls: (edytor: Edytor) => {
+    edytor: Edytor;
+    band: {
+        drag: Drag | null;
+        readonly selecting: boolean;
+        press: (start: (event: PointerEvent | MouseEvent) => void) => import("svelte/attachments").Attachment<HTMLElement>;
+        start: (event: PointerEvent | MouseEvent, d: Drag, end: (drag: Drag | null) => void, moved?: (() => void) | undefined) => void;
+        lock: () => void;
+    };
+    hover: (t: EventTarget | null) => void;
+    hovered: string | null;
+    held: string | null;
+    box: ImageBox | null;
+    preview: {
+        id: string;
+        width: number;
+    } | null;
+    toolbar: ImageToolbar | undefined;
+    store: (b: Block, value: string) => MediaEmptyFailure | null;
+    readonly drag: Drag | null;
+    readonly readonly: boolean;
+    readonly selecting: boolean;
+    readonly selected: string | null;
+    readonly target: string | null;
+    readonly shown: boolean;
+    width: (id: string | undefined, data: Record<string, unknown> | undefined) => number | undefined;
+    leave: (to: EventTarget | null) => void;
+    measure: (host: HTMLElement, origin: DOMRect) => () => void;
+    invalidate: () => void;
+    start: (event: PointerEvent | MouseEvent, side: Drag["side"]) => void;
+    lock: () => void;
+};
+```
+
 #### plugins/image/image.d.ts#ImageAlign
 
 ```ts
 export type ImageAlign = 'left' | 'center' | 'right';
-```
-
-#### plugins/list.svelte.d.ts#ChromeList
-
-```ts
-export declare abstract class ChromeList {
-    protected readonly owner: string;
-    protected readonly role: 'listbox' | 'menu';
-    index: number;
-    readonly popup: Attachment<HTMLElement>;
-    constructor(edytor: Edytor, owner: string, role: 'listbox' | 'menu', open?: (node: HTMLElement) => Omit<Popup, 'id'> | false | null);
-    protected abstract get count(): number;
-    get readonly(): boolean;
-    get listId(): string;
-    rowId: (index: number) => string;
-    option(index: number): Attachment<HTMLElement>;
-    move: (step: number) => boolean;
-}
 ```
 
 #### plugins/media/empty.svelte.d.ts#EmptyView
@@ -5701,36 +5693,375 @@ export type EmptyView = {
 };
 ```
 
+#### plugins/media/empty.svelte.d.ts#createMediaEmptyController
+
+```ts
+declare const createMediaEmptyController: (block: Block | undefined, kind: MediaKind | "image", view: EmptyView | undefined) => {
+    block: Block | undefined;
+    kind: "image" | MediaKind;
+    embed: (value?: string) => void;
+    open: boolean;
+    draft: string;
+    failed: MediaEmptyFailure | null;
+    readonly icon: string;
+    readonly accept: string | undefined;
+    readonly readonly: boolean;
+    readonly canUpload: boolean;
+    readonly pending: FileUpload | undefined;
+    readonly preview: string | null;
+    readonly progress: number | null;
+    upload: (picked: File) => Promise<void>;
+    field: Attachment<HTMLInputElement>;
+};
+```
+
+#### plugins/richtext/calloutIcons.svelte.d.ts#createCalloutIconPicker
+
+```ts
+declare const createCalloutIconPicker: (edytor: Edytor, icons?: readonly string[]) => {
+    edytor: Edytor;
+    icons: readonly string[];
+    columns: number;
+    panel: {
+        anchor: import("../chrome.js").ChromeAnchor;
+        blurred: (e: FocusEvent) => void;
+        mount: <T>(node: HTMLElement, snippet: Snippet<[
+            T
+        ]>, payload: T, shown: () => unknown, zIndex?: number) => () => void;
+    };
+    popup: Attachment<HTMLElement>;
+    rowId: (i: number) => string;
+    open: (block: Block) => void;
+    close: (keys?: boolean) => void;
+    set: (icon: string) => void;
+    remove: () => void;
+    pick: (i: number) => void;
+    toggle: (b: Block) => void;
+    readonly readonly: boolean;
+    readonly listId: string;
+    readonly anchor: import("../chrome.js").ChromeAnchor;
+    target: string | null;
+    index: number;
+    readonly isOpen: boolean;
+    readonly block: Block | undefined;
+    readonly current: string | undefined;
+    move: (step: number) => boolean;
+    option: (i: number) => Attachment<HTMLElement>;
+    keys: Attachment<HTMLElement>;
+};
+```
+
+#### plugins/slashMenu/SlashMenuController.svelte.d.ts#createSlashMenuController
+
+```ts
+declare const createSlashMenuController: (edytor: Edytor) => {
+    edytor: Edytor;
+    char: string;
+    popup: Attachment<HTMLElement>;
+    rowId: (i: number) => string;
+    anchor: import("../chrome.js").ChromeAnchor;
+    isOpen: boolean;
+    query: string;
+    index: number;
+    readonly readonly: boolean;
+    readonly listId: string;
+    getRange: () => import("../triggers/TriggerController.svelte.js").TriggerRange | null;
+    replaceTrigger: <R>(body: (ctx: import("../../plugins.js").TriggerContext) => R, owns?: (text: Text, held: SelectionValue) => boolean) => Promise<Awaited<R> | undefined>;
+    close: () => void;
+    option: (i: number) => Attachment<HTMLElement>;
+    move: (step: number) => boolean;
+    handleTextInsertion: (text: Text, block: import("../../index.js").Block, start: number, value: string) => void;
+    reconcileSelection: () => void;
+} & {
+    addition: BlockAddition | null;
+    readonly commands: EditorCommand[];
+    readonly keys: Attachment<HTMLElement>;
+    offer: (addition: BlockAddition) => void;
+    search: (query: string) => void;
+    dismiss: (focus?: boolean) => void;
+    runSelected: () => Promise<boolean>;
+    run: (command: EditorCommand | undefined) => Promise<boolean>;
+};
+```
+
+#### plugins/suggestions/shared.svelte.d.ts#createSharedSuggestionsController
+
+```ts
+declare const createSharedSuggestionsController: (edytor: Edytor) => {
+    edytor: Edytor;
+    readonly part: {
+        writer: () => number;
+        writers: Set<number>;
+        open: (options?: {
+            id?: string;
+            writer?: number;
+            via?: string;
+            label?: string;
+            at?: number;
+        }) => string;
+        apply: (id: string | null, p: Prepared, w?: number) => {
+            result: OpResult;
+            id?: string;
+            at?: {
+                block: BlockId;
+                offset: number;
+            };
+        };
+        decide: (changes: readonly SuggestedChange[], accept: boolean) => import("../../crdt/doc/suggest.js").DecisionPart[];
+        run: (parts: readonly import("../../crdt/doc/suggest.js").DecisionPart[], exec?: (op: string, args: unknown[]) => unknown, w?: number) => void;
+        records: () => import("../../crdt/doc/suggest.js").SuggestionRecord[];
+        any: () => boolean;
+        changes: () => SuggestedChange[];
+        at: (b: BlockId) => readonly SuggestedChange[];
+        version: () => number;
+        onChange: (f: () => void) => () => undefined;
+        debug: {
+            computes: number;
+            units: number;
+        };
+        dispose: () => void;
+    };
+    suggesting: boolean;
+    changes: () => readonly SuggestedChange[];
+    add: (at: SuggestionAt, content?: SuggestionContent, options?: SharedSuggestionOptions) => AnySuggestion;
+    drop: (s: object) => void;
+    list: (local: readonly Suggestion[]) => readonly AnySuggestion[];
+    decides: () => boolean;
+    written: (plan: Plan) => OpResult | null;
+    moves: ({ operation, prevent }: ChangePayload) => void;
+    decide: (cs: readonly SuggestedChange[], accept: boolean) => OpResult;
+    acceptAll: () => OpResult;
+    rejectAll: () => OpResult;
+    marked: (id: string) => string | undefined;
+    colorOf: (id: string) => string | undefined;
+    attach: () => () => void;
+    mark: (node: HTMLElement, id: BlockId) => () => void;
+};
+```
+
+#### plugins/table/chrome.svelte.d.ts#Drag
+
+```ts
+type Drag = {
+    table: string;
+    column: number;
+    from: number;
+    at: number;
+    width: number;
+    max: number;
+    slack: number;
+    next: number | undefined;
+};
+```
+
 #### plugins/table/chrome.svelte.d.ts#Kind
 
 ```ts
 type Kind = 'row' | 'column';
 ```
 
-#### plugins/triggers/TriggerController.svelte.d.ts#TextTriggerController
+#### plugins/table/chrome.svelte.d.ts#TableLayout
 
 ```ts
-export declare abstract class TextTriggerController extends ChromeList {
-    #private;
-    readonly char: string;
+export type TableLayout = {
+    table: string;
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    rows: {
+        id: string;
+        top: number;
+        height: number;
+    }[];
+    columns: {
+        id: string;
+        left: number;
+        width: number;
+    }[];
+    view: {
+        left: number;
+        right: number;
+    };
+    room: number;
+};
+```
+
+#### plugins/table/chrome.svelte.d.ts#TableMove
+
+```ts
+export type TableMove = {
+    kind: Kind;
+    table: string;
+    id: string;
+    gap: number | null;
+};
+```
+
+#### plugins/table/chrome.svelte.d.ts#createTableChrome
+
+```ts
+declare const createTableChrome: (edytor: Edytor, columnWidth: number, minColumnWidth: number) => {
+    edytor: Edytor;
+    band: {
+        drag: Drag | null;
+        readonly selecting: boolean;
+        press: (start: (event: PointerEvent | MouseEvent) => void) => Attachment<HTMLElement>;
+        start: (event: PointerEvent | MouseEvent, d: Drag, end: (drag: Drag | null) => void, moved?: (() => void) | undefined) => void;
+        lock: () => void;
+    };
+    columnWidth: number;
+    minColumnWidth: number;
+    popup: Attachment<HTMLElement>;
+    anchor: import("../chrome.js").ChromeAnchor;
+    rowId: (i: number) => string;
+    option: (i: number) => Attachment<HTMLElement>;
+    keys: Attachment<HTMLElement>;
+    gripOf: (kind: Kind) => Attachment<HTMLElement>;
+    toggle: (kind: Kind) => void;
+    close: () => void;
+    block: (id: string | null | undefined) => Block | null;
+    inView: (x: number) => boolean;
+    readonly readonly: boolean;
+    readonly listId: string;
+    index: number;
+    move: (step: number) => boolean;
+    hovered: {
+        table: string;
+        row: string | null;
+        column: string | null;
+    } | null;
+    menu: TableMenu | null;
+    layout: TableLayout | null;
+    dragging: boolean;
+    moving: TableMove | null;
+    cell: string | null;
+    readonly drag: Drag | null;
+    readonly table: string | null;
+    readonly shown: boolean;
+    readonly isOpen: boolean;
+    readonly items: TableMenuItem[];
+    readonly grips: {
+        kind: Kind;
+        id: string;
+        index: number;
+        x: number;
+        y: number;
+    }[];
+    readonly bars: {
+        kind: Kind;
+        left: number;
+        top: number;
+        width?: number;
+        height?: number;
+    }[];
+    readonly line: {
+        kind: Kind;
+        gap: number;
+        left: number;
+        top: number;
+        width: number;
+        height?: undefined;
+    } | {
+        kind: Kind;
+        gap: number;
+        left: number;
+        top: number;
+        height: number;
+        width?: undefined;
+    } | null;
+    track: () => void;
+    width: (table: string, i: number, col: unknown) => number;
+    hover: (target: EventTarget | null) => void;
+    leave: (to: EventTarget | null) => void;
+    measure: (host: HTMLElement, origin: DOMRect) => () => void;
+    add: (kind: Kind) => void;
+    start: (event: PointerEvent | MouseEvent, column: number) => void;
+    key: (event: KeyboardEvent, column: number) => void;
+};
+```
+
+#### plugins/table/ops.d.ts#Doc
+
+```ts
+type Doc = Omit<DocumentOperations, 'transact'>;
+```
+
+#### plugins/toolbar/ToolbarController.svelte.d.ts#createToolbarController
+
+```ts
+declare const createToolbarController: (edytor: Edytor) => {
+    linkUrl: string;
+    panel: "color" | "link" | "turn" | null;
+    hovered: HTMLAnchorElement | null;
+    readonly isVisible: boolean;
+    readonly barId: string;
+    readonly linkFieldId: string;
+    popup: Attachment<HTMLElement>;
+    keys: Attachment<HTMLElement>;
+    linkField: Attachment<HTMLInputElement>;
+    release: () => void;
+    updateFromSelection: (sel?: EdytorSelection) => void;
+    setLinkUrl: (v: string) => void;
+    readonly marks: {
+        label: string;
+        icon: string;
+        run?: (edytor: Edytor) => void;
+        mark: string;
+    }[];
+    isActive: (mark: string) => boolean;
+    readonly kinds: KindRow[];
+    readonly currentKind: KindRow | undefined;
+    togglePanel: (p: "turn" | "link" | "color") => void;
+    takeFieldFocus: () => boolean;
+    openLinkPanel: () => boolean;
+    closePanel: (focus?: boolean) => void;
+    readonly card: boolean;
+    readonly hoveredHref: string;
+    anchor: import("../chrome.js").ChromeAnchor;
+    cardAnchor: import("../chrome.js").ChromeAnchor;
+    hover: (a: HTMLAnchorElement | null) => void;
+    openHovered: () => void;
+    editHovered: () => void;
+    removeHovered: () => void;
+    turnInto: (kind: KindRow) => void;
+    setColor: (mark: "color" | "highlight", value: string | null) => void;
+    toggleMark: (mark: string) => void;
+    applyLink: () => void;
+    removeLink: () => void;
+};
+```
+
+#### plugins/triggers/TriggerController.svelte.d.ts#createTriggerMenuController
+
+```ts
+declare const createTriggerMenuController: <T = unknown>(edytor: Edytor, trigger: Trigger<T>, owner: string) => {
+    edytor: Edytor;
+    char: string;
+    popup: Attachment<HTMLElement>;
+    rowId: (i: number) => string;
+    anchor: import("../chrome.js").ChromeAnchor;
     isOpen: boolean;
     query: string;
-    protected picking: boolean;
-    protected readonly boundary: RegExp;
-    constructor(edytor: Edytor, char: string, owner: string, boundary?: RegExp);
-    readonly anchor: import("../chrome.js").ChromeAnchor;
-    protected anchorRect(): DOMRect | undefined;
-    protected popupOf(active: string | undefined): Popup;
-    protected abstract admits(block: Block): boolean;
-    protected abstract queried(query: string): void;
-    handleTextInsertion(text: Text, block: Block, start: number, value: string): void;
-    reconcileSelection(): void;
-    close(): void;
-    protected get range(): TriggerRange | null;
-    protected replaceTrigger<R>(body: (ctx: TriggerContext) => R, owns?: (text: Text, held: SelectionValue) => boolean): Promise<Awaited<R> | undefined>;
-    protected setEnd(text: Text, queryEnd: number): void;
-    protected open(text: Text, triggerStart: number, queryEnd: number): void;
-}
+    index: number;
+    readonly readonly: boolean;
+    readonly listId: string;
+    getRange: () => TriggerRange | null;
+    replaceTrigger: <R>(body: (ctx: TriggerContext) => R, owns?: (text: Text, held: SelectionValue) => boolean) => Promise<Awaited<R> | undefined>;
+    close: () => void;
+    option: (i: number) => Attachment<HTMLElement>;
+    move: (step: number) => boolean;
+    handleTextInsertion: (text: Text, block: Block, start: number, value: string) => void;
+    reconcileSelection: () => void;
+} & {
+    readonly trigger: Trigger<T>;
+    items: readonly T[];
+    loading: boolean;
+    labelOf: (item: T) => string;
+    keyOf: (item: T) => string;
+    pickSelected: () => Promise<unknown>;
+    pick: (item: T) => Promise<unknown>;
+};
 ```
 
 #### plugins/uploads.svelte.d.ts#FileUpload

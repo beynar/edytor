@@ -34,9 +34,9 @@ import {
 } from './surface/cells.js';
 import { createPin } from './surface/pin.svelte.js';
 import { createOverlay, type Overlay } from './surface/overlay.js';
-import { Popups } from './surface/popups.svelte.js';
+import { createPopups, type Popups } from './surface/popups.svelte.js';
 import { onOneLine } from './surface/lines.js';
-import { Announcer as AnnouncerState } from './session/announcer.svelte.js';
+import { createAnnouncer, type Announcer as AnnouncerState } from './session/announcer.svelte.js';
 import type { PartialLabels } from './labels.js';
 import Announcer from './components/Announcer.svelte';
 import type { Block } from './block/block.svelte.js';
@@ -297,9 +297,9 @@ export class Edytor {
 	/** The chrome layer outside the host: handles, menus, remote carets. */
 	readonly overlay: Overlay = createOverlay();
 	/** The chrome popups open on this view (`surface/popups`): what the root's ARIA names. */
-	readonly popups = new Popups();
+	readonly popups: Popups = createPopups();
 	/** What this view announces to assistive technology (`session/announcer`): its block moves and deletes. */
-	readonly announcer: AnnouncerState = new AnnouncerState(this);
+	readonly announcer: AnnouncerState = createAnnouncer(this);
 	/** The words the view was given (`<Edytor labels>`); its plugins read their section through `labelsOf`. */
 	readonly labels: PartialLabels = {};
 	/** Whether users may nest blocks (`allowNesting`, read once; the rule is `session/moves.ts` `nestsInto`). */

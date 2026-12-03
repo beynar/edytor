@@ -100,8 +100,11 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 
 	const labels = labelsOf(edytor, 'blockMenu', blockMenuEnglish);
 	const colors = colorRows(labels);
-	const popup = listPopup(edytor, 'block-menu', 'menu', () =>
-		block && { opener: { block: block.id, control: 'grip' } }
+	const popup = listPopup(
+		edytor,
+		'block-menu',
+		'menu',
+		() => block && { opener: { block: block.id, control: 'grip' } }
 	);
 
 	const liveOf = (bs: Block[]) => bs.flatMap((b) => edytor.idToBlock.get(b.id) ?? []);

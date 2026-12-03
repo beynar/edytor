@@ -18,7 +18,10 @@ import type {
 } from '$lib/plugins.js';
 import type { HotKey, HotKeyCombination } from '$lib/session/keymap.js';
 import { inputRulesHook } from '$lib/session/inputRules.js';
-import { createTriggerMenuController, type TextTriggerController } from './TriggerController.svelte.js';
+import {
+	createTriggerMenuController,
+	type TextTriggerController
+} from './TriggerController.svelte.js';
 import { listHotkeys, type HeldList } from '../list.svelte.js';
 import { mountChrome } from '../chrome.js';
 

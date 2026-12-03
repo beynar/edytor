@@ -5,7 +5,7 @@
 	"type": "registry:block",
 	"description": "StarterEditor: a Notion-like page (cover, icon, title, typed properties, comments) with every edytor plugin and its chrome, in shadcn-svelte.",
 	"dependencies": [
-		"edytor@^2.0.0",
+		"edytor@^8.0.0",
 		"@internationalized/date"
 	],
 	"devDependencies": [

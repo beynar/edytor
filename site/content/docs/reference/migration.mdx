@@ -14,6 +14,10 @@ Edytor is pre-1.0: a release keeps no compatibility shim beyond the deprecated a
 
 ### Unreleased
 
+Nothing yet.
+
+### From 7.0.4
+
 #### Breaking changes
 
 - **Schema generation bumped from 11 to 12.** Updates now use a compact single-stream binary encoding, dropping `lib0-v14` from the shipped bundle. Rooms, IndexedDB copies, and history snapshots stored by 7.0.x are refused with `GenerationMismatchError`; export to JSON before upgrading and re-seed.
@@ -27,7 +31,7 @@ Edytor is pre-1.0: a release keeps no compatibility shim beyond the deprecated a
 - **`<CollaborativeEdytor>`** (`edytor`): drop-in collaborative component with CRDT document lifecycle, sync providers, presence, and room re-seed rebuilds.
 - **Modular layout and table document extensions.** Columns and table document operations tree-shake out unless `createColumnsPlugin()` or `createTablePlugin()` is installed.
 - **`Trigger.boundary` option.** Triggers accept an optional `boundary?: RegExp` tested against the single preceding character (default `/\s/`), allowing triggers after punctuation (`(@`) or any character (`€{`).
-- **Full-width tables by default.** Tables now fill 100% of the editor width by default (`createTablePlugin({ fullWidth })`, default `true`), with proportional column resizing between neighbours and a **Full width** switch in the table's block menu (`data.fullWidth`) to toggle between full-width and fixed pixel column widths.
+- **Full-width tables by default & Distribute columns.** Tables now fill 100% of the editor width by default (`createTablePlugin({ fullWidth })`, default `true`), with proportional column resizing between neighbours, a **Full width** switch in the table's block menu (`data.fullWidth`) to toggle between full-width and fixed pixel column widths, and a **Distribute columns** action (`table.distribute-columns`) to equalize column widths in one undoable step.
 
 ### From 7.0.3
 

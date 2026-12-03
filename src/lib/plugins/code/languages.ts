@@ -204,37 +204,19 @@ const buildDef = (g: string): LanguageDefinition => {
 
 const jsxDef = buildDef('jsx');
 
-const ROWS: readonly [string, string, string?][] = [
-	['plaintext', 'Plain text'],
-	['bash', 'Bash', 'shell'],
-	['cpp', 'C++', 'cpp'],
-	['css', 'CSS', 'css'],
-	['diff', 'Diff', 'diff'],
-	['docker', 'Docker', 'dockerfile'],
-	['go', 'Go', 'go'],
-	['html', 'HTML', 'html'],
-	['javascript', 'JavaScript', 'jsx'],
-	['json', 'JSON', 'json'],
-	['markdown', 'Markdown', 'markdown'],
-	['mermaid', 'Mermaid', 'mermaid'],
-	['php', 'PHP', 'php'],
-	['python', 'Python', 'python'],
-	['sql', 'SQL', 'sql'],
-	['svelte', 'Svelte', 'svelte'],
-	['toml', 'TOML', 'toml'],
-	['typescript', 'TypeScript', 'ts'],
-	['vue', 'Vue', 'vue'],
-	['xml', 'XML', 'html'],
-	['yaml', 'YAML', 'yaml']
-];
+const ROWS =
+	'plaintext|Plain text;bash|Bash|shell;cpp|C++;css|CSS;diff|Diff;docker|Docker|dockerfile;go|Go;html|HTML;javascript|JavaScript|jsx;json|JSON;markdown|Markdown;mermaid|Mermaid;php|PHP;python|Python;sql|SQL;svelte|Svelte;toml|TOML;typescript|TypeScript|ts;vue|Vue;xml|XML|html;yaml|YAML'
+		.split(';')
+		.map((r) => r.split('|'));
 
-export const CODE_LANGUAGES: readonly CodeLanguage[] = ROWS.map(([id, label, grammar]) =>
-	!grammar
-		? { id, label }
+export const CODE_LANGUAGES: readonly CodeLanguage[] = ROWS.map(([id, label, g]) => {
+	const grammar = id === 'plaintext' ? undefined : (g ?? id);
+	return !grammar
+		? { id: id!, label: label! }
 		: id === 'javascript'
-			? { id, label, grammar, load: async () => [jsxDef] }
-			: { id, label, grammar, load: () => new Promise((r) => setTimeout(() => r([buildDef(grammar)]), 0)) }
-);
+			? { id: id!, label: label!, grammar, load: async () => [jsxDef] }
+			: { id: id!, label: label!, grammar, load: () => new Promise((r) => setTimeout(() => r([buildDef(grammar)]), 0)) };
+});
 
 const grammars = new SvelteMap<string, LanguageDefinition>([[jsxDef.name, jsxDef]]);
 const loading = new Map<string, Promise<void>>();

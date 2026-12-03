@@ -52,10 +52,9 @@
 	} from './controls.svelte.js';
 
 	export type { CalloutIconPayload, EmptyBodyPayload, TodoCheckboxPayload };
-
 	export { richTextOperations };
 
-	const nativeFormatMarks: Record<string, RichTextMark> = {
+	const FMT_MARKS: Record<string, RichTextMark> = {
 		formatBold: 'bold',
 		formatItalic: 'italic',
 		formatUnderline: 'underline',
@@ -63,9 +62,6 @@
 		formatSuperscript: 'superscript',
 		formatSubscript: 'subscript'
 	};
-
-	const disclosure = { viewState: ['open'] };
-	const DISCLOSURES = new Set(['toggle', 'toggle-heading']);
 	const NAMED: Record<string, 'list' | 'todo' | 'toggle' | 'quote' | 'callout'> = {
 		'bulleted-list-item': 'list',
 		'numbered-list-item': 'list',
@@ -74,26 +70,20 @@
 		quote: 'quote',
 		callout: 'callout'
 	};
+	const isDisclosure = (t: string) => t === 'toggle' || t === 'toggle-heading';
 
-	/**
-	 * Notion's placeholders, in the view's `richText` labels (English by
-	 * default): headings, lists, to-dos, toggles and quotes name their kind
-	 * while empty; a paragraph invites a command only while focused.
-	 */
 	export const richTextPlaceholder = (
 		{ type, data, focused }: PlaceholderView,
 		edytor?: Edytor
 	): string | null => {
-		const { placeholders } = labelsOf(edytor, 'richText', richTextEnglish);
+		const { placeholders: p } = labelsOf(edytor, 'richText', richTextEnglish);
 		if (type === 'heading' || type === 'toggle-heading')
-			return placeholders[type === 'heading' ? 'heading' : 'toggleHeading'](
+			return p[type === 'heading' ? 'heading' : 'toggleHeading'](
 				Number(headingLevel(data.level).slice(1)) as 1 | 2 | 3
 			);
-		if (Object.hasOwn(NAMED, type)) return placeholders[NAMED[type]!];
+		if (Object.hasOwn(NAMED, type)) return p[NAMED[type]!];
 		if (type === 'codeLine' || !focused) return null;
-		return type === 'image' || Object.hasOwn(mediaKinds, type)
-			? placeholders.caption
-			: placeholders.empty;
+		return type === 'image' || Object.hasOwn(mediaKinds, type) ? p.caption : p.empty;
 	};
 
 	export type RichTextPluginOptions = {
@@ -122,372 +112,255 @@
 				calloutIcons.set(edytor, options.callout?.icon ?? DEFAULT_CALLOUT_ICON);
 				richTextControls.set(edytor, options);
 			}
-			return richText(edytor, labels, options);
-		});
-
-	const MARK_KEYS: readonly [string, RichTextMark, SerializableContent?][] = [
-		['mod+b', 'bold'],
-		['mod+i', 'italic'],
-		['mod+u', 'underline'],
-		['mod+e', 'code'],
-		['mod+shift+s', 'strike'],
-		['mod+shift+x', 'strike'],
-		['mod+shift+h', 'color', 'red']
-	];
-	const TOOLBAR_MARKS: readonly ['bold' | 'italic' | 'underline' | 'strike' | 'code', string][] = [
-		['bold', 'B'],
-		['italic', 'I'],
-		['underline', 'U'],
-		['strike', 'S'],
-		['code', '</>']
-	];
-	const PRESET_DEF: readonly [
-		string,
-		(l: RichTextLabels['kinds']) => string,
-		string,
-		string[]?,
-		string[]?,
-		Record<string, SerializableContent>?
-	][] = [
-		['paragraph', (k) => k.paragraph, 'T', ['paragraph', 'plain']],
-		['bulleted-list-item', (k) => k.bulletedList, '•', ['bullet', 'ul'], ['- ', '* ', '+ ']],
-		['numbered-list-item', (k) => k.numberedList, '1.', ['number', 'ol'], ['1. ', 'a. ', 'i. ']],
-		['todo-item', (k) => k.todoList, '☐', ['task', 'check'], ['[ ] ', '[] '], { checked: false }],
-		['toggle', (k) => k.toggleList, '▸', ['details', 'expand'], ['> ']],
-		['quote', (k) => k.quote, '❝', undefined, ['" ']],
-		['divider', (k) => k.divider, '—', ['hr', 'separator'], ['---']]
-	];
-
-	const richText = (
-		edytor: Edytor,
-		labels: RichTextLabels,
-		{ callout: calloutOptions, checkbox, calloutIcon, emptyBody }: RichTextPluginOptions
-	): ReturnType<Plugin> => {
-		const { kinds, marks: words } = labels;
-		const icon = calloutOptions?.icon ?? DEFAULT_CALLOUT_ICON;
-		let retyping: string | null = null;
-		const opening = new Set<string>();
-		const operations = richTextOperations(edytor);
-		let autolinking = false;
-		edytor.parseMarkdownPaste ??= (plain) => {
-			const start = edytor.idToBlock.get(edytor.selection.projection.start?.block ?? '');
-			return start && inCodeLines(edytor, start) ? null : flowOfMarkdown(edytor, plain);
-		};
-		const linkable = () => {
-			const { value, projection } = edytor.selection;
-			return (
-				value.kind === 'text' &&
-				!projection.islandRoot &&
-				!projection.voidRoot &&
-				edytor.marks.has('link')
-			);
-		};
-		const hotkeys: Record<string, HotKey> = {
-			arrowdown: ({ prevent }) => {
-				const header = onLastLine(edytor);
-				if (header && !header.hasChildren && bodyShows(header) && edytor.dispatcher.permits())
-					prevent(() => void openBody(header));
-			},
-			'mod+enter': ({ prevent }) => {
-				const blocks = shownSelectionBlocks(edytor);
-				const todos = blocks.filter((b) => b.type === 'todo-item');
-				if (todos.length)
+			const { kinds, marks: words } = labels;
+			const icon = options.callout?.icon ?? DEFAULT_CALLOUT_ICON;
+			let retyping: string | null = null;
+			const opening = new Set<string>();
+			const ops = richTextOperations(edytor);
+			let autolinking = false;
+			edytor.parseMarkdownPaste ??= (plain) => {
+				const s = edytor.idToBlock.get(edytor.selection.projection.start?.block ?? '');
+				return s && inCodeLines(edytor, s) ? null : flowOfMarkdown(edytor, plain);
+			};
+			const linkable = () => {
+				const { value, projection: p } = edytor.selection;
+				return value.kind === 'text' && !p.islandRoot && !p.voidRoot && edytor.marks.has('link');
+			};
+			const hotkeys: Record<string, HotKey> = {
+				arrowdown: ({ prevent }) => {
+					const h = onLastLine(edytor);
+					if (h && !h.hasChildren && bodyShows(h) && edytor.dispatcher.permits())
+						prevent(() => void openBody(h));
+				},
+				'mod+enter': ({ prevent }) => {
+					const bs = shownSelectionBlocks(edytor);
+					const todos = bs.filter((b) => b.type === 'todo-item');
+					if (todos.length)
+						prevent(() => {
+							edytor.dispatcher.each('setBlock', todos, toggleTodo);
+							flipToggles(bs);
+						});
+				}
+			};
+			for (const [k, m, v] of [
+				['mod+b', 'bold'],
+				['mod+i', 'italic'],
+				['mod+u', 'underline'],
+				['mod+e', 'code'],
+				['mod+shift+s', 'strike'],
+				['mod+shift+x', 'strike'],
+				['mod+shift+h', 'color', 'red']
+			] as [string, RichTextMark, SerializableContent?][])
+				hotkeys[k] = ({ prevent }) => prevent(() => ops.setMarkAtRange(m, v));
+			TURN_INTO.forEach((t, d) => {
+				const id = `block.${t}`;
+				hotkeys[`mod+alt+${d}`] = ({ prevent }) => {
+					if (edytor.commands.has(id)) prevent(() => void edytor.runCommand(id));
+				};
+			});
+			const marks: NonNullable<ReturnType<Plugin>['marks']> = { ...richTextMarkForms };
+			for (const [n, sym] of [
+				['bold', 'B'],
+				['italic', 'I'],
+				['underline', 'U'],
+				['strike', 'S'],
+				['code', '</>']
+			] as const)
+				marks[n] = { ...richTextMarkForms[n], toolbar: { label: words[n], icon: sym } };
+			const forms = richTextForms((d) => iconOf(d, edytor));
+			const heads = [kinds.heading1, kinds.heading2, kinds.heading3];
+			const tHeads = [kinds.toggleHeading1, kinds.toggleHeading2, kinds.toggleHeading3];
+			const disc = { container: true, snippet: details, viewState: ['open'] };
+			const blocks: Record<string, BlockDefinition> = {
+				paragraph: { snippet: paragraph },
+				...forms,
+				heading: {
+					...forms.heading,
+					snippet: textThenChildren,
+					presets: HEADING_LEVELS.map((level, i) => ({
+						label: heads[i]!,
+						icon: `H${'₁₂₃'[i]}`,
+						keywords: [level, ...[['title'], ['subtitle'], []][i]!],
+						data: { level },
+						markdown: [`${'#'.repeat(i + 1)} `]
+					}))
+				},
+				'bulleted-list-item': { ...forms['bulleted-list-item'], continues: true, snippet: listItem },
+				'numbered-list-item': { ...forms['numbered-list-item'], continues: true, snippet: listItem },
+				'todo-item': { ...forms['todo-item'], continues: true, snippet: todoItem },
+				toggle: { ...forms.toggle, continues: true, ...disc },
+				'toggle-heading': {
+					...forms['toggle-heading'],
+					...disc,
+					presets: HEADING_LEVELS.map((level, i) => {
+						const h = `${'#'.repeat(i + 1)} `;
+						return {
+							label: tHeads[i]!,
+							icon: `▸H${'₁₂₃'[i]}`,
+							keywords: ['toggle', 'heading', 'collapse'],
+							data: { level },
+							markdownFrom: { heading: ['> '], toggle: [h], 'toggle-heading': [h] }
+						};
+					})
+				},
+				callout: {
+					...forms.callout,
+					container: true,
+					body: true,
+					snippet: callout,
+					presets: [{ label: kinds.callout, icon: '✦', keywords: ['note', 'tip'], data: { icon } }],
+					menu: (b) => {
+						const picker = calloutPickers.get(edytor);
+						return picker
+							? [
+									{
+										id: 'callout.icon',
+										label: labels.calloutIcon.change,
+										icon: 'block.callout',
+										run: () => picker.open(b)
+									}
+								]
+							: [];
+					}
+				},
+				quote: { ...forms.quote, container: true, snippet: textThenChildren },
+				divider: { ...forms.divider, empty: { content: [], children: [] } },
+				'ordered-list': { ...forms['ordered-list'], snippet: list },
+				'unordered-list': { ...forms['unordered-list'], snippet: list },
+				'list-item': { ...forms['list-item'], snippet: listItem }
+			};
+			for (const [t, k, sym, kw, md, data] of [
+				['paragraph', 'paragraph', 'T', ['paragraph', 'plain']],
+				['bulleted-list-item', 'bulletedList', '•', ['bullet', 'ul'], ['- ', '* ', '+ ']],
+				['numbered-list-item', 'numberedList', '1.', ['number', 'ol'], ['1. ', 'a. ', 'i. ']],
+				['todo-item', 'todoList', '☐', ['task', 'check'], ['[ ] ', '[] '], { checked: false }],
+				['toggle', 'toggleList', '▸', ['details', 'expand'], ['> ']],
+				['quote', 'quote', '❝', undefined, ['" ']],
+				['divider', 'divider', '—', ['hr', 'separator'], ['---']]
+			] as [string, keyof RichTextLabels['kinds'], string, string[]?, string[]?, Record<string, SerializableContent>?][])
+				blocks[t]!.presets = [{ label: kinds[k], icon: sym, keywords: kw, markdown: md, data }];
+			for (const [t, def] of Object.entries(blocks))
+				def.presets = def.presets?.map((row, i, rows) => {
+					const own = keywordsOf(edytor, presetId(t, i, rows.length), row.keywords);
+					return own ? { ...row, keywords: own } : row;
+				});
+			return {
+				hotkeys,
+				onPaste: ({ e, prevent }) => {
+					if (!linkable()) return;
+					const href = pastedLink(e.clipboardData?.getData('text/plain'));
+					if (!href) return;
+					const { startText: text, yStart } = edytor.selection.textRange();
+					if (!edytor.selection.projection.isCollapsed)
+						return prevent(() => edytor.dispatcher.run('insertFromPaste', () => ops.setLinkAtRange({ href })));
+					const cur = text && marksForInsertion(text, yStart, { pending: edytor.selection.pending });
+					if (!cur || cur.link || cur.code) return;
 					prevent(() => {
-						edytor.dispatcher.each('setBlock', todos, toggleTodo);
-						flipToggles(blocks);
+						const end = yStart + href.length;
+						edytor.dispatcher.run('insertFromPaste', () => {
+							edytor.insertText(text.parent.id, text.segStart + yStart, href);
+							edytor.dispatcher.caretIn(text, end);
+						});
+						if (text.stringContent.slice(yStart, end) === href) ops.linkText(text, yStart, end, href);
 					});
-			}
-		};
-		for (const [key, mark, value] of MARK_KEYS)
-			hotkeys[key] = ({ prevent }) => prevent(() => operations.setMarkAtRange(mark, value));
-		TURN_INTO.forEach((type, digit) => {
-			const id = `block.${type}`;
-			hotkeys[`mod+alt+${digit}`] = ({ prevent }) => {
-				if (edytor.commands.has(id)) prevent(() => void edytor.runCommand(id));
+				},
+				onBeforeOperation: (ch) => {
+					if (ch.operation === 'setBlockType') {
+						retyping =
+							isDisclosure(ch.payload[1]) && !isDisclosure(ch.block.type) && !ch.block.hasChildren
+								? ch.block.id
+								: null;
+					}
+					if (autolinking || ch.operation !== 'insertText' || ch.payload[2] !== ' ' || !linkable()) return;
+					const { startText, yStart } = edytor.selection.textRange();
+					const { payload, text, prevent } = ch;
+					if (!edytor.selection.projection.isCollapsed || !text || text !== startText || payload[1] !== text.segStart + yStart)
+						return;
+					const found = typedLink(text.stringContent.slice(0, yStart));
+					const end = found && found.start + found.href.length;
+					if (!found || !end || text.getMarksAtRange(found.start, end).some(({ marks: m }) => m && ('link' in m || 'code' in m)))
+						return;
+					prevent(() => {
+						autolinking = true;
+						try {
+							edytor.insertText(...payload);
+						} finally {
+							autolinking = false;
+						}
+						edytor.dispatcher.caretIn(text, yStart + 1);
+						ops.linkText(text, found.start, end, found.href);
+					});
+				},
+				onAfterOperation: (ch) => {
+					if (retyping !== ch.block.id) return;
+					retyping = null;
+					if (isDisclosure(ch.block.type)) opening.add(ch.block.id);
+				},
+				onBlockAttached: ({ node, block }) => {
+					if (opening.delete(block.id) && node instanceof HTMLDetailsElement) node.open = true;
+				},
+				onEdytorAttached: ({ node }) =>
+					listen(node, 'click', (ev: MouseEvent) => {
+						if (!ev.metaKey && !(ev.ctrlKey && !edytor.keymap.isMac)) return;
+						const a = ev.target instanceof Element ? ev.target.closest('a[href][data-edytor-mark]') : null;
+						const href = a && node.contains(a) && a.getAttribute('href');
+						if (!href) return;
+						ev.preventDefault();
+						openLink(href, node.ownerDocument.defaultView);
+					}),
+				onBeforeInput: ({ e, prevent }) => {
+					const { inputType: t, data } = e;
+					const m = FMT_MARKS[t];
+					if (m) prevent(() => ops.setMarkAtRange(m));
+					else if (t === 'formatRemove') prevent(() => ops.removeAllMarksAtRange());
+					else if ((t === 'formatFontColor' || t === 'formatBackColor') && data)
+						prevent(() => ops.setMarkValueAtRange(t === 'formatFontColor' ? 'color' : 'highlight', data));
+					else if (t === 'insertLink') {
+						const href =
+							data ??
+							firstUriListEntry(e.dataTransfer?.getData('text/uri-list')) ??
+							e.dataTransfer?.getData('text/plain');
+						if (href) prevent(() => ops.setLinkAtRange({ href }));
+					} else if (t === 'insertOrderedList' || t === 'insertUnorderedList')
+						prevent(() => void edytor.runCommand(`block.${t === 'insertOrderedList' ? 'numbered' : 'bulleted'}-list-item`));
+					else if (t === 'insertHorizontalRule') prevent(() => void ops.insertDividerAtSelection());
+				},
+				marks,
+				blocks
 			};
 		});
-		const marks: NonNullable<ReturnType<Plugin>['marks']> = { ...richTextMarkForms };
-		for (const [name, sym] of TOOLBAR_MARKS)
-			marks[name] = { ...richTextMarkForms[name], toolbar: { label: words[name], icon: sym } };
-		const headings = [kinds.heading1, kinds.heading2, kinds.heading3];
-		const toggleHeadings = [kinds.toggleHeading1, kinds.toggleHeading2, kinds.toggleHeading3];
-		const forms = richTextForms((data) => iconOf(data, edytor));
-		const blocks: Record<string, BlockDefinition> = {
-			paragraph: { snippet: paragraph },
-			...forms,
-			heading: {
-				...forms.heading,
-				snippet: textThenChildren,
-				presets: HEADING_LEVELS.map((level, i) => ({
-					label: headings[i]!,
-					icon: `H${'₁₂₃'[i]}`,
-					keywords: [level, ...[['title'], ['subtitle'], []][i]!],
-					data: { level },
-					markdown: [`${'#'.repeat(i + 1)} `]
-				}))
-			},
-			'bulleted-list-item': { ...forms['bulleted-list-item'], continues: true, snippet: listItem },
-			'numbered-list-item': { ...forms['numbered-list-item'], continues: true, snippet: listItem },
-			'todo-item': {
-				...forms['todo-item'],
-				continues: true,
-				snippet: checkbox ? todoItemOwn : todoItem
-			},
-			toggle: {
-				...forms.toggle,
-				continues: true,
-				container: true,
-				snippet: emptyBody ? detailsOwn : details,
-				...disclosure
-			},
-			'toggle-heading': {
-				...forms['toggle-heading'],
-				container: true,
-				snippet: emptyBody ? detailsOwn : details,
-				...disclosure,
-				presets: HEADING_LEVELS.map((level, i) => {
-					const h = `${'#'.repeat(i + 1)} `;
-					return {
-						label: toggleHeadings[i]!,
-						icon: `▸H${'₁₂₃'[i]}`,
-						keywords: ['toggle', 'heading', 'collapse'],
-						data: { level },
-						markdownFrom: { heading: ['> '], toggle: [h], 'toggle-heading': [h] }
-					};
-				})
-			},
-			callout: {
-				...forms.callout,
-				container: true,
-				body: true,
-				snippet: calloutIcon || emptyBody ? calloutOwn : callout,
-				presets: [{ label: kinds.callout, icon: '✦', keywords: ['note', 'tip'], data: { icon } }],
-				menu: (block) => {
-					const picker = calloutPickers.get(edytor);
-					return picker
-						? [
-								{
-									id: 'callout.icon',
-									label: labels.calloutIcon.change,
-									icon: 'block.callout',
-									run: () => picker.open(block)
-								}
-							]
-						: [];
-				}
-			},
-			quote: { ...forms.quote, container: true, snippet: textThenChildren },
-			divider: { ...forms.divider, empty: { content: [], children: [] } },
-			'ordered-list': { ...forms['ordered-list'], snippet: list },
-			'unordered-list': { ...forms['unordered-list'], snippet: list },
-			'list-item': { ...forms['list-item'], snippet: listItem }
-		};
-		for (const [type, label, sym, keywords, markdown, data] of PRESET_DEF)
-			blocks[type]!.presets = [{ label: label(kinds), icon: sym, keywords, markdown, data }];
-		for (const [type, def] of Object.entries(blocks))
-			def.presets = def.presets?.map((row, i, rows) => {
-				const own = keywordsOf(edytor, presetId(type, i, rows.length), row.keywords);
-				return own ? { ...row, keywords: own } : row;
-			});
-		return {
-			hotkeys,
-			onPaste: ({ e, prevent }) => {
-				if (!linkable()) return;
-				const href = pastedLink(e.clipboardData?.getData('text/plain'));
-				if (!href) return;
-				const { startText: text, yStart } = edytor.selection.textRange();
-				if (!edytor.selection.projection.isCollapsed)
-					return prevent(() =>
-						edytor.dispatcher.run('insertFromPaste', () => operations.setLinkAtRange({ href }))
-					);
-				const current =
-					text && marksForInsertion(text, yStart, { pending: edytor.selection.pending });
-				if (!current || current.link || current.code) return;
-				prevent(() => {
-					const end = yStart + href.length;
-					edytor.dispatcher.run('insertFromPaste', () => {
-						edytor.insertText(text.parent.id, text.segStart + yStart, href);
-						edytor.dispatcher.caretIn(text, end);
-					});
-					if (text.stringContent.slice(yStart, end) === href)
-						operations.linkText(text, yStart, end, href);
-				});
-			},
-			onBeforeOperation: (change) => {
-				if (change.operation === 'setBlockType') {
-					const [, type] = change.payload;
-					retyping =
-						DISCLOSURES.has(type) &&
-						!DISCLOSURES.has(change.block.type) &&
-						!change.block.hasChildren
-							? change.block.id
-							: null;
-				}
-				if (autolinking || change.operation !== 'insertText') return;
-				const { payload, text, prevent } = change;
-				if (payload[2] !== ' ' || !linkable()) return;
-				const { startText, yStart } = edytor.selection.textRange();
-				if (
-					!edytor.selection.projection.isCollapsed ||
-					!text ||
-					text !== startText ||
-					payload[1] !== text.segStart + yStart
-				)
-					return;
-				const found = typedLink(text.stringContent.slice(0, yStart));
-				const end = found && found.start + found.href.length;
-				if (
-					!found ||
-					!end ||
-					text
-						.getMarksAtRange(found.start, end)
-						.some(({ marks: m }) => m && ('link' in m || 'code' in m))
-				)
-					return;
-				prevent(() => {
-					autolinking = true;
-					try {
-						edytor.insertText(...payload);
-					} finally {
-						autolinking = false;
-					}
-					edytor.dispatcher.caretIn(text, yStart + 1);
-					operations.linkText(text, found.start, end, found.href);
-				});
-			},
-			onAfterOperation: (change) => {
-				if (retyping !== change.block.id) return;
-				retyping = null;
-				if (DISCLOSURES.has(change.block.type)) opening.add(change.block.id);
-			},
-			onBlockAttached: ({ node, block }) => {
-				if (opening.delete(block.id) && node instanceof HTMLDetailsElement) node.open = true;
-			},
-			onEdytorAttached: ({ node }) =>
-				listen(node, 'click', (event: MouseEvent) => {
-					if (!event.metaKey && !(event.ctrlKey && !edytor.keymap.isMac)) return;
-					const anchor =
-						event.target instanceof Element
-							? event.target.closest('a[href][data-edytor-mark]')
-							: null;
-					const href = anchor && node.contains(anchor) && anchor.getAttribute('href');
-					if (!href) return;
-					event.preventDefault();
-					openLink(href, node.ownerDocument.defaultView);
-				}),
-			onBeforeInput: ({ e, prevent }) => {
-				const { inputType, data } = e;
-				const mark = nativeFormatMarks[inputType];
-				if (mark) prevent(() => operations.setMarkAtRange(mark));
-				else if (inputType === 'formatRemove') prevent(() => operations.removeAllMarksAtRange());
-				else if (inputType === 'formatFontColor' || inputType === 'formatBackColor') {
-					if (data)
-						prevent(() =>
-							operations.setMarkValueAtRange(
-								inputType === 'formatFontColor' ? 'color' : 'highlight',
-								data
-							)
-						);
-				} else if (inputType === 'insertLink') {
-					const href =
-						data ??
-						firstUriListEntry(e.dataTransfer?.getData('text/uri-list')) ??
-						e.dataTransfer?.getData('text/plain');
-					if (href) prevent(() => operations.setLinkAtRange({ href }));
-				} else if (inputType === 'insertOrderedList' || inputType === 'insertUnorderedList')
-					prevent(
-						() =>
-							void edytor.runCommand(
-								`block.${inputType === 'insertOrderedList' ? 'numbered' : 'bulleted'}-list-item`
-							)
-					);
-				else if (inputType === 'insertHorizontalRule')
-					prevent(() => void operations.insertDividerAtSelection());
-			},
-			marks,
-			blocks
-		};
-	};
 </script>
 
 <!-- prettier-ignore -->
 {#snippet nested(children: Snippet)}<div data-edytor-children>{@render children()}</div>{/snippet}
-
 <!-- prettier-ignore -->
-{#snippet paragraph({ content, children }: BlockSnippetPayload)}<!--
---><p>{@render content()}</p><!--
--->{#if children}{@render nested(children)}{/if}<!--
--->{/snippet}
-
-<!-- prettier-ignore -->
-{#snippet details({ block, content, children }: BlockSnippetPayload)}<!--
---><summary>{@render content()}</summary><!--
--->{#if children}{@render nested(children)}<!--
--->{:else}<EmptyBody {block} kind="toggle" />{/if}<!--
--->{/snippet}
-
-<!-- prettier-ignore -->
-{#snippet textThenChildren({ content, children }: BlockSnippetPayload)}<!--
--->{@render content()}<!--
--->{#if children}{@render nested(children)}{/if}<!--
--->{/snippet}
-
-<!-- prettier-ignore -->
-{#snippet callout({ block, content, children }: BlockSnippetPayload<{ icon?: string }>)}<!--
---><CalloutIcon {block} /><!--
---><div data-edytor-callout-title>{@render content()}</div><!--
--->{#if children}{@render nested(children)}<!--
--->{:else}<EmptyBody {block} kind="callout" />{/if}<!--
--->{/snippet}
-
-<!-- prettier-ignore -->
-{#snippet todoItem({ block, content, children }: BlockSnippetPayload<{ checked?: boolean }>)}<!--
---><TodoCheckbox {block} /><!--
---><div>{@render content()}</div><!--
--->{#if children}{@render nested(children)}{/if}<!--
--->{/snippet}
-
-<!-- prettier-ignore -->
-{#snippet ownControl(block: BlockSnippetPayload['block'], control: 'checkbox' | 'calloutIcon' | 'toggle' | 'callout')}<!--
+{#snippet ctrl(block: BlockSnippetPayload['block'], kind: 'checkbox' | 'calloutIcon' | 'toggle' | 'callout')}<!--
 -->{@const view = getContext<Edytor>('edytor')}{@const own = richTextControls.get(view)}<!--
--->{#if control === 'checkbox'}<!--
+-->{#if kind === 'checkbox'}<!--
 -->{#if own?.checkbox}{@render own.checkbox(todoCheckbox(view, () => block))}{:else}<TodoCheckbox {block} />{/if}<!--
--->{:else if control === 'calloutIcon'}<!--
+-->{:else if kind === 'calloutIcon'}<!--
 -->{#if !own?.calloutIcon}<CalloutIcon {block} />{:else}{@const ci = makeCalloutIcon(view, () => block)}{#if ci.editable || ci.icon}{@render own.calloutIcon(ci)}{/if}{/if}<!--
--->{:else if !own?.emptyBody}<EmptyBody {block} kind={control} /><!--
--->{:else}{@const hint = makeEmptyBody(view, block, control)}{#if hint}{@render own.emptyBody(hint)}{/if}<!--
+-->{:else if !own?.emptyBody}<EmptyBody {block} {kind} /><!--
+-->{:else}{@const hint = makeEmptyBody(view, block, kind)}{#if hint}{@render own.emptyBody(hint)}{/if}<!--
 -->{/if}<!--
 -->{/snippet}
-
 <!-- prettier-ignore -->
-{#snippet todoItemOwn({ block, content, children }: BlockSnippetPayload<{ checked?: boolean }>)}<!--
--->{@render ownControl(block, 'checkbox')}<!--
---><div>{@render content()}</div><!--
--->{#if children}{@render nested(children)}{/if}<!--
--->{/snippet}
-
+{#snippet paragraph({ content, children }: BlockSnippetPayload)}<p>{@render content()}</p>{#if children}{@render nested(children)}{/if}{/snippet}
 <!-- prettier-ignore -->
-{#snippet detailsOwn({ block, content, children }: BlockSnippetPayload)}<!--
---><summary>{@render content()}</summary><!--
--->{#if children}{@render nested(children)}<!--
--->{:else}{@render ownControl(block, 'toggle')}{/if}<!--
--->{/snippet}
-
+{#snippet textThenChildren({ content, children }: BlockSnippetPayload)}{@render content()}{#if children}{@render nested(children)}{/if}{/snippet}
 <!-- prettier-ignore -->
-{#snippet calloutOwn({ block, content, children }: BlockSnippetPayload<{ icon?: string }>)}<!--
--->{@render ownControl(block, 'calloutIcon')}<!--
---><div data-edytor-callout-title>{@render content()}</div><!--
--->{#if children}{@render nested(children)}<!--
--->{:else}{@render ownControl(block, 'callout')}{/if}<!--
--->{/snippet}
-
+{#snippet listItem({ content, children }: BlockSnippetPayload)}<div>{@render content()}</div>{#if children}{@render nested(children)}{/if}{/snippet}
 <!-- prettier-ignore -->
-{#snippet listItem({ content, children }: BlockSnippetPayload)}<!--
---><div>{@render content()}</div><!--
--->{#if children}{@render nested(children)}{/if}<!--
+{#snippet todoItem({ block, content, children }: BlockSnippetPayload<{ checked?: boolean }>)}<!--
+-->{@render ctrl(block, 'checkbox')}<div>{@render content()}</div>{#if children}{@render nested(children)}{/if}<!--
 -->{/snippet}
-
 <!-- prettier-ignore -->
-{#snippet list({ children }: BlockSnippetPayload)}<!--
--->{#if children}<div>{@render children()}</div>{/if}<!--
+{#snippet details({ block, content, children }: BlockSnippetPayload)}<!--
+--><summary>{@render content()}</summary>{#if children}{@render nested(children)}{:else}{@render ctrl(block, 'toggle')}{/if}<!--
 -->{/snippet}
+<!-- prettier-ignore -->
+{#snippet callout({ block, content, children }: BlockSnippetPayload<{ icon?: string }>)}<!--
+-->{@render ctrl(block, 'calloutIcon')}<div data-edytor-callout-title>{@render content()}</div>{#if children}{@render nested(children)}{:else}{@render ctrl(block, 'callout')}{/if}<!--
+-->{/snippet}
+<!-- prettier-ignore -->
+{#snippet list({ children }: BlockSnippetPayload)}{#if children}<div>{@render children()}</div>{/if}{/snippet}

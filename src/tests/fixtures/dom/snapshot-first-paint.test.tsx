@@ -12,6 +12,7 @@ import Edytor from '$lib/components/CollaborativeEdytor.svelte';
 import type { CollaborativeEdytorProps as EdytorProps } from '$lib/components/CollaborativeEdytorSession.svelte';
 import { Y } from '$lib/crdt/engine.js';
 import { createDocument, type EdytorSync, type EdytorSyncPayload } from '$lib/crdt/index.js';
+import { createRichTextPlugin } from '$lib/plugins/richtext/RichTextPlugin.svelte';
 import type { JSONDoc } from '$lib/utils/json.js';
 
 const value: JSONDoc = {
@@ -51,7 +52,7 @@ const pendingSync = () => {
 const render = (props: EdytorProps) => {
 	const target = document.createElement('div');
 	document.body.append(target);
-	mounted.push(mount(Edytor, { target, props }));
+	mounted.push(mount(Edytor, { target, props: { plugins: [createRichTextPlugin()], ...props } }));
 	flushSync();
 	return target;
 };

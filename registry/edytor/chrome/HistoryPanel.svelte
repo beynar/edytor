@@ -5,6 +5,7 @@
 	import {
 		Edytor,
 		VersionHistory,
+		createRichTextPlugin,
 		type EdytorDocument,
 		type HistoryClient,
 		type HistoryVersion,
@@ -99,8 +100,7 @@
 						<Edytor
 							readonly
 							value={history.preview}
-							plugins={history.previewPlugins}
-							{defaultPlugins}
+							plugins={defaultPlugins ? [...history.previewPlugins, createRichTextPlugin()] : history.previewPlugins}
 							class={previewClass}
 							aria-label={labels.preview}
 						/>

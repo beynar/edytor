@@ -12,9 +12,10 @@ import {
 import { applyDataPatches, arrayItemIds } from '../utils/dataPatch.js';
 import { facadeConfigOf, mergeSemantics } from '../crdt/semantics.js';
 import { propsProxy } from '../crdt/props.js';
-import { columnIds, listedColumns, unlistedOrder } from '../crdt/tables.js';
 import { applied, EMPTY_IDS, NOOP, ref } from '../crdt/doc/plan.js';
 import { docOps } from '../crdt/doc/ops.js';
+import type { LocalLayoutExt } from '../crdt/doc/layoutOps.js';
+import type { LocalTableExt } from '../crdt/doc/tableOps.js';
 import type { DocumentOperations } from '../crdt/operations.js';
 import type { DataPatch } from '../crdt/data.js';
 import type {
@@ -278,49 +279,27 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		return !!b && b.p !== null && isTableRow(b.p) && b.t === kindOf(b.p)!.child;
 	};
 
-	const shownLayoutItems = (id: BlockId) => {
-		const b = blocks.get(id);
-		const item = b && roles.of(b.t).layout;
-		return item ? b.c.filter((cid) => blocks.get(cid)?.t === item && childrenIds(cid).length > 0) : [];
-	};
+	let layoutExt: LocalLayoutExt | null = null;
+	let tableExt: LocalTableExt | null = null;
+	const getBlk = (id: BlockId) => blocks.get(id);
+	const layoutOfType = (t: string) => roles.of(t).layout;
 	const expandLayouts = (ids: readonly BlockId[]): BlockId[] =>
-		ids.flatMap((cid) => {
-			const cb = blocks.get(cid);
-			if (!cb) return [];
-			if (roles.of(cb.t).layout === undefined) return [cid];
-			const items = shownLayoutItems(cid);
-			return items.length >= 2 ? [cid] : items.length === 1 ? childrenIds(items[0]!) : [];
-		});
+		layoutExt ? layoutExt.expand(ids, getBlk, layoutOfType, childrenIds) : [...ids];
 
-	const rowCellMap = (cells: readonly BlockId[]) => {
-		const by = new Map<string, BlockId>();
-		for (const cid of cells) {
-			const col = blocks.get(cid)?.d.column;
-			if (typeof col === 'string' && !by.has(col)) by.set(col, cid);
-		}
-		return by;
-	};
 	const childrenIds = (parent: BlockId | null): BlockId[] => {
 		if (parent === null) return expandLayouts(rootKids);
 		const b = blocks.get(parent);
 		if (!b || (b.p !== null && isLines(b.p))) return [];
 		const r = roles.of(b.t);
 		if (r.childless) return [];
-		if (r.layout !== undefined) {
-			const items = shownLayoutItems(parent);
+		if (r.layout !== undefined && layoutExt) {
+			const items = layoutExt.shownItems(parent, getBlk, layoutOfType, childrenIds);
 			return items.length >= 2 ? items : [];
 		}
 		if (r.table !== undefined) return b.c.filter((cid) => blocks.get(cid)?.t === r.table);
-		if (isTableRow(parent)) {
-			const table = blocks.get(b.p!);
-			const listed = table ? listedColumns(table.d) : null;
+		if (tableExt && isTableRow(parent)) {
 			const cells = b.c.filter((cid) => blocks.get(cid)?.t === r.child);
-			if (!listed) return cells;
-			const by = rowCellMap(cells);
-			const ids = new Set(listed);
-			return [...ids, ...unlistedOrder([...by.keys()].filter((c) => !ids.has(c)))].flatMap((c) =>
-				by.has(c) ? [by.get(c)!] : []
-			);
+			return tableExt.rowChildren(blocks.get(b.p!)?.d, cells, getBlk);
 		}
 		return expandLayouts(b.c);
 	};
@@ -381,31 +360,9 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 	const insideItem = (id: BlockId) => isLayoutItem(id) || ancestorsOf(id).some(isLayoutItem);
 	const tableOf = (id: BlockId) =>
 		isTable(id) ? id : isTableRow(id) ? blocks.get(id)!.p : isTableCell(id) ? blocks.get(blocks.get(id)!.p!)!.p : null;
-	const tableColumns = (table: BlockId) => {
-		const d = blocks.get(table)?.d;
-		const ids = columnIds(d);
-		return (
-			ids &&
-			listedColumns(d)!.map((id) => {
-				const w = (d!.columns as { width?: unknown }[])[ids.indexOf(id)]!.width;
-				return typeof w === 'number' && Number.isFinite(w) ? { id, width: w } : { id };
-			})
-		);
-	};
-	const tableGrid = (table: BlockId) => {
-		if (!isTable(table) || !live(table)) return null;
-		const listed = tableColumns(table);
-		const rows = childrenIds(table).filter(isTableRow);
-		if (!listed) {
-			const cells = rows.map(childrenIds);
-			const columns = Array.from({ length: Math.max(0, ...cells.map((c) => c.length)) }, (_, i) => `${i}`);
-			return { columns, rows: rows.map((id, i) => ({ id, cells: columns.map((_, j) => cells[i]![j] ?? null) })) };
-		}
-		const ids = new Set(listed.map((c) => c.id));
-		const shown = rows.map((id) => ({ id, by: rowCellMap(childrenIds(id)) }));
-		const columns = [...ids, ...unlistedOrder(shown.flatMap(({ by }) => [...by.keys()].filter((c) => !ids.has(c))))];
-		return { columns, rows: shown.map(({ id, by }) => ({ id, cells: columns.map((c) => by.get(c) ?? null) })) };
-	};
+	const tableColumns = (table: BlockId) => (tableExt ? tableExt.tableColumns(blocks.get(table)?.d) : null);
+	const tableGrid = (table: BlockId) =>
+		tableExt && isTable(table) && live(table) ? tableExt.tableGrid(table, getBlk, childrenIds, isTableRow) : null;
 
 	const step = (id: BlockId, dir: 1 | -1, policy?: OrderPolicy): BlockId | null => {
 		const { ids, at } = getOrder();
@@ -722,7 +679,7 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 				const next = applyDataPatches(b.d, w.ops);
 				if (!next || jsonEquals(b.d, next)) return;
 				touch(w.id);
-				const tc = isTable(w.id) && !jsonEquals(listedColumns(b.d), listedColumns(next));
+				const tc = !!tableExt && isTable(w.id) && tableExt.columnsChanged(b.d, next);
 				const cm = isTableCell(w.id);
 				if (tc) for (const row of b.c) touchOrder(row);
 				else if (cm) touchOrder(b.p);
@@ -1081,6 +1038,8 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 	};
 
 	const ops = docOps({
+		layoutOps: () => layoutExt?.ops ?? null,
+		tableOps: () => tableExt?.ops ?? null,
 		roles,
 		version: () => version,
 		orderInfo: getOrder,
@@ -1293,6 +1252,14 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		adoptSemantics(incoming: DocumentSemanticsConfig) {
 			cap.config = mergeSemantics(cap.config, incoming);
 			cap.of = facadeConfigOf(cap.config);
+			facade.rolesChanged();
+		},
+		_installLayout(ext: LocalLayoutExt) {
+			layoutExt = ext;
+			facade.rolesChanged();
+		},
+		_installTable(ext: LocalTableExt) {
+			tableExt = ext;
 			facade.rolesChanged();
 		},
 		defaultChild: (p: string | null) => (p === null ? undefined : cap.of.defaultChildOf(p)) ?? defaultType,

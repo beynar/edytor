@@ -1,5 +1,6 @@
 <script module lang="ts">
 	import { tableForms } from '$lib/export/forms.js';
+	import { installLocalTable } from '$lib/crdt/doc/tableOps.js';
 	import './table.css';
 	import type { BlockSnippetPayload, BlockView, KindMenuAction, Plugin } from '$lib/plugins.js';
 	import type { Block } from '$lib/block/block.svelte.js';
@@ -100,6 +101,7 @@
 		const minColumnWidth = options.minColumnWidth ?? 48;
 		const fresh = tableBlock({ rows: options.rows ?? 3, columns: options.columns ?? 3 });
 		const plugin: Plugin = (edytor) => {
+			installLocalTable(edytor.document);
 			const labels = labelsOf(edytor, 'table', tableEnglish);
 			const chrome = chromes.get(edytor) ?? new TableChrome(edytor, columnWidth, minColumnWidth);
 			chromes.set(edytor, chrome);

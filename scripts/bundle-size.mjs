@@ -54,7 +54,7 @@ const APPS = {
 <Edytor />`,
 	all: `<script>
 	import {
-		Edytor, createBlockHandlesPlugin, createBlockMenuPlugin, createSlashMenuPlugin, createToolbarPlugin,
+		Edytor, createRichTextPlugin, createBlockHandlesPlugin, createBlockMenuPlugin, createSlashMenuPlugin, createToolbarPlugin,
 		createCodePlugin, createColumnsPlugin, createTablePlugin, createMarkdownShortcutsPlugin, createFindPlugin,
 		createTocPlugin, createEquationPlugin, createMentionPlugin, createPageLinkPlugin, createMarqueePlugin,
 		createEmbedPlugin, createBookmarkPlugin, createFilePlugin, createVideoPlugin, createAudioPlugin,
@@ -64,7 +64,7 @@ const APPS = {
 	} from 'edytor';
 	const upload = async () => '';
 	const plugins = [
-		createBlockHandlesPlugin(), createBlockMenuPlugin(), createSlashMenuPlugin(), createToolbarPlugin(),
+		createRichTextPlugin(), createBlockHandlesPlugin(), createBlockMenuPlugin(), createSlashMenuPlugin(), createToolbarPlugin(),
 		createCodePlugin(), createColumnsPlugin(), createTablePlugin(), createMarkdownShortcutsPlugin(),
 		createFindPlugin(), createTocPlugin(), createEquationPlugin(),
 		createMentionPlugin({ search: () => [] }), createPageLinkPlugin({ search: () => [] }),

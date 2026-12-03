@@ -11,15 +11,8 @@
 	import type { EdytorSync } from '$lib/collaboration/index.js';
 	export { EdytorClass as EdytorContext, useEdytor };
 	import type { Plugin } from '$lib/plugins.js';
-	import { brandOf } from '$lib/plugins/brand.js';
 	import type { PartialLabels } from '$lib/labels.js';
-	import { createRichTextPlugin } from '$lib/plugins/richtext/RichTextPlugin.svelte';
 
-	const DEFAULTS = [createRichTextPlugin()];
-	const withDefaults = (plugins: Plugin[] = []): Plugin[] => {
-		const listed = new Set(plugins.map(brandOf));
-		return [...plugins, ...DEFAULTS.filter((plugin) => !listed.has(brandOf(plugin)))];
-	};
 	const defaultValue: JSONDoc = {
 		// Empty document — the facade seeds the canonical bootstrap block of
 		// the document's `defaultType` on `sync()`. No block types are
@@ -156,7 +149,7 @@
 	const initialEdytorOptions = untrack(() => ({
 		readonly,
 		allowNesting,
-		plugins: defaultPlugins ? withDefaults(userPlugins) : userPlugins,
+		plugins: userPlugins,
 		document: edytorDocument,
 		ownDocument,
 		actor,

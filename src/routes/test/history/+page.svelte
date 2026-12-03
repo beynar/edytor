@@ -10,6 +10,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import Edytor, { type EdytorContext } from '$lib/components/Edytor.svelte';
+	import { createRichTextPlugin } from '$lib/plugins/richtext/RichTextPlugin.svelte';
 	import { createDocument } from '$lib/crdt/index.js';
 	import HistoryPanel from '$registry/edytor/chrome/HistoryPanel.svelte';
 	import {
@@ -105,7 +106,7 @@
 
 <main>
 	<div data-testid="live">
-		<Edytor {document} bind:edytor aria-label="Live page" />
+		<Edytor {document} bind:edytor plugins={[createRichTextPlugin()]} aria-label="Live page" />
 	</div>
 	<div data-testid="panel">
 		<HistoryPanel

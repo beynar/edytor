@@ -53,6 +53,8 @@ import { docEvents } from './doc/events.js';
 import { docHistory } from './doc/history.js';
 import { docAnchors } from './doc/anchors.js';
 import { docOps } from './doc/ops.js';
+import { layoutOps } from './doc/layoutOps.js';
+import { tableOps } from './doc/tableOps.js';
 import type { SuggestContext } from './doc/suggest.js';
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import type { EngineNode } from './engine-api.js';
@@ -206,6 +208,8 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 		const reads = { ...base, ...r };
 		const ops = docOps({
 			...r,
+			layoutOps: () => layoutOps,
+			tableOps: () => tableOps,
 			roles,
 			version: () => runsView.version(),
 			orderInfo: () => r.view().order,

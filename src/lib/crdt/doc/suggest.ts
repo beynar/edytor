@@ -38,11 +38,13 @@ import {
 	ATTRIBUTION_ROOT,
 	CONTENT_NODE,
 	isNodeLike,
+	REGISTRY_KEY,
 	SUGGEST_ROOT,
 	TEXT_DELETES_ROOT
 } from '../schema.js';
-import { blockNodeOf, registryOf, type BlockId } from '../placement/model.js';
-import { isRowMark, newNode, openRangeCursor, ownTextIds, proposing } from '../text/model.js';
+import type { BlockId } from '../placement/model.js';
+import type { RangeCursor } from '../text/model.js';
+import { isRowMark, ownTextIds, proposing } from '../text/items.js';
 import {
 	asYDoc,
 	changedUnder,
@@ -50,6 +52,8 @@ import {
 	engineOps,
 	firstItem,
 	itemOf,
+	newNode as makeNode,
+	rangeCursorOf,
 	storeOf,
 	type IdSetOf
 } from '../structs.js';
@@ -60,7 +64,7 @@ import type { DocAnchor, EdytorDocConfig, OpResult, Plan, PlanStep, Prepared } f
 import type { DocBase, DocReads } from './reads.js';
 import type { JSONDoc } from '../../utils/json.js';
 import type { EdytorDocument } from '../document.js';
-import { keepingReplaced } from '../incarnations.js';
+import { incarnationNode, isIncarnationId, keepingReplaced } from '../incarnations.js';
 import {
 	ACTOR_PREFIX,
 	CLIENT_PREFIX,
@@ -215,6 +219,16 @@ const docSuggest = (f: SuggestFacade) => {
 	const BA = bindBlockAttribution(Y);
 	const ops = engineOps(Y);
 	const { idSet } = ops;
+	const registryOf = (d: EngineDoc): EngineNode => d.get(REGISTRY_KEY);
+	const blockNodeOf = (d: EngineDoc, id: BlockId): EngineNode | null => {
+		const registry = registryOf(d);
+		const v = registry.getAttr(id);
+		return isNodeLike(v)
+			? v
+			: isIncarnationId(id)
+				? incarnationNode(registry, id, ops.isKeptReplaced)
+				: null;
+	};
 	const root = (): EngineNode => doc.get(SUGGEST_ROOT);
 	const actorOf = (client: number): string | undefined => {
 		const bound = doc.get(ATTRIBUTION_ROOT).getAttr(`c/${client}`);
@@ -335,7 +349,7 @@ const docSuggest = (f: SuggestFacade) => {
 		const out: Unit[] = [];
 		debug.computes++;
 		for (const seg of view().own.display(b) ?? [])
-			for (const piece of openRangeCursor(seg.text).read(seg.i0, seg.i1)) {
+			for (const piece of rangeCursorOf<RangeCursor>(Y, seg.text).read(seg.i0, seg.i1)) {
 				const { str } = piece.content;
 				const arr = str === undefined ? piece.content.getContent?.() : null;
 				for (let j = 0; !piece.deleted && j < piece.len; j++)
@@ -522,7 +536,7 @@ const docSuggest = (f: SuggestFacade) => {
 			const from = storeOf(doc).getClock(w);
 			as(w, () => {
 				bind(w);
-				root().setAttr(id, newNode('suggestion'));
+				root().setAttr(id, makeNode(Y, 'suggestion'));
 				const rec = root().getAttr(id) as EngineNode;
 				rec.setAttr('at', options.at ?? Date.now());
 				if (options.via) rec.setAttr('via', options.via);

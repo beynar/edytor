@@ -56,7 +56,7 @@ import { CONTENT, CONTENT_NODE, ID, NONCE, SCHEMA, TEXT_DELETES_ROOT } from '../
 import { DEV } from 'esm-env';
 import { hash32, hash53 } from '../rand.js';
 import { fitMarks, writeMarks } from './marks.js';
-import { nodeStart } from './items.js';
+import { nodeStart, ownTextIds, proposing } from './items.js';
 import { readRange } from './ranges.js';
 import {
 	claimsIn,
@@ -72,7 +72,7 @@ import {
 } from './streams.js';
 import { getOr } from '../../utils.js';
 
-export { isBoundary, isClaimItem, isRowMark, nodeStart } from './items.js';
+export { isBoundary, isClaimItem, isRowMark, nodeStart, ownTextIds, proposing } from './items.js';
 export { canonKey, deepFreeze, inlineItemOf, protectItems, readRange } from './ranges.js';
 export {
 	byId,
@@ -442,17 +442,6 @@ export const deleteRange = (
 		r.text.delete(r.a, r.b - r.a, records, fresh, proposing.get(doc));
 };
 
-/**
- * A suggestion's plan being written on a doc (`doc/suggest.ts`): its text
- * deletes propose (fork patch YP32) into its record, `sort` telling each
- * unit's lot (`1` its author's own: held; `2` proposed; `3` already
- * proposed: stepped over).
- */
-export const proposing = new WeakMap<
-	EngineDoc,
-	{ into: EngineNode; sort: (client: number, clock: number) => number }
->();
-
 export const formatRangeIn = (
 	doc: EngineDoc,
 	blocks: unknown,
@@ -631,13 +620,6 @@ export const bindText = (_Y: EngineApi) => ({
 	claimInto,
 	ownText
 });
-
-/**
- * The items this replica wrote with a derived own-text writer (local only): a
- * history step never captures them, so undoing the first typing removes the
- * typing and keeps the text every replica shares.
- */
-export const ownTextIds = new WeakMap<EngineDoc, IdSetOf>();
 
 /**
  * Each history's open step on a doc (`doc/history.ts` registers them): what

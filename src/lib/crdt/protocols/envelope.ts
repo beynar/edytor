@@ -24,7 +24,8 @@
  */
 import * as encoding from '../bin.js';
 import * as decoding from '../bin.js';
-import { SCHEMA_VERSION } from '../edytor-doc.js';
+import { SCHEMA } from '../schema.js';
+const SCHEMA_VERSION = SCHEMA.version;
 
 /**
  * Provider protocol generation. Chosen so it can never collide with a v13

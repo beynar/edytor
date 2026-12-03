@@ -1,6 +1,6 @@
 import type { EngineApi, EngineDoc, EngineNode } from '../engine-api.js';
-import { REGISTRY_KEY, type BlockId } from '../placement/model.js';
-import { BLOCK_ATTR_ROOT, isNodeLike, LAST_CHANGED_ATTR, NONCE } from '../schema.js';
+import type { BlockId } from '../placement/model.js';
+import { BLOCK_ATTR_ROOT, isNodeLike, LAST_CHANGED_ATTR, NONCE, REGISTRY_KEY } from '../schema.js';
 import { attrItems, newNode as makeNode } from '../structs.js';
 
 /** The durable per-block attribution record a replica sees. */

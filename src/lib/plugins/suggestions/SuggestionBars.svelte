@@ -104,9 +104,7 @@
 		data-edytor-suggestion-bar={suggestion.id}
 		data-status={suggestion.status}
 		contenteditable="false"
-		style:left={`${place?.left ?? 0}px`}
-		style:top={`${place?.top ?? 0}px`}
-		style:visibility={place ? undefined : 'hidden'}
+		style={`left:${place?.left ?? 0}px;top:${place?.top ?? 0}px${place ? '' : ';visibility:hidden'}`}
 	>
 		{@render bar(payload(suggestion))}
 	</div>

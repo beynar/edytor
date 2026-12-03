@@ -54,7 +54,7 @@ export type SharedSuggestionOptions = SuggestionOptions & {
 	/** Who writes it for its author (default `'ai'`): a reviewer sees "Ada (AI)". */
 	via?: string;
 };
-import SuggestionRuns from './SuggestionRuns.svelte';
+import Ranges, { type MarkedRange } from '$lib/components/Ranges.svelte';
 
 /** A block change's mark (`marked`): its kind's, but for these. */
 const MARKS: Record<string, string> = { block: 'inserted', remove: 'removed' };
@@ -505,9 +505,31 @@ export class SharedSuggestionsController {
 		const bump = () => edytor.suggestions.revision++;
 		// The room's access arrives as the document joins: read again once it is ready.
 		const offs = [this.part.onChange(bump), edytor.document.onReady(bump)];
-		const runs = mount(SuggestionRuns, {
+		const runs = mount(Ranges, {
 			target: edytor.overlay.layer!,
-			props: { edytor, shared: this }
+			props: {
+				edytor,
+				name: 'suggestion-runs',
+				z: 19,
+				ranges: (): MarkedRange[] =>
+					this.changes().flatMap((c) => {
+						const block = edytor.idToBlock.get(c.block);
+						const [start, end] = [
+							block?.textAtOffset(c.offset),
+							block?.textAtOffset(c.offset + c.length)
+						];
+						return c.length && start && end && (c.kind === 'insert' || c.kind === 'delete')
+							? [
+									{
+										start,
+										end,
+										attr: `suggestion-${c.kind === 'insert' ? 'inserted' : 'deleted'}`,
+										color: this.colorOf(c.suggestion)
+									}
+								]
+							: [];
+					})
+			}
 		});
 		return () => {
 			for (const off of offs) off();

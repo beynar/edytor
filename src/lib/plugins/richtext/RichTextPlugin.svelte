@@ -24,9 +24,6 @@
 	import { flipToggles, shownSelectionBlocks } from '$lib/selection/replaceSelection.js';
 	import { mediaKinds } from '$lib/crdt/semantics.js';
 	import { richTextEnglish, keywordsOf, labelsOf, type RichTextLabels } from '$lib/labels.js';
-	import TodoCheckbox from './TodoCheckbox.svelte';
-	import EmptyBody from './EmptyBody.svelte';
-	import CalloutIcon from './CalloutIcon.svelte';
 	import { DEFAULT_CALLOUT_ICON, calloutIcons, calloutPickers, iconOf } from './callouts.js';
 	import { listen } from '$lib/utils/listen.js';
 	import {
@@ -336,12 +333,11 @@
 <!-- prettier-ignore -->
 {#snippet ctrl(block: BlockSnippetPayload['block'], kind: 'checkbox' | 'calloutIcon' | 'toggle' | 'callout')}<!--
 -->{@const view = getContext<Edytor>('edytor')}{@const own = richTextControls.get(view)}<!--
--->{#if kind === 'checkbox'}<!--
--->{#if own?.checkbox}{@render own.checkbox(todoCheckbox(view, () => block))}{:else}<TodoCheckbox {block} />{/if}<!--
--->{:else if kind === 'calloutIcon'}<!--
--->{#if !own?.calloutIcon}<CalloutIcon {block} />{:else}{@const ci = makeCalloutIcon(view, () => block)}{#if ci.editable || ci.icon}{@render own.calloutIcon(ci)}{/if}{/if}<!--
--->{:else if !own?.emptyBody}<EmptyBody {block} {kind} /><!--
--->{:else}{@const hint = makeEmptyBody(view, block, kind)}{#if hint}{@render own.emptyBody(hint)}{/if}<!--
+-->{#if kind === 'checkbox'}{@const box = todoCheckbox(view, () => block)}<!--
+-->{#if own?.checkbox}{@render own.checkbox(box)}{:else}<input type="checkbox" data-edytor-todo-checkbox contenteditable="false" aria-label={box.label} checked={box.checked} {@attach box.control} />{/if}<!--
+-->{:else if kind === 'calloutIcon'}{@const ci = makeCalloutIcon(view, () => block)}<!--
+-->{#if own?.calloutIcon}{#if ci.editable || ci.icon}{@render own.calloutIcon(ci)}{/if}{:else if ci.editable}<button type="button" {@attach ci.control}>{ci.icon}</button>{:else if ci.icon}<span data-edytor-callout-icon contenteditable="false" aria-hidden="true" {@attach ci.control}>{ci.icon}</span>{/if}<!--
+-->{:else}{@const hint = makeEmptyBody(view, block, kind)}{#if hint}{#if own?.emptyBody}{@render own.emptyBody(hint)}{:else}<div {@attach hint.control}>{hint.label}</div>{/if}{/if}<!--
 -->{/if}<!--
 -->{/snippet}
 <!-- prettier-ignore -->

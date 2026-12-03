@@ -168,52 +168,55 @@ export class BlockHandleController {
 	opened = (block: Block, control: PopupOpener['control']): Popup | undefined =>
 		this.edytor.popups.openedBy(block.id, control);
 
-	/**
-	 * The block's grip (`{@attach handle.grip}`): dragging (when draggable),
-	 * a click that selects the block and opens its menu, the Alt+arrow moves
-	 * (`aria-keyshortcuts`), and the ARIA of the menu it opened.
-	 */
-	grip =
-		(block: Block): Attachment<HTMLElement> =>
-		(node) => {
-			node.setAttribute(
-				'aria-keyshortcuts',
-				'Alt+ArrowUp Alt+ArrowDown Alt+ArrowRight Alt+ArrowLeft'
-			);
-			this.#opener(node, block, 'grip');
-			return untrack(() =>
-				all(
-					listen(node, 'click', (event) => {
-						event.preventDefault();
-						event.stopPropagation();
-						this.#activateBlock(block, node);
-					}),
-					listen(node, 'pointerdown', (event) => event.stopPropagation()),
-					listen(node, 'keydown', (event: KeyboardEvent) => this.#handleKeyDown(event, block)),
-					this.registerHandle(node, block)
-				)
-			);
-		};
+	/** Cached per-block grip & plus attachments so handle renders keep them stable. */
+	private readonly buttons = new WeakMap<
+		Block,
+		{ grip: Attachment<HTMLElement>; plus: Attachment<HTMLElement> }
+	>();
+	private readonly buttonsOf = (block: Block) => {
+		let entry = this.buttons.get(block);
+		if (!entry) {
+			entry = {
+				grip: (node) => {
+					node.setAttribute(
+						'aria-keyshortcuts',
+						'Alt+ArrowUp Alt+ArrowDown Alt+ArrowRight Alt+ArrowLeft'
+					);
+					this.#opener(node, block, 'grip');
+					return untrack(() =>
+						all(
+							listen(node, 'click', (event) => {
+								event.preventDefault();
+								event.stopPropagation();
+								this.#activateBlock(block, node);
+							}),
+							listen(node, 'pointerdown', (event) => event.stopPropagation()),
+							listen(node, 'keydown', (event: KeyboardEvent) => this.#handleKeyDown(event, block)),
+							this.registerHandle(node, block)
+						)
+					);
+				},
+				plus: (node) => {
+					this.#opener(node, block, 'add');
+					return all(
+						listen(node, 'mousedown', (event) => event.preventDefault()),
+						listen(node, 'pointerdown', (event) => event.stopPropagation()),
+						listen(node, 'click', (event: MouseEvent) => {
+							event.preventDefault();
+							event.stopPropagation();
+							this.addBlock(block, event.altKey, node);
+						})
+					);
+				}
+			};
+			this.buttons.set(block, entry);
+		}
+		return entry;
+	};
 
-	/**
-	 * The block's `+` (`{@attach handle.plus}`): a click offers what to add
-	 * below (Alt+click above, or a column beside: `addBlock`) under it; a
-	 * press keeps the editor's focus; the ARIA of the menu it opened.
-	 */
-	plus =
-		(block: Block): Attachment<HTMLElement> =>
-		(node) => {
-			this.#opener(node, block, 'add');
-			return all(
-				listen(node, 'mousedown', (event) => event.preventDefault()),
-				listen(node, 'pointerdown', (event) => event.stopPropagation()),
-				listen(node, 'click', (event: MouseEvent) => {
-					event.preventDefault();
-					event.stopPropagation();
-					this.addBlock(block, event.altKey, node);
-				})
-			);
-		};
+	grip = (block: Block): Attachment<HTMLElement> => this.buttonsOf(block).grip;
+
+	plus = (block: Block): Attachment<HTMLElement> => this.buttonsOf(block).plus;
 
 	/**
 	 * Keep `node`'s `aria-expanded`, `aria-controls` and `aria-haspopup` in

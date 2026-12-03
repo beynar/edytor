@@ -2,7 +2,13 @@
 	import { getContext } from 'svelte';
 	import type { Edytor } from '../edytor.svelte.js';
 	import type { Suggestion } from '../session/suggestions.svelte.js';
-	import { partsOf, previewCells, segmentDeltas, type Cell, type Segment } from '../surface/cells.js';
+	import {
+		partsOf,
+		previewCells,
+		segmentDeltas,
+		type Cell,
+		type Segment
+	} from '../surface/cells.js';
 	import { jsonContentToItems } from '../utils/json.js';
 	import { editorEnglish, labelsOf } from '../labels.js';
 	import Block from './Block.svelte';
@@ -23,12 +29,18 @@
 	const ghostParts = $derived(
 		blockId === undefined
 			? []
-			: partsOf(jsonContentToItems(suggestion.content[0]?.content ?? [], false, () => suggestion.id))
+			: partsOf(
+					jsonContentToItems(suggestion.content[0]?.content ?? [], false, () => suggestion.id)
+				)
 	);
 	const cell = $derived(blockId === undefined ? undefined : edytor.cells?.get(blockId));
 	const transform = $derived(cell?.type ? edytor.definitionOf(cell.type).transformText : undefined);
 	const ghost = (segment: Segment) =>
-		segmentDeltas({ id: blockId!, type: cell?.type ?? '', data: undefined } as Cell, segment, transform);
+		segmentDeltas(
+			{ id: blockId!, type: cell?.type ?? '', data: undefined } as Cell,
+			segment,
+			transform
+		);
 	const cancel = (event: Event) => event.preventDefault();
 </script>
 

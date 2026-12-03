@@ -267,7 +267,8 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 			const start = clickDown;
 			clickDown = null;
 			if (e.button || e.detail !== 1 || e.shiftKey || !start || !start.text.node) return;
-			if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4) placeAt(start.text, e.clientX, e.clientY);
+			if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4)
+				placeAt(start.text, e.clientX, e.clientY);
 		},
 		preventTripleClick(e: MouseEvent) {
 			if (e.detail >= 3 && !ownPress(e)) e.preventDefault();
@@ -277,7 +278,10 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 			if (e.button !== 0) return ((dragStart = null), (clickDown = null));
 			const textEl = closest(e.target instanceof Node ? e.target : null, '[data-edytor-text]');
 			const text = textEl && selection.edytor.surface.handleOf(textEl, 'text');
-			clickDown = !e.shiftKey && (e as PointerEvent).pointerType !== 'touch' && text ? { x: e.clientX, y: e.clientY, text } : null;
+			clickDown =
+				!e.shiftKey && (e as PointerEvent).pointerType !== 'touch' && text
+					? { x: e.clientX, y: e.clientY, text }
+					: null;
 			dragStart = pointAt(e.clientX, e.clientY);
 			across = false;
 			extending = e.shiftKey;

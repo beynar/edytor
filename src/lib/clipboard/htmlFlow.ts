@@ -57,7 +57,9 @@ const isGlyph = (node: Node): boolean => {
 	if (!isElement(node) || node.localName !== 'img') return false;
 	const alt = node.getAttribute('alt')?.trim() ?? '';
 	if (
-		(alt && EMOJI_ALT.test(alt) && /[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(alt)) ||
+		(alt &&
+			EMOJI_ALT.test(alt) &&
+			/[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(alt)) ||
 		/emoji/i.test(node.className) ||
 		node.hasAttribute('data-emoji')
 	)
@@ -66,7 +68,11 @@ const isGlyph = (node: Node): boolean => {
 	return sides.length > 0 && sides.every((n) => n <= 32);
 };
 
-export const tagOf = (type: string, { html, element, contentElement }: BlockForms, data: Values) => {
+export const tagOf = (
+	type: string,
+	{ html, element, contentElement }: BlockForms,
+	data: Values
+) => {
 	if (typeof html === 'string') return html;
 	if (html) {
 		try {

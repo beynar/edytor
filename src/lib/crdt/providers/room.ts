@@ -8,7 +8,6 @@ import {
 	type AwarenessUpdate
 } from '../protocols/awareness.js';
 import type { SyncProtocol } from '../protocols/sync.js';
-import { callEach } from '../protocols/observable.js';
 import {
 	BARE_REPLY_LENGTH,
 	frame,
@@ -220,8 +219,6 @@ export type LifecycleHost = {
 	_leave: () => void;
 	emit?(event: 'failed', args: [unknown, unknown]): void;
 };
-
-
 
 /**
  * Install the lifecycle on a provider: `hasSynced`, `whenSynced`, and the

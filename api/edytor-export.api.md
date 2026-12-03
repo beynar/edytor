@@ -1347,7 +1347,7 @@ type Events<E> = {
 #### crdt/protocols/observable.d.ts#IsolatedObservable
 
 ```ts
-export declare class IsolatedObservable<E extends Events<E>> extends ObservableV2<E> {
+export declare class IsolatedObservable<E extends Events<E>> extends Observable<E> {
     emit<N extends keyof E & string>(name: N, args: Parameters<E[N]>): void;
 }
 ```
@@ -1477,7 +1477,7 @@ export declare class Edytor {
     private onDocChange?;
     placeholder?: Placeholder;
     get isComposing(): boolean;
-    readonly suggestions: Suggestions;
+    suggestions: Suggestions;
     document: EdytorDocument;
     get doc(): YDoc;
     private lens?;
@@ -1499,7 +1499,7 @@ export declare class Edytor {
     defaultChild: (parent: Block) => string;
     focus: () => void;
     clear: () => boolean;
-    presence: PresenceWriter;
+    presence?: PresenceWriter;
     destroy: () => void;
 }
 ```
@@ -1522,7 +1522,6 @@ export type EdytorOptions = {
     document?: EdytorDocument;
     actor?: DocumentActor;
     requireHydration?: boolean;
-    presence?: PresenceOptions;
     sync?: boolean;
     value?: JSONDoc;
     onChange?: (value: JSONDoc) => void;
@@ -2392,6 +2391,12 @@ export type EditorCommand = {
 };
 ```
 
+#### plugins.d.ts#InitializedPlugin
+
+```ts
+export type InitializedPlugin = ReturnType<Plugin>;
+```
+
 #### plugins.d.ts#InlineBlockDefinition
 
 ```ts
@@ -2663,41 +2668,23 @@ export type Caret = {
 #### selection/selection.svelte.d.ts#EdytorSelection
 
 ```ts
-export declare class EdytorSelection {
-    #private;
+export type EdytorSelection = {
     edytor: Edytor;
-    get focusedBlocks(): ReadonlySet<Block>;
-    get selectedBlocks(): ReadonlySet<Block>;
-    get selectedMembers(): Block[];
-    selectedInlineBlock: SvelteSet<InlineBlock>;
-    get value(): SelectionValue;
-    get projection(): SelectionProjection;
-    get caret(): Caret | null;
-    get pending(): PendingMarks | undefined;
-    get dragging(): boolean;
+    readonly focusedBlocks: ReadonlySet<Block>;
+    readonly selectedBlocks: ReadonlySet<Block>;
+    readonly selectedMembers: Block[];
+    readonly value: SelectionValue;
+    readonly projection: SelectionProjection;
+    readonly caret: Caret | null;
+    readonly pending: PendingMarks | undefined;
     select: (next: SelectionValue) => void;
     setCaret: (caret: Caret | null | undefined) => void;
     stage: (pending: Marks | undefined) => void;
+    valueAt: (start: SelectionPoint, end?: SelectionPoint, isReversed?: boolean, startAffinity?: 'left' | 'right') => SelectionValue;
     textValue: (startText: Text, yStart: number, endText?: Text, yEnd?: number, isReversed?: boolean, startAffinity?: 'left' | 'right') => SelectionValue;
+    selectAt: (start: SelectionPoint, end?: SelectionPoint, isReversed?: boolean) => void;
     clearInlineBlockSelection: () => void;
     selectInlineBlock: (inlineBlock: InlineBlock, from?: AtomSide) => void;
-    createTextAnchor: (text: Text, offset: number, affinity?: 'left' | 'right') => TextAnchor | null;
-    resolveTextAnchor: (anchor: TextAnchor) => {
-        text: Text;
-        offset: number;
-    } | null;
-    displayable: (id: string) => boolean;
-    rtl: (text: Text) => boolean;
-    constructor(edytor: Edytor, edytorOnSelectionChange?: (selection: EdytorSelection) => void);
-}
-```
-
-#### selection/selection.svelte.d.ts#TextAnchor
-
-```ts
-export type TextAnchor = {
-    b: string;
-    a: Anchor;
 };
 ```
 
@@ -2731,24 +2718,55 @@ export type CommandResult = {
 #### session/commands.d.ts#Dispatcher
 
 ```ts
-export declare class Dispatcher {
-    #private;
-    get last(): CommandResult | null;
-    outside: <T>(body: () => T) => T;
+export type Dispatcher = ReturnType<typeof createDispatcher>;
+```
+
+#### session/commands.d.ts#Normalizer
+
+```ts
+export type Normalizer = 'normalizeContent' | 'normalizeChildren';
+```
+
+#### session/commands.d.ts#Write
+
+```ts
+export type Write = keyof DocumentWrites;
+```
+
+#### session/commands.d.ts#createDispatcher
+
+```ts
+declare const createDispatcher: (edytor: Edytor) => {
+    readonly last: CommandResult | null;
+    readonly pendingLead: Plan | null;
+    readonly command: string | null;
+    authoring: SelectionValue | null;
+    writer: ((plan: Plan) => OpResult | null) | undefined;
+    record: (r: CommandResult | null) => undefined;
+    outside<T>(body: () => T): T;
     permits: () => boolean;
-    run: <T>(kind: string, body: () => T) => T | undefined;
-    each: <T, R>(kind: string, parts: readonly T[], part: (item: T) => R) => (R | undefined)[];
+    cut: (k: string, phase?: "before" | "after") => void;
+    scope: <T>(body: () => T, onPrevent?: () => void) => T | undefined;
+    intercept(call: (plugin: InitializedPlugin) => void, onPrevent?: () => void): boolean;
+    run: <T>(k: string, body: () => T) => T | undefined;
+    each: <T, R>(k: string, parts: readonly T[], part: (item: T) => R) => (R | undefined)[];
     dispatch: <P, R>(operation: string, payload: P, context: {
         block: unknown;
         text?: Text;
     }, body: (payload: P, plan?: Prepared) => R, prepare?: (payload: P) => Prepared) => R | undefined;
     plan: <P>(operation: string, payload: P, prepare: (payload: P) => Prepared, block?: Block, text?: Text) => OpResult;
-    lead: <T>(lead: Prepared, body: () => T) => {
+    operate<K extends Write>(operation: K, args: Parameters<DocumentWrites[K]>): OpResult;
+    write: (plan: Prepared) => OpResult;
+    lead<T>(l: Prepared, body: () => T): {
         out: T | undefined;
         taken: boolean;
     };
-    caret: (caret: Caret | DocPosition | null | undefined, ops?: () => OpResult) => OpResult | undefined;
-}
+    alone<T>(body: () => T): T;
+    caret(c: Caret | DocPosition | null | undefined, ops?: () => OpResult): OpResult | undefined;
+    caretIn: (text: Text | null | undefined, offset: number, ops?: () => OpResult) => OpResult | undefined;
+    request: (id: string, normalize: Normalizer) => void;
+    drain(): void;
+};
 ```
 
 #### session/editing/text.d.ts#PendingMarks
@@ -2760,8 +2778,14 @@ export type PendingMarks = Record<string, SerializableContent | null>;
 #### session/handles.d.ts#Handles
 
 ```ts
-export declare class Handles {
-    readonly root: Block;
+export type Handles = ReturnType<typeof createHandles>;
+```
+
+#### session/handles.d.ts#createHandles
+
+```ts
+declare const createHandles: (edytor: Edytor) => {
+    root: Block;
     block: (id: string) => Block;
     get: (id: string) => Block | undefined;
     has: (id: string) => boolean;
@@ -2771,8 +2795,7 @@ export declare class Handles {
     parts: (id: string) => readonly Part[];
     prune: (change: DocChange) => void;
     clear: () => void;
-    constructor(edytor: Edytor);
-}
+};
 ```
 
 #### session/keymap.d.ts#CHARS
@@ -3194,15 +3217,21 @@ export type Measure = (origin: DOMRect) => (() => void) | void;
 #### surface/overlay.d.ts#Overlay
 
 ```ts
-export declare class Overlay {
+export type Overlay = ReturnType<typeof createOverlay>;
+```
+
+#### surface/overlay.d.ts#createOverlay
+
+```ts
+declare const createOverlay: () => {
     layer: HTMLElement | null;
-    observe: (node: Element) => () => void;
-    add: (measure: Measure) => () => void;
+    near: readonly Element[];
     invalidate: () => void;
-    mount: <Props extends Record<string, unknown>>(component: Component<Props>, props: Props, name: string, zIndex: number, measure: (host: HTMLElement, origin: DOMRect) => (() => void) | void) => () => void;
-    attach: (host: HTMLElement) => () => void;
-    constructor();
-}
+    add: (measure: Measure) => () => undefined;
+    observe(node: Element): () => void;
+    mount<Props extends Record<string, unknown>>(component: Component<Props>, props: Props, name: string, zIndex: number, measure: (host: HTMLElement, origin: DOMRect) => (() => void) | void): () => void;
+    attach(h: HTMLElement): () => void;
+};
 ```
 
 #### surface/popups.svelte.d.ts#Popup

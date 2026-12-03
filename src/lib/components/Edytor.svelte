@@ -3,11 +3,7 @@
 	// (the component + its bindable instance type) — an unaliased import
 	// collides there (TS2440 for bundler-resolution consumers).
 	import { Edytor as EdytorClass, useEdytor } from '../edytor.svelte.js';
-	import {
-		type DocChange,
-		type DocumentActor,
-		type EdytorDocument
-	} from '../crdt/index.js';
+	import { type DocChange, type DocumentActor, type EdytorDocument } from '../crdt/index.js';
 	import type { EdytorSync } from '$lib/collaboration/index.js';
 	export { EdytorClass as EdytorContext, useEdytor };
 	import type { Plugin } from '$lib/plugins.js';
@@ -175,7 +171,12 @@
 		// An editable view without a provider decides an injected pending
 		// document only when no sibling's provider is in flight, and never
 		// over a refusal.
-		if (!initialEdytorOptions.readonly && !initialSync && !document.syncPending && !document.syncRefusal) {
+		if (
+			!initialEdytorOptions.readonly &&
+			!initialSync &&
+			!document.syncPending &&
+			!document.syncRefusal
+		) {
 			document.sync(initialEdytorOptions.value);
 		}
 	});
@@ -213,7 +214,6 @@
 
 {#if edytor.synced}
 	<!-- The editing host is focusable (contenteditable): no tabindex of its own. -->
-	<!-- svelte-ignore a11y_aria_activedescendant_has_tabindex -->
 	<!-- `selectstart`, fired before a drag-selection begins, keeps one from starting on
 	non-editable chrome (a press there is the press's: `events/onFocus.ts`). -->
 	<div
@@ -228,7 +228,7 @@
 			inputmode: blocks ? 'none' : inputmode,
 			enterkeyhint
 		} as Record<string, unknown>}
-		data-edytor
+		data-edytor=""
 		data-edytor-selection={blocks ? 'blocks' : undefined}
 		contenteditable={!readonly}
 		role="textbox"

@@ -41,9 +41,26 @@ const cut = (deltas: readonly RenderDelta[], at: number): [Item[], Item[]] => {
 export const createPin = () => {
 	let held = $state.raw<Held | null>(null);
 	return {
-		acquire(cell: Cell, seg: Segment, tr: TextTransform | undefined, from: number, to: number, e: HTMLElement | null) {
+		acquire(
+			cell: Cell,
+			seg: Segment,
+			tr: TextTransform | undefined,
+			from: number,
+			to: number,
+			e: HTMLElement | null
+		) {
 			const f = segmentDeltas(cell, seg, tr);
-			held = { b: cell.id, k: seg.key, p: partsOf(cell.runs), f, h: cut(f, from)[0], t: cut(f, Math.max(from, to))[1], m: [], e, v: null };
+			held = {
+				b: cell.id,
+				k: seg.key,
+				p: partsOf(cell.runs),
+				f,
+				h: cut(f, from)[0],
+				t: cut(f, Math.max(from, to))[1],
+				m: [],
+				e,
+				v: null
+			};
 		},
 		show(text: string, marks: Record<string, unknown> | undefined, n: boolean) {
 			if (!held) return;
@@ -61,7 +78,8 @@ export const createPin = () => {
 			const d = !held.v || held.v.n ? held.f : renderDeltas([...held.h, held.v, ...held.t]);
 			return d.length ? d : FILLER;
 		},
-		rest: (b: BlockId, k: string): RenderDelta[] => (held?.b === b && held.k === k ? renderDeltas(held.m) : []),
+		rest: (b: BlockId, k: string): RenderDelta[] =>
+			held?.b === b && held.k === k ? renderDeltas(held.m) : [],
 		imeBuffer(): string | null {
 			if (!held?.e) return null;
 			const dom = (held.e.textContent ?? '').replace(/\u200B/g, '');

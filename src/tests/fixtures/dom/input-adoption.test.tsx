@@ -27,7 +27,8 @@ import type { Edytor } from '$lib/edytor.svelte.js';
 import type { Plugin } from '$lib/plugins.js';
 import { mentionPlugin } from '../../atMention.svelte';
 import { flushDomUpdates, renderDomEdytor as _renderDomEdytor } from '../../dom/test.utils.js';
-const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) => _renderDomEdytor(jsx, { crdt: true, ...opts });
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) =>
+	_renderDomEdytor(jsx, { crdt: true, ...opts });
 import { selectionState } from '../../selection.js';
 import { richTextPlugin } from '$registry/edytor/chrome/plugins.js';
 import { keepingReplaced } from '../../../lib/crdt/incarnations.js';

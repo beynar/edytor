@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Edytor } from '$lib/edytor.svelte.js';
-import { Keymap, type HotKey } from '$lib/session/keymap.js';
-import { Dispatcher } from '$lib/session/commands.js';
+import { createKeymap, type HotKey } from '$lib/session/keymap.js';
+import { createDispatcher, type Dispatcher } from '$lib/session/commands.js';
 
 /**
  * UW-26 (adversarial review 2026-09-29): a chord token that no keydown can
@@ -15,8 +15,8 @@ afterEach(() => vi.restoreAllMocks());
 
 const keymap = (bindings: Record<string, HotKey>) => {
 	const edytor = {} as { dispatcher: Dispatcher };
-	edytor.dispatcher = new Dispatcher(edytor as unknown as Edytor);
-	return new Keymap(edytor as unknown as Edytor, bindings, []);
+	edytor.dispatcher = createDispatcher(edytor as unknown as Edytor);
+	return createKeymap(edytor as unknown as Edytor, bindings, []);
 };
 
 const keydown = (init: Partial<KeyboardEvent> & { key: string }) =>

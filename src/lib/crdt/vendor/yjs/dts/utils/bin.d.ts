@@ -56,8 +56,8 @@ export class Observable<EVENTS extends Record<string, (...args: any[]) => any>> 
 }
 export type Encoder = {
     cpos: number;
-    cbuf: Uint8Array;
-    bufs: Array<Uint8Array>;
+    cbuf: Uint8Array<ArrayBuffer>;
+    bufs: Array<Uint8Array<ArrayBuffer>>;
 };
 export type Decoder = {
     arr: Uint8Array;

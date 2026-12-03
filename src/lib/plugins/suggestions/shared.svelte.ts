@@ -536,6 +536,7 @@ export class SharedSuggestionsController {
  * content.
  */
 export const createSharedSuggestionsPlugin = (): Plugin => (edytor) => {
+	if (!(edytor.facade as { part?: unknown }).part) return {};
 	const mountRanges = installSuggestions(edytor);
 	const shared = new SharedSuggestionsController(edytor);
 	controllers.set(edytor, shared);

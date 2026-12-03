@@ -62,7 +62,7 @@ icon: history
 
 ```svelte title="Page.svelte" check
 <script lang="ts">
-	import { Edytor, createDocument, createHistoryClient } from 'edytor';
+	import { CollaborativeEdytor, createDocument, createHistoryClient } from 'edytor';
 	import Versions from './Versions.svelte';
 
 	let { id, token }: { id: string; token: string } = $props();
@@ -76,7 +76,7 @@ icon: history
 	let open = $state(false);
 </script>
 
-<Edytor {document} server="wss://example.com/rooms" room={id} params={{ token }} />
+<CollaborativeEdytor {document} server="wss://example.com/rooms" room={id} params={{ token }} />
 
 <button onclick={() => (open = true)}>Version history</button>
 {#if open}

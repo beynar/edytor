@@ -24,7 +24,8 @@ import {
 	flushDomUpdates,
 	renderDomEdytor as _renderDomEdytor
 } from '../../dom/test.utils.js';
-const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) => _renderDomEdytor(jsx, { crdt: true, ...opts });
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) =>
+	_renderDomEdytor(jsx, { crdt: true, ...opts });
 import { suggestionsOf } from '$lib/crdt/doc/suggest.js';
 import { createCodePlugin } from '$lib/plugins/code/CodePlugin.svelte';
 import {

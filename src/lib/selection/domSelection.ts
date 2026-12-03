@@ -163,7 +163,9 @@ export const getDomSelectionSnapshot = (node?: Node | null): DomSelectionSnapsho
 		if (own?.anchorNode) return snapshotOf(own, node);
 		const [c] = sel?.getComposedRanges?.({ shadowRoots: [root] }) ?? [];
 		if (c && root.contains(c.startContainer) && root.contains(c.endContainer))
-			return createDomSelectionSnapshotFromRange(rangeOf(c.startContainer, c.startOffset, c.endContainer, c.endOffset));
+			return createDomSelectionSnapshotFromRange(
+				rangeOf(c.startContainer, c.startOffset, c.endContainer, c.endOffset)
+			);
 	}
 	return sel && snapshotOf(sel, node);
 };

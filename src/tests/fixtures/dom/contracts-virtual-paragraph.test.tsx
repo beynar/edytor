@@ -24,7 +24,8 @@ import {
 	renderDomEdytor as _renderDomEdytor,
 	type CanonicalBlock
 } from '../../dom/test.utils.js';
-const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) => _renderDomEdytor(jsx, { crdt: true, ...opts });
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) =>
+	_renderDomEdytor(jsx, { crdt: true, ...opts });
 import { selectionState } from '../../selection.js';
 import { keepingReplaced } from '../../../lib/crdt/incarnations.js';
 

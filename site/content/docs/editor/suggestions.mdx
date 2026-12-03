@@ -144,7 +144,7 @@ Shared suggestions are a plugin, `createSharedSuggestionsPlugin()`: list it and 
 ```svelte title="Review.svelte" check
 <script lang="ts">
 	import {
-		Edytor,
+		CollaborativeEdytor,
 		createSharedSuggestionsPlugin,
 		sharedSuggestionsController,
 		type EdytorInstance
@@ -169,7 +169,7 @@ Shared suggestions are a plugin, `createSharedSuggestionsPlugin()`: list it and 
 	<button onclick={() => shared?.acceptAll()}>Accept all</button>
 	<button onclick={() => shared?.rejectAll()}>Reject all</button>
 {/if}
-<Edytor
+<CollaborativeEdytor
 	bind:edytor
 	{plugins}
 	server="wss://rooms.example.com/rooms"

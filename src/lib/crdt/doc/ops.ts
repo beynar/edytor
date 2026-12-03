@@ -33,9 +33,18 @@ import {
 
 export type LayoutOps = {
 	besideAt: (target: BlockId, kind?: string) => BlockId;
-	placeBeside: (ids: readonly BlockId[], target: BlockId, side: 'left' | 'right', kind?: string) => Prepared;
+	placeBeside: (
+		ids: readonly BlockId[],
+		target: BlockId,
+		side: 'left' | 'right',
+		kind?: string
+	) => Prepared;
 	wrapInLayout: (ids: readonly BlockId[], kind?: string, columns?: number) => Prepared;
-	dissolving: (gone: ReadonlySet<BlockId>, leaving: readonly BlockId[], writes: readonly PlanStep[]) => PlanStep[];
+	dissolving: (
+		gone: ReadonlySet<BlockId>,
+		leaving: readonly BlockId[],
+		writes: readonly PlanStep[]
+	) => PlanStep[];
 	unwrapLayout: (l: FlowLine) => FlowLine[];
 };
 export type LayoutOpsHelpers = {
@@ -43,14 +52,34 @@ export type LayoutOpsHelpers = {
 	parentOf: (id: BlockId) => BlockId | null;
 	fits: (parent: BlockId | null, kind: string | undefined) => boolean;
 	fitsIn: (parentType: string, kind: string | undefined) => boolean;
-	canPlace: (ids: readonly BlockId[], parent?: BlockId | null, kindOf?: (id: BlockId) => string | undefined) => boolean;
+	canPlace: (
+		ids: readonly BlockId[],
+		parent?: BlockId | null,
+		kindOf?: (id: BlockId) => string | undefined
+	) => boolean;
 	plan: (ids: readonly BlockId[], writes: PlanStep[], at?: DocPosition) => Plan;
-	insertAt: (parent: BlockId | null, index: number, specs: BlockSpec[], split?: BlockId) => PlanStep[];
-	moveTo: (ids: BlockId[], parent: BlockId | null, index: number, side?: 0 | 1, at?: BlockId, part?: number) => PlanStep[];
+	insertAt: (
+		parent: BlockId | null,
+		index: number,
+		specs: BlockSpec[],
+		split?: BlockId
+	) => PlanStep[];
+	moveTo: (
+		ids: BlockId[],
+		parent: BlockId | null,
+		index: number,
+		side?: 0 | 1,
+		at?: BlockId,
+		part?: number
+	) => PlanStep[];
 	settle: (from: BlockId | null, kids: readonly BlockId[], parent: BlockId | null) => PlanStep[];
 	landing: (parent: BlockId | null) => Set<BlockId | null>;
 	deleting: (id: BlockId, removes: BlockId[]) => PlanStep;
-	emptied: (leaving: readonly BlockId[], writes: PlanStep[], kept?: ReadonlySet<BlockId | null>) => PlanStep[];
+	emptied: (
+		leaving: readonly BlockId[],
+		writes: PlanStep[],
+		kept?: ReadonlySet<BlockId | null>
+	) => PlanStep[];
 };
 export type TableOps = {
 	inTables: (s: DocPosition, e: DocPosition, view: RangeView) => Prepared;
@@ -61,7 +90,11 @@ export type TableOpsHelpers = {
 	plan: (ids: readonly BlockId[], writes: PlanStep[], at?: DocPosition) => Plan;
 	cutText: (id: BlockId, offset: number, length: number) => PlanStep[];
 	remove: (id: BlockId, kept?: readonly BlockId[]) => PlanStep;
-	dissolving: (gone: ReadonlySet<BlockId>, leaving: readonly BlockId[], writes: readonly PlanStep[]) => PlanStep[];
+	dissolving: (
+		gone: ReadonlySet<BlockId>,
+		leaving: readonly BlockId[],
+		writes: readonly PlanStep[]
+	) => PlanStep[];
 };
 
 export const rolePreds = (
@@ -239,7 +272,8 @@ export const docOps = (c: OpsHost) => {
 		return k?.container === true && k.child === item && roles.of(item).rendersContent;
 	};
 	const fits = (parent: BlockId | null, kind: string | undefined): boolean =>
-		parent == null || fitsIn(blockTypeOf(ref(parent)) ?? '', kind === undefined ? undefined : ref(kind));
+		parent == null ||
+		fitsIn(blockTypeOf(ref(parent)) ?? '', kind === undefined ? undefined : ref(kind));
 	const fitted = (parent: BlockId | null, kind: string | undefined): string | undefined => {
 		if (fits(parent, kind) || (kind !== undefined && kind !== defaultChild(null))) return kind;
 		const item = defaultChild(parent);
@@ -403,18 +437,45 @@ export const docOps = (c: OpsHost) => {
 	let layoutFac: ((c: OpsHost & RolePreds, h: LayoutOpsHelpers) => LayoutOps) | null = null;
 	const getLayout = (): LayoutOps | null => {
 		const f = c.layoutOps?.() ?? null;
-		if (f !== layoutFac) ((layoutFac = f), (layoutInst = f ? f({ ...c, ...rp }, { isContainer, parentOf, fits, fitsIn, canPlace, plan, insertAt, moveTo, settle, landing, deleting, emptied }) : null));
+		if (f !== layoutFac)
+			((layoutFac = f),
+				(layoutInst = f
+					? f(
+							{ ...c, ...rp },
+							{
+								isContainer,
+								parentOf,
+								fits,
+								fitsIn,
+								canPlace,
+								plan,
+								insertAt,
+								moveTo,
+								settle,
+								landing,
+								deleting,
+								emptied
+							}
+						)
+					: null));
 		return layoutInst;
 	};
 	let tableInst: TableOps | null = null;
 	let tableFac: ((c: OpsHost & RolePreds, h: TableOpsHelpers) => TableOps) | null = null;
 	const getTable = (): TableOps | null => {
 		const f = c.tableOps?.() ?? null;
-		if (f !== tableFac) ((tableFac = f), (tableInst = f ? f({ ...c, ...rp }, { parentOf, plan, cutText, remove, dissolving }) : null));
+		if (f !== tableFac)
+			((tableFac = f),
+				(tableInst = f
+					? f({ ...c, ...rp }, { parentOf, plan, cutText, remove, dissolving })
+					: null));
 		return tableInst;
 	};
-	const dissolving = (gone: ReadonlySet<BlockId>, leaving: readonly BlockId[], writes: readonly PlanStep[]): PlanStep[] =>
-		getLayout()?.dissolving(gone, leaving, writes) ?? [];
+	const dissolving = (
+		gone: ReadonlySet<BlockId>,
+		leaving: readonly BlockId[],
+		writes: readonly PlanStep[]
+	): PlanStep[] => getLayout()?.dissolving(gone, leaving, writes) ?? [];
 	const emptyingAll = (
 		from: readonly (BlockId | null)[],
 		leaving: readonly BlockId[],
@@ -670,9 +731,14 @@ export const docOps = (c: OpsHost) => {
 	};
 
 	// ── layout ops ───────────────────────────────────────────────
-	const besideAt = (target: BlockId, kind?: string): BlockId => getLayout()?.besideAt(target, kind) ?? ref(target);
-	const placeBeside = (ids: readonly BlockId[], target: BlockId, side: 'left' | 'right', kind?: string): Prepared =>
-		getLayout()?.placeBeside(ids, target, side, kind) ?? REFUSED;
+	const besideAt = (target: BlockId, kind?: string): BlockId =>
+		getLayout()?.besideAt(target, kind) ?? ref(target);
+	const placeBeside = (
+		ids: readonly BlockId[],
+		target: BlockId,
+		side: 'left' | 'right',
+		kind?: string
+	): Prepared => getLayout()?.placeBeside(ids, target, side, kind) ?? REFUSED;
 	const wrapInLayout = (ids: readonly BlockId[], kind?: string, columns?: number): Prepared =>
 		getLayout()?.wrapInLayout(ids, kind, columns) ?? REFUSED;
 
@@ -991,7 +1057,15 @@ export const docOps = (c: OpsHost) => {
 		onContent(id, (bid) => {
 			const clean = ref(text);
 			return clean
-				? [{ op: 'insertText', id: bid, offset: clamp(bid, offset, 0)[0], text: clean, marks: marks && sanitizeWireJson(marks) }]
+				? [
+						{
+							op: 'insertText',
+							id: bid,
+							offset: clamp(bid, offset, 0)[0],
+							text: clean,
+							marks: marks && sanitizeWireJson(marks)
+						}
+					]
 				: [];
 		});
 	const deleteText = (id: BlockId, offset: number, length: number): Prepared =>
@@ -1011,7 +1085,9 @@ export const docOps = (c: OpsHost) => {
 			const differs = textIn(bid, at, end).some((item) =>
 				Object.keys(clean).some((k) => !jsonEquals(item.marks?.[k] ?? null, clean[k] ?? null))
 			);
-			return differs ? [{ op: 'formatRange', id: bid, offset: at, length: end - at, marks: clean }] : [];
+			return differs
+				? [{ op: 'formatRange', id: bid, offset: at, length: end - at, marks: clean }]
+				: [];
 		});
 	const clearMarks = (id: BlockId, offset: number, length: number): Prepared => {
 		const clears: JsonObj = {};
@@ -1021,7 +1097,12 @@ export const docOps = (c: OpsHost) => {
 	};
 	const insertInline = (id: BlockId, offset: number, atom: NewInline): Prepared =>
 		onContent(id, (bid) => [
-			{ op: 'insertInline', id: bid, offset: clamp(bid, offset, 0)[0], atom: sanitizeInline({ ...atom, id: atom.id ?? genId('i') }) }
+			{
+				op: 'insertInline',
+				id: bid,
+				offset: clamp(bid, offset, 0)[0],
+				atom: sanitizeInline({ ...atom, id: atom.id ?? genId('i') })
+			}
 		]);
 	const removeInline = (id: BlockId, inlineId: string): Prepared => {
 		id = ref(id);

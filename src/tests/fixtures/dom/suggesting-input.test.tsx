@@ -25,7 +25,10 @@ import {
 } from '$lib/plugins/suggestions/shared.svelte.js';
 
 /** The views here list the shared suggestions plugin. */
-const options = () => ({ crdt: true, plugins: [...defaultPlugins, createSharedSuggestionsPlugin()] });
+const options = () => ({
+	crdt: true,
+	plugins: [...defaultPlugins, createSharedSuggestionsPlugin()]
+});
 const suggesting = (edytor: Edytor) => (sharedSuggestionsController(edytor)!.suggesting = true);
 
 afterEach(() => {

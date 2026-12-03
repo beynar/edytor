@@ -128,13 +128,16 @@
 			: undefined
 	);
 	const register = (node: HTMLElement) =>
-		block?.handle?.attach(node, (): Owned => ({
-			strict: false,
-			owned: Object.fromEntries(
-				Object.entries(ownAttrs ?? {}).map(([k, v]) => [k, (v as string) ?? null])
-			),
-			style: definition?.void ? { 'user-select': 'none' } : {}
-		}));
+		block?.handle?.attach(
+			node,
+			(): Owned => ({
+				strict: false,
+				owned: Object.fromEntries(
+					Object.entries(ownAttrs ?? {}).map(([k, v]) => [k, (v as string) ?? null])
+				),
+				style: definition?.void ? { 'user-select': 'none' } : {}
+			})
+		);
 	// One boolean each, read from the block's own membership (`isSelected`, `isFocused`).
 	const selected = $derived(!!block?.handle && edytor.selection.isSelected(block.handle));
 	const focused = $derived(!!block?.handle && edytor.selection.isFocused(block.handle));
@@ -151,7 +154,9 @@
 			'data-edytor-selected': selected ? 'true' : undefined,
 			'data-edytor-focused': focused ? 'true' : undefined,
 			'data-edytor-suggestion-replaced':
-				preview || id === undefined ? undefined : (edytor.suggestions.replacedMark(id) ?? undefined),
+				preview || id === undefined
+					? undefined
+					: (edytor.suggestions.replacedMark(id) ?? undefined),
 			contenteditable: definition?.void ? ('false' as const) : undefined,
 			dir: (!preview && blockDir(ownText(cell?.runs ?? []))) || undefined
 		};

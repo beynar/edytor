@@ -8,7 +8,7 @@ import { emptyFixture } from '../../helpers/model.js';
 import { defineFixtures, defineModelOperationFixture } from '../../types.js';
 import { runHotkey } from '../../../test.utils.js';
 import { selectionState, selectBlocks } from '../../../selection.js';
-import { codePlugin, richTextPlugin } from '$registry/edytor/chrome/plugins.js';
+import { codePlugin, richTextPlugin, suggestionsPlugin } from '$registry/edytor/chrome/plugins.js';
 
 const mockApplePlatform = (edytor: Edytor) => {
 	Object.defineProperty(edytor.keymap, 'isMac', {
@@ -120,7 +120,7 @@ export const fixtures = defineFixtures([
 	defineModelOperationFixture({
 		description: 'accepts code suggestions on tab and clears the suggestion state',
 		input: emptyFixture,
-		plugins: [richTextPlugin, mentionPlugin, codePlugin],
+		plugins: [richTextPlugin, mentionPlugin, codePlugin, suggestionsPlugin],
 		value: {
 			children: [
 				{
@@ -160,7 +160,7 @@ export const fixtures = defineFixtures([
 	defineModelOperationFixture({
 		description: 'clears code suggestions on escape',
 		input: emptyFixture,
-		plugins: [richTextPlugin, mentionPlugin, codePlugin],
+		plugins: [richTextPlugin, mentionPlugin, codePlugin, suggestionsPlugin],
 		value: {
 			children: [
 				{

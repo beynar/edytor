@@ -124,7 +124,8 @@ const strayText = (node: Node, container?: HTMLElement | null) => {
 		const idx = Array.prototype.indexOf.call(p.childNodes, cur);
 		const el =
 			idx !== -1 &&
-			(edgeText('last', boundaryChild(p, idx, -1)) ?? edgeText('first', boundaryChild(p, idx + 1, 1)));
+			(edgeText('last', boundaryChild(p, idx, -1)) ??
+				edgeText('first', boundaryChild(p, idx + 1, 1)));
 		if (el) return el;
 		if (p === container) break;
 	}

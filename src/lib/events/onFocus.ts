@@ -148,7 +148,11 @@ export const attachFocus = (edytor: Edytor, node: HTMLElement): (() => void)[] =
 			{ capture: true }
 		),
 		onPress(edytor, node, inside),
-		on(node, 'pointerup', (e: PointerEvent) => (edytor.markUserGesture(), pointer.restoreAtomRange(e))),
+		on(
+			node,
+			'pointerup',
+			(e: PointerEvent) => (edytor.markUserGesture(), pointer.restoreAtomRange(e))
+		),
 		on(doc, 'pointerup', () => (edytor.markUserGesture(), pointer.release())),
 		on(doc, 'pointercancel', pointer.release),
 		on(doc, 'pointermove', (e: PointerEvent) => {

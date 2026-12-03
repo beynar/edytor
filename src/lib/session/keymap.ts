@@ -10,7 +10,9 @@ export type HotKey = (payload: {
 	prevent: (cb?: () => void) => void;
 }) => void;
 
-type Chars<S extends string, Acc = never> = S extends `${infer C}${infer R}` ? Chars<R, Acc | C> : Acc;
+type Chars<S extends string, Acc = never> = S extends `${infer C}${infer R}`
+	? Chars<R, Acc | C>
+	: Acc;
 const CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789`~!@#$%^&*()-_=+[]{}\\|;:\'",.<>/?';
 // prettier-ignore
 const NAMED = ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'tab', 'enter', 'backspace', 'delete', 'space', 'escape', 'home', 'end', 'pageup', 'pagedown', 'insert', 'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10', 'f11', 'f12'] as const;
@@ -19,14 +21,18 @@ export type Modifier = 'mod' | 'alt' | 'ctrl' | 'shift';
 export type Modifiers = {
 	[A in Modifier]:
 		| A
-		| { [B in Exclude<Modifier, A>]: `${A}+${B}` | `${A}+${B}+${Exclude<Modifier, A | B>}` }[Exclude<Modifier, A>];
+		| {
+				[B in Exclude<Modifier, A>]: `${A}+${B}` | `${A}+${B}+${Exclude<Modifier, A | B>}`;
+		  }[Exclude<Modifier, A>];
 }[Modifier];
 export type HotKeyCombination = Key | `${Modifiers}+${Key}`;
 
 const MODS = ['mod', 'alt', 'ctrl', 'shift'];
 const chord = (parts: string[]) => {
 	const l = parts.map((p) => p.toLowerCase());
-	return [...MODS.filter((m) => l.includes(m)), ...l.filter((p) => p && !MODS.includes(p))].join('+');
+	return [...MODS.filter((m) => l.includes(m)), ...l.filter((p) => p && !MODS.includes(p))].join(
+		'+'
+	);
 };
 
 const silent = (parts: string[]) => {
@@ -78,10 +84,11 @@ export const createKeymap = (
 			const at = chord(parts);
 			table.set(at, [...(table.get(at) ?? []), binding as HotKey]);
 		}
-	const isMac = () => typeof window != 'undefined' && /Mac|iPod|iPhone|iPad/.test(window.navigator.platform);
+	const isMac = () =>
+		typeof window != 'undefined' && /Mac|iPod|iPhone|iPad/.test(window.navigator.platform);
 	const chordOf = (e: KeyboardEvent, key = e.key === ' ' ? 'space' : e.key.toLowerCase()) => {
 		const back = key === 'iso_left_tab' || key === 'backtab';
-		const mac = isMac();
+		const mac = api.isMac;
 		return chord([
 			e.metaKey || (e.ctrlKey && !mac) ? 'mod' : '',
 			e.altKey ? 'alt' : '',

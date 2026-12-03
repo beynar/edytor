@@ -392,6 +392,8 @@ export const findMarker = (yarray, index) => {
   const marker = ms.length === 0 ? null : ms.reduce((a, b) => Math.abs(index - a.index) < Math.abs(index - b.index) ? a : b)
   let p = yarray._start
   let pindex = 0
+  /** @type {Map<string,any>|null} */
+  let walkFormats = marker === null ? new Map() : (marker.formats === null ? null : new Map(marker.formats))
   if (marker !== null) {
     p = marker.p
     pindex = marker.index
@@ -402,16 +404,20 @@ export const findMarker = (yarray, index) => {
       if (index < pindex + p.length) break
       pindex += p.length
     }
+    if (walkFormats !== null && !p.deleted && p.content.constructor === ContentFormat) {
+      updateCurrentFormats(walkFormats, /** @type {ContentFormat} */ (p.content))
+    }
     p = p.right
   }
   while (p.left !== null && (pindex > index || (p.left.id.client === p.id.client && p.left.id.clock + p.left.length === p.id.clock))) {
     p = p.left
+    walkFormats = null
     if (!p.deleted && p.countable) pindex -= p.length
   }
   const m = marker !== null && Math.abs(marker.index - pindex) < /** @type {any} */ (p.parent).length / maxSearchMarker
     ? (overwriteMarker(marker, p, pindex), marker)
     : markPosition(ms, p, pindex)
-  m.formats = null
+  m.formats = walkFormats
   return m
 }
 

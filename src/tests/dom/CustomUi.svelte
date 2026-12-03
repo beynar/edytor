@@ -1,18 +1,20 @@
 <script lang="ts">
 	import Edytor, { type EdytorContext } from '$lib/components/Edytor.svelte';
+	import { createRichTextPlugin } from '$lib/plugins/richtext/RichTextPlugin.svelte';
 	import { createSlashMenuPlugin } from '$lib/plugins/slashMenu/slashMenuPlugin.js';
 	import { createToolbarPlugin } from '$lib/plugins/toolbar/toolbarPlugin.js';
 	import { createBlockMenuPlugin } from '$lib/plugins/blockMenu/blockMenuPlugin.js';
 	import { createBlockHandlesPlugin } from '$lib/plugins/blockHandles/blockHandlesPlugin.js';
 	import type { JSONDoc } from '$lib/utils/json.js';
 
-	/** Every UI plugin with its own markup, through snippets; default plugins on. */
+	/** Every UI plugin with its own markup, through snippets; rich text on. */
 	let { edytor = $bindable(), value }: { edytor?: EdytorContext; value: JSONDoc } = $props();
 	const plugins = [
 		createBlockHandlesPlugin({ handle }),
 		createSlashMenuPlugin({ menu: slashMenu }),
 		createToolbarPlugin({ toolbar: bar }),
-		createBlockMenuPlugin({ menu: blockMenu })
+		createBlockMenuPlugin({ menu: blockMenu }),
+		createRichTextPlugin()
 	];
 </script>
 

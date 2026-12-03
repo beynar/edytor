@@ -550,9 +550,13 @@ describe('docs drift', () => {
 				' '
 			)
 		);
-		const props = keys(read('src/lib/components/Edytor.svelte'), 'export type EdytorProps').filter(
-			(key) => !old.has(key)
-		);
+		const props = [
+			...keys(read('src/lib/components/Edytor.svelte'), 'export type EdytorProps'),
+			...keys(
+				read('src/lib/components/CollaborativeEdytorSession.svelte'),
+				'export type CollaborativeEdytorProps'
+			)
+		].filter((key) => !old.has(key));
 		const providers = read('src/lib/crdt/providers/index.ts');
 		const options = keys(providers, 'export type WebsocketSyncOptions');
 		const payload = keys(providers, 'export type EdytorSyncPayload').filter(

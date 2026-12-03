@@ -1,8 +1,5 @@
 import type { Edytor } from '$lib/edytor.svelte.js';
-import {
-	resolvePeerSelection,
-	type EdytorAwarenessUser
-} from './awarenessSelection.js';
+import { resolvePeerSelection, type EdytorAwarenessUser } from './awarenessSelection.js';
 import { renderSkipped } from '$lib/surface/overlay.js';
 import {
 	fallbackRect,

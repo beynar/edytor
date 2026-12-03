@@ -68,12 +68,12 @@ Add a `server`, and the view joins the room `<server>/<room>`:
 
 ```svelte title="src/lib/RoomEditor.svelte" check
 <script lang="ts">
-  import { Edytor } from 'edytor';
+  import { CollaborativeEdytor } from 'edytor';
 
   let { token, userId }: { token: string; userId: string } = $props();
 </script>
 
-<Edytor
+<CollaborativeEdytor
   server="wss://rooms.example.com/rooms"
   room="doc-42"
   params={{ token }}

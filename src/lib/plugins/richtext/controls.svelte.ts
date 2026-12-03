@@ -154,6 +154,9 @@ export const emptyBody = (
 		kind,
 		label: labelsOf(view, 'richText', richTextEnglish).emptyBody[kind],
 		open,
-		control: attach({ ...ce, 'data-edytor-empty-body': kind, 'aria-hidden': 'true' }, { click: open })
+		control: attach(
+			{ ...ce, 'data-edytor-empty-body': kind, 'aria-hidden': 'true' },
+			{ click: open }
+		)
 	};
 };

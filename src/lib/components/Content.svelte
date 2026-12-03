@@ -84,9 +84,11 @@
 			if (rest.length) list.push({ key: `r:${part.key}`, kind: 'rest', deltas: rest });
 		}
 		if (!preview)
-			edytor.suggestions.at(id).end.forEach((suggestion, index) =>
-				list.push({ key: `g:${index}`, kind: 'ghost', suggestion })
-			);
+			edytor.suggestions
+				.at(id)
+				.end.forEach((suggestion, index) =>
+					list.push({ key: `g:${index}`, kind: 'ghost', suggestion })
+				);
 		return list;
 	});
 </script>
@@ -120,8 +122,12 @@
 			rest
 		/><!--
 	-->{:else}<!--
-		-->{@const Preview = edytor.suggestions.previewComponent}<!--
-		-->{#if Preview}<Preview suggestion={entry.suggestion} blockId={id} />{/if}<!--
+		-->{@const Preview =
+			edytor.suggestions.previewComponent}<!--
+		-->{#if Preview}<Preview
+				suggestion={entry.suggestion}
+				blockId={id}
+			/>{/if}<!--
 	-->{/if}<!--
 -->{/each}<!--
 -->

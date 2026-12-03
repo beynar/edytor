@@ -159,12 +159,12 @@ The client sends the token; the provider adds its replica id (`?replica=<clientI
 
 ```svelte title="src/lib/Editor.svelte" check
 <script lang="ts">
-  import { Edytor } from 'edytor';
+  import { CollaborativeEdytor } from 'edytor';
 
   let { documentId, token, userId }: { documentId: string; token: string; userId: string } = $props();
 </script>
 
-<Edytor server="wss://rooms.example.com/rooms" room={documentId} params={{ token }} actor={{ id: userId }} />
+<CollaborativeEdytor server="wss://rooms.example.com/rooms" room={documentId} params={{ token }} actor={{ id: userId }} />
 ```
 
 `params` is read at every reconnect; pass a new `token` to refresh an expiring one (see [WebSocket options](/docs/collaboration/websocket#options)). An expired token closes the dial with `4401`: the provider emits `expired` (the view's `onSyncExpired`) and dials again with the `params` it then reads, so refresh `token` there or before it expires. A denied dial (`4403`) stops the provider: once the permission is fixed, reload the page, or call `connect()` on a [`WebsocketProvider`](/docs/collaboration/websocket#provider-events-and-state) you created, to dial again. With a session cookie instead, read `request.headers.get('Cookie')` in `authorize` and look the session up; the cookie is sent with the upgrade when the Worker is on the same site, and then set [`allowedOrigins`](#origins-and-cookies).

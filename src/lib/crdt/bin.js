@@ -1,8 +1,4 @@
-import {
-	write,
-	readVarUint,
-	type Decoder
-} from './vendor/yjs/src/utils/bin.js';
+import { write, readVarUint } from './vendor/yjs/src/utils/bin.js';
 
 export {
 	createEncoder,
@@ -22,17 +18,17 @@ export {
 	readVarInt,
 	readVarUint8Array,
 	readVarString,
-	Observable,
-	type Encoder,
-	type Decoder
+	Observable
 } from './vendor/yjs/src/utils/bin.js';
 
 export const writeUint8 = write;
-export const hasContent = (d: Decoder): boolean => d.pos !== d.arr.length;
-export const peekVarUint = (d: Decoder): number => {
+/** @param {import('./vendor/yjs/dts/utils/bin.js').Decoder} d */
+export const hasContent = (d) => d.pos !== d.arr.length;
+/** @param {import('./vendor/yjs/dts/utils/bin.js').Decoder} d */
+export const peekVarUint = (d) => {
 	const pos = d.pos;
 	const n = readVarUint(d);
 	d.pos = pos;
 	return n;
 };
-export const getUnixTime = (): number => Date.now();
+export const getUnixTime = () => Date.now();

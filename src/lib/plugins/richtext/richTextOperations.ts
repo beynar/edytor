@@ -1,5 +1,5 @@
 import type { Edytor } from '$lib/edytor.svelte.js';
-import { isRecord, type JSONText, type SerializableContent } from '$lib/utils/json.js';
+import { isRecord, type SerializableContent } from '$lib/utils/json.js';
 import type { Prepared } from '$lib/crdt/edytor-doc.js';
 import type { BlockSpec } from '$lib/crdt/index.js';
 import type { Text } from '$lib/text/text.svelte.js';
@@ -70,12 +70,18 @@ export const openLink = (href: string, view: Window | null = globalThis.window ?
 	if (safe) view?.open(safe, '_blank', 'noopener,noreferrer');
 };
 
-const markValue = (value: SerializableContent | null | undefined) => (value === undefined ? true : value);
+const markValue = (value: SerializableContent | null | undefined) =>
+	value === undefined ? true : value;
 
 export const richTextOperations = (edytor: Edytor) => {
 	const selectsBlocks = () => edytor.selection.value.kind === 'blocks';
-	const markText = (text: Text, start: number, end: number, mark: string, value: SerializableContent | null) =>
-		edytor.formatRange(text.parent.id, text.segStart + start, end - start, { [mark]: value });
+	const markText = (
+		text: Text,
+		start: number,
+		end: number,
+		mark: string,
+		value: SerializableContent | null
+	) => edytor.formatRange(text.parent.id, text.segStart + start, end - start, { [mark]: value });
 	const stage = (next: (marks: Marks) => Marks): boolean => {
 		const { selection, dispatcher } = edytor;
 		const { startText, yStart } = selection.textRange();
@@ -101,7 +107,9 @@ export const richTextOperations = (edytor: Edytor) => {
 			)
 				? null
 				: markValue(value);
-		dispatcher.each('format', spans, ({ text, start, end }) => markText(text, start, end, mark, next));
+		dispatcher.each('format', spans, ({ text, start, end }) =>
+			markText(text, start, end, mark, next)
+		);
 		if (!selectsBlocks()) selection.selectText(startText, yStart, endText, yEnd, isReversed);
 	};
 	return {
@@ -130,16 +138,22 @@ export const richTextOperations = (edytor: Edytor) => {
 						{ lines: [{ id: id('b'), content: [] }, divider, { ...paragraph, content: [] }] },
 						viewOf(edytor)
 					);
-			else ((caret = next?.id ?? paragraph.id), (prepare = () => slot(1, next ? [divider] : [divider, paragraph])));
+			else
+				((caret = next?.id ?? paragraph.id),
+					(prepare = () => slot(1, next ? [divider] : [divider, paragraph])));
 			if (dispatcher.plan('insertDivider', {}, prepare, block).status !== 'applied') return null;
-			dispatcher.caretIn(caret ? edytor.idToBlock.get(caret)?.firstText : startText, caret ? 0 : yStart);
+			dispatcher.caretIn(
+				caret ? edytor.idToBlock.get(caret)?.firstText : startText,
+				caret ? 0 : yStart
+			);
 			return block;
 		},
 		removeAllMarksAtRange: () => {
 			const { selection, dispatcher } = edytor;
 			if (selection.projection.isCollapsed) {
 				const { yStart, startText } = selection.textRange();
-				if (startText && !selectsBlocks()) (selection.stage({}), selection.selectText(startText, yStart));
+				if (startText && !selectsBlocks())
+					(selection.stage({}), selection.selectText(startText, yStart));
 				return;
 			}
 			dispatcher.each('format', selectedTextSpans(edytor), ({ text, start, end }) => {
@@ -165,7 +179,11 @@ export const richTextOperations = (edytor: Edytor) => {
 			if (safe !== null && !stage((m) => ({ ...m, [mark]: safe }))) format(mark, safe);
 		},
 		setMarkAtRange: (mark: RichTextMark | (string & {}), value?: SerializableContent) => {
-			if (!stage(({ [mark]: cur = null, ...rest }) => (cur !== null ? rest : { ...rest, [mark]: markValue(value) })))
+			if (
+				!stage(({ [mark]: cur = null, ...rest }) =>
+					cur !== null ? rest : { ...rest, [mark]: markValue(value) }
+				)
+			)
 				format(mark, value, true);
 		}
 	};

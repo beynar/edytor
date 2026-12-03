@@ -33,13 +33,15 @@ const WORKER_SAFE = [
 	'src/lib/crdt/**/*.{js,ts}',
 	'src/lib/cloudflare/**/*.ts',
 	'src/lib/utils/json.ts',
+	'src/lib/utils/dataPatch.ts',
+	'src/lib/utils/pageLeave.ts',
 	'src/lib/utils.ts',
 	'src/lib/constants.ts'
 ];
 const WORKER_SAFE_FILES = [
 	/^crdt\//,
 	/^cloudflare\//,
-	/^utils\/json\.[jt]s$/,
+	/^utils\/(json|dataPatch|pageLeave)\.[jt]s$/,
 	/^utils\.[jt]s$/,
 	/^constants\.[jt]s$/
 ];

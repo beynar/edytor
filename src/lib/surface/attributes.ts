@@ -51,12 +51,20 @@ export const ownedOf = (edytor: Edytor, el: Element, e?: RegistryEntry | null): 
 	if (e.k === 'mark') {
 		const n = e.n ?? null;
 		const v = Boolean(n && edytor.marks.get(n)?.void);
-		return table({ 'data-edytor-mark': n, 'data-edytor-mark-void': v ? '' : null, contenteditable: v ? 'false' : null });
+		return table({
+			'data-edytor-mark': n,
+			'data-edytor-mark-void': v ? '' : null,
+			contenteditable: v ? 'false' : null
+		});
 	}
 	if (e.k === 'anchor')
-		return table({ 'data-edytor-render-anchor': '', contenteditable: 'false', 'aria-hidden': 'true' }, true, {
-			display: 'none'
-		});
+		return table(
+			{ 'data-edytor-render-anchor': '', contenteditable: 'false', 'aria-hidden': 'true' },
+			true,
+			{
+				display: 'none'
+			}
+		);
 	if (e.k === 'atom')
 		return table(
 			{
@@ -91,7 +99,10 @@ export const heal = (el: HTMLElement, t: Owned) => {
 	}
 	if (t.strict) {
 		for (const p of [...st])
-			if (!Object.hasOwn(t.style, p) && !Object.keys(t.style).some((n) => LONGHANDS[n]?.includes(p)))
+			if (
+				!Object.hasOwn(t.style, p) &&
+				!Object.keys(t.style).some((n) => LONGHANDS[n]?.includes(p))
+			)
 				(st.removeProperty(p), (h = true));
 		for (const { name } of [...el.attributes])
 			if (name !== 'style' && !Object.hasOwn(t.owned, name)) (el.removeAttribute(name), (h = true));

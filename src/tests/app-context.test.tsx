@@ -115,7 +115,8 @@ describe('gate3: undo in app context', () => {
 		const { edytor } = createTestEdytor(
 			<root>
 				<paragraph>base</paragraph>
-			</root>
+			</root>,
+			{ doc: new Y.Doc() }
 		);
 		const B = keepingReplaced(new edytor.doc.constructor());
 		pump(edytor.doc, B);
@@ -141,7 +142,8 @@ describe('gate3: undo in app context', () => {
 		const { edytor } = createTestEdytor(
 			<root>
 				<paragraph>base</paragraph>
-			</root>
+			</root>,
+			{ doc: new Y.Doc() }
 		);
 		const B = keepingReplaced(new edytor.doc.constructor());
 		pump(edytor.doc, B);
@@ -167,7 +169,8 @@ describe('gate3: selection anchors under remote structural edits', () => {
 			<root>
 				<paragraph>first</paragraph>
 				<paragraph>second</paragraph>
-			</root>
+			</root>,
+			{ doc: new Y.Doc() }
 		);
 		const B = keepingReplaced(new edytor.doc.constructor());
 		pump(edytor.doc, B);
@@ -194,7 +197,8 @@ describe('gate3: selection anchors under remote structural edits', () => {
 		const { edytor } = createTestEdytor(
 			<root>
 				<paragraph>abcdef</paragraph>
-			</root>
+			</root>,
+			{ doc: new Y.Doc() }
 		);
 		const B = keepingReplaced(new edytor.doc.constructor());
 		pump(edytor.doc, B);

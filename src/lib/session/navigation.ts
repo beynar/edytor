@@ -48,14 +48,25 @@ const displayable = (edytor: Edytor, from: string | null, dir: Dir): string | nu
 };
 
 /** Step to the nearest boundary inside `block` (`soft` stops at `\n`, `hard` at block edges). */
-export const lineBoundary = (edytor: Edytor, block: string, offset: number, back: boolean, soft: boolean): number => {
+export const lineBoundary = (
+	edytor: Edytor,
+	block: string,
+	offset: number,
+	back: boolean,
+	soft: boolean
+): number => {
 	const v = stringOf(edytor, block);
 	if (!soft) return back ? 0 : v.length;
 	const k = back ? (offset > 0 ? v.lastIndexOf('\n', offset - 1) : -1) : v.indexOf('\n', offset);
 	return k >= 0 ? (back ? k + 1 : k) : back ? 0 : v.length;
 };
 
-const step = (edytor: Edytor, { block, offset }: Stop, dir: Dir, unit: 'char' | 'word'): Stop | null => {
+const step = (
+	edytor: Edytor,
+	{ block, offset }: Stop,
+	dir: Dir,
+	unit: 'char' | 'word'
+): Stop | null => {
 	const value = stringOf(edytor, block);
 	const from = offset && value.lastIndexOf(ATOM, offset - 1) + 1;
 	const to = value.indexOf(ATOM, offset);
@@ -91,7 +102,12 @@ const select = (edytor: Edytor, anchor: Stop, focus: Stop) => {
 	selection.selectAt(start, end, order > 0);
 };
 
-export const move = (edytor: Edytor, unit: Unit, key: Dir | 'left' | 'right', extend: boolean): boolean => {
+export const move = (
+	edytor: Edytor,
+	unit: Unit,
+	key: Dir | 'left' | 'right',
+	extend: boolean
+): boolean => {
 	const { selection } = edytor;
 	const { value, projection } = selection;
 	let { start, end } = projection;
@@ -107,7 +123,8 @@ export const move = (edytor: Edytor, unit: Unit, key: Dir | 'left' | 'right', ex
 	if (!start || !end) return false;
 	const rtl = selection.rtl(selection.textAt(projection.isReversed ? start : end)!.text);
 	const dir: Dir = typeof key === 'number' ? key : (key === 'right') !== rtl ? 1 : -1;
-	const reversed = value.kind === 'atom' ? value.from === 'after' : blocks ? dir < 0 : projection.isReversed;
+	const reversed =
+		value.kind === 'atom' ? value.from === 'after' : blocks ? dir < 0 : projection.isReversed;
 	const [anchor, focus] = reversed ? [end, start] : [start, end];
 	const nodeBound = unit === 'char' && value.kind === 'text' && selection.hasNativeNodeSelection();
 	if (!extend && (blocks || !projection.isCollapsed) && unit !== 'line' && unit !== 'doc') {
@@ -170,9 +187,14 @@ const lineStop = (edytor: Edytor, from: Stop, dir: Dir, goal?: number) => {
 	let block = from.block;
 	let line: (typeof lines)[number] | undefined = lines[idx + dir];
 	const island = islandOf(edytor, block);
-	for (let next = line ? null : displayable(edytor, block, dir); next && !line; next = displayable(edytor, next, dir)) {
+	for (
+		let next = line ? null : displayable(edytor, block, dir);
+		next && !line;
+		next = displayable(edytor, next, dir)
+	) {
 		if (islandOf(edytor, next) !== island) break;
-		if (!edytor.facade.isVoid(next)) [block, line] = [next, linesOf(edytor, next).at(dir > 0 ? 0 : -1)];
+		if (!edytor.facade.isVoid(next))
+			[block, line] = [next, linesOf(edytor, next).at(dir > 0 ? 0 : -1)];
 	}
 	const [s, e] = line ?? lines.at(dir > 0 ? -1 : 0)!;
 	return { block, offset: Math.min(Math.max(s + (line ? col : dir * Infinity), s), e), col };
@@ -196,7 +218,9 @@ export const extendVertically = (edytor: Edytor, dir: Dir): boolean => {
 
 const stopBelow = (edytor: Edytor, block: string): boolean => {
 	const { facade } = edytor;
-	const items = [block, ...facade.ancestorsOf(block)].filter((id) => facade.isLayoutItem(id) || facade.isTableCell(id));
+	const items = [block, ...facade.ancestorsOf(block)].filter(
+		(id) => facade.isLayoutItem(id) || facade.isTableCell(id)
+	);
 	const ids = facade.order();
 	const from = ids.indexOf(block);
 	if (from < 0) return true;
@@ -216,7 +240,9 @@ export const onLastLine = (edytor: Edytor): Block | undefined => {
 	if (value.kind !== 'text' || !projection.isCollapsed || !block) return;
 	const text = stringOf(edytor, at.block);
 	if (text.includes('\n', at.offset)) return;
-	return edytor.ports.surface.sameLine(at, { block: at.block, offset: text.length }) === false ? undefined : block;
+	return edytor.ports.surface.sameLine(at, { block: at.block, offset: text.length }) === false
+		? undefined
+		: block;
 };
 
 export const toTrailingParagraph = (edytor: Edytor): boolean => {

@@ -24,12 +24,12 @@ export const load: PageServerLoad = async ({ params, fetch }) => {
 
 ```svelte title="src/routes/rooms/[id]/+page.svelte" check
 <script lang="ts">
-	import { Edytor } from 'edytor';
+	import { CollaborativeEdytor } from 'edytor';
 
 	let { data } = $props();
 </script>
 
-<Edytor server="wss://rooms.example.com/rooms" room={data.room} snapshot={data.snapshot} />
+<CollaborativeEdytor server="wss://rooms.example.com/rooms" room={data.room} snapshot={data.snapshot} />
 ```
 
 The snapshot is read-only until the room answers, then the live editor replaces it. Without a snapshot the server HTML holds the editor's place and the content appears once the browser has it (from IndexedDB on a return visit). See [first paint from a snapshot](/docs/collaboration/persistence#first-paint-from-a-snapshot).

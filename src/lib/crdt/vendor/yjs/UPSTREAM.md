@@ -1694,6 +1694,27 @@ Oracle: `src/tests/crdt/yp34-clip.test.ts` (an update read at an earlier
 state, its later deletes left out; a run cut at the state vector), the
 re-seed rows (`src/tests/crdt/reseed/`), the upstream suite unchanged.
 
+### YP35 — Trim unused engine surface and compact core loops
+
+Reason: Remove unused subdoc/GC/snapshot helpers and compact hot loops across
+`Doc.js`, `Item.js`, `StructStore.js`, `UpdateEncoder.js`, `UpdateDecoder.js`,
+and `ynode.js` with zero feature or performance loss.
+
+### YP36 — Zero-dependency binary codec (`bin.js`) and single-stream `UPDATE_ENCODING = 2`
+
+Reason: Eliminate the `lib0-v14` runtime dependency from the vendored engine
+and CRDT protocol layers, and replace the multi-stream `UpdateEncoderV2` /
+`UpdateDecoderV2` with a compact single-stream codec (`UPDATE_ENCODING = 2`,
+schema v12) using a shared string/client table and zero-dep `utils/bin.js`.
+
+Patch:
+- `utils/bin.js` — self-contained binary encoder/decoder, varint/string/any
+  codecs, observable, and helper utilities replacing all `lib0-v14/*` imports
+  in `src/lib/crdt/vendor/yjs/src/`.
+- `utils/UpdateEncoder.js`, `utils/UpdateDecoder.js`, `utils/encoding.js` —
+  single-stream `UPDATE_ENCODING = 2` format (`applyUpdate` ~32% faster on
+  `bench:scale`, smaller bundle with zero `lib0-v14` bytes).
+
 ## Generated declarations (`dts/`)
 
 `svelte-package` copies JS verbatim but emits no `.d.ts` for JS inputs, so

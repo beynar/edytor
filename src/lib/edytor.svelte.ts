@@ -1,4 +1,4 @@
-import { getContext, hasContext, mount, unmount, type Component } from 'svelte';
+import { getContext, hasContext, mount, unmount } from 'svelte';
 import { DEV } from 'esm-env';
 import { onBeforeInput } from './events/onBeforeInput.js';
 import { onCopy } from './events/onCopy.js';
@@ -65,7 +65,12 @@ import type {
 	Placeholder
 } from './plugins.js';
 import { on } from 'svelte/events';
-import { createKeymap, type HotKey, type HotKeyCombination, type Keymap } from './session/keymap.js';
+import {
+	createKeymap,
+	type HotKey,
+	type HotKeyCombination,
+	type Keymap
+} from './session/keymap.js';
 import { TRANSACTION } from './constants.js';
 import type { InlineBlock } from './block/inlineBlock.svelte.js';
 import { createDispatcher, type Dispatcher } from './session/commands.js';
@@ -80,7 +85,14 @@ import {
 	getDomSelectionSnapshot
 } from './selection/domSelection.js';
 
-const EMPTY_SUGGESTIONS_AT: SuggestionsAt = { before: [], after: [], inside: [], end: [], replaced: false, inPlace: false };
+const EMPTY_SUGGESTIONS_AT: SuggestionsAt = {
+	before: [],
+	after: [],
+	inside: [],
+	end: [],
+	replaced: false,
+	inPlace: false
+};
 const noSuggestions = (): never => {
 	throw new Error('Edytor: add createSuggestionsPlugin() to use edytor.suggestions.');
 };
@@ -321,6 +333,7 @@ export class Edytor {
 	/** The view's suggestions (`session/suggestions`): installed by `createSuggestionsPlugin()`. */
 	suggestions: Suggestions = emptySuggestions();
 	/** @internal Markdown plain-text paste parser (installed by `createRichTextPlugin()`). */
+	/** @internal Markdown paste parser, installed by `createRichTextPlugin()`. */
 	parseMarkdownPaste?: (plain: string) => Flow | null;
 	/** @internal The view's input attempts: one per user occurrence. */
 	readonly attempts = createAttempts(() => this.surface.signal());
@@ -515,10 +528,27 @@ export class Edytor {
 
 			this.placeholder = this.plugins.find((plugin) => plugin.placeholder)?.placeholder;
 
-			const roles: Record<string, { void?: boolean; island?: boolean; lines?: boolean; layout?: boolean; table?: boolean; atomic?: BlockDefinition['atomic'] }> = {};
+			const roles: Record<
+				string,
+				{
+					void?: boolean;
+					island?: boolean;
+					lines?: boolean;
+					layout?: boolean;
+					table?: boolean;
+					atomic?: BlockDefinition['atomic'];
+				}
+			> = {};
 			const rendersContent: Record<string, boolean> = {};
 			for (const [type, d] of this.blocks) {
-				roles[type] = { void: d.void, island: d.island, lines: d.lines, layout: d.layout, table: d.table, atomic: d.atomic };
+				roles[type] = {
+					void: d.void,
+					island: d.island,
+					lines: d.lines,
+					layout: d.layout,
+					table: d.table,
+					atomic: d.atomic
+				};
 				rendersContent[type] = d.rendersContent !== false;
 			}
 			const marks: Record<string, { edge?: MarkDefinition['edge'] }> = {};
@@ -654,7 +684,11 @@ export class Edytor {
 		this.root = this.idToBlock.root;
 		this.#offCommit = this.facade.onChange(this.#onCommit);
 		// Without its plugin, a view reads a document's shared suggestions as plain content.
-		if (DEV && !this.suggestions.shared && typeof (this.document.doc as { get?: unknown }).get === 'function') {
+		if (
+			DEV &&
+			!this.suggestions.shared &&
+			typeof (this.document.doc as { get?: unknown }).get === 'function'
+		) {
 			const warn = () => {
 				if (
 					(
@@ -708,7 +742,11 @@ export class Edytor {
 			this.suppressCaretScrollDepth--;
 		}
 		// The report itself: no export. Each consumer is isolated.
-		callEach('[edytor] onDocChange', [this.onDocChange, ...this.plugins.map((p) => p.onDocChange)].filter(isListener), change);
+		callEach(
+			'[edytor] onDocChange',
+			[this.onDocChange, ...this.plugins.map((p) => p.onDocChange)].filter(isListener),
+			change
+		);
 		const values = [this.onChange, ...this.plugins.map((p) => p.onChange)].filter(isListener);
 		if (values.length) callEach('[edytor] onChange', values, this.value);
 	};
@@ -952,7 +990,10 @@ export class Edytor {
 		];
 		const detachSurface = surface.attach(node);
 		const detachOverlay = overlay.attach(node);
-		const announcer = mount(Announcer, { target: overlay.layer!, props: { announcer: this.announcer } });
+		const announcer = mount(Announcer, {
+			target: overlay.layer!,
+			props: { announcer: this.announcer }
+		});
 		off.push(
 			on(node, 'keydown', keydown, { capture: true }),
 			on(node.ownerDocument, 'keydown', (event: KeyboardEvent) => {

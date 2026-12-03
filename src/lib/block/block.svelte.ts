@@ -301,7 +301,8 @@ export class Block {
 		return this.#edgeText(true);
 	}
 	#edgeText(last: boolean): Text | undefined {
-		if (!this.content.length) return this.children.at(last ? -1 : 0)?.[last ? 'lastText' : 'firstText'];
+		if (!this.content.length)
+			return this.children.at(last ? -1 : 0)?.[last ? 'lastText' : 'firstText'];
 		return this.rendersContent
 			? this.content[last ? 'findLast' : 'find']((p) => p instanceof Text)
 			: undefined;

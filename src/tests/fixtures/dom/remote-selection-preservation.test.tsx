@@ -4,8 +4,13 @@ import { waitFor } from '@testing-library/svelte';
 
 import { Y } from '$lib/crdt/engine.js';
 import { attachDocument } from '$lib/crdt/document.js';
-import { flushDomUpdates, renderDomEdytor as _renderDomEdytor, setNativeSelection } from '../../dom/test.utils.js';
-const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) => _renderDomEdytor(jsx, { crdt: true, ...opts });
+import {
+	flushDomUpdates,
+	renderDomEdytor as _renderDomEdytor,
+	setNativeSelection
+} from '../../dom/test.utils.js';
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) =>
+	_renderDomEdytor(jsx, { crdt: true, ...opts });
 import type { Edytor } from '$lib/edytor.svelte.js';
 import { richTextOperations } from '$lib/plugins/richtext/richTextOperations.js';
 import { selectionState } from '../../selection.js';

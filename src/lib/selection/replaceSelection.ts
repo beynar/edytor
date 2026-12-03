@@ -71,7 +71,8 @@ export const shownSelectionBlocks = (edytor: Edytor): Block[] =>
 
 export const flipToggles = (blocks: readonly Block[]) => {
 	for (const { node } of blocks)
-		if (node?.tagName === 'DETAILS') (node as HTMLDetailsElement).open = !(node as HTMLDetailsElement).open;
+		if (node?.tagName === 'DETAILS')
+			(node as HTMLDetailsElement).open = !(node as HTMLDetailsElement).open;
 };
 
 export const liftLayouts = (blocks: Iterable<Block>): Block[] => {
@@ -85,7 +86,10 @@ export const liftLayouts = (blocks: Iterable<Block>): Block[] => {
 		for (const l of layouts) {
 			if (all.has(l)) continue;
 			const items = l.children;
-			if (!items.length || !items.every((it) => it.children.length > 0 && it.children.every((b) => all.has(b))))
+			if (
+				!items.length ||
+				!items.every((it) => it.children.length > 0 && it.children.every((b) => all.has(b)))
+			)
 				continue;
 			for (const b of [...all]) if (b.isChildOf(l)) all.delete(b);
 			all.add(l);
@@ -100,14 +104,20 @@ export const acrossColumns = (anchor: Block, focus: Block): Block[] | null => {
 	const { facade } = edytor;
 	const cols = (b: Block) => {
 		const s = new Set<string>();
-		for (let at = b.parent; at && !at.isRoot; at = at.parent) if (facade.isLayoutItem(at.id)) s.add(at.id);
+		for (let at = b.parent; at && !at.isRoot; at = at.parent)
+			if (facade.isLayoutItem(at.id)) s.add(at.id);
 		return s;
 	};
 	const [from, to] = [cols(anchor), cols(focus)];
 	if (from.size === to.size && [...from].every((i) => to.has(i))) return null;
-	const [first, last] = edytor.compareBlocks(anchor, focus) <= 0 ? [anchor, focus] : [focus, anchor];
+	const [first, last] =
+		edytor.compareBlocks(anchor, focus) <= 0 ? [anchor, focus] : [focus, anchor];
 	const out: Block[] = [];
-	for (let at: Block | null = first; at && edytor.compareBlocks(at, last) <= 0; at = shown(at, 'blockAfter'))
+	for (
+		let at: Block | null = first;
+		at && edytor.compareBlocks(at, last) <= 0;
+		at = shown(at, 'blockAfter')
+	)
 		if (!facade.isLayout(at.id) && !facade.isLayoutItem(at.id)) out.push(at);
 	return out;
 };

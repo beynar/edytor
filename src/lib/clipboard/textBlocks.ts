@@ -29,8 +29,14 @@ const runs = (text: string): JSONText[] => {
 };
 
 const LINES: [RegExp, (m: RegExpExecArray) => Omit<JSONBlock, 'content'> & { text: string }][] = [
-	[/^(#{1,6})\s+(.*)$/, (m) => ({ type: 'heading', data: { level: `h${Math.min(3, m[1]!.length)}` }, text: m[2]! })],
-	[/^(?:[-*+]\s+)?\[([ xX])\]\s+(.*)$/, (m) => ({ type: 'todo-item', data: { checked: m[1] !== ' ' }, text: m[2]! })],
+	[
+		/^(#{1,6})\s+(.*)$/,
+		(m) => ({ type: 'heading', data: { level: `h${Math.min(3, m[1]!.length)}` }, text: m[2]! })
+	],
+	[
+		/^(?:[-*+]\s+)?\[([ xX])\]\s+(.*)$/,
+		(m) => ({ type: 'todo-item', data: { checked: m[1] !== ' ' }, text: m[2]! })
+	],
 	[/^[-*+]\s+(.*)$/, (m) => ({ type: 'bulleted-list-item', text: m[1]! })],
 	[/^\d+[.)]\s+(.*)$/, (m) => ({ type: 'numbered-list-item', text: m[1]! })],
 	[/^>\s?(.*)$/, (m) => ({ type: 'quote', text: m[1]! })]
@@ -77,7 +83,8 @@ export const textToBlocks = (
 		const indent = Math.floor(raw.replace(/\t/g, '  ').search(/\S|$/) / 2);
 		const kind = line && lineKind(line);
 		if (!kind) levels.length = 0;
-		if (line.startsWith('```')) (close(), out.push((code = { type: 'code', content: [], children: [] })));
+		if (line.startsWith('```'))
+			(close(), out.push((code = { type: 'code', content: [], children: [] })));
 		else if (!line) close();
 		else if (RULE.test(line)) (close(), out.push({ type: 'divider', content: [] }));
 		else if (!kind) (paragraph ??= []).push(line);

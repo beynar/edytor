@@ -154,7 +154,8 @@ export const runBeforeInputDeleteCommand = (edytor: Edytor, snapshot: Attempt) =
 	const cur = text.segStart + yStart;
 	const to =
 		unit === 'word'
-			? text.segStart + (back ? getPreviousWordStartOffset : getNextWordEndOffset)(text.stringContent, yStart)
+			? text.segStart +
+				(back ? getPreviousWordStartOffset : getNextWordEndOffset)(text.stringContent, yStart)
 			: unit === 'line'
 				? edytor.facade.displayLength(block.id)
 				: lineBoundary(edytor, block.id, cur, back, unit === 'soft');

@@ -4,9 +4,14 @@
 	import CollaborativeEdytorSession, {
 		type CollaborativeEdytorProps
 	} from './CollaborativeEdytorSession.svelte';
+	import type { EdytorContext } from './Edytor.svelte';
 
-	// eslint-disable-next-line no-useless-assignment -- bindable: `adopt` assigns it
-	let { edytor = $bindable(), ...props }: CollaborativeEdytorProps = $props();
+	let {
+		// eslint-disable-next-line no-useless-assignment -- bindable: `adopt` assigns it
+		edytor = $bindable(),
+		adopt,
+		...props
+	}: CollaborativeEdytorProps & { adopt?: (view: EdytorContext) => void } = $props();
 	let epoch = $state(0);
 </script>
 
@@ -14,6 +19,9 @@
 {#key epoch}<CollaborativeEdytorSession
 		{...props}
 		requireHydration={epoch > 0 || props.requireHydration}
-		adopt={(view) => (edytor = view)}
+		adopt={(view) => {
+			edytor = view;
+			adopt?.(view);
+		}}
 		rebuild={() => epoch++}
 	/>{/key}

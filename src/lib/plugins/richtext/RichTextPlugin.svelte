@@ -175,7 +175,12 @@
 		};
 		const linkable = () => {
 			const { value, projection } = edytor.selection;
-			return value.kind === 'text' && !projection.islandRoot && !projection.voidRoot && edytor.marks.has('link');
+			return (
+				value.kind === 'text' &&
+				!projection.islandRoot &&
+				!projection.voidRoot &&
+				edytor.marks.has('link')
+			);
 		};
 		const hotkeys: Record<string, HotKey> = {
 			arrowdown: ({ prevent }) => {
@@ -223,8 +228,18 @@
 			},
 			'bulleted-list-item': { ...forms['bulleted-list-item'], continues: true, snippet: listItem },
 			'numbered-list-item': { ...forms['numbered-list-item'], continues: true, snippet: listItem },
-			'todo-item': { ...forms['todo-item'], continues: true, snippet: checkbox ? todoItemOwn : todoItem },
-			toggle: { ...forms.toggle, continues: true, container: true, snippet: emptyBody ? detailsOwn : details, ...disclosure },
+			'todo-item': {
+				...forms['todo-item'],
+				continues: true,
+				snippet: checkbox ? todoItemOwn : todoItem
+			},
+			toggle: {
+				...forms.toggle,
+				continues: true,
+				container: true,
+				snippet: emptyBody ? detailsOwn : details,
+				...disclosure
+			},
 			'toggle-heading': {
 				...forms['toggle-heading'],
 				container: true,
@@ -250,7 +265,14 @@
 				menu: (block) => {
 					const picker = calloutPickers.get(edytor);
 					return picker
-						? [{ id: 'callout.icon', label: labels.calloutIcon.change, icon: 'block.callout', run: () => picker.open(block) }]
+						? [
+								{
+									id: 'callout.icon',
+									label: labels.calloutIcon.change,
+									icon: 'block.callout',
+									run: () => picker.open(block)
+								}
+							]
 						: [];
 				}
 			},
@@ -278,7 +300,8 @@
 					return prevent(() =>
 						edytor.dispatcher.run('insertFromPaste', () => operations.setLinkAtRange({ href }))
 					);
-				const current = text && marksForInsertion(text, yStart, { pending: edytor.selection.pending });
+				const current =
+					text && marksForInsertion(text, yStart, { pending: edytor.selection.pending });
 				if (!current || current.link || current.code) return;
 				prevent(() => {
 					const end = yStart + href.length;
@@ -286,14 +309,17 @@
 						edytor.insertText(text.parent.id, text.segStart + yStart, href);
 						edytor.dispatcher.caretIn(text, end);
 					});
-					if (text.stringContent.slice(yStart, end) === href) operations.linkText(text, yStart, end, href);
+					if (text.stringContent.slice(yStart, end) === href)
+						operations.linkText(text, yStart, end, href);
 				});
 			},
 			onBeforeOperation: (change) => {
 				if (change.operation === 'setBlockType') {
 					const [, type] = change.payload;
 					retyping =
-						DISCLOSURES.has(type) && !DISCLOSURES.has(change.block.type) && !change.block.hasChildren
+						DISCLOSURES.has(type) &&
+						!DISCLOSURES.has(change.block.type) &&
+						!change.block.hasChildren
 							? change.block.id
 							: null;
 				}
@@ -313,7 +339,9 @@
 				if (
 					!found ||
 					!end ||
-					text.getMarksAtRange(found.start, end).some(({ marks: m }) => m && ('link' in m || 'code' in m))
+					text
+						.getMarksAtRange(found.start, end)
+						.some(({ marks: m }) => m && ('link' in m || 'code' in m))
 				)
 					return;
 				prevent(() => {
@@ -339,7 +367,9 @@
 				listen(node, 'click', (event: MouseEvent) => {
 					if (!event.metaKey && !(event.ctrlKey && !edytor.keymap.isMac)) return;
 					const anchor =
-						event.target instanceof Element ? event.target.closest('a[href][data-edytor-mark]') : null;
+						event.target instanceof Element
+							? event.target.closest('a[href][data-edytor-mark]')
+							: null;
 					const href = anchor && node.contains(anchor) && anchor.getAttribute('href');
 					if (!href) return;
 					event.preventDefault();
@@ -353,7 +383,10 @@
 				else if (inputType === 'formatFontColor' || inputType === 'formatBackColor') {
 					if (data)
 						prevent(() =>
-							operations.setMarkValueAtRange(inputType === 'formatFontColor' ? 'color' : 'highlight', data)
+							operations.setMarkValueAtRange(
+								inputType === 'formatFontColor' ? 'color' : 'highlight',
+								data
+							)
 						);
 				} else if (inputType === 'insertLink') {
 					const href =

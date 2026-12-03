@@ -10,7 +10,15 @@ import { INTENTS } from '../session/attempt.js';
 import { runOccurrence } from '../events/onBeforeInput.js';
 import { getDomSelectionSnapshot } from '../selection/domSelection.js';
 import { domOffsetIn } from '../selection/selection.utils.js';
-import { diverges, heal, ownText, ownedOf, type Kind, type Owned, type RegistryEntry } from './attributes.js';
+import {
+	diverges,
+	heal,
+	ownText,
+	ownedOf,
+	type Kind,
+	type Owned,
+	type RegistryEntry
+} from './attributes.js';
 import { getTextContentOffsetAtPoint, textLeaves } from '../events/domTextOffset.js';
 import { FILLER, rendersMark, type Cell, type Patched, type Replaced } from './cells.js';
 import { getOr } from '../utils.js';
@@ -24,7 +32,13 @@ type Rep = { n: Node[]; v: string; c: number | undefined };
 
 const ZWSP = '\u200B';
 const ATOM = '\uFFFC';
-const ID_ATTRS = ['data-edytor-id', 'data-edytor-text', 'data-edytor-block', 'data-edytor-inline-block', 'data-edytor-mark'];
+const ID_ATTRS = [
+	'data-edytor-id',
+	'data-edytor-text',
+	'data-edytor-block',
+	'data-edytor-inline-block',
+	'data-edytor-mark'
+];
 const ID_SEL = ID_ATTRS.map((n) => `[${n}]`).join(',');
 const SUGG = '[data-edytor-text-suggestion],[data-edytor-suggestion]';
 const REST = '[data-edytor-composition-rest]';
@@ -35,8 +49,14 @@ const isAnchor = (node: Node) => node.nodeType === 8 || (node.nodeType === 3 && 
 export const readDomText = (text: Text) => {
 	let v = '';
 	for (const l of text.node ? textLeaves(text.node) : [])
-		v += l.parentElement?.closest('span.Apple-converted-space') ? l.data.replaceAll('\u00A0', ' ') : l.data;
-	return text.isEmpty ? v.replaceAll(ZWSP, '') : text.endsWithNewline && v.endsWith(ZWSP) ? v.slice(0, -1) : v;
+		v += l.parentElement?.closest('span.Apple-converted-space')
+			? l.data.replaceAll('\u00A0', ' ')
+			: l.data;
+	return text.isEmpty
+		? v.replaceAll(ZWSP, '')
+		: text.endsWithNewline && v.endsWith(ZWSP)
+			? v.slice(0, -1)
+			: v;
 };
 
 export const getCollapsedDomTextSelection = (edytor: Edytor) => {
@@ -64,7 +84,8 @@ const caretIn = (nodes: Node[]) => {
 	let off = 0;
 	if (sel?.isCollapsed)
 		for (const n of nodes) {
-			if (n.contains(sel.anchorNode)) return off + getTextContentOffsetAtPoint(n, sel.anchorNode!, sel.anchorOffset);
+			if (n.contains(sel.anchorNode))
+				return off + getTextContentOffsetAtPoint(n, sel.anchorNode!, sel.anchorOffset);
 			off += n.textContent!.length;
 		}
 };
@@ -99,7 +120,8 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 
 	const update = () => void epoch++;
 	const signal = () => void records++;
-	const liveId = () => (edytor.composition.live ? (edytor.composition.host?.parent.id ?? null) : null);
+	const liveId = () =>
+		edytor.composition.live ? (edytor.composition.host?.parent.id ?? null) : null;
 
 	const near = (node: Node | null): Entry | null | undefined => {
 		for (let at = node; at; at = at.parentNode) {
@@ -117,7 +139,8 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 		return (e?.k === k ? e.h : null) as (K extends 'text' ? Text : InlineBlock) | null;
 	};
 	const holds = (node: Node) =>
-		reg.has(node) || (node instanceof Element && [...node.querySelectorAll('*')].some((c) => reg.has(c)));
+		reg.has(node) ||
+		(node instanceof Element && [...node.querySelectorAll('*')].some((c) => reg.has(c)));
 	const elsOf = (id: string) => [...(contents.get(id) ?? [])];
 	const leavesOf = (id: string): Node[] => elsOf(id).flatMap(textLeaves);
 	const texts = (id: string): Text[] => elsOf(id).flatMap((el) => handleOf(el, 'text') ?? []);
@@ -168,7 +191,12 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 		if (!n.some((x) => isAnchor(x) || holds(x))) return;
 		removed.push({ p: r.target, n, a, nx: r.nextSibling, pv: r.previousSibling, f: !own });
 		const v = a.map((x) => x.textContent).join('');
-		if (n.length === 1 && reg.get(n[0]!)?.k === 'text' && v && !a.some((x) => holds(x) || x.nodeName === 'BR'))
+		if (
+			n.length === 1 &&
+			reg.get(n[0]!)?.k === 'text' &&
+			v &&
+			!a.some((x) => holds(x) || x.nodeName === 'BR')
+		)
 			replaced.set(n[0]!, { n: a, v, c: caretIn(a) });
 	};
 
@@ -196,7 +224,8 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 			const nr = near(r.p);
 			if (nr?.k === 'text' && edytor.attempts.on(nr.h as Text)) continue;
 			for (const a of r.a) if (a.parentNode === r.p && !holds(a)) r.p.removeChild(a);
-			const before = r.nx?.parentNode === r.p ? r.nx : r.pv?.parentNode === r.p ? r.pv.nextSibling : null;
+			const before =
+				r.nx?.parentNode === r.p ? r.nx : r.pv?.parentNode === r.p ? r.pv.nextSibling : null;
 			for (const x of r.n) {
 				if (x.parentNode !== r.p) r.p.insertBefore(x, before);
 				const rep = replaced.get(x);
@@ -209,7 +238,8 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 
 	const divergence = (id: string): Verdict => {
 		const { attempts, composition } = edytor;
-		if (composition.tail()?.parent.id === id || composition.targetless || attempts.key) return 'invert';
+		if (composition.tail()?.parent.id === id || composition.targetless || attempts.key)
+			return 'invert';
 		for (const t of texts(id)) {
 			if (attempts.on(t)) return 'attempt';
 			if (attempts.drifting(t)) return 'invert';
@@ -247,7 +277,8 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 			const deltas = edytor.deltasOf(t);
 			const shown = deltas.length ? deltas : FILLER;
 			const nodes = [...el.childNodes].filter(
-				(n) => !isAnchor(n) && !(n instanceof Element && n.hasAttribute('data-edytor-trailing-newline'))
+				(n) =>
+					!isAnchor(n) && !(n instanceof Element && n.hasAttribute('data-edytor-trailing-newline'))
 			);
 			if (nodes.length !== shown.length) return true;
 			for (let i = 0; i < shown.length; i++) {
@@ -301,7 +332,11 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 		};
 		if (again())
 			setTimeout(() => {
-				if (edytor.intentSerial === serial && !edytor.node?.ownerDocument.getSelection()?.rangeCount) again();
+				if (
+					edytor.intentSerial === serial &&
+					!edytor.node?.ownerDocument.getSelection()?.rangeCount
+				)
+					again();
 			});
 	};
 
@@ -359,7 +394,9 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 						!el.closest(SUGG) &&
 						(el.hasAttribute('data-edytor') ||
 							ID_ATTRS.some(
-								(n) => el.hasAttribute(n) && (n !== 'data-edytor-mark' || edytor.marks.has(el.getAttribute(n)!))
+								(n) =>
+									el.hasAttribute(n) &&
+									(n !== 'data-edytor-mark' || edytor.marks.has(el.getAttribute(n)!))
 							))
 				);
 			if (!clone && !inRun(node)) continue;
@@ -400,11 +437,21 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 		if (snap) {
 			dirty.add(id);
 			if (typeof snap === 'object') {
-				const t = texts(snap.b).find((x) => x.segStart <= snap.at && snap.at + snap.remove <= x.segStart + x.length);
+				const t = texts(snap.b).find(
+					(x) => x.segStart <= snap.at && snap.at + snap.remove <= x.segStart + x.length
+				);
 				if (!t) return [Promise.resolve()];
 				const local = snap.at - t.segStart;
 				const now = t.stringContent;
-				return [adopt(edytor, t, now.slice(0, local) + snap.insert + now.slice(local + snap.remove), undefined, local + snap.insert.length)];
+				return [
+					adopt(
+						edytor,
+						t,
+						now.slice(0, local) + snap.insert + now.slice(local + snap.remove),
+						undefined,
+						local + snap.insert.length
+					)
+				];
 			}
 			if (snap === 'invert') invert(id);
 			return [];
@@ -478,9 +525,23 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 		});
 
 	const deps = () =>
-		void [epoch, records, edytor.readonly, edytor.composition.phase, edytor.selection.value, edytor.suggestions.revision];
+		void [
+			epoch,
+			records,
+			edytor.readonly,
+			edytor.composition.phase,
+			edytor.selection.value,
+			edytor.suggestions.revision
+		];
 
-	const register = (node: Element, k: Kind, b: string, n?: string, o?: () => Owned, h?: Text | InlineBlock) => {
+	const register = (
+		node: Element,
+		k: Kind,
+		b: string,
+		n?: string,
+		o?: () => Owned,
+		h?: Text | InlineBlock
+	) => {
 		const e: Entry = { k, b, n, o, h };
 		reg.set(node, e);
 		if (k === 'text') heal(node as HTMLElement, ownedOf(edytor, node, e)!);
@@ -509,7 +570,9 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 			return () => (mo?.disconnect(), clearTimeout(winTimer));
 		},
 		register,
-		own: (node: HTMLElement, id?: string) => ({ destroy: register(node, id ? 'preview' : 'anchor', id ?? '') }),
+		own: (node: HTMLElement, id?: string) => ({
+			destroy: register(node, id ? 'preview' : 'anchor', id ?? '')
+		}),
 		update,
 		patched(ids: Patched, before: Replaced) {
 			for (const id of ids) {
@@ -571,7 +634,13 @@ const modelMarks = (edytor: Edytor, text: Text, at: number) =>
 		.sort()
 		.join();
 
-export const adopt = async (edytor: Edytor, text: Text, dom: string, domCaret?: number, prefer?: number) => {
+export const adopt = async (
+	edytor: Edytor,
+	text: Text,
+	dom: string,
+	domCaret?: number,
+	prefer?: number
+) => {
 	if (!text.isInDocument) return;
 	const { attempts, selection } = edytor;
 	const serial = edytor.intentSerial;
@@ -591,7 +660,8 @@ export const adopt = async (edytor: Edytor, text: Text, dom: string, domCaret?: 
 	);
 	if (!ch) return;
 	const { at, remove, insert } = ch;
-	if (startText !== text && (attempt || caret !== undefined)) selection.select(selection.textValue(text, at));
+	if (startText !== text && (attempt || caret !== undefined))
+		selection.select(selection.textValue(text, at));
 	const replaced = remove ? text.getMarksAtRange(at, at + remove) : undefined;
 	const removed = insert ? [] : replaced!;
 	const marks = activeMarks(removed[0]?.marks);
@@ -609,11 +679,17 @@ export const adopt = async (edytor: Edytor, text: Text, dom: string, domCaret?: 
 	const adopted = text.isInDocument && text.stringContent === value;
 	if (attempt) attempt.phase = adopted ? 'applied' : 'failed';
 	if (!text.isInDocument) return;
-	if (grow === value.length || !adopted || drifted || (insert && shown !== modelMarks(edytor, text, at)))
+	if (
+		grow === value.length ||
+		!adopted ||
+		drifted ||
+		(insert && shown !== modelMarks(edytor, text, at))
+	)
 		text.refreshFromModel();
 	await tick();
 	if (!adopted || edytor.intentSerial !== serial) return;
 	const end = caret ?? (attempt ? at + insert.length : undefined);
 	if (end !== undefined) selection.selectText(text, Math.min(end, text.length));
-	if (same && Object.keys(marks).length && selection.textRange().startText === text) selection.stage(marks);
+	if (same && Object.keys(marks).length && selection.textRange().startText === text)
+		selection.stage(marks);
 };

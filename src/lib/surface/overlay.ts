@@ -1,6 +1,7 @@
 import { mount, unmount, type Component } from 'svelte';
 
-export const renderSkipped = (node: Element): boolean => !node.checkVisibility({ contentVisibilityAuto: true });
+export const renderSkipped = (node: Element): boolean =>
+	!node.checkVisibility({ contentVisibilityAuto: true });
 
 export const rendered = (node: Element): Element => {
 	let at: Element = node;
@@ -39,7 +40,8 @@ export const layerBox = (element: Element | null | undefined, origin: DOMRect): 
 };
 
 export const sameValues = <T extends object>(a: T | null, b: T | null) =>
-	a === b || (a !== null && b !== null && Object.keys(a).every((k) => a[k as keyof T] === b[k as keyof T]));
+	a === b ||
+	(a !== null && b !== null && Object.keys(a).every((k) => a[k as keyof T] === b[k as keyof T]));
 
 export const pin = (host: HTMLElement) =>
 	Object.assign(host.style, { position: 'absolute', left: '0px', top: '0px' });
@@ -60,7 +62,12 @@ export const createOverlay = () => {
 		if (host && view) {
 			const kids = host.children;
 			const s = view.innerHeight;
-			const [first, last] = bandRun(kids.length, (i) => kids[i]!.getBoundingClientRect(), -s, 2 * s);
+			const [first, last] = bandRun(
+				kids.length,
+				(i) => kids[i]!.getBoundingClientRect(),
+				-s,
+				2 * s
+			);
 			api.near = Array.from({ length: last - first }, (_, i) => kids[first + i]!);
 			if (resize) {
 				const next = new Set(api.near.filter((n) => observed.has(n)));

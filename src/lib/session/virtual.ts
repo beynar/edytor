@@ -53,15 +53,22 @@ export const virtualLens = (
 		const own = base.prepare[name] as (...args: unknown[]) => Prepared;
 		const fn = (...args: Parameters<EdytorDoc['prepare'][K]>) => when(...args) ?? own(...args);
 		(prepare as Record<string, unknown>)[name] = fn;
-		(lens as unknown as Record<string, unknown>)[name] = (...args: Parameters<EdytorDoc['prepare'][K]>) =>
-			base.apply(fn(...args));
+		(lens as unknown as Record<string, unknown>)[name] = (
+			...args: Parameters<EdytorDoc['prepare'][K]>
+		) => base.apply(fn(...args));
 	};
 	const onIt = (name: keyof EdytorDoc['prepare'], when: (...rest: any[]) => Prepared) =>
 		over(name, ((b: BlockId, ...rest: any[]) => (on(b) ? when(...rest) : undefined)) as never);
 
-	onIt('insertText', (_o, text, marks) => (text ? create([spec({ content: [{ kind: 'text', text, marks }] })]) : noop()));
-	onIt('insertInline', (_o, atom) => create([spec({ content: [{ kind: 'inline', ...atom, id: atom.id ?? id('i') }] })]));
-	onIt('splitBlock', (_o, newId, tail) => create([spec(), { id: newId, type: tail?.type ?? type(), data: tail?.data }]));
+	onIt('insertText', (_o, text, marks) =>
+		text ? create([spec({ content: [{ kind: 'text', text, marks }] })]) : noop()
+	);
+	onIt('insertInline', (_o, atom) =>
+		create([spec({ content: [{ kind: 'inline', ...atom, id: atom.id ?? id('i') }] })])
+	);
+	onIt('splitBlock', (_o, newId, tail) =>
+		create([spec(), { id: newId, type: tail?.type ?? type(), data: tail?.data }])
+	);
 	onIt('setBlockType', (t) => create([spec({ type: t })]));
 	onIt('patchData', (ops) => {
 		const data = applyPatch({}, ops);
@@ -100,7 +107,9 @@ export const virtualLens = (
 		'deleteBlock'
 	] as const)
 		onIt(name, noop);
-	over('deleteBlocks', (ids) => (ids.some(on) ? prepare.deleteBlocks(ids.filter((i) => !on(i))) : undefined));
+	over('deleteBlocks', (ids) =>
+		ids.some(on) ? prepare.deleteBlocks(ids.filter((i) => !on(i))) : undefined
+	);
 
 	const reads: Record<string, (b: BlockId) => unknown> = {
 		slotOf: () => ({ parent: null, rank: '' }),
@@ -123,13 +132,18 @@ export const virtualLens = (
 		virtual: () => (active() ? vid : null),
 		project: () => (active() ? { children: [projected()] } : base.project()),
 		childrenIds: (p: BlockId | null) => (p === null && active() ? [vid] : base.childrenIds(p)),
-		childSlots: (p: BlockId | null) => (p === null && active() ? [{ id: vid, rank: '' }] : base.childSlots(p)),
+		childSlots: (p: BlockId | null) =>
+			p === null && active() ? [{ id: vid, rank: '' }] : base.childSlots(p),
 		order: () => (active() ? [vid] : base.order()),
 		anchorAt: (b: BlockId, offset: number, affinity: 'left' | 'right' = 'left') =>
-			on(b) ? { b: vid, a: { i: null, a: affinity === 'left' ? -1 : 0 } } : base.anchorAt(b, offset, affinity),
+			on(b)
+				? { b: vid, a: { i: null, a: affinity === 'left' ? -1 : 0 } }
+				: base.anchorAt(b, offset, affinity),
 		resolveAnchor: (anchor: DocAnchor) =>
 			base.resolveAnchor(anchor) ??
-			(active() && anchor.a.i === null && isVirtualId(anchor.b) ? { blockId: vid, offset: 0 } : null),
+			(active() && anchor.a.i === null && isVirtualId(anchor.b)
+				? { blockId: vid, offset: 0 }
+				: null),
 		onChange: (cb: (change: DocChange) => void) => {
 			let shown = active() ? vid : null;
 			return base.onChange((change) => {

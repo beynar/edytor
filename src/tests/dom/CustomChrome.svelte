@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { float } from '$registry/edytor/chrome/float.js';
 	import Edytor, { type EdytorContext } from '$lib/components/Edytor.svelte';
+	import { createRichTextPlugin } from '$lib/plugins/richtext/RichTextPlugin.svelte';
 	import { createSlashMenuPlugin } from '$lib/plugins/slashMenu/slashMenuPlugin.js';
 	import { createBlockHandlesPlugin } from '$lib/plugins/blockHandles/blockHandlesPlugin.js';
 	import { createToolbarPlugin } from '$lib/plugins/toolbar/toolbarPlugin.js';
@@ -70,7 +71,8 @@
 		createSuggestionBarPlugin({ bar: suggestionBar }),
 		createTablePlugin({ grip: tableGrip, menu: tableMenu, add: tableAdd }),
 		createCodePlugin({ header: codeHeader, menu: languageMenu }),
-		createEquationPlugin({ katex: false, panel: equationPanel })
+		createEquationPlugin({ katex: false, panel: equationPanel }),
+		createRichTextPlugin()
 	];
 	const keep = (event: MouseEvent) => event.preventDefault();
 </script>

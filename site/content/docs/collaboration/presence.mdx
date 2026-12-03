@@ -84,7 +84,7 @@ The prop follows changes, so an app can narrow presence as a room fills up. Outs
   let { edytor }: { edytor: EdytorInstance } = $props();
 </script>
 
-{#each edytor.presence.peers as person (person.clientId)}
+{#each edytor.presence?.peers ?? [] as person (person.clientId)}
   <span style:background={person.color}>{person.name ?? 'Anonymous'}</span>
 {/each}
 ```

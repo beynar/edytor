@@ -235,7 +235,11 @@ export const cloneJsonSafe = <T>(value: T): T => {
 				const w = (toJSON as (key: string) => unknown).call(v, '');
 				if (w !== v) return norm(w, seen);
 			}
-			if (Array.isArray(v)) return v.map((x) => { const n = norm(x, seen); return n === DROP ? null : n; });
+			if (Array.isArray(v))
+				return v.map((x) => {
+					const n = norm(x, seen);
+					return n === DROP ? null : n;
+				});
 			const out: Record<string, unknown> = {};
 			for (const [k, item] of Object.entries(v as Record<string, unknown>)) {
 				const n = norm(item, seen);
@@ -287,9 +291,9 @@ export const sanitizeWireJson = <T>(value: T): T => {
 	return walk(cloneJson(value)) as T;
 };
 
-/** A non-null object (a record to read fields from). */
+/** A non-null plain object (a record to read fields from, never an array). */
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
-	typeof value === 'object' && value !== null;
+	typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Two lists hold the same items (`===`) in the same order: ids, nodes. */
 export const sameItems = <T>(a: readonly T[], b: readonly T[]): boolean =>
@@ -304,13 +308,14 @@ export const sameItems = <T>(a: readonly T[], b: readonly T[]): boolean =>
  */
 export const jsonEquals = (a: unknown, b: unknown): boolean => {
 	if (a === b) return true;
-	if (!isRecord(a) || !isRecord(b)) return false;
-	if (Array.isArray(a) !== Array.isArray(b)) return false;
-	if (Array.isArray(a)) {
-		const bb = b as unknown as unknown[];
-		return a.length === bb.length && a.every((x, i) => jsonEquals(x, bb[i]));
-	}
-	if (!isPlain(a) || !isPlain(b)) return false;
+	if (Array.isArray(a) || Array.isArray(b))
+		return (
+			Array.isArray(a) &&
+			Array.isArray(b) &&
+			a.length === b.length &&
+			a.every((x, i) => jsonEquals(x, b[i]))
+		);
+	if (!isRecord(a) || !isRecord(b) || !isPlain(a) || !isPlain(b)) return false;
 	const keys = (o: Record<string, unknown>) => Object.keys(o).filter((k) => o[k] !== undefined);
 	const ak = keys(a);
 	return ak.length === keys(b).length && ak.every((k) => jsonEquals(a[k], b[k]));
@@ -365,7 +370,8 @@ const toSpec = (
 		id: s(freshIds || !block.id ? mint('b') : block.id),
 		type: s(block.type)
 	};
-	if (wire ? block.data !== undefined : !!block.data) out.data = j(block.data) as Record<string, unknown>;
+	if (wire ? block.data !== undefined : !!block.data)
+		out.data = j(block.data) as Record<string, unknown>;
 	if (wire ? block.content !== undefined : !!block.content)
 		out.content = block.content!.map((p) => toItem(p, wire, freshIds, mint));
 	if (wire ? block.children !== undefined : !!block.children)

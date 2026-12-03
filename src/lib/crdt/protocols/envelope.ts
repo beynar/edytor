@@ -120,7 +120,7 @@ export const readProtocolVersion = (decoder: decoding.Decoder): boolean =>
 	decoding.readVarUint(decoder) === GENERATION;
 
 /** Write `s` as a var-length UTF-8 byte sequence (wire-compatible with lib0 `writeVarString`). */
-export const writeUtf8 = encoding.writeVarString;
+export const writeUtf8: (e: encoding.Encoder, str: string) => void = encoding.writeVarString;
 
 /** Read a var-length UTF-8 byte sequence (wire-compatible with lib0 `readVarString`). */
-export const readUtf8 = decoding.readVarString;
+export const readUtf8: (d: decoding.Decoder) => string = decoding.readVarString;

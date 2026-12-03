@@ -7,7 +7,11 @@
 	import type { EdytorSelection } from '$lib/selection/selection.svelte.js';
 	import type { DocChange, EdytorDocument } from '$lib/crdt/index.js';
 	import type { EdytorSync, PresenceOptions } from '$lib/collaboration/index.js';
-	import { blockHandlesPlugin, handlePlugins, suggestionsPlugin } from '$registry/edytor/chrome/plugins.js';
+	import {
+		blockHandlesPlugin,
+		handlePlugins,
+		suggestionsPlugin
+	} from '$registry/edytor/chrome/plugins.js';
 
 	type Props = {
 		value: JSONDoc;

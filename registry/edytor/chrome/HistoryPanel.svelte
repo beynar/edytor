@@ -100,7 +100,9 @@
 						<Edytor
 							readonly
 							value={history.preview}
-							plugins={defaultPlugins ? [...history.previewPlugins, createRichTextPlugin()] : history.previewPlugins}
+							plugins={defaultPlugins
+								? [...history.previewPlugins, createRichTextPlugin()]
+								: history.previewPlugins}
 							class={previewClass}
 							aria-label={labels.preview}
 						/>

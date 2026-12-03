@@ -28,7 +28,10 @@ const ROOT = partsOf([]);
 
 export const siblingSlot = (block: Block, after = true): Destination => {
 	const parent = block.parent;
-	return { parent: !parent || parent.isRoot ? null : parent.id, index: block.index + Number(after) };
+	return {
+		parent: !parent || parent.isRoot ? null : parent.id,
+		index: block.index + Number(after)
+	};
 };
 
 export const createHandles = (edytor: Edytor) => {
@@ -52,7 +55,9 @@ export const createHandles = (edytor: Edytor) => {
 			(getOr(texts, blockId, () => [])[ordinal] ??= new Text(edytor, blockId, ordinal)),
 		textById: (id: string) => {
 			const at = id.lastIndexOf(':');
-			const t = get(id.slice(2, at))?.content.filter((p) => p instanceof Text)[Number(id.slice(at + 1))];
+			const t = get(id.slice(2, at))?.content.filter((p) => p instanceof Text)[
+				Number(id.slice(at + 1))
+			];
 			return t instanceof Text ? t : undefined;
 		},
 		atom: (blockId: string, atomId: string) => {

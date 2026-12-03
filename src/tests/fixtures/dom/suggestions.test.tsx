@@ -16,8 +16,13 @@ import { createDocument } from '$lib/crdt/index.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import type { Plugin } from '$lib/plugins.js';
 import type { JSONBlock, JSONDoc } from '$lib/utils/json.js';
-import { dispatchDomKeyDown, flushDomUpdates, renderDomEdytor as _renderDomEdytor } from '../../dom/test.utils.js';
-const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) => _renderDomEdytor(jsx, { crdt: true, ...opts });
+import {
+	dispatchDomKeyDown,
+	flushDomUpdates,
+	renderDomEdytor as _renderDomEdytor
+} from '../../dom/test.utils.js';
+const renderDomEdytor: typeof _renderDomEdytor = (jsx, opts) =>
+	_renderDomEdytor(jsx, { crdt: true, ...opts });
 import { selectionState, selectBlocks } from '../../selection.js';
 import {
 	codePlugin,

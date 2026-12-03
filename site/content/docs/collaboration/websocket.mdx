@@ -10,12 +10,12 @@ icon: radio-tower
 
 ```svelte title="src/lib/RoomEditor.svelte" check
 <script lang="ts">
-  import { Edytor } from 'edytor';
+  import { CollaborativeEdytor } from 'edytor';
 
   let { documentId, token, userId }: { documentId: string; token: string; userId: string } = $props();
 </script>
 
-<Edytor
+<CollaborativeEdytor
   server="wss://rooms.example.com/rooms"
   room={documentId}
   params={{ token }}
@@ -108,13 +108,13 @@ With `<Edytor>`, refresh when the room reports the expiry: the `params` prop rea
 
 ```svelte title="src/lib/RefreshingEditor.svelte" check
 <script lang="ts">
-  import { Edytor } from 'edytor';
+  import { CollaborativeEdytor } from 'edytor';
 
   let { server, room, token: first }: { server: string; room: string; token: string } = $props();
   let token = $state(first);
 </script>
 
-<Edytor {server} {room} params={{ token }} onSyncExpired={async () => (token = await getToken())} />
+<CollaborativeEdytor {server} {room} params={{ token }} onSyncExpired={async () => (token = await getToken())} />
 ```
 
 Browsers cannot set headers on a WebSocket, so tokens travel in `params` (or in cookies your `authorize` reads).

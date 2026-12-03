@@ -122,28 +122,43 @@ const membership = (selected: boolean, focused: boolean): Membership => {
 
 export type EdytorSelection = {
 	edytor: Edytor;
+	/** @internal */
 	selectedInlineBlock: SvelteSet<InlineBlock>;
+	/** @internal */
 	inlineBlockDeletionTarget: InlineBlock | null;
+	/** @internal */
 	expectHistoryRestore: boolean;
+	/** @internal */
 	readonly pointer: SelectionPointer;
+	/** @internal */
 	epoch: number;
+	/** @internal */
 	scrollOnDisplay: boolean;
+	/** @internal */
 	requestSerial: number;
+	/** @internal */
 	placedOver: SelectionValue | null;
 	readonly focusedBlocks: ReadonlySet<Block>;
 	readonly selectedBlocks: ReadonlySet<Block>;
 	readonly selectedMembers: Block[];
 	readonly value: SelectionValue;
+	/** @internal */
 	readonly request: number;
 	readonly projection: SelectionProjection;
+	/** @internal */
 	readonly edge: EdgeSide | undefined;
+	/** @internal */
 	readonly voidField: boolean;
 	readonly caret: Caret | null;
 	readonly pending: PendingMarks | undefined;
+	/** @internal */
 	readonly dragging: boolean;
+	/** @internal */
 	textAt: (point: SelectionPoint | null | undefined) => SelectionInsertionTarget | null;
+	/** @internal */
 	textRange: (projection?: SelectionProjection) => TextRange;
 	select: (next: SelectionValue) => void;
+	/** @internal */
 	commit: (
 		next: SelectionValue,
 		cause?: SelectCause,
@@ -151,8 +166,11 @@ export type EdytorSelection = {
 	) => void;
 	setCaret: (caret: Caret | null | undefined) => void;
 	stage: (pending: Marks | undefined) => void;
+	/** @internal */
 	keep: (block: Block) => Membership | undefined;
+	/** @internal */
 	isSelected: (block: Block) => boolean;
+	/** @internal */
 	isFocused: (block: Block) => boolean;
 	valueAt: (
 		start: SelectionPoint,
@@ -169,6 +187,7 @@ export type EdytorSelection = {
 		startAffinity?: 'left' | 'right'
 	) => SelectionValue;
 	selectAt: (start: SelectionPoint, end?: SelectionPoint, isReversed?: boolean) => void;
+	/** @internal */
 	selectText: (
 		startText: Text | null | undefined,
 		yStart: number,
@@ -176,26 +195,42 @@ export type EdytorSelection = {
 		yEnd?: number,
 		isReversed?: boolean
 	) => void;
+	/** @internal */
 	selectLines: (block: Block | null | undefined) => void;
+	/** @internal */
 	display: () => void;
+	/** @internal */
 	observed: (surface: { edge?: EdgeSide }) => void;
 	clearInlineBlockSelection: () => void;
 	selectInlineBlock: (inlineBlock: InlineBlock, from?: AtomSide) => void;
+	/** @internal */
 	getTextOfNode: (node: Node | null, offset?: number) => Text | null;
+	/** @internal */
 	getBlockOfNode: (node: Node | null) => Block | null;
+	/** @internal */
 	hasNativeNodeSelection: () => boolean;
+	/** @internal */
 	createTextAnchor: (text: Text, offset: number, affinity?: 'left' | 'right') => TextAnchor | null;
+	/** @internal */
 	resolveTextAnchor: (anchor: TextAnchor) => { text: Text; offset: number } | null;
+	/** @internal */
 	displayable: (id: string) => boolean;
+	/** @internal */
 	rtl: (text: Text) => boolean;
+	/** @internal */
 	applySelectionSnapshot: (
 		selection: DomSelectionSnapshot | null,
 		options?: { restoreNormalizedDomRange?: boolean }
 	) => void;
+	/** @internal */
 	onSelectionChange: () => void;
+	/** @internal */
 	init: () => void;
+	/** @internal */
 	destroy: () => void;
+	/** @internal */
 	restoreDeadSelectionEndpoints: () => void;
+	/** @internal */
 	mint: (snapshot: DomSelectionSnapshot) => SelectionValue | null;
 };
 
@@ -221,7 +256,11 @@ export const createSelection = (
 		api.requestSerial = edytor.intentSerial;
 		request++;
 	};
-	const createAnchor = (text: Text, offset: number, affinity: 'left' | 'right' = 'left'): TextAnchor | null => {
+	const createAnchor = (
+		text: Text,
+		offset: number,
+		affinity: 'left' | 'right' = 'left'
+	): TextAnchor | null => {
 		const { block, offset: at } = pointOf(text, offset);
 		return edytor.facade.anchorAt(block, at, affinity);
 	};
@@ -259,7 +298,11 @@ export const createSelection = (
 		const [first, last] = isReversed ? (['last', 'first'] as const) : (['first', 'last'] as const);
 		const a = moved(isReversed ? end : start, next.anchor, first);
 		const f = caret ? a : moved(isReversed ? start : end, next.focus, last);
-		return a === next.anchor && f === next.focus ? next : a && f ? textSelection(a, f, next.pending) : value;
+		return a === next.anchor && f === next.focus
+			? next
+			: a && f
+				? textSelection(a, f, next.pending)
+				: value;
 	};
 	const sync = (set: SvelteSet<Block>, blocks: Block[], kind: 'selected' | 'focused') => {
 		const next = new Set(blocks);
@@ -301,9 +344,14 @@ export const createSelection = (
 		const proj = project(value, edytor.facade);
 		const handles = edytor.idToBlock;
 		const blocksOf = (ids: readonly string[]) => ids.flatMap((id) => handles.get(id) ?? []);
-		const atom = value.kind === 'atom' && proj.start ? handles.atom(value.blockId, value.atomId) : undefined;
+		const atom =
+			value.kind === 'atom' && proj.start ? handles.atom(value.blockId, value.atomId) : undefined;
 		sync(selectedSet, blocksOf(value.kind === 'blocks' ? value.ids : []), 'selected');
-		sync(focusedSet, blocksOf(value.kind === 'text' ? proj.blocks : value.kind === 'atom' ? [value.blockId] : []), 'focused');
+		sync(
+			focusedSet,
+			blocksOf(value.kind === 'text' ? proj.blocks : value.kind === 'atom' ? [value.blockId] : []),
+			'focused'
+		);
 		if (atom !== api.inlineBlockDeletionTarget || (!atom && selectedInlineBlock.size)) {
 			selectedInlineBlock.clear();
 			if (atom) selectedInlineBlock.add(atom);
@@ -329,7 +377,11 @@ export const createSelection = (
 	): SelectionValue => {
 		const { facade } = edytor;
 		const collapsed = start.block === end.block && start.offset === end.offset;
-		const a = facade.anchorAt(start.block, start.offset, startAffinity ?? (collapsed ? 'left' : 'right'));
+		const a = facade.anchorAt(
+			start.block,
+			start.offset,
+			startAffinity ?? (collapsed ? 'left' : 'right')
+		);
 		if (!a) return noSelection;
 		if (collapsed) return textSelection(a);
 		const b = facade.anchorAt(end.block, end.offset, 'left') ?? a;
@@ -348,7 +400,13 @@ export const createSelection = (
 		const target = project(v, edytor.facade).start ? v : seamValue(start.block);
 		if (target) select(target);
 	};
-	const selectText = (s: Text | null | undefined, ys: number, e: Text | null = s ?? null, ye = ys, rev = false) => {
+	const selectText = (
+		s: Text | null | undefined,
+		ys: number,
+		e: Text | null = s ?? null,
+		ye = ys,
+		rev = false
+	) => {
 		if (!s || !e) return;
 		const at = (t: Text, o: number) => pointOf(t, Math.min(Math.max(o, 0), t.length));
 		selectAt(at(s, ys), at(e, ye), rev);
@@ -405,7 +463,8 @@ export const createSelection = (
 		},
 		get caret(): Caret | null {
 			const { start, isCollapsed, kind } = api.projection;
-			const block = kind === 'text' && isCollapsed && start ? edytor.idToBlock.get(start.block) : undefined;
+			const block =
+				kind === 'text' && isCollapsed && start ? edytor.idToBlock.get(start.block) : undefined;
 			return block ? { block, offset: start!.offset } : null;
 		},
 		get pending(): PendingMarks | undefined {
@@ -425,11 +484,18 @@ export const createSelection = (
 					: proj.segments.flatMap((p) =>
 							p.kind === 'text' && handles.has(p.block) ? [handles.text(p.block, p.segOrd)] : []
 						);
-			return { startText: start?.text ?? null, yStart: start?.offset ?? 0, endText: end?.text ?? null, yEnd: end?.offset ?? 0, texts };
+			return {
+				startText: start?.text ?? null,
+				yStart: start?.offset ?? 0,
+				endText: end?.text ?? null,
+				yEnd: end?.offset ?? 0,
+				texts
+			};
 		},
 		select,
 		commit,
-		setCaret: (c: Caret | null | undefined) => void (c && selectAt({ block: c.block.id, offset: Math.max(0, c.offset) })),
+		setCaret: (c: Caret | null | undefined) =>
+			void (c && selectAt({ block: c.block.id, offset: Math.max(0, c.offset) })),
 		stage: (pending: Marks | undefined) => {
 			if (value.kind === 'text') select(Object.freeze({ ...value, pending }));
 		},
@@ -462,21 +528,36 @@ export const createSelection = (
 			return r ? textAt({ block: r.blockId, offset: r.offset }) : null;
 		},
 		displayable,
-		rtl: (text: Text) => !!text.node?.isConnected && getComputedStyle(text.node).direction === 'rtl',
-		applySelectionSnapshot(sel: DomSelectionSnapshot | null, opts: { restoreNormalizedDomRange?: boolean } = {}) {
+		rtl: (text: Text) =>
+			!!text.node?.isConnected && getComputedStyle(text.node).direction === 'rtl',
+		applySelectionSnapshot(
+			sel: DomSelectionSnapshot | null,
+			opts: { restoreNormalizedDomRange?: boolean } = {}
+		) {
 			if (pointer.dragging && pointer.dragAcross(sel)) return;
 			if (selectedSet.size > 0 && !(pointer.dragging && pointer.across)) return;
 			const container = edytor.node;
 			const rd = read(sel);
 			if (!rd || isKindControl(container, getActiveElement(container))) return;
 			const { anchorNode, focusNode, isCollapsed, rangeCount } = sel!;
-			if (isCollapsed && !isTextBoundSelectionPoint(anchorNode) && !getInlineBlockOfNode(edytor, anchorNode) && landed(edytor))
+			if (
+				isCollapsed &&
+				!isTextBoundSelectionPoint(anchorNode) &&
+				!getInlineBlockOfNode(edytor, anchorNode) &&
+				landed(edytor)
+			)
 				return;
 			const { isReversed, startNode, start, endNode, end } = rd;
-			const atom = getInlineBlockInSelectedRange(edytor, rangeCount ? sel!.getRangeAt(0) : undefined);
+			const atom = getInlineBlockInSelectedRange(
+				edytor,
+				rangeCount ? sel!.getRangeAt(0) : undefined
+			);
 			const startText = atom ? null : rd.startText;
 			let endText = startText && rd.endText;
-			const toAtom = (ib: InlineBlock, from?: AtomSide) => (clearDomSelection(container), selectInlineBlock(ib, from));
+			const toAtom = (ib: InlineBlock, from?: AtomSide) => (
+				clearDomSelection(container),
+				selectInlineBlock(ib, from)
+			);
 			if (!startText) {
 				const ib = atom ?? getInlineBlockOfNode(edytor, startNode);
 				const island = getElementFromNode(startNode)?.closest('[contenteditable="false"]');
@@ -493,14 +574,32 @@ export const createSelection = (
 			}
 			const rawS = getYIndex(startText, startNode, start);
 			const rawE = isCollapsed ? rawS : getYIndex(endText, endNode, end);
-			const yStart = normalizeUtf16Boundary(startText.stringContent, rawS, isCollapsed ? 'forward' : 'backward');
-			let yEnd = isCollapsed ? yStart : endText ? normalizeUtf16Boundary(endText.stringContent, rawE, 'forward') : rawE;
-			let restore = yStart !== rawS || yEnd !== rawE || (!isCollapsed && startText === endText && yStart === yEnd);
-			if (!isCollapsed && endText && startText.parent !== endText.parent && endText === endText.parent.firstText && yEnd === 0) {
+			const yStart = normalizeUtf16Boundary(
+				startText.stringContent,
+				rawS,
+				isCollapsed ? 'forward' : 'backward'
+			);
+			let yEnd = isCollapsed
+				? yStart
+				: endText
+					? normalizeUtf16Boundary(endText.stringContent, rawE, 'forward')
+					: rawE;
+			let restore =
+				yStart !== rawS ||
+				yEnd !== rawE ||
+				(!isCollapsed && startText === endText && yStart === yEnd);
+			if (
+				!isCollapsed &&
+				endText &&
+				startText.parent !== endText.parent &&
+				endText === endText.parent.firstText &&
+				yEnd === 0
+			) {
 				const prev = visibility.shown(endText.parent, 'blockBefore')?.lastText;
 				if (prev?.node?.isConnected) ((endText = prev), (yEnd = prev.length), (restore = true));
 			}
-			if (startText.parent.isEmpty && yStart > startText.length) return selectText(startText, startText.length);
+			if (startText.parent.isEmpty && yStart > startText.length)
+				return selectText(startText, startText.length);
 			const between = atomBetween(startText, endText, yStart, yEnd);
 			if (between) return toAtom(between, isReversed ? 'after' : 'before');
 			const next = textValue(startText, yStart, endText ?? startText, yEnd, isReversed);
@@ -508,7 +607,10 @@ export const createSelection = (
 				!isTextBoundSelectionPoint(anchorNode) ||
 				!isTextBoundSelectionPoint(focusNode) ||
 				(hasNative() && sameValue(value, next));
-			commit(next, 'dom', { edge: isCollapsed ? getMarkEdgeSide(startText, startNode, yStart) : undefined, nodeBound });
+			commit(next, 'dom', {
+				edge: isCollapsed ? getMarkEdgeSide(startText, startNode, yStart) : undefined,
+				nodeBound
+			});
 			edytor.projector.observe();
 			if (restore && opts.restoreNormalizedDomRange !== false && endText) {
 				if (pointer.dragging) pointer.hold();
@@ -520,7 +622,8 @@ export const createSelection = (
 			const obs = edytor.projector.classify(sel);
 			if (obs === 'echo' || obs === 'composition') return;
 			if (obs === 'drift') return display();
-			if (obs === 'foreign' && selectedSet.size && sel?.rangeCount && sel.isCollapsed) api.placedOver = value;
+			if (obs === 'foreign' && selectedSet.size && sel?.rangeCount && sel.isCollapsed)
+				api.placedOver = value;
 			api.applySelectionSnapshot(sel);
 		},
 		init() {
@@ -546,7 +649,9 @@ export const createSelection = (
 				dead = value.ids[0] ?? null;
 			} else if (value.kind === 'atom') {
 				if (at) return;
-				const a = facade.isVisibleBlock(value.blockId) ? facade.anchorAt(value.blockId, 0, 'left') : null;
+				const a = facade.isVisibleBlock(value.blockId)
+					? facade.anchorAt(value.blockId, 0, 'left')
+					: null;
 				if (a) return land(textSelection(a));
 				dead = value.blockId;
 			} else if (value.kind === 'text') {
@@ -574,12 +679,19 @@ export const createSelection = (
 		mint(snap: DomSelectionSnapshot) {
 			const rd = read(snap);
 			return rd?.startText && rd.endText
-				? textValue(rd.startText, offsetIn(rd.startText, rd.startNode, rd.start), rd.endText, offsetIn(rd.endText, rd.endNode, rd.end), rd.isReversed)
+				? textValue(
+						rd.startText,
+						offsetIn(rd.startText, rd.startNode, rd.start),
+						rd.endText,
+						offsetIn(rd.endText, rd.endNode, rd.end),
+						rd.isReversed
+					)
 				: null;
 		}
 	};
 	const read = (dom: DomSelectionSnapshot | null) => {
-		if (!dom || !isOwnPoint(edytor.node, dom.anchorNode) || !isOwnPoint(edytor.node, dom.focusNode)) return null;
+		if (!dom || !isOwnPoint(edytor.node, dom.anchorNode) || !isOwnPoint(edytor.node, dom.focusNode))
+			return null;
 		const isReversed = isBackward(dom);
 		const ends = ordered(dom, isReversed);
 		const startText = api.getTextOfNode(ends.startNode, ends.start);

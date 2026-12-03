@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import Edytor from '$lib/components/Edytor.svelte';
 import EdytorRoot from '$lib/components/EdytorRoot.svelte';
+import CollaborativeEdytor from '$lib/components/CollaborativeEdytor.svelte';
 import { createCodePlugin, createTablePlugin } from '$lib/index.js';
 
 const value = {
@@ -31,10 +32,10 @@ describe('the server render of an editable <Edytor>', () => {
 	it('with a room, renders its snapshot (or nothing) and opens no provider, with no guard', () => {
 		// The provider (IndexedDB, the socket) attaches in the browser only.
 		const props = { value, plugins: [createCodePlugin()], room: 'notes' };
-		expect(render(Edytor, { props }).body).not.toContain('server text');
+		expect(render(CollaborativeEdytor, { props }).body).not.toContain('server text');
 		const snapshot = { children: [{ type: 'paragraph', content: [{ text: 'snapshot text' }] }] };
 		for (const server of [undefined, 'wss://rooms.test/rooms']) {
-			const { body } = render(Edytor, { props: { ...props, server, snapshot } });
+			const { body } = render(CollaborativeEdytor, { props: { ...props, server, snapshot } });
 			expect(body).toContain('snapshot text');
 			expect(body).toContain('data-edytor-snapshot');
 		}
@@ -57,8 +58,10 @@ describe('the server render of an editable <Edytor>', () => {
 		}) as typeof clear;
 		try {
 			// `render()` is lazy: reading the body renders.
-			for (let i = 0; i < 3; i++)
+			for (let i = 0; i < 3; i++) {
 				expect(render(EdytorRoot, { props: { value } }).body).toContain('server text');
+				expect(render(CollaborativeEdytor, { props: { value } }).body).toContain('server text');
+			}
 		} finally {
 			globalThis.setInterval = set;
 			globalThis.clearInterval = clear;

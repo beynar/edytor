@@ -157,7 +157,12 @@ export const preventUnsupportedDrop = (e: DragEvent, edytor: Edytor) => {
 	const own = ownsEvent(root, e);
 	if (accepted && !files && own) return;
 	stop();
-	if (!accepted || (files && (edytor.readonly || !drop)) || own || isNativeInteractiveControl(e.target))
+	if (
+		!accepted ||
+		(files && (edytor.readonly || !drop)) ||
+		own ||
+		isNativeInteractiveControl(e.target)
+	)
 		return;
 	if (!edytor.isComposing) return insertFromDrop(edytor, root, e, placed);
 };

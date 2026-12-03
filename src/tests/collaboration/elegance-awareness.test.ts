@@ -22,12 +22,14 @@ import { Edytor } from '../../lib/edytor.svelte.js';
 import { serialize } from '../../lib/session/selection.js';
 import { jsonEquals, type JSONDoc } from '../../lib/utils/json.js';
 import { richTextPlugin } from '$registry/edytor/chrome/plugins.js';
+import { createPresencePlugin } from '../../lib/plugins/presence/presencePlugin.js';
 
 const docValue = (text = 'shared'): JSONDoc => ({
 	children: [{ type: 'paragraph', content: [{ text }] }]
 });
 
-const makeView = (document: EdytorDocument) => new Edytor({ document, plugins: [richTextPlugin] });
+const makeView = (document: EdytorDocument) =>
+	new Edytor({ document, plugins: [richTextPlugin, createPresencePlugin({ throttle: 0 })] });
 
 /** Write the view's caret (which publishes) and run the one write once more with the same payload. */
 const publishSelection = (view: Edytor, offset = 0) => {

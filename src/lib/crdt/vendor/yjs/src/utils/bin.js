@@ -8,7 +8,7 @@ export const utf8Enc = new TextEncoder()
 export const utf8Dec = new TextDecoder('utf-8', { ignoreBOM: true })
 
 /**
- * @typedef {{ cpos: number, cbuf: Uint8Array, bufs: Array<Uint8Array> }} Encoder
+ * @typedef {{ cpos: number, cbuf: Uint8Array<ArrayBuffer>, bufs: Array<Uint8Array<ArrayBuffer>> }} Encoder
  * @typedef {{ arr: Uint8Array, pos: number }} Decoder
  */
 
@@ -61,7 +61,7 @@ export const writeUint8Array = (e, arr) => {
     e.cpos += len
   } else {
     if (e.cpos > 0) e.bufs.push(e.cbuf.subarray(0, e.cpos))
-    e.bufs.push(arr)
+    e.bufs.push(/** @type {Uint8Array<ArrayBuffer>} */ (arr))
     e.cbuf = new Uint8Array(Math.max(e.cbuf.length * 2, len))
     e.cpos = 0
   }

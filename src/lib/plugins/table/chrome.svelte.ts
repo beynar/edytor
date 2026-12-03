@@ -1,8 +1,7 @@
 import { untrack } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
 import type { Block } from '$lib/block/block.svelte.js';
-import { autoScrollFor } from '$lib/dnd/autoScroll.js';
-import { dropTargetForElements, elementScrollers } from '$lib/dnd/pragmatic.js';
+import { autoScrollElement, dropTargetForElements } from '$lib/dnd/pragmatic.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import { takeKeys } from '$lib/events/onFocus.js';
 import { pin } from '$lib/surface/overlay.js';
@@ -519,7 +518,7 @@ export class TableChrome extends ChromeList {
 								})
 							);
 							const sc = table.node?.querySelector<HTMLElement>('[data-edytor-table-scroll]');
-							if (sc) this.#releases.push(autoScrollFor(sc, elementScrollers(ours)));
+							if (sc) this.#releases.push(autoScrollElement(sc, ours));
 							this.edytor.overlay.invalidate();
 						},
 						end: () => {

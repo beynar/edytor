@@ -7,7 +7,7 @@ import { id as mint } from '$lib/utils.js';
 import { placeNew } from '$lib/session/moves.js';
 import type { DropAt } from '$lib/session/attempt.js';
 import { claimUploads, viewUploads, type ViewUploads } from '$lib/session/uploads.js';
-import { FileDrag } from './fileDrop.js';
+import { createFileDrag, type FileDrag } from './fileDrop.js';
 
 /** What an `upload` may report while it runs. */
 export type UploadReport = {
@@ -92,7 +92,7 @@ export class FileUploads implements ViewUploads {
 	#uploads = new SvelteMap<string, FileUpload>();
 
 	constructor(private edytor: Edytor) {
-		this.drop = new FileDrag(edytor, this);
+		this.drop = createFileDrag(edytor, this);
 	}
 
 	/** The kinds that take files (their records' `upload`), in registration order. */

@@ -1,8 +1,7 @@
-import type { Scrollers } from './autoScroll.js';
 import {
+	autoScrollFor,
 	dndState,
 	makeDropTargets,
-	makeScrollers,
 	onWin,
 	startLifecycle,
 	type DropTargetArgs
@@ -11,10 +10,9 @@ import {
 export type ExternalDragPayload = {
 	types: readonly string[];
 	items: readonly DataTransferItem[];
-	getStringData: (mediaType: string) => string | null;
 };
 
-const targets = makeDropTargets<ExternalDragPayload>('external', 'copy');
+const targets = makeDropTargets<ExternalDragPayload>('copy');
 let count = 0;
 let offWin: (() => void) | null = null;
 let offCap: (() => void) | null = null;
@@ -31,23 +29,15 @@ const onEnter = (event: DragEvent) => {
 			type,
 			getAsFile: () => null,
 			getAsString: () => {}
-		})) as unknown as DataTransferItem[],
-		getStringData: () => null
+		})) as unknown as DataTransferItem[]
 	};
 	startLifecycle({
 		event,
 		source: locked,
 		isExternal: true,
 		targets,
-		getDropSource: (e) => {
-			const dt = e.dataTransfer;
-			if (!dt) return locked;
-			return {
-				types,
-				items: Array.from(dt.items ?? []),
-				getStringData: (t) => (types.includes(t) ? dt.getData(t) || null : null)
-			};
-		}
+		getDropSource: (e) =>
+			e.dataTransfer ? { types, items: Array.from(e.dataTransfer.items ?? []) } : locked
 	});
 };
 
@@ -76,13 +66,4 @@ export const dropTargetForExternal = (args: DropTargetArgs<ExternalDragPayload>)
 	};
 };
 
-export const containsFiles = ({ source }: { source: { types: readonly string[] } }) =>
-	source.types.includes('Files');
-
-export const getFiles = ({ source }: { source: { items: readonly DataTransferItem[] } }): File[] =>
-	source.items
-		.filter((i) => i.kind === 'file')
-		.map((i) => i.getAsFile())
-		.filter((f): f is File => f !== null);
-
-export const externalScrollers = (ours: () => boolean): Scrollers => makeScrollers(ours);
+export const autoScrollExternal = autoScrollFor;

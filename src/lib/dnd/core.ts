@@ -1,30 +1,28 @@
-import type { Scrollers } from './autoScroll.js';
+import { rect, styleOf } from '$lib/utils/dom.js';
 
 export type DragInput = { clientX: number; clientY: number };
 
 export type DropTargetRecord = {
 	element: Element;
 	data: Record<string | symbol, unknown>;
-	dropEffect: DataTransfer['dropEffect'];
 };
 
 export type DragLocation = { input: DragInput; dropTargets: DropTargetRecord[] };
-export type DragLocationHistory = {
-	initial: DragLocation;
-	previous: { dropTargets: DropTargetRecord[] };
-	current: DragLocation;
-};
+export type DragLocationHistory = { current: DragLocation };
 
 export type DropTargetEventPayload<S> = {
 	source: S;
 	location: DragLocationHistory;
-	self: DropTargetRecord;
 };
 
 export type DropTargetArgs<S> = {
 	element: Element;
 	canDrop?: (a: { source: S; element: Element; input: DragInput }) => boolean;
-	getData?: (a: { source: S; element: Element; input: DragInput }) => Record<string | symbol, unknown>;
+	getData?: (a: {
+		source: S;
+		element: Element;
+		input: DragInput;
+	}) => Record<string | symbol, unknown>;
 	getIsSticky?: (a: { source: S; element: Element; input: DragInput }) => boolean;
 	onDragEnter?: (a: DropTargetEventPayload<S>) => void;
 	onDrag?: (a: DropTargetEventPayload<S>) => void;
@@ -53,23 +51,14 @@ export const dndState = {
 	onEnd: new Set<() => void>()
 };
 
-export const makeDropTargets = <S>(key: string, eff: DataTransfer['dropEffect']) => {
+export const makeDropTargets = <S>(eff: DataTransfer['dropEffect']) => {
 	const reg = new WeakMap<Element, DropTargetArgs<S>>();
-	const attr = `data-drop-target-for-${key}`;
-	const sel = `[${attr}]`;
 
 	const register = (args: DropTargetArgs<S>) => {
 		const el = args.element;
 		reg.set(el, args);
-		el.setAttribute(attr, 'true');
-		let done = false;
 		return () => {
-			if (done) return;
-			done = true;
-			if (reg.get(el) === args) {
-				reg.delete(el);
-				el.removeAttribute(attr);
-			}
+			if (reg.get(el) === args) reg.delete(el);
 		};
 	};
 
@@ -80,17 +69,16 @@ export const makeDropTargets = <S>(key: string, eff: DataTransfer['dropEffect'])
 		current: DropTargetRecord[]
 	): DropTargetRecord[] => {
 		const fresh: DropTargetRecord[] = [];
-		let cur: Element | null =
-			target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
-		while (cur) {
-			const hit = cur.closest(sel);
-			if (!hit) break;
-			const a = reg.get(hit);
-			if (!a) break;
-			const fb = { input, source, element: hit };
-			if (!a.canDrop || a.canDrop(fb))
-				fresh.push({ element: hit, data: a.getData?.(fb) ?? {}, dropEffect: eff });
-			cur = hit.parentElement;
+		for (
+			let cur: Element | null =
+				target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+			cur;
+			cur = cur.parentElement
+		) {
+			const a = reg.get(cur);
+			if (!a) continue;
+			const fb = { input, source, element: cur };
+			if (!a.canDrop || a.canDrop(fb)) fresh.push({ element: cur, data: a.getData?.(fb) ?? {} });
 		}
 		if (fresh.length >= current.length) return fresh;
 		const lc = [...current].reverse();
@@ -112,33 +100,28 @@ export const makeDropTargets = <S>(key: string, eff: DataTransfer['dropEffect'])
 	};
 
 	const notify = (
-		kind: 0 | 1 | 2, // 0 = change, 1 = drag, 2 = drop
+		kind: 0 | 1 | 2,
 		source: S,
-		location: DragLocationHistory
+		current: DragLocation,
+		prev: DropTargetRecord[]
 	) => {
-		const c = location.current.dropTargets;
+		const c = current.dropTargets;
+		const payload = { source, location: { current } };
 		if (!kind) {
-			const p = location.previous.dropTargets;
 			const cs = new Set(c.map((r) => r.element));
-			const ps = new Set(p.map((r) => r.element));
-			for (const self of p)
-				if (!cs.has(self.element)) reg.get(self.element)?.onDragLeave?.({ source, location, self });
-			for (const self of c)
-				if (!ps.has(self.element)) reg.get(self.element)?.onDragEnter?.({ source, location, self });
+			const ps = new Set(prev.map((r) => r.element));
+			for (const r of prev) if (!cs.has(r.element)) reg.get(r.element)?.onDragLeave?.(payload);
+			for (const r of c) if (!ps.has(r.element)) reg.get(r.element)?.onDragEnter?.(payload);
 			return;
 		}
 		const m = kind === 1 ? 'onDrag' : 'onDrop';
-		for (const self of c) reg.get(self.element)?.[m]?.({ source, location, self });
+		for (const r of c) reg.get(r.element)?.[m]?.(payload);
 	};
 
-	return { register, over, notify };
+	return { register, over, notify, eff };
 };
 
 export type DropTargetManager<S> = ReturnType<typeof makeDropTargets<S>>;
-
-const setEff = (e: DragEvent, dts: DropTargetRecord[]) => {
-	if (dts[0] && e.dataTransfer) e.dataTransfer.dropEffect = dts[0].dropEffect;
-};
 
 export const startLifecycle = <S>({
 	event,
@@ -167,22 +150,19 @@ export const startLifecycle = <S>({
 	dndState.active = true;
 	dndState.source = source;
 	const input = inputOf(event);
-	const initial: DragLocation = {
+	let cur: DragLocation = {
 		input,
 		dropTargets: isExternal ? [] : targets.over(source, event.target, input, [])
 	};
-	let cur = initial;
 	let prev: DropTargetRecord[] = [];
-	const loc = (p = prev): DragLocationHistory => ({
-		initial,
-		previous: { dropTargets: p },
-		current: cur
-	});
+	const setEff = (e: DragEvent, dts: DropTargetRecord[]) => {
+		if (dts[0] && e.dataTransfer) e.dataTransfer.dropEffect = targets.eff;
+	};
 	setEff(event, cur.dropTargets);
 
 	const runStart = () => {
 		startFrame = 0;
-		onStart?.({ source, location: { initial, previous: { dropTargets: [] }, current: initial } });
+		onStart?.({ source, location: { current: cur } });
 		for (const fn of [...dndState.onBegin]) fn();
 	};
 	let startFrame = requestAnimationFrame(runStart);
@@ -208,7 +188,7 @@ export const startLifecycle = <S>({
 		if (changed) {
 			flushStart();
 			cancelDrag();
-			targets.notify(0, source, loc());
+			targets.notify(0, source, cur, prev);
 			prev = cur.dropTargets;
 		}
 	};
@@ -228,10 +208,9 @@ export const startLifecycle = <S>({
 		cancelDrag();
 		flushStart();
 		if (cancelled && cur.dropTargets.length) update({ input: cur.input, dropTargets: [] });
-		const l = loc();
 		const s = dropSource ?? source;
-		if (!cancelled) targets.notify(2, s, l);
-		onDrop?.({ source: s, location: l });
+		if (!cancelled) targets.notify(2, s, cur, prev);
+		onDrop?.({ source: s, location: { current: cur } });
 		dndState.active = dndState.localDrag = false;
 		dndState.source = null;
 		unbind();
@@ -248,7 +227,7 @@ export const startLifecycle = <S>({
 						dragFrame = requestAnimationFrame(() => {
 							dragFrame = 0;
 							flushStart();
-							targets.notify(1, source, loc());
+							targets.notify(1, source, cur, prev);
 							prev = cur.dropTargets;
 						});
 				}
@@ -285,7 +264,7 @@ export const startLifecycle = <S>({
 
 	onPreview?.({
 		source,
-		location: loc([]),
+		location: { current: cur },
 		nativeSetDragImage: event.dataTransfer?.setDragImage?.bind(event.dataTransfer) ?? null
 	});
 };
@@ -318,9 +297,7 @@ const scrollTick = () => {
 	const { clientX: x, clientY: y } = scrollPointer;
 	for (const { target: el, canScroll } of [...scrollers].reverse()) {
 		if (!canScroll()) continue;
-		const r = el
-			? el.getBoundingClientRect()
-			: { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+		const r = el ? rect(el) : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
 		const dx = axisStep(x, r.left, r.right);
 		const dy = axisStep(y, r.top, r.bottom);
 		if (!dx && !dy) continue;
@@ -332,11 +309,13 @@ const scrollTick = () => {
 		} else {
 			const de = document.documentElement;
 			const sx =
-				(dx < 0 && window.scrollX > 0) || (dx > 0 && window.scrollX + window.innerWidth < de.scrollWidth)
+				(dx < 0 && window.scrollX > 0) ||
+				(dx > 0 && window.scrollX + window.innerWidth < de.scrollWidth)
 					? dx
 					: 0;
 			const sy =
-				(dy < 0 && window.scrollY > 0) || (dy > 0 && window.scrollY + window.innerHeight < de.scrollHeight)
+				(dy < 0 && window.scrollY > 0) ||
+				(dy > 0 && window.scrollY + window.innerHeight < de.scrollHeight)
 					? dy
 					: 0;
 			if (sx || sy) {
@@ -354,14 +333,22 @@ dndState.onMove.add((inp) => {
 });
 dndState.onEnd.add(stopScroll);
 
-export const makeScrollers = (canScroll: () => boolean): Scrollers => {
-	const add = (target: Element | null) => {
-		const entry: ScrollEntry = { target, canScroll };
-		scrollers.add(entry);
-		return () => {
-			scrollers.delete(entry);
-			if (!scrollers.size) stopScroll();
-		};
+/** Register the window and every scrolling ancestor of `root` for edge auto-scroll during a drag. */
+export const autoScrollFor = (root: HTMLElement, canScroll: () => boolean): (() => void) => {
+	const entries: ScrollEntry[] = [{ target: null, canScroll }];
+	const { body, documentElement } = root.ownerDocument;
+	for (
+		let el: Element | null = root;
+		el && el !== body && el !== documentElement;
+		el = el.parentElement
+	) {
+		const s = styleOf(el);
+		if (s && /auto|scroll|overlay/.test(`${s.overflowX} ${s.overflowY}`))
+			entries.push({ target: el, canScroll });
+	}
+	for (const e of entries) scrollers.add(e);
+	return () => {
+		for (const e of entries) scrollers.delete(e);
+		if (!scrollers.size) stopScroll();
 	};
-	return { window: () => add(null), element: (el) => add(el) };
 };

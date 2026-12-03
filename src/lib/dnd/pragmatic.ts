@@ -1,9 +1,9 @@
-import type { Scrollers } from './autoScroll.js';
+import { mkEl } from '$lib/utils/dom.js';
 import {
+	autoScrollFor,
 	dndState,
 	inputOf,
 	makeDropTargets,
-	makeScrollers,
 	onWin,
 	startLifecycle,
 	type DragInput,
@@ -27,8 +27,14 @@ export type ElementDropTargetEventPayloadMap = {
 type DraggableArgs = {
 	element: HTMLElement;
 	canDrag?: (a: { element: HTMLElement; input: DragInput }) => boolean;
-	getInitialData?: (a: { element: HTMLElement; input: DragInput }) => Record<string | symbol, unknown>;
-	getInitialDataForExternal?: (a: { element: HTMLElement; input: DragInput }) => Record<string, string>;
+	getInitialData?: (a: {
+		element: HTMLElement;
+		input: DragInput;
+	}) => Record<string | symbol, unknown>;
+	getInitialDataForExternal?: (a: {
+		element: HTMLElement;
+		input: DragInput;
+	}) => Record<string, string>;
 	onGenerateDragPreview?: (a: {
 		source: ElementDragPayload;
 		location: DragLocationHistory;
@@ -38,7 +44,7 @@ type DraggableArgs = {
 	onDrop?: (a: { source: ElementDragPayload; location: DragLocationHistory }) => void;
 };
 
-const targets = makeDropTargets<ElementDragPayload>('element', 'move');
+const targets = makeDropTargets<ElementDragPayload>('move');
 const draggables = new WeakMap<Element, DraggableArgs>();
 let count = 0;
 let offWin: (() => void) | null = null;
@@ -112,10 +118,12 @@ export const setCustomNativeDragPreview = ({
 	nativeSetDragImage: DataTransfer['setDragImage'] | null;
 	getOffset: (a: { container: HTMLElement }) => { x: number; y: number };
 }) => {
-	const container = document.createElement('div');
-	container.setAttribute('popover', 'manual');
-	container.style.cssText =
-		'position:fixed;top:0;left:0;margin:0;padding:0;border:0;background:transparent;overflow:visible;pointer-events:none';
+	const container = mkEl(
+		document,
+		'div',
+		'position:fixed;top:0;left:0;margin:0;padding:0;border:0;background:transparent;overflow:visible;pointer-events:none',
+		{ popover: 'manual' }
+	);
 	document.body.append(container);
 	try {
 		container.showPopover?.();
@@ -137,10 +145,11 @@ export const setCustomNativeDragPreview = ({
 	dndState.onEnd.add(cleanup);
 };
 
-export const elementScrollers = (
+export const autoScrollElement = (
+	root: HTMLElement,
 	ours: (data: Record<string | symbol, unknown>) => boolean
-): Scrollers =>
-	makeScrollers(() => {
+) =>
+	autoScrollFor(root, () => {
 		const src = dndState.source as ElementDragPayload | null;
 		return !!src?.data && ours(src.data);
 	});

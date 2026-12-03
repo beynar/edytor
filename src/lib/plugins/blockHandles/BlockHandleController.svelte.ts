@@ -1,5 +1,4 @@
 import { untrack } from 'svelte';
-import { autoScrollFor } from '$lib/dnd/autoScroll.js';
 
 import type { Block } from '$lib/block/block.svelte.js';
 import type { BlockMoveDirection, BlockMoveRequest } from '$lib/session/moves.js';
@@ -12,8 +11,8 @@ import {
 	type SelectionValue
 } from '$lib/session/selection.js';
 import {
+	autoScrollElement,
 	dropTargetForElements,
-	elementScrollers,
 	type ElementDropTargetEventPayloadMap
 } from '$lib/dnd/pragmatic.js';
 import {
@@ -29,8 +28,7 @@ import { kindLabel } from '$lib/kinds.js';
 import { siblingSlot } from '$lib/session/handles.js';
 import type { Popup, PopupOpener } from '$lib/surface/popups.svelte.js';
 import { dragSource, ghost } from './dragPreview.js';
-import { DropIndicator } from '$lib/dnd/dropIndicator.js';
-import { DropResolver, SLOP_X, SLOP_Y, type Drag, type Input } from '$lib/dnd/placement.js';
+import { createDropSession, SLOP_X, SLOP_Y, type Drag, type DropSession, type Input } from '$lib/dnd/placement.js';
 import { getOwnRowBottom, ownRow, type DropPlacement } from '$lib/dnd/geometry.js';
 import { all, listen } from '$lib/utils/listen.js';
 import type { Attachment } from 'svelte/attachments';
@@ -121,10 +119,8 @@ export class BlockHandleController {
 	private scrolling: (() => void) | null = null;
 	/** The blocks the drag in progress moves (`dragBlocks` when it started). */
 	private group: Block[] = [];
-	/** The drop bar and the nest backdrop in the overlay, while our drag runs. */
-	private readonly indicator: DropIndicator;
-	/** Where a drop lands (the one resolution a file drag reads too). */
-	private readonly drop: DropResolver;
+	/** Where a drop lands and its overlay indicator. */
+	private readonly drop: DropSession;
 	/** The selection the drag in progress replaced when it started: its undo step restores it. */
 	private held: SelectionValue | null = null;
 	/** The handle the drag in progress started from: its width is the handle column's. */
@@ -136,14 +132,10 @@ export class BlockHandleController {
 		private edytor: Edytor,
 		private options: BlockHandleControllerOptions = { draggable: true }
 	) {
-		this.drop = new DropResolver(edytor, {
+		this.drop = createDropSession(edytor, {
 			targetOf: (node) => this.targets.get(node),
 			handle: () => this.handle,
-			indicator: (this.indicator = new DropIndicator(edytor, {
-				group: () => this.group,
-				besideOf: (block) => this.drop.besideOf(block),
-				layoutOf: (outer) => this.drop.layoutOf(outer)
-			}))
+			group: () => this.group
 		});
 	}
 
@@ -380,12 +372,9 @@ export class BlockHandleController {
 				this.#registerDropTarget(element.ownerDocument.body, null);
 				this.scrolling?.();
 				this.scrolling = root
-					? autoScrollFor(
-							root,
-							elementScrollers((data) => data.owner === this.owner)
-						)
+					? autoScrollElement(root, (data) => data.owner === this.owner)
 					: null;
-				this.indicator.begin(element.ownerDocument);
+				this.drop.begin(element.ownerDocument);
 			},
 			// The moved blocks show selected while they move (a text range becomes their
 			// block selection); the drop's undo step restores the selection held before.
@@ -400,7 +389,7 @@ export class BlockHandleController {
 			// editor (Notion: Mod+Z right after a drag), whatever it selected.
 			end: (dropped) => {
 				if (dropped) takeKeys(this.edytor);
-				this.indicator.end();
+				this.drop.end();
 				this.scrolling?.();
 				this.scrolling = null;
 				for (const off of this.registered.values()) off();
@@ -422,7 +411,7 @@ export class BlockHandleController {
 			if (this.targets.get(node) === target) this.targets.delete(node);
 			this.registered.get(node)?.();
 			this.registered.delete(node);
-			if (this.indicator.target === node) this.indicator.clear();
+			if (this.drop.target === node) this.drop.clear();
 		};
 	}
 
@@ -452,10 +441,7 @@ export class BlockHandleController {
 				if (!dragSource) return false;
 				const drag = this.#drag(dragSource);
 				if (!target) return Boolean(this.drop.margin(drag, input));
-				if (this.drop.inHandleColumn(input.clientX)) return false;
-				const row = this.drop.rowAt(drag, target, node, input);
-				const { before, after } = this.drop.zones(drag, row, input);
-				return [...before, ...after].some(drag.fits) || Boolean(this.drop.beside(drag, row, input));
+				return this.drop.canDropOn(drag, target, node, input);
 			},
 			// The row at the pointer and the half of its own row (not its subtree's)
 			// the pointer is in: held while the target is sticky (the drag library
@@ -473,7 +459,7 @@ export class BlockHandleController {
 			// the way down (Notion) — never over another block's own row (its parent's,
 			// which the drag library would otherwise let it keep), nor over another column.
 			getIsSticky: ({ source, input }) => {
-				const active = this.indicator.target;
+				const active = this.drop.target;
 				if (!target || !this.#getDragSource(source.data) || !active || !node.contains(active))
 					return false;
 				const rect = node.getBoundingClientRect();
@@ -495,8 +481,8 @@ export class BlockHandleController {
 			// The target left hands the placement to the innermost one still current (an
 			// outer target of its chain that sticks), before the next move asks it to stick.
 			onDragLeave: ({ location, source }: Event) => {
-				if (this.indicator.target !== node) return;
-				this.indicator.clear();
+				if (this.drop.target !== node) return;
+				this.drop.clear();
 				const [current] = location.current.dropTargets;
 				if (current) this.#showIndicator(current.element as HTMLElement, location, source.data);
 			},
@@ -505,10 +491,10 @@ export class BlockHandleController {
 				if (current?.element !== node) return;
 				const dragSource = this.#getDragSource(source.data);
 				const placement =
-					this.indicator.target === node && this.indicator.placement
-						? this.indicator.placement
+					this.drop.target === node && this.drop.placement
+						? this.drop.placement
 						: dragSource && this.placement(current, dragSource, location.current.input);
-				this.indicator.clear();
+				this.drop.clear();
 				if (!dragSource || !placement) return;
 				const { target, position } = placement;
 				const request = { blocks: this.moving(dragSource), target, position };
@@ -637,7 +623,7 @@ export class BlockHandleController {
 		const source = this.#getDragSource(data);
 		const placement = source && this.placement(current, source, location.current.input);
 		// A refused beside band shows nothing.
-		if (placement === false) return this.indicator.clear();
-		if (placement) this.indicator.show(node, placement);
+		if (placement === false) return this.drop.clear();
+		if (placement) this.drop.show(node, placement);
 	}
 }

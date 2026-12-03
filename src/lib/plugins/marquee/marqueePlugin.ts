@@ -2,7 +2,7 @@ import type { Snippet } from 'svelte';
 import type { Plugin } from '$lib/plugins.js';
 import { onPress } from '$lib/events/onFocus.js';
 import Chrome from '../Chrome.svelte';
-import { MarqueeController, type MarqueeBoxPayload } from './MarqueeController.svelte.js';
+import { createMarqueeController, type MarqueeBoxPayload } from './MarqueeController.svelte.js';
 
 export type MarqueePluginOptions = {
 	/**
@@ -39,7 +39,7 @@ const HANDLE_HOST = '[data-edytor-block-handle-host]';
 export const createMarqueePlugin =
 	(options: MarqueePluginOptions = {}): Plugin =>
 	(edytor) => {
-		const controller = new MarqueeController(edytor, options.threshold ?? 4);
+		const controller = createMarqueeController(edytor, options.threshold ?? 4);
 		return {
 			onEdytorAttached: ({ node }) => {
 				const layer = edytor.overlay.layer!;

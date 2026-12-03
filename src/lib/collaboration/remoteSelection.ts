@@ -1,15 +1,21 @@
 import type { Edytor } from '$lib/edytor.svelte.js';
-import type { Text } from '$lib/text/text.svelte.js';
 import {
 	resolvePeerSelection,
-	type EdytorAwarenessUser,
-	type PresencePoint
+	type EdytorAwarenessUser
 } from './awarenessSelection.js';
-import { domPointOf } from '$lib/surface/projector.svelte.js';
-import { renderSkipped, rendered } from '$lib/surface/overlay.js';
+import { renderSkipped } from '$lib/surface/overlay.js';
+import {
+	fallbackRect,
+	findDomPoint,
+	getSelectionRects,
+	rangeRects,
+	toRect,
+	type DomPoint,
+	type RemoteSelectionRect
+} from '$lib/surface/rangeRects.js';
 import { isRecord } from '$lib/utils/json.js';
 
-export type RemoteSelectionRect = { left: number; top: number; width: number; height: number };
+export { rangeRects, type RemoteSelectionRect };
 export type RenderedRemoteSelection = {
 	clientId: number;
 	color: string;
@@ -20,37 +26,10 @@ export type RenderedRemoteSelection = {
 	block?: true;
 };
 
-type DomPoint = { node: Node; offset: number; text: Text };
-
 const normalizeColor = (v: unknown) =>
 	typeof v === 'string' && /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v.trim())
 		? v.trim()
 		: '#2563eb';
-
-const findDomPoint = ({ text, offset }: PresencePoint): DomPoint | null => {
-	if (!text.node) return null;
-	const [node, at] = domPointOf(text.node, offset);
-	return { node, offset: at, text };
-};
-
-const toRect = (
-	r: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>,
-	origin: DOMRect
-): RemoteSelectionRect => ({
-	left: r.left - origin.left,
-	top: r.top - origin.top,
-	width: Math.max(r.width, 2),
-	height: Math.max(r.height, 16)
-});
-
-const fallbackRect = (point: DomPoint, origin: DOMRect, editor: HTMLElement) => {
-	const r = point.text.node && rendered(point.text.node).getBoundingClientRect();
-	const e = editor.getBoundingClientRect();
-	return toRect(
-		r && (r.width || r.height) ? r : { left: e.left, top: e.top, width: 2, height: 16 },
-		origin
-	);
-};
 
 const getCaretRect = (point: DomPoint, origin: DOMRect, editor: HTMLElement) => {
 	if (point.text.node && renderSkipped(point.text.node)) return fallbackRect(point, origin, editor);
@@ -59,47 +38,6 @@ const getCaretRect = (point: DomPoint, origin: DOMRect, editor: HTMLElement) => 
 	range.collapse(true);
 	const r = range.getBoundingClientRect();
 	return r.width || r.height ? toRect(r, origin) : fallbackRect(point, origin, editor);
-};
-
-const getSelectionRects = (
-	start: DomPoint,
-	end: DomPoint,
-	origin: DOMRect,
-	editor: HTMLElement
-) => {
-	const range = (start.node.ownerDocument ?? editor.ownerDocument).createRange();
-	range.setStart(start.node, start.offset);
-	range.setEnd(end.node, end.offset);
-	if (range.collapsed && (start.node !== end.node || start.offset !== end.offset)) {
-		range.setStart(end.node, end.offset);
-		range.setEnd(start.node, start.offset);
-	}
-	if (range.collapsed) return [];
-	if (
-		(start.text.node && renderSkipped(start.text.node)) ||
-		(end.text.node && renderSkipped(end.text.node))
-	)
-		return [fallbackRect(start, origin, editor)];
-	const seen = new Set<string>();
-	const rects: RemoteSelectionRect[] = [];
-	for (const r of range.getClientRects()) {
-		if (!r.width && !r.height) continue;
-		const rr = toRect(r, origin);
-		const k = `${rr.left}:${rr.top}:${rr.width}:${rr.height}`;
-		if (!seen.has(k)) (seen.add(k), rects.push(rr));
-	}
-	return rects.length ? rects : [fallbackRect(start, origin, editor)];
-};
-
-/** The rects of the text between two points, relative to the overlay's `origin` (none when not mounted). */
-export const rangeRects = (
-	edytor: Edytor,
-	start: PresencePoint,
-	end: PresencePoint,
-	origin: DOMRect
-): RemoteSelectionRect[] => {
-	const [from, to] = [findDomPoint(start), findDomPoint(end)];
-	return from && to && edytor.node ? getSelectionRects(from, to, origin, edytor.node) : [];
 };
 
 /** A bar beside `ids`' own rows (a block's children excluded), relative to `origin`. */

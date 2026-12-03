@@ -21,7 +21,7 @@
 
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { rangeRects, type RemoteSelectionRect } from '$lib/collaboration/remoteSelection.js';
+	import { rangeRects, type RemoteSelectionRect } from '$lib/surface/rangeRects.js';
 
 	/**
 	 * Runs of text marked in the overlay (never inside the host), one

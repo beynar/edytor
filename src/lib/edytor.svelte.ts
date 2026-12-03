@@ -30,7 +30,7 @@ import {
 	type Segment
 } from './surface/cells.js';
 import { createPin } from './surface/pin.svelte.js';
-import { Overlay } from './surface/overlay.js';
+import { createOverlay, type Overlay } from './surface/overlay.js';
 import { Popups } from './surface/popups.svelte.js';
 import { onOneLine } from './surface/lines.js';
 import { Announcer as AnnouncerState } from './session/announcer.svelte.js';
@@ -281,7 +281,7 @@ export class Edytor {
 	/** @internal The IME host pin (`surface/pin`): the composing cell's segment list and render, frozen. */
 	readonly pin = createPin();
 	/** The chrome layer outside the host: handles, menus, remote carets. */
-	readonly overlay = new Overlay();
+	readonly overlay: Overlay = createOverlay();
 	/** The chrome popups open on this view (`surface/popups`): what the root's ARIA names. */
 	readonly popups = new Popups();
 	/** What this view announces to assistive technology (`session/announcer`): its block moves and deletes. */

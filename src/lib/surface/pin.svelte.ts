@@ -12,27 +12,19 @@ import {
 } from './cells.js';
 
 type Item = { text: string; marks?: Record<string, unknown> };
-type Preview = { text: string; marks?: Record<string, unknown>; native: boolean };
 type Held = {
-	/** The host cell and its segment. */
-	block: BlockId;
-	key: string;
-	/** The host cell's segment list at the start. */
-	parts: readonly Part[];
-	/** The host segment's render at the start. */
-	frozen: RenderDelta[];
-	/** The frozen render before and after the start target (the preview goes between). */
-	head: Item[];
-	tail: Item[];
-	/** What the first write merged in after the host's own text, shown after its element (`merge`). */
-	merged: Item[];
-	/** The element the IME owns, and the session's preview (none before the first). */
-	element: HTMLElement | null;
-	preview: Preview | null;
+	b: BlockId;
+	k: string;
+	p: readonly Part[];
+	f: RenderDelta[];
+	h: Item[];
+	t: Item[];
+	m: Item[];
+	e: HTMLElement | null;
+	v: { text: string; marks?: Record<string, unknown>; n: boolean } | null;
 };
 
 const textOf = (items: readonly { text: string }[]) => items.map((i) => i.text).join('');
-/** The items of `deltas` before and after unit `at`. */
 const cut = (deltas: readonly RenderDelta[], at: number): [Item[], Item[]] => {
 	const out: [Item[], Item[]] = [[], []];
 	let pos = 0;
@@ -49,60 +41,34 @@ const cut = (deltas: readonly RenderDelta[], at: number): [Item[], Item[]] => {
 export const createPin = () => {
 	let held = $state.raw<Held | null>(null);
 	return {
-		acquire(
-			cell: Cell,
-			segment: Segment,
-			transform: TextTransform | undefined,
-			from: number,
-			to: number,
-			element: HTMLElement | null
-		) {
-			const frozen = segmentDeltas(cell, segment, transform);
-			held = {
-				block: cell.id,
-				key: segment.key,
-				parts: partsOf(cell.runs),
-				frozen,
-				head: cut(frozen, from)[0],
-				tail: cut(frozen, Math.max(from, to))[1],
-				merged: [],
-				element,
-				preview: null
-			};
+		acquire(cell: Cell, seg: Segment, tr: TextTransform | undefined, from: number, to: number, e: HTMLElement | null) {
+			const f = segmentDeltas(cell, seg, tr);
+			held = { b: cell.id, k: seg.key, p: partsOf(cell.runs), f, h: cut(f, from)[0], t: cut(f, Math.max(from, to))[1], m: [], e, v: null };
 		},
-		show(text: string, marks: Record<string, unknown> | undefined, native: boolean) {
+		show(text: string, marks: Record<string, unknown> | undefined, n: boolean) {
 			if (!held) return;
-			const set = marks && Object.entries(marks).filter(([, v]) => v != null);
-			held = { ...held, preview: { text, marks: set && Object.fromEntries(set), native } };
+			const s = marks && Object.entries(marks).filter(([, v]) => v != null);
+			held = { ...held, v: { text, marks: s && Object.fromEntries(s), n } };
 		},
-		merge(cell: Cell, items: Item[]) {
-			if (held) held = { ...held, parts: partsOf(cell.runs), merged: items };
+		merge(cell: Cell, m: Item[]) {
+			if (held) held = { ...held, p: partsOf(cell.runs), m };
 		},
 		release: () => (held = null),
-		owns: (node: Node | null | undefined) => Boolean(node && held?.element?.contains(node)),
-		parts: (cell: Cell): readonly Part[] =>
-			held?.block === cell.id ? held.parts : partsOf(cell.runs),
-		shown(
-			cell: Cell,
-			segment: Segment,
-			transform: TextTransform | undefined
-		): readonly RenderDelta[] {
-			if (held?.block !== cell.id || held.key !== segment.key)
-				return segmentDeltas(cell, segment, transform);
-			const { preview, head, tail } = held;
-			const deltas =
-				!preview || preview.native ? held.frozen : renderDeltas([...head, preview, ...tail]);
-			return deltas.length ? deltas : FILLER;
+		owns: (node: Node | null | undefined) => Boolean(node && held?.e?.contains(node)),
+		parts: (cell: Cell): readonly Part[] => (held?.b === cell.id ? held.p : partsOf(cell.runs)),
+		shown(cell: Cell, seg: Segment, tr: TextTransform | undefined): readonly RenderDelta[] {
+			if (held?.b !== cell.id || held.k !== seg.key) return segmentDeltas(cell, seg, tr);
+			const d = !held.v || held.v.n ? held.f : renderDeltas([...held.h, held.v, ...held.t]);
+			return d.length ? d : FILLER;
 		},
-		rest: (block: BlockId, key: string): RenderDelta[] =>
-			held?.block === block && held.key === key ? renderDeltas(held.merged) : [],
+		rest: (b: BlockId, k: string): RenderDelta[] => (held?.b === b && held.k === k ? renderDeltas(held.m) : []),
 		imeBuffer(): string | null {
-			if (!held?.element) return null;
-			const dom = (held.element.textContent ?? '').replace(/\u200B/g, '');
-			if (!held.preview && dom === textOf(held.frozen)) return null;
-			const [head, tail] = [textOf(held.head), textOf(held.tail)];
-			return dom.length >= head.length + tail.length && dom.startsWith(head) && dom.endsWith(tail)
-				? dom.slice(head.length, dom.length - tail.length)
+			if (!held?.e) return null;
+			const dom = (held.e.textContent ?? '').replace(/\u200B/g, '');
+			if (!held.v && dom === textOf(held.f)) return null;
+			const [h, t] = [textOf(held.h), textOf(held.t)];
+			return dom.length >= h.length + t.length && dom.startsWith(h) && dom.endsWith(t)
+				? dom.slice(h.length, dom.length - t.length)
 				: null;
 		}
 	};

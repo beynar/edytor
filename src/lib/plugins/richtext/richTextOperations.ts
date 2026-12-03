@@ -73,11 +73,11 @@ export const openLink = (href: string, view: Window | null = globalThis.window ?
 const markValue = (value: SerializableContent | null | undefined) => (value === undefined ? true : value);
 
 export const richTextOperations = (edytor: Edytor) => {
-	const { selection, dispatcher } = edytor;
-	const selectsBlocks = () => selection.value.kind === 'blocks';
+	const selectsBlocks = () => edytor.selection.value.kind === 'blocks';
 	const markText = (text: Text, start: number, end: number, mark: string, value: SerializableContent | null) =>
 		edytor.formatRange(text.parent.id, text.segStart + start, end - start, { [mark]: value });
 	const stage = (next: (marks: Marks) => Marks): boolean => {
+		const { selection, dispatcher } = edytor;
 		const { startText, yStart } = selection.textRange();
 		if (!selection.projection.isCollapsed) return false;
 		if (startText && !selectsBlocks()) {
@@ -89,6 +89,7 @@ export const richTextOperations = (edytor: Edytor) => {
 		return true;
 	};
 	const format = (mark: string, value: SerializableContent | null | undefined, toggle = false) => {
+		const { selection, dispatcher } = edytor;
 		const { yStart, yEnd, startText, endText } = selection.textRange();
 		const { isCollapsed, isReversed } = selection.projection;
 		if (isCollapsed || !startText || !endText) return;
@@ -105,10 +106,10 @@ export const richTextOperations = (edytor: Edytor) => {
 	};
 	return {
 		insertDividerAtSelection: () => {
+			const { selection, dispatcher, facade } = edytor;
 			const { startText, yStart } = selection.textRange();
 			const block = startText?.parent;
 			if (!block?.convertible || !block.parent || !selection.projection.isCollapsed) return null;
-			const { facade } = edytor;
 			const parent = block.parent.isRoot ? null : block.parent.id;
 			const divider = { id: id('b'), type: 'divider', data: {}, content: [], children: [] };
 			const paragraph = { id: id('b'), type: edytor.defaultChild(block.parent) };
@@ -135,6 +136,7 @@ export const richTextOperations = (edytor: Edytor) => {
 			return block;
 		},
 		removeAllMarksAtRange: () => {
+			const { selection, dispatcher } = edytor;
 			if (selection.projection.isCollapsed) {
 				const { yStart, startText } = selection.textRange();
 				if (startText && !selectsBlocks()) (selection.stage({}), selection.selectText(startText, yStart));
@@ -152,10 +154,10 @@ export const richTextOperations = (edytor: Edytor) => {
 		linkText: (text: Text, start: number, end: number, href: string) => {
 			const safe = sanitizeLinkHref(href);
 			if (safe !== null && end > start)
-				dispatcher.run('autolink', () => markText(text, start, end, 'link', { href: safe }));
+				edytor.dispatcher.run('autolink', () => markText(text, start, end, 'link', { href: safe }));
 		},
 		unlinkText: (text: Text, start: number, end: number) => {
-			dispatcher.run('format', () => markText(text, start, end, 'link', null));
+			edytor.dispatcher.run('format', () => markText(text, start, end, 'link', null));
 		},
 		removeMarkAtRange: (mark: RichTextMark) => format(mark, null),
 		setMarkValueAtRange: (mark: RichTextMark, value: SerializableContent) => {

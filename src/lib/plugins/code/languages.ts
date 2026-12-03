@@ -1,279 +1,184 @@
-import type {
-	HighlightTokenClass,
-	LanguageDefinition,
-	TokenRange,
-	TokenizerContext
+/**
+ * Code block languages: the languages a code block's header
+ * offers, stored in its `data.language`, and their TanStack Highlight
+ * grammars, loaded the first time a line of that language renders. JSX
+ * (JavaScript, the default) ships with the plugin; every other grammar is
+ * its own chunk.
+ */
+import {
+	createHighlighter,
+	type Highlighter,
+	type LanguageDefinition
 } from '@tanstack/highlight/core';
+import { jsx } from '@tanstack/highlight/languages/jsx';
 import { SvelteMap } from 'svelte/reactivity';
 import type { JSONText } from '$lib/utils/json.js';
 import type { Snippet } from 'svelte';
 import type { CodeHeader } from './header.svelte.js';
 import type { LanguageMenu } from './languageMenu.svelte.js';
 
+/** A language a code block may be in. */
 export type CodeLanguage = {
+	/** Stored in the code block's `data.language`. */
 	id: string;
+	/** Shown in the header and its picker. */
 	label: string;
+	/**
+	 * The name of the grammar its lines are tokenized with; absent, its lines
+	 * are plain text (no tokens).
+	 */
 	grammar?: string;
+	/**
+	 * Loads the grammar, then the grammars it embeds (HTML's styles and
+	 * scripts). Called once, the first time a line of the language renders.
+	 */
 	load?: () => Promise<readonly LanguageDefinition[]>;
 };
 
-type Rule = [RegExp, HighlightTokenClass];
-// Compact spec: [cmtKind, kw, lit, ty, flags, extra]
-// cmtKind: 0=none, 1=C(//+/*), 2=hash(#), 3=sql(--+/*), 4=css(/*), 5=php(//+#+/*), 6=mermaid(%%)
-// flags: bit 1=backtick strings, bit 2=case-insensitive kw, bit 4=key:property, bit 8=$vars
-type Spec = [number, string?, string?, string?, number?, Rule[]?];
+/** The grammars more than one language loads. */
+const css = () => import('@tanstack/highlight/languages/css');
+const ts = () => import('@tanstack/highlight/languages/ts');
+const html = () => import('@tanstack/highlight/languages/html');
+const scripts = () =>
+	Promise.all([css(), import('@tanstack/highlight/languages/js'), ts()]).then(
+		([{ css }, { js }, { ts }]) => [css, js, ts]
+	);
 
-const CMTS: (RegExp | null)[] = [
-	null,
-	/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/y,
-	/#[^\n]*/y,
-	/--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/y,
-	/\/\*[\s\S]*?(?:\*\/|$)/y,
-	/\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/y,
-	/%%[^\n]*/y
+/**
+ * A listed language: its lines are tokenized with `grammar` (its id unless
+ * named), the definition the module `load` imports exports by that name; a
+ * markup grammar (`embeds`) also loads the style and script grammars it embeds.
+ */
+const language = (
+	id: string,
+	label: string,
+	load: () => Promise<object>,
+	grammar = id,
+	embeds = false
+): CodeLanguage => ({
+	id,
+	label,
+	grammar,
+	load: () =>
+		Promise.all([load(), embeds ? scripts() : []]).then(([module, embedded]) => [
+			(module as Record<string, LanguageDefinition>)[grammar]!,
+			...embedded
+		])
+});
+
+/** The default languages, after Notion's list, sorted by label (Plain text first). */
+export const CODE_LANGUAGES: readonly CodeLanguage[] = [
+	{ id: 'plaintext', label: 'Plain text' },
+	language('bash', 'Bash', () => import('@tanstack/highlight/languages/shell'), 'shell'),
+	language('cpp', 'C++', () => import('@tanstack/highlight/languages/cpp')),
+	language('css', 'CSS', css),
+	language('diff', 'Diff', () => import('@tanstack/highlight/languages/diff')),
+	language(
+		'docker',
+		'Docker',
+		() => import('@tanstack/highlight/languages/dockerfile'),
+		'dockerfile'
+	),
+	language('go', 'Go', () => import('@tanstack/highlight/languages/go')),
+	language('html', 'HTML', html, 'html', true),
+	{ id: 'javascript', label: 'JavaScript', grammar: 'jsx', load: async () => [jsx] },
+	language('json', 'JSON', () => import('@tanstack/highlight/languages/json')),
+	language('markdown', 'Markdown', () => import('@tanstack/highlight/languages/markdown')),
+	language('mermaid', 'Mermaid', () => import('@tanstack/highlight/languages/mermaid')),
+	language('php', 'PHP', () => import('@tanstack/highlight/languages/php')),
+	language('python', 'Python', () => import('@tanstack/highlight/languages/python')),
+	language('sql', 'SQL', () => import('@tanstack/highlight/languages/sql')),
+	language(
+		'svelte',
+		'Svelte',
+		() => import('@tanstack/highlight/languages/svelte'),
+		'svelte',
+		true
+	),
+	language('toml', 'TOML', () => import('@tanstack/highlight/languages/toml')),
+	language('typescript', 'TypeScript', ts, 'ts'),
+	language('vue', 'Vue', () => import('@tanstack/highlight/languages/vue'), 'vue', true),
+	language('xml', 'XML', html, 'html'),
+	language('yaml', 'YAML', () => import('@tanstack/highlight/languages/yaml'))
 ];
-const STR = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/y;
-const STR_BT = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/y;
-const NUM = /\b(?:0[xXbBoO][\da-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)\b/y;
-const OP = /[+\-*/%=!<>&|^~?:]+/y;
-const IDENT = /[A-Za-z_$][\w$-]*/y;
-const VAR_RE = /\$(?:\{[^}]*\}|[\w@#?*!-]+)/y;
-const LIT = 'true false null undefined NaN Infinity';
 
-const W = (s?: string) => (s ? new Set(s.split(' ')) : null);
-
-const scan = (name: string, [cmt, kwS, litS, tyS, flags = 0, extra]: Spec): LanguageDefinition => {
-	const kw = W(kwS);
-	const lit = W(litS ?? LIT);
-	const ty = W(tyS);
-	const ci = !!(flags & 2);
-	const colon = !!(flags & 4);
-	const rules: Rule[] = [];
-	if (CMTS[cmt]) rules.push([CMTS[cmt]!, 'comment']);
-	if (extra) rules.push(...extra);
-	rules.push([flags & 1 ? STR_BT : STR, 'string']);
-	if (flags & 8) rules.push([VAR_RE, 'variable']);
-	rules.push([NUM, 'number']);
-	return {
-		name,
-		tokenize(code) {
-			const out: TokenRange[] = [];
-			for (let i = 0, n = code.length; i < n; ) {
-				if (code.charCodeAt(i) <= 32) {
-					i++;
-					continue;
-				}
-				let hit = false;
-				for (const [re, cls] of rules) {
-					re.lastIndex = i;
-					const m = re.exec(code);
-					if (m && m[0].length) {
-						out.push({ className: cls, start: i, end: (i += m[0].length) });
-						hit = true;
-						break;
-					}
-				}
-				if (hit) continue;
-				IDENT.lastIndex = i;
-				const id = IDENT.exec(code);
-				if (id) {
-					const w = ci ? id[0].toLowerCase() : id[0];
-					const end = i + id[0].length;
-					const cls: HighlightTokenClass | null =
-						colon && code[end] === ':'
-							? 'property'
-							: kw?.has(w)
-								? 'keyword'
-								: lit?.has(w)
-									? 'literal'
-									: ty?.has(w)
-										? 'type'
-										: code[end] === '('
-											? 'function'
-											: null;
-					if (cls) out.push({ className: cls, start: i, end });
-					i = end;
-					continue;
-				}
-				OP.lastIndex = i;
-				const op = OP.exec(code);
-				if (op) out.push({ className: 'operator', start: i, end: (i += op[0].length) });
-				else i++;
-			}
-			return out;
-		}
-	};
-};
-
-const markup = (name: string, extra?: Rule[]): LanguageDefinition => ({
-	name,
-	tokenize(code) {
-		const out: TokenRange[] = [];
-		const outer: Rule[] = [
-			[/<!--[\s\S]*?(?:-->|$)/y, 'comment'],
-			...(extra ?? []),
-			[/<\/?[A-Za-z][\w:-]*/y, 'tag']
-		];
-		const inner: Rule[] = [[/\/?>/y, 'tag'], [STR, 'string'], [/[A-Za-z:@_-][\w:.-]*(?=\s*=)/y, 'attr']];
-		for (let i = 0, n = code.length, inTag = false; i < n; ) {
-			let hit = false;
-			for (const [r, cls] of inTag ? inner : outer) {
-				r.lastIndex = i;
-				const m = r.exec(code);
-				if (m && m[0].length) {
-					out.push({ className: cls, start: i, end: (i += m[0].length) });
-					if (cls === 'tag') inTag = m[0][0] === '<';
-					hit = true;
-					break;
-				}
-			}
-			if (!hit) i++;
-		}
-		return out;
-	}
-});
-
-const C_KW = 'break case catch class const continue default delete do else enum export for if in new private protected public return static switch this throw try while';
-const JS_KW = C_KW + ' async await debugger extends finally from function import instanceof let of super typeof var void with yield';
-const TS_KW = JS_KW + ' abstract as asserts declare implements interface is keyof namespace override readonly satisfies type';
-const TS_TY = 'any boolean never number object string symbol unknown bigint void Array Map Set Promise Record';
-
-const SPECS: Record<string, Spec> = {
-	jsx: [1, JS_KW, , TS_TY, 1, [[/<\/?[A-Za-z][\w.-]*/y, 'tag']]],
-	ts: [1, TS_KW, , TS_TY, 1],
-	shell: [2, 'if then else elif fi for while do done case esac in function select until return exit export local readonly unset shift trap source alias', , , 9],
-	cpp: [1, C_KW + ' auto constexpr extern friend goto inline mutable namespace noexcept operator sizeof struct template typename union using virtual volatile', 'true false nullptr NULL', 'bool char double float int long short signed unsigned void size_t string vector map', 0, [[/#\s*[a-z]+/y, 'meta']]],
-	css: [4, , , , 0, [[/@[a-z-]+/y, 'keyword'], [/--[\w-]+/y, 'variable'], [/#[0-9a-fA-F]{3,8}\b/y, 'number'], [/[a-z-]+(?=\s*:)/y, 'property'], [/[.#][A-Za-z_-][\w-]*/y, 'selector'], [/\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|fr|s|ms|deg)\b/y, 'number']]],
-	dockerfile: [2, 'from run cmd label expose env add copy entrypoint volume user workdir arg onbuild healthcheck shell as', , , 10],
-	go: [1, 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var', 'true false nil iota', 'any bool byte error float32 float64 int int8 int16 int32 int64 rune string uint uint32 uint64 uintptr', 1],
-	json: [0, , 'true false null', , 0, [[/"(?:\\.|[^"\\])*"(?=\s*:)/y, 'property']]],
-	mermaid: [6, 'graph flowchart sequenceDiagram classDiagram stateDiagram erDiagram gantt pie gitGraph subgraph end participant actor loop alt else opt note over class style direction', , , 0, [[/-->|---|-\.-|==>|<--/y, 'operator']]],
-	php: [5, C_KW + ' abstract array as echo elseif final finally fn foreach function global implements include instanceof interface isset match namespace or print readonly require trait unset use var xor yield', 'true false null', , 8],
-	python: [2, 'and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case', 'True False None', 'int float str bool list dict set tuple bytes object any', 0, [[/@[A-Za-z_][\w.]*/y, 'meta']]],
-	sql: [3, 'select from where insert into values update set delete create alter drop table index view join inner left right full outer on as distinct order group by having limit offset union all and or not in is null like between exists case when then else end primary foreign key references default unique check begin commit rollback', 'true false null', 'int integer bigint text varchar char boolean bool date timestamp float numeric decimal json jsonb uuid', 2],
-	toml: [2, , 'true false', , 0, [[/\[+[^\]]+\]+/y, 'tag'], [/[A-Za-z0-9_-]+(?=\s*=)/y, 'property']]],
-	yaml: [2, , 'true false null yes no ~', , 4, [[/^---$|^\.\.\.$/y, 'meta']]]
-};
-
-const buildDef = (g: string): LanguageDefinition => {
-	if (g === 'html') return markup('html');
-	if (g === 'svelte') return markup('svelte', [[/\{[#/:@][a-z]+|\}/y, 'keyword']]);
-	if (g === 'vue') return markup('vue', [[/\{\{|\}\}/y, 'keyword']]);
-	if (g === 'diff')
-		return {
-			name: g,
-			tokenize: (c) =>
-				c[0] === '+' && c[1] !== '+'
-					? [{ className: 'inserted', start: 0, end: c.length }]
-					: c[0] === '-' && c[1] !== '-'
-						? [{ className: 'deleted', start: 0, end: c.length }]
-						: c[0] === '@' && c[1] === '@'
-							? [{ className: 'meta', start: 0, end: c.length }]
-							: []
-		};
-	if (g === 'markdown')
-		return {
-			name: g,
-			tokenize(c) {
-				if (/^#{1,6}\s/.test(c)) return [{ className: 'heading', start: 0, end: c.length }];
-				if (/^>\s?/.test(c)) return [{ className: 'comment', start: 0, end: c.length }];
-				const out: TokenRange[] = [];
-				const rs: Rule[] = [
-					[/`[^`]+`/y, 'code-inline'],
-					[/https?:\/\/\S+|\[[^\]]+\]\([^)]+\)/y, 'link'],
-					[/\*\*[^*]+\*\*|__[^_]+__/y, 'keyword']
-				];
-				for (let i = 0; i < c.length; ) {
-					let hit = false;
-					for (const [r, cls] of rs) {
-						r.lastIndex = i;
-						const m = r.exec(c);
-						if (m && m[0].length) {
-							out.push({ className: cls, start: i, end: (i += m[0].length) });
-							hit = true;
-							break;
-						}
-					}
-					if (!hit) i++;
-				}
-				return out;
-			}
-		};
-	return scan(g, SPECS[g]!);
-};
-
-const jsxDef = buildDef('jsx');
-
-const ROWS =
-	'plaintext|Plain text;bash|Bash|shell;cpp|C++;css|CSS;diff|Diff;docker|Docker|dockerfile;go|Go;html|HTML;javascript|JavaScript|jsx;json|JSON;markdown|Markdown;mermaid|Mermaid;php|PHP;python|Python;sql|SQL;svelte|Svelte;toml|TOML;typescript|TypeScript|ts;vue|Vue;xml|XML|html;yaml|YAML'
-		.split(';')
-		.map((r) => r.split('|'));
-
-export const CODE_LANGUAGES: readonly CodeLanguage[] = ROWS.map(([id, label, g]) => {
-	const grammar = id === 'plaintext' ? undefined : (g ?? id);
-	return !grammar
-		? { id: id!, label: label! }
-		: id === 'javascript'
-			? { id: id!, label: label!, grammar, load: async () => [jsxDef] }
-			: { id: id!, label: label!, grammar, load: () => new Promise((r) => setTimeout(() => r([buildDef(grammar)]), 0)) };
-});
-
-const grammars = new SvelteMap<string, LanguageDefinition>([[jsxDef.name, jsxDef]]);
+/**
+ * The grammars loaded so far, by name, shared by every editor (a grammar is
+ * pure). A line reading one tracks it: when a grammar lands, the lines that
+ * rendered without it render again, highlighted.
+ */
+const grammars = new SvelteMap<string, LanguageDefinition>([[jsx.name, jsx]]);
+let highlighter: Highlighter = createHighlighter({ languages: [jsx] });
+/** One load per grammar name; a failed load is forgotten, so the next render tries again. */
 const loading = new Map<string, Promise<void>>();
 
-const ctx: TokenizerContext = {
-	hasLanguage: (n) => grammars.has(n),
-	tokenize: (c, n) => [...(grammars.get(n)?.tokenize(c, ctx) ?? [])]
-};
-
+/** Load `language`'s grammar (and those it embeds); resolves once its lines highlight. */
 export const loadCodeLanguage = (language: CodeLanguage): Promise<void> => {
 	const { grammar, load } = language;
 	if (!grammar || !load || grammars.has(grammar)) return Promise.resolve();
-	let p = loading.get(grammar);
-	if (!p) {
-		p = load().then(
-			(defs) => {
-				for (const d of defs) grammars.set(d.name, d);
+	let pending = loading.get(grammar);
+	if (!pending) {
+		pending = load().then(
+			(definitions) => {
+				const all = new Map(grammars);
+				for (const definition of definitions) all.set(definition.name, definition);
+				highlighter = createHighlighter({ languages: [...all.values()] });
+				for (const definition of definitions) grammars.set(definition.name, definition);
 			},
 			() => void loading.delete(grammar)
 		);
-		loading.set(grammar, p);
+		loading.set(grammar, pending);
 	}
-	return p;
+	return pending;
 };
 
+/**
+ * `code` as `language`'s tokens: a `codeToken` mark per token (its class),
+ * plain text between. Before the grammar is loaded, plain text, and the load
+ * starts; a language without a grammar is always plain text.
+ */
 export const tokenizeCode = (code: string, language: CodeLanguage | undefined): JSONText[] => {
-	const g = language?.grammar;
-	const def = g ? grammars.get(g) : undefined;
-	if (!def) {
+	const grammar = language?.grammar;
+	if (!grammar || !grammars.has(grammar)) {
 		if (language) void loadCodeLanguage(language);
 		return [{ text: code }];
 	}
-	const ranges = def.tokenize(code, ctx);
-	if (!ranges.length) return [{ text: code }];
-	const out: JSONText[] = [];
-	let at = 0;
-	for (const r of ranges) {
-		if (r.start < at || r.end <= r.start) continue;
-		if (r.start > at) out.push({ text: code.slice(at, r.start) });
-		out.push({ text: code.slice(r.start, r.end), marks: { codeToken: r.className } });
-		at = r.end;
-	}
-	if (at < code.length) out.push({ text: code.slice(at) });
-	return out;
+	return highlighter
+		.tokenize(code, { lang: grammar })
+		.tokens.map(
+			({ className, value }): JSONText =>
+				className ? { text: value, marks: { codeToken: className } } : { text: value }
+		);
 };
 
 export type CodePluginOptions = {
+	/** The languages a code block may be in, in the header's order, with their names. Default `CODE_LANGUAGES`. */
 	languages?: readonly CodeLanguage[];
+	/** The language of a code block whose `data.language` is unset. Default `'javascript'`. */
 	defaultLanguage?: string;
+	/**
+	 * A code block's header (the language's button and Copy) and its words: it renders
+	 * above the code, in the block's non-editable part (without it, no
+	 * header). Put `{@attach header.button}` on the element that opens the
+	 * language list.
+	 */
 	header?: Snippet<[CodeHeader]>;
+	/**
+	 * The language list: it renders under the header's button while
+	 * `menu.open` is set (without it, nothing shows). Put `{@attach menu.keys}` on its search field,
+	 * `{@attach menu.popup}` on the list, and `{@attach item.option}` on each
+	 * row of `menu.items` (its highlight from `item.selected`). The first code
+	 * plugin listed in a view owns its list.
+	 */
 	menu?: Snippet<[LanguageMenu]>;
 };
 
 export type CodeSettings = {
 	languages: readonly CodeLanguage[];
 	defaultLanguage: string;
+	/** The app's header markup, if any. */
 	header?: Snippet<[CodeHeader]>;
+	/** The app's language list markup, if any. */
 	menu?: Snippet<[LanguageMenu]>;
 };
 
@@ -282,7 +187,8 @@ export const DEFAULT_CODE_SETTINGS: CodeSettings = {
 	defaultLanguage: 'javascript'
 };
 
+/** A code block's language id: its `data.language`, else the default. */
 export const languageOf = (
-	data: Record<string, unknown> | undefined,
-	settings: Pick<CodeSettings, 'defaultLanguage'>
-): string => (typeof data?.language === 'string' && data.language ? data.language : settings.defaultLanguage);
+	data: { language?: unknown } | undefined,
+	{ defaultLanguage }: CodeSettings
+) => (typeof data?.language === 'string' && data.language ? data.language : defaultLanguage);

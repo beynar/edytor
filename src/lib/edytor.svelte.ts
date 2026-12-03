@@ -54,6 +54,7 @@ import type {
 import type { PresenceWriter } from '$lib/collaboration/awarenessSelection.js';
 import { canMove, move, type BlockMoveRequest } from './session/moves.js';
 import type { DocumentWrites } from './crdt/operations.js';
+import type { Flow } from './crdt/flow.js';
 import type {
 	Plugin,
 	InitializedPlugin,
@@ -83,18 +84,16 @@ const EMPTY_SUGGESTIONS_AT: SuggestionsAt = { before: [], after: [], inside: [],
 const noSuggestions = (): never => {
 	throw new Error('Edytor: add createSuggestionsPlugin() to use edytor.suggestions.');
 };
+const noop = () => {};
 const emptySuggestions = (): Suggestions =>
 	({
 		revision: 0,
 		list: [],
-		latest: undefined,
-		shared: undefined,
-		previewComponent: undefined,
-		get: () => undefined,
+		get: noop,
 		add: noSuggestions,
-		clear() {},
-		drop() {},
-		prune() {},
+		clear: noop,
+		drop: noop,
+		prune: noop,
 		at: () => EMPTY_SUGGESTIONS_AT,
 		around: <T>(ids: readonly T[]) => ids,
 		replacedMark: () => null,
@@ -321,6 +320,8 @@ export class Edytor {
 	suppressCaretScrollDepth = 0;
 	/** The view's suggestions (`session/suggestions`): installed by `createSuggestionsPlugin()`. */
 	suggestions: Suggestions = emptySuggestions();
+	/** @internal Markdown plain-text paste parser (installed by `createRichTextPlugin()`). */
+	parseMarkdownPaste?: (plain: string) => Flow | null;
 	/** @internal The view's input attempts: one per user occurrence. */
 	readonly attempts = createAttempts(() => this.surface.signal());
 
@@ -435,9 +436,9 @@ export class Edytor {
 	 */
 	historyUndo = (): void => this.#replay('undo');
 	historyRedo = (): void => this.#replay('redo');
-	#replay = (command: 'undo' | 'redo') => {
+	#replay(command: 'undo' | 'redo') {
 		this.dispatcher.record({ operation: command, status: this.history.replay(command) });
-	};
+	}
 
 	constructor(options: EdytorOptions) {
 		const {
@@ -535,15 +536,9 @@ export class Edytor {
 			// decision; every other view binds on the one readiness event
 			// (`<Edytor>` decides an injected document at mount, once the
 			// providers of its sibling views attached).
-			if (this.#owned && !sync) {
-				this.sync(value || { children: [] });
-			} else if (this.document.ready && !this.document.destroyed) {
-				if (!this.destroyed) this.sync(value || { children: [] });
-			} else {
-				this.#readinessRelease = this.document.onReady(() => {
-					if (!this.destroyed) this.sync(value || { children: [] });
-				});
-			}
+			const syncDoc = () => !this.destroyed && this.sync(value || { children: [] });
+			if ((this.#owned && !sync) || (this.document.ready && !this.document.destroyed)) syncDoc();
+			else this.#readinessRelease = this.document.onReady(syncDoc);
 
 			this.selection = createSelection(this, onSelectionChange);
 			this.keymap = createKeymap(this, hotkeys, this.plugins);
@@ -745,9 +740,8 @@ export class Edytor {
 	 * affordances long after the gesture ended.
 	 */
 	#userInputHandlingDepth = 0;
-	#withUserInput =
-		<A extends unknown[]>(handler: (...args: A) => unknown, bumpSerial = true) =>
-		(...args: A): unknown => {
+	#withUserInput<A extends unknown[]>(handler: (...args: A) => unknown, bumpSerial = true) {
+		return (...args: A): unknown => {
 			this.#userInputHandlingDepth++;
 			if (bumpSerial) this.intentSerial++;
 			const clear = () => {
@@ -766,6 +760,7 @@ export class Edytor {
 				throw e;
 			}
 		};
+	}
 	/** @internal */
 	/**
 	 * Bump the gesture serial without claiming input handling — pointer
@@ -907,35 +902,30 @@ export class Edytor {
 
 	/** @internal */
 	attach = (node: HTMLDivElement) => {
-		// A remount must not inherit a stale "user is outside" verdict —
-		// ownership is re-derived from live gestures from here on.
+		const { selection, projector, surface, composition, overlay, doc, off } = this;
 		this.lastUserGestureOutsideEditor = false;
 		this.node = node;
-		this.selection.init();
-		// The engine's transaction events the projector and the observer read.
+		selection.init();
 		const engine = [
-			['beforeAllTransactions', this.projector.opening],
-			['beforeTransaction', this.surface.pending],
-			['beforeTransaction', this.projector.before],
-			['afterTransaction', this.projector.after]
+			['beforeAllTransactions', projector.opening],
+			['beforeTransaction', surface.pending],
+			['beforeTransaction', projector.before],
+			['afterTransaction', projector.after]
 		] as const;
-		for (const [name, listener] of engine) this.doc.on(name, listener as never);
-		this.off.push(() => {
-			for (const [name, listener] of engine) this.doc.off(name, listener as never);
+		for (const [name, listener] of engine) doc.on(name, listener as never);
+		off.push(() => {
+			for (const [name, listener] of engine) doc.off(name, listener as never);
 		});
-		// Keydown serial bumps happen INSIDE onKeyDown, after the
-		// composition-phantom swallow — a swallowed trailing Enter/Backspace
-		// is a browser artifact, not a gesture, and must not disarm pending
-		// composition caret restores.
-		const user = this.#withUserInput;
+		const user = <A extends unknown[]>(fn: (...args: A) => unknown, bump?: boolean) =>
+			this.#withUserInput(fn, bump);
 		const keydown = user(onKeyDown.bind(this), false);
-		const { pointer } = this.selection;
+		const { pointer } = selection;
 		const drop = (event: DragEvent) => preventUnsupportedDrop(event, this);
 		const ownComp = (e?: Event) => !e || !isControlEvent(this.node, e);
 		const host: [string, (event: never) => unknown][] = [
 			['mousedown', pointer.preventTripleClick],
 			['click', pointer.click],
-			['contextmenu', () => void this.surface.flush()],
+			['contextmenu', () => void surface.flush()],
 			['beforeinput', user(this.onBeforeInput)],
 			['input', user(onInput.bind(this), false)],
 			['copy', onCopy.bind(this)],
@@ -948,43 +938,34 @@ export class Edytor {
 			[
 				'compositionstart',
 				(e?: CompositionEvent) =>
-					ownComp(e) && this.composition.start(() => getDomSelectionSnapshot(this.node))
+					ownComp(e) && composition.start(() => getDomSelectionSnapshot(this.node))
 			],
 			[
 				'compositionend',
 				(e?: CompositionEvent) => {
 					if (!ownComp(e) || this.readonly) return;
-					const v = e?.data ?? this.composition.preview;
-					if (v) this.composition.commit(v);
-					else this.composition.cancel();
+					const v = e?.data ?? composition.preview;
+					if (v) composition.commit(v);
+					else composition.cancel();
 				}
 			]
 		];
-		const detachSurface = this.surface.attach(node);
-		this.off.push(
-			// One handler per keyboard occurrence: keys inside the editor at
-			// capture; the document sees only keys whose path misses it (a
-			// block selection with focus on the body).
+		const detachSurface = surface.attach(node);
+		const detachOverlay = overlay.attach(node);
+		const announcer = mount(Announcer, { target: overlay.layer!, props: { announcer: this.announcer } });
+		off.push(
 			on(node, 'keydown', keydown, { capture: true }),
 			on(node.ownerDocument, 'keydown', (event: KeyboardEvent) => {
 				if (!event.composedPath().includes(node)) keydown(event);
 			}),
-			// Pointer and focus ownership, and the focus-time caret restore.
 			...attachFocus(this, node),
-			// The page leaving for good ends the session's history.
 			attachPageHide(this),
 			...host.map(([type, listener]) => on(node, type, listener as EventListener)),
-			detachSurface
+			detachSurface,
+			() => void unmount(announcer),
+			detachOverlay,
+			...cleanups(this.plugins, (plugin) => plugin.onEdytorAttached?.({ node }))
 		);
-
-		// Chrome lives in the overlay, outside the host: remote carets, the
-		// text a `replace` suggestion removes, marked beside the host, the
-		// polite live region (what this view's block moves and deletes did);
-		// the plugins' after them.
-		const detachOverlay = this.overlay.attach(node);
-		const announcer = mount(Announcer, { target: this.overlay.layer!, props: { announcer: this.announcer } });
-		this.off.push(() => void unmount(announcer), detachOverlay);
-		this.off.push(...cleanups(this.plugins, (plugin) => plugin.onEdytorAttached?.({ node })));
 
 		return {
 			destroy: () => {
@@ -996,18 +977,12 @@ export class Edytor {
 		};
 	};
 
-	/**
-	 * Release what an attach holds: the selection's listeners, the attempts,
-	 * the composition, then the attach-lifetime batch (DOM listeners, the
-	 * mutation observer, plugin actions), drained AND cleared (`destroy()`
-	 * runs it again).
-	 */
-	#detach = () => {
+	#detach() {
 		this.selection.destroy();
 		this.attempts.clear();
 		this.composition.reset();
 		this.off.splice(0).forEach((off) => off());
-	};
+	}
 
 	/** @internal */
 	destroyed = false;

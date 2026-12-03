@@ -116,13 +116,12 @@ const insertFromDrop = (
  */
 export const preventUnsupportedDrop = (e: DragEvent, edytor: Edytor) => {
 	const root = e.currentTarget as Element;
-	const types = typesOf(e.dataTransfer);
+	const dt = e.dataTransfer;
+	const types = typesOf(dt);
 	const over = e.type === 'dragover';
-	if (
-		textDragOf(edytor) !== undefined &&
-		!types.includes(EDYTOR_BLOCK_DRAG_MIME) &&
-		fromHost(root)
-	) {
+	const stop = () => (e.preventDefault(), e.stopPropagation());
+	const drag = textDragOf(edytor);
+	if (drag !== undefined && !types.includes(EDYTOR_BLOCK_DRAG_MIME) && fromHost(root)) {
 		const takes =
 			!edytor.readonly &&
 			edytor.dispatcher.permits() &&
@@ -131,15 +130,12 @@ export const preventUnsupportedDrop = (e: DragEvent, edytor: Edytor) => {
 			!isNativeInteractiveControl(e.target);
 		if (over) {
 			if (!takes) return;
-			e.preventDefault();
-			e.stopPropagation();
-			if (e.dataTransfer) e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
+			stop();
+			if (dt) dt.dropEffect = e.altKey ? 'copy' : 'move';
 			return;
 		}
-		e.preventDefault();
-		e.stopPropagation();
+		stop();
 		if (!takes) return;
-		const drag = textDragOf(edytor)!;
 		drag.copy = e.altKey;
 		drag.dropping = true;
 		return insertFromDrop(edytor, root, e);
@@ -153,23 +149,15 @@ export const preventUnsupportedDrop = (e: DragEvent, edytor: Edytor) => {
 		types.some((t) => ACCEPTED.includes(t));
 	if (over) {
 		if (!accepted) return;
-		e.preventDefault();
-		e.stopPropagation();
-		if (e.dataTransfer)
-			e.dataTransfer.dropEffect = files && (edytor.readonly || !drop) ? 'none' : 'copy';
+		stop();
+		if (dt) dt.dropEffect = files && (edytor.readonly || !drop) ? 'none' : 'copy';
 		return;
 	}
 	const placed = drop?.take() ?? null;
 	const own = ownsEvent(root, e);
 	if (accepted && !files && own) return;
-	e.preventDefault();
-	e.stopPropagation();
-	if (
-		!accepted ||
-		(files && (edytor.readonly || !drop)) ||
-		own ||
-		isNativeInteractiveControl(e.target)
-	)
+	stop();
+	if (!accepted || (files && (edytor.readonly || !drop)) || own || isNativeInteractiveControl(e.target))
 		return;
 	if (!edytor.isComposing) return insertFromDrop(edytor, root, e, placed);
 };

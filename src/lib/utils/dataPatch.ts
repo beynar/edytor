@@ -43,20 +43,30 @@ export const applyDataPatches = (
 	};
 	const resolveIdx = (arr: unknown[], seg: string): number =>
 		itemish(seg) ? idsOf(arr).indexOf(seg) : idxOf(seg);
+	const walk = (path: readonly string[], end: number, create: boolean): unknown => {
+		let cur: unknown = root;
+		for (let i = 0; i < end; i++) {
+			const seg = path[i]!;
+			if (Array.isArray(cur)) {
+				const n = resolveIdx(cur, seg);
+				if (n < 0 || n >= cur.length) return null;
+				cur = cur[n];
+			} else if (isRecord(cur)) {
+				const k = segmentKey(seg);
+				if (cur[k] === undefined) {
+					if (!create) return undefined;
+					cur[k] = {};
+				}
+				cur = cur[k];
+			} else return null;
+		}
+		return cur;
+	};
 
 	for (const p of patches) {
 		const { path, value, splice, order } = p;
 		if (splice !== undefined || order !== undefined) {
-			let cur: unknown = root;
-			for (const seg of path) {
-				if (Array.isArray(cur)) {
-					const i = resolveIdx(cur, seg);
-					if (i < 0 || i >= cur.length) return null;
-					cur = cur[i];
-				} else if (isRecord(cur)) {
-					cur = cur[segmentKey(seg)];
-				} else return null;
-			}
+			const cur = walk(path, path.length, false);
 			if (!Array.isArray(cur)) return null;
 			const ids = idsOf(cur);
 			if (splice !== undefined) {
@@ -66,12 +76,12 @@ export const applyDataPatches = (
 				if (!Number.isInteger(count) || count < 0) return null;
 				cur.splice(start, count, ...items.map((x) => cloneJsonSafe(x)));
 				ids.splice(start, count, ...items.map(() => ''));
-			} else if (order !== undefined) {
-				if (order.length !== cur.length) return null;
+			} else {
+				if (order!.length !== cur.length) return null;
 				const seen = new Set<number>();
 				const next: unknown[] = [];
 				const nextIds: string[] = [];
-				for (const i of order) {
+				for (const i of order!) {
 					if (!Number.isInteger(i) || i < 0 || i >= cur.length || seen.has(i)) return null;
 					seen.add(i);
 					next.push(cur[i]);
@@ -88,27 +98,9 @@ export const applyDataPatches = (
 			else return null;
 			continue;
 		}
-		let cur: unknown = root;
-		for (let i = 0; i < path.length - 1; i++) {
-			const seg = path[i]!;
-			if (Array.isArray(cur)) {
-				const n = resolveIdx(cur, seg);
-				if (n < 0 || n >= cur.length) return null;
-				cur = cur[n];
-			} else if (isRecord(cur)) {
-				const k = segmentKey(seg);
-				const next = cur[k];
-				if (next === undefined) {
-					if (value === undefined) {
-						cur = null;
-						break;
-					}
-					cur[k] = {};
-				}
-				cur = cur[k];
-			} else return null;
-		}
-		if (cur === null) continue;
+		const cur = walk(path, path.length - 1, value !== undefined);
+		if (cur === undefined) continue;
+		if (cur === null) return null;
 		const last = path[path.length - 1]!;
 		if (Array.isArray(cur)) {
 			const ids = idsOf(cur);

@@ -69,23 +69,11 @@ export const getSelectionBlocks = (edytor: Edytor): Block[] => {
 export const shownSelectionBlocks = (edytor: Edytor): Block[] =>
 	getSelectionBlocks(edytor).filter((b) => !hidden(b));
 
-/** Open or close each toggle (`<details>`) among `blocks`: view state, not the document. */
 export const flipToggles = (blocks: readonly Block[]) => {
 	for (const { node } of blocks)
-		if (node?.tagName === 'DETAILS')
-			(node as HTMLDetailsElement).open = !(node as HTMLDetailsElement).open;
+		if (node?.tagName === 'DETAILS') (node as HTMLDetailsElement).open = !(node as HTMLDetailsElement).open;
 };
 
-/**
- * `blocks` with every layout they cover whole standing for it (as
- * Notion): a set holding every shown block of every column of a layout (each
- * displayed item's children) holds the layout instead of them and their
- * descendants. A layout so lifted may
- * in turn fill a column of an outer layout. Decided from the roles
- * (`isLayout`/`isLayoutItem`). The move resolver (`outermost`), Copy and the
- * layout's selection highlight read it; content actions read the members
- * (`selectedMembers`).
- */
 export const liftLayouts = (blocks: Iterable<Block>): Block[] => {
 	const all = new Set(blocks);
 	for (let changed = true; changed; ) {
@@ -97,10 +85,7 @@ export const liftLayouts = (blocks: Iterable<Block>): Block[] => {
 		for (const l of layouts) {
 			if (all.has(l)) continue;
 			const items = l.children;
-			if (
-				!items.length ||
-				!items.every((it) => it.children.length > 0 && it.children.every((b) => all.has(b)))
-			)
+			if (!items.length || !items.every((it) => it.children.length > 0 && it.children.every((b) => all.has(b))))
 				continue;
 			for (const b of [...all]) if (b.isChildOf(l)) all.delete(b);
 			all.add(l);
@@ -110,54 +95,29 @@ export const liftLayouts = (blocks: Iterable<Block>): Block[] => {
 	return [...all];
 };
 
-/**
- * A pointer selection (a drag, a Shift+click) from `anchor` to `focus`,
- * Notion's rule (`sel.drag.across-columns`): once one end is in a column
- * and the other is not in that column (another column of its layout, or
- * outside the layout), it selects blocks — every shown block from one to
- * the other in reading order, but the layouts and columns themselves (each
- * block a member as `selectedMembers` reads it), so a sweep over every
- * block of every column lifts to the layout (`liftLayouts`). `null` (a
- * text range) while both ends lie in the same columns (one column, or none:
- * a range that runs over a whole layout from above it to below it stays
- * text). Decided from the roles (`isLayoutItem`).
- */
 export const acrossColumns = (anchor: Block, focus: Block): Block[] | null => {
 	const { edytor } = anchor;
 	const { facade } = edytor;
 	const cols = (b: Block) => {
 		const s = new Set<string>();
-		for (let at = b.parent; at && !at.isRoot; at = at.parent)
-			if (facade.isLayoutItem(at.id)) s.add(at.id);
+		for (let at = b.parent; at && !at.isRoot; at = at.parent) if (facade.isLayoutItem(at.id)) s.add(at.id);
 		return s;
 	};
 	const [from, to] = [cols(anchor), cols(focus)];
 	if (from.size === to.size && [...from].every((i) => to.has(i))) return null;
-	const [first, last] =
-		edytor.compareBlocks(anchor, focus) <= 0 ? [anchor, focus] : [focus, anchor];
+	const [first, last] = edytor.compareBlocks(anchor, focus) <= 0 ? [anchor, focus] : [focus, anchor];
 	const out: Block[] = [];
-	for (
-		let at: Block | null = first;
-		at && edytor.compareBlocks(at, last) <= 0;
-		at = shown(at, 'blockAfter')
-	)
+	for (let at: Block | null = first; at && edytor.compareBlocks(at, last) <= 0; at = shown(at, 'blockAfter'))
 		if (!facade.isLayout(at.id) && !facade.isLayoutItem(at.id)) out.push(at);
 	return out;
 };
 
-/** Whether a block selection holds `blocks`, a layout it covers whole counting as held. */
 export const holdsBlocks = (selected: Iterable<Block>, blocks: readonly Block[]) => {
 	const as = [...selected];
 	const held = new Set([...as, ...liftLayouts(as)]);
 	return blocks.every((b) => held.has(b));
 };
 
-/**
- * The blocks not inside another of them: a block's descendants among them
- * move with it. A layout they cover whole stands for its blocks
- * (`liftLayouts`): every move (a grip's drag and Alt+arrows,
- * Mod+Shift+arrows, the block menu's Move) and Duplicate act on it.
- */
 export const outermost = (blocks: Iterable<Block>): Block[] => {
 	const all = new Set(liftLayouts(blocks));
 	return [...all].filter((b) => {

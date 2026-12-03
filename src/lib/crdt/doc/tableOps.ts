@@ -4,9 +4,9 @@ import type { DocPosition, RangeView } from '../rangeDelete.js';
 import { columnIds, listedColumns, unlistedOrder } from '../tables.js';
 import { jsonEquals } from '../../utils/json.js';
 import type { JsonObj, PlanStep, Prepared } from './types.js';
-import type { OpsHost, TableOpsHelpers, TableOps } from './ops.js';
+import type { OpsHost, RolePreds, TableOpsHelpers, TableOps } from './ops.js';
 
-export const tableOps = (c: OpsHost, h: TableOpsHelpers): TableOps => {
+export const tableOps = (c: OpsHost & RolePreds, h: TableOpsHelpers): TableOps => {
 	const { roles, orderInfo, ancestorsOf, isRowKind, isCellKind, isTableCell, tableOf, displayLength } = c;
 	const { parentOf, plan, cutText, remove, dissolving } = h;
 

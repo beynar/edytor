@@ -38,6 +38,8 @@
 	import { onLastLine } from '$lib/session/navigation.js';
 	import { bodyShows } from '$lib/selection/visibility.js';
 	import { openBody } from './body.js';
+	import { flowOfMarkdown } from '$lib/clipboard/textBlocks.js';
+	import { inCodeLines } from '$lib/session/inputRules.js';
 	import {
 		calloutIcon as makeCalloutIcon,
 		emptyBody as makeEmptyBody,
@@ -167,6 +169,10 @@
 		const opening = new Set<string>();
 		const operations = richTextOperations(edytor);
 		let autolinking = false;
+		edytor.parseMarkdownPaste ??= (plain) => {
+			const start = edytor.idToBlock.get(edytor.selection.projection.start?.block ?? '');
+			return start && inCodeLines(edytor, start) ? null : flowOfMarkdown(edytor, plain);
+		};
 		const linkable = () => {
 			const { value, projection } = edytor.selection;
 			return value.kind === 'text' && !projection.islandRoot && !projection.voidRoot && edytor.marks.has('link');

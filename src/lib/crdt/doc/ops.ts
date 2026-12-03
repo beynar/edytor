@@ -64,9 +64,79 @@ export type TableOpsHelpers = {
 	dissolving: (gone: ReadonlySet<BlockId>, leaving: readonly BlockId[], writes: readonly PlanStep[]) => PlanStep[];
 };
 
+export const rolePreds = (
+	roles: DisplayRoles,
+	blockTypeOf: (id: BlockId) => string | undefined,
+	positionOf: (id: BlockId) => Destination | null,
+	ancestorsOf: (id: BlockId) => BlockId[],
+	childrenIds: (parent: BlockId | null) => BlockId[]
+) => {
+	const kindOf = (id: BlockId) => {
+		const t = blockTypeOf(id);
+		return t === undefined ? undefined : roles.of(t);
+	};
+	const isVoid = (id: BlockId) => kindOf(id)?.childless === true;
+	const isIsland = (id: BlockId) => kindOf(id)?.island === true;
+	const isLines = (id: BlockId) => kindOf(id)?.line !== undefined;
+	const islandOf = (id: BlockId) => ancestorsOf(id).find(isIsland) ?? null;
+	const insideIsland = (id: BlockId) => islandOf(id) !== null;
+	const isLine = (id: BlockId) => {
+		const p = positionOf(id)?.parent;
+		return p != null && isLines(p);
+	};
+	const childOf =
+		(kind: (k: ReturnType<DisplayRoles['of']>) => string | undefined) =>
+		(id: BlockId): boolean => {
+			const p = positionOf(id)?.parent;
+			return p != null && blockTypeOf(id) === kind(kindOf(p)!);
+		};
+	const itemKindOf = (id: BlockId) => kindOf(id)?.layout;
+	const isLayout = (id: BlockId) => itemKindOf(id) !== undefined;
+	const isLayoutItem = childOf((k) => k?.layout);
+	const holdsLayout = (id: BlockId): boolean => isLayout(id) || childrenIds(id).some(holdsLayout);
+	const insideItem = (id: BlockId) => isLayoutItem(id) || ancestorsOf(id).some(isLayoutItem);
+	const isTable = (id: BlockId) => kindOf(id)?.table !== undefined;
+	const isRowKind = (t: string | undefined) => t !== undefined && roles.declared().rows.has(t);
+	const isCellKind = (t: string | undefined) => t !== undefined && roles.declared().cells.has(t);
+	const isTableRow = childOf((k) => k?.table);
+	const isTableCell = (id: BlockId) => {
+		const row = positionOf(id)?.parent;
+		return row != null && isTableRow(row) && blockTypeOf(id) === kindOf(row)!.child;
+	};
+	const tableOf = (id: BlockId): BlockId | null =>
+		isTable(id)
+			? id
+			: isTableRow(id)
+				? positionOf(id)!.parent
+				: isTableCell(id)
+					? positionOf(positionOf(id)!.parent!)!.parent
+					: null;
+	return {
+		kindOf,
+		isVoid,
+		isIsland,
+		isLines,
+		islandOf,
+		insideIsland,
+		isLine,
+		itemKindOf,
+		isLayout,
+		isLayoutItem,
+		holdsLayout,
+		insideItem,
+		isTable,
+		isRowKind,
+		isCellKind,
+		isTableRow,
+		isTableCell,
+		tableOf
+	};
+};
+export type RolePreds = ReturnType<typeof rolePreds>;
+
 export type OpsHost = {
-	layoutOps?: () => ((c: OpsHost, h: LayoutOpsHelpers) => LayoutOps) | null;
-	tableOps?: () => ((c: OpsHost, h: TableOpsHelpers) => TableOps) | null;
+	layoutOps?: () => ((c: OpsHost & RolePreds, h: LayoutOpsHelpers) => LayoutOps) | null;
+	tableOps?: () => ((c: OpsHost & RolePreds, h: TableOpsHelpers) => TableOps) | null;
 	roles: DisplayRoles;
 	version: () => number;
 	orderInfo: () => { ids: readonly BlockId[]; at: ReadonlyMap<BlockId, number> };
@@ -87,23 +157,6 @@ export type OpsHost = {
 	childrenIds: (parent: BlockId | null) => BlockId[];
 	positionOf: (id: BlockId) => Destination | null;
 	ancestorsOf: (id: BlockId) => BlockId[];
-	isVoid: (id: BlockId) => boolean;
-	isIsland: (id: BlockId) => boolean;
-	isLines: (id: BlockId) => boolean;
-	isLine: (id: BlockId) => boolean;
-	islandOf: (id: BlockId) => BlockId | null;
-	insideIsland: (id: BlockId) => boolean;
-	itemKindOf: (id: BlockId) => string | undefined;
-	isLayout: (id: BlockId) => boolean;
-	isLayoutItem: (id: BlockId) => boolean;
-	holdsLayout: (id: BlockId) => boolean;
-	insideItem: (id: BlockId) => boolean;
-	isTable: (id: BlockId) => boolean;
-	isTableRow: (id: BlockId) => boolean;
-	isRowKind: (type: string | undefined) => boolean;
-	isCellKind: (type: string | undefined) => boolean;
-	isTableCell: (id: BlockId) => boolean;
-	tableOf: (id: BlockId) => BlockId | null;
 	next: (id: BlockId) => BlockId | null;
 	previous: (id: BlockId) => BlockId | null;
 	displayLength: (id: BlockId) => number;
@@ -144,6 +197,15 @@ export const docOps = (c: OpsHost) => {
 		childrenIds,
 		positionOf,
 		ancestorsOf,
+		next,
+		previous,
+		displayLength,
+		contentItems,
+		live,
+		contentTarget
+	} = c;
+	const rp = rolePreds(roles, blockTypeOf, positionOf, ancestorsOf, childrenIds);
+	const {
 		isVoid,
 		isIsland,
 		isLines,
@@ -159,15 +221,8 @@ export const docOps = (c: OpsHost) => {
 		isTableRow,
 		isRowKind,
 		isCellKind,
-		isTableCell,
-		tableOf,
-		next,
-		previous,
-		displayLength,
-		contentItems,
-		live,
-		contentTarget
-	} = c;
+		isTableCell
+	} = rp;
 
 	const isContainer = (id: BlockId): boolean => roles.of(blockTypeOf(id) ?? '').container;
 	const rendersContent = (id: BlockId): boolean => roles.of(blockTypeOf(id) ?? '').rendersContent;
@@ -184,7 +239,7 @@ export const docOps = (c: OpsHost) => {
 		return k?.container === true && k.child === item && roles.of(item).rendersContent;
 	};
 	const fits = (parent: BlockId | null, kind: string | undefined): boolean =>
-		parent === null || fitsIn(blockTypeOf(parent) ?? '', kind);
+		parent == null || fitsIn(blockTypeOf(ref(parent)) ?? '', kind === undefined ? undefined : ref(kind));
 	const fitted = (parent: BlockId | null, kind: string | undefined): string | undefined => {
 		if (fits(parent, kind) || (kind !== undefined && kind !== defaultChild(null))) return kind;
 		const item = defaultChild(parent);
@@ -197,26 +252,25 @@ export const docOps = (c: OpsHost) => {
 		parent?: BlockId | null,
 		kindOf: (id: BlockId) => string | undefined = blockTypeOf
 	): boolean => {
-		if (!ids.length || new Set(ids).size !== ids.length) return false;
-		for (const id of ids) {
+		const list = ids.map(ref);
+		if (!list.length || new Set(list).size !== list.length) return false;
+		const to = parent == null ? parent : ref(parent);
+		for (const id of list) {
 			if (!live(id) || insideIsland(id) || isCellKind(blockTypeOf(id))) return false;
-			if (
-				parent !== undefined &&
-				isRowKind(blockTypeOf(id)) &&
-				(parent === null || parentOf(id) !== parent)
-			)
+			if (to !== undefined && isRowKind(blockTypeOf(id)) && (to === null || parentOf(id) !== to))
 				return false;
 		}
-		if (parent == null) return true;
-		if (!live(parent) || isVoid(parent)) return false;
-		if (!ids.every((id) => parentOf(id) === parent || fits(parent, kindOf(id)))) return false;
-		if (insideItem(parent) && ids.some(holdsLayout)) return false;
-		return ![parent, ...ancestorsOf(parent)].some((a) => isIsland(a) || ids.includes(a));
+		if (to == null) return true;
+		if (!live(to) || isVoid(to)) return false;
+		if (!list.every((id) => parentOf(id) === to || fits(to, kindOf(id)))) return false;
+		if (insideItem(to) && list.some(holdsLayout)) return false;
+		return ![to, ...ancestorsOf(to)].some((a) => isIsland(a) || list.includes(a));
 	};
 
 	const nestParent = (ids: readonly BlockId[], parent: BlockId): BlockId => {
-		let at = parent;
-		while (!ids.every((id) => fits(at, blockTypeOf(id)))) {
+		const list = ids.map(ref);
+		let at = ref(parent);
+		while (!list.every((id) => fits(at, blockTypeOf(id)))) {
 			const last = childrenIds(at).at(-1);
 			if (last === undefined) break;
 			at = last;
@@ -225,6 +279,8 @@ export const docOps = (c: OpsHost) => {
 	};
 
 	const canMerge = (fromId: BlockId, intoId: BlockId): boolean => {
+		fromId = ref(fromId);
+		intoId = ref(intoId);
 		if (
 			fromId === intoId ||
 			!live(fromId) ||
@@ -344,17 +400,17 @@ export const docOps = (c: OpsHost) => {
 		return deleting(id, removes);
 	};
 	let layoutInst: LayoutOps | null = null;
-	let layoutFac: ((c: OpsHost, h: LayoutOpsHelpers) => LayoutOps) | null = null;
+	let layoutFac: ((c: OpsHost & RolePreds, h: LayoutOpsHelpers) => LayoutOps) | null = null;
 	const getLayout = (): LayoutOps | null => {
 		const f = c.layoutOps?.() ?? null;
-		if (f !== layoutFac) ((layoutFac = f), (layoutInst = f ? f(c, { isContainer, parentOf, fits, fitsIn, canPlace, plan, insertAt, moveTo, settle, landing, deleting, emptied }) : null));
+		if (f !== layoutFac) ((layoutFac = f), (layoutInst = f ? f({ ...c, ...rp }, { isContainer, parentOf, fits, fitsIn, canPlace, plan, insertAt, moveTo, settle, landing, deleting, emptied }) : null));
 		return layoutInst;
 	};
 	let tableInst: TableOps | null = null;
-	let tableFac: ((c: OpsHost, h: TableOpsHelpers) => TableOps) | null = null;
+	let tableFac: ((c: OpsHost & RolePreds, h: TableOpsHelpers) => TableOps) | null = null;
 	const getTable = (): TableOps | null => {
 		const f = c.tableOps?.() ?? null;
-		if (f !== tableFac) ((tableFac = f), (tableInst = f ? f(c, { parentOf, plan, cutText, remove, dissolving }) : null));
+		if (f !== tableFac) ((tableFac = f), (tableInst = f ? f({ ...c, ...rp }, { parentOf, plan, cutText, remove, dissolving }) : null));
 		return tableInst;
 	};
 	const dissolving = (gone: ReadonlySet<BlockId>, leaving: readonly BlockId[], writes: readonly PlanStep[]): PlanStep[] =>
@@ -459,6 +515,8 @@ export const docOps = (c: OpsHost) => {
 	};
 
 	const landingOf = (id: BlockId, kind: string, after = false) => {
+		id = ref(id);
+		kind = ref(kind);
 		const levels: BlockId[] = [];
 		let parent = parentOf(id);
 		const own = !after && blockTypeOf(id) === kind;
@@ -920,67 +978,51 @@ export const docOps = (c: OpsHost) => {
 		return plan([id], writes);
 	};
 
+	const onContent = (id: BlockId, fn: (id: BlockId) => PlanStep[]): Prepared => (
+		(id = ref(id)),
+		contentTarget(id) ? plan([id], fn(id)) : REFUSED
+	);
 	const insertText = (
 		id: BlockId,
 		offset: number,
 		text: string,
 		marks?: Record<string, unknown>
-	): Prepared => {
-		id = ref(id);
-		const clean = ref(text);
-		if (!contentTarget(id)) return REFUSED;
-		return plan(
-			[id],
-			clean
-				? [
-						{
-							op: 'insertText',
-							id,
-							offset: clamp(id, offset, 0)[0],
-							text: clean,
-							marks: marks && sanitizeWireJson(marks)
-						}
-					]
-				: []
-		);
-	};
-	const deleteText = (id: BlockId, offset: number, length: number): Prepared => {
-		id = ref(id);
-		if (!contentTarget(id)) return REFUSED;
-		const [at, end] = clamp(id, offset, length);
-		return plan([id], cutText(id, at, end - at));
-	};
+	): Prepared =>
+		onContent(id, (bid) => {
+			const clean = ref(text);
+			return clean
+				? [{ op: 'insertText', id: bid, offset: clamp(bid, offset, 0)[0], text: clean, marks: marks && sanitizeWireJson(marks) }]
+				: [];
+		});
+	const deleteText = (id: BlockId, offset: number, length: number): Prepared =>
+		onContent(id, (bid) => {
+			const [at, end] = clamp(bid, offset, length);
+			return cutText(bid, at, end - at);
+		});
 	const formatRange = (
 		id: BlockId,
 		offset: number,
 		length: number,
 		marks: Record<string, unknown>
-	): Prepared => {
-		id = ref(id);
-		const clean = sanitizeWireJson(marks);
-		if (!contentTarget(id)) return REFUSED;
-		const [at, end] = clamp(id, offset, length);
-		const differs = textIn(id, at, end).some((item) =>
-			Object.keys(clean).some((k) => !jsonEquals(item.marks?.[k] ?? null, clean[k] ?? null))
-		);
-		return plan(
-			[id],
-			differs ? [{ op: 'formatRange', id, offset: at, length: end - at, marks: clean }] : []
-		);
-	};
+	): Prepared =>
+		onContent(id, (bid) => {
+			const clean = sanitizeWireJson(marks);
+			const [at, end] = clamp(bid, offset, length);
+			const differs = textIn(bid, at, end).some((item) =>
+				Object.keys(clean).some((k) => !jsonEquals(item.marks?.[k] ?? null, clean[k] ?? null))
+			);
+			return differs ? [{ op: 'formatRange', id: bid, offset: at, length: end - at, marks: clean }] : [];
+		});
 	const clearMarks = (id: BlockId, offset: number, length: number): Prepared => {
 		const clears: JsonObj = {};
 		for (const item of textIn(ref(id), offset, offset + length))
 			for (const k of Object.keys(item.marks ?? {})) clears[k] = null;
 		return formatRange(id, offset, length, clears);
 	};
-	const insertInline = (id: BlockId, offset: number, atom: NewInline): Prepared => {
-		id = ref(id);
-		const clean = sanitizeInline({ ...atom, id: atom.id ?? genId('i') });
-		return contentTarget(id)
-			? plan([id], [{ op: 'insertInline', id, offset: clamp(id, offset, 0)[0], atom: clean }])
-			: REFUSED;
-	};
+	const insertInline = (id: BlockId, offset: number, atom: NewInline): Prepared =>
+		onContent(id, (bid) => [
+			{ op: 'insertInline', id: bid, offset: clamp(bid, offset, 0)[0], atom: sanitizeInline({ ...atom, id: atom.id ?? genId('i') }) }
+		]);
 	const removeInline = (id: BlockId, inlineId: string): Prepared => {
 		id = ref(id);
 		inlineId = ref(inlineId);
@@ -1287,6 +1329,7 @@ export const docOps = (c: OpsHost) => {
 	};
 
 	return {
+		preds: rp,
 		plan,
 		canPlace,
 		fits,

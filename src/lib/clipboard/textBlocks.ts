@@ -1,4 +1,5 @@
-import type { JSONBlock, JSONText } from '../utils/json.js';
+import { jsonBlockToSpec, type JSONBlock, type JSONText } from '../utils/json.js';
+import type { Flow } from '../crdt/flow.js';
 
 export type TextToBlocksOptions = { markdown?: boolean; type?: string };
 
@@ -95,4 +96,30 @@ export const textToBlocks = (
 	}
 	close();
 	return out;
+};
+
+/**
+ * A pasted `text/plain` as markdown (`paste.markdown`): `null` unless a line
+ * holds block markdown (`hasBlockMarkdown`), else the blocks it reads as
+ * (`textToBlocks`). A kind the view does not register is a paragraph of its
+ * text, its children after it (a divider is dropped); without a paragraph
+ * kind, nothing converts.
+ */
+export const flowOfMarkdown = (
+	edytor: { blocks: ReadonlyMap<string, unknown> },
+	text: string
+): Flow | null => {
+	if (!edytor.blocks.has('paragraph') || !hasBlockMarkdown(text)) return null;
+	const known = (block: JSONBlock): JSONBlock[] => {
+		const children = (block.children ?? []).flatMap(known);
+		if (edytor.blocks.has(block.type))
+			return [{ ...block, ...(block.children ? { children } : {}) }];
+		const own: JSONBlock[] =
+			block.type === 'divider' || (!block.content?.length && block.children?.length)
+				? []
+				: [{ type: 'paragraph', content: block.content ?? [] }];
+		return [...own, ...children];
+	};
+	const blocks = textToBlocks(text).flatMap(known);
+	return blocks.length ? { lines: blocks.map((block) => jsonBlockToSpec(block, true)) } : null;
 };

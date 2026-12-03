@@ -319,7 +319,7 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 			isLines: byRef(r.isLines),
 			isLayout: byRef(r.isLayout),
 			isLayoutItem: byRef(r.isLayoutItem),
-			besideAt: (id: BlockId, kind?: string) => ops.besideAt(id, kind),
+			besideAt: ops.besideAt,
 			islandOf: byRef((id: BlockId) => r.islandOf(id)),
 			isTable: byRef(r.isTable),
 			isTableRow: byRef(r.isTableRow),
@@ -328,15 +328,11 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 			tableColumns: byRef(r.tableColumns),
 			tableGrid: byRef(r.tableGrid),
 			insideIsland: byRef((id: BlockId) => r.insideIsland(id)),
-			canPlace: (ids: readonly BlockId[], parent?: BlockId | null) =>
-				ops.canPlace(ids.map(ref), parent == null ? parent : ref(parent)),
-			canMerge: (from: BlockId, into: BlockId) => ops.canMerge(ref(from), ref(into)),
-			fits: (parent: BlockId | null, kind: string) =>
-				ops.fits(parent == null ? null : ref(parent), ref(kind)),
-			nestParent: (ids: readonly BlockId[], parent: BlockId) =>
-				ops.nestParent(ids.map(ref), ref(parent)),
-			landingOf: (id: BlockId, kind: string, after?: boolean) =>
-				ops.landingOf(ref(id), ref(kind), after),
+			canPlace: ops.canPlace,
+			canMerge: ops.canMerge,
+			fits: ops.fits,
+			nestParent: ops.nestParent,
+			landingOf: ops.landingOf,
 			runs: byRef(runsView.runs),
 			onChange: events.onChange,
 			...applied(prepare, apply),

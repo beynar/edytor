@@ -53,7 +53,6 @@ export const caretAtPoint = (doc: Document, x: number, y: number) => {
 /** A range in `node`'s document (a node always has one). */
 export const createDomRange = (node: Node): Range => ownerOf(node)!.createRange();
 
-/** A snapshot of one range, forward. */
 export const createDomSelectionSnapshotFromRange = (range: Range): DomSelectionSnapshot => ({
 	anchorNode: range.startContainer,
 	anchorOffset: range.startOffset,
@@ -64,12 +63,13 @@ export const createDomSelectionSnapshotFromRange = (range: Range): DomSelectionS
 	getRangeAt: () => range
 });
 
-/**
- * A snapshot of `selection`. Several ranges inside `container` are read as
- * their bounding range, and the DOM is canonicalized to it too, so what the
- * user sees matches what the model derives (the editor has no multi-range
- * model); one is read alone.
- */
+const rangeOf = (sc: Node, so: number, ec: Node, eo: number) => {
+	const r = createDomRange(sc);
+	r.setStart(sc, so);
+	r.setEnd(ec, eo);
+	return r;
+};
+
 const snapshotOf = (sel: Selection, container?: Node | null): DomSelectionSnapshot => {
 	const ranges: Range[] = [];
 	for (let i = 0; sel.rangeCount > 1 && i < sel.rangeCount; i++) {
@@ -84,21 +84,19 @@ const snapshotOf = (sel: Selection, container?: Node | null): DomSelectionSnapsh
 			if (r.compareBoundaryPoints(0, first) < 0) first = r;
 			if (r.compareBoundaryPoints(2, last) > 0) last = r;
 		}
-		const b = createDomRange(first.startContainer);
-		b.setStart(first.startContainer, first.startOffset);
-		b.setEnd(last.endContainer, last.endOffset);
+		const b = rangeOf(first.startContainer, first.startOffset, last.endContainer, last.endOffset);
 		sel.removeAllRanges();
 		sel.addRange(b);
 		return createDomSelectionSnapshotFromRange(b);
 	}
-	const { anchorNode, anchorOffset, focusNode, focusOffset } = sel;
+	const { anchorNode, anchorOffset, focusNode, focusOffset, rangeCount } = sel;
 	return {
 		anchorNode,
 		anchorOffset,
 		focusNode,
 		focusOffset,
 		isCollapsed: anchorNode === focusNode && anchorOffset === focusOffset,
-		rangeCount: sel.rangeCount,
+		rangeCount,
 		getRangeAt: (i) => sel.getRangeAt(i)
 	};
 };
@@ -164,12 +162,8 @@ export const getDomSelectionSnapshot = (node?: Node | null): DomSelectionSnapsho
 		const own = root.getSelection?.();
 		if (own?.anchorNode) return snapshotOf(own, node);
 		const [c] = sel?.getComposedRanges?.({ shadowRoots: [root] }) ?? [];
-		if (c && root.contains(c.startContainer) && root.contains(c.endContainer)) {
-			const r = createDomRange(c.startContainer);
-			r.setStart(c.startContainer, c.startOffset);
-			r.setEnd(c.endContainer, c.endOffset);
-			return createDomSelectionSnapshotFromRange(r);
-		}
+		if (c && root.contains(c.startContainer) && root.contains(c.endContainer))
+			return createDomSelectionSnapshotFromRange(rangeOf(c.startContainer, c.startOffset, c.endContainer, c.endOffset));
 	}
 	return sel && snapshotOf(sel, node);
 };

@@ -133,7 +133,7 @@
 			owned: Object.fromEntries(
 				Object.entries(ownAttrs ?? {}).map(([k, v]) => [k, (v as string) ?? null])
 			),
-			style: userSelect ? { 'user-select': userSelect } : {}
+			style: definition?.void ? { 'user-select': 'none' } : {}
 		}));
 	// One boolean each, read from the block's own membership (`isSelected`, `isFocused`).
 	const selected = $derived(!!block?.handle && edytor.selection.isSelected(block.handle));
@@ -156,8 +156,14 @@
 			dir: (!preview && blockDir(ownText(cell?.runs ?? []))) || undefined
 		};
 	});
-	const attributes = $derived(ownAttrs && { ...element?.attributes, ...ownAttrs });
-	const userSelect = $derived(definition?.void ? 'none' : undefined);
+	const attributes = $derived.by(() => {
+		if (!ownAttrs) return undefined;
+		const base = element?.attributes;
+		const style = definition?.void
+			? [base?.style, 'user-select: none'].filter(Boolean).join('; ')
+			: base?.style;
+		return { ...base, ...ownAttrs, ...(style !== undefined && { style }) };
+	});
 	const body = $derived(definition?.snippet ?? (definition === UNKNOWN_KIND ? unknown : undefined));
 	const payload = $derived({
 		block: block!,
@@ -196,11 +202,7 @@
 	The kind's `contentElement` (a heading's `h2`) around the text.
 -->{#snippet wrappedContent()}
 	<svelte:element this={contentElement?.tag} {...contentElement?.attributes}>
-		<Content
-			id={id ?? ''}
-			preview={preview?.runs}
-			onrender={DEV ? () => (contentRenderedFor = cell?.type) : undefined}
-		/>
+		{@render content()}
 	</svelte:element>
 {/snippet}<!--
 -->{#snippet children()}
@@ -226,27 +228,27 @@
 	{@const Preview = edytor.suggestions.previewComponent}
 	{#if Preview}<Preview {suggestion} />{/if}
 {:else if tag === 'div'}
-	<div {...attributes} style:user-select={userSelect} use:register>
+	<div {...attributes} use:register>
 		{@render body?.(payload)}
 	</div>
 {:else if tag === 'li'}
-	<li {...attributes} style:user-select={userSelect} use:register>
+	<li {...attributes} use:register>
 		{@render body?.(payload)}
 	</li>
 {:else if tag === 'details'}
-	<details {...attributes} style:user-select={userSelect} use:register>
+	<details {...attributes} use:register>
 		{@render body?.(payload)}
 	</details>
 {:else if tag === 'figure'}
-	<figure {...attributes} style:user-select={userSelect} use:register>
+	<figure {...attributes} use:register>
 		{@render body?.(payload)}
 	</figure>
 {:else if tag === 'hr'}
-	<hr {...attributes} style:user-select={userSelect} use:register />
+	<hr {...attributes} use:register />
 {:else if tag && VOID_TAGS.has(tag)}
-	<svelte:element this={tag} {...attributes} style:user-select={userSelect} use:register />
+	<svelte:element this={tag} {...attributes} use:register />
 {:else if tag}
-	<svelte:element this={tag} {...attributes} style:user-select={userSelect} use:register>
+	<svelte:element this={tag} {...attributes} use:register>
 		{@render body?.(payload)}
 	</svelte:element>
 {/if}

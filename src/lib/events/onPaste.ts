@@ -1,12 +1,7 @@
 import type { Edytor } from '../edytor.svelte.js';
 import { vetoable } from '$lib/utils.js';
 import { readEdytorClipboardFragment } from '$lib/clipboard/clipboard.js';
-import {
-	flowOfFragment,
-	flowOfMarkdown,
-	pasteFlow
-} from '$lib/clipboard/insertClipboardFragment.js';
-import { inCodeLines } from '$lib/session/inputRules.js';
+import { flowOfFragment, pasteFlow } from '$lib/clipboard/insertClipboardFragment.js';
 import { flowOfHtml } from '$lib/clipboard/htmlFlow.js';
 import { getDomSelectionSnapshot } from '$lib/selection/domSelection.js';
 import { getYIndex } from '$lib/selection/selection.utils.js';
@@ -67,11 +62,9 @@ export async function onPaste(this: Edytor, e: ClipboardEvent) {
 				return;
 			if (data?.files?.length) return e.preventDefault();
 		}
-		const start = this.idToBlock.get(this.selection.projection.start?.block ?? '');
 		flow = fragment
 			? flowOfFragment(fragment)
-			: (flowOfHtml(this, data?.getData('text/html')) ??
-				(start && inCodeLines(this, start) ? null : flowOfMarkdown(this, plain)));
+			: (flowOfHtml(this, data?.getData('text/html')) ?? this.parseMarkdownPaste?.(plain) ?? null);
 	}
 	if (!flow && !plain && !firstUriListEntry(data?.getData('text/uri-list'))) return;
 	e.preventDefault();

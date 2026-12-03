@@ -97,8 +97,10 @@ const adoptDeclared = (edytor: Edytor, a: Attempt, d: StaticRange) => {
 	const r = createDomRange(d.startContainer);
 	const dir = dirOf(a.reported);
 	if (dir && a.isCollapsed) {
-		if (dir === 'back') r.setStart(d.endContainer, d.endOffset);
-		else r.setStart(d.startContainer, d.startOffset);
+		r.setStart(
+			dir === 'back' ? d.endContainer : d.startContainer,
+			dir === 'back' ? d.endOffset : d.startOffset
+		);
 		r.collapse(true);
 	} else {
 		r.setStart(d.startContainer, d.startOffset);
@@ -214,12 +216,13 @@ const perform = (
 ) =>
 	edytor.dispatcher.run(attempt.inputType, async () => {
 		const { event, inputType, data } = attempt;
+		const { attempts, keymap, composition } = edytor;
 		const kind = kindOf(inputType);
 		attempt.phase = 'applied';
 		event?.preventDefault();
 		const key = inputType === 'insertText' && data === '\t' ? 'tab' : INTENTS[inputType]?.key;
-		if (key && key !== offered && edytor.keymap.run(key)) return;
-		if (kind !== 'composition') edytor.attempts.drift(attempt, mode, win);
+		if (key && key !== offered && keymap.run(key)) return;
+		if (kind !== 'composition') attempts.drift(attempt, mode, win);
 		if (kind === 'history') return edytor[inputType as 'historyUndo' | 'historyRedo']();
 		try {
 			if (event)
@@ -230,16 +233,10 @@ const perform = (
 			attempt.phase = 'failed';
 			throw e;
 		}
-		if (win) edytor.attempts.arm(attempt, win);
-		if (kind !== 'composition') edytor.composition.interrupt();
+		if (win) attempts.arm(attempt, win);
+		if (kind !== 'composition') composition.interrupt();
 	});
 
-/**
- * Admit one occurrence and run it: resolve its declared target, fix intent,
- * target and owner, then let the browser perform it or perform it here.
- * `key` is the keydown's attempt when that keydown announced the intent;
- * `reuse` is that attempt itself when its `beforeinput` never came.
- */
 const occur = (
 	edytor: Edytor,
 	occ: Occurrence,
@@ -248,18 +245,19 @@ const occur = (
 	reuse?: Attempt
 ) => {
 	const { event, declared } = occ;
+	const { attempts, dispatcher, composition, selection } = edytor;
 	const intent = intentOf(occ.inputType, occ.data ?? null, key?.inputType);
-	if (kindOf(intent) !== 'composition') edytor.composition.occurred(intent);
-	const drop = () => reuse && edytor.attempts.close(reuse);
+	if (kindOf(intent) !== 'composition') composition.occurred(intent);
+	const drop = () => reuse && attempts.close(reuse);
 	if (targetless(edytor, intent)) {
 		drop();
-		edytor.dispatcher.record({ operation: occ.inputType, status: 'refused' });
+		dispatcher.record({ operation: occ.inputType, status: 'refused' });
 		edytor.projector.parked();
 		if (occ.cancelable || !event) return event?.preventDefault();
 		if (kindOf(occ.inputType) === 'composition') return;
-		const a = edytor.attempts.admit(attemptOf(edytor, occ, key?.inputType), 'model');
+		const a = attempts.admit(attemptOf(edytor, occ, key?.inputType), 'model');
 		a.phase = 'failed';
-		return edytor.attempts.drift(a, 'refresh', REPAIR_MS);
+		return attempts.drift(a, 'refresh', REPAIR_MS);
 	}
 	const attempt = reuse ? reproject(edytor, reuse) : attemptOf(edytor, occ, key?.inputType);
 	if (!reuse && declared && declares(edytor, attempt, declared))
@@ -272,8 +270,8 @@ const occur = (
 		return drop();
 	const native = nativeOf(edytor, attempt);
 	if (!Array.isArray(native)) {
-		edytor.dispatcher.cut(attempt.inputType);
-		edytor.attempts.admit(attempt, 'browser', native);
+		dispatcher.cut(attempt.inputType);
+		attempts.admit(attempt, 'browser', native);
 		if (
 			isAndroidChromeBrowser() &&
 			attempt.inputType === 'deleteContentBackward' &&
@@ -285,54 +283,48 @@ const occur = (
 					attempt.phase === 'applied' ||
 					attempt.phase === 'failed' ||
 					!text.isInDocument ||
-					!sameValue(edytor.selection.value, attempt.target) ||
+					!sameValue(selection.value, attempt.target) ||
 					readDomText(text) !== text.stringContent
 				)
 					return;
 				attempt.phase = 'applied';
-				edytor.attempts.drift(attempt, 'refresh', 0);
+				attempts.drift(attempt, 'refresh', 0);
 				deleteInText(edytor, text, attempt.yStart, true, false);
 			}, REPAIR_MS);
 		}
 		return;
 	}
-	if (!edytor.dispatcher.permits()) {
+	if (!dispatcher.permits()) {
 		event?.preventDefault();
 		return drop();
 	}
-	if (!reuse) edytor.attempts.admit(attempt, 'model');
+	if (!reuse) attempts.admit(attempt, 'model');
 	return perform(edytor, attempt, offered, native);
 };
 
-/** The keydown's attempt this occurrence confirms, and the chord it offered the bindings. */
 const keyed = (edytor: Edytor) => {
 	const offered = edytor.keymap.offered;
 	edytor.keymap.offered = null;
 	return [edytor.attempts.confirm(), offered] as const;
 };
 
-/** An occurrence with no `beforeinput` of its own (paste, drop, a line break found in the DOM). */
 export const runOccurrence = (edytor: Edytor, occurrence: Occurrence) =>
 	occur(edytor, occurrence, ...keyed(edytor));
 
-/**
- * A keydown whose intent some engines never announce (structural keys): an
- * attempt at the keydown's anchored target, run at the missing-`beforeinput`
- * deadline unless a `beforeinput` of the same occurrence confirms it first.
- */
 export const admitKeyAttempt = (edytor: Edytor, inputType: string, data?: string) => {
-	const attempt = edytor.attempts.admit(
+	const { attempts, selection } = edytor;
+	const attempt = attempts.admit(
 		attemptOf(edytor, { inputType, cancelable: false, data }, inputType),
 		'model'
 	);
-	edytor.attempts.drift(attempt, 'refresh', 50);
+	attempts.drift(attempt, 'refresh', 50);
 	setTimeout(async () => {
-		if (edytor.attempts.key !== attempt) return;
-		edytor.attempts.arm(attempt, REPAIR_MS);
-		edytor.selection.select(attempt.target);
-		if (!edytor.selection.projection.start) return edytor.attempts.close(attempt);
-		if (edytor.attempts.key !== attempt) return;
-		edytor.attempts.ran = attempt.inputType;
+		if (attempts.key !== attempt) return;
+		attempts.arm(attempt, REPAIR_MS);
+		selection.select(attempt.target);
+		if (!selection.projection.start) return attempts.close(attempt);
+		if (attempts.key !== attempt) return;
+		attempts.ran = attempt.inputType;
 		await edytor.userInput(() =>
 			occur(
 				edytor,

@@ -12,7 +12,7 @@
 		type Segment
 	} from '$lib/surface/cells.js';
 	import type { ContentRun } from '$lib/crdt/index.js';
-	import { jsonContentToItems } from '$lib/utils/json.js';
+	import type { Suggestion } from '$lib/session/suggestions.svelte.js';
 	import RenderText from './Text.svelte';
 	import RenderInlineBlock from './InlineBlock.svelte';
 
@@ -69,7 +69,7 @@
 		| { key: string; kind: 'text'; part: Segment; ordinal: number }
 		| { key: string; kind: 'rest'; deltas: readonly RenderDelta[] }
 		| { key: string; kind: 'atom'; part: AtomPart }
-		| { key: string; kind: 'ghost'; parts: readonly Part[] };
+		| { key: string; kind: 'ghost'; suggestion: Suggestion };
 	const entries = $derived.by(() => {
 		const list: Entry[] = [];
 		let ordinal = 0;
@@ -84,36 +84,14 @@
 			if (rest.length) list.push({ key: `r:${part.key}`, kind: 'rest', deltas: rest });
 		}
 		if (!preview)
-			edytor.suggestions.at(id).end.forEach((s, index) =>
-				list.push({
-					key: `g:${index}`,
-					kind: 'ghost',
-					parts: partsOf(jsonContentToItems(s.content[0]?.content ?? [], false, () => s.id))
-				})
+			edytor.suggestions.at(id).end.forEach((suggestion, index) =>
+				list.push({ key: `g:${index}`, kind: 'ghost', suggestion })
 			);
 		return list;
 	});
 </script>
 
 <!--
--->{#snippet session(
-	parts: readonly Part[]
-)}<!--
-	-->{#each parts as part, index (index)}<!--
-		-->{#if part.kind === 'text'}<!--
---><RenderText
-				text={undefined}
-				deltas={ghost(part)}
-				newline={part.text.endsWith('\n')}
-			/><!--
-		-->{:else if rendersAtom(part)}<!--
---><RenderInlineBlock
-				block={undefined}
-				{part}
-			/><!--
-		-->{/if}<!--
-	-->{/each}<!--
--->{/snippet}<!--
 -->{#key epoch}<RenderText
 		text={firstText}
 		deltas={preview ? ghost(first) : view(first)}
@@ -142,11 +120,8 @@
 			rest
 		/><!--
 	-->{:else}<!--
-	--><span
-			data-edytor-text-suggestion
-			contentEditable="false"
-			style="user-select: none; pointer-events: none">{@render session(entry.parts)}</span
-		><!--
+		-->{@const Preview = edytor.suggestions.previewComponent}<!--
+		-->{#if Preview}<Preview suggestion={entry.suggestion} blockId={id} />{/if}<!--
 	-->{/if}<!--
 -->{/each}<!--
 -->

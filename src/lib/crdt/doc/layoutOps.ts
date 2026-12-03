@@ -4,9 +4,9 @@ import type { BlockId, BlockSpec } from '../placement/model.js';
 import type { FlowLine } from '../flow.js';
 import { REFUSED, ref } from './plan.js';
 import type { Plan, PlanStep, Prepared } from './types.js';
-import type { OpsHost, LayoutOpsHelpers, LayoutOps } from './ops.js';
+import type { OpsHost, RolePreds, LayoutOpsHelpers, LayoutOps } from './ops.js';
 
-export const layoutOps = (c: OpsHost, h: LayoutOpsHelpers): LayoutOps => {
+export const layoutOps = (c: OpsHost & RolePreds, h: LayoutOpsHelpers): LayoutOps => {
 	const {
 		roles,
 		blockTypeOf,

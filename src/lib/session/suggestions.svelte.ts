@@ -220,8 +220,8 @@ export class Suggestions {
 	 * the list with the shared ones after this view's own.
 	 */
 	shared: ((mine: readonly Suggestion[]) => readonly AnySuggestion[]) | undefined;
-	/** @internal The preview component mounted for block suggestions (`Suggestion.svelte`). */
-	previewComponent?: Component<{ suggestion: Suggestion }>;
+	/** @internal The preview component mounted for suggestions (`Suggestion.svelte`). */
+	previewComponent?: Component<{ suggestion: Suggestion; blockId?: string }>;
 	/** @internal The `data-edytor-suggestion-replaced` mark for block `id`. */
 	replacedMark = (id: BlockId) => replacedMark(this.at(id));
 	/** Every suggestion, view-local and shared, oldest first (reactive). */

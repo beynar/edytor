@@ -66,13 +66,15 @@ export const onPress = (
 	listener: (event: MouseEvent) => void,
 	options?: boolean | AddEventListenerOptions
 ) => {
-	const lone = (e: Event) => isLonePress(edytor, e as MouseEvent) && listener(e as MouseEvent);
-	target.addEventListener('pointerdown', listener as EventListener, options);
-	target.addEventListener('mousedown', lone, options);
-	return () => {
-		target.removeEventListener('pointerdown', listener as EventListener, options);
-		target.removeEventListener('mousedown', lone, options);
-	};
+	const opts = typeof options === 'boolean' ? { capture: options } : options;
+	const a = on(target, 'pointerdown', listener as EventListener, opts);
+	const b = on(
+		target,
+		'mousedown',
+		(e: Event) => isLonePress(edytor, e as MouseEvent) && listener(e as MouseEvent),
+		opts
+	);
+	return () => (a(), b());
 };
 
 export const attachFocus = (edytor: Edytor, node: HTMLElement): (() => void)[] => {
@@ -80,38 +82,38 @@ export const attachFocus = (edytor: Edytor, node: HTMLElement): (() => void)[] =
 	let lastDownAt = -Infinity;
 	let compat = false;
 	const doc = node.ownerDocument;
-	const { pointer } = edytor.selection;
+	const { selection, projector, composition, overlay } = edytor;
+	const { pointer } = selection;
 
 	const onDocPress = (e: MouseEvent) => {
 		edytor.markUserGesture();
-		edytor.lastUserGestureOutsideEditor = Boolean(
-			e.target instanceof Node && !edytor.node?.contains(e.target)
-		);
 		const { target } = e;
+		const isNode = target instanceof Node;
+		edytor.lastUserGestureOutsideEditor = isNode && !edytor.node?.contains(target);
 		if (
-			edytor.selection.value.kind !== 'blocks' ||
-			!(target instanceof Node) ||
+			selection.value.kind !== 'blocks' ||
+			!isNode ||
 			edytor.node?.contains(target) ||
-			edytor.overlay.layer?.contains(target) ||
+			overlay.layer?.contains(target) ||
 			e.shiftKey ||
 			e.metaKey ||
 			e.ctrlKey
 		)
 			return;
 		const el = target instanceof Element ? target : target.parentElement;
-		if (!el?.closest('[data-edytor-keep-selection]')) edytor.selection.commit(noSelection);
+		if (!el?.closest('[data-edytor-keep-selection]')) selection.commit(noSelection);
 	};
 	const placing = (e: MouseEvent) => {
 		if (pointer.ownPress(e)) return void (pointer.claimed = false);
 		if (!pointer.marginPress(e) && !pointer.belowPress(e)) pointer.chromePress(e);
 	};
 	const inside = (e: MouseEvent) => {
-		edytor.composition.abandon();
+		composition.abandon();
 		lastDownAt = e.timeStamp;
 		if (pointer.claimed || pointer.ownPress(e)) return;
-		edytor.projector.pressed();
+		projector.pressed();
 		pointer.capture(e);
-		edytor.selection.clearInlineBlockSelection();
+		selection.clearInlineBlockSelection();
 		pointer.collapseBlocksAt(e);
 	};
 
@@ -146,52 +148,43 @@ export const attachFocus = (edytor: Edytor, node: HTMLElement): (() => void)[] =
 			{ capture: true }
 		),
 		onPress(edytor, node, inside),
-		on(node, 'pointerup', (e: PointerEvent) => {
-			edytor.markUserGesture();
-			pointer.restoreAtomRange(e);
-		}),
-		on(doc, 'pointerup', () => {
-			edytor.markUserGesture();
-			pointer.release();
-		}),
-		on(doc, 'pointercancel', () => pointer.release()),
+		on(node, 'pointerup', (e: PointerEvent) => (edytor.markUserGesture(), pointer.restoreAtomRange(e))),
+		on(doc, 'pointerup', () => (edytor.markUserGesture(), pointer.release())),
+		on(doc, 'pointercancel', pointer.release),
 		on(doc, 'pointermove', (e: PointerEvent) => {
-			if (e.buttons === 0 && edytor.selection.dragging) pointer.release();
+			if (e.buttons === 0 && selection.dragging) pointer.release();
 		}),
 		on(node, 'focusin', (e: FocusEvent) => {
 			edytor.lastUserGestureOutsideEditor = false;
 			if (edytor.consumeInternalFocus()) return;
 			const fromInside = e.relatedTarget instanceof Node && node.contains(e.relatedTarget);
-			if (!fromInside) {
-				edytor.markUserGesture();
-				edytor.projector.pressed();
-			}
+			if (!fromInside) (edytor.markUserGesture(), projector.pressed());
 			if (
 				edytor.readonly ||
 				e.target !== node ||
 				fromInside ||
 				e.timeStamp - lastDownAt < 250 ||
-				!edytor.selection.projection.start
+				!selection.projection.start
 			)
 				return;
 			queueMicrotask(() => {
 				if (getActiveElement(node) !== node) return;
 				const dom = getDomSelectionSnapshot(node);
 				const { anchorNode, focusNode } = dom ?? {};
-				const text = anchorNode && edytor.selection.getTextOfNode(anchorNode);
+				const text = anchorNode && selection.getTextOfNode(anchorNode);
 				const own =
 					text &&
 					focusNode &&
 					node.contains(anchorNode) &&
 					node.contains(focusNode) &&
-					edytor.selection.getTextOfNode(focusNode) &&
+					selection.getTextOfNode(focusNode) &&
 					!(
 						dom!.isCollapsed &&
 						text === edytor.root?.firstEditableText &&
 						getYIndex(text, anchorNode, dom!.anchorOffset) === 0
 					);
-				if (own) edytor.selection.applySelectionSnapshot(dom);
-				else edytor.selection.select(edytor.selection.value);
+				if (own) selection.applySelectionSnapshot(dom);
+				else selection.select(selection.value);
 			});
 		}),
 		on(node, 'focusout', (e: FocusEvent) => {
@@ -200,7 +193,7 @@ export const attachFocus = (edytor: Edytor, node: HTMLElement): (() => void)[] =
 				edytor.markUserGesture();
 				edytor.lastUserGestureOutsideEditor = true;
 			}
-			edytor.composition.abandon();
+			composition.abandon();
 			setTimeout(() => !focusIn(node) && selectionIsInside(node) && clearDomSelection(node));
 		}),
 		() => void lonePresses.delete(edytor)

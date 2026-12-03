@@ -15,12 +15,13 @@ import {
 	type ModelView
 } from '../placement/model.js';
 import { DEAD, findAtom, ownedLength } from '../text/model.js';
-import type { DisplayRoles, KindRole, RunView } from '../text/runs.js';
+import type { DisplayRoles, RunView } from '../text/runs.js';
 import { holdsPending } from '../structs.js';
 import { itemIds, previewData, readData, type DataPatch } from '../data.js';
 import { columnIds, listedColumns, unlistedOrder } from '../tables.js';
 import { cloneJsonSafe, type JSONBlock } from '../../utils/json.js';
 import { ref } from './plan.js';
+import { rolePreds } from './ops.js';
 import type { BlockRole, DataTarget, JsonObj, OrderPolicy } from './types.js';
 
 /** What every part of a document facade is built over: one doc, its engine layers, its index and its roles. */
@@ -132,51 +133,13 @@ export const docReads = (c: DocBase) => {
 		return slot.parent === DEAD ? pl : (slot as { parent: BlockId | null; rank: string });
 	};
 
-	const kindOf = (id: BlockId): KindRole | undefined => {
-		const t = blockTypeOf(id);
-		return t === undefined ? undefined : roles.of(t);
-	};
-	const isVoid = (id: BlockId): boolean => kindOf(id)?.childless === true;
-	const isIsland = (id: BlockId): boolean => kindOf(id)?.island === true;
-	const isLines = (id: BlockId): boolean => kindOf(id)?.line !== undefined;
+	const rp = rolePreds(roles, blockTypeOf, positionOf, ancestorsOf, childrenIds);
+	const { isIsland, isTable, isTableRow } = rp;
 	const islandOf = (id: BlockId, v: ModelView = view()): BlockId | null =>
 		ancestorsOf(id, v).find(isIsland) ?? null;
 	const insideIsland = (id: BlockId, v?: ModelView): boolean => islandOf(id, v) !== null;
-	const isLine = (id: BlockId): boolean => {
-		const p = positionOf(id)?.parent;
-		return p != null && isLines(p);
-	};
-	const childOf =
-		(kind: (parent: KindRole) => string | undefined) =>
-		(id: BlockId): boolean => {
-			const p = positionOf(id)?.parent;
-			return p != null && blockTypeOf(id) === kind(kindOf(p)!);
-		};
-	const itemKindOf = (id: BlockId): string | undefined => kindOf(id)?.layout;
-	const isLayout = (id: BlockId): boolean => itemKindOf(id) !== undefined;
-	const isLayoutItem = childOf((k) => k?.layout);
-	const holdsLayout = (id: BlockId): boolean => isLayout(id) || childrenIds(id).some(holdsLayout);
 	const insideItem = (id: BlockId, v?: ModelView): boolean =>
-		isLayoutItem(id) || ancestorsOf(id, v).some(isLayoutItem);
-
-	const isTable = (id: BlockId): boolean => kindOf(id)?.table !== undefined;
-	const isRowKind = (type: string | undefined): boolean =>
-		type !== undefined && roles.declared().rows.has(type);
-	const isCellKind = (type: string | undefined): boolean =>
-		type !== undefined && roles.declared().cells.has(type);
-	const isTableRow = childOf((k) => k?.table);
-	const isTableCell = (id: BlockId): boolean => {
-		const row = positionOf(id)?.parent;
-		return row != null && isTableRow(row) && blockTypeOf(id) === kindOf(row)!.child;
-	};
-	const tableOf = (id: BlockId): BlockId | null =>
-		isTable(id)
-			? id
-			: isTableRow(id)
-				? positionOf(id)!.parent
-				: isTableCell(id)
-					? positionOf(positionOf(id)!.parent!)!.parent
-					: null;
+		rp.isLayoutItem(id) || ancestorsOf(id, v).some(rp.isLayoutItem);
 
 	const tableColumns = (table: BlockId): { id: string; width?: number }[] | null => {
 		const data = blockDataOf(table);
@@ -263,24 +226,10 @@ export const docReads = (c: DocBase) => {
 		pathOf,
 		ancestorsOf,
 		slotOf,
-		kindOf,
-		isVoid,
-		isIsland,
-		isLines,
+		...rp,
 		islandOf,
 		insideIsland,
-		isLine,
-		itemKindOf,
-		isLayout,
-		isLayoutItem,
-		holdsLayout,
 		insideItem,
-		isTable,
-		isRowKind,
-		isCellKind,
-		isTableRow,
-		isTableCell,
-		tableOf,
 		tableColumns,
 		tableGrid,
 		order,

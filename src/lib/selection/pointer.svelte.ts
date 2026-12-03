@@ -108,6 +108,8 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 		held = false;
 		selection.applySelectionSnapshot(getDomSelectionSnapshot(node));
 	};
+	const closest = (target: Node | null, sel: string) =>
+		(target instanceof Element ? target : target?.parentElement)?.closest<HTMLElement>(sel) ?? null;
 	const chromeBlock = (node: Node | null) => {
 		const b = editableBoundary(node, selection.edytor.node);
 		if (!b || b.editable) return null;
@@ -213,10 +215,7 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 		},
 		chromePress(e: MouseEvent) {
 			const target = e.target instanceof Node ? e.target : null;
-			const atomEl =
-				target instanceof Element
-					? target.closest<HTMLElement>('[data-edytor-inline-block]')
-					: target?.parentElement?.closest<HTMLElement>('[data-edytor-inline-block]');
+			const atomEl = closest(target, '[data-edytor-inline-block]');
 			const atom = atomEl && selection.edytor.surface.handleOf(atomEl, 'atom');
 			if (atom && atomEl) {
 				if (e.button !== 0) return;
@@ -276,11 +275,7 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 		placeAt,
 		capture(e: MouseEvent) {
 			if (e.button !== 0) return ((dragStart = null), (clickDown = null));
-			const target = e.target instanceof Node ? e.target : null;
-			const textEl =
-				target instanceof Element
-					? target.closest('[data-edytor-text]')
-					: target?.parentElement?.closest('[data-edytor-text]');
+			const textEl = closest(e.target instanceof Node ? e.target : null, '[data-edytor-text]');
 			const text = textEl && selection.edytor.surface.handleOf(textEl, 'text');
 			clickDown = !e.shiftKey && (e as PointerEvent).pointerType !== 'touch' && text ? { x: e.clientX, y: e.clientY, text } : null;
 			dragStart = pointAt(e.clientX, e.clientY);

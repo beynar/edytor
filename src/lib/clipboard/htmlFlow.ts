@@ -48,24 +48,16 @@ const EMOJI_ALT =
 const GENERIC = /^(div|span)$/;
 
 const sizeOf = (img: HTMLElement, side: 'width' | 'height') => {
-	const m = /^\s*(\d+(?:\.\d+)?)\s*(px)?\s*$/.exec(
+	const m = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/.exec(
 		img.getAttribute(side) ?? img.style.getPropertyValue(side)
 	);
-	return m ? Number(m[1]) : undefined;
+	return m ? +m[1]! : undefined;
 };
-/**
- * An inline glyph image (`flow.html.glyph`): an emoji drawn as an image (an
- * emoji-only alt, an `emoji` class or `data-emoji`, as X, Gmail, Slack and
- * WordPress write them), or an image no larger than a glyph (an icon, an
- * email's tracking pixel). It is text, its `alt`, never a block.
- */
 const isGlyph = (node: Node): boolean => {
 	if (!isElement(node) || node.localName !== 'img') return false;
 	const alt = node.getAttribute('alt')?.trim() ?? '';
 	if (
-		(alt &&
-			EMOJI_ALT.test(alt) &&
-			/[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(alt)) ||
+		(alt && EMOJI_ALT.test(alt) && /[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(alt)) ||
 		/emoji/i.test(node.className) ||
 		node.hasAttribute('data-emoji')
 	)
@@ -74,21 +66,14 @@ const isGlyph = (node: Node): boolean => {
 	return sides.length > 0 && sides.every((n) => n <= 32);
 };
 
-/**
- * The tag a kind writes for `data`: its export form's first tag, else its
- * element's, else its content element's. A generic one (`div`, `span`) is
- * none: an export form written as one (a callout's `<div data-edytor-callout>`)
- * is found by its `parse` hook only.
- */
-export const tagOf = (type: string, kind: BlockForms, data: Values) => {
-	const { html, element, contentElement } = kind;
+export const tagOf = (type: string, { html, element, contentElement }: BlockForms, data: Values) => {
 	if (typeof html === 'string') return html;
 	if (html) {
 		try {
 			const tag = /^<([a-z][\w-]*)/i.exec(html({ type, data }, '', ''))?.[1]?.toLowerCase();
 			return tag && !GENERIC.test(tag) ? tag : undefined;
 		} catch {
-			return undefined;
+			return;
 		}
 	}
 	for (const d of [element, contentElement]) {
@@ -96,7 +81,6 @@ export const tagOf = (type: string, kind: BlockForms, data: Values) => {
 		const tag = typeof f === 'string' ? f : f?.tag;
 		if (tag && !GENERIC.test(tag)) return tag;
 	}
-	return undefined;
 };
 
 /**

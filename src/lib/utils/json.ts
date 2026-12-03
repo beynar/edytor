@@ -211,36 +211,31 @@ export const cloneJson = <T>(value: T): T => {
  * Every replica projects the same stored value to the same result, so
  * reads stay convergent even though the stored payload itself was hostile.
  */
+const DROP = {};
+const isPlain = (o: object) => {
+	const p = Object.getPrototypeOf(o);
+	return p === Object.prototype || p === null;
+};
+
 export const cloneJsonSafe = <T>(value: T): T => {
 	if (DEV) warnJsonBoundary('cloneJsonSafe', value);
-	const DROP: unique symbol = Symbol('json-boundary-drop');
 	const norm = (v: unknown, seen: Set<unknown>): unknown => {
 		const t = typeof v;
 		if (t === 'string' || t === 'boolean' || v === null) return v;
 		if (t === 'number') return Number.isFinite(v as number) ? v : null;
 		if (t === 'bigint') {
 			const n = Number(v);
-			return Number.isSafeInteger(n) ? n : (v as bigint).toString();
+			return Number.isSafeInteger(n) ? n : `${v}`;
 		}
-		// undefined / function / symbol — dropped like `JSON.stringify`.
-		if (t !== 'object') return DROP;
-		if (seen.has(v)) return DROP;
+		if (t !== 'object' || seen.has(v)) return DROP;
 		seen.add(v);
 		try {
-			// `stringify` honors `toJSON` on any object before walking props.
 			const toJSON = (v as { toJSON?: unknown }).toJSON;
 			if (typeof toJSON === 'function') {
 				const w = (toJSON as (key: string) => unknown).call(v, '');
 				if (w !== v) return norm(w, seen);
 			}
-			if (Array.isArray(v)) {
-				const out: unknown[] = new Array(v.length);
-				for (let i = 0; i < v.length; i++) {
-					const n = norm(v[i], seen);
-					out[i] = n === DROP ? null : n;
-				}
-				return out;
-			}
+			if (Array.isArray(v)) return v.map((x) => { const n = norm(x, seen); return n === DROP ? null : n; });
 			const out: Record<string, unknown> = {};
 			for (const [k, item] of Object.entries(v as Record<string, unknown>)) {
 				const n = norm(item, seen);
@@ -248,8 +243,6 @@ export const cloneJsonSafe = <T>(value: T): T => {
 			}
 			return out;
 		} catch {
-			// Hostile object — throwing getter/toJSON/revoked proxy. The
-			// value cannot serialize; project it as the empty container.
 			return Array.isArray(v) ? [] : {};
 		} finally {
 			seen.delete(v);
@@ -317,15 +310,7 @@ export const jsonEquals = (a: unknown, b: unknown): boolean => {
 		const bb = b as unknown as unknown[];
 		return a.length === bb.length && a.every((x, i) => jsonEquals(x, bb[i]));
 	}
-	// Non-plain-object leaves (Date, engine nodes, class instances — only
-	// reachable via raw/foreign writes) compare false even when both carry
-	// zero enumerable keys: write-suppression must never silence a real
-	// normalization write.
-	const ap = Object.getPrototypeOf(a);
-	const bp = Object.getPrototypeOf(b);
-	if ((ap !== Object.prototype && ap !== null) || (bp !== Object.prototype && bp !== null)) {
-		return false;
-	}
+	if (!isPlain(a) || !isPlain(b)) return false;
 	const keys = (o: Record<string, unknown>) => Object.keys(o).filter((k) => o[k] !== undefined);
 	const ak = keys(a);
 	return ak.length === keys(b).length && ak.every((k) => jsonEquals(a[k], b[k]));
@@ -349,22 +334,22 @@ const toItem = (
 	freshIds = false,
 	mint: (prefix: 'b' | 'i') => string = id
 ): ContentItem => {
-	const s = (v: string) => (wire ? sanitizeWireString(v) : v);
-	const j = <T>(v: T): T => (wire ? sanitizeWireJson(v) : cloneJson(v));
+	const s = wire ? sanitizeWireString : (v: string) => v;
+	const j = wire ? sanitizeWireJson : cloneJson;
 	if ('kind' in part ? part.kind === 'inline' : 'type' in part) {
 		const inline = part as JSONInlineBlock;
 		return {
 			kind: 'inline',
 			id: s(freshIds || !inline.id ? mint('i') : inline.id),
 			type: s(inline.type),
-			...((wire ? inline.data !== undefined : !!inline.data) ? { data: j(inline.data) } : {})
+			...((wire ? inline.data !== undefined : !!inline.data) && { data: j(inline.data) })
 		};
 	}
 	const text = part as JSONText;
 	return {
 		kind: 'text',
 		text: s(text.text),
-		...((wire ? text.marks !== undefined : !!text.marks) ? { marks: j(text.marks) } : {})
+		...((wire ? text.marks !== undefined : !!text.marks) && { marks: j(text.marks) })
 	};
 };
 
@@ -374,14 +359,13 @@ const toSpec = (
 	freshIds = false,
 	mint: (prefix: 'b' | 'i') => string = id
 ): BlockSpec => {
-	const s = (v: string) => (wire ? sanitizeWireString(v) : v);
-	const j = <T>(v: T): T => (wire ? sanitizeWireJson(v) : cloneJson(v));
+	const s = wire ? sanitizeWireString : (v: string) => v;
+	const j = wire ? sanitizeWireJson : cloneJson;
 	const out: BlockSpec = {
 		id: s(freshIds || !block.id ? mint('b') : block.id),
 		type: s(block.type)
 	};
-	if (wire ? block.data !== undefined : !!block.data)
-		out.data = j(block.data) as Record<string, unknown>;
+	if (wire ? block.data !== undefined : !!block.data) out.data = j(block.data) as Record<string, unknown>;
 	if (wire ? block.content !== undefined : !!block.content)
 		out.content = block.content!.map((p) => toItem(p, wire, freshIds, mint));
 	if (wire ? block.children !== undefined : !!block.children)

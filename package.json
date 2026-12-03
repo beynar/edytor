@@ -153,8 +153,7 @@
 	"types": "./dist/index.d.ts",
 	"type": "module",
 	"sideEffects": [
-		"**/*.css",
-		"./dist/dnd/vendor/pragmatic/pragmatic-drag-and-drop/**"
+		"**/*.css"
 	],
 	"pnpm": {
 		"peerDependencyRules": {

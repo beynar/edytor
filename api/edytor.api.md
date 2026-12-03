@@ -41,8 +41,8 @@ export type AnchorAffinity = 'left' | 'right';
 ```ts
 // session/announcer.svelte.d.ts
 export type Announcer = {
-    readonly message: string;
-    readonly serial: number;
+    message: string;
+    serial: number;
     say: (message: string) => void;
     what: (blocks: readonly Block[]) => string;
     moved: (request: BlockMoveRequest, moved: readonly Block[]) => void;

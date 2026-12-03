@@ -60,7 +60,6 @@ let count = 0;
 let offWin: (() => void) | null = null;
 
 const onStart = (event: DragEvent) => {
-	dndState.localDrag = true;
 	if (event.defaultPrevented || dndState.active) return;
 	let cur: Element | null =
 		event.target instanceof Element
@@ -69,18 +68,43 @@ const onStart = (event: DragEvent) => {
 				? event.target.parentElement
 				: null;
 	let entry: DraggableArgs | undefined;
-	while (cur && !(entry = draggables.get(cur))) cur = cur.parentElement;
+	while (cur) {
+		if ((entry = draggables.get(cur))) break;
+		if (
+			(cur instanceof HTMLAnchorElement && cur.hasAttribute('href')) ||
+			cur instanceof HTMLImageElement ||
+			cur.getAttribute('draggable') === 'true'
+		)
+			return;
+		cur = cur.parentElement;
+	}
 	if (!entry) return;
 	const fb = { element: entry.element, input: inputOf(event) };
 	if (entry.canDrag && !entry.canDrag(fb)) return event.preventDefault();
+	dndState.localDrag = true;
 	const data = entry.getInitialData?.(fb) ?? {};
-	if (event.dataTransfer)
+	const dt = event.dataTransfer;
+	if (dt) {
 		for (const [k, v] of Object.entries(entry.getInitialDataForExternal?.(fb) ?? {}))
 			try {
-				event.dataTransfer.setData(k, v);
+				dt.setData(k, v);
 			} catch {
 				/* ignore */
 			}
+		try {
+			const types = Array.from(dt.types ?? []);
+			if (
+				typeof navigator !== 'undefined' &&
+				/Android/i.test(navigator.userAgent) &&
+				!types.includes('text/plain') &&
+				!types.includes('text/uri-list')
+			)
+				dt.setData('text/plain', ' ');
+			dt.setData('application/vnd.edytor.drag', '');
+		} catch {
+			/* ignore */
+		}
+	}
 	startLifecycle({
 		event,
 		source: { element: entry.element, data },
@@ -97,11 +121,14 @@ export const draggable = (args: DraggableArgs) => {
 	const prev = el.getAttribute('draggable');
 	el.setAttribute('draggable', 'true');
 	draggables.set(el, args);
-	if (count++ === 0)
-		offWin = onWin([
-			['dragstart', onStart],
-			['dragend', () => (dndState.localDrag = false)]
-		]);
+	if (count++ === 0) {
+		const offDoc = onWin([['dragstart', onStart]], false, document);
+		const offEnd = onWin([['dragend', () => (dndState.localDrag = false)]]);
+		offWin = () => {
+			offDoc();
+			offEnd();
+		};
+	}
 	let done = false;
 	return () => {
 		if (done) return;

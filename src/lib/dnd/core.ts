@@ -32,10 +32,17 @@ export type DropTargetArgs<S> = {
 
 export const inputOf = (e: MouseEvent): DragInput => ({ clientX: e.clientX, clientY: e.clientY });
 
-export const onWin = (evs: [string, (e: DragEvent) => void][], capture = false): (() => void) => {
-	for (const [t, fn] of evs) window.addEventListener(t, fn as EventListener, capture);
+export const isOutsideWindow = (rt: EventTarget | null): boolean =>
+	!(rt instanceof Node) || rt instanceof HTMLIFrameElement || rt.ownerDocument !== document;
+
+export const onWin = (
+	evs: [string, (e: any) => void][],
+	capture = false,
+	target: EventTarget = window
+): (() => void) => {
+	for (const [t, fn] of evs) target.addEventListener(t, fn as EventListener, capture);
 	return () => {
-		for (const [t, fn] of evs) window.removeEventListener(t, fn as EventListener, capture);
+		for (const [t, fn] of evs) target.removeEventListener(t, fn as EventListener, capture);
 	};
 };
 
@@ -45,6 +52,7 @@ export const dndState = {
 	source: null as unknown,
 	onBegin: new Set<() => void>(),
 	onMove: new Set<(input: DragInput) => void>(),
+	onLeave: new Set<() => void>(),
 	onEnd: new Set<() => void>()
 };
 
@@ -146,7 +154,10 @@ export const startLifecycle = <S>({
 		input,
 		dropTargets: isExternal ? [] : targets.over(source, event.target, input, [])
 	};
-	let prev: DropTargetRecord[] = [];
+	let prev: DropTargetRecord[] = cur.dropTargets;
+	let enterCount = isExternal ? 1 : 0;
+	let moveCount = 0;
+	let ended = false;
 	const setEff = (e: DragEvent, dts: DropTargetRecord[]) => {
 		if (dts[0] && e.dataTransfer) e.dataTransfer.dropEffect = targets.eff;
 	};
@@ -197,6 +208,8 @@ export const startLifecycle = <S>({
 	};
 
 	const finish = (dropSource: S | undefined, cancelled: boolean) => {
+		if (ended) return;
+		ended = true;
 		cancelDrag();
 		flushStart();
 		if (cancelled && cur.dropTargets.length) update({ input: cur.input, dropTargets: [] });
@@ -213,29 +226,42 @@ export const startLifecycle = <S>({
 		[
 			[
 				'dragover',
-				(e) => {
+				(e: DragEvent) => {
 					onUpdate(e);
 					if (!dragFrame)
 						dragFrame = requestAnimationFrame(() => {
 							dragFrame = 0;
+							if (ended) return;
 							flushStart();
 							targets.notify(1, source, cur, prev);
 							prev = cur.dropTargets;
 						});
 				}
 			],
-			['dragenter', onUpdate],
+			[
+				'dragenter',
+				(e: DragEvent) => {
+					enterCount++;
+					onUpdate(e);
+				}
+			],
 			[
 				'dragleave',
-				(e) => {
-					if (e.relatedTarget instanceof Node) return;
+				(e: DragEvent) => {
+					if (enterCount > 0) enterCount--;
+					const rt = e.relatedTarget;
+					if (rt instanceof Node) {
+						if (!(rt instanceof HTMLIFrameElement) && rt.ownerDocument === document) return;
+						enterCount = 0;
+					} else if (enterCount > 0) return;
 					update({ input: cur.input, dropTargets: [] });
+					for (const fn of [...dndState.onLeave]) fn();
 					if (isExternal) finish(undefined, true);
 				}
 			],
 			[
 				'drop',
-				(e) => {
+				(e: DragEvent) => {
 					cur = { dropTargets: cur.dropTargets, input: inputOf(e) };
 					if (!cur.dropTargets.length) return finish(undefined, true);
 					e.preventDefault();
@@ -245,9 +271,16 @@ export const startLifecycle = <S>({
 			],
 			[
 				'dragend',
-				(e) => {
+				(e: DragEvent) => {
 					cur = { dropTargets: cur.dropTargets, input: inputOf(e) };
 					finish(undefined, true);
+				}
+			],
+			['pointerdown', () => finish(undefined, true)],
+			[
+				'pointermove',
+				() => {
+					if (++moveCount > 20) finish(undefined, true);
 				}
 			]
 		],
@@ -259,21 +292,25 @@ export const startLifecycle = <S>({
 		location: { current: cur },
 		nativeSetDragImage: event.dataTransfer?.setDragImage?.bind(event.dataTransfer) ?? null
 	});
+	if (isExternal) onUpdate(event);
 };
 
-// Edge auto-scroll during drag: smooth quadratic ramp, innermost scroller first.
+// Edge auto-scroll during drag: smooth quadratic + time ramp, frame-rate independent,
+// innermost scroller first per axis, bounded to the scroller's box.
 const EDGE = 64;
-const axisStep = (p: number, a: number, b: number) =>
-	p >= a && p < a + EDGE
-		? -Math.ceil(((a + EDGE - p) / EDGE) ** 2 * 20)
-		: p <= b && p > b - EDGE
-			? Math.ceil(((p - (b - EDGE)) / EDGE) ** 2 * 20)
-			: 0;
+const axisStep = (p: number, a: number, b: number, dt: number, ramp: number) => {
+	const d = p >= a && p < a + EDGE ? -(a + EDGE - p) : p <= b && p > b - EDGE ? p - (b - EDGE) : 0;
+	return d
+		? Math.sign(d) * Math.max(1, Math.round((Math.abs(d) / EDGE) ** 2 * 1.2 * dt * ramp))
+		: 0;
+};
 
 type ScrollEntry = { target: Element | null; canScroll: () => boolean };
 const scrollers = new Set<ScrollEntry>();
 let scrollPointer: DragInput | null = null;
 let scrollFrame = 0;
+let scrollLast = 0;
+let scrollStart = 0;
 
 const stopScroll = () => {
 	if (scrollFrame) {
@@ -281,25 +318,45 @@ const stopScroll = () => {
 		scrollFrame = 0;
 	}
 	scrollPointer = null;
+	scrollLast = scrollStart = 0;
 };
 
-const scrollTick = () => {
+const scrollTick = (now: number) => {
 	scrollFrame = 0;
 	if (!scrollPointer || !scrollers.size) return;
+	const dt = scrollLast ? Math.min(50, Math.max(1, now - scrollLast)) : 16;
+	scrollLast = now;
+	const ramp = scrollStart ? Math.min(1, 0.25 + (now - scrollStart) / 400) : 0.25;
 	const { clientX: x, clientY: y } = scrollPointer;
-	for (const { target: el, canScroll } of [...scrollers].reverse()) {
+	const ordered = [...scrollers].sort((a, b) =>
+		!a.target
+			? 1
+			: !b.target
+				? -1
+				: a.target.contains(b.target)
+					? 1
+					: b.target.contains(a.target)
+						? -1
+						: 0
+	);
+	let sxDone = false;
+	let syDone = false;
+	for (const { target: el, canScroll } of ordered) {
+		if (sxDone && syDone) break;
 		if (!canScroll()) continue;
 		const r = el
 			? rect(el)
 			: { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-		const dx = axisStep(x, r.left, r.right);
-		const dy = axisStep(y, r.top, r.bottom);
+		if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+		const dx = sxDone ? 0 : axisStep(x, r.left, r.right, dt, ramp);
+		const dy = syDone ? 0 : axisStep(y, r.top, r.bottom, dt, ramp);
 		if (!dx && !dy) continue;
 		if (el) {
 			const bx = el.scrollLeft;
 			const by = el.scrollTop;
 			el.scrollBy?.(dx, dy);
-			if (el.scrollLeft !== bx || el.scrollTop !== by) break;
+			if (dx && el.scrollLeft !== bx) sxDone = true;
+			if (dy && el.scrollTop !== by) syDone = true;
 		} else {
 			const de = document.documentElement;
 			const sx =
@@ -314,10 +371,12 @@ const scrollTick = () => {
 					: 0;
 			if (sx || sy) {
 				window.scrollBy?.(sx, sy);
-				break;
+				if (sx) sxDone = true;
+				if (sy) syDone = true;
 			}
 		}
 	}
+	scrollStart = sxDone || syDone ? scrollStart || now : 0;
 	scrollFrame = requestAnimationFrame(scrollTick);
 };
 
@@ -325,11 +384,12 @@ dndState.onMove.add((inp) => {
 	scrollPointer = inp;
 	if (scrollers.size && !scrollFrame) scrollFrame = requestAnimationFrame(scrollTick);
 });
+dndState.onLeave.add(stopScroll);
 dndState.onEnd.add(stopScroll);
 
-/** Register the window and every scrolling ancestor of `root` for edge auto-scroll during a drag. */
+/** Register every scrolling ancestor of `root` and the window for edge auto-scroll during a drag. */
 export const autoScrollFor = (root: HTMLElement, canScroll: () => boolean): (() => void) => {
-	const entries: ScrollEntry[] = [{ target: null, canScroll }];
+	const entries: ScrollEntry[] = [];
 	const { body, documentElement } = root.ownerDocument;
 	for (
 		let el: Element | null = root;
@@ -337,9 +397,10 @@ export const autoScrollFor = (root: HTMLElement, canScroll: () => boolean): (() 
 		el = el.parentElement
 	) {
 		const s = styleOf(el);
-		if (s && /auto|scroll|overlay/.test(`${s.overflowX} ${s.overflowY}`))
+		if (s && /auto|scroll|overlay/.test(`${s.overflow} ${s.overflowX} ${s.overflowY}`))
 			entries.push({ target: el, canScroll });
 	}
+	entries.push({ target: null, canScroll });
 	for (const e of entries) scrollers.add(e);
 	return () => {
 		for (const e of entries) scrollers.delete(e);

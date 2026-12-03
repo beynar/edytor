@@ -23,8 +23,8 @@ const MOVED = {
 } as const;
 
 export type Announcer = {
-	readonly message: string;
-	readonly serial: number;
+	message: string;
+	serial: number;
 	say: (message: string) => void;
 	what: (blocks: readonly Block[]) => string;
 	moved: (request: BlockMoveRequest, moved: readonly Block[]) => void;
@@ -44,8 +44,14 @@ export const createAnnouncer = (edytor: Edytor): Announcer => {
 		get message() {
 			return message;
 		},
+		set message(v: string) {
+			message = v;
+		},
 		get serial() {
 			return serial;
+		},
+		set serial(v: number) {
+			serial = v;
 		},
 		say,
 		what,

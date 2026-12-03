@@ -1,6 +1,7 @@
 import {
 	autoScrollFor,
 	dndState,
+	isOutsideWindow,
 	makeDropTargets,
 	onWin,
 	startLifecycle,
@@ -19,7 +20,7 @@ let offCap: (() => void) | null = null;
 
 const onEnter = (event: DragEvent) => {
 	if (dndState.localDrag || dndState.active || !event.dataTransfer) return;
-	if (event.relatedTarget instanceof Node) return;
+	if (!isOutsideWindow(event.relatedTarget)) return;
 	const types = Array.from(event.dataTransfer.types ?? []);
 	if (!types.length) return;
 	const locked: ExternalDragPayload = {
@@ -45,12 +46,21 @@ export const dropTargetForExternal = (args: DropTargetArgs<ExternalDragPayload>)
 	if (count++ === 0) {
 		offCap = onWin(
 			[
-				['dragstart', () => (dndState.localDrag = true)],
-				['dragend', () => (dndState.localDrag = false)]
+				['dragend', () => (dndState.localDrag = false)],
+				['drop', () => (dndState.localDrag = false)],
+				['pointerdown', () => (dndState.localDrag = false)]
 			],
 			true
 		);
-		offWin = onWin([['dragenter', onEnter]]);
+		offWin = onWin([
+			[
+				'dragstart',
+				(e: DragEvent) => {
+					if (!e.defaultPrevented) dndState.localDrag = true;
+				}
+			],
+			['dragenter', onEnter]
+		]);
 	}
 	const off = targets.register(args);
 	let done = false;

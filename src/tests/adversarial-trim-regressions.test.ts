@@ -6,6 +6,8 @@ import { applyDataPatches } from '$lib/utils/dataPatch.js';
 import { readAwarenessEntries } from '$lib/crdt/protocols/awareness.js';
 import { createEncoder, toUint8Array, writeVarUint, writeVarUint8Array } from '$lib/crdt/bin.js';
 import { localTableExt } from '$lib/crdt/doc/tableOps.js';
+import { blockDir } from '$lib/surface/attributes.js';
+import { createAnnouncer } from '$lib/session/announcer.svelte.js';
 import type { JSONBlock } from '$lib/utils/json.js';
 
 const para = (id: string, text = id, children?: JSONBlock[]): JSONBlock => ({
@@ -259,5 +261,39 @@ describe('adversarial review regressions (Fable 5.2 & Sol 6.2)', () => {
 		expect(local.facade.toJSON()).toEqual(crdt.facade.toJSON());
 		local.destroy();
 		crdt.destroy();
+	});
+
+	it('grouped local undo handles Object.prototype keys like toString cleanly', () => {
+		const doc = createLocalDocument();
+		doc.sync({ children: [para('a')] });
+		// Two patches within the same capture window (grouped into one undo step)
+		doc.transact(() => {
+			doc.facade.patchData('a', [{ path: ['alt'], value: 'v1' }]);
+		}, doc.transaction);
+		doc.transact(() => {
+			doc.facade.patchData('a', [{ path: ['toString'], value: 'custom' }]);
+		}, doc.transaction);
+		expect(doc.facade.blockDataOf('a')).toEqual({ alt: 'v1', toString: 'custom' });
+		doc.history.undo();
+		expect(doc.facade.blockDataOf('a')).toEqual({});
+		expect(Object.hasOwn(doc.facade.blockDataOf('a'), 'toString')).toBe(false);
+		doc.destroy();
+	});
+
+	it('blockDir preserves exact Unicode RTL script classification', () => {
+		expect(blockDir('\u{1EE00}')).toBe('rtl'); // Arabic Mathematical Alef
+		expect(blockDir('\u{10EC2}')).toBe('rtl'); // Arabic Extended-C letter
+		expect(blockDir('\u0640')).toBe('ltr'); // Arabic Tatweel (Script=Common, matches master)
+		expect(blockDir('שלום')).toBe('rtl');
+		expect(blockDir('hello')).toBe('ltr');
+		expect(blockDir('12345')).toBeNull();
+	});
+
+	it('Announcer message and serial remain writable', () => {
+		const announcer = createAnnouncer({} as never);
+		announcer.message = 'Moved up';
+		announcer.serial = 42;
+		expect(announcer.message).toBe('Moved up');
+		expect(announcer.serial).toBe(42);
 	});
 });

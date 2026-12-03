@@ -1,3 +1,4 @@
+import { DEV } from 'esm-env';
 import { mount, unmount } from 'svelte';
 import type { ChangePayload, Plugin } from '$lib/plugins.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
@@ -429,7 +430,13 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 export type SharedSuggestionsController = ReturnType<typeof createSharedSuggestionsController>;
 
 export const createSharedSuggestionsPlugin = (): Plugin => (edytor) => {
-	if (!(edytor.facade as { part?: unknown }).part) return {};
+	if (!(edytor.facade as { part?: unknown }).part) {
+		if (DEV)
+			console.warn(
+				'createSharedSuggestionsPlugin() requires a collaborative CRDT document: pass document={createDocument()} or render <CollaborativeEdytor>.'
+			);
+		return {};
+	}
 	const mountRanges = installSuggestions(edytor);
 	const shared = createSharedSuggestionsController(edytor);
 	controllers.set(edytor, shared);

@@ -875,7 +875,8 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 				(dst as Record<string, unknown>)[k] = src[k];
 		if (src.d !== undefined) {
 			dst.d ??= {};
-			for (const [k, v] of Object.entries(src.d)) if (!keep || !(k in dst.d)) dst.d[k] = v;
+			for (const [k, v] of Object.entries(src.d))
+				if (!keep || !Object.hasOwn(dst.d, k)) dst.d[k] = v;
 		}
 	};
 

@@ -21,7 +21,7 @@ const LONGHANDS: Record<string, readonly string[]> = {
 };
 const STRONG = /[\p{L}\u200E\u200F]/u;
 const RTL =
-	/[\u0590-\u08FF\u200F\uFB1D-\uFDFF\uFE70-\uFEFF\u{10C80}-\u{10D3F}\u{1E800}-\u{1E95F}]/u;
+	/[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}\p{Script=Mende_Kikakui}\p{Script=Old_Hungarian}\u200F]/u;
 
 export const blockDir = (text: string): 'rtl' | 'ltr' | null => {
 	const s = STRONG.exec(text)?.[0];

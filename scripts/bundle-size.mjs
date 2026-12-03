@@ -59,7 +59,7 @@ const APPS = {
 		createTocPlugin, createEquationPlugin, createMentionPlugin, createPageLinkPlugin, createMarqueePlugin,
 		createEmbedPlugin, createBookmarkPlugin, createFilePlugin, createVideoPlugin, createAudioPlugin,
 		createPagePlugin, createCommentsPlugin, createArrowMovePlugin, createCalloutIconsPlugin,
-		createMediaEmptyPlugin, createImageToolbarPlugin, createSuggestionBarPlugin,
+		createMediaEmptyPlugin, createImageToolbarPlugin, createSuggestionsPlugin, createSuggestionBarPlugin,
 		createSharedSuggestionsPlugin
 	} from 'edytor';
 	const upload = async () => '';
@@ -72,7 +72,7 @@ const APPS = {
 		createVideoPlugin({ upload }), createAudioPlugin({ upload }), createPagePlugin(), createCommentsPlugin({}),
 		createArrowMovePlugin(), createCalloutIconsPlugin(),
 		createMediaEmptyPlugin({ empty }), createImageToolbarPlugin({ toolbar: empty }),
-		createSuggestionBarPlugin({ bar: empty }), createSharedSuggestionsPlugin()
+		createSuggestionsPlugin(), createSuggestionBarPlugin({ bar: empty }), createSharedSuggestionsPlugin()
 	];
 </script>
 {#snippet empty()}{/snippet}

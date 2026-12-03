@@ -6,10 +6,8 @@ import { REFUSED } from '../crdt/doc/plan.js';
 import { id } from '../utils.js';
 import { asBlockSpec } from '../utils/json.js';
 
-/** A virtual paragraph's id (materialized blocks keep theirs): what a peer's caret names. */
 export const isVirtualId = (value: string): boolean => value.startsWith('v_');
 
-/** The document as a view reads it: `virtual()` names the shown virtual paragraph, if any. */
 export type ViewDoc = DocFacade & { virtual: () => BlockId | null };
 
 export const virtualLens = (
@@ -55,37 +53,21 @@ export const virtualLens = (
 		const own = base.prepare[name] as (...args: unknown[]) => Prepared;
 		const fn = (...args: Parameters<EdytorDoc['prepare'][K]>) => when(...args) ?? own(...args);
 		(prepare as Record<string, unknown>)[name] = fn;
-		(lens as unknown as Record<string, unknown>)[name] = (
-			...args: Parameters<EdytorDoc['prepare'][K]>
-		) => base.apply(fn(...args));
+		(lens as unknown as Record<string, unknown>)[name] = (...args: Parameters<EdytorDoc['prepare'][K]>) =>
+			base.apply(fn(...args));
 	};
-	type Rest<K extends keyof EdytorDoc['prepare']> =
-		Parameters<EdytorDoc['prepare'][K]> extends [unknown, ...infer R] ? R : never;
-	const onIt = <K extends keyof EdytorDoc['prepare']>(
-		name: K,
-		when: (...rest: Rest<K>) => Prepared
-	) =>
-		over(name, (b: unknown, ...rest: unknown[]) =>
-			on(b as BlockId) ? (when as (...r: unknown[]) => Prepared)(...rest) : undefined
-		);
+	const onIt = (name: keyof EdytorDoc['prepare'], when: (...rest: any[]) => Prepared) =>
+		over(name, ((b: BlockId, ...rest: any[]) => (on(b) ? when(...rest) : undefined)) as never);
 
-	onIt('insertText', (_o, text, marks) =>
-		text ? create([spec({ content: [{ kind: 'text', text, marks }] })]) : noop()
-	);
-	onIt('insertInline', (_o, atom) =>
-		create([spec({ content: [{ kind: 'inline', ...atom, id: atom.id ?? id('i') }] })])
-	);
-	onIt('splitBlock', (_o, newId, tail) =>
-		create([spec(), { id: newId, type: tail?.type ?? type(), data: tail?.data }])
-	);
+	onIt('insertText', (_o, text, marks) => (text ? create([spec({ content: [{ kind: 'text', text, marks }] })]) : noop()));
+	onIt('insertInline', (_o, atom) => create([spec({ content: [{ kind: 'inline', ...atom, id: atom.id ?? id('i') }] })]));
+	onIt('splitBlock', (_o, newId, tail) => create([spec(), { id: newId, type: tail?.type ?? type(), data: tail?.data }]));
 	onIt('setBlockType', (t) => create([spec({ type: t })]));
 	onIt('patchData', (ops) => {
 		const data = applyPatch({}, ops);
 		return data ? create([spec({ data })]) : REFUSED;
 	});
-	onIt('setBlock', (value) =>
-		create([spec({ ...value, type: value.type ?? type() } as Partial<BlockSpec>)])
-	);
+	onIt('setBlock', (value) => create([spec({ ...value, type: value.type ?? type() })]));
 	over('insertBlocks', (dest, specs) =>
 		specs.length > 0 && dest.parent === null && dest.index > 0 && active()
 			? create([spec(), ...specs.map(asBlockSpec)])
@@ -118,36 +100,36 @@ export const virtualLens = (
 		'deleteBlock'
 	] as const)
 		onIt(name, noop);
-	over('deleteBlocks', (ids) =>
-		ids.some(on) ? prepare.deleteBlocks(ids.filter((i) => !on(i))) : undefined
-	);
+	over('deleteBlocks', (ids) => (ids.some(on) ? prepare.deleteBlocks(ids.filter((i) => !on(i))) : undefined));
+
+	const reads: Record<string, (b: BlockId) => unknown> = {
+		slotOf: () => ({ parent: null, rank: '' }),
+		positionOf: () => ({ parent: null, index: 0 }),
+		pathOf: () => [0],
+		isVisibleBlock: () => true,
+		blockTypeOf: type,
+		blockDataOf: () => ({}),
+		blockJSON: () => ({ id: vid, type: type(), data: {} }),
+		blockText: () => '',
+		runs: () => []
+	};
+	for (const [k, v] of Object.entries(reads)) {
+		const own = (base as unknown as Record<string, (b: BlockId) => unknown>)[k]!;
+		(lens as unknown as Record<string, unknown>)[k] = (b: BlockId) => (on(b) ? v(b) : own(b));
+	}
 
 	Object.assign(lens, {
 		prepare,
 		virtual: () => (active() ? vid : null),
 		project: () => (active() ? { children: [projected()] } : base.project()),
 		childrenIds: (p: BlockId | null) => (p === null && active() ? [vid] : base.childrenIds(p)),
-		childSlots: (p: BlockId | null) =>
-			p === null && active() ? [{ id: vid, rank: '' }] : base.childSlots(p),
+		childSlots: (p: BlockId | null) => (p === null && active() ? [{ id: vid, rank: '' }] : base.childSlots(p)),
 		order: () => (active() ? [vid] : base.order()),
-		slotOf: (b: BlockId) => (on(b) ? { parent: null, rank: '' } : base.slotOf(b)),
-		positionOf: (b: BlockId) => (on(b) ? { parent: null, index: 0 } : base.positionOf(b)),
-		pathOf: (b: BlockId) => (on(b) ? [0] : base.pathOf(b)),
-		isVisibleBlock: (b: BlockId) => on(b) || base.isVisibleBlock(b),
-		blockTypeOf: (b: BlockId) => (on(b) ? type() : base.blockTypeOf(b)),
-		blockDataOf: (b: BlockId) => (on(b) ? {} : base.blockDataOf(b)),
-		blockJSON: (b: BlockId) => (on(b) ? { id: vid, type: type(), data: {} } : base.blockJSON(b)),
-		blockText: (b: BlockId) => (on(b) ? '' : base.blockText(b)),
-		runs: (b: BlockId) => (on(b) ? [] : base.runs(b)),
 		anchorAt: (b: BlockId, offset: number, affinity: 'left' | 'right' = 'left') =>
-			on(b)
-				? { b: vid, a: { i: null, a: affinity === 'left' ? -1 : 0 } }
-				: base.anchorAt(b, offset, affinity),
+			on(b) ? { b: vid, a: { i: null, a: affinity === 'left' ? -1 : 0 } } : base.anchorAt(b, offset, affinity),
 		resolveAnchor: (anchor: DocAnchor) =>
 			base.resolveAnchor(anchor) ??
-			(active() && anchor.a.i === null && isVirtualId(anchor.b)
-				? { blockId: vid, offset: 0 }
-				: null),
+			(active() && anchor.a.i === null && isVirtualId(anchor.b) ? { blockId: vid, offset: 0 } : null),
 		onChange: (cb: (change: DocChange) => void) => {
 			let shown = active() ? vid : null;
 			return base.onChange((change) => {
@@ -157,10 +139,7 @@ export const virtualLens = (
 				const removed = new Set(change.removed);
 				const order = new Map(change.order);
 				if (shown !== null) removed.add(shown);
-				if (now !== null) {
-					added.set(now, projected());
-					order.set(null, [now]);
-				}
+				if (now !== null) (added.set(now, projected()), order.set(null, [now]));
 				shown = now;
 				cb({ ...change, added, removed, order });
 			});

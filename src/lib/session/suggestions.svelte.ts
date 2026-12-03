@@ -1,4 +1,5 @@
 import { DEV } from 'esm-env';
+import type { Component } from 'svelte';
 import type { BlockId, DocAnchor, OpResult } from '../crdt/index.js';
 import type { Flow, FlowLine, FlowTarget } from '../crdt/flow.js';
 import type { Prepared } from '../crdt/edytor-doc.js';
@@ -219,6 +220,10 @@ export class Suggestions {
 	 * the list with the shared ones after this view's own.
 	 */
 	shared: ((mine: readonly Suggestion[]) => readonly AnySuggestion[]) | undefined;
+	/** @internal The preview component mounted for block suggestions (`Suggestion.svelte`). */
+	previewComponent?: Component<{ suggestion: Suggestion }>;
+	/** @internal The `data-edytor-suggestion-replaced` mark for block `id`. */
+	replacedMark = (id: BlockId) => replacedMark(this.at(id));
 	/** Every suggestion, view-local and shared, oldest first (reactive). */
 	get list(): readonly AnySuggestion[] {
 		return this.shared?.(this.#list) ?? this.#list;

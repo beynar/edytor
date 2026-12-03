@@ -14,15 +14,8 @@
 	import { brandOf } from '$lib/plugins/brand.js';
 	import type { PartialLabels } from '$lib/labels.js';
 	import { createRichTextPlugin } from '$lib/plugins/richtext/RichTextPlugin.svelte';
-	import { createSuggestionsPlugin } from '$lib/plugins/suggestions/suggestionsPlugin.js';
 
-	/**
-	 * The plugins every view has unless it lists one of their kind (or sets
-	 * `defaultPlugins={false}`), after the app's so its kinds and keys win:
-	 * the suggestion UI, then rich text (an app lists `createArrowMovePlugin()`
-	 * for block moves and `createImagePlugin({ upload })` for images itself).
-	 */
-	const DEFAULTS = [createSuggestionsPlugin(), createRichTextPlugin()];
+	const DEFAULTS = [createRichTextPlugin()];
 	const withDefaults = (plugins: Plugin[] = []): Plugin[] => {
 		const listed = new Set(plugins.map(brandOf));
 		return [...plugins, ...DEFAULTS.filter((plugin) => !listed.has(brandOf(plugin)))];
@@ -204,10 +197,6 @@
 
 	$effect(() => {
 		edytor.readonly = readonly;
-	});
-	// A readonly change shows or hides chrome: the overlay repositions it.
-	$effect(() => {
-		void edytor.readonly;
 		edytor.overlay.invalidate();
 	});
 
@@ -227,21 +216,6 @@
 	$effect.pre(edytor.projector.pre);
 	$effect(edytor.surface.post);
 	$effect(edytor.projector.post);
-
-	/**
-	 * The root's browser hints, several of them unknown to Svelte's element
-	 * types; one left unset is absent (a guessed default would override the
-	 * browser's own choice).
-	 */
-	const browserAttributes = (node: HTMLElement, attributes: Record<string, unknown>) => {
-		const apply = (next: Record<string, unknown>) => {
-			for (const [name, value] of Object.entries(next))
-				if (value === undefined) node.removeAttribute(name);
-				else node.setAttribute(name, String(value));
-		};
-		apply(attributes);
-		return { update: apply };
-	};
 </script>
 
 {#if edytor.synced}
@@ -253,16 +227,14 @@
 		class={className}
 		use:edytor.attach
 		onselectstart={edytor.selection.pointer.onSelectStart}
-		use:browserAttributes={{
+		{...{
 			spellcheck,
 			autocorrect,
 			autocomplete,
 			autocapitalize,
-			// Selected blocks (a tapped image) open no virtual keyboard; the
-			// focus stays, so a hardware keyboard's keys still act on them.
 			inputmode: blocks ? 'none' : inputmode,
 			enterkeyhint
-		}}
+		} as Record<string, unknown>}
 		data-edytor
 		data-edytor-selection={blocks ? 'blocks' : undefined}
 		contenteditable={!readonly}

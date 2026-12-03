@@ -7,7 +7,7 @@
 	import type { EdytorSelection } from '$lib/selection/selection.svelte.js';
 	import type { DocChange, EdytorDocument } from '$lib/crdt/index.js';
 	import type { EdytorSync, PresenceOptions } from '$lib/collaboration/index.js';
-	import { blockHandlesPlugin, handlePlugins } from '$registry/edytor/chrome/plugins.js';
+	import { blockHandlesPlugin, handlePlugins, suggestionsPlugin } from '$registry/edytor/chrome/plugins.js';
 
 	type Props = {
 		value: JSONDoc;
@@ -90,6 +90,7 @@
 		// The placeholder is a plugin's (the first listed wins).
 		...(placeholder ? [() => ({ placeholder })] : []),
 		...(presence !== undefined ? [createPresencePlugin(presence)] : []),
+		suggestionsPlugin,
 		...((blockHandles === false
 			? plugins?.filter((plugin) => !handlePlugins.has(plugin))
 			: plugins?.some((plugin) => handlePlugins.has(plugin))

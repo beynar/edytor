@@ -14,7 +14,7 @@ import { textPointAt } from './selection/selection.utils.js';
 import type { SessionPorts } from './session/ports.js';
 import { createAttempts } from './session/attempt.js';
 import { createComposition, type Composition } from './session/composition.svelte.js';
-import { Suggestions, type SuggestionRange } from './session/suggestions.svelte.js';
+import type { Suggestions, SuggestionsAt } from './session/suggestions.svelte.js';
 import { type JSONDoc } from '$lib/utils/json.js';
 import { onKeyDown } from '$lib/events/onKeyDown.js';
 import { EdytorSelection } from './selection/selection.svelte.js';
@@ -36,10 +36,9 @@ import { onOneLine } from './surface/lines.js';
 import { Announcer as AnnouncerState } from './session/announcer.svelte.js';
 import type { PartialLabels } from './labels.js';
 import Announcer from './components/Announcer.svelte';
-import Ranges from './components/Ranges.svelte';
 import type { Block } from './block/block.svelte.js';
 import type { Text } from './text/text.svelte.js';
-import { Handles } from './session/handles.js';
+import { createHandles, type Handles } from './session/handles.js';
 import { callEach, cleanups, id } from './utils.js';
 import { createLocalDocument } from './local/document.js';
 import { SemanticConflictError } from '$lib/crdt/semantics.js';
@@ -80,6 +79,28 @@ import {
 	getDomSelectionSnapshot
 } from './selection/domSelection.js';
 
+const EMPTY_SUGGESTIONS_AT: SuggestionsAt = { before: [], after: [], inside: [], end: [], replaced: false, inPlace: false };
+const noSuggestions = (): never => {
+	throw new Error('Edytor: add createSuggestionsPlugin() to use edytor.suggestions.');
+};
+const emptySuggestions = (): Suggestions =>
+	({
+		revision: 0,
+		list: [],
+		latest: undefined,
+		shared: undefined,
+		previewComponent: undefined,
+		get: () => undefined,
+		add: noSuggestions,
+		clear() {},
+		drop() {},
+		prune() {},
+		at: () => EMPTY_SUGGESTIONS_AT,
+		around: <T>(ids: readonly T[]) => ids,
+		replacedMark: () => null,
+		accept: () => ({ status: 'refused' }),
+		resolve: noSuggestions
+	}) as unknown as Suggestions;
 /** A consumer that is set (a prop or a plugin hook left out is `undefined`). */
 const isListener = <F>(listener: F | undefined): listener is F => listener !== undefined;
 let presenceKeys = 0;
@@ -200,7 +221,7 @@ export class Edytor {
 	/** @internal */
 	plugins: InitializedPlugin[];
 	/** The view's handles: one id-only `Block` per live id, texts and atoms by position and id. */
-	idToBlock: Handles = new Handles(this);
+	idToBlock: Handles = createHandles(this);
 	/** @internal */
 	transaction = new TRANSACTION();
 	/** @internal The view's keymap: consumer bindings, then the extensions', then the built-in rows. */
@@ -298,8 +319,8 @@ export class Edytor {
 	 * @internal
 	 */
 	suppressCaretScrollDepth = 0;
-	/** The view's suggestions (`session/suggestions`): proposed content, shown here until accepted. */
-	readonly suggestions: Suggestions = new Suggestions(this);
+	/** The view's suggestions (`session/suggestions`): installed by `createSuggestionsPlugin()`. */
+	suggestions: Suggestions = emptySuggestions();
 	/** @internal The view's input attempts: one per user occurrence. */
 	readonly attempts = createAttempts(() => this.surface.signal());
 
@@ -493,31 +514,15 @@ export class Edytor {
 
 			this.placeholder = this.plugins.find((plugin) => plugin.placeholder)?.placeholder;
 
-			// Contribute this view's capability to the document — roles,
-			// `rendersContent` and default children outlive any single view.
-			// The first declaration for a type is adopted; a conflicting one is
-			// an error (views cannot silently impose incompatible structural
-			// rules on a shared document). Atomic: a conflict validates before
-			// ANYTHING is applied, so a failed view cannot half-seed semantics.
-			const blocks = Array.from(this.blocks);
-			this.document.adoptSemantics({
-				roles: Object.fromEntries(
-					blocks.map(([type, { void: v, island, lines, layout, table, atomic }]) => [
-						type,
-						{ void: v, island, lines, layout, table, atomic }
-					])
-				),
-				rendersContent: Object.fromEntries(
-					blocks.map(([type, definition]) => [type, definition.rendersContent !== false])
-				),
-				defaultChild,
-				// A mark's edge decides where a concurrent insert at its ends lands.
-				marks: Object.fromEntries(
-					Array.from(this.marks)
-						.filter(([, definition]) => definition.edge !== undefined)
-						.map(([mark, { edge }]) => [mark, { edge }])
-				)
-			});
+			const roles: Record<string, { void?: boolean; island?: boolean; lines?: boolean; layout?: boolean; table?: boolean; atomic?: BlockDefinition['atomic'] }> = {};
+			const rendersContent: Record<string, boolean> = {};
+			for (const [type, d] of this.blocks) {
+				roles[type] = { void: d.void, island: d.island, lines: d.lines, layout: d.layout, table: d.table, atomic: d.atomic };
+				rendersContent[type] = d.rendersContent !== false;
+			}
+			const marks: Record<string, { edge?: MarkDefinition['edge'] }> = {};
+			for (const [mark, { edge }] of this.marks) if (edge !== undefined) marks[mark] = { edge };
+			this.document.adoptSemantics({ roles, rendersContent, defaultChild, marks });
 
 			// Enroll this view's local-edit origin in the document's history —
 			// AFTER semantic adoption: a conflicting view must not strand a
@@ -707,27 +712,10 @@ export class Edytor {
 		} finally {
 			this.suppressCaretScrollDepth--;
 		}
-		// The report itself: no export. Each consumer is isolated (logged,
-		// never rethrown), as the facade isolates its subscribers.
-		const reports = [this.onDocChange, ...this.plugins.map((plugin) => plugin.onDocChange)];
-		callEach('[edytor] onDocChange', reports.filter(isListener), change);
-		// `this.value` is a full-document export (O(doc) — ~17ms at 5k
-		// blocks) — compute it only when a consumer actually exists.
-		const values = [this.onChange, ...this.plugins.map((plugin) => plugin.onChange)].filter(
-			isListener
-		);
-		if (values.length > 0) callEach('[edytor] onChange', values, this.value);
-	};
-
-	/** The text each range `replace` suggestion removes when accepted (`Ranges`); a shared one's are its runs. */
-	#replaced = () => {
-		void this.suggestions.revision;
-		return this.suggestions.list.flatMap(({ at, shared }) => {
-			if (shared || !('replace' in at) || Array.isArray(at.replace)) return [];
-			const { anchor, focus } = at.replace as SuggestionRange;
-			const [start, end] = [anchor, focus].map(this.selection.resolveTextAnchor);
-			return start && end ? [{ start, end }] : [];
-		});
+		// The report itself: no export. Each consumer is isolated.
+		callEach('[edytor] onDocChange', [this.onDocChange, ...this.plugins.map((p) => p.onDocChange)].filter(isListener), change);
+		const values = [this.onChange, ...this.plugins.map((p) => p.onChange)].filter(isListener);
+		if (values.length) callEach('[edytor] onChange', values, this.value);
 	};
 
 	/**
@@ -994,14 +982,8 @@ export class Edytor {
 		// polite live region (what this view's block moves and deletes did);
 		// the plugins' after them.
 		const detachOverlay = this.overlay.attach(node);
-		const target = this.overlay.layer!;
-		const mounted = (
-			[
-				[Ranges, { edytor: this, name: 'suggestion-range', z: 19, ranges: this.#replaced }],
-				[Announcer, { announcer: this.announcer }]
-			] as [Component<never>, object][]
-		).map(([component, props]) => mount(component, { target, props: props as never }));
-		this.off.push(() => mounted.forEach((instance) => void unmount(instance)), detachOverlay);
+		const announcer = mount(Announcer, { target: this.overlay.layer!, props: { announcer: this.announcer } });
+		this.off.push(() => void unmount(announcer), detachOverlay);
 		this.off.push(...cleanups(this.plugins, (plugin) => plugin.onEdytorAttached?.({ node })));
 
 		return {

@@ -35,6 +35,7 @@ import { canonKey } from '$lib/crdt/text/ranges.js';
 import { labelsOf, suggestionsEnglish } from '$lib/labels.js';
 import { jsonBlockToSpec, type JSONBlock, type JSONText } from '$lib/utils/json.js';
 import { project, textSelection } from '$lib/session/selection.js';
+import { installSuggestions } from './suggestionsPlugin.js';
 import {
 	Suggestion,
 	type AnySuggestion,
@@ -535,6 +536,7 @@ export class SharedSuggestionsController {
  * content.
  */
 export const createSharedSuggestionsPlugin = (): Plugin => (edytor) => {
+	const mountRanges = installSuggestions(edytor);
 	const shared = new SharedSuggestionsController(edytor);
 	controllers.set(edytor, shared);
 	// The document leaves its pending suggestions out of `toJSON()` from now on.
@@ -546,7 +548,14 @@ export const createSharedSuggestionsPlugin = (): Plugin => (edytor) => {
 	edytor.canMove = (request) => !shared.suggesting && canMove(request);
 	return {
 		onBeforeOperation: shared.moves,
-		onEdytorAttached: shared.attach,
+		onEdytorAttached: () => {
+			const offRanges = mountRanges();
+			const offShared = shared.attach();
+			return () => {
+				offRanges?.();
+				offShared();
+			};
+		},
 		onBlockAttached: ({ node, block }) => shared.mark(node, block.id)
 	};
 };

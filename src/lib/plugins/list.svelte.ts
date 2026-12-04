@@ -13,7 +13,7 @@ import type { Attachment } from 'svelte/attachments';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import type { HotKey, HotKeyCombination } from '$lib/session/keymap.js';
 import type { Popup } from '$lib/surface/popups.svelte.js';
-import { attach, attribute, keepFocus, namesRows } from './chrome.js';
+import { attach, attribute, focusEl, identify, keepFocus, namesRows } from './chrome.js';
 import { listen } from '$lib/utils/listen.js';
 
 /**
@@ -38,6 +38,7 @@ export type OptionState = {
 	'aria-disabled'?: boolean;
 	'aria-haspopup'?: 'menu';
 	'aria-expanded'?: boolean;
+	'aria-controls'?: string;
 };
 
 /**
@@ -62,6 +63,7 @@ export const optionAttachment = (
 		'aria-disabled': undefined,
 		'aria-haspopup': undefined,
 		'aria-expanded': undefined,
+		'aria-controls': undefined,
 		...state
 	});
 	return (node) => {
@@ -163,8 +165,7 @@ export const listPopup =
 	): Attachment<HTMLElement> =>
 	(node) => {
 		const id = edytor.popups.idOf(owner);
-		node.id = id;
-		if (!node.hasAttribute('role')) node.setAttribute('role', role);
+		identify(node, id, role);
 		const off = listen(node, 'mousedown', keepFocus);
 		$effect(() => {
 			const popup = open(node);
@@ -189,7 +190,7 @@ export const holdKeys = (
 	keyed: HTMLElement = node
 ) => {
 	untrack(() => {
-		if (!node.contains(node.ownerDocument.activeElement)) node.focus({ preventScroll: true });
+		if (!node.contains(node.ownerDocument.activeElement)) focusEl(node);
 	});
 	const off = listen(keyed, 'keydown', keydown);
 	$effect(() => {

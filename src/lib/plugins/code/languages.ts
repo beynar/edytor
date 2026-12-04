@@ -80,7 +80,7 @@ export const CODE_LANGUAGES: readonly CodeLanguage[] = [
 		'dockerfile'
 	),
 	language('go', () => import('@tanstack/highlight/languages/go')),
-	language('html', html, 1, 'html', true),
+	language('html', html, 1, undefined, true),
 	{ id: 'javascript', label: 'JavaScript', grammar: 'jsx', load: async () => [jsx] },
 	language('json', () => import('@tanstack/highlight/languages/json'), 1),
 	language('markdown', () => import('@tanstack/highlight/languages/markdown')),
@@ -92,12 +92,12 @@ export const CODE_LANGUAGES: readonly CodeLanguage[] = [
 		'svelte',
 		() => import('@tanstack/highlight/languages/svelte'),
 		undefined,
-		'svelte',
+		undefined,
 		true
 	),
 	language('toml', () => import('@tanstack/highlight/languages/toml'), 1),
 	language('typescript', ts, 'TypeScript', 'ts'),
-	language('vue', () => import('@tanstack/highlight/languages/vue'), undefined, 'vue', true),
+	language('vue', () => import('@tanstack/highlight/languages/vue'), undefined, undefined, true),
 	language('xml', html, 1, 'html'),
 	language('yaml', () => import('@tanstack/highlight/languages/yaml'), 1)
 ];

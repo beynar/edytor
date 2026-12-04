@@ -183,11 +183,8 @@ export const createBlockHandlesPlugin =
 				else near.add(block.id);
 				return () => {
 					offDropTarget();
-					if (block.node === node || block.node === undefined) {
-						blocks.delete(block.id);
-						near.delete(block.id);
-						hovered.delete(block.id);
-					}
+					if (block.node === node || block.node === undefined)
+						for (const s of [blocks, near, hovered]) s.delete(block.id);
 				};
 			}
 		};

@@ -1,4 +1,5 @@
 import type { Plugin } from '$lib/plugins.js';
+import { all } from '$lib/utils/listen.js';
 import { rect as boxOf } from '$lib/utils/dom.js';
 import { handleMenuEvents, mountChrome } from '../chrome.js';
 import { getSelectedBlocksInDocumentOrder } from '$lib/selection/replaceSelection.js';
@@ -48,32 +49,30 @@ export const createBlockMenuPlugin =
 				}
 			},
 			onEdytorAttached: ({ node }) => {
-				const off = handleMenuEvents(
-					edytor,
-					node,
-					(event) => {
-						// The menu takes the keyboard (its search field).
-						event.preventDefault();
-						controller.open(event.detail.block, event.detail.anchor);
-						edytor.overlay.invalidate();
-					},
-					// A `+` opens its own menu: this one closes.
-					close,
-					'[data-edytor-block-menu-host], [data-edytor-block-handle-host]',
-					() => controller.isOpen && close()
+				return all(
+					handleMenuEvents(
+						edytor,
+						node,
+						(event) => {
+							// The menu takes the keyboard (its search field).
+							event.preventDefault();
+							controller.open(event.detail.block, event.detail.anchor);
+							edytor.overlay.invalidate();
+						},
+						// A `+` opens its own menu: this one closes.
+						close,
+						'[data-edytor-block-menu-host], [data-edytor-block-handle-host]',
+						() => controller.isOpen && close()
+					),
+					mountChrome(
+						edytor,
+						options.menu,
+						controller,
+						() => controller.isOpen,
+						{ name: 'edytor-block-menu-host', zIndex: 70, measure: place },
+						close
+					)
 				);
-				const unmount = mountChrome(
-					edytor,
-					options.menu,
-					controller,
-					() => controller.isOpen,
-					{ name: 'edytor-block-menu-host', zIndex: 70, measure: place },
-					close
-				);
-				return () => {
-					off();
-					unmount();
-				};
 			}
 		};
 	};

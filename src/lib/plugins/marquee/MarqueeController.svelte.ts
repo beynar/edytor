@@ -172,13 +172,18 @@ export const createMarqueeController = (edytor: Edytor, threshold: number) => {
 				passive: type === 'scroll',
 				signal: listening.signal
 			});
-		for (const type of ['pointermove', 'mousemove']) on(doc, type, moved);
-		for (const type of ['pointerup', 'mouseup']) on(doc, type, released);
-		on(doc, 'pointercancel', cancel);
-		on(doc, 'mousedown', (e: MouseEvent) => e.button === 0 && e.preventDefault());
-		on(doc, 'selectstart', stop);
-		on(doc, 'dragstart', stop);
-		on(doc, 'scroll', () => active && update());
+		for (const [type, fn] of [
+			['pointermove', moved],
+			['mousemove', moved],
+			['pointerup', released],
+			['mouseup', released],
+			['pointercancel', cancel],
+			['mousedown', (e: MouseEvent) => e.button === 0 && e.preventDefault()],
+			['selectstart', stop],
+			['dragstart', stop],
+			['scroll', () => active && update()]
+		] as [string, (e: never) => void][])
+			on(doc, type, fn);
 		on(view, 'keydown', key);
 		pressState = {
 			x: clientX - box.left,

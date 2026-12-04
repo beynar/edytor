@@ -1,4 +1,4 @@
-import type { Snippet } from 'svelte';
+import { tick, type Snippet } from 'svelte';
 import { blockSelection } from '$lib/session/selection.js';
 import type { Attachment } from 'svelte/attachments';
 import type { EditorCommand } from '$lib/plugins.js';
@@ -24,14 +24,29 @@ import {
 import { selectedMembers } from '$lib/selection/visibility.js';
 import { blockMenuEnglish, labelsOf, type BlockMenuLabels } from '$lib/labels.js';
 import { BLOCK_COLORS, colorable, setBlockColor, type BlockColorField } from '$lib/block/colors.js';
-import { attribute, identify, keepFocus } from '../chrome.js';
-import { holdKeys, listPopup, optionAttachment, stepRow } from '../list.svelte.js';
-import { listen } from '$lib/utils/listen.js';
+import { attribute, focusEl, identify, isRtl, keepFocus } from '../chrome.js';
+import {
+	holdKeys,
+	inPage,
+	listPopup,
+	optionAttachment,
+	stepRow,
+	type OptionState
+} from '../list.svelte.js';
+import { all, listen } from '$lib/utils/listen.js';
 import { takeKeys } from '$lib/events/onFocus.js';
 
 export type BlockMenuOptions = {
 	linkTo?: (block: Block) => string;
 	menu?: Snippet<[BlockMenuController]>;
+	/**
+	 * Where keyboard focus goes when the menu closes on Escape or an action
+	 * that does not move the caret, and whether keyboard-opened flyouts take
+	 * focus: `'document'` (default, Notion's behaviour) or `'trigger'`
+	 * (WAI-ARIA menu/submenu pattern: focus moves into flyouts and returns to
+	 * the handle grip).
+	 */
+	focusReturn?: 'document' | 'trigger';
 };
 
 export type BlockMenuAction = {
@@ -91,13 +106,17 @@ export const colorCommands = (edytor: Edytor): EditorCommand[] =>
 	}));
 
 export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOptions = {}) => {
-	let block = $state<Block | null>(null);
-	let blocks = $state<Block[]>([]);
+	let block = $state.raw<Block | null>(null);
+	let blocks = $state.raw<Block[]>([]);
 	let anchor = $state.raw<HTMLElement | null>(null);
 	let query = $state('');
 	let index = $state(0);
 	let flyout = $state<false | 'turn' | 'color'>(false);
 	let flyoutIndex = $state(0);
+	let flyoutFocused = $state(false);
+	let flyoutNode: HTMLElement | null = null;
+	let keysNode: HTMLElement | null = null;
+	const returnToTrigger = options.focusReturn === 'trigger';
 
 	const labels = labelsOf(edytor, 'blockMenu', blockMenuEnglish);
 	const colors = colorRows(labels);
@@ -126,7 +145,6 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 	};
 
 	const pid = (s = '') => edytor.popups.idOf(`block-menu${s}`);
-	const menuId = () => pid();
 	const flyoutId = () => pid('-flyout');
 	const rowId = (row: BlockMenuAction | KindRow | BlockMenuColor, isFlyout = false) =>
 		pid(
@@ -155,11 +173,29 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 		blocks = bs;
 		anchor = a;
 		flyout = false;
+		flyoutFocused = false;
+	};
+	const focusTrigger = (trigger: HTMLElement | null) =>
+		Boolean(
+			returnToTrigger &&
+			trigger?.isConnected &&
+			(focusEl(trigger),
+			void tick().then(() => {
+				const d = trigger.ownerDocument;
+				if (trigger.isConnected && d.activeElement === d.body) focusEl(trigger);
+			}),
+			true)
+		);
+	const closeFlyout = (restoreKeys = false) => {
+		flyout = false;
+		flyoutFocused = false;
+		if (restoreKeys) focusEl(keysNode);
 	};
 	const close = (restoreCaret = true) => {
 		const prev = blocks;
+		const trigger = anchor;
 		reset();
-		if (restoreCaret) restore(prev);
+		if (restoreCaret && !focusTrigger(trigger)) restore(prev);
 	};
 
 	const move = (direction: 'up' | 'down') => {
@@ -184,12 +220,13 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 
 	const paint = (row: BlockMenuColor) => {
 		const prev = blocks;
+		const trigger = anchor;
 		const painted = colorableBlocks();
 		close(false);
 		setBlockColor(edytor, painted, row.field, row.value);
 		const live = liveOf(prev);
 		if (live.length) selIds(live);
-		focus();
+		if (!focusTrigger(trigger)) focus();
 	};
 
 	const duplicate = (bs: Block[], select: boolean) => {
@@ -216,11 +253,19 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 		close();
 	};
 
-	const openFlyout = (which: 'turn' | 'color' = 'turn') => {
-		if (flyout === which) return;
+	const focusFlyoutRow = () => {
+		if (!flyoutFocused || !flyoutNode) return;
+		const row = flyoutRows()[flyoutIndex];
+		const id = row && inPage(flyoutNode, rowId(row, true));
+		if (id) focusEl(flyoutNode.ownerDocument.getElementById(id));
+	};
+	const showFlyout = (which: 'turn' | 'color' = 'turn', takeFocus = false) => {
+		if (takeFocus) flyoutFocused = true;
+		if (flyout === which) return focusFlyoutRow();
 		[flyout, flyoutIndex] = [which, 0];
 		edytor.overlay.invalidate();
 	};
+	const openFlyout = (which: 'turn' | 'color' = 'turn') => showFlyout(which);
 
 	const actions = (): BlockMenuAction[] => {
 		if (!block) return [];
@@ -245,22 +290,24 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 			act('color', labels.color, {
 				submenu: 'color',
 				isEnabled: () => colorableBlocks().length > 0
-			}),
-			...(options.linkTo && linked() ? [act('link', labels.copyLink, { run: copyLink })] : []),
-			...(blocks.length === 1
-				? (block.definition.menu?.(block) ?? []).map((row) => ({
-						...row,
-						icon: row.icon ?? '',
-						run:
-							row.checked === undefined
-								? () => {
-										const before = edytor.selection.value;
-										row.run();
-										close(edytor.selection.value === before);
-									}
-								: row.run
-					}))
-				: []),
+			})
+		];
+		if (options.linkTo && linked()) list.push(act('link', labels.copyLink, { run: copyLink }));
+		if (blocks.length === 1)
+			for (const row of block.definition.menu?.(block) ?? [])
+				list.push({
+					...row,
+					icon: row.icon ?? '',
+					run:
+						row.checked === undefined
+							? () => {
+									const before = edytor.selection.value;
+									row.run();
+									close(edytor.selection.value === before);
+								}
+							: row.run
+				});
+		list.push(
 			act('duplicate', labels.duplicate, {
 				hint: `${mod}D`,
 				run: () => duplicate(blocks, blocks.length > 1)
@@ -268,7 +315,7 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 			mv('up', labels.moveUp, '↑'),
 			mv('down', labels.moveDown, '↓'),
 			act('delete', labels.delete, { hint: labels.deleteKey, danger: true, run: remove })
-		];
+		);
 		return list.filter((a) => matchesQuery(a, query) && a.isEnabled?.() !== false);
 	};
 
@@ -293,47 +340,75 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 		if (!row) return;
 		if ('field' in row) paint(row);
 		else if ('value' in row) turnInto(row);
-		else if (row.submenu) openFlyout(row.submenu);
+		else if (row.submenu) showFlyout(row.submenu, returnToTrigger);
 		else row.run?.();
 	};
 
-	const keydown = (event: KeyboardEvent) => {
+	const keydown = (event: KeyboardEvent, inFlyout = false) => {
 		if (event.defaultPrevented || event.isComposing) return;
 		const { key } = event;
-		const rs = rows();
-		const row = rs[index];
-		const submenu = row && 'submenu' in row ? row.submenu : undefined;
-		const to = stepRow(key, index, rs.length, { ends: true });
-		if (key === 'Escape') {
-			if (flyout) flyout = false;
-			else close();
-		} else if (flyout && (key === 'ArrowDown' || key === 'ArrowUp'))
-			flyoutIndex = stepRow(key, flyoutIndex, flyoutRows().length)!;
-		else if (flyout && key === 'Enter') run(flyoutRows()[flyoutIndex]);
-		else if (key === 'Delete' && !query) remove();
-		else if (to !== undefined) {
-			index = to;
-			flyout = false;
-		} else if (key === 'ArrowRight' && submenu) openFlyout(submenu);
-		else if (key === 'ArrowLeft' && flyout) flyout = false;
-		else if (key === 'Enter') run(row);
-		else return;
+		const rtl = isRtl(event.currentTarget as Element | null);
+		const [openKey, closeKey] = rtl ? ['ArrowLeft', 'ArrowRight'] : ['ArrowRight', 'ArrowLeft'];
+		if (inFlyout) {
+			const rs = flyoutRows();
+			const to = stepRow(key, flyoutIndex, rs.length, { ends: true });
+			if (key === 'Escape' || key === closeKey) closeFlyout(true);
+			else if (to !== undefined) flyoutIndex = to;
+			else if (key === 'Enter' || key === ' ') run(rs[flyoutIndex]);
+			else return;
+			event.stopPropagation();
+		} else {
+			const rs = rows();
+			const row = rs[index];
+			const submenu = row && 'submenu' in row ? row.submenu : undefined;
+			const to = stepRow(key, index, rs.length, { ends: true });
+			if (key === 'Escape') flyout ? closeFlyout() : close();
+			else if (flyout && !returnToTrigger && (key === 'ArrowDown' || key === 'ArrowUp'))
+				flyoutIndex = stepRow(key, flyoutIndex, flyoutRows().length)!;
+			else if (flyout && !returnToTrigger && key === 'Enter') run(flyoutRows()[flyoutIndex]);
+			else if (key === 'Delete' && !query) remove();
+			else if (to !== undefined) {
+				index = to;
+				closeFlyout();
+			} else if (key === openKey && submenu) showFlyout(submenu, returnToTrigger);
+			else if (key === closeKey && flyout) closeFlyout();
+			else if (key === 'Enter') run(row);
+			else return;
+		}
 		event.preventDefault();
 	};
 
 	const flyoutMenu: Attachment<HTMLElement> = (node) => {
 		identify(node, flyoutId(), 'menu');
 		node.setAttribute('data-edytor-block-menu-flyout', '');
-		return listen(node, 'mousedown', keepFocus);
+		const off = listen(node, 'mousedown', keepFocus);
+		if (!returnToTrigger) return off;
+		flyoutNode = node;
+		$effect(focusFlyoutRow);
+		return all(
+			off,
+			() => {
+				if (flyoutNode === node) flyoutNode = null;
+			},
+			listen(node, 'keydown', (e: KeyboardEvent) => keydown(e, true))
+		);
 	};
 
 	const keys: Attachment<HTMLElement> = (node) => {
-		$effect(() => attribute(node, 'aria-controls', flyout ? flyoutId() : menuId()));
-		return holdKeys(node, keydown, () => {
-			const f = Boolean(flyout);
-			const row = f ? flyoutRows()[flyoutIndex] : rows()[index];
-			return row && rowId(row, f);
-		});
+		keysNode = node;
+		$effect(() =>
+			attribute(node, 'aria-controls', flyout && !returnToTrigger ? flyoutId() : pid())
+		);
+		return all(
+			() => {
+				if (keysNode === node) keysNode = null;
+			},
+			holdKeys(node, keydown, () => {
+				const f = Boolean(flyout && !returnToTrigger);
+				const row = f ? flyoutRows()[flyoutIndex] : rows()[index];
+				return row && rowId(row, f);
+			})
+		);
 	};
 
 	const option = (i: number, isFlyout = false): Attachment<HTMLElement> => {
@@ -341,16 +416,19 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 		const { checked, submenu } = (row ?? {}) as BlockMenuAction;
 		const color = row && 'field' in row;
 		const on = color ? isCurrentColor(row) : checked;
+		const extra: Partial<OptionState> = {};
+		if (isFlyout && returnToTrigger && flyoutIndex === i) extra.tabindex = 0;
+		if (on !== undefined) extra['aria-checked'] = on;
+		if (submenu) {
+			extra['aria-haspopup'] = 'menu';
+			extra['aria-expanded'] = flyout === submenu;
+			if (flyout === submenu) extra['aria-controls'] = flyoutId();
+		}
 		return optionAttachment(
 			row ? rowId(row, isFlyout) : pid(`-${isFlyout ? 'flyout-' : ''}${i}`),
 			color ? 'menuitemradio' : on === undefined ? 'menuitem' : 'menuitemcheckbox',
 			(isFlyout ? flyoutIndex : index) === i,
-			{
-				...(on === undefined ? {} : { 'aria-checked': on }),
-				...(submenu
-					? { 'aria-haspopup': 'menu' as const, 'aria-expanded': flyout === submenu }
-					: {})
-			}
+			extra
 		);
 	};
 
@@ -389,7 +467,8 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 			return flyout;
 		},
 		set flyout(v) {
-			flyout = v;
+			if (!v) closeFlyout(Boolean(flyoutFocused && block));
+			else flyout = v;
 		},
 		get flyoutIndex() {
 			return flyoutIndex;
@@ -404,7 +483,7 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 			return edytor.readonly;
 		},
 		get menuId() {
-			return menuId();
+			return pid();
 		},
 		get flyoutId() {
 			return flyoutId();
@@ -417,7 +496,7 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 		search(q: string) {
 			query = q;
 			index = 0;
-			flyout = false;
+			closeFlyout();
 		},
 		get members() {
 			return members();

@@ -108,11 +108,13 @@ export const createTableChrome = (
 	minColumnWidth: number,
 	fullWidth = true
 ) => {
-	let hovered = $state<{ table: string; row: string | null; column: string | null } | null>(null);
-	let menu = $state<TableMenu | null>(null);
+	let hovered = $state.raw<{ table: string; row: string | null; column: string | null } | null>(
+		null
+	);
+	let menu = $state.raw<TableMenu | null>(null);
 	let layout = $state.raw<TableLayout | null>(null);
 	let dragging = $state(false);
-	let moving = $state<TableMove | null>(null);
+	let moving = $state.raw<TableMove | null>(null);
 	let index = $state(0);
 	const band = createBandDrag<Drag>(edytor);
 	const gripNodes: Partial<Record<Kind, HTMLElement>> = {};
@@ -203,8 +205,7 @@ export const createTableChrome = (
 		let x = left;
 		const columns = colsIds.map((id, i) => {
 			const width = ws[i] ?? columnWidth;
-			x += width;
-			return { id, left: x - width, width };
+			return { id, left: (x += width) - width, width };
 		});
 		const rows = t.children.flatMap((r) => {
 			const rc = r.node && boxOf(r.node);
@@ -316,7 +317,6 @@ export const createTableChrome = (
 		inv();
 		takeKeys(edytor);
 	};
-	const attr = (n: HTMLElement, k: string, v?: string) => attribute(n, k, v);
 
 	const toggle = (kind: Kind) => {
 		const src = sourceOf(kind);
@@ -383,15 +383,15 @@ export const createTableChrome = (
 				gripNodes[kind] = node;
 				$effect(() => {
 					const open = menu?.kind === kind;
-					attr(node, 'aria-expanded', String(open));
-					attr(node, 'aria-controls', open ? pid() : undefined);
-					attr(node, 'data-dragging', moving?.kind === kind ? 'true' : undefined);
+					attribute(node, 'aria-expanded', String(open));
+					attribute(node, 'aria-controls', open ? pid() : undefined);
+					attribute(node, 'data-dragging', moving?.kind === kind ? 'true' : undefined);
 				});
 				const aim = (inp: Point | null) => {
 					const m = moving;
 					const gap = landingOf(inp)?.gap ?? null;
 					if (!m || gap === m.gap) return;
-					m.gap = gap;
+					moving = { ...m, gap };
 					inv();
 				};
 				const off = all(
@@ -437,7 +437,7 @@ export const createTableChrome = (
 										const land = landingOf(location.current.input);
 										const tbl = block(m?.table);
 										if (!m) return;
-										m.gap = null;
+										moving = { ...m, gap: null };
 										if (!land || !tbl) return;
 										if (m.kind === 'row') {
 											const row = get(m.id);
@@ -551,32 +551,31 @@ export const createTableChrome = (
 			const r = row?.layout.rows[row.index];
 			const c = col?.layout.columns[col.index];
 			const x = c ? c.left + c.width / 2 : 0;
-			return [
-				...(row && r
-					? [{ ...row, kind: 'row' as const, x: span().left, y: r.top + r.height / 2 }]
-					: []),
-				...(col && (moving?.kind === 'column' || inView(x))
-					? [{ ...col, kind: 'column' as const, x, y: col.layout.top }]
-					: [])
-			];
+			const out: { kind: Kind; id: string; index: number; x: number; y: number }[] = [];
+			if (row && r) out.push({ ...row, kind: 'row', x: span().left, y: r.top + r.height / 2 });
+			if (col && (moving?.kind === 'column' || inView(x)))
+				out.push({ ...col, kind: 'column', x, y: col.layout.top });
+			return out;
 		},
 		get bars(): { kind: Kind; left: number; top: number; width?: number; height?: number }[] {
-			if (!layout) return [];
+			const l = layout;
+			if (!l) return [];
 			const { left, width } = span();
-			const right = layout.left + layout.width;
-			return [
-				{ kind: 'row', left, top: layout.top + layout.height + 2, width },
-				...(inView(right)
-					? [{ kind: 'column' as const, left: right + 2, top: layout.top, height: layout.height }]
-					: [])
+			const right = l.left + l.width;
+			const out: { kind: Kind; left: number; top: number; width?: number; height?: number }[] = [
+				{ kind: 'row', left, top: l.top + l.height + 2, width }
 			];
+			if (inView(right))
+				out.push({ kind: 'column', left: right + 2, top: l.top, height: l.height });
+			return out;
 		},
 		get line() {
 			const m = moving;
+			const l = layout;
 			const gap = m?.gap ?? null;
-			if (!m || gap === null || !layout) return null;
+			if (!m || gap === null || !l) return null;
 			const row = m.kind === 'row';
-			const ls = row ? layout.rows : layout.columns.map((c) => ({ top: c.left, height: c.width }));
+			const ls = row ? l.rows : l.columns.map((c) => ({ top: c.left, height: c.width }));
 			const last = ls.at(-1);
 			const at = ls[gap]?.top ?? (last && last.top + last.height);
 			if (at === undefined) return null;
@@ -584,7 +583,7 @@ export const createTableChrome = (
 			return row
 				? { kind: m.kind, gap, left: s.left, top: at - 2, width: s.width }
 				: inView(at)
-					? { kind: m.kind, gap, left: at - 2, top: layout.top, height: layout.height }
+					? { kind: m.kind, gap, left: at - 2, top: l.top, height: l.height }
 					: null;
 		},
 		track: () => {

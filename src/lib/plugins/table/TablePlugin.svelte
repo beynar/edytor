@@ -150,22 +150,24 @@
 				const row = at?.row ?? grid.rows.length - 1;
 				const column = at?.column ?? grid.columns.length - 1;
 				const rowBlock = edytor.idToBlock.get(grid.rows[row]!.id);
-				return [
-					action('insertRowAbove', 'action.up', () => insertRow(table, row, true)),
-					action('insertRowBelow', 'action.down', () => insertRow(table, row + 1, true)),
-					action('insertColumnLeft', 'table.left', () =>
-						insertColumn(table, column, undefined, row)
-					),
-					action('insertColumnRight', 'table.right', () =>
-						insertColumn(table, column + 1, undefined, row)
-					),
-					action('deleteRow', 'action.delete', () => rowBlock && deleteRows(table, [rowBlock])),
-					action('deleteColumn', 'action.delete', () => deleteColumn(table, column)),
-					action('distributeColumns', 'table.distribute-columns', () =>
-						distributeColumns(table, columnWidth, minColumnWidth)
-					),
-					...switches
+				const actions: [keyof TableLabels, string, () => unknown][] = [
+					['insertRowAbove', 'action.up', () => insertRow(table, row, true)],
+					['insertRowBelow', 'action.down', () => insertRow(table, row + 1, true)],
+					['insertColumnLeft', 'table.left', () => insertColumn(table, column, undefined, row)],
+					[
+						'insertColumnRight',
+						'table.right',
+						() => insertColumn(table, column + 1, undefined, row)
+					],
+					['deleteRow', 'action.delete', () => rowBlock && deleteRows(table, [rowBlock])],
+					['deleteColumn', 'action.delete', () => deleteColumn(table, column)],
+					[
+						'distributeColumns',
+						'table.distribute-columns',
+						() => distributeColumns(table, columnWidth, minColumnWidth)
+					]
 				];
+				return [...actions.map((a) => action(...a)), ...switches];
 			};
 			/** The kinds' export and import forms. */
 			const forms = tableForms();
@@ -256,7 +258,7 @@
 				onEdytorAttached: ({ node }) => {
 					if (chromes.get(edytor) !== chrome) return;
 					const layer = edytor.overlay.layer;
-					const off = all(
+					return all(
 						hoverChrome(
 							edytor,
 							node,
@@ -288,7 +290,6 @@
 							chrome.measure
 						)
 					);
-					return off;
 				}
 			};
 		};

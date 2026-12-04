@@ -82,10 +82,11 @@ export const createDropSession = (
 	};
 
 	const barOf = (p: DropPlacement): Box | undefined => {
-		if (isBeside(p.position)) {
-			const outer = besideOf(p.target);
+		const { position: pos, target: t, node } = p;
+		if (isBeside(pos)) {
+			const outer = besideOf(t);
 			if (!outer.node) return;
-			const right = p.position === 'right';
+			const right = pos === 'right';
 			const at = layoutOf(outer);
 			let edge: number;
 			let box: DOMRect;
@@ -105,28 +106,29 @@ export const createDropSession = (
 			}
 			return { left: edge - BAR / 2, top: box.top, width: BAR, height: box.height };
 		}
-		const r = rect(p.node);
+		const r = rect(node);
 		const at = (left: number, width: number, c: number) => ({ left, width, top: c - BAR / 2 });
-		if (p.position === 'inside') {
-			const row = ownTextRow(p.node);
-			const t = p.target;
+		if (pos === 'inside') {
 			const last = boxOf(t.children.at(-1));
 			const shown = last && last.height > 0 ? last : null;
 			const nextR = boxOf(t.parent?.children[t.index + 1]);
-			const end = shown ? shown.bottom : getOwnRowBottom(p.node);
-			const land = nextR && nextR.top >= end ? (end + nextR.top) / 2 : end + 4;
-			const left = shown ? colOf(t.children.at(-1)!) : row.left + nestIndent(p.node);
-			return at(left, Math.max(16, r.right - left), land);
+			const end = shown ? shown.bottom : getOwnRowBottom(node);
+			const left = shown ? colOf(t.children.at(-1)!) : ownTextRow(node).left + nestIndent(node);
+			return at(
+				left,
+				Math.max(16, r.right - left),
+				nextR && nextR.top >= end ? (end + nextR.top) / 2 : end + 4
+			);
 		}
-		const sibs = p.target.parent?.children;
-		const idx = p.target.index + (p.position === 'after' ? 1 : 0);
+		const sibs = t.parent?.children;
+		const idx = t.index + (pos === 'after' ? 1 : 0);
 		const prev = boxOf(sibs?.[idx - 1]);
 		const next = boxOf(sibs?.[idx]);
 		if (prev && next && prev.bottom <= next.top) {
 			const left = Math.min(prev.left, next.left);
 			return at(left, Math.max(prev.right, next.right) - left, (prev.bottom + next.top) / 2);
 		}
-		return at(r.left, r.width, p.position === 'before' ? r.top : r.bottom);
+		return at(r.left, r.width, pos === 'before' ? r.top : r.bottom);
 	};
 
 	const clear = () => {

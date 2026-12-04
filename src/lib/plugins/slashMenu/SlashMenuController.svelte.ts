@@ -8,7 +8,7 @@ import { BASIC_BLOCKS, matchesQuery } from '$lib/kinds.js';
 import type { BlockAddition } from '$lib/plugins/blockHandles/BlockHandleController.svelte.js';
 import { createTextTrigger } from '$lib/plugins/triggers/TriggerController.svelte.js';
 import { caretRect } from '$lib/plugins/triggers/place.js';
-import { attribute, isField, keepFocus } from '../chrome.js';
+import { attribute, focusEl, isField, keepFocus } from '../chrome.js';
 import { holdKeys } from '../list.svelte.js';
 import { rect } from '$lib/utils/dom.js';
 import { all, listen } from '$lib/utils/listen.js';
@@ -172,7 +172,7 @@ export const createSlashMenuController = (edytor: Edytor) => {
 					(_, idx) => t.closest?.(`[id="${base.rowId(idx)}"]`) !== null
 				);
 				if (i !== -1) base.index = i;
-				node.focus({ preventScroll: true });
+				focusEl(node);
 			}),
 			listen(menu, 'focusout', (e: FocusEvent) => {
 				const to = e.relatedTarget;

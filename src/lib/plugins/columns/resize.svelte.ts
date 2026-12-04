@@ -104,22 +104,7 @@ export const createColumnResize = (edytor: Edytor, minWidth: number) => {
 	return {
 		band,
 		weight,
-		get hovered() {
-			return hovered;
-		},
-		set hovered(v) {
-			hovered = v;
-		},
-		get focused() {
-			return focused;
-		},
-		set focused(v) {
-			focused = v;
-		},
-		get dragging() {
-			return dragging;
-		},
-		set dragging(v) {
+		set dragging(v: boolean) {
 			dragging = v;
 		},
 		get strips() {

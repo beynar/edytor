@@ -16,6 +16,17 @@ Edytor is pre-1.0: a release keeps no compatibility shim beyond the deprecated a
 
 Nothing yet.
 
+### From 8.0.1
+
+#### New
+
+- **WAI-ARIA focus management on `createBlockMenuPlugin` (`focusReturn: 'trigger'`).** `BlockMenuOptions` accepts an opt-in `focusReturn?: 'document' | 'trigger'` (default `'document'`, preserving Notion's behaviour). With `'trigger'`, closing the block menu with Escape or a non-caret-moving action (Copy link, Color, Move) returns DOM focus to the handle grip that opened it, and keyboard-opened flyouts (`Turn into`, `Color`) take DOM focus with roving arrow/Home/End/Enter/Space navigation and Escape/close-arrow focus return to the parent item. Parent submenu rows also carry `aria-controls` pointing to the open flyout.
+
+#### Fixed
+
+- **RTL arrow keys in the selection toolbar and block menu.** `createToolbarPlugin` now mirrors `ArrowRight`/`ArrowLeft` roving focus in RTL documents, and `createBlockMenuPlugin` mirrors `ArrowRight`/`ArrowLeft` for opening and closing submenu flyouts in RTL documents.
+- **Toolbar position stays anchored when focus enters the link field.** `ToolbarController.anchor` now retains the last non-empty selection `DOMRect` while the toolbar remains visible so moving focus into the link input no longer collapses the anchor rect to `(0, 0)`.
+
 ### From 8.0.0
 
 #### Fixed

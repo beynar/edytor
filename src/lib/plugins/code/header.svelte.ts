@@ -3,7 +3,7 @@ import type { Attachment } from 'svelte/attachments';
 import type { Block } from '$lib/block/block.svelte.js';
 import type { BlockView } from '$lib/plugins.js';
 import { Text } from '$lib/text/text.svelte.js';
-import { attribute } from '../chrome.js';
+import { attribute, keepSelection } from '../chrome.js';
 import { languageOf, type CodeSettings } from './languages.js';
 import type { LanguageMenu } from './languageMenu.svelte.js';
 import { all, listen } from '$lib/utils/listen.js';
@@ -85,7 +85,7 @@ export const createCodeHeader = (
 					attribute(node, 'aria-controls', exp ? menu?.listId : undefined);
 				});
 				return all(
-					listen(node, 'mousedown', (e: MouseEvent) => e.preventDefault()),
+					listen(node, 'mousedown', keepSelection),
 					listen(node, 'click', (e: MouseEvent) => toggle(e.detail === 0)),
 					listen(
 						node,

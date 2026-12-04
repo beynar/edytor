@@ -100,12 +100,9 @@ export const dragPreview = (
 		? columns.reduce((s, w) => s + w, 0)
 		: Math.max(0, ...nodes.map((n) => rect(n).width));
 	const w = Math.min(own || MAX_W, MAX_W);
-	const list = mkEl(
-		doc,
-		'div',
-		columns
-			? `display:grid;grid-template-columns:${columns.map((c) => `${c}px`).join(' ')}`
-			: undefined
+	const div = (style?: string, attrs?: Record<string, string>) => mkEl(doc, 'div', style, attrs);
+	const list = div(
+		columns && `display:grid;grid-template-columns:${columns.map((c) => `${c}px`).join(' ')}`
 	);
 	let shown = 0;
 	for (const n of nodes) {
@@ -115,21 +112,11 @@ export const dragPreview = (
 		list.append(c);
 		shown += rect(n).height;
 	}
-	const scaled = mkEl(
-		doc,
-		'div',
-		`width:${w}px;transform:scale(${SCALE});transform-origin:top left`
-	);
+	const scaled = div(`width:${w}px;transform:scale(${SCALE});transform-origin:top left`);
 	scaled.append(themed(root, list));
-	const box = mkEl(
-		doc,
-		'div',
-		`position:relative;width:${w * SCALE}px;max-height:${MAX_H}px;overflow:hidden`
-	);
+	const box = div(`position:relative;width:${w * SCALE}px;max-height:${MAX_H}px;overflow:hidden`);
 	box.append(scaled);
-	const element = mkEl(
-		doc,
-		'div',
+	const element = div(
 		`width:max-content;padding-left:${Math.max(0, -dx)}px;padding-top:${Math.max(0, -dy)}px;pointer-events:none`,
 		{
 			'data-edytor-drag-preview': 'true',
@@ -139,15 +126,13 @@ export const dragPreview = (
 		}
 	);
 	element.append(box);
+	const clamp = (v: number, hi: number) => Math.min(Math.max(0, v), hi);
 	return {
 		element,
 		offset: () => {
 			const h = Math.min(rect(scaled).height, MAX_H);
 			if (h > 0) box.style.height = `${h}px`;
-			return {
-				x: Math.min(Math.max(0, dx * SCALE), w * SCALE),
-				y: Math.min(Math.max(0, dy * SCALE), h || MAX_H)
-			};
+			return { x: clamp(dx * SCALE, w * SCALE), y: clamp(dy * SCALE, h || MAX_H) };
 		}
 	};
 };

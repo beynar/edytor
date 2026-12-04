@@ -9,12 +9,8 @@
 	 */
 	let { controls }: { controls: ImageControls } = $props();
 
-	// The view turning readonly mid-drag drops the preview at once.
 	$effect(() => {
 		if (controls.readonly) controls.lock();
-	});
-	// The selected image changed: the chrome measures again.
-	$effect(() => {
 		void controls.selected;
 		controls.invalidate();
 	});
@@ -30,10 +26,7 @@
 			<div
 				data-edytor-image-resize={side}
 				aria-hidden="true"
-				style:left="{side === 'left' ? box.x : box.x + box.width - HANDLE}px"
-				style:top="{box.y}px"
-				style:width="{HANDLE}px"
-				style:height="{box.height}px"
+				style={`left:${side === 'left' ? box.x : box.x + box.width - HANDLE}px;top:${box.y}px;width:${HANDLE}px;height:${box.height}px`}
 				data-dragging={controls.drag ? 'true' : undefined}
 				data-selecting={controls.selecting ? 'true' : undefined}
 				{@attach controls.band.press((event) => controls.start(event, side))}

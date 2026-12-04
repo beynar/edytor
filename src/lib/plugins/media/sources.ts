@@ -38,96 +38,70 @@ const segs = (url: URL) => url.pathname.split('/').filter(Boolean);
 /** `url`'s path segments (empty ones dropped) when its host is exactly one `hosts` matches, else none. */
 const on = (url: URL, hosts: RegExp) => (hosts.test(url.hostname) ? segs(url) : []);
 
-const youtube: EmbedProvider = {
-	name: 'YouTube',
-	embed: (url) => {
+const make = (name: string, embed: EmbedProvider['embed'], height?: number): EmbedProvider =>
+	height ? { name, embed, height } : { name, embed };
+
+export const EMBED_PROVIDERS: readonly EmbedProvider[] = Object.freeze([
+	make('YouTube', (url) => {
 		const [first = '', second] = on(
 			url,
 			/^((www\.|m\.|music\.)?youtube\.com|youtu\.be|www\.youtube-nocookie\.com)$/
 		);
+		const q = url.searchParams;
 		const id =
 			url.hostname === 'youtu.be'
 				? first
 				: first === 'watch'
-					? url.searchParams.get('v')
+					? q.get('v')
 					: /^(shorts|embed|live)$/.test(first) && second;
-		// A start time (`t=42`, `t=42s`, `start=42`) in seconds.
-		const t = url.searchParams.get('t') ?? url.searchParams.get('start');
+		const t = q.get('t') ?? q.get('start');
 		return id && /^[\w-]{11}$/.test(id)
 			? `https://www.youtube-nocookie.com/embed/${id}${t && /^\d{1,6}s?$/.test(t) ? `?start=${parseInt(t, 10)}` : ''}`
 			: null;
-	}
-};
-
-const vimeo: EmbedProvider = {
-	name: 'Vimeo',
-	embed: (url) => {
+	}),
+	make('Vimeo', (url) => {
 		const [player, ...video] = on(url, /^player\.vimeo\.com$/);
 		const [id, hash] = player === 'video' ? video : on(url, /^(www\.)?vimeo\.com$/);
 		const h = hash && HASH.test(hash) ? hash : url.searchParams.get('h');
 		return id && /^\d{1,12}$/.test(id)
 			? `https://player.vimeo.com/video/${id}${h && HASH.test(h) ? `?h=${h}` : ''}`
 			: null;
-	}
-};
-
-const loom: EmbedProvider = {
-	name: 'Loom',
-	embed: (url) => {
+	}),
+	make('Loom', (url) => {
 		const [kind = '', id = ''] = on(url, /^(www\.)?loom\.com$/);
 		return /^(share|embed)$/.test(kind) && /^[\da-f]{32}$/i.test(id)
 			? `https://www.loom.com/embed/${id}`
 			: null;
-	}
-};
-
-const figma: EmbedProvider = {
-	name: 'Figma',
-	embed: (url) => {
+	}),
+	make('Figma', (url) => {
 		const [kind = '', key = ''] = on(url, /^(www\.)?figma\.com$/);
 		return ID.test(key) && /^(file|design|proto|board|slides|deck)$/.test(kind)
 			? `https://www.figma.com/embed?embed_host=edytor&url=${encodeURIComponent(url.href)}`
 			: null;
-	}
-};
-
-const codepen: EmbedProvider = {
-	name: 'CodePen',
-	embed: (url) => {
-		const [user = '', kind = '', id = ''] = on(url, /^codepen\.io$/);
-		return ID.test(user) && /^(pen|embed)$/.test(kind) && ID.test(id)
-			? `https://codepen.io/${user}/embed/${id}?default-tab=result`
-			: null;
-	},
-	height: 400
-};
-
-const spotify: EmbedProvider = {
-	name: 'Spotify',
-	embed: (url) => {
-		let parts = on(url, /^open\.spotify\.com$/);
-		if (/^(embed|intl-[a-z-]+)$/i.test(parts[0] ?? '')) parts = parts.slice(1);
-		const [kind = '', id = ''] = parts;
-		return /^(track|album|playlist|episode|show|artist)$/.test(kind) &&
-			/^[A-Za-z0-9]{1,64}$/.test(id)
-			? `https://open.spotify.com/embed/${kind}/${id}`
-			: null;
-	},
-	height: 352
-};
-
-/**
- * The default allowlist: YouTube (through `youtube-nocookie.com`), Vimeo,
- * Loom, Figma, CodePen and Spotify. A link no provider plays renders no
- * frame. Extend it with `createEmbedPlugin({ providers: [...EMBED_PROVIDERS, mine] })`.
- */
-export const EMBED_PROVIDERS: readonly EmbedProvider[] = Object.freeze([
-	youtube,
-	vimeo,
-	loom,
-	figma,
-	codepen,
-	spotify
+	}),
+	make(
+		'CodePen',
+		(url) => {
+			const [user = '', kind = '', id = ''] = on(url, /^codepen\.io$/);
+			return ID.test(user) && /^(pen|embed)$/.test(kind) && ID.test(id)
+				? `https://codepen.io/${user}/embed/${id}?default-tab=result`
+				: null;
+		},
+		400
+	),
+	make(
+		'Spotify',
+		(url) => {
+			let parts = on(url, /^open\.spotify\.com$/);
+			if (/^(embed|intl-[a-z-]+)$/i.test(parts[0] ?? '')) parts = parts.slice(1);
+			const [kind = '', id = ''] = parts;
+			return /^(track|album|playlist|episode|show|artist)$/.test(kind) &&
+				/^[A-Za-z0-9]{1,64}$/.test(id)
+				? `https://open.spotify.com/embed/${kind}/${id}`
+				: null;
+		},
+		352
+	)
 ]);
 
 /**

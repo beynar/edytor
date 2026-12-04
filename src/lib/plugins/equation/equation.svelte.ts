@@ -6,6 +6,7 @@ import type { Block } from '$lib/block/block.svelte.js';
 import { InlineBlock } from '$lib/block/inlineBlock.svelte.js';
 import { takeKeys } from '$lib/events/onFocus.js';
 import { createAnchored } from '../anchored.svelte.js';
+import { focusEl } from '../chrome.js';
 import { expressionOf, sourceMathml } from './tex.js';
 import { all, listen } from '$lib/utils/listen.js';
 import { keysOf } from '../list.svelte.js';
@@ -204,7 +205,7 @@ export const createEquationEditor = (edytor: Edytor, renderer: EquationRenderer)
 					if (!target) return;
 					untrack(() => {
 						if (node.ownerDocument.activeElement === node) return;
-						node.focus({ preventScroll: true });
+						focusEl(node);
 						node.setSelectionRange(node.value.length, node.value.length);
 					});
 				});

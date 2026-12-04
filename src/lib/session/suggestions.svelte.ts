@@ -78,10 +78,26 @@ const plainBlocks = (text: string, type: string): JSONBlock[] =>
 		.filter((p) => p.trim())
 		.map((p) => ({ type, content: [{ text: p }] }));
 const SIDES = ['after', 'before', 'inside', 'end'] as const;
-/** The side and block a block position names (none: a `replace`). */
 const sideOf = (at: ResolvedAt) => {
 	const side = SIDES.find((s) => s in at);
 	return side && ([side, (at as Record<typeof side, BlockId>)[side]] as const);
+};
+
+export const suggestionBlocks = (edytor: Edytor, at: ResolvedAt): BlockId[] => {
+	const named = sideOf(at);
+	if (named) return [named[1]];
+	const { replace } = at as { replace: readonly BlockId[] | SuggestionRange };
+	if (Array.isArray(replace)) return [...replace];
+	const { anchor, focus } = replace as SuggestionRange;
+	const { start, end } = project(textSelection(anchor, focus), edytor.facade);
+	return start && end ? [start.block, end.block] : [];
+};
+
+export const suggestionKind = (edytor: Edytor, resolved: ResolvedAt) => {
+	const { facade, document } = edytor;
+	const anchor = suggestionBlocks(edytor, resolved)[0]!;
+	const parent = 'inside' in resolved ? anchor : (facade.parentOf(anchor) ?? null);
+	return document.defaultChild(parent === null ? null : (facade.blockTypeOf(parent) ?? null));
 };
 
 /** A view-local suggestion: shown in this view only, until it is accepted. */
@@ -266,14 +282,7 @@ export const createSuggestions = (edytor: Edytor): Suggestions => {
 		const { start, end } = project(textSelection(anchor, focus), edytor.facade);
 		return start && end ? { start, end } : null;
 	};
-	const blocksOf = (at: ResolvedAt): BlockId[] => {
-		const named = sideOf(at);
-		if (named) return [named[1]];
-		const { replace } = at as { replace: readonly BlockId[] | SuggestionRange };
-		if (Array.isArray(replace)) return [...replace];
-		const r = rangeOf(replace as SuggestionRange);
-		return r ? [r.start.block, r.end.block] : [];
-	};
+	const blocksOf = (at: ResolvedAt) => suggestionBlocks(edytor, at);
 	const alive = (at: ResolvedAt) => {
 		const ids = blocksOf(at);
 		return ids.length > 0 && ids.every((id) => edytor.facade.isVisibleBlock(id));
@@ -379,16 +388,10 @@ export const createSuggestions = (edytor: Edytor): Suggestions => {
 		drop,
 		add(where, content, options = {}) {
 			const resolved = resolve(where);
-			const { facade, document } = edytor;
-			const anchor = blocksOf(resolved)[0]!;
-			const parent = 'inside' in resolved ? anchor : (facade.parentOf(anchor) ?? null);
-			const kind = document.defaultChild(
-				parent === null ? null : (facade.blockTypeOf(parent) ?? null)
-			);
 			const s = createSuggestion(
 				api,
 				resolved,
-				kind,
+				suggestionKind(edytor, resolved),
 				options,
 				options.status ?? (content === undefined ? 'streaming' : 'ready')
 			);

@@ -44,7 +44,6 @@
 			id,
 			label: labelsOf(edytor, 'columns', columnsEnglish).columns(n),
 			group: 'Layout',
-			// Notion's `/col3`, `/columns3` and `/column 3` too (query words match in order).
 			keywords: keywordsOf(edytor, id, [
 				'columns',
 				'layout',

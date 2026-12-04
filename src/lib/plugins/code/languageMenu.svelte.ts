@@ -2,7 +2,7 @@ import { untrack } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import { takeKeys } from '$lib/events/onFocus.js';
-import { attribute, type MenuItemPayload } from '../chrome.js';
+import { attribute, focusEl, type MenuItemPayload } from '../chrome.js';
 import { holdKeys, keysOf, listPopup, optionAttachment } from '../list.svelte.js';
 import { createAnchored } from '../anchored.svelte.js';
 import { languageOf, type CodeSettings } from './languages.js';
@@ -44,7 +44,7 @@ export const createLanguageMenu = (edytor: Edytor, settings: CodeSettings) => {
 		open = null;
 		query = '';
 		edytor.overlay.invalidate();
-		if (keys === 'button') button(o.block)?.focus({ preventScroll: true });
+		if (keys === 'button') focusEl(button(o.block));
 		else if (keys === 'editor') {
 			takeKeys(edytor);
 			edytor.selection.display();

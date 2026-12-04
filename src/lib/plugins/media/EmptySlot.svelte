@@ -44,16 +44,12 @@
 	const panel = untrack(() => createMediaEmptyController(block, kind, viewOf(block?.edytor)));
 	/** The upload of a pasted or dropped file into this block, if any. */
 	const pending = $derived(empty && panel.pending);
-	// After the flush that shows the block: never inside the transaction that showed it.
 	$effect(() => {
-		if (pending?.status === 'landed' && block && !block.edytor.readonly) {
+		const s = pending?.status;
+		if (s === 'landed' && block && !block.edytor.readonly) {
 			const id = block.id;
 			untrack(() => fileUploads(block.edytor)?.fill(id));
-		}
-	});
-	// The panel opens on a failed upload, with its error; the user closes it.
-	$effect(() => {
-		if (pending?.status === 'failed')
+		} else if (s === 'failed')
 			untrack(() => {
 				panel.open = true;
 				panel.failed = 'upload';

@@ -92,17 +92,16 @@
 		const host = edytor.node;
 		const view = host?.ownerDocument.defaultView;
 		if (!host || !view || !container) return;
-		const hostRect = boxOf(host);
-		const margin = hostRect.right + GAP + WIDTH <= view.innerWidth - 8;
-		const draftRuns = comments.draft ? comments.draftRuns() : [];
+		const hr = boxOf(host);
+		const margin = hr.right + GAP + WIDTH <= view.innerWidth - 8;
 		const heights = new Map<string, number>();
 		for (const node of container.querySelectorAll<HTMLElement>('[data-edytor-comment-card]'))
 			heights.set(node.dataset.edytorCommentCard!, boxOf(node).height);
-		const heightOf = (id: string) => heights.get(id) || 96;
-		const hostTop = hostRect.top - origin.top;
+		const hOf = (id: string) => heights.get(id) || 96;
+		const hostTop = hr.top - origin.top;
 		const active = comments.draft ? DRAFT : comments.active;
 		const items = [
-			...(comments.draft ? [{ id: DRAFT, runs: draftRuns }] : []),
+			...(comments.draft ? [{ id: DRAFT, runs: comments.draftRuns() }] : []),
 			...comments.shown.filter((thread) => margin || thread.id === active)
 		]
 			.map(({ id, runs }) => ({ id, anchor: anchorOf(runs, origin, hostTop) }))
@@ -114,51 +113,50 @@
 			const at = items.findIndex((item) => item.id === active);
 			const place = (from: number, y: number) => {
 				for (let i = from; i < items.length; i++) {
-					const top = Math.max(items[i]!.anchor.top, y);
-					cards[items[i]!.id] = { top, left: 0 };
-					y = top + heightOf(items[i]!.id) + SPACING;
+					const it = items[i]!;
+					const t = Math.max(it.anchor.top, y);
+					cards[it.id] = { top: t, left: 0 };
+					y = t + hOf(it.id) + SPACING;
 				}
 			};
 			if (at < 0) place(0, floor);
 			else {
-				const pinned = Math.max(items[at]!.anchor.top, floor);
-				cards[items[at]!.id] = { top: pinned, left: -12 };
-				place(at + 1, pinned + heightOf(items[at]!.id) + SPACING);
+				const cur = items[at]!;
+				const pinned = Math.max(cur.anchor.top, floor);
+				cards[cur.id] = { top: pinned, left: -12 };
+				place(at + 1, pinned + hOf(cur.id) + SPACING);
 				let limit = pinned - SPACING;
 				for (let i = at - 1; i >= 0; i--) {
-					const top = Math.min(items[i]!.anchor.top, limit - heightOf(items[i]!.id));
-					cards[items[i]!.id] = { top, left: 0 };
-					limit = top - SPACING;
+					const it = items[i]!;
+					const t = Math.min(it.anchor.top, limit - hOf(it.id));
+					cards[it.id] = { top: t, left: 0 };
+					limit = t - SPACING;
 				}
 			}
 		} else {
 			const width = Math.min(WIDTH, view.innerWidth - 16);
-			for (const { id, anchor } of items) {
-				const x = Math.min(
-					Math.max(anchor.left, 8 - origin.left),
-					view.innerWidth - 8 - width - origin.left
-				);
-				cards[id] = { top: anchor.top + anchor.height + 6, left: x };
-			}
+			for (const { id, anchor } of items)
+				cards[id] = {
+					top: anchor.top + anchor.height + 6,
+					left: Math.min(
+						Math.max(anchor.left, 8 - origin.left),
+						view.innerWidth - 8 - width - origin.left
+					)
+				};
 		}
 		const next: Layout = {
 			mode: margin ? 'margin' : 'popover',
-			left: margin ? hostRect.right - origin.left + GAP : 0,
+			left: margin ? hr.right - origin.left + GAP : 0,
 			cards,
 			header: hostTop
 		};
-		if (jsonEquals(next, layout)) return;
-		return () => (layout = next);
+		if (!jsonEquals(next, layout)) return () => (layout = next);
 	};
 
 	onMount(() => edytor.overlay.add(measure));
 	// Anything that moves a card: measure again (the cards' own heights settle in the next frame).
 	$effect(() => {
-		void comments.shown;
-		void comments.active;
-		void comments.draft;
-		void comments.anchors;
-		void comments.showResolved;
+		void [comments.shown, comments.active, comments.draft, comments.anchors, comments.showResolved];
 		edytor.overlay.invalidate();
 	});
 

@@ -65,13 +65,10 @@
 
 	/** The atom for `page`, its href sanitized. */
 	const atomOf = (page: PageLinkItem, options: PageLinkPluginOptions) => {
-		const href = sanitizeLinkHref(page.href ?? options.href?.(page)) ?? undefined;
-		const data: PageLinkData = {
-			id: page.id,
-			title: page.title,
-			...(href ? { href } : {}),
-			...(page.icon ? { icon: page.icon } : {})
-		};
+		const href = sanitizeLinkHref(page.href ?? options.href?.(page));
+		const data: PageLinkData = { id: page.id, title: page.title };
+		if (href) data.href = href;
+		if (page.icon) data.icon = page.icon;
 		return { type: 'pageLink', data };
 	};
 
@@ -126,12 +123,13 @@
 			const plain = e.clipboardData?.getData('text/plain') ?? '';
 			const item = plain.trim();
 			if (!item || /[\r\n]/.test(item)) return;
-			const { value, projection } = edytor.selection;
+			const { selection, dispatcher } = edytor;
+			const { value, projection } = selection;
 			if (value.kind !== 'text' || !projection.isCollapsed) return;
 			if (projection.islandRoot !== null || projection.voidRoot !== null) return;
-			const { startText: text, yStart } = edytor.selection.textRange();
+			const { startText: text, yStart } = selection.textRange();
 			if (!text) return;
-			const start = edytor.selection.createTextAnchor(text, yStart, 'left');
+			const start = selection.createTextAnchor(text, yStart, 'left');
 			if (!start) return;
 			let answer: ReturnType<typeof fromPaste>;
 			try {
@@ -149,12 +147,11 @@
 			const page = answer;
 			if (!page) return;
 			prevent(() => {
-				edytor.dispatcher.run('insertFromPaste', () => {
+				dispatcher.run('insertFromPaste', () => {
 					edytor.insertText(text.parent.id, text.segStart + yStart, item);
-					edytor.dispatcher.caretIn(text, yStart + item.length);
+					dispatcher.caretIn(text, yStart + item.length);
 				});
-				if (edytor.dispatcher.last?.status === 'applied')
-					swapPasted(edytor, start, item, page, options);
+				if (dispatcher.last?.status === 'applied') swapPasted(edytor, start, item, page, options);
 			});
 		});
 

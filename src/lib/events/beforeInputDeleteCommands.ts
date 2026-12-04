@@ -68,34 +68,35 @@ export const deleteInText = (
 	if (before instanceof Text) edytor.selection.selectText(before, offset);
 };
 
-const deleteContentForward = (edytor: Edytor, snapshot: Attempt) => {
-	const { startText, yStart } = snapshot;
-	if (!startText) return;
-	const cur = startText.parent;
-	const keep =
-		edytor.composition.covers(startText, yStart) ||
-		(snapshot.projection.isAtEndOfBlock && cur.definition.void);
-	if (keep || !snapshot.projection.isAtEndOfBlock)
-		return keep
-			? edytor.selection.selectText(startText, yStart)
-			: deleteInText(edytor, startText, yStart, false, snapshot.projection.isAtEndOfText);
-	const next = shown(cur, 'blockAfter');
-	if (next?.definition.void) return edytor.selection.select(blockSelection([next.id]));
-	if (next === cur.closestNextBlock) edytor.mergeForward(cur.id);
-	else if (next) {
-		let line = next;
-		while (line.isContainer && line.children[0]) line = line.children[0];
-		mergeIntoHeader(edytor, line, cur, false);
-	}
-	caretAt(edytor, startText, yStart);
-};
-
-const deleteContentBackward = (edytor: Edytor, snapshot: Attempt) => {
-	const { startText, yStart } = snapshot;
+const deleteEdge = (edytor: Edytor, snapshot: Attempt, back: boolean) => {
+	const { startText, yStart, projection } = snapshot;
 	const block = startText?.parent;
 	if (!block) return;
-	if (!snapshot.projection.isAtStartOfBlock)
-		return deleteInText(edytor, startText, yStart, true, snapshot.projection.isAtStartOfText);
+	if (!back) {
+		const keep =
+			edytor.composition.covers(startText, yStart) ||
+			(projection.isAtEndOfBlock && block.definition.void);
+		if (keep) return edytor.selection.selectText(startText, yStart);
+	}
+	if (!(back ? projection.isAtStartOfBlock : projection.isAtEndOfBlock))
+		return deleteInText(
+			edytor,
+			startText,
+			yStart,
+			back,
+			back ? projection.isAtStartOfText : projection.isAtEndOfText
+		);
+	if (!back) {
+		const next = shown(block, 'blockAfter');
+		if (next?.definition.void) return edytor.selection.select(blockSelection([next.id]));
+		if (next === block.closestNextBlock) edytor.mergeForward(block.id);
+		else if (next) {
+			let line = next;
+			while (line.isContainer && line.children[0]) line = line.children[0];
+			mergeIntoHeader(edytor, line, block, false);
+		}
+		return caretAt(edytor, startText, yStart);
+	}
 	const { facade, root } = edytor;
 	const parent = block.parent;
 	const type = parent && edytor.defaultChild(parent);
@@ -147,9 +148,7 @@ export const runBeforeInputDeleteCommand = (edytor: Edytor, snapshot: Attempt) =
 	if (!snapshot.isCollapsed)
 		return void ((back || text) && deleteSelectedRange(edytor, { selection: snapshot }));
 	if (!unit || !text) return;
-	const byChar = () =>
-		back ? deleteContentBackward(edytor, snapshot) : deleteContentForward(edytor, snapshot);
-	if (unit === 'char') return byChar();
+	if (unit === 'char') return deleteEdge(edytor, snapshot, back);
 	const block = text.parent;
 	const cur = text.segStart + yStart;
 	const to =
@@ -160,7 +159,7 @@ export const runBeforeInputDeleteCommand = (edytor: Edytor, snapshot: Attempt) =
 				? edytor.facade.displayLength(block.id)
 				: lineBoundary(edytor, block.id, cur, back, unit === 'soft');
 	const [from, end] = unit === 'line' ? [0, to] : back ? [to, cur] : [cur, to];
-	if (unit !== 'line' && from === end) return byChar();
+	if (unit !== 'line' && from === end) return deleteEdge(edytor, snapshot, back);
 	edytor.deleteText(block.id, from, end - from);
 	edytor.selection.selectAt({ block: block.id, offset: from });
 };

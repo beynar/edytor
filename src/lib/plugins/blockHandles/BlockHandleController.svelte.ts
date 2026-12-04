@@ -326,8 +326,10 @@ export const createBlockHandleController = (
 		else moveAndSelect(req);
 	};
 
+	const noop = () => {};
+	const stopProp = (e: Event) => e.stopPropagation();
 	const registerHandle = (element: HTMLElement, block: Block): (() => void) => {
-		if (!options.draggable) return () => {};
+		if (!options.draggable) return noop;
 		return dragSource(element, {
 			canDrag: () => !edytor.readonly && block.movable,
 			data: () => ({ owner, blockId: block.id }),
@@ -386,7 +388,7 @@ export const createBlockHandleController = (
 								stopEv(e);
 								activateBlock(block, node);
 							}),
-							listen(node, 'pointerdown', (e) => e.stopPropagation()),
+							listen(node, 'pointerdown', stopProp),
 							listen(node, 'keydown', (e: KeyboardEvent) => handleKeyDown(e, block)),
 							registerHandle(node, block)
 						)
@@ -396,7 +398,7 @@ export const createBlockHandleController = (
 					opener(node, block, 'add');
 					return all(
 						listen(node, 'mousedown', (e) => e.preventDefault()),
-						listen(node, 'pointerdown', (e) => e.stopPropagation()),
+						listen(node, 'pointerdown', stopProp),
 						listen(node, 'click', (e: MouseEvent) => {
 							stopEv(e);
 							addBlock(block, e.altKey, node);
@@ -433,7 +435,7 @@ export const createBlockHandleController = (
 		addBlock,
 		registerHandle,
 		addDropTarget: (node: HTMLElement, target: Block) => {
-			if (!options.draggable) return () => {};
+			if (!options.draggable) return noop;
 			targets.set(node, target);
 			if (dragging) registerDropTarget(node, target);
 			return () => {

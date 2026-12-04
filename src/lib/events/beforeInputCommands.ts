@@ -45,6 +45,8 @@ const nextLine = (b: Block): JSONBlock =>
 		: { type: b.edytor.defaultChild(b.parent!) };
 /** The block an operation answered first (inserted, split off), once written. */
 const blockOf = (edytor: Edytor, res: OpResult) => edytor.idToBlock.get(res.ids[0] ?? '');
+const insertOne = (edytor: Edytor, slot: Parameters<Edytor['insertBlocks']>[0], block: JSONBlock) =>
+	blockOf(edytor, edytor.insertBlocks(slot, [block]))?.firstText;
 
 /**
  * Type `value` at the insertion target (the selection it replaces removed
@@ -78,10 +80,7 @@ const editSelectedBlocks = (edytor: Edytor) => {
 	else
 		caretAt(
 			edytor,
-			blockOf(
-				edytor,
-				edytor.insertBlocks(siblingSlot(last), [{ type: edytor.defaultChild(last.parent!) }])
-			)?.firstText,
+			insertOne(edytor, siblingSlot(last), { type: edytor.defaultChild(last.parent!) }),
 			0
 		);
 	return true;
@@ -257,11 +256,11 @@ const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
 		current.index === island.children.length - 1
 	) {
 		edytor.deleteBlock(current.id);
-		const after = blockOf(
+		return caretAt(
 			edytor,
-			edytor.insertBlocks(siblingSlot(island), [{ type: edytor.defaultChild(island.parent) }])
+			insertOne(edytor, siblingSlot(island), { type: edytor.defaultChild(island.parent) }),
+			0
 		);
-		return caretAt(edytor, after?.firstText, 0);
 	}
 	const item = Boolean(current.list);
 	if ((continues || item) && isAtEndOfBlock && isAtStartOfBlock && !current.hasChildren) {
@@ -278,13 +277,17 @@ const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
 	const header = current.definition.container && (current.hasChildren || bodyShows(current));
 	if (isAtEndOfBlock) {
 		if (header) {
-			const opened =
+			return caretAt(
+				edytor,
 				open === false
-					? edytor.insertBlocks(siblingSlot(current), [sibling])
-					: edytor.insertBlocks({ parent: current.id, index: 0 }, [
+					? insertOne(edytor, siblingSlot(current), sibling)
+					: insertOne(
+							edytor,
+							{ parent: current.id, index: 0 },
 							{ type: edytor.defaultChild(current) }
-						]);
-			return caretAt(edytor, blockOf(edytor, opened)?.firstText, 0);
+						),
+				0
+			);
 		}
 		if (current.hasChildren && current.hasContent) {
 			const data = continues ? freshData(current) : cloneJson(current.data);
@@ -300,7 +303,7 @@ const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
 				0
 			);
 		}
-		const text = blockOf(edytor, edytor.insertBlocks(siblingSlot(current), [sibling]))?.firstText;
+		const text = insertOne(edytor, siblingSlot(current), sibling);
 		return caretAt(edytor, text, text?.length ?? 0);
 	}
 	if (isAtStartOfBlock) {

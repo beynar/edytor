@@ -342,9 +342,7 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 		const color = row && 'field' in row;
 		const on = color ? isCurrentColor(row) : checked;
 		return optionAttachment(
-			row
-				? rowId(row, isFlyout)
-				: edytor.popups.idOf(`block-menu-${isFlyout ? 'flyout-' : ''}${i}`),
+			row ? rowId(row, isFlyout) : pid(`-${isFlyout ? 'flyout-' : ''}${i}`),
 			color ? 'menuitemradio' : on === undefined ? 'menuitem' : 'menuitemcheckbox',
 			(isFlyout ? flyoutIndex : index) === i,
 			{

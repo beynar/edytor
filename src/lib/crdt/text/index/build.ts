@@ -837,6 +837,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	): Map<BlockId, [BlockId | null | undefined, BlockId | null | undefined]> => {
 		const changed = new Map<BlockId, [BlockId | null | undefined, BlockId | null | undefined]>();
 		const copies = new Map<BlockId | null, ChildSlot[]>();
+		const rem = new Map<BlockId | null, [BlockId, string][]>();
+		const ins = new Map<BlockId | null, ChildSlot[]>();
 		const list = (p: BlockId | null): ChildSlot[] =>
 			getOr(copies, p, () => [...(kids.get(p) ?? [])]);
 		for (const id of affected) {
@@ -849,24 +851,38 @@ const buildIndex = (doc: EngineDoc): RunView => {
 				!old === !next
 			)
 				continue;
-			if (old) {
-				const l = list(old.parent);
-				const at = seek(l, { id, rank: old.rank });
-				if (l[at]?.id === id) l.splice(at, 1);
-			}
+			if (old) getOr(rem, old.parent, () => []).push([id, old.rank]);
 			if (next) {
-				const l = list(next.parent);
 				const slot: ChildSlot =
 					next.reset === undefined
 						? { id, rank: next.rank }
 						: { id, rank: next.rank, reset: next.reset };
-				l.splice(seek(l, slot), 0, slot);
+				getOr(ins, next.parent, () => []).push(slot);
 				slotMap.set(id, next);
 			} else {
 				slotMap.delete(id);
 				if (kids === kidsMap) leftLists.add(id);
 			}
 			changed.set(id, [old?.parent, next?.parent]);
+		}
+		for (const [p, drops] of rem) {
+			const l = list(p);
+			if (drops.length <= 8) {
+				for (const [id, rank] of drops) {
+					const at = seek(l, { id, rank });
+					if (l[at]?.id === id) l.splice(at, 1);
+				}
+			} else {
+				const s = new Set(drops.map(([id]) => id));
+				let w = 0;
+				for (let i = 0; i < l.length; i++) if (!s.has(l[i]!.id)) l[w++] = l[i]!;
+				l.length = w;
+			}
+		}
+		for (const [p, added] of ins) {
+			const l = list(p);
+			if (added.length <= 8) for (const slot of added) l.splice(seek(l, slot), 0, slot);
+			else (l.push(...added), l.sort(bySlot));
 		}
 		for (const [p, l] of copies) {
 			if (!l.length) kids.delete(p);

@@ -9,6 +9,8 @@ import type { OpResult, Plan, Prepared } from '$lib/crdt/edytor-doc.js';
 import type { DocPosition } from '$lib/crdt/rangeDelete.js';
 import type { BlockSpec, Destination, InlineSpec } from '$lib/crdt/placement/model.js';
 import { labelsOf, suggestionsEnglish } from '$lib/labels.js';
+import { getOr } from '$lib/utils.js';
+import { attribute } from '../chrome.js';
 import { jsonBlockToSpec, jsonEquals, type JSONBlock, type JSONText } from '$lib/utils/json.js';
 import { project, textSelection } from '$lib/session/selection.js';
 import { installSuggestions } from './suggestionsPlugin.js';
@@ -236,9 +238,7 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 		const fallbackVia = options.via ?? 'ai';
 		const record = () => {
 			void edytor.suggestions.revision;
-			return part()
-				.records()
-				.find((r) => r.id === s.id);
+			return recOf(s.id);
 		};
 		const ownChanges = () => changes().filter((c) => c.suggestion === s.id);
 		const { update, append } = s;
@@ -274,12 +274,13 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 		return s;
 	};
 
+	const recOf = (id: string) =>
+		part()
+			.records()
+			.find((r) => r.id === id);
+
 	const colorOf = (id: string): string | undefined =>
-		edytor.document.attribution.actors.get(
-			part()
-				.records()
-				.find((r) => r.id === id)?.by as string
-		)?.color;
+		edytor.document.attribution.actors.get(recOf(id)?.by as string)?.color;
 
 	const marked = (id: string): string | undefined => {
 		void [edytor.suggestions.revision, edytor.valueRevision];
@@ -335,21 +336,13 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 					!(s.written.length || (s.at && 'replace' in s.at))
 			) as unknown as SharedSuggestion[];
 			for (const s of own) shared.delete(s.id);
-			const ext = [...shared].map(
-				(id) =>
-					others.get(id) ??
-					others
-						.set(
-							id,
-							makeShared(
-								edytor.suggestions,
-								null,
-								'',
-								{ id },
-								'ready'
-							) as unknown as SharedSuggestion
-						)
-						.get(id)!
+			const ext = [...shared].map((id) =>
+				getOr(
+					others,
+					id,
+					() =>
+						makeShared(edytor.suggestions, null, '', { id }, 'ready') as unknown as SharedSuggestion
+				)
 			);
 			return [...local, ...own, ...ext];
 		},
@@ -414,11 +407,7 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 		},
 		mark: (node: HTMLElement, id: BlockId) =>
 			$effect.root(() => {
-				$effect(() => {
-					const kind = marked(id);
-					if (kind) node.setAttribute('data-edytor-suggested', kind);
-					else node.removeAttribute('data-edytor-suggested');
-				});
+				$effect(() => attribute(node, 'data-edytor-suggested', marked(id)));
 			})
 	};
 };

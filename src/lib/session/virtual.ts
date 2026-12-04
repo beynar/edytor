@@ -98,15 +98,9 @@ export const virtualLens = (
 	);
 	for (const name of ['deleteRange', 'replaceRange'] as const)
 		over(name, (from, to) => (on(from.block) || on(to.block) ? at(noop(), vid, 0) : undefined));
-	for (const name of [
-		'deleteText',
-		'formatRange',
-		'clearMarks',
-		'removeInline',
-		'mergeBackward',
-		'mergeForward',
-		'deleteBlock'
-	] as const)
+	for (const name of 'deleteText formatRange clearMarks removeInline mergeBackward mergeForward deleteBlock'.split(
+		' '
+	) as (keyof EdytorDoc['prepare'])[])
 		onIt(name, noop);
 	over('deleteBlocks', (ids) =>
 		ids.some(on) ? prepare.deleteBlocks(ids.filter((i) => !on(i))) : undefined

@@ -237,20 +237,12 @@ export function textPointAt(this: EdytorSelection, node: Node, offset: number) {
 export const ordered = (
 	sel: Pick<DomSelectionSnapshot, 'anchorNode' | 'anchorOffset' | 'focusNode' | 'focusOffset'>,
 	reversed: boolean
-) =>
-	reversed
-		? {
-				startNode: sel.focusNode,
-				start: sel.focusOffset,
-				endNode: sel.anchorNode,
-				end: sel.anchorOffset
-			}
-		: {
-				startNode: sel.anchorNode,
-				start: sel.anchorOffset,
-				endNode: sel.focusNode,
-				end: sel.focusOffset
-			};
+) => {
+	const [startNode, start, endNode, end] = reversed
+		? [sel.focusNode, sel.focusOffset, sel.anchorNode, sel.anchorOffset]
+		: [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset];
+	return { startNode, start, endNode, end };
+};
 
 /**
  * DOM Range offsets use UTF-16 code units and programmatic ranges can land
@@ -266,8 +258,6 @@ export const normalizeUtf16Boundary = (
 	const hi = c > 0 ? value.charCodeAt(c - 1) : 0;
 	const lo = c < value.length ? value.charCodeAt(c) : 0;
 	return hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff
-		? direction === 'backward'
-			? c - 1
-			: c + 1
+		? c + (direction === 'backward' ? -1 : 1)
 		: c;
 };

@@ -55,22 +55,34 @@ export const caretAtPoint = (doc: Document, x: number, y: number) => {
 /** A range in `node`'s document (a node always has one). */
 export const createDomRange = (node: Node): Range => ownerOf(node)!.createRange();
 
-export const createDomSelectionSnapshotFromRange = (range: Range): DomSelectionSnapshot => ({
-	anchorNode: range.startContainer,
-	anchorOffset: range.startOffset,
-	focusNode: range.endContainer,
-	focusOffset: range.endOffset,
-	isCollapsed: range.collapsed,
-	rangeCount: 1,
-	getRangeAt: () => range
+const snap = (
+	anchorNode: Node | null,
+	anchorOffset: number,
+	focusNode: Node | null,
+	focusOffset: number,
+	isCollapsed: boolean,
+	rangeCount: number,
+	getRangeAt: (i: number) => Range
+): DomSelectionSnapshot => ({
+	anchorNode,
+	anchorOffset,
+	focusNode,
+	focusOffset,
+	isCollapsed,
+	rangeCount,
+	getRangeAt
 });
 
-const rangeOf = (sc: Node, so: number, ec: Node, eo: number) => {
-	const r = createDomRange(sc);
-	r.setStart(sc, so);
-	r.setEnd(ec, eo);
-	return r;
-};
+export const createDomSelectionSnapshotFromRange = (range: Range): DomSelectionSnapshot =>
+	snap(
+		range.startContainer,
+		range.startOffset,
+		range.endContainer,
+		range.endOffset,
+		range.collapsed,
+		1,
+		() => range
+	);
 
 const snapshotOf = (sel: Selection, container?: Node | null): DomSelectionSnapshot => {
 	const ranges: Range[] = [];
@@ -86,21 +98,23 @@ const snapshotOf = (sel: Selection, container?: Node | null): DomSelectionSnapsh
 			if (r.compareBoundaryPoints(0, first) < 0) first = r;
 			if (r.compareBoundaryPoints(2, last) > 0) last = r;
 		}
-		const b = rangeOf(first.startContainer, first.startOffset, last.endContainer, last.endOffset);
+		const b = createDomRange(first.startContainer);
+		b.setStart(first.startContainer, first.startOffset);
+		b.setEnd(last.endContainer, last.endOffset);
 		sel.removeAllRanges();
 		sel.addRange(b);
 		return createDomSelectionSnapshotFromRange(b);
 	}
 	const { anchorNode, anchorOffset, focusNode, focusOffset, rangeCount } = sel;
-	return {
+	return snap(
 		anchorNode,
 		anchorOffset,
 		focusNode,
 		focusOffset,
-		isCollapsed: anchorNode === focusNode && anchorOffset === focusOffset,
+		anchorNode === focusNode && anchorOffset === focusOffset,
 		rangeCount,
-		getRangeAt: (i) => sel.getRangeAt(i)
-	};
+		(i) => sel.getRangeAt(i)
+	);
 };
 
 /**
@@ -122,34 +136,27 @@ const snapshotOf = (sel: Selection, container?: Node | null): DomSelectionSnapsh
  */
 export const scrollCaretIntoView = (root: Element | null | undefined) => {
 	const sel = root && getDomSelection(root);
-	const focusNode = sel?.focusNode;
-	if (!sel || !focusNode || !sel.rangeCount || !root.contains(focusNode) || !focusIn(root)) return;
-	const el = focusNode instanceof Element ? focusNode : focusNode.parentElement;
-	if (!el) return;
-	const caret = createDomRange(focusNode);
-	const max =
-		focusNode instanceof Element ? focusNode.childNodes.length : (focusNode.nodeValue?.length ?? 0);
-	caret.setStart(focusNode, Math.min(sel.focusOffset, max));
+	const fn = sel?.focusNode;
+	const el = fn instanceof Element ? fn : fn?.parentElement;
+	if (!el || !root || !sel!.rangeCount || !root.contains(fn!) || !focusIn(root)) return;
+	const caret = createDomRange(fn!);
+	const max = fn instanceof Element ? fn.childNodes.length : (fn!.nodeValue?.length ?? 0);
+	caret.setStart(fn!, Math.min(sel!.focusOffset, max));
 	caret.collapse(true);
 	const r = caret.getBoundingClientRect?.();
 	const box = r && (r.top || r.bottom) ? r : rect(el);
-	const clips = (b: { top: number; bottom: number; left: number; right: number }) =>
-		box.top < b.top || box.bottom > b.bottom || box.left < b.left || box.right > b.right;
+	const clips = (top: number, left: number, bottom: number, right: number) =>
+		box.top < top || box.bottom > bottom || box.left < left || box.right > right;
 	const doc = el.ownerDocument;
 	const view = doc.defaultView;
 	const { clientWidth, clientHeight } = doc.documentElement;
-	let clipped = clips({
-		top: 0,
-		left: 0,
-		bottom: view?.innerHeight ?? clientHeight,
-		right: view?.innerWidth ?? clientWidth
-	});
+	let clipped = clips(0, 0, view?.innerHeight ?? clientHeight, view?.innerWidth ?? clientWidth);
 	for (let a = el.parentElement; !clipped && a && a !== doc.documentElement; a = a.parentElement) {
 		const s = styleOf(a);
-		clipped =
-			!!s &&
-			/(auto|scroll|hidden)/.test(`${s.overflow} ${s.overflowX} ${s.overflowY}`) &&
-			clips(rect(a));
+		if (s && /(auto|scroll|hidden)/.test(s.overflow + s.overflowX + s.overflowY)) {
+			const b = rect(a);
+			clipped = clips(b.top, b.left, b.bottom, b.right);
+		}
 	}
 	if (clipped) el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 };

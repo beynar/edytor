@@ -165,22 +165,24 @@ export const startLifecycle = <S>({
 	};
 	setEff(event, cur.dropTargets);
 
+	const raf = requestAnimationFrame;
+	const caf = cancelAnimationFrame;
 	const runStart = () => {
 		startFrame = 0;
 		onStart?.({ source, location: { current: cur } });
 		fire(dndState.onBegin);
 	};
-	let startFrame = requestAnimationFrame(runStart);
+	let startFrame = raf(runStart);
 	const flushStart = () => {
 		if (!startFrame) return;
-		cancelAnimationFrame(startFrame);
+		caf(startFrame);
 		runStart();
 	};
 
 	let dragFrame = 0;
 	const cancelDrag = () => {
 		if (dragFrame) {
-			cancelAnimationFrame(dragFrame);
+			caf(dragFrame);
 			dragFrame = 0;
 		}
 	};
@@ -231,7 +233,7 @@ export const startLifecycle = <S>({
 				(e: DragEvent) => {
 					onUpdate(e);
 					if (!dragFrame)
-						dragFrame = requestAnimationFrame(() => {
+						dragFrame = raf(() => {
 							dragFrame = 0;
 							if (ended) return;
 							flushStart();

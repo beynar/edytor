@@ -206,8 +206,14 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 		const base: DocBase = { Y, doc, runsView, roles, roleOf, rendersContentOf };
 		const r = docReads(base);
 		const reads = { ...base, ...r };
+		const parentOf = (id: BlockId): BlockId | null => {
+			const v = r.view();
+			const slots = (v as { slots?: ReadonlyMap<BlockId, { parent: BlockId | null }> }).slots;
+			return slots ? (slots.get(id)?.parent ?? null) : (r.positionOf(id)?.parent ?? null);
+		};
 		const ops = docOps({
 			...r,
+			parentOf,
 			layoutOps: () => layoutOps,
 			tableOps: () => tableOps,
 			roles,
@@ -281,7 +287,7 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 				!options?.suggestions && part.base?.((other) => other.toJSON({ suggestions: true }));
 			if (baseDoc) return baseDoc;
 			const data = r.docData();
-			const children = r.childrenIds(null).map(r.blockJSON);
+			const children = (r.view().kids.get(null) ?? []).map((k) => r.blockJSON(k.id));
 			return Object.keys(data).length ? { data: data as JSONDoc['data'], children } : { children };
 		};
 
@@ -292,7 +298,7 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 			childrenIds: byRef(r.childrenIds),
 			positionOf: byRef(r.positionOf),
 			pathOf: byRef(r.pathOf),
-			parentOf: byRef((id: BlockId) => r.positionOf(id)?.parent ?? null),
+			parentOf: byRef(parentOf),
 			ancestorsOf: byRef((id: BlockId) => r.ancestorsOf(id)),
 			listBlockIds: () => listBlockIds(doc),
 			blockText: byRef((id: BlockId) => blockText(doc, id)),

@@ -502,6 +502,7 @@ export class Edytor {
 		// the document's attach reference itself. A borrowed/injected
 		// document is never destroyed by a failed view.
 		try {
+			const { blocks, marks, commands, document: doc } = this;
 			// Initialize plugins. Default children are merged across extensions
 			// before definition precedence applies: two extensions declaring
 			// different default children for one parent type is an error.
@@ -516,18 +517,18 @@ export class Edytor {
 				}
 
 				// Duplicate definitions: the first extension wins (site docs plugins#plugin-order).
-				define(this.marks, initializedPlugin.marks);
-				define(this.blocks, initializedPlugin.blocks);
+				define(marks, initializedPlugin.marks);
+				define(blocks, initializedPlugin.blocks);
 				define(this.inlineBlocks, initializedPlugin.inlineBlocks);
 				for (const command of initializedPlugin.commands ?? [])
-					if (!this.commands.has(command.id)) this.commands.set(command.id, command);
+					if (!commands.has(command.id)) commands.set(command.id, command);
 				return initializedPlugin;
 			});
 
 			// Kind records generate their commands; an extension's own command id wins.
-			this.kinds = kindCatalogue(this.blocks);
+			this.kinds = kindCatalogue(blocks);
 			for (const row of this.kinds)
-				if (!this.commands.has(row.id)) this.commands.set(row.id, kindCommand(this, row));
+				if (!commands.has(row.id)) commands.set(row.id, kindCommand(this, row));
 
 			this.placeholder = this.plugins.find((plugin) => plugin.placeholder)?.placeholder;
 
@@ -543,7 +544,7 @@ export class Edytor {
 				}
 			> = {};
 			const rendersContent: Record<string, boolean> = {};
-			for (const [type, d] of this.blocks) {
+			for (const [type, d] of blocks) {
 				roles[type] = {
 					void: d.void,
 					island: d.island,
@@ -554,15 +555,15 @@ export class Edytor {
 				};
 				rendersContent[type] = d.rendersContent !== false;
 			}
-			const marks: Record<string, { edge?: MarkDefinition['edge'] }> = {};
-			for (const [mark, { edge }] of this.marks) if (edge !== undefined) marks[mark] = { edge };
-			this.document.adoptSemantics({ roles, rendersContent, defaultChild, marks });
+			const markEdges: Record<string, { edge?: MarkDefinition['edge'] }> = {};
+			for (const [mark, { edge }] of marks) if (edge !== undefined) markEdges[mark] = { edge };
+			doc.adoptSemantics({ roles, rendersContent, defaultChild, marks: markEdges });
 
 			// Enroll this view's local-edit origin in the document's history —
 			// AFTER semantic adoption: a conflicting view must not strand a
 			// tracked origin for a view that never came up. Identity tracking:
 			// this document's undo manager captures THIS view's edits.
-			this.document.trackOrigin(this.transaction);
+			doc.trackOrigin(this.transaction);
 
 			// Readiness: the document decides. A view seeds only the
 			// document it owns, unless its own provider (`sync`) owns the
@@ -570,8 +571,8 @@ export class Edytor {
 			// (`<Edytor>` decides an injected document at mount, once the
 			// providers of its sibling views attached).
 			const syncDoc = () => !this.destroyed && this.sync(value || { children: [] });
-			if ((this.#owned && !sync) || (this.document.ready && !this.document.destroyed)) syncDoc();
-			else this.#readinessRelease = this.document.onReady(syncDoc);
+			if ((this.#owned && !sync) || (doc.ready && !doc.destroyed)) syncDoc();
+			else this.#readinessRelease = doc.onReady(syncDoc);
 
 			this.selection = createSelection(this, onSelectionChange);
 			this.projector = this.selection.projector;
@@ -644,16 +645,11 @@ export class Edytor {
 	 * that needs an owned copy must clone it.
 	 */
 	get value(): JSONDoc {
-		const revision = this.valueRevision;
-		const version = this.facade.version;
-		const root = this.root;
-		const cache = this._valueCache;
-		if (cache && cache.version === version && cache.revision === revision && cache.root === root) {
+		const { valueRevision: revision, facade, root, _valueCache: cache } = this;
+		const { version } = facade;
+		if (cache && cache.version === version && cache.revision === revision && cache.root === root)
 			return cache.json;
-		}
-		// `facade.toJSON()` is the canonical document export — the one
-		// serializer; the root carries the document's data.
-		const { data, children } = root ? this.facade.toJSON() : { children: [] };
+		const { data, children } = root ? facade.toJSON() : { children: [] };
 		const json: JSONDoc = { type: 'root', ...(data && { data }), children };
 		this._valueCache = { version, revision, root, json };
 		return json;
@@ -745,13 +741,13 @@ export class Edytor {
 		} finally {
 			this.suppressCaretScrollDepth--;
 		}
-		// The report itself: no export. Each consumer is isolated.
-		callEach(
-			'[edytor] onDocChange',
-			[this.onDocChange, ...this.plugins.map((p) => p.onDocChange)].filter(isListener),
-			change
-		);
-		const values = [this.onChange, ...this.plugins.map((p) => p.onChange)].filter(isListener);
+		const listeners = <K extends 'onDocChange' | 'onChange'>(
+			own: EdytorOptions[K],
+			k: K
+		): NonNullable<EdytorOptions[K]>[] =>
+			[own, ...this.plugins.map((p) => p[k])].filter(isListener) as NonNullable<EdytorOptions[K]>[];
+		callEach('[edytor] onDocChange', listeners(this.onDocChange, 'onDocChange'), change);
+		const values = listeners(this.onChange, 'onChange');
 		if (values.length) callEach('[edytor] onChange', values, this.value);
 	};
 
@@ -886,17 +882,14 @@ export class Edytor {
 		this.selection.selectText(text, Math.min(offset, text.length));
 	};
 	/** @internal */
-	/** @internal The handle of the `ordinal`-th text segment of block `id` (the element a cell segment renders). */
 	textAt = (id: string, ordinal: number): Text => this.idToBlock.text(id, ordinal);
 	/** @internal */
-	/** @internal The cell segment the element of `text` renders (the frozen list while pinned). */
 	segmentOf = (text: Text): { cell: Cell; segment: Segment } | null => {
 		const cell = this.cells?.get(text.parent.id);
 		const part = cell && this.pin.parts(cell).filter((p) => p.kind === 'text')[text.ordinal];
 		return cell && part?.kind === 'text' ? { cell, segment: part } : null;
 	};
 	/** @internal */
-	/** @internal The render deltas the element of `text` shows. */
 	deltasOf = (text: Text): readonly RenderDelta[] => {
 		const at = this.segmentOf(text);
 		return at
@@ -904,7 +897,6 @@ export class Edytor {
 			: [];
 	};
 	/** @internal */
-	/** @internal The handle of inline atom `atom`, shown in block `id`. */
 	atomAt = (id: string, atom: string): InlineBlock => this.idToBlock.atom(id, atom);
 
 	/**
@@ -954,10 +946,11 @@ export class Edytor {
 			['beforeTransaction', projector.before],
 			['afterTransaction', projector.after]
 		] as const;
-		for (const [name, listener] of engine) doc.on(name, listener as never);
-		off.push(() => {
-			for (const [name, listener] of engine) doc.off(name, listener as never);
-		});
+		const bind = (add: boolean) => {
+			for (const [name, listener] of engine) doc[add ? 'on' : 'off'](name, listener as never);
+		};
+		bind(true);
+		off.push(() => bind(false));
 		const user = <A extends unknown[]>(fn: (...args: A) => unknown, bump?: boolean) =>
 			this.#withUserInput(fn, bump);
 		const keydown = user(onKeyDown.bind(this), false);
@@ -1053,39 +1046,18 @@ export class Edytor {
 	destroy = () => {
 		if (this.destroyed) return;
 		this.destroyed = true;
-		// This view's presence entry — its own key, cleared by its own teardown.
 		this.presence?.clear();
-
-		// A pending readiness binding must not resurrect a dead view.
 		this.#readinessRelease?.();
 		this.#readinessRelease = undefined;
-
 		this.#detach();
 		this.#offCommit?.();
 		this.history.unbind();
 		this.cells?.dispose();
-
-		// Wrapper maps — drop every id/node→wrapper edge a shared doc or a
-		// stray mutation could still reach.
 		this.idToBlock.clear();
-		this.root = undefined;
-		this.node = undefined;
-
-		// Release this view's local-edit origin from the document's
-		// history — the tracked set is consulted live at commit time, so
-		// already-captured stack items stay undoable while future commits
-		// from this dead view's origin stop capturing (a live sibling
-		// document stops holding the dead origin; on a destroyed document
-		// the call is a no-op).
-		this.document.untrackOrigin(this.transaction);
-
-		// Document-lifetime resources (undo manager, facade/runs lease,
-		// awareness, doc) belong to the document — released exactly once,
-		// and only when THIS view created it. A borrowed document keeps
-		// serving its sibling views and headless consumers.
-		if (this.#owned) {
-			this.document.destroy();
-		}
+		this.root = this.node = undefined;
+		const { document: doc } = this;
+		doc.untrackOrigin(this.transaction);
+		if (this.#owned) doc.destroy();
 	};
 }
 

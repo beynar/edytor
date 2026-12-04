@@ -55,6 +55,7 @@ const avatarColors = ['#e16259', '#d9730d', '#cb912f', '#448361', '#337ea9', '#9
 
 export const createCommentsController = (edytor: Edytor, options: CommentsControllerOptions) => {
 	const { client, user } = options;
+	const { facade } = edytor;
 	let active = $state<string | null>(null);
 	let draft = $state.raw<CommentDraft | null>(null);
 	let showResolved = $state(false);
@@ -66,7 +67,6 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 	const blocks = new Map<string, Map<string, CommentRun[]>>();
 
 	const one = (id: string) => {
-		const { facade } = edytor;
 		const had = blocks.has(id);
 		const runs = facade.isVisibleBlock(id) ? blockCommentRuns(facade, id) : null;
 		if (runs?.size) {
@@ -82,14 +82,14 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 			for (const id of ids) if (one(id)) changed = true;
 		} else {
 			blocks.clear();
-			for (const id of edytor.facade.order()) if (one(id)) changed = true;
+			for (const id of facade.order()) if (one(id)) changed = true;
 		}
 		return changed;
 	};
 
 	const anchors = $derived.by(() => {
 		void revision;
-		const bs = [...blocks.keys()].sort(edytor.facade.compare);
+		const bs = [...blocks.keys()].sort(facade.compare);
 		return joinAnchors(bs.map((id) => blocks.get(id)!));
 	});
 
@@ -101,7 +101,7 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 			.sort((a, b) => {
 				const [x, y] = [a.runs[0], b.runs[0]];
 				if (!x || !y) return (x ? 0 : 1) - (y ? 0 : 1) || a.createdAt - b.createdAt;
-				return edytor.facade.compare(x.block, y.block) || x.offset - y.offset;
+				return facade.compare(x.block, y.block) || x.offset - y.offset;
 			});
 	});
 
@@ -124,7 +124,7 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 
 	const draftRuns = (d: CommentDraft | null = draft): CommentRun[] =>
 		(d?.spans ?? []).flatMap(({ start, end }) => {
-			const [from, to] = [edytor.facade.resolveAnchor(start), edytor.facade.resolveAnchor(end)];
+			const [from, to] = [facade.resolveAnchor(start), facade.resolveAnchor(end)];
 			if (!from || !to || from.blockId !== to.blockId || to.offset <= from.offset) return [];
 			return [{ block: from.blockId, offset: from.offset, length: to.offset - from.offset }];
 		});
@@ -192,7 +192,6 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 	};
 
 	const writeAnchor = (thread: string, runs: CommentRun[]): CommandResult['status'] => {
-		const { facade } = edytor;
 		if (!runs.length) return 'noop';
 		const mark = `${COMMENT_MARK}:${thread}`;
 		const prepare = (p: { thread: string; runs: CommentRun[] }): Prepared =>
@@ -272,7 +271,6 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 		mayDelete: (thread: CommentThread, comment: { author: string }) =>
 			canComment() && comment.author === user.id && thread.comments.length > 0,
 		connect: () => {
-			const { facade } = edytor;
 			read();
 			off.push(
 				facade.onChange((c) => {
@@ -287,15 +285,16 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 						revision++;
 				})
 			);
-			const detach = client.attach?.({
-				order: () => facade.order(),
-				contentItems: (id) => facade.contentItems(id),
-				formatRange: (b, o, l, m) => facade.formatRange(b, o, l, m),
-				transact: (fn) => (edytor.doc._transaction ? fn() : edytor.dispatcher.outside(() => fn()))
-			});
-			if (detach) off.push(detach);
-			const unsub = client.subscribe?.(hear);
-			if (unsub) off.push(unsub);
+			const push = (fn?: (() => void) | void) => fn && off.push(fn);
+			push(
+				client.attach?.({
+					order: facade.order,
+					contentItems: facade.contentItems,
+					formatRange: facade.formatRange,
+					transact: (fn) => (edytor.doc._transaction ? fn() : edytor.dispatcher.outside(fn))
+				})
+			);
+			push(client.subscribe?.(hear));
 			void client.list().then((snap) => {
 				if (store.snapshot(snap)) version++;
 			}, fail);
@@ -305,7 +304,7 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 		},
 		start: (): boolean => {
 			if (!canComment()) return false;
-			const { facade, selection } = edytor;
+			const { selection } = edytor;
 			const { startText } = selection.textRange();
 			const spans = selection.projection.isCollapsed
 				? (startText?.parent.content ?? []).flatMap((p) =>

@@ -10,6 +10,7 @@
 	import { listedColumns, tableBlock } from '$lib/crdt/tables.js';
 	import { onPress } from '$lib/events/onFocus.js';
 	import { all } from '$lib/utils/listen.js';
+	import { getOr } from '$lib/utils.js';
 	import type { HotKey } from '$lib/session/keymap.js';
 	import { tableEnglish, keywordsOf, labelsOf, type TableLabels } from '$lib/labels.js';
 	import { hoverChrome } from '../bands.svelte.js';
@@ -94,11 +95,10 @@
 		const plugin: Plugin = (edytor) => {
 			installLocalTable(edytor.document);
 			const labels = labelsOf(edytor, 'table', tableEnglish);
-			const chrome =
-				chromes.get(edytor) ?? createTableChrome(edytor, columnWidth, minColumnWidth, fullWidth);
-			chromes.set(edytor, chrome);
-			const ver = tableVers.get(edytor) ?? new SvelteMap<string, number>();
-			tableVers.set(edytor, ver);
+			const chrome = getOr(chromes, edytor, () =>
+				createTableChrome(edytor, columnWidth, minColumnWidth, fullWidth)
+			);
+			const ver = getOr(tableVers, edytor, () => new SvelteMap<string, number>());
 			/** A cell's element: its role, its column, and whether a header row or column holds it. */
 			const cellElement = (_: unknown, id?: string) => {
 				// The ids of its row and its table, from the handle (stable while it shows).
@@ -169,20 +169,19 @@
 			};
 			/** The kinds' export and import forms. */
 			const forms = tableForms();
-			/** Tab and Shift+Tab (`step`) walk the cells, unless blocks are selected. */
-			const tab =
-				(step: 1 | -1): HotKey =>
+			/** Tab/Shift+Tab and ArrowUp/ArrowDown walk the table cells. */
+			const cellKey =
+				(fn: (cell: Block, prevent: (cb?: () => unknown) => void) => void): HotKey =>
 				({ prevent }) => {
 					const cell = caretCell(edytor);
-					if (cell && !edytor.selection.selectedBlocks.size) prevent(() => tabFrom(cell, step));
+					if (cell) fn(cell, prevent);
 				};
-			/** ArrowUp and ArrowDown (`step`) go to the cell above and below. */
-			const vertical =
-				(step: 1 | -1): HotKey =>
-				({ prevent }) => {
-					const cell = caretCell(edytor);
-					if (cell && verticalFrom(cell, step)) prevent();
-				};
+			const tab = (step: 1 | -1) =>
+				cellKey(
+					(c, prevent) => !edytor.selection.selectedBlocks.size && prevent(() => tabFrom(c, step))
+				);
+			const vertical = (step: 1 | -1) =>
+				cellKey((c, prevent) => verticalFrom(c, step) && prevent());
 			return {
 				onDocChange: (c) => {
 					if (
@@ -205,17 +204,20 @@
 				blocks: {
 					table: {
 						...forms.table,
-						element: (data) => ({
-							tag: 'div',
-							attributes: {
-								'data-edytor-table': '',
-								'data-edytor-table-header-row': data.headerRow === true ? 'true' : undefined,
-								'data-edytor-table-header-column': data.headerColumn === true ? 'true' : undefined,
-								'data-edytor-table-full-width': isFullWidth(data, fullWidth) ? 'true' : undefined,
-								role: 'table',
-								'aria-label': labels.table
-							}
-						}),
+						element: (data) => {
+							const on = (b: boolean) => (b ? 'true' : undefined);
+							return {
+								tag: 'div',
+								attributes: {
+									'data-edytor-table': '',
+									'data-edytor-table-header-row': on(data.headerRow === true),
+									'data-edytor-table-header-column': on(data.headerColumn === true),
+									'data-edytor-table-full-width': on(isFullWidth(data, fullWidth)),
+									role: 'table',
+									'aria-label': labels.table
+								}
+							};
+						},
 						snippet: table,
 						empty: { content: [], children: fresh.children },
 						presets: [

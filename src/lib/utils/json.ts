@@ -180,7 +180,25 @@ const warnJsonBoundary = (fn: string, value: unknown): void => {
  * module docstring for the JSON-only contract. Dev builds warn once per
  * unique violation report so non-JSON values never coerce silently.
  */
+const DROP = {};
+const isPlain = (o: object) => {
+	const p = Object.getPrototypeOf(o);
+	return p === Object.prototype || p === null;
+};
+const isEmptyPlain = (v: unknown): boolean => {
+	if (!v || typeof v !== 'object') return false;
+	try {
+		if (!isPlain(v) || typeof (v as { toJSON?: unknown }).toJSON === 'function') return false;
+		for (const _ in v) return false;
+		return true;
+	} catch {
+		return false;
+	}
+};
+
 export const cloneJson = <T>(value: T): T => {
+	if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+	if (isEmptyPlain(value)) return {} as T;
 	if (DEV) warnJsonBoundary('cloneJson', value);
 	return JSON.parse(JSON.stringify(value)) as T;
 };
@@ -211,48 +229,47 @@ export const cloneJson = <T>(value: T): T => {
  * Every replica projects the same stored value to the same result, so
  * reads stay convergent even though the stored payload itself was hostile.
  */
-const DROP = {};
-const isPlain = (o: object) => {
-	const p = Object.getPrototypeOf(o);
-	return p === Object.prototype || p === null;
+const normSafe = (v: unknown, seen?: Set<unknown>): unknown => {
+	const t = typeof v;
+	if (t === 'string' || t === 'boolean' || v === null) return v;
+	if (t === 'number') return Number.isFinite(v as number) ? v : null;
+	if (t === 'bigint') {
+		const n = Number(v);
+		return Number.isSafeInteger(n) ? n : `${v}`;
+	}
+	if (t !== 'object' || seen?.has(v)) return DROP;
+	const s = seen ?? new Set<unknown>();
+	s.add(v);
+	try {
+		const toJSON = (v as { toJSON?: unknown }).toJSON;
+		if (typeof toJSON === 'function') {
+			const w = (toJSON as (key: string) => unknown).call(v, '');
+			if (w !== v) return normSafe(w, s);
+		}
+		if (Array.isArray(v))
+			return v.map((x) => {
+				const n = normSafe(x, s);
+				return n === DROP ? null : n;
+			});
+		const out: Record<string, unknown> = {};
+		for (const k in v as Record<string, unknown>) {
+			if (!Object.hasOwn(v as object, k)) continue;
+			const n = normSafe((v as Record<string, unknown>)[k], s);
+			if (n !== DROP) out[k] = n;
+		}
+		return out;
+	} catch {
+		return Array.isArray(v) ? [] : {};
+	} finally {
+		s.delete(v);
+	}
 };
 
 export const cloneJsonSafe = <T>(value: T): T => {
+	if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+	if (isEmptyPlain(value)) return {} as T;
 	if (DEV) warnJsonBoundary('cloneJsonSafe', value);
-	const norm = (v: unknown, seen: Set<unknown>): unknown => {
-		const t = typeof v;
-		if (t === 'string' || t === 'boolean' || v === null) return v;
-		if (t === 'number') return Number.isFinite(v as number) ? v : null;
-		if (t === 'bigint') {
-			const n = Number(v);
-			return Number.isSafeInteger(n) ? n : `${v}`;
-		}
-		if (t !== 'object' || seen.has(v)) return DROP;
-		seen.add(v);
-		try {
-			const toJSON = (v as { toJSON?: unknown }).toJSON;
-			if (typeof toJSON === 'function') {
-				const w = (toJSON as (key: string) => unknown).call(v, '');
-				if (w !== v) return norm(w, seen);
-			}
-			if (Array.isArray(v))
-				return v.map((x) => {
-					const n = norm(x, seen);
-					return n === DROP ? null : n;
-				});
-			const out: Record<string, unknown> = {};
-			for (const [k, item] of Object.entries(v as Record<string, unknown>)) {
-				const n = norm(item, seen);
-				if (n !== DROP) out[k] = n;
-			}
-			return out;
-		} catch {
-			return Array.isArray(v) ? [] : {};
-		} finally {
-			seen.delete(v);
-		}
-	};
-	const out = norm(value, new Set());
+	const out = normSafe(value);
 	return (out === DROP ? undefined : out) as T;
 };
 
@@ -275,20 +292,25 @@ export const sanitizeWireString = (s: string): string => s.toWellFormed();
  * same key collide last-write-wins — the same outcome the decoder produces
  * when both encode to the identical wire string.
  */
-export const sanitizeWireJson = <T>(value: T): T => {
-	const walk = (v: unknown): unknown => {
-		if (typeof v === 'string') return sanitizeWireString(v);
-		if (Array.isArray(v)) return v.map(walk);
-		if (v !== null && typeof v === 'object') {
-			const out: Record<string, unknown> = {};
-			for (const [k, item] of Object.entries(v as Record<string, unknown>)) {
-				out[sanitizeWireString(k)] = walk(item);
-			}
-			return out;
+const walkWire = (v: unknown): unknown => {
+	if (typeof v === 'string') return sanitizeWireString(v);
+	if (Array.isArray(v)) return v.map(walkWire);
+	if (v !== null && typeof v === 'object') {
+		const out: Record<string, unknown> = {};
+		for (const k in v as Record<string, unknown>) {
+			if (Object.hasOwn(v, k))
+				out[sanitizeWireString(k)] = walkWire((v as Record<string, unknown>)[k]);
 		}
-		return v;
-	};
-	return walk(cloneJson(value)) as T;
+		return out;
+	}
+	return v;
+};
+
+export const sanitizeWireJson = <T>(value: T): T => {
+	if (typeof value === 'string') return sanitizeWireString(value) as T;
+	if (value === null || typeof value === 'boolean') return value;
+	if (isEmptyPlain(value)) return {} as T;
+	return walkWire(cloneJson(value)) as T;
 };
 
 /** A non-null plain object (a record to read fields from, never an array). */
@@ -326,11 +348,14 @@ export const canonKey = (v: unknown): string => {
 	if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
 	if (Array.isArray(v)) return `[${v.map(canonKey).join(',')}]`;
 	const o = v as Record<string, unknown>;
-	return `{${Object.keys(o)
-		.filter((k) => o[k] !== undefined)
-		.sort()
-		.map((k) => `${JSON.stringify(k)}:${canonKey(o[k])}`)
-		.join(',')}}`;
+	const ks: string[] = [];
+	for (const k in o) if (Object.hasOwn(o, k) && o[k] !== undefined) ks.push(k);
+	if (!ks.length) return '{}';
+	if (ks.length > 1) ks.sort();
+	let s = '{';
+	for (let i = 0; i < ks.length; i++)
+		s += `${i ? ',' : ''}${JSON.stringify(ks[i])}:${canonKey(o[ks[i]!])}`;
+	return `${s}}`;
 };
 
 const toItem = (
@@ -385,6 +410,10 @@ const toSpec = (
  * `children` — is rewritten to well-formed UTF-16 and every payload is cloned.
  */
 export const sanitizeSpec = (spec: BlockSpec | JSONBlock): BlockSpec => toSpec(spec, true);
+export const sanitizeSpecWith = (
+	spec: BlockSpec | JSONBlock,
+	mint: (prefix: 'b' | 'i') => string
+): BlockSpec => toSpec(spec, true, false, mint);
 
 /** `(JSONText | JSONInlineBlock)[]` → facade `ContentItem[]` (ids minted where missing). */
 export const jsonContentToItems = (

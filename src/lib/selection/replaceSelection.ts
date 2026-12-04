@@ -102,12 +102,7 @@ export const liftLayouts = (blocks: Iterable<Block>): Block[] => {
 export const acrossColumns = (anchor: Block, focus: Block): Block[] | null => {
 	const { edytor } = anchor;
 	const { facade } = edytor;
-	const cols = (b: Block) => {
-		const s = new Set<string>();
-		for (let at = b.parent; at && !at.isRoot; at = at.parent)
-			if (facade.isLayoutItem(at.id)) s.add(at.id);
-		return s;
-	};
+	const cols = (b: Block) => new Set(facade.ancestorsOf(b.id).filter(facade.isLayoutItem));
 	const [from, to] = [cols(anchor), cols(focus)];
 	if (from.size === to.size && [...from].every((i) => to.has(i))) return null;
 	const [first, last] =
@@ -259,9 +254,10 @@ export const caretBeside = (
 	step: 'blockBefore' | 'blockAfter',
 	removed?: ReadonlySet<Block>
 ): SelectionInsertionTarget | null => {
+	const before = step === 'blockBefore';
 	for (let next = shown(block, step, { removed }); next; next = shown(next, step, { removed })) {
-		const text = step === 'blockBefore' ? next.lastText : next.firstText;
-		if (text) return { text, offset: step === 'blockBefore' ? text.length : 0 };
+		const text = before ? next.lastText : next.firstText;
+		if (text) return { text, offset: before ? text.length : 0 };
 	}
 	return null;
 };
@@ -327,8 +323,7 @@ export const keepsSelectedBlocks = (edytor: Edytor, blocks: Block[]) => {
  * child (a list whose only items go) goes with them
  * (`del.range.empty-container`), so a survivor is looked for past it.
  */
-const beside = (from: Block, step: 'blockBefore' | 'blockAfter', blocks: readonly Block[]) => {
-	const removed = new Set(blocks);
+const beside = (from: Block, step: 'blockBefore' | 'blockAfter', removed: ReadonlySet<Block>) => {
 	const found: Block[] = [];
 	for (let next = shown(from, step, { removed }); next; next = shown(next, step, { removed })) {
 		found.push(next);
@@ -354,12 +349,13 @@ export const deleteSelectedBlocks = (
 	if (!blocks[0]?.parent || keepsSelectedBlocks(edytor, blocks)) return null;
 	const what = edytor.announcer.what(outermost(blocks));
 	const at = caretAfterBlockDelete(blocks);
-	const besides = at
-		? []
-		: [
-				...beside(blocks[0], 'blockBefore', blocks),
-				...beside(blocks.at(-1)!, 'blockAfter', blocks)
-			];
+	const removed = at ? null : new Set(blocks);
+	const besides = removed
+		? [
+				...beside(blocks[0], 'blockBefore', removed),
+				...beside(blocks.at(-1)!, 'blockAfter', removed)
+			]
+		: [];
 	const deleted = edytor.dispatcher.caretIn(at?.text, at?.offset ?? 0, () =>
 		edytor.deleteBlocks(blocks.map((b) => b.id))
 	);

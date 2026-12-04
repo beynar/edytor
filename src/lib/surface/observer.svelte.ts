@@ -387,9 +387,8 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 			if (node instanceof Element && node.matches(REST)) continue;
 			const clone =
 				node instanceof Element &&
-				[node, ...node.querySelectorAll(ID_SEL)].some(
+				[...(node.matches(ID_SEL) ? [node] : []), ...node.querySelectorAll(ID_SEL)].some(
 					(el) =>
-						el.matches(ID_SEL) &&
 						!reg.has(el) &&
 						!el.closest(SUGG) &&
 						(el.hasAttribute('data-edytor') ||

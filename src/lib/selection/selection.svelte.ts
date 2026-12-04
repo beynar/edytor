@@ -273,6 +273,8 @@ export const createSelection = (
 	let surf: { v: SelectionValue; e?: EdgeSide; nb?: boolean } | null = null;
 	let lastText: Text | null = null;
 
+	const domOf = () => (edytor.node ? getDomSelection(edytor.node) : null);
+	const anchorLeft = (id: string, o = 0) => edytor.facade.anchorAt(id, o, 'left');
 	const getBlock = (node: Node | null) => edytor.surface.blockOf(node);
 	const getProj = () => (void edytor.valueRevision, project(value, edytor.facade));
 	const textAt = (p: SelectionPoint | null | undefined): SelectionInsertionTarget | null =>
@@ -316,7 +318,7 @@ export const createSelection = (
 	};
 	const seamValue = (dead: string | null): SelectionValue | null => {
 		const at = seam(edytor.facade, dead, displayable);
-		const a = at && edytor.facade.anchorAt(at.block, at.offset, 'left');
+		const a = at && anchorLeft(at.block, at.offset);
 		return a ? textSelection(a) : null;
 	};
 	const shown = (next: SelectionValue): SelectionValue => {
@@ -484,7 +486,7 @@ export const createSelection = (
 	const deps = () => (void edytor.valueRevision, `${request}:${edytor.surface.epoch}`);
 	const note = () => {
 		serial = edytor.intentSerial;
-		const dom = edytor.node && getDomSelection(edytor.node);
+		const dom = domOf();
 		at =
 			dom?.anchorNode && dom.focusNode
 				? { a: [dom.anchorNode, dom.anchorOffset], f: [dom.focusNode, dom.focusOffset] }
@@ -525,12 +527,11 @@ export const createSelection = (
 		);
 	};
 	const moved = () => {
-		const node = edytor.node;
-		const dom = node && getDomSelection(node);
+		const dom = domOf();
 		return (
 			!!at &&
 			!!dom &&
-			isOwnPoint(node, dom.anchorNode) &&
+			isOwnPoint(edytor.node, dom.anchorNode) &&
 			!(
 				samePt(at.a, dom.anchorNode, dom.anchorOffset) &&
 				samePt(at.f, dom.focusNode, dom.focusOffset)
@@ -679,7 +680,7 @@ export const createSelection = (
 				flushes++;
 				const proj = getProj();
 				if (key === done && (value.kind === 'none' || proj.start)) {
-					const dom = edytor.node && getDomSelection(edytor.node);
+					const dom = domOf();
 					if (dom && shows(dom, textRange(proj), proj.isReversed)) seen = flushes;
 					return;
 				}
@@ -717,15 +718,14 @@ export const createSelection = (
 		pressed: () => void ((parking = false), (pressAt = edytor.intentSerial)),
 		unobserved: () => pressAt > serial || moved(),
 		placed: () => {
-			const node = edytor.node;
-			const anc = node && getDomSelection(node)?.anchorNode;
-			return Boolean(anc && node.contains(anc)) && !parking;
+			const anc = domOf()?.anchorNode;
+			return Boolean(anc && edytor.node!.contains(anc)) && !parking;
 		},
 		deleted: (a: Attempt) => void (delEv = { a, s: edytor.intentSerial, t: Date.now() }),
 		committed: () => void (comEv = { s: edytor.intentSerial, t: Date.now() }),
 		observe,
 		park(text: Text, offset: number) {
-			const dom = edytor.node && getDomSelection(edytor.node);
+			const dom = domOf();
 			if (!dom || !text.node) return;
 			const p = domPointOf(text.node, offset);
 			writeDom(dom, { a: p, f: p }, true);
@@ -907,16 +907,10 @@ export const createSelection = (
 			}
 			const rawS = getYIndex(startText, startNode, start);
 			const rawE = isCollapsed ? rawS : getYIndex(endText, endNode, end);
-			const yStart = normalizeUtf16Boundary(
-				startText.stringContent,
-				rawS,
-				isCollapsed ? 'forward' : 'backward'
-			);
-			let yEnd = isCollapsed
-				? yStart
-				: endText
-					? normalizeUtf16Boundary(endText.stringContent, rawE, 'forward')
-					: rawE;
+			const norm = (t: Text, o: number, d: 'forward' | 'backward') =>
+				normalizeUtf16Boundary(t.stringContent, o, d);
+			const yStart = norm(startText, rawS, isCollapsed ? 'forward' : 'backward');
+			let yEnd = isCollapsed ? yStart : endText ? norm(endText, rawE, 'forward') : rawE;
 			let restore =
 				yStart !== rawS ||
 				yEnd !== rawE ||
@@ -982,16 +976,14 @@ export const createSelection = (
 				dead = value.ids[0] ?? null;
 			} else if (value.kind === 'atom') {
 				if (at) return;
-				const a = facade.isVisibleBlock(value.blockId)
-					? facade.anchorAt(value.blockId, 0, 'left')
-					: null;
+				const a = facade.isVisibleBlock(value.blockId) ? anchorLeft(value.blockId) : null;
 				if (a) return land(textSelection(a));
 				dead = value.blockId;
 			} else if (value.kind === 'text') {
 				const sh = shown(value);
 				if (sh !== value) return land(sh);
 				if (at && isCollapsed && value.anchor !== value.focus) {
-					const c = facade.anchorAt(start!.block, start!.offset, 'left');
+					const c = anchorLeft(start!.block, start!.offset);
 					if (c) return land(textSelection(c));
 				}
 				if (at) {
@@ -1002,7 +994,7 @@ export const createSelection = (
 				dead = lastText?.blockId ?? null;
 			} else {
 				const v = facade.virtual();
-				if (v !== null) land(textSelection(facade.anchorAt(v, 0, 'left')!));
+				if (v !== null) land(textSelection(anchorLeft(v)!));
 				return;
 			}
 			if (dead !== null && facade.isVisibleBlock(dead)) return;

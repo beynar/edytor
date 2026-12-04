@@ -182,16 +182,13 @@ export const createTableChrome = (
 		const [pre, post, back, forth] = row
 			? ['above', 'below', 'up', 'down']
 			: ['left', 'right', 'left', 'right'];
+		const mk = (id: string, run: () => unknown, disabled = false) => ({ id, disabled, run });
 		return [
-			{ id: `insert-${pre}`, disabled: false, run: () => ins(i) },
-			{ id: `insert-${post}`, disabled: false, run: () => ins(i + 1) },
-			{ id: `move-${back}`, disabled: i === 0, run: () => mov(i - 1) },
-			{ id: `move-${forth}`, disabled: i === last, run: () => mov(i + 1) },
-			{
-				id: `delete-${kind}`,
-				disabled: false,
-				run: () => (row ? deleteRows(t, [b!]) : deleteColumn(t, id))
-			}
+			mk(`insert-${pre}`, () => ins(i)),
+			mk(`insert-${post}`, () => ins(i + 1)),
+			mk(`move-${back}`, () => mov(i - 1), i === 0),
+			mk(`move-${forth}`, () => mov(i + 1), i === last),
+			mk(`delete-${kind}`, () => (row ? deleteRows(t, [b!]) : deleteColumn(t, id)))
 		];
 	};
 
@@ -319,6 +316,7 @@ export const createTableChrome = (
 		inv();
 		takeKeys(edytor);
 	};
+	const attr = (n: HTMLElement, k: string, v?: string) => attribute(n, k, v);
 
 	const toggle = (kind: Kind) => {
 		const src = sourceOf(kind);
@@ -385,9 +383,9 @@ export const createTableChrome = (
 				gripNodes[kind] = node;
 				$effect(() => {
 					const open = menu?.kind === kind;
-					attribute(node, 'aria-expanded', String(open));
-					attribute(node, 'aria-controls', open ? pid() : undefined);
-					attribute(node, 'data-dragging', moving?.kind === kind ? 'true' : undefined);
+					attr(node, 'aria-expanded', String(open));
+					attr(node, 'aria-controls', open ? pid() : undefined);
+					attr(node, 'data-dragging', moving?.kind === kind ? 'true' : undefined);
 				});
 				const aim = (inp: Point | null) => {
 					const m = moving;

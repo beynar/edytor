@@ -52,13 +52,17 @@ export class Block {
 		else cells?.get(id);
 	}
 
-	/** The display parent (the root for a top-level block); none for the root or a dead block. */
-	get parent(): Block | undefined {
-		if (this.isRoot) return undefined;
+	#pos() {
+		if (this.isRoot) return null;
 		this.#track();
 		const at = this.edytor.facade.positionOf(this.id);
-		// The parent's child list names this block: a move patches it.
 		if (at) this.#track(at.parent ?? 'root');
+		return at;
+	}
+
+	/** The display parent (the root for a top-level block); none for the root or a dead block. */
+	get parent(): Block | undefined {
+		const at = this.#pos();
 		return at ? this.edytor.idToBlock.block(at.parent ?? 'root') : undefined;
 	}
 
@@ -167,11 +171,7 @@ export class Block {
 	}
 
 	get index(): number {
-		if (this.isRoot) return 0;
-		const at = this.edytor.facade.positionOf(this.id);
-		this.#track();
-		if (at) this.#track(at.parent ?? 'root');
-		return at?.index || 0;
+		return this.#pos()?.index || 0;
 	}
 
 	get depth(): number {
@@ -236,7 +236,7 @@ export class Block {
 	}
 
 	get isNested(): boolean {
-		return (this.parent && this.parent.type !== 'root') || false;
+		return !!this.parent && !this.parent.isRoot;
 	}
 
 	/** This block's JSON — the document's one serializer (`facade.blockJSON`). */

@@ -18,7 +18,6 @@ import {
 } from './selection.js';
 import { untargeted } from './attempt.js';
 import { siblingSlot } from './handles.js';
-import { partsOf } from '$lib/crdt/parts.js';
 
 export const stayWithoutTarget = (edytor: Edytor, prevent: () => void) => {
 	if (untargeted(edytor)) prevent();
@@ -30,8 +29,9 @@ type Unit = 'char' | 'word' | 'line' | 'doc';
 const ATOM = '\uFFFC';
 
 export const stringOf = (edytor: Edytor, block: string) =>
-	partsOf(edytor.facade.runs(block))
-		.map((p) => (p.kind === 'text' ? p.text : ATOM))
+	edytor.facade
+		.runs(block)
+		.map((r) => (r.kind === 'text' ? r.text : ATOM))
 		.join('');
 
 const edge = (edytor: Edytor, block: string, dir: Dir): Stop => ({
@@ -177,7 +177,7 @@ const linesOf = (edytor: Edytor, block: string) => {
 		.map((l) => [at, (at += l.length + 1) - 1] as const);
 };
 const islandOf = (edytor: Edytor, block: string) =>
-	[block, ...edytor.facade.ancestorsOf(block)].find((id) => edytor.facade.isIsland(id));
+	edytor.facade.isIsland(block) ? block : (edytor.facade.islandOf(block) ?? undefined);
 
 const lineStop = (edytor: Edytor, from: Stop, dir: Dir, goal?: number) => {
 	const lines = linesOf(edytor, from.block);

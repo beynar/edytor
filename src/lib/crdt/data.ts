@@ -11,7 +11,7 @@ import {
 	type DataSlot,
 	type Entry
 } from './placement/slots.js';
-import { asEngineDoc } from './structs.js';
+import { asEngineDoc, firstItem } from './structs.js';
 import { getOr } from '../utils.js';
 
 type JsonObj = Record<string, unknown>;
@@ -381,9 +381,16 @@ const readNode = (node?: EngineNode) => {
 
 /** A new node's data, as the writes that give it (its leaves and its arrays' slots). */
 export const dataWrites = (data: unknown): DataWrite[] => {
+	if (!isObject(data)) return [];
+	let any = false;
+	for (const _ in data) {
+		any = true;
+		break;
+	}
+	if (!any) return [];
 	const t = tree();
 	const out: SlotWrite[] = [];
-	assign({ client: 0, out }, t, isObject(data) ? data : {});
+	assign({ client: 0, out }, t, data);
 	return [...leavesFrom(t), ...out];
 };
 
@@ -418,8 +425,16 @@ const underAtomic = (path: string, atomic: readonly string[]): boolean =>
 	});
 
 /** `node`'s data (`undefined` when it has none). */
-export const readData = (node: EngineNode): JsonObj | undefined =>
-	valueOf(readNode(node).root) as JsonObj | undefined;
+export const readData = (node: EngineNode): JsonObj | undefined => {
+	let hasLeaf = false;
+	for (const key of node.attrKeys())
+		if (key.startsWith(DATA_LEAF_PREFIX)) {
+			hasLeaf = true;
+			break;
+		}
+	if (!hasLeaf && firstItem(node) === null) return undefined;
+	return valueOf(readNode(node).root) as JsonObj | undefined;
+};
 
 /**
  * The ids of the items of the array at `path` (keys, item indexes or ids)

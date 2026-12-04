@@ -84,6 +84,13 @@ export const createDomSelectionSnapshotFromRange = (range: Range): DomSelectionS
 		() => range
 	);
 
+const rangeOf = (a: StaticRange, b: StaticRange = a) => {
+	const r = createDomRange(a.startContainer);
+	r.setStart(a.startContainer, a.startOffset);
+	r.setEnd(b.endContainer, b.endOffset);
+	return r;
+};
+
 const snapshotOf = (sel: Selection, container?: Node | null): DomSelectionSnapshot => {
 	const ranges: Range[] = [];
 	for (let i = 0; sel.rangeCount > 1 && i < sel.rangeCount; i++) {
@@ -98,9 +105,7 @@ const snapshotOf = (sel: Selection, container?: Node | null): DomSelectionSnapsh
 			if (r.compareBoundaryPoints(0, first) < 0) first = r;
 			if (r.compareBoundaryPoints(2, last) > 0) last = r;
 		}
-		const b = createDomRange(first.startContainer);
-		b.setStart(first.startContainer, first.startOffset);
-		b.setEnd(last.endContainer, last.endOffset);
+		const b = rangeOf(first, last);
 		sel.removeAllRanges();
 		sel.addRange(b);
 		return createDomSelectionSnapshotFromRange(b);
@@ -169,9 +174,7 @@ export const getDomSelectionSnapshot = (node?: Node | null): DomSelectionSnapsho
 		if (own?.anchorNode) return snapshotOf(own, node);
 		const [c] = sel?.getComposedRanges?.({ shadowRoots: [root] }) ?? [];
 		if (c && root.contains(c.startContainer) && root.contains(c.endContainer))
-			return createDomSelectionSnapshotFromRange(
-				rangeOf(c.startContainer, c.startOffset, c.endContainer, c.endOffset)
-			);
+			return createDomSelectionSnapshotFromRange(rangeOf(c));
 	}
 	return sel && snapshotOf(sel, node);
 };

@@ -12,8 +12,13 @@ import type { YDoc } from '../../crdt/index.js';
 import type { Attachment } from '../DocumentRoom.js';
 import { allowance, type Allowances } from './admission.js';
 import { encodeJSON, type RoomContext } from './context.js';
-import { encodePresenceEntry, presenceFrame, presenceFrameOf } from './frames.js';
-import { stateVector } from './updates.js';
+import {
+	encodePresenceEntry,
+	encodePresenceEntryBytes,
+	presenceFrame,
+	presenceFrameList,
+	presenceFrameOf
+} from './frames.js';
 
 /**
  * A presence entry as the room relays it: a state that names an actor
@@ -53,6 +58,10 @@ export class RoomPresence {
 	private readonly waiting = new Map<WebSocket, Map<number, Uint8Array>>();
 	/** The room's presence frame budget: a token bucket, a one-second burst (memory: a wake refills it). */
 	private readonly budget = { tokens: Number.NaN, at: 0 };
+	/** Pre-encoded wire bytes per active replica (eliminates repeated JSON.stringify on snapshot/fanOut). */
+	private readonly encoded = new Map<number, Uint8Array>();
+	/** Last advertised semantics JSON string per replica (avoids double JSON.stringify on dev ticks). */
+	private readonly lastSemantics = new Map<number, string>();
 
 	constructor(private readonly room: RoomContext) {}
 
@@ -61,8 +70,16 @@ export class RoomPresence {
 		return this.room.state.presence;
 	}
 
+	/** Drop all presence entries and their cached wire bytes (after reset or reseed). */
+	clear() {
+		this.entries.clear();
+		this.encoded.clear();
+		this.lastSemantics.clear();
+	}
+
 	/** Every entry the room holds, as one frame (a join, a query). */
 	snapshot(): Uint8Array {
+		if (this.encoded.size === this.entries.size) return presenceFrameOf(this.encoded);
 		return presenceFrame([...this.entries.values()]);
 	}
 
@@ -89,7 +106,7 @@ export class RoomPresence {
 		let replica = attachment.replica;
 		if (replica === null && entries.length > 0) {
 			replica = entries[0].clientID;
-			if (!room.replicas.bind(attachment.user, replica, stateVector(doc), !attachment.readOnly)) {
+			if (!room.replicas.bind(attachment.user, replica, doc, !attachment.readOnly)) {
 				return room.refuse(ws, { reason: 'replica', detail: replica });
 			}
 		}
@@ -99,24 +116,32 @@ export class RoomPresence {
 		const entry = verifiedPresence(found, attachment.user);
 		const known = this.entries.get(replica);
 		if (known && known.clock > entry.clock) return;
-		// The size quota: an entry past it is ignored (its previous one stays).
+		// Encode state JSON once: reused for both the size quota check and the wire entry.
+		let entryBytes: Uint8Array | null = null;
 		if (entry.state !== null) {
-			const bytes = encodeJSON(entry.state).length;
-			if (bytes > room.limits.maxPresenceBytes) {
+			const stateUtf8 = encodeJSON(entry.state);
+			if (stateUtf8.length > room.limits.maxPresenceBytes) {
 				return room.note({
 					reason: 'presence',
 					detail: {
 						user: attachment.user,
 						quota: 'size',
-						bytes,
+						bytes: stateUtf8.length,
 						limit: room.limits.maxPresenceBytes
 					}
 				});
 			}
+			entryBytes = encodePresenceEntryBytes(replica, entry.clock, stateUtf8);
 		}
-		this.#compareSemantics(attachment.user, known, entry);
-		if (entry.state === null) this.entries.delete(replica);
-		else this.entries.set(replica, entry);
+		this.#compareSemantics(attachment.user, replica, entry);
+		if (entry.state === null) {
+			this.entries.delete(replica);
+			this.encoded.delete(replica);
+			this.lastSemantics.delete(replica);
+		} else {
+			this.entries.set(replica, entry);
+			this.encoded.set(replica, entryBytes!);
+		}
 		ws.serializeAttachment({
 			...attachment,
 			replica,
@@ -129,7 +154,7 @@ export class RoomPresence {
 		}
 		this.held.delete(ws);
 		if (entry.state === null) this.remove(entry, ws);
-		else this.fanOut([entry]);
+		else this.fanOutEncoded([[replica, entryBytes!]]);
 	}
 
 	/**
@@ -140,12 +165,23 @@ export class RoomPresence {
 	 * replica, and {@link drain} sends each recipient's in one frame.
 	 */
 	private fanOut(entries: AwarenessEntry[]) {
+		const encoded = entries.map(
+			(entry) =>
+				[entry.clientID, this.encoded.get(entry.clientID) ?? encodePresenceEntry(entry)] as const
+		);
+		this.fanOutEncoded(encoded);
+	}
+
+	private fanOutEncoded(encoded: ReadonlyArray<readonly [number, Uint8Array]>) {
 		const sockets = this.room.sockets();
 		if (sockets.length === 0) return;
 		if (this.waiting.size === 0 && this.take(sockets.length)) {
-			return this.room.broadcast(presenceFrame(entries), null);
+			const bytes =
+				encoded.length === 1
+					? presenceFrameList([encoded[0][1]])
+					: presenceFrameList(encoded.map(([, b]) => b));
+			return this.room.broadcast(bytes, null, sockets);
 		}
-		const encoded = entries.map((entry) => [entry.clientID, encodePresenceEntry(entry)] as const);
 		for (const socket of sockets) {
 			let waits = this.waiting.get(socket);
 			if (waits === undefined) this.waiting.set(socket, (waits = new Map()));
@@ -212,10 +248,12 @@ export class RoomPresence {
 	 * refusal: a client without a plugin, or with roles the room lacks, is
 	 * the host's to fix, in `semantics`.
 	 */
-	#compareSemantics(user: string, known: AwarenessEntry | undefined, entry: AwarenessEntry) {
+	#compareSemantics(user: string, replica: number, entry: AwarenessEntry) {
 		const advertised = entry.state?.semantics;
 		if (advertised === undefined) return;
-		if (JSON.stringify(known?.state?.semantics) === JSON.stringify(advertised)) return;
+		const serialized = JSON.stringify(advertised);
+		if (this.lastSemantics.get(replica) === serialized) return;
+		this.lastSemantics.set(replica, serialized);
 		const kinds = semanticsMismatch(this.room.digest, advertised);
 		if (kinds.length > 0) this.room.log({ edytor: 'semantics', user, kinds });
 	}
@@ -274,6 +312,8 @@ export class RoomPresence {
 		// Announce once: a later close/error event on this socket is a no-op.
 		ws.serializeAttachment({ ...attachment, clock: null } satisfies Attachment);
 		this.entries.delete(attachment.replica);
+		this.encoded.delete(attachment.replica);
+		this.lastSemantics.delete(attachment.replica);
 		this.remove({ clientID: attachment.replica, clock: attachment.clock + 1, state: null }, ws);
 	}
 }

@@ -461,18 +461,25 @@ export const roomHistory =
 							slice
 						);
 					}
-					// The cap: the oldest other versions go first.
-					const total = () =>
+					// The cap: the oldest other versions go first (single aggregate scan, no repeated SUM inside loop).
+					let totalBytes =
 						sql.exec<{ n: number | null }>(`SELECT SUM(length(value)) AS n FROM ${table}`).one()
 							.n ?? 0;
-					while (total() > maxBytes) {
-						const oldest = sql
+					if (totalBytes > maxBytes) {
+						const candidates = sql
 							.exec<{
 								key: string;
-							}>(`SELECT key FROM ${table} WHERE key != ? ORDER BY at, key LIMIT 1`, key)
-							.toArray()[0];
-						if (oldest === undefined) break;
-						sql.exec(`DELETE FROM ${table} WHERE key = ?`, oldest.key);
+								bytes: number;
+							}>(
+								`SELECT key, SUM(length(value)) AS bytes FROM ${table} WHERE key != ? GROUP BY key ORDER BY MIN(at), key`,
+								key
+							)
+							.toArray();
+						for (const oldest of candidates) {
+							if (totalBytes <= maxBytes) break;
+							sql.exec(`DELETE FROM ${table} WHERE key = ?`, oldest.key);
+							totalBytes -= oldest.bytes;
+						}
 					}
 				});
 			},

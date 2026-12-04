@@ -81,30 +81,81 @@ const width = (u: Unit) => (u.item.kind === 'text' ? u.item.text.length : 1);
 const sum = (units: readonly Unit[]) => units.reduce((n, u) => n + width(u), 0);
 
 /**
- * Each unit's identity in block `id` (its character's or atom's item: the
- * engine id of its first code unit), in display order, as `unitsOf` lists
- * the block's units: one walk over the pieces the block displays.
+ * Each unit's identity runs in block `id` as flat `[client, clock, len, ...]` triples:
+ * one contiguous BMP text piece emits 1 triple instead of `len` strings, while surrogate pairs
+ * emit one `len: 1` triple at their leading code-unit clock (exact match with `idsOf`).
  */
-const idsOf = (facade: ReseedFacade, id: BlockId): string[] => {
+const idRunsOf = (facade: ReseedFacade, id: BlockId): number[] => {
 	const { blocks, own } = facade.part.view();
-	const out: string[] = [];
+	const out: number[] = [];
+	const pushRun = (client: number, clock: number, len: number) => {
+		const n = out.length;
+		if (n >= 3 && out[n - 3] === client && out[n - 2] + out[n - 1] === clock) {
+			out[n - 1] += len;
+		} else {
+			out.push(client, clock, len);
+		}
+	};
 	for (const seg of displayOf(id, blocks, own, undefined, true) ?? []) {
 		for (const piece of openRangeCursor(seg.text).read(seg.i0, seg.i1)) {
 			if (piece.deleted || piece.len === 0) continue;
 			const { client, clock } = piece.id;
 			const c = piece.content;
 			if (typeof c.str === 'string') {
-				let k = piece.offset;
-				for (const ch of c.str.slice(piece.offset, piece.offset + piece.len)) {
-					out.push(`${client}:${clock + k}`);
-					k += ch.length;
+				const start = piece.offset;
+				const end = start + piece.len;
+				let spanStart = start;
+				for (let k = start; k < end; ) {
+					const code = c.str.charCodeAt(k);
+					if (code >= 0xd800 && code <= 0xdbff && k + 1 < end) {
+						const next = c.str.charCodeAt(k + 1);
+						if (next >= 0xdc00 && next <= 0xdfff) {
+							if (k > spanStart) pushRun(client, clock + spanStart, k - spanStart);
+							out.push(client, clock + k, 1);
+							k += 2;
+							spanStart = k;
+							continue;
+						}
+					}
+					k++;
 				}
+				if (end > spanStart) pushRun(client, clock + spanStart, end - spanStart);
 			} else if (typeof c.getContent === 'function') {
 				const all = c.getContent();
-				for (let k = piece.offset; k < piece.offset + piece.len; k++)
-					if (!isRowMark(all[k])) out.push(`${client}:${clock + k}`);
+				const end = piece.offset + piece.len;
+				let spanStart = -1;
+				for (let k = piece.offset; k < end; k++) {
+					if (!isRowMark(all[k])) {
+						if (spanStart === -1) spanStart = k;
+					} else if (spanStart !== -1) {
+						pushRun(client, clock + spanStart, k - spanStart);
+						spanStart = -1;
+					}
+				}
+				if (spanStart !== -1) pushRun(client, clock + spanStart, end - spanStart);
 			}
 		}
+	}
+	return out;
+};
+
+/** Every displayed block's unit identity runs (flat numeric triples: zero per-character strings). */
+const runIdentities = (facade: ReseedFacade) =>
+	new Map(facade.order().map((id) => [id, idRunsOf(facade, id)]));
+
+/**
+ * Each unit's identity in block `id` (its character's or atom's item: the
+ * engine id of its first code unit), in display order, as `unitsOf` lists
+ * the block's units: one walk over the pieces the block displays.
+ */
+const idsOf = (facade: ReseedFacade, id: BlockId): string[] => {
+	const runs = idRunsOf(facade, id);
+	const out: string[] = [];
+	for (let i = 0; i < runs.length; i += 3) {
+		const client = runs[i]!;
+		const clock = runs[i + 1]!;
+		const len = runs[i + 2]!;
+		for (let j = 0; j < len; j++) out.push(`${client}:${clock + j}`);
 	}
 	return out;
 };
@@ -122,14 +173,14 @@ const keyed = (ids: readonly string[], units: readonly Unit[]) =>
 
 /**
  * A document without its pending suggestions (`sugg.json.base`), its JSON
- * and each unit's identity read from one view: what a cut is made from.
+ * and each unit's identity runs read from one view: what a cut is made from.
  */
-export type Base = { json: JSONDoc; ids: Map<BlockId, string[]> };
+export type Base = { json: JSONDoc; ids: Map<BlockId, number[]> };
 export const baseOf = (facade: ReseedFacade): Base =>
 	facade.part.base?.((other) => ({
 		json: other.toJSON({ suggestions: true }),
-		ids: identities(other as unknown as ReseedFacade)
-	})) ?? { json: facade.toJSON(), ids: identities(facade) };
+		ids: runIdentities(other as unknown as ReseedFacade)
+	})) ?? { json: facade.toJSON(), ids: runIdentities(facade) };
 
 /** Reject every pending suggestion of `facade`'s document (`room.reseed.suggestions`). */
 const dropSuggestions = (facade: ReseedFacade) => {
@@ -225,18 +276,60 @@ export const seedFrom = (old: Replica, base: Base, seed: (json: JSONDoc) => Repl
 	return fresh;
 };
 
+/** Append a `(c, k, len) -> (oc, ok, len)` run to `runs`, coalescing with the previous run when contiguous. */
+const appendCutRun = (
+	runs: CutRun[],
+	c: number,
+	k: number,
+	oc: number,
+	ok: number,
+	len: number
+) => {
+	const last = runs[runs.length - 1];
+	if (
+		last &&
+		last.c === c &&
+		last.k + last.len === k &&
+		last.oc === oc &&
+		last.ok + last.len === ok
+	) {
+		last.len += len;
+	} else {
+		runs.push({ c, k, len, oc, ok });
+	}
+};
+
 /**
  * The cut between `old` and `fresh`, the new epoch seeded from its base
  * ({@link seedFrom}): each seed unit stands for the base's unit at its
- * place.
+ * place, matched in lockstep over numeric piece runs (zero per-char strings).
  */
 export const cutBetween = (old: Replica, base: Base, fresh: Replica): Cut => {
 	const runs: CutRun[] = [];
-	for (const [block, ids] of identities(fresh.facade)) {
-		const was = base.ids.get(block) ?? [];
-		ids.forEach((id, i) => {
-			if (was[i] !== undefined) addRun(runs, id, was[i]);
-		});
+	for (const block of fresh.facade.order()) {
+		const was = base.ids.get(block);
+		if (!was || was.length === 0) continue;
+		const cur = idRunsOf(fresh.facade, block);
+		let ci = 0;
+		let cOff = 0;
+		let wi = 0;
+		let wOff = 0;
+		while (ci < cur.length && wi < was.length) {
+			const cRem = cur[ci + 2]! - cOff;
+			const wRem = was[wi + 2]! - wOff;
+			const take = cRem < wRem ? cRem : wRem;
+			appendCutRun(runs, cur[ci]!, cur[ci + 1]! + cOff, was[wi]!, was[wi + 1]! + wOff, take);
+			cOff += take;
+			wOff += take;
+			if (cOff === cur[ci + 2]!) {
+				ci += 3;
+				cOff = 0;
+			}
+			if (wOff === was[wi + 2]!) {
+				wi += 3;
+				wOff = 0;
+			}
+		}
 	}
 	const update = Y.encodeStateAsUpdate(asYDoc(old.doc));
 	const sv = Y.encodeStateVector(asYDoc(old.doc));
@@ -564,12 +657,14 @@ export const rebaseOnto = (
 			list.map((k) => toCurrent.get(k) ?? `new:${k}`)
 		])
 	);
+	// Read shadow's state vector and release Doc #3 before mutating target.
+	const took = Y.decodeStateVector(Y.encodeStateVector(asYDoc(shadow.doc)));
+	asYDoc(shadow.doc).destroy();
 	// The units this rebase writes: the target's writer's, past its state now.
 	const writer = asYDoc(target.doc).clientID;
 	const from = Y.decodeStateVector(Y.encodeStateVector(asYDoc(target.doc))).get(writer) ?? 0;
 	const report = restoreByIdentity(target.doc, target.facade, result, ids);
 	// What this rebase merged: the structs the shadow took in, the deletes, the units it wrote.
-	const took = Y.decodeStateVector(Y.encodeStateVector(asYDoc(shadow.doc)));
 	const sv = Y.decodeStateVector(merged.sv);
 	const top = new Map<number, number>();
 	for (const struct of own.structs) {

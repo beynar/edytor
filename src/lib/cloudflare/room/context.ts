@@ -11,9 +11,16 @@ import { Y } from '../../crdt/engine.js';
 import * as E from '../../crdt/protocol.js';
 import { CLOSE } from '../../crdt/providers/room.js';
 import { asEngineDoc } from '../../crdt/structs.js';
-import { suggestionsOf } from '../../crdt/doc/suggest.js';
+import { suggestionsOf, type SuggestedChange } from '../../crdt/doc/suggest.js';
 import { defaultSemantics, facadeConfigOf, semanticsDigest } from '../../crdt/semantics.js';
-import type { DocumentSemanticsConfig, EdytorDoc, JSONDoc, YDoc } from '../../crdt/index.js';
+import type {
+	DocumentSemanticsConfig,
+	EdytorDoc,
+	JSONBlock,
+	JSONDoc,
+	YDoc
+} from '../../crdt/index.js';
+import { jsonEquals } from '../../utils/json.js';
 import type {
 	AttachRoomOptions,
 	AttachedDocument,
@@ -69,7 +76,128 @@ export const tally = (t: Timing, ms: number) => {
 	t.lastMs = ms;
 };
 
-export const encodeJSON = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+const utf8Encoder = new TextEncoder();
+export const encodeJSON = (value: unknown) => utf8Encoder.encode(JSON.stringify(value));
+
+type ContentItem = NonNullable<JSONBlock['content']>[number];
+type TextItem = Extract<ContentItem, { text: string }>;
+
+const isTextItem = (item: ContentItem): item is TextItem =>
+	typeof item === 'object' && item !== null && 'text' in item && typeof item.text === 'string';
+
+const stripContentSpans = (
+	content: ContentItem[],
+	rawSpans: Array<[number, number]>
+): ContentItem[] => {
+	rawSpans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+	const spans: Array<[number, number]> = [];
+	for (const [s, e] of rawSpans) {
+		if (e <= s) continue;
+		const last = spans[spans.length - 1];
+		if (last && s <= last[1]) {
+			if (e > last[1]) last[1] = e;
+		} else {
+			spans.push([s, e]);
+		}
+	}
+	if (spans.length === 0) return content;
+	const out: ContentItem[] = [];
+	let pos = 0;
+	let si = 0;
+	const pushText = (text: string, marks: TextItem['marks']) => {
+		if (text.length === 0) return;
+		const prev = out[out.length - 1];
+		if (prev && isTextItem(prev) && jsonEquals(prev.marks ?? null, marks ?? null)) {
+			prev.text += text;
+		} else {
+			out.push(marks !== undefined ? { text, marks } : { text });
+		}
+	};
+	for (const item of content) {
+		const isText = isTextItem(item);
+		const width = isText ? item.text.length : 1;
+		const end = pos + width;
+		while (si < spans.length && spans[si][1] <= pos) si++;
+		if (si >= spans.length || spans[si][0] >= end) {
+			if (isText) pushText(item.text, item.marks);
+			else out.push(item);
+		} else if (isText) {
+			let cur = pos;
+			let j = si;
+			while (j < spans.length && spans[j][0] < end) {
+				const [s, e] = spans[j];
+				if (s > cur) pushText(item.text.slice(cur - pos, s - pos), item.marks);
+				if (e > cur) cur = e;
+				if (cur >= end) break;
+				j++;
+			}
+			if (cur < end) pushText(item.text.slice(cur - pos), item.marks);
+		}
+		// Atom covered by a span is dropped.
+		pos = end;
+	}
+	return out;
+};
+
+/**
+ * Project the base JSON (pending suggestions rejected) directly from `toJSON({ suggestions: true })`
+ * without cloning `Y.Doc` or building a second `RunView` index. Falls back to `null` (clone path)
+ * for `'split'` suggestions or pending blocks holding non-pending children.
+ */
+const projectBaseJSON = (
+	facade: EdytorDoc,
+	pending: readonly SuggestedChange[]
+): JSONDoc | null => {
+	const omitBlocks = new Set<string>();
+	const stripSpans = new Map<string, Array<[number, number]>>();
+	for (const change of pending) {
+		if (change.kind === 'split') return null;
+		if (change.kind === 'block') {
+			omitBlocks.add(change.block);
+		} else if (change.kind === 'insert') {
+			let list = stripSpans.get(change.block);
+			if (!list) stripSpans.set(change.block, (list = []));
+			list.push([change.offset, change.offset + change.length]);
+		}
+	}
+	const raw = facade.toJSON({ suggestions: true });
+	if (omitBlocks.size === 0 && stripSpans.size === 0) return raw;
+	const allOmitted = (block: JSONBlock): boolean => {
+		if (block.id === undefined || !omitBlocks.has(block.id)) return false;
+		if (block.children) {
+			for (const child of block.children) if (!allOmitted(child)) return false;
+		}
+		return true;
+	};
+	const filterBlocks = (blocks: JSONBlock[]): JSONBlock[] | null => {
+		const out: JSONBlock[] = [];
+		for (const block of blocks) {
+			if (block.id !== undefined && omitBlocks.has(block.id)) {
+				if (!allOmitted(block)) return null;
+				continue;
+			}
+			const spans = block.id !== undefined ? stripSpans.get(block.id) : undefined;
+			let content = block.content;
+			if (spans && content && content.length > 0) {
+				content = stripContentSpans(content, spans);
+			}
+			let children = block.children;
+			if (children && children.length > 0) {
+				const nextChildren = filterBlocks(children);
+				if (nextChildren === null) return null;
+				children = nextChildren;
+			}
+			const next: JSONBlock = { type: block.type, id: block.id, data: block.data };
+			if (content && content.length > 0) next.content = content;
+			if (children && children.length > 0) next.children = children;
+			out.push(next);
+		}
+		return out;
+	};
+	const children = filterBlocks(raw.children);
+	if (children === null) return null;
+	return raw.data !== undefined ? { data: raw.data, children } : { children };
+};
 
 /** A semantics config as the facade's lookups — own keys only: block types come off the wire. */
 const lookups = (semantics: DocumentSemanticsConfig) => facadeConfigOf(semantics);
@@ -173,6 +301,9 @@ export class RoomContext {
 	#_facade: EdytorDoc | null = null;
 	#_lookups: ReturnType<typeof lookups> | null = null;
 	#_digest: Record<string, string> | null = null;
+	/** Monotonic counter bumped on every live doc mutation or replacement; gates cached SV / full Step2 frames. */
+	docVersion = 0;
+	#svCache: { doc: YDoc; version: number; bytes: Uint8Array } | null = null;
 
 	constructor(
 		ctx: DurableObjectState,
@@ -244,14 +375,45 @@ export class RoomContext {
 
 	/** Dispose of the facade over the live document (a new one is made at the next read). */
 	disposeFacade() {
-		this.#_facade?.dispose();
-		this.#_facade = null;
+		if (this.#_facade !== null) {
+			suggestionsOf(this.#_facade).dispose();
+			this.#_facade.dispose();
+			this.#_facade = null;
+		}
 	}
 
-	/** The document as JSON. */
+	/** Invalidate cached state vector / full Step2 frames after a live doc mutation or replacement. */
+	invalidateDocCaches() {
+		this.docVersion++;
+		this.#svCache = null;
+	}
+
+	/** Encoded state vector of `doc`, cached across reads while `doc` is unchanged and has no skips/pending. */
+	encodedSv(doc: YDoc): Uint8Array {
+		if (
+			this.#svCache !== null &&
+			this.#svCache.doc === doc &&
+			this.#svCache.version === this.docVersion &&
+			doc.store.pendingStructs === null &&
+			doc.store.skips.isEmpty()
+		) {
+			return this.#svCache.bytes;
+		}
+		const bytes = Y.encodeStateVector(doc);
+		if (doc === this.live && doc.store.pendingStructs === null && doc.store.skips.isEmpty()) {
+			this.#svCache = { doc, version: this.docVersion, bytes };
+		}
+		return bytes;
+	}
+
+	/** The document as JSON, leaving pending suggestions out without cloning `Y.Doc` when possible. */
 	read(): JSONDoc {
 		noTimers(() => this.storage.heal());
-		return this.facade.toJSON();
+		const facade = this.facade;
+		const pending = suggestionsOf(facade).changes();
+		if (pending.length === 0) return facade.toJSON({ suggestions: true });
+		const projected = projectBaseJSON(facade, pending);
+		return projected ?? facade.toJSON();
 	}
 
 	requireDoc(): YDoc {
@@ -351,15 +513,16 @@ export class RoomContext {
 
 	/** The open sockets of the current epoch: what the room relays to (`room.reseed.protocol`). */
 	sockets(): WebSocket[] {
-		const stale = new Set(this.ctx.getWebSockets(STALE_TAG));
-		return this.ctx
-			.getWebSockets(SOCKET_TAG)
-			.filter((ws) => ws.readyState === WebSocket.OPEN && !stale.has(ws));
+		const staleList = this.ctx.getWebSockets(STALE_TAG);
+		const all = this.ctx.getWebSockets(SOCKET_TAG);
+		if (staleList.length === 0) return all.filter((ws) => ws.readyState === WebSocket.OPEN);
+		const stale = new Set(staleList);
+		return all.filter((ws) => ws.readyState === WebSocket.OPEN && !stale.has(ws));
 	}
 
-	broadcast(bytes: Uint8Array, except: unknown) {
+	broadcast(bytes: Uint8Array, except: unknown, sockets: WebSocket[] = this.sockets()) {
 		const pieces = E.chunkFrame(bytes, this.limits.maxFrameBytes);
-		for (const ws of this.sockets()) {
+		for (const ws of sockets) {
 			if (ws === except) continue;
 			try {
 				for (const piece of pieces) ws.send(piece);

@@ -37,12 +37,20 @@ export class RoomMoves {
 
 	constructor(private readonly room: RoomContext) {}
 
+	/** Whether the `moves` and `late` tables exist in this isolate. */
+	#tablesReady = false;
+	/** Moves already marked `dirty = 1` in SQLite since the last `forwardMoves()` run. */
+	readonly #dirtyMoves = new Set<string>();
+
 	/** Forget the watched blocks (a reset dropped the moves table). */
 	forget() {
 		this.watched = null;
+		this.#tablesReady = false;
+		this.#dirtyMoves.clear();
 	}
 
 	#ensureMoves() {
+		if (this.#tablesReady) return;
 		const { sql, tables } = this.room;
 		sql.exec(
 			`CREATE TABLE IF NOT EXISTS ${tables.moves} (
@@ -65,6 +73,7 @@ export class RoomMoves {
 		sql.exec(
 			`CREATE TABLE IF NOT EXISTS ${tables.late} (move TEXT NOT NULL, seq INTEGER NOT NULL, edits TEXT NOT NULL, PRIMARY KEY (move, seq))`
 		);
+		this.#tablesReady = true;
 	}
 
 	/** One move's row. */
@@ -310,7 +319,18 @@ export class RoomMoves {
 	/** The moved-out blocks watched for late edits (`room.move.late`), by id → their move. */
 	#watchedBlocks(): Map<string, string> {
 		if (this.watched !== null) return this.watched;
-		this.#ensureMoves();
+		if (!this.#tablesReady) {
+			const exists = this.room.sql
+				.exec<{
+					name: string;
+				}>(
+					`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`,
+					this.room.tables.moves
+				)
+				.toArray();
+			if (exists.length === 0) return (this.watched = new Map());
+			this.#tablesReady = true;
+		}
 		const out = new Map<string, string>();
 		for (const row of this.room.sql
 			.exec<{
@@ -359,12 +379,17 @@ export class RoomMoves {
 			if (move !== undefined) dirty.add(move);
 		}
 		if (dirty.size === 0) return;
-		for (const move of dirty)
+		let marked = false;
+		for (const move of dirty) {
+			if (this.#dirtyMoves.has(move)) continue;
 			room.sql.exec(
 				`UPDATE ${room.tables.moves} SET dirty = 1 WHERE id = ? AND role = 'out'`,
 				move
 			);
-		room.scheduler.schedule('forward', room.clock(), 'earlier');
+			this.#dirtyMoves.add(move);
+			marked = true;
+		}
+		if (marked) room.scheduler.schedule('forward', room.clock(), 'earlier');
 	}
 
 	/**
@@ -380,12 +405,19 @@ export class RoomMoves {
 		scheduler.unschedule('forward');
 		this.#ensureMoves();
 		const now = room.clock();
-		// Past the grace period: no longer watched.
+		// Past the grace period: no longer watched; prune aborted and long-expired terminal rows with no pending late batches.
+		const cutoff = now - this.graceMs;
 		sql.exec(
 			`UPDATE ${tables.moves} SET state = 'done', sent = '[]', watched = '[]' WHERE role = 'out' AND state = 'moved' AND at <= ?`,
-			now - this.graceMs
+			cutoff
+		);
+		sql.exec(
+			`DELETE FROM ${tables.moves} WHERE state = 'aborted' OR ((state IN ('diverged', 'exported') AND at <= ?) OR (state = 'done' AND at <= ?)) AND id NOT IN (SELECT DISTINCT move FROM ${tables.late})`,
+			cutoff,
+			now - 2 * this.graceMs
 		);
 		this.watched = null;
+		this.#dirtyMoves.clear();
 		const dirty = sql
 			.exec<{
 				id: string;

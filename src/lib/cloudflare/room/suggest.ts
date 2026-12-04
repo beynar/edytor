@@ -51,10 +51,13 @@ export const suggestOnly = (
 	{ structs, ds }: Decoded,
 	skip: Set<number>,
 	owns: (client: number) => boolean,
-	replica: number | null
+	replica: number | null,
+	frame: Map<number, Struct[]> = runsOf(structs)
 ): { strip: Set<number>; deletes: Decoded['ds'] } => {
-	const frame = runsOf(structs);
 	const strip = new Set<number>();
+	const places = new Map<Struct, { key: string | null; parent: unknown } | null>();
+	const shareNames = new Map<unknown, string>();
+	for (const [name, type] of doc.share) shareNames.set(type, name);
 	/** The struct at `id`, the room's or the frame's. */
 	const at = (id: Id) =>
 		(storedStruct(doc, id.client, id.clock) ?? structAt(frame.get(id.client) ?? [], id.clock)) as
@@ -66,10 +69,14 @@ export const suggestOnly = (
 	 * from an origin of it (left, else right: one sequence, or one key).
 	 */
 	const placeIn = (id: Id): { key: string | null; parent: unknown } | null => {
-		const seen = new Set<unknown>();
+		let chain: Struct[] | null = null;
+		let result: { key: string | null; parent: unknown } | null = null;
 		for (let next: Id | null = id; next !== null; ) {
 			const held = storedStruct(doc, next.client, next.clock);
-			if (held) return held instanceof Y.Item ? { key: held.parentSub, parent: held.parent } : null;
+			if (held) {
+				result = held instanceof Y.Item ? { key: held.parentSub, parent: held.parent } : null;
+				break;
+			}
 			const item = structAt(frame.get(next.client) ?? [], next.clock) as
 				| (Struct & {
 						origin: Id | null;
@@ -78,13 +85,30 @@ export const suggestOnly = (
 						parentSub: string | null;
 				  })
 				| undefined;
-			if (!(item instanceof Y.Item) || seen.has(item)) return null;
-			seen.add(item);
-			if (item.parent !== null || item.parentSub !== null)
-				return { key: item.parentSub, parent: item.parent };
+			if (!(item instanceof Y.Item)) {
+				result = null;
+				break;
+			}
+			if (places.has(item)) {
+				result = places.get(item)!;
+				break;
+			}
+			if (chain !== null && chain.includes(item)) {
+				result = null;
+				break;
+			}
+			if (item.parent !== null || item.parentSub !== null) {
+				result = { key: item.parentSub, parent: item.parent };
+				places.set(item, result);
+				break;
+			}
+			(chain ??= []).push(item);
 			next = item.origin ?? item.rightOrigin;
 		}
-		return null;
+		if (chain !== null) {
+			for (const s of chain) places.set(s, result);
+		}
+		return result;
 	};
 	/** The node (and its item) a place's parent names: a root's name, or a nested node's. */
 	const nodeOf = (parent: unknown): { root?: string; name?: string; item?: Id } => {
@@ -96,25 +120,29 @@ export const suggestOnly = (
 		const node = parent as { _item?: { id: Id } | null; name?: string } | null;
 		if (!node) return {};
 		if (!node._item) {
-			const root = [...doc.share].find(([, type]) => type === (parent as unknown))?.[0];
-			return { root };
+			return { root: shareNames.get(parent) };
 		}
 		return { name: node.name, item: node._item.id };
 	};
-	const registry = () =>
-		(doc.share.get(REGISTRY_KEY) as { _map?: Map<string, Struct> } | undefined)?._map;
+	const registryMap = (doc.share.get(REGISTRY_KEY) as { _map?: Map<string, Struct> } | undefined)
+		?._map;
+	let frameOwnBlocks: Set<string> | null = null;
 	/** A block `id` whose node a client of this user made (in the room or the frame). */
 	const ownBlock = (id: unknown): boolean => {
 		if (typeof id !== 'string') return false;
-		const stored = registry()?.get(id);
+		const stored = registryMap?.get(id);
 		if (stored) return owns(stored.id.client);
-		return structs.some(
-			(s) =>
-				s instanceof Y.Item &&
-				owns(s.id.client) &&
-				placeIn(s.id)?.key === id &&
-				nodeOf(placeIn(s.id)?.parent).root === REGISTRY_KEY
-		);
+		if (frameOwnBlocks === null) {
+			frameOwnBlocks = new Set();
+			for (const s of structs) {
+				if (!(s instanceof Y.Item) || !owns(s.id.client)) continue;
+				const place = placeIn(s.id);
+				if (place?.key != null && nodeOf(place.parent).root === REGISTRY_KEY) {
+					frameOwnBlocks.add(place.key);
+				}
+			}
+		}
+		return frameOwnBlocks.has(id);
 	};
 	const allowed = (s: Struct & { content: Content }): boolean => {
 		const place = placeIn(s.id);
@@ -134,8 +162,9 @@ export const suggestOnly = (
 					origin: Id | null;
 					rightOrigin: Id | null;
 				};
-				const near = [origin, rightOrigin];
-				return near.some((id) => isId(id) && owns(id.client));
+				return (
+					(isId(origin) && owns(origin.client)) || (isId(rightOrigin) && owns(rightOrigin.client))
+				);
 			}
 			return value?.m === undefined || ownBlock(value.m);
 		}
@@ -143,7 +172,7 @@ export const suggestOnly = (
 		if (parent.root === REGISTRY_KEY) {
 			// A top-level home slot of its own block, or its own block's entry (never another's).
 			if (place.key === null) return ownBlock(value?.b);
-			const stored = registry()?.get(place.key);
+			const stored = registryMap?.get(place.key);
 			return !stored || owns(stored.id.client);
 		}
 		if (parent.name === BLOCK_NODE) {

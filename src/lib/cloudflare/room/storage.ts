@@ -151,6 +151,10 @@ export class RoomStorage {
 	#compressing: Promise<unknown> = Promise.resolve();
 	/** The raw bytes of the compressed snapshot record (`records` reads it; only `start` can inflate). */
 	private inflated: { record: number; bytes: Uint8Array<ArrayBuffer> } | null = null;
+	/** One-shot preloaded records from `readAndInflate()`, consumed by the very next `records()` call. */
+	#preloaded: StoredRecord[] | null = null;
+	/** Whether the core SQLite tables have been ensured in this isolate (avoids 6 DDLs on `rebuild`). */
+	#tablesReady = false;
 	/** Alarms in a row that found the rows unreadable: each re-arms later. */
 	#saveRetries = 0;
 
@@ -165,12 +169,16 @@ export class RoomStorage {
 		try {
 			// The alarm already set: a wake keeps every task due (`room.alarm.tasks`).
 			await room.scheduler.readAlarm();
-			await this.inflate();
-			noTimers(() => this.load());
+			this.#preloaded = await this.readAndInflate();
+			try {
+				noTimers(() => this.load());
+			} finally {
+				this.#preloaded = null;
+			}
 			if (room.state.origin.kind === 'fresh' && room.live !== null) await this.seed();
-			// A slot that ended while the room slept is written now (`room.history.slots`).
+			// A slot that ended while the room slept is captured synchronously and written via waitUntil (`room.history.slots`).
 			if (room.live !== null && (room.scheduler.due('history') ?? Infinity) <= room.clock()) {
-				await room.history.closeSlot();
+				room.history.closeSlotIfPast();
 			}
 		} catch (error) {
 			this.fail(error, !(error instanceof TornRecord));
@@ -178,30 +186,38 @@ export class RoomStorage {
 	}
 
 	/**
-	 * Inflate a compressed snapshot record for `records`, which reads
-	 * synchronously (a rebuild does): decompression is asynchronous, so
-	 * only `start` can. One that does not inflate is a corrupt container.
+	 * Single-pass cold-start read of `rows` + async inflate of any compressed
+	 * snapshot record: reads the snapshot BLOBs once instead of twice.
 	 */
-	private async inflate() {
+	private async readAndInflate(): Promise<StoredRecord[] | null> {
 		this.inflated = null;
 		let rows: Row[];
 		try {
 			rows = this.room.sql
 				.exec<Row>(
-					`SELECT kind, record, part, parts, bytes FROM ${this.room.tables.rows} WHERE kind = 'snapshot' ORDER BY seq`
+					`SELECT kind, record, part, parts, bytes FROM ${this.room.tables.rows} ORDER BY seq`
 				)
 				.toArray();
 		} catch {
-			return; // no table yet, or a failed read: `load` reports it
+			return null; // no table yet, or a failed read: `load` ensures tables or reports it
 		}
-		for (const { record, bytes } of reassemble(rows)) {
-			if (!isGzip(bytes)) continue;
-			try {
-				this.inflated = { record, bytes: (await gunzip(bytes)) as Uint8Array<ArrayBuffer> };
-			} catch (error) {
-				throw new TornRecord(`snapshot does not inflate: ${String(error)}`);
+		this.#nextRecord = 0;
+		for (const row of rows) this.#nextRecord = Math.max(this.#nextRecord, row.record + 1);
+		const out: StoredRecord[] = [];
+		for (const rec of reassemble(rows)) {
+			if (rec.kind === 'snapshot' && isGzip(rec.bytes)) {
+				try {
+					const inflated = (await gunzip(rec.bytes)) as Uint8Array<ArrayBuffer>;
+					this.inflated = { record: rec.record, bytes: inflated };
+					out.push({ ...rec, bytes: inflated });
+				} catch (error) {
+					throw new TornRecord(`snapshot does not inflate: ${String(error)}`);
+				}
+			} else {
+				out.push(rec);
 			}
 		}
+		return out;
 	}
 
 	/** A read of the rows or `onLoad` failed (storage was down): start again. */
@@ -244,10 +260,15 @@ export class RoomStorage {
 				])
 					sql.exec(`DROP TABLE IF EXISTS ${table}`);
 			});
+			this.#tablesReady = false;
+			this.inflated = null;
 			room.scheduler.forget();
 			room.history.forget();
 			room.moves.forget();
-			room.state.presence.clear();
+			room.replicas.invalidate();
+			room.comments.invalidate();
+			room.reseed.invalidate();
+			room.presence.clear();
 			await this.start();
 		});
 	}
@@ -314,6 +335,7 @@ export class RoomStorage {
 			} catch (error) {
 				return this.fail(error, true);
 			}
+			room.replicas.invalidate();
 			room.live?.destroy();
 			this.adopt(doc);
 			this.storedWaiting = waiting;
@@ -328,46 +350,69 @@ export class RoomStorage {
 	 * but cannot be restored (a torn record, another generation, bytes the
 	 * engine refuses) is refused for good.
 	 */
+	#ensureTables() {
+		const { sql, tables } = this.room;
+		sql.exec(
+			`CREATE TABLE IF NOT EXISTS ${tables.rows} (
+				seq INTEGER PRIMARY KEY AUTOINCREMENT,
+				kind TEXT NOT NULL,
+				record INTEGER NOT NULL,
+				part INTEGER NOT NULL,
+				parts INTEGER NOT NULL,
+				bytes BLOB NOT NULL
+			)`
+		);
+		sql.exec(
+			`CREATE TABLE IF NOT EXISTS ${tables.replicas} (replica INTEGER PRIMARY KEY, user TEXT NOT NULL)`
+		);
+		sql.exec(
+			`CREATE TABLE IF NOT EXISTS ${tables.meta} (key TEXT PRIMARY KEY, value INTEGER NOT NULL)`
+		);
+		sql.exec(
+			`CREATE TABLE IF NOT EXISTS ${tables.epochs} (at INTEGER PRIMARY KEY, sv BLOB NOT NULL)`
+		);
+		sql.exec(`CREATE TABLE IF NOT EXISTS ${tables.editors} (user TEXT PRIMARY KEY)`);
+		sql.exec(
+			`CREATE TABLE IF NOT EXISTS ${tables.restore} (
+				id INTEGER PRIMARY KEY CHECK (id = 0),
+				key TEXT NOT NULL,
+				user TEXT,
+				at INTEGER NOT NULL,
+				inserts BLOB NOT NULL,
+				deletes BLOB NOT NULL
+			)`
+		);
+		this.#tablesReady = true;
+	}
+
 	private load() {
 		const room = this.room;
-		const { sql, tables } = room;
 		room.state.failure = null;
 		this.retryable = false;
 		let records: StoredRecord[];
 		try {
-			sql.exec(
-				`CREATE TABLE IF NOT EXISTS ${tables.rows} (
-					seq INTEGER PRIMARY KEY AUTOINCREMENT,
-					kind TEXT NOT NULL,
-					record INTEGER NOT NULL,
-					part INTEGER NOT NULL,
-					parts INTEGER NOT NULL,
-					bytes BLOB NOT NULL
-				)`
-			);
-			sql.exec(
-				`CREATE TABLE IF NOT EXISTS ${tables.replicas} (replica INTEGER PRIMARY KEY, user TEXT NOT NULL)`
-			);
-			sql.exec(
-				`CREATE TABLE IF NOT EXISTS ${tables.meta} (key TEXT PRIMARY KEY, value INTEGER NOT NULL)`
-			);
-			sql.exec(
-				`CREATE TABLE IF NOT EXISTS ${tables.epochs} (at INTEGER PRIMARY KEY, sv BLOB NOT NULL)`
-			);
-			sql.exec(`CREATE TABLE IF NOT EXISTS ${tables.editors} (user TEXT PRIMARY KEY)`);
-			sql.exec(
-				`CREATE TABLE IF NOT EXISTS ${tables.restore} (
-					id INTEGER PRIMARY KEY CHECK (id = 0),
-					key TEXT NOT NULL,
-					user TEXT,
-					at INTEGER NOT NULL,
-					inserts BLOB NOT NULL,
-					deletes BLOB NOT NULL
-				)`
-			);
-			room.scheduler.readDues();
-			room.history.loadRestore();
-			this.#nextRecord = 0;
+			if (!this.#tablesReady) {
+				if (this.#preloaded !== null && this.#preloaded.length > 0) {
+					// Existing room waking from hibernation: avoid 6 redundant DDLs unless a table is missing.
+					try {
+						room.scheduler.readDues();
+						room.history.loadRestore();
+						this.#tablesReady = true;
+					} catch {
+						this.#ensureTables();
+						room.scheduler.readDues();
+						room.history.loadRestore();
+					}
+				} else {
+					this.#ensureTables();
+					room.scheduler.readDues();
+					room.history.loadRestore();
+				}
+			} else {
+				room.scheduler.readDues();
+				room.history.loadRestore();
+			}
+			if (this.#preloaded === null) this.#nextRecord = 0;
 			records = this.records();
 		} catch (error) {
 			return this.fail(error, !(error instanceof TornRecord));
@@ -422,6 +467,11 @@ export class RoomStorage {
 	 * inflated (gzip's magic never starts an update nor the record's JSON).
 	 */
 	records(only?: RowKind): StoredRecord[] {
+		if (only === undefined && this.#preloaded !== null) {
+			const out = this.#preloaded;
+			this.#preloaded = null;
+			return out;
+		}
 		const rows = this.room.sql
 			.exec<Row>(
 				`SELECT kind, record, part, parts, bytes FROM ${this.room.tables.rows}${only ? ' WHERE kind = ?' : ''} ORDER BY seq`,
@@ -459,7 +509,7 @@ export class RoomStorage {
 		const { sql, tables, limits } = this.room;
 		const parts = Math.max(1, Math.ceil(bytes.length / limits.maxRowBytes));
 		for (let part = 0; part < parts; part++) {
-			const row = bytes.slice(part * limits.maxRowBytes, (part + 1) * limits.maxRowBytes);
+			const row = bytes.subarray(part * limits.maxRowBytes, (part + 1) * limits.maxRowBytes);
 			if (seqs) {
 				sql.exec(
 					`INSERT INTO ${tables.rows} (seq, kind, record, part, parts, bytes) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -515,7 +565,7 @@ export class RoomStorage {
 							rows.map((row) => row.seq)
 						);
 					});
-					this.inflated = { record, bytes: raw.slice() };
+					this.inflated = { record, bytes: raw as Uint8Array<ArrayBuffer> };
 				})
 			)
 			.catch((error) => room.note({ reason: 'storage', detail: `compression: ${String(error)}` }));
@@ -537,7 +587,7 @@ export class RoomStorage {
 			const doc = room.requireDoc();
 			const started = now();
 			// Only the waiting deletes are read back: the snapshot is the live doc.
-			const pending = this.records('pending');
+			const pending = this.storedWaiting.isEmpty() ? [] : this.records('pending');
 			// The live state, never a merge of the records: memory never
 			// runs ahead of storage, so it is what they hold, collected.
 			const snapshot = liveState(doc);
@@ -560,33 +610,45 @@ export class RoomStorage {
 			// Memory never runs ahead of storage: the live state vector is the stored one.
 			const kept = new Set([...stateVector(doc).keys(), ...sockets, ...still.clients.keys()]);
 			let record = -1;
+			let rows: number;
 			const measured = this.documentBytes;
+			const genBytes = encodeJSON(GENERATION_RECORD);
+			const pendingBytes = !still.isEmpty() ? deletesUpdate(still) : null;
+			const rowCount = (len: number) => Math.max(1, Math.ceil(len / room.limits.maxRowBytes));
 			try {
 				room.ctx.storage.transactionSync(() => {
 					sql.exec(`DELETE FROM ${tables.rows}`);
 					this.documentBytes = 0;
-					this.insert('generation', encodeJSON(GENERATION_RECORD));
+					this.insert('generation', genBytes);
 					record = this.insert('snapshot', snapshot);
-					if (!still.isEmpty()) this.insert('pending', deletesUpdate(still));
+					if (pendingBytes !== null) this.insert('pending', pendingBytes);
 					for (const replica of registered) {
 						if (!kept.has(replica)) {
 							sql.exec(`DELETE FROM ${tables.replicas} WHERE replica = ?`, replica);
 						}
 					}
 				});
+				rows =
+					rowCount(genBytes.length) +
+					rowCount(snapshot.length) +
+					(pendingBytes !== null ? rowCount(pendingBytes.length) : 0);
 			} catch (error) {
 				this.documentBytes = measured;
 				throw error;
 			}
+			this.inflated = null;
+			for (const replica of registered) {
+				if (!kept.has(replica)) room.replicas.evict(replica);
+			}
 			this.updates = 0;
 			this.storedWaiting = still;
+			room.admission.clearStep2Cache();
 			this.#compressLater(record, snapshot);
 			// Unknown ids' deletes go, the ones waiting in memory with a rewrite too.
 			forgetWaiting(
 				doc,
 				addIds(Y.createIdSet(), all, (client) => !known.has(client))
 			);
-			const rows = sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${tables.rows}`).one().n;
 			const ms = now() - started;
 			tally(room.counters.compaction, ms);
 			room.counters.compaction.lastBytes = snapshot.length;
@@ -626,8 +688,10 @@ export class RoomStorage {
 			this.documentBytes = measured;
 			throw error;
 		}
+		this.inflated = null;
 		this.updates = 0;
 		this.storedWaiting = Y.createIdSet();
+		room.admission.clearStep2Cache();
 		this.#compressLater(record, update);
 	}
 
@@ -740,16 +804,21 @@ export class RoomStorage {
 	rebuild(waiting = false) {
 		const room = this.room;
 		const stale = room.live;
+		const pending =
+			waiting && stale !== null
+				? ([stale.store.pendingStructs, stale.store.pendingDs] as const)
+				: null;
 		if (room.unstored !== null) this.outage = room.unstored;
+		room.disposeFacade();
 		room.live = null;
 		room.unstored = null;
+		stale?.destroy();
 		this.load();
 		const doc = room.live as YDoc | null;
-		if (waiting && stale !== null && doc !== null) {
-			doc.store.pendingStructs = stale.store.pendingStructs;
-			doc.store.pendingDs = stale.store.pendingDs;
+		if (pending !== null && doc !== null) {
+			doc.store.pendingStructs = pending[0];
+			doc.store.pendingDs = pending[1];
 		}
-		stale?.destroy();
 	}
 
 	/**
@@ -773,6 +842,8 @@ export class RoomStorage {
 		room.validation.reset();
 		room.history.detach();
 		room.disposeFacade();
+		room.invalidateDocCaches();
+		room.admission.clearStep2Cache();
 		room.live = doc;
 		// Every INTEGRATED update is persisted first, then relayed to
 		// everyone but its sender (the socket is the transaction origin).
@@ -780,6 +851,8 @@ export class RoomStorage {
 		// Nothing may throw out of here: the engine would never emit
 		// `update` again (compaction runs later, in `compactIfDue`).
 		doc.on('update', (update: Uint8Array, origin: unknown, _doc: unknown, tr: unknown) => {
+			room.invalidateDocCaches();
+			room.admission.clearStep2Cache();
 			if (room.unstored !== null) return;
 			const editor = room.history.editorOf(origin);
 			try {
@@ -832,6 +905,7 @@ export class RoomStorage {
 		const due = scheduler.due('save')!;
 		// Cleared first: a change during `onSave` arms the next one.
 		scheduler.unschedule('save');
+		room.admission.clearStep2Cache();
 		// One synchronous read: the registry matches the state it is saved with.
 		const saved = {
 			value: room.read(),

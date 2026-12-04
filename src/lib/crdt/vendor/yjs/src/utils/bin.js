@@ -62,7 +62,7 @@ export const writeUint8Array = (e, arr) => {
   } else {
     if (e.cpos > 0) e.bufs.push(e.cbuf.subarray(0, e.cpos))
     e.bufs.push(arr.slice())
-    e.cbuf = new Uint8Array(Math.max(e.cbuf.length * 2, len))
+    e.cbuf = new Uint8Array(Math.min(e.cbuf.length * 2, 4096))
     e.cpos = 0
   }
 }

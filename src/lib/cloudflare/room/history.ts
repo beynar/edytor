@@ -63,8 +63,8 @@ export class RoomHistory {
 	#restoreStep: RestoreStep | null = null;
 	/** The history recording restores (`RESTORE_ORIGIN`), on the live facade. */
 	#restoreManager: YUndoManager | null = null;
-	/** The version writes in flight (`historyWritten()`). */
-	private writing: Promise<unknown> = Promise.resolve();
+	/** The version writes in flight (`historyWritten()`), tracked in a Set (never an unbounded chain). */
+	readonly #writing = new Set<Promise<unknown>>();
 	private _config: HistoryConfig | null | undefined;
 
 	constructor(private readonly room: RoomContext) {}
@@ -104,6 +104,7 @@ export class RoomHistory {
 
 	/** The verified user a stored change is written for (a socket's, or the restorer's), or `null`. */
 	editorOf(origin: unknown): string | null {
+		if (this.config === null) return null;
 		if (this.writer !== null) return this.writer;
 		const socket = origin as { deserializeAttachment?: () => unknown } | null;
 		if (typeof socket?.deserializeAttachment !== 'function') return null;
@@ -137,8 +138,10 @@ export class RoomHistory {
 		if ((room.scheduler.due('history') ?? Infinity) > room.clock()) return;
 		const captured = this.#captureSlot();
 		if (captured === null) return;
-		const job = this.#putSlot(captured);
-		this.writing = Promise.all([this.writing, job]);
+		const job = this.#putSlot(captured).finally(() => {
+			this.#writing.delete(job);
+		});
+		this.#writing.add(job);
 		room.ctx.waitUntil?.(job);
 	}
 
@@ -197,6 +200,8 @@ export class RoomHistory {
 		const config = this.config!;
 		try {
 			const bytes = await packed(version.raw);
+			// Release the uncompressed snapshot buffer before awaiting external KV/R2 I/O.
+			version.raw = new Uint8Array(0);
 			if (bytes.length > config.maxValueBytes) {
 				return this.#skipVersion({
 					key: version.key,
@@ -241,7 +246,7 @@ export class RoomHistory {
 
 	/** Resolves once the versions the room is writing are stored. */
 	async written(): Promise<void> {
-		await this.writing;
+		while (this.#writing.size > 0) await Promise.all(this.#writing);
 	}
 
 	// ── Versions ─────────────────────────────────────────────────────────

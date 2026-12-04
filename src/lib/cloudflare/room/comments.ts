@@ -77,8 +77,18 @@ const commentOf = (row: CommentRow): ThreadComment => ({
 	createdAt: row.created_at
 });
 
+const commentUtf8 = new TextEncoder();
+const utf8ByteLength = (s: string): number => commentUtf8.encode(s).byteLength;
+
+/** Maximum cached comment threads retained in memory (LRU eviction past cap). */
+const MAX_CACHED_THREADS = 64;
+
 export class RoomComments {
 	private ready = false;
+	/** Cached aggregate stats (`seq`, `threads`, `bytes`) avoiding 4 full-table scans per add/reply. */
+	#stats: { seq: number; threads: number; bytes: number } | null = null;
+	/** Bounded LRU cache of active threads avoiding re-reading all thread comments on every reply. */
+	readonly #threads = new Map<string, CommentThread | null>();
 	/** Each verified user's HTTP request allowance (memory: a wake refills it). */
 	private readonly users = new Map<string, Bucket>();
 	/** Each socket's comment message allowance. */
@@ -119,57 +129,78 @@ export class RoomComments {
 		this.ready = true;
 	}
 
-	/**
-	 * The comments' last sequence number (`0`: none yet): the one `meta`
-	 * keeps, and never below a stored thread's `rev` (a generation cutover
-	 * empties `meta` but keeps the threads), so a change always numbers past
-	 * every thread a client holds.
-	 */
-	private seq(): number {
+	/** Drop cached comment stats and threads (after generation reset). */
+	invalidate() {
+		this.#stats = null;
+		this.#threads.clear();
+	}
+
+	#cacheThread(id: string, thread: CommentThread | null) {
+		this.#threads.delete(id);
+		if (this.#threads.size >= MAX_CACHED_THREADS) {
+			this.#threads.delete(this.#threads.keys().next().value!);
+		}
+		this.#threads.set(id, thread);
+	}
+
+	/** Lazily load aggregate comment stats once per isolate (updated atomically on each `store`). */
+	#loadStats(): { seq: number; threads: number; bytes: number } {
+		if (this.#stats !== null) return this.#stats;
 		const { sql, tables } = this.room;
 		const kept =
 			sql
 				.exec<{ value: number }>(`SELECT value FROM ${tables.meta} WHERE key = ?`, SEQ_KEY)
 				.toArray()[0]?.value ?? 0;
-		const newest =
-			sql.exec<{ rev: number | null }>(`SELECT MAX(rev) AS rev FROM ${tables.threads}`).one().rev ??
-			0;
-		return Math.max(kept, newest);
-	}
-
-	/** One thread as stored, or `null`. */
-	private read(id: string): CommentThread | null {
-		const { sql, tables } = this.room;
-		const row = sql
-			.exec<ThreadRow>(`SELECT * FROM ${tables.threads} WHERE id = ?`, id)
-			.toArray()[0];
-		if (!row) return null;
-		const comments = sql
-			.exec<CommentRow>(`SELECT * FROM ${tables.comments} WHERE thread = ? ORDER BY rowid`, id)
-			.toArray()
-			.map(commentOf);
-		return threadOf(row, comments);
-	}
-
-	/**
-	 * The bytes the comments hold, as the byte quota counts them
-	 * (`commentBytes`: each body and quote in UTF-8, plus a row's cost).
-	 */
-	private bytes(): number {
-		const { sql, tables } = this.room;
-		const comments = sql
+		const threadAgg = sql
+			.exec<{
+				rev: number | null;
+				n: number;
+				quoteBytes: number | null;
+			}>(
+				`SELECT MAX(rev) AS rev, COUNT(*) AS n, SUM(LENGTH(CAST(quote AS BLOB))) AS quoteBytes FROM ${tables.threads}`
+			)
+			.one();
+		const commentAgg = sql
 			.exec<{
 				bytes: number | null;
 				n: number;
 			}>(`SELECT SUM(LENGTH(CAST(body AS BLOB))) AS bytes, COUNT(*) AS n FROM ${tables.comments}`)
 			.one();
-		const quotes =
-			sql
-				.exec<{
-					bytes: number | null;
-				}>(`SELECT SUM(LENGTH(CAST(quote AS BLOB))) AS bytes FROM ${tables.threads}`)
-				.one().bytes ?? 0;
-		return (comments.bytes ?? 0) + quotes + comments.n * COMMENT_ROW_BYTES;
+		return (this.#stats = {
+			seq: Math.max(kept, threadAgg.rev ?? 0),
+			threads: threadAgg.n,
+			bytes:
+				(commentAgg.bytes ?? 0) + (threadAgg.quoteBytes ?? 0) + commentAgg.n * COMMENT_ROW_BYTES
+		});
+	}
+
+	private seq(): number {
+		return this.#loadStats().seq;
+	}
+
+	/** One thread as stored, or `null` (served from bounded LRU cache when warm). */
+	private read(id: string): CommentThread | null {
+		if (this.#threads.has(id)) {
+			const cached = this.#threads.get(id)!;
+			this.#threads.delete(id);
+			this.#threads.set(id, cached);
+			return cached;
+		}
+		const { sql, tables } = this.room;
+		const row = sql
+			.exec<ThreadRow>(`SELECT * FROM ${tables.threads} WHERE id = ?`, id)
+			.toArray()[0];
+		if (!row) {
+			this.#cacheThread(id, null);
+			return null;
+		}
+		const comments = sql
+			.exec<CommentRow>(`SELECT * FROM ${tables.comments} WHERE thread = ? ORDER BY rowid`, id)
+			.toArray()
+			.map(commentOf);
+		const thread = threadOf(row, comments);
+		this.#cacheThread(id, thread);
+		return thread;
 	}
 
 	/**
@@ -211,54 +242,81 @@ export class RoomComments {
 	}
 
 	/** Store `change` (one SQLite transaction with its sequence number). */
-	private store(change: CommentChange) {
+	private store(change: CommentChange, before: CommentThread | null) {
 		const { sql, tables, ctx } = this.room;
 		const { thread, comment, seq } = change;
-		ctx.storage.transactionSync(() => {
-			switch (change.type) {
-				case 'added':
+		try {
+			ctx.storage.transactionSync(() => {
+				switch (change.type) {
+					case 'added':
+						sql.exec(
+							`INSERT INTO ${tables.threads} (id, block, quote, created_by, created_at, resolved_by, resolved_at, rev) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)`,
+							thread.id,
+							thread.block,
+							thread.quote,
+							thread.createdBy,
+							thread.createdAt,
+							seq
+						);
+						break;
+					case 'removed':
+						sql.exec(`DELETE FROM ${tables.threads} WHERE id = ?`, thread.id);
+						sql.exec(`DELETE FROM ${tables.comments} WHERE thread = ?`, thread.id);
+						break;
+					default:
+						sql.exec(
+							`UPDATE ${tables.threads} SET resolved_by = ?, resolved_at = ?, rev = ? WHERE id = ?`,
+							thread.resolved?.by ?? null,
+							thread.resolved?.at ?? null,
+							seq,
+							thread.id
+						);
+				}
+				if (comment && (change.type === 'added' || change.type === 'replied')) {
 					sql.exec(
-						`INSERT INTO ${tables.threads} (id, block, quote, created_by, created_at, resolved_by, resolved_at, rev) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)`,
+						`INSERT INTO ${tables.comments} (id, thread, author, body, created_at) VALUES (?, ?, ?, ?, ?)`,
+						comment.id,
 						thread.id,
-						thread.block,
-						thread.quote,
-						thread.createdBy,
-						thread.createdAt,
-						seq
+						comment.author,
+						comment.body,
+						comment.createdAt
 					);
-					break;
-				case 'removed':
-					sql.exec(`DELETE FROM ${tables.threads} WHERE id = ?`, thread.id);
-					sql.exec(`DELETE FROM ${tables.comments} WHERE thread = ?`, thread.id);
-					break;
-				default:
+				}
+				if (comment && change.type === 'deleted') {
 					sql.exec(
-						`UPDATE ${tables.threads} SET resolved_by = ?, resolved_at = ?, rev = ? WHERE id = ?`,
-						thread.resolved?.by ?? null,
-						thread.resolved?.at ?? null,
-						seq,
-						thread.id
+						`DELETE FROM ${tables.comments} WHERE thread = ? AND id = ?`,
+						thread.id,
+						comment.id
 					);
-			}
-			if (comment && (change.type === 'added' || change.type === 'replied')) {
-				sql.exec(
-					`INSERT INTO ${tables.comments} (id, thread, author, body, created_at) VALUES (?, ?, ?, ?, ?)`,
-					comment.id,
-					thread.id,
-					comment.author,
-					comment.body,
-					comment.createdAt
+				}
+				sql.exec(`INSERT OR REPLACE INTO ${tables.meta} (key, value) VALUES (?, ?)`, SEQ_KEY, seq);
+			});
+		} catch (error) {
+			this.#stats = null;
+			this.#threads.delete(thread.id);
+			throw error;
+		}
+		this.#cacheThread(thread.id, change.type === 'removed' ? null : thread);
+		if (this.#stats !== null) {
+			this.#stats.seq = seq;
+			if (change.type === 'added' && comment) {
+				this.#stats.threads++;
+				this.#stats.bytes +=
+					utf8ByteLength(thread.quote) + utf8ByteLength(comment.body) + COMMENT_ROW_BYTES;
+			} else if (change.type === 'replied' && comment) {
+				this.#stats.bytes += utf8ByteLength(comment.body) + COMMENT_ROW_BYTES;
+			} else if (change.type === 'deleted' && comment) {
+				this.#stats.bytes = Math.max(
+					0,
+					this.#stats.bytes - (utf8ByteLength(comment.body) + COMMENT_ROW_BYTES)
 				);
+			} else if (change.type === 'removed' && before) {
+				let removed = utf8ByteLength(before.quote);
+				for (const c of before.comments) removed += utf8ByteLength(c.body) + COMMENT_ROW_BYTES;
+				this.#stats.threads = Math.max(0, this.#stats.threads - 1);
+				this.#stats.bytes = Math.max(0, this.#stats.bytes - removed);
 			}
-			if (comment && change.type === 'deleted') {
-				sql.exec(
-					`DELETE FROM ${tables.comments} WHERE thread = ? AND id = ?`,
-					thread.id,
-					comment.id
-				);
-			}
-			sql.exec(`INSERT OR REPLACE INTO ${tables.meta} (key, value) VALUES (?, ?)`, SEQ_KEY, seq);
-		});
+		}
 	}
 
 	/**
@@ -271,20 +329,17 @@ export class RoomComments {
 		if (!this.enabled) return { status: 'refused', reason: 'missing', message: 'no comments' };
 		const outcome = noTimers((): CommentOutcome => {
 			this.#ensure();
-			const { sql, tables } = room;
 			const thread = validCommentId(request.thread) ? this.read(request.thread) : null;
-			const threads =
-				request.op === 'add'
-					? sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${tables.threads}`).one().n
-					: 0;
+			const stats = this.#loadStats();
+			const threads = request.op === 'add' ? stats.threads : 0;
 			const maxBytes = limitsOf(room).maxBytes;
 			const decided = decideComment(request, actor, {
 				thread,
 				threads,
 				now: room.clock(),
-				seq: this.seq() + 1,
+				seq: stats.seq + 1,
 				maxLength: commentsOptions(room).maxLength,
-				bytes: request.op === 'add' || request.op === 'reply' ? this.bytes() : undefined,
+				bytes: request.op === 'add' || request.op === 'reply' ? stats.bytes : undefined,
 				maxBytes
 			});
 			if (decided.status === 'refused' && decided.message === OVER_BYTE_QUOTA)
@@ -293,7 +348,7 @@ export class RoomComments {
 					detail: { user: actor.user, quota: 'bytes', limit: maxBytes }
 				});
 			if (decided.status !== 'applied') return decided;
-			this.store(decided.change);
+			this.store(decided.change, thread);
 			this.broadcast(decided.change);
 			if (decided.change.type === 'removed') this.#removeAnchors(decided.change.thread.id);
 			// A user who may comment but not write: the room writes the thread's anchor (`room.access.comment`).

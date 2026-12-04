@@ -40,7 +40,7 @@
 	let { edytor, bar }: { edytor: Edytor; bar: Snippet<[SuggestionBarPayload]> } = $props();
 
 	/** Each bar's place under its preview, layer-relative, measured once per frame. */
-	let places = $state<Record<string, { left: number; top: number; width: number }>>({});
+	let places = $state.raw<Record<string, { left: number; top: number; width: number }>>({});
 
 	onMount(() =>
 		edytor.overlay.add((origin) => {

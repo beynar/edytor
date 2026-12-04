@@ -1,7 +1,7 @@
 import type { Snippet } from 'svelte';
 import type { Plugin } from '$lib/plugins.js';
 import { createToolbarController, type ToolbarController } from './ToolbarController.svelte.js';
-import { keepFocus, mountChrome } from '../chrome.js';
+import { focusEl, keepFocus, mountChrome } from '../chrome.js';
 import { all, listen } from '$lib/utils/listen.js';
 
 export type ToolbarOptions = {
@@ -77,7 +77,7 @@ export const createToolbarPlugin =
 			const target =
 				bar?.querySelector<HTMLElement>('[tabindex="0"]') ??
 				bar?.querySelector<HTMLElement>('button, input, select, [tabindex]:not([tabindex="-1"])');
-			target?.focus({ preventScroll: true });
+			focusEl(target);
 		};
 
 		return {

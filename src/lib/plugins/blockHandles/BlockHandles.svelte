@@ -163,9 +163,12 @@
 				if (gap) overGaps.add(id);
 				else overGaps.delete(id);
 				const [rowTop = '', rowHeight = ''] = row.split(' ');
-				host.style.setProperty('--edytor-handle-row-top', rowTop);
-				host.style.setProperty('--edytor-handle-row-height', rowHeight);
-				host.style.setProperty('--edytor-handle-gap-width', span);
+				for (const [k, v] of [
+					['row-top', rowTop],
+					['row-height', rowHeight],
+					['gap-width', span]
+				] as const)
+					host.style.setProperty(`--edytor-handle-${k}`, v);
 				if (shown) Object.assign(host.style, { left, top });
 			};
 		});
@@ -176,6 +179,7 @@
 			}
 		};
 	};
+	const on = (b: unknown) => (b ? 'true' : undefined);
 </script>
 
 {#each ids as id (id)}
@@ -184,13 +188,11 @@
 		contenteditable="false"
 		data-edytor-block-handle-host
 		data-block-id={id}
-		data-visible={hovered.has(id) ? 'true' : undefined}
-		data-active={active.has(id) || edytor.selection.projection.blocks.includes(id)
-			? 'true'
-			: undefined}
-		data-over-gap={overGaps.has(id) ? 'true' : undefined}
-		data-dragging={controller.dragging && controller.dragging !== id ? 'true' : undefined}
-		data-selecting={edytor.selection.dragging ? 'true' : undefined}
+		data-visible={on(hovered.has(id))}
+		data-active={on(active.has(id) || edytor.selection.projection.blocks.includes(id))}
+		data-over-gap={on(overGaps.has(id))}
+		data-dragging={on(controller.dragging && controller.dragging !== id)}
+		data-selecting={on(edytor.selection.dragging)}
 		use:place={id}
 		onfocusin={() => (focused = id)}
 		onfocusout={() => focused === id && (focused = null)}

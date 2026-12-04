@@ -518,8 +518,11 @@ export type BlockMenuOptions = {
     menu?: Snippet<[
         BlockMenuController
     ]>;
+    focusReturn?: 'document' | 'trigger';
 };
 ```
+
+- `focusReturn`: Where keyboard focus goes when the menu closes on Escape or an action that does not move the caret, and whether keyboard-opened flyouts take focus: `'document'` (default, Notion's behaviour) or `'trigger'` (WAI-ARIA menu/submenu pattern: focus moves into flyouts and returns to the handle grip).
 
 ## BlockMoveDirection
 
@@ -2613,10 +2616,6 @@ declare const EMBED_ALLOW = "fullscreen; picture-in-picture; encrypted-media; cl
 ```
 
 ## EMBED_PROVIDERS
-
-The default allowlist: YouTube (through `youtube-nocookie.com`), Vimeo,
-Loom, Figma, CodePen and Spotify. A link no provider plays renders no
-frame. Extend it with `createEmbedPlugin({ providers: [...EMBED_PROVIDERS, mine] })`.
 
 ```ts
 declare const EMBED_PROVIDERS: readonly EmbedProvider[];

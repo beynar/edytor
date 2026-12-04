@@ -226,6 +226,7 @@ export const startLifecycle = <S>({
 		fire(dndState.onEnd);
 	};
 
+	const endCancel = () => finish(undefined, true);
 	const unbind = onWin(
 		[
 			[
@@ -260,14 +261,14 @@ export const startLifecycle = <S>({
 					} else if (enterCount > 0) return;
 					update({ input: cur.input, dropTargets: [] });
 					fire(dndState.onLeave);
-					if (isExternal) finish(undefined, true);
+					if (isExternal) endCancel();
 				}
 			],
 			[
 				'drop',
 				(e: DragEvent) => {
-					cur = { dropTargets: cur.dropTargets, input: inputOf(e) };
-					if (!cur.dropTargets.length) return finish(undefined, true);
+					cur = { ...cur, input: inputOf(e) };
+					if (!cur.dropTargets.length) return endCancel();
 					e.preventDefault();
 					setEff(e, cur.dropTargets);
 					finish(getDropSource?.(e), false);
@@ -276,17 +277,12 @@ export const startLifecycle = <S>({
 			[
 				'dragend',
 				(e: DragEvent) => {
-					cur = { dropTargets: cur.dropTargets, input: inputOf(e) };
-					finish(undefined, true);
+					cur = { ...cur, input: inputOf(e) };
+					endCancel();
 				}
 			],
-			['pointerdown', () => finish(undefined, true)],
-			[
-				'pointermove',
-				() => {
-					if (++moveCount > 20) finish(undefined, true);
-				}
-			]
+			['pointerdown', endCancel],
+			['pointermove', () => ++moveCount > 20 && endCancel()]
 		],
 		true
 	);
@@ -333,50 +329,46 @@ const scrollTick = (now: number) => {
 	const ramp = scrollStart ? Math.min(1, 0.25 + (now - scrollStart) / 400) : 0.25;
 	const { clientX: x, clientY: y } = scrollPointer;
 	const ordered = [...scrollers].sort((a, b) =>
-		!a.target
+		!a.target || (b.target && a.target.contains(b.target))
 			? 1
-			: !b.target
+			: !b.target || b.target.contains(a.target)
 				? -1
-				: a.target.contains(b.target)
-					? 1
-					: b.target.contains(a.target)
-						? -1
-						: 0
+				: 0
 	);
-	let sxDone = false;
-	let syDone = false;
+	let sxDone: boolean = false;
+	let syDone: boolean = false;
 	for (const { target: el, canScroll } of ordered) {
-		if (sxDone && syDone) break;
-		if (!canScroll()) continue;
+		if ((sxDone && syDone) || !canScroll()) continue;
 		const r = el
 			? rect(el)
 			: { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
 		if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
-		const dx = sxDone ? 0 : axisStep(x, r.left, r.right, dt, ramp);
-		const dy = syDone ? 0 : axisStep(y, r.top, r.bottom, dt, ramp);
+		const dx: number = sxDone ? 0 : axisStep(x, r.left, r.right, dt, ramp);
+		const dy: number = syDone ? 0 : axisStep(y, r.top, r.bottom, dt, ramp);
 		if (!dx && !dy) continue;
 		if (el) {
-			const bx = el.scrollLeft;
-			const by = el.scrollTop;
+			const [bx, by] = [el.scrollLeft, el.scrollTop];
 			el.scrollBy?.(dx, dy);
-			if (dx && el.scrollLeft !== bx) sxDone = true;
-			if (dy && el.scrollTop !== by) syDone = true;
+			sxDone ||= Boolean(dx && el.scrollLeft !== bx);
+			syDone ||= Boolean(dy && el.scrollTop !== by);
 		} else {
 			const de = document.documentElement;
-			const sx =
-				(dx < 0 && window.scrollX > 0) ||
-				(dx > 0 && window.scrollX + window.innerWidth < de.scrollWidth)
-					? dx
-					: 0;
-			const sy =
-				(dy < 0 && window.scrollY > 0) ||
-				(dy > 0 && window.scrollY + window.innerHeight < de.scrollHeight)
-					? dy
-					: 0;
+			const sx = (
+				dx < 0 ? window.scrollX > 0 : dx > 0 && window.scrollX + window.innerWidth < de.scrollWidth
+			)
+				? dx
+				: 0;
+			const sy = (
+				dy < 0
+					? window.scrollY > 0
+					: dy > 0 && window.scrollY + window.innerHeight < de.scrollHeight
+			)
+				? dy
+				: 0;
 			if (sx || sy) {
 				window.scrollBy?.(sx, sy);
-				if (sx) sxDone = true;
-				if (sy) syDone = true;
+				sxDone ||= Boolean(sx);
+				syDone ||= Boolean(sy);
 			}
 		}
 	}

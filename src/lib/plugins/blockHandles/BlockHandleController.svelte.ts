@@ -185,17 +185,18 @@ export const createBlockHandleController = (
 	const registerDropTarget = (node: HTMLElement, target: Block | null) => {
 		if (registered.has(node)) return;
 		type Ev = { location: DragLocation; source: { data: Record<string, unknown> } };
+		const srcOf = (s: { data: Record<string, unknown> }) => getDragSource(s.data);
 		const show = ({ location, source }: Ev) => showIndicator(node, location, source.data);
 		const cleanup = dropTargetForElements({
 			element: node,
 			canDrop: ({ source, input }) => {
-				const s = getDragSource(source.data);
+				const s = srcOf(source);
 				if (!s) return false;
 				const d = dragOf(s);
 				return !target ? Boolean(drop.margin(d, input)) : drop.canDropOn(d, target, node, input);
 			},
 			getData: ({ source, input }) => {
-				const s = getDragSource(source.data);
+				const s = srcOf(source);
 				if (!target || !s) return { [MARGIN]: true };
 				const row = drop.rowAt(dragOf(s), target, node, input);
 				const r = ownRow(row.node!);
@@ -203,8 +204,7 @@ export const createBlockHandleController = (
 			},
 			getIsSticky: ({ source, input }) => {
 				const active = drop.target;
-				if (!target || !getDragSource(source.data) || !active || !node.contains(active))
-					return false;
+				if (!target || !srcOf(source) || !active || !node.contains(active)) return false;
 				const r = rect(node);
 				return (
 					input.clientX >= r.left - SLOP_X &&
@@ -226,7 +226,7 @@ export const createBlockHandleController = (
 			onDrop: ({ location, source }: Ev) => {
 				const [current] = location.current.dropTargets;
 				if (current?.element !== node) return;
-				const s = getDragSource(source.data);
+				const s = srcOf(source);
 				const p =
 					drop.target === node && drop.placement
 						? drop.placement

@@ -19,7 +19,7 @@ import {
 import type { Text } from '$lib/text/text.svelte.js';
 import { convertBlocks, convertibleKinds, rowOf, type KindRow } from '$lib/kinds.js';
 import { getSelectionBlocks } from '$lib/selection/replaceSelection.js';
-import { elAnchor, identify, virtualAnchor } from '../chrome.js';
+import { elAnchor, focusEl, identify, isRtl, virtualAnchor } from '../chrome.js';
 import { all, listen } from '$lib/utils/listen.js';
 import { takeKeys } from '$lib/events/onFocus.js';
 import { keysOf } from '../list.svelte.js';
@@ -35,6 +35,7 @@ export const createToolbarController = (edytor: Edytor) => {
 	let panel = $state<null | 'turn' | 'link' | 'color'>(null);
 	let hovered = $state.raw<HTMLAnchorElement | null>(null);
 	let snapshot: SelectionValue | null = null;
+	let lastRect: DOMRect | null = null;
 	let restoring = false;
 	let focusField = false;
 	let activeStop: string | number = 0;
@@ -89,6 +90,7 @@ export const createToolbarController = (edytor: Edytor) => {
 			linkUrl = '';
 			panel = null;
 			snapshot = null;
+			lastRect = null;
 			return;
 		}
 		shown = true;
@@ -186,12 +188,15 @@ export const createToolbarController = (edytor: Edytor) => {
 				if (e.defaultPrevented) return;
 				const list = stops();
 				const at = list.indexOf(e.target as HTMLElement);
-				const next = {
-					ArrowRight: (at + 1) % list.length,
-					ArrowLeft: (at - 1 + list.length) % list.length,
-					Home: 0,
-					End: list.length - 1
-				}[e.key];
+				const step =
+					(e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0) * (isRtl(node) ? -1 : 1);
+				const next = step
+					? (at + step + list.length) % list.length
+					: e.key === 'Home'
+						? 0
+						: e.key === 'End'
+							? list.length - 1
+							: undefined;
 				if (e.key === 'Escape') {
 					e.preventDefault();
 					release();
@@ -205,7 +210,7 @@ export const createToolbarController = (edytor: Edytor) => {
 
 	const linkField: Attachment<HTMLInputElement> = (node) => {
 		node.id = linkFieldId();
-		if (takeFieldFocus()) node.focus({ preventScroll: true });
+		if (takeFieldFocus()) focusEl(node);
 		return listen(
 			node,
 			'keydown',
@@ -301,8 +306,11 @@ export const createToolbarController = (edytor: Edytor) => {
 			() => {
 				const editor = edytor.node;
 				const sel = editor?.ownerDocument.getSelection();
-				if (!sel?.rangeCount || !editor?.contains(sel.anchorNode)) return;
-				return sel.getRangeAt(0).getBoundingClientRect();
+				if (sel?.rangeCount && editor?.contains(sel.anchorNode)) {
+					const r = sel.getRangeAt(0).getBoundingClientRect();
+					return (lastRect = r.width || r.height ? r : (lastRect ?? r));
+				}
+				return lastRect;
 			},
 			() => edytor.node
 		),

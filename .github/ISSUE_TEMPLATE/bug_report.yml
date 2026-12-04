@@ -11,7 +11,7 @@ body:
     attributes:
       label: Version
       description: '`npm view edytor dist-tags.next`, or the commit you run'
-      placeholder: 8.0.1
+      placeholder: 8.1.0
     validations:
       required: true
   - type: dropdown

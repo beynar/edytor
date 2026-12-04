@@ -242,6 +242,11 @@ const blockMenu = createBlockMenuPlugin({
       type: "Snippet<[BlockMenuController]>",
       description: "The menu's markup. Without it, nothing shows. See Markup below.",
     },
+    focusReturn: {
+      type: "'document' | 'trigger'",
+      default: "'document'",
+      description: "Where keyboard focus goes when the menu closes on Escape or an action that does not move the caret, and whether keyboard-opened flyouts take focus: 'document' (Notion's behaviour) or 'trigger' (WAI-ARIA menu/submenu pattern: focus moves into flyouts and returns to the grip).",
+    },
   }}
 />
 
@@ -280,15 +285,15 @@ While the menu is open, its search field takes the keys:
 | --------------------------- | --------------------------------------------------------------- |
 | <kbd>↑</kbd>, <kbd>↓</kbd>  | Move the highlight (wraps around); in a flyout, walk its rows    |
 | <kbd>Home</kbd>, <kbd>End</kbd> | Highlight the first or last row                             |
-| <kbd>→</kbd>                | Open the Turn into or Color flyout from its row                 |
-| <kbd>←</kbd>                | Close the flyout                                                |
+| <kbd>→</kbd> (<kbd>←</kbd> in RTL) | Open the Turn into or Color flyout from its row          |
+| <kbd>←</kbd> (<kbd>→</kbd> in RTL) | Close the flyout                                         |
 | <kbd>Enter</kbd>            | Run the highlighted row, open the flyout from Turn into or Color, or run the flyout's highlighted row (convert, or paint) |
 | <kbd>Delete</kbd>           | Delete the block, or the selected blocks (with an empty search) |
 | <kbd>Escape</kbd>           | Close the flyout, then the menu                                 |
 
 Hovering a row highlights it, in the menu and in the flyout.
 
-The rows are a `menu` of `menuitem`s (the flyouts other `menu`s: "Turn into", and "Color", whose rows are `menuitemradio`s checked on the block's colours). The search field names the open one (`aria-controls`) and its highlighted row (`aria-activedescendant`), so a screen reader reads each row as the arrows move; the grip that opened the menu has `aria-expanded="true"`. See [Accessibility](/docs/editor/accessibility#menus-and-popups).
+The rows are a `menu` of `menuitem`s (the flyouts other `menu`s: "Turn into", and "Color", whose rows are `menuitemradio`s checked on the block's colours). By default (`focusReturn: 'document'`), the search field keeps focus and names the open menu or flyout (`aria-controls`) and its highlighted row (`aria-activedescendant`), and closing returns focus to the document. With `focusReturn: 'trigger'`, opening a flyout from the keyboard moves DOM focus into its active item (<kbd>↑</kbd>/<kbd>↓</kbd>/<kbd>Home</kbd>/<kbd>End</kbd> move focus between items, <kbd>Enter</kbd>/<kbd>Space</kbd> run it, <kbd>Escape</kbd> or the closing arrow returns focus to the parent item), the open parent row names the flyout (`aria-controls`), and closing the menu with <kbd>Escape</kbd> or a non-caret-moving action (Copy link, Color, Move) returns focus to the grip that opened it. See [Accessibility](/docs/editor/accessibility#menus-and-popups).
 
 ## Behavior
 

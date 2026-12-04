@@ -11,38 +11,10 @@ import { calloutPickers, iconOf } from './callouts.js';
 import { BLOCK_SEL } from '$lib/utils/dom.js';
 import { all, listen } from '$lib/utils/listen.js';
 
-export const CALLOUT_ICONS: readonly string[] = [
-	'💡',
-	'⚠️',
-	'❗',
-	'❓',
-	'ℹ️',
-	'✅',
-	'❌',
-	'📌',
-	'📝',
-	'📣',
-	'🔔',
-	'💬',
-	'🔥',
-	'⭐',
-	'✨',
-	'🚀',
-	'🎯',
-	'🎉',
-	'❤️',
-	'👍',
-	'👀',
-	'⏰',
-	'📅',
-	'📚',
-	'🧪',
-	'🐛',
-	'🛠️',
-	'🔒',
-	'🌱',
-	'🤔'
-];
+export const CALLOUT_ICONS: readonly string[] =
+	'💡 ⚠️ ❗ ❓ ℹ️ ✅ ❌ 📌 📝 📣 🔔 💬 🔥 ⭐ ✨ 🚀 🎯 🎉 ❤️ 👍 👀 ⏰ 📅 📚 🧪 🐛 🛠️ 🔒 🌱 🤔'.split(
+		' '
+	);
 
 export const ICON_COLUMNS = 8;
 

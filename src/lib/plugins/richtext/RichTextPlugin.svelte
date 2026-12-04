@@ -91,17 +91,10 @@
 		emptyBody?: Snippet<[EmptyBodyPayload]>;
 	};
 
-	const TURN_INTO = [
-		'paragraph',
-		'heading1',
-		'heading2',
-		'heading3',
-		'todo-item',
-		'bulleted-list-item',
-		'numbered-list-item',
-		'toggle',
-		'code'
-	];
+	const TURN_INTO =
+		'paragraph,heading1,heading2,heading3,todo-item,bulleted-list-item,numbered-list-item,toggle,code'.split(
+			','
+		);
 
 	export const createRichTextPlugin = (options: RichTextPluginOptions = {}): Plugin =>
 		branded('richText', (edytor) => {
@@ -250,19 +243,19 @@
 					if (!linkable()) return;
 					const href = pastedLink(e.clipboardData?.getData('text/plain'));
 					if (!href) return;
-					const { startText: text, yStart } = edytor.selection.textRange();
-					if (!edytor.selection.projection.isCollapsed)
+					const { selection, dispatcher } = edytor;
+					const { startText: text, yStart } = selection.textRange();
+					if (!selection.projection.isCollapsed)
 						return prevent(() =>
-							edytor.dispatcher.run('insertFromPaste', () => ops.setLinkAtRange({ href }))
+							dispatcher.run('insertFromPaste', () => ops.setLinkAtRange({ href }))
 						);
-					const cur =
-						text && marksForInsertion(text, yStart, { pending: edytor.selection.pending });
+					const cur = text && marksForInsertion(text, yStart, { pending: selection.pending });
 					if (!cur || cur.link || cur.code) return;
 					prevent(() => {
 						const end = yStart + href.length;
-						edytor.dispatcher.run('insertFromPaste', () => {
+						dispatcher.run('insertFromPaste', () => {
 							edytor.insertText(text.parent.id, text.segStart + yStart, href);
-							edytor.dispatcher.caretIn(text, end);
+							dispatcher.caretIn(text, end);
 						});
 						if (text.stringContent.slice(yStart, end) === href)
 							ops.linkText(text, yStart, end, href);
@@ -277,10 +270,11 @@
 					}
 					if (autolinking || ch.operation !== 'insertText' || ch.payload[2] !== ' ' || !linkable())
 						return;
-					const { startText, yStart } = edytor.selection.textRange();
+					const { selection, dispatcher } = edytor;
+					const { startText, yStart } = selection.textRange();
 					const { payload, text, prevent } = ch;
 					if (
-						!edytor.selection.projection.isCollapsed ||
+						!selection.projection.isCollapsed ||
 						!text ||
 						text !== startText ||
 						payload[1] !== text.segStart + yStart
@@ -303,7 +297,7 @@
 						} finally {
 							autolinking = false;
 						}
-						edytor.dispatcher.caretIn(text, yStart + 1);
+						dispatcher.caretIn(text, yStart + 1);
 						ops.linkText(text, found.start, end, found.href);
 					});
 				},
@@ -326,23 +320,23 @@
 						openLink(href, node.ownerDocument.defaultView);
 					}),
 				onBeforeInput: ({ e, prevent }) => {
-					const { inputType: t, data } = e;
+					const { inputType: t, data, dataTransfer: dt } = e;
 					const m = FMT_MARKS[t];
+					const href =
+						t === 'insertLink'
+							? (data ??
+								firstUriListEntry(dt?.getData('text/uri-list')) ??
+								dt?.getData('text/plain'))
+							: null;
 					const act = m
 						? () => ops.setMarkAtRange(m)
 						: t === 'formatRemove'
-							? () => ops.removeAllMarksAtRange()
+							? ops.removeAllMarksAtRange
 							: (t === 'formatFontColor' || t === 'formatBackColor') && data
 								? () =>
 										ops.setMarkValueAtRange(t === 'formatFontColor' ? 'color' : 'highlight', data)
-								: t === 'insertLink'
-									? (() => {
-											const href =
-												data ??
-												firstUriListEntry(e.dataTransfer?.getData('text/uri-list')) ??
-												e.dataTransfer?.getData('text/plain');
-											return href ? () => ops.setLinkAtRange({ href }) : null;
-										})()
+								: href
+									? () => ops.setLinkAtRange({ href })
 									: t === 'insertOrderedList' || t === 'insertUnorderedList'
 										? () =>
 												void edytor.runCommand(

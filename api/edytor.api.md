@@ -416,6 +416,7 @@ export type BlockMenuOptions = {
     menu?: Snippet<[
         BlockMenuController
     ]>;
+    focusReturn?: 'document' | 'trigger';
 };
 ```
 

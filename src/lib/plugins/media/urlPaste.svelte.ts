@@ -7,6 +7,7 @@ import type { SerializableContent } from '$lib/utils/json.js';
 import { convertToKind, holdsNothing } from '$lib/kinds.js';
 import { pastedLink } from '../richtext/richTextOperations.js';
 import { safeWebUrl } from './media.js';
+import { all } from '$lib/utils/listen.js';
 import { elAnchor, mountChrome, onPressOutside, type ChromeAnchor } from '../chrome.js';
 import { inPage, listHotkeys, listPopup, optionAttachment } from '../list.svelte.js';
 
@@ -39,7 +40,7 @@ export type UrlPasteController = {
 
 const createUrlPasteController = (edytor: Edytor): UrlPasteController => {
 	const offers: UrlPasteOffer[] = [];
-	let open = $state<{ block: string; url: string; options: UrlPasteOption[] } | null>(null);
+	let open = $state.raw<{ block: string; url: string; options: UrlPasteOption[] } | null>(null);
 	let index = $state(0);
 	let menu: Snippet<[UrlPasteController]> | undefined;
 
@@ -166,31 +167,24 @@ const createUrlPasteController = (edytor: Edytor): UrlPasteController => {
 				)
 					close();
 			},
-			onEdytorAttached: ({ node }) => {
-				const offPress = onPressOutside(
-					edytor,
-					node.ownerDocument,
-					'[data-edytor-url-paste-host]',
+			onEdytorAttached: ({ node }) =>
+				all(
+					onPressOutside(edytor, node.ownerDocument, '[data-edytor-url-paste-host]', close),
+					mountChrome(
+						edytor,
+						menu,
+						api,
+						() => open,
+						{
+							name: 'edytor-url-paste-host',
+							zIndex: 50,
+							measure: () =>
+								open && !edytor.idToBlock.get(open.block)?.isInTree ? close : undefined
+						},
+						close
+					),
 					close
-				);
-				const unmount = mountChrome(
-					edytor,
-					menu,
-					api,
-					() => open,
-					{
-						name: 'edytor-url-paste-host',
-						zIndex: 50,
-						measure: () => (open && !edytor.idToBlock.get(open.block)?.isInTree ? close : undefined)
-					},
-					close
-				);
-				return () => {
-					offPress();
-					unmount();
-					close();
-				};
-			}
+				)
 		})
 	};
 	return api;

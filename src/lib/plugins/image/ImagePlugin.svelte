@@ -38,7 +38,7 @@
 	/** The data an image block reads (all optional). */
 	export type ImageData = { src?: string; alt?: string; width?: number; align?: ImageAlign };
 
-	const px = (width: number | undefined) => (width === undefined ? undefined : `${width}px`);
+	const widthStyle = (w: number | undefined) => (w === undefined ? undefined : `width:${w}px`);
 
 	export type ImagePluginOptions = {
 		/**
@@ -137,7 +137,7 @@
 				{src}
 				alt={imageAltOf(block.data)}
 				draggable="false"
-				style:width={px(
+				style={widthStyle(
 					controls ? controls.width(block.id, block.data) : imageWidthOf(block.data)
 				)}
 			/>

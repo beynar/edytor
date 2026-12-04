@@ -4,7 +4,14 @@ import type { Plugin } from '$lib/plugins.js';
 import { takeKeys } from '$lib/events/onFocus.js';
 import { imageAlignOf, imageAltOf, type ImageAlign } from './image.js';
 import { imageControls, type ImageControls } from './controls.svelte.js';
-import { elAnchor, identify, keepFocus, onPressOutside, type ChromeAnchor } from '../chrome.js';
+import {
+	elAnchor,
+	focusEl,
+	identify,
+	keepFocus,
+	onPressOutside,
+	type ChromeAnchor
+} from '../chrome.js';
 import { all, listen } from '$lib/utils/listen.js';
 import { keysOf } from '../list.svelte.js';
 
@@ -94,7 +101,7 @@ const createImageToolbar = (
 		altField: ((node) => {
 			identify(node, edytor.popups.idOf('image-alt'));
 			node.setAttribute('data-edytor-image-alt', '');
-			node.focus({ preventScroll: true });
+			focusEl(node);
 			const close = () => closeAlt(true);
 			return all(
 				listen(node, 'keydown', keysOf({ Enter: close, Escape: close })),

@@ -164,6 +164,16 @@ export const identify = (node: HTMLElement, id: string, role?: string) => {
 	if (role && !node.hasAttribute('role')) node.setAttribute('role', role);
 };
 
+/** Focus `node` without scrolling the viewport. */
+export const focusEl = (node: HTMLElement | null | undefined) =>
+	node?.focus({ preventScroll: true });
+
+/** Whether `node` reads right-to-left (CSS `direction`, with `[dir]` fallback for test DOMs). */
+export const isRtl = (node: Element | null) => {
+	const d = node?.ownerDocument.defaultView?.getComputedStyle(node).direction;
+	return d === 'rtl' || (!d && node?.closest('[dir]')?.getAttribute('dir') === 'rtl');
+};
+
 /** Set or remove (`undefined`) an attribute the keyboard's owner carries. */
 export const attribute = (node: HTMLElement, name: string, value: string | undefined) => {
 	if (value === undefined) node.removeAttribute(name);

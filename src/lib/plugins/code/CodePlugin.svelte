@@ -10,6 +10,7 @@
 	import { caretBeside } from '$lib/selection/replaceSelection.js';
 	import { siblingSlot } from '$lib/session/handles.js';
 	import CodeHeader from './CodeHeader.svelte';
+	import { focusEl } from '../chrome.js';
 	import { createLanguageMenu, languageMenus } from './languageMenu.svelte.js';
 	import { codeEnglish, keywordsOf, labelsOf } from '$lib/labels.js';
 	import {
@@ -125,6 +126,7 @@
 				const menu = languageMenus.get(edytor);
 				return menu?.settings === own ? menu : undefined;
 			};
+			const forms = codeForms();
 			return {
 				onDocChange: (c) => {
 					for (const [id, m] of c.meta)
@@ -141,7 +143,7 @@
 				hotkeys: {
 					'alt+f10': ({ prevent }) => {
 						const button = ownMenu()?.buttonAtCaret();
-						if (button) prevent(() => button.focus({ preventScroll: true }));
+						if (button) prevent(() => focusEl(button));
 					},
 					'mod+a': ({ prevent }) => {
 						const r = activeLine();
@@ -193,43 +195,38 @@
 					}
 				},
 				onBeforeOperation: ({ operation, payload, block, prevent }) => {
-					// Delete before a code block: an empty block is removed, the caret at
-					// the end of the text before it (else the start of the code); any other
-					// is refused.
+					const { selection, dispatcher } = edytor;
 					const code = operation === 'mergeForward' ? shown(block, 'blockAfter') : null;
+					const dropTo = (to: () => [Text | null | undefined, number]) =>
+						prevent(() => {
+							const [t, o] = to();
+							edytor.deleteBlock(block.id);
+							dispatcher.caretIn(t, o);
+						});
 					if (code?.type === 'code') {
 						if (!block.isEmpty) prevent();
-						prevent(() => {
+						dropTo(() => {
 							const before = caretBeside(block, 'blockBefore', new Set([block]));
-							edytor.deleteBlock(block.id);
-							edytor.dispatcher.caretIn(
-								before?.text ?? code.firstEditableText,
-								before?.offset ?? 0
-							);
+							return [before?.text ?? code.firstEditableText, before?.offset ?? 0];
 						});
 					}
-					// Backspace in an empty block right after a code block removes it; the
-					// caret goes to the end of the code (the merge would be refused).
 					const previous =
 						operation === 'mergeBackward' && block.type !== 'codeLine' && block.isEmpty
 							? shown(block, 'blockBefore')
 							: null;
 					if (previous?.type === 'codeLine') {
-						prevent(() => {
-							edytor.deleteBlock(block.id);
-							const text = previous.lastText;
-							edytor.dispatcher.caretIn(text, text?.length ?? 0);
-						});
+						const text = previous.lastText;
+						dropTo(() => [text, text?.length ?? 0]);
 					}
 					if (block.type !== 'codeLine') return;
-					const { startText } = edytor.selection.textRange();
-					const { isCollapsed } = edytor.selection.projection;
+					const { startText } = selection.textRange();
+					const { isCollapsed } = selection.projection;
 					if (operation === 'insertText' && isCollapsed && startText) {
 						const [id, offset, value, marks] = payload;
 						const [at, line] = [offset - startText.segStart, startText.stringContent];
 						// A closer typed before the same character steps over it.
 						if (CLOSERS.has(value) && line[at] === value) {
-							prevent(() => edytor.dispatcher.caretIn(startText, at + 1));
+							prevent(() => dispatcher.caretIn(startText, at + 1));
 						}
 						// Quotes pair only at a word boundary: the apostrophe in `don't` stays single.
 						const inWord = QUOTES.has(value) && /\w/.test((line[at - 1] ?? '') + (line[at] ?? ''));
@@ -246,7 +243,7 @@
 
 				blocks: {
 					code: {
-						...codeForms().code,
+						...forms.code,
 						snippet: code,
 						presets: [
 							{
@@ -260,7 +257,7 @@
 						empty: { content: [], children: [{ type: 'codeLine', content: [{ text: '' }] }] }
 					},
 					codeLine: {
-						...codeForms().codeLine,
+						...forms.codeLine,
 						snippet: codeLine,
 						transformText: ({ text, block }) =>
 							tokenizeCode(text.stringContent, lineLanguage(block.id)),

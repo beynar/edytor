@@ -10,6 +10,7 @@ import type { DocPosition } from '$lib/crdt/rangeDelete.js';
 import type { BlockSpec, Destination, InlineSpec } from '$lib/crdt/placement/model.js';
 import { labelsOf, suggestionsEnglish } from '$lib/labels.js';
 import { getOr } from '$lib/utils.js';
+import { all } from '$lib/utils/listen.js';
 import { attribute } from '../chrome.js';
 import { jsonBlockToSpec, jsonEquals, type JSONBlock, type JSONText } from '$lib/utils/json.js';
 import { project, textSelection } from '$lib/session/selection.js';
@@ -17,6 +18,8 @@ import { installSuggestions } from './suggestionsPlugin.js';
 import Ranges, { type MarkedRange } from '$lib/components/Ranges.svelte';
 import {
 	createSuggestion,
+	suggestionBlocks,
+	suggestionKind,
 	type Suggestion,
 	type AnySuggestion,
 	type ResolvedAt,
@@ -71,15 +74,6 @@ const grown = (prev: JSONBlock, next: JSONBlock) => {
 	return head < a.length && tail!.text.length > last!.text.length
 		? [{ ...tail!, text: tail!.text.slice(last!.text.length) }, ...rest]
 		: rest;
-};
-
-const blocksOf = (edytor: Edytor, at: ResolvedAt): BlockId[] => {
-	if (!('replace' in at)) return [Object.values(at)[0] as BlockId];
-	const { replace } = at;
-	if (Array.isArray(replace)) return [...replace];
-	const { anchor, focus } = replace as SuggestionRange;
-	const { start, end } = project(textSelection(anchor, focus), edytor.facade);
-	return start && end ? [start.block, end.block] : [];
 };
 
 const controllers = new WeakMap<Edytor, SharedSuggestionsController>();
@@ -152,7 +146,7 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 		const { facade } = edytor;
 		if ('inside' in at) return { parent: at.inside, index: facade.childrenIds(at.inside).length };
 		const before = 'before' in at;
-		const ids = blocksOf(edytor, at);
+		const ids = suggestionBlocks(edytor, at);
 		const pos = facade.positionOf((before ? ids[0] : ids.toSorted(facade.compare).at(-1))!);
 		return pos && { parent: pos.parent, index: pos.index + (before ? 0 : 1) };
 	};
@@ -245,12 +239,7 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 		Object.defineProperties(s, {
 			shared: { value: true },
 			by: { get: () => record()?.by },
-			via: {
-				get: () => {
-					const r = record();
-					return r ? r.via : fallbackVia;
-				}
-			},
+			via: { get: () => (record() ? record()!.via : fallbackVia) },
 			changes: { get: ownChanges },
 			canDecide: { get: decides },
 			mine: { get: () => record()?.by === edytor.document.actor.id }
@@ -262,15 +251,17 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 				fn(v);
 				write(s, (s as unknown as SharedSuggestion).via);
 			};
-		s.update = mutate(update);
-		s.append = mutate(append);
-		s.accept = () => decide(ownChanges(), true);
 		const reject = () => decide(ownChanges(), false);
-		(s as unknown as { reject: () => OpResult }).reject = reject;
-		s.discard = () => {
-			drop(s);
-			reject();
-		};
+		Object.assign(s, {
+			update: mutate(update),
+			append: mutate(append),
+			accept: () => decide(ownChanges(), true),
+			reject,
+			discard: () => {
+				drop(s);
+				reject();
+			}
+		});
 		return s;
 	};
 
@@ -309,16 +300,17 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 			content?: SuggestionContent,
 			options: SharedSuggestionOptions = {}
 		): AnySuggestion => {
-			const { suggestions, facade, document } = edytor;
+			const { suggestions } = edytor;
 			const resolved = suggestions.resolve(at);
 			if ('end' in resolved) return suggestions.add(at, content, options);
-			const anchor = blocksOf(edytor, resolved)[0]!;
-			const parent = 'inside' in resolved ? anchor : (facade.parentOf(anchor) ?? null);
-			const kind = document.defaultChild(
-				parent === null ? null : (facade.blockTypeOf(parent) ?? null)
-			);
 			const status = options.status ?? (content === undefined ? 'streaming' : 'ready');
-			const suggestion = makeShared(suggestions, resolved, kind, options, status);
+			const suggestion = makeShared(
+				suggestions,
+				resolved,
+				suggestionKind(edytor, resolved),
+				options,
+				status
+			);
 			const earlier = mine.find((s) => s.id === suggestion.id);
 			if (earlier) suggestion.written = earlier.written;
 			mine = [...mine.filter((s) => s !== earlier), suggestion];
@@ -382,12 +374,10 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 					z: 19,
 					ranges: (): MarkedRange[] =>
 						changes().flatMap((c) => {
-							const block = edytor.idToBlock.get(c.block);
-							const [start, end] = [
-								block?.textAtOffset(c.offset),
-								block?.textAtOffset(c.offset + c.length)
-							];
-							return c.length && start && end && (c.kind === 'insert' || c.kind === 'delete')
+							const b = edytor.idToBlock.get(c.block);
+							const start = c.length ? b?.textAtOffset(c.offset) : null;
+							const end = start && b?.textAtOffset(c.offset + c.length);
+							return start && end && (c.kind === 'insert' || c.kind === 'delete')
 								? [
 										{
 											start,
@@ -432,14 +422,7 @@ export const createSharedSuggestionsPlugin = (): Plugin => (edytor) => {
 	edytor.canMove = (request) => !shared.suggesting && canMove(request);
 	return {
 		onBeforeOperation: shared.moves,
-		onEdytorAttached: () => {
-			const offRanges = mountRanges();
-			const offRuns = shared.attach();
-			return () => {
-				offRanges?.();
-				offRuns();
-			};
-		},
+		onEdytorAttached: () => all(...[mountRanges(), shared.attach()].filter((f) => !!f)),
 		onBlockAttached: ({ block, node }) => shared.mark(node, block.id)
 	};
 };

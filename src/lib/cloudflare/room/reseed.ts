@@ -73,6 +73,9 @@ export const parseEpoch = (raw: string | null): number | 'new' | null => {
 	return Number.isSafeInteger(n) ? n : null;
 };
 
+/** Maximum user rebase rate buckets retained in memory (FIFO eviction past cap). */
+const MAX_REBASE_USERS = 1_000;
+
 export class RoomReseed {
 	/** Each user's rebase allowance (memory: a wake refills it). */
 	readonly #rebases = new Map<string, Bucket>();
@@ -80,8 +83,19 @@ export class RoomReseed {
 	#failedAt = -Infinity;
 	/** The client ids of the epochs the cuts kept (`null`: not read since they changed). */
 	#oldClients: Set<number> | null = null;
+	/** Cached `reseed.floor` from `meta` (`null`: not yet read in this isolate). */
+	#cachedFloor: number | null = null;
+	/** Timestamp of the most recent change on `room.clock()` (for debounced idle check). */
+	#lastChangeAt = 0;
 
 	constructor(private readonly room: RoomContext) {}
+
+	/** Drop cached reseed state (after generation reset). */
+	invalidate() {
+		this.#cachedFloor = null;
+		this.#oldClients = null;
+		this.#lastChangeAt = 0;
+	}
 
 	/** The re-seed's settings (`null`: off). */
 	get config() {
@@ -168,14 +182,34 @@ export class RoomReseed {
 	}
 
 	/**
-	 * The cuts from epoch `from` to the room's, oldest first (`null`: one is
-	 * gone, or older than the grace: `room.reseed.grace`).
+	 * Metadata-only check that every cut from `from + 1` to `current` exists,
+	 * is complete, and is within `grace`: avoids reading & decoding multi-MB cut BLOBs on dial.
 	 */
-	#cutsSince(from: number): Cut[] | null {
-		return this.#cutBytesSince(from)?.map(decodeCut) ?? null;
+	#hasCutsSince(from: number, current: number): boolean {
+		const { sql, tables } = this.room;
+		this.#ensure();
+		const grace = (this.config?.graceDays ?? DEFAULT_RESEED_GRACE_DAYS) * DAY;
+		const cutoff = this.room.clock() - grace;
+		const rows = sql
+			.exec<{
+				epoch: number;
+				parts: number;
+				cnt: number;
+				at: number;
+			}>(
+				`SELECT epoch, MIN(parts) AS parts, COUNT(*) AS cnt, MIN(at) AS at FROM ${tables.cuts} WHERE kind = 'cut' AND epoch > ? AND epoch <= ? GROUP BY epoch`,
+				from,
+				current
+			)
+			.toArray();
+		if (rows.length !== current - from) return false;
+		for (const row of rows) {
+			if (row.cnt !== row.parts || row.at < cutoff) return false;
+		}
+		return true;
 	}
 
-	/** {@link #cutsSince}, undecoded: a storage read, which may fault. */
+	/** The cuts from `from + 1` to `epoch`, undecoded: a storage read, which may fault. */
 	#cutBytesSince(from: number): Uint8Array[] | null {
 		const grace = (this.config?.graceDays ?? DEFAULT_RESEED_GRACE_DAYS) * DAY;
 		const cuts: Uint8Array[] = [];
@@ -189,18 +223,20 @@ export class RoomReseed {
 
 	/** The bytes a re-seed that gave back too little left: not tried again under them (meta `reseed.floor`). */
 	#floor(): number {
+		if (this.#cachedFloor !== null) return this.#cachedFloor;
 		const { sql, tables } = this.room;
-		return (
+		const value =
 			sql
 				.exec<{ value: number }>(`SELECT value FROM ${tables.meta} WHERE key = 'reseed.floor'`)
-				.toArray()[0]?.value ?? 0
-		);
+				.toArray()[0]?.value ?? 0;
+		return (this.#cachedFloor = value);
 	}
 
 	/**
 	 * A change was stored at `at` (`room.reseed.timing`): past the
-	 * threshold the re-seed is due once nobody writes for `idleMs` (each
-	 * change pushes it back), past `force` at once.
+	 * threshold the re-seed is due once nobody writes for `idleMs` (pushed
+	 * back with throttling to avoid per-keystroke SQLite + `setAlarm` storms;
+	 * `task()` verifies full `idleMs` silence before running), past `force` at once.
 	 */
 	noteChange(at: number) {
 		const config = this.config;
@@ -210,8 +246,23 @@ export class RoomReseed {
 		// Under the floor a re-seed gave back too little: none until the document grows past it;
 		// after one that failed, none before its retry.
 		if (bytes < config.at || bytes < this.#floor() || at < this.#failedAt + RESEED_RETRY) return;
-		if (bytes >= config.force) scheduler.schedule('reseed', at, 'earlier');
-		else scheduler.schedule('reseed', at + config.idleMs, 'replace');
+		this.#lastChangeAt = at;
+		if (bytes >= config.force) {
+			scheduler.schedule('reseed', at, 'earlier');
+			return;
+		}
+		const target = at + config.idleMs;
+		const existing = scheduler.due('reseed');
+		// Pull earlier than any distant cut-expiry alarm, and debounce pushing forward during rapid typing.
+		const debounce = Math.min(5_000, config.idleMs / 4);
+		if (
+			existing === undefined ||
+			existing <= at ||
+			target < existing ||
+			target - existing >= debounce
+		) {
+			scheduler.schedule('reseed', target, 'replace');
+		}
 	}
 
 	/**
@@ -225,9 +276,16 @@ export class RoomReseed {
 		noTimers(() => {
 			const config = this.config;
 			room.scheduler.unschedule('reseed');
-			this.prune(room.clock());
+			const nowAt = room.clock();
+			this.prune(nowAt);
 			const bytes = room.storage.documentBytes;
 			if (config !== null && room.live !== null && bytes >= config.at && bytes >= this.#floor()) {
+				// If still below `force`, verify full `idleMs` of silence elapsed since last debounced change.
+				if (bytes < config.force && this.#lastChangeAt + config.idleMs > nowAt) {
+					room.scheduler.schedule('reseed', this.#lastChangeAt + config.idleMs, 'replace');
+					this.#prunesAt();
+					return;
+				}
 				try {
 					this.run(bytes >= config.force ? 'full' : 'idle');
 				} catch (error) {
@@ -284,27 +342,44 @@ export class RoomReseed {
 				return null;
 			}
 			const started = now();
-			const scratch = crdt.createDoc();
-			const fresh = room.facadeOf(scratch);
+			let scratch: YDoc | null = null;
+			let fresh: ReturnType<RoomContext['facadeOf']> | null = null;
+			const disposeScratch = () => {
+				if (fresh !== null) {
+					suggestionsOf(fresh as never).dispose();
+					fresh.dispose();
+					fresh = null;
+				}
+				if (scratch !== null) {
+					scratch.destroy();
+					scratch = null;
+				}
+			};
 			try {
 				const epoch = this.epoch + 1;
 				const base = baseOf(old.facade);
+				scratch = crdt.createDoc();
+				fresh = room.facadeOf(scratch);
 				const document = seedFrom(old, base, (json): Replica => {
-					fresh.seed(json.children, json.data);
+					fresh!.seed(json.children, json.data);
 					// The document says its epoch: a client dials with it (`room.reseed.protocol`).
-					asEngineDoc(scratch).get(EPOCH_ROOT).setAttr('n', epoch);
-					return { doc: asEngineDoc(scratch), facade: fresh as never };
+					asEngineDoc(scratch!).get(EPOCH_ROOT).setAttr('n', epoch);
+					return { doc: asEngineDoc(scratch!), facade: fresh as never };
 				});
 				const update = Y.encodeStateAsUpdate(scratch);
 				if (mode !== 'manual' && update.length > before * (1 - config.gain)) {
+					const nextFloor = before + config.at / 4;
 					room.sql.exec(
 						`INSERT OR REPLACE INTO ${room.tables.meta} (key, value) VALUES ('reseed.floor', ?)`,
-						before + config.at / 4
+						nextFloor
 					);
+					this.#cachedFloor = nextFloor;
 					room.log({ edytor: 'reseed', skipped: 'gain', bytes: before, estimate: update.length });
 					return null;
 				}
 				const cut = cutBetween(old, base, document);
+				// Release scratch doc + index before writing & rebuilding live doc (prevents 3-doc peak).
+				disposeScratch();
 				const at = room.clock();
 				const { sql, tables } = room;
 				room.storage.replaceWith(update, () => {
@@ -314,11 +389,13 @@ export class RoomReseed {
 					sql.exec(`DELETE FROM ${tables.meta} WHERE key = 'reseed.floor'`);
 					this.#write(epoch, 'cut', encodeCut(cut), at);
 				});
+				this.#cachedFloor = 0;
+				room.replicas.invalidate();
 				this.#oldClients = null;
 				// The `onSave` mirror holds the new epoch, as the rows do.
 				room.storage.scheduleSave();
 				this.#prunesAt();
-				room.state.presence.clear();
+				room.presence.clear();
 				room.storage.rebuild();
 				// A stale socket's hand-over still merges: the cuts it reads down are kept.
 				for (const ws of room.sockets()) {
@@ -335,8 +412,7 @@ export class RoomReseed {
 				});
 				return epoch;
 			} finally {
-				fresh.dispose();
-				scratch.destroy();
+				disposeScratch();
 			}
 		});
 	}
@@ -355,7 +431,7 @@ export class RoomReseed {
 		if (asked === null)
 			return current === 0 ? 'current' : { code: CLOSE.refused, reason: 'refused: epoch' };
 		if (asked === current) return 'current';
-		if (asked < current && this.#cutsSince(asked) !== null) return 'stale';
+		if (asked < current && this.#hasCutsSince(asked, current)) return 'stale';
 		return { code: CLOSE.reseeded, reason: String(current) };
 	}
 
@@ -468,6 +544,9 @@ export class RoomReseed {
 			const before = found === null ? undefined : decodeMerged(found.bytes);
 			if (!hasEdits(upload, before ?? { sv: cuts[0]!.sv, ds: cuts[0]!.ds, maps: [] }))
 				return done('noop', upload.length);
+			if (!this.#rebases.has(attachment.user) && this.#rebases.size >= MAX_REBASE_USERS) {
+				this.#rebases.delete(this.#rebases.keys().next().value!);
+			}
 			if (!allowance(this.#rebases, attachment.user, REBASES_PER_SECOND, room.clock())) {
 				room.note({ reason: 'quota', detail: { user: attachment.user, quota: 'rebase' } });
 				return room.close(ws, CLOSE.fault, 'rebase: rate');

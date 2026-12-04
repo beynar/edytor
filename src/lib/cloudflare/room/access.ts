@@ -23,7 +23,6 @@ import { accessFrame, readOnlyFrame, step1Frame } from './frames.js';
 import type { DocumentAccessLevel } from '../routeDocumentSocket.js';
 import { StorageFault } from './replicas.js';
 import { parseEpoch } from './reseed.js';
-import { stateVector } from './updates.js';
 
 /** The longest close reason the WebSocket API accepts, in UTF-8 bytes. */
 const MAX_CLOSE_REASON_BYTES = 123;
@@ -158,12 +157,7 @@ export class RoomAccess {
 		if (doc !== null && identity.replica !== null) {
 			let bound: boolean;
 			try {
-				bound = room.replicas.bind(
-					identity.user,
-					identity.replica,
-					stateVector(doc),
-					!identity.readOnly
-				);
+				bound = room.replicas.bind(identity.user, identity.replica, doc, !identity.readOnly);
 			} catch (error) {
 				if (!(error instanceof StorageFault)) throw error;
 				room.note({ reason: 'storage', detail: String(error) });
@@ -195,7 +189,7 @@ export class RoomAccess {
 				room.send(server, accessFrame(level));
 			} else {
 				room.send(server, accessFrame(level));
-				room.send(server, step1Frame(doc));
+				room.send(server, step1Frame(room.encodedSv(doc)));
 			}
 			if (room.state.presence.size > 0) room.send(server, room.presence.snapshot());
 		}

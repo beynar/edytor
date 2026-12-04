@@ -38,6 +38,17 @@ type Id = { client: number; clock: number };
 /** Where an item sits: its map key (`null` in a sequence) and its parent (a room type, a root name, or a parent id). */
 type Place = { key: string | null; parent: unknown };
 
+/** Shared per-frame struct runs + memoized `placeOf` cache across forged/attribution/selfBound passes. */
+export type FrameContext = {
+	runs: Map<number, Struct[]>;
+	places: Map<Struct, Place | null>;
+};
+
+export const createFrameContext = (structs: Struct[]): FrameContext => ({
+	runs: runsOf(structs),
+	places: new Map()
+});
+
 export const isId = (value: unknown): value is Id =>
 	typeof value === 'object' &&
 	value !== null &&
@@ -47,31 +58,56 @@ export const isId = (value: unknown): value is Id =>
 
 /**
  * Where the item at `id` sits, held by the room or carried by the frame
- * (`frame`): an encoded map entry with a left origin names neither key nor
+ * (`ctx`): an encoded map entry with a left origin names neither key nor
  * parent, so it is followed origin to origin to the one that does.
  */
-const placeOf = (doc: YDoc, frame: Map<number, Struct[]>, id: Id): Place | null => {
-	const seen = new Set<Struct>();
+const placeOf = (doc: YDoc, ctx: FrameContext, id: Id): Place | null => {
+	const { runs, places } = ctx;
+	let chain: Struct[] | null = null;
+	let result: Place | null = null;
 	for (let at: Id | null = id; at !== null; ) {
 		const held = storedStruct(doc, at.client, at.clock);
-		if (held) return held instanceof Y.Item ? { key: held.parentSub, parent: held.parent } : null;
-		const struct = structAt(frame.get(at.client) ?? [], at.clock);
-		if (!(struct instanceof Y.Item) || seen.has(struct)) return null;
-		seen.add(struct);
-		if (struct.parent !== null || struct.parentSub !== null) {
-			return { key: struct.parentSub, parent: struct.parent };
+		if (held) {
+			result = held instanceof Y.Item ? { key: held.parentSub, parent: held.parent } : null;
+			break;
 		}
-		if (struct.rightOrigin !== null || struct.origin === null) return null;
+		const struct = structAt(runs.get(at.client) ?? [], at.clock);
+		if (!(struct instanceof Y.Item)) {
+			result = null;
+			break;
+		}
+		if (places.has(struct)) {
+			result = places.get(struct)!;
+			break;
+		}
+		if (chain !== null && chain.includes(struct)) {
+			result = null;
+			break;
+		}
+		if (struct.parent !== null || struct.parentSub !== null) {
+			result = { key: struct.parentSub, parent: struct.parent };
+			places.set(struct, result);
+			break;
+		}
+		if (struct.rightOrigin !== null || struct.origin === null) {
+			result = null;
+			places.set(struct, null);
+			break;
+		}
+		(chain ??= []).push(struct);
 		at = struct.origin;
 	}
-	return null;
+	if (chain !== null) {
+		for (const s of chain) places.set(s, result);
+	}
+	return result;
 };
 
 /** Is `parent` (a {@link Place}'s) a block node: an entry of the block registry? */
-const isBlockNode = (doc: YDoc, frame: Map<number, Struct[]>, parent: unknown): boolean => {
+const isBlockNode = (doc: YDoc, ctx: FrameContext, parent: unknown): boolean => {
 	const registry = doc.share.get(REGISTRY_KEY);
 	if (isId(parent)) {
-		const node = placeOf(doc, frame, parent);
+		const node = placeOf(doc, ctx, parent);
 		return (
 			node !== null &&
 			node.key !== null &&
@@ -87,9 +123,11 @@ const isBlockNode = (doc: YDoc, frame: Map<number, Struct[]>, parent: unknown): 
  * horizon's, or the epoch's (`room.reseed.protocol`)?
  */
 const isRoomRoot = (doc: YDoc, parent: unknown): boolean =>
-	[HORIZON_ROOT, EPOCH_ROOT].some(
-		(root) => parent === root || (parent != null && parent === (doc.share.get(root) as unknown))
-	);
+	parent === HORIZON_ROOT ||
+	parent === EPOCH_ROOT ||
+	(parent != null &&
+		(parent === (doc.share.get(HORIZON_ROOT) as unknown) ||
+			parent === (doc.share.get(EPOCH_ROOT) as unknown)));
 
 /**
  * The clients of a frame (but `skip`) that write a per-writer block mark
@@ -97,18 +135,22 @@ const isRoomRoot = (doc: YDoc, parent: unknown): boolean =>
  * block node, from a client other than `n`. Only `n` writes its mark.
  * A struct in the purge horizon's root, or the epoch's, forges the room's.
  */
-export const forgedWriters = (doc: YDoc, structs: Struct[], skip: Set<number>): Set<number> => {
-	const frame = runsOf(structs);
+export const forgedWriters = (
+	doc: YDoc,
+	structs: Struct[],
+	skip: Set<number>,
+	ctx: FrameContext = createFrameContext(structs)
+): Set<number> => {
 	const forged = new Set<number>();
 	for (const struct of structs) {
 		const { client, clock } = struct.id;
 		if (!(struct instanceof Y.Item) || skip.has(client) || forged.has(client)) continue;
 		if (storedStruct(doc, client, clock) !== null) continue;
-		const place = placeOf(doc, frame, struct.id);
+		const place = placeOf(doc, ctx, struct.id);
 		const writer = markWriter(place?.key);
 		if (
 			(place !== null && isRoomRoot(doc, place.parent)) ||
-			(writer !== null && writer !== client && isBlockNode(doc, frame, place!.parent))
+			(writer !== null && writer !== client && isBlockNode(doc, ctx, place!.parent))
 		) {
 			forged.add(client);
 		}
@@ -201,15 +243,15 @@ export const attributionWrites = (
 	skip: Set<number>,
 	user: string,
 	owns: (client: number) => boolean,
-	ownerOf: (client: number) => string | undefined
+	ownerOf: (client: number) => string | undefined,
+	ctx: FrameContext = createFrameContext(structs)
 ): AttributionWrites => {
 	const writes: AttributionWrites = { collected: new Set(), keys: [], rebind: new Set() };
-	const frame = runsOf(structs);
 	for (const struct of structs) {
 		const { client, clock } = struct.id;
 		if (!(struct instanceof Y.Item) || skip.has(client)) continue;
 		if (storedStruct(doc, client, clock) !== null) continue;
-		const place = placeOf(doc, frame, struct.id);
+		const place = placeOf(doc, ctx, struct.id);
 		if (place === null || place.key === null || !isAttribution(doc, place.parent)) continue;
 		const { key } = place;
 		let forged = false;
@@ -246,23 +288,30 @@ export const attributionWrites = (
  * (`sugg.writer.binding`). Any other self-bound id stays a replica's,
  * claimed only by its own dial.
  */
-export const selfBound = (doc: YDoc, structs: Struct[], user: string): Set<number> => {
-	const frame = runsOf(structs);
+export const selfBound = (
+	doc: YDoc,
+	structs: Struct[],
+	user: string,
+	ctx: FrameContext = createFrameContext(structs)
+): Set<number> => {
 	const records = new Set<number>();
 	const bound = new Set<number>();
+	const suggestRoot = doc.share.get(SUGGEST_ROOT);
 	for (const struct of structs) {
 		if (!(struct instanceof Y.Item)) continue;
-		const place = placeOf(doc, frame, struct.id);
+		const place = placeOf(doc, ctx, struct.id);
 		if (place?.key == null) continue;
 		const { parent } = place;
-		if (parent === SUGGEST_ROOT || (parent != null && parent === doc.share.get(SUGGEST_ROOT)))
+		if (parent === SUGGEST_ROOT || (parent != null && parent === suggestRoot))
 			records.add(struct.id.client);
 		if (!isAttribution(doc, parent)) continue;
 		const content = struct.content.getContent();
 		if (boundReplica(place.key) === struct.id.client && content[content.length - 1] === user)
 			bound.add(struct.id.client);
 	}
-	return new Set([...bound].filter((client) => records.has(client)));
+	const result = new Set<number>();
+	for (const client of bound) if (records.has(client)) result.add(client);
+	return result;
 };
 
 /**

@@ -6,20 +6,51 @@
 import * as encoding from '../../crdt/bin.js';
 import { Y } from '../../crdt/engine.js';
 import type { YDoc } from '../../crdt/index.js';
+import { decodeCached } from '../../crdt/protocols/sync.js';
 import { keepFromCollection, structAt as storeStructAt } from '../../crdt/structs.js';
 import { ROOM_ORIGIN } from './shared.js';
 import { crdt, type Decoded, type Item, type Struct } from './context.js';
 
-export const stateVector = (doc: YDoc): Map<number, number> =>
-	Y.decodeStateVector(Y.encodeStateVector(doc));
+/** The next clock of `client` in `doc`'s state vector (0: none, or first skip's clock). */
+export const clientClock = (doc: YDoc, client: number): number => {
+	const skip = doc.store.skips.clients.get(client)?.getIds()[0];
+	if (skip) return skip.clock;
+	const last = doc.store.clients.get(client)?.at(-1);
+	return last ? last.id.clock + last.length : 0;
+};
 
-/** The client ids a decoded update writes structs under that `sv` does not hold yet. */
-export const newWriters = ({ structs }: Decoded, sv: Map<number, number>): Set<number> => {
+export const stateVector = (doc: YDoc): Map<number, number> => {
+	const sv = new Map<number, number>();
+	for (const [client, structs] of doc.store.clients) {
+		const last = structs[structs.length - 1];
+		if (last) sv.set(client, last.id.clock + last.length);
+	}
+	for (const [client, range] of doc.store.skips.clients) {
+		const first = range.getIds()[0];
+		if (first) sv.set(client, first.clock);
+	}
+	return sv;
+};
+
+/** The client ids a decoded update writes structs under that `doc` (or `sv`) does not hold yet. */
+export const newWriters = (
+	{ structs }: Decoded,
+	docOrSv: YDoc | Map<number, number>
+): Set<number> => {
 	const writers = new Set<number>();
+	if (docOrSv instanceof Map) {
+		for (const struct of structs) {
+			if (struct instanceof Y.Skip) continue;
+			const { client, clock } = struct.id;
+			if (clock + struct.length > (docOrSv.get(client) ?? 0)) writers.add(client);
+		}
+		return writers;
+	}
 	for (const struct of structs) {
 		if (struct instanceof Y.Skip) continue;
 		const { client, clock } = struct.id;
-		if (clock + struct.length > (sv.get(client) ?? 0)) writers.add(client);
+		if (writers.has(client)) continue;
+		if (clock + struct.length > clientClock(docOrSv, client)) writers.add(client);
 	}
 	return writers;
 };
@@ -67,8 +98,12 @@ export const runsOf = (structs: Struct[]): Map<number, Struct[]> => {
  * of its origin's kind, followed origin to origin. What neither holds,
  * or the frame holds collected, may be an entry.
  */
-export const replacedEntries = (doc: YDoc, structs: Struct[], pick: (item: Item) => boolean) => {
-	const frame = runsOf(structs);
+export const replacedEntries = (
+	doc: YDoc,
+	structs: Struct[],
+	pick: (item: Item) => boolean,
+	frame: Map<number, Struct[]> = runsOf(structs)
+) => {
 	const known = new Map<Struct, boolean>();
 	const isEntry = (id: { client: number; clock: number }): boolean => {
 		const chain = new Set<Struct>();
@@ -121,14 +156,19 @@ export const withoutClients = (
 	clients: Set<number>,
 	doc: YDoc,
 	dropped: Decoded['ds'] = Y.createIdSet(),
-	collected: ReadonlySet<Struct> = new Set()
+	collected: ReadonlySet<Struct> = new Set(),
+	preReplaced?: Decoded['ds'],
+	frame?: Map<number, Struct[]>
 ): Uint8Array => {
 	const kept = new Map<number, typeof structs>();
-	const replaced = replacedEntries(
-		doc,
-		structs,
-		(item) => clients.has(item.id.client) || collected.has(item)
-	);
+	const replaced =
+		preReplaced ??
+		replacedEntries(
+			doc,
+			structs,
+			(item) => clients.has(item.id.client) || collected.has(item),
+			frame
+		);
 	for (const struct of structs) {
 		const { client } = struct.id;
 		if (clients.has(client)) continue;
@@ -179,11 +219,35 @@ export const unheldDeletes = (
 ): Decoded['ds'] => {
 	const carried = carriedClocks(structs, stripped);
 	const unheld = Y.createIdSet();
-	for (const [client, ranges] of Y.diffIdSet(ds, heldIds(doc, ds)).clients) {
+	for (const [client, ranges] of ds.clients) {
+		const docStructs = doc.store.clients.get(client);
+		const stored = docStructs ? heldClock(doc, client) : 0;
 		const held = carried.get(client) ?? 0;
 		for (const { clock, len } of ranges.getIds()) {
-			const from = Math.max(clock, held);
-			if (from < clock + len) unheld.add(client, from, clock + len - from);
+			const end = clock + len;
+			if (!docStructs || clock >= stored) {
+				const from = Math.max(clock, held);
+				if (from < end) unheld.add(client, from, end - from);
+				continue;
+			}
+			// Walk integrated doc structs covering [clock, end); gaps (Skips or past stored) are unheld unless carried.
+			let cur = clock;
+			for (let i = Y.findIndexSS(docStructs, clock); i < docStructs.length && cur < end; i++) {
+				const s = docStructs[i];
+				if (s.id.clock >= end) break;
+				if (s instanceof Y.Skip) continue;
+				if (s.id.clock > cur) {
+					const from = Math.max(cur, held);
+					const to = Math.min(s.id.clock, end);
+					if (from < to) unheld.add(client, from, to - from);
+				}
+				const sEnd = s.id.clock + s.length;
+				if (sEnd > cur) cur = sEnd;
+			}
+			if (cur < end) {
+				const from = Math.max(cur, held);
+				if (from < end) unheld.add(client, from, end - from);
+			}
 		}
 	}
 	return unheld;
@@ -236,7 +300,7 @@ export const releasedWaiting = (
 
 /** The deletes `doc`'s engine holds pending: of items it does not hold yet. */
 export const pendingDeletes = (doc: YDoc): Decoded['ds'] =>
-	doc.store.pendingDs ? Y.decodeUpdate(doc.store.pendingDs).ds : Y.createIdSet();
+	doc.store.pendingDs ? decodeCached(Y, doc.store.pendingDs).ds : Y.createIdSet();
 
 /** `into` with the ranges of `from` added — of the clients `keep` selects. */
 export const addIds = (

@@ -11,6 +11,7 @@
  */
 import { Y } from '../../crdt/engine.js';
 import * as E from '../../crdt/protocol.js';
+import { rememberDecoded } from '../../crdt/protocols/sync.js';
 import { ChunkError, CLOSE } from '../../crdt/providers/room.js';
 import type { YDoc } from '../../crdt/index.js';
 import type { Attachment } from '../DocumentRoom.js';
@@ -19,6 +20,7 @@ import { STORAGE_FAILURE, now, sync, tally, type Decoded, type RoomContext } fro
 import {
 	attributionWrites,
 	BINDING_PREFIX,
+	createFrameContext,
 	forgedAttributionDeletes,
 	forgedDeletes,
 	forgedWriters,
@@ -38,6 +40,7 @@ import {
 import { StorageFault } from './replicas.js';
 import {
 	addIds,
+	clientClock,
 	deletesUpdate,
 	forgetWaiting,
 	freedBy,
@@ -59,7 +62,7 @@ import {
  * wait, stored). A join's Step2 of nothing new writes nothing.
  */
 const writes = (doc: YDoc, decoded: Decoded): boolean =>
-	newWriters(decoded, stateVector(doc)).size > 0 ||
+	newWriters(decoded, doc).size > 0 ||
 	(!decoded.ds.isEmpty() &&
 		(freedBy(doc, decoded.ds) > 0 || !unheldDeletes(decoded, new Set(), doc).isEmpty()));
 
@@ -69,6 +72,9 @@ export const PONG = 'pong';
 
 /** Seconds of the update rate a socket may spend at once. */
 export const BURST_SECONDS = 10;
+
+/** Empty encoded state vector (`[0]`), reused for full-document Step2 cache hits. */
+const EMPTY_SV = new Uint8Array([0]);
 
 /** A token bucket: its tokens, refilled since `at` (ms). */
 export type Bucket = { tokens: number; at: number };
@@ -115,8 +121,30 @@ export class Admission {
 	 * socket closes (memory: a wake loses it, and the socket is faulted).
 	 */
 	readonly #chunkReaders = new Map<WebSocket, E.ChunkReader>();
+	/** Cached full Step2 frame for empty state vector (burst joins / post-reseed storms); cleared on mutation/save/compact. */
+	#step2Cache: { doc: YDoc; version: number; frame: Uint8Array } | null = null;
 
 	constructor(private readonly room: RoomContext) {}
+
+	/** Drop the cached full Step2 frame (on doc mutation, adopt, compact, or save). */
+	clearStep2Cache() {
+		this.#step2Cache = null;
+	}
+
+	#cachedFullStep2(doc: YDoc): Uint8Array {
+		if (
+			this.#step2Cache !== null &&
+			this.#step2Cache.doc === doc &&
+			this.#step2Cache.version === this.room.docVersion
+		) {
+			return this.#step2Cache.frame;
+		}
+		const frame = storedStep2(doc, EMPTY_SV);
+		if (doc === this.room.live && frame.byteLength <= 1_048_576) {
+			this.#step2Cache = { doc, version: this.room.docVersion, frame };
+		}
+		return frame;
+	}
 
 	/** Release `ws`'s chunk sequence in flight (it closed, or was closed). */
 	forget(ws: WebSocket) {
@@ -380,14 +408,27 @@ export class Admission {
 			});
 		}
 		if (syncType === E.messageYjsSyncStep1) {
-			const sv = decode(() => {
+			const { sv, decodedSv } = decode(() => {
 				const sv = E.readVarUint8Array(decoder);
-				Y.decodeStateVector(sv);
-				return sv;
+				return { sv, decodedSv: Y.decodeStateVector(sv) };
 			});
-			room.send(ws, storedStep2(doc, sv));
-			if (!attachment.readOnly && sync.lacks(doc, sv)) room.send(ws, step1Frame(doc));
-			return room.send(ws, savedFrame(doc));
+			const step2 = decodedSv.size === 0 ? this.#cachedFullStep2(doc) : storedStep2(doc, sv);
+			room.send(ws, step2);
+			let svBytes: Uint8Array | null = null;
+			if (!attachment.readOnly) {
+				let lacks = false;
+				for (const [c, k] of decodedSv) {
+					if (clientClock(doc, c) < k) {
+						lacks = true;
+						break;
+					}
+				}
+				if (lacks) {
+					svBytes = room.encodedSv(doc);
+					room.send(ws, step1Frame(svBytes));
+				}
+			}
+			return room.send(ws, savedFrame(svBytes ?? room.encodedSv(doc)));
 		}
 		if (syncType !== E.messageYjsSyncStep2 && syncType !== E.messageYjsUpdate) {
 			return room.refuse(ws, { reason: 'malformed', detail: `sync type ${syncType}` });
@@ -412,7 +453,7 @@ export class Admission {
 		}
 		// 3 · Attribution: new structs only under client ids this user may
 		// write under; another user's are stripped, the rest applied.
-		const decoded = decode(() => Y.decodeUpdate(update));
+		const decoded = decode(() => rememberDecoded(update, Y.decodeUpdate(update)));
 		// An older epoch's content (`room.reseed.protocol`): the socket's
 		// document took it from another tab; it loads the room's again.
 		if (room.reseed.holdsOld(decoded, doc)) {
@@ -425,10 +466,11 @@ export class Admission {
 		if (storage.outage !== null && writes(doc, decoded) && !storage.answers()) {
 			return this.unavailable(ws);
 		}
+		const dsEmpty = decoded.ds.isEmpty();
 		// The document quota, net of what the frame deletes.
 		if (
 			decoded.structs.some((struct) => !(struct instanceof Y.Skip)) &&
-			this.#overDocument(update.length, freedBy(doc, decoded.ds))
+			this.#overDocument(update.length, dsEmpty ? 0 : freedBy(doc, decoded.ds))
 		) {
 			return this.#overQuota(ws, attachment, 'document', {
 				bytes: storage.documentBytes,
@@ -436,34 +478,55 @@ export class Admission {
 				limit: room.limits.maxDocumentBytes
 			});
 		}
-		const sv = stateVector(doc);
+		const hadPending = doc.store.pendingStructs !== null || !doc.store.skips.isEmpty();
+		const svBefore = hadPending ? stateVector(doc) : null;
+		const writers = newWriters(decoded, doc);
+		const frameCtx = createFrameContext(decoded.structs);
+		let needsSelfBound = false;
+		for (const c of writers) {
+			if (c !== attachment.replica && attachment.replica !== null) {
+				needsSelfBound = true;
+				break;
+			}
+		}
 		const orphans = new Set<number>();
-		const bound = selfBound(doc, decoded.structs, attachment.user);
-		const stripped = replicas.attribute(attachment, newWriters(decoded, sv), sv, orphans, bound);
+		const bound = needsSelfBound
+			? selfBound(doc, decoded.structs, attachment.user, frameCtx)
+			: undefined;
+		const stripped = replicas.attribute(attachment, writers, doc, orphans, bound);
 		// Per-writer block marks: only `n` writes or deletes `del.<n>` /
 		// `wd.<n>`. A client writing another's is stripped whole, as a client
 		// under another user's id is; a delete of another's mark is dropped.
-		const forgers = forgedWriters(doc, decoded.structs, stripped);
+		const forgers = forgedWriters(doc, decoded.structs, stripped, frameCtx);
 		const owners = new Map<number, boolean>();
 		const mayDelete = (writer: number) => {
 			if (writer === attachment.replica) return true;
 			if (!owners.has(writer)) owners.set(writer, replicas.ownerOf(writer) === attachment.user);
 			return owners.get(writer)!;
 		};
-		const forgedMarks = decoded.ds.isEmpty()
-			? Y.createIdSet()
-			: forgedDeletes(doc, decoded.ds, mayDelete);
-		if (forgers.size > 0 || !forgedMarks.isEmpty()) {
+		const forgedMarks = dsEmpty ? null : forgedDeletes(doc, decoded.ds, mayDelete);
+		if (forgers.size > 0 || (forgedMarks !== null && !forgedMarks.isEmpty())) {
 			for (const client of forgers) stripped.add(client);
 			room.note({
 				reason: 'mark',
-				detail: { user: attachment.user, writers: [...forgers], ranges: rangeCount(forgedMarks) }
+				detail: {
+					user: attachment.user,
+					writers: [...forgers],
+					ranges: forgedMarks ? rangeCount(forgedMarks) : 0
+				}
 			});
 		}
 		// A user who may only suggest writes only suggestions (`room.access.suggest`).
 		const suggest =
 			attachment.access === 'suggest'
-				? suggestOnly(doc, decoded, stripped, (client) => mayDelete(client), attachment.replica)
+				? suggestOnly(
+						doc,
+						decoded,
+						stripped,
+						(client) => mayDelete(client),
+						attachment.replica,
+						frameCtx.runs
+					)
 				: null;
 		if (suggest && (suggest.strip.size > 0 || !suggest.deletes.isEmpty())) {
 			for (const client of suggest.strip) stripped.add(client);
@@ -489,63 +552,74 @@ export class Admission {
 			stripped,
 			attachment.user,
 			owns,
-			(client) => replicas.ownerOf(client)
+			(client) => replicas.ownerOf(client),
+			frameCtx
 		);
 		// The deletes of entries stripped or collected structs replace go with
 		// them (`withoutClients`): only the frame's other deletes are checked.
-		const forgedEntries = decoded.ds.isEmpty()
-			? { ids: Y.createIdSet(), keys: [] }
-			: forgedAttributionDeletes(
+		let replaced: Decoded['ds'] | undefined;
+		let forgedEntries: { ids: Decoded['ds']; keys: string[] } | null = null;
+		if (!dsEmpty) {
+			const hasStrippedOrCollected = stripped.size > 0 || attribution.collected.size > 0;
+			let checkDs = decoded.ds;
+			if (hasStrippedOrCollected) {
+				replaced = replacedEntries(
 					doc,
-					Y.diffIdSet(
-						decoded.ds,
-						replacedEntries(
-							doc,
-							decoded.structs,
-							(item) => stripped.has(item.id.client) || attribution.collected.has(item)
-						)
-					),
-					attachment.user,
-					owns
+					decoded.structs,
+					(item) => stripped.has(item.id.client) || attribution.collected.has(item),
+					frameCtx.runs
 				);
-		if (attribution.keys.length > 0 || forgedEntries.keys.length > 0) {
+				if (!replaced.isEmpty()) checkDs = Y.diffIdSet(decoded.ds, replaced);
+			}
+			forgedEntries = forgedAttributionDeletes(doc, checkDs, attachment.user, owns);
+		}
+		if (attribution.keys.length > 0 || (forgedEntries !== null && forgedEntries.keys.length > 0)) {
 			room.note({
 				reason: 'forged',
 				detail: {
 					user: attachment.user,
-					keys: [...new Set([...attribution.keys, ...forgedEntries.keys])]
+					keys: [...new Set([...attribution.keys, ...(forgedEntries?.keys ?? [])])]
 				}
 			});
 		}
 		// Waiting deletes are capped: a frame that would pass the cap has them dropped.
-		const waiting = pendingDeletes(doc);
-		const unheld = decoded.ds.isEmpty() ? null : unheldDeletes(decoded, stripped, doc);
+		const waiting = doc.store.pendingDs ? pendingDeletes(doc) : null;
+		const unheld = dsEmpty ? null : unheldDeletes(decoded, stripped, doc);
 		const overflow =
-			unheld && rangeCount(waiting) + rangeCount(unheld) > MAX_WAITING_DELETES ? unheld : null;
+			unheld &&
+			!unheld.isEmpty() &&
+			(waiting ? rangeCount(waiting) : 0) + rangeCount(unheld) > MAX_WAITING_DELETES
+				? unheld
+				: null;
 		if (overflow !== null) {
 			room.note({
 				reason: 'waiting',
 				detail: { user: attachment.user, ranges: rangeCount(overflow) }
 			});
 		}
-		const suggestDeletes = suggest?.deletes ?? Y.createIdSet();
-		const dropped =
-			overflow === null &&
-			forgedMarks.isEmpty() &&
-			forgedEntries.ids.isEmpty() &&
-			suggestDeletes.isEmpty()
-				? null
-				: addIds(
-						addIds(
-							addIds(addIds(Y.createIdSet(), overflow ?? Y.createIdSet()), forgedMarks),
-							forgedEntries.ids
-						),
-						suggestDeletes
-					);
+		const hasForgedMarks = forgedMarks !== null && !forgedMarks.isEmpty();
+		const hasForgedEntries = forgedEntries !== null && !forgedEntries.ids.isEmpty();
+		const hasSuggestDeletes = suggest !== null && !suggest.deletes.isEmpty();
+		let dropped: Decoded['ds'] | null = null;
+		if (overflow !== null || hasForgedMarks || hasForgedEntries || hasSuggestDeletes) {
+			dropped = Y.createIdSet();
+			if (overflow !== null) addIds(dropped, overflow);
+			if (hasForgedMarks) addIds(dropped, forgedMarks!);
+			if (hasForgedEntries) addIds(dropped, forgedEntries!.ids);
+			if (hasSuggestDeletes) addIds(dropped, suggest!.deletes);
+		}
 		const admitted =
 			stripped.size === 0 && dropped === null && attribution.collected.size === 0
 				? update
-				: withoutClients(decoded, stripped, doc, dropped ?? undefined, attribution.collected);
+				: withoutClients(
+						decoded,
+						stripped,
+						doc,
+						dropped ?? undefined,
+						attribution.collected,
+						replaced,
+						frameCtx.runs
+					);
 		// A history slot past its end is written as it was, before the frame.
 		room.history.closeSlotIfPast();
 		// Validation reads the document as it was, and records the frame.
@@ -573,15 +647,26 @@ export class Admission {
 		// The entries the frame's own still-waiting rewrites replace.
 		const stay =
 			doc.store.pendingStructs === null
-				? Y.createIdSet()
+				? null
 				: replacedEntries(
 						doc,
 						decoded.structs,
-						({ id }) => !stripped.has(id.client) && storedStruct(doc, id.client, id.clock) === null
+						({ id }) => !stripped.has(id.client) && storedStruct(doc, id.client, id.clock) === null,
+						frameCtx.runs
 					);
-		const released = room.handle(() =>
-			this.#settleDeletes(ws, attachment.user, doc, waiting, stay, discarded !== undefined)
-		);
+		const released =
+			waiting === null && doc.store.pendingDs === null && discarded === undefined
+				? null
+				: room.handle(() =>
+						this.#settleDeletes(
+							ws,
+							attachment.user,
+							doc,
+							waiting ?? Y.createIdSet(),
+							stay ?? Y.createIdSet(),
+							discarded !== undefined
+						)
+					);
 		if (room.unstored !== null) return this.fault(ws, room.unstored);
 		if (discarded) room.note({ reason: 'schema', detail: { discarded } });
 		if (validation !== null) {
@@ -595,12 +680,19 @@ export class Admission {
 			if (room.unstored !== null) return this.fault(ws, room.unstored);
 		}
 		// A dropped delete is not acknowledged: its sender stays unsaved.
-		room.send(ws, savedFrame(doc, addIds(this.#storedDeletes(doc, decoded.ds), released)));
+		const svBytes = room.encodedSv(doc);
+		const storedDel = dsEmpty ? null : this.#storedDeletes(doc, decoded.ds);
+		const ackDeletes =
+			released && !released.isEmpty() ? addIds(storedDel ?? Y.createIdSet(), released) : storedDel;
+		room.send(ws, savedFrame(svBytes, ackDeletes));
 		// Waiting writes the frame released are other sockets' (a relayer's
 		// edit that built on an author's lost one): they are stored now, with
 		// the deletes that waited with them.
-		if (releasedWaiting(decoded.structs, stripped, sv, stateVector(doc))) {
-			room.broadcast(savedFrame(doc, released), ws);
+		if (
+			svBefore !== null &&
+			releasedWaiting(decoded.structs, stripped, svBefore, stateVector(doc))
+		) {
+			room.broadcast(savedFrame(svBytes, released), ws);
 		}
 		storage.compactIfDue();
 	}

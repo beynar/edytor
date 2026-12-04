@@ -12,13 +12,26 @@ import type { Attachment, ReplicaOwner } from '../DocumentRoom.js';
 import { ROOM_ORIGIN } from './shared.js';
 import type { RoomContext } from './context.js';
 import { BINDING_PREFIX } from './forged.js';
-import { stateVector } from './updates.js';
+import { clientClock } from './updates.js';
 
 /** A SQLite fault outside the append path (the replica registry). */
 export class StorageFault extends Error {}
 
 export class ReplicaRegistry {
+	/** In-memory cache of registered `replicas` rows (only defined owners cached; updated after commit). */
+	private readonly cache = new Map<number, string>();
+
 	constructor(private readonly room: RoomContext) {}
+
+	/** Drop cached ownership entries (after bulk SQL mutations: seed, reset, reseed, compact). */
+	invalidate() {
+		this.cache.clear();
+	}
+
+	/** Drop one pruned replica from the cache (after compaction deletes it). */
+	evict(replica: number) {
+		this.cache.delete(replica);
+	}
 
 	/** A registry read or write, its SQLite fault tagged (the socket closes 1011, never 1008). */
 	private registry<T>(fn: () => T): T {
@@ -31,8 +44,10 @@ export class ReplicaRegistry {
 
 	/** Who owns `client`: a user, `''` (unowned: its dial claims it), or `undefined` (unregistered). */
 	ownerOf(client: number): string | undefined {
+		const cached = this.cache.get(client);
+		if (cached !== undefined) return cached;
 		const { sql, tables } = this.room;
-		return this.registry(
+		const owner = this.registry(
 			() =>
 				sql
 					.exec<{
@@ -40,6 +55,8 @@ export class ReplicaRegistry {
 					}>(`SELECT user FROM ${tables.replicas} WHERE replica = ?`, client)
 					.toArray()[0]?.user
 		);
+		if (owner !== undefined) this.cache.set(client, owner);
+		return owner;
 	}
 
 	/** Register `owners` in one transaction; an unowned (`''`) row never replaces an owner. */
@@ -57,6 +74,9 @@ export class ReplicaRegistry {
 				}
 			})
 		);
+		for (const { replica, user } of owners) {
+			if (user !== '' || this.cache.get(replica) === undefined) this.cache.set(replica, user);
+		}
 	}
 
 	/**
@@ -67,7 +87,7 @@ export class ReplicaRegistry {
 	 * `writer` claims (logged `orphan`). Not another user's id, nor
 	 * unregistered history.
 	 */
-	bind(user: string, replica: number, sv: Map<number, number>, writer: boolean): boolean {
+	bind(user: string, replica: number, doc: YDoc, writer: boolean): boolean {
 		const owner = this.ownerOf(replica);
 		if (owner === user) return true;
 		if (owner === '') {
@@ -77,7 +97,7 @@ export class ReplicaRegistry {
 			this.#bindOrphan(replica, user);
 			return true;
 		}
-		if (owner !== undefined || (sv.get(replica) ?? 0) > 0) return false;
+		if (owner !== undefined || clientClock(doc, replica) > 0) return false;
 		this.register([{ replica, user }]);
 		return true;
 	}
@@ -99,7 +119,7 @@ export class ReplicaRegistry {
 	attribute(
 		{ user, replica }: Attachment,
 		writers: Set<number>,
-		sv: Map<number, number>,
+		doc: YDoc,
 		orphans: Set<number>,
 		bound: Set<number> = new Set()
 	): Set<number> {
@@ -110,7 +130,7 @@ export class ReplicaRegistry {
 		for (const client of writers) {
 			const owner = this.ownerOf(client);
 			if (owner === user) continue;
-			const held = (sv.get(client) ?? 0) > 0;
+			const held = clientClock(doc, client) > 0;
 			const fresh = owner === undefined && !held;
 			// A fresh id the frame binds to its user by itself (a suggestion's writer) is the user's.
 			if (
@@ -144,7 +164,7 @@ export class ReplicaRegistry {
 	#bindOrphan(replica: number, user: string) {
 		const room = this.room;
 		const doc = room.live;
-		if (doc === null || (stateVector(doc).get(replica) ?? 0) === 0) return;
+		if (doc === null || clientClock(doc, replica) === 0) return;
 		room.handle(() => this.rebind(doc, new Set([BINDING_PREFIX + replica]), user));
 		room.storage.heal();
 	}

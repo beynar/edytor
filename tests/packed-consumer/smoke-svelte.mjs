@@ -106,7 +106,11 @@ for (let i = 0; i < renders; i++) {
 }
 globalThis.setInterval = realSetInterval;
 globalThis.clearInterval = realClearInterval;
-assert.ok(intervals.set > renders, 'the renders must start the intervals counted here');
+assert.equal(
+	intervals.live.size,
+	0,
+	`every SSR render must leave zero intervals running (${intervals.live.size} left running)`
+);
 assert.equal(
 	intervals.cleared.size,
 	intervals.set,

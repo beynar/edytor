@@ -1,0 +1,83 @@
+---
+title: Performance
+description: Measured bundle sizes, edit latencies, Durable Object costs, and an architectural comparison with ProseMirror and Slate.
+icon: gauge
+---
+
+Edytor is engineered around four performance goals: a small local-first browser bundle when you do not need collaboration, sub-millisecond CRDT operations when you do, lossless collaborative moves and splits without delete-and-reinsert overhead, and predictable memory, CPU, and SQLite costs inside a 128 MB Cloudflare Durable Object isolate.
+
+## Bundle size
+
+`<Edytor />` is local-first: it mounts over a lightweight in-memory document and ships zero CRDT or sync code. Collaboration, WebSocket/IndexedDB persistence, and presence tree-shake in only when you use `<CollaborativeEdytor />` or pass a collaborative document.
+
+All sizes below are measured minified with esbuild/Vite (gzip at level 9, brotli at level 11) against Edytor `8.0.1`, ProseMirror (`prosemirror-state` `1.4`, `prosemirror-view` `1.44`, `y-prosemirror` `1.3`), and Slate (`slate` `0.147`, `@slate-yjs/core` `1.1`, `yjs` `13.6`).
+
+| Configuration | Own min | Total min | Gzip | Brotli | What is included |
+| --- | --- | --- | --- | --- | --- |
+| Edytor `<Edytor />` (minimal, local) | 206.2 KB | 253.3 KB | 92.4 KB | 81.5 KB | Svelte view, selection/IME/observer, undo/redo, clipboard, drag-and-drop (total includes 47 KB Svelte runtime) |
+| Edytor `<Edytor />` (all plugins, local) | 447.2 KB | 496.7 KB | 185.2 KB | 158.4 KB | Every bundled plugin (rich text, tables, columns, code, menus, toolbar, equations, find, media, suggestions, comments; 18.7 KB lazy in 21 chunks) |
+| Edytor `<CollaborativeEdytor />` (minimal) | ~384 KB | 431.5 KB | 154.9 KB | 135.0 KB | Vendored Yjs v14 engine, WebSocket + IndexedDB sync, presence/remote carets, attribution, Svelte view (total includes Svelte runtime) |
+| ProseMirror core (local) | 184.9 KB | 184.9 KB | 57.4 KB | — | `state` + `view` + `schema-basic`; excludes history, keymaps, commands, plugins, and framework runtime |
+| ProseMirror + Yjs | 297.8 KB | 297.8 KB | 92.9 KB | — | Adds `yjs` + `y-prosemirror`; excludes WebSocket/IndexedDB providers, rich plugins, and UI chrome |
+| Slate core (local, headless) | 129.5 KB | 129.5 KB | 34.1 KB | — | `slate` + `slate-history`; excludes `slate-react` and React runtime |
+| Slate + Yjs (headless) | 233.3 KB | 233.3 KB | 66.3 KB | — | Adds `yjs` + `@slate-yjs/core`; excludes `slate-react`, React runtime, sync providers, and UI chrome |
+
+Local-first `<Edytor />` sits close to a bare ProseMirror core while already shipping undo, clipboard, drag-and-drop, and Svelte view bindings. For real-time collaboration, `<CollaborativeEdytor />` ships the entire sync stack — CRDT engine, WebSocket provider, IndexedDB persistence, presence, and remote carets — in 135 KB brotli, without needing separate provider packages or React bindings.
+
+## Operation latency
+
+Headless model operations were measured on a 500-paragraph document (100 characters per paragraph, Node v26, medians).
+
+| Operation | Edytor (CRDT-native) | ProseMirror (local) | ProseMirror + Yjs | Slate (local) | Slate + Yjs |
+| --- | --- | --- | --- | --- | --- |
+| Single-char typing (500 inserts) | 43.1 µs/key | 9.2 µs/key | 12.7 µs/key | 25.4 µs/key | 19.5 µs/key |
+| Block split (200 Enters) | 130.8 µs/split | 20.6 µs/split | 32.3 µs/split | 48.7 µs/split | 42.3 µs/split |
+| Block move (100 moves) | 66.4 µs/move | 22.3 µs/move | 63.5 µs/move | 25.5 µs/move | 19.4 µs/move |
+| Serialize `toJSON()` (500 blocks) | 0.25 ms | 0.02 ms | — | 0.29 ms | — |
+| Initial seed (500 blocks) | 5.95 ms | 0.06 ms | 0.72 ms | 0.27 ms | 1.90 ms |
+
+### Reading the numbers
+
+Plain ProseMirror and Slate mutate plain JavaScript trees with no CRDT metadata, attribution, or concurrent-edit tracking. Every collaborative Edytor edit writes directly to the CRDT document, updates the incremental run index, records per-block attribution, and tracks per-writer undo holds — yet still takes **0.043 ms per keystroke** (roughly 370× under a 16.6 ms 60 fps frame budget).
+
+In real browsers, **DOM layout and IME text walking dominate** over model cost on long documents in every `contenteditable` editor. Because Edytor renders all blocks without windowing, Chromium measures roughly **6 ms per character at 1,000 blocks** and **24 ms at 5,000 blocks** (Enter takes roughly 13 ms and 54 ms). Keep a single document to a few thousand top-level blocks for typing inside one frame; see [Long pages](/docs/customization/styling#long-pages) and [Size and platform limits](/docs/reference/limitations#size-and-platform-limits).
+
+## Collaborative structural edits and wire cost
+
+Where Edytor diverges most from ProseMirror + `y-prosemirror` and Slate + `@slate-yjs/core` is what happens to the wire payload and concurrent peers when blocks move or split. Both Yjs v13 bindings represent blocks as XML elements without a native move or stream-split primitive, so moving a block deletes it and re-inserts a copy of its text.
+
+| Scenario | Edytor (Yjs v14 engine) | ProseMirror + `y-prosemirror` | Slate + `@slate-yjs/core` |
+| --- | --- | --- | --- |
+| Wire bytes to move a 4 KB paragraph 20× | **662 B total (~33 B/move)** | 83.3 KB (~4.2 KB/move) | ~4.5 KB per flushed move |
+| Concurrent move + peer edit inside moved block | **Peer edit preserved, 1 copy** | Peer edit silently lost | Peer edit silently lost |
+| Block split (Enter) | Gap-end stream boundary; tail text is not copied | Copies tail into a new element | Copies tail into a new element |
+| Per-writer undo of deleted text | Native hold records; restores original identities and anchors | Re-inserts or requires GC disabled | Re-inserts or requires GC disabled |
+| Document size growth & compaction | Compact single-stream binary encoding, 30-day [purge](/docs/server/history#the-purge), automatic [re-seeding](/docs/server/room#re-seeding) | Managed by application | Managed by application |
+
+Because Edytor moves are O(1) records independent of block length, reordering a long paragraph, callout, or nested section sends tens of bytes instead of kilobytes and never discards a collaborator's concurrent typing inside the moved block.
+
+## Cloudflare Durable Object cost and latency
+
+The Cloudflare `DocumentRoom` runs inside a 128 MB Durable Object isolate backed by SQLite storage. In `8.0.1`, hot paths are tuned to minimize SQLite row reads/writes, CPU time, and transient heap spikes:
+
+| Room workload | Latency | Memory (peak delta) | SQLite I/O |
+| --- | --- | --- | --- |
+| Fresh-join burst (15 clients, 254 KB doc) | 0.18 ms total (0.01 ms/join) | 0.05 MB | Cached full sync state; 0 re-encodings |
+| Hot-path edit update (200 historical clients) | 61.1 µs/update | minimal | **0 reads**, 2 writes in 1 transaction |
+| Burst updates past 50% quota | 43.8 µs/update | minimal | 2 writes, 0 extra alarms during burst |
+| Cold wake-up from hibernation | single load | 1× snapshot buffer | 3–4 queries (0 DDL on warm tables), 1× BLOB read |
+| `onSave` with pending suggestions (1,500 blocks) | 4.1 ms | 24.3 MB | Projects base JSON directly for text/block suggestions |
+| Comment reply (200 existing threads) | 0.07 ms | minimal | **0 row reads**, 3 targeted writes |
+| Room re-seed (1,200 blocks) | 49.8 ms | 36.3 MB | Rebuilds epoch cleanly in SQLite |
+
+### Steady-state memory and quotas
+
+In Node (an upper bound without V8 pointer compression; Cloudflare `workerd` uses pointer compression and sits lower), a live collaborative document takes roughly **15× to 77× its stored byte size** in heap memory — prose documents sit near the low end, while long lists of short one-line blocks sit near the high end.
+
+The default room quota of **2 MiB** (`EDYTOR_MAX_DOCUMENT_BYTES`, roughly 4,500 prose paragraphs) keeps a typical room well inside the 128 MB isolate limit. Raise the quota for prose-heavy documents, or lower it if your documents are mostly thousands of one-line blocks; see [Quotas](/docs/server/room#quotas) and [Re-seeding](/docs/server/room#re-seeding).
+
+## Choosing between Edytor, ProseMirror, and Slate
+
+- **Choose Edytor** if you are building in Svelte 5 and want Notion-style blocks plus production-grade real-time collaboration (lossless moves and splits, per-writer undo, offline sync, shared suggestions, comments, and a Cloudflare Durable Object room) out of the box.
+- **Choose ProseMirror** if you need a framework-agnostic custom schema engine, non-Svelte rendering, or a purely local editor where minimal raw tree latency matters more than CRDT collaboration.
+- **Choose Slate** if you are building a React application with a custom document model and normalization pipeline rendered directly with React components.

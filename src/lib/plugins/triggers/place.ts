@@ -1,21 +1,19 @@
 import type { Edytor } from '$lib/edytor.svelte.js';
+import { rect as boxOf } from '$lib/utils/dom.js';
 
-/**
- * The caret's box: the end of the DOM selection when it is in the editor,
- * else the caret's text element, else the editor's box.
- */
 export const caretRect = (edytor: Edytor): DOMRect | undefined => {
 	const editor = edytor.node;
 	if (!editor) return undefined;
 	const selection = editor.ownerDocument.getSelection();
-	let rect: DOMRect | undefined;
+	let r: DOMRect | undefined;
 	if (selection?.rangeCount && editor.contains(selection.anchorNode)) {
 		const range = selection.getRangeAt(0).cloneRange();
 		range.collapse(false);
-		rect = range.getBoundingClientRect();
+		r = range.getBoundingClientRect();
 	}
-	if (!rect || (!rect.width && !rect.height)) {
-		rect = edytor.selection.textRange().startText?.node?.getBoundingClientRect();
+	if (!r || (!r.width && !r.height)) {
+		const n = edytor.selection.textRange().startText?.node;
+		r = n && boxOf(n);
 	}
-	return rect ?? editor.getBoundingClientRect();
+	return r ?? boxOf(editor);
 };

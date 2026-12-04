@@ -9,6 +9,8 @@ import type { OpResult, Plan, Prepared } from '$lib/crdt/edytor-doc.js';
 import type { DocPosition } from '$lib/crdt/rangeDelete.js';
 import type { BlockSpec, Destination, InlineSpec } from '$lib/crdt/placement/model.js';
 import { labelsOf, suggestionsEnglish } from '$lib/labels.js';
+import { getOr } from '$lib/utils.js';
+import { attribute } from '../chrome.js';
 import { jsonBlockToSpec, jsonEquals, type JSONBlock, type JSONText } from '$lib/utils/json.js';
 import { project, textSelection } from '$lib/session/selection.js';
 import { installSuggestions } from './suggestionsPlugin.js';
@@ -36,11 +38,8 @@ const MARKS: Record<string, string> = { block: 'inserted', remove: 'removed' };
 const sameMeta = (a: JSONBlock, b: JSONBlock) =>
 	a.type === b.type && jsonEquals(a.data ?? {}, b.data ?? {});
 
-const sameList = (a?: readonly JSONBlock[], b?: readonly JSONBlock[]): boolean => {
-	const x = a ?? [];
-	const y = b ?? [];
-	return x.length === y.length && x.every((v, i) => same(v, y[i]!));
-};
+const sameList = (a?: readonly JSONBlock[], b?: readonly JSONBlock[]): boolean =>
+	(a?.length ?? 0) === (b?.length ?? 0) && (!a || a.every((v, i) => same(v, b![i]!)));
 
 const same = (a: JSONBlock, b: JSONBlock): boolean =>
 	sameMeta(a, b) &&
@@ -239,9 +238,7 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 		const fallbackVia = options.via ?? 'ai';
 		const record = () => {
 			void edytor.suggestions.revision;
-			return part()
-				.records()
-				.find((r) => r.id === s.id);
+			return recOf(s.id);
 		};
 		const ownChanges = () => changes().filter((c) => c.suggestion === s.id);
 		const { update, append } = s;
@@ -258,16 +255,15 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 			canDecide: { get: decides },
 			mine: { get: () => record()?.by === edytor.document.actor.id }
 		});
-		s.update = (content) => {
-			if (!at || !s.live) return;
-			update(content);
-			write(s, (s as unknown as SharedSuggestion).via);
-		};
-		s.append = (text) => {
-			if (!at || !s.live) return;
-			append(text);
-			write(s, (s as unknown as SharedSuggestion).via);
-		};
+		const mutate =
+			<T>(fn: (v: T) => void) =>
+			(v: T) => {
+				if (!at || !s.live) return;
+				fn(v);
+				write(s, (s as unknown as SharedSuggestion).via);
+			};
+		s.update = mutate(update);
+		s.append = mutate(append);
 		s.accept = () => decide(ownChanges(), true);
 		const reject = () => decide(ownChanges(), false);
 		(s as unknown as { reject: () => OpResult }).reject = reject;
@@ -278,12 +274,13 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 		return s;
 	};
 
+	const recOf = (id: string) =>
+		part()
+			.records()
+			.find((r) => r.id === id);
+
 	const colorOf = (id: string): string | undefined =>
-		edytor.document.attribution.actors.get(
-			part()
-				.records()
-				.find((r) => r.id === id)?.by as string
-		)?.color;
+		edytor.document.attribution.actors.get(recOf(id)?.by as string)?.color;
 
 	const marked = (id: string): string | undefined => {
 		void [edytor.suggestions.revision, edytor.valueRevision];
@@ -339,21 +336,13 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 					!(s.written.length || (s.at && 'replace' in s.at))
 			) as unknown as SharedSuggestion[];
 			for (const s of own) shared.delete(s.id);
-			const ext = [...shared].map(
-				(id) =>
-					others.get(id) ??
-					others
-						.set(
-							id,
-							makeShared(
-								edytor.suggestions,
-								null,
-								'',
-								{ id },
-								'ready'
-							) as unknown as SharedSuggestion
-						)
-						.get(id)!
+			const ext = [...shared].map((id) =>
+				getOr(
+					others,
+					id,
+					() =>
+						makeShared(edytor.suggestions, null, '', { id }, 'ready') as unknown as SharedSuggestion
+				)
 			);
 			return [...local, ...own, ...ext];
 		},
@@ -418,11 +407,7 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 		},
 		mark: (node: HTMLElement, id: BlockId) =>
 			$effect.root(() => {
-				$effect(() => {
-					const kind = marked(id);
-					if (kind) node.setAttribute('data-edytor-suggested', kind);
-					else node.removeAttribute('data-edytor-suggested');
-				});
+				$effect(() => attribute(node, 'data-edytor-suggested', marked(id)));
 			})
 	};
 };

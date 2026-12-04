@@ -100,7 +100,7 @@ export type TableOpsHelpers = {
 export const rolePreds = (
 	roles: DisplayRoles,
 	blockTypeOf: (id: BlockId) => string | undefined,
-	positionOf: (id: BlockId) => Destination | null,
+	parentOf: (id: BlockId) => BlockId | null,
 	ancestorsOf: (id: BlockId) => BlockId[],
 	childrenIds: (parent: BlockId | null) => BlockId[]
 ) => {
@@ -114,13 +114,13 @@ export const rolePreds = (
 	const islandOf = (id: BlockId) => ancestorsOf(id).find(isIsland) ?? null;
 	const insideIsland = (id: BlockId) => islandOf(id) !== null;
 	const isLine = (id: BlockId) => {
-		const p = positionOf(id)?.parent;
+		const p = parentOf(id);
 		return p != null && isLines(p);
 	};
 	const childOf =
 		(kind: (k: ReturnType<DisplayRoles['of']>) => string | undefined) =>
 		(id: BlockId): boolean => {
-			const p = positionOf(id)?.parent;
+			const p = parentOf(id);
 			return p != null && blockTypeOf(id) === kind(kindOf(p)!);
 		};
 	const itemKindOf = (id: BlockId) => kindOf(id)?.layout;
@@ -133,16 +133,16 @@ export const rolePreds = (
 	const isCellKind = (t: string | undefined) => t !== undefined && roles.declared().cells.has(t);
 	const isTableRow = childOf((k) => k?.table);
 	const isTableCell = (id: BlockId) => {
-		const row = positionOf(id)?.parent;
+		const row = parentOf(id);
 		return row != null && isTableRow(row) && blockTypeOf(id) === kindOf(row)!.child;
 	};
 	const tableOf = (id: BlockId): BlockId | null =>
 		isTable(id)
 			? id
 			: isTableRow(id)
-				? positionOf(id)!.parent
+				? parentOf(id)
 				: isTableCell(id)
-					? positionOf(positionOf(id)!.parent!)!.parent
+					? parentOf(parentOf(id)!)
 					: null;
 	return {
 		kindOf,
@@ -189,6 +189,7 @@ export type OpsHost = {
 	blockDataOf: (id: BlockId) => JsonObj | undefined;
 	childrenIds: (parent: BlockId | null) => BlockId[];
 	positionOf: (id: BlockId) => Destination | null;
+	parentOf?: (id: BlockId) => BlockId | null;
 	ancestorsOf: (id: BlockId) => BlockId[];
 	next: (id: BlockId) => BlockId | null;
 	previous: (id: BlockId) => BlockId | null;
@@ -237,7 +238,8 @@ export const docOps = (c: OpsHost) => {
 		live,
 		contentTarget
 	} = c;
-	const rp = rolePreds(roles, blockTypeOf, positionOf, ancestorsOf, childrenIds);
+	const parentOf = c.parentOf ?? ((id: BlockId): BlockId | null => positionOf(id)?.parent ?? null);
+	const rp = rolePreds(roles, blockTypeOf, parentOf, ancestorsOf, childrenIds);
 	const {
 		isVoid,
 		isIsland,
@@ -261,9 +263,7 @@ export const docOps = (c: OpsHost) => {
 	const rendersContent = (id: BlockId): boolean => roles.of(blockTypeOf(id) ?? '').rendersContent;
 	const defaultChild = (parent: BlockId | null): string =>
 		roles.of(parent === null ? null : (blockTypeOf(parent) ?? null)).child;
-	const kindToCopy = (id: BlockId): string =>
-		blockTypeOf(id) ?? defaultChild(positionOf(id)?.parent ?? null);
-	const parentOf = (id: BlockId): BlockId | null => positionOf(id)?.parent ?? null;
+	const kindToCopy = (id: BlockId): string => blockTypeOf(id) ?? defaultChild(parentOf(id));
 
 	const fitsIn = (parentType: string, kind: string | undefined): boolean => {
 		const { container, child: item } = roles.of(parentType);

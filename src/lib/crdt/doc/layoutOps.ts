@@ -45,6 +45,12 @@ export const layoutOps = (c: OpsHost & RolePreds, h: LayoutOpsHelpers): LayoutOp
 	};
 	const blank = (type: string): BlockSpec => sanitizeSpec({ id: genId('b'), type, data: {} });
 
+	const island = (id: BlockId) => isIsland(id) || insideIsland(id);
+	const itemFor = (wrap: string | undefined, ids: readonly BlockId[]) => {
+		const item = wrap === undefined ? undefined : roles.of(wrap).layout;
+		return wrap && item && !ids.some((id) => !fitsIn(item, blockTypeOf(id))) ? item : undefined;
+	};
+
 	const besideAt = (target: BlockId, kind?: string): BlockId => {
 		let at = ref(target);
 		if (isLayout(at) || isLayoutItem(at)) return at;
@@ -57,14 +63,7 @@ export const layoutOps = (c: OpsHost & RolePreds, h: LayoutOpsHelpers): LayoutOp
 		const parent = parentOf(at);
 		if (parent === null || isLayoutItem(parent)) return at;
 		const wrap = layoutKind(kind);
-		if (
-			wrap &&
-			fits(parent, wrap) &&
-			!insideItem(parent) &&
-			!isIsland(parent) &&
-			!insideIsland(parent)
-		)
-			return at;
+		if (wrap && fits(parent, wrap) && !insideItem(parent) && !island(parent)) return at;
 		for (let up: BlockId | null = parent; up !== null && !isLayoutItem(up); up = parentOf(up))
 			at = up;
 		return at;
@@ -99,9 +98,8 @@ export const layoutOps = (c: OpsHost & RolePreds, h: LayoutOpsHelpers): LayoutOp
 			}
 		}
 		const wrap = layout === null ? layoutKind(kind && ref(kind)) : blockTypeOf(layout);
-		const item = wrap === undefined ? undefined : roles.of(wrap).layout;
-		if (!wrap || !item || moved.some((id) => !fitsIn(item, blockTypeOf(id)))) return REFUSED;
-		if (layout !== null && (isIsland(layout) || insideIsland(layout))) return REFUSED;
+		const item = itemFor(wrap, moved);
+		if (!item || (layout !== null && island(layout))) return REFUSED;
 		const fresh = blank(item);
 		if (layout !== null)
 			return plan(
@@ -114,7 +112,7 @@ export const layoutOps = (c: OpsHost & RolePreds, h: LayoutOpsHelpers): LayoutOp
 			);
 		const pos = positionOf(at)!;
 		const host = blank(item);
-		const wrapper = { ...blank(wrap), children: right ? [host, fresh] : [fresh, host] };
+		const wrapper = { ...blank(wrap!), children: right ? [host, fresh] : [fresh, host] };
 		return plan(
 			moved,
 			emptied(
@@ -147,27 +145,28 @@ export const layoutOps = (c: OpsHost & RolePreds, h: LayoutOpsHelpers): LayoutOp
 		if (blocks.some((id) => parentOf(id) !== parent || isLayoutItem(id) || holdsLayout(id)))
 			return REFUSED;
 		const wrap = layoutKind(kind && ref(kind));
-		const item = wrap === undefined ? undefined : roles.of(wrap).layout;
-		if (!wrap || !item || !fits(parent, wrap)) return REFUSED;
-		if (parent !== null && (insideItem(parent) || isIsland(parent) || insideIsland(parent)))
+		const item = itemFor(wrap, blocks);
+		if (
+			!item ||
+			!fits(parent, wrap!) ||
+			(parent !== null && (insideItem(parent) || island(parent)))
+		)
 			return REFUSED;
-		if (blocks.some((id) => !fitsIn(item, blockTypeOf(id)))) return REFUSED;
 		const fill = roles.of(item).child;
 		if (columns > blocks.length && !fitsIn(item, fill)) return REFUSED;
 		const ordered = blocks.toSorted((a, b) => positionOf(a)!.index - positionOf(b)!.index);
 		const items = Array.from({ length: columns }, (_, i) =>
 			i < ordered.length ? blank(item) : { ...blank(item), children: [blank(fill)] }
 		);
-		const wrapper = { ...blank(wrap), children: items };
-		const writes: PlanStep[] = [
-			...insertAt(parent, positionOf(ordered[0]!)!.index, [wrapper]),
-			...ordered.flatMap((id, i) => moveTo([id], items[i]!.id, 0))
-		];
+		const wrapper = { ...blank(wrap!), children: items };
 		return plan(
 			[wrapper.id],
 			emptied(
 				ordered,
-				writes,
+				[
+					...insertAt(parent, positionOf(ordered[0]!)!.index, [wrapper]),
+					...ordered.flatMap((id, i) => moveTo([id], items[i]!.id, 0))
+				],
 				new Set([wrapper.id, ...items.map((it) => it.id), ...landing(parent)])
 			)
 		);

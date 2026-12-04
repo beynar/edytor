@@ -508,7 +508,7 @@ const createBlock = (
 		);
 	for (const child of children) createBlock(doc, child, child.content ?? []);
 	registryOf(doc).setAttr(sp.id, node);
-	if (content) markText(doc, content, items!);
+	if (content && items!.some((i) => i.kind === 'text' && i.marks)) markText(doc, content, items!);
 };
 
 /**
@@ -620,7 +620,17 @@ export const insertBlocks = (doc: EngineDoc, dest: Destination, specs: BlockSpec
 	!specs.length ||
 	((dest.parent === null || isLive(doc, dest.parent)) &&
 		!collides(doc, specs) &&
-		doc.transact(() => (insertSpecsAt(doc, view(doc), dest.parent, dest.index, specs), true)));
+		doc.transact(() => {
+			const reg = registryOf(doc);
+			if (dest.parent === null && reg.length === 0 && reg.attrKeys().next().done) {
+				for (const sp of specs) createBlock(doc, sp, sp.content ?? []);
+				reg.insert(
+					0,
+					specs.map((sp): BlockSlot => ({ b: sp.id }))
+				);
+			} else insertSpecsAt(doc, view(doc), dest.parent, dest.index, specs);
+			return true;
+		}));
 
 /** {@link insertBlocks} of one spec. */
 export const insertBlock = (doc: EngineDoc, dest: Destination, spec: BlockSpec): boolean =>

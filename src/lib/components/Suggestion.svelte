@@ -2,18 +2,11 @@
 	import { getContext } from 'svelte';
 	import type { Edytor } from '../edytor.svelte.js';
 	import type { Suggestion } from '../session/suggestions.svelte.js';
-	import {
-		partsOf,
-		previewCells,
-		segmentDeltas,
-		type Cell,
-		type Segment
-	} from '../surface/cells.js';
+	import { previewCells } from '../surface/cells.js';
 	import { jsonContentToItems } from '../utils/json.js';
 	import { editorEnglish, labelsOf } from '../labels.js';
 	import Block from './Block.svelte';
-	import RenderText from './Text.svelte';
-	import RenderInlineBlock from './InlineBlock.svelte';
+	import Content from './Content.svelte';
 
 	let { suggestion, blockId }: { suggestion: Suggestion; blockId?: string } = $props();
 
@@ -26,21 +19,11 @@
 					suggestion.id
 				)
 	);
-	const ghostParts = $derived(
+	const ghostRuns = $derived(
 		blockId === undefined
-			? []
-			: partsOf(
-					jsonContentToItems(suggestion.content[0]?.content ?? [], false, () => suggestion.id)
-				)
+			? undefined
+			: jsonContentToItems(suggestion.content[0]?.content ?? [], false, () => suggestion.id)
 	);
-	const cell = $derived(blockId === undefined ? undefined : edytor.cells?.get(blockId));
-	const transform = $derived(cell?.type ? edytor.definitionOf(cell.type).transformText : undefined);
-	const ghost = (segment: Segment) =>
-		segmentDeltas(
-			{ id: blockId!, type: cell?.type ?? '', data: undefined } as Cell,
-			segment,
-			transform
-		);
 	const cancel = (event: Event) => event.preventDefault();
 </script>
 
@@ -49,14 +32,7 @@
 		data-edytor-text-suggestion
 		contenteditable="false"
 		style="user-select: none; pointer-events: none"
-		>{#each ghostParts as part, index (index)}{#if part.kind === 'text'}<RenderText
-					text={undefined}
-					deltas={ghost(part)}
-					newline={part.text.endsWith('\n')}
-				/>{:else if edytor.inlineBlocks.get(part.type)?.snippet}<RenderInlineBlock
-					block={undefined}
-					{part}
-				/>{/if}{/each}</span
+		><Content id={blockId} preview={ghostRuns} transformPreview /></span
 	>
 {:else}
 	<div

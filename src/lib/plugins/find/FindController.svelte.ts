@@ -11,7 +11,7 @@ import { findMatches, type FindMatch } from './search.js';
 import { listen } from '$lib/utils/listen.js';
 import { takeKeys } from '$lib/events/onFocus.js';
 import { keysOf } from '../list.svelte.js';
-import { virtualAnchor } from '../chrome.js';
+import { elAnchor } from '../chrome.js';
 
 export type ReplaceMatches = Commands['replaceMatches'];
 
@@ -34,11 +34,10 @@ export const createFindController = (edytor: Edytor) => {
 		if (!matches.length) return -1;
 		const pos = at && edytor.facade.resolveAnchor(at);
 		if (!pos) return 0;
-		const { compare } = edytor.facade;
 		const i = matches.findIndex(
 			(m) =>
 				(m.block === pos.blockId && m.offset >= pos.offset) ||
-				(m.block !== pos.blockId && compare(m.block, pos.blockId) > 0)
+				(m.block !== pos.blockId && edytor.facade.compare(m.block, pos.blockId) > 0)
 		);
 		return Math.max(i, 0);
 	});
@@ -63,8 +62,8 @@ export const createFindController = (edytor: Edytor) => {
 	};
 
 	const doReplace = (list: FindMatch[]): CommandResult['status'] => {
-		const { facade, idToBlock } = edytor;
 		if (!list.length) return 'noop';
+		const { facade, idToBlock } = edytor;
 		const prepare = (p: ReplaceMatches): Prepared =>
 			facade.compose(
 				...[...p.matches].reverse().flatMap(({ block, offset, length }) => {
@@ -131,10 +130,7 @@ export const createFindController = (edytor: Edytor) => {
 	};
 
 	return {
-		anchor: virtualAnchor(
-			() => edytor.node?.getBoundingClientRect(),
-			() => edytor.node
-		),
+		anchor: elAnchor(() => edytor.node),
 		get isOpen() {
 			return isOpen;
 		},

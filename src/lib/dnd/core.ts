@@ -30,10 +30,17 @@ export type DropTargetArgs<S> = {
 	onDrop?: (a: DropTargetEventPayload<S>) => void;
 };
 
+export const elOf = (t: EventTarget | null): Element | null =>
+	t instanceof Element ? t : t instanceof Node ? t.parentElement : null;
+
 export const inputOf = (e: MouseEvent): DragInput => ({ clientX: e.clientX, clientY: e.clientY });
 
 export const isOutsideWindow = (rt: EventTarget | null): boolean =>
 	!(rt instanceof Node) || rt instanceof HTMLIFrameElement || rt.ownerDocument !== document;
+
+const fire = (set: Set<() => void>) => {
+	for (const fn of [...set]) fn();
+};
 
 export const onWin = (
 	evs: [string, (e: any) => void][],
@@ -74,12 +81,7 @@ export const makeDropTargets = <S>(eff: DataTransfer['dropEffect']) => {
 		current: DropTargetRecord[]
 	): DropTargetRecord[] => {
 		const fresh: DropTargetRecord[] = [];
-		for (
-			let cur: Element | null =
-				target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
-			cur;
-			cur = cur.parentElement
-		) {
+		for (let cur = elOf(target); cur; cur = cur.parentElement) {
 			const a = reg.get(cur);
 			if (!a) continue;
 			const fb = { input, source, element: cur };
@@ -163,22 +165,24 @@ export const startLifecycle = <S>({
 	};
 	setEff(event, cur.dropTargets);
 
+	const raf = requestAnimationFrame;
+	const caf = cancelAnimationFrame;
 	const runStart = () => {
 		startFrame = 0;
 		onStart?.({ source, location: { current: cur } });
-		for (const fn of [...dndState.onBegin]) fn();
+		fire(dndState.onBegin);
 	};
-	let startFrame = requestAnimationFrame(runStart);
+	let startFrame = raf(runStart);
 	const flushStart = () => {
 		if (!startFrame) return;
-		cancelAnimationFrame(startFrame);
+		caf(startFrame);
 		runStart();
 	};
 
 	let dragFrame = 0;
 	const cancelDrag = () => {
 		if (dragFrame) {
-			cancelAnimationFrame(dragFrame);
+			caf(dragFrame);
 			dragFrame = 0;
 		}
 	};
@@ -219,7 +223,7 @@ export const startLifecycle = <S>({
 		dndState.active = dndState.localDrag = false;
 		dndState.source = null;
 		unbind();
-		for (const fn of [...dndState.onEnd]) fn();
+		fire(dndState.onEnd);
 	};
 
 	const unbind = onWin(
@@ -229,7 +233,7 @@ export const startLifecycle = <S>({
 				(e: DragEvent) => {
 					onUpdate(e);
 					if (!dragFrame)
-						dragFrame = requestAnimationFrame(() => {
+						dragFrame = raf(() => {
 							dragFrame = 0;
 							if (ended) return;
 							flushStart();
@@ -251,11 +255,11 @@ export const startLifecycle = <S>({
 					if (enterCount > 0) enterCount--;
 					const rt = e.relatedTarget;
 					if (rt instanceof Node) {
-						if (!(rt instanceof HTMLIFrameElement) && rt.ownerDocument === document) return;
+						if (!isOutsideWindow(rt)) return;
 						enterCount = 0;
 					} else if (enterCount > 0) return;
 					update({ input: cur.input, dropTargets: [] });
-					for (const fn of [...dndState.onLeave]) fn();
+					fire(dndState.onLeave);
 					if (isExternal) finish(undefined, true);
 				}
 			],
@@ -387,20 +391,33 @@ dndState.onMove.add((inp) => {
 dndState.onLeave.add(stopScroll);
 dndState.onEnd.add(stopScroll);
 
-/** Register every scrolling ancestor of `root` and the window for edge auto-scroll during a drag. */
-export const autoScrollFor = (root: HTMLElement, canScroll: () => boolean): (() => void) => {
-	const entries: ScrollEntry[] = [];
-	const { body, documentElement } = root.ownerDocument;
+export const scrollAncestors = (start: Element | null, overflowProp: 'all' | 'y' = 'all') => {
+	const out: Element[] = [];
+	if (!start) return out;
+	const { body, documentElement } = start.ownerDocument;
 	for (
-		let el: Element | null = root;
+		let el: Element | null = start;
 		el && el !== body && el !== documentElement;
 		el = el.parentElement
 	) {
 		const s = styleOf(el);
-		if (s && /auto|scroll|overlay/.test(`${s.overflow} ${s.overflowX} ${s.overflowY}`))
-			entries.push({ target: el, canScroll });
+		if (
+			s &&
+			/auto|scroll|overlay/.test(
+				overflowProp === 'y' ? s.overflowY : `${s.overflow} ${s.overflowX} ${s.overflowY}`
+			)
+		)
+			out.push(el);
 	}
-	entries.push({ target: null, canScroll });
+	return out;
+};
+
+/** Register every scrolling ancestor of `root` and the window for edge auto-scroll during a drag. */
+export const autoScrollFor = (root: HTMLElement, canScroll: () => boolean): (() => void) => {
+	const entries: ScrollEntry[] = [
+		...scrollAncestors(root).map((target) => ({ target, canScroll })),
+		{ target: null, canScroll }
+	];
 	for (const e of entries) scrollers.add(e);
 	return () => {
 		for (const e of entries) scrollers.delete(e);

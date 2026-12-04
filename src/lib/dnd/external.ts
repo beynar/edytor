@@ -1,3 +1,4 @@
+import { all } from '$lib/utils/listen.js';
 import {
 	autoScrollFor,
 	dndState,
@@ -15,8 +16,7 @@ export type ExternalDragPayload = {
 
 const targets = makeDropTargets<ExternalDragPayload>('copy');
 let count = 0;
-let offWin: (() => void) | null = null;
-let offCap: (() => void) | null = null;
+let offAll: (() => void) | null = null;
 
 const onEnter = (event: DragEvent) => {
 	if (dndState.localDrag || dndState.active || !event.dataTransfer) return;
@@ -44,23 +44,26 @@ const onEnter = (event: DragEvent) => {
 
 export const dropTargetForExternal = (args: DropTargetArgs<ExternalDragPayload>) => {
 	if (count++ === 0) {
-		offCap = onWin(
-			[
-				['dragend', () => (dndState.localDrag = false)],
-				['drop', () => (dndState.localDrag = false)],
-				['pointerdown', () => (dndState.localDrag = false)]
-			],
-			true
+		const clear = () => (dndState.localDrag = false);
+		offAll = all(
+			onWin(
+				[
+					['dragend', clear],
+					['drop', clear],
+					['pointerdown', clear]
+				],
+				true
+			),
+			onWin([
+				[
+					'dragstart',
+					(e: DragEvent) => {
+						if (!e.defaultPrevented) dndState.localDrag = true;
+					}
+				],
+				['dragenter', onEnter]
+			])
 		);
-		offWin = onWin([
-			[
-				'dragstart',
-				(e: DragEvent) => {
-					if (!e.defaultPrevented) dndState.localDrag = true;
-				}
-			],
-			['dragenter', onEnter]
-		]);
 	}
 	const off = targets.register(args);
 	let done = false;
@@ -69,9 +72,8 @@ export const dropTargetForExternal = (args: DropTargetArgs<ExternalDragPayload>)
 		done = true;
 		off();
 		if (--count === 0) {
-			offCap?.();
-			offWin?.();
-			offCap = offWin = null;
+			offAll?.();
+			offAll = null;
 		}
 	};
 };

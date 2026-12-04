@@ -7,7 +7,7 @@ import { takeKeys } from '$lib/events/onFocus.js';
 import { pin } from '$lib/surface/overlay.js';
 import { rect as boxOf, styleOf } from '$lib/utils/dom.js';
 import { jsonEquals } from '$lib/utils/json.js';
-import { attribute, virtualAnchor, type MenuItemPayload } from '../chrome.js';
+import { attribute, elAnchor, type MenuItemPayload } from '../chrome.js';
 import { holdKeys, keysOf, listPopup, menuKey, optionAttachment } from '../list.svelte.js';
 import { createBandDrag, bandKey } from '../bands.svelte.js';
 import { all, listen } from '$lib/utils/listen.js';
@@ -119,7 +119,11 @@ export const createTableChrome = (
 	const gripsCache: Partial<Record<Kind, Attachment<HTMLElement>>> = {};
 	const releases: (() => void)[] = [];
 	const token = {};
+	let lastHover: EventTarget | null = null;
+	let lastHoverVer = -1;
 
+	const inv = () => edytor.overlay.invalidate();
+	const get = (id: string) => edytor.idToBlock.get(id);
 	const pid = (s = '') => edytor.popups.idOf('table-menu' + s);
 	const rowId = (i: number) => pid('-' + i);
 	const popup = listPopup(edytor, 'table-menu', 'menu', (node) => {
@@ -130,7 +134,7 @@ export const createTableChrome = (
 	});
 
 	const block = (id: string | null | undefined): Block | null => {
-		const b = id ? edytor.idToBlock.get(id) : undefined;
+		const b = id ? get(id) : undefined;
 		return b?.isInTree && edytor.facade.isTable(b.id) ? b : null;
 	};
 	const tableId = () => band.drag?.table ?? moving?.table ?? menu?.table ?? hovered?.table ?? null;
@@ -171,22 +175,21 @@ export const createTableChrome = (
 		if (!at) return [];
 		const { table: t, grid, id, index: i } = at;
 		const row = kind === 'row';
-		const b = edytor.idToBlock.get(id);
+		const b = get(id);
 		const last = (row ? grid.rows : grid.columns).length - 1;
 		const ins = (to: number) => (row ? insertRow(t, to, true) : insertColumn(t, to));
 		const mov = (to: number) => (row ? moveRows(t, [b!], to) : moveColumn(t, id, to));
 		const [pre, post, back, forth] = row
 			? ['above', 'below', 'up', 'down']
 			: ['left', 'right', 'left', 'right'];
-		return (
-			[
-				[`insert-${pre}`, false, () => ins(i)],
-				[`insert-${post}`, false, () => ins(i + 1)],
-				[`move-${back}`, i === 0, () => mov(i - 1)],
-				[`move-${forth}`, i === last, () => mov(i + 1)],
-				[`delete-${kind}`, false, () => (row ? deleteRows(t, [b!]) : deleteColumn(t, id))]
-			] as [string, boolean, () => unknown][]
-		).map(([rowKey, disabled, run]) => ({ id: rowKey, disabled, run }));
+		const mk = (id: string, run: () => unknown, disabled = false) => ({ id, disabled, run });
+		return [
+			mk(`insert-${pre}`, () => ins(i)),
+			mk(`insert-${post}`, () => ins(i + 1)),
+			mk(`move-${back}`, () => mov(i - 1), i === 0),
+			mk(`move-${forth}`, () => mov(i + 1), i === last),
+			mk(`delete-${kind}`, () => (row ? deleteRows(t, [b!]) : deleteColumn(t, id)))
+		];
 	};
 
 	const readLayout = (o: DOMRect): TableLayout | null => {
@@ -283,7 +286,7 @@ export const createTableChrome = (
 		if (m.kind === 'row') {
 			from = grid.rows.findIndex((r) => r.id === m.id);
 			for (const r of grid.rows) {
-				const rc = edytor.idToBlock.get(r.id)?.node;
+				const rc = get(r.id)?.node;
 				if (rc) {
 					const b = boxOf(rc);
 					if (y > b.top + b.height / 2) gap++;
@@ -310,9 +313,10 @@ export const createTableChrome = (
 
 	const close = () => {
 		menu = null;
-		edytor.overlay.invalidate();
+		inv();
 		takeKeys(edytor);
 	};
+	const attr = (n: HTMLElement, k: string, v?: string) => attribute(n, k, v);
 
 	const toggle = (kind: Kind) => {
 		const src = sourceOf(kind);
@@ -322,7 +326,7 @@ export const createTableChrome = (
 				0,
 				rowsOf().findIndex((r) => !r.disabled)
 			);
-		edytor.overlay.invalidate();
+		inv();
 	};
 
 	const items = (): TableMenuItem[] =>
@@ -337,7 +341,7 @@ export const createTableChrome = (
 				menu = hovered = null;
 				takeKeys(edytor);
 				run();
-				edytor.overlay.invalidate();
+				inv();
 			},
 			select: () => {
 				if (!disabled) index = i;
@@ -379,16 +383,16 @@ export const createTableChrome = (
 				gripNodes[kind] = node;
 				$effect(() => {
 					const open = menu?.kind === kind;
-					attribute(node, 'aria-expanded', String(open));
-					attribute(node, 'aria-controls', open ? pid() : undefined);
-					attribute(node, 'data-dragging', moving?.kind === kind ? 'true' : undefined);
+					attr(node, 'aria-expanded', String(open));
+					attr(node, 'aria-controls', open ? pid() : undefined);
+					attr(node, 'data-dragging', moving?.kind === kind ? 'true' : undefined);
 				});
 				const aim = (inp: Point | null) => {
 					const m = moving;
 					const gap = landingOf(inp)?.gap ?? null;
 					if (!m || gap === m.gap) return;
 					m.gap = gap;
-					edytor.overlay.invalidate();
+					inv();
 				};
 				const off = all(
 					listen(node, 'click', () => toggle(kind)),
@@ -418,7 +422,7 @@ export const createTableChrome = (
 									: columnWidths(t, columnWidth);
 							const cells = (
 								kind === 'row' ? grid.rows[idx]!.cells : grid.rows.map((r) => r.cells[idx])
-							).flatMap((cid) => (cid && edytor.idToBlock.get(cid)?.node) || []);
+							).flatMap((cid) => (cid && get(cid)?.node) || []);
 							ghost(setImg, root, cells, ptr, kind === 'row' ? ws : [ws[idx]!]);
 							const ours = (d: Record<string | symbol, unknown>) => d[MOVE] === token;
 							releases.push(
@@ -436,7 +440,7 @@ export const createTableChrome = (
 										m.gap = null;
 										if (!land || !tbl) return;
 										if (m.kind === 'row') {
-											const row = edytor.idToBlock.get(m.id);
+											const row = get(m.id);
 											if (row) moveRows(tbl, [row], land.to);
 										} else moveColumn(tbl, m.id, land.to);
 										takeKeys(edytor);
@@ -445,12 +449,12 @@ export const createTableChrome = (
 							);
 							const sc = t.node?.querySelector<HTMLElement>('[data-edytor-table-scroll]');
 							if (sc) releases.push(autoScrollElement(sc, ours));
-							edytor.overlay.invalidate();
+							inv();
 						},
 						end: () => {
 							for (const rel of releases.splice(0)) rel();
 							moving = null;
-							edytor.overlay.invalidate();
+							inv();
 						}
 					})
 				);
@@ -460,10 +464,7 @@ export const createTableChrome = (
 				};
 			}));
 
-	const anchor = virtualAnchor(
-		() => (menu ? gripNodes[menu.kind]?.getBoundingClientRect() : undefined),
-		() => (menu ? gripNodes[menu.kind] : undefined)
-	);
+	const anchor = elAnchor(() => (menu ? gripNodes[menu.kind] : undefined));
 
 	const self = {
 		edytor,
@@ -579,8 +580,9 @@ export const createTableChrome = (
 			const last = ls.at(-1);
 			const at = ls[gap]?.top ?? (last && last.top + last.height);
 			if (at === undefined) return null;
+			const s = span();
 			return row
-				? { kind: m.kind, gap, left: span().left, top: at - 2, width: span().width }
+				? { kind: m.kind, gap, left: s.left, top: at - 2, width: s.width }
 				: inView(at)
 					? { kind: m.kind, gap, left: at - 2, top: layout.top, height: layout.height }
 					: null;
@@ -597,6 +599,10 @@ export const createTableChrome = (
 		},
 		hover: (target: EventTarget | null) => {
 			if (moving) return;
+			const ver = edytor.facade.version;
+			if (target === lastHover && ver === lastHoverVer) return;
+			lastHover = target;
+			lastHoverVer = ver;
 			const el = target instanceof Element ? target : null;
 			const c = el?.closest<HTMLElement>('[data-edytor-table-cell], [data-edytor-table-pad]');
 			const t = el?.closest<HTMLElement>('[data-edytor-table]')?.dataset.edytorId;
@@ -611,13 +617,14 @@ export const createTableChrome = (
 					: null;
 			if (jsonEquals(next, hovered) || (!next && menu)) return;
 			hovered = next;
-			edytor.overlay.invalidate();
+			inv();
 		},
 		leave: (to: EventTarget | null) => {
-			const n = to instanceof Node ? to : null;
-			if (n && (edytor.overlay.layer?.contains(n) || edytor.node?.contains(n))) return;
+			if (to instanceof Node && (edytor.overlay.layer?.contains(to) || edytor.node?.contains(to)))
+				return;
+			lastHover = null;
 			if (!menu && !band.drag && !moving) hovered = null;
-			edytor.overlay.invalidate();
+			inv();
 		},
 		measure: (host: HTMLElement, origin: DOMRect) => {
 			const next = shown() ? readLayout(origin) : null;

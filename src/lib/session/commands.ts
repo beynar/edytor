@@ -183,19 +183,19 @@ export const createDispatcher = (edytor: Edytor) => {
 		return out;
 	};
 	const touchedOf = (writes: readonly PlanStep[]): Pass[] => {
-		const { facade } = edytor;
+		const { parentOf } = edytor.facade;
 		const out: Pass[] = [];
-		const addC = (id: BlockId) => out.push([id, 'normalizeContent']);
-		const addK = (id: BlockId | null) => out.push([id ?? 'root', 'normalizeChildren']);
+		const add = (id: BlockId | null, k?: boolean) =>
+			out.push([id ?? 'root', k ? 'normalizeChildren' : 'normalizeContent']);
 		for (const w of writes) {
-			if (w.op === 'insertBlocks') (addK(w.parent), w.specs.forEach((s) => addC(s.id)));
+			if (w.op === 'insertBlocks') (add(w.parent, true), w.specs.forEach((s) => add(s.id)));
 			else if (w.op === 'moveBlocks')
-				(addK(w.parent), w.ids.forEach((i) => addK(facade.parentOf(i))));
-			else if (w.op === 'deleteBlock') addK(facade.parentOf(w.id));
-			else if (w.op === 'splitBlock') (addC(w.id), addK(w.parent), addK(facade.parentOf(w.id)));
-			else if (w.op === 'mergeBlocks') (addC(w.into), addK(facade.parentOf(w.from)));
-			else if (w.op === 'setBlockType') (addC(w.id), addK(w.id));
-			else if (w.id !== undefined) addC(w.id);
+				(add(w.parent, true), w.ids.forEach((i) => add(parentOf(i), true)));
+			else if (w.op === 'deleteBlock') add(parentOf(w.id), true);
+			else if (w.op === 'splitBlock') (add(w.id), add(w.parent, true), add(parentOf(w.id), true));
+			else if (w.op === 'mergeBlocks') (add(w.into), add(parentOf(w.from), true));
+			else if (w.op === 'setBlockType') (add(w.id), add(w.id, true));
+			else if (w.id !== undefined) add(w.id);
 		}
 		return out;
 	};
@@ -226,10 +226,11 @@ export const createDispatcher = (edytor: Edytor) => {
 		const { readonly, document } = edytor;
 		return !readonly && document.writable && (document.ready || !document.requireHydration);
 	};
+	const stopCap = () => edytor.undoManager?.stopCapturing();
 	const cut = (k: string, phase: 'before' | 'after' = 'before') => {
 		if (untracked) return;
 		const p = decide(policyOf(k));
-		if (p === 'both' || (phase === 'before' && p === 'before')) edytor.undoManager?.stopCapturing();
+		if (p === 'both' || (phase === 'before' && p === 'before')) stopCap();
 	};
 	const scope = <T>(body: () => T, onPrevent?: () => void): T | undefined => {
 		let out: T;
@@ -352,7 +353,7 @@ export const createDispatcher = (edytor: Edytor) => {
 		const again = continuesTyping(patched, patch) && last?.operation === operation;
 		if (!untracked) patched = patch;
 		const c = again ? undefined : opPolicy(operation, led);
-		if (c) edytor.undoManager?.stopCapturing();
+		if (c) stopCap();
 		let result: R;
 		try {
 			result = edytor.transact(() => {
@@ -369,7 +370,7 @@ export const createDispatcher = (edytor: Edytor) => {
 			last = { operation, status: 'failed', error };
 			throw error;
 		}
-		if (c === 'both') edytor.undoManager?.stopCapturing();
+		if (c === 'both') stopCap();
 		const own: CommandResult = {
 			operation,
 			status: facade.version === version ? 'noop' : 'applied'

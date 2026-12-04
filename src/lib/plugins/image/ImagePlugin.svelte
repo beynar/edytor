@@ -21,7 +21,7 @@
 	import { createImageControls, imageControls } from './controls.svelte.js';
 	import { MEDIA_ICONS } from '../media/empty.svelte.js';
 	import { imageEnglish, keywordsOf, labelsOf } from '$lib/labels.js';
-	import { listen } from '$lib/utils/listen.js';
+	import { all, listen } from '$lib/utils/listen.js';
 	import { fileUploads, uploadHooks, type Uploader } from '../uploads.svelte.js';
 	import { emptyHosts } from '../media/EmptySlot.svelte';
 	import UploadPreview from '../media/UploadPreview.svelte';
@@ -74,28 +74,21 @@
 					const release = uploads.onEdytorAttached?.(view);
 					if (!owns()) return release;
 					const { node } = view;
-					const over = (event: PointerEvent) => controls.hover(event.target);
 					const leave = (event: PointerEvent) =>
 						!controls.drag && controls.leave(event.relatedTarget);
-					const layer = edytor.overlay.layer;
-					const off = listen(node, 'pointerover', over);
-					const off2 = listen(node, 'pointerleave', leave);
-					const off3 = listen(layer, 'pointerleave', leave);
-					const unmount = edytor.overlay.mount(
-						ImageChrome,
-						{ controls },
-						'edytor-image-chrome',
-						// Above the block handles (5) and the column bands (6): it sits on the image.
-						7,
-						controls.measure
+					return all(
+						listen(node, 'pointerover', (e: PointerEvent) => controls.hover(e.target)),
+						listen(node, 'pointerleave', leave),
+						listen(edytor.overlay.layer, 'pointerleave', leave),
+						edytor.overlay.mount(
+							ImageChrome,
+							{ controls },
+							'edytor-image-chrome',
+							7,
+							controls.measure
+						),
+						typeof release === 'function' ? release : () => {}
 					);
-					return () => {
-						off();
-						off2();
-						off3();
-						unmount();
-						if (typeof release === 'function') release();
-					};
 				},
 				blocks: {
 					image: {
@@ -149,18 +142,17 @@
 				)}
 			/>
 		</div>
-	{:else if pending?.status === 'uploading' && !emptyHosts.has(block.handle!.edytor)}
-		<!-- An upload with no empty markup to draw it: the file at once, its progress over it. -->
-		<div use:block.void data-edytor-image-empty>
-			<UploadPreview upload={pending} image />
-		</div>
 	{:else}
 		<div use:block.void data-edytor-image-empty>
-			<EmptySlot
-				block={block.handle}
-				kind="image"
-				viewOf={(edytor) => (edytor ? imageControls.get(edytor) : undefined)}
-			/>
+			{#if pending?.status === 'uploading' && !emptyHosts.has(block.handle!.edytor)}
+				<UploadPreview upload={pending} image />
+			{:else}
+				<EmptySlot
+					block={block.handle}
+					kind="image"
+					viewOf={(edytor) => (edytor ? imageControls.get(edytor) : undefined)}
+				/>
+			{/if}
 		</div>
 	{/if}<!--
 	The core renders the kind's <figure> around this markup.

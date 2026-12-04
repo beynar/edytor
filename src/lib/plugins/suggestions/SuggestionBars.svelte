@@ -30,6 +30,7 @@
 
 <script lang="ts">
 	import { takeKeys } from '$lib/events/onFocus.js';
+	import { rect as boxOf } from '$lib/utils/dom.js';
 	import { onMount, type Snippet } from 'svelte';
 	import type { Edytor } from '$lib/edytor.svelte.js';
 	import type { AnySuggestion } from '$lib/session/suggestions.svelte.js';
@@ -49,13 +50,9 @@
 				return Object.keys(places).length ? () => (places = {}) : undefined;
 			const next: typeof places = {};
 			const put = (id: string, node: Element | null | undefined) => {
-				const rect = node?.getBoundingClientRect();
-				if (rect)
-					next[id] = {
-						left: rect.left - origin.left,
-						top: rect.bottom - origin.top + 4,
-						width: rect.width
-					};
+				const r = node && boxOf(node);
+				if (r)
+					next[id] = { left: r.left - origin.left, top: r.bottom - origin.top + 4, width: r.width };
 			};
 			for (const node of edytor.node?.querySelectorAll<HTMLElement>('[data-edytor-suggestion]') ??
 				[])

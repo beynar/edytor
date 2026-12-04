@@ -1,7 +1,6 @@
 <script module lang="ts">
 	import { pageForms } from '$lib/export/forms.js';
 	import type { Plugin, BlockSnippetPayload } from '$lib/plugins.js';
-	import { pageKinds } from '$lib/crdt/semantics.js';
 	import { convertToKind, type KindRow } from '$lib/kinds.js';
 	import { pageEnglish, keywordsOf, labelsOf } from '$lib/labels.js';
 	import { getSelectedBlocksInDocumentOrder } from '$lib/selection/replaceSelection.js';
@@ -60,7 +59,6 @@
 				},
 				blocks: {
 					page: {
-						...pageKinds.page,
 						snippet: page,
 						empty: { content: [], children: [] },
 						// Its own export: a `p[data-edytor-page]` naming the page.

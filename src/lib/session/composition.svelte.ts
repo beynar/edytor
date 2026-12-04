@@ -50,6 +50,10 @@ export const createComposition = (edytor: Edytor) => {
 	let swallows = 0;
 
 	const isLive = () => phase === 'live';
+	const shownBuf = () => edytor.pin.imeBuffer() ?? preview;
+	const revive = () => {
+		if (!isLive() && resume) start();
+	};
 	const hold = () => {
 		const um = edytor.undoManager;
 		if (um && item && um.undoStack.at(-1) === item) um.lastChange = Date.now();
@@ -64,36 +68,43 @@ export const createComposition = (edytor: Edytor) => {
 			off();
 		}
 	};
-	const isOwn = (blockId: string, offset: number) => {
-		const i = own && edytor.facade.anchorAt(blockId, offset, 'right')?.a.i;
-		return Boolean(i && i.c === own!.c && i.k >= own!.lo && i.k < own!.hi);
-	};
-	const units = () => {
+	const bounds = () => {
 		const { facade } = edytor;
 		const s = region && facade.resolveAnchor(region.start);
 		const e = region && facade.resolveAnchor(region.end);
-		if (!s || !e || !own) return [];
-		const out: { blockId: string; offset: number }[] = [];
+		return s && e ? ([s, e] as const) : null;
+	};
+	const ownRuns = () => {
+		const { facade } = edytor;
+		const b = bounds();
+		const runs: [string, number, number][] = [];
+		if (!b || !own) return runs;
+		const [s, e] = b;
 		for (const { blockId, offset: from } of s.blockId === e.blockId ? [s] : [s, e]) {
 			const to = blockId === e.blockId ? e.offset : facade.displayLength(blockId);
-			for (let o = blockId === s.blockId ? from : 0; o < to; o++)
-				if (isOwn(blockId, o)) out.push({ blockId, offset: o });
+			for (let o = blockId === s.blockId ? from : 0; o < to; o++) {
+				const i = facade.anchorAt(blockId, o, 'right')?.a.i;
+				if (i && i.c === own.c && i.k >= own.lo && i.k < own.hi) {
+					const r = runs.at(-1);
+					if (r?.[0] === blockId && r[1] + r[2] === o) r[2]++;
+					else runs.push([blockId, o, 1]);
+				}
+			}
 		}
-		return out;
+		return runs;
 	};
-	const slot = () => units()[0] ?? (region && edytor.facade.resolveAnchor(region.start));
+	const slot = () => {
+		const r = ownRuns()[0];
+		return r
+			? { blockId: r[0], offset: r[1] }
+			: region && edytor.facade.resolveAnchor(region.start);
+	};
 	const at = () => {
 		const s = slot();
 		return s ? (edytor.idToBlock.get(s.blockId)?.textAtOffset(s.offset) ?? null) : null;
 	};
 	const erase = () => {
-		const runs: [string, number, number][] = [];
-		for (const { blockId, offset } of units()) {
-			const r = runs.at(-1);
-			if (r?.[0] === blockId && r[1] + r[2] === offset) r[2]++;
-			else runs.push([blockId, offset, 1]);
-		}
-		for (const [b, o, l] of runs.reverse()) edytor.facade.deleteText(b, o, l);
+		for (const [b, o, l] of ownRuns().reverse()) edytor.facade.deleteText(b, o, l);
 		own = null;
 	};
 	const place = (): Place => {
@@ -238,7 +249,7 @@ export const createComposition = (edytor: Edytor) => {
 		const noTarget = !resume && untargeted(edytor);
 		const { kind } = selection.value;
 		if (!noTarget && kind !== 'blocks' && kind !== 'atom') selection.applySelectionSnapshot(dom);
-		if (isLive()) end(edytor.pin.imeBuffer() ?? preview);
+		if (isLive()) end(shownBuf());
 		targetless = noTarget;
 		const res = resume;
 		resume = null;
@@ -276,7 +287,7 @@ export const createComposition = (edytor: Edytor) => {
 		where = place();
 	};
 	const update = (value: string, attempt?: Attempt) => {
-		if (!isLive() && resume) start();
+		revive();
 		if (!isLive() || !open(attempt)) return;
 		announced = Boolean(attempt);
 		native = !attempt?.event?.defaultPrevented;
@@ -328,11 +339,11 @@ export const createComposition = (edytor: Edytor) => {
 		start,
 		update,
 		commit(value: string) {
-			if (!isLive() && resume) start();
+			revive();
 			return end(value);
 		},
 		cancel: () => end(''),
-		abandon: () => end(edytor.pin.imeBuffer() ?? preview),
+		abandon: () => end(shownBuf()),
 		covers,
 		interrupt() {
 			if (isLive()) interrupted = true;
@@ -345,15 +356,14 @@ export const createComposition = (edytor: Edytor) => {
 				!replaced()
 			)
 				return;
-			const shown = edytor.pin.imeBuffer() ?? preview;
+			const shown = shownBuf();
 			const { facade, selection } = edytor;
-			const s = region && facade.resolveAnchor(region.start);
-			const e = region && facade.resolveAnchor(region.end);
+			const b = bounds();
 			const kept =
-				s &&
-				e?.blockId === s.blockId &&
-				facade.isVisibleBlock(s.blockId) &&
-				units().length === preview.length
+				b &&
+				b[1].blockId === b[0].blockId &&
+				facade.isVisibleBlock(b[0].blockId) &&
+				ownRuns().reduce((n, r) => n + r[2], 0) === preview.length
 					? at()
 					: null;
 			const lost = !kept && preview ? 'lost' : null;
@@ -395,7 +405,7 @@ export const createComposition = (edytor: Edytor) => {
 		keydown(event: KeyboardEvent) {
 			if (event.isComposing) return true;
 			if (isLive()) {
-				end(edytor.pin.imeBuffer() ?? preview);
+				end(shownBuf());
 				return false;
 			}
 			const t = tail();

@@ -98,35 +98,34 @@
 	import { colorAttributes } from '../block/colors.js';
 
 	let { kid }: { kid: Kid } = $props();
-	const suggestion = $derived(isSuggestion(kid) ? kid : undefined);
-	const preview = $derived(
-		typeof kid === 'string' || suggestion ? undefined : (kid as PreviewCell)
-	);
-	const id = $derived(typeof kid === 'string' ? kid : preview?.id);
+	const suggestion = () => (isSuggestion(kid) ? kid : undefined);
+	const preview = () =>
+		typeof kid === 'string' || suggestion() ? undefined : (kid as PreviewCell);
+	const id = () => (typeof kid === 'string' ? kid : preview()?.id);
 
 	const edytor = getContext<Edytor>('edytor');
 	// The structure renders from the cell; the snippet receives a view object.
-	const cell = $derived(preview ?? (id === undefined ? undefined : edytor.cells?.get(id)));
-	const block = $derived(id === undefined ? undefined : blockViewOf(edytor, id, preview));
+	const cell = $derived(preview() ?? (id() === undefined ? undefined : edytor.cells?.get(id()!)));
+	const block = $derived(id() === undefined ? undefined : blockViewOf(edytor, id()!, preview()));
 	const kids = $derived(
-		preview
-			? preview.children
-			: id === undefined
+		preview()
+			? preview()!.children
+			: id() === undefined
 				? []
-				: edytor.suggestions.around(edytor.cells?.get(id)?.childIds ?? [], id)
+				: edytor.suggestions.around(edytor.cells?.get(id()!)?.childIds ?? [], id()!)
 	);
-	const definition = $derived(cell && edytor.definitionOf(cell.type));
+	const definition = () => cell && edytor.definitionOf(cell.type);
 	const element = $derived(
-		definition && id !== undefined
-			? elementOf(definition.element ?? 'div', cell?.data, id)
+		definition() && id() !== undefined
+			? elementOf(definition()!.element ?? 'div', cell?.data, id()!)
 			: undefined
 	);
-	const tag = $derived(element?.tag || undefined);
-	const contentElement = $derived(
-		definition && id !== undefined
-			? elementOf(definition.contentElement, cell?.data, id)
-			: undefined
-	);
+	const tag = () => element?.tag || undefined;
+	const body = () => definition()?.snippet ?? (definition() === UNKNOWN_KIND ? unknown : undefined);
+	const contentElement = () =>
+		definition() && id() !== undefined
+			? elementOf(definition()!.contentElement, cell?.data, id()!)
+			: undefined;
 	const register = (node: HTMLElement) =>
 		block?.handle?.attach(
 			node,
@@ -135,44 +134,42 @@
 				owned: Object.fromEntries(
 					Object.entries(ownAttrs ?? {}).map(([k, v]) => [k, (v as string) ?? null])
 				),
-				style: definition?.void ? { 'user-select': 'none' } : {}
+				style: definition()?.void ? { 'user-select': 'none' } : {}
 			})
 		);
-	// One boolean each, read from the block's own membership (`isSelected`, `isFocused`).
-	const selected = $derived(!!block?.handle && edytor.selection.isSelected(block.handle));
-	const focused = $derived(!!block?.handle && edytor.selection.isFocused(block.handle));
 	const ownAttrs = $derived.by(() => {
 		if (!element) return undefined;
 		const colors = colorAttributes(cell?.data);
+		const h = block?.handle;
+		const def = definition();
+		const prev = preview();
+		const bid = id();
 		return {
 			'data-edytor-color': colors['data-edytor-color'],
 			'data-edytor-background': colors['data-edytor-background'],
 			'data-edytor-block': 'true',
-			'data-edytor-id': preview ? undefined : id,
+			'data-edytor-id': prev ? undefined : bid,
 			'data-edytor-type': cell?.type,
-			'data-edytor-void': definition?.void ? 'true' : undefined,
-			'data-edytor-selected': selected ? 'true' : undefined,
-			'data-edytor-focused': focused ? 'true' : undefined,
+			'data-edytor-void': def?.void ? 'true' : undefined,
+			'data-edytor-selected': h && edytor.selection.isSelected(h) ? 'true' : undefined,
+			'data-edytor-focused': h && edytor.selection.isFocused(h) ? 'true' : undefined,
 			'data-edytor-suggestion-replaced':
-				preview || id === undefined
-					? undefined
-					: (edytor.suggestions.replacedMark(id) ?? undefined),
-			contenteditable: definition?.void ? ('false' as const) : undefined,
-			dir: (!preview && blockDir(ownText(cell?.runs ?? []))) || undefined
+				prev || bid === undefined ? undefined : (edytor.suggestions.replacedMark(bid) ?? undefined),
+			contenteditable: def?.void ? ('false' as const) : undefined,
+			dir: (!prev && blockDir(ownText(cell?.runs ?? []))) || undefined
 		};
 	});
 	const attributes = $derived.by(() => {
 		if (!ownAttrs) return undefined;
 		const base = element?.attributes;
-		const style = definition?.void
+		const style = definition()?.void
 			? [base?.style, 'user-select: none'].filter(Boolean).join('; ')
 			: base?.style;
 		return { ...base, ...ownAttrs, ...(style !== undefined && { style }) };
 	});
-	const body = $derived(definition?.snippet ?? (definition === UNKNOWN_KIND ? unknown : undefined));
 	const payload = $derived({
 		block: block!,
-		content: contentElement ? wrappedContent : content,
+		content: contentElement() ? wrappedContent : content,
 		children: kids.length ? children : null
 	});
 
@@ -199,14 +196,14 @@
 -->
 {#snippet content()}
 	<Content
-		id={id ?? ''}
-		preview={preview?.runs}
+		id={id() ?? ''}
+		preview={preview()?.runs}
 		onrender={DEV ? () => (contentRenderedFor = cell?.type) : undefined}
 	/>
 {/snippet}<!--
 	The kind's `contentElement` (a heading's `h2`) around the text.
 -->{#snippet wrappedContent()}
-	<svelte:element this={contentElement?.tag} {...contentElement?.attributes}>
+	<svelte:element this={contentElement()?.tag} {...contentElement()?.attributes}>
 		{@render content()}
 	</svelte:element>
 {/snippet}<!--
@@ -229,32 +226,32 @@
 {/snippet}<!--
 	The block element: the bundled kinds' tags as static elements, any other
 	through `svelte:element` (a void tag, a divider's `hr`, takes no body).
--->{#if suggestion}
+-->{#if suggestion()}
 	{@const Preview = edytor.suggestions.previewComponent}
-	{#if Preview}<Preview {suggestion} />{/if}
-{:else if tag === 'div'}
+	{#if Preview}<Preview suggestion={suggestion()!} />{/if}
+{:else if tag() === 'div'}
 	<div {...attributes} use:register>
-		{@render body?.(payload)}
+		{@render body()?.(payload)}
 	</div>
-{:else if tag === 'li'}
+{:else if tag() === 'li'}
 	<li {...attributes} use:register>
-		{@render body?.(payload)}
+		{@render body()?.(payload)}
 	</li>
-{:else if tag === 'details'}
+{:else if tag() === 'details'}
 	<details {...attributes} use:register>
-		{@render body?.(payload)}
+		{@render body()?.(payload)}
 	</details>
-{:else if tag === 'figure'}
+{:else if tag() === 'figure'}
 	<figure {...attributes} use:register>
-		{@render body?.(payload)}
+		{@render body()?.(payload)}
 	</figure>
-{:else if tag === 'hr'}
+{:else if tag() === 'hr'}
 	<hr {...attributes} use:register />
-{:else if tag && VOID_TAGS.has(tag)}
-	<svelte:element this={tag} {...attributes} use:register />
-{:else if tag}
-	<svelte:element this={tag} {...attributes} use:register>
-		{@render body?.(payload)}
+{:else if tag() && VOID_TAGS.has(tag()!)}
+	<svelte:element this={tag()} {...attributes} use:register />
+{:else if tag()}
+	<svelte:element this={tag()} {...attributes} use:register>
+		{@render body()?.(payload)}
 	</svelte:element>
 {/if}
 

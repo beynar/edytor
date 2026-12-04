@@ -1,5 +1,6 @@
 import type { Text } from '../text/text.svelte.js';
 import type { Block } from '../block/block.svelte.js';
+import { rect as boxOf } from '$lib/utils/dom.js';
 import { blockSelection } from '$lib/session/selection.js';
 import { toTrailingParagraph } from '$lib/session/navigation.js';
 import {
@@ -32,6 +33,7 @@ export type MarginPoint = Pick<
 export type MarginClaim = (event: MouseEvent) => boolean;
 
 export const createSelectionPointer = (selection: EdytorSelection) => {
+	const { edytor } = selection;
 	let dragStart = $state.raw<PointerTextPoint | null>(null);
 	let clickDown: { x: number; y: number; text: Text } | null = null;
 	let margin: MarginClaim | null = null;
@@ -40,17 +42,19 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 	let across = false;
 	let extending = false;
 
+	const hasMod = (e: MarginPoint) => e.shiftKey || e.altKey || e.metaKey || e.ctrlKey;
+	const isTouch = (e: MouseEvent) => (e as PointerEvent).pointerType === 'touch';
+	const targetNode = (e: Event) => (e.target instanceof Node ? e.target : null);
 	const below = (y: number) => {
-		const bottom = selection.edytor.root?.children.at(-1)?.node?.getBoundingClientRect().bottom;
-		return bottom !== undefined && y > bottom;
+		const n = edytor.root?.children.at(-1)?.node;
+		return !!n && y > boxOf(n).bottom;
 	};
 	const trailing = () => {
-		const { edytor } = selection;
 		edytor.expectInternalFocus(edytor.node);
 		toTrailingParagraph(edytor);
 	};
 	const pointAt = (clientX: number, clientY: number) => {
-		const at = caretAtPoint(selection.edytor.node?.ownerDocument ?? document, clientX, clientY);
+		const at = caretAtPoint(edytor.node?.ownerDocument ?? document, clientX, clientY);
 		const text = at && selection.getTextOfNode(at.node, at.offset);
 		return text ? { text, offset: offsetIn(text, at.node, at.offset), clientX, clientY } : null;
 	};
@@ -61,7 +65,7 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 		if (hit?.text === text) return hit.offset;
 		let best = 0;
 		let bestDist = Infinity;
-		const fb = text.node.getBoundingClientRect();
+		const fb = boxOf(text.node);
 		const range = doc.createRange();
 		for (let offset = 0; offset <= text.length; offset++) {
 			const [n, o] = domPointOf(text.node, offset);
@@ -81,7 +85,7 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 	};
 	const placeAt = (text: Text, x: number, y: number) =>
 		selection.selectText(text, offsetAt(text, x, y));
-	const ownPress = (event: Event) => ownsPress(selection.edytor.node, event);
+	const ownPress = (event: Event) => ownsPress(edytor.node, event);
 	const dragAcross = (dom: DomSelectionSnapshot | null) => {
 		if (!dom?.anchorNode || !dom.focusNode || dom.isCollapsed) return false;
 		const a = selection.getTextOfNode(dom.anchorNode, dom.anchorOffset)?.parent;
@@ -90,11 +94,11 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 		if (!blocks?.length) return false;
 		across = true;
 		selection.commit(blockSelection(blocks.map((b) => b.id)), 'dom');
-		selection.edytor.projector.observe();
+		edytor.projector.observe();
 		return true;
 	};
 	const dropped = () => {
-		const { node } = selection.edytor;
+		const { node } = edytor;
 		if (extending && !across) dragAcross(getDomSelectionSnapshot(node));
 		extending = false;
 		const wasAcross = across;
@@ -110,7 +114,7 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 	const closest = (target: Node | null, sel: string) =>
 		(target instanceof Element ? target : target?.parentElement)?.closest<HTMLElement>(sel) ?? null;
 	const chromeBlock = (node: Node | null) => {
-		const b = editableBoundary(node, selection.edytor.node);
+		const b = editableBoundary(node, edytor.node);
 		if (!b || b.editable) return null;
 		const el = b.element;
 		if (
@@ -123,14 +127,14 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 	};
 	const voidPress = (e: MouseEvent, block: Block) => {
 		if (e.button !== 0) return;
-		const { edytor, value } = selection;
+		const { value } = selection;
 		e.preventDefault();
 		claimed = true;
 		edytor.expectInternalFocus(edytor.node);
 		const target = e.target instanceof Element && e.target !== block.node ? e.target : null;
 		const line = target?.querySelector<HTMLElement>('[data-edytor-text]');
 		const text = line && selection.getTextOfNode(line);
-		const box = line?.getBoundingClientRect();
+		const box = line && boxOf(line);
 		if (text?.parent === block && box && e.clientY >= box.top && e.clientY <= box.bottom)
 			return placeAt(text, e.clientX, e.clientY);
 		const adding = (e.shiftKey || e.metaKey || e.ctrlKey) && value.kind === 'blocks';
@@ -158,16 +162,12 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 		},
 		hold: () => (held = true),
 		belowPress(e: MouseEvent): boolean {
-			const { edytor } = selection;
 			if (
 				!edytor.node ||
 				e.target !== edytor.node ||
 				e.button !== 0 ||
-				e.shiftKey ||
-				e.altKey ||
-				e.metaKey ||
-				e.ctrlKey ||
-				(e as PointerEvent).pointerType === 'touch' ||
+				hasMod(e) ||
+				isTouch(e) ||
 				!edytor.dispatcher.permits() ||
 				!below(e.clientY)
 			)
@@ -184,15 +184,8 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 		},
 		marginPress(e: MouseEvent): boolean {
 			claimed = false;
-			const host = selection.edytor.node;
-			if (
-				!margin ||
-				!host ||
-				e.target !== host ||
-				e.button !== 0 ||
-				(e as PointerEvent).pointerType === 'touch' ||
-				!margin(e)
-			)
+			const host = edytor.node;
+			if (!margin || !host || e.target !== host || e.button !== 0 || isTouch(e) || !margin(e))
 				return false;
 			claimed = true;
 			if (e.type === 'mousedown') e.preventDefault();
@@ -202,29 +195,27 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 			if (claimed && e.button === 0) e.preventDefault();
 		},
 		marginClick(at: MarginPoint) {
-			const { edytor } = selection;
 			const host = edytor.node;
-			if (!host || at.shiftKey || at.altKey || at.metaKey || at.ctrlKey) return;
+			if (!host || hasMod(at)) return;
 			if (below(at.clientY)) return void (edytor.dispatcher.permits() && trailing());
-			const box = host.getBoundingClientRect();
+			const box = boxOf(host);
 			const pt = pointAt(Math.min(Math.max(at.clientX, box.left + 1), box.right - 1), at.clientY);
 			if (!pt) return;
 			edytor.expectInternalFocus(host);
 			selection.selectText(pt.text, pt.offset);
 		},
 		chromePress(e: MouseEvent) {
-			const target = e.target instanceof Node ? e.target : null;
+			const target = targetNode(e);
 			const atomEl = closest(target, '[data-edytor-inline-block]');
-			const atom = atomEl && selection.edytor.surface.handleOf(atomEl, 'atom');
+			const atom = atomEl && edytor.surface.handleOf(atomEl, 'atom');
 			if (atom && atomEl) {
 				if (e.button !== 0) return;
 				e.preventDefault();
 				e.stopPropagation();
 				claimed = true;
-				const { edytor } = selection;
 				edytor.expectInternalFocus();
 				edytor.node?.focus();
-				const r = atomEl.getBoundingClientRect();
+				const r = boxOf(atomEl);
 				const content = atom.parent.content;
 				const i = content.indexOf(atom);
 				const [before, after] = [content[i - 1], content[i + 1]];
@@ -238,11 +229,11 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 				return;
 			}
 			const block = chromeBlock(target);
-			if (block && selection.edytor.facade.isVoid(block.id)) return voidPress(e, block);
+			if (block && edytor.facade.isVoid(block.id)) return voidPress(e, block);
 			const text = block?.firstText;
 			if (!text || isNativeInteractiveEvent(e)) return;
 			e.preventDefault();
-			selection.edytor.expectInternalFocus(selection.edytor.node);
+			edytor.expectInternalFocus(edytor.node);
 			selection.selectText(text, 0);
 		},
 		ownPress,
@@ -250,7 +241,7 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 			if (e.detail >= 3) {
 				clickDown = null;
 				if (ownPress(e)) return;
-				const node = e.target instanceof Node ? e.target : null;
+				const node = targetNode(e);
 				const block = selection.getBlockOfNode(node);
 				if (block?.definition.void && !isTextBoundSelectionPoint(node)) {
 					e.preventDefault();
@@ -275,12 +266,9 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 		placeAt,
 		capture(e: MouseEvent) {
 			if (e.button !== 0) return ((dragStart = null), (clickDown = null));
-			const textEl = closest(e.target instanceof Node ? e.target : null, '[data-edytor-text]');
-			const text = textEl && selection.edytor.surface.handleOf(textEl, 'text');
-			clickDown =
-				!e.shiftKey && (e as PointerEvent).pointerType !== 'touch' && text
-					? { x: e.clientX, y: e.clientY, text }
-					: null;
+			const textEl = closest(targetNode(e), '[data-edytor-text]');
+			const text = textEl && edytor.surface.handleOf(textEl, 'text');
+			clickDown = !e.shiftKey && !isTouch(e) && text ? { x: e.clientX, y: e.clientY, text } : null;
 			dragStart = pointAt(e.clientX, e.clientY);
 			across = false;
 			extending = e.shiftKey;
@@ -314,11 +302,7 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 		},
 		onSelectStart(e: Event) {
 			if (isNativeInteractiveEvent(e) || ownPress(e)) return;
-			if (
-				editableBoundary(e.target instanceof Node ? e.target : null, selection.edytor.node)
-					?.editable === false
-			)
-				e.preventDefault();
+			if (editableBoundary(targetNode(e), edytor.node)?.editable === false) e.preventDefault();
 		}
 	};
 };

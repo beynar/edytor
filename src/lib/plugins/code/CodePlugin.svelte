@@ -1,4 +1,5 @@
 <script module lang="ts">
+	import { SvelteMap } from 'svelte/reactivity';
 	import { codeForms } from '$lib/export/forms.js';
 	import './code.css';
 	import type { Plugin, MarkSnippetPayload, BlockSnippetPayload } from '$lib/plugins.js';
@@ -51,14 +52,23 @@
 			// header reads them from it.
 			if (edytor && !languageMenus.has(edytor))
 				languageMenus.set(edytor, createLanguageMenu(edytor, own));
-			const ownMenu = () => {
-				const menu = languageMenus.get(edytor);
-				return menu?.settings === own ? menu : undefined;
+			const byId = (id?: string | null) => (id ? edytor.idToBlock.get(id) : undefined);
+			const activeLine = () => {
+				const r = edytor.selection.textRange();
+				return r.startText?.parent.type === 'codeLine' ? r : null;
 			};
-			/** A line's language: its code block's (read through the cell: a pick re-renders it). */
+			const langs = new SvelteMap<string, string>();
+			/**
+			 * A line's language: tracks only the code block's language (never the
+			 * parent code block's `childIds`), so splitting or deleting one line
+			 * never re-tokenizes the other lines.
+			 */
 			const lineLanguage = (id: string) => {
-				const language = languageOf(edytor.idToBlock.get(id)?.parent?.data, own);
-				return own.languages.find((row) => row.id === language);
+				const parent = edytor.facade.parentOf(id);
+				const lang =
+					(parent ? langs.get(parent) : undefined) ??
+					languageOf(parent ? edytor.facade.blockDataOf(parent) : undefined, own);
+				return own.languages.find((row) => row.id === lang);
 			};
 			/**
 			 * The code lines a selection touches, when both its ends are lines of
@@ -111,69 +121,72 @@
 					);
 			};
 
+			const ownMenu = () => {
+				const menu = languageMenus.get(edytor);
+				return menu?.settings === own ? menu : undefined;
+			};
 			return {
+				onDocChange: (c) => {
+					for (const [id, m] of c.meta)
+						if (m.type === 'code') langs.set(id, languageOf(m.data, own));
+					for (const id of c.removed) langs.delete(id);
+					for (const [id, b] of c.added)
+						if (b.type === 'code' && langs.has(id)) langs.set(id, languageOf(b.data, own));
+				},
 				onEdytorAttached: ({ node }) => {
 					const menu = ownMenu();
 					const snippet = menu?.settings.menu;
 					return snippet && menu.panel.mount(node, snippet, menu, () => menu.open !== null);
 				},
 				hotkeys: {
-					// Alt+F10 at a caret in a code line: the keys go to its language button
-					// (as to a toolbar); Escape there gives them back.
 					'alt+f10': ({ prevent }) => {
 						const button = ownMenu()?.buttonAtCaret();
 						if (button) prevent(() => button.focus({ preventScroll: true }));
 					},
 					'mod+a': ({ prevent }) => {
-						// Select the code block's text; once it is (or when it has none), Select
-						// all takes the next step: the code block.
-						const { startText, endText, yStart, yEnd } = edytor.selection.textRange();
-						const startBlock = startText?.parent;
-						if (startBlock?.type !== 'codeLine' || edytor.selection.selectedBlocks.size) return;
-						const code = edytor.idToBlock.get(edytor.selection.projection.islandRoot ?? '');
+						const r = activeLine();
+						if (!r || edytor.selection.selectedBlocks.size) return;
+						const code = byId(edytor.selection.projection.islandRoot);
 						const [first, last] = [code?.firstEditableText, code?.lastEditableText];
-						if (!first || !last) return;
-						const whole =
-							startText === first && yStart === 0 && endText === last && yEnd === last.length;
-						if (!whole) prevent(() => edytor.selection.selectText(first, 0, last, last.length));
+						if (
+							first &&
+							last &&
+							!(
+								r.startText === first &&
+								r.yStart === 0 &&
+								r.endText === last &&
+								r.yEnd === last.length
+							)
+						)
+							prevent(() => edytor.selection.selectText(first, 0, last, last.length));
 					},
 					escape: () => {
-						// A completion (`end` suggestion) in a code line goes; the key goes on.
-						const { startText } = edytor.selection.textRange();
-						const startBlock = startText?.parent;
-						if (startBlock?.type === 'codeLine')
-							for (const ghost of edytor.suggestions.at(startBlock.id).end) ghost.discard();
+						const r = activeLine();
+						if (r) for (const g of edytor.suggestions.at(r.startText!.parent.id).end) g.discard();
 					},
 					tab: ({ prevent }) => {
-						const { startText, yStart } = edytor.selection.textRange();
-						const { isCollapsed } = edytor.selection.projection;
-						const startBlock = startText?.parent;
-						if (startText?.parent.type !== 'codeLine') return;
-						// Tab accepts a completion in a code line (its caret ends it), else indents.
-						const ghost = startBlock && edytor.suggestions.at(startBlock.id).end.at(-1);
+						const r = activeLine();
+						if (!r) return;
+						const t = r.startText!;
+						const ghost = edytor.suggestions.at(t.parent.id).end.at(-1);
 						if (ghost) return prevent(() => ghost.accept());
-						if (isCollapsed) {
+						if (edytor.selection.projection.isCollapsed)
 							return prevent(() => {
-								edytor.insertText(startText.parent.id, startText.segStart + yStart, '\t');
-								edytor.selection.selectText(startText, yStart + 1);
+								edytor.insertText(t.parent.id, t.segStart + r.yStart, '\t');
+								edytor.selection.selectText(t, r.yStart + 1);
 							});
-						}
 						if (touchedLines()) prevent(() => indent(1));
 					},
 					'shift+tab': ({ prevent }) => {
 						if (touchedLines()) prevent(() => indent(-1));
 					},
 					'shift+enter': ({ prevent }) => {
-						// Always a new line, in the empty last line too (where Enter leaves the block).
-						const { startText } = edytor.selection.textRange();
-						const { isCollapsed } = edytor.selection.projection;
-						const line = startText?.parent;
-						if (line?.type !== 'codeLine') return;
-						if (isCollapsed && line.isEmpty) {
+						const r = activeLine();
+						if (!r) return;
+						const line = r.startText!.parent;
+						if (edytor.selection.projection.isCollapsed && line.isEmpty) {
 							const next = () =>
-								edytor.idToBlock.get(
-									edytor.insertBlocks(siblingSlot(line), [{ type: 'codeLine' }]).ids[0] ?? ''
-								);
+								byId(edytor.insertBlocks(siblingSlot(line), [{ type: 'codeLine' }]).ids[0]);
 							return prevent(() => edytor.dispatcher.caretIn(next()?.firstText, 0));
 						}
 						prevent(() => runIntent(edytor, 'insertParagraph'));

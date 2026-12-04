@@ -4,13 +4,7 @@ import type { Plugin } from '$lib/plugins.js';
 import { takeKeys } from '$lib/events/onFocus.js';
 import { imageAlignOf, imageAltOf, type ImageAlign } from './image.js';
 import { imageControls, type ImageControls } from './controls.svelte.js';
-import {
-	identify,
-	keepFocus,
-	onPressOutside,
-	virtualAnchor,
-	type ChromeAnchor
-} from '../chrome.js';
+import { elAnchor, identify, keepFocus, onPressOutside, type ChromeAnchor } from '../chrome.js';
 import { all, listen } from '$lib/utils/listen.js';
 import { keysOf } from '../list.svelte.js';
 
@@ -61,10 +55,7 @@ const createImageToolbar = (
 	return {
 		controls,
 		snippet,
-		anchor: virtualAnchor(
-			() => image()?.getBoundingClientRect(),
-			() => image()
-		),
+		anchor: elAnchor(image),
 		get box() {
 			return controls.box;
 		},

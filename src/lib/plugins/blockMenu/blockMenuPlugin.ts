@@ -1,4 +1,5 @@
 import type { Plugin } from '$lib/plugins.js';
+import { rect as boxOf } from '$lib/utils/dom.js';
 import { handleMenuEvents, mountChrome } from '../chrome.js';
 import { getSelectedBlocksInDocumentOrder } from '$lib/selection/replaceSelection.js';
 import {
@@ -29,9 +30,9 @@ export const createBlockMenuPlugin =
 			const anchor = controller.anchor;
 			if (!controller.isOpen) return;
 			if (!anchor?.isConnected) return close;
-			const rect = anchor.getBoundingClientRect();
+			const r = boxOf(anchor);
 			const height = host.ownerDocument.defaultView?.innerHeight ?? Infinity;
-			if (rect.bottom < 0 || rect.top > height) return close;
+			if (r.bottom < 0 || r.top > height) return close;
 		};
 
 		return {

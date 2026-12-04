@@ -1,7 +1,7 @@
 import type { Snippet } from 'svelte';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import { onPress } from '$lib/events/onFocus.js';
-import { mountChrome, virtualAnchor } from './chrome.js';
+import { elAnchor, mountChrome } from './chrome.js';
 
 export const createAnchored = (
 	edytor: Edytor,
@@ -14,10 +14,7 @@ export const createAnchored = (
 		if (at instanceof Node && !host?.contains(at) && !element()?.contains(at)) dismiss();
 	};
 	return {
-		anchor: virtualAnchor(
-			() => element()?.getBoundingClientRect(),
-			() => element()
-		),
+		anchor: elAnchor(element),
 		blurred: (e: FocusEvent) =>
 			outside(e.relatedTarget, (e.currentTarget as Element | null)?.closest(sel)),
 		mount: <T>(

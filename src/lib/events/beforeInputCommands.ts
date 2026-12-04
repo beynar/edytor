@@ -15,7 +15,7 @@ import { insertionMarks } from '$lib/session/editing/text.js';
 import { id, vetoable } from '$lib/utils.js';
 import type { Block } from '$lib/block/block.svelte.js';
 import { siblingSlot } from '$lib/session/handles.js';
-import type { OpResult, Plan, Prepared } from '$lib/crdt/edytor-doc.js';
+import type { OpResult, Plan } from '$lib/crdt/edytor-doc.js';
 import type { SplitTail } from '$lib/crdt/placement/model.js';
 import { REFUSED } from '$lib/crdt/doc/plan.js';
 import { offsetIn } from '$lib/selection/selection.utils.js';
@@ -45,6 +45,8 @@ const nextLine = (b: Block): JSONBlock =>
 		: { type: b.edytor.defaultChild(b.parent!) };
 /** The block an operation answered first (inserted, split off), once written. */
 const blockOf = (edytor: Edytor, res: OpResult) => edytor.idToBlock.get(res.ids[0] ?? '');
+const insertOne = (edytor: Edytor, slot: Parameters<Edytor['insertBlocks']>[0], block: JSONBlock) =>
+	blockOf(edytor, edytor.insertBlocks(slot, [block]))?.firstText;
 
 /**
  * Type `value` at the insertion target (the selection it replaces removed
@@ -78,10 +80,7 @@ const editSelectedBlocks = (edytor: Edytor) => {
 	else
 		caretAt(
 			edytor,
-			blockOf(
-				edytor,
-				edytor.insertBlocks(siblingSlot(last), [{ type: edytor.defaultChild(last.parent!) }])
-			)?.firstText,
+			insertOne(edytor, siblingSlot(last), { type: edytor.defaultChild(last.parent!) }),
 			0
 		);
 	return true;
@@ -202,30 +201,35 @@ const insertPayload = async (edytor: Edytor, snapshot: Attempt) => {
 const splitHeader = (block: Block, text: Text, index: number, open: boolean | undefined) => {
 	const { edytor } = block;
 	const inside = open !== false;
-	const tail: SplitTail = inside
-		? { type: edytor.defaultChild(block), data: {} }
-		: { type: block.type, data: freshData(block) };
 	const args: [string, number, string, SplitTail] = [
 		block.id,
 		text.segStart + index,
 		id('b'),
-		tail
+		inside
+			? { type: edytor.defaultChild(block), data: {} }
+			: { type: block.type, data: freshData(block) }
 	];
-	const prepare = ([bid, off, born, t]: typeof args): Prepared => {
-		const { facade } = edytor;
-		const split = facade.prepare.splitBlock(bid, off, born, t);
-		const step = 'writes' in split ? split.writes[0] : undefined;
-		if (step?.op !== 'splitBlock') return REFUSED;
-		if (!inside) return facade.compose({ ...(split as Plan), writes: [step] });
-		const slot = facade.prepare.insertBlocks({ parent: bid, index: 0 }, [
-			{ id: born, type: t?.type ?? facade.defaultChild(bid) }
-		]);
-		const first = 'writes' in slot ? slot.writes[0] : undefined;
-		return first?.op === 'insertBlocks'
-			? facade.compose({ ...(split as Plan), writes: [{ ...step, parent: bid, index: 0 }] })
-			: REFUSED;
-	};
-	return blockOf(edytor, edytor.dispatcher.plan('splitBlock', args, prepare, block));
+	return blockOf(
+		edytor,
+		edytor.dispatcher.plan(
+			'splitBlock',
+			args,
+			([bid, off, born, t]) => {
+				const { facade } = edytor;
+				const split = facade.prepare.splitBlock(bid, off, born, t);
+				const step = 'writes' in split ? split.writes[0] : undefined;
+				if (step?.op !== 'splitBlock') return REFUSED;
+				if (!inside) return facade.compose({ ...(split as Plan), writes: [step] });
+				const slot = facade.prepare.insertBlocks({ parent: bid, index: 0 }, [
+					{ id: born, type: t?.type ?? facade.defaultChild(bid) }
+				]);
+				return 'writes' in slot && slot.writes[0]?.op === 'insertBlocks'
+					? facade.compose({ ...(split as Plan), writes: [{ ...step, parent: bid, index: 0 }] })
+					: REFUSED;
+			},
+			block
+		)
+	);
 };
 
 const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
@@ -252,11 +256,11 @@ const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
 		current.index === island.children.length - 1
 	) {
 		edytor.deleteBlock(current.id);
-		const after = blockOf(
+		return caretAt(
 			edytor,
-			edytor.insertBlocks(siblingSlot(island), [{ type: edytor.defaultChild(island.parent) }])
+			insertOne(edytor, siblingSlot(island), { type: edytor.defaultChild(island.parent) }),
+			0
 		);
-		return caretAt(edytor, after?.firstText, 0);
 	}
 	const item = Boolean(current.list);
 	if ((continues || item) && isAtEndOfBlock && isAtStartOfBlock && !current.hasChildren) {
@@ -273,13 +277,17 @@ const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
 	const header = current.definition.container && (current.hasChildren || bodyShows(current));
 	if (isAtEndOfBlock) {
 		if (header) {
-			const opened =
+			return caretAt(
+				edytor,
 				open === false
-					? edytor.insertBlocks(siblingSlot(current), [sibling])
-					: edytor.insertBlocks({ parent: current.id, index: 0 }, [
+					? insertOne(edytor, siblingSlot(current), sibling)
+					: insertOne(
+							edytor,
+							{ parent: current.id, index: 0 },
 							{ type: edytor.defaultChild(current) }
-						]);
-			return caretAt(edytor, blockOf(edytor, opened)?.firstText, 0);
+						),
+				0
+			);
 		}
 		if (current.hasChildren && current.hasContent) {
 			const data = continues ? freshData(current) : cloneJson(current.data);
@@ -295,7 +303,7 @@ const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
 				0
 			);
 		}
-		const text = blockOf(edytor, edytor.insertBlocks(siblingSlot(current), [sibling]))?.firstText;
+		const text = insertOne(edytor, siblingSlot(current), sibling);
 		return caretAt(edytor, text, text?.length ?? 0);
 	}
 	if (isAtStartOfBlock) {

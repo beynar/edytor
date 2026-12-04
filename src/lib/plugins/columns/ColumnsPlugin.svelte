@@ -135,13 +135,14 @@
 		const plugin: Plugin = (edytor) => {
 			installLocalLayout(edytor.document);
 			const resize = createColumnResize(edytor, options.minWidth ?? 0.1);
+			const forms = columnsForms();
 			return {
 				commands: [2, 3, 4, 5].map((n) => layoutCommand(edytor, n)),
 				// The layout holding the caret shows its bands (the keyboard's way to them).
 				onSelectionChange: () => edytor.overlay.invalidate(),
 				// The resize bands: in the overlay, for the layout under the pointer.
-				onEdytorAttached: ({ node }) => {
-					const off = all(
+				onEdytorAttached: ({ node }) =>
+					all(
 						// The overlay (a band, a handle in a gap) keeps the bands while the pointer is on
 						// it; a block drag owns the pointer: no strip takes it meanwhile.
 						hoverChrome(
@@ -166,17 +167,15 @@
 							6,
 							resize.measure
 						)
-					);
-					return off;
-				},
+					),
 				blocks: {
 					columns: {
-						...columnsForms().columns,
+						...forms.columns,
 						snippet: columns,
 						element: { tag: 'div', attributes: { 'data-edytor-columns': '' } }
 					},
 					column: {
-						...columnsForms().column,
+						...forms.column,
 						snippet: column,
 						// Its weight as shown: a resize drag's preview (this view only), else `data.width`.
 						element: (data, id) => ({

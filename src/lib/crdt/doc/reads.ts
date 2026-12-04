@@ -57,7 +57,10 @@ export const docReads = (c: DocBase) => {
 	};
 
 	const blockTypeOf = (id: BlockId): string | undefined => {
-		const t = runsView.displayType(id) ?? blockNodeOf(doc, id)?.getAttr(TYPE);
+		const raw = view().blocks.get(id)?.type;
+		const t =
+			runsView.displayType(id) ??
+			(raw && raw !== 'unknown' ? raw : blockNodeOf(doc, id)?.getAttr(TYPE));
 		return typeof t === 'string' ? t : undefined;
 	};
 
@@ -80,22 +83,33 @@ export const docReads = (c: DocBase) => {
 	const childrenIds = (parent: BlockId | null): BlockId[] =>
 		(view().kids.get(parent) ?? []).map((k) => k.id);
 
-	const blockJSON = (id: BlockId): JSONBlock => {
-		const type = blockTypeOf(id);
-		if (DEV && type === undefined && blockNodeOf(doc, id) !== null && !holdsPending(doc))
+	const blockJSONIn = (v: ModelView, id: BlockId): JSONBlock => {
+		const rec = v.blocks.get(id);
+		const raw = rec?.type;
+		const type =
+			runsView.displayType(id) ??
+			(raw && raw !== 'unknown' ? raw : blockNodeOf(doc, id)?.getAttr(TYPE));
+		if (DEV && typeof type !== 'string' && blockNodeOf(doc, id) !== null && !holdsPending(doc))
 			throw new Error(`[edytor-doc] block ${id} has no type`);
 		const content = runsView.contentJSON(id) as JSONBlock['content'] & unknown[];
-		const children = childrenIds(id);
+		const kids = v.kids.get(id);
+		const data = rec ? (rec.data != null ? cloneJsonSafe(rec.data) : {}) : (blockDataOf(id) ?? {});
 		return {
-			type: type ?? '',
+			type: typeof type === 'string' ? type : '',
 			id,
-			data: (blockDataOf(id) ?? {}) as JSONBlock['data'],
+			data: data as JSONBlock['data'],
 			...(content.length && { content }),
-			...(children.length && { children: children.map(blockJSON) })
+			...(kids?.length && { children: kids.map((k) => blockJSONIn(v, k.id)) })
 		};
 	};
+	const blockJSON = (id: BlockId): JSONBlock => blockJSONIn(view(), id);
 
 	const positionOf = (id: BlockId): Destination | null => modelPositionOf(doc, id);
+	const parentOf = (id: BlockId): BlockId | null => {
+		const v = view();
+		const slots = (v as { slots?: ReadonlyMap<BlockId, { parent: BlockId | null }> }).slots;
+		return slots ? (slots.get(id)?.parent ?? null) : (positionInView(v, id)?.parent ?? null);
+	};
 
 	const pathOf = (id: BlockId): number[] | null => {
 		const v = view();
@@ -133,7 +147,7 @@ export const docReads = (c: DocBase) => {
 		return slot.parent === DEAD ? pl : (slot as { parent: BlockId | null; rank: string });
 	};
 
-	const rp = rolePreds(roles, blockTypeOf, positionOf, ancestorsOf, childrenIds);
+	const rp = rolePreds(roles, blockTypeOf, parentOf, ancestorsOf, childrenIds);
 	const { isIsland, isTable, isTableRow } = rp;
 	const islandOf = (id: BlockId, v: ModelView = view()): BlockId | null =>
 		ancestorsOf(id, v).find(isIsland) ?? null;

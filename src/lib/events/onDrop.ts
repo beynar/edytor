@@ -120,49 +120,34 @@ export const preventUnsupportedDrop = (e: DragEvent, edytor: Edytor) => {
 	const types = typesOf(dt);
 	const over = e.type === 'dragover';
 	const stop = () => (e.preventDefault(), e.stopPropagation());
+	const blocked = types.includes(EDYTOR_BLOCK_DRAG_MIME);
+	const host = fromHost(root);
+	const own = ownsEvent(root, e);
+	const ctrl = isNativeInteractiveControl(e.target);
 	const drag = textDragOf(edytor);
-	if (drag !== undefined && !types.includes(EDYTOR_BLOCK_DRAG_MIME) && fromHost(root)) {
+	if (drag !== undefined && !blocked && host) {
 		const takes =
-			!edytor.readonly &&
-			edytor.dispatcher.permits() &&
-			!edytor.isComposing &&
-			!ownsEvent(root, e) &&
-			!isNativeInteractiveControl(e.target);
-		if (over) {
-			if (!takes) return;
-			stop();
-			if (dt) dt.dropEffect = e.altKey ? 'copy' : 'move';
-			return;
-		}
-		stop();
+			!edytor.readonly && edytor.dispatcher.permits() && !edytor.isComposing && !own && !ctrl;
+		if (!over) stop();
 		if (!takes) return;
+		if (over) return (stop(), dt && (dt.dropEffect = e.altKey ? 'copy' : 'move'));
 		drag.copy = e.altKey;
 		drag.dropping = true;
 		return insertFromDrop(edytor, root, e);
 	}
-
 	const files = types.includes('Files');
 	const drop = files ? viewUploads(edytor)?.drop : undefined;
-	const accepted =
-		!types.includes(EDYTOR_BLOCK_DRAG_MIME) &&
-		!fromHost(root) &&
-		types.some((t) => ACCEPTED.includes(t));
+	const accepted = !blocked && !host && types.some((t) => ACCEPTED.includes(t));
+	const noFiles = files && (edytor.readonly || !drop);
 	if (over) {
 		if (!accepted) return;
 		stop();
-		if (dt) dt.dropEffect = files && (edytor.readonly || !drop) ? 'none' : 'copy';
+		if (dt) dt.dropEffect = noFiles ? 'none' : 'copy';
 		return;
 	}
 	const placed = drop?.take() ?? null;
-	const own = ownsEvent(root, e);
 	if (accepted && !files && own) return;
 	stop();
-	if (
-		!accepted ||
-		(files && (edytor.readonly || !drop)) ||
-		own ||
-		isNativeInteractiveControl(e.target)
-	)
-		return;
-	if (!edytor.isComposing) return insertFromDrop(edytor, root, e, placed);
+	if (!accepted || noFiles || own || ctrl || edytor.isComposing) return;
+	return insertFromDrop(edytor, root, e, placed);
 };

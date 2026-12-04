@@ -148,20 +148,21 @@
 					placeholder: options.placeholder,
 					error: options.error
 				});
-			const owns = () => equationViews.get(edytor)?.renderer === renderer;
+			const viewOf = () => equationViews.get(edytor);
+			const owns = () => viewOf()?.renderer === renderer;
+			const kw = ['math', 'tex', 'latex', 'katex', 'formula'];
 			return withRulesAndTriggers(
 				edytor,
 				{
 					onEdytorAttached: ({ node }) => {
-						const view = equationViews.get(edytor);
+						const view = viewOf();
 						if (!view || !owns()) return;
 						const { editor } = view;
 						const { panel } = options;
 						return panel && editor.panel.mount(node, panel, editor, () => editor.target !== null);
 					},
-					// A block equation this view just created empty (a slash pick, Turn into) opens its editor.
 					onAfterOperation: (change) => {
-						const view = equationViews.get(edytor);
+						const view = viewOf();
 						if (!view || !owns() || edytor.dispatcher.last?.status !== 'applied') return;
 						const ids =
 							change.operation === 'setBlock'
@@ -181,7 +182,7 @@
 						enter: ({ prevent }) => {
 							const target = selectedEquation(edytor);
 							if (target && edytor.dispatcher.permits())
-								prevent(() => equationViews.get(edytor)?.editor.open(target));
+								prevent(() => viewOf()?.editor.open(target));
 						}
 					},
 					commands: [
@@ -189,14 +190,7 @@
 							id: 'equation.inline',
 							label: labels.inline,
 							icon: '√x',
-							keywords: keywordsOf(edytor, 'equation.inline', [
-								'math',
-								'tex',
-								'latex',
-								'katex',
-								'formula',
-								'inline'
-							]),
+							keywords: keywordsOf(edytor, 'equation.inline', [...kw, 'inline']),
 							group: 'Inline',
 							isEnabled: (view) => textBlock(view) !== null,
 							run: () => insertInline(edytor)
@@ -211,14 +205,7 @@
 								{
 									label: labels.block,
 									icon: '√x',
-									keywords: keywordsOf(edytor, 'block.equation', [
-										'math',
-										'tex',
-										'latex',
-										'katex',
-										'formula',
-										'equation'
-									]),
+									keywords: keywordsOf(edytor, 'block.equation', [...kw, 'equation']),
 									group: 'Advanced blocks'
 								}
 							]

@@ -7,7 +7,7 @@ import type { SerializableContent } from '$lib/utils/json.js';
 import { convertToKind, holdsNothing } from '$lib/kinds.js';
 import { pastedLink } from '../richtext/richTextOperations.js';
 import { safeWebUrl } from './media.js';
-import { mountChrome, onPressOutside, virtualAnchor, type ChromeAnchor } from '../chrome.js';
+import { elAnchor, mountChrome, onPressOutside, type ChromeAnchor } from '../chrome.js';
 import { inPage, listHotkeys, listPopup, optionAttachment } from '../list.svelte.js';
 
 export type UrlPasteOffer = {
@@ -145,10 +145,7 @@ const createUrlPasteController = (edytor: Edytor): UrlPasteController => {
 		},
 		option: (i: number): Attachment<HTMLElement> =>
 			optionAttachment(rowId(i), 'option', i === index),
-		anchor: virtualAnchor(
-			() => line()?.getBoundingClientRect(),
-			() => line()
-		),
+		anchor: elAnchor(line),
 		claimMenu: (m: Snippet<[UrlPasteController]> | undefined) => {
 			menu ??= m;
 		},

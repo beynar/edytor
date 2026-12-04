@@ -1,4 +1,5 @@
 import { DEV } from 'esm-env';
+import { SvelteMap } from 'svelte/reactivity';
 import type { Component } from 'svelte';
 import type { BlockId, DocAnchor, OpResult } from '../crdt/index.js';
 import type { Flow, FlowLine, FlowTarget } from '../crdt/flow.js';
@@ -6,7 +7,6 @@ import type { Prepared } from '../crdt/edytor-doc.js';
 import { REFUSED } from '../crdt/doc/plan.js';
 import type { SuggestedChange } from '../crdt/doc/suggest.js';
 import type { Edytor } from '../edytor.svelte.js';
-import { textToBlocks } from '../clipboard/textBlocks.js';
 import { selectedMembers, viewOf } from '../selection/visibility.js';
 import { project, textSelection } from './selection.js';
 import { cloneJson, jsonBlockToSpec, type JSONBlock } from '../utils/json.js';
@@ -71,6 +71,12 @@ const place = (): Place => ({
 });
 const NONE: SuggestionsAt = Object.freeze(place());
 /** The block positions, in the order a position names its side. */
+const BLANK = /\r?\n[ \t]*(?:\r?\n[ \t]*)+/;
+const plainBlocks = (text: string, type: string): JSONBlock[] =>
+	text
+		.split(BLANK)
+		.filter((p) => p.trim())
+		.map((p) => ({ type, content: [{ text: p }] }));
 const SIDES = ['after', 'before', 'inside', 'end'] as const;
 /** The side and block a block position names (none: a `replace`). */
 const sideOf = (at: ResolvedAt) => {
@@ -146,7 +152,7 @@ export const createSuggestion = (
 					? cloneJson(next)
 					: 'end' in at
 						? [{ type: kind, content: [{ text: next }] }]
-						: textToBlocks(next, { markdown: false, type: kind });
+						: plainBlocks(next, kind);
 			layer.revision++;
 		},
 		append(text: string) {
@@ -158,7 +164,7 @@ export const createSuggestion = (
 			const plain = tail && !('type' in tail) && !tail.marks ? tail.text : null;
 			if (plain !== null) items.pop();
 			const [head, ...rest] = (
-				'end' in at ? [(plain ?? '') + text] : ((plain ?? '') + text).split(/\n[ \t]*(?:\n[ \t]*)+/)
+				'end' in at ? [(plain ?? '') + text] : ((plain ?? '') + text).split(BLANK)
 			) as [string, ...string[]];
 			blocks.push({ ...last, content: [...items, { text: head }] });
 			for (const part of rest) blocks.push({ type: kind, content: [{ text: part }] });
@@ -272,34 +278,60 @@ export const createSuggestions = (edytor: Edytor): Suggestions => {
 		const ids = blocksOf(at);
 		return ids.length > 0 && ids.every((id) => edytor.facade.isVisibleBlock(id));
 	};
-	const places = $derived.by(() => {
-		const map = new Map<BlockId, Place>();
-		if (!list.length) return map;
-		void edytor.valueRevision;
-		const at = (id: BlockId) => getOr(map, id, place);
-		for (const s of list) {
-			const where = s.at;
-			const named = sideOf(where);
-			if (named) {
-				at(named[1])[named[0]].push(s);
-				if (named[0] === 'end' && s.content.length > 1) at(named[1]).after.push(s);
-			} else if ('replace' in where) {
-				const ids = blocksOf(where);
-				if (Array.isArray(where.replace)) {
-					const inPlace = ids.every((id) => edytor.idToBlock.get(id)?.isEmpty);
-					for (const id of ids) Object.assign(at(id), { replaced: true, inPlace });
+	const placeMap = new SvelteMap<BlockId, Place>();
+	const parentMap = new SvelteMap<BlockId | null, number>();
+	const samePlace = (a: Place, b: Place) =>
+		a.replaced === b.replaced &&
+		a.inPlace === b.inPlace &&
+		(['before', 'after', 'end', 'inside'] as const).every(
+			(k) => a[k].length === b[k].length && a[k].every((s, i) => s === b[k][i])
+		);
+
+	const syncPlaces = () => {
+		const next = new Map<BlockId, Place>();
+		const nextParents = new Set<BlockId | null>();
+		if (list.length) {
+			const at = (id: BlockId) => getOr(next, id, place);
+			for (const s of list) {
+				const where = s.at;
+				const named = sideOf(where);
+				if (named) {
+					const p = at(named[1]);
+					p[named[0]].push(s);
+					if (named[0] === 'end' && s.content.length > 1) p.after.push(s);
+				} else if ('replace' in where) {
+					const ids = blocksOf(where);
+					if (Array.isArray(where.replace)) {
+						const inPlace = ids.every((id) => edytor.idToBlock.get(id)?.isEmpty);
+						for (const id of ids) Object.assign(at(id), { replaced: true, inPlace });
+					}
+					const last = ids.toSorted(edytor.facade.compare).at(-1);
+					if (last) at(last).after.push(s);
 				}
-				const last = ids.toSorted(edytor.facade.compare).at(-1);
-				if (last) at(last).after.push(s);
+			}
+			for (const [id, p] of next) {
+				if (p.before.length || p.after.length) nextParents.add(edytor.facade.parentOf(id) ?? null);
+				if (p.inside.length) nextParents.add(id);
 			}
 		}
-		return map;
-	});
+		for (const id of placeMap.keys()) if (!next.has(id)) placeMap.delete(id);
+		for (const [id, p] of next) {
+			const prev = placeMap.get(id);
+			if (!prev || !samePlace(prev, p)) placeMap.set(id, p);
+		}
+		for (const pid of parentMap.keys()) if (!nextParents.has(pid)) parentMap.delete(pid);
+		for (const pid of nextParents) if (!parentMap.has(pid)) parentMap.set(pid, 1);
+	};
+
+	const bump = () => {
+		syncPlaces();
+		revision++;
+	};
 
 	const drop = (s: Suggestion) => {
 		if (!list.includes(s)) return;
 		list = list.filter((x) => x !== s);
-		revision++;
+		bump();
 	};
 	const resolve = (at: SuggestionAt): ResolvedAt => {
 		const fail = (why: string): never => {
@@ -324,13 +356,14 @@ export const createSuggestions = (edytor: Edytor): Suggestions => {
 			fail(DEV ? `block "${resolved.inside}" holds no children` : '');
 		return resolved;
 	};
-	const at = (id: BlockId) => places.get(id) ?? NONE;
+	const at = (id: BlockId) => placeMap.get(id) ?? NONE;
 	const api: Suggestions = {
 		edytor,
 		get revision() {
 			return revision;
 		},
 		set revision(v: number) {
+			syncPlaces();
 			revision = v;
 		},
 		shared: undefined,
@@ -361,31 +394,31 @@ export const createSuggestions = (edytor: Edytor): Suggestions => {
 			);
 			list = [...list.filter((x) => x.id !== s.id), s];
 			if (content !== undefined) s.update(content);
-			revision++;
+			bump();
 			return s;
 		},
 		clear() {
 			list = [];
-			revision++;
+			bump();
 		},
 		prune() {
 			if (!list.length) return;
 			const kept = list.filter((s) => alive(s.at));
 			if (kept.length !== list.length) {
 				list = kept;
-				revision++;
-			}
+				bump();
+			} else syncPlaces();
 		},
 		at,
 		around(ids, parent) {
-			if (!places.size) return ids;
+			if (!parentMap.has(parent ?? null)) return ids;
 			const flow: (BlockId | Suggestion)[] = [];
 			for (const id of ids) {
-				const p = places.get(id);
+				const p = placeMap.get(id);
 				if (p) flow.push(...p.before, id, ...p.after);
 				else flow.push(id);
 			}
-			if (parent !== undefined) flow.push(...(places.get(parent)?.inside ?? []));
+			if (parent !== undefined) flow.push(...(placeMap.get(parent)?.inside ?? []));
 			return flow;
 		},
 		accept(s) {

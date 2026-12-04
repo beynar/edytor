@@ -44,7 +44,7 @@
 	}: { edytor: Edytor; name: string; z: number; ranges: () => MarkedRange[] } = $props();
 
 	let rects: (RemoteSelectionRect & { current?: boolean; attr?: string; color?: string })[] =
-		$state([]);
+		$state.raw([]);
 
 	onMount(() =>
 		edytor.overlay.add((origin) => {

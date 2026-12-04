@@ -97,10 +97,8 @@ const adoptDeclared = (edytor: Edytor, a: Attempt, d: StaticRange) => {
 	const r = createDomRange(d.startContainer);
 	const dir = dirOf(a.reported);
 	if (dir && a.isCollapsed) {
-		r.setStart(
-			dir === 'back' ? d.endContainer : d.startContainer,
-			dir === 'back' ? d.endOffset : d.startOffset
-		);
+		const back = dir === 'back';
+		r.setStart(back ? d.endContainer : d.startContainer, back ? d.endOffset : d.startOffset);
 		r.collapse(true);
 	} else {
 		r.setStart(d.startContainer, d.startOffset);
@@ -148,17 +146,18 @@ const isForeignHistory = (edytor: Edytor) => {
  * also has its caret restored.
  */
 const nativeOf = (edytor: Edytor, a: Attempt): Expect | null | [Drift, number] => {
-	const { inputType: type, startText: text, cancelable, isCollapsed } = a;
+	const { inputType: type, startText: text, cancelable, isCollapsed, projection: p } = a;
+	const { selectedBlocks, selectedInlineBlock } = edytor.selection;
 	const kind = kindOf(type);
 	const plain = !a.hasDataTransferTextPayload;
-	const local =
-		!edytor.selection.selectedBlocks.size &&
-		!!text &&
-		text === a.endText &&
-		!a.projection.isTextSpanning &&
-		!a.projection.isBlockSpanning;
 	const change = (after: string | null = null): Expect => ({ kind: 'change', host: text!, after });
-	if (local) {
+	if (
+		!selectedBlocks.size &&
+		text &&
+		text === a.endText &&
+		!p.isTextSpanning &&
+		!p.isBlockSpanning
+	) {
 		if (
 			isCollapsed &&
 			!cancelable &&
@@ -170,22 +169,14 @@ const nativeOf = (edytor: Edytor, a: Attempt): Expect | null | [Drift, number] =
 			return change(before.slice(0, a.yStart) + a.data + before.slice(a.yStart));
 		}
 		if (isCollapsed && plain && type === 'insertReplacementText') return change();
-		if (
-			plain &&
-			!a.data &&
-			/^insert(Transpose|FromYank)$/.test(type) &&
-			!edytor.selection.selectedInlineBlock.size
-		)
+		if (plain && !a.data && /^insert(Transpose|FromYank)$/.test(type) && !selectedInlineBlock.size)
 			return change();
 		if (
 			!cancelable &&
 			!a.isStructuralKeyFallback &&
 			/^deleteContent(Back|For)ward$/.test(type) &&
 			!isTrailingSoftBreakBackward(a) &&
-			!(
-				isCollapsed &&
-				(dirOf(type) === 'back' ? a.projection.isAtStartOfText : a.projection.isAtEndOfText)
-			)
+			!(isCollapsed && (dirOf(type) === 'back' ? p.isAtStartOfText : p.isAtEndOfText))
 		)
 			return change();
 	}
@@ -244,17 +235,17 @@ const occur = (
 	offered: string | null,
 	reuse?: Attempt
 ) => {
-	const { event, declared } = occ;
+	const { event, declared, inputType, cancelable } = occ;
 	const { attempts, dispatcher, composition, selection } = edytor;
-	const intent = intentOf(occ.inputType, occ.data ?? null, key?.inputType);
+	const intent = intentOf(inputType, occ.data ?? null, key?.inputType);
 	if (kindOf(intent) !== 'composition') composition.occurred(intent);
 	const drop = () => reuse && attempts.close(reuse);
 	if (targetless(edytor, intent)) {
 		drop();
-		dispatcher.record({ operation: occ.inputType, status: 'refused' });
+		dispatcher.record({ operation: inputType, status: 'refused' });
 		edytor.projector.parked();
-		if (occ.cancelable || !event) return event?.preventDefault();
-		if (kindOf(occ.inputType) === 'composition') return;
+		if (cancelable || !event) return event?.preventDefault();
+		if (kindOf(inputType) === 'composition') return;
 		const a = attempts.admit(attemptOf(edytor, occ, key?.inputType), 'model');
 		a.phase = 'failed';
 		return attempts.drift(a, 'refresh', REPAIR_MS);
@@ -339,24 +330,22 @@ export const admitKeyAttempt = (edytor: Edytor, inputType: string, data?: string
 
 export async function onBeforeInput(this: Edytor, event: InputEvent) {
 	const [key, offered] = keyed(this);
-	const { inputType } = event;
+	const { inputType, data, dataTransfer, cancelable } = event;
+	const { attempts, selection, node } = this;
 	const kind = kindOf(inputType);
-	const ran = this.attempts.ran;
-	this.attempts.ran = null;
+	const ran = attempts.ran;
+	attempts.ran = null;
 	if (ran === inputType) return event.preventDefault();
-	if (inputType === 'deleteByDrag' && event.isTrusted) {
-		event.preventDefault();
-		return this.selection.pointer.release();
-	}
+	if (inputType === 'deleteByDrag' && event.isTrusted)
+		return (event.preventDefault(), selection.pointer.release());
 	if (
-		ownsEvent(this.node, event) ||
+		ownsEvent(node, event) ||
 		(isNativeInteractiveEvent(event) &&
-			!this.selection.selectedBlocks.size &&
-			!this.selection.selectedInlineBlock.size)
+			!selection.selectedBlocks.size &&
+			!selection.selectedInlineBlock.size)
 	)
-		return this.attempts.clear((a) => a.owner === 'browser');
+		return attempts.clear((a) => a.owner === 'browser');
 	const declared = event.getTargetRanges?.()[0] ?? null;
-	const { node } = this;
 	if (
 		declared &&
 		!(node?.contains(declared.startContainer) && node.contains(declared.endContainer))
@@ -365,17 +354,5 @@ export async function onBeforeInput(this: Edytor, event: InputEvent) {
 	if (kind === 'history' && isForeignHistory(this)) return;
 	if (this.isComposing && (kind === 'history' || kind === 'payload'))
 		return kind === 'history' ? event.preventDefault() : undefined;
-	return occur(
-		this,
-		{
-			inputType,
-			data: event.data,
-			dataTransfer: event.dataTransfer,
-			declared,
-			cancelable: event.cancelable,
-			event
-		},
-		key,
-		offered
-	);
+	return occur(this, { inputType, data, dataTransfer, declared, cancelable, event }, key, offered);
 }

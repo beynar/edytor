@@ -34,9 +34,11 @@ export const sourceMathml = (tex: string, display: boolean): string => {
  */
 export const parseEquation = (element: HTMLElement, display: boolean): EquationData | undefined => {
 	const own = element.localName === 'math';
+	const cls = element.className;
 	const wrapper =
-		element.classList.contains('katex') ||
-		element.classList.contains('katex-display') ||
+		(typeof cls === 'string' &&
+			cls.includes('katex') &&
+			(element.classList.contains('katex') || element.classList.contains('katex-display'))) ||
 		element.hasAttribute('data-edytor-equation');
 	if (!own && !wrapper) return undefined;
 	const math = own ? element : element.querySelector('math');

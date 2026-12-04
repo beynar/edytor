@@ -3,6 +3,8 @@
  * snapshot of it: its endpoints as plain values and its ranges, a
  * multi-range selection (Firefox) read as its bounding range.
  */
+import { rect, styleOf } from '$lib/utils/dom.js';
+
 type Root = ShadowRoot & { getSelection?: () => Selection | null };
 
 const ownerOf = (node?: Node | null): Document | null =>
@@ -53,20 +55,39 @@ export const caretAtPoint = (doc: Document, x: number, y: number) => {
 /** A range in `node`'s document (a node always has one). */
 export const createDomRange = (node: Node): Range => ownerOf(node)!.createRange();
 
-export const createDomSelectionSnapshotFromRange = (range: Range): DomSelectionSnapshot => ({
-	anchorNode: range.startContainer,
-	anchorOffset: range.startOffset,
-	focusNode: range.endContainer,
-	focusOffset: range.endOffset,
-	isCollapsed: range.collapsed,
-	rangeCount: 1,
-	getRangeAt: () => range
+const snap = (
+	anchorNode: Node | null,
+	anchorOffset: number,
+	focusNode: Node | null,
+	focusOffset: number,
+	isCollapsed: boolean,
+	rangeCount: number,
+	getRangeAt: (i: number) => Range
+): DomSelectionSnapshot => ({
+	anchorNode,
+	anchorOffset,
+	focusNode,
+	focusOffset,
+	isCollapsed,
+	rangeCount,
+	getRangeAt
 });
 
-const rangeOf = (sc: Node, so: number, ec: Node, eo: number) => {
-	const r = createDomRange(sc);
-	r.setStart(sc, so);
-	r.setEnd(ec, eo);
+export const createDomSelectionSnapshotFromRange = (range: Range): DomSelectionSnapshot =>
+	snap(
+		range.startContainer,
+		range.startOffset,
+		range.endContainer,
+		range.endOffset,
+		range.collapsed,
+		1,
+		() => range
+	);
+
+const rangeOf = (a: StaticRange, b: StaticRange = a) => {
+	const r = createDomRange(a.startContainer);
+	r.setStart(a.startContainer, a.startOffset);
+	r.setEnd(b.endContainer, b.endOffset);
 	return r;
 };
 
@@ -84,21 +105,21 @@ const snapshotOf = (sel: Selection, container?: Node | null): DomSelectionSnapsh
 			if (r.compareBoundaryPoints(0, first) < 0) first = r;
 			if (r.compareBoundaryPoints(2, last) > 0) last = r;
 		}
-		const b = rangeOf(first.startContainer, first.startOffset, last.endContainer, last.endOffset);
+		const b = rangeOf(first, last);
 		sel.removeAllRanges();
 		sel.addRange(b);
 		return createDomSelectionSnapshotFromRange(b);
 	}
 	const { anchorNode, anchorOffset, focusNode, focusOffset, rangeCount } = sel;
-	return {
+	return snap(
 		anchorNode,
 		anchorOffset,
 		focusNode,
 		focusOffset,
-		isCollapsed: anchorNode === focusNode && anchorOffset === focusOffset,
+		anchorNode === focusNode && anchorOffset === focusOffset,
 		rangeCount,
-		getRangeAt: (i) => sel.getRangeAt(i)
-	};
+		(i) => sel.getRangeAt(i)
+	);
 };
 
 /**
@@ -120,37 +141,27 @@ const snapshotOf = (sel: Selection, container?: Node | null): DomSelectionSnapsh
  */
 export const scrollCaretIntoView = (root: Element | null | undefined) => {
 	const sel = root && getDomSelection(root);
-	const focusNode = sel?.focusNode;
-	if (!sel || !focusNode || !sel.rangeCount || !root.contains(focusNode) || !focusIn(root)) return;
-	const el = focusNode instanceof Element ? focusNode : focusNode.parentElement;
-	if (!el) return;
-	const caret = createDomRange(focusNode);
-	const max =
-		focusNode instanceof Element ? focusNode.childNodes.length : (focusNode.nodeValue?.length ?? 0);
-	caret.setStart(focusNode, Math.min(sel.focusOffset, max));
+	const fn = sel?.focusNode;
+	const el = fn instanceof Element ? fn : fn?.parentElement;
+	if (!el || !root || !sel!.rangeCount || !root.contains(fn!) || !focusIn(root)) return;
+	const caret = createDomRange(fn!);
+	const max = fn instanceof Element ? fn.childNodes.length : (fn!.nodeValue?.length ?? 0);
+	caret.setStart(fn!, Math.min(sel!.focusOffset, max));
 	caret.collapse(true);
-	const rect = caret.getBoundingClientRect?.();
-	const box = rect && (rect.top || rect.bottom) ? rect : el.getBoundingClientRect();
-	const clips = (r: { top: number; bottom: number; left: number; right: number }) =>
-		box.top < r.top || box.bottom > r.bottom || box.left < r.left || box.right > r.right;
+	const r = caret.getBoundingClientRect?.();
+	const box = r && (r.top || r.bottom) ? r : rect(el);
+	const clips = (top: number, left: number, bottom: number, right: number) =>
+		box.top < top || box.bottom > bottom || box.left < left || box.right > right;
 	const doc = el.ownerDocument;
 	const view = doc.defaultView;
 	const { clientWidth, clientHeight } = doc.documentElement;
-	let clipped = clips({
-		top: 0,
-		left: 0,
-		bottom: view?.innerHeight ?? clientHeight,
-		right: view?.innerWidth ?? clientWidth
-	});
-	for (
-		let a = el.parentElement;
-		!clipped && view?.getComputedStyle && a && a !== doc.documentElement;
-		a = a.parentElement
-	) {
-		const { overflow, overflowX, overflowY } = view.getComputedStyle(a);
-		clipped =
-			/(auto|scroll|hidden)/.test(`${overflow} ${overflowX} ${overflowY}`) &&
-			clips(a.getBoundingClientRect());
+	let clipped = clips(0, 0, view?.innerHeight ?? clientHeight, view?.innerWidth ?? clientWidth);
+	for (let a = el.parentElement; !clipped && a && a !== doc.documentElement; a = a.parentElement) {
+		const s = styleOf(a);
+		if (s && /(auto|scroll|hidden)/.test(s.overflow + s.overflowX + s.overflowY)) {
+			const b = rect(a);
+			clipped = clips(b.top, b.left, b.bottom, b.right);
+		}
 	}
 	if (clipped) el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 };
@@ -163,9 +174,7 @@ export const getDomSelectionSnapshot = (node?: Node | null): DomSelectionSnapsho
 		if (own?.anchorNode) return snapshotOf(own, node);
 		const [c] = sel?.getComposedRanges?.({ shadowRoots: [root] }) ?? [];
 		if (c && root.contains(c.startContainer) && root.contains(c.endContainer))
-			return createDomSelectionSnapshotFromRange(
-				rangeOf(c.startContainer, c.startOffset, c.endContainer, c.endOffset)
-			);
+			return createDomSelectionSnapshotFromRange(rangeOf(c));
 	}
 	return sel && snapshotOf(sel, node);
 };

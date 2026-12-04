@@ -50,25 +50,12 @@ export const lineKind = (line: string): (Omit<JSONBlock, 'content'> & { text: st
 	return null;
 };
 
-export const hasBlockMarkdown = (text: string): boolean =>
-	text.split(/\r?\n/).some((raw) => {
-		const l = raw.trim();
-		return l.startsWith('```') || RULE.test(l) || lineKind(l) !== null;
-	});
-
-export const textToBlocks = (
-	text: string,
-	{ markdown = true, type = 'paragraph' }: TextToBlocksOptions = {}
-): JSONBlock[] => {
-	if (!markdown)
-		return text
-			.split(/\r?\n[ \t]*(?:\r?\n[ \t]*)+/)
-			.filter((p) => p.trim())
-			.map((p) => ({ type, content: [{ text: p }] }));
+const parseMarkdown = (text: string, type: string): { blocks: JSONBlock[]; matched: boolean } => {
 	const out: JSONBlock[] = [];
 	const levels: JSONBlock[] = [];
 	let paragraph: string[] | null = null;
 	let code: JSONBlock | null = null;
+	let matched = false;
 	const close = () => {
 		if (paragraph) out.push({ type, content: runs(paragraph.join(' ')) });
 		paragraph = null;
@@ -84,11 +71,13 @@ export const textToBlocks = (
 		const kind = line && lineKind(line);
 		if (!kind) levels.length = 0;
 		if (line.startsWith('```'))
-			(close(), out.push((code = { type: 'code', content: [], children: [] })));
+			((matched = true), close(), out.push((code = { type: 'code', content: [], children: [] })));
 		else if (!line) close();
-		else if (RULE.test(line)) (close(), out.push({ type: 'divider', content: [] }));
+		else if (RULE.test(line))
+			((matched = true), close(), out.push({ type: 'divider', content: [] }));
 		else if (!kind) (paragraph ??= []).push(line);
 		else {
+			matched = true;
 			close();
 			const { text: body, ...rest } = kind;
 			const block: JSONBlock = { ...rest, content: runs(body) };
@@ -102,21 +91,27 @@ export const textToBlocks = (
 		}
 	}
 	close();
-	return out;
+	return { blocks: out, matched };
 };
 
-/**
- * A pasted `text/plain` as markdown (`paste.markdown`): `null` unless a line
- * holds block markdown (`hasBlockMarkdown`), else the blocks it reads as
- * (`textToBlocks`). A kind the view does not register is a paragraph of its
- * text, its children after it (a divider is dropped); without a paragraph
- * kind, nothing converts.
- */
+export const textToBlocks = (
+	text: string,
+	{ markdown = true, type = 'paragraph' }: TextToBlocksOptions = {}
+): JSONBlock[] =>
+	!markdown
+		? text
+				.split(/\r?\n[ \t]*(?:\r?\n[ \t]*)+/)
+				.filter((p) => p.trim())
+				.map((p) => ({ type, content: [{ text: p }] }))
+		: parseMarkdown(text, type).blocks;
+
 export const flowOfMarkdown = (
 	edytor: { blocks: ReadonlyMap<string, unknown> },
 	text: string
 ): Flow | null => {
-	if (!edytor.blocks.has('paragraph') || !hasBlockMarkdown(text)) return null;
+	if (!edytor.blocks.has('paragraph')) return null;
+	const parsed = parseMarkdown(text, 'paragraph');
+	if (!parsed.matched) return null;
 	const known = (block: JSONBlock): JSONBlock[] => {
 		const children = (block.children ?? []).flatMap(known);
 		if (edytor.blocks.has(block.type))
@@ -127,6 +122,6 @@ export const flowOfMarkdown = (
 				: [{ type: 'paragraph', content: block.content ?? [] }];
 		return [...own, ...children];
 	};
-	const blocks = textToBlocks(text).flatMap(known);
+	const blocks = parsed.blocks.flatMap(known);
 	return blocks.length ? { lines: blocks.map((block) => jsonBlockToSpec(block, true)) } : null;
 };

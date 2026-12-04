@@ -22,17 +22,16 @@ import type { EngineApi, EngineDoc } from '../engine-api.js';
 import { insertBlock, insertBlocks, restoreBlocks, type BlockSpec } from '../placement/model.js';
 import type { BlockAttributionApi } from '../attribution/block.js';
 import type { JsonObj } from './types.js';
-import { hash32, setDocRand } from '../rand.js';
+import { hash32, randOf, setDocRand } from '../rand.js';
 import { keepingReplaced } from '../incarnations.js';
-import { asEngineDoc, asYDoc } from '../structs.js';
+import { asEngineDoc, asYDoc, clientsOf, queuedTransactions } from '../structs.js';
 import { DOC_DATA_ROOT, SCHEMA } from '../schema.js';
 import { dataWrites, isObject, writeData } from '../data.js';
 import {
 	canonKey,
-	jsonBlockToSpec,
 	sanitizeSpec,
+	sanitizeSpecWith,
 	sanitizeWireJson,
-	sanitizeWireString,
 	type JSONBlock
 } from '../../utils/json.js';
 import { isInitialized, META_KEY, registryEmpty, SCHEMA_NAME, SCHEMA_VERSION } from './gate.js';
@@ -98,26 +97,45 @@ export const bindSeed = (Y: EngineApi, BA: BlockAttributionApi) => {
 		});
 	};
 
-	/**
-	 * The deterministic seed update — see the module header.
-	 * Every seeded block also gets an EMPTY `b/` record (no authorship) so
-	 * later contributor adds land on one shared node.
-	 */
-	const seedUpdate = (
-		value: JSONBlock[],
+	const writeSeed = (target: EngineDoc, writer: number, specs: BlockSpec[], own?: JsonObj) => {
+		let rank = writer; // ranks from the rand seam, seeded by the hash (LCG)
+		const prevRand = randOf(target);
+		setDocRand(target, () => (rank = (Math.imul(rank, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+		const records = (spec: BlockSpec): void => {
+			BA.ensureRecord(target, spec.id);
+			spec.children?.forEach(records);
+		};
+		try {
+			stamp(target);
+			if (!insertBlocks(target, { parent: null, index: Number.MAX_SAFE_INTEGER }, specs)) {
+				console.error(
+					'[edytor-doc] initial content refused by bulk insert; retrying per-spec (duplicate block ids are skipped)'
+				);
+				for (const spec of specs)
+					insertBlock(target, { parent: null, index: Number.MAX_SAFE_INTEGER }, spec);
+			}
+			specs.forEach(records);
+			writeData(target.get(DOC_DATA_ROOT), dataWrites(own));
+		} finally {
+			setDocRand(target, prevRand);
+		}
+	};
+
+	/** Apply the deterministic seed of `value` with the non-local {@link SEED_ORIGIN}. */
+	const seed = (
+		doc: EngineDoc,
+		value: JSONBlock[] = [],
 		defaultType = 'paragraph',
 		data?: JsonObj
-	): Uint8Array => {
-		const blocks: JSONBlock[] = JSON.parse(
-			canonKey(value.length > 0 ? value : [{ type: defaultType }])
-		);
+	): void => {
+		const ck = canonKey(value.length > 0 ? value : [{ type: defaultType }]);
+		const blocks: JSONBlock[] = JSON.parse(ck);
 		// The document's data joins the hash only when it has some (seeds without it keep their
 		// writer), in the canonical form too: the build writes its leaves in that key order.
-		const own =
-			isObject(data) && Object.keys(data).length > 0
-				? (JSON.parse(canonKey(sanitizeWireJson(data))) as JsonObj)
-				: undefined;
-		const hashed = own === undefined ? blocks : { data: own, blocks };
+		const ownCk =
+			isObject(data) && Object.keys(data).length > 0 ? canonKey(sanitizeWireJson(data)) : undefined;
+		const own = ownCk !== undefined ? (JSON.parse(ownCk) as JsonObj) : undefined;
+		const hashedStr = ownCk === undefined ? ck : `{"data":${ownCk},"blocks":${ck}}`;
 		// The writer lives in a low band, [1, 2^26): a registry race is won by
 		// the larger client id and live replicas draw uint53 ids, so a seed
 		// sharing a block id with live content loses to it but for a
@@ -125,35 +143,38 @@ export const bindSeed = (Y: EngineApi, BA: BlockAttributionApi) => {
 		// writer at ~2^-26. The band moved from the full 32 bits: an id-less
 		// template seeded late into a document seeded by an older build
 		// mints new ids and shows twice, once.
-		const writer =
-			hash32(`yjs-v14/${SCHEMA_NAME}@${SCHEMA_VERSION}:${JSON.stringify(hashed)}`) >>> 6 || 1;
+		const writer = hash32(`yjs-v14/${SCHEMA_NAME}@${SCHEMA_VERSION}:${hashedStr}`) >>> 6 || 1;
 		let n = 0;
 		const mint = (prefix: string) => `${prefix}${writer.toString(36)}.${n++}`;
-		const specs = blocks.map((block) => jsonBlockToSpec(block, false, mint));
+		const specs = blocks.map((block) => sanitizeSpecWith(block, mint));
+		const yDoc = asYDoc(doc);
+		if (
+			clientsOf(doc).size === 0 &&
+			queuedTransactions(doc).length === 0 &&
+			yDoc.clientID !== writer
+		) {
+			const prev = yDoc.clientID;
+			Y.transact(
+				yDoc,
+				() => {
+					yDoc.clientID = writer;
+					try {
+						writeSeed(doc, writer, specs, own);
+					} finally {
+						yDoc.clientID = prev;
+					}
+				},
+				SEED_ORIGIN,
+				false
+			);
+			return;
+		}
 		const raw = keepingReplaced(new Y.Doc());
 		raw.clientID = writer;
 		const scratch = asEngineDoc(raw);
-		let rank = writer; // ranks from the rand seam, seeded by the hash (LCG)
-		setDocRand(scratch, () => (rank = (Math.imul(rank, 1664525) + 1013904223) >>> 0) / 2 ** 32);
-		init(scratch, { content: specs });
-		const records = (spec: BlockSpec): void => {
-			BA.ensureRecord(scratch, sanitizeWireString(spec.id));
-			spec.children?.forEach(records);
-		};
-		scratch.transact(() => {
-			specs.forEach(records);
-			writeData(scratch.get(DOC_DATA_ROOT), dataWrites(own));
-		});
-		return Y.encodeStateAsUpdate(raw);
+		scratch.transact(() => writeSeed(scratch, writer, specs, own));
+		Y.applyUpdate(yDoc, Y.encodeStateAsUpdate(raw), SEED_ORIGIN);
 	};
-
-	/** Apply the deterministic seed of `value` with the non-local {@link SEED_ORIGIN}. */
-	const seed = (
-		doc: EngineDoc,
-		value: JSONBlock[] = [],
-		defaultType?: string,
-		data?: JsonObj
-	): void => Y.applyUpdate(asYDoc(doc), seedUpdate(value, defaultType, data), SEED_ORIGIN);
 
 	return { init, seed };
 };

@@ -218,6 +218,7 @@ export const createAttempts = (closed: () => void = () => {}) => {
 		clearTimeout(a._t);
 		if (queue.includes(a)) a._t = setTimeout(() => close(a), ms);
 	};
+	const isDrift = (a: Attempt) => a.expect?.kind === 'drift';
 	const api = {
 		last: null as Attempt | null,
 		ran: undefined as string | null | undefined,
@@ -225,8 +226,7 @@ export const createAttempts = (closed: () => void = () => {}) => {
 			for (const live of [...queue]) if (owner === 'model' || live.owner === 'browser') close(live);
 			Object.assign(a, { owner, expect });
 			queue.push(a);
-			api.last = a;
-			return a;
+			return (api.last = a);
 		},
 		drift(a: Attempt, mode: Drift, ms: number) {
 			a.expect = { kind: 'drift', mode, input: true, caret: null };
@@ -247,29 +247,24 @@ export const createAttempts = (closed: () => void = () => {}) => {
 		},
 		inputOf(inputType: string) {
 			return (
-				queue.findLast(({ expect, reported }) =>
-					expect?.kind === 'drift'
-						? expect.input
-						: expect?.kind === 'change' && compatible(inputType, reported)
+				queue.findLast((a) =>
+					isDrift(a)
+						? (a.expect as { input: boolean }).input
+						: a.expect?.kind === 'change' && compatible(inputType, a.reported)
 				) ?? null
 			);
 		},
-		drifting(host: Text) {
-			return queue.some((a) => a.expect?.kind === 'drift' && a.startText === host);
-		},
+		drifting: (host: Text) => queue.some((a) => isDrift(a) && a.startText === host),
 		caret(text: Text, offset: number) {
-			const e = queue.findLast((a) => a.expect?.kind === 'drift')?.expect;
+			const e = queue.findLast(isDrift)?.expect;
 			if (e?.kind === 'drift') e.caret = { text, offset };
 		},
-		on(host: Text) {
-			return (
-				queue.findLast(
-					(a) => a.expect?.kind === 'change' && a.expect.host === host && a.phase === 'open'
-				) ?? null
-			);
-		},
+		on: (host: Text) =>
+			queue.findLast(
+				(a) => a.expect?.kind === 'change' && a.expect.host === host && a.phase === 'open'
+			) ?? null,
 		get busy() {
-			return queue.some((a) => a.expect?.kind === 'drift');
+			return queue.some(isDrift);
 		}
 	};
 	return api;

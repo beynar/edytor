@@ -3,9 +3,10 @@ import type { SelectionValue } from '$lib/session/selection.js';
 import { blockSelection, noSelection } from '$lib/session/selection.js';
 import type { MarginPoint } from '$lib/selection/pointer.svelte.js';
 import { takeKeys } from '$lib/events/onFocus.js';
-import { rect as boxOf, stopEv, styleOf } from '$lib/utils/dom.js';
+import { scrollAncestors } from '$lib/dnd/core.js';
+import { rect as boxOf, stopEv } from '$lib/utils/dom.js';
 import { sameItems } from '$lib/utils/json.js';
-import { marqueeBlocks, type MarqueeRect } from './marquee.js';
+import { marqueeBlocks } from './marquee.js';
 
 const EDGE = 48;
 const SPEED = 24;
@@ -27,19 +28,8 @@ type Press = {
 	listening: AbortController;
 };
 
-const scrollerOf = (node: HTMLElement): Element | null => {
-	const { body, documentElement } = node.ownerDocument;
-	for (
-		let at = node.parentElement;
-		at && at !== body && at !== documentElement;
-		at = at.parentElement
-	) {
-		const s = styleOf(at);
-		if (s && /auto|scroll|overlay/.test(s.overflowY) && at.scrollHeight > at.clientHeight)
-			return at;
-	}
-	return null;
-};
+const scrollerOf = (node: HTMLElement): Element | null =>
+	scrollAncestors(node.parentElement, 'y').find((el) => el.scrollHeight > el.clientHeight) ?? null;
 
 export const createMarqueeController = (edytor: Edytor, threshold: number) => {
 	let boxRect = $state.raw<DOMRectReadOnly | null>(null);
@@ -78,25 +68,21 @@ export const createMarqueeController = (edytor: Edytor, threshold: number) => {
 		const node = edytor.node;
 		if (!p || !node) return;
 		const box = boxOf(node);
-		const [x, y] = [box.left + p.x, box.top + p.y];
+		const x = box.left + p.x;
+		const y = box.top + p.y;
 		const { x: px, y: py } = pointer;
-		const area: MarqueeRect = {
-			left: Math.min(x, px),
-			top: Math.min(y, py),
-			right: Math.max(x, px, Math.min(x, px) + 1),
-			bottom: Math.max(y, py, Math.min(y, py) + 1)
-		};
+		const left = Math.min(x, px);
+		const top = Math.min(y, py);
+		const w = Math.max(1, Math.abs(px - x));
+		const h = Math.max(1, Math.abs(py - y));
 		const base = new Set(p.base);
 		const next = [
 			...p.base,
-			...marqueeBlocks(edytor, area).flatMap((b) => (base.has(b.id) ? [] : [b.id]))
+			...marqueeBlocks(edytor, { left, top, right: left + w, bottom: top + h }).flatMap((b) =>
+				base.has(b.id) ? [] : [b.id]
+			)
 		];
-		boxRect = new DOMRectReadOnly(
-			area.left,
-			area.top,
-			area.right - area.left,
-			area.bottom - area.top
-		);
+		boxRect = new DOMRectReadOnly(left, top, w, h);
 		if (!sameItems(next, ids)) {
 			ids = next;
 			edytor.selection.select(next.length ? blockSelection(next) : noSelection);
@@ -104,29 +90,25 @@ export const createMarqueeController = (edytor: Edytor, threshold: number) => {
 		edytor.overlay.invalidate();
 	};
 
-	const step = (): { scroller: Element | null; by: number } | null => {
-		const view = edytor.node?.ownerDocument.defaultView;
-		if (!view) return null;
+	const step = (view: Window): number => {
 		const box = scroller && boxOf(scroller);
 		const top = Math.max(box?.top ?? 0, 0);
 		const bottom = Math.min(box?.bottom ?? view.innerHeight, view.innerHeight);
 		const y = pointer.y;
 		const near = (d: number) => Math.ceil(SPEED * Math.min(1, (EDGE - d) / EDGE));
-		const by = y < top + EDGE ? -near(y - top) : y > bottom - EDGE ? near(bottom - y) : 0;
-		return by ? { scroller, by } : null;
+		return y < top + EDGE ? -near(y - top) : y > bottom - EDGE ? near(bottom - y) : 0;
 	};
 
 	const autoScroll = () => {
 		const view = edytor.node?.ownerDocument.defaultView;
-		if (frame !== null || !active || !view?.requestAnimationFrame || !step()) return;
+		if (frame !== null || !active || !view?.requestAnimationFrame || !step(view)) return;
 		frame = view.requestAnimationFrame(() => {
 			frame = null;
-			const s = step();
-			if (!s || !active) return;
-			const target = s.scroller ?? view.document.scrollingElement;
+			const by = active ? step(view) : 0;
+			const target = by ? (scroller ?? view.document.scrollingElement) : null;
 			if (!target) return;
 			const before = target.scrollTop;
-			target.scrollTop += s.by;
+			target.scrollTop += by;
 			if (target.scrollTop === before) return;
 			update();
 			autoScroll();

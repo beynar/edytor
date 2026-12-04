@@ -56,9 +56,10 @@ export type BlockMenuColor = {
 const colorRows = (labels: BlockMenuLabels): BlockMenuColor[] =>
 	(['color', 'background'] as const).flatMap((field) =>
 		[null, ...BLOCK_COLORS].map((value) => {
-			const name = labels.colors[value ?? 'default'] ?? value ?? 'default';
+			const key = value ?? 'default';
+			const name = labels.colors[key] ?? key;
 			return {
-				id: `${field}.${value ?? 'default'}`,
+				id: `${field}.${key}`,
 				label: field === 'color' ? labels.colorText(name) : labels.colorBackground(name),
 				field,
 				value
@@ -108,26 +109,28 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 	);
 
 	const liveOf = (bs: Block[]) => bs.flatMap((b) => edytor.idToBlock.get(b.id) ?? []);
+	const selIds = (bs: Block[]) => edytor.selection.select(blockSelection(bs.map((b) => b.id)));
 	const focus = () => takeKeys(edytor);
 	const caret = (b: Block | null | undefined) => {
 		const text = b && shownText(b, 'first');
 		if (text || !b?.isInTree) edytor.dispatcher.caretIn(text, 0);
-		else edytor.selection.select(blockSelection([b.id]));
+		else selIds([b]);
 		focus();
 	};
 	const restore = (bs: Block[]) => {
 		const live = liveOf(bs);
 		if (live.length > 1) {
-			edytor.selection.select(blockSelection(live.map((b) => b.id)));
+			selIds(live);
 			focus();
 		} else if (live[0]?.node?.isConnected) caret(live[0]);
 	};
 
-	const menuId = () => edytor.popups.idOf('block-menu');
-	const flyoutId = () => edytor.popups.idOf('block-menu-flyout');
+	const pid = (s = '') => edytor.popups.idOf(`block-menu${s}`);
+	const menuId = () => pid();
+	const flyoutId = () => pid('-flyout');
 	const rowId = (row: BlockMenuAction | KindRow | BlockMenuColor, isFlyout = false) =>
-		edytor.popups.idOf(
-			`block-menu-${isFlyout ? 'flyout-' : ''}${'field' in row ? 'color-' : 'value' in row ? 'kind-' : ''}${row.id}`
+		pid(
+			`-${isFlyout ? 'flyout-' : ''}${'field' in row ? 'color-' : 'value' in row ? 'kind-' : ''}${row.id}`
 		);
 
 	const members = () => selectedMembers(edytor, blocks);
@@ -147,12 +150,15 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 	const flyoutRows = (): Array<KindRow | BlockMenuColor> =>
 		flyout === 'color' ? colors : flyout === 'turn' ? kinds() : [];
 
+	const reset = (b: Block | null = null, bs: Block[] = [], a: HTMLElement | null = null) => {
+		block = b;
+		blocks = bs;
+		anchor = a;
+		flyout = false;
+	};
 	const close = (restoreCaret = true) => {
 		const prev = blocks;
-		block = null;
-		blocks = [];
-		anchor = null;
-		flyout = false;
+		reset();
 		if (restoreCaret) restore(prev);
 	};
 
@@ -182,7 +188,7 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 		close(false);
 		setBlockColor(edytor, painted, row.field, row.value);
 		const live = liveOf(prev);
-		if (live.length) edytor.selection.select(blockSelection(live.map((b) => b.id)));
+		if (live.length) selIds(live);
 		focus();
 	};
 
@@ -336,9 +342,7 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 		const color = row && 'field' in row;
 		const on = color ? isCurrentColor(row) : checked;
 		return optionAttachment(
-			row
-				? rowId(row, isFlyout)
-				: edytor.popups.idOf(`block-menu-${isFlyout ? 'flyout-' : ''}${i}`),
+			row ? rowId(row, isFlyout) : pid(`-${isFlyout ? 'flyout-' : ''}${i}`),
 			color ? 'menuitemradio' : on === undefined ? 'menuitem' : 'menuitemcheckbox',
 			(isFlyout ? flyoutIndex : index) === i,
 			{
@@ -448,13 +452,9 @@ export const createBlockMenuController = (edytor: Edytor, options: BlockMenuOpti
 		},
 		open(b: Block, a: HTMLElement) {
 			const selected = getSelectedBlocksInDocumentOrder(edytor);
-			blocks = selected.length > 1 && selected.includes(b) ? selected : [b];
-			block = b;
-			anchor = a;
+			reset(b, selected.length > 1 && selected.includes(b) ? selected : [b], a);
 			query = '';
-			index = 0;
-			flyout = false;
-			flyoutIndex = 0;
+			index = flyoutIndex = 0;
 		},
 		close,
 		move,

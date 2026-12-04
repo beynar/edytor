@@ -101,11 +101,6 @@
 	let {
 		plugins: userPlugins,
 		defaultPlugins = true,
-		class: className,
-		'aria-label': ariaLabel,
-		'aria-labelledby': ariaLabelledby,
-		'aria-describedby': ariaDescribedby,
-		id,
 		edytor = $bindable(),
 		// Aliased so the DOM `document` global keeps working in this scope.
 		document: edytorDocument,
@@ -123,13 +118,7 @@
 		onDocChange,
 		onSelectionChange,
 		labels,
-		translate = 'no',
-		spellcheck = true,
-		autocorrect = 'off',
-		autocomplete = 'off',
-		autocapitalize,
-		inputmode,
-		enterkeyhint
+		...rest
 	}: EdytorProps & {
 		/** Internal: `CollaborativeEdytorSession` hands ownership of its created document to the view. */
 		ownDocument?: boolean;
@@ -217,32 +206,26 @@
 	<!-- `selectstart`, fired before a drag-selection begins, keeps one from starting on
 	non-editable chrome (a press there is the press's: `events/onFocus.ts`). -->
 	<div
-		class={className}
 		use:edytor.attach
 		onselectstart={edytor.selection.pointer.onSelectStart}
 		{...{
-			spellcheck,
-			autocorrect,
-			autocomplete,
-			autocapitalize,
-			inputmode: blocks ? 'none' : inputmode,
-			enterkeyhint
+			...rest,
+			translate: rest.translate ?? 'no',
+			spellcheck: rest.spellcheck ?? true,
+			autocorrect: rest.autocorrect ?? 'off',
+			autocomplete: rest.autocomplete ?? 'off',
+			...(blocks && { inputmode: 'none' })
 		} as Record<string, unknown>}
 		data-edytor=""
 		data-edytor-selection={blocks ? 'blocks' : undefined}
 		contenteditable={!readonly}
 		role="textbox"
-		{id}
-		aria-label={ariaLabel}
-		aria-labelledby={ariaLabelledby}
-		aria-describedby={ariaDescribedby}
 		aria-multiline="true"
 		aria-readonly={readonly ? 'true' : 'false'}
 		aria-controls={popup?.id}
 		aria-haspopup={popup?.haspopup}
 		aria-activedescendant={popup?.active}
 		aria-keyshortcuts={popup?.keys}
-		{translate}
 	>
 		{#each edytor.suggestions.around(edytor.cells?.rootIds ?? []) as kid (kid)}<Block
 				{kid}
@@ -257,20 +240,7 @@
 {:else if snapshot}
 	<!-- The room's JSON, read-only, while this view's document hydrates. -->
 	<div data-edytor-snapshot style="display: contents">
-		<Snapshot
-			{...{
-				value: snapshot,
-				readonly: true,
-				plugins: userPlugins,
-				defaultPlugins,
-				class: className,
-				labels,
-				'aria-label': ariaLabel,
-				'aria-labelledby': ariaLabelledby,
-				'aria-describedby': ariaDescribedby,
-				id
-			}}
-		/>
+		<Snapshot {...rest} value={snapshot} readonly plugins={userPlugins} {defaultPlugins} {labels} />
 	</div>
 {/if}
 

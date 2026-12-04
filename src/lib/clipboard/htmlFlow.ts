@@ -49,7 +49,7 @@ const GENERIC = /^(div|span)$/;
 
 const sizeOf = (img: HTMLElement, side: 'width' | 'height') => {
 	const m = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/.exec(
-		img.getAttribute(side) ?? img.style.getPropertyValue(side)
+		img.getAttribute(side) ?? (img.hasAttribute('style') ? img.style.getPropertyValue(side) : '')
 	);
 	return m ? +m[1]! : undefined;
 };
@@ -111,8 +111,11 @@ export const linesOfHtml = (
 	if (!html || html.length > 8 * 1024 * 1024 || !parser) return null;
 	const { blocks, marks } = kinds;
 	const atoms = kinds.inlineBlocks;
+	const EMPTY_MARKS: Values = {};
 	const byTag = new Map<string, Claim>();
+	const blockParsers: [string, BlockForms][] = [];
 	for (const [type, kind] of blocks) {
+		if (kind.parse) blockParsers.push([type, kind]);
 		if (!kind.presets?.length || (kind.void && kind.parse)) continue;
 		for (const { data = {} } of kind.presets) {
 			const tag = tagOf(type, kind, data);
@@ -123,14 +126,16 @@ export const linesOfHtml = (
 		if (tag && !byTag.has(tag))
 			byTag.set(tag, { type, kind, data: kind.presets[0]!.data ?? {}, lines: child });
 	}
+	const atomParsers: [string, AtomForms][] = [];
+	if (atoms) for (const [type, a] of atoms) if (a.parse) atomParsers.push([type, a]);
 	const claims = new WeakMap<HTMLElement, Claim | null>();
 	const kindOf = (el: HTMLElement): Claim | undefined => {
 		const hit = claims.get(el);
 		if (hit !== undefined) return hit ?? undefined;
 		let res: Claim | undefined;
 		if (!isGlyph(el)) {
-			for (const [type, kind] of blocks) {
-				const data = kind.parse?.(el);
+			for (const [type, kind] of blockParsers) {
+				const data = kind.parse!(el);
 				if (data) {
 					res = { type, kind, data, lines: kind.lines ? kind.defaultChild : undefined };
 					break;
@@ -143,6 +148,10 @@ export const linesOfHtml = (
 	};
 	const isBlock = (node: Node): node is HTMLElement =>
 		isElement(node) && (BLOCK.test(node.localName) || kindOf(node) !== undefined);
+	const wraps = (e: HTMLElement) => {
+		for (let c = e.firstElementChild; c; c = c.nextElementSibling) if (isBlock(c)) return true;
+		return false;
+	};
 	const text = (line: Line, value: string, m: Values, pre: boolean) => {
 		const before = line.content.at(-1);
 		const last = before && isTextPart(before) ? before : undefined;
@@ -152,29 +161,40 @@ export const linesOfHtml = (
 		}
 		value = value.replace(/\u00a0/g, ' ');
 		if (!value) return;
-		if (last && jsonEquals(last.marks ?? {}, m)) last.text += value;
-		else line.content.push(Object.keys(m).length ? { text: value, marks: m } : { text: value });
+		if (
+			last &&
+			(last.marks === undefined
+				? m === EMPTY_MARKS
+				: m !== EMPTY_MARKS && jsonEquals(last.marks, m))
+		)
+			last.text += value;
+		else line.content.push(m !== EMPTY_MARKS ? { text: value, marks: m } : { text: value });
 	};
 	const inline = (node: Node, at: Cursor, m: Values, pre: boolean) => {
 		if (node.nodeType === 3) return text(at.line(), node.textContent ?? '', m, pre);
 		if (!isElement(node)) return;
-		if (isGlyph(node)) return text(at.line(), node.getAttribute('alt') ?? '', m, pre);
+		const tag = node.localName;
+		if (tag === 'img' && isGlyph(node))
+			return text(at.line(), node.getAttribute('alt') ?? '', m, pre);
 		const claim = kindOf(node);
 		if (claim?.kind.void) return at.apart(node, claim);
-		if (atoms)
-			for (const [type, a] of atoms) {
-				const data = a.parse?.(node);
-				if (data) return void at.line().content.push({ type, data });
-			}
-		if (SKIP.test(node.localName)) return;
-		if (node.localName === 'br') return text(at.line(), '\n', m, true);
-		const inner = { ...m };
-		for (const [name, mk] of marks) {
-			const v =
-				mk.parse?.(node) ?? (!mk.attributes && mk.tag === node.localName ? true : undefined);
-			if (v != null && v !== false) inner[name] = v;
+		for (const [type, a] of atomParsers) {
+			const data = a.parse!(node);
+			if (data) return void at.line().content.push({ type, data });
 		}
-		for (const child of node.childNodes) inline(child, at, inner, pre || node.localName === 'pre');
+		if (SKIP.test(tag)) return;
+		if (tag === 'br') return text(at.line(), '\n', m, true);
+		let inner = m;
+		for (const [name, mk] of marks) {
+			const v = mk.parse?.(node) ?? (!mk.attributes && mk.tag === tag ? true : undefined);
+			if (v != null && v !== false) {
+				if (inner === m) inner = m === EMPTY_MARKS ? {} : { ...m };
+				inner[name] = v;
+			}
+		}
+		const childPre = pre || tag === 'pre';
+		for (let child = node.firstChild; child; child = child.nextSibling)
+			inline(child, at, inner, childPre);
 	};
 	const end = (line: Line) => {
 		const at = line.content.at(-1);
@@ -198,8 +218,8 @@ export const linesOfHtml = (
 				lines.push(...blockOf(el, type, c));
 			}
 		};
-		for (const node of parent.childNodes)
-			if (!isBlock(node)) inline(node, at, {}, false);
+		for (let node = parent.firstChild; node; node = node.nextSibling)
+			if (!isBlock(node)) inline(node, at, EMPTY_MARKS, false);
 			else {
 				flush();
 				lines.push(...blockOf(node, type));
@@ -218,9 +238,15 @@ export const linesOfHtml = (
 		}
 		if (claim?.kind.void) {
 			const line: Line = { type: claim.type, data: claim.data, content: [] };
-			const caption = [...el.children].find((c) => c.localName === 'figcaption');
+			let caption: Element | null = null;
+			for (let c = el.firstElementChild; c; c = c.nextElementSibling)
+				if (c.localName === 'figcaption') {
+					caption = c;
+					break;
+				}
 			const at: Cursor = { line: () => line, apart: () => {} };
-			for (const node of caption?.childNodes ?? []) inline(node, at, {}, false);
+			for (let node = caption?.firstChild ?? null; node; node = node.nextSibling)
+				inline(node, at, EMPTY_MARKS, false);
 			return [end(line)];
 		}
 		if (claim?.kind.rendersContent === false) {
@@ -229,30 +255,36 @@ export const linesOfHtml = (
 				{ type: claim.type, data: claim.data, content: [], ...(children.length && { children }) }
 			];
 		}
-		const wraps = (e: HTMLElement) => [...e.children].some(isBlock);
 		if (!claim && wraps(el)) return linesOf(el, type);
-		const colors = colorsOfClasses(el);
-		const data = Object.keys(colors).length ? { ...claim?.data, ...colors } : claim?.data;
+		let data = claim?.data;
+		if (el.className) {
+			const colors = colorsOfClasses(el);
+			if (colors.color || colors.background) data = { ...data, ...colors };
+		}
 		const line: Line = { type: claim?.type ?? type, data, content: [] };
 		const childType = claim ? kinds.document.defaultChild(claim.type) : type;
 		const pre = el.localName === 'pre';
-		const parts: Line[] = [line];
-		const texts = new Set([line]);
+		let parts: Line[] | null = null;
+		let texts: Set<Line> | null = null;
 		let current = line;
 		const at: Cursor = {
 			line: () => current,
 			apart: (inner, c) => {
 				if (claim?.kind.void) return;
+				if (!parts) {
+					parts = [line];
+					texts = new Set([line]);
+				}
 				parts.push(...blockOf(inner, type, c));
 				parts.push((current = { type: line.type, data: line.data, content: [] }));
-				texts.add(current);
+				texts!.add(current);
 			}
 		};
 		let led = false;
-		for (const node of el.childNodes) {
+		for (let node = el.firstChild; node; node = node.nextSibling) {
 			const nc = isElement(node) ? kindOf(node) : undefined;
 			if (nc?.kind.void) at.apart(node as HTMLElement, nc);
-			else if (!isBlock(node)) inline(node, at, {}, pre);
+			else if (!isBlock(node)) inline(node, at, EMPTY_MARKS, pre);
 			else if (
 				!led &&
 				!current.content.length &&
@@ -261,13 +293,19 @@ export const linesOfHtml = (
 				!wraps(node)
 			) {
 				led = true;
-				for (const child of node.childNodes) inline(child, at, {}, pre);
+				for (let child = node.firstChild; child; child = child.nextSibling)
+					inline(child, at, EMPTY_MARKS, pre);
 			} else (current.children ??= []).push(...blockOf(node, childType, nc));
 		}
-		for (const p of texts) if (!p.children?.length) delete p.children;
-		return parts.length === 1
-			? [end(line)]
-			: parts.filter((p) => !texts.has(p) || end(p).content.length > 0 || p.children !== undefined);
+		const split = parts as Line[] | null;
+		if (!split) {
+			if (!line.children?.length) delete line.children;
+			return [end(line)];
+		}
+		for (const p of texts!) if (!p.children?.length) delete p.children;
+		return split.filter(
+			(p) => !texts!.has(p) || end(p).content.length > 0 || p.children !== undefined
+		);
 	};
 
 	const body = new parser().parseFromString(html, 'text/html').body;

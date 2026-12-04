@@ -1,9 +1,10 @@
 <script module lang="ts">
+	import { getContext } from 'svelte';
 	import { capped, mediaForms } from '$lib/export/forms.js';
 	import type { Block } from '$lib/block/block.svelte.js';
+	import type { Edytor } from '$lib/edytor.svelte.js';
 	import type { BlockSnippetPayload, Plugin } from '$lib/plugins.js';
 	import EmptySlot from './EmptySlot.svelte';
-	import Control from '../Control.svelte';
 	import { labelsOf, mediaEnglish } from '$lib/labels.js';
 	import { emptyHosts } from './EmptySlot.svelte';
 	import UploadPreview from './UploadPreview.svelte';
@@ -18,7 +19,6 @@
 		type BookmarkCardPayload,
 		type EmbedFallbackPayload,
 		type MediaKind,
-		mediaControl,
 		mediaLink,
 		mediaPlugin,
 		mediaView,
@@ -29,18 +29,6 @@
 	} from './media.js';
 
 	type SourceKind = 'video' | 'audio' | 'file';
-
-	/** The view's markup for a file's row, a bookmark's card, an unplayable embed's link, if the app gave one. */
-	const rowOf = mediaControl('file', 'row');
-	const cardOf = mediaControl('bookmark', 'card');
-	const fallbackOf = mediaControl('embed', 'fallback');
-
-	/**
-	 * The view's embed allowlist: the first embed plugin listed in it (first
-	 * wins, as for the kind). Never a broader list: no entry plays nothing.
-	 */
-	const providers = (block: Block | undefined) =>
-		mediaView(block?.edytor, 'embed')?.providers ?? [];
 
 	/** The fields of a bookmark's `preview` it stores and shows: text capped, images `safeWebUrl` only. */
 	export const previewData = (preview: Record<string, unknown> | null | undefined) => {
@@ -147,14 +135,17 @@
 -->
 {#snippet source({ block, content }: BlockSnippetPayload<Record<string, unknown>>)}
 	{@const type = block.type}
+	{@const mv = mediaView(getContext<Edytor | undefined>('edytor'), type as MediaKind)}
 	{@const url = safeWebUrl(block.data.url)}
 	{@const src = type === 'embed' || type === 'bookmark' ? url : safeMediaSrc(block.data.src)}
 	{@const player =
-		type === 'embed' && block.handle ? embedSourceOf(url, providers(block.handle)) : null}
+		type === 'embed' && block.handle ? embedSourceOf(url, mv?.providers ?? []) : null}
 	{@const pending =
 		block.handle && !src ? fileUploads(block.handle.edytor)?.of(block.id) : undefined}
-	{@const uploading =
-		!src && pending?.status === 'uploading' && !emptyHosts.has(block.handle!.edytor)}
+	{@const upload =
+		!src && pending?.status === 'uploading' && !emptyHosts.has(block.handle!.edytor)
+			? pending
+			: null}
 	{@const attr = player
 		? 'embed'
 		: url && type === 'embed'
@@ -180,49 +171,27 @@
 				style="display:block;width:100%;height:100%;border:0"
 			></iframe>
 		{:else if url && type === 'embed'}
-			<Control
-				own={fallbackOf}
-				initial={link}
-				payload={{ block: block.handle, url, link: mediaLink() }}
-			/>
+			{@render (mv?.fallback ?? link)({ block: block.handle, url, link: mediaLink() })}
 		{:else if url && type === 'bookmark'}
-			<Control
-				own={cardOf}
-				initial={card}
-				payload={{
-					block: block.handle,
-					url,
-					...previewData(block.data),
-					link: mediaLink({ draggable: 'false' })
-				} as BookmarkCardPayload}
-			/>
-		{:else if src && type === 'file'}
-			<Control
-				own={rowOf}
-				{initial}
-				payload={fileRow(
-					block.handle,
-					src,
-					fileNameFor(block.data, src),
-					typeof block.data.size === 'number' ? block.data.size : undefined
-				)}
-			/>
-		{:else if uploading && pending}
-			{#if type === 'file' && pending.preview}
-				<Control
-					own={rowOf}
-					{initial}
-					payload={fileRow(
-						block.handle,
-						pending.preview,
-						pending.name,
-						pending.size,
-						pending.progress
-					)}
-				/>
-			{:else}
-				<UploadPreview upload={pending} />
-			{/if}
+			{@render (mv?.card ?? card)({
+				block: block.handle,
+				url,
+				...previewData(block.data),
+				link: mediaLink({ draggable: 'false' })
+			} as BookmarkCardPayload)}
+		{:else if type === 'file' && (src || upload?.preview)}
+			{@render (mv?.row ?? initial)(
+				src
+					? fileRow(
+							block.handle,
+							src,
+							fileNameFor(block.data, src),
+							typeof block.data.size === 'number' ? block.data.size : undefined
+						)
+					: fileRow(block.handle, upload!.preview!, upload!.name, upload!.size, upload!.progress)
+			)}
+		{:else if upload}
+			<UploadPreview {upload} />
 		{:else if src && type === 'video'}
 			<!-- svelte-ignore a11y_media_has_caption -->
 			<video

@@ -46,9 +46,9 @@ const owned = ({ selection }: Edytor) =>
 	selection.selectedBlocks.size > 0 || selection.inlineBlockDeletionTarget !== null;
 
 const history =
-	(dir: 'undo' | 'redo'): HotKey =>
+	(undo: boolean): HotKey =>
 	({ edytor, prevent }) =>
-		prevent(() => (dir === 'undo' ? edytor.historyUndo() : edytor.historyRedo()));
+		prevent(() => (undo ? edytor.historyUndo() : edytor.historyRedo()));
 
 /**
  * Block-selection keys walk the document order with the island seal,
@@ -128,13 +128,13 @@ const extend =
  * one command; the selection stays (its anchors moved with the blocks).
  */
 const nest =
-	(operation: 'nestBlock' | 'unNestBlock'): HotKey =>
+	(isNest: boolean): HotKey =>
 	({ edytor, prevent }) =>
 		edytor.allowNesting &&
 		prevent(() => {
 			const { selection } = edytor;
 			const { value } = selection;
-			const direction = operation === 'nestBlock' ? 'in' : 'out';
+			const direction = isNest ? 'in' : 'out';
 			const blocks = getSelectionBlocks(edytor);
 			if (blocks.length > 1) {
 				const groups = new Map<Block | undefined, Block[]>();
@@ -151,12 +151,9 @@ const nest =
 			const block = selected ?? at?.text.parent;
 			if (!block) return;
 			const into = block.previousBlock;
-			if (operation === 'nestBlock' && !into)
-				return edytor.dispatcher.record({ operation, status: 'refused' });
-			const result =
-				operation === 'unNestBlock'
-					? edytor.unNestBlock(block.id)
-					: edytor.nestBlock(block.id, into!.id);
+			if (isNest && !into)
+				return edytor.dispatcher.record({ operation: 'nestBlock', status: 'refused' });
+			const result = isNest ? edytor.nestBlock(block.id, into!.id) : edytor.unNestBlock(block.id);
 			if (result.status !== 'applied') return;
 			edytor.announcer.moved({ blocks: [block], direction }, [block]);
 			if (selected) selection.select(blockSelection([block.id]));
@@ -185,9 +182,9 @@ const kill =
 	};
 
 export const builtInBindings: Record<string, HotKey> = {
-	'mod+z': history('undo'),
-	'mod+shift+z': history('redo'),
-	'mod+y': (p) => (p.edytor.keymap.isMac ? undefined : history('redo')(p)),
+	'mod+z': history(true),
+	'mod+shift+z': history(false),
+	'mod+y': (p) => (p.edytor.keymap.isMac ? undefined : history(false)(p)),
 	'mod+enter': ({ edytor, prevent }) => prevent(() => flipToggles(shownSelectionBlocks(edytor))),
 	'mod+a': ({ edytor, prevent }) =>
 		prevent(() => {
@@ -205,8 +202,8 @@ export const builtInBindings: Record<string, HotKey> = {
 	'shift+arrowdown': extend(1),
 	arrowup: arrowUp,
 	arrowdown: arrowDown,
-	tab: nest('nestBlock'),
-	'shift+tab': nest('unNestBlock'),
+	tab: nest(true),
+	'shift+tab': nest(false),
 	escape: ({ edytor, prevent }) => {
 		if (!edytor.selection.selectedBlocks.size) return;
 		prevent(() => {

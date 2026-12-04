@@ -14,6 +14,8 @@ export type FindOptions = {
  * are offsets in the text.
  */
 const fold = (value: string) => {
+	const low = value.toLowerCase();
+	if (low.length === value.length) return low;
 	let out = '';
 	for (const char of value) {
 		const lower = char.toLowerCase();

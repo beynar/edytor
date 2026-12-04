@@ -2,7 +2,6 @@ import { callEach, getOr, id as genId } from '../utils.js';
 import {
 	cloneJsonSafe,
 	isRecord,
-	jsonBlockToSpec,
 	jsonEquals,
 	sanitizeSpec,
 	sanitizeWireJson,
@@ -81,6 +80,12 @@ type StackItem = {
 	bt: Map<BlockId, Slot | null>;
 	at: Map<BlockId, Slot | null>;
 };
+type OrderCache = {
+	ids: BlockId[];
+	at: Map<BlockId, number>;
+	parent: Map<BlockId, BlockId | null>;
+	idx: Map<BlockId, number>;
+};
 type Tx = {
 	o: unknown;
 	w: boolean;
@@ -89,6 +94,7 @@ type Tx = {
 	bd?: JsonObj;
 	bt: Map<BlockId, Slot | null>;
 	bo: Map<BlockId | null, BlockId[]>;
+	po?: OrderCache;
 	pv: Map<BlockId, Destination>;
 	tp: Set<BlockId | null>;
 	tm: Set<BlockId>;
@@ -249,11 +255,12 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 
 	const alloc = (n: number) => ((clock += Math.max(1, n)), clock - Math.max(1, n));
 
-	let orderCache: {
-		ids: BlockId[];
-		at: Map<BlockId, number>;
-		parent: Map<BlockId, BlockId | null>;
-	} | null = null;
+	let orderCache: OrderCache | null = null;
+	let hasSpecial = false;
+	const checkSpec = (t: string) => {
+		const r = roles.of(t);
+		if (r.layout !== undefined || r.table !== undefined) hasSpecial = true;
+	};
 	const rawKids = (p: BlockId | null) => (p === null ? rootKids : (blocks.get(p)?.c ?? []));
 	const parentBlk = (id: BlockId) => {
 		const b = blocks.get(id);
@@ -273,54 +280,104 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 	const getBlk = (id: BlockId) => blocks.get(id);
 	const layoutOfType = (t: string) => roles.of(t).layout;
 	const expandLayouts = (ids: readonly BlockId[]): BlockId[] =>
-		layoutExt ? layoutExt.expand(ids, getBlk, layoutOfType, childrenIds) : [...ids];
+		layoutExt && hasSpecial ? layoutExt.expand(ids, getBlk, layoutOfType, childrenIds) : [...ids];
 
 	const childrenIds = (parent: BlockId | null): BlockId[] => {
 		if (parent === null) return expandLayouts(rootKids);
 		const b = blocks.get(parent);
-		if (!b || (b.p !== null && roles.of(blocks.get(b.p)?.t ?? '').line !== undefined)) return [];
+		if (!b || displayType(parent) !== undefined) return [];
 		const r = roles.of(b.t);
 		if (r.childless) return [];
-		if (r.layout !== undefined && layoutExt) {
-			const items = layoutExt.shownItems(parent, getBlk, layoutOfType, childrenIds);
-			return items.length >= 2 ? items : [];
-		}
-		if (r.table !== undefined) return b.c.filter((cid) => blocks.get(cid)?.t === r.table);
-		if (tableExt && b.p !== null) {
-			const pb = blocks.get(b.p);
-			if (pb && b.t === roles.of(pb.t).table) {
-				const cells = b.c.filter((cid) => blocks.get(cid)?.t === r.child);
-				return tableExt.rowChildren(pb.d, cells, getBlk);
+		if (hasSpecial) {
+			if (r.layout !== undefined && layoutExt) {
+				const items = layoutExt.shownItems(parent, getBlk, layoutOfType, childrenIds);
+				return items.length >= 2 ? items : [];
 			}
+			if (r.table !== undefined) return b.c.filter((cid) => blocks.get(cid)?.t === r.table);
+			if (tableExt && b.p !== null) {
+				const pb = blocks.get(b.p);
+				if (pb && b.t === roles.of(pb.t).table) {
+					const cells = b.c.filter((cid) => blocks.get(cid)?.t === r.child);
+					return tableExt.rowChildren(pb.d, cells, getBlk);
+				}
+			}
+			return expandLayouts(b.c);
 		}
-		return expandLayouts(b.c);
+		return [...b.c];
 	};
 
-	const getOrder = () => {
+	const getOrder = (): OrderCache => {
 		if (orderCache) return orderCache;
 		const ids: BlockId[] = [];
 		const at = new Map<BlockId, number>();
 		const parent = new Map<BlockId, BlockId | null>();
+		const idx = new Map<BlockId, number>();
 		const walk = (p: BlockId | null) => {
-			for (const cid of childrenIds(p)) {
+			const kids = childrenIds(p);
+			for (let i = 0; i < kids.length; i++) {
+				const cid = kids[i]!;
 				at.set(cid, ids.length);
 				parent.set(cid, p);
+				idx.set(cid, i);
 				ids.push(cid);
-				walk(cid);
+				if (blocks.get(cid)?.c.length) walk(cid);
 			}
 		};
 		walk(null);
-		return (orderCache = { ids, at, parent });
+		return (orderCache = { ids, at, parent, idx });
 	};
 
-	const live = (id: BlockId) => getOrder().at.has(id);
+	const fastLive = (id: BlockId): boolean => {
+		let cur = blocks.get(id);
+		if (!cur) return false;
+		for (let p = cur.p, up = false; p !== null; p = cur.p, up = true) {
+			if (!(cur = blocks.get(p))) return false;
+			const r = roles.of(cur.t);
+			if (r.childless || (up && r.line !== undefined)) return false;
+		}
+		return true;
+	};
+	const useOrd = () => !!(orderCache || hasSpecial);
+	const isFlat = () => !useOrd() && blocks.size === rootKids.length;
+	const flatAt = (id: BlockId) => {
+		const i = rootKids.indexOf(id);
+		return i < 0 ? undefined : i;
+	};
+	const live = (id: BlockId) => (useOrd() ? getOrder().at.has(id) : fastLive(id));
 	const hasBlock = (id: BlockId) => blocks.has(id) || tombs.has(id);
-	const parentOf = (id: BlockId) => getOrder().parent.get(id) ?? null;
+	const parentOf = (id: BlockId) =>
+		useOrd() ? (getOrder().parent.get(id) ?? null) : fastLive(id) ? blocks.get(id)!.p : null;
 	const positionOf = (id: BlockId): Destination | null => {
-		if (!live(id)) return null;
-		const parent = parentOf(id);
-		const index = childrenIds(parent).indexOf(id);
-		return index < 0 ? null : { parent, index };
+		if (useOrd()) {
+			const o = getOrder();
+			const index = o.idx.get(id);
+			return index === undefined ? null : { parent: o.parent.get(id) ?? null, index };
+		}
+		if (!fastLive(id)) return null;
+		const p = blocks.get(id)!.p;
+		const index = rawKids(p).indexOf(id);
+		return index < 0 ? null : { parent: p, index };
+	};
+	const findPos = (
+		ids: Iterable<BlockId>,
+		cb: (id: BlockId, pos: Destination) => void,
+		ord?: OrderCache
+	) => {
+		if (ord || useOrd()) {
+			const o = ord ?? getOrder();
+			for (const id of ids) {
+				const index = o.idx.get(id);
+				if (index !== undefined) cb(id, { parent: o.parent.get(id) ?? null, index });
+			}
+			return;
+		}
+		const byP = new Map<BlockId | null, Set<BlockId>>();
+		for (const id of ids) if (fastLive(id)) getOr(byP, blocks.get(id)!.p, () => new Set()).add(id);
+		for (const [p, need] of byP) {
+			const kids = rawKids(p);
+			for (let i = 0; i < kids.length; i++)
+				if (need.has(kids[i]!)) cb(kids[i]!, { parent: p, index: i });
+		}
 	};
 	const pathOf = (id: BlockId): number[] | null => {
 		const path: number[] = [];
@@ -334,8 +391,7 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 	};
 	const ancestorsOf = (id: BlockId): BlockId[] => {
 		const out: BlockId[] = [];
-		const { parent } = getOrder();
-		for (let p = parent.get(id) ?? null; p !== null; p = parent.get(p) ?? null) out.push(p);
+		for (let p = parentOf(id); p !== null; p = parentOf(p)) out.push(p);
 		return out;
 	};
 	const tableColumns = (table: BlockId) =>
@@ -346,6 +402,30 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 			: null;
 
 	const step = (id: BlockId, dir: 1 | -1, policy?: OrderPolicy): BlockId | null => {
+		if (!useOrd() && !policy?.sealed) {
+			if (!fastLive(id)) return null;
+			const desc = (bid: BlockId) => {
+				const b = blocks.get(bid)!;
+				return b.c.length && !roles.of(b.t).childless && displayType(bid) === undefined
+					? b.c
+					: null;
+			};
+			let c = dir > 0 ? desc(id) : null;
+			if (c) return c[0]!;
+			for (let cur: BlockId | null = id; cur !== null; ) {
+				const p: BlockId | null = blocks.get(cur)!.p;
+				const kids = rawKids(p);
+				const next = kids[kids.indexOf(cur) + dir];
+				if (next !== undefined) {
+					if (dir > 0) return next;
+					for (cur = next; (c = desc(cur)); ) cur = c.at(-1)!;
+					return cur;
+				}
+				if (dir < 0) return p;
+				cur = p;
+			}
+			return null;
+		}
 		const { ids, at } = getOrder();
 		const i = at.get(id);
 		if (i === undefined) return null;
@@ -363,21 +443,22 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		const out: ContentRun[] = [];
 		for (const p of b.x) {
 			if (p.kind === 'inline') {
-				out.push(
-					p.data !== undefined
-						? { kind: 'inline', id: p.id, type: p.type, data: p.data }
-						: { kind: 'inline', id: p.id, type: p.type }
-				);
+				out.push({
+					kind: 'inline',
+					id: p.id,
+					type: p.type,
+					...(p.data !== undefined && { data: p.data })
+				});
 			} else {
 				const pr = out.at(-1);
 				if (pr?.kind === 'text' && jsonEquals(pr.marks, p.marks))
 					out[out.length - 1] = { ...pr, text: pr.text + p.text };
 				else
-					out.push(
-						p.marks !== undefined
-							? { kind: 'text', text: p.text, marks: p.marks }
-							: { kind: 'text', text: p.text }
-					);
+					out.push({
+						kind: 'text',
+						text: p.text,
+						...(p.marks !== undefined && { marks: p.marks })
+					});
 			}
 		}
 		return (b.r = out);
@@ -412,12 +493,13 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		children: childrenIds(id).map(projectBlock)
 	});
 	const blockJSON = (id: BlockId): JSONBlock => {
-		const content = contentJSON(id) as JSONBlock['content'] & unknown[];
-		const children = childrenIds(id);
+		const b = blocks.get(id);
+		const content = (b?.x.length ? contentJSON(id) : []) as JSONBlock['content'] & unknown[];
+		const children = !b || (!hasSpecial && !b.c.length) ? EMPTY_IDS : childrenIds(id);
 		return {
 			type: blockTypeOf(id) ?? '',
 			id,
-			data: (blockDataOf(id) ?? {}) as JSONBlock['data'],
+			data: (b ? cloneJsonSafe(b.d) : {}) as JSONBlock['data'],
 			...(content.length && { content }),
 			...(children.length && { children: children.map(blockJSON) })
 		};
@@ -455,16 +537,17 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		const len = displayLength(id);
 		const o = Math.max(0, Math.min(offset, len));
 		const left = aff === 'left';
-		if (left ? o === 0 : o >= len) return { b: id, a: { i: null, a: left ? -1 : 0 } };
+		const a = left ? -1 : 0;
+		const edge: DocAnchor = { b: id, a: { i: null, a } };
+		if (left ? o === 0 : o >= len) return edge;
 		const idx = left ? o - 1 : o;
 		let pos = 0;
 		for (const p of b.x) {
 			const sz = pieceLen(p);
-			if (idx < pos + sz)
-				return { b: id, a: { i: { c: 1, k: p.k + idx - pos }, a: left ? -1 : 0 } };
+			if (idx < pos + sz) return { b: id, a: { i: { c: 1, k: p.k + idx - pos }, a } };
 			pos += sz;
 		}
-		return { b: id, a: { i: null, a: left ? -1 : 0 } };
+		return edge;
 	};
 	const resolveAnchor = (anchor: DocAnchor): { blockId: BlockId; offset: number } | null => {
 		if (!anchor || typeof anchor.b !== 'string' || !anchor.a) return null;
@@ -497,30 +580,37 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		if (s?.size) for (const fn of [...s]) fn(...args);
 	};
 	const touch = (id: BlockId) => {
-		if (tx && !tx.bb.has(id)) tx.bb.set(id, blocks.has(id) ? cloneBlk(blocks.get(id)!) : null);
+		if (tx && (readiness !== 'pending' || changeListeners.size) && !tx.bb.has(id))
+			tx.bb.set(id, blocks.has(id) ? cloneBlk(blocks.get(id)!) : null);
 	};
 	const touchTomb = (id: BlockId) => {
 		if (tx && !tx.bt.has(id)) tx.bt.set(id, tombs.get(id) ?? null);
 	};
 	const preVis = (ids: Iterable<BlockId>) => {
 		if (!tx) return;
-		for (const id of ids) {
-			if (tx.pv.has(id)) continue;
-			const pos = positionOf(id);
-			if (pos) tx.pv.set(id, pos);
-		}
+		const need: BlockId[] = [];
+		for (const id of ids) if (!tx.pv.has(id)) need.push(id);
+		if (need.length)
+			findPos(
+				need,
+				(id, pos) => tx!.pv.set(id, pos),
+				useOrd() ? (tx.po ??= getOrder()) : undefined
+			);
 	};
 	const touchOrder = (p: BlockId | null) => {
 		if (!tx) return;
 		if (p === null) {
-			if (tx.br === undefined) tx.br = [...rootKids];
-			if (!tx.bo.has(null)) tx.bo.set(null, childrenIds(null));
+			if (tx.tp.has(null)) return;
+			const snap = (tx.br ??= [...rootKids]);
+			if (!tx.bo.has(null)) tx.bo.set(null, hasSpecial ? expandLayouts(rootKids) : snap);
 			tx.tp.add(null);
 			return;
 		}
 		touch(p);
+		const first = !tx.tp.has(p);
 		if (!tx.bo.has(p)) tx.bo.set(p, childrenIds(p));
 		tx.tp.add(p);
+		if (!hasSpecial || !first) return;
 		const pb = blocks.get(p);
 		if (!pb) return;
 		if (roles.of(pb.t).layout !== undefined) {
@@ -574,6 +664,12 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		const i = arr.indexOf(id);
 		if (i >= 0) arr.splice(i, 1);
 	};
+	const unlinkMany = (parent: BlockId | null, ids: ReadonlySet<BlockId>) => {
+		const arr = rawKids(parent);
+		let w = 0;
+		for (let i = 0; i < arr.length; i++) if (!ids.has(arr[i]!)) arr[w++] = arr[i]!;
+		arr.length = w;
+	};
 	const makePiece = (i: ContentItem): Piece => {
 		if (i.kind !== 'text')
 			return {
@@ -595,7 +691,14 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 	): Blk => {
 		touch(id);
 		clearTomb(id);
-		const blk: Blk = { t, d: cloneJsonSafe(d ?? {}), p, c: [], x: normPieces(x), k: 'V' };
+		checkSpec(t);
+		const ps =
+			x.length > 1
+				? normPieces(x)
+				: x.length === 1 && x[0]!.kind === 'text' && !x[0]!.text
+					? []
+					: x;
+		const blk: Blk = { t, d: d ? cloneJsonSafe(d) : {}, p, c: [], x: ps, k: 'V' };
 		blocks.set(id, blk);
 		return blk;
 	};
@@ -605,22 +708,34 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		tombs.set(id, { parent: cur.p, rank: cur.k });
 		blocks.delete(id);
 	};
-	const createSpec = (spec: BlockSpec, parent: BlockId | null): BlockId[] => {
-		const blk = makeBlk(spec.id, spec.type, spec.data, parent, (spec.content ?? []).map(makePiece));
-		const lifted: BlockId[] = [];
+	const createSpec = (spec: BlockSpec, parent: BlockId | null, out: BlockId[]): void => {
+		const items = spec.content;
+		const blk = makeBlk(
+			spec.id,
+			spec.type,
+			spec.data,
+			parent,
+			items?.length ? items.map(makePiece) : []
+		);
+		out.push(spec.id);
 		if (spec.children?.length) {
 			if (roles.of(spec.type).childless) {
-				for (const ch of spec.children) lifted.push(...createSpec(ch, parent));
+				for (const ch of spec.children) createSpec(ch, parent, out);
 			} else {
+				const kids: BlockId[] = [];
+				for (const ch of spec.children) createSpec(ch, spec.id, kids);
 				let r: string | null = null;
-				for (const ch of spec.children)
-					for (const cid of createSpec(ch, spec.id)) {
-						r = blocks.get(cid)!.k = rankBetween(r, null);
-						blk.c.push(cid);
-					}
+				for (const cid of kids) {
+					r = blocks.get(cid)!.k = rankBetween(r, null);
+					blk.c.push(cid);
+				}
 			}
 		}
-		return [spec.id, ...lifted];
+	};
+	const createSpecs = (specs: readonly BlockSpec[], parent: BlockId | null): BlockId[] => {
+		const out: BlockId[] = [];
+		for (const s of specs) createSpec(s, parent, out);
+		return out;
 	};
 
 	const setPieces = (id: BlockId, b: Blk, ps: Piece[]) => {
@@ -641,23 +756,28 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		setPieces(id, b, [...l, ...fn(mid), ...r]);
 	};
 
-	const writeStep = (w: PlanStep) => {
+	const flushDrop = (drop?: Map<BlockId | null, Set<BlockId>>) => {
+		if (!drop?.size) return;
+		for (const [p, ids] of drop) if (p === null || blocks.has(p)) unlinkMany(p, ids);
+		drop.clear();
+		orderCache = null;
+	};
+	const writeStep = (w: PlanStep, drop?: Map<BlockId | null, Set<BlockId>>) => {
 		if (tx) tx.w = true;
+		if (w.op !== 'deleteBlock') flushDrop(drop);
 		const wid = 'id' in w ? w.id : undefined;
 		const b = wid !== undefined ? blocks.get(wid) : undefined;
 		switch (w.op) {
 			case 'insertBlocks':
-				return insertKids(
-					w.parent,
-					w.index,
-					w.specs.flatMap((s) => createSpec(s, w.parent))
-				);
+				return insertKids(w.parent, w.index, createSpecs(w.specs, w.parent));
 			case 'moveBlocks': {
 				preVis(w.ids);
+				const byP = new Map<BlockId | null, Set<BlockId>>();
 				for (const id of w.ids) {
 					const mb = blocks.get(id);
-					if (mb) (touchOrder(mb.p), unlink(mb.p, id));
+					if (mb) getOr(byP, mb.p, () => new Set()).add(id);
 				}
+				for (const [p, ids] of byP) (touchOrder(p), unlinkMany(p, ids));
 				return insertKids(w.parent, w.index, w.ids);
 			}
 			case 'deleteBlock': {
@@ -665,20 +785,24 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 				const rem = new Set(w.removes);
 				const p = b.p;
 				touchOrder(p);
-				const arr = rawKids(p);
-				const at = arr.indexOf(w.id);
 				const promoted: BlockId[] = [];
 				const walk = (bid: BlockId) => {
 					const cur = blocks.get(bid);
 					if (!cur) return;
-					preVis([bid, ...cur.c]);
-					if (cur.c.length) touchOrder(bid);
+					if (cur.c.length) (preVis(cur.c), touchOrder(bid));
 					for (const cid of cur.c)
 						if (rem.has(cid)) walk(cid);
-						else promoted.push(cid);
+						else if (blocks.has(cid)) promoted.push(cid);
 					killBlk(bid, cur);
 				};
 				walk(w.id);
+				if (drop && !promoted.length) {
+					getOr(drop, p, () => new Set()).add(w.id);
+					return;
+				}
+				flushDrop(drop);
+				const arr = rawKids(p);
+				const at = arr.indexOf(w.id);
 				if (at >= 0) {
 					for (const pid of promoted) (touch(pid), (blocks.get(pid)!.p = p));
 					setRanks(arr, at, promoted, 1);
@@ -697,7 +821,7 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 				const from = blocks.get(w.from);
 				const into = blocks.get(w.into);
 				if (!from || !into) return;
-				preVis([w.from, ...from.c]);
+				if (from.c.length) preVis(from.c);
 				touch(w.into);
 				setPieces(w.into, into, [...into.x, ...from.x]);
 				if (from.c.length) {
@@ -734,6 +858,7 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 					insertKids(p, at >= 0 ? at + 1 : rawKids(p).length, moved);
 				}
 				b.t = w.type;
+				checkSpec(w.type);
 				tx?.tm.add(w.id);
 				if (st) orderCache = null;
 				return;
@@ -815,13 +940,16 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 	// ── Field-granular local UndoManager ────────────────────────
 	const undoListeners = new Set<(e: { stackItem: StackItem }) => void>();
 
-	const sameIds = (a: readonly BlockId[], b: readonly BlockId[]) =>
-		a.length === b.length && a.every((x, i) => x === b[i]);
+	const sameIds = (a: readonly BlockId[], b: readonly BlockId[]) => {
+		if (a === b) return true;
+		if (a.length !== b.length) return false;
+		for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+		return true;
+	};
 
 	const diffBlk = (a: Blk | null, b: Blk | null): [Delta, Delta] | null => {
 		if (!a && !b) return null;
-		if (!a) return [{ op: -1 }, { op: 1, f: b! }];
-		if (!b) return [{ op: 1, f: a }, { op: -1 }];
+		if (!a || !b) return a ? [{ op: 1, f: a }, { op: -1 }] : [{ op: -1 }, { op: 1, f: b! }];
 		const da: Delta = { op: 0 };
 		const db: Delta = { op: 0 };
 		let any = false;
@@ -829,11 +957,14 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		if (!jsonEquals(a.d, b.d)) {
 			const dA: JsonObj = {};
 			const dB: JsonObj = {};
-			for (const k of new Set([...Object.keys(a.d), ...Object.keys(b.d)]))
-				if (!jsonEquals(a.d[k], b.d[k])) {
+			const diffKey = (k: string) => {
+				if (!Object.hasOwn(dA, k) && !jsonEquals(a.d[k], b.d[k])) {
 					dA[k] = Object.hasOwn(a.d, k) ? a.d[k] : DEL;
 					dB[k] = Object.hasOwn(b.d, k) ? b.d[k] : DEL;
 				}
+			};
+			for (const k in a.d) if (Object.hasOwn(a.d, k)) diffKey(k);
+			for (const k in b.d) if (Object.hasOwn(b.d, k)) diffKey(k);
 			((da.d = dA), (db.d = dB), (any = true));
 		}
 		if (a.p !== b.p || a.k !== b.k || !sameIds(a.c, b.c))
@@ -888,26 +1019,29 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 	) => {
 		if (tx) tx.w = true;
 		const ps = new Set<BlockId | null>(sr !== undefined ? [null] : []);
+		const pvIds: BlockId[] = [];
 		for (const [id, d] of ds) {
 			const cur = blocks.get(id);
-			if (cur) {
-				preVis([id]);
+			const struct = d.op !== 0 || d.s !== undefined || d.t !== undefined || d.d !== undefined;
+			if (cur && d.op !== -1 && (struct || sr !== undefined)) pvIds.push(id);
+			if (cur && struct) {
 				ps.add(cur.p);
 				ps.add(id);
-				if (roles.of(cur.t).table !== undefined) for (const row of cur.c) ps.add(row);
+				if (hasSpecial && roles.of(cur.t).table !== undefined) for (const row of cur.c) ps.add(row);
 			}
 			if (d.f) ps.add(d.f.p);
 			else if (d.s) ps.add(d.s[0]);
 		}
+		if (pvIds.length) preVis(pvIds);
 		for (const p of ps) touchOrder(p);
 		if (sr !== undefined) rootKids = [...sr];
 		for (const [id, d] of ds) {
 			touch(id);
 			if (d.op === -1) blocks.delete(id);
-			else if (d.op === 1) blocks.set(id, cloneBlk(d.f!));
+			else if (d.op === 1) (checkSpec(d.f!.t), blocks.set(id, cloneBlk(d.f!)));
 			else {
 				const cur = blocks.get(id);
-				if (cur) applyDelta(cur, d, id);
+				if (cur) (d.t !== undefined && checkSpec(d.t), applyDelta(cur, d, id));
 			}
 		}
 		if (st) for (const [id, s] of st) (touchTomb(id), s ? tombs.set(id, s) : tombs.delete(id));
@@ -915,7 +1049,7 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 			if (tx) ((tx.bd ??= cloneJsonSafe(docDataObj)), (tx.dc = true));
 			docDataObj = cloneJsonSafe(sd);
 		}
-		orderCache = null;
+		if (sr !== undefined || ps.size) orderCache = null;
 	};
 
 	const replay = (isUndo: boolean): StackItem | null => {
@@ -1031,73 +1165,74 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		notifyUndo(item);
 	};
 
-	const buildChange = (t: Tx): DocChange | null => {
+	const buildChange = (t: Tx): DocChange | true | null => {
+		const emit = changeListeners.size > 0;
 		const added = new Map<BlockId, ProjectedBlock>();
 		const removed = new Set<BlockId>();
 		const moved = new Set<BlockId>();
 		const meta = new Map<BlockId, { type: string; data?: Record<string, unknown> }>();
 		const content = new Map<BlockId, readonly ContentRun[]>();
 		const orderMap = new Map<BlockId | null, readonly BlockId[]>();
-		const checkMoved = (id: BlockId) => {
-			const p = t.pv.get(id);
-			const n = p && positionOf(id);
-			if (p && n && (p.parent !== n.parent || p.index !== n.index)) moved.add(id);
-		};
+		let dirty = t.dc;
 		for (const [id, before] of t.bb) {
 			const nowLive = live(id);
+			if (!before !== !nowLive) dirty = true;
+			if (!emit) continue;
 			if (!before && nowLive) {
 				const p = parentOf(id);
 				if (p === null || t.bb.get(p) !== null) added.set(id, projectBlock(id));
 			} else if (before && !nowLive) {
 				removed.add(id);
 				if (before.c.length) orderMap.set(id, EMPTY_IDS);
-			} else if (before && nowLive) checkMoved(id);
+			}
 		}
 		for (const p of t.tp) {
 			const prev = t.bo.get(p) ?? [];
 			if (p !== null && !live(p)) {
-				if (prev.length) orderMap.set(p, EMPTY_IDS);
-				for (const id of prev)
-					if (!live(id)) removed.add(id);
-					else checkMoved(id);
+				if (prev.length) ((dirty = true), emit && orderMap.set(p, EMPTY_IDS));
+				if (emit && hasSpecial) for (const id of prev) if (!live(id)) removed.add(id);
 				continue;
 			}
-			const curr = childrenIds(p);
+			const curr = emit || hasSpecial ? childrenIds(p) : rawKids(p);
 			if (!sameIds(prev, curr)) {
-				orderMap.set(p, Object.freeze(curr));
-				for (const id of prev) if (!live(id)) removed.add(id);
-				for (const id of curr) checkMoved(id);
+				dirty = true;
+				if (emit) {
+					orderMap.set(p, Object.freeze(curr));
+					if (hasSpecial) for (const id of prev) if (!live(id)) removed.add(id);
+				}
 			}
 		}
+		if (t.pv.size && (emit || !dirty))
+			findPos(t.pv.keys(), (id, n) => {
+				const p = t.pv.get(id)!;
+				if (p.parent !== n.parent || p.index !== n.index) ((dirty = true), moved.add(id));
+			});
 		for (const id of t.tm) {
 			if (!live(id) || added.has(id)) continue;
-			const b = blocks.get(id)!;
-			meta.set(id, { type: blockTypeOf(id) ?? b.t, data: cloneJsonSafe(b.d) });
+			dirty = true;
+			if (emit) {
+				const b = blocks.get(id)!;
+				meta.set(id, { type: blockTypeOf(id) ?? b.t, data: cloneJsonSafe(b.d) });
+			}
 		}
-		for (const id of t.tc) if (live(id) && !added.has(id)) content.set(id, runs(id));
-		if (
-			!added.size &&
-			!removed.size &&
-			!moved.size &&
-			!meta.size &&
-			!content.size &&
-			!orderMap.size &&
-			!t.dc
-		)
-			return null;
+		for (const id of t.tc)
+			if (live(id) && !added.has(id)) ((dirty = true), emit && content.set(id, runs(id)));
+		if (!dirty) return null;
 		version++;
-		return {
-			origin: t.o,
-			local: true,
-			version,
-			added,
-			removed,
-			moved,
-			meta,
-			content,
-			order: orderMap,
-			...(t.dc && { data: docData() })
-		};
+		return emit
+			? {
+					origin: t.o,
+					local: true,
+					version,
+					added,
+					removed,
+					moved,
+					meta,
+					content,
+					order: orderMap,
+					...(t.dc && { data: docData() })
+				}
+			: true;
 	};
 
 	const doc = {
@@ -1135,7 +1270,7 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 					const ch = buildChange(f);
 					if (readiness !== 'pending' && ch) captureHistory(f, trObj);
 					if (ch) {
-						callEach('[edytor] onChange', [...changeListeners], ch);
+						if (ch !== true) callEach('[edytor] onChange', [...changeListeners], ch);
 						emitDoc('update', new Uint8Array(0), f.o, doc, trObj);
 					}
 					emitDoc('afterTransaction', trObj, doc);
@@ -1163,6 +1298,7 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		blockDataOf,
 		childrenIds,
 		positionOf,
+		parentOf,
 		ancestorsOf,
 		hasBlock,
 		displayLength,
@@ -1174,7 +1310,16 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		tableOps: () => tableExt?.ops ?? null,
 		roles,
 		version: () => version,
-		orderInfo: getOrder,
+		orderInfo: () =>
+			isFlat()
+				? {
+						ids: rootKids,
+						at: { has: (id: BlockId) => blocks.has(id), get: flatAt } as unknown as ReadonlyMap<
+							BlockId,
+							number
+						>
+					}
+				: getOrder(),
 		displayType,
 		storedType: (id) => blocks.get(id)?.t,
 		collides,
@@ -1209,7 +1354,9 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		if (p.version !== version) throw new Error('[edytor-doc] stale plan');
 		if (!p.writes.length) return NOOP;
 		return doc.transact(() => {
-			for (const w of p.writes) writeStep(w);
+			const drop = new Map<BlockId | null, Set<BlockId>>();
+			for (const w of p.writes) writeStep(w, drop);
+			flushDrop(drop);
 			version++;
 			return { status: 'applied', ids: p.ids };
 		});
@@ -1224,44 +1371,38 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 			version: Math.min(...(parts as Plan[]).map((p) => p.version))
 		};
 
-	const {
-		isVoid,
-		isIsland,
-		isLines,
-		isLayout,
-		isLayoutItem,
-		islandOf,
-		isTable,
-		isTableRow,
-		isTableCell,
-		tableOf,
-		insideIsland
-	} = rp;
+	const preds = Object.fromEntries(
+		'isVoid isIsland isLines isLayout isLayoutItem islandOf isTable isTableRow isTableCell tableOf insideIsland'
+			.split(' ')
+			.map((k) => [k, (rp as Record<string, (...a: never[]) => unknown>)[k]])
+	) as Pick<
+		typeof rp,
+		| 'isVoid'
+		| 'isIsland'
+		| 'isLines'
+		| 'isLayout'
+		| 'isLayoutItem'
+		| 'islandOf'
+		| 'isTable'
+		| 'isTableRow'
+		| 'isTableCell'
+		| 'tableOf'
+		| 'insideIsland'
+	>;
 	const api: DocumentOperations = {
 		...wrapRefs({
 			...core,
+			...preds,
 			blockJSON,
 			pathOf,
-			parentOf,
 			blockText: (id: BlockId) =>
 				live(id) ? runs(id).reduce((s, r) => (r.kind === 'text' ? s + r.text : s), '') : null,
 			isVisibleBlock: live,
 			next: (id: BlockId, p?: OrderPolicy) => step(id, 1, p),
 			previous: (id: BlockId, p?: OrderPolicy) => step(id, -1, p),
 			anchorAt,
-			isVoid,
-			isIsland,
-			isLines,
-			isLayout,
-			isLayoutItem,
-			islandOf,
-			isTable,
-			isTableRow,
-			isTableCell,
-			tableOf,
 			tableColumns,
 			tableGrid,
-			insideIsland,
 			runs
 		}),
 		project: (): ProjectedDoc => ({ children: childrenIds(null).map(projectBlock) }),
@@ -1279,10 +1420,10 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 			return next ? { data: next, ids: (p) => arrayItemIds(next, p) } : null;
 		},
 		blockAttribution: () => undefined,
-		order: () => getOrder().ids,
+		order: () => (isFlat() ? [...rootKids] : getOrder().ids),
 		compare: (a, b) => {
-			const { at } = getOrder();
-			return (at.get(ref(a)) ?? Infinity) - (at.get(ref(b)) ?? Infinity) || 0;
+			const get = isFlat() ? flatAt : (id: BlockId) => getOrder().at.get(id);
+			return (get(ref(a)) ?? Infinity) - (get(ref(b)) ?? Infinity) || 0;
 		},
 		resolveAnchor,
 		besideAt: ops.besideAt,
@@ -1317,36 +1458,39 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 			}),
 			seed: (value: JSONBlock[], data?: JsonObj) => {
 				const seen = new Set<BlockId>();
-				const dedup = (specs: BlockSpec[]): BlockSpec[] =>
-					specs.flatMap((s) => {
-						if (seen.has(s.id) || hasBlock(s.id) || s.id.includes('\u0000')) return [];
+				const dedup = (list: readonly (JSONBlock | BlockSpec)[]): BlockSpec[] => {
+					const out: BlockSpec[] = [];
+					for (const raw of list) {
+						const s = sanitizeSpec(raw);
+						if (seen.has(s.id) || hasBlock(s.id) || s.id.includes('\u0000')) continue;
 						seen.add(s.id);
-						return s.children ? [{ ...s, children: dedup(s.children) }] : [s];
-					});
-				const list = dedup(value.map((b) => sanitizeSpec(jsonBlockToSpec(b))));
-				const seeded = list.length
-					? list
+						if (s.children) s.children = dedup(s.children);
+						out.push(s);
+					}
+					return out;
+				};
+				const clean = dedup(value);
+				const seeded = clean.length
+					? clean
 					: [sanitizeSpec({ id: genId('b'), type: defaultType, data: {} })];
 				doc.transact(() => {
 					if (isRecord(data) && Object.keys(data).length) {
 						docDataObj = sanitizeWireJson(data);
 						if (tx) tx.dc = true;
 					}
-					insertKids(
-						null,
-						0,
-						seeded.flatMap((s) => createSpec(s, null))
-					);
+					insertKids(null, 0, createSpecs(seeded, null));
 				}, 'seed');
 			},
 			dispose: () => changeListeners.clear(),
 			createUndoManager: () => um as unknown as YUndoManager,
 			followUndo: (a: DocAnchor) => a,
-			rolesChanged: () => (
-				(kindsCache = new Map()),
-				(declaredCache = undefined),
-				(orderCache = null)
-			),
+			rolesChanged: () => {
+				kindsCache = new Map();
+				declaredCache = undefined;
+				orderCache = null;
+				hasSpecial = false;
+				for (const b of blocks.values()) checkSpec(b.t);
+			},
 			api
 		},
 		api

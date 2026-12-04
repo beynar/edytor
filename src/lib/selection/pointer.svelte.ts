@@ -1,5 +1,6 @@
 import type { Text } from '../text/text.svelte.js';
 import type { Block } from '../block/block.svelte.js';
+import { rect as boxOf } from '$lib/utils/dom.js';
 import { blockSelection } from '$lib/session/selection.js';
 import { toTrailingParagraph } from '$lib/session/navigation.js';
 import {
@@ -41,8 +42,8 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 	let extending = false;
 
 	const below = (y: number) => {
-		const bottom = selection.edytor.root?.children.at(-1)?.node?.getBoundingClientRect().bottom;
-		return bottom !== undefined && y > bottom;
+		const n = selection.edytor.root?.children.at(-1)?.node;
+		return !!n && y > boxOf(n).bottom;
 	};
 	const trailing = () => {
 		const { edytor } = selection;
@@ -61,7 +62,7 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 		if (hit?.text === text) return hit.offset;
 		let best = 0;
 		let bestDist = Infinity;
-		const fb = text.node.getBoundingClientRect();
+		const fb = boxOf(text.node);
 		const range = doc.createRange();
 		for (let offset = 0; offset <= text.length; offset++) {
 			const [n, o] = domPointOf(text.node, offset);
@@ -130,7 +131,7 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 		const target = e.target instanceof Element && e.target !== block.node ? e.target : null;
 		const line = target?.querySelector<HTMLElement>('[data-edytor-text]');
 		const text = line && selection.getTextOfNode(line);
-		const box = line?.getBoundingClientRect();
+		const box = line && boxOf(line);
 		if (text?.parent === block && box && e.clientY >= box.top && e.clientY <= box.bottom)
 			return placeAt(text, e.clientX, e.clientY);
 		const adding = (e.shiftKey || e.metaKey || e.ctrlKey) && value.kind === 'blocks';
@@ -206,7 +207,7 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 			const host = edytor.node;
 			if (!host || at.shiftKey || at.altKey || at.metaKey || at.ctrlKey) return;
 			if (below(at.clientY)) return void (edytor.dispatcher.permits() && trailing());
-			const box = host.getBoundingClientRect();
+			const box = boxOf(host);
 			const pt = pointAt(Math.min(Math.max(at.clientX, box.left + 1), box.right - 1), at.clientY);
 			if (!pt) return;
 			edytor.expectInternalFocus(host);
@@ -224,7 +225,7 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 				const { edytor } = selection;
 				edytor.expectInternalFocus();
 				edytor.node?.focus();
-				const r = atomEl.getBoundingClientRect();
+				const r = boxOf(atomEl);
 				const content = atom.parent.content;
 				const i = content.indexOf(atom);
 				const [before, after] = [content[i - 1], content[i + 1]];

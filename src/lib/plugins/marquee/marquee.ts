@@ -9,6 +9,7 @@ import type { Block } from '$lib/block/block.svelte.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import { hidden } from '$lib/selection/visibility.js';
 import { bandRun } from '$lib/surface/overlay.js';
+import { rect as boxOf } from '$lib/utils/dom.js';
 
 /** A rectangle in viewport (client) coordinates. */
 export type MarqueeRect = { left: number; top: number; right: number; bottom: number };
@@ -37,7 +38,7 @@ export const marqueeBlocks = (edytor: Edytor, rect: MarqueeRect): Block[] => {
 	const { facade, idToBlock } = edytor;
 	const out: Block[] = [];
 	const seen = new Set<string>();
-	const box = (block: Block) => block.node?.getBoundingClientRect();
+	const box = (block: Block) => (block.node ? boxOf(block.node) : undefined);
 	const add = (block: Block) => {
 		if (seen.has(block.id)) return;
 		seen.add(block.id);

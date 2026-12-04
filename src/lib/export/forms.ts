@@ -87,28 +87,41 @@ const levelOf = (d: Data) => headingLevel(d?.level);
 const disclosure = (s: string, c: string) => `<details><summary>${s}</summary>${c}</details>`;
 const children = (_: JSONBlock, __: string, c: string) => c;
 /* @__NO_SIDE_EFFECTS__ */
-const claims = (sel: string, data: (el: HTMLElement) => object | undefined = () => ({})) =>
-	((el: HTMLElement) => (el.matches(sel) ? data(el) : undefined)) as NonNullable<Form['parse']>;
+const matchSel = (sel: string): ((el: HTMLElement) => boolean) => {
+	const m = /^([a-z0-9]*)\[([^\]]+)\]$/.exec(sel);
+	if (m) return (el) => (!m[1] || el.localName === m[1]) && el.hasAttribute(m[2]!);
+	if (sel.includes('>')) {
+		const [p, c] = sel.split('>');
+		return (el) => el.localName === c && el.parentElement?.localName === p;
+	}
+	const tags = sel.split(',');
+	return tags.length === 1 ? (el) => el.localName === sel : (el) => tags.includes(el.localName);
+};
+/* @__NO_SIDE_EFFECTS__ */
+const claims = (sel: string, data: (el: HTMLElement) => object | undefined = () => ({})) => {
+	const test = matchSel(sel);
+	return ((el: HTMLElement) => (test(el) ? data(el) : undefined)) as NonNullable<Form['parse']>;
+};
 
-export const headingWrite: Form = { html: (b, c, ch) => wrap(levelOf(b.data), c) + ch };
-export const headingRead: Form = {
+const headingWrite: Form = { html: (b, c, ch) => wrap(levelOf(b.data), c) + ch };
+const headingRead: Form = {
 	contentElement: levelOf,
 	parse: claims('h4,h5,h6', () => ({ level: 'h3' }))
 };
-export const itemWrite: Form = { html: 'li' };
-export const itemRead: Form = { element: unlisted('li') };
-export const numberedRead: Form = { element: unlisted('li'), parse: claims('ol>li') };
-export const todoWrite: Form = {
+const itemWrite: Form = { html: 'li' };
+const itemRead: Form = { element: unlisted('li') };
+const numberedRead: Form = { element: unlisted('li'), parse: claims('ol>li') };
+const todoWrite: Form = {
 	html: (b, c, ch) =>
 		`<li data-edytor-todo-item="true"><input type="checkbox"${b.data?.checked === true ? ' checked' : ''}>${c}${ch}</li>`,
 	plain: (b, c, ch) =>
 		[`${b.data?.checked === true ? '[x]' : '[ ]'} ${c}`.trim(), ch].filter(Boolean).join('\n')
 };
-export const toggleRead: Form = { element: 'details' };
-export const toggleHeadingWrite: Form = {
+const toggleRead: Form = { element: 'details' };
+const toggleHeadingWrite: Form = {
 	html: (b, c, ch) => disclosure(wrap(levelOf(b.data), c), ch)
 };
-export const toggleHeadingRead: Form = {
+const toggleHeadingRead: Form = {
 	element: 'details',
 	contentElement: levelOf,
 	parse: claims('details', (el) => {
@@ -116,37 +129,53 @@ export const toggleHeadingRead: Form = {
 		return t ? { level: headingLevel(t.localName) } : undefined;
 	})
 };
-export const calloutWrite = (icon: (d: Data) => string): Form => ({
+const calloutWrite = (icon: (d: Data) => string): Form => ({
 	html: (b, c, ch) => calloutHtml(icon(b.data), c, ch)
 });
-export const calloutRead: Form = {
+const calloutRead: Form = {
 	parse: claims('[data-edytor-callout]', (el) => ({
 		icon: el.getAttribute('data-edytor-callout')!
 	}))
 };
-export const quoteWrite: Form = { html: 'blockquote' };
-export const quoteRead: Form = { contentElement: 'blockquote' };
-export const dividerWrite: Form = { html: () => '<hr>', plain: () => '---' };
-export const dividerRead: Form = { element: 'hr' };
-export const orderedRead: Form = { element: unlisted('ol') };
-export const unorderedRead: Form = { element: unlisted('ul') };
-export const orderedWrite: Form = { itemKind: 'numbered-list-item', html: 'ol' };
-export const unorderedWrite: Form = { itemKind: 'bulleted-list-item', html: 'ul' };
+const quoteWrite: Form = { html: 'blockquote' };
+const quoteRead: Form = { contentElement: 'blockquote' };
+const dividerWrite: Form = { html: () => '<hr>', plain: () => '---' };
+const dividerRead: Form = { element: 'hr' };
+const orderedRead: Form = { element: unlisted('ol') };
+const unorderedRead: Form = { element: unlisted('ul') };
+const orderedWrite: Form = { itemKind: 'numbered-list-item', html: 'ol' };
+const unorderedWrite: Form = { itemKind: 'bulleted-list-item', html: 'ul' };
 
-export const richTextForms = (callout: (d: Data) => string): Rows => ({
-	heading: { ...headingRead, ...headingWrite },
-	'bulleted-list-item': { ...itemRead, ...itemWrite },
-	'numbered-list-item': { ...numberedRead, ...itemWrite },
-	'todo-item': todoWrite,
-	toggle: toggleRead,
-	'toggle-heading': { ...toggleHeadingRead, ...toggleHeadingWrite },
-	callout: { ...calloutRead, ...calloutWrite(callout) },
-	quote: { ...quoteRead, ...quoteWrite },
-	divider: { ...richTextKinds.divider, ...dividerRead, ...dividerWrite },
-	'ordered-list': { ...richTextKinds['ordered-list'], ...orderedRead, ...orderedWrite },
-	'unordered-list': { ...richTextKinds['unordered-list'], ...unorderedRead, ...unorderedWrite },
-	'list-item': { ...itemRead, ...itemWrite }
-});
+export const richTextForms = (callout: (d: Data) => string): Rows =>
+	joined(
+		richTextKinds,
+		{
+			heading: headingRead,
+			'bulleted-list-item': itemRead,
+			'numbered-list-item': numberedRead,
+			toggle: toggleRead,
+			'toggle-heading': toggleHeadingRead,
+			callout: calloutRead,
+			quote: quoteRead,
+			divider: dividerRead,
+			'ordered-list': orderedRead,
+			'unordered-list': unorderedRead,
+			'list-item': itemRead
+		},
+		{
+			heading: headingWrite,
+			'bulleted-list-item': itemWrite,
+			'numbered-list-item': itemWrite,
+			'todo-item': todoWrite,
+			'toggle-heading': toggleHeadingWrite,
+			callout: calloutWrite(callout),
+			quote: quoteWrite,
+			divider: dividerWrite,
+			'ordered-list': orderedWrite,
+			'unordered-list': unorderedWrite,
+			'list-item': itemWrite
+		}
+	);
 
 /* @__NO_SIDE_EFFECTS__ */
 const styled = (prop: string) => (v: unknown) => {
@@ -158,33 +187,35 @@ const linkAttrs = (m: { href?: unknown; target?: string }) => {
 	return { href, target: href && m.target };
 };
 const linkRead = (el: HTMLElement) => {
-	const href = el.localName === 'a' && sanitizeLinkHref(el.getAttribute('href'));
+	if (el.localName !== 'a') return undefined;
+	const href = sanitizeLinkHref(el.getAttribute('href'));
+	if (!href) return undefined;
 	const target = el.getAttribute('target');
-	return href ? { href, ...(target ? { target } : {}) } : undefined;
+	return { href, ...(target ? { target } : {}) };
 };
-const colorOf = (v: string | undefined, none: string) =>
-	!v ||
-	new RegExp(`^(initial|inherit|unset|revert|currentcolor|${none})$`).test(
-		v.replace(/\s+/g, '').toLowerCase()
-	)
+const NONE_COLOR =
+	/^(initial|inherit|unset|revert|currentcolor|black|windowtext|#000|#000000|rgba?\(0,0,0(,1)?\))$/;
+const NONE_BG =
+	/^(initial|inherit|unset|revert|currentcolor|transparent|rgba\(\d+,\d+,\d+,0\)|white|#fff|#ffffff|rgba?\(255,255,255(,1)?\))$/;
+const colorOf = (v: string | undefined, none: RegExp) =>
+	!v || none.test(v.replace(/\s+/g, '').toLowerCase())
 		? undefined
 		: (sanitizeCssColorValue(v) ?? undefined);
 const colorRead = (el: HTMLElement) =>
-	colorOf(el.style.color, 'black|windowtext|#000|#000000|rgba?\\(0,0,0(,1)?\\)');
+	el.hasAttribute('style') ? colorOf(el.style.color, NONE_COLOR) : undefined;
 const highlightRead = (el: HTMLElement) =>
-	el.style.backgroundColor
-		? colorOf(
-				el.style.backgroundColor,
-				'transparent|rgba\\(\\d+,\\d+,\\d+,0\\)|white|#fff|#ffffff|rgba?\\(255,255,255(,1)?\\)'
-			)
+	el.hasAttribute('style') && el.style.backgroundColor
+		? colorOf(el.style.backgroundColor, NONE_BG)
 		: el.localName === 'mark'
 			? 'yellow'
 			: undefined;
 /* @__NO_SIDE_EFFECTS__ */
 const alias =
 	(tags: RegExp, p: 'fontWeight' | 'fontStyle' | 'textDecoration', v: RegExp) =>
-	(el: HTMLElement) =>
-		(tags.test(el.localName) && !el.style[p]) || v.test(el.style[p]) || undefined;
+	(el: HTMLElement) => {
+		const s = el.hasAttribute('style') ? el.style[p] : '';
+		return (tags.test(el.localName) && !s) || (s !== '' && v.test(s)) || undefined;
+	};
 const boldRead = alias(/^b$/, 'fontWeight', /^(bold|[6-9]00)$/);
 const italicRead = alias(/^i$/, 'fontStyle', /italic/);
 const underlineRead = alias(/^u$/, 'textDecoration', /underline/);
@@ -206,7 +237,7 @@ export const richTextMarkForms = {
 const codeLineWrite: Form = { html: (_, c) => `<pre><code>${c}</code></pre>` };
 export const codeForms = (): Rows => ({ code: codeKinds.code, codeLine: codeLineWrite });
 
-export const tableHtml = (d: Record<string, unknown>, rows: string) => {
+const tableHtml = (d: Record<string, unknown>, rows: string) => {
 	let h = rows;
 	if (d.headerColumn === true) h = h.replace(/<tr><td>([\s\S]*?)<\/td>/g, '<tr><th>$1</th>');
 	if (d.headerRow === true)
@@ -215,7 +246,7 @@ export const tableHtml = (d: Record<string, unknown>, rows: string) => {
 };
 const cellsOf = (r: Element | null | undefined) =>
 	[...(r?.children ?? [])].filter((c) => /^t[dh]$/.test(c.localName));
-export const parseTable = (t: HTMLElement) => {
+const parseTable = (t: HTMLElement) => {
 	const rows = [...t.querySelectorAll('tr')].filter((tr) => tr.closest('table') === t);
 	const w = Math.max(1, ...rows.map((tr) => cellsOf(tr).length));
 	const th = (c: Element | undefined) => c?.localName === 'th';
@@ -228,7 +259,7 @@ export const parseTable = (t: HTMLElement) => {
 		...(headerColumn && !headerRow && { headerColumn: true })
 	};
 };
-export const parseCell = (c: HTMLElement) => ({
+const parseCell = (c: HTMLElement) => ({
 	column: `c${Math.max(0, cellsOf(c.parentElement).indexOf(c)) + 1}`
 });
 const tableWrite: Form = { html: (b, _, r) => tableHtml(b.data ?? {}, r), plain: children };
@@ -240,11 +271,12 @@ const rowWrite: Form = {
 const rowRead: Form = { parse: claims('tr') };
 const cellWrite: Form = { html: (_, c) => wrap('td', c), plain: (_, c) => c.replace(/\n/g, ' ') };
 const cellRead: Form = { parse: claims('td,th', parseCell) };
-export const tableForms = (): Rows => ({
-	table: { ...tableKinds.table, ...tableWrite, ...tableRead },
-	tableRow: { ...tableKinds.tableRow, ...rowWrite, ...rowRead },
-	tableCell: { ...tableKinds.tableCell, ...cellWrite, ...cellRead }
-});
+export const tableForms = (): Rows =>
+	joined(
+		tableKinds,
+		{ table: tableWrite, tableRow: rowWrite, tableCell: cellWrite },
+		{ table: tableRead, tableRow: rowRead, tableCell: cellRead }
+	);
 
 const figure = (m: string, c: string, mark = '') =>
 	`<figure${mark}>${m}<figcaption>${c}</figcaption></figure>`;
@@ -306,11 +338,15 @@ const bookmarkWrite: Form = {
 	},
 	plain: webPlain
 };
+const figLink = (el: HTMLElement) => {
+	const a = el.querySelector('a[href]');
+	return [a?.getAttribute('href'), a?.textContent] as const;
+};
 const bookmarkRead: Form = {
 	parse: claims('figure[data-edytor-bookmark]', (el) => {
-		const a = el.querySelector('a[href]');
-		const u = safeWebUrl(a?.getAttribute('href'));
-		const t = capped(a?.textContent, 300);
+		const [href, raw] = figLink(el);
+		const u = safeWebUrl(href);
+		const t = capped(raw, 300);
 		return u ? { url: u, ...(t && t !== u ? { title: t } : {}) } : undefined;
 	})
 };
@@ -323,9 +359,9 @@ const fileWrite: Form = {
 };
 const fileRead: Form = {
 	parse: claims('figure[data-edytor-file]', (el) => {
-		const a = el.querySelector('a[href]');
-		const s = safeMediaSrc(a?.getAttribute('href'));
-		const name = a?.textContent?.trim().slice(0, 300);
+		const [href, raw] = figLink(el);
+		const s = safeMediaSrc(href);
+		const name = raw?.trim().slice(0, 300);
 		return s ? { src: s, name: name || fileNameOf(s) } : undefined;
 	})
 };
@@ -341,13 +377,24 @@ const sourceRead = (k: string): Form => ({
 		return s ? { src: s } : undefined;
 	}
 });
-export const mediaForms = (ps: readonly EmbedProvider[] = EMBED_PROVIDERS): Rows => ({
-	embed: { ...mediaKinds.embed, ...embedWrite(ps), ...embedRead(ps) },
-	bookmark: { ...mediaKinds.bookmark, ...bookmarkWrite, ...bookmarkRead },
-	file: { ...mediaKinds.file, ...fileWrite, ...fileRead },
-	video: { ...mediaKinds.video, ...sourceWrite('video'), ...sourceRead('video') },
-	audio: { ...mediaKinds.audio, ...sourceWrite('audio'), ...sourceRead('audio') }
-});
+export const mediaForms = (ps: readonly EmbedProvider[] = EMBED_PROVIDERS): Rows =>
+	joined(
+		mediaKinds,
+		{
+			embed: embedWrite(ps),
+			bookmark: bookmarkWrite,
+			file: fileWrite,
+			video: sourceWrite('video'),
+			audio: sourceWrite('audio')
+		},
+		{
+			embed: embedRead(ps),
+			bookmark: bookmarkRead,
+			file: fileRead,
+			video: sourceRead('video'),
+			audio: sourceRead('audio')
+		}
+	);
 
 const pageWrite = (o: PagePluginOptions = {}, u = 'Untitled'): Form => ({
 	html: (b) => pageHtml(b.data, o, u),

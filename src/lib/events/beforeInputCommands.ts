@@ -15,7 +15,7 @@ import { insertionMarks } from '$lib/session/editing/text.js';
 import { id, vetoable } from '$lib/utils.js';
 import type { Block } from '$lib/block/block.svelte.js';
 import { siblingSlot } from '$lib/session/handles.js';
-import type { OpResult, Plan, Prepared } from '$lib/crdt/edytor-doc.js';
+import type { OpResult, Plan } from '$lib/crdt/edytor-doc.js';
 import type { SplitTail } from '$lib/crdt/placement/model.js';
 import { REFUSED } from '$lib/crdt/doc/plan.js';
 import { offsetIn } from '$lib/selection/selection.utils.js';
@@ -202,30 +202,35 @@ const insertPayload = async (edytor: Edytor, snapshot: Attempt) => {
 const splitHeader = (block: Block, text: Text, index: number, open: boolean | undefined) => {
 	const { edytor } = block;
 	const inside = open !== false;
-	const tail: SplitTail = inside
-		? { type: edytor.defaultChild(block), data: {} }
-		: { type: block.type, data: freshData(block) };
 	const args: [string, number, string, SplitTail] = [
 		block.id,
 		text.segStart + index,
 		id('b'),
-		tail
+		inside
+			? { type: edytor.defaultChild(block), data: {} }
+			: { type: block.type, data: freshData(block) }
 	];
-	const prepare = ([bid, off, born, t]: typeof args): Prepared => {
-		const { facade } = edytor;
-		const split = facade.prepare.splitBlock(bid, off, born, t);
-		const step = 'writes' in split ? split.writes[0] : undefined;
-		if (step?.op !== 'splitBlock') return REFUSED;
-		if (!inside) return facade.compose({ ...(split as Plan), writes: [step] });
-		const slot = facade.prepare.insertBlocks({ parent: bid, index: 0 }, [
-			{ id: born, type: t?.type ?? facade.defaultChild(bid) }
-		]);
-		const first = 'writes' in slot ? slot.writes[0] : undefined;
-		return first?.op === 'insertBlocks'
-			? facade.compose({ ...(split as Plan), writes: [{ ...step, parent: bid, index: 0 }] })
-			: REFUSED;
-	};
-	return blockOf(edytor, edytor.dispatcher.plan('splitBlock', args, prepare, block));
+	return blockOf(
+		edytor,
+		edytor.dispatcher.plan(
+			'splitBlock',
+			args,
+			([bid, off, born, t]) => {
+				const { facade } = edytor;
+				const split = facade.prepare.splitBlock(bid, off, born, t);
+				const step = 'writes' in split ? split.writes[0] : undefined;
+				if (step?.op !== 'splitBlock') return REFUSED;
+				if (!inside) return facade.compose({ ...(split as Plan), writes: [step] });
+				const slot = facade.prepare.insertBlocks({ parent: bid, index: 0 }, [
+					{ id: born, type: t?.type ?? facade.defaultChild(bid) }
+				]);
+				return 'writes' in slot && slot.writes[0]?.op === 'insertBlocks'
+					? facade.compose({ ...(split as Plan), writes: [{ ...step, parent: bid, index: 0 }] })
+					: REFUSED;
+			},
+			block
+		)
+	);
 };
 
 const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {

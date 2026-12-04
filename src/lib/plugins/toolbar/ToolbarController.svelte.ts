@@ -19,7 +19,7 @@ import {
 import type { Text } from '$lib/text/text.svelte.js';
 import { convertBlocks, convertibleKinds, rowOf, type KindRow } from '$lib/kinds.js';
 import { getSelectionBlocks } from '$lib/selection/replaceSelection.js';
-import { identify, virtualAnchor } from '../chrome.js';
+import { elAnchor, identify, virtualAnchor } from '../chrome.js';
 import { all, listen } from '$lib/utils/listen.js';
 import { takeKeys } from '$lib/events/onFocus.js';
 import { keysOf } from '../list.svelte.js';
@@ -62,16 +62,15 @@ export const createToolbarController = (edytor: Edytor) => {
 	};
 
 	const canShow = (sel: EdytorSelection) => {
+		const { projection: p, selectedBlocks, selectedInlineBlock } = sel;
 		const r = sel.textRange();
 		return (
-			!sel.projection.isCollapsed &&
-			Boolean(r.startText) &&
-			Boolean(r.endText) &&
-			r.texts.length > 0 &&
-			sel.selectedBlocks.size === 0 &&
-			sel.selectedInlineBlock.size === 0 &&
-			sel.projection.voidRoot === null &&
-			sel.projection.islandRoot === null
+			!p.isCollapsed &&
+			Boolean(r.startText && r.endText && r.texts.length) &&
+			!selectedBlocks.size &&
+			!selectedInlineBlock.size &&
+			!p.voidRoot &&
+			!p.islandRoot
 		);
 	};
 
@@ -104,19 +103,18 @@ export const createToolbarController = (edytor: Edytor) => {
 		return (focusField = true);
 	};
 
-	const release = () => {
-		const s = snapshot;
-		panel = null;
-		if (s) restoreSelection(s);
-		takeKeys(edytor);
-	};
-
 	const closePanel = (focus = false) => {
 		panel = null;
 		const s = snapshot;
 		if (!focus || edytor.readonly) return;
 		takeKeys(edytor);
 		if (s) restoreSelection(s);
+	};
+	const release = () => {
+		const s = snapshot;
+		panel = null;
+		if (s) restoreSelection(s);
+		takeKeys(edytor);
 	};
 
 	const removeLink = () =>
@@ -308,10 +306,7 @@ export const createToolbarController = (edytor: Edytor) => {
 			},
 			() => edytor.node
 		),
-		cardAnchor: virtualAnchor(
-			() => hovered?.getBoundingClientRect(),
-			() => hovered
-		),
+		cardAnchor: elAnchor(() => hovered),
 		hover,
 		openHovered: () => {
 			const href = hovered?.getAttribute('href') ?? '';

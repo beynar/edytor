@@ -1,4 +1,5 @@
 <script module lang="ts">
+	import { SvelteMap } from 'svelte/reactivity';
 	import { tableForms } from '$lib/export/forms.js';
 	import { installLocalTable } from '$lib/crdt/doc/tableOps.js';
 	import './table.css';
@@ -6,7 +7,7 @@
 	import type { Block } from '$lib/block/block.svelte.js';
 	import type { Edytor } from '$lib/edytor.svelte.js';
 
-	import { listedColumns, tableBlock, unlistedOrder } from '$lib/crdt/tables.js';
+	import { listedColumns, tableBlock } from '$lib/crdt/tables.js';
 	import { onPress } from '$lib/events/onFocus.js';
 	import { all } from '$lib/utils/listen.js';
 	import type { HotKey } from '$lib/session/keymap.js';
@@ -30,6 +31,7 @@
 		tabFrom,
 		verticalFrom,
 		widthOf,
+		type TableGrid,
 		type TablePluginOptions
 	} from './table.js';
 
@@ -37,34 +39,19 @@
 
 	/** Each view's chrome (the first table plugin listed in it claims the view). */
 	const chromes = new WeakMap<Edytor, TableChrome>();
+	const tableVers = new WeakMap<Edytor, SvelteMap<string, number>>();
 
-	/**
-	 * The column ids `table`'s rows show, read from the cells (reactive), as
-	 * the document's grid has them (`facade.tableGrid`): the listed ones
-	 * (the first entry of an id), then any a shown cell names that the
-	 * table no longer lists (`table.cell`); else by position.
-	 */
 	const cellOf = (edytor: Edytor, id: string) => edytor.cells?.get(id);
-
-	const columnsOfTable = (edytor: Edytor, table: string): string[] => {
-		const cell = cellOf(edytor, table);
-		const listed = listedColumns(cell?.data);
-		if (listed !== null) {
-			const ids = new Set(listed);
-			const unlisted = (cell?.childIds ?? []).flatMap((row) =>
-				(cellOf(edytor, row)?.childIds ?? []).flatMap((id) => {
-					const column = cellOf(edytor, id)?.data?.column;
-					return typeof column === 'string' && !ids.has(column) ? [column] : [];
-				})
-			);
-			return [...ids, ...unlistedOrder(unlisted)];
-		}
-		const widest = Math.max(
-			0,
-			...(cell?.childIds ?? []).map((row) => cellOf(edytor, row)?.childIds.length ?? 0)
-		);
-		return Array.from({ length: widest }, (_, i) => String(i));
+	let lastGrid: { e: Edytor; t: string; v: number; g: TableGrid | null } | null = null;
+	const gridFor = (edytor: Edytor, table: string): TableGrid | null => {
+		void tableVers.get(edytor)?.get(table);
+		const v = edytor.facade.version;
+		if (lastGrid && lastGrid.e === edytor && lastGrid.t === table && lastGrid.v === v)
+			return lastGrid.g;
+		return (lastGrid = { e: edytor, t: table, v, g: edytor.facade.tableGrid(table) }).g;
 	};
+	const columnsOfTable = (edytor: Edytor, table: string): string[] =>
+		gridFor(edytor, table)?.columns ?? [];
 
 	/**
 	 * A cell's column position in its table (reactive through the cells), `-1`
@@ -110,6 +97,8 @@
 			const chrome =
 				chromes.get(edytor) ?? createTableChrome(edytor, columnWidth, minColumnWidth, fullWidth);
 			chromes.set(edytor, chrome);
+			const ver = tableVers.get(edytor) ?? new SvelteMap<string, number>();
+			tableVers.set(edytor, ver);
 			/** A cell's element: its role, its column, and whether a header row or column holds it. */
 			const cellElement = (_: unknown, id?: string) => {
 				// The ids of its row and its table, from the handle (stable while it shows).
@@ -195,6 +184,21 @@
 					if (cell && verticalFrom(cell, step)) prevent();
 				};
 			return {
+				onDocChange: (c) => {
+					if (
+						chromes.get(edytor) !== chrome ||
+						!(c.meta.size || c.order.size || c.added.size || c.removed.size)
+					)
+						return;
+					const { facade } = edytor;
+					const bump = (id: string | null) => id && ver.set(id, (ver.get(id) ?? 0) + 1);
+					for (const id of c.removed) ver.delete(id);
+					for (const id of new Set([...c.meta.keys(), ...c.order.keys(), ...c.added.keys()])) {
+						if (!id) continue;
+						bump(facade.isTable(id) ? id : facade.tableOf(id));
+						if (c.meta.has(id) && facade.isTableCell(id)) bump(facade.parentOf(id));
+					}
+				},
 				onSelectionChange: () => {
 					if (chromes.get(edytor) === chrome) chrome.track();
 				},
@@ -317,18 +321,14 @@
 		return `grid-template-columns:${tpl.join(' ')}${full ? `;min-width:${n * min}px` : ''}`;
 	};
 
-	/** The columns a row shows no cell of (`table.pad`), by position, from the cells (reactive). */
+	/** The columns a row shows no cell of (`table.pad`), by position (O(1) on cell text edits). */
 	const padsOf = (view: BlockView): number[] => {
 		const edytor = view.handle?.edytor;
 		const table = view.handle?.parent?.id;
 		if (!edytor || !table) return [];
-		const columns = columnsOfTable(edytor, table);
-		const shown = new Set(
-			(cellOf(edytor, view.id)?.childIds ?? []).map((cell) =>
-				columnIndex(edytor, table, view.id, cell)
-			)
-		);
-		return columns.flatMap((_, i) => (shown.has(i) ? [] : [i]));
+		void tableVers.get(edytor)?.get(view.id);
+		const row = gridFor(edytor, table)?.rows.find((r) => r.id === view.id);
+		return row ? row.cells.flatMap((c, i) => (c === null ? [i] : [])) : [];
 	};
 
 	/** A padded cell's press: its cell is created, the caret in it (`table.pad`). */

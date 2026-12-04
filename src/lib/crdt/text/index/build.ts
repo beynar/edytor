@@ -1664,10 +1664,19 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			}
 		};
 		for (const id of shells) if (holdsUnit(id)) hold(id);
-		for (const [id, rec] of blocks) {
-			if (shells.has(id) || rec.deleted) continue;
-			const p = edgeParent(id);
-			if (typeof p === 'string' && shells.has(p)) hold(p);
+		for (const s of shells) {
+			if (alive.has(s)) continue;
+			const node = blocks.get(s)?.node;
+			if (!node) continue;
+			for (let it = firstItem<SeqItem>(node); it !== null && !alive.has(s); it = it.right)
+				for (const e of positionsOfItem(doc, it)) {
+					const b = slotOwner(registry, kept, (e.value as BlockSlot).b, e.unit.c);
+					const rec = blocks.get(b);
+					if (rec && !rec.deleted && !shells.has(b) && edgeParent(b) === s) {
+						hold(s);
+						break;
+					}
+				}
 		}
 		for (let id = up.pop(); id !== undefined; id = up.pop()) {
 			const p = edgeParent(id);

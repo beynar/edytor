@@ -1,4 +1,5 @@
 import type { Block } from '$lib/block/block.svelte.js';
+import { rect as boxOf } from '$lib/utils/dom.js';
 
 /**
  * The gap between two columns, measured once for the two chrome layers that
@@ -19,15 +20,15 @@ export type Gap = { left: number; right: number };
  * above the other).
  */
 export const gapBefore = (column: Block): Gap | null => {
-	const own = column.node?.getBoundingClientRect();
+	const own = column.node && boxOf(column.node);
 	const siblings = column.parent?.children ?? [];
 	const index = siblings.indexOf(column);
 	if (!own || own.width === 0 || index < 1) return null;
 	for (const before of siblings.slice(0, index).reverse()) {
-		const rect = before.node?.getBoundingClientRect();
-		if (!rect || rect.width === 0) continue;
-		const beside = rect.right <= own.left + 1 && rect.top < own.bottom && own.top < rect.bottom;
-		return beside ? { left: rect.right, right: Math.max(rect.right, own.left) } : null;
+		const r = before.node && boxOf(before.node);
+		if (!r || r.width === 0) continue;
+		const beside = r.right <= own.left + 1 && r.top < own.bottom && own.top < r.bottom;
+		return beside ? { left: r.right, right: Math.max(r.right, own.left) } : null;
 	}
 	return null;
 };

@@ -36,11 +36,8 @@ const MARKS: Record<string, string> = { block: 'inserted', remove: 'removed' };
 const sameMeta = (a: JSONBlock, b: JSONBlock) =>
 	a.type === b.type && jsonEquals(a.data ?? {}, b.data ?? {});
 
-const sameList = (a?: readonly JSONBlock[], b?: readonly JSONBlock[]): boolean => {
-	const x = a ?? [];
-	const y = b ?? [];
-	return x.length === y.length && x.every((v, i) => same(v, y[i]!));
-};
+const sameList = (a?: readonly JSONBlock[], b?: readonly JSONBlock[]): boolean =>
+	(a?.length ?? 0) === (b?.length ?? 0) && (!a || a.every((v, i) => same(v, b![i]!)));
 
 const same = (a: JSONBlock, b: JSONBlock): boolean =>
 	sameMeta(a, b) &&
@@ -258,16 +255,15 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 			canDecide: { get: decides },
 			mine: { get: () => record()?.by === edytor.document.actor.id }
 		});
-		s.update = (content) => {
-			if (!at || !s.live) return;
-			update(content);
-			write(s, (s as unknown as SharedSuggestion).via);
-		};
-		s.append = (text) => {
-			if (!at || !s.live) return;
-			append(text);
-			write(s, (s as unknown as SharedSuggestion).via);
-		};
+		const mutate =
+			<T>(fn: (v: T) => void) =>
+			(v: T) => {
+				if (!at || !s.live) return;
+				fn(v);
+				write(s, (s as unknown as SharedSuggestion).via);
+			};
+		s.update = mutate(update);
+		s.append = mutate(append);
 		s.accept = () => decide(ownChanges(), true);
 		const reject = () => decide(ownChanges(), false);
 		(s as unknown as { reject: () => OpResult }).reject = reject;

@@ -34,9 +34,9 @@ export const EMBED_ALLOW = 'fullscreen; picture-in-picture; encrypted-media; cli
 
 const ID = /^[\w-]{1,128}$/;
 const HASH = /^[\da-f]{1,32}$/i;
+const segs = (url: URL) => url.pathname.split('/').filter(Boolean);
 /** `url`'s path segments (empty ones dropped) when its host is exactly one `hosts` matches, else none. */
-const on = (url: URL, hosts: RegExp) =>
-	hosts.test(url.hostname) ? url.pathname.split('/').filter(Boolean) : [];
+const on = (url: URL, hosts: RegExp) => (hosts.test(url.hostname) ? segs(url) : []);
 
 const youtube: EmbedProvider = {
 	name: 'YouTube',
@@ -176,7 +176,7 @@ export const embedSourceOf = (
 /** A file's display name from its URL's last path segment, decoded. */
 export const fileNameOf = (src: string): string => {
 	try {
-		const last = new URL(src).pathname.split('/').filter(Boolean).at(-1);
+		const last = segs(new URL(src)).at(-1);
 		return last ? decodeURIComponent(last) : src;
 	} catch {
 		return src;

@@ -35,16 +35,22 @@ const TEXT =
 const RESET =
 	'display:block;position:static;width:auto;height:auto;min-width:0;min-height:0;max-width:none;max-height:none;margin:0;padding:0;border:0;outline:0;background:none;box-shadow:none;transform:none;filter:none;opacity:1;overflow:visible';
 
+const copyCss = (
+	src: CSSStyleDeclaration,
+	dst: HTMLElement,
+	props: (keyof CSSStyleDeclaration)[]
+) => {
+	for (const p of props)
+		(dst.style as unknown as Record<string, string>)[p as string] = src[p] as string;
+};
+
 const cloneBlock = (node: HTMLElement) => {
 	const clone = node.cloneNode(true) as HTMLElement;
 	const bs = [node, ...node.querySelectorAll<HTMLElement>('[data-edytor-block]')];
 	const cs = [clone, ...clone.querySelectorAll<HTMLElement>('[data-edytor-block]')];
 	bs.forEach((b, i) => {
 		const s = styleOf(b);
-		const c = cs[i];
-		if (s && c)
-			for (const p of BOX)
-				(c.style as unknown as Record<string, string>)[p as string] = s[p] as string;
+		if (s && cs[i]) copyCss(s, cs[i]!, BOX);
 	});
 	for (const el of clone.querySelectorAll(VIEW_ONLY)) el.remove();
 	for (const el of [clone, ...clone.querySelectorAll('*')])
@@ -67,8 +73,7 @@ const themed = (root: HTMLElement, content: HTMLElement) => {
 	shell.className = root.className;
 	const s = styleOf(root);
 	if (s) {
-		for (const p of TEXT)
-			(shell.style as unknown as Record<string, string>)[p as string] = s[p] as string;
+		copyCss(s, shell, TEXT);
 		for (let i = 0; i < s.length; i++) {
 			const n = s[i]!;
 			if (n.startsWith('--')) shell.style.setProperty(n, s.getPropertyValue(n));

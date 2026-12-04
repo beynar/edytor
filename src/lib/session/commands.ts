@@ -183,17 +183,16 @@ export const createDispatcher = (edytor: Edytor) => {
 		return out;
 	};
 	const touchedOf = (writes: readonly PlanStep[]): Pass[] => {
-		const { facade } = edytor;
+		const { parentOf } = edytor.facade;
 		const out: Pass[] = [];
 		const addC = (id: BlockId) => out.push([id, 'normalizeContent']);
 		const addK = (id: BlockId | null) => out.push([id ?? 'root', 'normalizeChildren']);
 		for (const w of writes) {
 			if (w.op === 'insertBlocks') (addK(w.parent), w.specs.forEach((s) => addC(s.id)));
-			else if (w.op === 'moveBlocks')
-				(addK(w.parent), w.ids.forEach((i) => addK(facade.parentOf(i))));
-			else if (w.op === 'deleteBlock') addK(facade.parentOf(w.id));
-			else if (w.op === 'splitBlock') (addC(w.id), addK(w.parent), addK(facade.parentOf(w.id)));
-			else if (w.op === 'mergeBlocks') (addC(w.into), addK(facade.parentOf(w.from)));
+			else if (w.op === 'moveBlocks') (addK(w.parent), w.ids.forEach((i) => addK(parentOf(i))));
+			else if (w.op === 'deleteBlock') addK(parentOf(w.id));
+			else if (w.op === 'splitBlock') (addC(w.id), addK(w.parent), addK(parentOf(w.id)));
+			else if (w.op === 'mergeBlocks') (addC(w.into), addK(parentOf(w.from)));
 			else if (w.op === 'setBlockType') (addC(w.id), addK(w.id));
 			else if (w.id !== undefined) addC(w.id);
 		}

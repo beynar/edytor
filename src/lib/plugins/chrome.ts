@@ -41,6 +41,8 @@ export const virtualAnchor = (
 		return context() ?? undefined;
 	}
 });
+export const elAnchor = (el: () => Element | null | undefined): ChromeAnchor =>
+	virtualAnchor(() => el()?.getBoundingClientRect(), el);
 
 /**
  * Mount the app's `snippet` for a chrome surface in a fixed host of the

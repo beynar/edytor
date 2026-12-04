@@ -10,6 +10,7 @@
 	import { gapBefore, handleSpan } from '../columns/gaps.js';
 	import { renderSkipped, rendered } from '$lib/surface/overlay.js';
 	import { getOwnRowBottom } from '$lib/dnd/geometry.js';
+	import { rect as boxOf } from '$lib/utils/dom.js';
 
 	/**
 	 * The handles, in the overlay: one per registered movable block that
@@ -114,8 +115,8 @@
 	const firstRowCenter = (node: HTMLElement, block: Block): number => {
 		if (block.definition.island) {
 			const header = node.querySelector<HTMLElement>(':scope > [data-edytor-void="true"]');
-			const rect = header?.getBoundingClientRect();
-			if (rect) return rect.top + rect.height / 2;
+			const r = header && boxOf(header);
+			if (r) return r.top + r.height / 2;
 		}
 		if (!block.definition.void && !block.definition.island) {
 			const text = block.content.find((part): part is Text => part instanceof Text);
@@ -123,8 +124,8 @@
 			const line = text?.node && !renderSkipped(text.node) ? text.node.getClientRects()[0] : null;
 			if (line && line.height > 0) return line.top + line.height / 2;
 		}
-		const rect = node.getBoundingClientRect();
-		return rect.top + Math.min(rect.height, 24) / 2;
+		const r = boxOf(node);
+		return r.top + Math.min(r.height, 24) / 2;
 	};
 
 	/** Beside its block's first row; hidden with it; off-screen blocks keep their last place. */
@@ -141,20 +142,17 @@
 			// it keeps its place; else its nearest rendered ancestor's box places it.
 			const skipped = renderSkipped(node);
 			if (at && skipped) return;
-			const rect = (skipped ? rendered(node) : node).getBoundingClientRect();
-			const shown = rect.width > 0 || rect.height > 0;
-			if (at && shown && (rect.bottom < -margin() || rect.top > 2 * margin())) return;
+			const r = boxOf(skipped ? rendered(node) : node);
+			const shown = r.width > 0 || r.height > 0;
+			if (at && shown && (r.bottom < -margin() || r.top > 2 * margin())) return;
 			if (at && shown && renderSkipped(node.firstElementChild ?? node)) return;
 			const center = shown ? firstRowCenter(node, block) : 0;
-			const left = `${rect.left - origin.left}px`;
+			const left = `${r.left - origin.left}px`;
 			const top = shown ? `${center - origin.top}px` : '';
 			const gap = shown ? overGap(block) : null;
-			// Over a gap, the handle spans it from the resize band to the block (`span`),
-			// and its box takes the pointer at its block's row (`row`): relative to
-			// the host's top, which is centered on the first line.
-			const span = gap ? `${handleSpan(gap, rect.left)}px` : '';
+			const span = gap ? `${handleSpan(gap, r.left)}px` : '';
 			const row = gap
-				? `${rect.top - (center - host.offsetHeight / 2)}px ${getOwnRowBottom(node, rect) - rect.top}px`
+				? `${r.top - (center - host.offsetHeight / 2)}px ${getOwnRowBottom(node, r) - r.top}px`
 				: '';
 			const next = shown ? `${left} ${top} ${row} ${span}` : 'none';
 			if (next === at) return;

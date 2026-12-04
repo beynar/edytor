@@ -12,6 +12,7 @@ export const mkEl = <K extends keyof HTMLElementTagNameMap = 'div'>(
 import {
 	autoScrollFor,
 	dndState,
+	elOf,
 	inputOf,
 	makeDropTargets,
 	onWin,
@@ -61,12 +62,7 @@ let offWin: (() => void) | null = null;
 
 const onStart = (event: DragEvent) => {
 	if (event.defaultPrevented || dndState.active) return;
-	let cur: Element | null =
-		event.target instanceof Element
-			? event.target
-			: event.target instanceof Node
-				? event.target.parentElement
-				: null;
+	let cur = elOf(event.target);
 	let entry: DraggableArgs | undefined;
 	while (cur) {
 		if ((entry = draggables.get(cur))) break;

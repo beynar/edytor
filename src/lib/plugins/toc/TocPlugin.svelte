@@ -6,7 +6,6 @@
 	import { attach, keepSelection } from '../chrome.js';
 	import { tocForms } from '$lib/export/forms.js';
 	import type { Plugin, BlockSnippetPayload } from '$lib/plugins.js';
-	import { tocKinds } from '$lib/crdt/semantics.js';
 	import { tocEnglish, keywordsOf, labelsOf } from '$lib/labels.js';
 	import {
 		richTextHeadingLevel,
@@ -17,19 +16,23 @@
 		tocViews as views
 	} from './toc.js';
 
-	const tocEntries = (edytor: Edytor, level: TocHeadingLevel) => {
-		const cells = edytor.cells;
-		const found: { id: string; level: number; text: string }[] = [];
-		const walk = (ids: readonly string[]) => {
-			for (const id of ids) {
-				const cell = cells?.get(id);
-				if (!cell) continue;
-				const depth = level({ type: cell.type, data: cell.data ?? {} });
-				if (depth) found.push({ id, level: depth, text: ownText(cell.runs).trim() });
-				walk(cell.childIds);
+	type TocRow = { id: string; level: number; text: string };
+	const tocReaders = new WeakMap<Edytor, () => readonly TocRow[]>();
+
+	const scanToc = (edytor: Edytor, level: TocHeadingLevel, ids?: Set<string>): TocRow[] => {
+		const { facade } = edytor;
+		ids?.clear();
+		const found: TocRow[] = [];
+		for (const id of facade.order()) {
+			const depth = level({
+				type: facade.blockTypeOf(id) ?? '',
+				data: facade.blockDataOf(id) ?? {}
+			});
+			if (depth) {
+				ids?.add(id);
+				found.push({ id, level: depth, text: ownText(facade.runs(id)).trim() });
 			}
-		};
-		walk(cells?.rootIds ?? []);
+		}
 		return found;
 	};
 
@@ -53,18 +56,45 @@
 	export const createTocPlugin =
 		(options: TocPluginOptions = {}): Plugin =>
 		(edytor) => {
-			// First wins, as for the kind: a second listing never replaces it.
-			if (!views.has(edytor))
+			const headingLevel = options.headingLevel ?? richTextHeadingLevel;
+			const owns = !views.has(edytor);
+			if (owns)
 				views.set(edytor, {
-					headingLevel: options.headingLevel ?? richTextHeadingLevel,
+					headingLevel,
 					entry: options.entry,
 					empty: options.empty
 				});
+			let entries = $state.raw<TocRow[] | null>(null);
+			let watched = false;
+			const headingIds = new Set<string>();
+			if (owns)
+				tocReaders.set(edytor, () => {
+					watched = true;
+					return entries ?? scanToc(edytor, headingLevel, headingIds);
+				});
 			const labels = labelsOf(edytor, 'toc', tocEnglish);
 			return {
+				onDocChange: (c) => {
+					if (!owns || !watched) return;
+					if (entries && !(c.added.size || c.removed.size || c.moved.size)) {
+						let metaHit = false;
+						for (const [id, m] of c.meta)
+							if (headingIds.has(id) || headingLevel({ type: m.type, data: m.data ?? {} }))
+								metaHit = true;
+						if (!metaHit) {
+							let textHit = false;
+							for (const id of c.content.keys()) if (headingIds.has(id)) textHit = true;
+							if (!textHit) return;
+							entries = entries.map((r) =>
+								c.content.has(r.id) ? { ...r, text: ownText(c.content.get(r.id)!).trim() } : r
+							);
+							return;
+						}
+					}
+					entries = scanToc(edytor, headingLevel, headingIds);
+				},
 				blocks: {
 					toc: {
-						...tocKinds.toc,
 						element: { tag: 'nav', attributes: { 'aria-label': labels.toc } },
 						snippet: toc,
 						empty: { content: [], children: [] },
@@ -93,7 +123,7 @@
 	{@const edytor = getContext<Edytor>('edytor')}
 	{@const labels = labelsOf(edytor, 'toc', tocEnglish)}
 	{@const { headingLevel: level = richTextHeadingLevel, entry, empty } = views.get(edytor) ?? {}}
-	{@const entries = tocEntries(edytor, level)}
+	{@const entries = tocReaders.get(edytor)?.() ?? scanToc(edytor, level)}
 	{@const top = entries.length ? Math.min(...entries.map((e) => e.level)) : 0}
 	<div use:block.void data-edytor-toc>
 		{#if entries.length}

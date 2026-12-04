@@ -4,7 +4,6 @@ import type { Block } from '$lib/block/block.svelte.js';
 import type { Attachment } from 'svelte/attachments';
 import { attach } from '../chrome.js';
 import type { BlockDefinition, Plugin, PluginDefinitions, PluginOperations } from '$lib/plugins.js';
-import { mediaKinds } from '$lib/crdt/semantics.js';
 import { escapeHtml } from '$lib/clipboard/serializeClipboardFragment.js';
 import { keywordsOf, labelsOf, mediaEnglish } from '$lib/labels.js';
 import { MEDIA_ICONS, type EmptyView } from './empty.svelte.js';
@@ -94,12 +93,6 @@ export const LINK_REL = 'noopener noreferrer nofollow';
 export const mediaLink = (own: { draggable?: 'false'; download?: string } = {}) =>
 	attach({ target: '_blank', rel: LINK_REL, ...own });
 
-/** The app's markup for a media kind's own control in `view`, if any. */
-export const mediaControl =
-	<K extends 'card' | 'row' | 'fallback'>(kind: MediaKind, control: K) =>
-	(view: Edytor | undefined) =>
-		mediaView(view, kind)?.[control];
-
 const views = new WeakMap<Edytor, Partial<Record<MediaKind, MediaView>>>();
 
 /** The view's media kind, when a plugin of it is listed there. */
@@ -140,7 +133,6 @@ export const mediaPlugin =
 			...hooks,
 			blocks: {
 				[kind]: {
-					...mediaKinds[kind],
 					element: 'figure',
 					presets: [
 						{

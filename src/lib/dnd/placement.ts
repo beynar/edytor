@@ -28,6 +28,7 @@ export type Drag = {
 export const SLOP_X = 20;
 export const SLOP_Y = 24;
 const BAR = 4;
+const boxOf = (b: Block | null | undefined) => b?.node && rect(b.node);
 const colOf = (b: Block) => ownTextRow(b.node!).left;
 const carrierOf = (d: Drag, r: Block) => d.group.find((m) => m === r || r.isChildOf(m));
 
@@ -89,13 +90,10 @@ export const createDropSession = (
 			if (at?.layout?.node && at.item.node) {
 				box = rect(at.layout.node);
 				const own = rect(at.item.node);
-				const near = (right ? at.item.nextBlock : at.item.previousBlock)?.node;
-				const next = near && rect(near);
+				const next = boxOf(right ? at.item.nextBlock : at.item.previousBlock);
 				edge =
 					next && next.width > 0
-						? right
-							? (own.right + next.left) / 2
-							: (next.right + own.left) / 2
+						? (right ? own.right + next.left : next.right + own.left) / 2
 						: right
 							? box.right
 							: box.left;
@@ -110,20 +108,18 @@ export const createDropSession = (
 		if (p.position === 'inside') {
 			const row = ownTextRow(p.node);
 			const t = p.target;
-			const lastNode = t.children.at(-1)?.node;
-			const last = lastNode && rect(lastNode);
+			const last = boxOf(t.children.at(-1));
 			const shown = last && last.height > 0 ? last : null;
-			const next = t.parent?.children[t.index + 1]?.node;
-			const nextR = next && rect(next);
+			const nextR = boxOf(t.parent?.children[t.index + 1]);
 			const end = shown ? shown.bottom : getOwnRowBottom(p.node);
 			const land = nextR && nextR.top >= end ? (end + nextR.top) / 2 : end + 4;
-			const left = shown && lastNode ? ownTextRow(lastNode).left : row.left + nestIndent(p.node);
+			const left = shown ? colOf(t.children.at(-1)!) : row.left + nestIndent(p.node);
 			return at(left, Math.max(16, r.right - left), land);
 		}
 		const sibs = p.target.parent?.children;
 		const idx = p.target.index + (p.position === 'after' ? 1 : 0);
-		const prev = sibs?.[idx - 1]?.node && rect(sibs[idx - 1]!.node!);
-		const next = sibs?.[idx]?.node && rect(sibs[idx]!.node!);
+		const prev = boxOf(sibs?.[idx - 1]);
+		const next = boxOf(sibs?.[idx]);
 		if (prev && next && prev.bottom <= next.top) {
 			const left = Math.min(prev.left, next.left);
 			return at(left, Math.max(prev.right, next.right) - left, (prev.bottom + next.top) / 2);
@@ -252,8 +248,7 @@ export const createDropSession = (
 			const r = ownRow(row.node);
 			if (y < r.top || y > r.bottom) return;
 			const outer = besideOf(row);
-			const w = (layoutOf(outer)?.layout ?? outer).node;
-			const width = w && rect(w).width;
+			const width = boxOf(layoutOf(outer)?.layout ?? outer)?.width;
 			if (width === undefined || stacks(width)) return;
 			let cur = row;
 			while (
@@ -322,10 +317,8 @@ export const createDropSession = (
 		return !!root && marginAt(x, gutterOf(root, handle()))?.zone === 'handles';
 	};
 
-	const hitAt = (input: Input): HTMLElement | null => {
-		const root = edytor.node;
-		if (!root || inHandleColumn(input.clientX)) return null;
-		for (const hit of root.ownerDocument.elementsFromPoint?.(input.clientX, input.clientY) ?? [])
+	const hitBlock = (root: HTMLElement, x: number, y: number): HTMLElement | null => {
+		for (const hit of root.ownerDocument.elementsFromPoint?.(x, y) ?? [])
 			for (
 				let cur = hit.closest<HTMLElement>(BLOCK_SEL);
 				cur && root.contains(cur);
@@ -333,6 +326,13 @@ export const createDropSession = (
 			)
 				if (targetOf(cur)) return cur;
 		return null;
+	};
+
+	const hitAt = (input: Input): HTMLElement | null => {
+		const root = edytor.node;
+		return !root || inHandleColumn(input.clientX)
+			? null
+			: hitBlock(root, input.clientX, input.clientY);
 	};
 
 	const over = (drag: Drag, node: HTMLElement, input: Input): DropPlacement | null | false => {
@@ -355,11 +355,7 @@ export const createDropSession = (
 		const right = zone.side === 'right';
 		const band = zone.zone === 'beside' && hasLayouts(edytor);
 		const edge = right ? g.end - 1 : g.start + 1;
-		const hit = (root.ownerDocument.elementsFromPoint?.(edge, y) ?? []).find((el) => {
-			const b = el.closest<HTMLElement>(BLOCK_SEL);
-			return b && root.contains(b) && targetOf(b);
-		});
-		const node = hit?.closest<HTMLElement>(BLOCK_SEL);
+		const node = hitBlock(root, edge, y);
 		const target = node && targetOf(node);
 		const held = !band && indTarget === root.ownerDocument.body ? indPlacement : null;
 		const stay = held && !isBeside(held.position) ? held : undefined;
@@ -368,8 +364,7 @@ export const createDropSession = (
 		let row = rowAt(drag, target, node, { clientX: edge, clientY: y });
 		if (facade.isLayout(row.id)) {
 			const items = row.children.filter((i) => i.node && targetOf(i.node));
-			const pick = right ? items.at(-1) : items[0];
-			const r = pick?.node && rect(pick.node);
+			const r = boxOf(right ? items.at(-1) : items[0]);
 			if (!r || !r.width) return;
 			row = rowAt(drag, target, node, { clientX: right ? r.right - 1 : r.left + 1, clientY: y });
 		}

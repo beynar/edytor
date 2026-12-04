@@ -29,6 +29,7 @@
 	import {
 		HEADING_LEVELS,
 		headingLevel,
+		joined,
 		richTextForms,
 		richTextMarkForms
 	} from '$lib/export/forms.js';
@@ -165,42 +166,29 @@
 			] as const)
 				marks[n] = { ...richTextMarkForms[n], toolbar: { label: words[n], icon: sym } };
 			const forms = richTextForms((d) => iconOf(d, edytor));
-			const heads = [kinds.heading1, kinds.heading2, kinds.heading3];
-			const tHeads = [kinds.toggleHeading1, kinds.toggleHeading2, kinds.toggleHeading3];
 			const disc = { container: true, snippet: details, viewState: ['open'] };
-			const blocks: Record<string, BlockDefinition> = {
+			const ownBlocks: Record<string, Partial<BlockDefinition>> = {
 				paragraph: { snippet: paragraph },
-				...forms,
 				heading: {
-					...forms.heading,
 					snippet: textThenChildren,
 					presets: HEADING_LEVELS.map((level, i) => ({
-						label: heads[i]!,
+						label: kinds[`heading${(i + 1) as 1 | 2 | 3}`],
 						icon: `H${'₁₂₃'[i]}`,
 						keywords: [level, ...[['title'], ['subtitle'], []][i]!],
 						data: { level },
 						markdown: [`${'#'.repeat(i + 1)} `]
 					}))
 				},
-				'bulleted-list-item': {
-					...forms['bulleted-list-item'],
-					continues: true,
-					snippet: listItem
-				},
-				'numbered-list-item': {
-					...forms['numbered-list-item'],
-					continues: true,
-					snippet: listItem
-				},
-				'todo-item': { ...forms['todo-item'], continues: true, snippet: todoItem },
-				toggle: { ...forms.toggle, continues: true, ...disc },
+				'bulleted-list-item': { continues: true, snippet: listItem },
+				'numbered-list-item': { continues: true, snippet: listItem },
+				'todo-item': { continues: true, snippet: todoItem },
+				toggle: { continues: true, ...disc },
 				'toggle-heading': {
-					...forms['toggle-heading'],
 					...disc,
 					presets: HEADING_LEVELS.map((level, i) => {
 						const h = `${'#'.repeat(i + 1)} `;
 						return {
-							label: tHeads[i]!,
+							label: kinds[`toggleHeading${(i + 1) as 1 | 2 | 3}`],
 							icon: `▸H${'₁₂₃'[i]}`,
 							keywords: ['toggle', 'heading', 'collapse'],
 							data: { level },
@@ -209,7 +197,6 @@
 					})
 				},
 				callout: {
-					...forms.callout,
 					container: true,
 					body: true,
 					snippet: callout,
@@ -228,12 +215,13 @@
 							: [];
 					}
 				},
-				quote: { ...forms.quote, container: true, snippet: textThenChildren },
-				divider: { ...forms.divider, empty: { content: [], children: [] } },
-				'ordered-list': { ...forms['ordered-list'], snippet: list },
-				'unordered-list': { ...forms['unordered-list'], snippet: list },
-				'list-item': { ...forms['list-item'], snippet: listItem }
+				quote: { container: true, snippet: textThenChildren },
+				divider: { empty: { content: [], children: [] } },
+				'ordered-list': { snippet: list },
+				'unordered-list': { snippet: list },
+				'list-item': { snippet: listItem }
 			};
+			const blocks = joined<BlockDefinition>(ownBlocks, forms, ownBlocks);
 			for (const [t, k, sym, kw, md, data] of [
 				['paragraph', 'paragraph', 'T', ['paragraph', 'plain']],
 				['bulleted-list-item', 'bulletedList', '•', ['bullet', 'ul'], ['- ', '* ', '+ ']],
@@ -388,7 +376,7 @@
 -->{/snippet}
 <!-- prettier-ignore -->
 {#snippet details({ block, content, children }: BlockSnippetPayload)}<!--
---><summary>{@render content()}</summary>{#if children}{@render nested(children)}{:else}{@const view = getContext<Edytor>('edytor')}{@const own = richTextControls.get(view)}{@const hint = makeEmptyBody(view, block, 'toggle')}{#if hint && own?.emptyBody}{@render own.emptyBody(hint)}{:else if hint}<div {@attach hint.control}>{hint.label}</div>{/if}{/if}<!--
+--><summary>{@render content()}</summary>{#if children}{@render nested(children)}{:else}{@render emptyHint(block, 'toggle')}{/if}<!--
 -->{/snippet}
 <!-- prettier-ignore -->
 {#snippet callout({ block, content, children }: BlockSnippetPayload<{ icon?: string }>)}<!--

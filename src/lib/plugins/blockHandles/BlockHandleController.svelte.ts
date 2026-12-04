@@ -95,6 +95,9 @@ export const createBlockHandleController = (
 	let handle: HTMLElement | null = null;
 	let gripped: { before: SelectionValue; after: SelectionValue } | null = null;
 
+	const get = (id: string) => edytor.idToBlock.get(id);
+	const emit = <T>(type: string, detail: T) =>
+		edytor.node?.dispatchEvent(new CustomEvent(type, { cancelable: true, detail })) === false;
 	const drop = createDropSession(edytor, {
 		targetOf: (node) => targets.get(node),
 		handle: () => handle,
@@ -153,7 +156,7 @@ export const createBlockHandleController = (
 	const getDragSource = (data: Record<string, unknown>) =>
 		data.owner !== owner || typeof data.blockId !== 'string' || edytor.readonly
 			? null
-			: (edytor.idToBlock.get(data.blockId) ?? null);
+			: (get(data.blockId) ?? null);
 
 	const placementOf = (
 		record: DropTargetRecord,
@@ -162,7 +165,7 @@ export const createBlockHandleController = (
 	): DropPlacement | null | false => {
 		const d = dragOf(source);
 		if (record.data[MARGIN]) return drop.margin(d, input) ?? false;
-		const row = edytor.idToBlock.get(record.data[ROW] as string);
+		const row = get(record.data[ROW] as string);
 		return row?.node ? drop.at(d, row, input, Boolean(record.data[BEFORE])) : null;
 	};
 
@@ -209,11 +212,7 @@ export const createBlockHandleController = (
 					input.clientY >= r.top - SLOP_Y &&
 					(input.clientY <= r.bottom + SLOP_Y || endsDocument(target)) &&
 					!drop.overOtherColumn(target, input.clientX) &&
-					!overOtherRow(
-						node,
-						input,
-						(over) => !edytor.idToBlock.get(over.dataset.edytorId ?? '')?.isContainer
-					)
+					!overOtherRow(node, input, (over) => !get(over.dataset.edytorId ?? '')?.isContainer)
 				);
 			},
 			onDragEnter: show,
@@ -249,11 +248,7 @@ export const createBlockHandleController = (
 		const before = selection.value;
 		if (!selection.selectedBlocks.has(block)) select(block);
 		gripped = { before, after: selection.value };
-		const ev = new CustomEvent<BlockActivation>(BLOCK_ACTIVATE_EVENT, {
-			cancelable: true,
-			detail: { block, anchor }
-		});
-		if (edytor.node?.dispatchEvent(ev) === false) return;
+		if (emit<BlockActivation>(BLOCK_ACTIVATE_EVENT, { block, anchor })) return;
 		takeKeys(edytor);
 	};
 
@@ -265,7 +260,7 @@ export const createBlockHandleController = (
 		const { before, after } = g;
 		if (before === after) return;
 		if (before.kind !== 'none' && project(before, facade).start) return selection.select(before);
-		const grip = edytor.idToBlock.get(after.ids[0]!);
+		const grip = get(after.ids[0]!);
 		const text = grip && shownText(grip, 'first');
 		if (text) edytor.dispatcher.caretIn(text, 0);
 		else selection.select(noSelection);
@@ -295,9 +290,7 @@ export const createBlockHandleController = (
 						const reused = !column && block.type === type && block.isEmpty;
 						const target = reused
 							? block
-							: edytor.idToBlock.get(
-									edytor.insertBlocks(siblingSlot(block, !above), [{ type }]).ids[0] ?? ''
-								);
+							: get(edytor.insertBlocks(siblingSlot(block, !above), [{ type }]).ids[0] ?? '');
 						if (target && column)
 							edytor.move({ blocks: [target], target: block, position: 'right' });
 						if (target?.firstText) dispatcher.caretIn(target.firstText, 0);
@@ -321,11 +314,7 @@ export const createBlockHandleController = (
 			dispatcher.record(refused);
 			return false;
 		};
-		const ev = new CustomEvent<BlockAddition>(BLOCK_ADD_EVENT, {
-			cancelable: true,
-			detail: { block, anchor, insert }
-		});
-		if (edytor.node?.dispatchEvent(ev) !== false) insert();
+		if (!emit<BlockAddition>(BLOCK_ADD_EVENT, { block, anchor, insert })) insert();
 	};
 
 	const handleKeyDown = (event: KeyboardEvent, block: Block) => {

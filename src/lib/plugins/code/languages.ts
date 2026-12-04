@@ -51,13 +51,13 @@ const scripts = () =>
  */
 const language = (
 	id: string,
-	label: string,
 	load: () => Promise<object>,
+	label?: string | 1,
 	grammar = id,
 	embeds = false
 ): CodeLanguage => ({
 	id,
-	label,
+	label: label === 1 ? id.toUpperCase() : (label ?? id[0]!.toUpperCase() + id.slice(1)),
 	grammar,
 	load: () =>
 		Promise.all([load(), embeds ? scripts() : []]).then(([module, embedded]) => [
@@ -69,37 +69,37 @@ const language = (
 /** The default languages, after Notion's list, sorted by label (Plain text first). */
 export const CODE_LANGUAGES: readonly CodeLanguage[] = [
 	{ id: 'plaintext', label: 'Plain text' },
-	language('bash', 'Bash', () => import('@tanstack/highlight/languages/shell'), 'shell'),
-	language('cpp', 'C++', () => import('@tanstack/highlight/languages/cpp')),
-	language('css', 'CSS', css),
-	language('diff', 'Diff', () => import('@tanstack/highlight/languages/diff')),
+	language('bash', () => import('@tanstack/highlight/languages/shell'), undefined, 'shell'),
+	language('cpp', () => import('@tanstack/highlight/languages/cpp'), 'C++'),
+	language('css', css, 1),
+	language('diff', () => import('@tanstack/highlight/languages/diff')),
 	language(
 		'docker',
-		'Docker',
 		() => import('@tanstack/highlight/languages/dockerfile'),
+		undefined,
 		'dockerfile'
 	),
-	language('go', 'Go', () => import('@tanstack/highlight/languages/go')),
-	language('html', 'HTML', html, 'html', true),
+	language('go', () => import('@tanstack/highlight/languages/go')),
+	language('html', html, 1, 'html', true),
 	{ id: 'javascript', label: 'JavaScript', grammar: 'jsx', load: async () => [jsx] },
-	language('json', 'JSON', () => import('@tanstack/highlight/languages/json')),
-	language('markdown', 'Markdown', () => import('@tanstack/highlight/languages/markdown')),
-	language('mermaid', 'Mermaid', () => import('@tanstack/highlight/languages/mermaid')),
-	language('php', 'PHP', () => import('@tanstack/highlight/languages/php')),
-	language('python', 'Python', () => import('@tanstack/highlight/languages/python')),
-	language('sql', 'SQL', () => import('@tanstack/highlight/languages/sql')),
+	language('json', () => import('@tanstack/highlight/languages/json'), 1),
+	language('markdown', () => import('@tanstack/highlight/languages/markdown')),
+	language('mermaid', () => import('@tanstack/highlight/languages/mermaid')),
+	language('php', () => import('@tanstack/highlight/languages/php'), 1),
+	language('python', () => import('@tanstack/highlight/languages/python')),
+	language('sql', () => import('@tanstack/highlight/languages/sql'), 1),
 	language(
 		'svelte',
-		'Svelte',
 		() => import('@tanstack/highlight/languages/svelte'),
+		undefined,
 		'svelte',
 		true
 	),
-	language('toml', 'TOML', () => import('@tanstack/highlight/languages/toml')),
-	language('typescript', 'TypeScript', ts, 'ts'),
-	language('vue', 'Vue', () => import('@tanstack/highlight/languages/vue'), 'vue', true),
-	language('xml', 'XML', html, 'html'),
-	language('yaml', 'YAML', () => import('@tanstack/highlight/languages/yaml'))
+	language('toml', () => import('@tanstack/highlight/languages/toml'), 1),
+	language('typescript', ts, 'TypeScript', 'ts'),
+	language('vue', () => import('@tanstack/highlight/languages/vue'), undefined, 'vue', true),
+	language('xml', html, 1, 'html'),
+	language('yaml', () => import('@tanstack/highlight/languages/yaml'), 1)
 ];
 
 /**
@@ -109,6 +109,7 @@ export const CODE_LANGUAGES: readonly CodeLanguage[] = [
  */
 const grammars = new SvelteMap<string, LanguageDefinition>([[jsx.name, jsx]]);
 let highlighter: Highlighter = createHighlighter({ languages: [jsx] });
+const tokenCache = new Map<string, JSONText[]>();
 /** One load per grammar name; a failed load is forgotten, so the next render tries again. */
 const loading = new Map<string, Promise<void>>();
 
@@ -123,6 +124,7 @@ export const loadCodeLanguage = (language: CodeLanguage): Promise<void> => {
 				const all = new Map(grammars);
 				for (const definition of definitions) all.set(definition.name, definition);
 				highlighter = createHighlighter({ languages: [...all.values()] });
+				tokenCache.clear();
 				for (const definition of definitions) grammars.set(definition.name, definition);
 			},
 			() => void loading.delete(grammar)
@@ -143,12 +145,19 @@ export const tokenizeCode = (code: string, language: CodeLanguage | undefined): 
 		if (language) void loadCodeLanguage(language);
 		return [{ text: code }];
 	}
-	return highlighter
-		.tokenize(code, { lang: grammar })
-		.tokens.map(
-			({ className, value }): JSONText =>
-				className ? { text: value, marks: { codeToken: className } } : { text: value }
-		);
+	const key = `${grammar}\0${code}`;
+	let out = tokenCache.get(key);
+	if (!out) {
+		if (tokenCache.size > 2000) tokenCache.clear();
+		out = highlighter
+			.tokenize(code, { lang: grammar })
+			.tokens.map(
+				({ className, value }): JSONText =>
+					className ? { text: value, marks: { codeToken: className } } : { text: value }
+			);
+		tokenCache.set(key, out);
+	}
+	return out;
 };
 
 export type CodePluginOptions = {

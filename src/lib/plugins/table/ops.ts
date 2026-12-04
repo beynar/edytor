@@ -53,7 +53,7 @@ const adopted = (doc: Doc, table: BlockId): Adopted | null => {
 	};
 };
 
-const colsParts = (doc: Doc, t: BlockId, a: Adopted, ps: DataPatch[] = []): Prepared[] => [
+const copyProps = (doc: Doc, t: BlockId, a: Adopted, ps: DataPatch[] = []): Prepared[] => [
 	...a.adopt,
 	doc.prepare.patchData(t, [...a.first, ...ps])
 ];
@@ -84,6 +84,13 @@ const rawIdx = (a: Adopted, at: number) => {
 const slotOf = (doc: Doc, cells: readonly (BlockId | null)[], row: BlockId, at: number) =>
 	Math.min(cells.slice(0, at).filter((x) => x !== null).length, doc.childrenIds(row).length);
 
+const colPlan = (doc: Doc, table: BlockId, col: string | number) => {
+	const t = ref(table);
+	const a = adopted(doc, t);
+	const at = posIn(a, col);
+	return a && at >= 0 ? { t, a, at } : null;
+};
+
 export const insertTableRow = (doc: Doc, table: BlockId, index: number): Prepared => {
 	table = ref(table);
 	const a = adopted(doc, table);
@@ -98,7 +105,7 @@ export const insertTableRow = (doc: Doc, table: BlockId, index: number): Prepare
 		doc,
 		[row.id],
 		[
-			...colsParts(doc, table, a),
+			...copyProps(doc, table, a),
 			doc.prepare.insertBlocks(
 				{ parent: table, index: clamp(index, doc.childrenIds(table).length) },
 				[row]
@@ -132,7 +139,7 @@ export const insertTableColumn = (
 		doc,
 		[table],
 		[
-			...colsParts(doc, table, a, [{ path: ['columns'], splice: [rawIdx(a, at), 0, col] }]),
+			...copyProps(doc, table, a, [{ path: ['columns'], splice: [rawIdx(a, at), 0, col] }]),
 			...a.grid.rows.map((r) =>
 				doc.prepare.insertBlocks({ parent: r.id, index: slotOf(doc, r.cells, r.id, at) }, [
 					cellSpec(a, col.id)
@@ -143,20 +150,19 @@ export const insertTableColumn = (
 };
 
 export const deleteTableColumn = (doc: Doc, table: BlockId, column: string | number): Prepared => {
-	table = ref(table);
-	const a = adopted(doc, table);
-	const at = posIn(a, column);
-	if (!a || at < 0) return REFUSED;
-	if (a.grid.columns.length === 1) return doc.prepare.deleteBlock(table, { keepChildren: false });
+	const h = colPlan(doc, table, column);
+	if (!h) return REFUSED;
+	const { t, a, at } = h;
+	if (a.grid.columns.length === 1) return doc.prepare.deleteBlock(t, { keepChildren: false });
 	const id = a.grid.columns[at]!;
-	const items = a.listed ? doc.dataItemIds(table, ['columns']) : [];
+	const items = a.listed ? doc.dataItemIds(t, ['columns']) : [];
 	return planOf(
 		doc,
-		[table],
+		[t],
 		[
-			...colsParts(
+			...copyProps(
 				doc,
-				table,
+				t,
 				a,
 				a.listed
 					? a.raw.flatMap((c, i) =>
@@ -175,13 +181,11 @@ export const moveTableColumn = (
 	column: string | number,
 	to: number
 ): Prepared => {
-	table = ref(table);
-	const a = adopted(doc, table);
-	const from = posIn(a, column);
+	const h = colPlan(doc, table, column);
 	const dest = Math.trunc(to);
-	if (!a || from < 0 || from >= a.columns.length || !(dest >= 0 && dest < a.columns.length))
-		return REFUSED;
-	if (from === dest) return planOf(doc, [table], colsParts(doc, table, a));
+	if (!h || h.at >= h.a.columns.length || !(dest >= 0 && dest < h.a.columns.length)) return REFUSED;
+	const { t, a, at: from } = h;
+	if (from === dest) return planOf(doc, [t], copyProps(doc, t, a));
 	const moved = a.columns.map((_, i) => i);
 	moved.splice(from, 1);
 	moved.splice(dest, 0, from);
@@ -189,8 +193,8 @@ export const moveTableColumn = (
 	const rest = a.raw.map((_, i) => i).filter((i) => !firsts.includes(i));
 	return planOf(
 		doc,
-		[table],
-		colsParts(doc, table, a, [{ path: ['columns'], order: [...firsts, ...rest] }])
+		[t],
+		copyProps(doc, t, a, [{ path: ['columns'], order: [...firsts, ...rest] }])
 	);
 };
 
@@ -208,20 +212,19 @@ export const moveTableRows = (doc: Doc, rows: readonly BlockId[], to: number): P
 export const fillTableCell = (doc: Doc, row: BlockId, column: string | number): Prepared => {
 	row = ref(row);
 	if (!doc.isTableRow(row)) return REFUSED;
-	const table = doc.parentOf(row)!;
-	const a = adopted(doc, table);
-	const at = posIn(a, column);
-	const shown = a?.grid.rows.find((r) => r.id === row);
-	if (!a || at < 0 || !shown || shown.cells[at] !== null) return REFUSED;
+	const h = colPlan(doc, doc.parentOf(row)!, column);
+	const shown = h?.a.grid.rows.find((r) => r.id === row);
+	if (!h || !shown || shown.cells[h.at] !== null) return REFUSED;
+	const { t, a, at } = h;
 	const id = a.grid.columns[at]!;
 	const spec = cellSpec(a, id);
 	return planOf(
 		doc,
 		[spec.id],
 		[
-			...colsParts(
+			...copyProps(
 				doc,
-				table,
+				t,
 				a,
 				at < a.columns.length ? [] : [{ path: ['columns'], splice: [a.raw.length, 0, { id }] }]
 			),

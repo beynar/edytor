@@ -1,6 +1,7 @@
 import type { Text } from '$lib/text/text.svelte.js';
 import { domPointOf } from '../selection/selection.svelte.js';
 import { renderSkipped, rendered } from './overlay.js';
+import { rect as boxOf } from '$lib/utils/dom.js';
 
 export type RemoteSelectionRect = { left: number; top: number; width: number; height: number };
 export type TextPoint = { text: Text; offset: number };
@@ -23,8 +24,8 @@ export const toRect = (
 });
 
 export const fallbackRect = (point: DomPoint, origin: DOMRect, editor: HTMLElement) => {
-	const r = point.text.node && rendered(point.text.node).getBoundingClientRect();
-	const e = editor.getBoundingClientRect();
+	const r = point.text.node && boxOf(rendered(point.text.node));
+	const e = boxOf(editor);
 	return toRect(
 		r && (r.width || r.height) ? r : { left: e.left, top: e.top, width: 2, height: 16 },
 		origin

@@ -46,12 +46,13 @@ export const toggleTodo = (block: Block) =>
 	block.edytor.patchData(block.id, [{ path: ['checked'], value: !block.data.checked }]);
 
 const ce = { contenteditable: 'false' } as const;
+const rtLabels = (view: Edytor) => labelsOf(view, 'richText', richTextEnglish);
 
 export const todoCheckbox = (
 	view: Edytor,
 	block: () => BlockView<{ checked?: boolean }>
 ): TodoCheckboxPayload => {
-	const label = labelsOf(view, 'richText', richTextEnglish).checkbox;
+	const label = rtLabels(view).checkbox;
 	const checked = () => Boolean(block().data.checked);
 	const toggle = () => {
 		const h = block().handle;
@@ -94,7 +95,7 @@ export const calloutIcon = (
 	view: Edytor,
 	block: () => BlockView<{ icon?: string }>
 ): CalloutIconPayload => {
-	const labels = labelsOf(view, 'richText', richTextEnglish).calloutIcon;
+	const labels = rtLabels(view).calloutIcon;
 	const picker = calloutPickers.get(view);
 	const editable = () => Boolean(block().handle && picker && !view.readonly);
 	const icon = () => iconOf(block().data, view);
@@ -152,7 +153,7 @@ export const emptyBody = (
 	return {
 		block: handle,
 		kind,
-		label: labelsOf(view, 'richText', richTextEnglish).emptyBody[kind],
+		label: rtLabels(view).emptyBody[kind],
 		open,
 		control: attach(
 			{ ...ce, 'data-edytor-empty-body': kind, 'aria-hidden': 'true' },

@@ -31,10 +31,11 @@ type TableOp =
 export type TableGrid = { columns: string[]; rows: { id: string; cells: (string | null)[] }[] };
 export type CellPosition = { table: Block; grid: TableGrid; row: number; column: number };
 
-export const tableOf = (b: Block | null | undefined): Block | null => {
-	const id = b?.id ? b.edytor.facade.tableOf(b.id) : null;
-	return id === null ? null : (b!.edytor.idToBlock.get(id) ?? null);
-};
+const byId = (t: Block, id?: string | null) => (id ? (t.edytor.idToBlock.get(id) ?? null) : null);
+const caret = (t: Block, x?: Text | null) => t.edytor.dispatcher.caretIn(x, 0);
+
+export const tableOf = (b: Block | null | undefined): Block | null =>
+	b?.id ? byId(b, b.edytor.facade.tableOf(b.id)) : null;
 
 export const gridOf = (t: Block | null | undefined): TableGrid | null =>
 	t?.id ? t.edytor.facade.tableGrid(t.id) : null;
@@ -51,10 +52,8 @@ export const positionOf = (cell: Block | null | undefined): CellPosition | null 
 	return null;
 };
 
-export const cellAt = (t: Block, g: TableGrid, r: number, c: number) => {
-	const id = g.rows[r]?.cells[c];
-	return id ? (t.edytor.idToBlock.get(id) ?? null) : null;
-};
+export const cellAt = (t: Block, g: TableGrid, r: number, c: number) =>
+	byId(t, g.rows[r]?.cells[c]);
 
 export const caretCell = (e: Edytor): Block | null => {
 	const b = e.selection.textRange().startText?.parent;
@@ -71,10 +70,12 @@ const run = <O extends TableOp>(
 	return res.status === 'refused' ? null : res;
 };
 
-export const insertRow = (t: Block, index: number, caret = false): Block | null => {
-	const p = run(t, 'insertTableRow', { index }, (f, x) => ops.insertTableRow(f, t.id, x.index));
-	const row = p ? (t.edytor.idToBlock.get(p.ids[0]!) ?? null) : null;
-	if (row && caret) t.edytor.dispatcher.caretIn(row.children[0]?.firstText, 0);
+export const insertRow = (t: Block, index: number, focus = false): Block | null => {
+	const row = byId(
+		t,
+		run(t, 'insertTableRow', { index }, (f, x) => ops.insertTableRow(f, t.id, x.index))?.ids[0]
+	);
+	if (row && focus) caret(t, row.children[0]?.firstText);
 	return row;
 };
 
@@ -86,16 +87,20 @@ export const deleteRows = (t: Block, rows: readonly Block[]) =>
 		)
 	) !== null;
 
-export const insertColumn = (t: Block, index: number, width?: number, caret?: number) => {
+export const insertColumn = (t: Block, index: number, width?: number, focus?: number) => {
 	const ok =
 		run(t, 'insertTableColumn', { index, width }, (f, x) =>
 			ops.insertTableColumn(f, t.id, x.index, x.width)
 		) !== null;
-	const g = ok && caret !== undefined ? gridOf(t) : null;
+	const g = ok && focus !== undefined ? gridOf(t) : null;
 	if (g) {
-		const at = Math.max(0, Math.min(Math.trunc(index) || 0, g.columns.length - 1));
-		const text = cellAt(t, g, caret!, at)?.firstText;
-		if (text) t.edytor.dispatcher.caretIn(text, 0);
+		const text = cellAt(
+			t,
+			g,
+			focus!,
+			Math.max(0, Math.min(Math.trunc(index) || 0, g.columns.length - 1))
+		)?.firstText;
+		if (text) caret(t, text);
 	}
 	return ok;
 };
@@ -119,11 +124,12 @@ export const moveRows = (t: Block, rows: readonly Block[], to: number) =>
 	) !== null;
 
 export const fillCell = (t: Block, row: string, column: string | number): Block | null => {
-	const p = run(t, 'fillTableCell', { row, column }, (f, x) =>
-		ops.fillTableCell(f, x.row, x.column)
+	const cell = byId(
+		t,
+		run(t, 'fillTableCell', { row, column }, (f, x) => ops.fillTableCell(f, x.row, x.column))
+			?.ids[0]
 	);
-	const cell = p ? (t.edytor.idToBlock.get(p.ids[0]!) ?? null) : null;
-	if (cell) t.edytor.dispatcher.caretIn(cell.firstText, 0);
+	if (cell) caret(t, cell.firstText);
 	return cell;
 };
 

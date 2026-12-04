@@ -81,6 +81,12 @@ type StackItem = {
 	bt: Map<BlockId, Slot | null>;
 	at: Map<BlockId, Slot | null>;
 };
+type OrderCache = {
+	ids: BlockId[];
+	at: Map<BlockId, number>;
+	parent: Map<BlockId, BlockId | null>;
+	idx: Map<BlockId, number>;
+};
 type Tx = {
 	o: unknown;
 	w: boolean;
@@ -89,6 +95,7 @@ type Tx = {
 	bd?: JsonObj;
 	bt: Map<BlockId, Slot | null>;
 	bo: Map<BlockId | null, BlockId[]>;
+	po?: OrderCache;
 	pv: Map<BlockId, Destination>;
 	tp: Set<BlockId | null>;
 	tm: Set<BlockId>;
@@ -249,11 +256,7 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 
 	const alloc = (n: number) => ((clock += Math.max(1, n)), clock - Math.max(1, n));
 
-	let orderCache: {
-		ids: BlockId[];
-		at: Map<BlockId, number>;
-		parent: Map<BlockId, BlockId | null>;
-	} | null = null;
+	let orderCache: OrderCache | null = null;
 	const rawKids = (p: BlockId | null) => (p === null ? rootKids : (blocks.get(p)?.c ?? []));
 	const parentBlk = (id: BlockId) => {
 		const b = blocks.get(id);
@@ -296,31 +299,34 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		return expandLayouts(b.c);
 	};
 
-	const getOrder = () => {
+	const getOrder = (): OrderCache => {
 		if (orderCache) return orderCache;
 		const ids: BlockId[] = [];
 		const at = new Map<BlockId, number>();
 		const parent = new Map<BlockId, BlockId | null>();
+		const idx = new Map<BlockId, number>();
 		const walk = (p: BlockId | null) => {
-			for (const cid of childrenIds(p)) {
+			const kids = childrenIds(p);
+			for (let i = 0; i < kids.length; i++) {
+				const cid = kids[i]!;
 				at.set(cid, ids.length);
 				parent.set(cid, p);
+				idx.set(cid, i);
 				ids.push(cid);
-				walk(cid);
+				if (blocks.get(cid)?.c.length) walk(cid);
 			}
 		};
 		walk(null);
-		return (orderCache = { ids, at, parent });
+		return (orderCache = { ids, at, parent, idx });
 	};
 
 	const live = (id: BlockId) => getOrder().at.has(id);
 	const hasBlock = (id: BlockId) => blocks.has(id) || tombs.has(id);
 	const parentOf = (id: BlockId) => getOrder().parent.get(id) ?? null;
 	const positionOf = (id: BlockId): Destination | null => {
-		if (!live(id)) return null;
-		const parent = parentOf(id);
-		const index = childrenIds(parent).indexOf(id);
-		return index < 0 ? null : { parent, index };
+		const o = getOrder();
+		const index = o.idx.get(id);
+		return index === undefined ? null : { parent: o.parent.get(id) ?? null, index };
 	};
 	const pathOf = (id: BlockId): number[] | null => {
 		const path: number[] = [];
@@ -504,25 +510,29 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 	};
 	const preVis = (ids: Iterable<BlockId>) => {
 		if (!tx) return;
+		const o = (tx.po ??= getOrder());
 		for (const id of ids) {
 			if (tx.pv.has(id)) continue;
-			const pos = positionOf(id);
-			if (pos) tx.pv.set(id, pos);
+			const index = o.idx.get(id);
+			if (index !== undefined) tx.pv.set(id, { parent: o.parent.get(id) ?? null, index });
 		}
 	};
 	const touchOrder = (p: BlockId | null) => {
 		if (!tx) return;
+		tx.po ??= getOrder();
 		if (p === null) {
+			if (tx.tp.has(null)) return;
 			if (tx.br === undefined) tx.br = [...rootKids];
 			if (!tx.bo.has(null)) tx.bo.set(null, childrenIds(null));
 			tx.tp.add(null);
 			return;
 		}
 		touch(p);
+		const first = !tx.tp.has(p);
 		if (!tx.bo.has(p)) tx.bo.set(p, childrenIds(p));
 		tx.tp.add(p);
 		const pb = blocks.get(p);
-		if (!pb) return;
+		if (!pb || !first) return;
 		if (roles.of(pb.t).layout !== undefined) {
 			preVis([p, ...childrenIds(p)]);
 			for (const item of pb.c) preVis(childrenIds(item));
@@ -573,6 +583,12 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		const arr = rawKids(parent);
 		const i = arr.indexOf(id);
 		if (i >= 0) arr.splice(i, 1);
+	};
+	const unlinkMany = (parent: BlockId | null, ids: ReadonlySet<BlockId>) => {
+		const arr = rawKids(parent);
+		let w = 0;
+		for (let i = 0; i < arr.length; i++) if (!ids.has(arr[i]!)) arr[w++] = arr[i]!;
+		arr.length = w;
 	};
 	const makePiece = (i: ContentItem): Piece => {
 		if (i.kind !== 'text')
@@ -641,8 +657,15 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		setPieces(id, b, [...l, ...fn(mid), ...r]);
 	};
 
-	const writeStep = (w: PlanStep) => {
+	const flushDrop = (drop?: Map<BlockId | null, Set<BlockId>>) => {
+		if (!drop?.size) return;
+		for (const [p, ids] of drop) if (p === null || blocks.has(p)) unlinkMany(p, ids);
+		drop.clear();
+		orderCache = null;
+	};
+	const writeStep = (w: PlanStep, drop?: Map<BlockId | null, Set<BlockId>>) => {
 		if (tx) tx.w = true;
+		if (w.op !== 'deleteBlock') flushDrop(drop);
 		const wid = 'id' in w ? w.id : undefined;
 		const b = wid !== undefined ? blocks.get(wid) : undefined;
 		switch (w.op) {
@@ -654,10 +677,12 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 				);
 			case 'moveBlocks': {
 				preVis(w.ids);
+				const byP = new Map<BlockId | null, Set<BlockId>>();
 				for (const id of w.ids) {
 					const mb = blocks.get(id);
-					if (mb) (touchOrder(mb.p), unlink(mb.p, id));
+					if (mb) getOr(byP, mb.p, () => new Set()).add(id);
 				}
+				for (const [p, ids] of byP) (touchOrder(p), unlinkMany(p, ids));
 				return insertKids(w.parent, w.index, w.ids);
 			}
 			case 'deleteBlock': {
@@ -665,8 +690,6 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 				const rem = new Set(w.removes);
 				const p = b.p;
 				touchOrder(p);
-				const arr = rawKids(p);
-				const at = arr.indexOf(w.id);
 				const promoted: BlockId[] = [];
 				const walk = (bid: BlockId) => {
 					const cur = blocks.get(bid);
@@ -675,10 +698,17 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 					if (cur.c.length) touchOrder(bid);
 					for (const cid of cur.c)
 						if (rem.has(cid)) walk(cid);
-						else promoted.push(cid);
+						else if (blocks.has(cid)) promoted.push(cid);
 					killBlk(bid, cur);
 				};
 				walk(w.id);
+				if (drop && !promoted.length) {
+					getOr(drop, p, () => new Set()).add(w.id);
+					return;
+				}
+				flushDrop(drop);
+				const arr = rawKids(p);
+				const at = arr.indexOf(w.id);
 				if (at >= 0) {
 					for (const pid of promoted) (touch(pid), (blocks.get(pid)!.p = p));
 					setRanks(arr, at, promoted, 1);
@@ -820,8 +850,7 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 
 	const diffBlk = (a: Blk | null, b: Blk | null): [Delta, Delta] | null => {
 		if (!a && !b) return null;
-		if (!a) return [{ op: -1 }, { op: 1, f: b! }];
-		if (!b) return [{ op: 1, f: a }, { op: -1 }];
+		if (!a || !b) return a ? [{ op: 1, f: a }, { op: -1 }] : [{ op: -1 }, { op: 1, f: b! }];
 		const da: Delta = { op: 0 };
 		const db: Delta = { op: 0 };
 		let any = false;
@@ -1076,13 +1105,15 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		}
 		for (const id of t.tc) if (live(id) && !added.has(id)) content.set(id, runs(id));
 		if (
-			!added.size &&
-			!removed.size &&
-			!moved.size &&
-			!meta.size &&
-			!content.size &&
-			!orderMap.size &&
-			!t.dc
+			!(
+				added.size ||
+				removed.size ||
+				moved.size ||
+				meta.size ||
+				content.size ||
+				orderMap.size ||
+				t.dc
+			)
 		)
 			return null;
 		version++;
@@ -1209,7 +1240,9 @@ export const createLocalDocument = (options: LocalDocumentOptions = {}): EdytorD
 		if (p.version !== version) throw new Error('[edytor-doc] stale plan');
 		if (!p.writes.length) return NOOP;
 		return doc.transact(() => {
-			for (const w of p.writes) writeStep(w);
+			const drop = new Map<BlockId | null, Set<BlockId>>();
+			for (const w of p.writes) writeStep(w, drop);
+			flushDrop(drop);
 			version++;
 			return { status: 'applied', ids: p.ids };
 		});

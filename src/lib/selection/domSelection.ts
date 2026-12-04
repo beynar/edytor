@@ -3,6 +3,8 @@
  * snapshot of it: its endpoints as plain values and its ranges, a
  * multi-range selection (Firefox) read as its bounding range.
  */
+import { rect, styleOf } from '$lib/utils/dom.js';
+
 type Root = ShadowRoot & { getSelection?: () => Selection | null };
 
 const ownerOf = (node?: Node | null): Document | null =>
@@ -129,10 +131,10 @@ export const scrollCaretIntoView = (root: Element | null | undefined) => {
 		focusNode instanceof Element ? focusNode.childNodes.length : (focusNode.nodeValue?.length ?? 0);
 	caret.setStart(focusNode, Math.min(sel.focusOffset, max));
 	caret.collapse(true);
-	const rect = caret.getBoundingClientRect?.();
-	const box = rect && (rect.top || rect.bottom) ? rect : el.getBoundingClientRect();
-	const clips = (r: { top: number; bottom: number; left: number; right: number }) =>
-		box.top < r.top || box.bottom > r.bottom || box.left < r.left || box.right > r.right;
+	const r = caret.getBoundingClientRect?.();
+	const box = r && (r.top || r.bottom) ? r : rect(el);
+	const clips = (b: { top: number; bottom: number; left: number; right: number }) =>
+		box.top < b.top || box.bottom > b.bottom || box.left < b.left || box.right > b.right;
 	const doc = el.ownerDocument;
 	const view = doc.defaultView;
 	const { clientWidth, clientHeight } = doc.documentElement;
@@ -142,15 +144,12 @@ export const scrollCaretIntoView = (root: Element | null | undefined) => {
 		bottom: view?.innerHeight ?? clientHeight,
 		right: view?.innerWidth ?? clientWidth
 	});
-	for (
-		let a = el.parentElement;
-		!clipped && view?.getComputedStyle && a && a !== doc.documentElement;
-		a = a.parentElement
-	) {
-		const { overflow, overflowX, overflowY } = view.getComputedStyle(a);
+	for (let a = el.parentElement; !clipped && a && a !== doc.documentElement; a = a.parentElement) {
+		const s = styleOf(a);
 		clipped =
-			/(auto|scroll|hidden)/.test(`${overflow} ${overflowX} ${overflowY}`) &&
-			clips(a.getBoundingClientRect());
+			!!s &&
+			/(auto|scroll|hidden)/.test(`${s.overflow} ${s.overflowX} ${s.overflowY}`) &&
+			clips(rect(a));
 	}
 	if (clipped) el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 };

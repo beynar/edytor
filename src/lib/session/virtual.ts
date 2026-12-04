@@ -23,8 +23,8 @@ export const virtualLens = (
 		return true;
 	};
 	const on = (b: BlockId | null | undefined) => b === vid && active();
-	const projected = (): ProjectedBlock => ({ id: vid, type: type(), content: [], children: [] });
 	const spec = (extra?: Partial<BlockSpec>): BlockSpec => ({ id: vid, type: type(), ...extra });
+	const projected = (): ProjectedBlock => ({ id: vid, type: type(), content: [], children: [] });
 	const noop = (): Prepared => base.prepare.insertBlocks({ parent: null, index: 0 }, []);
 	const at = (p: Prepared, block: BlockId, offset: number): Prepared =>
 		'writes' in p ? { ...p, at: { block, offset } } : p;
@@ -59,27 +59,28 @@ export const virtualLens = (
 	};
 	const onIt = (name: keyof EdytorDoc['prepare'], when: (...rest: any[]) => Prepared) =>
 		over(name, ((b: BlockId, ...rest: any[]) => (on(b) ? when(...rest) : undefined)) as never);
+	const one = (extra?: Partial<BlockSpec>) => create([spec(extra)]);
 
 	onIt('insertText', (_o, text, marks) =>
-		text ? create([spec({ content: [{ kind: 'text', text, marks }] })]) : noop()
+		text ? one({ content: [{ kind: 'text', text, marks }] }) : noop()
 	);
 	onIt('insertInline', (_o, atom) =>
-		create([spec({ content: [{ kind: 'inline', ...atom, id: atom.id ?? id('i') }] })])
+		one({ content: [{ kind: 'inline', ...atom, id: atom.id ?? id('i') }] })
 	);
 	onIt('splitBlock', (_o, newId, tail) =>
 		create([spec(), { id: newId, type: tail?.type ?? type(), data: tail?.data }])
 	);
-	onIt('setBlockType', (t) => create([spec({ type: t })]));
+	onIt('setBlockType', (t) => one({ type: t }));
 	onIt('patchData', (ops) => {
 		const data = applyPatch({}, ops);
-		return data ? create([spec({ data })]) : REFUSED;
+		return data ? one({ data }) : REFUSED;
 	});
-	onIt('setBlock', (value) => create([spec({ ...value, type: value.type ?? type() })]));
+	onIt('setBlock', (value) => one({ ...value, type: value.type ?? type() }));
 	over('insertBlocks', (dest, specs) =>
 		specs.length > 0 && dest.parent === null && dest.index > 0 && active()
 			? create([spec(), ...specs.map(asBlockSpec)])
 			: on(dest.parent)
-				? create([spec({ children: specs.map(asBlockSpec) })])
+				? one({ children: specs.map(asBlockSpec) })
 				: undefined
 	);
 	over('insertFlow', (target: FlowTarget, flow: Flow) =>

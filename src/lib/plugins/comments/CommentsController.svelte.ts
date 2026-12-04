@@ -65,18 +65,26 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 	const off: Array<() => void> = [];
 	const blocks = new Map<string, Map<string, CommentRun[]>>();
 
-	const read = (ids?: Iterable<string>) => {
+	const one = (id: string) => {
 		const { facade } = edytor;
-		const one = (id: string) => {
-			const runs = facade.isVisibleBlock(id) ? blockCommentRuns(facade, id) : null;
-			if (runs?.size) blocks.set(id, runs);
-			else blocks.delete(id);
-		};
-		if (ids) for (const id of ids) one(id);
-		else {
-			blocks.clear();
-			for (const id of facade.order()) one(id);
+		const had = blocks.has(id);
+		const runs = facade.isVisibleBlock(id) ? blockCommentRuns(facade, id) : null;
+		if (runs?.size) {
+			blocks.set(id, runs);
+			return true;
 		}
+		if (had) blocks.delete(id);
+		return had;
+	};
+	const read = (ids?: Iterable<string>) => {
+		let changed = false;
+		if (ids) {
+			for (const id of ids) if (one(id)) changed = true;
+		} else {
+			blocks.clear();
+			for (const id of edytor.facade.order()) if (one(id)) changed = true;
+		}
+		return changed;
 	};
 
 	const anchors = $derived.by(() => {
@@ -87,14 +95,13 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 
 	const threads: PlacedThread[] = $derived.by(() => {
 		void version;
-		const { compare } = edytor.facade;
 		return store
 			.list()
 			.map((t) => ({ ...t, runs: anchors.get(t.id) ?? [] }))
 			.sort((a, b) => {
 				const [x, y] = [a.runs[0], b.runs[0]];
 				if (!x || !y) return (x ? 0 : 1) - (y ? 0 : 1) || a.createdAt - b.createdAt;
-				return compare(x.block, y.block) || x.offset - y.offset;
+				return edytor.facade.compare(x.block, y.block) || x.offset - y.offset;
 			});
 	});
 
@@ -115,14 +122,12 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 		].join('');
 	});
 
-	const draftRuns = (d: CommentDraft | null = draft): CommentRun[] => {
-		const { facade } = edytor;
-		return (d?.spans ?? []).flatMap(({ start, end }) => {
-			const [from, to] = [facade.resolveAnchor(start), facade.resolveAnchor(end)];
+	const draftRuns = (d: CommentDraft | null = draft): CommentRun[] =>
+		(d?.spans ?? []).flatMap(({ start, end }) => {
+			const [from, to] = [edytor.facade.resolveAnchor(start), edytor.facade.resolveAnchor(end)];
 			if (!from || !to || from.blockId !== to.blockId || to.offset <= from.offset) return [];
 			return [{ block: from.blockId, offset: from.offset, length: to.offset - from.offset }];
 		});
-	};
 
 	const anchor = virtualAnchor(
 		() => {
@@ -137,14 +142,17 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 		() => edytor.node
 	);
 
-	const canComment = () => {
+	const commentOnly = () => {
 		const { access } = edytor.document;
-		return access === 'comment' || access === 'suggest' || edytor.dispatcher.permits();
+		return access === 'comment' || access === 'suggest';
 	};
+	const canComment = () => commentOnly() || edytor.dispatcher.permits();
 
+	const inv = () => edytor.overlay.invalidate();
+	const ok = async (req: CommentRequest) => (await send(req)) !== null;
 	const refocus = () => {
 		takeKeys(edytor);
-		edytor.overlay.invalidate();
+		inv();
 	};
 
 	const fail = (e: unknown) => {
@@ -264,21 +272,25 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 		mayDelete: (thread: CommentThread, comment: { author: string }) =>
 			canComment() && comment.author === user.id && thread.comments.length > 0,
 		connect: () => {
+			const { facade } = edytor;
 			read();
 			off.push(
-				edytor.facade.onChange((c) => {
-					if (c.added.size > 0) read();
-					else {
-						for (const id of c.removed) blocks.delete(id);
-						read(c.content.keys());
-					}
-					revision++;
+				facade.onChange((c) => {
+					let changed = false;
+					for (const id of c.removed) if (blocks.delete(id)) changed = true;
+					const add = (b: { id: string; children: readonly unknown[] }) => {
+						if (one(b.id)) changed = true;
+						for (const k of b.children) add(k as typeof b);
+					};
+					for (const b of c.added.values()) add(b);
+					if (read(c.content.keys()) || changed || (blocks.size && (c.moved.size || c.order.size)))
+						revision++;
 				})
 			);
 			const detach = client.attach?.({
-				order: () => edytor.facade.order(),
-				contentItems: (id) => edytor.facade.contentItems(id),
-				formatRange: (b, o, l, m) => edytor.facade.formatRange(b, o, l, m),
+				order: () => facade.order(),
+				contentItems: (id) => facade.contentItems(id),
+				formatRange: (b, o, l, m) => facade.formatRange(b, o, l, m),
 				transact: (fn) => (edytor.doc._transaction ? fn() : edytor.dispatcher.outside(() => fn()))
 			});
 			if (detach) off.push(detach);
@@ -315,7 +327,7 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 				spans: anchored
 			};
 			active = null;
-			edytor.overlay.invalidate();
+			inv();
 			return true;
 		},
 		cancel: () => {
@@ -327,38 +339,39 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 		submit: async (body: string): Promise<boolean> => {
 			const d = draft;
 			if (!d || !body.trim()) return false;
-			const { access } = edytor.document;
-			const commentOnly = access === 'comment' || access === 'suggest';
-			const res = await send({
-				op: 'add',
-				thread: d.id,
-				body,
-				quote: d.quote,
-				block: d.block,
-				...(commentOnly && { anchors: d.spans })
-			});
-			if (!res) return false;
+			const only = commentOnly();
+			if (
+				!(await ok({
+					op: 'add',
+					thread: d.id,
+					body,
+					quote: d.quote,
+					block: d.block,
+					...(only && { anchors: d.spans })
+				}))
+			)
+				return false;
 			if (draft === d) draft = null;
-			if (!commentOnly) writeAnchor(d.id, draftRuns(d));
+			if (!only) writeAnchor(d.id, draftRuns(d));
 			active = d.id;
 			refocus();
 			return true;
 		},
-		reply: async (thread: string, body: string) =>
-			body.trim() ? (await send({ op: 'reply', thread, body })) !== null : false,
+		reply: (thread: string, body: string) =>
+			body.trim() ? ok({ op: 'reply', thread, body }) : Promise.resolve(false),
 		resolve: async (thread: string) => {
-			const done = (await send({ op: 'resolve', thread })) !== null;
+			const done = await ok({ op: 'resolve', thread });
 			if (done && active === thread && !showResolved) active = null;
 			return done;
 		},
-		reopen: async (thread: string) => (await send({ op: 'reopen', thread })) !== null,
-		remove: async (thread: string, comment?: string) =>
-			(await send({ op: 'delete', thread, ...(comment ? { comment } : {}) })) !== null,
+		reopen: (thread: string) => ok({ op: 'reopen', thread }),
+		remove: (thread: string, comment?: string) =>
+			ok({ op: 'delete', thread, ...(comment ? { comment } : {}) }),
 		focus: (thread: string | null) => {
 			active = thread;
 			const run = thread ? anchors.get(thread)?.[0] : undefined;
 			if (run) showText(edytor, run.block, run.offset);
-			edytor.overlay.invalidate();
+			inv();
 		},
 		follow: () => {
 			if (draft) return;
@@ -373,7 +386,7 @@ export const createCommentsController = (edytor: Edytor, options: CommentsContro
 			const next = hit?.id ?? null;
 			if (next !== active) {
 				active = next;
-				edytor.overlay.invalidate();
+				inv();
 			}
 		}
 	};

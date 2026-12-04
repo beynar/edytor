@@ -9,6 +9,7 @@
 	import type { CommentCardPayload } from './commentsPlugin.js';
 	import { commentsEnglish, labelsOf } from '$lib/labels.js';
 	import { jsonEquals } from '$lib/utils/json.js';
+	import { rect as boxOf } from '$lib/utils/dom.js';
 
 	/**
 	 * The comments' place in the overlay: the threads' highlight, the text of
@@ -70,7 +71,7 @@
 			if (rect) return rect;
 			const node = block.node?.closest('details:not([open])') ?? block.node;
 			if (!node) continue;
-			const box = node.getBoundingClientRect();
+			const box = boxOf(node);
 			return {
 				left: box.left - origin.left,
 				top: box.top - origin.top,
@@ -91,12 +92,12 @@
 		const host = edytor.node;
 		const view = host?.ownerDocument.defaultView;
 		if (!host || !view || !container) return;
-		const hostRect = host.getBoundingClientRect();
+		const hostRect = boxOf(host);
 		const margin = hostRect.right + GAP + WIDTH <= view.innerWidth - 8;
 		const draftRuns = comments.draft ? comments.draftRuns() : [];
 		const heights = new Map<string, number>();
 		for (const node of container.querySelectorAll<HTMLElement>('[data-edytor-comment-card]'))
-			heights.set(node.dataset.edytorCommentCard!, node.getBoundingClientRect().height);
+			heights.set(node.dataset.edytorCommentCard!, boxOf(node).height);
 		const heightOf = (id: string) => heights.get(id) || 96;
 		const hostTop = hostRect.top - origin.top;
 		const active = comments.draft ? DRAFT : comments.active;
@@ -108,7 +109,7 @@
 			.sort((a, b) => a.anchor.top - b.anchor.top);
 		const cards: Layout['cards'] = {};
 		if (margin) {
-			const head = top?.getBoundingClientRect().height ?? 0;
+			const head = top ? boxOf(top).height : 0;
 			const floor = hostTop + (head ? head + SPACING : 0);
 			const at = items.findIndex((item) => item.id === active);
 			const place = (from: number, y: number) => {

@@ -16,6 +16,13 @@ Edytor is pre-1.0: a release keeps no compatibility shim beyond the deprecated a
 
 Nothing yet.
 
+### From 8.0.0
+
+#### Fixed
+
+- **Typing and structural edits stay fast on large documents.** Code blocks now cache tokenized lines and track language changes per block, tables memoize their grid per document version, suggestions track placements per block instead of re-reading every keystroke, TOC and comments update incrementally, Find uses a fast lowercase fold path, and HTML import compiles direct tag and attribute matchers. Local structural edits (split, merge, move, range delete, and undo/redo) avoid full document-order rebuilds, Yjs initial seeding skips scratch index attachment and scratch encode/decode on empty documents with identical deterministic wire output, `toJSON()` reuses one index snapshot, and bulk index updates batch per-parent changes — all within the existing bundle budget.
+- **Shadow DOM selection snapshots.** Restored composed-range snapshot construction for editors mounted inside a shadow root.
+
 ### From 7.0.4
 
 #### Breaking changes

@@ -80,6 +80,12 @@ const commentOf = (row: CommentRow): ThreadComment => ({
 const commentUtf8 = new TextEncoder();
 const utf8ByteLength = (s: string): number => commentUtf8.encode(s).byteLength;
 
+const cloneThread = (thread: CommentThread): CommentThread => ({
+	...thread,
+	resolved: thread.resolved ? { ...thread.resolved } : null,
+	comments: thread.comments.map((c) => ({ ...c }))
+});
+
 /** Maximum cached comment threads retained in memory (LRU eviction past cap). */
 const MAX_CACHED_THREADS = 64;
 
@@ -140,7 +146,7 @@ export class RoomComments {
 		if (this.#threads.size >= MAX_CACHED_THREADS) {
 			this.#threads.delete(this.#threads.keys().next().value!);
 		}
-		this.#threads.set(id, thread);
+		this.#threads.set(id, thread ? cloneThread(thread) : null);
 	}
 
 	/** Lazily load aggregate comment stats once per isolate (updated atomically on each `store`). */
@@ -184,7 +190,7 @@ export class RoomComments {
 			const cached = this.#threads.get(id)!;
 			this.#threads.delete(id);
 			this.#threads.set(id, cached);
-			return cached;
+			return cached ? cloneThread(cached) : null;
 		}
 		const { sql, tables } = this.room;
 		const row = sql

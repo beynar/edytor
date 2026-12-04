@@ -18,8 +18,8 @@ import { clientClock } from './updates.js';
 export class StorageFault extends Error {}
 
 export class ReplicaRegistry {
-	/** In-memory cache of `replicas` rows (`undefined`: absent in SQLite; updated only after commit). */
-	private readonly cache = new Map<number, string | undefined>();
+	/** In-memory cache of registered `replicas` rows (only defined owners cached; updated after commit). */
+	private readonly cache = new Map<number, string>();
 
 	constructor(private readonly room: RoomContext) {}
 
@@ -44,7 +44,8 @@ export class ReplicaRegistry {
 
 	/** Who owns `client`: a user, `''` (unowned: its dial claims it), or `undefined` (unregistered). */
 	ownerOf(client: number): string | undefined {
-		if (this.cache.has(client)) return this.cache.get(client);
+		const cached = this.cache.get(client);
+		if (cached !== undefined) return cached;
 		const { sql, tables } = this.room;
 		const owner = this.registry(
 			() =>
@@ -54,7 +55,7 @@ export class ReplicaRegistry {
 					}>(`SELECT user FROM ${tables.replicas} WHERE replica = ?`, client)
 					.toArray()[0]?.user
 		);
-		this.cache.set(client, owner);
+		if (owner !== undefined) this.cache.set(client, owner);
 		return owner;
 	}
 

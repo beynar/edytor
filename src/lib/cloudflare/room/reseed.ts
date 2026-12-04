@@ -253,9 +253,14 @@ export class RoomReseed {
 		}
 		const target = at + config.idleMs;
 		const existing = scheduler.due('reseed');
-		// Throttle pushing `due.reseed` during rapid typing bursts (task() checks lastUpdated + idleMs).
+		// Pull earlier than any distant cut-expiry alarm, and debounce pushing forward during rapid typing.
 		const debounce = Math.min(5_000, config.idleMs / 4);
-		if (existing === undefined || existing <= at || target - existing >= debounce) {
+		if (
+			existing === undefined ||
+			existing <= at ||
+			target < existing ||
+			target - existing >= debounce
+		) {
 			scheduler.schedule('reseed', target, 'replace');
 		}
 	}

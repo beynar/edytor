@@ -392,26 +392,31 @@ export class RoomStorage {
 		let records: StoredRecord[];
 		try {
 			if (!this.#tablesReady) {
-				if (this.#preloaded !== null && this.#preloaded.length > 0) {
-					// Existing room waking from hibernation: avoid 6 redundant DDLs unless a table is missing.
-					try {
-						room.scheduler.readDues();
-						room.history.loadRestore();
-						this.#tablesReady = true;
-					} catch {
-						this.#ensureTables();
-						room.scheduler.readDues();
-						room.history.loadRestore();
-					}
+				const { sql, tables } = room;
+				const existingTables =
+					this.#preloaded !== null && this.#preloaded.length > 0
+						? (sql
+								.exec<{
+									n: number;
+								}>(
+									`SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN (?, ?, ?, ?, ?, ?)`,
+									tables.rows,
+									tables.replicas,
+									tables.meta,
+									tables.epochs,
+									tables.editors,
+									tables.restore
+								)
+								.one().n ?? 0)
+						: 0;
+				if (existingTables === 6) {
+					this.#tablesReady = true;
 				} else {
 					this.#ensureTables();
-					room.scheduler.readDues();
-					room.history.loadRestore();
 				}
-			} else {
-				room.scheduler.readDues();
-				room.history.loadRestore();
 			}
+			room.scheduler.readDues();
+			room.history.loadRestore();
 			if (this.#preloaded === null) this.#nextRecord = 0;
 			records = this.records();
 		} catch (error) {

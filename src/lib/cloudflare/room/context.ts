@@ -169,11 +169,12 @@ const projectBaseJSON = (
 		}
 		return true;
 	};
-	const filterBlocks = (blocks: JSONBlock[]): JSONBlock[] | null => {
+	const filterBlocks = (blocks: JSONBlock[], depth: number): JSONBlock[] | null => {
 		const out: JSONBlock[] = [];
 		for (const block of blocks) {
 			if (block.id !== undefined && omitBlocks.has(block.id)) {
-				if (!allOmitted(block)) return null;
+				// Nested pending blocks inside structural shells (columns/tables) fall back to exact clone so settleShells runs.
+				if (depth > 0 || !allOmitted(block)) return null;
 				continue;
 			}
 			const spans = block.id !== undefined ? stripSpans.get(block.id) : undefined;
@@ -183,7 +184,7 @@ const projectBaseJSON = (
 			}
 			let children = block.children;
 			if (children && children.length > 0) {
-				const nextChildren = filterBlocks(children);
+				const nextChildren = filterBlocks(children, depth + 1);
 				if (nextChildren === null) return null;
 				children = nextChildren;
 			}
@@ -194,7 +195,7 @@ const projectBaseJSON = (
 		}
 		return out;
 	};
-	const children = filterBlocks(raw.children);
+	const children = filterBlocks(raw.children, 0);
 	if (children === null) return null;
 	return raw.data !== undefined ? { data: raw.data, children } : { children };
 };

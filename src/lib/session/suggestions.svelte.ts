@@ -302,7 +302,7 @@ export const createSuggestions = (edytor: Edytor): Suggestions => {
 				} else if ('replace' in where) {
 					const ids = blocksOf(where);
 					if (Array.isArray(where.replace)) {
-						const inPlace = ids.every((id) => edytor.facade.displayLength(id) === 0);
+						const inPlace = ids.every((id) => edytor.idToBlock.get(id)?.isEmpty);
 						for (const id of ids) Object.assign(at(id), { replaced: true, inPlace });
 					}
 					const last = ids.toSorted(edytor.facade.compare).at(-1);

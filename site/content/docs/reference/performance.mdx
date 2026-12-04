@@ -10,19 +10,33 @@ Edytor is engineered around four performance goals: a small local-first browser 
 
 `<Edytor />` is local-first: it mounts over a lightweight in-memory document and ships zero CRDT or sync code. Collaboration, WebSocket/IndexedDB persistence, and presence tree-shake in only when you use `<CollaborativeEdytor />` or pass a collaborative document.
 
-All sizes below are measured minified with esbuild/Vite (gzip at level 9, brotli at level 11) against Edytor `8.1.0`, ProseMirror (`prosemirror-state` `1.4`, `prosemirror-view` `1.44`, `y-prosemirror` `1.3`), and Slate (`slate` `0.147`, `@slate-yjs/core` `1.1`, `yjs` `13.6`).
+All JavaScript sizes below are measured apples-to-apples with Vite (esbuild minification, gzip level 9, brotli level 11, CSS excluded) and **without framework runtimes** (`svelte` externalized for Edytor, `react` and `react-dom` externalized for Slate; ProseMirror is framework-agnostic), including every package required to actually mount and edit in a browser. Measured against Edytor `8.1.0`, ProseMirror (`prosemirror-state` `1.4.4`, `prosemirror-view` `1.44.1`, `prosemirror-schema-basic` `1.2.5`, `prosemirror-history` `1.5.3`, `prosemirror-keymap` `1.2.3`, `prosemirror-commands` `1.7.2`, `prosemirror-dropcursor` `1.8.4`, `prosemirror-gapcursor` `1.4.1`, `prosemirror-schema-list` `1.6.1`, `prosemirror-inputrules` `1.7.0`, `prosemirror-tables` `1.8.5`, `y-prosemirror` `1.3.7`), Slate (`slate` `0.147.7`, `slate-react` `0.147.7`, `slate-history` `0.144.0`, `@slate-yjs/core` `1.1.1`, `@slate-yjs/react` `1.1.2`), and Yjs v13 sync (`yjs` `13.6.33`, `y-websocket` `3.1.0`, `y-indexeddb` `9.0.12`).
 
-| Configuration | Own min | Total min | Gzip | Brotli | What is included |
-| --- | --- | --- | --- | --- | --- |
-| Edytor `<Edytor />` (minimal, local) | 206.2 KB | 253.3 KB | 92.4 KB | 81.5 KB | Svelte view, selection/IME/observer, undo/redo, clipboard, drag-and-drop (total includes 47 KB Svelte runtime) |
-| Edytor `<Edytor />` (all plugins, local) | 447.2 KB | 496.7 KB | 185.6 KB | 158.7 KB | Every bundled plugin (rich text, tables, columns, code, menus, toolbar, equations, find, media, suggestions, comments; 18.7 KB lazy in 21 chunks) |
-| Edytor `<CollaborativeEdytor />` (minimal) | ~384 KB | 431.5 KB | 154.9 KB | 135.0 KB | Vendored Yjs v14 engine, WebSocket + IndexedDB sync, presence/remote carets, attribution, Svelte view (total includes Svelte runtime) |
-| ProseMirror core (local) | 184.9 KB | 184.9 KB | 57.4 KB | — | `state` + `view` + `schema-basic`; excludes history, keymaps, commands, plugins, and framework runtime |
-| ProseMirror + Yjs | 297.8 KB | 297.8 KB | 92.9 KB | — | Adds `yjs` + `y-prosemirror`; excludes WebSocket/IndexedDB providers, rich plugins, and UI chrome |
-| Slate core (local, headless) | 129.5 KB | 129.5 KB | 34.1 KB | — | `slate` + `slate-history`; excludes `slate-react` and React runtime |
-| Slate + Yjs (headless) | 233.3 KB | 233.3 KB | 66.3 KB | — | Adds `yjs` + `@slate-yjs/core`; excludes `slate-react`, React runtime, sync providers, and UI chrome |
+### Local editable editor (no framework runtime)
 
-Local-first `<Edytor />` sits close to a bare ProseMirror core while already shipping undo, clipboard, drag-and-drop, and Svelte view bindings. For real-time collaboration, `<CollaborativeEdytor />` ships the entire sync stack — CRDT engine, WebSocket provider, IndexedDB persistence, presence, and remote carets — in 135 KB brotli, without needing separate provider packages or React bindings.
+| Configuration | Min | Gzip | Brotli | What is included |
+| --- | --- | --- | --- | --- |
+| Edytor `<Edytor />` (minimal, local) | **208.6 KB** | 75.2 KB | 66.1 KB | Browser view, selection/IME/observer, undo/redo, keymaps, clipboard, drag-and-drop |
+| ProseMirror (editable local) | 212.8 KB | **65.6 KB** | 57.2 KB | `state` + `view` + `schema-basic` + `history` + `keymap` + `commands` + `dropcursor` + `gapcursor` |
+| Slate + `slate-react` (editable local) | 241.4 KB | 67.1 KB | **53.6 KB** | `slate` + `slate-react` + `slate-history` (excludes keymaps, clipboard transforms, and drag-and-drop) |
+
+### Rich text, tables, and full plugin suites (local, no framework runtime)
+
+| Configuration | Min | Gzip | Brotli | What is included |
+| --- | --- | --- | --- | --- |
+| Edytor (`richText` + `markdownShortcuts` + `table`) | 283.0 KB | 101.9 KB | 88.5 KB | Headings, lists, to-dos, toggles, callouts, quotes, dividers, links, colors, markdown shortcuts, resizable tables with row/column drag & menus |
+| ProseMirror (`schema-list` + `inputrules` + `tables`) | **248.6 KB** | **76.8 KB** | **66.7 KB** | Editable local + lists, input rules, tables, and column resizing (no toggles, callouts, to-dos, colors, or drag chrome) |
+| Edytor (all 29 bundled plugins, local) | 460.1 KB | 164.0 KB | 138.2 KB | Every bundled plugin: rich text, tables, columns, code highlighting, menus, toolbar, equations, find, embeds/media, suggestions, comments |
+
+### Collaborative editor with sync & offline persistence (no framework runtime)
+
+| Configuration | Min | Gzip | Brotli | What is included |
+| --- | --- | --- | --- | --- |
+| Edytor `<CollaborativeEdytor />` (minimal) | 387.9 KB | 138.0 KB | 120.0 KB | Vendored Yjs v14 engine (lossless moves/splits, per-writer undo holds, block attribution, room re-seeding), WebSocket + IndexedDB sync, presence & remote carets, view |
+| ProseMirror + Yjs + sync | **321.6 KB** | **100.2 KB** | 86.9 KB | Editable local + `yjs` + `y-prosemirror` (sync, cursors, undo) + `y-websocket` + `y-indexeddb` |
+| Slate + `slate-react` + Yjs + sync | 356.0 KB | 103.5 KB | **84.7 KB** | `slate` + `slate-react` + `@slate-yjs/core` + `@slate-yjs/react` + `yjs` + `y-websocket` + `y-indexeddb` |
+
+Once every package required to actually run an editable browser view is counted — and framework runtimes are excluded on both sides — local-first `<Edytor />` (**208.6 KB** min) is smaller than both an editable ProseMirror setup (**212.8 KB**) and Slate + `slate-react` (**241.4 KB**). If you also count the framework runtime for standalone mounts, Svelte 5 adds ~45 KB min (~17 KB gzip) while React 19 + ReactDOM adds ~215 KB min (~65 KB gzip), putting a standalone `<Edytor />` at **253.3 KB** min (vs **456.5 KB** for Slate + React) and `<CollaborativeEdytor />` at **431.5 KB** min (vs **570.9 KB** for Slate + React + Yjs).
 
 ## Operation latency
 

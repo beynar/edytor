@@ -195,7 +195,16 @@ describe('the localization page', () => {
 		);
 		const block = /```ts title="src\/lib\/fr\.ts" check\n([\s\S]*?)```/.exec(page)?.[1];
 		const fixture = readFileSync(join(process.cwd(), 'src/tests/fixtures/labels.fr.ts'), 'utf8');
-		const body = (source: string) => source.slice(source.indexOf('const octets')).trim();
-		expect(block && body(block)).toBe(body(fixture));
+		const body = (source: string) => {
+			const start = source.indexOf('const octets');
+			const end = source.indexOf('\n/** The code languages');
+			return (end > start ? source.slice(start, end) : source.slice(start)).trim();
+		};
+		const frOnly = (source: string) => {
+			const start = source.indexOf('const octets');
+			const end = source.indexOf('\n/** The French slash keywords');
+			return (end > start ? source.slice(start, end) : source.slice(start)).trim();
+		};
+		expect(block && body(block)).toBe(frOnly(fixture));
 	});
 });

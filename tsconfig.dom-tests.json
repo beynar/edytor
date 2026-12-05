@@ -1,8 +1,6 @@
 {
 	"extends": "./.svelte-kit/tsconfig.json",
 	"compilerOptions": {
-		"jsx": "react-jsx",
-		"jsxImportSource": "src/tests/jsx",
 		"allowJs": true,
 		"checkJs": false,
 		"esModuleInterop": true,
@@ -23,35 +21,27 @@
 		"types": ["vite/client"]
 	},
 	"include": [
-		"registry/edytor.d.ts",
 		"src/app.d.ts",
-		"src/jsx/**/*.ts",
-		"src/tests/dom/**/*.ts",
-		"src/tests/dom/**/*.tsx",
-		"src/tests/dom/**/*.svelte",
-		"src/tests/fixtures/**/*.ts",
-		"src/tests/fixtures/**/*.tsx",
-		"src/tests/jsx/**/*.ts",
-		"src/tests/jsx/**/*.tsx",
-		"src/tests/test.utils.ts",
-		"src/lib/block/**/*.ts",
-		"src/lib/components/**/*.svelte",
+		"src/tests/dom/setup.ts",
+		"src/tests/v9/**/*.ts",
+		"src/lib/core/**/*.ts",
+		"src/lib/commands/**/*.ts",
+		"src/lib/plugins/**/*.ts",
+		"src/lib/view/**/*.ts",
+		"src/lib/svelte/**/*.ts",
+		"src/lib/svelte/**/*.svelte",
+		"src/lib/utils/**/*.ts",
+		"src/lib/labels.ts",
 		"src/lib/constants.ts",
-		"src/lib/edytor.svelte.ts",
-		"src/lib/edytor.utils.ts",
-		"src/lib/events/**/*.ts",
-		"src/lib/hotkeys.ts",
-		"src/lib/plugins.ts",
-		"src/lib/plugins/**/*.d.ts",
-		"src/lib/plugins/**/*.svelte",
-		"src/lib/selection/**/*.ts",
-		"src/lib/text/**/*.ts",
-		"src/lib/utils.ts",
-		"src/lib/utils/**/*.ts"
+		"src/lib/index.ts",
+		"src/lib/core-entry.ts",
+		"src/lib/collab-entry.ts"
 	],
 	"exclude": [
 		// Vendored upstream JS is checked by tsconfig.vendor-dts.json —
 		// the same exclusion tsconfig.json already declares.
-		"src/lib/crdt/vendor/**"
+		"src/lib/crdt/vendor/**",
+		"src/lib/crdt/engine.js",
+		"src/lib/crdt/engine-room.js"
 	]
 }

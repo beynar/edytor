@@ -47,6 +47,16 @@
 		input?.focus({ preventScroll: true });
 	});
 
+	// Scroll active menu row into view during keyboard navigation (Home/End/ArrowUp/ArrowDown)
+	$effect(() => {
+		void ctrlState.selectedIndex;
+		void ctrlState.submenuIndex;
+		void filteredIndex;
+		if (!ctrlState.isOpen || !frameNode) return;
+		const active = frameNode.querySelector('[data-selected="true"]') as HTMLElement | null;
+		active?.scrollIntoView?.({ block: 'nearest' });
+	});
+
 	$effect(() => {
 		if (!ctrlState.isOpen || typeof document === 'undefined') return;
 		const onPointerDown = (event: PointerEvent) => {

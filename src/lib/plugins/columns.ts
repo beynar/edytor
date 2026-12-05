@@ -77,6 +77,26 @@ export const addLayoutColumn = (editor: Editor, layoutId: BlockId): BlockId | un
 		return colId;
 	});
 
+/** Set proportional width weights (`data.width`) for a layout's columns in a single atomic undo step. */
+export const setColumnWidths = (
+	editor: Editor,
+	layoutId: BlockId,
+	widths: readonly number[]
+): boolean =>
+	!!editor.transact((tx) => {
+		if (tx.doc.block(layoutId)?.type !== 'columns') return false;
+		const cols = tx.doc.children(layoutId);
+		if (cols.length < 2 || cols.length !== widths.length) return false;
+		for (let i = 0; i < cols.length; i++) {
+			const w = Number(widths[i]);
+			if (!Number.isFinite(w) || w <= 0) return false;
+		}
+		for (let i = 0; i < cols.length; i++) {
+			tx.patch(cols[i]!, { data: { width: Math.round(widths[i]! * 10000) / 10000 } });
+		}
+		return true;
+	});
+
 /** Promote all blocks inside every column out to the layout's parent and remove the `columns` wrapper. */
 export const dissolveColumns = (editor: Editor, layoutId: BlockId): boolean =>
 	!!editor.transact((tx) => {
@@ -104,7 +124,7 @@ export const dissolveColumns = (editor: Editor, layoutId: BlockId): boolean =>
 		return true;
 	});
 
-/** Multi-column layout plugin registering `columns` and `column` container blocks. */
+/** Multi-column layout plugin registering `columns` and `column` container blocks with proportional weights, resize handles, and responsive stacking (<480px). */
 export const columnsPlugin = (): Plugin => (editor) => ({
 	blocks: {
 		columns: {
@@ -116,14 +136,218 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 				class: 'v9-columns',
 				'data-edytor-columns': '',
 				'data-columns': String(b.data.count ?? 2)
-			})
+			}),
+			mount: (host, { block, editor: ed, childrenSlot }) => {
+				const doc = host.ownerDocument;
+				const win = doc.defaultView;
+				host.style.position = 'relative';
+				host.appendChild(childrenSlot);
+
+				const handlesLayer = doc.createElement('div');
+				handlesLayer.className = 'v9-column-resize-layer';
+				handlesLayer.contentEditable = 'false';
+				handlesLayer.setAttribute('data-edytor-control', '');
+				host.appendChild(handlesLayer);
+
+				let draggingCleanup: (() => void) | null = null;
+				const handleCleanups: (() => void)[] = [];
+
+				const getWeights = (colIds: readonly BlockId[]): number[] => {
+					const raw = colIds.map((id) => {
+						const w = ed.doc.block(id)?.data?.width;
+						return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : NaN;
+					});
+					const hasAny = raw.some((v) => !Number.isNaN(v));
+					if (!hasAny) return colIds.map(() => 1 / colIds.length);
+					const fallback = 1 / colIds.length;
+					return raw.map((v) => (Number.isNaN(v) ? fallback : v));
+				};
+
+				const updateNarrow = () => {
+					const w = host.clientWidth;
+					const narrow = w > 0 && w < 480;
+					if (narrow) host.setAttribute('data-narrow', 'true');
+					else host.removeAttribute('data-narrow');
+					handlesLayer.hidden = narrow || ed.readonly;
+				};
+
+				const syncHandles = () => {
+					for (const fn of handleCleanups.splice(0)) fn();
+					handlesLayer.replaceChildren();
+					updateNarrow();
+					if (ed.readonly || host.hasAttribute('data-narrow')) return;
+
+					const colIds = ed.doc.children(block.id);
+					if (colIds.length < 2) return;
+					const colEls = [...childrenSlot.children].filter(
+						(c): c is HTMLElement =>
+							c instanceof HTMLElement && c.hasAttribute('data-edytor-column')
+					);
+					if (colEls.length !== colIds.length) return;
+					const hostRect = host.getBoundingClientRect();
+
+					for (let i = 0; i < colIds.length - 1; i++) {
+						const leftEl = colEls[i]!;
+						const rightEl = colEls[i + 1]!;
+						const lr = leftEl.getBoundingClientRect();
+						const rr = rightEl.getBoundingClientRect();
+						const midX =
+							lr.width > 0 && rr.width > 0
+								? (lr.right + rr.left) / 2 - hostRect.left
+								: ((i + 1) / colIds.length) * (hostRect.width || 100);
+
+						const sep = doc.createElement('div');
+						sep.setAttribute('data-edytor-column-resize', String(i));
+						sep.setAttribute('data-edytor-control', '');
+						sep.setAttribute('role', 'separator');
+						sep.setAttribute('aria-orientation', 'vertical');
+						sep.setAttribute('aria-label', `Resize columns ${i + 1} and ${i + 2}`);
+						sep.tabIndex = 0;
+						sep.style.left = `${midX}px`;
+
+						const adjustByFraction = (deltaFrac: number) => {
+							if (ed.readonly) return;
+							const curIds = ed.doc.children(block.id);
+							if (curIds.length < 2 || i >= curIds.length - 1) return;
+							const weights = getWeights(curIds);
+							const sum = weights.reduce((a, b) => a + b, 0) || 1;
+							const minW = sum * 0.1;
+							const pair = weights[i]! + weights[i + 1]!;
+							const nextLeft = Math.max(minW, Math.min(pair - minW, weights[i]! + deltaFrac * sum));
+							const next = [...weights];
+							next[i] = nextLeft;
+							next[i + 1] = pair - nextLeft;
+							setColumnWidths(ed, block.id, next);
+						};
+
+						const onKeyDown = (ke: KeyboardEvent) => {
+							if (ke.key === 'ArrowLeft') {
+								ke.preventDefault();
+								adjustByFraction(-0.02);
+							} else if (ke.key === 'ArrowRight') {
+								ke.preventDefault();
+								adjustByFraction(0.02);
+							}
+						};
+
+						const onPointerDown = (e: PointerEvent) => {
+							if (e.button !== 0 || ed.readonly || !win) return;
+							e.preventDefault();
+							e.stopPropagation();
+							const curIds = ed.doc.children(block.id);
+							if (curIds.length < 2 || i >= curIds.length - 1) return;
+							const startWeights = getWeights(curIds);
+							const totalSum = startWeights.reduce((a, b) => a + b, 0) || 1;
+							const minW = totalSum * 0.1;
+							const pairSum = startWeights[i]! + startWeights[i + 1]!;
+							const startX = e.clientX;
+							const totalPx =
+								colEls.reduce((acc, el) => acc + el.getBoundingClientRect().width, 0) ||
+								host.getBoundingClientRect().width ||
+								600;
+							const origLeftFlex = leftEl.style.flex;
+							const origRightFlex = rightEl.style.flex;
+							let latest = [...startWeights];
+							let moved = false;
+							sep.setAttribute('data-dragging', 'true');
+
+							const cleanup = (commit: boolean) => {
+								win.removeEventListener('pointermove', onMove, true);
+								win.removeEventListener('pointerup', onUp, true);
+								win.removeEventListener('keydown', onEsc, true);
+								sep.removeAttribute('data-dragging');
+								draggingCleanup = null;
+								if (commit && moved && !ed.readonly) {
+									setColumnWidths(ed, block.id, latest);
+								} else {
+									leftEl.style.flex = origLeftFlex;
+									rightEl.style.flex = origRightFlex;
+								}
+							};
+							draggingCleanup = () => cleanup(false);
+
+							const onMove = (me: PointerEvent) => {
+								if (ed.readonly) {
+									cleanup(false);
+									return;
+								}
+								const dx = me.clientX - startX;
+								const deltaWeight = (dx / totalPx) * totalSum;
+								const nextLeft = Math.max(
+									minW,
+									Math.min(pairSum - minW, startWeights[i]! + deltaWeight)
+								);
+								const nextRight = pairSum - nextLeft;
+								latest = [...startWeights];
+								latest[i] = nextLeft;
+								latest[i + 1] = nextRight;
+								moved = true;
+								leftEl.style.flex = `${nextLeft} 1 0`;
+								rightEl.style.flex = `${nextRight} 1 0`;
+								const nlr = leftEl.getBoundingClientRect();
+								const nrr = rightEl.getBoundingClientRect();
+								const nhr = host.getBoundingClientRect();
+								if (nlr.width > 0 && nrr.width > 0) {
+									sep.style.left = `${(nlr.right + nrr.left) / 2 - nhr.left}px`;
+								}
+							};
+							const onUp = () => cleanup(true);
+							const onEsc = (ke: KeyboardEvent) => {
+								if (ke.key === 'Escape') {
+									ke.preventDefault();
+									cleanup(false);
+								}
+							};
+							win.addEventListener('pointermove', onMove, true);
+							win.addEventListener('pointerup', onUp, true);
+							win.addEventListener('keydown', onEsc, true);
+						};
+
+						sep.addEventListener('keydown', onKeyDown);
+						sep.addEventListener('pointerdown', onPointerDown);
+						handleCleanups.push(() => {
+							sep.removeEventListener('keydown', onKeyDown);
+							sep.removeEventListener('pointerdown', onPointerDown);
+						});
+						handlesLayer.appendChild(sep);
+					}
+				};
+
+				const ro =
+					typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncHandles()) : null;
+				ro?.observe(host);
+				const offSub = ed.subscribe(() => {
+					if (ed.readonly && draggingCleanup) draggingCleanup();
+					syncHandles();
+				});
+				queueMicrotask(syncHandles);
+
+				return {
+					update: () => syncHandles(),
+					destroy: () => {
+						draggingCleanup?.();
+						for (const fn of handleCleanups.splice(0)) fn();
+						ro?.disconnect();
+						offSub();
+					}
+				};
+			}
 		},
 		column: {
 			tag: 'div',
 			class: 'v9-column',
 			role: { container: true },
 			defaultChild: 'paragraph',
-			blockAttrs: () => ({ class: 'v9-column', 'data-edytor-column': '' })
+			blockAttrs: (b) => {
+				const w = b.data?.width;
+				const style =
+					typeof w === 'number' && Number.isFinite(w) && w > 0 ? `flex: ${w} 1 0` : null;
+				return {
+					class: 'v9-column',
+					'data-edytor-column': '',
+					...(style ? { style } : { style: null })
+				};
+			}
 		}
 	},
 	onChange(change) {

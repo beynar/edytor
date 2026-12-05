@@ -22,6 +22,18 @@
 	let align = $state<'left' | 'center' | 'right'>('center');
 	let alt = $state('');
 	let editingAlt = $state(false);
+	let toolbarEl = $state<HTMLElement>();
+
+	$effect(() => {
+		if (!editingAlt || typeof document === 'undefined') return;
+		const onDocDown = (e: PointerEvent) => {
+			if (!(e.target instanceof Node)) return;
+			if (toolbarEl?.contains(e.target)) return;
+			editingAlt = false;
+		};
+		document.addEventListener('pointerdown', onDocDown, true);
+		return () => document.removeEventListener('pointerdown', onDocDown, true);
+	});
 
 	const readBlock = () => {
 		const data = editor.doc.block(blockId)?.data;
@@ -55,6 +67,7 @@
 </script>
 
 <div
+	bind:this={toolbarEl}
 	data-image-toolbar
 	role="toolbar"
 	tabindex="-1"

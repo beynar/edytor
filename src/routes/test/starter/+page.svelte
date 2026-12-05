@@ -49,7 +49,17 @@
 	};
 	let editor = $state.raw<Editor | undefined>();
 	$effect(() => {
-		(window as unknown as { __edytor?: Editor }).__edytor = editor;
+		const ed = editor;
+		(window as unknown as { __edytor?: unknown }).__edytor = ed
+			? {
+					synced: true,
+					get data() {
+						return ed.doc.docData();
+					},
+					historyUndo: () => ed.undo(),
+					editor: ed
+				}
+			: undefined;
 	});
 </script>
 

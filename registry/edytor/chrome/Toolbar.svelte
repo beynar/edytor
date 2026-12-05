@@ -16,12 +16,14 @@
 		controller,
 		editor,
 		host = null,
-		anchor
+		anchor,
+		onComment
 	}: {
 		controller: ToolbarController;
 		editor: Editor;
 		host?: HTMLElement | null;
 		anchor?: Element | VirtualElement | null;
+		onComment?: () => void;
 	} = $props();
 
 	type Panel = 'turn' | 'link' | 'color' | null;
@@ -122,16 +124,30 @@
 		panel = next;
 	};
 
+	$effect(() => {
+		const root = host;
+		if (!root) return;
+		const onOpenLink = () => {
+			if (!ctrlState.visible) return;
+			linkUrl = currentHref;
+			panel = 'link';
+		};
+		root.addEventListener('edytor:open-link', onOpenLink);
+		return () => root.removeEventListener('edytor:open-link', onOpenLink);
+	});
+
 	const applyLink = () => {
 		const trimmed = linkUrl.trim();
 		setMark(editor, 'link', trimmed ? trimmed : null);
 		panel = null;
+		host?.focus({ preventScroll: true });
 	};
 
 	const removeLink = () => {
 		setMark(editor, 'link', null);
 		linkUrl = '';
 		panel = null;
+		host?.focus({ preventScroll: true });
 	};
 
 	const onLinkKeyDown = (event: KeyboardEvent) => {
@@ -141,6 +157,7 @@
 		} else if (event.key === 'Escape') {
 			event.preventDefault();
 			panel = null;
+			host?.focus({ preventScroll: true });
 		}
 	};
 </script>
@@ -207,6 +224,21 @@
 				onclick={() => togglePanel('color')}
 				>A<span class="toolbar-chevron" aria-hidden="true"></span></Button
 			>
+			{#if onComment}
+				<span class="toolbar-divider" aria-hidden="true"></span>
+				<Button
+					variant="ghost"
+					class="toolbar-comment"
+					data-stop="comment"
+					data-testid="toolbar-comment"
+					aria-label="Comment"
+					title="Comment"
+					onclick={() => {
+						panel = null;
+						onComment();
+					}}>Comment</Button
+				>
+			{/if}
 		</div>
 
 		{#if panel === 'turn'}
@@ -235,6 +267,7 @@
 					placeholder={labels.linkPlaceholder}
 					bind:value={linkUrl}
 					onkeydown={onLinkKeyDown}
+					{@attach (node) => node.focus({ preventScroll: true })}
 				/>
 				<Button
 					variant="ghost"

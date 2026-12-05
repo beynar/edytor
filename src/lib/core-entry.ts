@@ -39,7 +39,13 @@ export {
 	setBlockType,
 	unnestBlock
 } from './commands/blocks.js';
-export { parseHtmlToBlocks, pasteDataTransfer, serializeSelection } from './commands/clipboard.js';
+export {
+	EDYTOR_FRAGMENT_MIME,
+	onUrlPaste,
+	parseHtmlToBlocks,
+	pasteDataTransfer,
+	serializeSelection
+} from './commands/clipboard.js';
 
 // Imperative DOM view (0 KB Svelte)
 export { createView, type ViewHandle } from './view/view.js';

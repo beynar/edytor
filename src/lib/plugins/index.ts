@@ -16,9 +16,16 @@ export {
 	insertTable,
 	moveTableColumn,
 	moveTableRow,
+	setTableColumnWidths,
 	tablePlugin
 } from './table.js';
-export { addLayoutColumn, columnsPlugin, dissolveColumns, insertColumns } from './columns.js';
+export {
+	addLayoutColumn,
+	columnsPlugin,
+	dissolveColumns,
+	insertColumns,
+	setColumnWidths
+} from './columns.js';
 export { codePlugin, setCodeLanguage } from './code.js';
 export {
 	EMBED_ALLOW,
@@ -26,6 +33,7 @@ export {
 	EMBED_SANDBOX,
 	audioPlugin,
 	bookmarkPlugin,
+	canUploadFile,
 	embedPlugin,
 	embedSourceOf,
 	filePlugin,
@@ -36,6 +44,7 @@ export {
 	insertFile,
 	insertImage,
 	insertPage,
+	insertUploadedFiles,
 	insertVideo,
 	mediaPlugin,
 	pagePlugin,

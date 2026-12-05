@@ -489,6 +489,7 @@ describe.each(backends)(
 					'turnInto',
 					'color',
 					'duplicate',
+					'copyLink',
 					'moveUp',
 					'moveDown',
 					'delete'

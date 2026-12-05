@@ -1,5 +1,5 @@
 import { blocksSelection } from '../core/selection.js';
-import type { BlockId, Editor } from '../core/types.js';
+import type { BlockId, Editor, Selection } from '../core/types.js';
 import { BLOCK_ATTR, CONTENT_ATTR } from '../view/domSelection.js';
 import { createOverlay } from '../view/overlay.js';
 
@@ -47,22 +47,42 @@ export const attachMarquee = (
 
 	let armed = false;
 	let active = false;
-	let startX = 0;
-	let startY = 0;
+	let startPageX = 0;
+	let startPageY = 0;
+	let lastClientX = 0;
+	let lastClientY = 0;
+	let prevSelection: Selection = null;
+	let shiftBaseIds: readonly BlockId[] = [];
 	let boxEl: HTMLElement | null = null;
 	let suppressClick = false;
+	let scrollRaf: number | null = null;
 	let destroyed = false;
+
+	const win = doc.defaultView;
+	const scrollX = () => win?.scrollX ?? 0;
+	const scrollY = () => win?.scrollY ?? 0;
+
+	const stopScroll = () => {
+		if (scrollRaf !== null) {
+			win?.cancelAnimationFrame?.(scrollRaf);
+			scrollRaf = null;
+		}
+	};
 
 	const removeBox = () => {
 		boxEl?.remove();
 		boxEl = null;
 	};
 
-	const updateBoxAndSelection = (x: number, y: number) => {
-		const left = Math.min(startX, x);
-		const top = Math.min(startY, y);
-		const right = Math.max(startX, x);
-		const bottom = Math.max(startY, y);
+	const updateBoxAndSelection = (clientX: number, clientY: number) => {
+		lastClientX = clientX;
+		lastClientY = clientY;
+		const anchorX = startPageX - scrollX();
+		const anchorY = startPageY - scrollY();
+		const left = Math.min(anchorX, clientX);
+		const top = Math.min(anchorY, clientY);
+		const right = Math.max(anchorX, clientX);
+		const bottom = Math.max(anchorY, clientY);
 		const box = { left, top, right, bottom, width: right - left, height: bottom - top };
 
 		if (!boxEl) {
@@ -75,7 +95,7 @@ export const attachMarquee = (
 			`position:absolute;left:${rel.left}px;top:${rel.top}px;width:${rel.width}px;height:${rel.height}px;` +
 			'border:1px solid rgba(59,130,246,0.8);background:rgba(59,130,246,0.12);border-radius:2px;pointer-events:none;box-sizing:border-box;';
 
-		const hitSet = new Set<BlockId>();
+		const hitSet = new Set<BlockId>(shiftBaseIds);
 		const els = host.querySelectorAll(`[${BLOCK_ATTR}]`);
 		for (let i = 0; i < els.length; i++) {
 			const el = els[i] as HTMLElement;
@@ -89,33 +109,81 @@ export const attachMarquee = (
 		editor.setSelection(blocksSelection(ids));
 	};
 
+	const tickScroll = () => {
+		scrollRaf = null;
+		if (!active || destroyed || !win) return;
+		const vh = win.innerHeight || 0;
+		const zone = 48;
+		let dy = 0;
+		if (lastClientY < zone) dy = -Math.ceil(((zone - lastClientY) / zone) * 14);
+		else if (vh > 0 && lastClientY > vh - zone)
+			dy = Math.ceil(((lastClientY - (vh - zone)) / zone) * 14);
+		if (dy) {
+			win.scrollBy?.(0, dy);
+			updateBoxAndSelection(lastClientX, lastClientY);
+			scrollRaf = win.requestAnimationFrame?.(tickScroll) ?? null;
+		}
+	};
+
 	const onPointerDown = (e: MouseEvent) => {
 		if (destroyed || e.button !== 0 || e.defaultPrevented) return;
 		if (isBlockTextTarget(host, e.target)) return;
 		armed = true;
 		active = false;
-		startX = e.clientX;
-		startY = e.clientY;
+		prevSelection = editor.selection;
+		shiftBaseIds =
+			e.shiftKey && editor.selection?.kind === 'blocks' ? [...editor.selection.ids] : [];
+		startPageX = e.clientX + scrollX();
+		startPageY = e.clientY + scrollY();
+		lastClientX = e.clientX;
+		lastClientY = e.clientY;
+	};
+
+	const onDocPointerDown = (e: MouseEvent) => {
+		if (destroyed || e.button !== 0 || e.shiftKey) return;
+		if (editor.selection?.kind !== 'blocks') return;
+		const target = e.target;
+		if (!(target instanceof Node)) return;
+		if (host.contains(target)) return;
+		const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
+		if (
+			el?.closest(
+				'[data-edytor-keep-selection], [data-edytor-block-handle], [data-edytor-table-chrome], [role="menu"], [role="dialog"], [role="toolbar"]'
+			)
+		) {
+			return;
+		}
+		// Outside click clears block selection cleanly (unless a marquee drag starts on the outer surface)
+		if (surface !== host && surface.contains(target)) return;
+		editor.setSelection(null);
 	};
 
 	const onPointerMove = (e: MouseEvent) => {
 		if (!armed || destroyed) return;
 		if (!active) {
-			if (Math.hypot(e.clientX - startX, e.clientY - startY) < threshold) return;
+			const dx = e.clientX + scrollX() - startPageX;
+			const dy = e.clientY + scrollY() - startPageY;
+			if (Math.hypot(dx, dy) < threshold) return;
 			active = true;
 			doc.getSelection()?.removeAllRanges();
 		}
 		e.preventDefault();
 		updateBoxAndSelection(e.clientX, e.clientY);
+		if (scrollRaf === null && win?.requestAnimationFrame) {
+			scrollRaf = win.requestAnimationFrame(tickScroll);
+		}
 	};
 
 	const finish = (cancel = false) => {
+		stopScroll();
 		if (!armed) return;
 		armed = false;
 		if (active) {
 			active = false;
 			removeBox();
-			if (!cancel) {
+			if (cancel) {
+				editor.setSelection(prevSelection);
+			} else {
 				if (editor.selection?.kind === 'blocks' && editor.selection.ids.length > 0) {
 					host.focus({ preventScroll: true });
 				}
@@ -125,6 +193,7 @@ export const attachMarquee = (
 				});
 			}
 		}
+		shiftBaseIds = [];
 	};
 
 	const onPointerUp = () => finish(false);
@@ -145,6 +214,7 @@ export const attachMarquee = (
 	};
 
 	surface.addEventListener('pointerdown', onPointerDown as EventListener);
+	doc.addEventListener('pointerdown', onDocPointerDown as EventListener);
 	doc.addEventListener('pointermove', onPointerMove as EventListener);
 	doc.addEventListener('pointerup', onPointerUp);
 	doc.addEventListener('pointercancel', onPointerCancel);
@@ -155,10 +225,12 @@ export const attachMarquee = (
 		destroy() {
 			if (destroyed) return;
 			destroyed = true;
+			stopScroll();
 			armed = false;
 			active = false;
 			removeBox();
 			surface.removeEventListener('pointerdown', onPointerDown as EventListener);
+			doc.removeEventListener('pointerdown', onDocPointerDown as EventListener);
 			doc.removeEventListener('pointermove', onPointerMove as EventListener);
 			doc.removeEventListener('pointerup', onPointerUp);
 			doc.removeEventListener('pointercancel', onPointerCancel);

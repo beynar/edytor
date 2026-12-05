@@ -439,12 +439,22 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 					iconEl.textContent = icon;
 					host.append(iconEl, doc.createTextNode(' '));
 				}
-				const titleEl = doc.createElement('span');
+				const titleEl =
+					href && /^(https?:|\/|#)/i.test(href)
+						? doc.createElement('a')
+						: doc.createElement('span');
 				titleEl.className = 'title';
 				titleEl.textContent = title;
+				if (titleEl instanceof HTMLAnchorElement && href) {
+					titleEl.href = href;
+					titleEl.rel = 'noopener noreferrer';
+				}
 				host.appendChild(titleEl);
 				if (!opts.onOpen) return;
-				const onClick = () => opts.onOpen?.({ id, title, ...(href ? { href } : {}) });
+				const onClick = (e: MouseEvent) => {
+					if (href) e.preventDefault();
+					opts.onOpen?.({ id, title, ...(href ? { href } : {}) });
+				};
 				host.addEventListener('click', onClick);
 				return () => host.removeEventListener('click', onClick);
 			}

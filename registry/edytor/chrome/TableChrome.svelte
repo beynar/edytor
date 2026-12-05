@@ -3,8 +3,12 @@
 	export const TABLE_ICONS: Record<string, string> = {
 		'insert-above': 'action.up',
 		'insert-below': 'action.down',
+		'move-up': 'action.up',
+		'move-down': 'action.down',
 		'insert-left': 'table.left',
 		'insert-right': 'table.right',
+		'move-left': 'table.left',
+		'move-right': 'table.right',
 		'delete-row': 'action.delete',
 		'delete-column': 'action.delete'
 	};
@@ -143,6 +147,18 @@
 			);
 			if (!rows.length || !lineEl) return;
 
+			const pad = 48;
+			const outside =
+				e.clientX < tr.left - pad ||
+				e.clientX > tr.right + pad ||
+				e.clientY < tr.top - pad ||
+				e.clientY > tr.bottom + pad;
+			if (outside) {
+				dropSlot = -1;
+				lineEl.style.display = 'none';
+				return;
+			}
+
 			if (kind === 'column') {
 				const firstCells = Array.from(
 					rows[0]!.querySelectorAll<HTMLElement>('[data-edytor-type="tableCell"]')
@@ -164,9 +180,13 @@
 					}
 				}
 				dropSlot = bestSlot;
+				if (bestSlot === sourceIdx || bestSlot === sourceIdx + 1) {
+					lineEl.style.display = 'none';
+					return;
+				}
 				const x = boundaries[bestSlot]!;
 				lineEl.style.cssText =
-					`position:fixed;left:${x - 2}px;top:${tr.top}px;width:4px;height:${Math.max(16, tr.height)}px;` +
+					`position:fixed;display:block;left:${x - 2}px;top:${tr.top}px;width:4px;height:${Math.max(16, tr.height)}px;` +
 					'background:var(--edytor-table-drop-color,rgba(35,131,226,0.65));border-radius:2px;pointer-events:none;z-index:50;';
 			} else {
 				const rects = rows.map((r) => r.getBoundingClientRect());
@@ -185,9 +205,13 @@
 					}
 				}
 				dropSlot = bestSlot;
+				if (bestSlot === sourceIdx || bestSlot === sourceIdx + 1) {
+					lineEl.style.display = 'none';
+					return;
+				}
 				const y = boundaries[bestSlot]!;
 				lineEl.style.cssText =
-					`position:fixed;left:${tr.left}px;top:${y - 2}px;width:${Math.max(16, tr.width)}px;height:4px;` +
+					`position:fixed;display:block;left:${tr.left}px;top:${y - 2}px;width:${Math.max(16, tr.width)}px;height:4px;` +
 					'background:var(--edytor-table-drop-color,rgba(35,131,226,0.65));border-radius:2px;pointer-events:none;z-index:50;';
 			}
 		};
@@ -209,9 +233,17 @@
 
 	type MenuAction = {
 		id: string;
+		label?: string;
 		danger?: boolean;
+		disabled?: boolean;
 		run: () => void;
 	};
+
+	const rowCount = $derived(editor.doc.children(tableId).length);
+	const colCount = $derived.by(() => {
+		const rows = editor.doc.children(tableId);
+		return rows.length ? editor.doc.children(rows[0]!).length : 0;
+	});
 
 	const items = $derived<MenuAction[]>(
 		kind === 'row'
@@ -227,6 +259,24 @@
 						id: 'insert-below',
 						run: () => {
 							addTableRow(editor, tableId, rowIndex + 1);
+							onClose?.();
+						}
+					},
+					{
+						id: 'move-up',
+						label: 'Move up',
+						disabled: rowIndex <= 0,
+						run: () => {
+							moveTableRow(editor, tableId, rowIndex, rowIndex - 1);
+							onClose?.();
+						}
+					},
+					{
+						id: 'move-down',
+						label: 'Move down',
+						disabled: rowIndex >= rowCount - 1,
+						run: () => {
+							moveTableRow(editor, tableId, rowIndex, rowIndex + 2);
 							onClose?.();
 						}
 					},
@@ -255,6 +305,24 @@
 						}
 					},
 					{
+						id: 'move-left',
+						label: 'Move left',
+						disabled: colIndex <= 0,
+						run: () => {
+							moveTableColumn(editor, tableId, colIndex, colIndex - 1);
+							onClose?.();
+						}
+					},
+					{
+						id: 'move-right',
+						label: 'Move right',
+						disabled: colIndex >= colCount - 1,
+						run: () => {
+							moveTableColumn(editor, tableId, colIndex, colIndex + 2);
+							onClose?.();
+						}
+					},
+					{
 						id: 'delete-column',
 						danger: true,
 						run: () => {
@@ -265,7 +333,8 @@
 				]
 	);
 
-	const labelFor = (id: string) => words.table[id.replace(/-./g, (m) => m[1]!.toUpperCase())] ?? id;
+	const labelFor = (item: MenuAction) =>
+		words.table[item.id.replace(/-./g, (m) => m[1]!.toUpperCase())] ?? item.label ?? item.id;
 
 	const onMenuKeyDown = (event: KeyboardEvent) => {
 		if (!items.length) return;
@@ -312,13 +381,14 @@
 			<Button
 				variant="ghost"
 				role="menuitem"
+				disabled={item.disabled}
 				class={['table-menu-row', item.danger && 'danger']}
 				data-selected={selectedIndex === index}
 				data-testid={`table-menu-${item.id}`}
 				onmousemove={() => (selectedIndex = index)}
 				onclick={item.run}
 				style={css({ '--table-menu-icon': iconOf(TABLE_ICONS[item.id] ?? '') })}
-				>{labelFor(item.id)}</Button
+				>{labelFor(item)}</Button
 			>
 		{/each}
 	</div>

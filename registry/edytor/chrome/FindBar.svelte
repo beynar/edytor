@@ -11,12 +11,19 @@
 	let {
 		controller,
 		anchor = null,
+		host = null,
 		canReplace = true
 	}: {
 		controller: FindController;
 		anchor?: Element | VirtualElement | null;
+		host?: HTMLElement | null;
 		canReplace?: boolean;
 	} = $props();
+
+	const closeAndFocus = () => {
+		controller.close();
+		host?.focus({ preventScroll: true });
+	};
 
 	let ctrlState = $state<FindState>(untrack(() => controller.state()));
 	let replacement = $state('');
@@ -77,7 +84,7 @@
 			label: labels.close,
 			hint: labels.closeHint,
 			text: '✕',
-			run: () => controller.close()
+			run: () => closeAndFocus()
 		}
 	]);
 
@@ -99,7 +106,7 @@
 	const onQueryKeyDown = (event: KeyboardEvent) => {
 		if (event.key === 'Escape') {
 			event.preventDefault();
-			controller.close();
+			closeAndFocus();
 		} else if (event.key === 'Enter') {
 			event.preventDefault();
 			if (event.shiftKey) controller.prev();
@@ -110,7 +117,7 @@
 	const onReplaceKeyDown = (event: KeyboardEvent) => {
 		if (event.key === 'Escape') {
 			event.preventDefault();
-			controller.close();
+			closeAndFocus();
 		} else if (event.key === 'Enter') {
 			event.preventDefault();
 			controller.replace(replacement);

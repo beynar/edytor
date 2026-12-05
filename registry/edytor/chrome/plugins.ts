@@ -65,6 +65,19 @@ export {
 	videoPlugin
 };
 
+const setBlockTypeAndData = (
+	editor: Editor,
+	id: string,
+	type: string,
+	data?: Record<string, unknown>
+) => {
+	editor.transact((tx) => {
+		if (!tx.doc.block(id)) return false;
+		tx.patch(id, data ? { type, data } : { type });
+		return true;
+	});
+};
+
 const insertVoidAt = (
 	editor: Editor,
 	blockId: string,
@@ -150,8 +163,7 @@ export const defaultSlashItems = (): readonly SlashItem[] => [
 		group: 'Basic blocks',
 		keywords: ['checkbox', 'task', 'todo', 'check'],
 		run: (ed, id) => {
-			setBlockType(ed, id, 'todo');
-			setBlockData(ed, id, { checked: false });
+			setBlockTypeAndData(ed, id, 'todo', { checked: false });
 		}
 	},
 	{
@@ -160,8 +172,7 @@ export const defaultSlashItems = (): readonly SlashItem[] => [
 		group: 'Basic blocks',
 		keywords: ['collapse', 'details', 'toggle'],
 		run: (ed, id) => {
-			setBlockType(ed, id, 'toggle');
-			setBlockData(ed, id, { open: true });
+			setBlockTypeAndData(ed, id, 'toggle', { open: true });
 		}
 	},
 	{
@@ -179,8 +190,7 @@ export const defaultSlashItems = (): readonly SlashItem[] => [
 		group: 'Basic blocks',
 		keywords: ['note', 'info', 'alert', 'callout'],
 		run: (ed, id) => {
-			setBlockType(ed, id, 'callout');
-			setBlockData(ed, id, { icon: '💡' });
+			setBlockTypeAndData(ed, id, 'callout', { icon: '💡' });
 		}
 	},
 	{
@@ -191,13 +201,19 @@ export const defaultSlashItems = (): readonly SlashItem[] => [
 		run: (ed, id) => insertVoidAt(ed, id, 'divider')
 	},
 	{
+		id: 'page',
+		label: 'Page',
+		group: 'Basic blocks',
+		keywords: ['subpage', 'page', 'link'],
+		run: (ed, id) => insertVoidAt(ed, id, 'page', { title: 'Untitled' })
+	},
+	{
 		id: 'code',
 		label: 'Code',
 		group: 'Advanced blocks',
 		keywords: ['pre', 'snippet', 'code'],
 		run: (ed, id) => {
-			setBlockType(ed, id, 'code');
-			setBlockData(ed, id, { language: '' });
+			setBlockTypeAndData(ed, id, 'code', { language: '' });
 		}
 	},
 	{

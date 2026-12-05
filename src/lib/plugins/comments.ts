@@ -1,6 +1,6 @@
 import { nextId } from '../core/local.js';
 import { blocksInRange, isCollapsed, orderedRange } from '../core/selection.js';
-import type { BlockId, Editor, Plugin, TextRun } from '../core/types.js';
+import type { BlockId, Editor, Plugin, Selection, TextRun } from '../core/types.js';
 
 export const COMMENT_MARK = 'comment';
 
@@ -44,7 +44,10 @@ export type CommentsControllerOptions = {
 export type CommentsController = {
 	readonly activeThreadId: string | null;
 	readonly state: CommentsState;
-	addThread(body: string, opts?: { id?: string; author?: CommentAuthor }): CommentThread | null;
+	addThread(
+		body: string,
+		opts?: { id?: string; author?: CommentAuthor; selection?: Selection }
+	): CommentThread | null;
 	reply(threadId: string, body: string, author?: CommentAuthor): CommentMessage | null;
 	resolve(threadId: string, resolved?: boolean): boolean;
 	removeThread(threadId: string): boolean;
@@ -114,10 +117,10 @@ export const createCommentsController = (
 
 	const addThread = (
 		body: string,
-		threadOpts?: { id?: string; author?: CommentAuthor }
+		threadOpts?: { id?: string; author?: CommentAuthor; selection?: Selection }
 	): CommentThread | null => {
 		if (editor.readonly) return null;
-		const sel = editor.selection;
+		const sel = threadOpts?.selection ?? editor.selection;
 		if (sel?.kind !== 'range' || isCollapsed(sel)) return null;
 		const r = orderedRange(editor.doc, sel);
 		if (!r) return null;

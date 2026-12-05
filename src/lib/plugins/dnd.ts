@@ -1,9 +1,10 @@
-import { moveBlocks } from '../commands/blocks.js';
+import { nestBlock, unnestBlock } from '../commands/blocks.js';
 import { nextId } from '../core/local.js';
-import { blocksInRange, orderedRange } from '../core/selection.js';
-import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
+import { blocksInRange, blocksSelection, isCollapsed, orderedRange } from '../core/selection.js';
+import type { BlockId, DocView, Editor, Plugin, Tx } from '../core/types.js';
 import { BLOCK_ATTR } from '../view/domSelection.js';
 import { createOverlay, type RectLike } from '../view/overlay.js';
+import { canUploadFile, insertUploadedFiles } from './media.js';
 
 export type DropPlacement = 'before' | 'after' | 'inside' | 'left' | 'right';
 
@@ -56,15 +57,50 @@ const normalizeMoveIds = (doc: DocView, raw: readonly BlockId[]): BlockId[] => {
 	return roots;
 };
 
+const collectEnclosingLayouts = (doc: DocView, ids: readonly BlockId[]): Set<BlockId> => {
+	const layouts = new Set<BlockId>();
+	for (const id of ids) {
+		let cur = doc.parentOf(id);
+		while (cur !== null) {
+			if (doc.block(cur)?.type === 'columns') layouts.add(cur);
+			cur = doc.parentOf(cur);
+		}
+	}
+	return layouts;
+};
+
+const normalizeLayoutsInTx = (tx: Tx, layoutIds: ReadonlySet<BlockId>) => {
+	for (const layoutId of layoutIds) {
+		if (tx.doc.block(layoutId)?.type !== 'columns') continue;
+		const pos = tx.doc.positionOf(layoutId);
+		if (!pos) continue;
+		const cols = tx.doc.children(layoutId);
+		const emptyCols = cols.filter((cid) => tx.doc.children(cid).length === 0);
+		const nonEmptyCols = cols.filter((cid) => tx.doc.children(cid).length > 0);
+		if (emptyCols.length === 0 && cols.length >= 2) continue;
+		if (nonEmptyCols.length === 0) {
+			tx.remove([layoutId], false);
+		} else if (nonEmptyCols.length === 1) {
+			const promoted = tx.doc.children(nonEmptyCols[0]!);
+			if (promoted.length) tx.move(promoted, pos.parent, pos.index);
+			tx.remove([layoutId], false);
+		} else {
+			if (emptyCols.length) tx.remove(emptyCols, false);
+			tx.patch(layoutId, { data: { count: nonEmptyCols.length } });
+		}
+	}
+};
+
 /**
  * Backend-agnostic move to a pre-removal sibling index `preIndex` under `parent`.
- * Reconciles `local` (pre-removal index) vs `crdt` (post-exclusion index) semantics identically.
+ * Normalizes any emptied source `columns` layouts atomically inside the same undo step.
  */
 const commitMove = (
 	editor: Editor,
 	rawIds: readonly BlockId[],
 	parent: BlockId | null,
-	preIndex: number
+	preIndex: number,
+	selectMoved = false
 ): boolean => {
 	if (editor.readonly) return false;
 	const ids = normalizeMoveIds(editor.doc, rawIds);
@@ -88,7 +124,13 @@ const commitMove = (
 		return false;
 	}
 
-	return moveBlocks(editor, ids, parent, clampedPre);
+	const srcLayouts = collectEnclosingLayouts(editor.doc, ids);
+	return !!editor.transact((tx) => {
+		tx.move(ids, parent, clampedPre);
+		normalizeLayoutsInTx(tx, srcLayouts);
+		if (selectMoved) tx.select(blocksSelection(ids));
+		return true;
+	});
 };
 
 const hasLayoutInSubtree = (editor: Editor, id: BlockId): boolean => {
@@ -114,6 +156,7 @@ const commitBesideMove = (
 	const moving = new Set(ids);
 	if (isSelfOrDescendant(editor.doc, targetId, moving)) return false;
 
+	const srcLayouts = collectEnclosingLayouts(editor.doc, ids);
 	return !!editor.transact((tx) => {
 		const targetPos = tx.doc.positionOf(targetId);
 		if (!targetPos) return false;
@@ -128,7 +171,12 @@ const commitBesideMove = (
 				const insertAt = side === 'left' ? colPos.index : colPos.index + 1;
 				tx.insert(layout.id, insertAt, [{ id: newColId, type: 'column' }]);
 				tx.move(ids, newColId, 0);
-				tx.patch(layout.id, { data: { count: tx.doc.children(layout.id).length + 1 } });
+				srcLayouts.add(layout.id);
+				normalizeLayoutsInTx(tx, srcLayouts);
+				if (tx.doc.block(layout.id)) {
+					tx.patch(layout.id, { data: { count: tx.doc.children(layout.id).length } });
+				}
+				tx.select(blocksSelection(ids));
 				return true;
 			}
 		}
@@ -155,12 +203,32 @@ const commitBesideMove = (
 			tx.move([targetId], leftColId, 0);
 			tx.move(ids, rightColId, 0);
 		}
+		normalizeLayoutsInTx(tx, srcLayouts);
+		tx.select(blocksSelection(ids));
 		return true;
 	});
 };
 
-const NESTABLE_TYPES = new Set(['toggle', 'callout', 'bullet', 'ordered', 'todo', 'quote']);
+const NESTABLE_TYPES = new Set([
+	'paragraph',
+	'heading',
+	'toggle',
+	'callout',
+	'bullet',
+	'ordered',
+	'todo',
+	'quote'
+]);
 const NO_BESIDE_TYPES = new Set(['columns', 'column', 'table', 'tableRow', 'tableCell']);
+
+const dropReachPx = (host: HTMLElement): number => {
+	const raw = host.ownerDocument.defaultView
+		?.getComputedStyle?.(host)
+		?.getPropertyValue('--edytor-drop-reach')
+		?.trim();
+	const n = raw ? Number.parseFloat(raw) : NaN;
+	return Number.isFinite(n) && n >= 0 ? n : 240;
+};
 
 /** Move the currently selected block(s) up (-1) or down (+1) among their siblings. */
 export const moveSelectedBlocks = (editor: Editor, dir: -1 | 1): boolean => {
@@ -283,7 +351,11 @@ export const computeDropTarget = (
 			// If pointer is vertically inside this block's band (and horizontally aligned in columns), prefer it.
 			if (clientX !== undefined && b && editor.doc.parentOf(id)) {
 				const pType = editor.doc.block(editor.doc.parentOf(id)!)?.type;
-				if (pType === 'column' && (clientX < r.left - 32 || clientX > r.left + r.width + 32))
+				const colReach = Math.max(48, Math.min(120, dropReachPx(host) / 2));
+				if (
+					pType === 'column' &&
+					(clientX < r.left - colReach || clientX > r.left + r.width + colReach)
+				)
 					continue;
 			}
 			const dist =
@@ -305,7 +377,6 @@ export const computeDropTarget = (
 	if (!blk || !pos) return null;
 	if (isSelfOrDescendant(editor.doc, blockId, moving)) return null;
 
-	const fullRect = blockEl.getBoundingClientRect();
 	const rowRect = ownRowRect(blockEl);
 	const h = rowRect.height || 1;
 	const ratio = (clientY - rowRect.top) / h;
@@ -315,10 +386,15 @@ export const computeDropTarget = (
 	const isTable = !!role?.table;
 
 	let placement: DropPlacement;
+	const inNarrowLayout = !!blockEl.closest('[data-edytor-columns][data-narrow="true"]');
+	const hostNarrow = host.clientWidth > 0 && host.clientWidth < 480;
 	if (clientX !== undefined) {
 		const canBeside =
+			!inNarrowLayout &&
+			!hostNarrow &&
 			editor.blocks.has('columns') &&
 			!NO_BESIDE_TYPES.has(blk.type) &&
+			draggingIds.length > 0 &&
 			editor.canPlace(draggingIds, null) &&
 			!draggingIds.some((id) => hasLayoutInSubtree(editor, id));
 		const inVertBand = clientY >= rowRect.top - 4 && clientY <= rowRect.top + rowRect.height + 4;
@@ -345,7 +421,7 @@ export const computeDropTarget = (
 			!isTable &&
 			NESTABLE_TYPES.has(blk.type) &&
 			clientX > rowRect.left + 28 &&
-			editor.canPlace(draggingIds, blockId)
+			(draggingIds.length === 0 || editor.canPlace(draggingIds, blockId))
 		) {
 			placement = 'inside';
 		} else {
@@ -358,23 +434,65 @@ export const computeDropTarget = (
 	} else if (ratio > 0.75) {
 		placement = 'after';
 	} else {
-		placement = editor.canPlace(draggingIds, blockId) ? 'inside' : 'after';
+		placement =
+			draggingIds.length === 0 || editor.canPlace(draggingIds, blockId) ? 'inside' : 'after';
 	}
 
-	const parent = placement === 'inside' ? blockId : pos.parent;
-	if (parent !== null && isSelfOrDescendant(editor.doc, parent, moving)) return null;
-	if (placement !== 'left' && placement !== 'right' && !editor.canPlace(draggingIds, parent)) {
-		return null;
-	}
-	const index =
+	let parent = placement === 'inside' ? blockId : pos.parent;
+	let index =
 		placement === 'inside'
-			? editor.doc.children(blockId).length
+			? // Lower half of an expanded parent with existing visible children inserts before the first child (`index: 0`)
+				editor.doc.children(blockId).length > 0 && !(blk.type === 'toggle' && !blk.data?.open)
+				? 0
+				: editor.doc.children(blockId).length
 			: placement === 'before'
 				? pos.index
 				: pos.index + 1;
+	let outdentEl: HTMLElement = blockEl;
 
-	const rect = placement === 'before' || placement === 'after' ? fullRect : rowRect;
-	return { blockId, placement, parent, index, rect };
+	// Pointer-X ancestor level picking when dropping `'after'` the last child of a nested parent:
+	// sliding the pointer left past a parent's indent edge outdents to that ancestor's level.
+	if (placement === 'after' && clientX !== undefined && parent !== null) {
+		let curId: BlockId = blockId;
+		let curParent: BlockId | null = parent;
+		while (curParent !== null) {
+			const pBlk = editor.doc.block(curParent);
+			if (!pBlk || editor.roleOf(pBlk.type)?.container) break;
+			const siblings = editor.doc.children(curParent);
+			if (siblings[siblings.length - 1] !== curId) break;
+			const curEl = host.querySelector(
+				`[${BLOCK_ATTR}="${typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(curId) : curId}"]`
+			) as HTMLElement | null;
+			const pEl = host.querySelector(
+				`[${BLOCK_ATTR}="${typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(curParent) : curParent}"]`
+			) as HTMLElement | null;
+			if (!curEl || !pEl) break;
+			const curLeft = curEl.getBoundingClientRect().left;
+			const pLeft = pEl.getBoundingClientRect().left;
+			if (clientX >= (curLeft + pLeft) / 2) break;
+			const pPos = editor.doc.positionOf(curParent);
+			if (!pPos) break;
+			curId = curParent;
+			parent = pPos.parent;
+			index = pPos.index + 1;
+			curParent = pPos.parent;
+			outdentEl = pEl;
+		}
+	}
+
+	if (parent !== null && isSelfOrDescendant(editor.doc, parent, moving)) return null;
+	if (
+		placement !== 'left' &&
+		placement !== 'right' &&
+		draggingIds.length > 0 &&
+		!editor.canPlace(draggingIds, parent)
+	) {
+		return null;
+	}
+
+	const outdentRect = outdentEl.getBoundingClientRect();
+	const rect = placement === 'before' || placement === 'after' ? outdentRect : rowRect;
+	return { blockId: outdentEl.getAttribute(BLOCK_ATTR) ?? blockId, placement, parent, index, rect };
 };
 
 /**
@@ -423,7 +541,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		if (target.placement === 'left' || target.placement === 'right') {
 			return commitBesideMove(editor, ids, target.blockId, target.placement);
 		}
-		return commitMove(editor, ids, target.parent, target.index);
+		return commitMove(editor, ids, target.parent, target.index, true);
 	};
 
 	const renderIndicator = (target: DropTarget) => {
@@ -443,8 +561,16 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			backdropEl?.remove();
 			backdropEl = null;
 			let x = target.placement === 'left' ? rel.left : rel.left + rel.width;
+			let top = rel.top;
+			let height = Math.max(16, rel.height);
 			const blockEl = findBlockEl(target.blockId);
 			const colEl = blockEl?.closest('[data-edytor-column]') as HTMLElement | null;
+			const layoutEl = colEl?.closest('[data-edytor-columns]') as HTMLElement | null;
+			if (layoutEl) {
+				const lr = overlay.rectRelative(layoutEl.getBoundingClientRect());
+				top = lr.top;
+				height = Math.max(16, lr.height);
+			}
 			if (colEl) {
 				const adjCol = (
 					target.placement === 'left' ? colEl.previousElementSibling : colEl.nextElementSibling
@@ -459,7 +585,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 				}
 			}
 			lineEl.style.cssText =
-				`position:absolute;left:${x - 2}px;top:${rel.top}px;width:4px;height:${Math.max(16, rel.height)}px;` +
+				`position:absolute;left:${x - 2}px;top:${top}px;width:4px;height:${height}px;` +
 				'background:var(--edytor-drop-indicator-color,rgba(35,131,226,0.55));border-radius:2px;pointer-events:none;';
 		} else if (target.placement === 'inside') {
 			if (!backdropEl) {
@@ -509,12 +635,21 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	const startDrag = (input: BlockId | readonly BlockId[]): readonly BlockId[] => {
 		reset();
 		if (editor.readonly) return [];
-		const list: readonly BlockId[] =
-			typeof input === 'string'
-				? editor.selection?.kind === 'blocks' && editor.selection.ids.includes(input)
-					? editor.selection.ids
-					: [input]
-				: input;
+		let list: readonly BlockId[];
+		if (typeof input === 'string') {
+			const sel = editor.selection;
+			if (sel?.kind === 'blocks' && sel.ids.includes(input)) {
+				list = sel.ids;
+			} else if (sel?.kind === 'range' && !isCollapsed(sel)) {
+				const r = orderedRange(editor.doc, sel);
+				const spanned = r ? blocksInRange(editor.doc, r.start, r.end) : [];
+				list = spanned.length > 1 && spanned.includes(input) ? spanned : [input];
+			} else {
+				list = [input];
+			}
+		} else {
+			list = input;
+		}
 		draggingIds = normalizeMoveIds(editor.doc, list);
 		if (draggingIds.length) {
 			host.setAttribute('data-edytor-dnd-active', 'true');
@@ -579,22 +714,101 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		return [];
 	};
 
-	const isNearHost = (e: DragEvent): boolean => {
-		if (e.target instanceof Node && host.contains(e.target)) return true;
+	const isWithinReach = (
+		clientX: number,
+		clientY: number,
+		target?: EventTarget | null
+	): boolean => {
+		if (target instanceof Node && host.contains(target)) return true;
 		const r = host.getBoundingClientRect();
+		const reach = dropReachPx(host);
 		return (
-			e.clientX >= r.left - 80 &&
-			e.clientX <= r.right + 40 &&
-			e.clientY >= r.top - 40 &&
-			e.clientY <= r.bottom + 80
+			clientX >= r.left - reach &&
+			clientX <= r.right + reach &&
+			clientY >= r.top - reach &&
+			clientY <= r.bottom + reach
 		);
+	};
+
+	const findScrollParent = (): HTMLElement | null => {
+		let cur = host.parentElement;
+		const win = doc.defaultView;
+		while (cur && cur !== doc.body && cur !== doc.documentElement) {
+			const ov = win?.getComputedStyle?.(cur)?.overflowY;
+			if ((ov === 'auto' || ov === 'scroll') && cur.scrollHeight > cur.clientHeight + 2) {
+				return cur;
+			}
+			cur = cur.parentElement;
+		}
+		return null;
+	};
+
+	let autoScrollRaf: number | null = null;
+	let autoScrollY = 0;
+	const stopAutoScroll = () => {
+		if (autoScrollRaf !== null) {
+			doc.defaultView?.cancelAnimationFrame?.(autoScrollRaf);
+			autoScrollRaf = null;
+		}
+	};
+	const tickAutoScroll = () => {
+		autoScrollRaf = null;
+		if (destroyed || !ptrDragging) return;
+		const win = doc.defaultView;
+		if (!win) return;
+		const scroller = findScrollParent();
+		const zone = 56;
+		let delta = 0;
+		if (scroller) {
+			const sr = scroller.getBoundingClientRect();
+			if (autoScrollY < sr.top + zone) {
+				delta = -Math.ceil(((sr.top + zone - autoScrollY) / zone) * 14);
+			} else if (autoScrollY > sr.bottom - zone) {
+				delta = Math.ceil(((autoScrollY - (sr.bottom - zone)) / zone) * 14);
+			}
+			if (delta) scroller.scrollTop += delta;
+		} else {
+			const vh = win.innerHeight || 0;
+			if (autoScrollY < zone) {
+				delta = -Math.ceil(((zone - autoScrollY) / zone) * 14);
+			} else if (vh > 0 && autoScrollY > vh - zone) {
+				delta = Math.ceil(((autoScrollY - (vh - zone)) / zone) * 14);
+			}
+			if (delta) win.scrollBy?.(0, delta);
+		}
+		if (delta) {
+			autoScrollRaf = win.requestAnimationFrame?.(tickAutoScroll) ?? null;
+		}
+	};
+	const updateAutoScroll = (clientY: number) => {
+		autoScrollY = clientY;
+		if (autoScrollRaf === null && doc.defaultView?.requestAnimationFrame) {
+			autoScrollRaf = doc.defaultView.requestAnimationFrame(tickAutoScroll);
+		}
+	};
+
+	const hasExternalFiles = (dt: DataTransfer | null): boolean => {
+		if (!dt) return false;
+		if (dt.files && dt.files.length > 0) {
+			return [...dt.files].some((f) => canUploadFile(editor, f));
+		}
+		if (dt.types && Array.from(dt.types).includes('Files')) {
+			const items = dt.items ? [...dt.items].filter((i) => i.kind === 'file') : [];
+			if (!items.length) return true;
+			return items.some((i) => {
+				const fake = { type: i.type || '' } as File;
+				return canUploadFile(editor, fake);
+			});
+		}
+		return false;
 	};
 
 	const onDragOver = (e: DragEvent) => {
 		if (destroyed || editor.readonly) return;
 		const ids = readTransferIds(e);
-		if (!ids.length) return;
-		if (!isNearHost(e)) {
+		const isFileDrag = !ids.length && hasExternalFiles(e.dataTransfer);
+		if (!ids.length && !isFileDrag) return;
+		if (!isWithinReach(e.clientX, e.clientY, e.target)) {
 			clearLine();
 			lastTarget = null;
 			return;
@@ -607,7 +821,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			return;
 		}
 		e.preventDefault();
-		if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+		if (e.dataTransfer) e.dataTransfer.dropEffect = isFileDrag ? 'copy' : 'move';
 		lastTarget = target;
 		renderIndicator(target);
 	};
@@ -621,8 +835,9 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	const onDrop = (e: DragEvent) => {
 		if (destroyed || editor.readonly) return;
 		const ids = readTransferIds(e);
-		if (!ids.length) return;
-		if (!isNearHost(e) && !lastTarget) return;
+		const files = !ids.length && e.dataTransfer?.files?.length ? [...e.dataTransfer.files] : [];
+		if (!ids.length && !files.length) return;
+		if (!isWithinReach(e.clientX, e.clientY, e.target) && !lastTarget) return;
 		const hasCoords =
 			typeof e.clientY === 'number' &&
 			!Number.isNaN(e.clientY) &&
@@ -634,6 +849,14 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		e.preventDefault();
 		e.stopPropagation();
 		reset();
+		if (files.length) {
+			insertUploadedFiles(
+				editor,
+				files,
+				target ? { parent: target.parent, index: target.index } : undefined
+			);
+			return;
+		}
 		if (target) commitTarget(ids, target);
 	};
 
@@ -693,16 +916,6 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			const srcEl = findBlockEl(ptrArmedId);
 			if (srcEl) {
 				const r = srcEl.getBoundingClientRect();
-				const clone = srcEl.cloneNode(true) as HTMLElement;
-				clone.removeAttribute('data-edytor-dragging');
-				const srcSelects = srcEl.querySelectorAll('select');
-				const cloneSelects = clone.querySelectorAll('select');
-				for (let i = 0; i < srcSelects.length && i < cloneSelects.length; i++) {
-					cloneSelects[i]!.value = srcSelects[i]!.value;
-				}
-				for (const node of [clone, ...clone.querySelectorAll('[contenteditable]')]) {
-					node.removeAttribute('contenteditable');
-				}
 				const scale = 0.85;
 				const width = Math.min(r.width || 320, 560);
 				ghostOffX = Math.max(-16, Math.min(24, (e.clientX - r.left) * scale));
@@ -716,9 +929,24 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 					: '';
 				wrapper.style.cssText =
 					`position:fixed;left:${e.clientX - ghostOffX}px;top:${e.clientY - ghostOffY}px;` +
-					`width:${width}px;max-height:240px;overflow:hidden;opacity:0.65;pointer-events:none;z-index:9999;` +
+					`width:${width}px;max-height:320px;overflow:hidden;opacity:0.65;pointer-events:none;z-index:9999;` +
 					`transform:scale(${scale});transform-origin:top left;${font}`;
-				wrapper.appendChild(clone);
+				const previewIds = draggingIds.slice(0, 6);
+				for (const pid of previewIds) {
+					const pel = findBlockEl(pid);
+					if (!pel) continue;
+					const clone = pel.cloneNode(true) as HTMLElement;
+					clone.removeAttribute('data-edytor-dragging');
+					const srcSelects = pel.querySelectorAll('select');
+					const cloneSelects = clone.querySelectorAll('select');
+					for (let i = 0; i < srcSelects.length && i < cloneSelects.length; i++) {
+						cloneSelects[i]!.value = srcSelects[i]!.value;
+					}
+					for (const node of [clone, ...clone.querySelectorAll('[contenteditable]')]) {
+						node.removeAttribute('contenteditable');
+					}
+					wrapper.appendChild(clone);
+				}
 				doc.body?.appendChild(wrapper);
 				ghostEl = wrapper;
 			}
@@ -726,6 +954,12 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		if (ghostEl) {
 			ghostEl.style.left = `${e.clientX - ghostOffX}px`;
 			ghostEl.style.top = `${e.clientY - ghostOffY}px`;
+		}
+		updateAutoScroll(e.clientY);
+		if (!isWithinReach(e.clientX, e.clientY, e.target)) {
+			clearLine();
+			lastTarget = null;
+			return;
 		}
 		const target = computeDropTarget(editor, host, e.target, e.clientY, draggingIds, e.clientX);
 		if (target) {
@@ -738,6 +972,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	};
 
 	const finishPointerDrag = (commit: boolean) => {
+		stopAutoScroll();
 		if (!ptrArmedId) return;
 		const wasDragging = ptrDragging;
 		const ids = [...draggingIds];
@@ -809,10 +1044,38 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	};
 };
 
-/** Plugin adding `Alt+ArrowUp` and `Alt+ArrowDown` keyboard block move commands. */
+const indentOrOutdentSelected = (editor: Editor, dir: -1 | 1): boolean => {
+	if (editor.readonly) return false;
+	const sel = editor.selection;
+	if (!sel) return false;
+	const raw =
+		sel.kind === 'blocks'
+			? sel.ids
+			: (() => {
+					const r = orderedRange(editor.doc, sel);
+					return r ? blocksInRange(editor.doc, r.start, r.end) : [];
+				})();
+	const ids = normalizeMoveIds(editor.doc, raw);
+	if (!ids.length) return false;
+	let moved = false;
+	if (dir > 0) {
+		for (const id of ids) {
+			if (nestBlock(editor, id)) moved = true;
+		}
+	} else {
+		for (let i = ids.length - 1; i >= 0; i--) {
+			if (unnestBlock(editor, ids[i]!)) moved = true;
+		}
+	}
+	return moved;
+};
+
+/** Plugin adding `Alt+ArrowUp/Down/Left/Right` keyboard block move & nest/outdent commands. */
 export const dndPlugin = (): Plugin => () => ({
 	keymap: {
 		'alt+arrowup': (editor) => moveSelectedBlocks(editor, -1),
-		'alt+arrowdown': (editor) => moveSelectedBlocks(editor, 1)
+		'alt+arrowdown': (editor) => moveSelectedBlocks(editor, 1),
+		'alt+arrowleft': (editor) => indentOrOutdentSelected(editor, -1),
+		'alt+arrowright': (editor) => indentOrOutdentSelected(editor, 1)
 	}
 });

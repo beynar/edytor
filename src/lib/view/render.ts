@@ -1,3 +1,4 @@
+import { isCollapsed, orderedRange } from '../core/selection.js';
 import type {
 	BlockDef,
 	BlockId,
@@ -241,6 +242,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const def: BlockDef | undefined = editor.blocks.get(block.type);
 		const tag = resolveTag(def, block);
 		const el = doc.createElement('div');
+		el.id = `block-${block.id}`;
 		el.setAttribute(BLOCK_ATTR, block.id);
 		el.setAttribute('data-edytor-type', block.type);
 		if (def?.blockAttrs) applyAttrs(el, def.blockAttrs(block));
@@ -351,17 +353,57 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		}
 	};
 
+	let lastReadonly: boolean | null = null;
 	const syncReadonly = () => {
 		const ro = editor.readonly;
 		const ce = ro ? 'false' : 'true';
 		const aria = ro ? 'true' : 'false';
 		if (host.contentEditable !== ce) host.contentEditable = ce;
 		if (host.getAttribute('aria-readonly') !== aria) host.setAttribute('aria-readonly', aria);
+		if (lastReadonly !== null && lastReadonly !== ro) {
+			for (const [id, bv] of views) {
+				const block = editor.doc.block(id);
+				if (!block) continue;
+				const def = editor.blocks.get(block.type);
+				if (def?.role?.void && def.hasCaption) {
+					bv.contentEl.contentEditable = ce;
+				}
+				bv.island?.update?.(block);
+			}
+			syncSelectionDecorations();
+		}
+		lastReadonly = ro;
+	};
+
+	const placeholderForBlock = (block: BlockRecord): string | null => {
+		if (editor.readonly) return null;
+		switch (block.type) {
+			case 'paragraph':
+				return editor.placeholder || "Type '/' for commands…";
+			case 'heading':
+				return `Heading ${block.data?.level ?? 1}`;
+			case 'quote':
+				return 'Empty quote';
+			case 'todo':
+				return 'To-do';
+			case 'toggle':
+				return 'Toggle';
+			case 'callout':
+				return 'Type something…';
+			case 'bullet':
+			case 'ordered':
+				return 'List';
+			default:
+				return null;
+		}
 	};
 
 	const syncSelectionDecorations = () => {
 		const sel = editor.selection;
 		const selSet = sel?.kind === 'blocks' ? new Set(sel.ids) : null;
+		const range = sel?.kind === 'range' ? orderedRange(editor.doc, sel) : null;
+		const collapsedBlock = sel?.kind === 'range' && isCollapsed(sel) ? sel.anchor.block : null;
+
 		for (const [id, bv] of views) {
 			if (selSet?.has(id)) {
 				bv.el.setAttribute('data-edytor-selected', 'true');
@@ -369,6 +411,49 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			} else {
 				bv.el.removeAttribute('data-edytor-selected');
 				bv.el.removeAttribute('aria-selected');
+			}
+
+			// Focused empty-block placeholder (unless block has its own managed placeholder, e.g. image caption)
+			const block = editor.doc.block(id);
+			const def = block ? editor.blocks.get(block.type) : undefined;
+			if (block && !def?.role?.void && !def?.role?.container) {
+				const ph =
+					collapsedBlock === id && editor.doc.lengthOf(id) === 0
+						? placeholderForBlock(block)
+						: null;
+				if (ph) bv.contentEl.setAttribute('data-placeholder', ph);
+				else bv.contentEl.removeAttribute('data-placeholder');
+			}
+
+			// Mark inline atoms covered by an active range selection with `data-selected="true"`
+			if (bv.runSlots.some((s) => s.key.startsWith('a:'))) {
+				let off = 0;
+				const runs = block?.runs ?? [];
+				const inBlock =
+					range &&
+					(range.start.block === id ||
+						range.end.block === id ||
+						(editor.doc.indexOf(id) > editor.doc.indexOf(range.start.block) &&
+							editor.doc.indexOf(id) < editor.doc.indexOf(range.end.block)));
+				const from = !inBlock ? -1 : range!.start.block === id ? range!.start.offset : 0;
+				const to = !inBlock
+					? -1
+					: range!.end.block === id
+						? range!.end.offset
+						: Number.POSITIVE_INFINITY;
+				for (let i = 0; i < bv.runSlots.length; i++) {
+					const slot = bv.runSlots[i]!;
+					const run = runs[i];
+					const len = run ? ('atom' in run ? 1 : run.text.length) : 0;
+					if (slot.key.startsWith('a:') && slot.el instanceof HTMLElement) {
+						if (inBlock && off >= from && off + 1 <= to) {
+							slot.el.setAttribute('data-selected', 'true');
+						} else {
+							slot.el.removeAttribute('data-selected');
+						}
+					}
+					off += len;
+				}
 			}
 		}
 	};

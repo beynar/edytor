@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import type { CommentAuthor, CommentThread, CommentsController } from 'edytor';
+	import type { CommentAuthor, CommentThread, CommentsController, Selection } from 'edytor';
 	import { Button } from '$registry/ui/button/index.js';
 	import { Textarea } from '$registry/ui/textarea/index.js';
 	import { words } from './words.svelte.js';
@@ -17,6 +17,7 @@
 		active = false,
 		readonly = false,
 		author,
+		selection,
 		onCancel,
 		onSubmit
 	}: {
@@ -26,6 +27,7 @@
 		active?: boolean;
 		readonly?: boolean;
 		author?: CommentAuthor;
+		selection?: Selection;
 		onCancel?: () => void;
 		onSubmit?: (thread: CommentThread) => void;
 	} = $props();
@@ -47,7 +49,10 @@
 			body = '';
 			return true;
 		}
-		const created = controller.addThread(trimmed, author ? { author } : undefined);
+		const created = controller.addThread(trimmed, {
+			...(author ? { author } : {}),
+			...(selection ? { selection } : {})
+		});
 		if (!created) {
 			failed = true;
 			return false;
@@ -105,6 +110,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
 	data-edytor-comment-card
+	data-edytor-comment-new={thread ? undefined : ''}
 	data-active={active ? '' : undefined}
 	data-resolved={thread?.resolved ? '' : undefined}
 	onclick={() => thread && controller.selectThread(thread.id)}

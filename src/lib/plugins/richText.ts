@@ -187,11 +187,18 @@ const TOGGLE_DEF: BlockDef = {
 		btn.contentEditable = 'false';
 		btn.setAttribute('aria-label', 'Toggle section');
 
+		const emptyBody = doc.createElement('div');
+		emptyBody.setAttribute('data-edytor-empty-body', '');
+		emptyBody.contentEditable = 'false';
+		emptyBody.textContent = 'Empty toggle. Click or drop blocks inside.';
+
 		const sync = (b: BlockRecord) => {
 			const open = Boolean(b.data?.open);
 			btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 			host.setAttribute('data-open', open ? 'true' : 'false');
 			childrenSlot.hidden = !open;
+			const hasChildren = editor.doc.children(b.id).length > 0;
+			emptyBody.hidden = !open || hasChildren || editor.readonly;
 		};
 
 		const onClick = (e: MouseEvent) => {
@@ -201,11 +208,19 @@ const TOGGLE_DEF: BlockDef = {
 		btn.addEventListener('click', onClick);
 
 		sync(block);
-		host.append(btn, contentSlot, childrenSlot);
+		host.append(btn, contentSlot, childrenSlot, emptyBody);
+
+		const offSub = editor.subscribe(() => {
+			const cur = editor.doc.block(block.id);
+			if (cur) sync(cur);
+		});
 
 		return {
 			update: sync,
-			destroy: () => btn.removeEventListener('click', onClick)
+			destroy: () => {
+				offSub();
+				btn.removeEventListener('click', onClick);
+			}
 		};
 	}
 };
@@ -336,6 +351,8 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			italic: { tag: 'em' },
 			underline: { tag: 'u' },
 			strike: { tag: 's' },
+			superscript: { tag: 'sup' },
+			subscript: { tag: 'sub' },
 			code: { tag: 'code' },
 			link: {
 				tag: 'a',
@@ -382,6 +399,13 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			'mod+u': (ed) => toggleMark(ed, 'underline'),
 			'mod+e': (ed) => toggleMark(ed, 'code'),
 			'mod+shift+s': (ed) => toggleMark(ed, 'strike'),
+			'mod+k': (_ed, ev) => {
+				const target = ev?.target instanceof HTMLElement ? ev.target : null;
+				const host = target?.closest?.('[data-edytor]') as HTMLElement | null;
+				if (!host) return false;
+				host.dispatchEvent(new CustomEvent('edytor:open-link', { bubbles: true }));
+				return true;
+			},
 			'mod+alt+1': (ed) => setSelectionHeading(ed, 1),
 			'mod+alt+2': (ed) => setSelectionHeading(ed, 2),
 			'mod+alt+3': (ed) => setSelectionHeading(ed, 3),

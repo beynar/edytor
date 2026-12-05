@@ -43,23 +43,29 @@
 
 	let ctrlState = $state<BlockHandlesState>(untrack(() => controller.state));
 	let docRev = $state(0);
+	let editorReadonly = $state(untrack(() => editor.readonly));
 	const labels = $derived(words.blockHandles);
 
 	$effect(() => {
 		ctrlState = controller.state;
+		editorReadonly = editor.readonly;
 		const offCtrl = controller.subscribe((next) => {
 			ctrlState = next;
 		});
 		const offDoc = editor.onChange(() => {
 			docRev++;
 		});
+		const offSub = editor.subscribe(() => {
+			if (editorReadonly !== editor.readonly) editorReadonly = editor.readonly;
+		});
 		return () => {
 			offCtrl();
 			offDoc();
+			offSub();
 		};
 	});
 
-	const isReadonly = $derived(readonly || editor.readonly);
+	const isReadonly = $derived(readonly || editorReadonly);
 	const activeBlockId = $derived(pinnedBlockId ?? ctrlState.blockId);
 	const blockLabel = $derived(
 		(void docRev,
@@ -185,6 +191,8 @@
 			data-block-id={activeBlockId}
 			data-edytor-drag-handle={draggable ? activeBlockId : undefined}
 			aria-label={labels.grip(blockLabel)}
+			aria-haspopup="menu"
+			aria-expanded={Boolean(pinnedBlockId && pinnedBlockId === activeBlockId)}
 			data-draggable={draggable ? 'true' : undefined}
 			onmousedown={keepFocus}
 			onclick={openMenu}
@@ -231,10 +239,6 @@
 
 	:global(.edytor-block-handle) {
 		width: 18px;
-	}
-
-	:global([data-edytor-block-handle-host][data-over-gap='true']) :global(.edytor-block-add) {
-		display: none;
 	}
 
 	:global(.edytor-block-handle[data-draggable='true']) {

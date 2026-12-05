@@ -1,6 +1,21 @@
-import { blocksSelection, caret, isCollapsed, rangeSelection } from '../core/selection.js';
+import {
+	blocksInRange,
+	blocksSelection,
+	caret,
+	isCollapsed,
+	orderedRange,
+	rangeSelection
+} from '../core/selection.js';
 import type { BlockId, Editor, Point } from '../core/types.js';
-import { BLOCK_ATTR, CONTENT_ATTR, domToPoint, readDomSelection } from './domSelection.js';
+import {
+	ATOM_ATTR,
+	BLOCK_ATTR,
+	CONTENT_ATTR,
+	domToPoint,
+	readDomSelection
+} from './domSelection.js';
+
+const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
 
 type DocCaret = Document & {
 	caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
@@ -14,10 +29,27 @@ const isInEditableCaption = (host: HTMLElement, target: EventTarget | null): boo
 	return !!content && host.contains(content) && content.getAttribute('contenteditable') === 'true';
 };
 
-const isInteractiveControl = (target: EventTarget | null): boolean => {
+const INTERACTIVE_SELECTOR =
+	'button, input, select, textarea, [data-edytor-control], [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"], [role="slider"]';
+
+const isInteractiveControl = (host: HTMLElement, target: EventTarget | null): boolean => {
 	if (!(target instanceof Node)) return false;
 	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
-	return !!el?.closest('button, input, select, textarea, [role="button"]');
+	if (!el) return false;
+	if (el.closest(INTERACTIVE_SELECTOR)) return true;
+	// Links inside void/non-editable chrome (bookmarks, files, page blocks, etc.) stay native links;
+	// links inside editable text stay editable unless Mod+clicked.
+	const anchor = el.closest('a[href]') as HTMLAnchorElement | null;
+	if (anchor && !isInEditableCaption(host, anchor)) {
+		const content = anchor.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null;
+		const inEditableText =
+			!!content &&
+			host.contains(content) &&
+			content.getAttribute('contenteditable') !== 'false' &&
+			!anchor.closest('[contenteditable="false"]');
+		if (!inEditableText) return true;
+	}
+	return false;
 };
 const blockIdOf = (host: HTMLElement, target: EventTarget | null): BlockId | null => {
 	if (!(target instanceof Node) || !host.contains(target)) return null;
@@ -76,13 +108,69 @@ export const attachPointer = (
 	const focusHost = () => host.focus({ preventScroll: true });
 
 	const handleSpecial = (e: MouseEvent, allowShift: boolean): boolean => {
-		if (isInteractiveControl(e.target)) return false;
+		if (isInteractiveControl(host, e.target)) return false;
+		const targetEl =
+			e.target instanceof Node
+				? e.target.nodeType === 1
+					? (e.target as HTMLElement)
+					: e.target.parentElement
+				: null;
+
+		// Click on an open empty toggle/callout body hint inserts a first child paragraph.
+		const emptyBody = targetEl?.closest('[data-edytor-empty-body]') as HTMLElement | null;
+		if (emptyBody && host.contains(emptyBody)) {
+			const parentId = emptyBody.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR);
+			if (parentId && !editor.readonly) {
+				e.preventDefault();
+				editor.transact((tx) => {
+					const existing = tx.doc.children(parentId);
+					if (existing.length > 0) {
+						tx.select(caret(existing[0]!, 0));
+						return true;
+					}
+					const [newId] = tx.insert(parentId, 0, [{ type: editor.defaultBlockType }]);
+					if (newId) tx.select(caret(newId, 0));
+					return true;
+				});
+				focusHost();
+				return true;
+			}
+		}
+
+		// Mod+click on an inline link inside editable text opens it in a new tab.
+		if (e.type === 'click' && (isMac ? e.metaKey : e.ctrlKey)) {
+			const link = targetEl?.closest('a[href]') as HTMLAnchorElement | null;
+			if (link && host.contains(link) && link.href) {
+				e.preventDefault();
+				host.ownerDocument.defaultView?.open?.(link.href, '_blank', 'noopener,noreferrer');
+				return true;
+			}
+		}
+
 		const id = blockIdOf(host, e.target);
 		if (id && isVoid(id) && !isInEditableCaption(host, e.target)) {
 			e.preventDefault();
 			focusHost();
 			editor.setSelection(blocksSelection([id]));
 			return true;
+		}
+		// Clicking an inline atom selects its 1-char range `[offset, offset + 1]`
+		if (id && e.detail < 2) {
+			const atomEl = targetEl?.closest(`[${ATOM_ATTR}]`) as HTMLElement | null;
+			if (atomEl && host.contains(atomEl)) {
+				const pt = domToPoint(host, atomEl, 0);
+				if (pt) {
+					e.preventDefault();
+					const endPt: Point = { block: pt.block, offset: pt.offset + 1 };
+					editor.setSelection(
+						allowShift && e.shiftKey && editor.selection?.kind === 'range'
+							? rangeSelection(editor.selection.anchor, endPt)
+							: rangeSelection(pt, endPt)
+					);
+					focusHost();
+					return true;
+				}
+			}
 		}
 		if (e.detail >= 3 && id) {
 			e.preventDefault();
@@ -103,12 +191,28 @@ export const attachPointer = (
 					}, 'materialize');
 				}
 			} else {
-				const lastId = ord[ord.length - 1]!;
-				if (isVoid(lastId)) {
-					focusHost();
-					editor.setSelection(blocksSelection([lastId]));
-					return true;
+				const topKids = editor.doc.children(null);
+				const lastTopId = topKids[topKids.length - 1];
+				const lastTopBlk = lastTopId ? editor.doc.block(lastTopId) : undefined;
+				const lastTopIsDefault =
+					!!lastTopBlk &&
+					lastTopBlk.type === editor.defaultBlockType &&
+					editor.doc.children(lastTopId!).length === 0;
+				if (!lastTopIsDefault && !editor.readonly && !e.shiftKey) {
+					// Trailing non-paragraph (table, columns, code, toggle, callout, void): append a trailing top-level paragraph.
+					editor.transact((tx) => {
+						const kids = tx.doc.children(null);
+						const [newId] = tx.insert(null, kids.length, [{ type: editor.defaultBlockType }]);
+						if (newId) tx.select(caret(newId, 0));
+						return true;
+					});
 				} else {
+					const lastId = ord[ord.length - 1]!;
+					if (isVoid(lastId)) {
+						focusHost();
+						editor.setSelection(blocksSelection([lastId]));
+						return true;
+					}
 					const endPt: Point = { block: lastId, offset: editor.doc.lengthOf(lastId) };
 					editor.setSelection(
 						e.shiftKey && editor.selection?.kind === 'range'
@@ -134,7 +238,7 @@ export const attachPointer = (
 
 	const onPointerDown = (e: PointerEvent) => {
 		if (e.button !== 0) return;
-		if (isInteractiveControl(e.target)) {
+		if (isInteractiveControl(host, e.target)) {
 			dragging = false;
 			return;
 		}
@@ -186,15 +290,41 @@ export const attachPointer = (
 		}
 	};
 
+	const onDblClick = (e: MouseEvent) => {
+		if (e.button !== 0 || isInteractiveControl(host, e.target)) return;
+		const domSel = readDomSelection(host) ?? editor.selection;
+		if (domSel?.kind !== 'range' || domSel.anchor.block === domSel.focus.block) return;
+		const r = orderedRange(editor.doc, domSel);
+		if (!r || r.start.offset !== editor.doc.lengthOf(r.start.block) || r.end.offset !== 0) return;
+		const spanned = blocksInRange(editor.doc, r.start, r.end);
+		if (spanned.slice(1, -1).some((bid) => editor.doc.lengthOf(bid) > 0)) return;
+		// Chrome double-clicking past the end of a short line selects a zero-character
+		// cross-block boundary `(blockA:len -> blockB:0)`. Snap that to the last word of `blockA`.
+		const text = editor.doc.textOf(r.start.block);
+		const trimmed = text.replace(/\s+$/, '');
+		const m = trimmed.match(/[\p{L}\p{N}_]+$/u);
+		if (m && trimmed.length > 0) {
+			const wordStart = trimmed.length - m[0].length;
+			editor.setSelection(
+				rangeSelection(
+					{ block: r.start.block, offset: wordStart },
+					{ block: r.start.block, offset: trimmed.length }
+				)
+			);
+		}
+	};
+
 	host.addEventListener('pointerdown', onPointerDown);
 	host.addEventListener('mousedown', onMouseDown);
 	host.addEventListener('click', onClick);
+	host.addEventListener('dblclick', onDblClick);
 	doc.addEventListener('pointerup', onPointerUp);
 
 	return () => {
 		host.removeEventListener('pointerdown', onPointerDown);
 		host.removeEventListener('mousedown', onMouseDown);
 		host.removeEventListener('click', onClick);
+		host.removeEventListener('dblclick', onDblClick);
 		doc.removeEventListener('pointerup', onPointerUp);
 	};
 };

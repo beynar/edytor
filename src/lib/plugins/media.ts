@@ -1,6 +1,134 @@
+import { registerFilePasteHandler } from '../commands/clipboard.js';
+import { nextId } from '../core/local.js';
 import { blocksSelection } from '../core/selection.js';
 import { englishLabels } from '../labels.js';
 import type { BlockDef, BlockId, BlockRecord, BlockSpec, Editor, Plugin } from '../core/types.js';
+
+type MediaKind = 'image' | 'video' | 'audio' | 'file';
+type EditorUploaders = Partial<Record<MediaKind, MediaUploadFn>>;
+const editorUploaders = new WeakMap<Editor, EditorUploaders>();
+
+const registerUploader = (editor: Editor, kind: MediaKind, upload?: MediaUploadFn) => {
+	if (!upload) return;
+	let map = editorUploaders.get(editor);
+	if (!map) {
+		map = {};
+		editorUploaders.set(editor, map);
+	}
+	map[kind] = upload;
+	registerFilePasteHandler(editor, (ed, files) => insertUploadedFiles(ed, files));
+};
+
+const classifyFile = (file: File, map: EditorUploaders): MediaKind | null => {
+	const mime = (file.type || '').toLowerCase();
+	if (mime.startsWith('image/') && map.image) return 'image';
+	if (mime.startsWith('video/') && map.video) return 'video';
+	if (mime.startsWith('audio/') && map.audio) return 'audio';
+	if (map.file) return 'file';
+	return null;
+};
+
+/** True when at least one registered media plugin on `editor` accepts the file's MIME type. */
+export const canUploadFile = (editor: Editor, file: File): boolean => {
+	const map = editorUploaders.get(editor);
+	return !!map && classifyFile(file, map) !== null;
+};
+
+/**
+ * Insert one or more dropped/pasted external `File`s in a single atomic undo step,
+ * using optimistic `blob:` previews and updating `src` silently when each upload resolves.
+ */
+export const insertUploadedFiles = (
+	editor: Editor,
+	files: readonly File[],
+	target?: { parent: BlockId | null; index: number }
+): boolean => {
+	if (editor.readonly) return false;
+	const map = editorUploaders.get(editor);
+	if (!map) return false;
+	const accepted: Array<{
+		file: File;
+		kind: MediaKind;
+		upload: MediaUploadFn;
+		id: BlockId;
+		previewUrl?: string;
+	}> = [];
+	for (const file of files) {
+		const kind = classifyFile(file, map);
+		if (!kind) continue;
+		const upload = map[kind];
+		if (!upload) continue;
+		const canPreview =
+			typeof URL !== 'undefined' &&
+			typeof URL.createObjectURL === 'function' &&
+			(kind === 'image' || kind === 'video' || kind === 'audio');
+		accepted.push({
+			file,
+			kind,
+			upload,
+			id: nextId('b'),
+			previewUrl: canPreview ? URL.createObjectURL(file) : undefined
+		});
+	}
+	if (!accepted.length) return false;
+
+	const specs: BlockSpec[] = accepted.map(({ file, kind, id, previewUrl }) => {
+		const data: Record<string, unknown> = { uploading: true };
+		if (previewUrl) data.src = previewUrl;
+		if (kind === 'file') {
+			data.name = file.name;
+			data.size = file.size;
+		} else if (kind === 'image') {
+			data.alt = file.name;
+		}
+		return { id, type: kind, data };
+	});
+
+	editor.transact((tx) => {
+		let parent: BlockId | null;
+		let index: number;
+		if (target) {
+			parent = target.parent;
+			index = target.index;
+		} else {
+			const sel = editor.selection;
+			const curId = sel?.kind === 'range' ? sel.focus.block : sel?.ids.at(-1);
+			const pos = curId ? tx.doc.positionOf(curId) : undefined;
+			parent = pos ? pos.parent : null;
+			index = pos ? pos.index + 1 : tx.doc.children(null).length;
+		}
+		tx.insert(parent, index, specs);
+		const last = accepted.at(-1);
+		if (last) tx.select(blocksSelection([last.id]));
+		return true;
+	});
+
+	for (const item of accepted) {
+		const validate = item.kind === 'image' ? safeImageSrc : safeMediaSrc;
+		void Promise.resolve(item.upload(item.file)).then(
+			(url) => {
+				const safe = validate(url);
+				if (safe && editor.doc.block(item.id)) {
+					editor.transact((tx) => {
+						if (!tx.doc.block(item.id)) return;
+						tx.patch(item.id, { data: { src: safe, uploading: undefined } });
+					}, 'media-upload');
+				}
+				if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+			},
+			() => {
+				if (editor.doc.block(item.id)) {
+					editor.transact((tx) => {
+						if (!tx.doc.block(item.id)) return;
+						tx.patch(item.id, { data: { uploading: undefined } });
+					}, 'media-upload');
+				}
+				if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+			}
+		);
+	}
+	return true;
+};
 
 export type MediaUploadFn = (file: File) => Promise<string>;
 
@@ -349,7 +477,8 @@ const createUploadControl = (
 /** Image void block plugin (`src`, `alt`, `caption`, `width`, optional `upload`). */
 export const imagePlugin =
 	(opts: MediaPluginOptions = {}): Plugin =>
-	() => {
+	(editor) => {
+		registerUploader(editor, 'image', opts.upload);
 		const def: BlockDef = {
 			tag: 'figcaption',
 			class: 'v9-caption',
@@ -383,6 +512,72 @@ export const imagePlugin =
 							img.setAttribute('width', String(w));
 						}
 						mediaWrap.appendChild(img);
+						if (b.data?.uploading) {
+							figure.setAttribute('data-uploading', 'true');
+						} else {
+							figure.removeAttribute('data-uploading');
+						}
+						// Side resize handles (`left` & `right`) with live preview, Escape cancel, and 1-undo commit
+						if (!editor.readonly) {
+							for (const side of ['left', 'right'] as const) {
+								const handle = doc.createElement('div');
+								handle.setAttribute('data-edytor-image-resize', side);
+								handle.setAttribute('data-edytor-control', '');
+								handle.setAttribute('role', 'separator');
+								handle.setAttribute('aria-label', `Resize image ${side}`);
+								handle.contentEditable = 'false';
+								const onDown = (e: PointerEvent) => {
+									if (e.button !== 0 || editor.readonly) return;
+									e.preventDefault();
+									e.stopPropagation();
+									const win = doc.defaultView ?? window;
+									const startX = e.clientX;
+									const startW =
+										img.getBoundingClientRect().width || normalizeWidth(b.data?.width) || 320;
+									const origStyle = img.style.width;
+									const maxW = figure.getBoundingClientRect().width || 800;
+									const curAlign = figure.getAttribute('data-align') || 'center';
+									const mult = curAlign === 'center' ? 2 : 1;
+									let latestW = Math.round(startW);
+									let cancelled = false;
+									figure.setAttribute('data-resizing', 'true');
+
+									const finish = (commit: boolean) => {
+										win.removeEventListener('pointermove', onMove, true);
+										win.removeEventListener('pointerup', onUp, true);
+										win.removeEventListener('keydown', onKey, true);
+										figure.removeAttribute('data-resizing');
+										if (commit && !cancelled && latestW !== Math.round(startW)) {
+											setImageWidth(editor, b.id, latestW);
+										} else {
+											img.style.width = origStyle;
+										}
+									};
+									const onMove = (me: PointerEvent) => {
+										const dx = me.clientX - startX;
+										const signed = side === 'right' ? dx : -dx;
+										latestW = Math.round(
+											Math.max(MIN_IMAGE_WIDTH, Math.min(maxW, startW + signed * mult))
+										);
+										img.style.width = `${latestW}px`;
+									};
+									const onUp = () => finish(true);
+									const onKey = (ke: KeyboardEvent) => {
+										if (ke.key === 'Escape') {
+											ke.preventDefault();
+											cancelled = true;
+											finish(false);
+										}
+									};
+									win.addEventListener('pointermove', onMove, true);
+									win.addEventListener('pointerup', onUp, true);
+									win.addEventListener('keydown', onKey, true);
+								};
+								handle.addEventListener('pointerdown', onDown);
+								cleanups.push(() => handle.removeEventListener('pointerdown', onDown));
+								mediaWrap.appendChild(handle);
+							}
+						}
 					} else if (opts.upload) {
 						const ctrl = createUploadControl(
 							doc,
@@ -436,7 +631,8 @@ export const imagePlugin =
 /** Video void block plugin (`src`, `caption`, optional `upload`). */
 export const videoPlugin =
 	(opts: MediaPluginOptions = {}): Plugin =>
-	() => {
+	(editor) => {
+		registerUploader(editor, 'video', opts.upload);
 		const def: BlockDef = {
 			tag: 'figure',
 			class: 'v9-video',
@@ -491,7 +687,8 @@ export const videoPlugin =
 /** Audio void block plugin (`src`, `caption`, optional `upload`). */
 export const audioPlugin =
 	(opts: MediaPluginOptions = {}): Plugin =>
-	() => {
+	(editor) => {
+		registerUploader(editor, 'audio', opts.upload);
 		const def: BlockDef = {
 			tag: 'figure',
 			class: 'v9-audio',
@@ -546,7 +743,8 @@ export const audioPlugin =
 /** File attachment void block plugin (`src`, `name`, `size`, optional `upload`). */
 export const filePlugin =
 	(opts: MediaPluginOptions = {}): Plugin =>
-	() => {
+	(editor) => {
+		registerUploader(editor, 'file', opts.upload);
 		const def: BlockDef = {
 			tag: 'div',
 			class: 'v9-file',
@@ -733,7 +931,19 @@ export const pagePlugin =
 				};
 			}
 		};
-		return { blocks: { page: def } };
+		return {
+			blocks: { page: def },
+			keymap: {
+				enter: (ed) => {
+					const sel = ed.selection;
+					if (sel?.kind !== 'blocks' || sel.ids.length !== 1) return false;
+					const b = ed.doc.block(sel.ids[0]!);
+					if (b?.type !== 'page') return false;
+					opts.onOpen?.(b.id, b.data ?? {});
+					return true;
+				}
+			}
+		};
 	};
 
 /** Convenience bundle combining image, video, audio, file, embed, bookmark, and page plugins. */
@@ -749,15 +959,18 @@ export const mediaPlugin = (opts: MediaBundleOptions = {}): Plugin => {
 	];
 	return (editor) => {
 		const blocks: Record<string, BlockDef> = {};
+		const keymap: Record<string, (ed: Editor, ev?: KeyboardEvent) => boolean | void> = {};
 		const destroyFns: (() => void)[] = [];
 		for (const p of subPlugins) {
 			const res = p(editor);
 			if (!res) continue;
 			if (res.blocks) Object.assign(blocks, res.blocks);
+			if (res.keymap) Object.assign(keymap, res.keymap);
 			if (res.onDestroy) destroyFns.push(res.onDestroy);
 		}
 		return {
 			blocks,
+			...(Object.keys(keymap).length ? { keymap } : {}),
 			...(destroyFns.length
 				? {
 						onDestroy: () => {

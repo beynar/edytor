@@ -53,6 +53,39 @@
 		return runs;
 	});
 
+	let menuEl = $state<HTMLElement>();
+
+	$effect(() => {
+		if (!ctrlState.open || !searchable || typeof document === 'undefined') return;
+		const onDocDown = (e: PointerEvent) => {
+			if (!(e.target instanceof Node)) return;
+			if (menuEl?.contains(e.target)) return;
+			const el = e.target.nodeType === 1 ? (e.target as HTMLElement) : e.target.parentElement;
+			if (el?.closest('[data-testid="block-add"]')) return;
+			controller.close();
+		};
+		document.addEventListener('pointerdown', onDocDown, true);
+		return () => document.removeEventListener('pointerdown', onDocDown, true);
+	});
+
+	const onSearchKeyDown = (event: KeyboardEvent) => {
+		if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			controller.move(1);
+		} else if (event.key === 'ArrowUp') {
+			event.preventDefault();
+			controller.move(-1);
+		} else if (event.key === 'Enter') {
+			event.preventDefault();
+			controller.choose();
+			host?.focus({ preventScroll: true });
+		} else if (event.key === 'Escape') {
+			event.preventDefault();
+			controller.close();
+			host?.focus({ preventScroll: true });
+		}
+	};
+
 	const selectIndex = (index: number) => {
 		const delta = index - ctrlState.selectedIndex;
 		if (delta !== 0) controller.move(delta);
@@ -61,11 +94,12 @@
 
 {#if ctrlState.open}
 	<div
+		bind:this={menuEl}
 		class="slash-menu bg-popover text-popover-foreground ring-foreground/10 rounded-lg shadow-md ring-1"
 		data-testid="slash-menu"
 		tabindex="-1"
 		role="presentation"
-		onmousedown={keepFocus}
+		onmousedown={searchable ? undefined : keepFocus}
 		{@attach float(() => resolvedAnchor)}
 	>
 		{#if searchable}
@@ -78,7 +112,13 @@
 				aria-autocomplete="list"
 				aria-controls={listId}
 				value={ctrlState.query}
-				oninput={(event) => onSearch?.(event.currentTarget.value)}
+				oninput={(event) => {
+					const val = event.currentTarget.value;
+					controller.setQuery?.(val);
+					onSearch?.(val);
+				}}
+				onkeydown={onSearchKeyDown}
+				{@attach (node) => node.focus({ preventScroll: true })}
 			/>
 		{:else}
 			<div class="slash-query sr-only" data-testid="slash-menu-query" aria-live="polite">

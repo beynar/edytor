@@ -244,7 +244,26 @@ export const codePlugin = (): Plugin => (editor) => {
 		},
 		keymap: {
 			enter: (ed) => {
-				if (!activeCodeBlockId(ed)) return false;
+				const id = activeCodeBlockId(ed);
+				if (!id) return false;
+				const sel = ed.selection;
+				const text = ed.doc.textOf(id);
+				// Enter on an already-empty last line of a code block removes the empty line and exits into a paragraph below.
+				if (
+					sel?.kind === 'range' &&
+					isCollapsed(sel) &&
+					sel.anchor.offset === text.length &&
+					text.endsWith('\n')
+				) {
+					return !!ed.transact((tx) => {
+						const pos = tx.doc.positionOf(id);
+						if (!pos) return false;
+						tx.splice(id, text.length - 1, 1);
+						const [newId] = tx.insert(pos.parent, pos.index + 1, [{ type: ed.defaultBlockType }]);
+						if (newId) tx.select(caret(newId, 0));
+						return true;
+					});
+				}
 				return insertText(ed, '\n');
 			},
 			'mod+enter': (ed) => {

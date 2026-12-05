@@ -1,4 +1,8 @@
-import { pasteDataTransfer, serializeSelection } from '../commands/clipboard.js';
+import {
+	EDYTOR_FRAGMENT_MIME,
+	pasteDataTransfer,
+	serializeSelection
+} from '../commands/clipboard.js';
 import { deleteBackward, deleteForward, insertText, splitBlock } from '../commands/text.js';
 import { eventChord } from '../core/editor.js';
 import { caret, isCollapsed, orderedRange, rangeSelection, samePoint } from '../core/selection.js';
@@ -33,7 +37,7 @@ const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(naviga
 const isNativeControl = (target: EventTarget | null): boolean => {
 	if (!(target instanceof Node)) return false;
 	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
-	return !!el?.closest('input, textarea, select, option');
+	return !!el?.closest('input, textarea, select, option, [data-edytor-control]');
 };
 
 /**
@@ -89,6 +93,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	let compStartOffset = 0;
 	let syncing = false;
 	let suppressSelectionChange = false;
+	let pastePlainNext = false;
 
 	const syncDomSelection = () => {
 		if (composing) return;
@@ -234,6 +239,11 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (editor.selection?.kind !== 'blocks') {
 			syncSel(tr ? rangeSelection(tr.start, tr.end) : readDomSelection(host));
 		}
+		// Never mutate block 0 silently when the document is non-empty and no selection is active.
+		if (!editor.selection && editor.doc.order().length > 0) {
+			e.preventDefault();
+			return;
+		}
 
 		let handled = true;
 		switch (e.inputType) {
@@ -311,6 +321,9 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			syncSel(readDomSelection(host));
 		}
 		const chord = eventChord(e);
+		if (chord === 'mod+shift+v') {
+			pastePlainNext = true;
+		}
 		const handlers = editor.keymap.get(chord);
 		if (handlers) {
 			for (let i = handlers.length - 1; i >= 0; i--) {
@@ -459,6 +472,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		e.preventDefault();
 		e.clipboardData.setData('text/plain', data.plain);
 		e.clipboardData.setData('text/html', data.html);
+		if (data.fragment) e.clipboardData.setData(EDYTOR_FRAGMENT_MIME, data.fragment);
 	};
 
 	const onCut = (e: ClipboardEvent) => {
@@ -475,13 +489,15 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 
 	const onPaste = (e: ClipboardEvent) => {
 		if (isExternalTarget(host, e.target)) return;
-		if (editor.readonly || !e.clipboardData) return;
+		if (composing || editor.readonly || !e.clipboardData) return;
 		if (editor.selection?.kind !== 'blocks') {
 			const domSel = readDomSelection(host);
 			if (domSel) editor.setSelection(domSel, false);
 		}
 		e.preventDefault();
-		pasteDataTransfer(editor, e.clipboardData);
+		const plainOnly = pastePlainNext;
+		pastePlainNext = false;
+		pasteDataTransfer(editor, e.clipboardData, { plainOnly });
 		scrollCaretIntoView(host);
 	};
 

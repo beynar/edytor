@@ -7,8 +7,10 @@
 		createFindController,
 		createSlashMenuController,
 		createToolbarController,
+		embedSourceOf,
 		findControllerOf,
 		getTriggerController,
+		onUrlPaste,
 		rangeSelection,
 		useEdytor,
 		type BlockHandlesController,
@@ -20,6 +22,7 @@
 		type FindController,
 		type MentionItem,
 		type PageLinkItem,
+		type Selection,
 		type SlashItem,
 		type SlashMenuController,
 		type SuggestionsController,
@@ -42,6 +45,7 @@
 	import SuggestionBar from './SuggestionBar.svelte';
 	import TableChrome from './TableChrome.svelte';
 	import Toolbar from './Toolbar.svelte';
+	import UrlPasteMenu, { type UrlPasteOption } from './UrlPasteMenu.svelte';
 	import { float, virtualAnchor } from './float.js';
 	import { defaultSlashItems } from './plugins.js';
 
@@ -120,7 +124,19 @@
 	});
 
 	const hostEl = $derived(hostProp ?? discoveredHost);
-	const isReadonly = $derived(readonly || Boolean(ed?.readonly));
+	let editorReadonly = $state(false);
+	$effect(() => {
+		const editor = ed;
+		if (!editor) {
+			editorReadonly = false;
+			return;
+		}
+		editorReadonly = editor.readonly;
+		return editor.subscribe(() => {
+			if (editorReadonly !== editor.readonly) editorReadonly = editor.readonly;
+		});
+	});
+	const isReadonly = $derived(readonly || editorReadonly);
 
 	const contentOf = (root: HTMLElement, id: BlockId): HTMLElement | undefined => {
 		const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
@@ -147,21 +163,47 @@
 		};
 	});
 
-	// ── Slash menu controller ──────────────────────────────────────────────
+	// ── Slash menu controller (+ searchable insert mode from BlockHandle `+`) ──
 	let slashCtrl = $state.raw<SlashMenuController | null>(null);
+	let slashSearchable = $state(false);
+	let slashInsertAnchor = $state<HTMLElement | null>(null);
 	$effect(() => {
 		if (!ed || !slashMenu) {
 			slashCtrl = null;
+			slashSearchable = false;
+			slashInsertAnchor = null;
 			return;
 		}
 		const items = Array.isArray(slashMenu) ? slashMenu : defaultSlashItems();
 		const ctrl = createSlashMenuController(ed, items);
 		slashCtrl = ctrl;
+		const offSlash = ctrl.subscribe((s) => {
+			if (!s.open) {
+				slashSearchable = false;
+				slashInsertAnchor = null;
+			}
+		});
 		return () => {
+			offSlash();
 			ctrl.destroy();
 			slashCtrl = null;
+			slashSearchable = false;
+			slashInsertAnchor = null;
 		};
 	});
+
+	const openPlusInsertMenu = (blockId: BlockId, event: MouseEvent) => {
+		const ctrl = slashCtrl;
+		if (!ctrl?.openInsert || isReadonly) return;
+		const root = hostEl;
+		const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(blockId) : blockId;
+		const blockEl =
+			(root?.querySelector(`[data-edytor-block="${safeId}"]`) as HTMLElement | null) ??
+			(event.currentTarget as HTMLElement | null);
+		slashSearchable = true;
+		slashInsertAnchor = blockEl;
+		ctrl.openInsert(blockId, event.altKey ? 'before' : 'after');
+	};
 
 	// ── Block handles controller & hover tracking ──────────────────────────
 	let handlesCtrl = $state.raw<BlockHandlesController | null>(null);
@@ -189,7 +231,10 @@
 			blockMenuBlockId = null;
 			return;
 		}
-		const ctrl = createBlockMenuController(ed, { editorHost: () => hostEl });
+		const ctrl = createBlockMenuController(ed, {
+			editorHost: () => hostEl,
+			focusReturn: 'document'
+		});
 		blockMenuCtrl = ctrl;
 		blockMenuOpen = ctrl.state.isOpen;
 		blockMenuBlockId = ctrl.state.blockId;
@@ -845,18 +890,141 @@
 		};
 	});
 
+	// ── URL paste menu state (Link / Embed / Bookmark on empty line) ──────
+	let urlPaste = $state<{ blockId: BlockId; url: string; anchor: HTMLElement } | null>(null);
+	$effect(() => {
+		const editor = ed;
+		const root = hostEl;
+		if (!editor || !root || isReadonly) {
+			urlPaste = null;
+			return;
+		}
+		const offPaste = onUrlPaste(editor, ({ blockId, url }) => {
+			const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(blockId) : blockId;
+			const anchor =
+				(root.querySelector(`[data-edytor-block="${safeId}"]`) as HTMLElement | null) ?? root;
+			urlPaste = { blockId, url, anchor };
+		});
+		const onDocDown = (e: PointerEvent) => {
+			if (!urlPaste || !(e.target instanceof Node)) return;
+			const el = e.target.nodeType === 1 ? (e.target as HTMLElement) : e.target.parentElement;
+			if (el?.closest('[data-edytor-url-paste-menu]')) return;
+			urlPaste = null;
+		};
+		const doc = root.ownerDocument;
+		doc.addEventListener('pointerdown', onDocDown, true);
+		return () => {
+			offPaste();
+			doc.removeEventListener('pointerdown', onDocDown, true);
+		};
+	});
+
+	const urlPasteOptions = $derived.by<UrlPasteOption[]>(() => {
+		const up = urlPaste;
+		const editor = ed;
+		if (!up || !editor) return [];
+		const opts: UrlPasteOption[] = [
+			{
+				id: 'link',
+				icon: '🔗',
+				run: () => {
+					// Already inserted as linked text
+					hostEl?.focus({ preventScroll: true });
+				}
+			}
+		];
+		const embed = embedSourceOf(up.url);
+		if (embed && editor.blocks.has('embed')) {
+			opts.push({
+				id: 'embed',
+				icon: '📺',
+				label: `Create ${embed.provider.name} embed`,
+				run: () => {
+					editor.backend.stopCapturing();
+					editor.transact((tx) => {
+						if (!tx.doc.block(up.blockId)) return;
+						const len = tx.doc.lengthOf(up.blockId);
+						if (len > 0) tx.splice(up.blockId, 0, len);
+						tx.patch(up.blockId, { type: 'embed', data: { url: up.url } });
+						tx.select({ kind: 'blocks', ids: [up.blockId] });
+					});
+					editor.backend.stopCapturing();
+					hostEl?.focus({ preventScroll: true });
+				}
+			});
+		}
+		if (editor.blocks.has('bookmark')) {
+			opts.push({
+				id: 'bookmark',
+				icon: '🔖',
+				run: () => {
+					editor.backend.stopCapturing();
+					editor.transact((tx) => {
+						if (!tx.doc.block(up.blockId)) return;
+						const len = tx.doc.lengthOf(up.blockId);
+						if (len > 0) tx.splice(up.blockId, 0, len);
+						tx.patch(up.blockId, { type: 'bookmark', data: { url: up.url } });
+						tx.select({ kind: 'blocks', ids: [up.blockId] });
+					});
+					editor.backend.stopCapturing();
+					hostEl?.focus({ preventScroll: true });
+				}
+			});
+		}
+		return opts;
+	});
+
 	// ── Comments state ─────────────────────────────────────────────────────
 	let commentsState = $state<CommentsState>({ threads: [], activeThreadId: null });
 	let showResolvedComments = $state(false);
+	let commentingDraft = $state(false);
+	let commentDraftSelection = $state<Selection>(null);
 	$effect(() => {
 		if (!comments) {
 			commentsState = { threads: [], activeThreadId: null };
+			commentingDraft = false;
+			commentDraftSelection = null;
 			return;
 		}
 		commentsState = comments.state;
 		return comments.subscribe((next) => {
 			commentsState = next;
 		});
+	});
+	// Sync resolved/active styling on rendered `.v9-comment` highlights & handle clicks to activate thread
+	$effect(() => {
+		const root = hostEl;
+		const ctrl = comments;
+		const threads = commentsState.threads;
+		const activeId = commentsState.activeThreadId;
+		if (!root || !ctrl) return;
+		const resolvedMap = new Map(threads.map((t) => [t.id, t.resolved]));
+		for (const markEl of root.querySelectorAll<HTMLElement>('[data-comment-id]')) {
+			const ids = (markEl.getAttribute('data-comment-id') ?? '')
+				.split(',')
+				.map((s) => s.trim())
+				.filter(Boolean);
+			const allResolved = ids.length > 0 && ids.every((id) => resolvedMap.get(id) === true);
+			if (allResolved) markEl.setAttribute('data-resolved', 'true');
+			else markEl.removeAttribute('data-resolved');
+			if (activeId && ids.includes(activeId)) markEl.setAttribute('data-active', 'true');
+			else markEl.removeAttribute('data-active');
+		}
+		const onClick = (e: MouseEvent) => {
+			const el = e.target instanceof Element ? e.target : null;
+			const markEl = el?.closest(
+				'[data-comment-id], [data-edytor-mark="comment"]'
+			) as HTMLElement | null;
+			if (!markEl || !root.contains(markEl)) return;
+			const raw = markEl.getAttribute('data-comment-id') ?? '';
+			const id = raw
+				.split(',')
+				.map((s) => s.trim())
+				.find(Boolean);
+			if (id) ctrl.selectThread(id);
+		};
+		root.addEventListener('click', onClick);
+		return () => root.removeEventListener('click', onClick);
 	});
 	const visibleThreads = $derived(
 		commentsState.threads.filter((t) => showResolvedComments || !t.resolved)
@@ -880,10 +1048,32 @@
 
 {#if ed}
 	{#if toolbarCtrl}
-		<Toolbar controller={toolbarCtrl} editor={ed} host={hostEl} />
+		<Toolbar
+			controller={toolbarCtrl}
+			editor={ed}
+			host={hostEl}
+			onComment={comments && !isReadonly
+				? () => {
+						commentDraftSelection = ed.selection;
+						commentingDraft = true;
+					}
+				: undefined}
+		/>
 	{/if}
 	{#if slashCtrl}
-		<SlashMenu controller={slashCtrl} host={hostEl} />
+		<SlashMenu
+			controller={slashCtrl}
+			host={hostEl}
+			searchable={slashSearchable}
+			anchor={slashSearchable ? slashInsertAnchor : undefined}
+		/>
+	{/if}
+	{#if urlPaste && urlPasteOptions.length > 0 && !isReadonly}
+		<UrlPasteMenu
+			options={urlPasteOptions}
+			anchor={urlPaste.anchor}
+			onClose={() => (urlPaste = null)}
+		/>
 	{/if}
 	{#if handlesCtrl}
 		<BlockHandle
@@ -894,6 +1084,7 @@
 			readonly={isReadonly}
 			pinnedBlockId={blockMenuOpen ? blockMenuBlockId : null}
 			hidden={dndActive || (!handleHovering && !blockMenuOpen)}
+			onAdd={slashCtrl ? openPlusInsertMenu : undefined}
 			onOpenMenu={openBlockMenu}
 		/>
 	{/if}
@@ -1116,7 +1307,7 @@
 		/>
 	{/if}
 	{#if findCtrl}
-		<FindBar controller={findCtrl} anchor={hostEl} canReplace={!isReadonly} />
+		<FindBar controller={findCtrl} anchor={hostEl} host={hostEl} canReplace={!isReadonly} />
 	{/if}
 	{#if mentionCtrl}
 		<MentionMenu controller={mentionCtrl} host={hostEl} />
@@ -1131,9 +1322,25 @@
 			{/each}
 		</div>
 	{/if}
-	{#if comments && (visibleThreads.length > 0 || commentsState.threads.length > 0)}
+	{#if comments && (commentingDraft || visibleThreads.length > 0 || commentsState.threads.length > 0)}
 		<aside class="edytor-chrome-comments" data-edytor-chrome-comments>
-			<CommentsHeader controller={comments} bind:showResolved={showResolvedComments} />
+			{#if commentsState.threads.length > 0}
+				<CommentsHeader controller={comments} bind:showResolved={showResolvedComments} />
+			{/if}
+			{#if commentingDraft && !isReadonly}
+				<CommentCard
+					controller={comments}
+					selection={commentDraftSelection}
+					onCancel={() => {
+						commentingDraft = false;
+						commentDraftSelection = null;
+					}}
+					onSubmit={() => {
+						commentingDraft = false;
+						commentDraftSelection = null;
+					}}
+				/>
+			{/if}
 			{#each visibleThreads as thread (thread.id)}
 				<CommentCard
 					controller={comments}

@@ -27,7 +27,10 @@ const config: PlaywrightTestConfig = {
 		{
 			name: 'chromium',
 			testIgnore: [/mobile-.+\.(test|spec)\.[jt]s/, /editor-dst/, CDP_SPEC, OWN_LANES],
-			use: { ...devices['Desktop Chrome'] }
+			use: {
+				...devices['Desktop Chrome'],
+				...(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {})
+			}
 		},
 		{
 			name: 'firefox',

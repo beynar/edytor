@@ -150,6 +150,88 @@ type PendingMarkClear = {
 	readonly mark: string;
 };
 
+const tryInlineEquationOrAutolink = (tx: Tx, hasEquationAtom: boolean): boolean => {
+	if (tx.ops.length !== 1) return false;
+	const op = tx.ops[0]!;
+	if (op.op !== 'splice' || op.del !== 0 || typeof op.ins !== 'string' || !op.ins.length) {
+		return false;
+	}
+	const blk = tx.doc.block(op.block);
+	if (!blk || blk.type === 'code') return false;
+
+	const beforeText = tx.doc.textOf(op.block);
+	const upToCaret = beforeText.slice(0, op.offset) + op.ins;
+
+	// 1. Inline equation `$$tex$$` -> equation atom
+	if (hasEquationAtom && op.ins.endsWith('$')) {
+		const m = upToCaret.match(/\$\$([^$\n]+)\$\$$/);
+		if (m && m.index !== undefined) {
+			const tex = m[1]!.trim();
+			if (tex) {
+				const matchStart = m.index;
+				const removeLen = op.offset - matchStart;
+				const nextOps: Op[] = [];
+				if (removeLen > 0) {
+					nextOps.push({ op: 'splice', block: op.block, offset: matchStart, del: removeLen });
+				}
+				nextOps.push({
+					op: 'splice',
+					block: op.block,
+					offset: matchStart,
+					del: 0,
+					ins: { id: nextId('a'), type: 'equation', data: { tex } }
+				});
+				tx.ops.splice(0, tx.ops.length, ...nextOps);
+				tx.selection = caret(op.block, matchStart + 1);
+				tx.origin = MARKDOWN_SHORTCUT_ORIGIN;
+				return true;
+			}
+		}
+	}
+
+	// 2. Typed URL + Space -> autolink the URL and leave the space unlinked
+	if (op.ins === ' ') {
+		const m = beforeText.slice(0, op.offset).match(/(?:^|\s)(https?:\/\/[^\s<>()]+)$/);
+		if (m) {
+			const rawUrl = m[1]!;
+			const url = rawUrl.replace(/[.,;:!?]+$/, '');
+			if (url.length > 'https://a.b'.length) {
+				const urlStart = op.offset - rawUrl.length;
+				const existingLink = tx.doc.marksAt({ block: op.block, offset: urlStart + 1 }).link;
+				if (!existingLink) {
+					const baseMarks =
+						urlStart > 0 ? { ...tx.doc.marksAt({ block: op.block, offset: urlStart }) } : {};
+					delete baseMarks.link;
+					tx.ops.splice(
+						0,
+						tx.ops.length,
+						{
+							op: 'format',
+							block: op.block,
+							offset: urlStart,
+							len: url.length,
+							marks: { link: url }
+						},
+						{
+							op: 'splice',
+							block: op.block,
+							offset: op.offset,
+							del: 0,
+							ins: ' ',
+							marks: baseMarks
+						}
+					);
+					tx.selection = caret(op.block, op.offset + 1, baseMarks);
+					tx.origin = MARKDOWN_SHORTCUT_ORIGIN;
+					return true;
+				}
+			}
+		}
+	}
+
+	return false;
+};
+
 const tryInlineRule = (tx: Tx): PendingMarkClear | null => {
 	if (tx.ops.length !== 1) return null;
 	const op = tx.ops[0]!;
@@ -283,6 +365,10 @@ export const markdownShortcutsPlugin = (): Plugin => (editor) => {
 				return;
 			}
 			if (tryEnterBlockRule(tx, editor.defaultBlockType)) {
+				editor.backend.stopCapturing();
+				return;
+			}
+			if (tryInlineEquationOrAutolink(tx, editor.atoms.has('equation'))) {
 				editor.backend.stopCapturing();
 				return;
 			}

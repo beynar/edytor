@@ -178,9 +178,43 @@ export const createFindController = (editor: Editor): FindController => {
 		if (!wasOpen || matches.length) emit();
 	};
 
+	const isHiddenInCollapsedToggle = (blockId: BlockId): boolean => {
+		let cur = editor.doc.parentOf(blockId);
+		while (cur !== null) {
+			const b = editor.doc.block(cur);
+			if (b?.type === 'toggle' && !b.data?.open) return true;
+			cur = editor.doc.parentOf(cur);
+		}
+		return false;
+	};
+
+	const revealCollapsedToggles = (blockId: BlockId) => {
+		const closed: BlockId[] = [];
+		let cur = editor.doc.parentOf(blockId);
+		while (cur !== null) {
+			const b = editor.doc.block(cur);
+			if (b?.type === 'toggle' && !b.data?.open) closed.push(cur);
+			cur = editor.doc.parentOf(cur);
+		}
+		if (!closed.length || editor.readonly) return;
+		internalCommit = true;
+		try {
+			editor.transact((tx) => {
+				for (const id of closed) tx.patch(id, { data: { open: true } });
+			}, 'find-reveal');
+		} finally {
+			internalCommit = false;
+		}
+	};
+
 	const close = () => {
 		if (destroyed || !isOpen) return;
+		const activeMatch = activeIndex >= 0 ? matches[activeIndex] : undefined;
 		isOpen = false;
+		if (activeMatch) {
+			revealCollapsedToggles(activeMatch.block);
+			selectMatch(activeMatch);
+		}
 		emit();
 	};
 
@@ -205,6 +239,7 @@ export const createFindController = (editor: Editor): FindController => {
 		activeIndex =
 			activeIndex < 0 ? (delta > 0 ? 0 : len - 1) : (((activeIndex + delta) % len) + len) % len;
 		const m = matches[activeIndex]!;
+		revealCollapsedToggles(m.block);
 		selectMatch(m);
 		emit();
 		return m;
@@ -303,6 +338,7 @@ export const createFindController = (editor: Editor): FindController => {
 			const frag = doc.createDocumentFragment();
 			for (let i = 0; i < matches.length; i++) {
 				const m = matches[i]!;
+				if (isHiddenInCollapsedToggle(m.block)) continue;
 				const isActive = i === activeIndex;
 				const domStart = pointToDom(contentOf, { block: m.block, offset: m.start });
 				const domEnd = pointToDom(contentOf, { block: m.block, offset: m.end });

@@ -39,10 +39,7 @@
 	};
 
 	const onkeydown = (event: KeyboardEvent) => {
-		if (
-			event.key === 'Escape' ||
-			(event.key === 'Enter' && (!display || event.metaKey || event.ctrlKey))
-		) {
+		if (event.key === 'Escape' || (event.key === 'Enter' && !event.shiftKey)) {
 			event.preventDefault();
 			onClose?.();
 		}

@@ -234,7 +234,20 @@ export const moveTableColumn = (
 		return moved;
 	});
 
-/** Table plugin: registers `table`, `tableRow`, and `tableCell` blocks plus Tab / Shift+Tab navigation. */
+/** Set explicit pixel widths for a table's columns in a single atomic undo step (`data.columns`). */
+export const setTableColumnWidths = (
+	editor: Editor,
+	tableId: BlockId,
+	widths: readonly number[]
+): boolean =>
+	!!editor.transact((tx) => {
+		if (tx.doc.block(tableId)?.type !== 'table') return false;
+		const cleaned = widths.map((w) => Math.max(60, Math.round(Number(w) || 120)));
+		tx.patch(tableId, { data: { columns: cleaned } });
+		return true;
+	});
+
+/** Table plugin: registers `table`, `tableRow`, and `tableCell` blocks plus Tab / Shift+Tab / Arrow navigation and column resizing. */
 export const tablePlugin = (): Plugin => () => ({
 	blocks: {
 		table: {
@@ -245,9 +258,198 @@ export const tablePlugin = (): Plugin => () => ({
 				'data-edytor-table': '',
 				...(b.data?.headerRow ? { 'data-edytor-table-header-row': 'true' } : {})
 			}),
-			mount: (host, { childrenSlot }) => {
+			mount: (host, { block, editor: ed, childrenSlot }) => {
+				const doc = host.ownerDocument;
+				const win = doc.defaultView;
+				const scrollWrap = doc.createElement('div');
+				scrollWrap.className = 'v9-table-scroll';
+				scrollWrap.setAttribute('data-edytor-table-scroll', '');
+				scrollWrap.style.position = 'relative';
 				childrenSlot.setAttribute('data-edytor-table-grid', '');
-				host.appendChild(childrenSlot);
+				scrollWrap.appendChild(childrenSlot);
+
+				const resizeLayer = doc.createElement('div');
+				resizeLayer.className = 'v9-table-resize-layer';
+				resizeLayer.contentEditable = 'false';
+				resizeLayer.setAttribute('data-edytor-control', '');
+				scrollWrap.appendChild(resizeLayer);
+
+				host.appendChild(scrollWrap);
+
+				const handleCleanups: (() => void)[] = [];
+
+				const readColWidths = (
+					b: { data?: Record<string, unknown> },
+					colCount: number
+				): number[] | null => {
+					const raw = b.data?.columns;
+					if (!Array.isArray(raw) || raw.length === 0) return null;
+					const widths: number[] = [];
+					for (let i = 0; i < colCount; i++) {
+						const entry = raw[i];
+						const w =
+							typeof entry === 'number'
+								? entry
+								: entry && typeof entry === 'object' && 'width' in entry
+									? Number((entry as { width?: unknown }).width)
+									: NaN;
+						widths.push(Number.isFinite(w) && w >= 60 ? Math.round(w) : 120);
+					}
+					return widths;
+				};
+
+				const applyWidthsToDom = (widths: number[] | null) => {
+					const rows = [...childrenSlot.children].filter(
+						(c): c is HTMLElement =>
+							c instanceof HTMLElement && c.getAttribute('data-edytor-type') === 'tableRow'
+					);
+					if (!widths) {
+						childrenSlot.style.removeProperty('width');
+						for (const row of rows) {
+							const cells = row.querySelectorAll<HTMLElement>(
+								':scope > [data-edytor-children] > [data-edytor-type="tableCell"]'
+							);
+							for (const cell of cells) {
+								cell.style.removeProperty('width');
+								cell.style.removeProperty('min-width');
+								cell.style.removeProperty('max-width');
+							}
+						}
+						return;
+					}
+					const total = widths.reduce((a, b) => a + b, 0);
+					childrenSlot.style.width = `${total}px`;
+					for (const row of rows) {
+						const cells = row.querySelectorAll<HTMLElement>(
+							':scope > [data-edytor-children] > [data-edytor-type="tableCell"]'
+						);
+						for (let i = 0; i < cells.length; i++) {
+							const w = widths[i] ?? 120;
+							cells[i]!.style.width = `${w}px`;
+							cells[i]!.style.minWidth = `${w}px`;
+							cells[i]!.style.maxWidth = `${w}px`;
+						}
+					}
+				};
+
+				const syncHandles = () => {
+					for (const fn of handleCleanups.splice(0)) fn();
+					resizeLayer.replaceChildren();
+					const cur = ed.doc.block(block.id);
+					if (!cur) return;
+					const rows = ed.doc.children(block.id);
+					if (!rows.length) return;
+					const colCount = ed.doc.children(rows[0]!).length;
+					if (!colCount) return;
+
+					const explicit = readColWidths(cur, colCount);
+					applyWidthsToDom(explicit);
+
+					if (ed.readonly) {
+						resizeLayer.hidden = true;
+						return;
+					}
+					resizeLayer.hidden = false;
+
+					const firstRowEl = childrenSlot.querySelector<HTMLElement>(
+						'[data-edytor-type="tableRow"]'
+					);
+					const cellEls = firstRowEl
+						? [...firstRowEl.querySelectorAll<HTMLElement>('[data-edytor-type="tableCell"]')]
+						: [];
+					const gridRect = childrenSlot.getBoundingClientRect();
+					if (!cellEls.length || gridRect.height <= 0) return;
+
+					for (let i = 0; i < cellEls.length; i++) {
+						const cr = cellEls[i]!.getBoundingClientRect();
+						const x = cr.right - gridRect.left;
+						const band = doc.createElement('div');
+						band.setAttribute('data-edytor-table-resize', String(i));
+						band.setAttribute('data-edytor-control', '');
+						band.setAttribute('role', 'separator');
+						band.setAttribute('aria-orientation', 'vertical');
+						band.setAttribute('aria-label', `Resize column ${i + 1}`);
+						band.style.left = `${x}px`;
+						band.style.height = `${gridRect.height}px`;
+
+						const onDown = (e: PointerEvent) => {
+							if (e.button !== 0 || ed.readonly || !win) return;
+							e.preventDefault();
+							e.stopPropagation();
+							const startX = e.clientX;
+							const startWidths = cellEls.map((c) =>
+								Math.max(60, Math.round(c.getBoundingClientRect().width || 120))
+							);
+							const containerW = scrollWrap.clientWidth || gridRect.width || 600;
+							const origTotal = startWidths.reduce((a, b) => a + b, 0);
+							const atFullWidth = origTotal >= containerW - 4 && origTotal <= containerW + 4;
+							let latest = [...startWidths];
+							let moved = false;
+							band.setAttribute('data-dragging', 'true');
+
+							const finish = (commit: boolean) => {
+								win.removeEventListener('pointermove', onMove, true);
+								win.removeEventListener('pointerup', onUp, true);
+								win.removeEventListener('keydown', onEsc, true);
+								band.removeAttribute('data-dragging');
+								if (commit && moved && !ed.readonly) {
+									setTableColumnWidths(ed, block.id, latest);
+								} else {
+									applyWidthsToDom(readColWidths(ed.doc.block(block.id) ?? cur, colCount));
+									syncHandles();
+								}
+							};
+
+							const onMove = (me: PointerEvent) => {
+								const dx = me.clientX - startX;
+								const next = [...startWidths];
+								const nextW = Math.max(60, Math.round(startWidths[i]! + dx));
+								const actualDx = nextW - startWidths[i]!;
+								next[i] = nextW;
+								// When table fills container and dragging an interior border, balance with neighbor column
+								if (atFullWidth && i < startWidths.length - 1) {
+									const nb = Math.max(60, startWidths[i + 1]! - actualDx);
+									next[i + 1] = nb;
+								}
+								latest = next;
+								moved = true;
+								applyWidthsToDom(latest);
+								const ncr = cellEls[i]!.getBoundingClientRect();
+								const ngr = childrenSlot.getBoundingClientRect();
+								band.style.left = `${ncr.right - ngr.left}px`;
+							};
+							const onUp = () => finish(true);
+							const onEsc = (ke: KeyboardEvent) => {
+								if (ke.key === 'Escape') {
+									ke.preventDefault();
+									finish(false);
+								}
+							};
+							win.addEventListener('pointermove', onMove, true);
+							win.addEventListener('pointerup', onUp, true);
+							win.addEventListener('keydown', onEsc, true);
+						};
+
+						band.addEventListener('pointerdown', onDown);
+						handleCleanups.push(() => band.removeEventListener('pointerdown', onDown));
+						resizeLayer.appendChild(band);
+					}
+				};
+
+				const ro =
+					typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncHandles()) : null;
+				ro?.observe(scrollWrap);
+				const offSub = ed.subscribe(() => syncHandles());
+				queueMicrotask(syncHandles);
+
+				return {
+					update: () => syncHandles(),
+					destroy: () => {
+						for (const fn of handleCleanups.splice(0)) fn();
+						ro?.disconnect();
+						offSub();
+					}
+				};
 			}
 		},
 		tableRow: {
@@ -301,13 +503,25 @@ export const tablePlugin = (): Plugin => () => ({
 			// Never merge the next tableCell into the current one on Delete at end.
 			return true;
 		},
-		arrowup: (ed) => {
+		arrowup: (ed, ev) => {
 			const ctx = findActiveCellContext(ed);
 			const sel = ed.selection;
 			if (!ctx || sel?.kind !== 'range' || !isCollapsed(sel)) return false;
 			const text = ed.doc.textOf(ctx.cellId);
-			// Only leave cell upward if caret is on the first line of the cell.
+			// Only leave cell upward if caret is on the first hard & visual line of the cell.
 			if (text.lastIndexOf('\n', sel.anchor.offset - 1) >= 0) return false;
+			const targetEl = ev?.target instanceof HTMLElement ? ev.target : null;
+			const host = targetEl?.closest?.('[data-edytor]') as HTMLElement | null;
+			const cellEl = host?.querySelector(
+				`[data-edytor-block="${ctx.cellId.replace(/"/g, '\\"')}"] [data-edytor-content]`
+			) as HTMLElement | null;
+			const dom = cellEl?.ownerDocument.getSelection();
+			if (cellEl && dom && dom.rangeCount > 0) {
+				const cr = dom.getRangeAt(0).getBoundingClientRect();
+				const br = cellEl.getBoundingClientRect();
+				const lh = cr.height || 18;
+				if (br.height > lh * 1.6 && cr.top - br.top > lh * 0.9) return false;
+			}
 			if (ctx.rowIndex > 0) {
 				const prevRow = ctx.rows[ctx.rowIndex - 1]!;
 				const prevCells = ed.doc.children(prevRow);
@@ -317,15 +531,40 @@ export const tablePlugin = (): Plugin => () => ({
 					return true;
 				}
 			}
-			return false;
+			// On row 0: exit above the entire table (never jump sideways to another cell).
+			const ord = ed.doc.order();
+			const tIdx = ed.doc.indexOf(ctx.tableId);
+			for (let i = tIdx - 1; i >= 0; i--) {
+				const id = ord[i]!;
+				const b = ed.doc.block(id);
+				if (b && !ed.roleOf(b.type)?.container) {
+					ed.setSelection(
+						ed.roleOf(b.type)?.void ? { kind: 'blocks', ids: [id] } : caret(id, ed.doc.lengthOf(id))
+					);
+					return true;
+				}
+			}
+			return true;
 		},
-		arrowdown: (ed) => {
+		arrowdown: (ed, ev) => {
 			const ctx = findActiveCellContext(ed);
 			const sel = ed.selection;
 			if (!ctx || sel?.kind !== 'range' || !isCollapsed(sel)) return false;
 			const text = ed.doc.textOf(ctx.cellId);
-			// Only leave cell downward if caret is on the last line of the cell.
+			// Only leave cell downward if caret is on the last hard & visual line of the cell.
 			if (text.indexOf('\n', sel.anchor.offset) >= 0) return false;
+			const targetEl = ev?.target instanceof HTMLElement ? ev.target : null;
+			const host = targetEl?.closest?.('[data-edytor]') as HTMLElement | null;
+			const cellEl = host?.querySelector(
+				`[data-edytor-block="${ctx.cellId.replace(/"/g, '\\"')}"] [data-edytor-content]`
+			) as HTMLElement | null;
+			const dom = cellEl?.ownerDocument.getSelection();
+			if (cellEl && dom && dom.rangeCount > 0) {
+				const cr = dom.getRangeAt(0).getBoundingClientRect();
+				const br = cellEl.getBoundingClientRect();
+				const lh = cr.height || 18;
+				if (br.height > lh * 1.6 && br.bottom - cr.bottom > lh * 0.9) return false;
+			}
 			if (ctx.rowIndex + 1 < ctx.rows.length) {
 				const nextRow = ctx.rows[ctx.rowIndex + 1]!;
 				const nextCells = ed.doc.children(nextRow);
@@ -335,7 +574,36 @@ export const tablePlugin = (): Plugin => () => ({
 					return true;
 				}
 			}
-			return false;
+			// On last row: exit below the entire table (never jump sideways to next cell).
+			// If table is last in doc, append a trailing top-level paragraph.
+			const ord = ed.doc.order();
+			const isInTable = (id: BlockId) => {
+				let cur: BlockId | null = id;
+				while (cur) {
+					if (cur === ctx.tableId) return true;
+					cur = ed.doc.parentOf(cur);
+				}
+				return false;
+			};
+			const tIdx = ed.doc.indexOf(ctx.tableId);
+			for (let i = tIdx + 1; i < ord.length; i++) {
+				const id = ord[i]!;
+				if (isInTable(id)) continue;
+				const b = ed.doc.block(id);
+				if (b && !ed.roleOf(b.type)?.container) {
+					ed.setSelection(ed.roleOf(b.type)?.void ? { kind: 'blocks', ids: [id] } : caret(id, 0));
+					return true;
+				}
+			}
+			if (!ed.readonly) {
+				ed.transact((tx) => {
+					const kids = tx.doc.children(null);
+					const [newId] = tx.insert(null, kids.length, [{ type: ed.defaultBlockType }]);
+					if (newId) tx.select(caret(newId, 0));
+					return true;
+				});
+			}
+			return true;
 		},
 		tab: (ed) => {
 			const ctx = findActiveCellContext(ed);

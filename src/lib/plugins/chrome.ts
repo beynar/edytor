@@ -339,6 +339,10 @@ export type SlashMenuController = SlashMenuState & {
 	move(delta: number): void;
 	choose(): boolean;
 	close(): void;
+	/** Open in searchable insert mode relative to `blockId` (no doc mutation until an item is chosen). */
+	openInsert?(blockId: BlockId, place?: 'before' | 'after'): void;
+	/** Update the filter query when opened in searchable insert mode. */
+	setQuery?(query: string): void;
 	subscribe(fn: (state: SlashMenuState) => void): () => void;
 	destroy(): void;
 };
@@ -369,6 +373,7 @@ export const createSlashMenuController = (
 	let selectedIndex = 0;
 	let triggerBlock: BlockId | null = null;
 	let triggerOffset = 0;
+	let insertMode: { blockId: BlockId; place: 'before' | 'after' } | null = null;
 	let dismissed: { block: BlockId; offset: number } | null = null;
 	const listeners = new Set<(state: SlashMenuState) => void>();
 
@@ -386,13 +391,37 @@ export const createSlashMenuController = (
 
 	const close = () => {
 		if (!open) return;
-		if (triggerBlock !== null) dismissed = { block: triggerBlock, offset: triggerOffset };
+		if (triggerBlock !== null && !insertMode) {
+			dismissed = { block: triggerBlock, offset: triggerOffset };
+		}
 		open = false;
+		insertMode = null;
 		query = '';
 		filtered = [...allItems];
 		selectedIndex = 0;
 		triggerBlock = null;
 		triggerOffset = 0;
+		emit();
+	};
+
+	const openInsert = (blockId: BlockId, place: 'before' | 'after' = 'after') => {
+		if (editor.readonly || !editor.doc.block(blockId)) return;
+		insertMode = { blockId, place };
+		open = true;
+		query = '';
+		filtered = [...allItems];
+		selectedIndex = 0;
+		triggerBlock = blockId;
+		triggerOffset = 0;
+		dismissed = null;
+		emit();
+	};
+
+	const setQuery = (nextQuery: string) => {
+		if (!open) return;
+		query = nextQuery;
+		filtered = filterSlashItems(allItems, query);
+		selectedIndex = 0;
 		emit();
 	};
 
@@ -411,6 +440,7 @@ export const createSlashMenuController = (
 		if (!item) return false;
 		const blockId = triggerBlock;
 		const from = triggerOffset;
+		const pendingInsert = insertMode;
 		const sel = editor.selection;
 		const to =
 			sel?.kind === 'range' && sel.anchor.block === blockId
@@ -418,6 +448,7 @@ export const createSlashMenuController = (
 				: from + 1 + query.length;
 
 		open = false;
+		insertMode = null;
 		query = '';
 		filtered = [...allItems];
 		selectedIndex = 0;
@@ -426,17 +457,34 @@ export const createSlashMenuController = (
 		dismissed = null;
 		emit();
 
-		editor.transact((tx) => {
-			const del = Math.max(0, to - from);
-			if (del > 0) tx.splice(blockId, from, del);
-			tx.select(caret(blockId, from));
-		}, 'slash-menu');
+		editor.backend.stopCapturing();
+		let targetId = blockId;
+		if (pendingInsert) {
+			const pos = editor.doc.positionOf(pendingInsert.blockId);
+			if (!pos) return false;
+			const at = pendingInsert.place === 'before' ? pos.index : pos.index + 1;
+			const created = editor.transact((tx) => {
+				const [id] = tx.insert(pos.parent, at, [{ type: editor.defaultBlockType }]);
+				if (id) tx.select(caret(id, 0));
+				return id;
+			}, 'slash-insert');
+			if (!created) return false;
+			targetId = created;
+		} else {
+			editor.transact((tx) => {
+				const del = Math.max(0, to - from);
+				if (del > 0) tx.splice(blockId, from, del);
+				tx.select(caret(blockId, from));
+			}, 'slash-menu');
+		}
 
-		item.run(editor, blockId);
+		item.run(editor, targetId);
+		editor.backend.stopCapturing();
 		return true;
 	};
 
 	const syncFromEditor = () => {
+		if (insertMode) return;
 		const sel = editor.selection;
 		if (editor.readonly || sel?.kind !== 'range' || !isCollapsed(sel)) {
 			dismissed = null;
@@ -579,6 +627,8 @@ export const createSlashMenuController = (
 		move,
 		choose,
 		close,
+		openInsert,
+		setQuery,
 		subscribe: (fn) => {
 			listeners.add(fn);
 			return () => listeners.delete(fn);
@@ -893,6 +943,17 @@ const buildDefaultBlockMenuItems = (
 		run: (ed, id) => duplicateBlock(ed, id) !== undefined
 	},
 	{
+		id: 'copyLink',
+		label: englishLabels.blockMenu.copyLink,
+		run: (_ed, id) => {
+			if (typeof location !== 'undefined' && typeof navigator !== 'undefined') {
+				const url = `${location.origin}${location.pathname}${location.search}#block-${id}`;
+				void navigator.clipboard?.writeText?.(url).catch(() => {});
+			}
+			return true;
+		}
+	},
+	{
 		id: 'moveUp',
 		label: englishLabels.blockMenu.moveUp,
 		disabled: !canMoveUp,
@@ -1009,6 +1070,7 @@ export const createBlockMenuController = (
 	const close = (reason: BlockMenuCloseReason = 'escape') => {
 		if (!isOpen) return;
 		const savedTrigger = triggerEl;
+		const savedBlockId = blockId;
 		isOpen = false;
 		blockId = null;
 		triggerEl = null;
@@ -1018,6 +1080,18 @@ export const createBlockMenuController = (
 		emit();
 
 		if (reason === 'blur') return;
+		if (
+			reason === 'action' &&
+			focusReturn === 'document' &&
+			savedBlockId &&
+			editor.doc.block(savedBlockId)
+		) {
+			const b = editor.doc.block(savedBlockId);
+			const role = b ? editor.roleOf(b.type) : undefined;
+			if (b && !role?.void && !role?.container) {
+				editor.setSelection(caret(savedBlockId, editor.doc.lengthOf(savedBlockId)));
+			}
+		}
 		if (focusReturn === 'trigger') {
 			if (savedTrigger && savedTrigger.isConnected !== false) {
 				savedTrigger.focus();
@@ -1048,6 +1122,12 @@ export const createBlockMenuController = (
 		submenu = null;
 		submenuIndex = 0;
 		selectedIndex = firstEnabledIndex(getRootItems());
+		if (focusReturn === 'document') {
+			const sel = editor.selection;
+			if (!(sel?.kind === 'blocks' && sel.ids.includes(targetId))) {
+				editor.setSelection({ kind: 'blocks', ids: [targetId] });
+			}
+		}
 		emit();
 		return true;
 	};

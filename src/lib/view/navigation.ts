@@ -229,7 +229,65 @@ export const stepHorizontal = (
 	return true;
 };
 
-/** Vertical boundary navigation: crosses block boundaries cleanly at block start/end or void blocks. */
+const enclosingColumn = (editor: Editor, id: BlockId): { col: BlockId; layout: BlockId } | null => {
+	let cur = editor.doc.parentOf(id);
+	while (cur !== null) {
+		if (editor.doc.block(cur)?.type === 'column') {
+			const layout = editor.doc.parentOf(cur);
+			if (layout && editor.doc.block(layout)?.type === 'columns') return { col: cur, layout };
+		}
+		cur = editor.doc.parentOf(cur);
+	}
+	return null;
+};
+
+const isDescendantOf = (editor: Editor, id: BlockId, ancestor: BlockId): boolean => {
+	let cur = editor.doc.parentOf(id);
+	while (cur !== null) {
+		if (cur === ancestor) return true;
+		cur = editor.doc.parentOf(cur);
+	}
+	return false;
+};
+
+const isOnVisualEdge = (
+	host: HTMLElement | undefined,
+	blockId: BlockId,
+	text: string,
+	offset: number,
+	dir: -1 | 1
+): boolean => {
+	const onHardEdge =
+		dir < 0 ? text.lastIndexOf('\n', offset - 1) === -1 : text.indexOf('\n', offset) === -1;
+	if (!onHardEdge) return false;
+	if (!host) return true;
+	const dom = host.ownerDocument.getSelection();
+	const contentEl = host.querySelector(
+		`[${BLOCK_ATTR}="${blockId.replace(/"/g, '\\"')}"] [data-edytor-content]`
+	) as HTMLElement | null;
+	if (!dom || dom.rangeCount === 0 || !contentEl) return true;
+	const cr = dom.getRangeAt(0).getBoundingClientRect();
+	const br = contentEl.getBoundingClientRect();
+	if (br.height <= 0 || cr.height <= 0) return true;
+	const lh = cr.height || 18;
+	if (br.height > lh * 1.6) {
+		if (dir < 0 && cr.top - br.top > lh * 0.9) return false;
+		if (dir > 0 && br.bottom - cr.bottom > lh * 0.9) return false;
+	}
+	return true;
+};
+
+const appendTrailingParagraph = (editor: Editor): boolean => {
+	if (editor.readonly) return false;
+	return !!editor.transact((tx) => {
+		const kids = tx.doc.children(null);
+		const [newId] = tx.insert(null, kids.length, [{ type: editor.defaultBlockType }]);
+		if (newId) tx.select(caret(newId, 0));
+		return true;
+	});
+};
+
+/** Vertical boundary navigation: crosses block boundaries cleanly at block start/end, exits columns/last-stops, or steps across void blocks. */
 export const stepVertical = (
 	editor: Editor,
 	dir: -1 | 1,
@@ -248,38 +306,74 @@ export const stepVertical = (
 	const idx = doc.indexOf(edge.block);
 	if (idx < 0) return false;
 
+	const text = doc.textOf(edge.block);
+	const onEdge = atBoundary || isOnVisualEdge(host, edge.block, text, edge.offset, dir);
+
+	// Inside a `column`: when at the vertical edge of the column's first/last block,
+	// leave the entire `columns` layout (instead of jumping sideways into the adjacent column).
+	const colCtx = enclosingColumn(editor, edge.block);
+	if (colCtx && onEdge) {
+		let nextInCol = idx + dir;
+		while (
+			nextInCol >= 0 &&
+			nextInCol < ord.length &&
+			(isContainer(editor, ord[nextInCol]!) || isHiddenInToggle(editor, ord[nextInCol]!))
+		) {
+			nextInCol += dir;
+		}
+		const staysInCol =
+			nextInCol >= 0 &&
+			nextInCol < ord.length &&
+			isDescendantOf(editor, ord[nextInCol]!, colCtx.col);
+		if (!staysInCol) {
+			// Skip past the entire `columns` layout in `dir`
+			let outIdx = idx + dir;
+			while (
+				outIdx >= 0 &&
+				outIdx < ord.length &&
+				(ord[outIdx] === colCtx.layout ||
+					isDescendantOf(editor, ord[outIdx]!, colCtx.layout) ||
+					isContainer(editor, ord[outIdx]!) ||
+					isHiddenInToggle(editor, ord[outIdx]!))
+			) {
+				outIdx += dir;
+			}
+			if (outIdx >= 0 && outIdx < ord.length) {
+				return crossBlock(editor, ord, outIdx - dir, dir, extend, sel.anchor);
+			}
+			if (dir > 0 && !extend) {
+				return appendTrailingParagraph(editor);
+			}
+			return false;
+		}
+	}
+
+	// Find next visible stop in `dir`
+	let adjIdx = idx + dir;
+	while (
+		adjIdx >= 0 &&
+		adjIdx < ord.length &&
+		(isContainer(editor, ord[adjIdx]!) || isHiddenInToggle(editor, ord[adjIdx]!))
+	) {
+		adjIdx += dir;
+	}
+
+	// ArrowDown at the document's last stop: if it is not a top-level default paragraph,
+	// create a trailing top-level paragraph (`nav.trailing.exit`).
+	if (dir > 0 && !extend && adjIdx >= ord.length && onEdge) {
+		const isTopDefault =
+			doc.parentOf(edge.block) === null && doc.block(edge.block)?.type === editor.defaultBlockType;
+		if (!isTopDefault) {
+			return appendTrailingParagraph(editor);
+		}
+		if (!atBoundary) return false;
+	}
+
 	if (!atBoundary) {
 		// From the first/last visual line of an editable block (when DOM geometry is available),
 		// step into an immediately adjacent void block (browsers skip contenteditable="false" voids).
-		if (!host) return false;
-		const text = doc.textOf(edge.block);
-		const onSoftEdge =
-			dir < 0
-				? text.lastIndexOf('\n', edge.offset - 1) === -1
-				: text.indexOf('\n', edge.offset) === -1;
-		if (!onSoftEdge) return false;
-		let adjIdx = idx + dir;
-		while (
-			adjIdx >= 0 &&
-			adjIdx < ord.length &&
-			(isContainer(editor, ord[adjIdx]!) || isHiddenInToggle(editor, ord[adjIdx]!))
-		) {
-			adjIdx += dir;
-		}
+		if (!host || !onEdge) return false;
 		if (adjIdx < 0 || adjIdx >= ord.length || !isVoid(editor, ord[adjIdx]!)) return false;
-		const dom = host.ownerDocument.getSelection();
-		const contentEl = host.querySelector(
-			`[${BLOCK_ATTR}="${edge.block.replace(/"/g, '\\"')}"] [data-edytor-content]`
-		) as HTMLElement | null;
-		if (!dom || dom.rangeCount === 0 || !contentEl) return false;
-		const cr = dom.getRangeAt(0).getBoundingClientRect();
-		const br = contentEl.getBoundingClientRect();
-		if (br.height <= 0 || cr.height <= 0) return false;
-		const lh = cr.height || 18;
-		if (br.height > lh * 1.6) {
-			if (dir < 0 && cr.top - br.top > lh * 0.9) return false;
-			if (dir > 0 && br.bottom - cr.bottom > lh * 0.9) return false;
-		}
 	}
 
 	const moved = crossBlock(editor, ord, idx, dir, extend, sel.anchor);

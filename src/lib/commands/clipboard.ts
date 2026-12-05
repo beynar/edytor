@@ -1,7 +1,42 @@
 import { nextId } from '../core/local.js';
 import { blocksInRange, caret, isCollapsed, orderedRange } from '../core/selection.js';
-import type { AtomRun, BlockRecord, BlockSpec, ContentRun, Editor, Marks } from '../core/types.js';
+import type {
+	AtomRun,
+	BlockId,
+	BlockRecord,
+	BlockSpec,
+	ContentRun,
+	Editor,
+	Marks
+} from '../core/types.js';
 import { deleteSelectionInTx, ensureCaretInTx, setMark } from './text.js';
+
+export const EDYTOR_FRAGMENT_MIME = 'application/x-edytor-fragment';
+
+type FilePasteHandler = (editor: Editor, files: readonly File[]) => boolean;
+const filePasteHandlers = new WeakMap<Editor, FilePasteHandler>();
+export const registerFilePasteHandler = (editor: Editor, fn: FilePasteHandler): void => {
+	filePasteHandlers.set(editor, fn);
+};
+
+type UrlPasteListener = (detail: { blockId: BlockId; url: string }) => void;
+const urlPasteListeners = new WeakMap<Editor, Set<UrlPasteListener>>();
+export const onUrlPaste = (editor: Editor, fn: UrlPasteListener): (() => void) => {
+	let set = urlPasteListeners.get(editor);
+	if (!set) {
+		set = new Set();
+		urlPasteListeners.set(editor, set);
+	}
+	set.add(fn);
+	return () => {
+		set?.delete(fn);
+	};
+};
+const emitUrlPaste = (editor: Editor, blockId: BlockId, url: string) => {
+	const set = urlPasteListeners.get(editor);
+	if (!set) return;
+	for (const fn of set) fn({ blockId, url });
+};
 
 const escapeHtml = (s: string): string =>
 	s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -58,6 +93,8 @@ const serializeBlockSlice = (
 				if (m?.italic) frag = `<em>${frag}</em>`;
 				if (m?.strike) frag = `<s>${frag}</s>`;
 				if (m?.underline) frag = `<u>${frag}</u>`;
+				if (m?.superscript) frag = `<sup>${frag}</sup>`;
+				if (m?.subscript) frag = `<sub>${frag}</sub>`;
 				if (m?.highlight) {
 					const hc =
 						typeof m.highlight === 'string' ? ` style="background:${escapeHtml(m.highlight)}"` : '';
@@ -84,21 +121,72 @@ const serializeBlockSlice = (
 	return { plain: pStr, html: hStr };
 };
 
-/** Serialize the current selection to plain text and HTML. */
-export const serializeSelection = (editor: Editor): { plain: string; html: string } | null => {
+const serializeBlockSubtree = (editor: Editor, id: BlockId): BlockSpec | null => {
+	const b = editor.doc.block(id);
+	if (!b) return null;
+	const kids = editor.doc
+		.children(id)
+		.map((cid) => serializeBlockSubtree(editor, cid))
+		.filter((x): x is BlockSpec => x !== null);
+	return {
+		type: b.type,
+		...(Object.keys(b.data).length ? { data: { ...b.data } } : {}),
+		...(b.runs.length ? { runs: b.runs.map((r) => ({ ...r })) } : {}),
+		...(kids.length ? { children: kids } : {})
+	};
+};
+
+const cloneSpecWithFreshIds = (editor: Editor, spec: BlockSpec): BlockSpec => {
+	const type = editor.blocks.has(spec.type) ? spec.type : editor.defaultBlockType;
+	const runs = spec.runs?.map((r) =>
+		'atom' in r ? { ...r, id: nextId('a'), data: r.data ? { ...r.data } : {} } : { ...r }
+	);
+	const children = spec.children?.map((c) => cloneSpecWithFreshIds(editor, c));
+	return {
+		id: nextId('b'),
+		type,
+		...(type === spec.type && spec.data ? { data: { ...spec.data } } : {}),
+		...(runs?.length ? { runs } : {}),
+		...(children?.length ? { children } : {})
+	};
+};
+
+/** Serialize the current selection to plain text, HTML, and lossless Edytor JSON fragment. */
+export const serializeSelection = (
+	editor: Editor
+): { plain: string; html: string; fragment?: string } | null => {
 	const sel = editor.selection;
 	if (!sel) return null;
 	if (sel.kind === 'blocks') {
 		const plains: string[] = [];
 		const htmls: string[] = [];
+		const specs: BlockSpec[] = [];
+		const idSet = new Set(sel.ids);
 		for (const id of sel.ids) {
+			// Skip descendants whose ancestor is already in the selection
+			let cur = editor.doc.parentOf(id);
+			let covered = false;
+			while (cur) {
+				if (idSet.has(cur)) {
+					covered = true;
+					break;
+				}
+				cur = editor.doc.parentOf(cur);
+			}
+			if (covered) continue;
 			const b = editor.doc.block(id);
 			if (!b) continue;
 			const s = serializeBlockSlice(b, 0, editor.doc.lengthOf(id));
 			plains.push(s.plain);
 			htmls.push(wrapBlockHtml(b, s.html));
+			const spec = serializeBlockSubtree(editor, id);
+			if (spec) specs.push(spec);
 		}
-		return { plain: plains.join('\n'), html: htmls.join('') };
+		return {
+			plain: plains.join('\n'),
+			html: htmls.join(''),
+			fragment: specs.length ? JSON.stringify(specs) : undefined
+		};
 	}
 	const r = orderedRange(editor.doc, sel);
 	if (!r) return null;
@@ -247,6 +335,8 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 		else if (tag === 'code' && !inPre) next.code = true;
 		else if (tag === 's' || tag === 'del' || tag === 'strike') next.strike = true;
 		else if (tag === 'u') next.underline = true;
+		else if (tag === 'sup') next.superscript = true;
+		else if (tag === 'sub') next.subscript = true;
 		else if (tag === 'mark') {
 			const style = el.getAttribute('style') ?? '';
 			const bg =
@@ -272,40 +362,217 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 
 const URL_RE = /^https?:\/\/\S+$/i;
 
-/** Paste plain text or HTML from a DataTransfer into the editor. */
-export const pasteDataTransfer = (editor: Editor, dt: DataTransfer): boolean => {
-	const html = dt.getData('text/html');
-	const plain = dt.getData('text/plain');
+const parseInlineMarkdown = (text: string): ContentRun[] => {
+	const runs: ContentRun[] = [];
+	const re =
+		/(\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|~~([^~]+)~~|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
+	let last = 0;
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(text))) {
+		if (m.index > last) runs.push({ text: text.slice(last, m.index) });
+		if (m[2] !== undefined) runs.push({ text: m[2], marks: { bold: true } });
+		else if (m[3] !== undefined) runs.push({ text: m[3], marks: { italic: true } });
+		else if (m[4] !== undefined) runs.push({ text: m[4], marks: { code: true } });
+		else if (m[5] !== undefined) runs.push({ text: m[5], marks: { strike: true } });
+		else if (m[6] !== undefined && m[7] !== undefined)
+			runs.push({ text: m[6], marks: { link: m[7] } });
+		last = m.index + m[0].length;
+	}
+	if (last < text.length) runs.push({ text: text.slice(last) });
+	return runs;
+};
+
+const parseMarkdownToBlocks = (plain: string, defaultType: string): BlockSpec[] | null => {
+	const lines = plain.replace(/\r\n?/g, '\n').split('\n');
+	// Only treat as Markdown if at least one block-level or inline-level syntax is present
+	const hasMd = lines.some((l) =>
+		/^(#{1,3}\s|[-*]\s|\d+\.\s|>\s|\[[ xX]\]\s|---|```)|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|~~[^~]+~~|\[[^\]]+\]\(https?:\/\//.test(
+			l
+		)
+	);
+	if (!hasMd) return null;
+	const out: BlockSpec[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i]!;
+		const fence = line.match(/^```([a-zA-Z0-9_-]*)\s*$/);
+		if (fence) {
+			const codeLines: string[] = [];
+			i++;
+			while (i < lines.length && !/^```\s*$/.test(lines[i]!)) {
+				codeLines.push(lines[i]!);
+				i++;
+			}
+			const codeText = codeLines.join('\n');
+			out.push({
+				type: 'code',
+				data: { language: fence[1] ?? '' },
+				runs: codeText ? [{ text: codeText }] : []
+			});
+			continue;
+		}
+		if (/^---+\s*$/.test(line)) {
+			out.push({ type: 'divider' });
+			continue;
+		}
+		const h = line.match(/^(#{1,3})\s+(.*)$/);
+		if (h) {
+			out.push({
+				type: 'heading',
+				data: { level: h[1]!.length },
+				runs: h[2] ? parseInlineMarkdown(h[2]) : []
+			});
+			continue;
+		}
+		const todo = line.match(/^[-*]?\s*\[([ xX])\]\s+(.*)$/);
+		if (todo) {
+			out.push({
+				type: 'todo',
+				data: { checked: todo[1]!.toLowerCase() === 'x' },
+				runs: todo[2] ? parseInlineMarkdown(todo[2]) : []
+			});
+			continue;
+		}
+		const ul = line.match(/^[-*]\s+(.*)$/);
+		if (ul) {
+			out.push({ type: 'bullet', runs: ul[1] ? parseInlineMarkdown(ul[1]) : [] });
+			continue;
+		}
+		const ol = line.match(/^\d+\.\s+(.*)$/);
+		if (ol) {
+			out.push({ type: 'ordered', runs: ol[1] ? parseInlineMarkdown(ol[1]) : [] });
+			continue;
+		}
+		const q = line.match(/^>\s+(.*)$/);
+		if (q) {
+			out.push({ type: 'quote', runs: q[1] ? parseInlineMarkdown(q[1]) : [] });
+			continue;
+		}
+		out.push({
+			type: defaultType,
+			runs: line ? parseInlineMarkdown(line) : []
+		});
+	}
+	return out;
+};
+
+/** Paste plain text, HTML, lossless Edytor fragments, URLs, or files from a DataTransfer. */
+export const pasteDataTransfer = (
+	editor: Editor,
+	dt: DataTransfer,
+	opts?: { plainOnly?: boolean }
+): boolean => {
+	const plainOnly = Boolean(opts?.plainOnly);
+
+	// 1. Pasted files (images, PDFs, etc.)
+	if (!plainOnly && dt.files && dt.files.length > 0) {
+		const handler = filePasteHandlers.get(editor);
+		if (handler && handler(editor, [...dt.files])) return true;
+	}
+
+	// 2. Lossless internal Edytor fragment (preserves nested subtrees & block data)
+	if (!plainOnly) {
+		const rawFrag = dt.getData(EDYTOR_FRAGMENT_MIME);
+		if (rawFrag) {
+			try {
+				const parsedFrag = JSON.parse(rawFrag);
+				if (Array.isArray(parsedFrag) && parsedFrag.length > 0) {
+					const specs = parsedFrag.map((s) => cloneSpecWithFreshIds(editor, s as BlockSpec));
+					return !!editor.transact((tx) => {
+						const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
+						const pos = tx.doc.positionOf(at.block);
+						const blk = tx.doc.block(at.block);
+						const isEmptyDefault =
+							blk?.type === editor.defaultBlockType &&
+							tx.doc.lengthOf(at.block) === 0 &&
+							tx.doc.children(at.block).length === 0;
+						const parent = pos ? pos.parent : null;
+						const idx = pos ? pos.index + (isEmptyDefault ? 0 : 1) : tx.doc.children(null).length;
+						const inserted = tx.insert(parent, idx, specs);
+						if (isEmptyDefault) tx.remove([at.block], false);
+						const lastId = inserted.at(-1);
+						if (lastId) {
+							const role = editor.roleOf(tx.doc.block(lastId)?.type ?? '');
+							tx.select(
+								role?.void || role?.container
+									? { kind: 'blocks', ids: [lastId] }
+									: caret(lastId, tx.doc.lengthOf(lastId))
+							);
+						}
+						return true;
+					});
+				}
+			} catch {
+				// Fall through to HTML/plain paste
+			}
+		}
+	}
+
+	const html = plainOnly ? '' : dt.getData('text/html');
+	const uriList = dt.getData('text/uri-list');
+	const rawPlain = dt.getData('text/plain');
+	const plain =
+		rawPlain ||
+		uriList
+			?.split(/\r?\n/)
+			.find((l) => l.trim() && !l.trim().startsWith('#'))
+			?.trim() ||
+		'';
 	const trimmedPlain = plain.trim();
 
-	// Pasting a bare URL over a non-collapsed range selection turns the selection into a link.
+	// 3. Bare URL paste: turn non-collapsed selection into link, OR insert linked text (+ open UrlPasteMenu on empty paragraph)
 	const sel = editor.selection;
-	if (
+	const isPlainUrl =
+		!plainOnly &&
 		URL_RE.test(trimmedPlain) &&
-		sel?.kind === 'range' &&
-		!isCollapsed(sel) &&
-		(!html || html.replace(/<[^>]+>/g, '').trim() === trimmedPlain)
-	) {
+		(!html || html.replace(/<[^>]+>/g, '').trim() === trimmedPlain);
+
+	if (isPlainUrl && sel?.kind === 'range') {
 		const r = orderedRange(editor.doc, sel);
 		const blk = r ? editor.doc.block(r.start.block) : undefined;
 		if (blk && blk.type !== 'code') {
-			return setMark(editor, 'link', trimmedPlain);
+			if (!isCollapsed(sel)) {
+				return setMark(editor, 'link', trimmedPlain);
+			}
+			const wasEmptyDefault =
+				blk.type === editor.defaultBlockType &&
+				editor.doc.lengthOf(blk.id) === 0 &&
+				editor.doc.children(blk.id).length === 0;
+			let targetBlockId: BlockId | null = null;
+			const ok = !!editor.transact((tx) => {
+				const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
+				targetBlockId = at.block;
+				tx.splice(at.block, at.offset, 0, trimmedPlain, { link: trimmedPlain });
+				tx.select(caret(at.block, at.offset + trimmedPlain.length, {}));
+				return true;
+			});
+			if (ok && wasEmptyDefault && targetBlockId) {
+				emitUrlPaste(editor, targetBlockId, trimmedPlain);
+			}
+			return ok;
 		}
 	}
 
 	const parsed = html ? parseHtmlToBlocks(html, editor.defaultBlockType) : [];
+	const activeBlk = sel?.kind === 'range' ? editor.doc.block(sel.anchor.block) : undefined;
+	const inCode = activeBlk?.type === 'code';
+	const mdParsed =
+		!parsed.length && !plainOnly && !inCode && plain
+			? parseMarkdownToBlocks(plain, editor.defaultBlockType)
+			: null;
 	const rawLines: BlockSpec[] =
 		parsed.length > 0
 			? parsed
-			: plain
-				? plain
-						.replace(/\r\n?/g, '\n')
-						.split('\n')
-						.map((text) => ({
-							type: editor.defaultBlockType,
-							runs: text ? [{ text }] : []
-						}))
-				: [];
+			: mdParsed && mdParsed.length > 0
+				? mdParsed
+				: plain
+					? plain
+							.replace(/\r\n?/g, '\n')
+							.split('\n')
+							.map((text) => ({
+								type: editor.defaultBlockType,
+								runs: text ? [{ text }] : []
+							}))
+					: [];
 	const lines: BlockSpec[] = rawLines.map((spec) =>
 		editor.blocks.has(spec.type)
 			? spec

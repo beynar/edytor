@@ -406,10 +406,34 @@
 	> summary::before {
 	transform: rotate(0deg);
 }
+/* Default nest indent even without a theme wrapper. */
+[data-edytor] [data-edytor-children] {
+	padding-inline-start: var(--edytor-nest-indent, 24px);
+}
+[data-edytor] [data-edytor-type='toggle'] > [data-edytor-children],
+[data-edytor] [data-edytor-type='callout'] > [data-edytor-children],
+[data-edytor] [data-edytor-columns] > [data-edytor-children],
+[data-edytor] [data-edytor-column] > [data-edytor-children],
+[data-edytor] [data-edytor-table] > [data-edytor-children],
+[data-edytor] [data-edytor-table-row] > [data-edytor-children] {
+	padding-inline-start: 0;
+}
+.edytor-notion [data-edytor-empty-body] {
+	grid-column: 2;
+	padding: 4px 2px;
+	font-size: 0.9em;
+	color: var(--notion-placeholder);
+	cursor: text;
+	user-select: none;
+}
+.edytor-notion [data-edytor-empty-body][hidden] {
+	display: none;
+}
+/* Toggle children already sit in grid column 2 (indented by 24px + 2px column-gap); do NOT double-indent. */
 .edytor-notion
 	:is([data-edytor-type='toggle'], [data-edytor-type='toggle-heading'])
 	> [data-edytor-children] {
-	padding-inline-start: calc(var(--edytor-nest-indent) + 2px);
+	padding-inline-start: 0;
 }
 /* A toggle heading's caret is centred on its first line. */
 .edytor-notion [data-edytor-type='toggle-heading'] > summary:has(> h1)::before {
@@ -548,10 +572,61 @@
 .edytor-notion [data-edytor-type='image'] figure[data-align='right'] {
 	align-items: flex-end;
 }
+.edytor-notion [data-edytor-image] > .v9-image-media {
+	position: relative;
+	display: inline-block;
+	max-width: 100%;
+}
 .edytor-notion [data-edytor-image] img {
 	display: block;
 	max-width: 100%;
+	height: auto;
 	border-radius: 4px;
+}
+.edytor-notion [data-edytor-image] > .v9-image-media > [data-edytor-image-resize] {
+	position: absolute;
+	top: 50%;
+	transform: translateY(-50%);
+	width: 14px;
+	height: 48px;
+	max-height: 60%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	cursor: ew-resize;
+	opacity: 0;
+	transition: opacity 120ms ease;
+	z-index: 3;
+	user-select: none;
+}
+.edytor-notion [data-edytor-image] > .v9-image-media > [data-edytor-image-resize]::after {
+	content: '';
+	width: 5px;
+	height: 100%;
+	border-radius: 20px;
+	background: var(--edytor-image-handle-color, rgba(15, 15, 15, 0.6));
+	box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.9);
+}
+.edytor-notion [data-edytor-image] > .v9-image-media > [data-edytor-image-resize='left'] {
+	left: 6px;
+}
+.edytor-notion [data-edytor-image] > .v9-image-media > [data-edytor-image-resize='right'] {
+	right: 6px;
+}
+.edytor-notion [data-edytor-image]:hover > .v9-image-media > [data-edytor-image-resize],
+.edytor-notion
+	[data-edytor-image][data-resizing='true']
+	> .v9-image-media
+	> [data-edytor-image-resize],
+.edytor-notion
+	[data-edytor-block][data-edytor-selected]
+	[data-edytor-image]
+	> .v9-image-media
+	> [data-edytor-image-resize] {
+	opacity: 1;
+}
+.edytor-notion [data-edytor-image][data-uploading='true'] > .v9-image-media > img {
+	opacity: 0.65;
 }
 .edytor-notion [data-edytor-image-empty] {
 	display: flex;
@@ -842,9 +917,46 @@
 	--edytor-table-border-color: var(--edytor-table-border, rgb(233, 233, 231));
 	margin: 6px 0;
 	padding-inline: 0;
-	overflow-x: auto;
+	max-width: 100%;
 }
-.edytor-notion [data-edytor-table] > [data-edytor-table-grid] {
+.edytor-notion .v9-table-scroll {
+	position: relative;
+	overflow-x: auto;
+	max-width: 100%;
+}
+.edytor-notion .v9-table-resize-layer {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	z-index: 4;
+}
+.edytor-notion .v9-table-resize-layer[hidden] {
+	display: none;
+}
+.edytor-notion [data-edytor-table-resize] {
+	position: absolute;
+	top: 0;
+	width: 10px;
+	transform: translateX(-50%);
+	cursor: col-resize;
+	pointer-events: auto;
+	display: flex;
+	justify-content: center;
+}
+.edytor-notion [data-edytor-table-resize]::after {
+	content: '';
+	width: 3px;
+	height: 100%;
+	border-radius: 2px;
+	background: var(--edytor-table-resize-color, rgba(35, 131, 226, 0.55));
+	opacity: 0;
+	transition: opacity 80ms ease;
+}
+.edytor-notion [data-edytor-table-resize]:hover::after,
+.edytor-notion [data-edytor-table-resize][data-dragging='true']::after {
+	opacity: 1;
+}
+.edytor-notion [data-edytor-table] [data-edytor-table-grid] {
 	display: table;
 	width: 100%;
 	table-layout: fixed;
@@ -876,7 +988,7 @@
 .edytor-notion [data-edytor-table-cell][data-edytor-table-header='true'],
 .edytor-notion
 	[data-edytor-table][data-edytor-table-header-row='true']
-	> [data-edytor-table-grid]
+	[data-edytor-table-grid]
 	> [data-edytor-table-row]:first-child
 	[data-edytor-table-cell] {
 	background: var(--edytor-table-header-background, rgb(247, 246, 243));
@@ -911,6 +1023,15 @@
 	background: rgba(250, 204, 21, 0.32);
 	border-bottom: 2px solid rgba(234, 179, 8, 0.75);
 	border-radius: 2px;
+	cursor: pointer;
+}
+.edytor-notion .v9-comment[data-active='true'] {
+	background: rgba(250, 204, 21, 0.52);
+}
+.edytor-notion .v9-comment[data-resolved='true'] {
+	background: transparent;
+	border-bottom: none;
+	cursor: inherit;
 }
 .edytor-notion .v9-suggestion-insert {
 	text-decoration: none;
@@ -935,9 +1056,28 @@
 }
 
 /* ── Placeholder, selection, focus ──────────────────────────────────── */
-.edytor-notion [data-edytor-text][data-placeholder]::before {
+.edytor-notion [data-edytor-content][data-placeholder],
+.edytor-notion [data-edytor-empty][data-placeholder] {
+	position: relative;
+}
+.edytor-notion [data-edytor-content][data-placeholder]::before,
+.edytor-notion [data-edytor-empty][data-placeholder]::before {
+	content: attr(data-placeholder);
+	position: absolute;
+	left: 0;
+	top: 0;
+	pointer-events: none;
 	color: var(--notion-placeholder);
 	opacity: 1;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 100%;
+}
+.edytor-notion [data-edytor-atom][data-selected='true'] {
+	outline: 2px solid var(--notion-accent, #2383e2);
+	outline-offset: 1px;
+	border-radius: 4px;
 }
 .edytor-notion [data-edytor-selected] {
 	background: var(--notion-block-selection);
@@ -956,9 +1096,57 @@
    at the column's edge (Notion's), its handles stand in the gap before it. */
 .edytor-notion [data-edytor-block][data-edytor-columns] > [data-edytor-children] {
 	display: flex;
-	gap: 24px;
+	gap: 46px;
 	align-items: flex-start;
 	padding-inline-start: 0;
+}
+.edytor-notion
+	[data-edytor-block][data-edytor-columns][data-narrow='true']
+	> [data-edytor-children] {
+	flex-direction: column;
+	gap: 12px;
+}
+.edytor-notion [data-edytor-block][data-edytor-columns][data-narrow='true'] [data-edytor-column] {
+	flex: 1 1 auto !important;
+	width: 100%;
+}
+.edytor-notion .v9-column-resize-layer {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	z-index: 4;
+}
+.edytor-notion .v9-column-resize-layer[hidden] {
+	display: none;
+}
+.edytor-notion [data-edytor-column-resize] {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	width: 16px;
+	transform: translateX(-50%);
+	cursor: col-resize;
+	pointer-events: auto;
+	display: flex;
+	justify-content: center;
+	outline: none;
+}
+.edytor-notion [data-edytor-column-resize]::after {
+	content: '';
+	width: 3px;
+	height: 100%;
+	border-radius: 2px;
+	background: var(--edytor-columns-resize-color, rgba(55, 53, 47, 0.16));
+	opacity: 0;
+	transition: opacity 80ms ease;
+}
+.edytor-notion [data-edytor-column-resize]:hover::after {
+	opacity: 1;
+}
+.edytor-notion [data-edytor-column-resize][data-dragging='true']::after,
+.edytor-notion [data-edytor-column-resize]:focus-visible::after {
+	opacity: 1;
+	background: var(--edytor-column-resize-color, rgba(35, 131, 226, 0.55));
 }
 .edytor-notion [data-edytor-block][data-edytor-column]:not([data-edytor-table-cell]) {
 	flex: 1 1 0;

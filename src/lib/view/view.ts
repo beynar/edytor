@@ -80,7 +80,6 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	host.setAttribute('role', 'textbox');
 	host.setAttribute('aria-multiline', 'true');
 	host.setAttribute('data-edytor', '');
-	if (!host.style.whiteSpace) host.style.whiteSpace = 'pre-wrap';
 
 	const renderer = createRenderer(editor, host);
 	renderer.renderAll();

@@ -251,6 +251,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			el.contentEditable = 'false';
 			contentEl.contentEditable = editor.readonly ? 'false' : 'true';
 		}
+		if (shouldRenderContent(def)) contentEl.style.whiteSpace = 'pre-wrap';
 		if (def?.class) contentEl.className = def.class;
 		if (def?.attrs) applyAttrs(contentEl, def.attrs(block));
 

@@ -697,7 +697,7 @@ declare const deleteForward: (editor: Editor, unit?: "char" | "word") => boolean
 Delete an arbitrary single- or multi-block range inside a transaction, returning the landing point.
 
 ```ts
-declare const deleteRangeInTx: (tx: Tx, start: Point, end: Point) => Point;
+declare const deleteRangeInTx: (tx: Tx, start: Point, end: Point, editor?: Editor) => Point;
 ```
 
 ## deleteSelectionInTx
@@ -1447,7 +1447,7 @@ declare const parseCommentIds: (value: unknown) => string[];
 
 ## parseHtmlToBlocks
 
-Parse pasted HTML into simple BlockSpecs with inline marks.
+Parse pasted HTML into simple BlockSpecs with inline marks and inline atoms.
 
 ```ts
 declare const parseHtmlToBlocks: (html: string, defaultType?: string) => BlockSpec[];
@@ -1744,7 +1744,7 @@ declare const stepHorizontal: (editor: Editor, host: HTMLElement, dir: -1 | 1, e
 Vertical boundary navigation: crosses block boundaries cleanly at block start/end or void blocks.
 
 ```ts
-declare const stepVertical: (editor: Editor, dir: -1 | 1, extend: boolean) => boolean;
+declare const stepVertical: (editor: Editor, dir: -1 | 1, extend: boolean, host?: HTMLElement) => boolean;
 ```
 
 ## Suggestion

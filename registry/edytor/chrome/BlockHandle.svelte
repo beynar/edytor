@@ -42,22 +42,34 @@
 	} = $props();
 
 	let ctrlState = $state<BlockHandlesState>(untrack(() => controller.state));
+	let docRev = $state(0);
 	const labels = $derived(words.blockHandles);
 
 	$effect(() => {
 		ctrlState = controller.state;
-		return controller.subscribe((next) => {
+		const offCtrl = controller.subscribe((next) => {
 			ctrlState = next;
 		});
+		const offDoc = editor.onChange(() => {
+			docRev++;
+		});
+		return () => {
+			offCtrl();
+			offDoc();
+		};
 	});
 
 	const isReadonly = $derived(readonly || editor.readonly);
 	const activeBlockId = $derived(pinnedBlockId ?? ctrlState.blockId);
 	const blockLabel = $derived(
-		(activeBlockId ? editor.doc.block(activeBlockId)?.type : null) ?? ctrlState.blockType ?? 'block'
+		(void docRev,
+		(activeBlockId ? editor.doc.block(activeBlockId)?.type : null) ??
+			ctrlState.blockType ??
+			'block')
 	);
 
 	const blockElement = $derived.by(() => {
+		void docRev;
 		const id = activeBlockId;
 		if (!id || typeof document === 'undefined') return null;
 		const root = host ?? document;
@@ -97,7 +109,7 @@
 		return r.top + Math.min(r.height, 28) / 2;
 	};
 
-	/** Place handle strictly in the left gutter, vertically centered on the block's first line. */
+	/** Place handle strictly in the left gutter (or column gap), vertically centered on the block's first line. */
 	const placeBeside =
 		(getTarget: () => HTMLElement | null): Attachment<HTMLElement> =>
 		(node) => {
@@ -106,10 +118,28 @@
 			node.style.position = 'fixed';
 			const update = () => {
 				const r = target.getBoundingClientRect();
-				const hw = node.offsetWidth || 42;
+				const col = target.closest('[data-edytor-column]') as HTMLElement | null;
+				const prevCol = col?.previousElementSibling as HTMLElement | null;
+				const overGap = !!col && !!prevCol && prevCol.hasAttribute('data-edytor-column');
+				if (overGap) node.setAttribute('data-over-gap', 'true');
+				else node.removeAttribute('data-over-gap');
+
+				const hw = node.offsetWidth || (overGap ? 18 : 42);
 				const hh = node.offsetHeight || 24;
 				const top = firstRowCenter(target) - hh / 2;
-				const left = r.left - hw - 4;
+				let left: number;
+				if (overGap && prevCol) {
+					const pr = prevCol.getBoundingClientRect();
+					const gapLeft = pr.right;
+					const gapWidth = Math.max(hw, r.left - gapLeft);
+					left = gapLeft + Math.max(0, (gapWidth - hw) / 2);
+				} else {
+					const callout = target.parentElement?.closest(
+						'[data-edytor-type="callout"]'
+					) as HTMLElement | null;
+					const anchorLeft = callout ? callout.getBoundingClientRect().left : r.left;
+					left = anchorLeft - hw - 4;
+				}
 				node.style.left = `${left}px`;
 				node.style.top = `${top}px`;
 			};
@@ -196,7 +226,7 @@
 	}
 
 	:global([data-edytor-block-handle-host][data-over-gap='true']) :global(.edytor-block-add) {
-		width: 18px;
+		display: none;
 	}
 
 	:global(.edytor-block-handle[data-draggable='true']) {

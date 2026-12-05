@@ -22,16 +22,29 @@
 
 	let ctrlState = $state<BlockMenuState>(untrack(() => controller.state));
 	let query = $state('');
+	let filteredIndex = $state(0);
 	let frameNode = $state<HTMLElement>();
 	let menuNode = $state<HTMLElement>();
 
 	$effect(() => {
 		ctrlState = controller.state;
 		return controller.subscribe((next) => {
-			if (next.isOpen && !ctrlState.isOpen) query = '';
-			if (!next.isOpen) query = '';
+			if (next.isOpen && !ctrlState.isOpen) {
+				query = '';
+				filteredIndex = 0;
+			}
+			if (!next.isOpen) {
+				query = '';
+				filteredIndex = 0;
+			}
 			ctrlState = next;
 		});
+	});
+
+	$effect(() => {
+		if (!ctrlState.isOpen || !menuNode) return;
+		const input = menuNode.querySelector('input') as HTMLInputElement | null;
+		input?.focus({ preventScroll: true });
 	});
 
 	$effect(() => {
@@ -52,11 +65,23 @@
 			}
 			controller.close('blur');
 		};
+		const onDocKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== 'Escape') return;
+			if (frameNode && event.target instanceof Node && frameNode.contains(event.target)) return;
+			event.preventDefault();
+			if (ctrlState.submenu) controller.closeSubmenu();
+			else controller.close('escape');
+		};
 		document.addEventListener('pointerdown', onPointerDown, true);
-		return () => document.removeEventListener('pointerdown', onPointerDown, true);
+		document.addEventListener('keydown', onDocKeyDown, true);
+		return () => {
+			document.removeEventListener('pointerdown', onPointerDown, true);
+			document.removeEventListener('keydown', onDocKeyDown, true);
+		};
 	});
 
 	const labels = $derived(words.blockMenu);
+	const hasQuery = $derived(query.trim().length > 0);
 
 	const filteredItems = $derived.by(() => {
 		const needle = query.trim().toLowerCase();
@@ -73,38 +98,113 @@
 		return flat;
 	});
 
-	const swatchOf = (item: BlockMenuItem): string | undefined => {
-		if (!item.id.startsWith('color:')) return undefined;
-		const name = item.id.slice('color:'.length);
-		if (name === 'default') return undefined;
-		const entry = PALETTE.find((p) => p.name.toLowerCase() === name);
-		return `var(--edytor-color-${name}, ${entry?.text ?? 'currentColor'})`;
+	$effect(() => {
+		void query;
+		const first = filteredItems.findIndex((item) => !item.disabled);
+		filteredIndex = first >= 0 ? first : 0;
+	});
+
+	const stepFiltered = (delta: 1 | -1) => {
+		const len = filteredItems.length;
+		if (!len) return;
+		for (let i = 1; i <= len; i++) {
+			const idx = (((filteredIndex + delta * i) % len) + len) % len;
+			if (!filteredItems[idx]?.disabled) {
+				filteredIndex = idx;
+				return;
+			}
+		}
 	};
 
-	const isColorItem = (item: BlockMenuItem) => item.id.startsWith('color:');
+	const onFrameKeyDown = (e: KeyboardEvent) => {
+		if (hasQuery) {
+			if (e.key === 'ArrowDown') {
+				e.preventDefault();
+				stepFiltered(1);
+				return;
+			}
+			if (e.key === 'ArrowUp') {
+				e.preventDefault();
+				stepFiltered(-1);
+				return;
+			}
+			if (e.key === 'Enter') {
+				e.preventDefault();
+				const item = filteredItems[filteredIndex];
+				if (item && !item.disabled) {
+					if (item.submenu && !item.run) {
+						query = '';
+						controller.openSubmenu(item.submenu);
+					} else {
+						controller.activate(item.id);
+					}
+				}
+				return;
+			}
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				controller.close('escape');
+				return;
+			}
+			return;
+		}
+		controller.handleKeyDown(e);
+	};
+
+	const swatchOf = (item: BlockMenuItem): string | undefined => {
+		if (item.id.startsWith('color:')) {
+			const name = item.id.slice('color:'.length);
+			if (name === 'default') return undefined;
+			const entry = PALETTE.find((p) => p.name.toLowerCase() === name);
+			return `var(--edytor-color-${name}, ${entry?.text ?? 'currentColor'})`;
+		}
+		if (item.id.startsWith('bg:')) {
+			const name = item.id.slice('bg:'.length);
+			if (name === 'default') return undefined;
+			const entry = PALETTE.find((p) => p.name.toLowerCase() === name);
+			return `var(--edytor-background-${name}, ${entry?.background ?? 'transparent'})`;
+		}
+		return undefined;
+	};
+
+	const isTextColorItem = (item: BlockMenuItem) => item.id.startsWith('color:');
+	const isBgColorItem = (item: BlockMenuItem) => item.id.startsWith('bg:');
+	const isColorItem = (item: BlockMenuItem) => isTextColorItem(item) || isBgColorItem(item);
+
+	const colorTextItems = $derived(ctrlState.submenuItems.filter(isTextColorItem));
+	const colorBgItems = $derived(ctrlState.submenuItems.filter(isBgColorItem));
 </script>
 
-{#snippet list(items: readonly BlockMenuItem[], flyout: boolean)}
+{#snippet list(items: readonly BlockMenuItem[], flyout: boolean, offset = 0)}
 	{#each items as item, index (item.id)}
-		{#if !flyout && !query && (item.id === 'delete' || item.id === 'duplicate')}
+		{@const realIndex = offset + index}
+		{#if !flyout && !hasQuery && (item.id === 'delete' || item.id === 'duplicate')}
 			<Separator class="block-menu-divider -mx-1 my-1 w-auto" />
 		{/if}
 		<button
 			type="button"
 			role="menuitem"
-			class={isColorItem(item)
-				? 'block-menu-row block-menu-color'
-				: item.danger
-					? 'block-menu-row danger'
-					: 'block-menu-row'}
+			class={isBgColorItem(item)
+				? 'block-menu-row block-menu-color block-menu-bg'
+				: isTextColorItem(item)
+					? 'block-menu-row block-menu-color'
+					: item.danger
+						? 'block-menu-row danger'
+						: 'block-menu-row'}
 			disabled={item.disabled}
-			data-selected={(flyout ? ctrlState.submenuIndex : ctrlState.selectedIndex) === index}
+			data-selected={(flyout
+				? ctrlState.submenuIndex
+				: hasQuery
+					? filteredIndex
+					: ctrlState.selectedIndex) === realIndex}
 			data-submenu={item.submenu ? 'true' : undefined}
 			data-testid={`block-menu-${item.id}`}
 			style:--block-menu-icon={isColorItem(item) ? undefined : iconOf(item.id)}
 			style:--block-menu-swatch={swatchOf(item)}
 			onmouseenter={() => {
-				if (!flyout) {
+				if (hasQuery) {
+					filteredIndex = realIndex;
+				} else if (!flyout) {
 					if (item.submenu) controller.openSubmenu(item.submenu);
 					else controller.closeSubmenu();
 				}
@@ -119,11 +219,7 @@
 
 {#if ctrlState.isOpen}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div
-		class="block-menu-frame"
-		bind:this={frameNode}
-		onkeydown={(e) => controller.handleKeyDown(e)}
-	>
+	<div class="block-menu-frame" bind:this={frameNode} onkeydown={onFrameKeyDown}>
 		<div
 			class={cn('block-menu', surface)}
 			data-testid="block-menu"
@@ -141,7 +237,7 @@
 				/>
 			</div>
 			<div class="block-menu-rows" role="menu" aria-label={labels.menu}>
-				{#if !query}
+				{#if !hasQuery}
 					<div class="block-menu-heading" role="presentation">{labels.block}</div>
 				{/if}
 				{@render list(filteredItems, false)}
@@ -150,7 +246,7 @@
 				{/if}
 			</div>
 		</div>
-		{#if ctrlState.submenu && !query}
+		{#if ctrlState.submenu && !hasQuery}
 			<div
 				class={cn('block-menu block-menu-flyout', surface)}
 				role="menu"
@@ -162,10 +258,17 @@
 				})}
 			>
 				<div class="block-menu-rows" role="presentation">
-					<div class="block-menu-heading" role="presentation">
-						{ctrlState.submenu === 'color' ? labels.textColor : labels.turnInto}
-					</div>
-					{@render list(ctrlState.submenuItems, true)}
+					{#if ctrlState.submenu === 'color'}
+						<div class="block-menu-heading" role="presentation">{labels.textColor}</div>
+						{@render list(colorTextItems, true, 0)}
+						{#if colorBgItems.length}
+							<div class="block-menu-heading" role="presentation">{labels.backgroundColor}</div>
+							{@render list(colorBgItems, true, colorTextItems.length)}
+						{/if}
+					{:else}
+						<div class="block-menu-heading" role="presentation">{labels.turnInto}</div>
+						{@render list(ctrlState.submenuItems, true)}
+					{/if}
 				</div>
 			</div>
 		{/if}
@@ -286,6 +389,10 @@
 		color: var(--block-menu-swatch, var(--popover-foreground));
 		font-size: 13px;
 		font-weight: 500;
+	}
+	.block-menu-bg::before {
+		background: var(--block-menu-swatch, transparent);
+		color: var(--popover-foreground);
 	}
 	.block-menu-empty {
 		padding: 6px 8px;

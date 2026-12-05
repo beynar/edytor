@@ -388,29 +388,94 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			'mod+alt+0': (ed) => setSelectionParagraph(ed),
 			tab: (ed) => {
 				const sel = ed.selection;
-				if (sel?.kind !== 'range') return false;
-				const blk = ed.doc.block(sel.anchor.block);
-				if (!blk) return false;
-				const role = ed.roleOf(blk.type);
-				if (role?.island || role?.void || role?.container) return false;
-				const pos = ed.doc.positionOf(blk.id);
-				if (!pos || pos.index <= 0) return false;
-				const prev = ed.doc.children(pos.parent)[pos.index - 1];
-				const prevRole = prev ? ed.roleOf(ed.doc.block(prev)?.type ?? '') : undefined;
-				if (prevRole?.void || prevRole?.container || prevRole?.island) return false;
-				return nestBlock(ed, blk.id);
+				if (!sel) return false;
+				const rawIds =
+					sel.kind === 'blocks'
+						? sel.ids
+						: (() => {
+								const r = orderedRange(ed.doc, sel);
+								return r ? blocksInRange(ed.doc, r.start, r.end) : [];
+							})();
+				const idSet = new Set(rawIds);
+				const ids = rawIds.filter((id) => {
+					let cur = ed.doc.parentOf(id);
+					while (cur !== null) {
+						if (idSet.has(cur)) return false;
+						cur = ed.doc.parentOf(cur);
+					}
+					return true;
+				});
+				if (!ids.length) return false;
+				if (
+					ids.some((id) => {
+						const role = ed.roleOf(ed.doc.block(id)?.type ?? '');
+						return role?.island || role?.void || role?.container;
+					})
+				) {
+					return false;
+				}
+				let moved = false;
+				for (const id of ids) {
+					const pos = ed.doc.positionOf(id);
+					if (!pos || pos.index <= 0) continue;
+					const prev = ed.doc.children(pos.parent)[pos.index - 1];
+					const prevBlk = prev ? ed.doc.block(prev) : undefined;
+					const prevRole = prevBlk ? ed.roleOf(prevBlk.type) : undefined;
+					if (!prevBlk || prevRole?.void || prevRole?.container || prevRole?.island) continue;
+					if (prevBlk.type === 'toggle' && !prevBlk.data.open) continue;
+					if (nestBlock(ed, id)) moved = true;
+				}
+				return (
+					moved ||
+					ids.some((id) => {
+						const t = ed.doc.block(id)?.type;
+						return t === 'bullet' || t === 'ordered' || t === 'todo';
+					})
+				);
 			},
 			'shift+tab': (ed) => {
 				const sel = ed.selection;
-				if (sel?.kind !== 'range') return false;
-				const blk = ed.doc.block(sel.anchor.block);
-				if (!blk) return false;
-				const role = ed.roleOf(blk.type);
-				if (role?.island || role?.void || role?.container) return false;
-				const parent = ed.doc.parentOf(blk.id);
-				if (!parent) return false;
-				if (ed.roleOf(ed.doc.block(parent)?.type ?? '')?.container) return false;
-				return unnestBlock(ed, blk.id);
+				if (!sel) return false;
+				const rawIds =
+					sel.kind === 'blocks'
+						? sel.ids
+						: (() => {
+								const r = orderedRange(ed.doc, sel);
+								return r ? blocksInRange(ed.doc, r.start, r.end) : [];
+							})();
+				const idSet = new Set(rawIds);
+				const ids = rawIds.filter((id) => {
+					let cur = ed.doc.parentOf(id);
+					while (cur !== null) {
+						if (idSet.has(cur)) return false;
+						cur = ed.doc.parentOf(cur);
+					}
+					return true;
+				});
+				if (!ids.length) return false;
+				if (
+					ids.some((id) => {
+						const role = ed.roleOf(ed.doc.block(id)?.type ?? '');
+						return role?.island || role?.void || role?.container;
+					})
+				) {
+					return false;
+				}
+				let moved = false;
+				for (let i = ids.length - 1; i >= 0; i--) {
+					const id = ids[i]!;
+					const parent = ed.doc.parentOf(id);
+					if (!parent) continue;
+					if (ed.roleOf(ed.doc.block(parent)?.type ?? '')?.container) continue;
+					if (unnestBlock(ed, id)) moved = true;
+				}
+				return (
+					moved ||
+					ids.some((id) => {
+						const t = ed.doc.block(id)?.type;
+						return t === 'bullet' || t === 'ordered' || t === 'todo';
+					})
+				);
 			}
 		}
 	};

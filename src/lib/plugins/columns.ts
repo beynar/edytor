@@ -105,7 +105,7 @@ export const dissolveColumns = (editor: Editor, layoutId: BlockId): boolean =>
 	});
 
 /** Multi-column layout plugin registering `columns` and `column` container blocks. */
-export const columnsPlugin = (): Plugin => () => ({
+export const columnsPlugin = (): Plugin => (editor) => ({
 	blocks: {
 		columns: {
 			tag: 'div',
@@ -124,6 +124,61 @@ export const columnsPlugin = (): Plugin => () => ({
 			role: { container: true },
 			defaultChild: 'paragraph',
 			blockAttrs: () => ({ class: 'v9-column', 'data-edytor-column': '' })
+		}
+	},
+	onChange(change) {
+		if (
+			editor.readonly ||
+			change.origin === 'undo' ||
+			change.origin === 'redo' ||
+			change.origin === 'remote' ||
+			change.origin === 'columns-normalize'
+		) {
+			return;
+		}
+		const touchedColumn =
+			change.removed.size > 0 ||
+			[...change.orderChanged].some(
+				(pid) => pid !== null && editor.doc.block(pid)?.type === 'column'
+			);
+		if (!touchedColumn) return;
+		const layouts = editor.doc.order().filter((id) => editor.doc.block(id)?.type === 'columns');
+		if (!layouts.length) return;
+
+		for (const layoutId of layouts) {
+			const layout = editor.doc.block(layoutId);
+			if (!layout) continue;
+			const cols = editor.doc.children(layoutId);
+			const emptyCols = cols.filter((cid) => editor.doc.children(cid).length === 0);
+			const nonEmptyCols = cols.filter((cid) => editor.doc.children(cid).length > 0);
+			if (emptyCols.length === 0 && cols.length >= 2 && layout.data.count === cols.length) {
+				continue;
+			}
+			editor.transact((tx) => {
+				const pos = tx.doc.positionOf(layoutId);
+				if (!pos) return false;
+				if (nonEmptyCols.length === 0) {
+					tx.remove([layoutId], false);
+					return true;
+				}
+				if (nonEmptyCols.length === 1) {
+					const promoted = tx.doc.children(nonEmptyCols[0]!);
+					if (promoted.length) tx.move(promoted, pos.parent, pos.index);
+					tx.remove([layoutId], false);
+					const sel = editor.selection;
+					const invalidSel =
+						!sel ||
+						(sel.kind === 'range' &&
+							(sel.anchor.block === layoutId || cols.includes(sel.anchor.block)));
+					if (promoted.length && invalidSel) tx.select(caret(promoted[0]!, 0));
+					return true;
+				}
+				if (emptyCols.length) tx.remove(emptyCols, false);
+				if (layout.data.count !== nonEmptyCols.length) {
+					tx.patch(layoutId, { data: { count: nonEmptyCols.length } });
+				}
+				return true;
+			}, 'columns-normalize');
 		}
 	}
 });

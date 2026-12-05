@@ -68,6 +68,16 @@ const isVoid = (editor: Editor, id: BlockId): boolean =>
 const isContainer = (editor: Editor, id: BlockId): boolean =>
 	!!editor.roleOf(editor.doc.block(id)?.type ?? '')?.container;
 
+const isHiddenInToggle = (editor: Editor, id: BlockId): boolean => {
+	let cur = editor.doc.parentOf(id);
+	while (cur !== null) {
+		const b = editor.doc.block(cur);
+		if (b?.type === 'toggle' && !b.data.open) return true;
+		cur = editor.doc.parentOf(cur);
+	}
+	return false;
+};
+
 const isRtl = (el: HTMLElement | null): boolean => {
 	if (!el) return false;
 	const d = el.ownerDocument.defaultView?.getComputedStyle?.(el)?.direction;
@@ -83,7 +93,8 @@ const findEditable = (
 	dir: -1 | 1
 ): BlockId | null => {
 	for (let i = from; i >= 0 && i < ord.length; i += dir) {
-		if (!isVoid(editor, ord[i]!) && !isContainer(editor, ord[i]!)) return ord[i]!;
+		const id = ord[i]!;
+		if (!isVoid(editor, id) && !isContainer(editor, id) && !isHiddenInToggle(editor, id)) return id;
 	}
 	return null;
 };
@@ -98,7 +109,11 @@ const crossBlock = (
 	prevIds?: readonly BlockId[]
 ): boolean => {
 	let adjIdx = idx + dir;
-	while (adjIdx >= 0 && adjIdx < ord.length && isContainer(editor, ord[adjIdx]!)) {
+	while (
+		adjIdx >= 0 &&
+		adjIdx < ord.length &&
+		(isContainer(editor, ord[adjIdx]!) || isHiddenInToggle(editor, ord[adjIdx]!))
+	) {
 		adjIdx += dir;
 	}
 	if (adjIdx < 0 || adjIdx >= ord.length) return !!prevIds;
@@ -215,7 +230,12 @@ export const stepHorizontal = (
 };
 
 /** Vertical boundary navigation: crosses block boundaries cleanly at block start/end or void blocks. */
-export const stepVertical = (editor: Editor, dir: -1 | 1, extend: boolean): boolean => {
+export const stepVertical = (
+	editor: Editor,
+	dir: -1 | 1,
+	extend: boolean,
+	host?: HTMLElement
+): boolean => {
 	const { doc } = editor;
 	const ord = doc.order();
 	const sel = editor.selection;
@@ -224,10 +244,44 @@ export const stepVertical = (editor: Editor, dir: -1 | 1, extend: boolean): bool
 
 	const r = orderedRange(doc, sel)!;
 	const edge = extend ? sel.focus : dir < 0 ? r.start : r.end;
-	if (dir < 0 ? edge.offset > 0 : edge.offset < doc.lengthOf(edge.block)) return false;
-
+	const atBoundary = dir < 0 ? edge.offset <= 0 : edge.offset >= doc.lengthOf(edge.block);
 	const idx = doc.indexOf(edge.block);
 	if (idx < 0) return false;
+
+	if (!atBoundary) {
+		// From the first/last visual line of an editable block (when DOM geometry is available),
+		// step into an immediately adjacent void block (browsers skip contenteditable="false" voids).
+		if (!host) return false;
+		const text = doc.textOf(edge.block);
+		const onSoftEdge =
+			dir < 0
+				? text.lastIndexOf('\n', edge.offset - 1) === -1
+				: text.indexOf('\n', edge.offset) === -1;
+		if (!onSoftEdge) return false;
+		let adjIdx = idx + dir;
+		while (
+			adjIdx >= 0 &&
+			adjIdx < ord.length &&
+			(isContainer(editor, ord[adjIdx]!) || isHiddenInToggle(editor, ord[adjIdx]!))
+		) {
+			adjIdx += dir;
+		}
+		if (adjIdx < 0 || adjIdx >= ord.length || !isVoid(editor, ord[adjIdx]!)) return false;
+		const dom = host.ownerDocument.getSelection();
+		const contentEl = host.querySelector(
+			`[${BLOCK_ATTR}="${edge.block.replace(/"/g, '\\"')}"] [data-edytor-content]`
+		) as HTMLElement | null;
+		if (!dom || dom.rangeCount === 0 || !contentEl) return false;
+		const cr = dom.getRangeAt(0).getBoundingClientRect();
+		const br = contentEl.getBoundingClientRect();
+		if (br.height <= 0 || cr.height <= 0) return false;
+		const lh = cr.height || 18;
+		if (br.height > lh * 1.6) {
+			if (dir < 0 && cr.top - br.top > lh * 0.9) return false;
+			if (dir > 0 && br.bottom - cr.bottom > lh * 0.9) return false;
+		}
+	}
+
 	const moved = crossBlock(editor, ord, idx, dir, extend, sel.anchor);
 	if (!moved && !extend && !isCollapsed(sel)) {
 		editor.setSelection(caret(edge.block, edge.offset));

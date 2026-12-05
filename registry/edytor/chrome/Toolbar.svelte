@@ -33,11 +33,11 @@
 		{ id: 'heading3', label: 'Heading 3', type: 'heading', data: { level: 3 } },
 		{ id: 'bullet', label: 'Bulleted list', type: 'bullet' },
 		{ id: 'ordered', label: 'Numbered list', type: 'ordered' },
-		{ id: 'todo', label: 'To-do list', type: 'todo' },
-		{ id: 'toggle', label: 'Toggle list', type: 'toggle' },
+		{ id: 'todo', label: 'To-do list', type: 'todo', data: { checked: false } },
+		{ id: 'toggle', label: 'Toggle list', type: 'toggle', data: { open: true } },
 		{ id: 'quote', label: 'Quote', type: 'quote' },
-		{ id: 'callout', label: 'Callout', type: 'callout' },
-		{ id: 'code', label: 'Code', type: 'code' }
+		{ id: 'callout', label: 'Callout', type: 'callout', data: { icon: '💡' } },
+		{ id: 'code', label: 'Code', type: 'code', data: { language: '' } }
 	] as const;
 
 	const MARKS = [
@@ -63,6 +63,14 @@
 	});
 
 	const labels = $derived(words.toolbar);
+
+	const canTurnInto = $derived.by(() => {
+		const bt = ctrlState.blockType;
+		if (!bt) return true;
+		if (bt === 'tableCell') return false;
+		const role = editor.roleOf(bt);
+		return !role?.void && !role?.container;
+	});
 
 	const currentKind = $derived.by(() => {
 		const bt = ctrlState.blockType;
@@ -152,17 +160,19 @@
 			tabindex="-1"
 			onkeydown={(e) => controller.handleKeyDown(e)}
 		>
-			<Button
-				variant="ghost"
-				class="toolbar-type"
-				data-stop="turn"
-				aria-haspopup="menu"
-				aria-expanded={panel === 'turn'}
-				onclick={() => togglePanel('turn')}
-				>{currentKind.label ?? labels.text}<span class="toolbar-chevron" aria-hidden="true"
-				></span></Button
-			>
-			<span class="toolbar-divider" aria-hidden="true"></span>
+			{#if canTurnInto}
+				<Button
+					variant="ghost"
+					class="toolbar-type"
+					data-stop="turn"
+					aria-haspopup="menu"
+					aria-expanded={panel === 'turn'}
+					onclick={() => togglePanel('turn')}
+					>{currentKind.label ?? labels.text}<span class="toolbar-chevron" aria-hidden="true"
+					></span></Button
+				>
+				<span class="toolbar-divider" aria-hidden="true"></span>
+			{/if}
 			<Button
 				variant="ghost"
 				class="toolbar-link"

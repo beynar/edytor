@@ -80,8 +80,8 @@ export const attachPointer = (
 		const id = blockIdOf(host, e.target);
 		if (id && isVoid(id) && !isInEditableCaption(host, e.target)) {
 			e.preventDefault();
-			editor.setSelection(blocksSelection([id]));
 			focusHost();
+			editor.setSelection(blocksSelection([id]));
 			return true;
 		}
 		if (e.detail >= 3 && id) {
@@ -104,8 +104,11 @@ export const attachPointer = (
 				}
 			} else {
 				const lastId = ord[ord.length - 1]!;
-				if (isVoid(lastId)) editor.setSelection(blocksSelection([lastId]));
-				else {
+				if (isVoid(lastId)) {
+					focusHost();
+					editor.setSelection(blocksSelection([lastId]));
+					return true;
+				} else {
 					const endPt: Point = { block: lastId, offset: editor.doc.lengthOf(lastId) };
 					editor.setSelection(
 						e.shiftKey && editor.selection?.kind === 'range'

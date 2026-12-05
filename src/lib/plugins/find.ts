@@ -91,11 +91,11 @@ export const findMatches = (doc: DocView, query: string, opts: FindOptions = {})
 	return re ? scanDoc(doc, re) : [];
 };
 
-const controllers = new WeakMap<Editor, FindController>();
+const controllers = new WeakMap<Editor['keymap'], FindController>();
 
 /** Retrieve the `FindController` associated with `editor` (registered by `findPlugin` or `createFindController`). */
 export const findControllerOf = (editor: Editor): FindController | undefined =>
-	controllers.get(editor);
+	controllers.get(editor.keymap);
 
 /** Headless Find & Replace controller (dual-backend compatible, optional overlay highlights). */
 export const createFindController = (editor: Editor): FindController => {
@@ -341,6 +341,10 @@ export const createFindController = (editor: Editor): FindController => {
 				}
 			}
 			layer.replaceChildren(frag);
+			const activeEl = layer.querySelector(
+				'[data-edytor-find-active="true"]'
+			) as HTMLElement | null;
+			activeEl?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 		};
 
 		const offSub = subscribe(render);
@@ -376,7 +380,7 @@ export const createFindController = (editor: Editor): FindController => {
 		for (const fn of [...highlightCleanups]) fn();
 		highlightCleanups.clear();
 		listeners.clear();
-		if (controllers.get(editor) === controller) controllers.delete(editor);
+		if (controllers.get(editor.keymap) === controller) controllers.delete(editor.keymap);
 	};
 
 	const controller: FindController = {
@@ -393,7 +397,7 @@ export const createFindController = (editor: Editor): FindController => {
 		destroy
 	};
 
-	controllers.set(editor, controller);
+	controllers.set(editor.keymap, controller);
 	return controller;
 };
 

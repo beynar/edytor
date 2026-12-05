@@ -1,6 +1,8 @@
 import { deleteBlocks, duplicateBlock, moveBlocks } from '../commands/blocks.js';
 import { toggleMark as toggleMarkCmd } from '../commands/text.js';
 import { englishLabels } from '../labels.js';
+import { findControllerOf } from './find.js';
+import { BLOCK_COLORS, DEFAULT_CALLOUT_ICON } from './richText.js';
 import { sameMarks } from '../core/local.js';
 import {
 	blocksInRange,
@@ -99,7 +101,8 @@ const readToolbarState = (
 	}
 
 	return {
-		visible: !editor.readonly && !collapsed && !dismissed,
+		visible:
+			!editor.readonly && !collapsed && !dismissed && !findControllerOf(editor)?.state().open,
 		marks,
 		blockType: editor.doc.block(r.start.block)?.type ?? null,
 		collapsed,
@@ -827,6 +830,21 @@ const TURN_INTO_ITEMS: readonly BlockMenuItem[] = [
 		run: (ed, id) => patchBlock(ed, id, { type: 'ordered' })
 	},
 	{
+		id: 'turnInto:todo',
+		label: englishLabels.richText.kinds.todoList,
+		run: (ed, id) => patchBlock(ed, id, { type: 'todo', data: { checked: false } })
+	},
+	{
+		id: 'turnInto:toggle',
+		label: englishLabels.richText.kinds.toggleList,
+		run: (ed, id) => patchBlock(ed, id, { type: 'toggle', data: { open: true } })
+	},
+	{
+		id: 'turnInto:callout',
+		label: englishLabels.richText.kinds.callout,
+		run: (ed, id) => patchBlock(ed, id, { type: 'callout', data: { icon: DEFAULT_CALLOUT_ICON } })
+	},
+	{
 		id: 'turnInto:code',
 		label: englishLabels.code.code,
 		run: (ed, id) => patchBlock(ed, id, { type: 'code', data: { language: '' } })
@@ -836,39 +854,24 @@ const TURN_INTO_ITEMS: readonly BlockMenuItem[] = [
 const COLOR_ITEMS: readonly BlockMenuItem[] = [
 	{
 		id: 'color:default',
-		label: englishLabels.blockMenu.colors.default ?? '',
+		label: englishLabels.blockMenu.colorText(englishLabels.blockMenu.colors.default ?? ''),
 		run: (ed, id) => patchBlock(ed, id, { data: { color: undefined } })
 	},
+	...BLOCK_COLORS.map((name) => ({
+		id: `color:${name}`,
+		label: englishLabels.blockMenu.colorText(englishLabels.blockMenu.colors[name] ?? name),
+		run: (ed: Editor, id: BlockId) => patchBlock(ed, id, { data: { color: name } })
+	})),
 	{
-		id: 'color:gray',
-		label: englishLabels.blockMenu.colors.gray ?? '',
-		run: (ed, id) => patchBlock(ed, id, { data: { color: 'gray' } })
+		id: 'bg:default',
+		label: englishLabels.blockMenu.colorBackground(englishLabels.blockMenu.colors.default ?? ''),
+		run: (ed, id) => patchBlock(ed, id, { data: { background: undefined } })
 	},
-	{
-		id: 'color:red',
-		label: englishLabels.blockMenu.colors.red ?? '',
-		run: (ed, id) => patchBlock(ed, id, { data: { color: 'red' } })
-	},
-	{
-		id: 'color:amber',
-		label: englishLabels.blockMenu.colors.orange ?? '',
-		run: (ed, id) => patchBlock(ed, id, { data: { color: 'amber' } })
-	},
-	{
-		id: 'color:green',
-		label: englishLabels.blockMenu.colors.green ?? '',
-		run: (ed, id) => patchBlock(ed, id, { data: { color: 'green' } })
-	},
-	{
-		id: 'color:blue',
-		label: englishLabels.blockMenu.colors.blue ?? '',
-		run: (ed, id) => patchBlock(ed, id, { data: { color: 'blue' } })
-	},
-	{
-		id: 'color:purple',
-		label: englishLabels.blockMenu.colors.purple ?? '',
-		run: (ed, id) => patchBlock(ed, id, { data: { color: 'purple' } })
-	}
+	...BLOCK_COLORS.map((name) => ({
+		id: `bg:${name}`,
+		label: englishLabels.blockMenu.colorBackground(englishLabels.blockMenu.colors[name] ?? name),
+		run: (ed: Editor, id: BlockId) => patchBlock(ed, id, { data: { background: name } })
+	}))
 ];
 
 const buildDefaultBlockMenuItems = (
@@ -1101,12 +1104,18 @@ export const createBlockMenuController = (
 
 	const handleKeyDown = (e: KeyboardEvent, dir?: TextDirection): boolean => {
 		if (!isOpen) return false;
+		const inTextInput =
+			e.target instanceof HTMLElement &&
+			(e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
 		const direction = dir ?? opts.dir ?? 'ltr';
 		const openSubKey = direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight';
 		const closeSubKey = direction === 'rtl' ? 'ArrowRight' : 'ArrowLeft';
 
 		if (e.key === 'Tab') {
 			close('blur');
+			return false;
+		}
+		if (inTextInput && (e.key === ' ' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
 			return false;
 		}
 

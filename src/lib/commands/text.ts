@@ -1,8 +1,58 @@
 import { blocksInRange, caret, isCollapsed, orderedRange } from '../core/selection.js';
-import type { AtomSpec, BlockId, Editor, Marks, Point, Tx } from '../core/types.js';
+import type { AtomSpec, BlockId, DocView, Editor, Marks, Point, Tx } from '../core/types.js';
+
+const isHiddenInToggle = (doc: DocView, id: BlockId): boolean => {
+	let cur = doc.parentOf(id);
+	while (cur !== null) {
+		const b = doc.block(cur);
+		if (b?.type === 'toggle' && !b.data.open) return true;
+		cur = doc.parentOf(cur);
+	}
+	return false;
+};
+
+const isStructuralContainer = (editor: Editor, doc: DocView, id: BlockId | null): boolean => {
+	if (!id) return false;
+	const b = doc.block(id);
+	return !!b && !!editor.roleOf(b.type)?.container;
+};
+
+const enclosingStructuralContainer = (
+	editor: Editor,
+	doc: DocView,
+	id: BlockId
+): BlockId | null => {
+	let cur = doc.parentOf(id);
+	while (cur !== null) {
+		if (isStructuralContainer(editor, doc, cur)) return cur;
+		cur = doc.parentOf(cur);
+	}
+	return null;
+};
+
+const enclosingTopShell = (editor: Editor, doc: DocView, id: BlockId): BlockId | null => {
+	let cur = doc.parentOf(id);
+	let top: BlockId | null = null;
+	while (cur !== null) {
+		const b = doc.block(cur);
+		const role = b ? editor.roleOf(b.type) : undefined;
+		if (role?.table || role?.layout) top = cur;
+		cur = doc.parentOf(cur);
+	}
+	return top;
+};
+
+const isDescendantOf = (doc: DocView, id: BlockId, ancestor: BlockId): boolean => {
+	let cur = doc.parentOf(id);
+	while (cur !== null) {
+		if (cur === ancestor) return true;
+		cur = doc.parentOf(cur);
+	}
+	return false;
+};
 
 /** Delete an arbitrary single- or multi-block range inside a transaction, returning the landing point. */
-export const deleteRangeInTx = (tx: Tx, start: Point, end: Point): Point => {
+export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Editor): Point => {
 	const { doc } = tx;
 	if (start.block === end.block) {
 		const del = Math.max(0, end.offset - start.offset);
@@ -13,19 +63,108 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point): Point => {
 	if (!spanned.length) return start;
 	const firstId = spanned[0]!;
 	const lastId = spanned.at(-1)!;
+
+	const firstRole = editor ? editor.roleOf(doc.block(firstId)?.type ?? '') : undefined;
+	const lastRole = editor ? editor.roleOf(doc.block(lastId)?.type ?? '') : undefined;
 	const firstLen = doc.lengthOf(firstId);
-	if (start.offset < firstLen) tx.splice(firstId, start.offset, firstLen - start.offset);
-	if (end.offset > 0) tx.splice(lastId, 0, end.offset);
-	// Remove intermediate blocks (excluding ancestors of lastId)
+	if (!firstRole?.container && start.offset < firstLen) {
+		tx.splice(firstId, start.offset, firstLen - start.offset);
+	}
+
+	// Check if lastId sits inside a trailing table/columns shell that is 100% spanned from before it.
+	const trailingShell = editor ? enclosingTopShell(editor, doc, lastId) : null;
+	let removeTrailingShell = false;
+	if (
+		trailingShell &&
+		trailingShell !== (editor ? enclosingTopShell(editor, doc, firstId) : null) &&
+		end.offset >= doc.lengthOf(lastId)
+	) {
+		const ord = doc.order();
+		const lastIdx = doc.indexOf(lastId);
+		const nextId = lastIdx >= 0 ? ord[lastIdx + 1] : undefined;
+		if (!nextId || !isDescendantOf(doc, nextId, trailingShell)) {
+			removeTrailingShell = true;
+		}
+	}
+
+	if (!removeTrailingShell && !lastRole?.container && end.offset > 0) {
+		tx.splice(lastId, 0, end.offset);
+	}
+
 	const ancestorsOfLast = new Set<BlockId>();
 	let cur = doc.parentOf(lastId);
 	while (cur !== null) {
 		ancestorsOfLast.add(cur);
 		cur = doc.parentOf(cur);
 	}
-	const middle = spanned.slice(1, -1).filter((id) => !ancestorsOfLast.has(id));
-	if (middle.length) tx.remove(middle, false);
-	tx.merge(lastId, firstId);
+	const ancestorsOfFirst = new Set<BlockId>();
+	cur = doc.parentOf(firstId);
+	while (cur !== null) {
+		ancestorsOfFirst.add(cur);
+		cur = doc.parentOf(cur);
+	}
+
+	const toRemove: BlockId[] = [];
+	const removedSet = new Set<BlockId>();
+	const scheduleRemove = (id: BlockId) => {
+		let p = doc.parentOf(id);
+		while (p !== null) {
+			if (removedSet.has(p)) return;
+			p = doc.parentOf(p);
+		}
+		removedSet.add(id);
+		toRemove.push(id);
+	};
+
+	if (removeTrailingShell && trailingShell) {
+		scheduleRemove(trailingShell);
+	}
+
+	for (const id of spanned.slice(1, -1)) {
+		if (removedSet.has(id)) continue;
+		if (ancestorsOfFirst.has(id)) continue;
+		if (ancestorsOfLast.has(id) && !removeTrailingShell) continue;
+		if (removeTrailingShell && trailingShell && isDescendantOf(doc, id, trailingShell)) continue;
+
+		if (editor) {
+			const blk = doc.block(id);
+			const role = blk ? editor.roleOf(blk.type) : undefined;
+			// Inside a partially spanned table: clear cell text rather than removing cells/rows (keeps grid rectangular).
+			if (blk?.type === 'tableCell') {
+				const len = doc.lengthOf(id);
+				if (len > 0) tx.splice(id, 0, len);
+				continue;
+			}
+			if (blk?.type === 'tableRow') continue;
+			// Inside a partially spanned columns layout: remove spanned children and let columnsPlugin prune empty columns.
+			if (blk?.type === 'column') {
+				const parentLayout = doc.parentOf(id);
+				if (parentLayout && !removedSet.has(parentLayout) && ancestorsOfLast.has(parentLayout)) {
+					continue;
+				}
+			}
+			if (role?.container && (ancestorsOfLast.has(id) || ancestorsOfFirst.has(id))) continue;
+		}
+		scheduleRemove(id);
+	}
+
+	if (toRemove.length) tx.remove(toRemove, false);
+
+	const canMerge =
+		!removeTrailingShell &&
+		(!editor ||
+			(enclosingStructuralContainer(editor, doc, firstId) ===
+				enclosingStructuralContainer(editor, doc, lastId) &&
+				!firstRole?.island &&
+				!lastRole?.island &&
+				!firstRole?.void &&
+				!lastRole?.void &&
+				!firstRole?.container &&
+				!lastRole?.container));
+
+	if (canMerge) {
+		tx.merge(lastId, firstId);
+	}
 	return start;
 };
 
@@ -46,7 +185,17 @@ export const deleteSelectionInTx = (editor: Editor, tx: Tx): Point | null => {
 	}
 	const r = orderedRange(tx.doc, sel);
 	if (!r) return null;
-	return deleteRangeInTx(tx, r.start, r.end);
+	return deleteRangeInTx(tx, r.start, r.end, editor);
+};
+
+/** Ensure a valid insertion point inside `tx`, creating a fresh default block if all blocks were removed. */
+export const ensureCaretInTx = (editor: Editor, tx: Tx, pt: Point | null): Point => {
+	if (pt) return pt;
+	if (editor.selection?.kind !== 'blocks' && tx.doc.order().length > 0) {
+		return { block: tx.doc.order()[0]!, offset: 0 };
+	}
+	const [id] = tx.insert(null, 0, [{ type: editor.defaultBlockType }]);
+	return { block: id!, offset: 0 };
 };
 
 /** Insert plain text at the current selection (replacing any expanded range), respecting pending/active marks. */
@@ -63,10 +212,7 @@ export const insertText = (editor: Editor, text: string, marks?: Marks): boolean
 			!marks && text === '\n' && (rawMarks.code || rawMarks.link)
 				? { ...rawMarks, code: undefined, link: undefined }
 				: rawMarks;
-		const at = deleteSelectionInTx(editor, tx) ?? {
-			block: tx.doc.order()[0]!,
-			offset: 0
-		};
+		const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
 		tx.splice(at.block, at.offset, 0, text, activeMarks);
 		tx.select(caret(at.block, at.offset + text.length));
 		return true;
@@ -76,10 +222,7 @@ export const insertText = (editor: Editor, text: string, marks?: Marks): boolean
 /** Insert an inline atom (length 1 '\uFFFC') at the current selection. */
 export const insertAtom = (editor: Editor, atom: AtomSpec): boolean =>
 	!!editor.transact((tx) => {
-		const at = deleteSelectionInTx(editor, tx) ?? {
-			block: tx.doc.order()[0]!,
-			offset: 0
-		};
+		const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
 		tx.splice(at.block, at.offset, 0, atom);
 		tx.select(caret(at.block, at.offset + 1));
 		return true;
@@ -101,7 +244,16 @@ export const toggleMark = (editor: Editor, name: string, value: unknown = true):
 	}
 	return !!editor.transact((tx) => {
 		const spanned = blocksInRange(tx.doc, r.start, r.end);
-		const firstMarks = tx.doc.marksAt({ block: r.start.block, offset: r.start.offset + 1 });
+		let samplePt: Point | null = null;
+		for (const id of spanned) {
+			const from = id === r.start.block ? r.start.offset : 0;
+			const to = id === r.end.block ? r.end.offset : tx.doc.lengthOf(id);
+			if (to > from) {
+				samplePt = { block: id, offset: from + 1 };
+				break;
+			}
+		}
+		const firstMarks = samplePt ? tx.doc.marksAt(samplePt) : {};
 		const clearing = firstMarks[name] === value || (value === true && Boolean(firstMarks[name]));
 		const patch: Marks = { [name]: clearing ? null : value };
 		for (const id of spanned) {
@@ -138,16 +290,23 @@ export const setMark = (editor: Editor, name: string, value: unknown): boolean =
 
 const CONTINUING_LIST_TYPES = new Set(['bullet', 'ordered', 'todo']);
 
-const isStructuralContainer = (editor: Editor, id: BlockId | null): boolean => {
-	if (!id) return false;
-	const b = editor.doc.block(id);
-	return !!b && !!editor.roleOf(b.type)?.container;
-};
-
 /** Split the block at the current selection (Enter). */
 export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 	editor.backend.stopCapturing();
 	return !!editor.transact((tx) => {
+		// Enter while a block selection (e.g. void divider/equation/image) is active inserts a
+		// fresh paragraph right after the last selected block instead of deleting the selection.
+		if (editor.selection?.kind === 'blocks' && editor.selection.ids.length > 0) {
+			const lastId = editor.selection.ids[editor.selection.ids.length - 1]!;
+			const pos = tx.doc.positionOf(lastId);
+			if (!pos) return false;
+			const [newId] = tx.insert(pos.parent, pos.index + 1, [
+				{ type: nextType ?? editor.defaultBlockType }
+			]);
+			if (newId) tx.select(caret(newId, 0));
+			return true;
+		}
+
 		const at = deleteSelectionInTx(editor, tx);
 		if (!at) return false;
 		const blk = tx.doc.block(at.block);
@@ -179,7 +338,7 @@ export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 			(CONTINUING_LIST_TYPES.has(blk.type) || blk.type === 'quote' || blk.type === 'callout')
 		) {
 			const parent = tx.doc.parentOf(at.block);
-			if (parent && !isStructuralContainer(editor, parent)) {
+			if (parent && !isStructuralContainer(editor, tx.doc, parent)) {
 				const parentPos = tx.doc.positionOf(parent);
 				if (parentPos) {
 					tx.move([at.block], parentPos.parent, parentPos.index + 1);
@@ -205,6 +364,8 @@ export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 		const newId = tx.split(at.block, at.offset, type);
 		if (type === 'todo') {
 			tx.patch(newId, { data: { checked: false } });
+		} else if (type === blk.type && Object.keys(blk.data).length > 0) {
+			tx.patch(newId, { data: { ...blk.data } });
 		}
 		tx.select(caret(newId, 0));
 		return true;
@@ -289,7 +450,11 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 
 		// Outdent a nested block (non-container parent) before converting or merging.
 		const parent = tx.doc.parentOf(p.block);
-		if (parent && !isStructuralContainer(editor, parent) && blk.type !== editor.defaultBlockType) {
+		if (
+			parent &&
+			!isStructuralContainer(editor, tx.doc, parent) &&
+			blk.type !== editor.defaultBlockType
+		) {
 			const parentPos = tx.doc.positionOf(parent);
 			if (parentPos) {
 				tx.move([p.block], parentPos.parent, parentPos.index + 1);
@@ -311,10 +476,14 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 			return true;
 		}
 
-		// Find previous non-container block in document order
+		// Find previous visible non-container block in document order
 		const ord = tx.doc.order();
 		let prevIdx = tx.doc.indexOf(p.block) - 1;
-		while (prevIdx >= 0 && editor.roleOf(tx.doc.block(ord[prevIdx]!)?.type ?? '')?.container) {
+		while (
+			prevIdx >= 0 &&
+			(editor.roleOf(tx.doc.block(ord[prevIdx]!)?.type ?? '')?.container ||
+				isHiddenInToggle(tx.doc, ord[prevIdx]!))
+		) {
 			prevIdx--;
 		}
 		if (prevIdx < 0) return false;
@@ -323,9 +492,8 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 		if (!prevBlk) return false;
 
 		// Never merge across structural container boundaries (columns / tables) or into an island (tableCell/code).
-		const myContainer = isStructuralContainer(editor, parent) ? parent : null;
-		const prevParent = tx.doc.parentOf(prevId);
-		const prevContainer = isStructuralContainer(editor, prevParent) ? prevParent : null;
+		const myContainer = enclosingStructuralContainer(editor, tx.doc, p.block);
+		const prevContainer = enclosingStructuralContainer(editor, tx.doc, prevId);
 		if (myContainer !== prevContainer || editor.roleOf(prevBlk.type)?.island) {
 			return false;
 		}
@@ -374,18 +542,24 @@ export const deleteForward = (editor: Editor, unit: 'char' | 'word' = 'char'): b
 		const role = editor.roleOf(blk.type);
 		if (role?.island || role?.void) return false;
 
+		// Never pull hidden children out of a collapsed toggle on Delete.
+		if (blk.type === 'toggle' && !blk.data.open && tx.doc.children(p.block).length > 0) {
+			return false;
+		}
+
 		const ord = tx.doc.order();
-		const idx = tx.doc.indexOf(p.block);
-		if (idx < 0 || idx + 1 >= ord.length) return false;
-		const nextId = ord[idx + 1]!;
+		let nextIdx = tx.doc.indexOf(p.block) + 1;
+		while (nextIdx < ord.length && isHiddenInToggle(tx.doc, ord[nextIdx]!)) {
+			nextIdx++;
+		}
+		if (nextIdx <= 0 || nextIdx >= ord.length) return false;
+		const nextId = ord[nextIdx]!;
 		const nextBlk = tx.doc.block(nextId);
 		if (!nextBlk) return false;
 		const nextRole = editor.roleOf(nextBlk.type);
 		// Never merge a container (table, columns) or island (tableCell, code) or cross-column sibling.
-		const myParent = tx.doc.parentOf(p.block);
-		const nextParent = tx.doc.parentOf(nextId);
-		const myContainer = isStructuralContainer(editor, myParent) ? myParent : null;
-		const nextContainer = isStructuralContainer(editor, nextParent) ? nextParent : null;
+		const myContainer = enclosingStructuralContainer(editor, tx.doc, p.block);
+		const nextContainer = enclosingStructuralContainer(editor, tx.doc, nextId);
 		if (nextRole?.container || nextRole?.island || myContainer !== nextContainer) return false;
 
 		if (nextRole?.void) {

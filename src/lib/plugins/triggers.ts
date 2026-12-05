@@ -66,21 +66,21 @@ const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$
 const isPromiseLike = <T>(v: unknown): v is PromiseLike<T> =>
 	typeof v === 'object' && v !== null && typeof (v as PromiseLike<T>).then === 'function';
 
-const editorTriggers = new WeakMap<Editor, Map<string, TriggerController<unknown>>>();
+const editorTriggers = new WeakMap<Editor['keymap'], Map<string, TriggerController<unknown>>>();
 
 const registerTrigger = <T>(
 	editor: Editor,
 	trigger: string,
 	controller: TriggerController<T>
 ): (() => void) => {
-	let map = editorTriggers.get(editor);
+	let map = editorTriggers.get(editor.keymap);
 	if (!map) {
 		map = new Map();
-		editorTriggers.set(editor, map);
+		editorTriggers.set(editor.keymap, map);
 	}
 	map.set(trigger, controller as TriggerController<unknown>);
 	return () => {
-		const m = editorTriggers.get(editor);
+		const m = editorTriggers.get(editor.keymap);
 		if (m?.get(trigger) === (controller as TriggerController<unknown>)) {
 			m.delete(trigger);
 		}
@@ -92,7 +92,7 @@ export const getTriggerController = <T = unknown>(
 	editor: Editor,
 	trigger: string
 ): TriggerController<T> | undefined =>
-	editorTriggers.get(editor)?.get(trigger) as TriggerController<T> | undefined;
+	editorTriggers.get(editor.keymap)?.get(trigger) as TriggerController<T> | undefined;
 
 /**
  * Headless inline trigger controller:

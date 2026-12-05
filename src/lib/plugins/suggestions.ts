@@ -78,13 +78,13 @@ type SuggestionBridge = {
 	author?: SuggestionAuthor;
 };
 
-const bridges = new WeakMap<Editor, SuggestionBridge>();
+const bridges = new WeakMap<Editor['keymap'], SuggestionBridge>();
 
 const getBridge = (editor: Editor): SuggestionBridge => {
-	let b = bridges.get(editor);
+	let b = bridges.get(editor.keymap);
 	if (!b) {
 		b = { suggesting: false };
-		bridges.set(editor, b);
+		bridges.set(editor.keymap, b);
 	}
 	return b;
 };

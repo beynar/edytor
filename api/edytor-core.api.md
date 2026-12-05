@@ -1374,7 +1374,7 @@ declare const deleteForward: (editor: Editor, unit?: "char" | "word") => boolean
 
 ```ts
 // commands/text.d.ts
-declare const deleteRangeInTx: (tx: Tx, start: Point, end: Point) => Point;
+declare const deleteRangeInTx: (tx: Tx, start: Point, end: Point, editor?: Editor) => Point;
 ```
 
 ### deleteSelectionInTx
@@ -1909,7 +1909,7 @@ declare const stepHorizontal: (editor: Editor, host: HTMLElement, dir: -1 | 1, e
 
 ```ts
 // view/navigation.d.ts
-declare const stepVertical: (editor: Editor, dir: -1 | 1, extend: boolean) => boolean;
+declare const stepVertical: (editor: Editor, dir: -1 | 1, extend: boolean, host?: HTMLElement) => boolean;
 ```
 
 ### suggestionsPlugin

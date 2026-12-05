@@ -9,6 +9,7 @@
 		createToolbarController,
 		findControllerOf,
 		getTriggerController,
+		rangeSelection,
 		useEdytor,
 		type BlockHandlesController,
 		type BlockId,
@@ -31,13 +32,17 @@
 	import CalloutIcons from './CalloutIcons.svelte';
 	import CommentCard from './CommentCard.svelte';
 	import CommentsHeader from './CommentsHeader.svelte';
+	import EquationPanel from './EquationPanel.svelte';
 	import FindBar from './FindBar.svelte';
+	import ImageToolbar from './ImageToolbar.svelte';
+	import LinkCard from './LinkCard.svelte';
 	import MentionMenu from './MentionMenu.svelte';
 	import PageLinkMenu from './PageLinkMenu.svelte';
 	import SlashMenu from './SlashMenu.svelte';
 	import SuggestionBar from './SuggestionBar.svelte';
+	import TableChrome from './TableChrome.svelte';
 	import Toolbar from './Toolbar.svelte';
-	import { virtualAnchor } from './float.js';
+	import { float, virtualAnchor } from './float.js';
 	import { defaultSlashItems } from './plugins.js';
 
 	/**
@@ -384,6 +389,325 @@
 		};
 	});
 
+	// ── Equation panel state (block & inline equations) ───────────────────
+	let equationTarget = $state<{
+		blockId: BlockId;
+		atomId?: string;
+		display: boolean;
+		expression: string;
+		anchor: HTMLElement;
+	} | null>(null);
+
+	const updateInlineEquation = (blockId: BlockId, atomId: string, tex: string) => {
+		if (!ed) return;
+		const blk = ed.doc.block(blockId);
+		if (!blk) return;
+		let offset = 0;
+		for (const run of blk.runs) {
+			if ('atom' in run && run.id === atomId) {
+				ed.transact((tx) => {
+					tx.splice(blockId, offset, 1, { id: atomId, type: run.type, data: { ...run.data, tex } });
+				});
+				return;
+			}
+			offset += 'atom' in run ? 1 : run.text.length;
+		}
+	};
+
+	$effect(() => {
+		const root = hostEl;
+		const editor = ed;
+		if (!root || !editor || isReadonly) {
+			equationTarget = null;
+			return;
+		}
+		const onClick = (event: MouseEvent) => {
+			const t = event.target as HTMLElement | null;
+			if (!t) return;
+			const inlineEl = t.closest('[data-edytor-inline-equation]') as HTMLElement | null;
+			if (inlineEl && root.contains(inlineEl)) {
+				const blockEl = inlineEl.closest('[data-edytor-block]') as HTMLElement | null;
+				const atomEl = inlineEl.closest('[data-edytor-atom-id]') as HTMLElement | null;
+				const blockId = blockEl?.getAttribute('data-edytor-block');
+				const atomId = atomEl?.getAttribute('data-edytor-atom-id') ?? undefined;
+				if (blockId && atomId) {
+					equationTarget = {
+						blockId,
+						atomId,
+						display: false,
+						expression: inlineEl.getAttribute('data-tex') ?? '',
+						anchor: inlineEl
+					};
+					return;
+				}
+			}
+			const eqEl = t.closest('[data-edytor-equation]') as HTMLElement | null;
+			if (eqEl && root.contains(eqEl)) {
+				const blockEl = eqEl.closest('[data-edytor-block]') as HTMLElement | null;
+				const blockId = blockEl?.getAttribute('data-edytor-block');
+				if (blockId && editor.doc.block(blockId)?.type === 'equation') {
+					const data = editor.doc.block(blockId)?.data;
+					const expr =
+						typeof data?.tex === 'string'
+							? data.tex
+							: typeof data?.expression === 'string'
+								? data.expression
+								: '';
+					equationTarget = { blockId, display: true, expression: expr, anchor: eqEl };
+				}
+			}
+		};
+		const onDocDown = (event: MouseEvent) => {
+			if (!equationTarget) return;
+			const t = event.target as HTMLElement | null;
+			if (
+				t?.closest('[data-edytor-equation-editor]') ||
+				t?.closest('[data-edytor-equation]') ||
+				t?.closest('[data-edytor-inline-equation]')
+			) {
+				return;
+			}
+			equationTarget = null;
+		};
+		root.addEventListener('click', onClick);
+		root.ownerDocument.addEventListener('mousedown', onDocDown);
+		return () => {
+			root.removeEventListener('click', onClick);
+			root.ownerDocument.removeEventListener('mousedown', onDocDown);
+		};
+	});
+
+	// ── Link hover card state ─────────────────────────────────────────────
+	let linkHover = $state<{
+		href: string;
+		blockId: BlockId;
+		linkText: string;
+		anchor: HTMLAnchorElement;
+	} | null>(null);
+	let linkCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const cancelLinkClose = () => {
+		if (linkCloseTimer !== null) {
+			clearTimeout(linkCloseTimer);
+			linkCloseTimer = null;
+		}
+	};
+	const scheduleLinkClose = () => {
+		cancelLinkClose();
+		linkCloseTimer = setTimeout(() => {
+			linkHover = null;
+		}, 180);
+	};
+
+	const findLinkRunRange = (
+		editor: Editor,
+		blockId: BlockId,
+		href: string,
+		linkText: string
+	): { start: number; end: number } | null => {
+		const blk = editor.doc.block(blockId);
+		if (!blk) return null;
+		let pos = 0;
+		let fallback: { start: number; end: number } | null = null;
+		for (const run of blk.runs) {
+			const len = 'atom' in run ? 1 : run.text.length;
+			if (!('atom' in run)) {
+				const raw = run.marks?.link;
+				const runHref =
+					typeof raw === 'string'
+						? raw
+						: raw && typeof raw === 'object' && 'href' in raw
+							? String((raw as { href?: unknown }).href ?? '')
+							: '';
+				if (runHref && (runHref === href || href.endsWith(runHref))) {
+					const span = { start: pos, end: pos + len };
+					if (!fallback) fallback = span;
+					if (run.text === linkText) return span;
+				}
+			}
+			pos += len;
+		}
+		return fallback;
+	};
+
+	$effect(() => {
+		const root = hostEl;
+		if (!root) {
+			linkHover = null;
+			return;
+		}
+		const onMove = (event: PointerEvent) => {
+			const t = event.target as HTMLElement | null;
+			const a = t?.closest('a[href]') as HTMLAnchorElement | null;
+			if (a && root.contains(a)) {
+				const blockEl = a.closest('[data-edytor-block]') as HTMLElement | null;
+				const blockId = blockEl?.getAttribute('data-edytor-block');
+				const href = a.getAttribute('href') ?? '';
+				if (blockId && href) {
+					cancelLinkClose();
+					if (linkHover?.anchor !== a) {
+						linkHover = { href, blockId, linkText: a.textContent ?? '', anchor: a };
+					}
+					return;
+				}
+			}
+			if (linkHover && !t?.closest('[data-edytor-link-card]')) {
+				scheduleLinkClose();
+			}
+		};
+		const onLeave = () => {
+			if (linkHover) scheduleLinkClose();
+		};
+		root.addEventListener('pointermove', onMove, { passive: true });
+		root.addEventListener('pointerleave', onLeave);
+		return () => {
+			cancelLinkClose();
+			root.removeEventListener('pointermove', onMove);
+			root.removeEventListener('pointerleave', onLeave);
+		};
+	});
+
+	// ── Image toolbar state (hovered or selected image block) ─────────────
+	let imageTarget = $state<{ blockId: BlockId; anchor: HTMLElement } | null>(null);
+	let imageCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const cancelImageClose = () => {
+		if (imageCloseTimer !== null) {
+			clearTimeout(imageCloseTimer);
+			imageCloseTimer = null;
+		}
+	};
+	const scheduleImageClose = () => {
+		cancelImageClose();
+		imageCloseTimer = setTimeout(() => {
+			imageTarget = null;
+		}, 180);
+	};
+
+	$effect(() => {
+		const root = hostEl;
+		const editor = ed;
+		if (!root || !editor || isReadonly) {
+			imageTarget = null;
+			return;
+		}
+		const onMove = (event: PointerEvent) => {
+			const t = event.target as HTMLElement | null;
+			const imgBlock = t?.closest('[data-edytor-type="image"]') as HTMLElement | null;
+			if (imgBlock && root.contains(imgBlock)) {
+				const blockId = imgBlock.getAttribute('data-edytor-block');
+				if (blockId) {
+					cancelImageClose();
+					const figure = (imgBlock.querySelector('figure, img') as HTMLElement | null) ?? imgBlock;
+					if (imageTarget?.blockId !== blockId) {
+						imageTarget = { blockId, anchor: figure };
+					}
+					return;
+				}
+			}
+			if (imageTarget && !t?.closest('[data-image-toolbar]')) {
+				scheduleImageClose();
+			}
+		};
+		const onLeave = () => {
+			if (imageTarget) scheduleImageClose();
+		};
+		root.addEventListener('pointermove', onMove, { passive: true });
+		root.addEventListener('pointerleave', onLeave);
+		return () => {
+			cancelImageClose();
+			root.removeEventListener('pointermove', onMove);
+			root.removeEventListener('pointerleave', onLeave);
+		};
+	});
+
+	// ── Table chrome state (row/col grips, menus, + add bars) ─────────────
+	type TableHover = {
+		tableId: BlockId;
+		rowId: BlockId;
+		rowIndex: number;
+		colIndex: number;
+		tableEl: HTMLElement;
+		rowEl: HTMLElement;
+		cellEl: HTMLElement;
+	};
+	let tableHover = $state<TableHover | null>(null);
+	let tableMenu = $state<{
+		kind: 'row' | 'column';
+		tableId: BlockId;
+		rowId: BlockId;
+		rowIndex: number;
+		colIndex: number;
+		anchor: HTMLElement;
+	} | null>(null);
+	let tableCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const cancelTableClose = () => {
+		if (tableCloseTimer !== null) {
+			clearTimeout(tableCloseTimer);
+			tableCloseTimer = null;
+		}
+	};
+	const scheduleTableClose = () => {
+		cancelTableClose();
+		tableCloseTimer = setTimeout(() => {
+			if (!tableMenu) tableHover = null;
+		}, 200);
+	};
+
+	$effect(() => {
+		const root = hostEl;
+		const editor = ed;
+		if (!root || !editor || isReadonly) {
+			tableHover = null;
+			tableMenu = null;
+			return;
+		}
+		const onMove = (event: PointerEvent) => {
+			if (dndActive || blockMenuOpen) return;
+			const t = event.target as HTMLElement | null;
+			const cellEl = t?.closest('[data-edytor-type="tableCell"]') as HTMLElement | null;
+			if (cellEl && root.contains(cellEl)) {
+				const rowEl = cellEl.closest('[data-edytor-type="tableRow"]') as HTMLElement | null;
+				const tableEl = rowEl?.closest('[data-edytor-type="table"]') as HTMLElement | null;
+				const tableId = tableEl?.getAttribute('data-edytor-block');
+				const rowId = rowEl?.getAttribute('data-edytor-block');
+				const cellId = cellEl.getAttribute('data-edytor-block');
+				if (tableId && rowId && cellId && tableEl && rowEl) {
+					cancelTableClose();
+					const rowIndex = editor.doc.children(tableId).indexOf(rowId);
+					const colIndex = editor.doc.children(rowId).indexOf(cellId);
+					if (rowIndex >= 0 && colIndex >= 0) {
+						if (
+							tableHover?.tableId !== tableId ||
+							tableHover.rowId !== rowId ||
+							tableHover.colIndex !== colIndex
+						) {
+							tableHover = { tableId, rowId, rowIndex, colIndex, tableEl, rowEl, cellEl };
+						}
+					}
+					return;
+				}
+			}
+			if (tableHover && !t?.closest('[data-edytor-table-chrome]') && !t?.closest('.table-menu')) {
+				scheduleTableClose();
+			}
+		};
+		const onDocDown = (event: MouseEvent) => {
+			if (!tableMenu) return;
+			const t = event.target as HTMLElement | null;
+			if (t?.closest('.table-menu') || t?.closest('[data-edytor-table-grip]')) return;
+			tableMenu = null;
+		};
+		root.addEventListener('pointermove', onMove, { passive: true });
+		root.ownerDocument.addEventListener('mousedown', onDocDown);
+		return () => {
+			cancelTableClose();
+			root.removeEventListener('pointermove', onMove);
+			root.ownerDocument.removeEventListener('mousedown', onDocDown);
+		};
+	});
+
 	// ── Comments state ─────────────────────────────────────────────────────
 	let commentsState = $state<CommentsState>({ threads: [], activeThreadId: null });
 	let showResolvedComments = $state(false);
@@ -448,6 +772,196 @@
 			onClose={() => (calloutPicker = null)}
 		/>
 	{/if}
+	{#if equationTarget && !isReadonly}
+		<EquationPanel
+			editor={ed}
+			blockId={equationTarget.blockId}
+			display={equationTarget.display}
+			bind:expression={equationTarget.expression}
+			anchor={equationTarget.anchor}
+			onChange={equationTarget.atomId
+				? (tex) => updateInlineEquation(equationTarget!.blockId, equationTarget!.atomId!, tex)
+				: undefined}
+			onClose={() => (equationTarget = null)}
+		/>
+	{/if}
+	{#if linkHover}
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div
+			class="edytor-chrome-hover-bridge"
+			onpointerenter={cancelLinkClose}
+			onpointerleave={scheduleLinkClose}
+		>
+			<LinkCard
+				href={linkHover.href}
+				anchor={linkHover.anchor}
+				onEdit={!isReadonly
+					? () => {
+							const lh = linkHover;
+							if (!lh || !ed) return;
+							const range = findLinkRunRange(ed, lh.blockId, lh.href, lh.linkText);
+							if (range) {
+								ed.setSelection(
+									rangeSelection(
+										{ block: lh.blockId, offset: range.start },
+										{ block: lh.blockId, offset: range.end }
+									)
+								);
+								hostEl?.focus({ preventScroll: true });
+							}
+							linkHover = null;
+						}
+					: undefined}
+				onRemove={!isReadonly
+					? () => {
+							const lh = linkHover;
+							if (!lh || !ed) return;
+							const range = findLinkRunRange(ed, lh.blockId, lh.href, lh.linkText);
+							if (range) {
+								ed.transact((tx) => {
+									tx.format(lh.blockId, range.start, range.end - range.start, { link: null });
+								});
+							}
+							linkHover = null;
+						}
+					: undefined}
+			/>
+		</div>
+	{/if}
+	{#if imageTarget && !isReadonly}
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div
+			class="edytor-chrome-hover-bridge"
+			onpointerenter={cancelImageClose}
+			onpointerleave={scheduleImageClose}
+		>
+			<ImageToolbar editor={ed} blockId={imageTarget.blockId} anchor={imageTarget.anchor} />
+		</div>
+	{/if}
+	{#if tableHover && !isReadonly}
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div
+			class="edytor-table-chrome-slot"
+			data-edytor-table-chrome
+			onpointerenter={cancelTableClose}
+			onpointerleave={scheduleTableClose}
+			{@attach float(() => tableHover?.rowEl ?? null, { placement: 'left', gap: -9 })}
+		>
+			<TableChrome
+				editor={ed}
+				tableId={tableHover.tableId}
+				rowId={tableHover.rowId}
+				rowIndex={tableHover.rowIndex}
+				colIndex={tableHover.colIndex}
+				kind="row"
+				mode="grip"
+				onOpenMenu={(trigger) => {
+					const th = tableHover;
+					if (!th) return;
+					tableMenu =
+						tableMenu?.kind === 'row' && tableMenu.rowId === th.rowId
+							? null
+							: {
+									kind: 'row',
+									tableId: th.tableId,
+									rowId: th.rowId,
+									rowIndex: th.rowIndex,
+									colIndex: th.colIndex,
+									anchor: trigger
+								};
+				}}
+			/>
+		</div>
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div
+			class="edytor-table-chrome-slot"
+			data-edytor-table-chrome
+			onpointerenter={cancelTableClose}
+			onpointerleave={scheduleTableClose}
+			{@attach float(
+				() => {
+					const th = tableHover;
+					if (!th) return null;
+					const tr = th.tableEl.getBoundingClientRect();
+					const cr = th.cellEl.getBoundingClientRect();
+					return {
+						getBoundingClientRect: () => ({
+							top: tr.top,
+							bottom: tr.top,
+							left: cr.left,
+							right: cr.right,
+							width: cr.width,
+							height: 0,
+							x: cr.left,
+							y: tr.top,
+							toJSON: () => ({})
+						})
+					};
+				},
+				{ placement: 'top', gap: -9 }
+			)}
+		>
+			<TableChrome
+				editor={ed}
+				tableId={tableHover.tableId}
+				rowId={tableHover.rowId}
+				rowIndex={tableHover.rowIndex}
+				colIndex={tableHover.colIndex}
+				kind="column"
+				mode="grip"
+				onOpenMenu={(trigger) => {
+					const th = tableHover;
+					if (!th) return;
+					tableMenu =
+						tableMenu?.kind === 'column' && tableMenu.colIndex === th.colIndex
+							? null
+							: {
+									kind: 'column',
+									tableId: th.tableId,
+									rowId: th.rowId,
+									rowIndex: th.rowIndex,
+									colIndex: th.colIndex,
+									anchor: trigger
+								};
+				}}
+			/>
+		</div>
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div
+			class="edytor-table-chrome-slot edytor-table-add-row"
+			data-edytor-table-chrome
+			onpointerenter={cancelTableClose}
+			onpointerleave={scheduleTableClose}
+			style:width={`${tableHover.tableEl.getBoundingClientRect().width}px`}
+			{@attach float(() => tableHover?.tableEl ?? null, { placement: 'bottom', gap: 4 })}
+		>
+			<TableChrome editor={ed} tableId={tableHover.tableId} kind="row" mode="add" />
+		</div>
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div
+			class="edytor-table-chrome-slot edytor-table-add-col"
+			data-edytor-table-chrome
+			onpointerenter={cancelTableClose}
+			onpointerleave={scheduleTableClose}
+			style:height={`${tableHover.tableEl.getBoundingClientRect().height}px`}
+			{@attach float(() => tableHover?.tableEl ?? null, { placement: 'right', gap: 4 })}
+		>
+			<TableChrome editor={ed} tableId={tableHover.tableId} kind="column" mode="add" />
+		</div>
+	{/if}
+	{#if tableMenu && !isReadonly}
+		<TableChrome
+			editor={ed}
+			tableId={tableMenu.tableId}
+			rowId={tableMenu.rowId}
+			rowIndex={tableMenu.rowIndex}
+			colIndex={tableMenu.colIndex}
+			kind={tableMenu.kind}
+			mode="menu"
+			anchor={tableMenu.anchor}
+			onClose={() => (tableMenu = null)}
+		/>
+	{/if}
 	{#if findCtrl}
 		<FindBar controller={findCtrl} anchor={hostEl} canReplace={!isReadonly} />
 	{/if}
@@ -482,6 +996,23 @@
 <style>
 	.edytor-chrome-probe {
 		display: none;
+	}
+	.edytor-chrome-hover-bridge {
+		display: contents;
+	}
+	.edytor-table-chrome-slot {
+		z-index: 35;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.edytor-table-add-row :global(.table-add),
+	.edytor-table-add-col :global(.table-add) {
+		opacity: 0.55;
+	}
+	.edytor-table-add-row :global(.table-add:hover),
+	.edytor-table-add-col :global(.table-add:hover) {
+		opacity: 1;
 	}
 	.edytor-chrome-suggestions {
 		display: flex;

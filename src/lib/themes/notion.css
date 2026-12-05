@@ -432,8 +432,9 @@
 	border: 1px solid transparent;
 	border-radius: 10px;
 }
-/* A callout's own panel, unless the block menu gave it a background. */
-.edytor-notion [data-edytor-type='callout']:not([data-edytor-background]) {
+/* A callout's own panel, unless the block menu gave it a background or it is selected. */
+.edytor-notion
+	[data-edytor-type='callout']:not([data-edytor-background]):not([data-edytor-selected]) {
 	background: var(--notion-panel);
 }
 .edytor-notion [data-edytor-callout-icon] {
@@ -871,6 +872,32 @@
 	text-underline-offset: 2px;
 	opacity: 0.7;
 	cursor: pointer;
+}
+.edytor-notion .v9-comment {
+	background: rgba(250, 204, 21, 0.32);
+	border-bottom: 2px solid rgba(234, 179, 8, 0.75);
+	border-radius: 2px;
+}
+.edytor-notion .v9-suggestion-insert {
+	text-decoration: none;
+	background: rgba(34, 197, 94, 0.16);
+	color: #15803d;
+	border-bottom: 2px solid #22c55e;
+	border-radius: 2px;
+}
+.edytor-notion .v9-suggestion-delete {
+	text-decoration: line-through;
+	background: rgba(239, 68, 68, 0.14);
+	color: #b91c1c;
+	border-radius: 2px;
+}
+:is(.dark, :root .dark) .edytor-notion .v9-suggestion-insert {
+	background: rgba(34, 197, 94, 0.22);
+	color: #86efac;
+}
+:is(.dark, :root .dark) .edytor-notion .v9-suggestion-delete {
+	background: rgba(239, 68, 68, 0.24);
+	color: #fca5a5;
 }
 
 /* ── Placeholder, selection, focus ──────────────────────────────────── */

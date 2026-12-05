@@ -88,7 +88,7 @@ const commitMove = (
 		return false;
 	}
 
-	return moveBlocks(editor, ids, parent, editor.backend.isCrdt ? postIndex : clampedPre);
+	return moveBlocks(editor, ids, parent, clampedPre);
 };
 
 const hasLayoutInSubtree = (editor: Editor, id: BlockId): boolean => {
@@ -128,7 +128,7 @@ const commitBesideMove = (
 				const insertAt = side === 'left' ? colPos.index : colPos.index + 1;
 				tx.insert(layout.id, insertAt, [{ id: newColId, type: 'column' }]);
 				tx.move(ids, newColId, 0);
-				tx.patch(layout.id, { data: { count: tx.doc.children(layout.id).length } });
+				tx.patch(layout.id, { data: { count: tx.doc.children(layout.id).length + 1 } });
 				return true;
 			}
 		}

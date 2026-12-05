@@ -278,7 +278,16 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 								break;
 							}
 							case 'move': {
-								if (op.ids.length) moveBlocksTo(doc, v, op.ids, op.parent, op.index, 0, 0, null);
+								if (op.ids.length) {
+									const siblings = v.kids.get(op.parent) ?? [];
+									const moving = new Set(op.ids);
+									const clamped = Math.max(0, Math.min(op.index, siblings.length));
+									let beforeMoving = 0;
+									for (let i = 0; i < clamped; i++) {
+										if (moving.has(siblings[i]!.id)) beforeMoving++;
+									}
+									moveBlocksTo(doc, v, op.ids, op.parent, clamped - beforeMoving, 0, 0, null);
+								}
 								break;
 							}
 							case 'patch': {

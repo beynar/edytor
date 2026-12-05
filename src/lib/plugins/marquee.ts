@@ -116,6 +116,9 @@ export const attachMarquee = (
 			active = false;
 			removeBox();
 			if (!cancel) {
+				if (editor.selection?.kind === 'blocks' && editor.selection.ids.length > 0) {
+					host.focus({ preventScroll: true });
+				}
 				suppressClick = true;
 				queueMicrotask(() => {
 					suppressClick = false;

@@ -103,8 +103,10 @@
 }
 :root
 	.edytor-notion
-	[data-edytor-type='todo-item']:has(> [data-edytor-todo-checkbox]:checked)
-	> div:first-of-type {
+	:is([data-edytor-type='todo'], [data-edytor-type='todo-item']):has(
+		> [data-edytor-todo-checkbox]:checked
+	)
+	> :is([data-edytor-content], div:first-of-type) {
 	text-decoration-color: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
 }
 

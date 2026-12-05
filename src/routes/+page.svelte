@@ -7,7 +7,7 @@
 	import '$registry/edytor/chrome/tokens.css';
 	import './demo.css';
 
-	let editor = $state<Editor | undefined>();
+	let editor = $state.raw<Editor | undefined>();
 
 	const PEOPLE = [
 		{ id: 'ada', label: 'Ada Lovelace', description: 'Engineering' },

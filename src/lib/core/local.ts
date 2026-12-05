@@ -200,6 +200,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 	const redoStack: HistoryEntry[] = [];
 	const captureTimeout = options.captureTimeout ?? 500;
 	let sealed = true;
+	let lastOrigin: unknown = undefined;
 
 	const makeRecord = (n: Node): BlockRecord => ({
 		id: n.id,
@@ -514,13 +515,19 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		if (origin !== 'seed' && origin !== 'history') {
 			const now = Date.now();
 			const top = undoStack.at(-1);
-			if (!sealed && top && now - top.time <= captureTimeout) {
+			if (
+				!sealed &&
+				top &&
+				now - top.time <= captureTimeout &&
+				(origin === lastOrigin || origin === 'columns-normalize')
+			) {
 				top.steps.push([beforeSnap, afterSnap]);
 				top.time = now;
 			} else {
 				undoStack.push({ time: now, steps: [[beforeSnap, afterSnap]] });
 				sealed = false;
 			}
+			if (origin !== 'columns-normalize') lastOrigin = origin;
 			redoStack.length = 0;
 		}
 
@@ -548,6 +555,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		undoStack.length = 0;
 		redoStack.length = 0;
 		sealed = true;
+		lastOrigin = undefined;
 		version++;
 		const report: ChangeReport = {
 			version,

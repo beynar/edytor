@@ -47,7 +47,7 @@
 			{ id: 'p2', type: 'paragraph', runs: [{ text: 'Second block' }] }
 		]
 	};
-	let editor = $state<Editor | undefined>();
+	let editor = $state.raw<Editor | undefined>();
 	$effect(() => {
 		(window as unknown as { __edytor?: Editor }).__edytor = editor;
 	});

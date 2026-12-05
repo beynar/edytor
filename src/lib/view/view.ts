@@ -30,6 +30,28 @@ export type ViewHandle = {
 
 const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
 
+const isNativeControl = (target: EventTarget | null): boolean => {
+	if (!(target instanceof Node)) return false;
+	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
+	return !!el?.closest('input, textarea, select, option');
+};
+
+/**
+ * True when an event originates inside a native form control or an unmanaged island
+ * (e.g. a custom block widget's `<input>` or nested non-edytor contentEditable).
+ */
+const isExternalTarget = (host: HTMLElement, target: EventTarget | null): boolean => {
+	if (isNativeControl(target)) return true;
+	if (!(target instanceof Node) || target === host) return false;
+	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
+	if (!el || !host.contains(el)) return false;
+	const ce = el.closest('[contenteditable]') as HTMLElement | null;
+	if (ce && ce !== host && !ce.hasAttribute('data-edytor-content')) {
+		if (ce.getAttribute('contenteditable') === 'true') return true;
+	}
+	return false;
+};
+
 /** Compute minimal prefix/suffix diff between two strings so DOM adoption preserves surrounding marks & atoms. */
 const minimalTextDiff = (before: string, after: string) => {
 	let prefix = 0;
@@ -71,6 +93,14 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 
 	const syncDomSelection = () => {
 		if (composing) return;
+		const active = host.ownerDocument.activeElement;
+		const externalFocus =
+			!!active &&
+			active !== host.ownerDocument.body &&
+			active !== host.ownerDocument.documentElement &&
+			active !== host &&
+			(!host.contains(active) || isNativeControl(active));
+		if (externalFocus && editor.selection?.kind === 'range') return;
 		suppressSelectionChange = true;
 		try {
 			writeDomSelection(host, renderer.contentOf, editor.selection, renderer.caretAnchor);
@@ -85,7 +115,15 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	};
 
 	const syncFromDom = () => {
-		if (!composing && !suppressSelectionChange && !syncing) syncSel(readDomSelection(host), true);
+		if (composing || suppressSelectionChange || syncing) return;
+		if (isNativeControl(host.ownerDocument.activeElement)) return;
+		const next = readDomSelection(host);
+		// Preserve block selections (e.g. void blocks / marquee) if Chrome placed a bogus fallback caret on focus.
+		if (editor.selection?.kind === 'blocks' && next?.kind === 'range') {
+			const active = host.ownerDocument.activeElement;
+			if (active === host && isCollapsed(next)) return;
+		}
+		syncSel(next, true);
 	};
 
 	const materializeIfEmpty = (): BlockId | null => {
@@ -182,6 +220,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	};
 
 	const onBeforeInput = (e: InputEvent) => {
+		if (isExternalTarget(host, e.target)) return;
 		if (editor.readonly) {
 			e.preventDefault();
 			return;
@@ -189,10 +228,13 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (composing || e.isComposing || e.inputType === 'insertCompositionText') return;
 
 		// Prefer browser's exact target range (Safari/Android autocorrect, swipe-delete, dead keys)
-		const tr = targetRangeToPoints(host, e);
+		// unless a block selection is active (in which case Chrome's fallback caret must not clobber it).
+		const tr = editor.selection?.kind === 'blocks' ? null : targetRangeToPoints(host, e);
 		const trExpanded =
 			!!tr && (tr.start.block !== tr.end.block || tr.start.offset !== tr.end.offset);
-		syncSel(tr ? rangeSelection(tr.start, tr.end) : readDomSelection(host));
+		if (editor.selection?.kind !== 'blocks') {
+			syncSel(tr ? rangeSelection(tr.start, tr.end) : readDomSelection(host));
+		}
 
 		let handled = true;
 		switch (e.inputType) {
@@ -261,10 +303,14 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	};
 
 	const onKeyDown = (e: KeyboardEvent) => {
+		if (isExternalTarget(host, e.target)) return;
 		if (composing || e.isComposing) return;
 		// Sync live browser DOM caret before keymap/editing (native Cmd+Left/Right, Home/End,
-		// or soft-line ArrowUp/Down can move DOM selection before async selectionchange fires).
-		syncSel(readDomSelection(host));
+		// or soft-line ArrowUp/Down can move DOM selection before async selectionchange fires),
+		// without clobbering an active block selection.
+		if (editor.selection?.kind !== 'blocks') {
+			syncSel(readDomSelection(host));
+		}
 		const chord = eventChord(e);
 		const handlers = editor.keymap.get(chord);
 		if (handlers) {
@@ -291,7 +337,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
 			if (!e.metaKey && !e.ctrlKey && !e.altKey) {
 				const dir = e.key === 'ArrowUp' ? -1 : 1;
-				if (stepVertical(editor, dir, e.shiftKey)) {
+				if (stepVertical(editor, dir, e.shiftKey, host)) {
 					e.preventDefault();
 					scrollCaretIntoView(host);
 					return;
@@ -343,11 +389,12 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		}
 	};
 
-	const onCompositionStart = () => {
+	const onCompositionStart = (e: CompositionEvent) => {
+		if (isExternalTarget(host, e.target)) return;
 		if (editor.readonly) return;
 		if (editor.doc.order().length === 0) {
 			materializeIfEmpty();
-		} else {
+		} else if (editor.selection?.kind !== 'blocks') {
 			const domSel = readDomSelection(host);
 			if (domSel) editor.setSelection(domSel, false);
 		}
@@ -363,12 +410,14 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		host.setAttribute('data-edytor-composing', 'true');
 	};
 
-	const onCompositionUpdate = () => {
+	const onCompositionUpdate = (e: CompositionEvent) => {
+		if (isExternalTarget(host, e.target)) return;
 		if (editor.readonly) return;
-		if (!composing) onCompositionStart();
+		if (!composing) onCompositionStart(e);
 	};
 
 	const onCompositionEnd = (e: CompositionEvent) => {
+		if (isExternalTarget(host, e.target)) return;
 		if (!composing && !compBlock) return;
 		composing = false;
 		host.removeAttribute('data-edytor-composing');
@@ -399,8 +448,13 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	};
 
 	const onCopy = (e: ClipboardEvent) => {
-		const domSel = readDomSelection(host);
-		if (domSel) editor.setSelection(domSel, false);
+		if (isExternalTarget(host, e.target)) return;
+		if (editor.selection?.kind !== 'blocks') {
+			const domSel = readDomSelection(host);
+			if (domSel) editor.setSelection(domSel, false);
+		}
+		const sel = editor.selection;
+		if (!sel || (sel.kind === 'range' && isCollapsed(sel))) return;
 		const data = serializeSelection(editor);
 		if (!data || !e.clipboardData) return;
 		e.preventDefault();
@@ -409,17 +463,31 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	};
 
 	const onCut = (e: ClipboardEvent) => {
+		if (isExternalTarget(host, e.target)) return;
+		if (editor.selection?.kind !== 'blocks') {
+			const domSel = readDomSelection(host);
+			if (domSel) editor.setSelection(domSel, false);
+		}
+		const sel = editor.selection;
+		if (!sel || (sel.kind === 'range' && isCollapsed(sel))) return;
 		onCopy(e);
 		if (!editor.readonly) deleteBackward(editor);
 	};
 
 	const onPaste = (e: ClipboardEvent) => {
+		if (isExternalTarget(host, e.target)) return;
 		if (editor.readonly || !e.clipboardData) return;
-		const domSel = readDomSelection(host);
-		if (domSel) editor.setSelection(domSel, false);
+		if (editor.selection?.kind !== 'blocks') {
+			const domSel = readDomSelection(host);
+			if (domSel) editor.setSelection(domSel, false);
+		}
 		e.preventDefault();
 		pasteDataTransfer(editor, e.clipboardData);
 		scrollCaretIntoView(host);
+	};
+
+	const onFocus = () => {
+		if (editor.selection?.kind === 'blocks') syncDomSelection();
 	};
 
 	const doc = host.ownerDocument;
@@ -431,7 +499,8 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		['compositionend', onCompositionEnd as EventListener],
 		['copy', onCopy as EventListener],
 		['cut', onCut as EventListener],
-		['paste', onPaste as EventListener]
+		['paste', onPaste as EventListener],
+		['focus', onFocus as EventListener]
 	];
 	doc.addEventListener('selectionchange', onSelectionChange);
 	for (const [ev, fn] of hostEvents) host.addEventListener(ev, fn);

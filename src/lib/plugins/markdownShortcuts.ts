@@ -20,6 +20,11 @@ const SPACE_BLOCK_RULES: readonly BlockRule[] = [
 	{ pattern: /^[-*] $/, type: 'bullet' },
 	{ pattern: /^1\. $/, type: 'ordered' },
 	{
+		pattern: /^\[([ xX]?)\] $/,
+		type: 'todo',
+		data: (m) => ({ checked: m[1]?.toLowerCase() === 'x' })
+	},
+	{
 		pattern: /^```([a-zA-Z0-9_-]*) $/,
 		type: 'code',
 		data: (m) => ({ language: m[1] ?? '' }),
@@ -273,9 +278,21 @@ export const markdownShortcutsPlugin = (): Plugin => (editor) => {
 				}
 			}
 
-			if (trySpaceBlockRule(tx, editor.defaultBlockType)) return;
-			if (tryEnterBlockRule(tx, editor.defaultBlockType)) return;
+			if (trySpaceBlockRule(tx, editor.defaultBlockType)) {
+				editor.backend.stopCapturing();
+				return;
+			}
+			if (tryEnterBlockRule(tx, editor.defaultBlockType)) {
+				editor.backend.stopCapturing();
+				return;
+			}
 			pendingClear = tryInlineRule(tx);
+			if (pendingClear) editor.backend.stopCapturing();
+		},
+		onChange: (change) => {
+			if (change.origin === MARKDOWN_SHORTCUT_ORIGIN) {
+				editor.backend.stopCapturing();
+			}
 		},
 		onDestroy: () => {
 			offSel();

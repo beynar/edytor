@@ -2,9 +2,9 @@
 	import { untrack } from 'svelte';
 	import type { VirtualElement } from '@floating-ui/dom';
 	import type { FindController, FindState } from 'edytor';
+	import type { Attachment } from 'svelte/attachments';
 	import { Button } from '$registry/ui/button/index.js';
 	import { Input } from '$registry/ui/input/index.js';
-	import { float } from './float.js';
 	import { words } from './words.svelte.js';
 
 	/** Notion's find & replace bar, wired to v9's headless `FindController`. */
@@ -116,6 +116,35 @@
 			controller.replace(replacement);
 		}
 	};
+	const pinTopRight =
+		(getAnchor: () => Element | VirtualElement | null): Attachment<HTMLElement> =>
+		(node) => {
+			node.style.position = 'fixed';
+			const update = () => {
+				const a = getAnchor();
+				const vw = window.innerWidth;
+				const vh = window.innerHeight;
+				const nw = node.offsetWidth || 340;
+				const nh = node.offsetHeight || 44;
+				if (!a) {
+					node.style.top = '12px';
+					node.style.left = `${Math.max(12, vw - nw - 16)}px`;
+					return;
+				}
+				const r = a.getBoundingClientRect();
+				const top = Math.max(12, Math.min(r.top + 8, vh - nh - 12));
+				const left = Math.max(12, Math.min(r.right - nw - 8, vw - nw - 12));
+				node.style.top = `${top}px`;
+				node.style.left = `${left}px`;
+			};
+			update();
+			window.addEventListener('scroll', update, true);
+			window.addEventListener('resize', update, { passive: true });
+			return () => {
+				window.removeEventListener('scroll', update, true);
+				window.removeEventListener('resize', update);
+			};
+		};
 </script>
 
 {#snippet buttons(list: Control[])}
@@ -133,17 +162,7 @@
 {/snippet}
 
 {#if ctrlState.open}
-	<div
-		data-edytor-find
-		role="search"
-		aria-label={labels.bar}
-		{@attach anchor
-			? float(() => anchor, {
-					placement: 'top-end',
-					gap: ({ rects }) => -rects.floating.height - 8
-				})
-			: () => {}}
-	>
+	<div data-edytor-find role="search" aria-label={labels.bar} {@attach pinTopRight(() => anchor)}>
 		<div data-edytor-find-row>
 			<Input
 				data-edytor-find-query

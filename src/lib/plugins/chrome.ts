@@ -1,5 +1,6 @@
 import { deleteBlocks, duplicateBlock, moveBlocks } from '../commands/blocks.js';
 import { toggleMark as toggleMarkCmd } from '../commands/text.js';
+import { englishLabels } from '../labels.js';
 import { sameMarks } from '../core/local.js';
 import {
 	blocksInRange,
@@ -788,38 +789,42 @@ const patchBlock = (
 const TURN_INTO_ITEMS: readonly BlockMenuItem[] = [
 	{
 		id: 'turnInto:paragraph',
-		label: 'Paragraph',
+		label: englishLabels.richText.kinds.paragraph,
 		run: (ed, id) => patchBlock(ed, id, { type: 'paragraph' })
 	},
 	{
 		id: 'turnInto:heading1',
-		label: 'Heading 1',
+		label: englishLabels.richText.kinds.heading1,
 		run: (ed, id) => patchBlock(ed, id, { type: 'heading', data: { level: 1 } })
 	},
 	{
 		id: 'turnInto:heading2',
-		label: 'Heading 2',
+		label: englishLabels.richText.kinds.heading2,
 		run: (ed, id) => patchBlock(ed, id, { type: 'heading', data: { level: 2 } })
 	},
 	{
 		id: 'turnInto:heading3',
-		label: 'Heading 3',
+		label: englishLabels.richText.kinds.heading3,
 		run: (ed, id) => patchBlock(ed, id, { type: 'heading', data: { level: 3 } })
 	},
-	{ id: 'turnInto:quote', label: 'Quote', run: (ed, id) => patchBlock(ed, id, { type: 'quote' }) },
+	{
+		id: 'turnInto:quote',
+		label: englishLabels.richText.kinds.quote,
+		run: (ed, id) => patchBlock(ed, id, { type: 'quote' })
+	},
 	{
 		id: 'turnInto:bullet',
-		label: 'Bullet list',
+		label: englishLabels.richText.kinds.bulletedList,
 		run: (ed, id) => patchBlock(ed, id, { type: 'bullet' })
 	},
 	{
 		id: 'turnInto:ordered',
-		label: 'Ordered list',
+		label: englishLabels.richText.kinds.numberedList,
 		run: (ed, id) => patchBlock(ed, id, { type: 'ordered' })
 	},
 	{
 		id: 'turnInto:code',
-		label: 'Code',
+		label: englishLabels.code.code,
 		run: (ed, id) => patchBlock(ed, id, { type: 'code', data: { language: '' } })
 	}
 ];
@@ -827,37 +832,37 @@ const TURN_INTO_ITEMS: readonly BlockMenuItem[] = [
 const COLOR_ITEMS: readonly BlockMenuItem[] = [
 	{
 		id: 'color:default',
-		label: 'Default',
+		label: englishLabels.blockMenu.colors.default ?? '',
 		run: (ed, id) => patchBlock(ed, id, { data: { color: undefined } })
 	},
 	{
 		id: 'color:gray',
-		label: 'Gray',
+		label: englishLabels.blockMenu.colors.gray ?? '',
 		run: (ed, id) => patchBlock(ed, id, { data: { color: 'gray' } })
 	},
 	{
 		id: 'color:red',
-		label: 'Red',
+		label: englishLabels.blockMenu.colors.red ?? '',
 		run: (ed, id) => patchBlock(ed, id, { data: { color: 'red' } })
 	},
 	{
 		id: 'color:amber',
-		label: 'Amber',
+		label: englishLabels.blockMenu.colors.orange ?? '',
 		run: (ed, id) => patchBlock(ed, id, { data: { color: 'amber' } })
 	},
 	{
 		id: 'color:green',
-		label: 'Green',
+		label: englishLabels.blockMenu.colors.green ?? '',
 		run: (ed, id) => patchBlock(ed, id, { data: { color: 'green' } })
 	},
 	{
 		id: 'color:blue',
-		label: 'Blue',
+		label: englishLabels.blockMenu.colors.blue ?? '',
 		run: (ed, id) => patchBlock(ed, id, { data: { color: 'blue' } })
 	},
 	{
 		id: 'color:purple',
-		label: 'Purple',
+		label: englishLabels.blockMenu.colors.purple ?? '',
 		run: (ed, id) => patchBlock(ed, id, { data: { color: 'purple' } })
 	}
 ];
@@ -866,28 +871,33 @@ const buildDefaultBlockMenuItems = (
 	canMoveUp: boolean,
 	canMoveDown: boolean
 ): readonly BlockMenuItem[] => [
-	{ id: 'turnInto', label: 'Turn into', submenu: 'turnInto', children: TURN_INTO_ITEMS },
-	{ id: 'color', label: 'Color', submenu: 'color', children: COLOR_ITEMS },
+	{
+		id: 'turnInto',
+		label: englishLabels.blockMenu.turnInto,
+		submenu: 'turnInto',
+		children: TURN_INTO_ITEMS
+	},
+	{ id: 'color', label: englishLabels.blockMenu.color, submenu: 'color', children: COLOR_ITEMS },
 	{
 		id: 'duplicate',
-		label: 'Duplicate',
+		label: englishLabels.blockMenu.duplicate,
 		run: (ed, id) => duplicateBlock(ed, id) !== undefined
 	},
 	{
 		id: 'moveUp',
-		label: 'Move up',
+		label: englishLabels.blockMenu.moveUp,
 		disabled: !canMoveUp,
 		run: (ed, id) => moveBlockUp(ed, id)
 	},
 	{
 		id: 'moveDown',
-		label: 'Move down',
+		label: englishLabels.blockMenu.moveDown,
 		disabled: !canMoveDown,
 		run: (ed, id) => moveBlockDown(ed, id)
 	},
 	{
 		id: 'delete',
-		label: 'Delete',
+		label: englishLabels.blockMenu.delete,
 		danger: true,
 		run: (ed, id) => deleteBlocks(ed, [id], false)
 	}

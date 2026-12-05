@@ -55,7 +55,7 @@ export type CommentsController = {
 	destroy(): void;
 };
 
-const DEFAULT_USER: CommentAuthor = { id: 'anonymous', name: 'Anonymous' };
+const DEFAULT_USER: CommentAuthor = { id: 'anonymous', name: '' };
 
 /** Parse a `comment` mark value (single id or comma-separated ids) into unique thread IDs. */
 export const parseCommentIds = (value: unknown): string[] => {

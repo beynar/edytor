@@ -1,4 +1,5 @@
 import { blocksSelection } from '../core/selection.js';
+import { englishLabels } from '../labels.js';
 import type { BlockDef, BlockId, BlockRecord, BlockSpec, Editor, Plugin } from '../core/types.js';
 
 export type MediaUploadFn = (file: File) => Promise<string>;
@@ -309,7 +310,7 @@ export const insertPage = (
 	editor: Editor,
 	attrs: { title?: string; icon?: string; pageId?: string } = {}
 ): BlockId | undefined => {
-	const data: Record<string, unknown> = { title: attrs.title ?? 'Untitled' };
+	const data: Record<string, unknown> = { title: attrs.title ?? englishLabels.page.untitled };
 	if (attrs.icon !== undefined) data.icon = attrs.icon;
 	if (attrs.pageId !== undefined) data.pageId = attrs.pageId;
 	return insertVoidAfterSelection(editor, { type: 'page', data });
@@ -685,7 +686,9 @@ export const pagePlugin =
 					current = b;
 					const icon = typeof b.data?.icon === 'string' ? b.data.icon : '📄';
 					const title =
-						typeof b.data?.title === 'string' && b.data.title ? b.data.title : 'Untitled';
+						typeof b.data?.title === 'string' && b.data.title
+							? b.data.title
+							: englishLabels.page.untitled;
 					btn.textContent = icon ? `${icon} ${title}` : title;
 				};
 

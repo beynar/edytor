@@ -1,4 +1,5 @@
 import { caret, isCollapsed } from '../core/selection.js';
+import { englishLabels } from '../labels.js';
 import type { AtomDef, BlockId, Editor, KeyHandler, Plugin } from '../core/types.js';
 
 export type TriggerRange = {
@@ -424,7 +425,7 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 			class: 'v9-page-link',
 			mount: (host, { atom }) => {
 				const id = typeof atom.data?.id === 'string' ? atom.data.id : '';
-				const title = String(atom.data?.title ?? atom.data?.label ?? 'Untitled');
+				const title = String(atom.data?.title ?? atom.data?.label ?? englishLabels.pageLink.untitled);
 				const icon = typeof atom.data?.icon === 'string' ? atom.data.icon : '📄';
 				const href = typeof atom.data?.href === 'string' ? atom.data.href : undefined;
 				if (id) host.setAttribute('data-page-id', id);

@@ -1,4 +1,5 @@
 import { caret } from '../core/selection.js';
+import { englishLabels } from '../labels.js';
 import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
 import { BLOCK_ATTR } from '../view/domSelection.js';
 
@@ -110,7 +111,7 @@ export const tocPlugin = (): Plugin => () => ({
 						link.href = `#${encodeURIComponent(item.id)}`;
 						link.setAttribute('data-v9-toc-link', item.id);
 						link.setAttribute('data-level', String(item.level));
-						link.textContent = item.text || 'Untitled';
+						link.textContent = item.text || englishLabels.toc.untitled;
 						// Stop propagation so clicking a link jumps to the heading instead of selecting the void TOC block
 						const stop = (e: Event) => {
 							e.preventDefault();

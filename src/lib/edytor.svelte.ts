@@ -7,7 +7,7 @@ import { isControlEvent, isKindControl } from './events/nativeInteractiveControl
 import { onInput } from './events/onInput.js';
 import { onPaste } from './events/onPaste.js';
 import { onTextDragEnd, onTextDragStart, preventUnsupportedDrop } from './events/onDrop.js';
-import { attachFocus, selectionIsInside, takeKeys } from './events/onFocus.js';
+import { attachFocus, takeKeys } from './events/onFocus.js';
 import { attachPageHide } from './events/onPageHide.js';
 import { insertLineBreak, runIntent } from './events/beforeInputCommands.js';
 import { textPointAt } from './selection/selection.utils.js';
@@ -84,8 +84,8 @@ import {
 	clearDomSelection,
 	focusIn,
 	getActiveElement,
-	getDomSelection,
-	getDomSelectionSnapshot
+	getDomSelectionSnapshot,
+	selectionIn
 } from './selection/domSelection.js';
 
 const EMPTY: readonly never[] = [];
@@ -837,12 +837,12 @@ export class Edytor {
 		if (this.readonly || this.isComposing || !text.isInDocument) return;
 		const { node } = this;
 		const active = getActiveElement(node);
-		const ours = (n?: Node | null) => Boolean(n && node?.contains(n));
+		const startNode = this.selection.textRange().startText?.node;
 		if (
 			(active &&
 				!focusIn(node) &&
-				!ours(getDomSelection(node)?.anchorNode) &&
-				!ours(this.selection.textRange().startText?.node)) ||
+				!selectionIn(node, false) &&
+				!(startNode && node?.contains(startNode))) ||
 			isKindControl(node, active)
 		)
 			return;
@@ -922,12 +922,9 @@ export class Edytor {
 		const user = <A extends unknown[]>(fn: (...args: A) => unknown, bump?: boolean) =>
 			this.#withUserInput(fn, bump);
 		const keydown = user(onKeyDown.bind(this), false);
-		const { pointer } = selection;
 		const drop = (event: DragEvent) => preventUnsupportedDrop(event, this);
 		const ownComp = (e?: Event) => !e || !isControlEvent(this.node, e);
 		const host: [string, (event: never) => unknown][] = [
-			['mousedown', pointer.preventTripleClick],
-			['click', pointer.click],
 			['contextmenu', () => void surface.flush()],
 			['beforeinput', user(this.onBeforeInput)],
 			['input', user(onInput.bind(this), false)],
@@ -975,7 +972,7 @@ export class Edytor {
 
 		return {
 			destroy: () => {
-				if (selectionIsInside(node)) clearDomSelection(node);
+				if (selectionIn(node)) clearDomSelection(node);
 				const active = focusIn(node);
 				if (active instanceof HTMLElement) active.blur();
 				this.#detach();

@@ -12,9 +12,6 @@ import { closest } from '$lib/utils/dom.js';
 import { noSelection } from '../session/selection.js';
 import { observeInternalDragSources } from './onDrop.js';
 
-/** The DOM selection has an endpoint inside `node`. */
-export const selectionIsInside = (node: HTMLElement) => selectionIn(node, true);
-
 /**
  * The editor takes the keys back: after a pointer gesture on its chrome (a
  * block drop, a column resize, a grip click no menu answers), a menu, panel,

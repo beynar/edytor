@@ -45,33 +45,29 @@ import {
 import type { BlockId } from '../placement/model.js';
 import type { RangeCursor } from '../text/model.js';
 import { isRowMark, ownTextIds, proposing } from '../text/items.js';
-import {
-	asYDoc,
-	changedUnder,
-	clientsOf,
-	engineOps,
-	firstItem,
-	itemOf,
-	newNode as makeNode,
-	rangeCursorOf,
-	storeOf,
-	type IdSetOf
+import type {
+	changedUnder as ChangedUnder,
+	clientsOf as ClientsOf,
+	engineOps as EngineOps,
+	firstItem as FirstItem,
+	itemOf as ItemOf,
+	newNode as NewNode,
+	rangeCursorOf as RangeCursorOf,
+	storeOf as StoreOf,
+	IdSetOf
 } from '../structs.js';
-import { nonceOf } from '../rand.js';
-import { id as mint } from '../../utils.js';
+import { getOr, id as mint } from '../../utils.js';
 import { effectOf, NOOP, refused } from './plan.js';
 import type { DocAnchor, EdytorDocConfig, OpResult, Plan, PlanStep, Prepared } from './types.js';
 import type { DocBase, DocReads } from './reads.js';
 import type { JSONDoc } from '../../utils/json.js';
 import type { EdytorDocument } from '../document.js';
-import { incarnationNode, isIncarnationId, keepingReplaced } from '../incarnations.js';
 import {
 	ACTOR_PREFIX,
 	CLIENT_PREFIX,
 	profileOf,
 	sanitizeProfile
 } from '../attribution/attribution.js';
-import { bindBlockAttribution } from '../attribution/block.js';
 
 /** One change of a suggestion, as a reviewer sees it. */
 export type SuggestedChange = {
@@ -156,7 +152,7 @@ const DECIDE: Record<SuggestedChange['kind'], readonly [number, number]> = {
 };
 
 /** The list `map` keeps at `key` (made empty when absent). */
-const listOf = <K, V>(map: Map<K, V[]>, key: K): V[] => map.get(key) ?? map.set(key, []).get(key)!;
+const listOf = <K, V>(map: Map<K, V[]>, key: K): V[] => getOr(map, key, () => []);
 
 /** Append unit `client:clock` to the id triples `ids`, extending the last one when it continues it. */
 const push = (ids: number[], client: number, clock: number) => {
@@ -214,26 +210,41 @@ export const adoptSharedSuggestions = (document: EdytorDocument): void =>
 
 /** The document's shared suggestions ({@link suggestionsOf}), built over facade `f`. */
 const docSuggest = (f: SuggestFacade) => {
-	const c = f.part;
+	const c = f.part as SuggestContext & {
+		nodeOf: (id: BlockId) => EngineNode | null;
+		nonce: () => number;
+		structs: {
+			changedUnder: typeof ChangedUnder;
+			clientsOf: typeof ClientsOf;
+			engineOps: typeof EngineOps;
+			firstItem: typeof FirstItem;
+			itemOf: typeof ItemOf;
+			newNode: typeof NewNode;
+			rangeCursorOf: typeof RangeCursorOf;
+			storeOf: typeof StoreOf;
+		};
+		copy: () => EngineDoc & { destroy(): void };
+		stampChange: (node: EngineNode, id: BlockId, actorId: string) => void;
+	};
 	const { Y, doc, runsView, view } = c;
-	const BA = bindBlockAttribution(Y);
+	const {
+		changedUnder,
+		clientsOf,
+		engineOps,
+		firstItem,
+		itemOf,
+		newNode: makeNode,
+		rangeCursorOf,
+		storeOf
+	} = c.structs;
 	const ops = engineOps(Y);
 	const { idSet } = ops;
-	const registryOf = (d: EngineDoc): EngineNode => d.get(REGISTRY_KEY);
-	const blockNodeOf = (d: EngineDoc, id: BlockId): EngineNode | null => {
-		const registry = registryOf(d);
-		const v = registry.getAttr(id);
-		return isNodeLike(v)
-			? v
-			: isIncarnationId(id)
-				? incarnationNode(registry, id, ops.isKeptReplaced)
-				: null;
-	};
 	const root = (): EngineNode => doc.get(SUGGEST_ROOT);
-	const actorOf = (client: number): string | undefined => {
-		const bound = doc.get(ATTRIBUTION_ROOT).getAttr(`c/${client}`);
-		return typeof bound === 'string' ? bound : undefined;
+	const strAttr = (n: EngineNode, k: string): string | undefined => {
+		const v = n.getAttr(k);
+		return typeof v === 'string' ? v : undefined;
 	};
+	const actorOf = (client: number) => strAttr(doc.get(ATTRIBUTION_ROOT), CLIENT_PREFIX + client);
 	/**
 	 * Run `fn` in a transaction (`tr`) writing as `client` (a suggestion's
 	 * writer), then as before: the transaction names the writer, so a
@@ -280,10 +291,14 @@ const docSuggest = (f: SuggestFacade) => {
 			const item = isNodeLike(node) ? itemOf<Item>(node) : null;
 			if (!item) continue;
 			const writer = item.id.client;
-			const attr = (key: string) => {
-				const v = node.getAttr(key);
-				return typeof v === 'string' ? v : undefined;
-			};
+			const settled = idSet();
+			const proposed = idSet();
+			for (let it = firstItem<Item>(node); it; it = it.right) {
+				const ids = !it.deleted && it.content.ids;
+				if (ids)
+					for (let i = 0; i < ids.length; i += 3)
+						(it.id.client === writer ? proposed : settled).add(ids[i]!, ids[i + 1]!, ids[i + 2]!);
+			}
 			const rec: Rec = {
 				id,
 				node,
@@ -291,31 +306,20 @@ const docSuggest = (f: SuggestFacade) => {
 				get by() {
 					return actorOf(writer);
 				},
-				via: attr('via'),
-				label: attr('lbl'),
+				via: strAttr(node, 'via'),
+				label: strAttr(node, 'lbl'),
 				at: Number(node.getAttr('at')) || 0,
 				start: item.id.clock,
-				settled: idSet(),
-				proposed: idSet()
+				settled,
+				proposed
 			};
-			for (let it = firstItem<Item>(node); it !== null; it = it.right) {
-				const ids = it.content.ids;
-				if (!it.deleted && ids)
-					for (let i = 0; i < ids.length; i += 3)
-						(it.id.client === writer ? rec.proposed : rec.settled).add(
-							ids[i]!,
-							ids[i + 1]!,
-							ids[i + 2]!
-						);
-			}
-			if (rec.proposed.clients.size) t.proposing.push(rec);
+			if (proposed.clients.size) t.proposing.push(rec);
 			t.recs.push(rec);
 			listOf(t.byWriter, writer).push(rec);
 		}
 		for (const recs of t.byWriter.values()) recs.sort((a, b) => a.start - b.start);
 		t.recs.sort((a, b) => a.at - b.at || a.start - b.start);
-		table = { v: version, t };
-		return t;
+		return (table = { v: version, t }).t;
 	};
 
 	/**
@@ -335,7 +339,7 @@ const docSuggest = (f: SuggestFacade) => {
 		);
 	/** The id of block `b`'s node: what its creation and a proposal of its deletion name. */
 	const bornOf = (b: BlockId | undefined) => {
-		const node = b === undefined ? null : blockNodeOf(doc, b);
+		const node = b === undefined ? null : c.nodeOf(b);
 		return node && itemOf<Item>(node)!.id;
 	};
 
@@ -395,14 +399,15 @@ const docSuggest = (f: SuggestFacade) => {
 		/** Its maker's units: shown as the block's change, in one piece. */
 		const made: number[] = [];
 		const add = (rec: Rec, kind: 'insert' | 'delete', u: Unit) => {
-			const run = runs.get(kind + rec.id);
+			const k = kind + rec.id;
+			const run = runs.get(k);
 			if (run && run.offset + run.length === u.offset) {
 				run.length++;
 				run.text += u.char;
 				return push(run.ids, u.client, u.clock);
 			}
 			if (run) out.push(run);
-			runs.set(kind + rec.id, {
+			runs.set(k, {
 				suggestion: rec.id,
 				kind,
 				block: b,
@@ -431,8 +436,8 @@ const docSuggest = (f: SuggestFacade) => {
 		});
 		if (maker) out.unshift(whole(maker, split ? 'split' : 'block', made));
 		// A record whose id list names the block's node proposes deleting the block.
-		for (const r of born ? proposersOf(born.client, born.clock) : [])
-			out.push(whole(r, 'remove', []));
+		if (born)
+			for (const r of proposersOf(born.client, born.clock)) out.push(whole(r, 'remove', []));
 		return out.length ? out : null;
 	};
 
@@ -456,7 +461,7 @@ const docSuggest = (f: SuggestFacade) => {
 				const parent = st.parent as EngineNode;
 				if (st.deleted || !isNodeLike(parent)) continue;
 				if (parent.name === CONTENT_NODE) texts.add(parent);
-				else if (st.parentSub && parent === registryOf(doc)) out.add(st.parentSub);
+				else if (st.parentSub && parent === doc.get(REGISTRY_KEY)) out.add(st.parentSub);
 			}
 		};
 		for (const [writer, recs] of t.byWriter) each(writer, recs[0]!.start, Infinity);
@@ -480,12 +485,12 @@ const docSuggest = (f: SuggestFacade) => {
 		const v = `${version}.${runsView.version()}`;
 		if (memo?.v === v) return memo.map;
 		const map = new Map<BlockId, Pending>();
-		for (const b of records().recs.length ? candidates() : []) {
-			const p = c.live(b) ? compute(b) : null;
-			if (p) map.set(b, p);
-		}
-		memo = { v, map };
-		return map;
+		if (records().recs.length)
+			for (const b of candidates()) {
+				const p = c.live(b) ? compute(b) : null;
+				if (p) map.set(b, p);
+			}
+		return (memo = { v, map }).map;
 	};
 
 	const listeners = new Set<() => void>();
@@ -501,8 +506,7 @@ const docSuggest = (f: SuggestFacade) => {
 	/** A fresh writer this replica writes suggestions under. */
 	const writer = (): number => {
 		let w = 0;
-		while (!w || w === doc.clientID || storeOf(doc).getClock(w))
-			w = (nonceOf(doc) | 0x4000000) >>> 0;
+		while (!w || w === doc.clientID || storeOf(doc).getClock(w)) w = (c.nonce() | 0x4000000) >>> 0;
 		writers.add(w);
 		return w;
 	};
@@ -543,8 +547,7 @@ const docSuggest = (f: SuggestFacade) => {
 				if (options.label) rec.setAttr('lbl', options.label);
 			});
 			// No history step captures the record's creation: its clocks stay its own.
-			const own = ownTextIds.get(doc) ?? ownTextIds.set(doc, idSet()).get(doc)!;
-			own.add(w, from, storeOf(doc).getClock(w) - from);
+			getOr(ownTextIds, doc, idSet).add(w, from, storeOf(doc).getClock(w) - from);
 			bump();
 			return id;
 		});
@@ -664,8 +667,8 @@ const docSuggest = (f: SuggestFacade) => {
 			doc.get(TEXT_DELETES_ROOT).hold(ids);
 			const actor = c.config.actor?.();
 			for (const b of actor ? blocks : []) {
-				const node = blockNodeOf(doc, b);
-				if (node) BA.stampChange(doc, node, b, actor!.id);
+				const node = c.nodeOf(b);
+				if (node) c.stampChange(node, b, actor!.id);
 			}
 		});
 
@@ -736,10 +739,8 @@ const docSuggest = (f: SuggestFacade) => {
 	 */
 	const base = <T>(read: (other: SuggestFacade) => T): T | undefined => {
 		if (root().attrKeys().next().done || !changes().length) return;
-		const { Y } = c;
-		const copy = keepingReplaced(new Y.Doc());
-		Y.applyUpdate(copy, Y.encodeStateAsUpdate(asYDoc(doc)));
-		const other = c.create(copy as EngineDoc, { ...c.config, actor: undefined });
+		const copy = c.copy();
+		const other = c.create(copy, { ...c.config, actor: undefined });
 		const all = suggestionsOf(other);
 		all.run(all.decide(all.changes(), false));
 		const out = read(other);

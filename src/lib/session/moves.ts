@@ -25,20 +25,13 @@ export type BlockMoveRequest = {
 const isBeside = (p: BlockMovePosition): p is 'left' | 'right' => p === 'left' || p === 'right';
 const POSITIONS: readonly BlockMovePosition[] = ['before', 'after', 'inside', 'left', 'right'];
 
-const siblings = (edytor: Edytor, blocks: Block[]) => {
-	const parent = blocks[0]?.parent;
-	return parent && !blocks.some((b) => b.parent !== parent)
-		? [...new Set(blocks)].toSorted(edytor.compareBlocks)
-		: null;
-};
-
 /** A relative step as its (target, position); a group must be siblings. */
-const placement = (edytor: Edytor, req: BlockMoveRequest, preSorted = false) => {
+const placement = (edytor: Edytor, req: BlockMoveRequest) => {
 	if (!('direction' in req)) return req;
-	const blocks = preSorted ? req.blocks : siblings(edytor, req.blocks);
-	if (!blocks?.length) return null;
-	const [first, last] = [blocks[0]!, blocks.at(-1)!];
-	const parent = first.parent!;
+	const blocks = req.blocks.toSorted(edytor.compareBlocks);
+	const [first, last] = [blocks[0], blocks.at(-1)!];
+	const parent = first?.parent;
+	if (!parent || blocks.some((b) => b.parent !== parent)) return null;
 	const outer = parent.isRoot ? null : parent;
 	const leaves = outer && edytor.facade.isLayoutItem(outer.id) ? outer.parent : outer;
 	const beyond = leaves?.isRoot ? null : leaves;
@@ -79,8 +72,8 @@ export const nestsInto = (edytor: Edytor, parent: Block, blocks: readonly Block[
  * there: a paragraph outdented into a list is its item; `left`/`right` ask
  * the beside plan, `placeBeside`). Extensions may still veto it.
  */
-const destination = (edytor: Edytor, req: BlockMoveRequest, preSorted = false) => {
-	const m = placement(edytor, req, preSorted);
+const destination = (edytor: Edytor, req: BlockMoveRequest) => {
+	const m = placement(edytor, req);
 	if (!m || edytor.readonly || !POSITIONS.includes(m.position)) return null;
 	const { blocks, target, position } = m;
 	const ids = blocks.map((b) => b.id);
@@ -118,29 +111,25 @@ const destination = (edytor: Edytor, req: BlockMoveRequest, preSorted = false) =
  * Shift+Tab do, so the step never reorders the text. Any
  * other request is one part.
  */
-const parts = (
-	edytor: Edytor,
-	req: BlockMoveRequest
-): [req: BlockMoveRequest, sorted: boolean][] => {
-	if (!('direction' in req) || (req.direction !== 'in' && req.direction !== 'out'))
-		return [[req, false]];
-	const sorted = siblings(edytor, req.blocks);
-	if (!sorted) return [[req, false]];
+const parts = (edytor: Edytor, req: BlockMoveRequest): BlockMoveRequest[] => {
+	if (!('direction' in req) || (req.direction !== 'in' && req.direction !== 'out')) return [req];
+	const { blocks, direction } = req;
+	if (blocks.some((b) => b.parent !== blocks[0]!.parent)) return [req];
 	const runs: Block[][] = [];
-	for (const b of sorted) {
+	for (const b of [...new Set(blocks)].toSorted(edytor.compareBlocks)) {
 		const r = runs.at(-1);
 		if (r?.at(-1)!.nextBlock === b) r.push(b);
 		else runs.push([b]);
 	}
-	return runs.map((run) => [{ blocks: run, direction: req.direction }, true]);
+	return runs.map((run) => ({ blocks: run, direction }));
 };
 
 /** Whether the move is allowed: for runs (`parts`), whether one of them may move. */
 export const canMove = (edytor: Edytor, request: BlockMoveRequest): boolean =>
-	parts(edytor, request).some(([p, s]) => destination(edytor, p, s) !== null);
+	parts(edytor, request).some((p) => destination(edytor, p) !== null);
 
-const place = (edytor: Edytor, req: BlockMoveRequest, preSorted = false): Block[] => {
-	const m = destination(edytor, req, preSorted);
+const place = (edytor: Edytor, req: BlockMoveRequest): Block[] => {
+	const m = destination(edytor, req);
 	if (!m) {
 		edytor.dispatcher.record({
 			operation: 'moveBlocks',
@@ -165,10 +154,8 @@ export const move = (edytor: Edytor, request: BlockMoveRequest): Block[] => {
 	const runs = parts(edytor, request);
 	const moved =
 		runs.length > 1
-			? edytor.dispatcher
-					.each('moveBlocks', runs, ([r, s]) => place(edytor, r, s))
-					.flatMap((m) => m ?? [])
-			: place(edytor, ...(runs[0] ?? ([request, false] as const)));
+			? edytor.dispatcher.each('moveBlocks', runs, (r) => place(edytor, r)).flatMap((m) => m ?? [])
+			: place(edytor, runs[0] ?? request);
 	edytor.announcer.moved(request, moved);
 	return moved;
 };

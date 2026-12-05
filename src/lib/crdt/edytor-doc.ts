@@ -1,7 +1,16 @@
 import { setMarkEdges } from './text/marks.js';
 import type { EngineApi, EngineDoc, YDoc } from './engine-api.js';
 import { keepingReplaced } from './incarnations.js';
-import { clientsOf } from './structs.js';
+import {
+	changedUnder,
+	clientsOf,
+	engineOps,
+	firstItem,
+	itemOf,
+	newNode,
+	rangeCursorOf,
+	storeOf
+} from './structs.js';
 import { SCHEMA, TYPE } from './schema.js';
 import {
 	bindModel,
@@ -16,7 +25,7 @@ import {
 	type BlockId
 } from './placement/model.js';
 import { leafKey, patchWrites, readData } from './data.js';
-import { randOf } from './rand.js';
+import { nonceOf, randOf } from './rand.js';
 import { bindText } from './text/model.js';
 import { bindPurge, readHorizon } from './purge.js';
 import { restoreDocument } from './restore.js';
@@ -265,12 +274,10 @@ export const docFacade = <L extends Layers>(
 
 		const prepare = {
 			...ops.prepare,
-			nestBlock: (id: BlockId, parent: BlockId) => {
-				const at = ops.nestParent([ref(id)], ref(parent));
-				return ops.prepare.moveBlocks([id], { parent: at, index: r.childrenIds(at).length });
-			},
-			deleteBlocks: (ids: readonly BlockId[]): Prepared => ops.prepare.deleteBlocks(ids)
+			nestBlock: ops.api.prepare.nestBlock,
+			deleteBlocks: ops.api.prepare.deleteBlocks
 		};
+		const { compose } = ops.api;
 
 		const part: SuggestContext = {
 			...reads,
@@ -280,19 +287,27 @@ export const docFacade = <L extends Layers>(
 			v: 0,
 			base: undefined
 		};
-
-		const compose = (...parts: Prepared[]): Prepared => {
-			const plans = parts as Plan[];
-			return (
-				parts.find((p) => !('writes' in p)) ?? {
-					...ops.plan(
-						plans.flatMap((p) => p.ids),
-						plans.flatMap((p) => p.writes)
-					),
-					version: Math.min(...plans.map((p) => p.version))
-				}
-			);
-		};
+		Object.assign(part, {
+			nodeOf: (id: BlockId) => blockNodeOf(doc, id),
+			nonce: () => nonceOf(doc),
+			structs: {
+				changedUnder,
+				clientsOf,
+				engineOps,
+				firstItem,
+				itemOf,
+				newNode,
+				rangeCursorOf,
+				storeOf
+			},
+			copy: () => {
+				const d = keepingReplaced(new Y.Doc());
+				Y.applyUpdate(d, Y.encodeStateAsUpdate(doc as unknown as YDoc));
+				return d as EngineDoc;
+			},
+			stampChange: (node: EngineNode, id: BlockId, actorId: string) =>
+				BA.stampChange(doc, node, id, actorId)
+		});
 
 		const toJSON = (options?: { suggestions?: boolean }): JSONDoc => {
 			const baseDoc =

@@ -17,7 +17,6 @@ import { PreventionError, vetoable } from '$lib/utils.js';
 import { kindOf } from './attempt.js';
 import { insertionMarksAt } from './editing/text.js';
 import { diffText } from '$lib/utils/diffText.js';
-import { clamp } from '$lib/utils/dom.js';
 
 export type CommandResult = {
 	operation: string;
@@ -35,10 +34,10 @@ type Change = {
 	text?: Text;
 	effect?: Plan['effect'];
 };
+type Policy = 'before' | 'both' | 'continue' | undefined;
 type TextPatch = { k: string; v: string[] };
-type Pass = [id: string, kind: 0 | 1];
+type Pass = [id: string, normalize: Normalizer];
 
-const HOOKS = ['normalizeContent', 'normalizeChildren'] as const;
 const PREVENTED = refused('view');
 const CUT_BOTH = new Set(['insertParagraph', 'moveText', 'acceptSuggestion', 'foreignChange']);
 const OUTSIDE_HISTORY = Symbol('edytor.outsideHistory');
@@ -48,6 +47,14 @@ const insertion = (k: string) =>
 	kindOf(k) === 'text' || k === 'insertLineBreak' || k === 'insertInline' || k === 'insertLink';
 const inserts = (k: string, led: boolean) =>
 	!led && (k.includes('Composition') || insertion(k) || kindOf(k) === 'delete');
+const policyOf = (k: string): Policy =>
+	CUT_BOTH.has(k)
+		? 'both'
+		: k.includes('Composition')
+			? undefined
+			: insertion(k)
+				? 'continue'
+				: 'before';
 
 const prevented = (e: unknown): PreventionError => {
 	if (e instanceof PreventionError) return e;
@@ -95,16 +102,11 @@ const STEP_KEYS: Record<string, string> = {
 const stepArgs = (w: PlanStep, keepChildren: boolean): unknown[] => {
 	const keys = STEP_KEYS[w.op];
 	if (keys) return keys.split(' ').map((k) => (w as unknown as Record<string, unknown>)[k]);
-	switch (w.op) {
-		case 'insertBlocks':
-			return [{ parent: w.parent, index: w.index }, w.specs];
-		case 'moveBlocks':
-			return [w.ids, { parent: w.parent, index: w.index }];
-		case 'deleteBlock':
-			return [w.id, { keepChildren }];
-		case 'patchData':
-			return [w.inlineId !== undefined ? { block: w.id, atom: w.inlineId } : (w.id ?? null), w.ops];
-	}
+	if (w.op === 'insertBlocks') return [{ parent: w.parent, index: w.index }, w.specs];
+	if (w.op === 'moveBlocks') return [w.ids, { parent: w.parent, index: w.index }];
+	if (w.op === 'deleteBlock') return [w.id, { keepChildren }];
+	if (w.op === 'patchData')
+		return [w.inlineId !== undefined ? { block: w.id, atom: w.inlineId } : (w.id ?? null), w.ops];
 	return [];
 };
 
@@ -117,7 +119,7 @@ export const createDispatcher = (edytor: Edytor) => {
 	let depth = 0;
 	const replacing = new Set<unknown>();
 	let queue: Pass[] = [];
-	let cursor = 0;
+	let current: Pass | null = null;
 	let draining = false;
 	let leading: Plan | null = null;
 	let isAlone = false;
@@ -126,19 +128,16 @@ export const createDispatcher = (edytor: Edytor) => {
 
 	const markRefused = (operation: string): CommandResult =>
 		(last = { operation, status: 'refused' });
-	const policy = (k: string): 'before' | 'both' | undefined =>
-		CUT_BOTH.has(k)
-			? 'both'
-			: k.includes('Composition') ||
-				  (insertion(k) && edytor.history.continues(edytor.selection.value))
-				? undefined
-				: 'before';
+	const decide = (p: Policy) =>
+		p !== 'continue' ? p : edytor.history.continues(edytor.selection.value) ? undefined : 'before';
 	const opPolicy = (op: string, led: boolean) =>
-		edytor.composition.live || untracked || (!led && running)
+		edytor.composition.live || untracked
 			? undefined
 			: led
 				? 'before'
-				: policy(op);
+				: running
+					? undefined
+					: decide(policyOf(op));
 
 	const settle = (err: unknown, onPrevent?: () => void): undefined => {
 		const stop = prevented(err);
@@ -186,14 +185,16 @@ export const createDispatcher = (edytor: Edytor) => {
 	const touchedOf = (writes: readonly PlanStep[]): Pass[] => {
 		const { parentOf } = edytor.facade;
 		const out: Pass[] = [];
-		const add = (id: BlockId | null, k: 0 | 1 = 0) => out.push([id ?? 'root', k]);
+		const add = (id: BlockId | null, k?: boolean) =>
+			out.push([id ?? 'root', k ? 'normalizeChildren' : 'normalizeContent']);
 		for (const w of writes) {
-			if (w.op === 'insertBlocks') (add(w.parent, 1), w.specs.forEach((s) => add(s.id)));
-			else if (w.op === 'moveBlocks') (add(w.parent, 1), w.ids.forEach((i) => add(parentOf(i), 1)));
-			else if (w.op === 'deleteBlock') add(parentOf(w.id), 1);
-			else if (w.op === 'splitBlock') (add(w.id), add(w.parent, 1), add(parentOf(w.id), 1));
-			else if (w.op === 'mergeBlocks') (add(w.into), add(parentOf(w.from), 1));
-			else if (w.op === 'setBlockType') (add(w.id), add(w.id, 1));
+			if (w.op === 'insertBlocks') (add(w.parent, true), w.specs.forEach((s) => add(s.id)));
+			else if (w.op === 'moveBlocks')
+				(add(w.parent, true), w.ids.forEach((i) => add(parentOf(i), true)));
+			else if (w.op === 'deleteBlock') add(parentOf(w.id), true);
+			else if (w.op === 'splitBlock') (add(w.id), add(w.parent, true), add(parentOf(w.id), true));
+			else if (w.op === 'mergeBlocks') (add(w.into), add(parentOf(w.from), true));
+			else if (w.op === 'setBlockType') (add(w.id), add(w.id, true));
 			else if (w.id !== undefined) add(w.id);
 		}
 		return out;
@@ -228,7 +229,7 @@ export const createDispatcher = (edytor: Edytor) => {
 	const stopCap = () => edytor.undoManager?.stopCapturing();
 	const cut = (k: string, phase: 'before' | 'after' = 'before') => {
 		if (untracked) return;
-		const p = policy(k);
+		const p = decide(policyOf(k));
 		if (p === 'both' || (phase === 'before' && p === 'before')) stopCap();
 	};
 	const scope = <T>(body: () => T, onPrevent?: () => void): T | undefined => {
@@ -385,32 +386,22 @@ export const createDispatcher = (edytor: Edytor) => {
 		for (const plugin of plugins) plugin.onAfterOperation?.(change);
 		return result;
 	};
-	const enqueue = (id: string, k: 0 | 1) => {
-		for (let j = draining ? cursor + 1 : 0; j < queue.length; j++)
-			if (queue[j]![0] === id && queue[j]![1] === k) return;
-		queue.push([id, k]);
+	const request = (id: string, normalize: Normalizer) => {
+		const pending = queue.slice(current ? queue.indexOf(current) + 1 : 0);
+		if (!pending.some(([i, n]) => i === id && n === normalize)) queue.push([id, normalize]);
 	};
-	const request = (id: string, normalize: Normalizer) =>
-		enqueue(id, normalize === 'normalizeChildren' ? 1 : 0);
 	const write = (plan: Prepared): OpResult => {
 		if (!('writes' in plan)) return plan;
 		const { facade, idToBlock, selection } = edytor;
 		const touched = touchedOf(plan.writes);
 		const { caret, pending } = selection;
-		let typed = false;
-		let atom = false;
-		if (pending && caret)
-			for (const w of plan.writes)
-				if (
-					(w.op === 'insertText' || w.op === 'insertInline') &&
-					w.id === caret.block.id &&
-					w.offset === caret.offset
-				) {
-					if (w.op === 'insertText') typed = true;
-					else atom = true;
-				}
+		const atOp = (op: 'insertText' | 'insertInline') =>
+			!!pending &&
+			!!caret &&
+			plan.writes.some((w) => w.op === op && w.id === caret.block.id && w.offset === caret.offset);
+		const [typed, atom] = [atOp('insertText'), atOp('insertInline')];
 		const result = api.writer?.(plan) ?? facade.apply(plan);
-		for (const [id, k] of touched) enqueue(id, k);
+		for (const [id, hook] of touched) request(id, hook);
 		if (typed) selection.stage(undefined);
 		const value = atom
 			? selection.valueAt({ block: caret!.block.id, offset: caret!.offset + 1 })
@@ -524,30 +515,29 @@ export const createDispatcher = (edytor: Edytor) => {
 			}
 		},
 		caret(c: Caret | DocPosition | null | undefined, ops?: () => OpResult): OpResult | undefined {
-			const id = typeof c?.block === 'string' ? edytor.idToBlock.get(c.block)?.id : c?.block.id;
-			return caretAt(id ? { block: id, offset: Math.max(0, c!.offset) } : null, ops);
+			const block = typeof c?.block === 'string' ? edytor.idToBlock.get(c.block) : c?.block;
+			return caretAt(block && { block: block.id, offset: Math.max(0, c!.offset) }, ops);
 		},
 		caretIn: (text: Text | null | undefined, offset: number, ops?: () => OpResult) =>
-			caretAt(text && pointOf(text, clamp(offset, 0, text.length)), ops),
+			caretAt(text && pointOf(text, Math.max(0, Math.min(offset, text.length))), ops),
 		request,
 		drain() {
 			if (draining) return;
 			draining = true;
 			const passes = new Map<string, number>();
 			try {
-				for (cursor = 0; cursor < queue.length; cursor++) {
-					if (cursor === 1000) {
+				for (let i = 0; i < queue.length; i++) {
+					if (i === 1000) {
 						if (DEV)
 							console.warn('[edytor] normalization is not converging; skipping further passes');
 						break;
 					}
-					const [id, k] = queue[cursor]!;
+					const entry = queue[i]!;
+					const [id, normalize] = entry;
 					const block = edytor.idToBlock.get(id);
 					if (!block) continue;
-					const normalize = HOOKS[k];
-					const key = k + id;
-					const count = (passes.get(key) ?? 0) + 1;
-					passes.set(key, count);
+					const count = (passes.get(normalize + id) ?? 0) + 1;
+					passes.set(normalize + id, count);
 					if (count > MAX_PASSES) {
 						if (DEV && count === MAX_PASSES + 1)
 							console.warn(
@@ -555,17 +545,18 @@ export const createDispatcher = (edytor: Edytor) => {
 							);
 						continue;
 					}
+					current = entry;
 					active = true;
 					try {
 						const work = edytor.definitionOf(block.type)[normalize]?.({ block });
-						if (work) (edytor.transact(work), enqueue(id, k));
+						if (work) (edytor.transact(work), request(id, normalize));
 					} finally {
 						active = false;
 					}
 				}
 			} finally {
 				queue = [];
-				cursor = 0;
+				current = null;
 				draining = false;
 			}
 		}

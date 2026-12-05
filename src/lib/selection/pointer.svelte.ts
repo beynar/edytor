@@ -215,32 +215,6 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 			selection.selectText(pt.text, pt.offset);
 		},
 		ownPress,
-		click(e: MouseEvent) {
-			if (e.detail >= 3) {
-				clickDown = null;
-				if (ownPress(e)) return;
-				const node = targetNode(e);
-				const block = selection.getBlockOfNode(node);
-				if (block?.definition.void && !isTextBoundSelectionPoint(node)) {
-					e.preventDefault();
-					return selection.select(blockSelection([block.id]));
-				}
-				selection.selectLines(
-					node
-						? (selection.getTextOfNode(node)?.parent ?? block)
-						: selection.textAt(selection.projection.start)?.text.parent
-				);
-				return;
-			}
-			const start = clickDown;
-			clickDown = null;
-			if (e.button || e.detail !== 1 || e.shiftKey || !start?.text.node) return;
-			if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4)
-				placeAt(start.text, e.clientX, e.clientY);
-		},
-		preventTripleClick(e: MouseEvent) {
-			if (e.detail >= 3 && !ownPress(e)) e.preventDefault();
-		},
 		release,
 		dragAcross,
 		attach(
@@ -261,6 +235,32 @@ export const createSelectionPointer = (selection: EdytorSelection) => {
 					},
 					{ capture: true }
 				),
+				on(node, 'mousedown', (e: MouseEvent) => {
+					if (e.detail >= 3 && !ownPress(e)) e.preventDefault();
+				}),
+				on(node, 'click', (e: MouseEvent) => {
+					if (e.detail >= 3) {
+						clickDown = null;
+						if (ownPress(e)) return;
+						const t = targetNode(e);
+						const block = selection.getBlockOfNode(t);
+						if (block?.definition.void && !isTextBoundSelectionPoint(t)) {
+							e.preventDefault();
+							return selection.select(blockSelection([block.id]));
+						}
+						selection.selectLines(
+							t
+								? (selection.getTextOfNode(t)?.parent ?? block)
+								: selection.textAt(selection.projection.start)?.text.parent
+						);
+						return;
+					}
+					const start = clickDown;
+					clickDown = null;
+					if (e.button || e.detail !== 1 || e.shiftKey || !start?.text.node) return;
+					if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4)
+						placeAt(start.text, e.clientX, e.clientY);
+				}),
 				onNodePress((e) => {
 					edytor.composition.abandon();
 					onDown(e.timeStamp);

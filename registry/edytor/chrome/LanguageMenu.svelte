@@ -1,18 +1,90 @@
-<script lang="ts">
-	import { float } from './float.js';
-	import { Input } from '$registry/ui/input/index.js';
-	import { words } from './words.svelte.js';
-	import type { LanguageMenu } from 'edytor';
+<script module lang="ts">
+	export type CodeLanguageOption = {
+		readonly id: string;
+		readonly label: string;
+	};
 
-	/**
-	 * The code language list, drawn for `createCodePlugin({ menu })`: a
-	 * search field holding the keys (a `combobox` naming the highlighted
-	 * row) over the listbox of languages.
-	 */
-	let { menu }: { menu: LanguageMenu } = $props();
+	export const DEFAULT_CODE_LANGUAGES: readonly CodeLanguageOption[] = [
+		{ id: '', label: 'Plain text' },
+		{ id: 'javascript', label: 'JavaScript' },
+		{ id: 'typescript', label: 'TypeScript' },
+		{ id: 'svelte', label: 'Svelte' },
+		{ id: 'html', label: 'HTML' },
+		{ id: 'css', label: 'CSS' },
+		{ id: 'json', label: 'JSON' },
+		{ id: 'markdown', label: 'Markdown' },
+		{ id: 'bash', label: 'Bash' },
+		{ id: 'python', label: 'Python' },
+		{ id: 'rust', label: 'Rust' },
+		{ id: 'go', label: 'Go' },
+		{ id: 'sql', label: 'SQL' },
+		{ id: 'yaml', label: 'YAML' }
+	];
 </script>
 
-<div data-edytor-code-language-menu {@attach float(() => menu.anchor, { gap: 4 })}>
+<script lang="ts">
+	import type { VirtualElement } from '@floating-ui/dom';
+	import { setCodeLanguage, type BlockId, type Editor } from 'edytor';
+	import { Input } from '$registry/ui/input/index.js';
+	import { float } from './float.js';
+	import { words } from './words.svelte.js';
+
+	/** Searchable code block language menu wired to v9's `setCodeLanguage`. */
+	let {
+		editor,
+		blockId,
+		current = '',
+		languages = DEFAULT_CODE_LANGUAGES,
+		anchor = null,
+		onClose
+	}: {
+		editor: Editor;
+		blockId: BlockId;
+		current?: string;
+		languages?: readonly CodeLanguageOption[];
+		anchor?: Element | VirtualElement | null;
+		onClose?: () => void;
+	} = $props();
+
+	let query = $state('');
+	let selectedIndex = $state(0);
+
+	const filtered = $derived.by(() => {
+		const q = query.trim().toLowerCase();
+		if (!q) return languages;
+		return languages.filter(
+			(l) => l.label.toLowerCase().includes(q) || l.id.toLowerCase().includes(q)
+		);
+	});
+
+	$effect(() => {
+		if (selectedIndex >= filtered.length) selectedIndex = Math.max(0, filtered.length - 1);
+	});
+
+	const pick = (item: CodeLanguageOption) => {
+		setCodeLanguage(editor, blockId, item.id);
+		onClose?.();
+	};
+
+	const onkeydown = (event: KeyboardEvent) => {
+		if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			if (filtered.length) selectedIndex = (selectedIndex + 1) % filtered.length;
+		} else if (event.key === 'ArrowUp') {
+			event.preventDefault();
+			if (filtered.length) selectedIndex = (selectedIndex - 1 + filtered.length) % filtered.length;
+		} else if (event.key === 'Enter') {
+			event.preventDefault();
+			const item = filtered[selectedIndex];
+			if (item) pick(item);
+		} else if (event.key === 'Escape') {
+			event.preventDefault();
+			onClose?.();
+		}
+	};
+</script>
+
+<div data-edytor-code-language-menu {@attach anchor ? float(() => anchor, { gap: 4 }) : () => {}}>
 	<Input
 		type="text"
 		placeholder={words.code.search}
@@ -20,34 +92,35 @@
 		spellcheck="false"
 		autocomplete="off"
 		autocapitalize="off"
-		value={menu.query}
-		oninput={(event) => menu.search(event.currentTarget.value)}
-		{@attach menu.keys}
+		bind:value={query}
+		{onkeydown}
+		{@attach (node) => node.focus()}
 	/>
-	<div data-edytor-code-language-list aria-label={words.code.language} {@attach menu.popup}>
-		{#each menu.items as item, index (item.item.id)}
-			<!-- The field keeps the focus (its keys): a row is pressed, never focused. Its
-			role and ARIA are the `option` attachment's. -->
-			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div data-edytor-code-language-list role="listbox" aria-label={words.code.language}>
+		{#each filtered as item, index (item.id)}
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
 			<div
-				data-edytor-code-language-option={item.item.id}
-				data-current={item.current ? '' : undefined}
-				data-selected={item.selected}
-				onmousemove={item.select}
-				onclick={item.run}
-				{@attach menu.option(index)}
+				role="option"
+				tabindex="-1"
+				aria-selected={selectedIndex === index}
+				data-edytor-code-language-option={item.id}
+				data-current={item.id === current ? '' : undefined}
+				data-selected={selectedIndex === index}
+				onmousemove={() => (selectedIndex = index)}
+				onclick={() => pick(item)}
 			>
-				{item.item.label}
+				{item.label}
 			</div>
 		{/each}
 	</div>
-	{#if menu.rows.length === 0}
+	{#if filtered.length === 0}
 		<div data-edytor-code-language-empty role="status">{words.code.noResults}</div>
 	{/if}
 </div>
 
 <style>
 	[data-edytor-code-language-menu] {
+		z-index: 45;
 		box-sizing: border-box;
 		display: flex;
 		flex-direction: column;
@@ -104,7 +177,6 @@
 		cursor: pointer;
 		user-select: none;
 	}
-	/* The block's own language. */
 	[data-edytor-code-language-option][data-current]::after {
 		content: '✓';
 	}

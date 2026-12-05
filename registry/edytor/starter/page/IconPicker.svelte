@@ -1,11 +1,10 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import type { Uploader } from 'edytor';
 	import { Button, buttonVariants } from '$registry/ui/button/index.js';
 	import { cn } from '$registry/utils.js';
 	import { Input } from '$registry/ui/input/index.js';
 	import * as Popover from '$registry/ui/popover/index.js';
-	import type { StarterPageData } from '../types.js';
+	import type { StarterPageData, Uploader } from '../types.js';
 	import { words } from '../../chrome/words.svelte.js';
 	import { imageUrl, uploadFile } from './popover.js';
 

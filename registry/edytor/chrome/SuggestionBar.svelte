@@ -1,53 +1,70 @@
 <script lang="ts">
+	import type { Suggestion, SuggestionsController } from 'edytor';
 	import { Button } from '$registry/ui/button/index.js';
 	import { words } from './words.svelte.js';
-	import type { SuggestionBarPayload } from 'edytor';
 
 	/**
-	 * Notion AI's bar under a block suggestion, drawn for
-	 * `createSuggestionBarPlugin({ bar })`: its label, Accept, Discard, and Try
-	 * again when the app passed `onRetry`. Under a shared suggestion: its
-	 * author ("Ada (AI)"), Accept and Reject for a view that may decide,
-	 * Withdraw for its author, and "Suggested" for a view that only reads.
+	 * Notion AI / review bar under a suggestion, wired to v9's headless
+	 * `SuggestionsController`.
 	 */
-	let { bar }: { bar: SuggestionBarPayload } = $props();
-	const { suggestion, author } = $derived(bar);
+	let {
+		controller,
+		suggestion,
+		readonly = false,
+		onRetry
+	}: {
+		controller: SuggestionsController;
+		suggestion: Suggestion;
+		readonly?: boolean;
+		onRetry?: () => void;
+	} = $props();
+
 	const labels = $derived(words.suggestions);
 	const keep = (event: MouseEvent) => event.preventDefault();
-	const name = $derived(
-		author &&
-			labels.author(author.name ?? author.id, suggestion.shared ? suggestion.via : undefined)
+	const isMac =
+		typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
+	const isTracked = $derived(suggestion.mode === 'tracked');
+	const metaLabel = $derived(
+		typeof suggestion.meta?.label === 'string' ? suggestion.meta.label : undefined
+	);
+	const authorName = $derived(
+		suggestion.author
+			? labels.author(suggestion.author.name || suggestion.author.id, undefined)
+			: undefined
 	);
 </script>
 
 <div data-suggestion-bar>
-	<span data-edytor-suggestion-label style:--edytor-range-color={author?.color}
-		>{suggestion.status === 'streaming'
-			? labels.writing(suggestion.label)
-			: suggestion.shared
-				? name
-				: (suggestion.label ?? labels.suggestion)}</span
+	<span data-edytor-suggestion-label style:--edytor-range-color={suggestion.author?.color}
+		>{suggestion.streaming
+			? labels.writing(metaLabel)
+			: isTracked && authorName
+				? authorName
+				: (metaLabel ?? labels.suggestion)}</span
 	>
-	{#if bar.canDecide}
-		<Button variant="ghost" data-edytor-suggestion-accept onmousedown={keep} onclick={bar.accept}
+	{#if !readonly}
+		<Button
+			variant="ghost"
+			data-edytor-suggestion-accept
+			onmousedown={keep}
+			onclick={() => controller.accept(suggestion.id)}
 			>{labels.accept}
-			{#if !suggestion.shared}<kbd>{bar.mac ? '⌘↵' : `${labels.ctrl}+↵`}</kbd>{/if}</Button
+			{#if !isTracked}<kbd>{isMac ? '⌘↵' : `${labels.ctrl}+↵`}</kbd>{/if}</Button
 		>
-	{/if}
-	{#if suggestion.shared && bar.canDecide && !suggestion.mine}
-		<Button variant="ghost" data-edytor-suggestion-reject onmousedown={keep} onclick={bar.reject}
-			>{labels.reject}</Button
-		>
-	{:else if !suggestion.shared || !bar.readonly}
-		<Button variant="ghost" data-edytor-suggestion-discard onmousedown={keep} onclick={bar.discard}
-			>{suggestion.shared ? labels.withdraw : labels.discard}
-			{#if !suggestion.shared}<kbd>{labels.escape}</kbd>{/if}</Button
+		<Button
+			variant="ghost"
+			data-edytor-suggestion-reject={isTracked ? '' : undefined}
+			data-edytor-suggestion-discard={isTracked ? undefined : ''}
+			onmousedown={keep}
+			onclick={() => controller.reject(suggestion.id)}
+			>{isTracked ? labels.reject : labels.discard}
+			{#if !isTracked}<kbd>{labels.escape}</kbd>{/if}</Button
 		>
 	{:else}
 		<span data-edytor-suggestion-pending>{labels.pending}</span>
 	{/if}
-	{#if bar.retry && !bar.readonly}
-		<Button variant="ghost" data-edytor-suggestion-retry onmousedown={keep} onclick={bar.retry}
+	{#if onRetry && !readonly}
+		<Button variant="ghost" data-edytor-suggestion-retry onmousedown={keep} onclick={onRetry}
 			>{labels.retry}</Button
 		>
 	{/if}

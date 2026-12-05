@@ -1,128 +1,333 @@
 /**
- * The bundled plugins drawn with the demo's chrome (`chrome.svelte`): what
- * the demo route, the `/test/*` routes and the DOM tests list. Each is the
- * package's factory given the chrome's snippets; a test that needs other
- * options builds its own with `chrome`.
+ * Edytor v9 headless plugin presets and default slash menu items for the
+ * `edytor-chrome` registry item.
  */
 import {
-	createArrowMovePlugin,
-	createBlockHandlesPlugin,
-	createBlockMenuPlugin,
-	createCodePlugin,
-	createCommentsPlugin,
-	createEmbedPlugin,
-	createBookmarkPlugin,
-	createEquationPlugin,
-	createFindPlugin,
-	createImagePlugin,
-	createMarqueePlugin,
-	type MarqueePluginOptions,
-	createMentionPlugin,
-	createPageLinkPlugin,
-	createFilePlugin,
-	createVideoPlugin,
-	createAudioPlugin,
-	type MentionPluginOptions,
-	type PageLinkPluginOptions,
-	createMediaEmptyPlugin,
-	createImageToolbarPlugin,
-	createRichTextPlugin,
-	createCalloutIconsPlugin,
-	type CalloutIconsOptions,
-	createSlashMenuPlugin,
-	createSuggestionsPlugin,
-	createTablePlugin,
-	createToolbarPlugin,
-	type BlockHandlesOptions,
-	type Plugin,
-	type BookmarkPluginOptions,
-	type CommentsPluginOptions,
-	type EmbedPluginOptions,
+	audioPlugin,
+	bookmarkPlugin,
+	caret,
+	codePlugin,
+	columnsPlugin,
+	commentsPlugin,
+	dndPlugin,
+	embedPlugin,
+	equationPlugin,
+	filePlugin,
+	findPlugin,
+	imagePlugin,
+	insertBlocks,
+	insertColumns,
+	insertEquation,
+	insertTable,
+	markdownShortcutsPlugin,
+	mediaPlugin,
+	mentionPlugin,
+	pageLinkPlugin,
+	pagePlugin,
+	richTextPlugin,
+	setBlockData,
+	setBlockType,
+	setHeadingLevel,
+	suggestionsPlugin,
+	tablePlugin,
+	tocPlugin,
+	videoPlugin,
+	type Editor,
 	type EquationPluginOptions,
-	type RichTextPluginOptions,
-	type TablePluginOptions,
-	type CodePluginOptions,
-	type BlockMenuOptions,
-	type ToolbarOptions,
-	type SlashMenuOptions,
-	type FindPluginOptions,
-	type FilePluginOptions,
-	type ImagePluginOptions,
-	type VideoPluginOptions,
-	type AudioPluginOptions,
-	createSuggestionBarPlugin
+	type MediaPluginOptions,
+	type MentionItem,
+	type PageLinkItem,
+	type Plugin,
+	type SlashItem
 } from 'edytor';
-import * as chrome from './chrome.svelte';
 
-export { chrome };
-
-export const slashMenu = (options: SlashMenuOptions = {}) =>
-	createSlashMenuPlugin({ menu: chrome.slashMenu, ...options });
-export const slashMenuPlugin = slashMenu();
-export const blockMenu = (options: BlockMenuOptions = {}) =>
-	createBlockMenuPlugin({ menu: chrome.blockMenu, ...options });
-export const blockMenuPlugin = blockMenu();
-export const toolbar = (options: ToolbarOptions = {}) =>
-	createToolbarPlugin({ toolbar: chrome.toolbar, card: chrome.linkCard, ...options });
-export const toolbarPlugin = toolbar();
-/** The handle plugins `blockHandles` made: a harness that adds the handles adds none over one. */
-export const handlePlugins = new WeakSet<Plugin>();
-export const blockHandles = (options: BlockHandlesOptions = {}) => {
-	const plugin = createBlockHandlesPlugin({ handle: chrome.blockHandle, ...options });
-	handlePlugins.add(plugin);
-	return plugin;
+export {
+	audioPlugin,
+	bookmarkPlugin,
+	codePlugin,
+	columnsPlugin,
+	commentsPlugin,
+	dndPlugin,
+	embedPlugin,
+	equationPlugin,
+	filePlugin,
+	findPlugin,
+	imagePlugin,
+	markdownShortcutsPlugin,
+	mediaPlugin,
+	mentionPlugin,
+	pageLinkPlugin,
+	pagePlugin,
+	richTextPlugin,
+	suggestionsPlugin,
+	tablePlugin,
+	tocPlugin,
+	videoPlugin
 };
-export const blockHandlesPlugin = blockHandles();
-export const code = (options: CodePluginOptions = {}) =>
-	createCodePlugin({ header: chrome.codeHeader, menu: chrome.languageMenu, ...options });
-export const codePlugin = code();
-export const table = (options: TablePluginOptions = {}) =>
-	createTablePlugin({
-		grip: chrome.tableGrip,
-		menu: chrome.tableMenu,
-		add: chrome.tableAdd,
-		...options
-	});
-export const tablePlugin = table();
-export const equation = (options: EquationPluginOptions = {}) =>
-	createEquationPlugin({ panel: chrome.equationPanel, ...options });
-export const image = (options: ImagePluginOptions = {}) => createImagePlugin(options);
-/** The image toolbar (alignments, alt text) over the hovered image. */
-export const imageToolbarPlugin = createImageToolbarPlugin({ toolbar: chrome.imageToolbar });
-export const imagePlugin = image();
-export const embed = (options: EmbedPluginOptions = {}) =>
-	createEmbedPlugin({ menu: chrome.urlPasteMenu, ...options });
-export const embedPlugin = embed();
-export const bookmark = (options: BookmarkPluginOptions = {}) =>
-	createBookmarkPlugin({ menu: chrome.urlPasteMenu, ...options });
-export const bookmarkPlugin = bookmark();
-export const richText = (options: RichTextPluginOptions = {}) => createRichTextPlugin(options);
-export const richTextPlugin = richText();
-export const calloutIcons = (options: CalloutIconsOptions = {}) =>
-	createCalloutIconsPlugin({ picker: chrome.calloutIcons, ...options });
-export const calloutIconsPlugin = calloutIcons();
-export const find = (options: FindPluginOptions = {}) =>
-	createFindPlugin({ bar: chrome.findBar, ...options });
-export const findPlugin = find();
-/** Block moves from the keyboard (Mod+Up/Down): not a default, listed where blocks move. */
-export const arrowMovePlugin = createArrowMovePlugin();
-export const suggestionsPlugin = createSuggestionsPlugin();
-/** The bar under each block suggestion. */
-export const suggestionBarPlugin = createSuggestionBarPlugin({ bar: chrome.suggestionBar });
-export const comments = (options: CommentsPluginOptions) =>
-	createCommentsPlugin({ card: chrome.commentCard, header: chrome.commentsHeader, ...options });
-export const mention = (options: MentionPluginOptions) =>
-	createMentionPlugin({ menu: chrome.mentionMenu, ...options });
-export const pageLink = (options: PageLinkPluginOptions) =>
-	createPageLinkPlugin({ menu: chrome.pageLinkMenu, ...options });
-export const file = (options: FilePluginOptions = {}) => createFilePlugin(options);
-export const video = (options: VideoPluginOptions = {}) => createVideoPlugin(options);
-export const audio = (options: AudioPluginOptions = {}) => createAudioPlugin(options);
-export const filePlugin = file();
-export const videoPlugin = video();
-export const audioPlugin = audio();
-/** Every empty image and media block's panel (the demo's Notion "Add …" panels). */
-export const mediaEmptyPlugin = createMediaEmptyPlugin({ empty: chrome.mediaEmpty });
-export const marquee = (options: MarqueePluginOptions = {}) =>
-	createMarqueePlugin({ box: chrome.marqueeBox, ...options });
-export const marqueePlugin = marquee();
+
+const insertVoidAt = (
+	editor: Editor,
+	blockId: string,
+	type: string,
+	data?: Record<string, unknown>
+) => {
+	const pos = editor.doc.positionOf(blockId);
+	if (!pos) return;
+	const empty = editor.doc.lengthOf(blockId) === 0;
+	if (empty) {
+		editor.transact((tx) => {
+			tx.patch(blockId, data ? { type, data } : { type });
+			const [next] = tx.insert(pos.parent, pos.index + 1, [{ type: editor.defaultBlockType }]);
+			if (next) tx.select(caret(next, 0));
+		});
+		return;
+	}
+	const [created] = insertBlocks(editor, pos.parent, pos.index + 1, [
+		data ? { type, data } : { type }
+	]);
+	if (created) editor.setSelection(caret(created, 0));
+};
+
+/** Default Notion-style slash menu items for `createSlashMenuController` / `<EdytorChrome />`. */
+export const defaultSlashItems = (): readonly SlashItem[] => [
+	{
+		id: 'paragraph',
+		label: 'Text',
+		group: 'Basic blocks',
+		keywords: ['p', 'paragraph', 'text'],
+		run: (ed, id) => {
+			setBlockType(ed, id, 'paragraph');
+		}
+	},
+	{
+		id: 'heading1',
+		label: 'Heading 1',
+		group: 'Basic blocks',
+		keywords: ['h1', 'title', 'heading'],
+		run: (ed, id) => {
+			setHeadingLevel(ed, id, 1);
+		}
+	},
+	{
+		id: 'heading2',
+		label: 'Heading 2',
+		group: 'Basic blocks',
+		keywords: ['h2', 'subtitle', 'heading'],
+		run: (ed, id) => {
+			setHeadingLevel(ed, id, 2);
+		}
+	},
+	{
+		id: 'heading3',
+		label: 'Heading 3',
+		group: 'Basic blocks',
+		keywords: ['h3', 'subheading', 'heading'],
+		run: (ed, id) => {
+			setHeadingLevel(ed, id, 3);
+		}
+	},
+	{
+		id: 'bullet',
+		label: 'Bulleted list',
+		group: 'Basic blocks',
+		keywords: ['ul', 'list', 'bullet'],
+		run: (ed, id) => {
+			setBlockType(ed, id, 'bullet');
+		}
+	},
+	{
+		id: 'ordered',
+		label: 'Numbered list',
+		group: 'Basic blocks',
+		keywords: ['ol', 'list', 'numbered', 'ordered'],
+		run: (ed, id) => {
+			setBlockType(ed, id, 'ordered');
+		}
+	},
+	{
+		id: 'todo',
+		label: 'To-do list',
+		group: 'Basic blocks',
+		keywords: ['checkbox', 'task', 'todo', 'check'],
+		run: (ed, id) => {
+			setBlockType(ed, id, 'todo');
+			setBlockData(ed, id, { checked: false });
+		}
+	},
+	{
+		id: 'toggle',
+		label: 'Toggle list',
+		group: 'Basic blocks',
+		keywords: ['collapse', 'details', 'toggle'],
+		run: (ed, id) => {
+			setBlockType(ed, id, 'toggle');
+			setBlockData(ed, id, { open: true });
+		}
+	},
+	{
+		id: 'quote',
+		label: 'Quote',
+		group: 'Basic blocks',
+		keywords: ['blockquote', 'cite', 'quote'],
+		run: (ed, id) => {
+			setBlockType(ed, id, 'quote');
+		}
+	},
+	{
+		id: 'callout',
+		label: 'Callout',
+		group: 'Basic blocks',
+		keywords: ['note', 'info', 'alert', 'callout'],
+		run: (ed, id) => {
+			setBlockType(ed, id, 'callout');
+			setBlockData(ed, id, { icon: '💡' });
+		}
+	},
+	{
+		id: 'divider',
+		label: 'Divider',
+		group: 'Basic blocks',
+		keywords: ['hr', 'line', 'rule', 'divider'],
+		run: (ed, id) => insertVoidAt(ed, id, 'divider')
+	},
+	{
+		id: 'code',
+		label: 'Code',
+		group: 'Advanced blocks',
+		keywords: ['pre', 'snippet', 'code'],
+		run: (ed, id) => {
+			setBlockType(ed, id, 'code');
+			setBlockData(ed, id, { language: '' });
+		}
+	},
+	{
+		id: 'table',
+		label: 'Table',
+		group: 'Advanced blocks',
+		keywords: ['grid', 'spreadsheet', 'table'],
+		run: (ed) => {
+			insertTable(ed, 3, 3);
+		}
+	},
+	{
+		id: 'equation',
+		label: 'Block equation',
+		group: 'Advanced blocks',
+		keywords: ['math', 'tex', 'katex', 'latex', 'equation'],
+		run: (ed) => {
+			insertEquation(ed, 'E = mc^2');
+		}
+	},
+	{
+		id: 'toc',
+		label: 'Table of contents',
+		group: 'Advanced blocks',
+		keywords: ['outline', 'headings', 'toc'],
+		run: (ed, id) => insertVoidAt(ed, id, 'toc')
+	},
+	{
+		id: 'columns2',
+		label: '2 columns',
+		group: 'Layout',
+		keywords: ['columns', 'layout', '2'],
+		run: (ed) => {
+			insertColumns(ed, 2);
+		}
+	},
+	{
+		id: 'columns3',
+		label: '3 columns',
+		group: 'Layout',
+		keywords: ['columns', 'layout', '3'],
+		run: (ed) => {
+			insertColumns(ed, 3);
+		}
+	},
+	{
+		id: 'image',
+		label: 'Image',
+		group: 'Media',
+		keywords: ['picture', 'photo', 'img', 'image'],
+		run: (ed, id) => insertVoidAt(ed, id, 'image')
+	},
+	{
+		id: 'video',
+		label: 'Video',
+		group: 'Media',
+		keywords: ['movie', 'clip', 'video'],
+		run: (ed, id) => insertVoidAt(ed, id, 'video')
+	},
+	{
+		id: 'audio',
+		label: 'Audio',
+		group: 'Media',
+		keywords: ['sound', 'music', 'audio'],
+		run: (ed, id) => insertVoidAt(ed, id, 'audio')
+	},
+	{
+		id: 'file',
+		label: 'File',
+		group: 'Media',
+		keywords: ['attachment', 'upload', 'file'],
+		run: (ed, id) => insertVoidAt(ed, id, 'file')
+	},
+	{
+		id: 'embed',
+		label: 'Embed',
+		group: 'Media',
+		keywords: ['youtube', 'vimeo', 'figma', 'iframe', 'embed'],
+		run: (ed, id) => insertVoidAt(ed, id, 'embed')
+	},
+	{
+		id: 'bookmark',
+		label: 'Web bookmark',
+		group: 'Media',
+		keywords: ['link', 'card', 'url', 'bookmark'],
+		run: (ed, id) => insertVoidAt(ed, id, 'bookmark')
+	}
+];
+
+export type EdytorPluginsOptions = {
+	upload?: MediaPluginOptions['upload'];
+	equation?: EquationPluginOptions;
+	mention?: {
+		search: (query: string) => readonly MentionItem[] | Promise<readonly MentionItem[]>;
+		trigger?: string;
+	};
+	pageLink?: {
+		search: (query: string) => readonly PageLinkItem[] | Promise<readonly PageLinkItem[]>;
+		trigger?: string;
+		onOpen?: (item: { id: string; title: string; href?: string }) => void;
+	};
+	onOpenPage?: (blockId: string, data: Record<string, unknown>) => void;
+	comments?: boolean;
+	suggestions?: boolean;
+};
+
+/**
+ * Full v9 headless plugin preset covering rich text, markdown shortcuts, code,
+ * tables, columns, media, equations, TOC, find, DnD, comments, suggestions, and
+ * optional mentions / page links.
+ */
+export const edytorPlugins = (options: EdytorPluginsOptions = {}): Plugin[] => {
+	const list: Plugin[] = [
+		richTextPlugin(),
+		markdownShortcutsPlugin(),
+		codePlugin(),
+		tablePlugin(),
+		columnsPlugin(),
+		mediaPlugin({
+			upload: options.upload,
+			onOpen: options.onOpenPage
+		}),
+		equationPlugin(options.equation),
+		tocPlugin(),
+		findPlugin(),
+		dndPlugin()
+	];
+	if (options.comments !== false) list.push(commentsPlugin());
+	if (options.suggestions !== false) list.push(suggestionsPlugin());
+	if (options.mention) list.push(mentionPlugin(options.mention));
+	if (options.pageLink) list.push(pageLinkPlugin(options.pageLink));
+	return list;
+};

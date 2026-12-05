@@ -3,75 +3,181 @@
 	export const TABLE_ICONS: Record<string, string> = {
 		'insert-above': 'action.up',
 		'insert-below': 'action.down',
-		'move-up': 'action.up',
-		'move-down': 'action.down',
 		'insert-left': 'table.left',
 		'insert-right': 'table.right',
-		'move-left': 'table.left',
-		'move-right': 'table.right',
 		'delete-row': 'action.delete',
 		'delete-column': 'action.delete'
 	};
 </script>
 
 <script lang="ts">
-	import { float } from './float.js';
+	import type { VirtualElement } from '@floating-ui/dom';
+	import {
+		addTableColumn,
+		addTableRow,
+		deleteTableColumn,
+		deleteTableRow,
+		type BlockId,
+		type Editor
+	} from 'edytor';
 	import { Button } from '$registry/ui/button/index.js';
-	import { css } from './ui.js';
-	import { words } from './words.svelte.js';
+	import { float } from './float.js';
 	import { iconOf } from './icons.js';
 	import { keepFocus } from './keepFocus.js';
-	import type { TableAddPayload, TableChrome, TableGripPayload } from 'edytor';
+	import { css } from './ui.js';
+	import { words } from './words.svelte.js';
 
 	/**
-	 * Notion's table chrome, drawn for `createTablePlugin({ grip, menu, add })`:
-	 * one of a row's or a column's grip (`grip`), its menu (`menu`), or the
-	 * `+` under or beside the table (`add`).
+	 * Notion's table chrome, wired to v9's headless table commands:
+	 * row/column grip (`mode="grip"`), row/column menu (`mode="menu"`), or
+	 * `+` add button (`mode="add"`).
 	 */
-	let { grip, menu, add }: { grip?: TableGripPayload; menu?: TableChrome; add?: TableAddPayload } =
-		$props();
+	let {
+		editor,
+		tableId,
+		rowId,
+		rowIndex = 0,
+		colIndex = 0,
+		kind = 'row',
+		mode = 'menu',
+		anchor = null,
+		onOpenMenu,
+		onClose
+	}: {
+		editor: Editor;
+		tableId: BlockId;
+		rowId?: BlockId;
+		rowIndex?: number;
+		colIndex?: number;
+		kind?: 'row' | 'column';
+		mode?: 'grip' | 'menu' | 'add';
+		anchor?: Element | VirtualElement | null;
+		onOpenMenu?: (trigger: HTMLElement) => void;
+		onClose?: () => void;
+	} = $props();
+
+	let selectedIndex = $state(0);
+
+	type MenuAction = {
+		id: string;
+		danger?: boolean;
+		run: () => void;
+	};
+
+	const items = $derived<MenuAction[]>(
+		kind === 'row'
+			? [
+					{
+						id: 'insert-above',
+						run: () => {
+							addTableRow(editor, tableId, rowIndex);
+							onClose?.();
+						}
+					},
+					{
+						id: 'insert-below',
+						run: () => {
+							addTableRow(editor, tableId, rowIndex + 1);
+							onClose?.();
+						}
+					},
+					{
+						id: 'delete-row',
+						danger: true,
+						run: () => {
+							if (rowId) deleteTableRow(editor, rowId);
+							onClose?.();
+						}
+					}
+				]
+			: [
+					{
+						id: 'insert-left',
+						run: () => {
+							addTableColumn(editor, tableId, colIndex);
+							onClose?.();
+						}
+					},
+					{
+						id: 'insert-right',
+						run: () => {
+							addTableColumn(editor, tableId, colIndex + 1);
+							onClose?.();
+						}
+					},
+					{
+						id: 'delete-column',
+						danger: true,
+						run: () => {
+							deleteTableColumn(editor, tableId, colIndex);
+							onClose?.();
+						}
+					}
+				]
+	);
+
+	const labelFor = (id: string) => words.table[id.replace(/-./g, (m) => m[1]!.toUpperCase())] ?? id;
+
+	const onMenuKeyDown = (event: KeyboardEvent) => {
+		if (!items.length) return;
+		if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			selectedIndex = (selectedIndex + 1) % items.length;
+		} else if (event.key === 'ArrowUp') {
+			event.preventDefault();
+			selectedIndex = (selectedIndex - 1 + items.length) % items.length;
+		} else if (event.key === 'Enter' || event.key === ' ') {
+			event.preventDefault();
+			items[selectedIndex]?.run();
+		} else if (event.key === 'Escape') {
+			event.preventDefault();
+			onClose?.();
+		}
+	};
 </script>
 
-{#if grip}
+{#if mode === 'grip'}
 	<Button
 		variant="ghost"
 		class="table-grip"
-		data-edytor-table-grip={grip.kind}
-		aria-label={words.table[`${grip.kind}Menu`]}
-		{@attach grip.grip}
+		data-edytor-table-grip={kind}
+		aria-label={words.table[`${kind}Menu`]}
+		onmousedown={keepFocus}
+		onclick={(e) => onOpenMenu?.(e.currentTarget as HTMLElement)}
 	></Button>
-{:else if menu}
+{:else if mode === 'menu'}
 	<div
 		class="table-menu"
-		aria-label={words.table[`${menu.menu?.kind ?? 'row'}Menu`]}
-		{@attach menu.popup}
-		{@attach menu.keys}
-		{@attach float(() => menu.anchor, { gap: 4 })}
+		role="menu"
+		tabindex="-1"
+		aria-label={words.table[`${kind}Menu`]}
+		onkeydown={onMenuKeyDown}
+		{@attach anchor ? float(() => anchor, { gap: 4 }) : () => {}}
 	>
-		{#each menu.items as item (item.item.id)}
+		{#each items as item, index (item.id)}
 			<Button
 				variant="ghost"
+				role="menuitem"
 				class={['table-menu-row', item.danger && 'danger']}
-				data-selected={item.selected}
-				disabled={item.disabled}
-				{@attach item.option}
-				data-testid={`table-menu-${item.item.id}`}
-				onmousemove={item.select}
+				data-selected={selectedIndex === index}
+				data-testid={`table-menu-${item.id}`}
+				onmousemove={() => (selectedIndex = index)}
 				onclick={item.run}
-				style={css({ '--table-menu-icon': iconOf(TABLE_ICONS[item.item.id] ?? '') })}
-				>{words.table[item.item.id.replace(/-./g, (m) => m[1]!.toUpperCase())]}</Button
+				style={css({ '--table-menu-icon': iconOf(TABLE_ICONS[item.id] ?? '') })}
+				>{labelFor(item.id)}</Button
 			>
 		{/each}
 	</div>
-{:else if add}
+{:else if mode === 'add'}
 	<Button
 		variant="ghost"
 		class="table-add"
-		data-edytor-table-add={add.kind}
-		aria-label={add.kind === 'row' ? words.table.addRow : words.table.addColumn}
-		title={add.kind === 'row' ? words.table.addRow : words.table.addColumn}
+		data-edytor-table-add={kind}
+		aria-label={kind === 'row' ? words.table.addRow : words.table.addColumn}
+		title={kind === 'row' ? words.table.addRow : words.table.addColumn}
 		onmousedown={keepFocus}
-		onclick={add.add}
+		onclick={() =>
+			kind === 'row' ? addTableRow(editor, tableId) : addTableColumn(editor, tableId)}
 	></Button>
 {/if}
 
@@ -137,6 +243,7 @@
 		background: var(--accent);
 	}
 	.table-menu {
+		z-index: 45;
 		min-width: 180px;
 		padding: 6px;
 		border-radius: 10px;
@@ -171,7 +278,6 @@
 		-webkit-mask: var(--table-menu-icon) center / 20px no-repeat;
 		mask: var(--table-menu-icon) center / 20px no-repeat;
 	}
-	/* The menu holds the keys; its keyboard's row shows as hovered. */
 	.table-menu:focus {
 		outline: none;
 	}

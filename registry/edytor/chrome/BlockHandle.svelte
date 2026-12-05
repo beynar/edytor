@@ -1,59 +1,148 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
+	import {
+		caret,
+		insertBlocks,
+		type BlockHandlesController,
+		type BlockHandlesState,
+		type BlockId,
+		type Editor
+	} from 'edytor';
 	import { Button } from '$registry/ui/button/index.js';
+	import { float } from './float.js';
+	import { keepFocus } from './keepFocus.js';
 	import { words } from './words.svelte.js';
-	import type { BlockHandleSnippetPayload } from 'edytor';
 
 	/**
-	 * Notion's block handle, drawn for `blockHandles={{ handle }}`: the `+`
-	 * (Alt+click adds above, or a column beside a block in a column) and the
-	 * ⋮⋮ grip (drag, click for the block menu, Alt+arrows).
+	 * Notion's block handle, wired to v9's headless `BlockHandlesController`:
+	 * the `+` (Alt+click adds above) and the `⋮⋮` grip (HTML5 drag-and-drop via
+	 * `data-v9-drag-handle`, click opens the block menu).
 	 */
-	let { handle }: { handle: BlockHandleSnippetPayload } = $props();
-	const { block, grip, plus } = $derived(handle);
+	let {
+		controller,
+		editor,
+		host = null,
+		draggable = true,
+		readonly = false,
+		onAdd,
+		onOpenMenu
+	}: {
+		controller: BlockHandlesController;
+		editor: Editor;
+		host?: HTMLElement | null;
+		draggable?: boolean;
+		readonly?: boolean;
+		onAdd?: (blockId: BlockId, event: MouseEvent) => void;
+		onOpenMenu?: (blockId: BlockId, trigger: HTMLElement) => void;
+	} = $props();
+
+	let ctrlState = $state<BlockHandlesState>(untrack(() => controller.state));
 	const labels = $derived(words.blockHandles);
+
+	$effect(() => {
+		ctrlState = controller.state;
+		return controller.subscribe((next) => {
+			ctrlState = next;
+		});
+	});
+
+	const isReadonly = $derived(readonly || editor.readonly);
+	const blockLabel = $derived(ctrlState.blockType ?? 'block');
+
+	const blockElement = $derived.by(() => {
+		const id = ctrlState.blockId;
+		if (!id || typeof document === 'undefined') return null;
+		const root = host ?? document;
+		const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
+		return root.querySelector(`[data-v9-block="${safeId}"]`) as HTMLElement | null;
+	});
+
+	const addBlock = (event: MouseEvent) => {
+		const id = ctrlState.blockId;
+		if (!id || isReadonly) return;
+		if (onAdd) {
+			onAdd(id, event);
+			return;
+		}
+		const pos = editor.doc.positionOf(id);
+		if (!pos) return;
+		const at = event.altKey ? pos.index : pos.index + 1;
+		const [created] = insertBlocks(editor, pos.parent, at, [{ type: editor.defaultBlockType }]);
+		if (created) {
+			editor.setSelection(caret(created, 0));
+			host?.focus({ preventScroll: true });
+		}
+	};
+
+	const openMenu = (event: MouseEvent) => {
+		const id = ctrlState.blockId;
+		if (!id || isReadonly) return;
+		onOpenMenu?.(id, event.currentTarget as HTMLElement);
+	};
 </script>
 
-<Button
-	variant="ghost"
-	class="edytor-block-add"
-	contenteditable="false"
-	hidden={handle.readonly}
-	data-testid="block-add"
-	aria-label={handle.beside ? labels.addBeside(handle.label) : labels.add(handle.label)}
-	title={handle.beside ? labels.addBesideHint : labels.addHint}
-	{@attach plus}
->
-	<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-		<path
-			d="M8 2.75v10.5M2.75 8h10.5"
-			fill="none"
-			stroke="currentColor"
-			stroke-width="1.4"
-			stroke-linecap="round"
-		/>
-	</svg>
-</Button><Button
-	variant="ghost"
-	class="edytor-block-handle"
-	contenteditable="false"
-	hidden={handle.readonly}
-	data-testid="block-handle"
-	data-block-id={block.id}
-	aria-label={labels.grip(handle.label)}
-	data-draggable={handle.draggable ? 'true' : undefined}
-	{@attach grip}
->
-	<svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true" focusable="false">
-		<circle cx="2.5" cy="3" r="1.3" />
-		<circle cx="7.5" cy="3" r="1.3" />
-		<circle cx="2.5" cy="8" r="1.3" />
-		<circle cx="7.5" cy="8" r="1.3" />
-		<circle cx="2.5" cy="13" r="1.3" />
-		<circle cx="7.5" cy="13" r="1.3" />
-	</svg>
-</Button>
+{#if !isReadonly && ctrlState.blockId && blockElement}
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div
+		class="edytor-block-handle-host"
+		data-edytor-block-handle-host
+		onmousedown={keepFocus}
+		{@attach float(() => blockElement, {
+			placement: 'left-start',
+			gap: 4,
+			fallback: ['left-start']
+		})}
+	>
+		<Button
+			variant="ghost"
+			class="edytor-block-add"
+			contenteditable="false"
+			data-testid="block-add"
+			aria-label={labels.add(blockLabel)}
+			title={labels.addHint}
+			onclick={addBlock}
+		>
+			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+				<path
+					d="M8 2.75v10.5M2.75 8h10.5"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.4"
+					stroke-linecap="round"
+				/>
+			</svg>
+		</Button><Button
+			variant="ghost"
+			class="edytor-block-handle"
+			contenteditable="false"
+			data-testid="block-handle"
+			data-block-id={ctrlState.blockId}
+			data-v9-drag-handle={ctrlState.blockId}
+			{draggable}
+			aria-label={labels.grip(blockLabel)}
+			data-draggable={draggable ? 'true' : undefined}
+			onclick={openMenu}
+		>
+			<svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true" focusable="false">
+				<circle cx="2.5" cy="3" r="1.3" />
+				<circle cx="7.5" cy="3" r="1.3" />
+				<circle cx="2.5" cy="8" r="1.3" />
+				<circle cx="7.5" cy="8" r="1.3" />
+				<circle cx="2.5" cy="13" r="1.3" />
+				<circle cx="7.5" cy="13" r="1.3" />
+			</svg>
+		</Button>
+	</div>
+{/if}
 
 <style>
+	.edytor-block-handle-host {
+		z-index: 30;
+		display: inline-flex;
+		align-items: center;
+		gap: 0;
+	}
+
 	:global(.edytor-block-handle),
 	:global(.edytor-block-add) {
 		display: inline-flex;
@@ -74,7 +163,6 @@
 		width: 18px;
 	}
 
-	/* Over a gap between two columns, the `+` is compact (the handle spans the gap). */
 	:global([data-edytor-block-handle-host][data-over-gap='true']) :global(.edytor-block-add) {
 		width: 18px;
 	}

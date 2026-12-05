@@ -1,49 +1,99 @@
 <script lang="ts">
-	import { float } from './float.js';
+	import type { VirtualElement } from '@floating-ui/dom';
+	import { CALLOUT_ICONS, setBlockData, type BlockId, type Editor } from 'edytor';
 	import { Button } from '$registry/ui/button/index.js';
+	import { float } from './float.js';
 	import { words } from './words.svelte.js';
-	import type { CalloutIconPicker } from 'edytor';
 
-	/**
-	 * Notion's callout icon picker, drawn for `createRichTextPlugin({ callout:
-	 * { picker } })`: a grid of the view's icons, then Remove icon.
-	 */
-	let { picker }: { picker: CalloutIconPicker } = $props();
+	/** Notion's callout icon picker, wired to v9's `CALLOUT_ICONS` and `setBlockData`. */
+	let {
+		editor,
+		blockId,
+		current = '',
+		icons = CALLOUT_ICONS,
+		columns = 6,
+		anchor = null,
+		onClose
+	}: {
+		editor: Editor;
+		blockId: BlockId;
+		current?: string;
+		icons?: readonly string[];
+		columns?: number;
+		anchor?: Element | VirtualElement | null;
+		onClose?: () => void;
+	} = $props();
+
+	let selectedIndex = $state(0);
+	const total = $derived(icons.length + 1);
+
+	const pick = (index: number) => {
+		const icon = index < icons.length ? icons[index]! : '';
+		setBlockData(editor, blockId, { icon });
+		onClose?.();
+	};
+
+	const onkeydown = (event: KeyboardEvent) => {
+		if (event.key === 'ArrowRight') {
+			event.preventDefault();
+			selectedIndex = (selectedIndex + 1) % total;
+		} else if (event.key === 'ArrowLeft') {
+			event.preventDefault();
+			selectedIndex = (selectedIndex - 1 + total) % total;
+		} else if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			selectedIndex = Math.min(total - 1, selectedIndex + columns);
+		} else if (event.key === 'ArrowUp') {
+			event.preventDefault();
+			selectedIndex = Math.max(0, selectedIndex - columns);
+		} else if (event.key === 'Enter' || event.key === ' ') {
+			event.preventDefault();
+			pick(selectedIndex);
+		} else if (event.key === 'Escape') {
+			event.preventDefault();
+			onClose?.();
+		}
+	};
 </script>
 
 <div
 	class="callout-icons"
+	role="listbox"
+	tabindex="-1"
 	aria-label={words.calloutIcons.picker}
-	{@attach picker.keys}
-	{@attach picker.popup}
-	{@attach float(() => picker.anchor, { gap: 4 })}
+	{onkeydown}
+	{@attach (node) => node.focus()}
+	{@attach anchor ? float(() => anchor, { gap: 4 }) : () => {}}
 >
-	<div class="callout-icons-grid" role="none" style:--callout-icon-columns={picker.columns}>
-		{#each picker.icons as icon, index (index)}
+	<div class="callout-icons-grid" role="none" style:--callout-icon-columns={columns}>
+		{#each icons as icon, index (index)}
 			<Button
 				variant="ghost"
+				role="option"
+				aria-selected={selectedIndex === index}
 				data-edytor-callout-icon-choice
-				data-selected={picker.index === index}
-				data-current={icon === picker.current}
-				{@attach picker.option(index)}
-				onmouseenter={() => (picker.index = index)}
-				onclick={() => picker.pick(index)}>{icon}</Button
+				data-selected={selectedIndex === index}
+				data-current={icon === current}
+				onmouseenter={() => (selectedIndex = index)}
+				onclick={() => pick(index)}>{icon}</Button
 			>
 		{/each}
 	</div>
 	<Button
 		variant="ghost"
+		role="option"
+		aria-selected={selectedIndex === icons.length}
 		class="callout-icons-remove"
 		data-edytor-callout-icon-remove
-		data-selected={picker.index === picker.icons.length}
-		{@attach picker.option(picker.icons.length)}
-		onmouseenter={() => (picker.index = picker.icons.length)}
-		onclick={() => picker.pick(picker.icons.length)}>{words.calloutIcons.remove}</Button
+		data-selected={selectedIndex === icons.length}
+		onmouseenter={() => (selectedIndex = icons.length)}
+		onclick={() => pick(icons.length)}>{words.calloutIcons.remove}</Button
 	>
 </div>
 
 <style>
 	.callout-icons {
+		z-index: 45;
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
@@ -59,6 +109,7 @@
 			ui-sans-serif,
 			-apple-system,
 			BlinkMacSystemFont,
+			'Segoe UI Variable Display',
 			'Segoe UI',
 			Helvetica,
 			Arial,

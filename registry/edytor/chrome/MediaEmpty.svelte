@@ -1,23 +1,69 @@
 <script lang="ts">
+	import {
+		embedSourceOf,
+		safeImageSrc,
+		safeMediaSrc,
+		safeWebUrl,
+		setBlockData,
+		type BlockId,
+		type Editor,
+		type MediaPluginOptions
+	} from 'edytor';
 	import { Button } from '$registry/ui/button/index.js';
 	import { Input } from '$registry/ui/input/index.js';
 	import { words } from './words.svelte.js';
-	import { MAX_INLINE_IMAGE_BYTES, type MediaEmptyController } from 'edytor';
+
+	export type MediaEmptyKind = 'image' | 'video' | 'audio' | 'file' | 'embed' | 'bookmark';
+
+	const ICONS: Record<MediaEmptyKind, string> = {
+		image: '🖼️',
+		video: '🎬',
+		audio: '🎵',
+		file: '📎',
+		embed: '🔗',
+		bookmark: '🔖'
+	};
+
+	const ACCEPTS: Partial<Record<MediaEmptyKind, string>> = {
+		image: 'image/*',
+		video: 'video/*',
+		audio: 'audio/*',
+		file: '*/*'
+	};
 
 	/**
-	 * Notion's empty image or media block, drawn for an image or media
-	 * plugin's `empty`: an "Add …" button, then a link field (and Upload
-	 * with the kind's `upload`); a pasted or dropped file's upload, its
-	 * progress (and an image's preview); a readonly view's (or a suggestion
-	 * preview's) placeholder. Its marks are `data-edytor-image-*` for an
-	 * image, `data-edytor-media-*` for the others.
+	 * Notion's empty media / embed / bookmark panel ("Add an image", URL field,
+	 * optional file upload) wired to a v9 `Editor` and `blockId`.
 	 */
-	let { panel }: { panel: MediaEmptyController } = $props();
-	const image = $derived(panel.kind === 'image');
+	let {
+		editor,
+		blockId,
+		kind,
+		upload,
+		readonly
+	}: {
+		editor: Editor;
+		blockId: BlockId;
+		kind: MediaEmptyKind;
+		upload?: MediaPluginOptions['upload'];
+		readonly?: boolean;
+	} = $props();
+
+	let open = $state(false);
+	let draft = $state('');
+	let uploading = $state(false);
+	let preview = $state<string | null>(null);
+	let failed = $state<'invalid' | 'upload' | null>(null);
+
+	const isReadonly = $derived(readonly ?? editor.readonly);
+	const isImage = $derived(kind === 'image');
+	const icon = $derived(ICONS[kind]);
+	const accept = $derived(ACCEPTS[kind]);
+	const canUpload = $derived(Boolean(upload && accept));
 	const media = $derived(words.media);
-	/** The kind's words: its button, field, submit and refusal. */
+
 	const own = $derived(
-		panel.kind === 'image'
+		kind === 'image'
 			? {
 					add: words.image.add,
 					field: words.image.link,
@@ -27,35 +73,101 @@
 					idle: words.image.image
 				}
 			: (() => {
-					const kind = media[panel.kind];
-					const add = panel.canUpload && 'addOrUpload' in kind ? kind.addOrUpload : kind.add;
-					return { ...kind, add, field: kind.placeholder, idle: add };
+					const k = media[kind];
+					const add = canUpload && 'addOrUpload' in k ? k.addOrUpload : k.add;
+					return { ...k, add, field: k.placeholder, idle: add };
 				})()
 	);
-	const upload = $derived(image ? words.image.upload : media.upload);
-	const pending = $derived(panel.pending);
-	/** The kind's mark on a part: `data-edytor-image-<part>`, else `data-edytor-media-<part>`. */
+
+	const uploadLabel = $derived(isImage ? words.image.upload : media.upload);
 	const mark = (part: string, value = '') => ({
-		[`data-edytor-${image ? 'image' : 'media'}-${part}`]: value
+		[`data-edytor-${isImage ? 'image' : 'media'}-${part}`]: value
 	});
-	const failure = (failed: NonNullable<MediaEmptyController['failed']>) =>
-		failed === 'upload'
-			? media.uploadFailed
-			: failed === 'inline'
-				? words.image.tooLarge(`${MAX_INLINE_IMAGE_BYTES / (1024 * 1024)} MB`, panel.canUpload)
-				: own.invalid;
+
+	const submitUrl = () => {
+		failed = null;
+		const raw = draft.trim();
+		if (!raw) {
+			failed = 'invalid';
+			return;
+		}
+		if (kind === 'image') {
+			const src = safeImageSrc(raw);
+			if (!src) {
+				failed = 'invalid';
+				return;
+			}
+			setBlockData(editor, blockId, { src });
+			open = false;
+			return;
+		}
+		if (kind === 'embed') {
+			const resolved = embedSourceOf(raw);
+			const url = safeWebUrl(raw);
+			if (!resolved || !url) {
+				failed = 'invalid';
+				return;
+			}
+			setBlockData(editor, blockId, { url, provider: resolved.provider.name });
+			open = false;
+			return;
+		}
+		if (kind === 'bookmark') {
+			const url = safeWebUrl(raw);
+			if (!url) {
+				failed = 'invalid';
+				return;
+			}
+			setBlockData(editor, blockId, { url });
+			open = false;
+			return;
+		}
+		const src = safeMediaSrc(raw);
+		if (!src) {
+			failed = 'invalid';
+			return;
+		}
+		setBlockData(editor, blockId, { src });
+		open = false;
+	};
+
+	const pickFile = async (file: File) => {
+		if (!upload) return;
+		failed = null;
+		uploading = true;
+		if (isImage && typeof URL !== 'undefined') {
+			preview = URL.createObjectURL(file);
+		}
+		try {
+			const url = await upload(file);
+			const safe = isImage ? safeImageSrc(url) : safeMediaSrc(url);
+			if (!safe) {
+				failed = 'invalid';
+				return;
+			}
+			const extra = kind === 'file' ? { name: file.name, size: file.size } : {};
+			setBlockData(editor, blockId, { src: safe, ...extra });
+			open = false;
+		} catch {
+			failed = 'upload';
+		} finally {
+			if (preview && typeof URL !== 'undefined') URL.revokeObjectURL(preview);
+			preview = null;
+			uploading = false;
+		}
+	};
 </script>
 
-{#if pending?.status === 'uploading'}
+{#if uploading}
 	<div class="empty-uploading" {...mark('uploading')} role="status">
-		{#if pending.preview}<img src={pending.preview} alt="" draggable="false" />{/if}
-		<span aria-hidden="true">{panel.icon}</span>
-		<progress value={pending.progress ?? undefined} max="1"></progress>
+		{#if preview}<img src={preview} alt="" draggable="false" />{/if}
+		<span aria-hidden="true">{icon}</span>
+		<progress max="1"></progress>
 		{media.uploading}
 	</div>
-{:else if panel.readonly}
+{:else if isReadonly}
 	<div class="empty-add" {...mark('placeholder')}>
-		<span aria-hidden="true">{panel.icon}</span>
+		<span aria-hidden="true">{icon}</span>
 		{own.idle}
 	</div>
 {:else}
@@ -64,34 +176,45 @@
 		class="empty-add"
 		{...mark('add')}
 		onmousedown={(event) => event.preventDefault()}
-		onclick={() => (panel.open = !panel.open)}
-		><span aria-hidden="true">{panel.icon}</span> {own.add}</Button
+		onclick={() => (open = !open)}><span aria-hidden="true">{icon}</span> {own.add}</Button
 	>
-	{#if panel.open}
+	{#if open}
 		<div class="empty-form" {...mark('form')}>
 			<Input
 				placeholder={own.placeholder}
 				aria-label={own.field}
-				bind:value={panel.draft}
-				{@attach panel.field}
+				bind:value={draft}
+				onkeydown={(event) => {
+					if (event.key === 'Enter') {
+						event.preventDefault();
+						submitUrl();
+					} else if (event.key === 'Escape') {
+						event.preventDefault();
+						open = false;
+					}
+				}}
+				{@attach (node) => node.focus()}
 			/>
-			<Button variant="ghost" onclick={() => panel.embed()}>{own.submit}</Button>
-			{#if panel.canUpload}
+			<Button variant="ghost" onclick={submitUrl}>{own.submit}</Button>
+			{#if canUpload}
 				<label class="empty-upload" {...mark('upload')}>
-					{upload}
+					{uploadLabel}
 					<input
 						type="file"
-						accept={panel.accept}
+						{accept}
 						hidden
 						onchange={(event) => {
 							const picked = event.currentTarget.files?.[0];
-							if (picked) void panel.upload(picked);
+							event.currentTarget.value = '';
+							if (picked) void pickFile(picked);
 						}}
 					/>
 				</label>
 			{/if}
-			{#if panel.failed}
-				<small {...mark('error', panel.failed)}>{failure(panel.failed)}</small>
+			{#if failed}
+				<small {...mark('error', failed)}>
+					{failed === 'upload' ? media.uploadFailed : own.invalid}
+				</small>
 			{/if}
 		</div>
 	{/if}
@@ -141,6 +264,7 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 8px;
+		margin-top: 6px;
 	}
 	.empty-form :global(input:not([type='file'])) {
 		flex: 1;

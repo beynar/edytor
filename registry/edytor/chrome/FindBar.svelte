@@ -1,19 +1,41 @@
 <script lang="ts">
-	import { float } from './float.js';
+	import { untrack } from 'svelte';
+	import type { VirtualElement } from '@floating-ui/dom';
+	import type { FindController, FindState } from 'edytor';
 	import { Button } from '$registry/ui/button/index.js';
 	import { Input } from '$registry/ui/input/index.js';
+	import { float } from './float.js';
 	import { words } from './words.svelte.js';
-	import type { FindController } from 'edytor';
 
-	/** Notion's find bar, drawn for `createFindPlugin({ bar })`: the query, the count, the steps, Replace. */
-	let { find }: { find: FindController } = $props();
+	/** Notion's find & replace bar, wired to v9's headless `FindController`. */
+	let {
+		controller,
+		anchor = null,
+		canReplace = true
+	}: {
+		controller: FindController;
+		anchor?: Element | VirtualElement | null;
+		canReplace?: boolean;
+	} = $props();
+
+	let ctrlState = $state<FindState>(untrack(() => controller.state()));
+	let replacement = $state('');
+
+	$effect(() => {
+		ctrlState = controller.state();
+		return controller.subscribe((next) => {
+			ctrlState = next;
+		});
+	});
 
 	const labels = $derived(words.find);
+	const none = $derived(!ctrlState.matches.length);
 	const count = $derived(
-		find.matches.length ? labels.count(find.current + 1, find.matches.length) : labels.noResults
+		ctrlState.matches.length
+			? labels.count(Math.max(0, ctrlState.activeIndex) + 1, ctrlState.matches.length)
+			: labels.noResults
 	);
 
-	/** A button of the bar: `data-edytor-find-<name>`, its name and hint, its text, its action. */
 	type Control = {
 		name: string;
 		label?: string;
@@ -23,22 +45,23 @@
 		pressed?: boolean;
 		disabled?: boolean;
 	};
-	const none = $derived(!find.matches.length);
+
 	const searching: Control[] = $derived([
 		{
 			name: 'case',
 			label: labels.matchCase,
 			hint: labels.matchCase,
 			text: 'Aa',
-			run: () => (find.caseSensitive = !find.caseSensitive),
-			pressed: find.caseSensitive
+			run: () =>
+				controller.setQuery(ctrlState.query, { caseSensitive: !ctrlState.options.caseSensitive }),
+			pressed: ctrlState.options.caseSensitive
 		},
 		{
 			name: 'previous',
 			label: labels.previous,
 			hint: labels.previousHint,
 			text: '↑',
-			run: find.previous,
+			run: () => controller.prev(),
 			disabled: none
 		},
 		{
@@ -46,7 +69,7 @@
 			label: labels.next,
 			hint: labels.nextHint,
 			text: '↓',
-			run: find.next,
+			run: () => controller.next(),
 			disabled: none
 		},
 		{
@@ -54,13 +77,45 @@
 			label: labels.close,
 			hint: labels.closeHint,
 			text: '✕',
-			run: () => find.close()
+			run: () => controller.close()
 		}
 	]);
+
 	const replacing: Control[] = $derived([
-		{ name: 'replace', text: labels.replace, run: find.replace, disabled: none },
-		{ name: 'replace-all', text: labels.replaceAll, run: find.replaceAll, disabled: none }
+		{
+			name: 'replace',
+			text: labels.replace,
+			run: () => controller.replace(replacement),
+			disabled: none
+		},
+		{
+			name: 'replace-all',
+			text: labels.replaceAll,
+			run: () => controller.replaceAll(replacement),
+			disabled: none
+		}
 	]);
+
+	const onQueryKeyDown = (event: KeyboardEvent) => {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			controller.close();
+		} else if (event.key === 'Enter') {
+			event.preventDefault();
+			if (event.shiftKey) controller.prev();
+			else controller.next();
+		}
+	};
+
+	const onReplaceKeyDown = (event: KeyboardEvent) => {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			controller.close();
+		} else if (event.key === 'Enter') {
+			event.preventDefault();
+			controller.replace(replacement);
+		}
+	};
 </script>
 
 {#snippet buttons(list: Control[])}
@@ -77,49 +132,55 @@
 	{/each}
 {/snippet}
 
-<div
-	data-edytor-find
-	role="search"
-	aria-label={labels.bar}
-	{@attach float(() => find.anchor, {
-		placement: 'top-end',
-		gap: ({ rects }) => -rects.floating.height - 8
-	})}
->
-	<div data-edytor-find-row>
-		<Input
-			data-edytor-find-query
-			type="text"
-			placeholder={labels.queryPlaceholder}
-			aria-label={labels.query}
-			autocomplete="off"
-			spellcheck="false"
-			value={find.query}
-			oninput={(event) => (find.query = event.currentTarget.value)}
-			{@attach find.field}
-		/>
-		<span data-edytor-find-count aria-live="polite">{find.query ? count : ''}</span>
-		{@render buttons(searching)}
-	</div>
-	{#if find.canReplace}
+{#if ctrlState.open}
+	<div
+		data-edytor-find
+		role="search"
+		aria-label={labels.bar}
+		{@attach anchor
+			? float(() => anchor, {
+					placement: 'top-end',
+					gap: ({ rects }) => -rects.floating.height - 8
+				})
+			: () => {}}
+	>
 		<div data-edytor-find-row>
 			<Input
-				data-edytor-find-replacement
+				data-edytor-find-query
 				type="text"
-				placeholder={labels.replaceWith}
-				aria-label={labels.replaceWith}
+				placeholder={labels.queryPlaceholder}
+				aria-label={labels.query}
 				autocomplete="off"
 				spellcheck="false"
-				bind:value={find.replacement}
-				{@attach find.replaceField}
+				value={ctrlState.query}
+				oninput={(event) => controller.setQuery(event.currentTarget.value)}
+				onkeydown={onQueryKeyDown}
+				{@attach (node) => node.focus()}
 			/>
-			{@render buttons(replacing)}
+			<span data-edytor-find-count aria-live="polite">{ctrlState.query ? count : ''}</span>
+			{@render buttons(searching)}
 		</div>
-	{/if}
-</div>
+		{#if canReplace}
+			<div data-edytor-find-row>
+				<Input
+					data-edytor-find-replacement
+					type="text"
+					placeholder={labels.replaceWith}
+					aria-label={labels.replaceWith}
+					autocomplete="off"
+					spellcheck="false"
+					bind:value={replacement}
+					onkeydown={onReplaceKeyDown}
+				/>
+				{@render buttons(replacing)}
+			</div>
+		{/if}
+	</div>
+{/if}
 
 <style>
 	[data-edytor-find] {
+		z-index: 45;
 		display: flex;
 		flex-direction: column;
 		gap: 6px;

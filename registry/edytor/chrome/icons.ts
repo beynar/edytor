@@ -150,5 +150,50 @@ const ICONS: Record<string, string> = {
 	'action.link': linkIcon
 };
 
+/** Map v9 shorthand command & menu item ids to canonical icon keys. */
+const V9_ALIASES: Record<string, string> = {
+	paragraph: 'block.paragraph',
+	heading1: 'block.heading1',
+	heading2: 'block.heading2',
+	heading3: 'block.heading3',
+	bullet: 'block.bulleted-list-item',
+	ordered: 'block.numbered-list-item',
+	todo: 'block.todo-item',
+	toggle: 'block.toggle',
+	toc: 'block.toc',
+	page: 'page.new',
+	quote: 'block.quote',
+	callout: 'block.callout',
+	divider: 'block.divider',
+	code: 'block.code',
+	embed: 'block.embed',
+	bookmark: 'block.bookmark',
+	file: 'block.file',
+	video: 'block.video',
+	audio: 'block.audio',
+	table: 'block.table',
+	columns2: 'columns.2',
+	columns3: 'columns.3',
+	columns4: 'columns.4',
+	columns5: 'columns.5',
+	turnInto: 'action.turn',
+	color: 'action.color',
+	duplicate: 'action.duplicate',
+	moveUp: 'action.up',
+	moveDown: 'action.down',
+	delete: 'action.delete',
+	'turnInto:paragraph': 'block.paragraph',
+	'turnInto:heading1': 'block.heading1',
+	'turnInto:heading2': 'block.heading2',
+	'turnInto:heading3': 'block.heading3',
+	'turnInto:bullet': 'block.bulleted-list-item',
+	'turnInto:ordered': 'block.numbered-list-item',
+	'turnInto:todo': 'block.todo-item',
+	'turnInto:toggle': 'block.toggle',
+	'turnInto:quote': 'block.quote',
+	'turnInto:callout': 'block.callout',
+	'turnInto:code': 'block.code'
+};
+
 /** The icon's CSS `mask-image` value for `id`, if the id has one. */
-export const iconOf = (id: string): string | undefined => ICONS[id];
+export const iconOf = (id: string): string | undefined => ICONS[id] ?? ICONS[V9_ALIASES[id] ?? ''];

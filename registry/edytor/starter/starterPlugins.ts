@@ -1,26 +1,32 @@
 /**
- * The plugin list of a starter editor: every useful bundled plugin, drawn
- * with the ready-made chrome (`chrome/plugins.ts`), each on or off and
- * configured by its key in `plugins`.
+ * The v9 headless plugin list of a starter editor: every bundled v9 plugin,
+ * each toggled on/off or configured by its key in `plugins`.
  */
 import {
-	createArrowMovePlugin,
-	createColumnsPlugin,
-	createImageToolbarPlugin,
-	createMarkdownShortcutsPlugin,
-	createMediaEmptyPlugin,
-	createSharedSuggestionsPlugin,
-	createSuggestionBarPlugin,
-	createSuggestionsPlugin,
-	createTocPlugin,
-	richTextPlaceholder,
-	type CommentsClient,
+	audioPlugin,
+	bookmarkPlugin,
+	codePlugin,
+	columnsPlugin,
+	commentsPlugin,
+	dndPlugin,
+	embedPlugin,
+	equationPlugin,
+	filePlugin,
+	findPlugin,
+	imagePlugin,
+	markdownShortcutsPlugin,
+	mentionPlugin,
+	pageLinkPlugin,
+	pagePlugin,
+	richTextPlugin,
+	suggestionsPlugin,
+	tablePlugin,
+	tocPlugin,
+	videoPlugin,
 	type PageLinkItem,
-	type Plugin,
-	type Uploader
+	type Plugin
 } from 'edytor';
-import * as chrome from '../chrome/plugins.js';
-import type { StarterPerson, StarterPluginOptions, StarterPlugins } from './types.js';
+import type { StarterPerson, StarterPluginOptions, StarterPlugins, Uploader } from './types.js';
 
 type Key = keyof StarterPluginOptions;
 
@@ -40,25 +46,21 @@ const optionsOf = <K extends Key>(
 
 export type StarterPluginInput = {
 	plugins?: StarterPlugins;
-	extraPlugins?: Plugin[];
+	extraPlugins?: readonly Plugin[];
 	upload?: Uploader;
 	people?: readonly StarterPerson[];
 	pages?: readonly PageLinkItem[];
-	/** The comment threads' store; none: no comments. */
-	comments?: CommentsClient | false;
-	/** The current user's id among `people` (default the first person). */
-	user?: string;
+	comments?: boolean;
 };
 
-/** The plugins of a starter editor, the app's `extraPlugins` first. */
+/** The v9 headless plugins of a starter editor, the app's `extraPlugins` first. */
 export const starterPlugins = ({
 	plugins = {},
 	extraPlugins = [],
 	upload,
 	people = [],
 	pages,
-	comments,
-	user
+	comments
 }: StarterPluginInput): Plugin[] => {
 	const list: Plugin[] = [...extraPlugins];
 	const on = <K extends Key>(
@@ -71,66 +73,49 @@ export const starterPlugins = ({
 	const withUpload = <T extends { upload?: Uploader }>(options: T): T =>
 		upload && !options.upload ? { ...options, upload } : options;
 
-	on('placeholder', () => () => ({ placeholder: richTextPlaceholder }));
-	on('blockHandles', (options) => chrome.blockHandles(options));
-	on('arrowMove', () => createArrowMovePlugin());
-	on('image', (options) => chrome.image(withUpload(options)));
-	on('file', (options) => chrome.file(withUpload(options)));
-	on('video', (options) => chrome.video(withUpload(options)));
-	on('audio', (options) => chrome.audio(withUpload(options)));
-	on('mediaEmpty', () => createMediaEmptyPlugin({ empty: chrome.chrome.mediaEmpty }));
-	on('imageToolbar', () => createImageToolbarPlugin({ toolbar: chrome.chrome.imageToolbar }));
-	on('embed', (options) => chrome.embed(options));
-	on('bookmark', (options) => chrome.bookmark(options));
-	on('code', (options) => chrome.code(options));
-	on('markdownShortcuts', () => createMarkdownShortcutsPlugin());
-	on('mention', (options) =>
-		chrome.mention({
-			items: (query) => people.filter((person) => matching(query, person.label)),
-			...options
-		})
-	);
-	const pageLink = optionsOf(plugins, 'pageLink');
-	if (pageLink && (pageLink.search || pages)) {
+	on('richText', () => richTextPlugin());
+	on('markdownShortcuts', () => markdownShortcutsPlugin());
+	on('code', () => codePlugin());
+	on('table', () => tablePlugin());
+	on('columns', () => columnsPlugin());
+	on('image', (options) => imagePlugin(withUpload(options)));
+	on('video', (options) => videoPlugin(withUpload(options)));
+	on('audio', (options) => audioPlugin(withUpload(options)));
+	on('file', (options) => filePlugin(withUpload(options)));
+	on('embed', () => embedPlugin());
+	on('bookmark', () => bookmarkPlugin());
+	on('page', (options) => pagePlugin(options));
+	on('equation', (options) => equationPlugin(options));
+	on('toc', () => tocPlugin());
+	on('find', () => findPlugin());
+	on('dnd', () => dndPlugin());
+	on('suggestions', () => suggestionsPlugin());
+
+	if (comments || plugins.comments === true) {
+		on('comments', () => commentsPlugin());
+	}
+
+	const mentionOpts = optionsOf(plugins, 'mention');
+	if (mentionOpts && (mentionOpts.search || people.length > 0)) {
+		list.push(
+			mentionPlugin({
+				search: mentionOpts.search ?? ((query) => people.filter((p) => matching(query, p.label))),
+				trigger: mentionOpts.trigger
+			})
+		);
+	}
+
+	const pageLinkOpts = optionsOf(plugins, 'pageLink');
+	if (pageLinkOpts && (pageLinkOpts.search || pages)) {
 		const all = pages ?? [];
 		list.push(
-			chrome.pageLink({
-				search: (query) => all.filter((page) => matching(query, page.title)),
-				...pageLink
+			pageLinkPlugin({
+				search: pageLinkOpts.search ?? ((query) => all.filter((p) => matching(query, p.title))),
+				trigger: pageLinkOpts.trigger,
+				onOpen: pageLinkOpts.onOpen
 			})
 		);
 	}
-	on('slashMenu', (options) => chrome.slashMenu(options));
-	on('toolbar', (options) => chrome.toolbar(options));
-	on('blockMenu', (options) => chrome.blockMenu(options));
-	on('columns', () => createColumnsPlugin());
-	on('find', (options) => chrome.find(options));
-	on('marquee', (options) => chrome.marquee({ container: '[data-edytor-starter]', ...options }));
-	on('toc', () => createTocPlugin());
-	on('table', (options) => chrome.table(options));
-	on('equation', (options) => chrome.equation(options));
-	on('suggestions', () => createSuggestionsPlugin());
-	on('suggestionBar', () => createSuggestionBarPlugin({ bar: chrome.chrome.suggestionBar }));
-	on('sharedSuggestions', () => createSharedSuggestionsPlugin());
-	on('calloutIcons', (options) => chrome.calloutIcons(options));
-	on('richText', (options) => chrome.richText(options));
-	if (comments) {
-		const person = (id: string) => people.find((one) => one.id === id);
-		const named = (id: string) => {
-			const one = person(id);
-			return one
-				? { name: one.label, avatar: typeof one.avatar === 'string' ? one.avatar : undefined }
-				: undefined;
-		};
-		const me = user ?? people[0]?.id ?? 'me';
-		on('comments', (options) =>
-			chrome.comments({
-				client: comments,
-				user: { id: me, ...named(me) },
-				users: named,
-				...options
-			})
-		);
-	}
+
 	return list;
 };

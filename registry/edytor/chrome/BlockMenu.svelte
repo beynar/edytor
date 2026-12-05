@@ -1,177 +1,169 @@
 <script lang="ts">
-	import { float } from './float.js';
+	import { untrack } from 'svelte';
+	import type { VirtualElement } from '@floating-ui/dom';
+	import type { BlockMenuController, BlockMenuItem, BlockMenuState } from 'edytor';
 	import { Input } from '$registry/ui/input/index.js';
 	import { Separator } from '$registry/ui/separator/index.js';
 	import { cn } from '$registry/utils.js';
-	import { surface } from './ui.js';
-	import { words } from './words.svelte.js';
+	import { float } from './float.js';
 	import { iconOf } from './icons.js';
 	import { PALETTE } from './palette.js';
-	import {
-		type BlockMenuAction,
-		type BlockMenuColor,
-		type BlockMenuController,
-		type KindRow
-	} from 'edytor';
+	import { surface } from './ui.js';
+	import { words } from './words.svelte.js';
 
-	/** Notion's block menu, drawn for `createBlockMenuPlugin({ menu })`. */
-	let { controller }: { controller: BlockMenuController } = $props();
-	/** The menu's element: its flyout stands beside it. */
+	/** Notion's block menu, wired to v9's headless `BlockMenuController`. */
+	let {
+		controller,
+		anchor = null
+	}: {
+		controller: BlockMenuController;
+		anchor?: Element | VirtualElement | null;
+	} = $props();
+
+	let ctrlState = $state<BlockMenuState>(untrack(() => controller.state));
+	let query = $state('');
+	let frameNode = $state<HTMLElement>();
 	let menuNode = $state<HTMLElement>();
-	const rows = $derived(controller.rows);
+
+	$effect(() => {
+		ctrlState = controller.state;
+		return controller.subscribe((next) => {
+			if (next.isOpen && !ctrlState.isOpen) query = '';
+			if (!next.isOpen) query = '';
+			ctrlState = next;
+		});
+	});
+
+	$effect(() => {
+		if (!ctrlState.isOpen || typeof document === 'undefined') return;
+		const onPointerDown = (event: PointerEvent) => {
+			if (frameNode && event.target instanceof Node && !frameNode.contains(event.target)) {
+				controller.close('blur');
+			}
+		};
+		document.addEventListener('pointerdown', onPointerDown, true);
+		return () => document.removeEventListener('pointerdown', onPointerDown, true);
+	});
+
 	const labels = $derived(words.blockMenu);
 
-	type Row = BlockMenuAction | KindRow | BlockMenuColor;
-	/** A row's shape: a colour (`field`), a kind (`value`), or an action. */
-	const shape = (row: Row) => ('field' in row ? 'color' : 'value' in row ? 'kind' : 'action');
-
-	/**
-	 * The heading over row `index` of `rows` (a flyout's with `flyout`) where
-	 * its group starts: Turn into over the kinds, Color over the colours (in
-	 * the Color flyout, one per field).
-	 */
-	const heading = (rows: Row[], index: number, flyout: boolean) => {
-		const [row, before] = [rows[index]!, rows[index - 1]];
-		const group = (of: Row) => (flyout && 'field' in of ? of.field : shape(of));
-		if (shape(row) === 'action' || (before && group(before) === group(row))) return;
-		if (!('field' in row)) return labels.turnInto;
-		if (!flyout) return labels.color;
-		return row.field === 'color' ? labels.textColor : labels.backgroundColor;
-	};
-
-	/**
-	 * A row's own attributes (its look, its pointer; its ARIA is the
-	 * controller's `option` attachment): hovering makes it the keyboard's row
-	 * (an action's also opens or closes its flyout), a click runs it as Enter
-	 * does.
-	 */
-	const attributes = (row: Row, index: number, flyout: boolean) => {
-		const select = () => (flyout ? (controller.flyoutIndex = index) : (controller.index = index));
-		const own = {
-			'data-selected': (flyout ? controller.flyoutIndex : controller.index) === index,
-			onclick: () => {
-				select();
-				controller.run(row);
+	const filteredItems = $derived.by(() => {
+		const needle = query.trim().toLowerCase();
+		if (!needle) return ctrlState.items;
+		const flat: BlockMenuItem[] = [];
+		for (const item of ctrlState.items) {
+			if (item.label.toLowerCase().includes(needle)) flat.push(item);
+			if (item.children) {
+				for (const child of item.children) {
+					if (child.label.toLowerCase().includes(needle)) flat.push(child);
+				}
 			}
-		};
-		if ('field' in row)
-			return {
-				...own,
-				class: 'block-menu-row block-menu-color',
-				'data-field': row.field,
-				'data-current': controller.isCurrentColor(row),
-				'data-testid': `block-menu-${row.id}`,
-				onmousemove: select
-			};
-		if ('value' in row)
-			return {
-				...own,
-				class: 'block-menu-row',
-				'data-current': flyout ? row === controller.currentKind : undefined,
-				onmousemove: select
-			};
-		return {
-			...own,
-			class: row.danger ? 'block-menu-row danger' : 'block-menu-row',
-			'data-checked': row.checked,
-			'data-hint': row.submenu ? undefined : row.hint,
-			'data-submenu': row.submenu ? 'true' : undefined,
-			'data-testid': `block-menu-${row.id}`,
-			onmouseenter: () => {
-				select();
-				if (row.submenu) controller.openFlyout(row.submenu);
-				else controller.flyout = false;
-			}
-		};
+		}
+		return flat;
+	});
+
+	const swatchOf = (item: BlockMenuItem): string | undefined => {
+		if (!item.id.startsWith('color:')) return undefined;
+		const name = item.id.slice('color:'.length);
+		if (name === 'default') return undefined;
+		const entry = PALETTE.find((p) => p.name.toLowerCase() === name);
+		return `var(--edytor-color-${name}, ${entry?.text ?? 'currentColor'})`;
 	};
 
-	/**
-	 * A colour row's swatch: its text colour on a white square, or its
-	 * background; the theme token, with Notion's light value (the palette's).
-	 */
-	const swatch = (row: Row) => {
-		if (!('field' in row) || row.value === null) return undefined;
-		const light = PALETTE.find(({ name }) => name.toLowerCase() === row.value)!;
-		return `var(--edytor-${row.field}-${row.value}, ${row.field === 'color' ? light.text : light.background})`;
-	};
+	const isColorItem = (item: BlockMenuItem) => item.id.startsWith('color:');
 </script>
 
-{#snippet list(rows: Row[], flyout: boolean)}
-	{#each rows as row, index (`${shape(row)}:${row.id}`)}
-		{@const title = heading(rows, index, flyout)}
-		{#if title}<div class="block-menu-heading" role="presentation">{title}</div>{/if}
-		{#if row.id === 'delete' || row.id === 'duplicate'}<Separator
-				class="block-menu-divider -mx-1 my-1 w-auto"
-			/>{/if}
+{#snippet list(items: readonly BlockMenuItem[], flyout: boolean)}
+	{#each items as item, index (item.id)}
+		{#if !flyout && !query && (item.id === 'delete' || item.id === 'duplicate')}
+			<Separator class="block-menu-divider -mx-1 my-1 w-auto" />
+		{/if}
 		<button
 			type="button"
-			{...attributes(row, index, flyout)}
-			{@attach controller.option(index, flyout)}
-			style:--block-menu-icon={'field' in row
-				? undefined
-				: iconOf('value' in row ? row.id : row.icon)}
-			style:--block-menu-swatch={swatch(row)}>{row.label}</button
+			role="menuitem"
+			class={isColorItem(item)
+				? 'block-menu-row block-menu-color'
+				: item.danger
+					? 'block-menu-row danger'
+					: 'block-menu-row'}
+			disabled={item.disabled}
+			data-selected={(flyout ? ctrlState.submenuIndex : ctrlState.selectedIndex) === index}
+			data-submenu={item.submenu ? 'true' : undefined}
+			data-testid={`block-menu-${item.id}`}
+			style:--block-menu-icon={isColorItem(item) ? undefined : iconOf(item.id)}
+			style:--block-menu-swatch={swatchOf(item)}
+			onmouseenter={() => {
+				if (!flyout) {
+					if (item.submenu) controller.openSubmenu(item.submenu);
+					else controller.closeSubmenu();
+				}
+			}}
+			onclick={() => {
+				if (item.submenu && !item.run) controller.openSubmenu(item.submenu);
+				else controller.activate(item.id);
+			}}>{item.label}</button
 		>
 	{/each}
 {/snippet}
 
-<!--
-	The keys, the ids, the roles and the publication to the view's root are
-	the controller's attachments (`keys`, `popup`, `flyoutMenu`, `option`).
--->
-<div class="block-menu-frame">
+{#if ctrlState.isOpen}
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
-		class={cn('block-menu', surface)}
-		data-testid="block-menu"
-		data-edytor-block-menu
-		tabindex="-1"
-		bind:this={menuNode}
-		{@attach float(() => controller.anchor, { placement: 'right-start', fallback: ['left-start'] })}
+		class="block-menu-frame"
+		bind:this={frameNode}
+		onkeydown={(e) => controller.handleKeyDown(e)}
 	>
-		<div class="block-menu-search">
-			<Input
-				class="h-7 px-2"
-				placeholder={labels.search}
-				aria-label={labels.searchLabel}
-				value={controller.query}
-				{@attach controller.keys}
-				oninput={(event) => controller.search(event.currentTarget.value)}
-			/>
-		</div>
-		<div class="block-menu-rows" role="menu" aria-label={labels.menu} {@attach controller.popup}>
-			{#if !controller.query}
-				<div class="block-menu-heading" role="presentation">
-					{controller.currentKind?.label ?? labels.block}
-				</div>
-			{/if}
-			{@render list(rows, false)}
-			{#if rows.length === 0}
-				<div class="block-menu-empty" role="presentation">{labels.noResults}</div>
-			{/if}
-		</div>
-	</div>
-	<!-- The open flyout: a new element for each (its id, name and opening). -->
-	{#each controller.flyout ? [controller.flyout] : [] as flyout (flyout)}
 		<div
-			class={cn('block-menu block-menu-flyout', surface)}
-			role="menu"
-			aria-label={flyout === 'color' ? labels.color : labels.turnInto}
-			{@attach controller.flyoutMenu}
-			{@attach float(() => menuNode, {
-				placement: 'right-start',
-				gap: 4,
-				fallback: ['left-start']
-			})}
+			class={cn('block-menu', surface)}
+			data-testid="block-menu"
+			data-edytor-block-menu
+			tabindex="-1"
+			bind:this={menuNode}
+			{@attach float(() => anchor, { placement: 'right-start', fallback: ['left-start'] })}
 		>
-			<div class="block-menu-rows" role="presentation">
-				{@render list(controller.flyoutRows, true)}
+			<div class="block-menu-search">
+				<Input
+					class="h-7 px-2"
+					placeholder={labels.search}
+					aria-label={labels.searchLabel}
+					bind:value={query}
+				/>
+			</div>
+			<div class="block-menu-rows" role="menu" aria-label={labels.menu}>
+				{#if !query}
+					<div class="block-menu-heading" role="presentation">{labels.block}</div>
+				{/if}
+				{@render list(filteredItems, false)}
+				{#if filteredItems.length === 0}
+					<div class="block-menu-empty" role="presentation">{labels.noResults}</div>
+				{/if}
 			</div>
 		</div>
-	{/each}
-</div>
+		{#if ctrlState.submenu && !query}
+			<div
+				class={cn('block-menu block-menu-flyout', surface)}
+				role="menu"
+				aria-label={ctrlState.submenu === 'color' ? labels.color : labels.turnInto}
+				{@attach float(() => menuNode, {
+					placement: 'right-start',
+					gap: 4,
+					fallback: ['left-start']
+				})}
+			>
+				<div class="block-menu-rows" role="presentation">
+					<div class="block-menu-heading" role="presentation">
+						{ctrlState.submenu === 'color' ? labels.textColor : labels.turnInto}
+					</div>
+					{@render list(ctrlState.submenuItems, true)}
+				</div>
+			</div>
+		{/if}
+	</div>
+{/if}
 
 <style>
 	.block-menu-frame {
+		z-index: 45;
 		display: flex;
 		align-items: flex-start;
 		gap: 4px;
@@ -189,6 +181,7 @@
 		color: var(--popover-foreground);
 	}
 	.block-menu {
+		z-index: 45;
 		width: 265px;
 		max-height: min(70vh, 480px);
 		display: flex;
@@ -197,7 +190,6 @@
 		transform-origin: top left;
 		animation: block-menu-in 140ms cubic-bezier(0.2, 0, 0, 1);
 	}
-	/* Never taller than the viewport: it scrolls inside, placed within it (`place`). */
 	.block-menu-flyout {
 		width: 220px;
 		max-height: min(480px, calc(100vh - 16px));
@@ -230,12 +222,18 @@
 		width: 100%;
 		height: 28px;
 		padding: 0 8px;
+		border: 0;
 		border-radius: 6px;
+		background: transparent;
 		color: inherit;
 		font: inherit;
 		text-align: left;
 		white-space: nowrap;
 		cursor: pointer;
+	}
+	.block-menu-row:disabled {
+		opacity: 0.4;
+		cursor: default;
 	}
 	.block-menu-row::before {
 		content: '';
@@ -246,55 +244,24 @@
 		-webkit-mask: var(--block-menu-icon) center / 20px no-repeat;
 		mask: var(--block-menu-icon) center / 20px no-repeat;
 	}
-	.block-menu-row[data-hint]::after,
-	.block-menu-row[data-submenu]::after,
-	.block-menu-row[data-current='true']::after {
+	.block-menu-row[data-submenu]::after {
 		margin-left: auto;
 		color: var(--muted-foreground);
-		font-size: 12px;
-	}
-	.block-menu-row[data-hint]::after {
-		content: attr(data-hint);
-	}
-	.block-menu-row[data-submenu]::after {
 		content: '›';
 		font-size: 16px;
 	}
-	/* A kind's switch (a table's Header row): Notion's small toggle. */
-	.block-menu-row[data-checked]::after {
-		content: '';
-		flex: none;
-		margin-left: auto;
-		width: 26px;
-		height: 14px;
-		border-radius: 7px;
-		background:
-			radial-gradient(circle at 7px 50%, var(--popover) 5px, transparent 5.5px), var(--border);
-	}
-	.block-menu-row[data-checked='true']::after {
-		background:
-			radial-gradient(circle at 19px 50%, var(--popover) 5px, transparent 5.5px), var(--primary);
-	}
-	.block-menu-row[data-current='true']::after {
-		content: '✓';
-		color: var(--popover-foreground);
-	}
-	.block-menu-row[data-selected='true'],
-	.block-menu-row:hover {
+	.block-menu-row[data-selected='true']:not(:disabled),
+	.block-menu-row:hover:not(:disabled) {
 		background: var(--accent);
 	}
-	.block-menu-row.danger:hover,
-	.block-menu-row.danger[data-selected='true'] {
+	.block-menu-row.danger:hover:not(:disabled),
+	.block-menu-row.danger[data-selected='true']:not(:disabled) {
 		color: var(--destructive);
 	}
-	.block-menu-row.danger:hover::before,
-	.block-menu-row.danger[data-selected='true']::before {
+	.block-menu-row.danger:hover:not(:disabled)::before,
+	.block-menu-row.danger[data-selected='true']:not(:disabled)::before {
 		background: var(--destructive);
 	}
-	/*
-	 * A colour row's swatch, as Notion draws it: an "A" in the text colour on
-	 * a bordered square, or a square filled with the background.
-	 */
 	.block-menu-color::before {
 		content: 'A';
 		display: grid;
@@ -308,10 +275,6 @@
 		color: var(--block-menu-swatch, var(--popover-foreground));
 		font-size: 13px;
 		font-weight: 500;
-	}
-	.block-menu-color[data-field='background']::before {
-		content: '';
-		background: var(--block-menu-swatch, var(--popover));
 	}
 	.block-menu-empty {
 		padding: 6px 8px;

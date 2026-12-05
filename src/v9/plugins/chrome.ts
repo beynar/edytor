@@ -1,28 +1,71 @@
 import { deleteBlocks, duplicateBlock, moveBlocks } from '../commands/blocks.js';
 import { toggleMark as toggleMarkCmd } from '../commands/text.js';
 import { sameMarks } from '../core/local.js';
-import { blocksInRange, caret, isCollapsed, orderedRange } from '../core/selection.js';
-import type { BlockId, Editor, KeyHandler, Marks } from '../core/types.js';
+import {
+	blocksInRange,
+	caret,
+	isCollapsed,
+	orderedRange,
+	sameSelection
+} from '../core/selection.js';
+import type { BlockId, Editor, KeyHandler, Marks, Selection } from '../core/types.js';
+
+export type TextDirection = 'ltr' | 'rtl';
+
+export type AnchorRect = {
+	readonly top: number;
+	readonly left: number;
+	readonly right: number;
+	readonly bottom: number;
+	readonly width: number;
+	readonly height: number;
+};
 
 export type ToolbarState = {
 	readonly visible: boolean;
 	readonly marks: Marks;
 	readonly blockType: string | null;
 	readonly collapsed: boolean;
+	readonly activeIndex: number;
+};
+
+export type ToolbarControllerOptions = {
+	itemCount?: number | (() => number);
+	dir?: TextDirection;
+	onEscape?: () => void;
 };
 
 export type ToolbarController = ToolbarState & {
 	readonly state: ToolbarState;
 	toggleMark(name: string, value?: unknown): boolean;
 	setBlockType(type: string, data?: Record<string, unknown>): boolean;
+	setItemCount(count: number): void;
+	handleKeyDown(e: KeyboardEvent, dir?: TextDirection, itemCount?: number): boolean;
+	anchorRect(host: HTMLElement): AnchorRect | null;
 	subscribe(fn: (state: ToolbarState) => void): () => void;
 	destroy(): void;
 };
 
-const readToolbarState = (editor: Editor): ToolbarState => {
+const isNonEmptyRect = (r?: DOMRect | null): r is DOMRect =>
+	!!r && Number.isFinite(r.top) && Number.isFinite(r.left) && (r.width > 0 || r.height > 0);
+
+const toAnchorRect = (r: DOMRect): AnchorRect => ({
+	top: r.top,
+	left: r.left,
+	right: r.right,
+	bottom: r.bottom,
+	width: r.width,
+	height: r.height
+});
+
+const readToolbarState = (
+	editor: Editor,
+	dismissed: boolean,
+	activeIndex: number
+): ToolbarState => {
 	const sel = editor.selection;
 	if (!sel) {
-		return { visible: false, marks: {}, blockType: null, collapsed: true };
+		return { visible: false, marks: {}, blockType: null, collapsed: true, activeIndex };
 	}
 	if (sel.kind === 'blocks') {
 		const first = sel.ids[0];
@@ -30,12 +73,13 @@ const readToolbarState = (editor: Editor): ToolbarState => {
 			visible: false,
 			marks: {},
 			blockType: first ? (editor.doc.block(first)?.type ?? null) : null,
-			collapsed: true
+			collapsed: true,
+			activeIndex
 		};
 	}
 	const collapsed = isCollapsed(sel);
 	const r = orderedRange(editor.doc, sel);
-	if (!r) return { visible: false, marks: {}, blockType: null, collapsed: true };
+	if (!r) return { visible: false, marks: {}, blockType: null, collapsed: true, activeIndex };
 
 	let marks: Marks;
 	if (collapsed) {
@@ -54,31 +98,157 @@ const readToolbarState = (editor: Editor): ToolbarState => {
 	}
 
 	return {
-		visible: !editor.readonly && !collapsed,
+		visible: !editor.readonly && !collapsed && !dismissed,
 		marks,
 		blockType: editor.doc.block(r.start.block)?.type ?? null,
-		collapsed
+		collapsed,
+		activeIndex
 	};
 };
 
-/** Headless selection toolbar controller (framework-agnostic). */
-export const createToolbarController = (editor: Editor): ToolbarController => {
-	let current = readToolbarState(editor);
+const TOOLBAR_CONTROL_SELECTOR =
+	'button:not([disabled]), [role="button"]:not([aria-disabled="true"]), [tabindex]:not([tabindex="-1"])';
+
+const resolveToolbarControls = (e: KeyboardEvent): HTMLElement[] => {
+	const cur = e.currentTarget;
+	const container =
+		cur instanceof HTMLElement
+			? cur
+			: e.target instanceof HTMLElement
+				? (e.target.closest('[role="toolbar"]') as HTMLElement | null)
+				: null;
+	if (!container) return [];
+	return Array.from(container.querySelectorAll<HTMLElement>(TOOLBAR_CONTROL_SELECTOR));
+};
+
+/**
+ * Headless selection toolbar controller (framework-agnostic, APG toolbar + RTL mirroring
+ * + blur-resilient anchor rect cache).
+ */
+export const createToolbarController = (
+	editor: Editor,
+	opts: ToolbarControllerOptions = {}
+): ToolbarController => {
+	let dismissed = false;
+	let activeIndex = 0;
+	let explicitItemCount: number | undefined;
+	let lastSelection: Selection = editor.selection;
+	let cachedRect: AnchorRect | null = null;
+	let current = readToolbarState(editor, dismissed, activeIndex);
 	const listeners = new Set<(state: ToolbarState) => void>();
 
-	const off = editor.subscribe(() => {
-		const next = readToolbarState(editor);
+	const emitIfChanged = () => {
+		const next = readToolbarState(editor, dismissed, activeIndex);
 		if (
 			next.visible === current.visible &&
 			next.collapsed === current.collapsed &&
 			next.blockType === current.blockType &&
+			next.activeIndex === current.activeIndex &&
 			sameMarks(next.marks, current.marks)
 		) {
 			return;
 		}
 		current = next;
 		for (const fn of listeners) fn(current);
+	};
+
+	const off = editor.subscribe(() => {
+		const sel = editor.selection;
+		if (!sameSelection(sel, lastSelection)) {
+			lastSelection = sel;
+			dismissed = false;
+			if (!sel || sel.kind !== 'range' || isCollapsed(sel)) {
+				cachedRect = null;
+			}
+		}
+		emitIfChanged();
 	});
+
+	const getItemCount = (override?: number, domCount = 0): number => {
+		if (override !== undefined) return Math.max(0, override);
+		if (explicitItemCount !== undefined) return Math.max(0, explicitItemCount);
+		if (opts.itemCount !== undefined) {
+			return Math.max(0, typeof opts.itemCount === 'function' ? opts.itemCount() : opts.itemCount);
+		}
+		return domCount;
+	};
+
+	const handleKeyDown = (e: KeyboardEvent, dir?: TextDirection, itemCount?: number): boolean => {
+		const direction = dir ?? opts.dir ?? 'ltr';
+		if (e.key === 'Escape') {
+			e.preventDefault();
+			dismissed = true;
+			opts.onEscape?.();
+			emitIfChanged();
+			return true;
+		}
+
+		if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') {
+			return false;
+		}
+
+		const controls = resolveToolbarControls(e);
+		const count = getItemCount(itemCount, controls.length);
+		if (controls.length && e.target instanceof HTMLElement) {
+			const idx = controls.indexOf(e.target);
+			if (idx >= 0) activeIndex = idx;
+		}
+
+		let nextIndex: number;
+		if (e.key === 'Home') {
+			nextIndex = 0;
+		} else if (e.key === 'End') {
+			nextIndex = count > 0 ? count - 1 : activeIndex;
+		} else {
+			// In RTL, ArrowLeft advances logically forward (+1) and ArrowRight moves backward (-1).
+			const forward =
+				(direction === 'ltr' && e.key === 'ArrowRight') ||
+				(direction === 'rtl' && e.key === 'ArrowLeft');
+			const delta = forward ? 1 : -1;
+			if (count > 0) {
+				nextIndex = (((activeIndex + delta) % count) + count) % count;
+			} else {
+				nextIndex = Math.max(0, activeIndex + delta);
+			}
+		}
+
+		e.preventDefault();
+		activeIndex = nextIndex;
+		if (controls[nextIndex]) {
+			controls[nextIndex]!.focus();
+		}
+		emitIfChanged();
+		return true;
+	};
+
+	const anchorRect = (host: HTMLElement): AnchorRect | null => {
+		const sel = editor.selection;
+		if (!sel || sel.kind !== 'range' || isCollapsed(sel)) {
+			cachedRect = null;
+			return null;
+		}
+
+		const dom = host.ownerDocument.getSelection();
+		if (dom && dom.rangeCount > 0 && dom.anchorNode && host.contains(dom.anchorNode)) {
+			try {
+				const range = dom.getRangeAt(0);
+				const br = range.getBoundingClientRect?.();
+				if (isNonEmptyRect(br)) {
+					cachedRect = toAnchorRect(br);
+					return cachedRect;
+				}
+				const first = range.getClientRects?.()[0];
+				if (isNonEmptyRect(first)) {
+					cachedRect = toAnchorRect(first);
+					return cachedRect;
+				}
+			} catch {
+				// Fall through to cached rect across transient blur/DOM churn.
+			}
+		}
+
+		return cachedRect;
+	};
 
 	return {
 		get visible() {
@@ -92,6 +262,9 @@ export const createToolbarController = (editor: Editor): ToolbarController => {
 		},
 		get collapsed() {
 			return current.collapsed;
+		},
+		get activeIndex() {
+			return current.activeIndex;
 		},
 		get state() {
 			return current;
@@ -115,12 +288,22 @@ export const createToolbarController = (editor: Editor): ToolbarController => {
 				return true;
 			});
 		},
+		setItemCount: (count: number) => {
+			explicitItemCount = Math.max(0, count);
+			if (explicitItemCount > 0 && activeIndex >= explicitItemCount) {
+				activeIndex = explicitItemCount - 1;
+				emitIfChanged();
+			}
+		},
+		handleKeyDown,
+		anchorRect,
 		subscribe: (fn) => {
 			listeners.add(fn);
 			return () => listeners.delete(fn);
 		},
 		destroy: () => {
 			off();
+			cachedRect = null;
 			listeners.clear();
 		}
 	};
@@ -134,6 +317,8 @@ export type SlashItem = {
 	readonly description?: string;
 	readonly run: (editor: Editor, blockId: BlockId) => void;
 };
+
+export type SlashMenuItem = SlashItem;
 
 export type SlashMenuState = {
 	readonly open: boolean;
@@ -365,7 +550,6 @@ export const createSlashMenuController = (
 		editor.keymap.set(chord, list);
 	}
 
-	// Sync once immediately in case selection is already on a `/` trigger
 	syncFromEditor();
 
 	return {
@@ -423,6 +607,22 @@ export type BlockHandlesController = {
 	turnInto(type: string, data?: Record<string, unknown>): boolean;
 	subscribe(fn: (state: BlockHandlesState) => void): () => void;
 	destroy(): void;
+};
+
+const moveBlockUp = (editor: Editor, id: BlockId): boolean => {
+	const pos = editor.doc.positionOf(id);
+	if (!pos || pos.index <= 0) return false;
+	return moveBlocks(editor, [id], pos.parent, pos.index - 1);
+};
+
+const moveBlockDown = (editor: Editor, id: BlockId): boolean => {
+	const pos = editor.doc.positionOf(id);
+	if (!pos) return false;
+	const siblings = editor.doc.children(pos.parent);
+	if (pos.index >= siblings.length - 1) return false;
+	// Moving the next sibling up to `pos.index` swaps identically across local & CRDT backends.
+	const nextSibling = siblings[pos.index + 1]!;
+	return moveBlocks(editor, [nextSibling], pos.parent, pos.index);
 };
 
 /** Headless block-handle controller tracking the hovered (or active) block and block actions. */
@@ -486,21 +686,11 @@ export const createBlockHandlesController = (editor: Editor): BlockHandlesContro
 		},
 		moveUp: () => {
 			const id = resolveBlockId();
-			if (!id) return false;
-			const pos = editor.doc.positionOf(id);
-			if (!pos || pos.index <= 0) return false;
-			return moveBlocks(editor, [id], pos.parent, pos.index - 1);
+			return id ? moveBlockUp(editor, id) : false;
 		},
 		moveDown: () => {
 			const id = resolveBlockId();
-			if (!id) return false;
-			const pos = editor.doc.positionOf(id);
-			if (!pos) return false;
-			const siblings = editor.doc.children(pos.parent);
-			if (pos.index >= siblings.length - 1) return false;
-			// Moving the next sibling up to `pos.index` swaps identically across local & CRDT backends.
-			const nextSibling = siblings[pos.index + 1]!;
-			return moveBlocks(editor, [nextSibling], pos.parent, pos.index);
+			return id ? moveBlockDown(editor, id) : false;
 		},
 		duplicate: () => {
 			const id = resolveBlockId();
@@ -527,6 +717,500 @@ export const createBlockHandlesController = (editor: Editor): BlockHandlesContro
 		},
 		destroy: () => {
 			off();
+			listeners.clear();
+		}
+	};
+};
+
+export type BlockMenuFocusReturn = 'trigger' | 'document';
+export type BlockMenuCloseReason = 'escape' | 'action' | 'blur';
+export type BlockMenuSubmenuId = 'turnInto' | 'color';
+
+export type BlockMenuItem = {
+	readonly id: string;
+	readonly label: string;
+	readonly disabled?: boolean;
+	readonly submenu?: BlockMenuSubmenuId;
+	readonly children?: readonly BlockMenuItem[];
+	readonly danger?: boolean;
+	readonly run?: (editor: Editor, blockId: BlockId) => boolean | void;
+};
+
+export type BlockMenuOptions = {
+	focusReturn?: BlockMenuFocusReturn;
+	focusEditor?: () => void;
+	editorHost?: HTMLElement | (() => HTMLElement | null);
+	items?: readonly BlockMenuItem[];
+	dir?: TextDirection;
+};
+
+export type BlockMenuState = {
+	readonly isOpen: boolean;
+	readonly blockId: BlockId | null;
+	readonly items: readonly BlockMenuItem[];
+	readonly selectedIndex: number;
+	readonly submenu: BlockMenuSubmenuId | null;
+	readonly submenuItems: readonly BlockMenuItem[];
+	readonly submenuIndex: number;
+	readonly focusReturn: BlockMenuFocusReturn;
+};
+
+export type BlockMenuController = {
+	readonly isOpen: boolean;
+	readonly blockId: BlockId | null;
+	readonly selectedIndex: number;
+	readonly submenu: BlockMenuSubmenuId | null;
+	readonly submenuIndex: number;
+	readonly focusReturn: BlockMenuFocusReturn;
+	readonly state: BlockMenuState;
+	open(blockId: BlockId, triggerEl?: HTMLElement | null): boolean;
+	close(reason?: BlockMenuCloseReason): void;
+	items(): readonly BlockMenuItem[];
+	submenuItems(): readonly BlockMenuItem[];
+	openSubmenu(id: BlockMenuSubmenuId): boolean;
+	closeSubmenu(): boolean;
+	handleKeyDown(e: KeyboardEvent, dir?: TextDirection): boolean;
+	activate(actionId: string): boolean;
+	subscribe(fn: (state: BlockMenuState) => void): () => void;
+	destroy(): void;
+};
+
+const patchBlock = (
+	editor: Editor,
+	blockId: BlockId,
+	change: { type?: string; data?: Record<string, unknown> }
+): boolean =>
+	!!editor.transact((tx) => {
+		tx.patch(blockId, change);
+		return true;
+	});
+
+const TURN_INTO_ITEMS: readonly BlockMenuItem[] = [
+	{
+		id: 'turnInto:paragraph',
+		label: 'Paragraph',
+		run: (ed, id) => patchBlock(ed, id, { type: 'paragraph' })
+	},
+	{
+		id: 'turnInto:heading1',
+		label: 'Heading 1',
+		run: (ed, id) => patchBlock(ed, id, { type: 'heading', data: { level: 1 } })
+	},
+	{
+		id: 'turnInto:heading2',
+		label: 'Heading 2',
+		run: (ed, id) => patchBlock(ed, id, { type: 'heading', data: { level: 2 } })
+	},
+	{
+		id: 'turnInto:heading3',
+		label: 'Heading 3',
+		run: (ed, id) => patchBlock(ed, id, { type: 'heading', data: { level: 3 } })
+	},
+	{ id: 'turnInto:quote', label: 'Quote', run: (ed, id) => patchBlock(ed, id, { type: 'quote' }) },
+	{
+		id: 'turnInto:bullet',
+		label: 'Bullet list',
+		run: (ed, id) => patchBlock(ed, id, { type: 'bullet' })
+	},
+	{
+		id: 'turnInto:ordered',
+		label: 'Ordered list',
+		run: (ed, id) => patchBlock(ed, id, { type: 'ordered' })
+	},
+	{
+		id: 'turnInto:code',
+		label: 'Code',
+		run: (ed, id) => patchBlock(ed, id, { type: 'code', data: { language: '' } })
+	}
+];
+
+const COLOR_ITEMS: readonly BlockMenuItem[] = [
+	{
+		id: 'color:default',
+		label: 'Default',
+		run: (ed, id) => patchBlock(ed, id, { data: { color: undefined } })
+	},
+	{
+		id: 'color:gray',
+		label: 'Gray',
+		run: (ed, id) => patchBlock(ed, id, { data: { color: 'gray' } })
+	},
+	{
+		id: 'color:red',
+		label: 'Red',
+		run: (ed, id) => patchBlock(ed, id, { data: { color: 'red' } })
+	},
+	{
+		id: 'color:amber',
+		label: 'Amber',
+		run: (ed, id) => patchBlock(ed, id, { data: { color: 'amber' } })
+	},
+	{
+		id: 'color:green',
+		label: 'Green',
+		run: (ed, id) => patchBlock(ed, id, { data: { color: 'green' } })
+	},
+	{
+		id: 'color:blue',
+		label: 'Blue',
+		run: (ed, id) => patchBlock(ed, id, { data: { color: 'blue' } })
+	},
+	{
+		id: 'color:purple',
+		label: 'Purple',
+		run: (ed, id) => patchBlock(ed, id, { data: { color: 'purple' } })
+	}
+];
+
+const buildDefaultBlockMenuItems = (
+	canMoveUp: boolean,
+	canMoveDown: boolean
+): readonly BlockMenuItem[] => [
+	{ id: 'turnInto', label: 'Turn into', submenu: 'turnInto', children: TURN_INTO_ITEMS },
+	{ id: 'color', label: 'Color', submenu: 'color', children: COLOR_ITEMS },
+	{
+		id: 'duplicate',
+		label: 'Duplicate',
+		run: (ed, id) => duplicateBlock(ed, id) !== undefined
+	},
+	{
+		id: 'moveUp',
+		label: 'Move up',
+		disabled: !canMoveUp,
+		run: (ed, id) => moveBlockUp(ed, id)
+	},
+	{
+		id: 'moveDown',
+		label: 'Move down',
+		disabled: !canMoveDown,
+		run: (ed, id) => moveBlockDown(ed, id)
+	},
+	{
+		id: 'delete',
+		label: 'Delete',
+		danger: true,
+		run: (ed, id) => deleteBlocks(ed, [id], false)
+	}
+];
+
+const firstEnabledIndex = (list: readonly BlockMenuItem[]): number => {
+	const idx = list.findIndex((i) => !i.disabled);
+	return idx >= 0 ? idx : 0;
+};
+
+const lastEnabledIndex = (list: readonly BlockMenuItem[]): number => {
+	for (let i = list.length - 1; i >= 0; i--) {
+		if (!list[i]!.disabled) return i;
+	}
+	return 0;
+};
+
+const stepEnabledIndex = (list: readonly BlockMenuItem[], cur: number, delta: 1 | -1): number => {
+	const len = list.length;
+	if (!len) return 0;
+	for (let step = 1; step <= len; step++) {
+		const idx = (((cur + delta * step) % len) + len) % len;
+		if (!list[idx]!.disabled) return idx;
+	}
+	return cur;
+};
+
+/**
+ * Full W3C APG headless block menu controller with `turnInto` & `color` submenus,
+ * RTL submenu arrow mirroring (`ArrowLeft` opens / `ArrowRight` closes in RTL),
+ * and explicit `focusReturn` policy (`'trigger'` vs `'document'`).
+ */
+export const createBlockMenuController = (
+	editor: Editor,
+	opts: BlockMenuOptions = {}
+): BlockMenuController => {
+	const focusReturn: BlockMenuFocusReturn = opts.focusReturn ?? 'trigger';
+	let isOpen = false;
+	let blockId: BlockId | null = null;
+	let triggerEl: HTMLElement | null = null;
+	let selectedIndex = 0;
+	let submenu: BlockMenuSubmenuId | null = null;
+	let submenuIndex = 0;
+	const listeners = new Set<(state: BlockMenuState) => void>();
+
+	const getRootItems = (): readonly BlockMenuItem[] => {
+		if (opts.items) return opts.items;
+		if (!blockId) return buildDefaultBlockMenuItems(false, false);
+		const pos = editor.doc.positionOf(blockId);
+		const sibLen = pos ? editor.doc.children(pos.parent).length : 0;
+		return buildDefaultBlockMenuItems(!!pos && pos.index > 0, !!pos && pos.index < sibLen - 1);
+	};
+
+	const getSubmenuItems = (sub: BlockMenuSubmenuId | null = submenu): readonly BlockMenuItem[] => {
+		if (!sub) return [];
+		const parent = getRootItems().find((i) => i.submenu === sub || i.id === sub);
+		return parent?.children ?? [];
+	};
+
+	const snapshot = (): BlockMenuState => ({
+		isOpen,
+		blockId,
+		items: getRootItems(),
+		selectedIndex,
+		submenu,
+		submenuItems: getSubmenuItems(),
+		submenuIndex,
+		focusReturn
+	});
+
+	const emit = () => {
+		const s = snapshot();
+		for (const fn of listeners) fn(s);
+	};
+
+	const focusDocument = (docRef?: Document | null) => {
+		if (opts.focusEditor) {
+			opts.focusEditor();
+			return;
+		}
+		const explicit = typeof opts.editorHost === 'function' ? opts.editorHost() : opts.editorHost;
+		const doc =
+			explicit?.ownerDocument ?? docRef ?? (typeof document !== 'undefined' ? document : null);
+		const host = explicit ?? (doc?.querySelector('[data-v9-editor]') as HTMLElement | null);
+		if (host) {
+			if (host.tabIndex < 0 && !host.hasAttribute('tabindex')) {
+				host.setAttribute('tabindex', '-1');
+			}
+			host.focus({ preventScroll: true });
+		}
+	};
+
+	const close = (reason: BlockMenuCloseReason = 'escape') => {
+		if (!isOpen) return;
+		const savedTrigger = triggerEl;
+		isOpen = false;
+		blockId = null;
+		triggerEl = null;
+		submenu = null;
+		selectedIndex = 0;
+		submenuIndex = 0;
+		emit();
+
+		if (reason === 'blur') return;
+		if (focusReturn === 'trigger') {
+			if (savedTrigger && savedTrigger.isConnected !== false) {
+				savedTrigger.focus();
+			} else {
+				focusDocument(savedTrigger?.ownerDocument);
+			}
+		} else {
+			focusDocument(savedTrigger?.ownerDocument);
+		}
+	};
+
+	const open = (id: BlockId, trigger?: HTMLElement | null): boolean => {
+		if (editor.readonly || !editor.doc.block(id)) return false;
+		isOpen = true;
+		blockId = id;
+		triggerEl = trigger ?? null;
+		submenu = null;
+		submenuIndex = 0;
+		selectedIndex = firstEnabledIndex(getRootItems());
+		emit();
+		return true;
+	};
+
+	const openSubmenu = (id: BlockMenuSubmenuId): boolean => {
+		if (!isOpen) return false;
+		const root = getRootItems();
+		const idx = root.findIndex((i) => i.submenu === id || i.id === id);
+		if (idx < 0) return false;
+		const parent = root[idx]!;
+		if (parent.disabled || !parent.children?.length) return false;
+		selectedIndex = idx;
+		submenu = parent.submenu ?? id;
+		submenuIndex = firstEnabledIndex(parent.children);
+		emit();
+		return true;
+	};
+
+	const closeSubmenu = (): boolean => {
+		if (!isOpen || !submenu) return false;
+		submenu = null;
+		submenuIndex = 0;
+		emit();
+		return true;
+	};
+
+	const findItemById = (actionId: string): BlockMenuItem | undefined => {
+		const root = getRootItems();
+		for (const item of root) {
+			if (item.id === actionId) return item;
+			if (item.children) {
+				for (const child of item.children) {
+					if (child.id === actionId) return child;
+				}
+			}
+		}
+		return undefined;
+	};
+
+	const activate = (actionId: string): boolean => {
+		if (!isOpen || !blockId || editor.readonly) return false;
+		const item = findItemById(actionId);
+		if (!item || item.disabled) return false;
+		if (item.submenu && !item.run) {
+			return openSubmenu(item.submenu);
+		}
+		if (!item.run) return false;
+		const targetBlock = blockId;
+		const res = item.run(editor, targetBlock);
+		if (res === false) return false;
+		close('action');
+		return true;
+	};
+
+	const handleKeyDown = (e: KeyboardEvent, dir?: TextDirection): boolean => {
+		if (!isOpen) return false;
+		const direction = dir ?? opts.dir ?? 'ltr';
+		const openSubKey = direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight';
+		const closeSubKey = direction === 'rtl' ? 'ArrowRight' : 'ArrowLeft';
+
+		if (e.key === 'Tab') {
+			close('blur');
+			return false;
+		}
+
+		if (submenu !== null) {
+			const subItems = getSubmenuItems(submenu);
+			switch (e.key) {
+				case 'ArrowDown':
+					e.preventDefault();
+					submenuIndex = stepEnabledIndex(subItems, submenuIndex, 1);
+					emit();
+					return true;
+				case 'ArrowUp':
+					e.preventDefault();
+					submenuIndex = stepEnabledIndex(subItems, submenuIndex, -1);
+					emit();
+					return true;
+				case 'Home':
+					e.preventDefault();
+					submenuIndex = firstEnabledIndex(subItems);
+					emit();
+					return true;
+				case 'End':
+					e.preventDefault();
+					submenuIndex = lastEnabledIndex(subItems);
+					emit();
+					return true;
+				case closeSubKey:
+				case 'Escape':
+					e.preventDefault();
+					closeSubmenu();
+					return true;
+				case 'Enter':
+				case ' ': {
+					e.preventDefault();
+					const active = subItems[submenuIndex];
+					return active ? activate(active.id) : false;
+				}
+				default:
+					return false;
+			}
+		}
+
+		const root = getRootItems();
+		switch (e.key) {
+			case 'ArrowDown':
+				e.preventDefault();
+				selectedIndex = stepEnabledIndex(root, selectedIndex, 1);
+				emit();
+				return true;
+			case 'ArrowUp':
+				e.preventDefault();
+				selectedIndex = stepEnabledIndex(root, selectedIndex, -1);
+				emit();
+				return true;
+			case 'Home':
+				e.preventDefault();
+				selectedIndex = firstEnabledIndex(root);
+				emit();
+				return true;
+			case 'End':
+				e.preventDefault();
+				selectedIndex = lastEnabledIndex(root);
+				emit();
+				return true;
+			case openSubKey: {
+				const active = root[selectedIndex];
+				if (active?.submenu && !active.disabled) {
+					e.preventDefault();
+					return openSubmenu(active.submenu);
+				}
+				return false;
+			}
+			case 'Enter':
+			case ' ': {
+				e.preventDefault();
+				const active = root[selectedIndex];
+				if (!active || active.disabled) return false;
+				if (active.submenu) return openSubmenu(active.submenu);
+				return activate(active.id);
+			}
+			case 'Escape':
+				e.preventDefault();
+				close('escape');
+				return true;
+			default:
+				return false;
+		}
+	};
+
+	const offChange = editor.onChange(() => {
+		if (!isOpen || !blockId) return;
+		if (!editor.doc.block(blockId)) {
+			close('blur');
+			return;
+		}
+		emit();
+	});
+
+	return {
+		get isOpen() {
+			return isOpen;
+		},
+		get blockId() {
+			return blockId;
+		},
+		get selectedIndex() {
+			return selectedIndex;
+		},
+		get submenu() {
+			return submenu;
+		},
+		get submenuIndex() {
+			return submenuIndex;
+		},
+		get focusReturn() {
+			return focusReturn;
+		},
+		get state() {
+			return snapshot();
+		},
+		open,
+		close,
+		items: getRootItems,
+		submenuItems: () => getSubmenuItems(),
+		openSubmenu,
+		closeSubmenu,
+		handleKeyDown,
+		activate,
+		subscribe: (fn) => {
+			listeners.add(fn);
+			return () => listeners.delete(fn);
+		},
+		destroy: () => {
+			offChange();
+			isOpen = false;
+			blockId = null;
+			triggerEl = null;
+			submenu = null;
 			listeners.clear();
 		}
 	};

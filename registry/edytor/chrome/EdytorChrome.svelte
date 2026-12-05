@@ -225,8 +225,14 @@
 		};
 	});
 
-	// Resolve hover target block: never attach block handles to internal tableCell/tableRow/column wrappers.
-	const resolveHandleTarget = (el: HTMLElement | null, root: HTMLElement): BlockId | null => {
+	// Resolve hover target block: never attach block handles to internal tableCell/tableRow/column wrappers,
+	// and descend into nested child blocks whose vertical band matches `clientY` so sliding left across
+	// a parent's indent gutter (toggle/bullet/callout) to reach a child's `+ ⋮⋮` handle never jumps to the parent.
+	const resolveHandleTarget = (
+		el: HTMLElement | null,
+		root: HTMLElement,
+		clientY: number
+	): BlockId | null => {
 		let cur = el?.closest('[data-edytor-block]') as HTMLElement | null;
 		while (cur && root.contains(cur)) {
 			const id = cur.getAttribute('data-edytor-block');
@@ -238,7 +244,28 @@
 			if (type === 'column' || type === 'columns') {
 				return null;
 			}
-			return id;
+			let best: HTMLElement = cur;
+			for (;;) {
+				const bId = best.getAttribute('data-edytor-block');
+				const bType = bId ? ed?.doc.block(bId)?.type : undefined;
+				if (bType === 'table' || bType === 'columns') break;
+				const kidsWrap = best.querySelector(
+					':scope > [data-edytor-children]'
+				) as HTMLElement | null;
+				if (!kidsWrap) break;
+				let matchedKid: HTMLElement | null = null;
+				for (const kid of kidsWrap.children) {
+					if (!(kid instanceof HTMLElement) || !kid.hasAttribute('data-edytor-block')) continue;
+					const kr = kid.getBoundingClientRect();
+					if (kr.height > 0 && clientY >= kr.top && clientY <= kr.bottom) {
+						matchedKid = kid;
+						break;
+					}
+				}
+				if (!matchedKid) break;
+				best = matchedKid;
+			}
+			return best.getAttribute('data-edytor-block');
 		}
 		return null;
 	};
@@ -285,7 +312,7 @@
 				return;
 			}
 			if (el && root.contains(el)) {
-				const id = resolveHandleTarget(el, root);
+				const id = resolveHandleTarget(el, root, event.clientY);
 				if (id) {
 					cancelHandleClose();
 					handleHovering = true;

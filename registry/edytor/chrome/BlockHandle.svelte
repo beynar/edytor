@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { autoUpdate } from '@floating-ui/dom';
 	import {
 		caret,
 		insertBlocks,
@@ -8,8 +9,8 @@
 		type BlockId,
 		type Editor
 	} from 'edytor';
+	import type { Attachment } from 'svelte/attachments';
 	import { Button } from '$registry/ui/button/index.js';
-	import { float } from './float.js';
 	import { keepFocus } from './keepFocus.js';
 	import { words } from './words.svelte.js';
 
@@ -86,17 +87,42 @@
 		if (!id || isReadonly) return;
 		onOpenMenu?.(id, event.currentTarget as HTMLElement);
 	};
+	const firstRowCenter = (el: HTMLElement): number => {
+		const content = el.querySelector(':scope > [data-edytor-content]') as HTMLElement | null;
+		if (content) {
+			const r = content.getClientRects()[0] ?? content.getBoundingClientRect();
+			if (r && r.height > 0) return r.top + Math.min(r.height, 44) / 2;
+		}
+		const r = el.getBoundingClientRect();
+		return r.top + Math.min(r.height, 28) / 2;
+	};
+
+	/** Place handle strictly in the left gutter, vertically centered on the block's first line. */
+	const placeBeside =
+		(getTarget: () => HTMLElement | null): Attachment<HTMLElement> =>
+		(node) => {
+			const target = getTarget();
+			if (!target) return;
+			node.style.position = 'fixed';
+			const update = () => {
+				const r = target.getBoundingClientRect();
+				const hw = node.offsetWidth || 42;
+				const hh = node.offsetHeight || 24;
+				const top = firstRowCenter(target) - hh / 2;
+				const left = r.left - hw - 4;
+				node.style.left = `${left}px`;
+				node.style.top = `${top}px`;
+			};
+			update();
+			return autoUpdate(target, node, update, { animationFrame: true });
+		};
 </script>
 
 {#if !isReadonly && !hidden && activeBlockId && blockElement}
 	<div
 		class="edytor-block-handle-host"
 		data-edytor-block-handle-host
-		{@attach float(() => blockElement, {
-			placement: 'left-start',
-			gap: 4,
-			fallback: ['left-start']
-		})}
+		{@attach placeBeside(() => blockElement)}
 	>
 		<Button
 			variant="ghost"

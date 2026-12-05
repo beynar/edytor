@@ -182,6 +182,11 @@
 		display: none;
 	}
 	.document-page {
+		padding: 0 24px 0 56px;
+	}
+}
+@media (hover: none) and (max-width: 850px) {
+	.document-page {
 		padding: 0 24px;
 	}
 }

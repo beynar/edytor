@@ -265,9 +265,21 @@
 			const blockEl = root.querySelector(`[data-edytor-block="${safeId}"]`) as HTMLElement | null;
 			if (!blockEl) return null;
 			const r = blockEl.getBoundingClientRect();
-			const left = Math.max(8, r.left - 24);
-			const h = Math.min(24, r.height || 24);
-			return { top: r.top, left, right: left + 20, bottom: r.top + h, width: 20, height: h };
+			const content = blockEl.querySelector(':scope > [data-edytor-content]') as HTMLElement | null;
+			const cr = content ? (content.getClientRects()[0] ?? content.getBoundingClientRect()) : null;
+			const centerY =
+				cr && cr.height > 0
+					? cr.top + Math.min(cr.height, 44) / 2
+					: r.top + Math.min(r.height, 28) / 2;
+			const left = r.left - 22;
+			return {
+				top: centerY - 12,
+				left,
+				right: left + 18,
+				bottom: centerY + 12,
+				width: 18,
+				height: 24
+			};
 		});
 	});
 

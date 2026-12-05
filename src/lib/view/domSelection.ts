@@ -3,6 +3,7 @@ import type { BlockId, Point, Selection } from '../core/types.js';
 export const BLOCK_ATTR = 'data-edytor-block';
 export const CONTENT_ATTR = 'data-edytor-content';
 export const ATOM_ATTR = 'data-edytor-atom';
+export const CARET_ANCHOR_ATTR = 'data-edytor-caret-anchor';
 
 /** Walk all editable leaves (Text nodes and [data-edytor-atom] elements) inside a block's content element. */
 const walkLeaves = (
@@ -20,6 +21,7 @@ const walkLeaves = (
 		}
 		if (node.nodeType === 1) {
 			const el = node as HTMLElement;
+			if (el.hasAttribute(CARET_ANCHOR_ATTR)) return false;
 			if (el.hasAttribute(ATOM_ATTR)) {
 				if (visit(el, offset, 1) === true) return true;
 				offset += 1;
@@ -65,6 +67,20 @@ export const domToPoint = (host: HTMLElement, node: Node | null, offset: number)
 			}
 		});
 		if (found !== null) return { block: blockId, offset: found };
+	}
+
+	// Point inside transient caret anchor (outside a mark at end-of-line/block): map to offset right before anchor
+	const anchorEl = el?.closest(`[${CARET_ANCHOR_ATTR}]`) as HTMLElement | null;
+	if (anchorEl && content.contains(anchorEl)) {
+		let pos = 0;
+		walkLeaves(content, (leaf, start, len) => {
+			if (anchorEl.compareDocumentPosition(leaf) & Node.DOCUMENT_POSITION_FOLLOWING) {
+				pos = start;
+				return true;
+			}
+			pos = start + len;
+		});
+		return { block: blockId, offset: pos };
 	}
 
 	// Fast-path: point is directly inside a Text node
@@ -201,10 +217,12 @@ export const targetRangeToPoints = (
 export const writeDomSelection = (
 	host: HTMLElement,
 	contentOf: (id: BlockId) => HTMLElement | undefined,
-	sel: Selection
+	sel: Selection,
+	caretAnchor?: { clear(): void; place(parent: Node, before: Node | null): Text }
 ): void => {
 	const dom = host.ownerDocument.getSelection();
 	if (!dom) return;
+	caretAnchor?.clear();
 	if (!sel || sel.kind !== 'range') {
 		if (dom.rangeCount > 0 && dom.anchorNode && host.contains(dom.anchorNode)) {
 			dom.removeAllRanges();
@@ -215,9 +233,27 @@ export const writeDomSelection = (
 		sel.marks !== undefined &&
 		sel.anchor.block === sel.focus.block &&
 		sel.anchor.offset === sel.focus.offset;
-	const a = pointToDom(contentOf, sel.anchor, collapsedWithMarks);
-	const f = collapsedWithMarks ? a : pointToDom(contentOf, sel.focus);
+	let a = pointToDom(contentOf, sel.anchor, collapsedWithMarks);
+	let f = collapsedWithMarks ? a : pointToDom(contentOf, sel.focus);
 	if (!a || !f) return;
+
+	// Chrome renders an invisible (0,0) caret right outside a mark at end-of-block or before '\n'.
+	// Delegate transient ZWS caret anchor placement to the renderer so domSelection never writes DOM.
+	if (collapsedWithMarks && caretAnchor) {
+		const content = contentOf(sel.anchor.block);
+		const needsAnchor =
+			content &&
+			((a.node === content && content.childNodes.length > 0) ||
+				(a.node.nodeType === 3 && a.offset === 0 && (a.node as Text).data.startsWith('\n')));
+		if (needsAnchor && content) {
+			const parent = a.node === content ? content : a.node.parentNode;
+			const before = a.node === content ? (content.childNodes[a.offset] ?? null) : a.node;
+			if (parent) {
+				const zws = caretAnchor.place(parent, before);
+				a = f = { node: zws, offset: 1 };
+			}
+		}
+	}
 	// Avoid redundant DOM selection writes when already identical
 	if (
 		dom.anchorNode === a.node &&

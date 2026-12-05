@@ -1294,6 +1294,10 @@ declare const createRenderer: (editor: Editor, host: HTMLElement) => {
     reconcileBlock: (id: BlockId) => void;
     syncSelectionDecorations: () => void;
     syncReadonly: () => void;
+    caretAnchor: {
+        clear(): void;
+        place(parent: Node, before: Node | null): Text;
+    };
     contentOf: (id: BlockId) => HTMLElement | undefined;
     blockOf: (id: BlockId) => HTMLElement | undefined;
     destroy: () => void;
@@ -1982,7 +1986,10 @@ declare const videoPlugin: (opts?: MediaPluginOptions) => Plugin;
 
 ```ts
 // view/domSelection.d.ts
-declare const writeDomSelection: (host: HTMLElement, contentOf: (id: BlockId) => HTMLElement | undefined, sel: Selection) => void;
+declare const writeDomSelection: (host: HTMLElement, contentOf: (id: BlockId) => HTMLElement | undefined, sel: Selection, caretAnchor?: {
+    clear(): void;
+    place(parent: Node, before: Node | null): Text;
+}) => void;
 ```
 
 ## Reachable, not exported

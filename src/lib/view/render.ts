@@ -8,7 +8,7 @@ import type {
 	MarkDef,
 	Marks
 } from '../core/types.js';
-import { ATOM_ATTR, BLOCK_ATTR, CONTENT_ATTR } from './domSelection.js';
+import { ATOM_ATTR, BLOCK_ATTR, CARET_ANCHOR_ATTR, CONTENT_ATTR } from './domSelection.js';
 
 type RunSlot = {
 	el: HTMLElement | Text;
@@ -372,6 +372,24 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		}
 	};
 
+	let caretAnchorEl: HTMLElement | null = null;
+	const caretAnchor = {
+		clear() {
+			caretAnchorEl?.remove();
+			caretAnchorEl = null;
+		},
+		place(parent: Node, before: Node | null): Text {
+			caretAnchorEl?.remove();
+			const span = doc.createElement('span');
+			span.setAttribute(CARET_ANCHOR_ATTR, 'true');
+			const zws = doc.createTextNode('\u200B');
+			span.appendChild(zws);
+			parent.insertBefore(span, before);
+			caretAnchorEl = span;
+			return zws;
+		}
+	};
+
 	const renderAll = () => {
 		syncReadonly();
 		const walk = (parent: BlockId | null) => {
@@ -427,6 +445,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		reconcileBlock,
 		syncSelectionDecorations,
 		syncReadonly,
+		caretAnchor,
 		contentOf: (id: BlockId) => views.get(id)?.contentEl,
 		blockOf: (id: BlockId) => views.get(id)?.el,
 		destroy

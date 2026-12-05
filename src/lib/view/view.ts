@@ -73,8 +73,9 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (composing) return;
 		suppressSelectionChange = true;
 		try {
-			writeDomSelection(host, renderer.contentOf, editor.selection);
+			writeDomSelection(host, renderer.contentOf, editor.selection, renderer.caretAnchor);
 		} finally {
+			mo?.takeRecords();
 			suppressSelectionChange = false;
 		}
 	};

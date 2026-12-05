@@ -171,6 +171,18 @@ export const stepHorizontal = (
 	if (!extend && !isCollapsed(sel)) {
 		const r = orderedRange(doc, sel)!;
 		const pt = d < 0 ? r.start : r.end;
+		if (d > 0) {
+			const endText = doc.textOf(pt.block);
+			const endMarks = doc.marksAt(pt);
+			const afterMarks =
+				pt.offset < endText.length && endText.charCodeAt(pt.offset) !== 10
+					? doc.marksAt({ block: pt.block, offset: pt.offset + 1 })
+					: {};
+			if ((endMarks.code && !afterMarks.code) || (endMarks.link && !afterMarks.link)) {
+				editor.setSelection(caret(pt.block, pt.offset, afterMarks));
+				return true;
+			}
+		}
 		editor.setSelection(caret(pt.block, pt.offset));
 		return true;
 	}

@@ -63,7 +63,7 @@
 	{@attach anchor
 		? float(() => anchor, {
 				placement: 'top-end',
-				gap: ({ rects }) => ({ mainAxis: -rects.floating.height - 6, crossAxis: 6 })
+				gap: ({ rects }) => ({ mainAxis: -rects.floating.height - 6, crossAxis: -6 })
 			})
 		: () => {}}
 >

@@ -537,7 +537,16 @@
 	margin: 4px 0;
 }
 .edytor-notion [data-edytor-type='image'] figure {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
 	margin: 0;
+}
+.edytor-notion [data-edytor-type='image'] figure[data-align='left'] {
+	align-items: flex-start;
+}
+.edytor-notion [data-edytor-type='image'] figure[data-align='right'] {
+	align-items: flex-end;
 }
 .edytor-notion [data-edytor-image] img {
 	display: block;
@@ -550,9 +559,17 @@
 	gap: 8px;
 }
 .edytor-notion [data-edytor-type='image'] figcaption {
+	min-width: 120px;
+	max-width: 100%;
 	padding: 6px 2px 2px;
 	color: var(--notion-text-secondary);
 	font-size: 14px;
+}
+.edytor-notion [data-edytor-type='image'] figure[data-align='center'] figcaption {
+	text-align: center;
+}
+.edytor-notion [data-edytor-type='image'] figure[data-align='right'] figcaption {
+	text-align: right;
 }
 .edytor-notion [data-edytor-type='image'] figcaption[data-placeholder] {
 	position: relative;
@@ -560,7 +577,7 @@
 .edytor-notion [data-edytor-type='image'] figcaption[data-placeholder]::before {
 	content: attr(data-placeholder);
 	position: absolute;
-	inset-inline-start: 2px;
+	inset-inline: 2px;
 	top: 6px;
 	color: var(--notion-placeholder);
 	pointer-events: none;

@@ -369,6 +369,9 @@ export const imagePlugin =
 				const render = (b: BlockRecord) => {
 					for (const fn of cleanups.splice(0)) fn();
 					mediaWrap.replaceChildren();
+					const align =
+						b.data?.align === 'left' || b.data?.align === 'right' ? b.data.align : 'center';
+					figure.setAttribute('data-align', align);
 					const src = safeImageSrc(b.data?.src);
 					if (src) {
 						const img = doc.createElement('img');

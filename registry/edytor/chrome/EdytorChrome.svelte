@@ -678,9 +678,10 @@
 				const blockId = imgBlock.getAttribute('data-edytor-block');
 				if (blockId) {
 					cancelImageClose();
-					const figure = (imgBlock.querySelector('figure, img') as HTMLElement | null) ?? imgBlock;
-					if (imageTarget?.blockId !== blockId) {
-						imageTarget = { blockId, anchor: figure };
+					const anchor =
+						(imgBlock.querySelector('.v9-image-media') as HTMLElement | null) ?? imgBlock;
+					if (imageTarget?.blockId !== blockId || imageTarget.anchor !== anchor) {
+						imageTarget = { blockId, anchor };
 					}
 					return;
 				}

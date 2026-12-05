@@ -1110,6 +1110,10 @@
  * next sibling, so each rule reaches it whether the class is on an element
  * around the editor or on the editor itself.
  */
+/* A block being dragged: dimmed in place while the preview follows the pointer. */
+.edytor-notion [data-edytor-dragging='true'] {
+	opacity: 0.35;
+}
 /* A block drag's drop line: Notion's plain 4px bar. */
 :is(.edytor-notion, .edytor-notion + [data-edytor-overlay]) [data-edytor-drop-indicator] {
 	background: var(--edytor-drop-indicator-color, rgba(35, 131, 226, 0.43));

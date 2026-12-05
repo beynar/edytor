@@ -81,12 +81,13 @@ export const createOverlay = (host: HTMLElement): OverlayHandle => {
 	const rectRelative = (rect: RectLike): RelativeRect => {
 		if (!destroyed) attachRoot(host, shared.root);
 		const rootRect = shared.root.getBoundingClientRect?.();
-		const origin = isNonZeroRect(rootRect)
-			? rootRect
-			: (() => {
-					const hostRect = host.getBoundingClientRect?.();
-					return isNonZeroRect(hostRect) ? hostRect : { top: 0, left: 0 };
-				})();
+		const useHostFallback =
+			!isNonZeroRect(rootRect) &&
+			shared.root.parentElement === host &&
+			doc.documentElement.clientHeight === 0;
+		const origin = useHostFallback
+			? (host.getBoundingClientRect?.() ?? { top: 0, left: 0 })
+			: (rootRect ?? { top: 0, left: 0 });
 		return {
 			top: rect.top - origin.top,
 			left: rect.left - origin.left,

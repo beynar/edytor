@@ -1,3 +1,4 @@
+import { nestBlock, unnestBlock } from '../commands/blocks.js';
 import { toggleMark } from '../commands/text.js';
 import { blocksInRange, orderedRange } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, Editor, Plugin } from '../core/types.js';
@@ -381,7 +382,33 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			'mod+alt+1': (ed) => setSelectionHeading(ed, 1),
 			'mod+alt+2': (ed) => setSelectionHeading(ed, 2),
 			'mod+alt+3': (ed) => setSelectionHeading(ed, 3),
-			'mod+alt+0': (ed) => setSelectionParagraph(ed)
+			'mod+alt+0': (ed) => setSelectionParagraph(ed),
+			tab: (ed) => {
+				const sel = ed.selection;
+				if (sel?.kind !== 'range') return false;
+				const blk = ed.doc.block(sel.anchor.block);
+				if (!blk) return false;
+				const role = ed.roleOf(blk.type);
+				if (role?.island || role?.void || role?.container) return false;
+				const pos = ed.doc.positionOf(blk.id);
+				if (!pos || pos.index <= 0) return false;
+				const prev = ed.doc.children(pos.parent)[pos.index - 1];
+				const prevRole = prev ? ed.roleOf(ed.doc.block(prev)?.type ?? '') : undefined;
+				if (prevRole?.void || prevRole?.container || prevRole?.island) return false;
+				return nestBlock(ed, blk.id);
+			},
+			'shift+tab': (ed) => {
+				const sel = ed.selection;
+				if (sel?.kind !== 'range') return false;
+				const blk = ed.doc.block(sel.anchor.block);
+				if (!blk) return false;
+				const role = ed.roleOf(blk.type);
+				if (role?.island || role?.void || role?.container) return false;
+				const parent = ed.doc.parentOf(blk.id);
+				if (!parent) return false;
+				if (ed.roleOf(ed.doc.block(parent)?.type ?? '')?.container) return false;
+				return unnestBlock(ed, blk.id);
+			}
 		}
 	};
 };

@@ -37,9 +37,20 @@
 	$effect(() => {
 		if (!ctrlState.isOpen || typeof document === 'undefined') return;
 		const onPointerDown = (event: PointerEvent) => {
-			if (frameNode && event.target instanceof Node && !frameNode.contains(event.target)) {
-				controller.close('blur');
+			if (!(event.target instanceof Node)) return;
+			if (frameNode && frameNode.contains(event.target)) return;
+			const el =
+				event.target.nodeType === 1 ? (event.target as HTMLElement) : event.target.parentElement;
+			const handle = el?.closest('[data-edytor-drag-handle]') as HTMLElement | null;
+			// Clicking the same block's grip handle toggles the menu closed in its onclick handler.
+			if (
+				handle &&
+				ctrlState.blockId &&
+				handle.getAttribute('data-block-id') === ctrlState.blockId
+			) {
+				return;
 			}
+			controller.close('blur');
 		};
 		document.addEventListener('pointerdown', onPointerDown, true);
 		return () => document.removeEventListener('pointerdown', onPointerDown, true);

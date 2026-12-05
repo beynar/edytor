@@ -1,12 +1,24 @@
 import { blocksSelection, caret, isCollapsed, rangeSelection } from '../core/selection.js';
 import type { BlockId, Editor, Point } from '../core/types.js';
-import { BLOCK_ATTR, domToPoint, readDomSelection } from './domSelection.js';
+import { BLOCK_ATTR, CONTENT_ATTR, domToPoint, readDomSelection } from './domSelection.js';
 
 type DocCaret = Document & {
 	caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
 	caretRangeFromPoint?: (x: number, y: number) => Range | null;
 };
 
+const isInEditableCaption = (host: HTMLElement, target: EventTarget | null): boolean => {
+	if (!(target instanceof Node) || !host.contains(target)) return false;
+	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
+	const content = el?.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null;
+	return !!content && host.contains(content) && content.getAttribute('contenteditable') === 'true';
+};
+
+const isInteractiveControl = (target: EventTarget | null): boolean => {
+	if (!(target instanceof Node)) return false;
+	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
+	return !!el?.closest('button, input, select, textarea, [role="button"]');
+};
 const blockIdOf = (host: HTMLElement, target: EventTarget | null): BlockId | null => {
 	if (!(target instanceof Node) || !host.contains(target)) return null;
 	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
@@ -64,8 +76,9 @@ export const attachPointer = (
 	const focusHost = () => host.focus({ preventScroll: true });
 
 	const handleSpecial = (e: MouseEvent, allowShift: boolean): boolean => {
+		if (isInteractiveControl(e.target)) return false;
 		const id = blockIdOf(host, e.target);
-		if (id && isVoid(id)) {
+		if (id && isVoid(id) && !isInEditableCaption(host, e.target)) {
 			e.preventDefault();
 			editor.setSelection(blocksSelection([id]));
 			focusHost();
@@ -118,11 +131,16 @@ export const attachPointer = (
 
 	const onPointerDown = (e: PointerEvent) => {
 		if (e.button !== 0) return;
+		if (isInteractiveControl(e.target)) {
+			dragging = false;
+			return;
+		}
 		justDragged = false;
 		const id = blockIdOf(host, e.target);
-		if ((id && isVoid(id)) || (e.detail >= 3 && id) || isBelowLastBlock(host, lastBlockEl(), e)) {
+		const voidHit = !!id && isVoid(id) && !isInEditableCaption(host, e.target);
+		if (voidHit || (e.detail >= 3 && id) || isBelowLastBlock(host, lastBlockEl(), e)) {
 			dragging = false;
-			if (id && (isVoid(id) || e.detail >= 3)) handleSpecial(e, false);
+			if (voidHit || (e.detail >= 3 && id)) handleSpecial(e, false);
 			return;
 		}
 		dragging = true;

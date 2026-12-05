@@ -62,6 +62,9 @@ const stepWord = (str: string, offset: number, dir: -1 | 1): number => {
 const isVoid = (editor: Editor, id: BlockId): boolean =>
 	!!editor.roleOf(editor.doc.block(id)?.type ?? '')?.void;
 
+const isContainer = (editor: Editor, id: BlockId): boolean =>
+	!!editor.roleOf(editor.doc.block(id)?.type ?? '')?.container;
+
 const isRtl = (el: HTMLElement | null): boolean => {
 	if (!el) return false;
 	const d = el.ownerDocument.defaultView?.getComputedStyle?.(el)?.direction;
@@ -77,7 +80,7 @@ const findEditable = (
 	dir: -1 | 1
 ): BlockId | null => {
 	for (let i = from; i >= 0 && i < ord.length; i += dir) {
-		if (!isVoid(editor, ord[i]!)) return ord[i]!;
+		if (!isVoid(editor, ord[i]!) && !isContainer(editor, ord[i]!)) return ord[i]!;
 	}
 	return null;
 };
@@ -91,7 +94,10 @@ const crossBlock = (
 	anchor?: Point,
 	prevIds?: readonly BlockId[]
 ): boolean => {
-	const adjIdx = idx + dir;
+	let adjIdx = idx + dir;
+	while (adjIdx >= 0 && adjIdx < ord.length && isContainer(editor, ord[adjIdx]!)) {
+		adjIdx += dir;
+	}
 	if (adjIdx < 0 || adjIdx >= ord.length) return !!prevIds;
 	const adj = ord[adjIdx]!;
 	const { doc } = editor;
@@ -216,8 +222,8 @@ export const selectAll = (editor: Editor): boolean => {
 			return true;
 		}
 	}
-	const first = ord[0]!;
-	const last = ord[ord.length - 1]!;
+	const first = findEditable(editor, ord, 0, 1) ?? ord[0]!;
+	const last = findEditable(editor, ord, ord.length - 1, -1) ?? ord[ord.length - 1]!;
 	editor.setSelection(
 		rangeSelection({ block: first, offset: 0 }, { block: last, offset: doc.lengthOf(last) })
 	);

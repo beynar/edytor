@@ -145,6 +145,37 @@ try {
 		'Expected DnD to reorder page-task-two before page-task-one'
 	);
 
+	// Table Enter inserts newline inside cell (never creates a new cell)
+	const tableRow0 = page.locator('[data-edytor-table] [data-edytor-table-row]').first();
+	const tableCell00 = tableRow0.locator('[data-edytor-table-cell]').first();
+	const tableCellsBefore = await tableRow0.locator('[data-edytor-table-cell]').count();
+	await tableCell00.locator('[data-edytor-content]').click();
+	await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('row0-line2');
+	assert(
+		(await tableRow0.locator('[data-edytor-table-cell]').count()) === tableCellsBefore,
+		'Expected Enter in tableCell to keep cell count unchanged'
+	);
+	assert(
+		(await tableCell00.innerText()).includes('row0-line2'),
+		'Expected Enter in tableCell to insert newline inside cell'
+	);
+
+	// Image caption typing works without deleting image
+	const imgCaption = page.locator(
+		'[data-edytor-block="page-image"] figcaption[data-edytor-content]'
+	);
+	await imgCaption.scrollIntoViewIfNeeded();
+	await imgCaption.click();
+	await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End');
+	await page.keyboard.type('!');
+	assert(
+		(await page.locator('[data-edytor-block="page-image"]').count()) === 1 &&
+			(await imgCaption.innerText()).endsWith('!'),
+		'Expected image caption typing to edit caption without deleting image'
+	);
+
 	// Type into the trailing empty paragraph and open SlashMenu with `/`
 	const endBlock = page.locator('[data-edytor-block="page-end"] [data-edytor-content]');
 	await endBlock.click();
@@ -155,12 +186,57 @@ try {
 		`Expected typed text in demo, got: ${await endBlock.innerText()}`
 	);
 
-	// 2. StarterEditor route `/test/starter`
+	// 2. StarterEditor route `/test/starter` — BlockMenu lock on hover + pixel-accurate DnD drop bar
 	await page.goto(`${BASE}/test/starter`, { waitUntil: 'networkidle' });
 	await page.waitForSelector('[data-edytor-starter]');
 	const starterText = await page.locator('[data-edytor-starter]').innerText();
 	assert(starterText.includes('First block'), 'StarterEditor renders initial block');
 	assert(starterText.includes('Status'), 'StarterEditor renders properties');
+
+	const sb1 = page.locator('[data-edytor] [data-edytor-block]').nth(0);
+	const sb2 = page.locator('[data-edytor] [data-edytor-block]').nth(1);
+	const sb2Id = await sb2.getAttribute('data-edytor-block');
+	await sb2.hover();
+	const sGrip = page.locator('[data-testid="block-handle"]');
+	await sGrip.waitFor({ state: 'visible' });
+	await sGrip.click();
+	const sMenu = page.locator('[data-testid="block-menu"]');
+	await sMenu.waitFor({ state: 'visible' });
+	const sMenuBefore = await sMenu.boundingBox();
+	await sb1.hover();
+	await page.waitForTimeout(150);
+	const sMenuAfter = await sMenu.boundingBox();
+	assert(
+		Math.abs(sMenuAfter.y - sMenuBefore.y) <= 1 &&
+			(await sGrip.getAttribute('data-block-id')) === sb2Id,
+		'StarterEditor BlockMenu & BlockHandle stay locked when hovering another block'
+	);
+	await sGrip.click();
+	await page.waitForTimeout(80);
+	assert(!(await sMenu.isVisible()), 'Clicking same grip toggles BlockMenu closed');
+
+	// DnD on /test/starter: drop bar must appear on sb2, never at top of viewport (y=0)
+	await sb1.hover();
+	const sgBox = await sGrip.boundingBox();
+	const sb2Box = await sb2.boundingBox();
+	await page.mouse.move(sgBox.x + sgBox.width / 2, sgBox.y + sgBox.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(sb2Box.x + 60, sb2Box.y + sb2Box.height - 3, { steps: 10 });
+	await page.waitForTimeout(80);
+	const indBox = await page.locator('[data-edytor-drop-indicator]').boundingBox();
+	assert(
+		indBox &&
+			Math.abs(indBox.y - (sb2Box.y + sb2Box.height - 2)) <= 12 &&
+			Math.abs(indBox.x - sb2Box.x) <= 12,
+		`StarterEditor DnD drop bar misplaced: ${JSON.stringify(indBox)} vs ${JSON.stringify(sb2Box)}`
+	);
+	await page.mouse.up();
+	await page.waitForTimeout(80);
+	const starterOrder = await page.locator('[data-edytor] [data-edytor-block]').allTextContents();
+	assert(
+		starterOrder[0]?.includes('Second block') && starterOrder[1]?.includes('First block'),
+		`StarterEditor DnD reorder failed: ${JSON.stringify(starterOrder)}`
+	);
 
 	// 3. Custom Option 2A snippets route `/test/custom`
 	await page.goto(`${BASE}/test/custom`, { waitUntil: 'networkidle' });

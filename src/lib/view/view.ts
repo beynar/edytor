@@ -1,7 +1,13 @@
 import { pasteDataTransfer, serializeSelection } from '../commands/clipboard.js';
 import { deleteBackward, deleteForward, insertText, splitBlock } from '../commands/text.js';
 import { eventChord } from '../core/editor.js';
-import { caret, isCollapsed, orderedRange, rangeSelection } from '../core/selection.js';
+import {
+	caret,
+	isCollapsed,
+	orderedRange,
+	rangeSelection,
+	sameSelection
+} from '../core/selection.js';
 import type { BlockId, Editor } from '../core/types.js';
 import {
 	BLOCK_ATTR,
@@ -205,9 +211,12 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				break;
 			}
 			case 'insertParagraph':
-			case 'insertLineBreak':
 				e.preventDefault();
 				splitBlock(editor);
+				break;
+			case 'insertLineBreak':
+				e.preventDefault();
+				insertText(editor, '\n');
 				break;
 			case 'deleteContentBackward':
 				e.preventDefault();
@@ -255,6 +264,12 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 
 	const onKeyDown = (e: KeyboardEvent) => {
 		if (composing || e.isComposing) return;
+		// Sync live browser DOM caret before keymap/editing (native Cmd+Left/Right, Home/End,
+		// or soft-line ArrowUp/Down can move DOM selection before async selectionchange fires).
+		const domSel = readDomSelection(host);
+		if (domSel && !sameSelection(domSel, editor.selection)) {
+			editor.setSelection(domSel, false);
+		}
 		const chord = eventChord(e);
 		const handlers = editor.keymap.get(chord);
 		if (handlers) {
@@ -317,6 +332,10 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (chord === 'enter') {
 			e.preventDefault();
 			splitBlock(editor);
+			scrollCaretIntoView(host);
+		} else if (chord === 'shift+enter') {
+			e.preventDefault();
+			insertText(editor, '\n');
 			scrollCaretIntoView(host);
 		} else if (chord === 'backspace') {
 			e.preventDefault();

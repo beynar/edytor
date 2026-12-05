@@ -24,6 +24,8 @@
 		host = null,
 		draggable = true,
 		readonly = false,
+		pinnedBlockId = null,
+		hidden = false,
 		onAdd,
 		onOpenMenu
 	}: {
@@ -32,6 +34,8 @@
 		host?: HTMLElement | null;
 		draggable?: boolean;
 		readonly?: boolean;
+		pinnedBlockId?: BlockId | null;
+		hidden?: boolean;
 		onAdd?: (blockId: BlockId, event: MouseEvent) => void;
 		onOpenMenu?: (blockId: BlockId, trigger: HTMLElement) => void;
 	} = $props();
@@ -47,10 +51,13 @@
 	});
 
 	const isReadonly = $derived(readonly || editor.readonly);
-	const blockLabel = $derived(ctrlState.blockType ?? 'block');
+	const activeBlockId = $derived(pinnedBlockId ?? ctrlState.blockId);
+	const blockLabel = $derived(
+		(activeBlockId ? editor.doc.block(activeBlockId)?.type : null) ?? ctrlState.blockType ?? 'block'
+	);
 
 	const blockElement = $derived.by(() => {
-		const id = ctrlState.blockId;
+		const id = activeBlockId;
 		if (!id || typeof document === 'undefined') return null;
 		const root = host ?? document;
 		const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
@@ -58,7 +65,7 @@
 	});
 
 	const addBlock = (event: MouseEvent) => {
-		const id = ctrlState.blockId;
+		const id = activeBlockId;
 		if (!id || isReadonly) return;
 		if (onAdd) {
 			onAdd(id, event);
@@ -75,13 +82,13 @@
 	};
 
 	const openMenu = (event: MouseEvent) => {
-		const id = ctrlState.blockId;
+		const id = activeBlockId;
 		if (!id || isReadonly) return;
 		onOpenMenu?.(id, event.currentTarget as HTMLElement);
 	};
 </script>
 
-{#if !isReadonly && ctrlState.blockId && blockElement}
+{#if !isReadonly && !hidden && activeBlockId && blockElement}
 	<div
 		class="edytor-block-handle-host"
 		data-edytor-block-handle-host
@@ -115,8 +122,8 @@
 			class="edytor-block-handle"
 			contenteditable="false"
 			data-testid="block-handle"
-			data-block-id={ctrlState.blockId}
-			data-edytor-drag-handle={ctrlState.blockId}
+			data-block-id={activeBlockId}
+			data-edytor-drag-handle={draggable ? activeBlockId : undefined}
 			aria-label={labels.grip(blockLabel)}
 			data-draggable={draggable ? 'true' : undefined}
 			onmousedown={keepFocus}

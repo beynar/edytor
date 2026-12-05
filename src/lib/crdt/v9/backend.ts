@@ -151,7 +151,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		write,
 		disposed: () => disposed
 	});
-	const um = createUndoManager({ trackedOrigins: new Set([null, 'local']) });
+	const trackedOrigins = new Set<unknown>([null, 'local']);
+	const um = createUndoManager({ trackedOrigins });
 
 	let changeVersion = 0;
 	const changeListeners = new Set<(c: ChangeReport) => void>();
@@ -197,6 +198,9 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 
 	const commit = (ops: readonly Op[], origin: unknown = 'local'): ChangeReport | null => {
 		if (!ops.length || disposed) return null;
+		if (origin !== 'seed' && origin !== 'history' && origin !== 'remote') {
+			trackedOrigins.add(origin);
+		}
 		let captured: ChangeReport | null = null;
 		const capture = (r: ChangeReport) => {
 			captured = r;

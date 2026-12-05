@@ -145,7 +145,12 @@ const elOf = (n: Node | null): HTMLElement | null =>
 
 const voidBlockIdOf = (host: HTMLElement, node: Node | null): BlockId | null => {
 	if (!node || !host.contains(node)) return null;
-	const b = elOf(node)?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
+	const el = elOf(node);
+	const content = el?.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null;
+	if (content && host.contains(content) && content.getAttribute('contenteditable') === 'true') {
+		return null;
+	}
+	const b = el?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
 	return b && b.getAttribute('contenteditable') === 'false' ? b.getAttribute(BLOCK_ATTR) : null;
 };
 

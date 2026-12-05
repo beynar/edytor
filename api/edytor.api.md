@@ -4193,7 +4193,7 @@ export type TocLabels = {
 #### plugins/dnd.d.ts#DropPlacement
 
 ```ts
-export type DropPlacement = 'before' | 'after' | 'inside';
+export type DropPlacement = 'before' | 'after' | 'inside' | 'left' | 'right';
 ```
 
 #### plugins/media.d.ts#EmbedPluginOptions

@@ -1,10 +1,11 @@
 import { moveBlocks } from '../commands/blocks.js';
+import { nextId } from '../core/local.js';
 import { blocksInRange, orderedRange } from '../core/selection.js';
 import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
 import { BLOCK_ATTR } from '../view/domSelection.js';
 import { createOverlay, type RectLike } from '../view/overlay.js';
 
-export type DropPlacement = 'before' | 'after' | 'inside';
+export type DropPlacement = 'before' | 'after' | 'inside' | 'left' | 'right';
 
 export type DropTarget = {
 	readonly blockId: BlockId;
@@ -89,6 +90,67 @@ const commitMove = (
 	return moveBlocks(editor, ids, parent, editor.backend.isCrdt ? postIndex : clampedPre);
 };
 
+/** Drop `rawIds` beside `targetId` (`left` or `right`), creating or extending a `columns` layout. */
+const commitBesideMove = (
+	editor: Editor,
+	rawIds: readonly BlockId[],
+	targetId: BlockId,
+	side: 'left' | 'right'
+): boolean => {
+	if (editor.readonly || !editor.blocks.has('columns')) return false;
+	const ids = normalizeMoveIds(editor.doc, rawIds);
+	if (!ids.length) return false;
+	const moving = new Set(ids);
+	if (isSelfOrDescendant(editor.doc, targetId, moving)) return false;
+
+	return !!editor.transact((tx) => {
+		const targetPos = tx.doc.positionOf(targetId);
+		if (!targetPos) return false;
+
+		// If target is already inside a column of a `columns` layout, add a new column beside it.
+		const parentBlock = targetPos.parent ? tx.doc.block(targetPos.parent) : undefined;
+		if (parentBlock?.type === 'column') {
+			const colPos = tx.doc.positionOf(parentBlock.id);
+			const layout = colPos?.parent ? tx.doc.block(colPos.parent) : undefined;
+			if (colPos && layout?.type === 'columns') {
+				const newColId = nextId('b');
+				const insertAt = side === 'left' ? colPos.index : colPos.index + 1;
+				tx.insert(layout.id, insertAt, [{ id: newColId, type: 'column' }]);
+				tx.move(ids, newColId, 0);
+				tx.patch(layout.id, { data: { count: tx.doc.children(layout.id).length } });
+				return true;
+			}
+		}
+
+		// Otherwise wrap target + dragged block(s) in a 2-column `columns` layout.
+		const layoutId = nextId('b');
+		const leftColId = nextId('b');
+		const rightColId = nextId('b');
+		tx.insert(targetPos.parent, targetPos.index, [
+			{
+				id: layoutId,
+				type: 'columns',
+				data: { count: 2 },
+				children: [
+					{ id: leftColId, type: 'column' },
+					{ id: rightColId, type: 'column' }
+				]
+			}
+		]);
+		if (side === 'left') {
+			tx.move(ids, leftColId, 0);
+			tx.move([targetId], rightColId, 0);
+		} else {
+			tx.move([targetId], leftColId, 0);
+			tx.move(ids, rightColId, 0);
+		}
+		return true;
+	});
+};
+
+const NESTABLE_TYPES = new Set(['toggle', 'callout', 'bullet', 'ordered', 'todo', 'quote']);
+const NO_BESIDE_TYPES = new Set(['columns', 'column', 'table', 'tableRow', 'tableCell']);
+
 /** Move the currently selected block(s) up (-1) or down (+1) among their siblings. */
 export const moveSelectedBlocks = (editor: Editor, dir: -1 | 1): boolean => {
 	if (editor.readonly) return false;
@@ -120,32 +182,81 @@ export const moveSelectedBlocks = (editor: Editor, dir: -1 | 1): boolean => {
 	return commitMove(editor, ids, parent, lastIdx + 2);
 };
 
-/** Compute `before` / `after` / `inside` drop target for a block element given `clientY`. */
+const ownRowRect = (el: HTMLElement): RectLike => {
+	const r = el.getBoundingClientRect();
+	const child = el.querySelector(`[${BLOCK_ATTR}]`) as HTMLElement | null;
+	if (child) {
+		const cr = child.getBoundingClientRect();
+		if (cr.height > 0 && cr.top >= r.top && cr.top < r.bottom) {
+			return { top: r.top, left: r.left, width: r.width, height: Math.max(1, cr.top - r.top) };
+		}
+	}
+	return r;
+};
+
+/** Compute `before` / `after` / `inside` / `left` / `right` drop target given pointer coords. */
 export const computeDropTarget = (
 	editor: Editor,
 	host: HTMLElement,
 	eventTarget: EventTarget | null,
 	clientY: number,
-	draggingIds: readonly BlockId[]
+	draggingIds: readonly BlockId[],
+	clientX?: number
 ): DropTarget | null => {
 	const moving = new Set(draggingIds);
+	const doc = host.ownerDocument;
 	let blockEl: HTMLElement | null = null;
-	if (eventTarget instanceof Node && host.contains(eventTarget)) {
+
+	// 1. In real browsers with clientX, hit-test accurately with elementsFromPoint first.
+	if (clientX !== undefined && typeof doc.elementsFromPoint === 'function') {
+		for (const hit of doc.elementsFromPoint(clientX, clientY)) {
+			const cand = hit.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
+			if (!cand || !host.contains(cand)) continue;
+			const id = cand.getAttribute(BLOCK_ATTR);
+			if (!id) continue;
+			const b = editor.doc.block(id);
+			if (b && (b.type === 'columns' || b.type === 'column')) continue;
+			// Directly over a block being dragged: show no drop target rather than jumping to a sibling.
+			if (isSelfOrDescendant(editor.doc, id, moving)) return null;
+			blockEl = cand;
+			break;
+		}
+	}
+
+	// 2. Fallback to eventTarget (synthetic DragEvents in jsdom / tests).
+	if (!blockEl && eventTarget instanceof Node && host.contains(eventTarget)) {
 		const el =
 			eventTarget.nodeType === 1 ? (eventTarget as HTMLElement) : eventTarget.parentElement;
-		blockEl = (el?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null) ?? null;
+		const cand = (el?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null) ?? null;
+		if (cand) {
+			const id = cand.getAttribute(BLOCK_ATTR);
+			if (id && isSelfOrDescendant(editor.doc, id, moving)) return null;
+			blockEl = cand;
+		}
 	}
+
+	// 3. Margin fallback: find the vertically nearest non-container block inside host.
 	if (!blockEl || !host.contains(blockEl)) {
-		// Fall back to the vertically nearest block inside host
 		const all = host.querySelectorAll(`[${BLOCK_ATTR}]`);
 		let bestDist = Infinity;
 		for (let i = 0; i < all.length; i++) {
 			const el = all[i] as HTMLElement;
 			const id = el.getAttribute(BLOCK_ATTR);
 			if (!id || isSelfOrDescendant(editor.doc, id, moving)) continue;
-			const r = el.getBoundingClientRect();
-			const mid = r.top + r.height / 2;
-			const dist = Math.abs(clientY - mid);
+			const b = editor.doc.block(id);
+			if (b && (b.type === 'columns' || b.type === 'column' || b.type === 'tableRow')) continue;
+			const r = ownRowRect(el);
+			if (r.height <= 0 && r.width <= 0) continue;
+			// If pointer is vertically inside this block's band (and horizontally aligned in columns), prefer it.
+			if (clientX !== undefined && b && editor.doc.parentOf(id)) {
+				const pType = editor.doc.block(editor.doc.parentOf(id)!)?.type;
+				if (pType === 'column' && (clientX < r.left - 32 || clientX > r.left + r.width + 32))
+					continue;
+			}
+			const dist =
+				clientY >= r.top && clientY <= r.top + r.height
+					? 0
+					: Math.min(Math.abs(clientY - r.top), Math.abs(clientY - (r.top + r.height)));
 			if (dist < bestDist) {
 				bestDist = dist;
 				blockEl = el;
@@ -161,13 +272,39 @@ export const computeDropTarget = (
 	if (!blk || !pos) return null;
 	if (isSelfOrDescendant(editor.doc, blockId, moving)) return null;
 
-	const rect = blockEl.getBoundingClientRect();
-	const h = rect.height || 1;
-	const ratio = (clientY - rect.top) / h;
+	const fullRect = blockEl.getBoundingClientRect();
+	const rowRect = ownRowRect(blockEl);
+	const h = rowRect.height || 1;
+	const ratio = (clientY - rowRect.top) / h;
 	const isVoid = !!editor.roleOf(blk.type)?.void;
 
 	let placement: DropPlacement;
-	if (isVoid) {
+	if (clientX !== undefined) {
+		const canBeside = editor.blocks.has('columns') && !NO_BESIDE_TYPES.has(blk.type);
+		const inVertBand = clientY >= rowRect.top - 4 && clientY <= rowRect.top + rowRect.height + 4;
+		const rightZone = Math.max(28, rowRect.width * 0.12);
+		if (
+			canBeside &&
+			inVertBand &&
+			clientX >= rowRect.left + rowRect.width - rightZone &&
+			clientX <= rowRect.left + rowRect.width + 120
+		) {
+			placement = 'right';
+		} else if (
+			canBeside &&
+			inVertBand &&
+			clientX < rowRect.left - 44 &&
+			clientX >= rowRect.left - 140
+		) {
+			placement = 'left';
+		} else if (ratio < 0.5) {
+			placement = 'before';
+		} else if (!isVoid && NESTABLE_TYPES.has(blk.type) && clientX > rowRect.left + 28) {
+			placement = 'inside';
+		} else {
+			placement = 'after';
+		}
+	} else if (isVoid) {
 		placement = ratio < 0.5 ? 'before' : 'after';
 	} else if (ratio < 0.25) {
 		placement = 'before';
@@ -186,6 +323,7 @@ export const computeDropTarget = (
 				? pos.index
 				: pos.index + 1;
 
+	const rect = placement === 'before' || placement === 'after' ? fullRect : rowRect;
 	return { blockId, placement, parent, index, rect };
 };
 
@@ -202,11 +340,14 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	let draggingIds: BlockId[] = [];
 	let lastTarget: DropTarget | null = null;
 	let lineEl: HTMLElement | null = null;
+	let backdropEl: HTMLElement | null = null;
 	let destroyed = false;
 
 	const clearLine = () => {
 		lineEl?.remove();
 		lineEl = null;
+		backdropEl?.remove();
+		backdropEl = null;
 	};
 
 	const findBlockEl = (id: BlockId): HTMLElement | null => {
@@ -218,6 +359,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		for (const id of draggingIds) {
 			findBlockEl(id)?.removeAttribute('data-edytor-dragging');
 		}
+		host.removeAttribute('data-edytor-dnd-active');
 	};
 
 	const reset = () => {
@@ -227,6 +369,13 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		lastTarget = null;
 	};
 
+	const commitTarget = (ids: readonly BlockId[], target: DropTarget): boolean => {
+		if (target.placement === 'left' || target.placement === 'right') {
+			return commitBesideMove(editor, ids, target.blockId, target.placement);
+		}
+		return commitMove(editor, ids, target.parent, target.index);
+	};
+
 	const renderIndicator = (target: DropTarget) => {
 		if (!lineEl) {
 			lineEl = doc.createElement('div');
@@ -234,20 +383,40 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		}
 		lineEl.setAttribute('data-edytor-drop-line', target.placement);
 		lineEl.setAttribute('data-edytor-drop-target', target.blockId);
+		lineEl.setAttribute('data-edytor-drop-indicator', 'true');
+		lineEl.setAttribute('data-position', target.placement);
+		lineEl.removeAttribute('data-edytor-drop-backdrop');
+		lineEl.removeAttribute('data-shown');
 
 		const rel = overlay.rectRelative(target.rect);
-		if (target.placement === 'inside') {
-			lineEl.setAttribute('data-edytor-drop-backdrop', '');
-			lineEl.setAttribute('data-shown', 'true');
+		if (target.placement === 'left' || target.placement === 'right') {
+			backdropEl?.remove();
+			backdropEl = null;
+			const x = target.placement === 'left' ? rel.left : rel.left + rel.width;
 			lineEl.style.cssText =
+				`position:absolute;left:${x - 2}px;top:${rel.top}px;width:4px;height:${Math.max(16, rel.height)}px;` +
+				'background:var(--edytor-drop-indicator-color,rgba(35,131,226,0.55));border-radius:2px;pointer-events:none;';
+		} else if (target.placement === 'inside') {
+			if (!backdropEl) {
+				backdropEl = doc.createElement('div');
+				backdropEl.setAttribute('data-edytor-drop-backdrop', 'true');
+				backdropEl.setAttribute('data-shown', 'true');
+				layer.prepend(backdropEl);
+			}
+			backdropEl.style.cssText =
 				`position:absolute;left:${rel.left}px;top:${rel.top}px;width:${rel.width}px;height:${rel.height}px;` +
-				'border:2px solid rgba(35,131,226,0.5);background:rgba(35,131,226,0.12);border-radius:6px;pointer-events:none;box-sizing:border-box;';
+				'background:var(--edytor-drop-backdrop-color,rgba(35,131,226,0.12));border-radius:4px;pointer-events:none;';
+			const indent = Math.min(24, Math.max(0, rel.width - 16));
+			lineEl.style.cssText =
+				`position:absolute;left:${rel.left + indent}px;top:${rel.top + rel.height - 2}px;width:${Math.max(16, rel.width - indent)}px;height:4px;` +
+				'background:var(--edytor-drop-indicator-color,rgba(35,131,226,0.55));border-radius:2px;pointer-events:none;';
 		} else {
-			lineEl.setAttribute('data-edytor-drop-indicator', '');
+			backdropEl?.remove();
+			backdropEl = null;
 			const y = target.placement === 'before' ? rel.top : rel.top + rel.height;
 			lineEl.style.cssText =
 				`position:absolute;left:${rel.left}px;top:${y - 2}px;width:${rel.width}px;height:4px;` +
-				'background:rgba(35,131,226,0.55);border-radius:2px;pointer-events:none;';
+				'background:var(--edytor-drop-indicator-color,rgba(35,131,226,0.55));border-radius:2px;pointer-events:none;';
 		}
 	};
 
@@ -261,8 +430,11 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 					: [input]
 				: input;
 		draggingIds = normalizeMoveIds(editor.doc, list);
-		for (const id of draggingIds) {
-			findBlockEl(id)?.setAttribute('data-edytor-dragging', 'true');
+		if (draggingIds.length) {
+			host.setAttribute('data-edytor-dnd-active', 'true');
+			for (const id of draggingIds) {
+				findBlockEl(id)?.setAttribute('data-edytor-dragging', 'true');
+			}
 		}
 		return draggingIds;
 	};
@@ -341,7 +513,8 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			lastTarget = null;
 			return;
 		}
-		const target = computeDropTarget(editor, host, e.target, e.clientY, ids);
+		const cx = e.clientX > 0 ? e.clientX : undefined;
+		const target = computeDropTarget(editor, host, e.target, e.clientY, ids, cx);
 		if (!target) {
 			clearLine();
 			lastTarget = null;
@@ -368,13 +541,14 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			typeof e.clientY === 'number' &&
 			!Number.isNaN(e.clientY) &&
 			!(e.clientY === 0 && e.clientX === 0 && lastTarget);
+		const cx = e.clientX > 0 ? e.clientX : undefined;
 		const target = hasCoords
-			? (computeDropTarget(editor, host, e.target, e.clientY, ids) ?? lastTarget)
+			? (computeDropTarget(editor, host, e.target, e.clientY, ids, cx) ?? lastTarget)
 			: lastTarget;
 		e.preventDefault();
 		e.stopPropagation();
 		reset();
-		if (target) commitMove(editor, ids, target.parent, target.index);
+		if (target) commitTarget(ids, target);
 	};
 
 	const onDragEnd = () => reset();
@@ -387,6 +561,8 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	let ptrDragging = false;
 	let suppressClick = false;
 	let ghostEl: HTMLElement | null = null;
+	let ghostOffX = 8;
+	let ghostOffY = 10;
 
 	const clearGhost = () => {
 		ghostEl?.remove();
@@ -421,23 +597,46 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			}
 			ptrDragging = true;
 			doc.body?.style.setProperty('user-select', 'none');
+			doc.body?.style.setProperty('cursor', 'grabbing');
+			// Clear blinking DOM caret so it doesn't stay stuck inside the dragged block.
+			try {
+				doc.getSelection()?.removeAllRanges();
+			} catch {
+				// Ignore selection errors
+			}
 			const srcEl = findBlockEl(ptrArmedId);
 			if (srcEl) {
-				const clone = srcEl.cloneNode(true) as HTMLElement;
 				const r = srcEl.getBoundingClientRect();
-				clone.style.cssText =
-					`position:fixed;left:${e.clientX + 12}px;top:${e.clientY + 12}px;width:${Math.min(r.width, 420)}px;` +
-					'opacity:0.75;pointer-events:none;z-index:9999;background:var(--background,#fff);' +
-					'border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,0.14);padding:4px 8px;overflow:hidden;';
-				doc.body?.appendChild(clone);
-				ghostEl = clone;
+				const clone = srcEl.cloneNode(true) as HTMLElement;
+				clone.removeAttribute('data-edytor-dragging');
+				for (const node of [clone, ...clone.querySelectorAll('[contenteditable]')]) {
+					node.removeAttribute('contenteditable');
+				}
+				const scale = 0.85;
+				const width = Math.min(r.width || 320, 560);
+				ghostOffX = Math.max(-16, Math.min(24, (e.clientX - r.left) * scale));
+				ghostOffY = Math.max(4, Math.min(24, (e.clientY - r.top) * scale));
+				const wrapper = doc.createElement('div');
+				wrapper.setAttribute('data-edytor-drag-preview', 'true');
+				wrapper.setAttribute('aria-hidden', 'true');
+				const cs = doc.defaultView?.getComputedStyle(host);
+				const font = cs
+					? `font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};color:${cs.color};`
+					: '';
+				wrapper.style.cssText =
+					`position:fixed;left:${e.clientX - ghostOffX}px;top:${e.clientY - ghostOffY}px;` +
+					`width:${width}px;max-height:240px;overflow:hidden;opacity:0.65;pointer-events:none;z-index:9999;` +
+					`transform:scale(${scale});transform-origin:top left;${font}`;
+				wrapper.appendChild(clone);
+				doc.body?.appendChild(wrapper);
+				ghostEl = wrapper;
 			}
 		}
 		if (ghostEl) {
-			ghostEl.style.left = `${e.clientX + 12}px`;
-			ghostEl.style.top = `${e.clientY + 12}px`;
+			ghostEl.style.left = `${e.clientX - ghostOffX}px`;
+			ghostEl.style.top = `${e.clientY - ghostOffY}px`;
 		}
-		const target = computeDropTarget(editor, host, e.target, e.clientY, draggingIds);
+		const target = computeDropTarget(editor, host, e.target, e.clientY, draggingIds, e.clientX);
 		if (target) {
 			lastTarget = target;
 			renderIndicator(target);
@@ -456,6 +655,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		ptrDragging = false;
 		clearGhost();
 		doc.body?.style.removeProperty('user-select');
+		doc.body?.style.removeProperty('cursor');
 		if (wasDragging) {
 			suppressClick = true;
 			setTimeout(() => {
@@ -463,13 +663,19 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			}, 100);
 			reset();
 			if (commit && target && ids.length) {
-				commitMove(editor, ids, target.parent, target.index);
+				commitTarget(ids, target);
 			}
 		}
 	};
 
 	const onPointerUp = () => finishPointerDrag(true);
 	const onPointerCancel = () => finishPointerDrag(false);
+	const onKeyDown = (e: KeyboardEvent) => {
+		if (e.key === 'Escape' && ptrDragging) {
+			e.preventDefault();
+			finishPointerDrag(false);
+		}
+	};
 	const onCaptureClick = (e: MouseEvent) => {
 		if (!suppressClick) return;
 		suppressClick = false;
@@ -486,6 +692,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	doc.addEventListener('pointermove', onPointerMove as EventListener);
 	doc.addEventListener('pointerup', onPointerUp as EventListener);
 	doc.addEventListener('pointercancel', onPointerCancel as EventListener);
+	doc.addEventListener('keydown', onKeyDown as EventListener);
 	doc.addEventListener('click', onCaptureClick as EventListener, true);
 
 	return {
@@ -504,6 +711,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			doc.removeEventListener('pointermove', onPointerMove as EventListener);
 			doc.removeEventListener('pointerup', onPointerUp as EventListener);
 			doc.removeEventListener('pointercancel', onPointerCancel as EventListener);
+			doc.removeEventListener('keydown', onKeyDown as EventListener);
 			doc.removeEventListener('click', onCaptureClick as EventListener, true);
 			overlay.destroy();
 		}

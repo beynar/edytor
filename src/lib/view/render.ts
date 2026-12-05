@@ -169,6 +169,36 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			return;
 		}
 
+		// Trailing '\n' at end of block needs a trailing <br> so browsers display the empty line & caret.
+		const lastRun = runs[runs.length - 1];
+		const needsTrailingBr = !!lastRun && !('atom' in lastRun) && lastRun.text.endsWith('\n');
+		const syncTrailingBr = () => {
+			const expectedCount = bv.runSlots.length + (needsTrailingBr ? 1 : 0);
+			let aligned = contentEl.childNodes.length === expectedCount;
+			for (let i = 0; aligned && i < bv.runSlots.length; i++) {
+				if (contentEl.childNodes[i] !== bv.runSlots[i]!.el) aligned = false;
+			}
+			if (aligned && needsTrailingBr) {
+				const last = contentEl.lastChild as HTMLElement | null;
+				if (
+					!last ||
+					last.nodeName !== 'BR' ||
+					last.getAttribute('data-edytor-trailing-br') !== 'true'
+				) {
+					aligned = false;
+				}
+			}
+			if (!aligned) {
+				const nodes: Node[] = bv.runSlots.map((s) => s.el);
+				if (needsTrailingBr) {
+					const br = doc.createElement('br');
+					br.setAttribute('data-edytor-trailing-br', 'true');
+					nodes.push(br);
+				}
+				contentEl.replaceChildren(...nodes);
+			}
+		};
+
 		// Fast-path: identical mark structure -> patch & repair textNode in place (preserves IME & mark islands!)
 		if (
 			bv.runSlots.length === runs.length &&
@@ -177,12 +207,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			for (let i = 0; i < runs.length; i++) {
 				bv.runSlots[i] = repairSlot(bv.runSlots[i]!, runs[i]!, block.id);
 			}
-			// Ensure DOM children still match slots (in case browser deleted/mangled a node)
-			let aligned = contentEl.childNodes.length === bv.runSlots.length;
-			for (let i = 0; aligned && i < bv.runSlots.length; i++) {
-				if (contentEl.childNodes[i] !== bv.runSlots[i]!.el) aligned = false;
-			}
-			if (!aligned) contentEl.replaceChildren(...bv.runSlots.map((s) => s.el));
+			syncTrailingBr();
 			return;
 		}
 
@@ -209,7 +234,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			if (!used.has(i)) disposeRunSlot(bv.runSlots[i]!);
 		}
 		bv.runSlots = nextSlots;
-		contentEl.replaceChildren(...nextSlots.map((s) => s.el));
+		syncTrailingBr();
 	};
 
 	const buildBlockView = (block: BlockRecord): BlockView => {

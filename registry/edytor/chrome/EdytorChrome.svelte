@@ -37,6 +37,7 @@
 	import SlashMenu from './SlashMenu.svelte';
 	import SuggestionBar from './SuggestionBar.svelte';
 	import Toolbar from './Toolbar.svelte';
+	import { virtualAnchor } from './float.js';
 	import { defaultSlashItems } from './plugins.js';
 
 	/**
@@ -172,42 +173,110 @@
 		};
 	});
 
+	// ── Block menu controller & handle locking ─────────────────────────────
+	let blockMenuCtrl = $state.raw<BlockMenuController | null>(null);
+	let blockMenuOpen = $state(false);
+	let blockMenuBlockId = $state<BlockId | null>(null);
+	$effect(() => {
+		if (!ed || !blockMenu) {
+			blockMenuCtrl = null;
+			blockMenuOpen = false;
+			blockMenuBlockId = null;
+			return;
+		}
+		const ctrl = createBlockMenuController(ed, { editorHost: () => hostEl });
+		blockMenuCtrl = ctrl;
+		blockMenuOpen = ctrl.state.isOpen;
+		blockMenuBlockId = ctrl.state.blockId;
+		const off = ctrl.subscribe((next) => {
+			blockMenuOpen = next.isOpen;
+			blockMenuBlockId = next.blockId;
+		});
+		return () => {
+			off();
+			ctrl.destroy();
+			blockMenuCtrl = null;
+			blockMenuOpen = false;
+			blockMenuBlockId = null;
+		};
+	});
+
+	// Track active block drag on `hostEl` so handles freeze & hide cleanly during DnD.
+	let dndActive = $state(false);
+	$effect(() => {
+		const root = hostEl;
+		if (!root) {
+			dndActive = false;
+			return;
+		}
+		dndActive = root.hasAttribute('data-edytor-dnd-active');
+		const mo = new MutationObserver(() => {
+			dndActive = root.hasAttribute('data-edytor-dnd-active');
+		});
+		mo.observe(root, { attributes: true, attributeFilter: ['data-edytor-dnd-active'] });
+		return () => {
+			mo.disconnect();
+			dndActive = false;
+		};
+	});
+
+	// Resolve hover target block: never attach block handles to internal tableCell/tableRow/column wrappers.
+	const resolveHandleTarget = (el: HTMLElement | null, root: HTMLElement): BlockId | null => {
+		let cur = el?.closest('[data-edytor-block]') as HTMLElement | null;
+		while (cur && root.contains(cur)) {
+			const id = cur.getAttribute('data-edytor-block');
+			const type = id ? ed?.doc.block(id)?.type : undefined;
+			if (type === 'tableCell' || type === 'tableRow') {
+				cur = cur.parentElement?.closest('[data-edytor-block]') as HTMLElement | null;
+				continue;
+			}
+			if (type === 'column' || type === 'columns') {
+				return null;
+			}
+			return id;
+		}
+		return null;
+	};
+
 	$effect(() => {
 		const ctrl = handlesCtrl;
 		const root = hostEl;
 		if (!ctrl || !root) return;
 		const onMove = (event: PointerEvent) => {
+			// Never move the block handle while a block menu is open or a block drag is active.
+			if (blockMenuOpen || dndActive) return;
 			if (!(event.target instanceof Node)) return;
 			const el =
 				event.target.nodeType === 1 ? (event.target as HTMLElement) : event.target.parentElement;
-			const blockEl = el?.closest('[data-edytor-block]') as HTMLElement | null;
-			const id =
-				blockEl && root.contains(blockEl) ? blockEl.getAttribute('data-edytor-block') : null;
+			const id = resolveHandleTarget(el, root);
 			if (id) ctrl.hover(id);
 		};
 		root.addEventListener('pointermove', onMove, { passive: true });
 		return () => root.removeEventListener('pointermove', onMove);
 	});
 
-	// ── Block menu controller ──────────────────────────────────────────────
-	let blockMenuCtrl = $state.raw<BlockMenuController | null>(null);
-	let blockMenuAnchor = $state.raw<HTMLElement | null>(null);
-	$effect(() => {
-		if (!ed || !blockMenu) {
-			blockMenuCtrl = null;
-			return;
-		}
-		const ctrl = createBlockMenuController(ed, { editorHost: () => hostEl });
-		blockMenuCtrl = ctrl;
-		return () => {
-			ctrl.destroy();
-			blockMenuCtrl = null;
-		};
+	// Anchor BlockMenu directly to the opened block's left gutter so hovering other blocks never moves it.
+	const blockMenuAnchor = $derived.by(() => {
+		const id = blockMenuBlockId;
+		const root = hostEl;
+		if (!id || !root) return null;
+		return virtualAnchor(() => {
+			const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
+			const blockEl = root.querySelector(`[data-edytor-block="${safeId}"]`) as HTMLElement | null;
+			if (!blockEl) return null;
+			const r = blockEl.getBoundingClientRect();
+			const left = Math.max(8, r.left - 24);
+			const h = Math.min(24, r.height || 24);
+			return { top: r.top, left, right: left + 20, bottom: r.top + h, width: 20, height: h };
+		});
 	});
 
 	const openBlockMenu = (blockId: BlockId, trigger: HTMLElement) => {
 		if (!blockMenuCtrl) return;
-		blockMenuAnchor = trigger;
+		if (blockMenuCtrl.isOpen && blockMenuCtrl.blockId === blockId) {
+			blockMenuCtrl.close('action');
+			return;
+		}
 		blockMenuCtrl.open(blockId, trigger);
 	};
 
@@ -350,6 +419,8 @@
 			host={hostEl}
 			draggable={Boolean(dnd)}
 			readonly={isReadonly}
+			pinnedBlockId={blockMenuOpen ? blockMenuBlockId : null}
+			hidden={dndActive}
 			onOpenMenu={openBlockMenu}
 		/>
 	{/if}

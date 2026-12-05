@@ -253,6 +253,33 @@ describe.each(backends)('v9 plugin ecosystem (%s backend)', (_name, makeBackend)
 			expect(editor.doc.children(rows()[0]!)).toHaveLength(2);
 			expect(editor.doc.textOf(c00)).toBe('A1');
 
+			// Enter inside a tableCell inserts a newline — NEVER splits or adds a cell!
+			editor.setSelection(caret(c00, 2));
+			const cellsBeforeEnter = editor.doc.children(rows()[0]!).length;
+			dispatchKey(host, 'Enter');
+			expect(editor.doc.children(rows()[0]!)).toHaveLength(cellsBeforeEnter);
+			expect(editor.doc.textOf(c00)).toBe('A1\n');
+			insertText(editor, 'Line 2');
+			expect(editor.doc.textOf(c00)).toBe('A1\nLine 2');
+
+			// Backspace at offset 0 of a tableCell NEVER converts or destroys the cell
+			editor.setSelection(caret(c00, 0));
+			dispatchKey(host, 'Backspace');
+			expect(editor.doc.block(c00)?.type).toBe('tableCell');
+			expect(editor.doc.children(rows()[0]!)).toHaveLength(cellsBeforeEnter);
+
+			// Delete at end of a tableCell NEVER merges the next cell into it
+			editor.setSelection(caret(c00, editor.doc.lengthOf(c00)));
+			dispatchKey(host, 'Delete');
+			expect(editor.doc.children(rows()[0]!)).toHaveLength(cellsBeforeEnter);
+
+			// ArrowDown from last line of row 0 moves to row 1 same column
+			const r1c0 = editor.doc.children(rows()[1]!)[0]!;
+			dispatchKey(host, 'ArrowDown');
+			expect(editor.selection).toEqual(caret(r1c0, 0));
+			dispatchKey(host, 'ArrowUp');
+			expect(editor.selection?.kind === 'range' && editor.selection.anchor.block).toBe(c00);
+
 			// Deleting the final remaining column removes the table cleanly
 			expect(deleteTableColumn(editor, tableId, 1)).toBe(true);
 			expect(deleteTableColumn(editor, tableId, 0)).toBe(true);
@@ -480,6 +507,7 @@ describe.each(backends)('v9 plugin ecosystem (%s backend)', (_name, makeBackend)
 				}
 			];
 
+			const beforeArrowDown = editor.keymap.get('arrowdown')?.length ?? 0;
 			const slash = createSlashMenuController(editor, items);
 
 			// Mid-word `/` does NOT open slash menu
@@ -534,7 +562,7 @@ describe.each(backends)('v9 plugin ecosystem (%s backend)', (_name, makeBackend)
 			expect(slash.open).toBe(false);
 
 			slash.destroy();
-			expect(editor.keymap.has('arrowdown')).toBe(false);
+			expect(editor.keymap.get('arrowdown')?.length ?? 0).toBe(beforeArrowDown);
 			view.destroy();
 			host.remove();
 			editor.destroy();

@@ -132,6 +132,14 @@ export const setMark = (editor: Editor, name: string, value: unknown): boolean =
 	});
 };
 
+const CONTINUING_LIST_TYPES = new Set(['bullet', 'ordered', 'todo']);
+
+const isStructuralContainer = (editor: Editor, id: BlockId | null): boolean => {
+	if (!id) return false;
+	const b = editor.doc.block(id);
+	return !!b && !!editor.roleOf(b.type)?.container;
+};
+
 /** Split the block at the current selection (Enter). */
 export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 	editor.backend.stopCapturing();
@@ -140,9 +148,60 @@ export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 		if (!at) return false;
 		const blk = tx.doc.block(at.block);
 		if (!blk) return false;
+		const role = editor.roleOf(blk.type);
+
+		// Island blocks (e.g. tableCell, code) never split on Enter — insert a soft newline inside.
+		if (role?.island) {
+			tx.splice(at.block, at.offset, 0, '\n');
+			tx.select(caret(at.block, at.offset + 1));
+			return true;
+		}
+
+		// Void blocks with editable captions (e.g. image, custom widgets): never split the void;
+		// insert a fresh default paragraph right after the void block instead.
+		if (role?.void) {
+			const pos = tx.doc.positionOf(at.block);
+			if (!pos) return false;
+			const [newId] = tx.insert(pos.parent, pos.index + 1, [{ type: editor.defaultBlockType }]);
+			if (newId) tx.select(caret(newId, 0));
+			return true;
+		}
+
+		const len = tx.doc.lengthOf(at.block);
+		// Pressing Enter on an empty list/quote/callout item outdents (if nested) or exits to paragraph.
+		if (
+			!nextType &&
+			len === 0 &&
+			(CONTINUING_LIST_TYPES.has(blk.type) || blk.type === 'quote' || blk.type === 'callout')
+		) {
+			const parent = tx.doc.parentOf(at.block);
+			if (parent && !isStructuralContainer(editor, parent)) {
+				const parentPos = tx.doc.positionOf(parent);
+				if (parentPos) {
+					tx.move([at.block], parentPos.parent, parentPos.index + 1);
+					tx.select(caret(at.block, 0));
+					return true;
+				}
+			}
+			tx.patch(at.block, {
+				type: editor.defaultBlockType,
+				data: blk.type === 'todo' ? { checked: undefined } : undefined
+			});
+			tx.select(caret(at.block, 0));
+			return true;
+		}
+
 		const type =
-			nextType ?? (at.offset === tx.doc.lengthOf(at.block) ? editor.defaultBlockType : blk.type);
+			nextType ??
+			(CONTINUING_LIST_TYPES.has(blk.type)
+				? blk.type
+				: at.offset === len
+					? editor.defaultBlockType
+					: blk.type);
 		const newId = tx.split(at.block, at.offset, type);
+		if (type === 'todo') {
+			tx.patch(newId, { data: { checked: false } });
+		}
 		tx.select(caret(newId, 0));
 		return true;
 	});
@@ -204,19 +263,70 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 			return true;
 		});
 	}
-	// At start of block: reset non-paragraph to paragraph, or merge into previous block
+	// At start of block: guard islands/voids, outdent nested items, reset non-paragraph, or merge safely
 	editor.backend.stopCapturing();
 	return !!editor.transact((tx) => {
 		const blk = tx.doc.block(p.block);
 		if (!blk) return false;
+		const role = editor.roleOf(blk.type);
+
+		// Never turn a void block (e.g. image caption) into a paragraph or merge it on Backspace at 0.
+		if (role?.void) return false;
+
+		// Island blocks (e.g. tableCell, code): tableCell never merges/converts; empty code resets to paragraph.
+		if (role?.island) {
+			if (blk.type === 'code' && tx.doc.lengthOf(p.block) === 0) {
+				tx.patch(p.block, { type: editor.defaultBlockType, data: { language: undefined } });
+				tx.select(caret(p.block, 0));
+				return true;
+			}
+			return false;
+		}
+
+		// Outdent a nested block (non-container parent) before converting or merging.
+		const parent = tx.doc.parentOf(p.block);
+		if (parent && !isStructuralContainer(editor, parent) && blk.type !== editor.defaultBlockType) {
+			const parentPos = tx.doc.positionOf(parent);
+			if (parentPos) {
+				tx.move([p.block], parentPos.parent, parentPos.index + 1);
+				tx.select(caret(p.block, 0));
+				return true;
+			}
+		}
+
 		if (blk.type !== editor.defaultBlockType) {
-			tx.patch(p.block, { type: editor.defaultBlockType });
+			tx.patch(p.block, {
+				type: editor.defaultBlockType,
+				data:
+					blk.type === 'todo'
+						? { checked: undefined }
+						: blk.type === 'heading'
+							? { level: undefined }
+							: undefined
+			});
 			return true;
 		}
-		const idx = tx.doc.indexOf(p.block);
-		if (idx <= 0) return false;
-		const prevId = tx.doc.order()[idx - 1]!;
-		if (editor.roleOf(tx.doc.block(prevId)?.type ?? '')?.void) {
+
+		// Find previous non-container block in document order
+		const ord = tx.doc.order();
+		let prevIdx = tx.doc.indexOf(p.block) - 1;
+		while (prevIdx >= 0 && editor.roleOf(tx.doc.block(ord[prevIdx]!)?.type ?? '')?.container) {
+			prevIdx--;
+		}
+		if (prevIdx < 0) return false;
+		const prevId = ord[prevIdx]!;
+		const prevBlk = tx.doc.block(prevId);
+		if (!prevBlk) return false;
+
+		// Never merge across structural container boundaries (columns / tables) or into an island (tableCell/code).
+		const myContainer = isStructuralContainer(editor, parent) ? parent : null;
+		const prevParent = tx.doc.parentOf(prevId);
+		const prevContainer = isStructuralContainer(editor, prevParent) ? prevParent : null;
+		if (myContainer !== prevContainer || editor.roleOf(prevBlk.type)?.island) {
+			return false;
+		}
+
+		if (editor.roleOf(prevBlk.type)?.void) {
 			tx.remove([prevId], false);
 			return true;
 		}
@@ -255,11 +365,26 @@ export const deleteForward = (editor: Editor, unit: 'char' | 'word' = 'char'): b
 		});
 	}
 	return !!editor.transact((tx) => {
+		const blk = tx.doc.block(p.block);
+		if (!blk) return false;
+		const role = editor.roleOf(blk.type);
+		if (role?.island || role?.void) return false;
+
 		const ord = tx.doc.order();
 		const idx = tx.doc.indexOf(p.block);
 		if (idx < 0 || idx + 1 >= ord.length) return false;
 		const nextId = ord[idx + 1]!;
-		if (editor.roleOf(tx.doc.block(nextId)?.type ?? '')?.void) {
+		const nextBlk = tx.doc.block(nextId);
+		if (!nextBlk) return false;
+		const nextRole = editor.roleOf(nextBlk.type);
+		// Never merge a container (table, columns) or island (tableCell, code) or cross-column sibling.
+		const myParent = tx.doc.parentOf(p.block);
+		const nextParent = tx.doc.parentOf(nextId);
+		const myContainer = isStructuralContainer(editor, myParent) ? myParent : null;
+		const nextContainer = isStructuralContainer(editor, nextParent) ? nextParent : null;
+		if (nextRole?.container || nextRole?.island || myContainer !== nextContainer) return false;
+
+		if (nextRole?.void) {
 			tx.remove([nextId], false);
 			return true;
 		}

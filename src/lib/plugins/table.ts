@@ -1,5 +1,6 @@
+import { insertText } from '../commands/text.js';
 import { nextId } from '../core/local.js';
-import { caret } from '../core/selection.js';
+import { caret, isCollapsed } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
 
 type CellSpec = BlockSpec & { readonly id: BlockId };
@@ -27,7 +28,16 @@ const insertionPosition = (editor: Editor, tx: Tx): { parent: BlockId | null; in
 
 const findActiveCellContext = (
 	editor: Editor
-): { tableId: BlockId; cellId: BlockId; cells: BlockId[]; index: number } | null => {
+): {
+	tableId: BlockId;
+	rowId: BlockId;
+	cellId: BlockId;
+	rows: readonly BlockId[];
+	rowIndex: number;
+	colIndex: number;
+	cells: BlockId[];
+	index: number;
+} | null => {
 	const sel = editor.selection;
 	if (sel?.kind !== 'range') return null;
 
@@ -48,12 +58,15 @@ const findActiveCellContext = (
 	const tableId = editor.doc.parentOf(rowId);
 	if (!tableId || editor.doc.block(tableId)?.type !== 'table') return null;
 
+	const rows = editor.doc.children(tableId);
+	const rowIndex = rows.indexOf(rowId);
+	const colIndex = editor.doc.children(rowId).indexOf(cellId);
 	const cells: BlockId[] = [];
-	for (const rId of editor.doc.children(tableId)) {
+	for (const rId of rows) {
 		cells.push(...editor.doc.children(rId));
 	}
 	const index = cells.indexOf(cellId);
-	return index >= 0 ? { tableId, cellId, cells, index } : null;
+	return index >= 0 ? { tableId, rowId, cellId, rows, rowIndex, colIndex, cells, index } : null;
 };
 
 /** Insert a `rows × cols` table after the current selection and place the caret in the first cell. */
@@ -186,6 +199,80 @@ export const tablePlugin = (): Plugin => () => ({
 		}
 	},
 	keymap: {
+		enter: (ed) => {
+			if (!findActiveCellContext(ed)) return false;
+			return insertText(ed, '\n');
+		},
+		'mod+enter': (ed) => {
+			const ctx = findActiveCellContext(ed);
+			if (!ctx) return false;
+			return !!ed.transact((tx) => {
+				const pos = tx.doc.positionOf(ctx.tableId);
+				if (!pos) return false;
+				const [newId] = tx.insert(pos.parent, pos.index + 1, [{ type: ed.defaultBlockType }]);
+				if (newId) tx.select(caret(newId, 0));
+				return true;
+			});
+		},
+		backspace: (ed) => {
+			const ctx = findActiveCellContext(ed);
+			const sel = ed.selection;
+			if (!ctx || sel?.kind !== 'range' || !isCollapsed(sel) || sel.anchor.offset !== 0) {
+				return false;
+			}
+			// Never destroy or merge a tableCell on Backspace at offset 0.
+			return true;
+		},
+		delete: (ed) => {
+			const ctx = findActiveCellContext(ed);
+			const sel = ed.selection;
+			if (
+				!ctx ||
+				sel?.kind !== 'range' ||
+				!isCollapsed(sel) ||
+				sel.anchor.offset < ed.doc.lengthOf(ctx.cellId)
+			) {
+				return false;
+			}
+			// Never merge the next tableCell into the current one on Delete at end.
+			return true;
+		},
+		arrowup: (ed) => {
+			const ctx = findActiveCellContext(ed);
+			const sel = ed.selection;
+			if (!ctx || sel?.kind !== 'range' || !isCollapsed(sel)) return false;
+			const text = ed.doc.textOf(ctx.cellId);
+			// Only leave cell upward if caret is on the first line of the cell.
+			if (text.lastIndexOf('\n', sel.anchor.offset - 1) >= 0) return false;
+			if (ctx.rowIndex > 0) {
+				const prevRow = ctx.rows[ctx.rowIndex - 1]!;
+				const prevCells = ed.doc.children(prevRow);
+				const target = prevCells[Math.min(ctx.colIndex, prevCells.length - 1)];
+				if (target) {
+					ed.setSelection(caret(target, ed.doc.lengthOf(target)));
+					return true;
+				}
+			}
+			return false;
+		},
+		arrowdown: (ed) => {
+			const ctx = findActiveCellContext(ed);
+			const sel = ed.selection;
+			if (!ctx || sel?.kind !== 'range' || !isCollapsed(sel)) return false;
+			const text = ed.doc.textOf(ctx.cellId);
+			// Only leave cell downward if caret is on the last line of the cell.
+			if (text.indexOf('\n', sel.anchor.offset) >= 0) return false;
+			if (ctx.rowIndex + 1 < ctx.rows.length) {
+				const nextRow = ctx.rows[ctx.rowIndex + 1]!;
+				const nextCells = ed.doc.children(nextRow);
+				const target = nextCells[Math.min(ctx.colIndex, nextCells.length - 1)];
+				if (target) {
+					ed.setSelection(caret(target, 0));
+					return true;
+				}
+			}
+			return false;
+		},
 		tab: (ed) => {
 			const ctx = findActiveCellContext(ed);
 			if (!ctx) return false;

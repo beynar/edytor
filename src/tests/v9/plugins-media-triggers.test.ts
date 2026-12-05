@@ -204,7 +204,7 @@ describe.each(backends)(
 
 				// Todo checkbox rendering + toggleTodo + DOM click
 				const checkbox = host.querySelector<HTMLInputElement>(
-					'[data-v9-block="td1"] input.v9-todo-checkbox'
+					'[data-edytor-block="td1"] input.v9-todo-checkbox'
 				)!;
 				expect(checkbox).toBeTruthy();
 				expect(checkbox.checked).toBe(false);
@@ -216,9 +216,9 @@ describe.each(backends)(
 				expect(toggleTodo(editor, 'p1')).toBe(false);
 
 				// Toggle open/close + childrenSlot visibility
-				const toggleEl = host.querySelector<HTMLElement>('[data-v9-block="tg1"]')!;
+				const toggleEl = host.querySelector<HTMLElement>('[data-edytor-block="tg1"]')!;
 				const toggleBtn = toggleEl.querySelector<HTMLButtonElement>('button.v9-toggle-btn')!;
-				const toggleChildren = toggleEl.querySelector<HTMLElement>('[data-v9-children]')!;
+				const toggleChildren = toggleEl.querySelector<HTMLElement>('[data-edytor-children]')!;
 				expect(toggleChildren.hidden).toBe(true);
 				expect(toggleOpen(editor, 'tg1')).toBe(true);
 				expect(editor.doc.block('tg1')?.data.open).toBe(true);
@@ -228,7 +228,7 @@ describe.each(backends)(
 				expect(toggleChildren.hidden).toBe(true);
 
 				// Callout icon and tone
-				const calloutEl = host.querySelector<HTMLElement>('[data-v9-block="co1"]')!;
+				const calloutEl = host.querySelector<HTMLElement>('[data-edytor-block="co1"]')!;
 				expect(calloutEl.getAttribute('data-tone')).toBe('info');
 				expect(calloutEl.querySelector('.v9-callout-icon')?.textContent).toBe('🚀');
 
@@ -236,15 +236,15 @@ describe.each(backends)(
 				expect(setBlockColor(editor, 'p1', 'color', 'blue')).toBe(true);
 				expect(setBlockColor(editor, 'p1', 'background', 'yellow')).toBe(true);
 				expect(editor.doc.block('p1')?.data).toMatchObject({ color: 'blue', background: 'yellow' });
-				const p1Content = host.querySelector('[data-v9-block="p1"] [data-v9-content]')!;
-				expect(p1Content.getAttribute('data-v9-color')).toBe('blue');
-				expect(p1Content.getAttribute('data-v9-background')).toBe('yellow');
+				const p1Content = host.querySelector('[data-edytor-block="p1"] [data-edytor-content]')!;
+				expect(p1Content.getAttribute('data-edytor-color')).toBe('blue');
+				expect(p1Content.getAttribute('data-edytor-background')).toBe('yellow');
 
 				expect(setBlockColor(editor, 'p1', 'color', 'red; background:url(x)')).toBe(false);
 				expect(setBlockColor(editor, 'dv1', 'color', 'red')).toBe(false);
 				expect(setBlockColor(editor, 'p1', 'color', null)).toBe(true);
 				expect(editor.doc.block('p1')?.data.color).toBeUndefined();
-				expect(p1Content.getAttribute('data-v9-color')).toBeNull();
+				expect(p1Content.getAttribute('data-edytor-color')).toBeNull();
 
 				// Marks: safe link vs unsafe link + textColor / backgroundColor / highlight
 				editor.setSelection(rangeSelection({ block: 'p1', offset: 0 }, { block: 'p1', offset: 5 }));
@@ -252,21 +252,21 @@ describe.each(backends)(
 				setMark(editor, 'textColor', '#112233');
 				setMark(editor, 'backgroundColor', 'yellow');
 				setMark(editor, 'highlight', '#ffe066');
-				const safeAnchor = host.querySelector<HTMLAnchorElement>('[data-v9-block="p1"] a')!;
+				const safeAnchor = host.querySelector<HTMLAnchorElement>('[data-edytor-block="p1"] a')!;
 				expect(safeAnchor.getAttribute('href')).toBe('https://edytor.dev');
-				expect(host.querySelector('[data-v9-mark="textColor"]')?.getAttribute('style')).toBe(
+				expect(host.querySelector('[data-edytor-mark="textColor"]')?.getAttribute('style')).toBe(
 					'color:#112233'
 				);
-				expect(host.querySelector('[data-v9-mark="backgroundColor"]')?.getAttribute('style')).toBe(
-					'background-color:yellow'
-				);
-				expect(host.querySelector('[data-v9-mark="highlight"]')?.getAttribute('style')).toBe(
+				expect(
+					host.querySelector('[data-edytor-mark="backgroundColor"]')?.getAttribute('style')
+				).toBe('background-color:yellow');
+				expect(host.querySelector('[data-edytor-mark="highlight"]')?.getAttribute('style')).toBe(
 					'background:#ffe066'
 				);
 
 				// Malicious link is stripped on render
 				setMark(editor, 'link', 'javascript:alert(1)');
-				const strippedAnchor = host.querySelector<HTMLAnchorElement>('[data-v9-block="p1"] a')!;
+				const strippedAnchor = host.querySelector<HTMLAnchorElement>('[data-edytor-block="p1"] a')!;
 				expect(strippedAnchor.getAttribute('href')).toBeNull();
 
 				// Keymap: mod+b, mod+i, mod+u, mod+e, mod+shift+s, mod+alt+1/2/3/0
@@ -339,18 +339,18 @@ describe.each(backends)(
 				expect(imgId).toBeTruthy();
 				expect(editor.roleOf('image')).toEqual({ void: true });
 
-				const imgEl = host.querySelector<HTMLImageElement>(`[data-v9-block="${imgId}"] img`)!;
+				const imgEl = host.querySelector<HTMLImageElement>(`[data-edytor-block="${imgId}"] img`)!;
 				expect(imgEl.src).toBe('https://cdn.example.com/hero.png');
 				expect(imgEl.alt).toBe('Hero');
 				expect(imgEl.style.width).toBe('320px');
-				expect(host.querySelector(`[data-v9-block="${imgId}"] figcaption`)?.textContent).toBe(
+				expect(host.querySelector(`[data-edytor-block="${imgId}"] figcaption`)?.textContent).toBe(
 					'Cover'
 				);
 
 				expect(setImageWidth(editor, imgId, 480)).toBe(true);
 				expect(editor.doc.block(imgId)?.data.width).toBe(480);
 				expect(
-					host.querySelector<HTMLImageElement>(`[data-v9-block="${imgId}"] img`)?.style.width
+					host.querySelector<HTMLImageElement>(`[data-edytor-block="${imgId}"] img`)?.style.width
 				).toBe('480px');
 				expect(setImageWidth(editor, imgId, null)).toBe(true);
 				expect(editor.doc.block(imgId)?.data.width).toBeUndefined();
@@ -361,7 +361,7 @@ describe.each(backends)(
 					return id!;
 				})!;
 				const fileInput = host.querySelector<HTMLInputElement>(
-					`[data-v9-block="${emptyImgId}"] input.v9-upload-input`
+					`[data-edytor-block="${emptyImgId}"] input.v9-upload-input`
 				)!;
 				expect(fileInput).toBeTruthy();
 				const fakeFile = new File(['png'], 'diagram.png', { type: 'image/png' });
@@ -376,27 +376,29 @@ describe.each(backends)(
 
 				// Video, audio, file, embed, bookmark, page
 				const vidId = insertVideo(editor, { src: 'https://cdn.example.com/demo.mp4' })!;
-				expect(host.querySelector(`[data-v9-block="${vidId}"] video`)?.getAttribute('src')).toBe(
-					'https://cdn.example.com/demo.mp4'
-				);
+				expect(
+					host.querySelector(`[data-edytor-block="${vidId}"] video`)?.getAttribute('src')
+				).toBe('https://cdn.example.com/demo.mp4');
 				expect(insertVideo(editor, { src: 'data:video/mp4;base64,AA' })).toBeUndefined();
 
 				const audId = insertAudio(editor, { src: 'https://cdn.example.com/pod.mp3' })!;
-				expect(host.querySelector(`[data-v9-block="${audId}"] audio`)?.getAttribute('src')).toBe(
-					'https://cdn.example.com/pod.mp3'
-				);
+				expect(
+					host.querySelector(`[data-edytor-block="${audId}"] audio`)?.getAttribute('src')
+				).toBe('https://cdn.example.com/pod.mp3');
 
 				const fileId = insertFile(editor, {
 					src: 'https://cdn.example.com/spec.pdf',
 					name: 'Spec PDF'
 				})!;
-				const fileLink = host.querySelector<HTMLAnchorElement>(`[data-v9-block="${fileId}"] a`)!;
+				const fileLink = host.querySelector<HTMLAnchorElement>(
+					`[data-edytor-block="${fileId}"] a`
+				)!;
 				expect(fileLink.textContent).toBe('Spec PDF');
 				expect(fileLink.getAttribute('href')).toBe('https://cdn.example.com/spec.pdf');
 
 				const embedId = insertEmbed(editor, 'https://youtu.be/dQw4w9WgXcQ')!;
 				const iframe = host.querySelector<HTMLIFrameElement>(
-					`[data-v9-block="${embedId}"] iframe`
+					`[data-edytor-block="${embedId}"] iframe`
 				)!;
 				expect(iframe.src).toBe('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ');
 				expect(iframe.getAttribute('sandbox')).toBe(EMBED_SANDBOX);
@@ -408,14 +410,14 @@ describe.each(backends)(
 					title: 'Edytor',
 					description: 'Editor engine'
 				})!;
-				expect(host.querySelector(`[data-v9-block="${bmId}"] a`)?.getAttribute('href')).toBe(
+				expect(host.querySelector(`[data-edytor-block="${bmId}"] a`)?.getAttribute('href')).toBe(
 					'https://edytor.dev'
 				);
 				expect(insertBookmark(editor, { url: 'javascript:alert(1)' })).toBeUndefined();
 
 				const pageId = insertPage(editor, { title: 'Roadmap', icon: '🗺️' })!;
 				const pageBtn = host.querySelector<HTMLButtonElement>(
-					`[data-v9-block="${pageId}"] button`
+					`[data-edytor-block="${pageId}"] button`
 				)!;
 				expect(pageBtn.textContent).toBe('🗺️ Roadmap');
 				pageBtn.click();
@@ -467,16 +469,16 @@ describe.each(backends)(
 				editor.setSelection(caret('p1', 7));
 				expect(insertInlineEquation(editor, 'E = mc^2')).toBe(true);
 				expect(editor.doc.textOf('p1')).toBe('Energy \uFFFC');
-				const inlineCode = host.querySelector('[data-v9-atom-type="equation"] code.v9-tex')!;
+				const inlineCode = host.querySelector('[data-edytor-atom-type="equation"] code.v9-tex')!;
 				expect(inlineCode.textContent).toBe('E = mc^2');
 
 				const eqId = insertEquation(editor, '\\int_0^1 x^2 dx')!;
 				expect(editor.roleOf('equation')).toEqual({ void: true });
-				const blockCode = host.querySelector(`[data-v9-block="${eqId}"] code.v9-tex`)!;
+				const blockCode = host.querySelector(`[data-edytor-block="${eqId}"] code.v9-tex`)!;
 				expect(blockCode.textContent).toBe('\\int_0^1 x^2 dx');
 
 				expect(setEquationTex(editor, eqId, 'a^2 + b^2 = c^2')).toBe(true);
-				expect(host.querySelector(`[data-v9-block="${eqId}"] code.v9-tex`)?.textContent).toBe(
+				expect(host.querySelector(`[data-edytor-block="${eqId}"] code.v9-tex`)?.textContent).toBe(
 					'a^2 + b^2 = c^2'
 				);
 				expect(setEquationTex(editor, 'p1', 'x')).toBe(false);
@@ -505,11 +507,11 @@ describe.each(backends)(
 				insertInlineEquation(katexEd, '\\pi');
 				const kEqId = insertEquation(katexEd, '\\sum_{i=1}^n i')!;
 
-				const inlineKatex = kHost.querySelector('[data-v9-atom-type="equation"] .katex')!;
+				const inlineKatex = kHost.querySelector('[data-edytor-atom-type="equation"] .katex')!;
 				expect(inlineKatex.getAttribute('data-display')).toBe('false');
 				expect(inlineKatex.textContent).toBe('\\pi');
 
-				const blockKatex = kHost.querySelector(`[data-v9-block="${kEqId}"] .katex`)!;
+				const blockKatex = kHost.querySelector(`[data-edytor-block="${kEqId}"] .katex`)!;
 				expect(blockKatex.getAttribute('data-display')).toBe('true');
 				expect(blockKatex.textContent).toBe('\\sum_{i=1}^n i');
 
@@ -565,7 +567,7 @@ describe.each(backends)(
 
 				expect(ctrl.open).toBe(false);
 				expect(editor.doc.textOf('p1')).toBe('email@ \uFFFC');
-				const atomEl = host.querySelector('[data-v9-atom-type="mention"]')!;
+				const atomEl = host.querySelector('[data-edytor-atom-type="mention"]')!;
 				expect(atomEl.getAttribute('data-mention-id')).toBe('u2');
 				expect(atomEl.textContent).toBe('@Alex');
 
@@ -617,7 +619,7 @@ describe.each(backends)(
 				expect(ctrl.open).toBe(false);
 				expect(editor.doc.textOf('p1')).toBe('See \uFFFC');
 
-				const atomEl = host.querySelector<HTMLElement>('[data-v9-atom-type="pageLink"]')!;
+				const atomEl = host.querySelector<HTMLElement>('[data-edytor-atom-type="pageLink"]')!;
 				expect(atomEl.getAttribute('data-page-id')).toBe('pg2');
 				expect(atomEl.textContent).toBe('🗺️ Roadmap');
 				atomEl.click();

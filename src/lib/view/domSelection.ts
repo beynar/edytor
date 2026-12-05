@@ -1,10 +1,10 @@
 import type { BlockId, Point, Selection } from '../core/types.js';
 
-export const BLOCK_ATTR = 'data-v9-block';
-export const CONTENT_ATTR = 'data-v9-content';
-export const ATOM_ATTR = 'data-v9-atom';
+export const BLOCK_ATTR = 'data-edytor-block';
+export const CONTENT_ATTR = 'data-edytor-content';
+export const ATOM_ATTR = 'data-edytor-atom';
 
-/** Walk all editable leaves (Text nodes and [data-v9-atom] elements) inside a block's content element. */
+/** Walk all editable leaves (Text nodes and [data-edytor-atom] elements) inside a block's content element. */
 const walkLeaves = (
 	root: HTMLElement,
 	visit: (leaf: Text | HTMLElement, start: number, len: number) => boolean | void

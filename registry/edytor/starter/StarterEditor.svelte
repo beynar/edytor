@@ -198,7 +198,7 @@
 		if (!editor) return;
 		const first = editor.doc.order()[0];
 		if (first) editor.setSelection(caret(first, 0));
-		root?.querySelector<HTMLElement>('[data-v9-editor]')?.focus();
+		root?.querySelector<HTMLElement>('[data-edytor]')?.focus();
 	};
 
 	// ── Optional suggestions controller (review bar) ───────────────────────

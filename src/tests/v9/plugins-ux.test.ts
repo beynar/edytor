@@ -112,7 +112,7 @@ describe('v9 overlay layer', () => {
 		const findA = ov1.layer('find');
 		const findB = ov1.layer('find');
 		expect(findA).toBe(findB);
-		expect(findA.getAttribute('data-v9-overlay-layer')).toBe('find');
+		expect(findA.getAttribute('data-edytor-overlay-layer')).toBe('find');
 
 		expect(ov1.rectRelative(rect(70, 130, 80, 20))).toEqual({
 			left: 20,
@@ -125,7 +125,7 @@ describe('v9 overlay layer', () => {
 		const ov2 = createOverlay(host);
 		expect(ov2.root).toBe(ov1.root);
 		const dndLayer = ov2.layer('dnd');
-		expect(ov2.root.querySelectorAll('[data-v9-overlay-layer]')).toHaveLength(2);
+		expect(ov2.root.querySelectorAll('[data-edytor-overlay-layer]')).toHaveLength(2);
 
 		// Destroying ov1 removes only its own layer while keeping root alive for ov2
 		ov1.destroy();
@@ -139,7 +139,7 @@ describe('v9 overlay layer', () => {
 		expect(ov2.root.isConnected).toBe(false);
 	});
 
-	test('mounts as a sibling after [data-v9-editor] hosts so the renderer never clears it', () => {
+	test('mounts as a sibling after [data-edytor] hosts so the renderer never clears it', () => {
 		const wrapper = document.createElement('div');
 		const host = document.createElement('div');
 		wrapper.appendChild(host);
@@ -258,11 +258,13 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			expect(states.at(-1)).toBe(4);
 
 			// Overlay highlight layer renders all 4 matches with active marker on index 0
-			const findLayer = wrapper.querySelector('[data-v9-overlay-layer="find"]')!;
-			expect(findLayer.querySelectorAll('[data-v9-find-match]')).toHaveLength(4);
-			expect(findLayer.querySelectorAll('[data-v9-find-active="true"]')).toHaveLength(1);
+			const findLayer = wrapper.querySelector('[data-edytor-overlay-layer="find"]')!;
+			expect(findLayer.querySelectorAll('[data-edytor-find-match]')).toHaveLength(4);
+			expect(findLayer.querySelectorAll('[data-edytor-find-active="true"]')).toHaveLength(1);
 			expect(
-				findLayer.querySelector('[data-v9-find-active="true"]')?.getAttribute('data-v9-find-index')
+				findLayer
+					.querySelector('[data-edytor-find-active="true"]')
+					?.getAttribute('data-edytor-find-index')
 			).toBe('0');
 
 			// next() advances and selects match 1 ("FOO" in p1)
@@ -272,7 +274,9 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 				rangeSelection({ block: 'p1', offset: 4 }, { block: 'p1', offset: 7 })
 			);
 			expect(
-				findLayer.querySelector('[data-v9-find-active="true"]')?.getAttribute('data-v9-find-index')
+				findLayer
+					.querySelector('[data-edytor-find-active="true"]')
+					?.getAttribute('data-edytor-find-index')
 			).toBe('1');
 
 			// prev() wraps cleanly back to 0 -> 3
@@ -315,7 +319,7 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			const esc = dispatchKey(host, 'Escape');
 			expect(esc.defaultPrevented).toBe(true);
 			expect(ctrl.state().open).toBe(false);
-			expect(findLayer.querySelectorAll('[data-v9-find-match]')).toHaveLength(0);
+			expect(findLayer.querySelectorAll('[data-edytor-find-match]')).toHaveLength(0);
 
 			unmountHighlights();
 			offSub();
@@ -379,10 +383,10 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			ctrl.subscribe((list) => notifications.push(list.length));
 
 			// Rendered TOC block has live links
-			const tocBlock = host.querySelector('[data-v9-block="toc1"]') as HTMLElement;
+			const tocBlock = host.querySelector('[data-edytor-block="toc1"]') as HTMLElement;
 			expect(tocBlock.contentEditable).toBe('false');
 			expect(
-				[...tocBlock.querySelectorAll('[data-v9-toc-link]')].map((el) => el.textContent)
+				[...tocBlock.querySelectorAll('[data-edytor-toc-link]')].map((el) => el.textContent)
 			).toEqual(['Intro', 'Details']);
 
 			// Unrelated paragraph edit does NOT trigger TOC subscriber
@@ -395,22 +399,24 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			insertText(editor, 'duction');
 			expect(ctrl.entries()[0]?.text).toBe('Introduction');
 			expect(notifications).toHaveLength(1);
-			expect(tocBlock.querySelector('[data-v9-toc-link="h1"]')?.textContent).toBe('Introduction');
+			expect(tocBlock.querySelector('[data-edytor-toc-link="h1"]')?.textContent).toBe(
+				'Introduction'
+			);
 
 			// Changing heading level updates entry
 			setBlockData(editor, 'h2', { level: 3 });
 			expect(ctrl.entries()[1]?.level).toBe(3);
-			expect(tocBlock.querySelector('[data-v9-toc-link="h2"]')?.getAttribute('data-level')).toBe(
-				'3'
-			);
+			expect(
+				tocBlock.querySelector('[data-edytor-toc-link="h2"]')?.getAttribute('data-level')
+			).toBe('3');
 
 			// Turning paragraph into heading adds it in display order
 			editor.transact((tx) => tx.patch('p1', { type: 'heading', data: { level: 2 } }));
 			expect(ctrl.entries().map((e) => e.id)).toEqual(['h1', 'p1', 'h2']);
-			expect(tocBlock.querySelectorAll('[data-v9-toc-link]')).toHaveLength(3);
+			expect(tocBlock.querySelectorAll('[data-edytor-toc-link]')).toHaveLength(3);
 
 			// Clicking a TOC link jumps selection to that heading (not selecting the void toc block)
-			const h2Link = tocBlock.querySelector('[data-v9-toc-link="h2"]') as HTMLAnchorElement;
+			const h2Link = tocBlock.querySelector('[data-edytor-toc-link="h2"]') as HTMLAnchorElement;
 			h2Link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
 			h2Link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
 			expect(editor.selection).toEqual(caret('h2', 0));
@@ -421,7 +427,7 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 	});
 
 	describe('attachMarquee', () => {
-		test('rubber-band drag from outside block text draws [data-v9-marquee] and selects intersecting blocks', () => {
+		test('rubber-band drag from outside block text draws [data-edytor-marquee] and selects intersecting blocks', () => {
 			const container = document.createElement('div');
 			const host = document.createElement('div');
 			container.appendChild(host);
@@ -449,13 +455,13 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			});
 
 			mockRect(host, rect(20, 0, 400, 200));
-			mockRect(host.querySelector('[data-v9-block="b1"]')!, rect(20, 10, 300, 30));
-			mockRect(host.querySelector('[data-v9-block="b2"]')!, rect(20, 50, 300, 30));
-			mockRect(host.querySelector('[data-v9-block="b3"]')!, rect(20, 90, 300, 30));
-			mockRect(host.querySelector('[data-v9-block="b4"]')!, rect(20, 130, 300, 30));
+			mockRect(host.querySelector('[data-edytor-block="b1"]')!, rect(20, 10, 300, 30));
+			mockRect(host.querySelector('[data-edytor-block="b2"]')!, rect(20, 50, 300, 30));
+			mockRect(host.querySelector('[data-edytor-block="b3"]')!, rect(20, 90, 300, 30));
+			mockRect(host.querySelector('[data-edytor-block="b4"]')!, rect(20, 130, 300, 30));
 
 			// Drag starting inside block text does NOT trigger marquee
-			const b1Content = host.querySelector('[data-v9-block="b1"] [data-v9-content]')!;
+			const b1Content = host.querySelector('[data-edytor-block="b1"] [data-edytor-content]')!;
 			b1Content.dispatchEvent(
 				new MouseEvent('pointerdown', {
 					bubbles: true,
@@ -473,7 +479,7 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 					clientY: 100
 				})
 			);
-			expect(container.querySelector('[data-v9-marquee]')).toBeNull();
+			expect(container.querySelector('[data-edytor-marquee]')).toBeNull();
 			document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
 
 			// Drag starting on container margin across b2 & b3 selects them via blocksSelection
@@ -495,13 +501,13 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 				})
 			);
 
-			const box = container.querySelector('[data-v9-marquee]') as HTMLElement;
+			const box = container.querySelector('[data-edytor-marquee]') as HTMLElement;
 			expect(box).toBeTruthy();
 			expect(editor.selection).toEqual(blocksSelection(['b2', 'b3']));
 
 			// Dragging upward from bottom-right to top-left across b1..b3 works identically
 			document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
-			expect(container.querySelector('[data-v9-marquee]')).toBeNull();
+			expect(container.querySelector('[data-edytor-marquee]')).toBeNull();
 			expect(editor.selection).toEqual(blocksSelection(['b2', 'b3']));
 
 			// Trailing click after drag does not wipe out selection
@@ -511,7 +517,7 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 	});
 
 	describe('attachBlockDnd & dndPlugin', () => {
-		test('native HTML5 drag-and-drop computes before/after/inside targets, renders [data-v9-drop-line], and commits moveBlocks', () => {
+		test('native HTML5 drag-and-drop computes before/after/inside targets, renders [data-edytor-drop-line], and commits moveBlocks', () => {
 			const wrapper = document.createElement('div');
 			const host = document.createElement('div');
 			wrapper.appendChild(host);
@@ -538,10 +544,10 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 				editor.destroy();
 			});
 
-			const el1 = host.querySelector('[data-v9-block="b1"]') as HTMLElement;
-			const el2 = host.querySelector('[data-v9-block="b2"]') as HTMLElement;
-			const el3 = host.querySelector('[data-v9-block="b3"]') as HTMLElement;
-			const elD = host.querySelector('[data-v9-block="d1"]') as HTMLElement;
+			const el1 = host.querySelector('[data-edytor-block="b1"]') as HTMLElement;
+			const el2 = host.querySelector('[data-edytor-block="b2"]') as HTMLElement;
+			const el3 = host.querySelector('[data-edytor-block="b3"]') as HTMLElement;
+			const elD = host.querySelector('[data-edytor-block="d1"]') as HTMLElement;
 
 			mockRect(host, rect(0, 0, 400, 200));
 			mockRect(el1, rect(0, 0, 400, 40));
@@ -551,23 +557,23 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 
 			// 1. Drag b1 via drag handle to AFTER b3 (clientY = 115 -> bottom 25% of b3)
 			const handle = document.createElement('span');
-			handle.setAttribute('data-v9-drag-handle', 'b1');
+			handle.setAttribute('data-edytor-drag-handle', 'b1');
 			el1.appendChild(handle);
 
 			const dt = makeDataTransfer();
 			handle.dispatchEvent(makeDragEvent('dragstart', { dataTransfer: dt }));
-			expect(el1.getAttribute('data-v9-dragging')).toBe('true');
+			expect(el1.getAttribute('data-edytor-dragging')).toBe('true');
 
 			const overAfter = makeDragEvent('dragover', { clientY: 115, dataTransfer: dt });
 			el3.dispatchEvent(overAfter);
 			expect(overAfter.defaultPrevented).toBe(true);
-			const line = wrapper.querySelector('[data-v9-drop-line]') as HTMLElement;
+			const line = wrapper.querySelector('[data-edytor-drop-line]') as HTMLElement;
 			expect(line).toBeTruthy();
-			expect(line.getAttribute('data-v9-drop-line')).toBe('after');
-			expect(line.getAttribute('data-v9-drop-target')).toBe('b3');
+			expect(line.getAttribute('data-edytor-drop-line')).toBe('after');
+			expect(line.getAttribute('data-edytor-drop-target')).toBe('b3');
 
 			el3.dispatchEvent(makeDragEvent('drop', { clientY: 115, dataTransfer: dt }));
-			expect(wrapper.querySelector('[data-v9-drop-line]')).toBeNull();
+			expect(wrapper.querySelector('[data-edytor-drop-line]')).toBeNull();
 			expect(editor.doc.children(null)).toEqual(['b2', 'b3', 'b1', 'd1']);
 
 			// 2. Drag b1 (draggable block) BEFORE b2 (clientY = 45 -> top 25% of b2)
@@ -575,26 +581,26 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			const dt2 = makeDataTransfer();
 			el1.dispatchEvent(makeDragEvent('dragstart', { dataTransfer: dt2 }));
 			el2.dispatchEvent(makeDragEvent('dragover', { clientY: 45, dataTransfer: dt2 }));
-			expect(wrapper.querySelector('[data-v9-drop-line]')?.getAttribute('data-v9-drop-line')).toBe(
-				'before'
-			);
+			expect(
+				wrapper.querySelector('[data-edytor-drop-line]')?.getAttribute('data-edytor-drop-line')
+			).toBe('before');
 			el2.dispatchEvent(makeDragEvent('drop', { clientY: 45, dataTransfer: dt2 }));
 			expect(editor.doc.children(null)).toEqual(['b1', 'b2', 'b3', 'd1']);
 
 			// 3. Void block only accepts before/after, never inside
 			dnd.startDrag('b1');
 			elD.dispatchEvent(makeDragEvent('dragover', { clientY: 129 })); // midpoint of 120..140
-			expect(wrapper.querySelector('[data-v9-drop-line]')?.getAttribute('data-v9-drop-line')).toBe(
-				'before'
-			);
+			expect(
+				wrapper.querySelector('[data-edytor-drop-line]')?.getAttribute('data-edytor-drop-line')
+			).toBe('before');
 			document.dispatchEvent(makeDragEvent('dragend'));
 
 			// 4. Imperative startDrag + drop INSIDE b2 (clientY = 60 -> middle 50% of 40..80)
 			dnd.startDrag('b3');
 			el2.dispatchEvent(makeDragEvent('dragover', { clientY: 60 }));
-			expect(wrapper.querySelector('[data-v9-drop-line]')?.getAttribute('data-v9-drop-line')).toBe(
-				'inside'
-			);
+			expect(
+				wrapper.querySelector('[data-edytor-drop-line]')?.getAttribute('data-edytor-drop-line')
+			).toBe('inside');
 			el2.dispatchEvent(makeDragEvent('drop', { clientY: 60 }));
 			expect(editor.doc.children(null)).toEqual(['b1', 'b2', 'd1']);
 			expect(editor.doc.children('b2')).toEqual(['b3']);
@@ -604,7 +610,7 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			const cycleOver = makeDragEvent('dragover', { clientY: 100 });
 			el3.dispatchEvent(cycleOver);
 			expect(cycleOver.defaultPrevented).toBe(false);
-			expect(wrapper.querySelector('[data-v9-drop-line]')).toBeNull();
+			expect(wrapper.querySelector('[data-edytor-drop-line]')).toBeNull();
 			el3.dispatchEvent(makeDragEvent('drop', { clientY: 100 }));
 			expect(editor.doc.children('b2')).toEqual(['b3']);
 		});

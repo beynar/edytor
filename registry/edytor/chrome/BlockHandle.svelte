@@ -16,7 +16,7 @@
 	/**
 	 * Notion's block handle, wired to v9's headless `BlockHandlesController`:
 	 * the `+` (Alt+click adds above) and the `⋮⋮` grip (HTML5 drag-and-drop via
-	 * `data-v9-drag-handle`, click opens the block menu).
+	 * `data-edytor-drag-handle`, click opens the block menu).
 	 */
 	let {
 		controller,
@@ -54,7 +54,7 @@
 		if (!id || typeof document === 'undefined') return null;
 		const root = host ?? document;
 		const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
-		return root.querySelector(`[data-v9-block="${safeId}"]`) as HTMLElement | null;
+		return root.querySelector(`[data-edytor-block="${safeId}"]`) as HTMLElement | null;
 	});
 
 	const addBlock = (event: MouseEvent) => {
@@ -117,7 +117,7 @@
 			contenteditable="false"
 			data-testid="block-handle"
 			data-block-id={ctrlState.blockId}
-			data-v9-drag-handle={ctrlState.blockId}
+			data-edytor-drag-handle={ctrlState.blockId}
 			{draggable}
 			aria-label={labels.grip(blockLabel)}
 			data-draggable={draggable ? 'true' : undefined}

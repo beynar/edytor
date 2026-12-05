@@ -26,7 +26,7 @@ const isNonZeroRect = (r?: RectLike | null): r is RectLike =>
 	!!r && (r.top !== 0 || r.left !== 0 || r.width !== 0 || r.height !== 0);
 
 const attachRoot = (host: HTMLElement, root: HTMLElement) => {
-	if (host.hasAttribute('data-v9-editor') && host.parentElement) {
+	if (host.hasAttribute('data-edytor') && host.parentElement) {
 		if (root.parentElement !== host.parentElement || root.previousElementSibling !== host) {
 			host.after(root);
 		}
@@ -37,7 +37,7 @@ const attachRoot = (host: HTMLElement, root: HTMLElement) => {
 
 /**
  * Mounts a single `aria-hidden="true"`, `pointer-events: none` overlay layer
- * relative to `host` (as a sibling when `host` is a `[data-v9-editor]` node so
+ * relative to `host` (as a sibling when `host` is a `[data-edytor]` node so
  * the renderer and MutationObserver never touch it, otherwise as a child).
  * Multiple callers on the same `host` safely share one ref-counted root.
  */
@@ -47,7 +47,7 @@ export const createOverlay = (host: HTMLElement): OverlayHandle => {
 	if (!shared) {
 		const root = doc.createElement('div');
 		root.setAttribute('aria-hidden', 'true');
-		root.setAttribute('data-v9-overlay', '');
+		root.setAttribute('data-edytor-overlay', '');
 		root.style.cssText =
 			'position:absolute;top:0;left:0;width:0;height:0;pointer-events:none;z-index:20;overflow:visible;';
 		shared = { root, layers: new Map(), refs: 0 };
@@ -64,7 +64,7 @@ export const createOverlay = (host: HTMLElement): OverlayHandle => {
 		let entry = shared.layers.get(name);
 		if (!entry) {
 			const el = doc.createElement('div');
-			el.setAttribute('data-v9-overlay-layer', name);
+			el.setAttribute('data-edytor-overlay-layer', name);
 			el.style.cssText =
 				'position:absolute;top:0;left:0;width:0;height:0;pointer-events:none;overflow:visible;';
 			shared.root.appendChild(el);

@@ -129,7 +129,7 @@
 		opacity: 0;
 		transition: opacity 150ms ease;
 	}
-	:global([data-v9-type='code']:hover) [data-edytor-code-copy],
+	:global([data-edytor-type='code']:hover) [data-edytor-code-copy],
 	:global([data-edytor-type='code']:hover) [data-edytor-code-copy],
 	[data-edytor-code-copy]:focus-visible {
 		opacity: 1;

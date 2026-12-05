@@ -191,8 +191,8 @@ export const computeDropTarget = (
 
 /**
  * Attaches native HTML5 Drag-and-Drop block reordering onto `host`.
- * Supports `[data-v9-drag-handle]`, draggable `[data-v9-block]` elements,
- * and imperative `startDrag(blockId)`. Renders `[data-v9-drop-line]` on the overlay.
+ * Supports `[data-edytor-drag-handle]`, draggable `[data-edytor-block]` elements,
+ * and imperative `startDrag(blockId)`. Renders `[data-edytor-drop-line]` on the overlay.
  */
 export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandle => {
 	const doc = host.ownerDocument;
@@ -216,7 +216,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 
 	const clearDraggingAttrs = () => {
 		for (const id of draggingIds) {
-			findBlockEl(id)?.removeAttribute('data-v9-dragging');
+			findBlockEl(id)?.removeAttribute('data-edytor-dragging');
 		}
 	};
 
@@ -232,8 +232,8 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			lineEl = doc.createElement('div');
 			layer.appendChild(lineEl);
 		}
-		lineEl.setAttribute('data-v9-drop-line', target.placement);
-		lineEl.setAttribute('data-v9-drop-target', target.blockId);
+		lineEl.setAttribute('data-edytor-drop-line', target.placement);
+		lineEl.setAttribute('data-edytor-drop-target', target.blockId);
 
 		const rel = overlay.rectRelative(target.rect);
 		if (target.placement === 'inside') {
@@ -259,7 +259,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 				: input;
 		draggingIds = normalizeMoveIds(editor.doc, list);
 		for (const id of draggingIds) {
-			findBlockEl(id)?.setAttribute('data-v9-dragging', 'true');
+			findBlockEl(id)?.setAttribute('data-edytor-dragging', 'true');
 		}
 		return draggingIds;
 	};
@@ -268,9 +268,9 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		if (!(target instanceof Node)) return null;
 		const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
 		if (!el) return null;
-		const handle = el.closest('[data-v9-drag-handle]') as HTMLElement | null;
+		const handle = el.closest('[data-edytor-drag-handle]') as HTMLElement | null;
 		if (handle) {
-			const explicit = handle.getAttribute('data-v9-drag-handle');
+			const explicit = handle.getAttribute('data-edytor-drag-handle');
 			if (explicit) return explicit;
 			return handle.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR) ?? null;
 		}

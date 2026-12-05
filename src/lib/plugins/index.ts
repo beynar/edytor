@@ -16,12 +16,7 @@ export {
 	insertTable,
 	tablePlugin
 } from './table.js';
-export {
-	addLayoutColumn,
-	columnsPlugin,
-	dissolveColumns,
-	insertColumns
-} from './columns.js';
+export { addLayoutColumn, columnsPlugin, dissolveColumns, insertColumns } from './columns.js';
 export { codePlugin, setCodeLanguage } from './code.js';
 export {
 	EMBED_ALLOW,

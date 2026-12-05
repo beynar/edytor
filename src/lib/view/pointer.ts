@@ -37,7 +37,7 @@ const isBelowLastBlock = (
 	const t = e.target;
 	if (!(t instanceof Node)) return false;
 	const el = t.nodeType === 1 ? (t as HTMLElement) : t.parentElement;
-	if (el?.closest('[data-v9-empty]')) return true;
+	if (el?.closest('[data-edytor-empty]')) return true;
 	if (el?.closest(`[${BLOCK_ATTR}]`)) return false;
 	if (t !== host && !host.contains(t)) return false;
 	const rect = lastEl?.getBoundingClientRect?.();

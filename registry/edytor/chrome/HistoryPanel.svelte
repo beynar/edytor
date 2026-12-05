@@ -263,8 +263,8 @@
 		const activeDiff = highlight ? diff : null;
 		void previewKey;
 		if (!root) return;
-		for (const el of root.querySelectorAll<HTMLElement>('[data-v9-block]')) {
-			const id = el.getAttribute('data-v9-block');
+		for (const el of root.querySelectorAll<HTMLElement>('[data-edytor-block]')) {
+			const id = el.getAttribute('data-edytor-block');
 			const change = id && activeDiff ? activeDiff.changes.get(id) : undefined;
 			if (change) el.setAttribute('data-edytor-version-change', change);
 			else el.removeAttribute('data-edytor-version-change');

@@ -16,7 +16,7 @@ const isBlockTextTarget = (host: HTMLElement, target: EventTarget | null): boole
 	if (!(target instanceof Node)) return false;
 	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
 	if (!el) return false;
-	if (el.closest('[data-v9-drag-handle], input, textarea, button, select, a')) return true;
+	if (el.closest('[data-edytor-drag-handle], input, textarea, button, select, a')) return true;
 	const content = el.closest(`[${CONTENT_ATTR}]`);
 	return !!content && host.contains(content);
 };
@@ -31,8 +31,8 @@ const intersects = (
 
 /**
  * Attaches rubber-band marquee multi-block selection:
- * dragging from outside block text draws a `[data-v9-marquee]` box on the overlay
- * and selects all intersecting `[data-v9-block]` elements via `blocksSelection(ids)`.
+ * dragging from outside block text draws a `[data-edytor-marquee]` box on the overlay
+ * and selects all intersecting `[data-edytor-block]` elements via `blocksSelection(ids)`.
  */
 export const attachMarquee = (
 	editor: Editor,
@@ -67,7 +67,7 @@ export const attachMarquee = (
 
 		if (!boxEl) {
 			boxEl = doc.createElement('div');
-			boxEl.setAttribute('data-v9-marquee', '');
+			boxEl.setAttribute('data-edytor-marquee', '');
 			layer.appendChild(boxEl);
 		}
 		const rel = overlay.rectRelative(box);

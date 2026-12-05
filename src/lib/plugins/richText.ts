@@ -58,8 +58,8 @@ const clampHeadingLevel = (value: unknown): HeadingLevel =>
 	value === 2 || value === 3 ? value : 1;
 
 const colorAttrs = (b: BlockRecord): Record<string, string | null> => ({
-	'data-v9-color': safeCssColor(b.data?.color),
-	'data-v9-background': safeCssColor(b.data?.background)
+	'data-edytor-color': safeCssColor(b.data?.color),
+	'data-edytor-background': safeCssColor(b.data?.background)
 });
 
 const selectedBlockIds = (editor: Editor): readonly BlockId[] => {

@@ -64,8 +64,9 @@ const slotOf = (
 	v: ReturnType<typeof modelView>,
 	id: BlockId
 ): { readonly parent: BlockId | null } | undefined =>
-	(v as typeof v & { readonly slots: ReadonlyMap<BlockId, { readonly parent: BlockId | null }> })
-		.slots.get(id);
+	(
+		v as typeof v & { readonly slots: ReadonlyMap<BlockId, { readonly parent: BlockId | null }> }
+	).slots.get(id);
 
 const toCrdtSpec = (spec: BlockSpec): CrdtBlockSpec => ({
 	id: spec.id ?? nextId('b'),

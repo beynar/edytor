@@ -5,7 +5,6 @@ import type {
 	AtomDef,
 	AtomSpec,
 	BlockDef,
-	BlockId,
 	BlockRole,
 	BlockSpec,
 	ChangeReport,

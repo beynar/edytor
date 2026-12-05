@@ -1,5 +1,4 @@
 import type {
-	AtomRun,
 	BlockDef,
 	BlockId,
 	BlockRecord,
@@ -77,10 +76,10 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const def: MarkDef | undefined = editor.marks.get(name);
 		if (def?.mount) {
 			const wrapper = doc.createElement('span');
-			wrapper.setAttribute('data-v9-mark', name);
+			wrapper.setAttribute('data-edytor-mark', name);
 			wrapper.style.display = 'contents';
 			const slot = doc.createElement('span');
-			slot.setAttribute('data-v9-mark-slot', '');
+			slot.setAttribute('data-edytor-mark-slot', '');
 			slot.style.display = 'contents';
 			slot.appendChild(inner);
 			const off = def.mount(wrapper, { value, slot });
@@ -88,7 +87,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			return { el: wrapper, innerHost: slot, isIsland: true };
 		}
 		const el = doc.createElement(def?.tag ?? 'span');
-		el.setAttribute('data-v9-mark', name);
+		el.setAttribute('data-edytor-mark', name);
 		if (def?.class) el.className = def.class;
 		if (def?.attrs) applyAttrs(el, def.attrs(value));
 		el.appendChild(inner);
@@ -102,7 +101,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			const def = editor.atoms.get(run.type);
 			const el = doc.createElement(def?.tag ?? 'span');
 			el.setAttribute(ATOM_ATTR, run.id);
-			el.setAttribute('data-v9-atom-type', run.type);
+			el.setAttribute('data-edytor-atom-type', run.type);
 			el.contentEditable = 'false';
 			if (def?.class) el.className = def.class;
 			if (def?.mount) {
@@ -209,7 +208,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const def: BlockDef | undefined = editor.blocks.get(block.type);
 		const el = doc.createElement('div');
 		el.setAttribute(BLOCK_ATTR, block.id);
-		el.setAttribute('data-v9-type', block.type);
+		el.setAttribute('data-edytor-type', block.type);
 
 		const contentEl = doc.createElement(def?.tag ?? 'p');
 		contentEl.setAttribute(CONTENT_ATTR, '');
@@ -217,7 +216,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		if (def?.attrs) applyAttrs(contentEl, def.attrs(block));
 
 		const childrenEl = doc.createElement('div');
-		childrenEl.setAttribute('data-v9-children', '');
+		childrenEl.setAttribute('data-edytor-children', '');
 
 		let island: BlockView['island'];
 		if (def?.mount) {
@@ -277,7 +276,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			for (const id of [...views.keys()]) destroyBlockView(id);
 			if (!placeholderEl) {
 				placeholderEl = doc.createElement('p');
-				placeholderEl.setAttribute('data-v9-empty', '');
+				placeholderEl.setAttribute('data-edytor-empty', '');
 				if (editor.placeholder) placeholderEl.setAttribute('data-placeholder', editor.placeholder);
 				placeholderEl.appendChild(doc.createElement('br'));
 			}
@@ -320,10 +319,10 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const selSet = sel?.kind === 'blocks' ? new Set(sel.ids) : null;
 		for (const [id, bv] of views) {
 			if (selSet?.has(id)) {
-				bv.el.setAttribute('data-v9-selected', 'true');
+				bv.el.setAttribute('data-edytor-selected', 'true');
 				bv.el.setAttribute('aria-selected', 'true');
 			} else {
-				bv.el.removeAttribute('data-v9-selected');
+				bv.el.removeAttribute('data-edytor-selected');
 				bv.el.removeAttribute('aria-selected');
 			}
 		}

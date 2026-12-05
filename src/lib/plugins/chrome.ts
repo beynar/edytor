@@ -981,7 +981,7 @@ export const createBlockMenuController = (
 		const explicit = typeof opts.editorHost === 'function' ? opts.editorHost() : opts.editorHost;
 		const doc =
 			explicit?.ownerDocument ?? docRef ?? (typeof document !== 'undefined' ? document : null);
-		const host = explicit ?? (doc?.querySelector('[data-v9-editor]') as HTMLElement | null);
+		const host = explicit ?? (doc?.querySelector('[data-edytor]') as HTMLElement | null);
 		if (host) {
 			if (host.tabIndex < 0 && !host.hasAttribute('tabindex')) {
 				host.setAttribute('tabindex', '-1');

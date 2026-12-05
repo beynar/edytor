@@ -51,7 +51,7 @@ const minimalTextDiff = (before: string, after: string) => {
 export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	host.setAttribute('role', 'textbox');
 	host.setAttribute('aria-multiline', 'true');
-	host.setAttribute('data-v9-editor', '');
+	host.setAttribute('data-edytor', '');
 	if (!host.style.whiteSpace) host.style.whiteSpace = 'pre-wrap';
 
 	const renderer = createRenderer(editor, host);
@@ -330,7 +330,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		compBlock = r?.start.block ?? editor.doc.order()[0] ?? null;
 		compStartOffset = r?.start.offset ?? 0;
 		composing = true;
-		host.setAttribute('data-v9-composing', 'true');
+		host.setAttribute('data-edytor-composing', 'true');
 	};
 
 	const onCompositionUpdate = () => {
@@ -341,7 +341,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const onCompositionEnd = (e: CompositionEvent) => {
 		if (!composing && !compBlock) return;
 		composing = false;
-		host.removeAttribute('data-v9-composing');
+		host.removeAttribute('data-edytor-composing');
 		const committed = e.data ?? '';
 		const targetBlock = compBlock;
 		const startOffset = compStartOffset;

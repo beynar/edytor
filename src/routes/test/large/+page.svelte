@@ -20,8 +20,7 @@
 	const words = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor';
 	const blockAt = (i: number): BlockSpec => {
 		const text = `Block ${i} ${words.slice(0, 20 + ((i * 7) % 50))}`;
-		if (i % 25 === 0)
-			return { id: `b${i}`, type: 'heading', data: { level: 2 }, runs: [{ text }] };
+		if (i % 25 === 0) return { id: `b${i}`, type: 'heading', data: { level: 2 }, runs: [{ text }] };
 		if (i % 10 === 3) return { id: `b${i}`, type: 'bullet', runs: [{ text }] };
 		if (i % 10 === 7)
 			return {

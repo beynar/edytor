@@ -90,11 +90,11 @@ export const tocPlugin = (): Plugin => () => ({
 				host.contentEditable = 'false';
 
 				const nav = doc.createElement('nav');
-				nav.setAttribute('data-v9-toc', '');
+				nav.setAttribute('data-edytor-toc', '');
 				nav.setAttribute('aria-label', 'Table of contents');
 
 				const list = doc.createElement('ul');
-				list.setAttribute('data-v9-toc-list', '');
+				list.setAttribute('data-edytor-toc-list', '');
 				nav.appendChild(list);
 				host.appendChild(nav);
 
@@ -104,12 +104,12 @@ export const tocPlugin = (): Plugin => () => ({
 					const frag = doc.createDocumentFragment();
 					for (const item of items) {
 						const li = doc.createElement('li');
-						li.setAttribute('data-v9-toc-item', '');
+						li.setAttribute('data-edytor-toc-item', '');
 						li.setAttribute('data-level', String(item.level));
 
 						const link = doc.createElement('a');
 						link.href = `#${encodeURIComponent(item.id)}`;
-						link.setAttribute('data-v9-toc-link', item.id);
+						link.setAttribute('data-edytor-toc-link', item.id);
 						link.setAttribute('data-level', String(item.level));
 						link.textContent = item.text || englishLabels.toc.untitled;
 						// Stop propagation so clicking a link jumps to the heading instead of selecting the void TOC block

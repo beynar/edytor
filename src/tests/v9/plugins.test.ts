@@ -23,7 +23,10 @@ import {
 	dissolveColumns,
 	insertColumns
 } from '../../lib/plugins/columns.js';
-import { MARKDOWN_SHORTCUT_ORIGIN, markdownShortcutsPlugin } from '../../lib/plugins/markdownShortcuts.js';
+import {
+	MARKDOWN_SHORTCUT_ORIGIN,
+	markdownShortcutsPlugin
+} from '../../lib/plugins/markdownShortcuts.js';
 import {
 	addTableColumn,
 	addTableRow,

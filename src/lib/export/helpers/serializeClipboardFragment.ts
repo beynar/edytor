@@ -5,12 +5,7 @@
  * `attributes`), and this module only walks the blocks. Pure: no view, no
  * DOM, no Svelte.
  */
-import type {
-	JSONBlock,
-	JSONInlineBlock,
-	JSONText,
-	SerializableContent
-} from '$lib/utils/json.js';
+import type { JSONBlock, JSONInlineBlock, JSONText, SerializableContent } from '$lib/utils/json.js';
 
 export type BlockElement =
 	| string
@@ -85,7 +80,9 @@ export type BlockForms = Partial<
 /** A mark's export and import forms. */
 export type MarkForms = Partial<Pick<MarkDefinition, 'tag' | 'attributes' | 'parse' | 'markdown'>>;
 /** An atom's export and import forms. */
-export type AtomForms = Partial<Pick<InlineBlockDefinition, 'html' | 'plain' | 'markdown' | 'parse'>>;
+export type AtomForms = Partial<
+	Pick<InlineBlockDefinition, 'html' | 'plain' | 'markdown' | 'parse'>
+>;
 
 /** The records the export reads: each kind, mark and atom declares its own forms (a view is one). */
 export type ExportKinds = {

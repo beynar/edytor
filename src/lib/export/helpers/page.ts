@@ -1,6 +1,6 @@
-type Snippet<T = any> = any;
+type Snippet<_T = any> = any;
 type Block = Record<string, any>;
-type Attachment<T = any> = any;
+type Attachment<_T = any> = any;
 import { sanitizeLinkHref } from '$lib/utils/sanitize.js';
 import { escapeHtml } from './serializeClipboardFragment.js';
 

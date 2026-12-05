@@ -14,7 +14,7 @@ writeFileSync(
 	join(dir, 'index.html'),
 	`<!DOCTYPE html><html><head><meta charset="utf-8"><style>
   body { font-family: system-ui; padding: 24px; }
-  [data-v9-editor] { border: 1px solid #ccc; padding: 12px; min-height: 120px; outline: none; }
+  [data-edytor] { border: 1px solid #ccc; padding: 12px; min-height: 120px; outline: none; }
   .peer-wrap { position: relative; margin-top: 20px; }
 </style></head><body><div id="app"></div><script type="module" src="/main.js"></script></body></html>`
 );
@@ -134,7 +134,7 @@ page.on('pageerror', (e) => {
 
 try {
 	await page.goto(url, { waitUntil: 'networkidle' });
-	const solo = page.locator('#solo [data-v9-editor]');
+	const solo = page.locator('#solo [data-edytor]');
 	await solo.click();
 
 	// 1. Real typing + Markdown heading shortcut `# `
@@ -153,7 +153,7 @@ try {
 	// 3. Enter splits block cleanly
 	await page.keyboard.press('Enter');
 	await page.keyboard.type('Second line ');
-	const blockCount = await solo.locator('[data-v9-block]').count();
+	const blockCount = await solo.locator('[data-edytor-block]').count();
 	if (blockCount !== 2) throw new Error(`Expected 2 blocks after Enter, got ${blockCount}`);
 
 	// 4. Real CDP IME composition (Japanese)
@@ -165,14 +165,14 @@ try {
 	});
 	await cdp.send('Input.insertText', { text: '日本語' });
 	await page.waitForTimeout(30);
-	const secondText = await solo.locator('[data-v9-block]').nth(1).textContent();
+	const secondText = await solo.locator('[data-edytor-block]').nth(1).textContent();
 	if (!secondText?.includes('日本語'))
 		throw new Error(`Expected IME commit "日本語", got ${JSON.stringify(secondText)}`);
 
 	// 5. Undo via Mod+Z
 	const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
 	await page.keyboard.press(`${mod}+z`);
-	const afterUndo = await solo.locator('[data-v9-block]').nth(1).textContent();
+	const afterUndo = await solo.locator('[data-edytor-block]').nth(1).textContent();
 	if (afterUndo?.includes('日本語'))
 		throw new Error(`Expected Undo to revert IME commit, still got ${JSON.stringify(afterUndo)}`);
 
@@ -192,8 +192,8 @@ try {
 	if (!peerBText?.includes('LIVE'))
 		throw new Error(`Expected Peer B to sync "LIVE", got ${JSON.stringify(peerBText)}`);
 
-	const remoteCaret = page.locator('[data-v9-remote-caret]').first();
-	const caretName = await remoteCaret.getAttribute('data-v9-peer-name');
+	const remoteCaret = page.locator('[data-edytor-remote-caret]').first();
+	const caretName = await remoteCaret.getAttribute('data-edytor-peer-name');
 	const caretBox = await remoteCaret.boundingBox();
 	if (caretName !== 'Alice') throw new Error(`Expected remote caret "Alice", got ${caretName}`);
 	if (!caretBox || caretBox.height <= 0)

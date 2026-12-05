@@ -72,7 +72,7 @@
 			untrack(() => user)
 		);
 		presence = p;
-		const editorEl = host?.querySelector('[data-v9-editor]') as HTMLElement | null;
+		const editorEl = host?.querySelector('[data-edytor]') as HTMLElement | null;
 		const carets =
 			host && editorEl ? mountRemoteCarets(ed, host, (id) => contentOf(editorEl, id), p) : null;
 		return () => {

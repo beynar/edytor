@@ -220,7 +220,7 @@ export const createFindController = (editor: Editor): FindController => {
 			offset: m.end > m.start ? m.start + 1 : m.start
 		});
 		internalCommit = true;
-		let ok = false;
+		let ok: boolean;
 		try {
 			editor.backend.stopCapturing();
 			ok = !!editor.transact((tx) => {
@@ -330,10 +330,10 @@ export const createFindController = (editor: Editor): FindController => {
 
 				for (const r of rects) {
 					const box = doc.createElement('span');
-					box.setAttribute('data-v9-find-match', '');
-					box.setAttribute('data-v9-find-block', m.block);
-					box.setAttribute('data-v9-find-index', String(i));
-					if (isActive) box.setAttribute('data-v9-find-active', 'true');
+					box.setAttribute('data-edytor-find-match', '');
+					box.setAttribute('data-edytor-find-block', m.block);
+					box.setAttribute('data-edytor-find-index', String(i));
+					if (isActive) box.setAttribute('data-edytor-find-active', 'true');
 					box.style.cssText =
 						`position:absolute;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;` +
 						`border-radius:2px;pointer-events:none;background:${isActive ? 'rgba(249,115,22,0.45)' : 'rgba(250,204,21,0.35)'};`;

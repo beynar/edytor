@@ -95,7 +95,7 @@
 				const el =
 					host ??
 					(typeof document !== 'undefined'
-						? (document.querySelector('[data-v9-editor]') as HTMLElement | null)
+						? (document.querySelector('[data-edytor]') as HTMLElement | null)
 						: null);
 				if (el) {
 					const r = controller.anchorRect(el);

@@ -27,13 +27,7 @@ import {
 	tocKinds
 } from '$lib/crdt/semantics.js';
 import { calloutHtml, iconOf } from './helpers/callouts.js';
-import {
-	imageAlignOf,
-	imageAltOf,
-	imageWidthOf,
-	imgData,
-	safeImageSrc
-} from './helpers/image.js';
+import { imageAlignOf, imageAltOf, imageWidthOf, imgData, safeImageSrc } from './helpers/image.js';
 import {
 	EMBED_PROVIDERS,
 	EMBED_SANDBOX,

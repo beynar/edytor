@@ -7,7 +7,13 @@ import {
 	encodeAwarenessUpdate,
 	removeAwarenessStates
 } from '../../lib/crdt/protocols/awareness.js';
-import { caret, createEditor, insertText, rangeSelection, splitBlock } from '../../lib/core-entry.js';
+import {
+	caret,
+	createEditor,
+	insertText,
+	rangeSelection,
+	splitBlock
+} from '../../lib/core-entry.js';
 import { createCrdtBackend } from '../../lib/crdt/v9/backend.js';
 import { createPresence, type RemotePeer } from '../../lib/crdt/v9/sync.js';
 import CollaborativeEdytor from '../../lib/svelte/CollaborativeEdytor.svelte';
@@ -124,7 +130,7 @@ describe('v9 collaborative presence & remote carets', () => {
 		const viewB = createView(edB, hostB);
 		const carets = mountRemoteCarets(edB, hostB, viewB.renderer.contentOf, pB);
 
-		const overlay = wrapper.querySelector('[data-v9-remote-carets]') as HTMLElement | null;
+		const overlay = wrapper.querySelector('[data-edytor-remote-carets]') as HTMLElement | null;
 		expect(overlay).toBeTruthy();
 		expect(overlay?.getAttribute('aria-hidden')).toBe('true');
 		expect(overlay?.style.pointerEvents).toBe('none');
@@ -134,17 +140,17 @@ describe('v9 collaborative presence & remote carets', () => {
 		syncAwareness(awA, awB);
 
 		const caretEl = wrapper.querySelector(
-			`[data-v9-remote-caret="${awA.clientID}"]`
+			`[data-edytor-remote-caret="${awA.clientID}"]`
 		) as HTMLElement | null;
 		expect(caretEl).toBeTruthy();
-		expect(caretEl?.getAttribute('data-v9-peer-name')).toBe('Alice');
+		expect(caretEl?.getAttribute('data-edytor-peer-name')).toBe('Alice');
 		expect(caretEl?.style.background).toBeTruthy();
-		expect(caretEl?.querySelector('[data-v9-remote-label]')?.textContent).toBe('Alice');
+		expect(caretEl?.querySelector('[data-edytor-remote-label]')?.textContent).toBe('Alice');
 
 		// Local block edits (splitBlock) must NOT remove the remote carets overlay
 		edB.setSelection(caret('p1', 5));
 		splitBlock(edB);
-		expect(wrapper.querySelector(`[data-v9-remote-caret="${awA.clientID}"]`)).toBeTruthy();
+		expect(wrapper.querySelector(`[data-edytor-remote-caret="${awA.clientID}"]`)).toBeTruthy();
 
 		// Expanded range selection renders translucent selection rects when Range.getClientRects returns boxes
 		const origGetClientRects = Range.prototype.getClientRects;
@@ -154,7 +160,7 @@ describe('v9 collaborative presence & remote carets', () => {
 		try {
 			edA.setSelection(rangeSelection({ block: 'p1', offset: 0 }, { block: 'p1', offset: 5 }));
 			syncAwareness(awA, awB);
-			const selRects = wrapper.querySelectorAll(`[data-v9-remote-selection="${awA.clientID}"]`);
+			const selRects = wrapper.querySelectorAll(`[data-edytor-remote-selection="${awA.clientID}"]`);
 			expect(selRects.length).toBe(1);
 			expect((selRects[0] as HTMLElement).style.width).toBe('45px');
 			expect((selRects[0] as HTMLElement).style.height).toBe('16px');
@@ -166,11 +172,11 @@ describe('v9 collaborative presence & remote carets', () => {
 		removeAwarenessStates(awA, [awA.clientID], 'leave');
 		syncAwareness(awA, awB, [awA.clientID]);
 		expect(pB.peers()).toEqual([]);
-		expect(wrapper.querySelector(`[data-v9-remote-caret="${awA.clientID}"]`)).toBeNull();
-		expect(wrapper.querySelector(`[data-v9-remote-selection="${awA.clientID}"]`)).toBeNull();
+		expect(wrapper.querySelector(`[data-edytor-remote-caret="${awA.clientID}"]`)).toBeNull();
+		expect(wrapper.querySelector(`[data-edytor-remote-selection="${awA.clientID}"]`)).toBeNull();
 
 		carets.destroy();
-		expect(wrapper.querySelector('[data-v9-remote-carets]')).toBeNull();
+		expect(wrapper.querySelector('[data-edytor-remote-carets]')).toBeNull();
 
 		viewB.destroy();
 		pA.destroy();
@@ -219,14 +225,14 @@ describe('v9 collaborative presence & remote carets', () => {
 			});
 			flushSync();
 
-			expect(target.querySelector('[data-v9-editor]')).toBeTruthy();
-			const overlay = target.querySelector('[data-v9-remote-carets]') as HTMLElement | null;
+			expect(target.querySelector('[data-edytor]')).toBeTruthy();
+			const overlay = target.querySelector('[data-edytor-remote-carets]') as HTMLElement | null;
 			expect(overlay).toBeTruthy();
 			expect(overlay?.getAttribute('aria-hidden')).toBe('true');
 
 			void unmount(app);
 			flushSync();
-			expect(target.querySelector('[data-v9-remote-carets]')).toBeNull();
+			expect(target.querySelector('[data-edytor-remote-carets]')).toBeNull();
 		} finally {
 			globalThis.WebSocket = origWS;
 			target.remove();

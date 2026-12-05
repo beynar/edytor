@@ -12,7 +12,7 @@ Every name `edytor/export` exports, generated from the package's published type 
 An atom's export and import forms.
 
 ```ts
-export type AtomForms = Pick<InlineBlockDefinition, 'html' | 'plain' | 'markdown' | 'parse'>;
+export type AtomForms = Partial<Pick<InlineBlockDefinition, 'html' | 'plain' | 'markdown' | 'parse'>>;
 ```
 
 ## BlockForms
@@ -20,7 +20,7 @@ export type AtomForms = Pick<InlineBlockDefinition, 'html' | 'plain' | 'markdown
 A kind's export and import forms: the fields of its record the export and HTML import read.
 
 ```ts
-export type BlockForms = Pick<BlockDefinition, 'html' | 'plain' | 'markdown' | 'parse' | 'element' | 'contentElement' | 'void' | 'island' | 'lines' | 'rendersContent' | 'defaultChild' | 'itemKind'> & {
+export type BlockForms = Partial<Pick<BlockDefinition, 'html' | 'plain' | 'markdown' | 'parse' | 'element' | 'contentElement' | 'void' | 'island' | 'lines' | 'rendersContent' | 'defaultChild' | 'itemKind'>> & {
     presets?: {
         data?: Record<string, SerializableContent>;
     }[];
@@ -101,8 +101,8 @@ declare const bundledForms: {
             markdown?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
             parse?: (element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined;
         };
-        mention: import("../clipboard/serializeClipboardFragment.js").AtomForms;
-        pageLink: import("../clipboard/serializeClipboardFragment.js").AtomForms;
+        mention: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "plain" | "markdown" | "parse">>;
+        pageLink: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "plain" | "markdown" | "parse">>;
     };
 };
 ```
@@ -132,10 +132,10 @@ declare const equationForms: (m?: MathML) => {
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string);
             plain?: (block: JSONBlock, content: string, children: string) => string;
-            markdown?: (block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string;
+            markdown?: (block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string;
             parse?: (element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined;
-            element?: import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement);
-            contentElement?: import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement);
+            element?: import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement);
+            contentElement?: import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement);
             itemKind?: string;
         };
     };
@@ -267,19 +267,13 @@ export type MarkdownComponents = Readonly<Record<string, string>>;
 
 ## MarkdownContext
 
-What a kind's `markdown` form is given beside its block, content and children.
-
 ```ts
 export type MarkdownContext = {
     index: number;
     indent: (text: string, prefix: string) => string;
-    inline: (content: JSONBlock['content']) => string;
+    inline: (parts: JSONContentPart[] | undefined) => string;
 };
 ```
-
-- `index`: The block's position in its run of same-kind siblings, from 1 (a numbered item's number).
-- `indent`: Every line of `text` prefixed with `prefix` (`'  '` under a list item, `'> '` in a quote).
-- `inline`: Rich text as inline markdown, by the marks' and atoms' forms (a table cell's).
 
 ## MarkdownIssue
 
@@ -320,7 +314,7 @@ export type MarkdownOptions = {
 A mark's export and import forms.
 
 ```ts
-export type MarkForms = Pick<MarkDefinition, 'tag' | 'attributes' | 'parse' | 'markdown'>;
+export type MarkForms = Partial<Pick<MarkDefinition, 'tag' | 'attributes' | 'parse' | 'markdown'>>;
 ```
 
 ## MathML

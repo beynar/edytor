@@ -13,7 +13,7 @@ const DEFAULT_HEIGHT = 18;
 /**
  * Lightweight imperative remote-carets DOM overlay.
  * Mounts an `aria-hidden`, `pointer-events: none` layer positioned relative to `host`
- * (as a sibling when `host` is the contentEditable `[data-v9-editor]` node so the
+ * (as a sibling when `host` is the contentEditable `[data-edytor]` node so the
  * block renderer never clears it or triggers its MutationObserver).
  */
 export const mountRemoteCarets = (
@@ -26,12 +26,12 @@ export const mountRemoteCarets = (
 	const win = doc.defaultView;
 	const overlay = doc.createElement('div');
 	overlay.setAttribute('aria-hidden', 'true');
-	overlay.setAttribute('data-v9-remote-carets', '');
+	overlay.setAttribute('data-edytor-remote-carets', '');
 	overlay.style.cssText =
 		'position:absolute;top:0;left:0;width:0;height:0;pointer-events:none;z-index:20;overflow:visible;';
 
 	const attachOverlay = () => {
-		if (host.hasAttribute('data-v9-editor')) {
+		if (host.hasAttribute('data-edytor')) {
 			if (host.parentElement) host.after(overlay);
 		} else {
 			host.appendChild(overlay);
@@ -78,7 +78,7 @@ export const mountRemoteCarets = (
 							const r = rects[i]!;
 							if (r.width <= 0 && r.height <= 0) continue;
 							const selEl = doc.createElement('span');
-							selEl.setAttribute('data-v9-remote-selection', String(peer.clientId));
+							selEl.setAttribute('data-edytor-remote-selection', String(peer.clientId));
 							selEl.style.cssText =
 								`position:absolute;left:${r.left - origin.left}px;top:${r.top - origin.top}px;` +
 								`width:${r.width}px;height:${r.height}px;opacity:0.22;border-radius:2px;pointer-events:none;`;
@@ -117,14 +117,14 @@ export const mountRemoteCarets = (
 			}
 
 			const caretEl = doc.createElement('span');
-			caretEl.setAttribute('data-v9-remote-caret', String(peer.clientId));
-			caretEl.setAttribute('data-v9-peer-name', peer.name);
+			caretEl.setAttribute('data-edytor-remote-caret', String(peer.clientId));
+			caretEl.setAttribute('data-edytor-peer-name', peer.name);
 			caretEl.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:2px;height:${height}px;pointer-events:none;`;
 			caretEl.style.background = peer.color;
 
 			if (peer.name) {
 				const labelEl = doc.createElement('span');
-				labelEl.setAttribute('data-v9-remote-label', '');
+				labelEl.setAttribute('data-edytor-remote-label', '');
 				labelEl.textContent = peer.name;
 				labelEl.style.cssText =
 					'position:absolute;left:-1px;bottom:100%;padding:1px 5px;border-radius:3px 3px 3px 0;' +

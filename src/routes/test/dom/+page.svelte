@@ -1,10 +1,5 @@
 <script lang="ts">
-	import {
-		Edytor,
-		createCrdtBackend,
-		type Editor,
-		type JsonDoc
-	} from '$lib/index.js';
+	import { Edytor, createCrdtBackend, type Editor, type JsonDoc } from '$lib/index.js';
 	import { EdytorChrome, edytorPlugins } from '$registry/edytor/chrome/index.js';
 	import type { PageData } from './$types';
 	import '$lib/themes/notion.css';
@@ -106,7 +101,11 @@
 	});
 </script>
 
-<div class="edytor-notion" data-testid="editor-shell" style="max-width: 720px; margin: 48px auto; padding: 0 48px;">
+<div
+	class="edytor-notion"
+	data-testid="editor-shell"
+	style="max-width: 720px; margin: 48px auto; padding: 0 48px;"
+>
 	<Edytor
 		{initial}
 		{backend}

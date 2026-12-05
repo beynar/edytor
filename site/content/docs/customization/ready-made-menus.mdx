@@ -31,31 +31,15 @@ The files are yours: an app that never adds the item ships none of it, and `<Edy
 	import 'edytor/themes/notion.css';
 	// The blocks on your shadcn tokens, so they follow `.dark` with the menus.
 	import '$lib/components/edytor/chrome/tokens.css';
-	import {
-		blockHandlesPlugin,
-		blockMenuPlugin,
-		calloutIconsPlugin,
-		codePlugin,
-		imageToolbarPlugin,
-		mediaEmptyPlugin,
-		slashMenuPlugin,
-		toolbarPlugin
-	} from '$lib/components/edytor/chrome/index.js';
+	import { EdytorChrome, edytorPlugins } from '$lib/components/edytor/chrome/index.js';
 
-	const plugins = [
-		slashMenuPlugin,
-		toolbarPlugin,
-		blockHandlesPlugin,
-		blockMenuPlugin,
-		codePlugin,
-		imageToolbarPlugin,
-		mediaEmptyPlugin,
-		calloutIconsPlugin
-	];
+	const plugins = edytorPlugins();
 </script>
 
 <div class="edytor-notion">
-	<Edytor {plugins} />
+	<Edytor {plugins}>
+		<EdytorChrome />
+	</Edytor>
 </div>
 ```
 

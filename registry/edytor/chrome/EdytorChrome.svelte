@@ -97,18 +97,18 @@
 		}
 		let prev: Element | null = probeEl.previousElementSibling;
 		while (prev) {
-			if (prev.hasAttribute('data-v9-editor')) {
+			if (prev.hasAttribute('data-edytor')) {
 				discoveredHost = prev as HTMLElement;
 				return;
 			}
-			const inner = prev.querySelector('[data-v9-editor]') as HTMLElement | null;
+			const inner = prev.querySelector('[data-edytor]') as HTMLElement | null;
 			if (inner) {
 				discoveredHost = inner;
 				return;
 			}
 			prev = prev.previousElementSibling;
 		}
-		const fallback = probeEl.parentElement?.querySelector('[data-v9-editor]') as HTMLElement | null;
+		const fallback = probeEl.parentElement?.querySelector('[data-edytor]') as HTMLElement | null;
 		discoveredHost = fallback;
 	});
 
@@ -117,10 +117,10 @@
 
 	const contentOf = (root: HTMLElement, id: BlockId): HTMLElement | undefined => {
 		const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
-		const blockEl = root.querySelector(`[data-v9-block="${safeId}"]`);
+		const blockEl = root.querySelector(`[data-edytor-block="${safeId}"]`);
 		if (!blockEl) return undefined;
-		for (const el of blockEl.querySelectorAll('[data-v9-content]')) {
-			if (el.closest('[data-v9-block]') === blockEl) return el as HTMLElement;
+		for (const el of blockEl.querySelectorAll('[data-edytor-content]')) {
+			if (el.closest('[data-edytor-block]') === blockEl) return el as HTMLElement;
 		}
 		return undefined;
 	};
@@ -179,8 +179,9 @@
 			if (!(event.target instanceof Node)) return;
 			const el =
 				event.target.nodeType === 1 ? (event.target as HTMLElement) : event.target.parentElement;
-			const blockEl = el?.closest('[data-v9-block]') as HTMLElement | null;
-			const id = blockEl && root.contains(blockEl) ? blockEl.getAttribute('data-v9-block') : null;
+			const blockEl = el?.closest('[data-edytor-block]') as HTMLElement | null;
+			const id =
+				blockEl && root.contains(blockEl) ? blockEl.getAttribute('data-edytor-block') : null;
 			if (id) ctrl.hover(id);
 		};
 		root.addEventListener('pointermove', onMove, { passive: true });

@@ -131,7 +131,7 @@ describe('v9 browser view hardening', () => {
 		const { editor, host } = mountView({
 			children: [{ id: 'rtl1', type: 'paragraph', runs: [{ text: 'مرحبا' }] }]
 		});
-		const blockEl = host.querySelector('[data-v9-block="rtl1"]') as HTMLElement;
+		const blockEl = host.querySelector('[data-edytor-block="rtl1"]') as HTMLElement;
 		blockEl.style.direction = 'rtl';
 
 		editor.setSelection(caret('rtl1', 2));
@@ -152,24 +152,24 @@ describe('v9 browser view hardening', () => {
 				{ id: 'p2', type: 'paragraph', runs: [{ text: 'Two' }] }
 			]
 		});
-		const divEl = host.querySelector('[data-v9-block="d1"]') as HTMLElement;
+		const divEl = host.querySelector('[data-edytor-block="d1"]') as HTMLElement;
 
 		// ArrowRight from end of p1 selects void divider as blocksSelection
 		editor.setSelection(caret('p1', 3));
 		keyDown(host, 'ArrowRight');
 		expect(editor.selection).toEqual(blocksSelection(['d1']));
-		expect(divEl.getAttribute('data-v9-selected')).toBe('true');
+		expect(divEl.getAttribute('data-edytor-selected')).toBe('true');
 		expect(divEl.getAttribute('aria-selected')).toBe('true');
 
-		// ArrowRight from void divider lands at start of p2 and clears data-v9-selected
+		// ArrowRight from void divider lands at start of p2 and clears data-edytor-selected
 		keyDown(host, 'ArrowRight');
 		expect(editor.selection).toEqual(caret('p2', 0));
-		expect(divEl.hasAttribute('data-v9-selected')).toBe(false);
+		expect(divEl.hasAttribute('data-edytor-selected')).toBe(false);
 
 		// Vertical ArrowUp at start of p2 selects void divider
 		keyDown(host, 'ArrowUp');
 		expect(editor.selection).toEqual(blocksSelection(['d1']));
-		expect(divEl.getAttribute('data-v9-selected')).toBe('true');
+		expect(divEl.getAttribute('data-edytor-selected')).toBe('true');
 
 		// Vertical ArrowUp from void divider lands at end of p1
 		keyDown(host, 'ArrowUp');
@@ -248,17 +248,21 @@ describe('v9 browser view hardening', () => {
 			]
 		});
 
-		const divEl = host.querySelector('[data-v9-block="d1"]') as HTMLElement;
-		const p1Content = host.querySelector('[data-v9-block="p1"] [data-v9-content]') as HTMLElement;
+		const divEl = host.querySelector('[data-edytor-block="d1"]') as HTMLElement;
+		const p1Content = host.querySelector(
+			'[data-edytor-block="p1"] [data-edytor-content]'
+		) as HTMLElement;
 		const p1Bold = p1Content.querySelector('strong') as HTMLElement;
-		const p2Content = host.querySelector('[data-v9-block="p2"] [data-v9-content]') as HTMLElement;
+		const p2Content = host.querySelector(
+			'[data-edytor-block="p2"] [data-edytor-content]'
+		) as HTMLElement;
 
 		// 1. Clicking a void block selects it and prevents default
 		const voidClick = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 });
 		divEl.dispatchEvent(voidClick);
 		expect(voidClick.defaultPrevented).toBe(true);
 		expect(editor.selection).toEqual(blocksSelection(['d1']));
-		expect(divEl.getAttribute('data-v9-selected')).toBe('true');
+		expect(divEl.getAttribute('data-edytor-selected')).toBe('true');
 
 		// 2. Triple-click selects the entire clicked block
 		const triple = new MouseEvent('mousedown', {
@@ -315,7 +319,7 @@ describe('v9 browser view hardening', () => {
 		// 6. Clicking an empty document materializes the first block
 		const { editor: emptyEd, host: emptyHost } = mountView({ children: [] });
 		expect(emptyEd.doc.order().length).toBe(0);
-		const emptyPlaceholder = emptyHost.querySelector('[data-v9-empty]') as HTMLElement;
+		const emptyPlaceholder = emptyHost.querySelector('[data-edytor-empty]') as HTMLElement;
 		emptyPlaceholder.dispatchEvent(
 			new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
 		);
@@ -327,7 +331,9 @@ describe('v9 browser view hardening', () => {
 		const { editor, host } = mountView({
 			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'I love teh editor' }] }]
 		});
-		const p1Content = host.querySelector('[data-v9-block="p1"] [data-v9-content]') as HTMLElement;
+		const p1Content = host.querySelector(
+			'[data-edytor-block="p1"] [data-edytor-content]'
+		) as HTMLElement;
 		const textNode = p1Content.firstChild as Text;
 
 		// Caret is at end of block, while Safari/Android autocorrect targets "teh" (7..10)
@@ -414,7 +420,7 @@ describe('v9 browser view hardening', () => {
 		const { editor: ed3, host: host3 } = mountView({
 			children: [{ id: 'm1', type: 'paragraph', runs: [{ text: 'Bold', marks: { bold: true } }] }]
 		});
-		const strong = host3.querySelector('strong[data-v9-mark="bold"]') as HTMLElement;
+		const strong = host3.querySelector('strong[data-edytor-mark="bold"]') as HTMLElement;
 		ed3.setSelection(caret('m1', 4));
 		host3.dispatchEvent(new Event('compositionstart'));
 		// Simulate IME mangling DOM inside <strong> with split text nodes and stray span
@@ -454,7 +460,7 @@ describe('v9 browser view hardening', () => {
 		expect(editor.doc.textOf('p1')).toBe('Locked');
 
 		// Unauthorized DOM mutation in readonly mode is repaired by MutationObserver without altering model
-		const content = host.querySelector('[data-v9-content]') as HTMLElement;
+		const content = host.querySelector('[data-edytor-content]') as HTMLElement;
 		(content.firstChild as Text).data = 'Hacked';
 		await Promise.resolve();
 		expect(editor.doc.textOf('p1')).toBe('Locked');
@@ -500,7 +506,7 @@ describe('v9 browser view hardening', () => {
 
 		expect(mountCount).toBe(1);
 		const islandStrong = host.querySelector('strong.island-bold') as HTMLElement;
-		const slot = islandStrong.querySelector('[data-v9-mark-slot]') as HTMLElement;
+		const slot = islandStrong.querySelector('[data-edytor-mark-slot]') as HTMLElement;
 
 		// Simulate browser spellcheck replacing "Bld" -> "Bold" by replacing text node AND injecting a stray span
 		slot.replaceChildren(document.createTextNode('Bo'), document.createTextNode('ld'));

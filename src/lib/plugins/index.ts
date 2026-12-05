@@ -14,6 +14,8 @@ export {
 	deleteTableColumn,
 	deleteTableRow,
 	insertTable,
+	moveTableColumn,
+	moveTableRow,
 	tablePlugin
 } from './table.js';
 export { addLayoutColumn, columnsPlugin, dissolveColumns, insertColumns } from './columns.js';

@@ -17,6 +17,8 @@
 		addTableRow,
 		deleteTableColumn,
 		deleteTableRow,
+		moveTableColumn,
+		moveTableRow,
 		type BlockId,
 		type Editor
 	} from 'edytor';
@@ -35,6 +37,7 @@
 	let {
 		editor,
 		tableId,
+		tableEl = null,
 		rowId,
 		rowIndex = 0,
 		colIndex = 0,
@@ -42,10 +45,12 @@
 		mode = 'menu',
 		anchor = null,
 		onOpenMenu,
+		onDragChange,
 		onClose
 	}: {
 		editor: Editor;
 		tableId: BlockId;
+		tableEl?: HTMLElement | null;
 		rowId?: BlockId;
 		rowIndex?: number;
 		colIndex?: number;
@@ -53,10 +58,154 @@
 		mode?: 'grip' | 'menu' | 'add';
 		anchor?: Element | VirtualElement | null;
 		onOpenMenu?: (trigger: HTMLElement) => void;
+		onDragChange?: (dragging: boolean) => void;
 		onClose?: () => void;
 	} = $props();
 
 	let selectedIndex = $state(0);
+	let dragging = $state(false);
+	let suppressClick = false;
+
+	const startGripDrag = (event: PointerEvent) => {
+		if (event.button !== 0 || editor.readonly || !tableEl) return;
+		const doc = tableEl.ownerDocument;
+		const startX = event.clientX;
+		const startY = event.clientY;
+		const sourceIdx = kind === 'column' ? colIndex : rowIndex;
+		let active = false;
+		let dropSlot = -1;
+		let lineEl: HTMLElement | null = null;
+		const dimmedEls: HTMLElement[] = [];
+
+		const cleanup = (commit: boolean) => {
+			doc.removeEventListener('pointermove', onMove);
+			doc.removeEventListener('pointerup', onUp);
+			doc.removeEventListener('pointercancel', onCancel);
+			doc.removeEventListener('keydown', onKey);
+			lineEl?.remove();
+			lineEl = null;
+			for (const el of dimmedEls.splice(0)) el.style.removeProperty('opacity');
+			doc.body?.style.removeProperty('user-select');
+			doc.body?.style.removeProperty('cursor');
+			if (active) {
+				active = false;
+				dragging = false;
+				onDragChange?.(false);
+				suppressClick = true;
+				setTimeout(() => {
+					suppressClick = false;
+				}, 100);
+				if (commit && dropSlot >= 0 && dropSlot !== sourceIdx && dropSlot !== sourceIdx + 1) {
+					if (kind === 'column') moveTableColumn(editor, tableId, sourceIdx, dropSlot);
+					else moveTableRow(editor, tableId, sourceIdx, dropSlot);
+				}
+			}
+		};
+
+		const onMove = (e: PointerEvent) => {
+			if (!active) {
+				if (Math.hypot(e.clientX - startX, e.clientY - startY) < 4) return;
+				active = true;
+				dragging = true;
+				onDragChange?.(true);
+				doc.body?.style.setProperty('user-select', 'none');
+				doc.body?.style.setProperty('cursor', 'grabbing');
+				try {
+					doc.getSelection()?.removeAllRanges();
+				} catch {
+					// Ignore selection errors
+				}
+				const rows = Array.from(
+					tableEl.querySelectorAll<HTMLElement>('[data-edytor-type="tableRow"]')
+				);
+				if (kind === 'column') {
+					for (const r of rows) {
+						const cell = r.querySelectorAll<HTMLElement>('[data-edytor-type="tableCell"]')[
+							sourceIdx
+						];
+						if (cell) {
+							cell.style.opacity = '0.45';
+							dimmedEls.push(cell);
+						}
+					}
+				} else if (rows[sourceIdx]) {
+					rows[sourceIdx]!.style.opacity = '0.45';
+					dimmedEls.push(rows[sourceIdx]!);
+				}
+				lineEl = doc.createElement('div');
+				lineEl.setAttribute('data-edytor-table-drop-line', kind);
+				doc.body?.appendChild(lineEl);
+			}
+
+			const tr = tableEl.getBoundingClientRect();
+			const rows = Array.from(
+				tableEl.querySelectorAll<HTMLElement>('[data-edytor-type="tableRow"]')
+			);
+			if (!rows.length || !lineEl) return;
+
+			if (kind === 'column') {
+				const firstCells = Array.from(
+					rows[0]!.querySelectorAll<HTMLElement>('[data-edytor-type="tableCell"]')
+				);
+				if (!firstCells.length) return;
+				const rects = firstCells.map((c) => c.getBoundingClientRect());
+				const boundaries: number[] = [rects[0]!.left];
+				for (let i = 0; i < rects.length - 1; i++) {
+					boundaries.push((rects[i]!.right + rects[i + 1]!.left) / 2);
+				}
+				boundaries.push(rects[rects.length - 1]!.right);
+				let bestSlot = 0;
+				let bestDist = Infinity;
+				for (let i = 0; i < boundaries.length; i++) {
+					const d = Math.abs(e.clientX - boundaries[i]!);
+					if (d < bestDist) {
+						bestDist = d;
+						bestSlot = i;
+					}
+				}
+				dropSlot = bestSlot;
+				const x = boundaries[bestSlot]!;
+				lineEl.style.cssText =
+					`position:fixed;left:${x - 2}px;top:${tr.top}px;width:4px;height:${Math.max(16, tr.height)}px;` +
+					'background:var(--edytor-table-drop-color,rgba(35,131,226,0.65));border-radius:2px;pointer-events:none;z-index:50;';
+			} else {
+				const rects = rows.map((r) => r.getBoundingClientRect());
+				const boundaries: number[] = [rects[0]!.top];
+				for (let i = 0; i < rects.length - 1; i++) {
+					boundaries.push((rects[i]!.bottom + rects[i + 1]!.top) / 2);
+				}
+				boundaries.push(rects[rects.length - 1]!.bottom);
+				let bestSlot = 0;
+				let bestDist = Infinity;
+				for (let i = 0; i < boundaries.length; i++) {
+					const d = Math.abs(e.clientY - boundaries[i]!);
+					if (d < bestDist) {
+						bestDist = d;
+						bestSlot = i;
+					}
+				}
+				dropSlot = bestSlot;
+				const y = boundaries[bestSlot]!;
+				lineEl.style.cssText =
+					`position:fixed;left:${tr.left}px;top:${y - 2}px;width:${Math.max(16, tr.width)}px;height:4px;` +
+					'background:var(--edytor-table-drop-color,rgba(35,131,226,0.65));border-radius:2px;pointer-events:none;z-index:50;';
+			}
+		};
+
+		const onUp = () => cleanup(true);
+		const onCancel = () => cleanup(false);
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === 'Escape' && active) {
+				e.preventDefault();
+				cleanup(false);
+			}
+		};
+
+		doc.addEventListener('pointermove', onMove);
+		doc.addEventListener('pointerup', onUp);
+		doc.addEventListener('pointercancel', onCancel);
+		doc.addEventListener('keydown', onKey);
+	};
 
 	type MenuAction = {
 		id: string;
@@ -141,9 +290,14 @@
 		variant="ghost"
 		class="table-grip"
 		data-edytor-table-grip={kind}
+		data-dragging={dragging ? 'true' : undefined}
 		aria-label={words.table[`${kind}Menu`]}
 		onmousedown={keepFocus}
-		onclick={(e) => onOpenMenu?.(e.currentTarget as HTMLElement)}
+		onpointerdown={startGripDrag}
+		onclick={(e) => {
+			if (suppressClick) return;
+			onOpenMenu?.(e.currentTarget as HTMLElement);
+		}}
 	></Button>
 {:else if mode === 'menu'}
 	<div

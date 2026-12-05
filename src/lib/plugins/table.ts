@@ -188,6 +188,52 @@ export const deleteTableColumn = (editor: Editor, tableId: BlockId, colIndex: nu
 		return true;
 	});
 
+/** Move row `fromIndex` to pre-removal slot `toIndex` within `tableId`. */
+export const moveTableRow = (
+	editor: Editor,
+	tableId: BlockId,
+	fromIndex: number,
+	toIndex: number
+): boolean =>
+	!!editor.transact((tx) => {
+		if (tx.doc.block(tableId)?.type !== 'table') return false;
+		const rows = tx.doc.children(tableId);
+		if (fromIndex < 0 || fromIndex >= rows.length) return false;
+		const slot = Math.max(0, Math.min(toIndex, rows.length));
+		if (slot === fromIndex || slot === fromIndex + 1) return false;
+		tx.move([rows[fromIndex]!], tableId, slot);
+		return true;
+	});
+
+/** Move column `fromIndex` to pre-removal slot `toIndex` across every row of `tableId`. */
+export const moveTableColumn = (
+	editor: Editor,
+	tableId: BlockId,
+	fromIndex: number,
+	toIndex: number
+): boolean =>
+	!!editor.transact((tx) => {
+		if (tx.doc.block(tableId)?.type !== 'table') return false;
+		const rows = tx.doc.children(tableId);
+		if (!rows.length || fromIndex < 0) return false;
+		const maxCols = Math.max(...rows.map((r) => tx.doc.children(r).length));
+		if (fromIndex >= maxCols) return false;
+		const slot = Math.max(0, Math.min(toIndex, maxCols));
+		if (slot === fromIndex || slot === fromIndex + 1) return false;
+		let moved = false;
+		for (const rowId of rows) {
+			const cells = tx.doc.children(rowId);
+			const cell = cells[fromIndex];
+			if (!cell) continue;
+			const rowSlot = Math.max(0, Math.min(slot, cells.length));
+			if (rowSlot !== fromIndex && rowSlot !== fromIndex + 1) {
+				tx.move([cell], rowId, rowSlot);
+				moved = true;
+			}
+		}
+		return moved;
+	});
+
 /** Table plugin: registers `table`, `tableRow`, and `tableCell` blocks plus Tab / Shift+Tab navigation. */
 export const tablePlugin = (): Plugin => () => ({
 	blocks: {

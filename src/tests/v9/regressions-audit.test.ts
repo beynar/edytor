@@ -23,6 +23,8 @@ import {
 	markdownShortcutsPlugin,
 	mentionPlugin,
 	moveBlocks,
+	moveTableColumn,
+	moveTableRow,
 	pasteDataTransfer,
 	rangeSelection,
 	richTextPlugin,
@@ -365,5 +367,39 @@ describe.each(['local', 'crdt'] as const)('v9 regression audit (%s backend)', (b
 		expect(colorIds).not.toContain('color:amber');
 		expect(colorIds).toContain('bg:blue');
 		menu.destroy();
+	});
+
+	test('table column and row reordering (moveTableColumn & moveTableRow) works atomically', () => {
+		const editor = createFullEditor(backendKind, {
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Top' }] }]
+		});
+		editor.setSelection(caret('p1', 3));
+		const tableId = insertTable(editor, 2, 3)!;
+		const rows = editor.doc.children(tableId);
+		const r0 = editor.doc.children(rows[0]!);
+		const r1 = editor.doc.children(rows[1]!);
+		editor.transact((tx) => {
+			tx.splice(r0[0]!, 0, 0, 'A1');
+			tx.splice(r0[1]!, 0, 0, 'B1');
+			tx.splice(r0[2]!, 0, 0, 'C1');
+			tx.splice(r1[0]!, 0, 0, 'A2');
+			tx.splice(r1[1]!, 0, 0, 'B2');
+			tx.splice(r1[2]!, 0, 0, 'C2');
+		});
+
+		expect(moveTableColumn(editor, tableId, 0, 3)).toBe(true);
+		expect(editor.doc.children(rows[0]!).map((id) => editor.doc.textOf(id))).toEqual([
+			'B1',
+			'C1',
+			'A1'
+		]);
+		expect(editor.doc.children(rows[1]!).map((id) => editor.doc.textOf(id))).toEqual([
+			'B2',
+			'C2',
+			'A2'
+		]);
+
+		expect(moveTableRow(editor, tableId, 1, 0)).toBe(true);
+		expect(editor.doc.children(tableId)).toEqual([rows[1]!, rows[0]!]);
 	});
 });

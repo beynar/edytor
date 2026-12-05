@@ -689,6 +689,7 @@
 		colIndex: number;
 		anchor: HTMLElement;
 	} | null>(null);
+	let tableDragging = $state(false);
 	let tableCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const cancelTableClose = () => {
@@ -701,7 +702,7 @@
 		if (tableCloseTimer !== null) return;
 		tableCloseTimer = setTimeout(() => {
 			tableCloseTimer = null;
-			if (!tableMenu) tableHover = null;
+			if (!tableMenu && !tableDragging) tableHover = null;
 		}, 160);
 	};
 
@@ -715,7 +716,7 @@
 		}
 		const doc = root.ownerDocument;
 		const onMove = (event: PointerEvent) => {
-			if (dndActive || blockMenuOpen) return;
+			if (dndActive || blockMenuOpen || tableDragging) return;
 			const t = event.target as HTMLElement | null;
 			if (t?.closest('[data-edytor-table-chrome]') || t?.closest('.table-menu')) {
 				cancelTableClose();
@@ -910,11 +911,19 @@
 			<TableChrome
 				editor={ed}
 				tableId={tableHover.tableId}
+				tableEl={tableHover.tableEl}
 				rowId={tableHover.rowId}
 				rowIndex={tableHover.rowIndex}
 				colIndex={tableHover.colIndex}
 				kind="row"
 				mode="grip"
+				onDragChange={(d) => {
+					tableDragging = d;
+					if (d) {
+						cancelTableClose();
+						tableMenu = null;
+					}
+				}}
 				onOpenMenu={(trigger) => {
 					const th = tableHover;
 					if (!th) return;
@@ -964,11 +973,19 @@
 			<TableChrome
 				editor={ed}
 				tableId={tableHover.tableId}
+				tableEl={tableHover.tableEl}
 				rowId={tableHover.rowId}
 				rowIndex={tableHover.rowIndex}
 				colIndex={tableHover.colIndex}
 				kind="column"
 				mode="grip"
+				onDragChange={(d) => {
+					tableDragging = d;
+					if (d) {
+						cancelTableClose();
+						tableMenu = null;
+					}
+				}}
 				onOpenMenu={(trigger) => {
 					const th = tableHover;
 					if (!th) return;

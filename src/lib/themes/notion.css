@@ -58,8 +58,11 @@
 	-webkit-font-smoothing: auto;
 }
 
-[data-edytor]:is(.edytor-notion, .edytor-notion *) {
+[data-edytor]:is(.edytor-notion, .edytor-notion *),
+.edytor-notion [data-edytor-content] {
 	outline: 0;
+}
+[data-edytor]:is(.edytor-notion, .edytor-notion *) {
 	font-size: 16px;
 	line-height: 1.5;
 	caret-color: var(--notion-text);

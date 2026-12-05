@@ -1,0 +1,666 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, test } from 'vitest';
+import { createCrdtBackend } from '../../lib/collab-entry.js';
+import {
+	blocksSelection,
+	caret,
+	createEditor,
+	createLocalBackend,
+	createView,
+	insertText,
+	rangeSelection,
+	richTextPlugin,
+	setBlockData
+} from '../../lib/core-entry.js';
+import { attachBlockDnd, dndPlugin } from '../../lib/plugins/dnd.js';
+import {
+	createFindController,
+	findControllerOf,
+	findMatches,
+	findPlugin
+} from '../../lib/plugins/find.js';
+import { attachMarquee } from '../../lib/plugins/marquee.js';
+import { createTocController, tocEntries, tocPlugin } from '../../lib/plugins/toc.js';
+import { createOverlay } from '../../lib/view/overlay.js';
+
+const backends = [
+	['local', () => createLocalBackend()],
+	['crdt', () => createCrdtBackend()]
+] as const;
+
+const cleanups: (() => void)[] = [];
+
+afterEach(() => {
+	while (cleanups.length) cleanups.pop()!();
+});
+
+const rect = (left: number, top: number, width: number, height: number): DOMRect =>
+	({
+		left,
+		top,
+		width,
+		height,
+		right: left + width,
+		bottom: top + height,
+		x: left,
+		y: top,
+		toJSON: () => ({})
+	}) as DOMRect;
+
+const mockRect = (el: Element, r: DOMRect) => {
+	el.getBoundingClientRect = () => r;
+};
+
+const dispatchKey = (
+	host: HTMLElement,
+	key: string,
+	mods: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean } = {}
+) => {
+	const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
+	host.dispatchEvent(ev);
+	return ev;
+};
+
+const modKey = () =>
+	typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '')
+		? { metaKey: true }
+		: { ctrlKey: true };
+
+const makeDragEvent = (
+	type: string,
+	init: { clientX?: number; clientY?: number; dataTransfer?: DataTransfer } = {}
+): DragEvent => {
+	const ev = new MouseEvent(type, {
+		bubbles: true,
+		cancelable: true,
+		clientX: init.clientX ?? 0,
+		clientY: init.clientY ?? 0
+	}) as unknown as DragEvent;
+	if (init.dataTransfer) {
+		Object.defineProperty(ev, 'dataTransfer', { value: init.dataTransfer });
+	}
+	return ev;
+};
+
+const makeDataTransfer = (): DataTransfer => {
+	const store = new Map<string, string>();
+	return {
+		effectAllowed: 'all',
+		dropEffect: 'none',
+		get types() {
+			return [...store.keys()];
+		},
+		setData: (k: string, v: string) => {
+			store.set(k, v);
+		},
+		getData: (k: string) => store.get(k) ?? ''
+	} as unknown as DataTransfer;
+};
+
+describe('v9 overlay layer', () => {
+	test('mounts aria-hidden pointer-events:none layer, reuses named sub-layers, computes relative rects, and ref-counts destroy', () => {
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		cleanups.push(() => host.remove());
+		mockRect(host, rect(50, 100, 400, 300));
+
+		const ov1 = createOverlay(host);
+		expect(ov1.root.getAttribute('aria-hidden')).toBe('true');
+		expect(ov1.root.style.pointerEvents).toBe('none');
+		expect(host.contains(ov1.root)).toBe(true);
+
+		const findA = ov1.layer('find');
+		const findB = ov1.layer('find');
+		expect(findA).toBe(findB);
+		expect(findA.getAttribute('data-v9-overlay-layer')).toBe('find');
+
+		expect(ov1.rectRelative(rect(70, 130, 80, 20))).toEqual({
+			left: 20,
+			top: 30,
+			width: 80,
+			height: 20
+		});
+
+		// Second handle on same host shares the single root
+		const ov2 = createOverlay(host);
+		expect(ov2.root).toBe(ov1.root);
+		const dndLayer = ov2.layer('dnd');
+		expect(ov2.root.querySelectorAll('[data-v9-overlay-layer]')).toHaveLength(2);
+
+		// Destroying ov1 removes only its own layer while keeping root alive for ov2
+		ov1.destroy();
+		ov1.destroy(); // idempotent
+		expect(ov1.root.isConnected).toBe(true);
+		expect(findA.isConnected).toBe(false);
+		expect(dndLayer.isConnected).toBe(true);
+
+		// Destroying last handle removes root
+		ov2.destroy();
+		expect(ov2.root.isConnected).toBe(false);
+	});
+
+	test('mounts as a sibling after [data-v9-editor] hosts so the renderer never clears it', () => {
+		const wrapper = document.createElement('div');
+		const host = document.createElement('div');
+		wrapper.appendChild(host);
+		document.body.appendChild(wrapper);
+		cleanups.push(() => wrapper.remove());
+
+		const editor = createEditor({
+			plugins: [richTextPlugin()],
+			initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello' }] }] }
+		});
+		const view = createView(editor, host);
+		const ov = createOverlay(host);
+		cleanups.push(() => {
+			ov.destroy();
+			view.destroy();
+			editor.destroy();
+		});
+
+		expect(host.contains(ov.root)).toBe(false);
+		expect(host.nextElementSibling).toBe(ov.root);
+		expect(ov.root.getAttribute('aria-hidden')).toBe('true');
+	});
+});
+
+describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
+	describe('findPlugin & createFindController', () => {
+		test('findMatches supports caseSensitive, wholeWord, regex, and safely handles invalid/zero-length regex', () => {
+			const editor = createEditor({
+				backend: makeBackend(),
+				plugins: [richTextPlugin()],
+				initial: {
+					children: [
+						{ id: 'b1', type: 'paragraph', runs: [{ text: 'Cat catches a cat in catalog' }] },
+						{ id: 'b2', type: 'paragraph', runs: [{ text: 'Order #123 and #456' }] }
+					]
+				}
+			});
+			cleanups.push(() => editor.destroy());
+
+			// Default: case-insensitive substring
+			expect(findMatches(editor.doc, 'cat')).toEqual([
+				{ block: 'b1', start: 0, end: 3, text: 'Cat' },
+				{ block: 'b1', start: 4, end: 7, text: 'cat' },
+				{ block: 'b1', start: 14, end: 17, text: 'cat' },
+				{ block: 'b1', start: 21, end: 24, text: 'cat' }
+			]);
+
+			// Case-sensitive
+			expect(findMatches(editor.doc, 'Cat', { caseSensitive: true })).toEqual([
+				{ block: 'b1', start: 0, end: 3, text: 'Cat' }
+			]);
+
+			// Whole word
+			expect(findMatches(editor.doc, 'cat', { wholeWord: true })).toEqual([
+				{ block: 'b1', start: 0, end: 3, text: 'Cat' },
+				{ block: 'b1', start: 14, end: 17, text: 'cat' }
+			]);
+
+			// Regex
+			expect(findMatches(editor.doc, '#(\\d+)', { regex: true })).toEqual([
+				{ block: 'b2', start: 6, end: 10, text: '#123' },
+				{ block: 'b2', start: 15, end: 19, text: '#456' }
+			]);
+
+			// Invalid regex and zero-length regex never throw or hang
+			expect(findMatches(editor.doc, '[unclosed', { regex: true })).toEqual([]);
+			expect(findMatches(editor.doc, 'a*', { regex: true }).every((m) => m.text.length > 0)).toBe(
+				true
+			);
+			expect(findMatches(editor.doc, '')).toEqual([]);
+		});
+
+		test('Mod+F opens controller, navigates next/prev, replaces preserving marks, replaceAll in one undo step, and mounts overlay highlights', () => {
+			const wrapper = document.createElement('div');
+			const host = document.createElement('div');
+			wrapper.appendChild(host);
+			document.body.appendChild(wrapper);
+			cleanups.push(() => wrapper.remove());
+
+			const editor = createEditor({
+				backend: makeBackend(),
+				plugins: [richTextPlugin(), findPlugin()],
+				initial: {
+					children: [
+						{
+							id: 'p1',
+							type: 'paragraph',
+							runs: [{ text: 'foo ' }, { text: 'FOO', marks: { bold: true } }, { text: ' bar' }]
+						},
+						{ id: 'p2', type: 'paragraph', runs: [{ text: 'foo and foo' }] }
+					]
+				}
+			});
+			const view = createView(editor, host);
+			cleanups.push(() => {
+				view.destroy();
+				editor.destroy();
+			});
+
+			const ctrl = findControllerOf(editor)!;
+			expect(ctrl).toBeTruthy();
+			expect(ctrl.state().open).toBe(false);
+
+			// Mod+F opens controller
+			const ev = dispatchKey(host, 'f', modKey());
+			expect(ev.defaultPrevented).toBe(true);
+			expect(ctrl.state().open).toBe(true);
+
+			const states: number[] = [];
+			const offSub = ctrl.subscribe((s) => states.push(s.matches.length));
+			const unmountHighlights = ctrl.mountHighlights(host, view.renderer.contentOf);
+
+			ctrl.setQuery('foo');
+			expect(ctrl.state().matches).toHaveLength(4);
+			expect(ctrl.state().activeIndex).toBe(0);
+			expect(states.at(-1)).toBe(4);
+
+			// Overlay highlight layer renders all 4 matches with active marker on index 0
+			const findLayer = wrapper.querySelector('[data-v9-overlay-layer="find"]')!;
+			expect(findLayer.querySelectorAll('[data-v9-find-match]')).toHaveLength(4);
+			expect(findLayer.querySelectorAll('[data-v9-find-active="true"]')).toHaveLength(1);
+			expect(
+				findLayer.querySelector('[data-v9-find-active="true"]')?.getAttribute('data-v9-find-index')
+			).toBe('0');
+
+			// next() advances and selects match 1 ("FOO" in p1)
+			const m1 = ctrl.next()!;
+			expect(m1).toEqual({ block: 'p1', start: 4, end: 7, text: 'FOO' });
+			expect(editor.selection).toEqual(
+				rangeSelection({ block: 'p1', offset: 4 }, { block: 'p1', offset: 7 })
+			);
+			expect(
+				findLayer.querySelector('[data-v9-find-active="true"]')?.getAttribute('data-v9-find-index')
+			).toBe('1');
+
+			// prev() wraps cleanly back to 0 -> 3
+			ctrl.prev();
+			expect(ctrl.state().activeIndex).toBe(0);
+			ctrl.prev();
+			expect(ctrl.state().activeIndex).toBe(3);
+
+			// Jump to bold "FOO" (index 1) and replace preserving bold mark
+			ctrl.next(); // 0
+			ctrl.next(); // 1 ("FOO")
+			expect(ctrl.replace('QUX')).toBe(true);
+			expect(editor.doc.textOf('p1')).toBe('foo QUX bar');
+			expect(editor.doc.block('p1')!.runs).toEqual([
+				{ text: 'foo ' },
+				{ text: 'QUX', marks: { bold: true } },
+				{ text: ' bar' }
+			]);
+			expect(ctrl.state().matches).toHaveLength(3);
+
+			// replaceAll replaces remaining 3 occurrences in one transaction
+			editor.backend.stopCapturing();
+			expect(ctrl.replaceAll('baz')).toBe(3);
+			expect(editor.doc.textOf('p1')).toBe('baz QUX bar');
+			expect(editor.doc.textOf('p2')).toBe('baz and baz');
+			expect(ctrl.state().matches).toHaveLength(0);
+
+			// Undo reverts the entire replaceAll cleanly
+			expect(editor.undo()).toBe(true);
+			expect(editor.doc.textOf('p1')).toBe('foo QUX bar');
+			expect(editor.doc.textOf('p2')).toBe('foo and foo');
+			expect(ctrl.state().matches).toHaveLength(3);
+
+			// Regex capture-group replaceAll
+			ctrl.setQuery('(foo)', { regex: true });
+			expect(ctrl.replaceAll('[$1]')).toBe(3);
+			expect(editor.doc.textOf('p2')).toBe('[foo] and [foo]');
+
+			// Escape closes find and clears highlights
+			const esc = dispatchKey(host, 'Escape');
+			expect(esc.defaultPrevented).toBe(true);
+			expect(ctrl.state().open).toBe(false);
+			expect(findLayer.querySelectorAll('[data-v9-find-match]')).toHaveLength(0);
+
+			unmountHighlights();
+			offSub();
+		});
+
+		test('standalone createFindController records invalid regex error and cleans up on destroy', () => {
+			const editor = createEditor({
+				backend: makeBackend(),
+				initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'abc' }] }] }
+			});
+			cleanups.push(() => editor.destroy());
+
+			const ctrl = createFindController(editor);
+			expect(findControllerOf(editor)).toBe(ctrl);
+			ctrl.setQuery('([bad', { regex: true });
+			expect(ctrl.state().error).toBeTruthy();
+			expect(ctrl.state().matches).toEqual([]);
+
+			ctrl.destroy();
+			expect(findControllerOf(editor)).toBeUndefined();
+		});
+	});
+
+	describe('tocPlugin & createTocController', () => {
+		test('tracks live heading changes, ignores unrelated paragraph edits, jumps to headings, and renders void toc block', () => {
+			const host = document.createElement('div');
+			document.body.appendChild(host);
+			cleanups.push(() => host.remove());
+
+			const editor = createEditor({
+				backend: makeBackend(),
+				plugins: [richTextPlugin(), tocPlugin()],
+				initial: {
+					children: [
+						{ id: 'toc1', type: 'toc' },
+						{ id: 'h1', type: 'heading', data: { level: 1 }, runs: [{ text: 'Intro' }] },
+						{ id: 'p1', type: 'paragraph', runs: [{ text: 'Body' }] },
+						{ id: 'h2', type: 'heading', data: { level: 2 }, runs: [{ text: 'Details' }] }
+					]
+				}
+			});
+			const view = createView(editor, host);
+			const ctrl = createTocController(editor);
+			cleanups.push(() => {
+				ctrl.destroy();
+				view.destroy();
+				editor.destroy();
+			});
+
+			expect(editor.roleOf('toc')).toEqual({ void: true });
+			expect(tocEntries(editor.doc)).toEqual([
+				{ id: 'h1', level: 1, text: 'Intro' },
+				{ id: 'h2', level: 2, text: 'Details' }
+			]);
+			expect(ctrl.entries()).toEqual([
+				{ id: 'h1', level: 1, text: 'Intro' },
+				{ id: 'h2', level: 2, text: 'Details' }
+			]);
+
+			const notifications: number[] = [];
+			ctrl.subscribe((list) => notifications.push(list.length));
+
+			// Rendered TOC block has live links
+			const tocBlock = host.querySelector('[data-v9-block="toc1"]') as HTMLElement;
+			expect(tocBlock.contentEditable).toBe('false');
+			expect(
+				[...tocBlock.querySelectorAll('[data-v9-toc-link]')].map((el) => el.textContent)
+			).toEqual(['Intro', 'Details']);
+
+			// Unrelated paragraph edit does NOT trigger TOC subscriber
+			editor.setSelection(caret('p1', 4));
+			insertText(editor, ' text');
+			expect(notifications).toHaveLength(0);
+
+			// Editing heading text updates TOC controller and rendered TOC links live
+			editor.setSelection(caret('h1', 5));
+			insertText(editor, 'duction');
+			expect(ctrl.entries()[0]?.text).toBe('Introduction');
+			expect(notifications).toHaveLength(1);
+			expect(tocBlock.querySelector('[data-v9-toc-link="h1"]')?.textContent).toBe('Introduction');
+
+			// Changing heading level updates entry
+			setBlockData(editor, 'h2', { level: 3 });
+			expect(ctrl.entries()[1]?.level).toBe(3);
+			expect(tocBlock.querySelector('[data-v9-toc-link="h2"]')?.getAttribute('data-level')).toBe(
+				'3'
+			);
+
+			// Turning paragraph into heading adds it in display order
+			editor.transact((tx) => tx.patch('p1', { type: 'heading', data: { level: 2 } }));
+			expect(ctrl.entries().map((e) => e.id)).toEqual(['h1', 'p1', 'h2']);
+			expect(tocBlock.querySelectorAll('[data-v9-toc-link]')).toHaveLength(3);
+
+			// Clicking a TOC link jumps selection to that heading (not selecting the void toc block)
+			const h2Link = tocBlock.querySelector('[data-v9-toc-link="h2"]') as HTMLAnchorElement;
+			h2Link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+			h2Link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+			expect(editor.selection).toEqual(caret('h2', 0));
+
+			// jumpTo returns false for unknown ids
+			expect(ctrl.jumpTo('nonexistent')).toBe(false);
+		});
+	});
+
+	describe('attachMarquee', () => {
+		test('rubber-band drag from outside block text draws [data-v9-marquee] and selects intersecting blocks', () => {
+			const container = document.createElement('div');
+			const host = document.createElement('div');
+			container.appendChild(host);
+			document.body.appendChild(container);
+			cleanups.push(() => container.remove());
+
+			const editor = createEditor({
+				backend: makeBackend(),
+				plugins: [richTextPlugin()],
+				initial: {
+					children: [
+						{ id: 'b1', type: 'paragraph', runs: [{ text: 'First' }] },
+						{ id: 'b2', type: 'paragraph', runs: [{ text: 'Second' }] },
+						{ id: 'b3', type: 'paragraph', runs: [{ text: 'Third' }] },
+						{ id: 'b4', type: 'paragraph', runs: [{ text: 'Fourth' }] }
+					]
+				}
+			});
+			const view = createView(editor, host);
+			const marquee = attachMarquee(editor, host, { container });
+			cleanups.push(() => {
+				marquee.destroy();
+				view.destroy();
+				editor.destroy();
+			});
+
+			mockRect(host, rect(20, 0, 400, 200));
+			mockRect(host.querySelector('[data-v9-block="b1"]')!, rect(20, 10, 300, 30));
+			mockRect(host.querySelector('[data-v9-block="b2"]')!, rect(20, 50, 300, 30));
+			mockRect(host.querySelector('[data-v9-block="b3"]')!, rect(20, 90, 300, 30));
+			mockRect(host.querySelector('[data-v9-block="b4"]')!, rect(20, 130, 300, 30));
+
+			// Drag starting inside block text does NOT trigger marquee
+			const b1Content = host.querySelector('[data-v9-block="b1"] [data-v9-content]')!;
+			b1Content.dispatchEvent(
+				new MouseEvent('pointerdown', {
+					bubbles: true,
+					cancelable: true,
+					button: 0,
+					clientX: 30,
+					clientY: 20
+				})
+			);
+			document.dispatchEvent(
+				new MouseEvent('pointermove', {
+					bubbles: true,
+					cancelable: true,
+					clientX: 100,
+					clientY: 100
+				})
+			);
+			expect(container.querySelector('[data-v9-marquee]')).toBeNull();
+			document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+
+			// Drag starting on container margin across b2 & b3 selects them via blocksSelection
+			container.dispatchEvent(
+				new MouseEvent('pointerdown', {
+					bubbles: true,
+					cancelable: true,
+					button: 0,
+					clientX: 5,
+					clientY: 45
+				})
+			);
+			document.dispatchEvent(
+				new MouseEvent('pointermove', {
+					bubbles: true,
+					cancelable: true,
+					clientX: 150,
+					clientY: 110
+				})
+			);
+
+			const box = container.querySelector('[data-v9-marquee]') as HTMLElement;
+			expect(box).toBeTruthy();
+			expect(editor.selection).toEqual(blocksSelection(['b2', 'b3']));
+
+			// Dragging upward from bottom-right to top-left across b1..b3 works identically
+			document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+			expect(container.querySelector('[data-v9-marquee]')).toBeNull();
+			expect(editor.selection).toEqual(blocksSelection(['b2', 'b3']));
+
+			// Trailing click after drag does not wipe out selection
+			host.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+			expect(editor.selection).toEqual(blocksSelection(['b2', 'b3']));
+		});
+	});
+
+	describe('attachBlockDnd & dndPlugin', () => {
+		test('native HTML5 drag-and-drop computes before/after/inside targets, renders [data-v9-drop-line], and commits moveBlocks', () => {
+			const wrapper = document.createElement('div');
+			const host = document.createElement('div');
+			wrapper.appendChild(host);
+			document.body.appendChild(wrapper);
+			cleanups.push(() => wrapper.remove());
+
+			const editor = createEditor({
+				backend: makeBackend(),
+				plugins: [richTextPlugin(), dndPlugin()],
+				initial: {
+					children: [
+						{ id: 'b1', type: 'paragraph', runs: [{ text: 'One' }] },
+						{ id: 'b2', type: 'paragraph', runs: [{ text: 'Two' }] },
+						{ id: 'b3', type: 'paragraph', runs: [{ text: 'Three' }] },
+						{ id: 'd1', type: 'divider' }
+					]
+				}
+			});
+			const view = createView(editor, host);
+			const dnd = attachBlockDnd(editor, host);
+			cleanups.push(() => {
+				dnd.destroy();
+				view.destroy();
+				editor.destroy();
+			});
+
+			const el1 = host.querySelector('[data-v9-block="b1"]') as HTMLElement;
+			const el2 = host.querySelector('[data-v9-block="b2"]') as HTMLElement;
+			const el3 = host.querySelector('[data-v9-block="b3"]') as HTMLElement;
+			const elD = host.querySelector('[data-v9-block="d1"]') as HTMLElement;
+
+			mockRect(host, rect(0, 0, 400, 200));
+			mockRect(el1, rect(0, 0, 400, 40));
+			mockRect(el2, rect(0, 40, 400, 40));
+			mockRect(el3, rect(0, 80, 400, 40));
+			mockRect(elD, rect(0, 120, 400, 20));
+
+			// 1. Drag b1 via drag handle to AFTER b3 (clientY = 115 -> bottom 25% of b3)
+			const handle = document.createElement('span');
+			handle.setAttribute('data-v9-drag-handle', 'b1');
+			el1.appendChild(handle);
+
+			const dt = makeDataTransfer();
+			handle.dispatchEvent(makeDragEvent('dragstart', { dataTransfer: dt }));
+			expect(el1.getAttribute('data-v9-dragging')).toBe('true');
+
+			const overAfter = makeDragEvent('dragover', { clientY: 115, dataTransfer: dt });
+			el3.dispatchEvent(overAfter);
+			expect(overAfter.defaultPrevented).toBe(true);
+			const line = wrapper.querySelector('[data-v9-drop-line]') as HTMLElement;
+			expect(line).toBeTruthy();
+			expect(line.getAttribute('data-v9-drop-line')).toBe('after');
+			expect(line.getAttribute('data-v9-drop-target')).toBe('b3');
+
+			el3.dispatchEvent(makeDragEvent('drop', { clientY: 115, dataTransfer: dt }));
+			expect(wrapper.querySelector('[data-v9-drop-line]')).toBeNull();
+			expect(editor.doc.children(null)).toEqual(['b2', 'b3', 'b1', 'd1']);
+
+			// 2. Drag b1 (draggable block) BEFORE b2 (clientY = 45 -> top 25% of b2)
+			el1.draggable = true;
+			const dt2 = makeDataTransfer();
+			el1.dispatchEvent(makeDragEvent('dragstart', { dataTransfer: dt2 }));
+			el2.dispatchEvent(makeDragEvent('dragover', { clientY: 45, dataTransfer: dt2 }));
+			expect(wrapper.querySelector('[data-v9-drop-line]')?.getAttribute('data-v9-drop-line')).toBe(
+				'before'
+			);
+			el2.dispatchEvent(makeDragEvent('drop', { clientY: 45, dataTransfer: dt2 }));
+			expect(editor.doc.children(null)).toEqual(['b1', 'b2', 'b3', 'd1']);
+
+			// 3. Void block only accepts before/after, never inside
+			dnd.startDrag('b1');
+			elD.dispatchEvent(makeDragEvent('dragover', { clientY: 129 })); // midpoint of 120..140
+			expect(wrapper.querySelector('[data-v9-drop-line]')?.getAttribute('data-v9-drop-line')).toBe(
+				'before'
+			);
+			document.dispatchEvent(makeDragEvent('dragend'));
+
+			// 4. Imperative startDrag + drop INSIDE b2 (clientY = 60 -> middle 50% of 40..80)
+			dnd.startDrag('b3');
+			el2.dispatchEvent(makeDragEvent('dragover', { clientY: 60 }));
+			expect(wrapper.querySelector('[data-v9-drop-line]')?.getAttribute('data-v9-drop-line')).toBe(
+				'inside'
+			);
+			el2.dispatchEvent(makeDragEvent('drop', { clientY: 60 }));
+			expect(editor.doc.children(null)).toEqual(['b1', 'b2', 'd1']);
+			expect(editor.doc.children('b2')).toEqual(['b3']);
+
+			// 5. Dropping parent b2 inside its own child b3 is refused (no cycle)
+			dnd.startDrag('b2');
+			const cycleOver = makeDragEvent('dragover', { clientY: 100 });
+			el3.dispatchEvent(cycleOver);
+			expect(cycleOver.defaultPrevented).toBe(false);
+			expect(wrapper.querySelector('[data-v9-drop-line]')).toBeNull();
+			el3.dispatchEvent(makeDragEvent('drop', { clientY: 100 }));
+			expect(editor.doc.children('b2')).toEqual(['b3']);
+		});
+
+		test('dndPlugin Alt+ArrowUp / Alt+ArrowDown moves single and multi-block selections cleanly', () => {
+			const host = document.createElement('div');
+			document.body.appendChild(host);
+			cleanups.push(() => host.remove());
+
+			const editor = createEditor({
+				backend: makeBackend(),
+				plugins: [richTextPlugin(), dndPlugin()],
+				initial: {
+					children: [
+						{ id: 'b1', type: 'paragraph', runs: [{ text: 'One' }] },
+						{ id: 'b2', type: 'paragraph', runs: [{ text: 'Two' }] },
+						{ id: 'b3', type: 'paragraph', runs: [{ text: 'Three' }] }
+					]
+				}
+			});
+			const view = createView(editor, host);
+			cleanups.push(() => {
+				view.destroy();
+				editor.destroy();
+			});
+
+			// Single block move down: b1 -> index 1
+			editor.setSelection(caret('b1', 1));
+			const down1 = dispatchKey(host, 'ArrowDown', { altKey: true });
+			expect(down1.defaultPrevented).toBe(true);
+			expect(editor.doc.children(null)).toEqual(['b2', 'b1', 'b3']);
+			expect(editor.selection).toEqual(caret('b1', 1));
+
+			// Move down again: b1 -> index 2
+			dispatchKey(host, 'ArrowDown', { altKey: true });
+			expect(editor.doc.children(null)).toEqual(['b2', 'b3', 'b1']);
+
+			// At bottom edge: Alt+ArrowDown is a no-op
+			const edgeDown = dispatchKey(host, 'ArrowDown', { altKey: true });
+			expect(edgeDown.defaultPrevented).toBe(false);
+			expect(editor.doc.children(null)).toEqual(['b2', 'b3', 'b1']);
+
+			// Move up back to top
+			dispatchKey(host, 'ArrowUp', { altKey: true });
+			expect(editor.doc.children(null)).toEqual(['b2', 'b1', 'b3']);
+			dispatchKey(host, 'ArrowUp', { altKey: true });
+			expect(editor.doc.children(null)).toEqual(['b1', 'b2', 'b3']);
+
+			// Multi-block move down: [b1, b2] -> [b3, b1, b2]
+			editor.setSelection(blocksSelection(['b1', 'b2']));
+			dispatchKey(host, 'ArrowDown', { altKey: true });
+			expect(editor.doc.children(null)).toEqual(['b3', 'b1', 'b2']);
+
+			// Multi-block move up: [b1, b2] -> [b1, b2, b3]
+			dispatchKey(host, 'ArrowUp', { altKey: true });
+			expect(editor.doc.children(null)).toEqual(['b1', 'b2', 'b3']);
+		});
+	});
+});

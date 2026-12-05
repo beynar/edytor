@@ -9,6 +9,22 @@ import { fileURLToPath } from 'node:url';
 export const edytorAlias = [
 	{ find: /^edytor$/, replacement: fileURLToPath(new URL('./src/lib/index.ts', import.meta.url)) },
 	{
+		find: /^edytor\/core$/,
+		replacement: fileURLToPath(new URL('./src/lib/core-entry.ts', import.meta.url))
+	},
+	{
+		find: /^edytor\/svelte$/,
+		replacement: fileURLToPath(new URL('./src/lib/svelte/index.ts', import.meta.url))
+	},
+	{
+		find: /^edytor\/collab$/,
+		replacement: fileURLToPath(new URL('./src/lib/collab-entry.ts', import.meta.url))
+	},
+	{
+		find: /^edytor\/export$/,
+		replacement: fileURLToPath(new URL('./src/lib/export/index.ts', import.meta.url))
+	},
+	{
 		find: /^edytor\/themes\/(.*)$/,
 		replacement: fileURLToPath(new URL('./src/lib/themes/$1', import.meta.url))
 	}

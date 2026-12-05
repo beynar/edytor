@@ -41,7 +41,7 @@ import type {
 } from '@tanstack/markdown';
 import type { JSONBlock, JSONText, SerializableContent } from '../utils/json.js';
 import { sanitizeLinkHref } from '../utils/sanitize.js';
-import { safeImageSrc } from '../plugins/image/image.js';
+import { safeImageSrc } from './helpers/image.js';
 import { tableBlock } from '../crdt/tables.js';
 import { headingLevel, languageOf } from './forms.js';
 

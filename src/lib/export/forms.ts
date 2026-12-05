@@ -12,8 +12,8 @@ import {
 	type ExportKinds,
 	type MarkForms,
 	type SiblingsHtml
-} from '$lib/clipboard/serializeClipboardFragment.js';
-import type { BlockDefinition, MarkDefinition } from '$lib/plugins.js';
+} from './helpers/serializeClipboardFragment.js';
+import type { BlockDefinition, MarkDefinition } from './helpers/serializeClipboardFragment.js';
 import {
 	codeKinds,
 	equationKinds,
@@ -26,14 +26,14 @@ import {
 	tableKinds,
 	tocKinds
 } from '$lib/crdt/semantics.js';
-import { calloutHtml, iconOf } from '$lib/plugins/richtext/callouts.js';
+import { calloutHtml, iconOf } from './helpers/callouts.js';
 import {
 	imageAlignOf,
 	imageAltOf,
 	imageWidthOf,
 	imgData,
 	safeImageSrc
-} from '$lib/plugins/image/image.js';
+} from './helpers/image.js';
 import {
 	EMBED_PROVIDERS,
 	EMBED_SANDBOX,
@@ -43,15 +43,15 @@ import {
 	fileNameOf,
 	mediaSourceOf,
 	type EmbedProvider
-} from '$lib/plugins/media/sources.js';
+} from './helpers/sources.js';
 import {
 	pageHref,
 	pageHtml,
 	pageIdOf,
 	pageTitleOf,
 	type PagePluginOptions
-} from '$lib/plugins/page/page.js';
-import { expressionOf, parseEquation, sourceMathml } from '$lib/plugins/equation/tex.js';
+} from './helpers/page.js';
+import { expressionOf, parseEquation, sourceMathml } from './helpers/tex.js';
 
 export type { AtomForms, BlockForms, MarkForms };
 export type KindForms = {

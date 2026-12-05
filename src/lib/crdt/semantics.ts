@@ -51,15 +51,10 @@ const ROLE_FLAGS = ['void', 'island', 'lines', 'layout', 'table', 'atomic'] as c
 /** `role` as {@link NormalizedRole}: the one form two declarations compare in. */
 export const normalizeRole = (role: BlockRole | undefined): NormalizedRole => {
 	const atomic = [
-		...new Map(
-			(role?.atomic ?? []).map((p) => {
-				const path = typeof p === 'string' ? [p] : [...p];
-				return [JSON.stringify(path), path] as const;
-			})
-		)
+		...new Set((role?.atomic ?? []).map((p) => JSON.stringify(typeof p === 'string' ? [p] : p)))
 	]
-		.sort(([a], [b]) => (a < b ? -1 : 1))
-		.map(([, path]) => path);
+		.sort()
+		.map((s) => JSON.parse(s) as string[]);
 	return {
 		void: role?.void === true,
 		island: role?.island === true,
@@ -223,22 +218,18 @@ export type MergedSemantics = {
  */
 export const mergeSemantics = (...configs: DocumentSemanticsConfig[]): MergedSemantics => {
 	const merged: MergedSemantics = { roles: {}, rendersContent: {}, defaultChild: {}, marks: {} };
+	const norm = (table: string, v: unknown) =>
+		table === 'roles'
+			? JSON.stringify(normalizeRole(v as BlockRole))
+			: table === 'marks'
+				? ((v as { edge?: MarkEdge }).edge ?? 'inclusive')
+				: v;
 	for (const config of configs) {
 		for (const table of ['roles', 'rendersContent', 'defaultChild', 'marks'] as const) {
 			const into = merged[table] as Record<string, unknown>;
 			for (const [key, value] of Object.entries(config[table] ?? {})) {
-				if (Object.hasOwn(into, key)) {
-					const a = into[key];
-					const same =
-						table === 'roles'
-							? JSON.stringify(normalizeRole(a as BlockRole)) ===
-								JSON.stringify(normalizeRole(value as BlockRole))
-							: table === 'marks'
-								? ((a as { edge?: MarkEdge }).edge ?? 'inclusive') ===
-									((value as { edge?: MarkEdge }).edge ?? 'inclusive')
-								: a === value;
-					if (!same) throw new SemanticConflictError(`${table} "${key}"`, a, value);
-				}
+				if (Object.hasOwn(into, key) && norm(table, into[key]) !== norm(table, value))
+					throw new SemanticConflictError(`${table} "${key}"`, into[key], value);
 				into[key] = structuredClone(value);
 			}
 		}
@@ -250,7 +241,7 @@ export const mergeSemantics = (...configs: DocumentSemanticsConfig[]): MergedSem
 	return frozen(merged);
 };
 
-const ownVal = <T>(table: Record<string, T> | undefined, key: string): T | undefined =>
+export const ownVal = <T>(table: Record<string, T> | undefined, key: string): T | undefined =>
 	table && Object.hasOwn(table, key) ? table[key] : undefined;
 
 const digestHash = (s: string) => hash32(s).toString(36);

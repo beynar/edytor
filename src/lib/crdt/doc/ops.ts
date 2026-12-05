@@ -1,8 +1,8 @@
 import { id as genId } from '../../utils.js';
 import {
-	asContentItem,
 	isRecord,
 	jsonEquals,
+	sanitizeContentItem,
 	sanitizeSpec,
 	sanitizeWireJson,
 	type JSONBlock,
@@ -19,7 +19,7 @@ import type {
 	SplitTail
 } from '../placement/model.js';
 import type { DisplayRoles } from '../text/runs.js';
-import { REFUSED, effectOf, ref, refused, sanitizeInline, sanitizeItem } from './plan.js';
+import { REFUSED, effectOf, ref, refused } from './plan.js';
 import type { DataTarget, JsonObj, Plan, PlanStep, Prepared } from './types.js';
 import type { DocPosition, RangeView } from '../rangeDelete.js';
 import {
@@ -108,9 +108,11 @@ export const rolePreds = (
 		const t = blockTypeOf(id);
 		return t === undefined ? undefined : roles.of(t);
 	};
-	const isVoid = (id: BlockId) => kindOf(id)?.childless === true;
-	const isIsland = (id: BlockId) => kindOf(id)?.island === true;
-	const isLines = (id: BlockId) => kindOf(id)?.line !== undefined;
+	const has = (k: 'childless' | 'island' | 'line' | 'layout' | 'table') => (id: BlockId) =>
+		!!kindOf(id)?.[k];
+	const isVoid = has('childless');
+	const isIsland = has('island');
+	const isLines = has('line');
 	const islandOf = (id: BlockId) => ancestorsOf(id).find(isIsland) ?? null;
 	const insideIsland = (id: BlockId) => islandOf(id) !== null;
 	const isLine = (id: BlockId) => {
@@ -118,20 +120,24 @@ export const rolePreds = (
 		return p != null && isLines(p);
 	};
 	const childOf =
-		(kind: (k: ReturnType<DisplayRoles['of']>) => string | undefined) =>
+		(prop: 'layout' | 'table') =>
 		(id: BlockId): boolean => {
 			const p = parentOf(id);
-			return p != null && blockTypeOf(id) === kind(kindOf(p)!);
+			return p != null && blockTypeOf(id) === kindOf(p)?.[prop];
 		};
 	const itemKindOf = (id: BlockId) => kindOf(id)?.layout;
-	const isLayout = (id: BlockId) => itemKindOf(id) !== undefined;
-	const isLayoutItem = childOf((k) => k?.layout);
+	const isLayout = has('layout');
+	const isLayoutItem = childOf('layout');
 	const holdsLayout = (id: BlockId): boolean => isLayout(id) || childrenIds(id).some(holdsLayout);
 	const insideItem = (id: BlockId) => isLayoutItem(id) || ancestorsOf(id).some(isLayoutItem);
-	const isTable = (id: BlockId) => kindOf(id)?.table !== undefined;
-	const isRowKind = (t: string | undefined) => t !== undefined && roles.declared().rows.has(t);
-	const isCellKind = (t: string | undefined) => t !== undefined && roles.declared().cells.has(t);
-	const isTableRow = childOf((k) => k?.table);
+	const isTable = has('table');
+	const decl =
+		(prop: 'rows' | 'cells') =>
+		(t: string | undefined): boolean =>
+			t !== undefined && roles.declared()[prop].has(t);
+	const isRowKind = decl('rows');
+	const isCellKind = decl('cells');
+	const isTableRow = childOf('table');
 	const isTableCell = (id: BlockId) => {
 		const row = parentOf(id);
 		return row != null && isTableRow(row) && blockTypeOf(id) === kindOf(row)!.child;
@@ -216,48 +222,20 @@ export type NewInline = Omit<InlineSpec, 'id'> & { id?: string };
 export const docOps = (c: OpsHost) => {
 	const {
 		roles,
-		version,
-		orderInfo,
-		displayType,
-		storedType,
-		hasBlock,
 		collides,
-		isSelfOrDescendant,
-		displaysOf,
-		rawDataOf,
-		planData,
 		blockTypeOf,
-		blockDataOf,
 		childrenIds,
 		positionOf,
 		ancestorsOf,
-		next,
-		previous,
 		displayLength,
-		contentItems,
 		live,
 		contentTarget
 	} = c;
 	const parentOf = c.parentOf ?? ((id: BlockId): BlockId | null => positionOf(id)?.parent ?? null);
 	const rp = rolePreds(roles, blockTypeOf, parentOf, ancestorsOf, childrenIds);
-	const {
-		isVoid,
-		isIsland,
-		isLines,
-		isLine,
-		islandOf,
-		insideIsland,
-		itemKindOf,
-		isLayout,
-		isLayoutItem,
-		holdsLayout,
-		insideItem,
-		isTable,
-		isTableRow,
-		isRowKind,
-		isCellKind,
-		isTableCell
-	} = rp;
+	const { isVoid, isIsland, isLines, islandOf, insideIsland, insideItem, isCellKind } = rp;
+	const chainOf = (id: BlockId | null): BlockId[] => (id === null ? [] : [id, ...ancestorsOf(id)]);
+	const specIds = (list: readonly BlockSpec[]) => list.map((s) => s.id);
 
 	const isContainer = (id: BlockId): boolean => roles.of(blockTypeOf(id) ?? '').container;
 	const rendersContent = (id: BlockId): boolean => roles.of(blockTypeOf(id) ?? '').rendersContent;
@@ -291,14 +269,14 @@ export const docOps = (c: OpsHost) => {
 		const to = parent == null ? parent : ref(parent);
 		for (const id of list) {
 			if (!live(id) || insideIsland(id) || isCellKind(blockTypeOf(id))) return false;
-			if (to !== undefined && isRowKind(blockTypeOf(id)) && (to === null || parentOf(id) !== to))
+			if (to !== undefined && rp.isRowKind(blockTypeOf(id)) && (to === null || parentOf(id) !== to))
 				return false;
 		}
 		if (to == null) return true;
 		if (!live(to) || isVoid(to)) return false;
 		if (!list.every((id) => parentOf(id) === to || fits(to, kindOf(id)))) return false;
-		if (insideItem(to) && list.some(holdsLayout)) return false;
-		return ![to, ...ancestorsOf(to)].some((a) => isIsland(a) || list.includes(a));
+		if (insideItem(to) && list.some(rp.holdsLayout)) return false;
+		return !chainOf(to).some((a) => isIsland(a) || list.includes(a));
 	};
 
 	const nestParent = (ids: readonly BlockId[], parent: BlockId): BlockId => {
@@ -336,7 +314,7 @@ export const docOps = (c: OpsHost) => {
 		ids,
 		writes,
 		effect: effectOf(writes),
-		version: version(),
+		version: c.version(),
 		...(at && { at })
 	});
 	const cutText = (id: BlockId, offset: number, length: number): PlanStep[] =>
@@ -351,7 +329,7 @@ export const docOps = (c: OpsHost) => {
 			? [{ op: 'insertBlocks', parent, index, specs, ...(split !== undefined && { split }) }]
 			: [];
 	const setType = (id: BlockId, value: string): PlanStep[] =>
-		storedType(id) === value && (displayType(id) ?? value) === value
+		c.storedType(id) === value && (c.displayType(id) ?? value) === value
 			? []
 			: [{ op: 'setBlockType', id, type: value }];
 	const moveTo = (
@@ -374,7 +352,7 @@ export const docOps = (c: OpsHost) => {
 						...(part !== undefined && { part })
 					},
 					...ids.flatMap((id) => {
-						const shown = displayType(id);
+						const shown = c.displayType(id);
 						return shown === undefined ? [] : setType(id, shown);
 					})
 				]
@@ -393,12 +371,11 @@ export const docOps = (c: OpsHost) => {
 		let kind = blockTypeOf(kid);
 		if (from !== null && isIsland(from)) kind = leavingIsland(from, kind, defaultChild(parent));
 		else if (from !== null && isContainer(from) && kind === defaultChild(from)) {
-			const within = parent === null ? [] : [parent, ...ancestorsOf(parent)];
 			const to = defaultChild(parent);
 			if (
 				!(
 					kind !== defaultChild(null) &&
-					within.some((a) => isContainer(a) && defaultChild(a) === kind)
+					chainOf(parent).some((a) => isContainer(a) && defaultChild(a) === kind)
 				) &&
 				roles.of(to).rendersContent
 			)
@@ -415,12 +392,11 @@ export const docOps = (c: OpsHost) => {
 			const kind = settledKind(from, kid, parent);
 			return kind === undefined || kind === blockTypeOf(kid) ? [] : setType(kid, kind);
 		});
-	const landing = (parent: BlockId | null): Set<BlockId | null> =>
-		new Set(parent === null ? [] : [parent, ...ancestorsOf(parent)]);
+	const landing = (parent: BlockId | null): Set<BlockId | null> => new Set(chainOf(parent));
 	const deleting = (id: BlockId, removes: BlockId[]): PlanStep => ({
 		op: 'deleteBlock',
 		id,
-		marks: [...new Set(removes.flatMap(displaysOf))],
+		marks: [...new Set(removes.flatMap(c.displaysOf))],
 		removes
 	});
 	const remove = (id: BlockId, kept: readonly BlockId[] = []): PlanStep => {
@@ -433,49 +409,22 @@ export const docOps = (c: OpsHost) => {
 		walk(id);
 		return deleting(id, removes);
 	};
-	let layoutInst: LayoutOps | null = null;
-	let layoutFac: ((c: OpsHost & RolePreds, h: LayoutOpsHelpers) => LayoutOps) | null = null;
-	const getLayout = (): LayoutOps | null => {
-		const f = c.layoutOps?.() ?? null;
-		if (f !== layoutFac)
-			((layoutFac = f),
-				(layoutInst = f
-					? f(
-							{ ...c, ...rp },
-							{
-								isContainer,
-								parentOf,
-								fits,
-								fitsIn,
-								canPlace,
-								plan,
-								insertAt,
-								moveTo,
-								settle,
-								landing,
-								deleting,
-								emptied
-							}
-						)
-					: null));
-		return layoutInst;
+	const memoExt = <H, T>(
+		get: (() => ((host: OpsHost & RolePreds, h: H) => T) | null) | undefined,
+		helpers: H
+	) => {
+		let fac: ((host: OpsHost & RolePreds, h: H) => T) | null = null;
+		let inst: T | null = null;
+		return (): T | null => {
+			const f = get?.() ?? null;
+			if (f !== fac) {
+				fac = f;
+				inst = f ? f({ ...c, ...rp }, helpers) : null;
+			}
+			return inst;
+		};
 	};
-	let tableInst: TableOps | null = null;
-	let tableFac: ((c: OpsHost & RolePreds, h: TableOpsHelpers) => TableOps) | null = null;
-	const getTable = (): TableOps | null => {
-		const f = c.tableOps?.() ?? null;
-		if (f !== tableFac)
-			((tableFac = f),
-				(tableInst = f
-					? f({ ...c, ...rp }, { parentOf, plan, cutText, remove, dissolving })
-					: null));
-		return tableInst;
-	};
-	const dissolving = (
-		gone: ReadonlySet<BlockId>,
-		leaving: readonly BlockId[],
-		writes: readonly PlanStep[]
-	): PlanStep[] => getLayout()?.dissolving(gone, leaving, writes) ?? [];
+	const dissolving: LayoutOps['dissolving'] = (g, l, w) => getLayout()?.dissolving(g, l, w) ?? [];
 	const emptyingAll = (
 		from: readonly (BlockId | null)[],
 		leaving: readonly BlockId[],
@@ -510,6 +459,21 @@ export const docOps = (c: OpsHost) => {
 		writes: PlanStep[],
 		kept?: ReadonlySet<BlockId | null>
 	): PlanStep[] => emptyingAll(leaving.map(parentOf), leaving, writes, kept);
+	const getLayout = memoExt(c.layoutOps, {
+		isContainer,
+		parentOf,
+		fits,
+		fitsIn,
+		canPlace,
+		plan,
+		insertAt,
+		moveTo,
+		settle,
+		landing,
+		deleting,
+		emptied
+	});
+	const getTable = memoExt(c.tableOps, { parentOf, plan, cutText, remove, dissolving });
 	const mergeStep = (from: BlockId, into: BlockId): PlanStep => ({
 		op: 'mergeBlocks',
 		from,
@@ -517,14 +481,14 @@ export const docOps = (c: OpsHost) => {
 		at: displayLength(into),
 		length: displayLength(from)
 	});
-	const clamp = (id: BlockId, offset: number, length: number): [number, number] => {
+	const clamp = (id: BlockId, offset: number, length = 0): [number, number] => {
 		const total = displayLength(id);
 		const at = Math.max(0, Math.min(offset, total));
 		return [at, Math.min(total, at + Math.max(0, length))];
 	};
 	const spans = (id: BlockId) => {
 		let end = 0;
-		return contentItems(id).map((item) => {
+		return c.contentItems(id).map((item) => {
 			const at = end;
 			end += item.kind === 'text' ? item.text.length : 1;
 			return { item, at, end };
@@ -553,14 +517,11 @@ export const docOps = (c: OpsHost) => {
 	const insertBlocks = (dest: Destination, specs: readonly (BlockSpec | JSONBlock)[]): Prepared => {
 		const parent = ref(dest.parent);
 		const clean = specs.map((spec) => sanitizeSpec(spec));
-		if (parent !== null && (isVoid(parent) || isLine(parent))) return REFUSED;
+		if (parent !== null && (isVoid(parent) || rp.isLine(parent))) return REFUSED;
 		if (!clean.length) return plan([], []);
 		return (parent !== null && !live(parent)) || collides(clean)
 			? REFUSED
-			: plan(
-					clean.map((s) => s.id),
-					insertAt(parent, dest.index, clean)
-				);
+			: plan(specIds(clean), insertAt(parent, dest.index, clean));
 	};
 
 	const moveBlocks = (ids: readonly BlockId[], dest: Destination): Prepared => {
@@ -594,35 +555,39 @@ export const docOps = (c: OpsHost) => {
 		retype: readonly PlanStep[] = []
 	): Plan => {
 		const moved = keep ? [] : [...ids];
-		const placed = [...moved, ...specs.map((s) => s.id)];
+		const placed = [...moved, ...specIds(specs)];
 		const last = ids.at(-1)!;
 		const { parent, index } = positionOf(levels.at(-1) ?? last)!;
 		if (!levels.length) return plan(placed, [...insertAt(parent, index + 1, specs), ...retype]);
 		const heads: { spec: BlockSpec; kids: BlockId[]; inner?: BlockSpec }[] = [];
-		let before: { id: BlockId; head?: BlockSpec } | null = null;
-		let follows = false;
+		let outside = false;
+		let head: BlockSpec | undefined;
 		let nextBlock: BlockId | undefined;
 		let child = last;
 		for (const level of levels) {
 			const kids = childrenIds(level);
 			const at = kids.indexOf(child);
-			const stays: boolean = (keep && child === last) || (before !== null && !before.head);
-			const lead: BlockId[] = kids.slice(0, at + (stays ? 1 : 0)).filter((k) => !moved.includes(k));
-			if (!follows && at + 1 < kids.length) [follows, nextBlock] = [true, kids[at + 1]];
-			if ((lead.length || before?.head) && follows) {
-				const spec = sanitizeSpec({
+			const lead: BlockId[] = kids
+				.slice(0, at + ((keep && child === last) || outside ? 1 : 0))
+				.filter((k) => !moved.includes(k));
+			nextBlock ??= kids[at + 1];
+			if ((lead.length || head) && nextBlock !== undefined) {
+				const spec: BlockSpec = {
 					id: genId('b'),
 					type: kindToCopy(level),
-					data: blockDataOf(level) ?? {}
-				});
-				heads.push({ spec, kids: lead, inner: before?.head });
-				before = { id: spec.id, head: spec };
-			} else before = lead.length ? { id: level } : null;
+					data: c.blockDataOf(level) ?? {}
+				};
+				heads.push({ spec, kids: lead, inner: head });
+				head = spec;
+				outside = false;
+			} else {
+				head = undefined;
+				outside = lead.length > 0;
+			}
 			child = level;
 		}
-		const outside = before !== null && !before.head;
-		const side: 0 | 1 = outside ? 0 : 1;
-		const gap = index + (outside ? 1 : 0);
+		const place = (who: BlockId[], at: BlockId, part: number) =>
+			moveTo(who, parent, index + (outside ? 1 : 0), outside ? 0 : 1, at, part);
 		const kids0 = childrenIds(levels[0]!);
 		const home = kids0.indexOf(last) + 1;
 		const [stands, part] = keep && !outside ? [nextBlock!, PART.kept] : [last, PART.after];
@@ -634,26 +599,10 @@ export const docOps = (c: OpsHost) => {
 		}
 		const writes: PlanStep[] = [
 			...insertAt(levels[0]!, home, specs),
-			...(before?.head ? insertAt(levels[0]!, home, [before.head]) : []),
-			...moveTo(
-				specs.map((sp) => sp.id),
-				parent,
-				gap,
-				side,
-				stands,
-				part
-			),
-			...runs.reverse().flatMap((run) => moveTo(run, parent, gap, side, run[0], PART.self)),
-			...(before?.head
-				? moveTo(
-						[before.head.id],
-						parent,
-						gap,
-						side,
-						moved[0] ?? last,
-						keep ? PART.with : PART.head
-					)
-				: [])
+			...(head ? insertAt(levels[0]!, home, [head]) : []),
+			...place(specIds(specs), stands, part),
+			...runs.reverse().flatMap((run) => place(run, run[0]!, PART.self)),
+			...(head ? place([head.id], moved[0] ?? last, keep ? PART.with : PART.head) : [])
 		];
 		for (const { spec, kids, inner } of heads.reverse())
 			writes.push(
@@ -713,12 +662,12 @@ export const docOps = (c: OpsHost) => {
 			if (typeof fresh !== 'string') return null;
 			const children = childrenIds(b).map(clone);
 			if (children.includes(null)) return null;
-			const data = blockDataOf(b);
+			const data = c.blockDataOf(b);
 			return {
 				id: fresh,
 				type: kindToCopy(b),
 				...(data !== undefined && { data }),
-				content: contentItems(b).map((item) => {
+				content: c.contentItems(b).map((item) => {
 					if (item.kind !== 'inline') return item;
 					const atom = freshId(item.id, 'inline');
 					return { ...item, id: typeof atom === 'string' ? atom : genId('i') };
@@ -731,16 +680,10 @@ export const docOps = (c: OpsHost) => {
 	};
 
 	// ── layout ops ───────────────────────────────────────────────
-	const besideAt = (target: BlockId, kind?: string): BlockId =>
-		getLayout()?.besideAt(target, kind) ?? ref(target);
-	const placeBeside = (
-		ids: readonly BlockId[],
-		target: BlockId,
-		side: 'left' | 'right',
-		kind?: string
-	): Prepared => getLayout()?.placeBeside(ids, target, side, kind) ?? REFUSED;
-	const wrapInLayout = (ids: readonly BlockId[], kind?: string, columns?: number): Prepared =>
-		getLayout()?.wrapInLayout(ids, kind, columns) ?? REFUSED;
+	const besideAt: LayoutOps['besideAt'] = (t, k) => getLayout()?.besideAt(t, k) ?? ref(t);
+	const placeBeside: LayoutOps['placeBeside'] = (...a) => getLayout()?.placeBeside(...a) ?? REFUSED;
+	const wrapInLayout: LayoutOps['wrapInLayout'] = (...a) =>
+		getLayout()?.wrapInLayout(...a) ?? REFUSED;
 
 	// ── split and merge ──────────────────────────────────────────
 	const splitBlock = (id: BlockId, offset: number, newId: BlockId, tail?: SplitTail): Prepared => {
@@ -754,12 +697,12 @@ export const docOps = (c: OpsHost) => {
 			!contentTarget(id) ||
 			isCellKind(blockTypeOf(id)) ||
 			born.includes('\u0000') ||
-			hasBlock(born)
+			c.hasBlock(born)
 		)
 			return REFUSED;
-		const [at] = clamp(id, offset, 0);
+		const [at] = clamp(id, offset);
 		const type = tail?.type ? ref(tail.type) : kindToCopy(id);
-		const t = { type, data: tail ? tail.data && sanitizeWireJson(tail.data) : rawDataOf(id) };
+		const t = { type, data: tail ? tail.data && sanitizeWireJson(tail.data) : c.rawDataOf(id) };
 		return plan(
 			[born],
 			[
@@ -781,7 +724,7 @@ export const docOps = (c: OpsHost) => {
 	const mergeBlocks = (fromId: BlockId, intoId: BlockId): Prepared => {
 		const from = ref(fromId);
 		const into = ref(intoId);
-		if (!canMerge(from, into) || !contentTarget(into) || isSelfOrDescendant(into, from))
+		if (!canMerge(from, into) || !contentTarget(into) || c.isSelfOrDescendant(into, from))
 			return REFUSED;
 		return plan(
 			[into],
@@ -807,6 +750,17 @@ export const docOps = (c: OpsHost) => {
 		);
 	};
 
+	const mergeEmptying = (
+		from: BlockId | null,
+		into: BlockId | null,
+		container: BlockId | null
+	): Prepared => {
+		const out = from && into ? mergeUnnesting(from, into) : REFUSED;
+		return 'writes' in out && container && !childrenIds(from!).length
+			? plan(out.ids, emptyingAll([container], [from!], out.writes))
+			: out;
+	};
+
 	const gone = (id: BlockId, container: BlockId): Prepared => {
 		const writes = emptyingAll([container], [], []);
 		return writes.length ? plan([id], writes) : REFUSED;
@@ -814,19 +768,16 @@ export const docOps = (c: OpsHost) => {
 
 	const mergeBackward = (id: BlockId): Prepared => {
 		id = ref(id);
-		const prev = previous(id);
+		const prev = c.previous(id);
 		if (prev === null)
 			return !childrenIds(id).length && !displayLength(id) ? mergeForward(id) : REFUSED;
 		if (isContainer(prev) && !childrenIds(prev).length) return gone(id, prev);
 		if (prev === parentOf(id)) {
-			if (isLayoutItem(prev)) {
+			if (rp.isLayoutItem(prev)) {
 				const layout = parentOf(prev)!;
-				let into = previous(prev);
-				if (into === layout) into = previous(layout);
-				const merged = into === null ? REFUSED : mergeUnnesting(id, into);
-				return 'writes' in merged && !childrenIds(id).length
-					? plan(merged.ids, emptyingAll([prev], [id], merged.writes))
-					: merged;
+				let into = c.previous(prev);
+				if (into === layout) into = c.previous(layout);
+				return mergeEmptying(id, into, prev);
 			}
 			if (isContainer(prev) && !insideIsland(prev)) {
 				const slot = positionOf(prev)!;
@@ -847,17 +798,13 @@ export const docOps = (c: OpsHost) => {
 
 	const mergeForward = (id: BlockId): Prepared => {
 		id = ref(id);
-		let after = next(id);
+		let after = c.next(id);
 		while (after !== null && isContainer(after)) {
 			const first = childrenIds(after)[0];
 			if (first === undefined) return gone(id, after);
 			after = first;
 		}
-		const out = after ? mergeUnnesting(after, id) : REFUSED;
-		const parent = after && parentOf(after);
-		return 'writes' in out && parent && !childrenIds(after!).length
-			? plan(out.ids, emptyingAll([parent], [after!], out.writes))
-			: out;
+		return mergeEmptying(after, id, after && parentOf(after));
 	};
 
 	// ── block deletion ───────────────────────────────────────────
@@ -872,18 +819,9 @@ export const docOps = (c: OpsHost) => {
 			for (const kid of childrenIds(id)) (set.add(kid), whole(kid));
 		};
 		for (const id of [...set]) {
-			if (isLayout(id)) for (const kid of childrenIds(id)) if (isLayoutItem(kid)) set.add(kid);
-			if (isTable(id) || isTableRow(id)) whole(id);
-		}
-		if (subtree) {
-			const roots = [...set].filter((id) => !ancestorsOf(id).some((a) => set.has(a)));
-			return plan(
-				roots,
-				emptied(
-					roots,
-					roots.map((id) => remove(id))
-				)
-			);
+			if (subtree || rp.isTable(id) || rp.isTableRow(id)) whole(id);
+			else if (rp.isLayout(id))
+				for (const kid of childrenIds(id)) if (rp.isLayoutItem(kid)) set.add(kid);
 		}
 		const roots = [...set].filter((id) => !set.has(parentOf(id)!));
 		const promoting = new Set<BlockId>();
@@ -901,7 +839,7 @@ export const docOps = (c: OpsHost) => {
 			walk(root);
 			members.push(...chunk);
 			if (kept.length) promoting.add(root);
-			const item = parent === null ? undefined : itemKindOf(parent);
+			const item = parent === null ? undefined : rp.itemKindOf(parent);
 			return [
 				...kept.flatMap((k) =>
 					settle(
@@ -927,10 +865,12 @@ export const docOps = (c: OpsHost) => {
 	};
 
 	// ── meta and content ops ─────────────────────────────────────
-	const dataSteps = (target: DataTarget, patches: DataPatch[]): PlanStep[] | null => {
-		const [id, inlineId] =
-			typeof target === 'object' && target ? [target.block, target.atom] : [target ?? undefined];
-		const writes = planData(id, inlineId, patches);
+	const dataSteps = (
+		id: BlockId | undefined,
+		inlineId: string | undefined,
+		patches: DataPatch[]
+	): PlanStep[] | null => {
+		const writes = c.planData(id, inlineId, patches);
 		if (writes === null) return null;
 		if (!writes.length) return [];
 		const offset = inlineId === undefined ? undefined : atomOf(id!, inlineId)?.at;
@@ -995,15 +935,13 @@ export const docOps = (c: OpsHost) => {
 				...(order !== undefined && { order })
 			})
 		);
-		const t: DataTarget =
-			target === null
-				? null
-				: typeof target === 'string'
-					? ref(target)
-					: { block: ref(target.block), atom: ref(target.atom) };
-		if (typeof t === 'string' ? !live(t) : t !== null && !atomOf(t.block, t.atom)) return REFUSED;
-		const steps = dataSteps(t, clean);
-		return steps ? plan(t === null ? [] : [typeof t === 'string' ? t : t.block], steps) : REFUSED;
+		const id =
+			target === null ? undefined : ref(typeof target === 'string' ? target : target.block);
+		const inlineId = typeof target === 'object' && target ? ref(target.atom) : undefined;
+		if (inlineId !== undefined ? !atomOf(id!, inlineId) : id !== undefined && !live(id))
+			return REFUSED;
+		const steps = dataSteps(id, inlineId, clean);
+		return steps ? plan(id === undefined ? [] : [id], steps) : REFUSED;
 	};
 	const setBlock = (
 		id: BlockId,
@@ -1015,7 +953,7 @@ export const docOps = (c: OpsHost) => {
 		}
 	): Prepared => {
 		id = ref(id);
-		const content = value.content?.map((item) => sanitizeItem(asContentItem(item)));
+		const content = value.content?.map(sanitizeContentItem);
 		const children = value.children?.map((child) => sanitizeSpec(child));
 		if (!live(id) || (content !== undefined && !contentTarget(id))) return REFUSED;
 		const type = value.type === undefined ? undefined : ref(value.type);
@@ -1023,7 +961,9 @@ export const docOps = (c: OpsHost) => {
 			return REFUSED;
 		if (children !== undefined && collides(children)) return refused('id-collision');
 		const data =
-			value.data === undefined ? [] : dataSteps(id, leafSets(value.data, blockDataOf(id)));
+			value.data === undefined
+				? []
+				: dataSteps(id, undefined, leafSets(value.data, c.blockDataOf(id)));
 		if (!data) return REFUSED;
 		const writes: PlanStep[] = [
 			...(type === undefined
@@ -1061,7 +1001,7 @@ export const docOps = (c: OpsHost) => {
 						{
 							op: 'insertText',
 							id: bid,
-							offset: clamp(bid, offset, 0)[0],
+							offset: clamp(bid, offset)[0],
 							text: clean,
 							marks: marks && sanitizeWireJson(marks)
 						}
@@ -1100,8 +1040,8 @@ export const docOps = (c: OpsHost) => {
 			{
 				op: 'insertInline',
 				id: bid,
-				offset: clamp(bid, offset, 0)[0],
-				atom: sanitizeInline({ ...atom, id: atom.id ?? genId('i') })
+				offset: clamp(bid, offset)[0],
+				atom: sanitizeContentItem(atom) as InlineSpec
 			}
 		]);
 	const removeInline = (id: BlockId, inlineId: string): Prepared => {
@@ -1112,138 +1052,131 @@ export const docOps = (c: OpsHost) => {
 	};
 
 	// ── range deletion ───────────────────────────────────────────
-	const inTables = (s: DocPosition, e: DocPosition, view: RangeView): Prepared =>
-		getTable()?.inTables(s, e, view) ?? REFUSED;
+	const delRange = (
+		from: DocPosition,
+		to: DocPosition,
+		view: RangeView,
+		keepHead: boolean,
+		headSpent = false
+	): Prepared => {
+		const holds = (id: BlockId) => contentTarget(id) && rendersContent(id);
+		const [sb, eb] = [ref(from.block), ref(to.block)];
+		if (!holds(sb) || !holds(eb)) return REFUSED;
+		let s: DocPosition = { block: sb, offset: clamp(sb, from.offset)[0] };
+		let e: DocPosition = { block: eb, offset: clamp(eb, to.offset)[0] };
+		const { ids, at } = c.orderInfo();
+		let [atS, atE] = [at.get(sb)!, at.get(eb)!];
+		if (atS > atE || (sb === eb && s.offset > e.offset)) [s, e, atS, atE] = [e, s, atE, atS];
+		const [S, E] = [s.block, e.block];
+		if (S === E) return plan([S], cutText(S, s.offset, e.offset - s.offset), s);
+		if (rp.isTableCell(S) || rp.isTableCell(E)) return getTable()?.inTables(s, e, view) ?? REFUSED;
 
-	const rangeDelete =
-		(keepHead: boolean, headSpent = false) =>
-		(from: DocPosition, to: DocPosition, view: RangeView = {}): Prepared => {
-			const holds = (id: BlockId) => contentTarget(id) && rendersContent(id);
-			const pos = (p: DocPosition): DocPosition => {
-				const block = ref(p.block);
-				return {
-					block,
-					offset: Math.max(0, Math.min(p.offset, holds(block) ? displayLength(block) : -1))
-				};
-			};
-			let [s, e] = [pos(from), pos(to)];
-			if (!holds(s.block) || !holds(e.block)) return REFUSED;
-			const { ids, at } = orderInfo();
-			if (at.get(s.block)! > at.get(e.block)! || (s.block === e.block && s.offset > e.offset))
-				[s, e] = [e, s];
-			const [S, E] = [s.block, e.block];
-			if (S === E) return plan([S], cutText(S, s.offset, e.offset - s.offset), s);
-			if (isTableCell(S) || isTableCell(E)) return inTables(s, e, view);
+		const chain = ancestorsOf(E);
+		const headDies = !keepHead && s.offset === 0;
+		const goneHead = new Set(headDies || headSpent ? [S] : []);
+		const between = ids.slice(atS + 1, atE).filter((id) => !view.hidden?.(id, goneHead));
+		const lenE = displayLength(E);
+		const tailDies = e.offset === lenE;
+		const merges = !headDies && !tailDies && canMerge(E, S);
+		const tailGone = tailDies || merges;
 
-			const chain = ancestorsOf(E);
-			const hiddenOnce = (removed: readonly BlockId[]) => {
-				const set = new Set(removed);
-				return (id: BlockId) => !!view.hidden?.(id, set);
-			};
-			const headDies = !keepHead && s.offset === 0;
-			const hidden = hiddenOnce(headDies || headSpent ? [S] : []);
-			const between = ids.slice(at.get(S)! + 1, at.get(E)!).filter((id) => !hidden(id));
-			const lenE = displayLength(E);
-			const tailDies = e.offset === lenE;
-			const merges = !headDies && !tailDies && canMerge(E, S);
-			const tailGone = tailDies || merges;
+		const partial = chain.filter(
+			(a) => (a === (headDies ? S : null) || between.includes(a)) && !isContainer(a)
+		);
+		const top = partial.at(-1);
+		const sealed = top !== undefined && chain.slice(0, chain.indexOf(top) + 1).some(isIsland);
+		const spared = new Set(sealed ? chain : []);
+		const doomed = new Set(between.filter((id) => !spared.has(id) && !chain.includes(id)));
+		if (!sealed) partial.forEach((a) => doomed.add(a));
+		if (headDies && !spared.has(S)) doomed.add(S);
+		if (tailDies) doomed.add(E);
 
-			const partial = chain.filter(
-				(a) => (a === (headDies ? S : null) || between.includes(a)) && !isContainer(a)
-			);
-			const top = partial.at(-1);
-			const sealed = top !== undefined && chain.slice(0, chain.indexOf(top) + 1).some(isIsland);
-			const spared = new Set(sealed ? chain : []);
-			const doomed = new Set(between.filter((id) => !spared.has(id) && !chain.includes(id)));
-			if (!sealed) partial.forEach((a) => doomed.add(a));
-			if (headDies && !spared.has(S)) doomed.add(S);
-			if (tailDies) doomed.add(E);
+		const home = sealed || top === undefined ? (tailGone ? E : undefined) : top;
+		const rescued = home === undefined ? [] : tailGone ? childrenIds(E) : [E];
+		for (let cur = E; home !== undefined && cur !== home; cur = parentOf(cur)!) {
+			const sibs = childrenIds(parentOf(cur));
+			rescued.push(...sibs.slice(sibs.indexOf(cur) + 1));
+		}
+		const dest = home === undefined || !rescued.length ? null : positionOf(home)!;
 
-			const home = sealed || top === undefined ? (tailGone ? E : undefined) : top;
-			const rescued = home === undefined ? [] : tailGone ? childrenIds(E) : [E];
-			for (let cur = E; home !== undefined && cur !== home; cur = parentOf(cur)!) {
-				const sibs = childrenIds(parentOf(cur));
-				rescued.push(...sibs.slice(sibs.indexOf(cur) + 1));
-			}
-			const dest = home === undefined || !rescued.length ? null : positionOf(home)!;
-
-			const gone = (id: BlockId) => doomed.has(id) || (merges && id === E);
-			const dies = (id: BlockId) => emptiable(id) || (isIsland(id) && !rendersContent(id));
-			const checkEmpty = (id: BlockId | null): void => {
-				if (
-					id !== null &&
-					!gone(id) &&
-					dies(id) &&
-					id !== dest?.parent &&
-					childrenIds(id).every(gone)
-				) {
-					doomed.add(id);
-					checkEmpty(parentOf(id));
-				}
-			};
-			for (const id of [...doomed, ...(merges ? [E] : [])]) checkEmpty(parentOf(id));
-			const island = ancestorsOf(S).find(isIsland);
-			if (
-				!keepHead &&
-				island !== undefined &&
-				isLines(island) &&
-				doomed.has(island) &&
-				chain.includes(island)
+		const gone = (id: BlockId) => doomed.has(id) || (merges && id === E);
+		const dies = (id: BlockId) => emptiable(id) || (isIsland(id) && !rendersContent(id));
+		for (const id of [...doomed, ...(merges ? [E] : [])])
+			for (
+				let cur = parentOf(id);
+				cur !== null &&
+				!gone(cur) &&
+				dies(cur) &&
+				cur !== dest?.parent &&
+				childrenIds(cur).every(gone);
+				cur = parentOf(cur)
 			)
-				return rangeDelete(true, headDies)(from, to, view);
+				doomed.add(cur);
+		const island = islandOf(S);
+		if (
+			!keepHead &&
+			island !== null &&
+			isLines(island) &&
+			doomed.has(island) &&
+			chain.includes(island)
+		)
+			return delRange(from, to, view, true, headDies);
 
-			const writes: PlanStep[] = [];
-			if (!doomed.has(S)) writes.push(...cutText(S, s.offset, displayLength(S) - s.offset));
-			if (!gone(E)) writes.push(...cutText(E, 0, e.offset));
-			if (dest) {
-				writes.push(...moveTo(rescued, dest.parent, dest.index + 1));
-				for (const id of rescued) writes.push(...settle(parentOf(id), [id], dest.parent));
-			}
-			if (merges) {
-				writes.push({ op: 'mergeBlocks', from: E, into: S, at: s.offset, length: lenE });
-				writes.push(...cutText(S, s.offset, e.offset));
-			}
-			const kept = [...rescued, ...(merges ? [E] : [])];
-			for (const id of doomed) if (!doomed.has(parentOf(id)!)) writes.push(remove(id, kept));
-			const allGone = new Set([...doomed, ...(merges ? [E] : [])]);
-			writes.push(...dissolving(allGone, rescued, writes));
+		const writes: PlanStep[] = [];
+		if (!doomed.has(S)) writes.push(...cutText(S, s.offset, displayLength(S) - s.offset));
+		if (!gone(E)) writes.push(...cutText(E, 0, e.offset));
+		if (dest) {
+			writes.push(...moveTo(rescued, dest.parent, dest.index + 1));
+			for (const id of rescued) writes.push(...settle(parentOf(id), [id], dest.parent));
+		}
+		if (merges)
+			writes.push(
+				{ op: 'mergeBlocks', from: E, into: S, at: s.offset, length: lenE },
+				...cutText(S, s.offset, e.offset)
+			);
+		const kept = [...rescued, ...(merges ? [E] : [])];
+		for (const id of doomed) if (!doomed.has(parentOf(id)!)) writes.push(remove(id, kept));
+		const allGone = new Set(doomed);
+		if (merges) allGone.add(E);
+		writes.push(...dissolving(allGone, rescued, writes));
 
-			let caret: DocPosition | null = null;
-			if (!doomed.has(S)) caret = s;
-			else if (!gone(E)) caret = { block: E, offset: 0 };
+		let caret: DocPosition | null = null;
+		if (!doomed.has(S)) caret = s;
+		else if (!gone(E)) caret = { block: E, offset: 0 };
+		else {
+			const survives = (id: BlockId | null): boolean =>
+				id === null || rescued.includes(id) || (!gone(id) && survives(parentOf(id)));
+			const shown = (id: BlockId) => survives(id) && holds(id) && !view.hidden?.(id, allGone);
+			const prev = ids.slice(0, atE).findLast(shown);
+			if (prev !== undefined) caret = { block: prev, offset: displayLength(prev) };
 			else {
-				const survives = (id: BlockId | null): boolean =>
-					id === null || rescued.includes(id) || (!gone(id) && survives(parentOf(id)));
-				const hiddenAfter = hiddenOnce([...allGone]);
-				const shown = (id: BlockId) => survives(id) && holds(id) && !hiddenAfter(id);
-				const prev = ids.slice(0, at.get(E)).findLast(shown);
-				if (prev !== undefined) caret = { block: prev, offset: displayLength(prev) };
-				else {
-					const after = ids.slice(at.get(E)! + 1).find(shown);
-					if (after !== undefined) caret = { block: after, offset: 0 };
-				}
+				const after = ids.slice(atE + 1).find(shown);
+				if (after !== undefined) caret = { block: after, offset: 0 };
 			}
-			return caret
-				? plan([caret.block], writes, caret)
-				: rangeDelete(true, headDies)(from, to, view);
-		};
+		}
+		return caret ? plan([caret.block], writes, caret) : delRange(from, to, view, true, headDies);
+	};
 
 	// ── flow placement ───────────────────────────────────────────
-	const unbare = (l: FlowLine, holder: 'table' | 'row' | null): FlowLine[] =>
-		getTable()?.unbare(l, holder) ?? [l];
 	const plainLine = (l: FlowLine): FlowLine[] => [
 		...(!l.type || roles.of(l.type).rendersContent ? [{ id: l.id, content: l.content }] : []),
 		...(l.children ?? []).flatMap(plainLine)
 	];
-	const unwrapLayout = (l: FlowLine): FlowLine[] => getLayout()?.unwrapLayout(l) ?? [l];
 	const endOf = placedEnd(roles.of);
+	const endOfList = (list: readonly BlockSpec[]) => (list.length ? endOf(list.at(-1)!) : undefined);
 
 	const insertFlow = (target: FlowTarget, flow: Flow, view: FlowView = {}): Prepared => {
-		let lines: FlowLine[] = flow.lines
-			.map((l) => sanitizeSpec({ ...l, type: l.type ?? '' }))
-			.map((s) => ({ ...s, type: s.type || undefined }))
-			.flatMap((l) => unbare(l, null));
+		const tbl = getTable();
+		let lines: FlowLine[] = flow.lines.flatMap((l) => {
+			const s = sanitizeSpec({ ...l, type: l.type ?? '' });
+			const line: FlowLine = { ...s, type: s.type || undefined };
+			return tbl ? tbl.unbare(line, null) : [line];
+		});
 		if (!lines.length) return plan([], []);
+		const unwrap = (at: BlockId | null) => {
+			const lay = at !== null && insideItem(at) && getLayout();
+			if (lay) lines = lines.flatMap(lay.unwrapLayout);
+		};
 		const fit = (parent: BlockId | null, kind: string | undefined) =>
 			fitted(
 				parent,
@@ -1253,7 +1186,7 @@ export const docOps = (c: OpsHost) => {
 			);
 		const specs = (parent: BlockId | null, of: FlowLine[] = lines): BlockSpec[] =>
 			of.map((l) => ({ ...l, type: fit(parent, l.type) ?? defaultChild(parent) }));
-		const atSlot = (dest: Destination, pre: PlanStep[]): Prepared => {
+		const atSlot = (dest: Destination, pre: readonly PlanStep[]): Prepared => {
 			const placed = specs(dest.parent);
 			const p = insertBlocks(dest, placed);
 			const last = lines.at(-1)!;
@@ -1261,30 +1194,26 @@ export const docOps = (c: OpsHost) => {
 				? plan(
 						p.ids,
 						[...p.writes, ...pre],
-						endOf(placed.at(-1)!) ?? { block: last.id, offset: lengthOf(last) }
+						endOfList(placed) ?? { block: last.id, offset: lengthOf(last) }
 					)
 				: p;
 		};
 		if ('replace' in target || 'slot' in target) {
 			let slot: Destination;
-			let pre: PlanStep[] = [];
+			let pre: readonly PlanStep[] = [];
 			if ('slot' in target) slot = target.slot;
 			else {
-				const at = orderInfo().at;
+				const at = c.orderInfo().at;
 				const first = target.replace
 					.filter((id) => at.has(id))
 					.sort((a, b) => at.get(a)! - at.get(b)!)[0];
-				const del = deleteBlocks(
-					target.replace,
-					false,
-					first === undefined ? undefined : parentOf(first)
-				);
-				if (!('writes' in del)) return del;
 				if (first === undefined) return REFUSED;
+				const del = deleteBlocks(target.replace, false, parentOf(first));
+				if (!('writes' in del)) return del;
 				slot = positionOf(first)!;
-				pre = [...del.writes];
+				pre = del.writes;
 			}
-			if (slot.parent !== null && insideItem(slot.parent)) lines = lines.flatMap(unwrapLayout);
+			unwrap(slot.parent);
 			if (!lines.length) return plan([], []);
 			if (slot.parent !== null && isLines(slot.parent)) {
 				const shown = lines.flatMap(plainLine);
@@ -1295,12 +1224,12 @@ export const docOps = (c: OpsHost) => {
 		const B = ref(target.block);
 		if (!contentTarget(B) || !rendersContent(B)) return REFUSED;
 		const len = displayLength(B);
-		const o = Math.max(0, Math.min(target.offset, len));
+		const [o] = clamp(B, target.offset);
 		const { parent, index } = positionOf(B)!;
-		if (insideItem(B)) lines = lines.flatMap(unwrapLayout);
+		unwrap(B);
 		const empty = !len && !childrenIds(B).length;
 		const inLines = parent !== null && isLines(parent);
-		const cell = isTableCell(B);
+		const cell = rp.isTableCell(B);
 		if (inLines || cell) lines = lines.flatMap(plainLine);
 		const apart = (l: FlowLine, under: BlockId | null) => {
 			const kind = l.type && fit(under, l.type);
@@ -1332,7 +1261,7 @@ export const docOps = (c: OpsHost) => {
 		const joinsTail = lines.length > 1 && !apart(lastLine, home);
 		const all = specs(home);
 		const placed = all.slice(joinsHead ? 1 : 0, joinsTail ? -1 : undefined);
-		const ids = placed.map((s) => s.id);
+		const ids = specIds(placed);
 		if (collides([...(joinsHead ? (first.children ?? []) : []), ...all.slice(joinsHead ? 1 : 0)]))
 			return REFUSED;
 		const writes: PlanStep[] = [];
@@ -1348,7 +1277,7 @@ export const docOps = (c: OpsHost) => {
 			if (!len && !header && kind && kind === l.type)
 				writes.push(
 					...setType(B, kind),
-					...(dataSteps(B, [{ path: [], value: sanitizeWireJson(l.data ?? {}) }]) ?? [])
+					...(dataSteps(B, undefined, [{ path: [], value: l.data ?? {} }]) ?? [])
 				);
 			if (!shut) kids(B, l);
 			return end;
@@ -1356,7 +1285,7 @@ export const docOps = (c: OpsHost) => {
 		const place = (at: number, split?: BlockId) =>
 			writes.push(...insertAt(home, at, placed, split));
 		const slot = inside ? (joinsHead ? (first.children?.length ?? 0) : 0) : index + 1;
-		const end = placed.length ? endOf(placed.at(-1)!) : undefined;
+		const end = endOfList(placed);
 
 		if (!joinsHead && !o && !inside) {
 			place(index);
@@ -1365,9 +1294,9 @@ export const docOps = (c: OpsHost) => {
 				const after = shut ? specs(parent, lastLine.children ?? []) : [];
 				writes.push(...insertAt(parent, index + placed.length + 1, after));
 				return plan(
-					[...ids, B, ...after.map((s) => s.id)],
+					[...ids, B, ...specIds(after)],
 					writes,
-					(after.length ? endOf(after.at(-1)!) : undefined) ?? { block: B, offset: at }
+					endOfList(after) ?? { block: B, offset: at }
 				);
 			}
 			return empty && end
@@ -1387,7 +1316,7 @@ export const docOps = (c: OpsHost) => {
 			? { type: lastType, data: lastLine.data }
 			: (!joinsTail && o === len && !moved.length) || inside
 				? { type: defaultChild(home), data: {} }
-				: { type: kindToCopy(B), data: blockDataOf(B) };
+				: { type: kindToCopy(B), data: c.blockDataOf(B) };
 		writes.push({
 			op: 'splitBlock',
 			id: B,
@@ -1409,45 +1338,83 @@ export const docOps = (c: OpsHost) => {
 		);
 	};
 
-	return {
-		preds: rp,
-		plan,
+	type RangeOp = (from: DocPosition, to: DocPosition, view?: RangeView) => Prepared;
+	const rangeOp =
+		(keepHead: boolean): RangeOp =>
+		(from, to, view = {}) =>
+			delRange(from, to, view, keepHead);
+	const prepare = {
+		insertBlocks,
+		moveBlocks,
+		unNestBlocks,
+		unNestBlock: (id: BlockId): Prepared => unNestBlocks([id]),
+		nestBlock: (id: BlockId, parent: BlockId): Prepared => {
+			const at = nestParent([ref(id)], ref(parent));
+			return moveBlocks([id], { parent: at, index: childrenIds(at).length });
+		},
+		liftOut,
+		duplicateBlock,
+		placeBeside,
+		wrapInLayout,
+		splitBlock,
+		mergeBlocks,
+		mergeBackward,
+		mergeForward,
+		deleteBlocks: (ids: readonly BlockId[]): Prepared => deleteBlocks(ids),
+		deleteBlock: (id: BlockId, opts: { keepChildren?: boolean } = {}): Prepared =>
+			deleteBlocks([id], opts.keepChildren === false),
+		setBlockType,
+		patchData,
+		setBlock,
+		insertText,
+		deleteText,
+		formatRange,
+		clearMarks,
+		insertInline,
+		removeInline,
+		insertFlow,
+		deleteRange: rangeOp(false),
+		replaceRange: rangeOp(true)
+	};
+	const compose = (...parts: Prepared[]): Prepared =>
+		parts.find((p) => !('writes' in p)) ?? {
+			...plan(
+				(parts as Plan[]).flatMap((p) => p.ids),
+				(parts as Plan[]).flatMap((p) => p.writes)
+			),
+			version: Math.min(...(parts as Plan[]).map((p) => p.version))
+		};
+	const publicPreds = {
+		isVoid,
+		isIsland,
+		isLines,
+		isLayout: rp.isLayout,
+		isLayoutItem: rp.isLayoutItem,
+		islandOf,
+		isTable: rp.isTable,
+		isTableRow: rp.isTableRow,
+		isTableCell: rp.isTableCell,
+		tableOf: rp.tableOf,
+		insideIsland
+	};
+	const api = {
+		besideAt,
 		canPlace,
+		canMerge,
 		fits,
 		nestParent,
-		canMerge,
-		defaultChild,
 		landingOf,
-		besideAt,
-		prepare: {
-			insertBlocks,
-			moveBlocks,
-			unNestBlocks,
-			unNestBlock: (id: BlockId): Prepared => unNestBlocks([id]),
-			liftOut,
-			duplicateBlock,
-			placeBeside,
-			wrapInLayout,
-			splitBlock,
-			mergeBlocks,
-			mergeBackward,
-			mergeForward,
-			deleteBlocks,
-			deleteBlock: (id: BlockId, opts: { keepChildren?: boolean } = {}): Prepared =>
-				deleteBlocks([id], opts.keepChildren === false),
-			setBlockType,
-			patchData,
-			setBlock,
-			insertText,
-			deleteText,
-			formatRange,
-			clearMarks,
-			insertInline,
-			removeInline,
-			insertFlow,
-			deleteRange: rangeDelete(false),
-			replaceRange: rangeDelete(true)
-		}
+		compose,
+		prepare
+	};
+
+	return {
+		preds: rp,
+		publicPreds,
+		api,
+		plan,
+		defaultChild,
+		...api
 	};
 };
 

@@ -102,9 +102,12 @@ declare const BLOCK_COLORS: readonly [
 ```ts
 // core/types.d.ts
 export type BlockDef = {
-    tag?: string;
+    tag?: string | ((block: BlockRecord) => string);
     class?: string;
     attrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
+    blockAttrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
+    decorateRuns?: (block: BlockRecord) => readonly ContentRun[];
+    hasCaption?: boolean;
     role?: BlockRole;
     defaultChild?: string;
     mount?: (host: HTMLElement, props: {
@@ -751,6 +754,8 @@ export interface Editor {
     onChange(fn: (change: ChangeReport) => void): () => void;
     onSelection(fn: (sel: Selection) => void): () => void;
     subscribe(fn: () => void): () => void;
+    invalidate(ids?: readonly BlockId[]): void;
+    onInvalidate(fn: (ids: readonly BlockId[] | null) => void): () => void;
     roleOf(type: string): BlockRole | undefined;
     destroy(): void;
 }
@@ -871,6 +876,7 @@ export type EdytorSyncPayload = {
 // plugins/equation.d.ts
 export type EquationPluginOptions = {
     katex?: KatexRenderer;
+    cdn?: string | false;
 };
 ```
 

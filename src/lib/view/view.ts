@@ -104,11 +104,15 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		syncing = true;
 		try {
 			for (const id of dirty) {
+				const blk = editor.doc.block(id);
+				const def = blk ? editor.blocks.get(blk.type) : undefined;
+				if (!blk || def?.role?.container || (def?.role?.void && !def?.hasCaption)) continue;
 				const contentEl = renderer.contentOf(id);
+				if (!contentEl || !host.contains(contentEl)) continue;
 				const modelText = editor.doc.textOf(id);
-				const domText = contentEl ? readDomText(contentEl) : '';
+				const domText = readDomText(contentEl);
 				// Adopt plain browser autocorrect/spellcheck edits cleanly into the model (preserving marks/atoms)
-				if (!editor.readonly && contentEl && domText !== modelText) {
+				if (!editor.readonly && domText !== modelText) {
 					const diff = minimalTextDiff(modelText, domText);
 					if (!diff.ins.includes('\uFFFC')) {
 						const marks = editor.doc.marksAt({
@@ -134,6 +138,18 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		syncing = true;
 		try {
 			renderer.patch(change);
+			syncDomSelection();
+		} finally {
+			mo.takeRecords();
+			syncing = false;
+		}
+	});
+
+	const offInvalidate = editor.onInvalidate((ids) => {
+		syncing = true;
+		try {
+			const targets = ids ?? editor.doc.order();
+			for (const id of targets) renderer.reconcileBlock(id);
 			syncDomSelection();
 		} finally {
 			mo.takeRecords();
@@ -420,6 +436,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		destroy() {
 			mo.disconnect();
 			offChange();
+			offInvalidate();
 			offSel();
 			offAny();
 			offPointer();

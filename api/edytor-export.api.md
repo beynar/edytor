@@ -196,12 +196,12 @@ declare const bundledForms: {
     inlineBlocks: {
         inlineEquation: {
             html?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
-            plain?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
             markdown?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
+            plain?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
             parse?: (element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined;
         };
-        mention: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "plain" | "markdown" | "parse">>;
-        pageLink: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "plain" | "markdown" | "parse">>;
+        mention: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "markdown" | "plain" | "parse">>;
+        pageLink: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "markdown" | "plain" | "parse">>;
     };
 };
 ```
@@ -233,8 +233,8 @@ declare const equationForms: (m?: MathML) => {
             defaultChild?: string;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string);
-            plain?: (block: JSONBlock, content: string, children: string) => string;
             markdown?: (block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string;
+            plain?: (block: JSONBlock, content: string, children: string) => string;
             parse?: (element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined;
             element?: import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement);
             contentElement?: import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement);
@@ -244,8 +244,8 @@ declare const equationForms: (m?: MathML) => {
     inlineBlocks: {
         inlineEquation: {
             html?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
-            plain?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
             markdown?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
+            plain?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
             parse?: (element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined;
         };
     };
@@ -457,8 +457,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -472,8 +472,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -487,8 +487,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -509,8 +509,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -528,8 +528,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -543,8 +543,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -558,8 +558,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -573,8 +573,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -587,8 +587,8 @@ declare const bundledRead: () => {
             defaultChild: string;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -601,8 +601,8 @@ declare const bundledRead: () => {
             defaultChild: string;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -623,8 +623,8 @@ declare const bundledRead: () => {
             defaultChild: string;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -638,8 +638,8 @@ declare const bundledRead: () => {
             defaultChild: string;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -652,8 +652,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -666,8 +666,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -680,8 +680,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -694,8 +694,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -708,8 +708,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -722,8 +722,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -736,8 +736,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -750,8 +750,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -764,8 +764,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -778,8 +778,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -792,8 +792,8 @@ declare const bundledRead: () => {
             defaultChild: string;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -807,8 +807,8 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
+            plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
             element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
@@ -817,8 +817,8 @@ declare const bundledRead: () => {
     };
     marks: Record<string, MarkForms>;
     inlineBlocks: {
-        mention: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "plain" | "markdown" | "parse">>;
-        inlineEquation: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "plain" | "markdown" | "parse">>;
+        mention: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "markdown" | "plain" | "parse">>;
+        inlineEquation: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "markdown" | "plain" | "parse">>;
     };
 };
 ```

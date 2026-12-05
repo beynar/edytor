@@ -374,7 +374,7 @@ export const mentionPlugin = <T extends MentionItem = MentionItem>(
 
 		const atomDef: AtomDef = {
 			tag: 'span',
-			class: 'v9-mention',
+			class: 'edytor-mention v9-mention',
 			mount: (host, { atom }) => {
 				const id = typeof atom.data?.id === 'string' ? atom.data.id : '';
 				const label = String(atom.data?.label ?? id);
@@ -422,8 +422,9 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 
 		const atomDef: AtomDef = {
 			tag: 'span',
-			class: 'v9-page-link',
+			class: 'edytor-page-link v9-page-link',
 			mount: (host, { atom }) => {
+				const doc = host.ownerDocument;
 				const id = typeof atom.data?.id === 'string' ? atom.data.id : '';
 				const title = String(
 					atom.data?.title ?? atom.data?.label ?? englishLabels.pageLink.untitled
@@ -431,7 +432,17 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 				const icon = typeof atom.data?.icon === 'string' ? atom.data.icon : '📄';
 				const href = typeof atom.data?.href === 'string' ? atom.data.href : undefined;
 				if (id) host.setAttribute('data-page-id', id);
-				host.textContent = icon ? `${icon} ${title}` : title;
+				host.replaceChildren();
+				if (icon) {
+					const iconEl = doc.createElement('span');
+					iconEl.className = 'icon';
+					iconEl.textContent = icon;
+					host.append(iconEl, doc.createTextNode(' '));
+				}
+				const titleEl = doc.createElement('span');
+				titleEl.className = 'title';
+				titleEl.textContent = title;
+				host.appendChild(titleEl);
 				if (!opts.onOpen) return;
 				const onClick = () => opts.onOpen?.({ id, title, ...(href ? { href } : {}) });
 				host.addEventListener('click', onClick);

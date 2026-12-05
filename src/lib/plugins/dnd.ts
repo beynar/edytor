@@ -237,14 +237,17 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 
 		const rel = overlay.rectRelative(target.rect);
 		if (target.placement === 'inside') {
+			lineEl.setAttribute('data-edytor-drop-backdrop', '');
+			lineEl.setAttribute('data-shown', 'true');
 			lineEl.style.cssText =
 				`position:absolute;left:${rel.left}px;top:${rel.top}px;width:${rel.width}px;height:${rel.height}px;` +
-				'border:2px solid #3b82f6;background:rgba(59,130,246,0.08);border-radius:4px;pointer-events:none;box-sizing:border-box;';
+				'border:2px solid rgba(35,131,226,0.5);background:rgba(35,131,226,0.12);border-radius:6px;pointer-events:none;box-sizing:border-box;';
 		} else {
+			lineEl.setAttribute('data-edytor-drop-indicator', '');
 			const y = target.placement === 'before' ? rel.top : rel.top + rel.height;
 			lineEl.style.cssText =
-				`position:absolute;left:${rel.left}px;top:${y - 1}px;width:${rel.width}px;height:2px;` +
-				'background:#3b82f6;border-radius:1px;pointer-events:none;';
+				`position:absolute;left:${rel.left}px;top:${y - 2}px;width:${rel.width}px;height:4px;` +
+				'background:rgba(35,131,226,0.55);border-radius:2px;pointer-events:none;';
 		}
 	};
 
@@ -285,12 +288,19 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		if (destroyed || editor.readonly) return;
 		const blockId = resolveDragStartId(e.target);
 		if (!blockId) return;
+		// Scope document-level dragstart strictly to blocks belonging to this editor's host
+		const blockEl = findBlockEl(blockId);
+		if (!blockEl) return;
 		const ids = startDrag(blockId);
 		if (!ids.length) return;
 		if (e.dataTransfer) {
 			e.dataTransfer.effectAllowed = 'move';
 			try {
 				e.dataTransfer.setData(DND_MIME, JSON.stringify(ids));
+				e.dataTransfer.setData('text/plain', editor.doc.textOf(blockId) || blockId);
+				if (typeof e.dataTransfer.setDragImage === 'function') {
+					e.dataTransfer.setDragImage(blockEl, 16, 16);
+				}
 			} catch {
 				// Ignore synthetic DataTransfer restrictions
 			}
@@ -311,10 +321,26 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		return [];
 	};
 
+	const isNearHost = (e: DragEvent): boolean => {
+		if (e.target instanceof Node && host.contains(e.target)) return true;
+		const r = host.getBoundingClientRect();
+		return (
+			e.clientX >= r.left - 80 &&
+			e.clientX <= r.right + 40 &&
+			e.clientY >= r.top - 40 &&
+			e.clientY <= r.bottom + 80
+		);
+	};
+
 	const onDragOver = (e: DragEvent) => {
 		if (destroyed || editor.readonly) return;
 		const ids = readTransferIds(e);
 		if (!ids.length) return;
+		if (!isNearHost(e)) {
+			clearLine();
+			lastTarget = null;
+			return;
+		}
 		const target = computeDropTarget(editor, host, e.target, e.clientY, ids);
 		if (!target) {
 			clearLine();
@@ -328,7 +354,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	};
 
 	const onDragLeave = (e: DragEvent) => {
-		if (!e.relatedTarget || !host.contains(e.relatedTarget as Node)) {
+		if (!e.relatedTarget && !draggingIds.length) {
 			clearLine();
 		}
 	};
@@ -337,6 +363,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		if (destroyed || editor.readonly) return;
 		const ids = readTransferIds(e);
 		if (!ids.length) return;
+		if (!isNearHost(e) && !lastTarget) return;
 		const hasCoords =
 			typeof e.clientY === 'number' &&
 			!Number.isNaN(e.clientY) &&
@@ -352,23 +379,132 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 
 	const onDragEnd = () => reset();
 
-	host.addEventListener('dragstart', onDragStart as EventListener);
-	host.addEventListener('dragover', onDragOver as EventListener);
+	// Pointer-driven handle drag: reliable across Chrome/Safari/Firefox/touch
+	// even on <button data-edytor-drag-handle>, while preserving <4px click for BlockMenu.
+	let ptrArmedId: BlockId | null = null;
+	let ptrStartX = 0;
+	let ptrStartY = 0;
+	let ptrDragging = false;
+	let suppressClick = false;
+	let ghostEl: HTMLElement | null = null;
+
+	const clearGhost = () => {
+		ghostEl?.remove();
+		ghostEl = null;
+	};
+
+	const onPointerDown = (e: PointerEvent) => {
+		if (destroyed || editor.readonly || e.button !== 0) return;
+		if (!(e.target instanceof Node)) return;
+		const el = e.target.nodeType === 1 ? (e.target as HTMLElement) : e.target.parentElement;
+		const handle = el?.closest('[data-edytor-drag-handle]') as HTMLElement | null;
+		if (!handle) return;
+		const blockId =
+			handle.getAttribute('data-edytor-drag-handle') ??
+			handle.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR) ??
+			null;
+		if (!blockId || !findBlockEl(blockId)) return;
+		ptrArmedId = blockId;
+		ptrStartX = e.clientX;
+		ptrStartY = e.clientY;
+		ptrDragging = false;
+	};
+
+	const onPointerMove = (e: PointerEvent) => {
+		if (destroyed || !ptrArmedId) return;
+		if (!ptrDragging) {
+			if (Math.hypot(e.clientX - ptrStartX, e.clientY - ptrStartY) < 4) return;
+			const ids = startDrag(ptrArmedId);
+			if (!ids.length) {
+				ptrArmedId = null;
+				return;
+			}
+			ptrDragging = true;
+			doc.body?.style.setProperty('user-select', 'none');
+			const srcEl = findBlockEl(ptrArmedId);
+			if (srcEl) {
+				const clone = srcEl.cloneNode(true) as HTMLElement;
+				const r = srcEl.getBoundingClientRect();
+				clone.style.cssText =
+					`position:fixed;left:${e.clientX + 12}px;top:${e.clientY + 12}px;width:${Math.min(r.width, 420)}px;` +
+					'opacity:0.75;pointer-events:none;z-index:9999;background:var(--background,#fff);' +
+					'border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,0.14);padding:4px 8px;overflow:hidden;';
+				doc.body?.appendChild(clone);
+				ghostEl = clone;
+			}
+		}
+		if (ghostEl) {
+			ghostEl.style.left = `${e.clientX + 12}px`;
+			ghostEl.style.top = `${e.clientY + 12}px`;
+		}
+		const target = computeDropTarget(editor, host, e.target, e.clientY, draggingIds);
+		if (target) {
+			lastTarget = target;
+			renderIndicator(target);
+		} else {
+			clearLine();
+			lastTarget = null;
+		}
+	};
+
+	const finishPointerDrag = (commit: boolean) => {
+		if (!ptrArmedId) return;
+		const wasDragging = ptrDragging;
+		const ids = [...draggingIds];
+		const target = lastTarget;
+		ptrArmedId = null;
+		ptrDragging = false;
+		clearGhost();
+		doc.body?.style.removeProperty('user-select');
+		if (wasDragging) {
+			suppressClick = true;
+			setTimeout(() => {
+				suppressClick = false;
+			}, 100);
+			reset();
+			if (commit && target && ids.length) {
+				commitMove(editor, ids, target.parent, target.index);
+			}
+		}
+	};
+
+	const onPointerUp = () => finishPointerDrag(true);
+	const onPointerCancel = () => finishPointerDrag(false);
+	const onCaptureClick = (e: MouseEvent) => {
+		if (!suppressClick) return;
+		suppressClick = false;
+		e.preventDefault();
+		e.stopPropagation();
+	};
+
+	doc.addEventListener('dragstart', onDragStart as EventListener);
+	doc.addEventListener('dragover', onDragOver as EventListener);
 	host.addEventListener('dragleave', onDragLeave as EventListener);
-	host.addEventListener('drop', onDrop as EventListener);
+	doc.addEventListener('drop', onDrop as EventListener);
 	doc.addEventListener('dragend', onDragEnd);
+	doc.addEventListener('pointerdown', onPointerDown as EventListener);
+	doc.addEventListener('pointermove', onPointerMove as EventListener);
+	doc.addEventListener('pointerup', onPointerUp as EventListener);
+	doc.addEventListener('pointercancel', onPointerCancel as EventListener);
+	doc.addEventListener('click', onCaptureClick as EventListener, true);
 
 	return {
 		startDrag,
 		destroy() {
 			if (destroyed) return;
 			destroyed = true;
+			finishPointerDrag(false);
 			reset();
-			host.removeEventListener('dragstart', onDragStart as EventListener);
-			host.removeEventListener('dragover', onDragOver as EventListener);
+			doc.removeEventListener('dragstart', onDragStart as EventListener);
+			doc.removeEventListener('dragover', onDragOver as EventListener);
 			host.removeEventListener('dragleave', onDragLeave as EventListener);
-			host.removeEventListener('drop', onDrop as EventListener);
+			doc.removeEventListener('drop', onDrop as EventListener);
 			doc.removeEventListener('dragend', onDragEnd);
+			doc.removeEventListener('pointerdown', onPointerDown as EventListener);
+			doc.removeEventListener('pointermove', onPointerMove as EventListener);
+			doc.removeEventListener('pointerup', onPointerUp as EventListener);
+			doc.removeEventListener('pointercancel', onPointerCancel as EventListener);
+			doc.removeEventListener('click', onCaptureClick as EventListener, true);
 			overlay.destroy();
 		}
 	};

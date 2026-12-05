@@ -91,13 +91,18 @@ export const columnsPlugin = (): Plugin => () => ({
 			class: 'v9-columns',
 			role: { container: true },
 			defaultChild: 'column',
-			attrs: (b) => ({ 'data-columns': String(b.data.count ?? 2) })
+			blockAttrs: (b) => ({
+				class: 'v9-columns',
+				'data-edytor-columns': '',
+				'data-columns': String(b.data.count ?? 2)
+			})
 		},
 		column: {
 			tag: 'div',
 			class: 'v9-column',
 			role: { container: true },
-			defaultChild: 'paragraph'
+			defaultChild: 'paragraph',
+			blockAttrs: () => ({ class: 'v9-column', 'data-edytor-column': '' })
 		}
 	}
 });

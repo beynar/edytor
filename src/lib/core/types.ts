@@ -194,9 +194,15 @@ export type BlockRole = {
 
 /** Block definition: fast DOM tag by default, or framework island mount on demand. */
 export type BlockDef = {
-	tag?: string;
+	tag?: string | ((block: BlockRecord) => string);
 	class?: string;
 	attrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
+	/** Attributes written onto the outer `[data-edytor-block]` wrapper element. */
+	blockAttrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
+	/** Optional visual run decoration (e.g. code syntax tokens) without mutating document runs. */
+	decorateRuns?: (block: BlockRecord) => readonly ContentRun[];
+	/** Void block with an editable caption rendered into `contentSlot`. */
+	hasCaption?: boolean;
 	role?: BlockRole;
 	defaultChild?: string;
 	/** Optional framework island mount: receives host, block record, editor, and imperative content/children slots. */
@@ -251,6 +257,9 @@ export interface Editor {
 	onChange(fn: (change: ChangeReport) => void): () => void;
 	onSelection(fn: (sel: Selection) => void): () => void;
 	subscribe(fn: () => void): () => void;
+	/** Request a visual-only re-render of specific blocks (or all blocks when omitted). */
+	invalidate(ids?: readonly BlockId[]): void;
+	onInvalidate(fn: (ids: readonly BlockId[] | null) => void): () => void;
 	roleOf(type: string): BlockRole | undefined;
 	destroy(): void;
 }

@@ -139,7 +139,7 @@ try {
 
 	// 1. Real typing + Markdown heading shortcut `# `
 	await page.keyboard.type('# Hello ');
-	const headingTag = await solo.locator('h2[data-level="1"]').textContent();
+	const headingTag = await solo.locator('h1[data-level="1"]').textContent();
 	if (headingTag !== 'Hello ')
 		throw new Error(`Expected heading "Hello ", got ${JSON.stringify(headingTag)}`);
 
@@ -179,7 +179,7 @@ try {
 	// 6. Table insert + Tab cell navigation
 	await page.evaluate(() => window.__v9.insertTable());
 	await page.waitForTimeout(30);
-	const cellCount = await solo.locator('td').count();
+	const cellCount = await solo.locator('[data-edytor-table-cell]').count();
 	if (cellCount !== 4) throw new Error(`Expected 4 table cells, got ${cellCount}`);
 
 	// 7. 2-Peer CRDT sync + live remote caret overlay with real bounding rect!

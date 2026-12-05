@@ -28,6 +28,7 @@
 	} from 'edytor';
 	import BlockHandle from './BlockHandle.svelte';
 	import BlockMenu from './BlockMenu.svelte';
+	import CalloutIcons from './CalloutIcons.svelte';
 	import CommentCard from './CommentCard.svelte';
 	import CommentsHeader from './CommentsHeader.svelte';
 	import FindBar from './FindBar.svelte';
@@ -274,6 +275,34 @@
 		return getTriggerController<PageLinkItem>(ed, '[[') ?? null;
 	});
 
+	// ── Callout icon picker state ──────────────────────────────────────────
+	let calloutPicker = $state<{ blockId: BlockId; anchor: HTMLElement } | null>(null);
+	$effect(() => {
+		const root = hostEl;
+		if (!root) return;
+		const onCalloutIcon = (event: Event) => {
+			const detail = (event as CustomEvent<{ blockId?: BlockId; anchor?: HTMLElement }>).detail;
+			if (!detail?.blockId || !detail.anchor) return;
+			if (calloutPicker?.blockId === detail.blockId) {
+				calloutPicker = null;
+			} else {
+				calloutPicker = { blockId: detail.blockId, anchor: detail.anchor };
+			}
+		};
+		const onDocDown = (event: MouseEvent) => {
+			if (!calloutPicker) return;
+			const t = event.target as HTMLElement | null;
+			if (t?.closest('.callout-icons') || t?.closest('[data-edytor-callout-icon]')) return;
+			calloutPicker = null;
+		};
+		root.addEventListener('edytor:callout-icon', onCalloutIcon);
+		root.ownerDocument.addEventListener('mousedown', onDocDown);
+		return () => {
+			root.removeEventListener('edytor:callout-icon', onCalloutIcon);
+			root.ownerDocument.removeEventListener('mousedown', onDocDown);
+		};
+	});
+
 	// ── Comments state ─────────────────────────────────────────────────────
 	let commentsState = $state<CommentsState>({ threads: [], activeThreadId: null });
 	let showResolvedComments = $state(false);
@@ -326,6 +355,15 @@
 	{/if}
 	{#if blockMenuCtrl}
 		<BlockMenu controller={blockMenuCtrl} anchor={blockMenuAnchor} />
+	{/if}
+	{#if calloutPicker && !isReadonly}
+		<CalloutIcons
+			editor={ed}
+			blockId={calloutPicker.blockId}
+			current={String(ed.doc.block(calloutPicker.blockId)?.data?.icon ?? '')}
+			anchor={calloutPicker.anchor}
+			onClose={() => (calloutPicker = null)}
+		/>
 	{/if}
 	{#if findCtrl}
 		<FindBar controller={findCtrl} anchor={hostEl} canReplace={!isReadonly} />

@@ -168,9 +168,12 @@ Block definition: fast DOM tag by default, or framework island mount on demand.
 
 ```ts
 export type BlockDef = {
-    tag?: string;
+    tag?: string | ((block: BlockRecord) => string);
     class?: string;
     attrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
+    blockAttrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
+    decorateRuns?: (block: BlockRecord) => readonly ContentRun[];
+    hasCaption?: boolean;
     role?: BlockRole;
     defaultChild?: string;
     mount?: (host: HTMLElement, props: {
@@ -185,6 +188,9 @@ export type BlockDef = {
 };
 ```
 
+- `blockAttrs`: Attributes written onto the outer `[data-edytor-block]` wrapper element.
+- `decorateRuns`: Optional visual run decoration (e.g.
+- `hasCaption`: Void block with an editable caption rendered into `contentSlot`.
 - `mount`: Optional framework island mount: receives host, block record, editor, and imperative content/children slots.
 
 ## BlockDndHandle
@@ -414,7 +420,9 @@ declare const clearDocument: ProviderStack['clearDocument'];
 ## codePlugin
 
 Code block plugin:
-- Registers `code` (`<pre data-language="...">`, `role: { island: true }`).
+- Registers `code` (`<pre class="th-code" data-language="...">`, `role: { island: true }`).
+- Highlights code via `@tanstack/highlight` (JSX built-in, other grammars lazy-loaded).
+- Renders a non-editable Notion-style header bar with language selector and Copy button.
 - `Enter` inserts `\n`, `Mod+Enter` exits into a new paragraph below, `Tab` inserts `'  '`,
   and `Backspace` at offset 0 of an empty code block resets it to `paragraph`.
 
@@ -1269,10 +1277,14 @@ export interface Editor {
     onChange(fn: (change: ChangeReport) => void): () => void;
     onSelection(fn: (sel: Selection) => void): () => void;
     subscribe(fn: () => void): () => void;
+    invalidate(ids?: readonly BlockId[]): void;
+    onInvalidate(fn: (ids: readonly BlockId[] | null) => void): () => void;
     roleOf(type: string): BlockRole | undefined;
     destroy(): void;
 }
 ```
+
+- `invalidate`: Request a visual-only re-render of specific blocks (or all blocks when omitted).
 
 ## EditorOptions
 
@@ -1480,7 +1492,7 @@ declare const englishLabels: Labels;
 
 ## equationPlugin
 
-Equation plugin: registers `equation` void block and `equation` inline atom with optional KaTeX rendering.
+Equation plugin: registers `equation` void block and `equation` / `inlineEquation` inline atoms with KaTeX rendering.
 
 ```ts
 declare const equationPlugin: (opts?: EquationPluginOptions) => Plugin;
@@ -1491,8 +1503,11 @@ declare const equationPlugin: (opts?: EquationPluginOptions) => Plugin;
 ```ts
 export type EquationPluginOptions = {
     katex?: KatexRenderer;
+    cdn?: string | false;
 };
 ```
+
+- `cdn`: Optional KaTeX CDN base URL (defaults to jsDelivr `katex@0.18.7/dist/`; set `false` to disable auto-load).
 
 ## eventChord
 
@@ -2470,7 +2485,7 @@ declare const richTextPlugin: () => Plugin;
 
 ## safeImageSrc
 
-Allow `http(s):`, `blob:`, or safe raster `data:image/*` (excluding `svg`) URLs.
+Allow `http(s):`, `blob:`, safe same-origin `/...` paths, or safe raster `data:image/*` (excluding `svg`) URLs.
 
 ```ts
 declare const safeImageSrc: (value: unknown) => string | null;

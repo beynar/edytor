@@ -19,6 +19,7 @@
 	 */
 	export const demoWidgetBlock: SvelteBlockDef = {
 		role: { void: true },
+		hasCaption: true,
 		snippet: widget
 	};
 </script>

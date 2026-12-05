@@ -160,9 +160,30 @@ export const deleteTableColumn = (editor: Editor, tableId: BlockId, colIndex: nu
 /** Table plugin: registers `table`, `tableRow`, and `tableCell` blocks plus Tab / Shift+Tab navigation. */
 export const tablePlugin = (): Plugin => () => ({
 	blocks: {
-		table: { tag: 'table', role: { container: true }, defaultChild: 'tableRow' },
-		tableRow: { tag: 'tr', role: { container: true }, defaultChild: 'tableCell' },
-		tableCell: { tag: 'td', role: { island: true } }
+		table: {
+			tag: 'div',
+			role: { container: true },
+			defaultChild: 'tableRow',
+			blockAttrs: (b) => ({
+				'data-edytor-table': '',
+				...(b.data?.headerRow ? { 'data-edytor-table-header-row': 'true' } : {})
+			}),
+			mount: (host, { childrenSlot }) => {
+				childrenSlot.setAttribute('data-edytor-table-grid', '');
+				host.appendChild(childrenSlot);
+			}
+		},
+		tableRow: {
+			tag: 'div',
+			role: { container: true },
+			defaultChild: 'tableCell',
+			blockAttrs: () => ({ 'data-edytor-table-row': '' })
+		},
+		tableCell: {
+			tag: 'div',
+			role: { island: true },
+			blockAttrs: () => ({ 'data-edytor-table-cell': '' })
+		}
 	},
 	keymap: {
 		tab: (ed) => {

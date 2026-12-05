@@ -211,11 +211,7 @@
 				id: 'page-image',
 				type: 'image',
 				data: {
-					src:
-						'data:image/svg+xml,' +
-						encodeURIComponent(
-							'<svg xmlns="http://www.w3.org/2000/svg" width="480" height="160"><rect width="480" height="160" rx="8" fill="#dbe7f3"/><text x="240" y="88" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#4a6079">Press me: the image block is selected</text></svg>'
-						)
+					src: '/demo-image.svg'
 				},
 				runs: [{ text: 'A caption: click in it to type at the click' }]
 			},

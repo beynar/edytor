@@ -22,12 +22,19 @@ type RunSlot = {
 type BlockView = {
 	id: BlockId;
 	type: string;
+	tag: string;
 	el: HTMLElement;
 	contentEl: HTMLElement;
 	childrenEl: HTMLElement;
 	runSlots: RunSlot[];
 	island?: { update?: (block: BlockRecord) => void; destroy?: () => void };
 };
+
+const resolveTag = (def: BlockDef | undefined, block: BlockRecord): string =>
+	typeof def?.tag === 'function' ? def.tag(block) : (def?.tag ?? 'p');
+
+const shouldRenderContent = (def: BlockDef | undefined): boolean =>
+	!def?.role?.container && (!def?.role?.void || Boolean(def.hasCaption));
 
 const applyAttrs = (el: HTMLElement, attrs?: Record<string, string | null | undefined>) => {
 	if (!attrs) return;
@@ -148,7 +155,8 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 	};
 
 	const renderContent = (bv: BlockView, block: BlockRecord) => {
-		const runs = block.runs;
+		const def = editor.blocks.get(block.type);
+		const runs = def?.decorateRuns ? def.decorateRuns(block) : block.runs;
 		const contentEl = bv.contentEl;
 
 		// Empty block needs a single <br> so the browser places a visible caret inside
@@ -206,12 +214,18 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 
 	const buildBlockView = (block: BlockRecord): BlockView => {
 		const def: BlockDef | undefined = editor.blocks.get(block.type);
+		const tag = resolveTag(def, block);
 		const el = doc.createElement('div');
 		el.setAttribute(BLOCK_ATTR, block.id);
 		el.setAttribute('data-edytor-type', block.type);
+		if (def?.blockAttrs) applyAttrs(el, def.blockAttrs(block));
 
-		const contentEl = doc.createElement(def?.tag ?? 'p');
+		const contentEl = doc.createElement(tag);
 		contentEl.setAttribute(CONTENT_ATTR, '');
+		if (def?.role?.void && def.hasCaption) {
+			el.contentEditable = 'false';
+			contentEl.contentEditable = editor.readonly ? 'false' : 'true';
+		}
 		if (def?.class) contentEl.className = def.class;
 		if (def?.attrs) applyAttrs(contentEl, def.attrs(block));
 
@@ -228,6 +242,8 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			});
 			if (typeof res === 'function') island = { destroy: res };
 			else if (res) island = res;
+		} else if (def?.role?.container) {
+			el.appendChild(childrenEl);
 		} else if (def?.role?.void) {
 			el.contentEditable = 'false';
 			el.appendChild(contentEl);
@@ -238,13 +254,14 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const bv: BlockView = {
 			id: block.id,
 			type: block.type,
+			tag,
 			el,
 			contentEl,
 			childrenEl,
 			runSlots: [],
 			island
 		};
-		if (!def?.role?.void) renderContent(bv, block);
+		if (shouldRenderContent(def)) renderContent(bv, block);
 		views.set(block.id, bv);
 		return bv;
 	};
@@ -261,8 +278,10 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 	const ensureBlockView = (id: BlockId): BlockView | null => {
 		const block = editor.doc.block(id);
 		if (!block) return null;
+		const def = editor.blocks.get(block.type);
+		const nextTag = resolveTag(def, block);
 		const existing = views.get(id);
-		if (existing && existing.type === block.type) return existing;
+		if (existing && existing.type === block.type && existing.tag === nextTag) return existing;
 		if (existing) destroyBlockView(id);
 		return buildBlockView(block);
 	};
@@ -344,18 +363,20 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		for (const id of change.dirty) {
 			const block = editor.doc.block(id);
 			if (!block) continue;
+			const def = editor.blocks.get(block.type);
+			const nextTag = resolveTag(def, block);
 			const existing = views.get(id);
-			if (!existing || existing.type !== block.type) {
+			if (!existing || existing.type !== block.type || existing.tag !== nextTag) {
 				const bv = ensureBlockView(id);
 				if (bv) {
 					syncChildren(block.parent);
 					syncChildren(id);
 				}
 			} else {
-				const def = editor.blocks.get(block.type);
+				if (def?.blockAttrs) applyAttrs(existing.el, def.blockAttrs(block));
 				if (def?.attrs) applyAttrs(existing.contentEl, def.attrs(block));
 				existing.island?.update?.(block);
-				if (!def?.role?.void) renderContent(existing, block);
+				if (shouldRenderContent(def)) renderContent(existing, block);
 			}
 		}
 		for (const p of change.orderChanged) syncChildren(p);
@@ -365,7 +386,8 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 	const reconcileBlock = (id: BlockId) => {
 		const block = editor.doc.block(id);
 		const bv = views.get(id);
-		if (block && bv && !editor.roleOf(block.type)?.void) renderContent(bv, block);
+		const def = block ? editor.blocks.get(block.type) : undefined;
+		if (block && bv && shouldRenderContent(def)) renderContent(bv, block);
 	};
 
 	const destroy = () => {

@@ -200,10 +200,10 @@ describe.each(backends)('v9 plugin ecosystem (%s backend)', (_name, makeBackend)
 			expect(editor.doc.children(rows()[0]!)).toHaveLength(2);
 			expect(editor.doc.children(rows()[1]!)).toHaveLength(2);
 
-			// DOM descriptor tags & roles
-			expect(host.querySelector('table')).toBeTruthy();
-			expect(host.querySelectorAll('tr')).toHaveLength(2);
-			expect(host.querySelectorAll('td')).toHaveLength(4);
+			// DOM descriptor attributes & roles
+			expect(host.querySelector('[data-edytor-table]')).toBeTruthy();
+			expect(host.querySelectorAll('[data-edytor-table-row]')).toHaveLength(2);
+			expect(host.querySelectorAll('[data-edytor-table-cell]')).toHaveLength(4);
 			expect(editor.roleOf('table')).toEqual({ container: true });
 			expect(editor.roleOf('tableRow')).toEqual({ container: true });
 			expect(editor.roleOf('tableCell')).toEqual({ island: true });

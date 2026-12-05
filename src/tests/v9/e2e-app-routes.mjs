@@ -10,10 +10,10 @@ const PORT = 4179;
 const BASE = `http://127.0.0.1:${PORT}`;
 
 const server = spawn(
-	'pnpm',
-	['exec', 'vite', 'preview', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
+	'./node_modules/.bin/vite',
+	['preview', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
 	{
-		stdio: ['ignore', 'pipe', 'pipe']
+		stdio: ['ignore', 'ignore', 'ignore']
 	}
 );
 
@@ -70,6 +70,81 @@ try {
 		`Expected widget count = 1, got: ${await widgetBtn.innerText()}`
 	);
 
+	// Verify Notion visual layout & features: H1 40px, inline todo, side-by-side columns & table, syntax highlighting, image + caption
+	await page.waitForTimeout(600);
+	const layout = await page.evaluate(() => {
+		const h1 = document.querySelector('[data-edytor-block="page-title"] > h1');
+		const todoCb = document
+			.querySelector('[data-edytor-block="page-task-one"] input[data-edytor-todo-checkbox]')
+			?.getBoundingClientRect();
+		const todoText = document
+			.querySelector('[data-edytor-block="page-task-one"] [data-edytor-content]')
+			?.getBoundingClientRect();
+		const colL = document
+			.querySelector('[data-edytor-block="page-column-left"]')
+			?.getBoundingClientRect();
+		const colR = document
+			.querySelector('[data-edytor-block="page-column-right"]')
+			?.getBoundingClientRect();
+		const c11 = document
+			.querySelector('[data-edytor-block="page-table-c11"]')
+			?.getBoundingClientRect();
+		const c12 = document
+			.querySelector('[data-edytor-block="page-table-c12"]')
+			?.getBoundingClientRect();
+		const kw = document.querySelector('[data-edytor-block="page-code"] .th-keyword');
+		const img = document.querySelector('[data-edytor-block="page-image"] img');
+		return {
+			h1Size: h1 ? getComputedStyle(h1).fontSize : null,
+			todoInline: !!(
+				todoCb &&
+				todoText &&
+				Math.abs(todoCb.top - todoText.top) < 12 &&
+				todoText.left > todoCb.right
+			),
+			columnsSideBySide: !!(
+				colL &&
+				colR &&
+				Math.abs(colL.top - colR.top) < 10 &&
+				colR.left > colL.right
+			),
+			tableSideBySide: !!(
+				c11 &&
+				c12 &&
+				Math.abs(c11.top - c12.top) < 5 &&
+				c12.left >= c11.right - 1
+			),
+			hasSyntaxHighlight: !!kw && getComputedStyle(kw).color === 'rgb(0, 119, 170)',
+			imgLoaded: !!(img && img.getBoundingClientRect().height > 50)
+		};
+	});
+	assert(layout.h1Size === '40px', `Expected 40px H1, got ${layout.h1Size}`);
+	assert(layout.todoInline, 'Expected todo checkbox inline with text');
+	assert(layout.columnsSideBySide, 'Expected columns side by side');
+	assert(layout.tableSideBySide, 'Expected table cells side by side');
+	assert(layout.hasSyntaxHighlight, 'Expected TypeScript code syntax highlighting');
+	assert(layout.imgLoaded, 'Expected demo image loaded');
+
+	// Test real pointer Drag & Drop via ⋮⋮ block handle
+	await page.locator('[data-edytor-block="page-task-two"]').hover();
+	await page.waitForSelector('[data-testid="block-handle"]');
+	const hBox = await page.locator('[data-testid="block-handle"]').boundingBox();
+	const tBox = await page.locator('[data-edytor-block="page-task-one"]').boundingBox();
+	await page.mouse.move(hBox.x + hBox.width / 2, hBox.y + hBox.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(tBox.x + 40, tBox.y + 3, { steps: 8 });
+	await page.mouse.up();
+	await page.waitForTimeout(100);
+	const orderAfterDnd = await page.evaluate(() =>
+		[...document.querySelectorAll('[data-edytor] > [data-edytor-block]')].map((el) =>
+			el.getAttribute('data-edytor-block')
+		)
+	);
+	assert(
+		orderAfterDnd.indexOf('page-task-two') < orderAfterDnd.indexOf('page-task-one'),
+		'Expected DnD to reorder page-task-two before page-task-one'
+	);
+
 	// Type into the trailing empty paragraph and open SlashMenu with `/`
 	const endBlock = page.locator('[data-edytor-block="page-end"] [data-edytor-content]');
 	await endBlock.click();
@@ -123,5 +198,6 @@ try {
 	console.log('  5. /test/history (Live editor + HistoryPanel version list)');
 } finally {
 	await browser?.close();
-	server.kill('SIGTERM');
+	server.kill('SIGKILL');
+	server.unref();
 }

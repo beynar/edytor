@@ -54,8 +54,11 @@ export const safeCssColor = (value: unknown): string | null => {
 	return trimmed;
 };
 
-const clampHeadingLevel = (value: unknown): HeadingLevel =>
-	value === 2 || value === 3 ? value : 1;
+const clampHeadingLevel = (value: unknown): HeadingLevel => {
+	if (value === 2 || value === 'h2') return 2;
+	if (value === 3 || value === 'h3') return 3;
+	return 1;
+};
 
 const colorAttrs = (b: BlockRecord): Record<string, string | null> => ({
 	'data-edytor-color': safeCssColor(b.data?.color),
@@ -115,23 +118,25 @@ export const setHeadingLevel = (editor: Editor, id: BlockId, level: HeadingLevel
 	});
 };
 
-const PARAGRAPH_DEF: BlockDef = { tag: 'p', attrs: colorAttrs };
+const PARAGRAPH_DEF: BlockDef = { tag: 'p', blockAttrs: colorAttrs, attrs: colorAttrs };
 
 const TODO_DEF: BlockDef = {
 	tag: 'div',
 	class: 'v9-todo-text',
+	blockAttrs: (b) => ({
+		'data-checked': b.data?.checked ? 'true' : 'false',
+		...colorAttrs(b)
+	}),
 	attrs: (b) => ({
 		'data-checked': b.data?.checked ? 'true' : 'false',
 		...colorAttrs(b)
 	}),
 	mount: (host, { block, editor, contentSlot, childrenSlot }) => {
 		const doc = host.ownerDocument;
-		const row = doc.createElement('div');
-		row.className = 'v9-todo-row';
-
 		const cb = doc.createElement('input');
 		cb.type = 'checkbox';
 		cb.className = 'v9-todo-checkbox';
+		cb.setAttribute('data-edytor-todo-checkbox', '');
 		cb.contentEditable = 'false';
 		cb.setAttribute('aria-label', 'Toggle todo');
 
@@ -152,8 +157,7 @@ const TODO_DEF: BlockDef = {
 		cb.addEventListener('change', onChange);
 
 		sync(block);
-		row.append(cb, contentSlot);
-		host.append(row, childrenSlot);
+		host.append(cb, contentSlot, childrenSlot);
 
 		return {
 			update: sync,
@@ -165,37 +169,38 @@ const TODO_DEF: BlockDef = {
 const TOGGLE_DEF: BlockDef = {
 	tag: 'div',
 	class: 'v9-toggle-summary',
+	blockAttrs: (b) => ({
+		'data-open': b.data?.open ? 'true' : 'false',
+		...colorAttrs(b)
+	}),
 	attrs: (b) => ({
 		'data-open': b.data?.open ? 'true' : 'false',
 		...colorAttrs(b)
 	}),
 	mount: (host, { block, editor, contentSlot, childrenSlot }) => {
 		const doc = host.ownerDocument;
-		const row = doc.createElement('div');
-		row.className = 'v9-toggle-row';
-
 		const btn = doc.createElement('button');
 		btn.type = 'button';
 		btn.className = 'v9-toggle-btn';
+		btn.setAttribute('data-edytor-toggle-btn', '');
 		btn.contentEditable = 'false';
 		btn.setAttribute('aria-label', 'Toggle section');
 
 		const sync = (b: BlockRecord) => {
 			const open = Boolean(b.data?.open);
 			btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-			btn.textContent = open ? '▾' : '▸';
 			host.setAttribute('data-open', open ? 'true' : 'false');
 			childrenSlot.hidden = !open;
 		};
 
-		const onClick = () => {
+		const onClick = (e: MouseEvent) => {
+			e.preventDefault();
 			if (!editor.readonly) toggleOpen(editor, block.id);
 		};
 		btn.addEventListener('click', onClick);
 
 		sync(block);
-		row.append(btn, contentSlot);
-		host.append(row, childrenSlot);
+		host.append(btn, contentSlot, childrenSlot);
 
 		return {
 			update: sync,
@@ -207,33 +212,55 @@ const TOGGLE_DEF: BlockDef = {
 const CALLOUT_DEF: BlockDef = {
 	tag: 'div',
 	class: 'v9-callout-content',
+	blockAttrs: (b) => ({
+		'data-icon': typeof b.data?.icon === 'string' ? b.data.icon : DEFAULT_CALLOUT_ICON,
+		'data-tone': typeof b.data?.tone === 'string' && b.data.tone ? b.data.tone : null,
+		...colorAttrs(b)
+	}),
 	attrs: (b) => ({
 		'data-icon': typeof b.data?.icon === 'string' ? b.data.icon : DEFAULT_CALLOUT_ICON,
 		'data-tone': typeof b.data?.tone === 'string' && b.data.tone ? b.data.tone : null,
 		...colorAttrs(b)
 	}),
-	mount: (host, { block, contentSlot, childrenSlot }) => {
+	mount: (host, { block, editor, contentSlot, childrenSlot }) => {
 		const doc = host.ownerDocument;
-		const iconEl = doc.createElement('span');
+		const iconEl = doc.createElement('button');
+		iconEl.type = 'button';
 		iconEl.className = 'v9-callout-icon';
+		iconEl.setAttribute('data-edytor-callout-icon', '');
 		iconEl.contentEditable = 'false';
-
-		const body = doc.createElement('div');
-		body.className = 'v9-callout-body';
-		body.append(contentSlot, childrenSlot);
+		contentSlot.setAttribute('data-edytor-callout-title', '');
 
 		const sync = (b: BlockRecord) => {
 			const icon = typeof b.data?.icon === 'string' ? b.data.icon : DEFAULT_CALLOUT_ICON;
 			iconEl.textContent = icon;
-			iconEl.hidden = icon === '';
+			iconEl.disabled = editor.readonly;
+			if (icon === '') iconEl.setAttribute('data-empty', '');
+			else iconEl.removeAttribute('data-empty');
 			const tone = typeof b.data?.tone === 'string' && b.data.tone ? b.data.tone : null;
 			if (tone) host.setAttribute('data-tone', tone);
 			else host.removeAttribute('data-tone');
 		};
 
+		const onClick = (e: MouseEvent) => {
+			e.preventDefault();
+			e.stopPropagation();
+			if (editor.readonly) return;
+			host.dispatchEvent(
+				new CustomEvent('edytor:callout-icon', {
+					bubbles: true,
+					detail: { blockId: block.id, anchor: iconEl }
+				})
+			);
+		};
+		iconEl.addEventListener('click', onClick);
+
 		sync(block);
-		host.append(iconEl, body);
-		return { update: sync };
+		host.append(iconEl, contentSlot, childrenSlot);
+		return {
+			update: sync,
+			destroy: () => iconEl.removeEventListener('click', onClick)
+		};
 	}
 };
 
@@ -276,15 +303,24 @@ export const richTextPlugin = (): Plugin => (editor) => {
 		blocks: {
 			paragraph: PARAGRAPH_DEF,
 			heading: {
-				tag: 'h2',
+				tag: (b) => `h${clampHeadingLevel(b.data?.level)}`,
+				blockAttrs: colorAttrs,
 				attrs: (b) => ({
 					'data-level': String(clampHeadingLevel(b.data?.level)),
 					...colorAttrs(b)
 				})
 			},
-			quote: { tag: 'blockquote', attrs: colorAttrs },
-			bullet: { tag: 'li', attrs: (b) => ({ 'data-list': 'bullet', ...colorAttrs(b) }) },
-			ordered: { tag: 'li', attrs: (b) => ({ 'data-list': 'ordered', ...colorAttrs(b) }) },
+			quote: { tag: 'blockquote', blockAttrs: colorAttrs, attrs: colorAttrs },
+			bullet: {
+				tag: 'div',
+				blockAttrs: colorAttrs,
+				attrs: (b) => ({ 'data-list': 'bullet', ...colorAttrs(b) })
+			},
+			ordered: {
+				tag: 'div',
+				blockAttrs: colorAttrs,
+				attrs: (b) => ({ 'data-list': 'ordered', ...colorAttrs(b) })
+			},
 			todo: TODO_DEF,
 			toggle: TOGGLE_DEF,
 			callout: CALLOUT_DEF,

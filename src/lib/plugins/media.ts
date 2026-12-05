@@ -74,12 +74,13 @@ export const safeMediaSrc = (value: unknown): string | null => {
 	return safeWebUrl(trimmed);
 };
 
-/** Allow `http(s):`, `blob:`, or safe raster `data:image/*` (excluding `svg`) URLs. */
+/** Allow `http(s):`, `blob:`, safe same-origin `/...` paths, or safe raster `data:image/*` (excluding `svg`) URLs. */
 export const safeImageSrc = (value: unknown): string | null => {
 	const media = safeMediaSrc(value);
 	if (media) return media;
 	if (typeof value !== 'string') return null;
 	const trimmed = value.trim();
+	if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
 	return /^data:image\/(?!svg)[a-z0-9.+-]+[;,]/i.test(trimmed) ? trimmed : null;
 };
 
@@ -350,17 +351,24 @@ export const imagePlugin =
 	(opts: MediaPluginOptions = {}): Plugin =>
 	() => {
 		const def: BlockDef = {
-			tag: 'figure',
-			class: 'v9-image',
+			tag: 'figcaption',
+			class: 'v9-caption',
 			role: { void: true },
+			hasCaption: true,
 			mount: (host, { block, editor, contentSlot }) => {
 				host.contentEditable = 'false';
 				const doc = host.ownerDocument;
+				const figure = doc.createElement('figure');
+				figure.className = 'v9-image';
+				figure.setAttribute('data-edytor-image', '');
+				const mediaWrap = doc.createElement('div');
+				mediaWrap.className = 'v9-image-media';
+				contentSlot.contentEditable = 'true';
 				const cleanups: (() => void)[] = [];
 
 				const render = (b: BlockRecord) => {
 					for (const fn of cleanups.splice(0)) fn();
-					contentSlot.replaceChildren();
+					mediaWrap.replaceChildren();
 					const src = safeImageSrc(b.data?.src);
 					if (src) {
 						const img = doc.createElement('img');
@@ -371,7 +379,7 @@ export const imagePlugin =
 							img.style.width = `${w}px`;
 							img.setAttribute('width', String(w));
 						}
-						contentSlot.appendChild(img);
+						mediaWrap.appendChild(img);
 					} else if (opts.upload) {
 						const ctrl = createUploadControl(
 							doc,
@@ -382,18 +390,25 @@ export const imagePlugin =
 							safeImageSrc
 						);
 						cleanups.push(ctrl.destroy);
-						contentSlot.appendChild(ctrl.el);
+						mediaWrap.appendChild(ctrl.el);
 					}
-					if (typeof b.data?.caption === 'string' && b.data.caption) {
+					const hasTextCaption = typeof b.data?.caption === 'string' && b.data.caption.length > 0;
+					const hasRunCaption = b.runs.length > 0;
+					if (hasTextCaption && !hasRunCaption) {
 						const cap = doc.createElement('figcaption');
 						cap.className = 'v9-caption';
-						cap.textContent = b.data.caption;
-						contentSlot.appendChild(cap);
+						cap.textContent = b.data.caption as string;
+						mediaWrap.appendChild(cap);
+						contentSlot.hidden = true;
+					} else {
+						contentSlot.hidden = !hasRunCaption;
 					}
+					contentSlot.contentEditable = editor.readonly ? 'false' : 'true';
 				};
 
 				render(block);
-				host.appendChild(contentSlot);
+				figure.append(mediaWrap, contentSlot);
+				host.appendChild(figure);
 				return {
 					update: render,
 					destroy: () => {

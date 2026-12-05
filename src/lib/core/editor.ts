@@ -73,6 +73,7 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 	const changeListeners = new Set<(c: ChangeReport) => void>();
 	const selListeners = new Set<(s: Selection) => void>();
 	const anyListeners = new Set<() => void>();
+	const invalidateListeners = new Set<(ids: readonly string[] | null) => void>();
 
 	const defaultBlockType = options.defaultBlockType ?? 'paragraph';
 	let selection: Selection = null;
@@ -229,6 +230,14 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 			anyListeners.add(fn);
 			return () => anyListeners.delete(fn);
 		},
+		invalidate: (ids) => {
+			const payload = ids ? [...ids] : null;
+			for (const fn of invalidateListeners) fn(payload);
+		},
+		onInvalidate: (fn) => {
+			invalidateListeners.add(fn);
+			return () => invalidateListeners.delete(fn);
+		},
 		roleOf: (type: string): BlockRole | undefined => blocks.get(type)?.role,
 		destroy: () => {
 			for (const fn of destroyHooks) fn();
@@ -238,6 +247,7 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 			changeListeners.clear();
 			selListeners.clear();
 			anyListeners.clear();
+			invalidateListeners.clear();
 		}
 	};
 

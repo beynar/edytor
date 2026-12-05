@@ -82,11 +82,9 @@
 </script>
 
 {#if !isReadonly && ctrlState.blockId && blockElement}
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
 		class="edytor-block-handle-host"
 		data-edytor-block-handle-host
-		onmousedown={keepFocus}
 		{@attach float(() => blockElement, {
 			placement: 'left-start',
 			gap: 4,
@@ -100,6 +98,7 @@
 			data-testid="block-add"
 			aria-label={labels.add(blockLabel)}
 			title={labels.addHint}
+			onmousedown={keepFocus}
 			onclick={addBlock}
 		>
 			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
@@ -118,9 +117,9 @@
 			data-testid="block-handle"
 			data-block-id={ctrlState.blockId}
 			data-edytor-drag-handle={ctrlState.blockId}
-			{draggable}
 			aria-label={labels.grip(blockLabel)}
 			data-draggable={draggable ? 'true' : undefined}
+			onmousedown={keepFocus}
 			onclick={openMenu}
 		>
 			<svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true" focusable="false">

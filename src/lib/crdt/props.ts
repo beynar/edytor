@@ -29,14 +29,14 @@ const MUTATORS: Record<string, Mutator> = {
 		const s = Math.trunc(Number(start)) || 0;
 		return { splice: [s < 0 ? Math.max(n + s, 0) : Math.min(s, n), (out as []).length, ...items] };
 	},
-	sort: (n, [cmp], was) => {
+	sort: (_, [cmp], was) => {
 		const by =
 			typeof cmp === 'function'
 				? (cmp as (a: unknown, b: unknown) => number)
 				: (a: unknown, b: unknown) => (`${a}` < `${b}` ? -1 : `${a}` > `${b}` ? 1 : 0);
-		return { order: Array.from({ length: n }, (_, i) => i).sort((a, b) => by(was[a], was[b])) };
+		return { order: was.map((_, i) => i).sort((a, b) => by(was[a], was[b])) };
 	},
-	reverse: (n) => ({ order: Array.from({ length: n }, (_, i) => n - 1 - i) }),
+	reverse: (_, __, was) => ({ order: was.map((_, i) => i).reverse() }),
 	fill: changed,
 	copyWithin: changed
 };
@@ -82,7 +82,10 @@ export const propsProxy = <T extends object = Json>(
 				const v = at(path);
 				return array ? (Array.isArray(v) ? v : []) : isObject(v) ? v : {};
 			};
+			const len = () => (current() as unknown[]).length;
 			const child = (k: string) => [...path, (array && idsOf(path)[Number(k)]) || keySegment(k)];
+			const prop = (k: string) => wrap(child(k), (current() as Json)[k]);
+			const putKey = (k: string, v: unknown) => put([...path, keySegment(k)], v);
 			const items = () => (current() as unknown[]).map((v, i) => wrap(child(`${i}`), v));
 			const own = (k: string) => Object.hasOwn(current(), k);
 			const made: object = new Proxy(array ? [] : {}, {
@@ -91,8 +94,8 @@ export const propsProxy = <T extends object = Json>(
 						return array && k === Symbol.iterator
 							? () => items()[Symbol.iterator]()
 							: Reflect.get(target, k);
-					if (array && k === 'length') return (current() as unknown[]).length;
-					if (own(k)) return wrap(child(k), (current() as Json)[k]);
+					if (array && k === 'length') return len();
+					if (own(k)) return prop(k);
 					if (array && Object.hasOwn(MUTATORS, k))
 						return (...args: unknown[]) => {
 							const was = plain(current()) as unknown[];
@@ -117,7 +120,7 @@ export const propsProxy = <T extends object = Json>(
 				set(_, k, value) {
 					if (typeof k === 'symbol') return false;
 					if (array && k === 'length') {
-						const n = (current() as unknown[]).length;
+						const n = len();
 						write([
 							{
 								path,
@@ -128,33 +131,21 @@ export const propsProxy = <T extends object = Json>(
 								]
 							}
 						]);
-					} else put([...path, keySegment(k)], value);
+					} else putKey(k, value);
 					return true;
 				},
 				deleteProperty(_, k) {
 					if (typeof k === 'symbol') return false;
-					if (own(k)) put([...path, keySegment(k)], undefined);
+					if (own(k)) putKey(k, undefined);
 					return true;
 				},
 				has: (target, k) => (typeof k === 'string' && own(k)) || Reflect.has(target, k),
 				ownKeys: () => [...Object.keys(current()), ...(array ? ['length'] : [])],
-				getOwnPropertyDescriptor(target, k) {
+				getOwnPropertyDescriptor(_, k) {
 					if (array && k === 'length')
-						return (
-							Reflect.getOwnPropertyDescriptor(target, k) && {
-								value: (current() as unknown[]).length,
-								writable: true,
-								enumerable: false,
-								configurable: false
-							}
-						);
+						return { value: len(), writable: true, enumerable: false, configurable: false };
 					return typeof k === 'string' && own(k)
-						? {
-								value: wrap(child(k), (current() as Json)[k]),
-								writable: true,
-								enumerable: true,
-								configurable: true
-							}
+						? { value: prop(k), writable: true, enumerable: true, configurable: true }
 						: undefined;
 				}
 			});

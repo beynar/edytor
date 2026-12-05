@@ -1,5 +1,8 @@
 import type { BlockId } from '../crdt/index.js';
+import { activeMarks } from '../session/editing/text.js';
+import { clamp } from '../utils/dom.js';
 import {
+	deltasToItems,
 	FILLER,
 	partsOf,
 	renderDeltas,
@@ -28,9 +31,9 @@ const textOf = (items: readonly { text: string }[]) => items.map((i) => i.text).
 const cut = (deltas: readonly RenderDelta[], at: number): [Item[], Item[]] => {
 	const out: [Item[], Item[]] = [[], []];
 	let pos = 0;
-	for (const { text, marks } of deltas) {
-		const item = marks.length ? { text, marks: Object.fromEntries(marks) } : { text };
-		const k = Math.max(0, Math.min(text.length, at - pos));
+	for (const item of deltasToItems(deltas)) {
+		const { text } = item;
+		const k = clamp(at - pos, 0, text.length);
 		pos += text.length;
 		if (k) out[0].push({ ...item, text: text.slice(0, k) });
 		if (k < text.length) out[1].push({ ...item, text: text.slice(k) });
@@ -63,9 +66,7 @@ export const createPin = () => {
 			};
 		},
 		show(text: string, marks: Record<string, unknown> | undefined, n: boolean) {
-			if (!held) return;
-			const s = marks && Object.entries(marks).filter(([, v]) => v != null);
-			held = { ...held, v: { text, marks: s && Object.fromEntries(s), n } };
+			if (held) held = { ...held, v: { text, marks: marks && activeMarks(marks), n } };
 		},
 		merge(cell: Cell, m: Item[]) {
 			if (held) held = { ...held, p: partsOf(cell.runs), m };

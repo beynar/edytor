@@ -21,13 +21,7 @@
  */
 import { SvelteMap, createSubscriber } from 'svelte/reactivity';
 import type { BlockId, ContentRun, DocChange, ProjectedBlock } from '../crdt/index.js';
-import {
-	canonKey,
-	jsonContentToItems,
-	sameItems,
-	type JSONBlock,
-	type JSONText
-} from '../utils/json.js';
+import { jsonContentToItems, sameItems, type JSONBlock, type JSONText } from '../utils/json.js';
 
 type Data = Readonly<Record<string, unknown>> | undefined;
 
@@ -93,15 +87,17 @@ export const createCells = (
 	});
 	// A block new to the tree gets its cell; one visible before keeps its cell
 	// and is named again where it changed.
-	const add = (node: ProjectedBlock, named: Map<BlockId, Partial<Cell>>) => {
-		if (!cells.has(node.id)) named.set(node.id, cellOf(node));
+	const add = (node: ProjectedBlock, named?: Map<BlockId, Partial<Cell>>) => {
+		if (!cells.has(node.id)) {
+			const c = cellOf(node);
+			if (named) named.set(node.id, c);
+			else cells.set(node.id, c);
+		}
 		node.children.forEach((child) => add(child, named));
 	};
 	const top = source.project().children;
 	let rootIds: readonly BlockId[] = Object.freeze(top.map((node) => node.id));
-	const initial = new Map<BlockId, Partial<Cell>>();
-	top.forEach((node) => add(node, initial));
-	for (const [id, cell] of initial) cells.set(id, cell as Cell);
+	top.forEach((node) => add(node));
 
 	let before = new Map<BlockId, Cell>();
 	/** Set the cells the report names (dropping removed subtrees first); every other cell is kept. */
@@ -172,7 +168,7 @@ export const createCells = (
 // ── segments and render deltas ──────────────────────────────────────────
 
 export { START, partsOf, type Segment, type AtomPart, type Part } from '../crdt/parts.js';
-import { partsOf, type Segment } from '../crdt/parts.js';
+import { coalesceRuns, partsOf, type Segment, type TextRunItem } from '../crdt/parts.js';
 
 /** A suggestion's block as a cell (`components/Suggestion`): rendered like one, never registered. */
 export type PreviewCell = Omit<Cell, 'childIds'> & { readonly children: readonly PreviewCell[] };
@@ -216,19 +212,13 @@ export type RenderDelta = {
 export const FILLER: readonly RenderDelta[] = [{ text: '\u200B', marks: [] }];
 
 /** One delta per maximal stretch of equal marks; empty runs render nothing. */
-export const renderDeltas = (
-	items: readonly { text: string; marks?: Record<string, unknown> }[]
-): RenderDelta[] => {
-	const deltas: { text: string; marks: [string, unknown][]; key: string }[] = [];
-	for (const item of items) {
-		if (!item.text) continue;
-		const key = item.marks ? canonKey(item.marks) : '{}';
-		const last = deltas.at(-1);
-		if (last?.key === key) last.text += item.text;
-		else deltas.push({ text: item.text, marks: Object.entries(item.marks ?? {}), key });
-	}
-	return deltas.map(({ text, marks }) => ({ text, marks }));
-};
+export const renderDeltas = (items: readonly TextRunItem[]): RenderDelta[] =>
+	coalesceRuns(items).map(({ text, marks }) => ({ text, marks: Object.entries(marks ?? {}) }));
+
+export const deltasToItems = (deltas: readonly RenderDelta[]): JSONText[] =>
+	deltas.map(({ text, marks }) =>
+		marks.length ? { text, marks: Object.fromEntries(marks) as JSONText['marks'] } : { text }
+	);
 
 /** A kind's text decoration (`transformText`), fed declared values, not wrappers. */
 export type TextTransform = (payload: {
@@ -245,9 +235,7 @@ export const segmentDeltas = (
 ): RenderDelta[] => {
 	const deltas = renderDeltas(segment.runs);
 	if (!transform) return deltas;
-	const value = deltas.map(({ text, marks }) =>
-		marks.length ? { text, marks: Object.fromEntries(marks) as JSONText['marks'] } : { text }
-	);
+	const value = deltasToItems(deltas);
 	return renderDeltas(
 		transform({
 			text: { stringContent: segment.text, value },

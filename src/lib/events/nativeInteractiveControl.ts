@@ -1,16 +1,10 @@
+import { closest, elOf } from '$lib/utils/dom.js';
+
 const TEXT_SEL = 'input,textarea';
 const ACTIVE_SEL = `${TEXT_SEL},select,button`;
 const INTERACTIVE_SEL = `${ACTIVE_SEL},a[href]`;
 const CHROME_SEL = `${ACTIVE_SEL},[role="button"],[role="link"],[role="checkbox"],[role="switch"],[role="menuitem"],[role="tab"],[role="option"],[role="slider"],[role="textbox"],[role="combobox"],[tabindex]:not([tabindex^="-"]),[data-edytor-control]`;
 const EDITABLE_SEL = '[contenteditable]:not([contenteditable="false" i])';
-
-const elOf = (t: EventTarget | null) =>
-	typeof Element !== 'undefined' && t instanceof Node
-		? t instanceof Element
-			? t
-			: t.parentElement
-		: null;
-const closest = (t: EventTarget | null, sel: string) => elOf(t)?.closest(sel) ?? null;
 
 const inEvent = (e: Event, sel: string) => {
 	for (const t of e.composedPath()) {

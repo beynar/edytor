@@ -31,9 +31,9 @@ export type Marks = Record<string, SerializableContent>;
 /** Marks staged at a caret for the next insertion: the full set, values kept (`null` = off). */
 export type PendingMarks = Record<string, SerializableContent | null>;
 
-/** `marks` without its unset (`null`) entries. */
-export const activeMarks = (marks?: PendingMarks | null): Marks =>
-	Object.fromEntries(Object.entries(marks ?? {}).filter(([, value]) => value !== null)) as Marks;
+/** `marks` without its unset (`null` / `undefined`) entries. */
+export const activeMarks = (marks?: PendingMarks | Record<string, unknown> | null): Marks =>
+	Object.fromEntries(Object.entries(marks ?? {}).filter(([, value]) => value != null)) as Marks;
 
 /** The marks every non-empty part carries with one value. */
 const commonMarks = (parts: JSONText[]): Marks => {

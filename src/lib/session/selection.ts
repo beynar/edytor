@@ -73,7 +73,15 @@ export type SelectionSegment =
 			runs: readonly TextRun[];
 	  }
 	| { block: BlockId; kind: 'inline'; id: string; start: number; end: number };
-type TextSegment = Extract<SelectionSegment, { kind: 'text' }>;
+type TextSegment = Extract<SelectionSegment, { kind: 'text' }> & { readonly text?: string };
+
+/** The inline atom spanning `[start, end]` in one block, or `null`. */
+export const atomAt = (doc: Pick<EdytorDoc, 'runs'>, start: SelectionPoint, end: SelectionPoint) =>
+	start.block === end.block && end.offset - start.offset === 1
+		? (partsOf(doc.runs(start.block)).find(
+				(p) => p.kind === 'inline' && p.start === start.offset
+			) ?? null)
+		: null;
 
 export type SelectionProjection = {
 	kind: SelectionValue['kind'];
@@ -188,10 +196,10 @@ const projectRange = (
 		const from = ids.indexOf(start.block);
 		const to = from < 0 ? -1 : ids.indexOf(end.block, from);
 		blocks = from < 0 ? [start.block] : ids.slice(from, to < 0 ? undefined : to + 1);
-		const byId = new Map(blocks.map((id) => [id, segmentsOf(doc, id)]));
-		startSegs = byId.get(start.block) ?? segmentsOf(doc, start.block);
-		endSegs = byId.get(end.block) ?? segmentsOf(doc, end.block);
-		all = blocks.flatMap((id) => byId.get(id)!);
+		const lists = blocks.map((id) => segmentsOf(doc, id));
+		startSegs = lists[0]!;
+		endSegs = blocks.at(-1) === end.block ? lists.at(-1)! : segmentsOf(doc, end.block);
+		all = lists.flat();
 	}
 	const first = segmentAt(startSegs, start.offset);
 	const last = segmentAt(endSegs, end.offset);
@@ -233,25 +241,17 @@ const projectRange = (
 				: segments
 						.filter((s): s is TextSegment => s.kind === 'text')
 						.map((s) =>
-							s.runs
-								.map((r) => r.text)
-								.join('')
-								.slice(
-									(s === first ? start.offset : s.start) - s.start,
-									(s === last ? end.offset : s.end) - s.start
-								)
+							s.text!.slice(
+								(s === first ? start.offset : s.start) - s.start,
+								(s === last ? end.offset : s.end) - s.start
+							)
 						)
 						.join('')
 	);
 };
 
 const compute = (doc: ProjectionDoc, value: SelectionValue): SelectionProjection => {
-	const none = () =>
-		lazy(
-			{ kind: value.kind, ...EMPTY },
-			() => ({}),
-			() => ''
-		);
+	const none = (): SelectionProjection => ({ ...EMPTY, kind: value.kind, marks: {}, content: '' });
 	if (value.kind === 'text') {
 		const a = doc.resolveAnchor(value.anchor);
 		const f = value.focus === value.anchor ? a : doc.resolveAnchor(value.focus);
@@ -283,19 +283,17 @@ const compute = (doc: ProjectionDoc, value: SelectionValue): SelectionProjection
 			(s) => s.kind === 'inline' && s.id === value.atomId
 		);
 		if (!atom) return none();
-		return lazy(
-			{
-				...EMPTY,
-				kind: 'atom',
-				start: { block: value.blockId, offset: atom.start },
-				end: { block: value.blockId, offset: atom.end },
-				isCollapsed: false,
-				blocks: [value.blockId],
-				segments: [atom]
-			},
-			() => ({}),
-			() => ''
-		);
+		return {
+			...EMPTY,
+			kind: 'atom',
+			start: { block: value.blockId, offset: atom.start },
+			end: { block: value.blockId, offset: atom.end },
+			isCollapsed: false,
+			blocks: [value.blockId],
+			segments: [atom],
+			marks: {},
+			content: ''
+		};
 	}
 	return none();
 };
@@ -361,14 +359,12 @@ export const anchorsInOrder = (
 export const serialize = (
 	value: SelectionValue,
 	projection: SelectionProjection
-): PresenceSelection | null =>
-	value.kind === 'text'
-		? (() => {
-				const [start, end] = anchorsInOrder(value, projection);
-				return { start, end, collapsed: projection.isCollapsed, reversed: projection.isReversed };
-			})()
-		: value.kind === 'blocks'
-			? { blocks: [...value.ids] }
-			: value.kind === 'atom'
-				? { atom: value.atomId, block: value.blockId }
-				: null;
+): PresenceSelection | null => {
+	if (value.kind === 'text') {
+		const [start, end] = anchorsInOrder(value, projection);
+		return { start, end, collapsed: projection.isCollapsed, reversed: projection.isReversed };
+	}
+	if (value.kind === 'blocks') return { blocks: [...value.ids] };
+	if (value.kind === 'atom') return { atom: value.atomId, block: value.blockId };
+	return null;
+};

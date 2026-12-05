@@ -3,7 +3,12 @@ import { mount, unmount } from 'svelte';
 import type { ChangePayload, Plugin } from '$lib/plugins.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import { NOOP, REFUSED } from '$lib/crdt/doc/plan.js';
-import type { DocSuggest, SuggestedChange } from '$lib/crdt/doc/suggest.js';
+import {
+	suggestionsOf,
+	type DocSuggest,
+	type SuggestedChange,
+	type SuggestFacade
+} from '$lib/crdt/doc/suggest.js';
 import type { BlockId } from '$lib/crdt/index.js';
 import type { OpResult, Plan, Prepared } from '$lib/crdt/edytor-doc.js';
 import type { DocPosition } from '$lib/crdt/rangeDelete.js';
@@ -52,26 +57,26 @@ const same = (a: JSONBlock, b: JSONBlock): boolean =>
 const withIds = (block: JSONBlock, spec: BlockSpec): JSONBlock => ({
 	...block,
 	id: spec.id,
-	...(block.children
-		? { children: block.children.map((c, i) => withIds(c, spec.children![i]!)) }
-		: {})
+	...(block.children && { children: block.children.map((c, i) => withIds(c, spec.children![i]!)) })
 });
 
 const grown = (prev: JSONBlock, next: JSONBlock) => {
-	const [a, b] = [prev.content ?? [], next.content ?? []];
+	const a = prev.content ?? [];
+	const b = next.content ?? [];
 	if (!sameMeta(prev, next) || !sameList(prev.children, next.children) || b.length < a.length)
 		return null;
 	const last = a.at(-1) as JSONText | undefined;
 	const tail = b[a.length - 1] as JSONText | undefined;
-	const head = a.length - (last && 'text' in last && tail && 'text' in tail ? 1 : 0);
-	if (a.slice(0, head).some((run, i) => !jsonEquals(run, b[i]))) return null;
+	const split = !!(last && 'text' in last && tail && 'text' in tail);
+	const head = a.length - +split;
+	for (let i = 0; i < head; i++) if (!jsonEquals(a[i], b[i])) return null;
 	if (
-		head < a.length &&
+		split &&
 		(!jsonEquals(last!.marks ?? {}, tail!.marks ?? {}) || !tail!.text.startsWith(last!.text))
 	)
 		return null;
 	const rest = b.slice(a.length);
-	return head < a.length && tail!.text.length > last!.text.length
+	return split && tail!.text.length > last!.text.length
 		? [{ ...tail!, text: tail!.text.slice(last!.text.length) }, ...rest]
 		: rest;
 };
@@ -94,7 +99,7 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 	let mine = $state.raw<readonly SharedInst[]>([]);
 	const others = new Map<string, SharedSuggestion>();
 
-	const part = (): DocSuggest => edytor.facade.part.suggestions!();
+	const part = (): DocSuggest => suggestionsOf(edytor.document.facade as SuggestFacade);
 	const isSuggesting = () => {
 		void edytor.suggestions.revision;
 		return suggesting || edytor.document.access === 'suggest';
@@ -230,16 +235,19 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 		const s = createSuggestion(layer, at as ResolvedAt, kind, options, status) as SharedInst;
 		s.written = [];
 		const fallbackVia = options.via ?? 'ai';
-		const record = () => {
-			void edytor.suggestions.revision;
-			return recOf(s.id);
-		};
+		const rev = () => void edytor.suggestions.revision;
+		const record = () => (rev(), recOf(s.id));
 		const ownChanges = () => changes().filter((c) => c.suggestion === s.id);
 		const { update, append } = s;
 		Object.defineProperties(s, {
 			shared: { value: true },
 			by: { get: () => record()?.by },
-			via: { get: () => (record() ? record()!.via : fallbackVia) },
+			via: {
+				get: () => {
+					const r = record();
+					return r ? r.via : fallbackVia;
+				}
+			},
 			changes: { get: ownChanges },
 			canDecide: { get: decides },
 			mine: { get: () => record()?.by === edytor.document.actor.id }
@@ -372,22 +380,23 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 					edytor,
 					name: 'suggestion-runs',
 					z: 19,
-					ranges: (): MarkedRange[] =>
-						changes().flatMap((c) => {
+					ranges: (): MarkedRange[] => {
+						const out: MarkedRange[] = [];
+						for (const c of changes()) {
+							if (!c.length || (c.kind !== 'insert' && c.kind !== 'delete')) continue;
 							const b = edytor.idToBlock.get(c.block);
-							const start = c.length ? b?.textAtOffset(c.offset) : null;
+							const start = b?.textAtOffset(c.offset);
 							const end = start && b?.textAtOffset(c.offset + c.length);
-							return start && end && (c.kind === 'insert' || c.kind === 'delete')
-								? [
-										{
-											start,
-											end,
-											attr: `suggestion-${c.kind === 'insert' ? 'inserted' : 'deleted'}`,
-											color: colorOf(c.suggestion)
-										}
-									]
-								: [];
-						})
+							if (start && end)
+								out.push({
+									start,
+									end,
+									attr: c.kind === 'insert' ? 'suggestion-inserted' : 'suggestion-deleted',
+									color: colorOf(c.suggestion)
+								});
+						}
+						return out;
+					}
 				}
 			});
 			return () => {

@@ -47,12 +47,10 @@ const EMOJI_ALT =
 /** Tags that carry no meaning of their own: a kind rendering one is not found by it. */
 const GENERIC = /^(div|span)$/;
 
-const sizeOf = (img: HTMLElement, side: 'width' | 'height') => {
-	const m = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/.exec(
-		img.getAttribute(side) ?? (img.hasAttribute('style') ? img.style.getPropertyValue(side) : '')
-	);
-	return m ? +m[1]! : undefined;
+const walkChildren = (node: Node | null | undefined, fn: (child: ChildNode) => void) => {
+	for (let child = node?.firstChild; child; child = child.nextSibling) fn(child);
 };
+
 const isGlyph = (node: Node): boolean => {
 	if (!isElement(node) || node.localName !== 'img') return false;
 	const alt = node.getAttribute('alt')?.trim() ?? '';
@@ -64,8 +62,14 @@ const isGlyph = (node: Node): boolean => {
 		node.hasAttribute('data-emoji')
 	)
 		return true;
-	const sides = [sizeOf(node, 'width'), sizeOf(node, 'height')].filter((n) => n !== undefined);
-	return sides.length > 0 && sides.every((n) => n <= 32);
+	const sides = (['width', 'height'] as const)
+		.map((s) =>
+			/^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/.exec(
+				node.getAttribute(s) ?? (node.hasAttribute('style') ? node.style.getPropertyValue(s) : '')
+			)
+		)
+		.filter(Boolean);
+	return sides.length > 0 && sides.every((m) => +m![1]! <= 32);
 };
 
 export const tagOf = (
@@ -111,7 +115,6 @@ export const linesOfHtml = (
 	if (!html || html.length > 8 * 1024 * 1024 || !parser) return null;
 	const { blocks, marks } = kinds;
 	const atoms = kinds.inlineBlocks;
-	const EMPTY_MARKS: Values = {};
 	const byTag = new Map<string, Claim>();
 	const blockParsers: [string, BlockForms][] = [];
 	for (const [type, kind] of blocks) {
@@ -152,7 +155,7 @@ export const linesOfHtml = (
 		for (let c = e.firstElementChild; c; c = c.nextElementSibling) if (isBlock(c)) return true;
 		return false;
 	};
-	const text = (line: Line, value: string, m: Values, pre: boolean) => {
+	const text = (line: Line, value: string, m: Values | undefined, pre: boolean) => {
 		const before = line.content.at(-1);
 		const last = before && isTextPart(before) ? before : undefined;
 		if (!pre) {
@@ -161,16 +164,11 @@ export const linesOfHtml = (
 		}
 		value = value.replace(/\u00a0/g, ' ');
 		if (!value) return;
-		if (
-			last &&
-			(last.marks === undefined
-				? m === EMPTY_MARKS
-				: m !== EMPTY_MARKS && jsonEquals(last.marks, m))
-		)
+		if (last && (m ? !!last.marks && jsonEquals(last.marks, m) : last.marks === undefined))
 			last.text += value;
-		else line.content.push(m !== EMPTY_MARKS ? { text: value, marks: m } : { text: value });
+		else line.content.push(m ? { text: value, marks: m } : { text: value });
 	};
-	const inline = (node: Node, at: Cursor, m: Values, pre: boolean) => {
+	const inline = (node: Node, at: Cursor, m: Values | undefined, pre: boolean) => {
 		if (node.nodeType === 3) return text(at.line(), node.textContent ?? '', m, pre);
 		if (!isElement(node)) return;
 		const tag = node.localName;
@@ -188,13 +186,12 @@ export const linesOfHtml = (
 		for (const [name, mk] of marks) {
 			const v = mk.parse?.(node) ?? (!mk.attributes && mk.tag === tag ? true : undefined);
 			if (v != null && v !== false) {
-				if (inner === m) inner = m === EMPTY_MARKS ? {} : { ...m };
+				if (!inner || inner === m) inner = { ...m };
 				inner[name] = v;
 			}
 		}
 		const childPre = pre || tag === 'pre';
-		for (let child = node.firstChild; child; child = child.nextSibling)
-			inline(child, at, inner, childPre);
+		walkChildren(node, (child) => inline(child, at, inner, childPre));
 	};
 	const end = (line: Line) => {
 		const at = line.content.at(-1);
@@ -204,28 +201,34 @@ export const linesOfHtml = (
 		}
 		return line;
 	};
-	const linesOf = (parent: Node, type: string | undefined): Line[] => {
-		const lines: Line[] = [];
-		let run: Line | null = null;
-		const flush = () => {
-			if (run && end(run).content.length) lines.push(run);
-			run = null;
+	const collector = (make: () => Line, type: string | undefined, keepEmpty: boolean) => {
+		const out: Line[] = [];
+		let cur: Line | null = keepEmpty ? make() : null;
+		let split = false;
+		const flush = (keep = false) => {
+			if (!cur) return;
+			if (!cur.children?.length) delete cur.children;
+			end(cur);
+			if (keep || cur.content.length || cur.children) out.push(cur);
+			cur = null;
 		};
 		const at: Cursor = {
-			line: () => (run ??= { type, content: [] }),
+			line: () => (cur ??= make()),
 			apart: (el, c) => {
+				split = true;
 				flush();
-				lines.push(...blockOf(el, type, c));
+				out.push(...blockOf(el, type, c));
 			}
 		};
-		for (let node = parent.firstChild; node; node = node.nextSibling)
-			if (!isBlock(node)) inline(node, at, EMPTY_MARKS, false);
-			else {
-				flush();
-				lines.push(...blockOf(node, type));
-			}
-		flush();
-		return lines;
+		return { out, at, flush, done: () => (flush(keepEmpty && !split), out) };
+	};
+	const linesOf = (parent: Node, type: string | undefined): Line[] => {
+		const c = collector(() => ({ type, content: [] }), type, false);
+		walkChildren(parent, (node) => {
+			if (!isBlock(node)) inline(node, c.at, undefined, false);
+			else (c.flush(), c.out.push(...blockOf(node, type)));
+		});
+		return c.done();
 	};
 	const blockOf = (el: HTMLElement, type: string | undefined, claim = kindOf(el)): Line[] => {
 		if (claim?.lines) {
@@ -245,8 +248,7 @@ export const linesOfHtml = (
 					break;
 				}
 			const at: Cursor = { line: () => line, apart: () => {} };
-			for (let node = caption?.firstChild ?? null; node; node = node.nextSibling)
-				inline(node, at, EMPTY_MARKS, false);
+			walkChildren(caption, (node) => inline(node, at, undefined, false));
 			return [end(line)];
 		}
 		if (claim?.kind.rendersContent === false) {
@@ -261,51 +263,24 @@ export const linesOfHtml = (
 			const colors = colorsOfClasses(el);
 			if (colors.color || colors.background) data = { ...data, ...colors };
 		}
-		const line: Line = { type: claim?.type ?? type, data, content: [] };
+		const lineType = claim?.type ?? type;
 		const childType = claim ? kinds.document.defaultChild(claim.type) : type;
 		const pre = el.localName === 'pre';
-		let parts: Line[] | null = null;
-		let texts: Set<Line> | null = null;
-		let current = line;
-		const at: Cursor = {
-			line: () => current,
-			apart: (inner, c) => {
-				if (claim?.kind.void) return;
-				if (!parts) {
-					parts = [line];
-					texts = new Set([line]);
-				}
-				parts.push(...blockOf(inner, type, c));
-				parts.push((current = { type: line.type, data: line.data, content: [] }));
-				texts!.add(current);
-			}
-		};
+		const c = collector(() => ({ type: lineType, data, content: [] }), type, true);
 		let led = false;
-		for (let node = el.firstChild; node; node = node.nextSibling) {
+		walkChildren(el, (node) => {
 			const nc = isElement(node) ? kindOf(node) : undefined;
-			if (nc?.kind.void) at.apart(node as HTMLElement, nc);
-			else if (!isBlock(node)) inline(node, at, EMPTY_MARKS, pre);
-			else if (
-				!led &&
-				!current.content.length &&
-				!current.children?.length &&
-				!nc &&
-				!wraps(node)
-			) {
-				led = true;
-				for (let child = node.firstChild; child; child = child.nextSibling)
-					inline(child, at, EMPTY_MARKS, pre);
-			} else (current.children ??= []).push(...blockOf(node, childType, nc));
-		}
-		const split = parts as Line[] | null;
-		if (!split) {
-			if (!line.children?.length) delete line.children;
-			return [end(line)];
-		}
-		for (const p of texts!) if (!p.children?.length) delete p.children;
-		return split.filter(
-			(p) => !texts!.has(p) || end(p).content.length > 0 || p.children !== undefined
-		);
+			if (nc?.kind.void) c.at.apart(node as HTMLElement, nc);
+			else if (!isBlock(node)) inline(node, c.at, undefined, pre);
+			else {
+				const cur = c.at.line();
+				if (!led && !cur.content.length && !cur.children?.length && !nc && !wraps(node)) {
+					led = true;
+					walkChildren(node, (child) => inline(child, c.at, undefined, pre));
+				} else (cur.children ??= []).push(...blockOf(node, childType, nc));
+			}
+		});
+		return c.done();
 	};
 
 	const body = new parser().parseFromString(html, 'text/html').body;

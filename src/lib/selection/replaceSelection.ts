@@ -111,9 +111,9 @@ export const acrossColumns = (anchor: Block, focus: Block): Block[] | null => {
 	for (
 		let at: Block | null = first;
 		at && edytor.compareBlocks(at, last) <= 0;
-		at = shown(at, 'blockAfter')
+		at = shown(at, 'blockAfter', { skipLayout: true })
 	)
-		if (!facade.isLayout(at.id) && !facade.isLayoutItem(at.id)) out.push(at);
+		if (at !== first || (!facade.isLayout(at.id) && !facade.isLayoutItem(at.id))) out.push(at);
 	return out;
 };
 
@@ -241,6 +241,19 @@ export const selectedBlocksLine = (edytor: Edytor): Text | undefined =>
 		.map((b) => shownText(b, 'last'))
 		.find(Boolean);
 
+const walkBeside = <T>(
+	from: Block,
+	step: 'blockBefore' | 'blockAfter',
+	removed: ReadonlySet<Block> | undefined,
+	visit: (b: Block) => T | undefined
+): T | null => {
+	for (let next = shown(from, step, { removed }); next; next = shown(next, step, { removed })) {
+		const hit = visit(next);
+		if (hit !== undefined) return hit;
+	}
+	return null;
+};
+
 /**
  * The caret on the nearest line before (at its end) or after (at its start)
  * `block` once `removed` go: blocks that render no content of their own
@@ -255,11 +268,10 @@ export const caretBeside = (
 	removed?: ReadonlySet<Block>
 ): SelectionInsertionTarget | null => {
 	const before = step === 'blockBefore';
-	for (let next = shown(block, step, { removed }); next; next = shown(next, step, { removed })) {
+	return walkBeside(block, step, removed, (next) => {
 		const text = before ? next.lastText : next.firstText;
-		if (text) return { text, offset: before ? text.length : 0 };
-	}
-	return null;
+		return text ? { text, offset: before ? text.length : 0 } : undefined;
+	});
 };
 
 /**
@@ -325,10 +337,10 @@ export const keepsSelectedBlocks = (edytor: Edytor, blocks: Block[]) => {
  */
 const beside = (from: Block, step: 'blockBefore' | 'blockAfter', removed: ReadonlySet<Block>) => {
 	const found: Block[] = [];
-	for (let next = shown(from, step, { removed }); next; next = shown(next, step, { removed })) {
+	walkBeside(from, step, removed, (next) => {
 		found.push(next);
-		if (!next.isContainer) break;
-	}
+		return next.isContainer ? undefined : true;
+	});
 	return found;
 };
 

@@ -1,6 +1,6 @@
-import type { BlockId, BlockSpec, ContentItem, InlineSpec } from '../placement/model.js';
+import type { BlockId, BlockSpec } from '../placement/model.js';
 import type { OpResult, PlanEffect, PlanStep, Prepared } from './types.js';
-import { sanitizeWireJson, sanitizeWireString } from '../../utils/json.js';
+import { sanitizeWireString } from '../../utils/json.js';
 
 /** Shared frozen empty child list for `DocChange.order` tombstone entries. */
 export const EMPTY_IDS = Object.freeze([]) as readonly BlockId[];
@@ -87,20 +87,3 @@ export const effectOf = (writes: readonly PlanStep[]): PlanEffect => {
  */
 export const ref = <I extends string | null>(id: I): I =>
 	(id === null ? id : sanitizeWireString(id)) as I;
-
-export const sanitizeInline = <I extends InlineSpec>(item: I): I => ({
-	...item,
-	id: ref(item.id),
-	type: ref(item.type),
-	...(item.data !== undefined && { data: sanitizeWireJson(item.data) })
-});
-
-/** A replacement content item normalized at ingress. */
-export const sanitizeItem = (item: ContentItem): ContentItem =>
-	item.kind === 'text'
-		? {
-				kind: 'text',
-				text: ref(item.text),
-				...(item.marks && { marks: sanitizeWireJson(item.marks) })
-			}
-		: sanitizeInline(item);

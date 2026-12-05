@@ -1,7 +1,16 @@
 import { setMarkEdges } from './text/marks.js';
 import type { EngineApi, EngineDoc, YDoc } from './engine-api.js';
 import { keepingReplaced } from './incarnations.js';
-import { clientsOf } from './structs.js';
+import {
+	changedUnder,
+	clientsOf,
+	engineOps,
+	firstItem,
+	itemOf,
+	newNode,
+	rangeCursorOf,
+	storeOf
+} from './structs.js';
 import { SCHEMA, TYPE } from './schema.js';
 import {
 	bindModel,
@@ -16,7 +25,7 @@ import {
 	type BlockId
 } from './placement/model.js';
 import { leafKey, patchWrites, readData } from './data.js';
-import { randOf } from './rand.js';
+import { nonceOf, randOf } from './rand.js';
 import { bindText } from './text/model.js';
 import { bindPurge, readHorizon } from './purge.js';
 import { restoreDocument } from './restore.js';
@@ -55,7 +64,7 @@ import { docAnchors } from './doc/anchors.js';
 import { docOps } from './doc/ops.js';
 import { layoutOps } from './doc/layoutOps.js';
 import { tableOps } from './doc/tableOps.js';
-import { suggestionsOf, type SuggestContext } from './doc/suggest.js';
+import type { SuggestContext } from './doc/suggest.js';
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import type { EngineNode } from './engine-api.js';
 import type { ContentItem, InlineSpec, ModelView, SplitTail } from './placement/model.js';
@@ -154,11 +163,22 @@ const byRef =
 	(id: I, ...rest: A): R =>
 		f(ref(id), ...rest);
 
-export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
+export const docFacade = <L extends Layers>(
+	Y: EngineApi,
+	layers: L,
+	ext?: { layoutOps?: typeof layoutOps; tableOps?: typeof tableOps }
+) => {
 	const BA = bindBlockAttribution(Y);
 	const { init, seed } = bindSeed(Y, BA);
 
-	const create = (doc: EngineDoc, config: EdytorDocConfig = {}) => {
+	const make = (
+		doc: EngineDoc,
+		config: EdytorDocConfig = {},
+		curLayout: typeof layoutOps | null = ext?.layoutOps ?? null,
+		curTable: typeof tableOps | null = ext?.tableOps ?? null
+	) => {
+		let installedLayout = curLayout;
+		let installedTable = curTable;
 		adoptRules(doc);
 		setMarkEdges(doc, config.markEdge ?? (() => undefined));
 		const roleOf = config.roleOf ?? (() => undefined);
@@ -214,8 +234,8 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 		const ops = docOps({
 			...r,
 			parentOf,
-			layoutOps: () => layoutOps,
-			tableOps: () => tableOps,
+			layoutOps: () => installedLayout,
+			tableOps: () => installedTable,
 			roles,
 			version: () => runsView.version(),
 			orderInfo: () => r.view().order,
@@ -254,33 +274,40 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 
 		const prepare = {
 			...ops.prepare,
-			nestBlock: (id: BlockId, parent: BlockId) => {
-				const at = ops.nestParent([ref(id)], ref(parent));
-				return ops.prepare.moveBlocks([id], { parent: at, index: r.childrenIds(at).length });
-			},
-			deleteBlocks: (ids: readonly BlockId[]): Prepared => ops.prepare.deleteBlocks(ids)
+			nestBlock: ops.api.prepare.nestBlock,
+			deleteBlocks: ops.api.prepare.deleteBlocks
 		};
+		const { compose } = ops.api;
 
 		const part: SuggestContext = {
 			...reads,
 			config,
-			create: create as SuggestContext['create'],
+			create: ((copy, cfg) =>
+				make(copy, cfg, installedLayout, installedTable)) as SuggestContext['create'],
 			v: 0,
 			base: undefined
 		};
-
-		const compose = (...parts: Prepared[]): Prepared => {
-			const plans = parts as Plan[];
-			return (
-				parts.find((p) => !('writes' in p)) ?? {
-					...ops.plan(
-						plans.flatMap((p) => p.ids),
-						plans.flatMap((p) => p.writes)
-					),
-					version: Math.min(...plans.map((p) => p.version))
-				}
-			);
-		};
+		Object.assign(part, {
+			nodeOf: (id: BlockId) => blockNodeOf(doc, id),
+			nonce: () => nonceOf(doc),
+			structs: {
+				changedUnder,
+				clientsOf,
+				engineOps,
+				firstItem,
+				itemOf,
+				newNode,
+				rangeCursorOf,
+				storeOf
+			},
+			copy: () => {
+				const d = keepingReplaced(new Y.Doc());
+				Y.applyUpdate(d, Y.encodeStateAsUpdate(doc as unknown as YDoc));
+				return d as EngineDoc;
+			},
+			stampChange: (node: EngineNode, id: BlockId, actorId: string) =>
+				BA.stampChange(doc, node, id, actorId)
+		});
 
 		const toJSON = (options?: { suggestions?: boolean }): JSONDoc => {
 			const baseDoc =
@@ -383,10 +410,17 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 			internal,
 			Object.getOwnPropertyDescriptors(api)
 		) as typeof internal & typeof api;
-		part.suggestions = () => suggestionsOf(facade);
+		(facade as { _installLayout?: (e: { ops: typeof layoutOps }) => void })._installLayout = (
+			e
+		) => {
+			installedLayout = e.ops;
+		};
+		(facade as { _installTable?: (e: { ops: typeof tableOps }) => void })._installTable = (e) => {
+			installedTable = e.ops;
+		};
 		return facade;
 	};
-	return create;
+	return (doc: EngineDoc, config: EdytorDocConfig = {}) => make(doc, config);
 };
 
 /**
@@ -414,7 +448,7 @@ export const bindDocModel = (Y: EngineApi) => {
 		checkSchema,
 		assertSchema,
 		SchemaMismatchError,
-		create: docFacade(Y, { model: M, text: T }),
+		create: docFacade(Y, { model: M, text: T }, { layoutOps, tableOps }),
 		newDoc: (opts?: ConstructorParameters<EngineApi['Doc']>[0]): YDoc =>
 			keepingReplaced(new Y.Doc(opts)),
 		model: M,

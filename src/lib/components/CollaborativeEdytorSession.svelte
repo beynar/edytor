@@ -1,6 +1,6 @@
 <script lang="ts" module>
 	import type { EdytorProps } from './Edytor.svelte';
-	import { attachDocument, SyncRefusedError } from '../crdt/index.js';
+	import { SyncRefusedError } from '../crdt/providers/room.js';
 	import type { WebsocketSyncOptions } from '$lib/collaboration/index.js';
 	import type { PresenceOptions } from '$lib/collaboration/awarenessSelection.js';
 
@@ -44,8 +44,9 @@
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { DEV } from 'esm-env';
-	import Edytor, { type EdytorContext } from './Edytor.svelte';
-	import { Y } from '../crdt/engine.js';
+	import type { EdytorContext } from './Edytor.svelte';
+	import EdytorView from './EdytorView.svelte';
+	import { createViewDocument } from '../crdt/document.js';
 	import { CLOSE, validRoomId } from '../crdt/providers/room.js';
 	import type { EdytorSync } from '$lib/collaboration/index.js';
 	import { DEFAULT_PRESENCE_THROTTLE } from '$lib/collaboration/awarenessSelection.js';
@@ -96,7 +97,7 @@
 			}
 			return edytorDocument;
 		}
-		return attachDocument(new Y.Doc(), { actor, requireHydration });
+		return createViewDocument({ actor, requireHydration });
 	});
 
 	const dialParams: Record<string, string> = untrack(() => ({ ...params }));
@@ -152,7 +153,7 @@
 	});
 </script>
 
-<Edytor
+<EdytorView
 	{...rest}
 	{value}
 	document={doc}
@@ -160,6 +161,7 @@
 	hasSync={Boolean(sync) || room !== undefined}
 	sync={initialSync}
 	plugins={initialPlugins}
+	makeSnapshotDocument={createViewDocument}
 	adopt={(view) => {
 		edytor = view;
 		adopt?.(view);

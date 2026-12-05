@@ -1,3 +1,4 @@
+import { getOr } from '../utils.js';
 import { cloneJsonSafe, isRecord } from './json.js';
 
 type JsonObj = Record<string, unknown>;
@@ -15,22 +16,41 @@ export const segmentKey = (s: string) => (s.startsWith('~0') ? `~${s.slice(2)}` 
 
 const idxOf = (k: string) => (/^(0|[1-9]\d*)$/.test(k) ? Number(k) : -1);
 const BAD_KEY = new Set(['__proto__', 'constructor', 'prototype']);
+const synthIds = (arr: readonly unknown[]) => arr.map((_, i) => `~i${i}`);
+const isIdx = (i: number, max: number) => Number.isInteger(i) && i >= 0 && i < max;
+
+const walkPath = (
+	start: unknown,
+	path: readonly string[],
+	end: number,
+	create: boolean,
+	resolve: (arr: unknown[], seg: string) => number = (_, s) =>
+		itemish(s) ? Number(s.slice(2)) : idxOf(s)
+): unknown => {
+	let cur = start;
+	for (let i = 0; i < end; i++) {
+		const seg = path[i]!;
+		if (Array.isArray(cur)) {
+			const n = resolve(cur, seg);
+			if (!isIdx(n, cur.length)) return null;
+			cur = cur[n];
+		} else if (isRecord(cur)) {
+			const k = segmentKey(seg);
+			if (BAD_KEY.has(k)) return null;
+			if (cur[k] === undefined) {
+				if (!create) return undefined;
+				cur[k] = {};
+			}
+			cur = cur[k];
+		} else return null;
+	}
+	return cur;
+};
 
 /** Return synthetic item ids (`~i0`, `~i1`, ...) for the array at `path` inside `data`, or `[]`. */
 export const arrayItemIds = (data: JsonObj | undefined, path: readonly string[]): string[] => {
-	let cur: unknown = data;
-	for (const seg of path) {
-		if (Array.isArray(cur)) {
-			const i = itemish(seg) ? Number(seg.slice(2)) : idxOf(seg);
-			if (!Number.isInteger(i) || i < 0 || i >= cur.length) return [];
-			cur = cur[i];
-		} else if (isRecord(cur)) {
-			const k = segmentKey(seg);
-			if (BAD_KEY.has(k)) return [];
-			cur = cur[k];
-		} else return [];
-	}
-	return Array.isArray(cur) ? cur.map((_, i) => `~i${i}`) : [];
+	const cur = walkPath(data, path, path.length, false);
+	return Array.isArray(cur) ? synthIds(cur) : [];
 };
 
 /** Apply plain JSON `patches` to a clone of `data`, or `null` when a patch fits no value. */
@@ -40,33 +60,11 @@ export const applyDataPatches = (
 ): JsonObj | null => {
 	let root: JsonObj = isRecord(data) ? cloneJsonSafe(data) : {};
 	const itemIdsMap = new WeakMap<unknown[], string[]>();
-	const idsOf = (arr: unknown[]): string[] => {
-		let ids = itemIdsMap.get(arr);
-		if (!ids) itemIdsMap.set(arr, (ids = arr.map((_, i) => `~i${i}`)));
-		return ids;
-	};
+	const idsOf = (arr: unknown[]): string[] => getOr(itemIdsMap, arr, () => synthIds(arr));
 	const resolveIdx = (arr: unknown[], seg: string): number =>
 		itemish(seg) ? idsOf(arr).indexOf(seg) : idxOf(seg);
-	const walk = (path: readonly string[], end: number, create: boolean): unknown => {
-		let cur: unknown = root;
-		for (let i = 0; i < end; i++) {
-			const seg = path[i]!;
-			if (Array.isArray(cur)) {
-				const n = resolveIdx(cur, seg);
-				if (n < 0 || n >= cur.length) return null;
-				cur = cur[n];
-			} else if (isRecord(cur)) {
-				const k = segmentKey(seg);
-				if (BAD_KEY.has(k)) return null;
-				if (cur[k] === undefined) {
-					if (!create) return undefined;
-					cur[k] = {};
-				}
-				cur = cur[k];
-			} else return null;
-		}
-		return cur;
-	};
+	const walk = (path: readonly string[], end: number, create: boolean): unknown =>
+		walkPath(root, path, end, create, resolveIdx);
 
 	for (const p of patches) {
 		const { path, value, splice, order } = p;
@@ -76,24 +74,20 @@ export const applyDataPatches = (
 			const ids = idsOf(cur);
 			if (splice !== undefined) {
 				const [start, del, ...items] = splice;
-				if (!Number.isInteger(start) || start < 0 || start > cur.length) return null;
+				if (!isIdx(start, cur.length + 1)) return null;
 				const count = del === undefined ? cur.length - start : del;
 				if (!Number.isInteger(count) || count < 0) return null;
 				cur.splice(start, count, ...items.map((x) => cloneJsonSafe(x)));
 				ids.splice(start, count, ...items.map(() => ''));
 			} else {
-				if (order!.length !== cur.length) return null;
-				const seen = new Set<number>();
-				const next: unknown[] = [];
-				const nextIds: string[] = [];
-				for (const i of order!) {
-					if (!Number.isInteger(i) || i < 0 || i >= cur.length || seen.has(i)) return null;
-					seen.add(i);
-					next.push(cur[i]);
-					nextIds.push(ids[i]!);
-				}
-				cur.splice(0, cur.length, ...next);
-				ids.splice(0, ids.length, ...nextIds);
+				if (
+					order!.length !== cur.length ||
+					new Set(order).size !== cur.length ||
+					order!.some((i) => !isIdx(i, cur.length))
+				)
+					return null;
+				cur.splice(0, cur.length, ...order!.map((i) => cur[i]));
+				ids.splice(0, ids.length, ...order!.map((i) => ids[i]!));
 			}
 			continue;
 		}

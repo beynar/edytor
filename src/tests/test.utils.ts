@@ -9,6 +9,7 @@
  */
 import type { RenderedNode } from './jsx/types.js';
 import { Edytor } from '../lib/edytor.svelte.js';
+import { createLocalDocument } from '$lib/local/document.js';
 import type { JSONBlock, JSONDoc, JSONInlineBlock, JSONText } from '$lib/utils/json.js';
 import { jsonContentToItems } from '$lib/utils/json.js';
 import { expect } from 'vitest';
@@ -394,15 +395,16 @@ export const createTestEdytor = (
 ): { edytor: Edytor; expect: (jsx: RenderedNode) => void } => {
 	const value = structuredClone(options.value ?? jsx.value) as JSONDoc;
 	const { start, end } = findCursorPosition(value);
+	const hasDoc = Boolean(options.doc || options.awareness);
 	const edytor = new Edytor({
 		value,
 		plugins: options.plugins ?? defaultPlugins,
 		readonly: options.readonly,
 		allowNesting: options.allowNesting,
-		document:
-			options.doc || options.awareness
-				? attachDocument(options.doc ?? new Y.Doc(), { awareness: options.awareness })
-				: undefined,
+		document: hasDoc
+			? attachDocument(options.doc ?? new Y.Doc(), { awareness: options.awareness })
+			: createLocalDocument(),
+		ownDocument: !hasDoc,
 		sync: options.sync
 	});
 	if ((options.doc || options.awareness) && !options.sync) edytor.document.sync(value);

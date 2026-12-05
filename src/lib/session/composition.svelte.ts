@@ -3,6 +3,7 @@ import type { Edytor } from '$lib/edytor.svelte.js';
 import type { TextAnchor } from '$lib/selection/selection.svelte.js';
 import type { Text } from '$lib/text/text.svelte.js';
 import type { JSONText } from '$lib/utils/json.js';
+import { uaMatches } from '$lib/utils/dom.js';
 import { flushSync } from 'svelte';
 import {
 	replaceSelectionForInsertion,
@@ -20,10 +21,7 @@ type Place = [id: string, type: string | undefined, kids: readonly string[]][];
 /** How long the tail owns late signals of an engine that sends no next occurrence (compared at use). */
 const TAIL_MS = 500;
 const now = () => performance.now();
-const isAppleWebKit = () =>
-	typeof navigator !== 'undefined' &&
-	/AppleWebKit/i.test(navigator.userAgent) &&
-	!/(Chrome|Chromium|Edg|OPR|SamsungBrowser)/i.test(navigator.userAgent);
+const isAppleWebKit = () => uaMatches(/AppleWebKit/i, /(Chrome|Chromium|Edg|OPR|SamsungBrowser)/i);
 
 export const createComposition = (edytor: Edytor) => {
 	let phase = $state<Phase>('gone');
@@ -70,19 +68,19 @@ export const createComposition = (edytor: Edytor) => {
 	};
 	const bounds = () => {
 		const { facade } = edytor;
-		const s = region && facade.resolveAnchor(region.start);
-		const e = region && facade.resolveAnchor(region.end);
-		return s && e ? ([s, e] as const) : null;
+		const a = region && facade.resolveAnchor(region.start);
+		const b = region && facade.resolveAnchor(region.end);
+		return a && b ? ([a, b] as const) : null;
 	};
 	const ownRuns = () => {
 		const { facade } = edytor;
 		const b = bounds();
 		const runs: [string, number, number][] = [];
 		if (!b || !own) return runs;
-		const [s, e] = b;
-		for (const { blockId, offset: from } of s.blockId === e.blockId ? [s] : [s, e]) {
+		const [a, e] = b;
+		for (const { blockId, offset: from } of a.blockId === e.blockId ? [a] : [a, e]) {
 			const to = blockId === e.blockId ? e.offset : facade.displayLength(blockId);
-			for (let o = blockId === s.blockId ? from : 0; o < to; o++) {
+			for (let o = blockId === a.blockId ? from : 0; o < to; o++) {
 				const i = facade.anchorAt(blockId, o, 'right')?.a.i;
 				if (i && i.c === own.c && i.k >= own.lo && i.k < own.hi) {
 					const r = runs.at(-1);
@@ -100,8 +98,8 @@ export const createComposition = (edytor: Edytor) => {
 			: region && edytor.facade.resolveAnchor(region.start);
 	};
 	const at = () => {
-		const s = slot();
-		return s ? (edytor.idToBlock.get(s.blockId)?.textAtOffset(s.offset) ?? null) : null;
+		const sl = slot();
+		return sl ? (edytor.idToBlock.get(sl.blockId)?.textAtOffset(sl.offset) ?? null) : null;
 	};
 	const erase = () => {
 		for (const [b, o, l] of ownRuns().reverse()) edytor.facade.deleteText(b, o, l);
@@ -115,23 +113,19 @@ export const createComposition = (edytor: Edytor) => {
 	};
 	const replaced = () => {
 		const [before, after] = [where, (where = place())];
-		const rank = (id: string, kids: readonly string[], other: readonly string[]) => {
-			const kept = new Set(other);
-			return kids.filter((k) => kept.has(k)).indexOf(id);
-		};
+		const rank = (id: string, a: readonly string[], b: readonly string[]) =>
+			a.filter((k) => b.includes(k)).indexOf(id);
 		return (
 			before.length !== after.length ||
-			before.some(([id, t, kids], i) => {
-				const [id2, t2, kids2] = after[i]!;
-				return id2 !== id || t2 !== t || rank(id, kids, kids2) !== rank(id, kids2, kids);
+			before.some(([id, t, k], i) => {
+				const [id2, t2, k2] = after[i]!;
+				return id2 !== id || t2 !== t || rank(id, k, k2) !== rank(id, k2, k);
 			})
 		);
 	};
 	const release = () => {
-		host = null;
+		host = region = merged = own = null;
 		where = [];
-		region = merged = null;
-		own = null;
 		edytor.pin.release();
 	};
 	const open = (attempt?: Attempt) => {
@@ -148,9 +142,9 @@ export const createComposition = (edytor: Edytor) => {
 				)
 			)
 		);
-		const s = target && selection.createTextAnchor(target.text, target.offset, 'left');
-		if (refused || !s) return !(refused = true);
-		region = { start: s, end: s };
+		const a = target && selection.createTextAnchor(target.text, target.offset, 'left');
+		if (refused || !a) return !(refused = true);
+		region = { start: a, end: a };
 		if (across) merged = target.text.getMarksAtRange(target.offset, target.text.length);
 		return true;
 	};
@@ -180,11 +174,15 @@ export const createComposition = (edytor: Edytor) => {
 		edytor.ports.surface.park(target, from);
 	};
 	const covers = (text: Text, offset: number) => {
-		const r = isLive() && region;
-		if (!r) return false;
-		const s = edytor.selection.resolveTextAnchor(r.start);
-		const e = edytor.selection.resolveTextAnchor(r.end);
-		return s?.text === text && e?.text === text && s.offset <= offset && offset <= e.offset;
+		const b = isLive() && bounds();
+		if (!b || b[0].blockId !== text.blockId || b[1].blockId !== text.blockId) return false;
+		const pos = text.segStart + offset;
+		return (
+			b[0].offset >= text.segStart &&
+			b[1].offset <= text.segStart + text.length &&
+			b[0].offset <= pos &&
+			pos <= b[1].offset
+		);
 	};
 	const tail = (t = now()) => (phase === 'tail' && t - endedAt <= TAIL_MS ? tailHost : null);
 	const occurred = (inputType?: string) => {
@@ -256,13 +254,11 @@ export const createComposition = (edytor: Edytor) => {
 		if (res && res !== 'lost') selection.select(res);
 		const { startText, endText, yStart, yEnd } = selection.textRange();
 		phase = 'live';
-		tailHost = savedCaret = region = null;
-		own = null;
+		tailHost = savedCaret = region = own = merged = item = null;
 		startVal = selection.value;
 		preview = '';
 		interrupted = announced = native = false;
 		refused = res === 'lost' || noTarget;
-		item = null;
 		marks = insertionMarks(edytor, intentSnapshot(edytor, 'insertCompositionText'));
 		const shown = selection.value.kind;
 		const blocks =
@@ -297,20 +293,19 @@ export const createComposition = (edytor: Edytor) => {
 		const { facade } = edytor;
 		tracked(() =>
 			edytor.transact(() => {
-				const s = slot();
+				const sl = slot();
 				erase();
-				if (!s || !region) return;
+				if (!sl || !region) return;
 				if (value) {
-					facade.insertText(s.blockId, s.offset, value, marks);
-					const first = facade.anchorAt(s.blockId, s.offset, 'right')?.a.i;
+					facade.insertText(sl.blockId, sl.offset, value, marks);
+					const first = facade.anchorAt(sl.blockId, sl.offset, 'right')?.a.i;
 					if (first) own = { c: first.c, lo: first.k, hi: first.k + value.length };
 				}
-				region.end = facade.anchorAt(s.blockId, s.offset + value.length, 'left') ?? region.start;
+				region.end = facade.anchorAt(sl.blockId, sl.offset + value.length, 'left') ?? region.start;
 			})
 		);
 		const pos = at();
-		if (pos)
-			edytor.selection.select(edytor.selection.textValue(pos.text, pos.offset + value.length));
+		if (pos) edytor.selection.selectText(pos.text, pos.offset + value.length);
 	};
 
 	return {

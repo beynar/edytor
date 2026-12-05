@@ -11,6 +11,8 @@ export type IntentRow = {
 	dir?: 'back' | 'fwd';
 	/** A delete's unit at a collapsed caret (none: a cut, drag or composition fragment, which deletes nothing there). */
 	unit?: 'char' | 'word' | 'soft' | 'hard' | 'line';
+	/** Rearrangement text intent (`insertFromYank`, `insertTranspose`): carries no data payload. */
+	rearrange?: true;
 };
 const KEYS: Record<string, string> = {
 	insertParagraph: 'enter',
@@ -21,17 +23,18 @@ const KEYS: Record<string, string> = {
 
 /** The one inputType → intent table; everything downstream switches on its rows. */
 export const INTENTS: Record<string, IntentRow | undefined> = {};
-for (const [kind, types] of [
-	['text', 'insertText insertReplacementText insertFromYank insertTranspose'],
-	['composition', 'insertCompositionText insertFromComposition deleteCompositionText'],
-	['payload', 'insertFromPaste insertFromPasteAsQuotation insertFromDrop'],
-	['break', 'insertParagraph insertLineBreak'],
-	['delete', 'deleteByCut deleteByDrag deleteByComposition deleteContent deleteEntireSoftLine'],
-	['history', 'historyUndo historyRedo']
-] as [Kind, string][])
-	for (const t of types.split(' ')) INTENTS[t] = { kind, key: KEYS[t] };
-INTENTS.deleteContent!.unit = 'char';
-INTENTS.deleteEntireSoftLine!.unit = 'line';
+const addIntent = (kind: Kind, types: string, extra?: Partial<IntentRow>) => {
+	for (const t of types.split(' ')) INTENTS[t] = { kind, key: KEYS[t], ...extra };
+};
+addIntent('text', 'insertText insertReplacementText');
+addIntent('text', 'insertFromYank insertTranspose', { rearrange: true });
+addIntent('composition', 'insertCompositionText insertFromComposition deleteCompositionText');
+addIntent('payload', 'insertFromPaste insertFromPasteAsQuotation insertFromDrop');
+addIntent('break', 'insertParagraph insertLineBreak');
+addIntent('delete', 'deleteByCut deleteByDrag deleteByComposition');
+addIntent('delete', 'deleteContent', { unit: 'char' });
+addIntent('delete', 'deleteEntireSoftLine', { unit: 'line' });
+addIntent('history', 'historyUndo historyRedo');
 for (const [part, unit] of [
 	['Content', 'char'],
 	['Word', 'word'],
@@ -41,10 +44,8 @@ for (const [part, unit] of [
 	for (const [side, dir] of [
 		['Backward', 'back'],
 		['Forward', 'fwd']
-	] as const) {
-		const t = `delete${part}${side}`;
-		INTENTS[t] = { kind: 'delete', key: KEYS[t], dir, unit };
-	}
+	] as const)
+		addIntent('delete', `delete${part}${side}`, { dir, unit });
 
 export const kindOf = (inputType: string) => INTENTS[inputType]?.kind;
 

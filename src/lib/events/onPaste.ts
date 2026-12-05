@@ -1,12 +1,9 @@
 import type { Edytor } from '../edytor.svelte.js';
 import { vetoable } from '$lib/utils.js';
-import { readEdytorClipboardFragment } from '$lib/clipboard/clipboard.js';
-import { flowOfFragment, pasteFlow } from '$lib/clipboard/insertClipboardFragment.js';
-import { flowOfHtml } from '$lib/clipboard/htmlFlow.js';
-import { getDomSelectionSnapshot } from '$lib/selection/domSelection.js';
-import { getYIndex } from '$lib/selection/selection.utils.js';
+import { pasteFlow } from '$lib/clipboard/insertClipboardFragment.js';
+import { collapsedDomPoint } from '$lib/selection/selection.utils.js';
 import { runOccurrence } from './onBeforeInput.js';
-import { firstUriListEntry } from './dataTransferPayload.js';
+import { transferFlow } from './beforeInputCommands.js';
 import { ownsEvent } from './nativeInteractiveControl.js';
 
 let shiftPaste = false;
@@ -20,12 +17,11 @@ if (typeof document !== 'undefined') {
 const syncCaretForPaste = (edytor: Edytor) => {
 	const { selectedBlocks } = edytor.selection;
 	if (!selectedBlocks.size || edytor.selection.placedOver !== edytor.selection.value) return;
-	const dom = getDomSelectionSnapshot(edytor.node);
-	const node = dom?.isCollapsed && dom.anchorNode;
-	if (!dom || !node || !edytor.node?.contains(node)) return;
-	const text = edytor.selection.getTextOfNode(node, dom.anchorOffset);
-	for (let b = text?.parent; b; b = b.parent) if (selectedBlocks.has(b)) return;
-	if (text) edytor.selection.selectText(text, getYIndex(text, node, dom.anchorOffset));
+	const pt = collapsedDomPoint(edytor, 'y');
+	if (!pt) return;
+	for (let b: typeof pt.text.parent | undefined = pt.text.parent; b; b = b.parent)
+		if (selectedBlocks.has(b)) return;
+	edytor.selection.selectText(pt.text, pt.offset);
 };
 
 /**
@@ -47,32 +43,25 @@ export async function onPaste(this: Edytor, e: ClipboardEvent) {
 		return;
 	syncCaretForPaste(this);
 	const data = e.clipboardData;
-	const plain = data?.getData('text/plain') ?? '';
-	let flow = null;
-	if (!(shiftPaste && plain)) {
-		const fragment = readEdytorClipboardFragment(data);
-		if (!fragment) {
-			const claimed = (first: boolean) => (p: (typeof this.plugins)[number]) =>
-				!!p.pasteFirst === first && vetoable((prevent) => p.onPaste?.({ prevent, e }));
-			const stop = () => e.preventDefault();
-			if (
-				this.dispatcher.intercept(claimed(true), stop) ||
-				this.dispatcher.intercept(claimed(false), stop)
-			)
-				return;
-			if (data?.files?.length) return e.preventDefault();
-		}
-		flow = fragment
-			? flowOfFragment(fragment)
-			: (flowOfHtml(this, data?.getData('text/html')) ?? this.parseMarkdownPaste?.(plain) ?? null);
-	}
-	if (!flow && !plain && !firstUriListEntry(data?.getData('text/uri-list'))) return;
+	const res = transferFlow(this, data, !(shiftPaste && data?.getData('text/plain')), () => {
+		const claimed = (first: boolean) => (p: (typeof this.plugins)[number]) =>
+			!!p.pasteFirst === first && vetoable((prevent) => p.onPaste?.({ prevent, e }));
+		const stop = () => e.preventDefault();
+		if (
+			this.dispatcher.intercept(claimed(true), stop) ||
+			this.dispatcher.intercept(claimed(false), stop)
+		)
+			return true;
+		if (data?.files?.length) return (e.preventDefault(), true);
+		return false;
+	});
+	if (!res || (!res.flow && !res.plain && !res.uri)) return;
 	e.preventDefault();
-	return flow
-		? this.dispatcher.run('insertFromPaste', () => pasteFlow(this, flow))
+	return res.flow
+		? this.dispatcher.run('insertFromPaste', () => pasteFlow(this, res.flow!))
 		: runOccurrence(this, {
 				inputType: 'insertFromPaste',
-				data: plain,
+				data: res.plain,
 				dataTransfer: data,
 				cancelable: true
 			});

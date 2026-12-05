@@ -185,20 +185,9 @@ const isPlain = (o: object) => {
 	const p = Object.getPrototypeOf(o);
 	return p === Object.prototype || p === null;
 };
-const isEmptyPlain = (v: unknown): boolean => {
-	if (!v || typeof v !== 'object') return false;
-	try {
-		if (!isPlain(v) || typeof (v as { toJSON?: unknown }).toJSON === 'function') return false;
-		for (const _ in v) return false;
-		return true;
-	} catch {
-		return false;
-	}
-};
 
 export const cloneJson = <T>(value: T): T => {
 	if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
-	if (isEmptyPlain(value)) return {} as T;
 	if (DEV) warnJsonBoundary('cloneJson', value);
 	return JSON.parse(JSON.stringify(value)) as T;
 };
@@ -266,8 +255,6 @@ const normSafe = (v: unknown, seen?: Set<unknown>): unknown => {
 };
 
 export const cloneJsonSafe = <T>(value: T): T => {
-	if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
-	if (isEmptyPlain(value)) return {} as T;
 	if (DEV) warnJsonBoundary('cloneJsonSafe', value);
 	const out = normSafe(value);
 	return (out === DROP ? undefined : out) as T;
@@ -292,26 +279,18 @@ export const sanitizeWireString = (s: string): string => s.toWellFormed();
  * same key collide last-write-wins — the same outcome the decoder produces
  * when both encode to the identical wire string.
  */
-const walkWire = (v: unknown): unknown => {
-	if (typeof v === 'string') return sanitizeWireString(v);
-	if (Array.isArray(v)) return v.map(walkWire);
-	if (v !== null && typeof v === 'object') {
-		const out: Record<string, unknown> = {};
-		for (const k in v as Record<string, unknown>) {
-			if (Object.hasOwn(v, k))
-				out[sanitizeWireString(k)] = walkWire((v as Record<string, unknown>)[k]);
-		}
-		return out;
-	}
-	return v;
-};
+const walkWire = (v: unknown): unknown =>
+	typeof v === 'string'
+		? sanitizeWireString(v)
+		: Array.isArray(v)
+			? v.map(walkWire)
+			: v !== null && typeof v === 'object'
+				? Object.fromEntries(
+						Object.entries(v).map(([k, x]) => [sanitizeWireString(k), walkWire(x)])
+					)
+				: v;
 
-export const sanitizeWireJson = <T>(value: T): T => {
-	if (typeof value === 'string') return sanitizeWireString(value) as T;
-	if (value === null || typeof value === 'boolean') return value;
-	if (isEmptyPlain(value)) return {} as T;
-	return walkWire(cloneJson(value)) as T;
-};
+export const sanitizeWireJson = <T>(value: T): T => walkWire(cloneJson(value)) as T;
 
 /** A non-null plain object (a record to read fields from, never an array). */
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -344,19 +323,20 @@ export const jsonEquals = (a: unknown, b: unknown): boolean => {
 };
 
 /** Canonical JSON string (keys sorted recursively, `undefined` object keys dropped). */
-export const canonKey = (v: unknown): string => {
-	if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
-	if (Array.isArray(v)) return `[${v.map(canonKey).join(',')}]`;
-	const o = v as Record<string, unknown>;
-	const ks: string[] = [];
-	for (const k in o) if (Object.hasOwn(o, k) && o[k] !== undefined) ks.push(k);
-	if (!ks.length) return '{}';
-	if (ks.length > 1) ks.sort();
-	let s = '{';
-	for (let i = 0; i < ks.length; i++)
-		s += `${i ? ',' : ''}${JSON.stringify(ks[i])}:${canonKey(o[ks[i]!])}`;
-	return `${s}}`;
-};
+export const canonKey = (v: unknown): string =>
+	v === null || typeof v !== 'object'
+		? (JSON.stringify(v) ?? 'null')
+		: Array.isArray(v)
+			? `[${v.map(canonKey).join(',')}]`
+			: `{${Object.keys(v)
+					.filter((k) => (v as Record<string, unknown>)[k] !== undefined)
+					.sort()
+					.map((k) => `${JSON.stringify(k)}:${canonKey((v as Record<string, unknown>)[k])}`)
+					.join(',')}}`;
+
+const wStr = (w: boolean, v: string) => (w ? sanitizeWireString(v) : v);
+const wJson = <T>(w: boolean, v: T): T => (w ? sanitizeWireJson(v) : cloneJson(v));
+const wHas = (w: boolean, v: unknown) => (w ? v !== undefined : !!v);
 
 const toItem = (
 	part: ContentItem | JSONText | JSONInlineBlock,
@@ -364,22 +344,20 @@ const toItem = (
 	freshIds = false,
 	mint: (prefix: 'b' | 'i') => string = id
 ): ContentItem => {
-	const s = wire ? sanitizeWireString : (v: string) => v;
-	const j = wire ? sanitizeWireJson : cloneJson;
 	if ('kind' in part ? part.kind === 'inline' : 'type' in part) {
 		const inline = part as JSONInlineBlock;
 		return {
 			kind: 'inline',
-			id: s(freshIds || !inline.id ? mint('i') : inline.id),
-			type: s(inline.type),
-			...((wire ? inline.data !== undefined : !!inline.data) && { data: j(inline.data) })
+			id: wStr(wire, freshIds || !inline.id ? mint('i') : inline.id),
+			type: wStr(wire, inline.type),
+			...(wHas(wire, inline.data) && { data: wJson(wire, inline.data) })
 		};
 	}
 	const text = part as JSONText;
 	return {
 		kind: 'text',
-		text: s(text.text),
-		...((wire ? text.marks !== undefined : !!text.marks) && { marks: j(text.marks) })
+		text: wStr(wire, text.text),
+		...(wHas(wire, text.marks) && { marks: wJson(wire, text.marks) })
 	};
 };
 
@@ -388,21 +366,20 @@ const toSpec = (
 	wire: boolean,
 	freshIds = false,
 	mint: (prefix: 'b' | 'i') => string = id
-): BlockSpec => {
-	const s = wire ? sanitizeWireString : (v: string) => v;
-	const j = wire ? sanitizeWireJson : cloneJson;
-	const out: BlockSpec = {
-		id: s(freshIds || !block.id ? mint('b') : block.id),
-		type: s(block.type)
-	};
-	if (wire ? block.data !== undefined : !!block.data)
-		out.data = j(block.data) as Record<string, unknown>;
-	if (wire ? block.content !== undefined : !!block.content)
-		out.content = block.content!.map((p) => toItem(p, wire, freshIds, mint));
-	if (wire ? block.children !== undefined : !!block.children)
-		out.children = block.children!.map((c) => toSpec(c, wire, freshIds, mint));
-	return out;
-};
+): BlockSpec => ({
+	id: wStr(wire, freshIds || !block.id ? mint('b') : block.id),
+	type: wStr(wire, block.type),
+	...(wHas(wire, block.data) && { data: wJson(wire, block.data) as Record<string, unknown> }),
+	...(wHas(wire, block.content) && {
+		content: block.content!.map((p) => toItem(p, wire, freshIds, mint))
+	}),
+	...(wHas(wire, block.children) && {
+		children: block.children!.map((c) => toSpec(c, wire, freshIds, mint))
+	})
+});
+
+export const sanitizeContentItem = (part: ContentItem | JSONText | JSONInlineBlock): ContentItem =>
+	toItem(part, true);
 
 /**
  * Ingress for a `BlockSpec` (F2-M1): every caller-supplied string — ids,

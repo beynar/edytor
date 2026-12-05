@@ -24,6 +24,7 @@ import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import type { JSONDoc } from '$lib/utils/json.js';
 import { Edytor } from '$lib/edytor.svelte.js';
+import { createLocalDocument } from '$lib/local/document.js';
 import type { Plugin } from '$lib/plugins.js';
 import { CLOSE, validRoomId } from '$lib/crdt/providers/room.js';
 import { DOCUMENT_WRITES } from '$lib/crdt/operations.js';
@@ -1432,7 +1433,12 @@ describe('documented command results (editor/commands)', () => {
 		}))
 	};
 	const view = (plugins: Plugin[] = []) =>
-		new Edytor({ value: structuredClone(value), plugins: [...plugins, richTextPlugin] });
+		new Edytor({
+			document: createLocalDocument(),
+			ownDocument: true,
+			value: structuredClone(value),
+			plugins: [...plugins, richTextPlugin]
+		});
 	const ids = (edytor: Edytor) => edytor.root!.children.map((block) => block.id);
 
 	it('a creating operation answers refused when the document refuses or the view never ran it', () => {

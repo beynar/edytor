@@ -39,7 +39,7 @@ export const CONTEXTS = [
 	['session', /^(kinds|edytor\.utils)\.ts$/],
 	[
 		'root',
-		/^(edytor\.svelte\.ts|index\.ts|components\/(Collaborative)?Edytor(Root|Session)?\.svelte)$/
+		/^(edytor\.svelte\.ts|index\.ts|components\/(Collaborative)?Edytor(Root|Session|View)?\.svelte)$/
 	],
 	['surface', /^(surface|events|components|selection|dnd)\//],
 	['plugins', /^plugins(\/|\.ts$)/],

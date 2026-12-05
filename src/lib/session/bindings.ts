@@ -50,25 +50,8 @@ const history =
 	({ edytor, prevent }) =>
 		prevent(() => (undo ? edytor.historyUndo() : edytor.historyRedo()));
 
-/**
- * Block-selection keys walk the document order with the island seal,
- * past a collapsed toggle's hidden body.
- */
-const SEALED = { sealed: true } as const;
-/**
- * The next block a block-selection key steps onto: the next shown block in
- * document order (`shown`, sealed), past a layout and its columns, which show
- * no line and no highlight of their own (Notion): a selection holding every
- * block of a layout stands for it (`liftLayouts`).
- */
-const stepOnto = (block: Block, dir: Dir) => {
-	const { facade } = block.edytor;
-	const step = dir > 0 ? 'blockAfter' : 'blockBefore';
-	let next = shown(block, step, SEALED);
-	while (next && (facade.isLayout(next.id) || facade.isLayoutItem(next.id)))
-		next = shown(next, step, SEALED);
-	return next;
-};
+const stepOnto = (block: Block, dir: Dir) =>
+	shown(block, dir > 0 ? 'blockAfter' : 'blockBefore', { sealed: true, skipLayout: true });
 
 /** Move a single block selection to its sealed neighbour in document order. */
 const moveBlockSelection =
@@ -211,11 +194,9 @@ export const builtInBindings: Record<string, HotKey> = {
 			if (at) edytor.selection.selectText(at.text, at.offset);
 		});
 	},
-	backspace: deleteSelection,
-	delete: deleteSelection,
 	...Object.fromEntries(
-		['alt', 'mod', 'ctrl'].flatMap((m) =>
-			['backspace', 'delete'].map((k) => [`${m}+${k}`, deleteSelection])
+		['', 'alt+', 'mod+', 'ctrl+'].flatMap((m) =>
+			['backspace', 'delete'].map((k) => [m + k, deleteSelection])
 		)
 	),
 	'ctrl+h': kill(() => 'deleteContentBackward'),

@@ -1,12 +1,4 @@
-export const isAndroidChromeBrowser = () => {
-	if (typeof navigator === 'undefined') {
-		return false;
-	}
+import { uaMatches } from '$lib/utils/dom.js';
 
-	const userAgent = navigator.userAgent;
-	return (
-		/Android/i.test(userAgent) &&
-		/\bChrome\//i.test(userAgent) &&
-		!/(Edg|OPR|SamsungBrowser)/i.test(userAgent)
-	);
-};
+export const isAndroidChromeBrowser = () =>
+	uaMatches(/(?=.*Android)(?=.*\bChrome\/)/i, /(Edg|OPR|SamsungBrowser)/i);

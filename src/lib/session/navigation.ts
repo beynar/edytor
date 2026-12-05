@@ -8,11 +8,13 @@ import {
 } from '$lib/text/wordBoundary.js';
 import { getSelectedBlocksInDocumentOrder, shownText } from '$lib/selection/replaceSelection.js';
 import type { HotKey } from './keymap.js';
+import { ownText } from '$lib/crdt/parts.js';
+import { clamp } from '$lib/utils/dom.js';
 import {
+	atomAt,
 	atomSelection,
 	comparePoints,
 	pointOf,
-	segmentsOf,
 	type SelectionPoint,
 	type SelectionValue
 } from './selection.js';
@@ -27,12 +29,7 @@ type Stop = SelectionPoint;
 export type Dir = 1 | -1;
 type Unit = 'char' | 'word' | 'line' | 'doc';
 const ATOM = '\uFFFC';
-
-export const stringOf = (edytor: Edytor, block: string) =>
-	edytor.facade
-		.runs(block)
-		.map((r) => (r.kind === 'text' ? r.text : ATOM))
-		.join('');
+const str = (edytor: Edytor, block: string) => ownText(edytor.facade.runs(block), ATOM);
 
 const edge = (edytor: Edytor, block: string, dir: Dir): Stop => ({
 	block,
@@ -55,7 +52,7 @@ export const lineBoundary = (
 	back: boolean,
 	soft: boolean
 ): number => {
-	const v = stringOf(edytor, block);
+	const v = str(edytor, block);
 	if (!soft) return back ? 0 : v.length;
 	const k = back ? (offset > 0 ? v.lastIndexOf('\n', offset - 1) : -1) : v.indexOf('\n', offset);
 	return k >= 0 ? (back ? k + 1 : k) : back ? 0 : v.length;
@@ -67,7 +64,7 @@ const step = (
 	dir: Dir,
 	unit: 'char' | 'word'
 ): Stop | null => {
-	const value = stringOf(edytor, block);
+	const value = str(edytor, block);
 	const from = offset && value.lastIndexOf(ATOM, offset - 1) + 1;
 	const to = value.indexOf(ATOM, offset);
 	const text = value.slice(from, to < 0 ? undefined : to);
@@ -93,10 +90,7 @@ const select = (edytor: Edytor, anchor: Stop, focus: Stop) => {
 	const { selection, facade } = edytor;
 	const order = comparePoints(facade, anchor, focus);
 	const [start, end] = order > 0 ? [focus, anchor] : [anchor, focus];
-	const atom =
-		start.block === end.block && end.offset - start.offset === 1
-			? segmentsOf(facade, start.block).find((p) => p.kind === 'inline' && p.start === start.offset)
-			: null;
+	const atom = atomAt(facade, start, end);
 	if (atom?.kind === 'inline')
 		return selection.select(atomSelection(start.block, atom.id, order > 0 ? 'after' : 'before'));
 	selection.selectAt(start, end, order > 0);
@@ -141,7 +135,7 @@ export const move = (
 				: first
 					? edge(edytor, first, dir)
 					: null;
-	const text = stringOf(edytor, focus.block);
+	const text = str(edytor, focus.block);
 	if (
 		unit === 'char' &&
 		!nodeBound &&
@@ -172,7 +166,7 @@ export const move = (
 
 const linesOf = (edytor: Edytor, block: string) => {
 	let at = 0;
-	return stringOf(edytor, block)
+	return str(edytor, block)
 		.split('\n')
 		.map((l) => [at, (at += l.length + 1) - 1] as const);
 };
@@ -197,7 +191,7 @@ const lineStop = (edytor: Edytor, from: Stop, dir: Dir, goal?: number) => {
 			[block, line] = [next, linesOf(edytor, next).at(dir > 0 ? 0 : -1)];
 	}
 	const [s, e] = line ?? lines.at(dir > 0 ? -1 : 0)!;
-	return { block, offset: Math.min(Math.max(s + (line ? col : dir * Infinity), s), e), col };
+	return { block, offset: clamp(s + (line ? col : dir * Infinity), s, e), col };
 };
 
 const goals = new WeakMap<Edytor, { c: number; v: SelectionValue }>();
@@ -238,7 +232,7 @@ export const onLastLine = (edytor: Edytor): Block | undefined => {
 	const at = projection.start;
 	const block = at && edytor.idToBlock.get(at.block);
 	if (value.kind !== 'text' || !projection.isCollapsed || !block) return;
-	const text = stringOf(edytor, at.block);
+	const text = str(edytor, at.block);
 	if (text.includes('\n', at.offset)) return;
 	return edytor.ports.surface.sameLine(at, { block: at.block, offset: text.length }) === false
 		? undefined
@@ -301,31 +295,31 @@ const bind =
 		if (move(edytor, unit, key, extend)) prevent();
 	};
 
+const PAIRS: [string, string, Unit, Dir | 'left', Dir | 'right', ('mac' | 'other')?][] = [
+	['arrowleft', 'arrowright', 'char', 'left', 'right'],
+	['home', 'end', 'line', -1, 1],
+	['pageup', 'pagedown', 'doc', -1, 1],
+	['mod+arrowup', 'mod+arrowdown', 'doc', -1, 1],
+	['alt+arrowleft', 'alt+arrowright', 'word', 'left', 'right', 'mac'],
+	['mod+arrowleft', 'mod+arrowright', 'word', 'left', 'right', 'other'],
+	['ctrl+a', 'ctrl+e', 'line', -1, 1],
+	['ctrl+b', 'ctrl+f', 'char', -1, 1]
+];
+
 export const navigationBindings: Record<string, HotKey> = Object.fromEntries(
-	(
-		[
-			['arrowleft', ['char', 'left']],
-			['arrowright', ['char', 'right']],
-			['home', ['line', -1]],
-			['end', ['line', 1]],
-			['pageup', ['doc', -1]],
-			['pagedown', ['doc', 1]],
-			['mod+arrowup', ['doc', -1]],
-			['mod+arrowdown', ['doc', 1]],
-			['alt+arrowleft', ['word', 'left', 'mac']],
-			['alt+arrowright', ['word', 'right', 'mac']],
-			['mod+arrowleft', ['word', 'left', 'other']],
-			['mod+arrowright', ['word', 'right', 'other']],
-			['ctrl+a', ['line', -1]],
-			['ctrl+e', ['line', 1]],
-			['ctrl+b', ['char', -1]],
-			['ctrl+f', ['char', 1]]
-		] as [string, Row][]
-	).flatMap(([c, row]) => {
-		const page = c.startsWith('page');
-		return [
-			[c, bind(row, false, page)],
-			...(c.startsWith('ctrl+') ? [] : [[`shift+${c}`, bind(row, true, page)]])
-		];
-	})
+	PAIRS.flatMap(([a, b, u, ka, kb, p]) =>
+		(
+			[
+				[a, ka],
+				[b, kb]
+			] as const
+		).flatMap(([c, k]) => {
+			const row: Row = [u, k, p];
+			const page = c.startsWith('page');
+			return [
+				[c, bind(row, false, page)],
+				...(c.startsWith('ctrl+') ? [] : [[`shift+${c}`, bind(row, true, page)]])
+			];
+		})
+	)
 );

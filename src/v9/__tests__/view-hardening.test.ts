@@ -1,0 +1,523 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import {
+	blocksSelection,
+	caret,
+	createEditor,
+	createView,
+	rangeSelection,
+	richTextPlugin,
+	type Editor,
+	type JsonDoc,
+	type MarkDef,
+	type ViewHandle
+} from '../index.js';
+import { scrollCaretIntoView, targetRangeToPoints } from '../view/domSelection.js';
+import { selectAll, stepHorizontal, stepVertical } from '../view/navigation.js';
+
+const cleanups: (() => void)[] = [];
+
+afterEach(() => {
+	while (cleanups.length) cleanups.pop()!();
+});
+
+const mountView = (
+	initial: JsonDoc,
+	opts: { readonly?: boolean; marks?: Record<string, MarkDef> } = {}
+): { editor: Editor; view: ViewHandle; host: HTMLDivElement } => {
+	const host = document.createElement('div');
+	document.body.appendChild(host);
+	const editor = createEditor({
+		initial,
+		plugins: [richTextPlugin()],
+		readonly: opts.readonly,
+		marks: opts.marks,
+		atoms: {
+			mention: { tag: 'span' }
+		}
+	});
+	const view = createView(editor, host);
+	cleanups.push(() => {
+		view.destroy();
+		editor.destroy();
+		host.remove();
+	});
+	return { editor, view, host };
+};
+
+const keyDown = (
+	host: HTMLElement,
+	key: string,
+	init: Partial<KeyboardEventInit> = {}
+): KeyboardEvent => {
+	const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+	host.dispatchEvent(e);
+	return e;
+};
+
+const beforeInput = (
+	host: HTMLElement,
+	inputType: string,
+	data: string | null = null,
+	targetRange?: StaticRange
+): InputEvent => {
+	const e = new Event('beforeinput', { bubbles: true, cancelable: true }) as InputEvent;
+	Object.defineProperty(e, 'inputType', { value: inputType });
+	Object.defineProperty(e, 'data', { value: data });
+	Object.defineProperty(e, 'getTargetRanges', {
+		value: () => (targetRange ? [targetRange] : [])
+	});
+	host.dispatchEvent(e);
+	return e;
+};
+
+describe('v9 browser view hardening', () => {
+	test('horizontal navigation: graphemes, inline atoms, Shift+Arrow, Alt+Arrow word stepping', () => {
+		const emoji = '👨‍👩‍👧‍👦'; // 11 UTF-16 code units
+		const { editor, host } = mountView({
+			children: [
+				{
+					id: 'p1',
+					type: 'paragraph',
+					runs: [
+						{ text: `${emoji} hello ` },
+						{ atom: true, id: 'a1', type: 'mention', data: { label: '@ada' } },
+						{ text: ' world!' }
+					]
+				}
+			]
+		});
+
+		editor.setSelection(caret('p1', 0));
+		// Step over full ZWJ emoji grapheme in one press
+		const e1 = keyDown(host, 'ArrowRight');
+		expect(e1.defaultPrevented).toBe(true);
+		expect(editor.selection).toEqual(caret('p1', emoji.length));
+
+		// Step back over full ZWJ emoji grapheme
+		keyDown(host, 'ArrowLeft');
+		expect(editor.selection).toEqual(caret('p1', 0));
+
+		// Alt+ArrowRight word stepping: skips emoji, then "hello", then atom, then "world", then "!"
+		keyDown(host, 'ArrowRight', { altKey: true });
+		expect(editor.selection).toEqual(caret('p1', emoji.length));
+		keyDown(host, 'ArrowRight', { altKey: true });
+		expect(editor.selection).toEqual(caret('p1', emoji.length + 6)); // after " hello"
+
+		// Step right over length-1 inline atom '\uFFFC'
+		const beforeAtom = emoji.length + 7; // right before '\uFFFC'
+		editor.setSelection(caret('p1', beforeAtom));
+		keyDown(host, 'ArrowRight');
+		expect(editor.selection).toEqual(caret('p1', beforeAtom + 1));
+		keyDown(host, 'ArrowLeft');
+		expect(editor.selection).toEqual(caret('p1', beforeAtom));
+
+		// Shift+ArrowRight extends selection cleanly over atom
+		keyDown(host, 'ArrowRight', { shiftKey: true });
+		expect(editor.selection).toEqual(
+			rangeSelection({ block: 'p1', offset: beforeAtom }, { block: 'p1', offset: beforeAtom + 1 })
+		);
+
+		// Non-shift ArrowLeft collapses expanded range to start
+		keyDown(host, 'ArrowLeft');
+		expect(editor.selection).toEqual(caret('p1', beforeAtom));
+
+		// Alt+ArrowLeft steps back by word
+		keyDown(host, 'ArrowLeft', { altKey: true });
+		expect(editor.selection).toEqual(caret('p1', emoji.length + 1)); // start of "hello"
+	});
+
+	test('RTL horizontal navigation swaps visual ArrowLeft / ArrowRight directions', () => {
+		const { editor, host } = mountView({
+			children: [{ id: 'rtl1', type: 'paragraph', runs: [{ text: 'مرحبا' }] }]
+		});
+		const blockEl = host.querySelector('[data-v9-block="rtl1"]') as HTMLElement;
+		blockEl.style.direction = 'rtl';
+
+		editor.setSelection(caret('rtl1', 2));
+		// In RTL, ArrowLeft advances logically forward (+1)
+		expect(stepHorizontal(editor, host, -1, false)).toBe(true);
+		expect(editor.selection).toEqual(caret('rtl1', 3));
+
+		// In RTL, ArrowRight steps logically backward (-1)
+		expect(stepHorizontal(editor, host, 1, false)).toBe(true);
+		expect(editor.selection).toEqual(caret('rtl1', 2));
+	});
+
+	test('void block keyboard navigation (horizontal & vertical) and selection decorations', () => {
+		const { editor, host } = mountView({
+			children: [
+				{ id: 'p1', type: 'paragraph', runs: [{ text: 'One' }] },
+				{ id: 'd1', type: 'divider' },
+				{ id: 'p2', type: 'paragraph', runs: [{ text: 'Two' }] }
+			]
+		});
+		const divEl = host.querySelector('[data-v9-block="d1"]') as HTMLElement;
+
+		// ArrowRight from end of p1 selects void divider as blocksSelection
+		editor.setSelection(caret('p1', 3));
+		keyDown(host, 'ArrowRight');
+		expect(editor.selection).toEqual(blocksSelection(['d1']));
+		expect(divEl.getAttribute('data-v9-selected')).toBe('true');
+		expect(divEl.getAttribute('aria-selected')).toBe('true');
+
+		// ArrowRight from void divider lands at start of p2 and clears data-v9-selected
+		keyDown(host, 'ArrowRight');
+		expect(editor.selection).toEqual(caret('p2', 0));
+		expect(divEl.hasAttribute('data-v9-selected')).toBe(false);
+
+		// Vertical ArrowUp at start of p2 selects void divider
+		keyDown(host, 'ArrowUp');
+		expect(editor.selection).toEqual(blocksSelection(['d1']));
+		expect(divEl.getAttribute('data-v9-selected')).toBe('true');
+
+		// Vertical ArrowUp from void divider lands at end of p1
+		keyDown(host, 'ArrowUp');
+		expect(editor.selection).toEqual(caret('p1', 3));
+
+		// Shift+ArrowRight from end of p1 skips void divider and extends range to p2:0
+		keyDown(host, 'ArrowRight', { shiftKey: true });
+		expect(editor.selection).toEqual(
+			rangeSelection({ block: 'p1', offset: 3 }, { block: 'p2', offset: 0 })
+		);
+
+		// Vertical step in middle of block returns false so browser handles wrapped lines
+		editor.setSelection(caret('p1', 1));
+		expect(stepVertical(editor, 1, false)).toBe(false);
+		expect(stepVertical(editor, -1, false)).toBe(false);
+	});
+
+	test('two-step Mod+A select-all and Escape collapse / blur', () => {
+		const { editor, host } = mountView({
+			children: [
+				{ id: 'p1', type: 'paragraph', runs: [{ text: 'First' }] },
+				{ id: 'd1', type: 'divider' },
+				{ id: 'p2', type: 'paragraph', runs: [{ text: 'Second' }] }
+			]
+		});
+
+		editor.setSelection(caret('p1', 2));
+		// First Mod+A selects current block only
+		const a1 = keyDown(host, 'a', { ctrlKey: true });
+		expect(a1.defaultPrevented).toBe(true);
+		expect(editor.selection).toEqual(
+			rangeSelection({ block: 'p1', offset: 0 }, { block: 'p1', offset: 5 })
+		);
+
+		// Second Mod+A selects the entire document
+		const a2 = keyDown(host, 'a', { ctrlKey: true });
+		expect(a2.defaultPrevented).toBe(true);
+		expect(editor.selection).toEqual(
+			rangeSelection({ block: 'p1', offset: 0 }, { block: 'p2', offset: 6 })
+		);
+
+		// On an empty block, selectAll immediately selects the entire document
+		const { editor: ed2 } = mountView({
+			children: [
+				{ id: 'e1', type: 'paragraph', runs: [] },
+				{ id: 'e2', type: 'paragraph', runs: [{ text: 'Tail' }] }
+			]
+		});
+		ed2.setSelection(caret('e1', 0));
+		selectAll(ed2);
+		expect(ed2.selection).toEqual(
+			rangeSelection({ block: 'e1', offset: 0 }, { block: 'e2', offset: 4 })
+		);
+
+		// Escape on void block selection collapses to caret in adjacent editable block
+		editor.setSelection(blocksSelection(['d1']));
+		keyDown(host, 'Escape');
+		expect(editor.selection).toEqual(caret('p2', 0));
+
+		// Escape on collapsed caret blurs host
+		const blurSpy = vi.spyOn(host, 'blur');
+		keyDown(host, 'Escape');
+		expect(blurSpy).toHaveBeenCalledTimes(1);
+	});
+
+	test('pointer: void block click, triple-click, Shift+click, click below last block, and multi-block drag', () => {
+		const { editor, host } = mountView({
+			children: [
+				{
+					id: 'p1',
+					type: 'paragraph',
+					runs: [{ text: 'Alpha ' }, { text: 'Beta', marks: { bold: true } }]
+				},
+				{ id: 'd1', type: 'divider' },
+				{ id: 'p2', type: 'paragraph', runs: [{ text: 'Gamma' }] }
+			]
+		});
+
+		const divEl = host.querySelector('[data-v9-block="d1"]') as HTMLElement;
+		const p1Content = host.querySelector('[data-v9-block="p1"] [data-v9-content]') as HTMLElement;
+		const p1Bold = p1Content.querySelector('strong') as HTMLElement;
+		const p2Content = host.querySelector('[data-v9-block="p2"] [data-v9-content]') as HTMLElement;
+
+		// 1. Clicking a void block selects it and prevents default
+		const voidClick = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 });
+		divEl.dispatchEvent(voidClick);
+		expect(voidClick.defaultPrevented).toBe(true);
+		expect(editor.selection).toEqual(blocksSelection(['d1']));
+		expect(divEl.getAttribute('data-v9-selected')).toBe('true');
+
+		// 2. Triple-click selects the entire clicked block
+		const triple = new MouseEvent('mousedown', {
+			bubbles: true,
+			cancelable: true,
+			button: 0,
+			detail: 3
+		});
+		p1Content.dispatchEvent(triple);
+		expect(triple.defaultPrevented).toBe(true);
+		expect(editor.selection).toEqual(
+			rangeSelection({ block: 'p1', offset: 0 }, { block: 'p1', offset: 10 })
+		);
+
+		// 3. Shift+click extends current range selection to clicked point
+		editor.setSelection(caret('p1', 1));
+		const shiftClick = new MouseEvent('mousedown', {
+			bubbles: true,
+			cancelable: true,
+			button: 0,
+			shiftKey: true
+		});
+		p1Bold.dispatchEvent(shiftClick);
+		expect(shiftClick.defaultPrevented).toBe(true);
+		expect(editor.selection).toEqual(
+			rangeSelection({ block: 'p1', offset: 1 }, { block: 'p1', offset: 6 })
+		);
+
+		// 4. Clicking below the last block (on host) places caret at end of last block
+		const belowClick = new MouseEvent('mousedown', {
+			bubbles: true,
+			cancelable: true,
+			button: 0
+		});
+		host.dispatchEvent(belowClick);
+		expect(belowClick.defaultPrevented).toBe(true);
+		expect(editor.selection).toEqual(caret('p2', 5));
+
+		// 5. Dragging across multiple blocks updates range selection on pointerup
+		const p1Text = p1Content.firstChild as Text;
+		const p2Text = p2Content.firstChild as Text;
+		p1Content.dispatchEvent(
+			new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
+		);
+		const domSel = document.getSelection()!;
+		domSel.setBaseAndExtent(p1Text, 2, p2Text, 3);
+		document.dispatchEvent(
+			new MouseEvent('pointerup', { bubbles: true, cancelable: true, button: 0 })
+		);
+		expect(editor.selection).toEqual(
+			rangeSelection({ block: 'p1', offset: 2 }, { block: 'p2', offset: 3 })
+		);
+
+		// 6. Clicking an empty document materializes the first block
+		const { editor: emptyEd, host: emptyHost } = mountView({ children: [] });
+		expect(emptyEd.doc.order().length).toBe(0);
+		const emptyPlaceholder = emptyHost.querySelector('[data-v9-empty]') as HTMLElement;
+		emptyPlaceholder.dispatchEvent(
+			new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+		);
+		expect(emptyEd.doc.order().length).toBe(1);
+		expect(emptyEd.selection).toEqual(caret(emptyEd.doc.order()[0]!, 0));
+	});
+
+	test('beforeinput respects getTargetRanges() for autocorrect, swipe-delete, and insertText', () => {
+		const { editor, host } = mountView({
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'I love teh editor' }] }]
+		});
+		const p1Content = host.querySelector('[data-v9-block="p1"] [data-v9-content]') as HTMLElement;
+		const textNode = p1Content.firstChild as Text;
+
+		// Caret is at end of block, while Safari/Android autocorrect targets "teh" (7..10)
+		editor.setSelection(caret('p1', 17));
+		const sr = {
+			startContainer: textNode,
+			startOffset: 7,
+			endContainer: textNode,
+			endOffset: 10,
+			collapsed: false
+		} as StaticRange;
+
+		const ev = beforeInput(host, 'insertReplacementText', 'the', sr);
+		expect(ev.defaultPrevented).toBe(true);
+		expect(targetRangeToPoints(host, ev)).toEqual({
+			start: { block: 'p1', offset: 7 },
+			end: { block: 'p1', offset: 10 }
+		});
+		expect(editor.doc.textOf('p1')).toBe('I love the editor');
+		expect(editor.selection).toEqual(caret('p1', 10));
+
+		// Swipe-delete via deleteContentBackward with multi-char target range ("editor" 11..17)
+		const textNode2 = p1Content.firstChild as Text;
+		const srDel = {
+			startContainer: textNode2,
+			startOffset: 11,
+			endContainer: textNode2,
+			endOffset: 17,
+			collapsed: false
+		} as StaticRange;
+		beforeInput(host, 'deleteContentBackward', null, srDel);
+		expect(editor.doc.textOf('p1')).toBe('I love the ');
+		expect(editor.selection).toEqual(caret('p1', 11));
+
+		// scrollCaretIntoView safely no-ops in jsdom (empty rects) and scrolls when caret rect is off-screen
+		const scrollSpy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
+		scrollCaretIntoView(host);
+		expect(scrollSpy).not.toHaveBeenCalled();
+
+		const origCreateRange = document.createRange.bind(document);
+		vi.spyOn(document, 'createRange').mockImplementation(() => {
+			const r = origCreateRange();
+			r.getClientRects = () =>
+				[
+					{ top: 2000, bottom: 2020, left: 0, right: 2, width: 2, height: 20 } as DOMRect
+				] as unknown as DOMRectList;
+			return r;
+		});
+		scrollCaretIntoView(host);
+		expect(scrollSpy).toHaveBeenCalled();
+		vi.restoreAllMocks();
+	});
+
+	test('IME composition: empty doc materialization, expanded range commit, and cancel DOM restore', () => {
+		// 1. Composition starting on an empty document materializes first block
+		const { editor: emptyEd, host: emptyHost } = mountView({ children: [] });
+		emptyHost.dispatchEvent(new Event('compositionstart'));
+		expect(emptyEd.doc.order().length).toBe(1);
+		emptyHost.dispatchEvent(new Event('compositionupdate'));
+		const commitEmpty = new Event('compositionend') as CompositionEvent;
+		Object.defineProperty(commitEmpty, 'data', { value: '東京' });
+		emptyHost.dispatchEvent(commitEmpty);
+		const firstId = emptyEd.doc.order()[0]!;
+		expect(emptyEd.doc.textOf(firstId)).toBe('東京');
+		expect(emptyEd.selection).toEqual(caret(firstId, 2));
+
+		// 2. Composition over expanded multi-block range deletes range and commits cleanly
+		const { editor, host } = mountView({
+			children: [
+				{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello world' }] },
+				{ id: 'p2', type: 'paragraph', runs: [{ text: 'Goodbye!' }] }
+			]
+		});
+		editor.setSelection(rangeSelection({ block: 'p1', offset: 6 }, { block: 'p2', offset: 4 }));
+		host.dispatchEvent(new Event('compositionstart'));
+		expect(editor.doc.textOf('p1')).toBe('Hello bye!');
+		const commitRange = new Event('compositionend') as CompositionEvent;
+		Object.defineProperty(commitRange, 'data', { value: '世界' });
+		host.dispatchEvent(commitRange);
+		expect(editor.doc.textOf('p1')).toBe('Hello 世界bye!');
+		expect(editor.selection).toEqual(caret('p1', 8));
+
+		// 3. Empty cancel restores clean DOM even after browser mangles a mark node
+		const { editor: ed3, host: host3 } = mountView({
+			children: [{ id: 'm1', type: 'paragraph', runs: [{ text: 'Bold', marks: { bold: true } }] }]
+		});
+		const strong = host3.querySelector('strong[data-v9-mark="bold"]') as HTMLElement;
+		ed3.setSelection(caret('m1', 4));
+		host3.dispatchEvent(new Event('compositionstart'));
+		// Simulate IME mangling DOM inside <strong> with split text nodes and stray span
+		strong.appendChild(document.createTextNode('にほん'));
+		const stray = document.createElement('span');
+		stray.textContent = 'ご';
+		strong.appendChild(stray);
+		const cancelEv = new Event('compositionend') as CompositionEvent;
+		Object.defineProperty(cancelEv, 'data', { value: '' });
+		host3.dispatchEvent(cancelEv);
+
+		expect(ed3.doc.textOf('m1')).toBe('Bold');
+		expect(strong.childNodes.length).toBe(1);
+		expect(strong.textContent).toBe('Bold');
+		expect(ed3.selection).toEqual(caret('m1', 4));
+	});
+
+	test('readonly syncs contentEditable / aria-readonly and blocks edits while allowing navigation', async () => {
+		const { editor, host } = mountView(
+			{ children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Locked' }] }] },
+			{ readonly: true }
+		);
+
+		expect(host.contentEditable).toBe('false');
+		expect(host.getAttribute('aria-readonly')).toBe('true');
+
+		editor.setSelection(caret('p1', 0));
+		// Navigation still works in readonly mode
+		keyDown(host, 'ArrowRight');
+		expect(editor.selection).toEqual(caret('p1', 1));
+
+		// Editing via beforeinput & keydown is blocked
+		const bi = beforeInput(host, 'insertText', 'X');
+		expect(bi.defaultPrevented).toBe(true);
+		keyDown(host, 'Backspace');
+		keyDown(host, 'Enter');
+		expect(editor.doc.textOf('p1')).toBe('Locked');
+
+		// Unauthorized DOM mutation in readonly mode is repaired by MutationObserver without altering model
+		const content = host.querySelector('[data-v9-content]') as HTMLElement;
+		(content.firstChild as Text).data = 'Hacked';
+		await Promise.resolve();
+		expect(editor.doc.textOf('p1')).toBe('Locked');
+		expect(content.textContent).toBe('Locked');
+
+		// Toggling editor.readonly updates DOM attributes immediately
+		editor.readonly = false;
+		expect(host.contentEditable).toBe('true');
+		expect(host.getAttribute('aria-readonly')).toBe('false');
+
+		editor.readonly = true;
+		expect(host.contentEditable).toBe('false');
+		expect(host.getAttribute('aria-readonly')).toBe('true');
+	});
+
+	test('MutationObserver adopts spellcheck edits preserving marks and repairs mangled MarkIsland without remounting', async () => {
+		let mountCount = 0;
+		const { editor, host } = mountView(
+			{
+				children: [
+					{
+						id: 'p1',
+						type: 'paragraph',
+						runs: [{ text: 'Normal ' }, { text: 'Bld', marks: { bold: true } }, { text: ' tail' }]
+					}
+				]
+			},
+			{
+				marks: {
+					bold: {
+						mount(wrapper, { slot }) {
+							mountCount++;
+							const strong = document.createElement('strong');
+							strong.className = 'island-bold';
+							strong.appendChild(slot);
+							wrapper.appendChild(strong);
+							return () => strong.remove();
+						}
+					}
+				}
+			}
+		);
+
+		expect(mountCount).toBe(1);
+		const islandStrong = host.querySelector('strong.island-bold') as HTMLElement;
+		const slot = islandStrong.querySelector('[data-v9-mark-slot]') as HTMLElement;
+
+		// Simulate browser spellcheck replacing "Bld" -> "Bold" by replacing text node AND injecting a stray span
+		slot.replaceChildren(document.createTextNode('Bo'), document.createTextNode('ld'));
+		await Promise.resolve();
+
+		// Model adopted "Bold" while preserving the bold mark & surrounding text, and DOM is repaired in-place!
+		expect(editor.doc.textOf('p1')).toBe('Normal Bold tail');
+		const block = editor.doc.block('p1')!;
+		expect(block.runs).toEqual([
+			{ text: 'Normal ' },
+			{ text: 'Bold', marks: { bold: true } },
+			{ text: ' tail' }
+		]);
+		expect(host.querySelector('strong.island-bold')).toBe(islandStrong);
+		expect(mountCount).toBe(1);
+		expect(slot.childNodes.length).toBe(1);
+		expect(slot.firstChild?.nodeType).toBe(3);
+		expect(slot.textContent).toBe('Bold');
+	});
+});

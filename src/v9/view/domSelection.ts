@@ -34,6 +34,15 @@ const walkLeaves = (
 	walk(root);
 };
 
+/** Read the canonical text representation of a block's content element (atoms as '\uFFFC'). */
+export const readDomText = (contentEl: HTMLElement): string => {
+	let out = '';
+	walkLeaves(contentEl, (leaf) => {
+		out += leaf.nodeType === 3 ? (leaf as Text).data : '\uFFFC';
+	});
+	return out;
+};
+
 /** Resolve a DOM `(node, offset)` inside `host` to a single canonical `Point = { block, offset }`. */
 export const domToPoint = (host: HTMLElement, node: Node | null, offset: number): Point | null => {
 	if (!node || !host.contains(node)) return null;
@@ -44,6 +53,19 @@ export const domToPoint = (host: HTMLElement, node: Node | null, offset: number)
 	if (!blockId || !blockEl) return null;
 	const content = contentEl ?? (blockEl.querySelector(`[${CONTENT_ATTR}]`) as HTMLElement | null);
 	if (!content) return { block: blockId, offset: 0 };
+
+	// Point inside an inline atom element (length 1 '\uFFFC')
+	const atomEl = el?.closest(`[${ATOM_ATTR}]`) as HTMLElement | null;
+	if (atomEl && content.contains(atomEl)) {
+		let found: number | null = null;
+		walkLeaves(content, (leaf, start) => {
+			if (leaf === atomEl) {
+				found = start + (offset > 0 ? 1 : 0);
+				return true;
+			}
+		});
+		if (found !== null) return { block: blockId, offset: found };
+	}
 
 	// Fast-path: point is directly inside a Text node
 	if (node.nodeType === 3) {
@@ -118,14 +140,46 @@ export const pointToDom = (
 	return { node: content, offset: 0 };
 };
 
+const elOf = (n: Node | null): HTMLElement | null =>
+	!n ? null : n.nodeType === 1 ? (n as HTMLElement) : n.parentElement;
+
+const voidBlockIdOf = (host: HTMLElement, node: Node | null): BlockId | null => {
+	if (!node || !host.contains(node)) return null;
+	const b = elOf(node)?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
+	return b && b.getAttribute('contenteditable') === 'false' ? b.getAttribute(BLOCK_ATTR) : null;
+};
+
 /** Read the browser's live DOM Selection inside `host` as a canonical `Selection`. */
 export const readDomSelection = (host: HTMLElement): Selection => {
 	const dom = host.ownerDocument.getSelection();
 	if (!dom || dom.rangeCount === 0) return null;
+	const voidA = voidBlockIdOf(host, dom.anchorNode);
+	const voidF = voidBlockIdOf(host, dom.focusNode);
+	if (voidA && voidA === voidF) return { kind: 'blocks', ids: [voidA] };
 	const anchor = domToPoint(host, dom.anchorNode, dom.anchorOffset);
 	const focus = domToPoint(host, dom.focusNode, dom.focusOffset);
 	if (!anchor || !focus) return null;
 	return { kind: 'range', anchor, focus };
+};
+
+/** Map `InputEvent.getTargetRanges()[0]` (Safari/Android autocorrect, swipe-delete, dead keys) to canonical points. */
+export const targetRangeToPoints = (
+	host: HTMLElement,
+	e: InputEvent
+): { start: Point; end: Point } | null => {
+	let sr: StaticRange | undefined;
+	try {
+		sr = e.getTargetRanges?.()[0];
+	} catch {
+		return null;
+	}
+	if (!sr) return null;
+	const voidS = voidBlockIdOf(host, sr.startContainer);
+	const voidE = voidBlockIdOf(host, sr.endContainer);
+	if (voidS && voidS === voidE) return null;
+	const start = domToPoint(host, sr.startContainer, sr.startOffset);
+	const end = domToPoint(host, sr.endContainer, sr.endOffset);
+	return start && end ? { start, end } : null;
 };
 
 /** Project a canonical `Selection` into the browser's DOM Selection synchronously. */
@@ -137,7 +191,9 @@ export const writeDomSelection = (
 	const dom = host.ownerDocument.getSelection();
 	if (!dom) return;
 	if (!sel || sel.kind !== 'range') {
-		if (dom.anchorNode && host.contains(dom.anchorNode)) dom.removeAllRanges();
+		if (dom.rangeCount > 0 && dom.anchorNode && host.contains(dom.anchorNode)) {
+			dom.removeAllRanges();
+		}
 		return;
 	}
 	const a = pointToDom(contentOf, sel.anchor);
@@ -164,4 +220,49 @@ export const writeDomSelection = (
 	} catch {
 		// Detached or transiently unmounted DOM node
 	}
+};
+
+const hasRect = (r?: DOMRect): r is DOMRect =>
+	!!r && (r.height > 0 || r.top !== 0 || r.bottom !== 0);
+
+/** Gently scroll the caret into view only when its rect lies outside the visible viewport/scroller. */
+export const scrollCaretIntoView = (host: HTMLElement): void => {
+	const doc = host.ownerDocument;
+	const win = doc.defaultView;
+	const dom = doc.getSelection();
+	if (!win || !dom || !dom.rangeCount || !dom.focusNode || !host.contains(dom.focusNode)) return;
+
+	let rect: DOMRect | undefined;
+	try {
+		const r = doc.createRange();
+		r.setStart(dom.focusNode, dom.focusOffset);
+		r.collapse(true);
+		const first = r.getClientRects?.()[0];
+		rect = hasRect(first)
+			? first
+			: (() => {
+					const br = elOf(dom.focusNode)?.getBoundingClientRect?.();
+					return hasRect(br) ? br : undefined;
+				})();
+	} catch {
+		return;
+	}
+	if (!rect) return;
+
+	const m = 24;
+	let sc: HTMLElement | null = host;
+	while (sc && sc !== doc.body && sc !== doc.documentElement) {
+		const ov = win.getComputedStyle?.(sc)?.overflowY;
+		if ((ov === 'auto' || ov === 'scroll') && sc.scrollHeight > sc.clientHeight) {
+			const sr = sc.getBoundingClientRect();
+			if (rect.top < sr.top + m) sc.scrollTop += rect.top - sr.top - m;
+			else if (rect.bottom > sr.bottom - m) sc.scrollTop += rect.bottom - sr.bottom + m;
+			return;
+		}
+		sc = sc.parentElement;
+	}
+	const vh = win.innerHeight || doc.documentElement.clientHeight;
+	if (!vh) return;
+	if (rect.top < m) win.scrollBy?.(0, rect.top - m);
+	else if (rect.bottom > vh - m) win.scrollBy?.(0, rect.bottom - (vh - m));
 };

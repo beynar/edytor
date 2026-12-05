@@ -15,6 +15,8 @@ type RunSlot = {
 	el: HTMLElement | Text;
 	key: string;
 	textNode?: Text;
+	textHost?: HTMLElement;
+	isIsland?: boolean;
 	cleanups: (() => void)[];
 };
 
@@ -71,7 +73,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		value: unknown,
 		inner: Node,
 		cleanups: (() => void)[]
-	): HTMLElement => {
+	): { el: HTMLElement; innerHost: HTMLElement; isIsland: boolean } => {
 		const def: MarkDef | undefined = editor.marks.get(name);
 		if (def?.mount) {
 			const wrapper = doc.createElement('span');
@@ -83,14 +85,14 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			slot.appendChild(inner);
 			const off = def.mount(wrapper, { value, slot });
 			if (typeof off === 'function') cleanups.push(off);
-			return wrapper;
+			return { el: wrapper, innerHost: slot, isIsland: true };
 		}
 		const el = doc.createElement(def?.tag ?? 'span');
 		el.setAttribute('data-v9-mark', name);
 		if (def?.class) el.className = def.class;
 		if (def?.attrs) applyAttrs(el, def.attrs(value));
 		el.appendChild(inner);
-		return el;
+		return { el, innerHost: el, isIsland: false };
 	};
 
 	const createRunSlot = (run: ContentRun, blockId: BlockId): RunSlot => {
@@ -115,11 +117,35 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const textNode = doc.createTextNode(run.text);
 		const active = markEntries(run.marks);
 		let node: Node = textNode;
+		let textHost: HTMLElement | undefined;
+		let isIsland = false;
 		for (let i = active.length - 1; i >= 0; i--) {
 			const [name, value] = active[i]!;
-			node = buildMarkElement(name, value, node, cleanups);
+			const built = buildMarkElement(name, value, node, cleanups);
+			if (!textHost) textHost = built.innerHost;
+			if (built.isIsland) isIsland = true;
+			node = built.el;
 		}
-		return { el: node as HTMLElement | Text, key, textNode, cleanups };
+		return { el: node as HTMLElement | Text, key, textNode, textHost, isIsland, cleanups };
+	};
+
+	const repairSlot = (slot: RunSlot, run: ContentRun, blockId: BlockId): RunSlot => {
+		if ('atom' in run || !slot.textNode) return slot;
+		if (slot.textNode.data !== run.text) slot.textNode.data = run.text;
+		const th = slot.textHost;
+		if (!th) return slot;
+		if (!(slot.el instanceof HTMLElement) || !slot.el.contains(th)) {
+			disposeRunSlot(slot);
+			return createRunSlot(run, blockId);
+		}
+		if (th.childNodes.length !== 1 || th.firstChild !== slot.textNode) {
+			th.replaceChildren(slot.textNode);
+		}
+		if (!slot.isIsland && slot.el !== th && slot.el.textContent !== run.text) {
+			disposeRunSlot(slot);
+			return createRunSlot(run, blockId);
+		}
+		return slot;
 	};
 
 	const renderContent = (bv: BlockView, block: BlockRecord) => {
@@ -136,17 +162,13 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			return;
 		}
 
-		// Fast-path: identical mark structure -> patch textNode.data in place (preserves IME & mark islands!)
+		// Fast-path: identical mark structure -> patch & repair textNode in place (preserves IME & mark islands!)
 		if (
 			bv.runSlots.length === runs.length &&
 			bv.runSlots.every((slot, i) => slot.key === runKey(runs[i]!))
 		) {
 			for (let i = 0; i < runs.length; i++) {
-				const r = runs[i]!;
-				const slot = bv.runSlots[i]!;
-				if (!('atom' in r) && slot.textNode && slot.textNode.data !== r.text) {
-					slot.textNode.data = r.text;
-				}
+				bv.runSlots[i] = repairSlot(bv.runSlots[i]!, runs[i]!, block.id);
 			}
 			// Ensure DOM children still match slots (in case browser deleted/mangled a node)
 			let aligned = contentEl.childNodes.length === bv.runSlots.length;
@@ -171,11 +193,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			}
 			if (reuseIdx >= 0) {
 				used.add(reuseIdx);
-				const slot = bv.runSlots[reuseIdx]!;
-				if (!('atom' in r) && slot.textNode && slot.textNode.data !== r.text) {
-					slot.textNode.data = r.text;
-				}
-				nextSlots.push(slot);
+				nextSlots.push(repairSlot(bv.runSlots[reuseIdx]!, r, block.id));
 			} else {
 				nextSlots.push(createRunSlot(r, block.id));
 			}
@@ -289,15 +307,40 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		}
 	};
 
+	const syncReadonly = () => {
+		const ro = editor.readonly;
+		const ce = ro ? 'false' : 'true';
+		const aria = ro ? 'true' : 'false';
+		if (host.contentEditable !== ce) host.contentEditable = ce;
+		if (host.getAttribute('aria-readonly') !== aria) host.setAttribute('aria-readonly', aria);
+	};
+
+	const syncSelectionDecorations = () => {
+		const sel = editor.selection;
+		const selSet = sel?.kind === 'blocks' ? new Set(sel.ids) : null;
+		for (const [id, bv] of views) {
+			if (selSet?.has(id)) {
+				bv.el.setAttribute('data-v9-selected', 'true');
+				bv.el.setAttribute('aria-selected', 'true');
+			} else {
+				bv.el.removeAttribute('data-v9-selected');
+				bv.el.removeAttribute('aria-selected');
+			}
+		}
+	};
+
 	const renderAll = () => {
+		syncReadonly();
 		const walk = (parent: BlockId | null) => {
 			syncChildren(parent);
 			for (const cid of editor.doc.children(parent)) walk(cid);
 		};
 		walk(null);
+		syncSelectionDecorations();
 	};
 
 	const patch = (change: ChangeReport) => {
+		syncReadonly();
 		for (const id of change.removed) destroyBlockView(id);
 		for (const id of change.dirty) {
 			const block = editor.doc.block(id);
@@ -317,13 +360,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			}
 		}
 		for (const p of change.orderChanged) syncChildren(p);
-		// Sync block selection attributes
-		const sel = editor.selection;
-		const selSet = sel?.kind === 'blocks' ? new Set(sel.ids) : null;
-		for (const [id, bv] of views) {
-			if (selSet?.has(id)) bv.el.setAttribute('data-v9-selected', 'true');
-			else bv.el.removeAttribute('data-v9-selected');
-		}
+		syncSelectionDecorations();
 	};
 
 	const reconcileBlock = (id: BlockId) => {
@@ -342,6 +379,8 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		renderAll,
 		patch,
 		reconcileBlock,
+		syncSelectionDecorations,
+		syncReadonly,
 		contentOf: (id: BlockId) => views.get(id)?.contentEl,
 		blockOf: (id: BlockId) => views.get(id)?.el,
 		destroy

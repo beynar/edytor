@@ -1,0 +1,255 @@
+import {
+	blocksSelection,
+	caret,
+	isCollapsed,
+	orderedRange,
+	rangeSelection
+} from '../core/selection.js';
+import type { BlockId, Editor, Point } from '../core/types.js';
+import { BLOCK_ATTR } from './domSelection.js';
+
+const seg =
+	typeof Intl !== 'undefined' && 'Segmenter' in Intl
+		? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+		: null;
+
+const stepGrapheme = (str: string, offset: number, dir: -1 | 1): number => {
+	if (dir < 0) {
+		if (offset <= 0) return 0;
+		if (str.charCodeAt(offset - 1) === 0xfffc) return offset - 1;
+		if (seg) {
+			let prev = 0;
+			for (const { index } of seg.segment(str)) {
+				if (index >= offset) break;
+				prev = index;
+			}
+			return prev;
+		}
+		const c = str.charCodeAt(offset - 1);
+		return offset >= 2 && c >= 0xdc00 && c <= 0xdfff ? offset - 2 : offset - 1;
+	}
+	if (offset >= str.length) return str.length;
+	if (str.charCodeAt(offset) === 0xfffc) return offset + 1;
+	if (seg) {
+		for (const { index, segment } of seg.segment(str)) {
+			if (index >= offset) return index + segment.length;
+		}
+		return str.length;
+	}
+	const c = str.charCodeAt(offset);
+	return offset + 1 < str.length && c >= 0xd800 && c <= 0xdbff ? offset + 2 : offset + 1;
+};
+
+const stepWord = (str: string, offset: number, dir: -1 | 1): number => {
+	if (dir < 0) {
+		if (offset <= 0) return 0;
+		const before = str.slice(0, offset).replace(/\s+$/, '');
+		if (!before) return 0;
+		if (before.endsWith('\uFFFC')) return before.length - 1;
+		const m = before.match(/(?:[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_\uFFFC]+)$/u);
+		return m ? before.length - m[0].length : stepGrapheme(str, offset, -1);
+	}
+	if (offset >= str.length) return str.length;
+	const after = str.slice(offset);
+	const ws = after.match(/^\s*/)?.[0].length ?? 0;
+	const rest = after.slice(ws);
+	if (!rest) return str.length;
+	if (rest.startsWith('\uFFFC')) return offset + ws + 1;
+	const m = rest.match(/^(?:[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_\uFFFC]+)/u);
+	return m ? offset + ws + m[0].length : stepGrapheme(str, offset, 1);
+};
+
+const isVoid = (editor: Editor, id: BlockId): boolean =>
+	!!editor.roleOf(editor.doc.block(id)?.type ?? '')?.void;
+
+const isRtl = (el: HTMLElement | null): boolean => {
+	if (!el) return false;
+	const d = el.ownerDocument.defaultView?.getComputedStyle?.(el)?.direction;
+	if (d === 'rtl') return true;
+	if (el.style.direction === 'ltr') return false;
+	return el.closest('[dir]')?.getAttribute('dir')?.toLowerCase() === 'rtl';
+};
+
+const findEditable = (
+	editor: Editor,
+	ord: readonly BlockId[],
+	from: number,
+	dir: -1 | 1
+): BlockId | null => {
+	for (let i = from; i >= 0 && i < ord.length; i += dir) {
+		if (!isVoid(editor, ord[i]!)) return ord[i]!;
+	}
+	return null;
+};
+
+const crossBlock = (
+	editor: Editor,
+	ord: readonly BlockId[],
+	idx: number,
+	dir: -1 | 1,
+	extend: boolean,
+	anchor?: Point,
+	prevIds?: readonly BlockId[]
+): boolean => {
+	const adjIdx = idx + dir;
+	if (adjIdx < 0 || adjIdx >= ord.length) return !!prevIds;
+	const adj = ord[adjIdx]!;
+	const { doc } = editor;
+
+	if (isVoid(editor, adj)) {
+		if (!extend || !anchor) {
+			editor.setSelection(
+				blocksSelection(extend && prevIds ? [...new Set([...prevIds, adj])] : [adj])
+			);
+			return true;
+		}
+		const nextEd = findEditable(editor, ord, adjIdx + dir, dir);
+		if (!nextEd) return false;
+		editor.setSelection(
+			rangeSelection(anchor, { block: nextEd, offset: dir < 0 ? doc.lengthOf(nextEd) : 0 })
+		);
+		return true;
+	}
+
+	const pt: Point = { block: adj, offset: dir < 0 ? doc.lengthOf(adj) : 0 };
+	editor.setSelection(extend && anchor ? rangeSelection(anchor, pt) : caret(pt.block, pt.offset));
+	return true;
+};
+
+const stepBlocks = (
+	editor: Editor,
+	ids: readonly BlockId[],
+	dir: -1 | 1,
+	extend: boolean
+): boolean => {
+	const indices = ids.map((id) => editor.doc.indexOf(id)).filter((i) => i >= 0);
+	if (!indices.length) return false;
+	const edge = dir < 0 ? Math.min(...indices) : Math.max(...indices);
+	return crossBlock(editor, editor.doc.order(), edge, dir, extend, undefined, ids);
+};
+
+/** Grapheme-aware, atom-aware, RTL-aware horizontal navigation across characters, words, and blocks. */
+export const stepHorizontal = (
+	editor: Editor,
+	host: HTMLElement,
+	dir: -1 | 1,
+	extend: boolean,
+	word = false
+): boolean => {
+	const { doc } = editor;
+	const ord = doc.order();
+	if (!ord.length) return false;
+	const sel = editor.selection;
+	const activeId =
+		sel?.kind === 'range' ? sel.focus.block : sel?.kind === 'blocks' ? sel.ids[0] : ord[0];
+	const targetEl =
+		(activeId
+			? (host.querySelector(
+					`[${BLOCK_ATTR}="${activeId.replace(/"/g, '\\"')}"]`
+				) as HTMLElement | null)
+			: null) ?? host;
+	const d: -1 | 1 = isRtl(targetEl) ? (dir === 1 ? -1 : 1) : dir;
+
+	if (!sel) {
+		const id = d > 0 ? ord[0]! : ord[ord.length - 1]!;
+		editor.setSelection(
+			isVoid(editor, id) ? blocksSelection([id]) : caret(id, d > 0 ? 0 : doc.lengthOf(id))
+		);
+		return true;
+	}
+	if (sel.kind === 'blocks') return stepBlocks(editor, sel.ids, d, extend);
+
+	if (!extend && !isCollapsed(sel)) {
+		const r = orderedRange(doc, sel)!;
+		const pt = d < 0 ? r.start : r.end;
+		editor.setSelection(caret(pt.block, pt.offset));
+		return true;
+	}
+
+	const focus = sel.focus;
+	const text = doc.textOf(focus.block);
+	if (d < 0 ? focus.offset <= 0 : focus.offset >= text.length) {
+		const idx = doc.indexOf(focus.block);
+		return idx >= 0 && crossBlock(editor, ord, idx, d, extend, sel.anchor);
+	}
+
+	const nextOffset = word ? stepWord(text, focus.offset, d) : stepGrapheme(text, focus.offset, d);
+	const pt: Point = { block: focus.block, offset: nextOffset };
+	editor.setSelection(extend ? rangeSelection(sel.anchor, pt) : caret(pt.block, pt.offset));
+	return true;
+};
+
+/** Vertical boundary navigation: crosses block boundaries cleanly at block start/end or void blocks. */
+export const stepVertical = (editor: Editor, dir: -1 | 1, extend: boolean): boolean => {
+	const { doc } = editor;
+	const ord = doc.order();
+	const sel = editor.selection;
+	if (!ord.length || !sel) return false;
+	if (sel.kind === 'blocks') return stepBlocks(editor, sel.ids, dir, extend);
+
+	const r = orderedRange(doc, sel)!;
+	const edge = extend ? sel.focus : dir < 0 ? r.start : r.end;
+	if (dir < 0 ? edge.offset > 0 : edge.offset < doc.lengthOf(edge.block)) return false;
+
+	const idx = doc.indexOf(edge.block);
+	if (idx < 0) return false;
+	const moved = crossBlock(editor, ord, idx, dir, extend, sel.anchor);
+	if (!moved && !extend && !isCollapsed(sel)) {
+		editor.setSelection(caret(edge.block, edge.offset));
+		return true;
+	}
+	return moved;
+};
+
+/** Two-step Mod+A: first selects the current non-empty block, second selects the whole document. */
+export const selectAll = (editor: Editor): boolean => {
+	const { doc } = editor;
+	const ord = doc.order();
+	if (!ord.length) return false;
+	const sel = editor.selection;
+	if (sel?.kind === 'range' && sel.anchor.block === sel.focus.block) {
+		const id = sel.anchor.block;
+		const len = doc.lengthOf(id);
+		const r = orderedRange(doc, sel)!;
+		if (len > 0 && !(r.start.offset === 0 && r.end.offset === len)) {
+			editor.setSelection(rangeSelection({ block: id, offset: 0 }, { block: id, offset: len }));
+			return true;
+		}
+	}
+	const first = ord[0]!;
+	const last = ord[ord.length - 1]!;
+	editor.setSelection(
+		rangeSelection({ block: first, offset: 0 }, { block: last, offset: doc.lengthOf(last) })
+	);
+	return true;
+};
+
+/** Escape: collapses block/expanded selection to a caret, or blurs host when already collapsed. */
+export const handleEscape = (editor: Editor, host: HTMLElement): boolean => {
+	const sel = editor.selection;
+	if (sel?.kind === 'blocks') {
+		const { doc } = editor;
+		const ord = doc.order();
+		const id = sel.ids[0]!;
+		if (!isVoid(editor, id)) {
+			editor.setSelection(caret(id, 0));
+			return true;
+		}
+		const idx = doc.indexOf(id);
+		const next = findEditable(editor, ord, idx + 1, 1);
+		const prev = next ? null : findEditable(editor, ord, idx - 1, -1);
+		if (next) editor.setSelection(caret(next, 0));
+		else if (prev) editor.setSelection(caret(prev, doc.lengthOf(prev)));
+		else {
+			editor.setSelection(null);
+			host.blur();
+		}
+		return true;
+	}
+	if (sel?.kind === 'range' && !isCollapsed(sel)) {
+		editor.setSelection(caret(sel.focus.block, sel.focus.offset));
+		return true;
+	}
+	host.blur();
+	return true;
+};

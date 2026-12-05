@@ -1,59 +1,14 @@
 <script lang="ts">
-	import Edytor from '$lib/components/CollaborativeEdytor.svelte';
-	import type { EdytorContext } from '$lib/components/Edytor.svelte';
-	import type { JSONDoc } from '$lib/utils/json.js';
-	import { richTextPlaceholder } from '$lib/plugins/richtext/RichTextPlugin.svelte';
-	import { createArrowMovePlugin } from '$lib/plugins/arrowMove/arrowMove.js';
-	import { createMarkdownShortcutsPlugin } from '$lib/plugins/markdownShortcuts.js';
-	import { createColumnsPlugin } from '$lib/plugins/columns/ColumnsPlugin.svelte';
-	import { createTocPlugin } from '$lib/plugins/toc/TocPlugin.svelte';
-	import { tableBlock } from '$lib/crdt/tables.js';
-	import {
-		blockHandlesPlugin,
-		blockMenu,
-		codePlugin,
-		equation,
-		findPlugin,
-		imagePlugin,
-		mediaEmptyPlugin,
-		imageToolbarPlugin,
-		marquee,
-		mention,
-		pageLink,
-		richTextPlugin,
-		calloutIconsPlugin,
-		slashMenuPlugin,
-		suggestionsPlugin,
-		suggestionBarPlugin,
-		tablePlugin,
-		toolbarPlugin
-	} from '$registry/edytor/chrome/plugins.js';
-	import type { Plugin } from '$lib/plugins.js';
-	import { demoWidgetPlugin } from './DemoWidget.svelte';
+	import { CollaborativeEdytor, type Editor, type JsonDoc } from '$lib/index.js';
+	import { EdytorChrome, edytorPlugins } from '$registry/edytor/chrome/index.js';
+	import { demoWidgetBlock } from './DemoWidget.svelte';
 	import { page } from '$app/state';
 	import '$lib/themes/notion.css';
+	import '$registry/edytor/chrome/tokens.css';
 	import './demo.css';
 
-	let edytor = $state<EdytorContext>();
+	let editor = $state<Editor | undefined>();
 
-	/** `#block-<id>` anchors: a copied block link scrolls to its block. */
-	const demoPagePlugin: Plugin = () => ({
-		onBlockAttached: ({ node, block }) => {
-			const anchor = `block-${block.id}`;
-			if (!block.isRoot && !node.ownerDocument.getElementById(anchor)) {
-				node.id = anchor;
-				if (location.hash === `#${anchor}`) {
-					node.ownerDocument.defaultView?.requestAnimationFrame(() =>
-						node.scrollIntoView({ block: 'center' })
-					);
-				}
-			}
-			return () => {
-				if (node.id === anchor) node.removeAttribute('id');
-			};
-		}
-	});
-	/** The demo's people and pages: what an app's directory and search would answer. */
 	const PEOPLE = [
 		{ id: 'ada', label: 'Ada Lovelace', description: 'Engineering' },
 		{ id: 'alan', label: 'Alan Turing', description: 'Research' },
@@ -61,65 +16,36 @@
 		{ id: 'katherine', label: 'Katherine Johnson', description: 'Flight' }
 	];
 	const PAGES = [
-		{ id: 'roadmap', title: 'Roadmap', icon: '🗺️' },
-		{ id: 'meeting-notes', title: 'Meeting notes', icon: '📝' },
-		{ id: 'design-system', title: 'Design system', icon: '🎨' }
+		{ id: 'roadmap', title: 'Roadmap', icon: '🗺️', href: '#roadmap' },
+		{ id: 'meeting-notes', title: 'Meeting notes', icon: '📝', href: '#meeting-notes' },
+		{ id: 'design-system', title: 'Design system', icon: '🎨', href: '#design-system' }
 	];
 	const matching = (query: string, text: string) =>
 		text.toLowerCase().includes(query.trim().toLowerCase());
-	const mentionPlugin = mention({
-		items: (query) => PEOPLE.filter((person) => matching(query, person.label))
+
+	const plugins = edytorPlugins({
+		mention: {
+			search: (query) => PEOPLE.filter((person) => matching(query, person.label))
+		},
+		pageLink: {
+			search: (query) => PAGES.filter((p) => matching(query, p.title))
+		}
 	});
-	const pageLinkPlugin = pageLink({
-		search: (query) => PAGES.filter((page) => matching(query, page.title)),
-		href: (page) => `#${page.id}`
-	});
-	// The handles unless `?handles=0`; the demo's chrome draws every menu (`./chrome`).
-	const plugins = [
-		// Notion's hints in empty blocks: a plugin's placeholder.
-		() => ({ placeholder: richTextPlaceholder }),
-		...(page.url.searchParams.get('handles') === '0' ? [] : [blockHandlesPlugin]),
-		createArrowMovePlugin(),
-		imagePlugin,
-		mediaEmptyPlugin,
-		imageToolbarPlugin,
-		codePlugin,
-		createMarkdownShortcutsPlugin(),
-		mentionPlugin,
-		pageLinkPlugin,
-		slashMenuPlugin,
-		toolbarPlugin,
-		blockMenu({
-			linkTo: (block) => `${location.origin}${location.pathname}#block-${block.id}`
-		}),
-		demoPagePlugin,
-		createColumnsPlugin(),
-		findPlugin,
-		// Drag from the page's margins or below the last block to select blocks (Notion).
-		marquee({ container: '.demo-main' }),
-		createTocPlugin(),
-		tablePlugin,
-		// KaTeX loads from jsDelivr the first time an equation shows.
-		equation(),
-		suggestionsPlugin,
-		suggestionBarPlugin,
-		calloutIconsPlugin,
-		// A custom void kind with controls inside, to try presses by hand (the demo's own).
-		demoWidgetPlugin,
-		richTextPlugin
-	];
-	const demoValue: JSONDoc = {
+
+	const showHandles = page.url.searchParams.get('handles') !== '0';
+
+	const demoValue: JsonDoc = {
 		children: [
 			{
 				id: 'page-title',
 				type: 'heading',
-				data: { level: 'h1' },
-				content: [{ text: 'A calmer place to think' }]
+				data: { level: 1 },
+				runs: [{ text: 'A calmer place to think' }]
 			},
 			{
 				id: 'page-intro',
 				type: 'paragraph',
-				content: [
+				runs: [
 					{ text: 'Edytor is a canvas for notes that grow into something more. ' },
 					{ text: 'Select text', marks: { bold: true } },
 					{ text: ' to format it, or type ' },
@@ -131,14 +57,14 @@
 				id: 'page-callout',
 				type: 'callout',
 				data: { icon: '💡' },
-				content: [{ text: 'Everything here is editable' }],
+				runs: [{ text: 'Everything here is editable' }],
 				children: [
 					{
 						id: 'page-callout-body',
 						type: 'paragraph',
-						content: [
+						runs: [
 							{ text: 'Grab the six-dot handle', marks: { bold: true } },
-							{ text: ' to move a block, nest it, or open its menu. Click the icon to change it.' }
+							{ text: ' to move a block, nest it, or open its menu.' }
 						]
 					}
 				]
@@ -146,40 +72,40 @@
 			{
 				id: 'page-section',
 				type: 'heading',
-				data: { level: 'h2' },
-				content: [{ text: 'Make room for ideas' }]
+				data: { level: 2 },
+				runs: [{ text: 'Make room for ideas' }]
 			},
 			{
 				id: 'page-section-intro',
 				type: 'paragraph',
-				content: [{ text: 'Start with a thought. Give it structure when you need it.' }]
+				runs: [{ text: 'Start with a thought. Give it structure when you need it.' }]
 			},
 			{
 				id: 'page-task-one',
-				type: 'todo-item',
+				type: 'todo',
 				data: { checked: false },
-				content: [{ text: 'Write down the first rough version' }]
+				runs: [{ text: 'Write down the first rough version' }]
 			},
 			{
 				id: 'page-task-two',
-				type: 'todo-item',
+				type: 'todo',
 				data: { checked: false },
-				content: [{ text: 'Move related thoughts together' }]
+				runs: [{ text: 'Move related thoughts together' }]
 			},
 			{
 				id: 'page-bullet-one',
-				type: 'bulleted-list-item',
-				content: [{ text: 'Blocks are the building pieces.' }]
+				type: 'bullet',
+				runs: [{ text: 'Blocks are the building pieces.' }]
 			},
 			{
 				id: 'page-bullet-two',
-				type: 'bulleted-list-item',
-				content: [{ text: 'Your words stay yours, even as the page changes.' }]
+				type: 'bullet',
+				runs: [{ text: 'Your words stay yours, even as the page changes.' }]
 			},
 			{
 				id: 'page-quote',
 				type: 'quote',
-				content: [{ text: 'The best ideas rarely arrive in order.' }]
+				runs: [{ text: 'The best ideas rarely arrive in order.' }]
 			},
 			{
 				id: 'page-columns',
@@ -192,7 +118,7 @@
 							{
 								id: 'page-column-left-text',
 								type: 'paragraph',
-								content: [{ text: 'Put two thoughts side by side.' }]
+								runs: [{ text: 'Put two thoughts side by side.' }]
 							}
 						]
 					},
@@ -203,57 +129,80 @@
 							{
 								id: 'page-column-right-text',
 								type: 'paragraph',
-								content: [{ text: 'Each column holds any block.' }]
+								runs: [{ text: 'Each column holds any block.' }]
 							}
 						]
 					}
 				]
 			},
 			{
-				...tableBlock({
-					cells: [
-						['Block', 'What it holds'],
-						['Table', 'Rows of cells, each a line of text'],
-						['Columns', 'Any blocks, side by side']
-					],
-					headerRow: true,
-					widths: [140, 260]
-				}),
-				id: 'page-table'
+				id: 'page-table',
+				type: 'table',
+				data: { headerRow: true },
+				children: [
+					{
+						id: 'page-table-r1',
+						type: 'tableRow',
+						children: [
+							{ id: 'page-table-c11', type: 'tableCell', runs: [{ text: 'Block' }] },
+							{ id: 'page-table-c12', type: 'tableCell', runs: [{ text: 'What it holds' }] }
+						]
+					},
+					{
+						id: 'page-table-r2',
+						type: 'tableRow',
+						children: [
+							{ id: 'page-table-c21', type: 'tableCell', runs: [{ text: 'Table' }] },
+							{
+								id: 'page-table-c22',
+								type: 'tableCell',
+								runs: [{ text: 'Rows of cells, each a line of text' }]
+							}
+						]
+					},
+					{
+						id: 'page-table-r3',
+						type: 'tableRow',
+						children: [
+							{ id: 'page-table-c31', type: 'tableCell', runs: [{ text: 'Columns' }] },
+							{
+								id: 'page-table-c32',
+								type: 'tableCell',
+								runs: [{ text: 'Any blocks, side by side' }]
+							}
+						]
+					}
+				]
 			},
 			{
 				id: 'page-toggle',
 				type: 'toggle',
-				content: [{ text: 'A few more ways to work' }],
+				data: { open: true },
+				runs: [{ text: 'A few more ways to work' }],
 				children: [
 					{
 						id: 'page-toggle-child',
 						type: 'paragraph',
-						content: [{ text: 'Turn a block into a heading, list, quote, callout, or code.' }]
+						runs: [{ text: 'Turn a block into a heading, list, quote, callout, or code.' }]
 					}
 				]
 			},
 			{
 				id: 'page-code',
 				type: 'code',
-				content: [{ text: '' }],
-				children: [
-					{
-						id: 'page-code-line',
-						type: 'codeLine',
-						content: [{ text: 'const idea = "start somewhere";' }]
-					}
-				]
+				data: { language: 'typescript' },
+				runs: [{ text: 'const idea = "start somewhere";' }]
 			},
 			{
 				id: 'page-math',
 				type: 'paragraph',
-				content: [
+				runs: [
 					{ text: 'Write math inline, like ' },
 					{
+						atom: true,
 						type: 'inlineEquation',
 						id: 'page-math-inline',
-						data: { expression: 'e^{i\\pi} + 1 = 0' }
+						data: { tex: 'e^{i\\pi} + 1 = 0' }
 					},
 					{ text: ', or as a block:' }
 				]
@@ -268,27 +217,33 @@
 							'<svg xmlns="http://www.w3.org/2000/svg" width="480" height="160"><rect width="480" height="160" rx="8" fill="#dbe7f3"/><text x="240" y="88" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#4a6079">Press me: the image block is selected</text></svg>'
 						)
 				},
-				content: [{ text: 'A caption: click in it to type at the click' }]
+				runs: [{ text: 'A caption: click in it to type at the click' }]
 			},
 			{
 				id: 'page-widget',
 				type: 'widget',
 				data: { count: 0, note: '', taps: 0 },
-				content: [{ text: 'The widget’s caption' }]
+				runs: [{ text: 'The widget’s caption' }]
 			},
 			{
 				id: 'page-equation',
 				type: 'equation',
-				data: { expression: '\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}' }
+				data: { tex: '\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}' }
 			},
 			{
 				id: 'page-mentions',
 				type: 'paragraph',
-				content: [
+				runs: [
 					{ text: 'Ask ' },
-					{ type: 'mention', id: 'page-mention-ada', data: { id: 'ada', label: 'Ada Lovelace' } },
+					{
+						atom: true,
+						type: 'mention',
+						id: 'page-mention-ada',
+						data: { id: 'ada', label: 'Ada Lovelace' }
+					},
 					{ text: ' about the ' },
 					{
+						atom: true,
 						type: 'pageLink',
 						id: 'page-link-roadmap',
 						data: { id: 'roadmap', title: 'Roadmap', icon: '🗺️', href: '#roadmap' }
@@ -300,13 +255,11 @@
 					{ text: ' to link a page.' }
 				]
 			},
-			{ id: 'page-end', type: 'paragraph', content: [{ text: '' }] }
+			{ id: 'page-end', type: 'paragraph', runs: [] }
 		]
 	};
 
-	// `?blocks=5000`: the demo content repeated to that many top-level blocks.
-	// The copies drop every id (the editor mints fresh ones).
-	const bigValue = (doc: JSONDoc, count: number): JSONDoc =>
+	const bigValue = (doc: JsonDoc, count: number): JsonDoc =>
 		count > 0
 			? JSON.parse(
 					JSON.stringify({
@@ -316,9 +269,6 @@
 				)
 			: doc;
 	const initialValue = bigValue(demoValue, Number(page.url.searchParams.get('blocks')));
-	// One local document per `?doc=` (or per `?blocks=` variant): a room with no
-	// server is the browser's copy (IndexedDB + BroadcastChannel), opened by the
-	// editor on the client; it persists across reloads.
 	const docName = page.url.searchParams.get('doc') ?? page.url.searchParams.get('blocks') ?? 'page';
 	const room = `edytor-demo-${docName}`;
 </script>
@@ -363,10 +313,10 @@
 			</div>
 			<div class="topbar-actions">
 				<span class="demo-indicator">Edited just now</span>
-				<button type="button" title="Undo" aria-label="Undo" onclick={() => edytor?.historyUndo()}
+				<button type="button" title="Undo" aria-label="Undo" onclick={() => editor?.undo()}
 					>↶</button
 				>
-				<button type="button" title="Redo" aria-label="Redo" onclick={() => edytor?.historyRedo()}
+				<button type="button" title="Redo" aria-label="Redo" onclick={() => editor?.redo()}
 					>↷</button
 				>
 			</div>
@@ -375,15 +325,17 @@
 			<div class="document-page">
 				<div class="page-icon" aria-hidden="true">🌱</div>
 				<div class="page-editor">
-					<Edytor
+					<CollaborativeEdytor
 						{plugins}
-						allowNesting
-						value={initialValue}
+						blocks={{ widget: demoWidgetBlock }}
+						initial={initialValue}
 						{room}
 						class="demo-edytor"
 						aria-label="A calmer place to think"
-						bind:edytor
-					/>
+						bind:editor
+					>
+						<EdytorChrome blockHandles={showHandles} marquee={{ container: '.demo-main' }} />
+					</CollaborativeEdytor>
 				</div>
 			</div>
 		</main>

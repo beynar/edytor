@@ -1,22 +1,16 @@
 <script lang="ts">
-	// The starter editor's browser rows (tests/starter.spec.ts): every part on,
-	// a schema of each property type, local uploads. `?readonly=1` mounts it
-	// readonly, `?theme=dark` under shadcn's `.dark` class, `?comments=1` with
-	// threads in memory.
 	import { page } from '$app/state';
-	import { StarterEditor, type StarterProperty } from '$registry/edytor/starter/index.js';
 	import {
-		createMemoryCommentsClient,
-		type EdytorInstance,
-		type JSONDoc,
+		StarterEditor,
+		type StarterProperty,
 		type Uploader
-	} from '$lib/index.js';
+	} from '$registry/edytor/starter/index.js';
+	import type { Editor, JsonDoc } from '$lib/index.js';
 
 	const params = page.url.searchParams;
 	const readonly = params.get('readonly') === '1';
 	const dark = params.get('theme') === 'dark';
-	const comments =
-		params.get('comments') === '1' ? createMemoryCommentsClient({ user: 'ada' }) : undefined;
+	const comments = params.get('comments') === '1';
 	const people = [
 		{ id: 'ada', label: 'Ada Lovelace' },
 		{ id: 'alan', label: 'Alan Turing' }
@@ -46,29 +40,28 @@
 		{ id: 'notes', name: 'Notes', type: 'text', hidden: true }
 	];
 	const upload: Uploader = async (file) => URL.createObjectURL(file);
-	const value: JSONDoc = {
+	const initial: JsonDoc = {
 		data: { title: 'Starter page', properties: { status: 'doing', due: '2026-10-13' } },
 		children: [
-			{ id: 'p1', type: 'paragraph', content: [{ text: 'First block' }] },
-			{ id: 'p2', type: 'paragraph', content: [{ text: 'Second block' }] }
+			{ id: 'p1', type: 'paragraph', runs: [{ text: 'First block' }] },
+			{ id: 'p2', type: 'paragraph', runs: [{ text: 'Second block' }] }
 		]
 	};
-	let edytor = $state<EdytorInstance>();
-	// The rows read the view.
+	let editor = $state<Editor | undefined>();
 	$effect(() => {
-		(window as unknown as { __edytor?: EdytorInstance }).__edytor = edytor;
+		(window as unknown as { __edytor?: Editor }).__edytor = editor;
 	});
 </script>
 
 <div class={dark ? 'dark' : undefined} data-test-scheme={dark ? 'dark' : 'light'}>
 	<StarterEditor
-		{value}
+		{initial}
 		{readonly}
 		{people}
 		{properties}
 		{upload}
 		{comments}
 		user="ada"
-		bind:edytor
+		bind:editor
 	/>
 </div>

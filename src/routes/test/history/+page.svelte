@@ -1,25 +1,18 @@
-<!--
-	The version history panel against a stubbed client (Playwright:
-	`tests/editor-dom/history-panel.spec.ts`). A live editor on the left,
-	the panel on the right; `window.__HISTORY__` records the client's calls.
-
-	Query: `readonly=true` (no Restore), `deny=true` (restore and undo answer
-	403), `client=http` (the default `createHistoryClient` over
-	`/test-history-api/doc`, which the spec routes).
--->
 <script lang="ts">
 	import { page } from '$app/state';
-	import Edytor, { type EdytorContext } from '$lib/components/Edytor.svelte';
-	import { createRichTextPlugin } from '$lib/plugins/richtext/RichTextPlugin.svelte';
-	import { createDocument } from '$lib/crdt/index.js';
-	import HistoryPanel from '$registry/edytor/chrome/HistoryPanel.svelte';
 	import {
+		Edytor,
 		createHistoryClient,
 		HistoryRequestError,
+		richTextPlugin,
+		type Editor,
 		type HistoryClient,
-		type HistoryVersion
-	} from '$lib/collaboration/history/client.js';
-	import type { JSONBlock, JSONDoc } from '$lib/utils/json.js';
+		type HistoryVersion,
+		type JSONBlock,
+		type JSONDoc,
+		type JsonDoc
+	} from '$lib/index.js';
+	import HistoryPanel from '$registry/edytor/chrome/HistoryPanel.svelte';
 
 	const p = (id: string, text: string, children?: JSONBlock[]): JSONBlock => ({
 		type: 'paragraph',
@@ -28,9 +21,16 @@
 		...(children ? { children } : {})
 	});
 
-	/** The live page: `a` as then, `b` rewritten, `n` added, `r` removed. */
 	const live: JSONDoc = {
 		children: [p('a', 'Intro'), p('b', 'New text'), p('n', 'Added paragraph'), p('z', 'Tail')]
+	};
+	const liveInitial: JsonDoc = {
+		children: [
+			{ id: 'a', type: 'paragraph', runs: [{ text: 'Intro' }] },
+			{ id: 'b', type: 'paragraph', runs: [{ text: 'New text' }] },
+			{ id: 'n', type: 'paragraph', runs: [{ text: 'Added paragraph' }] },
+			{ id: 'z', type: 'paragraph', runs: [{ text: 'Tail' }] }
+		]
 	};
 	const versions: HistoryVersion[] = [
 		{
@@ -63,7 +63,6 @@
 		'history/doc/2026-10-06-am': structuredClone(live)
 	};
 
-	const document = createDocument({ value: live });
 	const calls: string[] = [];
 	const deny = page.url.searchParams.get('deny') === 'true';
 	const refuse = () => {
@@ -97,21 +96,22 @@
 					params: { token: 'secret' }
 				})
 			: stub;
-	let edytor = $state<EdytorContext>();
-	const hooks = window as unknown as { __HISTORY__: unknown; __EDYTOR__: unknown };
-	hooks.__HISTORY__ = { calls, document };
-	// The live view, for the truth check every row ends with.
-	$effect(() => void (hooks.__EDYTOR__ = edytor));
+	let editor = $state<Editor | undefined>();
+	$effect(() => {
+		const hooks = window as unknown as { __HISTORY__: unknown; __EDYTOR__: unknown };
+		hooks.__HISTORY__ = { calls };
+		hooks.__EDYTOR__ = editor;
+	});
 </script>
 
 <main>
 	<div data-testid="live">
-		<Edytor {document} bind:edytor plugins={[createRichTextPlugin()]} aria-label="Live page" />
+		<Edytor initial={liveInitial} bind:editor plugins={[richTextPlugin()]} aria-label="Live page" />
 	</div>
 	<div data-testid="panel">
 		<HistoryPanel
 			{client}
-			{document}
+			{editor}
 			readonly={page.url.searchParams.get('readonly') === 'true'}
 			locale="en-US"
 		/>

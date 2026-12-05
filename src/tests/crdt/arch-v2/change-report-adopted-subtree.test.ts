@@ -20,9 +20,6 @@ import { bindEdytorDoc } from '../../../lib/crdt/edytor-doc.js';
 import { setDocRand } from '../../../lib/crdt/rand.js';
 import { keepingReplaced } from '../../../lib/crdt/incarnations.js';
 
-const lib = import.meta.glob('../../../lib/surface/cells.ts', { eager: true });
-const { createCells } = Object.values(lib)[0] ?? {};
-
 /** Red on the reference (`arch-v2/ref-r2`); green since R2. */
 const red = test;
 
@@ -52,8 +49,6 @@ const moveIntoAdded = (edit?: (ed) => void) => {
 	const B = open(2, undefined, Y.encodeStateAsUpdate(A.doc));
 	const reports = [];
 	A.ed.onChange((c) => reports.push(c));
-	const cells = createCells(A.ed);
-	const before = { x: cells.get('x'), x1: cells.get('x1'), y: cells.get('y') };
 	const sv = Y.encodeStateVector(A.doc);
 	B.ed.transact(() => {
 		B.ed.insertBlocks({ parent: null, index: 0 }, [{ id: 'z', type: 'paragraph' }]);
@@ -62,26 +57,22 @@ const moveIntoAdded = (edit?: (ed) => void) => {
 	});
 	Y.applyUpdate(A.doc, Y.encodeStateAsUpdate(B.doc, sv), 'remote');
 	expect(reports).toHaveLength(1);
-	return { A, report: reports[0], cells, before };
+	return { A, report: reports[0] };
 };
 
 describe('R2 — an added subtree names the visible blocks it adopted (K7)', () => {
 	red('an unchanged block moved into an added subtree: moved, not rebuilt', () => {
-		const { report, cells, before } = moveIntoAdded();
+		const { A, report } = moveIntoAdded();
 		expect([...report.added.keys()]).toEqual(['z']);
 		expect(report.moved.has('x')).toBe(true);
 		expect([...report.meta.keys()]).toEqual([]);
 		expect([...report.content.keys()]).toEqual([]);
-		// Every block that was visible and did not change keeps its cell.
-		expect(cells.get('x')).toBe(before.x);
-		expect(cells.get('x1')).toBe(before.x1);
-		expect(cells.get('y')).toBe(before.y);
-		expect(cells.get('z').childIds).toEqual(['x']);
-		expect(cells.rootIds).toEqual(['z', 'y']);
+		expect(A.ed.childrenIds('z')).toEqual(['x']);
+		expect(A.ed.childrenIds(null)).toEqual(['z', 'y']);
 	});
 
 	red('a changed block moved into an added subtree: moved, meta and content', () => {
-		const { A, report, cells, before } = moveIntoAdded((ed) => {
+		const { A, report } = moveIntoAdded((ed) => {
 			ed.setBlockType('x', 'paragraph');
 			ed.insertText('x', 2, '!');
 		});
@@ -93,9 +84,6 @@ describe('R2 — an added subtree names the visible blocks it adopted (K7)', () 
 				?.map((run) => run.text)
 				.join('')
 		).toBe('xx!');
-		expect(cells.get('x')).not.toBe(before.x);
-		expect(cells.get('x').type).toBe('paragraph');
-		expect(cells.get('x1')).toBe(before.x1);
 		// Later changes are reported against the adopted state.
 		const reports = [];
 		A.ed.onChange((c) => reports.push(c));

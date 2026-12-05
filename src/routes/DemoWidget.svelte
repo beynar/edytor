@@ -1,63 +1,69 @@
 <script module lang="ts">
-	import type { BlockSnippetPayload, Plugin } from '$lib/plugins.js';
+	import type { Snippet } from 'svelte';
+	import type { BlockRecord, Editor, SvelteBlockDef } from '$lib/index.js';
 
 	/** The demo's widget card: what its controls write. */
 	type WidgetData = { count?: number; note?: string; taps?: number };
 
-	/**
-	 * A custom void kind for trying presses by hand (the demo only, not the
-	 * package): a press on the card's empty area selects the block; its
-	 * button, its input and its element marked `data-edytor-control` keep
-	 * their own presses; its caption is editable text.
-	 */
-	export const demoWidgetPlugin: Plugin = () => ({
-		blocks: {
-			widget: {
-				void: true,
-				snippet: widget,
-				presets: [{ label: 'Widget', icon: '🧩', keywords: ['widget', 'card'], data: { count: 0 } }]
-			}
-		}
-	});
+	const dataOf = (block: BlockRecord): WidgetData => block.data as WidgetData;
 
-	/** One property of the widget's data, written as one `patchData` (one undo step). */
-	const set = (
-		block: BlockSnippetPayload<WidgetData>['block'],
-		key: keyof WidgetData,
-		value: unknown
-	) => block.handle?.edytor.patchData(block.id, [{ path: [key], value }]);
+	const patch = (editor: Editor, block: BlockRecord, key: keyof WidgetData, value: unknown) => {
+		editor.transact((tx) => {
+			tx.patch(block.id, { data: { ...block.data, [key]: value } });
+		});
+	};
+
+	/**
+	 * Custom Option 2A Svelte 5 `{#snippet}` void block with interactive controls
+	 * and an editable caption.
+	 */
+	export const demoWidgetBlock: SvelteBlockDef = {
+		role: { void: true },
+		snippet: widget
+	};
 </script>
 
-{#snippet widget({ block, content }: BlockSnippetPayload<WidgetData>)}
-	<div use:block.void data-demo-widget data-selected={block.selected ? 'true' : undefined}>
+{#snippet widget({
+	block,
+	editor,
+	content
+}: {
+	block: BlockRecord;
+	editor: Editor;
+	content: Snippet;
+})}
+	{@const data = dataOf(block)}
+	<div data-demo-widget contenteditable="false">
 		<div class="demo-widget-title">🧩 Widget</div>
 		<div class="demo-widget-row">
-			<button type="button" onclick={() => set(block, 'count', (block.data.count ?? 0) + 1)}
-				>Clicked {block.data.count ?? 0} times</button
-			>
+			<button type="button" onclick={() => patch(editor, block, 'count', (data.count ?? 0) + 1)}>
+				Clicked {data.count ?? 0} times
+			</button>
 			<input
 				type="text"
 				placeholder="Type a note"
-				value={block.data.note ?? ''}
-				oninput={(event) => set(block, 'note', event.currentTarget.value)}
+				value={data.note ?? ''}
+				oninput={(event) => patch(editor, block, 'note', event.currentTarget.value)}
 			/>
 			<div
 				class="demo-widget-custom"
 				role="button"
 				tabindex="0"
 				data-edytor-control
-				onclick={() => set(block, 'taps', (block.data.taps ?? 0) + 1)}
+				onclick={() => patch(editor, block, 'taps', (data.taps ?? 0) + 1)}
 				onkeydown={(event) => {
 					if (event.key === 'Enter' || event.key === ' ') {
 						event.preventDefault();
-						set(block, 'taps', (block.data.taps ?? 0) + 1);
+						patch(editor, block, 'taps', (data.taps ?? 0) + 1);
 					}
 				}}
 			>
-				Custom element: {block.data.taps ?? 0} taps
+				Custom element: {data.taps ?? 0} taps
 			</div>
 		</div>
-		<div class="demo-widget-hint">Press the empty area of this card to select the block.</div>
+		<div class="demo-widget-hint">
+			Custom Svelte 5 snippet island with live controls and editable caption.
+		</div>
 	</div>
 	<div class="demo-widget-caption">{@render content()}</div>
 {/snippet}
@@ -68,9 +74,6 @@
 		border: 1px solid rgba(55, 53, 47, 0.16);
 		border-radius: 6px;
 		background: rgba(55, 53, 47, 0.03);
-	}
-	:global([data-demo-widget][data-selected='true']) {
-		box-shadow: 0 0 0 2px rgba(35, 131, 226, 0.5);
 	}
 	:global(.demo-widget-title) {
 		font-weight: 600;

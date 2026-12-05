@@ -41,12 +41,24 @@ export const tocEntries = (doc: DocView): TocEntry[] => {
 /** Headless Table of Contents controller that reacts only when heading entries change. */
 export const createTocController = (editor: Editor): TocController => {
 	let current: TocEntry[] = tocEntries(editor.doc);
+	let currentIds = new Set<BlockId>(current.map((e) => e.id));
 	const listeners = new Set<(entries: readonly TocEntry[]) => void>();
 
-	const offChange = editor.onChange(() => {
+	const offChange = editor.onChange((change) => {
+		if (change.orderChanged.size === 0 && change.removed.size === 0) {
+			let touchesHeading = false;
+			for (const id of change.dirty) {
+				if (currentIds.has(id) || editor.doc.block(id)?.type === 'heading') {
+					touchesHeading = true;
+					break;
+				}
+			}
+			if (!touchesHeading) return;
+		}
 		const next = tocEntries(editor.doc);
 		if (sameEntries(current, next)) return;
 		current = next;
+		currentIds = new Set(current.map((e) => e.id));
 		for (const fn of listeners) fn(current);
 	});
 

@@ -247,6 +247,21 @@ export const setTableColumnWidths = (
 		return true;
 	});
 
+const atCellEdgeLine = (ev: KeyboardEvent | undefined, cellId: BlockId, top: boolean): boolean => {
+	const host = (ev?.target instanceof HTMLElement ? ev.target : null)?.closest?.(
+		'[data-edytor]'
+	) as HTMLElement | null;
+	const cellEl = host?.querySelector(
+		`[data-edytor-block="${cellId.replace(/"/g, '\\"')}"] [data-edytor-content]`
+	) as HTMLElement | null;
+	const dom = cellEl?.ownerDocument.getSelection();
+	if (!cellEl || !dom || !dom.rangeCount) return true;
+	const cr = dom.getRangeAt(0).getBoundingClientRect();
+	const br = cellEl.getBoundingClientRect();
+	const lh = cr.height || 18;
+	return !(br.height > lh * 1.6 && (top ? cr.top - br.top : br.bottom - cr.bottom) > lh * 0.9);
+};
+
 /** Table plugin: registers `table`, `tableRow`, and `tableCell` blocks plus Tab / Shift+Tab / Arrow navigation and column resizing. */
 export const tablePlugin = (): Plugin => () => ({
 	blocks: {
@@ -298,36 +313,25 @@ export const tablePlugin = (): Plugin => () => ({
 					return widths;
 				};
 
+				const setCellW = (el: HTMLElement, v: string) => {
+					if (el.style.width !== v) el.style.width = v;
+					if (el.style.minWidth !== v) el.style.minWidth = v;
+					if (el.style.maxWidth !== v) el.style.maxWidth = v;
+				};
+
 				const applyWidthsToDom = (widths: number[] | null) => {
 					const rows = [...childrenSlot.children].filter(
 						(c): c is HTMLElement =>
 							c instanceof HTMLElement && c.getAttribute('data-edytor-type') === 'tableRow'
 					);
-					if (!widths) {
-						childrenSlot.style.removeProperty('width');
-						for (const row of rows) {
-							const cells = row.querySelectorAll<HTMLElement>(
-								':scope > [data-edytor-children] > [data-edytor-type="tableCell"]'
-							);
-							for (const cell of cells) {
-								cell.style.removeProperty('width');
-								cell.style.removeProperty('min-width');
-								cell.style.removeProperty('max-width');
-							}
-						}
-						return;
-					}
-					const total = widths.reduce((a, b) => a + b, 0);
-					childrenSlot.style.width = `${total}px`;
+					const totalPx = widths ? `${widths.reduce((a, b) => a + b, 0)}px` : '';
+					if (childrenSlot.style.width !== totalPx) childrenSlot.style.width = totalPx;
 					for (const row of rows) {
 						const cells = row.querySelectorAll<HTMLElement>(
 							':scope > [data-edytor-children] > [data-edytor-type="tableCell"]'
 						);
 						for (let i = 0; i < cells.length; i++) {
-							const w = widths[i] ?? 120;
-							cells[i]!.style.width = `${w}px`;
-							cells[i]!.style.minWidth = `${w}px`;
-							cells[i]!.style.maxWidth = `${w}px`;
+							setCellW(cells[i]!, widths ? `${widths[i] ?? 120}px` : '');
 						}
 					}
 				};
@@ -439,15 +443,25 @@ export const tablePlugin = (): Plugin => () => ({
 				const ro =
 					typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncHandles()) : null;
 				ro?.observe(scrollWrap);
-				const offSub = ed.subscribe(() => syncHandles());
+				ro?.observe(childrenSlot);
+
+				const offChange = ed.onChange((c) => {
+					if (
+						c.orderChanged.size &&
+						(c.orderChanged.has(block.id) ||
+							ed.doc.children(block.id).some((r) => c.orderChanged.has(r)))
+					) {
+						syncHandles();
+					}
+				});
 				queueMicrotask(syncHandles);
 
 				return {
-					update: () => syncHandles(),
+					update: syncHandles,
 					destroy: () => {
 						for (const fn of handleCleanups.splice(0)) fn();
 						ro?.disconnect();
-						offSub();
+						offChange();
 					}
 				};
 			}
@@ -507,21 +521,8 @@ export const tablePlugin = (): Plugin => () => ({
 			const ctx = findActiveCellContext(ed);
 			const sel = ed.selection;
 			if (!ctx || sel?.kind !== 'range' || !isCollapsed(sel)) return false;
-			const text = ed.doc.textOf(ctx.cellId);
-			// Only leave cell upward if caret is on the first hard & visual line of the cell.
-			if (text.lastIndexOf('\n', sel.anchor.offset - 1) >= 0) return false;
-			const targetEl = ev?.target instanceof HTMLElement ? ev.target : null;
-			const host = targetEl?.closest?.('[data-edytor]') as HTMLElement | null;
-			const cellEl = host?.querySelector(
-				`[data-edytor-block="${ctx.cellId.replace(/"/g, '\\"')}"] [data-edytor-content]`
-			) as HTMLElement | null;
-			const dom = cellEl?.ownerDocument.getSelection();
-			if (cellEl && dom && dom.rangeCount > 0) {
-				const cr = dom.getRangeAt(0).getBoundingClientRect();
-				const br = cellEl.getBoundingClientRect();
-				const lh = cr.height || 18;
-				if (br.height > lh * 1.6 && cr.top - br.top > lh * 0.9) return false;
-			}
+			if (ed.doc.textOf(ctx.cellId).lastIndexOf('\n', sel.anchor.offset - 1) >= 0) return false;
+			if (!atCellEdgeLine(ev, ctx.cellId, true)) return false;
 			if (ctx.rowIndex > 0) {
 				const prevRow = ctx.rows[ctx.rowIndex - 1]!;
 				const prevCells = ed.doc.children(prevRow);
@@ -550,21 +551,8 @@ export const tablePlugin = (): Plugin => () => ({
 			const ctx = findActiveCellContext(ed);
 			const sel = ed.selection;
 			if (!ctx || sel?.kind !== 'range' || !isCollapsed(sel)) return false;
-			const text = ed.doc.textOf(ctx.cellId);
-			// Only leave cell downward if caret is on the last hard & visual line of the cell.
-			if (text.indexOf('\n', sel.anchor.offset) >= 0) return false;
-			const targetEl = ev?.target instanceof HTMLElement ? ev.target : null;
-			const host = targetEl?.closest?.('[data-edytor]') as HTMLElement | null;
-			const cellEl = host?.querySelector(
-				`[data-edytor-block="${ctx.cellId.replace(/"/g, '\\"')}"] [data-edytor-content]`
-			) as HTMLElement | null;
-			const dom = cellEl?.ownerDocument.getSelection();
-			if (cellEl && dom && dom.rangeCount > 0) {
-				const cr = dom.getRangeAt(0).getBoundingClientRect();
-				const br = cellEl.getBoundingClientRect();
-				const lh = cr.height || 18;
-				if (br.height > lh * 1.6 && br.bottom - cr.bottom > lh * 0.9) return false;
-			}
+			if (ed.doc.textOf(ctx.cellId).indexOf('\n', sel.anchor.offset) >= 0) return false;
+			if (!atCellEdgeLine(ev, ctx.cellId, false)) return false;
 			if (ctx.rowIndex + 1 < ctx.rows.length) {
 				const nextRow = ctx.rows[ctx.rowIndex + 1]!;
 				const nextCells = ed.doc.children(nextRow);

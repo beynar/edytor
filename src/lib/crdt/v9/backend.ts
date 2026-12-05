@@ -369,8 +369,18 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 
 	if (options.initial) seed(options.initial);
 
-	const childrenOf = (parent: BlockId | null): readonly BlockId[] =>
-		(runsView.view().kids.get(parent) ?? []).map((k) => k.id);
+	const childrenCache = new WeakMap<readonly { readonly id: BlockId }[], readonly BlockId[]>();
+	const EMPTY_IDS: readonly BlockId[] = [];
+	const childrenOf = (parent: BlockId | null): readonly BlockId[] => {
+		const list = runsView.view().kids.get(parent);
+		if (!list || list.length === 0) return EMPTY_IDS;
+		let ids = childrenCache.get(list);
+		if (!ids) {
+			ids = list.map((k) => k.id);
+			childrenCache.set(list, ids);
+		}
+		return ids;
+	};
 
 	const block = (id: BlockId): BlockRecord | undefined => {
 		const v = runsView.view();

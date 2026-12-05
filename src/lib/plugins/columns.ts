@@ -316,19 +316,27 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 				const ro =
 					typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncHandles()) : null;
 				ro?.observe(host);
-				const offSub = ed.subscribe(() => {
-					if (ed.readonly && draggingCleanup) draggingCleanup();
-					syncHandles();
+
+				const offChange = ed.onChange((c) => {
+					if (
+						c.orderChanged.has(block.id) ||
+						(c.dirty.size && ed.doc.children(block.id).some((id) => c.dirty.has(id)))
+					) {
+						syncHandles();
+					}
 				});
 				queueMicrotask(syncHandles);
 
 				return {
-					update: () => syncHandles(),
+					update: () => {
+						if (ed.readonly && draggingCleanup) draggingCleanup();
+						syncHandles();
+					},
 					destroy: () => {
 						draggingCleanup?.();
 						for (const fn of handleCleanups.splice(0)) fn();
 						ro?.disconnect();
-						offSub();
+						offChange();
 					}
 				};
 			}
@@ -360,11 +368,15 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 		) {
 			return;
 		}
-		const touchedColumn =
-			change.removed.size > 0 ||
-			[...change.orderChanged].some(
-				(pid) => pid !== null && editor.doc.block(pid)?.type === 'column'
-			);
+		let touchedColumn = change.removed.size > 0;
+		if (!touchedColumn && change.orderChanged.size > 0) {
+			for (const pid of change.orderChanged) {
+				if (pid !== null && editor.doc.block(pid)?.type === 'column') {
+					touchedColumn = true;
+					break;
+				}
+			}
+		}
 		if (!touchedColumn) return;
 		const layouts = editor.doc.order().filter((id) => editor.doc.block(id)?.type === 'columns');
 		if (!layouts.length) return;

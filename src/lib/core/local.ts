@@ -259,7 +259,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 				if (!prev || prev.children.join() !== cloned.children.join()) orderChanged.add(id);
 			}
 		}
-		orderCache = null;
+		if (orderChanged.size || removed.size) orderCache = null;
 		version++;
 		return { version, local: true, origin: 'history', dirty, orderChanged, removed, dataChanged };
 	};

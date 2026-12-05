@@ -118,22 +118,26 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		}
 	});
 
+	let pendingTxSelection: Selection | undefined = undefined;
+
 	const offBackend = backend.onChange((change) => {
-		if (!change.local && savedRemote) {
+		let nextSel: Selection;
+		if (pendingTxSelection !== undefined) {
+			nextSel = repairSelection(backend, pendingTxSelection);
+			pendingTxSelection = undefined;
+		} else if (!change.local && savedRemote) {
 			const a = savedRemote.a ? backend.resolveAnchor(savedRemote.a) : null;
 			const f = savedRemote.f ? backend.resolveAnchor(savedRemote.f) : null;
 			savedRemote = null;
-			if (a && f) selection = { kind: 'range', anchor: a, focus: f };
-			else selection = repairSelection(backend, selection);
-			for (const fn of selListeners) fn(selection);
+			nextSel =
+				a && f ? { kind: 'range', anchor: a, focus: f } : repairSelection(backend, selection);
 		} else {
-			const repaired = repairSelection(backend, selection);
-			if (!sameSelection(repaired, selection)) {
-				selection = repaired;
-				for (const fn of selListeners) fn(selection);
-			}
+			nextSel = repairSelection(backend, selection);
 		}
+		const selChanged = !sameSelection(nextSel, selection);
+		if (selChanged) selection = nextSel;
 		for (const fn of changeListeners) fn(change);
+		if (selChanged) for (const fn of selListeners) fn(selection);
 		notifyAny();
 	});
 
@@ -168,7 +172,7 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		};
 
 		// Materialize virtual empty paragraph on first write if document is empty
-		if (backend.children(null).length === 0) {
+		if (backend.order().length === 0) {
 			const first = nextId('b');
 			backend.commit(
 				[{ op: 'insert', parent: null, index: 0, blocks: [{ id: first, type: defaultBlockType }] }],
@@ -181,8 +185,18 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		for (const hook of beforeCommitHooks) {
 			if (hook(tx) === false) return undefined;
 		}
-		if (ops.length) backend.commit(ops, tx.origin ?? origin);
-		if (tx.selection !== undefined) setSelection(tx.selection);
+		if (ops.length) {
+			pendingTxSelection = tx.selection;
+			let committed: ChangeReport | null;
+			try {
+				committed = backend.commit(ops, tx.origin ?? origin);
+			} finally {
+				pendingTxSelection = undefined;
+			}
+			if (!committed && tx.selection !== undefined) setSelection(tx.selection);
+		} else if (tx.selection !== undefined) {
+			setSelection(tx.selection);
+		}
 		return res;
 	};
 

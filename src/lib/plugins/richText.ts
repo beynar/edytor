@@ -210,7 +210,8 @@ const TOGGLE_DEF: BlockDef = {
 		sync(block);
 		host.append(btn, contentSlot, childrenSlot, emptyBody);
 
-		const offSub = editor.subscribe(() => {
+		const offChange = editor.onChange((c) => {
+			if (!c.orderChanged.has(block.id)) return;
 			const cur = editor.doc.block(block.id);
 			if (cur) sync(cur);
 		});
@@ -218,7 +219,7 @@ const TOGGLE_DEF: BlockDef = {
 		return {
 			update: sync,
 			destroy: () => {
-				offSub();
+				offChange();
 				btn.removeEventListener('click', onClick);
 			}
 		};

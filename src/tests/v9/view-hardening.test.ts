@@ -526,4 +526,59 @@ describe('v9 browser view hardening', () => {
 		expect(slot.firstChild?.nodeType).toBe(3);
 		expect(slot.textContent).toBe('Bold');
 	});
+
+	test('ArrowRight exits an active mark at its trailing edge (end of block and mid-block) and ArrowLeft exits at leading offset 0', () => {
+		const { editor, host } = mountView({
+			children: [
+				{
+					id: 'p1',
+					type: 'paragraph',
+					runs: [{ text: 'e is ' }, { text: 'editable', marks: { code: true } }]
+				},
+				{ id: 'p2', type: 'paragraph', runs: [{ text: 'next' }] }
+			]
+		});
+
+		// Caret at end of `editable` (offset 13): ArrowRight exits code mark first instead of jumping to p2
+		editor.setSelection(caret('p1', 13));
+		keyDown(host, 'ArrowRight');
+		expect(editor.selection).toEqual(caret('p1', 13, {}));
+
+		// Typing via beforeinput preserves the exited empty marks and inserts plain text outside <code>
+		beforeInput(host, 'insertText', ' plain');
+		expect(editor.doc.block('p1')?.runs).toEqual([
+			{ text: 'e is ' },
+			{ text: 'editable', marks: { code: true } },
+			{ text: ' plain' }
+		]);
+
+		// Second ArrowRight at end of plain text crosses cleanly to p2
+		editor.setSelection(caret('p1', 19));
+		keyDown(host, 'ArrowRight');
+		expect(editor.selection).toEqual(caret('p2', 0));
+
+		// Mid-block trailing edge of `editable` (offset 13 before " plain"): ArrowRight exits code mark
+		editor.setSelection(caret('p1', 13));
+		keyDown(host, 'ArrowRight');
+		expect(editor.selection).toEqual(caret('p1', 13, {}));
+		beforeInput(host, 'insertText', '!');
+		expect(editor.doc.block('p1')?.runs).toEqual([
+			{ text: 'e is ' },
+			{ text: 'editable', marks: { code: true } },
+			{ text: '! plain' }
+		]);
+
+		// ArrowLeft at offset 0 of a leading mark exits to plain text before it
+		const { editor: ed2, host: host2 } = mountView({
+			children: [{ id: 'a', type: 'paragraph', runs: [{ text: 'code', marks: { code: true } }] }]
+		});
+		ed2.setSelection(caret('a', 0));
+		keyDown(host2, 'ArrowLeft');
+		expect(ed2.selection).toEqual(caret('a', 0, {}));
+		beforeInput(host2, 'insertText', 'pre ');
+		expect(ed2.doc.block('a')?.runs).toEqual([
+			{ text: 'pre ' },
+			{ text: 'code', marks: { code: true } }
+		]);
+	});
 });

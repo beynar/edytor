@@ -106,16 +106,23 @@ export const domToPoint = (host: HTMLElement, node: Node | null, offset: number)
 /** Resolve a canonical `Point = { block, offset }` to a concrete DOM `(node, offset)`. */
 export const pointToDom = (
 	contentOf: (id: BlockId) => HTMLElement | undefined,
-	point: Point
+	point: Point,
+	preferOutside = false
 ): { node: Node; offset: number } | null => {
 	const content = contentOf(point.block);
 	if (!content) return null;
+	if (preferOutside && point.offset === 0) {
+		return { node: content, offset: 0 };
+	}
 	let hit: { node: Node; offset: number } | null = null;
 	let lastText: Text | null = null;
+	let totalLen = 0;
 	walkLeaves(content, (leaf, start, len) => {
+		totalLen = start + len;
 		if (leaf.nodeType === 3) {
 			lastText = leaf as Text;
-			if (point.offset <= start + len) {
+			const atEndOfLeaf = point.offset === start + len;
+			if (point.offset < start + len || (atEndOfLeaf && !preferOutside)) {
 				hit = { node: leaf, offset: Math.max(0, point.offset - start) };
 				return true;
 			}
@@ -136,6 +143,9 @@ export const pointToDom = (
 		}
 	});
 	if (hit) return hit;
+	if (preferOutside && point.offset >= totalLen) {
+		return { node: content, offset: content.childNodes.length };
+	}
 	if (lastText) return { node: lastText, offset: (lastText as Text).data.length };
 	return { node: content, offset: 0 };
 };
@@ -201,8 +211,12 @@ export const writeDomSelection = (
 		}
 		return;
 	}
-	const a = pointToDom(contentOf, sel.anchor);
-	const f = pointToDom(contentOf, sel.focus);
+	const collapsedWithMarks =
+		sel.marks !== undefined &&
+		sel.anchor.block === sel.focus.block &&
+		sel.anchor.offset === sel.focus.offset;
+	const a = pointToDom(contentOf, sel.anchor, collapsedWithMarks);
+	const f = collapsedWithMarks ? a : pointToDom(contentOf, sel.focus);
 	if (!a || !f) return;
 	// Avoid redundant DOM selection writes when already identical
 	if (

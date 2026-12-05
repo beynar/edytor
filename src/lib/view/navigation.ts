@@ -5,8 +5,11 @@ import {
 	orderedRange,
 	rangeSelection
 } from '../core/selection.js';
-import type { BlockId, Editor, Point } from '../core/types.js';
+import type { BlockId, Editor, Marks, Point } from '../core/types.js';
 import { BLOCK_ATTR } from './domSelection.js';
+
+const hasExitMark = (a: Marks, b: Marks): boolean =>
+	Object.entries(a).some(([k, v]) => v && b[k] !== v);
 
 const seg =
 	typeof Intl !== 'undefined' && 'Segmenter' in Intl
@@ -174,6 +177,19 @@ export const stepHorizontal = (
 
 	const focus = sel.focus;
 	const text = doc.textOf(focus.block);
+
+	if (!extend && !word) {
+		const cur = sel.marks ?? doc.marksAt(focus);
+		const next =
+			d > 0 && focus.offset < text.length
+				? doc.marksAt({ block: focus.block, offset: focus.offset + 1 })
+				: {};
+		if ((d > 0 || focus.offset === 0) && hasExitMark(cur, next)) {
+			editor.setSelection(caret(focus.block, focus.offset, next));
+			return true;
+		}
+	}
+
 	if (d < 0 ? focus.offset <= 0 : focus.offset >= text.length) {
 		const idx = doc.indexOf(focus.block);
 		return idx >= 0 && crossBlock(editor, ord, idx, d, extend, sel.anchor);

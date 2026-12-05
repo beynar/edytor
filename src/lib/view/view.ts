@@ -1,14 +1,14 @@
 import { pasteDataTransfer, serializeSelection } from '../commands/clipboard.js';
 import { deleteBackward, deleteForward, insertText, splitBlock } from '../commands/text.js';
 import { eventChord } from '../core/editor.js';
-import {
-	caret,
-	isCollapsed,
-	orderedRange,
-	rangeSelection,
-	sameSelection
-} from '../core/selection.js';
-import type { BlockId, Editor } from '../core/types.js';
+import { caret, isCollapsed, orderedRange, rangeSelection, samePoint } from '../core/selection.js';
+import type { BlockId, Editor, Selection } from '../core/types.js';
+
+const sameEndpoints = (a: Selection, b: Selection): boolean =>
+	a?.kind === 'range' &&
+	b?.kind === 'range' &&
+	samePoint(a.anchor, b.anchor) &&
+	samePoint(a.focus, b.focus);
 import {
 	BLOCK_ATTR,
 	readDomSelection,
@@ -79,10 +79,12 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		}
 	};
 
+	const syncSel = (next: Selection, emit = false) => {
+		if (next && !sameEndpoints(next, editor.selection)) editor.setSelection(next, emit);
+	};
+
 	const syncFromDom = () => {
-		if (composing || suppressSelectionChange || syncing) return;
-		const sel = readDomSelection(host);
-		if (sel) editor.setSelection(sel);
+		if (!composing && !suppressSelectionChange && !syncing) syncSel(readDomSelection(host), true);
 	};
 
 	const materializeIfEmpty = (): BlockId | null => {
@@ -189,12 +191,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		const tr = targetRangeToPoints(host, e);
 		const trExpanded =
 			!!tr && (tr.start.block !== tr.end.block || tr.start.offset !== tr.end.offset);
-		if (tr) {
-			editor.setSelection(rangeSelection(tr.start, tr.end), false);
-		} else {
-			const domSel = readDomSelection(host);
-			if (domSel) editor.setSelection(domSel, false);
-		}
+		syncSel(tr ? rangeSelection(tr.start, tr.end) : readDomSelection(host));
 
 		let handled = true;
 		switch (e.inputType) {
@@ -266,10 +263,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (composing || e.isComposing) return;
 		// Sync live browser DOM caret before keymap/editing (native Cmd+Left/Right, Home/End,
 		// or soft-line ArrowUp/Down can move DOM selection before async selectionchange fires).
-		const domSel = readDomSelection(host);
-		if (domSel && !sameSelection(domSel, editor.selection)) {
-			editor.setSelection(domSel, false);
-		}
+		syncSel(readDomSelection(host));
 		const chord = eventChord(e);
 		const handlers = editor.keymap.get(chord);
 		if (handlers) {

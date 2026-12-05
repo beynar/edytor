@@ -2618,7 +2618,7 @@ declare const point: (block: BlockId, offset: number) => Point;
 
 ```ts
 // view/domSelection.d.ts
-declare const pointToDom: (contentOf: (id: BlockId) => HTMLElement | undefined, point: Point) => {
+declare const pointToDom: (contentOf: (id: BlockId) => HTMLElement | undefined, point: Point, preferOutside?: boolean) => {
     node: Node;
     offset: number;
 } | null;

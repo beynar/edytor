@@ -2381,7 +2381,7 @@ export type Point = {
 Resolve a canonical `Point = { block, offset }` to a concrete DOM `(node, offset)`.
 
 ```ts
-declare const pointToDom: (contentOf: (id: BlockId) => HTMLElement | undefined, point: Point) => {
+declare const pointToDom: (contentOf: (id: BlockId) => HTMLElement | undefined, point: Point, preferOutside?: boolean) => {
     node: Node;
     offset: number;
 } | null;

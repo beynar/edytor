@@ -1,0 +1,187 @@
+import { nextId } from '../core/local.js';
+import { caret } from '../core/selection.js';
+import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
+
+type CellSpec = BlockSpec & { readonly id: BlockId };
+type RowSpec = BlockSpec & { readonly id: BlockId; readonly children: readonly CellSpec[] };
+
+const makeCellSpec = (): CellSpec => ({ id: nextId('b'), type: 'tableCell' });
+
+const makeRowSpec = (cols: number): RowSpec => ({
+	id: nextId('b'),
+	type: 'tableRow',
+	children: Array.from({ length: Math.max(1, cols) }, makeCellSpec)
+});
+
+const insertionPosition = (editor: Editor, tx: Tx): { parent: BlockId | null; index: number } => {
+	const sel = editor.selection;
+	if (sel?.kind === 'range') {
+		const pos = tx.doc.positionOf(sel.anchor.block);
+		if (pos) return { parent: pos.parent, index: pos.index + 1 };
+	} else if (sel?.kind === 'blocks' && sel.ids.length) {
+		const pos = tx.doc.positionOf(sel.ids[sel.ids.length - 1]!);
+		if (pos) return { parent: pos.parent, index: pos.index + 1 };
+	}
+	return { parent: null, index: tx.doc.children(null).length };
+};
+
+const findActiveCellContext = (
+	editor: Editor
+): { tableId: BlockId; cellId: BlockId; cells: BlockId[]; index: number } | null => {
+	const sel = editor.selection;
+	if (sel?.kind !== 'range') return null;
+
+	let cur: BlockId | null = sel.anchor.block;
+	let cellId: BlockId | null = null;
+	while (cur !== null) {
+		const b = editor.doc.block(cur);
+		if (b?.type === 'tableCell') {
+			cellId = cur;
+			break;
+		}
+		cur = editor.doc.parentOf(cur);
+	}
+	if (!cellId) return null;
+
+	const rowId = editor.doc.parentOf(cellId);
+	if (!rowId || editor.doc.block(rowId)?.type !== 'tableRow') return null;
+	const tableId = editor.doc.parentOf(rowId);
+	if (!tableId || editor.doc.block(tableId)?.type !== 'table') return null;
+
+	const cells: BlockId[] = [];
+	for (const rId of editor.doc.children(tableId)) {
+		cells.push(...editor.doc.children(rId));
+	}
+	const index = cells.indexOf(cellId);
+	return index >= 0 ? { tableId, cellId, cells, index } : null;
+};
+
+/** Insert a `rows × cols` table after the current selection and place the caret in the first cell. */
+export const insertTable = (editor: Editor, rows = 3, cols = 3): BlockId | undefined =>
+	editor.transact((tx) => {
+		const rowSpecs = Array.from({ length: Math.max(1, rows) }, () => makeRowSpec(cols));
+		const tableId = nextId('b');
+		const { parent, index } = insertionPosition(editor, tx);
+		tx.insert(parent, index, [{ id: tableId, type: 'table', children: rowSpecs }]);
+		const firstCell = rowSpecs[0]?.children[0]?.id;
+		if (firstCell) tx.select(caret(firstCell, 0));
+		return tableId;
+	});
+
+/** Insert a new row matching the table's column count at `index` (defaults to the end). */
+export const addTableRow = (
+	editor: Editor,
+	tableId: BlockId,
+	index?: number
+): BlockId | undefined =>
+	editor.transact((tx) => {
+		if (tx.doc.block(tableId)?.type !== 'table') return undefined;
+		const rows = tx.doc.children(tableId);
+		const cols = Math.max(1, rows.length ? tx.doc.children(rows[0]!).length : 1);
+		const at = index === undefined ? rows.length : Math.max(0, Math.min(index, rows.length));
+		const rowSpec = makeRowSpec(cols);
+		tx.insert(tableId, at, [rowSpec]);
+		const firstCell = rowSpec.children[0]?.id;
+		if (firstCell) tx.select(caret(firstCell, 0));
+		return rowSpec.id;
+	});
+
+/** Insert a new column across every row of `tableId` at `index` (defaults to the end). */
+export const addTableColumn = (
+	editor: Editor,
+	tableId: BlockId,
+	index?: number
+): readonly BlockId[] =>
+	editor.transact((tx) => {
+		if (tx.doc.block(tableId)?.type !== 'table') return [];
+		const rows = tx.doc.children(tableId);
+		if (!rows.length) return [];
+		const created: BlockId[] = [];
+		for (const rowId of rows) {
+			const cells = tx.doc.children(rowId);
+			const at = index === undefined ? cells.length : Math.max(0, Math.min(index, cells.length));
+			const cell = makeCellSpec();
+			tx.insert(rowId, at, [cell]);
+			created.push(cell.id);
+		}
+		return created;
+	}) ?? [];
+
+/** Delete a table row (or the whole table if it is the last remaining row). */
+export const deleteTableRow = (editor: Editor, rowId: BlockId): boolean =>
+	!!editor.transact((tx) => {
+		const row = tx.doc.block(rowId);
+		if (!row || row.type !== 'tableRow') return false;
+		const tableId = row.parent;
+		if (tableId && tx.doc.block(tableId)?.type === 'table') {
+			const rows = tx.doc.children(tableId);
+			if (rows.length <= 1) {
+				tx.remove([tableId], false);
+				return true;
+			}
+			const rowIdx = rows.indexOf(rowId);
+			const fallbackRow = rows[rowIdx + 1] ?? rows[rowIdx - 1];
+			tx.remove([rowId], false);
+			const sel = editor.selection;
+			if (sel?.kind === 'range' && tx.doc.parentOf(sel.anchor.block) === rowId && fallbackRow) {
+				const fallbackCell = tx.doc.children(fallbackRow)[0];
+				if (fallbackCell) tx.select(caret(fallbackCell, 0));
+			}
+			return true;
+		}
+		tx.remove([rowId], false);
+		return true;
+	});
+
+/** Delete column `colIndex` from every row of `tableId` (or remove the table if it is the last column). */
+export const deleteTableColumn = (editor: Editor, tableId: BlockId, colIndex: number): boolean =>
+	!!editor.transact((tx) => {
+		if (tx.doc.block(tableId)?.type !== 'table' || colIndex < 0) return false;
+		const rows = tx.doc.children(tableId);
+		if (!rows.length) return false;
+
+		const maxCols = Math.max(...rows.map((r) => tx.doc.children(r).length));
+		if (colIndex >= maxCols) return false;
+		if (maxCols <= 1) {
+			tx.remove([tableId], false);
+			return true;
+		}
+
+		const toRemove: BlockId[] = [];
+		for (const rowId of rows) {
+			const cell = tx.doc.children(rowId)[colIndex];
+			if (cell) toRemove.push(cell);
+		}
+		if (!toRemove.length) return false;
+		tx.remove(toRemove, false);
+		return true;
+	});
+
+/** Table plugin: registers `table`, `tableRow`, and `tableCell` blocks plus Tab / Shift+Tab navigation. */
+export const tablePlugin = (): Plugin => () => ({
+	blocks: {
+		table: { tag: 'table', role: { container: true }, defaultChild: 'tableRow' },
+		tableRow: { tag: 'tr', role: { container: true }, defaultChild: 'tableCell' },
+		tableCell: { tag: 'td', role: { island: true } }
+	},
+	keymap: {
+		tab: (ed) => {
+			const ctx = findActiveCellContext(ed);
+			if (!ctx) return false;
+			if (ctx.index + 1 < ctx.cells.length) {
+				ed.setSelection(caret(ctx.cells[ctx.index + 1]!, 0));
+			} else {
+				addTableRow(ed, ctx.tableId);
+			}
+			return true;
+		},
+		'shift+tab': (ed) => {
+			const ctx = findActiveCellContext(ed);
+			if (!ctx) return false;
+			if (ctx.index > 0) {
+				ed.setSelection(caret(ctx.cells[ctx.index - 1]!, 0));
+			}
+			return true;
+		}
+	}
+});

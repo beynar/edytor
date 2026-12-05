@@ -1,0 +1,256 @@
+export type BlockId = string;
+export type Marks = Record<string, unknown>;
+
+/** A single canonical address inside the document. Inline atoms occupy length 1 ('\uFFFC'). */
+export type Point = {
+	readonly block: BlockId;
+	readonly offset: number;
+};
+
+/** One unified selection shape: collapsed/expanded range, multi-block selection, or none. */
+export type Selection =
+	| {
+			readonly kind: 'range';
+			readonly anchor: Point;
+			readonly focus: Point;
+			readonly marks?: Marks;
+	  }
+	| { readonly kind: 'blocks'; readonly ids: readonly BlockId[] }
+	| null;
+
+export type TextRun = { readonly text: string; readonly marks?: Marks };
+export type AtomRun = {
+	readonly atom: true;
+	readonly id: string;
+	readonly type: string;
+	readonly data?: Record<string, unknown>;
+};
+export type ContentRun = TextRun | AtomRun;
+
+export type BlockRecord = {
+	readonly id: BlockId;
+	readonly type: string;
+	readonly parent: BlockId | null;
+	readonly data: Record<string, unknown>;
+	readonly runs: readonly ContentRun[];
+};
+
+export type BlockSpec = {
+	readonly id?: BlockId;
+	readonly type: string;
+	readonly data?: Record<string, unknown>;
+	readonly runs?: readonly ContentRun[];
+	readonly children?: readonly BlockSpec[];
+};
+
+export type AtomSpec = {
+	readonly id?: string;
+	readonly type: string;
+	readonly data?: Record<string, unknown>;
+};
+
+export type JsonDoc = {
+	readonly data?: Record<string, unknown>;
+	readonly children: readonly BlockSpec[];
+};
+
+/** The 8 atomic primitives understood by both the local backend and the Yjs v14 streams CRDT. */
+export type Op =
+	| {
+			readonly op: 'splice';
+			readonly block: BlockId;
+			readonly offset: number;
+			readonly del: number;
+			readonly ins?: string | AtomSpec;
+			readonly marks?: Marks;
+	  }
+	| {
+			readonly op: 'format';
+			readonly block: BlockId;
+			readonly offset: number;
+			readonly len: number;
+			readonly marks: Marks;
+	  }
+	| {
+			readonly op: 'insert';
+			readonly parent: BlockId | null;
+			readonly index: number;
+			readonly blocks: readonly BlockSpec[];
+	  }
+	| {
+			readonly op: 'remove';
+			readonly ids: readonly BlockId[];
+			readonly promote?: boolean;
+	  }
+	| {
+			readonly op: 'move';
+			readonly ids: readonly BlockId[];
+			readonly parent: BlockId | null;
+			readonly index: number;
+	  }
+	| {
+			readonly op: 'patch';
+			readonly target: BlockId | null;
+			readonly type?: string;
+			readonly data?: Record<string, unknown>;
+	  }
+	| {
+			readonly op: 'split';
+			readonly block: BlockId;
+			readonly offset: number;
+			readonly newId: BlockId;
+			readonly type?: string;
+	  }
+	| {
+			readonly op: 'merge';
+			readonly from: BlockId;
+			readonly into: BlockId;
+	  };
+
+export type ChangeReport = {
+	readonly version: number;
+	readonly local: boolean;
+	readonly origin: unknown;
+	readonly dirty: ReadonlySet<BlockId>;
+	readonly orderChanged: ReadonlySet<BlockId | null>;
+	readonly removed: ReadonlySet<BlockId>;
+	readonly dataChanged: boolean;
+};
+
+/** Read-only query surface over any document backend (local or CRDT). */
+export interface DocView {
+	readonly version: number;
+	docData(): Record<string, unknown>;
+	children(parent: BlockId | null): readonly BlockId[];
+	block(id: BlockId): BlockRecord | undefined;
+	order(): readonly BlockId[];
+	indexOf(id: BlockId): number;
+	parentOf(id: BlockId): BlockId | null;
+	positionOf(id: BlockId): { parent: BlockId | null; index: number } | undefined;
+	lengthOf(id: BlockId): number;
+	textOf(id: BlockId): string;
+	marksAt(point: Point): Marks;
+	toJSON(): JsonDoc;
+}
+
+export type Anchor = unknown;
+
+/** Pluggable backend: tiny local store or Edytor's Yjs v14 streams CRDT. */
+export interface DocBackend extends DocView {
+	readonly isCrdt?: boolean;
+	commit(ops: readonly Op[], origin?: unknown): ChangeReport | null;
+	seed(doc: JsonDoc): void;
+	canUndo(): boolean;
+	canRedo(): boolean;
+	undo(): ChangeReport | null;
+	redo(): ChangeReport | null;
+	stopCapturing(): void;
+	anchorAt(point: Point): Anchor | null;
+	resolveAnchor(anchor: Anchor): Point | null;
+	onChange(fn: (change: ChangeReport) => void): () => void;
+	onBeforeRemote?(fn: () => void): () => void;
+	destroy(): void;
+}
+
+/** Transaction builder passed to editor.transact(tx => ...). */
+export interface Tx {
+	readonly doc: DocView;
+	readonly ops: Op[];
+	selection: Selection | undefined;
+	origin?: unknown;
+	push(op: Op): void;
+	splice(block: BlockId, offset: number, del: number, ins?: string | AtomSpec, marks?: Marks): void;
+	format(block: BlockId, offset: number, len: number, marks: Marks): void;
+	insert(parent: BlockId | null, index: number, blocks: readonly BlockSpec[]): readonly BlockId[];
+	remove(ids: readonly BlockId[], promote?: boolean): void;
+	move(ids: readonly BlockId[], parent: BlockId | null, index: number): void;
+	patch(target: BlockId | null, change: { type?: string; data?: Record<string, unknown> }): void;
+	split(block: BlockId, offset: number, type?: string, newId?: BlockId): BlockId;
+	merge(from: BlockId, into: BlockId): void;
+	select(sel: Selection): void;
+}
+
+export type DomDescriptor = {
+	tag: string;
+	class?: string;
+	attrs?: Record<string, string | null | undefined>;
+	style?: string;
+};
+
+/** Option 2A mark definition: fast DOM descriptor by default, or Svelte/framework island mount on demand. */
+export type MarkDef = {
+	tag?: string;
+	class?: string;
+	attrs?: (value: unknown) => Record<string, string | null | undefined>;
+	/** Optional framework island mount: receives the host element, mark value, and live imperative text slot. */
+	mount?: (host: HTMLElement, props: { value: unknown; slot: HTMLElement }) => (() => void) | void;
+};
+
+export type BlockRole = {
+	void?: boolean;
+	island?: boolean;
+	container?: boolean;
+};
+
+/** Block definition: fast DOM tag by default, or framework island mount on demand. */
+export type BlockDef = {
+	tag?: string;
+	class?: string;
+	attrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
+	role?: BlockRole;
+	defaultChild?: string;
+	/** Optional framework island mount: receives host, block record, editor, and imperative content/children slots. */
+	mount?: (
+		host: HTMLElement,
+		props: {
+			block: BlockRecord;
+			editor: Editor;
+			contentSlot: HTMLElement;
+			childrenSlot: HTMLElement;
+		}
+	) => { update?: (block: BlockRecord) => void; destroy?: () => void } | (() => void) | void;
+};
+
+export type AtomDef = {
+	tag?: string;
+	class?: string;
+	mount?: (
+		host: HTMLElement,
+		props: { atom: AtomRun; blockId: BlockId; editor: Editor }
+	) => { update?: (atom: AtomRun) => void; destroy?: () => void } | (() => void) | void;
+};
+
+export type KeyHandler = (editor: Editor, event: KeyboardEvent) => boolean | void;
+
+export type Plugin = (editor: Editor) => {
+	blocks?: Record<string, BlockDef>;
+	marks?: Record<string, MarkDef>;
+	atoms?: Record<string, AtomDef>;
+	keymap?: Record<string, KeyHandler>;
+	onBeforeCommit?: (tx: Tx) => boolean | void;
+	onChange?: (change: ChangeReport) => void;
+	onDestroy?: () => void;
+} | void;
+
+export interface Editor {
+	readonly doc: DocView;
+	readonly backend: DocBackend;
+	readonly blocks: Map<string, BlockDef>;
+	readonly marks: Map<string, MarkDef>;
+	readonly atoms: Map<string, AtomDef>;
+	readonly keymap: Map<string, KeyHandler[]>;
+	readonly defaultBlockType: string;
+	readonly placeholder: string;
+	readonly: boolean;
+	readonly selection: Selection;
+	readonly version: number;
+	setSelection(sel: Selection, emit?: boolean): void;
+	transact<R = void>(fn: (tx: Tx) => R, origin?: unknown): R | undefined;
+	undo(): boolean;
+	redo(): boolean;
+	onChange(fn: (change: ChangeReport) => void): () => void;
+	onSelection(fn: (sel: Selection) => void): () => void;
+	subscribe(fn: () => void): () => void;
+	roleOf(type: string): BlockRole | undefined;
+	destroy(): void;
+}

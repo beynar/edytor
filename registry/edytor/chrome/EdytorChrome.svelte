@@ -317,7 +317,11 @@
 			const blockEl = root.querySelector(`[data-edytor-block="${safeId}"]`) as HTMLElement | null;
 			if (!blockEl) return null;
 			const r = blockEl.getBoundingClientRect();
-			const content = blockEl.querySelector(':scope > [data-edytor-content]') as HTMLElement | null;
+			const bType = blockEl.getAttribute('data-edytor-type');
+			const content =
+				bType !== 'code' && bType !== 'image' && bType !== 'equation' && bType !== 'table'
+					? (blockEl.querySelector(':scope > [data-edytor-content]') as HTMLElement | null)
+					: null;
 			const cr = content ? (content.getClientRects()[0] ?? content.getBoundingClientRect()) : null;
 			const centerY =
 				cr && cr.height > 0

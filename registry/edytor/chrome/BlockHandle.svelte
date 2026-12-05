@@ -100,10 +100,13 @@
 		onOpenMenu?.(id, event.currentTarget as HTMLElement);
 	};
 	const firstRowCenter = (el: HTMLElement): number => {
-		const content = el.querySelector(':scope > [data-edytor-content]') as HTMLElement | null;
-		if (content) {
-			const r = content.getClientRects()[0] ?? content.getBoundingClientRect();
-			if (r && r.height > 0) return r.top + Math.min(r.height, 44) / 2;
+		const type = el.getAttribute('data-edytor-type');
+		if (type !== 'code' && type !== 'image' && type !== 'equation' && type !== 'table') {
+			const content = el.querySelector(':scope > [data-edytor-content]') as HTMLElement | null;
+			if (content) {
+				const r = content.getClientRects()[0] ?? content.getBoundingClientRect();
+				if (r && r.height > 0) return r.top + Math.min(r.height, 44) / 2;
+			}
 		}
 		const r = el.getBoundingClientRect();
 		return r.top + Math.min(r.height, 28) / 2;

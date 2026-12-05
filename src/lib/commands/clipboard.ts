@@ -145,6 +145,35 @@ export const pasteDataTransfer = (editor: Editor, dt: DataTransfer): boolean => 
 	if (!lines.length) return false;
 	return !!editor.transact((tx) => {
 		const at = deleteSelectionInTx(editor, tx) ?? { block: tx.doc.order()[0]!, offset: 0 };
+		const blk = tx.doc.block(at.block);
+		const role = blk ? editor.roleOf(blk.type) : undefined;
+		const isCode = blk?.type === 'code';
+
+		// Islands (tableCell, code) and void captions never split or insert sibling blocks on paste:
+		// join all pasted lines with '\n' inside the single block instead.
+		if (role?.island || role?.void) {
+			let off = at.offset;
+			for (let i = 0; i < lines.length; i++) {
+				if (i > 0) {
+					tx.splice(at.block, off, 0, '\n');
+					off += 1;
+				}
+				for (const r of lines[i]!.runs ?? []) {
+					if ('atom' in r) {
+						if (!isCode) {
+							tx.splice(at.block, off, 0, { id: r.id, type: r.type, data: r.data });
+							off += 1;
+						}
+					} else {
+						tx.splice(at.block, off, 0, r.text, isCode ? undefined : r.marks);
+						off += r.text.length;
+					}
+				}
+			}
+			tx.select(caret(at.block, off));
+			return true;
+		}
+
 		const first = lines[0]!;
 		let off = at.offset;
 		for (const r of first.runs ?? []) {

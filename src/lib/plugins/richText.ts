@@ -265,27 +265,30 @@ const CALLOUT_DEF: BlockDef = {
 	}
 };
 
+const isConvertibleTextBlock = (editor: Editor, id: BlockId): boolean => {
+	const b = editor.doc.block(id);
+	if (!b) return false;
+	const role = editor.roleOf(b.type);
+	return !role?.void && !role?.container && b.type !== 'tableCell';
+};
+
 const setSelectionHeading = (editor: Editor, level: HeadingLevel): boolean => {
-	const ids = selectedBlockIds(editor);
+	const ids = selectedBlockIds(editor).filter((id) => isConvertibleTextBlock(editor, id));
 	if (!ids.length) return false;
 	return !!editor.transact((tx) => {
 		for (const id of ids) {
-			if (!editor.roleOf(tx.doc.block(id)?.type ?? '')?.void) {
-				tx.patch(id, { type: 'heading', data: { level } });
-			}
+			tx.patch(id, { type: 'heading', data: { level } });
 		}
 		return true;
 	});
 };
 
 const setSelectionParagraph = (editor: Editor): boolean => {
-	const ids = selectedBlockIds(editor);
+	const ids = selectedBlockIds(editor).filter((id) => isConvertibleTextBlock(editor, id));
 	if (!ids.length) return false;
 	return !!editor.transact((tx) => {
 		for (const id of ids) {
-			if (!editor.roleOf(tx.doc.block(id)?.type ?? '')?.void) {
-				tx.patch(id, { type: 'paragraph', data: { level: undefined } });
-			}
+			tx.patch(id, { type: 'paragraph', data: { level: undefined } });
 		}
 		return true;
 	});

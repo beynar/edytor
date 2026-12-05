@@ -16,11 +16,29 @@ const makeRowSpec = (cols: number): RowSpec => ({
 
 const insertionPosition = (editor: Editor, tx: Tx): { parent: BlockId | null; index: number } => {
 	const sel = editor.selection;
-	if (sel?.kind === 'range') {
-		const pos = tx.doc.positionOf(sel.anchor.block);
-		if (pos) return { parent: pos.parent, index: pos.index + 1 };
-	} else if (sel?.kind === 'blocks' && sel.ids.length) {
-		const pos = tx.doc.positionOf(sel.ids[sel.ids.length - 1]!);
+	let anchorId: BlockId | null =
+		sel?.kind === 'range'
+			? sel.anchor.block
+			: sel?.kind === 'blocks' && sel.ids.length
+				? sel.ids[sel.ids.length - 1]!
+				: null;
+	// Never insert a table inside a tableCell / tableRow / island: climb out to the enclosing flow slot.
+	while (anchorId) {
+		const b = tx.doc.block(anchorId);
+		const p = tx.doc.parentOf(anchorId);
+		const pb = p ? tx.doc.block(p) : undefined;
+		if (
+			b?.type === 'tableCell' ||
+			b?.type === 'tableRow' ||
+			(pb && (editor.roleOf(pb.type)?.island || editor.roleOf(pb.type)?.table))
+		) {
+			anchorId = p;
+			continue;
+		}
+		break;
+	}
+	if (anchorId) {
+		const pos = tx.doc.positionOf(anchorId);
 		if (pos) return { parent: pos.parent, index: pos.index + 1 };
 	}
 	return { parent: null, index: tx.doc.children(null).length };
@@ -175,7 +193,7 @@ export const tablePlugin = (): Plugin => () => ({
 	blocks: {
 		table: {
 			tag: 'div',
-			role: { container: true },
+			role: { container: true, table: true },
 			defaultChild: 'tableRow',
 			blockAttrs: (b) => ({
 				'data-edytor-table': '',

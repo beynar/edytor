@@ -4,11 +4,32 @@ import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
 
 const insertionPosition = (editor: Editor, tx: Tx): { parent: BlockId | null; index: number } => {
 	const sel = editor.selection;
-	if (sel?.kind === 'range') {
-		const pos = tx.doc.positionOf(sel.anchor.block);
-		if (pos) return { parent: pos.parent, index: pos.index + 1 };
-	} else if (sel?.kind === 'blocks' && sel.ids.length) {
-		const pos = tx.doc.positionOf(sel.ids[sel.ids.length - 1]!);
+	let anchorId: BlockId | null =
+		sel?.kind === 'range'
+			? sel.anchor.block
+			: sel?.kind === 'blocks' && sel.ids.length
+				? sel.ids[sel.ids.length - 1]!
+				: null;
+	// Never nest columns inside a column, table, or island: climb out to the nearest legal parent.
+	while (anchorId) {
+		const p = tx.doc.parentOf(anchorId);
+		const pb = p ? tx.doc.block(p) : undefined;
+		if (
+			pb &&
+			(pb.type === 'column' ||
+				pb.type === 'columns' ||
+				pb.type === 'tableRow' ||
+				pb.type === 'table' ||
+				editor.roleOf(pb.type)?.island ||
+				editor.roleOf(pb.type)?.layout)
+		) {
+			anchorId = p;
+			continue;
+		}
+		break;
+	}
+	if (anchorId) {
+		const pos = tx.doc.positionOf(anchorId);
 		if (pos) return { parent: pos.parent, index: pos.index + 1 };
 	}
 	return { parent: null, index: tx.doc.children(null).length };
@@ -89,7 +110,7 @@ export const columnsPlugin = (): Plugin => () => ({
 		columns: {
 			tag: 'div',
 			class: 'v9-columns',
-			role: { container: true },
+			role: { container: true, layout: true },
 			defaultChild: 'column',
 			blockAttrs: (b) => ({
 				class: 'v9-columns',

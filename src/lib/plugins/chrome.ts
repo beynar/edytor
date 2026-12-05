@@ -284,6 +284,9 @@ export const createToolbarController = (
 							})();
 				if (!ids.length) return false;
 				for (const id of ids) {
+					const b = tx.doc.block(id);
+					const role = b ? editor.roleOf(b.type) : undefined;
+					if (!b || role?.void || role?.container || b.type === 'tableCell') continue;
 					tx.patch(id, data ? { type, data } : { type });
 				}
 				return true;
@@ -449,7 +452,8 @@ export const createSlashMenuController = (
 		const blockId = sel.anchor.block;
 		const offset = sel.anchor.offset;
 		const blk = editor.doc.block(blockId);
-		if (!blk || blk.type === 'code') {
+		const blkRole = blk ? editor.roleOf(blk.type) : undefined;
+		if (!blk || blkRole?.island || blkRole?.void || blkRole?.container) {
 			dismissed = null;
 			if (open) {
 				open = false;
@@ -869,11 +873,13 @@ const COLOR_ITEMS: readonly BlockMenuItem[] = [
 
 const buildDefaultBlockMenuItems = (
 	canMoveUp: boolean,
-	canMoveDown: boolean
+	canMoveDown: boolean,
+	canTurnInto = true
 ): readonly BlockMenuItem[] => [
 	{
 		id: 'turnInto',
 		label: englishLabels.blockMenu.turnInto,
+		disabled: !canTurnInto,
 		submenu: 'turnInto',
 		children: TURN_INTO_ITEMS
 	},
@@ -945,10 +951,17 @@ export const createBlockMenuController = (
 
 	const getRootItems = (): readonly BlockMenuItem[] => {
 		if (opts.items) return opts.items;
-		if (!blockId) return buildDefaultBlockMenuItems(false, false);
+		if (!blockId) return buildDefaultBlockMenuItems(false, false, false);
 		const pos = editor.doc.positionOf(blockId);
 		const sibLen = pos ? editor.doc.children(pos.parent).length : 0;
-		return buildDefaultBlockMenuItems(!!pos && pos.index > 0, !!pos && pos.index < sibLen - 1);
+		const blk = editor.doc.block(blockId);
+		const role = blk ? editor.roleOf(blk.type) : undefined;
+		const canTurnInto = !!blk && !role?.container && !role?.void && blk.type !== 'tableCell';
+		return buildDefaultBlockMenuItems(
+			!!pos && pos.index > 0,
+			!!pos && pos.index < sibLen - 1,
+			canTurnInto
+		);
 	};
 
 	const getSubmenuItems = (sub: BlockMenuSubmenuId | null = submenu): readonly BlockMenuItem[] => {
@@ -1014,9 +1027,20 @@ export const createBlockMenuController = (
 	};
 
 	const open = (id: BlockId, trigger?: HTMLElement | null): boolean => {
-		if (editor.readonly || !editor.doc.block(id)) return false;
+		if (editor.readonly) return false;
+		let targetId: BlockId | null = id;
+		while (targetId) {
+			const b = editor.doc.block(targetId);
+			if (!b) return false;
+			if (b.type === 'tableCell' || b.type === 'tableRow') {
+				targetId = editor.doc.parentOf(targetId);
+				continue;
+			}
+			break;
+		}
+		if (!targetId || !editor.doc.block(targetId)) return false;
 		isOpen = true;
-		blockId = id;
+		blockId = targetId;
 		triggerEl = trigger ?? null;
 		submenu = null;
 		submenuIndex = 0;

@@ -190,6 +190,8 @@ export type BlockRole = {
 	void?: boolean;
 	island?: boolean;
 	container?: boolean;
+	layout?: boolean;
+	table?: boolean;
 };
 
 /** Block definition: fast DOM tag by default, or framework island mount on demand. */
@@ -261,5 +263,7 @@ export interface Editor {
 	invalidate(ids?: readonly BlockId[]): void;
 	onInvalidate(fn: (ids: readonly BlockId[] | null) => void): () => void;
 	roleOf(type: string): BlockRole | undefined;
+	/** Structural placement check (v8 `canPlace`): returns true iff `ids` may legally be placed under `parent`. */
+	canPlace(ids: readonly BlockId[], parent?: BlockId | null): boolean;
 	destroy(): void;
 }

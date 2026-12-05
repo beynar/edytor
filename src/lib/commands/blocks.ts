@@ -19,11 +19,13 @@ export const moveBlocks = (
 	ids: readonly BlockId[],
 	parent: BlockId | null,
 	index: number
-): boolean =>
-	!!editor.transact((tx) => {
+): boolean => {
+	if (!editor.canPlace(ids, parent)) return false;
+	return !!editor.transact((tx) => {
 		tx.move(ids, parent, index);
 		return true;
 	});
+};
 
 export const setBlockType = (editor: Editor, id: BlockId, type: string): boolean =>
 	!!editor.transact((tx) => {
@@ -47,7 +49,7 @@ export const nestBlock = (editor: Editor, id: BlockId): boolean =>
 		const pos = tx.doc.positionOf(id);
 		if (!pos || pos.index <= 0) return false;
 		const prevSibling = tx.doc.children(pos.parent)[pos.index - 1]!;
-		if (editor.roleOf(tx.doc.block(prevSibling)?.type ?? '')?.void) return false;
+		if (!editor.canPlace([id], prevSibling)) return false;
 		tx.move([id], prevSibling, tx.doc.children(prevSibling).length);
 		return true;
 	});
@@ -58,7 +60,7 @@ export const unnestBlock = (editor: Editor, id: BlockId): boolean =>
 		const parent = tx.doc.parentOf(id);
 		if (parent === null) return false;
 		const parentPos = tx.doc.positionOf(parent);
-		if (!parentPos) return false;
+		if (!parentPos || !editor.canPlace([id], parentPos.parent)) return false;
 		tx.move([id], parentPos.parent, parentPos.index + 1);
 		return true;
 	});
@@ -67,6 +69,7 @@ export const unnestBlock = (editor: Editor, id: BlockId): boolean =>
 export const duplicateBlock = (editor: Editor, id: BlockId): BlockId | undefined =>
 	editor.transact((tx) => {
 		const pos = tx.doc.positionOf(id);
+		if (!pos || !tx.doc.block(id) || !editor.canPlace([id], pos.parent)) return undefined;
 		const cloneTree = (bid: BlockId): BlockSpec => {
 			const b = tx.doc.block(bid)!;
 			return {
@@ -76,7 +79,6 @@ export const duplicateBlock = (editor: Editor, id: BlockId): BlockId | undefined
 				children: tx.doc.children(bid).map(cloneTree)
 			};
 		};
-		if (!pos || !tx.doc.block(id)) return undefined;
 		const [created] = tx.insert(pos.parent, pos.index + 1, [cloneTree(id)]);
 		if (created) tx.select(caret(created, 0));
 		return created;

@@ -204,7 +204,7 @@ describe.each(backends)('v9 plugin ecosystem (%s backend)', (_name, makeBackend)
 			expect(host.querySelector('[data-edytor-table]')).toBeTruthy();
 			expect(host.querySelectorAll('[data-edytor-table-row]')).toHaveLength(2);
 			expect(host.querySelectorAll('[data-edytor-table-cell]')).toHaveLength(4);
-			expect(editor.roleOf('table')).toEqual({ container: true });
+			expect(editor.roleOf('table')).toEqual({ container: true, table: true });
 			expect(editor.roleOf('tableRow')).toEqual({ container: true });
 			expect(editor.roleOf('tableCell')).toEqual({ island: true });
 

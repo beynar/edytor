@@ -69,6 +69,7 @@ const commitMove = (
 	if (editor.readonly) return false;
 	const ids = normalizeMoveIds(editor.doc, rawIds);
 	if (!ids.length) return false;
+	if (!editor.canPlace(ids, parent)) return false;
 	const moving = new Set(ids);
 	if (parent !== null && isSelfOrDescendant(editor.doc, parent, moving)) return false;
 
@@ -90,6 +91,13 @@ const commitMove = (
 	return moveBlocks(editor, ids, parent, editor.backend.isCrdt ? postIndex : clampedPre);
 };
 
+const hasLayoutInSubtree = (editor: Editor, id: BlockId): boolean => {
+	const b = editor.doc.block(id);
+	if (!b) return false;
+	if (editor.roleOf(b.type)?.layout) return true;
+	return editor.doc.children(id).some((kid) => hasLayoutInSubtree(editor, kid));
+};
+
 /** Drop `rawIds` beside `targetId` (`left` or `right`), creating or extending a `columns` layout. */
 const commitBesideMove = (
 	editor: Editor,
@@ -100,6 +108,9 @@ const commitBesideMove = (
 	if (editor.readonly || !editor.blocks.has('columns')) return false;
 	const ids = normalizeMoveIds(editor.doc, rawIds);
 	if (!ids.length) return false;
+	if (!editor.canPlace(ids, null) || ids.some((id) => hasLayoutInSubtree(editor, id))) return false;
+	const targetBlk = editor.doc.block(targetId);
+	if (!targetBlk || targetBlk.type === 'tableCell' || targetBlk.type === 'tableRow') return false;
 	const moving = new Set(ids);
 	if (isSelfOrDescendant(editor.doc, targetId, moving)) return false;
 
@@ -207,15 +218,30 @@ export const computeDropTarget = (
 	const doc = host.ownerDocument;
 	let blockEl: HTMLElement | null = null;
 
+	const resolveDropBlockEl = (cand: HTMLElement | null): HTMLElement | null => {
+		let cur = cand;
+		while (cur && host.contains(cur)) {
+			const id = cur.getAttribute(BLOCK_ATTR);
+			const b = id ? editor.doc.block(id) : undefined;
+			if (!b) return null;
+			// Table cells/rows are inside a table island/container: climb to the enclosing table.
+			if (b.type === 'tableCell' || b.type === 'tableRow') {
+				cur = cur.parentElement?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
+				continue;
+			}
+			if (b.type === 'columns' || b.type === 'column') return null;
+			return cur;
+		}
+		return null;
+	};
+
 	// 1. In real browsers with clientX, hit-test accurately with elementsFromPoint first.
 	if (clientX !== undefined && typeof doc.elementsFromPoint === 'function') {
 		for (const hit of doc.elementsFromPoint(clientX, clientY)) {
-			const cand = hit.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
-			if (!cand || !host.contains(cand)) continue;
+			const cand = resolveDropBlockEl(hit.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null);
+			if (!cand) continue;
 			const id = cand.getAttribute(BLOCK_ATTR);
 			if (!id) continue;
-			const b = editor.doc.block(id);
-			if (b && (b.type === 'columns' || b.type === 'column')) continue;
 			// Directly over a block being dragged: show no drop target rather than jumping to a sibling.
 			if (isSelfOrDescendant(editor.doc, id, moving)) return null;
 			blockEl = cand;
@@ -227,7 +253,7 @@ export const computeDropTarget = (
 	if (!blockEl && eventTarget instanceof Node && host.contains(eventTarget)) {
 		const el =
 			eventTarget.nodeType === 1 ? (eventTarget as HTMLElement) : eventTarget.parentElement;
-		const cand = (el?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null) ?? null;
+		const cand = resolveDropBlockEl((el?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null) ?? null);
 		if (cand) {
 			const id = cand.getAttribute(BLOCK_ATTR);
 			if (id && isSelfOrDescendant(editor.doc, id, moving)) return null;
@@ -244,7 +270,14 @@ export const computeDropTarget = (
 			const id = el.getAttribute(BLOCK_ATTR);
 			if (!id || isSelfOrDescendant(editor.doc, id, moving)) continue;
 			const b = editor.doc.block(id);
-			if (b && (b.type === 'columns' || b.type === 'column' || b.type === 'tableRow')) continue;
+			if (
+				b &&
+				(b.type === 'columns' ||
+					b.type === 'column' ||
+					b.type === 'tableRow' ||
+					b.type === 'tableCell')
+			)
+				continue;
 			const r = ownRowRect(el);
 			if (r.height <= 0 && r.width <= 0) continue;
 			// If pointer is vertically inside this block's band (and horizontally aligned in columns), prefer it.
@@ -276,11 +309,18 @@ export const computeDropTarget = (
 	const rowRect = ownRowRect(blockEl);
 	const h = rowRect.height || 1;
 	const ratio = (clientY - rowRect.top) / h;
-	const isVoid = !!editor.roleOf(blk.type)?.void;
+	const role = editor.roleOf(blk.type);
+	const isVoid = !!role?.void;
+	const isIsland = !!role?.island;
+	const isTable = !!role?.table;
 
 	let placement: DropPlacement;
 	if (clientX !== undefined) {
-		const canBeside = editor.blocks.has('columns') && !NO_BESIDE_TYPES.has(blk.type);
+		const canBeside =
+			editor.blocks.has('columns') &&
+			!NO_BESIDE_TYPES.has(blk.type) &&
+			editor.canPlace(draggingIds, null) &&
+			!draggingIds.some((id) => hasLayoutInSubtree(editor, id));
 		const inVertBand = clientY >= rowRect.top - 4 && clientY <= rowRect.top + rowRect.height + 4;
 		const rightZone = Math.max(28, rowRect.width * 0.12);
 		if (
@@ -299,23 +339,33 @@ export const computeDropTarget = (
 			placement = 'left';
 		} else if (ratio < 0.5) {
 			placement = 'before';
-		} else if (!isVoid && NESTABLE_TYPES.has(blk.type) && clientX > rowRect.left + 28) {
+		} else if (
+			!isVoid &&
+			!isIsland &&
+			!isTable &&
+			NESTABLE_TYPES.has(blk.type) &&
+			clientX > rowRect.left + 28 &&
+			editor.canPlace(draggingIds, blockId)
+		) {
 			placement = 'inside';
 		} else {
 			placement = 'after';
 		}
-	} else if (isVoid) {
+	} else if (isVoid || isIsland || isTable) {
 		placement = ratio < 0.5 ? 'before' : 'after';
 	} else if (ratio < 0.25) {
 		placement = 'before';
 	} else if (ratio > 0.75) {
 		placement = 'after';
 	} else {
-		placement = 'inside';
+		placement = editor.canPlace(draggingIds, blockId) ? 'inside' : 'after';
 	}
 
 	const parent = placement === 'inside' ? blockId : pos.parent;
 	if (parent !== null && isSelfOrDescendant(editor.doc, parent, moving)) return null;
+	if (placement !== 'left' && placement !== 'right' && !editor.canPlace(draggingIds, parent)) {
+		return null;
+	}
 	const index =
 		placement === 'inside'
 			? editor.doc.children(blockId).length

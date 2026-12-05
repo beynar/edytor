@@ -4,13 +4,22 @@ import { createCrdtBackend } from '../../lib/collab-entry.js';
 import {
 	blocksSelection,
 	caret,
+	codePlugin,
+	columnsPlugin,
+	createBlockMenuController,
 	createEditor,
 	createLocalBackend,
+	createSlashMenuController,
+	createToolbarController,
 	createView,
 	insertText,
+	moveBlocks,
+	nestBlock,
+	pasteDataTransfer,
 	rangeSelection,
 	richTextPlugin,
-	setBlockData
+	setBlockData,
+	tablePlugin
 } from '../../lib/core-entry.js';
 import { attachBlockDnd, dndPlugin } from '../../lib/plugins/dnd.js';
 import {
@@ -667,6 +676,141 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			// Multi-block move up: [b1, b2] -> [b1, b2, b3]
 			dispatchKey(host, 'ArrowUp', { altKey: true });
 			expect(editor.doc.children(null)).toEqual(['b1', 'b2', 'b3']);
+		});
+
+		test('canPlace & island invariants block dropping/moving/pasting/converting blocks inside table, code, columns, and void blocks', () => {
+			const wrapper = document.createElement('div');
+			const host = document.createElement('div');
+			wrapper.appendChild(host);
+			document.body.appendChild(wrapper);
+			cleanups.push(() => wrapper.remove());
+
+			const editor = createEditor({
+				backend: makeBackend(),
+				plugins: [richTextPlugin(), codePlugin(), columnsPlugin(), tablePlugin(), dndPlugin()],
+				initial: {
+					children: [
+						{ id: 'p1', type: 'paragraph', runs: [{ text: 'Outside' }] },
+						{
+							id: 'tbl',
+							type: 'table',
+							children: [
+								{
+									id: 'r1',
+									type: 'tableRow',
+									children: [
+										{ id: 'c1', type: 'tableCell', runs: [{ text: 'A' }] },
+										{ id: 'c2', type: 'tableCell', runs: [{ text: 'B' }] }
+									]
+								}
+							]
+						},
+						{
+							id: 'code1',
+							type: 'code',
+							data: { language: 'js' },
+							runs: [{ text: 'const x = 1;' }]
+						},
+						{
+							id: 'cols1',
+							type: 'columns',
+							data: { count: 2 },
+							children: [
+								{
+									id: 'colA',
+									type: 'column',
+									children: [{ id: 'cp1', type: 'paragraph', runs: [{ text: 'L' }] }]
+								},
+								{
+									id: 'colB',
+									type: 'column',
+									children: [{ id: 'cp2', type: 'paragraph', runs: [{ text: 'R' }] }]
+								}
+							]
+						},
+						{ id: 'div1', type: 'divider' }
+					]
+				}
+			});
+			const view = createView(editor, host);
+			const dnd = attachBlockDnd(editor, host);
+			const slash = createSlashMenuController(editor, [
+				{
+					id: 'h1',
+					label: 'Heading 1',
+					run: (ed, id) => ed.transact((tx) => tx.patch(id, { type: 'heading' }))
+				}
+			]);
+			const toolbar = createToolbarController(editor);
+			const blockMenu = createBlockMenuController(editor);
+			cleanups.push(() => {
+				blockMenu.destroy();
+				toolbar.destroy();
+				slash.destroy();
+				dnd.destroy();
+				view.destroy();
+				editor.destroy();
+			});
+
+			// 1. Structural canPlace checks
+			expect(editor.canPlace(['p1'], 'tbl')).toBe(false);
+			expect(editor.canPlace(['p1'], 'r1')).toBe(false);
+			expect(editor.canPlace(['p1'], 'c1')).toBe(false);
+			expect(editor.canPlace(['p1'], 'code1')).toBe(false);
+			expect(editor.canPlace(['p1'], 'cols1')).toBe(false);
+			expect(editor.canPlace(['p1'], 'div1')).toBe(false);
+			expect(editor.canPlace(['p1'], 'colA')).toBe(true); // flow block fits in a column
+			expect(editor.canPlace(['cols1'], 'colA')).toBe(false); // no nested columns!
+			expect(editor.canPlace(['c1'], null)).toBe(false); // tableCell cannot leave tableRow
+			expect(editor.canPlace(['r1'], null)).toBe(false); // tableRow cannot leave table
+			expect(editor.canPlace(['colA'], null)).toBe(false); // column cannot leave columns
+
+			// 2. moveBlocks & nestBlock refuse invalid structural placements
+			expect(moveBlocks(editor, ['p1'], 'r1', 0)).toBe(false);
+			expect(moveBlocks(editor, ['p1'], 'tbl', 0)).toBe(false);
+			expect(moveBlocks(editor, ['p1'], 'c1', 0)).toBe(false);
+			expect(moveBlocks(editor, ['p1'], 'code1', 0)).toBe(false);
+			expect(nestBlock(editor, 'code1')).toBe(false); // cannot nest under table
+			expect(editor.doc.children('r1')).toEqual(['c1', 'c2']);
+
+			// 3. Dragging p1 directly over a tableCell climbs to the enclosing table (never adds solitary cell!)
+			const tblEl = host.querySelector('[data-edytor-block="tbl"]') as HTMLElement;
+			const c1El = host.querySelector('[data-edytor-block="c1"]') as HTMLElement;
+			mockRect(host, rect(0, 0, 500, 400));
+			mockRect(tblEl, rect(0, 40, 500, 80));
+			mockRect(c1El, rect(0, 40, 250, 80));
+
+			dnd.startDrag('p1');
+			c1El.dispatchEvent(makeDragEvent('dragover', { clientY: 110 }));
+			const line = wrapper.querySelector('[data-edytor-drop-line]') as HTMLElement;
+			expect(line).toBeTruthy();
+			expect(line.getAttribute('data-edytor-drop-target')).toBe('tbl');
+			expect(line.getAttribute('data-edytor-drop-line')).toBe('after');
+			c1El.dispatchEvent(makeDragEvent('drop', { clientY: 110 }));
+			// Table cells untouched; p1 moved cleanly AFTER the table!
+			expect(editor.doc.children('r1')).toEqual(['c1', 'c2']);
+			expect(editor.doc.children(null).slice(0, 2)).toEqual(['tbl', 'p1']);
+
+			// 4. Multi-line paste inside tableCell stays inside c1 with '\n' (no solitary cell!)
+			editor.setSelection(caret('c1', 1));
+			const pasteDt = makeDataTransfer();
+			pasteDt.setData('text/plain', 'one\ntwo\nthree');
+			expect(pasteDataTransfer(editor, pasteDt)).toBe(true);
+			expect(editor.doc.children('r1')).toEqual(['c1', 'c2']);
+			expect(editor.doc.textOf('c1')).toBe('Aone\ntwo\nthree');
+
+			// 5. SlashMenu never opens inside tableCell; Toolbar.setBlockType refuses converting tableCell
+			editor.setSelection(caret('c2', 1));
+			insertText(editor, ' /');
+			expect(slash.open).toBe(false);
+			editor.setSelection(rangeSelection({ block: 'c2', offset: 0 }, { block: 'c2', offset: 1 }));
+			toolbar.setBlockType('heading', { level: 1 });
+			expect(editor.doc.block('c2')?.type).toBe('tableCell');
+
+			// 6. BlockMenu opened on tableCell climbs to table and disables Turn into
+			expect(blockMenu.open('c2')).toBe(true);
+			expect(blockMenu.blockId).toBe('tbl');
+			expect(blockMenu.items().find((i) => i.id === 'turnInto')?.disabled).toBe(true);
 		});
 	});
 });

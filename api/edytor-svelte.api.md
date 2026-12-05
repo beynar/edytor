@@ -155,6 +155,8 @@ export type BlockRole = {
     void?: boolean;
     island?: boolean;
     container?: boolean;
+    layout?: boolean;
+    table?: boolean;
 };
 ```
 
@@ -257,6 +259,7 @@ export interface Editor {
     invalidate(ids?: readonly BlockId[]): void;
     onInvalidate(fn: (ids: readonly BlockId[] | null) => void): () => void;
     roleOf(type: string): BlockRole | undefined;
+    canPlace(ids: readonly BlockId[], parent?: BlockId | null): boolean;
     destroy(): void;
 }
 ```

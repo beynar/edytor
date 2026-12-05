@@ -45,7 +45,7 @@ const isNativeControl = (target: EventTarget | null): boolean => {
  * (e.g. a custom block widget's `<input>` or nested non-edytor contentEditable).
  */
 const isExternalTarget = (host: HTMLElement, target: EventTarget | null): boolean => {
-	if (isNativeControl(target)) return true;
+	if (isNativeControl(target) || isNativeControl(host.ownerDocument.activeElement)) return true;
 	if (!(target instanceof Node) || target === host) return false;
 	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
 	if (!el || !host.contains(el)) return false;
@@ -104,7 +104,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			active !== host.ownerDocument.documentElement &&
 			active !== host &&
 			(!host.contains(active) || isNativeControl(active));
-		if (externalFocus && editor.selection?.kind === 'range') return;
+		if (externalFocus) return;
 		suppressSelectionChange = true;
 		try {
 			writeDomSelection(host, renderer.contentOf, editor.selection, renderer.caretAnchor);
@@ -149,7 +149,16 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			const el = node.nodeType === 1 ? (node as HTMLElement) : node.parentElement;
 			const blockEl = el?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
 			const id = blockEl?.getAttribute(BLOCK_ATTR);
-			if (id) dirty.add(id);
+			if (!id) continue;
+			// For void blocks with captions (e.g. custom Svelte widget islands), ignore mutations
+			// outside the managed `[data-edytor-content]` caption slot.
+			const blk = editor.doc.block(id);
+			const def = blk ? editor.blocks.get(blk.type) : undefined;
+			if (def?.role?.void) {
+				const contentEl = renderer.contentOf(id);
+				if (!def.hasCaption || !contentEl || !contentEl.contains(node)) continue;
+			}
+			dirty.add(id);
 		}
 		if (!dirty.size) return;
 		syncing = true;

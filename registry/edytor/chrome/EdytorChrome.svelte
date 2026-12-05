@@ -270,6 +270,34 @@
 		return null;
 	};
 
+	const resolveGutterBlock = (root: HTMLElement, clientY: number): BlockId | null => {
+		const children = root.children;
+		for (let i = 0; i < children.length; i++) {
+			const child = children[i];
+			if (!(child instanceof HTMLElement) || !child.hasAttribute('data-edytor-block')) continue;
+			const r = child.getBoundingClientRect();
+			if (r.height > 0 && clientY >= r.top - 4 && clientY <= r.bottom + 4) {
+				const type = ed?.doc.block(child.getAttribute('data-edytor-block') ?? '')?.type;
+				if (type === 'columns') {
+					const firstCol = child.querySelector('[data-edytor-column]') as HTMLElement | null;
+					const colKids = firstCol?.querySelector(':scope > [data-edytor-children]');
+					if (colKids) {
+						for (const k of colKids.children) {
+							if (!(k instanceof HTMLElement) || !k.hasAttribute('data-edytor-block')) continue;
+							const kr = k.getBoundingClientRect();
+							if (kr.height > 0 && clientY >= kr.top - 4 && clientY <= kr.bottom + 4) {
+								return resolveHandleTarget(k, root, clientY);
+							}
+						}
+					}
+					return null;
+				}
+				return resolveHandleTarget(child, root, clientY);
+			}
+		}
+		return null;
+	};
+
 	let handleHovering = $state(false);
 	let handleCloseTimer: ReturnType<typeof setTimeout> | null = null;
 	const cancelHandleClose = () => {
@@ -313,6 +341,22 @@
 			}
 			if (el && root.contains(el)) {
 				const id = resolveHandleTarget(el, root, event.clientY);
+				if (id) {
+					cancelHandleClose();
+					handleHovering = true;
+					ctrl.hover(id);
+					return;
+				}
+			}
+			// Keep handle reachable when the pointer moves in the left gutter beside a block (like edytor.dev / Notion).
+			const rr = root.getBoundingClientRect();
+			if (
+				event.clientX >= rr.left - 72 &&
+				event.clientX <= rr.left + 8 &&
+				event.clientY >= rr.top &&
+				event.clientY <= rr.bottom
+			) {
+				const id = resolveGutterBlock(root, event.clientY);
 				if (id) {
 					cancelHandleClose();
 					handleHovering = true;

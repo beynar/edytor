@@ -127,8 +127,8 @@
 				if (overGap) node.setAttribute('data-over-gap', 'true');
 				else node.removeAttribute('data-over-gap');
 
-				const hw = node.offsetWidth || (overGap ? 18 : 42);
-				const hh = node.offsetHeight || 24;
+				const hw = node.offsetWidth || (overGap ? 22 : 58);
+				const hh = node.offsetHeight || 36;
 				const top = firstRowCenter(target) - hh / 2;
 				let left: number;
 				if (overGap && prevCol) {
@@ -141,7 +141,8 @@
 						'[data-edytor-type="callout"]'
 					) as HTMLElement | null;
 					const anchorLeft = callout ? callout.getBoundingClientRect().left : r.left;
-					left = anchorLeft - hw - 4;
+					// Flush with the block's left edge: right padding (6px) bridges the 4px gutter with zero dead gap.
+					left = anchorLeft - hw + 2;
 				}
 				node.style.left = `${left}px`;
 				node.style.top = `${top}px`;
@@ -206,6 +207,10 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0;
+		padding: 6px 6px 6px 10px;
+	}
+	:global([data-edytor-block-handle-host][data-over-gap='true']) {
+		padding: 4px 2px;
 	}
 
 	:global(.edytor-block-handle),

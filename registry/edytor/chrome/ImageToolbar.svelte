@@ -94,7 +94,7 @@
 						editingAlt = false;
 					}
 				}}
-				{@attach (node) => node.focus()}
+				{@attach (node) => node.focus({ preventScroll: true })}
 			/>
 		</div>
 	{/if}

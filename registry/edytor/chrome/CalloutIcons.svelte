@@ -62,7 +62,7 @@
 	tabindex="-1"
 	aria-label={words.calloutIcons.picker}
 	{onkeydown}
-	{@attach (node) => node.focus()}
+	{@attach (node) => node.focus({ preventScroll: true })}
 	{@attach anchor ? float(() => anchor, { gap: 4 }) : () => {}}
 >
 	<div class="callout-icons-grid" role="none" style:--callout-icon-columns={columns}>

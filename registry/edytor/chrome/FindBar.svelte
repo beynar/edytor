@@ -174,7 +174,7 @@
 				value={ctrlState.query}
 				oninput={(event) => controller.setQuery(event.currentTarget.value)}
 				onkeydown={onQueryKeyDown}
-				{@attach (node) => node.focus()}
+				{@attach (node) => node.focus({ preventScroll: true })}
 			/>
 			<span data-edytor-find-count aria-live="polite">{ctrlState.query ? count : ''}</span>
 			{@render buttons(searching)}

@@ -71,7 +71,7 @@
 			value={expression}
 			oninput={(event) => update(event.currentTarget.value)}
 			{onkeydown}
-			{@attach (node) => node.focus()}
+			{@attach (node) => node.focus({ preventScroll: true })}
 		></Textarea>
 		<Button
 			variant="ghost"

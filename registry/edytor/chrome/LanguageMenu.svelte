@@ -94,7 +94,7 @@
 		autocapitalize="off"
 		bind:value={query}
 		{onkeydown}
-		{@attach (node) => node.focus()}
+		{@attach (node) => node.focus({ preventScroll: true })}
 	/>
 	<div data-edytor-code-language-list role="listbox" aria-label={words.code.language}>
 		{#each filtered as item, index (item.id)}

@@ -580,5 +580,43 @@ describe('v9 browser view hardening', () => {
 			{ text: 'pre ' },
 			{ text: 'code', marks: { code: true } }
 		]);
+
+		// ArrowRight right before a soft break ('\n') exits the active mark even if '\n' is marked
+		const { editor: ed3, host: host3 } = mountView({
+			children: [
+				{
+					id: 's1',
+					type: 'paragraph',
+					runs: [{ text: 'top\nbot', marks: { bold: true } }]
+				}
+			]
+		});
+		ed3.setSelection(caret('s1', 3)); // right before '\n'
+		keyDown(host3, 'ArrowRight');
+		expect(ed3.selection).toEqual(caret('s1', 3, {}));
+		beforeInput(host3, 'insertText', ' out');
+		expect(ed3.doc.block('s1')?.runs).toEqual([
+			{ text: 'top', marks: { bold: true } },
+			{ text: ' out' },
+			{ text: '\nbot', marks: { bold: true } }
+		]);
+
+		// Shift+Enter at end of inline code strips code/link marks from the soft break
+		const { editor: ed4, host: host4 } = mountView({
+			children: [
+				{
+					id: 'c1',
+					type: 'paragraph',
+					runs: [{ text: 'editable', marks: { code: true } }]
+				}
+			]
+		});
+		ed4.setSelection(caret('c1', 8));
+		beforeInput(host4, 'insertLineBreak');
+		beforeInput(host4, 'insertText', 'next');
+		expect(ed4.doc.block('c1')?.runs).toEqual([
+			{ text: 'editable', marks: { code: true } },
+			{ text: '\nnext' }
+		]);
 	});
 });

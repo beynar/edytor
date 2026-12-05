@@ -54,11 +54,15 @@ export const insertText = (editor: Editor, text: string, marks?: Marks): boolean
 	if (!text) return false;
 	return !!editor.transact((tx) => {
 		const sel = editor.selection;
-		const activeMarks =
+		const rawMarks =
 			marks ??
 			(sel?.kind === 'range'
 				? (sel.marks ?? tx.doc.marksAt(orderedRange(tx.doc, sel)!.start))
 				: {});
+		const activeMarks =
+			!marks && text === '\n' && (rawMarks.code || rawMarks.link)
+				? { ...rawMarks, code: undefined, link: undefined }
+				: rawMarks;
 		const at = deleteSelectionInTx(editor, tx) ?? {
 			block: tx.doc.order()[0]!,
 			offset: 0

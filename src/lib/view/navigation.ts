@@ -180,11 +180,12 @@ export const stepHorizontal = (
 
 	if (!extend && !word) {
 		const cur = sel.marks ?? doc.marksAt(focus);
+		const atNl = text.charCodeAt(focus.offset - (d < 0 ? 1 : 0)) === 10;
 		const next =
-			d > 0 && focus.offset < text.length
+			d > 0 && focus.offset < text.length && !atNl
 				? doc.marksAt({ block: focus.block, offset: focus.offset + 1 })
 				: {};
-		if ((d > 0 || focus.offset === 0) && hasExitMark(cur, next)) {
+		if ((d > 0 || !focus.offset || atNl) && hasExitMark(cur, next)) {
 			editor.setSelection(caret(focus.block, focus.offset, next));
 			return true;
 		}

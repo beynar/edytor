@@ -55,7 +55,7 @@ import { docAnchors } from './doc/anchors.js';
 import { docOps } from './doc/ops.js';
 import { layoutOps } from './doc/layoutOps.js';
 import { tableOps } from './doc/tableOps.js';
-import { suggestionsOf, type SuggestContext } from './doc/suggest.js';
+import type { SuggestContext } from './doc/suggest.js';
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import type { EngineNode } from './engine-api.js';
 import type { ContentItem, InlineSpec, ModelView, SplitTail } from './placement/model.js';
@@ -154,11 +154,22 @@ const byRef =
 	(id: I, ...rest: A): R =>
 		f(ref(id), ...rest);
 
-export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
+export const docFacade = <L extends Layers>(
+	Y: EngineApi,
+	layers: L,
+	ext?: { layoutOps?: typeof layoutOps; tableOps?: typeof tableOps }
+) => {
 	const BA = bindBlockAttribution(Y);
 	const { init, seed } = bindSeed(Y, BA);
 
-	const create = (doc: EngineDoc, config: EdytorDocConfig = {}) => {
+	const make = (
+		doc: EngineDoc,
+		config: EdytorDocConfig = {},
+		curLayout: typeof layoutOps | null = ext?.layoutOps ?? null,
+		curTable: typeof tableOps | null = ext?.tableOps ?? null
+	) => {
+		let installedLayout = curLayout;
+		let installedTable = curTable;
 		adoptRules(doc);
 		setMarkEdges(doc, config.markEdge ?? (() => undefined));
 		const roleOf = config.roleOf ?? (() => undefined);
@@ -214,8 +225,8 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 		const ops = docOps({
 			...r,
 			parentOf,
-			layoutOps: () => layoutOps,
-			tableOps: () => tableOps,
+			layoutOps: () => installedLayout,
+			tableOps: () => installedTable,
 			roles,
 			version: () => runsView.version(),
 			orderInfo: () => r.view().order,
@@ -264,7 +275,8 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 		const part: SuggestContext = {
 			...reads,
 			config,
-			create: create as SuggestContext['create'],
+			create: ((copy, cfg) =>
+				make(copy, cfg, installedLayout, installedTable)) as SuggestContext['create'],
 			v: 0,
 			base: undefined
 		};
@@ -383,10 +395,17 @@ export const docFacade = <L extends Layers>(Y: EngineApi, layers: L) => {
 			internal,
 			Object.getOwnPropertyDescriptors(api)
 		) as typeof internal & typeof api;
-		part.suggestions = () => suggestionsOf(facade);
+		(facade as { _installLayout?: (e: { ops: typeof layoutOps }) => void })._installLayout = (
+			e
+		) => {
+			installedLayout = e.ops;
+		};
+		(facade as { _installTable?: (e: { ops: typeof tableOps }) => void })._installTable = (e) => {
+			installedTable = e.ops;
+		};
 		return facade;
 	};
-	return create;
+	return (doc: EngineDoc, config: EdytorDocConfig = {}) => make(doc, config);
 };
 
 /**
@@ -414,7 +433,7 @@ export const bindDocModel = (Y: EngineApi) => {
 		checkSchema,
 		assertSchema,
 		SchemaMismatchError,
-		create: docFacade(Y, { model: M, text: T }),
+		create: docFacade(Y, { model: M, text: T }, { layoutOps, tableOps }),
 		newDoc: (opts?: ConstructorParameters<EngineApi['Doc']>[0]): YDoc =>
 			keepingReplaced(new Y.Doc(opts)),
 		model: M,

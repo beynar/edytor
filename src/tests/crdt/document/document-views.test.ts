@@ -17,6 +17,7 @@ import {
 	type EdytorDocument
 } from '../../../lib/crdt/index.js';
 import { Edytor } from '../../../lib/edytor.svelte.js';
+import { createLocalDocument } from '../../../lib/local/document.js';
 import type { BlockDefinition, Plugin } from '../../../lib/plugins.js';
 import type { JSONDoc } from '../../../lib/utils/json.js';
 import { richTextPlugin } from '$registry/edytor/chrome/plugins.js';
@@ -170,7 +171,11 @@ describe('views sharing one document', () => {
 	});
 
 	it('an owned document takes the view `actor` (identity + presence profile)', () => {
-		const view = new Edytor({ actor: { id: 'u1', name: 'Ada' }, plugins: [richTextPlugin] });
+		const view = new Edytor({
+			document: createLocalDocument({ actor: { id: 'u1', name: 'Ada' } }),
+			ownDocument: true,
+			plugins: [richTextPlugin]
+		});
 		expect(view.document.actor.id).toBe('u1');
 		expect(view.document.actor.name).toBe('Ada');
 		view.destroy();

@@ -3,7 +3,12 @@ import { mount, unmount } from 'svelte';
 import type { ChangePayload, Plugin } from '$lib/plugins.js';
 import type { Edytor } from '$lib/edytor.svelte.js';
 import { NOOP, REFUSED } from '$lib/crdt/doc/plan.js';
-import type { DocSuggest, SuggestedChange } from '$lib/crdt/doc/suggest.js';
+import {
+	suggestionsOf,
+	type DocSuggest,
+	type SuggestedChange,
+	type SuggestFacade
+} from '$lib/crdt/doc/suggest.js';
 import type { BlockId } from '$lib/crdt/index.js';
 import type { OpResult, Plan, Prepared } from '$lib/crdt/edytor-doc.js';
 import type { DocPosition } from '$lib/crdt/rangeDelete.js';
@@ -94,7 +99,7 @@ const createSharedSuggestionsController = (edytor: Edytor) => {
 	let mine = $state.raw<readonly SharedInst[]>([]);
 	const others = new Map<string, SharedSuggestion>();
 
-	const part = (): DocSuggest => edytor.facade.part.suggestions!();
+	const part = (): DocSuggest => suggestionsOf(edytor.document.facade as SuggestFacade);
 	const isSuggesting = () => {
 		void edytor.suggestions.revision;
 		return suggesting || edytor.document.access === 'suggest';

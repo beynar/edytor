@@ -179,8 +179,6 @@ export type SuggestContext = DocBase &
 		 * `undefined` while none is pending.
 		 */
 		base: (<T>(read: (other: SuggestFacade) => T) => T | undefined) | undefined;
-		/** Build or return the document's shared suggestions (`suggestionsOf`). @internal */
-		suggestions?: () => DocSuggest;
 	};
 
 /** The facade the part is built over: its `part`, and the operations it writes through. */

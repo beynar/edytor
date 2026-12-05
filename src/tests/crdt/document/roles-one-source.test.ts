@@ -30,6 +30,7 @@ import {
 	type JSONDoc
 } from '../../../lib/crdt/index.js';
 import { Edytor } from '../../../lib/edytor.svelte.js';
+import { createLocalDocument } from '../../../lib/local/document.js';
 import { codePlugin, imagePlugin, richTextPlugin } from '$registry/edytor/chrome/plugins.js';
 
 const value: JSONDoc = {
@@ -97,7 +98,11 @@ describe('semanticsOf reads plugin kind records', () => {
 	});
 
 	it("a view's kind records give back the bundled tables", () => {
-		const view = new Edytor({ plugins: [richTextPlugin, codePlugin, imagePlugin] });
+		const view = new Edytor({
+			document: createLocalDocument(),
+			ownDocument: true,
+			plugins: [richTextPlugin, codePlugin, imagePlugin]
+		});
 		const ofView = semanticsOf(Object.fromEntries(view.blocks));
 		expect(() => mergeSemantics(defaultSemantics, ofView)).not.toThrow();
 		for (const [type, row] of Object.entries({ ...richTextKinds, ...codeKinds, ...imageKinds })) {

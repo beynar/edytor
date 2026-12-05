@@ -22,6 +22,8 @@ import {
 	type EdytorDocConfig
 } from './edytor-doc.js';
 import { assertAdmission, assertSchema, bindAdmission, checkSchema } from './admission.js';
+import { layoutOps } from './doc/layoutOps.js';
+import { tableOps } from './doc/tableOps.js';
 import { Awareness } from './protocols/awareness.js';
 import { callEach } from './protocols/observable.js';
 import type { EdytorSync, EdytorSyncCleanup } from './providers/index.js';
@@ -375,6 +377,17 @@ export class EdytorDocument {
 		if (init.semantics) this.adoptSemantics({ ...init.semantics, defaultType: undefined });
 		else if (DEV) advertise(this.awareness, this.#capability.config, this.#defaultType);
 	}
+
+	/** @internal */
+	_installLayout = (ext: { ops: typeof layoutOps }): void =>
+		(this.facade as { _installLayout?: (ext: { ops: typeof layoutOps }) => void })._installLayout?.(
+			ext
+		);
+	/** @internal */
+	_installTable = (ext: { ops: typeof tableOps }): void =>
+		(this.facade as { _installTable?: (ext: { ops: typeof tableOps }) => void })._installTable?.(
+			ext
+		);
 
 	/**
 	 * The document's properties as a live object (`crdt/props`): a read
@@ -898,6 +911,34 @@ export class EdytorDocument {
 
 export type DocumentBinding = ReturnType<typeof bindDocument>;
 
+const attached = new WeakMap<YDoc, EdytorDocument>();
+
+let _viewFacade: ReturnType<typeof docFacade<{ model: undefined; text: undefined }>> | undefined;
+let _viewAttribution: AttributionBinding | undefined;
+
+/**
+ * Lean CRDT document for view-owned collaborative sessions & snapshots:
+ * omits headless-only `layoutOps`, `tableOps`, `defaultSemantics`, and
+ * `bindAdmission` (`ColumnsPlugin` and `TablePlugin` install layout/table ops
+ * when mounted).
+ * @internal
+ */
+export const createViewDocument = (options: DocumentOptions = {}): EdytorDocument => {
+	const doc = new Y.Doc();
+	const document = new EdytorDocument({
+		...options,
+		doc,
+		ownsDoc: true,
+		semantics: options.semantics,
+		facade: (_viewFacade ??= docFacade(Y, { model: undefined, text: undefined })),
+		attribution: (_viewAttribution ??= bindAttribution(Y)),
+		engine: Y,
+		awarenessCtor: Awareness
+	});
+	attached.set(doc, document);
+	return document;
+};
+
 /**
  * Bind the document surface to a concrete engine — same injection pattern
  * as `bindCrdt`. The production path uses the module-level
@@ -906,10 +947,9 @@ export type DocumentBinding = ReturnType<typeof bindDocument>;
  * their own surface here.
  */
 export const bindDocument = (Y: EngineApi) => {
-	const facade = docFacade(Y, { model: undefined, text: undefined });
+	const facade = docFacade(Y, { model: undefined, text: undefined }, { layoutOps, tableOps });
 	const attribution = bindAttribution(Y);
 	const admission = bindAdmission(Y);
-	const attached = new WeakMap<YDoc, EdytorDocument>();
 
 	const init = (
 		doc: YDoc,
@@ -987,10 +1027,14 @@ export const bindDocument = (Y: EngineApi) => {
 	};
 };
 
-const productionBinding = bindDocument(Y);
+let _productionBinding: DocumentBinding | undefined;
+const binding = () => (_productionBinding ??= bindDocument(Y));
 /** See {@link DocumentBinding.createDocument}. */
-export const createDocument = productionBinding.createDocument;
+export const createDocument = (options?: CreateDocumentOptions): EdytorDocument =>
+	binding().createDocument(options);
 /** See {@link DocumentBinding.loadDocument}. */
-export const loadDocument = productionBinding.loadDocument;
+export const loadDocument = (update: Uint8Array, options?: LoadDocumentOptions): EdytorDocument =>
+	binding().loadDocument(update, options);
 /** See {@link DocumentBinding.attachDocument}. */
-export const attachDocument = productionBinding.attachDocument;
+export const attachDocument = (doc: YDoc, options?: DocumentOptions): EdytorDocument =>
+	binding().attachDocument(doc, options);

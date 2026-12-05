@@ -25,6 +25,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Snippet } from 'svelte';
 import { Edytor, type EdytorOptions } from '$lib/edytor.svelte.js';
+import { createLocalDocument } from '$lib/local/document.js';
 import type { HotKey } from '$lib/session/keymap.js';
 import type { BlockSnippetPayload, Plugin } from '$lib/plugins.js';
 import { createArrowMovePlugin } from '$lib/plugins/arrowMove/arrowMove.js';
@@ -302,6 +303,8 @@ describe('F-P14 — duplicate definitions: the first extension wins', () => {
 
 	row('two extensions define heading (and a mark, an atom, a command): the first wins', () => {
 		const edytor = new Edytor({
+			document: createLocalDocument(),
+			ownDocument: true,
 			plugins: [defining('first'), defining('second'), richTextPlugin]
 		});
 		expect((edytor.blocks.get('heading') as { placeholder?: string }).placeholder).toBe('first');
@@ -317,6 +320,8 @@ describe('F-P14 — duplicate definitions: the first extension wins', () => {
 		() => {
 			const own = (() => {}) as unknown as Snippet<[BlockSnippetPayload]>;
 			const edytor = new Edytor({
+				document: createLocalDocument(),
+				ownDocument: true,
 				plugins: [() => ({ blocks: { heading: own } }), richTextPlugin]
 			});
 			const heading = edytor.blocks.get('heading')!;
@@ -344,6 +349,8 @@ describe('O36 — one precedence rule for bindings', () => {
 			({ prevent }) =>
 				prevent(() => calls.push(name));
 		const edytor = new Edytor({
+			document: createLocalDocument(),
+			ownDocument: true,
 			hotkeys: { 'mod+j': observe('consumer') },
 			plugins: [
 				() => ({ hotkeys: { 'mod+j': observe('first') } }),
@@ -364,6 +371,8 @@ describe('O36 — one precedence rule for bindings', () => {
 		// The type spells chords in lower case (UW-26); the runtime still takes any case.
 		const hotkeys = { 'Shift+Alt+Mod+X': run } as unknown as EdytorOptions['hotkeys'];
 		const edytor = new Edytor({
+			document: createLocalDocument(),
+			ownDocument: true,
 			hotkeys,
 			plugins: [richTextPlugin]
 		});

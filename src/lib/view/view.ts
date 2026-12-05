@@ -87,7 +87,6 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	host.setAttribute('data-edytor', '');
 
 	const renderer = createRenderer(editor, host);
-	renderer.renderAll();
 
 	let composing = false;
 	let compBlock: BlockId | null = null;
@@ -194,7 +193,6 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			syncing = false;
 		}
 	});
-	mo.observe(host, { childList: true, subtree: true, characterData: true });
 
 	const offChange = editor.onChange((change) => {
 		syncing = true;
@@ -227,6 +225,10 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const offAny = editor.subscribe(() => {
 		renderer.syncReadonly();
 	});
+
+	// Render after registering view listeners so renderer.patch always runs before any island onChange.
+	renderer.renderAll();
+	mo.observe(host, { childList: true, subtree: true, characterData: true });
 
 	const offPointer = attachPointer(editor, host, renderer.contentOf);
 

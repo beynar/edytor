@@ -16,10 +16,7 @@ const insertionPosition = (editor: Editor, tx: Tx): { parent: BlockId | null; in
 		const pb = p ? tx.doc.block(p) : undefined;
 		if (
 			pb &&
-			(pb.type === 'column' ||
-				pb.type === 'columns' ||
-				pb.type === 'tableRow' ||
-				pb.type === 'table' ||
+			(['column', 'columns', 'tableRow', 'table'].includes(pb.type) ||
 				editor.roleOf(pb.type)?.island ||
 				editor.roleOf(pb.type)?.layout)
 		) {
@@ -172,6 +169,10 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 				};
 
 				const syncHandles = () => {
+					const focused =
+						doc.activeElement instanceof HTMLElement && handlesLayer.contains(doc.activeElement)
+							? doc.activeElement.getAttribute('data-edytor-column-resize')
+							: null;
 					for (const fn of handleCleanups.splice(0)) fn();
 					handlesLayer.replaceChildren();
 					updateNarrow();
@@ -197,11 +198,14 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 								: ((i + 1) / colIds.length) * (hostRect.width || 100);
 
 						const sep = doc.createElement('div');
-						sep.setAttribute('data-edytor-column-resize', String(i));
-						sep.setAttribute('data-edytor-control', '');
-						sep.setAttribute('role', 'separator');
-						sep.setAttribute('aria-orientation', 'vertical');
-						sep.setAttribute('aria-label', `Resize columns ${i + 1} and ${i + 2}`);
+						for (const [k, v] of Object.entries({
+							'data-edytor-column-resize': String(i),
+							'data-edytor-control': '',
+							role: 'separator',
+							'aria-orientation': 'vertical',
+							'aria-label': `Resize columns ${i + 1} and ${i + 2}`
+						}))
+							sep.setAttribute(k, v);
 						sep.tabIndex = 0;
 						sep.style.left = `${midX}px`;
 
@@ -221,13 +225,10 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 						};
 
 						const onKeyDown = (ke: KeyboardEvent) => {
-							if (ke.key === 'ArrowLeft') {
-								ke.preventDefault();
-								adjustByFraction(-0.02);
-							} else if (ke.key === 'ArrowRight') {
-								ke.preventDefault();
-								adjustByFraction(0.02);
-							}
+							const d = ke.key === 'ArrowLeft' ? -0.02 : ke.key === 'ArrowRight' ? 0.02 : 0;
+							if (!d) return;
+							ke.preventDefault();
+							adjustByFraction(d);
 						};
 
 						const onPointerDown = (e: PointerEvent) => {
@@ -251,10 +252,14 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 							let moved = false;
 							sep.setAttribute('data-dragging', 'true');
 
+							const toggle = (on: boolean) => {
+								const fn = on ? win.addEventListener : win.removeEventListener;
+								fn.call(win, 'pointermove', onMove as EventListener, true);
+								fn.call(win, 'pointerup', onUp as EventListener, true);
+								fn.call(win, 'keydown', onEsc as EventListener, true);
+							};
 							const cleanup = (commit: boolean) => {
-								win.removeEventListener('pointermove', onMove, true);
-								win.removeEventListener('pointerup', onUp, true);
-								win.removeEventListener('keydown', onEsc, true);
+								toggle(false);
 								sep.removeAttribute('data-dragging');
 								draggingCleanup = null;
 								if (commit && moved && !ed.readonly) {
@@ -298,9 +303,7 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 									cleanup(false);
 								}
 							};
-							win.addEventListener('pointermove', onMove, true);
-							win.addEventListener('pointerup', onUp, true);
-							win.addEventListener('keydown', onEsc, true);
+							toggle(true);
 						};
 
 						sep.addEventListener('keydown', onKeyDown);
@@ -310,6 +313,7 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 							sep.removeEventListener('pointerdown', onPointerDown);
 						});
 						handlesLayer.appendChild(sep);
+						if (focused === String(i)) sep.focus();
 					}
 				};
 
@@ -329,7 +333,7 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 
 				return {
 					update: () => {
-						if (ed.readonly && draggingCleanup) draggingCleanup();
+						if (ed.readonly) draggingCleanup?.();
 						syncHandles();
 					},
 					destroy: () => {
@@ -361,10 +365,7 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 	onChange(change) {
 		if (
 			editor.readonly ||
-			change.origin === 'undo' ||
-			change.origin === 'redo' ||
-			change.origin === 'remote' ||
-			change.origin === 'columns-normalize'
+			['undo', 'redo', 'remote', 'columns-normalize'].includes(String(change.origin))
 		) {
 			return;
 		}

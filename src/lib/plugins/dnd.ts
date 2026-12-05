@@ -442,7 +442,22 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		if (target.placement === 'left' || target.placement === 'right') {
 			backdropEl?.remove();
 			backdropEl = null;
-			const x = target.placement === 'left' ? rel.left : rel.left + rel.width;
+			let x = target.placement === 'left' ? rel.left : rel.left + rel.width;
+			const blockEl = findBlockEl(target.blockId);
+			const colEl = blockEl?.closest('[data-edytor-column]') as HTMLElement | null;
+			if (colEl) {
+				const adjCol = (
+					target.placement === 'left' ? colEl.previousElementSibling : colEl.nextElementSibling
+				) as HTMLElement | null;
+				if (adjCol?.hasAttribute('data-edytor-column')) {
+					const cr = overlay.rectRelative(colEl.getBoundingClientRect());
+					const ar = overlay.rectRelative(adjCol.getBoundingClientRect());
+					x =
+						target.placement === 'left'
+							? (ar.left + ar.width + cr.left) / 2
+							: (cr.left + cr.width + ar.left) / 2;
+				}
+			}
 			lineEl.style.cssText =
 				`position:absolute;left:${x - 2}px;top:${rel.top}px;width:4px;height:${Math.max(16, rel.height)}px;` +
 				'background:var(--edytor-drop-indicator-color,rgba(35,131,226,0.55));border-radius:2px;pointer-events:none;';
@@ -463,9 +478,30 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		} else {
 			backdropEl?.remove();
 			backdropEl = null;
-			const y = target.placement === 'before' ? rel.top : rel.top + rel.height;
+			const siblings = editor.doc.children(target.parent);
+			const prevId = target.index > 0 ? siblings[target.index - 1] : undefined;
+			const nextId = target.index < siblings.length ? siblings[target.index] : undefined;
+			const prevEl = prevId ? findBlockEl(prevId) : null;
+			const nextEl = nextId ? findBlockEl(nextId) : null;
+			const prevRel = prevEl ? overlay.rectRelative(prevEl.getBoundingClientRect()) : null;
+			const nextRel = nextEl ? overlay.rectRelative(nextEl.getBoundingClientRect()) : null;
+			const y =
+				prevRel && nextRel
+					? (prevRel.top + prevRel.height + nextRel.top) / 2
+					: prevRel
+						? prevRel.top + prevRel.height
+						: nextRel
+							? nextRel.top
+							: target.placement === 'before'
+								? rel.top
+								: rel.top + rel.height;
+			const left = prevRel && nextRel ? Math.min(prevRel.left, nextRel.left) : rel.left;
+			const right =
+				prevRel && nextRel
+					? Math.max(prevRel.left + prevRel.width, nextRel.left + nextRel.width)
+					: rel.left + rel.width;
 			lineEl.style.cssText =
-				`position:absolute;left:${rel.left}px;top:${y - 2}px;width:${rel.width}px;height:4px;` +
+				`position:absolute;left:${left}px;top:${y - 2}px;width:${Math.max(16, right - left)}px;height:4px;` +
 				'background:var(--edytor-drop-indicator-color,rgba(35,131,226,0.55));border-radius:2px;pointer-events:none;';
 		}
 	};
@@ -659,6 +695,11 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 				const r = srcEl.getBoundingClientRect();
 				const clone = srcEl.cloneNode(true) as HTMLElement;
 				clone.removeAttribute('data-edytor-dragging');
+				const srcSelects = srcEl.querySelectorAll('select');
+				const cloneSelects = clone.querySelectorAll('select');
+				for (let i = 0; i < srcSelects.length && i < cloneSelects.length; i++) {
+					cloneSelects[i]!.value = srcSelects[i]!.value;
+				}
 				for (const node of [clone, ...clone.querySelectorAll('[contenteditable]')]) {
 					node.removeAttribute('contenteditable');
 				}

@@ -5,38 +5,87 @@
  * `attributes`), and this module only walks the blocks. Pure: no view, no
  * DOM, no Svelte.
  */
-import type { JSONBlock, JSONText, SerializableContent } from '$lib/utils/json.js';
-export type BlockDefinition = Record<string, any>;
-export type InlineBlockDefinition = Record<string, any>;
-export type MarkDefinition = Record<string, any>;
+import type {
+	JSONBlock,
+	JSONInlineBlock,
+	JSONText,
+	SerializableContent
+} from '$lib/utils/json.js';
+
+export type BlockElement =
+	| string
+	| { tag: string; attributes?: Record<string, string | boolean | undefined> };
+
+export type MarkdownContext = {
+	index: number;
+	indent: (text: string, prefix: string) => string;
+	inline: (parts: JSONContentPart[] | undefined) => string;
+};
+
+export type BlockDefinition = {
+	html?: string | ((block: JSONBlock, content: string, children: string) => string);
+	plain?: (block: JSONBlock, content: string, children: string) => string;
+	markdown?: (
+		block: JSONBlock,
+		content: string,
+		children: string,
+		context: MarkdownContext
+	) => string;
+	parse?: (element: HTMLElement) => Record<string, SerializableContent> | undefined;
+	element?: BlockElement | ((data: Record<string, any>, id?: string) => BlockElement);
+	contentElement?: BlockElement | ((data: Record<string, any>, id?: string) => BlockElement);
+	void?: boolean;
+	island?: boolean;
+	lines?: boolean;
+	rendersContent?: boolean;
+	defaultChild?: string;
+	itemKind?: string;
+};
+
+export type InlineBlockDefinition = {
+	html?: (data: JSONInlineBlock['data']) => string;
+	plain?: (data: JSONInlineBlock['data']) => string;
+	markdown?: (data: JSONInlineBlock['data']) => string;
+	parse?: (element: HTMLElement) => Record<string, SerializableContent> | undefined;
+};
+
+export type MarkDefinition = {
+	tag?: string;
+	attributes?: (value: any) => Record<string, string | undefined>;
+	parse?: (element: HTMLElement) => SerializableContent | undefined;
+	markdown?: readonly [string, string] | ((value: any) => readonly [string, string] | undefined);
+	edge?: string;
+};
 import type { EdytorClipboardFragment, JSONContentPart } from './types.js';
 import { EDYTOR_FRAGMENT_ATTRIBUTE } from './types.js';
 import { isTextPart } from './contentRange.js';
 import { colorClasses } from './colors.js';
 
 /** A kind's export and import forms: the fields of its record the export and HTML import read. */
-export type BlockForms = Pick<
-	BlockDefinition,
-	| 'html'
-	| 'plain'
-	| 'markdown'
-	| 'parse'
-	| 'element'
-	| 'contentElement'
-	| 'void'
-	| 'island'
-	| 'lines'
-	| 'rendersContent'
-	| 'defaultChild'
-	| 'itemKind'
+export type BlockForms = Partial<
+	Pick<
+		BlockDefinition,
+		| 'html'
+		| 'plain'
+		| 'markdown'
+		| 'parse'
+		| 'element'
+		| 'contentElement'
+		| 'void'
+		| 'island'
+		| 'lines'
+		| 'rendersContent'
+		| 'defaultChild'
+		| 'itemKind'
+	>
 > & {
 	/** The data of each way to create the kind: HTML import finds a preset's tag. */
 	presets?: { data?: Record<string, SerializableContent> }[];
 };
 /** A mark's export and import forms. */
-export type MarkForms = Pick<MarkDefinition, 'tag' | 'attributes' | 'parse' | 'markdown'>;
+export type MarkForms = Partial<Pick<MarkDefinition, 'tag' | 'attributes' | 'parse' | 'markdown'>>;
 /** An atom's export and import forms. */
-export type AtomForms = Pick<InlineBlockDefinition, 'html' | 'plain' | 'markdown' | 'parse'>;
+export type AtomForms = Partial<Pick<InlineBlockDefinition, 'html' | 'plain' | 'markdown' | 'parse'>>;
 
 /** The records the export reads: each kind, mark and atom declares its own forms (a view is one). */
 export type ExportKinds = {

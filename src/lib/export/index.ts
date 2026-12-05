@@ -208,7 +208,8 @@ export const toMarkdown = (
 	for (const [tag, type] of Object.entries(options.components ?? {}).reverse())
 		records.blocks.set(type, {
 			...records.blocks.get(type),
-			markdown: (block, content, children) => mdxComponent(tag, block.data, content, children)
+			markdown: (block: JSONBlock, content: string, children: string) =>
+				mdxComponent(tag, block.data, content, children)
 		});
 	const md = blocksToMarkdown([...blocksOf(doc)], records);
 	return md ? `${md}\n` : '';

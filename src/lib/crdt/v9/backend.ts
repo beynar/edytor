@@ -60,6 +60,13 @@ export type CrdtBackendOptions = {
 	defaultType?: string;
 };
 
+const slotOf = (
+	v: ReturnType<typeof modelView>,
+	id: BlockId
+): { readonly parent: BlockId | null } | undefined =>
+	(v as typeof v & { readonly slots: ReadonlyMap<BlockId, { readonly parent: BlockId | null }> })
+		.slots.get(id);
+
 const toCrdtSpec = (spec: BlockSpec): CrdtBlockSpec => ({
 	id: spec.id ?? nextId('b'),
 	type: spec.type,
@@ -240,14 +247,16 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 								for (const id of op.ids) {
 									if (op.promote) {
 										const kids = (v.kids.get(id) ?? []).map((k) => k.id);
-										const pos = v.slots.get(id);
+										const pos = slotOf(v, id);
 										if (kids.length && pos) {
+											const siblings = v.kids.get(pos.parent) ?? [];
+											const idx = siblings.findIndex((k) => k.id === id);
 											moveBlocksTo(
 												doc,
 												modelView(doc),
 												kids,
 												pos.parent,
-												pos.index + 1,
+												idx >= 0 ? idx + 1 : siblings.length,
 												0,
 												0,
 												null
@@ -280,14 +289,14 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										randOf(doc),
 										[]
 									);
-									if (writes.length) writeData(node, writes);
+									if (writes?.length) writeData(node, writes);
 								}
 								break;
 							}
 							case 'split': {
 								needStream(op.block);
 								const v2 = modelView(doc);
-								const slot = v2.slots.get(op.block);
+								const slot = slotOf(v2, op.block);
 								const parent = slot ? slot.parent : null;
 								const siblings = v2.kids.get(parent) ?? [];
 								const posIdx = siblings.findIndex((k) => k.id === op.block);
@@ -338,7 +347,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			if (initial.data) {
 				const node = doc.get(DOC_DATA_ROOT);
 				const writes = patchWrites(node, toPatches(initial.data), doc.clientID, randOf(doc), []);
-				if (writes.length) writeData(node, writes);
+				if (writes?.length) writeData(node, writes);
 			}
 		}, 'seed');
 		um.clear();
@@ -353,7 +362,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		const v = runsView.view();
 		const rec = v.blocks.get(id);
 		if (!rec || !isLiveIn(v, id)) return undefined;
-		const slot = v.slots.get(id);
+		const slot = slotOf(v, id);
 		return {
 			id,
 			type: runsView.displayType(id) ?? rec.type,
@@ -386,10 +395,10 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		block,
 		order: () => runsView.view().order.ids,
 		indexOf: (id) => runsView.view().order.at.get(id) ?? -1,
-		parentOf: (id) => runsView.view().slots.get(id)?.parent ?? null,
+		parentOf: (id) => slotOf(runsView.view(), id)?.parent ?? null,
 		positionOf: (id) => {
 			const v = runsView.view();
-			const s = v.slots.get(id);
+			const s = slotOf(v, id);
 			if (!s) return undefined;
 			const index = (v.kids.get(s.parent) ?? []).findIndex((k) => k.id === id);
 			return index < 0 ? undefined : { parent: s.parent, index };

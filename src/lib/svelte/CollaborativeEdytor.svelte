@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, untrack, type Snippet } from 'svelte';
 	import { createCrdtBackend } from '../crdt/v9/backend.js';
 	import { createPresence, type PresenceHandle } from '../crdt/v9/presence.js';
 	import { connectSync } from '../crdt/v9/sync.js';
@@ -22,12 +22,14 @@
 		defaultBlockType,
 		placeholder,
 		readonly = false,
+		'aria-label': ariaLabel,
 		class: className = '',
+		children,
 		editor = $bindable<Editor | undefined>(undefined),
 		presence = $bindable<PresenceHandle | undefined>(undefined)
 	}: {
 		room: string;
-		url: string;
+		url?: string;
 		offline?: boolean;
 		token?: string | (() => string | Promise<string>);
 		user?: { name: string; color?: string };
@@ -39,7 +41,9 @@
 		defaultBlockType?: string;
 		placeholder?: string;
 		readonly?: boolean;
+		'aria-label'?: string;
 		class?: string;
+		children?: Snippet<[{ editor: Editor }]>;
 		editor?: Editor;
 		presence?: PresenceHandle;
 	} = $props();
@@ -107,7 +111,9 @@
 		{defaultBlockType}
 		{placeholder}
 		{readonly}
+		aria-label={ariaLabel}
 		class={className}
+		{children}
 		bind:editor
 	/>
 </div>

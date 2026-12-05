@@ -55,7 +55,7 @@ export {
 	insertInlineEquation,
 	setEquationTex,
 	type EquationPluginOptions,
-	type KatexLike
+	type KatexRenderer
 } from './equation.js';
 export {
 	createTriggerController,
@@ -92,33 +92,45 @@ export {
 	createCommentsController,
 	parseCommentIds,
 	type CommentAuthor,
-	type CommentEntry,
+	type CommentMessage,
 	type CommentThread,
 	type CommentsController,
-	type CommentsControllerOptions
+	type CommentsControllerOptions,
+	type CommentsState
 } from './comments.js';
 export {
 	createSuggestionsController,
 	suggestionsPlugin,
-	type LocalSuggestion,
-	type SuggestionStatus,
-	type SuggestionTarget,
-	type SuggestionsController
+	type AddSuggestionOptions,
+	type Suggestion,
+	type SuggestionAuthor,
+	type SuggestionKind,
+	type SuggestionMode,
+	type SuggestionsController,
+	type SuggestionsControllerOptions,
+	type SuggestionsState
 } from './suggestions.js';
 export {
 	createBlockHandlesController,
 	createBlockMenuController,
 	createSlashMenuController,
 	createToolbarController,
+	type AnchorRect,
 	type BlockHandlesController,
 	type BlockHandlesState,
-	type BlockMenuAction,
+	type BlockMenuCloseReason,
 	type BlockMenuController,
+	type BlockMenuFocusReturn,
+	type BlockMenuItem,
 	type BlockMenuOptions,
 	type BlockMenuState,
+	type BlockMenuSubmenuId,
+	type SlashItem,
 	type SlashMenuController,
 	type SlashMenuItem,
 	type SlashMenuState,
+	type TextDirection,
 	type ToolbarController,
+	type ToolbarControllerOptions,
 	type ToolbarState
 } from './chrome.js';

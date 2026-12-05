@@ -6,4 +6,16 @@
 declare module 'edytor' {
 	export * from '$lib/index.js';
 }
+declare module 'edytor/core' {
+	export * from '$lib/core-entry.js';
+}
+declare module 'edytor/svelte' {
+	export * from '$lib/svelte/index.js';
+}
+declare module 'edytor/collab' {
+	export * from '$lib/collab-entry.js';
+}
+declare module 'edytor/export' {
+	export * from '$lib/export/index.js';
+}
 declare module 'edytor/themes/notion.css';

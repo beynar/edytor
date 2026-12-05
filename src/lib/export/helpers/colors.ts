@@ -10,9 +10,6 @@
  * the attribute table), and its stylesheet paints the bundled names from
  * theme tokens (`--edytor-color-<name>`, `--edytor-background-<name>`).
  */
-type Block = Record<string, any>;
-type Edytor = Record<string, any>;
-
 /** Notion's palette: the colour names a block may hold, in menu order ("Default" is none). */
 export const BLOCK_COLORS = [
 	'gray',
@@ -45,47 +42,6 @@ export const colorAttributes = (data: Readonly<Record<string, unknown>> | undefi
 	'data-edytor-color': colorName(data?.color),
 	'data-edytor-background': colorName(data?.background)
 });
-
-/**
- * Whether `block` takes a colour: a block showing its own text (a
- * paragraph, a heading, a list item, a toggle, a callout), not a void (a
- * divider, an image), an island (a code block) or one of its lines.
- */
-export const colorable = (block: Block): boolean => {
-	const { facade } = block.edytor;
-	const line = block.parent && !block.parent.isRoot && facade.isLines(block.parent.id);
-	return (
-		!block.isRoot &&
-		block.rendersContent &&
-		!facade.isVoid(block.id) &&
-		!facade.isIsland(block.id) &&
-		!line
-	);
-};
-
-/**
- * Set `field` of every colourable block of `blocks` to `value` (`null`
- * removes it: the default), as one command and one undo step; each block
- * is its own data write (`patchData`), so an extension vetoing one keeps
- * that block as it was. Answers whether any block changed.
- */
-export const setBlockColor = (
-	edytor: Edytor,
-	blocks: Iterable<Block>,
-	field: BlockColorField,
-	value: string | null
-): boolean => {
-	const name = value === null ? undefined : colorName(value);
-	if (value !== null && name === undefined) return false;
-	const painted = [...blocks].filter(
-		(block) => colorable(block) && edytor.facade.blockDataOf(block.id)?.[field] !== name
-	);
-	if (!painted.length) return false;
-	const applied = edytor.dispatcher.each('setBlockColor', painted, (block) => {
-		return edytor.patchData(block.id, [{ path: [field], value: name }]).status === 'applied';
-	});
-	return applied.some(Boolean);
-};
 
 /** The class Notion's HTML export gives a block's colour: `block-color-<name>`, `block-color-<name>_background`. */
 const CLASS = /^block-color-([a-z]+)(_background)?$/;

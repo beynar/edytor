@@ -39,7 +39,9 @@
 		defaultBlockType,
 		placeholder,
 		readonly = false,
+		'aria-label': ariaLabel,
 		class: className = '',
+		children,
 		editor = $bindable<Editor | undefined>(undefined)
 	}: {
 		backend?: DocBackend;
@@ -51,7 +53,9 @@
 		defaultBlockType?: string;
 		placeholder?: string;
 		readonly?: boolean;
+		'aria-label'?: string;
 		class?: string;
+		children?: Snippet<[{ editor: Editor }]>;
 		editor?: Editor;
 	} = $props();
 
@@ -141,4 +145,7 @@
 	});
 </script>
 
-<div class={className} use:attach></div>
+<div class={className} aria-label={ariaLabel} use:attach></div>
+{#if children}
+	{@render children({ editor: ed })}
+{/if}

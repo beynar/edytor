@@ -13,7 +13,7 @@ export {
 
 export type SyncOptions = {
 	room: string;
-	url: string;
+	url?: string;
 	offline?: boolean;
 	token?: string | (() => string | Promise<string>);
 	user?: { name: string; color?: string };
@@ -30,19 +30,21 @@ export const connectSync = (backend: CrdtBackend, options: SyncOptions): SyncHan
 	if (options.user) awareness.setLocalStateField('user', options.user);
 
 	const { IndexeddbPersistence } = bindIndexeddbProvider(Y);
-	const { WebsocketProvider } = bindWebsocketProvider(Y);
-
 	const idb =
 		options.offline !== false ? new IndexeddbPersistence(options.room, backend.ydoc) : null;
-	const ws = new WebsocketProvider(options.url, options.room, backend.ydoc, {
-		awareness,
-		...(options.token ? { token: options.token } : {})
-	});
+	let ws: { destroy(): void } | null = null;
+	if (options.url) {
+		const { WebsocketProvider } = bindWebsocketProvider(Y);
+		ws = new WebsocketProvider(options.url, options.room, backend.ydoc, {
+			awareness,
+			...(options.token ? { token: options.token } : {})
+		});
+	}
 
 	return {
 		awareness,
 		destroy() {
-			ws.destroy();
+			ws?.destroy();
 			void idb?.destroy();
 			awareness.destroy();
 		}

@@ -130,7 +130,7 @@ export const pasteDataTransfer = (editor: Editor, dt: DataTransfer): boolean => 
 	const html = dt.getData('text/html');
 	const plain = dt.getData('text/plain');
 	const parsed = html ? parseHtmlToBlocks(html, editor.defaultBlockType) : [];
-	const lines =
+	const lines: BlockSpec[] =
 		parsed.length > 0
 			? parsed
 			: plain

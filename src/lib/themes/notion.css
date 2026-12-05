@@ -548,6 +548,17 @@
 	color: var(--notion-text-secondary);
 	font-size: 14px;
 }
+.edytor-notion [data-edytor-type='image'] figcaption[data-placeholder] {
+	position: relative;
+}
+.edytor-notion [data-edytor-type='image'] figcaption[data-placeholder]::before {
+	content: attr(data-placeholder);
+	position: absolute;
+	inset-inline-start: 2px;
+	top: 6px;
+	color: var(--notion-placeholder);
+	pointer-events: none;
+}
 
 /* ── Media: embed, bookmark, file, video, audio ─────────────────────── */
 .edytor-notion

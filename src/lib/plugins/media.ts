@@ -400,8 +400,18 @@ export const imagePlugin =
 						cap.textContent = b.data.caption as string;
 						mediaWrap.appendChild(cap);
 						contentSlot.hidden = true;
+						contentSlot.removeAttribute('data-placeholder');
 					} else {
-						contentSlot.hidden = !hasRunCaption;
+						const showEditable = Boolean(src) && !editor.readonly;
+						contentSlot.hidden = !hasRunCaption && !showEditable;
+						if (!hasRunCaption && showEditable) {
+							contentSlot.setAttribute(
+								'data-placeholder',
+								englishLabels.richText.placeholders.caption
+							);
+						} else {
+							contentSlot.removeAttribute('data-placeholder');
+						}
 					}
 					contentSlot.contentEditable = editor.readonly ? 'false' : 'true';
 				};

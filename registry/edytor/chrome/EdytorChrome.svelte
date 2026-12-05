@@ -243,21 +243,68 @@
 		return null;
 	};
 
+	let handleHovering = $state(false);
+	let handleCloseTimer: ReturnType<typeof setTimeout> | null = null;
+	const cancelHandleClose = () => {
+		if (handleCloseTimer !== null) {
+			clearTimeout(handleCloseTimer);
+			handleCloseTimer = null;
+		}
+	};
+	const scheduleHandleClose = () => {
+		if (handleCloseTimer !== null) return;
+		handleCloseTimer = setTimeout(() => {
+			handleCloseTimer = null;
+			if (!blockMenuOpen) {
+				handleHovering = false;
+				handlesCtrl?.hover(null);
+			}
+		}, 150);
+	};
+
 	$effect(() => {
 		const ctrl = handlesCtrl;
 		const root = hostEl;
-		if (!ctrl || !root) return;
+		if (!ctrl || !root) {
+			handleHovering = false;
+			return;
+		}
+		const doc = root.ownerDocument;
 		const onMove = (event: PointerEvent) => {
 			// Never move the block handle while a block menu is open or a block drag is active.
 			if (blockMenuOpen || dndActive) return;
-			if (!(event.target instanceof Node)) return;
+			if (!(event.target instanceof Node)) {
+				scheduleHandleClose();
+				return;
+			}
 			const el =
 				event.target.nodeType === 1 ? (event.target as HTMLElement) : event.target.parentElement;
-			const id = resolveHandleTarget(el, root);
-			if (id) ctrl.hover(id);
+			if (el?.closest('[data-edytor-block-handle-host]')) {
+				cancelHandleClose();
+				handleHovering = true;
+				return;
+			}
+			if (el && root.contains(el)) {
+				const id = resolveHandleTarget(el, root);
+				if (id) {
+					cancelHandleClose();
+					handleHovering = true;
+					ctrl.hover(id);
+					return;
+				}
+			}
+			scheduleHandleClose();
 		};
-		root.addEventListener('pointermove', onMove, { passive: true });
-		return () => root.removeEventListener('pointermove', onMove);
+		const onLeave = () => {
+			if (!blockMenuOpen) scheduleHandleClose();
+		};
+		doc.addEventListener('pointermove', onMove, { passive: true });
+		doc.addEventListener('pointerleave', onLeave);
+		return () => {
+			cancelHandleClose();
+			doc.removeEventListener('pointermove', onMove);
+			doc.removeEventListener('pointerleave', onLeave);
+		};
 	});
 
 	// Anchor BlockMenu directly to the opened block's left gutter so hovering other blocks never moves it.
@@ -493,10 +540,11 @@
 		}
 	};
 	const scheduleLinkClose = () => {
-		cancelLinkClose();
+		if (linkCloseTimer !== null) return;
 		linkCloseTimer = setTimeout(() => {
+			linkCloseTimer = null;
 			linkHover = null;
-		}, 180);
+		}, 160);
 	};
 
 	const findLinkRunRange = (
@@ -578,10 +626,11 @@
 		}
 	};
 	const scheduleImageClose = () => {
-		cancelImageClose();
+		if (imageCloseTimer !== null) return;
 		imageCloseTimer = setTimeout(() => {
+			imageCloseTimer = null;
 			imageTarget = null;
-		}, 180);
+		}, 160);
 	};
 
 	$effect(() => {
@@ -649,10 +698,11 @@
 		}
 	};
 	const scheduleTableClose = () => {
-		cancelTableClose();
+		if (tableCloseTimer !== null) return;
 		tableCloseTimer = setTimeout(() => {
+			tableCloseTimer = null;
 			if (!tableMenu) tableHover = null;
-		}, 200);
+		}, 160);
 	};
 
 	$effect(() => {
@@ -663,9 +713,14 @@
 			tableMenu = null;
 			return;
 		}
+		const doc = root.ownerDocument;
 		const onMove = (event: PointerEvent) => {
 			if (dndActive || blockMenuOpen) return;
 			const t = event.target as HTMLElement | null;
+			if (t?.closest('[data-edytor-table-chrome]') || t?.closest('.table-menu')) {
+				cancelTableClose();
+				return;
+			}
 			const cellEl = t?.closest('[data-edytor-type="tableCell"]') as HTMLElement | null;
 			if (cellEl && root.contains(cellEl)) {
 				const rowEl = cellEl.closest('[data-edytor-type="tableRow"]') as HTMLElement | null;
@@ -689,9 +744,12 @@
 					return;
 				}
 			}
-			if (tableHover && !t?.closest('[data-edytor-table-chrome]') && !t?.closest('.table-menu')) {
+			if (tableHover) {
 				scheduleTableClose();
 			}
+		};
+		const onLeave = () => {
+			if (tableHover) scheduleTableClose();
 		};
 		const onDocDown = (event: MouseEvent) => {
 			if (!tableMenu) return;
@@ -699,12 +757,14 @@
 			if (t?.closest('.table-menu') || t?.closest('[data-edytor-table-grip]')) return;
 			tableMenu = null;
 		};
-		root.addEventListener('pointermove', onMove, { passive: true });
-		root.ownerDocument.addEventListener('mousedown', onDocDown);
+		doc.addEventListener('pointermove', onMove, { passive: true });
+		doc.addEventListener('pointerleave', onLeave);
+		doc.addEventListener('mousedown', onDocDown);
 		return () => {
 			cancelTableClose();
-			root.removeEventListener('pointermove', onMove);
-			root.ownerDocument.removeEventListener('mousedown', onDocDown);
+			doc.removeEventListener('pointermove', onMove);
+			doc.removeEventListener('pointerleave', onLeave);
+			doc.removeEventListener('mousedown', onDocDown);
 		};
 	});
 
@@ -756,7 +816,7 @@
 			draggable={Boolean(dnd)}
 			readonly={isReadonly}
 			pinnedBlockId={blockMenuOpen ? blockMenuBlockId : null}
-			hidden={dndActive}
+			hidden={dndActive || (!handleHovering && !blockMenuOpen)}
 			onOpenMenu={openBlockMenu}
 		/>
 	{/if}
@@ -1008,7 +1068,7 @@
 	}
 	.edytor-table-add-row :global(.table-add),
 	.edytor-table-add-col :global(.table-add) {
-		opacity: 0.55;
+		opacity: 0.25;
 	}
 	.edytor-table-add-row :global(.table-add:hover),
 	.edytor-table-add-col :global(.table-add:hover) {

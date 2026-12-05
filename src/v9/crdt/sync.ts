@@ -4,6 +4,13 @@ import { bindWebsocketProvider } from '../../lib/crdt/providers/websocket.js';
 import { Awareness } from '../../lib/crdt/protocols/awareness.js';
 import type { CrdtBackend } from './backend.js';
 
+export {
+	createPresence,
+	type PresenceHandle,
+	type PresenceUser,
+	type RemotePeer
+} from './presence.js';
+
 export type SyncOptions = {
 	room: string;
 	url: string;

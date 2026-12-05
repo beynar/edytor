@@ -30,11 +30,21 @@ export const hidden = (block: Block, removed?: ReadonlySet<Block>): boolean => {
 export const shown = (
 	block: Block,
 	step: 'blockBefore' | 'blockAfter',
-	{ sealed, removed }: { sealed?: boolean; removed?: ReadonlySet<Block> } = {}
+	{
+		sealed,
+		removed,
+		skipLayout
+	}: { sealed?: boolean; removed?: ReadonlySet<Block>; skipLayout?: boolean } = {}
 ) => {
+	const { facade } = block.edytor;
 	const policy = sealed ? { sealed } : undefined;
 	let next = block.edytor[step](block, policy);
-	while (next && (removed?.has(next) || hidden(next, removed)))
+	while (
+		next &&
+		(removed?.has(next) ||
+			hidden(next, removed) ||
+			(skipLayout && (facade.isLayout(next.id) || facade.isLayoutItem(next.id))))
+	)
 		next = block.edytor[step](next, policy);
 	return next;
 };

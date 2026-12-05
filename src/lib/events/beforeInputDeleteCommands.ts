@@ -39,6 +39,15 @@ const mergeIntoHeader = (edytor: Edytor, from: Block, into: Block, backward: boo
 	);
 };
 
+const boundaryOf = (value: string, at: number, unit: 'char' | 'word', back: boolean) =>
+	(unit === 'word'
+		? back
+			? getPreviousWordStartOffset
+			: getNextWordEndOffset
+		: back
+			? getPreviousGraphemeStart
+			: getNextGraphemeEnd)(value, at);
+
 /**
  * Delete at the caret's text edge, one character inside it: the inline
  * atom beside the edge, else the character, the caret staying at its side.
@@ -52,11 +61,9 @@ export const deleteInText = (
 ) => {
 	const { content } = text.parent;
 	if (!atEdge) {
-		const value = text.stringContent;
 		const at = edytor.selection.textRange().yStart;
-		const [start, end] = back
-			? [getPreviousGraphemeStart(value, at), at]
-			: [at, getNextGraphemeEnd(value, at)];
+		const to = boundaryOf(text.stringContent, at, 'char', back);
+		const [start, end] = back ? [to, at] : [at, to];
 		if (end > start) edytor.deleteText(text.parent.id, text.segStart + start, end - start);
 		return edytor.selection.selectText(text, back ? start : yStart);
 	}
@@ -72,12 +79,12 @@ const deleteEdge = (edytor: Edytor, snapshot: Attempt, back: boolean) => {
 	const { startText, yStart, projection } = snapshot;
 	const block = startText?.parent;
 	if (!block) return;
-	if (!back) {
-		const keep =
-			edytor.composition.covers(startText, yStart) ||
-			(projection.isAtEndOfBlock && block.definition.void);
-		if (keep) return edytor.selection.selectText(startText, yStart);
-	}
+	if (
+		!back &&
+		(edytor.composition.covers(startText, yStart) ||
+			(projection.isAtEndOfBlock && block.definition.void))
+	)
+		return edytor.selection.selectText(startText, yStart);
 	if (!(back ? projection.isAtStartOfBlock : projection.isAtEndOfBlock))
 		return deleteInText(
 			edytor,
@@ -86,56 +93,52 @@ const deleteEdge = (edytor: Edytor, snapshot: Attempt, back: boolean) => {
 			back,
 			back ? projection.isAtStartOfText : projection.isAtEndOfText
 		);
-	if (!back) {
-		const next = shown(block, 'blockAfter');
-		if (next?.definition.void) return edytor.selection.select(blockSelection([next.id]));
-		if (next === block.closestNextBlock) edytor.mergeForward(block.id);
-		else if (next) {
-			let line = next;
-			while (line.isContainer && line.children[0]) line = line.children[0];
-			mergeIntoHeader(edytor, line, block, false);
-		}
-		return caretAt(edytor, startText, yStart);
-	}
-	const { facade, root } = edytor;
+	const { facade, root, selection } = edytor;
 	const parent = block.parent;
-	const type = parent && edytor.defaultChild(parent);
-	if (
-		block.convertible &&
-		type &&
-		block.type !== type &&
-		edytor.kinds.some((r) => r.value.type === block.type)
-	) {
-		edytor.setBlock(block.id, { type, data: {} });
-		return caretAt(edytor, block.firstText, 0);
+	let skipLayout = false;
+	if (back) {
+		const type = parent && edytor.defaultChild(parent);
+		if (
+			block.convertible &&
+			type &&
+			block.type !== type &&
+			edytor.kinds.some((r) => r.value.type === block.type)
+		) {
+			edytor.setBlock(block.id, { type, data: {} });
+			return caretAt(edytor, block.firstText, 0);
+		}
+		const at = facade.positionOf(block.id);
+		if (facade.isTableCell(block.id) || (block.isEmpty && at?.parent === null && at.index === 0))
+			return selection.selectText(startText, 0);
+		const island = edytor.idToBlock.get(selection.projection.islandRoot ?? '');
+		const inCol = !!parent && !parent.isRoot && facade.isLayoutItem(parent.id);
+		const last = !!at && at.index === facade.childrenIds(at.parent).length - 1;
+		if (parent !== root && last && !island && !inCol) {
+			if (edytor.unNestBlock(block.id).status === 'applied')
+				selection.selectText(block.firstText, 0);
+			return;
+		}
+		if (island && island.children.length === 1)
+			return selection.select(blockSelection([island.id]));
+		if (island && block.index === 0) return;
+		skipLayout = inCol && block.index === 0;
 	}
-	const at = facade.positionOf(block.id);
-	if (facade.isTableCell(block.id) || (block.isEmpty && at?.parent === null && at.index === 0))
-		return edytor.selection.selectText(startText, 0);
-	const island = edytor.idToBlock.get(edytor.selection.projection.islandRoot ?? '');
-	const inCol = !!parent && !parent.isRoot && facade.isLayoutItem(parent.id);
-	const last = !!at && at.index === facade.childrenIds(at.parent).length - 1;
-	if (parent !== root && last && !island && !inCol) {
-		if (edytor.unNestBlock(block.id).status === 'applied')
-			edytor.selection.selectText(block.firstText, 0);
-		return;
+	const neighbor = shown(block, back ? 'blockBefore' : 'blockAfter', { skipLayout });
+	let closest = back ? block.closestPreviousBlock : block.closestNextBlock;
+	if (skipLayout)
+		while (closest && (facade.isLayout(closest.id) || facade.isLayoutItem(closest.id)))
+			closest = closest.closestPreviousBlock;
+	if (neighbor?.definition.void) return selection.select(blockSelection([neighbor.id]));
+	const caretText = back ? neighbor?.lastText : startText;
+	const caretOffset = back ? caretText?.length : yStart;
+	if (neighbor === closest) edytor[back ? 'mergeBackward' : 'mergeForward'](block.id);
+	else if (neighbor) {
+		let from = back ? block : neighbor;
+		if (!back) while (from.isContainer && from.children[0]) from = from.children[0];
+		mergeIntoHeader(edytor, from, back ? neighbor : block, back);
 	}
-	if (island && island.children.length === 1)
-		return edytor.selection.select(blockSelection([island.id]));
-	if (island && block.index === 0) return;
-	const structure = (b: Block | null) =>
-		inCol && block.index === 0 && !!b && (facade.isLayout(b.id) || facade.isLayoutItem(b.id));
-	let prev = shown(block, 'blockBefore');
-	let closest = block.closestPreviousBlock;
-	while (structure(prev)) prev = shown(prev!, 'blockBefore');
-	while (structure(closest)) closest = closest!.closestPreviousBlock;
-	if (prev?.definition.void) return edytor.selection.select(blockSelection([prev.id]));
-	const prevText = prev?.lastText;
-	const offset = prevText?.length;
-	if (prev === closest) edytor.mergeBackward(block.id);
-	else if (prev) mergeIntoHeader(edytor, block, prev, true);
-	if (offset !== undefined) caretAt(edytor, prevText, offset);
-	else if (prev === parent) caretAt(edytor, block.firstText, 0);
+	if (caretOffset !== undefined) caretAt(edytor, caretText, caretOffset);
+	else if (back && neighbor === parent) caretAt(edytor, block.firstText, 0);
 };
 
 export const runBeforeInputDeleteCommand = (edytor: Edytor, snapshot: Attempt) => {
@@ -153,8 +156,7 @@ export const runBeforeInputDeleteCommand = (edytor: Edytor, snapshot: Attempt) =
 	const cur = text.segStart + yStart;
 	const to =
 		unit === 'word'
-			? text.segStart +
-				(back ? getPreviousWordStartOffset : getNextWordEndOffset)(text.stringContent, yStart)
+			? text.segStart + boundaryOf(text.stringContent, yStart, 'word', back)
 			: unit === 'line'
 				? edytor.facade.displayLength(block.id)
 				: lineBoundary(edytor, block.id, cur, back, unit === 'soft');

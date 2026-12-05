@@ -11,14 +11,15 @@ import { flowOfFragment, flowOfText, pasteFlow } from '$lib/clipboard/insertClip
 import { flowOfHtml } from '$lib/clipboard/htmlFlow.js';
 import { dropText, textDragOf } from '$lib/clipboard/moveText.js';
 import { cloneJson, type JSONBlock } from '$lib/utils/json.js';
-import { insertionMarks } from '$lib/session/editing/text.js';
+import { insertionMarks, type Marks } from '$lib/session/editing/text.js';
 import { id, vetoable } from '$lib/utils.js';
 import type { Block } from '$lib/block/block.svelte.js';
 import { siblingSlot } from '$lib/session/handles.js';
 import type { OpResult, Plan } from '$lib/crdt/edytor-doc.js';
 import type { SplitTail } from '$lib/crdt/placement/model.js';
 import { REFUSED } from '$lib/crdt/doc/plan.js';
-import { offsetIn } from '$lib/selection/selection.utils.js';
+import type { Flow } from '$lib/crdt/flow.js';
+import { domTextPoint } from '$lib/selection/selection.utils.js';
 import { bodyShows } from '$lib/selection/visibility.js';
 import { runBeforeInputDeleteCommand } from './beforeInputDeleteCommands.js';
 import { firstUriListEntry } from './dataTransferPayload.js';
@@ -131,18 +132,53 @@ const runPastePlugins = (edytor: Edytor, dataTransfer: DataTransfer, at?: DropAt
  * over them; the view's own text drag dropped is a move (a copy with Alt) of
  * its range.
  */
+export const transferFlow = (
+	edytor: Edytor,
+	dt: DataTransfer | null | undefined,
+	rich: boolean,
+	claim: () => boolean,
+	asText = false,
+	fallback?: string | null,
+	marks?: () => Marks | undefined
+): { flow: Flow | null; plain: string; uri: string | null } | null => {
+	const plain = dt?.getData('text/plain') || '';
+	const uri = firstUriListEntry(dt?.getData('text/uri-list'));
+	if (rich) {
+		const fragment = readEdytorClipboardFragment(dt);
+		if (!fragment && claim()) return null;
+		const flow = fragment
+			? flowOfFragment(fragment)
+			: (flowOfHtml(edytor, dt?.getData('text/html')) ??
+				(!asText ? edytor.parseMarkdownPaste?.(plain) : null) ??
+				null);
+		if (flow || !asText) return { flow, plain, uri };
+	}
+	if (!asText) return { flow: null, plain, uri };
+	const text = plain || uri || fallback || '';
+	return {
+		plain,
+		uri,
+		flow: text
+			? flowOfText(
+					text,
+					!plain && uri
+						? edytor.marks.has('link')
+							? { link: { href: uri } }
+							: undefined
+						: marks?.()
+				)
+			: null
+	};
+};
+
 const insertPayload = async (edytor: Edytor, snapshot: Attempt) => {
 	const { selection } = edytor;
 	const paste = snapshot.inputType === 'insertFromPaste';
 	const r = snapshot.declared;
-	const ptText =
+	const point =
 		r && edytor.node?.contains(r.startContainer)
-			? selection.getTextOfNode(r.startContainer, r.startOffset)
+			? domTextPoint(selection, r.startContainer, r.startOffset)
 			: null;
-	const point = ptText && {
-		text: ptText,
-		offset: offsetIn(ptText, r!.startContainer, r!.startOffset)
-	};
 	const drag = textDragOf(edytor);
 	if (drag?.dropping && snapshot.inputType === 'insertFromDrop') {
 		drag.dropping = false;
@@ -159,37 +195,29 @@ const insertPayload = async (edytor: Edytor, snapshot: Attempt) => {
 		return point;
 	};
 	const dt = snapshot.dataTransfer ?? null;
-	const fragment = !paste && readEdytorClipboardFragment(dt);
-	if (!paste && !fragment && dt) {
-		if (dt.files?.length)
-			return void (snapshot.placement
-				? runPastePlugins(edytor, dt, snapshot.placement)
-				: land() !== null && runPastePlugins(edytor, dt));
-		if (dt.getData('text/html')) runPastePlugins(edytor, dt);
-	}
-	const uri = firstUriListEntry(dt?.getData('text/uri-list'));
-	const plain = dt?.getData('text/plain') || '';
-	const text = plain || uri || snapshot.data || '';
-	const flow = fragment
-		? flowOfFragment(fragment)
-		: (!paste && flowOfHtml(edytor, dt?.getData('text/html'))) ||
-			(text
-				? flowOfText(
-						text,
-						!plain && uri
-							? edytor.marks.has('link')
-								? { link: { href: uri } }
-								: undefined
-							: paste
-								? insertionMarks(edytor, snapshot)
-								: undefined
-					)
-				: null);
-	if (!flow) return;
+	const res = transferFlow(
+		edytor,
+		dt,
+		!paste,
+		() => {
+			if (!dt) return false;
+			if (dt.files?.length) {
+				if (snapshot.placement) runPastePlugins(edytor, dt, snapshot.placement);
+				else if (land() !== null) runPastePlugins(edytor, dt);
+				return true;
+			}
+			if (dt.getData('text/html')) runPastePlugins(edytor, dt);
+			return false;
+		},
+		true,
+		snapshot.data,
+		paste ? () => insertionMarks(edytor, snapshot) : undefined
+	);
+	if (!res?.flow) return;
 	const at = land();
 	if (at === null) return;
 	if (paste && selection.pending) selection.stage(undefined);
-	await pasteFlow(edytor, flow, { at, selection: snapshot });
+	await pasteFlow(edytor, res.flow, { at, selection: snapshot });
 };
 
 /**
@@ -242,10 +270,10 @@ const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
 	edytor.selection.selectText(startText, yStart);
 	const { isAtEndOfBlock, isAtStartOfBlock } = edytor.selection.projection;
 	const current = startText.parent;
-	const defaultBlock = edytor.defaultChild(current.parent!);
 	const { continues } = current.definition;
 	const sibling = nextLine(current);
 	const island = current.parent;
+	const land = (text: Text | null | undefined, offset = 0) => caretAt(edytor, text, offset);
 	if (
 		island?.parent &&
 		edytor.facade.isLines(island.id) &&
@@ -256,10 +284,8 @@ const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
 		current.index === island.children.length - 1
 	) {
 		edytor.deleteBlock(current.id);
-		return caretAt(
-			edytor,
-			insertOne(edytor, siblingSlot(island), { type: edytor.defaultChild(island.parent) }),
-			0
+		return land(
+			insertOne(edytor, siblingSlot(island), { type: edytor.defaultChild(island.parent) })
 		);
 	}
 	const item = Boolean(current.list);
@@ -268,52 +294,45 @@ const insertParagraph = (edytor: Edytor, snapshot: Attempt) => {
 			(item || current.parent?.definition.continues) &&
 			edytor.unNestBlock(current.id).status === 'applied'
 		)
-			return caretAt(edytor, current.firstText, 0);
+			return land(current.firstText);
 		if (item) return;
-		edytor.setBlock(current.id, { type: defaultBlock, data: {} });
-		return caretAt(edytor, current.firstText, 0);
+		edytor.setBlock(current.id, { type: edytor.defaultChild(current.parent!), data: {} });
+		return land(current.firstText);
 	}
 	const open = (current.node as HTMLDetailsElement | undefined)?.open;
 	const header = current.definition.container && (current.hasChildren || bodyShows(current));
 	if (isAtEndOfBlock) {
-		if (header) {
-			return caretAt(
-				edytor,
+		if (header)
+			return land(
 				open === false
 					? insertOne(edytor, siblingSlot(current), sibling)
 					: insertOne(
 							edytor,
 							{ parent: current.id, index: 0 },
 							{ type: edytor.defaultChild(current) }
-						),
-				0
+						)
 			);
-		}
-		if (current.hasChildren && current.hasContent) {
-			const data = continues ? freshData(current) : cloneJson(current.data);
-			return caretAt(
-				edytor,
+		if (current.hasChildren && current.hasContent)
+			return land(
 				blockOf(
 					edytor,
 					edytor.splitBlock(current.id, startText.segStart + startText.length, id('b'), {
 						type: current.type,
-						data
+						data: continues ? freshData(current) : cloneJson(current.data)
 					})
-				)?.firstText,
-				0
+				)?.firstText
 			);
-		}
 		const text = insertOne(edytor, siblingSlot(current), sibling);
-		return caretAt(edytor, text, text?.length ?? 0);
+		return land(text, text?.length ?? 0);
 	}
 	if (isAtStartOfBlock) {
 		edytor.insertBlocks(siblingSlot(current, false), [sibling]);
-		return caretAt(edytor, startText, 0);
+		return land(startText);
 	}
 	const newBlock = header
 		? splitHeader(current, startText, yStart, open)
 		: blockOf(edytor, edytor.splitBlock(current.id, startText.segStart + yStart, id('b'), sibling));
-	caretAt(edytor, newBlock?.firstText, 0);
+	land(newBlock?.firstText);
 };
 
 /** The model command for a `beforeinput`, run as one user command (undo policy, prevention scope). */

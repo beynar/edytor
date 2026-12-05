@@ -8,18 +8,18 @@ import { jsonEquals, sameItems } from '../utils/json.js';
 import { activeMarks, marksForInsertion } from '../session/editing/text.js';
 import { INTENTS } from '../session/attempt.js';
 import { runOccurrence } from '../events/onBeforeInput.js';
-import { getDomSelectionSnapshot } from '../selection/domSelection.js';
-import { domOffsetIn } from '../selection/selection.utils.js';
+import { collapsedDomPoint } from '../selection/selection.utils.js';
 import {
 	diverges,
 	heal,
-	ownText,
 	ownedOf,
 	type Kind,
 	type Owned,
 	type RegistryEntry
 } from './attributes.js';
-import { getTextContentOffsetAtPoint, textLeaves } from '../events/domTextOffset.js';
+import { ownText } from '../crdt/parts.js';
+import { getTextContentOffsetAtPoint, leafAt, textLeaves } from '../events/domTextOffset.js';
+import { selfAndAll } from '../utils/dom.js';
 import { FILLER, rendersMark, type Cell, type Patched, type Replaced } from './cells.js';
 import { getOr } from '../utils.js';
 
@@ -59,12 +59,7 @@ export const readDomText = (text: Text) => {
 			: v;
 };
 
-export const getCollapsedDomTextSelection = (edytor: Edytor) => {
-	const sel = getDomSelectionSnapshot(edytor.node);
-	const node = sel?.isCollapsed ? sel.anchorNode : null;
-	const text = node && edytor.node?.contains(node) ? edytor.selection.getTextOfNode(node) : null;
-	return text?.node ? { text, offset: domOffsetIn(text, node!, sel!.anchorOffset) } : null;
-};
+export const getCollapsedDomTextSelection = (edytor: Edytor) => collapsedDomPoint(edytor, 'dom');
 
 export const lineBreak = async (edytor: Edytor, text: Text, value: string, at: number) => {
 	if (!text.isInDocument) return;
@@ -139,8 +134,7 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 		return (e?.k === k ? e.h : null) as (K extends 'text' ? Text : InlineBlock) | null;
 	};
 	const holds = (node: Node) =>
-		reg.has(node) ||
-		(node instanceof Element && [...node.querySelectorAll('*')].some((c) => reg.has(c)));
+		node instanceof Element ? selfAndAll(node, '*').some((c) => reg.has(c)) : reg.has(node);
 	const elsOf = (id: string) => [...(contents.get(id) ?? [])];
 	const leavesOf = (id: string): Node[] => elsOf(id).flatMap(textLeaves);
 	const texts = (id: string): Text[] => elsOf(id).flatMap((el) => handleOf(el, 'text') ?? []);
@@ -269,7 +263,7 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 		}
 	};
 
-	const shape = (id: string, write?: boolean): boolean => {
+	const shape = (id: string, write?: boolean): 0 | 1 | 2 => {
 		const writes: [CharacterData, string][] = [];
 		for (const t of texts(id)) {
 			const el = t.node;
@@ -280,38 +274,38 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 				(n) =>
 					!isAnchor(n) && !(n instanceof Element && n.hasAttribute('data-edytor-trailing-newline'))
 			);
-			if (nodes.length !== shown.length) return true;
+			if (nodes.length !== shown.length) return 2;
 			for (let i = 0; i < shown.length; i++) {
 				const d = shown[i]!;
 				const node = nodes[i] as Element;
 				let leaf = node as unknown as CharacterData;
 				const chain = d.marks.map(([n]) => n).filter((n) => rendersMark(edytor.marks, n));
 				if (chain.length) {
-					if (!reg.has(node)) return true;
+					if (!reg.has(node)) return 2;
 					const mks = [node, ...node.querySelectorAll('[data-edytor-mark]')]
 						.map((e) => reg.get(e)?.n)
 						.filter(Boolean);
 					const leaves = textLeaves(node).filter((l) => l.data);
-					if (mks.join() !== chain.join() || leaves.length !== 1) return true;
+					if (mks.join() !== chain.join() || leaves.length !== 1) return 2;
 					leaf = leaves[0]!;
 				} else if (node.nodeName === 'BR' && shown === FILLER) continue;
-				else if (node.nodeType !== 3) return true;
+				else if (node.nodeType !== 3) return 2;
 				if (leaf.data !== d.text) writes.push([leaf, d.text]);
 			}
 		}
 		if (write) for (const [l, v] of writes) l.data = v;
-		return false;
+		return writes.length ? 1 : 0;
 	};
 
 	const invert = (id: string) => {
 		if (id === liveId()) return;
-		if (shape(id, true)) edytor.cells?.remount(id);
+		if (shape(id, true) === 2) edytor.cells?.remount(id);
 		else update();
 	};
 
 	const divergesId = (id: string, dom = id !== host && read(id)) => {
 		const cell = edytor.cells?.get(id);
-		return !!(cell && dom && (dom.br || dom.t !== textOf(cell) || shape(id)));
+		return !!(cell && dom && (dom.br || dom.t !== textOf(cell) || shape(id) === 2));
 	};
 
 	const counted = () => {
@@ -387,7 +381,7 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 			if (node instanceof Element && node.matches(REST)) continue;
 			const clone =
 				node instanceof Element &&
-				[...(node.matches(ID_SEL) ? [node] : []), ...node.querySelectorAll(ID_SEL)].some(
+				selfAndAll(node, ID_SEL).some(
 					(el) =>
 						!reg.has(el) &&
 						!el.closest(SUGG) &&
@@ -406,15 +400,16 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 	};
 
 	const adoptContent = (id: string): Promise<unknown>[] => {
-		let br = shape(id);
-		const caret = getCollapsedDomTextSelection(edytor);
+		const broken = shape(id) === 2;
+		let hadRep = false;
+		const caret = collapsedDomPoint(edytor, 'dom');
 		const work: Promise<unknown>[] = [];
 		for (const t of texts(id)) {
 			const rep = reps.get(t.node!);
 			reps.delete(t.node!);
 			const dom = rep ? rep.v : readDomText(t);
 			if (dom === t.stringContent) continue;
-			br ||= !!rep;
+			hadRep ||= !!rep;
 			const line = diffText(t.stringContent, dom);
 			work.push(
 				line && !line.remove && /^[\r\n]+$/.test(line.insert)
@@ -422,7 +417,8 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 					: adopt(edytor, t, dom, rep ? rep.c : caret?.text === t ? caret.offset : undefined)
 			);
 		}
-		if (br) invert(id);
+		if (broken) edytor.cells?.remount(id);
+		else if (hadRep) invert(id);
 		return work;
 	};
 
@@ -455,9 +451,11 @@ export const createSurfaceObserver = (edytor: Edytor) => {
 			if (snap === 'invert') invert(id);
 			return [];
 		}
-		const hasRep = texts(id).some((t) => reps.has(t.node!));
-		if (dom.br || roSet.has(id) || (dom.t === textOf(cell) && !hasRep)) {
-			if (divergesId(id, dom)) invert(id);
+		const same = dom.t === textOf(cell);
+		if (dom.br || roSet.has(id) || (same && !texts(id).some((t) => reps.has(t.node!)))) {
+			const s = shape(id, true);
+			if (s === 2) edytor.cells?.remount(id);
+			else if (s || dom.br || !same) update();
 			return [];
 		}
 		const v = divergence(id);
@@ -616,8 +614,7 @@ export type SurfaceObserver = ReturnType<typeof createSurfaceObserver>;
 
 const shownMarks = (text: Text, at: number) => {
 	const el = text.node;
-	let off = 0;
-	const node = el && textLeaves(el).find((l) => (off += l.data.replaceAll(ZWSP, '').length) > at);
+	const node = el && leafAt(el, at, true)?.[0];
 	if (!node) return null;
 	const names: string[] = [];
 	for (let p = node.parentElement; p && p !== el; p = p.parentElement) {

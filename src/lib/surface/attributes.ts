@@ -1,5 +1,5 @@
 import type { Edytor } from '../edytor.svelte.js';
-import type { ContentRun } from '../crdt/index.js';
+export { ownText } from '../crdt/parts.js';
 
 export type Owned = {
 	owned: Record<string, string | null>;
@@ -15,9 +15,9 @@ export type RegistryEntry = {
 	h?: { id: string; type?: string; isEmpty?: boolean };
 };
 
-const LONGHANDS: Record<string, readonly string[]> = {
-	outline: ['outline-width', 'outline-style', 'outline-color'],
-	'white-space': ['white-space-collapse', 'text-wrap-mode', 'text-wrap']
+const LONGHANDS: Record<string, RegExp> = {
+	outline: /^outline-(width|style|color)$/,
+	'white-space': /^(white-space-collapse|text-wrap(-mode)?)$/
 };
 const STRONG = /[\p{L}\u200E\u200F]/u;
 const RTL =
@@ -28,14 +28,8 @@ export const blockDir = (text: string): 'rtl' | 'ltr' | null => {
 	return s === undefined ? null : RTL.test(s) ? 'rtl' : 'ltr';
 };
 
-export const ownText = (runs: readonly ContentRun[], atom = '') =>
-	runs.map((r) => (r.kind === 'text' ? r.text : atom)).join('');
-
-export const insideVoid = (edytor: Edytor, block: string) => {
-	for (let id: string | null = block; id; id = edytor.facade.parentOf(id))
-		if (edytor.definitionOf(edytor.cells?.get(id)?.type ?? '').void) return true;
-	return false;
-};
+export const insideVoid = ({ facade }: Edytor, block: string) =>
+	facade.isVoid(block) || facade.ancestorsOf(block).some(facade.isVoid);
 
 const table = (
 	owned: Record<string, string | null>,
@@ -48,6 +42,7 @@ export const ownedOf = (edytor: Edytor, el: Element, e?: RegistryEntry | null): 
 		return table({ 'data-edytor': '', contenteditable: edytor.readonly ? 'false' : 'true' });
 	if (!e || e.k === 'preview') return null;
 	if (e.o) return e.o();
+	const attr = (k: string) => el.getAttribute(k);
 	if (e.k === 'mark') {
 		const n = e.n ?? null;
 		const v = Boolean(n && edytor.marks.get(n)?.void);
@@ -61,15 +56,13 @@ export const ownedOf = (edytor: Edytor, el: Element, e?: RegistryEntry | null): 
 		return table(
 			{ 'data-edytor-render-anchor': '', contenteditable: 'false', 'aria-hidden': 'true' },
 			true,
-			{
-				display: 'none'
-			}
+			{ display: 'none' }
 		);
 	if (e.k === 'atom')
 		return table(
 			{
-				'data-edytor-inline-block': e.h?.type ?? el.getAttribute('data-edytor-inline-block'),
-				'data-edytor-id': e.h?.id ?? el.getAttribute('data-edytor-id'),
+				'data-edytor-inline-block': e.h?.type ?? attr('data-edytor-inline-block'),
+				'data-edytor-id': e.h?.id ?? attr('data-edytor-id'),
 				contenteditable: 'false'
 			},
 			true
@@ -78,7 +71,7 @@ export const ownedOf = (edytor: Edytor, el: Element, e?: RegistryEntry | null): 
 	return table(
 		{
 			'data-edytor-text': 'true',
-			'data-edytor-id': e.h?.id ?? el.getAttribute('data-edytor-id'),
+			'data-edytor-id': e.h?.id ?? attr('data-edytor-id'),
 			'data-edytor-text-empty': String(e.h ? e.h.isEmpty : true),
 			'data-placeholder': edytor.placeholderAt(e.b),
 			contenteditable: v ? 'true' : null
@@ -98,11 +91,9 @@ export const heal = (el: HTMLElement, t: Owned) => {
 		h = true;
 	}
 	if (t.strict) {
+		const styleKeys = Object.keys(t.style);
 		for (const p of [...st])
-			if (
-				!Object.hasOwn(t.style, p) &&
-				!Object.keys(t.style).some((n) => LONGHANDS[n]?.includes(p))
-			)
+			if (!Object.hasOwn(t.style, p) && !styleKeys.some((n) => LONGHANDS[n]?.test(p)))
 				(st.removeProperty(p), (h = true));
 		for (const { name } of [...el.attributes])
 			if (name !== 'style' && !Object.hasOwn(t.owned, name)) (el.removeAttribute(name), (h = true));

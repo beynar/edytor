@@ -96,8 +96,10 @@ export const virtualLens = (
 					? flowInto(flow, !flow.whole)
 					: undefined
 	);
-	for (const name of ['deleteRange', 'replaceRange'] as const)
-		over(name, (from, to) => (on(from.block) || on(to.block) ? at(noop(), vid, 0) : undefined));
+	const onRange = (from: { block: BlockId }, to: { block: BlockId }) =>
+		on(from.block) || on(to.block) ? at(noop(), vid, 0) : undefined;
+	over('deleteRange', onRange);
+	over('replaceRange', onRange);
 	for (const name of 'deleteText formatRange clearMarks removeInline mergeBackward mergeForward deleteBlock'.split(
 		' '
 	) as (keyof EdytorDoc['prepare'])[])
@@ -106,7 +108,7 @@ export const virtualLens = (
 		ids.some(on) ? prepare.deleteBlocks(ids.filter((i) => !on(i))) : undefined
 	);
 
-	const reads: Record<string, (b: BlockId) => unknown> = {
+	const reads: Record<string, (...args: any[]) => unknown> = {
 		slotOf: () => ({ parent: null, rank: '' }),
 		positionOf: () => ({ parent: null, index: 0 }),
 		pathOf: () => [0],
@@ -115,11 +117,16 @@ export const virtualLens = (
 		blockDataOf: () => ({}),
 		blockJSON: () => ({ id: vid, type: type(), data: {} }),
 		blockText: () => '',
-		runs: () => []
+		runs: () => [],
+		anchorAt: (_b: BlockId, _o: number, affinity: 'left' | 'right' = 'left') => ({
+			b: vid,
+			a: { i: null, a: affinity === 'left' ? -1 : 0 }
+		})
 	};
 	for (const [k, v] of Object.entries(reads)) {
-		const own = (base as unknown as Record<string, (b: BlockId) => unknown>)[k]!;
-		(lens as unknown as Record<string, unknown>)[k] = (b: BlockId) => (on(b) ? v(b) : own(b));
+		const own = (base as unknown as Record<string, (...a: any[]) => unknown>)[k]!;
+		(lens as unknown as Record<string, unknown>)[k] = (b: BlockId, ...a: any[]) =>
+			on(b) ? v(b, ...a) : own(b, ...a);
 	}
 
 	Object.assign(lens, {
@@ -130,10 +137,6 @@ export const virtualLens = (
 		childSlots: (p: BlockId | null) =>
 			p === null && active() ? [{ id: vid, rank: '' }] : base.childSlots(p),
 		order: () => (active() ? [vid] : base.order()),
-		anchorAt: (b: BlockId, offset: number, affinity: 'left' | 'right' = 'left') =>
-			on(b)
-				? { b: vid, a: { i: null, a: affinity === 'left' ? -1 : 0 } }
-				: base.anchorAt(b, offset, affinity),
 		resolveAnchor: (anchor: DocAnchor) =>
 			base.resolveAnchor(anchor) ??
 			(active() && anchor.a.i === null && isVirtualId(anchor.b)

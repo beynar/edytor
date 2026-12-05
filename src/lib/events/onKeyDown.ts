@@ -6,11 +6,11 @@ import {
 	ownsEvent
 } from './nativeInteractiveControl.js';
 import { replaceSelectedAtom } from '$lib/session/bindings.js';
-import { admitKeyAttempt, isTrailingSoftBreakBackward } from './onBeforeInput.js';
+import { admitKeyAttempt, isTrailingSoftBreakBackward, refuseTargetless } from './onBeforeInput.js';
 import { INTENTS, intentSnapshot, keyIntentOf, targetless } from '$lib/session/attempt.js';
-import { selectionIsInside } from './onFocus.js';
+import { selectionIn } from '$lib/selection/domSelection.js';
+import { hasMod } from '$lib/utils/dom.js';
 
-const hasMod = (e: KeyboardEvent) => e.metaKey || e.ctrlKey || e.altKey;
 const preventNativeDel = (e: KeyboardEvent) =>
 	isNativeInteractiveEvent(e) &&
 	!isNativeTextControlEvent(e) &&
@@ -34,7 +34,7 @@ const isEventFromEditor = (edytor: Edytor, e: KeyboardEvent) => {
 			)) ||
 		e.composedPath().includes(node) ||
 		(e.target instanceof Node && node.contains(e.target)) ||
-		selectionIsInside(node)
+		selectionIn(node, true)
 	);
 };
 
@@ -84,12 +84,7 @@ export function onKeyDown(this: Edytor, e: KeyboardEvent) {
 			: (keyIntentOf(e.key, e.shiftKey) ?? (isPrintable(e) ? 'insertText' : null));
 	const refused = keyed !== null && targetless(this, keyed);
 	this.markUserGesture();
-	if (refused) {
-		e.preventDefault();
-		this.dispatcher.record({ operation: keyed, status: 'refused' });
-		this.projector.parked();
-		return;
-	}
+	if (refused) return refuseTargetless(this, keyed, e);
 	if (
 		!/^(Alt|Control|Meta|Shift)$/.test(e.key) &&
 		hasMod(e) &&

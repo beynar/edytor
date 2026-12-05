@@ -6,6 +6,28 @@
  * array: the cells render it, the handles and the projection read it.
  */
 import type { ContentRun } from './text/runs.js';
+import { canonKey } from '../utils/json.js';
+
+export type TextRunItem = { text: string; marks?: Record<string, unknown> };
+
+export const ownText = (runs: readonly ContentRun[], atom = '') =>
+	runs.map((r) => (r.kind === 'text' ? r.text : atom)).join('');
+
+export const coalesceRuns = (items: readonly TextRunItem[]): TextRunItem[] => {
+	const out: TextRunItem[] = [];
+	let prev = '';
+	for (const { text, marks } of items) {
+		if (!text) continue;
+		const key = marks ? canonKey(marks) : '{}';
+		const last = out.at(-1);
+		if (last && prev === key) last.text += text;
+		else {
+			prev = key;
+			out.push(key !== '{}' ? { text, marks: { ...marks } } : { text });
+		}
+	}
+	return out;
+};
 
 export const START = 'start';
 

@@ -4,21 +4,16 @@ import {
 	clearDomSelection,
 	focusIn,
 	getActiveElement,
-	getDomSelection,
-	getDomSelectionSnapshot
+	getDomSelectionSnapshot,
+	selectionIn
 } from '../selection/domSelection.js';
 import { getYIndex } from '../selection/selection.utils.js';
+import { closest } from '$lib/utils/dom.js';
 import { noSelection } from '../session/selection.js';
 import { observeInternalDragSources } from './onDrop.js';
 
 /** The DOM selection has an endpoint inside `node`. */
-export const selectionIsInside = (node: HTMLElement) => {
-	const sel = getDomSelection(node);
-	return Boolean(
-		sel?.anchorNode &&
-		(node.contains(sel.anchorNode) || (sel.focusNode && node.contains(sel.focusNode)))
-	);
-};
+export const selectionIsInside = (node: HTMLElement) => selectionIn(node, true);
 
 /**
  * The editor takes the keys back: after a pointer gesture on its chrome (a
@@ -83,7 +78,6 @@ export const attachFocus = (edytor: Edytor, node: HTMLElement): (() => void)[] =
 	let compat = false;
 	const doc = node.ownerDocument;
 	const { selection, projector, composition, overlay } = edytor;
-	const { pointer } = selection;
 
 	const onDocPress = (e: MouseEvent) => {
 		edytor.markUserGesture();
@@ -100,21 +94,7 @@ export const attachFocus = (edytor: Edytor, node: HTMLElement): (() => void)[] =
 			e.ctrlKey
 		)
 			return;
-		const el = target instanceof Element ? target : target.parentElement;
-		if (!el?.closest('[data-edytor-keep-selection]')) selection.commit(noSelection);
-	};
-	const placing = (e: MouseEvent) => {
-		if (pointer.ownPress(e)) return void (pointer.claimed = false);
-		if (!pointer.marginPress(e) && !pointer.belowPress(e)) pointer.chromePress(e);
-	};
-	const inside = (e: MouseEvent) => {
-		composition.abandon();
-		lastDownAt = e.timeStamp;
-		if (pointer.claimed || pointer.ownPress(e)) return;
-		projector.pressed();
-		pointer.capture(e);
-		selection.clearInlineBlockSelection();
-		pointer.collapseBlocksAt(e);
+		if (!closest(target, '[data-edytor-keep-selection]')) selection.commit(noSelection);
 	};
 
 	return [
@@ -140,24 +120,12 @@ export const attachFocus = (edytor: Edytor, node: HTMLElement): (() => void)[] =
 			},
 			{ capture: true }
 		),
-		on(node, 'pointerdown', placing, { capture: true }),
-		on(
+		...selection.pointer.attach(
 			node,
-			'mousedown',
-			(e: MouseEvent) => (isLonePress(edytor, e) ? placing(e) : pointer.marginMouse(e)),
-			{ capture: true }
+			(e) => isLonePress(edytor, e),
+			(fn) => onPress(edytor, node, fn),
+			(t) => (lastDownAt = t)
 		),
-		onPress(edytor, node, inside),
-		on(
-			node,
-			'pointerup',
-			(e: PointerEvent) => (edytor.markUserGesture(), pointer.restoreAtomRange(e))
-		),
-		on(doc, 'pointerup', () => (edytor.markUserGesture(), pointer.release())),
-		on(doc, 'pointercancel', pointer.release),
-		on(doc, 'pointermove', (e: PointerEvent) => {
-			if (e.buttons === 0 && selection.dragging) pointer.release();
-		}),
 		on(node, 'focusin', (e: FocusEvent) => {
 			edytor.lastUserGestureOutsideEditor = false;
 			if (edytor.consumeInternalFocus()) return;
@@ -198,7 +166,7 @@ export const attachFocus = (edytor: Edytor, node: HTMLElement): (() => void)[] =
 				edytor.lastUserGestureOutsideEditor = true;
 			}
 			composition.abandon();
-			setTimeout(() => !focusIn(node) && selectionIsInside(node) && clearDomSelection(node));
+			setTimeout(() => !focusIn(node) && selectionIn(node, true) && clearDomSelection(node));
 		}),
 		() => void lonePresses.delete(edytor)
 	];

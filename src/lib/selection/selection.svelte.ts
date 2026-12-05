@@ -3,7 +3,6 @@ import type { Edytor } from '../edytor.svelte.js';
 import { Text } from '../text/text.svelte.js';
 import type { YTransaction as Transaction } from '../crdt/index.js';
 import {
-	getElementFromNode,
 	getInlineBlockOfNode,
 	getInlineBlockInSelectedRange,
 	getTextOfNode,
@@ -17,17 +16,19 @@ import {
 } from './selection.utils.js';
 import {
 	clearDomSelection,
-	createDomRange,
 	focusIn,
+	focusOutside,
 	getActiveElement,
 	getDomSelection,
 	getDomSelectionSnapshot,
+	rangeOf,
 	scrollCaretIntoView,
+	selectionIn,
 	type DomSelectionSnapshot
 } from './domSelection.js';
 import type { Block } from '../block/block.svelte.js';
 import { SvelteSet } from 'svelte/reactivity';
-import { InlineBlock } from '../block/inlineBlock.svelte.js';
+import type { InlineBlock } from '../block/inlineBlock.svelte.js';
 import type { EdgeSide, PendingMarks } from '$lib/session/editing/text.js';
 import type { RangeEndpoints } from './replaceSelection.js';
 import {
@@ -36,10 +37,12 @@ import {
 	isOwnPoint
 } from '$lib/events/nativeInteractiveControl.js';
 import { isAndroidChromeBrowser } from '../events/events.utils.js';
-import { textLeaves } from '../events/domTextOffset.js';
+import { domPointOf } from '../events/domTextOffset.js';
+import { clamp, closest, selfAndAll } from '$lib/utils/dom.js';
 import type { Attempt } from '../session/attempt.js';
 import type { Anchor } from '$lib/crdt/text/model.js';
 import {
+	atomAt,
 	atomSelection,
 	blockSelection,
 	noSelection,
@@ -62,22 +65,13 @@ import * as visibility from './visibility.js';
 import { createSelectionPointer, type SelectionPointer } from './pointer.svelte.js';
 import { caretBeside, shownText, type SelectionInsertionTarget } from './replaceSelection.js';
 
+export { domPointOf };
 export type Observation = 'echo' | 'drift' | 'composition' | 'foreign' | 'intent';
 type Point = [node: Node, offset: number];
 type Pts = { a: Point; f: Point };
 export type TextAnchor = { b: string; a: Anchor };
 export type Caret = { block: Block; offset: number };
 export type TextRange = RangeEndpoints & { texts: Text[] };
-
-export const domPointOf = (element: HTMLElement, offset: number): Point => {
-	let at = 0;
-	for (const leaf of textLeaves(element)) {
-		const end = at + leaf.length;
-		if (offset <= end) return [leaf, offset - at];
-		at = end;
-	}
-	return [element, 0];
-};
 
 const samePt = (a: Point, n: Node | null, o: number) => a[0] === n && a[1] === o;
 const textShown = (t: Text, n: Node) => {
@@ -99,32 +93,20 @@ export const isBackward = ({
 	if (!anchorNode || !focusNode) return false;
 	if (anchorNode === focusNode) return focusOffset < anchorOffset;
 	try {
-		const r = createDomRange(anchorNode);
-		r.setStart(anchorNode, anchorOffset);
-		return r.comparePoint(focusNode, focusOffset) < 0;
+		return rangeOf(anchorNode, anchorOffset).comparePoint(focusNode, focusOffset) < 0;
 	} catch {
 		return !!(anchorNode.compareDocumentPosition(focusNode) & 2);
 	}
 };
 
 const overlayAt = (node: Node | null, offset: number): HTMLElement | null => {
-	const own = getElementFromNode(node)?.closest<HTMLElement>(SYNTHETIC_TEXT_OVERLAY_SELECTOR);
-	if (own || !(node instanceof Element)) return own ?? null;
+	const own = closest(node, SYNTHETIC_TEXT_OVERLAY_SELECTOR);
+	if (own || !(node instanceof Element)) return own;
 	for (const c of [node.childNodes[offset], node.childNodes[offset - 1]]) {
-		if (!(c instanceof HTMLElement)) continue;
-		if (c.matches(SYNTHETIC_TEXT_OVERLAY_SELECTOR)) return c;
-		const inner = c.querySelector<HTMLElement>(SYNTHETIC_TEXT_OVERLAY_SELECTOR);
-		if (inner) return inner;
+		const hit = c instanceof HTMLElement && selfAndAll(c, SYNTHETIC_TEXT_OVERLAY_SELECTOR)[0];
+		if (hit) return hit as HTMLElement;
 	}
 	return null;
-};
-
-const atomBetween = (start: Text, end: Text | null, yStart: number, yEnd: number) => {
-	if (!end || start.parent !== end.parent || yStart !== start.length || yEnd !== 0) return null;
-	const content = start.parent.content;
-	const from = content.indexOf(start);
-	const part = from !== -1 && content.indexOf(end) === from + 2 ? content[from + 1] : null;
-	return part instanceof InlineBlock ? part : null;
 };
 
 type Membership = { selected: boolean; focused: boolean };
@@ -279,23 +261,26 @@ export const createSelection = (
 	const getProj = () => (void edytor.valueRevision, project(value, edytor.facade));
 	const textAt = (p: SelectionPoint | null | undefined): SelectionInsertionTarget | null =>
 		(p && edytor.idToBlock.get(p.block)?.textAtOffset(p.offset)) || null;
-	const textRange = (proj: SelectionProjection = getProj()): TextRange => {
+	const endsOf = (proj: SelectionProjection = getProj()): RangeEndpoints => {
 		const start = textAt(proj.start);
 		const end = textAt(proj.end);
-		const handles = edytor.idToBlock;
-		const texts =
-			proj.kind === 'atom'
-				? [start, end].flatMap((a) => (a ? [a.text] : []))
-				: proj.segments.flatMap((p) =>
-						p.kind === 'text' && handles.has(p.block) ? [handles.text(p.block, p.segOrd)] : []
-					);
 		return {
 			startText: start?.text ?? null,
 			yStart: start?.offset ?? 0,
 			endText: end?.text ?? null,
-			yEnd: end?.offset ?? 0,
-			texts
+			yEnd: end?.offset ?? 0
 		};
+	};
+	const textRange = (proj: SelectionProjection = getProj()): TextRange => {
+		const ends = endsOf(proj);
+		const handles = edytor.idToBlock;
+		const texts =
+			proj.kind === 'atom'
+				? [ends.startText, ends.endText].filter((t): t is Text => t !== null)
+				: proj.segments.flatMap((p) =>
+						p.kind === 'text' && handles.has(p.block) ? [handles.text(p.block, p.segOrd)] : []
+					);
+		return { ...ends, texts };
 	};
 	const display = () => {
 		scrollOnDisplay = edytor.isHandlingUserInput && edytor.suppressCaretScrollDepth === 0;
@@ -383,31 +368,30 @@ export const createSelection = (
 		}
 		const changed = !sameValue(prev, next);
 		if (changed) value = next;
+		const v = changed ? next : prev;
 		epoch++;
 		if (cause === 'repair') edytor.surface.update();
 		else if (cause !== 'dom') display();
-		if (s) surf = { v: value, e: s.edge, nb: s.nodeBound };
-		const proj = project(value, edytor.facade);
+		if (s) surf = { v, e: s.edge, nb: s.nodeBound };
+		const proj = project(v, edytor.facade);
 		const handles = edytor.idToBlock;
 		const blocksOf = (ids: readonly string[]) => ids.flatMap((id) => handles.get(id) ?? []);
 		const atom =
-			value.kind === 'atom' && proj.start
-				? (handles.atom(value.blockId, value.atomId) ?? null)
-				: null;
-		sync(selectedSet, blocksOf(value.kind === 'blocks' ? value.ids : []), 'selected');
+			v.kind === 'atom' && proj.start ? (handles.atom(v.blockId, v.atomId) ?? null) : null;
+		sync(selectedSet, blocksOf(v.kind === 'blocks' ? v.ids : []), 'selected');
 		sync(
 			focusedSet,
-			blocksOf(value.kind === 'text' ? proj.blocks : value.kind === 'atom' ? [value.blockId] : []),
+			blocksOf(v.kind === 'text' ? proj.blocks : v.kind === 'atom' ? [v.blockId] : []),
 			'focused'
 		);
 		if (atom !== selectedAtom) selectedAtom = api.inlineBlockDeletionTarget = atom;
-		edytor.history?.selected(value);
+		edytor.history?.selected(v);
 		const start = textAt(proj.start);
 		if (start) lastText = start.text;
 		if (!changed) return;
 		if (!edytor.destroyed) {
 			const focus = proj.isReversed ? proj.start : proj.end;
-			edytor.presence?.write(serialize(value, proj), focus?.block ?? null);
+			edytor.presence?.write(serialize(v, proj), focus?.block ?? null);
 		}
 		edytorOnSelectionChange?.(api);
 		for (const p of edytor.plugins) p.onSelectionChange?.(api);
@@ -452,7 +436,7 @@ export const createSelection = (
 		rev = false
 	) => {
 		if (!s || !e) return;
-		const at = (t: Text, o: number) => pointOf(t, Math.min(Math.max(o, 0), t.length));
+		const at = (t: Text, o: number) => pointOf(t, clamp(o, 0, t.length));
 		selectAt(at(s, ys), at(e, ye), rev);
 	};
 	const selectInlineBlock = (ib: InlineBlock, from: AtomSide = 'before') =>
@@ -523,7 +507,7 @@ export const createSelection = (
 			!isCollapsed &&
 			isTextBoundSelectionPoint(dom.anchorNode) &&
 			isTextBoundSelectionPoint(dom.focusNode) &&
-			shows(dom, textRange(), isReversed)
+			shows(dom, endsOf(), isReversed)
 		);
 	};
 	const moved = () => {
@@ -548,22 +532,17 @@ export const createSelection = (
 				// fallback to Range
 			}
 		}
-		const r = createDomRange(a[0]);
 		const back =
 			!collapsed && (a[0] === f[0] ? f[1] < a[1] : Boolean(a[0].compareDocumentPosition(f[0]) & 2));
 		const [from, to] = back ? [f, a] : [a, collapsed ? a : f];
-		r.setStart(from[0], from[1]);
-		r.setEnd(to[0], to[1]);
 		dom.removeAllRanges();
-		dom.addRange(r);
+		dom.addRange(rangeOf(from[0], from[1], to[0], to[1]));
 	};
 	const ours = (req: boolean) => {
 		const node = edytor.node!;
 		const inside = focusIn(node);
 		if (inside) return !isKindControl(node, inside);
-		const active = getActiveElement(node);
-		const d = node.ownerDocument;
-		if (active && active !== d.body && active !== d.documentElement) return false;
+		if (focusOutside(node)) return false;
 		const anc = getDomSelection(node)?.anchorNode ?? null;
 		if (
 			(noted !== null && !noted.isConnected) ||
@@ -583,13 +562,14 @@ export const createSelection = (
 			return false;
 		}
 		if (!req && (pointer.dragging || edytor.isHandlingUserInput)) return false;
+		const v = value;
 		const proj = getProj();
-		if (value.kind !== 'none' && !proj.start) return (api.restoreDeadSelectionEndpoints(), false);
+		if (v.kind !== 'none' && !proj.start) return (api.restoreDeadSelectionEndpoints(), false);
 		const dom = getDomSelection(node);
-		if (value.kind !== 'text') {
-			if (req && value.kind !== 'blocks' && focusIn(node)) parking = true;
-			const inside = !!dom?.anchorNode && node.contains(dom.anchorNode);
-			if ((value.kind === 'none' ? req && inside : inside || dom?.rangeCount === 0) && ours(req)) {
+		if (v.kind !== 'text') {
+			if (req && v.kind !== 'blocks' && focusIn(node)) parking = true;
+			const inside = selectionIn(node);
+			if ((v.kind === 'none' ? req && inside : inside || dom?.rangeCount === 0) && ours(req)) {
 				if (inside) clearDomSelection(node);
 				disp = null;
 				note();
@@ -597,7 +577,7 @@ export const createSelection = (
 			return true;
 		}
 		if (!dom) return true;
-		const range = textRange(proj);
+		const range = endsOf(proj);
 		const { startText, yStart, endText, yEnd } = range;
 		const { isCollapsed, isReversed } = proj;
 		if (!startText?.node?.isConnected || !endText?.node?.isConnected) return false;
@@ -606,10 +586,8 @@ export const createSelection = (
 		const pts: Pts = isReversed ? { a: e, f: s } : { a: s, f: e };
 		if (!shows(dom, range, isReversed)) {
 			if (!ours(req)) return true;
-			if (!focusIn(node)) {
-				const el = s[0] instanceof HTMLElement ? s[0] : s[0].parentElement;
-				edytor.expectInternalFocus(el?.closest<HTMLElement>('[contenteditable="true"]') ?? node);
-			}
+			if (!focusIn(node))
+				edytor.expectInternalFocus(closest<HTMLElement>(s[0], '[contenteditable="true"]') ?? node);
 			writeDom(getDomSelection(node) ?? dom, pts, isCollapsed);
 			if (scrollOnDisplay) scrollCaretIntoView(node);
 		}
@@ -618,7 +596,7 @@ export const createSelection = (
 		seen = flushes;
 		note();
 		surf = {
-			v: value,
+			v,
 			nb: hasNative(),
 			e: isCollapsed ? getMarkEdgeSide(startText, s[0], yStart) : undefined
 		};
@@ -635,7 +613,7 @@ export const createSelection = (
 			return false;
 		const { a } = delEv;
 		const proj = getProj();
-		const { startText, yStart } = textRange(proj);
+		const { startText, yStart } = endsOf(proj);
 		return Boolean(
 			a.isCollapsed &&
 			a.yStart === 0 &&
@@ -655,10 +633,8 @@ export const createSelection = (
 		if (echoes(dom)) return 'echo';
 		if (edytor.composition.live) return obs('composition');
 		if (request !== lastReq && requestSerial === edytor.intentSerial) return 'echo';
-		if (
-			parkedAt === edytor.intentSerial ||
-			(parking && (value.kind === 'none' || value.kind === 'atom'))
-		)
+		const v = value;
+		if (parkedAt === edytor.intentSerial || (parking && (v.kind === 'none' || v.kind === 'atom')))
 			return 'drift';
 		if (
 			edytor.intentSerial === serial &&
@@ -681,7 +657,7 @@ export const createSelection = (
 				const proj = getProj();
 				if (key === done && (value.kind === 'none' || proj.start)) {
 					const dom = domOf();
-					if (dom && shows(dom, textRange(proj), proj.isReversed)) seen = flushes;
+					if (dom && shows(dom, endsOf(proj), proj.isReversed)) seen = flushes;
 					return;
 				}
 				const req = request;
@@ -691,7 +667,7 @@ export const createSelection = (
 		},
 		mounted(text: Text) {
 			const proj = getProj();
-			const { startText, endText } = textRange(proj);
+			const { startText, endText } = endsOf(proj);
 			if (
 				pending ||
 				(value.kind !== 'none' && !proj.start) ||
@@ -717,10 +693,7 @@ export const createSelection = (
 		parked: () => void ((parkedAt = edytor.intentSerial), (parking = true)),
 		pressed: () => void ((parking = false), (pressAt = edytor.intentSerial)),
 		unobserved: () => pressAt > serial || moved(),
-		placed: () => {
-			const anc = domOf()?.anchorNode;
-			return Boolean(anc && edytor.node!.contains(anc)) && !parking;
-		},
+		placed: () => selectionIn(edytor.node) && !parking,
 		deleted: (a: Attempt) => void (delEv = { a, s: edytor.intentSerial, t: Date.now() }),
 		committed: () => void (comEv = { s: edytor.intentSerial, t: Date.now() }),
 		observe,
@@ -748,17 +721,7 @@ export const createSelection = (
 				return;
 			const snap = getDomSelectionSnapshot(node);
 			if (!snap?.anchorNode || echoes(snap)) return;
-			const rd = read(snap);
-			const v =
-				rd?.startText && rd.endText
-					? textValue(
-							rd.startText,
-							offsetIn(rd.startText, rd.startNode, rd.start),
-							rd.endText,
-							offsetIn(rd.endText, rd.endNode, rd.end),
-							rd.isReversed
-						)
-					: null;
+			const v = readTextRange(snap);
 			if (v && !sameEnds(project(v, edytor.facade), getProj())) minted = { v, t };
 		},
 		after(t: Transaction) {
@@ -818,7 +781,8 @@ export const createSelection = (
 			return block ? { block, offset: p.start!.offset } : null;
 		},
 		get pending(): PendingMarks | undefined {
-			return value.kind === 'text' ? (value.pending as PendingMarks) : undefined;
+			const v = value;
+			return v.kind === 'text' ? (v.pending as PendingMarks) : undefined;
 		},
 		get dragging() {
 			return pointer.dragging;
@@ -830,7 +794,8 @@ export const createSelection = (
 		setCaret: (c: Caret | null | undefined) =>
 			void (c && selectAt({ block: c.block.id, offset: Math.max(0, c.offset) })),
 		stage: (pending: Marks | undefined) => {
-			if (value.kind === 'text') select(Object.freeze({ ...value, pending }));
+			const v = value;
+			if (v.kind === 'text') select(Object.freeze({ ...v, pending }));
 		},
 		keep(block: Block) {
 			const m = members.get(block);
@@ -893,7 +858,7 @@ export const createSelection = (
 			);
 			if (!startText) {
 				const ib = atom ?? getInlineBlockOfNode(edytor, startNode);
-				const island = getElementFromNode(startNode)?.closest('[contenteditable="false"]');
+				const island = closest(startNode, '[contenteditable="false"]');
 				const first = island && !isNativeInteractiveControl(island) && getBlock(island)?.firstText;
 				if (first) return selectText(first, 0);
 				if (!ib && textAt(api.projection.start)) return display();
@@ -927,8 +892,14 @@ export const createSelection = (
 			}
 			if (startText.parent.isEmpty && yStart > startText.length)
 				return selectText(startText, startText.length);
-			const between = atomBetween(startText, endText, yStart, yEnd);
-			if (between) return toAtom(between, isReversed ? 'after' : 'before');
+			const between =
+				endText && atomAt(edytor.facade, pointOf(startText, yStart), pointOf(endText, yEnd));
+			if (between?.kind === 'inline') {
+				clearDomSelection(container);
+				return select(
+					atomSelection(startText.blockId, between.id, isReversed ? 'after' : 'before')
+				);
+			}
 			const next = textValue(startText, yStart, endText ?? startText, yEnd, isReversed);
 			const nodeBound =
 				!isTextBoundSelectionPoint(anchorNode) ||
@@ -965,24 +936,25 @@ export const createSelection = (
 		restoreDeadSelectionEndpoints() {
 			if (api.expectHistoryRestore || pointer.dragging || edytor.dispatcher.authoring) return;
 			const { facade } = edytor;
+			const v = value;
 			const { start, isCollapsed } = getProj();
 			const at = textAt(start);
 			const land = (t: SelectionValue) => commit(t, 'repair');
 			let dead: string | null;
-			if (value.kind === 'blocks') {
-				const live = value.ids.filter((id) => facade.isVisibleBlock(id));
-				if (live.length === value.ids.length) return;
+			if (v.kind === 'blocks') {
+				const live = v.ids.filter((id) => facade.isVisibleBlock(id));
+				if (live.length === v.ids.length) return;
 				if (live.length) return land(blockSelection(live));
-				dead = value.ids[0] ?? null;
-			} else if (value.kind === 'atom') {
+				dead = v.ids[0] ?? null;
+			} else if (v.kind === 'atom') {
 				if (at) return;
-				const a = facade.isVisibleBlock(value.blockId) ? anchorLeft(value.blockId) : null;
+				const a = facade.isVisibleBlock(v.blockId) ? anchorLeft(v.blockId) : null;
 				if (a) return land(textSelection(a));
-				dead = value.blockId;
-			} else if (value.kind === 'text') {
-				const sh = shown(value);
-				if (sh !== value) return land(sh);
-				if (at && isCollapsed && value.anchor !== value.focus) {
+				dead = v.blockId;
+			} else if (v.kind === 'text') {
+				const sh = shown(v);
+				if (sh !== v) return land(sh);
+				if (at && isCollapsed && v.anchor !== v.focus) {
 					const c = anchorLeft(start!.block, start!.offset);
 					if (c) return land(textSelection(c));
 				}
@@ -993,8 +965,8 @@ export const createSelection = (
 				}
 				dead = lastText?.blockId ?? null;
 			} else {
-				const v = facade.virtual();
-				if (v !== null) land(textSelection(anchorLeft(v)!));
+				const vid = facade.virtual();
+				if (vid !== null) land(textSelection(anchorLeft(vid)!));
 				return;
 			}
 			if (dead !== null && facade.isVisibleBlock(dead)) return;
@@ -1010,6 +982,18 @@ export const createSelection = (
 		const startText = api.getTextOfNode(ends.startNode, ends.start);
 		const endText = startText && api.getTextOfNode(ends.endNode, ends.end);
 		return { isReversed, ...ends, startText, endText };
+	};
+	const readTextRange = (dom: DomSelectionSnapshot | null) => {
+		const rd = read(dom);
+		return rd?.startText && rd.endText
+			? textValue(
+					rd.startText,
+					offsetIn(rd.startText, rd.startNode, rd.start),
+					rd.endText,
+					offsetIn(rd.endText, rd.endNode, rd.end),
+					rd.isReversed
+				)
+			: null;
 	};
 	(api as { pointer: SelectionPointer }).pointer = pointer = createSelectionPointer(api);
 	return api;

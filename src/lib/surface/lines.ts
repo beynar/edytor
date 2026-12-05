@@ -7,7 +7,7 @@
  * read the text's line breaks instead.
  */
 import type { Text } from '$lib/text/text.svelte.js';
-import { domPointOf } from '../selection/selection.svelte.js';
+import { domPointOf } from '../events/domTextOffset.js';
 
 /**
  * The box of the caret at `offset` in `text`, read from the character after

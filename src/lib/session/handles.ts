@@ -2,27 +2,15 @@ import { Block } from '../block/block.svelte.js';
 import { InlineBlock } from '../block/inlineBlock.svelte.js';
 import { Text } from '../text/text.svelte.js';
 import type { Destination, DocChange } from '../crdt/index.js';
-import { partsOf, type Part } from '../crdt/parts.js';
+import { coalesceRuns, partsOf, type Part, type TextRunItem } from '../crdt/parts.js';
 import type { Edytor } from '../edytor.svelte.js';
 import type { JSONText } from '../utils/json.js';
 import { getOr } from '../utils.js';
 
-export type TextRunItem = { text: string; marks?: Record<string, unknown> };
-export type { Part as ContentPart } from '../crdt/parts.js';
+export type { Part as ContentPart, TextRunItem } from '../crdt/parts.js';
 
-export const segmentJSON = (items: readonly TextRunItem[]): JSONText[] => {
-	const out: JSONText[] = [];
-	for (const { text, marks = {} } of items) {
-		if (!text) continue;
-		const keys = Object.keys(marks);
-		const last = out.at(-1);
-		const held = last?.marks ?? {};
-		if (last && Object.keys(held).length === keys.length && keys.every((k) => held[k] === marks[k]))
-			last.text += text;
-		else out.push(keys.length ? { text, marks: { ...marks } as JSONText['marks'] } : { text });
-	}
-	return out;
-};
+export const segmentJSON = (items: readonly TextRunItem[]): JSONText[] =>
+	coalesceRuns(items) as JSONText[];
 
 const ROOT = partsOf([]);
 

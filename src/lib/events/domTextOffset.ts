@@ -33,3 +33,21 @@ export const textLeaves = (element: Node): CharacterData[] => {
 	while (walker.nextNode()) leaves.push(walker.currentNode as CharacterData);
 	return leaves;
 };
+
+/** The text leaf holding `offset` inside `element` (with optional ZWSP stripping). */
+export const leafAt = (
+	element: Node,
+	offset: number,
+	stripZwsp = false
+): [CharacterData, number] | null => {
+	let at = 0;
+	for (const leaf of textLeaves(element)) {
+		const end = at + (stripZwsp ? leaf.data.replaceAll('\u200B', '').length : leaf.length);
+		if (stripZwsp ? offset < end : offset <= end) return [leaf, offset - at];
+		at = end;
+	}
+	return null;
+};
+
+export const domPointOf = (element: HTMLElement, offset: number): [Node, number] =>
+	leafAt(element, offset) ?? [element, 0];

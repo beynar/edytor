@@ -1,11 +1,11 @@
 import type { Edytor } from '../edytor.svelte.js';
 import { vetoable } from '$lib/utils.js';
 import {
-	createDomRange,
 	createDomSelectionSnapshotFromRange,
 	focusIn,
-	getActiveElement,
-	getDomSelection
+	focusOutside,
+	rangeOf,
+	selectionIn
 } from '$lib/selection/domSelection.js';
 import { getYIndex } from '$lib/selection/selection.utils.js';
 import { sameValue } from '$lib/session/selection.js';
@@ -94,16 +94,13 @@ const declares = (edytor: Edytor, a: Attempt, range: StaticRange) => {
 
 /** The declared range becomes the model selection: the DOM selection is not a transport. */
 const adoptDeclared = (edytor: Edytor, a: Attempt, d: StaticRange) => {
-	const r = createDomRange(d.startContainer);
 	const dir = dirOf(a.reported);
-	if (dir && a.isCollapsed) {
-		const back = dir === 'back';
-		r.setStart(back ? d.endContainer : d.startContainer, back ? d.endOffset : d.startOffset);
-		r.collapse(true);
-	} else {
-		r.setStart(d.startContainer, d.startOffset);
-		r.setEnd(d.endContainer, d.endOffset);
-	}
+	const r =
+		dir && a.isCollapsed
+			? dir === 'back'
+				? rangeOf(d.endContainer, d.endOffset)
+				: rangeOf(d.startContainer, d.startOffset)
+			: rangeOf(d.startContainer, d.startOffset, d.endContainer, d.endOffset);
 	edytor.selection.applySelectionSnapshot(createDomSelectionSnapshotFromRange(r), {
 		restoreNormalizedDomRange: false
 	});
@@ -118,20 +115,8 @@ const adoptDeclared = (edytor: Edytor, a: Attempt, d: StaticRange) => {
  * owns the command; with nothing focused (the body, the document, the shadow
  * host that retargets inner focus) the DOM selection decides.
  */
-const isForeignHistory = (edytor: Edytor) => {
-	const node = edytor.node;
-	if (!node) return true;
-	if (focusIn(node)) return false;
-	const active = getActiveElement(node);
-	const { body, documentElement } = node.ownerDocument;
-	const anchor = getDomSelection(node)?.anchorNode;
-	return (
-		(!!active &&
-			![body, documentElement, (node.getRootNode() as ShadowRoot).host].includes(active)) ||
-		!anchor ||
-		!node.contains(anchor)
-	);
-};
+const isForeignHistory = ({ node }: Edytor) =>
+	!node || (!focusIn(node) && (focusOutside(node, true) || !selectionIn(node)));
 
 /**
  * The owner rule, one answer per attempt: the browser performs a text-local
@@ -148,16 +133,11 @@ const isForeignHistory = (edytor: Edytor) => {
 const nativeOf = (edytor: Edytor, a: Attempt): Expect | null | [Drift, number] => {
 	const { inputType: type, startText: text, cancelable, isCollapsed, projection: p } = a;
 	const { selectedBlocks, selectedInlineBlock } = edytor.selection;
-	const kind = kindOf(type);
+	const row = INTENTS[type];
+	const kind = row?.kind;
 	const plain = !a.hasDataTransferTextPayload;
 	const change = (after: string | null = null): Expect => ({ kind: 'change', host: text!, after });
-	if (
-		!selectedBlocks.size &&
-		text &&
-		text === a.endText &&
-		!p.isTextSpanning &&
-		!p.isBlockSpanning
-	) {
+	if (!selectedBlocks.size && text && text === a.endText) {
 		if (
 			isCollapsed &&
 			!cancelable &&
@@ -169,14 +149,14 @@ const nativeOf = (edytor: Edytor, a: Attempt): Expect | null | [Drift, number] =
 			return change(before.slice(0, a.yStart) + a.data + before.slice(a.yStart));
 		}
 		if (isCollapsed && plain && type === 'insertReplacementText') return change();
-		if (plain && !a.data && /^insert(Transpose|FromYank)$/.test(type) && !selectedInlineBlock.size)
-			return change();
+		if (plain && !a.data && row?.rearrange && !selectedInlineBlock.size) return change();
 		if (
 			!cancelable &&
 			!a.isStructuralKeyFallback &&
-			/^deleteContent(Back|For)ward$/.test(type) &&
+			row?.unit === 'char' &&
+			row.dir &&
 			!isTrailingSoftBreakBackward(a) &&
-			!(isCollapsed && (dirOf(type) === 'back' ? p.isAtStartOfText : p.isAtEndOfText))
+			!(isCollapsed && (row.dir === 'back' ? p.isAtStartOfText : p.isAtEndOfText))
 		)
 			return change();
 	}
@@ -185,9 +165,7 @@ const nativeOf = (edytor: Edytor, a: Attempt): Expect | null | [Drift, number] =
 	if (kind === 'delete') return ['restore', REPAIR_MS];
 	return [
 		'refresh',
-		kind === 'break' || kind === 'payload' || /^insert(Text|ReplacementText)$/.test(type)
-			? REPAIR_MS
-			: 0
+		kind === 'break' || kind === 'payload' || (kind === 'text' && !row?.rearrange) ? REPAIR_MS : 0
 	];
 };
 
@@ -228,6 +206,12 @@ const perform = (
 		if (kind !== 'composition') composition.interrupt();
 	});
 
+export const refuseTargetless = (edytor: Edytor, operation: string, event?: Event) => {
+	event?.preventDefault();
+	edytor.dispatcher.record({ operation, status: 'refused' });
+	edytor.projector.parked();
+};
+
 const occur = (
 	edytor: Edytor,
 	occ: Occurrence,
@@ -242,10 +226,8 @@ const occur = (
 	const drop = () => reuse && attempts.close(reuse);
 	if (targetless(edytor, intent)) {
 		drop();
-		dispatcher.record({ operation: inputType, status: 'refused' });
-		edytor.projector.parked();
-		if (cancelable || !event) return event?.preventDefault();
-		if (kindOf(inputType) === 'composition') return;
+		refuseTargetless(edytor, inputType, cancelable ? event : undefined);
+		if (cancelable || !event || kindOf(inputType) === 'composition') return;
 		const a = attempts.admit(attemptOf(edytor, occ, key?.inputType), 'model');
 		a.phase = 'failed';
 		return attempts.drift(a, 'refresh', REPAIR_MS);

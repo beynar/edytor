@@ -97,11 +97,6 @@ const fromCrdtRun = (r: CrdtRun): ContentRun =>
 			? { text: r.text, marks: r.marks }
 			: { text: r.text };
 
-const toPatches = (data: Record<string, unknown>): DataPatch[] =>
-	Object.entries(data).map(([key, value]) =>
-		value === undefined ? { op: 'del', path: [key] } : { op: 'set', path: [key], value }
-	);
-
 /**
  * First-principles v9 CRDT backend wired directly onto Edytor's vendored Yjs v14 streams CRDT.
  * Bypasses v8's 25-verb `ops.ts` / `edytor-doc.ts` / `document.ts` while remaining
@@ -122,29 +117,28 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		}
 	};
 	const write = <R>(fn: () => R): R => fn();
+	const defaultRole = {
+		childless: false,
+		island: false,
+		container: false,
+		rendersContent: true,
+		child: defaultType,
+		line: undefined,
+		layout: undefined,
+		table: undefined
+	};
+	const emptyDeclared = {
+		lines: new Set<string>(),
+		layouts: [],
+		items: new Set<string>(),
+		rows: new Map<string, string>(),
+		cells: new Set<string>()
+	};
 	const { createUndoManager } = docHistory({
 		Y,
 		doc,
 		runsView,
-		roles: {
-			of: () => ({
-				childless: false,
-				island: false,
-				container: false,
-				rendersContent: true,
-				child: defaultType,
-				line: undefined,
-				layout: undefined,
-				table: undefined
-			}),
-			declared: () => ({
-				lines: new Set(),
-				layouts: [],
-				items: new Set(),
-				rows: new Map(),
-				cells: new Set()
-			})
-		},
+		roles: { of: () => defaultRole, declared: () => emptyDeclared },
 		roleOf: () => undefined,
 		rendersContentOf: () => true,
 		init: stampOnly,
@@ -166,7 +160,6 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	const offReport = runsView.onReport((rep: IndexReport, origin: unknown, local: boolean) => {
 		const dirty = new Set<BlockId>([
 			...rep.added.keys(),
-			...rep.moved,
 			...rep.meta.keys(),
 			...rep.content.keys()
 		]);
@@ -196,17 +189,34 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		for (const kid of runsView.view().kids.get(id) ?? []) collectRemoved(kid.id, out);
 	};
 
+	const applyData = (node: ReturnType<EngineDoc['get']>, data: Record<string, unknown>) => {
+		const patches: DataPatch[] = Object.entries(data).map(([key, value]) =>
+			value === undefined ? { op: 'del', path: [key] } : { op: 'set', path: [key], value }
+		);
+		const writes = patchWrites(node, patches, doc.clientID, randOf(doc), []);
+		if (writes?.length) writeData(node, writes);
+	};
+
+	const captureReport = (step: () => void): ChangeReport | null => {
+		let captured: ChangeReport | null = null;
+		const cap = (r: ChangeReport) => {
+			captured = r;
+		};
+		changeListeners.add(cap);
+		try {
+			step();
+		} finally {
+			changeListeners.delete(cap);
+		}
+		return captured;
+	};
+
 	const commit = (ops: readonly Op[], origin: unknown = 'local'): ChangeReport | null => {
 		if (!ops.length || disposed) return null;
 		if (origin !== 'seed' && origin !== 'history' && origin !== 'remote') {
 			trackedOrigins.add(origin);
 		}
-		let captured: ChangeReport | null = null;
-		const capture = (r: ChangeReport) => {
-			captured = r;
-		};
-		changeListeners.add(capture);
-		try {
+		return captureReport(() => {
 			doc.transact(() => {
 				const frame = runsView.track();
 				try {
@@ -295,16 +305,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 									op.target === null ? doc.get(DOC_DATA_ROOT) : blockNodeOf(doc, op.target);
 								if (!node) break;
 								if (op.target !== null && op.type !== undefined) node.setAttr(TYPE, op.type);
-								if (op.data) {
-									const writes = patchWrites(
-										node,
-										toPatches(op.data),
-										doc.clientID,
-										randOf(doc),
-										[]
-									);
-									if (writes?.length) writeData(node, writes);
-								}
+								if (op.data) applyData(node, op.data);
 								break;
 							}
 							case 'split': {
@@ -345,24 +346,15 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 					frame.end();
 				}
 			}, origin);
-		} finally {
-			changeListeners.delete(capture);
-		}
-		return captured;
+		});
 	};
 
 	const seed = (initial: JsonDoc) => {
 		if (!initial.children.length) return;
-		const mapSpec = (b: BlockSpec): CrdtBlockSpec => toCrdtSpec(b);
 		doc.transact(() => {
 			stampOnly(doc);
-			const specs = initial.children.map(mapSpec);
-			insertSpecsAt(doc, modelView(doc), null, 0, specs, null);
-			if (initial.data) {
-				const node = doc.get(DOC_DATA_ROOT);
-				const writes = patchWrites(node, toPatches(initial.data), doc.clientID, randOf(doc), []);
-				if (writes?.length) writeData(node, writes);
-			}
+			insertSpecsAt(doc, modelView(doc), null, 0, initial.children.map(toCrdtSpec), null);
+			if (initial.data) applyData(doc.get(DOC_DATA_ROOT), initial.data);
 		}, 'seed');
 		um.clear();
 	};
@@ -373,12 +365,9 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	const EMPTY_IDS: readonly BlockId[] = [];
 	const childrenOf = (parent: BlockId | null): readonly BlockId[] => {
 		const list = runsView.view().kids.get(parent);
-		if (!list || list.length === 0) return EMPTY_IDS;
+		if (!list?.length) return EMPTY_IDS;
 		let ids = childrenCache.get(list);
-		if (!ids) {
-			ids = list.map((k) => k.id);
-			childrenCache.set(list, ids);
-		}
+		if (!ids) childrenCache.set(list, (ids = list.map((k) => k.id)));
 		return ids;
 	};
 
@@ -463,34 +452,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		seed,
 		canUndo: () => um.canUndo(),
 		canRedo: () => um.canRedo(),
-		undo: () => {
-			if (!um.canUndo()) return null;
-			let captured: ChangeReport | null = null;
-			const cap = (r: ChangeReport) => {
-				captured = r;
-			};
-			changeListeners.add(cap);
-			try {
-				um.undo();
-			} finally {
-				changeListeners.delete(cap);
-			}
-			return captured;
-		},
-		redo: () => {
-			if (!um.canRedo()) return null;
-			let captured: ChangeReport | null = null;
-			const cap = (r: ChangeReport) => {
-				captured = r;
-			};
-			changeListeners.add(cap);
-			try {
-				um.redo();
-			} finally {
-				changeListeners.delete(cap);
-			}
-			return captured;
-		},
+		undo: () => (um.canUndo() ? captureReport(() => um.undo()) : null),
+		redo: () => (um.canRedo() ? captureReport(() => um.redo()) : null),
 		stopCapturing: () => um.stopCapturing(),
 		anchorAt: (p: Point): Anchor | null => {
 			const { blocks, own } = runsView.view();

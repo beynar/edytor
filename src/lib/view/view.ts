@@ -15,6 +15,7 @@ const sameEndpoints = (a: Selection, b: Selection): boolean =>
 	samePoint(a.focus, b.focus);
 import {
 	BLOCK_ATTR,
+	CARET_ANCHOR_ATTR,
 	readDomSelection,
 	readDomText,
 	scrollCaretIntoView,
@@ -94,6 +95,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	let syncing = false;
 	let suppressSelectionChange = false;
 	let pastePlainNext = false;
+	let pendingNativeInsert: { data: string; block: BlockId } | null = null;
 
 	const syncDomSelection = () => {
 		if (composing) return;
@@ -229,10 +231,23 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const offPointer = attachPointer(editor, host, renderer.contentOf);
 
 	const onSelectionChange = () => {
+		if (pendingNativeInsert) return;
 		syncFromDom();
 	};
 
+	const onInput = () => {
+		const p = pendingNativeInsert;
+		if (!p) return;
+		pendingNativeInsert = null;
+		mo.takeRecords();
+		if (!insertText(editor, p.data)) {
+			renderer.reconcileBlock(p.block);
+			syncDomSelection();
+		}
+	};
+
 	const onBeforeInput = (e: InputEvent) => {
+		pendingNativeInsert = null;
 		if (isExternalTarget(host, e.target)) return;
 		if (editor.readonly) {
 			e.preventDefault();
@@ -254,67 +269,79 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			return;
 		}
 
+		const run = (fn: () => void) => {
+			e.preventDefault();
+			fn();
+		};
 		let handled = true;
 		switch (e.inputType) {
 			case 'insertText':
 			case 'insertReplacementText': {
 				const data = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
 				if (data) {
-					e.preventDefault();
-					insertText(editor, data);
+					const sel = editor.selection;
+					const blk =
+						e.isTrusted &&
+						e.inputType === 'insertText' &&
+						!trExpanded &&
+						!/[\r\n]/.test(data) &&
+						sel?.kind === 'range' &&
+						isCollapsed(sel) &&
+						sel.marks === undefined
+							? editor.doc.block(sel.anchor.block)
+							: null;
+					const content =
+						blk && !editor.blocks.get(blk.type)?.decorateRuns ? renderer.contentOf(blk.id) : null;
+					const dom = content ? host.ownerDocument.getSelection() : null;
+					if (
+						dom?.isCollapsed &&
+						dom.anchorNode?.nodeType === 3 &&
+						content!.contains(dom.anchorNode) &&
+						!dom.anchorNode.parentElement?.hasAttribute(CARET_ANCHOR_ATTR) &&
+						(dom.anchorOffset > 0 || (sel!.kind === 'range' && sel!.anchor.offset === 0))
+					) {
+						pendingNativeInsert = { data, block: blk!.id };
+						return;
+					}
+					run(() => insertText(editor, data));
 				} else if (e.inputType === 'insertReplacementText' && trExpanded) {
-					e.preventDefault();
-					deleteBackward(editor);
+					run(() => deleteBackward(editor));
 				} else handled = false;
 				break;
 			}
 			case 'insertParagraph':
-				e.preventDefault();
-				splitBlock(editor);
+				run(() => splitBlock(editor));
 				break;
 			case 'insertLineBreak':
-				e.preventDefault();
-				insertText(editor, '\n');
+				run(() => insertText(editor, '\n'));
 				break;
 			case 'deleteContentBackward':
-				e.preventDefault();
-				deleteBackward(editor, 'char');
+			case 'deleteByCut':
+				run(() => deleteBackward(editor, 'char'));
 				break;
 			case 'deleteWordBackward':
-				e.preventDefault();
-				deleteBackward(editor, 'word');
+				run(() => deleteBackward(editor, 'word'));
 				break;
 			case 'deleteContentForward':
-				e.preventDefault();
-				deleteForward(editor, 'char');
+				run(() => deleteForward(editor, 'char'));
 				break;
 			case 'deleteWordForward':
-				e.preventDefault();
-				deleteForward(editor, 'word');
+				run(() => deleteForward(editor, 'word'));
 				break;
 			case 'historyUndo':
-				e.preventDefault();
-				editor.undo();
+				run(() => editor.undo());
 				break;
 			case 'historyRedo':
-				e.preventDefault();
-				editor.redo();
+				run(() => editor.redo());
 				break;
 			case 'insertFromPaste':
 			case 'insertFromDrop':
-				if (e.dataTransfer) {
-					e.preventDefault();
-					pasteDataTransfer(editor, e.dataTransfer);
-				} else handled = false;
-				break;
-			case 'deleteByCut':
-				e.preventDefault();
-				deleteBackward(editor);
+				if (e.dataTransfer) run(() => pasteDataTransfer(editor, e.dataTransfer!));
+				else handled = false;
 				break;
 			default:
 				if (trExpanded && e.inputType.startsWith('delete') && e.inputType.includes('Line')) {
-					e.preventDefault();
-					deleteBackward(editor);
+					run(() => deleteBackward(editor));
 				} else handled = false;
 		}
 		if (handled) scrollCaretIntoView(host);
@@ -391,34 +418,23 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		}
 		// Fallback key handling for environments where beforeinput doesn't fire (e.g. jsdom / synthetic keys)
 		if (editor.readonly) return;
-		if (chord === 'enter') {
+		const fallback: Record<string, () => unknown> = {
+			enter: () => splitBlock(editor),
+			'shift+enter': () => insertText(editor, '\n'),
+			backspace: () => deleteBackward(editor, 'char'),
+			delete: () => deleteForward(editor, 'char')
+		};
+		if (fallback[chord]) {
 			e.preventDefault();
-			splitBlock(editor);
-			scrollCaretIntoView(host);
-		} else if (chord === 'shift+enter') {
-			e.preventDefault();
-			insertText(editor, '\n');
-			scrollCaretIntoView(host);
-		} else if (chord === 'backspace') {
-			e.preventDefault();
-			deleteBackward(editor, 'char');
-			scrollCaretIntoView(host);
-		} else if (chord === 'delete') {
-			e.preventDefault();
-			deleteForward(editor, 'char');
+			fallback[chord]!();
 			scrollCaretIntoView(host);
 		}
 	};
 
 	const onCompositionStart = (e: CompositionEvent) => {
-		if (isExternalTarget(host, e.target)) return;
-		if (editor.readonly) return;
-		if (editor.doc.order().length === 0) {
-			materializeIfEmpty();
-		} else if (editor.selection?.kind !== 'blocks') {
-			const domSel = readDomSelection(host);
-			if (domSel) editor.setSelection(domSel, false);
-		}
+		if (isExternalTarget(host, e.target) || editor.readonly) return;
+		if (editor.doc.order().length === 0) materializeIfEmpty();
+		else adoptDomSel();
 		const sel = editor.selection;
 		if (sel?.kind === 'blocks' || (sel?.kind === 'range' && !isCollapsed(sel))) {
 			deleteBackward(editor);
@@ -468,12 +484,16 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		}
 	};
 
-	const onCopy = (e: ClipboardEvent) => {
-		if (isExternalTarget(host, e.target)) return;
+	const adoptDomSel = () => {
 		if (editor.selection?.kind !== 'blocks') {
 			const domSel = readDomSelection(host);
 			if (domSel) editor.setSelection(domSel, false);
 		}
+	};
+
+	const onCopy = (e: ClipboardEvent) => {
+		if (isExternalTarget(host, e.target)) return;
+		adoptDomSel();
 		const sel = editor.selection;
 		if (!sel || (sel.kind === 'range' && isCollapsed(sel))) return;
 		const data = serializeSelection(editor);
@@ -486,10 +506,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 
 	const onCut = (e: ClipboardEvent) => {
 		if (isExternalTarget(host, e.target)) return;
-		if (editor.selection?.kind !== 'blocks') {
-			const domSel = readDomSelection(host);
-			if (domSel) editor.setSelection(domSel, false);
-		}
+		adoptDomSel();
 		const sel = editor.selection;
 		if (!sel || (sel.kind === 'range' && isCollapsed(sel))) return;
 		onCopy(e);
@@ -499,10 +516,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const onPaste = (e: ClipboardEvent) => {
 		if (isExternalTarget(host, e.target)) return;
 		if (composing || editor.readonly || !e.clipboardData) return;
-		if (editor.selection?.kind !== 'blocks') {
-			const domSel = readDomSelection(host);
-			if (domSel) editor.setSelection(domSel, false);
-		}
+		adoptDomSel();
 		e.preventDefault();
 		const plainOnly = pastePlainNext;
 		pastePlainNext = false;
@@ -517,6 +531,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const doc = host.ownerDocument;
 	const hostEvents: [string, EventListener][] = [
 		['beforeinput', onBeforeInput as EventListener],
+		['input', onInput as EventListener],
 		['keydown', onKeyDown as EventListener],
 		['compositionstart', onCompositionStart as EventListener],
 		['compositionupdate', onCompositionUpdate as EventListener],

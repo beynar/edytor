@@ -52,6 +52,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	host.setAttribute('role', 'textbox');
 	host.setAttribute('aria-multiline', 'true');
 	host.setAttribute('data-v9-editor', '');
+	if (!host.style.whiteSpace) host.style.whiteSpace = 'pre-wrap';
 
 	const renderer = createRenderer(editor, host);
 	renderer.renderAll();
@@ -355,8 +356,10 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			syncing = false;
 		}
 		if (committed && !editor.readonly) {
+			editor.backend.stopCapturing();
 			editor.setSelection(caret(targetBlock, startOffset), false);
 			insertText(editor, committed);
+			editor.backend.stopCapturing();
 			syncDomSelection();
 			scrollCaretIntoView(host);
 		} else {

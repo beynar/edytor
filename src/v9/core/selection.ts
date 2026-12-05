@@ -21,6 +21,16 @@ export const isCollapsed = (sel: Selection): boolean =>
 export const samePoint = (a: Point | null | undefined, b: Point | null | undefined): boolean =>
 	a === b || (!!a && !!b && a.block === b.block && a.offset === b.offset);
 
+const sameOptMarks = (a?: Marks, b?: Marks): boolean => {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	const ka = Object.keys(a);
+	const kb = Object.keys(b);
+	if (ka.length !== kb.length) return false;
+	for (const k of ka) if (a[k] !== b[k]) return false;
+	return true;
+};
+
 export const sameSelection = (a: Selection, b: Selection): boolean => {
 	if (a === b) return true;
 	if (!a || !b || a.kind !== b.kind) return false;
@@ -30,7 +40,8 @@ export const sameSelection = (a: Selection, b: Selection): boolean => {
 		a.kind === 'range' &&
 		b.kind === 'range' &&
 		samePoint(a.anchor, b.anchor) &&
-		samePoint(a.focus, b.focus)
+		samePoint(a.focus, b.focus) &&
+		sameOptMarks(a.marks, b.marks)
 	);
 };
 

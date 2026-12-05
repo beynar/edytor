@@ -48,8 +48,41 @@ export {
 	domToPoint,
 	pointToDom,
 	readDomSelection,
+	readDomText,
+	scrollCaretIntoView,
+	targetRangeToPoints,
 	writeDomSelection
 } from './view/domSelection.js';
+export { handleEscape, selectAll, stepHorizontal, stepVertical } from './view/navigation.js';
+export { attachPointer } from './view/pointer.js';
 
-// Bundled plugins
+// Bundled plugins & headless chrome controllers (all tree-shakable, 0 KB Svelte)
 export { richTextPlugin } from './plugins/richText.js';
+export { markdownShortcutsPlugin } from './plugins/markdownShortcuts.js';
+export {
+	addTableColumn,
+	addTableRow,
+	deleteTableColumn,
+	deleteTableRow,
+	insertTable,
+	tablePlugin
+} from './plugins/table.js';
+export {
+	addLayoutColumn,
+	columnsPlugin,
+	dissolveColumns,
+	insertColumns
+} from './plugins/columns.js';
+export { codePlugin, setCodeLanguage } from './plugins/code.js';
+export {
+	createBlockHandlesController,
+	createSlashMenuController,
+	createToolbarController,
+	type BlockHandlesController,
+	type BlockHandlesState,
+	type SlashMenuController,
+	type SlashMenuItem,
+	type SlashMenuState,
+	type ToolbarController,
+	type ToolbarState
+} from './plugins/chrome.js';

@@ -298,4 +298,229 @@ describe('Wave 1 & Wave 2 regressions and invariants', () => {
 			indexChecks.on = prevChecks;
 		}
 	});
+
+	test('H1 & L2: IME restores original block DOM after remote split/type-change and skips onInvalidate mid-composition', () => {
+		const editor = createEditor({
+			backend: createCrdtBackend({
+				initial: {
+					children: [{ id: 'a', type: 'paragraph', runs: [{ text: 'hello world' }] }]
+				}
+			}),
+			plugins: [richTextPlugin()]
+		});
+		const { host } = mountEditor(editor);
+
+		// Repro 1 (remote split mid-composition)
+		editor.setSelection(caret('a', 8));
+		host.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+		const aContent = host.querySelector('#block-a [data-edytor-content]') as HTMLElement;
+		aContent.firstChild!.textContent = 'hello woX?rld';
+		// onInvalidate must not clobber live IME DOM
+		editor.invalidate(['a']);
+		expect(aContent.textContent).toBe('hello woX?rld');
+
+		let bId = '';
+		editor.transact((tx) => {
+			bId = tx.split('a', 2);
+		}, 'remote');
+		host.dispatchEvent(new CompositionEvent('compositionend', { data: 'X' }));
+		expect(editor.doc.textOf('a')).toBe('he');
+		expect(editor.doc.textOf(bId)).toBe('llo woXrld');
+		expect(host.querySelector('#block-a [data-edytor-content]')?.textContent).toBe('he');
+		expect(host.querySelector(`#block-${bId} [data-edytor-content]`)?.textContent).toBe(
+			'llo woXrld'
+		);
+
+		// Repro 2 (remote type change + cancelled composition)
+		editor.setSelection(caret('a', 0));
+		host.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+		editor.transact((tx) => tx.patch('a', { type: 'heading', data: { level: 2 } }), 'remote');
+		host.dispatchEvent(new CompositionEvent('compositionend', { data: '' }));
+		expect(host.querySelector('#block-a')?.getAttribute('data-edytor-type')).toBe('heading');
+		expect(host.querySelector('#block-a [data-edytor-content]')?.tagName).toBe('H2');
+	});
+
+	test('H2 & M1: CRDT subtree remove/insert stays synced in suggestions cache and earlier onChange subscriber reads fresh offsets', () => {
+		const editor = createEditor({
+			backend: createCrdtBackend({
+				initial: {
+					children: [
+						{
+							id: 't1',
+							type: 'toggle',
+							data: { open: true },
+							runs: [{ text: 'T' }],
+							children: [
+								{
+									id: 'c1',
+									type: 'paragraph',
+									runs: [{ text: 'hi', marks: { suggestionInsert: 's1' } }]
+								}
+							]
+						}
+					]
+				}
+			}),
+			plugins: [richTextPlugin(), suggestionsPlugin()]
+		});
+		cleanups.push(() => editor.destroy());
+
+		// Earlier onChange listener calls sug.list() before sug's own listener runs
+		let seenOffset = -1;
+		let sugRef: ReturnType<typeof createSuggestionsController> | null = null;
+		editor.onChange(() => {
+			if (sugRef) seenOffset = sugRef.list()[0]?.offset ?? -1;
+		});
+		const sug = createSuggestionsController(editor);
+		sugRef = sug;
+		cleanups.push(() => sug.destroy());
+
+		editor.transact((tx) => tx.splice('c1', 0, 0, 'AB'));
+		expect(seenOffset).toBe(2);
+
+		// Subtree insert with nested suggestion mark is visible on CRDT
+		editor.transact((tx) =>
+			tx.insert(null, 1, [
+				{
+					id: 't2',
+					type: 'toggle',
+					data: { open: true },
+					runs: [{ text: 'T2' }],
+					children: [
+						{
+							id: 'c2',
+							type: 'paragraph',
+							runs: [{ text: 'new', marks: { suggestionInsert: 's2' } }]
+						}
+					]
+				}
+			])
+		);
+		expect(sug.list().map((s) => s.id)).toEqual(['s1', 's2']);
+
+		// Removing ancestor toggle t1 drops c1's suggestion (no ghost)
+		editor.transact((tx) => tx.remove(['t1']));
+		expect(sug.list().map((s) => s.id)).toEqual(['s2']);
+	});
+
+	test('M2: Find recomputes stale matches before replace/step after close()', () => {
+		const editor = createEditor({
+			backend: createLocalBackend({
+				initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'foo alpha' }] }] }
+			}),
+			plugins: [richTextPlugin()]
+		});
+		cleanups.push(() => editor.destroy());
+
+		const find = createFindController(editor);
+		cleanups.push(() => find.destroy());
+		find.open();
+		find.setQuery('alpha');
+		find.close();
+
+		editor.transact((tx) => tx.splice('p1', 0, 0, 'XXXX'));
+		expect(find.replace('BETA')).toBe(true);
+		expect(editor.doc.textOf('p1')).toBe('XXXXfoo BETA');
+	});
+
+	test('M4, M5 & L4: startDrag filters by pointerId, handles carry inline touchAction, and labels own placeholders', async () => {
+		const origRect = HTMLElement.prototype.getBoundingClientRect;
+		HTMLElement.prototype.getBoundingClientRect = function () {
+			return { left: 0, right: 400, width: 400, top: 0, bottom: 100, height: 100 } as DOMRect;
+		};
+		cleanups.push(() => {
+			HTMLElement.prototype.getBoundingClientRect = origRect;
+		});
+
+		const editor = createEditor({
+			backend: createLocalBackend({
+				initial: {
+					children: [
+						{ id: 'p1', type: 'paragraph', runs: [] },
+						{ id: 'co1', type: 'callout', runs: [] }
+					]
+				}
+			}),
+			plugins: [richTextPlugin(), columnsPlugin()]
+		});
+		const { host } = mountEditor(editor);
+
+		// M5: exact wording from labels.ts
+		editor.setSelection(caret('p1', 0));
+		expect(
+			host.querySelector('#block-p1 [data-edytor-content]')?.getAttribute('data-placeholder')
+		).toBe("Type '/' for commands");
+		editor.setSelection(caret('co1', 0));
+		expect(
+			host.querySelector('#block-co1 [data-edytor-content]')?.getAttribute('data-placeholder')
+		).toBe('Callout title');
+
+		// M4 + L4: inline touchAction + pointerId filtering on columns drag
+		const colsId = insertColumns(editor, 2)!;
+		await Promise.resolve();
+		const sep = host.querySelector(`#block-${colsId} [data-edytor-column-resize]`) as HTMLElement;
+		expect(sep.style.touchAction).toBe('none');
+		const colWidths = () =>
+			editor.doc.children(colsId).map((id) => editor.doc.block(id)?.data.width);
+		const origWidths = colWidths();
+		sep.dispatchEvent(
+			new PointerEvent('pointerdown', { clientX: 200, pointerId: 10, bubbles: true })
+		);
+		// Stray second finger must not move or commit
+		window.dispatchEvent(new PointerEvent('pointermove', { clientX: 350, pointerId: 99 }));
+		window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 99 }));
+		expect(colWidths()).toEqual(origWidths);
+		// Original finger moves and commits
+		window.dispatchEvent(new PointerEvent('pointermove', { clientX: 280, pointerId: 10 }));
+		window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 10 }));
+		expect(colWidths()).not.toEqual(origWidths);
+	});
+
+	test('L6: mid-session P3(a) bulk cutover preserves CRDT invariants with indexChecks on', () => {
+		const prevChecks = indexChecks.on;
+		indexChecks.on = true;
+		try {
+			const editor = createEditor({
+				backend: createCrdtBackend({
+					initial: {
+						children: Array.from({ length: 50 }, (_, i) => ({
+							id: `p${i}`,
+							type: 'paragraph',
+							runs: [{ text: `Init ${i}` }]
+						}))
+					}
+				}),
+				plugins: [richTextPlugin()]
+			});
+			const { host } = mountEditor(editor);
+
+			// Insert 100 blocks mid-session (> 64 and >= placementsMap.size -> triggers rebuildPlacements)
+			const specs = Array.from({ length: 100 }, (_, i) => ({
+				id: `n${i}`,
+				type: 'paragraph',
+				runs: [{ text: `New ${i}` }]
+			}));
+			editor.transact((tx) => tx.insert(null, 25, specs));
+			expect(editor.doc.order().length).toBe(150);
+			expect(host.querySelectorAll('[data-edytor-block]').length).toBe(150);
+
+			// Undo & redo across cutover
+			editor.undo();
+			expect(editor.doc.order().length).toBe(50);
+			expect(host.querySelectorAll('[data-edytor-block]').length).toBe(50);
+			editor.redo();
+			expect(editor.doc.order().length).toBe(150);
+
+			// Remove 120 blocks and undo
+			const toDel = editor.doc.order().slice(10, 130);
+			editor.transact((tx) => tx.remove(toDel));
+			expect(editor.doc.order().length).toBe(30);
+			expect(host.querySelectorAll('[data-edytor-block]').length).toBe(30);
+			editor.undo();
+			expect(editor.doc.order().length).toBe(150);
+			expect(host.querySelectorAll('[data-edytor-block]').length).toBe(150);
+		} finally {
+			indexChecks.on = prevChecks;
+		}
+	});
 });

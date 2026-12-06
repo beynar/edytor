@@ -157,14 +157,39 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	};
 	ydoc.on('beforeTransaction', onBeforeTx as never);
 
+	const prevKids = new Map<BlockId, readonly BlockId[]>();
+	for (const [p, list] of runsView.view().kids) {
+		if (p !== null && list.length)
+			prevKids.set(
+				p,
+				list.map((k) => k.id)
+			);
+	}
+
 	const offReport = runsView.onReport((rep: IndexReport, origin: unknown, local: boolean) => {
-		const dirty = new Set<BlockId>([
-			...rep.added.keys(),
-			...rep.meta.keys(),
-			...rep.content.keys()
-		]);
+		const v = runsView.view();
+		const dirty = new Set<BlockId>([...rep.meta.keys(), ...rep.content.keys()]);
+		const addTree = (b: {
+			readonly id: BlockId;
+			readonly children: readonly { readonly id: BlockId; readonly children: readonly unknown[] }[];
+		}) => {
+			dirty.add(b.id);
+			for (const c of b.children) addTree(c as typeof b);
+		};
+		for (const b of rep.added.values()) addTree(b);
+
 		const orderChanged = new Set<BlockId | null>(rep.order.keys());
-		const removed = new Set<BlockId>(rep.removed);
+		const removed = new Set<BlockId>();
+		const expandRemoved = (id: BlockId) => {
+			removed.add(id);
+			for (const cid of prevKids.get(id) ?? []) if (!isLiveIn(v, cid)) expandRemoved(cid);
+		};
+		for (const id of rep.removed) expandRemoved(id);
+		for (const [p, ids] of rep.order) {
+			if (p === null) continue;
+			if (ids.length) prevKids.set(p, ids);
+			else prevKids.delete(p);
+		}
 		const report: ChangeReport = {
 			version: ++changeVersion,
 			local,

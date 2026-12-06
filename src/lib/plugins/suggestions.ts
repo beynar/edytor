@@ -393,11 +393,8 @@ export const createSuggestionsController = (
 	opts: SuggestionsControllerOptions = {}
 ): SuggestionsController => {
 	// Ensure suggestion mark descriptors exist even if controller is used standalone.
-	if (!editor.marks.has(SUGGESTION_INSERT_MARK)) {
-		editor.marks.set(SUGGESTION_INSERT_MARK, SUGGESTION_MARKS[SUGGESTION_INSERT_MARK]);
-	}
-	if (!editor.marks.has(SUGGESTION_DELETE_MARK)) {
-		editor.marks.set(SUGGESTION_DELETE_MARK, SUGGESTION_MARKS[SUGGESTION_DELETE_MARK]);
+	for (const [k, v] of Object.entries(SUGGESTION_MARKS)) {
+		if (!editor.marks.has(k)) editor.marks.set(k, v);
 	}
 
 	const bridge = getBridge(editor);
@@ -429,12 +426,19 @@ export const createSuggestionsController = (
 
 	// Per-block incremental cache of tracked suggestion segments — O(|dirty| + |removed|) per edit.
 	const trackedByBlock = new Map<BlockId, TrackedSeg[]>();
-	for (const id of editor.doc.order()) {
-		const segs = scanBlockTracked(editor, id);
-		if (segs.length) trackedByBlock.set(id, segs);
-	}
+	let cachedVersion = editor.doc.version;
+	const rebuildTrackedCache = () => {
+		trackedByBlock.clear();
+		for (const id of editor.doc.order()) {
+			const segs = scanBlockTracked(editor, id);
+			if (segs.length) trackedByBlock.set(id, segs);
+		}
+		cachedVersion = editor.doc.version;
+	};
+	rebuildTrackedCache();
 
 	const orderedTracked = (filterId?: string): TrackedSeg[] => {
+		if (cachedVersion !== editor.doc.version) rebuildTrackedCache();
 		if (!trackedByBlock.size) return [];
 		const ids = [...trackedByBlock.keys()].sort(
 			(a, b) => editor.doc.indexOf(a) - editor.doc.indexOf(b)
@@ -458,7 +462,8 @@ export const createSuggestionsController = (
 				locals.push(resolveEntry(entry));
 			}
 		}
-		return trackedByBlock.size ? [...locals, ...aggregateTracked(orderedTracked())] : locals;
+		const segs = orderedTracked();
+		return segs.length ? [...locals, ...aggregateTracked(segs)] : locals;
 	};
 
 	const snapshot = (): SuggestionsState => ({
@@ -473,24 +478,27 @@ export const createSuggestionsController = (
 
 	const offChange = editor.onChange((change) => {
 		let touched = false;
-		for (const id of change.removed) {
-			if (trackedByBlock.delete(id)) touched = true;
-		}
-		for (const id of change.dirty) {
-			const next = scanBlockTracked(editor, id);
-			if (next.length) {
-				trackedByBlock.set(id, next);
-				touched = true;
-			} else if (trackedByBlock.delete(id)) {
-				touched = true;
+		if (cachedVersion !== editor.doc.version) {
+			for (const id of change.removed) {
+				if (trackedByBlock.delete(id)) touched = true;
 			}
+			for (const id of change.dirty) {
+				const next = scanBlockTracked(editor, id);
+				if (next.length) {
+					trackedByBlock.set(id, next);
+					touched = true;
+				} else if (trackedByBlock.delete(id)) {
+					touched = true;
+				}
+			}
+			cachedVersion = editor.doc.version;
 		}
-		if (!touched && change.orderChanged.size && trackedByBlock.size) touched = true;
-		if (touched || localMap.size) emit();
+		if (touched || localMap.size || trackedByBlock.size) emit();
 	});
 
 	const commitTracked = (action: 'accept' | 'reject', filterId?: string): boolean => {
 		if (editor.readonly) return false;
+		rebuildTrackedCache();
 		const segs = orderedTracked(filterId);
 		if (!segs.length) return false;
 

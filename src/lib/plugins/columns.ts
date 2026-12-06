@@ -170,6 +170,7 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 				};
 
 				const syncHandles = () => {
+					if (draggingCleanup) return;
 					const focused =
 						doc.activeElement instanceof HTMLElement && handlesLayer.contains(doc.activeElement)
 							? doc.activeElement.getAttribute('data-edytor-column-resize')
@@ -209,6 +210,7 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 							sep.setAttribute(k, v);
 						sep.tabIndex = 0;
 						sep.style.left = `${midX}px`;
+						sep.style.touchAction = 'none';
 
 						const adjustByFraction = (deltaFrac: number) => {
 							if (ed.readonly) return;
@@ -233,7 +235,7 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 						};
 
 						const onPointerDown = (e: PointerEvent) => {
-							if (e.button !== 0 || ed.readonly || !win) return;
+							if (draggingCleanup || e.button !== 0 || ed.readonly || !win) return;
 							e.preventDefault();
 							e.stopPropagation();
 							const curIds = ed.doc.children(block.id);
@@ -289,6 +291,7 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 									} else {
 										leftEl.style.flex = origLeftFlex;
 										rightEl.style.flex = origRightFlex;
+										syncHandles();
 									}
 								}
 							);

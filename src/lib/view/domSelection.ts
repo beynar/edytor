@@ -4,6 +4,14 @@ export const BLOCK_ATTR = 'data-edytor-block';
 export const CONTENT_ATTR = 'data-edytor-content';
 export const ATOM_ATTR = 'data-edytor-atom';
 export const CARET_ANCHOR_ATTR = 'data-edytor-caret-anchor';
+export const isMac =
+	typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
+export const elOf = (target: EventTarget | null): HTMLElement | null =>
+	target instanceof Node
+		? target.nodeType === 1
+			? (target as HTMLElement)
+			: target.parentElement
+		: null;
 
 /** Walk all editable leaves (Text nodes and [data-edytor-atom] elements) inside a block's content element. */
 const walkLeaves = (
@@ -165,9 +173,6 @@ export const pointToDom = (
 	if (lastText) return { node: lastText, offset: (lastText as Text).data.length };
 	return { node: content, offset: 0 };
 };
-
-const elOf = (n: Node | null): HTMLElement | null =>
-	!n ? null : n.nodeType === 1 ? (n as HTMLElement) : n.parentElement;
 
 const voidBlockIdOf = (host: HTMLElement, node: Node | null): BlockId | null => {
 	if (!node || !host.contains(node)) return null;

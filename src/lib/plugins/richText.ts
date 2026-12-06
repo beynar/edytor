@@ -2,6 +2,9 @@ import { nestBlock, unnestBlock } from '../commands/blocks.js';
 import { toggleMark } from '../commands/text.js';
 import { blocksInRange, orderedRange } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, Editor, Plugin } from '../core/types.js';
+import { richTextEnglish } from '../labels.js';
+
+const PH = richTextEnglish.placeholders;
 
 /** Notion-style block palette names (`null` resets to default). */
 export const BLOCK_COLORS = [
@@ -121,7 +124,7 @@ export const setHeadingLevel = (editor: Editor, id: BlockId, level: HeadingLevel
 
 const PARAGRAPH_DEF: BlockDef = {
 	tag: 'p',
-	placeholder: "Type '/' for commands…",
+	placeholder: PH.empty,
 	blockAttrs: colorAttrs,
 	attrs: colorAttrs
 };
@@ -129,7 +132,7 @@ const PARAGRAPH_DEF: BlockDef = {
 const TODO_DEF: BlockDef = {
 	tag: 'div',
 	class: 'v9-todo-text',
-	placeholder: 'To-do',
+	placeholder: PH.todo,
 	blockAttrs: (b) => ({
 		'data-checked': b.data?.checked ? 'true' : 'false',
 		...colorAttrs(b)
@@ -176,7 +179,7 @@ const TODO_DEF: BlockDef = {
 const TOGGLE_DEF: BlockDef = {
 	tag: 'div',
 	class: 'v9-toggle-summary',
-	placeholder: 'Toggle',
+	placeholder: PH.toggle,
 	blockAttrs: (b) => ({
 		'data-open': b.data?.open ? 'true' : 'false',
 		...colorAttrs(b)
@@ -236,7 +239,7 @@ const TOGGLE_DEF: BlockDef = {
 const CALLOUT_DEF: BlockDef = {
 	tag: 'div',
 	class: 'v9-callout-content',
-	placeholder: 'Type something…',
+	placeholder: PH.callout,
 	blockAttrs: (b) => ({
 		'data-icon': typeof b.data?.icon === 'string' ? b.data.icon : DEFAULT_CALLOUT_ICON,
 		'data-tone': typeof b.data?.tone === 'string' && b.data.tone ? b.data.tone : null,
@@ -332,7 +335,7 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			paragraph: PARAGRAPH_DEF,
 			heading: {
 				tag: (b) => `h${clampHeadingLevel(b.data?.level)}`,
-				placeholder: (b) => `Heading ${clampHeadingLevel(b.data?.level)}`,
+				placeholder: (b) => PH.heading(clampHeadingLevel(b.data?.level)),
 				blockAttrs: colorAttrs,
 				attrs: (b) => ({
 					'data-level': String(clampHeadingLevel(b.data?.level)),
@@ -341,19 +344,19 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			},
 			quote: {
 				tag: 'blockquote',
-				placeholder: 'Empty quote',
+				placeholder: PH.quote,
 				blockAttrs: colorAttrs,
 				attrs: colorAttrs
 			},
 			bullet: {
 				tag: 'div',
-				placeholder: 'List',
+				placeholder: PH.list,
 				blockAttrs: colorAttrs,
 				attrs: (b) => ({ 'data-list': 'bullet', ...colorAttrs(b) })
 			},
 			ordered: {
 				tag: 'div',
-				placeholder: 'List',
+				placeholder: PH.list,
 				blockAttrs: colorAttrs,
 				attrs: (b) => ({ 'data-list': 'ordered', ...colorAttrs(b) })
 			},

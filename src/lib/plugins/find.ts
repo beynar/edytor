@@ -110,6 +110,7 @@ export const createFindController = (editor: Editor): FindController => {
 	let activeIndex = -1;
 	let error: string | null = null;
 	let internalCommit = false;
+	let stale = false;
 	let destroyed = false;
 
 	const listeners = new Set<(state: FindState) => void>();
@@ -131,6 +132,7 @@ export const createFindController = (editor: Editor): FindController => {
 	};
 
 	const recompute = (preferAfter?: { block: BlockId; offset: number }) => {
+		stale = false;
 		const compiled = compilePattern(query, options, true);
 		error = compiled.error;
 		matches = compiled.re ? scanDoc(editor.doc, compiled.re) : [];
@@ -165,7 +167,11 @@ export const createFindController = (editor: Editor): FindController => {
 	};
 
 	const offChange = editor.onChange(() => {
-		if (destroyed || internalCommit || !isOpen || !query) return;
+		if (destroyed || internalCommit || !query) return;
+		if (!isOpen) {
+			stale = true;
+			return;
+		}
 		recompute();
 		emit();
 	});
@@ -233,8 +239,13 @@ export const createFindController = (editor: Editor): FindController => {
 		emit();
 	};
 
+	const ready = () => {
+		if (stale) recompute();
+		return matches.length;
+	};
+
 	const step = (delta: 1 | -1): FindMatch | null => {
-		if (destroyed || !matches.length) return null;
+		if (destroyed || !ready()) return null;
 		const len = matches.length;
 		activeIndex =
 			activeIndex < 0 ? (delta > 0 ? 0 : len - 1) : (((activeIndex + delta) % len) + len) % len;
@@ -246,7 +257,7 @@ export const createFindController = (editor: Editor): FindController => {
 	};
 
 	const replace = (replacement: string): boolean => {
-		if (destroyed || editor.readonly || !matches.length || activeIndex < 0) return false;
+		if (destroyed || editor.readonly || !ready() || activeIndex < 0) return false;
 		const m = matches[activeIndex];
 		if (!m) return false;
 		const text = formatReplacement(m.text, replacement);
@@ -274,7 +285,7 @@ export const createFindController = (editor: Editor): FindController => {
 	};
 
 	const replaceAll = (replacement: string): number => {
-		if (destroyed || editor.readonly || !matches.length) return 0;
+		if (destroyed || editor.readonly || !ready()) return 0;
 		const snapshotMatches = [...matches];
 		const byBlock = new Map<BlockId, FindMatch[]>();
 		for (const m of snapshotMatches) {
@@ -329,7 +340,7 @@ export const createFindController = (editor: Editor): FindController => {
 		const layer = overlay.layer('find');
 		let unmounted = false;
 
-		const render = () => {
+		const render = (scrollActive = false) => {
 			if (unmounted) return;
 			if (!isOpen || !matches.length) {
 				layer.replaceChildren();
@@ -377,10 +388,12 @@ export const createFindController = (editor: Editor): FindController => {
 				}
 			}
 			layer.replaceChildren(frag);
-			const activeEl = layer.querySelector(
-				'[data-edytor-find-active="true"]'
-			) as HTMLElement | null;
-			activeEl?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+			if (scrollActive) {
+				const activeEl = layer.querySelector(
+					'[data-edytor-find-active="true"]'
+				) as HTMLElement | null;
+				activeEl?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+			}
 		};
 
 		let raf = 0;
@@ -389,17 +402,17 @@ export const createFindController = (editor: Editor): FindController => {
 			if (win?.requestAnimationFrame) {
 				raf = win.requestAnimationFrame(() => {
 					raf = 0;
-					render();
+					render(false);
 				});
-			} else render();
+			} else render(false);
 		};
-		const offSub = subscribe(render);
+		const offSub = subscribe(() => render(true));
 		const offEdChange = editor.onChange(() => {
-			if (isOpen && matches.length) render();
+			if (isOpen && matches.length && !query) scheduleRender();
 		});
 		host.addEventListener('scroll', scheduleRender, { passive: true });
 		win?.addEventListener('resize', scheduleRender, { passive: true });
-		render();
+		render(true);
 
 		const cleanup = () => {
 			if (unmounted) return;

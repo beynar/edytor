@@ -520,6 +520,8 @@ export const imagePlugin =
 						}
 						// Side resize handles (`left` & `right`) with live preview, Escape cancel, and 1-undo commit
 						if (!editor.readonly) {
+							let cancelDrag: (() => void) | null = null;
+							cleanups.push(() => cancelDrag?.());
 							for (const side of ['left', 'right'] as const) {
 								const handle = doc.createElement('div');
 								handle.setAttribute('data-edytor-image-resize', side);
@@ -527,8 +529,9 @@ export const imagePlugin =
 								handle.setAttribute('role', 'separator');
 								handle.setAttribute('aria-label', `Resize image ${side}`);
 								handle.contentEditable = 'false';
+								handle.style.touchAction = 'none';
 								const onDown = (e: PointerEvent) => {
-									if (e.button !== 0 || editor.readonly) return;
+									if (cancelDrag || e.button !== 0 || editor.readonly) return;
 									e.preventDefault();
 									e.stopPropagation();
 									const startX = e.clientX;
@@ -539,7 +542,7 @@ export const imagePlugin =
 									const mult = (figure.getAttribute('data-align') || 'center') === 'center' ? 2 : 1;
 									let latestW = Math.round(startW);
 									figure.setAttribute('data-resizing', 'true');
-									const cancel = startDrag(
+									cancelDrag = startDrag(
 										handle,
 										e,
 										(me) => {
@@ -550,6 +553,7 @@ export const imagePlugin =
 											img.style.width = `${latestW}px`;
 										},
 										(commit) => {
+											cancelDrag = null;
 											figure.removeAttribute('data-resizing');
 											if (commit && !editor.readonly && latestW !== Math.round(startW)) {
 												setImageWidth(editor, b.id, latestW);
@@ -558,7 +562,6 @@ export const imagePlugin =
 											}
 										}
 									);
-									cleanups.push(cancel);
 								};
 								handle.addEventListener('pointerdown', onDown);
 								cleanups.push(() => handle.removeEventListener('pointerdown', onDown));

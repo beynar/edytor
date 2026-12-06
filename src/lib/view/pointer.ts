@@ -12,21 +12,18 @@ import {
 	BLOCK_ATTR,
 	CONTENT_ATTR,
 	domToPoint,
+	elOf,
+	isMac,
 	readDomSelection
 } from './domSelection.js';
-
-const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
 
 type DocCaret = Document & {
 	caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
 	caretRangeFromPoint?: (x: number, y: number) => Range | null;
 };
 
-const asEl = (t: EventTarget | null): HTMLElement | null =>
-	t instanceof Node ? (t.nodeType === 1 ? (t as HTMLElement) : t.parentElement) : null;
-
 const isInEditableCaption = (host: HTMLElement, target: EventTarget | null): boolean => {
-	const el = asEl(target);
+	const el = elOf(target);
 	if (!el || !host.contains(el)) return false;
 	const content = el.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null;
 	return !!content && host.contains(content) && content.getAttribute('contenteditable') === 'true';
@@ -36,7 +33,7 @@ const INTERACTIVE_SELECTOR =
 	'button, input, select, textarea, [data-edytor-control], [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"], [role="slider"]';
 
 const isInteractiveControl = (host: HTMLElement, target: EventTarget | null): boolean => {
-	const el = asEl(target);
+	const el = elOf(target);
 	if (!el) return false;
 	if (el.closest(INTERACTIVE_SELECTOR)) return true;
 	// Links inside void/non-editable chrome (bookmarks, files, page blocks, etc.) stay native links;
@@ -54,7 +51,7 @@ const isInteractiveControl = (host: HTMLElement, target: EventTarget | null): bo
 	return false;
 };
 const blockIdOf = (host: HTMLElement, target: EventTarget | null): BlockId | null => {
-	const el = asEl(target);
+	const el = elOf(target);
 	const b = el && host.contains(el) ? (el.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null) : null;
 	return b && host.contains(b) ? b.getAttribute(BLOCK_ATTR) : null;
 };
@@ -79,7 +76,7 @@ const isBelowLastBlock = (
 	lastEl: HTMLElement | null,
 	e: MouseEvent
 ): boolean => {
-	const el = asEl(e.target);
+	const el = elOf(e.target);
 	if (!el) return false;
 	if (el.closest('[data-edytor-empty]')) return true;
 	if (el.closest(`[${BLOCK_ATTR}]`)) return false;
@@ -109,7 +106,7 @@ export const attachPointer = (
 
 	const handleSpecial = (e: MouseEvent, allowShift: boolean): boolean => {
 		if (isInteractiveControl(host, e.target)) return false;
-		const targetEl = asEl(e.target);
+		const targetEl = elOf(e.target);
 
 		// Click on an open empty toggle/callout body hint inserts a first child paragraph.
 		const emptyBody = targetEl?.closest('[data-edytor-empty-body]') as HTMLElement | null;

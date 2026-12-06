@@ -50,10 +50,11 @@ export const startDrag = (
 	} catch {
 		// Synthetic PointerEvent without an active pointer (e.g. jsdom)
 	}
+	const samePtr = (ev: Event) => (ev as PointerEvent).pointerId === e.pointerId;
 	const evs: [string, EventListener][] = [
-		['pointermove', (ev) => onMove(ev as PointerEvent)],
-		['pointerup', () => finish(true)],
-		['pointercancel', () => finish(false)],
+		['pointermove', (ev) => samePtr(ev) && onMove(ev as PointerEvent)],
+		['pointerup', (ev) => samePtr(ev) && finish(true)],
+		['pointercancel', (ev) => samePtr(ev) && finish(false)],
 		[
 			'keydown',
 			(ev) => {

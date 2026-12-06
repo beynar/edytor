@@ -381,9 +381,10 @@ export const tablePlugin = (): Plugin => () => ({
 							band.setAttribute(k, v);
 						band.style.left = `${x}px`;
 						band.style.height = `${gridRect.height}px`;
+						band.style.touchAction = 'none';
 
 						const onDown = (e: PointerEvent) => {
-							if (e.button !== 0 || ed.readonly || !win) return;
+							if (cancelDrag || e.button !== 0 || ed.readonly || !win) return;
 							e.preventDefault();
 							e.stopPropagation();
 							const startX = e.clientX;

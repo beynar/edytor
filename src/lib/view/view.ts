@@ -16,6 +16,8 @@ const sameEndpoints = (a: Selection, b: Selection): boolean =>
 import {
 	BLOCK_ATTR,
 	CARET_ANCHOR_ATTR,
+	elOf,
+	isMac,
 	readDomSelection,
 	readDomText,
 	scrollCaretIntoView,
@@ -32,15 +34,6 @@ export type ViewHandle = {
 	focus(): void;
 	destroy(): void;
 };
-
-const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
-
-const elOf = (target: EventTarget | null): HTMLElement | null =>
-	target instanceof Node
-		? target.nodeType === 1
-			? (target as HTMLElement)
-			: target.parentElement
-		: null;
 
 const isNativeControl = (target: EventTarget | null): boolean =>
 	!!elOf(target)?.closest('input, textarea, select, option, [data-edytor-control]');
@@ -214,7 +207,14 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	});
 
 	const offChange = editor.onChange((change) => {
-		if (composing && compBlock && change.removed.has(compBlock)) endComp();
+		if (
+			composing &&
+			compBlock &&
+			!editor.doc.block(compBlock) &&
+			!(compAnchor && editor.backend.resolveAnchor(compAnchor))
+		) {
+			endComp();
+		}
 		withSync(() => {
 			renderer.patch(change, composing ? compBlock : null);
 			syncDomSelection();
@@ -223,7 +223,9 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 
 	const offInvalidate = editor.onInvalidate((ids) => {
 		withSync(() => {
-			for (const id of ids ?? editor.doc.order()) renderer.reconcileBlock(id);
+			for (const id of ids ?? editor.doc.order()) {
+				if (!composing || id !== compBlock) renderer.reconcileBlock(id);
+			}
 			syncDomSelection();
 		});
 	});
@@ -244,14 +246,17 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const offPointer = attachPointer(editor, host, renderer.contentOf);
 
 	const onSelectionChange = () => {
-		if (nativeInsertLive()) return;
+		pendingNativeInsert = null;
 		syncFromDom();
 	};
 
-	const onInput = () => {
+	const onInput = (e: Event) => {
 		const p = pendingNativeInsert;
 		pendingNativeInsert = null;
-		if (!p || p.event.defaultPrevented) return;
+		const ie = e as InputEvent;
+		if (!p || p.event.defaultPrevented || ie.inputType !== 'insertText' || ie.data !== p.data) {
+			return;
+		}
 		mo.takeRecords();
 		if (!insertText(editor, p.data)) {
 			renderer.reconcileBlock(p.block);
@@ -440,7 +445,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		const sel = editor.selection;
 		if (sel?.kind === 'blocks' || (sel?.kind === 'range' && !isCollapsed(sel))) {
 			deleteBackward(editor);
-			if (editor.doc.order().length === 0) materializeIfEmpty();
+			materializeIfEmpty();
 		}
 		const r = orderedRange(editor.doc, editor.selection);
 		compBlock = r?.start.block ?? editor.doc.order()[0] ?? null;
@@ -461,13 +466,18 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const onCompositionEnd = (e: CompositionEvent) => {
 		if (isExternalTarget(host, e.target)) return;
 		if (!composing && !compBlock) return;
+		const origBlock = compBlock;
 		const resolved = compAnchor ? editor.backend.resolveAnchor(compAnchor) : null;
-		const targetBlock = resolved?.block ?? compBlock;
+		const targetBlock = resolved?.block ?? origBlock;
 		const startOffset = resolved?.offset ?? compStartOffset;
 		endComp();
+		// Restore clean model DOM for both the original and resolved block (handles remote split/type change)
+		withSync(() => {
+			if (origBlock) renderer.reconcileBlock(origBlock);
+			if (targetBlock && targetBlock !== origBlock) renderer.reconcileBlock(targetBlock);
+			renderer.syncSelectionDecorations();
+		});
 		if (!targetBlock || !editor.doc.block(targetBlock)) return;
-		// Restore clean model DOM first, then commit the composed text cleanly through transact()
-		withSync(() => renderer.reconcileBlock(targetBlock));
 		const committed = e.data ?? '';
 		editor.setSelection(caret(targetBlock, startOffset), false);
 		if (committed && !editor.readonly) {

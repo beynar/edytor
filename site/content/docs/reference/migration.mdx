@@ -14,7 +14,13 @@ Edytor is pre-1.0: a release keeps no compatibility shim beyond the deprecated a
 
 ### Unreleased
 
-Nothing yet.
+#### New
+
+- **Per-block placeholders via `BlockDef.placeholder`.** `BlockDef` accepts an optional `placeholder?: string | ((block: BlockRecord) => string)` (used by `richTextPlugin` from `richTextEnglish.placeholders`, with `editor.placeholder` taking precedence on the editor's default block type).
+
+#### Fixed
+
+- **Hardened drag, IME, CRDT mount, and plugin performance.** Table, column, and image resize handles share a pointer-captured `startDrag()` lifecycle with `pointerId` filtering, `pointercancel`/`Escape` abort, and inline `touch-action: none`; IME skips patching/invalidating the composing block while anchoring commit offsets across remote edits; bulk CRDT placement seeds cut over to dense rebuilds; childless leaf blocks create `[data-edytor-children]` lazily; Find skips closed-bar scans while marking matches stale and stops scrolling fights; Suggestions tracks segments incrementally per block with version validation; CRDT change reports expand added and removed subtrees to match the local backend.
 
 ### From 8.0.1
 

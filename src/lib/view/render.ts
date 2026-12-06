@@ -565,39 +565,40 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		syncSelectionDecorations();
 	};
 
+	const patchBlock = (id: BlockId, parentsToSync: Set<BlockId | null>) => {
+		const block = editor.doc.block(id);
+		if (!block) return;
+		const def = editor.blocks.get(block.type);
+		const nextTag = resolveTag(def, block);
+		const existing = views.get(id);
+		if (!existing || existing.type !== block.type || existing.tag !== nextTag) {
+			if (ensureBlockView(id)) {
+				parentsToSync.add(block.parent);
+				parentsToSync.add(id);
+			}
+		} else {
+			if (def?.blockAttrs) applyAttrs(existing.el, def.blockAttrs(block));
+			if (def?.attrs) applyAttrs(existing.contentEl, def.attrs(block));
+			existing.island?.update?.(block);
+			if (shouldRenderContent(def)) renderContent(existing, block);
+		}
+	};
+
 	const patch = (change: ChangeReport, skipBlock?: BlockId | null) => {
 		syncReadonly();
 		for (const id of change.removed) destroyBlockView(id);
 		const parentsToSync = new Set<BlockId | null>(change.orderChanged);
 		for (const id of change.dirty) {
-			if (id === skipBlock) continue;
-			const block = editor.doc.block(id);
-			if (!block) continue;
-			const def = editor.blocks.get(block.type);
-			const nextTag = resolveTag(def, block);
-			const existing = views.get(id);
-			if (!existing || existing.type !== block.type || existing.tag !== nextTag) {
-				const bv = ensureBlockView(id);
-				if (bv) {
-					parentsToSync.add(block.parent);
-					parentsToSync.add(id);
-				}
-			} else {
-				if (def?.blockAttrs) applyAttrs(existing.el, def.blockAttrs(block));
-				if (def?.attrs) applyAttrs(existing.contentEl, def.attrs(block));
-				existing.island?.update?.(block);
-				if (shouldRenderContent(def)) renderContent(existing, block);
-			}
+			if (id !== skipBlock) patchBlock(id, parentsToSync);
 		}
 		for (const p of parentsToSync) syncChildren(p);
 		syncSelectionDecorations();
 	};
 
 	const reconcileBlock = (id: BlockId) => {
-		const block = editor.doc.block(id);
-		const bv = views.get(id);
-		const def = block ? editor.blocks.get(block.type) : undefined;
-		if (block && bv && shouldRenderContent(def)) renderContent(bv, block);
+		const parentsToSync = new Set<BlockId | null>();
+		patchBlock(id, parentsToSync);
+		for (const p of parentsToSync) syncChildren(p);
 	};
 
 	const destroy = () => {

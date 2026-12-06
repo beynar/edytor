@@ -1133,7 +1133,6 @@
 	display: flex;
 	justify-content: center;
 	outline: none;
-	touch-action: none;
 }
 .edytor-notion [data-edytor-column-resize]::after {
 	content: '';

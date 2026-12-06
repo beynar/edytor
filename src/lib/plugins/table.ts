@@ -291,6 +291,7 @@ export const tablePlugin = (): Plugin => () => ({
 
 				host.appendChild(scrollWrap);
 
+				let dragging = false;
 				const handleCleanups: (() => void)[] = [];
 
 				const readColWidths = (
@@ -337,6 +338,7 @@ export const tablePlugin = (): Plugin => () => ({
 				};
 
 				const syncHandles = () => {
+					if (dragging) return;
 					for (const fn of handleCleanups.splice(0)) fn();
 					resizeLayer.replaceChildren();
 					const cur = ed.doc.block(block.id);
@@ -368,11 +370,14 @@ export const tablePlugin = (): Plugin => () => ({
 						const cr = cellEls[i]!.getBoundingClientRect();
 						const x = cr.right - gridRect.left;
 						const band = doc.createElement('div');
-						band.setAttribute('data-edytor-table-resize', String(i));
-						band.setAttribute('data-edytor-control', '');
-						band.setAttribute('role', 'separator');
-						band.setAttribute('aria-orientation', 'vertical');
-						band.setAttribute('aria-label', `Resize column ${i + 1}`);
+						for (const [k, v] of Object.entries({
+							'data-edytor-table-resize': String(i),
+							'data-edytor-control': '',
+							role: 'separator',
+							'aria-orientation': 'vertical',
+							'aria-label': `Resize column ${i + 1}`
+						}))
+							band.setAttribute(k, v);
 						band.style.left = `${x}px`;
 						band.style.height = `${gridRect.height}px`;
 
@@ -389,12 +394,18 @@ export const tablePlugin = (): Plugin => () => ({
 							const atFullWidth = origTotal >= containerW - 4 && origTotal <= containerW + 4;
 							let latest = [...startWidths];
 							let moved = false;
+							dragging = true;
 							band.setAttribute('data-dragging', 'true');
 
+							const toggle = (on: boolean) => {
+								const fn = on ? win.addEventListener : win.removeEventListener;
+								fn.call(win, 'pointermove', onMove as EventListener, true);
+								fn.call(win, 'pointerup', onUp as EventListener, true);
+								fn.call(win, 'keydown', onEsc as EventListener, true);
+							};
 							const finish = (commit: boolean) => {
-								win.removeEventListener('pointermove', onMove, true);
-								win.removeEventListener('pointerup', onUp, true);
-								win.removeEventListener('keydown', onEsc, true);
+								toggle(false);
+								dragging = false;
 								band.removeAttribute('data-dragging');
 								if (commit && moved && !ed.readonly) {
 									setTableColumnWidths(ed, block.id, latest);
@@ -429,9 +440,7 @@ export const tablePlugin = (): Plugin => () => ({
 									finish(false);
 								}
 							};
-							win.addEventListener('pointermove', onMove, true);
-							win.addEventListener('pointerup', onUp, true);
-							win.addEventListener('keydown', onEsc, true);
+							toggle(true);
 						};
 
 						band.addEventListener('pointerdown', onDown);

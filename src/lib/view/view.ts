@@ -143,7 +143,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 
 	// Lightweight MutationObserver: catches unmanaged DOM drift (spellcheck/autocorrect/browser quirks)
 	const mo = new MutationObserver((records) => {
-		if (syncing || composing) return;
+		if (syncing || composing || pendingNativeInsert) return;
 		const dirty = new Set<BlockId>();
 		for (const rec of records) {
 			const node = rec.target;
@@ -302,7 +302,11 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 						!dom.anchorNode.parentElement?.hasAttribute(CARET_ANCHOR_ATTR) &&
 						(dom.anchorOffset > 0 || (sel!.kind === 'range' && sel!.anchor.offset === 0))
 					) {
-						pendingNativeInsert = { data, block: blk!.id };
+						const token = { data, block: blk!.id };
+						pendingNativeInsert = token;
+						setTimeout(() => {
+							if (pendingNativeInsert === token) pendingNativeInsert = null;
+						}, 0);
 						return;
 					}
 					run(() => insertText(editor, data));
@@ -394,28 +398,17 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				}
 			}
 		}
-		if (chord === 'mod+a') {
-			if (selectAll(editor)) {
-				e.preventDefault();
-				return;
-			}
-		}
-		if (chord === 'escape') {
-			if (handleEscape(editor, host)) {
-				e.preventDefault();
-				return;
-			}
-		}
-
-		// Built-in undo / redo chords
-		if (chord === 'mod+z') {
+		if (
+			(chord === 'mod+a' && selectAll(editor)) ||
+			(chord === 'escape' && handleEscape(editor, host))
+		) {
 			e.preventDefault();
-			editor.undo();
 			return;
 		}
-		if (chord === 'mod+shift+z' || chord === 'mod+y') {
+		if (chord === 'mod+z' || chord === 'mod+shift+z' || chord === 'mod+y') {
 			e.preventDefault();
-			editor.redo();
+			if (chord === 'mod+z') editor.undo();
+			else editor.redo();
 			return;
 		}
 		// Fallback key handling for environments where beforeinput doesn't fire (e.g. jsdom / synthetic keys)

@@ -1,5 +1,32 @@
 <script lang="ts">
-	import { Edytor, createCrdtBackend, type Editor, type JsonDoc } from '$lib/index.js';
+	import {
+		Edytor,
+		caret,
+		commentsPlugin,
+		createCommentsController,
+		createCrdtBackend,
+		createSuggestionsController,
+		deleteBackward,
+		deleteForward,
+		EDYTOR_FRAGMENT_MIME,
+		insertColumns,
+		insertTable,
+		insertText,
+		nestBlock,
+		pasteDataTransfer,
+		point,
+		rangeSelection,
+		readDomSelection,
+		readDomText,
+		setBlockType,
+		splitBlock,
+		suggestionsPlugin,
+		toggleMark,
+		unnestBlock,
+		type CrdtBackend,
+		type Editor,
+		type JsonDoc
+	} from '$lib/index.js';
 	import { EdytorChrome, edytorPlugins } from '$registry/edytor/chrome/index.js';
 	import type { PageData } from './$types';
 	import '$lib/themes/notion.css';
@@ -88,32 +115,105 @@
 				{ id: 'collab-b2', type: 'paragraph', runs: [{ text: 'beta' }] },
 				{ id: 'collab-b3', type: 'paragraph', runs: [{ text: 'gamma' }] }
 			]
+		},
+		dst: {
+			children: [
+				{ id: 'p1', type: 'paragraph', runs: [{ text: 'Alpha beta' }] },
+				{ id: 'p2', type: 'heading', data: { level: 2 }, runs: [{ text: 'Section' }] },
+				{ id: 'p3', type: 'bullet', runs: [{ text: 'Item one' }] },
+				{
+					id: 'p4',
+					type: 'toggle',
+					data: { open: true },
+					runs: [{ text: 'Toggle' }],
+					children: [{ id: 'p4a', type: 'paragraph', runs: [{ text: 'Inside' }] }]
+				}
+			]
 		}
 	};
 
-	const initial = $derived(scenarios[data.scenario] ?? scenarios.basic!);
-	const backend = $derived(data.scenario === 'collab' ? createCrdtBackend({ initial }) : undefined);
-	const plugins = edytorPlugins();
+	const isCollabDst = $derived(data.scenario === 'collab-dst');
+	const initial = $derived(scenarios[data.scenario] ?? scenarios.dst!);
+	const backend = $derived<CrdtBackend | undefined>(
+		data.scenario === 'collab' || data.scenario === 'dst-crdt'
+			? createCrdtBackend({ initial })
+			: undefined
+	);
+	const backendA = $derived<CrdtBackend | undefined>(
+		isCollabDst ? createCrdtBackend({ initial: scenarios.dst }) : undefined
+	);
+	const backendB = $derived<CrdtBackend | undefined>(
+		isCollabDst
+			? (() => {
+					const b = createCrdtBackend();
+					if (backendA) b.applyUpdate(backendA.encodeState(), 'remote');
+					return b;
+				})()
+			: undefined
+	);
+	const plugins = [...edytorPlugins(), commentsPlugin(), suggestionsPlugin()];
 
-	let editor = $state<Editor | undefined>();
+	let editor = $state.raw<Editor | undefined>();
+	let editorA = $state.raw<Editor | undefined>();
+	let editorB = $state.raw<Editor | undefined>();
+
 	$effect(() => {
-		(window as unknown as { __EDYTOR__: unknown }).__EDYTOR__ = editor;
+		const w = window as unknown as Record<string, unknown>;
+		w.__EDYTOR__ = editor ?? editorA;
+		w.__V9_DST__ = {
+			editor,
+			editorA,
+			editorB,
+			backend,
+			backendA,
+			backendB,
+			readDomText,
+			readDomSelection,
+			caret,
+			point,
+			rangeSelection,
+			insertColumns,
+			insertTable,
+			insertText,
+			deleteBackward,
+			deleteForward,
+			splitBlock,
+			toggleMark,
+			nestBlock,
+			unnestBlock,
+			setBlockType,
+			pasteDataTransfer,
+			EDYTOR_FRAGMENT_MIME,
+			createSuggestionsController,
+			createCommentsController
+		};
 	});
 </script>
 
-<div
-	class="edytor-notion"
-	data-testid="editor-shell"
-	style="max-width: 720px; margin: 48px auto; padding: 0 48px;"
->
-	<Edytor
-		{initial}
-		{backend}
-		{plugins}
-		readonly={data.readonly}
-		aria-label="Test editor"
-		bind:editor
+{#if isCollabDst && backendA && backendB}
+	<div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;padding:24px;">
+		<div class="edytor-notion" data-testid="peer-a">
+			<Edytor backend={backendA} {plugins} aria-label="Peer A" bind:editor={editorA} />
+		</div>
+		<div class="edytor-notion" data-testid="peer-b">
+			<Edytor backend={backendB} {plugins} aria-label="Peer B" bind:editor={editorB} />
+		</div>
+	</div>
+{:else}
+	<div
+		class="edytor-notion"
+		data-testid="editor-shell"
+		style="max-width: 720px; margin: 48px auto; padding: 0 48px;"
 	>
-		<EdytorChrome blockHandles={data.handles} find={data.find} marquee={data.marquee} />
-	</Edytor>
-</div>
+		<Edytor
+			{initial}
+			{backend}
+			{plugins}
+			readonly={data.readonly}
+			aria-label="Test editor"
+			bind:editor
+		>
+			<EdytorChrome blockHandles={data.handles} find={data.find} marquee={data.marquee} />
+		</Edytor>
+	</div>
+{/if}

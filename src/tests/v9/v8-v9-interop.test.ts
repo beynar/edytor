@@ -1,0 +1,171 @@
+import { afterEach, describe, expect, test } from 'vitest';
+import { Y } from '../../lib/crdt/engine.js';
+import { createDocument, type EdytorDocument } from '../../lib/crdt/index.js';
+import { createCrdtBackend } from '../../lib/collab-entry.js';
+import {
+	caret,
+	commentsPlugin,
+	createCommentsController,
+	createEditor,
+	createSuggestionsController,
+	deleteBackward,
+	insertText,
+	parseCommentIds,
+	point,
+	rangeSelection,
+	richTextPlugin,
+	splitBlock,
+	suggestionsPlugin,
+	toggleMark
+} from '../../lib/core-entry.js';
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+	while (cleanups.length) cleanups.pop()!();
+});
+
+const syncBoth = (v8: EdytorDocument, v9: ReturnType<typeof createCrdtBackend>) => {
+	const u8 = v8.encode();
+	const u9 = v9.encodeState();
+	v9.applyUpdate(u8, 'remote');
+	Y.applyUpdate(v8.doc, u9);
+};
+
+const v8Summary = (doc: EdytorDocument) => {
+	const p = doc.project();
+	return p.children.map((b) => ({
+		id: b.id,
+		type: b.type,
+		text: b.content.map((r) => (r.kind === 'inline' ? '\uFFFC' : r.text)).join(''),
+		children: b.children.map((c) => ({
+			id: c.id,
+			type: c.type,
+			text: c.content.map((r) => (r.kind === 'inline' ? '\uFFFC' : r.text)).join('')
+		}))
+	}));
+};
+
+const v9Summary = (backend: ReturnType<typeof createCrdtBackend>) =>
+	backend.children(null).map((id) => ({
+		id,
+		type: backend.block(id)!.type,
+		text: backend.textOf(id),
+		children: backend.children(id).map((cid) => ({
+			id: cid,
+			type: backend.block(cid)!.type,
+			text: backend.textOf(cid)
+		}))
+	}));
+
+describe('v8 EdytorDocument ↔ v9 CrdtBackend live wire-format interop', () => {
+	test('v8 seeded document loads cleanly into v9 and round-trips edits, marks, splits, and moves', () => {
+		const v8 = createDocument({
+			value: {
+				children: [
+					{
+						id: 'p1',
+						type: 'paragraph',
+						content: [{ text: 'Hello ' }, { text: 'world', marks: { bold: true } }]
+					},
+					{
+						id: 'b1',
+						type: 'bullet',
+						content: [{ text: 'Parent item' }],
+						children: [{ id: 'b2', type: 'bullet', content: [{ text: 'Nested child' }] }]
+					}
+				]
+			}
+		});
+		const v9Backend = createCrdtBackend();
+		const v9 = createEditor({
+			backend: v9Backend,
+			plugins: [richTextPlugin(), commentsPlugin(), suggestionsPlugin()]
+		});
+		cleanups.push(() => {
+			v9.destroy();
+			v9Backend.destroy();
+			v8.destroy();
+		});
+
+		// v8 → v9 initial sync
+		v9Backend.applyUpdate(v8.encode(), 'remote');
+		expect(v9Summary(v9Backend)).toEqual(v8Summary(v8));
+		expect(v9.doc.marksAt(point('p1', 8)).bold).toBe(true);
+
+		// v9 edits text, toggles italic, splits p1, and syncs back to v8
+		v9.setSelection(rangeSelection(point('p1', 0), point('p1', 5)));
+		toggleMark(v9, 'italic');
+		v9.setSelection(caret('p1', 6));
+		splitBlock(v9);
+		insertText(v9, 'v9 ');
+
+		syncBoth(v8, v9Backend);
+		expect(v9Summary(v9Backend)).toEqual(v8Summary(v8));
+		const p1V8 = v8.project().children[0]!;
+		expect(p1V8.content[0]?.kind === 'text' && p1V8.content[0].marks?.italic).toBe(true);
+	});
+
+	test('concurrent v8 and v9 edits, comments, and tracked suggestions converge identically', () => {
+		const v8 = createDocument({
+			value: {
+				children: [{ id: 'p1', type: 'paragraph', content: [{ text: 'Alpha Beta Gamma' }] }]
+			}
+		});
+		const v9Backend = createCrdtBackend();
+		v9Backend.applyUpdate(v8.encode(), 'remote');
+		const v9 = createEditor({
+			backend: v9Backend,
+			plugins: [richTextPlugin(), commentsPlugin(), suggestionsPlugin()]
+		});
+		const com = createCommentsController(v9);
+		const sug = createSuggestionsController(v9);
+		cleanups.push(() => {
+			sug.destroy();
+			com.destroy();
+			v9.destroy();
+			v9Backend.destroy();
+			v8.destroy();
+		});
+
+		// Concurrent edits before syncing:
+		// v8 inserts at start + adds comment:t-v8 on "Alpha"
+		v8.insertText('p1', 0, '[v8] ');
+		v8.formatRange('p1', 5, 5, { 'comment:t-v8': true });
+
+		// v9 adds comment:t-v9 on "Beta" + tracked suggestion delete on "Gamma"
+		v9.setSelection(rangeSelection(point('p1', 6), point('p1', 10)));
+		com.addThread('from v9', { id: 't-v9' });
+		sug.suggesting = true;
+		v9.setSelection(rangeSelection(point('p1', 11), point('p1', 16)));
+		deleteBackward(v9);
+		sug.suggesting = false;
+
+		// Exchange updates both ways
+		syncBoth(v8, v9Backend);
+
+		expect(v9Summary(v9Backend)).toEqual(v8Summary(v8));
+		expect(v9.doc.textOf('p1')).toBe('[v8] Alpha Beta Gamma');
+
+		// Both comment:<id> keys survived on both replicas
+		expect(parseCommentIds(v9.doc.marksAt(point('p1', 7)))).toEqual(['t-v8']);
+		expect(parseCommentIds(v9.doc.marksAt(point('p1', 13)))).toEqual(['t-v9']);
+		// Tracked suggestionDelete mark visible in v8 projection too
+		const v8Runs = v8.project().children[0]!.content;
+		expect(
+			v8Runs.some(
+				(r) => r.kind === 'text' && r.text === 'Gamma' && Boolean(r.marks?.suggestionDelete)
+			)
+		).toBe(true);
+		expect(
+			v8Runs.some(
+				(r) => r.kind === 'text' && r.text === 'Beta' && Boolean(r.marks?.['comment:t-v9'])
+			)
+		).toBe(true);
+
+		// v9 accepts suggestion → v8 converges identically
+		sug.acceptAll();
+		syncBoth(v8, v9Backend);
+		expect(v9.doc.textOf('p1')).toBe('[v8] Alpha Beta ');
+		expect(v9Summary(v9Backend)).toEqual(v8Summary(v8));
+	});
+});

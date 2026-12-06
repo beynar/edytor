@@ -33,7 +33,7 @@ import { randOf } from '../rand.js';
 import { bindBlockAttribution } from '../attribution/block.js';
 import { docHistory } from '../doc/history.js';
 import type { DocAnchor } from '../doc/types.js';
-import { nextId } from '../../core/local.js';
+import { nextId, pruneMoveIds, UNTRACKED_ORIGIN } from '../../core/local.js';
 import type {
 	Anchor,
 	BlockId,
@@ -85,15 +85,12 @@ const toCrdtSpec = (spec: BlockSpec): CrdtBlockSpec => ({
 	...(spec.children?.length ? { children: spec.children.map(toCrdtSpec) } : {})
 });
 
+const hasKeys = (o?: Record<string, unknown>): boolean => !!o && Object.keys(o).length > 0;
+
 const fromCrdtRun = (r: CrdtRun): ContentRun =>
 	r.kind === 'inline'
-		? {
-				atom: true,
-				id: r.id,
-				type: r.type,
-				...(r.data && Object.keys(r.data).length ? { data: r.data } : {})
-			}
-		: r.marks && Object.keys(r.marks).length
+		? { atom: true, id: r.id, type: r.type, ...(hasKeys(r.data) ? { data: r.data } : {}) }
+		: hasKeys(r.marks)
 			? { text: r.text, marks: r.marks }
 			: { text: r.text };
 
@@ -112,20 +109,15 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 
 	let disposed = false;
 	const stampOnly = (d: EngineDoc) => {
-		if (!isInitialized(d)) {
+		if (!isInitialized(d))
 			d.transact(() => d.get(META_KEY).setAttr(SCHEMA_NAME, SCHEMA_VERSION), 'seed');
-		}
 	};
-	const write = <R>(fn: () => R): R => fn();
 	const defaultRole = {
 		childless: false,
 		island: false,
 		container: false,
 		rendersContent: true,
-		child: defaultType,
-		line: undefined,
-		layout: undefined,
-		table: undefined
+		child: defaultType
 	};
 	const emptyDeclared = {
 		lines: new Set<string>(),
@@ -142,11 +134,13 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		roleOf: () => undefined,
 		rendersContentOf: () => true,
 		init: stampOnly,
-		write,
+		write: (fn) => fn(),
 		disposed: () => disposed
 	});
-	const trackedOrigins = new Set<unknown>([null, 'local']);
-	const um = createUndoManager({ trackedOrigins });
+	const um = createUndoManager({ trackedOrigins: new Set<unknown>([null, 'local']) });
+	const UNSET = Symbol();
+	let lastTrackedOrigin: unknown;
+	let commitOrigin: unknown = UNSET;
 
 	let changeVersion = 0;
 	const changeListeners = new Set<(c: ChangeReport) => void>();
@@ -193,7 +187,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		const report: ChangeReport = {
 			version: ++changeVersion,
 			local,
-			origin,
+			history: origin === um,
+			origin: commitOrigin !== UNSET ? commitOrigin : origin,
 			dirty,
 			orderChanged,
 			removed,
@@ -238,147 +233,172 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 
 	const commit = (ops: readonly Op[], origin: unknown = 'local'): ChangeReport | null => {
 		if (!ops.length || disposed) return null;
-		if (origin !== 'seed' && origin !== 'history' && origin !== 'remote') {
-			trackedOrigins.add(origin);
+		const isUntracked = origin === um || UNTRACKED_ORIGIN.test(String(origin));
+		if (!isUntracked && origin !== lastTrackedOrigin && origin !== 'columns-normalize') {
+			um.stopCapturing();
+			lastTrackedOrigin = origin;
 		}
+		const yOrigin = isUntracked ? origin : 'local';
 		return captureReport(() => {
-			doc.transact(() => {
-				const frame = runsView.track();
-				try {
-					for (const op of ops) {
-						const v = modelView(doc);
-						const { blocks, own } = v;
-						switch (op.op) {
-							case 'splice': {
-								if (op.del > 0) deleteRange(doc, blocks, own, op.block, op.offset, op.del);
-								if (op.ins !== undefined) {
-									needStream(op.block);
-									const v2 = modelView(doc);
-									if (typeof op.ins === 'string') {
-										insertIntoText(doc, v2.blocks, v2.own, op.block, op.offset, op.ins, op.marks);
-									} else {
+			const prevOrigin = commitOrigin;
+			commitOrigin = origin;
+			try {
+				doc.transact(() => {
+					const frame = runsView.track();
+					try {
+						for (const op of ops) {
+							const v = modelView(doc);
+							const { blocks, own } = v;
+							switch (op.op) {
+								case 'splice': {
+									if (op.del > 0) deleteRange(doc, blocks, own, op.block, op.offset, op.del);
+									if (op.ins !== undefined) {
+										needStream(op.block);
+										const v2 = modelView(doc);
 										insertIntoText(
 											doc,
 											v2.blocks,
 											v2.own,
 											op.block,
 											op.offset,
-											buildInline({
-												id: op.ins.id ?? nextId('a'),
-												type: op.ins.type,
-												data: op.ins.data ?? {}
-											})
+											typeof op.ins === 'string'
+												? op.ins
+												: buildInline({
+														id: op.ins.id ?? nextId('a'),
+														type: op.ins.type,
+														data: op.ins.data ?? {}
+													}),
+											typeof op.ins === 'string' ? op.marks : undefined
 										);
 									}
+									break;
 								}
-								break;
-							}
-							case 'format': {
-								if (op.len > 0)
-									formatRangeIn(doc, blocks, own, op.block, op.offset, op.len, op.marks);
-								break;
-							}
-							case 'insert': {
-								if (!op.blocks.length) break;
-								insertSpecsAt(doc, v, op.parent, op.index, op.blocks.map(toCrdtSpec), null);
-								break;
-							}
-							case 'remove': {
-								for (const id of op.ids) {
-									if (op.promote) {
-										const kids = (v.kids.get(id) ?? []).map((k) => k.id);
-										const pos = slotOf(v, id);
-										if (kids.length && pos) {
-											const siblings = v.kids.get(pos.parent) ?? [];
-											const idx = siblings.findIndex((k) => k.id === id);
-											moveBlocksTo(
-												doc,
-												modelView(doc),
-												kids,
-												pos.parent,
-												idx >= 0 ? idx + 1 : siblings.length,
-												0,
-												0,
-												null
-											);
+								case 'format': {
+									if (op.len > 0)
+										formatRangeIn(doc, blocks, own, op.block, op.offset, op.len, op.marks);
+									break;
+								}
+								case 'insert': {
+									if (op.blocks.length)
+										insertSpecsAt(doc, v, op.parent, op.index, op.blocks.map(toCrdtSpec), null);
+									break;
+								}
+								case 'remove': {
+									const delKey = DEL_PREFIX + doc.clientID;
+									for (const id of op.ids) {
+										if (op.promote) {
+											const kids = (v.kids.get(id) ?? []).map((k) => k.id);
+											const pos = slotOf(v, id);
+											if (kids.length && pos) {
+												const siblings = v.kids.get(pos.parent) ?? [];
+												const idx = siblings.findIndex((k) => k.id === id);
+												moveBlocksTo(
+													doc,
+													modelView(doc),
+													kids,
+													pos.parent,
+													idx >= 0 ? idx + 1 : siblings.length,
+													0,
+													0,
+													null
+												);
+											}
+											blockNodeOf(doc, id)?.setAttr(delKey, true);
+										} else {
+											const all: BlockId[] = [];
+											collectRemoved(id, all);
+											for (const rid of all) blockNodeOf(doc, rid)?.setAttr(delKey, true);
 										}
-										blockNodeOf(doc, id)?.setAttr(DEL_PREFIX + doc.clientID, true);
-									} else {
-										const all: BlockId[] = [];
-										collectRemoved(id, all);
-										for (const rid of all)
-											blockNodeOf(doc, rid)?.setAttr(DEL_PREFIX + doc.clientID, true);
 									}
+									break;
 								}
-								break;
-							}
-							case 'move': {
-								if (op.ids.length) {
-									const siblings = v.kids.get(op.parent) ?? [];
-									const moving = new Set(op.ids);
-									const clamped = Math.max(0, Math.min(op.index, siblings.length));
-									let beforeMoving = 0;
-									for (let i = 0; i < clamped; i++) {
-										if (moving.has(siblings[i]!.id)) beforeMoving++;
+								case 'move': {
+									const ids = pruneMoveIds(op.ids, (id) => slotOf(v, id)?.parent ?? null);
+									if (ids.length) {
+										const siblings = v.kids.get(op.parent) ?? [];
+										const moving = new Set(ids);
+										const clamped = Math.max(0, Math.min(op.index, siblings.length));
+										let beforeMoving = 0;
+										for (let i = 0; i < clamped; i++)
+											if (moving.has(siblings[i]!.id)) beforeMoving++;
+										moveBlocksTo(doc, v, ids, op.parent, clamped - beforeMoving, 0, 0, null);
 									}
-									moveBlocksTo(doc, v, op.ids, op.parent, clamped - beforeMoving, 0, 0, null);
+									break;
 								}
-								break;
-							}
-							case 'patch': {
-								const node =
-									op.target === null ? doc.get(DOC_DATA_ROOT) : blockNodeOf(doc, op.target);
-								if (!node) break;
-								if (op.target !== null && op.type !== undefined) node.setAttr(TYPE, op.type);
-								if (op.data) applyData(node, op.data);
-								break;
-							}
-							case 'split': {
-								needStream(op.block);
-								const v2 = modelView(doc);
-								const slot = slotOf(v2, op.block);
-								const parent = slot ? slot.parent : null;
-								const siblings = v2.kids.get(parent) ?? [];
-								const posIdx = siblings.findIndex((k) => k.id === op.block);
-								const index = posIdx >= 0 ? posIdx + 1 : siblings.length;
-								const curType =
-									(blockNodeOf(doc, op.block)?.getAttr(TYPE) as string) ?? defaultType;
-								writeSplit(
-									doc,
-									op.block,
-									op.offset,
-									op.newId,
-									{ type: op.type ?? curType },
-									parent,
-									index
-								);
-								break;
-							}
-							case 'merge': {
-								needStream(op.into, true);
-								const v2 = modelView(doc);
-								const kids = (v2.kids.get(op.from) ?? []).map((k) => k.id);
-								if (kids.length) {
-									const intoKidsLen = v2.kids.get(op.into)?.length ?? 0;
-									moveBlocksTo(doc, v2, kids, op.into, intoKidsLen, 0, 0, null);
+								case 'patch': {
+									const node =
+										op.target === null ? doc.get(DOC_DATA_ROOT) : blockNodeOf(doc, op.target);
+									if (!node) break;
+									if (op.target !== null && op.type !== undefined) node.setAttr(TYPE, op.type);
+									if (op.data) applyData(node, op.data);
+									break;
 								}
-								frame.quiet(() => claimInto(modelView(doc).own, op.from, op.into));
-								break;
+								case 'split': {
+									needStream(op.block);
+									const v2 = modelView(doc);
+									const parent = slotOf(v2, op.block)?.parent ?? null;
+									const siblings = v2.kids.get(parent) ?? [];
+									const posIdx = siblings.findIndex((k) => k.id === op.block);
+									writeSplit(
+										doc,
+										op.block,
+										op.offset,
+										op.newId,
+										{
+											type:
+												op.type ??
+												(blockNodeOf(doc, op.block)?.getAttr(TYPE) as string) ??
+												defaultType
+										},
+										parent,
+										posIdx >= 0 ? posIdx + 1 : siblings.length
+									);
+									break;
+								}
+								case 'merge': {
+									needStream(op.into, true);
+									const v2 = modelView(doc);
+									const kids = (v2.kids.get(op.from) ?? []).map((k) => k.id);
+									if (kids.length) {
+										const intoKids = v2.kids.get(op.into) ?? [];
+										const fromIdx =
+											slotOf(v2, op.from)?.parent === op.into
+												? intoKids.findIndex((k) => k.id === op.from)
+												: -1;
+										moveBlocksTo(
+											doc,
+											v2,
+											kids,
+											op.into,
+											fromIdx >= 0 ? fromIdx + 1 : intoKids.length,
+											0,
+											0,
+											null
+										);
+									}
+									frame.quiet(() => claimInto(modelView(doc).own, op.from, op.into));
+									break;
+								}
 							}
 						}
+					} finally {
+						frame.end();
 					}
-				} finally {
-					frame.end();
-				}
-			}, origin);
+				}, yOrigin);
+			} finally {
+				commitOrigin = prevOrigin;
+			}
 		});
 	};
 
 	const seed = (initial: JsonDoc) => {
-		if (!initial.children.length) return;
+		if (disposed || runsView.view().order.ids.length > 0) return;
+		if (!initial.children.length && !initial.data) return;
 		doc.transact(() => {
 			stampOnly(doc);
-			insertSpecsAt(doc, modelView(doc), null, 0, initial.children.map(toCrdtSpec), null);
+			if (initial.children.length) {
+				insertSpecsAt(doc, modelView(doc), null, 0, initial.children.map(toCrdtSpec), null);
+			}
 			if (initial.data) applyData(doc.get(DOC_DATA_ROOT), initial.data);
 		}, 'seed');
 		um.clear();
@@ -416,7 +436,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		return {
 			id: b.id,
 			type: b.type,
-			...(Object.keys(b.data).length ? { data: b.data } : {}),
+			...(hasKeys(b.data) ? { data: b.data } : {}),
 			...(b.runs.length ? { runs: b.runs } : {}),
 			...(kids.length ? { children: kids.map(toSpec) } : {})
 		};
@@ -466,11 +486,10 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			return last && last.kind !== 'inline' ? { ...last.marks } : {};
 		},
 		toJSON: (): JsonDoc => {
-			const data = readData(doc.get(DOC_DATA_ROOT)) ?? {};
-			const kids = childrenOf(null);
+			const data = backend.docData();
 			return {
-				...(Object.keys(data).length ? { data } : {}),
-				children: kids.map(toSpec)
+				...(hasKeys(data) ? { data } : {}),
+				children: childrenOf(null).map(toSpec)
 			};
 		},
 		commit,

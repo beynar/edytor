@@ -1,5 +1,5 @@
 import { createLocalBackend, nextId } from './local.js';
-import { caret, repairSelection, sameSelection } from './selection.js';
+import { rangeSelection, repairSelection, sameSelection } from './selection.js';
 import type {
 	Anchor,
 	AtomDef,
@@ -45,17 +45,17 @@ export const normalizeChord = (chord: string): string => {
 	return [...mods, key].join('+');
 };
 
+export const isMac =
+	typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
+
 export const eventChord = (e: KeyboardEvent): string => {
-	const isMac =
-		typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
-	const mod = isMac ? e.metaKey : e.ctrlKey;
+	if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return '';
 	const mods: string[] = [];
-	if (mod) mods.push('mod');
+	if (isMac ? e.metaKey : e.ctrlKey) mods.push('mod');
 	if (isMac ? e.ctrlKey : e.metaKey) mods.push('ctrl');
 	if (e.altKey) mods.push('alt');
 	if (e.shiftKey) mods.push('shift');
-	const k = e.key.length === 1 ? e.key.toLowerCase() : e.key.toLowerCase();
-	return [...mods, k].join('+');
+	return [...mods, e.key.toLowerCase()].join('+');
 };
 
 export const createEditor = (options: EditorOptions = {}): Editor => {
@@ -129,8 +129,16 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 			const a = savedRemote.a ? backend.resolveAnchor(savedRemote.a) : null;
 			const f = savedRemote.f ? backend.resolveAnchor(savedRemote.f) : null;
 			savedRemote = null;
-			nextSel =
-				a && f ? { kind: 'range', anchor: a, focus: f } : repairSelection(backend, selection);
+			const keepMarks =
+				selection?.kind === 'range' &&
+				selection.marks !== undefined &&
+				a &&
+				f &&
+				a.block === f.block &&
+				a.offset === f.offset
+					? selection.marks
+					: undefined;
+			nextSel = a && f ? rangeSelection(a, f, keepMarks) : repairSelection(backend, selection);
 		} else {
 			nextSel = repairSelection(backend, selection);
 		}
@@ -171,27 +179,18 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 			}
 		};
 
-		// Materialize virtual empty paragraph on first write if document is empty
-		if (backend.order().length === 0) {
-			const first = nextId('b');
-			backend.commit(
-				[{ op: 'insert', parent: null, index: 0, blocks: [{ id: first, type: defaultBlockType }] }],
-				'materialize'
-			);
-			selection = caret(first, 0);
-		}
-
 		const res = fn(tx);
 		for (const hook of beforeCommitHooks) {
 			if (hook(tx) === false) return undefined;
 		}
 		if (ops.length) {
+			const prevPending = pendingTxSelection;
 			pendingTxSelection = tx.selection;
 			let committed: ChangeReport | null;
 			try {
 				committed = backend.commit(ops, tx.origin ?? origin);
 			} finally {
-				pendingTxSelection = undefined;
+				pendingTxSelection = prevPending;
 			}
 			if (!committed && tx.selection !== undefined) setSelection(tx.selection);
 		} else if (tx.selection !== undefined) {

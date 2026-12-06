@@ -96,9 +96,9 @@ describe.each(backends)(
 				expect(t2.quote).toBe('orative world\nSecond');
 				expect(comments.threads()).toHaveLength(2);
 
-				// Overlapping run carries both thread IDs
+				// Overlapping run carries both per-thread CRDT comment marks (`comment:<id>`)
 				const overlapMarks = editor.doc.marksAt(point('p1', 15));
-				expect(parseCommentIds(overlapMarks[COMMENT_MARK])).toEqual(['t1', 't2']);
+				expect(parseCommentIds(overlapMarks)).toEqual(['t1', 't2']);
 
 				// Reply & resolve
 				const replyMsg = comments.reply('t1', 'Agreed!', { id: 'u2', name: 'Linus' })!;
@@ -121,8 +121,8 @@ describe.each(backends)(
 				expect(comments.removeThread('t1')).toBe(true);
 				expect(comments.activeThreadId).toBeNull();
 				expect(comments.threads().map((t) => t.id)).toEqual(['t2']);
-				expect(editor.doc.marksAt(point('p1', 8))[COMMENT_MARK]).toBeUndefined();
-				expect(parseCommentIds(editor.doc.marksAt(point('p1', 15))[COMMENT_MARK])).toEqual(['t2']);
+				expect(parseCommentIds(editor.doc.marksAt(point('p1', 8)))).toEqual([]);
+				expect(parseCommentIds(editor.doc.marksAt(point('p1', 15)))).toEqual(['t2']);
 
 				// Removing t2 clears all remaining comment marks across both blocks
 				expect(comments.removeThread('t2')).toBe(true);
@@ -680,7 +680,7 @@ describe('v9 CRDT 2-peer replication for suggestions & comments', () => {
 		expect(thread.quote).toBe('review');
 
 		backendB.applyUpdate(backendA.encodeState(), 'remote');
-		expect(editorB.doc.marksAt(point('p1', 9))[COMMENT_MARK]).toBe('thr_1');
+		expect(editorB.doc.marksAt(point('p1', 9))[`${COMMENT_MARK}:thr_1`]).toBe('thr_1');
 
 		// Peer B removes the thread mark even without local thread entry -> replicates back to A
 		expect(commentsB.removeThread('thr_1')).toBe(true);

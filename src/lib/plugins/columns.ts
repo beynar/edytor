@@ -123,290 +123,305 @@ export const dissolveColumns = (editor: Editor, layoutId: BlockId): boolean =>
 	});
 
 /** Multi-column layout plugin registering `columns` and `column` container blocks with proportional weights, resize handles, and responsive stacking (<480px). */
-export const columnsPlugin = (): Plugin => (editor) => ({
-	blocks: {
-		columns: {
-			tag: 'div',
-			class: 'v9-columns',
-			role: { container: true, layout: true },
-			defaultChild: 'column',
-			blockAttrs: (b) => ({
+export const columnsPlugin = (): Plugin => (editor) => {
+	const layoutIds = new Set<BlockId>();
+	for (const id of editor.doc.order()) {
+		if (editor.doc.block(id)?.type === 'columns') layoutIds.add(id);
+	}
+	return {
+		blocks: {
+			columns: {
+				tag: 'div',
 				class: 'v9-columns',
-				'data-edytor-columns': '',
-				'data-columns': String(b.data.count ?? 2)
-			}),
-			mount: (host, { block, editor: ed, childrenSlot }) => {
-				const doc = host.ownerDocument;
-				const win = doc.defaultView;
-				host.style.position = 'relative';
-				host.appendChild(childrenSlot);
+				role: { container: true, layout: true },
+				defaultChild: 'column',
+				blockAttrs: (b) => ({
+					class: 'v9-columns',
+					'data-edytor-columns': '',
+					'data-columns': String(b.data.count ?? 2)
+				}),
+				mount: (host, { block, editor: ed, childrenSlot }) => {
+					const doc = host.ownerDocument;
+					const win = doc.defaultView;
+					host.style.position = 'relative';
+					host.appendChild(childrenSlot);
 
-				const handlesLayer = doc.createElement('div');
-				handlesLayer.className = 'v9-column-resize-layer';
-				handlesLayer.contentEditable = 'false';
-				handlesLayer.setAttribute('data-edytor-control', '');
-				host.appendChild(handlesLayer);
+					const handlesLayer = doc.createElement('div');
+					handlesLayer.className = 'v9-column-resize-layer';
+					handlesLayer.contentEditable = 'false';
+					handlesLayer.setAttribute('data-edytor-control', '');
+					host.appendChild(handlesLayer);
 
-				let draggingCleanup: (() => void) | null = null;
-				const handleCleanups: (() => void)[] = [];
+					let draggingCleanup: (() => void) | null = null;
+					const handleCleanups: (() => void)[] = [];
 
-				const getWeights = (colIds: readonly BlockId[]): number[] => {
-					const raw = colIds.map((id) => {
-						const w = ed.doc.block(id)?.data?.width;
-						return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : NaN;
-					});
-					const hasAny = raw.some((v) => !Number.isNaN(v));
-					if (!hasAny) return colIds.map(() => 1 / colIds.length);
-					const fallback = 1 / colIds.length;
-					return raw.map((v) => (Number.isNaN(v) ? fallback : v));
-				};
-
-				const updateNarrow = () => {
-					const w = host.clientWidth;
-					const narrow = w > 0 && w < 480;
-					if (narrow) host.setAttribute('data-narrow', 'true');
-					else host.removeAttribute('data-narrow');
-					handlesLayer.hidden = narrow || ed.readonly;
-				};
-
-				const syncHandles = () => {
-					if (draggingCleanup) return;
-					const focused =
-						doc.activeElement instanceof HTMLElement && handlesLayer.contains(doc.activeElement)
-							? doc.activeElement.getAttribute('data-edytor-column-resize')
-							: null;
-					for (const fn of handleCleanups.splice(0)) fn();
-					handlesLayer.replaceChildren();
-					updateNarrow();
-					if (ed.readonly || host.hasAttribute('data-narrow')) return;
-
-					const colIds = ed.doc.children(block.id);
-					if (colIds.length < 2) return;
-					const colEls = [...childrenSlot.children].filter(
-						(c): c is HTMLElement =>
-							c instanceof HTMLElement && c.hasAttribute('data-edytor-column')
-					);
-					if (colEls.length !== colIds.length) return;
-					const hostRect = host.getBoundingClientRect();
-
-					for (let i = 0; i < colIds.length - 1; i++) {
-						const leftEl = colEls[i]!;
-						const rightEl = colEls[i + 1]!;
-						const lr = leftEl.getBoundingClientRect();
-						const rr = rightEl.getBoundingClientRect();
-						const midX =
-							lr.width > 0 && rr.width > 0
-								? (lr.right + rr.left) / 2 - hostRect.left
-								: ((i + 1) / colIds.length) * (hostRect.width || 100);
-
-						const sep = doc.createElement('div');
-						for (const [k, v] of Object.entries({
-							'data-edytor-column-resize': String(i),
-							'data-edytor-control': '',
-							role: 'separator',
-							'aria-orientation': 'vertical',
-							'aria-label': `Resize columns ${i + 1} and ${i + 2}`
-						}))
-							sep.setAttribute(k, v);
-						sep.tabIndex = 0;
-						sep.style.left = `${midX}px`;
-						sep.style.touchAction = 'none';
-
-						const adjustByFraction = (deltaFrac: number) => {
-							if (ed.readonly) return;
-							const curIds = ed.doc.children(block.id);
-							if (curIds.length < 2 || i >= curIds.length - 1) return;
-							const weights = getWeights(curIds);
-							const sum = weights.reduce((a, b) => a + b, 0) || 1;
-							const minW = sum * 0.1;
-							const pair = weights[i]! + weights[i + 1]!;
-							const nextLeft = Math.max(minW, Math.min(pair - minW, weights[i]! + deltaFrac * sum));
-							const next = [...weights];
-							next[i] = nextLeft;
-							next[i + 1] = pair - nextLeft;
-							setColumnWidths(ed, block.id, next);
-						};
-
-						const onKeyDown = (ke: KeyboardEvent) => {
-							const d = ke.key === 'ArrowLeft' ? -0.02 : ke.key === 'ArrowRight' ? 0.02 : 0;
-							if (!d) return;
-							ke.preventDefault();
-							adjustByFraction(d);
-						};
-
-						const onPointerDown = (e: PointerEvent) => {
-							if (draggingCleanup || e.button !== 0 || ed.readonly || !win) return;
-							e.preventDefault();
-							e.stopPropagation();
-							const curIds = ed.doc.children(block.id);
-							if (curIds.length < 2 || i >= curIds.length - 1) return;
-							const startWeights = getWeights(curIds);
-							const totalSum = startWeights.reduce((a, b) => a + b, 0) || 1;
-							const minW = totalSum * 0.1;
-							const pairSum = startWeights[i]! + startWeights[i + 1]!;
-							const startX = e.clientX;
-							const totalPx =
-								colEls.reduce((acc, el) => acc + el.getBoundingClientRect().width, 0) ||
-								host.getBoundingClientRect().width ||
-								600;
-							const origLeftFlex = leftEl.style.flex;
-							const origRightFlex = rightEl.style.flex;
-							let latest = [...startWeights];
-							let moved = false;
-							sep.setAttribute('data-dragging', 'true');
-
-							draggingCleanup = startDrag(
-								sep,
-								e,
-								(me) => {
-									if (ed.readonly) {
-										draggingCleanup?.();
-										return;
-									}
-									const dx = me.clientX - startX;
-									const deltaWeight = (dx / totalPx) * totalSum;
-									const nextLeft = Math.max(
-										minW,
-										Math.min(pairSum - minW, startWeights[i]! + deltaWeight)
-									);
-									const nextRight = pairSum - nextLeft;
-									latest = [...startWeights];
-									latest[i] = nextLeft;
-									latest[i + 1] = nextRight;
-									moved = true;
-									leftEl.style.flex = `${nextLeft} 1 0`;
-									rightEl.style.flex = `${nextRight} 1 0`;
-									const nlr = leftEl.getBoundingClientRect();
-									const nrr = rightEl.getBoundingClientRect();
-									const nhr = host.getBoundingClientRect();
-									if (nlr.width > 0 && nrr.width > 0) {
-										sep.style.left = `${(nlr.right + nrr.left) / 2 - nhr.left}px`;
-									}
-								},
-								(commit) => {
-									draggingCleanup = null;
-									sep.removeAttribute('data-dragging');
-									if (commit && moved && !ed.readonly) {
-										setColumnWidths(ed, block.id, latest);
-									} else {
-										leftEl.style.flex = origLeftFlex;
-										rightEl.style.flex = origRightFlex;
-										syncHandles();
-									}
-								}
-							);
-						};
-
-						sep.addEventListener('keydown', onKeyDown);
-						sep.addEventListener('pointerdown', onPointerDown);
-						handleCleanups.push(() => {
-							sep.removeEventListener('keydown', onKeyDown);
-							sep.removeEventListener('pointerdown', onPointerDown);
+					const getWeights = (colIds: readonly BlockId[]): number[] => {
+						const raw = colIds.map((id) => {
+							const w = ed.doc.block(id)?.data?.width;
+							return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : NaN;
 						});
-						handlesLayer.appendChild(sep);
-						if (focused === String(i)) sep.focus();
-					}
-				};
+						const hasAny = raw.some((v) => !Number.isNaN(v));
+						if (!hasAny) return colIds.map(() => 1 / colIds.length);
+						const fallback = 1 / colIds.length;
+						return raw.map((v) => (Number.isNaN(v) ? fallback : v));
+					};
 
-				const ro =
-					typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncHandles()) : null;
-				ro?.observe(host);
+					const updateNarrow = () => {
+						const w = host.clientWidth;
+						const narrow = w > 0 && w < 480;
+						if (narrow) host.setAttribute('data-narrow', 'true');
+						else host.removeAttribute('data-narrow');
+						handlesLayer.hidden = narrow || ed.readonly;
+					};
 
-				const offChange = ed.onChange((c) => {
-					if (
-						c.orderChanged.has(block.id) ||
-						(c.dirty.size && ed.doc.children(block.id).some((id) => c.dirty.has(id)))
-					) {
-						syncHandles();
-					}
-				});
-				queueMicrotask(syncHandles);
-
-				return {
-					update: () => {
-						if (ed.readonly) draggingCleanup?.();
-						syncHandles();
-					},
-					destroy: () => {
-						draggingCleanup?.();
+					const syncHandles = () => {
+						if (draggingCleanup) return;
+						const focused =
+							doc.activeElement instanceof HTMLElement && handlesLayer.contains(doc.activeElement)
+								? doc.activeElement.getAttribute('data-edytor-column-resize')
+								: null;
 						for (const fn of handleCleanups.splice(0)) fn();
-						ro?.disconnect();
-						offChange();
-					}
-				};
+						handlesLayer.replaceChildren();
+						updateNarrow();
+						if (ed.readonly || host.hasAttribute('data-narrow')) return;
+
+						const colIds = ed.doc.children(block.id);
+						if (colIds.length < 2) return;
+						const colEls = [...childrenSlot.children].filter(
+							(c): c is HTMLElement =>
+								c instanceof HTMLElement && c.hasAttribute('data-edytor-column')
+						);
+						if (colEls.length !== colIds.length) return;
+						const hostRect = host.getBoundingClientRect();
+
+						for (let i = 0; i < colIds.length - 1; i++) {
+							const leftEl = colEls[i]!;
+							const rightEl = colEls[i + 1]!;
+							const lr = leftEl.getBoundingClientRect();
+							const rr = rightEl.getBoundingClientRect();
+							const midX =
+								lr.width > 0 && rr.width > 0
+									? (lr.right + rr.left) / 2 - hostRect.left
+									: ((i + 1) / colIds.length) * (hostRect.width || 100);
+
+							const sep = doc.createElement('div');
+							for (const [k, v] of Object.entries({
+								'data-edytor-column-resize': String(i),
+								'data-edytor-control': '',
+								role: 'separator',
+								'aria-orientation': 'vertical',
+								'aria-label': `Resize columns ${i + 1} and ${i + 2}`
+							}))
+								sep.setAttribute(k, v);
+							sep.tabIndex = 0;
+							sep.style.left = `${midX}px`;
+							sep.style.touchAction = 'none';
+
+							const adjustByFraction = (deltaFrac: number) => {
+								if (ed.readonly) return;
+								const curIds = ed.doc.children(block.id);
+								if (curIds.length < 2 || i >= curIds.length - 1) return;
+								const weights = getWeights(curIds);
+								const sum = weights.reduce((a, b) => a + b, 0) || 1;
+								const minW = sum * 0.1;
+								const pair = weights[i]! + weights[i + 1]!;
+								const nextLeft = Math.max(
+									minW,
+									Math.min(pair - minW, weights[i]! + deltaFrac * sum)
+								);
+								const next = [...weights];
+								next[i] = nextLeft;
+								next[i + 1] = pair - nextLeft;
+								setColumnWidths(ed, block.id, next);
+							};
+
+							const onKeyDown = (ke: KeyboardEvent) => {
+								const d = ke.key === 'ArrowLeft' ? -0.02 : ke.key === 'ArrowRight' ? 0.02 : 0;
+								if (!d) return;
+								ke.preventDefault();
+								adjustByFraction(d);
+							};
+
+							const onPointerDown = (e: PointerEvent) => {
+								if (draggingCleanup || e.button !== 0 || ed.readonly || !win) return;
+								e.preventDefault();
+								e.stopPropagation();
+								const curIds = ed.doc.children(block.id);
+								if (curIds.length < 2 || i >= curIds.length - 1) return;
+								const startWeights = getWeights(curIds);
+								const totalSum = startWeights.reduce((a, b) => a + b, 0) || 1;
+								const minW = totalSum * 0.1;
+								const pairSum = startWeights[i]! + startWeights[i + 1]!;
+								const startX = e.clientX;
+								const totalPx =
+									colEls.reduce((acc, el) => acc + el.getBoundingClientRect().width, 0) ||
+									host.getBoundingClientRect().width ||
+									600;
+								const origLeftFlex = leftEl.style.flex;
+								const origRightFlex = rightEl.style.flex;
+								let latest = [...startWeights];
+								let moved = false;
+								sep.setAttribute('data-dragging', 'true');
+
+								draggingCleanup = startDrag(
+									sep,
+									e,
+									(me) => {
+										if (ed.readonly) {
+											draggingCleanup?.();
+											return;
+										}
+										const dx = me.clientX - startX;
+										const deltaWeight = (dx / totalPx) * totalSum;
+										const nextLeft = Math.max(
+											minW,
+											Math.min(pairSum - minW, startWeights[i]! + deltaWeight)
+										);
+										const nextRight = pairSum - nextLeft;
+										latest = [...startWeights];
+										latest[i] = nextLeft;
+										latest[i + 1] = nextRight;
+										moved = true;
+										leftEl.style.flex = `${nextLeft} 1 0`;
+										rightEl.style.flex = `${nextRight} 1 0`;
+										const nlr = leftEl.getBoundingClientRect();
+										const nrr = rightEl.getBoundingClientRect();
+										const nhr = host.getBoundingClientRect();
+										if (nlr.width > 0 && nrr.width > 0) {
+											sep.style.left = `${(nlr.right + nrr.left) / 2 - nhr.left}px`;
+										}
+									},
+									(commit) => {
+										draggingCleanup = null;
+										sep.removeAttribute('data-dragging');
+										if (commit && moved && !ed.readonly) {
+											setColumnWidths(ed, block.id, latest);
+										} else {
+											leftEl.style.flex = origLeftFlex;
+											rightEl.style.flex = origRightFlex;
+											syncHandles();
+										}
+									}
+								);
+							};
+
+							sep.addEventListener('keydown', onKeyDown);
+							sep.addEventListener('pointerdown', onPointerDown);
+							handleCleanups.push(() => {
+								sep.removeEventListener('keydown', onKeyDown);
+								sep.removeEventListener('pointerdown', onPointerDown);
+							});
+							handlesLayer.appendChild(sep);
+							if (focused === String(i)) sep.focus();
+						}
+					};
+
+					const ro =
+						typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncHandles()) : null;
+					ro?.observe(host);
+
+					const offChange = ed.onChange((c) => {
+						if (
+							c.orderChanged.has(block.id) ||
+							(c.dirty.size && ed.doc.children(block.id).some((id) => c.dirty.has(id)))
+						) {
+							syncHandles();
+						}
+					});
+					queueMicrotask(syncHandles);
+
+					return {
+						update: () => {
+							if (ed.readonly) draggingCleanup?.();
+							syncHandles();
+						},
+						destroy: () => {
+							draggingCleanup?.();
+							for (const fn of handleCleanups.splice(0)) fn();
+							ro?.disconnect();
+							offChange();
+						}
+					};
+				}
+			},
+			column: {
+				tag: 'div',
+				class: 'v9-column',
+				role: { container: true },
+				defaultChild: 'paragraph',
+				blockAttrs: (b) => {
+					const w = b.data?.width;
+					const style =
+						typeof w === 'number' && Number.isFinite(w) && w > 0 ? `flex: ${w} 1 0` : null;
+					return {
+						class: 'v9-column',
+						'data-edytor-column': '',
+						...(style ? { style } : { style: null })
+					};
+				}
 			}
 		},
-		column: {
-			tag: 'div',
-			class: 'v9-column',
-			role: { container: true },
-			defaultChild: 'paragraph',
-			blockAttrs: (b) => {
-				const w = b.data?.width;
-				const style =
-					typeof w === 'number' && Number.isFinite(w) && w > 0 ? `flex: ${w} 1 0` : null;
-				return {
-					class: 'v9-column',
-					'data-edytor-column': '',
-					...(style ? { style } : { style: null })
-				};
+		onChange(change) {
+			for (const id of change.removed) layoutIds.delete(id);
+			for (const id of change.dirty) {
+				if (editor.doc.block(id)?.type === 'columns') layoutIds.add(id);
+				else layoutIds.delete(id);
 			}
-		}
-	},
-	onChange(change) {
-		if (
-			editor.readonly ||
-			['undo', 'redo', 'remote', 'columns-normalize'].includes(String(change.origin))
-		) {
-			return;
-		}
-		let touchedColumn = change.removed.size > 0;
-		if (!touchedColumn && change.orderChanged.size > 0) {
-			for (const pid of change.orderChanged) {
-				if (pid !== null && editor.doc.block(pid)?.type === 'column') {
-					touchedColumn = true;
-					break;
+			if (
+				editor.readonly ||
+				!change.local ||
+				change.history ||
+				change.origin === 'columns-normalize' ||
+				!layoutIds.size
+			) {
+				return;
+			}
+			let touchedColumn = change.removed.size > 0;
+			if (!touchedColumn && change.orderChanged.size > 0) {
+				for (const pid of change.orderChanged) {
+					if (pid !== null && editor.doc.block(pid)?.type === 'column') {
+						touchedColumn = true;
+						break;
+					}
 				}
 			}
-		}
-		if (!touchedColumn) return;
-		const layouts = editor.doc.order().filter((id) => editor.doc.block(id)?.type === 'columns');
-		if (!layouts.length) return;
+			if (!touchedColumn) return;
 
-		for (const layoutId of layouts) {
-			const layout = editor.doc.block(layoutId);
-			if (!layout) continue;
-			const cols = editor.doc.children(layoutId);
-			const emptyCols = cols.filter((cid) => editor.doc.children(cid).length === 0);
-			const nonEmptyCols = cols.filter((cid) => editor.doc.children(cid).length > 0);
-			if (emptyCols.length === 0 && cols.length >= 2 && layout.data.count === cols.length) {
-				continue;
+			for (const layoutId of [...layoutIds]) {
+				const layout = editor.doc.block(layoutId);
+				if (!layout) continue;
+				const cols = editor.doc.children(layoutId);
+				const emptyCols = cols.filter((cid) => editor.doc.children(cid).length === 0);
+				const nonEmptyCols = cols.filter((cid) => editor.doc.children(cid).length > 0);
+				if (emptyCols.length === 0 && cols.length >= 2 && layout.data.count === cols.length) {
+					continue;
+				}
+				editor.transact((tx) => {
+					const pos = tx.doc.positionOf(layoutId);
+					if (!pos) return false;
+					if (nonEmptyCols.length === 0) {
+						tx.remove([layoutId], false);
+						return true;
+					}
+					if (nonEmptyCols.length === 1) {
+						const promoted = tx.doc.children(nonEmptyCols[0]!);
+						if (promoted.length) tx.move(promoted, pos.parent, pos.index);
+						tx.remove([layoutId], false);
+						const sel = editor.selection;
+						const invalidSel =
+							!sel ||
+							(sel.kind === 'range' &&
+								(sel.anchor.block === layoutId || cols.includes(sel.anchor.block)));
+						if (promoted.length && invalidSel) tx.select(caret(promoted[0]!, 0));
+						return true;
+					}
+					if (emptyCols.length) tx.remove(emptyCols, false);
+					if (layout.data.count !== nonEmptyCols.length) {
+						tx.patch(layoutId, { data: { count: nonEmptyCols.length } });
+					}
+					return true;
+				}, 'columns-normalize');
 			}
-			editor.transact((tx) => {
-				const pos = tx.doc.positionOf(layoutId);
-				if (!pos) return false;
-				if (nonEmptyCols.length === 0) {
-					tx.remove([layoutId], false);
-					return true;
-				}
-				if (nonEmptyCols.length === 1) {
-					const promoted = tx.doc.children(nonEmptyCols[0]!);
-					if (promoted.length) tx.move(promoted, pos.parent, pos.index);
-					tx.remove([layoutId], false);
-					const sel = editor.selection;
-					const invalidSel =
-						!sel ||
-						(sel.kind === 'range' &&
-							(sel.anchor.block === layoutId || cols.includes(sel.anchor.block)));
-					if (promoted.length && invalidSel) tx.select(caret(promoted[0]!, 0));
-					return true;
-				}
-				if (emptyCols.length) tx.remove(emptyCols, false);
-				if (layout.data.count !== nonEmptyCols.length) {
-					tx.patch(layoutId, { data: { count: nonEmptyCols.length } });
-				}
-				return true;
-			}, 'columns-normalize');
 		}
-	}
-});
+	};
+};

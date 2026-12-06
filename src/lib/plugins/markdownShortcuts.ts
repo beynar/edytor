@@ -337,7 +337,7 @@ export const markdownShortcutsPlugin = (): Plugin => (editor) => {
 
 	return {
 		onBeforeCommit: (tx) => {
-			if (tx.origin === MARKDOWN_SHORTCUT_ORIGIN) return;
+			if (tx.origin === MARKDOWN_SHORTCUT_ORIGIN || tx.origin === 'dom-adopt') return;
 
 			if (pendingClear) {
 				const p = pendingClear;

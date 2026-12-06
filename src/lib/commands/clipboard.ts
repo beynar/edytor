@@ -1,4 +1,4 @@
-import { nextId } from '../core/local.js';
+import { nextId, pruneMoveIds } from '../core/local.js';
 import { blocksInRange, caret, isCollapsed, orderedRange } from '../core/selection.js';
 import type {
 	AtomRun,
@@ -7,11 +7,13 @@ import type {
 	BlockSpec,
 	ContentRun,
 	Editor,
-	Marks
+	Marks,
+	Tx
 } from '../core/types.js';
-import { deleteSelectionInTx, ensureCaretInTx, setMark } from './text.js';
+import { deleteSelectionInTx, ensureCaretInTx, NON_INHERIT_MARK, setMark } from './text.js';
 
 export const EDYTOR_FRAGMENT_MIME = 'application/x-edytor-fragment';
+const SAFE_HREF_RE = /^(?:https?:|mailto:|\/(?!\/)|#)/i;
 
 type FilePasteHandler = (editor: Editor, files: readonly File[]) => boolean;
 const filePasteHandlers = new WeakMap<Editor, FilePasteHandler>();
@@ -88,31 +90,41 @@ const serializeBlockSlice = (
 				pStr += chunk;
 				let frag = escapeHtml(chunk);
 				const m = run.marks;
-				if (m?.code) frag = `<code>${frag}</code>`;
-				if (m?.bold) frag = `<strong>${frag}</strong>`;
-				if (m?.italic) frag = `<em>${frag}</em>`;
-				if (m?.strike) frag = `<s>${frag}</s>`;
-				if (m?.underline) frag = `<u>${frag}</u>`;
-				if (m?.superscript) frag = `<sup>${frag}</sup>`;
-				if (m?.subscript) frag = `<sub>${frag}</sub>`;
-				if (m?.highlight) {
-					const hc =
-						typeof m.highlight === 'string' ? ` style="background:${escapeHtml(m.highlight)}"` : '';
-					frag = `<mark${hc}>${frag}</mark>`;
+				if (m) {
+					for (const [k, t] of [
+						['code', 'code'],
+						['bold', 'strong'],
+						['italic', 'em'],
+						['strike', 's'],
+						['underline', 'u'],
+						['superscript', 'sup'],
+						['subscript', 'sub']
+					] as const) {
+						if (m[k]) frag = `<${t}>${frag}</${t}>`;
+					}
+					if (m.highlight) {
+						const hc =
+							typeof m.highlight === 'string'
+								? ` style="background:${escapeHtml(m.highlight)}"`
+								: '';
+						frag = `<mark${hc}>${frag}</mark>`;
+					}
+					const styles: string[] = [];
+					const fg =
+						typeof m.textColor === 'string'
+							? m.textColor
+							: typeof m.color === 'string'
+								? m.color
+								: '';
+					if (fg) styles.push(`color:${escapeHtml(fg)}`);
+					if (typeof m.backgroundColor === 'string' && m.backgroundColor) {
+						styles.push(`background-color:${escapeHtml(m.backgroundColor)}`);
+					}
+					if (styles.length) frag = `<span style="${styles.join(';')}">${frag}</span>`;
+					if (typeof m.link === 'string' && SAFE_HREF_RE.test(m.link)) {
+						frag = `<a href="${escapeHtml(m.link)}">${frag}</a>`;
+					}
 				}
-				const styles: string[] = [];
-				const fg =
-					typeof m?.textColor === 'string'
-						? m.textColor
-						: typeof m?.color === 'string'
-							? m.color
-							: '';
-				if (fg) styles.push(`color:${escapeHtml(fg)}`);
-				if (typeof m?.backgroundColor === 'string' && m.backgroundColor) {
-					styles.push(`background-color:${escapeHtml(m.backgroundColor)}`);
-				}
-				if (styles.length) frag = `<span style="${styles.join(';')}">${frag}</span>`;
-				if (typeof m?.link === 'string') frag = `<a href="${escapeHtml(m.link)}">${frag}</a>`;
 				hStr += frag;
 			}
 		}
@@ -136,16 +148,59 @@ const serializeBlockSubtree = (editor: Editor, id: BlockId): BlockSpec | null =>
 	};
 };
 
-const cloneSpecWithFreshIds = (editor: Editor, spec: BlockSpec): BlockSpec => {
-	const type = editor.blocks.has(spec.type) ? spec.type : editor.defaultBlockType;
-	const runs = spec.runs?.map((r) =>
-		'atom' in r ? { ...r, id: nextId('a'), data: r.data ? { ...r.data } : {} } : { ...r }
-	);
-	const children = spec.children?.map((c) => cloneSpecWithFreshIds(editor, c));
+const cloneSpecWithFreshIds = (
+	editor: Editor,
+	spec: BlockSpec,
+	parentType: string | null = null
+): BlockSpec => {
+	const rawType = typeof spec?.type === 'string' ? spec.type : editor.defaultBlockType;
+	const structuralOnly =
+		rawType !== editor.defaultBlockType &&
+		[...editor.blocks.values()].some((d) => d.role?.container && d.defaultChild === rawType);
+	const allowedHere =
+		editor.blocks.has(rawType) &&
+		(!structuralOnly ||
+			(parentType !== null && editor.blocks.get(parentType)?.defaultChild === rawType));
+	const type = allowedHere ? rawType : editor.defaultBlockType;
+	const runs = Array.isArray(spec?.runs)
+		? spec.runs
+				.filter((r) => r && typeof r === 'object')
+				.map((r): ContentRun => {
+					if ('atom' in r && r.atom) {
+						return {
+							atom: true,
+							id: nextId('a'),
+							type: typeof r.type === 'string' ? r.type : '',
+							data: r.data && typeof r.data === 'object' ? structuredClone(r.data) : {}
+						};
+					}
+					const text =
+						typeof (r as { text?: unknown }).text === 'string' ? (r as { text: string }).text : '';
+					const rawMarks = (r as { marks?: Marks }).marks;
+					const marks: Marks = {};
+					if (rawMarks && typeof rawMarks === 'object') {
+						for (const [k, v] of Object.entries(rawMarks)) {
+							if (
+								k === 'link'
+									? typeof v === 'string' && SAFE_HREF_RE.test(v)
+									: v && !NON_INHERIT_MARK.test(k)
+							) {
+								marks[k] = v;
+							}
+						}
+					}
+					return Object.keys(marks).length ? { text, marks } : { text };
+				})
+		: undefined;
+	const children = Array.isArray(spec?.children)
+		? spec.children.map((c) => cloneSpecWithFreshIds(editor, c, type))
+		: undefined;
 	return {
 		id: nextId('b'),
 		type,
-		...(type === spec.type && spec.data ? { data: { ...spec.data } } : {}),
+		...(allowedHere && spec.data && typeof spec.data === 'object'
+			? { data: structuredClone(spec.data) }
+			: {}),
 		...(runs?.length ? { runs } : {}),
 		...(children?.length ? { children } : {})
 	};
@@ -161,19 +216,7 @@ export const serializeSelection = (
 		const plains: string[] = [];
 		const htmls: string[] = [];
 		const specs: BlockSpec[] = [];
-		const idSet = new Set(sel.ids);
-		for (const id of sel.ids) {
-			// Skip descendants whose ancestor is already in the selection
-			let cur = editor.doc.parentOf(id);
-			let covered = false;
-			while (cur) {
-				if (idSet.has(cur)) {
-					covered = true;
-					break;
-				}
-				cur = editor.doc.parentOf(cur);
-			}
-			if (covered) continue;
+		for (const id of pruneMoveIds(sel.ids, (x) => editor.doc.parentOf(x))) {
 			const b = editor.doc.block(id);
 			if (!b) continue;
 			const s = serializeBlockSlice(b, 0, editor.doc.lengthOf(id));
@@ -221,7 +264,18 @@ const BLOCK_TAGS = new Set([
 	'blockquote',
 	'pre'
 ]);
-const LIST_WRAPPERS = new Set(['ul', 'ol']);
+const TAG_TO_MARK: Record<string, string> = {
+	strong: 'bold',
+	b: 'bold',
+	em: 'italic',
+	i: 'italic',
+	s: 'strike',
+	del: 'strike',
+	strike: 'strike',
+	u: 'underline',
+	sup: 'superscript',
+	sub: 'subscript'
+};
 
 const extractStyleColor = (
 	style: string,
@@ -254,15 +308,7 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 			// Ignore formatting whitespace (newlines/indentation) between block elements outside <pre>.
 			if (!inPre && !/\S/.test(text) && /[\r\n]/.test(text)) {
 				const parentTag = node.parentElement?.localName ?? '';
-				if (
-					curRuns.length === 0 ||
-					parentTag === 'body' ||
-					LIST_WRAPPERS.has(parentTag) ||
-					parentTag === 'div' ||
-					parentTag === 'blockquote'
-				) {
-					return;
-				}
+				if (curRuns.length === 0 || /^(?:body|ul|ol|div|blockquote)$/.test(parentTag)) return;
 			}
 			curRuns.push(Object.keys(marks).length ? { text, marks: { ...marks } } : { text });
 			return;
@@ -294,7 +340,7 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 			else flush();
 			return;
 		}
-		if (LIST_WRAPPERS.has(tag)) {
+		if (tag === 'ul' || tag === 'ol') {
 			flush();
 			for (const c of el.childNodes) walk(c, marks, false);
 			flush();
@@ -330,21 +376,18 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 			return;
 		}
 		const next: Marks = { ...marks };
-		if (tag === 'strong' || tag === 'b') next.bold = true;
-		else if (tag === 'em' || tag === 'i') next.italic = true;
+		const mapped = TAG_TO_MARK[tag];
+		if (mapped) next[mapped] = true;
 		else if (tag === 'code' && !inPre) next.code = true;
-		else if (tag === 's' || tag === 'del' || tag === 'strike') next.strike = true;
-		else if (tag === 'u') next.underline = true;
-		else if (tag === 'sup') next.superscript = true;
-		else if (tag === 'sub') next.subscript = true;
 		else if (tag === 'mark') {
 			const style = el.getAttribute('style') ?? '';
-			const bg =
-				extractStyleColor(style, 'background-color') ?? extractStyleColor(style, 'background');
-			next.highlight = bg ?? true;
+			next.highlight =
+				extractStyleColor(style, 'background-color') ??
+				extractStyleColor(style, 'background') ??
+				true;
 		} else if (tag === 'a') {
 			const href = el.getAttribute('href');
-			if (href && /^(https?:|mailto:|\/|#)/i.test(href)) next.link = href;
+			if (href && SAFE_HREF_RE.test(href)) next.link = href;
 		}
 		const style = el.getAttribute('style');
 		if (style && tag !== 'mark') {
@@ -368,14 +411,19 @@ const parseInlineMarkdown = (text: string): ContentRun[] => {
 		/(\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|~~([^~]+)~~|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
 	let last = 0;
 	let m: RegExpExecArray | null;
+	const mdMarks = ['bold', 'italic', 'code', 'strike'] as const;
 	while ((m = re.exec(text))) {
 		if (m.index > last) runs.push({ text: text.slice(last, m.index) });
-		if (m[2] !== undefined) runs.push({ text: m[2], marks: { bold: true } });
-		else if (m[3] !== undefined) runs.push({ text: m[3], marks: { italic: true } });
-		else if (m[4] !== undefined) runs.push({ text: m[4], marks: { code: true } });
-		else if (m[5] !== undefined) runs.push({ text: m[5], marks: { strike: true } });
-		else if (m[6] !== undefined && m[7] !== undefined)
+		if (m[6] !== undefined && m[7] !== undefined) {
 			runs.push({ text: m[6], marks: { link: m[7] } });
+		} else {
+			for (let i = 0; i < 4; i++) {
+				if (m[i + 2] !== undefined) {
+					runs.push({ text: m[i + 2]!, marks: { [mdMarks[i]!]: true } });
+					break;
+				}
+			}
+		}
 		last = m.index + m[0].length;
 	}
 	if (last < text.length) runs.push({ text: text.slice(last) });
@@ -414,43 +462,16 @@ const parseMarkdownToBlocks = (plain: string, defaultType: string): BlockSpec[] 
 			out.push({ type: 'divider' });
 			continue;
 		}
-		const h = line.match(/^(#{1,3})\s+(.*)$/);
-		if (h) {
-			out.push({
-				type: 'heading',
-				data: { level: h[1]!.length },
-				runs: h[2] ? parseInlineMarkdown(h[2]) : []
-			});
-			continue;
-		}
-		const todo = line.match(/^[-*]?\s*\[([ xX])\]\s+(.*)$/);
-		if (todo) {
-			out.push({
-				type: 'todo',
-				data: { checked: todo[1]!.toLowerCase() === 'x' },
-				runs: todo[2] ? parseInlineMarkdown(todo[2]) : []
-			});
-			continue;
-		}
-		const ul = line.match(/^[-*]\s+(.*)$/);
-		if (ul) {
-			out.push({ type: 'bullet', runs: ul[1] ? parseInlineMarkdown(ul[1]) : [] });
-			continue;
-		}
-		const ol = line.match(/^\d+\.\s+(.*)$/);
-		if (ol) {
-			out.push({ type: 'ordered', runs: ol[1] ? parseInlineMarkdown(ol[1]) : [] });
-			continue;
-		}
-		const q = line.match(/^>\s+(.*)$/);
-		if (q) {
-			out.push({ type: 'quote', runs: q[1] ? parseInlineMarkdown(q[1]) : [] });
-			continue;
-		}
-		out.push({
-			type: defaultType,
-			runs: line ? parseInlineMarkdown(line) : []
-		});
+		const mdLine = (t: string, body: string, data?: Record<string, unknown>) =>
+			out.push({ type: t, ...(data ? { data } : {}), runs: body ? parseInlineMarkdown(body) : [] });
+		let m: RegExpMatchArray | null;
+		if ((m = line.match(/^(#{1,3})\s+(.*)$/))) mdLine('heading', m[2]!, { level: m[1]!.length });
+		else if ((m = line.match(/^[-*]?\s*\[([ xX])\]\s+(.*)$/)))
+			mdLine('todo', m[2]!, { checked: m[1]!.toLowerCase() === 'x' });
+		else if ((m = line.match(/^[-*]\s+(.*)$/))) mdLine('bullet', m[1]!);
+		else if ((m = line.match(/^\d+\.\s+(.*)$/))) mdLine('ordered', m[1]!);
+		else if ((m = line.match(/^>\s+(.*)$/))) mdLine('quote', m[1]!);
+		else mdLine(defaultType, line);
 	}
 	return out;
 };
@@ -476,16 +497,31 @@ export const pasteDataTransfer = (
 			try {
 				const parsedFrag = JSON.parse(rawFrag);
 				if (Array.isArray(parsedFrag) && parsedFrag.length > 0) {
-					const specs = parsedFrag.map((s) => cloneSpecWithFreshIds(editor, s as BlockSpec));
 					return !!editor.transact((tx) => {
 						const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
 						const pos = tx.doc.positionOf(at.block);
 						const blk = tx.doc.block(at.block);
+						const parent = pos ? pos.parent : null;
+						const parentType = parent ? (tx.doc.block(parent)?.type ?? null) : null;
+						const specs = parsedFrag.map((s) =>
+							cloneSpecWithFreshIds(editor, s as BlockSpec, parentType)
+						);
+						const len = tx.doc.lengthOf(at.block);
 						const isEmptyDefault =
 							blk?.type === editor.defaultBlockType &&
-							tx.doc.lengthOf(at.block) === 0 &&
+							len === 0 &&
 							tx.doc.children(at.block).length === 0;
-						const parent = pos ? pos.parent : null;
+						const role = editor.roleOf(blk?.type ?? '');
+						if (
+							!isEmptyDefault &&
+							at.offset > 0 &&
+							at.offset < len &&
+							!role?.void &&
+							!role?.island &&
+							!role?.container
+						) {
+							tx.split(at.block, at.offset);
+						}
 						const idx = pos ? pos.index + (isEmptyDefault ? 0 : 1) : tx.doc.children(null).length;
 						const inserted = tx.insert(parent, idx, specs);
 						if (isEmptyDefault) tx.remove([at.block], false);
@@ -579,6 +615,26 @@ export const pasteDataTransfer = (
 			: { ...spec, type: editor.defaultBlockType, data: undefined }
 	);
 	if (!lines.length) return false;
+	const spliceRuns = (
+		tx: Tx,
+		id: BlockId,
+		off: number,
+		runs: readonly ContentRun[] | undefined,
+		strip = false
+	): number => {
+		for (const r of runs ?? []) {
+			if ('atom' in r) {
+				if (!strip) {
+					tx.splice(id, off, 0, { id: r.id, type: r.type, data: r.data });
+					off += 1;
+				}
+			} else {
+				tx.splice(id, off, 0, r.text, strip ? undefined : r.marks);
+				off += r.text.length;
+			}
+		}
+		return off;
+	};
 	return !!editor.transact((tx) => {
 		const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
 		const blk = tx.doc.block(at.block);
@@ -590,42 +646,22 @@ export const pasteDataTransfer = (
 		if (role?.island || role?.void) {
 			let off = at.offset;
 			for (let i = 0; i < lines.length; i++) {
-				if (i > 0) {
-					tx.splice(at.block, off, 0, '\n');
-					off += 1;
-				}
-				for (const r of lines[i]!.runs ?? []) {
-					if ('atom' in r) {
-						if (!isCode) {
-							tx.splice(at.block, off, 0, { id: r.id, type: r.type, data: r.data });
-							off += 1;
-						}
-					} else {
-						tx.splice(at.block, off, 0, r.text, isCode ? undefined : r.marks);
-						off += r.text.length;
-					}
-				}
+				if (i > 0) tx.splice(at.block, off++, 0, '\n');
+				off = spliceRuns(tx, at.block, off, lines[i]!.runs, isCode);
 			}
 			tx.select(caret(at.block, off));
 			return true;
 		}
 
 		const first = lines[0]!;
-		const wasEmptyDefault =
-			blk?.type === editor.defaultBlockType && tx.doc.lengthOf(at.block) === 0;
-		if (wasEmptyDefault && first.type !== editor.defaultBlockType) {
+		if (
+			blk?.type === editor.defaultBlockType &&
+			tx.doc.lengthOf(at.block) === 0 &&
+			first.type !== editor.defaultBlockType
+		) {
 			tx.patch(at.block, { type: first.type, ...(first.data ? { data: first.data } : {}) });
 		}
-		let off = at.offset;
-		for (const r of first.runs ?? []) {
-			if ('atom' in r) {
-				tx.splice(at.block, off, 0, { id: r.id, type: r.type, data: r.data });
-				off += 1;
-			} else {
-				tx.splice(at.block, off, 0, r.text, r.marks);
-				off += r.text.length;
-			}
-		}
+		const off = spliceRuns(tx, at.block, at.offset, first.runs);
 		if (lines.length === 1) {
 			tx.select(caret(at.block, off));
 			return true;
@@ -633,27 +669,23 @@ export const pasteDataTransfer = (
 		// Multi-block paste: split tail off current block, insert middle lines, merge last line's text before tail
 		const last = lines.at(-1)!;
 		const hasTrailing = at.offset < tx.doc.lengthOf(at.block);
-		const tailType = !hasTrailing && last.type ? last.type : editor.defaultBlockType;
-		const tailId = tx.split(at.block, off, tailType);
+		const tailId = tx.split(
+			at.block,
+			off,
+			!hasTrailing && last.type ? last.type : editor.defaultBlockType
+		);
 		if (!hasTrailing && last.data && Object.keys(last.data).length) {
 			tx.patch(tailId, { data: last.data });
 		}
 		const pos = tx.doc.positionOf(at.block);
-		const insertIdx = pos ? pos.index + 1 : tx.doc.children(null).length;
-		const parent = pos ? pos.parent : null;
 		const middle = lines.slice(1, -1);
-		if (middle.length) tx.insert(parent, insertIdx, middle);
-		let tailOff = 0;
-		for (const r of last.runs ?? []) {
-			if ('atom' in r) {
-				tx.splice(tailId, tailOff, 0, { id: r.id, type: r.type, data: r.data });
-				tailOff += 1;
-			} else {
-				tx.splice(tailId, tailOff, 0, r.text, r.marks);
-				tailOff += r.text.length;
-			}
-		}
-		tx.select(caret(tailId, tailOff));
+		if (middle.length)
+			tx.insert(
+				pos ? pos.parent : null,
+				pos ? pos.index + 1 : tx.doc.children(null).length,
+				middle
+			);
+		tx.select(caret(tailId, spliceRuns(tx, tailId, 0, last.runs)));
 		return true;
 	});
 };

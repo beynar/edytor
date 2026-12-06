@@ -9,6 +9,10 @@ export type RemoteCaretsHandle = {
 };
 
 const DEFAULT_HEIGHT = 18;
+const ABS = 'position:absolute;pointer-events:none;';
+const SAFE_HEX_COLOR_RE = /^#[0-9a-f]{3,8}$/i;
+const safePeerColor = (color: unknown): string =>
+	typeof color === 'string' && SAFE_HEX_COLOR_RE.test(color) ? color : '#3b82f6';
 
 /**
  * Lightweight imperative remote-carets DOM overlay.
@@ -27,8 +31,7 @@ export const mountRemoteCarets = (
 	const overlay = doc.createElement('div');
 	overlay.setAttribute('aria-hidden', 'true');
 	overlay.setAttribute('data-edytor-remote-carets', '');
-	overlay.style.cssText =
-		'position:absolute;top:0;left:0;width:0;height:0;pointer-events:none;z-index:20;overflow:visible;';
+	overlay.style.cssText = `${ABS}top:0;left:0;width:0;height:0;z-index:20;overflow:visible;`;
 
 	const attachOverlay = () => {
 		if (host.hasAttribute('data-edytor')) {
@@ -63,6 +66,7 @@ export const mountRemoteCarets = (
 
 			const collapsed =
 				sel.anchor.block === sel.focus.block && sel.anchor.offset === sel.focus.offset;
+			const color = safePeerColor(peer.color);
 
 			if (!collapsed && domAnchor) {
 				const forward = comparePoint(editor.doc, sel.anchor, sel.focus) <= 0;
@@ -72,19 +76,13 @@ export const mountRemoteCarets = (
 					const range = doc.createRange();
 					range.setStart(startDom.node, startDom.offset);
 					range.setEnd(endDom.node, endDom.offset);
-					const rects = range.getClientRects?.();
-					if (rects) {
-						for (let i = 0; i < rects.length; i++) {
-							const r = rects[i]!;
-							if (r.width <= 0 && r.height <= 0) continue;
-							const selEl = doc.createElement('span');
-							selEl.setAttribute('data-edytor-remote-selection', String(peer.clientId));
-							selEl.style.cssText =
-								`position:absolute;left:${r.left - origin.left}px;top:${r.top - origin.top}px;` +
-								`width:${r.width}px;height:${r.height}px;opacity:0.22;border-radius:2px;pointer-events:none;`;
-							selEl.style.background = peer.color;
-							frag.appendChild(selEl);
-						}
+					for (const r of range.getClientRects?.() ?? []) {
+						if (r.width <= 0 && r.height <= 0) continue;
+						const selEl = doc.createElement('span');
+						selEl.setAttribute('data-edytor-remote-selection', String(peer.clientId));
+						selEl.style.cssText = `${ABS}left:${r.left - origin.left}px;top:${r.top - origin.top}px;width:${r.width}px;height:${r.height}px;opacity:0.22;border-radius:2px;`;
+						selEl.style.background = color;
+						frag.appendChild(selEl);
 					}
 				} catch {
 					// Detached DOM boundary during transient render
@@ -99,18 +97,15 @@ export const mountRemoteCarets = (
 				r.setStart(domFocus.node, domFocus.offset);
 				r.collapse(true);
 				const rects = r.getClientRects?.();
-				const cr = rects && rects.length > 0 ? rects[0]! : r.getBoundingClientRect?.();
-				if (cr && (cr.width > 0 || cr.height > 0)) {
-					left = cr.left - origin.left;
-					top = cr.top - origin.top;
-					height = cr.height || DEFAULT_HEIGHT;
-				} else {
-					const br = contentOf(sel.focus.block)?.getBoundingClientRect?.();
-					if (br && (br.width > 0 || br.height > 0)) {
-						left = br.left - origin.left;
-						top = br.top - origin.top;
-						height = br.height || DEFAULT_HEIGHT;
-					}
+				const cr = rects?.length ? rects[0]! : r.getBoundingClientRect?.();
+				const box =
+					cr && (cr.width > 0 || cr.height > 0)
+						? cr
+						: contentOf(sel.focus.block)?.getBoundingClientRect?.();
+				if (box && (box.width > 0 || box.height > 0)) {
+					left = box.left - origin.left;
+					top = box.top - origin.top;
+					height = box.height || DEFAULT_HEIGHT;
 				}
 			} catch {
 				// Graceful fallback when layout rects are unavailable (e.g. jsdom)
@@ -119,18 +114,17 @@ export const mountRemoteCarets = (
 			const caretEl = doc.createElement('span');
 			caretEl.setAttribute('data-edytor-remote-caret', String(peer.clientId));
 			caretEl.setAttribute('data-edytor-peer-name', peer.name);
-			caretEl.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:2px;height:${height}px;pointer-events:none;`;
-			caretEl.style.background = peer.color;
+			caretEl.style.cssText = `${ABS}left:${left}px;top:${top}px;width:2px;height:${height}px;`;
+			caretEl.style.background = color;
 
 			if (peer.name) {
 				const labelEl = doc.createElement('span');
 				labelEl.setAttribute('data-edytor-remote-label', '');
 				labelEl.textContent = peer.name;
 				labelEl.style.cssText =
-					'position:absolute;left:-1px;bottom:100%;padding:1px 5px;border-radius:3px 3px 3px 0;' +
-					'color:#fff;font-size:11px;line-height:1.3;font-weight:500;white-space:nowrap;' +
-					'user-select:none;pointer-events:none;';
-				labelEl.style.background = peer.color;
+					`${ABS}left:-1px;bottom:100%;padding:1px 5px;border-radius:3px 3px 3px 0;` +
+					'color:#fff;font-size:11px;line-height:1.3;font-weight:500;white-space:nowrap;user-select:none;';
+				labelEl.style.background = color;
 				caretEl.appendChild(labelEl);
 			}
 

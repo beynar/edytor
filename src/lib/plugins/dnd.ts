@@ -677,6 +677,8 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		return null;
 	};
 
+	const instanceId = `dnd_${Math.random().toString(36).slice(2)}`;
+
 	const onDragStart = (e: DragEvent) => {
 		if (destroyed || editor.readonly) return;
 		const blockId = resolveDragStartId(e.target);
@@ -689,7 +691,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		if (e.dataTransfer) {
 			e.dataTransfer.effectAllowed = 'move';
 			try {
-				e.dataTransfer.setData(DND_MIME, JSON.stringify(ids));
+				e.dataTransfer.setData(DND_MIME, JSON.stringify({ inst: instanceId, ids }));
 				e.dataTransfer.setData('text/plain', editor.doc.textOf(blockId) || blockId);
 				if (typeof e.dataTransfer.setDragImage === 'function') {
 					e.dataTransfer.setDragImage(blockEl, 16, 16);
@@ -706,7 +708,14 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			const raw = e.dataTransfer?.getData(DND_MIME);
 			if (raw) {
 				const parsed = JSON.parse(raw);
-				if (Array.isArray(parsed)) return parsed.filter((x): x is BlockId => typeof x === 'string');
+				if (
+					parsed &&
+					typeof parsed === 'object' &&
+					parsed.inst === instanceId &&
+					Array.isArray(parsed.ids)
+				) {
+					return parsed.ids.filter((x: unknown): x is BlockId => typeof x === 'string');
+				}
 			}
 		} catch {
 			// Ignore invalid transfer payloads

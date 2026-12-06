@@ -8,6 +8,16 @@ import { startDrag } from '../utils/dom.js';
 type MediaKind = 'image' | 'video' | 'audio' | 'file';
 type EditorUploaders = Partial<Record<MediaKind, MediaUploadFn>>;
 const editorUploaders = new WeakMap<Editor, EditorUploaders>();
+const localUploads = new WeakMap<Editor, Map<BlockId, { previewUrl?: string }>>();
+
+const getUploads = (editor: Editor) => {
+	let m = localUploads.get(editor);
+	if (!m) {
+		m = new Map();
+		localUploads.set(editor, m);
+	}
+	return m;
+};
 
 const registerUploader = (editor: Editor, kind: MediaKind, upload?: MediaUploadFn) => {
 	if (!upload) return;
@@ -73,9 +83,10 @@ export const insertUploadedFiles = (
 	}
 	if (!accepted.length) return false;
 
+	const uploads = getUploads(editor);
 	const specs: BlockSpec[] = accepted.map(({ file, kind, id, previewUrl }) => {
-		const data: Record<string, unknown> = { uploading: true };
-		if (previewUrl) data.src = previewUrl;
+		uploads.set(id, { previewUrl });
+		const data: Record<string, unknown> = {};
 		if (kind === 'file') {
 			data.name = file.name;
 			data.size = file.size;
@@ -106,25 +117,33 @@ export const insertUploadedFiles = (
 
 	for (const item of accepted) {
 		const validate = item.kind === 'image' ? safeImageSrc : safeMediaSrc;
+		const finishLocal = () => {
+			uploads.delete(item.id);
+			if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+		};
 		void Promise.resolve(item.upload(item.file)).then(
 			(url) => {
+				finishLocal();
 				const safe = validate(url);
 				if (safe && editor.doc.block(item.id)) {
 					editor.transact((tx) => {
 						if (!tx.doc.block(item.id)) return;
-						tx.patch(item.id, { data: { src: safe, uploading: undefined } });
+						tx.patch(item.id, { data: { src: safe } });
+					}, 'media-upload');
+				} else if (editor.doc.block(item.id)) {
+					editor.transact((tx) => {
+						if (tx.doc.block(item.id)) tx.remove([item.id]);
 					}, 'media-upload');
 				}
-				if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
 			},
 			() => {
+				finishLocal();
 				if (editor.doc.block(item.id)) {
 					editor.transact((tx) => {
-						if (!tx.doc.block(item.id)) return;
-						tx.patch(item.id, { data: { uploading: undefined } });
+						const cur = tx.doc.block(item.id);
+						if (cur && !cur.data?.src) tx.remove([item.id]);
 					}, 'media-upload');
 				}
-				if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
 			}
 		);
 	}
@@ -496,100 +515,127 @@ export const imagePlugin =
 				contentSlot.contentEditable = 'true';
 				const cleanups: (() => void)[] = [];
 
+				let renderedKey: string | null = null;
+				let imgEl: HTMLImageElement | null = null;
+				let capEl: HTMLElement | null = null;
+
 				const render = (b: BlockRecord) => {
-					for (const fn of cleanups.splice(0)) fn();
-					mediaWrap.replaceChildren();
 					const align =
 						b.data?.align === 'left' || b.data?.align === 'right' ? b.data.align : 'center';
 					figure.setAttribute('data-align', align);
-					const src = safeImageSrc(b.data?.src);
-					if (src) {
-						const img = doc.createElement('img');
-						img.src = src;
-						img.alt = typeof b.data?.alt === 'string' ? b.data.alt : '';
-						const w = normalizeWidth(b.data?.width);
-						if (w !== undefined) {
-							img.style.width = `${w}px`;
-							img.setAttribute('width', String(w));
-						}
-						mediaWrap.appendChild(img);
-						if (b.data?.uploading) {
-							figure.setAttribute('data-uploading', 'true');
-						} else {
-							figure.removeAttribute('data-uploading');
-						}
-						// Side resize handles (`left` & `right`) with live preview, Escape cancel, and 1-undo commit
-						if (!editor.readonly) {
-							let cancelDrag: (() => void) | null = null;
-							cleanups.push(() => cancelDrag?.());
-							for (const side of ['left', 'right'] as const) {
-								const handle = doc.createElement('div');
-								handle.setAttribute('data-edytor-image-resize', side);
-								handle.setAttribute('data-edytor-control', '');
-								handle.setAttribute('role', 'separator');
-								handle.setAttribute('aria-label', `Resize image ${side}`);
-								handle.contentEditable = 'false';
-								handle.style.touchAction = 'none';
-								const onDown = (e: PointerEvent) => {
-									if (cancelDrag || e.button !== 0 || editor.readonly) return;
-									e.preventDefault();
-									e.stopPropagation();
-									const startX = e.clientX;
-									const startW =
-										img.getBoundingClientRect().width || normalizeWidth(b.data?.width) || 320;
-									const origStyle = img.style.width;
-									const maxW = figure.getBoundingClientRect().width || 800;
-									const mult = (figure.getAttribute('data-align') || 'center') === 'center' ? 2 : 1;
-									let latestW = Math.round(startW);
-									figure.setAttribute('data-resizing', 'true');
-									cancelDrag = startDrag(
-										handle,
-										e,
-										(me) => {
-											const signed = side === 'right' ? me.clientX - startX : startX - me.clientX;
-											latestW = Math.round(
-												Math.max(MIN_IMAGE_WIDTH, Math.min(maxW, startW + signed * mult))
-											);
-											img.style.width = `${latestW}px`;
-										},
-										(commit) => {
-											cancelDrag = null;
-											figure.removeAttribute('data-resizing');
-											if (commit && !editor.readonly && latestW !== Math.round(startW)) {
-												setImageWidth(editor, b.id, latestW);
-											} else {
-												img.style.width = origStyle;
+					const pending = localUploads.get(editor)?.get(b.id);
+					const src = safeImageSrc(b.data?.src) ?? pending?.previewUrl ?? null;
+					const key = `${src ?? ''}\0${editor.readonly ? 1 : 0}`;
+					if (key !== renderedKey) {
+						renderedKey = key;
+						imgEl = null;
+						capEl = null;
+						for (const fn of cleanups.splice(0)) fn();
+						mediaWrap.replaceChildren();
+						if (src) {
+							const img = doc.createElement('img');
+							img.src = src;
+							imgEl = img;
+							mediaWrap.appendChild(img);
+							// Side resize handles (`left` & `right`) with live preview, Escape cancel, and 1-undo commit
+							if (!editor.readonly) {
+								let cancelDrag: (() => void) | null = null;
+								cleanups.push(() => cancelDrag?.());
+								for (const side of ['left', 'right'] as const) {
+									const handle = doc.createElement('div');
+									handle.setAttribute('data-edytor-image-resize', side);
+									handle.setAttribute('data-edytor-control', '');
+									handle.setAttribute('role', 'separator');
+									handle.setAttribute('aria-label', `Resize image ${side}`);
+									handle.contentEditable = 'false';
+									handle.style.touchAction = 'none';
+									const onDown = (e: PointerEvent) => {
+										if (cancelDrag || e.button !== 0 || editor.readonly) return;
+										e.preventDefault();
+										e.stopPropagation();
+										const startX = e.clientX;
+										const curBlk = editor.doc.block(b.id) ?? b;
+										const startW =
+											img.getBoundingClientRect().width ||
+											normalizeWidth(curBlk.data?.width) ||
+											320;
+										const origStyle = img.style.width;
+										const maxW = figure.getBoundingClientRect().width || 800;
+										const mult =
+											(figure.getAttribute('data-align') || 'center') === 'center' ? 2 : 1;
+										let latestW = Math.round(startW);
+										figure.setAttribute('data-resizing', 'true');
+										cancelDrag = startDrag(
+											handle,
+											e,
+											(me) => {
+												const signed = side === 'right' ? me.clientX - startX : startX - me.clientX;
+												latestW = Math.round(
+													Math.max(MIN_IMAGE_WIDTH, Math.min(maxW, startW + signed * mult))
+												);
+												img.style.width = `${latestW}px`;
+											},
+											(commit) => {
+												cancelDrag = null;
+												figure.removeAttribute('data-resizing');
+												if (commit && !editor.readonly && latestW !== Math.round(startW)) {
+													setImageWidth(editor, b.id, latestW);
+												} else {
+													img.style.width = origStyle;
+												}
 											}
-										}
-									);
-								};
-								handle.addEventListener('pointerdown', onDown);
-								cleanups.push(() => handle.removeEventListener('pointerdown', onDown));
-								mediaWrap.appendChild(handle);
+										);
+									};
+									handle.addEventListener('pointerdown', onDown);
+									cleanups.push(() => handle.removeEventListener('pointerdown', onDown));
+									mediaWrap.appendChild(handle);
+								}
+							}
+						} else if (opts.upload) {
+							const ctrl = createUploadControl(
+								doc,
+								'image/*',
+								editor,
+								b.id,
+								opts.upload,
+								safeImageSrc
+							);
+							cleanups.push(ctrl.destroy);
+							mediaWrap.appendChild(ctrl.el);
+						}
+					}
+					if (imgEl) {
+						imgEl.alt = typeof b.data?.alt === 'string' ? b.data.alt : '';
+						if (!figure.hasAttribute('data-resizing')) {
+							const w = normalizeWidth(b.data?.width);
+							if (w !== undefined) {
+								imgEl.style.width = `${w}px`;
+								imgEl.setAttribute('width', String(w));
+							} else {
+								imgEl.style.width = '';
+								imgEl.removeAttribute('width');
 							}
 						}
-					} else if (opts.upload) {
-						const ctrl = createUploadControl(
-							doc,
-							'image/*',
-							editor,
-							b.id,
-							opts.upload,
-							safeImageSrc
-						);
-						cleanups.push(ctrl.destroy);
-						mediaWrap.appendChild(ctrl.el);
 					}
+					if (pending) figure.setAttribute('data-uploading', 'true');
+					else figure.removeAttribute('data-uploading');
+
 					const hasTextCaption = typeof b.data?.caption === 'string' && b.data.caption.length > 0;
 					const hasRunCaption = b.runs.length > 0;
 					if (hasTextCaption && !hasRunCaption) {
-						const cap = doc.createElement('figcaption');
-						cap.className = 'v9-caption';
-						cap.textContent = b.data.caption as string;
-						mediaWrap.appendChild(cap);
+						if (!capEl) {
+							capEl = doc.createElement('figcaption');
+							capEl.className = 'v9-caption';
+							mediaWrap.appendChild(capEl);
+						}
+						capEl.textContent = b.data.caption as string;
 						contentSlot.hidden = true;
 						contentSlot.removeAttribute('data-placeholder');
 					} else {
+						if (capEl) {
+							capEl.remove();
+							capEl = null;
+						}
 						const showEditable = Boolean(src) && !editor.readonly;
 						contentSlot.hidden = !hasRunCaption && !showEditable;
 						if (!hasRunCaption && showEditable) {
@@ -618,49 +664,59 @@ export const imagePlugin =
 		return { blocks: { image: def } };
 	};
 
-/** Video void block plugin (`src`, `caption`, optional `upload`). */
-export const videoPlugin =
+const mediaElementPlugin =
+	(kind: 'video' | 'audio') =>
 	(opts: MediaPluginOptions = {}): Plugin =>
 	(editor) => {
-		registerUploader(editor, 'video', opts.upload);
+		registerUploader(editor, kind, opts.upload);
 		const def: BlockDef = {
 			tag: 'figure',
-			class: 'v9-video',
+			class: `v9-${kind}`,
 			role: { void: true },
 			mount: (host, { block, editor, contentSlot }) => {
 				host.contentEditable = 'false';
 				const doc = host.ownerDocument;
 				const cleanups: (() => void)[] = [];
-
+				let renderedSrc: string | null | undefined = undefined;
+				let capEl: HTMLElement | null = null;
 				const render = (b: BlockRecord) => {
-					for (const fn of cleanups.splice(0)) fn();
-					contentSlot.replaceChildren();
-					const src = safeMediaSrc(b.data?.src);
-					if (src) {
-						const video = doc.createElement('video');
-						video.controls = true;
-						video.src = src;
-						contentSlot.appendChild(video);
-					} else if (opts.upload) {
-						const ctrl = createUploadControl(
-							doc,
-							'video/*',
-							editor,
-							b.id,
-							opts.upload,
-							safeMediaSrc
-						);
-						cleanups.push(ctrl.destroy);
-						contentSlot.appendChild(ctrl.el);
+					const pending = localUploads.get(editor)?.get(b.id);
+					const src = safeMediaSrc(b.data?.src) ?? pending?.previewUrl ?? null;
+					if (src !== renderedSrc) {
+						renderedSrc = src;
+						capEl = null;
+						for (const fn of cleanups.splice(0)) fn();
+						contentSlot.replaceChildren();
+						if (src) {
+							const el = doc.createElement(kind);
+							el.controls = true;
+							el.src = src;
+							contentSlot.appendChild(el);
+						} else if (opts.upload) {
+							const ctrl = createUploadControl(
+								doc,
+								`${kind}/*`,
+								editor,
+								b.id,
+								opts.upload,
+								safeMediaSrc
+							);
+							cleanups.push(ctrl.destroy);
+							contentSlot.appendChild(ctrl.el);
+						}
 					}
 					if (typeof b.data?.caption === 'string' && b.data.caption) {
-						const cap = doc.createElement('figcaption');
-						cap.className = 'v9-caption';
-						cap.textContent = b.data.caption;
-						contentSlot.appendChild(cap);
+						if (!capEl) {
+							capEl = doc.createElement('figcaption');
+							capEl.className = 'v9-caption';
+							contentSlot.appendChild(capEl);
+						}
+						capEl.textContent = b.data.caption;
+					} else if (capEl) {
+						capEl.remove();
+						capEl = null;
 					}
 				};
-
 				render(block);
 				host.appendChild(contentSlot);
 				return {
@@ -671,64 +727,14 @@ export const videoPlugin =
 				};
 			}
 		};
-		return { blocks: { video: def } };
+		return { blocks: { [kind]: def } };
 	};
+
+/** Video void block plugin (`src`, `caption`, optional `upload`). */
+export const videoPlugin = mediaElementPlugin('video');
 
 /** Audio void block plugin (`src`, `caption`, optional `upload`). */
-export const audioPlugin =
-	(opts: MediaPluginOptions = {}): Plugin =>
-	(editor) => {
-		registerUploader(editor, 'audio', opts.upload);
-		const def: BlockDef = {
-			tag: 'figure',
-			class: 'v9-audio',
-			role: { void: true },
-			mount: (host, { block, editor, contentSlot }) => {
-				host.contentEditable = 'false';
-				const doc = host.ownerDocument;
-				const cleanups: (() => void)[] = [];
-
-				const render = (b: BlockRecord) => {
-					for (const fn of cleanups.splice(0)) fn();
-					contentSlot.replaceChildren();
-					const src = safeMediaSrc(b.data?.src);
-					if (src) {
-						const audio = doc.createElement('audio');
-						audio.controls = true;
-						audio.src = src;
-						contentSlot.appendChild(audio);
-					} else if (opts.upload) {
-						const ctrl = createUploadControl(
-							doc,
-							'audio/*',
-							editor,
-							b.id,
-							opts.upload,
-							safeMediaSrc
-						);
-						cleanups.push(ctrl.destroy);
-						contentSlot.appendChild(ctrl.el);
-					}
-					if (typeof b.data?.caption === 'string' && b.data.caption) {
-						const cap = doc.createElement('figcaption');
-						cap.className = 'v9-caption';
-						cap.textContent = b.data.caption;
-						contentSlot.appendChild(cap);
-					}
-				};
-
-				render(block);
-				host.appendChild(contentSlot);
-				return {
-					update: render,
-					destroy: () => {
-						for (const fn of cleanups.splice(0)) fn();
-					}
-				};
-			}
-		};
-		return { blocks: { audio: def } };
-	};
+export const audioPlugin = mediaElementPlugin('audio');
 
 /** File attachment void block plugin (`src`, `name`, `size`, optional `upload`). */
 export const filePlugin =
@@ -798,9 +804,12 @@ export const embedPlugin =
 				host.contentEditable = 'false';
 				const doc = host.ownerDocument;
 
+				let renderedRaw: unknown = Symbol();
 				const render = (b: BlockRecord) => {
-					contentSlot.replaceChildren();
 					const raw = b.data?.url ?? b.data?.src;
+					if (raw === renderedRaw) return;
+					renderedRaw = raw;
+					contentSlot.replaceChildren();
 					const resolved = embedSourceOf(raw, providers);
 					if (resolved) {
 						const iframe = doc.createElement('iframe');

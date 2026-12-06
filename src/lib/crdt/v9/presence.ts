@@ -92,14 +92,8 @@ export const createPresence = (
 		for (const fn of listeners) fn(current);
 	};
 
-	const onAwareness = (changes: { added: number[]; updated: number[]; removed: number[] }) => {
-		if (
-			changes.added.some((id) => id !== localId) ||
-			changes.updated.some((id) => id !== localId) ||
-			changes.removed.some((id) => id !== localId)
-		) {
-			notify();
-		}
+	const onAwareness = (c: { added: number[]; updated: number[]; removed: number[] }) => {
+		if ([...c.added, ...c.updated, ...c.removed].some((id) => id !== localId)) notify();
 	};
 
 	publish(editor.selection);

@@ -178,7 +178,7 @@ export const attachPointer = (
 			if (!ord.length) {
 				if (!editor.readonly) {
 					editor.transact((tx) => {
-						const first = tx.doc.order()[0];
+						const [first] = tx.insert(null, 0, [{ type: editor.defaultBlockType }]);
 						if (first) tx.select(caret(first, 0));
 					}, 'materialize');
 				}

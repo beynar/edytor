@@ -1,5 +1,9 @@
+import { nextId } from '../core/local.js';
 import { caret } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor } from '../core/types.js';
+import { outdentInTx } from './text.js';
+
+export { outdentInTx };
 
 export const insertBlocks = (
 	editor: Editor,
@@ -54,18 +58,11 @@ export const nestBlock = (editor: Editor, id: BlockId): boolean =>
 		return true;
 	});
 
-/** Outdent a block to sit right after its parent. */
+/** Outdent a block to sit right after its parent, adopting any following siblings as its children. */
 export const unnestBlock = (editor: Editor, id: BlockId): boolean =>
-	!!editor.transact((tx) => {
-		const parent = tx.doc.parentOf(id);
-		if (parent === null) return false;
-		const parentPos = tx.doc.positionOf(parent);
-		if (!parentPos || !editor.canPlace([id], parentPos.parent)) return false;
-		tx.move([id], parentPos.parent, parentPos.index + 1);
-		return true;
-	});
+	!!editor.transact((tx) => outdentInTx(editor, tx, id));
 
-/** Duplicate a block (with its subtree) right below itself. */
+/** Duplicate a block (with its subtree) right below itself, minting fresh atom IDs. */
 export const duplicateBlock = (editor: Editor, id: BlockId): BlockId | undefined =>
 	editor.transact((tx) => {
 		const pos = tx.doc.positionOf(id);
@@ -75,7 +72,13 @@ export const duplicateBlock = (editor: Editor, id: BlockId): BlockId | undefined
 			return {
 				type: b.type,
 				data: structuredClone(b.data),
-				runs: b.runs.map((r) => ({ ...r })),
+				runs: b.runs.map((r) =>
+					'atom' in r
+						? { ...r, id: nextId('a'), data: r.data ? structuredClone(r.data) : undefined }
+						: r.marks
+							? { text: r.text, marks: { ...r.marks } }
+							: { text: r.text }
+				),
 				children: tx.doc.children(bid).map(cloneTree)
 			};
 		};

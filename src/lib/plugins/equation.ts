@@ -15,57 +15,8 @@ export type KatexRenderer = {
 };
 
 export type EquationPluginOptions = {
+	/** Optional KaTeX renderer (`katex.renderToString`). Without one, equations render cleanly as styled TeX source. */
 	katex?: KatexRenderer;
-	/** Optional KaTeX CDN base URL (defaults to jsDelivr `katex@0.18.7/dist/`; set `false` to disable auto-load). */
-	cdn?: string | false;
-};
-
-const KATEX_CDN = 'https://cdn.jsdelivr.net/npm/katex@0.18.7/dist/';
-const KATEX_STYLE_ATTR = 'data-edytor-katex';
-const cdnCache = new Map<string, Promise<KatexRenderer | null>>();
-
-const isRealBrowser = (): boolean =>
-	typeof window !== 'undefined' &&
-	typeof document !== 'undefined' &&
-	!/jsdom/i.test(navigator.userAgent ?? '');
-
-const ensureKatexStylesheet = (base: string) => {
-	const href = `${base}katex.min.css`;
-	const head = document.head;
-	if (!head) return;
-	if (
-		[...head.querySelectorAll<HTMLLinkElement>(`link[${KATEX_STYLE_ATTR}]`)].some(
-			(l) => l.href === href
-		)
-	)
-		return;
-	const link = document.createElement('link');
-	link.rel = 'stylesheet';
-	link.href = href;
-	link.setAttribute(KATEX_STYLE_ATTR, '');
-	head.appendChild(link);
-};
-
-const loadCdnKatex = (base: string): Promise<KatexRenderer | null> => {
-	if (!isRealBrowser()) return Promise.resolve(null);
-	const root = base.endsWith('/') ? base : `${base}/`;
-	let pending = cdnCache.get(root);
-	if (!pending) {
-		ensureKatexStylesheet(root);
-		const url = `${root}katex.mjs`;
-		pending = (new Function('u', 'return import(u)')(url) as Promise<unknown>)
-			.then((mod) => {
-				const obj = mod as Partial<KatexRenderer> & { default?: Partial<KatexRenderer> };
-				const k = typeof obj?.renderToString === 'function' ? obj : obj?.default;
-				return typeof k?.renderToString === 'function' ? (k as KatexRenderer) : null;
-			})
-			.catch(() => {
-				cdnCache.delete(root);
-				return null;
-			});
-		cdnCache.set(root, pending);
-	}
-	return pending;
 };
 
 const texOf = (data?: Record<string, unknown>): string => {
@@ -78,8 +29,7 @@ const renderTexInto = (
 	el: HTMLElement,
 	tex: string,
 	displayMode: boolean,
-	katex?: KatexRenderer,
-	cdn?: string | false
+	katex?: KatexRenderer
 ): void => {
 	if (katex) {
 		try {
@@ -94,17 +44,6 @@ const renderTexInto = (
 	code.setAttribute('data-edytor-equation-source', '');
 	code.textContent = tex;
 	el.replaceChildren(code);
-
-	if (!katex && cdn !== false && tex && isRealBrowser()) {
-		void loadCdnKatex(typeof cdn === 'string' ? cdn : KATEX_CDN).then((loaded) => {
-			if (!loaded || !el.isConnected) return;
-			try {
-				el.innerHTML = loaded.renderToString(tex, { displayMode, throwOnError: false });
-			} catch {
-				// Keep fallback
-			}
-		});
-	}
 };
 
 /** Insert an `equation` void block after the current selection. */
@@ -150,7 +89,7 @@ export const equationPlugin =
 				const sync = (b: BlockRecord) => {
 					const tex = texOf(b.data);
 					contentSlot.setAttribute('data-tex', tex);
-					renderTexInto(contentSlot, tex, true, opts.katex, opts.cdn);
+					renderTexInto(contentSlot, tex, true, opts.katex);
 				};
 				sync(block);
 				host.appendChild(contentSlot);
@@ -166,7 +105,7 @@ export const equationPlugin =
 				const sync = (a: AtomRun) => {
 					const tex = texOf(a.data);
 					host.setAttribute('data-tex', tex);
-					renderTexInto(host, tex, false, opts.katex, opts.cdn);
+					renderTexInto(host, tex, false, opts.katex);
 				};
 				sync(atom);
 				return { update: sync };

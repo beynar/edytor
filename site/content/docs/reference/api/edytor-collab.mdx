@@ -9,7 +9,9 @@ Every name `edytor/collab` exports, generated from the package's published type 
 
 ## connectSync
 
-Connect a v9 CRDT backend to WebSocket + IndexedDB + Awareness (zero extra glue).
+Connect a v9 CRDT backend to WebSocket + IndexedDB + Awareness:
+passes auth `token` via `params`, loads IndexedDB before dialing WebSocket, disables BroadcastChannel
+alongside IndexedDB, and handles room re-seed close code `4410`.
 
 ```ts
 declare const connectSync: (backend: CrdtBackend, options: SyncOptions) => SyncHandle;
@@ -128,5 +130,8 @@ export type SyncOptions = {
         name: string;
         color?: string;
     };
+    onSynced?: () => void;
 };
 ```
+
+- `onSynced`: Called once after local persistence and (when `url` is given) the room have synced without refusal/failure.

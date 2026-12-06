@@ -38,37 +38,52 @@ export const tocEntries = (doc: DocView): TocEntry[] => {
 	return out;
 };
 
-/** Headless Table of Contents controller that reacts only when heading entries change. */
+/** Headless Table of Contents controller that updates heading entries incrementally in O(|dirty| + |headings|). */
 export const createTocController = (editor: Editor): TocController => {
-	let current: TocEntry[] = tocEntries(editor.doc);
-	let currentIds = new Set<BlockId>(current.map((e) => e.id));
+	const headingMap = new Map<BlockId, TocEntry>();
+	for (const e of tocEntries(editor.doc)) headingMap.set(e.id, e);
+	const orderedEntries = (): TocEntry[] =>
+		[...headingMap.values()].sort((a, b) => editor.doc.indexOf(a.id) - editor.doc.indexOf(b.id));
+	let current: TocEntry[] = orderedEntries();
 	const listeners = new Set<(entries: readonly TocEntry[]) => void>();
 
 	const offChange = editor.onChange((change) => {
-		if (change.orderChanged.size === 0 && change.removed.size === 0) {
-			let touchesHeading = false;
-			for (const id of change.dirty) {
-				if (currentIds.has(id) || editor.doc.block(id)?.type === 'heading') {
-					touchesHeading = true;
-					break;
-				}
-			}
-			if (!touchesHeading) return;
+		let touched = false;
+		for (const id of change.removed) {
+			if (headingMap.delete(id)) touched = true;
 		}
-		const next = tocEntries(editor.doc);
+		for (const id of change.dirty) {
+			const blk = editor.doc.block(id);
+			if (blk && blk.type === 'heading') {
+				const next: TocEntry = {
+					id,
+					level: clampLevel(blk.data?.level),
+					text: editor.doc.textOf(id)
+				};
+				const prev = headingMap.get(id);
+				if (!prev || prev.level !== next.level || prev.text !== next.text) {
+					headingMap.set(id, next);
+					touched = true;
+				}
+			} else if (headingMap.delete(id)) {
+				touched = true;
+			}
+		}
+		if (!touched && !(change.orderChanged.size > 0 && headingMap.size > 1)) return;
+		const next = orderedEntries();
 		if (sameEntries(current, next)) return;
 		current = next;
-		currentIds = new Set(current.map((e) => e.id));
 		for (const fn of listeners) fn(current);
 	});
 
-	const jumpTo = (id: BlockId): boolean => {
+	const jumpTo = (id: BlockId, scope?: ParentNode): boolean => {
 		if (!editor.doc.block(id)) return false;
 		editor.setSelection(caret(id, 0));
-		if (typeof document !== 'undefined') {
+		const root = scope ?? (typeof document !== 'undefined' ? document : null);
+		if (root) {
 			try {
 				const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
-				const el = document.querySelector(`[${BLOCK_ATTR}="${safeId}"]`) as HTMLElement | null;
+				const el = root.querySelector(`[${BLOCK_ATTR}="${safeId}"]`) as HTMLElement | null;
 				el?.scrollIntoView?.({ block: 'nearest' });
 			} catch {
 				// Ignore selector/scroll failures in non-browser environments
@@ -79,13 +94,14 @@ export const createTocController = (editor: Editor): TocController => {
 
 	return {
 		entries: () => current,
-		jumpTo,
+		jumpTo: (id) => jumpTo(id),
 		subscribe: (fn) => {
 			listeners.add(fn);
 			return () => listeners.delete(fn);
 		},
 		destroy: () => {
 			offChange();
+			headingMap.clear();
 			listeners.clear();
 		}
 	};
@@ -134,7 +150,15 @@ export const tocPlugin = (): Plugin => () => ({
 						link.addEventListener('click', (e) => {
 							e.preventDefault();
 							e.stopPropagation();
-							ctrl.jumpTo(item.id);
+							editor.setSelection(caret(item.id, 0));
+							const scope = host.closest('[data-edytor]') ?? doc;
+							const safeId =
+								typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(item.id) : item.id;
+							(
+								scope.querySelector(`[${BLOCK_ATTR}="${safeId}"]`) as HTMLElement | null
+							)?.scrollIntoView?.({
+								block: 'nearest'
+							});
 						});
 
 						li.appendChild(link);

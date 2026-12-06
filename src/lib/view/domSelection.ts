@@ -1,11 +1,11 @@
+import { isMac } from '../core/editor.js';
 import type { BlockId, Point, Selection } from '../core/types.js';
 
 export const BLOCK_ATTR = 'data-edytor-block';
 export const CONTENT_ATTR = 'data-edytor-content';
 export const ATOM_ATTR = 'data-edytor-atom';
 export const CARET_ANCHOR_ATTR = 'data-edytor-caret-anchor';
-export const isMac =
-	typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
+export { isMac };
 export const elOf = (target: EventTarget | null): HTMLElement | null =>
 	target instanceof Node
 		? target.nodeType === 1

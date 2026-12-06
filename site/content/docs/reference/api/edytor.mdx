@@ -407,6 +407,7 @@ declare const caret: (block: BlockId, offset: number, marks?: Marks) => Selectio
 export type ChangeReport = {
     readonly version: number;
     readonly local: boolean;
+    readonly history?: boolean;
     readonly origin: unknown;
     readonly dirty: ReadonlySet<BlockId>;
     readonly orderChanged: ReadonlySet<BlockId | null>;
@@ -689,8 +690,8 @@ export type CommentSnapshot = {
 ## commentsPlugin
 
 Comments plugin: registers the `comment` mark rendering
-`<mark class="v9-comment" data-comment-id="...">`, supporting single or
-overlapping comma-separated thread IDs across both local and CRDT backends.
+`<mark class="v9-comment" data-comment-id="...">`, storing each thread under its own
+CRDT-safe mark key `comment:<id>` so concurrent overlapping comments never overwrite each other.
 
 ```ts
 declare const commentsPlugin: () => Plugin;
@@ -729,7 +730,9 @@ declare const comparePoint: (doc: DocView, a: Point, b: Point) => number;
 
 ## connectSync
 
-Connect a v9 CRDT backend to WebSocket + IndexedDB + Awareness (zero extra glue).
+Connect a v9 CRDT backend to WebSocket + IndexedDB + Awareness:
+passes auth `token` via `params`, loads IndexedDB before dialing WebSocket, disables BroadcastChannel
+alongside IndexedDB, and handles room re-seed close code `4410`.
 
 ```ts
 declare const connectSync: (backend: CrdtBackend, options: SyncOptions) => SyncHandle;
@@ -947,7 +950,7 @@ declare const createSuggestionsController: (editor: Editor, opts?: SuggestionsCo
 
 ## createTocController
 
-Headless Table of Contents controller that reacts only when heading entries change.
+Headless Table of Contents controller that updates heading entries incrementally in O(|dirty| + |headings|).
 
 ```ts
 declare const createTocController: (editor: Editor) => TocController;
@@ -1266,7 +1269,7 @@ export type DropTarget = {
 
 ## duplicateBlock
 
-Duplicate a block (with its subtree) right below itself.
+Duplicate a block (with its subtree) right below itself, minting fresh atom IDs.
 
 ```ts
 declare const duplicateBlock: (editor: Editor, id: BlockId) => BlockId | undefined;
@@ -1528,11 +1531,10 @@ declare const equationPlugin: (opts?: EquationPluginOptions) => Plugin;
 ```ts
 export type EquationPluginOptions = {
     katex?: KatexRenderer;
-    cdn?: string | false;
 };
 ```
 
-- `cdn`: Optional KaTeX CDN base URL (defaults to jsDelivr `katex@0.18.7/dist/`; set `false` to disable auto-load).
+- `katex`: Optional KaTeX renderer (`katex.renderToString`).
 
 ## eventChord
 
@@ -2349,7 +2351,7 @@ declare const pagePlugin: (opts?: PagePluginOptions) => Plugin;
 
 ## parseCommentIds
 
-Parse a `comment` mark value (single id or comma-separated ids) into unique thread IDs.
+Parse a `comment` mark value (string id list) or a `Marks` record (`comment:<id>` keys) into unique thread IDs.
 
 ```ts
 declare const parseCommentIds: (value: unknown) => string[];
@@ -2951,8 +2953,11 @@ export type SyncOptions = {
         name: string;
         color?: string;
     };
+    onSynced?: () => void;
 };
 ```
+
+- `onSynced`: Called once after local persistence and (when `url` is given) the room have synced without refusal/failure.
 
 ## SyncRefusedError
 
@@ -3197,7 +3202,7 @@ export declare class UndecodableUpdateError extends Error {
 
 ## unnestBlock
 
-Outdent a block to sit right after its parent.
+Outdent a block to sit right after its parent, adopting any following siblings as its children.
 
 ```ts
 declare const unnestBlock: (editor: Editor, id: BlockId) => boolean;

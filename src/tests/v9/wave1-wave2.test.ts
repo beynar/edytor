@@ -254,7 +254,8 @@ describe('Wave 1 & Wave 2 regressions and invariants', () => {
 		editor.transact((tx) => tx.splice('p2', 0, 5));
 		expect(sug.list().map((s) => s.kind)).toEqual(['insert', 'delete']);
 
-		// Removing p2 removes its tracked suggestion immediately from cache
+		// Removing p2 (outside suggesting mode) removes its tracked suggestion immediately from cache
+		sug.suggesting = false;
 		editor.transact((tx) => tx.remove(['p2']));
 		expect(sug.list().length).toBe(1);
 		expect(sug.list()[0]?.blockId).toBe('p1');

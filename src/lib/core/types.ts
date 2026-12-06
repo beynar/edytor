@@ -110,6 +110,7 @@ export type Op =
 export type ChangeReport = {
 	readonly version: number;
 	readonly local: boolean;
+	readonly history?: boolean;
 	readonly origin: unknown;
 	readonly dirty: ReadonlySet<BlockId>;
 	readonly orderChanged: ReadonlySet<BlockId | null>;

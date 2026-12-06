@@ -1,4 +1,4 @@
-import { isCollapsed, orderedRange } from '../core/selection.js';
+import { blocksInRange, isCollapsed, orderedRange } from '../core/selection.js';
 import type {
 	BlockDef,
 	BlockId,
@@ -83,7 +83,9 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		inner: Node,
 		cleanups: (() => void)[]
 	): { el: HTMLElement; innerHost: HTMLElement; isIsland: boolean } => {
-		const def: MarkDef | undefined = editor.marks.get(name);
+		const colon = name.indexOf(':');
+		const def: MarkDef | undefined =
+			editor.marks.get(name) ?? (colon > 0 ? editor.marks.get(name.slice(0, colon)) : undefined);
 		if (def?.mount) {
 			const wrapper = doc.createElement('span');
 			wrapper.setAttribute('data-edytor-mark', name);
@@ -322,17 +324,6 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		}
 	};
 
-	const ensureBlockView = (id: BlockId): BlockView | null => {
-		const block = editor.doc.block(id);
-		if (!block) return null;
-		const def = editor.blocks.get(block.type);
-		const nextTag = resolveTag(def, block);
-		const existing = views.get(id);
-		if (existing && existing.type === block.type && existing.tag === nextTag) return existing;
-		if (existing) destroyBlockView(id);
-		return buildBlockView(block);
-	};
-
 	const syncChildren = (parent: BlockId | null) => {
 		const kids = editor.doc.children(parent);
 		let container: HTMLElement | null;
@@ -371,7 +362,11 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 
 		const desired: HTMLElement[] = [];
 		for (const cid of kids) {
-			const bv = views.get(cid) ?? ensureBlockView(cid);
+			let bv = views.get(cid);
+			if (!bv) {
+				const b = editor.doc.block(cid);
+				if (b) bv = buildBlockView(b);
+			}
 			if (bv) desired.push(bv.el);
 		}
 
@@ -525,14 +520,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			if (hit) nextAtoms.add(id);
 		};
 
-		if (range.start.block === range.end.block) {
-			markBlockAtoms(range.start.block);
-		} else {
-			const ord = editor.doc.order();
-			const s = editor.doc.indexOf(range.start.block);
-			const e = editor.doc.indexOf(range.end.block);
-			if (s >= 0 && e >= s) for (let i = s; i <= e; i++) markBlockAtoms(ord[i]!);
-		}
+		for (const id of blocksInRange(editor.doc, range.start, range.end)) markBlockAtoms(id);
 		for (const id of prevAtomSelectedBlocks) if (!nextAtoms.has(id)) clearAtomSelection(id);
 		prevAtomSelectedBlocks = nextAtoms;
 	};
@@ -569,13 +557,12 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const block = editor.doc.block(id);
 		if (!block) return;
 		const def = editor.blocks.get(block.type);
-		const nextTag = resolveTag(def, block);
 		const existing = views.get(id);
-		if (!existing || existing.type !== block.type || existing.tag !== nextTag) {
-			if (ensureBlockView(id)) {
-				parentsToSync.add(block.parent);
-				parentsToSync.add(id);
-			}
+		if (!existing || existing.type !== block.type || existing.tag !== resolveTag(def, block)) {
+			if (existing) destroyBlockView(id);
+			buildBlockView(block);
+			parentsToSync.add(block.parent);
+			parentsToSync.add(id);
 		} else {
 			if (def?.blockAttrs) applyAttrs(existing.el, def.blockAttrs(block));
 			if (def?.attrs) applyAttrs(existing.contentEl, def.attrs(block));

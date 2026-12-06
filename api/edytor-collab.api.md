@@ -96,6 +96,7 @@ export type SyncOptions = {
         name: string;
         color?: string;
     };
+    onSynced?: () => void;
 };
 ```
 
@@ -246,6 +247,7 @@ export type BlockSpec = {
 export type ChangeReport = {
     readonly version: number;
     readonly local: boolean;
+    readonly history?: boolean;
     readonly origin: unknown;
     readonly dirty: ReadonlySet<BlockId>;
     readonly orderChanged: ReadonlySet<BlockId | null>;

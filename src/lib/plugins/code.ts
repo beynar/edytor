@@ -112,10 +112,18 @@ const tokenize = (text: string, language: CodeLanguage): readonly ContentRun[] =
 		if (grammar) void loadGrammar(language);
 		return [{ text }];
 	}
+	if (text.length > 20_000) {
+		return highlighter
+			.tokenize(text, { lang: grammar })
+			.tokens.map(
+				({ className, value }): ContentRun =>
+					className ? { text: value, marks: { codeToken: className } } : { text: value }
+			);
+	}
 	const key = `${grammar}\0${text}`;
 	let cached = tokenCache.get(key);
 	if (!cached) {
-		if (tokenCache.size > 2000) tokenCache.clear();
+		if (tokenCache.size >= 200) tokenCache.clear();
 		cached = highlighter
 			.tokenize(text, { lang: grammar })
 			.tokens.map(

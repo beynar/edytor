@@ -313,6 +313,7 @@ declare const CALLOUT_ICONS: readonly string[];
 export type ChangeReport = {
     readonly version: number;
     readonly local: boolean;
+    readonly history?: boolean;
     readonly origin: unknown;
     readonly dirty: ReadonlySet<BlockId>;
     readonly orderChanged: ReadonlySet<BlockId | null>;
@@ -565,7 +566,6 @@ export type EditorOptions = {
 // plugins/equation.d.ts
 export type EquationPluginOptions = {
     katex?: KatexRenderer;
-    cdn?: string | false;
 };
 ```
 

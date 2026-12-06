@@ -184,9 +184,17 @@ const aggregateTracked = (segs: readonly TrackedSeg[]): Suggestion[] => {
 	return out;
 };
 
-/** Intercept `splice` ops in `onBeforeCommit` when `suggesting` mode is active. */
-const rewriteSuggestingTx = (editor: Editor, tx: Tx): void => {
-	if (!tx.ops.some((o) => o.op === 'splice')) return;
+/** Intercept edits in `onBeforeCommit` when `suggesting` mode is active (vetoes non-tracked structural ops). */
+const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
+	const hasSplice = tx.ops.some((o) => o.op === 'splice');
+	const hasRemove = tx.ops.some((o) => o.op === 'remove');
+	for (const op of tx.ops) {
+		if (op.op === 'splice' || op.op === 'format' || op.op === 'remove') continue;
+		// Allow `merge` only when paired with a multi-block range-delete `splice`/`remove` (it will be dropped).
+		if (op.op === 'merge' && (hasSplice || hasRemove)) continue;
+		return false;
+	}
+	if (!hasSplice && !hasRemove) return;
 
 	const preSel = editor.selection;
 	const hasAnyInsert = tx.ops.some((o) => o.op === 'splice' && o.ins !== undefined);
@@ -197,7 +205,83 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): void => {
 
 	let firstPureDelete: { block: BlockId; offset: number; del: number } | null = null;
 
+	const markRangeDeleted = (blockId: BlockId, rangeStart: number, rangeEnd: number): number => {
+		const blk = tx.doc.block(blockId);
+		if (!blk || rangeEnd <= rangeStart) return 0;
+		let actualDeleted = 0;
+		let keptHere = 0;
+		let pos = 0;
+		for (const run of blk.runs) {
+			const len = 'atom' in run ? 1 : run.text.length;
+			const end = pos + len;
+			if (end > rangeStart && pos < rangeEnd) {
+				const segStart = Math.max(pos, rangeStart);
+				const segEnd = Math.min(end, rangeEnd);
+				const segLen = segEnd - segStart;
+
+				if ('atom' in run) {
+					rewritten.push({
+						op: 'splice',
+						block: blockId,
+						offset: segStart - actualDeleted,
+						del: segLen
+					});
+					actualDeleted += segLen;
+				} else {
+					const tr = run as TextRun;
+					const existingIns = tr.marks?.[SUGGESTION_INSERT_MARK];
+					if (typeof existingIns === 'string' && existingIns) {
+						// Deleting unaccepted inserted text removes it directly instead of double-marking.
+						rewritten.push({
+							op: 'splice',
+							block: blockId,
+							offset: segStart - actualDeleted,
+							del: segLen
+						});
+						actualDeleted += segLen;
+					} else {
+						const existingDel = tr.marks?.[SUGGESTION_DELETE_MARK];
+						const delId =
+							txSharedId ??
+							(hasAnyInsert
+								? ensureTxId()
+								: typeof existingDel === 'string' && existingDel
+									? existingDel
+									: ensureTxId());
+						rewritten.push({
+							op: 'format',
+							block: blockId,
+							offset: segStart - actualDeleted,
+							len: segLen,
+							marks: { [SUGGESTION_DELETE_MARK]: delId }
+						});
+						keptHere += segLen;
+					}
+				}
+			}
+			pos = end;
+			if (pos >= rangeEnd) break;
+		}
+		return keptHere;
+	};
+
+	const collectSubtree = (id: BlockId, out: Set<BlockId>) => {
+		if (out.has(id) || !tx.doc.block(id)) return;
+		out.add(id);
+		for (const cid of tx.doc.children(id)) collectSubtree(cid, out);
+	};
+
 	for (const op of tx.ops) {
+		if (op.op === 'merge') continue;
+		if (op.op === 'remove') {
+			const targets = new Set<BlockId>();
+			for (const id of op.ids) collectSubtree(id, targets);
+			for (const id of targets) {
+				const len = tx.doc.lengthOf(id);
+				if (len > 0) markRangeDeleted(id, 0, len);
+			}
+			continue;
+		}
 		if (op.op !== 'splice') {
 			rewritten.push(op);
 			continue;
@@ -205,75 +289,13 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): void => {
 
 		const prevShift = shiftByBlock.get(op.block) ?? 0;
 		const adjOffset = op.offset + prevShift;
-		let keptHere = 0;
 
 		if (op.del > 0) {
 			if (!firstPureDelete && op.ins === undefined) {
 				firstPureDelete = { block: op.block, offset: op.offset, del: op.del };
 			}
-			const blk = tx.doc.block(op.block);
-			const rangeStart = adjOffset;
-			const rangeEnd = adjOffset + op.del;
-			let actualDeleted = 0;
-
-			if (blk) {
-				let pos = 0;
-				for (const run of blk.runs) {
-					const len = 'atom' in run ? 1 : run.text.length;
-					const end = pos + len;
-					if (end > rangeStart && pos < rangeEnd) {
-						const segStart = Math.max(pos, rangeStart);
-						const segEnd = Math.min(end, rangeEnd);
-						const segLen = segEnd - segStart;
-
-						if ('atom' in run) {
-							rewritten.push({
-								op: 'splice',
-								block: op.block,
-								offset: segStart - actualDeleted,
-								del: segLen
-							});
-							actualDeleted += segLen;
-						} else {
-							const tr = run as TextRun;
-							const existingIns = tr.marks?.[SUGGESTION_INSERT_MARK];
-							if (typeof existingIns === 'string' && existingIns) {
-								// Deleting unaccepted inserted text removes it directly instead of double-marking.
-								rewritten.push({
-									op: 'splice',
-									block: op.block,
-									offset: segStart - actualDeleted,
-									del: segLen
-								});
-								actualDeleted += segLen;
-							} else {
-								const existingDel = tr.marks?.[SUGGESTION_DELETE_MARK];
-								const delId =
-									txSharedId ??
-									(hasAnyInsert
-										? ensureTxId()
-										: typeof existingDel === 'string' && existingDel
-											? existingDel
-											: ensureTxId());
-								rewritten.push({
-									op: 'format',
-									block: op.block,
-									offset: segStart - actualDeleted,
-									len: segLen,
-									marks: { [SUGGESTION_DELETE_MARK]: delId }
-								});
-								keptHere += segLen;
-							}
-						}
-					}
-					pos = end;
-					if (pos >= rangeEnd) break;
-				}
-			}
-
-			if (keptHere > 0) {
-				shiftByBlock.set(op.block, prevShift + keptHere);
-			}
+			const keptHere = markRangeDeleted(op.block, adjOffset, adjOffset + op.del);
+			if (keptHere > 0) shiftByBlock.set(op.block, prevShift + keptHere);
 		}
 
 		if (op.ins !== undefined) {
@@ -307,6 +329,7 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): void => {
 		}
 	}
 
+	if (!rewritten.length) return false;
 	tx.ops.splice(0, tx.ops.length, ...rewritten);
 
 	if (shiftByBlock.size > 0 && tx.selection?.kind === 'range') {
@@ -366,7 +389,7 @@ export const suggestionsPlugin = (): Plugin => (editor) => {
 		marks: SUGGESTION_MARKS,
 		onBeforeCommit: (tx) => {
 			if (!bridge.suggesting || tx.origin === SUGGESTION_ORIGIN) return;
-			rewriteSuggestingTx(editor, tx);
+			return rewriteSuggestingTx(editor, tx);
 		}
 	};
 };

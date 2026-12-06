@@ -440,7 +440,7 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 					host.append(iconEl, doc.createTextNode(' '));
 				}
 				const titleEl =
-					href && /^(https?:|\/|#)/i.test(href)
+					href && /^(?:https?:|\/(?!\/)|#)/i.test(href)
 						? doc.createElement('a')
 						: doc.createElement('span');
 				titleEl.className = 'title';

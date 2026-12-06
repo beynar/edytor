@@ -1,7 +1,23 @@
 import { blocksInRange, caret, isCollapsed, orderedRange } from '../core/selection.js';
 import type { AtomSpec, BlockId, DocView, Editor, Marks, Point, Tx } from '../core/types.js';
 
-const isHiddenInToggle = (doc: DocView, id: BlockId): boolean => {
+/** Outdent `id` inside `tx`: moves following siblings under `id` (preserving document order), then lifts `id` after its parent. */
+export const outdentInTx = (editor: Editor, tx: Tx, id: BlockId): boolean => {
+	const parent = tx.doc.parentOf(id);
+	if (parent === null) return false;
+	const parentPos = tx.doc.positionOf(parent);
+	if (!parentPos || !editor.canPlace([id], parentPos.parent)) return false;
+	const siblings = tx.doc.children(parent);
+	const idx = siblings.indexOf(id);
+	const following = idx >= 0 ? siblings.slice(idx + 1) : [];
+	if (following.length && editor.canPlace(following, id)) {
+		tx.move(following, id, tx.doc.children(id).length);
+	}
+	tx.move([id], parentPos.parent, parentPos.index + 1);
+	return true;
+};
+
+export const isHiddenInToggle = (doc: DocView, id: BlockId): boolean => {
 	let cur = doc.parentOf(id);
 	while (cur !== null) {
 		const b = doc.block(cur);
@@ -9,6 +25,24 @@ const isHiddenInToggle = (doc: DocView, id: BlockId): boolean => {
 		cur = doc.parentOf(cur);
 	}
 	return false;
+};
+
+export const skipNonStops = (
+	editor: Editor,
+	ord: readonly BlockId[],
+	from: number,
+	dir: -1 | 1,
+	doc: DocView = editor.doc
+): number => {
+	let i = from;
+	while (
+		i >= 0 &&
+		i < ord.length &&
+		(editor.roleOf(doc.block(ord[i]!)?.type ?? '')?.container || isHiddenInToggle(doc, ord[i]!))
+	) {
+		i += dir;
+	}
+	return i;
 };
 
 const isStructuralContainer = (editor: Editor, doc: DocView, id: BlockId | null): boolean => {
@@ -86,7 +120,7 @@ const enclosingTopShell = (editor: Editor, doc: DocView, id: BlockId): BlockId |
 	return top;
 };
 
-const isDescendantOf = (doc: DocView, id: BlockId, ancestor: BlockId): boolean => {
+export const isDescendantOf = (doc: DocView, id: BlockId, ancestor: BlockId): boolean => {
 	let cur = doc.parentOf(id);
 	while (cur !== null) {
 		if (cur === ancestor) return true;
@@ -167,7 +201,11 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 	for (const id of spanned.slice(1, -1)) {
 		if (removedSet.has(id)) continue;
 		if (ancestorsOfFirst.has(id)) continue;
-		if (ancestorsOfLast.has(id) && !removeTrailingShell) continue;
+		if (ancestorsOfLast.has(id) && !removeTrailingShell) {
+			const len = doc.lengthOf(id);
+			if (len > 0) tx.splice(id, 0, len);
+			continue;
+		}
 		if (removeTrailingShell && trailingShell && isDescendantOf(doc, id, trailingShell)) continue;
 
 		if (editor) {
@@ -242,6 +280,17 @@ export const ensureCaretInTx = (editor: Editor, tx: Tx, pt: Point | null): Point
 	return { block: id!, offset: 0 };
 };
 
+export const NON_INHERIT_MARK = /^(?:suggestion|comment(?::|$))/;
+const inheritableMarks = (marks?: Marks): Marks => {
+	const out: Marks = {};
+	if (marks) {
+		for (const [k, v] of Object.entries(marks)) {
+			if (v && !NON_INHERIT_MARK.test(k)) out[k] = v;
+		}
+	}
+	return out;
+};
+
 /** Insert plain text at the current selection (replacing any expanded range), respecting pending/active marks. */
 export const insertText = (editor: Editor, text: string, marks?: Marks): boolean => {
 	if (!text) return false;
@@ -250,7 +299,7 @@ export const insertText = (editor: Editor, text: string, marks?: Marks): boolean
 		const rawMarks =
 			marks ??
 			(sel?.kind === 'range'
-				? (sel.marks ?? tx.doc.marksAt(orderedRange(tx.doc, sel)!.start))
+				? (sel.marks ?? inheritableMarks(tx.doc.marksAt(orderedRange(tx.doc, sel)!.start)))
 				: {});
 		const activeMarks =
 			!marks && text === '\n' && (rawMarks.code || rawMarks.link)
@@ -281,7 +330,7 @@ export const toggleMark = (editor: Editor, name: string, value: unknown = true):
 	const r = orderedRange(editor.doc, sel);
 	if (!r) return false;
 	if (isCollapsed(sel)) {
-		const cur = sel.marks ?? editor.doc.marksAt(r.start);
+		const cur = sel.marks ?? inheritableMarks(editor.doc.marksAt(r.start));
 		const next = { ...cur };
 		if (next[name] === value || (value === true && next[name])) delete next[name];
 		else next[name] = value;
@@ -318,7 +367,7 @@ export const setMark = (editor: Editor, name: string, value: unknown): boolean =
 	const r = orderedRange(editor.doc, sel);
 	if (!r) return false;
 	if (isCollapsed(sel)) {
-		const cur = { ...(sel.marks ?? editor.doc.marksAt(r.start)) };
+		const cur = { ...(sel.marks ?? inheritableMarks(editor.doc.marksAt(r.start))) };
 		if (value === null || value === undefined || value === false) delete cur[name];
 		else cur[name] = value;
 		editor.setSelection(caret(r.start.block, r.start.offset, cur));
@@ -384,13 +433,13 @@ export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 			(CONTINUING_LIST_TYPES.has(blk.type) || blk.type === 'quote' || blk.type === 'callout')
 		) {
 			const parent = tx.doc.parentOf(at.block);
-			if (parent && !isStructuralContainer(editor, tx.doc, parent)) {
-				const parentPos = tx.doc.positionOf(parent);
-				if (parentPos) {
-					tx.move([at.block], parentPos.parent, parentPos.index + 1);
-					tx.select(caret(at.block, 0));
-					return true;
-				}
+			if (
+				parent &&
+				!isStructuralContainer(editor, tx.doc, parent) &&
+				outdentInTx(editor, tx, at.block)
+			) {
+				tx.select(caret(at.block, 0));
+				return true;
 			}
 			tx.patch(at.block, {
 				type: editor.defaultBlockType,
@@ -435,63 +484,69 @@ export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 	});
 };
 
-/** Previous grapheme boundary in UTF-16 string. */
-const prevGrapheme = (str: string, offset: number): number => {
-	if (offset <= 0) return 0;
-	if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
-		const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const graphemeSeg =
+	typeof Intl !== 'undefined' && 'Segmenter' in Intl
+		? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+		: null;
+
+export const stepGrapheme = (str: string, offset: number, dir: -1 | 1): number => {
+	if (dir < 0 ? offset <= 0 : offset >= str.length) return dir < 0 ? 0 : str.length;
+	if (str.charCodeAt(dir < 0 ? offset - 1 : offset) === 0xfffc) return offset + dir;
+	if (graphemeSeg) {
 		let prev = 0;
-		for (const { index } of seg.segment(str)) {
-			if (index >= offset) break;
+		for (const { index, segment } of graphemeSeg.segment(str)) {
+			if (index >= offset) return dir < 0 ? prev : index + segment.length;
 			prev = index;
 		}
-		return prev;
+		return dir < 0 ? prev : str.length;
 	}
-	const code = str.charCodeAt(offset - 1);
-	return offset >= 2 && code >= 0xdc00 && code <= 0xdfff ? offset - 2 : offset - 1;
+	const c = str.charCodeAt(dir < 0 ? offset - 1 : offset);
+	return dir < 0
+		? offset >= 2 && c >= 0xdc00 && c <= 0xdfff
+			? offset - 2
+			: offset - 1
+		: offset + 1 < str.length && c >= 0xd800 && c <= 0xdbff
+			? offset + 2
+			: offset + 1;
 };
 
-/** Next grapheme boundary in UTF-16 string. */
-const nextGrapheme = (str: string, offset: number): number => {
-	if (offset >= str.length) return str.length;
-	if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
-		const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-		for (const { index, segment } of seg.segment(str)) {
-			if (index >= offset) return index + segment.length;
-		}
-		return str.length;
+export const stepWord = (str: string, offset: number, dir: -1 | 1): number => {
+	if (dir < 0) {
+		if (offset <= 0) return 0;
+		const before = str.slice(0, offset).replace(/\s+$/, '');
+		if (!before) return 0;
+		if (before.endsWith('\uFFFC')) return before.length - 1;
+		const m = before.match(/(?:[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_\uFFFC]+)$/u);
+		return m ? before.length - m[0].length : stepGrapheme(str, offset, -1);
 	}
-	const code = str.charCodeAt(offset);
-	return offset + 1 < str.length && code >= 0xd800 && code <= 0xdbff ? offset + 2 : offset + 1;
+	if (offset >= str.length) return str.length;
+	const after = str.slice(offset);
+	const ws = after.match(/^\s*/)?.[0].length ?? 0;
+	const rest = after.slice(ws);
+	if (!rest) return str.length;
+	if (rest.startsWith('\uFFFC')) return offset + ws + 1;
+	const m = rest.match(/^(?:[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_\uFFFC]+)/u);
+	return m ? offset + ws + m[0].length : stepGrapheme(str, offset, 1);
 };
+
+const deleteExpanded = (editor: Editor): boolean =>
+	!!editor.transact((tx) => {
+		const at = deleteSelectionInTx(editor, tx);
+		if (at) tx.select(caret(at.block, at.offset));
+		return true;
+	});
 
 /** Delete backward (Backspace): deletes range/blocks, 1 grapheme/atom, or merges into previous block. */
 export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): boolean => {
 	const sel = editor.selection;
 	if (!sel) return false;
-	if (sel.kind === 'blocks' || !isCollapsed(sel)) {
-		return !!editor.transact((tx) => {
-			const at = deleteSelectionInTx(editor, tx);
-			if (at) tx.select(caret(at.block, at.offset));
-			return true;
-		});
-	}
+	if (sel.kind === 'blocks' || !isCollapsed(sel)) return deleteExpanded(editor);
 	const p = sel.anchor;
 	if (p.offset > 0) {
 		return !!editor.transact((tx) => {
 			const text = tx.doc.textOf(p.block);
-			let from = prevGrapheme(text, p.offset);
-			if (unit === 'word') {
-				const slice = text.slice(0, p.offset).replace(/\s+$/, '');
-				if (!slice) {
-					from = 0;
-				} else if (slice.endsWith('\uFFFC')) {
-					from = slice.length - 1;
-				} else {
-					const m = slice.match(/(?:[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_\uFFFC]+)$/u);
-					from = m ? slice.length - m[0].length : prevGrapheme(text, p.offset);
-				}
-			}
+			const from =
+				unit === 'word' ? stepWord(text, p.offset, -1) : stepGrapheme(text, p.offset, -1);
 			tx.splice(p.block, from, p.offset - from);
 			tx.select(caret(p.block, from));
 			return true;
@@ -522,14 +577,11 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 		if (
 			parent &&
 			!isStructuralContainer(editor, tx.doc, parent) &&
-			blk.type !== editor.defaultBlockType
+			blk.type !== editor.defaultBlockType &&
+			outdentInTx(editor, tx, p.block)
 		) {
-			const parentPos = tx.doc.positionOf(parent);
-			if (parentPos) {
-				tx.move([p.block], parentPos.parent, parentPos.index + 1);
-				tx.select(caret(p.block, 0));
-				return true;
-			}
+			tx.select(caret(p.block, 0));
+			return true;
 		}
 
 		if (blk.type !== editor.defaultBlockType) {
@@ -547,14 +599,7 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 
 		// Find previous visible non-container block in document order
 		const ord = tx.doc.order();
-		let prevIdx = tx.doc.indexOf(p.block) - 1;
-		while (
-			prevIdx >= 0 &&
-			(editor.roleOf(tx.doc.block(ord[prevIdx]!)?.type ?? '')?.container ||
-				isHiddenInToggle(tx.doc, ord[prevIdx]!))
-		) {
-			prevIdx--;
-		}
+		const prevIdx = skipNonStops(editor, ord, tx.doc.indexOf(p.block) - 1, -1, tx.doc);
 		if (prevIdx < 0) return false;
 		const prevId = ord[prevIdx]!;
 		const prevBlk = tx.doc.block(prevId);
@@ -586,32 +631,13 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 export const deleteForward = (editor: Editor, unit: 'char' | 'word' = 'char'): boolean => {
 	const sel = editor.selection;
 	if (!sel) return false;
-	if (sel.kind === 'blocks' || !isCollapsed(sel)) {
-		return !!editor.transact((tx) => {
-			const at = deleteSelectionInTx(editor, tx);
-			if (at) tx.select(caret(at.block, at.offset));
-			return true;
-		});
-	}
+	if (sel.kind === 'blocks' || !isCollapsed(sel)) return deleteExpanded(editor);
 	const p = sel.anchor;
 	const len = editor.doc.lengthOf(p.block);
 	if (p.offset < len) {
 		return !!editor.transact((tx) => {
 			const text = tx.doc.textOf(p.block);
-			let to = nextGrapheme(text, p.offset);
-			if (unit === 'word') {
-				const tail = text.slice(p.offset);
-				const ws = tail.match(/^\s*/)?.[0].length ?? 0;
-				const rest = tail.slice(ws);
-				if (!rest) {
-					to = text.length;
-				} else if (rest.startsWith('\uFFFC')) {
-					to = p.offset + ws + 1;
-				} else {
-					const m = rest.match(/^(?:[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_\uFFFC]+)/u);
-					to = m ? p.offset + ws + m[0].length : nextGrapheme(text, p.offset);
-				}
-			}
+			const to = unit === 'word' ? stepWord(text, p.offset, 1) : stepGrapheme(text, p.offset, 1);
 			tx.splice(p.block, p.offset, to - p.offset);
 			tx.select(caret(p.block, p.offset));
 			return true;
@@ -629,14 +655,7 @@ export const deleteForward = (editor: Editor, unit: 'char' | 'word' = 'char'): b
 		}
 
 		const ord = tx.doc.order();
-		let nextIdx = tx.doc.indexOf(p.block) + 1;
-		while (
-			nextIdx < ord.length &&
-			(editor.roleOf(tx.doc.block(ord[nextIdx]!)?.type ?? '')?.container ||
-				isHiddenInToggle(tx.doc, ord[nextIdx]!))
-		) {
-			nextIdx++;
-		}
+		const nextIdx = skipNonStops(editor, ord, tx.doc.indexOf(p.block) + 1, 1, tx.doc);
 		if (nextIdx <= 0 || nextIdx >= ord.length) return false;
 		const nextId = ord[nextIdx]!;
 		const nextBlk = tx.doc.block(nextId);

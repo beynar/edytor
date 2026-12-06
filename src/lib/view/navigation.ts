@@ -1,4 +1,11 @@
 import {
+	isDescendantOf,
+	isHiddenInToggle,
+	skipNonStops,
+	stepGrapheme,
+	stepWord
+} from '../commands/text.js';
+import {
 	blocksSelection,
 	caret,
 	isCollapsed,
@@ -11,72 +18,11 @@ import { BLOCK_ATTR } from './domSelection.js';
 const hasExitMark = (a: Marks, b: Marks): boolean =>
 	Object.entries(a).some(([k, v]) => v && b[k] !== v);
 
-const seg =
-	typeof Intl !== 'undefined' && 'Segmenter' in Intl
-		? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-		: null;
-
-const stepGrapheme = (str: string, offset: number, dir: -1 | 1): number => {
-	if (dir < 0) {
-		if (offset <= 0) return 0;
-		if (str.charCodeAt(offset - 1) === 0xfffc) return offset - 1;
-		if (seg) {
-			let prev = 0;
-			for (const { index } of seg.segment(str)) {
-				if (index >= offset) break;
-				prev = index;
-			}
-			return prev;
-		}
-		const c = str.charCodeAt(offset - 1);
-		return offset >= 2 && c >= 0xdc00 && c <= 0xdfff ? offset - 2 : offset - 1;
-	}
-	if (offset >= str.length) return str.length;
-	if (str.charCodeAt(offset) === 0xfffc) return offset + 1;
-	if (seg) {
-		for (const { index, segment } of seg.segment(str)) {
-			if (index >= offset) return index + segment.length;
-		}
-		return str.length;
-	}
-	const c = str.charCodeAt(offset);
-	return offset + 1 < str.length && c >= 0xd800 && c <= 0xdbff ? offset + 2 : offset + 1;
-};
-
-const stepWord = (str: string, offset: number, dir: -1 | 1): number => {
-	if (dir < 0) {
-		if (offset <= 0) return 0;
-		const before = str.slice(0, offset).replace(/\s+$/, '');
-		if (!before) return 0;
-		if (before.endsWith('\uFFFC')) return before.length - 1;
-		const m = before.match(/(?:[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_\uFFFC]+)$/u);
-		return m ? before.length - m[0].length : stepGrapheme(str, offset, -1);
-	}
-	if (offset >= str.length) return str.length;
-	const after = str.slice(offset);
-	const ws = after.match(/^\s*/)?.[0].length ?? 0;
-	const rest = after.slice(ws);
-	if (!rest) return str.length;
-	if (rest.startsWith('\uFFFC')) return offset + ws + 1;
-	const m = rest.match(/^(?:[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_\uFFFC]+)/u);
-	return m ? offset + ws + m[0].length : stepGrapheme(str, offset, 1);
-};
-
 const isVoid = (editor: Editor, id: BlockId): boolean =>
 	!!editor.roleOf(editor.doc.block(id)?.type ?? '')?.void;
 
 const isContainer = (editor: Editor, id: BlockId): boolean =>
 	!!editor.roleOf(editor.doc.block(id)?.type ?? '')?.container;
-
-const isHiddenInToggle = (editor: Editor, id: BlockId): boolean => {
-	let cur = editor.doc.parentOf(id);
-	while (cur !== null) {
-		const b = editor.doc.block(cur);
-		if (b?.type === 'toggle' && !b.data.open) return true;
-		cur = editor.doc.parentOf(cur);
-	}
-	return false;
-};
 
 const isRtl = (el: HTMLElement | null): boolean => {
 	if (!el) return false;
@@ -94,26 +40,10 @@ const findEditable = (
 ): BlockId | null => {
 	for (let i = from; i >= 0 && i < ord.length; i += dir) {
 		const id = ord[i]!;
-		if (!isVoid(editor, id) && !isContainer(editor, id) && !isHiddenInToggle(editor, id)) return id;
+		if (!isVoid(editor, id) && !isContainer(editor, id) && !isHiddenInToggle(editor.doc, id))
+			return id;
 	}
 	return null;
-};
-
-const skipNonStops = (
-	editor: Editor,
-	ord: readonly BlockId[],
-	from: number,
-	dir: -1 | 1
-): number => {
-	let i = from;
-	while (
-		i >= 0 &&
-		i < ord.length &&
-		(isContainer(editor, ord[i]!) || isHiddenInToggle(editor, ord[i]!))
-	) {
-		i += dir;
-	}
-	return i;
 };
 
 const crossBlock = (
@@ -251,15 +181,6 @@ const enclosingColumn = (editor: Editor, id: BlockId): { col: BlockId; layout: B
 	return null;
 };
 
-const isDescendantOf = (editor: Editor, id: BlockId, ancestor: BlockId): boolean => {
-	let cur = editor.doc.parentOf(id);
-	while (cur !== null) {
-		if (cur === ancestor) return true;
-		cur = editor.doc.parentOf(cur);
-	}
-	return false;
-};
-
 const isOnVisualEdge = (
 	host: HTMLElement | undefined,
 	blockId: BlockId,
@@ -325,9 +246,7 @@ export const stepVertical = (
 	if (colCtx && onEdge) {
 		const nextInCol = skipNonStops(editor, ord, idx + dir, dir);
 		const staysInCol =
-			nextInCol >= 0 &&
-			nextInCol < ord.length &&
-			isDescendantOf(editor, ord[nextInCol]!, colCtx.col);
+			nextInCol >= 0 && nextInCol < ord.length && isDescendantOf(doc, ord[nextInCol]!, colCtx.col);
 		if (!staysInCol) {
 			// Skip past the entire `columns` layout in `dir`
 			let outIdx = idx + dir;
@@ -335,9 +254,9 @@ export const stepVertical = (
 				outIdx >= 0 &&
 				outIdx < ord.length &&
 				(ord[outIdx] === colCtx.layout ||
-					isDescendantOf(editor, ord[outIdx]!, colCtx.layout) ||
+					isDescendantOf(doc, ord[outIdx]!, colCtx.layout) ||
 					isContainer(editor, ord[outIdx]!) ||
-					isHiddenInToggle(editor, ord[outIdx]!))
+					isHiddenInToggle(doc, ord[outIdx]!))
 			) {
 				outIdx += dir;
 			}

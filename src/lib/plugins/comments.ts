@@ -1,6 +1,6 @@
 import { nextId } from '../core/local.js';
 import { blocksInRange, isCollapsed, orderedRange } from '../core/selection.js';
-import type { BlockId, Editor, Plugin, Selection, TextRun } from '../core/types.js';
+import type { BlockId, Editor, Plugin, Selection } from '../core/types.js';
 
 export const COMMENT_MARK = 'comment';
 
@@ -60,13 +60,27 @@ export type CommentsController = {
 
 const DEFAULT_USER: CommentAuthor = { id: 'anonymous', name: '' };
 
-/** Parse a `comment` mark value (single id or comma-separated ids) into unique thread IDs. */
+const COMMENT_PREFIX = `${COMMENT_MARK}:`;
+
+/** Parse a `comment` mark value (string id list) or a `Marks` record (`comment:<id>` keys) into unique thread IDs. */
 export const parseCommentIds = (value: unknown): string[] => {
-	if (typeof value !== 'string' || !value) return [];
 	const out: string[] = [];
-	for (const part of value.split(',')) {
-		const id = part.trim();
-		if (id && !out.includes(id)) out.push(id);
+	const push = (raw: string) => {
+		for (const part of raw.split(',')) {
+			const id = part.trim();
+			if (id && !out.includes(id)) out.push(id);
+		}
+	};
+	if (typeof value === 'string' && value) push(value);
+	else if (value && typeof value === 'object') {
+		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+			if (!v) continue;
+			if (k === COMMENT_MARK && typeof v === 'string') push(v);
+			else if (k.startsWith(COMMENT_PREFIX)) {
+				const id = typeof v === 'string' ? v : k.slice(COMMENT_PREFIX.length);
+				if (id && !out.includes(id)) out.push(id);
+			}
+		}
 	}
 	return out;
 };
@@ -76,8 +90,8 @@ const formatCommentIds = (ids: readonly string[]): string | null =>
 
 /**
  * Comments plugin: registers the `comment` mark rendering
- * `<mark class="v9-comment" data-comment-id="...">`, supporting single or
- * overlapping comma-separated thread IDs across both local and CRDT backends.
+ * `<mark class="v9-comment" data-comment-id="...">`, storing each thread under its own
+ * CRDT-safe mark key `comment:<id>` so concurrent overlapping comments never overwrite each other.
  */
 export const commentsPlugin = (): Plugin => () => ({
 	marks: {
@@ -141,32 +155,15 @@ export const createCommentsController = (
 		const threadId = threadOpts?.id ?? nextId('c');
 		const author = threadOpts?.author ?? defaultUser;
 
+		const markKey = `${COMMENT_PREFIX}${threadId}`;
 		const applied = editor.transact((tx) => {
 			let wrote = false;
 			for (const blockId of spanned) {
-				const blk = tx.doc.block(blockId);
-				if (!blk) continue;
 				const rangeFrom = blockId === r.start.block ? r.start.offset : 0;
 				const rangeTo = blockId === r.end.block ? r.end.offset : tx.doc.lengthOf(blockId);
 				if (rangeTo <= rangeFrom) continue;
-
-				let pos = 0;
-				for (const run of blk.runs) {
-					const len = 'atom' in run ? 1 : run.text.length;
-					const end = pos + len;
-					if (!('atom' in run) && end > rangeFrom && pos < rangeTo) {
-						const segStart = Math.max(pos, rangeFrom);
-						const segEnd = Math.min(end, rangeTo);
-						const ids = parseCommentIds((run as TextRun).marks?.[COMMENT_MARK]);
-						if (!ids.includes(threadId)) ids.push(threadId);
-						tx.format(blockId, segStart, segEnd - segStart, {
-							[COMMENT_MARK]: formatCommentIds(ids)
-						});
-						wrote = true;
-					}
-					pos = end;
-					if (pos >= rangeTo) break;
-				}
+				tx.format(blockId, rangeFrom, rangeTo - rangeFrom, { [markKey]: threadId });
+				wrote = true;
 			}
 			return wrote;
 		}, 'comments');
@@ -234,6 +231,7 @@ export const createCommentsController = (
 		const existing = store.get(threadId);
 		let clearedMark = false;
 
+		const markKey = `${COMMENT_PREFIX}${threadId}`;
 		if (!editor.readonly) {
 			editor.transact((tx) => {
 				for (const blockId of tx.doc.order()) {
@@ -243,11 +241,14 @@ export const createCommentsController = (
 					for (const run of blk.runs) {
 						const len = 'atom' in run ? 1 : run.text.length;
 						if (!('atom' in run)) {
-							const ids = parseCommentIds(run.marks?.[COMMENT_MARK]);
-							if (ids.includes(threadId)) {
-								const nextIds = ids.filter((id) => id !== threadId);
+							if (run.marks?.[markKey]) {
+								tx.format(blockId, pos, len, { [markKey]: null });
+								clearedMark = true;
+							}
+							const legacy = parseCommentIds(run.marks?.[COMMENT_MARK]);
+							if (legacy.includes(threadId)) {
 								tx.format(blockId, pos, len, {
-									[COMMENT_MARK]: formatCommentIds(nextIds)
+									[COMMENT_MARK]: formatCommentIds(legacy.filter((id) => id !== threadId))
 								});
 								clearedMark = true;
 							}

@@ -14,22 +14,24 @@ import type {
 	TextRun
 } from './types.js';
 
+export const UNTRACKED_ORIGIN =
+	/^(?:seed|history|remote|materialize|media-upload|find-reveal|comments)$/;
+
+export const pruneMoveIds = (
+	ids: readonly BlockId[],
+	parentOf: (id: BlockId) => BlockId | null
+): BlockId[] => {
+	const raw = [...new Set(ids)];
+	const set = new Set(raw);
+	return raw.filter((id) => {
+		for (let p = parentOf(id); p !== null; p = parentOf(p)) if (set.has(p)) return false;
+		return true;
+	});
+};
+
 let uid = 0;
 export const nextId = (prefix = 'b'): string =>
 	`${prefix}_${Date.now().toString(36)}_${(++uid).toString(36)}`;
-
-export const sameMarks = (a?: Marks, b?: Marks): boolean => {
-	if (a === b) return true;
-	const ka = a
-		? Object.keys(a).filter((k) => a[k] !== undefined && a[k] !== null && a[k] !== false)
-		: [];
-	const kb = b
-		? Object.keys(b).filter((k) => b[k] !== undefined && b[k] !== null && b[k] !== false)
-		: [];
-	if (ka.length !== kb.length) return false;
-	for (const k of ka) if (a![k] !== b![k]) return false;
-	return true;
-};
 
 export const cleanMarks = (m?: Marks): Marks | undefined => {
 	if (!m) return undefined;
@@ -39,6 +41,15 @@ export const cleanMarks = (m?: Marks): Marks | undefined => {
 		if (v !== undefined && v !== null && v !== false) (out ??= {})[k] = v;
 	}
 	return out;
+};
+
+export const sameMarks = (a?: Marks, b?: Marks): boolean => {
+	if (a === b) return true;
+	const ca = cleanMarks(a);
+	const cb = cleanMarks(b);
+	if (!ca || !cb) return ca === cb;
+	const ka = Object.keys(ca);
+	return ka.length === Object.keys(cb).length && ka.every((k) => ca[k] === cb[k]);
 };
 
 export const normalizeRuns = (runs: readonly ContentRun[]): ContentRun[] => {
@@ -63,6 +74,8 @@ export const normalizeRuns = (runs: readonly ContentRun[]): ContentRun[] => {
 };
 
 const runLen = (r: ContentRun): number => ('atom' in r ? 1 : r.text.length);
+const runsLen = (runs: readonly ContentRun[]): number => runs.reduce((n, r) => n + runLen(r), 0);
+const clamp = (n: number, max: number): number => (n < 0 ? 0 : n > max ? max : n);
 
 const sliceRuns = (runs: readonly ContentRun[], from: number, to: number): ContentRun[] => {
 	if (from >= to) return [];
@@ -90,9 +103,9 @@ const spliceRuns = (
 	del: number,
 	insert: readonly ContentRun[]
 ): ContentRun[] => {
-	const total = runs.reduce((n, r) => n + runLen(r), 0);
-	const at = Math.max(0, Math.min(offset, total));
-	const end = Math.max(at, Math.min(at + del, total));
+	const total = runsLen(runs);
+	const at = clamp(offset, total);
+	const end = Math.max(at, clamp(at + del, total));
 	return normalizeRuns([...sliceRuns(runs, 0, at), ...insert, ...sliceRuns(runs, end, total)]);
 };
 
@@ -103,9 +116,9 @@ const formatRuns = (
 	marks: Marks
 ): ContentRun[] => {
 	if (len <= 0) return [...runs];
-	const total = runs.reduce((n, r) => n + runLen(r), 0);
-	const a = Math.max(0, Math.min(offset, total));
-	const b = Math.max(a, Math.min(a + len, total));
+	const total = runsLen(runs);
+	const a = clamp(offset, total);
+	const b = Math.max(a, clamp(a + len, total));
 	const mid = sliceRuns(runs, a, b).map((r) => {
 		if ('atom' in r) return r;
 		const merged = cleanMarks({ ...r.marks, ...marks });
@@ -206,7 +219,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		id: n.id,
 		type: n.type,
 		parent: n.parent,
-		data: n.data,
+		data: { ...n.data },
 		runs: n.runs
 	});
 
@@ -234,10 +247,34 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		for (const c of n.children) collectSubtree(c, out);
 	};
 
-	const applySnapshot = (snap: Snapshot): ChangeReport => {
-		const dirty = new Set<BlockId>();
-		const orderChanged = new Set<BlockId | null>();
-		const removed = new Set<BlockId>();
+	const emit = (
+		origin: unknown,
+		dirty: ReadonlySet<BlockId>,
+		orderChanged: ReadonlySet<BlockId | null>,
+		removed: ReadonlySet<BlockId>,
+		dataChanged: boolean,
+		history?: boolean
+	): ChangeReport => {
+		const report: ChangeReport = {
+			version,
+			local: true,
+			...(history ? { history } : {}),
+			origin,
+			dirty,
+			orderChanged,
+			removed,
+			dataChanged
+		};
+		for (const fn of listeners) fn(report);
+		return report;
+	};
+
+	const applySnapshot = (
+		snap: Snapshot,
+		dirty: Set<BlockId>,
+		orderChanged: Set<BlockId | null>,
+		removed: Set<BlockId>
+	): boolean => {
 		let dataChanged = false;
 		if (snap.docData) {
 			docData = structuredClone(snap.docData);
@@ -261,7 +298,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		}
 		if (orderChanged.size || removed.size) orderCache = null;
 		version++;
-		return { version, local: true, origin: 'history', dirty, orderChanged, removed, dataChanged };
+		return dataChanged;
 	};
 
 	const commit = (ops: readonly Op[], origin: unknown = 'local'): ChangeReport | null => {
@@ -334,8 +371,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 						inserted.push(id);
 					}
 					const kids = [...kidsOf(op.parent)];
-					const at = Math.max(0, Math.min(op.index, kids.length));
-					kids.splice(at, 0, ...inserted);
+					kids.splice(clamp(op.index, kids.length), 0, ...inserted);
 					setKids(op.parent, kids);
 					break;
 				}
@@ -376,7 +412,10 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					break;
 				}
 				case 'move': {
-					const ids = op.ids.filter((id) => nodes.has(id));
+					const ids = pruneMoveIds(
+						op.ids.filter((id) => nodes.has(id)),
+						(id) => nodes.get(id)?.parent ?? null
+					);
 					if (!ids.length) break;
 					if (op.parent !== null && !nodes.has(op.parent)) break;
 					// Prevent moving a block into its own descendant
@@ -409,8 +448,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					}
 					touchKids(op.parent);
 					const nextKids = kidsOf(op.parent).filter((c) => !moving.has(c));
-					const clamped = Math.max(0, Math.min(destIndex, nextKids.length));
-					nextKids.splice(clamped, 0, ...ids);
+					nextKids.splice(clamp(destIndex, nextKids.length), 0, ...ids);
 					setKids(op.parent, nextKids);
 					break;
 				}
@@ -431,10 +469,12 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					touchNode(n.id);
 					if (op.type !== undefined) n.type = op.type;
 					if (op.data) {
+						const nextData = { ...n.data };
 						for (const [k, v] of Object.entries(op.data)) {
-							if (v === undefined) delete n.data[k];
-							else n.data[k] = structuredClone(v);
+							if (v === undefined) delete nextData[k];
+							else nextData[k] = structuredClone(v);
 						}
+						n.data = nextData;
 					}
 					dirty.add(n.id);
 					break;
@@ -444,8 +484,8 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					if (!n) break;
 					touchNode(n.id);
 					touchKids(n.parent);
-					const total = n.runs.reduce((acc, r) => acc + runLen(r), 0);
-					const at = Math.max(0, Math.min(op.offset, total));
+					const total = runsLen(n.runs);
+					const at = clamp(op.offset, total);
 					const head = sliceRuns(n.runs, 0, at);
 					const tail = sliceRuns(n.runs, at, total);
 					n.runs = head;
@@ -475,17 +515,23 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					touchNode(from.id);
 					touchKids(from.parent);
 					into.runs = normalizeRuns([...into.runs, ...from.runs]);
+					const oldSiblings = kidsOf(from.parent);
+					const fromIdx = oldSiblings.indexOf(from.id);
+					const rest = oldSiblings.filter((c) => c !== from.id);
 					if (from.children.length) {
 						touchKids(into.id);
 						for (const c of from.children) {
 							touchNode(c);
 							nodes.get(c)!.parent = into.id;
-							into.children.push(c);
 							dirty.add(c);
 						}
+						if (from.parent === into.id && fromIdx >= 0) {
+							rest.splice(fromIdx, 0, ...from.children);
+						} else {
+							into.children.push(...from.children);
+						}
 					}
-					const siblings = kidsOf(from.parent).filter((c) => c !== from.id);
-					setKids(from.parent, siblings);
+					setKids(from.parent, rest);
 					nodes.delete(from.id);
 					dirty.add(into.id);
 					removed.add(from.id);
@@ -512,7 +558,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			...(beforeData ? { docData: structuredClone(docData) } : {})
 		};
 
-		if (origin !== 'seed' && origin !== 'history') {
+		if (!UNTRACKED_ORIGIN.test(String(origin))) {
 			const now = Date.now();
 			const top = undoStack.at(-1);
 			if (
@@ -533,17 +579,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 
 		if (orderChanged.size || removed.size) orderCache = null;
 		version++;
-		const report: ChangeReport = {
-			version,
-			local: true,
-			origin,
-			dirty,
-			orderChanged,
-			removed,
-			dataChanged
-		};
-		for (const fn of listeners) fn(report);
-		return report;
+		return emit(origin, dirty, orderChanged, removed, dataChanged);
 	};
 
 	const seed = (doc: JsonDoc) => {
@@ -557,16 +593,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		sealed = true;
 		lastOrigin = undefined;
 		version++;
-		const report: ChangeReport = {
-			version,
-			local: true,
-			origin: 'seed',
-			dirty: new Set(nodes.keys()),
-			orderChanged: new Set([null, ...nodes.keys()]),
-			removed: new Set(),
-			dataChanged: true
-		};
-		for (const fn of listeners) fn(report);
+		emit('seed', new Set(nodes.keys()), new Set([null, ...nodes.keys()]), new Set(), true);
 	};
 
 	if (options.initial) seed(options.initial);
@@ -585,24 +612,10 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		let dataChanged = false;
 		const steps = dir === 0 ? [...entry.steps].reverse() : entry.steps;
 		for (const pair of steps) {
-			const r = applySnapshot(pair[dir]);
-			for (const id of r.dirty) dirty.add(id);
-			for (const id of r.orderChanged) orderChanged.add(id);
-			for (const id of r.removed) removed.add(id);
-			if (r.dataChanged) dataChanged = true;
+			if (applySnapshot(pair[dir], dirty, orderChanged, removed)) dataChanged = true;
 		}
 		to.push(entry);
-		const report: ChangeReport = {
-			version,
-			local: true,
-			origin: 'history',
-			dirty,
-			orderChanged,
-			removed,
-			dataChanged
-		};
-		for (const fn of listeners) fn(report);
-		return report;
+		return emit('history', dirty, orderChanged, removed, dataChanged, true);
 	};
 
 	const toSpec = (id: BlockId): BlockSpec => {
@@ -637,7 +650,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		},
 		lengthOf: (id) => {
 			const n = nodes.get(id);
-			return n ? n.runs.reduce((acc, r) => acc + runLen(r), 0) : 0;
+			return n ? runsLen(n.runs) : 0;
 		},
 		textOf: (id) => {
 			const n = nodes.get(id);

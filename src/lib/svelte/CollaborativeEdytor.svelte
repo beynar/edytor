@@ -48,23 +48,53 @@
 		presence?: PresenceHandle;
 	} = $props();
 
-	const backend = untrack(() => createCrdtBackend({ initial, defaultType: defaultBlockType }));
-	const sync = untrack(() => connectSync(backend, { room, url, offline, token, user }));
+	const roomKey = $derived(
+		`${room}\0${url ?? ''}\0${offline ? 1 : 0}\0${typeof token === 'string' ? token : ''}`
+	);
+
+	const makeSession = () => {
+		const backend = createCrdtBackend({ defaultType: defaultBlockType });
+		const sync = connectSync(backend, {
+			room,
+			url,
+			offline,
+			token,
+			user,
+			onSynced: () => {
+				if (initial && backend.order().length === 0) backend.seed(initial);
+			}
+		});
+		return { backend, sync };
+	};
+
+	let session = $state.raw(untrack(makeSession));
+	let lastKey = untrack(() => roomKey);
+
+	$effect(() => {
+		const k = roomKey;
+		if (k === lastKey) return;
+		lastKey = k;
+		const prev = untrack(() => session);
+		prev.sync.destroy();
+		prev.backend.destroy();
+		session = untrack(makeSession);
+	});
 
 	let wrapper = $state.raw<HTMLDivElement | undefined>(undefined);
 
 	const contentOf = (root: HTMLElement, id: BlockId): HTMLElement | undefined => {
 		const blockEl = root.querySelector(`[${BLOCK_ATTR}="${id.replace(/["\\]/g, '\\$&')}"]`);
-		if (!blockEl) return undefined;
-		for (const el of blockEl.querySelectorAll(`[${CONTENT_ATTR}]`)) {
-			if (el.closest(`[${BLOCK_ATTR}]`) === blockEl) return el as HTMLElement;
-		}
-		return undefined;
+		return blockEl
+			? ([...blockEl.querySelectorAll(`[${CONTENT_ATTR}]`)].find(
+					(el) => el.closest(`[${BLOCK_ATTR}]`) === blockEl
+				) as HTMLElement | undefined)
+			: undefined;
 	};
 
 	$effect(() => {
 		const ed = editor;
 		const host = wrapper;
+		const { sync } = session;
 		if (!ed) return;
 		const p = createPresence(
 			ed,
@@ -84,36 +114,35 @@
 
 	$effect(() => {
 		if (!user) return;
-		const prev = sync.awareness.getLocalState()?.user;
-		const prevColor =
-			typeof prev === 'object' &&
-			prev !== null &&
-			typeof (prev as Record<string, unknown>).color === 'string'
-				? ((prev as Record<string, unknown>).color as string)
-				: undefined;
-		const color = user.color ?? prevColor;
-		sync.awareness.setLocalStateField('user', { name: user.name, ...(color ? { color } : {}) });
+		const prev = session.sync.awareness.getLocalState()?.user as { color?: string } | undefined;
+		const color = user.color ?? (typeof prev?.color === 'string' ? prev.color : undefined);
+		session.sync.awareness.setLocalStateField('user', {
+			name: user.name,
+			...(color ? { color } : {})
+		});
 	});
 
 	onDestroy(() => {
-		sync.destroy();
-		backend.destroy();
+		session.sync.destroy();
+		session.backend.destroy();
 	});
 </script>
 
 <div style="position:relative" bind:this={wrapper}>
-	<Edytor
-		{backend}
-		{plugins}
-		{blocks}
-		{marks}
-		{keymap}
-		{defaultBlockType}
-		{placeholder}
-		{readonly}
-		aria-label={ariaLabel}
-		class={className}
-		{children}
-		bind:editor
-	/>
+	{#key session.backend}
+		<Edytor
+			backend={session.backend}
+			{plugins}
+			{blocks}
+			{marks}
+			{keymap}
+			{defaultBlockType}
+			{placeholder}
+			{readonly}
+			aria-label={ariaLabel}
+			class={className}
+			{children}
+			bind:editor
+		/>
+	{/key}
 </div>

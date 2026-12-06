@@ -56,7 +56,7 @@ export const readDomText = (contentEl: HTMLElement): string => {
 /** Resolve a DOM `(node, offset)` inside `host` to a single canonical `Point = { block, offset }`. */
 export const domToPoint = (host: HTMLElement, node: Node | null, offset: number): Point | null => {
 	if (!node || !host.contains(node)) return null;
-	const el = node.nodeType === 1 ? (node as HTMLElement) : node.parentElement;
+	const el = elOf(node);
 	const contentEl = el?.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null;
 	const blockEl = (contentEl ?? el)?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
 	const blockId = blockEl?.getAttribute(BLOCK_ATTR) as BlockId | null;
@@ -298,12 +298,8 @@ export const scrollCaretIntoView = (host: HTMLElement): void => {
 		r.setStart(dom.focusNode, dom.focusOffset);
 		r.collapse(true);
 		const first = r.getClientRects?.()[0];
-		rect = hasRect(first)
-			? first
-			: (() => {
-					const br = elOf(dom.focusNode)?.getBoundingClientRect?.();
-					return hasRect(br) ? br : undefined;
-				})();
+		const cand = hasRect(first) ? first : elOf(dom.focusNode)?.getBoundingClientRect?.();
+		rect = hasRect(cand) ? cand : undefined;
 	} catch {
 		return;
 	}

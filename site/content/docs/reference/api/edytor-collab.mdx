@@ -10,8 +10,8 @@ Every name `edytor/collab` exports, generated from the package's published type 
 ## connectSync
 
 Connect a v9 CRDT backend to WebSocket + IndexedDB + Awareness:
-passes auth `token` via `params`, loads IndexedDB before dialing WebSocket, disables BroadcastChannel
-alongside IndexedDB, and handles room re-seed close code `4410`.
+passes auth `token` via `params`, refreshes tokens on `4401 expired`, loads IndexedDB before dialing
+WebSocket, disables BroadcastChannel alongside IndexedDB, and signals room re-seed (`4410`) after clearing cache.
 
 ```ts
 declare const connectSync: (backend: CrdtBackend, options: SyncOptions) => SyncHandle;
@@ -114,9 +114,12 @@ export type RemotePeer = {
 ```ts
 export type SyncHandle = {
     readonly awareness: Awareness;
+    setToken(token?: string | (() => string | Promise<string>)): void;
     destroy(): void;
 };
 ```
+
+- `setToken`: Update the auth token (string or async getter) for subsequent reconnects without tearing down the session.
 
 ## SyncOptions
 
@@ -131,7 +134,14 @@ export type SyncOptions = {
         color?: string;
     };
     onSynced?: () => void;
+    onRefused?: (refusal: {
+        code: number;
+        reason: string;
+    }) => void;
+    onReseed?: () => void;
 };
 ```
 
 - `onSynced`: Called once after local persistence and (when `url` is given) the room have synced without refusal/failure.
+- `onRefused`: Called when the server refuses the connection (e.g.
+- `onReseed`: Called after a `4410` room re-seed has cleared local persistence so the caller can recreate the session.

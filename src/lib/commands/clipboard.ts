@@ -10,7 +10,7 @@ import type {
 	Marks,
 	Tx
 } from '../core/types.js';
-import { deleteSelectionInTx, ensureCaretInTx, NON_INHERIT_MARK, setMark } from './text.js';
+import { deleteSelectionInTx, ensureCaretInTx, inheritableMarks, setMark } from './text.js';
 
 export const EDYTOR_FRAGMENT_MIME = 'application/x-edytor-fragment';
 const SAFE_HREF_RE = /^(?:https?:|mailto:|\/(?!\/)|#)/i;
@@ -40,8 +40,8 @@ const emitUrlPaste = (editor: Editor, blockId: BlockId, url: string) => {
 	for (const fn of set) fn({ blockId, url });
 };
 
-const escapeHtml = (s: string): string =>
-	s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const ESC_HTML: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+const escapeHtml = (s: string): string => s.replace(/[&<>"]/g, (c) => ESC_HTML[c]!);
 
 const atomPlainText = (run: AtomRun): string => {
 	const d = run.data ?? {};
@@ -117,13 +117,11 @@ const serializeBlockSlice = (
 								? m.color
 								: '';
 					if (fg) styles.push(`color:${escapeHtml(fg)}`);
-					if (typeof m.backgroundColor === 'string' && m.backgroundColor) {
+					if (typeof m.backgroundColor === 'string' && m.backgroundColor)
 						styles.push(`background-color:${escapeHtml(m.backgroundColor)}`);
-					}
 					if (styles.length) frag = `<span style="${styles.join(';')}">${frag}</span>`;
-					if (typeof m.link === 'string' && SAFE_HREF_RE.test(m.link)) {
+					if (typeof m.link === 'string' && SAFE_HREF_RE.test(m.link))
 						frag = `<a href="${escapeHtml(m.link)}">${frag}</a>`;
-					}
 				}
 				hStr += frag;
 			}
@@ -177,17 +175,12 @@ const cloneSpecWithFreshIds = (
 					const text =
 						typeof (r as { text?: unknown }).text === 'string' ? (r as { text: string }).text : '';
 					const rawMarks = (r as { marks?: Marks }).marks;
-					const marks: Marks = {};
-					if (rawMarks && typeof rawMarks === 'object') {
-						for (const [k, v] of Object.entries(rawMarks)) {
-							if (
-								k === 'link'
-									? typeof v === 'string' && SAFE_HREF_RE.test(v)
-									: v && !NON_INHERIT_MARK.test(k)
-							) {
-								marks[k] = v;
-							}
-						}
+					const marks = rawMarks && typeof rawMarks === 'object' ? inheritableMarks(rawMarks) : {};
+					if (
+						marks.link !== undefined &&
+						(typeof marks.link !== 'string' || !SAFE_HREF_RE.test(marks.link))
+					) {
+						delete marks.link;
 					}
 					return Object.keys(marks).length ? { text, marks } : { text };
 				})
@@ -432,18 +425,13 @@ const parseInlineMarkdown = (text: string): ContentRun[] => {
 
 const parseMarkdownToBlocks = (plain: string, defaultType: string): BlockSpec[] | null => {
 	const lines = plain.replace(/\r\n?/g, '\n').split('\n');
-	// Only treat as Markdown if at least one block-level or inline-level syntax is present
-	const hasMd = lines.some((l) =>
-		/^(#{1,3}\s|[-*]\s|\d+\.\s|>\s|\[[ xX]\]\s|---|```)|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|~~[^~]+~~|\[[^\]]+\]\(https?:\/\//.test(
-			l
-		)
-	);
-	if (!hasMd) return null;
 	const out: BlockSpec[] = [];
+	let matched = false;
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i]!;
 		const fence = line.match(/^```([a-zA-Z0-9_-]*)\s*$/);
 		if (fence) {
+			matched = true;
 			const codeLines: string[] = [];
 			i++;
 			while (i < lines.length && !/^```\s*$/.test(lines[i]!)) {
@@ -459,11 +447,16 @@ const parseMarkdownToBlocks = (plain: string, defaultType: string): BlockSpec[] 
 			continue;
 		}
 		if (/^---+\s*$/.test(line)) {
+			matched = true;
 			out.push({ type: 'divider' });
 			continue;
 		}
-		const mdLine = (t: string, body: string, data?: Record<string, unknown>) =>
-			out.push({ type: t, ...(data ? { data } : {}), runs: body ? parseInlineMarkdown(body) : [] });
+		const mdLine = (t: string, body: string, data?: Record<string, unknown>) => {
+			if (t !== defaultType) matched = true;
+			const runs = body ? parseInlineMarkdown(body) : [];
+			if (runs.some((r) => !('atom' in r) && r.marks)) matched = true;
+			out.push({ type: t, ...(data ? { data } : {}), runs });
+		};
 		let m: RegExpMatchArray | null;
 		if ((m = line.match(/^(#{1,3})\s+(.*)$/))) mdLine('heading', m[2]!, { level: m[1]!.length });
 		else if ((m = line.match(/^[-*]?\s*\[([ xX])\]\s+(.*)$/)))
@@ -473,7 +466,7 @@ const parseMarkdownToBlocks = (plain: string, defaultType: string): BlockSpec[] 
 		else if ((m = line.match(/^>\s+(.*)$/))) mdLine('quote', m[1]!);
 		else mdLine(defaultType, line);
 	}
-	return out;
+	return matched ? out : null;
 };
 
 /** Paste plain text, HTML, lossless Edytor fragments, URLs, or files from a DataTransfer. */
@@ -498,6 +491,8 @@ export const pasteDataTransfer = (
 				const parsedFrag = JSON.parse(rawFrag);
 				if (Array.isArray(parsedFrag) && parsedFrag.length > 0) {
 					return !!editor.transact((tx) => {
+						const preRange =
+							editor.selection?.kind === 'range' ? orderedRange(tx.doc, editor.selection) : null;
 						const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
 						const pos = tx.doc.positionOf(at.block);
 						const blk = tx.doc.block(at.block);
@@ -506,16 +501,31 @@ export const pasteDataTransfer = (
 						const specs = parsedFrag.map((s) =>
 							cloneSpecWithFreshIds(editor, s as BlockSpec, parentType)
 						);
-						const len = tx.doc.lengthOf(at.block);
+						const mergedEnd =
+							!!preRange &&
+							preRange.end.block !== at.block &&
+							tx.ops.some(
+								(o) => o.op === 'merge' && o.from === preRange.end.block && o.into === at.block
+							);
+						const trailingLen = !preRange
+							? 0
+							: preRange.end.block === at.block
+								? tx.doc.lengthOf(at.block) - preRange.end.offset
+								: mergedEnd
+									? tx.doc.lengthOf(preRange.end.block) - preRange.end.offset
+									: 0;
+						const willBeEmpty = preRange
+							? at.offset === 0 && trailingLen === 0
+							: tx.doc.lengthOf(at.block) === 0;
 						const isEmptyDefault =
 							blk?.type === editor.defaultBlockType &&
-							len === 0 &&
+							willBeEmpty &&
 							tx.doc.children(at.block).length === 0;
 						const role = editor.roleOf(blk?.type ?? '');
 						if (
 							!isEmptyDefault &&
 							at.offset > 0 &&
-							at.offset < len &&
+							trailingLen > 0 &&
 							!role?.void &&
 							!role?.island &&
 							!role?.container
@@ -588,31 +598,23 @@ export const pasteDataTransfer = (
 		}
 	}
 
-	const parsed = html ? parseHtmlToBlocks(html, editor.defaultBlockType) : [];
-	const activeBlk = sel?.kind === 'range' ? editor.doc.block(sel.anchor.block) : undefined;
-	const inCode = activeBlk?.type === 'code';
+	const defType = editor.defaultBlockType;
+	const parsed = html ? parseHtmlToBlocks(html, defType) : [];
+	const inCode = sel?.kind === 'range' && editor.doc.block(sel.anchor.block)?.type === 'code';
 	const mdParsed =
-		!parsed.length && !plainOnly && !inCode && plain
-			? parseMarkdownToBlocks(plain, editor.defaultBlockType)
-			: null;
-	const rawLines: BlockSpec[] =
-		parsed.length > 0
-			? parsed
-			: mdParsed && mdParsed.length > 0
-				? mdParsed
-				: plain
-					? plain
-							.replace(/\r\n?/g, '\n')
-							.split('\n')
-							.map((text) => ({
-								type: editor.defaultBlockType,
-								runs: text ? [{ text }] : []
-							}))
-					: [];
+		!parsed.length && !plainOnly && !inCode && plain ? parseMarkdownToBlocks(plain, defType) : null;
+	const rawLines: BlockSpec[] = parsed.length
+		? parsed
+		: mdParsed?.length
+			? mdParsed
+			: plain
+				? plain
+						.replace(/\r\n?/g, '\n')
+						.split('\n')
+						.map((text) => ({ type: defType, runs: text ? [{ text }] : [] }))
+				: [];
 	const lines: BlockSpec[] = rawLines.map((spec) =>
-		editor.blocks.has(spec.type)
-			? spec
-			: { ...spec, type: editor.defaultBlockType, data: undefined }
+		editor.blocks.has(spec.type) ? spec : { ...spec, type: defType, data: undefined }
 	);
 	if (!lines.length) return false;
 	const spliceRuns = (

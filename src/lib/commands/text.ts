@@ -1,5 +1,25 @@
 import { blocksInRange, caret, isCollapsed, orderedRange } from '../core/selection.js';
-import type { AtomSpec, BlockId, DocView, Editor, Marks, Point, Tx } from '../core/types.js';
+import type {
+	AtomSpec,
+	BlockId,
+	BlockRecord,
+	DocView,
+	Editor,
+	Marks,
+	Point,
+	Tx
+} from '../core/types.js';
+
+const findAncestor = (
+	doc: DocView,
+	id: BlockId,
+	pred: (id: BlockId, b: BlockRecord | undefined) => boolean
+): BlockId | null => {
+	for (let cur = doc.parentOf(id); cur !== null; cur = doc.parentOf(cur)) {
+		if (pred(cur, doc.block(cur))) return cur;
+	}
+	return null;
+};
 
 /** Outdent `id` inside `tx`: moves following siblings under `id` (preserving document order), then lifts `id` after its parent. */
 export const outdentInTx = (editor: Editor, tx: Tx, id: BlockId): boolean => {
@@ -17,15 +37,8 @@ export const outdentInTx = (editor: Editor, tx: Tx, id: BlockId): boolean => {
 	return true;
 };
 
-export const isHiddenInToggle = (doc: DocView, id: BlockId): boolean => {
-	let cur = doc.parentOf(id);
-	while (cur !== null) {
-		const b = doc.block(cur);
-		if (b?.type === 'toggle' && !b.data.open) return true;
-		cur = doc.parentOf(cur);
-	}
-	return false;
-};
+export const isHiddenInToggle = (doc: DocView, id: BlockId): boolean =>
+	findAncestor(doc, id, (_, b) => b?.type === 'toggle' && !b.data.open) !== null;
 
 export const skipNonStops = (
 	editor: Editor,
@@ -45,36 +58,18 @@ export const skipNonStops = (
 	return i;
 };
 
-const isStructuralContainer = (editor: Editor, doc: DocView, id: BlockId | null): boolean => {
-	if (!id) return false;
-	const b = doc.block(id);
-	return !!b && !!editor.roleOf(b.type)?.container;
-};
+const isStructuralContainer = (editor: Editor, doc: DocView, id: BlockId | null): boolean =>
+	!!id && !!editor.roleOf(doc.block(id)?.type ?? '')?.container;
 
-const enclosingStructuralContainer = (
-	editor: Editor,
-	doc: DocView,
-	id: BlockId
-): BlockId | null => {
-	let cur = doc.parentOf(id);
-	while (cur !== null) {
-		if (isStructuralContainer(editor, doc, cur)) return cur;
-		cur = doc.parentOf(cur);
-	}
-	return null;
-};
+const enclosingStructuralContainer = (editor: Editor, doc: DocView, id: BlockId): BlockId | null =>
+	findAncestor(doc, id, (cur) => isStructuralContainer(editor, doc, cur));
 
-const enclosingTableContainer = (editor: Editor, doc: DocView, id: BlockId): BlockId | null => {
-	let cur = doc.parentOf(id);
-	while (cur !== null) {
-		const b = doc.block(cur);
-		if (b && (b.type === 'table' || b.type === 'tableRow' || editor.roleOf(b.type)?.table)) {
-			return cur;
-		}
-		cur = doc.parentOf(cur);
-	}
-	return null;
-};
+const enclosingTableContainer = (editor: Editor, doc: DocView, id: BlockId): BlockId | null =>
+	findAncestor(
+		doc,
+		id,
+		(_, b) => !!b && (b.type === 'table' || b.type === 'tableRow' || !!editor.roleOf(b.type)?.table)
+	);
 
 /** Normalize any `columns` layout whose columns were emptied inside the current transaction (1 atomic undo step). */
 const normalizeColumnsInTx = (tx: Tx, layoutId: BlockId | null) => {
@@ -99,35 +94,21 @@ const normalizeColumnsInTx = (tx: Tx, layoutId: BlockId | null) => {
 	tx.patch(layoutId, { data: { count: nonEmptyCols.length } });
 };
 
-const enclosingColumnsLayout = (doc: DocView, id: BlockId): BlockId | null => {
-	let cur = doc.parentOf(id);
-	while (cur !== null) {
-		if (doc.block(cur)?.type === 'columns') return cur;
-		cur = doc.parentOf(cur);
-	}
-	return null;
-};
+const enclosingColumnsLayout = (doc: DocView, id: BlockId): BlockId | null =>
+	findAncestor(doc, id, (_, b) => b?.type === 'columns');
 
 const enclosingTopShell = (editor: Editor, doc: DocView, id: BlockId): BlockId | null => {
-	let cur = doc.parentOf(id);
 	let top: BlockId | null = null;
-	while (cur !== null) {
-		const b = doc.block(cur);
+	findAncestor(doc, id, (cur, b) => {
 		const role = b ? editor.roleOf(b.type) : undefined;
 		if (role?.table || role?.layout) top = cur;
-		cur = doc.parentOf(cur);
-	}
+		return false;
+	});
 	return top;
 };
 
-export const isDescendantOf = (doc: DocView, id: BlockId, ancestor: BlockId): boolean => {
-	let cur = doc.parentOf(id);
-	while (cur !== null) {
-		if (cur === ancestor) return true;
-		cur = doc.parentOf(cur);
-	}
-	return false;
-};
+export const isDescendantOf = (doc: DocView, id: BlockId, ancestor: BlockId): boolean =>
+	findAncestor(doc, id, (cur) => cur === ancestor) !== null;
 
 /** Delete an arbitrary single- or multi-block range inside a transaction, returning the landing point. */
 export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Editor): Point => {
@@ -281,7 +262,7 @@ export const ensureCaretInTx = (editor: Editor, tx: Tx, pt: Point | null): Point
 };
 
 export const NON_INHERIT_MARK = /^(?:suggestion|comment(?::|$))/;
-const inheritableMarks = (marks?: Marks): Marks => {
+export const inheritableMarks = (marks?: Marks): Marks => {
 	const out: Marks = {};
 	if (marks) {
 		for (const [k, v] of Object.entries(marks)) {
@@ -329,35 +310,21 @@ export const toggleMark = (editor: Editor, name: string, value: unknown = true):
 	if (sel?.kind !== 'range') return false;
 	const r = orderedRange(editor.doc, sel);
 	if (!r) return false;
+	let sample: Marks = {};
 	if (isCollapsed(sel)) {
-		const cur = sel.marks ?? inheritableMarks(editor.doc.marksAt(r.start));
-		const next = { ...cur };
-		if (next[name] === value || (value === true && next[name])) delete next[name];
-		else next[name] = value;
-		editor.setSelection(caret(r.start.block, r.start.offset, next));
-		return true;
-	}
-	return !!editor.transact((tx) => {
-		const spanned = blocksInRange(tx.doc, r.start, r.end);
-		let samplePt: Point | null = null;
-		for (const id of spanned) {
+		sample = sel.marks ?? inheritableMarks(editor.doc.marksAt(r.start));
+	} else {
+		for (const id of blocksInRange(editor.doc, r.start, r.end)) {
 			const from = id === r.start.block ? r.start.offset : 0;
-			const to = id === r.end.block ? r.end.offset : tx.doc.lengthOf(id);
+			const to = id === r.end.block ? r.end.offset : editor.doc.lengthOf(id);
 			if (to > from) {
-				samplePt = { block: id, offset: from + 1 };
+				sample = editor.doc.marksAt({ block: id, offset: from + 1 });
 				break;
 			}
 		}
-		const firstMarks = samplePt ? tx.doc.marksAt(samplePt) : {};
-		const clearing = firstMarks[name] === value || (value === true && Boolean(firstMarks[name]));
-		const patch: Marks = { [name]: clearing ? null : value };
-		for (const id of spanned) {
-			const from = id === r.start.block ? r.start.offset : 0;
-			const to = id === r.end.block ? r.end.offset : tx.doc.lengthOf(id);
-			if (to > from) tx.format(id, from, to - from, patch);
-		}
-		return true;
-	});
+	}
+	const clearing = sample[name] === value || (value === true && Boolean(sample[name]));
+	return setMark(editor, name, clearing ? null : value);
 };
 
 /** Explicitly set a mark value (or pass `null` to clear) across the selection. */

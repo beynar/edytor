@@ -75,7 +75,15 @@ export const normalizeRuns = (runs: readonly ContentRun[]): ContentRun[] => {
 
 const runLen = (r: ContentRun): number => ('atom' in r ? 1 : r.text.length);
 const runsLen = (runs: readonly ContentRun[]): number => runs.reduce((n, r) => n + runLen(r), 0);
+const runsText = (runs: readonly ContentRun[]): string =>
+	runs.map((r) => ('atom' in r ? '\uFFFC' : r.text)).join('');
 const clamp = (n: number, max: number): number => (n < 0 ? 0 : n > max ? max : n);
+const applyPatch = (target: Record<string, unknown>, patch: Record<string, unknown>) => {
+	for (const [k, v] of Object.entries(patch)) {
+		if (v === undefined) delete target[k];
+		else target[k] = structuredClone(v);
+	}
+};
 
 const sliceRuns = (runs: readonly ContentRun[], from: number, to: number): ContentRun[] => {
 	if (from >= to) return [];
@@ -456,10 +464,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					if (op.target === null) {
 						if (op.data) {
 							beforeData ??= structuredClone(docData);
-							for (const [k, v] of Object.entries(op.data)) {
-								if (v === undefined) delete docData[k];
-								else docData[k] = structuredClone(v);
-							}
+							applyPatch(docData, op.data);
 							dataChanged = true;
 						}
 						break;
@@ -470,10 +475,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					if (op.type !== undefined) n.type = op.type;
 					if (op.data) {
 						const nextData = { ...n.data };
-						for (const [k, v] of Object.entries(op.data)) {
-							if (v === undefined) delete nextData[k];
-							else nextData[k] = structuredClone(v);
-						}
+						applyPatch(nextData, op.data);
 						n.data = nextData;
 					}
 					dirty.add(n.id);
@@ -575,6 +577,27 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			}
 			if (origin !== 'columns-normalize') lastOrigin = origin;
 			redoStack.length = 0;
+		} else {
+			for (const snap of [...undoStack, ...redoStack].flatMap((e) => e.steps.flat())) {
+				for (const op of ops) {
+					if (op.op === 'patch' && op.target !== null && op.data) {
+						const sn = snap.nodes.get(op.target);
+						if (sn) applyPatch(sn.data, op.data);
+					} else if (op.op === 'format' && op.len > 0) {
+						const sn = snap.nodes.get(op.block);
+						const cur = nodes.get(op.block);
+						if (sn && cur) {
+							const seg = runsText(cur.runs).slice(op.offset, op.offset + op.len);
+							if (
+								seg.length === op.len &&
+								runsText(sn.runs).slice(op.offset, op.offset + op.len) === seg
+							) {
+								sn.runs = formatRuns(sn.runs, op.offset, op.len, op.marks);
+							}
+						}
+					}
+				}
+			}
 		}
 
 		if (orderChanged.size || removed.size) orderCache = null;
@@ -654,7 +677,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		},
 		textOf: (id) => {
 			const n = nodes.get(id);
-			return n ? n.runs.map((r) => ('atom' in r ? '\uFFFC' : r.text)).join('') : '';
+			return n ? runsText(n.runs) : '';
 		},
 		marksAt: (p: Point): Marks => {
 			const n = nodes.get(p.block);

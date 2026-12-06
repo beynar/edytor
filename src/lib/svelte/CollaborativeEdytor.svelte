@@ -48,9 +48,8 @@
 		presence?: PresenceHandle;
 	} = $props();
 
-	const roomKey = $derived(
-		`${room}\0${url ?? ''}\0${offline ? 1 : 0}\0${typeof token === 'string' ? token : ''}`
-	);
+	let generation = $state(0);
+	const roomKey = $derived(`${room}\0${url ?? ''}\0${offline ? 1 : 0}\0${generation}`);
 
 	const makeSession = () => {
 		const backend = createCrdtBackend({ defaultType: defaultBlockType });
@@ -62,6 +61,9 @@
 			user,
 			onSynced: () => {
 				if (initial && backend.order().length === 0) backend.seed(initial);
+			},
+			onReseed: () => {
+				generation++;
 			}
 		});
 		return { backend, sync };
@@ -69,6 +71,7 @@
 
 	let session = $state.raw(untrack(makeSession));
 	let lastKey = untrack(() => roomKey);
+	let lastToken = untrack(() => token);
 
 	$effect(() => {
 		const k = roomKey;
@@ -78,6 +81,14 @@
 		prev.sync.destroy();
 		prev.backend.destroy();
 		session = untrack(makeSession);
+		lastToken = untrack(() => token);
+	});
+
+	$effect(() => {
+		const t = token;
+		if (t === lastToken) return;
+		lastToken = t;
+		untrack(() => session).sync.setToken(t);
 	});
 
 	let wrapper = $state.raw<HTMLDivElement | undefined>(undefined);

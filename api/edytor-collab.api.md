@@ -79,6 +79,7 @@ export type RemotePeer = {
 // crdt/v9/sync.d.ts
 export type SyncHandle = {
     readonly awareness: Awareness;
+    setToken(token?: string | (() => string | Promise<string>)): void;
     destroy(): void;
 };
 ```
@@ -97,6 +98,11 @@ export type SyncOptions = {
         color?: string;
     };
     onSynced?: () => void;
+    onRefused?: (refusal: {
+        code: number;
+        reason: string;
+    }) => void;
+    onReseed?: () => void;
 };
 ```
 

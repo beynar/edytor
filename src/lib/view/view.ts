@@ -3,10 +3,16 @@ import {
 	pasteDataTransfer,
 	serializeSelection
 } from '../commands/clipboard.js';
-import { deleteBackward, deleteForward, insertText, splitBlock } from '../commands/text.js';
+import {
+	deleteBackward,
+	deleteForward,
+	inheritableMarks,
+	insertText,
+	splitBlock
+} from '../commands/text.js';
 import { eventChord } from '../core/editor.js';
 import { caret, isCollapsed, orderedRange, rangeSelection, samePoint } from '../core/selection.js';
-import type { Anchor, BlockId, Editor, Selection } from '../core/types.js';
+import type { Anchor, BlockId, Editor, Marks, Selection } from '../core/types.js';
 
 const sameEndpoints = (a: Selection, b: Selection): boolean =>
 	a?.kind === 'range' &&
@@ -57,10 +63,11 @@ const isExternalTarget = (host: HTMLElement, target: EventTarget | null): boolea
 };
 
 /** Compute minimal prefix/suffix diff between two strings so DOM adoption preserves surrounding marks & atoms. */
-const minimalTextDiff = (before: string, after: string) => {
+const minimalTextDiff = (before: string, after: string, maxPrefix = before.length) => {
 	let prefix = 0;
 	const minLen = Math.min(before.length, after.length);
-	while (prefix < minLen && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix++;
+	const prefixCap = Math.min(minLen, maxPrefix);
+	while (prefix < prefixCap && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix++;
 	let suffix = 0;
 	const maxSuffix = minLen - prefix;
 	while (
@@ -112,6 +119,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	let compStartOffset = 0;
 	let compAnchor: Anchor | null = null;
 	let compStartText = '';
+	let compStartMarks: Marks | undefined;
 	let compRemoteDirty = false;
 	let syncDepth = 0;
 	let suppressSelectionChange = false;
@@ -123,6 +131,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		composing = false;
 		compBlock = compAnchor = null;
 		compStartText = '';
+		compStartMarks = undefined;
 		compRemoteDirty = false;
 		host.removeAttribute('data-edytor-composing');
 	};
@@ -220,10 +229,12 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				if (!editor.readonly && domText !== modelText) {
 					const diff = minimalTextDiff(modelText, domText);
 					if (!diff.ins.includes('\uFFFC')) {
-						const marks = editor.doc.marksAt({
-							block: id,
-							offset: diff.del > 0 ? diff.prefix + 1 : diff.prefix
-						});
+						const marks = inheritableMarks(
+							editor.doc.marksAt({
+								block: id,
+								offset: diff.del > 0 ? diff.prefix + 1 : diff.prefix
+							})
+						);
 						editor.transact((tx) => {
 							tx.splice(id, diff.prefix, diff.del, diff.ins || undefined, marks);
 							if (domSelBefore) tx.select(domSelBefore);
@@ -358,7 +369,10 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				run(() => deleteBackward(editor));
 			} else handled = false;
 		} else if (e.inputType === 'deleteByDrag') {
-			e.preventDefault();
+			run(() => {
+				if (editor.selection?.kind === 'range' && !isCollapsed(editor.selection))
+					deleteBackward(editor);
+			});
 		} else if (e.inputType === 'insertFromPaste' || e.inputType === 'insertFromDrop') {
 			if (e.dataTransfer) run(() => pasteDataTransfer(editor, e.dataTransfer!));
 			else handled = false;
@@ -395,26 +409,22 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		}
 
 		// Navigation & selection chords (active in both editable and readonly modes)
-		if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-			if (!e.metaKey && (!e.ctrlKey || !isMac)) {
-				const dir = e.key === 'ArrowLeft' ? -1 : 1;
-				const word = e.altKey || (!isMac && e.ctrlKey);
-				if (stepHorizontal(editor, host, dir, e.shiftKey, word)) {
-					e.preventDefault();
-					scrollCaretIntoView(host);
-					return;
-				}
-			}
-		}
-		if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-			if (!e.metaKey && !e.ctrlKey && !e.altKey) {
-				const dir = e.key === 'ArrowUp' ? -1 : 1;
-				if (stepVertical(editor, dir, e.shiftKey, host)) {
-					e.preventDefault();
-					scrollCaretIntoView(host);
-					return;
-				}
-			}
+		const navHandled =
+			(e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.metaKey && (!e.ctrlKey || !isMac)
+				? stepHorizontal(
+						editor,
+						host,
+						e.key === 'ArrowLeft' ? -1 : 1,
+						e.shiftKey,
+						e.altKey || (!isMac && e.ctrlKey)
+					)
+				: (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.metaKey && !e.ctrlKey && !e.altKey
+					? stepVertical(editor, e.key === 'ArrowUp' ? -1 : 1, e.shiftKey, host)
+					: false;
+		if (navHandled) {
+			e.preventDefault();
+			scrollCaretIntoView(host);
+			return;
 		}
 		if (
 			(chord === 'mod+a' && selectAll(editor)) ||
@@ -444,6 +454,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (editor.doc.order().length === 0) materializeIfEmpty();
 		else adoptDomSel();
 		const sel = editor.selection;
+		compStartMarks = sel?.kind === 'range' ? sel.marks : undefined;
 		if (sel?.kind === 'blocks' || (sel?.kind === 'range' && !isCollapsed(sel))) {
 			deleteBackward(editor);
 			materializeIfEmpty();
@@ -470,15 +481,18 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (isExternalTarget(host, e.target)) return;
 		if (!composing && !compBlock) return;
 		const origBlock = compBlock;
+		const origOffset = compStartOffset;
 		const startText = compStartText;
+		const startMarks = compStartMarks;
 		const remoteDirty = compRemoteDirty;
 		const domText =
 			origBlock && renderer.contentOf(origBlock)
 				? readDomText(renderer.contentOf(origBlock)!)
 				: null;
+		const domSel = readDomSelection(host);
 		const resolved = compAnchor ? editor.backend.resolveAnchor(compAnchor) : null;
 		const targetBlock = resolved?.block ?? origBlock;
-		const startOffset = resolved?.offset ?? compStartOffset;
+		const startOffset = resolved?.offset ?? origOffset;
 		endComp();
 		// Restore clean model DOM for both the original and resolved block (handles remote split/type change)
 		withSync(() => {
@@ -488,35 +502,35 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		});
 		if (!targetBlock || !editor.doc.block(targetBlock)) return;
 		const committed = e.data ?? '';
-		if (
-			committed &&
-			!editor.readonly &&
-			!remoteDirty &&
-			targetBlock === origBlock &&
-			domText !== null &&
-			domText !== startText
-		) {
-			// Rebuild from DOM vs pre-composition model text (handles Android GBoard word recomposition cleanly)
-			const diff = minimalTextDiff(startText, domText);
-			if (!diff.ins.includes('\uFFFC') && (diff.del > 0 || diff.ins.length > 0)) {
-				editor.backend.stopCapturing();
-				editor.transact((tx) => {
-					const marks = tx.doc.marksAt({ block: targetBlock, offset: diff.prefix });
-					tx.splice(targetBlock, diff.prefix, diff.del, diff.ins || undefined, marks);
-					tx.select(caret(targetBlock, diff.prefix + diff.ins.length));
-				});
-				editor.backend.stopCapturing();
-				scrollCaretIntoView(host);
-				syncDomSelection();
-				return;
-			}
-		}
-		editor.setSelection(caret(targetBlock, startOffset), false);
 		if (committed && !editor.readonly) {
+			const diff =
+				!remoteDirty && targetBlock === origBlock && domText !== null && domText !== startText
+					? minimalTextDiff(startText, domText, origOffset)
+					: null;
 			editor.backend.stopCapturing();
-			insertText(editor, committed);
+			if (diff && !diff.ins.includes('\uFFFC') && (diff.del > 0 || diff.ins.length > 0)) {
+				const fallbackOff = diff.prefix + diff.ins.length;
+				const caretOff =
+					domSel?.kind === 'range' &&
+					domSel.focus.block === targetBlock &&
+					domSel.focus.offset >= fallbackOff
+						? domSel.focus.offset
+						: fallbackOff;
+				editor.transact((tx) => {
+					const marks =
+						startMarks ??
+						inheritableMarks(tx.doc.marksAt({ block: targetBlock, offset: diff.prefix }));
+					tx.splice(targetBlock, diff.prefix, diff.del, diff.ins || undefined, marks);
+					tx.select(caret(targetBlock, caretOff));
+				});
+			} else {
+				editor.setSelection(caret(targetBlock, startOffset, startMarks), false);
+				insertText(editor, committed);
+			}
 			editor.backend.stopCapturing();
 			scrollCaretIntoView(host);
+		} else {
+			editor.setSelection(caret(targetBlock, startOffset, startMarks), false);
 		}
 		syncDomSelection();
 	};

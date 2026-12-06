@@ -25,7 +25,7 @@
 	import { mount, onDestroy, untrack, unmount } from 'svelte';
 	import { createEditor, type EditorOptions } from '../core/editor.js';
 	import type { DocBackend, JsonDoc, KeyHandler, Plugin } from '../core/types.js';
-	import { createView, type ViewHandle } from '../view/view.js';
+	import { createView } from '../view/view.js';
 	import BlockIsland from './BlockIsland.svelte';
 	import MarkIsland from './MarkIsland.svelte';
 
@@ -129,15 +129,9 @@
 		ed.readonly = readonly;
 	});
 
-	let view: ViewHandle | null = null;
 	const attach = (node: HTMLDivElement) => {
-		view = createView(ed, node);
-		return {
-			destroy: () => {
-				view?.destroy();
-				view = null;
-			}
-		};
+		const view = createView(ed, node);
+		return { destroy: () => view.destroy() };
 	};
 
 	onDestroy(() => {

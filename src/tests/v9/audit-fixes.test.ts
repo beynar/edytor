@@ -19,6 +19,7 @@ import {
 	unnestBlock
 } from '../../lib/core-entry.js';
 import { createCrdtBackend } from '../../lib/collab-entry.js';
+import { connectSync } from '../../lib/crdt/v9/sync.js';
 import {
 	commentsPlugin,
 	createCommentsController,
@@ -26,6 +27,7 @@ import {
 } from '../../lib/plugins/comments.js';
 import { columnsPlugin } from '../../lib/plugins/columns.js';
 import { equationPlugin } from '../../lib/plugins/equation.js';
+import { markdownShortcutsPlugin } from '../../lib/plugins/markdownShortcuts.js';
 import { insertUploadedFiles, mediaPlugin } from '../../lib/plugins/media.js';
 import { createSuggestionsController, suggestionsPlugin } from '../../lib/plugins/suggestions.js';
 import { createTocController } from '../../lib/plugins/toc.js';
@@ -426,5 +428,275 @@ describe('CRDT-specific audit fixes (C3, H4, M3, M11)', () => {
 		) as HTMLElement | null;
 		expect(caretEl).toBeTruthy();
 		expect(caretEl!.style.background).not.toContain('url(');
+	});
+});
+
+describe.each(backends)('Round-2 re-check fixes (%s backend)', (_label, makeBackend) => {
+	test('R2-1: IME commit preserves exact caret on repeated chars/GBoard and strips non-inheritable marks', () => {
+		const backend = makeBackend();
+		backend.seed({
+			children: [
+				{ id: 'p1', type: 'paragraph', runs: [{ text: 'ab' }] },
+				{ id: 'p2', type: 'paragraph', runs: [{ text: '하하' }] },
+				{ id: 'p3', type: 'paragraph', runs: [{ text: 'helo world' }] },
+				{ id: 'p4', type: 'paragraph', runs: [{ text: 'aaa' }] }
+			]
+		});
+		const ed = createEditor({
+			backend,
+			plugins: [richTextPlugin(), suggestionsPlugin(), commentsPlugin()]
+		});
+		const sug = createSuggestionsController(ed);
+		const com = createCommentsController(ed);
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(ed, host);
+		cleanups.push(() => {
+			view.destroy();
+			sug.destroy();
+			com.destroy();
+			ed.destroy();
+			host.remove();
+		});
+
+		const runIme = (
+			blockId: string,
+			startOff: number,
+			nextDomText: string,
+			committed: string,
+			domCaret?: number
+		) => {
+			ed.setSelection(caret(blockId, startOff));
+			host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+			const contentEl = view.renderer.contentOf(blockId)!;
+			const tn = contentEl.firstChild as Text;
+			tn.data = nextDomText;
+			if (domCaret !== undefined) {
+				const domSel = document.getSelection()!;
+				domSel.removeAllRanges();
+				const r = document.createRange();
+				r.setStart(tn, domCaret);
+				r.collapse(true);
+				domSel.addRange(r);
+			}
+			host.dispatchEvent(
+				new CompositionEvent('compositionend', { bubbles: true, data: committed })
+			);
+		};
+
+		// Case 1: "ab", caret at 1, compose "b" -> "abb", caret at 2 (not 3)
+		runIme('p1', 1, 'abb', 'b');
+		expect(ed.doc.textOf('p1')).toBe('abb');
+		expect(ed.selection).toMatchObject({ kind: 'range', focus: { block: 'p1', offset: 2 } });
+
+		// Case 2: "하하", caret at 0, compose "하" -> "하하하", caret at 1 (not 3)
+		runIme('p2', 0, '하하하', '하');
+		expect(ed.doc.textOf('p2')).toBe('하하하');
+		expect(ed.selection).toMatchObject({ kind: 'range', focus: { block: 'p2', offset: 1 } });
+
+		// Case 3: GBoard "helo world", caret at 4 -> "hello world" with DOM caret at 5 -> model caret at 5
+		runIme('p3', 4, 'hello world', 'hello', 5);
+		expect(ed.doc.textOf('p3')).toBe('hello world');
+		expect(ed.selection).toMatchObject({ kind: 'range', focus: { block: 'p3', offset: 5 } });
+
+		// Case 4: IME commit after suggestionDelete + comment does not inherit them
+		sug.suggesting = true;
+		ed.setSelection(rangeSelection(point('p4', 1), point('p4', 3)));
+		deleteBackward(ed);
+		sug.suggesting = false;
+		ed.setSelection(rangeSelection(point('p4', 0), point('p4', 3)));
+		com.addThread('note', { id: 'c1' });
+		ed.setSelection(caret('p4', 3));
+		host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+		const p4Content = view.renderer.contentOf('p4')!;
+		const lastTextNode = [...p4Content.querySelectorAll('*')]
+			.map((el) => el.firstChild)
+			.find((n) => n?.nodeType === 3 && n.textContent === 'aa') as Text;
+		lastTextNode.data = 'aaNEW';
+		host.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'NEW' }));
+		expect(ed.doc.textOf('p4')).toBe('aaaNEW');
+		expect(ed.doc.marksAt(point('p4', 6)).suggestionDelete).toBeUndefined();
+		expect(parseCommentIds(ed.doc.marksAt(point('p4', 6)))).toEqual([]);
+		sug.acceptAll();
+		expect(ed.doc.textOf('p4')).toBe('aNEW');
+	});
+
+	test('R2-2: markdown shortcuts do not drop space in suggesting mode', () => {
+		const backend = makeBackend();
+		backend.seed({ children: [{ id: 'p1', type: 'paragraph', runs: [] }] });
+		const ed = createEditor({
+			backend,
+			plugins: [richTextPlugin(), markdownShortcutsPlugin(), suggestionsPlugin()]
+		});
+		const sug = createSuggestionsController(ed, { suggesting: true });
+		cleanups.push(() => {
+			sug.destroy();
+			ed.destroy();
+		});
+		ed.setSelection(caret('p1', 0));
+		insertText(ed, '#');
+		insertText(ed, ' ');
+		insertText(ed, 'T');
+		expect(ed.doc.block('p1')?.type).toBe('paragraph');
+		expect(ed.doc.textOf('p1')).toBe('# T');
+	});
+
+	test('R2-3: fragment paste over selection reaching block end leaves no extra empty paragraph', () => {
+		const backend = makeBackend();
+		backend.seed({
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'hello world' }] }]
+		});
+		const ed = createEditor({ backend, plugins: [richTextPlugin()] });
+		cleanups.push(() => ed.destroy());
+
+		const frag = JSON.stringify([{ type: 'paragraph', runs: [{ text: 'X' }] }]);
+		const dt = {
+			files: [] as unknown as FileList,
+			getData: (mime: string) => (mime === EDYTOR_FRAGMENT_MIME ? frag : '')
+		} as unknown as DataTransfer;
+
+		ed.setSelection(rangeSelection(point('p1', 6), point('p1', 11)));
+		expect(pasteDataTransfer(ed, dt)).toBe(true);
+		expect(ed.doc.order().map((id) => ed.doc.textOf(id))).toEqual(['hello ', 'X']);
+	});
+
+	test('R2-4: undo + redo preserves untracked media-upload src and comments marks', async () => {
+		const backend = makeBackend();
+		backend.seed({ children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'hello world' }] }] });
+		let resolveUpload!: (url: string) => void;
+		const ed = createEditor({
+			backend,
+			plugins: [
+				richTextPlugin(),
+				mediaPlugin({
+					upload: () =>
+						new Promise<string>((r) => {
+							resolveUpload = r;
+						})
+				}),
+				commentsPlugin()
+			]
+		});
+		const com = createCommentsController(ed);
+		cleanups.push(() => {
+			com.destroy();
+			ed.destroy();
+		});
+
+		ed.setSelection(caret('p1', 5));
+		const file = new File(['x'], 'photo.png', { type: 'image/png' });
+		insertUploadedFiles(ed, [file]);
+		const imgId = ed.doc.order().find((id) => ed.doc.block(id)?.type === 'image')!;
+		resolveUpload('https://cdn.example/photo.png');
+		await new Promise((r) => setTimeout(r, 0));
+		expect(ed.doc.block(imgId)?.data.src).toBe('https://cdn.example/photo.png');
+
+		ed.undo();
+		expect(ed.doc.block(imgId)).toBeUndefined();
+		ed.redo();
+		expect(ed.doc.block(imgId)?.data.src).toBe('https://cdn.example/photo.png');
+
+		// Untracked comment survives undo/redo of a surrounding edit
+		ed.backend.stopCapturing();
+		ed.setSelection(caret('p1', 11));
+		insertText(ed, '!');
+		ed.setSelection(rangeSelection(point('p1', 0), point('p1', 5)));
+		com.addThread('comment', { id: 'c-keep' });
+		expect(parseCommentIds(ed.doc.marksAt(point('p1', 3)))).toEqual(['c-keep']);
+		ed.undo();
+		expect(parseCommentIds(ed.doc.marksAt(point('p1', 3)))).toEqual(['c-keep']);
+		ed.redo();
+		expect(parseCommentIds(ed.doc.marksAt(point('p1', 3)))).toEqual(['c-keep']);
+	});
+
+	test('R2-7: deleteByDrag deletes source range in model so drop moves instead of copying', () => {
+		const backend = makeBackend();
+		backend.seed({
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'hello world' }] }]
+		});
+		const ed = createEditor({ backend, plugins: [richTextPlugin()] });
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(ed, host);
+		cleanups.push(() => {
+			view.destroy();
+			ed.destroy();
+			host.remove();
+		});
+
+		ed.setSelection(rangeSelection(point('p1', 0), point('p1', 6)));
+		const ev = new InputEvent('beforeinput', {
+			bubbles: true,
+			cancelable: true,
+			inputType: 'deleteByDrag'
+		});
+		host.dispatchEvent(ev);
+		expect(ev.defaultPrevented).toBe(true);
+		expect(ed.doc.textOf('p1')).toBe('world');
+	});
+});
+
+describe('Sync token refresh & 4410 reseed (R2-5, R2-6)', () => {
+	test('connectSync refreshes async token on 4401, updates token via setToken, and signals onReseed on 4410', async () => {
+		const sockets: { url: string; close(): void; onclose: ((e: CloseEvent) => void) | null }[] = [];
+		const OrigWS = globalThis.WebSocket;
+		class FakeWS {
+			static OPEN = 1;
+			readyState = 0;
+			binaryType = 'arraybuffer';
+			onopen: (() => void) | null = null;
+			onmessage: ((e: MessageEvent) => void) | null = null;
+			onerror: ((e: Event) => void) | null = null;
+			onclose: ((e: CloseEvent) => void) | null = null;
+			constructor(public url: string) {
+				sockets.push(this);
+			}
+			send() {}
+			close() {}
+		}
+		globalThis.WebSocket = FakeWS as unknown as typeof WebSocket;
+		cleanups.push(() => {
+			globalThis.WebSocket = OrigWS;
+		});
+
+		let tokenNum = 0;
+		const refused: number[] = [];
+		let reseeded = 0;
+		const backend = createCrdtBackend();
+		const sync = connectSync(backend, {
+			room: 'room-r2',
+			url: 'wss://sync.example',
+			offline: false,
+			token: async () => `tok-${++tokenNum}`,
+			onRefused: (r) => refused.push(r.code),
+			onReseed: () => reseeded++
+		});
+		cleanups.push(() => {
+			sync.destroy();
+			backend.destroy();
+		});
+
+		await new Promise((r) => setTimeout(r, 10));
+		expect(sockets.length).toBe(1);
+		expect(sockets[0]!.url).toContain('token=tok-1');
+
+		// 4401 expired triggers token() refresh before redial
+		sockets[0]!.onclose?.({ code: 4401, reason: 'expired' } as CloseEvent);
+		await new Promise((r) => setTimeout(r, 260));
+		expect(sockets.length).toBeGreaterThanOrEqual(2);
+		expect(sockets.at(-1)!.url).toContain('token=tok-2');
+
+		// setToken updates params in place for subsequent reconnects without recreating sync
+		sync.setToken('tok-manual');
+		sockets.at(-1)!.onclose?.({ code: 1006, reason: 'drop' } as CloseEvent);
+		await new Promise((r) => setTimeout(r, 500));
+		expect(sockets.at(-1)!.url).toContain('token=tok-manual');
+
+		// 4410 reseed: first close with unsaved local doc attempts rebase redial; terminal 4410 invokes onRefused + onReseed
+		sockets.at(-1)!.onclose?.({ code: 4410, reason: 'reseeded' } as CloseEvent);
+		sockets.at(-1)!.onclose?.({ code: 4410, reason: 'reseeded' } as CloseEvent);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(refused).toContain(4410);
+		expect(reseeded).toBe(1);
 	});
 });

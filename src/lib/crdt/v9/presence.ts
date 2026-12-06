@@ -33,6 +33,7 @@ const PALETTE = [
 const colorFor = (clientId: number): string => PALETTE[Math.abs(clientId) % PALETTE.length]!;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 
 /**
  * Bind an editor's selection to Yjs Awareness using CRDT anchors so remote cursors
@@ -46,9 +47,8 @@ export const createPresence = (
 	const localId = awareness.clientID;
 	const existing = awareness.getLocalState()?.user;
 	const prevUser = isRecord(existing) ? existing : null;
-	const name = user?.name ?? (typeof prevUser?.name === 'string' ? prevUser.name : '');
-	const color =
-		user?.color ?? (typeof prevUser?.color === 'string' ? prevUser.color : colorFor(localId));
+	const name = user?.name ?? str(prevUser?.name) ?? '';
+	const color = user?.color ?? str(prevUser?.color) ?? colorFor(localId);
 	awareness.setLocalStateField('user', { name, color });
 
 	const listeners = new Set<(peers: RemotePeer[]) => void>();
@@ -70,16 +70,15 @@ export const createPresence = (
 		for (const [clientId, state] of awareness.getStates()) {
 			if (clientId === localId || !isRecord(state)) continue;
 			const u = isRecord(state.user) ? state.user : null;
-			const peerName = typeof u?.name === 'string' ? u.name : '';
-			const peerColor = typeof u?.color === 'string' ? u.color : colorFor(clientId);
-			let selection: { anchor: Point; focus: Point } | null = null;
 			const raw = isRecord(state.selection) ? state.selection : null;
-			if (raw && raw.a != null && raw.f != null) {
-				const anchor = editor.backend.resolveAnchor(raw.a);
-				const focus = editor.backend.resolveAnchor(raw.f);
-				if (anchor && focus) selection = { anchor, focus };
-			}
-			out.push({ clientId, name: peerName, color: peerColor, selection });
+			const anchor = raw?.a != null ? editor.backend.resolveAnchor(raw.a) : null;
+			const focus = raw?.f != null ? editor.backend.resolveAnchor(raw.f) : null;
+			out.push({
+				clientId,
+				name: str(u?.name) ?? '',
+				color: str(u?.color) ?? colorFor(clientId),
+				selection: anchor && focus ? { anchor, focus } : null
+			});
 		}
 		return out;
 	};

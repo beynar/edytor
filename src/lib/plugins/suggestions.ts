@@ -11,6 +11,7 @@ import type {
 	TextRun,
 	Tx
 } from '../core/types.js';
+import { suggestingEditors } from './suggestingState.js';
 
 export const SUGGESTION_INSERT_MARK = 'suggestionInsert';
 export const SUGGESTION_DELETE_MARK = 'suggestionDelete';
@@ -390,6 +391,9 @@ export const suggestionsPlugin = (): Plugin => (editor) => {
 		onBeforeCommit: (tx) => {
 			if (!bridge.suggesting || tx.origin === SUGGESTION_ORIGIN) return;
 			return rewriteSuggestingTx(editor, tx);
+		},
+		onDestroy: () => {
+			suggestingEditors.delete(editor);
 		}
 	};
 };
@@ -421,7 +425,12 @@ export const createSuggestionsController = (
 	}
 
 	const bridge = getBridge(editor);
-	if (opts.suggesting !== undefined) bridge.suggesting = opts.suggesting;
+	const setSuggesting = (value: boolean) => {
+		bridge.suggesting = value;
+		if (value) suggestingEditors.add(editor);
+		else suggestingEditors.delete(editor);
+	};
+	if (opts.suggesting !== undefined) setSuggesting(opts.suggesting);
 	if (opts.author !== undefined) bridge.author = opts.author;
 
 	const localMap = new Map<string, LocalEntry>();
@@ -675,7 +684,7 @@ export const createSuggestionsController = (
 		},
 		set suggesting(value: boolean) {
 			if (bridge.suggesting === value) return;
-			bridge.suggesting = value;
+			setSuggesting(value);
 			if (!value && editor.selection?.kind === 'range' && isCollapsed(editor.selection)) {
 				const p = editor.selection.anchor;
 				const curMarks = editor.selection.marks ?? editor.doc.marksAt(p);

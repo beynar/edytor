@@ -531,14 +531,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			}
 			return null;
 		},
-		onChange: (fn) => {
-			changeListeners.add(fn);
-			return () => changeListeners.delete(fn);
-		},
-		onBeforeRemote: (fn) => {
-			beforeRemoteListeners.add(fn);
-			return () => beforeRemoteListeners.delete(fn);
-		},
+		onChange: (fn) => (changeListeners.add(fn), () => changeListeners.delete(fn)),
+		onBeforeRemote: (fn) => (beforeRemoteListeners.add(fn), () => beforeRemoteListeners.delete(fn)),
 		encodeState: () => Y.encodeStateAsUpdate(ydoc),
 		applyUpdate: (update, origin) => Y.applyUpdate(ydoc, update, origin),
 		destroy: () => {

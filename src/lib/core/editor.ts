@@ -221,24 +221,16 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 	};
 
 	const insideIsland = (id: string): boolean => {
-		let cur = backend.parentOf(id);
-		while (cur !== null) {
-			const b = backend.block(cur);
-			if (b && roleOf(b.type)?.island) return true;
-			cur = backend.parentOf(cur);
+		for (let cur = backend.parentOf(id); cur !== null; cur = backend.parentOf(cur)) {
+			if (roleOf(backend.block(cur)?.type ?? '')?.island) return true;
 		}
 		return false;
 	};
 
 	const insideLayoutItem = (id: string): boolean => {
-		let cur: string | null = id;
-		while (cur !== null) {
+		for (let cur: string | null = id; cur !== null; cur = backend.parentOf(cur)) {
 			const p = backend.parentOf(cur);
-			if (p !== null) {
-				const pb = backend.block(p);
-				if (pb && roleOf(pb.type)?.layout) return true;
-			}
-			cur = p;
+			if (p !== null && roleOf(backend.block(p)?.type ?? '')?.layout) return true;
 		}
 		return false;
 	};
@@ -294,6 +286,17 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		return ids.every((id) => fitsIn(parent, backend.block(id)!.type));
 	};
 
+	const addListener =
+		<T>(set: Set<T>) =>
+		(fn: T) => {
+			set.add(fn);
+			return () => set.delete(fn);
+		};
+	const setDefs = <T>(map: Map<string, T>, src?: Record<string, T>, keep = false) => {
+		if (!src) return;
+		for (const [k, v] of Object.entries(src)) if (!keep || !map.has(k)) map.set(k, v);
+	};
+
 	const editor: Editor = {
 		doc: backend,
 		backend,
@@ -318,34 +321,16 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		},
 		setSelection,
 		transact,
-		undo: () => {
-			if (readonly) return false;
-			return backend.undo() !== null;
-		},
-		redo: () => {
-			if (readonly) return false;
-			return backend.redo() !== null;
-		},
-		onChange: (fn) => {
-			changeListeners.add(fn);
-			return () => changeListeners.delete(fn);
-		},
-		onSelection: (fn) => {
-			selListeners.add(fn);
-			return () => selListeners.delete(fn);
-		},
-		subscribe: (fn) => {
-			anyListeners.add(fn);
-			return () => anyListeners.delete(fn);
-		},
+		undo: () => !readonly && backend.undo() !== null,
+		redo: () => !readonly && backend.redo() !== null,
+		onChange: addListener(changeListeners),
+		onSelection: addListener(selListeners),
+		subscribe: addListener(anyListeners),
 		invalidate: (ids) => {
 			const payload = ids ? [...ids] : null;
 			for (const fn of invalidateListeners) fn(payload);
 		},
-		onInvalidate: (fn) => {
-			invalidateListeners.add(fn);
-			return () => invalidateListeners.delete(fn);
-		},
+		onInvalidate: addListener(invalidateListeners),
 		roleOf,
 		canPlace,
 		destroy: () => {
@@ -361,27 +346,22 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 	};
 
 	// User-provided definitions take precedence
-	if (options.blocks) for (const [k, v] of Object.entries(options.blocks)) blocks.set(k, v);
-	if (options.marks) for (const [k, v] of Object.entries(options.marks)) marks.set(k, v);
-	if (options.atoms) for (const [k, v] of Object.entries(options.atoms)) atoms.set(k, v);
+	setDefs(blocks, options.blocks);
+	setDefs(marks, options.marks);
+	setDefs(atoms, options.atoms);
 	registerKeymap(options.keymap);
 
 	// Initialize plugins
-	if (options.plugins) {
-		for (const plugin of options.plugins) {
-			const res = plugin(editor);
-			if (!res) continue;
-			if (res.blocks)
-				for (const [k, v] of Object.entries(res.blocks)) if (!blocks.has(k)) blocks.set(k, v);
-			if (res.marks)
-				for (const [k, v] of Object.entries(res.marks)) if (!marks.has(k)) marks.set(k, v);
-			if (res.atoms)
-				for (const [k, v] of Object.entries(res.atoms)) if (!atoms.has(k)) atoms.set(k, v);
-			registerKeymap(res.keymap);
-			if (res.onBeforeCommit) beforeCommitHooks.push(res.onBeforeCommit);
-			if (res.onChange) changeListeners.add(res.onChange);
-			if (res.onDestroy) destroyHooks.push(res.onDestroy);
-		}
+	for (const plugin of options.plugins ?? []) {
+		const res = plugin(editor);
+		if (!res) continue;
+		setDefs(blocks, res.blocks, true);
+		setDefs(marks, res.marks, true);
+		setDefs(atoms, res.atoms, true);
+		registerKeymap(res.keymap);
+		if (res.onBeforeCommit) beforeCommitHooks.push(res.onBeforeCommit);
+		if (res.onChange) changeListeners.add(res.onChange);
+		if (res.onDestroy) destroyHooks.push(res.onDestroy);
 	}
 
 	return editor;

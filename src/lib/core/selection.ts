@@ -2,24 +2,20 @@ import type { BlockId, DocView, Marks, Point, Selection } from './types.js';
 
 export const point = (block: BlockId, offset: number): Point => ({ block, offset });
 
-export const caret = (block: BlockId, offset: number, marks?: Marks): Selection =>
-	marks
-		? { kind: 'range', anchor: { block, offset }, focus: { block, offset }, marks }
-		: { kind: 'range', anchor: { block, offset }, focus: { block, offset } };
-
 export const rangeSelection = (anchor: Point, focus: Point, marks?: Marks): Selection =>
 	marks ? { kind: 'range', anchor, focus, marks } : { kind: 'range', anchor, focus };
+
+export const caret = (block: BlockId, offset: number, marks?: Marks): Selection =>
+	rangeSelection({ block, offset }, { block, offset }, marks);
 
 export const blocksSelection = (ids: readonly BlockId[]): Selection =>
 	ids.length ? { kind: 'blocks', ids } : null;
 
-export const isCollapsed = (sel: Selection): boolean =>
-	sel?.kind === 'range' &&
-	sel.anchor.block === sel.focus.block &&
-	sel.anchor.offset === sel.focus.offset;
-
 export const samePoint = (a: Point | null | undefined, b: Point | null | undefined): boolean =>
 	a === b || (!!a && !!b && a.block === b.block && a.offset === b.offset);
+
+export const isCollapsed = (sel: Selection): boolean =>
+	sel?.kind === 'range' && samePoint(sel.anchor, sel.focus);
 
 const sameOptMarks = (a?: Marks, b?: Marks): boolean => {
 	if (a === b) return true;

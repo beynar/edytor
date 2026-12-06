@@ -103,6 +103,12 @@ export const attachPointer = (
 	};
 
 	const focusHost = () => host.focus({ preventScroll: true });
+	const insertDefault = (parent: BlockId | null, index: number, origin?: string) =>
+		editor.transact((tx) => {
+			const [id] = tx.insert(parent, index, [{ type: editor.defaultBlockType }]);
+			if (id) tx.select(caret(id, 0));
+			return true;
+		}, origin);
 
 	const handleSpecial = (e: MouseEvent, allowShift: boolean): boolean => {
 		if (isInteractiveControl(host, e.target)) return false;
@@ -114,16 +120,9 @@ export const attachPointer = (
 			const parentId = emptyBody.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR);
 			if (parentId && !editor.readonly) {
 				e.preventDefault();
-				editor.transact((tx) => {
-					const existing = tx.doc.children(parentId);
-					if (existing.length > 0) {
-						tx.select(caret(existing[0]!, 0));
-						return true;
-					}
-					const [newId] = tx.insert(parentId, 0, [{ type: editor.defaultBlockType }]);
-					if (newId) tx.select(caret(newId, 0));
-					return true;
-				});
+				const existing = editor.doc.children(parentId);
+				if (existing.length > 0) editor.setSelection(caret(existing[0]!, 0));
+				else insertDefault(parentId, 0);
 				focusHost();
 				return true;
 			}
@@ -176,28 +175,16 @@ export const attachPointer = (
 			e.preventDefault();
 			const ord = editor.doc.order();
 			if (!ord.length) {
-				if (!editor.readonly) {
-					editor.transact((tx) => {
-						const [first] = tx.insert(null, 0, [{ type: editor.defaultBlockType }]);
-						if (first) tx.select(caret(first, 0));
-					}, 'materialize');
-				}
+				if (!editor.readonly) insertDefault(null, 0, 'materialize');
 			} else {
 				const topKids = editor.doc.children(null);
-				const lastTopId = topKids[topKids.length - 1];
-				const lastTopBlk = lastTopId ? editor.doc.block(lastTopId) : undefined;
+				const lastTopId = topKids.at(-1);
 				const lastTopIsDefault =
-					!!lastTopBlk &&
-					lastTopBlk.type === editor.defaultBlockType &&
-					editor.doc.children(lastTopId!).length === 0;
+					!!lastTopId &&
+					editor.doc.block(lastTopId)?.type === editor.defaultBlockType &&
+					editor.doc.children(lastTopId).length === 0;
 				if (!lastTopIsDefault && !editor.readonly && !e.shiftKey) {
-					// Trailing non-paragraph (table, columns, code, toggle, callout, void): append a trailing top-level paragraph.
-					editor.transact((tx) => {
-						const kids = tx.doc.children(null);
-						const [newId] = tx.insert(null, kids.length, [{ type: editor.defaultBlockType }]);
-						if (newId) tx.select(caret(newId, 0));
-						return true;
-					});
+					insertDefault(null, topKids.length);
 				} else {
 					const lastId = ord[ord.length - 1]!;
 					if (isVoid(lastId)) {

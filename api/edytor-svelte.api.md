@@ -115,6 +115,7 @@ export type BlockDef = {
     attrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
     blockAttrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
     decorateRuns?: (block: BlockRecord) => readonly ContentRun[];
+    placeholder?: string | ((block: BlockRecord) => string);
     hasCaption?: boolean;
     role?: BlockRole;
     defaultChild?: string;

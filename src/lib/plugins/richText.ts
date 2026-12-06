@@ -119,11 +119,17 @@ export const setHeadingLevel = (editor: Editor, id: BlockId, level: HeadingLevel
 	});
 };
 
-const PARAGRAPH_DEF: BlockDef = { tag: 'p', blockAttrs: colorAttrs, attrs: colorAttrs };
+const PARAGRAPH_DEF: BlockDef = {
+	tag: 'p',
+	placeholder: "Type '/' for commands…",
+	blockAttrs: colorAttrs,
+	attrs: colorAttrs
+};
 
 const TODO_DEF: BlockDef = {
 	tag: 'div',
 	class: 'v9-todo-text',
+	placeholder: 'To-do',
 	blockAttrs: (b) => ({
 		'data-checked': b.data?.checked ? 'true' : 'false',
 		...colorAttrs(b)
@@ -170,6 +176,7 @@ const TODO_DEF: BlockDef = {
 const TOGGLE_DEF: BlockDef = {
 	tag: 'div',
 	class: 'v9-toggle-summary',
+	placeholder: 'Toggle',
 	blockAttrs: (b) => ({
 		'data-open': b.data?.open ? 'true' : 'false',
 		...colorAttrs(b)
@@ -229,6 +236,7 @@ const TOGGLE_DEF: BlockDef = {
 const CALLOUT_DEF: BlockDef = {
 	tag: 'div',
 	class: 'v9-callout-content',
+	placeholder: 'Type something…',
 	blockAttrs: (b) => ({
 		'data-icon': typeof b.data?.icon === 'string' ? b.data.icon : DEFAULT_CALLOUT_ICON,
 		'data-tone': typeof b.data?.tone === 'string' && b.data.tone ? b.data.tone : null,
@@ -324,20 +332,28 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			paragraph: PARAGRAPH_DEF,
 			heading: {
 				tag: (b) => `h${clampHeadingLevel(b.data?.level)}`,
+				placeholder: (b) => `Heading ${clampHeadingLevel(b.data?.level)}`,
 				blockAttrs: colorAttrs,
 				attrs: (b) => ({
 					'data-level': String(clampHeadingLevel(b.data?.level)),
 					...colorAttrs(b)
 				})
 			},
-			quote: { tag: 'blockquote', blockAttrs: colorAttrs, attrs: colorAttrs },
+			quote: {
+				tag: 'blockquote',
+				placeholder: 'Empty quote',
+				blockAttrs: colorAttrs,
+				attrs: colorAttrs
+			},
 			bullet: {
 				tag: 'div',
+				placeholder: 'List',
 				blockAttrs: colorAttrs,
 				attrs: (b) => ({ 'data-list': 'bullet', ...colorAttrs(b) })
 			},
 			ordered: {
 				tag: 'div',
+				placeholder: 'List',
 				blockAttrs: colorAttrs,
 				attrs: (b) => ({ 'data-list': 'ordered', ...colorAttrs(b) })
 			},

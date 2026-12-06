@@ -26,7 +26,8 @@ type BlockView = {
 	tag: string;
 	el: HTMLElement;
 	contentEl: HTMLElement;
-	childrenEl: HTMLElement;
+	childrenEl: HTMLElement | null;
+	lazyChildren: boolean;
 	runSlots: RunSlot[];
 	hasAtoms: boolean;
 	island?: { update?: (block: BlockRecord) => void; destroy?: () => void };
@@ -241,6 +242,12 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		syncTrailingBr();
 	};
 
+	const makeChildrenEl = () => {
+		const d = doc.createElement('div');
+		d.setAttribute('data-edytor-children', '');
+		return d;
+	};
+
 	const buildBlockView = (block: BlockRecord): BlockView => {
 		const def: BlockDef | undefined = editor.blocks.get(block.type);
 		const tag = resolveTag(def, block);
@@ -260,26 +267,22 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		if (def?.class) contentEl.className = def.class;
 		if (def?.attrs) applyAttrs(contentEl, def.attrs(block));
 
-		const childrenEl = doc.createElement('div');
-		childrenEl.setAttribute('data-edytor-children', '');
-
+		const lazyChildren = !def?.mount && !def?.role?.container && !def?.role?.void;
+		const childrenEl = def?.mount || def?.role?.container ? makeChildrenEl() : null;
 		let island: BlockView['island'];
 		if (def?.mount) {
 			const res = def.mount(el, {
 				block,
 				editor,
 				contentSlot: contentEl,
-				childrenSlot: childrenEl
+				childrenSlot: childrenEl!
 			});
-			if (typeof res === 'function') island = { destroy: res };
-			else if (res) island = res;
+			island = typeof res === 'function' ? { destroy: res } : res || undefined;
 		} else if (def?.role?.container) {
-			el.appendChild(childrenEl);
-		} else if (def?.role?.void) {
-			el.contentEditable = 'false';
-			el.appendChild(contentEl);
+			el.appendChild(childrenEl!);
 		} else {
-			el.append(contentEl, childrenEl);
+			if (def?.role?.void) el.contentEditable = 'false';
+			el.appendChild(contentEl);
 		}
 
 		const bv: BlockView = {
@@ -289,6 +292,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			el,
 			contentEl,
 			childrenEl,
+			lazyChildren,
 			runSlots: [],
 			hasAtoms: false,
 			island
@@ -330,9 +334,24 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 	};
 
 	const syncChildren = (parent: BlockId | null) => {
-		const container = parent === null ? host : views.get(parent)?.childrenEl;
-		if (!container) return;
 		const kids = editor.doc.children(parent);
+		let container: HTMLElement | null;
+		if (parent === null) {
+			container = host;
+		} else {
+			const pbv = views.get(parent);
+			if (!pbv) return;
+			if (pbv.lazyChildren) {
+				if (!kids.length) {
+					pbv.childrenEl?.remove();
+					pbv.childrenEl = null;
+					return;
+				}
+				pbv.childrenEl ??= pbv.el.appendChild(makeChildrenEl());
+			}
+			container = pbv.childrenEl;
+			if (!container) return;
+		}
 
 		if (parent === null && kids.length === 0) {
 			for (const id of [...views.keys()]) destroyBlockView(id);
@@ -395,38 +414,19 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		lastReadonly = ro;
 	};
 
-	const placeholderForBlock = (block: BlockRecord): string | null => {
+	const placeholderForBlock = (block: BlockRecord, def: BlockDef | undefined): string | null => {
 		if (editor.readonly) return null;
-		switch (block.type) {
-			case 'paragraph':
-				return editor.placeholder || "Type '/' for commands…";
-			case 'heading':
-				return `Heading ${block.data?.level ?? 1}`;
-			case 'quote':
-				return 'Empty quote';
-			case 'todo':
-				return 'To-do';
-			case 'toggle':
-				return 'Toggle';
-			case 'callout':
-				return 'Type something…';
-			case 'bullet':
-			case 'ordered':
-				return 'List';
-			default:
-				return null;
-		}
+		if (block.type === editor.defaultBlockType && editor.placeholder) return editor.placeholder;
+		const p = def?.placeholder;
+		return typeof p === 'function' ? p(block) : (p ?? null);
 	};
 
 	const setBlockSelected = (id: BlockId, on: boolean) => {
 		const el = views.get(id)?.el;
 		if (!el) return;
-		if (on) {
-			el.setAttribute('data-edytor-selected', 'true');
-			el.setAttribute('aria-selected', 'true');
-		} else {
-			el.removeAttribute('data-edytor-selected');
-			el.removeAttribute('aria-selected');
+		for (const a of ['data-edytor-selected', 'aria-selected']) {
+			if (on) el.setAttribute(a, 'true');
+			else el.removeAttribute(a);
 		}
 	};
 
@@ -468,7 +468,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			!targetDef?.role?.void &&
 			!targetDef?.role?.container &&
 			editor.doc.lengthOf(collapsedBlock!) === 0
-				? placeholderForBlock(targetBlock)
+				? placeholderForBlock(targetBlock, targetDef)
 				: null;
 
 		if (prevPlaceholderBlock && (prevPlaceholderBlock !== collapsedBlock || !nextPh)) {
@@ -565,11 +565,12 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		syncSelectionDecorations();
 	};
 
-	const patch = (change: ChangeReport) => {
+	const patch = (change: ChangeReport, skipBlock?: BlockId | null) => {
 		syncReadonly();
 		for (const id of change.removed) destroyBlockView(id);
 		const parentsToSync = new Set<BlockId | null>(change.orderChanged);
 		for (const id of change.dirty) {
+			if (id === skipBlock) continue;
 			const block = editor.doc.block(id);
 			if (!block) continue;
 			const def = editor.blocks.get(block.type);

@@ -1161,7 +1161,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	};
 	const ensurePlacements = (): void => {
 		ensureOwners();
-		if (placementFull) return rebuildPlacements();
+		if (placementFull || (placementSeeds.size > 64 && placementSeeds.size >= placementsMap.size))
+			return rebuildPlacements();
 		if (!(placementSeeds.size + stateSeeds.size + ownerChanged.size)) return;
 		const moved = new Set<BlockId>();
 		const seeds = new Set(placementSeeds);

@@ -3,6 +3,7 @@ import { nextId } from '../core/local.js';
 import { blocksSelection } from '../core/selection.js';
 import { englishLabels } from '../labels.js';
 import type { BlockDef, BlockId, BlockRecord, BlockSpec, Editor, Plugin } from '../core/types.js';
+import { startDrag } from '../utils/dom.js';
 
 type MediaKind = 'image' | 'video' | 'audio' | 'file';
 type EditorUploaders = Partial<Record<MediaKind, MediaUploadFn>>;
@@ -530,48 +531,34 @@ export const imagePlugin =
 									if (e.button !== 0 || editor.readonly) return;
 									e.preventDefault();
 									e.stopPropagation();
-									const win = doc.defaultView ?? window;
 									const startX = e.clientX;
 									const startW =
 										img.getBoundingClientRect().width || normalizeWidth(b.data?.width) || 320;
 									const origStyle = img.style.width;
 									const maxW = figure.getBoundingClientRect().width || 800;
-									const curAlign = figure.getAttribute('data-align') || 'center';
-									const mult = curAlign === 'center' ? 2 : 1;
+									const mult = (figure.getAttribute('data-align') || 'center') === 'center' ? 2 : 1;
 									let latestW = Math.round(startW);
-									let cancelled = false;
 									figure.setAttribute('data-resizing', 'true');
-
-									const finish = (commit: boolean) => {
-										win.removeEventListener('pointermove', onMove, true);
-										win.removeEventListener('pointerup', onUp, true);
-										win.removeEventListener('keydown', onKey, true);
-										figure.removeAttribute('data-resizing');
-										if (commit && !cancelled && latestW !== Math.round(startW)) {
-											setImageWidth(editor, b.id, latestW);
-										} else {
-											img.style.width = origStyle;
+									const cancel = startDrag(
+										handle,
+										e,
+										(me) => {
+											const signed = side === 'right' ? me.clientX - startX : startX - me.clientX;
+											latestW = Math.round(
+												Math.max(MIN_IMAGE_WIDTH, Math.min(maxW, startW + signed * mult))
+											);
+											img.style.width = `${latestW}px`;
+										},
+										(commit) => {
+											figure.removeAttribute('data-resizing');
+											if (commit && !editor.readonly && latestW !== Math.round(startW)) {
+												setImageWidth(editor, b.id, latestW);
+											} else {
+												img.style.width = origStyle;
+											}
 										}
-									};
-									const onMove = (me: PointerEvent) => {
-										const dx = me.clientX - startX;
-										const signed = side === 'right' ? dx : -dx;
-										latestW = Math.round(
-											Math.max(MIN_IMAGE_WIDTH, Math.min(maxW, startW + signed * mult))
-										);
-										img.style.width = `${latestW}px`;
-									};
-									const onUp = () => finish(true);
-									const onKey = (ke: KeyboardEvent) => {
-										if (ke.key === 'Escape') {
-											ke.preventDefault();
-											cancelled = true;
-											finish(false);
-										}
-									};
-									win.addEventListener('pointermove', onMove, true);
-									win.addEventListener('pointerup', onUp, true);
-									win.addEventListener('keydown', onKey, true);
+									);
+									cleanups.push(cancel);
 								};
 								handle.addEventListener('pointerdown', onDown);
 								cleanups.push(() => handle.removeEventListener('pointerdown', onDown));

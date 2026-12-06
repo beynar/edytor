@@ -2,6 +2,7 @@ import { insertText } from '../commands/text.js';
 import { nextId } from '../core/local.js';
 import { caret, isCollapsed } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
+import { startDrag } from '../utils/dom.js';
 
 type CellSpec = BlockSpec & { readonly id: BlockId };
 type RowSpec = BlockSpec & { readonly id: BlockId; readonly children: readonly CellSpec[] };
@@ -291,7 +292,7 @@ export const tablePlugin = (): Plugin => () => ({
 
 				host.appendChild(scrollWrap);
 
-				let dragging = false;
+				let cancelDrag: (() => void) | null = null;
 				const handleCleanups: (() => void)[] = [];
 
 				const readColWidths = (
@@ -338,7 +339,7 @@ export const tablePlugin = (): Plugin => () => ({
 				};
 
 				const syncHandles = () => {
-					if (dragging) return;
+					if (cancelDrag) return;
 					for (const fn of handleCleanups.splice(0)) fn();
 					resizeLayer.replaceChildren();
 					const cur = ed.doc.block(block.id);
@@ -394,53 +395,38 @@ export const tablePlugin = (): Plugin => () => ({
 							const atFullWidth = origTotal >= containerW - 4 && origTotal <= containerW + 4;
 							let latest = [...startWidths];
 							let moved = false;
-							dragging = true;
 							band.setAttribute('data-dragging', 'true');
 
-							const toggle = (on: boolean) => {
-								const fn = on ? win.addEventListener : win.removeEventListener;
-								fn.call(win, 'pointermove', onMove as EventListener, true);
-								fn.call(win, 'pointerup', onUp as EventListener, true);
-								fn.call(win, 'keydown', onEsc as EventListener, true);
-							};
-							const finish = (commit: boolean) => {
-								toggle(false);
-								dragging = false;
-								band.removeAttribute('data-dragging');
-								if (commit && moved && !ed.readonly) {
-									setTableColumnWidths(ed, block.id, latest);
-								} else {
-									applyWidthsToDom(readColWidths(ed.doc.block(block.id) ?? cur, colCount));
-									syncHandles();
+							cancelDrag = startDrag(
+								band,
+								e,
+								(me) => {
+									const dx = me.clientX - startX;
+									const next = [...startWidths];
+									const nextW = Math.max(60, Math.round(startWidths[i]! + dx));
+									const actualDx = nextW - startWidths[i]!;
+									next[i] = nextW;
+									if (atFullWidth && i < startWidths.length - 1) {
+										next[i + 1] = Math.max(60, startWidths[i + 1]! - actualDx);
+									}
+									latest = next;
+									moved = true;
+									applyWidthsToDom(latest);
+									const ncr = cellEls[i]!.getBoundingClientRect();
+									const ngr = childrenSlot.getBoundingClientRect();
+									band.style.left = `${ncr.right - ngr.left}px`;
+								},
+								(commit) => {
+									cancelDrag = null;
+									band.removeAttribute('data-dragging');
+									if (commit && moved && !ed.readonly) {
+										setTableColumnWidths(ed, block.id, latest);
+									} else {
+										applyWidthsToDom(readColWidths(ed.doc.block(block.id) ?? cur, colCount));
+										syncHandles();
+									}
 								}
-							};
-
-							const onMove = (me: PointerEvent) => {
-								const dx = me.clientX - startX;
-								const next = [...startWidths];
-								const nextW = Math.max(60, Math.round(startWidths[i]! + dx));
-								const actualDx = nextW - startWidths[i]!;
-								next[i] = nextW;
-								// When table fills container and dragging an interior border, balance with neighbor column
-								if (atFullWidth && i < startWidths.length - 1) {
-									const nb = Math.max(60, startWidths[i + 1]! - actualDx);
-									next[i + 1] = nb;
-								}
-								latest = next;
-								moved = true;
-								applyWidthsToDom(latest);
-								const ncr = cellEls[i]!.getBoundingClientRect();
-								const ngr = childrenSlot.getBoundingClientRect();
-								band.style.left = `${ncr.right - ngr.left}px`;
-							};
-							const onUp = () => finish(true);
-							const onEsc = (ke: KeyboardEvent) => {
-								if (ke.key === 'Escape') {
-									ke.preventDefault();
-									finish(false);
-								}
-							};
-							toggle(true);
+							);
 						};
 
 						band.addEventListener('pointerdown', onDown);
@@ -466,8 +452,12 @@ export const tablePlugin = (): Plugin => () => ({
 				queueMicrotask(syncHandles);
 
 				return {
-					update: syncHandles,
+					update: () => {
+						if (ed.readonly) cancelDrag?.();
+						syncHandles();
+					},
 					destroy: () => {
+						cancelDrag?.();
 						for (const fn of handleCleanups.splice(0)) fn();
 						ro?.disconnect();
 						offChange();

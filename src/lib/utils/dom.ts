@@ -34,3 +34,53 @@ export const uaMatches = (yes: RegExp, no?: RegExp) => {
 	const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
 	return yes.test(ua) && (!no || !no.test(ua));
 };
+
+/** Shared pointer-drag session with capture, pointercancel/lostpointercapture, Escape cancel, and idempotent finish. */
+export const startDrag = (
+	el: HTMLElement,
+	e: PointerEvent,
+	onMove: (me: PointerEvent) => void,
+	onEnd: (commit: boolean) => void
+): (() => void) => {
+	const win = el.ownerDocument.defaultView;
+	if (!win) return () => {};
+	let done = false;
+	try {
+		el.setPointerCapture?.(e.pointerId);
+	} catch {
+		// Synthetic PointerEvent without an active pointer (e.g. jsdom)
+	}
+	const evs: [string, EventListener][] = [
+		['pointermove', (ev) => onMove(ev as PointerEvent)],
+		['pointerup', () => finish(true)],
+		['pointercancel', () => finish(false)],
+		[
+			'keydown',
+			(ev) => {
+				if ((ev as KeyboardEvent).key === 'Escape') {
+					ev.preventDefault();
+					finish(false);
+				}
+			}
+		]
+	];
+	const cancel = () => finish(false);
+	const toggle = (on: boolean) => {
+		const m = on ? 'addEventListener' : 'removeEventListener';
+		for (const [k, h] of evs) win[m](k, h, true);
+		el[m]('lostpointercapture', cancel);
+	};
+	const finish = (commit: boolean) => {
+		if (done) return;
+		done = true;
+		toggle(false);
+		try {
+			if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture?.(e.pointerId);
+		} catch {
+			// Ignore
+		}
+		onEnd(commit);
+	};
+	toggle(true);
+	return cancel;
+};

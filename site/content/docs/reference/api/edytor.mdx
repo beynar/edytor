@@ -173,6 +173,7 @@ export type BlockDef = {
     attrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
     blockAttrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
     decorateRuns?: (block: BlockRecord) => readonly ContentRun[];
+    placeholder?: string | ((block: BlockRecord) => string);
     hasCaption?: boolean;
     role?: BlockRole;
     defaultChild?: string;
@@ -190,6 +191,7 @@ export type BlockDef = {
 
 - `blockAttrs`: Attributes written onto the outer `[data-edytor-block]` wrapper element.
 - `decorateRuns`: Optional visual run decoration (e.g.
+- `placeholder`: Focused empty-block placeholder text (or callback deriving it from the block record).
 - `hasCaption`: Void block with an editable caption rendered into `contentSlot`.
 - `mount`: Optional framework island mount: receives host, block record, editor, and imperative content/children slots.
 
@@ -909,7 +911,7 @@ Synchronous, incremental imperative DOM renderer (0 KB Svelte):
 ```ts
 declare const createRenderer: (editor: Editor, host: HTMLElement) => {
     renderAll: () => void;
-    patch: (change: ChangeReport) => void;
+    patch: (change: ChangeReport, skipBlock?: BlockId | null) => void;
     reconcileBlock: (id: BlockId) => void;
     syncSelectionDecorations: () => void;
     syncReadonly: () => void;

@@ -203,6 +203,8 @@ export type BlockDef = {
 	blockAttrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
 	/** Optional visual run decoration (e.g. code syntax tokens) without mutating document runs. */
 	decorateRuns?: (block: BlockRecord) => readonly ContentRun[];
+	/** Focused empty-block placeholder text (or callback deriving it from the block record). */
+	placeholder?: string | ((block: BlockRecord) => string);
 	/** Void block with an editable caption rendered into `contentSlot`. */
 	hasCaption?: boolean;
 	role?: BlockRole;

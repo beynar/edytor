@@ -99,6 +99,23 @@ const findEditable = (
 	return null;
 };
 
+const skipNonStops = (
+	editor: Editor,
+	ord: readonly BlockId[],
+	from: number,
+	dir: -1 | 1
+): number => {
+	let i = from;
+	while (
+		i >= 0 &&
+		i < ord.length &&
+		(isContainer(editor, ord[i]!) || isHiddenInToggle(editor, ord[i]!))
+	) {
+		i += dir;
+	}
+	return i;
+};
+
 const crossBlock = (
 	editor: Editor,
 	ord: readonly BlockId[],
@@ -108,14 +125,7 @@ const crossBlock = (
 	anchor?: Point,
 	prevIds?: readonly BlockId[]
 ): boolean => {
-	let adjIdx = idx + dir;
-	while (
-		adjIdx >= 0 &&
-		adjIdx < ord.length &&
-		(isContainer(editor, ord[adjIdx]!) || isHiddenInToggle(editor, ord[adjIdx]!))
-	) {
-		adjIdx += dir;
-	}
+	const adjIdx = skipNonStops(editor, ord, idx + dir, dir);
 	if (adjIdx < 0 || adjIdx >= ord.length) return !!prevIds;
 	const adj = ord[adjIdx]!;
 	const { doc } = editor;
@@ -313,14 +323,7 @@ export const stepVertical = (
 	// leave the entire `columns` layout (instead of jumping sideways into the adjacent column).
 	const colCtx = enclosingColumn(editor, edge.block);
 	if (colCtx && onEdge) {
-		let nextInCol = idx + dir;
-		while (
-			nextInCol >= 0 &&
-			nextInCol < ord.length &&
-			(isContainer(editor, ord[nextInCol]!) || isHiddenInToggle(editor, ord[nextInCol]!))
-		) {
-			nextInCol += dir;
-		}
+		const nextInCol = skipNonStops(editor, ord, idx + dir, dir);
 		const staysInCol =
 			nextInCol >= 0 &&
 			nextInCol < ord.length &&
@@ -349,14 +352,7 @@ export const stepVertical = (
 	}
 
 	// Find next visible stop in `dir`
-	let adjIdx = idx + dir;
-	while (
-		adjIdx >= 0 &&
-		adjIdx < ord.length &&
-		(isContainer(editor, ord[adjIdx]!) || isHiddenInToggle(editor, ord[adjIdx]!))
-	) {
-		adjIdx += dir;
-	}
+	const adjIdx = skipNonStops(editor, ord, idx + dir, dir);
 
 	// ArrowDown at the document's last stop: if it is not a top-level default paragraph,
 	// create a trailing top-level paragraph (`nav.trailing.exit`).

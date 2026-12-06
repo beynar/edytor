@@ -1,6 +1,7 @@
 import { nextId } from '../core/local.js';
 import { caret } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
+import { startDrag } from '../utils/dom.js';
 
 const insertionPosition = (editor: Editor, tx: Tx): { parent: BlockId | null; index: number } => {
 	const sel = editor.selection;
@@ -252,58 +253,45 @@ export const columnsPlugin = (): Plugin => (editor) => ({
 							let moved = false;
 							sep.setAttribute('data-dragging', 'true');
 
-							const toggle = (on: boolean) => {
-								const fn = on ? win.addEventListener : win.removeEventListener;
-								fn.call(win, 'pointermove', onMove as EventListener, true);
-								fn.call(win, 'pointerup', onUp as EventListener, true);
-								fn.call(win, 'keydown', onEsc as EventListener, true);
-							};
-							const cleanup = (commit: boolean) => {
-								toggle(false);
-								sep.removeAttribute('data-dragging');
-								draggingCleanup = null;
-								if (commit && moved && !ed.readonly) {
-									setColumnWidths(ed, block.id, latest);
-								} else {
-									leftEl.style.flex = origLeftFlex;
-									rightEl.style.flex = origRightFlex;
+							draggingCleanup = startDrag(
+								sep,
+								e,
+								(me) => {
+									if (ed.readonly) {
+										draggingCleanup?.();
+										return;
+									}
+									const dx = me.clientX - startX;
+									const deltaWeight = (dx / totalPx) * totalSum;
+									const nextLeft = Math.max(
+										minW,
+										Math.min(pairSum - minW, startWeights[i]! + deltaWeight)
+									);
+									const nextRight = pairSum - nextLeft;
+									latest = [...startWeights];
+									latest[i] = nextLeft;
+									latest[i + 1] = nextRight;
+									moved = true;
+									leftEl.style.flex = `${nextLeft} 1 0`;
+									rightEl.style.flex = `${nextRight} 1 0`;
+									const nlr = leftEl.getBoundingClientRect();
+									const nrr = rightEl.getBoundingClientRect();
+									const nhr = host.getBoundingClientRect();
+									if (nlr.width > 0 && nrr.width > 0) {
+										sep.style.left = `${(nlr.right + nrr.left) / 2 - nhr.left}px`;
+									}
+								},
+								(commit) => {
+									draggingCleanup = null;
+									sep.removeAttribute('data-dragging');
+									if (commit && moved && !ed.readonly) {
+										setColumnWidths(ed, block.id, latest);
+									} else {
+										leftEl.style.flex = origLeftFlex;
+										rightEl.style.flex = origRightFlex;
+									}
 								}
-							};
-							draggingCleanup = () => cleanup(false);
-
-							const onMove = (me: PointerEvent) => {
-								if (ed.readonly) {
-									cleanup(false);
-									return;
-								}
-								const dx = me.clientX - startX;
-								const deltaWeight = (dx / totalPx) * totalSum;
-								const nextLeft = Math.max(
-									minW,
-									Math.min(pairSum - minW, startWeights[i]! + deltaWeight)
-								);
-								const nextRight = pairSum - nextLeft;
-								latest = [...startWeights];
-								latest[i] = nextLeft;
-								latest[i + 1] = nextRight;
-								moved = true;
-								leftEl.style.flex = `${nextLeft} 1 0`;
-								rightEl.style.flex = `${nextRight} 1 0`;
-								const nlr = leftEl.getBoundingClientRect();
-								const nrr = rightEl.getBoundingClientRect();
-								const nhr = host.getBoundingClientRect();
-								if (nlr.width > 0 && nrr.width > 0) {
-									sep.style.left = `${(nlr.right + nrr.left) / 2 - nhr.left}px`;
-								}
-							};
-							const onUp = () => cleanup(true);
-							const onEsc = (ke: KeyboardEvent) => {
-								if (ke.key === 'Escape') {
-									ke.preventDefault();
-									cleanup(false);
-								}
-							};
-							toggle(true);
+							);
 						};
 
 						sep.addEventListener('keydown', onKeyDown);

@@ -598,6 +598,7 @@
 	transition: opacity 120ms ease;
 	z-index: 3;
 	user-select: none;
+	touch-action: none;
 }
 .edytor-notion [data-edytor-image] > .v9-image-media > [data-edytor-image-resize]::after {
 	content: '';
@@ -940,6 +941,7 @@
 	transform: translateX(-50%);
 	cursor: col-resize;
 	pointer-events: auto;
+	touch-action: none;
 	display: flex;
 	justify-content: center;
 }
@@ -1127,9 +1129,11 @@
 	transform: translateX(-50%);
 	cursor: col-resize;
 	pointer-events: auto;
+	touch-action: none;
 	display: flex;
 	justify-content: center;
 	outline: none;
+	touch-action: none;
 }
 .edytor-notion [data-edytor-column-resize]::after {
 	content: '';

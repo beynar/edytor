@@ -165,7 +165,7 @@ export const createFindController = (editor: Editor): FindController => {
 	};
 
 	const offChange = editor.onChange(() => {
-		if (destroyed || internalCommit || !query) return;
+		if (destroyed || internalCommit || !isOpen || !query) return;
 		recompute();
 		emit();
 	});
@@ -383,20 +383,34 @@ export const createFindController = (editor: Editor): FindController => {
 			activeEl?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 		};
 
+		let raf = 0;
+		const scheduleRender = () => {
+			if (!isOpen || !matches.length || raf) return;
+			if (win?.requestAnimationFrame) {
+				raf = win.requestAnimationFrame(() => {
+					raf = 0;
+					render();
+				});
+			} else render();
+		};
 		const offSub = subscribe(render);
-		const offEdChange = editor.onChange(render);
-		host.addEventListener('scroll', render, { passive: true });
-		win?.addEventListener('resize', render, { passive: true });
+		const offEdChange = editor.onChange(() => {
+			if (isOpen && matches.length) render();
+		});
+		host.addEventListener('scroll', scheduleRender, { passive: true });
+		win?.addEventListener('resize', scheduleRender, { passive: true });
 		render();
 
 		const cleanup = () => {
 			if (unmounted) return;
 			unmounted = true;
+			if (raf) win?.cancelAnimationFrame?.(raf);
+			raf = 0;
 			highlightCleanups.delete(cleanup);
 			offSub();
 			offEdChange();
-			host.removeEventListener('scroll', render);
-			win?.removeEventListener('resize', render);
+			host.removeEventListener('scroll', scheduleRender);
+			win?.removeEventListener('resize', scheduleRender);
 			layer.replaceChildren();
 			overlay.destroy();
 		};

@@ -105,34 +105,32 @@ type TrackedSeg = {
 	readonly text: string;
 };
 
-/** Scan the document for all runs carrying `suggestionInsert` or `suggestionDelete` marks. */
-const scanTrackedSegments = (editor: Editor, filterId?: string): TrackedSeg[] => {
+/** Scan a single block for runs carrying `suggestionInsert` or `suggestionDelete` marks. */
+const scanBlockTracked = (editor: Editor, blockId: BlockId): TrackedSeg[] => {
+	const blk = editor.doc.block(blockId);
+	if (!blk) return [];
 	const segs: TrackedSeg[] = [];
-	for (const blockId of editor.doc.order()) {
-		const blk = editor.doc.block(blockId);
-		if (!blk) continue;
-		let pos = 0;
-		for (const run of blk.runs) {
-			const len = 'atom' in run ? 1 : run.text.length;
-			if (!('atom' in run)) {
-				const tr = run as TextRun;
-				const insId = tr.marks?.[SUGGESTION_INSERT_MARK];
-				const delId = tr.marks?.[SUGGESTION_DELETE_MARK];
-				if (typeof insId === 'string' && insId && (!filterId || insId === filterId)) {
-					segs.push({ blockId, offset: pos, len, kind: 'insert', id: insId, text: tr.text });
-				}
-				if (typeof delId === 'string' && delId && (!filterId || delId === filterId)) {
-					segs.push({ blockId, offset: pos, len, kind: 'delete', id: delId, text: tr.text });
-				}
+	let pos = 0;
+	for (const run of blk.runs) {
+		const len = 'atom' in run ? 1 : run.text.length;
+		if (!('atom' in run)) {
+			const m = (run as TextRun).marks;
+			const insId = m?.[SUGGESTION_INSERT_MARK];
+			const delId = m?.[SUGGESTION_DELETE_MARK];
+			if (typeof insId === 'string' && insId) {
+				segs.push({ blockId, offset: pos, len, kind: 'insert', id: insId, text: run.text });
 			}
-			pos += len;
+			if (typeof delId === 'string' && delId) {
+				segs.push({ blockId, offset: pos, len, kind: 'delete', id: delId, text: run.text });
+			}
 		}
+		pos += len;
 	}
 	return segs;
 };
 
 /** Aggregate tracked mark segments into logical `Suggestion` items in document order. */
-const listTrackedSuggestions = (editor: Editor): Suggestion[] => {
+const aggregateTracked = (segs: readonly TrackedSeg[]): Suggestion[] => {
 	const byId = new Map<
 		string,
 		{
@@ -146,7 +144,7 @@ const listTrackedSuggestions = (editor: Editor): Suggestion[] => {
 		}
 	>();
 
-	for (const seg of scanTrackedSegments(editor)) {
+	for (const seg of segs) {
 		let rec = byId.get(seg.id);
 		if (!rec) {
 			rec = {
@@ -429,6 +427,27 @@ export const createSuggestionsController = (
 		};
 	};
 
+	// Per-block incremental cache of tracked suggestion segments — O(|dirty| + |removed|) per edit.
+	const trackedByBlock = new Map<BlockId, TrackedSeg[]>();
+	for (const id of editor.doc.order()) {
+		const segs = scanBlockTracked(editor, id);
+		if (segs.length) trackedByBlock.set(id, segs);
+	}
+
+	const orderedTracked = (filterId?: string): TrackedSeg[] => {
+		if (!trackedByBlock.size) return [];
+		const ids = [...trackedByBlock.keys()].sort(
+			(a, b) => editor.doc.indexOf(a) - editor.doc.indexOf(b)
+		);
+		const segs: TrackedSeg[] = [];
+		for (const id of ids) {
+			for (const s of trackedByBlock.get(id)!) {
+				if (!filterId || s.id === filterId) segs.push(s);
+			}
+		}
+		return segs;
+	};
+
 	const list = (): readonly Suggestion[] => {
 		const locals: Suggestion[] = [];
 		for (const entry of localMap.values()) {
@@ -439,7 +458,7 @@ export const createSuggestionsController = (
 				locals.push(resolveEntry(entry));
 			}
 		}
-		return [...locals, ...listTrackedSuggestions(editor)];
+		return trackedByBlock.size ? [...locals, ...aggregateTracked(orderedTracked())] : locals;
 	};
 
 	const snapshot = (): SuggestionsState => ({
@@ -452,13 +471,27 @@ export const createSuggestionsController = (
 		for (const fn of listeners) fn(s);
 	};
 
-	const offChange = editor.onChange(() => {
-		emit();
+	const offChange = editor.onChange((change) => {
+		let touched = false;
+		for (const id of change.removed) {
+			if (trackedByBlock.delete(id)) touched = true;
+		}
+		for (const id of change.dirty) {
+			const next = scanBlockTracked(editor, id);
+			if (next.length) {
+				trackedByBlock.set(id, next);
+				touched = true;
+			} else if (trackedByBlock.delete(id)) {
+				touched = true;
+			}
+		}
+		if (!touched && change.orderChanged.size && trackedByBlock.size) touched = true;
+		if (touched || localMap.size) emit();
 	});
 
 	const commitTracked = (action: 'accept' | 'reject', filterId?: string): boolean => {
 		if (editor.readonly) return false;
-		const segs = scanTrackedSegments(editor, filterId);
+		const segs = orderedTracked(filterId);
 		if (!segs.length) return false;
 
 		const stripKind = action === 'accept' ? 'insert' : 'delete';

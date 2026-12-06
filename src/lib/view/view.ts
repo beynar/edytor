@@ -6,7 +6,7 @@ import {
 import { deleteBackward, deleteForward, insertText, splitBlock } from '../commands/text.js';
 import { eventChord } from '../core/editor.js';
 import { caret, isCollapsed, orderedRange, rangeSelection, samePoint } from '../core/selection.js';
-import type { BlockId, Editor, Selection } from '../core/types.js';
+import type { Anchor, BlockId, Editor, Selection } from '../core/types.js';
 
 const sameEndpoints = (a: Selection, b: Selection): boolean =>
 	a?.kind === 'range' &&
@@ -35,11 +35,15 @@ export type ViewHandle = {
 
 const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
 
-const isNativeControl = (target: EventTarget | null): boolean => {
-	if (!(target instanceof Node)) return false;
-	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
-	return !!el?.closest('input, textarea, select, option, [data-edytor-control]');
-};
+const elOf = (target: EventTarget | null): HTMLElement | null =>
+	target instanceof Node
+		? target.nodeType === 1
+			? (target as HTMLElement)
+			: target.parentElement
+		: null;
+
+const isNativeControl = (target: EventTarget | null): boolean =>
+	!!elOf(target)?.closest('input, textarea, select, option, [data-edytor-control]');
 
 /**
  * True when an event originates inside a native form control or an unmanaged island
@@ -47,14 +51,16 @@ const isNativeControl = (target: EventTarget | null): boolean => {
  */
 const isExternalTarget = (host: HTMLElement, target: EventTarget | null): boolean => {
 	if (isNativeControl(target) || isNativeControl(host.ownerDocument.activeElement)) return true;
-	if (!(target instanceof Node) || target === host) return false;
-	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
+	if (target === host) return false;
+	const el = elOf(target);
 	if (!el || !host.contains(el)) return false;
 	const ce = el.closest('[contenteditable]') as HTMLElement | null;
-	if (ce && ce !== host && !ce.hasAttribute('data-edytor-content')) {
-		if (ce.getAttribute('contenteditable') === 'true') return true;
-	}
-	return false;
+	return (
+		!!ce &&
+		ce !== host &&
+		!ce.hasAttribute('data-edytor-content') &&
+		ce.getAttribute('contenteditable') === 'true'
+	);
 };
 
 /** Compute minimal prefix/suffix diff between two strings so DOM adoption preserves surrounding marks & atoms. */
@@ -86,23 +92,41 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	host.setAttribute('aria-multiline', 'true');
 	host.setAttribute('data-edytor', '');
 
+	const doc = host.ownerDocument;
 	const renderer = createRenderer(editor, host);
 
 	let composing = false;
 	let compBlock: BlockId | null = null;
 	let compStartOffset = 0;
+	let compAnchor: Anchor | null = null;
 	let syncing = false;
 	let suppressSelectionChange = false;
 	let pastePlainNext = false;
-	let pendingNativeInsert: { data: string; block: BlockId } | null = null;
+	let pendingNativeInsert: { event: InputEvent; data: string; block: BlockId } | null = null;
+	const nativeInsertLive = () =>
+		!!pendingNativeInsert && !pendingNativeInsert.event.defaultPrevented;
+	const endComp = () => {
+		composing = false;
+		compBlock = compAnchor = null;
+		host.removeAttribute('data-edytor-composing');
+	};
+	const withSync = (fn: () => void) => {
+		syncing = true;
+		try {
+			fn();
+		} finally {
+			mo.takeRecords();
+			syncing = false;
+		}
+	};
 
 	const syncDomSelection = () => {
 		if (composing) return;
-		const active = host.ownerDocument.activeElement;
+		const active = doc.activeElement;
 		const externalFocus =
 			!!active &&
-			active !== host.ownerDocument.body &&
-			active !== host.ownerDocument.documentElement &&
+			active !== doc.body &&
+			active !== doc.documentElement &&
 			active !== host &&
 			(!host.contains(active) || isNativeControl(active));
 		if (externalFocus) return;
@@ -120,13 +144,13 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	};
 
 	const syncFromDom = () => {
-		if (composing || suppressSelectionChange || syncing) return;
-		if (isNativeControl(host.ownerDocument.activeElement)) return;
+		if (composing || suppressSelectionChange || syncing || isNativeControl(doc.activeElement)) {
+			return;
+		}
 		const next = readDomSelection(host);
 		// Preserve block selections (e.g. void blocks / marquee) if Chrome placed a bogus fallback caret on focus.
 		if (editor.selection?.kind === 'blocks' && next?.kind === 'range') {
-			const active = host.ownerDocument.activeElement;
-			if (active === host && isCollapsed(next)) return;
+			if (doc.activeElement === host && isCollapsed(next)) return;
 		}
 		syncSel(next, true);
 	};
@@ -143,12 +167,11 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 
 	// Lightweight MutationObserver: catches unmanaged DOM drift (spellcheck/autocorrect/browser quirks)
 	const mo = new MutationObserver((records) => {
-		if (syncing || composing || pendingNativeInsert) return;
+		if (syncing || composing || nativeInsertLive()) return;
 		const dirty = new Set<BlockId>();
 		for (const rec of records) {
 			const node = rec.target;
-			const el = node.nodeType === 1 ? (node as HTMLElement) : node.parentElement;
-			const blockEl = el?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
+			const blockEl = elOf(node)?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
 			const id = blockEl?.getAttribute(BLOCK_ATTR);
 			if (!id) continue;
 			// For void blocks with captions (e.g. custom Svelte widget islands), ignore mutations
@@ -162,8 +185,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			dirty.add(id);
 		}
 		if (!dirty.size) return;
-		syncing = true;
-		try {
+		withSync(() => {
 			for (const id of dirty) {
 				const blk = editor.doc.block(id);
 				const def = blk ? editor.blocks.get(blk.type) : undefined;
@@ -188,33 +210,22 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				renderer.reconcileBlock(id);
 			}
 			syncDomSelection();
-		} finally {
-			mo.takeRecords();
-			syncing = false;
-		}
+		});
 	});
 
 	const offChange = editor.onChange((change) => {
-		syncing = true;
-		try {
-			renderer.patch(change);
+		if (composing && compBlock && change.removed.has(compBlock)) endComp();
+		withSync(() => {
+			renderer.patch(change, composing ? compBlock : null);
 			syncDomSelection();
-		} finally {
-			mo.takeRecords();
-			syncing = false;
-		}
+		});
 	});
 
 	const offInvalidate = editor.onInvalidate((ids) => {
-		syncing = true;
-		try {
-			const targets = ids ?? editor.doc.order();
-			for (const id of targets) renderer.reconcileBlock(id);
+		withSync(() => {
+			for (const id of ids ?? editor.doc.order()) renderer.reconcileBlock(id);
 			syncDomSelection();
-		} finally {
-			mo.takeRecords();
-			syncing = false;
-		}
+		});
 	});
 
 	const offSel = editor.onSelection(() => {
@@ -233,14 +244,14 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const offPointer = attachPointer(editor, host, renderer.contentOf);
 
 	const onSelectionChange = () => {
-		if (pendingNativeInsert) return;
+		if (nativeInsertLive()) return;
 		syncFromDom();
 	};
 
 	const onInput = () => {
 		const p = pendingNativeInsert;
-		if (!p) return;
 		pendingNativeInsert = null;
+		if (!p || p.event.defaultPrevented) return;
 		mo.takeRecords();
 		if (!insertText(editor, p.data)) {
 			renderer.reconcileBlock(p.block);
@@ -294,7 +305,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 							: null;
 					const content =
 						blk && !editor.blocks.get(blk.type)?.decorateRuns ? renderer.contentOf(blk.id) : null;
-					const dom = content ? host.ownerDocument.getSelection() : null;
+					const dom = content ? doc.getSelection() : null;
 					if (
 						dom?.isCollapsed &&
 						dom.anchorNode?.nodeType === 3 &&
@@ -302,11 +313,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 						!dom.anchorNode.parentElement?.hasAttribute(CARET_ANCHOR_ATTR) &&
 						(dom.anchorOffset > 0 || (sel!.kind === 'range' && sel!.anchor.offset === 0))
 					) {
-						const token = { data, block: blk!.id };
-						pendingNativeInsert = token;
-						setTimeout(() => {
-							if (pendingNativeInsert === token) pendingNativeInsert = null;
-						}, 0);
+						pendingNativeInsert = { event: e, data, block: blk!.id };
 						return;
 					}
 					run(() => insertText(editor, data));
@@ -438,6 +445,9 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		const r = orderedRange(editor.doc, editor.selection);
 		compBlock = r?.start.block ?? editor.doc.order()[0] ?? null;
 		compStartOffset = r?.start.offset ?? 0;
+		compAnchor = compBlock
+			? editor.backend.anchorAt({ block: compBlock, offset: compStartOffset })
+			: null;
 		composing = true;
 		host.setAttribute('data-edytor-composing', 'true');
 	};
@@ -451,32 +461,22 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const onCompositionEnd = (e: CompositionEvent) => {
 		if (isExternalTarget(host, e.target)) return;
 		if (!composing && !compBlock) return;
-		composing = false;
-		host.removeAttribute('data-edytor-composing');
-		const committed = e.data ?? '';
-		const targetBlock = compBlock;
-		const startOffset = compStartOffset;
-		compBlock = null;
+		const resolved = compAnchor ? editor.backend.resolveAnchor(compAnchor) : null;
+		const targetBlock = resolved?.block ?? compBlock;
+		const startOffset = resolved?.offset ?? compStartOffset;
+		endComp();
 		if (!targetBlock || !editor.doc.block(targetBlock)) return;
-		syncing = true;
-		try {
-			// Restore clean model DOM first, then commit the composed text cleanly through transact()
-			renderer.reconcileBlock(targetBlock);
-		} finally {
-			mo.takeRecords();
-			syncing = false;
-		}
+		// Restore clean model DOM first, then commit the composed text cleanly through transact()
+		withSync(() => renderer.reconcileBlock(targetBlock));
+		const committed = e.data ?? '';
+		editor.setSelection(caret(targetBlock, startOffset), false);
 		if (committed && !editor.readonly) {
 			editor.backend.stopCapturing();
-			editor.setSelection(caret(targetBlock, startOffset), false);
 			insertText(editor, committed);
 			editor.backend.stopCapturing();
-			syncDomSelection();
 			scrollCaretIntoView(host);
-		} else {
-			editor.setSelection(caret(targetBlock, startOffset), false);
-			syncDomSelection();
 		}
+		syncDomSelection();
 	};
 
 	const adoptDomSel = () => {
@@ -523,7 +523,6 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (editor.selection?.kind === 'blocks') syncDomSelection();
 	};
 
-	const doc = host.ownerDocument;
 	const hostEvents: [string, EventListener][] = [
 		['beforeinput', onBeforeInput as EventListener],
 		['input', onInput as EventListener],

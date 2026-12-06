@@ -107,6 +107,7 @@ export type BlockDef = {
     attrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
     blockAttrs?: (block: BlockRecord) => Record<string, string | null | undefined>;
     decorateRuns?: (block: BlockRecord) => readonly ContentRun[];
+    placeholder?: string | ((block: BlockRecord) => string);
     hasCaption?: boolean;
     role?: BlockRole;
     defaultChild?: string;
@@ -2136,7 +2137,7 @@ declare const createPresence: (editor: Editor, awareness: Awareness, user?: Pres
 // view/render.d.ts
 declare const createRenderer: (editor: Editor, host: HTMLElement) => {
     renderAll: () => void;
-    patch: (change: ChangeReport) => void;
+    patch: (change: ChangeReport, skipBlock?: BlockId | null) => void;
     reconcileBlock: (id: BlockId) => void;
     syncSelectionDecorations: () => void;
     syncReadonly: () => void;

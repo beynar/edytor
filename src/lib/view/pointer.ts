@@ -22,10 +22,13 @@ type DocCaret = Document & {
 	caretRangeFromPoint?: (x: number, y: number) => Range | null;
 };
 
+const asEl = (t: EventTarget | null): HTMLElement | null =>
+	t instanceof Node ? (t.nodeType === 1 ? (t as HTMLElement) : t.parentElement) : null;
+
 const isInEditableCaption = (host: HTMLElement, target: EventTarget | null): boolean => {
-	if (!(target instanceof Node) || !host.contains(target)) return false;
-	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
-	const content = el?.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null;
+	const el = asEl(target);
+	if (!el || !host.contains(el)) return false;
+	const content = el.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null;
 	return !!content && host.contains(content) && content.getAttribute('contenteditable') === 'true';
 };
 
@@ -33,8 +36,7 @@ const INTERACTIVE_SELECTOR =
 	'button, input, select, textarea, [data-edytor-control], [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"], [role="slider"]';
 
 const isInteractiveControl = (host: HTMLElement, target: EventTarget | null): boolean => {
-	if (!(target instanceof Node)) return false;
-	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
+	const el = asEl(target);
 	if (!el) return false;
 	if (el.closest(INTERACTIVE_SELECTOR)) return true;
 	// Links inside void/non-editable chrome (bookmarks, files, page blocks, etc.) stay native links;
@@ -52,9 +54,8 @@ const isInteractiveControl = (host: HTMLElement, target: EventTarget | null): bo
 	return false;
 };
 const blockIdOf = (host: HTMLElement, target: EventTarget | null): BlockId | null => {
-	if (!(target instanceof Node) || !host.contains(target)) return null;
-	const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
-	const b = el?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
+	const el = asEl(target);
+	const b = el && host.contains(el) ? (el.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null) : null;
 	return b && host.contains(b) ? b.getAttribute(BLOCK_ATTR) : null;
 };
 
@@ -78,12 +79,11 @@ const isBelowLastBlock = (
 	lastEl: HTMLElement | null,
 	e: MouseEvent
 ): boolean => {
-	const t = e.target;
-	if (!(t instanceof Node)) return false;
-	const el = t.nodeType === 1 ? (t as HTMLElement) : t.parentElement;
-	if (el?.closest('[data-edytor-empty]')) return true;
-	if (el?.closest(`[${BLOCK_ATTR}]`)) return false;
-	if (t !== host && !host.contains(t)) return false;
+	const el = asEl(e.target);
+	if (!el) return false;
+	if (el.closest('[data-edytor-empty]')) return true;
+	if (el.closest(`[${BLOCK_ATTR}]`)) return false;
+	if (el !== host && !host.contains(el)) return false;
 	const rect = lastEl?.getBoundingClientRect?.();
 	return !rect || (rect.height === 0 && rect.bottom === 0) || e.clientY >= rect.bottom;
 };
@@ -109,12 +109,7 @@ export const attachPointer = (
 
 	const handleSpecial = (e: MouseEvent, allowShift: boolean): boolean => {
 		if (isInteractiveControl(host, e.target)) return false;
-		const targetEl =
-			e.target instanceof Node
-				? e.target.nodeType === 1
-					? (e.target as HTMLElement)
-					: e.target.parentElement
-				: null;
+		const targetEl = asEl(e.target);
 
 		// Click on an open empty toggle/callout body hint inserts a first child paragraph.
 		const emptyBody = targetEl?.closest('[data-edytor-empty-body]') as HTMLElement | null;
@@ -314,17 +309,17 @@ export const attachPointer = (
 		}
 	};
 
-	host.addEventListener('pointerdown', onPointerDown);
-	host.addEventListener('mousedown', onMouseDown);
-	host.addEventListener('click', onClick);
-	host.addEventListener('dblclick', onDblClick);
+	const hostEvents: [string, EventListener][] = [
+		['pointerdown', onPointerDown as EventListener],
+		['mousedown', onMouseDown as EventListener],
+		['click', onClick as EventListener],
+		['dblclick', onDblClick as EventListener]
+	];
+	for (const [ev, fn] of hostEvents) host.addEventListener(ev, fn);
 	doc.addEventListener('pointerup', onPointerUp);
 
 	return () => {
-		host.removeEventListener('pointerdown', onPointerDown);
-		host.removeEventListener('mousedown', onMouseDown);
-		host.removeEventListener('click', onClick);
-		host.removeEventListener('dblclick', onDblClick);
+		for (const [ev, fn] of hostEvents) host.removeEventListener(ev, fn);
 		doc.removeEventListener('pointerup', onPointerUp);
 	};
 };

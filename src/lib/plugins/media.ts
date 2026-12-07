@@ -4,7 +4,7 @@ import { blocksSelection } from '../core/selection.js';
 import { pageEnglish, richTextEnglish } from '../labels.js';
 import type { BlockDef, BlockId, BlockRecord, BlockSpec, Editor, Plugin } from '../core/types.js';
 import { startDrag } from '../utils/dom.js';
-import { setAttrs } from './dom.js';
+import { domEl, insertVoidAfterSelection } from './dom.js';
 
 type MediaKind = 'image' | 'video' | 'audio' | 'file';
 type EditorUploaders = Partial<Record<MediaKind, MediaUploadFn>>;
@@ -336,18 +336,6 @@ const normalizeWidth = (width: unknown): number | undefined =>
 		? Math.max(MIN_IMAGE_WIDTH, Math.round(width))
 		: undefined;
 
-const insertVoidAfterSelection = (editor: Editor, spec: BlockSpec): BlockId | undefined =>
-	editor.transact((tx) => {
-		const sel = editor.selection;
-		const curId = sel?.kind === 'range' ? sel.focus.block : sel?.ids.at(-1);
-		const pos = curId ? tx.doc.positionOf(curId) : undefined;
-		const parent = pos ? pos.parent : null;
-		const index = pos ? pos.index + 1 : tx.doc.children(null).length;
-		const [id] = tx.insert(parent, index, [spec]);
-		if (id) tx.select(blocksSelection([id]));
-		return id;
-	});
-
 /** Insert an `image` void block after the selection (rejects unsafe URLs). */
 export const insertImage = (editor: Editor, input: string | ImageAttrs): BlockId | undefined => {
 	const attrs: ImageAttrs = typeof input === 'string' ? { src: input } : input;
@@ -372,29 +360,22 @@ export const setImageWidth = (editor: Editor, id: BlockId, width: number | null)
 	});
 };
 
+const insertMediaKind =
+	(type: 'video' | 'audio') =>
+	(editor: Editor, attrs: { src: string; caption?: string }): BlockId | undefined => {
+		const src = safeMediaSrc(attrs.src);
+		if (!src) return undefined;
+		return insertVoidAfterSelection(editor, {
+			type,
+			data: attrs.caption ? { src, caption: attrs.caption } : { src }
+		});
+	};
+
 /** Insert a `video` void block after the selection (rejects unsafe URLs). */
-export const insertVideo = (
-	editor: Editor,
-	attrs: { src: string; caption?: string }
-): BlockId | undefined => {
-	const src = safeMediaSrc(attrs.src);
-	if (!src) return undefined;
-	const data: Record<string, unknown> = { src };
-	if (attrs.caption) data.caption = attrs.caption;
-	return insertVoidAfterSelection(editor, { type: 'video', data });
-};
+export const insertVideo = insertMediaKind('video');
 
 /** Insert an `audio` void block after the selection (rejects unsafe URLs). */
-export const insertAudio = (
-	editor: Editor,
-	attrs: { src: string; caption?: string }
-): BlockId | undefined => {
-	const src = safeMediaSrc(attrs.src);
-	if (!src) return undefined;
-	const data: Record<string, unknown> = { src };
-	if (attrs.caption) data.caption = attrs.caption;
-	return insertVoidAfterSelection(editor, { type: 'audio', data });
-};
+export const insertAudio = insertMediaKind('audio');
 
 /** Insert a `file` void block after the selection (rejects unsafe URLs). */
 export const insertFile = (
@@ -450,13 +431,7 @@ export const insertPage = (
 };
 
 const extLink = (doc: Document, className: string, href: string, text?: string) =>
-	Object.assign(doc.createElement('a'), {
-		className,
-		href,
-		target: '_blank',
-		rel: 'noopener noreferrer',
-		...(text !== undefined ? { textContent: text } : {})
-	});
+	domEl(doc, 'a', { class: className, href, target: '_blank', rel: 'noopener noreferrer' }, text);
 
 const createUploadControl = (
 	doc: Document,
@@ -467,10 +442,7 @@ const createUploadControl = (
 	validate: (src: unknown) => string | null,
 	extraPatch?: (file: File) => Record<string, unknown>
 ): { el: HTMLInputElement; destroy: () => void } => {
-	const input = doc.createElement('input');
-	input.type = 'file';
-	input.accept = accept;
-	input.className = 'v9-upload-input';
+	const input = domEl(doc, 'input', { type: 'file', accept, class: 'v9-upload-input' });
 	const onChange = () => {
 		const file = input.files?.[0];
 		if (!file || editor.readonly) return;
@@ -478,8 +450,8 @@ const createUploadControl = (
 			const safe = validate(url);
 			if (!safe) return;
 			editor.transact((tx) => {
-				if (!tx.doc.block(blockId)) return;
-				tx.patch(blockId, { data: { src: safe, ...(extraPatch?.(file) ?? {}) } });
+				if (tx.doc.block(blockId))
+					tx.patch(blockId, { data: { src: safe, ...(extraPatch?.(file) ?? {}) } });
 			});
 		});
 	};
@@ -500,11 +472,8 @@ export const imagePlugin =
 			mount: (host, { block, editor, contentSlot }) => {
 				host.contentEditable = 'false';
 				const doc = host.ownerDocument;
-				const figure = doc.createElement('figure');
-				figure.className = 'v9-image';
-				figure.setAttribute('data-edytor-image', '');
-				const mediaWrap = doc.createElement('div');
-				mediaWrap.className = 'v9-image-media';
+				const figure = domEl(doc, 'figure', { class: 'v9-image', 'data-edytor-image': '' });
+				const mediaWrap = domEl(doc, 'div', { class: 'v9-image-media' });
 				contentSlot.contentEditable = 'true';
 				const cleanups: (() => void)[] = [];
 
@@ -535,8 +504,7 @@ export const imagePlugin =
 								let cancelDrag: (() => void) | null = null;
 								cleanups.push(() => cancelDrag?.());
 								for (const side of ['left', 'right'] as const) {
-									const handle = doc.createElement('div');
-									setAttrs(handle, {
+									const handle = domEl(doc, 'div', {
 										'data-edytor-image-resize': side,
 										'data-edytor-control': '',
 										role: 'separator',
@@ -619,8 +587,7 @@ export const imagePlugin =
 					const hasRunCaption = b.runs.length > 0;
 					if (hasTextCaption && !hasRunCaption) {
 						if (!capEl) {
-							capEl = doc.createElement('figcaption');
-							capEl.className = 'v9-caption';
+							capEl = domEl(doc, 'figcaption', { class: 'v9-caption' });
 							mediaWrap.appendChild(capEl);
 						}
 						capEl.textContent = b.data.caption as string;
@@ -804,12 +771,10 @@ export const embedPlugin =
 					contentSlot.replaceChildren();
 					const resolved = embedSourceOf(raw, providers);
 					if (resolved) {
-						const iframe = Object.assign(doc.createElement('iframe'), {
-							className: 'v9-embed-frame',
+						const iframe = domEl(doc, 'iframe', {
+							class: 'v9-embed-frame',
 							src: resolved.src,
-							title: resolved.provider.name
-						});
-						setAttrs(iframe, {
+							title: resolved.provider.name,
 							sandbox: EMBED_SANDBOX,
 							allow: EMBED_ALLOW,
 							loading: 'lazy',
@@ -852,19 +817,17 @@ export const bookmarkPlugin = (): Plugin => () => {
 				const href = safeWebUrl(b.data?.url);
 				if (!href) return;
 				const a = extLink(doc, 'v9-bookmark-link', href);
-
-				const title = Object.assign(doc.createElement('span'), {
-					className: 'v9-bookmark-title',
-					textContent: typeof b.data?.title === 'string' && b.data.title ? b.data.title : href
-				});
-				a.appendChild(title);
-
+				a.appendChild(
+					domEl(
+						doc,
+						'span',
+						{ class: 'v9-bookmark-title' },
+						typeof b.data?.title === 'string' && b.data.title ? b.data.title : href
+					)
+				);
 				if (typeof b.data?.description === 'string' && b.data.description) {
 					a.appendChild(
-						Object.assign(doc.createElement('span'), {
-							className: 'v9-bookmark-description',
-							textContent: b.data.description
-						})
+						domEl(doc, 'span', { class: 'v9-bookmark-description' }, b.data.description)
 					);
 				}
 				contentSlot.appendChild(a);
@@ -891,9 +854,7 @@ export const pagePlugin =
 				const doc = host.ownerDocument;
 				let current = block;
 
-				const btn = doc.createElement('button');
-				btn.type = 'button';
-				btn.className = 'v9-page-btn';
+				const btn = domEl(doc, 'button', { type: 'button', class: 'v9-page-btn' });
 
 				const sync = (b: BlockRecord) => {
 					current = b;
@@ -933,7 +894,7 @@ export const pagePlugin =
 
 /** Convenience bundle combining image, video, audio, file, embed, bookmark, and page plugins. */
 export const mediaPlugin = (opts: MediaBundleOptions = {}): Plugin => {
-	const subPlugins: Plugin[] = [
+	const subPlugins = [
 		imagePlugin(opts),
 		videoPlugin(opts),
 		audioPlugin(opts),
@@ -948,21 +909,14 @@ export const mediaPlugin = (opts: MediaBundleOptions = {}): Plugin => {
 		const destroyFns: (() => void)[] = [];
 		for (const p of subPlugins) {
 			const res = p(editor);
-			if (!res) continue;
-			if (res.blocks) Object.assign(blocks, res.blocks);
-			if (res.keymap) Object.assign(keymap, res.keymap);
-			if (res.onDestroy) destroyFns.push(res.onDestroy);
+			Object.assign(blocks, res?.blocks);
+			Object.assign(keymap, res?.keymap);
+			if (res?.onDestroy) destroyFns.push(res.onDestroy);
 		}
 		return {
 			blocks,
-			...(Object.keys(keymap).length ? { keymap } : {}),
-			...(destroyFns.length
-				? {
-						onDestroy: () => {
-							for (const fn of destroyFns) fn();
-						}
-					}
-				: {})
+			keymap,
+			onDestroy: () => destroyFns.forEach((fn) => fn())
 		};
 	};
 };

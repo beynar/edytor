@@ -4,6 +4,7 @@
  */
 import {
 	audioPlugin,
+	blocksSelection,
 	bookmarkPlugin,
 	caret,
 	codePlugin,
@@ -15,9 +16,9 @@ import {
 	filePlugin,
 	findPlugin,
 	imagePlugin,
-	insertBlocks,
 	insertColumns,
 	insertEquation,
+	insertInlineEquation,
 	insertTable,
 	markdownShortcutsPlugin,
 	mediaPlugin,
@@ -78,6 +79,21 @@ const setBlockTypeAndData = (
 	});
 };
 
+const dispatchOpenEquation = (blockId: string, atomId?: string) => {
+	if (typeof document === 'undefined') return;
+	const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(blockId) : blockId;
+	const host = document
+		.querySelector(`[data-edytor-block="${esc}"]`)
+		?.closest('[data-edytor]') as HTMLElement | null;
+	host?.dispatchEvent(
+		new CustomEvent('edytor:open-equation', {
+			bubbles: true,
+			cancelable: true,
+			detail: { blockId, atomId }
+		})
+	);
+};
+
 const insertVoidAt = (
 	editor: Editor,
 	blockId: string,
@@ -87,18 +103,29 @@ const insertVoidAt = (
 	const pos = editor.doc.positionOf(blockId);
 	if (!pos) return;
 	const empty = editor.doc.lengthOf(blockId) === 0;
+	const paragraphAfter = type === 'divider' || type === 'toc';
 	if (empty) {
 		editor.transact((tx) => {
 			tx.patch(blockId, data ? { type, data } : { type });
-			const [next] = tx.insert(pos.parent, pos.index + 1, [{ type: editor.defaultBlockType }]);
-			if (next) tx.select(caret(next, 0));
+			if (paragraphAfter) {
+				const [next] = tx.insert(pos.parent, pos.index + 1, [{ type: editor.defaultBlockType }]);
+				if (next) tx.select(caret(next, 0));
+			} else {
+				tx.select(blocksSelection([blockId]));
+			}
 		});
 		return;
 	}
-	const [created] = insertBlocks(editor, pos.parent, pos.index + 1, [
-		data ? { type, data } : { type }
-	]);
-	if (created) editor.setSelection(caret(created, 0));
+	editor.transact((tx) => {
+		const [created] = tx.insert(pos.parent, pos.index + 1, [data ? { type, data } : { type }]);
+		if (!created) return;
+		if (paragraphAfter) {
+			const [next] = tx.insert(pos.parent, pos.index + 2, [{ type: editor.defaultBlockType }]);
+			if (next) tx.select(caret(next, 0));
+		} else {
+			tx.select(blocksSelection([created]));
+		}
+	});
 };
 
 /** Default Notion-style slash menu items for `createSlashMenuController` / `<EdytorChrome />`. */
@@ -230,8 +257,41 @@ export const defaultSlashItems = (): readonly SlashItem[] => [
 		label: 'Block equation',
 		group: 'Advanced blocks',
 		keywords: ['math', 'tex', 'katex', 'latex', 'equation'],
-		run: (ed) => {
-			insertEquation(ed, 'E = mc^2');
+		run: (ed, id) => {
+			let eqId: string | undefined;
+			if (ed.doc.lengthOf(id) === 0 && ed.doc.block(id)?.type === ed.defaultBlockType) {
+				ed.transact((tx) => {
+					tx.patch(id, { type: 'equation', data: { tex: '' } });
+					tx.select(blocksSelection([id]));
+				});
+				eqId = id;
+			} else {
+				eqId = insertEquation(ed, '');
+			}
+			if (eqId) dispatchOpenEquation(eqId);
+		}
+	},
+	{
+		id: 'inlineEquation',
+		label: 'Inline equation',
+		group: 'Advanced blocks',
+		keywords: ['math', 'tex', 'katex', 'latex', 'inline', 'equation'],
+		run: (ed, id) => {
+			if (!insertInlineEquation(ed, '')) return;
+			const sel = ed.selection;
+			const blockId = sel?.kind === 'range' ? sel.focus.block : id;
+			const offset = sel?.kind === 'range' ? sel.focus.offset - 1 : -1;
+			const blk = ed.doc.block(blockId);
+			let cur = 0;
+			let atomId: string | undefined;
+			for (const run of blk?.runs ?? []) {
+				if ('atom' in run && cur === offset) {
+					atomId = run.id;
+					break;
+				}
+				cur += 'atom' in run ? 1 : run.text.length;
+			}
+			if (atomId) dispatchOpenEquation(blockId, atomId);
 		}
 	},
 	{

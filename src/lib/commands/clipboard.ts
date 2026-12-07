@@ -68,6 +68,16 @@ const wrapBlockHtml = (b: BlockRecord, inner: string): string => {
 	return `<p>${inner}</p>`;
 };
 
+const MARK_TAGS = [
+	['code', 'code'],
+	['bold', 'strong'],
+	['italic', 'em'],
+	['strike', 's'],
+	['underline', 'u'],
+	['superscript', 'sup'],
+	['subscript', 'sub']
+] as const;
+
 const serializeBlockSlice = (
 	b: BlockRecord,
 	from: number,
@@ -83,31 +93,16 @@ const serializeBlockSlice = (
 			if ('atom' in run) {
 				const label = atomPlainText(run);
 				pStr += label;
-				const dataAttr = escapeHtml(JSON.stringify(run.data ?? {}));
-				hStr += `<span data-edytor-atom-type="${escapeHtml(run.type)}" data-edytor-atom-data="${dataAttr}">${escapeHtml(label)}</span>`;
+				hStr += `<span data-edytor-atom-type="${escapeHtml(run.type)}" data-edytor-atom-data="${escapeHtml(JSON.stringify(run.data ?? {}))}">${escapeHtml(label)}</span>`;
 			} else {
 				const chunk = run.text.slice(Math.max(0, from - pos), Math.min(len, to - pos));
 				pStr += chunk;
 				let frag = escapeHtml(chunk);
 				const m = run.marks;
 				if (m) {
-					for (const [k, t] of [
-						['code', 'code'],
-						['bold', 'strong'],
-						['italic', 'em'],
-						['strike', 's'],
-						['underline', 'u'],
-						['superscript', 'sup'],
-						['subscript', 'sub']
-					] as const) {
-						if (m[k]) frag = `<${t}>${frag}</${t}>`;
-					}
+					for (const [k, t] of MARK_TAGS) if (m[k]) frag = `<${t}>${frag}</${t}>`;
 					if (m.highlight) {
-						const hc =
-							typeof m.highlight === 'string'
-								? ` style="background:${escapeHtml(m.highlight)}"`
-								: '';
-						frag = `<mark${hc}>${frag}</mark>`;
+						frag = `<mark${typeof m.highlight === 'string' ? ` style="background:${escapeHtml(m.highlight)}"` : ''}>${frag}</mark>`;
 					}
 					const styles: string[] = [];
 					const fg =
@@ -244,19 +239,7 @@ export const serializeSelection = (
 	return { plain: plains.join('\n'), html: htmls.join('') };
 };
 
-const BLOCK_TAGS = new Set([
-	'p',
-	'div',
-	'h1',
-	'h2',
-	'h3',
-	'h4',
-	'h5',
-	'h6',
-	'li',
-	'blockquote',
-	'pre'
-]);
+const BLOCK_TAGS = new Set('p div h1 h2 h3 h4 h5 h6 li blockquote pre'.split(' '));
 const TAG_TO_MARK: Record<string, string> = {
 	strong: 'bold',
 	b: 'bold',
@@ -270,13 +253,8 @@ const TAG_TO_MARK: Record<string, string> = {
 	sub: 'subscript'
 };
 
-const extractStyleColor = (
-	style: string,
-	prop: 'color' | 'background-color' | 'background'
-): string | null => {
-	const re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i');
-	const m = style.match(re);
-	const v = m?.[1]?.trim();
+const extractStyleColor = (style: string, prop: string): string | null => {
+	const v = style.match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i'))?.[1]?.trim();
 	return v && v.length < 64 && !/[;"'()<>\\]|url\(/i.test(v) ? v : null;
 };
 
@@ -501,19 +479,15 @@ export const pasteDataTransfer = (
 						const specs = parsedFrag.map((s) =>
 							cloneSpecWithFreshIds(editor, s as BlockSpec, parentType)
 						);
+						const endId = preRange?.end.block;
 						const mergedEnd =
-							!!preRange &&
-							preRange.end.block !== at.block &&
-							tx.ops.some(
-								(o) => o.op === 'merge' && o.from === preRange.end.block && o.into === at.block
-							);
-						const trailingLen = !preRange
-							? 0
-							: preRange.end.block === at.block
-								? tx.doc.lengthOf(at.block) - preRange.end.offset
-								: mergedEnd
-									? tx.doc.lengthOf(preRange.end.block) - preRange.end.offset
-									: 0;
+							!!endId &&
+							endId !== at.block &&
+							tx.ops.some((o) => o.op === 'merge' && o.from === endId && o.into === at.block);
+						const trailingLen =
+							preRange && (endId === at.block || mergedEnd)
+								? tx.doc.lengthOf(endId!) - preRange.end.offset
+								: 0;
 						const willBeEmpty = preRange
 							? at.offset === 0 && trailingLen === 0
 							: tx.doc.lengthOf(at.block) === 0;
@@ -537,9 +511,9 @@ export const pasteDataTransfer = (
 						if (isEmptyDefault) tx.remove([at.block], false);
 						const lastId = inserted.at(-1);
 						if (lastId) {
-							const role = editor.roleOf(tx.doc.block(lastId)?.type ?? '');
+							const lastRole = editor.roleOf(tx.doc.block(lastId)?.type ?? '');
 							tx.select(
-								role?.void || role?.container
+								lastRole?.void || lastRole?.container
 									? { kind: 'blocks', ids: [lastId] }
 									: caret(lastId, tx.doc.lengthOf(lastId))
 							);

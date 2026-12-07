@@ -1,38 +1,9 @@
+import { normalizeColumnsInTx } from '../commands/text.js';
 import { nextId } from '../core/local.js';
 import { caret } from '../core/selection.js';
-import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
+import type { BlockId, BlockSpec, Editor, Plugin } from '../core/types.js';
 import { observeResize, startDrag } from '../utils/dom.js';
-import { setAttrs } from './dom.js';
-
-const insertionPosition = (editor: Editor, tx: Tx): { parent: BlockId | null; index: number } => {
-	const sel = editor.selection;
-	let anchorId: BlockId | null =
-		sel?.kind === 'range'
-			? sel.anchor.block
-			: sel?.kind === 'blocks' && sel.ids.length
-				? sel.ids[sel.ids.length - 1]!
-				: null;
-	// Never nest columns inside a column, table, or island: climb out to the nearest legal parent.
-	while (anchorId) {
-		const p = tx.doc.parentOf(anchorId);
-		const pb = p ? tx.doc.block(p) : undefined;
-		if (
-			pb &&
-			(['column', 'columns', 'tableRow', 'table'].includes(pb.type) ||
-				editor.roleOf(pb.type)?.island ||
-				editor.roleOf(pb.type)?.layout)
-		) {
-			anchorId = p;
-			continue;
-		}
-		break;
-	}
-	if (anchorId) {
-		const pos = tx.doc.positionOf(anchorId);
-		if (pos) return { parent: pos.parent, index: pos.index + 1 };
-	}
-	return { parent: null, index: tx.doc.children(null).length };
-};
+import { domEl, flowInsertPos, setAttrs } from './dom.js';
 
 /** Insert a multi-column layout block (`count` columns, each seeded with an empty paragraph). */
 export const insertColumns = (editor: Editor, count = 2): BlockId | undefined =>
@@ -49,7 +20,15 @@ export const insertColumns = (editor: Editor, count = 2): BlockId | undefined =>
 				children: [{ id: paraId, type: editor.defaultBlockType }]
 			};
 		});
-		const { parent, index } = insertionPosition(editor, tx);
+		const { parent, index } = flowInsertPos(
+			editor,
+			tx,
+			(_bt, pt) =>
+				!!pt &&
+				(['column', 'columns', 'tableRow', 'table'].includes(pt) ||
+					!!editor.roleOf(pt)?.island ||
+					!!editor.roleOf(pt)?.layout)
+		);
 		tx.insert(parent, index, [
 			{ id: layoutId, type: 'columns', data: { count: n }, children: colSpecs }
 		]);
@@ -147,10 +126,11 @@ export const columnsPlugin = (): Plugin => (editor) => {
 					host.style.position = 'relative';
 					host.appendChild(childrenSlot);
 
-					const handlesLayer = doc.createElement('div');
-					handlesLayer.className = 'v9-column-resize-layer';
+					const handlesLayer = domEl(doc, 'div', {
+						class: 'v9-column-resize-layer',
+						'data-edytor-control': ''
+					});
 					handlesLayer.contentEditable = 'false';
-					handlesLayer.setAttribute('data-edytor-control', '');
 					host.appendChild(handlesLayer);
 
 					let draggingCleanup: (() => void) | null = null;
@@ -411,34 +391,23 @@ export const columnsPlugin = (): Plugin => (editor) => {
 				const layout = editor.doc.block(layoutId);
 				if (!layout) continue;
 				const cols = editor.doc.children(layoutId);
-				const emptyCols = cols.filter((cid) => editor.doc.children(cid).length === 0);
-				const nonEmptyCols = cols.filter((cid) => editor.doc.children(cid).length > 0);
-				if (emptyCols.length === 0 && cols.length >= 2 && layout.data.count === cols.length) {
-					continue;
-				}
+				const hasEmpty = cols.some((cid) => editor.doc.children(cid).length === 0);
+				if (!hasEmpty && cols.length >= 2 && layout.data.count === cols.length) continue;
 				editor.transact((tx) => {
-					const pos = tx.doc.positionOf(layoutId);
-					if (!pos) return false;
-					if (nonEmptyCols.length === 0) {
-						tx.remove([layoutId], false);
-						return true;
+					const promoted = normalizeColumnsInTx(tx, layoutId);
+					if (promoted === null) {
+						if (layout.data.count !== cols.length) {
+							tx.patch(layoutId, { data: { count: cols.length } });
+							return true;
+						}
+						return false;
 					}
-					if (nonEmptyCols.length === 1) {
-						const promoted = tx.doc.children(nonEmptyCols[0]!);
-						if (promoted.length) tx.move(promoted, pos.parent, pos.index);
-						tx.remove([layoutId], false);
-						const sel = editor.selection;
-						const invalidSel =
-							!sel ||
-							(sel.kind === 'range' &&
-								(sel.anchor.block === layoutId || cols.includes(sel.anchor.block)));
-						if (promoted.length && invalidSel) tx.select(caret(promoted[0]!, 0));
-						return true;
-					}
-					if (emptyCols.length) tx.remove(emptyCols, false);
-					if (layout.data.count !== nonEmptyCols.length) {
-						tx.patch(layoutId, { data: { count: nonEmptyCols.length } });
-					}
+					const sel = editor.selection;
+					const invalidSel =
+						!sel ||
+						(sel.kind === 'range' &&
+							(sel.anchor.block === layoutId || cols.includes(sel.anchor.block)));
+					if (promoted.length && invalidSel) tx.select(caret(promoted[0]!, 0));
 					return true;
 				}, 'columns-normalize');
 			}

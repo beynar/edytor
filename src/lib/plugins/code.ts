@@ -105,6 +105,14 @@ const resolveLanguage = (id: unknown, languages: readonly CodeLanguage[]): CodeL
 	);
 };
 
+const toRuns = (text: string, grammar: string): readonly ContentRun[] =>
+	highlighter
+		.tokenize(text, { lang: grammar })
+		.tokens.map(
+			({ className, value }): ContentRun =>
+				className ? { text: value, marks: { codeToken: className } } : { text: value }
+		);
+
 const tokenize = (text: string, language: CodeLanguage): readonly ContentRun[] => {
 	if (!text) return [];
 	const grammar = language.grammar;
@@ -112,24 +120,12 @@ const tokenize = (text: string, language: CodeLanguage): readonly ContentRun[] =
 		if (grammar) void loadGrammar(language);
 		return [{ text }];
 	}
-	if (text.length > 20_000) {
-		return highlighter
-			.tokenize(text, { lang: grammar })
-			.tokens.map(
-				({ className, value }): ContentRun =>
-					className ? { text: value, marks: { codeToken: className } } : { text: value }
-			);
-	}
+	if (text.length > 20_000) return toRuns(text, grammar);
 	const key = `${grammar}\0${text}`;
 	let cached = tokenCache.get(key);
 	if (!cached) {
 		if (tokenCache.size >= 200) tokenCache.clear();
-		cached = highlighter
-			.tokenize(text, { lang: grammar })
-			.tokens.map(
-				({ className, value }): ContentRun =>
-					className ? { text: value, marks: { codeToken: className } } : { text: value }
-			);
+		cached = toRuns(text, grammar);
 		tokenCache.set(key, cached);
 	}
 	return cached;

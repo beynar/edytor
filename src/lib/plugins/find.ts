@@ -2,6 +2,7 @@ import { caret, rangeSelection } from '../core/selection.js';
 import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
 import { pointToDom } from '../view/domSelection.js';
 import { createOverlay } from '../view/overlay.js';
+import { domEl, escapeRegex } from './dom.js';
 
 export type FindOptions = {
 	readonly caseSensitive?: boolean;
@@ -42,8 +43,6 @@ export type FindController = {
 	): () => void;
 	destroy(): void;
 };
-
-const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const compilePattern = (
 	query: string,
@@ -184,33 +183,32 @@ export const createFindController = (editor: Editor): FindController => {
 		if (!wasOpen || matches.length) emit();
 	};
 
-	const isHiddenInCollapsedToggle = (blockId: BlockId): boolean => {
-		let cur = editor.doc.parentOf(blockId);
-		while (cur !== null) {
-			const b = editor.doc.block(cur);
-			if (b?.type === 'toggle' && !b.data?.open) return true;
-			cur = editor.doc.parentOf(cur);
-		}
-		return false;
-	};
-
-	const revealCollapsedToggles = (blockId: BlockId) => {
+	const closedToggleAncestors = (blockId: BlockId): BlockId[] => {
 		const closed: BlockId[] = [];
-		let cur = editor.doc.parentOf(blockId);
-		while (cur !== null) {
+		for (let cur = editor.doc.parentOf(blockId); cur !== null; cur = editor.doc.parentOf(cur)) {
 			const b = editor.doc.block(cur);
 			if (b?.type === 'toggle' && !b.data?.open) closed.push(cur);
-			cur = editor.doc.parentOf(cur);
 		}
-		if (!closed.length || editor.readonly) return;
+		return closed;
+	};
+
+	const runInternal = <T>(fn: () => T): T => {
 		internalCommit = true;
 		try {
-			editor.transact((tx) => {
-				for (const id of closed) tx.patch(id, { data: { open: true } });
-			}, 'find-reveal');
+			return fn();
 		} finally {
 			internalCommit = false;
 		}
+	};
+
+	const revealCollapsedToggles = (blockId: BlockId) => {
+		const closed = closedToggleAncestors(blockId);
+		if (!closed.length || editor.readonly) return;
+		runInternal(() =>
+			editor.transact((tx) => {
+				for (const id of closed) tx.patch(id, { data: { open: true } });
+			}, 'find-reveal')
+		);
 	};
 
 	const close = () => {
@@ -261,23 +259,20 @@ export const createFindController = (editor: Editor): FindController => {
 		const m = matches[activeIndex];
 		if (!m) return false;
 		const text = formatReplacement(m.text, replacement);
-		const marks = editor.doc.marksAt({
-			block: m.block,
-			offset: m.end > m.start ? m.start + 1 : m.start
-		});
-		internalCommit = true;
-		let ok: boolean;
-		try {
+		const ok = runInternal(() => {
 			editor.backend.stopCapturing();
-			ok = !!editor.transact((tx) => {
+			const res = !!editor.transact((tx) => {
+				const marks = tx.doc.marksAt({
+					block: m.block,
+					offset: m.end > m.start ? m.start + 1 : m.start
+				});
 				tx.splice(m.block, m.start, m.end - m.start, text || undefined, marks);
 				tx.select(caret(m.block, m.start + text.length));
 				return true;
 			});
 			editor.backend.stopCapturing();
-		} finally {
-			internalCommit = false;
-		}
+			return res;
+		});
 		if (!ok) return false;
 		recompute({ block: m.block, offset: m.start + text.length });
 		emit();
@@ -286,25 +281,18 @@ export const createFindController = (editor: Editor): FindController => {
 
 	const replaceAll = (replacement: string): number => {
 		if (destroyed || editor.readonly || !ready()) return 0;
-		const snapshotMatches = [...matches];
 		const byBlock = new Map<BlockId, FindMatch[]>();
-		for (const m of snapshotMatches) {
-			let list = byBlock.get(m.block);
-			if (!list) {
-				list = [];
-				byBlock.set(m.block, list);
-			}
-			list.push(m);
+		for (const m of matches) {
+			const list = byBlock.get(m.block);
+			if (list) list.push(m);
+			else byBlock.set(m.block, [m]);
 		}
 		let count = 0;
-		internalCommit = true;
-		let committed: number | undefined;
-		try {
+		const committed = runInternal(() => {
 			editor.backend.stopCapturing();
-			committed = editor.transact((tx) => {
+			const res = editor.transact((tx) => {
 				let landing: { block: BlockId; offset: number } | null = null;
 				for (const [block, list] of byBlock) {
-					// Apply splices from highest offset to lowest so earlier offsets stay valid
 					for (let i = list.length - 1; i >= 0; i--) {
 						const m = list[i]!;
 						const text = formatReplacement(m.text, replacement);
@@ -321,9 +309,8 @@ export const createFindController = (editor: Editor): FindController => {
 				return count;
 			});
 			editor.backend.stopCapturing();
-		} finally {
-			internalCommit = false;
-		}
+			return res;
+		});
 		if (!committed) return 0;
 		recompute();
 		emit();
@@ -349,7 +336,7 @@ export const createFindController = (editor: Editor): FindController => {
 			const frag = doc.createDocumentFragment();
 			for (let i = 0; i < matches.length; i++) {
 				const m = matches[i]!;
-				if (isHiddenInCollapsedToggle(m.block)) continue;
+				if (closedToggleAncestors(m.block).length) continue;
 				const isActive = i === activeIndex;
 				const domStart = pointToDom(contentOf, { block: m.block, offset: m.start });
 				const domEnd = pointToDom(contentOf, { block: m.block, offset: m.end });
@@ -376,11 +363,12 @@ export const createFindController = (editor: Editor): FindController => {
 				}
 
 				for (const r of rects) {
-					const box = doc.createElement('span');
-					box.setAttribute('data-edytor-find-match', '');
-					box.setAttribute('data-edytor-find-block', m.block);
-					box.setAttribute('data-edytor-find-index', String(i));
-					if (isActive) box.setAttribute('data-edytor-find-active', 'true');
+					const box = domEl(doc, 'span', {
+						'data-edytor-find-match': '',
+						'data-edytor-find-block': m.block,
+						'data-edytor-find-index': String(i),
+						...(isActive ? { 'data-edytor-find-active': 'true' } : {})
+					});
 					box.style.cssText =
 						`position:absolute;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;` +
 						`border-radius:2px;pointer-events:none;background:${isActive ? 'rgba(249,115,22,0.45)' : 'rgba(250,204,21,0.35)'};`;

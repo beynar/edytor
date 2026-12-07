@@ -1,8 +1,10 @@
-import { nestBlock, unnestBlock } from '../commands/blocks.js';
+import { duplicateBlocks, moveBlocksStep, nestBlock, unnestBlock } from '../commands/blocks.js';
 import { toggleMark } from '../commands/text.js';
+import { pruneMoveIds } from '../core/local.js';
 import { blocksInRange, orderedRange } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, Editor, Plugin } from '../core/types.js';
 import { richTextEnglish } from '../labels.js';
+import { dispatchHost } from './dom.js';
 
 const PH = richTextEnglish.placeholders;
 
@@ -297,7 +299,7 @@ const isConvertibleTextBlock = (editor: Editor, id: BlockId): boolean => {
 
 const patchSelectionBlocks = (
 	editor: Editor,
-	change: { type: string; data: Record<string, unknown> }
+	change: { type: string; data?: Record<string, unknown> }
 ): boolean => {
 	const ids = selectedBlockIds(editor).filter((id) => isConvertibleTextBlock(editor, id));
 	if (!ids.length) return false;
@@ -308,15 +310,7 @@ const patchSelectionBlocks = (
 };
 
 const indentSelection = (ed: Editor, indent: boolean): boolean => {
-	const rawIds = selectedBlockIds(ed);
-	if (!rawIds.length) return false;
-	const idSet = new Set(rawIds);
-	const ids = rawIds.filter((id) => {
-		for (let cur = ed.doc.parentOf(id); cur !== null; cur = ed.doc.parentOf(cur)) {
-			if (idSet.has(cur)) return false;
-		}
-		return true;
-	});
+	const ids = pruneMoveIds(selectedBlockIds(ed), (id) => ed.doc.parentOf(id));
 	if (
 		!ids.length ||
 		ids.some((id) => {
@@ -442,18 +436,33 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			'mod+u': (ed) => toggleMark(ed, 'underline'),
 			'mod+e': (ed) => toggleMark(ed, 'code'),
 			'mod+shift+s': (ed) => toggleMark(ed, 'strike'),
-			'mod+k': (_ed, ev) => {
-				const target = ev?.target instanceof HTMLElement ? ev.target : null;
-				const host = target?.closest?.('[data-edytor]') as HTMLElement | null;
-				if (!host) return false;
-				host.dispatchEvent(new CustomEvent('edytor:open-link', { bubbles: true }));
-				return true;
+			'mod+k': (_ed, ev) => dispatchHost(ev, 'edytor:open-link'),
+			'mod+/': (ed, ev) => {
+				const id = selectedBlockIds(ed)[0];
+				return !!id && dispatchHost(ev, 'edytor:open-block-menu', { blockId: id });
 			},
-			'mod+alt+1': (ed) => patchSelectionBlocks(ed, { type: 'heading', data: { level: 1 } }),
-			'mod+alt+2': (ed) => patchSelectionBlocks(ed, { type: 'heading', data: { level: 2 } }),
-			'mod+alt+3': (ed) => patchSelectionBlocks(ed, { type: 'heading', data: { level: 3 } }),
-			'mod+alt+0': (ed) =>
-				patchSelectionBlocks(ed, { type: 'paragraph', data: { level: undefined } }),
+			'mod+d': (ed) => duplicateBlocks(ed, selectedBlockIds(ed)).length > 0,
+			'mod+shift+arrowup': (ed) => moveBlocksStep(ed, selectedBlockIds(ed), -1),
+			'mod+shift+arrowdown': (ed) => moveBlocksStep(ed, selectedBlockIds(ed), 1),
+			...Object.fromEntries(
+				(
+					[
+						['0', 'paragraph', { level: undefined }],
+						['1', 'heading', { level: 1 }],
+						['2', 'heading', { level: 2 }],
+						['3', 'heading', { level: 3 }],
+						['4', 'todo', { checked: false }],
+						['5', 'bullet'],
+						['6', 'ordered'],
+						['7', 'toggle'],
+						['8', 'code'],
+						['9', 'quote']
+					] as const
+				).map(([k, type, data]) => [
+					`mod+alt+${k}`,
+					(ed: Editor) => patchSelectionBlocks(ed, data ? { type, data } : { type })
+				])
+			),
 			tab: (ed) => indentSelection(ed, true),
 			'shift+tab': (ed) => indentSelection(ed, false)
 		}

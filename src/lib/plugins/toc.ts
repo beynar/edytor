@@ -2,6 +2,7 @@ import { caret } from '../core/selection.js';
 import { tocEnglish } from '../labels.js';
 import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
 import { BLOCK_ATTR } from '../view/domSelection.js';
+import { domEl } from './dom.js';
 
 export type TocEntry = {
 	readonly id: BlockId;
@@ -18,8 +19,20 @@ export type TocController = {
 
 const clampLevel = (raw: unknown): number => {
 	const n = Number(raw ?? 1);
-	if (!Number.isFinite(n)) return 1;
-	return Math.min(6, Math.max(1, Math.floor(n)));
+	return Number.isFinite(n) ? Math.min(6, Math.max(1, Math.floor(n))) : 1;
+};
+
+const scrollBlockIntoView = (id: BlockId, scope?: ParentNode | null): void => {
+	const root = scope ?? (typeof document !== 'undefined' ? document : null);
+	if (!root) return;
+	try {
+		const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
+		(root.querySelector(`[${BLOCK_ATTR}="${safeId}"]`) as HTMLElement | null)?.scrollIntoView?.({
+			block: 'nearest'
+		});
+	} catch {
+		// Ignore selector/scroll failures in non-browser environments
+	}
 };
 
 const sameEntries = (a: readonly TocEntry[], b: readonly TocEntry[]): boolean =>
@@ -76,19 +89,10 @@ export const createTocController = (editor: Editor): TocController => {
 		for (const fn of listeners) fn(current);
 	});
 
-	const jumpTo = (id: BlockId, scope?: ParentNode): boolean => {
+	const jumpTo = (id: BlockId): boolean => {
 		if (!editor.doc.block(id)) return false;
 		editor.setSelection(caret(id, 0));
-		const root = scope ?? (typeof document !== 'undefined' ? document : null);
-		if (root) {
-			try {
-				const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
-				const el = root.querySelector(`[${BLOCK_ATTR}="${safeId}"]`) as HTMLElement | null;
-				el?.scrollIntoView?.({ block: 'nearest' });
-			} catch {
-				// Ignore selector/scroll failures in non-browser environments
-			}
-		}
+		scrollBlockIntoView(id);
 		return true;
 	};
 
@@ -117,50 +121,39 @@ export const tocPlugin = (): Plugin => () => ({
 				const doc = host.ownerDocument;
 				host.contentEditable = 'false';
 
-				const nav = doc.createElement('nav');
-				nav.setAttribute('data-edytor-toc', '');
-				nav.setAttribute('aria-label', 'Table of contents');
-
-				const list = doc.createElement('ul');
-				list.setAttribute('data-edytor-toc-list', '');
+				const nav = domEl(doc, 'nav', { 'data-edytor-toc': '', 'aria-label': 'Table of contents' });
+				const list = domEl(doc, 'ul', { 'data-edytor-toc-list': '' });
 				nav.appendChild(list);
 				host.appendChild(nav);
 
 				const ctrl = createTocController(editor);
+				const stop = (e: Event) => {
+					e.preventDefault();
+					e.stopPropagation();
+				};
 
 				const render = (items: readonly TocEntry[]) => {
 					const frag = doc.createDocumentFragment();
 					for (const item of items) {
-						const li = doc.createElement('li');
-						li.setAttribute('data-edytor-toc-item', '');
-						li.setAttribute('data-level', String(item.level));
-
-						const link = doc.createElement('a');
-						link.href = `#${encodeURIComponent(item.id)}`;
-						link.setAttribute('data-edytor-toc-link', item.id);
-						link.setAttribute('data-level', String(item.level));
-						link.textContent = item.text || tocEnglish.untitled;
-						// Stop propagation so clicking a link jumps to the heading instead of selecting the void TOC block
-						const stop = (e: Event) => {
-							e.preventDefault();
-							e.stopPropagation();
-						};
+						const lvl = String(item.level);
+						const li = domEl(doc, 'li', { 'data-edytor-toc-item': '', 'data-level': lvl });
+						const link = domEl(
+							doc,
+							'a',
+							{
+								href: `#${encodeURIComponent(item.id)}`,
+								'data-edytor-toc-link': item.id,
+								'data-level': lvl
+							},
+							item.text || tocEnglish.untitled
+						);
 						link.addEventListener('pointerdown', stop);
 						link.addEventListener('mousedown', stop);
 						link.addEventListener('click', (e) => {
-							e.preventDefault();
-							e.stopPropagation();
+							stop(e);
 							editor.setSelection(caret(item.id, 0));
-							const scope = host.closest('[data-edytor]') ?? doc;
-							const safeId =
-								typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(item.id) : item.id;
-							(
-								scope.querySelector(`[${BLOCK_ATTR}="${safeId}"]`) as HTMLElement | null
-							)?.scrollIntoView?.({
-								block: 'nearest'
-							});
+							scrollBlockIntoView(item.id, host.closest('[data-edytor]') ?? doc);
 						});
-
 						li.appendChild(link);
 						frag.appendChild(li);
 					}

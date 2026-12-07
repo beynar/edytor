@@ -2,6 +2,7 @@
 	import {
 		attachBlockDnd,
 		attachMarquee,
+		caret,
 		createBlockHandlesController,
 		createBlockMenuController,
 		createFindController,
@@ -581,6 +582,76 @@
 		}
 	};
 
+	const closeEquationPanel = (restoreFocus = false) => {
+		const target = equationTarget;
+		if (target?.atomId && !target.expression.trim() && ed) {
+			const blk = ed.doc.block(target.blockId);
+			let offset = 0;
+			for (const run of blk?.runs ?? []) {
+				if ('atom' in run && run.id === target.atomId) {
+					ed.transact((tx) => {
+						tx.splice(target.blockId, offset, 1);
+						tx.select(caret(target.blockId, offset));
+					});
+					break;
+				}
+				offset += 'atom' in run ? 1 : run.text.length;
+			}
+		}
+		equationTarget = null;
+		if (restoreFocus) hostEl?.focus({ preventScroll: true });
+	};
+
+	const openEquationTarget = (blockId: BlockId, atomId?: string): boolean => {
+		const editor = ed;
+		const root = hostEl;
+		if (!editor || !root || isReadonly) return false;
+		const escBlock = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(blockId) : blockId;
+		if (atomId) {
+			const escAtom = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(atomId) : atomId;
+			const atomEl = root.querySelector(
+				`[data-edytor-block="${escBlock}"] [data-edytor-atom-id="${escAtom}"]`
+			) as HTMLElement | null;
+			const inlineEl =
+				(atomEl?.matches('[data-edytor-inline-equation]')
+					? atomEl
+					: (atomEl?.querySelector('[data-edytor-inline-equation]') as HTMLElement | null)) ??
+				atomEl;
+			if (!inlineEl) return false;
+			equationTarget = {
+				blockId,
+				atomId,
+				display: false,
+				expression: inlineEl.getAttribute('data-tex') ?? '',
+				anchor: inlineEl
+			};
+			return true;
+		}
+		const blk = editor.doc.block(blockId);
+		if (blk?.type !== 'equation') return false;
+		const eqEl = root.querySelector(
+			`[data-edytor-block="${escBlock}"] [data-edytor-equation]`
+		) as HTMLElement | null;
+		const anchor =
+			eqEl ?? (root.querySelector(`[data-edytor-block="${escBlock}"]`) as HTMLElement | null);
+		if (!anchor) return false;
+		const expr =
+			typeof blk.data?.tex === 'string'
+				? blk.data.tex
+				: typeof blk.data?.expression === 'string'
+					? blk.data.expression
+					: '';
+		equationTarget = { blockId, display: true, expression: expr, anchor };
+		return true;
+	};
+
+	$effect(() => {
+		const anchor = equationTarget?.anchor ?? null;
+		if (!anchor) return;
+		anchor.setAttribute('data-editing', 'true');
+		return () => anchor.removeAttribute('data-editing');
+	});
+
 	$effect(() => {
 		const root = hostEl;
 		const editor = ed;
@@ -612,17 +683,27 @@
 			if (eqEl && root.contains(eqEl)) {
 				const blockEl = eqEl.closest('[data-edytor-block]') as HTMLElement | null;
 				const blockId = blockEl?.getAttribute('data-edytor-block');
-				if (blockId && editor.doc.block(blockId)?.type === 'equation') {
-					const data = editor.doc.block(blockId)?.data;
-					const expr =
-						typeof data?.tex === 'string'
-							? data.tex
-							: typeof data?.expression === 'string'
-								? data.expression
-								: '';
-					equationTarget = { blockId, display: true, expression: expr, anchor: eqEl };
-				}
+				if (blockId) openEquationTarget(blockId);
 			}
+		};
+		const onOpenEquation = (event: Event) => {
+			const detail = (event as CustomEvent<{ blockId?: BlockId; atomId?: string }>).detail;
+			if (detail?.blockId && openEquationTarget(detail.blockId, detail.atomId)) {
+				event.preventDefault();
+			}
+		};
+		const onOpenBlockMenu = (event: Event) => {
+			if (!blockMenuCtrl) return;
+			const detail = (event as CustomEvent<{ blockId?: BlockId }>).detail;
+			const id =
+				detail?.blockId ??
+				(editor.selection?.kind === 'range'
+					? editor.selection.focus.block
+					: editor.selection?.ids[0]);
+			if (!id || !editor.doc.block(id)) return;
+			const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
+			const blockEl = root.querySelector(`[data-edytor-block="${esc}"]`) as HTMLElement | null;
+			blockMenuCtrl.open(id, blockEl);
 		};
 		const onDocDown = (event: MouseEvent) => {
 			if (!equationTarget) return;
@@ -634,12 +715,16 @@
 			) {
 				return;
 			}
-			equationTarget = null;
+			closeEquationPanel(false);
 		};
 		root.addEventListener('click', onClick);
+		root.addEventListener('edytor:open-equation', onOpenEquation);
+		root.addEventListener('edytor:open-block-menu', onOpenBlockMenu);
 		root.ownerDocument.addEventListener('mousedown', onDocDown);
 		return () => {
 			root.removeEventListener('click', onClick);
+			root.removeEventListener('edytor:open-equation', onOpenEquation);
+			root.removeEventListener('edytor:open-block-menu', onOpenBlockMenu);
 			root.ownerDocument.removeEventListener('mousedown', onDocDown);
 		};
 	});
@@ -1110,7 +1195,7 @@
 			onChange={equationTarget.atomId
 				? (tex) => updateInlineEquation(equationTarget!.blockId, equationTarget!.atomId!, tex)
 				: undefined}
-			onClose={() => (equationTarget = null)}
+			onClose={() => closeEquationPanel(true)}
 		/>
 	{/if}
 	{#if linkHover}

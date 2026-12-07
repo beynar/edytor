@@ -55,7 +55,11 @@ export const eventChord = (e: KeyboardEvent): string => {
 	if (isMac ? e.ctrlKey : e.metaKey) mods.push('ctrl');
 	if (e.altKey) mods.push('alt');
 	if (e.shiftKey) mods.push('shift');
-	return [...mods, e.key.toLowerCase()].join('+');
+	const key =
+		e.altKey && e.code?.length === 6 && e.code.startsWith('Digit')
+			? e.code[5]!
+			: e.key.toLowerCase();
+	return [...mods, key].join('+');
 };
 
 export const createEditor = (options: EditorOptions = {}): Editor => {

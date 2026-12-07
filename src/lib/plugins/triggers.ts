@@ -1,6 +1,7 @@
 import { caret, isCollapsed } from '../core/selection.js';
 import { pageLinkEnglish } from '../labels.js';
 import type { AtomDef, BlockId, Editor, KeyHandler, Plugin } from '../core/types.js';
+import { escapeRegex } from './dom.js';
 
 export type TriggerRange = {
 	readonly block: BlockId;
@@ -60,8 +61,6 @@ export type PageLinkPluginOptions<T extends PageLinkItem = PageLinkItem> = {
 	readonly onOpen?: (item: { id: string; title: string; href?: string }) => void;
 	readonly onController?: (controller: TriggerController<T>) => void;
 };
-
-const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const isPromiseLike = <T>(v: unknown): v is PromiseLike<T> =>
 	typeof v === 'object' && v !== null && typeof (v as PromiseLike<T>).then === 'function';

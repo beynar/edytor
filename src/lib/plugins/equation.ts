@@ -1,5 +1,5 @@
 import { insertAtom } from '../commands/text.js';
-import { blocksSelection } from '../core/selection.js';
+import { isCollapsed, orderedRange } from '../core/selection.js';
 import type {
 	AtomDef,
 	AtomRun,
@@ -9,6 +9,8 @@ import type {
 	Editor,
 	Plugin
 } from '../core/types.js';
+import { equationEnglish } from '../labels.js';
+import { dispatchHost, domEl, insertVoidAfterSelection } from './dom.js';
 
 export const KATEX_VERSION = '0.18.7';
 export const KATEX_CDN = `https://cdn.jsdelivr.net/npm/katex@${KATEX_VERSION}/dist/`;
@@ -155,13 +157,25 @@ const renderTexInto = (
 	state: KatexState,
 	macros?: Record<string, string>
 ): void => {
-	const hit = tex ? resolveKatex(el.ownerDocument, opt, state) : state.k;
+	const doc = el.ownerDocument;
+	if (!tex.trim()) {
+		const ph = domEl(doc, 'span', { 'data-edytor-equation-placeholder': '' });
+		if (displayMode) {
+			ph.append(
+				domEl(doc, 'span', { 'data-edytor-equation-icon': '' }, '√x'),
+				domEl(doc, 'span', undefined, equationEnglish.blockPlaceholder)
+			);
+		} else {
+			ph.textContent = equationEnglish.inlinePlaceholder;
+		}
+		el.replaceChildren(ph);
+		return;
+	}
+	const hit = resolveKatex(doc, opt, state);
 	if (hit && 'renderToString' in hit && applyKatex(el, tex, displayMode, hit, macros)) return;
-	const code = el.ownerDocument.createElement('code');
-	code.className = 'v9-tex';
-	code.setAttribute('data-edytor-equation-source', '');
-	code.textContent = tex;
-	el.replaceChildren(code);
+	el.replaceChildren(
+		domEl(doc, 'code', { class: 'v9-tex', 'data-edytor-equation-source': '' }, tex)
+	);
 
 	if (hit && 'then' in hit) {
 		void hit.then((loaded) => {
@@ -173,16 +187,7 @@ const renderTexInto = (
 
 /** Insert an `equation` void block after the current selection. */
 export const insertEquation = (editor: Editor, tex = ''): BlockId | undefined =>
-	editor.transact((tx) => {
-		const sel = editor.selection;
-		const curId = sel?.kind === 'range' ? sel.focus.block : sel?.ids.at(-1);
-		const pos = curId ? tx.doc.positionOf(curId) : undefined;
-		const parent = pos ? pos.parent : null;
-		const index = pos ? pos.index + 1 : tx.doc.children(null).length;
-		const [id] = tx.insert(parent, index, [{ type: 'equation', data: { tex } }]);
-		if (id) tx.select(blocksSelection([id]));
-		return id;
-	});
+	insertVoidAfterSelection(editor, { type: 'equation', data: { tex } });
 
 /** Insert an inline `equation` atom (`\uFFFC`) at the current selection. */
 export const insertInlineEquation = (editor: Editor, tex: string): boolean =>
@@ -243,6 +248,50 @@ export const equationPlugin =
 
 		return {
 			blocks: { equation: blockDef },
-			atoms: { equation: atomDef, inlineEquation: atomDef }
+			atoms: { equation: atomDef, inlineEquation: atomDef },
+			keymap: {
+				enter: (ed, ev) => {
+					const sel = ed.selection;
+					const id = sel?.kind === 'blocks' && sel.ids.length === 1 ? sel.ids[0] : undefined;
+					return (
+						!!id &&
+						ed.doc.block(id)?.type === 'equation' &&
+						dispatchHost(ev, 'edytor:open-equation', { blockId: id }, true)
+					);
+				},
+				'mod+shift+e': (ed, ev) => {
+					if (ed.readonly || !ed.selection) return false;
+					if (ed.selection.kind === 'blocks') {
+						const id = ed.selection.ids[0];
+						return (
+							!!id &&
+							ed.doc.block(id)?.type === 'equation' &&
+							dispatchHost(ev, 'edytor:open-equation', { blockId: id }, true)
+						);
+					}
+					const r = orderedRange(ed.doc, ed.selection);
+					if (!r) return false;
+					const tex =
+						!isCollapsed(ed.selection) && r.start.block === r.end.block
+							? ed.doc.textOf(r.start.block).slice(r.start.offset, r.end.offset)
+							: '';
+					if (!insertInlineEquation(ed, tex)) return false;
+					const next = ed.selection;
+					if (next?.kind === 'range') {
+						let off = 0;
+						for (const run of ed.doc.block(next.focus.block)?.runs ?? []) {
+							if ('atom' in run && off === next.focus.offset - 1) {
+								dispatchHost(ev, 'edytor:open-equation', {
+									blockId: next.focus.block,
+									atomId: run.id
+								});
+								break;
+							}
+							off += 'atom' in run ? 1 : run.text.length;
+						}
+					}
+					return true;
+				}
+			}
 		};
 	};

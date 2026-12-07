@@ -1,4 +1,4 @@
-import { deleteBlocks, duplicateBlock, moveBlocks } from '../commands/blocks.js';
+import { deleteBlocks, duplicateBlock, moveBlocksStep } from '../commands/blocks.js';
 import { toggleMark as toggleMarkCmd } from '../commands/text.js';
 import { blockMenuEnglish, codeEnglish, richTextEnglish } from '../labels.js';
 import { findControllerOf } from './find.js';
@@ -638,21 +638,8 @@ export type BlockHandlesController = {
 	destroy(): void;
 };
 
-const moveBlockUp = (editor: Editor, id: BlockId): boolean => {
-	const pos = editor.doc.positionOf(id);
-	if (!pos || pos.index <= 0) return false;
-	return moveBlocks(editor, [id], pos.parent, pos.index - 1);
-};
-
-const moveBlockDown = (editor: Editor, id: BlockId): boolean => {
-	const pos = editor.doc.positionOf(id);
-	if (!pos) return false;
-	const siblings = editor.doc.children(pos.parent);
-	if (pos.index >= siblings.length - 1) return false;
-	// Moving the next sibling up to `pos.index` swaps identically across local & CRDT backends.
-	const nextSibling = siblings[pos.index + 1]!;
-	return moveBlocks(editor, [nextSibling], pos.parent, pos.index);
-};
+const moveBlockUp = (editor: Editor, id: BlockId): boolean => moveBlocksStep(editor, [id], -1);
+const moveBlockDown = (editor: Editor, id: BlockId): boolean => moveBlocksStep(editor, [id], 1);
 
 /** Headless block-handle controller tracking the hovered (or active) block and block actions. */
 export const createBlockHandlesController = (editor: Editor): BlockHandlesController => {

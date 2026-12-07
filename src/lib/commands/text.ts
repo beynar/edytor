@@ -72,23 +72,24 @@ const enclosingTableContainer = (editor: Editor, doc: DocView, id: BlockId): Blo
 	);
 
 /** Normalize any `columns` layout whose columns were emptied inside the current transaction (1 atomic undo step). */
-const normalizeColumnsInTx = (tx: Tx, layoutId: BlockId | null) => {
-	if (!layoutId || tx.doc.block(layoutId)?.type !== 'columns') return;
+export const normalizeColumnsInTx = (tx: Tx, layoutId: BlockId | null): BlockId[] | null => {
+	if (!layoutId || tx.doc.block(layoutId)?.type !== 'columns') return null;
 	const pos = tx.doc.positionOf(layoutId);
-	if (!pos) return;
+	if (!pos) return null;
 	const cols = tx.doc.children(layoutId);
 	const emptyCols: BlockId[] = [];
 	const nonEmptyCols: BlockId[] = [];
 	for (const cid of cols) (tx.doc.children(cid).length ? nonEmptyCols : emptyCols).push(cid);
-	if (!emptyCols.length && cols.length >= 2) return;
+	if (!emptyCols.length && cols.length >= 2) return null;
 	if (nonEmptyCols.length <= 1) {
 		const promoted = nonEmptyCols[0] ? tx.doc.children(nonEmptyCols[0]) : [];
 		if (promoted.length) tx.move(promoted, pos.parent, pos.index);
 		tx.remove([layoutId], false);
-		return;
+		return promoted;
 	}
 	if (emptyCols.length) tx.remove(emptyCols, false);
 	tx.patch(layoutId, { data: { count: nonEmptyCols.length } });
+	return [];
 };
 
 const enclosingColumnsLayout = (doc: DocView, id: BlockId): BlockId | null =>
@@ -210,12 +211,7 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 		(!editor ||
 			(enclosingStructuralContainer(editor, doc, firstId) ===
 				enclosingStructuralContainer(editor, doc, lastId) &&
-				!firstRole?.island &&
-				!lastRole?.island &&
-				!firstRole?.void &&
-				!lastRole?.void &&
-				!firstRole?.container &&
-				!lastRole?.container));
+				![firstRole, lastRole].some((r) => r?.island || r?.void || r?.container)));
 
 	if (canMerge) {
 		tx.merge(lastId, firstId);

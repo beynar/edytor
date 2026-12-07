@@ -1,5 +1,6 @@
 import { nestBlock, unnestBlock } from '../commands/blocks.js';
-import { nextId } from '../core/local.js';
+import { normalizeColumnsInTx } from '../commands/text.js';
+import { nextId, pruneMoveIds } from '../core/local.js';
 import { blocksInRange, blocksSelection, isCollapsed, orderedRange } from '../core/selection.js';
 import type { BlockId, DocView, Editor, Plugin, Tx } from '../core/types.js';
 import { BLOCK_ATTR } from '../view/domSelection.js';
@@ -37,25 +38,11 @@ const isSelfOrDescendant = (
 };
 
 /** Normalize a set of block IDs: live only, top-level roots (no redundant descendants), sorted in display order. */
-const normalizeMoveIds = (doc: DocView, raw: readonly BlockId[]): BlockId[] => {
-	const live = new Set(raw.filter((id) => doc.block(id) !== undefined));
-	if (!live.size) return [];
-	const roots: BlockId[] = [];
-	for (const id of live) {
-		let cur = doc.parentOf(id);
-		let nested = false;
-		while (cur !== null) {
-			if (live.has(cur)) {
-				nested = true;
-				break;
-			}
-			cur = doc.parentOf(cur);
-		}
-		if (!nested) roots.push(id);
-	}
-	roots.sort((a, b) => doc.indexOf(a) - doc.indexOf(b));
-	return roots;
-};
+const normalizeMoveIds = (doc: DocView, raw: readonly BlockId[]): BlockId[] =>
+	pruneMoveIds(
+		raw.filter((id) => doc.block(id) !== undefined),
+		(id) => doc.parentOf(id)
+	).sort((a, b) => doc.indexOf(a) - doc.indexOf(b));
 
 const collectEnclosingLayouts = (doc: DocView, ids: readonly BlockId[]): Set<BlockId> => {
 	const layouts = new Set<BlockId>();
@@ -70,25 +57,7 @@ const collectEnclosingLayouts = (doc: DocView, ids: readonly BlockId[]): Set<Blo
 };
 
 const normalizeLayoutsInTx = (tx: Tx, layoutIds: ReadonlySet<BlockId>) => {
-	for (const layoutId of layoutIds) {
-		if (tx.doc.block(layoutId)?.type !== 'columns') continue;
-		const pos = tx.doc.positionOf(layoutId);
-		if (!pos) continue;
-		const cols = tx.doc.children(layoutId);
-		const emptyCols = cols.filter((cid) => tx.doc.children(cid).length === 0);
-		const nonEmptyCols = cols.filter((cid) => tx.doc.children(cid).length > 0);
-		if (emptyCols.length === 0 && cols.length >= 2) continue;
-		if (nonEmptyCols.length === 0) {
-			tx.remove([layoutId], false);
-		} else if (nonEmptyCols.length === 1) {
-			const promoted = tx.doc.children(nonEmptyCols[0]!);
-			if (promoted.length) tx.move(promoted, pos.parent, pos.index);
-			tx.remove([layoutId], false);
-		} else {
-			if (emptyCols.length) tx.remove(emptyCols, false);
-			tx.patch(layoutId, { data: { count: nonEmptyCols.length } });
-		}
-	}
+	for (const layoutId of layoutIds) normalizeColumnsInTx(tx, layoutId);
 };
 
 /**

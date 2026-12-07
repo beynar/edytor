@@ -1,10 +1,10 @@
-import { insertText } from '../commands/text.js';
+import { insertText, isDescendantOf } from '../commands/text.js';
 import { nextId } from '../core/local.js';
 import { caret, isCollapsed } from '../core/selection.js';
-import type { BlockId, BlockMenuAction, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
+import type { BlockId, BlockMenuAction, BlockSpec, Editor, Plugin } from '../core/types.js';
 import { tableEnglish } from '../labels.js';
 import { observeResize, startDrag } from '../utils/dom.js';
-import { setAttrs } from './dom.js';
+import { domEl, flowInsertPos, setAttrs } from './dom.js';
 
 type CellSpec = BlockSpec & { readonly id: BlockId };
 type RowSpec = BlockSpec & { readonly id: BlockId; readonly children: readonly CellSpec[] };
@@ -16,36 +16,6 @@ const makeRowSpec = (cols: number): RowSpec => ({
 	type: 'tableRow',
 	children: Array.from({ length: Math.max(1, cols) }, makeCellSpec)
 });
-
-const insertionPosition = (editor: Editor, tx: Tx): { parent: BlockId | null; index: number } => {
-	const sel = editor.selection;
-	let anchorId: BlockId | null =
-		sel?.kind === 'range'
-			? sel.anchor.block
-			: sel?.kind === 'blocks' && sel.ids.length
-				? sel.ids[sel.ids.length - 1]!
-				: null;
-	// Never insert a table inside a tableCell / tableRow / island: climb out to the enclosing flow slot.
-	while (anchorId) {
-		const b = tx.doc.block(anchorId);
-		const p = tx.doc.parentOf(anchorId);
-		const pb = p ? tx.doc.block(p) : undefined;
-		if (
-			b?.type === 'tableCell' ||
-			b?.type === 'tableRow' ||
-			(pb && (editor.roleOf(pb.type)?.island || editor.roleOf(pb.type)?.table))
-		) {
-			anchorId = p;
-			continue;
-		}
-		break;
-	}
-	if (anchorId) {
-		const pos = tx.doc.positionOf(anchorId);
-		if (pos) return { parent: pos.parent, index: pos.index + 1 };
-	}
-	return { parent: null, index: tx.doc.children(null).length };
-};
 
 const findActiveCellContext = (
 	editor: Editor
@@ -61,33 +31,29 @@ const findActiveCellContext = (
 } | null => {
 	const sel = editor.selection;
 	if (sel?.kind !== 'range') return null;
-
 	let cur: BlockId | null = sel.anchor.block;
-	let cellId: BlockId | null = null;
-	while (cur !== null) {
-		const b = editor.doc.block(cur);
-		if (b?.type === 'tableCell') {
-			cellId = cur;
-			break;
-		}
+	while (cur !== null && editor.doc.block(cur)?.type !== 'tableCell')
 		cur = editor.doc.parentOf(cur);
-	}
-	if (!cellId) return null;
-
-	const rowId = editor.doc.parentOf(cellId);
+	if (!cur) return null;
+	const rowId = editor.doc.parentOf(cur);
 	if (!rowId || editor.doc.block(rowId)?.type !== 'tableRow') return null;
 	const tableId = editor.doc.parentOf(rowId);
 	if (!tableId || editor.doc.block(tableId)?.type !== 'table') return null;
-
 	const rows = editor.doc.children(tableId);
-	const rowIndex = rows.indexOf(rowId);
-	const colIndex = editor.doc.children(rowId).indexOf(cellId);
-	const cells: BlockId[] = [];
-	for (const rId of rows) {
-		cells.push(...editor.doc.children(rId));
-	}
-	const index = cells.indexOf(cellId);
-	return index >= 0 ? { tableId, rowId, cellId, rows, rowIndex, colIndex, cells, index } : null;
+	const cells = rows.flatMap((r) => editor.doc.children(r));
+	const index = cells.indexOf(cur);
+	return index >= 0
+		? {
+				tableId,
+				rowId,
+				cellId: cur,
+				rows,
+				rowIndex: rows.indexOf(rowId),
+				colIndex: editor.doc.children(rowId).indexOf(cur),
+				cells,
+				index
+			}
+		: null;
 };
 
 /** Insert a `rows × cols` table after the current selection and place the caret in the first cell. */
@@ -95,7 +61,14 @@ export const insertTable = (editor: Editor, rows = 3, cols = 3): BlockId | undef
 	editor.transact((tx) => {
 		const rowSpecs = Array.from({ length: Math.max(1, rows) }, () => makeRowSpec(cols));
 		const tableId = nextId('b');
-		const { parent, index } = insertionPosition(editor, tx);
+		const { parent, index } = flowInsertPos(
+			editor,
+			tx,
+			(bt, pt) =>
+				bt === 'tableCell' ||
+				bt === 'tableRow' ||
+				(!!pt && (!!editor.roleOf(pt)?.island || !!editor.roleOf(pt)?.table))
+		);
 		tx.insert(parent, index, [{ id: tableId, type: 'table', children: rowSpecs }]);
 		const firstCell = rowSpecs[0]?.children[0]?.id;
 		if (firstCell) tx.select(caret(firstCell, 0));
@@ -290,18 +263,7 @@ const stepTableVertical = (ed: Editor, ev: KeyboardEvent | undefined, dir: -1 | 
 	const tIdx = ed.doc.indexOf(ctx.tableId);
 	for (let i = tIdx + dir; i >= 0 && i < ord.length; i += dir) {
 		const id = ord[i]!;
-		if (dir > 0) {
-			let cur: BlockId | null = id;
-			let inside = false;
-			while (cur) {
-				if (cur === ctx.tableId) {
-					inside = true;
-					break;
-				}
-				cur = ed.doc.parentOf(cur);
-			}
-			if (inside) continue;
-		}
+		if (dir > 0 && (id === ctx.tableId || isDescendantOf(ed.doc, id, ctx.tableId))) continue;
 		const b = ed.doc.block(id);
 		if (b && !ed.roleOf(b.type)?.container) {
 			ed.setSelection(
@@ -451,19 +413,18 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 				mount: (host, { block, editor: ed, childrenSlot }) => {
 					const doc = host.ownerDocument;
 					const win = doc.defaultView;
-					const scrollWrap = doc.createElement('div');
-					scrollWrap.className = 'v9-table-scroll';
-					scrollWrap.setAttribute('data-edytor-table-scroll', '');
+					const scrollWrap = domEl(doc, 'div', {
+						class: 'v9-table-scroll',
+						'data-edytor-table-scroll': ''
+					});
 					scrollWrap.style.position = 'relative';
 					childrenSlot.setAttribute('data-edytor-table-grid', '');
-					scrollWrap.appendChild(childrenSlot);
-
-					const resizeLayer = doc.createElement('div');
-					resizeLayer.className = 'v9-table-resize-layer';
+					const resizeLayer = domEl(doc, 'div', {
+						class: 'v9-table-resize-layer',
+						'data-edytor-control': ''
+					});
 					resizeLayer.contentEditable = 'false';
-					resizeLayer.setAttribute('data-edytor-control', '');
-					scrollWrap.appendChild(resizeLayer);
-
+					scrollWrap.append(childrenSlot, resizeLayer);
 					host.appendChild(scrollWrap);
 
 					let cancelDrag: (() => void) | null = null;

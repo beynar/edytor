@@ -49,57 +49,66 @@ const INLINE_RULES: readonly InlineRule[] = [
 	{ trigger: '*', pattern: /(?<!\*)\*([^*]+)\*$/, openLen: 1, closeLen: 1, mark: 'italic' }
 ];
 
+const applyShortcut = (tx: Tx, ops: Op[], selection: ReturnType<typeof caret>): true => {
+	tx.ops.splice(0, tx.ops.length, ...ops);
+	tx.selection = selection;
+	tx.origin = MARKDOWN_SHORTCUT_ORIGIN;
+	return true;
+};
+
+const singleTextInsert = (tx: Tx) => {
+	if (tx.ops.length !== 1) return null;
+	const op = tx.ops[0]!;
+	return op.op === 'splice' && op.del === 0 && typeof op.ins === 'string' && op.ins.length
+		? op
+		: null;
+};
+
 const tryEnterBlockRule = (tx: Tx, defaultType: string): boolean => {
 	if (tx.ops.length !== 1) return false;
 	const op = tx.ops[0]!;
-	if (op.op !== 'split') return false;
-	const blk = tx.doc.block(op.block);
-	if (!blk || blk.type !== defaultType) return false;
+	if (op.op !== 'split' || tx.doc.block(op.block)?.type !== defaultType) return false;
 	const text = tx.doc.textOf(op.block);
 	if (op.offset !== text.length) return false;
 
 	if (text === '---') {
 		const pos = tx.doc.positionOf(op.block);
-		if (!pos) return false;
-		const nextOps: Op[] = [
-			{ op: 'splice', block: op.block, offset: 0, del: text.length },
-			{ op: 'patch', target: op.block, type: 'divider' },
-			{
-				op: 'insert',
-				parent: pos.parent,
-				index: pos.index + 1,
-				blocks: [{ id: op.newId, type: defaultType }]
-			}
-		];
-		tx.ops.splice(0, tx.ops.length, ...nextOps);
-		tx.selection = caret(op.newId, 0);
-		tx.origin = MARKDOWN_SHORTCUT_ORIGIN;
-		return true;
+		return (
+			!!pos &&
+			applyShortcut(
+				tx,
+				[
+					{ op: 'splice', block: op.block, offset: 0, del: 3 },
+					{ op: 'patch', target: op.block, type: 'divider' },
+					{
+						op: 'insert',
+						parent: pos.parent,
+						index: pos.index + 1,
+						blocks: [{ id: op.newId, type: defaultType }]
+					}
+				],
+				caret(op.newId, 0)
+			)
+		);
 	}
 
 	const codeMatch = text.match(/^```([a-zA-Z0-9_-]*)$/);
-	if (codeMatch) {
-		const nextOps: Op[] = [
-			{ op: 'splice', block: op.block, offset: 0, del: text.length },
-			{ op: 'patch', target: op.block, type: 'code', data: { language: codeMatch[1] ?? '' } }
-		];
-		tx.ops.splice(0, tx.ops.length, ...nextOps);
-		tx.selection = caret(op.block, 0);
-		tx.origin = MARKDOWN_SHORTCUT_ORIGIN;
-		return true;
-	}
-
-	return false;
+	return (
+		!!codeMatch &&
+		applyShortcut(
+			tx,
+			[
+				{ op: 'splice', block: op.block, offset: 0, del: text.length },
+				{ op: 'patch', target: op.block, type: 'code', data: { language: codeMatch[1] ?? '' } }
+			],
+			caret(op.block, 0)
+		)
+	);
 };
 
 const trySpaceBlockRule = (tx: Tx, defaultType: string): boolean => {
-	if (tx.ops.length !== 1) return false;
-	const op = tx.ops[0]!;
-	if (op.op !== 'splice' || op.del !== 0 || typeof op.ins !== 'string' || !op.ins.endsWith(' ')) {
-		return false;
-	}
-	const blk = tx.doc.block(op.block);
-	if (!blk || blk.type !== defaultType) return false;
+	const op = singleTextInsert(tx);
+	if (!op || !op.ins!.endsWith(' ') || tx.doc.block(op.block)?.type !== defaultType) return false;
 
 	const beforeText = tx.doc.textOf(op.block);
 	const prefix = beforeText.slice(0, op.offset) + op.ins;
@@ -107,21 +116,14 @@ const trySpaceBlockRule = (tx: Tx, defaultType: string): boolean => {
 
 	for (const rule of SPACE_BLOCK_RULES) {
 		const m = prefix.match(rule.pattern);
-		if (!m) continue;
-		if (rule.wholeLine && trailing.length > 0) continue;
+		if (!m || (rule.wholeLine && trailing.length > 0)) continue;
 
 		const nextOps: Op[] = [];
-		if (op.offset > 0) {
-			nextOps.push({ op: 'splice', block: op.block, offset: 0, del: op.offset });
-		}
+		if (op.offset > 0) nextOps.push({ op: 'splice', block: op.block, offset: 0, del: op.offset });
 		const data = rule.data?.(m);
-		nextOps.push({
-			op: 'patch',
-			target: op.block,
-			type: rule.type,
-			...(data ? { data } : {})
-		});
+		nextOps.push({ op: 'patch', target: op.block, type: rule.type, ...(data ? { data } : {}) });
 
+		let sel = caret(op.block, 0);
 		if (rule.insertAfter) {
 			const pos = tx.doc.positionOf(op.block);
 			if (pos) {
@@ -132,15 +134,10 @@ const trySpaceBlockRule = (tx: Tx, defaultType: string): boolean => {
 					index: pos.index + 1,
 					blocks: [{ id: afterId, type: defaultType }]
 				});
-				tx.selection = caret(afterId, 0);
+				sel = caret(afterId, 0);
 			}
-		} else {
-			tx.selection = caret(op.block, 0);
 		}
-
-		tx.ops.splice(0, tx.ops.length, ...nextOps);
-		tx.origin = MARKDOWN_SHORTCUT_ORIGIN;
-		return true;
+		return applyShortcut(tx, nextOps, sel);
 	}
 	return false;
 };
@@ -152,11 +149,8 @@ type PendingMarkClear = {
 };
 
 const tryInlineEquationOrAutolink = (tx: Tx, hasEquationAtom: boolean): boolean => {
-	if (tx.ops.length !== 1) return false;
-	const op = tx.ops[0]!;
-	if (op.op !== 'splice' || op.del !== 0 || typeof op.ins !== 'string' || !op.ins.length) {
-		return false;
-	}
+	const op = singleTextInsert(tx);
+	if (!op) return false;
 	const blk = tx.doc.block(op.block);
 	if (!blk || blk.type === 'code') return false;
 
@@ -164,48 +158,38 @@ const tryInlineEquationOrAutolink = (tx: Tx, hasEquationAtom: boolean): boolean 
 	const upToCaret = beforeText.slice(0, op.offset) + op.ins;
 
 	// 1. Inline equation `$$tex$$` -> equation atom
-	if (hasEquationAtom && op.ins.endsWith('$')) {
+	if (hasEquationAtom && op.ins!.endsWith('$')) {
 		const m = upToCaret.match(/\$\$([^$\n]+)\$\$$/);
-		if (m && m.index !== undefined) {
-			const tex = m[1]!.trim();
-			if (tex) {
-				const matchStart = m.index;
-				const removeLen = op.offset - matchStart;
-				const nextOps: Op[] = [];
-				if (removeLen > 0) {
-					nextOps.push({ op: 'splice', block: op.block, offset: matchStart, del: removeLen });
-				}
-				nextOps.push({
-					op: 'splice',
-					block: op.block,
-					offset: matchStart,
-					del: 0,
-					ins: { id: nextId('a'), type: 'equation', data: { tex } }
-				});
-				tx.ops.splice(0, tx.ops.length, ...nextOps);
-				tx.selection = caret(op.block, matchStart + 1);
-				tx.origin = MARKDOWN_SHORTCUT_ORIGIN;
-				return true;
-			}
+		const tex = m?.[1]?.trim();
+		if (m && m.index !== undefined && tex) {
+			const removeLen = op.offset - m.index;
+			const nextOps: Op[] =
+				removeLen > 0 ? [{ op: 'splice', block: op.block, offset: m.index, del: removeLen }] : [];
+			nextOps.push({
+				op: 'splice',
+				block: op.block,
+				offset: m.index,
+				del: 0,
+				ins: { id: nextId('a'), type: 'equation', data: { tex } }
+			});
+			return applyShortcut(tx, nextOps, caret(op.block, m.index + 1));
 		}
 	}
 
 	// 2. Typed URL + Space -> autolink the URL and leave the space unlinked
 	if (op.ins === ' ') {
 		const m = beforeText.slice(0, op.offset).match(/(?:^|\s)(https?:\/\/[^\s<>()]+)$/);
-		if (m) {
-			const rawUrl = m[1]!;
-			const url = rawUrl.replace(/[.,;:!?]+$/, '');
-			if (url.length > 'https://a.b'.length) {
-				const urlStart = op.offset - rawUrl.length;
-				const existingLink = tx.doc.marksAt({ block: op.block, offset: urlStart + 1 }).link;
-				if (!existingLink) {
-					const baseMarks =
-						urlStart > 0 ? { ...tx.doc.marksAt({ block: op.block, offset: urlStart }) } : {};
-					delete baseMarks.link;
-					tx.ops.splice(
-						0,
-						tx.ops.length,
+		const rawUrl = m?.[1];
+		const url = rawUrl?.replace(/[.,;:!?]+$/, '');
+		if (rawUrl && url && url.length > 11) {
+			const urlStart = op.offset - rawUrl.length;
+			if (!tx.doc.marksAt({ block: op.block, offset: urlStart + 1 }).link) {
+				const baseMarks =
+					urlStart > 0 ? { ...tx.doc.marksAt({ block: op.block, offset: urlStart }) } : {};
+				delete baseMarks.link;
+				return applyShortcut(
+					tx,
+					[
 						{
 							op: 'format',
 							block: op.block,
@@ -213,19 +197,10 @@ const tryInlineEquationOrAutolink = (tx: Tx, hasEquationAtom: boolean): boolean 
 							len: url.length,
 							marks: { link: url }
 						},
-						{
-							op: 'splice',
-							block: op.block,
-							offset: op.offset,
-							del: 0,
-							ins: ' ',
-							marks: baseMarks
-						}
-					);
-					tx.selection = caret(op.block, op.offset + 1, baseMarks);
-					tx.origin = MARKDOWN_SHORTCUT_ORIGIN;
-					return true;
-				}
+						{ op: 'splice', block: op.block, offset: op.offset, del: 0, ins: ' ', marks: baseMarks }
+					],
+					caret(op.block, op.offset + 1, baseMarks)
+				);
 			}
 		}
 	}
@@ -234,19 +209,16 @@ const tryInlineEquationOrAutolink = (tx: Tx, hasEquationAtom: boolean): boolean 
 };
 
 const tryInlineRule = (tx: Tx): PendingMarkClear | null => {
-	if (tx.ops.length !== 1) return null;
-	const op = tx.ops[0]!;
-	if (op.op !== 'splice' || op.del !== 0 || typeof op.ins !== 'string' || !op.ins.length) {
-		return null;
-	}
+	const op = singleTextInsert(tx);
+	if (!op) return null;
 	const blk = tx.doc.block(op.block);
 	if (!blk || blk.type === 'code') return null;
 
-	const lastChar = op.ins[op.ins.length - 1]!;
+	const ins = op.ins as string;
+	const lastChar = ins[ins.length - 1]!;
 	if (lastChar !== '*' && lastChar !== '`' && lastChar !== '~') return null;
 
-	const beforeText = tx.doc.textOf(op.block);
-	const upToCaret = beforeText.slice(0, op.offset) + op.ins;
+	const upToCaret = tx.doc.textOf(op.block).slice(0, op.offset) + ins;
 
 	for (const rule of INLINE_RULES) {
 		if (rule.trigger !== lastChar) continue;
@@ -256,13 +228,9 @@ const tryInlineRule = (tx: Tx): PendingMarkClear | null => {
 		if (rule.mark !== 'code' && !inner.trim().length) continue;
 
 		const matchStart = m.index;
-		const innerLen = inner.length;
-		const endOffset = op.offset + op.ins.length;
 		const nextOps: Op[] = [];
-
-		if (op.ins.length <= rule.closeLen) {
-			// Typed closing delimiter character(s): skip inserting them and delete any preceding closing char
-			const remClose = rule.closeLen - op.ins.length;
+		if (ins.length <= rule.closeLen) {
+			const remClose = rule.closeLen - ins.length;
 			if (remClose > 0) {
 				nextOps.push({
 					op: 'splice',
@@ -271,45 +239,31 @@ const tryInlineRule = (tx: Tx): PendingMarkClear | null => {
 					del: remClose
 				});
 			}
-			nextOps.push({
-				op: 'splice',
-				block: op.block,
-				offset: matchStart,
-				del: rule.openLen
-			});
 		} else {
-			// Multi-character insertion containing the full pattern: keep insert, then strip delimiters
-			nextOps.push(op);
-			nextOps.push({
+			nextOps.push(op, {
 				op: 'splice',
 				block: op.block,
-				offset: endOffset - rule.closeLen,
+				offset: op.offset + ins.length - rule.closeLen,
 				del: rule.closeLen
 			});
-			nextOps.push({
-				op: 'splice',
+		}
+		nextOps.push(
+			{ op: 'splice', block: op.block, offset: matchStart, del: rule.openLen },
+			{
+				op: 'format',
 				block: op.block,
 				offset: matchStart,
-				del: rule.openLen
-			});
-		}
-
-		nextOps.push({
-			op: 'format',
-			block: op.block,
-			offset: matchStart,
-			len: innerLen,
-			marks: { [rule.mark]: true }
-		});
+				len: inner.length,
+				marks: { [rule.mark]: true }
+			}
+		);
 
 		const baseMarks: Marks =
 			matchStart > 0 ? { ...tx.doc.marksAt({ block: op.block, offset: matchStart }) } : {};
 		delete baseMarks[rule.mark];
 
-		const landingOffset = matchStart + innerLen;
-		tx.ops.splice(0, tx.ops.length, ...nextOps);
-		tx.selection = caret(op.block, landingOffset, baseMarks);
-		tx.origin = MARKDOWN_SHORTCUT_ORIGIN;
+		const landingOffset = matchStart + inner.length;
+		applyShortcut(tx, nextOps, caret(op.block, landingOffset, baseMarks));
 		return { block: op.block, offset: landingOffset, mark: rule.mark };
 	}
 

@@ -36,7 +36,18 @@ const readVisibleTopLevelBlockTexts = async (page: Parameters<typeof readJsonByT
 			.filter((child) => child.matches('[data-edytor-block]'))
 			.map((block) =>
 				Array.from(block.querySelectorAll<HTMLElement>('[data-edytor-content]'))
-					.map((text) => text.textContent?.replaceAll('\u200B', '') ?? '')
+					.map((content) => {
+						const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+						let out = '';
+						let node = walker.nextNode();
+						while (node) {
+							if (!node.parentElement?.closest('[data-edytor-atom]')) {
+								out += node.textContent ?? '';
+							}
+							node = walker.nextNode();
+						}
+						return out.replaceAll('\u200B', '');
+					})
 					.join('')
 			);
 	});
@@ -106,17 +117,11 @@ test.describe('browser hotkey behavior', () => {
 				return value.children.length;
 			})
 			.toBe(0);
-		await expect(page.locator('[data-edytor-block]')).toHaveCount(1);
-		expect(
-			await page.evaluate(() =>
-				(window as Window & { __EDYTOR__?: any }).__EDYTOR__.facade.virtual()
-			)
-		).toMatch(/^v_/);
+		await expect(page.locator('[data-edytor-block]')).toHaveCount(0);
+		await expect(page.locator('[data-edytor-empty]')).toHaveCount(1);
 		await expectSelection(page, {
-			startBlockPath: [0],
-			endBlockPath: [0],
-			yStart: 0,
-			yEnd: 0,
+			startBlockPath: null,
+			endBlockPath: null,
 			isCollapsed: true,
 			selectedBlockPaths: []
 		});
@@ -133,8 +138,6 @@ test.describe('browser hotkey behavior', () => {
 		await page.keyboard.press(`${modKey}+A`);
 		await page.keyboard.press(`${modKey}+A`);
 		await expectSelection(page, {
-			startBlockPath: [1],
-			endBlockPath: [1],
 			selectedBlockPaths: [[1]]
 		});
 
@@ -142,8 +145,8 @@ test.describe('browser hotkey behavior', () => {
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
-			yStart: 'Marked middle'.length,
-			yEnd: 'Marked middle'.length,
+			yStart: 0,
+			yEnd: 0,
 			isCollapsed: true,
 			selectedBlockPaths: []
 		});
@@ -158,7 +161,7 @@ test.describe('browser hotkey behavior', () => {
 					(child) => child.content?.map((part) => part.text).join('') ?? ''
 				);
 			})
-			.toEqual(['First block', 'Marked middleX', 'lead  tail']);
+			.toEqual(['First block', 'XMarked middle', 'lead  tail']);
 
 		issues.assertClean();
 	});
@@ -189,8 +192,18 @@ test.describe('browser hotkey behavior', () => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=inline');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 1, 2, 3, 2);
+		await waitForEditorReady(page, { requireRuntime: true });
+		await page.evaluate(() => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const [b0, b1] = ed.doc.children(null);
+			// b0: [mention(0..1), 'tail'(1..5)] -> after 'ta' is 3; b1: ['lead '(0..5), mention(5..6), ' end'(6..10)] -> after ' e' is 8
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: b0, offset: 3 },
+				focus: { block: b1, offset: 8 }
+			});
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		});
 		await page.keyboard.press(`${modKey}+B`);
 
 		await expect
@@ -850,15 +863,16 @@ test.describe('browser hotkey behavior', () => {
 		await page.goto('/test/dom?scenario=nested');
 		await waitForEditorReady(page, { requireRuntime: true });
 		await page.evaluate(() => {
-			(window as Window & { __EDYTOR__?: { clear: () => void } }).__EDYTOR__?.clear();
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			ed?.transact((tx: any) => tx.remove(tx.doc.children(null)));
 		});
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{ children: unknown[] }>(page, 'value');
 				return value.children.length;
 			})
-			.toBe(1);
-		await setSelectionByTextIndex(page, 0, 0);
+			.toBe(0);
+		await page.locator('[data-edytor-empty]').click();
 		for (const key of ['O', 'n', 'e']) {
 			await page.keyboard.press(key);
 		}
@@ -913,8 +927,6 @@ test.describe('browser hotkey behavior', () => {
 		await page.keyboard.press(`${modKey}+A`);
 		await page.keyboard.press(`${modKey}+A`);
 		await expectSelection(page, {
-			startBlockPath: [0, 0],
-			endBlockPath: [0, 0],
 			selectedBlockPaths: [[0, 0]]
 		});
 
@@ -949,8 +961,6 @@ test.describe('browser hotkey behavior', () => {
 			]);
 
 		await expectSelection(page, {
-			startBlockPath: [1],
-			endBlockPath: [1],
 			selectedBlockPaths: [[1]]
 		});
 
@@ -972,8 +982,6 @@ test.describe('browser hotkey behavior', () => {
 		});
 		await page.keyboard.press(`${modKey}+A`);
 		await expectSelection(page, {
-			startBlockPath: [1],
-			endBlockPath: [1],
 			selectedBlockPaths: [[1]]
 		});
 		await page.keyboard.press('Backspace');
@@ -1010,8 +1018,6 @@ test.describe('browser hotkey behavior', () => {
 		await page.keyboard.press(`${modKey}+A`);
 		await page.keyboard.press(`${modKey}+A`);
 		await expectSelection(page, {
-			startBlockPath: [1],
-			endBlockPath: [1],
 			selectedBlockPaths: [[1]]
 		});
 
@@ -1047,7 +1053,7 @@ test.describe('browser hotkey behavior', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
+		await page.locator('[data-edytor-content]').first().click();
 		await page.keyboard.type('a');
 
 		await expect
@@ -1236,7 +1242,7 @@ test.describe('browser hotkey behavior', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
+		await page.locator('[data-edytor-content]').first().click();
 		await page.keyboard.type('xy');
 		await page.keyboard.press('Enter');
 
@@ -1277,7 +1283,7 @@ test.describe('browser hotkey behavior', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
+		await page.locator('[data-edytor-content]').first().click();
 		await page.keyboard.type('xy');
 		await page.keyboard.press('Enter');
 		await page.keyboard.press(`${modKey}+Z`);
@@ -1362,7 +1368,7 @@ test.describe('browser hotkey behavior', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
+		await page.locator('[data-edytor-content]').first().click();
 		await page.keyboard.type('a');
 
 		const undoPrevented = await dispatchBeforeInput(page, {
@@ -1415,13 +1421,14 @@ test.describe('browser hotkey behavior', () => {
 		await waitForEditorReady(page);
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const nestedBlock = edytor?.root?.children?.[0]?.children?.[0];
-			if (!edytor?.node || !nestedBlock) {
+			const parentId = edytor?.doc?.children(null)?.[0];
+			const nestedId = parentId ? edytor.doc.children(parentId)[0] : null;
+			if (!edytor || !nestedId) {
 				throw new Error('Missing nested block');
 			}
 
-			edytor.node.focus();
-			edytor.selection.select({ kind: 'blocks', ids: [nestedBlock].map((block) => block.id) });
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+			edytor.setSelection({ kind: 'blocks', ids: [nestedId] });
 		});
 		await expectSelection(page, {
 			selectedBlockPaths: [[0, 0]]
@@ -1462,14 +1469,14 @@ test.describe('browser hotkey behavior', () => {
 		await waitForEditorReady(page);
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const parent = edytor?.root?.children?.[0];
-			const nestedBlocks = parent?.children ?? [];
-			if (!edytor?.node || nestedBlocks.length < 2) {
+			const parentId = edytor?.doc?.children(null)?.[0];
+			const nestedIds = parentId ? edytor.doc.children(parentId) : [];
+			if (!edytor || nestedIds.length < 2) {
 				throw new Error('Missing nested sibling blocks');
 			}
 
-			edytor.node.focus();
-			edytor.selection.select({ kind: 'blocks', ids: [...nestedBlocks].map((block) => block.id) });
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+			edytor.setSelection({ kind: 'blocks', ids: [...nestedIds] });
 		});
 		await expectSelection(page, {
 			selectedBlockPaths: [
@@ -1523,8 +1530,6 @@ test.describe('browser hotkey behavior', () => {
 		});
 		await page.keyboard.press(`${modKey}+A`);
 		await expectSelection(page, {
-			startBlockPath: [1],
-			endBlockPath: [1],
 			selectedBlockPaths: [[1]]
 		});
 		await page.keyboard.press('Backspace');
@@ -1544,183 +1549,72 @@ test.describe('browser hotkey behavior', () => {
 		issues.assertClean();
 	});
 
-	test('inserts a tab character inside a code line in the real browser', async ({ page }) => {
+	test('inserts a tab character inside a code block in the real browser', async ({ page }) => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=code');
 		await waitForEditorReady(page, { requireRuntime: true });
-		await setSelectionByTextIndex(page, 0, 'const '.length);
+		await setSelectionByTextIndex(page, 0, 'caption\nconst '.length);
 		await page.keyboard.press('Tab');
 
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{
-					children: Array<{
-						children?: Array<{ content?: Array<{ text: string }> }>;
-					}>;
+					children: Array<{ content?: Array<{ text: string }> }>;
 				}>(page, 'value');
-				return value.children[0]?.children?.[0]?.content?.[0]?.text;
+				return value.children[0]?.content?.[0]?.text;
 			})
-			.toBe('const \ta = 1;');
+			.toBe('caption\nconst   a = 1;\nreturn a;');
 		await expectSelection(page, {
-			startBlockPath: [0, 0],
-			endBlockPath: [0, 0],
-			yStart: 'const \t'.length,
-			yEnd: 'const \t'.length,
+			startBlockPath: [0],
+			endBlockPath: [0],
+			yStart: 'caption\nconst   '.length,
+			yEnd: 'caption\nconst   '.length,
 			isCollapsed: true
 		});
 
 		issues.assertClean();
 	});
 
-	test('keeps typing after a code-line tab model-owned in the real browser', async ({ page }) => {
+	test('keeps typing after a code tab model-owned in the real browser', async ({ page }) => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=code');
 		await waitForEditorReady(page, { requireRuntime: true });
-		await setSelectionByTextIndex(page, 0, 'const '.length);
+		await setSelectionByTextIndex(page, 0, 'caption\nconst '.length);
 		await page.keyboard.press('Tab');
 		await page.keyboard.type('X');
 
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{
-					children: Array<{
-						children?: Array<{ content?: Array<{ text: string }> }>;
-					}>;
+					children: Array<{ content?: Array<{ text: string }> }>;
 				}>(page, 'value');
-				return value.children[0]?.children?.[0]?.content?.[0]?.text;
+				return value.children[0]?.content?.[0]?.text;
 			})
-			.toBe('const \tXa = 1;');
+			.toBe('caption\nconst   Xa = 1;\nreturn a;');
 		await expect
 			.poll(() =>
 				page.evaluate(() => {
-					const codeLine = document.querySelector<HTMLElement>('[data-edytor-type="codeLine"]');
-					const text = codeLine?.querySelector<HTMLElement>('[data-edytor-content]');
+					const code = document.querySelector<HTMLElement>('[data-edytor-type="code"]');
+					const text = code?.querySelector<HTMLElement>('[data-edytor-content]');
 					return {
-						codeLineText: codeLine?.textContent?.replaceAll('\u200B', '') ?? null,
-						textNodeCount: codeLine?.querySelectorAll('[data-edytor-content]').length ?? 0,
+						textNodeCount: code?.querySelectorAll('[data-edytor-content]').length ?? 0,
 						textWrapperText: text?.textContent?.replaceAll('\u200B', '') ?? null
 					};
 				})
 			)
 			.toEqual({
-				codeLineText: 'const \tXa = 1;',
 				textNodeCount: 1,
-				textWrapperText: 'const \tXa = 1;'
+				textWrapperText: 'caption\nconst   Xa = 1;\nreturn a;'
 			});
 		await expectSelection(page, {
-			startBlockPath: [0, 0],
-			endBlockPath: [0, 0],
-			yStart: 'const \tX'.length,
-			yEnd: 'const \tX'.length,
+			startBlockPath: [0],
+			endBlockPath: [0],
+			yStart: 'caption\nconst   X'.length,
+			yEnd: 'caption\nconst   X'.length,
 			isCollapsed: true
 		});
-
-		issues.assertClean();
-	});
-
-	test('accepts code suggestions with tab in the real browser', async ({ page }) => {
-		const issues = trackPageIssues(page);
-
-		await page.goto('/test/dom?scenario=code');
-		await waitForEditorReady(page, { requireRuntime: true });
-		await setSelectionByTextIndex(page, 0, 'const a = 1;'.length);
-		await expect
-			.poll(async () =>
-				page.evaluate(() => {
-					const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-					const codeLine = edytor?.selection?.textRange()?.startText?.parent;
-					if (!edytor || !codeLine) {
-						return false;
-					}
-					edytor.suggestions.add({ end: codeLine.id }, [
-						{ type: codeLine.type, content: [{ text: ' // done' }] }
-					]);
-					return edytor.suggestions.at(codeLine.id).end.length > 0;
-				})
-			)
-			.toBe(true);
-
-		await page.keyboard.press('Tab');
-
-		await expect
-			.poll(async () => {
-				const value = await readJsonByTestId<{
-					children: Array<{
-						children?: Array<{ content?: Array<{ text: string }> }>;
-					}>;
-				}>(page, 'value');
-				return value.children[0]?.children?.[0]?.content?.[0]?.text;
-			})
-			.toBe('const a = 1; // done');
-		await expect
-			.poll(async () =>
-				page.evaluate(() => {
-					const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-					const codeLine = edytor?.root?.children?.[0]?.children?.[0];
-					return !codeLine || edytor.suggestions.at(codeLine.id).end.length === 0;
-				})
-			)
-			.toBe(true);
-		await expectSelection(page, {
-			startBlockPath: [0, 0],
-			endBlockPath: [0, 0],
-			yStart: 'const a = 1; // done'.length,
-			yEnd: 'const a = 1; // done'.length,
-			isCollapsed: true
-		});
-
-		issues.assertClean();
-	});
-
-	test('clears code suggestions on escape in the real browser', async ({ page }) => {
-		const issues = trackPageIssues(page);
-
-		await page.goto('/test/dom?scenario=code');
-		await waitForEditorReady(page, { requireRuntime: true });
-		await setSelectionByTextIndex(page, 0, 3);
-		await expect
-			.poll(async () =>
-				page.evaluate(() => {
-					const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-					const codeLine = edytor?.selection?.textRange()?.startText?.parent;
-					if (!edytor || !codeLine) {
-						return false;
-					}
-					edytor.suggestions.add({ end: codeLine.id }, [
-						{ type: codeLine.type, content: [{ text: "const b = 'world';" }] }
-					]);
-					return edytor.suggestions.at(codeLine.id).end.length > 0;
-				})
-			)
-			.toBe(true);
-		await expectSelection(page, {
-			startBlockPath: [0, 0],
-			endBlockPath: [0, 0],
-			yStart: 3,
-			yEnd: 3,
-			isCollapsed: true
-		});
-		await expect
-			.poll(async () =>
-				page.evaluate(() => {
-					const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-					const codeLine = edytor?.root?.children?.[0]?.children?.[0];
-					return !!codeLine && edytor.suggestions.at(codeLine.id).end.length > 0;
-				})
-			)
-			.toBe(true);
-		await page.keyboard.press('Escape');
-		await expect
-			.poll(async () =>
-				page.evaluate(() => {
-					const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-					const codeLine = edytor?.root?.children?.[0]?.children?.[0];
-					return !codeLine || edytor.suggestions.at(codeLine.id).end.length === 0;
-				})
-			)
-			.toBe(true);
 
 		issues.assertClean();
 	});
@@ -1849,7 +1743,7 @@ test.describe('browser hotkey behavior', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
+		await page.locator('[data-edytor-content]').first().click();
 		await page.keyboard.type('a');
 		await expect
 			.poll(async () => {

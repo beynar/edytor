@@ -92,9 +92,8 @@ test.describe('V5 classifier — F-S10 (after settle the DOM caret is the model 
 		await expectSelection(page, { startBlockPath: [0], yStart: 3, isCollapsed: true });
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const text = edytor.root.children[0].firstText;
-			edytor.doc.transact(
-				() => edytor.facade.formatRange(text.parent.id, text.segStart, 2, { bold: true }),
+			edytor.transact(
+				(tx: any) => tx.format(tx.doc.children(null)[0], 0, 2, { bold: true }),
 				'remote-peer'
 			);
 		});

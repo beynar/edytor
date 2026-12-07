@@ -35,7 +35,7 @@ test.describe('browser markdown shortcuts', () => {
 			{
 				name: 'heading 2',
 				keys: '## Title',
-				expected: { checked: undefined, level: 'h2', text: 'Title', type: 'heading' },
+				expected: { checked: undefined, level: 2, text: 'Title', type: 'heading' },
 				selector: 'h2'
 			},
 			{
@@ -45,9 +45,9 @@ test.describe('browser markdown shortcuts', () => {
 					checked: undefined,
 					level: undefined,
 					text: 'Item',
-					type: 'bulleted-list-item'
+					type: 'bullet'
 				},
-				selector: '[data-edytor-type="bulleted-list-item"]'
+				selector: '[data-edytor-type="bullet"]'
 			},
 			{
 				name: 'numbered list item',
@@ -56,19 +56,19 @@ test.describe('browser markdown shortcuts', () => {
 					checked: undefined,
 					level: undefined,
 					text: 'Item',
-					type: 'numbered-list-item'
+					type: 'ordered'
 				},
-				selector: '[data-edytor-type="numbered-list-item"]'
+				selector: '[data-edytor-type="ordered"]'
 			},
 			{
 				name: 'todo item',
 				keys: '[] Task',
-				expected: { checked: false, level: undefined, text: 'Task', type: 'todo-item' },
-				selector: '[data-edytor-type="todo-item"]'
+				expected: { checked: false, level: undefined, text: 'Task', type: 'todo' },
+				selector: '[data-edytor-type="todo"]'
 			},
 			{
 				name: 'quote',
-				keys: '" Quote',
+				keys: '> Quote',
 				expected: { checked: undefined, level: undefined, text: 'Quote', type: 'quote' },
 				selector: '[data-edytor-type="quote"]'
 			}
@@ -95,21 +95,19 @@ test.describe('browser markdown shortcuts', () => {
 		await page.goto('/test/dom?scenario=basic&empty=first');
 		await waitForEditorReady(page);
 		await page.evaluate(() => {
-			const edytor = (
-				window as Window & {
-					__EDYTOR__?: { clear: () => void };
-				}
-			).__EDYTOR__;
-			edytor?.clear();
+			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			edytor?.transact((tx: any) => {
+				tx.remove([...tx.doc.children(null)]);
+			});
 		});
-		await getPlaceholderLocators(page).first().click();
+		await page.locator('[data-edytor-empty]').click();
 		await page.keyboard.type('## Title');
 
 		await expect
 			.poll(async () => readFirstBlock(page))
 			.toEqual({
 				checked: undefined,
-				level: 'h2',
+				level: 2,
 				text: 'Title',
 				type: 'heading'
 			});

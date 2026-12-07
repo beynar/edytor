@@ -36,7 +36,10 @@ test.describe('P1 — selection races (review-probes/selection)', () => {
 			const node = document.createTreeWalker(host, NodeFilter.SHOW_TEXT).nextNode()!;
 			window.getSelection()!.setBaseAndExtent(node, 1, node, 3);
 			// A model change (and its render) in the same task, before selectionchange.
-			(window as Window & { __EDYTOR__?: any }).__EDYTOR__.facade.insertText('b0', 0, 'R');
+			(window as Window & { __EDYTOR__?: any }).__EDYTOR__.transact(
+				(tx: any) => tx.splice('b0', 0, 0, 'R'),
+				'remote-peer'
+			);
 		});
 		await expect.poll(() => texts(page)).toEqual(['Rfirst', 'note', 'tail']);
 		await expect
@@ -57,7 +60,10 @@ test.describe('P1 — selection races (review-probes/selection)', () => {
 				'keydown',
 				() =>
 					setTimeout(() =>
-						(window as Window & { __EDYTOR__?: any }).__EDYTOR__.facade.insertText('b0', 0, 'R')
+						(window as Window & { __EDYTOR__?: any }).__EDYTOR__.transact(
+							(tx: any) => tx.splice('b0', 0, 0, 'R'),
+							'remote-peer'
+						)
 					),
 				{ capture: true, once: true }
 			);
@@ -86,7 +92,10 @@ test.describe('P1 — selection races under remote traffic (review-probes/collab
 			const results: string[] = [];
 			for (let i = 0; i < 5; i++) {
 				await peer.evaluate(() =>
-					(window as Window & { __EDYTOR__?: any }).__EDYTOR__.facade.insertText('c3', 0, 'P')
+					(window as Window & { __EDYTOR__?: any }).__EDYTOR__.transact(
+						(tx: any) => tx.splice('c3', 0, 0, 'P'),
+						'remote-peer'
+					)
 				);
 				// A new selection while the peer's update is in flight.
 				await a.evaluate(() => {
@@ -117,7 +126,10 @@ test.describe('P1 — selection races under remote traffic (review-probes/collab
 		try {
 			await peer.evaluate(() => {
 				const w = window as Window & { __EDYTOR__?: any; __p1Timer?: number };
-				w.__p1Timer = window.setInterval(() => w.__EDYTOR__.facade.insertText('c3', 0, 'p'), 8);
+				w.__p1Timer = window.setInterval(
+					() => w.__EDYTOR__.transact((tx: any) => tx.splice('c3', 0, 0, 'p'), 'remote-peer'),
+					8
+				);
 			});
 			const trials: string[] = [];
 			for (let trial = 0; trial < 6; trial++) {

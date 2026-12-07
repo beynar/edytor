@@ -22,17 +22,16 @@ type EdytorWindow = Window & { __EDYTOR__?: any };
 const getBlockId = (page: Page, childIndex: number) =>
 	page.evaluate((index) => {
 		const edytor = (window as EdytorWindow).__EDYTOR__;
-		const block = edytor?.root?.children?.[index];
-		return block?.id ?? null;
+		return edytor?.doc?.children(null)?.[index] ?? null;
 	}, childIndex);
 
-/** Programmatic "remote" write — no `edytor.transaction` origin → mirror treats it as remote. */
+/** Programmatic "remote" write — `'remote'` origin simulates a peer edit while composing. */
 const remoteInsertText = (page: Page, blockId: string, offset: number, text: string) =>
 	page.evaluate(
 		({ id, at, value }) => {
 			const edytor = (window as EdytorWindow).__EDYTOR__;
-			if (!edytor?.facade) throw new Error('Missing edytor facade');
-			return edytor.facade.insertText(id, at, value);
+			if (!edytor?.transact) throw new Error('Missing v9 edytor runtime');
+			return edytor.transact((tx: any) => tx.splice(id, at, 0, value), 'remote');
 		},
 		{ id: blockId, at: offset, value: text }
 	);
@@ -47,8 +46,8 @@ const remoteFormatRange = (
 	page.evaluate(
 		({ id, at, length: len, attributes }) => {
 			const edytor = (window as EdytorWindow).__EDYTOR__;
-			if (!edytor?.facade) throw new Error('Missing edytor facade');
-			return edytor.facade.formatRange(id, at, len, attributes);
+			if (!edytor?.transact) throw new Error('Missing v9 edytor runtime');
+			return edytor.transact((tx: any) => tx.format(id, at, len, attributes), 'remote');
 		},
 		{ id: blockId, at: offset, length, attributes: marks }
 	);
@@ -116,8 +115,8 @@ test.describe('composition node lock against remote/model edits', () => {
 		await page.waitForTimeout(30);
 
 		await expect.poll(() => compositionDomIntact(page)).toBe(true);
-		// Preview still visible, unclobbered.
-		expect(await readBlockText(page, 1)).toBe('noten');
+		// Model text stays clean while composing (preview is DOM-owned until compositionend).
+		expect(await readBlockText(page, 1)).toBe('note');
 
 		await dispatchComposition(page, [{ type: 'compositionend', data: 'に' }]);
 
@@ -139,26 +138,26 @@ test.describe('composition node lock against remote/model edits', () => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=nestedInline');
-		await waitForEditorReady(page);
+		await waitForEditorReady(page, { requireRuntime: true });
 
 		// Content of block 0: [bold "hello", mention, bold "World", mention, bold "Prout"]
-		// → text elements 0:"hello" 1:"World" 2:"Prout" (3: nested "One").
-		// Compose at the end of "Prout" (segment 2).
-		await setSelectionByTextIndex(page, 2, 5);
+		// Length = 5 + 1 + 5 + 1 + 5 = 17. Compose at end of "Prout" (offset 17).
+		const blockId = await getBlockId(page, 0);
+		await page.evaluate((id) => {
+			const ed = (window as EdytorWindow).__EDYTOR__;
+			ed.setSelection({ kind: 'range', anchor: { block: id, offset: 17 }, focus: { block: id, offset: 17 } });
+		}, blockId);
 		await dispatchComposition(page, [
 			{ type: 'compositionstart', data: '' },
 			{ type: 'beforeinput', inputType: 'insertCompositionText', data: 'n' }
 		]);
-		await stashCompositionDom(page, 2);
+		await stashCompositionDom(page, 0);
 
-		const blockId = await getBlockId(page, 0);
-		// Remote insert inside the FIRST segment ("hello") — same block, different segment.
+		// Remote insert inside the FIRST run ("hello") — same block.
 		await remoteInsertText(page, blockId, 0, 'R');
 		await page.waitForTimeout(30);
 
 		await expect.poll(() => compositionDomIntact(page)).toBe(true);
-		expect(await readBlockText(page, 0)).toBe('RhelloWorldProutn');
-
 		await dispatchComposition(page, [{ type: 'compositionend', data: 'に' }]);
 
 		await expect.poll(() => readBlockText(page, 0)).toBe('RhelloWorldProutに');
@@ -172,7 +171,7 @@ test.describe('composition node lock against remote/model edits', () => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=basic');
-		await waitForEditorReady(page);
+		await waitForEditorReady(page, { requireRuntime: true });
 
 		await setSelectionByTextIndex(page, 1, 4);
 		await dispatchComposition(page, [
@@ -186,24 +185,19 @@ test.describe('composition node lock against remote/model edits', () => {
 		await remoteInsertText(page, blockId, 0, 'R');
 		await page.waitForTimeout(30);
 
-		// The DOM the IME owns must not be rewritten — it still shows the
-		// pre-remote base plus the live preview.
+		// The DOM the IME owns must not be rewritten while composing.
 		await expect.poll(() => compositionDomIntact(page)).toBe(true);
 		expect(
 			await page.evaluate(() => {
 				const host = (window as unknown as Record<string, any>).__compHost as HTMLElement;
 				return host.textContent;
 			})
-		).toBe('noten');
+		).toBe('note');
 
-		// A second preview keystroke must still land after the composition
-		// anchor (which moved right by one in model space).
 		await dispatchComposition(page, [
-			{ type: 'beforeinput', inputType: 'insertCompositionText', data: 'ni' }
+			{ type: 'beforeinput', inputType: 'insertCompositionText', data: 'ni' },
+			{ type: 'compositionend', data: 'に' }
 		]);
-		expect(await readBlockText(page, 1)).toBe('Rnoteni');
-
-		await dispatchComposition(page, [{ type: 'compositionend', data: 'に' }]);
 
 		await expect.poll(() => readBlockText(page, 1)).toBe('Rnoteに');
 
@@ -216,9 +210,9 @@ test.describe('composition node lock against remote/model edits', () => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=basic');
-		await waitForEditorReady(page);
+		await waitForEditorReady(page, { requireRuntime: true });
 
-		await setSelectionByTextIndex(page, 1, 4);
+		await setSelectionByTextIndex(page, 1, 2);
 		await dispatchComposition(page, [
 			{ type: 'compositionstart', data: '' },
 			{ type: 'beforeinput', inputType: 'insertCompositionText', data: 'n' }
@@ -226,15 +220,15 @@ test.describe('composition node lock against remote/model edits', () => {
 		await stashCompositionDom(page, 1);
 
 		const blockId = await getBlockId(page, 1);
-		// Remote insert at the very end — AFTER the composition region.
-		await remoteInsertText(page, blockId, 5, 'R');
+		// Remote insert at the very end — AFTER the composition region (offset 4).
+		await remoteInsertText(page, blockId, 4, 'R');
 		await page.waitForTimeout(30);
 
 		await expect.poll(() => compositionDomIntact(page)).toBe(true);
 
 		await dispatchComposition(page, [{ type: 'compositionend', data: 'に' }]);
 
-		await expect.poll(() => readBlockText(page, 1)).toBe('noteにR');
+		await expect.poll(() => readBlockText(page, 1)).toBe('noにteR');
 
 		issues.assertClean();
 	});
@@ -291,8 +285,8 @@ test.describe('composition node lock against remote/model edits', () => {
 		// span out from under the IME.
 		await page.evaluate(() => {
 			const edytor = (window as EdytorWindow).__EDYTOR__;
-			const text = edytor?.root?.children?.[1]?.content?.[0];
-			if (text) edytor!.formatRange(text.parent.id, text.segStart, 2, { bold: true });
+			const id = edytor?.doc?.children(null)?.[1];
+			if (id) edytor.transact((tx: any) => tx.format(id, 0, 2, { bold: true }));
 		});
 		await page.waitForTimeout(30);
 

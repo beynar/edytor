@@ -1,11 +1,21 @@
-import { isMac } from '../core/editor.js';
+import { isMac, isMacPlatform } from '../core/editor.js';
 import type { BlockId, Point, Selection } from '../core/types.js';
 
 export const BLOCK_ATTR = 'data-edytor-block';
 export const CONTENT_ATTR = 'data-edytor-content';
 export const ATOM_ATTR = 'data-edytor-atom';
 export const CARET_ANCHOR_ATTR = 'data-edytor-caret-anchor';
-export { isMac };
+export { isMac, isMacPlatform };
+
+export const getSelectionFor = (host: HTMLElement): globalThis.Selection | null => {
+	const root = host.getRootNode?.() as
+		| (ShadowRoot & { getSelection?: () => globalThis.Selection | null })
+		| Document;
+	if (root && root !== host.ownerDocument && typeof root.getSelection === 'function') {
+		return root.getSelection();
+	}
+	return host.ownerDocument.getSelection();
+};
 export const elOf = (target: EventTarget | null): HTMLElement | null =>
 	target instanceof Node
 		? target.nodeType === 1
@@ -58,7 +68,14 @@ const walkLeaves = (
 export const readDomText = (contentEl: HTMLElement): string => {
 	let out = '';
 	walkLeaves(contentEl, (leaf) => {
-		out += leaf.nodeType === 3 ? (leaf as Text).data : '\uFFFC';
+		if (leaf.nodeType === 3) {
+			const raw = (leaf as Text).data;
+			out += leaf.parentElement?.classList?.contains('Apple-converted-space')
+				? raw.replace(/\u00A0/g, ' ')
+				: raw;
+		} else {
+			out += '\uFFFC';
+		}
 	});
 	return out;
 };
@@ -81,8 +98,38 @@ const findLeafOffset = (
 /** Resolve a DOM `(node, offset)` inside `host` to a single canonical `Point = { block, offset }`. */
 export const domToPoint = (host: HTMLElement, node: Node | null, offset: number): Point | null => {
 	if (!node || !host.contains(node)) return null;
+	// Whole-editor container range (`selectNodeContents(host)`): map to first/last block endpoints.
+	if (node === host) {
+		const blocks = host.querySelectorAll<HTMLElement>(`[${BLOCK_ATTR}]`);
+		if (!blocks.length) return null;
+		if (offset <= 0) {
+			const id = blocks[0]!.getAttribute(BLOCK_ATTR);
+			return id ? { block: id, offset: 0 } : null;
+		}
+		if (offset >= host.childNodes.length) {
+			const last = blocks[blocks.length - 1]!;
+			const id = last.getAttribute(BLOCK_ATTR);
+			const content = last.querySelector<HTMLElement>(`[${CONTENT_ATTR}]`);
+			return id ? { block: id, offset: content ? readDomText(content).length : 0 } : null;
+		}
+		const child = host.childNodes[offset] as HTMLElement | undefined;
+		const b = child?.nodeType === 1 ? (child.closest(`[${BLOCK_ATTR}]`) ?? child.querySelector(`[${BLOCK_ATTR}]`)) : null;
+		const id = b?.getAttribute(BLOCK_ATTR);
+		return id ? { block: id, offset: 0 } : null;
+	}
 	const el = elOf(node);
 	const contentEl = el?.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null;
+	// Parent element-boundary selection right before nested `[data-edytor-children]` targets the first child block.
+	if (!contentEl && node.nodeType === 1) {
+		const child = (node as HTMLElement).childNodes[offset] as HTMLElement | undefined;
+		if (child?.nodeType === 1) {
+			const nested = child.hasAttribute(BLOCK_ATTR)
+				? child
+				: child.querySelector<HTMLElement>(`[${BLOCK_ATTR}]`);
+			const nid = nested?.getAttribute(BLOCK_ATTR);
+			if (nid) return { block: nid, offset: 0 };
+		}
+	}
 	const blockEl = (contentEl ?? el)?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
 	const blockId = blockEl?.getAttribute(BLOCK_ATTR) as BlockId | null;
 	if (!blockId || !blockEl) return null;
@@ -111,8 +158,21 @@ export const domToPoint = (host: HTMLElement, node: Node | null, offset: number)
 	}
 
 	if (node.nodeType === 3) {
+		const data = (node as Text).data;
+		let off = Math.min(offset, data.length);
+		// Normalize split UTF-16 surrogate pairs to grapheme boundary
+		if (
+			off > 0 &&
+			off < data.length &&
+			data.charCodeAt(off - 1) >= 0xd800 &&
+			data.charCodeAt(off - 1) <= 0xdbff &&
+			data.charCodeAt(off) >= 0xdc00 &&
+			data.charCodeAt(off) <= 0xdfff
+		) {
+			off += 1;
+		}
 		const found = findLeafOffset(content, (leaf, start) =>
-			leaf === node ? start + Math.min(offset, (leaf as Text).data.length) : undefined
+			leaf === node ? start + off : undefined
 		);
 		return { block: blockId, offset: found ?? 0 };
 	}
@@ -204,15 +264,41 @@ const readEndpointPair = (
 
 /** Read the browser's live DOM Selection inside `host` as a canonical `Selection`. */
 export const readDomSelection = (host: HTMLElement): Selection => {
-	const dom = host.ownerDocument.getSelection();
-	if (!dom || !dom.rangeCount) return null;
-	const res = readEndpointPair(
-		host,
-		dom.anchorNode,
-		dom.anchorOffset,
-		dom.focusNode,
-		dom.focusOffset
-	);
+	const dom = getSelectionFor(host);
+	if (!dom) return null;
+	let aNode = dom.anchorNode;
+	let aOff = dom.anchorOffset;
+	let fNode = dom.focusNode;
+	let fOff = dom.focusOffset;
+	const root = host.getRootNode?.() as Document | ShadowRoot;
+	if ((!aNode || !host.contains(aNode)) && root && root !== host.ownerDocument) {
+		const getComp = (
+			dom as unknown as {
+				getComposedRanges?: (opts: { shadowRoots: ShadowRoot[] } | ShadowRoot) => StaticRange[];
+			}
+		).getComposedRanges;
+		if (typeof getComp === 'function') {
+			let ranges: StaticRange[] | undefined;
+			try {
+				ranges = getComp.call(dom, { shadowRoots: [root as ShadowRoot] });
+			} catch {
+				try {
+					ranges = getComp.call(dom, root as ShadowRoot);
+				} catch {
+					ranges = undefined;
+				}
+			}
+			const r = ranges?.[0];
+			if (r) {
+				aNode = r.startContainer;
+				aOff = r.startOffset;
+				fNode = r.endContainer;
+				fOff = r.endOffset;
+			}
+		}
+	}
+	if (!aNode || !fNode) return null;
+	const res = readEndpointPair(host, aNode, aOff, fNode, fOff);
 	if (!res) return null;
 	return 'voidId' in res
 		? { kind: 'blocks', ids: [res.voidId] }
@@ -248,7 +334,7 @@ export const writeDomSelection = (
 	sel: Selection,
 	caretAnchor?: { clear(): void; place(parent: Node, before: Node | null): Text }
 ): void => {
-	const dom = host.ownerDocument.getSelection();
+	const dom = getSelectionFor(host);
 	if (!dom) return;
 	caretAnchor?.clear();
 	if (!sel || sel.kind !== 'range') {
@@ -293,13 +379,24 @@ export const writeDomSelection = (
 	try {
 		if (typeof dom.setBaseAndExtent === 'function') {
 			dom.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
-		} else {
-			const r = host.ownerDocument.createRange();
-			r.setStart(a.node, a.offset);
-			r.setEnd(f.node, f.offset);
-			dom.removeAllRanges();
-			dom.addRange(r);
+			return;
 		}
+	} catch {
+		// Fall back to forward Range restoration if setBaseAndExtent throws
+	}
+	try {
+		const r = host.ownerDocument.createRange();
+		const cmp =
+			a.node === f.node
+				? a.offset - f.offset
+				: a.node.compareDocumentPosition(f.node) & Node.DOCUMENT_POSITION_PRECEDING
+					? 1
+					: -1;
+		const [s, e] = cmp <= 0 ? [a, f] : [f, a];
+		r.setStart(s.node, s.offset);
+		r.setEnd(e.node, e.offset);
+		dom.removeAllRanges();
+		dom.addRange(r);
 	} catch {
 		// Detached or transiently unmounted DOM node
 	}

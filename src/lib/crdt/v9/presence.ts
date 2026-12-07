@@ -19,20 +19,12 @@ export type PresenceHandle = {
 	destroy(): void;
 };
 
-const PALETTE = [
-	'#ef4444',
-	'#f97316',
-	'#eab308',
-	'#22c55e',
-	'#14b8a6',
-	'#3b82f6',
-	'#8b5cf6',
-	'#ec4899'
-];
+const PALETTE = '#ef4444 #f97316 #eab308 #22c55e #14b8a6 #3b82f6 #8b5cf6 #ec4899'.split(' ');
 
 const colorFor = (clientId: number): string => PALETTE[Math.abs(clientId) % PALETTE.length]!;
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+const asObj = (v: unknown): Record<string, unknown> | null =>
+	typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null;
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 
 /**
@@ -45,32 +37,29 @@ export const createPresence = (
 	user?: PresenceUser
 ): PresenceHandle => {
 	const localId = awareness.clientID;
-	const existing = awareness.getLocalState()?.user;
-	const prevUser = isRecord(existing) ? existing : null;
-	const name = user?.name ?? str(prevUser?.name) ?? '';
-	const color = user?.color ?? str(prevUser?.color) ?? colorFor(localId);
-	awareness.setLocalStateField('user', { name, color });
+	const prevUser = asObj(awareness.getLocalState()?.user);
+	awareness.setLocalStateField('user', {
+		name: user?.name ?? str(prevUser?.name) ?? '',
+		color: user?.color ?? str(prevUser?.color) ?? colorFor(localId)
+	});
 
 	const listeners = new Set<(peers: RemotePeer[]) => void>();
 	let destroyed = false;
 
 	const publish = (sel: Selection) => {
 		if (destroyed) return;
-		if (sel?.kind === 'range') {
-			const a = editor.backend.anchorAt(sel.anchor);
-			const f = editor.backend.anchorAt(sel.focus);
-			awareness.setLocalStateField('selection', a && f ? { a, f } : null);
-		} else {
-			awareness.setLocalStateField('selection', null);
-		}
+		const a = sel?.kind === 'range' ? editor.backend.anchorAt(sel.anchor) : null;
+		const f = sel?.kind === 'range' ? editor.backend.anchorAt(sel.focus) : null;
+		awareness.setLocalStateField('selection', a && f ? { a, f } : null);
 	};
 
 	const resolve = (): RemotePeer[] => {
 		const out: RemotePeer[] = [];
 		for (const [clientId, state] of awareness.getStates()) {
-			if (clientId === localId || !isRecord(state)) continue;
-			const u = isRecord(state.user) ? state.user : null;
-			const raw = isRecord(state.selection) ? state.selection : null;
+			const s = clientId !== localId ? asObj(state) : null;
+			if (!s) continue;
+			const u = asObj(s.user);
+			const raw = asObj(s.selection);
 			const anchor = raw?.a != null ? editor.backend.resolveAnchor(raw.a) : null;
 			const focus = raw?.f != null ? editor.backend.resolveAnchor(raw.f) : null;
 			out.push({

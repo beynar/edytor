@@ -155,11 +155,11 @@ export const getTextLocators = (page: Page) => page.locator('[data-edytor-conten
 export const getBlockLocators = (page: Page) => page.locator('[data-edytor-block]');
 
 /**
- * The rows that show a placeholder (`data-placeholder` on the empty content element,
- * drawn by a `::before` rule): the element holding that content, where a click lands.
+ * Empty content rows (in v9, an empty content block contains only the trailing
+ * `<br data-edytor-trailing-br="true">` until text or an atom is inserted).
  */
 export const getPlaceholderLocators = (page: Page) =>
-	page.locator('[data-edytor-content][data-placeholder]');
+	page.locator('[data-edytor-content]:has(> br:only-child)');
 
 export const readSelection = (page: Page) =>
 	page.evaluate(() => {
@@ -1323,8 +1323,9 @@ export const getWordKey = (page: Page) =>
 
 /** The image block's native link field, opened from "Add an image" when it is closed. */
 export const imageLinkField = async (page: import('@playwright/test').Page) => {
-	const field = page.locator('figure input[aria-label="Image link"]');
-	if (!(await field.count())) await page.locator('figure [data-edytor-image-add]').click();
+	const field = page.locator('[data-edytor-type="image"] input[aria-label="Image link"]');
+	if (!(await field.count()))
+		await page.locator('[data-edytor-type="image"] [data-edytor-image-add]').click();
 	return field;
 };
 

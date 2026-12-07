@@ -39,6 +39,11 @@
 		defaultBlockType,
 		placeholder,
 		readonly = false,
+		translate = 'no',
+		spellcheck = true,
+		autocorrect = 'off',
+		autocomplete = 'off',
+		autocapitalize,
 		'aria-label': ariaLabel,
 		class: className = '',
 		children,
@@ -53,6 +58,11 @@
 		defaultBlockType?: string;
 		placeholder?: string;
 		readonly?: boolean;
+		translate?: 'yes' | 'no';
+		spellcheck?: boolean;
+		autocorrect?: 'on' | 'off';
+		autocomplete?: 'on' | 'off';
+		autocapitalize?: 'on' | 'off' | 'none' | 'characters' | 'sentences' | 'words';
 		'aria-label'?: string;
 		class?: string;
 		children?: Snippet<[{ editor: Editor }]>;
@@ -126,6 +136,8 @@
 	});
 
 	const attach = (node: HTMLDivElement) => {
+		node.setAttribute('autocorrect', autocorrect);
+		node.setAttribute('autocomplete', autocomplete);
 		const view = createView(ed, node);
 		return { destroy: () => view.destroy() };
 	};
@@ -135,7 +147,14 @@
 	});
 </script>
 
-<div class={className} aria-label={ariaLabel} use:attach></div>
+<div
+	class={className}
+	aria-label={ariaLabel}
+	{translate}
+	{spellcheck}
+	{autocapitalize}
+	use:attach
+></div>
 {#if children}
 	{@render children({ editor: ed })}
 {/if}

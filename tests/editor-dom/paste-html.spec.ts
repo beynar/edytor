@@ -117,7 +117,7 @@ test.describe('browser html paste behavior', () => {
 					{ text: 'Italic', marks: { italic: true } },
 					{ text: 'Sup', marks: { superscript: true } },
 					{ text: 'Sub', marks: { subscript: true } },
-					{ text: 'Mark', marks: { highlight: 'yellow' } }
+					{ text: 'Mark', marks: { highlight: true } }
 				]
 			});
 
@@ -203,12 +203,12 @@ test.describe('browser html paste behavior', () => {
 			})
 			.toEqual([
 				{
-					type: 'bulleted-list-item',
+					type: 'bullet',
 					data: {},
 					content: [{ text: 'Bullet' }]
 				},
 				{
-					type: 'numbered-list-item',
+					type: 'ordered',
 					data: {},
 					content: [{ text: 'Number' }]
 				}

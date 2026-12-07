@@ -2,19 +2,25 @@
 	import { untrack } from 'svelte';
 	import {
 		Edytor,
+		audioPlugin,
+		bookmarkPlugin,
 		caret,
 		codePlugin,
 		columnsPlugin,
 		commentsPlugin,
 		createCommentsController,
 		createCrdtBackend,
+		createPresence,
 		createSuggestionsController,
 		deleteBackward,
 		deleteForward,
 		dndPlugin,
 		EDYTOR_FRAGMENT_MIME,
+		embedPlugin,
 		equationPlugin,
+		filePlugin,
 		findPlugin,
+		imagePlugin,
 		insertColumns,
 		insertTable,
 		insertText,
@@ -23,6 +29,7 @@
 		mentionPlugin,
 		nestBlock,
 		pageLinkPlugin,
+		pagePlugin,
 		pasteDataTransfer,
 		point,
 		rangeSelection,
@@ -36,14 +43,23 @@
 		tocPlugin,
 		toggleMark,
 		unnestBlock,
+		videoPlugin,
 		type BlockSpec,
 		type CrdtBackend,
 		type Editor,
 		type JsonDoc,
 		type KeyHandler,
-		type Plugin
+		type Plugin,
+		type PresenceHandle,
+		type SyncHandle
 	} from '$lib/index.js';
+	import { BLOCK_ATTR, CONTENT_ATTR } from '$lib/view/domSelection.js';
+	import { mountRemoteCarets } from '$lib/view/remoteCarets.js';
 	import { connectSync } from '$lib/collab-entry.js';
+	import { Y } from '$lib/crdt/engine.js';
+	import { Awareness } from '$lib/crdt/protocols/awareness.js';
+	import { bindIndexeddbProvider } from '$lib/crdt/providers/indexeddb.js';
+	import { bindWebsocketProvider } from '$lib/crdt/providers/websocket.js';
 	import { migrateV8Json, type JSONBlock, type JSONDoc } from '$lib/crdt/v9/migrate.js';
 	import { EdytorChrome } from '$registry/edytor/chrome/index.js';
 	import type { PageData } from './$types';
@@ -419,17 +435,94 @@
 			: undefined
 	);
 
-	// Connect IndexedDB / WebSocket sync when collab query params are passed
+	// Connect IndexedDB / WebSocket sync + presence + remote carets when collab query params are passed
+	let syncHandle = $state.raw<SyncHandle | undefined>();
+	let presenceHandle = $state.raw<PresenceHandle | undefined>();
+	let editorShellEl = $state.raw<HTMLDivElement | undefined>();
+
 	$effect(() => {
 		const b = backend;
 		if (!b || (!data.collab && !data.collabws)) return;
 		const room = data.collabws ?? data.collab!;
+		const seedIfFresh = () => {
+			if (initial && b.order().length === 0) b.seed(initial);
+		};
+		if (data.collabws && data.wsserver) {
+			const awareness = new Awareness(b.ydoc);
+			const useIdb = data.wspersist !== 'off' && typeof indexedDB !== 'undefined';
+			const idbApi = useIdb ? bindIndexeddbProvider(Y) : null;
+			const persistName = `edytor:${data.wsserver.replace(/\/+$/, '')}/${room}`;
+			const local = idbApi
+				? new idbApi.IndexeddbPersistence(persistName, b.ydoc, { awareness, disableBc: true })
+				: null;
+			const { WebsocketProvider } = bindWebsocketProvider(Y);
+			const ws = new WebsocketProvider(data.wsserver, room, b.ydoc, {
+				awareness,
+				disableBc: true,
+				connect: !useIdb,
+				maxBackoffTime: data.wsbackoff,
+				resyncInterval: data.wsresync ?? -1
+			});
+			const ready = () => {
+				seedIfFresh();
+				if (useIdb && !ws._destroyed) ws.connect();
+			};
+			if (local) {
+				local.on('synced', ready);
+				local.on('failed', ready);
+			} else {
+				seedIfFresh();
+			}
+			const handle: SyncHandle = {
+				awareness,
+				setToken: () => {},
+				destroy: () => {
+					ws.destroy();
+					void local?.destroy();
+					awareness.destroy();
+				}
+			};
+			syncHandle = handle;
+			return () => {
+				handle.destroy();
+				syncHandle = undefined;
+			};
+		}
 		const handle = connectSync(b, {
 			room,
-			url: data.collabws ? (data.wsserver ?? undefined) : undefined,
-			offline: data.wspersist !== 'off'
+			offline: data.wspersist !== 'off',
+			onSynced: seedIfFresh
 		});
-		return () => handle.destroy();
+		syncHandle = handle;
+		return () => {
+			handle.destroy();
+			syncHandle = undefined;
+		};
+	});
+
+	$effect(() => {
+		const ed = editor;
+		const sync = syncHandle;
+		const shell = editorShellEl;
+		if (!ed || !sync) return;
+		const p = createPresence(ed, sync.awareness, { name: 'Peer' });
+		presenceHandle = p;
+		const editorEl = shell?.querySelector('[data-edytor]') as HTMLElement | null;
+		const contentOf = (id: string): HTMLElement | undefined => {
+			if (!editorEl) return undefined;
+			const blockEl = editorEl.querySelector(`[${BLOCK_ATTR}="${id.replace(/["\\]/g, '\\$&')}"]`);
+			return blockEl
+				? ([...blockEl.querySelectorAll(`[${CONTENT_ATTR}]`)].find(
+						(el) => el.closest(`[${BLOCK_ATTR}]`) === blockEl
+					) as HTMLElement | undefined)
+				: undefined;
+		};
+		const carets = shell && editorEl ? mountRemoteCarets(ed, shell, contentOf, p) : null;
+		return () => {
+			carets?.destroy();
+			p.destroy();
+			presenceHandle = undefined;
+		};
 	});
 
 	type UploadHold = { __EDYTOR_UPLOAD_HOLD__?: boolean; __EDYTOR_RELEASE_UPLOADS__?: () => void };
@@ -485,17 +578,32 @@
 		codePlugin(),
 		tablePlugin(),
 		...(data.columns ? [columnsPlugin()] : []),
-		mediaPlugin({
-			upload:
-				data.scenario === 'image' || data.uploads || data.imageUploadsOnly
-					? scenarioUpload
-					: undefined,
-			onOpen: (blockId, blockData) =>
-				Object.assign(window, {
-					__EDYTOR_OPENED_PAGE__: String(blockData.pageId ?? blockId),
-					__EDYTOR_OPENED_IN_TAB__: false
-				})
-		}),
+		...(data.imageUploadsOnly
+			? [
+					imagePlugin({ upload: scenarioUpload }),
+					videoPlugin(),
+					audioPlugin(),
+					filePlugin(),
+					embedPlugin(),
+					bookmarkPlugin(),
+					pagePlugin({
+						onOpen: (blockId, blockData, inNewTab) =>
+							Object.assign(window, {
+								__EDYTOR_OPENED_PAGE__: String(blockData.pageId ?? blockId),
+								__EDYTOR_OPENED_IN_TAB__: Boolean(inNewTab)
+							})
+					})
+				]
+			: [
+					mediaPlugin({
+						upload: data.scenario === 'image' || data.uploads ? scenarioUpload : undefined,
+						onOpen: (blockId, blockData, inNewTab) =>
+							Object.assign(window, {
+								__EDYTOR_OPENED_PAGE__: String(blockData.pageId ?? blockId),
+								__EDYTOR_OPENED_IN_TAB__: Boolean(inNewTab)
+							})
+					})
+				]),
 		equationPlugin(),
 		tocPlugin(),
 		...(data.find ? [findPlugin()] : []),
@@ -682,6 +790,11 @@
 	$effect(() => {
 		const w = window as unknown as Record<string, unknown>;
 		w.__EDYTOR__ = editor ?? editorA;
+		if (syncHandle) {
+			w.__EDYTOR_SYNC__ = syncHandle;
+			w.__EDYTOR_AWARENESS__ = syncHandle.awareness;
+		}
+		if (presenceHandle) w.__EDYTOR_PRESENCE__ = presenceHandle;
 		if (data.secondary) w.__SECOND_EDYTOR__ = secondaryEditor;
 		w.__V9_DST__ = {
 			editor,
@@ -738,24 +851,41 @@
 			</button>
 		{/if}
 		<div
-			class="edytor-notion"
+			class={data.marquee ? 'edytor-notion marquee-host' : 'edytor-notion'}
 			data-testid="editor-shell"
 			dir={direction}
+			bind:this={editorShellEl}
 			style={data.marquee
-				? 'padding: 0 72px; max-width: 800px;'
-				: 'max-width: 720px; padding: 0 48px;'}
+				? 'position: relative; padding: 0 72px; max-width: 800px;'
+				: 'position: relative; max-width: 720px; padding: 0 48px;'}
 		>
 			<Edytor
-				{initial}
+				initial={data.collab || data.collabws ? undefined : initial}
 				{backend}
 				{plugins}
 				{keymap}
 				{placeholder}
 				{readonly}
+				translate={data.translate as 'yes' | 'no' | undefined}
+				spellcheck={data.spellcheck}
+				autocorrect={data.autocorrect as 'on' | 'off' | undefined}
+				autocomplete={data.autocomplete as 'on' | 'off' | undefined}
+				autocapitalize={data.autocapitalize as
+					| 'on'
+					| 'off'
+					| 'none'
+					| 'characters'
+					| 'sentences'
+					| 'words'
+					| undefined}
 				aria-label="Test editor"
 				bind:editor
 			>
-				<EdytorChrome blockHandles={data.handles} find={data.find} marquee={data.marquee} />
+				<EdytorChrome
+					blockHandles={data.handles}
+					find={data.find}
+					marquee={data.marquee ? { container: '[data-testid="editor-shell"]' } : false}
+				/>
 			</Edytor>
 		</div>
 		{#if data.secondary}
@@ -775,3 +905,9 @@
 		<pre data-testid="selection" style="overflow-x: auto; max-width: 100%;">{serializedSelection}</pre>
 	</div>
 {/if}
+
+<style>
+	.marquee-host :global([data-edytor]) {
+		padding-bottom: 80px;
+	}
+</style>

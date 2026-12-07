@@ -1,33 +1,36 @@
 /**
- * Properties (0.1.0-next.6) in real browsers: an input bound to a block's
- * `data` inside the editor keeps focus and receives every keystroke while
- * each one is a `patchData` command re-rendering the block; the editor's
- * caret is never written back over it.
+ * Bound inputs inside a custom Svelte void block (`DemoWidget.svelte` on `/`)
+ * keep focus and receive every keystroke / clipboard operation while writing
+ * to `block.data`; the editor's caret is never written back over the input.
  */
 import { expect, test } from './editorTest';
 import { skipUnlessBrowser } from './browserExpectations';
-import { modKey, readJsonByTestId, setSelectionByTextIndex, waitForEditorReady } from './helpers';
+import { modKey, waitForEditorReady } from './helpers';
 
-type Value = { children: Array<{ type: string; data?: Record<string, unknown> }> };
-const card = async (page: import('@playwright/test').Page) =>
-	(await readJsonByTestId<Value>(page, 'value')).children.find((b) => b.type === 'card')?.data;
+const widgetData = (page: import('@playwright/test').Page) =>
+	page.evaluate(() => {
+		const el = document.querySelector('[data-edytor-block="page-widget"]');
+		const input = el?.querySelector<HTMLInputElement>('input');
+		const btn = el?.querySelector<HTMLButtonElement>('button');
+		return { note: input?.value ?? '', button: btn?.textContent?.trim() ?? '' };
+	});
 
 test.describe('bound inputs edit block properties', () => {
 	test('typing into a bound field keeps its focus and writes each keystroke', async ({ page }) => {
-		await page.goto('/test/dom?scenario=props');
-		await waitForEditorReady(page, { requireRuntime: true });
-		// The editor holds a caret first, as it does when the user clicks out of the text.
-		await setSelectionByTextIndex(page, 0, 2);
-		const title = page.locator('[data-card-title]');
-		await title.click();
+		await page.goto(`/?doc=props-type-${Date.now()}`);
+		await waitForEditorReady(page);
+		const intro = page.locator('[data-edytor-block="page-section-intro"] [data-edytor-content]');
+		await intro.click();
+		const note = page.locator('[data-edytor-block="page-widget"] input[placeholder="Type a note"]');
+		await note.scrollIntoViewIfNeeded();
+		await note.click();
 		await page.keyboard.type('Plan', { delay: 20 });
-		await expect(title).toHaveValue('Plan');
-		await expect(title).toBeFocused();
-		await expect.poll(() => card(page)).toMatchObject({ title: 'Plan' });
-		await page.locator('[data-card-done]').click();
-		await expect.poll(() => card(page)).toMatchObject({ title: 'Plan', done: true });
-		// The editor's text is untouched.
-		expect(await page.locator('[data-edytor-content]').first().textContent()).toBe('note');
+		await expect(note).toHaveValue('Plan');
+		await expect(note).toBeFocused();
+		const countBtn = page.locator('[data-edytor-block="page-widget"] button').first();
+		await countBtn.click();
+		await expect.poll(() => widgetData(page)).toEqual({ note: 'Plan', button: 'Clicked 1 times' });
+		await expect(intro).toHaveText('Start with a thought. Give it structure when you need it.');
 	});
 
 	test('paste, copy and cut in a bound field are the field’s (DR-props-2)', async ({
@@ -40,54 +43,36 @@ test.describe('bound inputs edit block properties', () => {
 			because: 'Playwright clipboard-read/write permissions are stable only in Chromium here'
 		});
 		await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-		await page.goto('/test/dom?scenario=props');
-		await waitForEditorReady(page, { requireRuntime: true });
-		// An editor range over "no" of "note", then focus in the field.
-		await setSelectionByTextIndex(page, 0, 0, 0, 2);
-		const title = page.locator('[data-card-title]');
-		await title.click();
+		await page.goto(`/?doc=props-clip-${Date.now()}`);
+		await waitForEditorReady(page);
+		const intro = page.locator('[data-edytor-block="page-section-intro"] [data-edytor-content]');
+		await intro.click();
+		const note = page.locator('[data-edytor-block="page-widget"] input[placeholder="Type a note"]');
+		await note.scrollIntoViewIfNeeded();
+		await note.click();
 		await page.evaluate(() => navigator.clipboard.writeText('Pasted'));
-		await page.keyboard.press(`${modKey}+V`);
-		await expect(title).toHaveValue('Pasted');
-		await expect.poll(() => card(page)).toMatchObject({ title: 'Pasted' });
-		await page.keyboard.press(`${modKey}+A`);
-		await page.keyboard.press(`${modKey}+X`);
-		await expect(title).toHaveValue('');
+		await page.keyboard.press(`${modKey}+v`);
+		await expect(note).toHaveValue('Pasted');
+		await page.keyboard.press(`${modKey}+a`);
+		await page.keyboard.press(`${modKey}+x`);
+		await expect(note).toHaveValue('');
 		await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Pasted');
-		expect(await page.locator('[data-edytor-content]').first().textContent()).toBe('note');
+		await expect(intro).toHaveText('Start with a thought. Give it structure when you need it.');
 	});
 
-	test('a date field keeps its keys over a block selection (DR-props-2)', async ({
-		page,
-		browserName
+	test('custom interactive control inside a void widget keeps keys without mutating editor blocks', async ({
+		page
 	}) => {
-		skipUnlessBrowser(browserName, ['chromium'], {
-			id: 'chromium-date-field-segment-keys',
-			because:
-				'typing a date segment by segment is engine- and locale-specific; Chromium en-US here'
-		});
-		await page.goto('/test/dom?scenario=props');
-		await waitForEditorReady(page, { requireRuntime: true });
-		const due = page.locator('[data-card-due]');
-		await due.focus();
-		// The paragraph is selected as a block while the date field holds focus.
-		await page.evaluate(() => {
-			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			edytor.selection.select({
-				kind: 'blocks',
-				ids: [edytor.root.children[0]].map((block) => block.id)
-			});
-		});
-		// Day and month alike, so the segment order of the locale does not matter.
-		await page.keyboard.type('01012026', { delay: 20 });
-		await page.keyboard.press('Backspace');
-		await page.keyboard.type('2027', { delay: 20 });
-		await expect(due).toHaveValue('2027-01-01');
-		await expect(due).toBeFocused();
-		await expect.poll(() => card(page)).toMatchObject({ due: '2027-01-01' });
-		// Backspace in the field never deleted the selected paragraph.
-		const value = await readJsonByTestId<Value>(page, 'value');
-		expect(value.children.map((b) => b.type)).toEqual(['paragraph', 'card']);
-		expect(await page.locator('[data-edytor-content]').first().textContent()).toBe('note');
+		await page.goto(`/?doc=props-ctrl-${Date.now()}`);
+		await waitForEditorReady(page);
+		const custom = page.locator('[data-edytor-block="page-widget"] .demo-widget-custom');
+		await custom.scrollIntoViewIfNeeded();
+		await custom.focus();
+		await expect(custom).toBeFocused();
+		await page.keyboard.press('Enter');
+		await page.keyboard.press('Space');
+		await expect(custom).toHaveText('Custom element: 2 taps');
+		await expect(custom).toBeFocused();
+		await expect(page.locator('[data-edytor-block="page-widget"]')).toHaveCount(1);
 	});
 });

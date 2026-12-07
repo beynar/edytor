@@ -756,6 +756,16 @@ export const pasteDataTransfer = (
 	);
 	if (!lines.length) return false;
 	return !!editor.transact((tx) => {
+		if (editor.selection?.kind === 'blocks' && editor.selection.ids.length) {
+			const firstPos = tx.doc.positionOf(editor.selection.ids[0]!);
+			if (firstPos) {
+				tx.remove(editor.selection.ids, false);
+				const inserted = tx.insert(firstPos.parent, firstPos.index, lines);
+				const lastId = inserted.at(-1);
+				if (lastId) tx.select(caret(lastId, tx.doc.lengthOf(lastId)));
+				return true;
+			}
+		}
 		const preRange =
 			editor.selection?.kind === 'range' ? orderedRange(tx.doc, editor.selection) : null;
 		const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));

@@ -7,9 +7,17 @@ import {
 	readJsonByTestId,
 	setSelectionByTextIndex,
 	trackPageIssues,
-	waitForEditorReady,
-	imageLinkField
+	waitForEditorReady
 } from './helpers';
+import type { Page } from '@playwright/test';
+
+const emptyImageLinkField = async (page: Page) => {
+	const field = page.locator('[data-edytor-type="image"] input[aria-label="Image link"]');
+	if (!(await field.count())) {
+		await page.locator('[data-edytor-type="image"] [data-edytor-image-add]').click();
+	}
+	return field;
+};
 
 const stripIds = <T>(value: T): T => {
 	return JSON.parse(
@@ -43,7 +51,7 @@ test.describe('browser plugin semantics', () => {
 			.toEqual([
 				{
 					text: 'Link!',
-					marks: { link: { href: 'https://example.com', target: '_blank' } }
+					marks: { link: 'https://example.com' }
 				},
 				{ text: ' tail' }
 			]);
@@ -90,7 +98,7 @@ test.describe('browser plugin semantics', () => {
 				return value.children[0]?.content;
 			})
 			.toEqual([
-				{ text: 'Link', marks: { link: { href: 'https://example.com', target: '_blank' } } },
+				{ text: 'Link', marks: { link: 'https://example.com' } },
 				{ text: '! tail' }
 			]);
 
@@ -103,7 +111,7 @@ test.describe('browser plugin semantics', () => {
 		await page.goto('/test/dom?scenario=void');
 		await waitForEditorReady(page);
 
-		const control = await imageLinkField(page);
+		const control = await emptyImageLinkField(page);
 		await control.click();
 		await page.keyboard.type('abc');
 		await expect(control).toHaveValue('abc');
@@ -144,7 +152,7 @@ test.describe('browser plugin semantics', () => {
 		await page.goto('/test/dom?scenario=void');
 		await waitForEditorReady(page);
 		// The empty panel's button owns its presses, a triple click's too (sel.press.void).
-		await page.locator('figure button').click({ clickCount: 3 });
+		await page.locator('[data-edytor-type="image"] button').first().click({ clickCount: 3 });
 		await expectSelection(page, { selectedBlockPaths: [] });
 		await page.goto('/test/dom?scenario=image');
 		await waitForEditorReady(page);
@@ -182,7 +190,6 @@ test.describe('browser plugin semantics', () => {
 		const readCodeState = async () => {
 			const value = await readJsonByTestId<{
 				children: Array<{
-					children?: Array<{ content?: Array<{ text: string }> }>;
 					content?: Array<{ text: string }>;
 					type: string;
 				}>;
@@ -190,9 +197,7 @@ test.describe('browser plugin semantics', () => {
 
 			return {
 				rootTypes: value.children.map((child) => child.type),
-				codeLines: value.children[0]?.children?.map(
-					(child) => child.content?.map((part) => part.text).join('') ?? ''
-				),
+				codeText: value.children[0]?.content?.map((part) => part.text).join('') ?? '',
 				afterText: value.children[1]?.content?.map((part) => part.text).join('') ?? ''
 			};
 		};
@@ -204,30 +209,31 @@ test.describe('browser plugin semantics', () => {
 
 		await expect.poll(readCodeState).toEqual({
 			rootTypes: ['code', 'paragraph'],
-			codeLines: ['const a = 1;', 'return a;'],
+			codeText: 'caption\nconst a = 1;\nreturn a;',
 			afterText: 'after code'
 		});
 		await expectSelection(page, {
-			startBlockPath: [0, 0],
-			endBlockPath: [0, 0],
+			startBlockPath: [0],
+			endBlockPath: [0],
 			yStart: 0,
 			yEnd: 0,
 			isCollapsed: true
 		});
 
-		await setSelectionByTextIndex(page, 1, 'return a;'.length);
+		const endOffset = 'caption\nconst a = 1;\nreturn a;'.length;
+		await setSelectionByTextIndex(page, 0, endOffset);
 		await page.keyboard.press('Delete');
 
 		await expect.poll(readCodeState).toEqual({
 			rootTypes: ['code', 'paragraph'],
-			codeLines: ['const a = 1;', 'return a;'],
+			codeText: 'caption\nconst a = 1;\nreturn a;',
 			afterText: 'after code'
 		});
 		await expectSelection(page, {
-			startBlockPath: [0, 1],
-			endBlockPath: [0, 1],
-			yStart: 'return a;'.length,
-			yEnd: 'return a;'.length,
+			startBlockPath: [0],
+			endBlockPath: [0],
+			yStart: endOffset,
+			yEnd: endOffset,
 			isCollapsed: true
 		});
 
@@ -241,14 +247,12 @@ test.describe('browser plugin semantics', () => {
 		const selectFirstBlock = () =>
 			page.evaluate(() => {
 				const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-				if (!edytor?.root?.children?.[0]) {
+				const firstId = edytor?.doc?.children(null)?.[0];
+				if (!firstId) {
 					throw new Error('Missing editor block for arrow-move test');
 				}
-
-				edytor.selection.select({
-					kind: 'blocks',
-					ids: [edytor.root.children[0]].map((block) => block.id)
-				});
+				document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+				edytor.setSelection({ kind: 'blocks', ids: [firstId] });
 			});
 		const readRootTexts = async () => {
 			const value = await readJsonByTestId<{
@@ -264,7 +268,7 @@ test.describe('browser plugin semantics', () => {
 		await waitForEditorReady(page, { requireRuntime: true });
 		await selectFirstBlock();
 
-		await page.keyboard.press(`${modKey}+ArrowDown`);
+		await page.keyboard.press(`${modKey}+Shift+ArrowDown`);
 		await expect.poll(readRootTexts).toEqual([
 			{ type: 'paragraph', text: 'note' },
 			{ type: 'paragraph', text: 'lead' },
@@ -274,7 +278,7 @@ test.describe('browser plugin semantics', () => {
 			selectedBlockPaths: [[1]]
 		});
 
-		await page.keyboard.press(`${modKey}+ArrowUp`);
+		await page.keyboard.press(`${modKey}+Shift+ArrowUp`);
 		await expect.poll(readRootTexts).toEqual([
 			{ type: 'paragraph', text: 'lead' },
 			{ type: 'paragraph', text: 'note' },

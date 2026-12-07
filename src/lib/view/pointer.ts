@@ -14,7 +14,7 @@ import {
 	domToPoint,
 	elOf,
 	isInEditableCaption,
-	isMac,
+	isMacPlatform,
 	readDomSelection
 } from './domSelection.js';
 
@@ -127,7 +127,7 @@ export const attachPointer = (
 		}
 
 		// Mod+click on an inline link inside editable text opens it in a new tab.
-		if (e.type === 'click' && (isMac ? e.metaKey : e.ctrlKey)) {
+		if (e.type === 'click' && (e.metaKey || (!isMacPlatform() && e.ctrlKey))) {
 			const link = targetEl?.closest('a[href]') as HTMLAnchorElement | null;
 			if (link && host.contains(link) && link.href) {
 				e.preventDefault();
@@ -276,13 +276,19 @@ export const attachPointer = (
 		dragAnchor = null;
 	};
 
+	const onContextMenu = () => {
+		const s = readDomSelection(host);
+		if (s) editor.setSelection(s);
+	};
+
 	const hostEvents: [string, EventListener][] = [
 		['pointerdown', onPointerDown as EventListener],
 		['pointercancel', cancelDrag],
 		['dragstart', cancelDrag],
 		['mousedown', onMouseDown as EventListener],
 		['click', onClick as EventListener],
-		['dblclick', onDblClick as EventListener]
+		['dblclick', onDblClick as EventListener],
+		['contextmenu', onContextMenu]
 	];
 	const bind = (add: boolean) => {
 		const m = add ? 'addEventListener' : 'removeEventListener';

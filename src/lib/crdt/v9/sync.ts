@@ -61,15 +61,14 @@ export const connectSync = (backend: CrdtBackend, options: SyncOptions): SyncHan
 		else delete ws.params.token;
 	};
 
+	const markFailed = () => (failed = true);
 	const resolveToken = (
 		fn: () => string | Promise<string>,
 		onVal: (t?: string) => void,
 		onErr?: () => void
 	) =>
 		void Promise.resolve(fn()).then(
-			(t) => {
-				if (!destroyed) onVal(t);
-			},
+			(t) => !destroyed && onVal(t),
 			onErr ?? (() => {})
 		);
 
@@ -108,44 +107,32 @@ export const connectSync = (backend: CrdtBackend, options: SyncOptions): SyncHan
 				connect: !useIdb
 			});
 			ws = provider;
-			provider.on('synced', (ok) => {
-				if (ok) finishSync();
-			});
+			provider.on('synced', (ok) => ok && finishSync());
 			provider.on('expired', refreshToken);
-			provider.on('failed', () => {
-				failed = true;
-			});
+			provider.on('failed', markFailed);
 			provider.on('refused', (refusal) => {
 				failed = true;
 				options.onRefused?.(refusal);
 				if (refusal.code === 4410) {
-					void (
-						idbApi
-							? Promise.resolve(idb?.destroy()).then(() => idbApi.clearDocument(persistName))
-							: Promise.resolve()
-					).finally(() => {
-						if (!destroyed) options.onReseed?.();
-					});
+					void Promise.resolve(idbApi && idb?.destroy().then(() => idbApi.clearDocument(persistName))).finally(
+						() => !destroyed && options.onReseed?.()
+					);
 				}
 			});
 			if (local) {
-				const dial = () => {
-					if (!destroyed && !provider._destroyed) provider.connect();
-				};
+				const dial = () => !destroyed && !provider._destroyed && provider.connect();
 				local.on('synced', dial);
 				local.on('failed', dial);
 			}
 		} else if (local) {
 			local.on('synced', finishSync);
-			local.on('failed', () => {
-				failed = true;
-			});
+			local.on('failed', markFailed);
 		} else {
 			queueMicrotask(finishSync);
 		}
 	};
 
-	if (typeof tokenSource === 'function') resolveToken(tokenSource, start, () => (failed = true));
+	if (typeof tokenSource === 'function') resolveToken(tokenSource, start, markFailed);
 	else start(tokenSource);
 
 	return {

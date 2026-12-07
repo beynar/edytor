@@ -1,5 +1,5 @@
-import { createLocalBackend, nextId } from './local.js';
-import { rangeSelection, repairSelection, sameSelection } from './selection.js';
+import { beforeTransactHooks, createLocalBackend, historyHooks, nextId } from './local.js';
+import { caret, rangeSelection, repairSelection, sameSelection } from './selection.js';
 import type {
 	Anchor,
 	AtomDef,
@@ -45,26 +45,44 @@ export const normalizeChord = (chord: string): string => {
 	return [...mods, key].join('+');
 };
 
-export const isMac =
+export const isMacPlatform = (): boolean =>
 	typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
 
+export const isMac = isMacPlatform();
+
 export const eventChord = (e: KeyboardEvent): string => {
-	if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return '';
+	if (e.isComposing || e.keyCode === 229 || e.key === 'Process' || e.key === 'Dead') return '';
+	if (e.getModifierState?.('AltGraph') && e.key.length === 1) return '';
+	const mac = isMacPlatform();
 	const mods: string[] = [];
-	if (e.metaKey || (!isMac && e.ctrlKey)) mods.push('mod');
-	if (isMac && e.ctrlKey) mods.push('ctrl');
+	if (e.metaKey || (!mac && e.ctrlKey)) mods.push('mod');
+	if (mac && e.ctrlKey) mods.push('ctrl');
 	if (e.altKey) mods.push('alt');
-	if (e.shiftKey) mods.push('shift');
-	const key =
-		isMac && e.altKey && e.code?.length === 6 && e.code.startsWith('Digit')
-			? e.code[5]!
-			: e.key.toLowerCase();
+	const isBackTab = e.key === 'BackTab' || e.key === 'ISO_Left_Tab';
+	if (e.shiftKey || isBackTab) mods.push('shift');
+	let key = isBackTab ? 'tab' : e.key.toLowerCase();
+	if (mac && e.altKey && e.code?.length === 6 && e.code.startsWith('Digit')) {
+		key = e.code[5]!;
+	} else if (
+		(e.metaKey || (e.ctrlKey && !e.altKey)) &&
+		e.code?.length === 4 &&
+		e.code.startsWith('Key') &&
+		!/^[a-z]$/.test(key)
+	) {
+		key = e.code[3]!.toLowerCase();
+	}
 	return [...mods, key].join('+');
 };
 
 export const createEditor = (options: EditorOptions = {}): Editor => {
 	const backend = options.backend ?? createLocalBackend({ initial: options.initial });
 	const ownsBackend = !options.backend;
+	const historyHook: {
+		before?: Selection;
+		last?: { before?: Selection; after?: Selection };
+		restored?: Selection;
+	} = {};
+	historyHooks.set(backend, historyHook);
 	if (options.backend && options.initial && backend.children(null).length === 0) {
 		backend.seed(options.initial);
 	}
@@ -109,9 +127,9 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		}
 	};
 
-	// Save & restore selection across remote CRDT updates using anchors only at the boundary
+	// Save & restore selection across remote CRDT updates (and foreign tx without explicit selection)
 	let savedRemote: { a: Anchor | null; f: Anchor | null } | null = null;
-	const offBeforeRemote = backend.onBeforeRemote?.(() => {
+	const saveAnchors = () => {
 		if (selection?.kind === 'range') {
 			savedRemote = {
 				a: backend.anchorAt(selection.anchor),
@@ -120,6 +138,10 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		} else {
 			savedRemote = null;
 		}
+	};
+	const offBeforeRemote = backend.onBeforeRemote?.(() => {
+		for (const fn of beforeTransactHooks.get(editor) ?? []) fn();
+		saveAnchors();
 	});
 
 	let pendingTxSelection: Selection | undefined = undefined;
@@ -129,7 +151,8 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		if (pendingTxSelection !== undefined) {
 			nextSel = repairSelection(backend, pendingTxSelection);
 			pendingTxSelection = undefined;
-		} else if (!change.local && savedRemote) {
+			savedRemote = null;
+		} else if (savedRemote) {
 			const a = savedRemote.a ? backend.resolveAnchor(savedRemote.a) : null;
 			const f = savedRemote.f ? backend.resolveAnchor(savedRemote.f) : null;
 			savedRemote = null;
@@ -188,15 +211,23 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 			if (hook(tx) === false) return undefined;
 		}
 		if (ops.length) {
+			if (tx.selection === undefined) {
+				for (const fn of beforeTransactHooks.get(editor) ?? []) fn();
+				saveAnchors();
+			}
 			const prevPending = pendingTxSelection;
 			pendingTxSelection = tx.selection;
+			historyHook.before = selection;
+			historyHook.last = undefined;
 			let committed: ChangeReport | null;
 			try {
 				committed = backend.commit(ops, tx.origin ?? origin);
 			} finally {
 				pendingTxSelection = prevPending;
+				savedRemote = null;
 			}
 			if (!committed && tx.selection !== undefined) setSelection(tx.selection);
+			if (historyHook.last) historyHook.last.after = selection;
 		} else if (tx.selection !== undefined) {
 			setSelection(tx.selection);
 		}
@@ -277,6 +308,38 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		for (const [k, v] of Object.entries(src)) if (!keep || !map.has(k)) map.set(k, v);
 	};
 
+	const runHistory = (fn: () => ChangeReport | null): boolean => {
+		if (readonly) return false;
+		const id = selection?.kind === 'range' ? selection.anchor.block : null;
+		const before = id ? backend.textOf(id) : null;
+		historyHook.restored = undefined;
+		const rep = fn();
+		if (!rep) return false;
+		const restored = historyHook.restored;
+		historyHook.restored = undefined;
+		if (restored !== undefined) {
+			setSelection(restored);
+			return true;
+		}
+		if (id && before !== null && rep.dirty.size === 1 && rep.dirty.has(id) && backend.block(id)) {
+			const after = backend.textOf(id);
+			if (after !== before) {
+				let s = 0;
+				while (s < before.length && s < after.length && before.charCodeAt(s) === after.charCodeAt(s))
+					s++;
+				let e = 0;
+				while (
+					e < before.length - s &&
+					e < after.length - s &&
+					before.charCodeAt(before.length - 1 - e) === after.charCodeAt(after.length - 1 - e)
+				)
+					e++;
+				setSelection(caret(id, after.length - e));
+			}
+		}
+		return true;
+	};
+
 	const editor: Editor = {
 		doc: backend,
 		backend,
@@ -301,8 +364,8 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		},
 		setSelection,
 		transact,
-		undo: () => !readonly && backend.undo() !== null,
-		redo: () => !readonly && backend.redo() !== null,
+		undo: () => runHistory(() => backend.undo()),
+		redo: () => runHistory(() => backend.redo()),
 		onChange: addListener(changeListeners),
 		onSelection: addListener(selListeners),
 		subscribe: addListener(anyListeners),

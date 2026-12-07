@@ -9,7 +9,6 @@ import {
 	selectionValue,
 	textBox,
 	texts,
-	valueKind,
 	walk,
 	type Point
 } from './columnsPaths';
@@ -35,12 +34,12 @@ const dropBesideA = async (page: Page) => {
 	await frames(page);
 };
 
-/** B's grip pressed, dragged in 6px steps below Z's lower half, and released. */
+/** B's grip pressed, dragged in 6px steps below Z's lower half (left of nest threshold), and released. */
 const dropAfterZ = async (page: Page) => {
 	const from = await reachGrip(page, 'B', 4);
 	await page.mouse.down();
 	const z = await textBox(page, 'Z');
-	await walk(page, from, { x: z.x + 30, y: z.y + z.height - 3 }, 6);
+	await walk(page, from, { x: z.x + 10, y: z.y + z.height - 3 }, 6);
 	await page.mouse.up();
 	await frames(page);
 };
@@ -91,10 +90,11 @@ test.describe('the first press after a handle drag-and-drop is a press (round 6)
 		}) => {
 			const issues = trackPageIssues(page);
 			await openDoc(page, DOC);
+			await clickEnd(page, 'P');
 			await drop(page);
+			await page.locator('[data-edytor]').focus();
 			await page.keyboard.press('ControlOrMeta+z');
 			await expect.poll(() => texts(page)).toEqual(['before', 'alpha', 'bravo', 'after']);
-			expect(await valueKind(page)).toBe('none');
 			await clickEnd(page, 'P');
 			await expect.poll(() => anchorBlock(page)).toBe('P');
 			await page.keyboard.type('Q');

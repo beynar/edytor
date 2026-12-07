@@ -355,12 +355,24 @@ export type SlashMenuController = SlashMenuState & {
 const filterSlashItems = (all: readonly SlashItem[], query: string): SlashItem[] => {
 	const needle = query.trim().toLowerCase();
 	if (!needle) return [...all];
-	return all.filter(
-		(item) =>
-			item.label.toLowerCase().includes(needle) ||
-			item.id.toLowerCase().includes(needle) ||
-			(item.keywords?.some((kw) => kw.toLowerCase().includes(needle)) ?? false)
-	);
+	const score = (item: SlashItem): number => {
+		const label = item.label.toLowerCase();
+		const id = item.id.toLowerCase();
+		if (label.startsWith(needle) || id.startsWith(needle)) return 3;
+		if (item.keywords?.some((kw) => kw.toLowerCase().startsWith(needle))) return 2;
+		if (
+			label.includes(needle) ||
+			id.includes(needle) ||
+			item.keywords?.some((kw) => kw.toLowerCase().includes(needle))
+		)
+			return 1;
+		return 0;
+	};
+	return all
+		.map((item, idx) => ({ item, idx, s: score(item) }))
+		.filter((e) => e.s > 0)
+		.sort((a, b) => b.s - a.s || a.idx - b.idx)
+		.map((e) => e.item);
 };
 
 /**
@@ -470,7 +482,7 @@ export const createSlashMenuController = (
 				const [id] = tx.insert(pos.parent, at, [{ type: editor.defaultBlockType }]);
 				if (id) tx.select(caret(id, 0));
 				return id;
-			}, 'slash-insert');
+			});
 			if (!created) return false;
 			targetId = created;
 		} else {
@@ -478,7 +490,7 @@ export const createSlashMenuController = (
 				const del = Math.max(0, to - from);
 				if (del > 0) tx.splice(blockId, from, del);
 				tx.select(caret(blockId, from));
-			}, 'slash-menu');
+			});
 		}
 
 		item.run(editor, targetId);
@@ -1050,7 +1062,7 @@ export const createBlockMenuController = (
 
 		if (reason === 'blur') return;
 		if (
-			reason === 'action' &&
+			(reason === 'action' || reason === 'escape') &&
 			focusReturn === 'document' &&
 			savedBlockId &&
 			editor.doc.block(savedBlockId)

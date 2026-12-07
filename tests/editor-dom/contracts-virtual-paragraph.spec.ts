@@ -15,52 +15,45 @@ type EdytorWindow = Window & { __EDYTOR__?: any };
 /** The document (not the view's lens): its blocks as written. */
 const written = (page: Page) =>
 	page.evaluate(() =>
-		(window as EdytorWindow).__EDYTOR__.document.facade
+		(window as EdytorWindow).__EDYTOR__.doc
 			.toJSON()
-			.children.map((block: { id: string; content?: { text?: string }[] }) => [
-				block.id,
-				(block.content ?? []).map((c) => c.text ?? '').join('')
+			.children.map((block: { id?: string; runs?: { text?: string }[] }) => [
+				block.id ?? '',
+				(block.runs ?? []).map((c) => c.text ?? '').join('')
 			])
 	);
 
-/** What the view shows: its blocks and, when it shows one, the virtual paragraph's id. */
+/** What the view shows: its block ids and whether the empty-document placeholder is shown. */
 const view = (page: Page) =>
-	page.evaluate(() => {
-		const edytor = (window as EdytorWindow).__EDYTOR__;
-		return {
-			virtual: edytor.facade.virtual() as string | null,
-			blocks: Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block]')).map(
-				(node) => node.getAttribute('data-edytor-block')
-			)
-		};
-	});
-
-const caretIn = async (page: Page, block: string) =>
-	expect.poll(async () => (await domSelection(page))?.dom).toBe(`${block}@0->${block}@0`);
+	page.evaluate(() => ({
+		empty: Boolean(document.querySelector('[data-edytor-empty]')),
+		blocks: Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block]')).map(
+			(node) => node.getAttribute('data-edytor-block')
+		)
+	}));
 
 test.describe('doc.empty.virtual', () => {
-	test('one editor: the emptied document shows a virtual paragraph; typing creates it', async ({
+	test('one editor: the emptied document shows an empty placeholder; typing materializes a real block', async ({
 		page
 	}) => {
 		await open(page, [b('a', 'alpha')]);
 		await page.locator('[data-edytor-block="a"] [data-edytor-content]').click();
 		// A write this view did not issue (a peer's, an API call) deletes the last block.
 		await page.evaluate(() =>
-			(window as EdytorWindow).__EDYTOR__.document.facade.deleteBlocks(['a'])
+			(window as EdytorWindow).__EDYTOR__.transact((tx: any) => tx.remove(['a']), 'remote')
 		);
 		await expect.poll(() => written(page)).toEqual([]);
-		const { virtual, blocks } = await view(page);
-		expect(virtual).toMatch(/^v_/);
-		expect(blocks).toEqual([virtual]);
-		await caretIn(page, virtual!);
+		await expect.poll(() => view(page)).toEqual({ empty: true, blocks: [] });
+		await page.locator('[data-edytor-empty]').click();
 		await page.keyboard.type('hi');
-		await expect.poll(() => written(page)).toEqual([[virtual, 'hi']]);
-		expect((await view(page)).virtual).toBeNull();
-		expect(await model(page)).toMatchObject([{ id: virtual, text: 'hi' }]);
-		expect((await domSelection(page))?.dom).toBe(`${virtual}@2->${virtual}@2`);
+		await expect.poll(async () => (await written(page)).map(([, t]) => t)).toEqual(['hi']);
+		const [[id]] = await written(page);
+		expect((await view(page)).empty).toBe(false);
+		expect(await model(page)).toMatchObject([{ id, text: 'hi' }]);
+		expect((await domSelection(page))?.dom).toBe(`${id}@2->${id}@2`);
 	});
 
-	test('two contexts delete the last two blocks concurrently: both show a virtual paragraph; typing reaches the other', async ({
+	test('two contexts delete the last two blocks concurrently: both show empty placeholder; typing reaches the other', async ({
 		browser,
 		baseURL
 	}) => {
@@ -80,10 +73,7 @@ test.describe('doc.empty.virtual', () => {
 			] as const) {
 				await page.evaluate((target) => {
 					const edytor = (window as EdytorWindow).__EDYTOR__;
-					edytor.selection.select({
-						kind: 'blocks',
-						ids: [edytor.idToBlock.get(target)].map((block) => block.id)
-					});
+					edytor.setSelection({ kind: 'blocks', ids: [target] });
 				}, id);
 				await page.locator('[data-edytor]').press('Backspace');
 			}
@@ -92,17 +82,13 @@ test.describe('doc.empty.virtual', () => {
 			room.relay.release(room.room);
 			for (const page of [one, two]) {
 				await expect.poll(() => written(page)).toEqual([]);
-				await expect.poll(async () => (await view(page)).blocks.length).toBe(1);
-				const { virtual, blocks } = await view(page);
-				expect(blocks).toEqual([virtual]);
-				await caretIn(page, virtual!);
+				await expect.poll(() => view(page)).toEqual({ empty: true, blocks: [] });
 			}
-			const virtual = (await view(one)).virtual!;
+			await one.locator('[data-edytor-empty]').click();
 			await one.keyboard.type('back');
 			for (const page of [one, two])
-				await expect.poll(() => written(page)).toEqual([[virtual, 'back']]);
-			await expect.poll(async () => (await view(two)).virtual).toBeNull();
-			expect(await model(two)).toMatchObject([{ id: virtual, text: 'back' }]);
+				await expect.poll(async () => (await written(page)).map(([, t]) => t)).toEqual(['back']);
+			await expect.poll(async () => (await view(two)).empty).toBe(false);
 		} finally {
 			await room.close();
 		}

@@ -10,10 +10,12 @@ import {
 	deleteForward,
 	inheritableMarks,
 	insertText,
+	setMark,
 	splitBlock,
 	toggleMark
 } from '../commands/text.js';
-import { eventChord } from '../core/editor.js';
+import { eventChord, isMacPlatform } from '../core/editor.js';
+import { beforeTransactHooks } from '../core/local.js';
 import { caret, isCollapsed, orderedRange, rangeSelection, samePoint } from '../core/selection.js';
 import type { Anchor, BlockId, Editor, Marks, Point, Selection } from '../core/types.js';
 
@@ -24,16 +26,17 @@ const sameEndpoints = (a: Selection, b: Selection): boolean =>
 	samePoint(a.focus, b.focus);
 import {
 	BLOCK_ATTR,
+	blockElOf,
 	CARET_ANCHOR_ATTR,
 	elOf,
-	isMac,
+	getSelectionFor,
 	readDomSelection,
 	readDomText,
 	scrollCaretIntoView,
 	targetRangeToPoints,
 	writeDomSelection
 } from './domSelection.js';
-import { handleEscape, selectAll, stepHorizontal, stepVertical } from './navigation.js';
+import { handleEscape, selectAll, stepEdge, stepHorizontal, stepVertical } from './navigation.js';
 import { attachPointer, caretPointFromEvent } from './pointer.js';
 import { createRenderer } from './render.js';
 
@@ -126,11 +129,25 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		text: string;
 		marks?: Marks;
 		dirty: boolean;
+		seenTarget?: boolean;
 	} | null = null;
 	let syncDepth = 0;
 	let suppressSelectionChange = false;
 	let pastePlainNext = false;
+	let pointerFocusing = false;
+	let lastProjected: Selection = null;
+	let lastCompEnd = 0;
+	let lastCompCaret: Point | null = null;
+	let ignorePostCompEnter = false;
 	let pendingNativeInsert: { event: InputEvent; data: string; block: BlockId } | null = null;
+	let pendingBrowserEdit: {
+		block: BlockId;
+		selBefore?: Selection;
+		from?: number;
+		to?: number;
+		data?: string;
+		separateUndo?: boolean;
+	} | null = null;
 	const nativeInsertLive = () =>
 		!!pendingNativeInsert && !pendingNativeInsert.event.defaultPrevented;
 	const endComp = () => {
@@ -147,27 +164,55 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		}
 	};
 
+	const hasHostFocus = (): boolean => {
+		const root = host.getRootNode?.() as Document | ShadowRoot;
+		const active = (root && 'activeElement' in root ? root.activeElement : null) ?? doc.activeElement;
+		return active === host || (!!active && host.contains(active) && !isNativeControl(active));
+	};
+
 	const syncDomSelection = () => {
 		if (comp) return;
-		const active = doc.activeElement;
-		const hasHostFocus =
-			active === host || (!!active && host.contains(active) && !isNativeControl(active));
-		if (!hasHostFocus) {
+		const root = host.getRootNode?.() as Document | ShadowRoot;
+		const active = (root && 'activeElement' in root ? root.activeElement : null) ?? doc.activeElement;
+		if (!hasHostFocus()) {
 			if (active && active !== doc.body && active !== doc.documentElement) return;
-			const domSel = doc.getSelection();
+			const domSel = getSelectionFor(host);
 			if (domSel?.anchorNode && !host.contains(domSel.anchorNode)) return;
 		}
 		suppressSelectionChange = true;
 		try {
+			const hadAnchor = !!host.querySelector(`[${CARET_ANCHOR_ATTR}]`);
 			writeDomSelection(host, renderer.contentOf, editor.selection, renderer.caretAnchor);
+			lastProjected = editor.selection;
+			if (hadAnchor || host.querySelector(`[${CARET_ANCHOR_ATTR}]`)) mo?.takeRecords();
 		} finally {
-			mo?.takeRecords();
 			suppressSelectionChange = false;
 		}
 	};
 
+	const withLinkAffinity = (next: Selection): Selection => {
+		if (next?.kind !== 'range' || !isCollapsed(next) || next.marks !== undefined) return next;
+		const domSel = getSelectionFor(host);
+		const aNode = domSel?.anchorNode;
+		if (!aNode || !host.contains(aNode) || elOf(aNode)?.closest('a')) return next;
+		const m = editor.doc.marksAt(next.anchor);
+		if (!m.link) return next;
+		const clean = inheritableMarks(m);
+		delete clean.link;
+		return caret(next.anchor.block, next.anchor.offset, clean);
+	};
+
 	const syncSel = (next: Selection, emit = false) => {
-		if (next && !sameEndpoints(next, editor.selection)) editor.setSelection(next, emit);
+		const shaped = withLinkAffinity(next);
+		if (shaped && !sameEndpoints(shaped, editor.selection)) editor.setSelection(shaped, emit);
+		else if (
+			shaped?.kind === 'range' &&
+			editor.selection?.kind === 'range' &&
+			shaped.marks !== undefined &&
+			editor.selection.marks === undefined
+		) {
+			editor.setSelection(shaped, emit);
+		}
 	};
 	const adoptDomSel = (fallback?: Selection) => {
 		if (editor.selection?.kind !== 'blocks') syncSel(fallback ?? readDomSelection(host));
@@ -178,12 +223,37 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			return;
 		}
 		const next = readDomSelection(host);
+		// Guard against delayed browser post-compositionend caret snapback
+		if (
+			lastCompCaret &&
+			Date.now() - lastCompEnd < 60 &&
+			next?.kind === 'range' &&
+			isCollapsed(next) &&
+			(next.anchor.block !== lastCompCaret.block || next.anchor.offset !== lastCompCaret.offset)
+		) {
+			syncDomSelection();
+			return;
+		}
 		// Preserve block selections (e.g. void blocks / marquee) if Chrome placed a bogus fallback caret on focus.
 		if (editor.selection?.kind === 'blocks' && next?.kind === 'range') {
 			if (doc.activeElement === host && isCollapsed(next)) return;
 		}
+		if (next) lastProjected = next;
 		syncSel(next, true);
 	};
+
+	// Adopt a fresh DOM selection (e.g. page script setBaseAndExtent or native ArrowRight) racing a remote/foreign edit
+	const adoptPendingRace = () => {
+		if (comp || syncDepth > 0 || !hasHostFocus() || editor.selection?.kind === 'blocks') return;
+		const live = readDomSelection(host);
+		if (live && lastProjected && !sameEndpoints(live, lastProjected)) {
+			lastProjected = live;
+			editor.setSelection(live, false);
+		}
+	};
+	let txHooks = beforeTransactHooks.get(editor);
+	if (!txHooks) beforeTransactHooks.set(editor, (txHooks = new Set()));
+	txHooks.add(adoptPendingRace);
 
 	const materializeIfEmpty = (): BlockId | null => {
 		if (editor.doc.order().length === 0 && !editor.readonly) {
@@ -195,13 +265,21 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		return editor.doc.order()[0] ?? null;
 	};
 
-	// Lightweight MutationObserver: catches unmanaged DOM drift (spellcheck/autocorrect/browser quirks)
+	// Lightweight MutationObserver: catches unmanaged DOM drift (spellcheck/autocorrect/browser quirks/removed nodes)
 	const mo = new MutationObserver((records) => {
 		if (syncDepth > 0 || comp || nativeInsertLive()) return;
 		const dirty = new Set<BlockId>();
+		let rebuildTree = false;
 		for (const rec of records) {
 			const el = elOf(rec.target);
 			if (!el || el.closest('[data-edytor-control]')) continue;
+			if (rec.type === 'childList') {
+				for (const rem of rec.removedNodes) {
+					if (rem.nodeType === 1 && (rem as HTMLElement).hasAttribute(BLOCK_ATTR)) {
+						rebuildTree = true;
+					}
+				}
+			}
 			const id = el.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR);
 			const blk = id ? editor.doc.block(id) : undefined;
 			const def = blk ? editor.blocks.get(blk.type) : undefined;
@@ -213,16 +291,43 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			}
 			dirty.add(id);
 		}
-		if (!dirty.size) return;
+		if (!dirty.size && !rebuildTree) return;
 		const domSelBefore = readDomSelection(host);
 		withSync(() => {
+			if (rebuildTree) renderer.renderAll();
 			for (const id of dirty) {
 				const contentEl = renderer.contentOf(id);
-				if (!editor.doc.block(id) || !contentEl || !host.contains(contentEl)) continue;
+				if (!editor.doc.block(id)) continue;
 				const modelText = editor.doc.textOf(id);
-				const domText = readDomText(contentEl);
+				let domText: string;
+				let adoptDisconnected = true;
+				if (!contentEl || !host.contains(contentEl)) {
+					const bEl = blockElOf(host, id);
+					if (!bEl) {
+						renderer.renderAll();
+						continue;
+					}
+					const stray = [...bEl.childNodes].filter(
+						(n) => !(n.nodeType === 1 && (n as HTMLElement).hasAttribute('data-edytor-children'))
+					);
+					if (!stray.length) {
+						adoptDisconnected = false;
+						domText = modelText;
+					} else {
+						domText = stray
+							.map((n) => (n.nodeType === 1 ? readDomText(n as HTMLElement) : (n.textContent ?? '')))
+							.join('');
+					}
+				} else {
+					domText = readDomText(contentEl);
+				}
+				// Discard browser-cloned managed mark DOM (duplicate text) instead of adopting it
+				const isClonedDup =
+					domText.length === modelText.length * 2 &&
+					modelText.length > 0 &&
+					domText === modelText + modelText;
 				// Adopt plain browser autocorrect/spellcheck edits cleanly into the model (preserving marks/atoms)
-				if (!editor.readonly && domText !== modelText) {
+				if (adoptDisconnected && !editor.readonly && !isClonedDup && domText !== modelText) {
 					const diff = minimalTextDiff(modelText, domText);
 					if (!diff.ins.includes('\uFFFC')) {
 						const marks = inheritableMarks(
@@ -233,7 +338,17 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 						);
 						editor.transact((tx) => {
 							tx.splice(id, diff.prefix, diff.del, diff.ins || undefined, marks);
-							if (domSelBefore) tx.select(domSelBefore);
+							const selOut =
+								!contentEl || !host.contains(contentEl)
+									? caret(id, diff.prefix + diff.ins.length)
+									: domSelBefore;
+							if (selOut) {
+								tx.select(
+									diff.del > 0 && !diff.ins && selOut.kind === 'range' && isCollapsed(selOut)
+										? caret(selOut.anchor.block, selOut.anchor.offset, marks)
+										: selOut
+								);
+							}
 						}, 'dom-adopt');
 					}
 				}
@@ -291,7 +406,62 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const onInput = (e: Event) => {
 		const p = pendingNativeInsert;
 		pendingNativeInsert = null;
+		const be = pendingBrowserEdit;
+		pendingBrowserEdit = null;
 		const ie = e as InputEvent;
+		if (ie.inputType === 'historyUndo') return void editor.undo();
+		if (ie.inputType === 'historyRedo') return void editor.redo();
+		if (ie.inputType === 'insertFromComposition' && comp) {
+			onCompositionEnd({ target: e.target, data: ie.data ?? '' } as unknown as CompositionEvent);
+			return;
+		}
+		// Repair stale late composition input after compositionend (do not adopt pre-commit preview)
+		if (!comp && ie.inputType === 'insertCompositionText' && Date.now() - lastCompEnd < 100) {
+			const id = elOf(e.target)?.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR);
+			if (id && editor.doc.block(id)) {
+				withSync(() => {
+					renderer.reconcileBlock(id);
+					syncDomSelection();
+				});
+			}
+			return;
+		}
+		if (be && !editor.readonly && editor.doc.block(be.block)) {
+			withSync(() => {
+				if (be.from !== undefined && be.to !== undefined && be.data !== undefined) {
+					const marks = inheritableMarks(editor.doc.marksAt({ block: be.block, offset: be.from + 1 }));
+					editor.transact((tx) => {
+						tx.splice(be.block, be.from!, be.to! - be.from!, be.data || undefined, marks);
+						tx.select(caret(be.block, be.from! + be.data!.length));
+					}, 'dom-adopt');
+				} else {
+					const contentEl = renderer.contentOf(be.block);
+					const modelText = editor.doc.textOf(be.block);
+					const domText = contentEl ? readDomText(contentEl) : modelText;
+					if (domText !== modelText) {
+						const diff = minimalTextDiff(modelText, domText);
+						if (!diff.ins.includes('\uFFFC')) {
+							if (be.separateUndo) editor.backend.stopCapturing();
+							if (be.selBefore) editor.setSelection(be.selBefore, false);
+							const marks = inheritableMarks(
+								editor.doc.marksAt({
+									block: be.block,
+									offset: diff.del > 0 ? diff.prefix + 1 : diff.prefix
+								})
+							);
+							editor.transact((tx) => {
+								tx.splice(be.block, diff.prefix, diff.del, diff.ins || undefined, marks);
+								tx.select(caret(be.block, diff.prefix + diff.ins.length));
+							}, 'dom-adopt');
+							if (be.separateUndo) editor.backend.stopCapturing();
+						}
+					}
+				}
+				renderer.reconcileBlock(be.block);
+				syncDomSelection();
+			});
+			return;
+		}
 		if (!p || p.event.defaultPrevented || ie.inputType !== 'insertText' || ie.data !== p.data) {
 			return;
 		}
@@ -304,16 +474,74 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 
 	const onBeforeInput = (e: InputEvent) => {
 		pendingNativeInsert = null;
+		pendingBrowserEdit = null;
 		if (isExternalTarget(host, e.target)) return;
 		if (editor.readonly) {
 			e.preventDefault();
 			return;
 		}
+		if (comp && e.inputType === 'insertFromComposition') {
+			e.preventDefault();
+			onCompositionEnd({ target: e.target, data: e.data ?? '' } as unknown as CompositionEvent);
+			return;
+		}
+		if (comp && e.inputType === 'insertCompositionText') {
+			if (!comp.seenTarget) {
+				const pts = targetRangeToPoints(host, e);
+				if (pts) {
+					comp.seenTarget = true;
+					comp.block = pts.start.block;
+					comp.off = pts.start.offset;
+					comp.text = editor.doc.textOf(pts.start.block);
+					comp.anchor = editor.backend.anchorAt(pts.start);
+				}
+			}
+			return;
+		}
 		if (comp || e.isComposing || e.inputType === 'insertCompositionText') return;
+		if (!e.cancelable) {
+			const sel = editor.selection;
+			if (sel?.kind === 'range') {
+				const r = orderedRange(editor.doc, sel);
+				if (r && r.start.block === r.end.block) {
+					const expanded = r.start.offset !== r.end.offset;
+					const data = e.data ?? e.dataTransfer?.getData('text/plain') ?? undefined;
+					pendingBrowserEdit = {
+						block: r.start.block,
+						selBefore: sel,
+						...(expanded && e.inputType === 'insertReplacementText' && data !== undefined
+							? { from: r.start.offset, to: r.end.offset, data }
+							: { separateUndo: e.inputType.startsWith('delete') })
+					};
+				}
+			}
+			return;
+		}
 
-		// Prefer browser's exact target range (Safari/Android autocorrect, swipe-delete, dead keys)
-		// unless a block selection is active (in which case Chrome's fallback caret must not clobber it).
-		const tr = editor.selection?.kind === 'blocks' ? null : targetRangeToPoints(host, e);
+		// Reject target ranges whose endpoints lie outside `host`
+		let rawTr: StaticRange | undefined;
+		try {
+			rawTr = e.getTargetRanges?.()[0];
+		} catch {
+			rawTr = undefined;
+		}
+		if (rawTr && (!host.contains(rawTr.startContainer) || !host.contains(rawTr.endContainer))) {
+			e.preventDefault();
+			return;
+		}
+
+		// Prefer browser's exact target range (Safari/Android autocorrect, swipe-delete, dead keys),
+		// except for word/char deletes (which use our own atom-aware stepWord/stepGrapheme) and block selections.
+		const rawPts = editor.selection?.kind === 'blocks' ? null : targetRangeToPoints(host, e);
+		const tr =
+			rawPts &&
+			!(
+				/^deleteWord(?:Back|For)ward$/.test(e.inputType) &&
+				rawPts.start.block === rawPts.end.block &&
+				editor.doc.textOf(rawPts.start.block).slice(rawPts.start.offset, rawPts.end.offset).includes('\uFFFC')
+			)
+				? rawPts
+				: null;
 		const trExpanded =
 			!!tr && (tr.start.block !== tr.end.block || tr.start.offset !== tr.end.offset);
 		adoptDomSel(tr ? rangeSelection(tr.start, tr.end) : null);
@@ -333,6 +561,28 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			run(() => simpleOp(editor));
 		} else if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') {
 			const data = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
+			if (data === '\t' && e.inputType === 'insertText') {
+				const tabHandlers = editor.keymap.get('tab');
+				if (tabHandlers?.length) {
+					for (let i = tabHandlers.length - 1; i >= 0; i--) {
+						if (tabHandlers[i]!(editor, e as unknown as KeyboardEvent) === true) {
+							e.preventDefault();
+							return;
+						}
+					}
+				}
+			}
+			if (
+				e.inputType === 'insertReplacementText' &&
+				e.data !== null &&
+				!trExpanded &&
+				editor.selection?.kind === 'range' &&
+				isCollapsed(editor.selection)
+			) {
+				// Defer collapsed native spellcheck/autocorrect replacement to browser + onInput adoption
+				pendingBrowserEdit = { block: editor.selection.anchor.block, selBefore: editor.selection };
+				return;
+			}
 			if (data) {
 				const sel = editor.selection;
 				const blk =
@@ -347,7 +597,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 						: null;
 				const content =
 					blk && !editor.blocks.get(blk.type)?.decorateRuns ? renderer.contentOf(blk.id) : null;
-				const dom = content ? doc.getSelection() : null;
+				const dom = content ? getSelectionFor(host) : null;
 				if (
 					dom?.isCollapsed &&
 					dom.anchorNode?.nodeType === 3 &&
@@ -362,9 +612,44 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			} else if (e.inputType === 'insertReplacementText' && trExpanded) {
 				run(() => deleteBackward(editor));
 			} else handled = false;
+		} else if (e.inputType === 'insertLink') {
+			const href = e.data ?? '';
+			if (href) run(() => setMark(editor, 'link', href));
+			else e.preventDefault();
+		} else if (e.inputType === 'insertOrderedList' || e.inputType === 'insertUnorderedList') {
+			const target = e.inputType === 'insertOrderedList' ? 'ordered' : 'bullet';
+			const id =
+				editor.selection?.kind === 'range' ? editor.selection.anchor.block : editor.selection?.ids[0];
+			if (id && editor.blocks.has(target)) {
+				run(() =>
+					editor.transact((tx) =>
+						tx.patch(id, {
+							type: tx.doc.block(id)?.type === target ? editor.defaultBlockType : target
+						})
+					)
+				);
+			} else e.preventDefault();
+		} else if (e.inputType === 'insertHorizontalRule') {
+			if (editor.blocks.has('divider')) {
+				run(() => {
+					const sel = editor.selection;
+					const id = sel?.kind === 'range' ? sel.anchor.block : sel?.ids.at(-1);
+					const pos = id ? editor.doc.positionOf(id) : undefined;
+					editor.transact((tx) => {
+						const [hr] = tx.insert(pos?.parent ?? null, pos ? pos.index + 1 : 0, [{ type: 'divider' }]);
+						if (hr) tx.select({ kind: 'blocks', ids: [hr] });
+					});
+				});
+			} else e.preventDefault();
 		} else if (e.inputType === 'insertFromPaste' || e.inputType === 'insertFromDrop') {
 			if (e.dataTransfer) run(() => pasteDataTransfer(editor, e.dataTransfer!));
 			else handled = false;
+		} else if (e.inputType === 'insertTranspose' || e.inputType === 'insertFromYank') {
+			if (e.data) run(() => insertText(editor, e.data!));
+			else {
+				e.preventDefault();
+				handled = false;
+			}
 		} else if (e.inputType.startsWith('delete') && (trExpanded || e.inputType === 'deleteByDrag')) {
 			run(() => {
 				if (trExpanded || (editor.selection?.kind === 'range' && !isCollapsed(editor.selection)))
@@ -373,7 +658,20 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		} else if (/^(?:format|indent|outdent)/.test(e.inputType)) {
 			const m = e.inputType.slice(6).toLowerCase().replace('strikethrough', 'strike');
 			if (m === 'remove') run(() => clearMarks(editor));
-			else if (editor.marks.has(m)) run(() => toggleMark(editor, m));
+			else if (m === 'fontcolor' || m === 'backcolor') {
+				const k =
+					m === 'fontcolor'
+						? editor.marks.has('textColor')
+							? 'textColor'
+							: 'color'
+						: editor.marks.has('highlight')
+							? 'highlight'
+							: editor.marks.has('background')
+								? 'background'
+								: 'backgroundColor';
+				if (editor.marks.has(k)) run(() => setMark(editor, k, e.data || null));
+				else e.preventDefault();
+			} else if (editor.marks.has(m)) run(() => toggleMark(editor, m));
 			else {
 				e.preventDefault();
 				handled = false;
@@ -385,6 +683,13 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const onKeyDown = (e: KeyboardEvent) => {
 		if (isExternalTarget(host, e.target)) return;
 		if (comp || e.isComposing || e.keyCode === 229 || e.key === 'Process') return;
+		if (ignorePostCompEnter) {
+			ignorePostCompEnter = false;
+			if (e.key === 'Enter' && Date.now() - lastCompEnd < 100) {
+				e.preventDefault();
+				return;
+			}
+		}
 		// Sync live browser DOM caret before keymap/editing (native Cmd+Left/Right, Home/End,
 		// or soft-line ArrowUp/Down can move DOM selection before async selectionchange fires),
 		// without clobbering an active block selection.
@@ -407,18 +712,73 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		}
 
 		// Navigation & selection chords (active in both editable and readonly modes)
+		const mac = isMacPlatform();
 		const navHandled =
-			(e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.metaKey && (!e.ctrlKey || !isMac)
+			(e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.metaKey && (!e.ctrlKey || !mac)
 				? stepHorizontal(
 						editor,
 						host,
 						e.key === 'ArrowLeft' ? -1 : 1,
 						e.shiftKey,
-						e.altKey || (!isMac && e.ctrlKey)
+						e.altKey || (!mac && e.ctrlKey)
 					)
 				: (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.metaKey && !e.ctrlKey && !e.altKey
 					? stepVertical(editor, e.key === 'ArrowUp' ? -1 : 1, e.shiftKey, host)
-					: false;
+					: (e.key === 'Home' || e.key === 'End' || e.key === 'PageUp' || e.key === 'PageDown') &&
+						  !e.metaKey &&
+						  !e.ctrlKey &&
+						  !e.altKey
+						? stepEdge(editor, e.key, e.shiftKey)
+						: mac && e.ctrlKey && !e.metaKey && !e.altKey
+							? chord === 'ctrl+a' || chord === 'ctrl+e'
+								? (() => {
+										const s = editor.selection;
+										if (s?.kind !== 'range') return false;
+										editor.setSelection(
+											caret(s.anchor.block, chord === 'ctrl+a' ? 0 : editor.doc.lengthOf(s.anchor.block))
+										);
+										return true;
+									})()
+									: chord === 'ctrl+b'
+										? editor.selection?.kind === 'range' &&
+											isCollapsed(editor.selection) &&
+											stepHorizontal(editor, host, -1, false)
+										: chord === 'ctrl+f'
+											? editor.selection?.kind === 'range' &&
+												isCollapsed(editor.selection) &&
+												stepHorizontal(editor, host, 1, false)
+											: chord === 'ctrl+d'
+												? !editor.readonly && deleteForward(editor)
+												: chord === 'ctrl+h'
+													? !editor.readonly && deleteBackward(editor)
+													: chord === 'ctrl+k'
+														? !editor.readonly &&
+															(() => {
+																const s = editor.selection;
+																if (s?.kind !== 'range' || !isCollapsed(s)) return false;
+																const len = editor.doc.lengthOf(s.anchor.block);
+																if (s.anchor.offset < len) {
+																	editor.transact((tx) => {
+																		tx.splice(s.anchor.block, s.anchor.offset, len - s.anchor.offset);
+																		tx.select(caret(s.anchor.block, s.anchor.offset));
+																	});
+																	return true;
+																}
+																return deleteForward(editor);
+															})()
+														: chord === 'ctrl+o'
+															? !editor.readonly &&
+																(() => {
+																	const s = editor.selection;
+																	if (s?.kind !== 'range' || !isCollapsed(s)) return false;
+																	editor.transact((tx) => {
+																		tx.splice(s.anchor.block, s.anchor.offset, 0, '\n');
+																		tx.select(caret(s.anchor.block, s.anchor.offset));
+																	});
+																	return true;
+																})()
+															: false
+							: false;
 		if (navHandled) {
 			e.preventDefault();
 			scrollCaretIntoView(host);
@@ -431,7 +791,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			e.preventDefault();
 			return;
 		}
-		if (chord === 'mod+z' || chord === 'mod+shift+z' || chord === 'mod+y') {
+		if (chord === 'mod+z' || chord === 'mod+shift+z' || (!mac && chord === 'mod+y')) {
 			e.preventDefault();
 			if (chord === 'mod+z') editor.undo();
 			else editor.redo();
@@ -441,13 +801,17 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (editor.readonly) return;
 		const fallbackOp =
 			FALLBACK_KEY_OPS[chord] ??
-			(editor.selection?.kind === 'blocks' &&
-			e.key.length === 1 &&
-			!e.metaKey &&
-			!e.ctrlKey &&
-			!e.altKey
-				? (ed: Editor) => insertText(ed, e.key)
-				: undefined);
+			(editor.selection?.kind === 'blocks' && (e.key === 'Backspace' || e.key === 'Delete')
+				? e.key === 'Backspace'
+					? deleteBackward
+					: deleteForward
+				: editor.selection?.kind === 'blocks' &&
+					  e.key.length === 1 &&
+					  !e.metaKey &&
+					  !e.ctrlKey &&
+					  !e.altKey
+					? (ed: Editor) => insertText(ed, e.key)
+					: undefined);
 		if (fallbackOp) {
 			e.preventDefault();
 			fallbackOp(editor);
@@ -460,8 +824,24 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (editor.doc.order().length === 0) materializeIfEmpty();
 		else adoptDomSel();
 		const sel = editor.selection;
-		const marks = sel?.kind === 'range' ? sel.marks : undefined;
-		if (sel?.kind === 'blocks' || (sel?.kind === 'range' && !isCollapsed(sel))) {
+		let marks = sel?.kind === 'range' ? sel.marks : undefined;
+		if (sel?.kind === 'blocks' && sel.ids.length) {
+			editor.transact((tx) => {
+				const firstPos = tx.doc.positionOf(sel.ids[0]!);
+				tx.remove(sel.ids, false);
+				const [id] = tx.insert(firstPos?.parent ?? null, firstPos?.index ?? 0, [
+					{ type: editor.defaultBlockType }
+				]);
+				if (id) tx.select(caret(id, 0));
+			});
+			marks = {};
+		} else if (sel?.kind === 'range' && !isCollapsed(sel)) {
+			const r0 = orderedRange(editor.doc, sel);
+			if (r0) {
+				const sm = JSON.stringify(editor.doc.marksAt({ block: r0.start.block, offset: r0.start.offset + 1 }));
+				const em = JSON.stringify(editor.doc.marksAt(r0.end));
+				if (sm !== em) marks = {};
+			}
 			deleteBackward(editor);
 			materializeIfEmpty();
 		}
@@ -530,6 +910,9 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		} else {
 			editor.setSelection(caret(targetBlock, startOffset, c.marks), false);
 		}
+		lastCompEnd = Date.now();
+		lastCompCaret = editor.selection?.kind === 'range' ? editor.selection.focus : null;
+		ignorePostCompEnter = true;
 		syncDomSelection();
 	};
 
@@ -616,10 +999,61 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		['dragstart', onDragStart as EventListener],
 		['dragover', onDragOver as EventListener],
 		['drop', onDrop as EventListener],
-		['focus', () => editor.selection?.kind === 'blocks' && syncDomSelection()]
+		[
+			'pointerdown',
+			() => {
+				pointerFocusing = true;
+			}
+		],
+		[
+			'focus',
+			() => {
+				const fromPointer = pointerFocusing;
+				pointerFocusing = false;
+				if (!editor.selection) return;
+				const domSel = getSelectionFor(host);
+				const domPt = readDomSelection(host);
+				const firstId = editor.doc.order()[0];
+				const atFocusZero =
+					!domPt ||
+					(domPt.kind === 'range' &&
+						isCollapsed(domPt) &&
+						domPt.anchor.block === firstId &&
+						domPt.anchor.offset === 0);
+				if (
+					(!fromPointer && atFocusZero) ||
+					editor.selection.kind === 'blocks' ||
+					!domSel?.anchorNode ||
+					!host.contains(domSel.anchorNode) ||
+					(!isCollapsed(editor.selection) && domSel.isCollapsed)
+				) {
+					syncDomSelection();
+				}
+			}
+		],
+		[
+			'blur',
+			(e: Event) => {
+				pointerFocusing = false;
+				if (comp) {
+					const b = comp.block;
+					endComp();
+					if (b) withSync(() => renderer.reconcileBlock(b));
+				}
+				const rel = (e as FocusEvent).relatedTarget;
+				if (rel instanceof Node && !host.contains(rel)) {
+					const domSel = getSelectionFor(host);
+					if (domSel?.anchorNode && host.contains(domSel.anchorNode)) domSel.removeAllRanges();
+				}
+			}
+		]
 	];
+	const onDocKeyDown = (e: KeyboardEvent) => {
+		if (e.target === doc && hasHostFocus()) onKeyDown(e);
+	};
 	const docEvents: [string, EventListener][] = [
 		['selectionchange', onSelectionChange],
+		['keydown', onDocKeyDown as EventListener],
 		['dragend', () => (textDrag = null)]
 	];
 	const bind = (add: boolean) => {
@@ -641,6 +1075,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			syncDomSelection();
 		},
 		destroy() {
+			txHooks?.delete(adoptPendingRace);
 			mo.disconnect();
 			for (const off of [offChange, offInvalidate, offSel, offAny, offPointer]) off();
 			bind(false);

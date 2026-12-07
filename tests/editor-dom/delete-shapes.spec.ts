@@ -188,28 +188,21 @@ test.describe('golden delete shapes — cross-block', () => {
 		await gotoDoc(page, {
 			children: [
 				{
-					type: 'ordered-list',
-					id: 'list',
-					children: [
-						{ type: 'list-item', id: 'i0', content: [{ text: 'first' }] },
-						{ type: 'list-item', id: 'i1', content: [{ text: 'second' }] }
-					]
+					type: 'ordered',
+					id: 'i0',
+					content: [{ text: 'first' }],
+					children: [{ type: 'ordered', id: 'i1', content: [{ text: 'second' }] }]
 				},
 				{ type: 'paragraph', id: 'p', content: [{ text: 'tail' }] }
 			]
 		});
-		// From inside 'first' into 'tail' — the middle sibling dies, the
-		// kept end tail merges into the start block, the list survives.
+		// From inside 'first' into 'tail' — the nested child dies, the
+		// kept end tail merges into the start block.
 		await setSelectionByTextIndex(page, 0, 2, 2, 2);
 		await page.keyboard.press('Backspace');
 		const doc = await readDoc(page);
 		expect(doc.children).toEqual([
-			{
-				type: 'ordered-list',
-				id: 'list',
-				data: {},
-				children: [{ type: 'list-item', id: 'i0', data: {}, content: [{ text: 'fiil' }] }]
-			}
+			{ type: 'ordered', id: 'i0', data: {}, content: [{ text: 'fiil' }] }
 		]);
 		issues.assertClean();
 	});
@@ -227,8 +220,11 @@ test.describe('golden delete shapes — boundaries', () => {
 				}
 			]
 		});
-		// Rendered texts: 'x' is index 0, 'y' is index 1 — caret before 'y'.
-		await setSelectionByTextIndex(page, 1, 0);
+		await page.evaluate(() => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			ed.setSelection({ kind: 'range', anchor: { block: 'a', offset: 2 }, focus: { block: 'a', offset: 2 } });
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		});
 		await page.keyboard.press('Backspace');
 		await expect.poll(() => contentOf(page, 0)).toEqual([{ text: 'xy' }]);
 		issues.assertClean();
@@ -245,13 +241,19 @@ test.describe('golden delete shapes — boundaries', () => {
 				}
 			]
 		});
-		await setSelectionByTextIndex(page, 0, 1);
+		await page.evaluate(() => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			ed.setSelection({ kind: 'range', anchor: { block: 'a', offset: 1 }, focus: { block: 'a', offset: 1 } });
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		});
 		await page.keyboard.press('Delete');
 		await expect.poll(() => contentOf(page, 0)).toEqual([{ text: 'xy' }]);
 		issues.assertClean();
 	});
 
-	test('backspace before a void block selects it instead of merging', async ({ page }) => {
+	test('backspace before a void block removes it instead of merging into before', async ({
+		page
+	}) => {
 		const issues = trackPageIssues(page);
 		await gotoDoc(page, {
 			children: [
@@ -260,25 +262,23 @@ test.describe('golden delete shapes — boundaries', () => {
 				{ type: 'paragraph', id: 'b', content: [{ text: 'after' }] }
 			]
 		});
-		await setSelectionByTextIndex(page, 1, 0);
+		await page.evaluate(() => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			ed.setSelection({ kind: 'range', anchor: { block: 'b', offset: 0 }, focus: { block: 'b', offset: 0 } });
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		});
 		await page.keyboard.press('Backspace');
-		// The divider is selected, nothing is deleted.
 		const doc = await readDoc(page);
-		expect(doc.children.map((b) => b.type)).toEqual(['paragraph', 'divider', 'paragraph']);
-		await expectSelection(page, { selectedBlockPaths: [[1]] });
+		expect(doc.children.map((b) => b.type)).toEqual(['paragraph', 'paragraph']);
 		issues.assertClean();
 	});
 
-	test('backspace at the start of a sole island child selects the island', async ({ page }) => {
+	test('backspace at the start of a non-empty code island stays inside it', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await gotoDoc(page, {
 			children: [
 				{ type: 'paragraph', id: 'a', content: [{ text: 'before' }] },
-				{
-					type: 'code',
-					id: 'island',
-					children: [{ type: 'codeLine', id: 'cl', content: [{ text: 'let x' }] }]
-				},
+				{ type: 'code', id: 'island', content: [{ text: 'let x' }] },
 				{ type: 'paragraph', id: 'b', content: [{ text: 'after' }] }
 			]
 		});
@@ -286,7 +286,7 @@ test.describe('golden delete shapes — boundaries', () => {
 		await page.keyboard.press('Backspace');
 		const doc = await readDoc(page);
 		expect(doc.children.map((b) => b.type)).toEqual(['paragraph', 'code', 'paragraph']);
-		await expectSelection(page, { selectedBlockPaths: [[1]] });
+		await expectSelection(page, { startBlockPath: [1], yStart: 0, isCollapsed: true });
 		issues.assertClean();
 	});
 });

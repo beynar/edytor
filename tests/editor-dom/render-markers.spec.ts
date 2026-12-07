@@ -53,7 +53,7 @@ test.describe('render markers (render.markers)', () => {
 
 	test('the demo page: at most its ceiling of markers per block', async ({ page }) => {
 		await page.goto('/');
-		await expect(page.locator('[data-edytor-block="page-code-line"]')).toBeVisible();
+		await expect(page.locator('[data-edytor-block="page-code"]')).toBeVisible();
 		const markers = await markersOf(page, '[data-edytor]');
 		report('demo', markers);
 		expect(markers.comments / markers.blocks).toBeLessThanOrEqual(CEILING.demo.comments);

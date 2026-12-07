@@ -172,6 +172,19 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const contentEl = bv.contentEl;
 
 		// Empty block needs a single <br> so the browser places a visible caret inside
+		const syncDir = () => {
+			const txt = runs.map((r) => ('atom' in r ? '' : r.text)).join('');
+			const rtl = /[\u0591-\u07FF\u200F\uFB1D-\uFDFD\uFE70-\uFEFC]/.exec(txt);
+			const ltr = /[A-Za-z\u00C0-\u02B8\u0300-\u0590\u0800-\u1FFF\u2C00-\uFB1C]/.exec(txt);
+			if (rtl && (!ltr || rtl.index < ltr.index)) bv.el.setAttribute('dir', 'rtl');
+			else if (
+				ltr &&
+				(!rtl || ltr.index < rtl.index) &&
+				doc.defaultView?.getComputedStyle?.(host)?.direction === 'rtl'
+			) {
+				bv.el.setAttribute('dir', 'ltr');
+			} else bv.el.removeAttribute('dir');
+		};
 		if (!runs.length) {
 			for (const s of bv.runSlots) disposeRunSlot(s);
 			bv.runSlots = [];
@@ -179,6 +192,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			if (contentEl.childNodes.length !== 1 || contentEl.firstChild?.nodeName !== 'BR') {
 				contentEl.replaceChildren(doc.createElement('br'));
 			}
+			bv.el.removeAttribute('dir');
 			return;
 		}
 
@@ -209,6 +223,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 				bv.runSlots[i] = repairSlot(bv.runSlots[i]!, runs[i]!, block.id);
 			}
 			syncTrailingBr();
+			syncDir();
 			return;
 		}
 
@@ -231,6 +246,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		bv.runSlots = nextSlots;
 		bv.hasAtoms = nextSlots.some((s) => s.key.startsWith('a:'));
 		syncTrailingBr();
+		syncDir();
 	};
 
 	const makeChildrenEl = () => mk('div', { 'data-edytor-children': '' });
@@ -407,7 +423,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 	const setBlockSelected = (id: BlockId, on: boolean) => {
 		const el = views.get(id)?.el;
 		const v = on ? 'true' : null;
-		if (el) applyAttrs(el, { 'data-edytor-selected': v, 'aria-selected': v });
+		if (el) applyAttrs(el, { 'data-edytor-selected': v });
 	};
 
 	const clearAtomSelection = (id: BlockId) => {
@@ -526,6 +542,12 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			buildBlockView(block);
 			sync.add(block.parent).add(id);
 		} else {
+			if (shouldRenderContent(def) && !existing.el.contains(existing.contentEl)) {
+				for (const n of [...existing.el.childNodes]) {
+					if (n !== existing.childrenEl) n.remove();
+				}
+				existing.el.insertBefore(existing.contentEl, existing.childrenEl);
+			}
 			if (def?.blockAttrs) applyAttrs(existing.el, def.blockAttrs(block));
 			if (def?.attrs) applyAttrs(existing.contentEl, def.attrs(block));
 			existing.island?.update?.(block);

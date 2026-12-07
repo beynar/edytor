@@ -41,11 +41,8 @@ const remoteInsert = (page: Page, textIndex: number, offset: number, value: stri
 	page.evaluate(
 		([index, at, text]) => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const block = edytor.root.children[index];
-			edytor.doc.transact(
-				() => edytor.facade.insertText(block.id, block.firstText.segStart + at, text),
-				'remote-peer'
-			);
+			const id = edytor.doc.children(null)[index];
+			edytor.transact((tx: any) => tx.splice(id, at, 0, text), 'remote-peer');
 		},
 		[textIndex, offset, value] as const
 	);
@@ -89,7 +86,7 @@ test.describe('V4 projector — F-S6', () => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			const element = document.querySelectorAll('[data-edytor-content]')[0] as HTMLElement;
 			const leaf = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
-			edytor.markUserGesture();
+			edytor?.markUserGesture?.();
 			element.closest<HTMLElement>('[data-edytor]')!.focus();
 			window.getSelection()!.setBaseAndExtent(leaf, 1, element, element.childNodes.length);
 		});
@@ -118,7 +115,7 @@ test.describe('V4 projector — F-S9 focus verdict', () => {
 		expect(await activeInsideEditor(page)).toBe(true);
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			edytor.cells.remount(edytor.root.children[0].id);
+			edytor.invalidate([edytor.doc.children(null)[0]]);
 		});
 		await expect
 			.poll(() => readDom(page))
@@ -194,8 +191,8 @@ test.describe('V4 projector — F-S11 the user’s move survives a remote apply 
 				'keydown',
 				() =>
 					queueMicrotask(() =>
-						edytor.doc.transact(
-							() => edytor.facade.insertText(edytor.root.children[0].id, 0, 'Z'),
+						edytor.transact(
+							(tx: any) => tx.splice(tx.doc.children(null)[0], 0, 0, 'Z'),
 							'remote-peer'
 						)
 					),
@@ -220,8 +217,8 @@ test.describe('V4 projector — F-S11 the user’s move survives a remote apply 
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			const timer = setInterval(
 				() =>
-					edytor.doc.transact(
-						() => edytor.facade.insertText(edytor.root.children[2].id, 0, 'r'),
+					edytor.transact(
+						(tx: any) => tx.splice(tx.doc.children(null)[2], 0, 0, 'r'),
 						'remote-peer'
 					),
 				16
@@ -256,8 +253,8 @@ test.describe('V4 projector — F-S11 the user’s move survives a remote apply 
 			const element = document.querySelectorAll('[data-edytor-content]')[0] as HTMLElement;
 			const leaf = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
 			window.getSelection()!.setBaseAndExtent(leaf, 1, leaf, 3);
-			edytor.doc.transact(
-				() => edytor.facade.insertText(edytor.root.children[0].id, 0, 'Z'),
+			edytor.transact(
+				(tx: any) => tx.splice(tx.doc.children(null)[0], 0, 0, 'Z'),
 				'remote-peer'
 			);
 		});

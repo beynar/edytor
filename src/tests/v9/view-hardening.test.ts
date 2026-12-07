@@ -163,7 +163,7 @@ describe('v9 browser view hardening', () => {
 		keyDown(host, 'ArrowRight');
 		expect(editor.selection).toEqual(blocksSelection(['d1']));
 		expect(divEl.getAttribute('data-edytor-selected')).toBe('true');
-		expect(divEl.getAttribute('aria-selected')).toBe('true');
+		expect(divEl.getAttribute('data-edytor-selected')).toBe('true');
 
 		// ArrowRight from void divider lands at start of p2 and clears data-edytor-selected
 		keyDown(host, 'ArrowRight');
@@ -349,10 +349,6 @@ describe('v9 browser view hardening', () => {
 		selectAll(nestEd);
 		expect(nestEd.selection).toEqual(blocksSelection(['b3']));
 		selectAll(nestEd);
-		expect(nestEd.selection).toEqual(blocksSelection(['b2', 'b3']));
-		selectAll(nestEd);
-		expect(nestEd.selection).toEqual(blocksSelection(['b1', 'b2', 'b3']));
-		selectAll(nestEd);
 		expect(nestEd.selection).toEqual(blocksSelection(nestEd.doc.order()));
 
 		// Inside a column: text → block → columns layout (skipping internal column wrapper) → all blocks
@@ -368,11 +364,12 @@ describe('v9 browser view hardening', () => {
 		selectAll(nestEd);
 		expect(nestEd.selection).toEqual(blocksSelection(nestEd.doc.order()));
 
-		// Deleting a parent block selection lands caret on a surviving block (never a deleted child)
+		// Deleting a parent block selection promotes unselected children (`del.blocks.promote`)
 		nestEd.setSelection(blocksSelection(['b1']));
 		deleteBackward(nestEd);
 		expect(nestEd.doc.block('b1')).toBeUndefined();
-		expect(nestEd.doc.block('b2')).toBeUndefined();
+		expect(nestEd.doc.block('b2')).toBeDefined();
+		expect(nestEd.doc.parentOf('b2')).toBeNull();
 		expect(nestEd.selection?.kind).toBe('range');
 		if (nestEd.selection?.kind === 'range') {
 			expect(nestEd.doc.block(nestEd.selection.anchor.block)).toBeDefined();

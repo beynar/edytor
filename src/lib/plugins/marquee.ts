@@ -47,6 +47,7 @@ export const attachMarquee = (
 
 	let armed = false;
 	let active = false;
+	let cancelled = false;
 	let startPageX = 0;
 	let startPageY = 0;
 	let lastClientX = 0;
@@ -130,6 +131,7 @@ export const attachMarquee = (
 		if (isBlockTextTarget(host, e.target)) return;
 		armed = true;
 		active = false;
+		cancelled = false;
 		prevSelection = editor.selection;
 		shiftBaseIds =
 			e.shiftKey && editor.selection?.kind === 'blocks' ? [...editor.selection.ids] : [];
@@ -140,11 +142,15 @@ export const attachMarquee = (
 	};
 
 	const onDocPointerDown = (e: MouseEvent) => {
-		if (destroyed || e.button !== 0 || e.shiftKey) return;
+		if (destroyed || e.button !== 0) return;
 		if (editor.selection?.kind !== 'blocks') return;
 		const target = e.target;
 		if (!(target instanceof Node)) return;
 		if (host.contains(target)) return;
+		if (e.shiftKey) {
+			if (surface === host || !surface.contains(target)) e.preventDefault();
+			return;
+		}
 		const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
 		if (
 			el?.closest(
@@ -159,6 +165,10 @@ export const attachMarquee = (
 	};
 
 	const onPointerMove = (e: MouseEvent) => {
+		if (cancelled) {
+			e.preventDefault();
+			return;
+		}
 		if (!armed || destroyed) return;
 		if (!active) {
 			const dx = e.clientX + scrollX() - startPageX;
@@ -182,6 +192,8 @@ export const attachMarquee = (
 			active = false;
 			removeBox();
 			if (cancel) {
+				cancelled = true;
+				suppressClick = true;
 				editor.setSelection(prevSelection);
 			} else {
 				if (editor.selection?.kind === 'blocks' && editor.selection.ids.length > 0) {
@@ -196,7 +208,19 @@ export const attachMarquee = (
 		shiftBaseIds = [];
 	};
 
-	const onPointerUp = () => finish(false);
+	const onPointerUp = (e: MouseEvent) => {
+		if (cancelled) {
+			cancelled = false;
+			e.preventDefault();
+			editor.setSelection(prevSelection);
+			queueMicrotask(() => {
+				suppressClick = false;
+				editor.setSelection(prevSelection);
+			});
+			return;
+		}
+		finish(false);
+	};
 	const onPointerCancel = () => finish(true);
 
 	const onClickCapture = (e: MouseEvent) => {
@@ -209,6 +233,7 @@ export const attachMarquee = (
 	const onKeyDown = (e: KeyboardEvent) => {
 		if (active && e.key === 'Escape') {
 			e.preventDefault();
+			e.stopPropagation();
 			finish(true);
 		}
 	};
@@ -219,7 +244,7 @@ export const attachMarquee = (
 	doc.addEventListener('pointerup', onPointerUp);
 	doc.addEventListener('pointercancel', onPointerCancel);
 	doc.addEventListener('click', onClickCapture, true);
-	doc.addEventListener('keydown', onKeyDown);
+	doc.addEventListener('keydown', onKeyDown, true);
 
 	return {
 		destroy() {
@@ -235,7 +260,7 @@ export const attachMarquee = (
 			doc.removeEventListener('pointerup', onPointerUp);
 			doc.removeEventListener('pointercancel', onPointerCancel);
 			doc.removeEventListener('click', onClickCapture, true);
-			doc.removeEventListener('keydown', onKeyDown);
+			doc.removeEventListener('keydown', onKeyDown, true);
 			overlay.destroy();
 		}
 	};

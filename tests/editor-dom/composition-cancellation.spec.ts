@@ -154,13 +154,13 @@ test.describe('browser composition cancellation behavior', () => {
 				}>(page, 'value');
 				return value.children.map((child) => child.content?.[0]?.text ?? '');
 			})
-			.toEqual(['に', '', 'note', 'tail']);
+			.toEqual(['に', 'note', 'tail']);
 
 		await expectSelection(page, {
-			startBlockPath: [1],
-			endBlockPath: [1],
-			yStart: 0,
-			yEnd: 0,
+			startBlockPath: [0],
+			endBlockPath: [0],
+			yStart: 1,
+			yEnd: 1,
 			isCollapsed: true
 		});
 
@@ -320,8 +320,8 @@ test.describe('browser composition cancellation behavior', () => {
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
-			yStart: 1,
-			yEnd: 1,
+			yStart: 0,
+			yEnd: 0,
 			isCollapsed: true
 		});
 
@@ -364,7 +364,7 @@ test.describe('browser composition cancellation behavior', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
+		await setSelectionByTextIndex(page, 0, 0);
 		await page.keyboard.type('a');
 
 		await expect

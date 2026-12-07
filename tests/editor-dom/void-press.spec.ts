@@ -23,7 +23,7 @@ const open = async (page: Page) => {
 	await waitForEditorReady(page, { requireRuntime: true });
 };
 const value = (page: Page) =>
-	page.evaluate(() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection.value);
+	page.evaluate(() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection);
 const center = async (page: Page, selector: string) => {
 	const target = page.locator(selector).first();
 	await target.scrollIntoViewIfNeeded();
@@ -33,8 +33,8 @@ const center = async (page: Page, selector: string) => {
 
 test.describe('a press on a void block (sel.press.void)', () => {
 	for (const [name, id, selector, url] of [
-		['a bookmark card', 'bm', '[data-edytor-bookmark] a', 'https://example.com/'],
-		['a file row', 'f', '[data-edytor-file] a', 'https://example.com/report.pdf']
+		['a bookmark card', 'bm', '[data-edytor-type="bookmark"] a', 'https://example.com/'],
+		['a file row', 'f', '[data-edytor-type="file"] a', 'https://example.com/report.pdf']
 	] as const) {
 		test(`a plain click on ${name} opens its link and selects nothing`, async ({
 			page,

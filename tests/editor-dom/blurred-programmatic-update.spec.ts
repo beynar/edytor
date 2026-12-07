@@ -45,11 +45,10 @@ test.describe('blurred editor programmatic update behavior', () => {
 		});
 
 		await page.evaluate(() => {
-			const button = document.createElement('button');
-			button.dataset.testid = 'outside-focus-target';
-			button.textContent = 'outside';
-			document.body.append(button);
-			button.focus();
+			const input = document.createElement('input');
+			input.dataset.testid = 'outside-focus-target';
+			document.body.append(input);
+			input.focus();
 		});
 
 		await expect(page.getByTestId('outside-focus-target')).toBeFocused();
@@ -62,14 +61,15 @@ test.describe('blurred editor programmatic update behavior', () => {
 
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const text = edytor?.root?.children?.[0]?.firstText;
-			if (!edytor || !text) {
-				throw new Error('Missing Edytor runtime or first text');
+			const id = edytor?.doc?.children(null)?.[0];
+			if (!edytor || !id) {
+				throw new Error('Missing Edytor runtime or first block');
 			}
 
-			edytor.doc.transact(() => {
-				edytor.facade.insertText(text.parent.id, text.segStart + text.length, '!');
-			}, 'remote-programmatic-update');
+			edytor.transact(
+				(tx: any) => tx.splice(id, tx.doc.lengthOf(id), 0, '!'),
+				'remote-programmatic-update'
+			);
 		});
 
 		await expect
@@ -104,16 +104,15 @@ test.describe('blurred editor programmatic update behavior', () => {
 				}
 			});
 
-		await page.evaluate(async () => {
+		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const text = edytor?.selection?.textRange()?.startText;
-			const offset = edytor?.selection?.textRange()?.yStart;
-			if (!edytor || !text || typeof offset !== 'number') {
+			const sel = edytor?.selection;
+			if (!edytor || sel?.kind !== 'range') {
 				throw new Error('Missing cached editor selection');
 			}
 
-			edytor.node.focus();
-			await edytor.selection.selectText(text, offset);
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+			edytor.setSelection({ kind: 'range', anchor: { ...sel.anchor }, focus: { ...sel.focus } });
 		});
 		await page.keyboard.type('X');
 

@@ -247,6 +247,7 @@
 		{@const hint = !flyout ? HINTS[item.id] : undefined}
 		<button
 			type="button"
+			id={flyout ? `edytor-bm-sub-${realIndex}` : `edytor-bm-${realIndex}`}
 			role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
 			aria-checked={item.checked}
 			class={isBgColorItem(item)
@@ -305,6 +306,13 @@
 					class="h-7 px-2"
 					placeholder={labels.search}
 					aria-label={labels.searchLabel}
+					aria-activedescendant={ctrlState.submenu && !hasQuery
+						? ctrlState.submenuItems.length
+							? `edytor-bm-sub-${ctrlState.submenuIndex}`
+							: undefined
+						: filteredItems.length
+							? `edytor-bm-${hasQuery ? filteredIndex : ctrlState.selectedIndex}`
+							: undefined}
 					bind:value={query}
 				/>
 			</div>

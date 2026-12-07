@@ -53,7 +53,9 @@
 	let ctrlState = $state<ToolbarState>(untrack(() => controller.state));
 	let panel = $state<Panel>(null);
 	let linkUrl = $state('');
+	let barEl = $state<HTMLElement | null>(null);
 	const uid = $props.id();
+	const barId = `${uid}-toolbar`;
 	const linkFieldId = `${uid}-link`;
 
 	$effect(() => {
@@ -63,6 +65,48 @@
 			if (!next.visible) panel = null;
 		});
 	});
+
+	$effect(() => {
+		if (!host) return;
+		if (!ctrlState.visible) {
+			if (host.getAttribute('aria-controls') === barId) host.removeAttribute('aria-controls');
+			if (host.getAttribute('aria-keyshortcuts') === 'Alt+F10') host.removeAttribute('aria-keyshortcuts');
+			return;
+		}
+		host.setAttribute('aria-controls', barId);
+		host.setAttribute('aria-keyshortcuts', 'Alt+F10');
+		const onHostKey = (e: KeyboardEvent) => {
+			if (e.altKey && e.key === 'F10' && barEl) {
+				e.preventDefault();
+				barEl.querySelector<HTMLElement>('button')?.focus();
+			}
+		};
+		host.addEventListener('keydown', onHostKey);
+		return () => {
+			host.removeEventListener('keydown', onHostKey);
+			if (host.getAttribute('aria-controls') === barId) host.removeAttribute('aria-controls');
+			if (host.getAttribute('aria-keyshortcuts') === 'Alt+F10') host.removeAttribute('aria-keyshortcuts');
+		};
+	});
+
+	const onBarKeyDown = (e: KeyboardEvent) => {
+		if (e.key === 'Escape') {
+			e.preventDefault();
+			panel = null;
+			host?.focus({ preventScroll: true });
+			return;
+		}
+		if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+			const btns = [...(barEl?.querySelectorAll<HTMLElement>(':scope > button') ?? [])];
+			const i = btns.indexOf(document.activeElement as HTMLElement);
+			if (i >= 0 && btns.length) {
+				e.preventDefault();
+				btns[(i + (e.key === 'ArrowRight' ? 1 : -1) + btns.length) % btns.length]?.focus();
+				return;
+			}
+		}
+		controller.handleKeyDown(e);
+	};
 
 	const labels = $derived(words.toolbar);
 
@@ -174,12 +218,14 @@
 		{@attach float(() => resolvedAnchor, { placement: 'top' })}
 	>
 		<div
+			bind:this={barEl}
+			id={barId}
 			class="selection-toolbar"
 			data-testid="selection-toolbar"
 			role="toolbar"
 			aria-label={labels.bar}
 			tabindex="-1"
-			onkeydown={(e) => controller.handleKeyDown(e)}
+			onkeydown={onBarKeyDown}
 		>
 			{#if canTurnInto}
 				<Button

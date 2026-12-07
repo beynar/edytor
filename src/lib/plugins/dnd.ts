@@ -368,6 +368,10 @@ export const computeDropTarget = (
 			!draggingIds.some((id) => hasLayoutInSubtree(editor, id));
 		const inVertBand = clientY >= rowRect.top - 4 && clientY <= rowRect.top + rowRect.height + 4;
 		const rightZone = Math.max(28, rowRect.width * 0.12);
+		const leftAnchor = Math.min(
+			rowRect.left,
+			((blockEl.closest('[data-edytor-column]') as HTMLElement | null) ?? host).getBoundingClientRect().left
+		);
 		if (
 			canBeside &&
 			inVertBand &&
@@ -378,8 +382,8 @@ export const computeDropTarget = (
 		} else if (
 			canBeside &&
 			inVertBand &&
-			clientX < rowRect.left - 44 &&
-			clientX >= rowRect.left - 140
+			clientX < leftAnchor - 44 &&
+			clientX >= leftAnchor - 140
 		) {
 			placement = 'left';
 		} else if (ratio < 0.5) {
@@ -629,21 +633,23 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		return draggingIds;
 	};
 
-	const resolveDragStartId = (target: EventTarget | null): BlockId | null => {
+	const resolveDragStartId = (target: EventTarget | null, handleOnly = false): BlockId | null => {
 		if (!(target instanceof Node)) return null;
 		const el = target.nodeType === 1 ? (target as HTMLElement) : target.parentElement;
 		if (!el) return null;
 		const handle = el.closest('[data-edytor-drag-handle]') as HTMLElement | null;
 		if (handle) {
-			const explicit = handle.getAttribute('data-edytor-drag-handle');
-			if (explicit) return explicit;
-			return handle.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR) ?? null;
+			return (
+				handle.getAttribute('data-edytor-drag-handle') ||
+				handle.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR) ||
+				null
+			);
 		}
+		if (handleOnly) return null;
 		const blockEl = el.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
-		if (blockEl && (blockEl.draggable || blockEl.getAttribute('draggable') === 'true')) {
-			return blockEl.getAttribute(BLOCK_ATTR);
-		}
-		return null;
+		return blockEl && (blockEl.draggable || blockEl.getAttribute('draggable') === 'true')
+			? blockEl.getAttribute(BLOCK_ATTR)
+			: null;
 	};
 
 	const instanceId = `dnd_${Math.random().toString(36).slice(2)}`;
@@ -736,27 +742,19 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		if (!win) return;
 		const scroller = findScrollParent();
 		const zone = 56;
-		let delta = 0;
-		if (scroller) {
-			const sr = scroller.getBoundingClientRect();
-			if (autoScrollY < sr.top + zone) {
-				delta = -Math.ceil(((sr.top + zone - autoScrollY) / zone) * 14);
-			} else if (autoScrollY > sr.bottom - zone) {
-				delta = Math.ceil(((autoScrollY - (sr.bottom - zone)) / zone) * 14);
-			}
-			if (delta) scroller.scrollTop += delta;
-		} else {
-			const vh = win.innerHeight || 0;
-			if (autoScrollY < zone) {
-				delta = -Math.ceil(((zone - autoScrollY) / zone) * 14);
-			} else if (vh > 0 && autoScrollY > vh - zone) {
-				delta = Math.ceil(((autoScrollY - (vh - zone)) / zone) * 14);
-			}
-			if (delta) win.scrollBy?.(0, delta);
-		}
-		if (delta) {
-			autoScrollRaf = win.requestAnimationFrame?.(tickAutoScroll) ?? null;
-		}
+		const sr = scroller?.getBoundingClientRect();
+		const top = sr?.top ?? 0;
+		const bottom = sr?.bottom ?? (win.innerHeight || 0);
+		const delta =
+			autoScrollY < top + zone
+				? -Math.ceil(((top + zone - autoScrollY) / zone) * 14)
+				: bottom > 0 && autoScrollY > bottom - zone
+					? Math.ceil(((autoScrollY - (bottom - zone)) / zone) * 14)
+					: 0;
+		if (!delta) return;
+		if (scroller) scroller.scrollTop += delta;
+		else win.scrollBy?.(0, delta);
+		autoScrollRaf = win.requestAnimationFrame?.(tickAutoScroll) ?? null;
 	};
 	const updateAutoScroll = (clientY: number) => {
 		autoScrollY = clientY;
@@ -781,32 +779,39 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		return false;
 	};
 
+	const clearDrop = () => {
+		clearLine();
+		lastTarget = null;
+	};
+	const applyTarget = (target: DropTarget | null) => {
+		if (!target) return (clearDrop(), false);
+		lastTarget = target;
+		renderIndicator(target);
+		return true;
+	};
+
 	const onDragOver = (e: DragEvent) => {
 		if (destroyed || editor.readonly) return;
 		const ids = readTransferIds(e);
 		const isFileDrag = !ids.length && hasExternalFiles(e.dataTransfer);
 		if (!ids.length && !isFileDrag) return;
-		if (!isWithinReach(e.clientX, e.clientY, e.target)) {
-			clearLine();
-			lastTarget = null;
-			return;
-		}
-		const cx = e.clientX > 0 ? e.clientX : undefined;
-		const target = computeDropTarget(editor, host, e.target, e.clientY, ids, cx);
-		if (!target) {
-			clearLine();
-			lastTarget = null;
+		if (
+			(isFileDrag
+				? !(e.target instanceof Node && host.contains(e.target))
+				: !isWithinReach(e.clientX, e.clientY, e.target)) ||
+			!applyTarget(computeDropTarget(editor, host, e.target, e.clientY, ids, e.clientX > 0 ? e.clientX : undefined))
+		) {
+			clearDrop();
 			return;
 		}
 		e.preventDefault();
 		if (e.dataTransfer) e.dataTransfer.dropEffect = isFileDrag ? 'copy' : 'move';
-		lastTarget = target;
-		renderIndicator(target);
 	};
 
 	const onDragLeave = (e: DragEvent) => {
-		if (!e.relatedTarget && !draggingIds.length) {
-			clearLine();
+		const rel = e.relatedTarget;
+		if (!draggingIds.length && (!rel || (rel instanceof Node && !host.contains(rel)))) {
+			clearDrop();
 		}
 	};
 
@@ -857,15 +862,9 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	};
 
 	const onPointerDown = (e: PointerEvent) => {
+		suppressClick = false;
 		if (destroyed || editor.readonly || e.button !== 0) return;
-		if (!(e.target instanceof Node)) return;
-		const el = e.target.nodeType === 1 ? (e.target as HTMLElement) : e.target.parentElement;
-		const handle = el?.closest('[data-edytor-drag-handle]') as HTMLElement | null;
-		if (!handle) return;
-		const blockId =
-			handle.getAttribute('data-edytor-drag-handle') ??
-			handle.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR) ??
-			null;
+		const blockId = resolveDragStartId(e.target, true);
 		if (!blockId || !findBlockEl(blockId)) return;
 		ptrArmedId = blockId;
 		ptrStartX = e.clientX;
@@ -934,19 +933,8 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			ghostEl.style.top = `${e.clientY - ghostOffY}px`;
 		}
 		updateAutoScroll(e.clientY);
-		if (!isWithinReach(e.clientX, e.clientY, e.target)) {
-			clearLine();
-			lastTarget = null;
-			return;
-		}
-		const target = computeDropTarget(editor, host, e.target, e.clientY, draggingIds, e.clientX);
-		if (target) {
-			lastTarget = target;
-			renderIndicator(target);
-		} else {
-			clearLine();
-			lastTarget = null;
-		}
+		if (!isWithinReach(e.clientX, e.clientY, e.target)) clearDrop();
+		else applyTarget(computeDropTarget(editor, host, e.target, e.clientY, draggingIds, e.clientX));
 	};
 
 	const finishPointerDrag = (commit: boolean) => {
@@ -987,17 +975,24 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		e.stopPropagation();
 	};
 
-	doc.addEventListener('dragstart', onDragStart as EventListener);
-	doc.addEventListener('dragover', onDragOver as EventListener);
-	host.addEventListener('dragleave', onDragLeave as EventListener);
-	doc.addEventListener('drop', onDrop as EventListener);
-	doc.addEventListener('dragend', onDragEnd);
-	doc.addEventListener('pointerdown', onPointerDown as EventListener);
-	doc.addEventListener('pointermove', onPointerMove as EventListener);
-	doc.addEventListener('pointerup', onPointerUp as EventListener);
-	doc.addEventListener('pointercancel', onPointerCancel as EventListener);
-	doc.addEventListener('keydown', onKeyDown as EventListener);
-	doc.addEventListener('click', onCaptureClick as EventListener, true);
+	const docListeners: [string, EventListener, boolean?][] = [
+		['dragstart', onDragStart as EventListener],
+		['dragover', onDragOver as EventListener],
+		['drop', onDrop as EventListener],
+		['dragend', onDragEnd],
+		['pointerdown', onPointerDown as EventListener],
+		['pointermove', onPointerMove as EventListener],
+		['pointerup', onPointerUp as EventListener],
+		['pointercancel', onPointerCancel as EventListener],
+		['keydown', onKeyDown as EventListener],
+		['click', onCaptureClick as EventListener, true]
+	];
+	const bind = (add: boolean) => {
+		const m = add ? 'addEventListener' : 'removeEventListener';
+		for (const [ev, fn, cap] of docListeners) doc[m](ev, fn, cap);
+		host[m]('dragleave', onDragLeave as EventListener);
+	};
+	bind(true);
 
 	return {
 		startDrag,
@@ -1006,17 +1001,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			destroyed = true;
 			finishPointerDrag(false);
 			reset();
-			doc.removeEventListener('dragstart', onDragStart as EventListener);
-			doc.removeEventListener('dragover', onDragOver as EventListener);
-			host.removeEventListener('dragleave', onDragLeave as EventListener);
-			doc.removeEventListener('drop', onDrop as EventListener);
-			doc.removeEventListener('dragend', onDragEnd);
-			doc.removeEventListener('pointerdown', onPointerDown as EventListener);
-			doc.removeEventListener('pointermove', onPointerMove as EventListener);
-			doc.removeEventListener('pointerup', onPointerUp as EventListener);
-			doc.removeEventListener('pointercancel', onPointerCancel as EventListener);
-			doc.removeEventListener('keydown', onKeyDown as EventListener);
-			doc.removeEventListener('click', onCaptureClick as EventListener, true);
+			bind(false);
 			overlay.destroy();
 		}
 	};

@@ -11,8 +11,16 @@ import type {
 	Marks,
 	Op,
 	Point,
+	Selection,
 	TextRun
 } from './types.js';
+
+export type HistorySelSlot = { before?: Selection; after?: Selection };
+export const historyHooks = new WeakMap<
+	object,
+	{ before?: Selection; last?: HistorySelSlot; restored?: Selection }
+>();
+export const beforeTransactHooks = new WeakMap<object, Set<() => void>>();
 
 export const UNTRACKED_ORIGIN =
 	/^(?:seed|history|remote|materialize|media-upload|find-reveal|comments|v8-migrate)$/;
@@ -184,6 +192,7 @@ export type LocalBackendOptions = {
  */
 export const createLocalBackend = (options: LocalBackendOptions = {}): DocBackend => {
 	const nodes = new Map<BlockId, Node>();
+	const anchors = new Set<{ block: BlockId; offset: number }>();
 	let roots: BlockId[] = [];
 	let docData: Record<string, unknown> = {};
 	let version = 0;
@@ -222,7 +231,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 	const listeners = new Set<(change: ChangeReport) => void>();
 
 	// Undo / Redo stack using lightweight per-step node snapshots
-	type HistoryEntry = { time: number; steps: [Snapshot, Snapshot][] };
+	type HistoryEntry = { time: number; steps: [Snapshot, Snapshot][]; sel?: HistorySelSlot };
 	const undoStack: HistoryEntry[] = [];
 	const redoStack: HistoryEntry[] = [];
 	const captureTimeout = options.captureTimeout ?? 500;
@@ -366,6 +375,14 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 										} satisfies AtomRun
 									];
 					n.runs = spliceRuns(n.runs, op.offset, op.del, ins);
+					const insLen = ins.reduce((s, r) => s + runLen(r), 0);
+					const end = op.offset + op.del;
+					for (const a of anchors) {
+						if (a.block === n.id) {
+							if (a.offset >= end) a.offset += insLen - op.del;
+							else if (a.offset > op.offset) a.offset = op.offset + insLen;
+						}
+					}
 					dirty.add(n.id);
 					break;
 				}
@@ -398,7 +415,13 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 				case 'remove': {
 					const set = new Set(op.ids.filter((id) => nodes.has(id)));
 					if (!set.size) break;
-					for (const id of set) {
+					const depthOf = (id: BlockId) => {
+						let d = 0;
+						for (let p = nodes.get(id)?.parent ?? null; p !== null; p = nodes.get(p)?.parent ?? null) d++;
+						return d;
+					};
+					const orderedIds = op.promote ? [...set].sort((a, b) => depthOf(b) - depthOf(a)) : [...set];
+					for (const id of orderedIds) {
 						const n = nodes.get(id);
 						if (!n) continue;
 						const p = n.parent;
@@ -554,6 +577,8 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		if (!UNTRACKED_ORIGIN.test(String(origin))) {
 			const now = Date.now();
 			const top = undoStack.at(-1);
+			const h = historyHooks.get(backend);
+			const hasSplit = ops.some((o) => o.op === 'split');
 			if (
 				!sealed &&
 				top &&
@@ -562,10 +587,14 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			) {
 				top.steps.push([beforeSnap, afterSnap]);
 				top.time = now;
+				if (h) h.last = top.sel;
 			} else {
-				undoStack.push({ time: now, steps: [[beforeSnap, afterSnap]] });
+				const sel: HistorySelSlot | undefined = h ? { before: h.before } : undefined;
+				if (h) h.last = sel;
+				undoStack.push({ time: now, steps: [[beforeSnap, afterSnap]], sel });
 				sealed = false;
 			}
+			if (hasSplit) sealed = true;
 			if (origin !== 'columns-normalize') lastOrigin = origin;
 			redoStack.length = 0;
 		} else {
@@ -629,6 +658,8 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			if (applySnapshot(pair[dir], dirty, orderChanged, removed)) dataChanged = true;
 		}
 		to.push(entry);
+		const h = historyHooks.get(backend);
+		if (h) h.restored = dir === 0 ? entry.sel?.before : entry.sel?.after;
 		return emit('history', dirty, orderChanged, removed, dataChanged, true);
 	};
 
@@ -689,7 +720,11 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		stopCapturing: () => {
 			sealed = true;
 		},
-		anchorAt: (p: Point): Anchor => ({ ...p }),
+		anchorAt: (p: Point): Anchor => {
+			const a = { block: p.block, offset: p.offset };
+			anchors.add(a);
+			return a;
+		},
 		resolveAnchor: (a: Anchor): Point | null => {
 			const p = a as Point | null;
 			return p && nodes.has(p.block)
@@ -702,6 +737,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		},
 		destroy: () => {
 			listeners.clear();
+			anchors.clear();
 		}
 	};
 

@@ -86,6 +86,25 @@
 		}
 	};
 
+	$effect(() => {
+		if (!host || searchable) return;
+		if (!ctrlState.open) {
+			if (host.getAttribute('aria-controls') === listId) host.removeAttribute('aria-controls');
+			host.removeAttribute('aria-activedescendant');
+			return;
+		}
+		host.setAttribute('aria-controls', listId);
+		const optId = ctrlState.items[ctrlState.selectedIndex]
+			? `${listId}-opt-${ctrlState.selectedIndex}`
+			: '';
+		if (optId) host.setAttribute('aria-activedescendant', optId);
+		else host.removeAttribute('aria-activedescendant');
+		return () => {
+			if (host.getAttribute('aria-controls') === listId) host.removeAttribute('aria-controls');
+			host.removeAttribute('aria-activedescendant');
+		};
+	});
+
 	const selectIndex = (index: number) => {
 		const delta = index - ctrlState.selectedIndex;
 		if (delta !== 0) controller.move(delta);
@@ -144,6 +163,7 @@
 						</div>{/if}
 					{#each group.rows as { command, index } (command.id)}
 						<Button
+							id={`${listId}-opt-${index}`}
 							variant="ghost"
 							role="option"
 							aria-selected={ctrlState.selectedIndex === index}

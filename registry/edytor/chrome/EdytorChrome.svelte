@@ -114,6 +114,33 @@
 	const ed = $derived(editorProp ?? contextEditor);
 	let probeEl = $state<HTMLElement | null>(null);
 	let discoveredHost = $state<HTMLElement | null>(null);
+	let liveAnnouncement = $state('');
+
+	$effect(() => {
+		const el = hostProp ?? discoveredHost;
+		const e = ed;
+		if (!el || !e) return;
+		const kindName = (t: string) =>
+			t === 'paragraph' ? 'Text' : t[0] ? t[0].toUpperCase() + t.slice(1) : 'Block';
+		const onKey = (ev: KeyboardEvent) => {
+			if (
+				(ev.metaKey || ev.ctrlKey) &&
+				ev.shiftKey &&
+				(ev.key === 'ArrowUp' || ev.key === 'ArrowDown')
+			) {
+				const sel = e.selection;
+				const id = sel?.kind === 'range' ? sel.anchor.block : sel?.ids[0];
+				const blk = id ? e.doc.block(id) : undefined;
+				if (!blk) return;
+				const dir = ev.key === 'ArrowUp' ? 'up' : 'down';
+				queueMicrotask(() => {
+					liveAnnouncement = `Moved ${kindName(blk.type)} block ${dir}`;
+				});
+			}
+		};
+		el.addEventListener('keydown', onKey, true);
+		return () => el.removeEventListener('keydown', onKey, true);
+	});
 
 	$effect(() => {
 		if (hostProp || !probeEl) {
@@ -1732,8 +1759,17 @@
 		</aside>
 	{/if}
 {/if}
+<div data-edytor-live aria-live="polite" aria-atomic="true" class="edytor-live-region">{liveAnnouncement}</div>
 
 <style>
+	.edytor-live-region {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
 	.edytor-chrome-probe {
 		display: none;
 	}

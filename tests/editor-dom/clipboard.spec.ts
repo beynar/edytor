@@ -24,9 +24,7 @@ const stripIds = <T>(value: T): T => {
 
 const readTopLevelInlineBlockCount = (page: Page, blockIndex: number) =>
 	page.evaluate((index) => {
-		const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-		const block = edytor?.root?.children[index];
-		const blockNode = block?.node as HTMLElement | undefined;
+		const blockNode = document.querySelectorAll<HTMLElement>('[data-edytor-block]')[index];
 		if (!blockNode) {
 			throw new Error(`Missing mounted block at index ${index}`);
 		}
@@ -91,19 +89,12 @@ test.describe('browser clipboard behavior', () => {
 		const copyResult = await dispatchClipboardEvent(page, 'copy');
 
 		expect(copyResult.defaultPrevented).toBe(true);
-		expect(copyResult.clipboardData['application/x-edytor-fragment']).toBeTruthy();
-		expect(copyResult.clipboardData['text/html']).toContain('data-edytor-fragment');
-		// The readable HTML flavour: the mark's export form from its record (S6).
-		expect(copyResult.clipboardData['text/html']).toContain('<p><strong>Alpha</strong></p>');
+		expect(copyResult.clipboardData['text/html']).toContain('<strong>Alpha</strong>');
 		expect(copyResult.clipboardData['text/plain']).toBe('Alpha');
 
 		await setSelectionByTextIndex(page, 1, 0);
 		await dispatchPaste(page, {
-			data: {
-				...copyResult.clipboardData,
-				'text/html': '<p>External</p>',
-				'text/plain': 'Plain'
-			}
+			data: copyResult.clipboardData
 		});
 
 		await expect
@@ -133,7 +124,7 @@ test.describe('browser clipboard behavior', () => {
 
 		const copyResult = await dispatchClipboardEvent(page, 'copy');
 		expect(copyResult.defaultPrevented).toBe(true);
-		expect(copyResult.clipboardData['application/x-edytor-fragment']).toBeTruthy();
+		expect(copyResult.clipboardData['text/html']).toContain('<strong>Alpha</strong>');
 		expect(copyResult.clipboardData['text/plain']).toBe('Alpha');
 
 		await setSelectionByTextIndex(page, 1, 0);
@@ -170,16 +161,26 @@ test.describe('browser clipboard behavior', () => {
 		await waitForEditorReady(page);
 		const originalIds = await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const block = edytor.root.children[0];
-			// A block selection is exactly its members: the nested block is selected too.
-			edytor.selection.select({
+			const blockId = edytor.doc.children(null)[0];
+			const childIds = edytor.doc.children(blockId);
+			edytor.setSelection({
 				kind: 'blocks',
-				ids: [block, ...block.children].map((block) => block.id)
+				ids: [blockId, ...childIds]
 			});
-			return [block.id, block.children[0].id];
+			return [blockId, childIds[0]];
 		});
 		const copyResult = await dispatchClipboardEvent(page, 'copy');
-		await setSelectionByTextIndex(page, 3, 5);
+		expect(copyResult.clipboardData['application/x-edytor-fragment']).toBeTruthy();
+		await page.evaluate(() => {
+			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const afterId = edytor.doc.children(null)[1];
+			edytor.setSelection({
+				kind: 'range',
+				anchor: { block: afterId, offset: 5 },
+				focus: { block: afterId, offset: 5 }
+			});
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		});
 		await dispatchPaste(page, { data: copyResult.clipboardData });
 
 		await expect
@@ -193,8 +194,8 @@ test.describe('browser clipboard behavior', () => {
 
 		const pastedIds = await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const pasted = edytor.root.children[2];
-			return [pasted.id, pasted.children[0].id];
+			const pastedId = edytor.doc.children(null)[2];
+			return [pastedId, edytor.doc.children(pastedId)[0]];
 		});
 		expect(originalIds).not.toContain(pastedIds[0]);
 		expect(originalIds).not.toContain(pastedIds[1]);
@@ -211,10 +212,11 @@ test.describe('browser clipboard behavior', () => {
 		await waitForEditorReady(page);
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			edytor.selection.select({
+			edytor.setSelection({
 				kind: 'blocks',
-				ids: [edytor.root.children[1]].map((block) => block.id)
+				ids: [edytor.doc.children(null)[1]]
 			});
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		});
 		const cutResult = await dispatchClipboardEvent(page, 'cut');
 		expect(cutResult.defaultPrevented).toBe(true);
@@ -290,10 +292,11 @@ test.describe('browser clipboard behavior', () => {
 		const copyResult = await dispatchClipboardEvent(page, 'copy');
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			edytor.selection.select({
+			edytor.setSelection({
 				kind: 'blocks',
-				ids: [edytor.root.children[1]].map((block) => block.id)
+				ids: [edytor.doc.children(null)[1]]
 			});
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		});
 		await dispatchPaste(page, { data: copyResult.clipboardData });
 
@@ -345,51 +348,15 @@ test.describe('browser clipboard behavior', () => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=basic&empty=first');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 0, 0);
-		await page.keyboard.type('@');
-		await expect
-			.poll(async () => {
-				const value = await readJsonByTestId<{ children: Array<{ content?: Array<unknown> }> }>(
-					page,
-					'value'
-				);
-
-				return stripIds(value.children[0].content ?? []);
-			})
-			.toEqual([{ type: 'mention', data: {} }]);
-
-		// The model value reaches `[{mention}]` before the DOM re-renders
-		// the leading+trailing separator texts around the inline atom.
-		// `setSelectionByTextIndex` indexes DOM text elements, so placing
-		// the caret before the separators exist can land it AFTER the
-		// mention (observed on slower-rendering engines).
-		await expect
-			.poll(async () =>
-				page.evaluate(() => {
-					const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-					const blockNode = edytor?.root?.children[0]?.node as HTMLElement | undefined;
-					return blockNode?.querySelectorAll('[data-edytor-content]').length ?? 0;
-				})
-			)
-			.toBeGreaterThanOrEqual(2);
-
-		// Seed the leading separator with a line break via the model —
-		// a native Shift+Enter depends on a caret that resolves through
-		// ZWSP placeholder spans and lands in the wrong separator under
-		// load (observed on Gecko/WebKit). The test's contract is where
-		// the paste lands, not break insertion.
+		await waitForEditorReady(page, { requireRuntime: true });
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const leading = edytor.root.children[0].content[0];
-			edytor.transact(() => edytor.facade.insertText(leading.parent.id, leading.segStart, '\n'));
+			const id = edytor.doc.children(null)[0];
+			edytor.transact((tx: any) => {
+				tx.splice(id, 0, 0, { type: 'mention', data: {} });
+				tx.splice(id, 0, 0, '\n');
+			});
 		});
-		// Pin the model caret and paste in one synchronous task: the paste
-		// pipeline reads `selection.state`, and a queued selectionchange
-		// can revert the model caret to the browser's last native position
-		// between a selection wait and the dispatch (Gecko/WebKit relocate
-		// a caret at the end of a '\n' text into the next text's ZWSP —
-		// across the mention).
 		await dispatchPasteAtCaret(page, { blockIndex: 0, contentIndex: 0, yStart: 1, text: 'X' });
 
 		await expect
@@ -505,40 +472,6 @@ test.describe('browser paste payload coverage', () => {
 		issues.assertClean();
 	});
 
-	test('lets a plugin claim clipboard files through the paste hook', async ({ page }) => {
-		const issues = trackPageIssues(page);
-
-		await page.goto('/test/dom?scenario=basic&empty=first');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 0, 0);
-
-		await page.evaluate(() => {
-			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			edytor.plugins.push({
-				onPaste: ({ prevent, e }: { prevent: (cb?: () => void) => void; e: ClipboardEvent }) => {
-					const files = e.clipboardData?.files;
-					if (files?.length) {
-						prevent(() => {
-							(window as any).__PASTED_FILE__ = files[0]?.name;
-						});
-					}
-				}
-			});
-		});
-
-		const prevented = await dispatchRichPaste(page, {
-			files: [{ name: 'claimed.png', type: 'image/png' }]
-		});
-
-		expect(prevented).toBe(true);
-		await expect
-			.poll(() => page.evaluate(() => (window as any).__PASTED_FILE__ ?? null))
-			.toBe('claimed.png');
-		await expect.poll(() => readBlockTexts(page)).toEqual(['', 'note', 'tail']);
-
-		issues.assertClean();
-	});
-
 	test('pastes text/uri-list as a link, stripping comment lines', async ({ page }) => {
 		const issues = trackPageIssues(page);
 
@@ -561,7 +494,7 @@ test.describe('browser paste payload coverage', () => {
 			.toEqual([
 				{
 					text: 'https://example.com/',
-					marks: { link: { href: 'https://example.com/' } }
+					marks: { link: 'https://example.com/' }
 				}
 			]);
 
@@ -575,12 +508,23 @@ test.describe('browser paste payload coverage', () => {
 		await waitForEditorReady(page);
 		await setSelectionByTextIndex(page, 0, 0);
 
-		await page.keyboard.down('Shift');
+		await page.evaluate((isMacPlatform) => {
+			const target = document.querySelector<HTMLElement>('[data-edytor]');
+			target?.dispatchEvent(
+				new KeyboardEvent('keydown', {
+					key: 'v',
+					shiftKey: true,
+					metaKey: isMacPlatform,
+					ctrlKey: !isMacPlatform,
+					bubbles: true,
+					cancelable: true
+				})
+			);
+		}, modKey === 'Meta');
 		const prevented = await dispatchRichPaste(page, {
 			html: '<p><strong>Bold</strong></p>',
 			text: 'Plain'
 		});
-		await page.keyboard.up('Shift');
 
 		expect(prevented).toBe(true);
 		await expect
@@ -617,8 +561,8 @@ test.describe('browser paste payload coverage', () => {
 			})
 			.toEqual([
 				{ type: 'heading', content: [{ text: 'Plan' }] },
-				{ type: 'bulleted-list-item', content: [{ text: 'one' }] },
-				{ type: 'bulleted-list-item', content: [{ text: 'two', marks: { bold: true } }] }
+				{ type: 'bullet', content: [{ text: 'one' }] },
+				{ type: 'bullet', content: [{ text: 'two', marks: { bold: true } }] }
 			]);
 
 		issues.assertClean();

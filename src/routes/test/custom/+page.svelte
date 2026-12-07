@@ -87,6 +87,7 @@
 		plugins={[richTextPlugin(), tablePlugin(), codePlugin()]}
 		marks={{ bold: { snippet: customBold } }}
 		blocks={{ callout: { snippet: customCallout } }}
+		aria-label="Custom editor"
 		bind:editor
 	>
 		<EdytorChrome />

@@ -89,7 +89,8 @@ test.describe('drop.files.place', () => {
 		await dragFiles(page, ['drop'], at);
 		await expect(bar).toHaveCount(0);
 		await expect.poll(() => types(page)).toEqual(['image', 'paragraph', 'image', 'file']);
-		await expect(page.locator('[data-edytor-file-name]')).toHaveText('notes.pdf');
+		await expect(page.locator('.v9-file-link')).toHaveText('notes.pdf');
+		await page.locator('[data-edytor]').first().focus();
 		await page.keyboard.press(`${modKey}+z`);
 		await expect.poll(() => types(page)).toEqual(['image', 'paragraph']);
 		issues.assertClean();

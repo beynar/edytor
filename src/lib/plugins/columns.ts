@@ -61,8 +61,9 @@ export const setColumnWidths = (
 	editor: Editor,
 	layoutId: BlockId,
 	widths: readonly number[]
-): boolean =>
-	!!editor.transact((tx) => {
+): boolean => {
+	editor.backend.stopCapturing();
+	const ok = !!editor.transact((tx) => {
 		if (tx.doc.block(layoutId)?.type !== 'columns') return false;
 		const cols = tx.doc.children(layoutId);
 		if (cols.length < 2 || cols.length !== widths.length) return false;
@@ -75,6 +76,9 @@ export const setColumnWidths = (
 		}
 		return true;
 	});
+	if (ok) editor.backend.stopCapturing();
+	return ok;
+};
 
 /** Promote all blocks inside every column out to the layout's parent and remove the `columns` wrapper. */
 export const dissolveColumns = (editor: Editor, layoutId: BlockId): boolean =>
@@ -163,6 +167,12 @@ export const columnsPlugin = (): Plugin => (editor) => {
 						handlesLayer.hidden = isNarrow || ed.readonly;
 					};
 
+					const colElsOf = () =>
+						[...childrenSlot.children].filter(
+							(c): c is HTMLElement =>
+								c instanceof HTMLElement && c.hasAttribute('data-edytor-column')
+						);
+
 					const syncHandles = (force = false) => {
 						if (draggingCleanup) return;
 						updateNarrow();
@@ -178,10 +188,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 							lastSig = '';
 							return;
 						}
-						const colEls = [...childrenSlot.children].filter(
-							(c): c is HTMLElement =>
-								c instanceof HTMLElement && c.hasAttribute('data-edytor-column')
-						);
+						const colEls = colElsOf();
 						if (colEls.length !== colIds.length) return;
 						const hostRect = host.getBoundingClientRect();
 						const mids = colIds.slice(0, -1).map((_, i) => {
@@ -203,10 +210,13 @@ export const columnsPlugin = (): Plugin => (editor) => {
 								: null;
 						clearHandles();
 
+						const curWeights = getWeights(colIds);
+						const wSum = curWeights.reduce((a, b) => a + b, 0) || 1;
 						for (let i = 0; i < colIds.length - 1; i++) {
 							const leftEl = colEls[i]!;
 							const rightEl = colEls[i + 1]!;
 							const midX = mids[i]!;
+							const pct = Math.round((curWeights[i]! / wSum) * 100);
 
 							const sep = doc.createElement('div');
 							setAttrs(sep, {
@@ -214,6 +224,9 @@ export const columnsPlugin = (): Plugin => (editor) => {
 								'data-edytor-control': '',
 								role: 'separator',
 								'aria-orientation': 'vertical',
+								'aria-valuemin': '10',
+								'aria-valuemax': '90',
+								'aria-valuenow': String(pct),
 								'aria-label': columnsEnglish.resize
 							});
 							sep.tabIndex = 0;
@@ -235,7 +248,8 @@ export const columnsPlugin = (): Plugin => (editor) => {
 							};
 
 							const onKeyDown = (ke: KeyboardEvent) => {
-								const d = ke.key === 'ArrowLeft' ? -0.02 : ke.key === 'ArrowRight' ? 0.02 : 0;
+								const step = ke.shiftKey ? 0.05 : 0.02;
+								const d = ke.key === 'ArrowLeft' ? -step : ke.key === 'ArrowRight' ? step : 0;
 								if (!d || ed.readonly) return;
 								ke.preventDefault();
 								const curIds = ed.doc.children(block.id);
@@ -308,6 +322,52 @@ export const columnsPlugin = (): Plugin => (editor) => {
 
 					const offResize = observeResize(host, () => syncHandles());
 
+					// Clamp Chromium flex-gap selection when dragging into the left half of a column gap.
+					let gapRow: [HTMLElement, HTMLElement] | null = null;
+					const clampGap = () => {
+						const s = gapRow && doc.getSelection();
+						if (
+							!s?.anchorNode ||
+							!gapRow![0].contains(s.anchorNode) ||
+							(s.focusNode && gapRow![0].contains(s.focusNode))
+						)
+							return;
+						const r = doc.createRange();
+						r.selectNodeContents(gapRow![1]);
+						s.extend(r.endContainer, r.endOffset);
+					};
+					const onGapMove = (e: MouseEvent) => {
+						gapRow = null;
+						const s = e.buttons === 1 && !draggingCleanup ? doc.getSelection() : null;
+						if (!s?.anchorNode) return;
+						const cols = colElsOf();
+						for (let i = 0; i < cols.length - 1; i++) {
+							const col = cols[i]!;
+							const lr = col.getBoundingClientRect();
+							if (
+								e.clientX > lr.right &&
+								e.clientX < (lr.right + cols[i + 1]!.getBoundingClientRect().left) / 2 &&
+								col.contains(s.anchorNode)
+							) {
+								for (const el of col.querySelectorAll<HTMLElement>('[data-edytor-content]')) {
+									const b = el.getBoundingClientRect();
+									if (e.clientY >= b.top && e.clientY <= b.bottom) {
+										gapRow = [col, el];
+										clampGap();
+										return;
+									}
+								}
+							}
+						}
+					};
+					const clearGap = () => (gapRow = null);
+					const bindGap = (m: 'addEventListener' | 'removeEventListener') => {
+						host[m]('mousemove', onGapMove as EventListener);
+						doc[m]('selectionchange', clampGap);
+						doc[m]('mouseup', clearGap);
+					};
+					bindGap('addEventListener');
+
 					const offChange = ed.onChange((c) => {
 						if (
 							c.orderChanged.has(block.id) ||
@@ -326,6 +386,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 						destroy: () => {
 							draggingCleanup?.();
 							clearHandles();
+							bindGap('removeEventListener');
 							offResize();
 							offChange();
 						}

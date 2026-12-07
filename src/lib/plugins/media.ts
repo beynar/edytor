@@ -160,7 +160,7 @@ export type EmbedPluginOptions = {
 };
 
 export type PagePluginOptions = {
-	onOpen?: (blockId: BlockId, data: Record<string, unknown>) => void;
+	onOpen?: (blockId: BlockId, data: Record<string, unknown>, inNewTab?: boolean) => void;
 };
 
 export type MediaBundleOptions = MediaPluginOptions & EmbedPluginOptions & PagePluginOptions;
@@ -518,7 +518,7 @@ export const imagePlugin =
 						renderedKey = key;
 						imgEl = null;
 						capEl = null;
-						for (const fn of cleanups.splice(0)) fn();
+						flushFns(cleanups);
 						mediaWrap.replaceChildren();
 						if (src) {
 							const img = doc.createElement('img');
@@ -594,36 +594,27 @@ export const imagePlugin =
 						}
 					}
 					if (imgEl) {
-						imgEl.alt = typeof b.data?.alt === 'string' ? b.data.alt : '';
+						imgEl.alt = strVal(b.data?.alt);
 						if (!figure.hasAttribute('data-resizing')) {
 							const w = normalizeWidth(b.data?.width);
-							if (w !== undefined) {
-								imgEl.style.width = `${w}px`;
-								imgEl.setAttribute('width', String(w));
-							} else {
-								imgEl.style.width = '';
-								imgEl.removeAttribute('width');
-							}
+							imgEl.style.width = w !== undefined ? `${w}px` : '';
+							if (w !== undefined) imgEl.setAttribute('width', String(w));
+							else imgEl.removeAttribute('width');
 						}
 					}
 					if (pending) figure.setAttribute('data-uploading', 'true');
 					else figure.removeAttribute('data-uploading');
 
-					const hasTextCaption = typeof b.data?.caption === 'string' && b.data.caption.length > 0;
+					const textCap = strVal(b.data?.caption);
 					const hasRunCaption = b.runs.length > 0;
-					if (hasTextCaption && !hasRunCaption) {
-						if (!capEl) {
-							capEl = domEl(doc, 'figcaption', { class: 'v9-caption' });
-							mediaWrap.appendChild(capEl);
-						}
-						capEl.textContent = b.data.caption as string;
+					if (textCap && !hasRunCaption) {
+						capEl ??= mediaWrap.appendChild(domEl(doc, 'figcaption', { class: 'v9-caption' }));
+						capEl.textContent = textCap;
 						contentSlot.hidden = true;
 						contentSlot.removeAttribute('data-placeholder');
 					} else {
-						if (capEl) {
-							capEl.remove();
-							capEl = null;
-						}
+						capEl?.remove();
+						capEl = null;
 						const showEditable = Boolean(src) && !editor.readonly;
 						contentSlot.hidden = !hasRunCaption && !showEditable;
 						if (!hasRunCaption && showEditable) {
@@ -640,78 +631,88 @@ export const imagePlugin =
 				host.appendChild(figure);
 				return {
 					update: render,
-					destroy: () => {
-						for (const fn of cleanups.splice(0)) fn();
-					}
+					destroy: () => flushFns(cleanups)
 				};
 			}
 		};
 		return { blocks: { image: def } };
 	};
 
+const strVal = (v: unknown): string => (typeof v === 'string' ? v : '');
+const flushFns = (list: (() => void)[]) => {
+	for (const fn of list.splice(0)) fn();
+};
+
+const voidBlock = (
+	tag: string,
+	className: string,
+	setup: (ctx: {
+		doc: Document;
+		block: BlockRecord;
+		editor: Editor;
+		slot: HTMLElement;
+		cleanups: (() => void)[];
+	}) => (b: BlockRecord) => void
+): BlockDef => ({
+	tag,
+	class: className,
+	role: { void: true },
+	mount: (host, { block, editor, contentSlot }) => {
+		host.contentEditable = 'false';
+		const cleanups: (() => void)[] = [];
+		const update = setup({
+			doc: host.ownerDocument,
+			block,
+			editor,
+			slot: contentSlot,
+			cleanups
+		});
+		update(block);
+		host.appendChild(contentSlot);
+		return { update, destroy: () => flushFns(cleanups) };
+	}
+});
+
 const mediaElementPlugin =
 	(kind: 'video' | 'audio') =>
 	(opts: MediaPluginOptions = {}): Plugin =>
 	(editor) => {
 		registerUploader(editor, kind, opts.upload);
-		const def: BlockDef = {
-			tag: 'figure',
-			class: `v9-${kind}`,
-			role: { void: true },
-			mount: (host, { block, editor, contentSlot }) => {
-				host.contentEditable = 'false';
-				const doc = host.ownerDocument;
-				const cleanups: (() => void)[] = [];
-				let renderedSrc: string | null | undefined = undefined;
-				let capEl: HTMLElement | null = null;
-				const render = (b: BlockRecord) => {
-					const pending = localUploads.get(editor)?.get(b.id);
-					const src = safeMediaSrc(b.data?.src) ?? pending?.previewUrl ?? null;
-					if (src !== renderedSrc) {
-						renderedSrc = src;
-						capEl = null;
-						for (const fn of cleanups.splice(0)) fn();
-						contentSlot.replaceChildren();
-						if (src) {
-							const el = doc.createElement(kind);
-							el.controls = true;
-							el.src = src;
-							contentSlot.appendChild(el);
-						} else if (opts.upload) {
-							const ctrl = createUploadControl(
-								doc,
-								`${kind}/*`,
-								editor,
-								b.id,
-								opts.upload,
-								safeMediaSrc
-							);
-							cleanups.push(ctrl.destroy);
-							contentSlot.appendChild(ctrl.el);
+		return {
+			blocks: {
+				[kind]: voidBlock('figure', `v9-${kind}`, ({ doc, editor: ed, slot, cleanups }) => {
+					let renderedSrc: string | null | undefined = undefined;
+					let capEl: HTMLElement | null = null;
+					return (b) => {
+						const src = safeMediaSrc(b.data?.src) ?? localUploads.get(ed)?.get(b.id)?.previewUrl ?? null;
+						if (src !== renderedSrc) {
+							renderedSrc = src;
+							capEl = null;
+							flushFns(cleanups);
+							slot.replaceChildren();
+							if (src) {
+								const el = doc.createElement(kind);
+								el.controls = true;
+								el.src = src;
+								slot.appendChild(el);
+							} else if (opts.upload) {
+								const ctrl = createUploadControl(doc, `${kind}/*`, ed, b.id, opts.upload, safeMediaSrc);
+								cleanups.push(ctrl.destroy);
+								slot.appendChild(ctrl.el);
+							}
 						}
-					}
-					if (typeof b.data?.caption === 'string' && b.data.caption) {
-						if (!capEl) {
-							capEl = domEl(doc, 'figcaption', { class: 'v9-caption' });
-							contentSlot.appendChild(capEl);
+						const cap = strVal(b.data?.caption);
+						if (cap) {
+							capEl ??= slot.appendChild(domEl(doc, 'figcaption', { class: 'v9-caption' }));
+							capEl.textContent = cap;
+						} else if (capEl) {
+							capEl.remove();
+							capEl = null;
 						}
-						capEl.textContent = b.data.caption;
-					} else if (capEl) {
-						capEl.remove();
-						capEl = null;
-					}
-				};
-				render(block);
-				host.appendChild(contentSlot);
-				return {
-					update: render,
-					destroy: () => {
-						for (const fn of cleanups.splice(0)) fn();
-					}
-				};
+					};
+				})
 			}
 		};
-		return { blocks: { [kind]: def } };
 	};
 
 /** Video void block plugin (`src`, `caption`, optional `upload`). */
@@ -725,54 +726,25 @@ export const filePlugin =
 	(opts: MediaPluginOptions = {}): Plugin =>
 	(editor) => {
 		registerUploader(editor, 'file', opts.upload);
-		const def: BlockDef = {
-			tag: 'div',
-			class: 'v9-file',
-			role: { void: true },
-			mount: (host, { block, editor, contentSlot }) => {
-				host.contentEditable = 'false';
-				const doc = host.ownerDocument;
-				const cleanups: (() => void)[] = [];
-
-				const render = (b: BlockRecord) => {
-					for (const fn of cleanups.splice(0)) fn();
-					contentSlot.replaceChildren();
+		return {
+			blocks: {
+				file: voidBlock('div', 'v9-file', ({ doc, editor: ed, slot, cleanups }) => (b) => {
+					flushFns(cleanups);
+					slot.replaceChildren();
 					const src = safeMediaSrc(b.data?.src);
 					if (src) {
-						contentSlot.appendChild(
-							extLink(
-								doc,
-								'v9-file-link',
-								src,
-								typeof b.data?.name === 'string' && b.data.name ? b.data.name : fileNameOf(src)
-							)
-						);
+						slot.appendChild(extLink(doc, 'v9-file-link', src, strVal(b.data?.name) || fileNameOf(src)));
 					} else if (opts.upload) {
-						const ctrl = createUploadControl(
-							doc,
-							'*/*',
-							editor,
-							b.id,
-							opts.upload,
-							safeMediaSrc,
-							(f) => ({ name: f.name, size: f.size })
-						);
+						const ctrl = createUploadControl(doc, '*/*', ed, b.id, opts.upload, safeMediaSrc, (f) => ({
+							name: f.name,
+							size: f.size
+						}));
 						cleanups.push(ctrl.destroy);
-						contentSlot.appendChild(ctrl.el);
+						slot.appendChild(ctrl.el);
 					}
-				};
-
-				render(block);
-				host.appendChild(contentSlot);
-				return {
-					update: render,
-					destroy: () => {
-						for (const fn of cleanups.splice(0)) fn();
-					}
-				};
+				})
 			}
 		};
-		return { blocks: { file: def } };
 	};
 
 /** Sandboxed allowlisted embed void block plugin (YouTube, Vimeo, Loom, Figma, CodePen, Spotify). */
@@ -780,142 +752,88 @@ export const embedPlugin =
 	(opts: EmbedPluginOptions = {}): Plugin =>
 	() => {
 		const providers = opts.providers ?? EMBED_PROVIDERS;
-		const def: BlockDef = {
-			tag: 'figure',
-			class: 'v9-embed',
-			role: { void: true },
-			mount: (host, { block, contentSlot }) => {
-				host.contentEditable = 'false';
-				const doc = host.ownerDocument;
-
-				let renderedRaw: unknown = Symbol();
-				const render = (b: BlockRecord) => {
-					const raw = b.data?.url ?? b.data?.src;
-					if (raw === renderedRaw) return;
-					renderedRaw = raw;
-					contentSlot.replaceChildren();
-					const resolved = embedSourceOf(raw, providers);
-					if (resolved) {
-						const iframe = domEl(doc, 'iframe', {
-							class: 'v9-embed-frame',
-							src: resolved.src,
-							title: resolved.provider.name,
-							sandbox: EMBED_SANDBOX,
-							allow: EMBED_ALLOW,
-							loading: 'lazy',
-							referrerpolicy: 'no-referrer'
-						});
-						if (resolved.provider.height) {
-							iframe.style.height = `${resolved.provider.height}px`;
+		return {
+			blocks: {
+				embed: voidBlock('figure', 'v9-embed', ({ doc, slot }) => {
+					slot.setAttribute('data-edytor-embed', '');
+					let renderedRaw: unknown = Symbol();
+					return (b) => {
+						const raw = b.data?.url ?? b.data?.src;
+						if (raw === renderedRaw) return;
+						renderedRaw = raw;
+						slot.replaceChildren();
+						const resolved = embedSourceOf(raw, providers);
+						if (resolved) {
+							const iframe = domEl(doc, 'iframe', {
+								class: 'v9-embed-frame',
+								src: resolved.src,
+								title: resolved.provider.name,
+								sandbox: EMBED_SANDBOX,
+								allow: EMBED_ALLOW,
+								loading: 'lazy',
+								referrerpolicy: 'no-referrer'
+							});
+							if (resolved.provider.height) iframe.style.height = `${resolved.provider.height}px`;
+							else iframe.style.aspectRatio = resolved.provider.aspectRatio ?? '16 / 9';
+							slot.appendChild(iframe);
 						} else {
-							iframe.style.aspectRatio = resolved.provider.aspectRatio ?? '16 / 9';
+							const fallbackUrl = safeWebUrl(raw);
+							if (fallbackUrl) slot.appendChild(extLink(doc, 'v9-embed-fallback', fallbackUrl, fallbackUrl));
 						}
-						contentSlot.appendChild(iframe);
-					} else {
-						const fallbackUrl = safeWebUrl(raw);
-						if (fallbackUrl) {
-							contentSlot.appendChild(extLink(doc, 'v9-embed-fallback', fallbackUrl, fallbackUrl));
-						}
-					}
-				};
-
-				render(block);
-				host.appendChild(contentSlot);
-				return { update: render };
+					};
+				})
 			}
 		};
-		return { blocks: { embed: def } };
 	};
 
 /** Web bookmark void block plugin (`url`, `title`, `description`). */
-export const bookmarkPlugin = (): Plugin => () => {
-	const def: BlockDef = {
-		tag: 'div',
-		class: 'v9-bookmark',
-		role: { void: true },
-		mount: (host, { block, contentSlot }) => {
-			host.contentEditable = 'false';
-			const doc = host.ownerDocument;
-
-			const render = (b: BlockRecord) => {
-				contentSlot.replaceChildren();
-				const href = safeWebUrl(b.data?.url);
-				if (!href) return;
-				const a = extLink(doc, 'v9-bookmark-link', href);
-				a.appendChild(
-					domEl(
-						doc,
-						'span',
-						{ class: 'v9-bookmark-title' },
-						typeof b.data?.title === 'string' && b.data.title ? b.data.title : href
-					)
-				);
-				if (typeof b.data?.description === 'string' && b.data.description) {
-					a.appendChild(
-						domEl(doc, 'span', { class: 'v9-bookmark-description' }, b.data.description)
-					);
-				}
-				contentSlot.appendChild(a);
-			};
-
-			render(block);
-			host.appendChild(contentSlot);
-			return { update: render };
-		}
-	};
-	return { blocks: { bookmark: def } };
-};
+export const bookmarkPlugin = (): Plugin => () => ({
+	blocks: {
+		bookmark: voidBlock('div', 'v9-bookmark', ({ doc, slot }) => (b) => {
+			slot.replaceChildren();
+			const href = safeWebUrl(b.data?.url);
+			if (!href) return;
+			const a = extLink(doc, 'v9-bookmark-link', href);
+			a.appendChild(domEl(doc, 'span', { class: 'v9-bookmark-title' }, strVal(b.data?.title) || href));
+			const desc = strVal(b.data?.description);
+			if (desc) a.appendChild(domEl(doc, 'span', { class: 'v9-bookmark-description' }, desc));
+			slot.appendChild(a);
+		})
+	}
+});
 
 /** Sub-page void block plugin (`title`, `icon`, `pageId`, optional `onOpen`). */
 export const pagePlugin =
 	(opts: PagePluginOptions = {}): Plugin =>
-	() => {
-		const def: BlockDef = {
-			tag: 'div',
-			class: 'v9-page',
-			role: { void: true },
-			mount: (host, { block, contentSlot }) => {
-				host.contentEditable = 'false';
-				const doc = host.ownerDocument;
+	() => ({
+		blocks: {
+			page: voidBlock('div', 'v9-page', ({ doc, block, slot, cleanups }) => {
 				let current = block;
-
 				const btn = domEl(doc, 'button', { type: 'button', class: 'v9-page-btn' });
-
-				const sync = (b: BlockRecord) => {
+				const onClick = (e: MouseEvent) =>
+					opts.onOpen?.(current.id, current.data ?? {}, e.metaKey || e.ctrlKey || e.shiftKey);
+				btn.addEventListener('click', onClick);
+				cleanups.push(() => btn.removeEventListener('click', onClick));
+				slot.appendChild(btn);
+				return (b) => {
 					current = b;
 					const icon = typeof b.data?.icon === 'string' ? b.data.icon : '📄';
-					const title =
-						typeof b.data?.title === 'string' && b.data.title ? b.data.title : pageEnglish.untitled;
+					const title = strVal(b.data?.title) || pageEnglish.untitled;
 					btn.textContent = icon ? `${icon} ${title}` : title;
 				};
-
-				const onClick = () => opts.onOpen?.(current.id, current.data ?? {});
-				btn.addEventListener('click', onClick);
-
-				sync(block);
-				contentSlot.appendChild(btn);
-				host.appendChild(contentSlot);
-
-				return {
-					update: sync,
-					destroy: () => btn.removeEventListener('click', onClick)
-				};
+			})
+		},
+		keymap: {
+			enter: (ed) => {
+				const sel = ed.selection;
+				if (sel?.kind !== 'blocks' || sel.ids.length !== 1) return false;
+				const b = ed.doc.block(sel.ids[0]!);
+				if (b?.type !== 'page') return false;
+				opts.onOpen?.(b.id, b.data ?? {});
+				return true;
 			}
-		};
-		return {
-			blocks: { page: def },
-			keymap: {
-				enter: (ed) => {
-					const sel = ed.selection;
-					if (sel?.kind !== 'blocks' || sel.ids.length !== 1) return false;
-					const b = ed.doc.block(sel.ids[0]!);
-					if (b?.type !== 'page') return false;
-					opts.onOpen?.(b.id, b.data ?? {});
-					return true;
-				}
-			}
-		};
-	};
+		}
+	});
 
 /** Convenience bundle combining image, video, audio, file, embed, bookmark, and page plugins. */
 export const mediaPlugin = (opts: MediaBundleOptions = {}): Plugin => {

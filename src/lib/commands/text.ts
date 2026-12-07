@@ -161,6 +161,12 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 	};
 
 	if (removeTrailingShell && trailingShell) scheduleRemove(trailingShell);
+	const removeLastIsland =
+		!!lastRole?.island &&
+		start.block !== lastId &&
+		end.offset >= doc.lengthOf(lastId) &&
+		!removeTrailingShell;
+	if (removeLastIsland) scheduleRemove(lastId);
 
 	for (const id of spanned.slice(1, -1)) {
 		const ancFirst = isDescendantOf(doc, firstId, id);
@@ -190,8 +196,19 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 
 	if (toRemove.length) tx.remove(toRemove, false);
 
+	const liftFromFirst =
+		start.offset === 0 && isDescendantOf(doc, lastId, firstId) && !removeTrailingShell;
+	if (liftFromFirst) {
+		const firstPos = doc.positionOf(firstId);
+		const lifted = doc.children(firstId).filter((c) => !removedSet.has(c) && c !== lastId);
+		if (firstPos && lifted.length) {
+			tx.move(lifted, firstPos.parent, firstPos.index + 1);
+		}
+	}
+
 	const canMerge =
 		!removeTrailingShell &&
+		!removeLastIsland &&
 		(!editor ||
 			(enclosingStructuralContainer(editor, doc, firstId) ===
 				enclosingStructuralContainer(editor, doc, lastId) &&
@@ -210,14 +227,15 @@ export const deleteSelectionInTx = (editor: Editor, tx: Tx): Point | null => {
 	if (sel.kind === 'blocks') {
 		const ord = tx.doc.order();
 		const set = new Set(sel.ids);
+		const promote = sel.ids.every((id) => !isStructuralContainer(editor, tx.doc, id));
 		const alive = (id: BlockId) =>
 			!set.has(id) &&
 			!isStructuralContainer(editor, tx.doc, id) &&
-			!findAncestor(tx.doc, id, (c) => set.has(c));
+			(promote || !findAncestor(tx.doc, id, (c) => set.has(c)));
 		const firstIdx = Math.min(...sel.ids.map((id) => tx.doc.indexOf(id)).filter((i) => i >= 0));
 		const prev = ord.slice(0, firstIdx).findLast(alive);
 		const next = ord.slice(firstIdx + 1).find(alive);
-		tx.remove(sel.ids, false);
+		tx.remove(sel.ids, promote);
 		return prev
 			? { block: prev, offset: tx.doc.lengthOf(prev) }
 			: next
@@ -249,6 +267,18 @@ export const inheritableMarks = (marks?: Marks): Marks => {
 	return out;
 };
 
+/** Replace a block selection in place with a fresh default block at the first selected slot. */
+const replaceBlocksInTx = (editor: Editor, tx: Tx, ids: readonly BlockId[]): Point => {
+	const sorted = [...ids].sort((a, b) => tx.doc.indexOf(a) - tx.doc.indexOf(b));
+	const firstPos = sorted[0] ? tx.doc.positionOf(sorted[0]) : undefined;
+	const promote = sorted.every((id) => !isStructuralContainer(editor, tx.doc, id));
+	tx.remove(sorted, promote);
+	const [id] = tx.insert(firstPos?.parent ?? null, firstPos?.index ?? 0, [
+		{ type: editor.defaultBlockType }
+	]);
+	return { block: id!, offset: 0 };
+};
+
 /** Insert plain text at the current selection (replacing any expanded range), respecting pending/active marks. */
 export const insertText = (editor: Editor, text: string, marks?: Marks): boolean => {
 	if (!text) return false;
@@ -263,7 +293,10 @@ export const insertText = (editor: Editor, text: string, marks?: Marks): boolean
 			!marks && text === '\n' && (rawMarks.code || rawMarks.link)
 				? { ...rawMarks, code: undefined, link: undefined }
 				: rawMarks;
-		const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
+		const at =
+			sel?.kind === 'blocks' && sel.ids.length
+				? replaceBlocksInTx(editor, tx, sel.ids)
+				: ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
 		tx.splice(at.block, at.offset, 0, text, activeMarks);
 		tx.select(caret(at.block, at.offset + text.length));
 		return true;
@@ -275,7 +308,10 @@ export const insertAtom = (editor: Editor, atom: AtomSpec): boolean =>
 	!!editor.transact((tx) => {
 		const sel = editor.selection;
 		const pendingMarks = sel?.kind === 'range' ? sel.marks : undefined;
-		const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
+		const at =
+			sel?.kind === 'blocks' && sel.ids.length
+				? replaceBlocksInTx(editor, tx, sel.ids)
+				: ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
 		tx.splice(at.block, at.offset, 0, atom);
 		tx.select(caret(at.block, at.offset + 1, pendingMarks));
 		return true;

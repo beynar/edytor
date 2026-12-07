@@ -10,9 +10,8 @@ const topBlocks = (page: Page) => page.locator('[data-edytor] > [data-edytor-blo
 
 const openPlus = async (page: Page, id: string) => {
 	await page.locator(`[data-edytor-block="${id}"]`).hover();
-	await page
-		.locator(`[data-edytor-block-handle-host][data-block-id="${id}"] [data-testid="block-add"]`)
-		.click();
+	await expect(page.locator(`[data-testid="block-handle"][data-block-id="${id}"]`)).toBeVisible();
+	await page.locator('[data-edytor-block-handle-host] [data-testid="block-add"]').click();
 };
 
 test('the + inserts nothing until a kind is picked, then one heading after the block', async ({
@@ -42,10 +41,10 @@ test('the + inserts nothing until a kind is picked, then one heading after the b
 	await expect(added.locator(':scope > h1')).toHaveCount(1);
 
 	// One undo step takes the insertion back; redo gives it back with its caret.
-	await page.keyboard.press(`${modKey}+Z`);
+	await page.keyboard.press(`${modKey}+z`);
 	await expect(topBlocks(page)).toHaveCount(count);
 	await expect(page.locator('[data-edytor-block="page-end"]')).toHaveText('One');
-	await page.keyboard.press(`${modKey}+Shift+Z`);
+	await page.keyboard.press(`${modKey}+Shift+z`);
 	await expect(added).toHaveAttribute('data-edytor-type', 'heading');
 	await expect(added.locator(':scope > h1')).toHaveCount(1);
 	await page.keyboard.type('Title');

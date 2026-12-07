@@ -30,29 +30,30 @@ const open = async (page: Page, children: Json[], scenario = 'dst') => {
 const shape = (page: Page) =>
 	page.evaluate(() => {
 		const edytor = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
-		return edytor.value.children.map(
-			(b: any) => `${b.type}:${(b.content ?? []).map((part: any) => part.text ?? '@').join('')}`
+		return edytor.doc.toJSON().children.map(
+			(b: any) =>
+				`${b.type}:${(b.runs ?? []).map((part: any) => ('atom' in part ? '@' : (part.text ?? ''))).join('')}`
 		);
 	});
 
 /** The model caret: its block's id (or `new` for a block the fixture did not name), offset. */
 const caret = (page: Page, ids: string[]) =>
 	page.evaluate((known) => {
-		const view = (window as unknown as { __EDYTOR__: any }).__EDYTOR__.selection;
-		const state = {
-			...view.textRange(),
-			startBlock: view.textRange().startText?.parent,
-			isCollapsed: view.projection.isCollapsed
-		};
-		const id = state.startBlock?.id;
-		return [known.includes(id) ? id : 'new', state.yStart, state.isCollapsed];
+		const sel = (window as unknown as { __EDYTOR__: any }).__EDYTOR__.selection;
+		if (sel?.kind !== 'range') return [null, 0, false];
+		const id = sel.anchor.block;
+		const isCollapsed =
+			sel.anchor.block === sel.focus.block && sel.anchor.offset === sel.focus.offset;
+		return [known.includes(id) ? id : 'new', sel.anchor.offset, isCollapsed];
 	}, ids);
 
-/** Open (or close) the toggle `id` as a click on its marker would. */
+/** Open (or close) the toggle `id`. */
 const expand = (page: Page, id: string, open = true) =>
 	page.evaluate(
 		([id, open]) => {
-			(document.querySelector(`[data-edytor-block="${id}"]`) as HTMLDetailsElement).open = open;
+			(window as unknown as { __EDYTOR__: any }).__EDYTOR__.transact((tx: any) =>
+				tx.patch(id, { data: { open } })
+			);
 		},
 		[id, open] as const
 	);
@@ -61,19 +62,18 @@ const expand = (page: Page, id: string, open = true) =>
 const endOf = async (page: Page, id: string) => {
 	const text = page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first();
 	const box = (await text.boundingBox())!;
-	await page.mouse.click(box.x + box.width + 2, box.y + box.height / 2);
+	await page.mouse.click(box.x + box.width - 2, box.y + box.height / 2);
 	const length = (await text.textContent())!.length;
 	await expect
 		.poll(() =>
 			page.evaluate(() => {
-				const state = ((s) =>
-					s && {
-						...s.textRange(),
-						startBlock: s.textRange().startText?.parent,
-						isCollapsed: s.projection.isCollapsed,
-						isReversed: s.projection.isReversed
-					})((window as unknown as { __EDYTOR__: any }).__EDYTOR__.selection);
-				return [state.startBlock?.id, state.yStart, state.isCollapsed];
+				const sel = (window as unknown as { __EDYTOR__: any }).__EDYTOR__.selection;
+				if (sel?.kind !== 'range') return null;
+				return [
+					sel.anchor.block,
+					sel.anchor.offset,
+					sel.anchor.block === sel.focus.block && sel.anchor.offset === sel.focus.offset
+				];
 			})
 		)
 		.toEqual([id, length, true]);
@@ -177,11 +177,10 @@ test.describe('ArrowDown at the last stop (nav.trailing.exit)', () => {
 		await page.mouse.click(box.x + 20, box.y + 6);
 		await expect
 			.poll(() =>
-				page.evaluate(
-					() =>
-						(window as unknown as { __EDYTOR__: any }).__EDYTOR__.selection.textRange().startText
-							?.parent?.id
-				)
+				page.evaluate(() => {
+					const sel = (window as unknown as { __EDYTOR__: any }).__EDYTOR__.selection;
+					return sel?.kind === 'range' ? sel.anchor.block : null;
+				})
 			)
 			.toBe('K');
 		await page.keyboard.press('ArrowDown');
@@ -192,6 +191,7 @@ test.describe('ArrowDown at the last stop (nav.trailing.exit)', () => {
 
 test.describe('a press below the last block (nav.trailing.press)', () => {
 	const pressBelow = async (page: Page) => {
+		await page.addStyleTag({ content: '[data-edytor] { padding-bottom: 40px; }' });
 		const last = page.locator('[data-edytor] > [data-edytor-block]').last();
 		const box = (await last.boundingBox())!;
 		const host = (await page.locator('[data-edytor]').first().boundingBox())!;

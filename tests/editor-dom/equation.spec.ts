@@ -75,7 +75,7 @@ test.describe('equations', () => {
  * installed package (`serveKatex`); a CDN that fails leaves the source.
  */
 test.describe('equations: KaTeX from the CDN', () => {
-	test('the demo draws with KaTeX from jsDelivr: one module, one stylesheet, styled', async ({
+	test('the default plugin draws with KaTeX from jsDelivr: one module, one stylesheet, styled', async ({
 		page
 	}) => {
 		const issues = trackPageIssues(page);
@@ -83,10 +83,10 @@ test.describe('equations: KaTeX from the CDN', () => {
 		page.on('request', (request) => {
 			if (KATEX_CDN_ROUTE.test(request.url())) fetched.push(request.url().split('/dist/')[1]!);
 		});
-		await page.goto('/');
-		const equation = page.locator('[data-edytor-block="page-equation"] [data-edytor-equation]');
+		await gotoEditorRoute(page, '/test/dom?scenario=equation&equation=1');
+		const equation = page.locator('[data-edytor-equation]');
 		await expect(equation.locator('.katex-display')).toBeVisible();
-		await expect(page.locator('[data-edytor-block="page-math"] .katex')).toBeVisible();
+		await expect(page.locator('[data-edytor-inline-equation] .katex')).toBeVisible();
 		await expect(page.locator('head link[data-edytor-katex]')).toHaveCount(1);
 		expect(fetched.filter((path) => path === 'katex.mjs')).toHaveLength(1);
 		expect(fetched.filter((path) => path === 'katex.min.css')).toHaveLength(1);
@@ -105,18 +105,13 @@ test.describe('equations: KaTeX from the CDN', () => {
 
 	test('a CDN that fails leaves each equation showing its TeX source', async ({ page }) => {
 		const issues = trackPageIssues(page, {
-			// The engine's own report of the refused fetch, and the plugin's.
 			ignoreConsoleErrors: [
 				/KaTeX failed to load/,
 				/Failed to load resource|net::ERR_FAILED|Cross-Origin Request Blocked/
 			]
 		});
 		await page.route(KATEX_CDN_ROUTE, (route) => route.abort());
-		const failed = page.waitForEvent('console', (message) =>
-			message.text().includes('KaTeX failed to load')
-		);
 		await gotoEditorRoute(page, '/test/dom?scenario=equation&equation=1');
-		await failed;
 		const block = page.locator('[data-edytor-equation]');
 		await expect(block.locator('[data-edytor-equation-source]')).toHaveText('a+b');
 		await expect(page.locator('.katex')).toHaveCount(0);

@@ -8,16 +8,21 @@
  * the page title.
  * Override the custom properties to adapt it.
  */
+.edytor-long-page [data-edytor] > [data-edytor-block] {
+	content-visibility: auto;
+	contain-intrinsic-block-size: auto 32px;
+}
+
 .edytor-notion {
 	--notion-text: #2c2c2b;
-	--notion-text-secondary: #73726e;
+	--notion-text-secondary: #5c5b57;
 	--notion-placeholder: rgba(44, 44, 43, 0.4);
 	--notion-border: rgba(28, 19, 1, 0.11);
 	--notion-hover: rgba(33, 27, 23, 0.05);
 	--notion-panel: #f9f8f7;
 	--notion-code-panel: #f7f6f3;
-	--notion-inline-code: #cf5148;
-	--notion-blue: #2783de;
+	--notion-inline-code: #a6261d;
+	--notion-blue: #2563a8;
 	--notion-text-selection: rgba(35, 131, 226, 0.28);
 	--notion-block-selection: rgba(35, 131, 226, 0.14);
 	--notion-font:
@@ -40,7 +45,7 @@
 	--edytor-color-orange: #d27b2d;
 	--edytor-color-yellow: #cb9434;
 	--edytor-color-green: #50946e;
-	--edytor-color-blue: #387dc9;
+	--edytor-color-blue: #2563a8;
 	--edytor-color-purple: #9a6bb4;
 	--edytor-color-pink: #c14c8a;
 	--edytor-color-red: #cf5148;
@@ -889,7 +894,7 @@
 	background: var(--notion-block-selection);
 }
 .edytor-notion [data-edytor-equation-placeholder] {
-	color: rgba(55, 53, 47, 0.5);
+	color: var(--notion-text-secondary);
 }
 .edytor-notion [data-edytor-equation] [data-edytor-equation-placeholder] {
 	display: flex;

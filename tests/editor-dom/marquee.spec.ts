@@ -28,25 +28,26 @@ const open = async (page: Page, children: Json[]) => {
 const selected = (page: Page) =>
 	page.evaluate(() => {
 		const edytor = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
-		return [...edytor.selection.selectedBlocks]
-			.sort(edytor.compareBlocks)
-			.map((block: { id: string }) => block.id);
+		if (edytor.selection?.kind !== 'blocks') return [];
+		const order = edytor.doc.order() as string[];
+		return [...(edytor.selection.ids as string[])].sort(
+			(a, b) => order.indexOf(a) - order.indexOf(b)
+		);
 	});
 
 /** The selection's kind and the caret's block and offset. */
 const value = (page: Page) =>
 	page.evaluate(() => {
-		const { selection } = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
-		const caret = selection.caret;
-		return [selection.value.kind, caret?.block.id ?? null, caret?.offset ?? null];
+		const sel = (window as unknown as { __EDYTOR__: any }).__EDYTOR__.selection;
+		if (!sel) return ['none', null, null];
+		if (sel.kind === 'blocks') return ['blocks', null, null];
+		const collapsed =
+			sel.anchor.block === sel.focus.block && sel.anchor.offset === sel.focus.offset;
+		return ['text', collapsed ? sel.focus.block : null, collapsed ? sel.focus.offset : null];
 	});
 
 const ids = (page: Page) =>
-	page.evaluate(() =>
-		(window as unknown as { __EDYTOR__: any }).__EDYTOR__.value.children.map(
-			(block: { id: string }) => block.id
-		)
-	);
+	page.evaluate(() => [...(window as unknown as { __EDYTOR__: any }).__EDYTOR__.doc.children(null)]);
 
 const boxOf = async (page: Page, id: string) =>
 	(await page.locator(`[data-edytor-block="${id}"]`).boundingBox())!;
@@ -120,11 +121,13 @@ test.describe('the marquee (sel.marquee)', () => {
 		await page.keyboard.type('x');
 		await expect
 			.poll(() =>
-				page.evaluate(
-					() => (window as unknown as { __EDYTOR__: any }).__EDYTOR__.value.children[2].content
-				)
+				page.evaluate(() => {
+					const doc = (window as unknown as { __EDYTOR__: any }).__EDYTOR__.doc;
+					const lastId = doc.children(null)[2];
+					return lastId ? doc.textOf(lastId) : '';
+				})
 			)
-			.toEqual([{ text: 'x' }]);
+			.toBe('x');
 	});
 
 	test('a drag that starts in text stays a text selection', async ({ page }) => {

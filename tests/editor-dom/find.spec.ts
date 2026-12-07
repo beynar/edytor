@@ -92,7 +92,7 @@ test.describe('find and replace', () => {
 		await expect(page.locator('[data-edytor-find-count]')).toHaveText('2/3');
 		await page.keyboard.press('Enter');
 		await expect(page.locator('[data-edytor-find-count]')).toHaveText('3/3');
-		await expect(page.locator('[data-edytor-block="t"]')).toHaveJSProperty('open', true);
+		await expect(page.locator('[data-edytor-block="t"]')).toHaveAttribute('data-open', 'true');
 		await expect(page.locator('[data-edytor-find-match]')).toHaveCount(3);
 		await expect
 			.poll(async () => {

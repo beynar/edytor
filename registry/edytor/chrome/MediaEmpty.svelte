@@ -229,7 +229,7 @@
 		padding: 12px 36px 12px 12px;
 		border-radius: 6px;
 		background: var(--accent);
-		color: var(--muted-foreground);
+		color: var(--foreground);
 		font: inherit;
 		font-size: 14px;
 		text-align: left;

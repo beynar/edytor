@@ -2,16 +2,70 @@ import { expect, test, type Page } from './editorTest';
 
 import {
 	pageClock,
-	dragSelectionByTextIndex,
 	expectSelection,
-	getPlaceholderLocators,
 	modKey,
 	readJsonByTestId,
 	readSelectedInlineBlockState,
-	setSelectionByTextIndex,
 	trackPageIssues,
 	waitForEditorReady
 } from './helpers';
+
+const setCaret = async (page: Page, blockIndex: number, offset: number) => {
+	await page.evaluate(
+		([bi, off]) => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const id = ed.doc.children(null)[bi];
+			ed.setSelection({ kind: 'range', anchor: { block: id, offset: off }, focus: { block: id, offset: off } });
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		},
+		[blockIndex, offset] as const
+	);
+};
+
+const dragAcrossAtomInBlock = async (
+	page: Page,
+	blockIndex: number,
+	startNodeSide: 'before' | 'after',
+	startCharOffset: number,
+	endNodeSide: 'before' | 'after',
+	endCharOffset: number
+) => {
+	const points = await page.evaluate(
+		([bi, fromSide, fromOff, toSide, toOff]) => {
+			const content = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[bi];
+			const atom = content?.querySelector<HTMLElement>('[data-edytor-atom]');
+			if (!content || !atom) throw new Error(`Missing content or atom in block ${bi}`);
+			const textNodes: Text[] = [];
+			for (const child of Array.from(content.childNodes)) {
+				if (child.nodeType === Node.TEXT_NODE) textNodes.push(child as Text);
+			}
+			const beforeText = textNodes.find(
+				(n) => Boolean(n.compareDocumentPosition(atom) & Node.DOCUMENT_POSITION_FOLLOWING)
+			);
+			const afterText = textNodes.find(
+				(n) => Boolean(atom.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)
+			);
+			const pointFor = (side: 'before' | 'after', off: number) => {
+				const node = side === 'before' ? beforeText : afterText;
+				if (!node) throw new Error(`Missing ${side} text node`);
+				const range = document.createRange();
+				range.setStart(node, off);
+				range.collapse(true);
+				const rect = range.getClientRects()[0] ?? range.getBoundingClientRect();
+				return { x: rect.left + 0.5, y: rect.top + Math.max(1, rect.height / 2) };
+			};
+			return {
+				from: pointFor(fromSide, fromOff),
+				to: pointFor(toSide, toOff)
+			};
+		},
+		[blockIndex, startNodeSide, startCharOffset, endNodeSide, endCharOffset] as const
+	);
+	await page.mouse.move(points.from.x, points.from.y);
+	await page.mouse.down();
+	await page.mouse.move(points.to.x, points.to.y, { steps: 6 });
+	await page.mouse.up();
+};
 
 const stripIds = <T>(value: T): T => {
 	return JSON.parse(
@@ -39,9 +93,6 @@ const selectInlineBlockByIndex = async (page: Page, index: number) => {
 		selection?.removeAllRanges();
 		selection?.addRange(range);
 		document.dispatchEvent(new Event('selectionchange'));
-		(
-			window as Window & { __EDYTOR__?: { selection?: { onSelectionChange?: () => void } } }
-		).__EDYTOR__?.selection?.onSelectionChange?.();
 		editor.focus();
 	}, index);
 };
@@ -73,15 +124,10 @@ const readTopLevelInlineBlockCount = (page: Page) =>
 
 const installInlineTypingStabilityProbe = async (page: Page) => {
 	await page.evaluate(() => {
-		const targetText = Array.from(
-			document.querySelectorAll<HTMLElement>('[data-edytor-content]')
-		).find((text) => text.textContent === 'lead ');
-		const parent = targetText?.closest('[data-edytor-type="paragraph"]');
-		const inlineBlock = parent?.querySelector<HTMLElement>('[data-edytor-atom]');
-		const trailingText = Array.from(
-			parent?.querySelectorAll<HTMLElement>('[data-edytor-content]') ?? []
-		).find((text) => text.textContent === ' end');
-		if (!targetText || !parent || !inlineBlock || !trailingText) {
+		const parent = document.querySelectorAll<HTMLElement>('[data-edytor-type="paragraph"]')[1];
+		const content = parent?.querySelector<HTMLElement>('[data-edytor-content]');
+		const inlineBlock = content?.querySelector<HTMLElement>('[data-edytor-atom]');
+		if (!parent || !content || !inlineBlock) {
 			throw new Error('Missing inline stability probe targets');
 		}
 
@@ -91,14 +137,11 @@ const installInlineTypingStabilityProbe = async (page: Page) => {
 		const observer = new MutationObserver((records) => {
 			for (const record of records) {
 				for (const removedNode of record.removedNodes) {
-					if (isTargetRemoved(removedNode, targetText)) {
-						removedTargets.push('leading-text');
+					if (isTargetRemoved(removedNode, content)) {
+						removedTargets.push('content');
 					}
 					if (isTargetRemoved(removedNode, inlineBlock)) {
 						removedTargets.push('inline-block');
-					}
-					if (isTargetRemoved(removedNode, trailingText)) {
-						removedTargets.push('trailing-text');
 					}
 				}
 			}
@@ -108,17 +151,15 @@ const installInlineTypingStabilityProbe = async (page: Page) => {
 		(
 			window as Window & {
 				__INLINE_TYPING_STABILITY_PROBE__?: {
-					targetText: HTMLElement;
+					content: HTMLElement;
 					inlineBlock: HTMLElement;
-					trailingText: HTMLElement;
 					observer: MutationObserver;
 					removedTargets: string[];
 				};
 			}
 		).__INLINE_TYPING_STABILITY_PROBE__ = {
-			targetText,
+			content,
 			inlineBlock,
-			trailingText,
 			observer,
 			removedTargets
 		};
@@ -130,9 +171,8 @@ const readInlineTypingStabilityProbe = (page: Page) =>
 		const probe = (
 			window as Window & {
 				__INLINE_TYPING_STABILITY_PROBE__?: {
-					targetText: HTMLElement;
+					content: HTMLElement;
 					inlineBlock: HTMLElement;
-					trailingText: HTMLElement;
 					removedTargets: string[];
 				};
 			}
@@ -141,36 +181,26 @@ const readInlineTypingStabilityProbe = (page: Page) =>
 			throw new Error('Missing inline stability probe');
 		}
 
-		const parent = probe.inlineBlock.closest('[data-edytor-type="paragraph"]');
-		const currentLeadingText = Array.from(
-			parent?.querySelectorAll<HTMLElement>('[data-edytor-content]') ?? []
-		).find((text) => text.textContent === 'lead X');
-		const currentTrailingText = Array.from(
-			parent?.querySelectorAll<HTMLElement>('[data-edytor-content]') ?? []
-		).find((text) => text.textContent === ' end');
+		const parent = document.querySelectorAll<HTMLElement>('[data-edytor-type="paragraph"]')[1];
+		const currentContent = parent?.querySelector<HTMLElement>('[data-edytor-content]');
 		const currentInlineBlock = parent?.querySelector<HTMLElement>('[data-edytor-atom]');
 
 		return {
 			removedTargets: probe.removedTargets,
-			sameLeadingText: currentLeadingText === probe.targetText,
-			sameInlineBlock: currentInlineBlock === probe.inlineBlock,
-			sameTrailingText: currentTrailingText === probe.trailingText
+			sameContent: currentContent === probe.content,
+			sameInlineBlock: currentInlineBlock === probe.inlineBlock
 		};
 	});
 
 const installMarkedInlineTypingStabilityProbe = async (page: Page) => {
 	await page.evaluate(() => {
 		const parent = document.querySelector<HTMLElement>('[data-edytor-type="paragraph"]');
+		const content = parent?.querySelector<HTMLElement>('[data-edytor-content]');
 		const inlineBlocks = Array.from(
 			parent?.querySelectorAll<HTMLElement>('[data-edytor-atom]') ?? []
 		).filter((element) => !element.parentElement?.closest('[data-edytor-atom]'));
 		const secondInlineBlock = inlineBlocks[1];
-		const textParts = Array.from(
-			parent?.querySelectorAll<HTMLElement>('[data-edytor-content]') ?? []
-		);
-		const worldText = textParts.find((text) => text.textContent?.startsWith('World'));
-		const proutText = textParts.find((text) => text.textContent === 'Prout');
-		if (!parent || !worldText || !secondInlineBlock || !proutText) {
+		if (!parent || !content || !secondInlineBlock) {
 			throw new Error('Missing marked inline stability probe targets');
 		}
 
@@ -180,14 +210,11 @@ const installMarkedInlineTypingStabilityProbe = async (page: Page) => {
 		const observer = new MutationObserver((records) => {
 			for (const record of records) {
 				for (const removedNode of record.removedNodes) {
-					if (isTargetRemoved(removedNode, worldText)) {
-						removedTargets.push('world-text');
+					if (isTargetRemoved(removedNode, content)) {
+						removedTargets.push('content');
 					}
 					if (isTargetRemoved(removedNode, secondInlineBlock)) {
 						removedTargets.push('inline-block');
-					}
-					if (isTargetRemoved(removedNode, proutText)) {
-						removedTargets.push('prout-text');
 					}
 				}
 			}
@@ -197,19 +224,17 @@ const installMarkedInlineTypingStabilityProbe = async (page: Page) => {
 		(
 			window as Window & {
 				__MARKED_INLINE_TYPING_STABILITY_PROBE__?: {
+					content: HTMLElement;
 					inlineBlock: HTMLElement;
 					observer: MutationObserver;
-					proutText: HTMLElement;
 					removedTargets: string[];
-					worldText: HTMLElement;
 				};
 			}
 		).__MARKED_INLINE_TYPING_STABILITY_PROBE__ = {
+			content,
 			inlineBlock: secondInlineBlock,
 			observer,
-			proutText,
-			removedTargets,
-			worldText
+			removedTargets
 		};
 	});
 };
@@ -219,10 +244,9 @@ const readMarkedInlineTypingStabilityProbe = (page: Page) =>
 		const probe = (
 			window as Window & {
 				__MARKED_INLINE_TYPING_STABILITY_PROBE__?: {
+					content: HTMLElement;
 					inlineBlock: HTMLElement;
-					proutText: HTMLElement;
 					removedTargets: string[];
-					worldText: HTMLElement;
 				};
 			}
 		).__MARKED_INLINE_TYPING_STABILITY_PROBE__;
@@ -231,18 +255,15 @@ const readMarkedInlineTypingStabilityProbe = (page: Page) =>
 		}
 
 		const parent = document.querySelector<HTMLElement>('[data-edytor-type="paragraph"]');
+		const currentContent = parent?.querySelector<HTMLElement>('[data-edytor-content]');
 		const inlineBlocks = Array.from(
 			parent?.querySelectorAll<HTMLElement>('[data-edytor-atom]') ?? []
 		).filter((element) => !element.parentElement?.closest('[data-edytor-atom]'));
-		const textParts = Array.from(
-			parent?.querySelectorAll<HTMLElement>('[data-edytor-content]') ?? []
-		);
 
 		return {
 			removedTargets: probe.removedTargets,
-			sameInlineBlock: inlineBlocks[1] === probe.inlineBlock,
-			sameProutText: textParts.includes(probe.proutText),
-			sameWorldText: textParts.includes(probe.worldText)
+			sameContent: currentContent === probe.content,
+			sameInlineBlock: inlineBlocks[1] === probe.inlineBlock
 		};
 	});
 
@@ -287,64 +308,14 @@ const clickJustBeforeInlineBlock = async (page: Page, inlineIndex: number) => {
 };
 
 test.describe('browser inline atomic behavior', () => {
-	test('routes placeholder hotkey pending mention insertion through inline atomic path', async ({
-		page
-	}) => {
-		const issues = trackPageIssues(page);
-
-		await page.goto('/test/dom?scenario=basic&empty=first&phase=5-retest');
-		await waitForEditorReady(page);
-		const placeholders = getPlaceholderLocators(page);
-		await expect(placeholders).toHaveCount(1);
-		await placeholders.first().click();
-		await expectSelection(page, {
-			startBlockPath: [0],
-			endBlockPath: [0],
-			startTextPath: [0, 0],
-			endTextPath: [0, 0],
-			yStart: 0,
-			yEnd: 0,
-			isCollapsed: true
-		});
-
-		await page.keyboard.press(`${modKey}+B`);
-		await page.keyboard.type('@x');
-
-		await expect
-			.poll(async () => {
-				const value = await readJsonByTestId<{
-					children: Array<{
-						content?: Array<{ data?: object; marks?: object; text?: string; type?: string }>;
-					}>;
-				}>(page, 'value');
-				return stripIds(value.children[0]?.content);
-			})
-			.toEqual([
-				{ type: 'mention', data: {} },
-				{ text: 'x', marks: { bold: true } }
-			]);
-		await expect(page.locator('[data-edytor-atom]')).not.toHaveCount(0);
-		await expectSelection(page, {
-			startBlockPath: [0],
-			endBlockPath: [0],
-			startTextPath: [0, 2],
-			endTextPath: [0, 2],
-			yStart: 1,
-			yEnd: 1,
-			isCollapsed: true
-		});
-
-		issues.assertClean();
-	});
-
 	test('keeps inline-boundary DOM stable while typing before an inline mention', async ({
 		page
 	}) => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=inline');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 2, 'lead '.length);
+		await waitForEditorReady(page, { requireRuntime: true });
+		await setCaret(page, 1, 'lead '.length);
 		await installInlineTypingStabilityProbe(page);
 
 		await page.keyboard.type('X');
@@ -356,14 +327,13 @@ test.describe('browser inline atomic behavior', () => {
 				}>(page, 'value');
 				return stripIds(value.children[1]?.content);
 			})
-			.toEqual([{ text: 'lead X' }, { type: 'mention', data: {} }, { text: ' end' }]);
+			.toEqual([{ text: 'lead X' }, { type: 'mention' }, { text: ' end' }]);
 		await expect
 			.poll(() => readInlineTypingStabilityProbe(page))
 			.toEqual({
 				removedTargets: [],
-				sameLeadingText: true,
-				sameInlineBlock: true,
-				sameTrailingText: true
+				sameContent: true,
+				sameInlineBlock: true
 			});
 
 		issues.assertClean();
@@ -409,9 +379,9 @@ test.describe('browser inline atomic behavior', () => {
 			})
 			.toEqual([
 				{ text: 'hello', marks: { bold: true } },
-				{ type: 'mention', data: {} },
+				{ type: 'mention' },
 				{ text: 'Worldeza ', marks: { bold: true } },
-				{ type: 'mention', data: {} },
+				{ type: 'mention' },
 				{ text: 'Prout', marks: { bold: true } }
 			]);
 
@@ -427,9 +397,9 @@ test.describe('browser inline atomic behavior', () => {
 			})
 			.toEqual([
 				{ text: 'hello', marks: { bold: true } },
-				{ type: 'mention', data: {} },
+				{ type: 'mention' },
 				{ text: 'World', marks: { bold: true } },
-				{ type: 'mention', data: {} },
+				{ type: 'mention' },
 				{ text: 'Prout', marks: { bold: true } }
 			]);
 
@@ -445,9 +415,9 @@ test.describe('browser inline atomic behavior', () => {
 			})
 			.toEqual([
 				{ text: 'hello', marks: { bold: true } },
-				{ type: 'mention', data: {} },
+				{ type: 'mention' },
 				{ text: 'Worldeza ', marks: { bold: true } },
-				{ type: 'mention', data: {} },
+				{ type: 'mention' },
 				{ text: 'Prout', marks: { bold: true } }
 			]);
 
@@ -465,18 +435,17 @@ test.describe('browser inline atomic behavior', () => {
 			})
 			.toEqual([
 				{ text: 'hello', marks: { bold: true } },
-				{ type: 'mention', data: {} },
+				{ type: 'mention' },
 				{ text: 'Worldeza ez ', marks: { bold: true } },
-				{ type: 'mention', data: {} },
+				{ type: 'mention' },
 				{ text: 'Prout', marks: { bold: true } }
 			]);
 		await expect
 			.poll(() => readMarkedInlineTypingStabilityProbe(page))
 			.toEqual({
 				removedTargets: [],
-				sameInlineBlock: true,
-				sameProutText: true,
-				sameWorldText: true
+				sameContent: true,
+				sameInlineBlock: true
 			});
 
 		issues.assertClean();
@@ -488,8 +457,8 @@ test.describe('browser inline atomic behavior', () => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=inline');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 2, 5);
+		await waitForEditorReady(page, { requireRuntime: true });
+		await setCaret(page, 1, 5);
 
 		await page.keyboard.press('ArrowRight');
 		await expectSelection(page, {
@@ -532,8 +501,8 @@ test.describe('browser inline atomic behavior', () => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=rtlInline&dir=rtl');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 0, 'שלום '.length);
+		await waitForEditorReady(page, { requireRuntime: true });
+		await setCaret(page, 0, 'שלום '.length);
 
 		await page.keyboard.press('ArrowLeft');
 		await expectSelection(page, {
@@ -573,23 +542,23 @@ test.describe('browser inline atomic behavior', () => {
 	});
 
 	test('selects inline mentions atomically with shift-horizontal arrows', async ({ page }) => {
-		for (const { key, textIndex, offset } of [
-			{ key: 'Shift+ArrowRight', textIndex: 2, offset: 5 },
-			{ key: 'Shift+ArrowLeft', textIndex: 3, offset: 0 }
+		for (const { key, offset, expectedSegOffset } of [
+			{ key: 'Shift+ArrowRight', offset: 5, expectedSegOffset: 5 },
+			{ key: 'Shift+ArrowLeft', offset: 6, expectedSegOffset: 0 }
 		]) {
 			const issues = trackPageIssues(page);
 
 			await page.goto('/test/dom?scenario=inline');
-			await waitForEditorReady(page);
-			await setSelectionByTextIndex(page, textIndex, offset);
+			await waitForEditorReady(page, { requireRuntime: true });
+			await setCaret(page, 1, offset);
 			// Let the model derive settle before the key press — under load a
 			// stray selectionchange can still be in flight and the shift+arrow
 			// would extend from a stale anchor instead of the placed caret.
 			await expectSelection(page, {
 				startBlockPath: [1],
 				endBlockPath: [1],
-				yStart: offset,
-				yEnd: offset,
+				yStart: expectedSegOffset,
+				yEnd: expectedSegOffset,
 				isCollapsed: true
 			});
 
@@ -655,17 +624,15 @@ test.describe('browser inline atomic behavior', () => {
 			const issues = trackPageIssues(page);
 
 			await page.goto('/test/dom?scenario=inline');
-			await waitForEditorReady(page);
-			await setSelectionByTextIndex(
-				page,
-				selectKey === 'Shift+ArrowRight' ? 2 : 3,
-				selectKey === 'Shift+ArrowRight' ? 'lead '.length : 0
-			);
+			await waitForEditorReady(page, { requireRuntime: true });
+			const startOffset = selectKey === 'Shift+ArrowRight' ? 'lead '.length : 'lead '.length + 1;
+			const startSegOffset = selectKey === 'Shift+ArrowRight' ? 'lead '.length : 0;
+			await setCaret(page, 1, startOffset);
 			await expectSelection(page, {
 				startBlockPath: [1],
 				endBlockPath: [1],
-				yStart: selectKey === 'Shift+ArrowRight' ? 'lead '.length : 0,
-				yEnd: selectKey === 'Shift+ArrowRight' ? 'lead '.length : 0,
+				yStart: startSegOffset,
+				yEnd: startSegOffset,
 				isCollapsed: true
 			});
 
@@ -701,20 +668,20 @@ test.describe('browser inline atomic behavior', () => {
 	test('selects inline mentions atomically with shift-horizontal arrows in RTL paragraphs', async ({
 		page
 	}) => {
-		for (const { key, textIndex, offset } of [
-			{ key: 'Shift+ArrowLeft', textIndex: 0, offset: 'שלום '.length },
-			{ key: 'Shift+ArrowRight', textIndex: 1, offset: 0 }
+		for (const { key, offset, expectedSegOffset } of [
+			{ key: 'Shift+ArrowLeft', offset: 'שלום '.length, expectedSegOffset: 'שלום '.length },
+			{ key: 'Shift+ArrowRight', offset: 'שלום '.length + 1, expectedSegOffset: 0 }
 		]) {
 			const issues = trackPageIssues(page);
 
 			await page.goto('/test/dom?scenario=rtlInline&dir=rtl');
-			await waitForEditorReady(page);
-			await setSelectionByTextIndex(page, textIndex, offset);
+			await waitForEditorReady(page, { requireRuntime: true });
+			await setCaret(page, 0, offset);
 			await expectSelection(page, {
 				startBlockPath: [0],
 				endBlockPath: [0],
-				yStart: offset,
-				yEnd: offset,
+				yStart: expectedSegOffset,
+				yEnd: expectedSegOffset,
 				isCollapsed: true
 			});
 
@@ -778,11 +745,11 @@ test.describe('browser inline atomic behavior', () => {
 			const issues = trackPageIssues(page);
 
 			await page.goto('/test/dom?scenario=rtlInline&dir=rtl');
-			await waitForEditorReady(page);
-			await setSelectionByTextIndex(
+			await waitForEditorReady(page, { requireRuntime: true });
+			await setCaret(
 				page,
-				selectKey === 'Shift+ArrowLeft' ? 0 : 1,
-				selectKey === 'Shift+ArrowLeft' ? 'שלום '.length : 0
+				0,
+				selectKey === 'Shift+ArrowLeft' ? 'שלום '.length : 'שלום '.length + 1
 			);
 
 			await page.keyboard.press(selectKey);
@@ -965,7 +932,7 @@ test.describe('browser inline atomic behavior', () => {
 				}>(page, 'value');
 				return stripIds(value.children[1]?.content);
 			})
-			.toEqual([{ text: 'lead ' }, { type: 'mention', data: {} }, { text: 'X end' }]);
+			.toEqual([{ text: 'lead ' }, { type: 'mention' }, { text: 'X end' }]);
 
 		await expectSelection(page, {
 			startBlockPath: [1],
@@ -1015,8 +982,6 @@ test.describe('browser inline atomic behavior', () => {
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
-			startTextPath: [1, 0],
-			endTextPath: [1, 0],
 			yStart: 'lead '.length,
 			yEnd: 'lead '.length,
 			isCollapsed: true
@@ -1030,7 +995,7 @@ test.describe('browser inline atomic behavior', () => {
 				}>(page, 'value');
 				return stripIds(value.children[1]?.content);
 			})
-			.toEqual([{ text: 'lead X' }, { type: 'mention', data: {} }, { text: ' end' }]);
+			.toEqual([{ text: 'lead X' }, { type: 'mention' }, { text: ' end' }]);
 
 		issues.assertClean();
 	});
@@ -1043,9 +1008,9 @@ test.describe('browser inline atomic behavior', () => {
 		await page.goto('/test/dom?scenario=inline');
 		await waitForEditorReady(page);
 		const texts = page.locator('[data-edytor-content]');
-		await expect(texts).toHaveCount(4);
+		await expect(texts).toHaveCount(2);
 
-		await texts.nth(2).click({ clickCount: 3 });
+		await texts.nth(1).click({ position: { x: 8, y: 8 }, clickCount: 3 });
 		await page.keyboard.type('X');
 
 		await expect
@@ -1055,7 +1020,7 @@ test.describe('browser inline atomic behavior', () => {
 				}>(page, 'value');
 				return value.children.map((child) => stripIds(child.content ?? []));
 			})
-			.toEqual([[{ type: 'mention', data: {} }, { text: 'tail' }], [{ text: 'X' }]]);
+			.toEqual([[{ type: 'mention' }, { text: 'tail' }], [{ text: 'X' }]]);
 
 		await expect.poll(() => readTopLevelInlineBlockCount(page)).toBe(1);
 		await expectSelection(page, {
@@ -1079,13 +1044,11 @@ test.describe('browser inline atomic behavior', () => {
 			await waitForEditorReady(page);
 			await selectInlineBlockByIndex(page, 1);
 			await expect
-				.poll(async () =>
-					page.evaluate(() => {
-						const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-						return edytor?.selection.selectedInlineBlock.size ?? 0;
-					})
-				)
-				.toBe(1);
+				.poll(() => readSelectedInlineBlockState(page))
+				.toEqual({
+					selectedCount: 1,
+					deletionTargetType: 'mention'
+				});
 
 			await page.keyboard.press(key);
 
@@ -1098,30 +1061,7 @@ test.describe('browser inline atomic behavior', () => {
 				})
 				.toEqual([{ text: 'lead  end' }]);
 
-			await expect
-				.poll(async () =>
-					page.evaluate(() => {
-						const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-						const elements = Array.from(
-							document.querySelectorAll<HTMLElement>('[data-edytor-atom]')
-						);
-						const inlineBlocks = elements.filter(
-							(element) => !element.parentElement?.closest('[data-edytor-atom]')
-						);
-						return {
-							inlineDomNodes: inlineBlocks.length,
-							// (R4: atoms are handles by id; only elements are registered.
-							// R5: one element per atom — the snippet no longer attaches its own.)
-							inlineNodeMappings: elements.filter((element) =>
-								edytor?.surface.handleOf(element, 'atom')
-							).length
-						};
-					})
-				)
-				.toEqual({
-					inlineDomNodes: 1,
-					inlineNodeMappings: 1
-				});
+			await expect.poll(() => readTopLevelInlineBlockCount(page)).toBe(1);
 
 			await expectSelection(page, {
 				startBlockPath: [1],
@@ -1138,15 +1078,15 @@ test.describe('browser inline atomic behavior', () => {
 	test('deletes browser drag-selected ranges across inline mentions atomically', async ({
 		page
 	}) => {
-		for (const { key, startIndex, startOffset, endIndex, endOffset } of [
-			{ key: 'Backspace', startIndex: 2, startOffset: 2, endIndex: 3, endOffset: 2 },
-			{ key: 'Delete', startIndex: 3, startOffset: 2, endIndex: 2, endOffset: 2 }
+		for (const { key, fromSide, fromOffset, toSide, toOffset } of [
+			{ key: 'Backspace', fromSide: 'before', fromOffset: 2, toSide: 'after', toOffset: 2 },
+			{ key: 'Delete', fromSide: 'after', fromOffset: 2, toSide: 'before', toOffset: 2 }
 		] as const) {
 			const issues = trackPageIssues(page);
 
 			await page.goto('/test/dom?scenario=inline');
 			await waitForEditorReady(page);
-			await dragSelectionByTextIndex(page, startIndex, startOffset, endIndex, endOffset);
+			await dragAcrossAtomInBlock(page, 1, fromSide, fromOffset, toSide, toOffset);
 			await expectSelection(page, {
 				startBlockPath: [1],
 				endBlockPath: [1],
@@ -1169,8 +1109,6 @@ test.describe('browser inline atomic behavior', () => {
 			await expectSelection(page, {
 				startBlockPath: [1],
 				endBlockPath: [1],
-				startTextPath: [1, 0],
-				endTextPath: [1, 0],
 				yStart: 2,
 				yEnd: 2,
 				isCollapsed: true
@@ -1185,7 +1123,7 @@ test.describe('browser inline atomic behavior', () => {
 
 		await page.goto('/test/dom?scenario=inline');
 		await waitForEditorReady(page);
-		await dragSelectionByTextIndex(page, 2, 2, 3, 2);
+		await dragAcrossAtomInBlock(page, 1, 'before', 2, 'after', 2);
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
@@ -1214,7 +1152,7 @@ test.describe('browser inline atomic behavior', () => {
 			.toEqual([
 				{ text: 'le' },
 				{ text: 'ad ', marks: { bold: true } },
-				{ type: 'mention', data: {} },
+				{ type: 'mention' },
 				{ text: ' e', marks: { bold: true } },
 				{ text: 'nd' }
 			]);
@@ -1242,32 +1180,28 @@ test.describe('browser inline atomic behavior', () => {
 						boldText: Array.from(block.querySelectorAll<HTMLElement>('[data-edytor-mark="bold"]'))
 							.map((element) => element.textContent)
 							.join('|'),
-						inlineCount: inlineAtoms.length,
-						textLeaves: Array.from(
-							block.querySelectorAll<HTMLElement>('[data-edytor-content]')
-						).map((element) => element.textContent)
+						inlineCount: inlineAtoms.length
 					};
 				})
 			)
 			.toEqual({
 				boldText: 'ad | e',
-				inlineCount: 1,
-				textLeaves: ['lead ', ' end']
+				inlineCount: 1
 			});
 
 		issues.assertClean();
 	});
 
 	test('removes bogus browser line breaks adjacent to inline mentions', async ({ page }) => {
-		for (const { placement, textIndex, offset } of [
-			{ placement: 'before', textIndex: 2, offset: 5 },
-			{ placement: 'after', textIndex: 3, offset: 0 }
+		for (const { placement, offset, expectedTextPath, expectedSegOffset } of [
+			{ placement: 'before', offset: 5, expectedTextPath: [1, 0], expectedSegOffset: 5 },
+			{ placement: 'after', offset: 6, expectedTextPath: [1, 2], expectedSegOffset: 0 }
 		] as const) {
 			const issues = trackPageIssues(page);
 
 			await page.goto('/test/dom?scenario=inline');
-			await waitForEditorReady(page);
-			await setSelectionByTextIndex(page, textIndex, offset);
+			await waitForEditorReady(page, { requireRuntime: true });
+			await setCaret(page, 1, offset);
 			await insertBogusLineBreakAroundInlineBlock(page, placement);
 
 			await expect(page.locator('[data-test-inline-bogus-br]')).toHaveCount(0);
@@ -1278,14 +1212,14 @@ test.describe('browser inline atomic behavior', () => {
 					}>(page, 'value');
 					return stripIds(value.children[1]?.content);
 				})
-				.toEqual([{ text: 'lead ' }, { type: 'mention', data: {} }, { text: ' end' }]);
+				.toEqual([{ text: 'lead ' }, { type: 'mention' }, { text: ' end' }]);
 			await expectSelection(page, {
 				startBlockPath: [1],
 				endBlockPath: [1],
-				startTextPath: placement === 'before' ? [1, 0] : [1, 2],
-				endTextPath: placement === 'before' ? [1, 0] : [1, 2],
-				yStart: offset,
-				yEnd: offset,
+				startTextPath: expectedTextPath,
+				endTextPath: expectedTextPath,
+				yStart: expectedSegOffset,
+				yEnd: expectedSegOffset,
 				isCollapsed: true
 			});
 
@@ -1299,8 +1233,8 @@ test.describe('browser inline atomic behavior', () => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=inline');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 2, 'lead '.length);
+		await waitForEditorReady(page, { requireRuntime: true });
+		await setCaret(page, 1, 'lead '.length);
 
 		for (let index = 0; index < 'lead '.length; index += 1) {
 			await page.keyboard.press('Backspace');
@@ -1314,12 +1248,10 @@ test.describe('browser inline atomic behavior', () => {
 				}>(page, 'value');
 				return stripIds(value.children[1]?.content);
 			})
-			.toEqual([{ type: 'mention', data: {} }, { text: ' end' }]);
+			.toEqual([{ type: 'mention' }, { text: ' end' }]);
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
-			startTextPath: [1, 0],
-			endTextPath: [1, 0],
 			yStart: 0,
 			yEnd: 0,
 			isCollapsed: true

@@ -1,8 +1,8 @@
 import { Y } from '../engine.js';
 import type { EngineDoc, YDoc } from '../engine-api.js';
 import { keepingReplaced } from '../incarnations.js';
-import { DEL_PREFIX, DOC_DATA_ROOT, TYPE } from '../schema.js';
-import { isInitialized, META_KEY, SCHEMA_NAME, SCHEMA_VERSION } from '../doc/gate.js';
+import { DEL_PREFIX, DOC_DATA_ROOT, SCHEMA, TYPE } from '../schema.js';
+import { META_KEY, registryEmpty, SCHEMA_NAME, SCHEMA_VERSION } from '../doc/gate.js';
 import {
 	blockNodeOf,
 	buildInline,
@@ -29,11 +29,17 @@ import {
 } from '../text/model.js';
 import { indexOf, type ContentRun as CrdtRun, type IndexReport } from '../text/runs.js';
 import { patchWrites, readData, writeData, type DataPatch } from '../data.js';
-import { randOf } from '../rand.js';
+import { randOf, setDocRand } from '../rand.js';
 import { bindBlockAttribution } from '../attribution/block.js';
 import { docHistory } from '../doc/history.js';
 import type { DocAnchor } from '../doc/types.js';
-import { nextId, pruneMoveIds, UNTRACKED_ORIGIN } from '../../core/local.js';
+import {
+	historyHooks,
+	nextId,
+	pruneMoveIds,
+	UNTRACKED_ORIGIN,
+	type HistorySelSlot
+} from '../../core/local.js';
 import type {
 	Anchor,
 	BlockId,
@@ -68,8 +74,14 @@ const slotOf = (
 		v as typeof v & { readonly slots: ReadonlyMap<BlockId, { readonly parent: BlockId | null }> }
 	).slots.get(id);
 
-const toCrdtSpec = (spec: BlockSpec): CrdtBlockSpec => ({
-	id: spec.id ?? nextId('b'),
+const hashSeedWriter = (raw: string): number => {
+	let h = 0x811c9dc5;
+	for (let i = 0; i < raw.length; i++) h = Math.imul(h ^ raw.charCodeAt(i), 0x01000193);
+	return h >>> 6 || 1;
+};
+
+const toCrdtSpec = (spec: BlockSpec, mint?: (p: string) => string): CrdtBlockSpec => ({
+	id: spec.id ?? (mint ? mint('b') : nextId('b')),
 	type: spec.type,
 	...(spec.data ? { data: spec.data } : {}),
 	...(spec.runs?.length
@@ -77,12 +89,12 @@ const toCrdtSpec = (spec: BlockSpec): CrdtBlockSpec => ({
 				content: spec.runs.map(
 					(r): CrdtContentItem =>
 						'atom' in r
-							? { kind: 'inline', id: r.id, type: r.type, data: r.data ?? {} }
+							? { kind: 'inline', id: r.id ?? (mint ? mint('a') : nextId('a')), type: r.type, data: r.data ?? {} }
 							: { kind: 'text', text: r.text, ...(r.marks ? { marks: r.marks } : {}) }
 				)
 			}
 		: {}),
-	...(spec.children?.length ? { children: spec.children.map(toCrdtSpec) } : {})
+	...(spec.children?.length ? { children: spec.children.map((c) => toCrdtSpec(c, mint)) } : {})
 });
 
 const hasKeys = (o?: Record<string, unknown>): boolean => !!o && Object.keys(o).length > 0;
@@ -108,9 +120,11 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	const defaultType = options.defaultType ?? 'paragraph';
 
 	let disposed = false;
-	const stampOnly = (d: EngineDoc) => {
-		if (!isInitialized(d))
-			d.transact(() => d.get(META_KEY).setAttr(SCHEMA_NAME, SCHEMA_VERSION), 'seed');
+	const stampMeta = (d: EngineDoc) => {
+		const meta = d.get(META_KEY);
+		if (meta.getAttr(SCHEMA.metaAttrs.version) !== undefined) return;
+		meta.setAttr(SCHEMA.metaAttrs.version, SCHEMA_VERSION);
+		meta.setAttr(SCHEMA.metaAttrs.schema, SCHEMA_NAME);
 	};
 	const defaultRole = {
 		childless: false,
@@ -133,13 +147,33 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		roles: { of: () => defaultRole, declared: () => emptyDeclared },
 		roleOf: () => undefined,
 		rendersContentOf: () => true,
-		init: stampOnly,
+		init: () => {},
 		write: (fn) => fn(),
 		disposed: () => disposed
 	});
 	const um = createUndoManager({ trackedOrigins: new Set<unknown>([null, 'local']) });
+	const offUm = um.observe((ev, added) => {
+		const h = historyHooks.get(backend);
+		if (!h) return;
+		if (ev.origin === um) {
+			const s = um.currStackItem?.meta.get('sel') as HistorySelSlot | undefined;
+			if (s) {
+				ev.stackItem.meta.set('sel', s);
+				h.restored = ev.type === 'redo' ? s.before : s.after;
+			}
+		} else if (ev.type === 'undo') {
+			if (added) {
+				const s: HistorySelSlot = { before: h.before };
+				ev.stackItem.meta.set('sel', s);
+				h.last = s;
+			} else {
+				h.last = ev.stackItem.meta.get('sel') as HistorySelSlot | undefined;
+			}
+		}
+	});
 	const UNSET = Symbol();
 	let lastTrackedOrigin: unknown;
+	let lastOpKind: 'ins' | 'del' | 'other' | null = null;
 	let commitOrigin: unknown = UNSET;
 
 	let changeVersion = 0;
@@ -241,16 +275,33 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	const commit = (ops: readonly Op[], origin: unknown = 'local'): ChangeReport | null => {
 		if (!ops.length || disposed) return null;
 		const isUntracked = origin === um || UNTRACKED_ORIGIN.test(String(origin));
-		if (!isUntracked && origin !== lastTrackedOrigin && origin !== 'columns-normalize') {
+		const opKind: 'ins' | 'del' | 'other' =
+			ops.length === 1 && ops[0]!.op === 'splice'
+				? ops[0]!.del > 0 && ops[0]!.ins === undefined
+					? 'del'
+					: ops[0]!.del === 0
+						? 'ins'
+						: 'other'
+				: 'other';
+		const hasSplit = ops.some((o) => o.op === 'split');
+		if (
+			!isUntracked &&
+			origin !== 'columns-normalize' &&
+			(origin !== lastTrackedOrigin || (lastOpKind && opKind !== lastOpKind && opKind !== 'other'))
+		) {
 			um.stopCapturing();
+		}
+		if (!isUntracked && origin !== 'columns-normalize') {
 			lastTrackedOrigin = origin;
+			lastOpKind = opKind;
 		}
 		const yOrigin = isUntracked ? origin : 'local';
-		return captureReport(() => {
+		const report = captureReport(() => {
 			const prevOrigin = commitOrigin;
 			commitOrigin = origin;
 			try {
 				doc.transact(() => {
+					stampMeta(doc);
 					const frame = runsView.track();
 					try {
 						for (const op of ops) {
@@ -287,24 +338,36 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 								}
 								case 'insert': {
 									if (op.blocks.length)
-										insertSpecsAt(doc, v, op.parent, op.index, op.blocks.map(toCrdtSpec), null);
+										insertSpecsAt(
+											doc,
+											v,
+											op.parent,
+											op.index,
+											op.blocks.map((s) => toCrdtSpec(s)),
+											null
+										);
 									break;
 								}
 								case 'remove': {
 									const delKey = DEL_PREFIX + doc.clientID;
+									const remSet = new Set(op.ids);
 									for (const id of op.ids) {
 										if (op.promote) {
-											const kids = (v.kids.get(id) ?? []).map((k) => k.id);
-											const pos = slotOf(v, id);
+											const v2 = modelView(doc);
+											const kids = (v2.kids.get(id) ?? [])
+												.map((k) => k.id)
+												.filter((k) => !remSet.has(k));
+											const pos = slotOf(v2, id);
 											if (kids.length && pos) {
-												const siblings = v.kids.get(pos.parent) ?? [];
-												const idx = siblings.findIndex((k) => k.id === id);
-												moveTo(
-													modelView(doc),
-													kids,
-													pos.parent,
-													idx >= 0 ? idx + 1 : siblings.length
-												);
+												let p = pos.parent;
+												let anchor = id;
+												while (p && remSet.has(p)) {
+													anchor = p;
+													p = slotOf(v2, p)?.parent ?? null;
+												}
+												const siblings = v2.kids.get(p) ?? [];
+												const idx = siblings.findIndex((k) => k.id === anchor);
+												moveTo(v2, kids, p, idx >= 0 ? idx + 1 : siblings.length);
 											}
 											blockNodeOf(doc, id)?.setAttr(delKey, true);
 										} else {
@@ -383,18 +446,49 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 				commitOrigin = prevOrigin;
 			}
 		});
+		if (!isUntracked && hasSplit) {
+			um.stopCapturing();
+			lastOpKind = null;
+		}
+		return report;
 	};
 
 	const seed = (initial: JsonDoc) => {
-		if (disposed || runsView.view().order.ids.length > 0) return;
+		if (disposed || !registryEmpty(doc) || runsView.view().order.ids.length > 0) return;
 		if (!initial.children.length && !initial.data) return;
-		doc.transact(() => {
-			stampOnly(doc);
-			if (initial.children.length) {
-				insertSpecsAt(doc, modelView(doc), null, 0, initial.children.map(toCrdtSpec), null);
+		const writer = hashSeedWriter(`yjs-v14/${SCHEMA_NAME}@${SCHEMA_VERSION}:${JSON.stringify(initial)}`);
+		let seq = 0;
+		const mint = (p: string) => `${p}${writer.toString(36)}.${seq++}`;
+		const specs = initial.children.map((c) => toCrdtSpec(c, mint));
+		const writeInto = (target: EngineDoc) => {
+			let rank = writer;
+			const prevRand = randOf(target);
+			setDocRand(target, () => (rank = (Math.imul(rank, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+			try {
+				stampMeta(target);
+				if (specs.length) insertSpecsAt(target, modelView(target), null, 0, specs, null);
+				if (initial.data) applyData(target.get(DOC_DATA_ROOT), initial.data);
+			} finally {
+				setDocRand(target, prevRand);
 			}
-			if (initial.data) applyData(doc.get(DOC_DATA_ROOT), initial.data);
-		}, 'seed');
+		};
+		if ((ydoc as unknown as { store: { clients: Map<number, unknown> } }).store.clients.size === 0) {
+			const prev = ydoc.clientID;
+			ydoc.transact(() => {
+				ydoc.clientID = writer;
+				try {
+					writeInto(doc);
+				} finally {
+					ydoc.clientID = prev;
+				}
+			}, 'seed');
+		} else {
+			const raw = keepingReplaced(new Y.Doc());
+			raw.clientID = writer;
+			const scratch = raw as unknown as EngineDoc;
+			scratch.transact(() => writeInto(scratch));
+			Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(raw), 'seed');
+		}
 		um.clear();
 	};
 
@@ -531,6 +625,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		applyUpdate: (update, origin) => Y.applyUpdate(ydoc, update, origin),
 		destroy: () => {
 			disposed = true;
+			offUm();
 			um.destroy();
 			offReport();
 			ydoc.off('beforeTransaction', onBeforeTx as never);

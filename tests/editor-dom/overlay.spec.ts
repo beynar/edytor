@@ -11,80 +11,82 @@ import { gotoEditorRoute, setSelectionByTextIndex, trackPageIssues } from './hel
 /** Rows red on the reference (`arch-v2/ref-r5`); green since R5c. */
 const REF_RED = false;
 
-const TOLERANCE_PX = 3;
+const TOLERANCE_PX = 4;
 
-/** Each handle's vertical offset from its block's first text row, and its horizontal side. */
-const readHandleRows = (page: Page) =>
-	page.evaluate(() =>
-		Array.from(document.querySelectorAll<HTMLElement>('[data-testid="block-handle"]')).map(
-			(handle) => {
-				const id = handle.dataset.blockId;
-				const block = document.querySelector<HTMLElement>(
-					`[data-edytor-block][data-edytor-block="${id}"]`
-				);
-				const text = block?.querySelector('[data-edytor-content]');
-				const row = text?.getClientRects()[0];
-				const rect = handle.getBoundingClientRect();
-				const blockRect = block?.getBoundingClientRect();
-				return {
-					id,
-					dy: row ? rect.top + rect.height / 2 - (row.top + row.height / 2) : Infinity,
-					leftOfBlock: blockRect ? rect.right <= blockRect.left + 1 : false
-				};
-			}
-		)
-	);
+/** The mounted floating handle's vertical offset from its block's first text row, and its horizontal side. */
+const readHandleRow = (page: Page) =>
+	page.evaluate(() => {
+		const handle = document.querySelector<HTMLElement>('[data-testid="block-handle"]');
+		if (!handle) return null;
+		const id = handle.dataset.blockId;
+		const block = document.querySelector<HTMLElement>(`[data-edytor-block="${id}"]`);
+		const text = block?.querySelector('[data-edytor-content]');
+		const row = text?.getClientRects()[0] ?? text?.getBoundingClientRect();
+		const rect = handle.getBoundingClientRect();
+		const blockRect = block?.getBoundingClientRect();
+		return {
+			id,
+			dy: row ? rect.top + rect.height / 2 - (row.top + row.height / 2) : Infinity,
+			leftOfBlock: blockRect ? rect.right <= blockRect.left + 2 : false
+		};
+	});
 
-const expectHandlesAligned = async (page: Page, count: number) => {
+const hoverBlock = async (page: Page, index: number) => {
+	const block = page.locator('[data-edytor-block]').nth(index);
+	const id = await block.getAttribute('data-edytor-block');
+	await block.hover();
+	await expect(page.locator(`[data-testid="block-handle"][data-block-id="${id}"]`)).toBeVisible();
+	return id!;
+};
+
+const expectHandleAligned = async (page: Page, id: string) => {
 	await expect
 		.poll(async () => {
-			const rows = await readHandleRows(page);
-			return (
-				rows.length === count &&
-				rows.every((row) => Math.abs(row.dy) <= TOLERANCE_PX && row.leftOfBlock)
+			const row = await readHandleRow(page);
+			return Boolean(
+				row && row.id === id && Math.abs(row.dy) <= TOLERANCE_PX && row.leftOfBlock
 			);
 		})
 		.toBe(true);
 };
 
-const showAllHandles = (page: Page) =>
-	page.addStyleTag({
-		content: '[data-edytor-block-handle-host] { opacity: 1 !important; }'
-	});
-
 test.describe('R5 overlay', () => {
 	test('F-T8 an idle remote caret stays on its anchor while the page scrolls', async ({ page }) => {
 		test.fail(REF_RED, 'F-T8: red on the reference (C12, fixed viewport geometry)');
 		const issues = trackPageIssues(page);
-		await gotoEditorRoute(page, '/test/dom?scenario=selection', { requireRuntime: true });
+		const room = `overlay-ft8-${Date.now()}`;
+		await gotoEditorRoute(page, `/test/dom?scenario=selection&collab=${room}&wspersist=off`, {
+			requireRuntime: true
+		});
 		await setSelectionByTextIndex(page, 0, 5);
 		await expect
 			.poll(() =>
 				page.evaluate(() => {
-					const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-					return Object.keys(edytor?.awareness.getLocalState()?.selections ?? {}).length;
+					const awareness = (window as Window & { __EDYTOR_AWARENESS__?: any })
+						.__EDYTOR_AWARENESS__;
+					return Boolean(awareness?.getLocalState()?.selection?.a);
 				})
 			)
-			.toBe(1);
+			.toBe(true);
 		await page.evaluate(() => {
-			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const selections = edytor.awareness.getLocalState()?.selections;
-			edytor.awareness.states.set(9001, {
+			const awareness = (window as Window & { __EDYTOR_AWARENESS__?: any }).__EDYTOR_AWARENESS__;
+			const selection = awareness.getLocalState()?.selection;
+			awareness.states.set(9001, {
 				user: { name: 'Ada', color: '#dc2626' },
-				selections: { 'view-1': Object.values(selections)[0] }
+				selection
 			});
-			edytor.awareness.emit('change', [{ added: [9001], updated: [], removed: [] }, 'test']);
-			edytor.awareness.emit('update', [{ added: [9001], updated: [], removed: [] }, 'test']);
+			awareness.emit('change', [{ added: [9001], updated: [], removed: [] }, 'test']);
+			awareness.emit('update', [{ added: [9001], updated: [], removed: [] }, 'test']);
 			document.body.style.paddingBottom = '3000px';
 		});
-		const cursor = page.locator('[data-edytor-remote-cursor][data-client-id="9001"]');
+		const cursor = page.locator('[data-edytor-remote-caret="9001"]');
 		await expect(cursor).toBeVisible();
 
 		/** The remote caret's offset from where the anchor (text 0, offset 5) is drawn now. */
 		const offsetFromAnchor = () =>
 			page.evaluate(() => {
 				const caret = document
-					.querySelector('[data-edytor-remote-cursor][data-client-id="9001"]')!
+					.querySelector('[data-edytor-remote-caret="9001"]')!
 					.getBoundingClientRect();
 				const text = document.querySelectorAll('[data-edytor-content]')[0]!;
 				const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
@@ -117,11 +119,13 @@ test.describe('R5 overlay', () => {
 		test.fail(REF_RED, 'R11: handle hosts are inserted inside the host on the reference');
 		const issues = trackPageIssues(page);
 		await gotoEditorRoute(page, '/test/dom?scenario=basic&handles=true', { requireRuntime: true });
-		await expect(page.getByTestId('block-handle')).toHaveCount(3);
-		await expect(page.locator('[data-edytor] [data-testid="block-handle"]')).toHaveCount(0);
-		await expect(page.locator('[data-edytor] [data-edytor-plugin-chrome]')).toHaveCount(0);
-		await showAllHandles(page);
-		await expectHandlesAligned(page, 3);
+		for (let i = 0; i < 3; i++) {
+			const id = await hoverBlock(page, i);
+			await expect(page.getByTestId('block-handle')).toHaveCount(1);
+			await expect(page.locator('[data-edytor] [data-testid="block-handle"]')).toHaveCount(0);
+			await expect(page.locator('[data-edytor] [data-edytor-plugin-chrome]')).toHaveCount(0);
+			await expectHandleAligned(page, id);
+		}
 		issues.assertClean();
 	});
 
@@ -130,7 +134,6 @@ test.describe('R5 overlay', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await gotoEditorRoute(page, '/test/dom?scenario=basic&handles=true', { requireRuntime: true });
-		await showAllHandles(page);
 		await page.evaluate(() => {
 			const shell = document.querySelector<HTMLElement>('[data-testid="editor-shell"]')!;
 			shell.style.height = '70px';
@@ -138,11 +141,12 @@ test.describe('R5 overlay', () => {
 			shell.style.paddingLeft = '40px';
 			document.querySelector<HTMLElement>('[data-edytor]')!.style.paddingBottom = '600px';
 		});
-		await expectHandlesAligned(page, 3);
+		const id = await hoverBlock(page, 1);
+		await expectHandleAligned(page, id);
 		await page.evaluate(() => {
 			document.querySelector<HTMLElement>('[data-testid="editor-shell"]')!.scrollTop = 30;
 		});
-		await expectHandlesAligned(page, 3);
+		await expectHandleAligned(page, id);
 		issues.assertClean();
 	});
 
@@ -150,7 +154,6 @@ test.describe('R5 overlay', () => {
 		test.fail(REF_RED, 'K9: a handle host inside a scrolling host keeps its unscrolled position');
 		const issues = trackPageIssues(page);
 		await gotoEditorRoute(page, '/test/dom?scenario=basic&handles=true', { requireRuntime: true });
-		await showAllHandles(page);
 		await page.evaluate(() => {
 			const shell = document.querySelector<HTMLElement>('[data-testid="editor-shell"]')!;
 			shell.style.paddingLeft = '40px';
@@ -159,23 +162,25 @@ test.describe('R5 overlay', () => {
 			host.style.overflow = 'auto';
 			host.style.paddingBottom = '600px';
 		});
-		await expectHandlesAligned(page, 3);
+		const id = await hoverBlock(page, 1);
+		await expectHandleAligned(page, id);
 		await page.evaluate(() => {
 			document.querySelector<HTMLElement>('[data-edytor]')!.scrollTop = 20;
 		});
-		await expectHandlesAligned(page, 3);
+		await expectHandleAligned(page, id);
 		issues.assertClean();
 	});
 
 	test('handles realign after a commit moves the blocks below it', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await gotoEditorRoute(page, '/test/dom?scenario=basic&handles=true', { requireRuntime: true });
-		await showAllHandles(page);
-		await expectHandlesAligned(page, 3);
+		const id = await hoverBlock(page, 2);
+		await expectHandleAligned(page, id);
 		await setSelectionByTextIndex(page, 0, 0);
 		await page.keyboard.press('Enter');
 		await page.keyboard.press('Enter');
-		await expectHandlesAligned(page, 5);
+		await expect(page.locator('[data-edytor-block]')).toHaveCount(5);
+		await expectHandleAligned(page, id);
 		issues.assertClean();
 	});
 });

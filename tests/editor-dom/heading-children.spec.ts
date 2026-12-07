@@ -14,14 +14,14 @@ const children = [
 	{
 		id: 'T',
 		type: 'heading',
-		data: { level: 'h1' },
+		data: { level: 1 },
 		content: [{ text: 'Title' }],
 		children: [kid('a', 'nested')]
 	},
 	{
 		id: 'S',
 		type: 'heading',
-		data: { level: 'h2' },
+		data: { level: 2 },
 		content: [{ text: 'Section' }],
 		children: [kid('b', 'body')]
 	},
@@ -48,6 +48,9 @@ test.describe('a heading with children', () => {
 	test('a page-level h1 rule styles the title, not the nested paragraph', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await open(page);
+		await page.evaluate(() =>
+			document.querySelector('[data-testid="editor-shell"]')?.classList.remove('edytor-notion')
+		);
 		await page.addStyleTag({ content: 'h1 { letter-spacing: -2px; font-family: serif }' });
 		const title = await styleOf(page, '[data-edytor-block="T"] > h1');
 		const nested = await styleOf(page, '[data-edytor-block="a"] p');

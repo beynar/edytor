@@ -40,19 +40,28 @@
 		if (!options.length) return;
 		if (event.key === 'ArrowDown') {
 			event.preventDefault();
+			event.stopPropagation();
 			selectedIndex = (selectedIndex + 1) % options.length;
 		} else if (event.key === 'ArrowUp') {
 			event.preventDefault();
+			event.stopPropagation();
 			selectedIndex = (selectedIndex - 1 + options.length) % options.length;
 		} else if (event.key === 'Enter') {
 			event.preventDefault();
+			event.stopPropagation();
 			const opt = options[selectedIndex];
 			if (opt) pick(opt);
 		} else if (event.key === 'Escape') {
 			event.preventDefault();
+			event.stopPropagation();
 			onClose?.();
 		}
 	};
+	$effect(() => {
+		if (!options.length || typeof window === 'undefined') return;
+		window.addEventListener('keydown', onkeydown, true);
+		return () => window.removeEventListener('keydown', onkeydown, true);
+	});
 </script>
 
 {#if options.length > 0}
@@ -63,7 +72,6 @@
 		aria-label={words.urlPaste.menu}
 		tabindex="-1"
 		onmousedown={keepFocus}
-		{onkeydown}
 		{@attach anchor ? float(() => anchor, { gap: 4 }) : () => {}}
 	>
 		{#each options as option, index (option.id)}

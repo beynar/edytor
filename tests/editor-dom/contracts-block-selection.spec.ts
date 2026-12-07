@@ -33,7 +33,7 @@ test.describe('sel.blocks.exact + del.blocks.promote', () => {
 		page
 	}) => {
 		await open(page, FAMILY, '&handles=true');
-		await page.locator('[data-edytor-block="P"]').first().hover();
+		await page.locator('[data-edytor-block="P"] > [data-edytor-content]').first().hover();
 		await page.locator('[data-testid="block-handle"][data-block-id="P"]').click();
 		await expect.poll(() => marked(page)).toEqual(['P']);
 		// The handle lives in the overlay beside the host: the key goes to the editor.
@@ -67,7 +67,8 @@ test.describe('sel.blocks.exact + del.blocks.promote', () => {
 		for (let i = 0; i < 3; i++) await page.keyboard.press('ControlOrMeta+a');
 		await expect.poll(() => marked(page)).toEqual(['P', 'C', 'D', 'Z']);
 		await page.keyboard.press('Backspace');
-		await expect.poll(async () => (await model(page)).map((row) => row.text)).toEqual(['']);
+		await expect.poll(async () => await model(page)).toEqual([]);
+		await expect(page.locator('[data-edytor-empty]')).toBeVisible();
 	});
 
 	test('demo: a selected parent is highlighted, its unselected child is not, and the child survives the delete', async ({
@@ -90,7 +91,9 @@ test.describe('sel.blocks.exact + del.blocks.promote', () => {
 				.locator(`[data-edytor-block="${id}"]`)
 				.evaluate((node) => getComputedStyle(node).backgroundColor);
 		expect(await background('page-bullet-one')).toBe('rgba(35, 131, 226, 0.14)');
-		expect(await background('page-bullet-two')).toBe('rgb(255, 255, 255)');
+		expect(await background('page-bullet-two')).toMatch(
+			/^(rgb\(255, 255, 255\)|oklch\(1 0 0\)|rgba\(0, 0, 0, 0\))$/
+		);
 		await page.keyboard.press('Backspace');
 		await expect(one).toHaveCount(0);
 		await expect(two).toBeVisible();

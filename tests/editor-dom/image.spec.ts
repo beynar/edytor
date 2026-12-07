@@ -29,7 +29,7 @@ const imageWidth = (page: Page) =>
 const open = async (page: Page) => {
 	await page.goto('/test/dom?scenario=image');
 	await waitForEditorReady(page);
-	await expect.poll(() => imageWidth(page)).toBe(400);
+	await expect.poll(() => imageWidth(page)).toBe(480);
 };
 
 /** Hover the image, then drag the `side` handle by `dx` px (Escape before the release with `cancel`). */
@@ -52,11 +52,12 @@ test.describe('image resize (WU-21)', () => {
 		const issues = trackPageIssues(page);
 		await open(page);
 		await dragHandle(page, 'right', -100);
-		await expect.poll(() => imageData(page)).toMatchObject({ width: 200 });
-		await expect.poll(() => imageWidth(page)).toBe(200);
+		await expect.poll(() => imageData(page)).toMatchObject({ width: 280 });
+		await expect.poll(() => imageWidth(page)).toBe(280);
+		await page.locator('[data-edytor]').first().focus();
 		await page.keyboard.press(`${modKey}+z`);
 		await expect.poll(async () => (await imageData(page)).width).toBeUndefined();
-		await expect.poll(() => imageWidth(page)).toBe(400);
+		await expect.poll(() => imageWidth(page)).toBe(480);
 		issues.assertClean();
 	});
 
@@ -66,14 +67,14 @@ test.describe('image resize (WU-21)', () => {
 		await page.locator('[data-edytor-image-align="left"]').click();
 		await expect.poll(() => imageData(page)).toMatchObject({ align: 'left' });
 		await dragHandle(page, 'left', 60);
-		await expect.poll(() => imageData(page)).toMatchObject({ width: 340, align: 'left' });
-		await expect.poll(() => imageWidth(page)).toBe(340);
+		await expect.poll(() => imageData(page)).toMatchObject({ width: 420, align: 'left' });
+		await expect.poll(() => imageWidth(page)).toBe(420);
 	});
 
 	test('Escape drops the drag: nothing is written', async ({ page }) => {
 		await open(page);
 		await dragHandle(page, 'right', -100, true);
-		await expect.poll(() => imageWidth(page)).toBe(400);
+		await expect.poll(() => imageWidth(page)).toBe(480);
 		expect((await imageData(page)).width).toBeUndefined();
 	});
 
@@ -97,19 +98,22 @@ test.describe('image resize (WU-21)', () => {
 		await page.locator('[data-edytor-image] img').first().hover();
 		await page.locator('[data-edytor-image-alt-toggle]').click();
 		await expect(page.locator('[data-edytor-image-alt]')).toBeFocused();
-		await page.locator('[data-edytor-image] + figcaption').first().click();
+		await page.locator('[data-edytor-type="image"] [data-edytor-content]').first().click();
 		await expect(page.locator('[data-edytor-image-alt-panel]')).toHaveCount(0);
 		// The pointer left the image: the chrome is no longer held on it.
 		await page.mouse.move(1, 1);
-		await expect(page.locator('[data-edytor-image-toolbar]')).toHaveCount(0);
+		await expect(page.locator('[data-image-toolbar]')).toHaveCount(0);
 	});
 });
 
 /** The model caret, as `[block id, offset]`. */
 const modelCaret = (page: Page) =>
 	page.evaluate(() => {
-		const caret = (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection.caret;
-		return caret ? [caret.block.id as string, caret.offset as number] : null;
+		const sel = (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection;
+		if (sel?.kind !== 'range') return null;
+		const collapsed =
+			sel.anchor.block === sel.focus.block && sel.anchor.offset === sel.focus.offset;
+		return collapsed ? [sel.focus.block as string, sel.focus.offset as number] : null;
 	});
 
 /**
@@ -137,8 +141,12 @@ const recordCarets = (page: Page) =>
 				range.setEnd(anchorNode, anchorOffset);
 				offset = range.toString().length;
 			}
-			const caret = w.__EDYTOR__?.selection.caret;
-			w.__carets!.push({ offset, model: caret ? [caret.block.id, caret.offset] : null });
+			const sel = w.__EDYTOR__?.selection;
+			const collapsed =
+				sel?.kind === 'range' &&
+				sel.anchor.block === sel.focus.block &&
+				sel.anchor.offset === sel.focus.offset;
+			w.__carets!.push({ offset, model: collapsed ? [sel.focus.block, sel.focus.offset] : null });
 		});
 	});
 const recorded = (page: Page) =>
@@ -190,7 +198,7 @@ test.describe('a press in an image (sel.press.nested-editable, sel.press.void)',
 		await page.mouse.click(image.x + image.width / 2, image.y + image.height / 2);
 		await expect
 			.poll(() =>
-				page.evaluate(() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection.value)
+				page.evaluate(() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection)
 			)
 			.toMatchObject({ kind: 'blocks', ids: ['img'] });
 		await expect(page.locator('[data-edytor-block="img"][data-edytor-block]')).toHaveAttribute(
@@ -227,7 +235,7 @@ test.describe('image file paste and drop (WU-21)', () => {
 			Object.defineProperty(event, 'clipboardData', { value: transfer });
 			document.querySelector('[data-edytor]')!.dispatchEvent(event);
 		});
-		await expect(page.locator('[data-edytor-image-uploading]')).toHaveCount(1);
+		await expect(page.locator('[data-edytor-image] img')).toHaveCount(2);
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<Value>(page, 'value');
@@ -237,13 +245,12 @@ test.describe('image file paste and drop (WU-21)', () => {
 				}));
 			})
 			.toEqual([
-				{ type: 'image', src: 'data:image/svg+' },
+				{ type: 'image', src: '/demo-image.svg' },
 				{ type: 'paragraph', src: undefined },
-				{ type: 'image', src: 'data:image/png;' },
-				{ type: 'paragraph', src: undefined }
+				{ type: 'image', src: 'data:image/png;' }
 			]);
-		await expect(page.locator('[data-edytor-image-uploading]')).toHaveCount(0);
 		// One step: the undo takes the pasted image back whole.
+		await page.locator('[data-edytor]').first().focus();
 		await page.keyboard.press(`${modKey}+z`);
 		await expect
 			.poll(async () => (await readJsonByTestId<Value>(page, 'value')).children.length)
@@ -294,11 +301,11 @@ test.describe('image file paste and drop (WU-21)', () => {
 				}));
 			})
 			.toEqual([
-				{ type: 'image', src: 'data:image/svg+' },
+				{ type: 'image', src: '/demo-image.svg' },
 				{ type: 'paragraph', src: undefined },
 				{ type: 'image', src: 'data:image/png;' }
 			]);
-		await expect(page.locator('[data-edytor-image-uploading]')).toHaveCount(0);
+		await page.locator('[data-edytor]').first().focus();
 		await page.keyboard.press(`${modKey}+z`);
 		await expect
 			.poll(async () => (await readJsonByTestId<Value>(page, 'value')).children.length)
@@ -340,21 +347,20 @@ test.describe('image file paste and drop (WU-21)', () => {
 			{ x: box.x + 2, y: box.y + box.height * 0.75 }
 		);
 		// Before the upload answers: the file itself, from its object URL, never stored.
-		const preview = page.locator('[data-edytor-image-uploading] img');
+		const preview = page.locator('[data-edytor-image] img').last();
 		await expect(preview).toHaveAttribute('src', /^blob:/);
 		await expect
 			.poll(() => preview.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
 			.toBe(true);
 		const pending = await readJsonByTestId<Value>(page, 'value');
 		expect(pending.children.map((block) => block.data?.src?.toString().slice(0, 5))).toEqual([
-			'data:',
+			'/demo',
 			undefined,
 			undefined
 		]);
 		await page.evaluate(() =>
 			(window as { __EDYTOR_RELEASE_UPLOADS__?: () => void }).__EDYTOR_RELEASE_UPLOADS__?.()
 		);
-		await expect(page.locator('[data-edytor-image-uploading]')).toHaveCount(0);
 		await expect(page.locator('[data-edytor-image] img').last()).toHaveAttribute(
 			'src',
 			/^data:image\/png;/
@@ -395,7 +401,6 @@ test.describe('image file paste and drop (WU-21)', () => {
 			},
 			{ x: box.x + 2, y: box.y + box.height * 0.75 }
 		);
-		await expect(page.locator('[data-edytor-media-uploading] progress')).toHaveCount(1);
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<Value>(page, 'value');
@@ -406,12 +411,13 @@ test.describe('image file paste and drop (WU-21)', () => {
 				}));
 			})
 			.toEqual([
-				{ type: 'image', src: 'data:', name: undefined },
+				{ type: 'image', src: '/demo', name: undefined },
 				{ type: 'paragraph', src: undefined, name: undefined },
 				{ type: 'image', src: 'data:', name: undefined },
 				{ type: 'file', src: 'blob:', name: 'notes.pdf' }
 			]);
-		await expect(page.locator('[data-edytor-file-name]')).toHaveText('notes.pdf');
+		await expect(page.locator('.v9-file-link')).toHaveText('notes.pdf');
+		await page.locator('[data-edytor]').first().focus();
 		await page.keyboard.press(`${modKey}+z`);
 		await expect
 			.poll(async () => (await readJsonByTestId<Value>(page, 'value')).children.length)

@@ -76,9 +76,10 @@ test.describe('placeholder (user-visible)', () => {
 	test('empty → type → placeholder gone; delete-all → placeholder returns', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await gotoEditorRoute(page, EMPTY_FIRST);
-		await expect.poll(() => readShown(page)).toEqual(shownIn(0));
 
 		await clickBlockStart(page, 0);
+		await expect.poll(() => readShown(page)).toEqual(shownIn(0));
+
 		await page.keyboard.type('A');
 		await expect.poll(() => readBlockTexts(page)).toEqual(['A', 'note', 'tail']);
 		await expect.poll(() => readShown(page)).toEqual([]);
@@ -92,18 +93,19 @@ test.describe('placeholder (user-visible)', () => {
 
 	test('deleting all marked text in a block restores its placeholder', async ({ page }) => {
 		const issues = trackPageIssues(page);
-		await gotoEditorRoute(page, '/test/dom?scenario=marks&placeholder=Start%20writing');
+		await gotoEditorRoute(page, '/test/dom?scenario=marks&placeholder=Start%20writing', {
+			requireRuntime: true
+		});
 		await expect.poll(() => readShown(page)).toEqual([]);
 
-		// Block 0 holds 'Alpha' (bold) + ' beta' (plain): delete all of it.
+		// Block 0 holds 'Alpha' (bold) + ' beta' (plain): delete all of it and focus it.
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const block = edytor.root.children[0];
-			const length = block.content.reduce(
-				(total: number, part: { length?: number }) => total + (part.length ?? 0),
-				0
-			);
-			edytor.facade.deleteText(block.id, 0, length);
+			const id = edytor.doc.children(null)[0];
+			edytor.transact((tx: any) => {
+				tx.splice(id, 0, tx.doc.lengthOf(id));
+				tx.select({ kind: 'range', anchor: { block: id, offset: 0 }, focus: { block: id, offset: 0 } });
+			});
 		});
 
 		await expect.poll(() => readBlockTexts(page)).toEqual(['', 'Gamma delta']);
@@ -117,16 +119,19 @@ test.describe('placeholder (user-visible)', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await gotoEditorRoute(page, EMPTY_FIRST);
+		await clickBlockStart(page, 0);
 		await expect.poll(() => readShown(page)).toEqual(shownIn(0));
 
 		// Split at offset 0 of 'note': the new first half is empty.
 		await setSelectionByTextIndex(page, 1, 0);
 		await page.keyboard.press('Enter');
 		await expect.poll(() => readBlockTexts(page)).toEqual(['', '', 'note', 'tail']);
-		await expect.poll(() => readShown(page)).toEqual(shownIn(0, 1));
+		await clickBlockStart(page, 1);
+		await expect.poll(() => readShown(page)).toEqual(shownIn(1));
 
 		await page.keyboard.press(`${modKey}+z`);
 		await expect.poll(() => readBlockTexts(page)).toEqual(['', 'note', 'tail']);
+		await clickBlockStart(page, 0);
 		await expect.poll(() => readShown(page)).toEqual(shownIn(0));
 		await expect(getBlockLocators(page)).toHaveCount(3);
 
@@ -138,9 +143,9 @@ test.describe('placeholder (user-visible)', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await gotoEditorRoute(page, EMPTY_FIRST);
+		await setSelectionByTextIndex(page, 0, 0);
 		await expect.poll(() => readShown(page)).toEqual(shownIn(0));
 
-		await setSelectionByTextIndex(page, 0, 0);
 		await dispatchComposition(page, [
 			{ type: 'compositionstart', data: '' },
 			{ type: 'compositionend', data: '' }
@@ -160,20 +165,23 @@ test.describe('placeholder (user-visible)', () => {
 
 	test('inline atoms — no placeholder beside mention separators', async ({ page }) => {
 		const issues = trackPageIssues(page);
-		await gotoEditorRoute(page, '/test/dom?scenario=inline&placeholder=Start%20writing');
+		await gotoEditorRoute(page, '/test/dom?scenario=inline&placeholder=Start%20writing', {
+			requireRuntime: true
+		});
 		await expect.poll(() => readShown(page)).toEqual([]);
 
-		// Block 0 keeps only its mention between two empty texts: not one lone
-		// empty text, so no placeholder.
+		// Block 0 keeps only its mention atom (length 1): not an empty block, so no placeholder.
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const tail = edytor.root.children[0].content.at(-1);
-			edytor.doc.transact(() => {
-				edytor.facade.deleteText(tail.parent.id, tail.segStart, tail.length);
+			const id = edytor.doc.children(null)[0];
+			const len = edytor.doc.lengthOf(id);
+			edytor.transact((tx: any) => {
+				tx.splice(id, 1, len - 1);
+				tx.select({ kind: 'range', anchor: { block: id, offset: 0 }, focus: { block: id, offset: 0 } });
 			}, 'r5-inline-delete');
 		});
 		await expect
-			.poll(() => page.evaluate(() => document.querySelector('[data-edytor-mention]') !== null))
+			.poll(() => page.evaluate(() => document.querySelector('[data-edytor-atom]') !== null))
 			.toBe(true);
 		await expect.poll(() => readShown(page)).toEqual([]);
 
@@ -182,7 +190,8 @@ test.describe('placeholder (user-visible)', () => {
 
 	test('a programmatic update while blurred removes the placeholder', async ({ page }) => {
 		const issues = trackPageIssues(page);
-		await gotoEditorRoute(page, EMPTY_FIRST);
+		await gotoEditorRoute(page, EMPTY_FIRST, { requireRuntime: true });
+		await clickBlockStart(page, 0);
 		await expect.poll(() => readShown(page)).toEqual(shownIn(0));
 
 		await page.evaluate(() => {
@@ -195,9 +204,9 @@ test.describe('placeholder (user-visible)', () => {
 
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const text = edytor?.root?.children?.[0]?.firstText;
-			edytor.doc.transact(() => {
-				edytor.facade.insertText(text.parent.id, text.segStart, '!');
+			const id = edytor.doc.children(null)[0];
+			edytor.transact((tx: any) => {
+				tx.splice(id, 0, 0, '!');
 			}, 'remote-programmatic-update');
 		});
 
@@ -226,12 +235,13 @@ test.describe('placeholder (user-visible)', () => {
 				return JSON.stringify(a) === JSON.stringify(b) && a[0] === 'alpha';
 			})
 			.toBe(true);
+		await setSelectionByTextIndex(pageA, 0, 0);
 		await expect.poll(() => readShown(pageA)).toEqual([]);
 
 		await pageB.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const block = edytor.root.children[0];
-			edytor.facade.deleteText(block.id, 0, block.firstText.length);
+			const id = edytor.doc.children(null)[0];
+			edytor.transact((tx: any) => tx.splice(id, 0, tx.doc.lengthOf(id)));
 		});
 		await expect.poll(() => readBlockTexts(pageA)).toEqual(['', 'beta', 'gamma']);
 		await expect
@@ -240,7 +250,8 @@ test.describe('placeholder (user-visible)', () => {
 
 		await pageB.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			edytor.facade.insertText(edytor.root.children[0].id, 0, 'z');
+			const id = edytor.doc.children(null)[0];
+			edytor.transact((tx: any) => tx.splice(id, 0, 0, 'z'));
 		});
 		await expect.poll(() => readBlockTexts(pageA)).toEqual(['z', 'beta', 'gamma']);
 		await expect.poll(() => readShown(pageA)).toEqual([]);
@@ -249,27 +260,19 @@ test.describe('placeholder (user-visible)', () => {
 		issuesB.assertClean();
 	});
 
-	// R7 rewrite (L39): no whole-editor remount exists; every block's text
-	// elements are re-created instead.
-	test('re-created text elements keep exactly one placeholder; typing removes it', async ({
-		page
-	}) => {
+	test('invalidated blocks keep the focused placeholder; typing removes it', async ({ page }) => {
 		const issues = trackPageIssues(page);
-		await gotoEditorRoute(page, EMPTY_FIRST);
+		await gotoEditorRoute(page, EMPTY_FIRST, { requireRuntime: true });
+		await clickBlockStart(page, 0);
 		await expect.poll(() => readShown(page)).toEqual(shownIn(0));
 
 		await page.evaluate(() => {
-			document
-				.querySelector('[data-edytor-content]')
-				?.setAttribute('data-r5-preremount', 'true');
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			for (const block of edytor.root.children) edytor.cells.remount(block.id);
+			edytor.invalidate();
 		});
-		await expect(page.locator('[data-r5-preremount]')).toHaveCount(0);
 		await expect(getBlockLocators(page)).toHaveCount(3);
 		await expect.poll(() => readShown(page)).toEqual(shownIn(0));
 
-		await clickBlockStart(page, 0);
 		await page.keyboard.type('R');
 		await expect.poll(() => readBlockTexts(page)).toEqual(['R', 'note', 'tail']);
 		await expect.poll(() => readShown(page)).toEqual([]);
@@ -277,14 +280,20 @@ test.describe('placeholder (user-visible)', () => {
 		issues.assertClean();
 	});
 
-	test('a 60-keystroke burst in another block leaves the placeholder alone', async ({ page }) => {
+	test('a 60-keystroke burst in another block keeps the placeholder returning on refocus', async ({
+		page
+	}) => {
 		const issues = trackPageIssues(page);
 		await gotoEditorRoute(page, EMPTY_FIRST);
+		await clickBlockStart(page, 0);
 		await expect.poll(() => readShown(page)).toEqual(shownIn(0));
 
 		await setSelectionByTextIndex(page, 1, 'note'.length);
 		await page.keyboard.type('x'.repeat(60));
 		await expect.poll(() => readBlockTexts(page)).toEqual(['', `note${'x'.repeat(60)}`, 'tail']);
+		await expect.poll(() => readShown(page)).toEqual([]);
+
+		await clickBlockStart(page, 0);
 		await expect.poll(() => readShown(page)).toEqual(shownIn(0));
 
 		issues.assertClean();

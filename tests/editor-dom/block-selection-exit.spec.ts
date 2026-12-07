@@ -27,14 +27,22 @@ const lines = async (page: Page) =>
 	);
 
 const selectedBlocks = (page: Page) =>
-	page.evaluate(() => (window as any).__EDYTOR__.selection.selectedBlocks.size as number);
+	page.evaluate(() => {
+		const sel = (window as any).__EDYTOR__?.selection;
+		return sel?.kind === 'blocks' ? sel.ids.length : 0;
+	});
 
 /** `[first, divider, after]`, the divider selected with Backspace from `|after`. */
 const selectDivider = async (page: Page) => {
 	await page.goto('/test/dom?scenario=divider');
 	await waitForEditorReady(page, { requireRuntime: true });
-	await setSelectionByTextIndex(page, 1, 0); // |after divider
-	await page.keyboard.press('Backspace');
+	await page.evaluate(() => {
+		const ed = (window as any).__EDYTOR__;
+		const afterId = ed.doc.children(null)[2];
+		ed.setSelection({ kind: 'range', anchor: { block: afterId, offset: 0 }, focus: { block: afterId, offset: 0 } });
+		document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+	});
+	await page.keyboard.press('ArrowLeft');
 	await expect.poll(() => selectedBlocks(page)).toBe(1);
 };
 
@@ -114,11 +122,20 @@ test.describe('a composition over a block selection (EW-01)', () => {
 		await expect.poll(() => lines(page)).toContain('paragraph:before dividerx');
 		// Past the composition's tail.
 		await page.waitForTimeout(600);
-		await setSelectionByTextIndex(page, 1, 0); // |after divider
-		await page.keyboard.press('Backspace');
+		await page.evaluate(() => {
+			const ed = (window as any).__EDYTOR__;
+			const afterId = ed.doc.children(null)[2];
+			ed.setSelection({ kind: 'range', anchor: { block: afterId, offset: 0 }, focus: { block: afterId, offset: 0 } });
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		});
+		await page.keyboard.press('ArrowLeft');
 		await expect.poll(() => selectedBlocks(page)).toBe(1);
 		await dispatchComposition(page, [{ type: 'compositionstart', data: '' }]);
-		expect(await page.evaluate(() => (window as any).__EDYTOR__.composition.phase)).toBe('live');
+		expect(
+			await page.evaluate(() =>
+				document.querySelector('[data-edytor]')?.getAttribute('data-edytor-composing')
+			)
+		).toBe('true');
 		await dispatchComposition(page, [
 			{ type: 'beforeinput', inputType: 'insertCompositionText', data: 'に', cancelable: false },
 			{ type: 'compositionend', data: '日' }
@@ -126,7 +143,11 @@ test.describe('a composition over a block selection (EW-01)', () => {
 		await expect
 			.poll(() => lines(page))
 			.toEqual(['paragraph:before dividerx', 'paragraph:日', 'paragraph:after divider']);
-		expect(await page.evaluate(() => (window as any).__EDYTOR__.composition.host)).toBeNull();
+		expect(
+			await page.evaluate(() =>
+				document.querySelector('[data-edytor]')?.getAttribute('data-edytor-composing')
+			)
+		).toBeNull();
 		issues.assertClean();
 	});
 });
@@ -143,28 +164,20 @@ test.describe('the word keys over a block selection (FX-01)', () => {
 	type Json = { id: string; type: string; content?: { text: string }[]; children?: Json[] };
 	const p = (id: string, text = id): Json => ({ id, type: 'paragraph', content: [{ text }] });
 	const divider = (id: string): Json => ({ id, type: 'divider' });
-	const list: Json = {
-		id: 'L',
-		type: 'unordered-list',
-		children: [
-			{ id: 'i1', type: 'list-item', content: [{ text: 'one' }] },
-			{ id: 'i2', type: 'list-item', content: [{ text: 'two' }] }
-		]
-	};
+	const list: Json[] = [
+		{ id: 'i1', type: 'bullet', content: [{ text: 'one' }] },
+		{ id: 'i2', type: 'bullet', content: [{ text: 'two' }] }
+	];
 	const code: Json = {
 		id: 'C',
 		type: 'code',
-		content: [{ text: 'cap' }],
-		children: [
-			{ id: 'l1', type: 'codeLine', content: [{ text: 'x' }] },
-			{ id: 'l2', type: 'codeLine', content: [{ text: 'y' }] }
-		]
+		content: [{ text: 'x\ny' }]
 	};
 	const seed = [p('first'), p('before'), divider('d'), p('after')];
 	const shapes: Record<string, { seed: Json[]; select: string[] | 'backspace' }> = {
 		divider: { seed, select: 'backspace' },
 		'paragraph, divider': { seed, select: ['before', 'd'] },
-		list: { seed: [p('a'), list, p('z')], select: ['L'] },
+		list: { seed: [p('a'), ...list, p('z')], select: ['i1', 'i2'] },
 		code: { seed: [p('a'), code, p('z')], select: ['C'] }
 	};
 	const replaced = ['paragraph:first', 'paragraph:before', 'paragraph:Z', 'paragraph:after'];
@@ -177,16 +190,16 @@ test.describe('the word keys over a block selection (FX-01)', () => {
 			'shift right': ['paragraph:first', 'paragraph:Zafter']
 		},
 		list: {
-			left: ['paragraph:a', 'unordered-list:', 'list-item:Zone', 'list-item:two', 'paragraph:z'],
-			right: ['paragraph:a', 'unordered-list:', 'list-item:one', 'list-item:twoZ', 'paragraph:z'],
+			left: ['paragraph:a', 'bullet:Zone', 'bullet:two', 'paragraph:z'],
+			right: ['paragraph:a', 'bullet:one', 'bullet:twoZ', 'paragraph:z'],
 			'shift left': ['paragraph:aZ', 'paragraph:z'],
-			'shift right': ['paragraph:a', 'unordered-list:', 'list-item:Zz']
+			'shift right': ['paragraph:a', 'bullet:Zz']
 		},
 		code: {
-			left: ['paragraph:a', 'code:cap', 'codeLine:Zx', 'codeLine:y', 'paragraph:z'],
-			right: ['paragraph:a', 'code:cap', 'codeLine:x', 'codeLine:yZ', 'paragraph:z'],
+			left: ['paragraph:a', 'code:Zx\ny', 'paragraph:z'],
+			right: ['paragraph:a', 'code:x\nyZ', 'paragraph:z'],
 			'shift left': ['paragraph:aZ', 'paragraph:z'],
-			'shift right': ['paragraph:a', 'code:cap', 'codeLine:Z', 'paragraph:z']
+			'shift right': ['paragraph:a', 'code:Z', 'paragraph:z']
 		}
 	};
 	/** Every block's `type:text`, depth-first (hidden content included). */
@@ -210,12 +223,17 @@ test.describe('the word keys over a block selection (FX-01)', () => {
 				);
 				await waitForEditorReady(page, { requireRuntime: true });
 				if (select === 'backspace') {
-					await setSelectionByTextIndex(page, 2, 0); // |after
-					await page.keyboard.press('Backspace');
+					await page.evaluate(() => {
+						const ed = (window as any).__EDYTOR__;
+						ed.setSelection({ kind: 'range', anchor: { block: 'after', offset: 0 }, focus: { block: 'after', offset: 0 } });
+						document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+					});
+					await page.keyboard.press('ArrowLeft');
 				} else
 					await page.evaluate((ids) => {
 						const edytor = (window as any).__EDYTOR__;
-						edytor.selection.select({ kind: 'blocks', ids });
+						edytor.setSelection({ kind: 'blocks', ids });
+						document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 					}, select);
 				await expect.poll(() => selectedBlocks(page)).toBeGreaterThan(0);
 				// Word motion is Alt+Arrow on Apple, Ctrl+Arrow elsewhere.
@@ -274,10 +292,8 @@ test.describe('the navigation keys over a selected parent and a lone divider (wa
 			await open(page, parent);
 			await page.evaluate(() => {
 				const edytor = (window as any).__EDYTOR__;
-				edytor.selection.select({
-					kind: 'blocks',
-					ids: [edytor.idToBlock.get('P')].map((block) => block.id)
-				});
+				edytor.setSelection({ kind: 'blocks', ids: ['P'] });
+				document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 			});
 			await expect.poll(() => selectedBlocks(page)).toBe(1);
 			const word = (await page.evaluate(() => /Mac/.test(navigator.platform))) ? 'Alt' : 'Control';

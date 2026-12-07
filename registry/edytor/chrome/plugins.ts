@@ -4,6 +4,7 @@
  */
 import {
 	audioPlugin,
+	BLOCK_COLORS,
 	blocksSelection,
 	bookmarkPlugin,
 	caret,
@@ -26,6 +27,7 @@ import {
 	pageLinkPlugin,
 	pagePlugin,
 	richTextPlugin,
+	setBlockColor,
 	setBlockData,
 	setBlockType,
 	setHeadingLevel,
@@ -367,7 +369,25 @@ export const defaultSlashItems = (): readonly SlashItem[] => [
 		group: 'Media',
 		keywords: ['link', 'card', 'url', 'bookmark'],
 		run: (ed, id) => insertVoidAt(ed, id, 'bookmark')
-	}
+	},
+	...BLOCK_COLORS.map((color): SlashItem => ({
+		id: `color-${color}`,
+		label: `${color[0]!.toUpperCase()}${color.slice(1)} text`,
+		group: 'Colors',
+		keywords: [color, 'color', 'text'],
+		run: (ed, id) => {
+			setBlockColor(ed, id, 'color', color);
+		}
+	})),
+	...BLOCK_COLORS.map((color): SlashItem => ({
+		id: `bg-${color}`,
+		label: `${color[0]!.toUpperCase()}${color.slice(1)} background`,
+		group: 'Colors',
+		keywords: [color, 'background', 'bg', 'highlight'],
+		run: (ed, id) => {
+			setBlockColor(ed, id, 'background', color);
+		}
+	}))
 ];
 
 export type EdytorPluginsOptions = {

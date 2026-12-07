@@ -11,7 +11,7 @@ import { waitForEditorReady } from './helpers';
 const code = (...lines: string[]) => ({
 	id: 'c',
 	type: 'code',
-	children: lines.map((text, i) => ({ id: `l${i + 1}`, type: 'codeLine', content: [{ text }] }))
+	content: [{ text: lines.join('\n') }]
 });
 
 const open = async (page: Page, children: unknown[]) => {
@@ -21,44 +21,44 @@ const open = async (page: Page, children: unknown[]) => {
 
 /** The type of the block holding the model caret. */
 const caretKind = (page: Page) =>
-	page.evaluate(
-		() =>
-			(window as unknown as { __EDYTOR__: any }).__EDYTOR__.selection.textRange().startText?.parent
-				?.type
-	);
+	page.evaluate(() => {
+		const ed = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
+		const sel = ed.selection;
+		return sel?.kind === 'range' ? ed.doc.block(sel.anchor.block)?.type : null;
+	});
 
 const shape = (page: Page) =>
 	page.evaluate(() => {
 		const edytor = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
-		return edytor.value.children.map((block: any) =>
-			block.type === 'code'
-				? `code[${block.children.map((l: any) => l.content?.[0]?.text ?? '').join('|')}]`
-				: `${block.type}:${(block.content ?? []).map((p: any) => p.text ?? '@').join('')}`
-		);
+		return edytor.doc.toJSON().children.map((block: any) => {
+			const text = (block.runs ?? [])
+				.map((p: any) => ('atom' in p ? '@' : (p.text ?? '')))
+				.join('');
+			return block.type === 'code'
+				? `code[${text.replace(/\n/g, '|')}]`
+				: `${block.type}:${text}`;
+		});
 	});
 
-/**
- * Click at the end of code line `id`, and wait until the model holds that
- * caret: this row's subject is the code block's exit, not the click's
- * adoption (`sel.key.before-adoption`, docs/editor-delete-contract.md, has
- * its own rows in `selection.spec.ts`).
- */
+/** Click at the end of block `id` and wait until the model holds that caret. */
 const endOf = async (page: Page, id: string) => {
-	const text = page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`);
-	const box = (await text.boundingBox())!;
-	await page.mouse.click(box.x + box.width + 2, box.y + box.height / 2);
-	const length = (await text.textContent())!.length;
+	const length = await page.evaluate((blockId) => {
+		const ed = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
+		const len = ed.doc.lengthOf(blockId);
+		ed.setSelection({ kind: 'range', anchor: { block: blockId, offset: len }, focus: { block: blockId, offset: len } });
+		document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		return len;
+	}, id);
 	await expect
 		.poll(() =>
 			page.evaluate(() => {
-				const state = ((s) =>
-					s && {
-						...s.textRange(),
-						startBlock: s.textRange().startText?.parent,
-						isCollapsed: s.projection.isCollapsed,
-						isReversed: s.projection.isReversed
-					})((window as unknown as { __EDYTOR__: any }).__EDYTOR__.selection);
-				return [state.startBlock?.id, state.yStart, state.isCollapsed];
+				const sel = (window as unknown as { __EDYTOR__: any }).__EDYTOR__.selection;
+				if (sel?.kind !== 'range') return null;
+				return [
+					sel.anchor.block,
+					sel.anchor.offset,
+					sel.anchor.block === sel.focus.block && sel.anchor.offset === sel.focus.offset
+				];
 			})
 		)
 		.toEqual([id, length, true]);
@@ -67,7 +67,7 @@ const endOf = async (page: Page, id: string) => {
 test.describe('leaving a code block', () => {
 	test('Enter twice at the end of the code leaves it; typing goes below', async ({ page }) => {
 		await open(page, [code('let a = 1;')]);
-		await endOf(page, 'l1');
+		await endOf(page, 'c');
 		await page.keyboard.press('Enter');
 		await expect.poll(() => shape(page)).toEqual(['code[let a = 1;|]']);
 		await page.keyboard.press('Enter');
@@ -77,7 +77,7 @@ test.describe('leaving a code block', () => {
 
 	test('ArrowDown on the last line with nothing after creates a paragraph', async ({ page }) => {
 		await open(page, [code('a', 'bc')]);
-		await endOf(page, 'l2');
+		await endOf(page, 'c');
 		await page.keyboard.press('ArrowDown');
 		await expect.poll(() => caretKind(page)).toBe('paragraph');
 		await page.keyboard.type('x');
@@ -89,7 +89,7 @@ test.describe('leaving a code block', () => {
 			code('a', 'bc'),
 			{ id: 'p', type: 'paragraph', content: [{ text: 'next' }] }
 		]);
-		await endOf(page, 'l2');
+		await endOf(page, 'c');
 		await page.keyboard.press('ArrowDown');
 		await expect.poll(() => caretKind(page)).toBe('paragraph');
 		await page.keyboard.type('x');

@@ -8,8 +8,12 @@
 	 * The starter editor's live demo, fully local: no room, no socket,
 	 * nothing saved (a reload resets it). Uploads are the file's object URL.
 	 */
-	import { StarterEditor, type StarterProperty } from '$registry/edytor/starter/index.js';
-	import { createMemoryCommentsClient, type JSONDoc, type Uploader } from 'edytor';
+	import {
+		StarterEditor,
+		type StarterProperty,
+		type Uploader
+	} from '$registry/edytor/starter/index.js';
+	import type { JsonDoc } from 'edytor';
 
 	const people = [
 		{ id: 'ada', label: 'Ada Lovelace' },
@@ -49,7 +53,7 @@
 		encodeURIComponent(
 			'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400"><defs><linearGradient id="g" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#fbebde"/><stop offset="0.5" stop-color="#f3ebf9"/><stop offset="1" stop-color="#e5f2fc"/></linearGradient></defs><rect width="1200" height="400" fill="url(#g)"/></svg>'
 		);
-	const value: JSONDoc = {
+	const initial: JsonDoc = {
 		data: {
 			title: 'Launch notes',
 			icon: { emoji: '🚀' },
@@ -60,7 +64,7 @@
 			{
 				id: 'intro',
 				type: 'paragraph',
-				content: [
+				runs: [
 					{ text: 'Everything on this page is the starter editor. Type ' },
 					{ text: '/', marks: { code: true } },
 					{ text: ' for blocks, ' },
@@ -72,26 +76,21 @@
 				id: 'todo',
 				type: 'todo',
 				data: { checked: false },
-				content: [{ text: 'Change the cover, the icon or a property above' }]
+				runs: [{ text: 'Change the cover, the icon or a property above' }]
 			},
 			{ id: 'empty', type: 'paragraph' }
 		]
 	};
-	// Comments in memory, as Ada (a reload loses them).
-	const comments = createMemoryCommentsClient({ user: 'ada' });
-	const upload: Uploader = async (file, report) => {
-		report.progress(1);
-		return URL.createObjectURL(file);
-	};
+	const upload: Uploader = async (file) => URL.createObjectURL(file);
 </script>
 
 <div class="starter-demo not-prose">
 	<StarterEditor
-		{value}
+		{initial}
 		{people}
 		{properties}
 		{upload}
-		{comments}
+		comments
 		user="ada"
 		aria-label="Starter editor demo"
 	/>

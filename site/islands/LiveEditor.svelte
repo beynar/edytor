@@ -1,39 +1,32 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import {
-	Edytor,
-	createColumnsPlugin,
-	createMarkdownShortcutsPlugin,
-	richTextPlaceholder,
-	type Uploader,
-	type EdytorInstance
-} from 'edytor';
+		Edytor,
+		createCrdtBackend,
+		createPresence,
+		createSuggestionsController,
+		createWebsocketSync,
+		mountRemoteCarets,
+		type BlockId,
+		type Editor,
+		type MediaPluginOptions,
+		type SuggestionsController
+	} from 'edytor';
+	import { Awareness } from 'edytor/crdt/edytor';
 	import { demoDocument } from './demo-document';
-	// The demo's chrome (the package draws none), copied by scripts/pack-edytor.sh.
-	import {
-		arrowMovePlugin,
-		blockHandlesPlugin,
-		blockMenuPlugin,
-		codePlugin,
-		image,
-		marquee,
-		richTextPlugin,
-		slashMenuPlugin,
-		suggestionsPlugin,
-		tablePlugin,
-		toolbarPlugin
-	} from '$registry/edytor/chrome/index.js';
+	import { EdytorChrome, defaultSlashItems, edytorPlugins } from '$registry/edytor/chrome/index.js';
 	import 'edytor/themes/notion.css';
 	import '$registry/edytor/chrome/tokens.css';
 	import './live-editor.css';
-	import { aiDemoPlugin, askAI } from './ai-demo';
+	import { aiSlashItems, askAI } from './ai-demo';
 
 	/** The public demo room (site/room): one shared document per UTC day. */
 	const SERVER = 'wss://edytor-room.beynar.workers.dev/rooms';
 	/**
-	 * The server render (prerendered at build time) shows the seed as a read-only
-	 * snapshot and opens nothing, so what depends on the browser (today's room,
-	 * the guest id, a random name) is read only there; the room's label shows
-	 * once mounted, so the server and hydrated markup agree.
+	 * The server render (prerendered at build time) shows the seed document and
+	 * opens nothing, so what depends on the browser (today's room, the guest id,
+	 * a random name) is read only there; the room's label shows once mounted, so
+	 * the server and hydrated markup agree.
 	 */
 	const browser = typeof window !== 'undefined';
 	const room = browser ? `demo-${new Date().toISOString().slice(0, 10)}` : 'demo';
@@ -62,62 +55,99 @@
 	const guest = browser ? guestId() : 'server';
 	/** The actor id is the user id the demo room's `authorize` gives this guest (`guest:<id>`). */
 	const actor = { id: `guest:${guest}`, name: `${pick(NAMES)} (guest)`, color: pick(COLORS) };
-	let edytor = $state<EdytorInstance>();
+
+	const backend = createCrdtBackend(browser ? undefined : { initial: demoDocument });
+	const awareness = new Awareness(backend.ydoc);
+	awareness.setLocalStateField('user', { name: actor.name, color: actor.color });
+
+	let editor = $state.raw<Editor | undefined>();
+	let suggestionsCtrl = $state.raw<SuggestionsController | null>(null);
+	let editorContainer = $state.raw<HTMLDivElement | undefined>();
+
 	/** Everyone here, from presence: Notion's avatar stack. */
 	let people = $state<Array<{ id: number; name: string; color: string }>>([]);
+
 	$effect(() => {
-		const awareness = edytor?.document.awareness;
-		if (!awareness) return;
-		const read = () =>
-			(people = [...awareness.getStates()].map(([id, state]) => ({
-				id,
-				name: String(state.user?.name ?? 'Guest'),
-				color: String(state.user?.color ?? '#a19e99')
-			})));
+		if (!browser) return;
+		const sync = createWebsocketSync({ server: SERVER, room, params: { guest } });
+		const stop = sync({
+			doc: backend.ydoc,
+			awareness,
+			synced: () => {
+				if (backend.order().length === 0) backend.seed(demoDocument);
+			}
+		});
+		const read = () => {
+			people = [...awareness.getStates()].map(([id, state]) => {
+				const user = state?.user as { name?: unknown; color?: unknown } | undefined;
+				return {
+					id,
+					name: String(user?.name ?? 'Guest'),
+					color: String(user?.color ?? '#a19e99')
+				};
+			});
+		};
 		read();
 		awareness.on('change', read);
-		return () => awareness.off('change', read);
+		return () => {
+			awareness.off('change', read);
+			if (typeof stop === 'function') void stop();
+		};
 	});
 
-	// Rich text, block moves and the suggestion keys are defaults (listed here with
-	// the demo's chrome); images, columns, tables and the marquee are opt-in. A drag from the
-	// frame's margin selects blocks.
+	const contentOf = (root: HTMLElement, id: BlockId): HTMLElement | undefined => {
+		const blockEl = root.querySelector(`[data-edytor-block="${id.replace(/["\\]/g, '\\$&')}"]`);
+		return blockEl
+			? ([...blockEl.querySelectorAll('[data-edytor-content]')].find(
+					(el) => el.closest('[data-edytor-block]') === blockEl
+				) as HTMLElement | undefined)
+			: undefined;
+	};
+
+	$effect(() => {
+		const ed = editor;
+		const host = editorContainer;
+		if (!ed || !browser) return;
+		const presence = createPresence(ed, awareness, { name: actor.name, color: actor.color });
+		const editorEl = host?.querySelector('[data-edytor]') as HTMLElement | null;
+		const carets =
+			host && editorEl ? mountRemoteCarets(ed, host, (id) => contentOf(editorEl, id), presence) : null;
+		const ctrl = createSuggestionsController(ed, { author: actor });
+		suggestionsCtrl = ctrl;
+		return () => {
+			carets?.destroy();
+			presence.destroy();
+			ctrl.destroy();
+			suggestionsCtrl = null;
+		};
+	});
+
+	onDestroy(() => {
+		awareness.destroy();
+		backend.destroy();
+	});
+
 	/**
 	 * A dropped or pasted image goes into the shared page itself, as a `data:` URL
-	 * every visitor of the room sees (the demo has no file storage), shown at once
-	 * from the file while it is read; a larger file is refused. Only the image
-	 * plugin takes files here.
+	 * every visitor of the room sees (the demo has no file storage); a larger file
+	 * is refused.
 	 */
 	const MAX_IMAGE = 200 * 1024;
-	const inlineImage: Uploader = (file, report) =>
+	const inlineImage: NonNullable<MediaPluginOptions['upload']> = (file) =>
 		new Promise((resolve, reject) => {
 			if (!file.type.startsWith('image/') || file.size > MAX_IMAGE)
 				return reject(new Error('The demo takes images up to 200 KB.'));
 			const reader = new FileReader();
-			reader.onload = () => {
-				report.progress(1);
-				resolve(String(reader.result));
-			};
+			reader.onload = () => resolve(String(reader.result));
 			reader.onerror = () => reject(reader.error);
 			reader.readAsDataURL(file);
 		});
 
-	const plugins = [
-		aiDemoPlugin,
-		blockHandlesPlugin,
-		blockMenuPlugin,
-		arrowMovePlugin,
-		codePlugin,
-		createColumnsPlugin(),
-		tablePlugin,
-		marquee({ container: '.live-editor' }),
-		createMarkdownShortcutsPlugin(),
-		slashMenuPlugin,
-		toolbarPlugin,
-		suggestionsPlugin,
-		image({ upload: inlineImage }),
-		richTextPlugin
-	];
+	const plugins = edytorPlugins({
+		upload: inlineImage,
+		comments: false
+	});
+	const slashItems = [...defaultSlashItems(), ...aiSlashItems(() => suggestionsCtrl)];
 </script>
 
 <div class="live-editor-frame edytor-notion">
@@ -139,22 +169,18 @@
 			class="live-ai"
 			title="A canned AI draft, shown only to you until you accept it"
 			onmousedown={(event) => event.preventDefault()}
-			onclick={() => edytor && askAI(edytor)}>✦ Ask AI</button
+			onclick={() => editor && suggestionsCtrl && askAI(editor, suggestionsCtrl)}>✦ Ask AI</button
 		>
 	</div>
-	<div class="live-editor">
-		<Edytor
-			bind:edytor
-			allowNesting
-			value={demoDocument}
-			snapshot={demoDocument}
-			{actor}
-			server={SERVER}
-			{room}
-			params={{ guest }}
-			{plugins}
-			placeholder={richTextPlaceholder}
-		/>
+	<div class="live-editor" style="position:relative" bind:this={editorContainer}>
+		<Edytor {backend} {plugins} bind:editor aria-label="Edit this page with everyone">
+			<EdytorChrome
+				slashMenu={slashItems}
+				suggestions={suggestionsCtrl}
+				marquee={{ container: '.live-editor' }}
+				upload={inlineImage}
+			/>
+		</Edytor>
 	</div>
 </div>
 

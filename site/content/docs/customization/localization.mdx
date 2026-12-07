@@ -1,49 +1,77 @@
 ---
 title: Localization
-description: Translate the words the package shows or says, from the kinds' names and the placeholders to the slash keywords and the screen-reader announcements, with one labels dictionary per view; your chrome's words are your markup's.
+description: Translate editor labels, placeholders, block names, code languages, and shadcn-svelte chrome words into any language.
 icon: languages
 ---
 
-Two kinds of words show in an editor:
+Because Edytor v9 separates the headless engine from the UI chrome, localization happens in two clear places:
 
-- **The package's own words**: what the package itself renders or says. The kinds' and commands' names (the slash menu, Turn into and the block menu search them; a handle's payload names its block by them), the marks' toolbar buttons, the placeholders, the to-do checkbox, an empty toggle's or callout's hint, the callout's icon button, the page, table of contents, page link and equation blocks, a table's and a column band's accessible names, the block menu's actions and colours (its search matches them), the file size of a file block, and what screen readers hear when blocks move or go. They come from one dictionary, `Labels`, one section per plugin; English is the default.
-- **Your chrome's words**: the menus, toolbars, handles, panels, bars and cards are your markup ([Menus and handles](/docs/customization/menus)), so their words are yours, in your markup: the controllers hand your snippets state and actions, never words, and name none of your elements (give your menus and toolbars their `aria-label`).
+1. **The package's label dictionary (`Labels` / `englishLabels`)**: structured English copy for every plugin, kind, mark, placeholder, block menu action, and screen-reader announcement. Use `Labels` as a type-checked dictionary for your app's own translations, and pass translated `placeholder`, `languages`, or custom `SlashItem` labels to the editor and plugins.
+2. **Your chrome's words (`words` / `setWords`)**: every menu, toolbar, handle, find bar, and panel is rendered by your own markup (or by the copied `edytor-chrome` registry components). The `edytor-chrome` registry item keeps all of its UI strings in `words.svelte.ts`, which you override with `setWords(...)`.
 
-To show another language, give the view its `labels`: any entries of any section. The entries you leave out stay English, and so does an entry of a nested group (`kinds`, `placeholders`, `colors`) you leave out. A label that says something about a value is a function of it, so each language orders and inflects its own words: `movedUp: (what) => ...`, `columns: (count) => ...`, `fileSize: (bytes) => ...`.
+## Translating the `edytor-chrome` registry
 
-| Section of `Labels` | Its words |
-| --- | --- |
-| `editor` | Block move and delete announcements, a suggestion's default name |
-| `richText` | Kinds and marks (menu rows, toolbar buttons, handle names), the to-do checkbox, an empty body's hint, the callout's icon button, the placeholders `richTextPlaceholder` shows |
-| `blockMenu` | The block menu's actions and colour rows (and the `/red` colour commands) |
-| `image` | The image preset |
-| `media` | The embed, bookmark, file, video and audio presets, a file's size |
-| `code` | The code preset (a language's name is its `languages` row's) |
-| `columns` | The layout commands, the column resize bands |
-| `page`, `toc`, `pageLink` | The page block and its command, the table of contents, an untitled page link |
-| `comments` | The toolbar's Comment button, the sidebar's and a card's accessible names |
-| `table` | The table command and accessible name, its block menu rows and switches, a column band, a padded cell |
-| `equation` | The equation presets, an empty or invalid equation |
-| `suggestions` | What the shared suggestions plugin says when the view suggests a change it cannot (a move, a merge, a retype, a data change, a format) |
+When you use [`edytor-chrome`](/docs/customization/ready-made-menus) or [`StarterEditor`](/docs/starter), call `setWords` with any subset of `PartialChromeWords` — omitted keys fall back to `englishWords`:
 
-```svelte title="Hints.svelte" check
+```svelte title="FrenchChrome.svelte" check
 <script lang="ts">
-	import { Edytor, richTextPlaceholder } from 'edytor';
+	import { Edytor } from 'edytor';
+	import { EdytorChrome, edytorPlugins, setWords } from '$lib/components/edytor/chrome/index.js';
+
+	setWords({
+		slashMenu: {
+			filterLabel: 'Filtrer les commandes',
+			filter: 'Filtrer…',
+			noResults: 'Aucun résultat'
+		},
+		toolbar: {
+			bar: 'Mise en forme',
+			link: 'Lien',
+			linkUrl: 'Adresse du lien',
+			linkPlaceholder: 'Coller un lien…',
+			apply: 'Appliquer'
+		},
+		blockMenu: {
+			searchLabel: 'Rechercher une action',
+			search: 'Rechercher…',
+			turnInto: 'Transformer en',
+			color: 'Couleur',
+			noResults: 'Aucun résultat'
+		}
+	});
+
+	const plugins = edytorPlugins();
 </script>
 
-<!-- One word changed: the rest stays English. -->
+<Edytor {plugins} placeholder="Tapez « / » pour les commandes…">
+	<EdytorChrome />
+</Edytor>
+```
+
+## Translating the editor and plugins
+
+Pass your translated placeholder directly to `<Edytor placeholder={...} />`, and customize block placeholders, slash items, and code language labels in your plugin options:
+
+```svelte title="FrenchEditor.svelte" check
+<script lang="ts">
+	import { Edytor, codePlugin, columnsPlugin, richTextPlugin, tablePlugin } from 'edytor';
+
+	const plugins = [richTextPlugin(), codePlugin(), columnsPlugin(), tablePlugin()];
+</script>
+
 <Edytor
-	plugins={[() => ({ placeholder: richTextPlaceholder })]}
-	labels={{ richText: { placeholders: { empty: 'Write, or press / for blocks' } } }}
+	{plugins}
+	placeholder="Tapez « / » pour les commandes…"
+	aria-label="Corps de la page"
 />
 ```
 
-## A French editor
+## Typing a complete dictionary with `Labels`
 
-Type the whole dictionary as `Labels`: when a release adds a label, your build fails until you translate it. `englishLabels` is the English one, to start from.
+Edytor exports `englishLabels` and the full `Labels` type (`PartialLabels` for partial overrides) covering every section (`editor`, `richText`, `blockMenu`, `image`, `media`, `code`, `columns`, `page`, `toc`, `pageLink`, `comments`, `table`, `equation`, `suggestions`). Typing your own dictionary as `Labels` ensures TypeScript flags any new string added in a future release:
 
 ```ts title="src/lib/fr.ts" check
-import { CODE_LANGUAGES, type Labels } from 'edytor';
+import type { Labels } from 'edytor';
 
 const octets = (count: number) => {
 	const units = ['o', 'Ko', 'Mo', 'Go', 'To'];
@@ -201,78 +229,38 @@ export const fr: Labels = {
 		notSuggested: 'Seuls le texte et les blocs peuvent être proposés'
 	}
 };
-
-/** The code languages, named in French where the name differs. */
-export const frLanguages = CODE_LANGUAGES.map((language) =>
-	language.id === 'plaintext' ? { ...language, label: 'Texte brut' } : language
-);
-
-/** The French slash keywords, by command id (they replace the English ones: the English names are kept in them). */
-export const frKeywords: Record<string, string[]> = {
-	'block.paragraph': ['texte', 'paragraphe', 'paragraph'],
-	'block.heading1': ['titre', 'h1'],
-	'block.heading2': ['sous-titre', 'h2'],
-	'block.heading3': ['h3'],
-	'block.bulleted-list-item': ['puce', 'ul'],
-	'block.numbered-list-item': ['numéro', 'ol'],
-	'block.todo-item': ['tâche', 'case', 'todo'],
-	'block.toggle': ['dépliant', 'details'],
-	'block.toggle-heading1': ['dépliant', 'replier'],
-	'block.toggle-heading2': ['dépliant', 'replier'],
-	'block.toggle-heading3': ['dépliant', 'replier'],
-	'block.callout': ['note', 'astuce'],
-	'block.quote': ['citation', 'quote'],
-	'block.divider': ['séparateur', 'hr'],
-	'block.toc': ['sommaire', 'plan', 'toc'],
-	'page.new': ['sous-page', 'nouvelle page', 'document', 'lien']
-};
 ```
 
-Then give the view its words, and the code plugin its languages. Your chrome's snippets write their own words, in French here:
+## Slash menu items and keywords
 
-```svelte title="src/lib/Editor.svelte" check
-<script lang="ts">
-	import {
-		Edytor,
-		createCodePlugin,
-		createColumnsPlugin,
-		createPagePlugin,
-		createTocPlugin,
-		richTextPlaceholder
-	} from 'edytor';
-	import { fr, frKeywords, frLanguages } from '$lib/fr';
+When building your slash menu with `createSlashMenuController(editor, items)` (or customizing `defaultSlashItems` from `edytor-chrome`), each `SlashItem` carries its own `label`, `group`, `description`, and `keywords`:
 
-	const plugins = [
-		// Notion's hints in empty blocks.
-		() => ({ placeholder: richTextPlaceholder }),
-		createCodePlugin({ languages: frLanguages }),
-		createColumnsPlugin(),
-		createPagePlugin(),
-		createTocPlugin()
-	];
-</script>
+```ts title="frSlashItems.ts" check
+import { setBlockData, setBlockType, type SlashItem } from 'edytor';
 
-<Edytor
-	{plugins}
-	labels={{ ...fr, keywords: frKeywords }}
-	aria-label="Corps de la page"
-/>
+export const frSlashItems: SlashItem[] = [
+	{
+		id: 'heading1',
+		label: 'Titre 1',
+		group: 'Blocs de base',
+		keywords: ['titre', 'h1', 'heading'],
+		run: (editor, blockId) => {
+			setBlockType(editor, blockId, 'heading');
+			setBlockData(editor, blockId, { level: 1 });
+		}
+	},
+	{
+		id: 'quote',
+		label: 'Citation',
+		group: 'Blocs de base',
+		keywords: ['citation', 'quote'],
+		run: (editor, blockId) => setBlockType(editor, blockId, 'quote')
+	}
+];
 ```
 
-The view's own accessible name is yours to give (`aria-label`, `aria-labelledby`): the editor has none of its own.
+## What stays in the document
 
-## Slash keywords
-
-The slash menu finds a kind by its label and by its keywords. A translated label is found as it is: `/titre` finds "Titre 1". The English keywords stay unless you replace them: the view's `labels.keywords` takes, by command id, the keywords that replace a command's own (list the English ones in it to keep them). The rich text plugin's command ids are `block.paragraph`, `block.heading1` to `block.heading3`, `block.toggle-heading1` to `block.toggle-heading3`, `block.bulleted-list-item`, `block.numbered-list-item`, `block.todo-item`, `block.toggle`, `block.callout`, `block.quote` and `block.divider`; the other plugins' are `block.image`, `block.code`, `block.embed`, `block.bookmark`, `block.file`, `block.video`, `block.audio`, `columns.2` to `columns.5`, `page.new`, `block.toc`, `block.table`, `block.equation` and `equation.inline`.
-
-## Your chrome's words
-
-Your markup writes its own words: the slash menu's section headings (a preset's `group`, such as `Basic blocks` or `Media`, is a key your markup shows in your words), your toolbar's colours, a table grip's menu rows (named by their `item.id`, `insert-above` …), the pasted-link menu's rows (`link`, `embed`, `bookmark`), an empty media block's texts (by its `kind`), the version history's statuses (`VersionHistory.status` is a code: `restored`, `denied` …). The repository's demo chrome keeps its words in one module, [`words.svelte.ts`](https://github.com/beynar/edytor/tree/master/registry/edytor/chrome/words.svelte.ts), which a French view replaces with `setWords(frWords)`: a pattern to copy, not a package API.
-
-## What is not localized
-
-- **Your document.** Labels translate the package's words, never the content: a document keeps the text people typed.
-- **Your own kinds, marks and commands.** Their `label`, `keywords` and `group` are what you write in their records: write them in your language, or build them from your own dictionary. So are your own [triggers](/docs/plugins/input-rules#triggers)' menus.
-- **Key names on a Mac.** The block menu's shortcuts use the Mac's symbols (⌘, ⇧) there; elsewhere the `ctrl`, `shift` and `deleteKey` labels.
-- **Number and date formats** beyond what a label function formats: `fileSize` is a function, so use `Intl.NumberFormat` there if you need it.
-- **Right-to-left chrome.** Blocks take their text's direction; your menus and toolbars are laid out as your markup lays them out.
+- **Document content** is never translated — blocks keep the text people wrote.
+- **Accessible names** on `<Edytor aria-label="..." />` and on your chrome's buttons, dialogs and toolbars belong to your markup so they match your app's locale directly.
+- **Right-to-left text** follows standard browser bidi behavior per block, and chrome controllers (`BlockMenuController.handleKeyDown`, `ToolbarController.handleKeyDown`) accept a `dir?: 'ltr' | 'rtl'` argument to flip horizontal arrow navigation.

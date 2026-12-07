@@ -1,28 +1,102 @@
 ---
 title: Changelog
-description: What each pre-release changed, breaking changes first, how to upgrade from 0.0.11, and every public change since.
+description: What each release changed, breaking changes first, migrating from v8 to v9 with edytor/migrate, and every public change since 0.0.11.
 icon: circle-arrow-up
 ---
 
-Edytor is pre-1.0: a release keeps no compatibility shim beyond the deprecated aliases it names.
-
-- **Upgrading from one pre-release to a later one?** Read [Upgrading between pre-releases](#upgrading-between-pre-releases), from the section named after your current version up. Each section lists what the next release changed: breaking changes first, then what is new, then what was fixed.
+- **Upgrading from v8 to v9 (`9.0.0`)?** Start with [9.0.0](#900) below and use [`edytor/migrate`](#migrating-v8-documents-with-edytormigrate) to upgrade stored JSON, live backends, or Yjs v14 documents idempotently.
+- **Upgrading between earlier releases?** Read [Upgrading between pre-releases](#upgrading-between-pre-releases), from the section named after your current version up.
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
 
-## Upgrading between pre-releases
+## 9.0.0
 
-### Unreleased
+Edytor v9 splits the engine into a zero-Svelte, framework-agnostic core (`edytor/core`), a thin Svelte 5 wrapper (`edytor/svelte` and root `edytor`), a standalone CRDT/sync/presence layer (`edytor/collab`), and a tree-shakable, headless plugin and chrome-controller architecture. The vendored Yjs v14 wire format and schema generation (12) stay compatible with v8, and `edytor/migrate` converts v8 block/mark/table/code shapes into canonical v9 shapes in place.
 
-#### New
+### Breaking changes
 
+- **Component props & bindings (`<Edytor>` and `<CollaborativeEdytor>`).**
+  - `<Edytor>` takes `initial?: JsonDoc` (replaces `value`), `backend?: DocBackend` (replaces `document`), and `bind:editor` (`Editor`, replaces `bind:edytor` / `EdytorInstance`). Subscribe to changes via `editor.onChange(...)` instead of an `onChange` prop.
+  - `<CollaborativeEdytor>` takes `room`, `url` (replaces `server`), `offline` (default `true`), `token` (string or async getter that refreshes automatically on `4401`, replaces `params` + `onSyncExpired`), `user` (`{ name, color? }`, replaces `actor`), `initial`, `bind:editor`, and `bind:presence` (`PresenceHandle`).
+  - `EdytorInstance`, `Block`, `InlineBlock`, and `Text` are replaced by `Editor`, `BlockRecord`, `AtomRun`, `TextRun`, `DocBackend`, and `DocView`.
+  - `VersionHistory` is removed from the root entry; use `createHistoryClient` + `versionDiff` (or the `<HistoryPanel />` component in the `edytor-chrome` registry item).
+- **Plugin and chrome controller renames.**
+  - All bundled plugins are now headless, tree-shakable factories without the `create*` prefix: `richTextPlugin`, `markdownShortcutsPlugin`, `codePlugin`, `tablePlugin`, `columnsPlugin`, `mediaPlugin`, `imagePlugin`, `videoPlugin`, `audioPlugin`, `filePlugin`, `embedPlugin`, `bookmarkPlugin`, `pagePlugin`, `equationPlugin`, `mentionPlugin`, `pageLinkPlugin`, `findPlugin`, `tocPlugin`, `dndPlugin`, `commentsPlugin`, `suggestionsPlugin`.
+  - Floating menus, handles, and selection chrome use headless controllers (`createToolbarController`, `createSlashMenuController`, `createBlockHandlesController`, `createBlockMenuController`, `createFindController`, `createTocController`, `createCommentsController`, `createSuggestionsController`, `attachMarquee`, `attachBlockDnd`) or the all-in-one `<EdytorChrome />` component from `edytor-chrome`.
+  - Media `upload` callbacks take `(file: File) => Promise<string>` directly.
+- **Canonical v9 JSON & block schema (`JsonDoc` / `BlockSpec`).**
+  - `block.content` → `block.runs` (`TextRun | AtomRun`; inline atoms carry `atom: true`).
+  - Flat list and toggle block types: `bulleted-list-item` → `bullet`, `numbered-list-item` → `ordered`, `todo-item` → `todo`, `toggle-heading` → `toggle`.
+  - Headings use numeric levels: `data: { level: 1 | 2 | 3 }` (replacing `'h1' | 'h2' | 'h3'`).
+  - Code blocks are single `code` island blocks holding newline-delimited text in `runs` (replacing `code` → `codeLine[]`).
+  - Tables are rectangular `table` → `tableRow` → `tableCell` trees with optional numeric widths `data: { columns: number[] }` (replacing `{ id, width }[]` and per-cell `data.column`).
+  - Columns use `data.count` on `columns` and `data.width` on `column` (replacing `data.weight`).
+  - Equations use `type: 'equation'` (both block and inline atom) with `data: { tex: string }` (replacing `inlineEquation` and `data.expression`).
+  - Marks: `link` is a plain URL string (`marks: { link: 'https://…' }`, replacing `{ href }`), and `color` is `textColor`.
+  - Images: `safeImageSrc` blocks `data:image/svg+xml` data URIs.
+
+### Migrating v8 documents with `edytor/migrate`
+
+`edytor/migrate` is DOM-free, Svelte-free, Cloudflare Worker-safe, and idempotent (running it on an already-migrated v9 document is a no-op with `report.changed === false`):
+
+| Export | Use when |
+| --- | --- |
+| `migrateV8Json(doc, options?)` | Migrating stored JSON (`JSONDoc` → `{ doc: JsonDoc, report: V8MigrateReport }`) without mutating the input. |
+| `needsV8JsonMigration(doc, options?)` | Fast check returning `true` if a JSON document holds any v8 shapes. |
+| `migrateV8Backend(backend, options?)` | Migrating a live v9 `DocBackend` (`createLocalBackend` or `createCrdtBackend`) in one atomic, untracked commit. |
+| `needsV8BackendMigration(doc, options?)` | Fast check returning `true` if a live `DocView` / `DocBackend` holds any v8 shapes. |
+| `migrateV8Doc(ydoc, options?)` | Migrating a vendored Yjs v14 `YDoc` in place (IndexedDB, Node scripts, or Cloudflare Durable Objects). |
+
+Options (`V8MigrateOptions`):
+
+- `mapImageSrc?: (src: string, blockId?: string) => string | undefined` — rewrite legacy image URLs (return `undefined` to clear `src`). Overrides `clearUnsafeSvgImages`.
+- `clearUnsafeSvgImages?: boolean` — clear legacy `data:image/svg+xml` image sources that `safeImageSrc` rejects (default `true`).
+- `origin?: unknown` — transaction origin stamped when migrating a live backend or `YDoc` (default `'v8-migrate'`).
+
+```ts title="src/lib/migrate-v8.ts" check
+import * as Y from 'edytor/crdt';
+import { createCrdtBackend } from 'edytor/collab';
+import {
+	migrateV8Backend,
+	migrateV8Doc,
+	migrateV8Json,
+	needsV8BackendMigration,
+	needsV8JsonMigration,
+	type JSONDoc
+} from 'edytor/migrate';
+
+// 1. Stored JSON
+export function upgradeJson(legacy: JSONDoc) {
+	if (!needsV8JsonMigration(legacy)) return migrateV8Json(legacy).doc;
+	const { doc, report } = migrateV8Json(legacy);
+	console.log('migrated blocks:', report.blocksConverted, 'code:', report.codeBlocksFlattened);
+	return doc;
+}
+
+// 2. Live v9 backend
+export function upgradeBackend(initialBytes: Uint8Array) {
+	const backend = createCrdtBackend();
+	backend.applyUpdate(initialBytes);
+	if (needsV8BackendMigration(backend)) {
+		migrateV8Backend(backend);
+	}
+	return backend;
+}
+
+// 3. Raw vendored Yjs v14 YDoc (Node, IndexedDB, or Durable Object)
+export function upgradeYDoc(ydoc: Y.Doc) {
+	return migrateV8Doc(ydoc);
+}
+```
+
+### New in 9.0.0
+
+- **Zero-Svelte framework-agnostic core (`edytor/core`) and collaboration entry (`edytor/collab`).** Mount Edytor in plain TypeScript or any framework via `createEditor`, `createView`, `createCrdtBackend`, `connectSync`, `createPresence`, and `mountRemoteCarets`.
 - **Per-block placeholders via `BlockDef.placeholder`.** `BlockDef` accepts an optional `placeholder?: string | ((block: BlockRecord) => string)` (used by `richTextPlugin` from `richTextEnglish.placeholders`, with `editor.placeholder` taking precedence on the editor's default block type).
-- **Idempotent v8 → v9 migration utility (`edytor/migrate`).** Added a tree-shakeable, Cloudflare Worker-safe `edytor/migrate` subpath exposing `migrateV8Json` / `needsV8JsonMigration` (pure JSON), `migrateV8Backend` / `needsV8BackendMigration` (live local or CRDT `DocBackend` in one atomic untracked commit), and `migrateV8Doc` (in-place vendored Yjs v14 `YDoc` migration for IndexedDB, Node, and Durable Objects). Converts legacy block types (`bulleted-list-item`, `numbered-list-item`, `todo-item`, `toggle-heading`), string heading levels (`'h1'`–`'h3'`), `code` → `codeLine[]` containers, object-column v8 tables, `columns`/`column.weight`, `equation`/`inlineEquation` (`expression` → `tex`), `color`/object `link` marks, and legacy `data:image/svg+xml` image sources (`clearUnsafeSvgImages` / `mapImageSrc`).
-- **Notion-parity shortcuts, equation UX, HTML table paste, and chrome islands.** Added `Mod+D` (duplicate block(s)), `Mod+Shift+ArrowUp/Down` (move block(s)), `Mod+/` (open block menu), `Mod+Alt+0..9` (block conversion, macOS Option+Digit safe without colliding with Windows AltGr), `Mod+Shift+E` (inline equation) and `Enter` on block equations, empty equation placeholders, `>> ` toggle and `_italic_`/`__bold__` markdown rules, HTML `<table>` paste (`thead`/`th`/`colspan`/`rowspan`/nested tables), multi-block `BlockMenu` actions with `Color` guards and callout `Change icon`, `mediaUploaderOf`/`isMediaUploading`/`CODE_LANGUAGES` exports, and `CodeHeader`/`LanguageMenu`/`MediaEmpty` + reactive table `+` bars wired in `EdytorChrome`.
-
-#### Fixed
-
+- **Notion-parity shortcuts, equation UX, HTML table paste, and `<EdytorChrome />`.** Added `Mod+D` (duplicate block(s)), `Mod+Shift+ArrowUp/Down` (move block(s)), `Mod+/` (open block menu), `Mod+Alt+0..9` (block conversion, macOS Option+Digit safe without colliding with Windows AltGr), `Mod+Shift+E` (inline equation) and `Enter` on block equations, empty equation placeholders, `>> ` toggle and `_italic_`/`__bold__` markdown rules, HTML `<table>` paste (`thead`/`th`/`colspan`/`rowspan`/nested tables), multi-block `BlockMenu` actions with `Color` guards and callout `Change icon`, `mediaUploaderOf`/`isMediaUploading`/`CODE_LANGUAGES` exports, and `CodeHeader`/`LanguageMenu`/`MediaEmpty` + reactive table `+` bars wired in `<EdytorChrome />`.
 - **Hardened drag, IME, CRDT mount, and plugin performance.** Table, column, and image resize handles share a pointer-captured `startDrag()` lifecycle with `pointerId` filtering, `pointercancel`/`Escape` abort, and inline `touch-action: none`; IME skips patching/invalidating the composing block while anchoring commit offsets across remote edits; bulk CRDT placement seeds cut over to dense rebuilds; childless leaf blocks create `[data-edytor-children]` lazily; Find skips closed-bar scans while marking matches stale and stops scrolling fights; Suggestions tracks segments incrementally per block with version validation; CRDT change reports expand added and removed subtrees to match the local backend.
+
+## Upgrading between pre-releases
 
 ### From 8.0.1
 

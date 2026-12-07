@@ -4,7 +4,7 @@ description: The cover, the icon and the title of a starter page, where they are
 icon: panel-top
 ---
 
-Above the blocks, a starter page has a cover, an icon and a title, and under the title its [properties](/docs/starter/properties). Each is stored in the document's data ([`edytor.data`](/docs/concepts/properties#document-properties)), so it is saved with `value`, syncs in a room and undoes like a block edit: each change is one undo step.
+Above the blocks, a starter page has a cover, an icon and a title, and under the title its [properties](/docs/starter/properties). Each is stored in the document's data (`editor.doc.docData()`), so it is saved with `initial` / `toJSON()`, syncs in a room and undoes like a block edit: each change is one undo step.
 
 | Part | Stored as | A user |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ Above the blocks, a starter page has a cover, an icon and a title, and under the
 | Title | `data.title`: a string | types it; <kbd>Enter</kbd> moves into the first block |
 
 ```ts title="src/lib/page.ts" check
-import type { JSONDoc } from 'edytor';
+import type { JsonDoc } from 'edytor';
 import type { StarterPageData } from '$lib/components/edytor/starter/index.js';
 
 const data: StarterPageData = {
@@ -21,7 +21,7 @@ const data: StarterPageData = {
 	icon: { emoji: '🚀' },
 	cover: { url: 'https://images.example.com/sky.jpg', position: 40 }
 };
-export const value: JSONDoc = { data, children: [] };
+export const initial: JsonDoc = { data, children: [] };
 ```
 
 **Add icon** and **Add cover** show when the page header is hovered or holds the focus (always on a touch screen), only where there is no icon or cover yet. A readonly view shows the parts and none of their controls.

@@ -1,181 +1,129 @@
 ---
 title: Properties
-description: Block, inline block and document properties (data), read and written like plain Svelte state at any depth, synced per property, with undo, hooks and typing.
+description: Reading, updating, validating, and syncing block, inline atom, and document properties (data) in Edytor v9.
 icon: sliders-horizontal
 ---
 
-Every block, every inline block and the document itself carry `data`: a JSON object of properties, such as a to-do's `checked`, an image's `src` or a document's `title`. You use it like plain Svelte state: read it, assign to it, push to its arrays and delete its keys, at any depth. The document syncs it property by property, so two people editing different properties of the same block both keep their change, and every write is an undoable operation plugins see and a readonly view refuses.
+Every block, every inline atom, and the document itself carry a JSON `data` object for structured metadata — such as a heading's `level`, a to-do's `checked`, an image's `src`, or a page's `title` and `cover`.
 
-## Read and write
+## Read and write block & document data
 
-`block.data`, `atom.data` (an inline block's) and `edytor.data` (the document's) are live objects:
+Read block data from `editor.doc.block(id)?.data` and document data from `editor.doc.docData()`. Update properties through `setBlockData` or `tx.patch`:
 
 ```ts title="src/lib/properties.ts" check
-import { InlineBlock } from 'edytor';
+import { setBlockData } from 'edytor';
 
-const title = block.data.title; // read one property, reactively
-block.data.title = 'Launch plan'; // set one property
-block.data.meta.author.name = 'Ada'; // a nested one: only that property is written
-delete block.data.draft; // delete one
-block.data.tags.push('q3'); // add an item
-block.data.tasks[0].done = true; // one property of one item
-block.data.tasks.splice(1, 1); // remove an item
-block.data.tasks.sort((a: { title: string }, b: { title: string }) =>
-	a.title < b.title ? -1 : 1
-); // move items
-edytor.data.title = 'Notes'; // the document's own properties
-const atom = block.content.find((part) => part instanceof InlineBlock && part.id === 'm1');
-if (atom instanceof InlineBlock) atom.data.name = 'Ada'; // an inline block's
-void title;
+// Read block data
+const title = block.data.title;
+
+// Update one or more properties on a block (merges into existing data; `undefined` deletes a key)
+setBlockData(editor, block.id, { title: 'Launch plan', draft: undefined });
+
+// Update document-level properties (`target: null`)
+editor.transact((tx) => {
+	tx.patch(null, { data: { title: 'Notes', tags: ['q3'] } });
+});
+
+// Read an inline atom's data from a block's runs
+const mention = block.runs.find((run) => 'atom' in run && run.id === 'm1');
+void [title, mention];
 ```
 
-- **Reads are reactive at any depth.** A template or a `$derived` that reads `block.data.meta.author.name` updates when anyone changes it: you, a plugin or a collaborator. A property a collaborator deletes is gone (`'draft' in block.data` turns `false`).
-- **A write writes only what it changes.** `block.data.meta.author.name = 'Ada'` writes that one property, so it merges with a collaborator's edit of `meta.author.age`. An array method writes only the items it adds, removes or moves (see [how concurrent edits merge](#how-concurrent-edits-merge)). Assigning the value already there writes nothing.
-- **A write reads back at once** (`block.data.title` is `'Launch plan'` on the next line), and the writes of one task (the synchronous code of one event handler, one function) are sent together at its end as one operation: one undo step, one transaction, one change for collaborators, whatever blocks, inline blocks and document they touch. An operation of the view called in the same task, or an undo, sends them first.
-- **Values are JSON**: a `Date` becomes a string and `undefined` removes the property (see [the document model](/docs/concepts/document-model)); a value that is not JSON is converted and logged as a warning in development.
-- **Out comes plain JSON.** `JSON.stringify(block.data)`, `$state.snapshot(block.data)` and `structuredClone($state.snapshot(block.data))` give plain values; the proxies keep their identity (`block.data.meta === block.data.meta`) while the object at that path is there.
-- `edytor.root.data` is `edytor.data`.
+- **Merging keys:** `tx.patch(id, { data: patch })` merges only the keys in `patch` into the target's `data`; setting a key to `undefined` removes it.
+- **Atomic commits:** Every `setBlockData` or `tx.patch` runs inside a transaction, creates an undo step, notifies `onChange` subscribers, and is refused automatically when `editor.readonly` is `true`.
+- **JSON values:** Keep values plain JSON (strings, numbers, booleans, `null`, arrays, plain objects) so they serialize cleanly across local and CRDT backends.
 
-## Bind to inputs
+## Binding properties inside a custom Svelte block
 
-Bind a property like any state. A kind whose snippet edits its own data:
+Pass a Svelte snippet via `<Edytor blocks={{ card: { snippet: card } }} />` (`SvelteBlockDef`) and write updates back with `setBlockData`:
 
 ```svelte title="CardPlugin.svelte" check
-<script module lang="ts">
-	import type { BlockSnippetPayload, Plugin } from 'edytor';
+<script lang="ts">
+	import { Edytor, setBlockData, type BlockRecord, type Editor } from 'edytor';
+	import type { Snippet } from 'svelte';
 
-	type Card = { title: string; done: boolean; tags: string[] };
-
-	export const cardPlugin: Plugin = () => ({
-		blocks: {
-			card: {
-				snippet: card,
-				presets: [{ label: 'Card', icon: '▤', data: { title: '', done: false, tags: [] } }]
-			}
-		}
-	});
+	type CardData = { title?: string; done?: boolean; tags?: string[] };
 </script>
 
-{#snippet card({ block, content }: BlockSnippetPayload<Card>)}
-	<div use:block.void>
-		<input placeholder="Title" bind:value={block.data.title} />
-		<input type="checkbox" bind:checked={block.data.done} />
-		<button onclick={() => block.data.tags.push('new')}>Tag</button>
-		{block.data.tags.join(', ')}
+{#snippet card({
+	block,
+	editor,
+	content
+}: {
+	block: BlockRecord;
+	editor: Editor;
+	content: Snippet;
+	children: Snippet;
+})}
+	{@const data = block.data as CardData}
+	<div contenteditable="false">
+		<input
+			placeholder="Title"
+			value={data.title ?? ''}
+			disabled={editor.readonly}
+			oninput={(e) => setBlockData(editor, block.id, { title: e.currentTarget.value })}
+		/>
+		<input
+			type="checkbox"
+			checked={Boolean(data.done)}
+			disabled={editor.readonly}
+			onchange={(e) => setBlockData(editor, block.id, { done: e.currentTarget.checked })}
+		/>
+		<button
+			type="button"
+			disabled={editor.readonly}
+			onclick={() => setBlockData(editor, block.id, { tags: [...(data.tags ?? []), 'new'] })}
+		>
+			Tag
+		</button>
+		{(data.tags ?? []).join(', ')}
 	</div>
 	<div>{@render content()}</div>
 {/snippet}
-```
 
-- `block.data` in a snippet is typed by the kind (`BlockSnippetPayload<Card>`), and writable.
-- **Seed the properties you bind.** A plain `bind:` writes the input's value over an absent property when it mounts (`''`, `false`): an edit, and an undo step, in every editable view that renders it. Give them in the kind's preset, as above, or bind through a getter and a setter: `bind:checked={() => block.data.done ?? false, (done) => (block.data.done = done)}`.
-- **A row of an `{#each}` over an array is its item.** `{#each block.data.tasks as task (task)}` with `bind:value={task.title}` writes that item by its id, so its write merges with a collaborator's edits of the others and stays on its item wherever they move it, and the focused field in it too. Once the item is removed (by anyone), its writes are refused and write nothing.
-- A kind's own controls own their events. Any form control in a kind's markup (an `<input>` of any type: text, date, time, number, range, color, a checkbox; a `<textarea>`, a `<select>`, a `<button>`) and any nested editable element that is not the editor's own text receives its keys, `beforeinput`, paste, copy, cut, drops and selection gestures from the browser, whatever the editor's selection: <kbd>Backspace</kbd>, <kbd>Enter</kbd> or <kbd>Tab</kbd> there never act on selected blocks, a paste never lands in the document, and the editor never moves its caret over a focused control while each change writes the block. Only a file dropped on one is swallowed (the browser would open it in place of the page), and <kbd>Backspace</kbd> or <kbd>Delete</kbd> on a focused `<select>` or `<button>` does nothing, so the browser deletes nothing around it.
-- A readonly view refuses the writes, so the field would show what was typed until the next render: disable it there (`disabled={block.handle?.edytor.readonly}`). A [suggestion](/docs/editor/suggestions)'s preview has no handle, and its `data` is a copy: a write there changes nothing.
+<Edytor blocks={{ card: { snippet: card } }} />
+```
 
 ## Document properties
 
-The document's own data is `edytor.data` in a view, `document.data` headless, and the optional `data` of a `JSONDoc`:
+Document-level properties live on `JsonDoc.data`, are read via `editor.doc.docData()`, and are updated via `tx.patch(null, { data })`. The headless CRDT document API (`createDocument`) also exposes `document.docData()` and `document.data`:
 
 ```ts title="src/lib/notes.ts" check
 import { createDocument } from 'edytor';
 
-declare module 'edytor' {
-	interface EdytorDocData {
-		title?: string;
-		tags?: string[];
-	}
-}
-
 const document = createDocument({
 	value: { data: { title: 'Notes' }, children: [{ type: 'paragraph', content: [{ text: 'Hi' }] }] }
 });
-document.data.tags = ['draft']; // written at once, as `document.patchData(null, …)`
+document.data.tags = ['draft'];
 document.docData(); // { title: 'Notes', tags: ['draft'] }
-document.toJSON().data; // the same; `data` is absent when the document has none
+document.toJSON().data;
 ```
 
-- `document.data` on a bare document is the same live object without a view: each write is the raw operation at once (no hooks, no batching, no readonly), and it is not reactive by itself. In a view, use `edytor.data`.
-- A `value` with `data` seeds it with the content. The same seed on two replicas writes the same properties, whatever order its keys come in (a database may reorder them), like the content (see [Documents](/docs/collaboration/documents)).
-- `edytor.value` (and `onChange`'s value) carries it as the root's `data`; `JSONDoc.data` round-trips through `toJSON`, the room's `read()`, `onSave` and `onLoad`.
-- Augment `EdytorDocData` to type `edytor.data`, as above. Block data is typed per kind with `BlockSnippetPayload<T>`.
+## Validating or vetoing property writes
 
-## Commands, hooks and undo
-
-Underneath, a property write is the `patchData` operation: `patchData(target, patches)`, where `target` is the block's id, `{ block, atom }` for an inline block or `null` for the document, and a hook's payload is `[target, patches]`. The live objects build the patches for you (`block.data.meta.author.name = 'Ada'` is `{ path: ['meta', 'author', 'name'], value: 'Ada' }`, `push` a `splice`, `sort` an `order`); call `edytor.patchData` yourself to write a whole list of patches at once, in a [batch](/docs/editor/commands) or on a bare document. `patches` is a list, applied in order. `patches` is a list, applied in order. `path` is the list of keys from the root, an array item's being its index as a string (`['tasks', '0', 'done']`) or its id (`['tasks', '~k3f9xq2a', 'done']`; `document.dataItemIds(target, path)` lists an array's ids in order). An id is `~` and a lowercase letter, so a key that starts with `~` is written with that `~` as `~0`, as in a JSON pointer (`['~0abc']` for the key `~abc`). A patch is one of:
-
-- `{ path, value }` sets the value there; without `value` it deletes the property, or removes the item.
-- `{ path, splice: [start, deleteCount, ...items] }` removes and inserts items of the array at `path`, as `Array.prototype.splice` does.
-- `{ path, order }` moves the array's items: `order` lists the current indexes in their new order.
-
-Indexes are resolved against the document when the command runs, ids wherever the item is then (a patch naming an item that is gone, removed or with its array deleted or replaced, is refused and writes nothing); the stored write names each item by its id, so it merges with what collaborators did meanwhile. The `block` is the edited block, the root block for the document.
+Intercept `patch` ops in a plugin's `onBeforeCommit(tx)` hook and return `false` to veto a write before it commits:
 
 ```ts title="src/lib/locked.ts" check
 import type { Plugin } from 'edytor';
 
-// Validation lives in a hook. Only the app sets `locked`: refuse any write that
-// would change it, a whole-object replace included.
+// Refuse any patch that attempts to change `locked` on a block.
 export const locked: Plugin = () => ({
-	onBeforeOperation: (change) => {
-		if (change.operation !== 'patchData') return;
-		const [target, patches] = change.payload;
-		if (typeof target !== 'string') return; // an inline block's, or the document's
-		const was = change.block.data.locked;
-		const changes = (patch: (typeof patches)[number]) =>
-			patch.path.length === 0
-				? (patch.value as { locked?: unknown } | undefined)?.locked !== was
-				: patch.path[0] === 'locked';
-		if (patches.some(changes)) change.prevent();
+	onBeforeCommit: (tx) => {
+		for (const op of tx.ops) {
+			if (op.op !== 'patch' || op.target === null || !op.data) continue;
+			if ('locked' in op.data) {
+				const prev = tx.doc.block(op.target)?.data.locked;
+				if (op.data.locked !== prev) return false;
+			}
+		}
 	}
 });
 ```
 
-A patch with an empty `path` replaces the whole object, so a check must look inside its `value`, not only at `path[0]`: a replace that leaves `locked` out deletes it.
+## How concurrent edits merge on the CRDT backend
 
-- A readonly view (or a read-only document) refuses every write, and `edytor.dispatcher.last` records `refused`.
-- A vetoed write writes nothing. Edytor has no property schema: validate or normalize in `onBeforeOperation` (return a replacement payload to rewrite a patch).
-- A block created with its properties is not a `patchData`: a paste, Duplicate and `insertBlocks` show as `insertBlocks` with the new blocks (`payload[1]`, `data` included), and a split's second half takes a copy of the first half's properties. A hook that guards a property checks `insertBlocks` too.
-- The writes of one task through the live objects are one `patchData` per target, sent at the task's end (several targets: one undo step, one transaction), so a hook sees them and may veto them together: a veto, or one patch naming an item that is gone, writes none of them, and the live object reads the document again. A readonly view refuses an assignment at once: nothing is sent, `edytor.dispatcher.last` records `refused`, and nothing throws.
-- Each `patchData` is one undo step. Typing into a property joins one step: a write of the same properties whose new strings each insert or delete one run of characters in the previous ones (`'Pla'` → `'Plan'`, `'Plan'` → `'Pan'`) continues the step while it comes within the history's capture window (`history.captureTimeout`, 500 ms by default), as typing text does. Any other write (in a task of its own) is its own step however fast it comes: a checkbox's `true`/`false`, a number, a delete, an object, and a string that is another value rather than an edit of it (`'todo'` → `'done'`, `'doing'` → `'done'`, a `<select>` changed twice). So checking and unchecking a to-do, or picking two statuses in a row, is two steps. To make several `edytor.patchData` calls one step, run them in `edytor.transact(() => …)`; the live objects' writes of one task already are one.
-- A patch with an empty `path` replaces the whole object (`patchData(id, [{ path: [], value: data }])`). `setBlock(id, { data })` (and Turn into) writes data as a `patchData` step, which hooks also see: one patch per property it names (`{ path: ['level'], value: 'h1' }`), never a replace.
-- **A change of kind keeps the properties.** Turn into, a markdown shortcut, the slash menu, <kbd>Backspace</kbd> at the start of a heading or a to-do and `setBlock(id, { type, data })` set the properties the new kind's preset names and keep every other one, as Notion does: a checked red to-do turned into a heading keeps `checked` and `color` (a heading ignores them) and gains `level`; turned back into a to-do, the preset's `checked: false` unchecks it. A nested preset property sets its own keys inside an object the block holds there. To drop properties, delete them (`{ path: ['checked'] }`) or replace the object.
-- Undo gives back exactly the properties the step changed; a collaborator's change to another property stays.
+On `createCrdtBackend` / `<CollaborativeEdytor>`, each top-level data key is replicated independently via the underlying Yjs v14 document:
 
-## How concurrent edits merge
-
-Each leaf of the data (a string, number, boolean, `null`, an empty object or an empty array) is stored as its own entry, and each array item is its own entry with an id and a position, so:
-
-- **Different properties** edited at the same time are all kept, at any depth: `title` and `done`, or `meta.a` and `meta.b`.
-- **The same property** edited at the same time ends with one of the two values, the same on every replica (last writer wins).
-- **Arrays merge item by item**, like a `Y.Array`. Edits inside different items are all kept (`tasks[0].title` and `tasks[1].done`), and so are both items of two concurrent pushes: concurrent inserts at the same place come in the same order on every replica, and what one person inserts right after an item they inserted in the same session stays right after it, even across separate writes (two `push` calls, two clicks on Add): a collaborator's insert made at that place before seeing them never lands between them. An insert lands between the items it was made between.
-- **A removed item stays removed.** When one person removes an item while another edits inside it, the item is gone for both; the edit never brings it back.
-- **A moved item keeps its edits.** `sort` and `reverse` move items: an edit made meanwhile inside one of them follows it to its new place, and an item removed meanwhile stays removed. Two people moving the same item at once leave it at one of the two places.
-- **A whole array assignment keeps what stays.** `{ path: ['tasks'], value: next }` (or a replace of the object holding the array) keeps every item of the longest run that `next` keeps equal and in order; between two of them, old and new items pair up by position, each keeping its item and taking the new value; the rest are removed or inserted. So the immutable-update pattern (`tasks = [...tasks, task]`, `tasks.map(…)`, `tasks.filter(…)`) appends, edits or removes only those items, and a collaborator's edit inside the others is kept.
-  - Two people reassigning the same array at once each pair their values with the same old items, so where both changed one, the last writer's value wins, and the items each inserted past them are both kept.
-  - An array assigned where there was none (or only an empty one) gets items derived from its value: two people assigning the same one at once (a default every open view writes, `options ??= ['A', 'B']`) leave one copy, and two different ones are both kept, one after the other.
-- **A whole assignment costs time linear in the array's length.** The items equal at the start and at the end are kept first; between them, the longest run is exact whenever the old items' values are all different (rows with their own ids or titles, `sort`'s order) or few of them repeat. When many values repeat (thousands of `true`/`false` flags, say), and more than 262,144 pairs of equal values would have to be compared, the items between the kept start and end pair up by position instead: each keeps its item and takes the new value at its index. Reassigning a 6,000-item array with one insert, one edit and one removal writes those three items and takes about 0.2 s in Node; set or splice one item (`tasks[i].done = true`, `tasks.splice(i, 1)`) when you know which one changed.
-- **An object beats a value.** When one person sets `meta` to `5` while another sets `meta.b`, everyone ends with `meta` as an object: `{ b: … }`.
-- **An atomic path is one value.** Key-by-key merging can mix two objects set at the same time: one person sets `link` to `{ url: a, title: A }` while another sets it to `{ url: b, kind: 'video' }`, and both end with `{ url: b, title: A, kind: 'video' }`, a link neither of them wrote. A kind that declares `atomic: ['link']` (in its block definition and in the document's `semantics`, so every replica agrees) stores `link` as one value: everyone ends with one of the two links, whole. A write inside it (`{ path: ['link', 'title'], value: 'X' }`) writes the whole `link` too, so it can lose to a concurrent write of `link` as a whole. Declare the paths whose parts only make sense together (a link, an embed's source); leave the rest per key.
-- **A set beats a concurrent delete** of the same property, and a replace (of the whole object, or setting an object) removes only the properties its writer saw: a property a collaborator added meanwhile stays.
-- Deleting the last property of an object keeps the object, empty.
-
-For text that several people type into at once, use the block's content, which merges character by character.
-
-## Headless
-
-`document.data` writes the document's properties directly. The document API has one operation for any data: `document.patchData(target, ops)`, where `target` is a block id, `{ block, atom }` for an inline block, or `null` for the document. It takes the same patches as the operation (`document.patchData('a', [{ path: ['tasks'], splice: [0, 1] }])` removes the first task). The change report carries a block's new data in `meta`, an inline block's in the block's `content` runs, and the document's in `data` (see [the document API](/docs/reference/document-api)).
-
-## Storage and upgrading
-
-Upgrade every client of a document together: a client of an older version reads only the old whole-data attribute, and a client of the previous pre-release reads an array a current client wrote as an object keyed by its items' ids.
-
-How properties are stored:
-
-- **A leaf** is an attribute of the block, the inline block or the document, named `d/` and its path as a JSON pointer (`~` as `~0`, `/` as `~1`).
-- **An array** is an attribute holding `[]` at its path, and its items. An item has a short random id (one derived from the array when the array is assigned whole where there was none), its value under `~` and its id (`d/tasks/~k3f9xq2a` for a string, `d/tasks/~k3f9xq2a/title` for a property of an object) and its position in `d/tasks/~k3f9xq2a#`, a sortable key. A move writes the new position in `d/tasks/~k3f9xq2a>`, so a concurrent removal still removes the item; a removed item has none of them.
-
-How older documents are read:
-
-- **Arrays written by the previous pre-release** are one attribute holding the whole array. Edytor reads them unchanged and keeps them while a write only adds, changes or moves items, splitting them into items at the first write that removes one (both peers then write the same items, so concurrent first writes merge as usual).
-- **Documents written before properties were stored per leaf** store a block's data as one attribute. Edytor reads it unchanged, writes a set property over it, and splits it into leaves at the first write it would otherwise show through (a delete, an object replacing its object, a replace of the whole object).
-- **Edge case.** When two people make such a first write to the same old block or array at the same moment, a property the other one set, or an item the other one removed, can come back.
+- **Different keys** edited concurrently on the same block are both preserved.
+- **The same key** edited concurrently resolves deterministically (last writer wins on every replica).
+- **For collaborative prose** that multiple people edit character by character at once, use the block's `runs` rather than a string inside `data`.

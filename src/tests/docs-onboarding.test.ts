@@ -289,7 +289,7 @@ describe('onboarding truth (WU-18)', () => {
 		// a component or module that reads one undeclared fails as it would in an app.
 		const declarations = read('scripts/doc-examples/app.d.ts');
 		expect(declarations).not.toMatch(/\bconst \w+:/);
-		expect(read('scripts/doc-examples/fragments.d.ts')).toMatch(/\bconst edytor:/);
+		expect(read('scripts/doc-examples/fragments.d.ts')).toMatch(/\bconst editor:/);
 		const script = read('scripts/check-docs.mjs');
 		expect(script.match(/'fragments\.d\.ts'/g)).toHaveLength(1);
 		expect(script).toContain('tsconfig.fragments.json');

@@ -1,29 +1,31 @@
 ---
 title: Ready-made menus
-description: The Notion-style menus, toolbar, handles and panels, in shadcn-svelte, added to your app with one command, as plugins you list in your own editor.
+description: The Notion-style menus, toolbar, handles and panels, in shadcn-svelte, added to your app with one command.
 icon: layout-panel-top
 ---
 
-The package draws no menu, toolbar, handle or panel: each is a snippet you pass its plugin ([Menus and handles](/docs/customization/menus)). The `edytor-chrome` registry item draws all of them the Notion way, in [shadcn-svelte](https://www.shadcn-svelte.com) components on your theme's tokens, and exports each bundled plugin given that markup, so your own `<Edytor>` lists them as they are. The [starter editor](/docs/starter) is the same chrome with the page around the blocks, in one component.
+The `edytor` package is headless and draws no menu, toolbar, handle, or panel: every chrome surface is driven by a controller you wire to your own markup ([Menus and handles](/docs/customization/menus)). The `edytor-chrome` registry item draws all of them the Notion way in [shadcn-svelte](https://www.shadcn-svelte.com) components styled with your theme tokens, so your `<Edytor>` gets the full UI out of the box. The [starter editor](/docs/starter) packages this same chrome with a document header and title in one component.
 
 ```sh
 npx shadcn-svelte@latest add https://edytor.dev/r/edytor-chrome.json
 ```
 
-It needs Tailwind v4 and `npx shadcn-svelte@latest init` first (as the [starter's install](/docs/starter#install)), and writes `$lib/components/edytor/chrome/` (the chrome, its words and `tokens.css`, the Notion theme on your tokens) and the shadcn components it uses (button, input, kbd, separator, avatar, textarea) into `$lib/components/ui/`, and adds `edytor` and `@floating-ui/dom`: each menu places itself by its controller's `anchor` with one attachment, `float` (`float.ts`: Floating UI's `computePosition` and `autoUpdate`, fixed, flipping, 8px inside the viewport and below what your sticky header hides: set it as the root's `scroll-padding-top`, which also keeps a scrolled-to caret below the header).
+It requires Tailwind v4 and `npx shadcn-svelte@latest init` first (see [Starter install](/docs/starter#install)). It writes `$lib/components/edytor/chrome/` (the chrome components, `plugins.ts`, `words.svelte.ts`, and `tokens.css`), adds the shadcn primitives it uses into `$lib/components/ui/`, and installs `edytor` and `@floating-ui/dom`.
 
 <PluginDemo plugin="ready-made-menus" />
 
 ## What it exports
 
-- `chrome`: one snippet per surface (the slash menu, the toolbar and its link card, the block handles and the block menu, the code header and its language list, the table's grips and menus, the image toolbar, the empty media panel, the callout icon picker, the comment cards, the find bar…), to pass a factory yourself.
-- Each package factory given those snippets: `slashMenuPlugin` is `createSlashMenuPlugin` with the starter's `menu`, and `slashMenu(options)` takes the factory's other options. The same for `toolbar`, `blockMenu`, `blockHandles`, `code`, `table`, `equation`, `image`, `embed`, `bookmark`, `calloutIcons`, `find`, `marquee`, `mention`, `pageLink`, `comments`, `file`, `video` and `audio`; `imageToolbarPlugin`, `mediaEmptyPlugin` and `suggestionBarPlugin` are ready as they are.
-- `HistoryPanel`: the [version history panel](/docs/server/history-panel).
-- `words` and `setWords`: the chrome's words ([Localization](/docs/customization/localization)).
+From `$lib/components/edytor/chrome/index.js`:
 
-The files are yours: an app that never adds the item ships none of it, and `<Edytor />` from `edytor` does not grow.
+- **`edytorPlugins(options?)`** and **`defaultSlashItems`**: the full bundle of v9 headless plugins (`richTextPlugin`, `markdownShortcutsPlugin`, `codePlugin`, `tablePlugin`, `columnsPlugin`, `mediaPlugin`, `equationPlugin`, `pagePlugin`, `tocPlugin`, `dndPlugin`, `findPlugin`, `commentsPlugin`, `suggestionsPlugin`, plus optional `mentionPlugin` and `pageLinkPlugin`).
+- **`<EdytorChrome />`**: mounts the floating toolbar, slash menu, block handles, block menu, find bar, mention/page-link trigger menus, and table/code/equation/image overlays inside `<Edytor>` via context (`useEdytor()`).
+- **Individual UI components**: `Toolbar`, `SlashMenu`, `BlockHandle`, `BlockMenu`, `FindBar`, `CodeHeader`, `LanguageMenu`, `TableChrome`, `ImageToolbar`, `MediaEmpty`, `CalloutIcons`, `EquationPanel`, `LinkCard`, `UrlPasteMenu`, `MentionMenu`, `PageLinkMenu`, `TriggerMenu`, `CommentCard`, `CommentsHeader`, `SuggestionBar`, `MarqueeBox`, and `HistoryPanel`.
+- **Localization and positioning helpers**: `words`, `setWords`, `englishWords`, `float`, `virtualAnchor`, `caretAnchor`, `PALETTE`, and `keepFocus`.
 
-## Pass its plugins
+The copied files belong to your project — an app that does not install `edytor-chrome` ships zero chrome code.
+
+## Usage
 
 ```svelte title="src/lib/NotionEditor.svelte" check
 <script lang="ts">
@@ -43,6 +45,6 @@ The files are yours: an app that never adds the item ships none of it, and `<Edy
 </div>
 ```
 
-That is the editor above: a `/` menu, a toolbar over a selection, a `+` and a grip beside each block with its block menu, a code block with its language list, the image toolbar and the empty image's panel, and the callout's icon picker. The `edytor-notion` class applies the imported [Notion theme](/docs/customization/styling#notion-theme), and `tokens.css` sets its variables on your shadcn tokens: the menus read the tokens already, so with it `.dark` turns the blocks and the menus dark together ([Customizing](/docs/starter/customizing#theme-the-shadcn-tokens)). Take only the plugins you need: a plugin left out takes its chrome with it, and the editor still edits.
+The `edytor-notion` class applies the imported [Notion theme](/docs/customization/styling#notion-theme), and `tokens.css` maps its CSS custom properties onto your shadcn tokens so `.dark` switches the document and chrome together ([Customizing](/docs/starter/customizing)).
 
-To change the words, call `setWords` ([Localization](/docs/customization/localization)). To draw one surface your own way, edit its file (`SlashMenu.svelte`, `Toolbar.svelte`…: keep the controller's attachments, change the markup), or give its factory your own snippet (`slashMenu({ menu })`): see [Menus and handles](/docs/customization/menus).
+To translate the chrome's copy, call `setWords` ([Localization](/docs/customization/localization)). To customize any individual surface, edit its component file directly (`SlashMenu.svelte`, `Toolbar.svelte`, `BlockMenu.svelte`, etc.) or build your own UI around the headless controllers described in [Menus and handles](/docs/customization/menus).

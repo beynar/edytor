@@ -1,34 +1,34 @@
 ---
 title: Equation
-description: The equation plugin adds Notion's block and inline equations, TeX drawn by KaTeX loaded from a CDN on demand, edited in a field under the equation with a live preview.
+description: The equation plugin adds block and inline TeX equations rendered by KaTeX (from CDN on demand, a lazy bundle loader, a direct renderer, or source-only mode).
 icon: sigma
 ---
 
-`createEquationPlugin` adds Notion's equations: a block equation (`equation`) and an inline equation in text (`inlineEquation`), each holding its TeX source and drawn by [KaTeX](https://katex.org). It is not a default plugin: list it.
+`equationPlugin(options?)` adds block equations (`equation`) and inline equations (`equation` / `inlineEquation` atoms), each holding its TeX source in `data.tex` and rendered by [KaTeX](https://katex.org).
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
-	import { Edytor, createEquationPlugin } from 'edytor';
+	import { Edytor, richTextPlugin, equationPlugin } from 'edytor';
 
-	const equations = createEquationPlugin();
+	const plugins = [richTextPlugin(), equationPlugin()];
 </script>
 
-<Edytor plugins={[equations]} />
+<Edytor {plugins} />
 ```
 
-Your app installs, bundles and imports nothing for KaTeX. The first time an equation is drawn in a browser, the plugin loads KaTeX from [jsDelivr](https://www.jsdelivr.com): its module (`katex.mjs`, about 75 KB compressed) and its stylesheet (`katex.min.css`, added once to the page's head, which loads KaTeX's fonts as a formula needs them). Pages without math download none of it. The version is pinned: `KATEX_VERSION` (the KaTeX `edytor` is tested with), at `KATEX_CDN`, both exported. Every view and every equation plugin on a page share one load.
+By default, your app installs and bundles nothing for KaTeX: the first time an equation renders in a browser, the plugin lazily loads KaTeX from [jsDelivr](https://www.jsdelivr.com) (`KATEX_CDN`, pinned to `KATEX_VERSION`) along with its stylesheet (`katex.min.css`). Pages without math download none of it.
 
-Until KaTeX loads, in a server render, and when it fails to load (offline, a blocked CDN), an equation shows its TeX source; nothing throws, and the console says why.
+Until KaTeX finishes loading, during SSR, or when offline / blocked, equations display their TeX source inside `<code class="v9-tex">`.
 
 ## Try it
 
 <PluginDemo plugin="equation" />
 
-Click an equation to edit its TeX, or press <kbd>/</kbd> on an empty line for "Block equation" and "Inline equation". The editor is local to this page: a reload resets it. KaTeX loads from jsDelivr.
+Click an equation to edit its TeX, type `$$E=mc^2$$` (with `markdownShortcutsPlugin()`), or press <kbd>Mod</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> over selected text. The editor is local to this page: a reload resets it.
 
 ## Customize
 
-This replaces the editor's `panel`, and the `placeholder` and `error` snippets: a dark panel with a round Done button, a dashed violet slot for an empty equation, and a flagged red source for TeX KaTeX cannot read.
+Clicking an equation or pressing <kbd>Enter</kbd> / <kbd>Mod</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> dispatches a bubbling `edytor:open-equation` event (`detail: { blockId, atomId? }`). `<EdytorChrome />` handles this automatically with `EquationPanel.svelte`, or you can wire your own editor popover with `setEquationTex`:
 
 <PluginDemo plugin="equation" variant="custom" />
 
@@ -36,304 +36,162 @@ This replaces the editor's `panel`, and the `placeholder` and `error` snippets: 
 <script lang="ts">
 	import {
 		Edytor,
-		createEquationPlugin,
-		type EquationEditor,
-		type EquationErrorPayload,
-		type EquationPlaceholderPayload,
-		type JSONDoc,
-		type Plugin
+		equationPlugin,
+		insertEquation,
+		richTextPlugin,
+		setEquationTex,
+		type Editor,
+		type JsonDoc
 	} from 'edytor';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial }: { initial?: JsonDoc } = $props();
+	let editor = $state.raw<Editor | undefined>();
+	let wrapper = $state.raw<HTMLDivElement | undefined>();
+	let editingBlockId = $state<string | null>(null);
+	let tex = $state('');
 
-	// Equations with their own panel, placeholder and error.
-	const equations = createEquationPlugin({ panel, placeholder, error });
+	$effect(() => {
+		if (!wrapper) return;
+		const onOpen = (event: Event) => {
+			const detail = (event as CustomEvent<{ blockId?: string; atomId?: string }>).detail;
+			if (!editor || !detail?.blockId || detail.atomId) return;
+			const blk = editor.doc.block(detail.blockId);
+			if (blk?.type !== 'equation') return;
+			editingBlockId = blk.id;
+			tex = String(blk.data.tex ?? '');
+		};
+		wrapper.addEventListener('edytor:open-equation', onOpen);
+		return () => wrapper?.removeEventListener('edytor:open-equation', onOpen);
+	});
+
+	function updateTex(next: string) {
+		tex = next;
+		if (editor && editingBlockId) setEquationTex(editor, editingBlockId, next);
+	}
 </script>
 
-<!-- A dark panel: a monospace field, the message in amber, a round Done. -->
-{#snippet panel(editor: EquationEditor)}
-	<div class="panel" role="dialog" aria-label="Equation">
-		<div class="row">
-			<textarea
-				aria-label="TeX"
-				placeholder="TeX, e.g. x^2 + y^2 = z^2"
-				rows={editor.display ? 3 : 1}
-				spellcheck="false"
-				value={editor.expression}
-				oninput={(event) => editor.set(event.currentTarget.value)}
-				{@attach editor.field}
-			></textarea>
-			<button
-				class="done"
-				aria-label="Done"
-				onmousedown={(event) => event.preventDefault()}
-				onclick={() => editor.close()}
-			>
-				✓
-			</button>
-		</div>
-		{#if editor.error}
-			<div class="message" role="status">{editor.error}</div>
-		{/if}
+<button type="button" onclick={() => editor && insertEquation(editor, 'a^2 + b^2 = c^2')}>
+	Insert equation
+</button>
+
+<div bind:this={wrapper}>
+	<Edytor {initial} plugins={[richTextPlugin(), equationPlugin()]} bind:editor />
+</div>
+
+{#if editingBlockId}
+	<div role="dialog" aria-label="Equation">
+		<textarea
+			aria-label="TeX"
+			rows={2}
+			value={tex}
+			oninput={(e) => updateTex(e.currentTarget.value)}
+		></textarea>
+		<button type="button" onclick={() => (editingBlockId = null)}>Done</button>
 	</div>
-{/snippet}
-
-<!-- An empty equation: a dashed slot with a sigma. -->
-{#snippet placeholder(empty: EquationPlaceholderPayload)}
-	<span class="slot" data-block={empty.display}>∑ {empty.label}</span>
-{/snippet}
-
-<!-- TeX KaTeX cannot read: the source on a pale red ground, with a flag. -->
-{#snippet error(failed: EquationErrorPayload)}
-	<code class="broken" title={failed.error}>⚠ {failed.expression}</code>
-{/snippet}
-
-<Edytor {value} plugins={[equations, ...plugins]} aria-label="Equation demo" />
-
-<style>
-	.panel {
-		box-sizing: border-box;
-		width: 380px;
-		max-width: calc(100vw - 32px);
-		padding: 8px;
-		border-radius: 12px;
-		background: #1f2328;
-		color: #e6edf3;
-		box-shadow: 0 12px 32px rgb(0 0 0 / 0.25);
-		font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
-	}
-	.row {
-		display: flex;
-		gap: 8px;
-		align-items: flex-start;
-	}
-	textarea {
-		flex: 1;
-		box-sizing: border-box;
-		padding: 6px 8px;
-		border: 1px solid #3d444d;
-		border-radius: 8px;
-		background: #151b23;
-		color: inherit;
-		font: inherit;
-		outline: none;
-		resize: vertical;
-	}
-	textarea:focus {
-		border-color: #7c5cff;
-	}
-	.done {
-		flex: none;
-		width: 30px;
-		height: 30px;
-		border: 0;
-		border-radius: 50%;
-		background: #7c5cff;
-		color: #fff;
-		font-size: 14px;
-		cursor: pointer;
-	}
-	.message {
-		margin-top: 6px;
-		color: #f2cc60;
-		font-size: 12px;
-	}
-	.slot {
-		display: inline-block;
-		padding: 2px 10px;
-		border: 1px dashed #b4a5ff;
-		border-radius: 8px;
-		background: #f5f2ff;
-		color: #6b4fd8;
-		font: 500 14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
-	}
-	.slot[data-block='true'] {
-		display: block;
-		padding: 14px;
-		text-align: center;
-	}
-	.broken {
-		padding: 1px 6px;
-		border-radius: 6px;
-		background: #fff1f0;
-		color: #c0392b;
-		font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
-	}
-</style>
+{/if}
 ```
 
 ## Where KaTeX comes from
 
-The `katex` option picks the source:
+The `katex` option controls how KaTeX is resolved:
 
-| `katex` | KaTeX comes from |
-| --- | --- |
-| absent | jsDelivr: `KATEX_CDN`, the default |
-| a URL | another copy of KaTeX's `dist` folder (your CDN, your own static files): it must hold `katex.mjs`, `katex.min.css` and the `fonts/` the stylesheet names |
-| `() => import('katex')` | your bundle: install `katex` (an optional peer dependency, `>=0.16`) and import its stylesheet, `katex/dist/katex.min.css`, yourself |
-| `false` | nowhere: equations show their TeX source |
+| `katex` option        | Behavior                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------- |
+| omitted               | Lazily loads `katex.mjs` + `katex.min.css` from `KATEX_CDN` (or uses `globalThis.katex` if present)     |
+| `string`              | Custom `https://` or same-origin `/...` base URL serving `katex.mjs`, `katex.min.css`, and `fonts/`     |
+| `() => import('katex')` | Lazy bundle chunk (`KatexLoader`); install `katex` (optional peer dep) and import `katex/dist/katex.min.css` |
+| `KatexRenderer`       | Direct renderer object (`{ renderToString(tex, opts) }`)                                                |
+| `false`               | Source-only mode — never loads KaTeX, always displays raw TeX source                                    |
 
 ```ts title="katex-sources.ts" check
-import { KATEX_VERSION, createEquationPlugin } from 'edytor';
+import { KATEX_VERSION, equationPlugin } from 'edytor';
 
-// Your own copy of KaTeX's `dist` folder, the same version.
-export const selfHosted = createEquationPlugin({
+// Self-hosted copy of KaTeX's dist folder at the pinned version.
+export const selfHosted = equationPlugin({
 	katex: `https://static.example.com/katex@${KATEX_VERSION}/dist/`
 });
 
-// No equation drawing at all: the TeX source shows.
-export const sourceOnly = createEquationPlugin({ katex: false });
+// Source-only mode: never fetches KaTeX.
+export const sourceOnly = equationPlugin({ katex: false });
 ```
 
-A bundled KaTeX loads as a chunk of your app, the first time an equation shows:
+To bundle KaTeX lazily inside your app:
 
 ```svelte title="Bundled.svelte" check
 <script lang="ts">
 	import 'katex/dist/katex.min.css';
-	import { Edytor, createEquationPlugin } from 'edytor';
+	import { Edytor, richTextPlugin, equationPlugin } from 'edytor';
 
-	const equations = createEquationPlugin({ katex: () => import('katex') });
+	const plugins = [
+		richTextPlugin(),
+		equationPlugin({
+			katex: () => import('katex'),
+			macros: { '\\RR': '\\mathbb{R}' }
+		})
+	];
 </script>
 
-<Edytor plugins={[equations]} />
+<Edytor {plugins} />
 ```
 
 ### Content Security Policy
 
-With the default, a page with a Content Security Policy allows jsDelivr for the module, the stylesheet and the fonts:
+With the default CDN mode, allow `https://cdn.jsdelivr.net` in `script-src`, `style-src`, and `font-src`. If your CSP disallows external CDNs, bundle KaTeX via `katex: () => import('katex')` or self-host it under a same-origin `/katex/` path.
 
-```text
-script-src 'self' https://cdn.jsdelivr.net;
-style-src 'self' https://cdn.jsdelivr.net;
-font-src 'self' https://cdn.jsdelivr.net;
-```
-
-With a URL, allow its host instead. A policy that allows no other host (or that requires subresource integrity, which a module import cannot carry) bundles KaTeX with `katex: () => import('katex')`.
-
-## Creating equations
-
-- **Block equation**: the slash menu's "Block equation" (group `Advanced blocks`, keywords `math`, `tex`, `latex`, `katex`, `formula`, `equation`). Like a divider it replaces an empty line and goes after a line that holds text; its editor opens at once.
-- **Inline equation**: the slash menu's "Inline equation" (group `Inline`), or <kbd>Mod</kbd> + <kbd>Shift</kbd> + <kbd>E</kbd>. Over selected text in one block, the text becomes the equation's source, in one undo step: the text's removal leads the `insertInline` operation in one plan, so a hook that refuses either keeps the text; at a caret, an empty equation is inserted and its editor opens.
-- **Typed**: `$$E=mc^2$$` in text becomes an inline equation when you type the last `$`, the caret after it. One undo step gives the typed text back. Input rules do not run in code blocks.
-
-## Editing
-
-A click on an equation in an editable view, or <kbd>Enter</kbd> on a selected one, opens its editor under it: the TeX source in a field, and Done. Every keystroke writes the source (`data.expression`), so the equation itself is the live preview, and the typing is one undo step. TeX KaTeX cannot read shows the source in red, titled "Invalid equation" with KaTeX's message, which the editor also shows under the field.
-
-| Key | In the editor |
-| --- | --- |
-| <kbd>Enter</kbd> | Done: closes the editor |
-| <kbd>Shift</kbd> + <kbd>Enter</kbd> | A new line in a block equation; Done in an inline one |
-| <kbd>Escape</kbd> | Closes the editor, the source as typed |
-
-A press or a focus outside the editor closes it too. After it closes, a block equation stays selected and the caret goes after an inline one. An inline equation closed empty is removed, as in Notion. A readonly view draws equations and opens no editor.
-
-## Options
-
-`createEquationPlugin(options)` takes an `EquationPluginOptions`:
+## Options (`EquationPluginOptions`)
 
 <TypeTable
   type={{
     katex: {
-      type: "KatexLoader | string | false",
-      description: "Where KaTeX comes from, the first time an equation shows in a browser: absent, jsDelivr (`KATEX_CDN`); a URL, another copy of KaTeX's `dist` folder; a loader, your bundle (`() => import('katex')`, its stylesheet imported by your app); `false`, none (the TeX source shows). See [Where KaTeX comes from](#where-katex-comes-from).",
+      type: "KatexRenderer | KatexLoader | string | false",
+      description: "KaTeX source: omitted for KATEX_CDN, a base URL string, a lazy loader () => import('katex'), a direct renderer, or false for source-only mode.",
     },
     macros: {
       type: "Record<string, string>",
-      description: "TeX macros every equation reads: `{ '\\\\RR': '\\\\mathbb{R}' }`.",
-    },
-    panel: {
-      type: "Snippet<[EquationEditor]>",
-      description: "The editor's panel, under the edited equation (without it, nothing opens); `{@attach editor.field}` on your source field keeps its focus and keys. See [Menus and handles](/docs/customization/menus#equation-editor).",
-    },
-    placeholder: {
-      type: "Snippet<[EquationPlaceholderPayload]>",
-      description: "An empty equation's markup, replacing the default (`√x` and the view's placeholder): `{ display, label }`, `display` true for a block equation, `label` the view's `equation.blockPlaceholder` or `inlinePlaceholder`. A click on it opens the editor, as on any equation.",
-    },
-    error: {
-      type: "Snippet<[EquationErrorPayload]>",
-      description: "The markup of an equation KaTeX cannot read, replacing the default (its source, KaTeX's message in its title): `{ display, expression, error, label }`, `error` KaTeX's message, `label` the view's `equation.invalid`.",
+      description: "Custom TeX macros passed to KaTeX (e.g. { '\\\\RR': '\\\\mathbb{R}' }).",
     },
   }}
 />
 
-KaTeX runs untrusted (`trust: false`): `\href`, `\url`, `\includegraphics` and the HTML extensions draw nothing that links or loads, so its markup is safe to show for any peer's TeX. `strict` warnings are off.
+KaTeX always runs with `trust: false`, `throwOnError: false`, and `strict: false`, so untrusted TeX from collaborators cannot inject links or HTML.
 
-```ts title="equations.ts" check
-import { createEquationPlugin } from 'edytor';
+## Commands & shortcuts
 
-export const equations = createEquationPlugin({
-	macros: { '\\RR': '\\mathbb{R}' }
-});
-```
+| Export / Shortcut                       | Behavior                                                                         |
+| --------------------------------------- | -------------------------------------------------------------------------------- |
+| `insertEquation(editor, tex?)`          | Insert a block `equation` after the current selection                            |
+| `insertInlineEquation(editor, tex)`     | Insert an inline `equation` atom at the current selection                        |
+| `setEquationTex(editor, blockId, tex)`  | Update `data.tex` on an existing `equation` block                                |
+| <kbd>Mod</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> | Turn selected text into an inline equation (or open the editor for a selected block equation) |
+| <kbd>Enter</kbd> on a selected equation | Dispatch `edytor:open-equation` to open the TeX panel                            |
+| `$$E=mc^2$$`                            | Converts to an inline equation atom when `markdownShortcutsPlugin()` is enabled  |
 
-The placeholder and the error are drawn inside the equation, which keeps its click, its selection and its void element: your snippets draw only what shows.
-
-```svelte title="Equations.svelte" check
-<script lang="ts">
-	import {
-		Edytor,
-		createEquationPlugin,
-		type EquationErrorPayload,
-		type EquationPlaceholderPayload
-	} from 'edytor';
-
-	const equations = createEquationPlugin({ placeholder, error });
-</script>
-
-{#snippet placeholder(empty: EquationPlaceholderPayload)}
-	<span class="math-empty">∑ {empty.label}</span>
-{/snippet}
-
-{#snippet error(failed: EquationErrorPayload)}
-	<code class="math-error" title={failed.error}>{failed.expression}</code>
-{/snippet}
-
-<Edytor plugins={[equations]} />
-```
-
-## The kinds
-
-| Kind | Where | Data | Created by |
-| --- | --- | --- | --- |
-| `equation` | a block (`div`) | `{ expression: string }` | "Block equation" (`block.equation`, √x, `Advanced blocks`) |
-| `inlineEquation` | an inline atom in text | `{ expression: string }` | "Inline equation" (`equation.inline`), <kbd>Mod</kbd> + <kbd>Shift</kbd> + <kbd>E</kbd>, `$$…$$` |
-
-The block equation is void and shows no text of its own, like a divider; its role is in `defaultSemantics` (`equationKinds`), so the room and headless documents read it alike. The inline equation is an atom: the caret steps over it and a selection takes it whole.
+## Document shape
 
 ```ts title="seed.ts" check
-import type { JSONDoc } from 'edytor';
+import type { JsonDoc } from 'edytor';
 
-export const value: JSONDoc = {
+export const initial: JsonDoc = {
 	children: [
 		{
 			type: 'paragraph',
-			content: [
+			runs: [
 				{ text: 'Euler: ' },
-				{ type: 'inlineEquation', data: { expression: 'e^{i\\pi} + 1 = 0' } }
+				{ atom: true, id: 'eq-1', type: 'equation', data: { tex: 'e^{i\\pi} + 1 = 0' } }
 			]
 		},
-		{ type: 'equation', data: { expression: '\\int_0^1 x^2\\,dx = \\frac{1}{3}' } }
+		{ type: 'equation', data: { tex: '\\int_0^1 x^2\\,dx = \\frac{1}{3}' } }
 	]
 };
 ```
 
-## Clipboard
-
-Copying writes each equation as MathML whose `application/x-tex` annotation is its source, inside KaTeX's `katex` class (a block equation's `<math display="block">` in a `div[data-edytor-equation]`), so other apps paste math, and the plain text is the source. HTML import reads equations back from KaTeX's markup (`.katex`, `.katex-display`) or a bare `<math>` with a TeX annotation (or an `alttext`): a `display="block"` one as a block equation, any other as an inline equation in its line. Without the plugin, math imports nothing.
+Legacy `data.expression` fields (and `inlineEquation` atom types) are still read automatically for backwards compatibility; `edytor/migrate` normalizes them to `data.tex` and `equation`.
 
 ## Styling
 
-| Selector | Matches |
-| --- | --- |
-| `[data-edytor-equation]` | A block equation's drawing (`[data-empty]` when it has no source, `[data-editing]` while edited) |
-| `[data-edytor-inline-equation]` | An inline equation (`[data-empty]`, `[data-editing]`, `[data-selected]`) |
-| `[data-edytor-equation-placeholder]` | An empty equation's placeholder (the default markup) |
-| `[data-edytor-equation-error]` | TeX KaTeX cannot read, shown as its source (the default markup) |
-| `[data-edytor-equation-source]` | The source shown while KaTeX loads, or without it |
-| `[data-edytor-equation-editor]` | The editor, in the overlay (`data-display="block"` or `"inline"`); `--edytor-equation-editor-background` |
-
-The plugin's own stylesheet only lets a wide block equation scroll sideways; the rest (the hover and editing shade, the centred drawing, the placeholder's panel, the source's monospace font, the error's red) is the [Notion theme](/docs/customization/styling#notion-theme)'s. KaTeX's own classes (`.katex`, `.katex-display`) style the drawing, from KaTeX's stylesheet: the plugin adds it to the page's head with the CDN default or a URL (`link[data-edytor-katex]`); with your own loader, your app imports it.
-
-**Placement.** The package places no popup: your markup places itself by `editor.anchor` (the edited equation: centered under a block one), a virtual element read live. With Floating UI, `computePosition(anchor, element, { strategy: 'fixed', middleware: [offset(8), flip(), shift({ padding: 8 })] })` under `autoUpdate`; with bits-ui, `customAnchor={anchor}`. See [Menus and handles](/docs/customization/menus).
+| Selector                           | Matches                                      |
+| ---------------------------------- | -------------------------------------------- |
+| `[data-edytor-equation]`           | Block equation container (`data-tex="…"`)    |
+| `[data-edytor-inline-equation]`    | Inline equation atom (`data-tex="…"`)        |
+| `[data-edytor-equation-placeholder]` | Empty equation placeholder (`√x`)          |
+| `[data-edytor-equation-source]`    | Raw `<code class="v9-tex">` fallback source  |

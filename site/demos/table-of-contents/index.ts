@@ -1,23 +1,27 @@
-import { createTocPlugin, type JSONDoc } from 'edytor';
+import { tocPlugin, type JsonDoc } from 'edytor';
 import { basePlugins } from '../base';
 import type { PluginDemo } from '../types';
 import TocEditor from './TocEditor.svelte';
 
-const value: JSONDoc = {
+const initial: JsonDoc = {
 	children: [
-		{ id: 'title', type: 'heading', data: { level: 'h1' }, content: [{ text: 'Launch plan' }] },
+		{ id: 'title', type: 'heading', data: { level: 1 }, runs: [{ text: 'Launch plan' }] },
 		{ id: 'toc', type: 'toc' },
-		{ id: 'a', type: 'heading', data: { level: 'h2' }, content: [{ text: 'Goals' }] },
-		{ id: 'a-p', type: 'paragraph', content: [{ text: 'Ship the beta to the first hundred teams.' }] },
-		{ id: 'b', type: 'heading', data: { level: 'h2' }, content: [{ text: 'Timeline' }] },
-		{ id: 'b-1', type: 'heading', data: { level: 'h3' }, content: [{ text: 'Week one' }] },
-		{ id: 'b-2', type: 'heading', data: { level: 'h3' }, content: [{ text: 'Week two' }] },
-		{ id: 'end', type: 'paragraph', content: [{ text: '' }] }
+		{ id: 'a', type: 'heading', data: { level: 2 }, runs: [{ text: 'Goals' }] },
+		{
+			id: 'a-p',
+			type: 'paragraph',
+			runs: [{ text: 'Ship the beta to the first hundred teams.' }]
+		},
+		{ id: 'b', type: 'heading', data: { level: 2 }, runs: [{ text: 'Timeline' }] },
+		{ id: 'b-1', type: 'heading', data: { level: 3 }, runs: [{ text: 'Week one' }] },
+		{ id: 'b-2', type: 'heading', data: { level: 3 }, runs: [{ text: 'Week two' }] },
+		{ id: 'end', type: 'paragraph', runs: [] }
 	]
 };
 
 export default {
-	value,
-	plugins: () => [createTocPlugin(), ...basePlugins()],
+	initial,
+	plugins: () => [tocPlugin(), ...basePlugins()],
 	custom: TocEditor
 } satisfies PluginDemo;

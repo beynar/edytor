@@ -1,176 +1,128 @@
 ---
 title: Selection
-description: Read and set the editor selection, a value that is a caret or range, one inline block, or a set of blocks, and stage pending marks.
+description: Read and set the v9 Editor selection (range, blocks, or null), stage pending marks, and subscribe to selection changes.
 icon: text-cursor
 ---
 
-The selection is a value stored on `edytor.selection`. It is independent from the browser's DOM selection: the editor derives it from what the user does, and draws it back into the page after each render. Read it to build toolbars and menus; set it to move the caret from code.
+The selection is a plain immutable value stored on `editor.selection`. It is independent of the browser's DOM selection: `createView` maps browser selection gestures into `Selection`, and projects `editor.selection` back onto the DOM after each update.
 
-## The selection value
-
-`edytor.selection.value` is one of four shapes:
+## The `Selection` type
 
 ```ts title="selection-value.ts" check
-import type { DocAnchor } from 'edytor/crdt/edytor';
+import type { BlockId, Marks, Point, Selection } from 'edytor';
 
-type SelectionValue =
-	| { kind: 'none' }
-	| { kind: 'text'; anchor: DocAnchor; focus: DocAnchor; pending?: Record<string, unknown> }
-	| { kind: 'atom'; blockId: string; atomId: string; from: 'before' | 'after' }
-	| { kind: 'blocks'; ids: readonly string[] };
+const examples: Selection[] = [
+	null,
+	{ kind: 'range', anchor: { block: 'p1', offset: 0 }, focus: { block: 'p1', offset: 5 } },
+	{ kind: 'blocks', ids: ['b1', 'b2'] }
+];
+const check: [BlockId, Point, Marks] | null = null;
+void [examples, check];
 ```
 
-| Kind | When |
+| Kind | Meaning |
 | --- | --- |
-| `none` | Nothing is selected. Typing, an IME composition, <kbd>Backspace</kbd>, <kbd>Delete</kbd> and <kbd>Enter</kbd> then do nothing (Notion), even where the browser parked a caret of its own (after a drop or a column resize the editor holds the keys with no caret, and an undo, a redo, <kbd>Escape</kbd> or a closed menu can leave no selection); a click, a tap or a focus from outside (<kbd>Tab</kbd>) places the caret. |
-| `text` | A caret (anchor equals focus) or a text range, possibly across blocks. `anchor` is where it started, `focus` where it ends. |
-| `atom` | One inline block is selected, for example after clicking a mention (a click on its left or right edge places the caret beside it instead). The caret a browser places for that click (Chromium parks one at the editor's start) never replaces it. `from` is the side the selection was made from. |
-| `blocks` | Whole blocks are selected, for example after clicking a block handle or pressing <kbd>Mod</kbd>+<kbd>A</kbd> repeatedly. |
+| `null` | Nothing is selected. |
+| `{ kind: 'range', anchor, focus, marks? }` | A collapsed caret (`samePoint(anchor, focus)`) or a text selection range across one or more blocks. Optional `marks` stages pending marks at a collapsed caret. |
+| `{ kind: 'blocks', ids }` | One or more whole blocks selected (e.g. via block handles, marquee selection, or climbing <kbd>Mod</kbd>+<kbd>A</kbd>). |
 
-Text anchors (`DocAnchor`) are bound to characters, not to numeric offsets. When a collaborator types before your caret, your caret stays next to the same character. They are plain JSON, so you can store or send them.
+Every `Point` is `{ block: BlockId, offset: number }`, where each character counts as `1` and each inline atom (`AtomRun`) counts as `1`.
 
-The value is reactive, so `$derived(edytor.selection.value.kind)` updates with the selection. It is read-only: `select()` and `setCaret()` replace it, and keep the selected and focused blocks with it.
+## Helper functions
 
-## The caret
+Import selection constructors and helpers from `edytor` or `edytor/core`:
 
-`edytor.selection.caret` is the collapsed text caret as `{ block, offset }`: the `Block` handle and the offset in its content, where an inline atom counts as 1. It is `null` when the selection is not a caret (a range, an atom, blocks, none). These block offsets are the ones the document's operations (`edytor.insertText(…)`, `edytor.insertInline(…)`) take, an input rule's and a trigger's context reads ([Input rules and triggers](/docs/plugins/input-rules)) and `dispatcher.caret` takes.
+- `point(block, offset)` — build a `Point`.
+- `caret(block, offset, marks?)` — build a collapsed range selection (optionally with pending `marks`).
+- `rangeSelection(anchor, focus, marks?)` — build a text range selection.
+- `blocksSelection(ids)` — build a block selection.
+- `isCollapsed(sel)` — `true` when `sel` is a collapsed range caret.
+- `orderedRange(doc, sel)` — return `[start, end]` in document order (handles backward selections).
+- `blocksInRange(doc, sel)` — return all block ids touched by a range or block selection.
+- `clampPoint(doc, pt)` / `repairSelection(doc, sel)` — clamp points and repair stale ids after edits.
+
+## Reading and moving the caret
 
 ```ts title="caret.ts" check
-const caret = edytor.selection.caret;
-if (caret) {
-	const { block, offset } = caret;
-	// The same caret, two characters on (clamped to the block's content).
-	edytor.selection.setCaret({ block, offset: offset + 2 });
-	// Writes take the same block offsets.
-	edytor.insertText(block.id, offset, '→ ');
+import { caret, insertText, isCollapsed } from 'edytor';
+
+const sel = editor.selection;
+if (sel?.kind === 'range' && isCollapsed(sel)) {
+	const { block: id, offset } = sel.focus;
+	insertText(editor, '→ ');
+	editor.setSelection(caret(id, offset + 2));
 }
 ```
 
-`selection.setCaret({ block, offset })` selects a caret there; a block that shows no text (a divider) keeps the selection as it was. `block.textAtOffset(offset)` answers the text segment that shows a block offset and the offset inside it (a boundary before an inline atom reads the text before it).
-
-## Reading positions: `projection`
-
-Anchors are not offsets. For offsets, read `selection.projection`, computed from the value at the current document version. It is reactive and read-only, and speaks in block ids and block offsets:
-
-| Field | Meaning |
-| --- | --- |
-| `start`, `end` | `{ block, offset }` in document order, or `null`. An inline block counts as 1 in the offset. |
-| `isCollapsed`, `isReversed` | A caret; a selection made backwards. |
-| `blocks` | Ids of the blocks from start to end, in document order. For a block selection this spans the whole range; `selection.selectedBlocks` holds exactly the selected blocks. |
-| `isAtStartOfBlock`, `isAtEndOfBlock`, `isAtStartOfText`, `isAtEndOfText` | Edge checks for the start point. |
-| `isTextSpanning`, `isBlockSpanning` | The range crosses text segments; crosses blocks. |
-| `islandRoot`, `voidRoot` | The id of the island or void block the selection is in, or `null`. |
-| `marks` | The marks at the caret (those of the character before it), or at the start of a range. |
-| `content` | The selected text, as a string. |
-
-For handles, look the ids up with `edytor.idToBlock.get(id)`, and a block offset's text segment with `block.textAtOffset(offset)`:
+## Reading active marks at the selection
 
 ```ts title="projection.ts" check
-const { start, isCollapsed, marks } = edytor.selection.projection;
-const block = start && edytor.idToBlock.get(start.block);
-if (isCollapsed && block && marks.bold === true) console.log(`a bold caret in ${block.type}`);
+import { isCollapsed } from 'edytor';
+
+const sel = editor.selection;
+if (sel?.kind === 'range' && isCollapsed(sel)) {
+	const marks = sel.marks ?? editor.doc.marksAt(sel.focus);
+	const blk = editor.doc.block(sel.focus.block);
+	if (blk && marks.bold === true) console.log(`bold caret in ${blk.type}`);
+}
 ```
 
-## Setting the selection
-
-`selection.setCaret({ block, offset })` selects a caret ([The caret](#the-caret)); `selection.select(value)` sets any value. Build text anchors with `edytor.document.anchorAt(blockId, offset, affinity)`. Bind a range start to the `'right'` and its end or a caret to the `'left'`, so text typed at the boundary stays outside the range:
+## Setting text ranges and block selections
 
 ```ts title="select.ts" check
-const anchor = edytor.document.anchorAt(blockId, 0, 'right');
-const focus = edytor.document.anchorAt(blockId, 5, 'left');
-if (anchor && focus) edytor.selection.select({ kind: 'text', anchor, focus });
+import { blocksSelection, rangeSelection } from 'edytor';
 
-edytor.selection.select({ kind: 'blocks', ids: [blockId] });
-edytor.selection.select({ kind: 'none' });
+editor.setSelection(rangeSelection({ block: blockId, offset: 0 }, { block: blockId, offset: 5 }));
+editor.setSelection(blocksSelection([blockId]));
+editor.setSelection(null);
 ```
 
-`selection.textValue(startText, startOffset, endText, endOffset, isReversed)` builds the same text value from text segments and the offsets in them (`endText` and `endOffset` default to a caret), the anchors bound that way:
-
-```ts title="text-value.ts" check
-const block = edytor.idToBlock.get('intro');
-const [first, last] = [block?.firstText, block?.lastText];
-// The whole block's text, selected backwards.
-if (first && last) edytor.selection.select(edytor.selection.textValue(first, 0, last, last.length, true));
-```
-
-To add a block to a block selection, or remove one, select the value's ids with it or without it:
+To add or remove a block id from a block selection:
 
 ```ts title="block-set.ts" check
-const { value } = edytor.selection;
-const ids = value.kind === 'blocks' ? value.ids : [];
-edytor.selection.select({ kind: 'blocks', ids: [...ids, blockId] });
-edytor.selection.select({ kind: 'blocks', ids: ids.filter((id) => id !== blockId) });
+import { blocksSelection } from 'edytor';
+
+const sel = editor.selection;
+const ids = sel?.kind === 'blocks' ? sel.ids : [];
+editor.setSelection(blocksSelection([...ids, blockId]));
+editor.setSelection(blocksSelection(ids.filter((id) => id !== blockId)));
 ```
 
-No caret or range end rests in a block that shows no content of its own (a divider, a list, a code block): `select`, `setCaret` or a peer's change that would put one there moves it to the nearest shown line. A caret goes to a list's first item, else the next line, else the end of the line before. A range's start goes to the block's first shown line and its end to its last (a list's first and last items); at a divider both pass on as a caret does. With no line anywhere, the selection stays as it was.
+## Staging pending marks at a caret
 
-### Showing it
-
-`select` and `setCaret` change the value immediately. The browser selection is drawn after the next render, and only when the editor has focus (or nothing else does). When you set the selection from outside the editor, such as a menu button, focus the editor too:
-
-```ts title="focus.ts" check
-edytor.selection.setCaret({ block, offset: 0 });
-edytor.focus();
-```
-
-`edytor.focus()` keeps the selection; with none, it puts the caret at the start of the first text.
-
-## Block selection
-
-A block selection is exactly its members:
-
-- Clicking a block handle selects that block, not its children. A list and a code block are the exception, as they show nothing but their items or lines: a selected list stands for all of its items, as its highlight shows. Deleting, cutting, copying, pasting or typing over it, Turn into and the formatting keys act on the list with its items, and after Turn into the converted items stay selected. Moving, duplicating and the block menu's Copy link take it as one block, whole.
-- <kbd>Shift</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> from a selected block adds each block it passes, nested blocks included; a columns layout and its columns are passed over (from a column's last block the next column's first is added), and a selection holding every block of a layout stands for the layout. <kbd>↑</kbd>/<kbd>↓</kbd> over one selected block move it the same way.
-- A mouse drag that starts in a [column](/docs/plugins/columns#selection) and enters another column of the same layout selects blocks: every block from where it started to the one under the pointer, in reading order. Back in its own column it is a text selection again; released, the blocks stay selected.
-- <kbd>Mod</kbd>+<kbd>A</kbd> selects the text of the current block, then the block, then every block in the document; with nothing selected, every block at once (Notion).
-- With nothing selected, the arrows, <kbd>Home</kbd>/<kbd>End</kbd> and their word, document and <kbd>Shift</kbd> variants do nothing (Notion): the browser places no caret of its own. <kbd>PageUp</kbd>/<kbd>PageDown</kbd> still scroll the page.
-- <kbd>Escape</kbd> leaves block selection and puts the caret at the end of the first selected block's line (first in document order; for a list, its last shown line; for an image, its caption; a divider passes to the next selected block). Over selected dividers alone it goes to the start of the next line, else to the end of the line before; with no line anywhere they stay selected. <kbd>Enter</kbd> and <kbd>Shift</kbd>+<kbd>Enter</kbd> do the same, as in Notion: they remove nothing (over selected dividers alone, they add a line after them). Typing, a composition or a paste replaces the selected blocks: a composition (Japanese, Chinese or Korean input) starts in the one empty block that takes their place (a paragraph; inside a list, an item), and writes nowhere else.
-- Formatting keys (<kbd>Mod</kbd>+<kbd>B</kbd> and the others) format exactly the selected blocks' own text, a selected list's or code block's items included, and keep them selected. The hidden body of a closed toggle stays as it is, even inside a selected list; deleting a selected closed toggle keeps its body too, while deleting a selected list takes everything in it.
-- The navigation keys (<kbd>Home</kbd>/<kbd>End</kbd>, the word keys, <kbd>PageUp</kbd>/<kbd>PageDown</kbd>, and on macOS <kbd>Ctrl</kbd>+<kbd>A</kbd>/<kbd>E</kbd>) read a block selection from its first shown line's start to its last shown line's end: each selected block's own line, never a nested child that is not selected; for a block with no line of its own, such as a list or a code block, its first or last nested line. Going back the caret lands at the start, going forward at the end, and with <kbd>Shift</kbd> the selection grows from that edge in the key's direction (<kbd>Ctrl</kbd>+<kbd>A</kbd>/<kbd>E</kbd> have no <kbd>Shift</kbd> variant). <kbd>Ctrl</kbd>+<kbd>B</kbd>/<kbd>F</kbd> leave a block selection as it is. Over selected dividers alone they keep the dividers selected, except <kbd>PageUp</kbd>/<kbd>PageDown</kbd> (and <kbd>Mod</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd>), which go to the document's start or end.
-- Deleting or cutting every block leaves the caret in the emptied document's paragraph; when only blocks without a line (a divider) are left, the one beside the deleted blocks is selected.
-- Deleting a selection removes only the selected blocks, a selected list or code block with everything in it. A selected parent's unselected children move into its place (undo puts them back). The caret goes to the start of the first child that takes their place, else to the end of the nearest line before the deleted blocks, or to the start of the nearest line after them when nothing comes before. The block menu's Delete puts it in the same place.
-- In a code block, the first <kbd>Mod</kbd>+<kbd>A</kbd> selects the code's text; deleting or cutting it leaves one empty line in the code block.
-- A press anywhere outside the editor and its own menus, handles and toolbar ends a block selection (the selection becomes `none`), as in Notion. <kbd>Shift</kbd> or <kbd>Mod</kbd> held at the press keeps it. So does a press inside an element marked `data-edytor-keep-selection`: put it on your own toolbar or sidebar when its buttons act on the selected blocks. A text selection is left as the browser leaves it.
-- Copying a block selection copies only the selected blocks, a selected list or code block with everything in it.
-
-Selected blocks have the `data-edytor-selected` attribute, and the editor's root has `data-edytor-selection="blocks"` while the selection is a block selection (the browser's own text highlight is hidden under it). `edytor.selection.selectedBlocks` is a reactive, read-only `Set<Block>` of the blocks as clicked: a grip-selected list is one block there. `edytor.selection.selectedMembers` is what a command over the selection acts on, in document order: the selected blocks, a selected list or code block with its whole subtree (hidden toggle bodies included). Pass it to your own commands, such as `edytor.deleteBlocks(edytor.selection.selectedMembers.map((block) => block.id))`. `focusedBlocks` holds the blocks a text selection is in (`data-edytor-focused`).
-
-## Pending marks
-
-With a caret, formatting has nothing to apply to yet. The marks you toggle are staged on the caret as **pending marks**, and the next text typed there takes them:
+At a collapsed caret, pass `marks` as the third argument to `caret(block, offset, marks)` (or toggle a mark with `toggleMark(editor, 'bold')`):
 
 ```ts title="pending.ts" check
-edytor.selection.pending; // e.g. { bold: true, color: 'red' }, or undefined
+import { caret, isCollapsed } from 'edytor';
 
-// Stage the complete set of marks the next insertion gets.
-edytor.selection.stage({ ...edytor.selection.projection.marks, italic: true });
-
-// Clear them.
-edytor.selection.stage(undefined);
+const sel = editor.selection;
+if (sel?.kind === 'range' && isCollapsed(sel)) {
+	const current = sel.marks ?? editor.doc.marksAt(sel.focus);
+	editor.setSelection(caret(sel.focus.block, sel.focus.offset, { ...current, italic: true }));
+	// Clear pending marks override:
+	editor.setSelection(caret(sel.focus.block, sel.focus.offset));
+}
 ```
 
-- Pending marks are the full set the next insertion takes, values included (links, colors), not a diff.
-- Moving the caret clears them; inserting text at the caret consumes them.
-- `stage` only applies to a `text` value.
+## Reacting to selection changes
 
-With the rich text plugin, <kbd>Mod</kbd>+<kbd>B</kbd> at a caret stages bold this way. `richTextOperations(edytor).setMarkAtRange('bold')` does the same from code.
-
-## Reacting to changes
-
-`onSelectionChange` (on the component or in a plugin) runs when the value changes. A remote edit that shifts where your selection is shown does not change the value, so it does not fire:
+Subscribe with `editor.onSelection(fn)` (or use `createToolbarController(editor)` for a selection toolbar):
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
-	import { Edytor } from 'edytor';
+	import { Edytor, isCollapsed, type Editor } from 'edytor';
 
+	let editor = $state.raw<Editor | undefined>();
 	let toolbarVisible = $state(false);
+
+	$effect(() => {
+		const ed = editor;
+		if (!ed) return;
+		return ed.onSelection((sel) => {
+			toolbarVisible = sel?.kind === 'range' && !isCollapsed(sel);
+		});
+	});
 </script>
 
-<Edytor
-	onSelectionChange={(selection) => {
-		toolbarVisible = selection.value.kind === 'text' && !selection.projection.isCollapsed;
-	}}
-/>
+<Edytor bind:editor />
 ```
-
-Each view publishes its selection to the document's awareness, and other people's selections render as colored carets and highlights. See [Collaboration](/docs/collaboration).

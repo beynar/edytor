@@ -1,139 +1,136 @@
 ---
 title: Inline blocks
-description: Define inline atoms such as mentions, render them with snippets, insert and remove them from code, and export and import them as plain text and HTML.
+description: Define inline atoms such as mentions and date chips with AtomDef, insert and update them from code, and wire them to triggers.
 icon: at-sign
 ---
 
-An inline block, or atom, is a non-editable element inside a block's text: a mention, a date chip, a footnote marker. It sits between text runs, moves with the text, and is selected, copied and deleted as one unit. Atoms live in a plugin's `inlineBlocks` map.
+An inline block — called an **atom** (`AtomRun`) — is a non-editable inline element embedded inside a block's `runs`: a mention, a page link, a date chip, or an inline equation. It counts as length `1` in block offsets, moves with surrounding text, and is selected, copied and deleted as a single unit.
 
-In the document an atom is a part of the block's content, with a type and data:
+In a `JsonDoc`, an atom sits in a block's `runs` array alongside text runs:
 
 ```json
 {
-	"type": "paragraph",
-	"content": [{ "text": "Thanks " }, { "type": "mention", "data": { "label": "Ada" } }, { "text": "!" }]
+	"children": [
+		{
+			"type": "paragraph",
+			"runs": [
+				{ "text": "Thanks " },
+				{ "atom": true, "id": "m1", "type": "mention", "data": { "label": "Ada" } },
+				{ "text": "!" }
+			]
+		}
+	]
 }
 ```
 
-Content always starts and ends with text, and text runs separate atoms; the editor inserts empty text runs where needed.
+## AtomDef
 
-## Definition
+Register an atom kind in a plugin's `atoms` map (or in `createEditor({ atoms })`):
 
 <TypeTable
   type={{
-    snippet: {
-      type: "Snippet<[InlineBlockSnippetPayload]>",
-      required: true,
-      description: "The atom's markup.",
+    tag: {
+      type: "string",
+      default: "'span'",
+      description: "The inline HTML element rendered for the atom (`<span data-edytor-atom=\"type\" contenteditable=\"false\">`).",
     },
-    plain: {
-      type: "(data) => string",
-      description: "The atom's plain-text form on copy. Without one, it copies as nothing.",
+    class: {
+      type: "string",
+      description: "Extra CSS class(es) added to the atom element.",
     },
-    html: {
-      type: "(data) => string",
-      description: "The atom's HTML on copy, inline markup you escape yourself. Without one, an empty `<span data-edytor-inline-block>`.",
-    },
-    markdown: {
-      type: "(data) => string",
-      description: "The atom's markdown (toMarkdown), escaped by you. Without one, its plain form.",
-    },
-    parse: {
-      type: "(element: HTMLElement) => Record<string, SerializableContent> | undefined",
-      description: "HTML import: the atom's data when `element`, met inside a line of pasted or dropped HTML, is this atom, else `undefined`. Its contents are then not read as text.",
+    mount: {
+      type: "(host: HTMLElement, props: { atom: AtomRun; blockId: BlockId; editor: Editor }) => { update?: (atom: AtomRun) => void; destroy?: () => void } | (() => void) | void",
+      description: "Renders the atom's DOM inside `host` and optionally updates when `atom.data` changes or cleans up on unmount.",
     },
   }}
 />
 
-The snippet receives `{ block }`, a view of the atom:
+Each `AtomRun` has `{ atom: true, id: string, type: string, data?: Record<string, unknown> }`.
 
-<TypeTable
-  type={{
-    id: { type: "string", description: "The atom's id." },
-    type: { type: "string", description: "The atom's type." },
-    data: { type: "object", description: "The atom's data. Reactive." },
-    selected: { type: "boolean", description: "The atom is selected. Reactive. Always false for a suggested atom." },
-    handle: { type: "InlineBlock | undefined", description: "The atom's handle, for commands. undefined for an atom shown in an inline suggestion." },
-  }}
-/>
+## A custom date-chip atom with a trigger
 
-The core wraps the snippet in `<span data-edytor-inline-block="<type>" data-edytor-id="<id>" contenteditable="false">`. In HTML copied to the clipboard an atom is its `html` form, by default an empty span with the same `data-edytor-inline-block` attribute; content pasted into an Edytor keeps its atoms through the editor's own clipboard format, and HTML from elsewhere becomes atoms where a `parse` hook claims an element (the [equation](/docs/plugins/equation) plugin's inline equation reads MathML this way).
+For people mentions, use [`mentionPlugin`](/docs/plugins/mention); for page links, use [`pageLinkPlugin`](/docs/plugins/page-link). To build your own atom paired with a trigger character, register the `AtomDef` in a plugin and attach `createTriggerController`:
 
-## A mention atom
+```ts title="datePlugin.ts" check
+import { createTriggerController, insertAtom, type Plugin } from 'edytor';
 
-For people mentions, use the [mention plugin](/docs/plugins/mention): `@` opens a menu of your app's people and inserts a `mention` atom. Your own atom is a definition and a way to insert it, usually a [trigger](/docs/plugins/input-rules#triggers). This plugin inserts a date chip from a menu that `@` opens:
+const DAYS = ['today', 'tomorrow', 'next week'];
 
-```svelte title="DatePlugin.svelte" check
-<script module lang="ts">
-	import {
-		withRulesAndTriggers,
-		type InlineBlockSnippetPayload,
-		type Plugin,
-		type Trigger
-	} from 'edytor';
-
-	const days: Trigger<string> = {
-		char: '@',
-		items: (query) => ['today', 'tomorrow'].filter((day) => day.startsWith(query)),
-		// `from` is where the `@` was: the atom goes there, the caret after it.
-		onPick: (day, { edytor, block, from, caret }) => {
-			const atom = edytor.insertInline(block.id, from, { type: 'date', data: { day } });
-			if (atom.status === 'applied') caret(from + 1);
-			return atom.status === 'applied';
+export const datePlugin: Plugin = (editor) => {
+	const trigger = createTriggerController<string>(editor, {
+		trigger: '@',
+		search: (query) => DAYS.filter((day) => day.startsWith(query.toLowerCase())),
+		onSelect: (ed, day, range) => {
+			ed.transact((tx) => {
+				tx.splice(range.block, range.from, range.to - range.from);
+				tx.select({
+					kind: 'range',
+					anchor: { block: range.block, offset: range.from },
+					focus: { block: range.block, offset: range.from }
+				});
+			});
+			insertAtom(ed, { type: 'date', data: { day } });
 		}
+	});
+
+	return {
+		atoms: {
+			date: {
+				tag: 'span',
+				class: 'date-chip',
+				mount: (host, { atom }) => {
+					const render = (next: typeof atom) => {
+						host.textContent = `@${String(next.data?.day ?? '')}`;
+					};
+					render(atom);
+					return { update: render };
+				}
+			}
+		},
+		onDestroy: () => trigger.destroy()
 	};
-
-	export const datePlugin: Plugin = (edytor) =>
-		withRulesAndTriggers(
-			edytor,
-			{ inlineBlocks: { date: { snippet: date, plain: (data) => `@${data?.day ?? ''}` } } },
-			{ triggers: [days] }
-		);
-</script>
-
-{#snippet date({ block }: InlineBlockSnippetPayload)}
-	<span class="date" class:selected={block.selected}>@{block.data.day}</span>
-{/snippet}
+};
 ```
 
 ```css
-.date {
-	padding: 0 3px;
+.date-chip {
+	padding: 0 4px;
 	border-radius: 3px;
 	background: #eef3ff;
 	color: #2f5bd3;
 }
-.date.selected {
-	outline: 2px solid #2f5bd3;
-}
 ```
 
-## Inserting, updating and removing atoms
+## Inserting and removing atoms from code
 
-Insert an atom with `insertInline`, at an offset of its block's content (block offsets, an atom counting 1; the caret's):
+Insert an atom at the current selection with `insertAtom(editor, spec)` (an `id` is generated if omitted):
 
 ```ts title="insertMention.ts" check
-const caret = edytor.selection.caret; // { block, offset }, or null when the selection is not a caret
-if (caret) {
-	const { block, offset } = caret;
-	const atom = edytor.insertInline(block.id, offset, { type: 'mention', data: { label: 'Ada' } });
-	// The caret goes right after the atom.
-	if (atom.status === 'applied') edytor.selection.setCaret({ block, offset: offset + 1 });
+import { insertAtom } from 'edytor';
+
+insertAtom(editor, { type: 'mention', data: { id: 'ada', label: 'Ada Lovelace' } });
+```
+
+To insert at a specific block and offset, or to delete an atom by its offset in the block, use `editor.transact`:
+
+```ts title="removeAtom.ts" check
+const rec = editor.doc.block(blockId);
+if (rec) {
+	let offset = 0;
+	for (const run of rec.runs) {
+		if ('atom' in run) {
+			if (run.id === 'mention-1') {
+				editor.transact((tx) => {
+					tx.splice(blockId, offset, 1);
+				});
+				break;
+			}
+			offset += 1;
+		} else {
+			offset += run.text.length;
+		}
+	}
 }
 ```
 
-It is an `insertInline` operation, visible to plugins. An atom's id is generated when you leave `id` out. An atom inserted at the caret keeps the caret's pending marks for the text typed after it.
-
-An atom's handle is an `InlineBlock`: `atom.data` is its data, read and written like plain state (each write a `patchData` on `{ block, atom }`, visible to plugins and refused in a readonly view; see [Properties](/docs/concepts/properties)), `atom.parent` is its block and `atom.index` its position in `block.content`. Remove it with `removeInline`:
-
-```ts title="removeMention.ts" check
-import { InlineBlock } from 'edytor';
-
-const atom = block.content.find((part) => part instanceof InlineBlock && part.id === 'mention-1');
-if (atom instanceof InlineBlock) atom.data.label = 'Ada L.';
-edytor.removeInline(block.id, 'mention-1');
-```
-
-Users select an atom with the arrow keys or a click; <kbd>Backspace</kbd> or <kbd>Delete</kbd> removes a selected atom, and typing replaces it.
-
-Atoms can also be part of the initial value, as in the JSON at the top of this page.
+Users navigate across atoms with the arrow keys, and <kbd>Backspace</kbd> or <kbd>Delete</kbd> next to an atom removes it in one step.

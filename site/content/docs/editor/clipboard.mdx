@@ -86,18 +86,13 @@ Each media plugin takes its own uploader, `upload` (`createImagePlugin({ upload 
 - A plugin's [`onPaste`](#plugin-hooks) hook sees a drop of files with `at`, the indicator's placement (`{ block, position }`, `position` one of `before`, `after`, `inside`, `left`, `right`), and may claim it first.
 
 ```ts title="progress.ts" check
-import { createImagePlugin } from 'edytor';
+import { imagePlugin } from 'edytor';
 
-export const image = createImagePlugin({
-	upload: (file, report) =>
-		new Promise<string>((resolve, reject) => {
-			const request = new XMLHttpRequest();
-			request.open('POST', '/api/uploads');
-			request.upload.onprogress = (event) => report.progress(event.loaded / event.total);
-			request.onload = () => resolve(JSON.parse(request.responseText).url);
-			request.onerror = reject;
-			request.send(file);
-		})
+export const image = imagePlugin({
+	upload: async (file) => {
+		const response = await fetch('/api/uploads', { method: 'POST', body: file });
+		return (await response.json()).url as string;
+	}
 });
 ```
 
@@ -150,13 +145,12 @@ import type { Plugin } from 'edytor';
 
 export const inlineExtrasPlugin: Plugin = () => ({
 	marks: {
-		// Rendered as <kbd>, exported as <kbd>, and pasted <kbd> elements take it.
+		// Rendered as <kbd>
 		kbd: { tag: 'kbd' },
-		// Rendered and exported as <abbr title="…">; pasted <abbr> keeps its title.
+		// Rendered as <abbr title="…">
 		abbr: {
 			tag: 'abbr',
-			attributes: (title) => ({ title: typeof title === 'string' ? title : undefined }),
-			parse: (el) => (el.localName === 'abbr' ? (el.getAttribute('title') ?? '') : undefined)
+			attrs: (title) => ({ title: typeof title === 'string' ? title : null })
 		}
 	}
 });
@@ -177,26 +171,19 @@ The moved text is selected after the drop. Hold <kbd>Alt</kbd> (<kbd>Option</kbd
 
 Hooks see `moveText` with its payload (`from`: the range's start and end, `to`: the drop point, both in block offsets; `copy`) its `effect`, and the planned steps of both halves (the placement's, then the deletion's; a copy's: the placement's), all before any write; `prevent()` on the command or on any of its steps keeps everything. Block-handle drags are not text drags: they move whole blocks (see [Block handles](/docs/plugins/block-handles)).
 
-## Plugin hooks
+## Intercepting URL pastes and handling files
 
-`onCopy`, `onCut` and `onPaste` run before Edytor handles the event. Call `prevent()` to take over; the browser's default is prevented too. For instance (a media plugin's `upload` does this for you, with a placeholder while the file uploads and one undo step):
+For pasted image/video/audio/file uploads, pass an `upload` callback to `imagePlugin({ upload })` or `mediaPlugin({ upload })` (which uses `insertUploadedFiles` with optimistic previews automatically). To customize how a pasted standalone URL is handled (e.g. showing a Link / Embed / Bookmark menu), subscribe with `onUrlPaste`:
 
 ```ts title="imagePastePlugin.ts" check
-import type { Plugin } from 'edytor';
+import { insertImage, onUrlPaste, type Editor } from 'edytor';
 
-export const imagePastePlugin: Plugin = (edytor) => ({
-	onPaste: ({ e, prevent }) => {
-		const file = e.clipboardData?.files[0];
-		if (!file?.type.startsWith('image/')) return;
-		prevent(async () => {
-			const src = await upload(file); // your upload
-			// Add an image block (the bundled image plugin) after the caret's block.
-			const block = edytor.selection.caret?.block;
-			const at = block && edytor.document.positionOf(block.id);
-			if (at) edytor.insertBlocks({ ...at, index: at.index + 1 }, [{ type: 'image', data: { src } }]);
-		});
-	}
-});
+export const attachUrlHandler = (editor: Editor) =>
+	onUrlPaste(editor, (detail) => {
+		if (detail.url.endsWith('.png')) {
+			insertImage(editor, detail.url);
+		}
+	});
 ```
 
 `onPaste` runs after the Edytor-fragment check, so it sees pastes from other apps, not copies between Edytor editors. It does not run for <kbd>Shift</kbd>+paste. The first plugin (in plugin order) that prevents wins. See [Plugins](/docs/plugins).

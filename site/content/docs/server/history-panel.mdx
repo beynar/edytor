@@ -1,73 +1,142 @@
 ---
 title: History panel
-description: The version history of a room for your app, as in Notion. VersionHistory lists the room's versions with their editors, previews one read-only with the blocks added, removed and changed since highlighted, and restores it or undoes the restore; the panel's markup is yours.
+description: Build a Notion-style version history panel over createHistoryClient and versionDiff, or install the ready-made HistoryPanel component from edytor-chrome.
 icon: history
 ---
 
-`VersionHistory` is the page history of Notion for a document kept by the room's [version history](/docs/server/history): the versions, newest first, the selected one previewed read-only, and **Restore version**. The preview highlights what changed since that version: the blocks added since in green, the blocks removed since in red, the blocks changed since in yellow. The package ships the controller; the panel's markup is yours (the demo's `HistoryPanel.svelte`, in the repository's [`registry/edytor/chrome`](https://github.com/beynar/edytor/tree/master/registry/edytor/chrome) (the `edytor-chrome` registry item, in your app after `shadcn-svelte add`), is a complete one: the list on the right, the preview on the left).
+The room's [version history](/docs/server/history) keeps snapshots of a document over time. In the browser, `createHistoryClient` lists, reads, restores, and undoes restores over HTTP, and `versionDiff` compares a stored version with the current page block by block.
+
+You can either install the ready-made `<HistoryPanel />` component from the `edytor-chrome` registry item (`registry/edytor/chrome/HistoryPanel.svelte`), or build your own panel directly on `createHistoryClient` + `versionDiff` + `<Edytor readonly />`:
 
 ```svelte title="Versions.svelte" check
 <script lang="ts">
-	import { untrack } from 'svelte';
 	import {
 		Edytor,
-		VersionHistory,
-		type EdytorDocument,
+		HistoryRequestError,
+		richTextPlugin,
+		versionDiff,
+		type Editor,
 		type HistoryClient,
-		type VersionHistoryStatus
+		type HistoryVersion,
+		type JSONDoc
 	} from 'edytor';
+	import { migrateV8Json } from 'edytor/migrate';
 
-	let { client, document }: { client: HistoryClient; document: EdytorDocument } = $props();
-	// Made in the component's script: its effects list the versions and follow the document.
-	const history = untrack(() => new VersionHistory({ client, document }));
-	/** Each outcome in your words. */
-	const said: Record<VersionHistoryStatus, string> = {
-		'': '',
-		restoring: 'Restoring…',
-		restored: 'Version restored.',
-		unchanged: 'The page already matches this version.',
-		unavailable: 'This version is no longer available.',
-		undone: 'Restore undone.',
-		nothingToUndo: 'There is no restore to undo.',
-		denied: 'You do not have access to this history.',
-		failed: 'The history could not be reached.'
+	let { client, editor }: { client: HistoryClient; editor?: Editor } = $props();
+
+	let versions = $state<HistoryVersion[]>([]);
+	let selected = $state<string | null>(null);
+	let shown = $state<JSONDoc | null>(null);
+	let status = $state('');
+	let busy = $state(false);
+	let undoable = $state(false);
+
+	const select = async (key: string) => {
+		selected = key;
+		shown = await client.read(key);
+		if (!shown) status = 'This version is no longer available.';
+	};
+
+	$effect(() => {
+		let cancelled = false;
+		void client.list().then((list) => {
+			if (cancelled) return;
+			versions = list;
+			if (list[0]) void select(list[0].key);
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	const previewDoc = $derived(shown ? migrateV8Json(shown).doc : null);
+	const diff = $derived(
+		shown && editor
+			? versionDiff(shown, {
+					children: editor.doc.toJSON().children.map((b) => ({ id: b.id, type: b.type }))
+				})
+			: null
+	);
+
+	const restore = async () => {
+		if (!selected || busy) return;
+		busy = true;
+		status = 'Restoring…';
+		try {
+			const res = await client.restore(selected);
+			if (res.status === 'applied') {
+				status = 'Version restored.';
+				undoable = true;
+			} else if (res.status === 'noop') {
+				status = 'The page already matches this version.';
+			} else {
+				status = 'This version is no longer available.';
+			}
+		} catch (err) {
+			status =
+				err instanceof HistoryRequestError && (err.status === 401 || err.status === 403)
+					? 'You do not have access to this history.'
+					: 'The history could not be reached.';
+		} finally {
+			busy = false;
+		}
+	};
+
+	const undo = async () => {
+		if (busy) return;
+		busy = true;
+		try {
+			const res = await client.undo();
+			status = res.status === 'applied' ? 'Restore undone.' : 'There is no restore to undo.';
+			undoable = false;
+		} finally {
+			busy = false;
+		}
 	};
 </script>
 
 <section aria-label="Version history">
-	<ul role="listbox" aria-label="Versions" {@attach history.keys}>
-		{#each history.versions ?? [] as version, index (version.key)}
+	<ul role="listbox" aria-label="Versions">
+		{#each versions as version (version.key)}
 			<li role="presentation">
-				<button type="button" {@attach history.option(index)} onclick={() => void history.select(version.key)}>
-					{history.dateOf(version)} · {version.slot === 'am' ? 'Morning' : 'Evening'} ·
+				<button
+					type="button"
+					role="option"
+					aria-selected={version.key === selected}
+					onclick={() => void select(version.key)}
+				>
+					{version.date} · {version.slot === 'am' ? 'Morning' : 'Evening'} ·
 					{version.editors.join(', ')}
 				</button>
 			</li>
 		{/each}
 	</ul>
-	{#if history.preview}
-		{#key history.previewKey}
-			<Edytor readonly value={history.preview} plugins={history.previewPlugins} />
+	{#if diff}
+		<p>+{diff.added} added · −{diff.removed} removed · ~{diff.changed} changed</p>
+	{/if}
+	{#if previewDoc}
+		{#key selected}
+			<Edytor readonly initial={previewDoc} plugins={[richTextPlugin()]} />
 		{/key}
 	{/if}
-	<button disabled={history.busy || !history.shown} onclick={() => void history.restore()}>
+	<button type="button" disabled={busy || !shown} onclick={() => void restore()}>
 		Restore version
 	</button>
-	{#if history.undoable}
-		<button onclick={() => void history.undo()}>Undo restore</button>
+	{#if undoable}
+		<button type="button" onclick={() => void undo()}>Undo restore</button>
 	{/if}
-	<p role="status">{history.status && said[history.status]}</p>
+	<p role="status">{status}</p>
 </section>
 ```
 
 ```svelte title="Page.svelte" check
 <script lang="ts">
-	import { CollaborativeEdytor, createDocument, createHistoryClient } from 'edytor';
+	import { CollaborativeEdytor, createHistoryClient, type Editor } from 'edytor';
 	import Versions from './Versions.svelte';
 
 	let { id, token }: { id: string; token: string } = $props();
 
-	const document = createDocument();
+	let editor = $state.raw<Editor | undefined>();
 	const client = createHistoryClient({
 		server: 'https://example.com/history',
 		room: id,
@@ -76,22 +145,22 @@ icon: history
 	let open = $state(false);
 </script>
 
-<CollaborativeEdytor {document} server="wss://example.com/rooms" room={id} params={{ token }} />
+<CollaborativeEdytor url="wss://example.com/rooms" room={id} {token} bind:editor />
 
-<button onclick={() => (open = true)}>Version history</button>
+<button type="button" onclick={() => (open = true)}>Version history</button>
 {#if open}
 	<dialog open>
-		<Versions {client} {document} />
-		<button onclick={() => (open = false)}>Close</button>
+		<Versions {client} {editor} />
+		<button type="button" onclick={() => (open = false)}>Close</button>
 	</dialog>
 {/if}
 ```
 
-The controller needs two things: a **client**, which reads and restores the versions, and the **document** the page edits, which it compares each version with. Pass the same `plugins` the page's editor uses (`new VersionHistory({ client, document, plugins })`) so every kind renders in the preview as it does on the page. Its options are read once: a new client is a new `VersionHistory` (a `{#key client}` around your panel).
+If you installed `edytor-chrome`, drop in `<HistoryPanel {client} {editor} />` directly from `$lib/components/edytor/chrome/index.js`: it renders the two-column layout, converts stored versions to v9 `JsonDoc`, paints block-level diff highlights (`data-edytor-version-change="added" | "removed" | "changed"`), and wires keyboard navigation, Restore, and Undo restore.
 
 ## The client
 
-The controller asks a `HistoryClient` for everything it shows and does:
+`HistoryClient` has four methods:
 
 | Method | Answer |
 | --- | --- |
@@ -100,7 +169,7 @@ The controller asks a `HistoryClient` for everything it shows and does:
 | `restore(key)` | Restore it: `{ status: 'applied' \| 'noop' \| 'refused', key, … }`. |
 | `undo()` | Undo the last restore: `{ status: 'applied' \| 'noop' }`. |
 
-`createHistoryClient({ server, room, params, fetch })` is the client for the HTTP door the room ships, [`routeDocumentHistory`](/docs/server/history#over-http). Its requests go to `<server>/<room>`, the room percent-encoded as one path segment, as the provider sends it (a `ws:` or `wss:` server reads as `http:` or `https:`):
+`createHistoryClient({ server, room, params, fetch })` talks to the HTTP router the room ships, [`routeDocumentHistory`](/docs/server/history#over-http). Its requests go to `<server>/<room>`, the room percent-encoded as one path segment (a `ws:` or `wss:` server reads as `http:` or `https:`):
 
 | Method | Request | Reads |
 | --- | --- | --- |
@@ -136,17 +205,13 @@ export const historyOf = (documentId: string): HistoryClient => {
 };
 ```
 
-## The list
+## Comparing versions with `versionDiff`
 
-`versions` holds the versions, newest first (`null` while the first list loads). The controller lists them when it is made and selects the newest; `refresh()` lists them again, keeping the selection while it is listed. Write a row with `titleOf(version)`, its date and half of the day (`Oct 6, 2026 · Morning`), in the room's calendar (the history's `timeZone`); `editorsOf(version)`, its editors (`ada, bob +2`, or `No editors` for a slot only the server edited); and `timeOf(version)`, when it was saved, in the reader's time zone. Attach `option(index)` to each row: it is an `option` of your `listbox`, its one tab stop when selected (its highlight is yours, from `version.key === history.selected`); give the list `{@attach history.keys}`: <kbd>↑</kbd> and <kbd>↓</kbd> move the selection, <kbd>Home</kbd> and <kbd>End</kbd> go to the newest and the oldest. A click on a row calls `select(key)`.
+`versionDiff(version, current)` compares two `JSONDoc` snapshots block by block (matching blocks by `id`) and returns `{ preview, changes, added, removed, changed }`:
 
-## The preview
-
-The selected version (`selected`) is read (`client.read(key)`, `reading` meanwhile) and is `preview`: render it in a read-only `<Edytor>` of its own, `value={history.preview}` and `plugins={history.previewPlugins}` (the change highlights, then your `plugins`), keyed by `previewKey` (an editor reads its `value` once). It is a separate document: nothing done in the preview reaches the page. A version that is gone by the time it is read sets `status` to `labels.unavailable`.
-
-### Changes since the version
-
-With `document`, the controller compares the version with the page, block by block, matching blocks by id (a restore keeps ids, so a block keeps its id across versions):
+- `changes` is a `Map<string, 'added' | 'removed' | 'changed'>` keyed by block id.
+- `preview` is the version with blocks added since inserted where `current` has them, so all three states can be shown together in a readonly `<Edytor>`.
+- `added`, `removed`, and `changed` count blocks in each state.
 
 | Highlight | The block | A restore |
 | --- | --- | --- |
@@ -154,43 +219,17 @@ With `document`, the controller compares the version with the page, block by blo
 | Removed since (red) | is in the version, not on the page | brings it back |
 | Changed since (yellow) | is in both, with another type, data or text (marks included) | rewrites it |
 
-While `highlight` is on (the default; it is writable, `bind:checked={history.highlight}` drives it), the preview shows the version with the blocks added since inserted where the page has them, so all three show, and `diff` counts them (`added`, `removed`, `changed`; the demo's legend says `Same as the current page` when there are none). Off, it shows the version alone. Each highlight is a tint over the block's own row (not its children), with a bar on its left, drawn in the preview's overlay, never inside its blocks.
-
-The comparison follows the page: an edit on the page, yours or a collaborator's, updates the highlights at once. A move is not a change, and neither is a change of a block's children alone (the child is highlighted, not its parent); the document's own data is not compared. A block inside a closed toggle shows no highlight. Past 2,000 changed blocks, only the first 2,000 are highlighted; the legend counts them all.
-
-`versionDiff(version, current)` is the comparison alone: `{ preview, changes, added, removed, changed }`, `changes` a `Map` from block id to `'added' | 'removed' | 'changed'` and `preview` the version with the added blocks inserted. Use it to show changes in a UI of your own.
-
 ## Restore and undo
 
-`restore()` calls `client.restore(key)` for the selected version (`busy` meanwhile). The room writes the version as a forward edit that every client receives ([what a restore does](/docs/server/history#what-a-restore-does)), so the page updates through its sync and the highlights clear. `status` is then `restored` (`noop`: `unchanged`; `refused`: `unavailable`, the version is gone, the list is read again). After a restore applied from this controller, `undoable` is true: `undo()` calls `client.undo()`, which undoes the room's last restore (one level, whoever made it).
+`client.restore(key)` writes the stored version as a forward edit in the room ([what a restore does](/docs/server/history#what-a-restore-does)), so every connected `<CollaborativeEdytor>` updates automatically through its sync. `client.undo()` undoes the room's last restore (one level).
 
-A `401` or `403` (a reader's restore, an expired session) sets `status` to `denied`, any other failure to `failed`, and `failed` to true; `onError` receives the error. For readers, render no Restore. `status` is a code (`VersionHistoryStatus`: `''`, `restoring`, `restored`, `unchanged`, `unavailable`, `undone`, `nothingToUndo`, `denied`, `failed`): say it in your words in a polite live region, so screen readers announce each outcome.
+## Styling `<HistoryPanel />`
 
-## Options
-
-| Option | Type | |
-| --- | --- | --- |
-| `client` | `HistoryClient` | Where the versions come from. |
-| `document` | `EdytorDocument` | The page's document, compared with each version. Without it, no change is highlighted. |
-| `plugins` | `Plugin[]` | The preview's plugins: the page editor's. |
-| `locale` | `string \| string[]` | The locale of dates and times (default the browser's). |
-| `id` | `string` | The rows' id prefix (page-unique: `$props.id()`). |
-| `onRestore` | `(result) => void` | After each restore the room answered. |
-| `onUndo` | `(result) => void` | After each undo the room answered. |
-| `onError` | `(error) => void` | A request failed. |
-
-### Words
-
-The controller writes no word: your panel writes them, and formats a version's day and time with `dateOf(version)` and `timeOf(version)`, in the controller's `locale` (`version.slot` is its half of the day, `am` or `pm`). The demo's panel keeps its words with the rest of its chrome's (`registry/edytor/chrome/words.svelte.ts` in the repository).
-
-## Styling
-
-The panel's look is yours (the demo's is two columns, the list `--edytor-history-side-width` wide, stacked below 640px of its own width). The change highlights are the controller's, drawn in the preview's overlay, never inside its blocks: a tint over each block's own row (not its children), with a bar on its left. These variables set their colors:
+The ready-made `<HistoryPanel />` component reads these CSS custom properties for diff bars:
 
 | Variable | |
 | --- | --- |
-| `--edytor-version-added`, `--edytor-version-added-bar` | The tint and bar of a block added since. |
-| `--edytor-version-removed`, `--edytor-version-removed-bar` | Of a block removed since. |
-| `--edytor-version-changed`, `--edytor-version-changed-bar` | Of a block changed since. |
-
-The defaults are a light theme (Notion's colors, at AA contrast). For a dark theme, set the variables; the tints blend with `multiply`, so give them values that read on a dark page.
+| `--edytor-version-added-bar` | Bar color for a block added since. |
+| `--edytor-version-removed-bar` | Bar color for a block removed since. |
+| `--edytor-version-changed-bar` | Bar color for a block changed since. |
+| `--edytor-history-side-width` | Width of the version list column (default `260px`). |

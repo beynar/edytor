@@ -1,189 +1,174 @@
 ---
 title: Input rules and triggers
-description: "Replace typed text as you type (markdown, :smile: to an emoji) with input rules, and open a menu at the caret on a typed character (@ for people, [[ for pages) with triggers."
+description: "Replace typed text as you type (:smile: to an emoji, custom block prefixes) with onBeforeCommit input rules, and open a menu at the caret on a typed character (@ for people, [[ for pages) with createTriggerController."
 icon: keyboard
 ---
 
-A plugin declares two kinds of typing behavior as data, wired into its own hooks by `withRulesAndTriggers(edytor, definitions, { inputRules, triggers })`, which it returns:
+Typing automations come in two forms in Edytor v9:
 
-- `inputRules` replace text when what you type completes a pattern: `## ` makes a heading, `:smile:` becomes 😄. The [markdown shortcuts](/docs/plugins/markdown-shortcuts) are input rules.
-- `triggers` open a menu at the caret when you type a character, and replace that character and the text typed after it with the row you pick: `@` mentions a person ([Mention](/docs/plugins/mention)), `[[` links a page ([Page link](/docs/plugins/page-link)). The [slash menu](/docs/plugins/slash-menu) is a trigger too.
+- **Input rules** intercept text insertions inside a plugin's `onBeforeCommit(tx)` hook and rewrite `tx.ops` atomically: `## ` becomes a heading, `:smile:` becomes 😄. [`markdownShortcutsPlugin()`](/docs/plugins/markdown-shortcuts) is built this way.
+- **Triggers** use the headless [`createTriggerController(editor, opts)`](#triggers) to detect a typed character sequence (`@`, `[[`, `#`, …) at block start or after whitespace, run sync or async `search`, manage keyboard navigation (`ArrowDown`, `ArrowUp`, `Enter`, `Escape`), and hand you the matched range when an item is selected. [`mentionPlugin`](/docs/plugins/mention) and [`pageLinkPlugin`](/docs/plugins/page-link) are built on `createTriggerController`.
 
-Both read and write positions as block offsets: an offset in the block's content, where an inline atom counts as 1. These are the offsets `edytor.document` takes and `edytor.selection.caret` reads ([Selection](/docs/editor/selection#the-caret)).
+Both work in canonical block offsets where each inline atom counts as `1`.
 
 ## Try it
 
 <PluginDemo plugin="input-rules" />
 
-Type `:smile:`, `->` or `(c)` in the empty line, then press Mod+Z to get the typed text back. The editor is local to this page: a reload resets it.
+Type `:smile:`, `->` or `(c)` in the empty line, then press <kbd>Mod</kbd>+<kbd>Z</kbd> to undo. The editor is local to this page: a reload resets it.
 
 ## Input rules
 
+An input rule inspects single-op text inserts (`op.op === 'splice' && op.del === 0 && typeof op.ins === 'string'`) in `onBeforeCommit(tx)` and replaces the matched text in place:
+
 ```ts title="emoji.ts" check
-import { withRulesAndTriggers, type Plugin } from 'edytor';
+import { caret, type Plugin } from 'edytor';
 
 const EMOJI: Record<string, string> = { smile: '😄', heart: '❤️' };
 
 /** Typing the closing `:` of `:smile:` replaces it with its emoji. */
-export const emojiPlugin: Plugin = (edytor) =>
-	withRulesAndTriggers(
-		edytor,
-		{},
-		{ inputRules: [{ find: /:(\w+):$/, replace: ([, name]) => EMOJI[name!] ?? null }] }
-	);
+export const emojiPlugin: Plugin = (editor) => ({
+	onBeforeCommit: (tx) => {
+		if (tx.origin === 'emoji-rule' || tx.ops.length !== 1) return;
+		const op = tx.ops[0]!;
+		if (op.op !== 'splice' || op.del !== 0 || op.ins !== ':') return;
+		if (tx.doc.block(op.block)?.type === 'code') return;
+
+		const before = tx.doc.textOf(op.block).slice(0, op.offset);
+		const match = /:(\w+)$/.exec(before);
+		const emoji = match && EMOJI[match[1]!];
+		if (!match || !emoji) return;
+
+		const from = op.offset - match[0].length;
+		editor.backend.stopCapturing();
+		tx.ops.splice(0, 1, {
+			op: 'splice',
+			block: op.block,
+			offset: from,
+			del: match[0].length,
+			ins: emoji
+		});
+		tx.select(caret(op.block, from + emoji.length));
+		tx.origin = 'emoji-rule';
+	}
+});
 ```
 
-<TypeTable
-  type={{
-    find: {
-      type: "RegExp",
-      description: "Tested on the caret's text up to the caret, followed by the typed text. A match must end at the typed text's end (end the pattern with $) and contain all of it.",
-    },
-    replace: {
-      type: "(match, ctx) => string | boolean | null | void",
-      description: "The replacement. A string replaces the whole match, the caret after it. true: you wrote it yourself. false or null, writing nothing: declined.",
-    },
-  }}
-/>
+Calling `editor.backend.stopCapturing()` before the rewrite places the replacement in its own undo step so <kbd>Mod</kbd>+<kbd>Z</kbd> cleanly reverses it.
 
-A rule runs when text is typed at a collapsed caret: one `insertText` at the caret, which is what a key and the browser's own typing produce. An IME's commit is not checked, nor is a paste or a drop: a URL pasted at the caret completes no rule. An Android keyboard that composes the word being typed commits it as an IME does, so a rule may not run there until the composition ends; the rows are proven in desktop engines and their mobile emulation, not on a device. Rules do not run in the lines of a code block (a `lines` island).
+### Converting a block with an input rule
 
-The typed text goes in first, as typed, and `replace` runs after it: a string replacement takes the place of the whole match, the typed text included. `hi :smile` + <kbd>:</kbd> gives `hi 😄`, the caret after the emoji.
-
-`replace` receives the match (its `input` is the text the pattern was tested on) and a context:
-
-<TypeTable
-  type={{
-    block: { type: "Block", description: "The block the caret is in." },
-    from: { type: "number", description: "Where the match starts, in block offsets." },
-    to: { type: "number", description: "The caret: where the match ends in the document, after the typed text." },
-    typed: { type: "string", description: "The typed text that completed the match, already in the document." },
-    caret: { type: "(offset: number) => void", description: "Set the command's result caret at an offset of block." },
-    remove: { type: "(then?: () => unknown) => boolean", description: "Remove from to to in the same plan as the first operation then runs. Answers whether it was written." },
-    edytor: { type: "EdytorInstance", description: "The editor." },
-  }}
-/>
-
-A pattern's `^` is the start of the caret's text segment, which starts after an inline atom; read `from === 0` for the block's start.
-
-### Two undo steps: the typed text, then the replacement
-
-The typed text is typing like any other: it joins the typing before it. The replacement is a command of its own and its own undo step. With a string, the matched text's removal and the insertion are one plan, so a plugin that refuses either one (in `onBeforeOperation`), a readonly view or the document refusing it writes neither. The first undo after `:smile:` gives back `:smile:`, the caret after it; the next undo removes the typing as usual. A rule that writes its replacement itself gets the same: its first operation starts a step of its own. The typing after a replacement starts another.
-
-When the replacement is refused or every matching rule declines, the typed text stays as typed, the caret after it.
-
-### Writing the replacement yourself
-
-For anything other than text, write it and return `true`. `ctx.remove(then)` removes the matched text in the same plan as the first operation `then` runs, which keeps the pair one refusable command. This rule turns `-> ` at a block's start into a to-do:
+Because `tx.ops` accepts any of the 8 atomic primitives, an input rule can delete the prefix and `patch` the block's type in the same atomic commit. Here, typing `-> ` at the start of a paragraph converts it to a `todo` block:
 
 ```ts title="arrowTodo.ts" check
-import { withRulesAndTriggers, type Plugin } from 'edytor';
+import { caret, type Plugin } from 'edytor';
 
-export const arrowTodo: Plugin = (edytor) =>
-	withRulesAndTriggers(
-		edytor,
-		{},
-		{
-			inputRules: [
-				{
-					find: /^->\s$/,
-					replace: (_match, { edytor, block, from, remove }) => {
-						if (from !== 0) return false;
-						// Answers whether the removal and the retype were written.
-						return remove(() => edytor.setBlock(block.id, { type: 'todo-item' }));
-					}
-				}
-			]
-		}
-	);
+export const arrowTodoPlugin: Plugin = (editor) => ({
+	onBeforeCommit: (tx) => {
+		if (tx.ops.length !== 1) return;
+		const op = tx.ops[0]!;
+		if (op.op !== 'splice' || op.del !== 0 || op.ins !== ' ') return;
+		if (tx.doc.block(op.block)?.type !== editor.defaultBlockType) return;
+
+		const prefix = tx.doc.textOf(op.block).slice(0, op.offset) + op.ins;
+		if (prefix !== '-> ') return;
+
+		editor.backend.stopCapturing();
+		tx.ops.splice(
+			0,
+			1,
+			{ op: 'splice', block: op.block, offset: 0, del: op.offset },
+			{ op: 'patch', target: op.block, type: 'todo', data: { checked: false } }
+		);
+		tx.select(caret(op.block, 0));
+		tx.origin = 'arrow-todo';
+	}
+});
 ```
-
-When `then` runs no operation (a command that writes later), the matched text is removed on its own; when it answers `false`, nothing is removed. Without `then`, `remove()` only removes the text.
-
-### Order
-
-The rules of one plugin run in their list order, and the plugins in theirs: the first rule whose pattern matches and that writes wins. A rule that declines (`false`, `null`, nothing written) hands the text to the next one. A plugin's own `onBeforeOperation` runs before its rules.
 
 ## Triggers
 
+`createTriggerController(editor, opts)` is a headless controller (0 KB Svelte) that watches for a trigger string at the start of a block or after whitespace (skipping `code` and `void` blocks), executes sync or async `search(query)`, tracks `{ open, query, items, selectedIndex, loading }`, and binds <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>Enter</kbd>, and <kbd>Escape</kbd> on `editor.keymap` while open.
+
 ```ts title="tags.ts" check
-import { withRulesAndTriggers, type Plugin } from 'edytor';
+import { caret, createTriggerController, type Editor, type TriggerController } from 'edytor';
 
-const TAGS = ['design', 'engineering', 'research'];
+const TAGS = ['design', 'engineering', 'research'] as const;
 
-/** `#` opens a menu of tags; picking one writes it as text. */
-export const tagsPlugin: Plugin = (edytor) =>
-	withRulesAndTriggers(
-		edytor,
-		{},
-		{
-			triggers: [
-				{
-					char: '#',
-					items: (query) => TAGS.filter((tag) => tag.startsWith(query.toLowerCase())),
-					onPick: (tag: string, { edytor, block, from, caret }) => {
-						edytor.insertText(block.id, from, `#${tag} `);
-						caret(from + tag.length + 2);
-					}
-				}
-			]
+/** `#` opens a tag menu; picking one inserts `#tag ` in place of the trigger and query. */
+export function attachTagsTrigger(editor: Editor): TriggerController<string> {
+	return createTriggerController<string>(editor, {
+		trigger: '#',
+		search: (query) => TAGS.filter((tag) => tag.startsWith(query.toLowerCase())),
+		onSelect: (ed, tag, range) => {
+			const text = `#${tag} `;
+			ed.transact((tx) => {
+				tx.splice(range.block, range.from, range.to - range.from, text);
+				tx.select(caret(range.block, range.from + text.length));
+			}, 'tag-trigger');
 		}
-	);
+	});
+}
 ```
+
+### `TriggerOptions<T>`
 
 <TypeTable
   type={{
-    char: { type: "string", required: true, description: "The text that opens the menu: one character (@), or two ([[) completed by the second." },
-    items: { type: "(query, ctx) => T[] | Promise<T[]>", required: true, description: "The rows for the text typed after char. A promise is a search: the newest query's answer wins." },
-    onPick: { type: "(item, ctx) => unknown", required: true, description: "Write the picked row. Return false, running nothing, to keep the text." },
-    label: { type: "(item) => string", description: "A row's label. Default: the item when it is a string, else its label, title or name." },
-    key: { type: "(item) => string", description: "A row's key, which keeps its markup across queries. Default: its id, else its label. Two rows may share one: element ids come from the row's position." },
-    menu: { type: "Snippet<[TriggerMenuController<T>]>", description: "The menu and its words (its name, its empty and pending texts), at the caret while it is open. Without it, nothing shows: the keys still move and pick. See Markup and accessibility below." },
-    enabled: { type: "(block) => boolean", description: "Whether the menu may open in block. Default: anywhere but in a code block." },
-    boundary: { type: "RegExp", description: "Characters the trigger may follow besides a text's start (tested against the single preceding character). Default: /\\s/. Omit g/y flags." },
+    trigger: { type: "string", required: true, description: "The string that opens the menu: one character ('@', '#') or multiple ('[[')." },
+    search: { type: "(query: string) => readonly T[] | Promise<readonly T[]>", required: true, description: "Returns matching items synchronously or asynchronously. Stale async responses are discarded automatically." },
+    onSelect: { type: "(editor: Editor, item: T, range: TriggerRange) => void", required: true, description: "Called when the user picks an item. range is { block, from, to } covering the trigger and typed query." },
   }}
 />
 
-### When the menu opens and closes
+### `TriggerController<T>`
 
-- It opens when `char` is typed at a collapsed caret at the start of a text or after a character matching `boundary` (default whitespace, as in Notion: `a@b.com` opens nothing). Pass `boundary` to open after punctuation (`/[^\p{L}\p{N}_.+-]/u` for `(@`) or any character (`/[\s\S]/` for `€{`). An IME that commits the trigger with more text (`@ad`) opens it with that query.
-- Typing at the query's end filters it: `items(query)` is asked again for each query. While a search is pending the menu keeps the previous query's rows (with none, `controller.loading` and no rows: your menu says it is searching), and <kbd>Enter</kbd> waits for the answer and picks its first row: never a row of an older query. An older answer that arrives after a newer one is dropped.
-- It closes when the caret leaves the query, the selection expands, the trigger is deleted, the query starts with a space, or a query that matches nothing is followed by a space (`@zz ` is prose). A query that matches nothing leaves no rows (your menu's empty state). It does not open in a readonly view, and it closes when the view turns readonly.
-- The query range is anchored in the document, so a collaborator's edits elsewhere in the text do not break it.
+<TypeTable
+  type={{
+    open: { type: "boolean", description: "Whether the trigger menu is currently active." },
+    query: { type: "string", description: "Text typed after the trigger string (with no spaces)." },
+    items: { type: "readonly T[]", description: "Latest search results." },
+    selectedIndex: { type: "number", description: "Currently highlighted item index." },
+    loading: { type: "boolean", description: "True while an async search promise is pending." },
+    state: { type: "TriggerState<T>", description: "Immutable snapshot of { open, query, items, selectedIndex, loading }." },
+    move: { type: "(delta: number) => void", description: "Move selection highlight by delta (wraps around)." },
+    choose: { type: "() => boolean", description: "Select the currently highlighted item and invoke onSelect." },
+    close: { type: "() => void", description: "Dismiss the menu for the current trigger position." },
+    subscribe: { type: "(fn: (state: TriggerState<T>) => void) => () => void", description: "Subscribe to state updates; returns an unsubscribe function." },
+    destroy: { type: "() => void", description: "Unbind editor listeners and keymap handlers." },
+  }}
+/>
 
-### Keys
+### Inserting an inline atom on select
 
-While a menu is open its keys are the editor's, through the plugin's `hotkeys` (before the plugin's own bindings of the same keys):
+To replace the trigger and query with an inline atom (the same pattern used by `mentionPlugin` and `pageLinkPlugin`), splice an `AtomSpec` into `range` and place the caret at `range.from + 1`:
 
-| Keys                       | Action                                         |
-| -------------------------- | ---------------------------------------------- |
-| <kbd>↑</kbd>, <kbd>↓</kbd> | Move the highlight (wraps around)              |
-| <kbd>Enter</kbd>           | Pick the highlighted row (when there is one, or a search is pending) |
-| <kbd>Escape</kbd>          | Close the menu and keep the text               |
-| Hover, click               | Highlight, pick                                |
+```ts title="dateTrigger.ts" check
+import { caret, createTriggerController, type Editor } from 'edytor';
 
-With no row and no search pending, <kbd>Enter</kbd> and the arrows are the editor's as usual. A press in the menu keeps the editor's focus and the caret at the query.
-
-### Picking
-
-`onPick(item, ctx)` receives the context of the trigger's range: `block`, `from` (where the trigger starts), `to` (the query's end), `query` and `caret(offset)`. The trigger and its query are removed in the same plan as the first operation `onPick` runs, so the pick is one undo step and a refusal keeps the text, with the caret back at the query's end. Before `onPick` runs, the caret is where the trigger was; set the caret you want with `ctx.caret`. `ctx.edytor` is the view: write with its operations. To insert an inline atom, `edytor.insertInline(block.id, from, atom)` writes it where the trigger was, and the caret goes after it at `from + 1`:
-
-```ts title="pick.ts" check
-import type { Trigger } from 'edytor';
-
-export const dateTrigger: Trigger<string> = {
-	char: '@',
-	items: (query) => ['today', 'tomorrow'].filter((day) => day.startsWith(query)),
-	onPick: (day, { edytor, block, from, caret }) => {
-		const atom = edytor.insertInline(block.id, from, { type: 'date', data: { day } });
-		if (atom.status === 'applied') caret(from + 1);
-		return atom.status === 'applied';
-	}
-};
+export function attachDateTrigger(editor: Editor) {
+	return createTriggerController<string>(editor, {
+		trigger: '@',
+		search: (query) => ['today', 'tomorrow'].filter((day) => day.startsWith(query.toLowerCase())),
+		onSelect: (ed, day, range) => {
+			ed.transact((tx) => {
+				tx.splice(range.block, range.from, range.to - range.from, {
+					type: 'date',
+					data: { day }
+				});
+				tx.select(caret(range.block, range.from + 1));
+			}, 'date-trigger');
+		}
+	});
+}
 ```
 
-### Markup and accessibility
+### Keys while open
 
-The menu is the trigger's `menu` snippet (`Snippet<[TriggerMenuController<T>]>`), rendered while `controller.isOpen` in the editor's overlay, in a `position: fixed` host with the attribute `data-edytor-trigger-menu-host`, below the caret (above it when there is no room). Read `controller.items`, `loading`, `index` and `labelOf(item)`, call `controller.pick(item)`. Put `{@attach controller.popup}` on your list (name it with `aria-label`) and `{@attach controller.option(index)}` on each row: the list takes its id and its `listbox` role, a press in it keeps the caret, and the root names it and its highlighted row. Every snippet's shape is on [Menus and handles](/docs/customization/menus#mention-page-link-and-other-trigger-menus).
+| Keys                       | Action                                   |
+| -------------------------- | ---------------------------------------- |
+| <kbd>↑</kbd>, <kbd>↓</kbd> | Move the highlighted row (wraps around)  |
+| <kbd>Enter</kbd>           | Pick the highlighted row (`choose()`)    |
+| <kbd>Escape</kbd>          | Close the menu and keep the typed text   |
 
-Keep a press on a row from moving the caret out of the query: `popup` cancels the `mousedown` of every press in its element but on a field. While the menu is open the editor's root, which holds the keyboard, names the listbox (`aria-controls`, `aria-haspopup="listbox"`) and its highlighted row (`aria-activedescendant`). See [Accessibility](/docs/editor/accessibility#menus-and-popups).
+When rendering the popup UI in Svelte, call `e.preventDefault()` on `onmousedown` for menu buttons so clicking an item does not blur the editor before `choose()` runs. Or use `TriggerMenu.svelte` from the `edytor-chrome` registry item ([Menus and handles](/docs/customization/menus)).

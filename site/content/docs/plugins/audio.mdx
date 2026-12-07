@@ -1,30 +1,28 @@
 ---
 title: Audio
-description: The audio plugin adds Notion's audio block, an audio file in the browser's player, linked or uploaded through your upload function.
+description: The audio plugin adds a void audio block with native browser controls, caption support, URL validation, and optional file uploads.
 icon: music
 ---
 
-`createAudioPlugin()` adds Notion's audio block: an "Embed audio" panel (your `empty` snippet, `createMediaEmptyPlugin({ empty })`) until the block has a source, then the browser's player (`<audio controls>`), with an editable caption. It is not a default plugin: list it.
+`audioPlugin(options?)` adds the `audio` void block (also included in `mediaPlugin(options?)`). When `data.src` is set, it renders `<audio controls>` inside `<figure class="v9-audio">`; when empty and `upload` is provided, it renders a file picker (or use `<EdytorChrome />`'s `MediaEmpty.svelte` for a link + upload drop zone).
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
-	import { Edytor, createAudioPlugin } from 'edytor';
+	import { Edytor, richTextPlugin, audioPlugin } from 'edytor';
 </script>
 
-<Edytor plugins={[createAudioPlugin()]} />
+<Edytor plugins={[richTextPlugin(), audioPlugin()]} />
 ```
-
-A [slash menu](/docs/plugins/slash-menu) then lists "Audio" under `Media`. Without `upload` (`createAudioPlugin({ upload })`), audio files are linked only.
 
 ## Try it
 
 <PluginDemo plugin="audio" />
 
-Click the empty audio block ("Embed audio") to link a sound or pick one from your computer (it plays from this tab only). The editor is local to this page: a reload resets it.
+Click an empty audio block to link an audio file or pick one from your computer. The editor is local to this page: a reload resets it.
 
 ## Customize
 
-The empty slot is your `empty` snippet (`createMediaEmptyPlugin({ empty })`), so it can look like anything. Here, a dashed drop zone with a link field and an Upload button.
+Use `insertAudio` or pass a custom `SvelteBlockDef` in `<Edytor blocks={{ audio: ... }} />` to customize audio rendering and insertion UI:
 
 <PluginDemo plugin="audio" variant="custom" />
 
@@ -32,154 +30,70 @@ The empty slot is your `empty` snippet (`createMediaEmptyPlugin({ empty })`), so
 <script lang="ts">
 	import {
 		Edytor,
-		createAudioPlugin,
-		createMediaEmptyPlugin,
-		type JSONDoc,
-		type MediaEmptyController,
+		audioPlugin,
+		insertAudio,
+		richTextPlugin,
+		type Editor,
+		type JsonDoc,
 		type Plugin
 	} from 'edytor';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
+	let editor = $state.raw<Editor | undefined>();
+	let url = $state('');
 
-	// The empty slot of every media block, drawn by the snippet below.
-	const empty = createMediaEmptyPlugin({ empty: slot });
-	// Uploads stay in this tab: the file's object URL.
-	const audio = createAudioPlugin({
-		upload: async (file, report) => {
-			report.progress(1);
-			return URL.createObjectURL(file);
-		}
+	const audio = audioPlugin({
+		upload: async (file) => URL.createObjectURL(file)
 	});
+
+	function addAudio() {
+		if (!editor || !url.trim()) return;
+		insertAudio(editor, { src: url.trim(), caption: 'Voice memo' });
+		url = '';
+	}
 </script>
 
-<!-- A drop zone: one big target, the link field below it. -->
-{#snippet slot(slot: MediaEmptyController)}
-	{#if slot.pending?.status === 'uploading'}
-		<div class="zone" role="status">
-			<progress value={slot.pending.progress ?? undefined} max="1"></progress>
-			Uploading…
-		</div>
-	{:else if slot.readonly}
-		<div class="zone">{slot.icon} Nothing here yet</div>
-	{:else}
-		<div class="zone">
-			<span class="icon" aria-hidden="true">{slot.icon}</span>
-			<strong>Add a sound</strong>
-			<div class="row">
-				<input
-					placeholder="https://…/clip.mp3"
-					aria-label="Audio link"
-					bind:value={slot.draft}
-					{@attach slot.field}
-				/>
-				<button type="button" onclick={() => slot.embed()}>Link</button>
-				{#if slot.canUpload}
-					<label class="pick">
-						Upload
-						<input
-							type="file"
-							accept={slot.accept}
-							hidden
-							onchange={(event) => {
-								const picked = event.currentTarget.files?.[0];
-								if (picked) void slot.upload(picked);
-							}}
-						/>
-					</label>
-				{/if}
-			</div>
-			{#if slot.failed}
-				<small>That did not work. Try another file or link.</small>
-			{/if}
-		</div>
-	{/if}
-{/snippet}
+<form
+	onsubmit={(e) => {
+		e.preventDefault();
+		addAudio();
+	}}
+>
+	<input bind:value={url} placeholder="https://example.com/clip.mp3" aria-label="Audio URL" />
+	<button type="submit">Insert audio</button>
+</form>
 
-<Edytor {value} plugins={[audio, empty, ...plugins]} aria-label="Audio demo" />
-
-<style>
-	.zone {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 8px;
-		padding: 20px 16px;
-		border: 2px dashed #c9c5f0;
-		border-radius: 14px;
-		background: #f6f5ff;
-		color: #4b44a8;
-		font-size: 14px;
-	}
-	.icon {
-		font-size: 28px;
-	}
-	.row {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: center;
-		gap: 6px;
-		width: 100%;
-	}
-	input:not([type='file']) {
-		flex: 1;
-		min-width: 180px;
-		max-width: 320px;
-		height: 30px;
-		padding: 0 10px;
-		border: 1px solid #c9c5f0;
-		border-radius: 999px;
-		background: #fff;
-		font: inherit;
-		outline: none;
-	}
-	button,
-	.pick {
-		height: 30px;
-		padding: 0 14px;
-		border: 0;
-		border-radius: 999px;
-		background: #5b52d6;
-		color: #fff;
-		font: inherit;
-		line-height: 30px;
-		cursor: pointer;
-	}
-	.pick {
-		background: #fff;
-		color: #5b52d6;
-		box-shadow: inset 0 0 0 1px #5b52d6;
-	}
-	small {
-		color: #c0392b;
-	}
-</style>
+<Edytor {initial} plugins={[richTextPlugin(), audio, ...plugins]} bind:editor aria-label="Audio demo" />
 ```
 
-## Options
+## Options (`MediaPluginOptions`)
 
-`createAudioPlugin(options)` takes an `AudioPluginOptions`: `upload`, an `Uploader` that stores a file and answers its URL. The empty block is drawn by the view's media empty plugin ([Menus and handles](/docs/customization/menus#empty-image-and-media-blocks)). With `upload`, the empty block has an Upload (`accept="audio/*"`) and pasted and dropped audio files become audio blocks ([Pasted and dropped files](/docs/editor/clipboard#pasted-and-dropped-files)); the answer is stored only when the block is still there, of its kind and without a source: a source a collaborator set while the upload ran stays. While it uploads, the block shows the file's name and size with the progress.
+<TypeTable
+  type={{
+    upload: {
+      type: "(file: File) => Promise<string>",
+      description: "Stores an audio file and resolves with its URL. Enables file uploads from empty blocks, paste, and drag-and-drop (with dndPlugin).",
+    },
+  }}
+/>
 
-## The kind
+## Block shape & sanitization
 
-| Kind    | Element  | Data              | Preset                                                     |
-| ------- | -------- | ----------------- | ---------------------------------------------------------- |
-| `audio` | `figure` | `{ src: string }` | Audio (🎵, group `Media`, keywords `sound`, `music`, `mp3`) |
+| Field     | Type     | Meaning                                                                    |
+| --------- | -------- | -------------------------------------------------------------------------- |
+| `src`     | `string` | Validated via `safeMediaSrc(value)` (`http(s):` or `blob:` only; never `data:` or `javascript:`) |
+| `caption` | `string` | Optional `<figcaption class="v9-caption">`                                 |
 
-A source is accepted only when it is an `http:`/`https:` URL with a host or a `blob:` URL of one (`safeMediaSrc`), never `data:` or a script URL; any other stored value shows no player. The player has `controls` and `preload="metadata"`.
+## Helpers
 
-The block is void like the [image](/docs/plugins/image), and its only text is the caption. The command id is `block.audio`. Its role is in `defaultSemantics`. In a readonly view the empty block is a passive placeholder.
-
-## Clipboard
-
-- Copying exports `<figure><audio src="…" controls></audio><figcaption>caption</figcaption></figure>`.
-- Pasting HTML imports an `audio` with a safe `src`, or a `source` child with one (bare, or in a `figure` whose `figcaption` becomes the caption). Without the plugin, a pasted `audio` is dropped.
+- `insertAudio(editor, { src, caption? })` — inserts an `audio` void block after the selection (returns `undefined` if `src` fails `safeMediaSrc`).
+- `safeMediaSrc(value)` — returns the validated URL string or `null`.
+- `mediaPlugin(opts)` — registers `image`, `video`, `audio`, `file`, `embed`, `bookmark`, and `page` together.
 
 ## Styling
 
-| Selector                     | Matches                     |
-| ---------------------------- | --------------------------- |
-| `[data-edytor-type='audio']` | The `figure`                |
-| `[data-edytor-audio]`        | The wrapper of the `audio`  |
-
-The empty state uses the shared `media` selectors (see [Embed](/docs/plugins/embed#styling)).
+| Selector                     | Matches                       |
+| ---------------------------- | ----------------------------- |
+| `[data-edytor-type='audio']` | Outer block wrapper           |
+| `.v9-audio`                  | Inner `<figure>`              |
+| `.v9-caption`                | Optional `<figcaption>`       |

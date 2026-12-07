@@ -101,12 +101,13 @@ const registrySource: AstroIntegration = {
       // On the server too: the registry's components, bits-ui and its runes
       // helpers are Svelte sources Vite compiles.
       const compiled = [...packages.slice(1), "svelte-toolbelt", "runed"];
+      const alias = { $registry: registry, "$lib/components/edytor": `${registry}/edytor` };
       const server = {
-        resolve: { alias: { $registry: registry }, dedupe: packages, noExternal: compiled },
+        resolve: { alias, dedupe: packages, noExternal: compiled },
       };
       updateConfig({
         vite: {
-          resolve: { alias: { $registry: registry }, dedupe: packages },
+          resolve: { alias, dedupe: packages },
           ssr: { noExternal: compiled },
           environments: { ssr: server, prerender: server },
           server: { fs: { allow: [registry] } },

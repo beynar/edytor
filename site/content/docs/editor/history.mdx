@@ -15,22 +15,20 @@ Every document has one local history. Undo reverts your own edits only, never a 
 
 `Mod` is <kbd>Cmd</kbd> on macOS and <kbd>Ctrl</kbd> elsewhere. Undo and redo from the browser's Edit menu or a context menu go through the same history.
 
-From code, call the view's methods:
+From code, call `editor.undo()` and `editor.redo()`:
 
 ```svelte title="HistoryButtons.svelte" check
 <script lang="ts">
-	import type { EdytorInstance } from 'edytor';
+	import type { Editor } from 'edytor';
 
-	let { edytor }: { edytor?: EdytorInstance } = $props();
+	let { editor }: { editor?: Editor } = $props();
 </script>
 
-<button onclick={() => edytor?.historyUndo()}>Undo</button>
-<button onclick={() => edytor?.historyRedo()}>Redo</button>
+<button type="button" onclick={() => editor?.undo()}>Undo</button>
+<button type="button" onclick={() => editor?.redo()}>Redo</button>
 ```
 
-`historyUndo()` restores the selection this view had before the step; `historyRedo()` restores the one it had after. If a collaborator deleted the place a recorded caret pointed to, the view keeps its current selection instead.
-
-Both return nothing. Each call sets [`edytor.dispatcher.last`](/docs/editor/commands#results) to `{ operation: 'undo' }` or `'redo'` with a status: `applied` when a step was replayed, `noop` when the stack was empty, and `refused` on a readonly view or a read-only document. Read it to tell a refused undo from an empty stack. These two calls are the view's only history API: the keys (<kbd>Mod</kbd>+<kbd>Z</kbd>, <kbd>Mod</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>, <kbd>Ctrl</kbd>+<kbd>Y</kbd>) and the browser's undo intents reach them, so a readonly view never rewinds the shared document. `document.history` (below) is the document's own history, the raw path, which no view's `readonly` guards.
+`editor.undo()` and `editor.redo()` return `true` when a step was replayed and `false` when the stack is empty or `editor.readonly` is `true`. Check `editor.backend.canUndo()` and `editor.backend.canRedo()` to disable buttons when the stack is empty, or call `editor.backend.stopCapturing()` to force the next edit into a new undo step.
 
 Without a view, use the document's history directly. It restores no selection:
 

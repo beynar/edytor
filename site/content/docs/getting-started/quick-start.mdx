@@ -1,6 +1,6 @@
 ---
 title: Quick start
-description: Render an editor, add a plugin, and use the document in your page.
+description: Render an editor, add plugins, and read or save the document in your page.
 icon: zap
 ---
 
@@ -10,9 +10,9 @@ Three steps, assuming you have [installed](/docs/getting-started) `edytor`.
 
 | Component | When to use it | What it includes |
 | --- | --- | --- |
-| [`<StarterEditor />`](/docs/starter) | Fastest path to a full Notion-style editor | Every bundled plugin, ready-made shadcn menus/handles, comments, and page header/properties (`npx shadcn-svelte@latest add https://edytor.dev/r/starter.json`) |
-| [`<Edytor />`](/docs/editor/edytor-component) | Lightweight local / single-user editor | Zero-Yjs local document (~205 KB min) + only the plugins you list |
-| [`<CollaborativeEdytor />`](/docs/collaboration) | Real-time sync, offline IndexedDB, presence | Yjs v14 CRDT document, sync providers, presence + your plugins |
+| [`<StarterEditor />`](/docs/starter) | Fastest path to a full Notion-style editor | Every bundled plugin, ready-made shadcn menus/handles (`<EdytorChrome />`), comments, and page header/properties (`npx shadcn-svelte@latest add https://edytor.dev/r/starter.json`) |
+| [`<Edytor />`](/docs/editor/edytor-component) | Lightweight local / single-user editor | Zero-Yjs local backend (`createLocalBackend`) + only the plugins you list |
+| [`<CollaborativeEdytor />`](/docs/collaboration) | Real-time sync, offline IndexedDB, presence | Yjs v14 CRDT backend (`createCrdtBackend`), `connectSync`, presence & remote carets + your plugins |
 
 The steps below build up from `<Edytor />`.
 
@@ -20,10 +20,10 @@ The steps below build up from `<Edytor />`.
 
 ```svelte title="src/routes/+page.svelte" check
 <script lang="ts">
-	import { Edytor, createRichTextPlugin } from 'edytor';
+	import { Edytor, richTextPlugin } from 'edytor';
 	import 'edytor/themes/notion.css';
 
-	const plugins = [createRichTextPlugin()];
+	const plugins = [richTextPlugin()];
 </script>
 
 <div class="edytor-notion">
@@ -31,55 +31,62 @@ The steps below build up from `<Edytor />`.
 </div>
 ```
 
-`createRichTextPlugin()` adds headings, lists, to-dos, quotes, callouts, toggles, marks, and links with Notion's shortcuts (<kbd>Mod</kbd>+<kbd>B</kbd>, <kbd>Mod</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>…). It renders on the server and hydrates in the browser. The theme is optional: without it the blocks still work, unstyled.
+`richTextPlugin()` adds headings, bulleted/ordered/to-do lists, quotes, callouts, toggles, dividers, marks, and links with Notion's shortcuts (<kbd>Mod</kbd>+<kbd>B</kbd>, <kbd>Mod</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>…). The theme is optional: without it the blocks still work, unstyled.
 
-`<Edytor>` stays small on purpose: it runs on a lightweight local document (no Yjs or sync code) and installs **no** plugins unless you list them.
+`<Edytor>` stays small on purpose: it runs on a lightweight local document backend (no Yjs or sync code) and installs **no** plugins unless you list them. It renders on the server and hydrates in any SvelteKit route with no `onMount` guard or `ssr = false`.
 
 ## 2. Add the features you need
 
-Every capability is a plugin imported from `edytor` and passed in `plugins`. Nesting (<kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>) is one prop:
+Every capability is a tree-shakable plugin imported from `edytor` (or `edytor/core`) and passed in `plugins`. Nesting (<kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>) is built in:
 
 ```svelte title="src/lib/Editor.svelte" check
 <script lang="ts">
-	import {
-		Edytor,
-		createRichTextPlugin,
-		createCodePlugin,
-		createTablePlugin
-	} from 'edytor';
+	import { Edytor, richTextPlugin, codePlugin, tablePlugin } from 'edytor';
 	import 'edytor/themes/notion.css';
 
-	const plugins = [createRichTextPlugin(), createCodePlugin(), createTablePlugin()];
+	const plugins = [richTextPlugin(), codePlugin(), tablePlugin()];
 </script>
 
 <div class="edytor-notion">
-	<Edytor allowNesting {plugins} />
+	<Edytor {plugins} />
 </div>
 ```
 
-[Plugins](/docs/plugins) lists every bundled plugin: images and media, columns, mentions, comments, equations, suggestions… Menus, toolbars, and handles render your own markup ([Menus and handles](/docs/customization/menus)); for ready-made Notion-style ones, install the `edytor-chrome` registry item ([Ready-made menus](/docs/customization/ready-made-menus)).
+[Plugins](/docs/plugins) lists every bundled plugin: images and media, columns, mentions, comments, equations, suggestions, find, table of contents… Menus, toolbars, and handles use headless controllers (`createToolbarController`, `createSlashMenuController`, `createBlockHandlesController`, `createBlockMenuController`); for ready-made Notion-style ones, install the `edytor-chrome` registry item ([Ready-made menus](/docs/customization/ready-made-menus)) and place `<EdytorChrome />` inside `<Edytor>`.
 
 ## 3. Read and save the document
 
-Pass initial content as `value`, and keep updates from `onChange` in `$state`:
+Pass initial content as `initial`, bind the `Editor` instance with `bind:editor`, and subscribe to changes with `editor.onChange`:
 
 ```svelte title="src/lib/EditorWithPreview.svelte" check
 <script lang="ts">
-	import { Edytor, createRichTextPlugin, type JSONDoc } from 'edytor';
+	import { Edytor, richTextPlugin, type Editor, type JsonDoc } from 'edytor';
 
-	let value = $state<JSONDoc>({
-		children: [{ type: 'heading', data: { level: 'h1' }, content: [{ text: 'Notes' }] }]
+	const initial: JsonDoc = {
+		children: [{ type: 'heading', data: { level: 1 }, runs: [{ text: 'Notes' }] }]
+	};
+	const plugins = [richTextPlugin()];
+
+	let editor = $state.raw<Editor | undefined>();
+	let doc = $state<JsonDoc>(initial);
+
+	$effect(() => {
+		const ed = editor;
+		if (!ed) return;
+		doc = ed.doc.toJSON();
+		return ed.onChange(() => {
+			doc = ed.doc.toJSON();
+		});
 	});
-	const plugins = [createRichTextPlugin()];
 </script>
 
-<Edytor {value} {plugins} onChange={(next) => (value = next)} />
+<Edytor {initial} {plugins} bind:editor />
 
-<p>{value.children?.length ?? 0} blocks</p>
-<pre>{JSON.stringify(value, null, 2)}</pre>
+<p>{doc.children.length} blocks</p>
+<pre>{JSON.stringify(doc, null, 2)}</pre>
 ```
 
-`onChange` fires after every committed change with the document as a `JSONDoc` ([Document model](/docs/concepts/document-model)). The editor reads `value` once on mount; to edit from code, use [commands](/docs/editor/commands). Need multi-tab persistence or real-time collaboration? Swap `<Edytor>` for [`<CollaborativeEdytor>`](/docs/collaboration).
+`editor.onChange` fires after every committed transaction; `editor.doc.toJSON()` returns the document as a v9 `JsonDoc` ([Document model](/docs/concepts/document-model)). The editor reads `initial` once on mount; to edit from code, use [commands](/docs/editor/commands) or `editor.transact((tx) => …)`. Need multi-tab persistence or real-time collaboration? Swap `<Edytor>` for [`<CollaborativeEdytor>`](/docs/collaboration).
 
 ## Next steps
 

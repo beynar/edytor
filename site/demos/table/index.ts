@@ -1,35 +1,64 @@
-import { tableBlock, type JSONDoc } from 'edytor';
-import { tablePlugin } from '$registry/edytor/chrome/index.js';
+import { tablePlugin, type JsonDoc } from 'edytor';
 import { basePlugins } from '../base';
 import type { PluginDemo } from '../types';
 import TableEditor from './TableEditor.svelte';
 
-const value: JSONDoc = {
+const initial: JsonDoc = {
 	children: [
 		{
 			id: 'intro',
 			type: 'paragraph',
-			content: [{ text: 'A small team, in a table. Hover it to reach the grips and the + bars.' }]
+			runs: [{ text: 'A small team, in a table. Hover it to reach the grips and the + bars.' }]
 		},
 		{
-			...tableBlock({
-				cells: [
-					['Name', 'Role', 'City'],
-					['Ada', 'Engineering', 'London'],
-					['Grace', 'Compilers', 'New York'],
-					['Linus', 'Kernels', 'Helsinki']
-				],
-				headerRow: true,
-				widths: [110, 150, 120]
-			}),
-			id: 'team'
+			id: 'team',
+			type: 'table',
+			data: { headerRow: true, columns: [110, 150, 120] },
+			children: [
+				{
+					id: 'r1',
+					type: 'tableRow',
+					children: [
+						{ id: 'c11', type: 'tableCell', runs: [{ text: 'Name' }] },
+						{ id: 'c12', type: 'tableCell', runs: [{ text: 'Role' }] },
+						{ id: 'c13', type: 'tableCell', runs: [{ text: 'City' }] }
+					]
+				},
+				{
+					id: 'r2',
+					type: 'tableRow',
+					children: [
+						{ id: 'c21', type: 'tableCell', runs: [{ text: 'Ada' }] },
+						{ id: 'c22', type: 'tableCell', runs: [{ text: 'Engineering' }] },
+						{ id: 'c23', type: 'tableCell', runs: [{ text: 'London' }] }
+					]
+				},
+				{
+					id: 'r3',
+					type: 'tableRow',
+					children: [
+						{ id: 'c31', type: 'tableCell', runs: [{ text: 'Grace' }] },
+						{ id: 'c32', type: 'tableCell', runs: [{ text: 'Compilers' }] },
+						{ id: 'c33', type: 'tableCell', runs: [{ text: 'New York' }] }
+					]
+				},
+				{
+					id: 'r4',
+					type: 'tableRow',
+					children: [
+						{ id: 'c41', type: 'tableCell', runs: [{ text: 'Linus' }] },
+						{ id: 'c42', type: 'tableCell', runs: [{ text: 'Kernels' }] },
+						{ id: 'c43', type: 'tableCell', runs: [{ text: 'Helsinki' }] }
+					]
+				}
+			]
 		},
-		{ id: 'end', type: 'paragraph', content: [{ text: '' }] }
+		{ id: 'end', type: 'paragraph', runs: [] }
 	]
 };
 
 export default {
-	value,
-	plugins: () => [tablePlugin, ...basePlugins()],
+	initial,
+	plugins: () => [tablePlugin(), ...basePlugins()],
 	custom: TableEditor
 } satisfies PluginDemo;

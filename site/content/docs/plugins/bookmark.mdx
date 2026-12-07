@@ -1,38 +1,28 @@
 ---
 title: Bookmark
-description: The bookmark plugin adds Notion's web bookmark, a card linking to a page with its title, description and images from an unfurl function you provide.
+description: The bookmark plugin adds a void web bookmark block linking to a URL with optional title and description.
 icon: bookmark
 ---
 
-`createBookmarkPlugin()` adds Notion's web bookmark: an "Add a web bookmark" panel (your `empty` snippet, `createMediaEmptyPlugin({ empty })`) until the block has a link, then a card that opens the page in a new tab, with an editable caption. The card shows the page's title, description, icon and cover image when your `unfurl` function answers them, the URL alone otherwise. It is not a default plugin: list it.
+`bookmarkPlugin()` adds the `bookmark` void block (also included in `mediaPlugin()`). It renders a safe external link card (`target="_blank"`, `rel="noopener noreferrer"`) with optional `title` and `description`.
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
-	import { Edytor, createBookmarkPlugin } from 'edytor';
-
-	// A browser cannot read most pages: ask your server for their metadata.
-	const bookmark = createBookmarkPlugin({
-		unfurl: async (url) => {
-			const response = await fetch(`/api/unfurl?url=${encodeURIComponent(url)}`);
-			return response.ok ? await response.json() : null;
-		}
-	});
+	import { Edytor, richTextPlugin, bookmarkPlugin } from 'edytor';
 </script>
 
-<Edytor plugins={[bookmark]} />
+<Edytor plugins={[richTextPlugin(), bookmarkPlugin()]} />
 ```
-
-A [slash menu](/docs/plugins/slash-menu) then lists "Web bookmark" under `Media`, and pasting an `http(s)` link on an empty line offers to make it a bookmark ([Pasting a link on an empty line](/docs/editor/clipboard#pasting-a-link-on-an-empty-line)). `createBookmarkPlugin()` is the plugin without `unfurl`.
 
 ## Try it
 
 <PluginDemo plugin="bookmark" />
 
-Paste or type a link in the empty bookmark, then press Enter: the card fills in after a short delay. The editor is local to this page: a reload resets it.
+Paste an `http(s)` link on an empty line or insert a bookmark block. The editor is local to this page: a reload resets it.
 
 ## Customize
 
-This replaces the card with the `card` option: a ticket with the host as a tab, the title large and an arrow that moves on hover. The `unfurl` function answers canned metadata here.
+Override the `bookmark` block snippet on `<Edytor blocks={{ bookmark: ... }} />` to draw your own card markup, or pair `onUrlPaste` with your server's unfurl endpoint and `insertBookmark`:
 
 <PluginDemo plugin="bookmark" variant="custom" />
 
@@ -40,167 +30,109 @@ This replaces the card with the `card` option: a ticket with the host as a tab, 
 <script lang="ts">
 	import {
 		Edytor,
-		createBookmarkPlugin,
-		type BookmarkCardPayload,
-		type BookmarkPreview,
-		type JSONDoc,
+		bookmarkPlugin,
+		insertBookmark,
+		richTextPlugin,
+		safeWebUrl,
+		type BlockRecord,
+		type Editor,
+		type JsonDoc,
 		type Plugin
 	} from 'edytor';
+	import type { Snippet } from 'svelte';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
+	let editor = $state.raw<Editor | undefined>();
 
-	// A stand-in for your server: canned metadata after a short delay.
-	const unfurl = async (url: string): Promise<BookmarkPreview> => {
-		await new Promise((resolve) => setTimeout(resolve, 400));
-		const host = new URL(url).hostname.replace(/^www\./, '');
-		return {
-			title: `A page on ${host}`,
-			description: `Canned metadata for ${host}: the title and this line come from the demo, not from the page.`
-		};
-	};
-
-	// Bookmarks drawn with the card below.
-	const bookmarks = createBookmarkPlugin({ unfurl, card });
+	type BookmarkProps = { block: BlockRecord; editor: Editor; content: Snippet; children: Snippet };
 
 	const hostOf = (url: string) => new URL(url).hostname.replace(/^www\./, '');
+
+	async function addUnfurledBookmark(url: string) {
+		if (!editor) return;
+		const safe = safeWebUrl(url);
+		if (!safe) return;
+		const host = hostOf(safe);
+		insertBookmark(editor, {
+			url: safe,
+			title: `A page on ${host}`,
+			description: `Preview metadata fetched for ${host}.`
+		});
+	}
 </script>
 
-<!-- A ticket: the host as a tab, the title large, an arrow that moves on hover. -->
-{#snippet card(page: BookmarkCardPayload)}
-	<a class="card" href={page.url} {@attach page.link}>
-		<span class="host">{hostOf(page.url)}</span>
-		<strong>{page.title ?? page.url}</strong>
-		{#if page.description}<span class="about">{page.description}</span>{/if}
-		<span class="go" aria-hidden="true">↗</span>
-	</a>
+{#snippet bookmarkCard({ block }: BookmarkProps)}
+	{@const href = safeWebUrl(block.data.url)}
+	{#if href}
+		<a class="card" {href} target="_blank" rel="noopener noreferrer" contenteditable="false">
+			<span class="host">{hostOf(href)}</span>
+			<strong>{typeof block.data.title === 'string' ? block.data.title : href}</strong>
+			{#if typeof block.data.description === 'string' && block.data.description}
+				<span class="about">{block.data.description}</span>
+			{/if}
+		</a>
+	{/if}
 {/snippet}
 
-<Edytor {value} plugins={[bookmarks, ...plugins]} aria-label="Bookmark demo" />
+<button type="button" onclick={() => void addUnfurledBookmark('https://edytor.dev')}>
+	Insert bookmark
+</button>
+
+<Edytor
+	{initial}
+	plugins={[richTextPlugin(), bookmarkPlugin(), ...plugins]}
+	blocks={{ bookmark: { role: { void: true }, snippet: bookmarkCard } }}
+	bind:editor
+	aria-label="Bookmark demo"
+/>
 
 <style>
 	.card {
-		position: relative;
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
-		padding: 14px 44px 14px 18px;
+		padding: 12px 16px;
 		border: 1px solid #e3d5b8;
-		border-left: 5px solid #d98e04;
-		border-radius: 4px 12px 12px 4px;
+		border-left: 4px solid #d98e04;
+		border-radius: 8px;
 		background: #fffaf0;
 		color: #3b2f14;
 		text-decoration: none;
 	}
 	.host {
-		font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
-		letter-spacing: 0.08em;
+		font: 600 11px/1 ui-monospace, monospace;
 		text-transform: uppercase;
 		color: #a86c00;
 	}
-	strong {
-		font-size: 16px;
-		line-height: 1.3;
-	}
 	.about {
 		font-size: 13px;
-		line-height: 1.4;
 		color: #6b5a36;
-	}
-	.go {
-		position: absolute;
-		top: 12px;
-		right: 16px;
-		font-size: 18px;
-		color: #d98e04;
-		transition: transform 0.15s;
-	}
-	.card:hover {
-		background: #fff3d6;
-	}
-	.card:hover .go {
-		transform: translate(2px, -2px);
 	}
 </style>
 ```
 
-## Options
-
-`createBookmarkPlugin(options)` takes a `BookmarkPluginOptions`:
-
-<TypeTable
-  type={{
-    unfurl: {
-      type: "(url: string) => Promise<BookmarkPreview | null | undefined>",
-      description: "Read a page's title, description, cover image and icon. Called when a link is set from the panel or the paste menu. Without it, the card shows the URL.",
-    },
-    menu: {
-      type: "Snippet<[UrlPasteController]>",
-      description: "The menu a URL pasted on an empty line opens (Link, Embed, Bookmark); the view's one menu takes the first menu its embed and bookmark plugins pass; without one, the link stays and nothing shows. Keep its ARIA with {@attach controller.popup} and {@attach controller.option(index)}. See Menus and handles.",
-    },
-    card: {
-      type: "Snippet<[BookmarkCardPayload]>",
-      description: "The card of a bookmark with a link, replacing Notion's (see [Your card](#your-card)). The first bookmark plugin listed in a view gives it.",
-    },
-  }}
-/>
-
-`BookmarkPreview` is `{ title?, description?, image?, icon? }`, every field optional. The answer is stored on the block, as one data write, when it arrives and the block still is that bookmark in a view that may write: so every collaborator, the room and a readonly viewer see it without unfurling again. A failed or empty answer stores nothing. It arrives whenever the server replies, maybe after more edits, so it is no undo step: undo takes back what the user did (the typing after it, then the conversion), never the unfurled fields alone.
-
-Your server endpoint fetches untrusted pages: restrict it to `http(s)` URLs on public hosts (no private or loopback addresses), cap the response size and time, and read only the metadata (`<title>`, `og:title`, `og:description`, `og:image`, the icon link).
-
-### Your card
-
-The card is drawn inside the block's void wrapper (`[data-edytor-bookmark]`), above the caption. `card` replaces it with your markup; it receives a `BookmarkCardPayload`: `block` (`undefined` in a suggestion's preview), `url`, the unfurled `title`, `description`, `image` and `icon` (each `undefined` until `unfurl` answers it, every URL already an `http(s)` one), and `link`, the attachment of your `a`, as a menu's row takes its own: `target="_blank"`, `rel="noopener noreferrer nofollow"` and `draggable="false"`. Render its `href={page.url}` yourself, so a server-rendered readonly view links too. A click on it opens the link, in an editable view too; a press on the block around it selects the block (see [presses on chrome](/docs/customization/blocks#presses-on-chrome)).
-
-```svelte title="Bookmarks.svelte" check
-<script lang="ts">
-	import { Edytor, createBookmarkPlugin, type BookmarkCardPayload } from 'edytor';
-
-	const bookmarks = createBookmarkPlugin({ card });
-</script>
-
-{#snippet card(page: BookmarkCardPayload)}
-	<a class="card" href={page.url} {@attach page.link}>
-		{#if page.icon}<img src={page.icon} alt="" />{/if}
-		<strong>{page.title ?? page.url}</strong>
-		{#if page.description}<span>{page.description}</span>{/if}
-	</a>
-{/snippet}
-
-<Edytor plugins={[bookmarks]} />
-```
-
 ## Security
 
-- The block stores and renders only an absolute `http:`/`https:` link with a host, read by the link sanitizer's rules (`safeWebUrl`): a `javascript:` or `data:` link a collaborator stores renders no card.
-- The card is an `a` with `target="_blank"` and `rel="noopener noreferrer nofollow"` (your `card`'s too, through `link`).
-- An unfurled `image` or `icon` is kept only when it is an `http(s)` URL; the title (300 characters) and description (1,000) are capped, and rendered as text.
+- Only absolute `http:` and `https:` URLs with a host (`safeWebUrl`) are accepted; `javascript:` and `data:` URLs render nothing.
+- Rendered bookmark links always include `target="_blank"` and `rel="noopener noreferrer"`.
 
-## The kind
+## Block shape & helpers
 
-| Kind       | Element  | Data                                                    | Preset                                                            |
-| ---------- | -------- | ------------------------------------------------------- | ----------------------------------------------------------------- |
-| `bookmark` | `figure` | `{ url: string, title?, description?, image?, icon? }` | Web bookmark (🔖, group `Media`, keywords `link`, `url`, `preview`) |
+| Field         | Type     | Meaning                                      |
+| ------------- | -------- | -------------------------------------------- |
+| `url`         | `string` | Validated via `safeWebUrl(value)`            |
+| `title`       | `string` | Optional display title (defaults to `url`)   |
+| `description` | `string` | Optional summary text                        |
 
-The block is void like the [image](/docs/plugins/image): it takes no children and is never merged, and its only text is the caption. The command id is `block.bookmark`. Its role is in `defaultSemantics`. In a readonly view the empty block is a passive placeholder, so a viewer never runs `unfurl`.
-
-## Clipboard
-
-- Copying exports `<figure data-edytor-bookmark><a href="…">title</a><figcaption>caption</figcaption></figure>`; the plain text is the link, then the caption.
-- Pasting that HTML back imports a bookmark with its link and title. Other links paste as links.
+- `insertBookmark(editor, { url, title?, description? })` — inserts a `bookmark` void block after the selection (returns `undefined` if `url` fails `safeWebUrl`).
+- `safeWebUrl(value)` — returns the validated URL string or `null`.
 
 ## Styling
 
-| Selector                              | Matches                                 |
-| ------------------------------------- | --------------------------------------- |
-| `[data-edytor-type='bookmark']`       | The `figure`                            |
-| `[data-edytor-bookmark]`              | The card's wrapper (the `a` inside it)  |
-| `[data-edytor-bookmark-title]`        | The title (the URL without one)         |
-| `[data-edytor-bookmark-description]`  | The description                         |
-| `[data-edytor-bookmark-url]`          | The icon and URL line                   |
-| `[data-edytor-bookmark-cover]`        | The cover image                         |
-
-The card's look (its border, the cover beside the text, the clamped description, the hover) is the [Notion theme](/docs/customization/styling#notion-theme)'s: without it the card is its unstyled link. The empty state uses the shared `media` selectors (see [Embed](/docs/plugins/embed#styling)).
-
-**Placement.** The package places no popup: your markup places itself by the URL paste menu's `controller.anchor` (the pasted line), a virtual element read live. With Floating UI, `computePosition(anchor, element, { strategy: 'fixed', middleware: [offset(8), flip(), shift({ padding: 8 })] })` under `autoUpdate`; with bits-ui, `customAnchor={anchor}`. See [Menus and handles](/docs/customization/menus).
+| Selector                        | Matches                     |
+| ------------------------------- | --------------------------- |
+| `[data-edytor-type='bookmark']` | Outer block wrapper         |
+| `.v9-bookmark`                  | Inner bookmark wrapper      |
+| `.v9-bookmark-link`             | Bookmark `<a>` link         |
+| `.v9-bookmark-title`            | Title span                  |
+| `.v9-bookmark-description`      | Optional description span   |

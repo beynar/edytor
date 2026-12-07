@@ -60,13 +60,20 @@ The props `<Edytor>` takes pass through, so a document comes and goes as usual, 
 
 ```svelte title="src/lib/Page.svelte" check
 <script lang="ts">
-	import type { JSONDoc } from 'edytor';
+	import type { Editor, JsonDoc } from 'edytor';
 	import {
 		StarterEditor,
 		type StarterProperty
 	} from '$lib/components/edytor/starter/index.js';
 
-	let { value, save }: { value: JSONDoc; save: (value: JSONDoc) => void } = $props();
+	let { initial, save }: { initial: JsonDoc; save: (doc: JsonDoc) => void } = $props();
+	let editor = $state.raw<Editor | undefined>();
+
+	$effect(() => {
+		const ed = editor;
+		if (!ed) return;
+		return ed.onChange(() => save(ed.doc.toJSON()));
+	});
 
 	const properties: StarterProperty[] = [
 		{
@@ -86,12 +93,12 @@ The props `<Edytor>` takes pass through, so a document comes and goes as usual, 
 	};
 </script>
 
-<StarterEditor {value} onChange={save} {properties} {upload} plugins={{ equation: false }} />
+<StarterEditor {initial} bind:editor {properties} {upload} plugins={{ equation: false }} />
 ```
 
 - `upload` stores what a user adds: an image, a file, a video or an audio block, and the cover or the icon they upload. Without it those accept links only.
 - `plugins` turns a bundled plugin off (`false`) or configures it ([Props](/docs/starter/props#plugins)).
-- The page's data rides in the document: `value.data.title`, `value.data.cover`… ([Page parts](/docs/starter/page)).
+- The page's data rides in the document: `initial.data.title`, `initial.data.cover`… ([Page parts](/docs/starter/page)).
 
 ## Edge cases
 

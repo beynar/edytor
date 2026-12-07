@@ -2804,7 +2804,7 @@ declare const setImageWidth: (editor: Editor, id: BlockId, width: number | null)
 
 ## setMark
 
-Explicitly set a mark value (or pass `null` to clear) across the selection.
+Explicitly set a mark value (or pass `null` to clear; empty `name` clears all inheritable marks) across the selection.
 
 ```ts
 declare const setMark: (editor: Editor, name: string, value: unknown) => boolean;

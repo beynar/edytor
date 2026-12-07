@@ -12,20 +12,20 @@ icon: radio-tower
 <script lang="ts">
   import { CollaborativeEdytor } from 'edytor';
 
-  let { documentId, token, userId }: { documentId: string; token: string; userId: string } = $props();
+  let { documentId, token }: { documentId: string; token: string } = $props();
 </script>
 
 <CollaborativeEdytor
-  server="wss://rooms.example.com/rooms"
+  url="wss://rooms.example.com/rooms"
   room={documentId}
-  params={{ token }}
-  actor={{ id: userId }}
+  {token}
+  user={{ name: 'Ada' }}
 />
 ```
 
-The view dials `<server>/<room>?replica=<clientID>&<params>`, here `wss://rooms.example.com/rooms/doc-42?replica=…&token=…`. `params` is read at every dial, so a refreshed token reaches the next reconnect. `replica` is the document's client id, added at every dial so the room can bind it to the user at connection time; see [Authorization](/docs/server/authorization#replicas). A `replica` in `params` overrides it.
+`<CollaborativeEdytor>` dials `<url>/<room>?replica=<clientID>&token=<token>`. Pass an async function for `token` (`token={() => getToken()}`) and `connectSync` refreshes it automatically whenever the room closes with `4401` (expired credentials). `replica` is the document's client id, added at every dial so the room can bind it to the user at connection time; see [Authorization](/docs/server/authorization#replicas).
 
-The props build a `createWebsocketSync` for you. Use the factory directly for the options below, or to share one document between several views: `createDocument({ actor })`, then `document.attachSync(createWebsocketSync(…))`, then `<Edytor {document} />` in each view.
+Use `createWebsocketSync` (or `connectSync`) directly when you need custom query `params`, a shared backend between several views (`createCrdtBackend()` → `<Edytor {backend} />`), or lower-level provider options below.
 
 ### Room ids
 
@@ -104,17 +104,16 @@ const sync = createWebsocketSync({ server: 'wss://rooms.example.com/rooms', room
 setInterval(async () => (params.token = await getToken()), 10 * 60_000);
 ```
 
-With `<CollaborativeEdytor>`, refresh when the room reports the expiry: the `params` prop reaches the next dial.
+With `<CollaborativeEdytor>`, pass an async getter as `token` and `connectSync` automatically calls it whenever the room closes with `4401`:
 
 ```svelte title="src/lib/RefreshingEditor.svelte" check
 <script lang="ts">
   import { CollaborativeEdytor } from 'edytor';
 
-  let { server, room, token: first }: { server: string; room: string; token: string } = $props();
-  let token = $state(first);
+  let { url, room }: { url: string; room: string } = $props();
 </script>
 
-<CollaborativeEdytor {server} {room} params={{ token }} onSyncExpired={async () => (token = await getToken())} />
+<CollaborativeEdytor {url} {room} token={() => getToken()} />
 ```
 
 Browsers cannot set headers on a WebSocket, so tokens travel in `params` (or in cookies your `authorize` reads).

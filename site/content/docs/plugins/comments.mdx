@@ -1,42 +1,101 @@
 ---
 title: Comments
-description: Comment threads on text, as in Notion. Select text and press Comment; the thread shows in a sidebar beside the text, with replies, Resolve and Re-open, its anchor kept by the document through edits.
+description: CRDT-safe overlapping comment marks via commentsPlugin() and a headless thread controller via createCommentsController() with pluggable persistence callbacks.
 icon: message-square
 ---
 
-`createCommentsPlugin` adds Notion's comments. Select some text and press **Comment** in the toolbar (or <kbd>Mod</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd>): a card opens beside the text, you write, <kbd>Enter</kbd> posts. The text stays highlighted while the thread is open, its card sits in a sidebar at the text's height, and anyone can reply, resolve it or open it again. The plugin ships the threads, the highlight and the sidebar's placement; each card is your `card` snippet ([The sidebar](#the-sidebar)).
+Comments in Edytor v9 split cleanly into two pieces:
+
+- **`commentsPlugin()`** — registers the `comment` inline mark (`<mark class="v9-comment" data-comment-id="…">`). Each thread writes its own CRDT-safe mark key (`comment:<threadId>`), so concurrent overlapping comments from multiple collaborators never overwrite one another.
+- **`createCommentsController(editor, options?)`** — a headless controller (0 KB Svelte) managing threads, replies, resolve/re-open, active thread selection, and persistence callbacks (`onCreate`, `onReply`, `onResolve`, `onDelete`).
+
+Pair both with `<EdytorChrome comments={ctrl} />` from the `edytor-chrome` registry item for Notion's comment sidebar, or render your own sidebar directly from `CommentsController`:
 
 ```svelte title="Page.svelte" check
 <script lang="ts">
-	import { CollaborativeEdytor, createCommentsClient, createCommentsPlugin } from 'edytor';
+	import {
+		CollaborativeEdytor,
+		commentsPlugin,
+		createCommentsController,
+		richTextPlugin,
+		type CommentAuthor,
+		type CommentsController,
+		type CommentsState,
+		type Editor
+	} from 'edytor';
 
-	let { id, token, user }: { id: string; token: string; user: { id: string; name: string } } =
-		$props();
+	let { id, token, user }: { id: string; token: string; user: CommentAuthor } = $props();
 
-	const comments = createCommentsPlugin({
-		client: createCommentsClient({
-			server: 'https://example.com/comments',
-			room: id,
-			params: { token }
-		}),
-		user
+	let editor = $state.raw<Editor | undefined>();
+	let comments = $state.raw<CommentsController | undefined>();
+	let commentsState = $state<CommentsState>({ threads: [], activeThreadId: null });
+	let draft = $state('');
+
+	$effect(() => {
+		if (!editor) return;
+		const ctrl = createCommentsController(editor, {
+			user,
+			onCreate: (thread) => {
+				void fetch(`/api/rooms/${id}/comments`, {
+					method: 'POST',
+					headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+					body: JSON.stringify(thread)
+				});
+			}
+		});
+		comments = ctrl;
+		commentsState = ctrl.state;
+		const off = ctrl.subscribe((next) => (commentsState = next));
+		return () => {
+			off();
+			ctrl.destroy();
+			comments = undefined;
+		};
 	});
+
+	function postComment() {
+		if (!comments || !draft.trim()) return;
+		if (comments.addThread(draft.trim())) draft = '';
+	}
 </script>
 
-<CollaborativeEdytor server="wss://example.com/rooms" room={id} params={{ token }} plugins={[comments]} />
-```
+<CollaborativeEdytor
+	url="wss://example.com/rooms"
+	room={id}
+	{token}
+	user={{ name: user.name, color: user.color }}
+	plugins={[richTextPlugin(), commentsPlugin()]}
+	bind:editor
+/>
 
-It is opt-in, not a [default plugin](/docs/plugins#default-plugins). It needs a **client**, where the threads live, and the current **user**. The threads are kept by the [room](/docs/server/comments) beside the document, never in it: the document holds only each thread's anchor. A [toolbar](/docs/plugins/toolbar) lists its Comment button in `controller.marks` (its `toggleMark('comment')` starts a thread); without one, <kbd>Mod</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> and `commentsController(edytor).start()` do. Without a `card`, the threads are kept and highlighted and no sidebar shows.
+<div class="composer">
+	<input bind:value={draft} placeholder="Comment on selected text…" aria-label="New comment" />
+	<button type="button" onclick={postComment}>Comment</button>
+</div>
+
+{#each commentsState.threads as thread (thread.id)}
+	<article data-resolved={thread.resolved}>
+		<blockquote>{thread.quote}</blockquote>
+		{#each thread.comments as msg (msg.id)}
+			<p><strong>{msg.author.name}:</strong> {msg.body}</p>
+		{/each}
+		<button type="button" onclick={() => comments?.resolve(thread.id, !thread.resolved)}>
+			{thread.resolved ? 'Re-open' : 'Resolve'}
+		</button>
+		<button type="button" onclick={() => comments?.removeThread(thread.id)}>Delete</button>
+	</article>
+{/each}
+```
 
 ## Try it
 
 <PluginDemo plugin="comments" />
 
-Click the highlighted sentence to open its thread, or select some text and press **Comment** in the toolbar. The comments are kept in memory on this page: a reload resets them.
+Click a highlighted sentence to focus its thread, or select text and add a comment. The comments are kept in memory on this page: a reload resets them.
 
 ## Customize
 
-`card` draws each thread and the one being written, `header` the top of the margin. Here, a card as a sticky note with the author's colour as a stripe, and a header counting the open threads.
+Pass `initialThreads` to hydrate persisted threads on load, and wire `onCreate`, `onReply`, `onResolve`, and `onDelete` to your backend (or to `createCommentsClient` for Edytor's Cloudflare Durable Object room):
 
 <PluginDemo plugin="comments" variant="custom" />
 
@@ -44,362 +103,109 @@ Click the highlighted sentence to open its thread, or select some text and press
 <script lang="ts">
 	import {
 		Edytor,
-		createCommentsPlugin,
-		createMemoryCommentsClient,
-		type CommentCardPayload,
+		commentsPlugin,
+		createCommentsController,
+		richTextPlugin,
 		type CommentsController,
-		type JSONDoc,
+		type CommentsState,
+		type Editor,
+		type JsonDoc,
 		type Plugin
 	} from 'edytor';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
+	let editor = $state.raw<Editor | undefined>();
+	let ctrl = $state.raw<CommentsController | undefined>();
+	let commentsState = $state<CommentsState>({ threads: [], activeThreadId: null });
+	let replyText = $state('');
 
-	const people: Record<string, { name: string; color: string }> = {
-		ada: { name: 'Ada Lovelace', color: '#9065b0' },
-		bob: { name: 'Bob Martin', color: '#337ea9' }
-	};
-
-	// Threads kept in memory: Bob asks, Ada answers.
-	const client = createMemoryCommentsClient({ user: 'ada' });
-	void client
-		.as('bob')
-		.send({
-			op: 'add',
-			thread: 't1',
-			body: 'Is this the right wording?',
-			quote: 'sentence already has one',
-			block: 'intro'
-		})
-		.then(() => client.send({ op: 'reply', thread: 't1', body: 'Yes, ship it.' }));
-
-	// Comment threads drawn with the two snippets below.
-	const comments = createCommentsPlugin({
-		client,
-		user: { id: 'ada', ...people.ada },
-		users: (id) => people[id],
-		card,
-		header
+	$effect(() => {
+		if (!editor) return;
+		const c = createCommentsController(editor, {
+			user: { id: 'ada', name: 'Ada Lovelace', color: '#9065b0' }
+		});
+		ctrl = c;
+		commentsState = c.state;
+		const off = c.subscribe((next) => (commentsState = next));
+		return () => {
+			off();
+			c.destroy();
+			ctrl = undefined;
+		};
 	});
 
-	// The composer's text.
-	let body = $state('');
-
-	// Post the composer's text: a new thread for the draft, else a reply.
-	const post = async (payload: CommentCardPayload) => {
-		const { thread, comments } = payload;
-		if (await (thread ? comments.reply(thread.id, body) : comments.submit(body))) body = '';
-	};
-
-	const keydown = (event: KeyboardEvent, payload: CommentCardPayload) => {
-		if (event.isComposing) return;
-		if (event.key === 'Escape' && !payload.thread) {
-			event.preventDefault();
-			payload.comments.cancel();
-		} else if (event.key === 'Enter' && !event.shiftKey) {
-			event.preventDefault();
-			void post(payload);
-		}
-	};
+	function sendReply(threadId: string) {
+		if (!ctrl || !replyText.trim()) return;
+		if (ctrl.reply(threadId, replyText.trim())) replyText = '';
+	}
 </script>
 
-<!-- A sticky note: the author's colour as a stripe, the quote in italics. -->
-{#snippet card(payload: CommentCardPayload)}
-	{@const { thread, comments } = payload}
-	<div class="note" data-resolved={!!thread?.resolved}>
-		{#if thread}
-			{#if thread.quote}<p class="quote">“{thread.quote}”</p>{/if}
-			{#each thread.comments as comment (comment.id)}
-				{@const author = comments.userOf(comment.author)}
-				<div class="comment" style:--who={author.color ?? '#999'}>
-					<strong>{author.name ?? comment.author}</strong>
-					<span>{comment.body}</span>
-					{#if comments.mayDelete(thread, comment)}
-						<button
-							class="quiet"
-							aria-label="Delete comment"
-							onclick={() =>
-								comments.remove(
-									thread.id,
-									comment.id === thread.comments[0]?.id ? undefined : comment.id
-								)}>×</button
-						>
-					{/if}
-				</div>
-			{/each}
-			{#if comments.canComment}
-				<div class="row">
-					{#if thread.resolved}
-						<button class="pill" onclick={() => comments.reopen(thread.id)}>Re-open</button>
-					{:else}
-						<button class="pill" onclick={() => comments.resolve(thread.id)}>Resolve</button>
-					{/if}
-				</div>
-			{/if}
-		{:else if comments.draft?.quote}
-			<p class="quote">“{comments.draft.quote}”</p>
-		{/if}
-		{#if comments.canComment && !thread?.resolved && (!thread || payload.active)}
-			<textarea
-				rows="1"
-				placeholder={thread ? 'Reply…' : 'Write a comment…'}
-				aria-label={thread ? 'Reply' : 'New comment'}
-				bind:value={body}
-				onkeydown={(event) => keydown(event, payload)}
-				{@attach (node) => {
-					if (!thread) node.focus({ preventScroll: true });
-				}}
-			></textarea>
-			{#if !thread}
-				<div class="row">
-					<button class="pill" onclick={comments.cancel}>Cancel</button>
-					<button class="pill go" disabled={!body.trim()} onclick={() => post(payload)}>Post</button>
-				</div>
-			{/if}
-		{/if}
-	</div>
-{/snippet}
+<Edytor {initial} plugins={[richTextPlugin(), commentsPlugin(), ...plugins]} bind:editor aria-label="Comments demo" />
 
-<!-- The top of the margin: a count of the open threads and the resolved toggle. -->
-{#snippet header(comments: CommentsController)}
-	<div class="top">
-		<span>{comments.open.length} open</span>
-		{#if comments.resolved.length > 0}
-			<button class="pill" onclick={() => (comments.showResolved = !comments.showResolved)}>
-				{comments.showResolved ? 'Hide' : 'Show'} {comments.resolved.length} resolved
+<aside aria-label="Comments">
+	{#each commentsState.threads as thread (thread.id)}
+		<div class="card" data-active={commentsState.activeThreadId === thread.id}>
+			<button type="button" onclick={() => ctrl?.selectThread(thread.id)}>
+				“{thread.quote}” ({thread.comments.length})
 			</button>
-		{/if}
-	</div>
-{/snippet}
-
-<Edytor {value} plugins={[comments, ...plugins]} aria-label="Comments demo" />
-
-<style>
-	.note {
-		padding: 10px 12px;
-		border-radius: 4px 4px 12px 4px;
-		background: #fff7d1;
-		color: #4a4020;
-		box-shadow: 0 4px 12px rgb(120 90 0 / 0.18);
-		font: 13px/1.45 ui-sans-serif, system-ui, sans-serif;
-		transform: rotate(-0.6deg);
-	}
-	.note[data-resolved='true'] {
-		opacity: 0.7;
-	}
-	.quote {
-		margin: 0 0 6px;
-		font-style: italic;
-		color: #8a7a30;
-	}
-	.comment {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 2px 6px;
-		padding: 2px 0 2px 8px;
-		border-left: 3px solid var(--who);
-		margin-bottom: 6px;
-	}
-	.comment span {
-		flex: 1 1 8em;
-		min-width: 0;
-		overflow-wrap: anywhere;
-	}
-	.row {
-		display: flex;
-		justify-content: flex-end;
-		gap: 6px;
-		margin-top: 6px;
-	}
-	button {
-		font: inherit;
-		cursor: pointer;
-	}
-	.quiet {
-		border: 0;
-		background: transparent;
-		color: #8a7a30;
-	}
-	.pill {
-		padding: 1px 10px;
-		border: 1px solid #d8c76a;
-		border-radius: 999px;
-		background: #fffbe6;
-		color: inherit;
-		font-size: 12px;
-	}
-	.pill.go {
-		background: #4a4020;
-		border-color: #4a4020;
-		color: #fff7d1;
-	}
-	.pill:disabled {
-		opacity: 0.4;
-		cursor: default;
-	}
-	textarea {
-		box-sizing: border-box;
-		width: 100%;
-		margin-top: 4px;
-		padding: 4px 8px;
-		border: 1px solid #d8c76a;
-		border-radius: 6px;
-		background: #fffdf2;
-		color: inherit;
-		font: inherit;
-		resize: vertical;
-		outline: none;
-	}
-	.top {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 8px;
-		font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
-		letter-spacing: 0.05em;
-		text-transform: uppercase;
-		color: #8a7a30;
-	}
-</style>
+			{#each thread.comments as msg (msg.id)}
+				<p><strong>{msg.author.name}</strong>: {msg.body}</p>
+			{/each}
+			{#if commentsState.activeThreadId === thread.id}
+				<input bind:value={replyText} placeholder="Reply…" aria-label="Reply" />
+				<button type="button" onclick={() => sendReply(thread.id)}>Reply</button>
+			{/if}
+		</div>
+	{/each}
+</aside>
 ```
 
-## Writing a thread
+## Options (`CommentsControllerOptions`)
 
-- **On selected text.** The Comment button (or <kbd>Mod</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd>) opens a card for the selection, its text highlighted and quoted on the card, and focuses its field. A selection across blocks comments every line it covers. At a caret, the shortcut comments the caret's whole line.
-- **Posting.** <kbd>Enter</kbd> or **Comment** posts it; <kbd>Shift</kbd> + <kbd>Enter</kbd> is a new line; <kbd>Escape</kbd> or **Cancel** gives it up. Once the server keeps the thread, its anchor is written over the text: one command, `addComment`, and one undo step (an undo takes the highlight away; the thread stays on the server with no anchor). Until then, edits move the text it will anchor.
-- **Replies.** The active thread's card has a **Reply…** field: <kbd>Enter</kbd> posts.
-- **Resolve and Re-open.** ✓ resolves a thread: its highlight and its card go. When threads are resolved, a **Resolved (n)** button above the sidebar shows them, each with **Re-open**.
-- **Delete.** × deletes your own comment. On a thread's first comment, it deletes the thread: its replies, and its anchor, which the server removes from the document for everyone.
-- **The active thread.** The caret inside a thread's text makes it the active one: its highlight is stronger and its card sits at its text's height, the others above and below it. A click on a card does the same and scrolls its text into view.
+<TypeTable
+  type={{
+    user: { type: "CommentAuthor", description: "Default author ({ id, name, color? }) used when addThread() or reply() omits an explicit author." },
+    initialThreads: { type: "readonly CommentThread[]", description: "Pre-existing threads loaded from your server or database." },
+    onCreate: { type: "(thread: CommentThread) => void", description: "Called after addThread() applies the comment mark and creates a thread." },
+    onReply: { type: "(thread: CommentThread, message: CommentMessage) => void", description: "Called after reply() appends a message." },
+    onResolve: { type: "(thread: CommentThread, resolved: boolean) => void", description: "Called after resolve() toggles a thread's resolved state." },
+    onDelete: { type: "(threadId: string, thread: CommentThread) => void", description: "Called after removeThread() clears the mark and deletes the thread." },
+  }}
+/>
 
-Comments come from everyone in the document live: the client hears each change the room sends, and a reconnect catches up on what it missed. A read-only view (or a read-only identity) shows the threads, without fields or buttons.
+## Controller API (`CommentsController`)
 
-## The sidebar
+<TypeTable
+  type={{
+    activeThreadId: { type: "string | null", description: "Currently focused thread ID." },
+    state: { type: "CommentsState", description: "Snapshot of { threads, activeThreadId }." },
+    addThread: { type: "(body: string, opts?: { id?: string; author?: CommentAuthor; selection?: Selection }) => CommentThread | null", description: "Format the non-collapsed range with comment:<id> and create a new thread." },
+    reply: { type: "(threadId: string, body: string, author?: CommentAuthor) => CommentMessage | null", description: "Append a reply message to an existing thread." },
+    resolve: { type: "(threadId: string, resolved?: boolean) => boolean", description: "Mark a thread resolved (default true) or re-open it (false)." },
+    removeThread: { type: "(threadId: string) => boolean", description: "Clear the thread's comment mark across all blocks and remove the thread." },
+    selectThread: { type: "(threadId: string | null) => void", description: "Set or clear the active thread ID." },
+    threads: { type: "() => readonly CommentThread[]", description: "List all threads." },
+    getThread: { type: "(threadId: string) => CommentThread | undefined", description: "Look up a thread by ID." },
+    subscribe: { type: "(fn: (state: CommentsState) => void) => () => void", description: "Subscribe to state updates." },
+    destroy: { type: "() => void", description: "Clear all subscribers." },
+  }}
+/>
 
-The sidebar is the plugin's placement of your cards: `card` draws each one, a thread's or the one being written (`thread: null`), and `header` the top of the margin (Notion's **Resolved (n)**). The writing, posting, replying and resolving described above are what the demo's card does with the controller (`submit`, `reply`, `resolve`, `reopen`, `remove`, `cancel`); its markup is `CommentCard.svelte` in the repository's [`registry/edytor/chrome`](https://github.com/beynar/edytor/tree/master/registry/edytor/chrome) (the `edytor-chrome` registry item, in your app after `shadcn-svelte add`).
+## Reading comment IDs (`parseCommentIds`)
 
-The width rule is one measure of the editor's host (the element `<Edytor>` renders) against the viewport: when the host's right edge leaves at least 328 px before the viewport's right edge (a 32 px gap, the 288 px card, 8 px to spare), every open thread's card shows in that margin, Notion's, each at its text's height, without overlapping and without a click. With less room, only the active thread's card shows, under its text: click a highlight, or start a comment, to open one. The host's padding counts as part of it, the page's own gutter beside it does not: in a layout with a sidebar of its own, or a page column wider than its text, narrow the column (the starter's `--edytor-starter-max-width` and `--edytor-starter-gutter`) or widen the window until the host ends 328 px before the viewport's edge.
+To inspect which comment threads overlap a text run or a DOM `<mark data-comment-id="…">` attribute, use `parseCommentIds(value)`:
 
-Open threads whose text was deleted have no place in the margin; they stay in `commentsController(edytor).threads` with no runs.
+```ts title="parseComments.ts" check
+import { parseCommentIds, type Marks } from 'edytor';
 
-The sidebar lives in the editor's [overlay](/docs/customization/styling#the-overlay), beside the host, never inside it. The highlight is a stylesheet in the page's `head` (`style[data-edytor-comments-style]`) for each open thread's mark element (`[data-edytor-mark="comment:<id>"]`): nothing is written on the editor's own elements. The text of a thread being written is highlighted in the overlay.
-
-| Attribute | Element |
-| --- | --- |
-| `data-edytor-comments` | The sidebar (`data-mode`: `margin` or `popover`; `role="complementary"`) |
-| `data-edytor-comment-card` | Where a card renders (its thread's id; the new thread's is `:draft`), with `data-active`, `data-resolved`; a click on it outside a button or a field makes its thread the active one |
-| `data-edytor-comment-new` | The card of the thread being written |
-| `data-edytor-comments-header` | Where `header` renders, at the margin's top |
-
-| Variable | Default |
-| --- | --- |
-| `--edytor-comment-highlight` | The open threads' text: `rgb(255 212 0 / 0.14)` |
-| `--edytor-comment-underline` | Its underline: `rgb(255 212 0 / 0.8)` |
-| `--edytor-comment-active` | The active thread's text: `rgb(255 212 0 / 0.42)` |
-
-`card` receives a `CommentCardPayload`, `{ thread, comments, active }`, the controller included for its actions; `header` receives the controller. An example is on [Menus and handles](/docs/customization/menus#comment-cards).
-
-## Anchors
-
-A thread's anchor is a mark over its text, `comment:<thread id>`: a key of its own per thread, so overlapping threads never clip each other, reading the plugin's `comment` [mark record](/docs/customization/marks#how-concurrent-marks-merge). The core renders it as `<span data-edytor-mark="comment:<id>" data-edytor-comment>`.
-
-- **Edits.** A split moves the marked text into the new block, a merge back: the thread keeps its text through both (its anchor is then several runs). Text typed inside the marked text joins the thread; text typed right after it does not, here and from a collaborator at the same time (the mark's `edge` is `exclusive`).
-- **Copy and paste.** A copy or cut carries the text without its comments (the record's `copy: false`), as in Notion: a pasted copy is not commented. Other marks are kept.
-- **Deleted text.** A thread whose text is deleted keeps its comments and has no anchor; an undo brings both back together.
-- **Removed threads.** The anchor of a removed thread is the store's to remove: the room removes it as its own edit, so a thread deleted in one tab leaves no highlight in any.
-
-`commentAnchors(document)` (from `edytor` and `edytor/cloudflare`; a room's `facade` too) reads every thread's runs from a document: `Map<thread id, { block, offset, length }[]>`.
-
-## Notifications
-
-`onComment(change, { own })` hears each change once: a thread added, a reply, a resolve or a reopen, a comment deleted, a thread removed, `own` when the current user made it (in this view or another of theirs). Use it for a toast or an unread count; for emails and push notifications, use the [room's `onComment`](/docs/server/comments#notifications), which runs once per change whoever is online.
-
-```ts title="notify.ts" check
-import { createCommentsClient, createCommentsPlugin } from 'edytor';
-
-export const comments = (room: string, user: string, toast: (text: string) => void) =>
-	createCommentsPlugin({
-		client: createCommentsClient({ server: 'https://example.com/comments', room }),
-		user,
-		onComment: (change, { own }) => {
-			if (!own && change.type === 'replied') toast(`${change.user} replied: ${change.comment?.body}`);
-		}
-	});
+export function threadIdsAtMarks(marks: Marks): string[] {
+	return parseCommentIds(marks);
+}
 ```
 
-## The client
+## Styling
 
-The plugin reads and writes threads through a `CommentsClient`:
-
-| Member | Description |
-| --- | --- |
-| `list()` | Every thread, with the document's last sequence number: `{ seq, threads }` |
-| `send(request)` | One request (`add`, `reply`, `resolve`, `reopen`, `delete`) as the client's user: `{ status: 'applied', change }` or `{ status: 'noop', thread }`; a refusal throws |
-| `subscribe(listener)` | Optional: hear every change (`{ type: 'change', change }`), and every thread at each (re)connect (`{ type: 'snapshot', seq, threads }`); answers the unsubscribe |
-| `attach(document)` | Optional: the plugin gives a client whose store has no document of its own the view's document, to remove a removed thread's anchor |
-
-`createCommentsClient({ server, room, params, fetch, socket })` is the default one: `GET` and `POST <server>/<room>` (the requests [`routeDocumentComments`](/docs/server/comments#over-http) answers), `params` (an object, or a function read at each request) as query parameters, and a refusal thrown as a `CommentRequestError` with its HTTP `status`. Its `subscribe` hears the room on the socket the page's websocket sync already holds for the same room (the `server` of `<Edytor>`, whatever its route: `/rooms` beside `/comments` needs nothing more); `socket` names one sync's `server` when the page holds several for that room. While a listener is subscribed, that socket asks the room for the changes, and again at each reconnect. Without a websocket sync, the client lists the threads when the editor mounts and hears no change.
-
-Every request and change carries whole threads:
-
-```ts
-type CommentThread = {
-	id: string;
-	block: string | null; // where it started
-	quote: string; // the text it was made on, as it read then
-	createdBy: string;
-	createdAt: number;
-	resolved: { by: string; at: number } | null;
-	comments: { id: string; author: string; body: string; createdAt: number }[]; // the first starts it
-	rev: number; // the sequence number of its last change
-};
-```
-
-The client merges what it hears by `rev`, so an answer and a change arriving in either order show the newest state.
-
-### A client without a room
-
-`createMemoryCommentsClient({ user })` keeps threads in memory under the room's rules: for tests, demos and a document with no server. `client.as('bob')` is a client of the same threads as another user, whose changes the first hears, as over a network. It removes a removed thread's anchor from the editor the plugin attached.
-
-```svelte title="Demo.svelte" check
-<script lang="ts">
-	import { Edytor, createCommentsPlugin, createMemoryCommentsClient } from 'edytor';
-
-	const comments = createCommentsPlugin({
-		client: createMemoryCommentsClient({ user: 'ada' }),
-		user: { id: 'ada', name: 'Ada Lovelace' }
-	});
-</script>
-
-<Edytor plugins={[comments]} />
-```
-
-## Users
-
-`user` is the current user's id, the identity your server verifies (it decides who may delete a comment), or `{ id, name, avatar, color }`. `users(id)` answers another user's `{ name, avatar, color }`; without one, a comment shows its author's id. Without an avatar, a comment shows its author's initial on a color picked from their id.
-
-## From code
-
-`commentsController(edytor)` returns the plugin's controller, or `undefined` when it is not listed:
-
-| Member | Description |
-| --- | --- |
-| `threads` | Every thread with its anchor's `runs`, in the order of their text (reactive) |
-| `open`, `resolved` | The open threads with an anchor, and the resolved ones (reactive) |
-| `active` | The active thread's id, or `null` (reactive) |
-| `draft` | The thread being written: `{ id, quote, block, spans }`, or `null` (reactive) |
-| `showResolved` | The sidebar also shows the resolved threads |
-| `error` | The last failed request's message, until one succeeds |
-| `canComment` | The view may write: not readonly, the document writable |
-| `start()` | Start a thread on the selection (at a caret, its line); answers whether a draft opened |
-| `submit(body)`, `cancel()` | Post the draft, or give it up |
-| `reply(thread, body)`, `resolve(thread)`, `reopen(thread)`, `remove(thread, comment?)` | A thread's actions; each answers whether it was done |
-| `focus(thread)` | Make a thread the active one and scroll its text into view |
-
-`onBeforeOperation` sees the anchor's command, `addComment`, with the payload `{ thread, runs }`, then a `formatRange` step per run; a hook can refuse it. See [Operations](/docs/plugins/operations).
-
-## Localization
-
-The toolbar's Comment button and the sidebar's and a card's accessible names are the view's `comments` [labels](/docs/customization/localization); your `card` and `header` write their own words (the fields, the buttons, who resolved a thread, when a comment was written). A user without a `name` is named by their id: your card says "You" for `comments.user` if you like.
-
-**Placement.** The package places no popup: your markup places itself by `comments.anchor` (the text of the thread being written, else the active one), for a card you place yourself, a virtual element read live. With Floating UI, `computePosition(anchor, element, { strategy: 'fixed', middleware: [offset(8), flip(), shift({ padding: 8 })] })` under `autoUpdate`; with bits-ui, `customAnchor={anchor}`. See [Menus and handles](/docs/customization/menus).
+| Selector                     | Matches                                                                 |
+| ---------------------------- | ----------------------------------------------------------------------- |
+| `.v9-comment`                | `<mark class="v9-comment" data-comment-id="id1,id2">` highlight spans   |
+| `[data-comment-id]`          | Any text run anchored to one or more comment threads                    |

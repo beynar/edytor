@@ -4,21 +4,23 @@ description: Use Edytor in SvelteKit, with server rendering, readonly pages, edi
 icon: server
 ---
 
-Edytor works in SvelteKit with no extra configuration: SvelteKit's Vite plugin compiles the `.svelte` files the package ships. This page covers what the component renders during server-side rendering (SSR).
+Edytor works in SvelteKit with no extra configuration: SvelteKit's Vite plugin compiles the `.svelte` files the package ships. This page covers how `<Edytor>` and `<CollaborativeEdytor>` behave in SvelteKit routes and on the server.
 
-**`<Edytor>` and `<CollaborativeEdytor>` render on the server in every case, with no guard in your page.** An editor with a `value` server-renders it. A `<CollaborativeEdytor>` connected to a room (`room`, with or without `server`) server-renders the `snapshot` you pass it, or nothing; it opens IndexedDB and its socket only in the browser, then shows the room's live content in place of the snapshot. To have the document in the first HTML, load its snapshot in your server `load`:
+**`<Edytor>` and `<CollaborativeEdytor>` render on the server in every case, with no guard in your page.** The imperative DOM view (`createView`) mounts inside a Svelte action in the browser, and `<CollaborativeEdytor>` opens IndexedDB and its WebSocket only in the browser. To seed an empty room from your server `load` (or read a stored snapshot on the server), load it in `+page.server.ts`:
 
 ```ts title="src/routes/rooms/[id]/+page.server.ts" check
 import { documentSnapshot } from 'edytor';
+import { migrateV8Json } from 'edytor/migrate';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ params, fetch }) => {
-	const snapshot = await documentSnapshot({
+	const raw = await documentSnapshot({
 		server: 'wss://rooms.example.com/rooms',
 		room: params.id,
 		fetch
 	});
-	return { room: params.id, snapshot: snapshot ?? undefined };
+	const initial = raw ? migrateV8Json(raw).doc : undefined;
+	return { room: params.id, initial };
 };
 ```
 
@@ -29,59 +31,55 @@ export const load: PageServerLoad = async ({ params, fetch }) => {
 	let { data } = $props();
 </script>
 
-<CollaborativeEdytor server="wss://rooms.example.com/rooms" room={data.room} snapshot={data.snapshot} />
+<CollaborativeEdytor
+	url="wss://rooms.example.com/rooms"
+	room={data.room}
+	initial={data.initial}
+/>
 ```
 
-The snapshot is read-only until the room answers, then the live editor replaces it. Without a snapshot the server HTML holds the editor's place and the content appears once the browser has it (from IndexedDB on a return visit). See [first paint from a snapshot](/docs/collaboration/persistence#first-paint-from-a-snapshot).
+`documentSnapshot` returns the room's stored `JSONDoc` (or `null` if the room is empty); `migrateV8Json(raw).doc` converts it into a v9 `JsonDoc` for `initial`. When the browser mounts, `<CollaborativeEdytor>` syncs IndexedDB and dials `url`, seeding `initial` only if the room has no blocks yet.
 
-## What renders on the server
+## What runs on the server vs. browser
 
-`<Edytor>` renders its block tree only once its document has content. During SSR that depends on the props:
+- **Server (SSR):** `<Edytor>` renders its host container element (`<div class={className} aria-label={ariaLabel}>`) and creates the headless `Editor` state so child components using `useEdytor()` can initialize cleanly. It opens no timers, IndexedDB databases, or WebSockets on the server.
+- **Browser (mount):** `createView(editor, host)` attaches to the host `<div>`, renders the block DOM (`data-edytor`, `data-edytor-block`, `data-edytor-type`, `data-edytor-content`), registers keyboard/input/pointer handlers, and starts `<CollaborativeEdytor>` sync and remote carets.
 
-| Props | Server output |
-| --- | --- |
-| `readonly` with a `value` | The full document: every block element, its text and marks, with `contenteditable="false"` and `aria-readonly="true"`. |
-| `room` or `sync` | Its `snapshot`, read-only, or nothing. The provider attaches only in the browser, and the document stays pending until it answers. |
-| `document` that is not ready yet | Nothing, for the same reason. |
-| `value` only (editable), or no props | The block tree, with `contenteditable="true"`. It hydrates in the browser and edits from there. |
-
-A view releases the document it created when the server render ends, so a server-rendered editor keeps no document or presence timer alive after the request.
-
-Some things never run on the server: event listeners, the selection, block handles, menus and the overlay layer, remote carets and plugins' `onEdytorAttached` / `onBlockAttached` hooks. They start when the component mounts in the browser. The server HTML therefore has no handles. It does carry the root, block and mark attributes (`data-edytor`, `data-edytor-type`, `data-edytor-id`, `data-edytor-mark`), so styles that target them apply before hydration; `data-edytor-text` on text segments is added on mount.
+For server-rendered static HTML of a document (for SEO, email, or feeds), render it with `toHTML` from [`edytor/export`](/docs/getting-started/entry-points#edytorexport) in your `+page.server.ts`.
 
 ## Readonly pages
 
-To show a document nobody edits on the page, render a readonly editor. Load the JSON on the server and pass it as `value`:
+To show a document nobody edits on the page, render `<Edytor readonly initial={data.initial} />`:
 
 ```ts title="src/routes/notes/[id]/+page.server.ts" check
-import type { JSONDoc } from 'edytor';
+import type { JsonDoc } from 'edytor';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ params }) => {
-	const value: JSONDoc = await loadNote(params.id); // your storage
-	return { value };
+	const initial: JsonDoc = await loadNote(params.id); // your storage
+	return { initial };
 };
 ```
 
 ```svelte title="src/routes/notes/[id]/+page.svelte" check
 <script lang="ts">
-	import { Edytor, createCodePlugin } from 'edytor';
+	import { Edytor, codePlugin, richTextPlugin } from 'edytor';
 
 	let { data } = $props();
 </script>
 
-<Edytor readonly value={data.value} plugins={[createCodePlugin()]} />
+<Edytor readonly initial={data.initial} plugins={[richTextPlugin(), codePlugin()]} />
 ```
 
-Pass the same plugins you use to edit. A block type no plugin defines renders as a plain block (its text and children) and logs a warning in development.
+Pass the same plugins you use to edit. A block type no plugin defines renders as a plain block (its text and children).
 
-A readonly view given `room` and `server` (or `sync`) is a live viewer instead: it loads the room's content in the browser and shows every later edit. Its server render waits for the room as an editable view's does, so pass the content you loaded as `snapshot` to paint it at once (see [Readonly mode](/docs/editor/readonly#a-live-viewer)).
+A readonly `<CollaborativeEdytor readonly url="…" room={data.room} />` is a live viewer: it connects to the room in the browser and updates in real time without allowing local edits.
 
 See [Readonly mode](/docs/editor/readonly) for what still works in the browser.
 
 ## Working with documents on the server
 
-Load and change documents on the server without the component through [`edytor/crdt/edytor`](/docs/getting-started/entry-points). It has no Svelte in its import graph, so it runs in `+page.server.ts`, `+server.ts` and hooks:
+Load and change CRDT documents on the server without Svelte through [`edytor/crdt/edytor`](/docs/getting-started/entry-points) (or create a framework-agnostic v9 editor with `createEditor` from `edytor/core` and `createCrdtBackend` from `edytor/collab`):
 
 ```ts title="src/routes/api/notes/[id]/+server.ts" check
 import { json } from '@sveltejs/kit';
@@ -97,4 +95,4 @@ export const GET: RequestHandler = async ({ params }) => {
 };
 ```
 
-`document.encode()` gives the bytes to store; `loadDocument(bytes)` restores them. The document API is described in [the document reference](/docs/reference/document-api).
+`document.encode()` gives the bytes to store; `loadDocument(bytes)` restores them. The headless CRDT document API is described in [the document reference](/docs/reference/document-api).

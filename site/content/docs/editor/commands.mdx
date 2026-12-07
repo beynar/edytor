@@ -1,140 +1,117 @@
 ---
 title: Editing programmatically
-description: Change the document from code with the one set of document operations, through the view (dispatched) or the bare document (raw), read their results, group writes with transact, and move blocks.
+description: Edit an Edytor v9 document from code using tree-shakable text and block commands, editor.transact(tx), and headless EdytorDocument operations.
 icon: terminal
 ---
 
-Every write is one of the document's operations (`insertBlocks`, `splitBlock`, `insertText`, `patchData`, `moveBlocks`…), with one set of names and arguments and two entry points: through the view, `edytor.insertText(…)`, it behaves like a user edit; on the bare document, `edytor.document.insertText(…)`, it writes directly. Handles (`Block`, `Text`, `InlineBlock`) only read: you pass their ids. This page shows both entry points, how to read their results, and how to move blocks.
+In Edytor v9, programmatic editing uses tree-shakable command functions (`insertText`, `toggleMark`, `setBlockType`, `setBlockData`, `insertBlocks`, `moveBlocks`, `nestBlock`, `unnestBlock`, `deleteBlocks`, …) or atomic `editor.transact((tx) => …)` transactions. Every command obeys `editor.readonly`, triggers `onBeforeCommit` / `onChange`, updates the selection, and records an undo step.
 
-## Through the view or on the document
-
-| | `edytor.<operation>(…)` | `edytor.document.<operation>(…)` |
-| --- | --- | --- |
-| Names and arguments | The document's operations | The same |
-| Plugin hooks (`onBeforeOperation`, `onAfterOperation`) | Yes: plugins can refuse, replace or rewrite them | No |
-| Normalization (`normalizeContent`, `normalizeChildren`) | Yes | No |
-| Undo | One step, by the view's [policy](/docs/editor/history) | Captured as a headless edit |
-| The caret it decides (a range deletion, a placed paste) | Selected | None |
-| Refused in a readonly view | Yes | No |
-| Result | An `OpResult`; `edytor.dispatcher.last` records the command | An `OpResult` |
-| Needs a view | Yes | No, works headlessly |
-
-Write through the view for anything a user could have done, so your plugins see it. Write on the document for imports, migrations, server-side edits and code that must bypass plugins.
-
-Operations address blocks by id and use block offsets, where an inline atom counts as one character: offset `o` of a text segment is `text.segStart + o`.
+## Block commands
 
 ```ts title="block-commands.ts" check
+import {
+	deleteBlocks,
+	duplicateBlock,
+	insertBlocks,
+	nestBlock,
+	setBlockData,
+	setBlockType,
+	splitBlock,
+	unnestBlock
+} from 'edytor';
+
 const id = 'intro';
-const block = edytor.idToBlock.get(id)!;
+const pos = editor.doc.positionOf(id);
 
-// Insert blocks around it, at a destination: its parent (null: the root) and an index.
-const at = { parent: null, index: block.index + 1 };
-const inserted = edytor.insertBlocks(at, [{ type: 'paragraph', content: [{ text: 'After' }] }]);
-const next = edytor.idToBlock.get(inserted.ids[0]!); // the new block's handle
+if (pos) {
+	// Insert a block right after `id`
+	insertBlocks(editor, pos.parent, pos.index + 1, [
+		{ type: 'paragraph', runs: [{ text: 'After' }] }
+	]);
+}
 
-// Change its kind, data, content or children in one step.
-edytor.setBlock(id, { type: 'quote' }); // in place: a list's item set to a paragraph still shows as an item
-// (`convertToKind` takes it out of the list, as Turn into does)
-edytor.patchData(id, [{ path: ['icon'], value: '✦' }]); // one property; `block.data.icon = '✦'` is the same (see concepts/properties)
-edytor.patchData(id, [{ path: [], value: { icon: '✦' } }]); // replace the whole `data`
+// Retype and update block properties
+setBlockType(editor, id, 'callout');
+setBlockData(editor, id, { icon: '✦' });
 
-// Structure.
-edytor.nestBlock(id, block.previousBlock!.id); // last child of the previous sibling
-edytor.unNestBlock(id); // after its parent; the siblings after it become its children
-// (a list's item leaves the list instead, see concepts/blocks#containers)
-edytor.mergeBackward(id); // join into the previous block (a list's first item leaves the list instead)
-edytor.insertBlocks({ parent: id, index: 0 }, [{ type: 'paragraph' }]);
-edytor.deleteBlock(id); // children take its place
-edytor.deleteBlock(id, { keepChildren: false }); // the whole subtree
-
-// Split at a block offset into a new block (its id is yours), of the kind you name.
-edytor.splitBlock(id, 3, 'intro-tail', { type: 'paragraph' });
-void next;
+// Nest, outdent, duplicate, split, delete
+nestBlock(editor, id);
+unnestBlock(editor, id);
+duplicateBlock(editor, id);
+splitBlock(editor);
+deleteBlocks(editor, [id]);
 ```
+
+## Text & mark commands
 
 ```ts title="text-commands.ts" check
-const id = 'intro';
-edytor.insertText(id, 0, 'Hello'); // takes the marks the caret would give it
-edytor.insertText(id, 5, 'link', { link: { href: 'https://example.com' } });
-edytor.deleteText(id, 4, 1);
-edytor.formatRange(id, 0, 5, { bold: true, italic: null }); // null removes a mark
-edytor.clearMarks(id, 0, 5);
-edytor.insertInline(id, 2, { type: 'mention', data: { name: 'Ada' } });
+import {
+	deleteBackward,
+	deleteForward,
+	insertAtom,
+	insertText,
+	setMark,
+	toggleMark
+} from 'edytor';
+
+insertText(editor, 'Hello');
+toggleMark(editor, 'bold');
+setMark(editor, 'link', 'https://example.com');
+setMark(editor, 'textColor', '#dc2626');
+setMark(editor, 'link', null); // null removes the mark
+insertAtom(editor, { type: 'mention', data: { id: 'ada', label: 'Ada' } });
+deleteBackward(editor);
+deleteForward(editor);
 ```
 
-Through the view, an `insertText` without marks takes the marks the caret would give it (pending marks when it lands at the caret, then the neighboring text); pass `{}` for plain text.
+## Grouping multiple writes with `editor.transact`
 
-Gestures on the selection are the editor's and `richTextOperations`':
+Use `editor.transact((tx) => …)` to batch any combination of low-level `Tx` ops (`splice`, `format`, `insert`, `remove`, `move`, `patch`, `split`, `merge`) and a final `tx.select(selection)` into **one atomic commit** and **one undo step**:
 
-```ts title="selection-commands.ts" check
-import { richTextOperations } from 'edytor';
+```ts title="transact.ts" check
+import { caret } from 'edytor';
 
-const { start, end, isCollapsed } = edytor.selection.projection;
-if (start && end && !isCollapsed) edytor.deleteRange(start, end); // the selected range; the caret goes where the document says
-edytor.deleteBlocks(edytor.selection.selectedMembers.map((block) => block.id)); // a selected list with its items
-
-const rich = richTextOperations(edytor);
-rich.setMarkAtRange('bold'); // toggle over the selection, or stage at a caret
-rich.setLinkAtRange({ href: 'https://example.com' }); // unsafe URLs are dropped
-rich.setMarkValueAtRange('color', '#dc2626');
-rich.removeAllMarksAtRange();
-rich.insertDividerAtSelection();
+editor.transact((tx) => {
+	tx.patch('title', { type: 'heading', data: { level: 2 } });
+	tx.splice('intro', 0, 0, 'Updated: ');
+	tx.select(caret('intro', 9));
+});
 ```
 
-To change the block kind, see [`convertToKind`](/docs/concepts/blocks#kinds-and-presets). The full list of operations and their arguments is in [Operations](/docs/plugins/operations#operation-reference).
+Every command function above is implemented on top of `editor.transact`, returns `false` (or `undefined`) when refused (e.g. `editor.readonly === true` or vetoed in `onBeforeCommit`), and returns `true` (or the created block ids) when applied.
 
-### Results
+## Moving blocks
 
-Every operation answers an `OpResult`:
+Use `moveBlocks(editor, ids, parent, index)` to move blocks to any legal destination, and `editor.canPlace(ids, parent)` to validate before moving:
 
-```ts title="op-result.ts" check
-type OpResult = {
-	status: 'applied' | 'noop' | 'refused';
-	ids: readonly string[]; // what it created, moved or targeted (empty unless applied)
-	reason?: string; // e.g. 'id-collision'; 'view' when the view or a plugin refused it
-};
+```ts title="move-after.ts" check
+import { moveBlocks } from 'edytor';
+
+const target = editor.doc.positionOf('outro');
+if (target && editor.canPlace(['intro'], target.parent)) {
+	moveBlocks(editor, ['intro'], target.parent, target.index + 1);
+}
 ```
 
-Through the view, each command also sets `edytor.dispatcher.last`, a `CommandResult`, which a gesture issuing several commands reads:
+## Headless CRDT document operations (`EdytorDocument`)
 
-```ts title="result.ts" check
-const merged = edytor.mergeBackward(block.id);
-const into = edytor.idToBlock.get(merged.ids[0] ?? ''); // the block merged into
-const { operation, status } = edytor.dispatcher.last!;
-// status: 'applied' | 'noop' | 'refused' | 'failed'
-void [into, operation, status];
-```
-
-| Status | Meaning |
-| --- | --- |
-| `applied` | The command changed the document. A gesture that issues one command per part (a <kbd>Tab</kbd> over several sibling groups, Turn into over several blocks) is `applied` when any part applied: a part the document refuses or a plugin vetoes is skipped and the others apply ([Refusing an edit](/docs/plugins/operations#refusing-an-edit)). |
-| `noop` | It ran and changed nothing. |
-| `refused` | The view is readonly, the document is read-only, the document refused it (for example merging into a void block), or a plugin prevented it. Nothing was written and no undo step was recorded. |
-| `failed` | It threw. The error is in `last.error` and is rethrown. |
-
-When a plugin prevents a command and its `prevent(cb)` runs the same command in its place, the call you made answers `refused` (`reason: 'view'`) and `dispatcher.last` is the replacement's result.
-
-## On the document
-
-`edytor.document` is the raw path: the same operations write the document directly, with no plugin hooks, no normalization, no undo policy and no readonly check (a readonly view's app can still write through it). An empty operation (`insertText(id, 0, '')`) is `noop`; an unknown or deleted target is `refused`.
+Outside an `Editor` view (for example in Node scripts, server routes, or Durable Object rooms), use `EdytorDocument` from `edytor/crdt/edytor`:
 
 ```ts title="document-operations.ts" check
-const { document } = edytor;
 const id = 'intro';
 
-document.insertText(id, 0, 'Hello ', { bold: true });
-document.deleteText(id, 0, 6);
-document.formatRange(id, 0, 5, { italic: true, bold: null }); // null removes a mark
-document.insertBlocks(
-	{ parent: null, index: 0 }, // null parent = the root
-	[{ id: 'title', type: 'heading', data: { level: 'h1' }, content: [{ text: 'Title' }] }]
-);
-document.moveBlocks(['title'], { parent: null, index: 2 });
-document.setBlock(id, { type: 'quote' });
-document.deleteBlock(id); // { keepChildren: false } removes the subtree
+doc.insertText(id, 0, 'Hello ', { bold: true });
+doc.deleteText(id, 0, 6);
+doc.formatRange(id, 0, 5, { italic: true, bold: null });
+doc.insertBlocks({ parent: null, index: 0 }, [
+	{ id: 'title', type: 'heading', data: { level: 1 }, content: [{ text: 'Title' }] }
+]);
+doc.moveBlocks(['title'], { parent: null, index: 2 });
+doc.setBlock(id, { type: 'quote' });
+doc.deleteBlock(id, { keepChildren: false });
 ```
 
-Inserts (`insertBlocks`, `setBlock`'s `children`) take the `JSONBlock` shape that `edytor.value` and `document.toJSON()` use, ids kept and minted where you leave them out, or a `BlockSpec` (an `id` on every block, content items with a `kind`: `{ kind: 'text', text, marks? }` or `{ kind: 'inline', id, type, data? }`). To copy a block, mint every id with `toBlockSpec(json, { freshIds: true })`, or call `duplicateBlock(id)`:
+To duplicate a block on an `EdytorDocument` with fresh ids, use `toBlockSpec`:
 
 ```ts title="copy-block.ts" check
 import { toBlockSpec } from 'edytor/crdt/edytor';
@@ -144,56 +121,4 @@ doc.insertBlocks({ parent: null, index: 1 }, [
 ]);
 ```
 
-The `prepare`/`apply` two-phase form, the reads and the document's lifecycle are in [the document API reference](/docs/reference/document-api).
-
-## Grouping with `transact`
-
-`edytor.transact(fn)` runs several writes as one transaction: collaborators receive them as one update, normalization runs once at the end, and they are never split across undo steps. It is not a rollback: a throw from `fn` keeps the writes made before it, and normalization still runs on them before the error reaches you; a normalizer that fails then is logged, so the error you get is `fn`'s.
-
-```ts title="transact.ts" check
-edytor.transact(() => {
-	edytor.setBlock('title', { data: { level: 'h2' } });
-	edytor.insertText('intro', 0, 'Updated: ');
-});
-```
-
-Nested `transact` calls join the outer one. Without a view, use `document.transact(fn)`.
-
-## Moving blocks
-
-`edytor.moveBlocks(ids, { parent, index })` moves blocks to a destination with their identity, children and content. `edytor.move(request)` resolves a move described the way a user makes it — relative to a target block, or one step in a direction — to the document's move (`moveBlocks`, an outdent's `unNestBlocks`, a beside placement's `placeBeside`), as one undo step, and announces it to assistive technology:
-
-```ts title="move-after.ts" check
-const source = edytor.idToBlock.get('intro')!;
-const target = edytor.idToBlock.get('outro')!;
-const request = { blocks: [source], target, position: 'after' as const };
-if (edytor.canMove(request)) edytor.move(request);
-```
-
-`position` is `'before'`, `'after'`, `'inside'` (as the target's last child), or `'left'`/`'right'`: beside the target, side by side. Hooks see `moveBlocks`, or `placeBeside` beside the target. Beside the target, with the [columns plugin](/docs/plugins/columns) (a kind whose role says `layout`):
-
-- the blocks go in a new column next to the target's column, or, when the target is in none, the target and the blocks are wrapped in a new two-column layout;
-- a list item or a code line stands for its whole list or code block, any other block for itself where it is (a toggle's child is wrapped inside the toggle, unless that would put a layout in a column); a column stands for itself (right of it is the gap after it);
-- the move is refused without a layout kind, for a layout or a block holding one (no layout goes into a column), and beside the moved blocks themselves;
-- the column a move empties goes, and a layout left with one column shows as its blocks.
-
-Or describe one relative step with `direction`:
-
-| Direction | Result |
-| --- | --- |
-| `up` | Before the previous sibling. From the first child, before the parent; from a column's first block, before the layout (an emptied column goes). |
-| `down` | After the next sibling, never inside its children. From the last child, after the parent; from a column's last block, after the layout. |
-| `in` | Last child of the previous sibling; of its last item when it is a list the blocks are no items of (a `position: 'inside'` drop too). Refused when that list ends with a block that holds no children, such as an image, as under that block. |
-| `out` | After the parent. The siblings after the last moved block become its children (an outdent). An item of a list container leaves the list instead: before it, after it, or between its two halves, without the items after it ([Containers](/docs/concepts/blocks#containers)). |
-
-```ts title="move-down.ts" check
-const moved = edytor.move({ blocks: [...edytor.selection.selectedBlocks], direction: 'down' });
-```
-
-- A group moved by `direction` must be siblings, and keeps its document order. With `target` and `position`, the blocks land in the order you pass them.
-- With `in` or `out`, siblings that have another block between them move as separate runs of adjacent siblings, as <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> do, so the text keeps its order: `[a, c]` out of a list `a` to `e` leaves `b` between them. A run that cannot move stays where it is, and the result lists only the blocks that moved; `canMove` is `true` when at least one run can move. With `up` or `down` the group moves together.
-- `move` returns the blocks it moved, or `[]` when the move was refused (`dispatcher.last.status` is then `'refused'`, also for a move `canMove` rejects).
-- A closed toggle the blocks land in, or that takes blocks as children (`out`), opens, so a moved block is never hidden. Every move through the view (`moveBlocks`, `nestBlock`, `unNestBlock`, `unNestBlocks`, `placeBeside`) opens it too; a peer's move, an undo or a redo opens nothing.
-- `canMove` answers whether the move is structurally allowed. It is `false` for a destination inside a void block or an island, for blocks that sit inside an island, for a destination inside the moved blocks' own subtree, and directly inside a list for a block that is not a list item (a move keeps kinds; see [Containers](/docs/concepts/blocks#containers)). Direction `out` answers as <kbd>Shift+Tab</kbd> does: a paragraph under a list item outdents into the list as a list item, and an image, a code block or a heading there is refused. A plugin can still refuse the command.
-
-These are the same moves block handles, <kbd>Alt</kbd>+arrows on a focused handle and <kbd>Mod</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> (`createArrowMovePlugin()`) perform. The types are exported as `BlockMoveRequest`, `BlockMovePosition` and `BlockMoveDirection`.
+See the [Document API reference](/docs/reference/document-api) for every `EdytorDocument` operation and `OpResult` status.

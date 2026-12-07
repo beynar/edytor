@@ -1,18 +1,22 @@
 ---
 title: Mention
-description: The mention plugin opens a menu of your app's people when you type @, and inserts the person you pick as an inline mention, as in Notion.
+description: The mention plugin registers the mention inline atom and a headless @ trigger controller for picking people from sync or async search.
 icon: at-sign
 ---
 
-`createMentionPlugin` brings Notion's people mentions. Typing `@` opens a menu of the people your app's `items(query)` answers; the text typed after `@` filters it. Picking one replaces `@query` with a `mention` atom and puts the caret after it. The menu is your `menu` snippet (without it, nothing shows and <kbd>Enter</kbd> still picks the first person).
+`mentionPlugin(options)` registers the `mention` inline atom and attaches a headless [`TriggerController<MentionItem>`](/docs/plugins/input-rules#triggers) for `@` (or a custom `trigger` string). Typing `@` at the start of a block or after whitespace runs `search(query)`, handles <kbd>↑</kbd>/<kbd>↓</kbd>/<kbd>Enter</kbd>/<kbd>Escape</kbd>, and replaces `@query` with a `mention` inline atom on selection.
+
+Pair it with `<EdytorChrome />` (which renders `MentionMenu.svelte` automatically) or subscribe directly to the controller via `onController` / `getTriggerController(editor, '@')`:
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
 	import {
 		Edytor,
-		createMentionPlugin,
+		mentionPlugin,
+		richTextPlugin,
 		type MentionItem,
-		type TriggerMenuController
+		type TriggerController,
+		type TriggerState
 	} from 'edytor';
 
 	const people: MentionItem[] = [
@@ -20,37 +24,65 @@ icon: at-sign
 		{ id: 'u2', label: 'Alan Turing', description: 'Research' }
 	];
 
-	const mentions = createMentionPlugin({
-		items: (query) =>
+	let controller = $state.raw<TriggerController<MentionItem> | undefined>();
+	let menuState = $state<TriggerState<MentionItem>>({
+		open: false,
+		query: '',
+		items: [],
+		selectedIndex: 0,
+		loading: false
+	});
+
+	const mentions = mentionPlugin({
+		search: (query) =>
 			people.filter((person) => person.label.toLowerCase().includes(query.toLowerCase())),
-		menu
+		onController: (ctrl) => {
+			controller = ctrl;
+		}
+	});
+
+	$effect(() => {
+		if (!controller) return;
+		menuState = controller.state;
+		return controller.subscribe((next) => (menuState = next));
 	});
 </script>
 
-{#snippet menu(people: TriggerMenuController<MentionItem>)}
-	<ul {@attach people.popup}>
-		{#each people.items as person, index (person.id)}
-			<li {@attach people.option(index)} onclick={() => void people.pick(person)}>{person.label}</li>
+<Edytor plugins={[richTextPlugin(), mentions]} />
+
+{#if menuState.open && controller}
+	<ul role="listbox" aria-label="People">
+		{#each menuState.items as person, index (person.id)}
+			<li role="option" aria-selected={index === menuState.selectedIndex}>
+				<button
+					type="button"
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => {
+						if (controller) {
+							controller.move(index - menuState.selectedIndex);
+							controller.choose();
+						}
+					}}
+				>
+					{person.label}
+				</button>
+			</li>
 		{:else}
-			<li role="presentation">{people.loading ? 'Searching…' : 'No results'}</li>
+			<li>{menuState.loading ? 'Searching…' : 'No results'}</li>
 		{/each}
 	</ul>
-{/snippet}
-
-<Edytor plugins={[mentions]} />
+{/if}
 ```
-
-It is not a default plugin: list it in `plugins`, in every view of a document that holds mentions (a view without it renders the atoms as unknown inline blocks).
 
 ## Try it
 
 <PluginDemo plugin="mention" />
 
-Type @ on the empty line, then a few letters of a name, and press <kbd>Enter</kbd> or click a person.
+Type `@` on an empty line, enter a few letters of a name, and press <kbd>Enter</kbd> or click a person.
 
 ## Customize
 
-This replaces the `menu` snippet: the people appear as cards with a coloured badge under the caret, drawn from the controller's `items`, `index`, `popup`, `option(index)` and `pick`.
+Because the trigger state is headless, you can draw any popup UI — cards, avatars, keyboard hints — or retrieve the controller later with `getTriggerController<MentionItem>(editor, '@')`:
 
 <PluginDemo plugin="mention" variant="custom" />
 
@@ -58,221 +90,108 @@ This replaces the `menu` snippet: the people appear as cards with a coloured bad
 <script lang="ts">
 	import {
 		Edytor,
-		createMentionPlugin,
-		type JSONDoc,
+		getTriggerController,
+		mentionPlugin,
+		richTextPlugin,
+		type Editor,
+		type JsonDoc,
 		type MentionItem,
 		type Plugin,
-		type TriggerMenuController
+		type TriggerState
 	} from 'edytor';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
+	let editor = $state.raw<Editor | undefined>();
 
 	const people: MentionItem[] = [
 		{ id: 'u1', label: 'Ada Lovelace', description: 'Engineering' },
 		{ id: 'u2', label: 'Alan Turing', description: 'Research' },
-		{ id: 'u3', label: 'Grace Hopper', description: 'Compilers' },
-		{ id: 'u4', label: 'Katherine Johnson', description: 'Orbits' },
-		{ id: 'u5', label: 'Margaret Hamilton', description: 'Flight software' }
+		{ id: 'u3', label: 'Grace Hopper', description: 'Compilers' }
 	];
 
-	const hues = [12, 45, 150, 200, 280];
-	const hueOf = (person: MentionItem) => hues[Number(person.id.slice(1)) % hues.length];
+	const mentions = mentionPlugin({
+		search: (query) =>
+			people.filter((p) => p.label.toLowerCase().includes(query.trim().toLowerCase()))
+	});
 
-	// People as cards under the caret.
-	const mentions = createMentionPlugin({
-		items: (query) =>
-			people.filter((person) => person.label.toLowerCase().includes(query.trim().toLowerCase())),
-		menu
+	let menuState = $state<TriggerState<MentionItem>>({
+		open: false,
+		query: '',
+		items: [],
+		selectedIndex: 0,
+		loading: false
+	});
+
+	$effect(() => {
+		if (!editor) return;
+		const ctrl = getTriggerController<MentionItem>(editor, '@');
+		if (!ctrl) return;
+		menuState = ctrl.state;
+		return ctrl.subscribe((next) => (menuState = next));
 	});
 </script>
 
-<!-- A card list: a coloured badge, the name, the team underneath. -->
-{#snippet menu(menu: TriggerMenuController<MentionItem>)}
-	<div class="cards" onmousedown={(event) => event.preventDefault()} role="presentation">
-		<div class="title">Mention a teammate</div>
-		<div class="list" aria-label="People" {@attach menu.popup}>
-			{#each menu.items as person, index (person.id)}
-				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-				<div
-					class="card"
-					data-selected={menu.index === index}
-					style="--hue: {hueOf(person)}"
-					onmousemove={() => (menu.index = index)}
-					onclick={() => void menu.pick(person)}
-					{@attach menu.option(index)}
-				>
-					<span class="badge" aria-hidden="true">{person.label.charAt(0)}</span>
-					<span class="who">
-						<strong>{person.label}</strong>
-						<small>{person.description}</small>
-					</span>
-				</div>
-			{:else}
-				<div class="empty" role="presentation">
-					{menu.loading ? 'Searching…' : 'Nobody by that name'}
-				</div>
-			{/each}
-		</div>
+<Edytor {initial} plugins={[richTextPlugin(), mentions, ...plugins]} bind:editor aria-label="Mention demo" />
+
+{#if menuState.open}
+	<div class="cards" role="listbox" aria-label="People">
+		{#each menuState.items as person, index (person.id)}
+			<button
+				type="button"
+				class="card"
+				data-selected={menuState.selectedIndex === index}
+				onmousedown={(e) => e.preventDefault()}
+				onclick={() => {
+					const ctrl = editor && getTriggerController<MentionItem>(editor, '@');
+					if (!ctrl) return;
+					ctrl.move(index - ctrl.selectedIndex);
+					ctrl.choose();
+				}}
+			>
+				<strong>{person.label}</strong>
+				{#if typeof person.description === 'string'}<small>{person.description}</small>{/if}
+			</button>
+		{/each}
 	</div>
-{/snippet}
-
-<Edytor {value} plugins={[mentions, ...plugins]} aria-label="Mention demo" />
-
-<style>
-	.cards {
-		width: 270px;
-		padding: 10px;
-		border: 1px solid #e3e1dc;
-		border-radius: 14px;
-		background: #fffdf8;
-		box-shadow: 0 12px 30px rgb(60 40 10 / 0.16);
-		font: 13px/1.35 system-ui, sans-serif;
-		color: #2b2825;
-	}
-	.title {
-		margin: 0 4px 8px;
-		color: #8a857c;
-		font-size: 11px;
-		font-weight: 600;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
-	}
-	.list {
-		display: grid;
-		gap: 4px;
-	}
-	.card {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		padding: 6px 8px;
-		border: 1px solid transparent;
-		border-radius: 10px;
-		cursor: pointer;
-	}
-	.card[data-selected='true'] {
-		border-color: hsl(var(--hue) 55% 70%);
-		background: hsl(var(--hue) 70% 94%);
-	}
-	.badge {
-		display: grid;
-		flex: none;
-		place-items: center;
-		width: 28px;
-		height: 28px;
-		border-radius: 8px;
-		background: hsl(var(--hue) 55% 48%);
-		color: #fff;
-		font-weight: 700;
-	}
-	.who {
-		display: grid;
-	}
-	small {
-		color: #8a857c;
-	}
-	.empty {
-		padding: 6px 8px;
-		color: #8a857c;
-	}
-</style>
+{/if}
 ```
 
 ## Options
 
 <TypeTable
   type={{
-    items: {
-      type: "(query, ctx) => MentionItem[] | Promise<MentionItem[]>",
+    search: {
+      type: "(query: string) => readonly T[] | Promise<readonly T[]>",
       required: true,
-      description: "The people matching the text typed after @. Return a promise to search your server: the newest query's answer wins.",
+      description: "Returns matching people synchronously or asynchronously. Stale async responses are discarded automatically.",
     },
-    char: { type: "string", description: "The character that opens the menu, and that the atom shows before its label. Default @." },
-    kind: { type: "string", description: "The inline kind the atoms are, and the menu's name (controller.trigger.name). Default mention. List the plugin once per kind to mention several things." },
-    menu: { type: "Snippet<[TriggerMenuController<MentionItem>]>", description: "The menu, at the caret while it is open (without it, nothing shows). Keep its ARIA with {@attach controller.popup} on the list and {@attach controller.option(index)} on each row. See Menus and handles." },
+    trigger: { type: "string", default: "'@'", description: "Trigger string that opens the menu." },
+    onSelect: { type: "(editor: Editor, item: T, range: TriggerRange) => void", description: "Custom replacement handler. Defaults to splicing a `mention` inline atom with `{ id, label, avatar? }`." },
+    onController: { type: "(controller: TriggerController<T>) => void", description: "Receives the TriggerController when the plugin initializes." },
   }}
 />
 
-A `MentionItem` is `{ id, label, description?, avatar? }`: `id` is the person's id in your app, `label` the name shown in the menu and in the mention, `description` a line beside it in your menu (an email, a role), and `avatar` an image URL for your row (the demo's draws an `http:`, `https:` or `data:` image, else the name's initial).
-
-A search over the network:
+An async search against your API:
 
 ```ts title="mentions.ts" check
-import { createMentionPlugin, type MentionItem } from 'edytor';
+import { mentionPlugin, type MentionItem } from 'edytor';
 
-export const mentions = createMentionPlugin({
-	items: async (query) => {
+export const mentions = mentionPlugin({
+	search: async (query) => {
 		const response = await fetch(`/api/people?q=${encodeURIComponent(query)}`);
 		return (await response.json()) as MentionItem[];
 	}
 });
 ```
 
-## Several triggers
+## The `mention` atom
 
-List the plugin once per thing to mention, each with its own `char` and `kind`: `@` for people, `$` for stock tickers. Each instance defines its own inline kind and opens its own menu; typing `$` never opens the people's menu.
-
-```svelte title="MentionsAndTickers.svelte" check
-<script lang="ts">
-	import {
-		Edytor,
-		createMentionPlugin,
-		type MentionItem,
-		type TriggerMenuController
-	} from 'edytor';
-
-	const people: MentionItem[] = [{ id: 'u1', label: 'Ada Lovelace' }];
-	const tickers: MentionItem[] = [
-		{ id: 'AAPL', label: 'AAPL', description: 'Apple' },
-		{ id: 'MSFT', label: 'MSFT', description: 'Microsoft' }
-	];
-	const matching = (rows: MentionItem[]) => (query: string) =>
-		rows.filter((row) => row.label.toLowerCase().includes(query.toLowerCase()));
-
-	const plugins = [
-		createMentionPlugin({ items: matching(people), menu }),
-		createMentionPlugin({ char: '$', kind: 'ticker', items: matching(tickers), menu })
-	];
-</script>
-
-<!-- One snippet for both menus: `trigger.name` is the instance's kind. -->
-{#snippet menu(controller: TriggerMenuController<MentionItem>)}
-	<ul
-		aria-label={controller.trigger.name === 'ticker' ? 'Tickers' : 'People'}
-		{@attach controller.popup}
-	>
-		{#each controller.items as row, index (row.id)}
-			<li {@attach controller.option(index)} onclick={() => void controller.pick(row)}>
-				{row.label}
-			</li>
-		{/each}
-	</ul>
-{/snippet}
-
-<Edytor {plugins} />
-```
-
-A ticker is `{ "type": "ticker", "data": { "id": "AAPL", "label": "AAPL" } }`: it renders `$AAPL` with `data-edytor-mention="ticker"` and copies as `$AAPL`. Two instances of one `kind` follow the first-listed rule: the first defines the kind (its `char` draws and copies the atoms), and each still opens its own menu. A document read with no view (a [room](/docs/server/quick-start), a headless document) needs nothing for a custom kind: a mention is an inline atom, which takes no structural role.
-
-## The mention atom
-
-A mention is an inline block of type `mention` whose data is `{ id, label }`:
+In `JsonDoc`, a mention is an `AtomRun` inside a block's `runs`:
 
 ```json
-{ "type": "mention", "data": { "id": "u1", "label": "Ada Lovelace" } }
+{ "atom": true, "id": "m1", "type": "mention", "data": { "id": "u1", "label": "Ada Lovelace" } }
 ```
 
-It renders `<span class="edytor-mention" data-edytor-mention="mention" data-mention-id="u1">@Ada Lovelace</span>` (the attribute's value is the `kind`, so `[data-edytor-mention]` styles every kind and `[data-edytor-mention="ticker"]` one) (`data-selected="true"` while the atom is selected; the [Notion theme](/docs/customization/styling#notion-theme) draws its muted colour and its selection) and copies as plain text as `@Ada Lovelace`, and as HTML as that span (pasted back into an editor with the plugin, it is the same mention again). Like every atom it is selected, copied and deleted as one unit ([Inline blocks](/docs/customization/inline-blocks)). The label is the one stored when it was picked: to show a current name, render your own snippet for it (a plugin listed first naming `inlineBlocks: { mention: snippet }`, see [Restyling a kind](/docs/editor/edytor-component#restyling-a-kind)) that looks the person up by `data.id`.
+It renders `<span class="edytor-mention v9-mention" data-mention-id="u1">@Ada Lovelace</span>`, occupies offset length `1`, and copies as `@Ada Lovelace`.
 
-## Behavior
-
-The menu is a [trigger](/docs/plugins/input-rules#triggers): it opens at the start of a text or after whitespace (`ada@example.com` opens nothing), <kbd>↑</kbd>/<kbd>↓</kbd> move the highlight, <kbd>Enter</kbd> or a click picks, <kbd>Escape</kbd> closes it and keeps the text. A query that matches nobody shows your menu's empty state (no rows), and a space after it closes the menu. It does not open in a code block or a readonly view.
-
-The pick is one undo step, separate from the typing before it: undo gives back `@query`. A plugin that refuses the `insertInline` operation, or the removal of `@query` (a `deleteText` step), keeps the text, with the caret after it.
-
-The menu's listbox is named "People"; while it is open the editor's root names it and its highlighted row ([Accessibility](/docs/editor/accessibility#menus-and-popups)). Its rows show an avatar (or an initial), the name and the description; replace them with `item`.
-
-To link pages rather than people, see [Page link](/docs/plugins/page-link).
-
-**Placement.** The package places no popup: your markup places itself by `controller.anchor` (the caret), a virtual element read live. With Floating UI, `computePosition(anchor, element, { strategy: 'fixed', middleware: [offset(8), flip(), shift({ padding: 8 })] })` under `autoUpdate`; with bits-ui, `customAnchor={anchor}`. See [Menus and handles](/docs/customization/menus).
+To mention multiple custom entity types (for example `$` for tickers alongside `@` for people), call `createTriggerController` directly with your custom `trigger` and register a matching atom in your plugin's `atoms` map ([Input rules and triggers](/docs/plugins/input-rules#triggers)).

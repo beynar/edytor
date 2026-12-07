@@ -10,7 +10,7 @@ import type {
 	Tx
 } from '../core/types.js';
 
-const findAncestor = (
+export const findAncestor = (
 	doc: DocView,
 	id: BlockId,
 	pred: (id: BlockId, b: BlockRecord | undefined) => boolean
@@ -51,7 +51,7 @@ export const skipNonStops = (
 	while (
 		i >= 0 &&
 		i < ord.length &&
-		(editor.roleOf(doc.block(ord[i]!)?.type ?? '')?.container || isHiddenInToggle(doc, ord[i]!))
+		(isStructuralContainer(editor, doc, ord[i]!) || isHiddenInToggle(doc, ord[i]!))
 	) {
 		i += dir;
 	}
@@ -223,13 +223,19 @@ export const deleteSelectionInTx = (editor: Editor, tx: Tx): Point | null => {
 	if (sel.kind === 'blocks') {
 		const ord = tx.doc.order();
 		const set = new Set(sel.ids);
+		const alive = (id: BlockId) =>
+			!set.has(id) &&
+			!isStructuralContainer(editor, tx.doc, id) &&
+			!findAncestor(tx.doc, id, (c) => set.has(c));
 		const firstIdx = Math.min(...sel.ids.map((id) => tx.doc.indexOf(id)).filter((i) => i >= 0));
-		const prev = ord.slice(0, firstIdx).findLast((id) => !set.has(id));
-		const next = ord.slice(firstIdx + 1).find((id) => !set.has(id));
+		const prev = ord.slice(0, firstIdx).findLast(alive);
+		const next = ord.slice(firstIdx + 1).find(alive);
 		tx.remove(sel.ids, false);
-		if (prev) return { block: prev, offset: tx.doc.lengthOf(prev) };
-		if (next) return { block: next, offset: 0 };
-		return null;
+		return prev
+			? { block: prev, offset: tx.doc.lengthOf(prev) }
+			: next
+				? { block: next, offset: 0 }
+				: null;
 	}
 	const r = orderedRange(tx.doc, sel);
 	if (!r) return null;

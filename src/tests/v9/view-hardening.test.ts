@@ -3,8 +3,10 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
 	blocksSelection,
 	caret,
+	columnsPlugin,
 	createEditor,
 	createView,
+	deleteBackward,
 	rangeSelection,
 	richTextPlugin,
 	tablePlugin,
@@ -237,7 +239,7 @@ describe('v9 browser view hardening', () => {
 		expect(ed2.doc.order().length).toBe(1);
 		expect(ed2.doc.textOf(ed2.doc.order()[0]!)).toBe('x');
 
-		// Inside a table cell: 1st Mod+A selects cell text, 2nd selects the table, 3rd selects all blocks
+		// Inside a table nested in a toggle: cell text → table subtree → toggle subtree → all blocks
 		const tblHost = document.createElement('div');
 		document.body.appendChild(tblHost);
 		const tblEd = createEditor({
@@ -245,13 +247,21 @@ describe('v9 browser view hardening', () => {
 				children: [
 					{ id: 'tp', type: 'paragraph', runs: [{ text: 'Above' }] },
 					{
-						id: 'tbl1',
-						type: 'table',
+						id: 'tg1',
+						type: 'toggle',
+						data: { open: true },
+						runs: [{ text: 'Section' }],
 						children: [
 							{
-								id: 'tr1',
-								type: 'tableRow',
-								children: [{ id: 'tc1', type: 'tableCell', runs: [{ text: 'Cell' }] }]
+								id: 'tbl1',
+								type: 'table',
+								children: [
+									{
+										id: 'tr1',
+										type: 'tableRow',
+										children: [{ id: 'tc1', type: 'tableCell', runs: [{ text: 'Cell' }] }]
+									}
+								]
 							}
 						]
 					}
@@ -271,9 +281,101 @@ describe('v9 browser view hardening', () => {
 			rangeSelection({ block: 'tc1', offset: 0 }, { block: 'tc1', offset: 4 })
 		);
 		selectAll(tblEd);
-		expect(tblEd.selection).toEqual(blocksSelection(['tbl1']));
+		expect(tblEd.selection).toEqual(blocksSelection(['tbl1', 'tr1', 'tc1']));
+		// Escape from table block selection lands caret in first editable cell (not on table container)
+		keyDown(tblHost, 'Escape');
+		expect(tblEd.selection).toEqual(caret('tc1', 0));
 		selectAll(tblEd);
-		expect(tblEd.selection).toEqual(blocksSelection(['tp', 'tbl1', 'tr1', 'tc1']));
+		selectAll(tblEd);
+		expect(tblEd.selection).toEqual(blocksSelection(['tbl1', 'tr1', 'tc1']));
+		selectAll(tblEd);
+		expect(tblEd.selection).toEqual(blocksSelection(['tg1', 'tbl1', 'tr1', 'tc1']));
+		selectAll(tblEd);
+		expect(tblEd.selection).toEqual(blocksSelection(['tp', 'tg1', 'tbl1', 'tr1', 'tc1']));
+
+		// Deeply nested list + columns: climbs parent by parent up to root, then selects all blocks
+		const nestHost = document.createElement('div');
+		document.body.appendChild(nestHost);
+		const nestEd = createEditor({
+			initial: {
+				children: [
+					{
+						id: 'b1',
+						type: 'bullet',
+						runs: [{ text: 'L1' }],
+						children: [
+							{
+								id: 'b2',
+								type: 'bullet',
+								runs: [{ text: 'L2' }],
+								children: [{ id: 'b3', type: 'bullet', runs: [{ text: 'L3' }] }]
+							}
+						]
+					},
+					{
+						id: 'cols1',
+						type: 'columns',
+						data: { count: 2 },
+						children: [
+							{
+								id: 'col1',
+								type: 'column',
+								children: [{ id: 'c1p', type: 'paragraph', runs: [{ text: 'Left' }] }]
+							},
+							{
+								id: 'col2',
+								type: 'column',
+								children: [{ id: 'c2p', type: 'paragraph', runs: [{ text: 'Right' }] }]
+							}
+						]
+					}
+				]
+			},
+			plugins: [richTextPlugin(), columnsPlugin()]
+		});
+		const nestView = createView(nestEd, nestHost);
+		cleanups.push(() => {
+			nestView.destroy();
+			nestEd.destroy();
+			nestHost.remove();
+		});
+
+		nestEd.setSelection(caret('b3', 1));
+		selectAll(nestEd);
+		expect(nestEd.selection).toEqual(
+			rangeSelection({ block: 'b3', offset: 0 }, { block: 'b3', offset: 2 })
+		);
+		selectAll(nestEd);
+		expect(nestEd.selection).toEqual(blocksSelection(['b3']));
+		selectAll(nestEd);
+		expect(nestEd.selection).toEqual(blocksSelection(['b2', 'b3']));
+		selectAll(nestEd);
+		expect(nestEd.selection).toEqual(blocksSelection(['b1', 'b2', 'b3']));
+		selectAll(nestEd);
+		expect(nestEd.selection).toEqual(blocksSelection(nestEd.doc.order()));
+
+		// Inside a column: text → block → columns layout (skipping internal column wrapper) → all blocks
+		nestEd.setSelection(caret('c1p', 1));
+		selectAll(nestEd);
+		expect(nestEd.selection).toEqual(
+			rangeSelection({ block: 'c1p', offset: 0 }, { block: 'c1p', offset: 4 })
+		);
+		selectAll(nestEd);
+		expect(nestEd.selection).toEqual(blocksSelection(['c1p']));
+		selectAll(nestEd);
+		expect(nestEd.selection).toEqual(blocksSelection(['cols1', 'col1', 'c1p', 'col2', 'c2p']));
+		selectAll(nestEd);
+		expect(nestEd.selection).toEqual(blocksSelection(nestEd.doc.order()));
+
+		// Deleting a parent block selection lands caret on a surviving block (never a deleted child)
+		nestEd.setSelection(blocksSelection(['b1']));
+		deleteBackward(nestEd);
+		expect(nestEd.doc.block('b1')).toBeUndefined();
+		expect(nestEd.doc.block('b2')).toBeUndefined();
+		expect(nestEd.selection?.kind).toBe('range');
+		if (nestEd.selection?.kind === 'range') {
+			expect(nestEd.doc.block(nestEd.selection.anchor.block)).toBeDefined();
+		}
 
 		// Escape on void block selection collapses to caret in adjacent editable block
 		editor.setSelection(blocksSelection(['d1']));

@@ -1,4 +1,5 @@
 import {
+	findAncestor,
 	isDescendantOf,
 	isHiddenInToggle,
 	skipNonStops,
@@ -158,13 +159,9 @@ export const stepHorizontal = (
 };
 
 const enclosingColumn = ({ doc }: Editor, id: BlockId) => {
-	for (let cur = doc.parentOf(id); cur; cur = doc.parentOf(cur)) {
-		if (doc.block(cur)?.type === 'column') {
-			const layout = doc.parentOf(cur);
-			if (layout && doc.block(layout)?.type === 'columns') return { col: cur, layout };
-		}
-	}
-	return null;
+	const col = findAncestor(doc, id, (_, b) => b?.type === 'column');
+	const layout = col ? doc.parentOf(col) : null;
+	return col && layout && doc.block(layout)?.type === 'columns' ? { col, layout } : null;
 };
 
 const isOnVisualEdge = (
@@ -277,30 +274,36 @@ export const stepVertical = (
 	return moved;
 };
 
-const blockTargetOf = (editor: Editor, id: BlockId): BlockId => {
-	for (let cur = editor.doc.parentOf(id); cur; cur = editor.doc.parentOf(cur)) {
-		if (roleAt(editor, cur)?.table) return cur;
-	}
-	return id;
-};
-
-/** Three-step Mod+A ladder: block text → block (or enclosing table) → all blocks. */
+/** Progressive Mod+A ladder: block text → block/table subtree → climb ancestors → all blocks. */
 export const selectAll = (editor: Editor): boolean => {
 	const { doc } = editor;
 	const ord = doc.order();
 	if (!ord.length) return false;
 	const sel = editor.selection;
-	let next = blocksSelection(ord);
+	let target: BlockId | null = null;
 	if (sel?.kind === 'range' && sel.anchor.block === sel.focus.block) {
 		const id = sel.anchor.block;
 		const len = doc.lengthOf(id);
 		const r = orderedRange(doc, sel)!;
-		next =
-			len > 0 && (r.start.offset || r.end.offset !== len)
-				? rangeSelection({ block: id, offset: 0 }, { block: id, offset: len })
-				: blocksSelection([blockTargetOf(editor, id)]);
+		if (len > 0 && (r.start.offset || r.end.offset !== len)) {
+			editor.setSelection(rangeSelection({ block: id, offset: 0 }, { block: id, offset: len }));
+			return true;
+		}
+		target = findAncestor(doc, id, (c) => !!roleAt(editor, c)?.table) ?? id;
+	} else if (sel?.kind === 'blocks' && sel.ids[0]) {
+		target = findAncestor(doc, sel.ids[0], (c) => {
+			const r = roleAt(editor, c);
+			return (
+				(!r?.container || !!r.layout || !!r.table) &&
+				sel.ids.every((id) => isDescendantOf(doc, id, c))
+			);
+		});
 	}
-	editor.setSelection(next);
+	editor.setSelection(
+		blocksSelection(
+			target ? ord.filter((id) => id === target || isDescendantOf(doc, id, target!)) : ord
+		)
+	);
 	return true;
 };
 
@@ -310,20 +313,11 @@ export const handleEscape = (editor: Editor, host: HTMLElement): boolean => {
 	if (sel?.kind === 'blocks') {
 		const { doc } = editor;
 		const ord = doc.order();
-		const id = sel.ids[0]!;
-		if (!isVoid(editor, id)) {
-			editor.setSelection(caret(id, 0));
-			return true;
-		}
-		const idx = doc.indexOf(id);
-		const next = findEditable(editor, ord, idx + 1, 1);
+		const idx = doc.indexOf(sel.ids[0]!);
+		const next = findEditable(editor, ord, idx, 1);
 		const prev = next ? null : findEditable(editor, ord, idx - 1, -1);
-		if (next) editor.setSelection(caret(next, 0));
-		else if (prev) editor.setSelection(caret(prev, doc.lengthOf(prev)));
-		else {
-			editor.setSelection(null);
-			host.blur();
-		}
+		editor.setSelection(next ? caret(next, 0) : prev ? caret(prev, doc.lengthOf(prev)) : null);
+		if (!next && !prev) host.blur();
 		return true;
 	}
 	if (sel?.kind === 'range' && !isCollapsed(sel)) {

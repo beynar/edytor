@@ -1001,7 +1001,8 @@
 [data-edytor]:is(.edytor-notion, .edytor-notion *) strong {
 	font-weight: 600;
 }
-[data-edytor]:is(.edytor-notion, .edytor-notion *) code:not(pre code) {
+[data-edytor]:is(.edytor-notion, .edytor-notion *)
+	code:not(pre code):not([data-edytor-equation-source]) {
 	position: relative;
 	bottom: 0.065em;
 	padding: 0.2em 0.4em;

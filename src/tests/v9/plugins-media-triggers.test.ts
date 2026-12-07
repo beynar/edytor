@@ -45,10 +45,13 @@ import {
 	videoPlugin
 } from '../../lib/plugins/media.js';
 import {
+	KATEX_CDN,
+	KATEX_VERSION,
 	equationPlugin,
 	insertEquation,
 	insertInlineEquation,
-	setEquationTex
+	setEquationTex,
+	type KatexRenderOptions
 } from '../../lib/plugins/equation.js';
 import {
 	createTriggerController,
@@ -518,6 +521,105 @@ describe.each(backends)(
 				kView.destroy();
 				kHost.remove();
 				katexEd.destroy();
+			});
+
+			test('supports async katex loader, macros, trust:false, stale-edit guard, katex:false, and rejects unsafe URLs', async () => {
+				expect(KATEX_VERSION).toBe('0.18.7');
+				expect(KATEX_CDN).toBe(`https://cdn.jsdelivr.net/npm/katex@${KATEX_VERSION}/dist/`);
+
+				let resolveLoader!: (mod: {
+					default: {
+						renderToString: (tex: string, o?: KatexRenderOptions) => string;
+					};
+				}) => void;
+				const loader = vi.fn(
+					() =>
+						new Promise<{
+							default: { renderToString: (tex: string, o?: KatexRenderOptions) => string };
+						}>((resolve) => {
+							resolveLoader = resolve;
+						})
+				);
+				const renderToString = vi.fn(
+					(tex: string, o?: KatexRenderOptions) =>
+						`<span class="katex" data-display="${Boolean(o?.displayMode)}" data-trust="${String(o?.trust)}" data-strict="${String(o?.strict)}" data-rr="${o?.macros?.['\\RR'] ?? ''}">${tex}</span>`
+				);
+
+				const editor = createEditor({
+					backend: makeBackend(),
+					plugins: [
+						richTextPlugin(),
+						equationPlugin({ katex: loader, macros: { '\\RR': '\\mathbb{R}' } })
+					],
+					initial: {
+						children: [{ id: 'p1', type: 'paragraph', runs: [] }]
+					}
+				});
+				const host = document.createElement('div');
+				document.body.appendChild(host);
+				const view = createView(editor, host);
+
+				editor.setSelection(caret('p1', 0));
+				insertInlineEquation(editor, 'x \\in \\RR');
+				const eqId = insertEquation(editor, 'a + b')!;
+
+				// Before loader resolves: clean TeX fallback shown and loader called only once (deduped)
+				expect(loader).toHaveBeenCalledTimes(1);
+				expect(host.querySelector(`[data-edytor-block="${eqId}"] code.v9-tex`)?.textContent).toBe(
+					'a + b'
+				);
+
+				// Update equation while loader is still pending -> stale render must not clobber new tex
+				setEquationTex(editor, eqId, 'c + d');
+				expect(host.querySelector(`[data-edytor-block="${eqId}"] code.v9-tex`)?.textContent).toBe(
+					'c + d'
+				);
+
+				resolveLoader({ default: { renderToString } });
+				await vi.waitFor(() => {
+					expect(host.querySelector(`[data-edytor-block="${eqId}"] .katex`)?.textContent).toBe(
+						'c + d'
+					);
+				});
+
+				const blockKatex = host.querySelector(`[data-edytor-block="${eqId}"] .katex`)!;
+				expect(blockKatex.getAttribute('data-display')).toBe('true');
+				expect(blockKatex.getAttribute('data-trust')).toBe('false');
+				expect(blockKatex.getAttribute('data-strict')).toBe('false');
+				expect(blockKatex.getAttribute('data-rr')).toBe('\\mathbb{R}');
+
+				const inlineKatex = host.querySelector('[data-edytor-atom-type="equation"] .katex')!;
+				expect(inlineKatex.getAttribute('data-display')).toBe('false');
+				expect(inlineKatex.textContent).toBe('x \\in \\RR');
+
+				// Subsequent equations render synchronously with cached KaTeX
+				const eq2 = insertEquation(editor, 'y = 2x')!;
+				expect(host.querySelector(`[data-edytor-block="${eq2}"] .katex`)?.textContent).toBe(
+					'y = 2x'
+				);
+				expect(loader).toHaveBeenCalledTimes(1);
+
+				view.destroy();
+				host.remove();
+				editor.destroy();
+
+				// Source-only (`katex: false`) and unsafe URL strings fall back cleanly without throwing
+				for (const opt of [false, 'javascript:alert(1)', 'http://insecure.example/'] as const) {
+					const safeEd = createEditor({
+						backend: makeBackend(),
+						plugins: [richTextPlugin(), equationPlugin({ katex: opt })],
+						initial: { children: [{ id: 'eq1', type: 'equation', data: { tex: '1+1' } }] }
+					});
+					const safeHost = document.createElement('div');
+					document.body.appendChild(safeHost);
+					const safeView = createView(safeEd, safeHost);
+					expect(safeHost.querySelector('[data-edytor-block="eq1"] code.v9-tex')?.textContent).toBe(
+						'1+1'
+					);
+					safeView.destroy();
+					safeHost.remove();
+					safeEd.destroy();
+				}
 			});
 		});
 

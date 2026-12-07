@@ -56,11 +56,15 @@ export {
 	type MediaPluginOptions
 } from './media.js';
 export {
+	KATEX_CDN,
+	KATEX_VERSION,
 	equationPlugin,
 	insertEquation,
 	insertInlineEquation,
 	setEquationTex,
 	type EquationPluginOptions,
+	type KatexLoader,
+	type KatexRenderOptions,
 	type KatexRenderer
 } from './equation.js';
 export {

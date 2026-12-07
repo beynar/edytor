@@ -5,6 +5,7 @@
 	import { page } from '$app/state';
 	import '$lib/themes/notion.css';
 	import '$registry/edytor/chrome/tokens.css';
+	import 'katex/dist/katex.min.css';
 	import './demo.css';
 
 	let editor = $state.raw<Editor | undefined>();
@@ -24,6 +25,9 @@
 		text.toLowerCase().includes(query.trim().toLowerCase());
 
 	const plugins = edytorPlugins({
+		equation: {
+			katex: () => import('katex')
+		},
 		mention: {
 			search: (query) => PEOPLE.filter((person) => matching(query, person.label))
 		},

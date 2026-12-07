@@ -10,40 +10,165 @@ import type {
 	Plugin
 } from '../core/types.js';
 
-export type KatexRenderer = {
-	renderToString: (tex: string, opts?: { displayMode?: boolean; throwOnError?: boolean }) => string;
+export const KATEX_VERSION = '0.18.7';
+export const KATEX_CDN = `https://cdn.jsdelivr.net/npm/katex@${KATEX_VERSION}/dist/`;
+
+export type KatexRenderOptions = {
+	displayMode?: boolean;
+	throwOnError?: boolean;
+	trust?: boolean;
+	strict?: boolean;
+	macros?: Record<string, string>;
 };
+
+export type KatexRenderer = {
+	renderToString: (tex: string, opts?: KatexRenderOptions) => string;
+};
+
+export type KatexLoader = () => Promise<KatexRenderer | { default: KatexRenderer }>;
 
 export type EquationPluginOptions = {
-	/** Optional KaTeX renderer (`katex.renderToString`). Without one, equations render cleanly as styled TeX source. */
-	katex?: KatexRenderer;
+	/**
+	 * KaTeX source:
+	 * - omitted: lazily loads pinned `KATEX_CDN` (`katex.mjs` + `katex.min.css`) in real browsers
+	 * - `string`: custom `https://` or same-origin `/...` base URL holding `katex.mjs` + `katex.min.css`
+	 * - `KatexLoader`: lazy module loader (e.g. `() => import('katex')`; app imports `katex.min.css`)
+	 * - `KatexRenderer`: direct KaTeX renderer (`katex.renderToString`)
+	 * - `false`: source-only mode (never loads KaTeX)
+	 */
+	katex?: KatexRenderer | KatexLoader | string | false;
+	/** Optional TeX macros passed to KaTeX (e.g. `{ '\\RR': '\\mathbb{R}' }`). */
+	macros?: Record<string, string>;
 };
 
-const texOf = (data?: Record<string, unknown>): string => {
-	if (typeof data?.tex === 'string') return data.tex;
-	if (typeof data?.expression === 'string') return data.expression;
-	return '';
+const KATEX_STYLE_ATTR = 'data-edytor-katex';
+const SAFE_BASE_RE = /^(?:https:\/\/|\/(?!\/))/i;
+const cdnCache = new Map<string, KatexRenderer | Promise<KatexRenderer | null>>();
+
+const extractKatex = (mod: unknown): KatexRenderer | null => {
+	const obj = mod as
+		| (Partial<KatexRenderer> & { default?: Partial<KatexRenderer> })
+		| null
+		| undefined;
+	const k = typeof obj?.renderToString === 'function' ? obj : obj?.default;
+	return typeof k?.renderToString === 'function' ? (k as KatexRenderer) : null;
+};
+
+const safeKatexBaseUrl = (raw: string): string | null => {
+	const s = raw.trim();
+	return s && SAFE_BASE_RE.test(s) ? (s.endsWith('/') ? s : `${s}/`) : null;
+};
+
+const loadMod = (p: Promise<unknown>) => p.then(extractKatex, () => null);
+
+type KatexState = {
+	k: KatexRenderer | null;
+	p: Promise<KatexRenderer | null> | null;
+};
+
+const resolveKatex = (
+	doc: Document,
+	opt: EquationPluginOptions['katex'],
+	state: KatexState
+): KatexRenderer | Promise<KatexRenderer | null> | null => {
+	if (state.k || opt === false) return state.k;
+	if (typeof opt === 'function') {
+		if (!state.p) {
+			try {
+				state.p = loadMod(Promise.resolve(opt())).then((k) => {
+					if (k) state.k = k;
+					else state.p = null;
+					return k;
+				});
+			} catch {
+				return null;
+			}
+		}
+		return state.p;
+	}
+	if (
+		typeof window === 'undefined' ||
+		typeof document === 'undefined' ||
+		/jsdom/i.test(navigator.userAgent ?? '')
+	)
+		return null;
+	if (opt === undefined) {
+		const g = extractKatex((globalThis as { katex?: unknown }).katex);
+		if (g) return (state.k = g);
+	}
+	const root =
+		typeof opt === 'string' ? safeKatexBaseUrl(opt) : opt === undefined ? KATEX_CDN : null;
+	if (!root) return null;
+	const head = doc.head;
+	const href = `${root}katex.min.css`;
+	if (
+		head &&
+		![...head.querySelectorAll(`link[${KATEX_STYLE_ATTR}]`)].some(
+			(l) => l.getAttribute('href') === href
+		)
+	) {
+		const link = Object.assign(doc.createElement('link'), { rel: 'stylesheet', href });
+		link.setAttribute(KATEX_STYLE_ATTR, '');
+		head.appendChild(link);
+	}
+	let hit = cdnCache.get(root);
+	if (!hit) {
+		hit = loadMod(import(/* @vite-ignore */ `${root}katex.mjs`)).then((k) => {
+			if (k) cdnCache.set(root, k);
+			else cdnCache.delete(root);
+			return k;
+		});
+		cdnCache.set(root, hit);
+	}
+	return 'renderToString' in hit ? (state.k = hit) : hit;
+};
+
+const texOf = (d?: Record<string, unknown>): string =>
+	typeof d?.tex === 'string' ? d.tex : typeof d?.expression === 'string' ? d.expression : '';
+
+const applyKatex = (
+	el: HTMLElement,
+	tex: string,
+	displayMode: boolean,
+	katex: KatexRenderer,
+	macros?: Record<string, string>
+): boolean => {
+	try {
+		el.innerHTML = katex.renderToString(tex, {
+			displayMode,
+			throwOnError: false,
+			trust: false,
+			strict: false,
+			macros
+		});
+		return true;
+	} catch {
+		return false;
+	}
 };
 
 const renderTexInto = (
 	el: HTMLElement,
 	tex: string,
 	displayMode: boolean,
-	katex?: KatexRenderer
+	opt: EquationPluginOptions['katex'],
+	state: KatexState,
+	macros?: Record<string, string>
 ): void => {
-	if (katex) {
-		try {
-			el.innerHTML = katex.renderToString(tex, { displayMode, throwOnError: false });
-			return;
-		} catch {
-			// Fall through to plain TeX code fallback
-		}
-	}
+	const hit = tex ? resolveKatex(el.ownerDocument, opt, state) : state.k;
+	if (hit && 'renderToString' in hit && applyKatex(el, tex, displayMode, hit, macros)) return;
 	const code = el.ownerDocument.createElement('code');
 	code.className = 'v9-tex';
 	code.setAttribute('data-edytor-equation-source', '');
 	code.textContent = tex;
 	el.replaceChildren(code);
+
+	if (hit && 'then' in hit) {
+		void hit.then((loaded) => {
+			if (!loaded || !el.isConnected || el.getAttribute('data-tex') !== tex) return;
+			applyKatex(el, tex, displayMode, loaded, macros);
+		});
+	}
 };
 
 /** Insert an `equation` void block after the current selection. */
@@ -75,6 +200,10 @@ export const setEquationTex = (editor: Editor, blockId: BlockId, tex: string): b
 export const equationPlugin =
 	(opts: EquationPluginOptions = {}): Plugin =>
 	() => {
+		const state: KatexState = {
+			k: opts.katex && typeof opts.katex === 'object' ? extractKatex(opts.katex) : null,
+			p: null
+		};
 		const blockDef: BlockDef = {
 			tag: 'div',
 			class: 'v9-equation',
@@ -89,7 +218,7 @@ export const equationPlugin =
 				const sync = (b: BlockRecord) => {
 					const tex = texOf(b.data);
 					contentSlot.setAttribute('data-tex', tex);
-					renderTexInto(contentSlot, tex, true, opts.katex);
+					renderTexInto(contentSlot, tex, true, opts.katex, state, opts.macros);
 				};
 				sync(block);
 				host.appendChild(contentSlot);
@@ -105,7 +234,7 @@ export const equationPlugin =
 				const sync = (a: AtomRun) => {
 					const tex = texOf(a.data);
 					host.setAttribute('data-tex', tex);
-					renderTexInto(host, tex, false, opts.katex);
+					renderTexInto(host, tex, false, opts.katex, state, opts.macros);
 				};
 				sync(atom);
 				return { update: sync };

@@ -82,9 +82,14 @@ const setBlockTypeAndData = (
 const dispatchOpenEquation = (blockId: string, atomId?: string) => {
 	if (typeof document === 'undefined') return;
 	const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(blockId) : blockId;
-	const host = document
-		.querySelector(`[data-edytor-block="${esc}"]`)
-		?.closest('[data-edytor]') as HTMLElement | null;
+	const activeHost = (document.activeElement as HTMLElement | null)?.closest?.(
+		'[data-edytor]'
+	) as HTMLElement | null;
+	const host =
+		(activeHost?.querySelector(`[data-edytor-block="${esc}"]`) ? activeHost : null) ??
+		(document
+			.querySelector(`[data-edytor-block="${esc}"]`)
+			?.closest('[data-edytor]') as HTMLElement | null);
 	host?.dispatchEvent(
 		new CustomEvent('edytor:open-equation', {
 			bubbles: true,
@@ -277,6 +282,8 @@ export const defaultSlashItems = (): readonly SlashItem[] => [
 		group: 'Advanced blocks',
 		keywords: ['math', 'tex', 'katex', 'latex', 'inline', 'equation'],
 		run: (ed, id) => {
+			if (ed.roleOf(ed.doc.block(id)?.type ?? '')?.island) return;
+			ed.backend.stopCapturing();
 			if (!insertInlineEquation(ed, '')) return;
 			const sel = ed.selection;
 			const blockId = sel?.kind === 'range' ? sel.focus.block : id;

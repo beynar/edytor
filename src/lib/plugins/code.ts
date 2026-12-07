@@ -7,6 +7,7 @@ import { jsx } from '@tanstack/highlight/languages/jsx';
 import { insertText } from '../commands/text.js';
 import { caret, isCollapsed } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, ContentRun, Editor, Plugin } from '../core/types.js';
+import { domEl } from './dom.js';
 
 export type CodeLanguage = {
 	readonly id: string;
@@ -173,25 +174,27 @@ export const codePlugin = (): Plugin => (editor) => {
 		},
 		mount: (host, { block, editor: ed, contentSlot, childrenSlot }) => {
 			const doc = host.ownerDocument;
-			const header = doc.createElement('div');
-			header.setAttribute('data-edytor-code-header', '');
+			const header = domEl(doc, 'div', {
+				'data-edytor-code-header': '',
+				'data-edytor-control': ''
+			});
 			header.contentEditable = 'false';
 
-			const select = doc.createElement('select');
-			select.className = 'edytor-code-lang-select';
-			select.setAttribute('aria-label', 'Code language');
+			const select = domEl(doc, 'select', {
+				class: 'edytor-code-lang-select',
+				'aria-label': 'Code language'
+			});
 			for (const item of CODE_LANGUAGES) {
-				const opt = doc.createElement('option');
-				opt.value = item.id;
-				opt.textContent = item.label;
+				const opt = domEl(doc, 'option', { value: item.id }, item.label);
 				select.appendChild(opt);
 			}
 
-			const copyBtn = doc.createElement('button');
-			copyBtn.type = 'button';
-			copyBtn.className = 'edytor-code-copy-btn';
-			copyBtn.setAttribute('data-edytor-code-copy', '');
-			copyBtn.textContent = 'Copy';
+			const copyBtn = domEl(
+				doc,
+				'button',
+				{ type: 'button', class: 'edytor-code-copy-btn', 'data-edytor-code-copy': '' },
+				'Copy'
+			);
 
 			let copyTimer: ReturnType<typeof setTimeout> | null = null;
 			const onLangChange = () => {

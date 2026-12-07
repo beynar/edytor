@@ -281,13 +281,15 @@ test.describe('v9 demo regressions (equations, table block menu, resize stabilit
 		await expect(addRowBar).toBeVisible();
 		const w1 = await addRowBar.evaluate((el) => Math.round(el.getBoundingClientRect().width));
 		await page.setViewportSize({ width: 700, height: 900 });
-		await page.waitForTimeout(120);
-		const tableW2 = await table.evaluate((el) => Math.round(el.getBoundingClientRect().width));
-		const barW2 = await addRowBar.evaluate((el) => Math.round(el.getBoundingClientRect().width));
-		expect(Math.abs(barW2 - tableW2)).toBeLessThanOrEqual(2);
-		expect(barW2).not.toBe(w1);
+		await expect
+			.poll(async () => {
+				const tableW = await table.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+				const barW = await addRowBar.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+				return barW !== w1 && Math.abs(barW - tableW) <= 2;
+			})
+			.toBe(true);
 
-		// 5. Inline equation Mod+Shift+E opens panel, and Escape on empty inline equation removes the empty atom
+		// 5. Inline equation Mod+Shift+E stays anchored while typing, cleans up empty atom on Escape without orphan undo
 		await firstPara.scrollIntoViewIfNeeded();
 		await firstPara.click();
 		const inlineBefore = await page.locator('[data-edytor-inline-equation]').count();
@@ -295,9 +297,36 @@ test.describe('v9 demo regressions (equations, table block menu, resize stabilit
 		const eqPanel = page.locator('[data-edytor-equation-editor]');
 		await expect(eqPanel).toBeVisible();
 		await expect(page.locator('[data-edytor-inline-equation]')).toHaveCount(inlineBefore + 1);
+		const eqTextarea = eqPanel.locator('textarea');
+		await eqTextarea.fill('a^2+b^2');
+		// Panel must stay anchored near the inline equation (never drift to 0,0) and keep data-editing
+		const activeInline = page.locator('[data-edytor-inline-equation][data-editing="true"]');
+		await expect(activeInline).toHaveCount(1);
+		const ir = await activeInline.boundingBox();
+		const pr = await eqPanel.boundingBox();
+		expect(ir).not.toBeNull();
+		expect(pr).not.toBeNull();
+		const distY = Math.min(
+			Math.abs(pr!.y - (ir!.y + ir!.height)),
+			Math.abs(ir!.y - (pr!.y + pr!.height))
+		);
+		expect(distY, `panel=${JSON.stringify(pr)} inline=${JSON.stringify(ir)}`).toBeLessThan(40);
+		expect(pr!.y, `panel=${JSON.stringify(pr)} inline=${JSON.stringify(ir)}`).toBeGreaterThan(50);
+		await page.keyboard.press('Enter');
+		await expect(eqPanel).toBeHidden();
+		await expect(page.locator('[data-edytor-inline-equation]')).toHaveCount(inlineBefore + 1);
+
+		// Empty inline equation closed with Escape is removed cleanly (and Undo does not resurrect it)
+		await firstPara.click({ position: { x: 10, y: 10 } });
+		await page.keyboard.press(`${mod}+Shift+E`);
+		await expect(eqPanel).toBeVisible();
+		await expect(page.locator('[data-edytor-inline-equation]')).toHaveCount(inlineBefore + 2);
 		await page.keyboard.press('Escape');
 		await expect(eqPanel).toBeHidden();
-		await expect(page.locator('[data-edytor-inline-equation]')).toHaveCount(inlineBefore);
+		await expect(page.locator('[data-edytor-inline-equation]')).toHaveCount(inlineBefore + 1);
+		// Undo must step back to before the equation edit, never resurrecting a phantom empty atom
+		await page.keyboard.press(`${mod}+z`);
+		await expect(page.locator('[data-edytor-inline-equation][data-tex=""]')).toHaveCount(0);
 
 		// 6. Pasting an HTML <table> creates a native table block with header row
 		const tablesBefore = await page.locator('[data-edytor-table]').count();

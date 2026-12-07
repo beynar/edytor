@@ -17,6 +17,7 @@ Edytor is pre-1.0: a release keeps no compatibility shim beyond the deprecated a
 #### New
 
 - **Per-block placeholders via `BlockDef.placeholder`.** `BlockDef` accepts an optional `placeholder?: string | ((block: BlockRecord) => string)` (used by `richTextPlugin` from `richTextEnglish.placeholders`, with `editor.placeholder` taking precedence on the editor's default block type).
+- **Notion-parity shortcuts, equation UX, HTML table paste, and chrome islands.** Added `Mod+D` (duplicate block(s)), `Mod+Shift+ArrowUp/Down` (move block(s)), `Mod+/` (open block menu), `Mod+Alt+0..9` (block conversion, macOS Option+Digit safe without colliding with Windows AltGr), `Mod+Shift+E` (inline equation) and `Enter` on block equations, empty equation placeholders, `>> ` toggle and `_italic_`/`__bold__` markdown rules, HTML `<table>` paste (`thead`/`th`/`colspan`/`rowspan`/nested tables), multi-block `BlockMenu` actions with `Color` guards and callout `Change icon`, `mediaUploaderOf`/`isMediaUploading`/`CODE_LANGUAGES` exports, and `CodeHeader`/`LanguageMenu`/`MediaEmpty` + reactive table `+` bars wired in `EdytorChrome`.
 
 #### Fixed
 

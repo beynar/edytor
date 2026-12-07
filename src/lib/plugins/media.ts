@@ -46,6 +46,14 @@ export const canUploadFile = (editor: Editor, file: File): boolean => {
 	return !!map && classifyFile(file, map) !== null;
 };
 
+/** Return the upload callback registered for `kind` on `editor`, if any. */
+export const mediaUploaderOf = (editor: Editor, kind: MediaKind): MediaUploadFn | undefined =>
+	editorUploaders.get(editor)?.[kind];
+
+/** True while `blockId` has an in-flight optimistic file upload. */
+export const isMediaUploading = (editor: Editor, blockId: BlockId): boolean =>
+	!!localUploads.get(editor)?.has(blockId);
+
 /**
  * Insert one or more dropped/pasted external `File`s in a single atomic undo step,
  * using optimistic `blob:` previews and updating `src` silently when each upload resolves.
@@ -338,15 +346,19 @@ const normalizeWidth = (width: unknown): number | undefined =>
 
 /** Insert an `image` void block after the selection (rejects unsafe URLs). */
 export const insertImage = (editor: Editor, input: string | ImageAttrs): BlockId | undefined => {
-	const attrs: ImageAttrs = typeof input === 'string' ? { src: input } : input;
-	const src = safeImageSrc(attrs.src);
+	const a: ImageAttrs = typeof input === 'string' ? { src: input } : input;
+	const src = safeImageSrc(a.src);
 	if (!src) return undefined;
-	const width = normalizeWidth(attrs.width);
-	const data: Record<string, unknown> = { src };
-	if (typeof attrs.alt === 'string' && attrs.alt) data.alt = attrs.alt;
-	if (typeof attrs.caption === 'string' && attrs.caption) data.caption = attrs.caption;
-	if (width !== undefined) data.width = width;
-	return insertVoidAfterSelection(editor, { type: 'image', data });
+	const width = normalizeWidth(a.width);
+	return insertVoidAfterSelection(editor, {
+		type: 'image',
+		data: {
+			src,
+			...(typeof a.alt === 'string' && a.alt ? { alt: a.alt } : {}),
+			...(typeof a.caption === 'string' && a.caption ? { caption: a.caption } : {}),
+			...(width !== undefined ? { width } : {})
+		}
+	});
 };
 
 /** Set or clear (`null`) the CSS pixel width of an `image` block. */
@@ -380,16 +392,21 @@ export const insertAudio = insertMediaKind('audio');
 /** Insert a `file` void block after the selection (rejects unsafe URLs). */
 export const insertFile = (
 	editor: Editor,
-	attrs: { src: string; name?: string; size?: number }
+	a: { src: string; name?: string; size?: number }
 ): BlockId | undefined => {
-	const src = safeMediaSrc(attrs.src);
-	if (!src) return undefined;
-	const data: Record<string, unknown> = { src };
-	if (attrs.name) data.name = attrs.name;
-	if (typeof attrs.size === 'number' && Number.isFinite(attrs.size) && attrs.size >= 0) {
-		data.size = attrs.size;
-	}
-	return insertVoidAfterSelection(editor, { type: 'file', data });
+	const src = safeMediaSrc(a.src);
+	return src
+		? insertVoidAfterSelection(editor, {
+				type: 'file',
+				data: {
+					src,
+					...(a.name ? { name: a.name } : {}),
+					...(typeof a.size === 'number' && Number.isFinite(a.size) && a.size >= 0
+						? { size: a.size }
+						: {})
+				}
+			})
+		: undefined;
 };
 
 /** Insert an `embed` void block for an allowlisted provider URL. */
@@ -399,36 +416,45 @@ export const insertEmbed = (
 	providers: readonly EmbedProvider[] = EMBED_PROVIDERS
 ): BlockId | undefined => {
 	const resolved = embedSourceOf(url, providers);
-	if (!resolved) return undefined;
-	return insertVoidAfterSelection(editor, {
-		type: 'embed',
-		data: { url: safeWebUrl(url)!, provider: resolved.provider.name }
-	});
+	return resolved
+		? insertVoidAfterSelection(editor, {
+				type: 'embed',
+				data: { url: safeWebUrl(url)!, provider: resolved.provider.name }
+			})
+		: undefined;
 };
 
 /** Insert a `bookmark` void block for an `http(s):` URL. */
 export const insertBookmark = (
 	editor: Editor,
-	attrs: { url: string; title?: string; description?: string }
+	a: { url: string; title?: string; description?: string }
 ): BlockId | undefined => {
-	const url = safeWebUrl(attrs.url);
-	if (!url) return undefined;
-	const data: Record<string, unknown> = { url };
-	if (attrs.title) data.title = attrs.title;
-	if (attrs.description) data.description = attrs.description;
-	return insertVoidAfterSelection(editor, { type: 'bookmark', data });
+	const url = safeWebUrl(a.url);
+	return url
+		? insertVoidAfterSelection(editor, {
+				type: 'bookmark',
+				data: {
+					url,
+					...(a.title ? { title: a.title } : {}),
+					...(a.description ? { description: a.description } : {})
+				}
+			})
+		: undefined;
 };
 
 /** Insert a `page` sub-page link void block. */
 export const insertPage = (
 	editor: Editor,
-	attrs: { title?: string; icon?: string; pageId?: string } = {}
-): BlockId | undefined => {
-	const data: Record<string, unknown> = { title: attrs.title ?? pageEnglish.untitled };
-	if (attrs.icon !== undefined) data.icon = attrs.icon;
-	if (attrs.pageId !== undefined) data.pageId = attrs.pageId;
-	return insertVoidAfterSelection(editor, { type: 'page', data });
-};
+	a: { title?: string; icon?: string; pageId?: string } = {}
+): BlockId | undefined =>
+	insertVoidAfterSelection(editor, {
+		type: 'page',
+		data: {
+			title: a.title ?? pageEnglish.untitled,
+			...(a.icon !== undefined ? { icon: a.icon } : {}),
+			...(a.pageId !== undefined ? { pageId: a.pageId } : {})
+		}
+	});
 
 const extLink = (doc: Document, className: string, href: string, text?: string) =>
 	domEl(doc, 'a', { class: className, href, target: '_blank', rel: 'noopener noreferrer' }, text);
@@ -666,8 +692,7 @@ const mediaElementPlugin =
 					}
 					if (typeof b.data?.caption === 'string' && b.data.caption) {
 						if (!capEl) {
-							capEl = doc.createElement('figcaption');
-							capEl.className = 'v9-caption';
+							capEl = domEl(doc, 'figcaption', { class: 'v9-caption' });
 							contentSlot.appendChild(capEl);
 						}
 						capEl.textContent = b.data.caption;

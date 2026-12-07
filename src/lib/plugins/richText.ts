@@ -1,5 +1,5 @@
 import { duplicateBlocks, moveBlocksStep, nestBlock, unnestBlock } from '../commands/blocks.js';
-import { toggleMark } from '../commands/text.js';
+import { RESET_BLOCK_DATA, toggleMark } from '../commands/text.js';
 import { pruneMoveIds } from '../core/local.js';
 import { blocksInRange, orderedRange } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, Editor, Plugin } from '../core/types.js';
@@ -257,13 +257,12 @@ const CALLOUT_DEF: BlockDef = {
 			id: 'callout.icon',
 			label: richTextEnglish.calloutIcon.change,
 			icon: 'callout.icon',
-			run: () => {
-				const el =
-					typeof document !== 'undefined'
-						? (document.querySelector(
-								`[data-edytor-block="${id}"] [data-edytor-callout-icon]`
-							) as HTMLElement | null)
-						: null;
+			run: (_e, _id, h) => {
+				const root = h ?? (typeof document !== 'undefined' ? document : null);
+				const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
+				const el = root?.querySelector(
+					`[data-edytor-block="${esc}"] [data-edytor-callout-icon]`
+				) as HTMLElement | null;
 				el?.click();
 				return !!el;
 			}
@@ -325,7 +324,14 @@ const patchSelectionBlocks = (
 	const ids = selectedBlockIds(editor).filter((id) => isConvertibleTextBlock(editor, id));
 	if (!ids.length) return false;
 	return !!editor.transact((tx) => {
-		for (const id of ids) tx.patch(id, change);
+		for (const id of ids) {
+			const reset =
+				change.type === editor.defaultBlockType
+					? RESET_BLOCK_DATA[tx.doc.block(id)?.type ?? '']
+					: undefined;
+			const data = reset ? { ...reset, ...change.data } : change.data;
+			tx.patch(id, data ? { type: change.type, data } : { type: change.type });
+		}
 		return true;
 	});
 };
@@ -468,7 +474,7 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			...Object.fromEntries(
 				(
 					[
-						['0', 'paragraph', { level: undefined }],
+						['0', 'paragraph'],
 						['1', 'heading', { level: 1 }],
 						['2', 'heading', { level: 2 }],
 						['3', 'heading', { level: 3 }],

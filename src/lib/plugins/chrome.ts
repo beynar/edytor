@@ -8,7 +8,7 @@ import { toggleMark as toggleMarkCmd } from '../commands/text.js';
 import { blockMenuEnglish, codeEnglish, richTextEnglish } from '../labels.js';
 import { findControllerOf } from './find.js';
 import { BLOCK_COLORS, DEFAULT_CALLOUT_ICON } from './richText.js';
-import { sameMarks } from '../core/local.js';
+import { pruneMoveIds, sameMarks } from '../core/local.js';
 import {
 	blocksInRange,
 	caret,
@@ -756,7 +756,7 @@ export type BlockMenuItem = {
 	readonly submenu?: BlockMenuSubmenuId;
 	readonly children?: readonly BlockMenuItem[];
 	readonly danger?: boolean;
-	readonly run?: (editor: Editor, blockId: BlockId) => boolean | void;
+	readonly run?: (editor: Editor, blockId: BlockId, host?: HTMLElement | null) => boolean | void;
 };
 
 export type BlockMenuOptions = {
@@ -982,10 +982,12 @@ export const createBlockMenuController = (
 		if (opts.items) return opts.items;
 		if (!blockId) return buildDefaultBlockMenuItems(false, false, false, false);
 		const ids = targetIdsFor(editor, blockId);
-		const parent = editor.doc.parentOf(ids[0]!);
-		const sameParent = ids.every((id) => editor.doc.parentOf(id) === parent);
+		const moveIds = pruneMoveIds(ids, (id) => editor.doc.parentOf(id));
+		const parent = moveIds.length ? editor.doc.parentOf(moveIds[0]!) : null;
+		const sameParent =
+			moveIds.length > 0 && moveIds.every((id) => editor.doc.parentOf(id) === parent);
 		const sibs = sameParent ? editor.doc.children(parent) : [];
-		const indices = sameParent ? ids.map((id) => sibs.indexOf(id)).sort((a, b) => a - b) : [];
+		const indices = sameParent ? moveIds.map((id) => sibs.indexOf(id)).sort((a, b) => a - b) : [];
 		const canMoveUp = sameParent && indices.length > 0 && indices[0]! > 0;
 		const canMoveDown = sameParent && indices.length > 0 && indices.at(-1)! < sibs.length - 1;
 		const canTurnInto = ids.some((id) => isConvertibleBlock(editor, id));
@@ -1143,7 +1145,11 @@ export const createBlockMenuController = (
 		}
 		if (!item.run) return false;
 		const targetBlock = blockId;
-		const res = item.run(editor, targetBlock);
+		const host =
+			(typeof opts.editorHost === 'function' ? opts.editorHost() : opts.editorHost) ??
+			triggerEl?.closest?.('[data-edytor]') ??
+			null;
+		const res = item.run(editor, targetBlock, host as HTMLElement | null);
 		if (res === false) return false;
 		if (item.checked === undefined) close('action');
 		else emit();

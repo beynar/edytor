@@ -1,33 +1,14 @@
 <script module lang="ts">
+	import { CODE_LANGUAGES } from 'edytor';
+
 	export type CodeLanguageOption = {
 		readonly id: string;
 		readonly label: string;
 	};
 
-	export const DEFAULT_CODE_LANGUAGES: readonly CodeLanguageOption[] = [
-		{ id: 'plaintext', label: 'Plain text' },
-		{ id: 'bash', label: 'Bash' },
-		{ id: 'cpp', label: 'C++' },
-		{ id: 'css', label: 'CSS' },
-		{ id: 'diff', label: 'Diff' },
-		{ id: 'docker', label: 'Docker' },
-		{ id: 'go', label: 'Go' },
-		{ id: 'html', label: 'HTML' },
-		{ id: 'javascript', label: 'JavaScript' },
-		{ id: 'json', label: 'JSON' },
-		{ id: 'markdown', label: 'Markdown' },
-		{ id: 'mermaid', label: 'Mermaid' },
-		{ id: 'php', label: 'PHP' },
-		{ id: 'python', label: 'Python' },
-		{ id: 'rust', label: 'Rust' },
-		{ id: 'sql', label: 'SQL' },
-		{ id: 'svelte', label: 'Svelte' },
-		{ id: 'toml', label: 'TOML' },
-		{ id: 'typescript', label: 'TypeScript' },
-		{ id: 'vue', label: 'Vue' },
-		{ id: 'xml', label: 'XML' },
-		{ id: 'yaml', label: 'YAML' }
-	];
+	export const DEFAULT_CODE_LANGUAGES: readonly CodeLanguageOption[] = CODE_LANGUAGES.map(
+		({ id, label }) => ({ id, label })
+	);
 </script>
 
 <script lang="ts">

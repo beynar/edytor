@@ -12,7 +12,13 @@ import {
 	insertInlineEquation
 } from '../../lib/plugins/equation.js';
 import { markdownShortcutsPlugin } from '../../lib/plugins/markdownShortcuts.js';
-import { mediaPlugin } from '../../lib/plugins/media.js';
+import {
+	insertImage,
+	insertUploadedFiles,
+	isMediaUploading,
+	mediaPlugin,
+	mediaUploaderOf
+} from '../../lib/plugins/media.js';
 import { richTextPlugin } from '../../lib/plugins/richText.js';
 import { insertTable, tablePlugin } from '../../lib/plugins/table.js';
 import { tocPlugin } from '../../lib/plugins/toc.js';
@@ -87,7 +93,7 @@ describe('Notion parity — Lot 1: shortcuts & equations', () => {
 		}
 	});
 
-	it('Mod+Alt+0..9 converts block types including macOS Option+Digit key codes', () => {
+	it('Mod+Alt+0..9 converts block types, clears metadata on Mod+Alt+0, and ignores Windows AltGr characters', () => {
 		const editor = createEditor({
 			plugins: [richTextPlugin()],
 			initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Item' }] }] }
@@ -97,19 +103,39 @@ describe('Notion parity — Lot 1: shortcuts & equations', () => {
 		const view = createView(editor, host);
 		try {
 			editor.setSelection(caret('p1', 0));
-			const expected: Array<[string, string, string]> = [
-				['4', '¢', 'todo'],
-				['5', '∞', 'bullet'],
-				['6', '§', 'ordered'],
-				['7', '¶', 'toggle'],
-				['8', '•', 'code'],
-				['9', 'ª', 'quote'],
-				['0', 'º', 'paragraph']
+			const expected: Array<[string, string]> = [
+				['4', 'todo'],
+				['5', 'bullet'],
+				['6', 'ordered'],
+				['7', 'toggle'],
+				['8', 'code'],
+				['9', 'quote'],
+				['0', 'paragraph']
 			];
-			for (const [digit, macKey, type] of expected) {
-				fireKey(host, macKey, { ctrlKey: true, altKey: true, code: `Digit${digit}` });
+			for (const [digit, type] of expected) {
+				fireKey(host, digit, { ctrlKey: true, altKey: true, code: `Digit${digit}` });
 				expect(editor.doc.block('p1')?.type).toBe(type);
 			}
+			// Mod+Alt+0 clears leftover block metadata (checked/icon/tone/open/language)
+			editor.transact((tx) => {
+				tx.patch('p1', { type: 'callout', data: { icon: '🚀', tone: 'blue' } });
+			});
+			fireKey(host, '0', { ctrlKey: true, altKey: true, code: 'Digit0' });
+			expect(editor.doc.block('p1')?.type).toBe('paragraph');
+			expect(editor.doc.block('p1')?.data.icon).toBeUndefined();
+			expect(editor.doc.block('p1')?.data.tone).toBeUndefined();
+
+			// Windows AltGr (ctrlKey + altKey with symbol key like '{' on Digit7 or '@' on Digit0)
+			// must NEVER hijack typing to convert blocks
+			editor.transact((tx) => {
+				tx.patch('p1', { type: 'heading', data: { level: 2 } });
+			});
+			const altGrEv = fireKey(host, '@', { ctrlKey: true, altKey: true, code: 'Digit0' });
+			expect(altGrEv.defaultPrevented).toBe(false);
+			expect(editor.doc.block('p1')?.type).toBe('heading');
+			const braceEv = fireKey(host, '{', { ctrlKey: true, altKey: true, code: 'Digit7' });
+			expect(braceEv.defaultPrevented).toBe(false);
+			expect(editor.doc.block('p1')?.type).toBe('heading');
 		} finally {
 			view.destroy();
 			host.remove();
@@ -506,7 +532,127 @@ describe('Notion parity — Lot 3: editing, HTML tables, and markdown', () => {
 			editor.setSelection(caret('p1', editor.doc.lengthOf('p1')));
 			expect(pasteDataTransfer(editor, makeDt(' my_var_name _em_ __strong__'))).toBe(true);
 			expect(editor.doc.textOf('p1')).toContain('my_var_name em strong');
+
+			// URLs with underscore path segments and Unicode words must not trigger italic
+			editor.setSelection(caret('p1', editor.doc.lengthOf('p1')));
+			expect(pasteDataTransfer(editor, makeDt(' https://x.com/_a_/b naïve_x_'))).toBe(true);
+			expect(editor.doc.textOf('p1')).toContain('https://x.com/_a_/b naïve_x_');
 		} finally {
+			editor.destroy();
+		}
+	});
+
+	it('merges middle children inside a callout/toggle on Backspace (only first child outdents)', () => {
+		const editor = createEditor({
+			plugins: [richTextPlugin()],
+			initial: {
+				children: [
+					{
+						id: 'co',
+						type: 'callout',
+						data: { icon: '💡' },
+						runs: [{ text: 'Title' }],
+						children: [
+							{ id: 'c1', type: 'paragraph', runs: [{ text: 'one' }] },
+							{ id: 'c2', type: 'paragraph', runs: [{ text: 'two' }] },
+							{ id: 'c3', type: 'paragraph', runs: [{ text: 'three' }] }
+						]
+					}
+				]
+			}
+		});
+		try {
+			// Backspace at offset 0 of middle child merges into previous sibling inside the callout
+			editor.setSelection(caret('c2', 0));
+			expect(deleteBackward(editor)).toBe(true);
+			expect(editor.doc.children('co')).toEqual(['c1', 'c3']);
+			expect(editor.doc.textOf('c1')).toBe('onetwo');
+			expect(editor.doc.children('c1')).toEqual([]);
+
+			// Backspace at offset 0 of first child outdents it out of the callout
+			editor.setSelection(caret('c1', 0));
+			expect(deleteBackward(editor)).toBe(true);
+			expect(editor.doc.parentOf('c1')).toBeNull();
+		} finally {
+			editor.destroy();
+		}
+	});
+
+	it('preserves colspan, rowspan, and nested table text when pasting HTML tables', () => {
+		const html = `<table>
+			<tr><td colspan="2">A</td><td>B</td></tr>
+			<tr><td rowspan="2">P</td><td>Q</td><td>R</td></tr>
+			<tr><td>S</td><td><table><tr><td>nested</td></tr></table></td></tr>
+		</table>`;
+		const specs = parseHtmlToBlocks(html);
+		expect(specs).toHaveLength(1);
+		const grid = specs[0]!.children!.map((row) =>
+			row.children!.map((cell) =>
+				(cell.runs ?? []).map((r) => ('atom' in r ? '' : r.text)).join('')
+			)
+		);
+		expect(grid).toEqual([
+			['A', '', 'B'],
+			['P', 'Q', 'R'],
+			['', 'S', 'nested']
+		]);
+	});
+
+	it('inserts void media after the end of a multi-block range, guards Mod+Shift+E in code, and tracks media uploads', async () => {
+		let resolveUpload!: (url: string) => void;
+		const uploadFn = () =>
+			new Promise<string>((resolve) => {
+				resolveUpload = resolve;
+			});
+		const editor = createEditor({
+			plugins: [
+				richTextPlugin(),
+				codePlugin(),
+				equationPlugin(),
+				mediaPlugin({ upload: uploadFn })
+			],
+			initial: {
+				children: [
+					{ id: 'a', type: 'paragraph', runs: [{ text: 'Alpha' }] },
+					{ id: 'b', type: 'paragraph', runs: [{ text: 'Beta' }] },
+					{ id: 'c', type: 'paragraph', runs: [{ text: 'Gamma' }] },
+					{ id: 'cd', type: 'code', data: { language: 'js' }, runs: [{ text: 'const x = 1;' }] }
+				]
+			}
+		});
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(editor, host);
+		try {
+			// M2: insertImage with forward multi-block range lands after 'c', not between 'a' and 'b'
+			editor.setSelection(rangeSelection({ block: 'a', offset: 1 }, { block: 'c', offset: 2 }));
+			const imgId = insertImage(editor, 'https://example.com/pic.png');
+			expect(imgId).toBeTruthy();
+			const top = editor.doc.children(null);
+			expect(top.slice(0, 4)).toEqual(['a', 'b', 'c', imgId]);
+
+			// M3: Mod+Shift+E inside code block is ignored (no \uFFFC atom injected)
+			editor.setSelection(caret('cd', 3));
+			const ev = fireKey(host, 'E', { ctrlKey: true, shiftKey: true });
+			expect(ev.defaultPrevented).toBe(false);
+			expect(editor.doc.textOf('cd')).toBe('const x = 1;');
+
+			// H3 & M4: mediaUploaderOf exposes the single registered uploader; isMediaUploading tracks in-flight upload
+			expect(mediaUploaderOf(editor, 'image')).toBe(uploadFn);
+			editor.setSelection(caret('a', 0));
+			const file = new File(['abc'], 'photo.png', { type: 'image/png' });
+			expect(insertUploadedFiles(editor, [file])).toBe(true);
+			const uploadedId = editor.selection?.kind === 'blocks' ? editor.selection.ids[0] : undefined;
+			expect(uploadedId).toBeTruthy();
+			expect(isMediaUploading(editor, uploadedId!)).toBe(true);
+			resolveUpload('https://example.com/uploaded.png');
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(isMediaUploading(editor, uploadedId!)).toBe(false);
+			expect(editor.doc.block(uploadedId!)?.data.src).toBe('https://example.com/uploaded.png');
+		} finally {
+			view.destroy();
+			host.remove();
 			editor.destroy();
 		}
 	});

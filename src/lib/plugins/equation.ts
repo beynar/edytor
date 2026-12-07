@@ -270,11 +270,15 @@ export const equationPlugin =
 						);
 					}
 					const r = orderedRange(ed.doc, ed.selection);
-					if (!r) return false;
+					if (!r || ed.roleOf(ed.doc.block(r.start.block)?.type ?? '')?.island) return false;
 					const tex =
 						!isCollapsed(ed.selection) && r.start.block === r.end.block
-							? ed.doc.textOf(r.start.block).slice(r.start.offset, r.end.offset)
+							? ed.doc
+									.textOf(r.start.block)
+									.slice(r.start.offset, r.end.offset)
+									.replace(/\uFFFC/g, '')
 							: '';
+					ed.backend.stopCapturing();
 					if (!insertInlineEquation(ed, tex)) return false;
 					const next = ed.selection;
 					if (next?.kind === 'range') {

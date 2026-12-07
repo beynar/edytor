@@ -162,25 +162,21 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 	const toRemove: BlockId[] = [];
 	const removedSet = new Set<BlockId>();
 	const scheduleRemove = (id: BlockId) => {
-		let p = doc.parentOf(id);
-		while (p !== null) {
-			if (removedSet.has(p)) return;
-			p = doc.parentOf(p);
-		}
+		if (findAncestor(doc, id, (p) => removedSet.has(p)) !== null) return;
 		removedSet.add(id);
 		toRemove.push(id);
 	};
+	const clearText = (id: BlockId) => {
+		const len = doc.lengthOf(id);
+		if (len > 0) tx.splice(id, 0, len);
+	};
 
-	if (removeTrailingShell && trailingShell) {
-		scheduleRemove(trailingShell);
-	}
+	if (removeTrailingShell && trailingShell) scheduleRemove(trailingShell);
 
 	for (const id of spanned.slice(1, -1)) {
-		if (removedSet.has(id)) continue;
-		if (ancestorsOfFirst.has(id)) continue;
+		if (removedSet.has(id) || ancestorsOfFirst.has(id)) continue;
 		if (ancestorsOfLast.has(id) && !removeTrailingShell) {
-			const len = doc.lengthOf(id);
-			if (len > 0) tx.splice(id, 0, len);
+			clearText(id);
 			continue;
 		}
 		if (removeTrailingShell && trailingShell && isDescendantOf(doc, id, trailingShell)) continue;
@@ -190,17 +186,15 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 			const role = blk ? editor.roleOf(blk.type) : undefined;
 			// Inside a partially spanned table: clear cell text rather than removing cells/rows (keeps grid rectangular).
 			if (blk?.type === 'tableCell') {
-				const len = doc.lengthOf(id);
-				if (len > 0) tx.splice(id, 0, len);
+				clearText(id);
 				continue;
 			}
 			if (blk?.type === 'tableRow') continue;
 			// Inside a partially spanned columns layout: remove spanned children and let columnsPlugin prune empty columns.
 			if (blk?.type === 'column') {
 				const parentLayout = doc.parentOf(id);
-				if (parentLayout && !removedSet.has(parentLayout) && ancestorsOfLast.has(parentLayout)) {
+				if (parentLayout && !removedSet.has(parentLayout) && ancestorsOfLast.has(parentLayout))
 					continue;
-				}
 			}
 			if (role?.container && (ancestorsOfLast.has(id) || ancestorsOfFirst.has(id))) continue;
 		}
@@ -310,8 +304,9 @@ const walkRangeSpans = (
 /** Toggle or set a mark over the current range selection (or stage pending marks when collapsed). */
 export const toggleMark = (editor: Editor, name: string, value: unknown = true): boolean => {
 	const sel = editor.selection;
-	const r = sel?.kind === 'range' ? orderedRange(editor.doc, sel) : null;
-	if (!r || sel?.kind !== 'range') return false;
+	if (sel?.kind !== 'range') return false;
+	const r = orderedRange(editor.doc, sel);
+	if (!r) return false;
 	let sample: Marks = {};
 	if (isCollapsed(sel)) {
 		sample = sel.marks ?? inheritableMarks(editor.doc.marksAt(r.start));
@@ -321,15 +316,19 @@ export const toggleMark = (editor: Editor, name: string, value: unknown = true):
 			return true;
 		});
 	}
-	const clearing = sample[name] === value || (value === true && Boolean(sample[name]));
-	return setMark(editor, name, clearing ? null : value);
+	return setMark(
+		editor,
+		name,
+		sample[name] === value || (value === true && Boolean(sample[name])) ? null : value
+	);
 };
 
 /** Explicitly set a mark value (or pass `null` to clear) across the selection. */
 export const setMark = (editor: Editor, name: string, value: unknown): boolean => {
 	const sel = editor.selection;
-	const r = sel?.kind === 'range' ? orderedRange(editor.doc, sel) : null;
-	if (!r || sel?.kind !== 'range') return false;
+	if (sel?.kind !== 'range') return false;
+	const r = orderedRange(editor.doc, sel);
+	if (!r) return false;
 	if (isCollapsed(sel)) {
 		const cur = { ...(sel.marks ?? inheritableMarks(editor.doc.marksAt(r.start))) };
 		if (value === null || value === undefined || value === false) delete cur[name];
@@ -338,20 +337,26 @@ export const setMark = (editor: Editor, name: string, value: unknown): boolean =
 		return true;
 	}
 	return !!editor.transact((tx) => {
-		walkRangeSpans(tx.doc, r, (id, from, len) => {
-			tx.format(id, from, len, { [name]: value });
-		});
+		walkRangeSpans(tx.doc, r, (id, from, len) => tx.format(id, from, len, { [name]: value }));
 		return true;
 	});
 };
 
 const CONTINUING_LIST_TYPES = new Set(['bullet', 'ordered', 'todo']);
-const RESET_BLOCK_DATA: Record<string, Record<string, undefined>> = {
+export const RESET_BLOCK_DATA: Record<string, Record<string, undefined>> = {
 	todo: { checked: undefined },
 	heading: { level: undefined },
 	toggle: { open: undefined },
 	callout: { icon: undefined, tone: undefined },
 	code: { language: undefined }
+};
+
+const insertAfterInTx = (tx: Tx, id: BlockId, type: string): boolean => {
+	const pos = tx.doc.positionOf(id);
+	if (!pos) return false;
+	const [newId] = tx.insert(pos.parent, pos.index + 1, [{ type }]);
+	if (newId) tx.select(caret(newId, 0));
+	return true;
 };
 
 /** Split the block at the current selection (Enter). */
@@ -361,14 +366,7 @@ export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 		// Enter while a block selection (e.g. void divider/equation/image) is active inserts a
 		// fresh paragraph right after the last selected block instead of deleting the selection.
 		if (editor.selection?.kind === 'blocks' && editor.selection.ids.length > 0) {
-			const lastId = editor.selection.ids[editor.selection.ids.length - 1]!;
-			const pos = tx.doc.positionOf(lastId);
-			if (!pos) return false;
-			const [newId] = tx.insert(pos.parent, pos.index + 1, [
-				{ type: nextType ?? editor.defaultBlockType }
-			]);
-			if (newId) tx.select(caret(newId, 0));
-			return true;
+			return insertAfterInTx(tx, editor.selection.ids.at(-1)!, nextType ?? editor.defaultBlockType);
 		}
 
 		const at = deleteSelectionInTx(editor, tx);
@@ -386,13 +384,7 @@ export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 
 		// Void blocks with editable captions (e.g. image, custom widgets): never split the void;
 		// insert a fresh default paragraph right after the void block instead.
-		if (role?.void) {
-			const pos = tx.doc.positionOf(at.block);
-			if (!pos) return false;
-			const [newId] = tx.insert(pos.parent, pos.index + 1, [{ type: editor.defaultBlockType }]);
-			if (newId) tx.select(caret(newId, 0));
-			return true;
-		}
+		if (role?.void) return insertAfterInTx(tx, at.block, editor.defaultBlockType);
 
 		const len = tx.doc.lengthOf(at.block);
 		// Pressing Enter on an empty list/quote/callout item outdents (if nested) or exits to paragraph.
@@ -527,6 +519,46 @@ const deleteInBlock = (editor: Editor, p: Point, unit: 'char' | 'word', dir: -1 
 		return true;
 	});
 
+const mergeAcrossInTx = (
+	editor: Editor,
+	tx: Tx,
+	curId: BlockId,
+	dir: -1 | 1,
+	caretOffset?: number
+): boolean => {
+	const ord = tx.doc.order();
+	const curIdx = tx.doc.indexOf(curId);
+	if (curIdx < 0) return false;
+	const adjIdx = skipNonStops(editor, ord, curIdx + dir, dir, tx.doc);
+	if (adjIdx < 0 || adjIdx >= ord.length) return false;
+	const adjId = ord[adjIdx]!;
+	const adjBlk = tx.doc.block(adjId);
+	if (!adjBlk) return false;
+	const adjRole = editor.roleOf(adjBlk.type);
+	if (
+		adjRole?.container ||
+		adjRole?.island ||
+		enclosingTableContainer(editor, tx.doc, curId) !==
+			enclosingTableContainer(editor, tx.doc, adjId)
+	) {
+		return false;
+	}
+	const fromId = dir < 0 ? curId : adjId;
+	const intoId = dir < 0 ? adjId : curId;
+	if (adjRole?.void) {
+		const adjLayout = enclosingColumnsLayout(tx.doc, adjId);
+		tx.remove([adjId], false);
+		normalizeColumnsInTx(tx, adjLayout);
+		return true;
+	}
+	const fromLayout = enclosingColumnsLayout(tx.doc, fromId);
+	const intoOff = dir < 0 ? tx.doc.lengthOf(intoId) : (caretOffset ?? tx.doc.lengthOf(intoId));
+	tx.merge(fromId, intoId);
+	normalizeColumnsInTx(tx, fromLayout);
+	tx.select(caret(intoId, intoOff));
+	return true;
+};
+
 /** Delete backward (Backspace): deletes range/blocks, 1 grapheme/atom, or merges into previous block. */
 export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): boolean => {
 	const sel = editor.selection;
@@ -540,11 +572,7 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 		const blk = tx.doc.block(p.block);
 		if (!blk) return false;
 		const role = editor.roleOf(blk.type);
-
-		// Never turn a void block (e.g. image caption) into a paragraph or merge it on Backspace at 0.
 		if (role?.void) return false;
-
-		// Island blocks (e.g. tableCell, code): tableCell never merges/converts; empty code resets to paragraph.
 		if (role?.island) {
 			if (blk.type === 'code' && tx.doc.lengthOf(p.block) === 0) {
 				tx.patch(p.block, { type: editor.defaultBlockType, data: RESET_BLOCK_DATA.code });
@@ -553,55 +581,23 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 			}
 			return false;
 		}
-
-		// Outdent a nested block (non-container parent) before converting or merging.
 		const parent = tx.doc.parentOf(p.block);
 		if (
 			parent &&
 			!isStructuralContainer(editor, tx.doc, parent) &&
 			(blk.type !== editor.defaultBlockType ||
-				tx.doc.block(parent)?.type !== editor.defaultBlockType) &&
+				(tx.doc.block(parent)?.type !== editor.defaultBlockType &&
+					tx.doc.positionOf(p.block)?.index === 0)) &&
 			outdentInTx(editor, tx, p.block)
 		) {
 			tx.select(caret(p.block, 0));
 			return true;
 		}
-
 		if (blk.type !== editor.defaultBlockType) {
-			tx.patch(p.block, {
-				type: editor.defaultBlockType,
-				data: RESET_BLOCK_DATA[blk.type]
-			});
+			tx.patch(p.block, { type: editor.defaultBlockType, data: RESET_BLOCK_DATA[blk.type] });
 			return true;
 		}
-
-		// Find previous visible non-container block in document order
-		const ord = tx.doc.order();
-		const prevIdx = skipNonStops(editor, ord, tx.doc.indexOf(p.block) - 1, -1, tx.doc);
-		if (prevIdx < 0) return false;
-		const prevId = ord[prevIdx]!;
-		const prevBlk = tx.doc.block(prevId);
-		if (!prevBlk) return false;
-
-		// Never merge across table boundaries or into an island (tableCell/code).
-		// Cross-column merges ARE allowed and dissolve emptied columns/layouts atomically in this tx.
-		const myTable = enclosingTableContainer(editor, tx.doc, p.block);
-		const prevTable = enclosingTableContainer(editor, tx.doc, prevId);
-		if (myTable !== prevTable || editor.roleOf(prevBlk.type)?.island) {
-			return false;
-		}
-
-		const myLayout = enclosingColumnsLayout(tx.doc, p.block);
-		if (editor.roleOf(prevBlk.type)?.void) {
-			tx.remove([prevId], false);
-			normalizeColumnsInTx(tx, enclosingColumnsLayout(tx.doc, prevId));
-			return true;
-		}
-		const prevLen = tx.doc.lengthOf(prevId);
-		tx.merge(p.block, prevId);
-		normalizeColumnsInTx(tx, myLayout);
-		tx.select(caret(prevId, prevLen));
-		return true;
+		return mergeAcrossInTx(editor, tx, p.block, -1);
 	});
 };
 
@@ -611,41 +607,15 @@ export const deleteForward = (editor: Editor, unit: 'char' | 'word' = 'char'): b
 	if (!sel) return false;
 	if (sel.kind === 'blocks' || !isCollapsed(sel)) return deleteExpanded(editor);
 	const p = sel.anchor;
-	const len = editor.doc.lengthOf(p.block);
-	if (p.offset < len) return deleteInBlock(editor, p, unit, 1);
+	if (p.offset < editor.doc.lengthOf(p.block)) return deleteInBlock(editor, p, unit, 1);
 	return !!editor.transact((tx) => {
 		const blk = tx.doc.block(p.block);
 		if (!blk) return false;
 		const role = editor.roleOf(blk.type);
 		if (role?.island || role?.void) return false;
-
-		// Never pull hidden children out of a collapsed toggle on Delete.
 		if (blk.type === 'toggle' && !blk.data.open && tx.doc.children(p.block).length > 0) {
 			return false;
 		}
-
-		const ord = tx.doc.order();
-		const nextIdx = skipNonStops(editor, ord, tx.doc.indexOf(p.block) + 1, 1, tx.doc);
-		if (nextIdx <= 0 || nextIdx >= ord.length) return false;
-		const nextId = ord[nextIdx]!;
-		const nextBlk = tx.doc.block(nextId);
-		if (!nextBlk) return false;
-		const nextRole = editor.roleOf(nextBlk.type);
-		// Never merge across table boundaries or into an island (tableCell, code).
-		// Cross-column merges ARE allowed and dissolve emptied columns/layouts atomically.
-		const myTable = enclosingTableContainer(editor, tx.doc, p.block);
-		const nextTable = enclosingTableContainer(editor, tx.doc, nextId);
-		if (nextRole?.container || nextRole?.island || myTable !== nextTable) return false;
-
-		const nextLayout = enclosingColumnsLayout(tx.doc, nextId);
-		if (nextRole?.void) {
-			tx.remove([nextId], false);
-			normalizeColumnsInTx(tx, nextLayout);
-			return true;
-		}
-		tx.merge(nextId, p.block);
-		normalizeColumnsInTx(tx, nextLayout);
-		tx.select(caret(p.block, p.offset));
-		return true;
+		return mergeAcrossInTx(editor, tx, p.block, 1, p.offset);
 	});
 };

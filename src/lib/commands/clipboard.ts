@@ -51,18 +51,17 @@ const atomPlainText = (run: AtomRun): string => {
 };
 
 const wrapBlockHtml = (b: BlockRecord, inner: string): string => {
-	if (b.type === 'heading') {
+	const t = b.type;
+	if (t === 'heading') {
 		const lvl = Math.min(3, Math.max(1, Number(b.data.level) || 1));
 		return `<h${lvl}>${inner}</h${lvl}>`;
 	}
-	if (b.type === 'quote') return `<blockquote>${inner}</blockquote>`;
-	if (b.type === 'code') {
-		const lang = typeof b.data.language === 'string' ? b.data.language : '';
-		return `<pre data-language="${escapeHtml(lang)}"><code>${inner}</code></pre>`;
+	if (t === 'quote') return `<blockquote>${inner}</blockquote>`;
+	if (t === 'code') {
+		return `<pre data-language="${escapeHtml(typeof b.data.language === 'string' ? b.data.language : '')}"><code>${inner}</code></pre>`;
 	}
-	if (b.type === 'bullet' || b.type === 'ordered' || b.type === 'todo') {
-		const checked = b.type === 'todo' ? ` data-checked="${b.data.checked ? 'true' : 'false'}"` : '';
-		return `<li data-edytor-list="${b.type}"${checked}>${inner}</li>`;
+	if (t === 'bullet' || t === 'ordered' || t === 'todo') {
+		return `<li data-edytor-list="${t}"${t === 'todo' ? ` data-checked="${b.data.checked ? 'true' : 'false'}"` : ''}>${inner}</li>`;
 	}
 	return `<p>${inner}</p>`;
 };
@@ -146,15 +145,9 @@ const cloneSpecWithFreshIds = (
 	parentType: string | null = null
 ): BlockSpec => {
 	const rawType = typeof spec?.type === 'string' ? spec.type : editor.defaultBlockType;
-	let structuralOnly = false;
-	if (rawType !== editor.defaultBlockType) {
-		for (const d of editor.blocks.values()) {
-			if (d.role?.container && d.defaultChild === rawType) {
-				structuralOnly = true;
-				break;
-			}
-		}
-	}
+	const structuralOnly =
+		rawType !== editor.defaultBlockType &&
+		[...editor.blocks.values()].some((d) => d.role?.container && d.defaultChild === rawType);
 	const allowedHere =
 		editor.blocks.has(rawType) &&
 		(!structuralOnly ||
@@ -309,25 +302,41 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 			}
 			if (tag === 'table') {
 				flush();
-				const rows = [...el.querySelectorAll('tr')]
-					.filter((tr) => tr.closest('table') === el)
-					.map((tr) => [...tr.children].filter((c) => /^t[dh]$/.test(c.localName)))
-					.filter((r) => r.length);
-				if (rows.length) {
-					const cols = Math.max(...rows.map((r) => r.length));
+				const trs = [...el.querySelectorAll('tr')].filter((tr) => tr.closest('table') === el);
+				const cellsOf = (tr: Element) =>
+					[...tr.children].filter((c) => /^t[dh]$/.test(c.localName));
+				const grid: (Element | null)[][] = [];
+				let cols = 0;
+				trs.forEach((tr, ri) => {
+					const row = (grid[ri] ??= []);
+					let ci = 0;
+					for (const c of cellsOf(tr)) {
+						while (row[ci] !== undefined) ci++;
+						const cs = Math.max(1, Number(c.getAttribute('colspan')) || 1);
+						const rs = Math.max(1, Number(c.getAttribute('rowspan')) || 1);
+						for (let dr = 0; dr < rs; dr++)
+							for (let dc = 0; dc < cs; dc++) (grid[ri + dr] ??= [])[ci + dc] = dr || dc ? null : c;
+						ci += cs;
+					}
+					cols = Math.max(cols, row.length);
+				});
+				const rows = grid.filter((r) => r.length);
+				if (rows.length && cols) {
+					const fc = cellsOf(trs[0]!);
 					const headerRow =
-						!!el.querySelector(':scope > thead tr') || rows[0]!.every((c) => c.localName === 'th');
+						!!el.querySelector(':scope > thead tr') ||
+						(fc.length > 0 && fc.every((c) => c.localName === 'th'));
 					out.push({
 						type: 'table',
 						...(headerRow ? { data: { headerRow: true } } : {}),
-						children: rows.map((cells) => ({
+						children: rows.map((row) => ({
 							type: 'tableRow',
 							children: Array.from({ length: cols }, (_, ci) => {
 								const runs: ContentRun[] = [];
-								if (cells[ci]) {
-									parseContainer(cells[ci]!).forEach((b, i) => {
+								if (row[ci]) {
+									parseContainer(row[ci]!).forEach((b, i) => {
 										if (i) runs.push({ text: '\n' });
-										if (b.runs) runs.push(...b.runs);
+										runs.push(...flattenSpecRuns(b));
 									});
 								}
 								return runs.length ? { type: 'tableCell', runs } : { type: 'tableCell' };
@@ -399,15 +408,19 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 };
 
 const URL_RE = /^https?:\/\/\S+$/i;
+const UB = '[\\p{L}\\p{N}_/:]';
+const INLINE_MD_RE = new RegExp(
+	`(\\*\\*([^*]+)\\*\\*|(?<!${UB})__([^_]+)__(?!${UB})|\\*([^*]+)\\*|(?<!${UB})_([^_]+)_(?!${UB})|\`([^\`]+)\`|~~([^~]+)~~|\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\))`,
+	'gu'
+);
 
 const parseInlineMarkdown = (text: string): ContentRun[] => {
 	const runs: ContentRun[] = [];
-	const re =
-		/(\*\*([^*]+)\*\*|(?<![\w_])__([^_]+)__(?!\w)|\*([^*]+)\*|(?<![\w_])_([^_]+)_(?!\w)|`([^`]+)`|~~([^~]+)~~|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
+	INLINE_MD_RE.lastIndex = 0;
 	let last = 0;
 	let m: RegExpExecArray | null;
 	const mdMarks = ['bold', 'bold', 'italic', 'italic', 'code', 'strike'] as const;
-	while ((m = re.exec(text))) {
+	while ((m = INLINE_MD_RE.exec(text))) {
 		if (m.index > last) runs.push({ text: text.slice(last, m.index) });
 		if (m[8] !== undefined && m[9] !== undefined) {
 			runs.push({ text: m[8], marks: { link: m[9] } });
@@ -518,7 +531,9 @@ const insertSpecsInTx = (
 	) {
 		tx.split(at.block, at.offset);
 	}
-	const idx = pos ? pos.index + (isEmptyDefault ? 0 : 1) : tx.doc.children(null).length;
+	const idx = pos
+		? pos.index + (isEmptyDefault || (at.offset === 0 && trailingLen > 0) ? 0 : 1)
+		: tx.doc.children(null).length;
 	const inserted = tx.insert(parent, idx, specs);
 	if (isEmptyDefault) tx.remove([at.block], false);
 	const lastId = inserted.at(-1);

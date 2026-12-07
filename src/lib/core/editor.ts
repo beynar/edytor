@@ -56,7 +56,7 @@ export const eventChord = (e: KeyboardEvent): string => {
 	if (e.altKey) mods.push('alt');
 	if (e.shiftKey) mods.push('shift');
 	const key =
-		e.altKey && e.code?.length === 6 && e.code.startsWith('Digit')
+		isMac && e.altKey && e.code?.length === 6 && e.code.startsWith('Digit')
 			? e.code[5]!
 			: e.key.toLowerCase();
 	return [...mods, key].join('+');

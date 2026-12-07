@@ -18,11 +18,9 @@ import { blockElOf } from './domSelection.js';
 const hasExitMark = (a: Marks, b: Marks): boolean =>
 	Object.entries(a).some(([k, v]) => v && b[k] !== v);
 
-const isVoid = (editor: Editor, id: BlockId): boolean =>
-	!!editor.roleOf(editor.doc.block(id)?.type ?? '')?.void;
-
-const isContainer = (editor: Editor, id: BlockId): boolean =>
-	!!editor.roleOf(editor.doc.block(id)?.type ?? '')?.container;
+const roleAt = (editor: Editor, id: BlockId) => editor.roleOf(editor.doc.block(id)?.type ?? '');
+const isVoid = (editor: Editor, id: BlockId): boolean => !!roleAt(editor, id)?.void;
+const isContainer = (editor: Editor, id: BlockId): boolean => !!roleAt(editor, id)?.container;
 
 const isRtl = (el: HTMLElement | null): boolean => {
 	if (!el) return false;
@@ -121,19 +119,14 @@ export const stepHorizontal = (
 	if (!extend && !isCollapsed(sel)) {
 		const r = orderedRange(doc, sel)!;
 		const pt = d < 0 ? r.start : r.end;
-		if (d > 0) {
-			const endText = doc.textOf(pt.block);
-			const endMarks = doc.marksAt(pt);
-			const afterMarks =
-				pt.offset < endText.length && endText.charCodeAt(pt.offset) !== 10
-					? doc.marksAt({ block: pt.block, offset: pt.offset + 1 })
-					: {};
-			if ((endMarks.code && !afterMarks.code) || (endMarks.link && !afterMarks.link)) {
-				editor.setSelection(caret(pt.block, pt.offset, afterMarks));
-				return true;
-			}
-		}
-		editor.setSelection(caret(pt.block, pt.offset));
+		const endText = doc.textOf(pt.block);
+		const endMarks = d > 0 ? doc.marksAt(pt) : {};
+		const afterMarks =
+			d > 0 && pt.offset < endText.length && endText.charCodeAt(pt.offset) !== 10
+				? doc.marksAt({ block: pt.block, offset: pt.offset + 1 })
+				: {};
+		const exit = (endMarks.code && !afterMarks.code) || (endMarks.link && !afterMarks.link);
+		editor.setSelection(caret(pt.block, pt.offset, exit ? afterMarks : undefined));
 		return true;
 	}
 

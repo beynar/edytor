@@ -26,7 +26,7 @@ export {
 	insertColumns,
 	setColumnWidths
 } from './columns.js';
-export { codePlugin, setCodeLanguage } from './code.js';
+export { CODE_LANGUAGES, codePlugin, setCodeLanguage } from './code.js';
 export {
 	EMBED_ALLOW,
 	EMBED_PROVIDERS,
@@ -46,7 +46,9 @@ export {
 	insertPage,
 	insertUploadedFiles,
 	insertVideo,
+	isMediaUploading,
 	mediaPlugin,
+	mediaUploaderOf,
 	pagePlugin,
 	safeImageSrc,
 	safeMediaSrc,

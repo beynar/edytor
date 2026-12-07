@@ -43,13 +43,21 @@ type InlineRule = {
 	readonly mark: string;
 };
 
+const UB = '[\\p{L}\\p{N}_/:]';
+const ir = (trigger: string, pattern: RegExp, len: number, mark: string): InlineRule => ({
+	trigger,
+	pattern,
+	openLen: len,
+	closeLen: len,
+	mark
+});
 const INLINE_RULES: readonly InlineRule[] = [
-	{ trigger: '*', pattern: /(?<!\*)\*\*([^*]+)\*\*$/, openLen: 2, closeLen: 2, mark: 'bold' },
-	{ trigger: '_', pattern: /(?<![\w_])__([^_\n]+)__$/, openLen: 2, closeLen: 2, mark: 'bold' },
-	{ trigger: '~', pattern: /(?<!~)~~([^~]+)~~$/, openLen: 2, closeLen: 2, mark: 'strike' },
-	{ trigger: '`', pattern: /(?<!`)`([^`]+)`$/, openLen: 1, closeLen: 1, mark: 'code' },
-	{ trigger: '*', pattern: /(?<!\*)\*([^*]+)\*$/, openLen: 1, closeLen: 1, mark: 'italic' },
-	{ trigger: '_', pattern: /(?<![\w_])_([^_\n]+)_$/, openLen: 1, closeLen: 1, mark: 'italic' }
+	ir('*', /(?<!\*)\*\*([^*]+)\*\*$/, 2, 'bold'),
+	ir('_', new RegExp(`(?<!${UB})__([^_\\n]+)__$`, 'u'), 2, 'bold'),
+	ir('~', /(?<!~)~~([^~]+)~~$/, 2, 'strike'),
+	ir('`', /(?<!`)`([^`]+)`$/, 1, 'code'),
+	ir('*', /(?<!\*)\*([^*]+)\*$/, 1, 'italic'),
+	ir('_', new RegExp(`(?<!${UB})_([^_\\n]+)_$`, 'u'), 1, 'italic')
 ];
 
 const applyShortcut = (tx: Tx, ops: Op[], selection: ReturnType<typeof caret>): true => {

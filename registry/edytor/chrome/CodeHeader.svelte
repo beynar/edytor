@@ -37,8 +37,10 @@
 			return;
 		}
 		currentLang = String(editor.doc.block(blockId)?.data?.language ?? '');
-		return editor.onChange(() => {
-			currentLang = String(editor.doc.block(blockId)?.data?.language ?? '');
+		return editor.onChange((c) => {
+			if (c.dirty.has(blockId)) {
+				currentLang = String(editor.doc.block(blockId)?.data?.language ?? '');
+			}
 		});
 	});
 

@@ -1,4 +1,4 @@
-import { blocksSelection } from '../core/selection.js';
+import { blocksSelection, orderedRange } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Tx } from '../core/types.js';
 
 /** Batch `setAttribute` calls on plugin-mounted DOM nodes. */
@@ -42,12 +42,10 @@ export const flowInsertPos = (
 	climb: (blockType: string | undefined, parentType: string | undefined) => boolean
 ): { parent: BlockId | null; index: number } => {
 	const sel = editor.selection;
+	const r = sel?.kind === 'range' ? orderedRange(editor.doc, sel) : null;
 	let id: BlockId | null =
-		sel?.kind === 'range'
-			? sel.anchor.block
-			: sel?.kind === 'blocks' && sel.ids.length
-				? sel.ids[sel.ids.length - 1]!
-				: null;
+		r?.end.block ??
+		(sel?.kind === 'blocks' && sel.ids.length ? sel.ids[sel.ids.length - 1]! : null);
 	while (id) {
 		const p = tx.doc.parentOf(id);
 		if (climb(tx.doc.block(id)?.type, p ? tx.doc.block(p)?.type : undefined)) {

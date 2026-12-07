@@ -193,32 +193,6 @@
 		? { duplicate: '⌘D', moveUp: '⌘⇧↑', moveDown: '⌘⇧↓', delete: 'Del' }
 		: { duplicate: 'Ctrl+D', moveUp: 'Ctrl+Shift+↑', moveDown: 'Ctrl+Shift+↓', delete: 'Del' };
 
-	const BLOCK_KIND_NAMES: Record<string, string> = {
-		paragraph: 'Text',
-		heading1: 'Heading 1',
-		heading2: 'Heading 2',
-		heading3: 'Heading 3',
-		bullet: 'Bulleted list',
-		ordered: 'Numbered list',
-		todo: 'To-do list',
-		toggle: 'Toggle list',
-		quote: 'Quote',
-		callout: 'Callout',
-		code: 'Code',
-		table: 'Table',
-		divider: 'Divider',
-		image: 'Image',
-		video: 'Video',
-		audio: 'Audio',
-		file: 'File',
-		embed: 'Embed',
-		bookmark: 'Web bookmark',
-		equation: 'Block equation',
-		toc: 'Table of contents',
-		columns: 'Columns',
-		page: 'Page'
-	};
-
 	const targetBlocks = $derived.by(() => {
 		const id = ctrlState.blockId;
 		if (!editor || !id || !ctrlState.isOpen) return [];
@@ -234,10 +208,10 @@
 		b.type === 'heading' ? `heading${Number(b.data?.level) || 1}` : b.type;
 
 	const headingLabel = $derived.by(() => {
-		if (targetBlocks.length > 1) return `${targetBlocks.length} blocks`;
+		if (targetBlocks.length > 1) return labels.blocks(targetBlocks.length);
 		const blk = targetBlocks[0];
 		if (!blk) return labels.block;
-		return BLOCK_KIND_NAMES[blockSlugOf(blk)] ?? labels.block;
+		return labels.kinds[blockSlugOf(blk)] ?? labels.block;
 	});
 
 	const isCurrentItem = (item: BlockMenuItem): boolean => {

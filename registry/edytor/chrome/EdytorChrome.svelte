@@ -12,12 +12,15 @@
 		embedSourceOf,
 		findControllerOf,
 		getTriggerController,
+		isMediaUploading,
+		mediaUploaderOf,
 		onUrlPaste,
 		rangeSelection,
 		useEdytor,
 		type BlockHandlesController,
 		type BlockId,
 		type BlockMenuController,
+		type ChangeReport,
 		type CommentsController,
 		type CommentsState,
 		type Editor,
@@ -571,7 +574,52 @@
 		display: boolean;
 		expression: string;
 		anchor: HTMLElement;
+		createdEmpty?: boolean;
+		edited?: boolean;
 	} | null>(null);
+
+	const resolveEquationAnchor = (
+		root: HTMLElement | null,
+		blockId: BlockId,
+		atomId?: string
+	): HTMLElement | null => {
+		if (!root) return null;
+		const escBlock = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(blockId) : blockId;
+		if (atomId) {
+			const escAtom = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(atomId) : atomId;
+			const atomEl = root.querySelector(
+				`[data-edytor-block="${escBlock}"] [data-edytor-atom="${escAtom}"]`
+			) as HTMLElement | null;
+			return (
+				(atomEl?.matches('[data-edytor-inline-equation]')
+					? atomEl
+					: (atomEl?.querySelector('[data-edytor-inline-equation]') as HTMLElement | null)) ??
+				atomEl
+			);
+		}
+		return (
+			(root.querySelector(
+				`[data-edytor-block="${escBlock}"] [data-edytor-equation]`
+			) as HTMLElement | null) ??
+			(root.querySelector(`[data-edytor-block="${escBlock}"]`) as HTMLElement | null)
+		);
+	};
+
+	const eqTargetKey = $derived(
+		equationTarget ? `${equationTarget.blockId}\0${equationTarget.atomId ?? ''}` : null
+	);
+	const equationAnchor = $derived.by(() => {
+		const key = eqTargetKey;
+		const root = hostEl;
+		if (!key || !root) return null;
+		const sep = key.indexOf('\0');
+		const blockId = key.slice(0, sep);
+		const atomId = key.slice(sep + 1) || undefined;
+		return virtualAnchor(() => {
+			const el = resolveEquationAnchor(root, blockId, atomId);
+			return el ? el.getBoundingClientRect() : null;
+		});
+	});
 
 	const updateInlineEquation = (blockId: BlockId, atomId: string, tex: string) => {
 		if (!ed) return;
@@ -580,9 +628,14 @@
 		let offset = 0;
 		for (const run of blk.runs) {
 			if ('atom' in run && run.id === atomId) {
+				if (equationTarget?.atomId === atomId) equationTarget.edited = true;
 				ed.transact((tx) => {
 					tx.splice(blockId, offset, 1, { id: atomId, type: run.type, data: { ...run.data, tex } });
 				});
+				const fresh = resolveEquationAnchor(hostEl, blockId, atomId);
+				if (fresh && equationTarget?.atomId === atomId && equationTarget.anchor !== fresh) {
+					equationTarget.anchor = fresh;
+				}
 				return;
 			}
 			offset += 'atom' in run ? 1 : run.text.length;
@@ -592,55 +645,55 @@
 	const closeEquationPanel = (restoreFocus = false) => {
 		const target = equationTarget;
 		if (target?.atomId && !target.expression.trim() && ed) {
-			const blk = ed.doc.block(target.blockId);
-			let offset = 0;
-			for (const run of blk?.runs ?? []) {
-				if ('atom' in run && run.id === target.atomId) {
-					ed.transact((tx) => {
-						tx.splice(target.blockId, offset, 1);
-						tx.select(caret(target.blockId, offset));
-					});
-					break;
+			if (target.createdEmpty && !target.edited) {
+				ed.undo();
+			} else {
+				const blk = ed.doc.block(target.blockId);
+				let offset = 0;
+				for (const run of blk?.runs ?? []) {
+					if ('atom' in run && run.id === target.atomId) {
+						ed.transact((tx) => {
+							tx.splice(target.blockId, offset, 1);
+							tx.select(caret(target.blockId, offset));
+						});
+						break;
+					}
+					offset += 'atom' in run ? 1 : run.text.length;
 				}
-				offset += 'atom' in run ? 1 : run.text.length;
 			}
 		}
 		equationTarget = null;
 		if (restoreFocus) hostEl?.focus({ preventScroll: true });
 	};
 
-	const openEquationTarget = (blockId: BlockId, atomId?: string): boolean => {
+	const openEquationTarget = (blockId: BlockId, atomId?: string, createdEmpty = false): boolean => {
 		const editor = ed;
 		const root = hostEl;
 		if (!editor || !root || isReadonly) return false;
-		const escBlock = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(blockId) : blockId;
+		if (
+			equationTarget &&
+			(equationTarget.blockId !== blockId || equationTarget.atomId !== atomId)
+		) {
+			closeEquationPanel(false);
+		}
 		if (atomId) {
-			const escAtom = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(atomId) : atomId;
-			const atomEl = root.querySelector(
-				`[data-edytor-block="${escBlock}"] [data-edytor-atom="${escAtom}"]`
-			) as HTMLElement | null;
-			const inlineEl =
-				(atomEl?.matches('[data-edytor-inline-equation]')
-					? atomEl
-					: (atomEl?.querySelector('[data-edytor-inline-equation]') as HTMLElement | null)) ??
-				atomEl;
+			const inlineEl = resolveEquationAnchor(root, blockId, atomId);
 			if (!inlineEl) return false;
+			const expr = inlineEl.getAttribute('data-tex') ?? '';
 			equationTarget = {
 				blockId,
 				atomId,
 				display: false,
-				expression: inlineEl.getAttribute('data-tex') ?? '',
-				anchor: inlineEl
+				expression: expr,
+				anchor: inlineEl,
+				createdEmpty: createdEmpty && !expr.trim(),
+				edited: false
 			};
 			return true;
 		}
 		const blk = editor.doc.block(blockId);
 		if (blk?.type !== 'equation') return false;
-		const eqEl = root.querySelector(
-			`[data-edytor-block="${escBlock}"] [data-edytor-equation]`
-		) as HTMLElement | null;
-		const anchor =
-			eqEl ?? (root.querySelector(`[data-edytor-block="${escBlock}"]`) as HTMLElement | null);
+		const anchor = resolveEquationAnchor(root, blockId);
 		if (!anchor) return false;
 		const expr =
 			typeof blk.data?.tex === 'string'
@@ -676,13 +729,7 @@
 				const blockId = blockEl?.getAttribute('data-edytor-block');
 				const atomId = atomEl?.getAttribute('data-edytor-atom') ?? undefined;
 				if (blockId && atomId) {
-					equationTarget = {
-						blockId,
-						atomId,
-						display: false,
-						expression: inlineEl.getAttribute('data-tex') ?? '',
-						anchor: inlineEl
-					};
+					openEquationTarget(blockId, atomId, false);
 					return;
 				}
 			}
@@ -695,7 +742,7 @@
 		};
 		const onOpenEquation = (event: Event) => {
 			const detail = (event as CustomEvent<{ blockId?: BlockId; atomId?: string }>).detail;
-			if (detail?.blockId && openEquationTarget(detail.blockId, detail.atomId)) {
+			if (detail?.blockId && openEquationTarget(detail.blockId, detail.atomId, true)) {
 				event.preventDefault();
 			}
 		};
@@ -913,94 +960,129 @@
 		>();
 		const esc = (id: string) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id);
 
-		const isEmptyMedia = (type: string, data: Record<string, unknown>): boolean => {
+		const isEmptyMedia = (id: BlockId, type: string, data: Record<string, unknown>): boolean => {
+			if (isMediaUploading(editor, id)) return false;
 			if (type === 'embed' || type === 'bookmark') return !data.url && !data.src;
 			return !data.src;
 		};
 
-		const syncIslands = () => {
-			const seenCode = new Set<BlockId>();
-			const seenMedia = new Set<BlockId>();
-			for (const id of editor.doc.order()) {
-				const blk = editor.doc.block(id);
-				if (!blk) continue;
-				if (blk.type === 'code') {
-					const header = root.querySelector(
-						`[data-edytor-block="${esc(id)}"] > [data-edytor-code-header]`
-					) as HTMLElement | null;
-					if (header) {
-						seenCode.add(id);
-						const prev = codeMounts.get(id);
-						if (!prev || prev.header !== header || !prev.slot.isConnected) {
-							if (prev) {
-								void unmount(prev.inst);
-								prev.slot.remove();
+		const dropCode = (id: BlockId) => {
+			const entry = codeMounts.get(id);
+			if (!entry) return;
+			void unmount(entry.inst);
+			entry.slot.remove();
+			codeMounts.delete(id);
+			if (codeLangTarget?.blockId === id) codeLangTarget = null;
+		};
+
+		const dropMedia = (id: BlockId) => {
+			const entry = mediaMounts.get(id);
+			if (!entry) return;
+			void unmount(entry.inst);
+			entry.slot.remove();
+			mediaMounts.delete(id);
+		};
+
+		const syncOne = (id: BlockId) => {
+			const blk = editor.doc.block(id);
+			if (!blk) {
+				dropCode(id);
+				dropMedia(id);
+				return;
+			}
+			if (blk.type === 'code') {
+				dropMedia(id);
+				const header = root.querySelector(
+					`[data-edytor-block="${esc(id)}"] > [data-edytor-code-header]`
+				) as HTMLElement | null;
+				if (!header) {
+					dropCode(id);
+					return;
+				}
+				const prev = codeMounts.get(id);
+				if (!prev || prev.header !== header || !prev.slot.isConnected) {
+					if (prev) dropCode(id);
+					const slot = root.ownerDocument.createElement('div');
+					slot.className = 'edytor-code-header-slot';
+					slot.setAttribute('data-edytor-control', '');
+					header.appendChild(slot);
+					const inst = mount(CodeHeader, {
+						target: slot,
+						props: {
+							editor,
+							blockId: id,
+							editable: !ro,
+							onOpenLanguages: (trigger: HTMLElement) => {
+								codeLangTarget =
+									codeLangTarget?.blockId === id ? null : { blockId: id, anchor: trigger };
 							}
-							const slot = root.ownerDocument.createElement('div');
-							slot.className = 'edytor-code-header-slot';
-							slot.setAttribute('data-edytor-control', '');
-							header.appendChild(slot);
-							const inst = mount(CodeHeader, {
-								target: slot,
-								props: {
-									editor,
-									blockId: id,
-									editable: !ro,
-									onOpenLanguages: (trigger: HTMLElement) => {
-										codeLangTarget =
-											codeLangTarget?.blockId === id ? null : { blockId: id, anchor: trigger };
-									}
-								}
-							});
-							codeMounts.set(id, { slot, header, inst });
 						}
-					}
-				} else if (MEDIA_EMPTY_KINDS.has(blk.type) && isEmptyMedia(blk.type, blk.data)) {
-					const blockEl = root.querySelector(
-						`[data-edytor-block="${esc(id)}"]`
-					) as HTMLElement | null;
-					if (blockEl) {
-						seenMedia.add(id);
-						const kind = blk.type as MediaEmptyKind;
-						const prev = mediaMounts.get(id);
-						if (!prev || prev.host !== blockEl || prev.kind !== kind || !prev.slot.isConnected) {
-							if (prev) {
-								void unmount(prev.inst);
-								prev.slot.remove();
-							}
-							const slot = root.ownerDocument.createElement('div');
-							slot.className = 'edytor-media-empty-slot';
-							slot.setAttribute('data-edytor-control', '');
-							slot.contentEditable = 'false';
-							blockEl.appendChild(slot);
-							const inst = mount(MediaEmpty, {
-								target: slot,
-								props: { editor, blockId: id, kind, upload, readonly: ro }
-							});
-							mediaMounts.set(id, { slot, kind, host: blockEl, inst });
-						}
+					});
+					codeMounts.set(id, { slot, header, inst });
+				}
+				return;
+			}
+			dropCode(id);
+			if (MEDIA_EMPTY_KINDS.has(blk.type) && isEmptyMedia(id, blk.type, blk.data)) {
+				const blockEl = root.querySelector(
+					`[data-edytor-block="${esc(id)}"]`
+				) as HTMLElement | null;
+				if (!blockEl) {
+					dropMedia(id);
+					return;
+				}
+				const kind = blk.type as MediaEmptyKind;
+				const prev = mediaMounts.get(id);
+				if (!prev || prev.host !== blockEl || prev.kind !== kind || !prev.slot.isConnected) {
+					if (prev) dropMedia(id);
+					const resolvedUpload =
+						upload ??
+						(kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'file'
+							? mediaUploaderOf(editor, kind)
+							: undefined);
+					const slot = root.ownerDocument.createElement('div');
+					slot.className = 'edytor-media-empty-slot';
+					slot.setAttribute('data-edytor-control', '');
+					slot.contentEditable = 'false';
+					blockEl.appendChild(slot);
+					const inst = mount(MediaEmpty, {
+						target: slot,
+						props: { editor, blockId: id, kind, upload: resolvedUpload, readonly: ro }
+					});
+					mediaMounts.set(id, { slot, kind, host: blockEl, inst });
+				}
+				return;
+			}
+			dropMedia(id);
+		};
+
+		const syncIslands = (change?: ChangeReport) => {
+			if (!change) {
+				for (const id of editor.doc.order()) syncOne(id);
+				return;
+			}
+			for (const id of change.removed) {
+				dropCode(id);
+				dropMedia(id);
+			}
+			for (const id of change.dirty) syncOne(id);
+			if (change.orderChanged.size > 0) {
+				for (const parent of change.orderChanged) {
+					for (const cid of editor.doc.children(parent)) {
+						if (!change.dirty.has(cid)) syncOne(cid);
 					}
 				}
-			}
-			for (const [id, entry] of codeMounts) {
-				if (!seenCode.has(id)) {
-					void unmount(entry.inst);
-					entry.slot.remove();
-					codeMounts.delete(id);
-					if (codeLangTarget?.blockId === id) codeLangTarget = null;
+				for (const [id, entry] of [...codeMounts]) {
+					if (!entry.slot.isConnected) syncOne(id);
 				}
-			}
-			for (const [id, entry] of mediaMounts) {
-				if (!seenMedia.has(id)) {
-					void unmount(entry.inst);
-					entry.slot.remove();
-					mediaMounts.delete(id);
+				for (const [id, entry] of [...mediaMounts]) {
+					if (!entry.slot.isConnected) syncOne(id);
 				}
 			}
 		};
 
 		syncIslands();
-		const offChange = editor.onChange(syncIslands);
+		const offChange = editor.onChange((c) => syncIslands(c));
 		const onDocDown = (event: MouseEvent) => {
 			if (!codeLangTarget) return;
 			const t = event.target as HTMLElement | null;
@@ -1054,12 +1136,16 @@
 		const el = th.tableEl;
 		const win = el.ownerDocument.defaultView;
 		let raf = 0;
+		let lastW = -1;
+		let lastH = -1;
 		const measure = () => {
 			if (!el.isConnected) return;
 			const r = el.getBoundingClientRect();
 			const width = Math.round(r.width);
 			const height = Math.round(r.height);
-			if (!tableRect || tableRect.width !== width || tableRect.height !== height) {
+			if (lastW !== width || lastH !== height) {
+				lastW = width;
+				lastH = height;
 				tableRect = { width, height };
 			}
 		};
@@ -1392,7 +1478,7 @@
 			blockId={equationTarget.blockId}
 			display={equationTarget.display}
 			bind:expression={equationTarget.expression}
-			anchor={equationTarget.anchor}
+			anchor={equationAnchor ?? equationTarget.anchor}
 			onChange={equationTarget.atomId
 				? (tex) => updateInlineEquation(equationTarget!.blockId, equationTarget!.atomId!, tex)
 				: undefined}

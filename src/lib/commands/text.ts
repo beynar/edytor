@@ -77,15 +77,12 @@ const normalizeColumnsInTx = (tx: Tx, layoutId: BlockId | null) => {
 	const pos = tx.doc.positionOf(layoutId);
 	if (!pos) return;
 	const cols = tx.doc.children(layoutId);
-	const emptyCols = cols.filter((cid) => tx.doc.children(cid).length === 0);
-	const nonEmptyCols = cols.filter((cid) => tx.doc.children(cid).length > 0);
-	if (emptyCols.length === 0 && cols.length >= 2) return;
-	if (nonEmptyCols.length === 0) {
-		tx.remove([layoutId], false);
-		return;
-	}
-	if (nonEmptyCols.length === 1) {
-		const promoted = tx.doc.children(nonEmptyCols[0]!);
+	const emptyCols: BlockId[] = [];
+	const nonEmptyCols: BlockId[] = [];
+	for (const cid of cols) (tx.doc.children(cid).length ? nonEmptyCols : emptyCols).push(cid);
+	if (!emptyCols.length && cols.length >= 2) return;
+	if (nonEmptyCols.length <= 1) {
+		const promoted = nonEmptyCols[0] ? tx.doc.children(nonEmptyCols[0]) : [];
 		if (promoted.length) tx.move(promoted, pos.parent, pos.index);
 		tx.remove([layoutId], false);
 		return;
@@ -150,18 +147,13 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 		tx.splice(lastId, 0, end.offset);
 	}
 
-	const ancestorsOfLast = new Set<BlockId>();
-	let cur = doc.parentOf(lastId);
-	while (cur !== null) {
-		ancestorsOfLast.add(cur);
-		cur = doc.parentOf(cur);
-	}
-	const ancestorsOfFirst = new Set<BlockId>();
-	cur = doc.parentOf(firstId);
-	while (cur !== null) {
-		ancestorsOfFirst.add(cur);
-		cur = doc.parentOf(cur);
-	}
+	const ancestorsOf = (id: BlockId) => {
+		const set = new Set<BlockId>();
+		findAncestor(doc, id, (c) => (set.add(c), false));
+		return set;
+	};
+	const ancestorsOfLast = ancestorsOf(lastId);
+	const ancestorsOfFirst = ancestorsOf(firstId);
 
 	const toRemove: BlockId[] = [];
 	const removedSet = new Set<BlockId>();
@@ -394,26 +386,32 @@ export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 
 		const len = tx.doc.lengthOf(at.block);
 		// Pressing Enter on an empty list/quote/callout item outdents (if nested) or exits to paragraph.
-		if (
-			!nextType &&
-			len === 0 &&
-			(CONTINUING_LIST_TYPES.has(blk.type) || blk.type === 'quote' || blk.type === 'callout')
-		) {
+		// Pressing Enter on an empty trailing default paragraph inside a non-container parent (callout/toggle/etc.)
+		// escapes one nesting level out after the parent.
+		if (!nextType && len === 0) {
 			const parent = tx.doc.parentOf(at.block);
-			if (
-				parent &&
-				!isStructuralContainer(editor, tx.doc, parent) &&
-				outdentInTx(editor, tx, at.block)
-			) {
-				tx.select(caret(at.block, 0));
-				return true;
+			const canOutdent = !!parent && !isStructuralContainer(editor, tx.doc, parent);
+			const isSpecialExit =
+				CONTINUING_LIST_TYPES.has(blk.type) || blk.type === 'quote' || blk.type === 'callout';
+			const isTrailingNested =
+				canOutdent &&
+				blk.type === editor.defaultBlockType &&
+				!tx.doc.children(at.block).length &&
+				tx.doc.children(parent).at(-1) === at.block;
+			if (isSpecialExit || isTrailingNested) {
+				if (canOutdent && outdentInTx(editor, tx, at.block)) {
+					tx.select(caret(at.block, 0));
+					return true;
+				}
+				if (isSpecialExit) {
+					tx.patch(at.block, {
+						type: editor.defaultBlockType,
+						data: blk.type === 'todo' ? { checked: undefined } : undefined
+					});
+					tx.select(caret(at.block, 0));
+					return true;
+				}
 			}
-			tx.patch(at.block, {
-				type: editor.defaultBlockType,
-				data: blk.type === 'todo' ? { checked: undefined } : undefined
-			});
-			tx.select(caret(at.block, 0));
-			return true;
 		}
 
 		// Enter at the end of an open `toggle` or `callout` enters (or creates) its first child paragraph.

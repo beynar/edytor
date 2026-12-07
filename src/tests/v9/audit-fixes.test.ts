@@ -15,6 +15,7 @@ import {
 	richTextPlugin,
 	serializeSelection,
 	setMark,
+	splitBlock,
 	toggleMark,
 	unnestBlock
 } from '../../lib/core-entry.js';
@@ -633,6 +634,45 @@ describe.each(backends)('Round-2 re-check fixes (%s backend)', (_label, makeBack
 		host.dispatchEvent(ev);
 		expect(ev.defaultPrevented).toBe(true);
 		expect(ed.doc.textOf('p1')).toBe('world');
+	});
+
+	test('Enter on empty trailing child paragraph escapes nested callout/toggle without escaping columns or middle lines', () => {
+		const backend = makeBackend();
+		backend.seed({
+			children: [
+				{
+					id: 'co1',
+					type: 'callout',
+					runs: [{ text: 'Heads up' }],
+					children: [
+						{ id: 'c1', type: 'paragraph', runs: [{ text: 'Line 1' }] },
+						{ id: 'c2', type: 'paragraph', runs: [] },
+						{ id: 'c3', type: 'paragraph', runs: [{ text: 'Line 2' }] }
+					]
+				}
+			]
+		});
+		const ed = createEditor({ backend, plugins: [richTextPlugin(), columnsPlugin()] });
+		cleanups.push(() => ed.destroy());
+
+		// Enter on empty middle paragraph stays inside callout
+		ed.setSelection(caret('c2', 0));
+		splitBlock(ed);
+		expect(ed.doc.parentOf('c2')).toBe('co1');
+		expect(ed.doc.children('co1').length).toBe(4);
+
+		// Enter at end of last child creates an empty trailing paragraph inside callout,
+		// and a second Enter escapes out of the callout to root right after `co1`.
+		ed.setSelection(caret('c3', 6));
+		splitBlock(ed);
+		const trailingId = ed.doc.children('co1').at(-1)!;
+		expect(ed.doc.parentOf(trailingId)).toBe('co1');
+		expect(ed.doc.textOf(trailingId)).toBe('');
+
+		splitBlock(ed);
+		expect(ed.doc.parentOf(trailingId)).toBeNull();
+		expect(ed.doc.children(null)).toEqual(['co1', trailingId]);
+		expect(ed.selection).toMatchObject({ kind: 'range', focus: { block: trailingId, offset: 0 } });
 	});
 });
 

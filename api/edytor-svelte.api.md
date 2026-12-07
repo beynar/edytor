@@ -148,7 +148,7 @@ export type BlockMenuAction = {
     readonly disabled?: boolean;
     readonly checked?: boolean;
     readonly danger?: boolean;
-    readonly run?: (editor: Editor, blockId: BlockId) => boolean | void;
+    readonly run?: (editor: Editor, blockId: BlockId, host?: HTMLElement | null) => boolean | void;
 };
 ```
 

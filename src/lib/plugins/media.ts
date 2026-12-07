@@ -1,7 +1,7 @@
 import { registerFilePasteHandler } from '../commands/clipboard.js';
 import { nextId } from '../core/local.js';
 import { blocksSelection } from '../core/selection.js';
-import { pageEnglish, richTextEnglish } from '../labels.js';
+import { imageEnglish, pageEnglish, richTextEnglish } from '../labels.js';
 import type { BlockDef, BlockId, BlockRecord, BlockSpec, Editor, Plugin } from '../core/types.js';
 import { startDrag } from '../utils/dom.js';
 import { domEl, insertVoidAfterSelection } from './dom.js';
@@ -534,7 +534,7 @@ export const imagePlugin =
 										'data-edytor-image-resize': side,
 										'data-edytor-control': '',
 										role: 'separator',
-										'aria-label': `Resize image ${side}`
+										'aria-label': `${imageEnglish.image} (${side})`
 									});
 									handle.contentEditable = 'false';
 									handle.style.touchAction = 'none';

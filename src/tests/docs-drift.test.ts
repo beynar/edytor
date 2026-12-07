@@ -22,13 +22,19 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import type { JSONDoc } from '$lib/utils/json.js';
-import { Edytor } from '$lib/edytor.svelte.js';
-import { createLocalDocument } from '$lib/local/document.js';
-import type { Plugin } from '$lib/plugins.js';
+import { moveBlocksStep } from '$lib/commands/blocks.js';
+import {
+	createEditor,
+	insertBlocks,
+	moveBlocks,
+	nestBlock,
+	richTextPlugin,
+	type Editor,
+	type JsonDoc,
+	type Plugin
+} from '$lib/core-entry.js';
 import { CLOSE, validRoomId } from '$lib/crdt/providers/room.js';
 import { DOCUMENT_WRITES } from '$lib/crdt/operations.js';
-import { richTextPlugin } from '$registry/edytor/chrome/plugins.js';
 
 const root = join(import.meta.dirname, '../..');
 
@@ -409,7 +415,7 @@ describe('docs drift', () => {
 				'src/lib/crdt/providers/websocket.ts',
 				'src/lib/crdt/providers/index.ts',
 				'src/lib/cloudflare/routeDocumentSocket.ts',
-				'src/lib/components/Edytor.svelte'
+				'src/lib/svelte/Edytor.svelte'
 			].flatMap((path) =>
 				[...readFileSync(join(root, path), 'utf8').matchAll(/\/\*\*[\s\S]*?\*\//g)].map(
 					([comment]) => [path, comment] as const
@@ -1425,71 +1431,55 @@ describe('the demo-room probe (site/scripts/probe-room.mjs)', () => {
 });
 
 describe('documented command results (editor/commands)', () => {
-	const value: JSONDoc = {
+	const value: JsonDoc = {
 		children: ['a', 'b', 'c', 'd'].map((id) => ({
 			id,
 			type: 'paragraph',
-			content: [{ text: id }]
+			runs: [{ text: id }]
 		}))
 	};
 	const view = (plugins: Plugin[] = []) =>
-		new Edytor({
-			document: createLocalDocument(),
-			ownDocument: true,
-			value: structuredClone(value),
-			plugins: [...plugins, richTextPlugin]
+		createEditor({
+			initial: structuredClone(value),
+			plugins: [richTextPlugin(), ...plugins]
 		});
-	const ids = (edytor: Edytor) => edytor.root!.children.map((block) => block.id);
+	const ids = (editor: Editor) => [...editor.doc.children(null)];
 
-	it('a creating operation answers refused when the document refuses or the view never ran it', () => {
-		const edytor = view();
-		// The document refuses a reused id.
-		expect(
-			edytor.insertBlocks({ parent: null, index: 1 }, [{ id: 'b', type: 'paragraph' }]).status
-		).toBe('refused');
-		expect(edytor.dispatcher.last?.status).toBe('refused');
-		edytor.readonly = true;
-		expect(edytor.insertBlocks({ parent: null, index: 1 }, [{ type: 'paragraph' }]).status).toBe(
-			'refused'
-		);
-		expect(edytor.dispatcher.last?.status).toBe('refused');
+	it('a creating operation refuses when readonly or vetoed by a plugin', () => {
+		const editor = view();
+		editor.readonly = true;
+		expect(insertBlocks(editor, null, 1, [{ type: 'paragraph' }])).toEqual([]);
+		expect(ids(editor)).toEqual(['a', 'b', 'c', 'd']);
+
 		const vetoed = view([
 			() => ({
-				onBeforeOperation: ({ operation, prevent }) => operation === 'insertBlocks' && prevent()
+				onBeforeCommit: (tx) => (tx.ops.some((o) => o.op === 'insert') ? false : undefined)
 			})
 		]);
-		expect(vetoed.insertBlocks({ parent: null, index: 1 }, [{ type: 'paragraph' }]).status).toBe(
-			'refused'
-		);
-		expect(vetoed.dispatcher.last?.status).toBe('refused');
+		expect(insertBlocks(vetoed, null, 1, [{ type: 'paragraph' }])).toEqual([]);
 		expect(ids(vetoed)).toEqual(['a', 'b', 'c', 'd']);
 	});
 
-	it('a direction move keeps document order; a target move keeps the order given', () => {
-		const edytor = view();
-		const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((id) => edytor.idToBlock.get(id)!);
-		edytor.move({ blocks: [c!, b!], direction: 'up' });
-		expect(ids(edytor)).toEqual(['b', 'c', 'a', 'd']);
-		edytor.move({ blocks: [a!, b!], target: d!, position: 'after' });
-		expect(ids(edytor)).toEqual(['c', 'd', 'a', 'b']);
-		edytor.move({ blocks: [b!, a!], target: c!, position: 'before' });
-		expect(ids(edytor)).toEqual(['b', 'a', 'c', 'd']);
+	it('a step move keeps document order; a target move places blocks at the target index', () => {
+		const editor = view();
+		expect(moveBlocksStep(editor, ['c', 'b'], -1)).toBe(true);
+		expect(ids(editor)).toEqual(['b', 'c', 'a', 'd']);
+		expect(moveBlocks(editor, ['a', 'b'], null, 4)).toBe(true);
+		expect(ids(editor)).toEqual(['c', 'd', 'a', 'b']);
+		expect(moveBlocks(editor, ['b', 'a'], null, 0)).toBe(true);
+		expect(ids(editor)).toEqual(['b', 'a', 'c', 'd']);
 	});
 
-	it('a refused move sets `dispatcher.last`, as every command does (SW8-docs-2)', () => {
-		const edytor = view();
-		const [a, b] = ['a', 'b'].map((id) => edytor.idToBlock.get(id)!);
-		edytor.move({ blocks: [b!], direction: 'up' });
-		expect(edytor.dispatcher.last).toMatchObject({ operation: 'moveBlocks', status: 'applied' });
-		// No previous sibling to nest under: the move is structurally refused.
-		expect(edytor.move({ blocks: [b!], direction: 'in' })).toEqual([]);
-		expect(edytor.dispatcher.last).toMatchObject({ operation: 'moveBlocks', status: 'refused' });
-		edytor.move({ blocks: [a!, b!], direction: 'down' });
-		expect(edytor.dispatcher.last).toMatchObject({ operation: 'moveBlocks', status: 'applied' });
-		edytor.readonly = true;
-		expect(edytor.move({ blocks: [a!, b!], direction: 'up' })).toEqual([]);
-		expect(edytor.dispatcher.last).toMatchObject({ operation: 'moveBlocks', status: 'refused' });
-		expect(ids(edytor)).toEqual(['c', 'b', 'a', 'd']);
+	it('a refused move returns false and leaves block order untouched', () => {
+		const editor = view();
+		expect(moveBlocksStep(editor, ['b'], -1)).toBe(true);
+		expect(ids(editor)).toEqual(['b', 'a', 'c', 'd']);
+		// No previous sibling to nest under: refused.
+		expect(nestBlock(editor, 'b')).toBe(false);
+		expect(moveBlocksStep(editor, ['a', 'b'], 1)).toBe(true);
+		editor.readonly = true;
+		expect(moveBlocksStep(editor, ['a', 'b'], -1)).toBe(false);
+		expect(ids(editor)).toEqual(['c', 'b', 'a', 'd']);
 	});
 });
 

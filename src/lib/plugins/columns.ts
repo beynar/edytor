@@ -2,6 +2,7 @@ import { normalizeColumnsInTx } from '../commands/text.js';
 import { nextId } from '../core/local.js';
 import { caret } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Plugin } from '../core/types.js';
+import { columnsEnglish } from '../labels.js';
 import { observeResize, startDrag } from '../utils/dom.js';
 import { domEl, flowInsertPos, setAttrs } from './dom.js';
 
@@ -213,7 +214,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 								'data-edytor-control': '',
 								role: 'separator',
 								'aria-orientation': 'vertical',
-								'aria-label': `Resize columns ${i + 1} and ${i + 2}`
+								'aria-label': columnsEnglish.resize
 							});
 							sep.tabIndex = 0;
 							sep.style.left = `${midX}px`;

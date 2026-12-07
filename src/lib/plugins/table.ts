@@ -535,7 +535,7 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 								'data-edytor-control': '',
 								role: 'separator',
 								'aria-orientation': 'vertical',
-								'aria-label': `Resize column ${i + 1}`
+								'aria-label': tableEnglish.resize
 							});
 							band.style.left = `${x}px`;
 							band.style.height = `${gh}px`;

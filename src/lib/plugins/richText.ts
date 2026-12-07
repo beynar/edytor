@@ -1,5 +1,5 @@
 import { duplicateBlocks, moveBlocksStep, nestBlock, unnestBlock } from '../commands/blocks.js';
-import { RESET_BLOCK_DATA, toggleMark } from '../commands/text.js';
+import { CONTINUING_LIST_TYPES, RESET_BLOCK_DATA, toggleMark } from '../commands/text.js';
 import { pruneMoveIds } from '../core/local.js';
 import { blocksInRange, orderedRange } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, Editor, Plugin } from '../core/types.js';
@@ -96,23 +96,26 @@ export const setBlockColor = (
 	});
 };
 
-/** Toggle the `checked` state of a `todo` block. */
-export const toggleTodo = (editor: Editor, id: BlockId): boolean =>
+const toggleField = (
+	editor: Editor,
+	id: BlockId,
+	match: (type: string) => boolean,
+	field: string
+): boolean =>
 	!!editor.transact((tx) => {
 		const blk = tx.doc.block(id);
-		if (!blk || blk.type !== 'todo') return false;
-		tx.patch(id, { data: { checked: !blk.data?.checked } });
+		if (!blk || !match(blk.type)) return false;
+		tx.patch(id, { data: { [field]: !blk.data?.[field] } });
 		return true;
 	});
 
+/** Toggle the `checked` state of a `todo` block. */
+export const toggleTodo = (editor: Editor, id: BlockId): boolean =>
+	toggleField(editor, id, (t) => t === 'todo' || t === 'todo-item', 'checked');
+
 /** Toggle the `open` state of a `toggle` block. */
 export const toggleOpen = (editor: Editor, id: BlockId): boolean =>
-	!!editor.transact((tx) => {
-		const blk = tx.doc.block(id);
-		if (!blk || blk.type !== 'toggle') return false;
-		tx.patch(id, { data: { open: !blk.data?.open } });
-		return true;
-	});
+	toggleField(editor, id, (t) => t === 'toggle', 'open');
 
 /** Turn a block into a `heading` with level `1 | 2 | 3` (or change its existing heading level). */
 export const setHeadingLevel = (editor: Editor, id: BlockId, level: HeadingLevel): boolean => {
@@ -366,13 +369,7 @@ const indentSelection = (ed: Editor, indent: boolean): boolean => {
 			if (unnestBlock(ed, id)) moved = true;
 		}
 	}
-	return (
-		moved ||
-		ids.some((id) => {
-			const t = ed.doc.block(id)?.type;
-			return t === 'bullet' || t === 'ordered' || t === 'todo';
-		})
-	);
+	return moved || ids.some((id) => CONTINUING_LIST_TYPES.has(ed.doc.block(id)?.type ?? ''));
 };
 
 const colorMark = (tag: string, prop: string) => ({
@@ -392,6 +389,15 @@ export const richTextPlugin = (): Plugin => (editor) => {
 		editor.blocks.set('paragraph', PARAGRAPH_DEF);
 	}
 
+	const listDef = (kind: string): BlockDef => ({
+		tag: 'div',
+		placeholder: PH.list,
+		blockAttrs: colorAttrs,
+		attrs: (b) => ({ 'data-list': kind, ...colorAttrs(b) })
+	});
+	const bulletDef = listDef('bullet');
+	const orderedDef = listDef('ordered');
+
 	return {
 		blocks: {
 			paragraph: PARAGRAPH_DEF,
@@ -410,19 +416,12 @@ export const richTextPlugin = (): Plugin => (editor) => {
 				blockAttrs: colorAttrs,
 				attrs: colorAttrs
 			},
-			bullet: {
-				tag: 'div',
-				placeholder: PH.list,
-				blockAttrs: colorAttrs,
-				attrs: (b) => ({ 'data-list': 'bullet', ...colorAttrs(b) })
-			},
-			ordered: {
-				tag: 'div',
-				placeholder: PH.list,
-				blockAttrs: colorAttrs,
-				attrs: (b) => ({ 'data-list': 'ordered', ...colorAttrs(b) })
-			},
+			bullet: bulletDef,
+			'bulleted-list-item': bulletDef,
+			ordered: orderedDef,
+			'numbered-list-item': orderedDef,
 			todo: TODO_DEF,
+			'todo-item': TODO_DEF,
 			toggle: TOGGLE_DEF,
 			callout: CALLOUT_DEF,
 			code: { tag: 'pre', role: { island: true } },

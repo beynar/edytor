@@ -168,4 +168,47 @@ describe('v8 EdytorDocument ↔ v9 CrdtBackend live wire-format interop', () => 
 		expect(v9.doc.textOf('p1')).toBe('[v8] Alpha Beta ');
 		expect(v9Summary(v9Backend)).toEqual(v8Summary(v8));
 	});
+
+	test('v8 list block types (bulleted-list-item, numbered-list-item, todo-item) continue on Enter and render checkboxes', () => {
+		const v8 = createDocument({
+			value: {
+				children: [
+					{
+						id: 'b1',
+						type: 'bulleted-list-item',
+						content: [{ text: 'First bullet' }],
+						children: [{ id: 'b2', type: 'bulleted-list-item', content: [{ text: 'Nested' }] }]
+					},
+					{ id: 't1', type: 'todo-item', data: { checked: false }, content: [{ text: 'Task' }] }
+				]
+			}
+		});
+		const v9Backend = createCrdtBackend();
+		v9Backend.applyUpdate(v8.encode(), 'remote');
+		const v9 = createEditor({ backend: v9Backend, plugins: [richTextPlugin()] });
+		cleanups.push(() => {
+			v9.destroy();
+			v9Backend.destroy();
+			v8.destroy();
+		});
+
+		expect(v9.blocks.get('todo-item')?.tag).toBe('div');
+		expect(v9.blocks.get('todo-item')?.mount).toBeTypeOf('function');
+		expect(v9.blocks.get('bulleted-list-item')?.tag).toBe('div');
+		expect(v9.blocks.get('numbered-list-item')?.tag).toBe('div');
+
+		// Enter at end of nested v8 bulleted-list-item continues as bulleted-list-item (never paragraph)
+		v9.setSelection(caret('b2', 6));
+		expect(splitBlock(v9)).toBe(true);
+		const kids = v9.doc.children('b1');
+		expect(kids).toHaveLength(2);
+		expect(v9.doc.block(kids[1]!)?.type).toBe('bulleted-list-item');
+
+		// Enter at end of v8 todo-item continues as unchecked todo-item
+		v9.setSelection(caret('t1', 4));
+		expect(splitBlock(v9)).toBe(true);
+		const top = v9.doc.children(null);
+		expect(v9.doc.block(top[2]!)?.type).toBe('todo-item');
+		expect(v9.doc.block(top[2]!)?.data.checked).toBe(false);
+	});
 });

@@ -270,7 +270,7 @@
 			: doc;
 	const initialValue = bigValue(demoValue, Number(page.url.searchParams.get('blocks')));
 	const docName = page.url.searchParams.get('doc') ?? page.url.searchParams.get('blocks') ?? 'page';
-	const room = `edytor-demo-${docName}`;
+	const room = `edytor-demo-v9-${docName}`;
 </script>
 
 <svelte:head>

@@ -342,9 +342,13 @@ export const setMark = (editor: Editor, name: string, value: unknown): boolean =
 	});
 };
 
-const CONTINUING_LIST_TYPES = new Set(['bullet', 'ordered', 'todo']);
+export const CONTINUING_LIST_TYPES = new Set(
+	'bullet ordered todo bulleted-list-item numbered-list-item todo-item'.split(' ')
+);
+const RESET_TODO = { checked: undefined };
 export const RESET_BLOCK_DATA: Record<string, Record<string, undefined>> = {
-	todo: { checked: undefined },
+	todo: RESET_TODO,
+	'todo-item': RESET_TODO,
 	heading: { level: undefined },
 	toggle: { open: undefined },
 	callout: { icon: undefined, tone: undefined },
@@ -441,7 +445,7 @@ export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 					? editor.defaultBlockType
 					: blk.type);
 		const newId = tx.split(at.block, at.offset, type);
-		if (type === 'todo') {
+		if (type === 'todo' || type === 'todo-item') {
 			tx.patch(newId, { data: { checked: false } });
 		} else if (type === blk.type && Object.keys(blk.data).length > 0) {
 			tx.patch(newId, { data: { ...blk.data } });

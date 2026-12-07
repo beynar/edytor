@@ -204,8 +204,13 @@
 			.filter((b): b is NonNullable<typeof b> => Boolean(b));
 	});
 
-	const blockSlugOf = (b: { type: string; data: Record<string, unknown> }): string =>
-		b.type === 'heading' ? `heading${Number(b.data?.level) || 1}` : b.type;
+	const blockSlugOf = (b: { type: string; data: Record<string, unknown> }): string => {
+		if (b.type === 'heading') return `heading${Number(b.data?.level) || 1}`;
+		if (b.type === 'bulleted-list-item') return 'bullet';
+		if (b.type === 'numbered-list-item') return 'ordered';
+		if (b.type === 'todo-item') return 'todo';
+		return b.type;
+	};
 
 	const headingLabel = $derived.by(() => {
 		if (targetBlocks.length > 1) return labels.blocks(targetBlocks.length);

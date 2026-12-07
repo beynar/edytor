@@ -16,6 +16,9 @@
 		mediaUploaderOf,
 		onUrlPaste,
 		rangeSelection,
+		safeImageSrc,
+		safeMediaSrc,
+		safeWebUrl,
 		useEdytor,
 		type BlockHandlesController,
 		type BlockId,
@@ -962,8 +965,9 @@
 
 		const isEmptyMedia = (id: BlockId, type: string, data: Record<string, unknown>): boolean => {
 			if (isMediaUploading(editor, id)) return false;
-			if (type === 'embed' || type === 'bookmark') return !data.url && !data.src;
-			return !data.src;
+			if (type === 'image') return !safeImageSrc(data.src);
+			if (type === 'embed' || type === 'bookmark') return !safeWebUrl(data.url ?? data.src);
+			return !safeMediaSrc(data.src);
 		};
 
 		const dropCode = (id: BlockId) => {

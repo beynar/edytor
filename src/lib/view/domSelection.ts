@@ -7,57 +7,66 @@ export const ATOM_ATTR = 'data-edytor-atom';
 export const CARET_ANCHOR_ATTR = 'data-edytor-caret-anchor';
 export { isMac, isMacPlatform };
 
+const B_SEL = `[${BLOCK_ATTR}]`;
+const C_SEL = `[${CONTENT_ATTR}]`;
+const ga = (el: Element | null | undefined, k: string) => el?.getAttribute(k) ?? null;
+
+export const bindEvents = (
+	target: EventTarget,
+	entries: readonly [string, EventListener][]
+): (() => void) => {
+	for (const [ev, fn] of entries) target.addEventListener(ev, fn);
+	return () => {
+		for (const [ev, fn] of entries) target.removeEventListener(ev, fn);
+	};
+};
+
 export const getSelectionFor = (host: HTMLElement): globalThis.Selection | null => {
 	const root = host.getRootNode?.() as
 		| (ShadowRoot & { getSelection?: () => globalThis.Selection | null })
 		| Document;
-	if (root && root !== host.ownerDocument && typeof root.getSelection === 'function') {
-		return root.getSelection();
-	}
-	return host.ownerDocument.getSelection();
+	return root && root !== host.ownerDocument && typeof root.getSelection === 'function'
+		? root.getSelection()
+		: host.ownerDocument.getSelection();
 };
-export const elOf = (target: EventTarget | null): HTMLElement | null =>
-	target instanceof Node
-		? target.nodeType === 1
-			? (target as HTMLElement)
-			: target.parentElement
-		: null;
+
+export const elOf = (t: EventTarget | null): HTMLElement | null =>
+	t instanceof Node ? (t.nodeType === 1 ? (t as HTMLElement) : t.parentElement) : null;
+
+export const blockIdOf = (host: HTMLElement, target: EventTarget | null): BlockId | null => {
+	const el = elOf(target);
+	const b = el && host.contains(el) ? el.closest(B_SEL) : null;
+	return b && host.contains(b) ? ga(b, BLOCK_ATTR) : null;
+};
 
 export const isInEditableCaption = (host: HTMLElement, target: EventTarget | null): boolean => {
 	const el = elOf(target);
-	const content =
-		el && host.contains(el) ? (el.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null) : null;
-	return !!content && host.contains(content) && content.getAttribute('contenteditable') === 'true';
+	const c = el && host.contains(el) ? el.closest(C_SEL) : null;
+	return !!c && host.contains(c) && ga(c, 'contenteditable') === 'true';
 };
 
 export const blockElOf = (host: HTMLElement, id: BlockId): HTMLElement | null =>
-	host.querySelector(`[${BLOCK_ATTR}="${id.replace(/"/g, '\\"')}"]`) as HTMLElement | null;
+	host.querySelector(`[${BLOCK_ATTR}="${id.replace(/"/g, '\\"')}"]`);
 
-/** Walk all editable leaves (Text nodes and [data-edytor-atom] elements) inside a block's content element. */
 const walkLeaves = (
 	root: HTMLElement,
 	visit: (leaf: Text | HTMLElement, start: number, len: number) => boolean | void
 ) => {
-	let offset = 0;
-	const walk = (node: Node): boolean => {
-		if (node.nodeType === 3) {
-			const t = node as Text;
-			const len = t.data.length;
-			if (visit(t, offset, len) === true) return true;
-			offset += len;
-			return false;
-		}
-		if (node.nodeType === 1) {
-			const el = node as HTMLElement;
+	let off = 0;
+	const walk = (n: Node): boolean => {
+		if (n.nodeType === 3) {
+			const len = (n as Text).data.length;
+			if (visit(n as Text, off, len) === true) return true;
+			off += len;
+		} else if (n.nodeType === 1) {
+			const el = n as HTMLElement;
 			if (el.hasAttribute(CARET_ANCHOR_ATTR)) return false;
 			if (el.hasAttribute(ATOM_ATTR)) {
-				if (visit(el, offset, 1) === true) return true;
-				offset += 1;
+				if (visit(el, off, 1) === true) return true;
+				off++;
 				return false;
 			}
-			for (let c = el.firstChild; c; c = c.nextSibling) {
-				if (walk(c)) return true;
-			}
+			for (let c = el.firstChild; c; c = c.nextSibling) if (walk(c)) return true;
 		}
 		return false;
 	};
@@ -68,14 +77,12 @@ const walkLeaves = (
 export const readDomText = (contentEl: HTMLElement): string => {
 	let out = '';
 	walkLeaves(contentEl, (leaf) => {
-		if (leaf.nodeType === 3) {
-			const raw = (leaf as Text).data;
-			out += leaf.parentElement?.classList?.contains('Apple-converted-space')
-				? raw.replace(/\u00A0/g, ' ')
-				: raw;
-		} else {
-			out += '\uFFFC';
-		}
+		out +=
+			leaf.nodeType === 3
+				? leaf.parentElement?.classList?.contains('Apple-converted-space')
+					? (leaf as Text).data.replace(/\u00A0/g, ' ')
+					: (leaf as Text).data
+				: '\uFFFC';
 	});
 	return out;
 };
@@ -87,10 +94,7 @@ const findLeafOffset = (
 	let found: number | null = null;
 	walkLeaves(content, (leaf, start, len) => {
 		const res = check(leaf, start, len);
-		if (res !== undefined) {
-			found = res;
-			return true;
-		}
+		if (res !== undefined) return ((found = res), true);
 	});
 	return found;
 };
@@ -98,101 +102,88 @@ const findLeafOffset = (
 /** Resolve a DOM `(node, offset)` inside `host` to a single canonical `Point = { block, offset }`. */
 export const domToPoint = (host: HTMLElement, node: Node | null, offset: number): Point | null => {
 	if (!node || !host.contains(node)) return null;
-	// Whole-editor container range (`selectNodeContents(host)`): map to first/last block endpoints.
-	if (node === host) {
-		const blocks = host.querySelectorAll<HTMLElement>(`[${BLOCK_ATTR}]`);
-		if (!blocks.length) return null;
-		if (offset <= 0) {
-			const id = blocks[0]!.getAttribute(BLOCK_ATTR);
-			return id ? { block: id, offset: 0 } : null;
-		}
-		if (offset >= host.childNodes.length) {
-			const last = blocks[blocks.length - 1]!;
-			const id = last.getAttribute(BLOCK_ATTR);
-			const content = last.querySelector<HTMLElement>(`[${CONTENT_ATTR}]`);
-			return id ? { block: id, offset: content ? readDomText(content).length : 0 } : null;
-		}
-		const child = host.childNodes[offset] as HTMLElement | undefined;
-		const b = child?.nodeType === 1 ? (child.closest(`[${BLOCK_ATTR}]`) ?? child.querySelector(`[${BLOCK_ATTR}]`)) : null;
-		const id = b?.getAttribute(BLOCK_ATTR);
-		return id ? { block: id, offset: 0 } : null;
-	}
 	const el = elOf(node);
-	const contentEl = el?.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null;
-	// Parent element-boundary selection right before nested `[data-edytor-children]` targets the first child block.
+	const contentEl = el?.closest(C_SEL) as HTMLElement | null;
+
 	if (!contentEl && node.nodeType === 1) {
-		const child = (node as HTMLElement).childNodes[offset] as HTMLElement | undefined;
+		const container = node as HTMLElement;
+		if (node === host) {
+			const blocks = host.querySelectorAll<HTMLElement>(B_SEL);
+			if (!blocks.length) return null;
+			if (offset <= 0) {
+				const id = ga(blocks[0], BLOCK_ATTR);
+				return id ? { block: id, offset: 0 } : null;
+			}
+			if (offset >= host.childNodes.length) {
+				const last = blocks[blocks.length - 1]!;
+				const id = ga(last, BLOCK_ATTR);
+				const c = last.querySelector<HTMLElement>(C_SEL);
+				return id ? { block: id, offset: c ? readDomText(c).length : 0 } : null;
+			}
+		}
+		const child = container.childNodes[offset] as HTMLElement | undefined;
 		if (child?.nodeType === 1) {
 			const nested = child.hasAttribute(BLOCK_ATTR)
 				? child
-				: child.querySelector<HTMLElement>(`[${BLOCK_ATTR}]`);
-			const nid = nested?.getAttribute(BLOCK_ATTR);
-			if (nid) return { block: nid, offset: 0 };
+				: (child.closest(B_SEL) ?? child.querySelector<HTMLElement>(B_SEL));
+			const nid = ga(nested, BLOCK_ATTR);
+			if (nid && (node === host || nested !== container)) return { block: nid, offset: 0 };
 		}
+		if (node === host) return null;
 	}
-	const blockEl = (contentEl ?? el)?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
-	const blockId = blockEl?.getAttribute(BLOCK_ATTR) as BlockId | null;
-	if (!blockId || !blockEl) return null;
-	const content = contentEl ?? (blockEl.querySelector(`[${CONTENT_ATTR}]`) as HTMLElement | null);
-	if (!content) return { block: blockId, offset: 0 };
 
-	const atomEl = el?.closest(`[${ATOM_ATTR}]`) as HTMLElement | null;
+	const blockEl = (contentEl ?? el)?.closest(B_SEL) as HTMLElement | null;
+	const block = ga(blockEl, BLOCK_ATTR);
+	if (!block || !blockEl) return null;
+	const content = contentEl ?? blockEl.querySelector<HTMLElement>(C_SEL);
+	if (!content) return { block, offset: 0 };
+
+	const atomEl = el?.closest(`[${ATOM_ATTR}]`);
 	if (atomEl && content.contains(atomEl)) {
 		const found = findLeafOffset(content, (leaf, start) =>
 			leaf === atomEl ? start + (offset > 0 ? 1 : 0) : undefined
 		);
-		if (found !== null) return { block: blockId, offset: found };
+		if (found !== null) return { block, offset: found };
 	}
 
-	const anchorEl = el?.closest(`[${CARET_ANCHOR_ATTR}]`) as HTMLElement | null;
+	const anchorEl = el?.closest(`[${CARET_ANCHOR_ATTR}]`);
 	if (anchorEl && content.contains(anchorEl)) {
 		let pos = 0;
-		walkLeaves(content, (leaf, start, len) => {
-			if (anchorEl.compareDocumentPosition(leaf) & Node.DOCUMENT_POSITION_FOLLOWING) {
-				pos = start;
-				return true;
-			}
-			pos = start + len;
-		});
-		return { block: blockId, offset: pos };
+		walkLeaves(content, (leaf, start, len) =>
+			anchorEl.compareDocumentPosition(leaf) & 4 ? ((pos = start), true) : void (pos = start + len)
+		);
+		return { block, offset: pos };
 	}
 
 	if (node.nodeType === 3) {
 		const data = (node as Text).data;
 		let off = Math.min(offset, data.length);
-		// Normalize split UTF-16 surrogate pairs to grapheme boundary
-		if (
-			off > 0 &&
-			off < data.length &&
-			data.charCodeAt(off - 1) >= 0xd800 &&
-			data.charCodeAt(off - 1) <= 0xdbff &&
-			data.charCodeAt(off) >= 0xdc00 &&
-			data.charCodeAt(off) <= 0xdfff
-		) {
-			off += 1;
+		if (off > 0 && off < data.length) {
+			const hi = data.charCodeAt(off - 1);
+			const lo = data.charCodeAt(off);
+			if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) off++;
 		}
-		const found = findLeafOffset(content, (leaf, start) =>
-			leaf === node ? start + off : undefined
-		);
-		return { block: blockId, offset: found ?? 0 };
+		return {
+			block,
+			offset:
+				findLeafOffset(content, (leaf, start) => (leaf === node ? start + off : undefined)) ?? 0
+		};
 	}
 
 	const container = node as HTMLElement;
-	const targetChild = container.childNodes[offset] ?? null;
+	const target = container.childNodes[offset] ?? null;
 	let total = 0;
 	const resolved = findLeafOffset(content, (leaf, start, len) => {
+		const rel = target ? 0 : container.compareDocumentPosition(leaf);
 		if (
-			targetChild
-				? leaf === targetChild || targetChild.contains(leaf)
-				: container !== content &&
-					!(container.compareDocumentPosition(leaf) & Node.DOCUMENT_POSITION_CONTAINED_BY) &&
-					Boolean(container.compareDocumentPosition(leaf) & Node.DOCUMENT_POSITION_FOLLOWING)
-		) {
+			target
+				? leaf === target || target.contains(leaf)
+				: container !== content && !(rel & 16) && !!(rel & 4)
+		)
 			return start;
-		}
 		total = start + len;
 	});
-	return { block: blockId, offset: resolved ?? total };
+	return { block, offset: resolved ?? total };
 };
 
 /** Resolve a canonical `Point = { block, offset }` to a concrete DOM `(node, offset)`. */
@@ -203,9 +194,7 @@ export const pointToDom = (
 ): { node: Node; offset: number } | null => {
 	const content = contentOf(point.block);
 	if (!content) return null;
-	if (preferOutside && point.offset === 0) {
-		return { node: content, offset: 0 };
-	}
+	if (preferOutside && !point.offset) return { node: content, offset: 0 };
 	let hit: { node: Node; offset: number } | null = null;
 	let lastText: Text | null = null;
 	let totalLen = 0;
@@ -213,39 +202,29 @@ export const pointToDom = (
 		totalLen = start + len;
 		if (leaf.nodeType === 3) {
 			lastText = leaf as Text;
-			const atEndOfLeaf = point.offset === start + len;
-			if (point.offset < start + len || (atEndOfLeaf && !preferOutside)) {
-				hit = { node: leaf, offset: Math.max(0, point.offset - start) };
-				return true;
+			if (point.offset < totalLen || (point.offset === totalLen && !preferOutside)) {
+				return ((hit = { node: leaf, offset: Math.max(0, point.offset - start) }), true);
 			}
-		} else {
-			// Inline atom element (length 1)
-			const parent = leaf.parentNode;
-			if (parent) {
-				const idx = Array.prototype.indexOf.call(parent.childNodes, leaf);
-				if (point.offset <= start) {
-					hit = { node: parent, offset: idx };
-					return true;
-				}
-				if (point.offset === start + 1) {
-					hit = { node: parent, offset: idx + 1 };
-					return true;
-				}
-			}
+		} else if (leaf.parentNode && point.offset <= start + 1) {
+			const idx = Array.prototype.indexOf.call(leaf.parentNode.childNodes, leaf);
+			return (
+				(hit = { node: leaf.parentNode, offset: point.offset <= start ? idx : idx + 1 }),
+				true
+			);
 		}
 	});
 	if (hit) return hit;
-	if (preferOutside && point.offset >= totalLen) {
+	if (preferOutside && point.offset >= totalLen)
 		return { node: content, offset: content.childNodes.length };
-	}
-	if (lastText) return { node: lastText, offset: (lastText as Text).data.length };
-	return { node: content, offset: 0 };
+	return lastText
+		? { node: lastText, offset: (lastText as Text).data.length }
+		: { node: content, offset: 0 };
 };
 
 const voidBlockIdOf = (host: HTMLElement, node: Node | null): BlockId | null => {
 	if (!node || !host.contains(node) || isInEditableCaption(host, node)) return null;
-	const b = elOf(node)?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
-	return b?.getAttribute('contenteditable') === 'false' ? b.getAttribute(BLOCK_ATTR) : null;
+	const b = elOf(node)?.closest(B_SEL);
+	return ga(b, 'contenteditable') === 'false' ? ga(b, BLOCK_ATTR) : null;
 };
 
 const readEndpointPair = (
@@ -266,56 +245,51 @@ const readEndpointPair = (
 export const readDomSelection = (host: HTMLElement): Selection => {
 	const dom = getSelectionFor(host);
 	if (!dom) return null;
-	let aNode = dom.anchorNode;
-	let aOff = dom.anchorOffset;
-	let fNode = dom.focusNode;
-	let fOff = dom.focusOffset;
+	let [aNode, aOff, fNode, fOff] = [
+		dom.anchorNode,
+		dom.anchorOffset,
+		dom.focusNode,
+		dom.focusOffset
+	];
 	const root = host.getRootNode?.() as Document | ShadowRoot;
 	if ((!aNode || !host.contains(aNode)) && root && root !== host.ownerDocument) {
-		const getComp = (
-			dom as unknown as {
-				getComposedRanges?: (opts: { shadowRoots: ShadowRoot[] } | ShadowRoot) => StaticRange[];
-			}
-		).getComposedRanges;
+		const getComp = (dom as unknown as { getComposedRanges?: (...a: unknown[]) => StaticRange[] })
+			.getComposedRanges;
 		if (typeof getComp === 'function') {
-			let ranges: StaticRange[] | undefined;
+			let r: StaticRange | undefined;
 			try {
-				ranges = getComp.call(dom, { shadowRoots: [root as ShadowRoot] });
+				r = getComp.call(dom, { shadowRoots: [root] })?.[0];
 			} catch {
 				try {
-					ranges = getComp.call(dom, root as ShadowRoot);
+					r = getComp.call(dom, root)?.[0];
 				} catch {
-					ranges = undefined;
+					r = undefined;
 				}
 			}
-			const r = ranges?.[0];
-			if (r) {
-				aNode = r.startContainer;
-				aOff = r.startOffset;
-				fNode = r.endContainer;
-				fOff = r.endOffset;
-			}
+			if (r)
+				[aNode, aOff, fNode, fOff] = [r.startContainer, r.startOffset, r.endContainer, r.endOffset];
 		}
 	}
-	if (!aNode || !fNode) return null;
-	const res = readEndpointPair(host, aNode, aOff, fNode, fOff);
-	if (!res) return null;
-	return 'voidId' in res
-		? { kind: 'blocks', ids: [res.voidId] }
-		: { kind: 'range', anchor: res.start, focus: res.end };
+	const res = aNode && fNode ? readEndpointPair(host, aNode, aOff, fNode, fOff) : null;
+	return !res
+		? null
+		: 'voidId' in res
+			? { kind: 'blocks', ids: [res.voidId] }
+			: { kind: 'range', anchor: res.start, focus: res.end };
 };
 
-/** Map `InputEvent.getTargetRanges()[0]` (Safari/Android autocorrect, swipe-delete, dead keys) to canonical points. */
-export const targetRangeToPoints = (
-	host: HTMLElement,
-	e: InputEvent
-): { start: Point; end: Point } | null => {
-	let sr: StaticRange | undefined;
+export const firstTargetRange = (e: InputEvent): StaticRange | undefined => {
 	try {
-		sr = e.getTargetRanges?.()[0];
+		return e.getTargetRanges?.()[0];
 	} catch {
-		return null;
+		return undefined;
 	}
+};
+
+export const staticRangeToPoints = (
+	host: HTMLElement,
+	sr?: StaticRange
+): { start: Point; end: Point } | null => {
 	if (!sr) return null;
 	const res = readEndpointPair(
 		host,
@@ -326,6 +300,12 @@ export const targetRangeToPoints = (
 	);
 	return res && 'start' in res ? res : null;
 };
+
+/** Map `InputEvent.getTargetRanges()[0]` (Safari/Android autocorrect, swipe-delete, dead keys) to canonical points. */
+export const targetRangeToPoints = (
+	host: HTMLElement,
+	e: InputEvent
+): { start: Point; end: Point } | null => staticRangeToPoints(host, firstTargetRange(e));
 
 /** Project a canonical `Selection` into the browser's DOM Selection synchronously. */
 export const writeDomSelection = (
@@ -338,61 +318,53 @@ export const writeDomSelection = (
 	if (!dom) return;
 	caretAnchor?.clear();
 	if (!sel || sel.kind !== 'range') {
-		if (dom.rangeCount > 0 && dom.anchorNode && host.contains(dom.anchorNode)) {
-			dom.removeAllRanges();
-		}
+		if (dom.rangeCount && dom.anchorNode && host.contains(dom.anchorNode)) dom.removeAllRanges();
 		return;
 	}
-	const collapsedWithMarks =
+	const withMarks =
 		sel.marks !== undefined &&
 		sel.anchor.block === sel.focus.block &&
 		sel.anchor.offset === sel.focus.offset;
-	let a = pointToDom(contentOf, sel.anchor, collapsedWithMarks);
-	let f = collapsedWithMarks ? a : pointToDom(contentOf, sel.focus);
+	let a = pointToDom(contentOf, sel.anchor, withMarks);
+	let f = withMarks ? a : pointToDom(contentOf, sel.focus);
 	if (!a || !f) return;
 
-	// Chrome renders an invisible (0,0) caret right outside a mark at end-of-block or before '\n'.
-	// Delegate transient ZWS caret anchor placement to the renderer so domSelection never writes DOM.
-	if (collapsedWithMarks && caretAnchor) {
+	if (withMarks && caretAnchor) {
 		const content = contentOf(sel.anchor.block);
-		const needsAnchor =
+		if (
 			content &&
 			((a.node === content && content.childNodes.length > 0) ||
-				(a.node.nodeType === 3 && a.offset === 0 && (a.node as Text).data.startsWith('\n')));
-		if (needsAnchor && content) {
+				(a.node.nodeType === 3 && !a.offset && (a.node as Text).data.startsWith('\n')))
+		) {
 			const parent = a.node === content ? content : a.node.parentNode;
 			const before = a.node === content ? (content.childNodes[a.offset] ?? null) : a.node;
-			if (parent) {
-				const zws = caretAnchor.place(parent, before);
-				a = f = { node: zws, offset: 1 };
-			}
+			if (parent) a = f = { node: caretAnchor.place(parent, before), offset: 1 };
 		}
 	}
-	// Avoid redundant DOM selection writes when already identical
 	if (
 		dom.anchorNode === a.node &&
 		dom.anchorOffset === a.offset &&
 		dom.focusNode === f.node &&
 		dom.focusOffset === f.offset
-	)
+	) {
 		return;
+	}
 	try {
-		if (typeof dom.setBaseAndExtent === 'function') {
-			dom.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
-			return;
-		}
+		if (typeof dom.setBaseAndExtent === 'function')
+			return dom.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
 	} catch {
 		// Fall back to forward Range restoration if setBaseAndExtent throws
 	}
 	try {
 		const r = host.ownerDocument.createRange();
-		const cmp =
-			a.node === f.node
+		const [s, e] =
+			(a.node === f.node
 				? a.offset - f.offset
-				: a.node.compareDocumentPosition(f.node) & Node.DOCUMENT_POSITION_PRECEDING
+				: a.node.compareDocumentPosition(f.node) & 2
 					? 1
-					: -1;
-		const [s, e] = cmp <= 0 ? [a, f] : [f, a];
+					: -1) <= 0
+				? [a, f]
+				: [f, a];
 		r.setStart(s.node, s.offset);
 		r.setEnd(e.node, e.offset);
 		dom.removeAllRanges();
@@ -410,8 +382,7 @@ export const scrollCaretIntoView = (host: HTMLElement): void => {
 	const doc = host.ownerDocument;
 	const win = doc.defaultView;
 	const dom = doc.getSelection();
-	if (!win || !dom || !dom.rangeCount || !dom.focusNode || !host.contains(dom.focusNode)) return;
-
+	if (!win || !dom?.rangeCount || !dom.focusNode || !host.contains(dom.focusNode)) return;
 	let rect: DOMRect | undefined;
 	try {
 		const r = doc.createRange();
@@ -424,10 +395,8 @@ export const scrollCaretIntoView = (host: HTMLElement): void => {
 		return;
 	}
 	if (!rect) return;
-
-	const m = 24;
 	const delta = (top: number, bot: number) =>
-		rect.top < top + m ? rect.top - top - m : rect.bottom > bot - m ? rect.bottom - bot + m : 0;
+		rect.top < top + 24 ? rect.top - top - 24 : rect.bottom > bot - 24 ? rect.bottom - bot + 24 : 0;
 	for (
 		let sc: HTMLElement | null = host;
 		sc && sc !== doc.body && sc !== doc.documentElement;

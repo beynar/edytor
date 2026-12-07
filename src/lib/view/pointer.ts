@@ -1,3 +1,4 @@
+import { insertDefaultInTx, roleOfBlock } from '../commands/text.js';
 import {
 	blocksInRange,
 	blocksSelection,
@@ -9,7 +10,9 @@ import {
 import type { BlockId, Editor, Point, Selection } from '../core/types.js';
 import {
 	ATOM_ATTR,
+	bindEvents,
 	BLOCK_ATTR,
+	blockIdOf,
 	CONTENT_ATTR,
 	domToPoint,
 	elOf,
@@ -23,46 +26,32 @@ type DocCaret = Document & {
 	caretRangeFromPoint?: (x: number, y: number) => Range | null;
 };
 
-const INTERACTIVE_SELECTOR =
-	'button, input, select, textarea, [data-edytor-control], [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"], [role="slider"]';
+const INTERACTIVE_SEL =
+	'button,input,select,textarea,[data-edytor-control],[role="button"],[role="link"],[role="checkbox"],[role="switch"],[role="tab"],[role="menuitem"],[role="option"],[role="slider"]';
 
 const isInteractiveControl = (host: HTMLElement, target: EventTarget | null): boolean => {
 	const el = elOf(target);
 	if (!el) return false;
-	if (el.closest(INTERACTIVE_SELECTOR)) return true;
-	// Links inside void/non-editable chrome (bookmarks, files, page blocks, etc.) stay native links;
-	// links inside editable text stay editable unless Mod+clicked.
-	const anchor = el.closest('a[href]') as HTMLAnchorElement | null;
-	if (anchor && !isInEditableCaption(host, anchor)) {
-		const content = anchor.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null;
-		const inEditableText =
-			!!content &&
-			host.contains(content) &&
-			content.getAttribute('contenteditable') !== 'false' &&
-			!anchor.closest('[contenteditable="false"]');
-		if (!inEditableText) return true;
-	}
-	return false;
-};
-const blockIdOf = (host: HTMLElement, target: EventTarget | null): BlockId | null => {
-	const el = elOf(target);
-	const b = el && host.contains(el) ? (el.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null) : null;
-	return b && host.contains(b) ? b.getAttribute(BLOCK_ATTR) : null;
+	if (el.closest(INTERACTIVE_SEL)) return true;
+	const a = el.closest('a[href]');
+	if (!a || isInEditableCaption(host, a)) return false;
+	const c = a.closest(`[${CONTENT_ATTR}]`);
+	return (
+		!c ||
+		!host.contains(c) ||
+		c.getAttribute('contenteditable') === 'false' ||
+		!!a.closest('[contenteditable="false"]')
+	);
 };
 
 export const caretPointFromEvent = (host: HTMLElement, e: MouseEvent): Point | null => {
 	const doc = host.ownerDocument as DocCaret;
 	const pos = doc.caretPositionFromPoint?.(e.clientX, e.clientY);
-	if (pos) {
-		const pt = domToPoint(host, pos.offsetNode, pos.offset);
-		if (pt) return pt;
-	}
+	const p1 = pos && domToPoint(host, pos.offsetNode, pos.offset);
+	if (p1) return p1;
 	const r = doc.caretRangeFromPoint?.(e.clientX, e.clientY);
-	if (r) {
-		const pt = domToPoint(host, r.startContainer, r.startOffset);
-		if (pt) return pt;
-	}
-	return e.target instanceof Node ? domToPoint(host, e.target, 0) : null;
+	const p2 = r && domToPoint(host, r.startContainer, r.startOffset);
+	return p2 ?? (e.target instanceof Node ? domToPoint(host, e.target, 0) : null);
 };
 
 const isBelowLastBlock = (
@@ -73,10 +62,9 @@ const isBelowLastBlock = (
 	const el = elOf(e.target);
 	if (!el) return false;
 	if (el.closest('[data-edytor-empty]')) return true;
-	if (el.closest(`[${BLOCK_ATTR}]`)) return false;
-	if (el !== host && !host.contains(el)) return false;
+	if (el.closest(`[${BLOCK_ATTR}]`) || (el !== host && !host.contains(el))) return false;
 	const rect = lastEl?.getBoundingClientRect?.();
-	return !rect || (rect.height === 0 && rect.bottom === 0) || e.clientY >= rect.bottom;
+	return !rect || (!rect.height && !rect.bottom) || e.clientY >= rect.bottom;
 };
 
 /** Attach pointer & mouse interaction handling (void blocks, triple-click, shift-click, bottom click, multi-block drag). */
@@ -85,40 +73,32 @@ export const attachPointer = (
 	host: HTMLElement,
 	contentOf: (id: BlockId) => HTMLElement | undefined
 ): (() => void) => {
-	const doc = host.ownerDocument;
 	let dragging = false;
 	let justDragged = false;
 	let dragAnchor: Point | null = null;
 
-	const isVoid = (id: BlockId): boolean => !!editor.roleOf(editor.doc.block(id)?.type ?? '')?.void;
-	const lastBlockEl = (): HTMLElement | null => {
+	const isVoid = (id: BlockId): boolean => !!roleOfBlock(editor, id)?.void;
+	const lastBlockEl = () => {
 		const lastId = editor.doc.order().at(-1);
 		return lastId ? (contentOf(lastId)?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null) : null;
 	};
-
-	const focusHost = () => host.focus({ preventScroll: true });
 	const insertDefault = (parent: BlockId | null, index: number, origin?: string) =>
-		editor.transact((tx) => {
-			const [id] = tx.insert(parent, index, [{ type: editor.defaultBlockType }]);
-			if (id) tx.select(caret(id, 0));
-			return true;
-		}, origin);
+		editor.transact((tx) => !!insertDefaultInTx(editor, tx, parent, index), origin);
 
 	const handleSpecial = (e: MouseEvent, allowShift: boolean): boolean => {
 		if (isInteractiveControl(host, e.target)) return false;
 		const finish = (sel?: Selection): true => {
 			if (sel !== undefined) editor.setSelection(sel);
 			e.preventDefault();
-			focusHost();
+			host.focus({ preventScroll: true });
 			return true;
 		};
 		const targetEl = elOf(e.target);
 
-		// Click on an open empty toggle/callout body hint inserts a first child paragraph.
-		const emptyBody = targetEl?.closest('[data-edytor-empty-body]') as HTMLElement | null;
-		if (emptyBody && host.contains(emptyBody)) {
+		const emptyBody = targetEl?.closest('[data-edytor-empty-body]');
+		if (emptyBody && host.contains(emptyBody) && !editor.readonly) {
 			const parentId = emptyBody.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR);
-			if (parentId && !editor.readonly) {
+			if (parentId) {
 				const existing = editor.doc.children(parentId);
 				if (existing.length) return finish(caret(existing[0]!, 0));
 				insertDefault(parentId, 0);
@@ -126,12 +106,11 @@ export const attachPointer = (
 			}
 		}
 
-		// Mod+click on an inline link inside editable text opens it in a new tab.
 		if (e.type === 'click' && (e.metaKey || (!isMacPlatform() && e.ctrlKey))) {
 			const link = targetEl?.closest('a[href]') as HTMLAnchorElement | null;
 			if (link && host.contains(link) && link.href) {
 				e.preventDefault();
-				doc.defaultView?.open?.(link.href, '_blank', 'noopener,noreferrer');
+				host.ownerDocument.defaultView?.open?.(link.href, '_blank', 'noopener,noreferrer');
 				return true;
 			}
 		}
@@ -139,18 +118,16 @@ export const attachPointer = (
 		const id = blockIdOf(host, e.target);
 		if (id && isVoid(id) && !isInEditableCaption(host, e.target))
 			return finish(blocksSelection([id]));
-		// Clicking an inline atom selects its 1-char range `[offset, offset + 1]`
 		if (id && e.detail < 2) {
-			const atomEl = targetEl?.closest(`[${ATOM_ATTR}]`) as HTMLElement | null;
+			const atomEl = targetEl?.closest(`[${ATOM_ATTR}]`);
 			const pt = atomEl && host.contains(atomEl) ? domToPoint(host, atomEl, 0) : null;
 			if (pt) {
-				const endPt: Point = { block: pt.block, offset: pt.offset + 1 };
 				return finish(
 					rangeSelection(
 						allowShift && e.shiftKey && editor.selection?.kind === 'range'
 							? editor.selection.anchor
 							: pt,
-						endPt
+						{ block: pt.block, offset: pt.offset + 1 }
 					)
 				);
 			}
@@ -166,14 +143,13 @@ export const attachPointer = (
 				if (!editor.readonly) insertDefault(null, 0, 'materialize');
 			} else {
 				const topKids = editor.doc.children(null);
-				const lastTopId = topKids.at(-1);
-				const lastTopIsDefault =
-					!!lastTopId &&
-					editor.doc.block(lastTopId)?.type === editor.defaultBlockType &&
-					!editor.doc.children(lastTopId).length;
-				if (!lastTopIsDefault && !editor.readonly && !e.shiftKey) {
-					insertDefault(null, topKids.length);
-				} else {
+				const lastTop = topKids.at(-1);
+				const isDef =
+					!!lastTop &&
+					editor.doc.block(lastTop)?.type === editor.defaultBlockType &&
+					!editor.doc.children(lastTop).length;
+				if (!isDef && !editor.readonly && !e.shiftKey) insertDefault(null, topKids.length);
+				else {
 					const lastId = ord.at(-1)!;
 					if (isVoid(lastId)) return finish(blocksSelection([lastId]));
 					const endPt: Point = { block: lastId, offset: editor.doc.lengthOf(lastId) };
@@ -193,108 +169,103 @@ export const attachPointer = (
 		return false;
 	};
 
-	const onPointerDown = (e: PointerEvent) => {
-		if (e.button !== 0) return;
-		if (isInteractiveControl(host, e.target)) {
-			dragging = false;
-			return;
-		}
-		justDragged = false;
-		const id = blockIdOf(host, e.target);
-		const voidHit = !!id && isVoid(id) && !isInEditableCaption(host, e.target);
-		if (voidHit || (e.detail >= 3 && id) || isBelowLastBlock(host, lastBlockEl(), e)) {
-			dragging = false;
-			if (voidHit || (e.detail >= 3 && id)) handleSpecial(e, false);
-			return;
-		}
-		dragging = true;
-		dragAnchor =
-			caretPointFromEvent(host, e) ??
-			(editor.selection?.kind === 'range' ? editor.selection.anchor : null);
-	};
-
-	const onMouseDown = (e: MouseEvent) => {
-		if (e.button === 0 && handleSpecial(e, true)) dragging = false;
-	};
-
-	const onClick = (e: MouseEvent) => {
-		if (e.button !== 0) return;
-		if (justDragged) {
-			justDragged = false;
-			return;
-		}
-		handleSpecial(e, false);
-	};
-
-	const onPointerUp = (e: PointerEvent) => {
-		if (!dragging) return;
-		dragging = false;
-		const anchor = dragAnchor;
-		dragAnchor = null;
-
-		const domSel = readDomSelection(host);
-		if (domSel?.kind === 'range' && !isCollapsed(domSel)) {
-			editor.setSelection(domSel);
-			if (domSel.anchor.block !== domSel.focus.block) justDragged = true;
-			return;
-		}
-		const endPt = anchor ? caretPointFromEvent(host, e) : null;
-		if (anchor && endPt && endPt.block !== anchor.block) {
-			editor.setSelection(rangeSelection(anchor, endPt));
-			justDragged = true;
-		} else if (domSel) {
-			editor.setSelection(domSel);
-		}
-	};
-
-	const onDblClick = (e: MouseEvent) => {
-		if (e.button !== 0 || isInteractiveControl(host, e.target)) return;
-		const domSel = readDomSelection(host) ?? editor.selection;
-		if (domSel?.kind !== 'range' || domSel.anchor.block === domSel.focus.block) return;
-		const r = orderedRange(editor.doc, domSel);
-		if (!r || r.start.offset !== editor.doc.lengthOf(r.start.block) || r.end.offset !== 0) return;
-		const spanned = blocksInRange(editor.doc, r.start, r.end);
-		if (spanned.slice(1, -1).some((bid) => editor.doc.lengthOf(bid) > 0)) return;
-		// Chrome double-clicking past the end of a short line selects a zero-character
-		// cross-block boundary `(blockA:len -> blockB:0)`. Snap that to the last word of `blockA`.
-		const text = editor.doc.textOf(r.start.block);
-		const trimmed = text.replace(/\s+$/, '');
-		const m = trimmed.match(/[\p{L}\p{N}_]+$/u);
-		if (m && trimmed.length > 0) {
-			const wordStart = trimmed.length - m[0].length;
-			editor.setSelection(
-				rangeSelection(
-					{ block: r.start.block, offset: wordStart },
-					{ block: r.start.block, offset: trimmed.length }
-				)
-			);
-		}
-	};
-
 	const cancelDrag = () => {
 		dragging = false;
 		dragAnchor = null;
 	};
 
-	const onContextMenu = () => {
-		const s = readDomSelection(host);
-		if (s) editor.setSelection(s);
-	};
-
-	const hostEvents: [string, EventListener][] = [
-		['pointerdown', onPointerDown as EventListener],
+	const offHost = bindEvents(host, [
+		[
+			'pointerdown',
+			((e: PointerEvent) => {
+				if (e.button !== 0) return;
+				if (isInteractiveControl(host, e.target)) return void (dragging = false);
+				justDragged = false;
+				const id = blockIdOf(host, e.target);
+				const voidHit = !!id && isVoid(id) && !isInEditableCaption(host, e.target);
+				if (voidHit || (e.detail >= 3 && id) || isBelowLastBlock(host, lastBlockEl(), e)) {
+					dragging = false;
+					if (voidHit || (e.detail >= 3 && id)) handleSpecial(e, false);
+					return;
+				}
+				dragging = true;
+				dragAnchor =
+					caretPointFromEvent(host, e) ??
+					(editor.selection?.kind === 'range' ? editor.selection.anchor : null);
+			}) as EventListener
+		],
 		['pointercancel', cancelDrag],
 		['dragstart', cancelDrag],
-		['mousedown', onMouseDown as EventListener],
-		['click', onClick as EventListener],
-		['dblclick', onDblClick as EventListener],
-		['contextmenu', onContextMenu]
-	];
-	const bind = (add: boolean) => {
-		const m = add ? 'addEventListener' : 'removeEventListener';
-		for (const [ev, fn] of hostEvents) host[m](ev, fn);
-		doc[m]('pointerup', onPointerUp as EventListener);
-	};
-	bind(true);
-	return () => bind(false);
+		[
+			'mousedown',
+			((e: MouseEvent) =>
+				void (e.button === 0 && handleSpecial(e, true) && (dragging = false))) as EventListener
+		],
+		[
+			'click',
+			((e: MouseEvent) => {
+				if (e.button !== 0) return;
+				if (justDragged) justDragged = false;
+				else handleSpecial(e, false);
+			}) as EventListener
+		],
+		[
+			'dblclick',
+			((e: MouseEvent) => {
+				if (e.button !== 0 || isInteractiveControl(host, e.target)) return;
+				const domSel = readDomSelection(host) ?? editor.selection;
+				if (domSel?.kind !== 'range' || domSel.anchor.block === domSel.focus.block) return;
+				const r = orderedRange(editor.doc, domSel);
+				if (!r || r.start.offset !== editor.doc.lengthOf(r.start.block) || r.end.offset) return;
+				if (
+					blocksInRange(editor.doc, r.start, r.end)
+						.slice(1, -1)
+						.some((bid) => editor.doc.lengthOf(bid) > 0)
+				)
+					return;
+				const trimmed = editor.doc.textOf(r.start.block).replace(/\s+$/, '');
+				const m = trimmed.match(/[\p{L}\p{N}_]+$/u);
+				if (m) {
+					editor.setSelection(
+						rangeSelection(
+							{ block: r.start.block, offset: trimmed.length - m[0].length },
+							{ block: r.start.block, offset: trimmed.length }
+						)
+					);
+				}
+			}) as EventListener
+		],
+		[
+			'contextmenu',
+			() => {
+				const s = readDomSelection(host);
+				if (s) editor.setSelection(s);
+			}
+		]
+	]);
+
+	const offDoc = bindEvents(host.ownerDocument, [
+		[
+			'pointerup',
+			((e: PointerEvent) => {
+				if (!dragging) return;
+				dragging = false;
+				const anchor = dragAnchor;
+				dragAnchor = null;
+				const domSel = readDomSelection(host);
+				if (domSel?.kind === 'range' && !isCollapsed(domSel)) {
+					editor.setSelection(domSel);
+					if (domSel.anchor.block !== domSel.focus.block) justDragged = true;
+					return;
+				}
+				const endPt = anchor ? caretPointFromEvent(host, e) : null;
+				if (anchor && endPt && endPt.block !== anchor.block) {
+					editor.setSelection(rangeSelection(anchor, endPt));
+					justDragged = true;
+				} else if (domSel) editor.setSelection(domSel);
+			}) as EventListener
+		]
+	]);
+
+	return () => (offHost(), offDoc());
 };

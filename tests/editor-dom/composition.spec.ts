@@ -212,9 +212,7 @@ const dispatchShadowCompositionWithTargetRange = async (
 		});
 
 		const resolveTextPoint = (textIndex: number, textOffset: number) => {
-			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
-			);
+			const texts = Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const textElement = texts[textIndex];
 			if (!textElement) {
 				throw new Error(`Missing shadow text node at index ${textIndex}`);
@@ -1366,7 +1364,11 @@ test.describe('browser composition and selection resilience', () => {
 		await page.evaluate(() => {
 			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			const id = ed.doc.children(null)[1];
-			ed.setSelection({ kind: 'range', anchor: { block: id, offset: 6 }, focus: { block: id, offset: 6 } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 6 },
+				focus: { block: id, offset: 6 }
+			});
 		});
 		await dispatchComposition(page, [
 			{ type: 'compositionstart', data: '' },
@@ -1772,7 +1774,11 @@ test.describe('browser composition and selection resilience', () => {
 		await page.evaluate(() => {
 			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			const id = ed.doc.children(null)[1];
-			ed.setSelection({ kind: 'range', anchor: { block: id, offset: 10 }, focus: { block: id, offset: 10 } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 10 },
+				focus: { block: id, offset: 10 }
+			});
 		});
 		await dispatchComposition(page, [
 			{ type: 'compositionstart', data: '' },
@@ -1791,7 +1797,11 @@ test.describe('browser composition and selection resilience', () => {
 		await page.evaluate(() => {
 			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			const [b0, b1] = ed.doc.children(null);
-			ed.setSelection({ kind: 'range', anchor: { block: b0, offset: 3 }, focus: { block: b1, offset: 9 } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: b0, offset: 3 },
+				focus: { block: b1, offset: 9 }
+			});
 			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		});
 		await expectSelection(page, {

@@ -70,7 +70,8 @@
 		if (!host) return;
 		if (!ctrlState.visible) {
 			if (host.getAttribute('aria-controls') === barId) host.removeAttribute('aria-controls');
-			if (host.getAttribute('aria-keyshortcuts') === 'Alt+F10') host.removeAttribute('aria-keyshortcuts');
+			if (host.getAttribute('aria-keyshortcuts') === 'Alt+F10')
+				host.removeAttribute('aria-keyshortcuts');
 			return;
 		}
 		host.setAttribute('aria-controls', barId);
@@ -85,7 +86,8 @@
 		return () => {
 			host.removeEventListener('keydown', onHostKey);
 			if (host.getAttribute('aria-controls') === barId) host.removeAttribute('aria-controls');
-			if (host.getAttribute('aria-keyshortcuts') === 'Alt+F10') host.removeAttribute('aria-keyshortcuts');
+			if (host.getAttribute('aria-keyshortcuts') === 'Alt+F10')
+				host.removeAttribute('aria-keyshortcuts');
 		};
 	});
 

@@ -15,7 +15,11 @@ const setCaret = async (page: Page, blockIndex: number, offset: number) => {
 		([bi, off]) => {
 			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			const id = ed.doc.children(null)[bi];
-			ed.setSelection({ kind: 'range', anchor: { block: id, offset: off }, focus: { block: id, offset: off } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: off },
+				focus: { block: id, offset: off }
+			});
 			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		},
 		[blockIndex, offset] as const
@@ -39,11 +43,11 @@ const dragAcrossAtomInBlock = async (
 			for (const child of Array.from(content.childNodes)) {
 				if (child.nodeType === Node.TEXT_NODE) textNodes.push(child as Text);
 			}
-			const beforeText = textNodes.find(
-				(n) => Boolean(n.compareDocumentPosition(atom) & Node.DOCUMENT_POSITION_FOLLOWING)
+			const beforeText = textNodes.find((n) =>
+				Boolean(n.compareDocumentPosition(atom) & Node.DOCUMENT_POSITION_FOLLOWING)
 			);
-			const afterText = textNodes.find(
-				(n) => Boolean(atom.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)
+			const afterText = textNodes.find((n) =>
+				Boolean(atom.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)
 			);
 			const pointFor = (side: 'before' | 'after', off: number) => {
 				const node = side === 'before' ? beforeText : afterText;

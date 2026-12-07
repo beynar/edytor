@@ -34,9 +34,7 @@ const shape = (page: Page) =>
 			const text = (block.runs ?? [])
 				.map((p: any) => ('atom' in p ? '@' : (p.text ?? '')))
 				.join('');
-			return block.type === 'code'
-				? `code[${text.replace(/\n/g, '|')}]`
-				: `${block.type}:${text}`;
+			return block.type === 'code' ? `code[${text.replace(/\n/g, '|')}]` : `${block.type}:${text}`;
 		});
 	});
 
@@ -45,7 +43,11 @@ const endOf = async (page: Page, id: string) => {
 	const length = await page.evaluate((blockId) => {
 		const ed = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
 		const len = ed.doc.lengthOf(blockId);
-		ed.setSelection({ kind: 'range', anchor: { block: blockId, offset: len }, focus: { block: blockId, offset: len } });
+		ed.setSelection({
+			kind: 'range',
+			anchor: { block: blockId, offset: len },
+			focus: { block: blockId, offset: len }
+		});
 		document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		return len;
 	}, id);

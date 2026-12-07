@@ -29,15 +29,14 @@ const open = async (page: Page, query = '') => {
 /** The visible view's block (a `peer=1` page holds a hidden second view). */
 const block = (page: Page, id: string) =>
 	page.locator(`main > [data-edytor] [data-edytor-block="${id}"]`);
-const textOf = (page: Page, id: string) =>
-	block(page, id).locator('[data-edytor-content]').first();
+const textOf = (page: Page, id: string) => block(page, id).locator('[data-edytor-content]').first();
 
 /** The top-level block ids, read through the editor. */
 const rootIds = (page: Page) =>
 	page.evaluate(() =>
-		(window as unknown as { __edytor: { doc: { children(parent: null): string[] } } }).__edytor.doc.children(
-			null
-		)
+		(
+			window as unknown as { __edytor: { doc: { children(parent: null): string[] } } }
+		).__edytor.doc.children(null)
 	);
 
 /** The block the editor's selection value focuses. */

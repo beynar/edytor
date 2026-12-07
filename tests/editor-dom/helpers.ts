@@ -318,9 +318,7 @@ const setSelectionByTextIndexDirection = async (
 				document.querySelector<HTMLElement>('[data-testid="shadow-editor-host"]')?.shadowRoot ??
 				document;
 			const queryRoot = getEditorQueryRoot() as Document | ShadowRoot;
-			const texts = Array.from(
-				queryRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
-			);
+			const texts = Array.from(queryRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const start = texts[fromIndex];
 			const end = texts[toIndex];
 

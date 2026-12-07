@@ -21,7 +21,12 @@ import {
  *   undo restores the document.
  */
 
-type Value = { kind: string; ids?: string[]; anchor?: { b: string; o: number }; focus?: { b: string; o: number } };
+type Value = {
+	kind: string;
+	ids?: string[];
+	anchor?: { b: string; o: number };
+	focus?: { b: string; o: number };
+};
 
 const selectedText = (page: Page) =>
 	page.evaluate(() => (getSelection()?.toString() ?? '').replace(/\s+/g, ' ').trim());
@@ -173,7 +178,7 @@ test.describe('mouse text selection within and across columns', () => {
 		await walk(page, from, await at(page, 'B2', 30), 4);
 		await release(page);
 		await page.keyboard.type('Q');
-		await expect.poll(() => (texts(page)).then((t) => t.join(' '))).toContain('Q');
+		await expect.poll(() => texts(page).then((t) => t.join(' '))).toContain('Q');
 		expect(await texts(page)).not.toContain('left three');
 		await page.keyboard.press('ControlOrMeta+z');
 		await expect.poll(() => texts(page)).toEqual(TEXTS);

@@ -19,7 +19,11 @@ type V9Editor = {
 		textOf: (id: string) => string;
 	};
 	selection:
-		| { kind: 'range'; anchor: { block: string; offset: number }; focus: { block: string; offset: number } }
+		| {
+				kind: 'range';
+				anchor: { block: string; offset: number };
+				focus: { block: string; offset: number };
+		  }
 		| { kind: 'blocks'; ids: readonly string[] }
 		| null;
 };
@@ -34,7 +38,9 @@ const grid = (page: Page) =>
 	page.evaluate(() => {
 		const { doc } = (window as unknown as { __EDYTOR__: V9Editor }).__EDYTOR__;
 		if (!doc.block('T')) return null;
-		return doc.children('T').map((rowId) => doc.children(rowId).map((cellId) => doc.textOf(cellId)));
+		return doc
+			.children('T')
+			.map((rowId) => doc.children(rowId).map((cellId) => doc.textOf(cellId)));
 	});
 
 const caret = (page: Page) =>

@@ -72,26 +72,29 @@ const dispatchKeydownWithNativeBlockMerge = async (
 	key: 'Backspace' | 'Delete',
 	_inputType: 'deleteContentBackward' | 'deleteContentForward'
 ) =>
-	page.evaluate(async ({ key }) => {
-		const blocks = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block]'));
-		const firstText = blocks[0]?.querySelector<HTMLElement>('[data-edytor-content]');
-		const secondText = blocks[1]?.querySelector<HTMLElement>('[data-edytor-content]');
-		const keydownTarget = key === 'Backspace' ? secondText : firstText;
-		if (!keydownTarget) {
-			throw new Error('Missing editable nodes for structural keydown simulation');
-		}
+	page.evaluate(
+		async ({ key }) => {
+			const blocks = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block]'));
+			const firstText = blocks[0]?.querySelector<HTMLElement>('[data-edytor-content]');
+			const secondText = blocks[1]?.querySelector<HTMLElement>('[data-edytor-content]');
+			const keydownTarget = key === 'Backspace' ? secondText : firstText;
+			if (!keydownTarget) {
+				throw new Error('Missing editable nodes for structural keydown simulation');
+			}
 
-		const keydown = new KeyboardEvent('keydown', {
-			bubbles: true,
-			cancelable: true,
-			key,
-			code: key
-		});
-		keydownTarget.dispatchEvent(keydown);
+			const keydown = new KeyboardEvent('keydown', {
+				bubbles: true,
+				cancelable: true,
+				key,
+				code: key
+			});
+			keydownTarget.dispatchEvent(keydown);
 
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		return keydown.defaultPrevented;
-	}, { key });
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			return keydown.defaultPrevented;
+		},
+		{ key }
+	);
 
 const dispatchKeydownEnterWithNativeTrailingBlock = async (
 	page: Parameters<typeof readJsonByTestId>[0]

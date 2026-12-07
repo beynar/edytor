@@ -20,7 +20,11 @@ type V9Editor = {
 		toJSON: () => { children: Block[] };
 	};
 	selection:
-		| { kind: 'range'; anchor: { block: string; offset: number }; focus: { block: string; offset: number } }
+		| {
+				kind: 'range';
+				anchor: { block: string; offset: number };
+				focus: { block: string; offset: number };
+		  }
 		| { kind: 'blocks'; ids: readonly string[] }
 		| null;
 	setSelection: (sel: unknown) => void;

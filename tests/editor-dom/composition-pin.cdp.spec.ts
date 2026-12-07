@@ -79,9 +79,7 @@ const hostTexts = (page: Page) =>
 	);
 const hostAtoms = (page: Page) =>
 	page.evaluate(
-		() =>
-			document.querySelectorAll('[data-edytor-block="collab-b2"] span[data-edytor-atom]')
-				.length
+		() => document.querySelectorAll('[data-edytor-block="collab-b2"] span[data-edytor-atom]').length
 	);
 
 const withPair = async (

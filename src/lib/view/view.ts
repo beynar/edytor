@@ -879,7 +879,9 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 					if (b) withSync(() => renderer.reconcileBlock(b));
 				}
 				const rel = (e as FocusEvent).relatedTarget;
-				if (rel instanceof Node && !host.contains(rel)) hostDomSel()?.removeAllRanges();
+				if (rel instanceof Node && !host.contains(rel)) {
+					writeDomSelection(host, renderer.contentOf, null);
+				}
 			}
 		]
 	]);

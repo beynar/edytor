@@ -503,6 +503,11 @@ type $$ComponentProps = {
     defaultBlockType?: string;
     placeholder?: string;
     readonly?: boolean;
+    translate?: 'yes' | 'no';
+    spellcheck?: boolean;
+    autocorrect?: 'on' | 'off';
+    autocomplete?: 'on' | 'off';
+    autocapitalize?: 'on' | 'off' | 'none' | 'characters' | 'sentences' | 'words';
     'aria-label'?: string;
     class?: string;
     children?: Snippet<[

@@ -1759,7 +1759,9 @@
 		</aside>
 	{/if}
 {/if}
-<div data-edytor-live aria-live="polite" aria-atomic="true" class="edytor-live-region">{liveAnnouncement}</div>
+<div data-edytor-live aria-live="polite" aria-atomic="true" class="edytor-live-region">
+	{liveAnnouncement}
+</div>
 
 <style>
 	.edytor-live-region {

@@ -39,9 +39,7 @@ test.describe('equations', () => {
 		await expect(block.locator('annotation')).toHaveText('a+b+c');
 		await page.keyboard.press('Enter');
 		await expect(page.locator('[data-edytor-equation-editor]')).toHaveCount(0);
-		await expect
-			.poll(async () => (await value(page)).children[1]?.data)
-			.toEqual({ tex: 'a+b+c' });
+		await expect.poll(async () => (await value(page)).children[1]?.data).toEqual({ tex: 'a+b+c' });
 		issues.assertClean();
 	});
 

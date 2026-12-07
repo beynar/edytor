@@ -253,10 +253,7 @@ test.describe('V4 projector — F-S11 the user’s move survives a remote apply 
 			const element = document.querySelectorAll('[data-edytor-content]')[0] as HTMLElement;
 			const leaf = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
 			window.getSelection()!.setBaseAndExtent(leaf, 1, leaf, 3);
-			edytor.transact(
-				(tx: any) => tx.splice(tx.doc.children(null)[0], 0, 0, 'Z'),
-				'remote-peer'
-			);
+			edytor.transact((tx: any) => tx.splice(tx.doc.children(null)[0], 0, 0, 'Z'), 'remote-peer');
 		});
 		// `lead`, 1 → 3 (`ea`), the peer's `Z` before it: 2 → 4.
 		await expectSelection(page, {

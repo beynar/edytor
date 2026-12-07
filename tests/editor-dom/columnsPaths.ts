@@ -12,10 +12,21 @@ export type V9Editor = {
 		block: (id: string) => { type: string; data?: Record<string, unknown> } | undefined;
 		children: (id: string | null) => readonly string[];
 		textOf: (id: string) => string;
-		toJSON: () => { children: Array<{ id?: string; type: string; data?: Record<string, unknown>; children?: unknown[] }> };
+		toJSON: () => {
+			children: Array<{
+				id?: string;
+				type: string;
+				data?: Record<string, unknown>;
+				children?: unknown[];
+			}>;
+		};
 	};
 	selection:
-		| { kind: 'range'; anchor: { block: string; offset: number }; focus: { block: string; offset: number } }
+		| {
+				kind: 'range';
+				anchor: { block: string; offset: number };
+				focus: { block: string; offset: number };
+		  }
 		| { kind: 'blocks'; ids: readonly string[] }
 		| null;
 	readonly: boolean;

@@ -66,11 +66,7 @@ export const connectSync = (backend: CrdtBackend, options: SyncOptions): SyncHan
 		fn: () => string | Promise<string>,
 		onVal: (t?: string) => void,
 		onErr?: () => void
-	) =>
-		void Promise.resolve(fn()).then(
-			(t) => !destroyed && onVal(t),
-			onErr ?? (() => {})
-		);
+	) => void Promise.resolve(fn()).then((t) => !destroyed && onVal(t), onErr ?? (() => {}));
 
 	const refreshToken = () => {
 		if (typeof tokenSource === 'function') resolveToken(tokenSource, applyToken);
@@ -114,9 +110,9 @@ export const connectSync = (backend: CrdtBackend, options: SyncOptions): SyncHan
 				failed = true;
 				options.onRefused?.(refusal);
 				if (refusal.code === 4410) {
-					void Promise.resolve(idbApi && idb?.destroy().then(() => idbApi.clearDocument(persistName))).finally(
-						() => !destroyed && options.onReseed?.()
-					);
+					void Promise.resolve(
+						idbApi && idb?.destroy().then(() => idbApi.clearDocument(persistName))
+					).finally(() => !destroyed && options.onReseed?.());
 				}
 			});
 			if (local) {

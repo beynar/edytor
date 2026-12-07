@@ -30,10 +30,12 @@ const open = async (page: Page, children: Json[], scenario = 'dst') => {
 const shape = (page: Page) =>
 	page.evaluate(() => {
 		const edytor = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
-		return edytor.doc.toJSON().children.map(
-			(b: any) =>
-				`${b.type}:${(b.runs ?? []).map((part: any) => ('atom' in part ? '@' : (part.text ?? ''))).join('')}`
-		);
+		return edytor.doc
+			.toJSON()
+			.children.map(
+				(b: any) =>
+					`${b.type}:${(b.runs ?? []).map((part: any) => ('atom' in part ? '@' : (part.text ?? ''))).join('')}`
+			);
 	});
 
 /** The model caret: its block's id (or `new` for a block the fixture did not name), offset. */

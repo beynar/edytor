@@ -51,10 +51,9 @@ test.describe('a press on a void block (sel.press.void)', () => {
 			await page.mouse.click(x, y);
 			await expect.poll(() => opened.length).toBe(1);
 			expect(opened[0]).toContain(url.replace('https://', ''));
-			await expect(page.locator(`[data-edytor-block="${id}"][data-edytor-block]`)).not.toHaveAttribute(
-				'data-edytor-selected',
-				'true'
-			);
+			await expect(
+				page.locator(`[data-edytor-block="${id}"][data-edytor-block]`)
+			).not.toHaveAttribute('data-edytor-selected', 'true');
 			expect((await value(page))?.kind).not.toBe('blocks');
 		});
 	}

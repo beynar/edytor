@@ -40,9 +40,7 @@ test('a +1 caret after a model-owned Backspace merge: snapped back on Android Ch
 	// `lead`, `ab`, `tail`.
 	await setSelectionByTextIndex(page, 1, 0);
 	await page.keyboard.type('ab');
-	await expect
-		.poll(() => page.locator('[data-edytor-content]').nth(1).textContent())
-		.toBe('ab');
+	await expect.poll(() => page.locator('[data-edytor-content]').nth(1).textContent()).toBe('ab');
 	await setSelectionByTextIndex(page, 2, 0);
 	await expectSelection(page, { startBlockPath: [2], yStart: 0, isCollapsed: true });
 	await page.evaluate(() => {

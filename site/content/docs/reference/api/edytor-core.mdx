@@ -606,8 +606,8 @@ declare const createFindController: (editor: Editor) => FindController;
 
 ## createLocalBackend
 
-First-principles local document backend (~4 KB min):
-stores blocks in one flat Map + lazy DFS order cache + simple snapshot-delta undo stack.
+First-principles local document backend:
+flat `Map<BlockId, Node>` + child ID arrays + lightweight snapshot undo/redo.
 
 ```ts
 declare const createLocalBackend: (options?: LocalBackendOptions) => DocBackend;
@@ -627,11 +627,7 @@ declare const createOverlay: (host: HTMLElement) => OverlayHandle;
 ## createRenderer
 
 Synchronous, incremental imperative DOM renderer (0 KB Svelte):
-- Renders standard blocks and marks as native DOM elements directly.
-- Option 2A: Any mark with `mount(host, { value, slot })` mounts a framework island
-  around a live imperative text slot; text edits update `textNode.data` in place
-  without unmounting the island (zero IME breakage).
-- Any block or atom with `mount(...)` mounts a framework island for rich custom UI.
+renders blocks, marks, atoms, and framework islands in place without breaking IME.
 
 ```ts
 declare const createRenderer: (editor: Editor, host: HTMLElement) => {
@@ -699,7 +695,7 @@ declare const createTriggerController: <T>(editor: Editor, opts: TriggerOptions<
 
 ## createView
 
-Imperative browser view (~4-5 KB min, zero framework dependency):
+Imperative browser view (zero framework dependency):
 owns contentEditable host, input/IME/navigation/pointer/clipboard/selection events, and DOM repair.
 
 ```ts
@@ -1711,7 +1707,7 @@ declare const scrollCaretIntoView: (host: HTMLElement) => void;
 
 ## selectAll
 
-Progressive Mod+A ladder: block text → block/table subtree → climb ancestors → all blocks.
+Progressive Mod+A ladder: block text → block/table → layout/table container → all blocks (`sel.blocks.exact`).
 
 ```ts
 declare const selectAll: (editor: Editor) => boolean;

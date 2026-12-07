@@ -39,7 +39,11 @@ const selectDivider = async (page: Page) => {
 	await page.evaluate(() => {
 		const ed = (window as any).__EDYTOR__;
 		const afterId = ed.doc.children(null)[2];
-		ed.setSelection({ kind: 'range', anchor: { block: afterId, offset: 0 }, focus: { block: afterId, offset: 0 } });
+		ed.setSelection({
+			kind: 'range',
+			anchor: { block: afterId, offset: 0 },
+			focus: { block: afterId, offset: 0 }
+		});
 		document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 	});
 	await page.keyboard.press('ArrowLeft');
@@ -125,7 +129,11 @@ test.describe('a composition over a block selection (EW-01)', () => {
 		await page.evaluate(() => {
 			const ed = (window as any).__EDYTOR__;
 			const afterId = ed.doc.children(null)[2];
-			ed.setSelection({ kind: 'range', anchor: { block: afterId, offset: 0 }, focus: { block: afterId, offset: 0 } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: afterId, offset: 0 },
+				focus: { block: afterId, offset: 0 }
+			});
 			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		});
 		await page.keyboard.press('ArrowLeft');
@@ -225,7 +233,11 @@ test.describe('the word keys over a block selection (FX-01)', () => {
 				if (select === 'backspace') {
 					await page.evaluate(() => {
 						const ed = (window as any).__EDYTOR__;
-						ed.setSelection({ kind: 'range', anchor: { block: 'after', offset: 0 }, focus: { block: 'after', offset: 0 } });
+						ed.setSelection({
+							kind: 'range',
+							anchor: { block: 'after', offset: 0 },
+							focus: { block: 'after', offset: 0 }
+						});
 						document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 					});
 					await page.keyboard.press('ArrowLeft');

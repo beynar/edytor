@@ -1,15 +1,6 @@
 import { expect, test, type Page } from './editorTest';
 import { trackPageIssues, waitForEditorReady } from './helpers';
-import {
-	box,
-	fit,
-	frames,
-	grip,
-	hitAt,
-	reachGrip,
-	walk,
-	type V9Editor
-} from './columnsPaths';
+import { box, fit, frames, grip, hitAt, reachGrip, walk, type V9Editor } from './columnsPaths';
 
 /**
  * Columns & demo handles with a person's mouse paths:

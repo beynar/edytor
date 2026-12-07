@@ -147,8 +147,7 @@ test.describe('P1 — list items (review-probes/delete, F-D4)', () => {
 			.not.toEqual(before);
 		const after = (await model(page)).map((r) => `${r.depth}:${r.id}:${r.type}:${r.text}`);
 		const unnested = after.includes('0:l2:bullet:two');
-		const merged =
-			after.includes('0:l1:bullet:onetwo') && !after.some((r) => r.includes(':l2:'));
+		const merged = after.includes('0:l1:bullet:onetwo') && !after.some((r) => r.includes(':l2:'));
 		expect(unnested || merged, after.join(' | ')).toBe(true);
 		expect(await domTexts(page)).toEqual((await model(page)).map((r) => r.text));
 	});

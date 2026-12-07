@@ -43,9 +43,7 @@ const expectHandleAligned = async (page: Page, id: string) => {
 	await expect
 		.poll(async () => {
 			const row = await readHandleRow(page);
-			return Boolean(
-				row && row.id === id && Math.abs(row.dy) <= TOLERANCE_PX && row.leftOfBlock
-			);
+			return Boolean(row && row.id === id && Math.abs(row.dy) <= TOLERANCE_PX && row.leftOfBlock);
 		})
 		.toBe(true);
 };

@@ -115,9 +115,8 @@ const setPartialOutsideNativeSelection = async (
 	await page.evaluate(
 		({ direction = 'editor-to-outside', editorTextIndex, editorOffset, outsideOffset }) => {
 			document.querySelector('[data-testid="outside-selection-target"]')?.remove();
-			const editorText = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[
-				editorTextIndex
-			];
+			const editorText =
+				document.querySelectorAll<HTMLElement>('[data-edytor-content]')[editorTextIndex];
 			const editorTextWalker = editorText
 				? document.createTreeWalker(editorText, NodeFilter.SHOW_TEXT)
 				: null;
@@ -173,9 +172,7 @@ const setPartialOutsideNativeSelection = async (
 
 const selectEmptyPlaceholderNativeRange = async (page: Page, textIndex: number) => {
 	return page.evaluate((targetTextIndex) => {
-		const text = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[
-			targetTextIndex
-		];
+		const text = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[targetTextIndex];
 		if (!text || (text.textContent ?? '') !== '') {
 			throw new Error(`Missing empty placeholder for text index ${targetTextIndex}`);
 		}
@@ -323,9 +320,7 @@ const setShadowSelectionByTextIndex = async (
 				throw new Error('Missing shadow editor root');
 			}
 
-			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
-			);
+			const texts = Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const start = texts[startIndex];
 			const end = texts[endIndex];
 			if (!start || !end) {
@@ -400,9 +395,7 @@ const setBuggyCollapsedShadowSelectionByTextIndex = async (
 				throw new Error('Missing shadow editor root');
 			}
 
-			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
-			);
+			const texts = Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const start = texts[startIndex];
 			const end = texts[endIndex];
 			if (!start || !end) {
@@ -494,9 +487,7 @@ const setBackwardShadowSelectionByTextIndex = async (
 				throw new Error('Missing shadow editor root');
 			}
 
-			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
-			);
+			const texts = Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const start = texts[startIndex];
 			const end = texts[endIndex];
 			if (!start || !end) {
@@ -593,9 +584,7 @@ const setComposedShadowSelectionByTextIndex = async (
 				configurable: true
 			});
 
-			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
-			);
+			const texts = Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const start = texts[startIndex];
 			const end = texts[endIndex];
 			if (!start || !end) {
@@ -1552,11 +1541,11 @@ test.describe('browser selection behavior', () => {
 			const textNodes = Array.from(content.childNodes).filter(
 				(n): n is Text => n.nodeType === Node.TEXT_NODE
 			);
-			const beforeText = textNodes.find(
-				(n) => Boolean(n.compareDocumentPosition(atom) & Node.DOCUMENT_POSITION_FOLLOWING)
+			const beforeText = textNodes.find((n) =>
+				Boolean(n.compareDocumentPosition(atom) & Node.DOCUMENT_POSITION_FOLLOWING)
 			)!;
-			const afterText = textNodes.find(
-				(n) => Boolean(atom.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)
+			const afterText = textNodes.find((n) =>
+				Boolean(atom.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)
 			)!;
 			const pt = (node: Text, off: number) => {
 				const r = document.createRange();
@@ -2554,7 +2543,11 @@ test.describe('browser selection behavior', () => {
 			page.evaluate((off) => {
 				const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 				const id = ed.doc.children(null)[0];
-				ed.setSelection({ kind: 'range', anchor: { block: id, offset: off }, focus: { block: id, offset: off } });
+				ed.setSelection({
+					kind: 'range',
+					anchor: { block: id, offset: off },
+					focus: { block: id, offset: off }
+				});
 				document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 			}, offset);
 

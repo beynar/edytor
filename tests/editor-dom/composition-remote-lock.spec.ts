@@ -145,7 +145,11 @@ test.describe('composition node lock against remote/model edits', () => {
 		const blockId = await getBlockId(page, 0);
 		await page.evaluate((id) => {
 			const ed = (window as EdytorWindow).__EDYTOR__;
-			ed.setSelection({ kind: 'range', anchor: { block: id, offset: 17 }, focus: { block: id, offset: 17 } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 17 },
+				focus: { block: id, offset: 17 }
+			});
 		}, blockId);
 		await dispatchComposition(page, [
 			{ type: 'compositionstart', data: '' },

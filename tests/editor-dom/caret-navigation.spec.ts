@@ -146,7 +146,11 @@ test.describe('V6 — atoms at block edges', () => {
 		await page.evaluate(() => {
 			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			const id = ed.doc.children(null)[1];
-			ed.setSelection({ kind: 'range', anchor: { block: id, offset: 1 }, focus: { block: id, offset: 1 } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 1 },
+				focus: { block: id, offset: 1 }
+			});
 			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		});
 		await page.keyboard.press('Shift+ArrowRight');
@@ -164,7 +168,11 @@ test.describe('V6 — atoms at block edges', () => {
 		await page.evaluate(() => {
 			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			const id = ed.doc.children(null)[1];
-			ed.setSelection({ kind: 'range', anchor: { block: id, offset: 3 }, focus: { block: id, offset: 1 } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 3 },
+				focus: { block: id, offset: 1 }
+			});
 			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		});
 		await expectStops(page, { start: [1, 1], end: [1, 3], reversed: true });
@@ -204,7 +212,11 @@ test.describe('V6 follow-up — focus-moving vertical extension, anchored atom s
 			await page.evaluate((off) => {
 				const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 				const id = ed.doc.children(null)[0];
-				ed.setSelection({ kind: 'range', anchor: { block: id, offset: off }, focus: { block: id, offset: off } });
+				ed.setSelection({
+					kind: 'range',
+					anchor: { block: id, offset: off },
+					focus: { block: id, offset: off }
+				});
 				document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 			}, offset);
 			await expectStops(page, caretAt(0, offset));

@@ -47,7 +47,9 @@ const value = (page: Page) =>
 	});
 
 const ids = (page: Page) =>
-	page.evaluate(() => [...(window as unknown as { __EDYTOR__: any }).__EDYTOR__.doc.children(null)]);
+	page.evaluate(() => [
+		...(window as unknown as { __EDYTOR__: any }).__EDYTOR__.doc.children(null)
+	]);
 
 const boxOf = async (page: Page, id: string) =>
 	(await page.locator(`[data-edytor-block="${id}"]`).boundingBox())!;

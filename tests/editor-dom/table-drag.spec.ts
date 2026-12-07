@@ -23,10 +23,7 @@ const cell = (id: string, text: string) => ({
 	content: [{ text }]
 });
 
-const makeTable = (
-	widths: number[] | undefined = undefined,
-	fullWidth = false
-) => {
+const makeTable = (widths: number[] | undefined = undefined, fullWidth = false) => {
 	const cols = widths ? Math.max(2, widths.length) : 2;
 	const row1 = [cell('A', 'alpha'), cell('B', 'beta')];
 	const row2 = [cell('C', 'gamma'), cell('D', 'delta')];
@@ -62,7 +59,9 @@ const grid = (page: Page) =>
 	page.evaluate(() => {
 		const { doc } = (window as unknown as { __EDYTOR__: V9Editor }).__EDYTOR__;
 		if (!doc.block('T')) return null;
-		return doc.children('T').map((rowId) => doc.children(rowId).map((cellId) => doc.textOf(cellId)));
+		return doc
+			.children('T')
+			.map((rowId) => doc.children(rowId).map((cellId) => doc.textOf(cellId)));
 	});
 
 const box = async (page: Page, selector: string) =>
@@ -116,7 +115,11 @@ test.describe('table resize: full-width neighbour trading and container clipping
 		page
 	}) => {
 		const issues = trackPageIssues(page);
-		await open(page, [paragraph('P', 'before'), makeTable(undefined, true), paragraph('Z', 'after')]);
+		await open(page, [
+			paragraph('P', 'before'),
+			makeTable(undefined, true),
+			paragraph('Z', 'after')
+		]);
 		// Focus editor so Mod+Z goes to editor after pointer resize.
 		await page.locator('[data-edytor-block="A"] [data-edytor-content]').click();
 		const beforeA = await blockBox(page, 'A');

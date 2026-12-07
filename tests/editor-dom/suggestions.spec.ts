@@ -48,9 +48,7 @@ test.describe('suggestions', () => {
 			return s.id as string;
 		});
 		await expect
-			.poll(() =>
-				page.evaluate((sid) => (window as any).__SUGG__.get(sid)?.content, id)
-			)
+			.poll(() => page.evaluate((sid) => (window as any).__SUGG__.get(sid)?.content, id))
 			.toBe(' First draft');
 		// Not yet committed into the document before accept.
 		expect(await texts(page)).toEqual(['Alpha', 'Beta', 'Gamma']);

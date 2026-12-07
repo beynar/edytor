@@ -12,7 +12,11 @@
 		type Editor,
 		type JsonDoc
 	} from '$lib/index.js';
-	import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from '$lib/crdt/protocols/awareness.js';
+	import {
+		Awareness,
+		applyAwarenessUpdate,
+		encodeAwarenessUpdate
+	} from '$lib/crdt/protocols/awareness.js';
 	import { BLOCK_ATTR, CONTENT_ATTR } from '$lib/view/domSelection.js';
 	import { mountRemoteCarets } from '$lib/view/remoteCarets.js';
 	import { EdytorChrome } from '$registry/edytor/chrome/index.js';

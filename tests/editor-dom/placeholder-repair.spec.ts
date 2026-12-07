@@ -104,7 +104,11 @@ test.describe('placeholder (user-visible)', () => {
 			const id = edytor.doc.children(null)[0];
 			edytor.transact((tx: any) => {
 				tx.splice(id, 0, tx.doc.lengthOf(id));
-				tx.select({ kind: 'range', anchor: { block: id, offset: 0 }, focus: { block: id, offset: 0 } });
+				tx.select({
+					kind: 'range',
+					anchor: { block: id, offset: 0 },
+					focus: { block: id, offset: 0 }
+				});
 			});
 		});
 
@@ -177,7 +181,11 @@ test.describe('placeholder (user-visible)', () => {
 			const len = edytor.doc.lengthOf(id);
 			edytor.transact((tx: any) => {
 				tx.splice(id, 1, len - 1);
-				tx.select({ kind: 'range', anchor: { block: id, offset: 0 }, focus: { block: id, offset: 0 } });
+				tx.select({
+					kind: 'range',
+					anchor: { block: id, offset: 0 },
+					focus: { block: id, offset: 0 }
+				});
 			}, 'r5-inline-delete');
 		});
 		await expect

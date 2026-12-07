@@ -633,9 +633,18 @@ describe('docs drift', () => {
 	it('the operations page has a row for every v9 atomic op primitive', () => {
 		const page = readFileSync(join(root, 'site/content/docs/plugins/operations.mdx'), 'utf8');
 		const types = readFileSync(join(root, 'src/lib/core/types.ts'), 'utf8');
-		const opType = /export type Op =([\s\S]*?)\n\t  \};/.exec(types)?.[1] ?? '';
+		const opType = /export type Op =([\s\S]*?)\n\t {2}\};/.exec(types)?.[1] ?? '';
 		const ops = [...opType.matchAll(/readonly op: '(\w+)'/g)].map(([, name]) => name!);
-		expect(ops).toEqual(['splice', 'format', 'insert', 'remove', 'move', 'patch', 'split', 'merge']);
+		expect(ops).toEqual([
+			'splice',
+			'format',
+			'insert',
+			'remove',
+			'move',
+			'patch',
+			'split',
+			'merge'
+		]);
 		const rows = page.split('\n').filter((line) => line.startsWith('| `'));
 		expect(ops.filter((name) => !rows.some((row) => row.includes(`\`${name}\``)))).toEqual([]);
 	});

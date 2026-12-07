@@ -664,9 +664,10 @@ const dispatchNonCancelableInsertTextWithNativeDomDrift = async (
 			selection?.addRange(range);
 
 			if (typeof selectionJumpGlobalTextIndex === 'number') {
-				const jumpText = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[
-					selectionJumpGlobalTextIndex
-				];
+				const jumpText =
+					document.querySelectorAll<HTMLElement>('[data-edytor-content]')[
+						selectionJumpGlobalTextIndex
+					];
 				const jumpTextNode =
 					jumpText && document.createTreeWalker(jumpText, NodeFilter.SHOW_TEXT).nextNode();
 				if (!jumpText || !jumpTextNode) {

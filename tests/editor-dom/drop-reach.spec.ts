@@ -51,17 +51,15 @@ const openDoc = async (page: Page, children: unknown[], { columns = true } = {})
 		)}`
 	);
 	await waitForEditorReady(page, { requireRuntime: true });
-	await page
-		.getByTestId('editor-shell')
-		.evaluate(
-			(shell, [left, width]) =>
-				Object.assign(shell.style, {
-					marginLeft: `${left}px`,
-					width: `${width}px`,
-					maxWidth: `${width}px`
-				}),
-			[LEFT, WIDTH]
-		);
+	await page.getByTestId('editor-shell').evaluate(
+		(shell, [left, width]) =>
+			Object.assign(shell.style, {
+				marginLeft: `${left}px`,
+				width: `${width}px`,
+				maxWidth: `${width}px`
+			}),
+		[LEFT, WIDTH]
+	);
 	await page.evaluate(
 		() =>
 			new Promise<void>((resolve) =>
@@ -96,8 +94,9 @@ const tree = (page: Page) =>
 		const walk = (blocks: Node[] = []): unknown[] =>
 			blocks.map((b) => (b.children?.length ? [b.id, walk(b.children)] : b.id));
 		return walk(
-			(window as unknown as { __EDYTOR__: { doc: { toJSON: () => { children: Node[] } } } })
-				.__EDYTOR__.doc.toJSON().children
+			(
+				window as unknown as { __EDYTOR__: { doc: { toJSON: () => { children: Node[] } } } }
+			).__EDYTOR__.doc.toJSON().children
 		);
 	});
 
@@ -118,7 +117,10 @@ const dragTo = async (page: Page, id: string, to: { x: number; y: number }) => {
 	await block.scrollIntoViewIfNeeded();
 	const text = block.locator(':scope > [data-edytor-content]').first();
 	const rect = (await text.boundingBox())!;
-	await page.mouse.move(rect.x + Math.min(20, rect.width / 2), rect.y + Math.min(12, rect.height / 2));
+	await page.mouse.move(
+		rect.x + Math.min(20, rect.width / 2),
+		rect.y + Math.min(12, rect.height / 2)
+	);
 	const grip = page.locator(`[data-testid="block-handle"][data-block-id="${id}"]`);
 	await expect(grip).toBeVisible();
 	const g = (await grip.boundingBox())!;

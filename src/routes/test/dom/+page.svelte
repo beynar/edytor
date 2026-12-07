@@ -172,10 +172,7 @@
 			children: [
 				{
 					type: 'paragraph',
-					content: [
-						{ text: 'Link', marks: { link: 'https://example.com' } },
-						{ text: ' tail' }
-					]
+					content: [{ text: 'Link', marks: { link: 'https://example.com' } }, { text: ' tail' }]
 				}
 			]
 		},
@@ -325,7 +322,12 @@
 							id: 'R1',
 							type: 'tableRow',
 							children: [
-								{ id: 'A', type: 'tableCell', data: { column: 'c1' }, content: [{ text: 'alpha' }] },
+								{
+									id: 'A',
+									type: 'tableCell',
+									data: { column: 'c1' },
+									content: [{ text: 'alpha' }]
+								},
 								{ id: 'B', type: 'tableCell', data: { column: 'c2' }, content: [{ text: 'beta' }] }
 							]
 						},
@@ -333,7 +335,12 @@
 							id: 'R2',
 							type: 'tableRow',
 							children: [
-								{ id: 'C', type: 'tableCell', data: { column: 'c1' }, content: [{ text: 'gamma' }] },
+								{
+									id: 'C',
+									type: 'tableCell',
+									data: { column: 'c1' },
+									content: [{ text: 'gamma' }]
+								},
 								{ id: 'D', type: 'tableCell', data: { column: 'c2' }, content: [{ text: 'delta' }] }
 							]
 						}
@@ -420,7 +427,9 @@
 			Boolean(data.collabws)
 	);
 	const backend = $derived<CrdtBackend | undefined>(
-		needsCrdt ? createCrdtBackend({ initial: data.collab || data.collabws ? undefined : initial }) : undefined
+		needsCrdt
+			? createCrdtBackend({ initial: data.collab || data.collabws ? undefined : initial })
+			: undefined
 	);
 	const backendA = $derived<CrdtBackend | undefined>(
 		isCollabDst ? createCrdtBackend({ initial: dstScenario }) : undefined
@@ -555,7 +564,12 @@
 			onChange: (change) => {
 				if (change.origin === 'emoji-rule') return;
 				const sel = ed.selection;
-				if (sel?.kind !== 'range' || sel.anchor.block !== sel.focus.block || sel.anchor.offset !== sel.focus.offset) return;
+				if (
+					sel?.kind !== 'range' ||
+					sel.anchor.block !== sel.focus.block ||
+					sel.anchor.offset !== sel.focus.offset
+				)
+					return;
 				const text = ed.doc.textOf(sel.anchor.block).slice(0, sel.anchor.offset);
 				for (const [re, rep] of rules) {
 					const m = text.match(re);
@@ -642,7 +656,10 @@
 
 	const keymap = $derived.by<Record<string, KeyHandler> | undefined>(() => {
 		const map: Record<string, KeyHandler> = {};
-		const probe = (text: string): KeyHandler => (ed) => insertText(ed, text);
+		const probe =
+			(text: string): KeyHandler =>
+			(ed) =>
+				insertText(ed, text);
 		if (data.enterHotkey) map.enter = probe('!');
 		if (data.backspaceHotkey) map.backspace = probe('?');
 		if (data.altGraphHotkey) map['mod+alt+b'] = probe('!');
@@ -898,11 +915,17 @@
 					bind:editor={secondaryEditor}
 				/>
 			</div>
-			<pre data-testid="secondary-value" style="overflow-x: auto; max-width: 100%;">{serializedSecondaryValue}</pre>
-			<pre data-testid="secondary-selection" style="overflow-x: auto; max-width: 100%;">{serializedSecondarySelection}</pre>
+			<pre
+				data-testid="secondary-value"
+				style="overflow-x: auto; max-width: 100%;">{serializedSecondaryValue}</pre>
+			<pre
+				data-testid="secondary-selection"
+				style="overflow-x: auto; max-width: 100%;">{serializedSecondarySelection}</pre>
 		{/if}
 		<pre data-testid="value" style="overflow-x: auto; max-width: 100%;">{serializedValue}</pre>
-		<pre data-testid="selection" style="overflow-x: auto; max-width: 100%;">{serializedSelection}</pre>
+		<pre
+			data-testid="selection"
+			style="overflow-x: auto; max-width: 100%;">{serializedSelection}</pre>
 	</div>
 {/if}
 

@@ -272,15 +272,15 @@ test.describe('document demo', () => {
 		// Notion nests from the keyboard: Tab, then Shift+Tab.
 		await page.locator('[data-edytor-block="page-task-two"] [data-edytor-content]').first().click();
 		await page.keyboard.press('Tab');
-		await expect(
-			page.locator('[data-edytor] > [data-edytor-block="page-task-two"]')
-		).toHaveCount(0);
+		await expect(page.locator('[data-edytor] > [data-edytor-block="page-task-two"]')).toHaveCount(
+			0
+		);
 		await showHandle(page, 'page-task-two');
 
 		await page.keyboard.press('Shift+Tab');
-		await expect(
-			page.locator('[data-edytor] > [data-edytor-block="page-task-two"]')
-		).toHaveCount(1);
+		await expect(page.locator('[data-edytor] > [data-edytor-block="page-task-two"]')).toHaveCount(
+			1
+		);
 		issues.assertClean();
 	});
 

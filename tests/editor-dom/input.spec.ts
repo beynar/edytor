@@ -159,9 +159,7 @@ const dispatchShadowBeforeInputWithUnavailableSelection = async (
 		});
 
 		const resolveTextPoint = (textIndex: number, textOffset: number) => {
-			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
-			);
+			const texts = Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const textElement = texts[textIndex];
 			if (!textElement) {
 				throw new Error(`Missing shadow text node at index ${textIndex}`);
@@ -311,9 +309,7 @@ const dispatchBeforeInputWithPartialOutsideTargetRange = async (
 			throw new Error('Missing [data-edytor] root');
 		}
 
-		const textElement = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[
-			textIndex
-		];
+		const textElement = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[textIndex];
 		if (!textElement) {
 			throw new Error(`Missing text node at index ${textIndex}`);
 		}
@@ -813,9 +809,7 @@ test.describe('browser input behavior', () => {
 		}) =>
 			page.evaluate(({ blockIndex, boundary, data }) => {
 				const target = document.querySelector<HTMLElement>('[data-edytor]');
-				const block = document.querySelectorAll<HTMLElement>('[data-edytor-block]')[
-					blockIndex
-				];
+				const block = document.querySelectorAll<HTMLElement>('[data-edytor-block]')[blockIndex];
 				const inline = block?.querySelector<HTMLElement>('[data-edytor-atom]');
 				const selectionContainer = inline?.closest('p') ?? block;
 				if (!target || !block || !inline || !selectionContainer) {
@@ -1396,7 +1390,11 @@ test.describe('browser input behavior', () => {
 			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			const id = ed.doc.children(null)[0];
 			const len = ed.doc.lengthOf(id);
-			ed.setSelection({ kind: 'range', anchor: { block: id, offset: len }, focus: { block: id, offset: len } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: len },
+				focus: { block: id, offset: len }
+			});
 			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		});
 		await page.keyboard.press('Enter');
@@ -1801,7 +1799,11 @@ test.describe('browser input behavior', () => {
 			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			const id = ed.doc.children(null)[0];
 			// 'aXd'(0..3), mention(3..4), 'ef'(4..6) -> offset 1 to 5
-			ed.setSelection({ kind: 'range', anchor: { block: id, offset: 1 }, focus: { block: id, offset: 5 } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 1 },
+				focus: { block: id, offset: 5 }
+			});
 			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		});
 		await expectSelection(page, {
@@ -2539,11 +2541,11 @@ test.describe('browser input behavior', () => {
 			const textNodes = Array.from(content.childNodes).filter(
 				(n): n is Text => n.nodeType === Node.TEXT_NODE
 			);
-			const beforeText = textNodes.find(
-				(n) => Boolean(n.compareDocumentPosition(atom) & Node.DOCUMENT_POSITION_FOLLOWING)
+			const beforeText = textNodes.find((n) =>
+				Boolean(n.compareDocumentPosition(atom) & Node.DOCUMENT_POSITION_FOLLOWING)
 			)!;
-			const afterText = textNodes.find(
-				(n) => Boolean(atom.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)
+			const afterText = textNodes.find((n) =>
+				Boolean(atom.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)
 			)!;
 			const sr = new StaticRange({
 				startContainer: beforeText,
@@ -2990,12 +2992,7 @@ test.describe('browser input behavior', () => {
 				return value.children.map((child) => stripIds(child.content ?? []));
 			})
 			.toEqual([
-				[
-					{ type: 'mention' },
-					{ text: 'taillead ' },
-					{ type: 'mention' },
-					{ text: ' end' }
-				]
+				[{ type: 'mention' }, { text: 'taillead ' }, { type: 'mention' }, { text: ' end' }]
 			]);
 
 		await expectSelection(page, {

@@ -179,9 +179,7 @@ test.describe('V5 classifier — the IME post-commit jump (named rule)', () => {
 		);
 		await clock.run(jumpAfterMs ?? 0);
 		await clock.release();
-		await expect
-			.poll(() => page.locator('[data-edytor-content]').first().textContent())
-			.toBe('é');
+		await expect.poll(() => page.locator('[data-edytor-content]').first().textContent()).toBe('é');
 	};
 
 	test('a jump right after the commit, with no gesture, is reverted', async ({ page }) => {

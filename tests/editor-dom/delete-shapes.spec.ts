@@ -222,7 +222,11 @@ test.describe('golden delete shapes — boundaries', () => {
 		});
 		await page.evaluate(() => {
 			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			ed.setSelection({ kind: 'range', anchor: { block: 'a', offset: 2 }, focus: { block: 'a', offset: 2 } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: 'a', offset: 2 },
+				focus: { block: 'a', offset: 2 }
+			});
 			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		});
 		await page.keyboard.press('Backspace');
@@ -243,7 +247,11 @@ test.describe('golden delete shapes — boundaries', () => {
 		});
 		await page.evaluate(() => {
 			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			ed.setSelection({ kind: 'range', anchor: { block: 'a', offset: 1 }, focus: { block: 'a', offset: 1 } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: 'a', offset: 1 },
+				focus: { block: 'a', offset: 1 }
+			});
 			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		});
 		await page.keyboard.press('Delete');
@@ -264,7 +272,11 @@ test.describe('golden delete shapes — boundaries', () => {
 		});
 		await page.evaluate(() => {
 			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			ed.setSelection({ kind: 'range', anchor: { block: 'b', offset: 0 }, focus: { block: 'b', offset: 0 } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: 'b', offset: 0 },
+				focus: { block: 'b', offset: 0 }
+			});
 			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		});
 		await page.keyboard.press('Backspace');

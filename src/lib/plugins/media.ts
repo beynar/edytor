@@ -684,7 +684,8 @@ const mediaElementPlugin =
 					let renderedSrc: string | null | undefined = undefined;
 					let capEl: HTMLElement | null = null;
 					return (b) => {
-						const src = safeMediaSrc(b.data?.src) ?? localUploads.get(ed)?.get(b.id)?.previewUrl ?? null;
+						const src =
+							safeMediaSrc(b.data?.src) ?? localUploads.get(ed)?.get(b.id)?.previewUrl ?? null;
 						if (src !== renderedSrc) {
 							renderedSrc = src;
 							capEl = null;
@@ -696,7 +697,14 @@ const mediaElementPlugin =
 								el.src = src;
 								slot.appendChild(el);
 							} else if (opts.upload) {
-								const ctrl = createUploadControl(doc, `${kind}/*`, ed, b.id, opts.upload, safeMediaSrc);
+								const ctrl = createUploadControl(
+									doc,
+									`${kind}/*`,
+									ed,
+									b.id,
+									opts.upload,
+									safeMediaSrc
+								);
 								cleanups.push(ctrl.destroy);
 								slot.appendChild(ctrl.el);
 							}
@@ -733,12 +741,22 @@ export const filePlugin =
 					slot.replaceChildren();
 					const src = safeMediaSrc(b.data?.src);
 					if (src) {
-						slot.appendChild(extLink(doc, 'v9-file-link', src, strVal(b.data?.name) || fileNameOf(src)));
+						slot.appendChild(
+							extLink(doc, 'v9-file-link', src, strVal(b.data?.name) || fileNameOf(src))
+						);
 					} else if (opts.upload) {
-						const ctrl = createUploadControl(doc, '*/*', ed, b.id, opts.upload, safeMediaSrc, (f) => ({
-							name: f.name,
-							size: f.size
-						}));
+						const ctrl = createUploadControl(
+							doc,
+							'*/*',
+							ed,
+							b.id,
+							opts.upload,
+							safeMediaSrc,
+							(f) => ({
+								name: f.name,
+								size: f.size
+							})
+						);
 						cleanups.push(ctrl.destroy);
 						slot.appendChild(ctrl.el);
 					}
@@ -778,7 +796,8 @@ export const embedPlugin =
 							slot.appendChild(iframe);
 						} else {
 							const fallbackUrl = safeWebUrl(raw);
-							if (fallbackUrl) slot.appendChild(extLink(doc, 'v9-embed-fallback', fallbackUrl, fallbackUrl));
+							if (fallbackUrl)
+								slot.appendChild(extLink(doc, 'v9-embed-fallback', fallbackUrl, fallbackUrl));
 						}
 					};
 				})
@@ -794,7 +813,9 @@ export const bookmarkPlugin = (): Plugin => () => ({
 			const href = safeWebUrl(b.data?.url);
 			if (!href) return;
 			const a = extLink(doc, 'v9-bookmark-link', href);
-			a.appendChild(domEl(doc, 'span', { class: 'v9-bookmark-title' }, strVal(b.data?.title) || href));
+			a.appendChild(
+				domEl(doc, 'span', { class: 'v9-bookmark-title' }, strVal(b.data?.title) || href)
+			);
 			const desc = strVal(b.data?.description);
 			if (desc) a.appendChild(domEl(doc, 'span', { class: 'v9-bookmark-description' }, desc));
 			slot.appendChild(a);

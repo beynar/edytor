@@ -10,7 +10,10 @@ const hoverBlockHandle = async (page: Page, blockId: string) => {
 	const target = block.locator('[data-edytor-content]').first();
 	const loc = (await target.count()) > 0 ? target : block;
 	const rect = (await loc.boundingBox())!;
-	await page.mouse.move(rect.x + Math.min(20, rect.width / 2), rect.y + Math.min(12, rect.height / 2));
+	await page.mouse.move(
+		rect.x + Math.min(20, rect.width / 2),
+		rect.y + Math.min(12, rect.height / 2)
+	);
 	const handle = page.locator(`[data-testid="block-handle"][data-block-id="${blockId}"]`);
 	await expect(handle).toBeVisible();
 	return handle;
@@ -22,7 +25,8 @@ const readSingleBlockAlignment = (page: Page, blockId: string) =>
 			`[data-testid="block-handle"][data-block-id="${id}"]`
 		);
 		const block = document.querySelector<HTMLElement>(`[data-edytor-block="${id}"]`);
-		if (!handle || !block) return { id, handleCenter: NaN, lineCenter: NaN, delta: NaN, leftOfBlock: false };
+		if (!handle || !block)
+			return { id, handleCenter: NaN, lineCenter: NaN, delta: NaN, leftOfBlock: false };
 
 		const firstTextLineCenter = (element: Element) => {
 			const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -47,10 +51,7 @@ const readSingleBlockAlignment = (page: Page, blockId: string) =>
 		const blockRect = block.getBoundingClientRect();
 		const handleCenter = handleRect.top + handleRect.height / 2;
 		const type = block.getAttribute('data-edytor-type');
-		const line =
-			type === 'code'
-				? block
-				: block.querySelector(':scope > [data-edytor-content]');
+		const line = type === 'code' ? block : block.querySelector(':scope > [data-edytor-content]');
 		const lineCenter =
 			type === 'code' || !line
 				? blockRect.top + Math.min(blockRect.height, 28) / 2
@@ -127,10 +128,13 @@ test.describe('demo block handle alignment', () => {
 		for (const id of blockIds) {
 			await hoverBlockHandle(page, id);
 			await expect
-				.poll(async () => {
-					const row = await readSingleBlockAlignment(page, id);
-					return Math.abs(row.delta) <= ALIGNMENT_TOLERANCE_PX && row.leftOfBlock;
-				}, { message: `Alignment failed for ${id}` })
+				.poll(
+					async () => {
+						const row = await readSingleBlockAlignment(page, id);
+						return Math.abs(row.delta) <= ALIGNMENT_TOLERANCE_PX && row.leftOfBlock;
+					},
+					{ message: `Alignment failed for ${id}` }
+				)
 				.toBe(true);
 		}
 		issues.assertClean();

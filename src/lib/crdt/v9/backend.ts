@@ -89,7 +89,12 @@ const toCrdtSpec = (spec: BlockSpec, mint?: (p: string) => string): CrdtBlockSpe
 				content: spec.runs.map(
 					(r): CrdtContentItem =>
 						'atom' in r
-							? { kind: 'inline', id: r.id ?? (mint ? mint('a') : nextId('a')), type: r.type, data: r.data ?? {} }
+							? {
+									kind: 'inline',
+									id: r.id ?? (mint ? mint('a') : nextId('a')),
+									type: r.type,
+									data: r.data ?? {}
+								}
 							: { kind: 'text', text: r.text, ...(r.marks ? { marks: r.marks } : {}) }
 				)
 			}
@@ -456,7 +461,9 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	const seed = (initial: JsonDoc) => {
 		if (disposed || !registryEmpty(doc) || runsView.view().order.ids.length > 0) return;
 		if (!initial.children.length && !initial.data) return;
-		const writer = hashSeedWriter(`yjs-v14/${SCHEMA_NAME}@${SCHEMA_VERSION}:${JSON.stringify(initial)}`);
+		const writer = hashSeedWriter(
+			`yjs-v14/${SCHEMA_NAME}@${SCHEMA_VERSION}:${JSON.stringify(initial)}`
+		);
 		let seq = 0;
 		const mint = (p: string) => `${p}${writer.toString(36)}.${seq++}`;
 		const specs = initial.children.map((c) => toCrdtSpec(c, mint));
@@ -472,7 +479,9 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 				setDocRand(target, prevRand);
 			}
 		};
-		if ((ydoc as unknown as { store: { clients: Map<number, unknown> } }).store.clients.size === 0) {
+		if (
+			(ydoc as unknown as { store: { clients: Map<number, unknown> } }).store.clients.size === 0
+		) {
 			const prev = ydoc.clientID;
 			ydoc.transact(() => {
 				ydoc.clientID = writer;

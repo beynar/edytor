@@ -97,10 +97,7 @@ test.describe('browser plugin semantics', () => {
 				}>(page, 'value');
 				return value.children[0]?.content;
 			})
-			.toEqual([
-				{ text: 'Link', marks: { link: 'https://example.com' } },
-				{ text: '! tail' }
-			]);
+			.toEqual([{ text: 'Link', marks: { link: 'https://example.com' } }, { text: '! tail' }]);
 
 		issues.assertClean();
 	});

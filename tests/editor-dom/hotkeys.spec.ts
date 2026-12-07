@@ -1330,9 +1330,7 @@ test.describe('browser hotkey behavior', () => {
 			.poll(async () => {
 				const selection = await readNativeSelectionDirection(page);
 				const endpointTextIndexes = await page.evaluate(() => {
-					const texts = Array.from(
-						document.querySelectorAll<HTMLElement>('[data-edytor-content]')
-					);
+					const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 					const nativeSelection = window.getSelection();
 					const indexOfEndpoint = (node: Node | null) =>
 						texts.findIndex((text) => node === text || Boolean(node && text.contains(node)));

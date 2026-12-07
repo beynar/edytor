@@ -42,9 +42,9 @@ const readRootTexts = async (page: Page) => (await readBlocks(page)).map(textOf)
 /** Where a block's own text starts (`x`), and its box's left edge (`blockX`). */
 const textColumn = (page: Page, text: string) =>
 	page.evaluate((t) => {
-		const own = Array.from(
-			document.querySelectorAll<HTMLElement>('[data-edytor-content]')
-		).find((node) => node.textContent === t)!;
+		const own = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]')).find(
+			(node) => node.textContent === t
+		)!;
 		const block = own.closest<HTMLElement>('[data-edytor-block]')!;
 		return { x: own.getClientRects()[0]!.left, blockX: block.getBoundingClientRect().left };
 	}, text);
@@ -55,7 +55,10 @@ const hoverBlockGrip = async (page: Page, blockId: string) => {
 	const content = block.locator(':scope > [data-edytor-content]').first();
 	const target = (await content.count()) > 0 ? content : block;
 	const rect = (await target.boundingBox())!;
-	await page.mouse.move(rect.x + Math.min(20, rect.width / 2), rect.y + Math.min(12, rect.height / 2));
+	await page.mouse.move(
+		rect.x + Math.min(20, rect.width / 2),
+		rect.y + Math.min(12, rect.height / 2)
+	);
 	const grip = page.locator(`[data-testid="block-handle"][data-block-id="${blockId}"]`);
 	await expect(grip).toBeVisible();
 	return (await grip.boundingBox())!;
@@ -81,8 +84,10 @@ const dragHandleToBlock = async (
 		throw new Error(`Missing target block ${targetBlockIndex}`);
 	}
 	const gripBox = await hoverBlockGrip(page, sourceId);
-	const tx = targetBox.x + (options.horizontalOffset ?? Math.max(4, Math.min(12, targetBox.width / 2)));
-	const ty = targetBox.y + Math.max(1, Math.min(targetBox.height - 1, targetBox.height * verticalRatio));
+	const tx =
+		targetBox.x + (options.horizontalOffset ?? Math.max(4, Math.min(12, targetBox.width / 2)));
+	const ty =
+		targetBox.y + Math.max(1, Math.min(targetBox.height - 1, targetBox.height * verticalRatio));
 
 	await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + gripBox.height / 2);
 	await page.mouse.down();
@@ -118,7 +123,9 @@ const expectHandlesAlignedOnHover = async (page: Page, count: number) => {
 					const blockRect = block?.getBoundingClientRect();
 					if (!row || !rect || !blockRect) return false;
 					const center = rect.top + rect.height / 2;
-					return Math.abs(center - (row.top + row.height / 2)) <= 4 && rect.right <= blockRect.left + 3;
+					return (
+						Math.abs(center - (row.top + row.height / 2)) <= 4 && rect.right <= blockRect.left + 3
+					);
 				}, id)
 			)
 			.toBe(true);
@@ -411,12 +418,10 @@ test.describe('browser block handles and DnD', () => {
 		await expect.poll(() => readRootTexts(page)).toEqual(['L1', 'Hello', 'After']);
 		const ids = await page.evaluate(() =>
 			Object.fromEntries(
-				Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]')).map(
-					(node) => [
-						node.textContent,
-						node.closest<HTMLElement>('[data-edytor-block]')!.dataset.edytorBlock!
-					]
-				)
+				Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]')).map((node) => [
+					node.textContent,
+					node.closest<HTMLElement>('[data-edytor-block]')!.dataset.edytorBlock!
+				])
 			)
 		);
 		const deepest = (await page.locator(`[data-edytor-block="${ids.L4}"]`).boundingBox())!;
@@ -435,9 +440,9 @@ test.describe('browser block handles and DnD', () => {
 			const levelBox = (await page.locator(`[data-edytor-block="${ids[level]}"]`).boundingBox())!;
 			const bar = (await indicator.boundingBox())!;
 			expect(Math.abs(bar.x - blockX)).toBeLessThanOrEqual(2);
-			expect(
-				Math.abs(bar.y + bar.height / 2 - (levelBox.y + levelBox.height))
-			).toBeLessThanOrEqual(4);
+			expect(Math.abs(bar.y + bar.height / 2 - (levelBox.y + levelBox.height))).toBeLessThanOrEqual(
+				4
+			);
 		}
 		await page.mouse.up();
 

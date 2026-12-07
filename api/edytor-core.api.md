@@ -2214,7 +2214,7 @@ export type MediaUploadFn = (file: File) => Promise<string>;
 
 ```ts
 export type PagePluginOptions = {
-    onOpen?: (blockId: BlockId, data: Record<string, unknown>) => void;
+    onOpen?: (blockId: BlockId, data: Record<string, unknown>, inNewTab?: boolean) => void;
 };
 ```
 

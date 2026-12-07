@@ -67,9 +67,7 @@ test.describe('link UX', () => {
 		await expect(input).toBeFocused();
 		await page.keyboard.type(URL);
 		await page.keyboard.press('Enter');
-		await expect
-			.poll(() => contentOf(page, 0))
-			.toEqual([{ text: 'lead', marks: { link: URL } }]);
+		await expect.poll(() => contentOf(page, 0)).toEqual([{ text: 'lead', marks: { link: URL } }]);
 		await expect(input).toHaveCount(0);
 		await expect(page.locator('[data-edytor]').first()).toBeFocused();
 		issues.assertClean();

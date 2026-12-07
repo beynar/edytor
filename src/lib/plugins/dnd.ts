@@ -370,7 +370,9 @@ export const computeDropTarget = (
 		const rightZone = Math.max(28, rowRect.width * 0.12);
 		const leftAnchor = Math.min(
 			rowRect.left,
-			((blockEl.closest('[data-edytor-column]') as HTMLElement | null) ?? host).getBoundingClientRect().left
+			(
+				(blockEl.closest('[data-edytor-column]') as HTMLElement | null) ?? host
+			).getBoundingClientRect().left
 		);
 		if (
 			canBeside &&
@@ -799,7 +801,16 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			(isFileDrag
 				? !(e.target instanceof Node && host.contains(e.target))
 				: !isWithinReach(e.clientX, e.clientY, e.target)) ||
-			!applyTarget(computeDropTarget(editor, host, e.target, e.clientY, ids, e.clientX > 0 ? e.clientX : undefined))
+			!applyTarget(
+				computeDropTarget(
+					editor,
+					host,
+					e.target,
+					e.clientY,
+					ids,
+					e.clientX > 0 ? e.clientX : undefined
+				)
+			)
 		) {
 			clearDrop();
 			return;

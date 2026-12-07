@@ -46,13 +46,20 @@ const createTextInEndBlock = async (page: Page, value: string) => {
 const openDemo = async (page: Page, name: string) => {
 	await page.goto(`/?doc=demo-route-${name}-${Date.now()}`);
 	await waitForEditorReady(page);
+	await page
+		.locator('.katex')
+		.first()
+		.waitFor({ timeout: 5000 })
+		.catch(() => {});
 };
 
 const openPlusOnEnd = async (page: Page) => {
 	const end = page.locator('[data-edytor-block="page-end"]');
 	await end.scrollIntoViewIfNeeded();
 	await end.hover();
-	await expect(page.locator('[data-testid="block-handle"][data-block-id="page-end"]')).toBeVisible();
+	await expect(
+		page.locator('[data-testid="block-handle"][data-block-id="page-end"]')
+	).toBeVisible();
 	await page.locator('[data-edytor-block-handle-host] [data-testid="block-add"]').click();
 };
 
@@ -180,7 +187,9 @@ test.describe('demo route editing regressions', () => {
 		await selectTextInBlock(page, 'page-section-intro', 0, 5);
 		await page.keyboard.press(`${modKey}+b`);
 		await expect(textInBlock(page, 'page-section-intro')).toHaveText(value);
-		await expect(page.locator('[data-edytor-block="page-section-intro"] strong')).toHaveText('Start');
+		await expect(page.locator('[data-edytor-block="page-section-intro"] strong')).toHaveText(
+			'Start'
+		);
 		issues.assertClean();
 	});
 
@@ -302,10 +311,7 @@ test.describe('demo route editing regressions', () => {
 		await page.keyboard.type('After history');
 		await expect(textInBlock(page, 'page-end')).toHaveText('One');
 		await expect(
-			page
-				.locator('[data-edytor] > [data-edytor-block]')
-				.last()
-				.locator('[data-edytor-content]')
+			page.locator('[data-edytor] > [data-edytor-block]').last().locator('[data-edytor-content]')
 		).toHaveText('After history');
 		issues.assertClean();
 	});

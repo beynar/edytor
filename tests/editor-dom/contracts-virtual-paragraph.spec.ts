@@ -27,8 +27,8 @@ const written = (page: Page) =>
 const view = (page: Page) =>
 	page.evaluate(() => ({
 		empty: Boolean(document.querySelector('[data-edytor-empty]')),
-		blocks: Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block]')).map(
-			(node) => node.getAttribute('data-edytor-block')
+		blocks: Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block]')).map((node) =>
+			node.getAttribute('data-edytor-block')
 		)
 	}));
 

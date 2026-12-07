@@ -132,17 +132,17 @@ test.describe('browser feature-route parity', () => {
 		await waitForEditorReady(page);
 		const firstContent = page.locator('[data-edytor-content]').first();
 		await firstContent.click();
-		await expect(page.locator('[data-edytor-content][data-placeholder="Start writing"]')).toHaveCount(
-			1
-		);
+		await expect(
+			page.locator('[data-edytor-content][data-placeholder="Start writing"]')
+		).toHaveCount(1);
 		await page.keyboard.type('A');
-		await expect(page.locator('[data-edytor-content][data-placeholder="Start writing"]')).toHaveCount(
-			0
-		);
+		await expect(
+			page.locator('[data-edytor-content][data-placeholder="Start writing"]')
+		).toHaveCount(0);
 		await page.keyboard.press('Backspace');
-		await expect(page.locator('[data-edytor-content][data-placeholder="Start writing"]')).toHaveCount(
-			1
-		);
+		await expect(
+			page.locator('[data-edytor-content][data-placeholder="Start writing"]')
+		).toHaveCount(1);
 
 		issues.assertClean();
 	});
@@ -482,7 +482,9 @@ test.describe('browser feature-route parity', () => {
 		await page.keyboard.press('Backspace');
 		await page.waitForTimeout(80);
 
-		await expect(page.locator('[data-edytor-type="image"] input[aria-label="Image link"]')).toBeFocused();
+		await expect(
+			page.locator('[data-edytor-type="image"] input[aria-label="Image link"]')
+		).toBeFocused();
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{
@@ -571,10 +573,10 @@ test.describe('browser feature-route parity', () => {
 				const blockId = ed?.selection?.kind === 'range' ? ed.selection.focus.block : null;
 				const didRun = Boolean(
 					blockId &&
-						ed.transact((tx: any) => {
-							tx.patch(blockId, { type: 'heading', data: { level: 2 } });
-							return true;
-						})
+					ed.transact((tx: any) => {
+						tx.patch(blockId, { type: 'heading', data: { level: 2 } });
+						return true;
+					})
 				);
 				toolbarButton.dataset.didRun = String(didRun);
 			});

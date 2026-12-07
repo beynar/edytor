@@ -76,7 +76,11 @@ test.describe('Phase 6 deletion boundary contract', () => {
 		await page.evaluate(() => {
 			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			const id = ed.doc.children(null)[0];
-			ed.setSelection({ kind: 'range', anchor: { block: id, offset: 1 }, focus: { block: id, offset: 1 } });
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 1 },
+				focus: { block: id, offset: 1 }
+			});
 			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
 		});
 		await page.keyboard.press('Backspace');

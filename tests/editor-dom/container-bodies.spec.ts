@@ -30,7 +30,11 @@ type V9Editor = {
 		positionOf: (id: string) => { parent: string | null; index: number } | undefined;
 	};
 	selection:
-		| { kind: 'range'; anchor: { block: string; offset: number }; focus: { block: string; offset: number } }
+		| {
+				kind: 'range';
+				anchor: { block: string; offset: number };
+				focus: { block: string; offset: number };
+		  }
 		| { kind: 'blocks'; ids: readonly string[] }
 		| null;
 };
@@ -48,7 +52,9 @@ type Outline = string | [string, Outline[]];
 const outline = (page: Page) =>
 	page.evaluate(() => {
 		const walk = (block: any): unknown => {
-			const text = (block.runs ?? []).map((r: any) => ('atom' in r ? '@' : (r.text ?? ''))).join('');
+			const text = (block.runs ?? [])
+				.map((r: any) => ('atom' in r ? '@' : (r.text ?? '')))
+				.join('');
 			const self = text ? `${block.type} "${text}"` : block.type;
 			return block.children?.length ? [self, block.children.map(walk)] : self;
 		};
@@ -260,7 +266,10 @@ test.describe('container bodies', () => {
 		await expect(picker).toBeFocused();
 		await page.keyboard.press('ArrowRight');
 		await page.keyboard.press('ArrowRight');
-		await expect(picker.getByRole('option', { name: '❗' })).toHaveAttribute('data-selected', 'true');
+		await expect(picker.getByRole('option', { name: '❗' })).toHaveAttribute(
+			'data-selected',
+			'true'
+		);
 		await page.keyboard.press('Enter');
 		await expect(picker).toHaveCount(0);
 		await expect.poll(() => iconOf(page, 'c')).toBe('❗');

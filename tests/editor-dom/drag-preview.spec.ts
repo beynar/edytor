@@ -77,7 +77,9 @@ const dragGripAndReadPreview = async (page: Page, id: string): Promise<Recorded>
 			ariaHidden: el.getAttribute('aria-hidden'),
 			width: rect.width,
 			height: rect.height,
-			hasNestedChild: Boolean(clones[0]?.querySelector('[data-edytor-children] [data-edytor-block="nested"]'))
+			hasNestedChild: Boolean(
+				clones[0]?.querySelector('[data-edytor-children] [data-edytor-block="nested"]')
+			)
 		};
 	});
 

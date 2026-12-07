@@ -5,19 +5,27 @@
 	};
 
 	export const DEFAULT_CODE_LANGUAGES: readonly CodeLanguageOption[] = [
-		{ id: '', label: 'Plain text' },
-		{ id: 'javascript', label: 'JavaScript' },
-		{ id: 'typescript', label: 'TypeScript' },
-		{ id: 'svelte', label: 'Svelte' },
-		{ id: 'html', label: 'HTML' },
+		{ id: 'plaintext', label: 'Plain text' },
+		{ id: 'bash', label: 'Bash' },
+		{ id: 'cpp', label: 'C++' },
 		{ id: 'css', label: 'CSS' },
+		{ id: 'diff', label: 'Diff' },
+		{ id: 'docker', label: 'Docker' },
+		{ id: 'go', label: 'Go' },
+		{ id: 'html', label: 'HTML' },
+		{ id: 'javascript', label: 'JavaScript' },
 		{ id: 'json', label: 'JSON' },
 		{ id: 'markdown', label: 'Markdown' },
-		{ id: 'bash', label: 'Bash' },
+		{ id: 'mermaid', label: 'Mermaid' },
+		{ id: 'php', label: 'PHP' },
 		{ id: 'python', label: 'Python' },
 		{ id: 'rust', label: 'Rust' },
-		{ id: 'go', label: 'Go' },
 		{ id: 'sql', label: 'SQL' },
+		{ id: 'svelte', label: 'Svelte' },
+		{ id: 'toml', label: 'TOML' },
+		{ id: 'typescript', label: 'TypeScript' },
+		{ id: 'vue', label: 'Vue' },
+		{ id: 'xml', label: 'XML' },
 		{ id: 'yaml', label: 'YAML' }
 	];
 </script>

@@ -65,6 +65,8 @@ test.describe('v9 demo regressions (equations, table block menu, resize stabilit
 
 		const menu = page.locator('[data-testid="block-menu"]');
 		await expect(menu).toBeVisible();
+		await expect(menu.locator('.block-menu-heading')).toHaveText('Table');
+		await expect(page.locator('[data-testid="block-menu-color"]')).toBeDisabled();
 
 		const rows = await page.evaluate(() =>
 			[
@@ -189,6 +191,135 @@ test.describe('v9 demo regressions (equations, table block menu, resize stabilit
 		expect(settled2.ro - settled1.ro).toBe(0);
 		expect(settled2.mo - settled1.mo).toBe(0);
 		expect(settled2.raf - settled1.raf).toBe(0);
+		expect(errors).toEqual([]);
+	});
+
+	test('Notion parity: CodeHeader + searchable LanguageMenu, MediaEmpty, BlockMenu polish, HTML table paste, and reactive table + bar', async ({
+		page
+	}) => {
+		const errors: string[] = [];
+		page.on('pageerror', (e) => errors.push(e.message));
+		page.on('console', (m) => {
+			if (m.type() === 'error') errors.push(m.text());
+		});
+
+		await page.setViewportSize({ width: 1200, height: 900 });
+		await page.goto('/?doc=pw-notion-parity', { waitUntil: 'networkidle' });
+
+		// 1. CodeHeader + searchable LanguageMenu (fallback native <select> hidden)
+		const codeBlock = page.locator('[data-edytor-type="code"]').first();
+		await codeBlock.scrollIntoViewIfNeeded();
+		await expect(codeBlock.locator('.edytor-code-lang-select')).toBeHidden();
+		const langBtn = codeBlock.locator('[data-edytor-code-language]');
+		await expect(langBtn).toBeVisible();
+		await langBtn.click();
+		const langMenu = page.locator('[data-edytor-code-language-menu]');
+		await expect(langMenu).toBeVisible();
+		await langMenu.locator('input').fill('python');
+		await page.keyboard.press('Enter');
+		await expect(langMenu).toBeHidden();
+		await expect(langBtn).toContainText('Python');
+
+		// 2. Callout BlockMenu: heading "Callout" + Change icon opens CalloutIcons picker
+		const callout = page.locator('[data-edytor-type="callout"]').first();
+		await callout.scrollIntoViewIfNeeded();
+		await callout.locator('[data-edytor-callout-title]').hover();
+		const grip = page.locator('[data-edytor-drag-handle]');
+		await expect(grip).toBeVisible();
+		await grip.click();
+		const menu = page.locator('[data-testid="block-menu"]');
+		await expect(menu).toBeVisible();
+		await expect(menu.locator('.block-menu-heading')).toHaveText('Callout');
+		await expect(
+			menu.locator('[data-testid="block-menu-duplicate"] .block-menu-hint')
+		).toBeVisible();
+		await page.locator('[data-testid="block-menu-callout.icon"]').click();
+		await expect(page.locator('.callout-icons')).toBeVisible();
+		await page.keyboard.press('Escape');
+
+		// 3. Mod+/ opens BlockMenu on paragraph with active Turn into checkmark, and /image mounts MediaEmpty
+		const firstPara = page.locator('[data-edytor-type="paragraph"] [data-edytor-content]').first();
+		await firstPara.scrollIntoViewIfNeeded();
+		await firstPara.click();
+		const mod = await page.evaluate(() =>
+			/mac|iphone|ipad/i.test(navigator.platform ?? '') ? 'Meta' : 'Control'
+		);
+		await page.keyboard.press(`${mod}+/`);
+		await expect(menu).toBeVisible();
+		await expect(menu.locator('.block-menu-heading')).toHaveText('Text');
+		await page.locator('[data-testid="block-menu-turnInto"]').hover();
+		await expect(page.locator('[data-testid="block-menu-turnInto:paragraph"]')).toHaveAttribute(
+			'data-current',
+			'true'
+		);
+		await page.keyboard.press('Escape');
+
+		// Insert empty image via slash menu -> MediaEmpty appears and submits URL
+		await firstPara.click();
+		await page.keyboard.press('End');
+		await page.keyboard.press('Enter');
+		await page.keyboard.type('/image');
+		await expect(page.locator('[data-edytor-slash-menu], .slash-menu').first()).toBeVisible();
+		await page.keyboard.press('Enter');
+		const addImgBtn = page.locator('[data-edytor-image-add]').first();
+		await expect(addImgBtn).toBeVisible();
+		await addImgBtn.click();
+		const imgInput = page.locator('[data-edytor-image-form] input').first();
+		await expect(imgInput).toBeVisible();
+		await imgInput.fill(
+			'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+		);
+		await page.keyboard.press('Enter');
+		await expect(addImgBtn).toBeHidden();
+
+		// 4. Table + row bar updates width reactively when viewport resizes during hover
+		const table = page.locator('[data-edytor-table]').first();
+		await table.scrollIntoViewIfNeeded();
+		const firstCell = table.locator('[data-edytor-type="tableCell"]').first();
+		await firstCell.hover();
+		const addRowBar = page.locator('.edytor-table-add-row');
+		await expect(addRowBar).toBeVisible();
+		const w1 = await addRowBar.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+		await page.setViewportSize({ width: 700, height: 900 });
+		await page.waitForTimeout(120);
+		const tableW2 = await table.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+		const barW2 = await addRowBar.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+		expect(Math.abs(barW2 - tableW2)).toBeLessThanOrEqual(2);
+		expect(barW2).not.toBe(w1);
+
+		// 5. Inline equation Mod+Shift+E opens panel, and Escape on empty inline equation removes the empty atom
+		await firstPara.scrollIntoViewIfNeeded();
+		await firstPara.click();
+		const inlineBefore = await page.locator('[data-edytor-inline-equation]').count();
+		await page.keyboard.press(`${mod}+Shift+E`);
+		const eqPanel = page.locator('[data-edytor-equation-editor]');
+		await expect(eqPanel).toBeVisible();
+		await expect(page.locator('[data-edytor-inline-equation]')).toHaveCount(inlineBefore + 1);
+		await page.keyboard.press('Escape');
+		await expect(eqPanel).toBeHidden();
+		await expect(page.locator('[data-edytor-inline-equation]')).toHaveCount(inlineBefore);
+
+		// 6. Pasting an HTML <table> creates a native table block with header row
+		const tablesBefore = await page.locator('[data-edytor-table]').count();
+		await firstPara.click();
+		await page.keyboard.press('End');
+		await page.keyboard.press('Enter');
+		await page.evaluate(() => {
+			const host = document.querySelector('[data-edytor]') as HTMLElement | null;
+			if (!host) return;
+			const dt = new DataTransfer();
+			dt.setData(
+				'text/html',
+				'<table><thead><tr><th>Col A</th><th>Col B</th></tr></thead><tbody><tr><td>Val 1</td><td>Val 2</td></tr></tbody></table>'
+			);
+			dt.setData('text/plain', 'Col A\tCol B\nVal 1\tVal 2');
+			host.dispatchEvent(
+				new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt })
+			);
+		});
+		await expect(page.locator('[data-edytor-table]')).toHaveCount(tablesBefore + 1);
+		await expect(page.locator('[data-edytor-table]').first()).toContainText('Col A');
+
 		expect(errors).toEqual([]);
 	});
 });

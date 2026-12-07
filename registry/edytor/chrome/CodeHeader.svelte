@@ -2,6 +2,7 @@
 	import { untrack } from 'svelte';
 	import type { BlockId, Editor } from 'edytor';
 	import { buttonVariants } from '$registry/ui/button/index.js';
+	import { DEFAULT_CODE_LANGUAGES } from './LanguageMenu.svelte';
 	import { words } from './words.svelte.js';
 
 	const ghost = buttonVariants({ variant: 'ghost', size: 'xs' });
@@ -45,7 +46,11 @@
 
 	const labels = $derived(words.code);
 	const canEdit = $derived(editable ?? !editor.readonly);
-	const displayLabel = $derived(currentLang || 'Plain text');
+	const displayLabel = $derived.by(() => {
+		const raw = currentLang.trim().toLowerCase();
+		const id = raw === 'js' ? 'javascript' : raw === 'ts' ? 'typescript' : raw || 'javascript';
+		return DEFAULT_CODE_LANGUAGES.find((l) => l.id === id)?.label ?? (currentLang || 'Plain text');
+	});
 
 	const copy = async () => {
 		const text = editor.doc.textOf(blockId);

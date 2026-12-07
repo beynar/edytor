@@ -59,11 +59,11 @@ const applyShortcut = (tx: Tx, ops: Op[], selection: ReturnType<typeof caret>): 
 	return true;
 };
 
-const singleTextInsert = (tx: Tx) => {
+const singleTextInsert = (tx: Tx): (Extract<Op, { op: 'splice' }> & { ins: string }) | null => {
 	if (tx.ops.length !== 1) return null;
 	const op = tx.ops[0]!;
 	return op.op === 'splice' && op.del === 0 && typeof op.ins === 'string' && op.ins.length
-		? op
+		? (op as Extract<Op, { op: 'splice' }> & { ins: string })
 		: null;
 };
 

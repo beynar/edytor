@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { mount, unmount } from 'svelte';
 	import {
 		attachBlockDnd,
 		attachMarquee,
@@ -21,6 +22,7 @@
 		type CommentsState,
 		type Editor,
 		type FindController,
+		type MediaPluginOptions,
 		type MentionItem,
 		type PageLinkItem,
 		type Selection,
@@ -34,12 +36,15 @@
 	import BlockHandle from './BlockHandle.svelte';
 	import BlockMenu from './BlockMenu.svelte';
 	import CalloutIcons from './CalloutIcons.svelte';
+	import CodeHeader from './CodeHeader.svelte';
 	import CommentCard from './CommentCard.svelte';
 	import CommentsHeader from './CommentsHeader.svelte';
 	import EquationPanel from './EquationPanel.svelte';
 	import FindBar from './FindBar.svelte';
 	import ImageToolbar from './ImageToolbar.svelte';
+	import LanguageMenu from './LanguageMenu.svelte';
 	import LinkCard from './LinkCard.svelte';
+	import MediaEmpty, { type MediaEmptyKind } from './MediaEmpty.svelte';
 	import MentionMenu from './MentionMenu.svelte';
 	import PageLinkMenu from './PageLinkMenu.svelte';
 	import SlashMenu from './SlashMenu.svelte';
@@ -73,7 +78,8 @@
 		pageLinks = true,
 		comments = null,
 		suggestions = null,
-		readonly = false
+		readonly = false,
+		upload
 	}: {
 		editor?: Editor;
 		host?: HTMLElement | null;
@@ -89,6 +95,7 @@
 		comments?: CommentsController | null;
 		suggestions?: SuggestionsController | null;
 		readonly?: boolean;
+		upload?: MediaPluginOptions['upload'];
 	} = $props();
 
 	let contextEditor: Editor | undefined;
@@ -610,7 +617,7 @@
 		if (atomId) {
 			const escAtom = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(atomId) : atomId;
 			const atomEl = root.querySelector(
-				`[data-edytor-block="${escBlock}"] [data-edytor-atom-id="${escAtom}"]`
+				`[data-edytor-block="${escBlock}"] [data-edytor-atom="${escAtom}"]`
 			) as HTMLElement | null;
 			const inlineEl =
 				(atomEl?.matches('[data-edytor-inline-equation]')
@@ -665,9 +672,9 @@
 			const inlineEl = t.closest('[data-edytor-inline-equation]') as HTMLElement | null;
 			if (inlineEl && root.contains(inlineEl)) {
 				const blockEl = inlineEl.closest('[data-edytor-block]') as HTMLElement | null;
-				const atomEl = inlineEl.closest('[data-edytor-atom-id]') as HTMLElement | null;
+				const atomEl = inlineEl.closest('[data-edytor-atom]') as HTMLElement | null;
 				const blockId = blockEl?.getAttribute('data-edytor-block');
-				const atomId = atomEl?.getAttribute('data-edytor-atom-id') ?? undefined;
+				const atomId = atomEl?.getAttribute('data-edytor-atom') ?? undefined;
 				if (blockId && atomId) {
 					equationTarget = {
 						blockId,
@@ -876,6 +883,154 @@
 		};
 	});
 
+	// ── Chrome-active marker, CodeHeader + LanguageMenu, and MediaEmpty islands ──
+	const MEDIA_EMPTY_KINDS = new Set<string>([
+		'image',
+		'video',
+		'audio',
+		'file',
+		'embed',
+		'bookmark'
+	]);
+	let codeLangTarget = $state<{ blockId: BlockId; anchor: HTMLElement } | null>(null);
+
+	$effect(() => {
+		const root = hostEl;
+		const editor = ed;
+		const ro = isReadonly;
+		if (!root || !editor) {
+			codeLangTarget = null;
+			return;
+		}
+		root.setAttribute('data-edytor-chrome-active', 'true');
+		const codeMounts = new Map<
+			BlockId,
+			{ slot: HTMLElement; header: HTMLElement; inst: Record<string, unknown> }
+		>();
+		const mediaMounts = new Map<
+			BlockId,
+			{ slot: HTMLElement; kind: MediaEmptyKind; host: HTMLElement; inst: Record<string, unknown> }
+		>();
+		const esc = (id: string) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id);
+
+		const isEmptyMedia = (type: string, data: Record<string, unknown>): boolean => {
+			if (type === 'embed' || type === 'bookmark') return !data.url && !data.src;
+			return !data.src;
+		};
+
+		const syncIslands = () => {
+			const seenCode = new Set<BlockId>();
+			const seenMedia = new Set<BlockId>();
+			for (const id of editor.doc.order()) {
+				const blk = editor.doc.block(id);
+				if (!blk) continue;
+				if (blk.type === 'code') {
+					const header = root.querySelector(
+						`[data-edytor-block="${esc(id)}"] > [data-edytor-code-header]`
+					) as HTMLElement | null;
+					if (header) {
+						seenCode.add(id);
+						const prev = codeMounts.get(id);
+						if (!prev || prev.header !== header || !prev.slot.isConnected) {
+							if (prev) {
+								void unmount(prev.inst);
+								prev.slot.remove();
+							}
+							const slot = root.ownerDocument.createElement('div');
+							slot.className = 'edytor-code-header-slot';
+							slot.setAttribute('data-edytor-control', '');
+							header.appendChild(slot);
+							const inst = mount(CodeHeader, {
+								target: slot,
+								props: {
+									editor,
+									blockId: id,
+									editable: !ro,
+									onOpenLanguages: (trigger: HTMLElement) => {
+										codeLangTarget =
+											codeLangTarget?.blockId === id ? null : { blockId: id, anchor: trigger };
+									}
+								}
+							});
+							codeMounts.set(id, { slot, header, inst });
+						}
+					}
+				} else if (MEDIA_EMPTY_KINDS.has(blk.type) && isEmptyMedia(blk.type, blk.data)) {
+					const blockEl = root.querySelector(
+						`[data-edytor-block="${esc(id)}"]`
+					) as HTMLElement | null;
+					if (blockEl) {
+						seenMedia.add(id);
+						const kind = blk.type as MediaEmptyKind;
+						const prev = mediaMounts.get(id);
+						if (!prev || prev.host !== blockEl || prev.kind !== kind || !prev.slot.isConnected) {
+							if (prev) {
+								void unmount(prev.inst);
+								prev.slot.remove();
+							}
+							const slot = root.ownerDocument.createElement('div');
+							slot.className = 'edytor-media-empty-slot';
+							slot.setAttribute('data-edytor-control', '');
+							slot.contentEditable = 'false';
+							blockEl.appendChild(slot);
+							const inst = mount(MediaEmpty, {
+								target: slot,
+								props: { editor, blockId: id, kind, upload, readonly: ro }
+							});
+							mediaMounts.set(id, { slot, kind, host: blockEl, inst });
+						}
+					}
+				}
+			}
+			for (const [id, entry] of codeMounts) {
+				if (!seenCode.has(id)) {
+					void unmount(entry.inst);
+					entry.slot.remove();
+					codeMounts.delete(id);
+					if (codeLangTarget?.blockId === id) codeLangTarget = null;
+				}
+			}
+			for (const [id, entry] of mediaMounts) {
+				if (!seenMedia.has(id)) {
+					void unmount(entry.inst);
+					entry.slot.remove();
+					mediaMounts.delete(id);
+				}
+			}
+		};
+
+		syncIslands();
+		const offChange = editor.onChange(syncIslands);
+		const onDocDown = (event: MouseEvent) => {
+			if (!codeLangTarget) return;
+			const t = event.target as HTMLElement | null;
+			if (
+				t?.closest('[data-edytor-code-language-menu]') ||
+				t?.closest('[data-edytor-code-language]')
+			) {
+				return;
+			}
+			codeLangTarget = null;
+		};
+		root.ownerDocument.addEventListener('mousedown', onDocDown);
+		return () => {
+			offChange();
+			root.ownerDocument.removeEventListener('mousedown', onDocDown);
+			root.removeAttribute('data-edytor-chrome-active');
+			for (const entry of codeMounts.values()) {
+				void unmount(entry.inst);
+				entry.slot.remove();
+			}
+			codeMounts.clear();
+			for (const entry of mediaMounts.values()) {
+				void unmount(entry.inst);
+				entry.slot.remove();
+			}
+			mediaMounts.clear();
+			codeLangTarget = null;
+		};
+	});
+
 	// ── Table chrome state (row/col grips, menus, + add bars) ─────────────
 	type TableHover = {
 		tableId: BlockId;
@@ -887,6 +1042,52 @@
 		cellEl: HTMLElement;
 	};
 	let tableHover = $state<TableHover | null>(null);
+	let tableRect = $state<{ width: number; height: number } | null>(null);
+
+	$effect(() => {
+		const th = tableHover;
+		const editor = ed;
+		if (!th || !editor) {
+			tableRect = null;
+			return;
+		}
+		const el = th.tableEl;
+		const win = el.ownerDocument.defaultView;
+		let raf = 0;
+		const measure = () => {
+			if (!el.isConnected) return;
+			const r = el.getBoundingClientRect();
+			const width = Math.round(r.width);
+			const height = Math.round(r.height);
+			if (!tableRect || tableRect.width !== width || tableRect.height !== height) {
+				tableRect = { width, height };
+			}
+		};
+		const schedule = () => {
+			if (raf) return;
+			if (win?.requestAnimationFrame) {
+				raf = win.requestAnimationFrame(() => {
+					raf = 0;
+					measure();
+				});
+			} else {
+				measure();
+			}
+		};
+		measure();
+		const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
+		ro?.observe(el);
+		win?.addEventListener('resize', schedule, { passive: true });
+		const offChange = editor.onChange((c) => {
+			if (c.dirty.has(th.tableId) || c.orderChanged.has(th.tableId)) schedule();
+		});
+		return () => {
+			if (raf) win?.cancelAnimationFrame?.(raf);
+			ro?.disconnect();
+			win?.removeEventListener('resize', schedule);
+			offChange();
+		};
+	});
 	let tableMenu = $state<{
 		kind: 'row' | 'column';
 		tableId: BlockId;
@@ -1363,7 +1564,7 @@
 			data-edytor-table-chrome
 			onpointerenter={cancelTableClose}
 			onpointerleave={scheduleTableClose}
-			style:width={`${tableHover.tableEl.getBoundingClientRect().width}px`}
+			style:width={tableRect ? `${tableRect.width}px` : undefined}
 			{@attach float(() => tableHover?.tableEl ?? null, { placement: 'bottom', gap: 4 })}
 		>
 			<TableChrome editor={ed} tableId={tableHover.tableId} kind="row" mode="add" />
@@ -1374,11 +1575,20 @@
 			data-edytor-table-chrome
 			onpointerenter={cancelTableClose}
 			onpointerleave={scheduleTableClose}
-			style:height={`${tableHover.tableEl.getBoundingClientRect().height}px`}
+			style:height={tableRect ? `${tableRect.height}px` : undefined}
 			{@attach float(() => tableHover?.tableEl ?? null, { placement: 'right', gap: 4 })}
 		>
 			<TableChrome editor={ed} tableId={tableHover.tableId} kind="column" mode="add" />
 		</div>
+	{/if}
+	{#if codeLangTarget && !isReadonly}
+		<LanguageMenu
+			editor={ed}
+			blockId={codeLangTarget.blockId}
+			current={String(ed.doc.block(codeLangTarget.blockId)?.data?.language ?? 'javascript')}
+			anchor={codeLangTarget.anchor}
+			onClose={() => (codeLangTarget = null)}
+		/>
 	{/if}
 	{#if tableMenu && !isReadonly}
 		<TableChrome
@@ -1443,6 +1653,29 @@
 <style>
 	.edytor-chrome-probe {
 		display: none;
+	}
+	:global(
+		[data-edytor][data-edytor-chrome-active='true']
+			[data-edytor-code-header]
+			> .edytor-code-lang-select
+	),
+	:global(
+		[data-edytor][data-edytor-chrome-active='true']
+			[data-edytor-code-header]
+			> .edytor-code-copy-btn
+	),
+	:global([data-edytor][data-edytor-chrome-active='true'] .v9-upload-input) {
+		display: none;
+	}
+	:global(.edytor-code-header-slot) {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		width: 100%;
+		gap: 8px;
+	}
+	:global(.edytor-media-empty-slot) {
+		width: 100%;
 	}
 	.edytor-chrome-hover-bridge {
 		display: contents;

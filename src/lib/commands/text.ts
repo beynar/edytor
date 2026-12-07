@@ -72,7 +72,10 @@ const enclosingTableContainer = (editor: Editor, doc: DocView, id: BlockId): Blo
 	);
 
 /** Normalize any `columns` layout whose columns were emptied inside the current transaction (1 atomic undo step). */
-export const normalizeColumnsInTx = (tx: Tx, layoutId: BlockId | null): BlockId[] | null => {
+export const normalizeColumnsInTx = (
+	tx: Tx,
+	layoutId: BlockId | null
+): readonly BlockId[] | null => {
 	if (!layoutId || tx.doc.block(layoutId)?.type !== 'columns') return null;
 	const pos = tx.doc.positionOf(layoutId);
 	if (!pos) return null;

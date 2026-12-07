@@ -1,4 +1,9 @@
-import { deleteBlocks, duplicateBlock, moveBlocksStep } from '../commands/blocks.js';
+import {
+	deleteBlocks,
+	duplicateBlock,
+	duplicateBlocks,
+	moveBlocksStep
+} from '../commands/blocks.js';
 import { toggleMark as toggleMarkCmd } from '../commands/text.js';
 import { blockMenuEnglish, codeEnglish, richTextEnglish } from '../labels.js';
 import { findControllerOf } from './find.js';
@@ -793,15 +798,40 @@ export type BlockMenuController = {
 	destroy(): void;
 };
 
-const patchBlock = (
+const targetIdsFor = (editor: Editor, id: BlockId): readonly BlockId[] => {
+	const sel = editor.selection;
+	if (sel?.kind === 'blocks' && sel.ids.length > 1 && sel.ids.includes(id)) {
+		const live = sel.ids.filter((x) => editor.doc.block(x) !== undefined);
+		if (live.length) return live;
+	}
+	return [id];
+};
+
+const isConvertibleBlock = (editor: Editor, id: BlockId): boolean => {
+	const blk = editor.doc.block(id);
+	const role = blk ? editor.roleOf(blk.type) : undefined;
+	return !!blk && !role?.container && !role?.void && blk.type !== 'tableCell';
+};
+
+const isColorableBlock = (editor: Editor, id: BlockId): boolean => {
+	const blk = editor.doc.block(id);
+	const role = blk ? editor.roleOf(blk.type) : undefined;
+	return !!blk && !role?.container && !role?.void && !role?.island;
+};
+
+const patchBlocks = (
 	editor: Editor,
 	blockId: BlockId,
-	change: { type?: string; data?: Record<string, unknown> }
-): boolean =>
-	!!editor.transact((tx) => {
-		tx.patch(blockId, change);
+	change: { type?: string; data?: Record<string, unknown> },
+	allow: (ed: Editor, id: BlockId) => boolean
+): boolean => {
+	const ids = targetIdsFor(editor, blockId).filter((id) => allow(editor, id));
+	if (!ids.length) return false;
+	return !!editor.transact((tx) => {
+		for (const id of ids) tx.patch(id, change);
 		return true;
 	});
+};
 
 const rk = richTextEnglish.kinds;
 const TURN_INTO_ITEMS: readonly BlockMenuItem[] = (
@@ -821,7 +851,7 @@ const TURN_INTO_ITEMS: readonly BlockMenuItem[] = (
 ).map(([slug, label, type, data]) => ({
 	id: `turnInto:${slug}`,
 	label,
-	run: (ed, id) => patchBlock(ed, id, data ? { type, data } : { type })
+	run: (ed, id) => patchBlocks(ed, id, data ? { type, data } : { type }, isConvertibleBlock)
 }));
 
 const bm = blockMenuEnglish;
@@ -829,22 +859,24 @@ const COLOR_ITEMS: readonly BlockMenuItem[] = [
 	{
 		id: 'color:default',
 		label: bm.colorText(bm.colors.default ?? ''),
-		run: (ed, id) => patchBlock(ed, id, { data: { color: undefined } })
+		run: (ed, id) => patchBlocks(ed, id, { data: { color: undefined } }, isColorableBlock)
 	},
 	...BLOCK_COLORS.map((name) => ({
 		id: `color:${name}`,
 		label: bm.colorText(bm.colors[name] ?? name),
-		run: (ed: Editor, id: BlockId) => patchBlock(ed, id, { data: { color: name } })
+		run: (ed: Editor, id: BlockId) =>
+			patchBlocks(ed, id, { data: { color: name } }, isColorableBlock)
 	})),
 	{
 		id: 'bg:default',
 		label: bm.colorBackground(bm.colors.default ?? ''),
-		run: (ed, id) => patchBlock(ed, id, { data: { background: undefined } })
+		run: (ed, id) => patchBlocks(ed, id, { data: { background: undefined } }, isColorableBlock)
 	},
 	...BLOCK_COLORS.map((name) => ({
 		id: `bg:${name}`,
 		label: bm.colorBackground(bm.colors[name] ?? name),
-		run: (ed: Editor, id: BlockId) => patchBlock(ed, id, { data: { background: name } })
+		run: (ed: Editor, id: BlockId) =>
+			patchBlocks(ed, id, { data: { background: name } }, isColorableBlock)
 	}))
 ];
 
@@ -852,6 +884,7 @@ const buildDefaultBlockMenuItems = (
 	canMoveUp: boolean,
 	canMoveDown: boolean,
 	canTurnInto = true,
+	canColor = true,
 	extra: readonly BlockMenuItem[] = []
 ): readonly BlockMenuItem[] => [
 	{
@@ -861,12 +894,18 @@ const buildDefaultBlockMenuItems = (
 		submenu: 'turnInto',
 		children: TURN_INTO_ITEMS
 	},
-	{ id: 'color', label: bm.color, submenu: 'color', children: COLOR_ITEMS },
+	{
+		id: 'color',
+		label: bm.color,
+		disabled: !canColor,
+		submenu: 'color',
+		children: COLOR_ITEMS
+	},
 	...extra,
 	{
 		id: 'duplicate',
 		label: bm.duplicate,
-		run: (ed, id) => duplicateBlock(ed, id) !== undefined
+		run: (ed, id) => duplicateBlocks(ed, targetIdsFor(ed, id)).length > 0
 	},
 	{
 		id: 'copyLink',
@@ -883,19 +922,19 @@ const buildDefaultBlockMenuItems = (
 		id: 'moveUp',
 		label: bm.moveUp,
 		disabled: !canMoveUp,
-		run: (ed, id) => moveBlockUp(ed, id)
+		run: (ed, id) => moveBlocksStep(ed, targetIdsFor(ed, id), -1)
 	},
 	{
 		id: 'moveDown',
 		label: bm.moveDown,
 		disabled: !canMoveDown,
-		run: (ed, id) => moveBlockDown(ed, id)
+		run: (ed, id) => moveBlocksStep(ed, targetIdsFor(ed, id), 1)
 	},
 	{
 		id: 'delete',
 		label: bm.delete,
 		danger: true,
-		run: (ed, id) => deleteBlocks(ed, [id], false)
+		run: (ed, id) => deleteBlocks(ed, targetIdsFor(ed, id), false)
 	}
 ];
 
@@ -941,19 +980,19 @@ export const createBlockMenuController = (
 
 	const getRootItems = (): readonly BlockMenuItem[] => {
 		if (opts.items) return opts.items;
-		if (!blockId) return buildDefaultBlockMenuItems(false, false, false);
-		const pos = editor.doc.positionOf(blockId);
-		const sibLen = pos ? editor.doc.children(pos.parent).length : 0;
-		const blk = editor.doc.block(blockId);
-		const role = blk ? editor.roleOf(blk.type) : undefined;
-		const canTurnInto = !!blk && !role?.container && !role?.void && blk.type !== 'tableCell';
+		if (!blockId) return buildDefaultBlockMenuItems(false, false, false, false);
+		const ids = targetIdsFor(editor, blockId);
+		const parent = editor.doc.parentOf(ids[0]!);
+		const sameParent = ids.every((id) => editor.doc.parentOf(id) === parent);
+		const sibs = sameParent ? editor.doc.children(parent) : [];
+		const indices = sameParent ? ids.map((id) => sibs.indexOf(id)).sort((a, b) => a - b) : [];
+		const canMoveUp = sameParent && indices.length > 0 && indices[0]! > 0;
+		const canMoveDown = sameParent && indices.length > 0 && indices.at(-1)! < sibs.length - 1;
+		const canTurnInto = ids.some((id) => isConvertibleBlock(editor, id));
+		const canColor = ids.some((id) => isColorableBlock(editor, id));
+		const blk = ids.length === 1 ? editor.doc.block(blockId) : undefined;
 		const extra = blk ? (editor.blocks.get(blk.type)?.menu?.(editor, blockId) ?? []) : [];
-		return buildDefaultBlockMenuItems(
-			!!pos && pos.index > 0,
-			!!pos && pos.index < sibLen - 1,
-			canTurnInto,
-			extra
-		);
+		return buildDefaultBlockMenuItems(canMoveUp, canMoveDown, canTurnInto, canColor, extra);
 	};
 
 	const getSubmenuItems = (sub: BlockMenuSubmenuId | null = submenu): readonly BlockMenuItem[] => {

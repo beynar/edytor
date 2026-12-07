@@ -116,6 +116,18 @@ const ICONS: Record<string, string> = {
 	'page.new': page('M7.5 10.5h5M7.5 13.5h5'),
 	'block.quote': icon('M8.5 6.5h8M8.5 10h8M8.5 13.5h5', '<path d="M4.5 4.5v11" stroke-width="2"/>'),
 	'block.callout': icon('M9.5 8.2h5M5.5 12.2h9', rect(2.5, 4, 15, 12, 2.5), dot(6.5, 8.2, 1.3)),
+	'callout.icon': icon(
+		'M7.2 12.2a3.3 3.3 0 005.6 0',
+		'<circle cx="10" cy="10" r="6.8"/>',
+		dot(7.8, 8.6, 0.9),
+		dot(12.2, 8.6, 0.9)
+	),
+	'block.equation': icon('M14.5 5.5H6.5l4.2 4.5-4.2 4.5h8'),
+	'block.image': icon(
+		'M3.5 14l4-4 3 3 2.2-2.2 3.8 3.2',
+		rect(2.5, 4, 15, 12, 2),
+		dot(13.5, 7.5, 1.1)
+	),
 	'block.divider': icon('M3 10h14', '<path d="M5 6h10M5 14h10" opacity=".35"/>'),
 	'block.code': icon('M7.5 6L3.5 10l4 4M12.5 6l4 4-4 4'),
 	'block.embed': icon('M8 8l-2 2 2 2M12 8l2 2-2 2', rect(2.5, 4, 15, 12, 2)),
@@ -166,6 +178,9 @@ const V9_ALIASES: Record<string, string> = {
 	callout: 'block.callout',
 	divider: 'block.divider',
 	code: 'block.code',
+	equation: 'block.equation',
+	inlineEquation: 'block.equation',
+	image: 'block.image',
 	embed: 'block.embed',
 	bookmark: 'block.bookmark',
 	file: 'block.file',

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import type { VirtualElement } from '@floating-ui/dom';
-	import type { BlockMenuController, BlockMenuItem, BlockMenuState } from 'edytor';
+	import type { BlockMenuController, BlockMenuItem, BlockMenuState, Editor } from 'edytor';
 	import { Input } from '$registry/ui/input/index.js';
 	import { Separator } from '$registry/ui/separator/index.js';
 	import { cn } from '$registry/utils.js';
@@ -14,9 +14,11 @@
 	/** Notion's block menu, wired to v9's headless `BlockMenuController`. */
 	let {
 		controller,
+		editor,
 		anchor = null
 	}: {
 		controller: BlockMenuController;
+		editor?: Editor;
 		anchor?: Element | VirtualElement | null;
 	} = $props();
 
@@ -183,6 +185,77 @@
 
 	const colorTextItems = $derived(ctrlState.submenuItems.filter(isTextColorItem));
 	const colorBgItems = $derived(ctrlState.submenuItems.filter(isBgColorItem));
+
+	const isMacPlatform =
+		typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
+
+	const HINTS: Record<string, string> = isMacPlatform
+		? { duplicate: '⌘D', moveUp: '⌘⇧↑', moveDown: '⌘⇧↓', delete: 'Del' }
+		: { duplicate: 'Ctrl+D', moveUp: 'Ctrl+Shift+↑', moveDown: 'Ctrl+Shift+↓', delete: 'Del' };
+
+	const BLOCK_KIND_NAMES: Record<string, string> = {
+		paragraph: 'Text',
+		heading1: 'Heading 1',
+		heading2: 'Heading 2',
+		heading3: 'Heading 3',
+		bullet: 'Bulleted list',
+		ordered: 'Numbered list',
+		todo: 'To-do list',
+		toggle: 'Toggle list',
+		quote: 'Quote',
+		callout: 'Callout',
+		code: 'Code',
+		table: 'Table',
+		divider: 'Divider',
+		image: 'Image',
+		video: 'Video',
+		audio: 'Audio',
+		file: 'File',
+		embed: 'Embed',
+		bookmark: 'Web bookmark',
+		equation: 'Block equation',
+		toc: 'Table of contents',
+		columns: 'Columns',
+		page: 'Page'
+	};
+
+	const targetBlocks = $derived.by(() => {
+		const id = ctrlState.blockId;
+		if (!editor || !id || !ctrlState.isOpen) return [];
+		const sel = editor.selection;
+		const ids =
+			sel?.kind === 'blocks' && sel.ids.length > 1 && sel.ids.includes(id) ? sel.ids : [id];
+		return ids
+			.map((bid) => editor.doc.block(bid))
+			.filter((b): b is NonNullable<typeof b> => Boolean(b));
+	});
+
+	const blockSlugOf = (b: { type: string; data: Record<string, unknown> }): string =>
+		b.type === 'heading' ? `heading${Number(b.data?.level) || 1}` : b.type;
+
+	const headingLabel = $derived.by(() => {
+		if (targetBlocks.length > 1) return `${targetBlocks.length} blocks`;
+		const blk = targetBlocks[0];
+		if (!blk) return labels.block;
+		return BLOCK_KIND_NAMES[blockSlugOf(blk)] ?? labels.block;
+	});
+
+	const isCurrentItem = (item: BlockMenuItem): boolean => {
+		if (!targetBlocks.length) return false;
+		if (item.id.startsWith('turnInto:')) {
+			const slug = item.id.slice('turnInto:'.length);
+			return targetBlocks.every((b) => blockSlugOf(b) === slug);
+		}
+		if (item.id.startsWith('color:')) {
+			const name = item.id.slice('color:'.length);
+			return targetBlocks.every((b) => String(b.data?.color ?? 'default') === name);
+		}
+		if (item.id.startsWith('bg:')) {
+			const name = item.id.slice('bg:'.length);
+			return targetBlocks.every((b) => String(b.data?.background ?? 'default') === name);
+		}
+		return false;
+	};
 </script>
 
 {#snippet list(items: readonly BlockMenuItem[], flyout: boolean, offset = 0)}
@@ -191,6 +264,8 @@
 		{#if !flyout && !hasQuery && (item.id === 'delete' || item.id === 'duplicate' || (index > 0 && items[index - 1]?.id === 'color'))}
 			<Separator class="block-menu-divider -mx-1 my-1 w-auto" />
 		{/if}
+		{@const current = isCurrentItem(item)}
+		{@const hint = !flyout ? HINTS[item.id] : undefined}
 		<button
 			type="button"
 			role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
@@ -204,6 +279,7 @@
 						: 'block-menu-row'}
 			disabled={item.disabled}
 			data-checked={item.checked === undefined ? undefined : String(item.checked)}
+			data-current={current ? 'true' : undefined}
 			data-selected={(flyout
 				? ctrlState.submenuIndex
 				: hasQuery
@@ -224,8 +300,13 @@
 			onclick={() => {
 				if (item.submenu && !item.run) controller.openSubmenu(item.submenu);
 				else controller.activate(item.id);
-			}}>{item.label}</button
+			}}
 		>
+			<span class="block-menu-label">{item.label}</span>
+			{#if hint}
+				<span class="block-menu-hint" aria-hidden="true">{hint}</span>
+			{/if}
+		</button>
 	{/each}
 {/snippet}
 
@@ -250,7 +331,7 @@
 			</div>
 			<div class="block-menu-rows" role="menu" aria-label={labels.menu}>
 				{#if !hasQuery}
-					<div class="block-menu-heading" role="presentation">{labels.block}</div>
+					<div class="block-menu-heading" role="presentation">{headingLabel}</div>
 				{/if}
 				{@render list(filteredItems, false)}
 				{#if filteredItems.length === 0}
@@ -369,6 +450,21 @@
 		background: var(--popover-foreground);
 		-webkit-mask: var(--block-menu-icon) center / 20px no-repeat;
 		mask: var(--block-menu-icon) center / 20px no-repeat;
+	}
+	.block-menu-label {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.block-menu-hint {
+		margin-left: auto;
+		color: var(--muted-foreground);
+		font-size: 12px;
+	}
+	.block-menu-row[data-current='true']::after {
+		margin-left: auto;
+		color: var(--popover-foreground);
+		content: '✓';
+		font-size: 13px;
 	}
 	.block-menu-row[data-submenu]::after {
 		margin-left: auto;

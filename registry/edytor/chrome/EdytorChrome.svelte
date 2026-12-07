@@ -1174,7 +1174,7 @@
 		/>
 	{/if}
 	{#if blockMenuCtrl}
-		<BlockMenu controller={blockMenuCtrl} anchor={blockMenuAnchor} />
+		<BlockMenu controller={blockMenuCtrl} editor={ed} anchor={blockMenuAnchor} />
 	{/if}
 	{#if calloutPicker && !isReadonly}
 		<CalloutIcons

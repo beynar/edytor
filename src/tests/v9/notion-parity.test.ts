@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createEditor } from '../../lib/core/editor.js';
 import { blocksSelection, caret, rangeSelection } from '../../lib/core/selection.js';
+import { createBlockMenuController } from '../../lib/plugins/chrome.js';
+import { codePlugin } from '../../lib/plugins/code.js';
+import { columnsPlugin } from '../../lib/plugins/columns.js';
 import {
 	equationPlugin,
 	insertEquation,
@@ -8,6 +11,7 @@ import {
 } from '../../lib/plugins/equation.js';
 import { mediaPlugin } from '../../lib/plugins/media.js';
 import { richTextPlugin } from '../../lib/plugins/richText.js';
+import { insertTable, tablePlugin } from '../../lib/plugins/table.js';
 import { tocPlugin } from '../../lib/plugins/toc.js';
 import { createView } from '../../lib/view/view.js';
 import { defaultSlashItems } from '../../../registry/edytor/chrome/plugins.js';
@@ -225,6 +229,124 @@ describe('Notion parity — Lot 1: shortcuts & equations', () => {
 			expect(editor.doc.block(afterDivId)?.type).toBe('equation');
 			expect(editor.doc.block(afterDivId)?.data.tex).toBe('');
 		} finally {
+			view.destroy();
+			host.remove();
+			editor.destroy();
+		}
+	});
+});
+
+describe('Notion parity — Lot 2: BlockMenu & multi-block actions', () => {
+	it('disables Color on non-colorable blocks (table, divider, image, equation, code, columns, toc)', () => {
+		const editor = createEditor({
+			plugins: [
+				richTextPlugin(),
+				codePlugin(),
+				tablePlugin(),
+				columnsPlugin(),
+				equationPlugin({ katex: false }),
+				mediaPlugin(),
+				tocPlugin()
+			],
+			initial: {
+				children: [
+					{ id: 'p1', type: 'paragraph', runs: [{ text: 'Text' }] },
+					{ id: 'd1', type: 'divider' },
+					{ id: 'i1', type: 'image', data: { src: 'https://example.com/a.png' } },
+					{ id: 'e1', type: 'equation', data: { tex: 'x' } },
+					{ id: 'c1', type: 'code', runs: [{ text: 'const x = 1;' }] },
+					{ id: 't1', type: 'toc' }
+				]
+			}
+		});
+		const tblId = insertTable(editor, 2, 2)!;
+		const menu = createBlockMenuController(editor);
+		try {
+			menu.open('p1');
+			expect(menu.items().find((i) => i.id === 'color')?.disabled).toBe(false);
+			menu.close('escape');
+
+			for (const id of ['d1', 'i1', 'e1', 'c1', 't1', tblId]) {
+				menu.open(id);
+				expect(menu.items().find((i) => i.id === 'color')?.disabled, `block ${id}`).toBe(true);
+				menu.close('escape');
+			}
+		} finally {
+			menu.destroy();
+			editor.destroy();
+		}
+	});
+
+	it('applies turnInto, color, duplicate, move, and delete to multi-block selections', () => {
+		const editor = createEditor({
+			plugins: [richTextPlugin()],
+			initial: {
+				children: [
+					{ id: 'a', type: 'paragraph', runs: [{ text: 'A' }] },
+					{ id: 'b', type: 'paragraph', runs: [{ text: 'B' }] },
+					{ id: 'c', type: 'paragraph', runs: [{ text: 'C' }] }
+				]
+			}
+		});
+		const menu = createBlockMenuController(editor);
+		try {
+			editor.setSelection(blocksSelection(['a', 'b']));
+			menu.open('a');
+			expect(menu.activate('color:blue')).toBe(true);
+			expect(editor.doc.block('a')?.data.color).toBe('blue');
+			expect(editor.doc.block('b')?.data.color).toBe('blue');
+			expect(editor.doc.block('c')?.data.color).toBeUndefined();
+
+			editor.setSelection(blocksSelection(['a', 'b']));
+			menu.open('b');
+			expect(menu.activate('turnInto:bullet')).toBe(true);
+			expect(editor.doc.block('a')?.type).toBe('bullet');
+			expect(editor.doc.block('b')?.type).toBe('bullet');
+
+			editor.setSelection(blocksSelection(['a', 'b']));
+			menu.open('a');
+			expect(menu.activate('moveDown')).toBe(true);
+			expect(editor.doc.children(null)).toEqual(['c', 'a', 'b']);
+
+			editor.setSelection(blocksSelection(['a', 'b']));
+			menu.open('a');
+			expect(menu.activate('duplicate')).toBe(true);
+			expect(editor.doc.children(null).length).toBe(5);
+
+			const dups = editor.doc.children(null).slice(3);
+			editor.setSelection(blocksSelection(dups));
+			menu.open(dups[0]!);
+			expect(menu.activate('delete')).toBe(true);
+			expect(editor.doc.children(null)).toEqual(['c', 'a', 'b']);
+		} finally {
+			menu.destroy();
+			editor.destroy();
+		}
+	});
+
+	it('exposes Change icon on callout in BlockMenu and dispatches edytor:callout-icon', () => {
+		const editor = createEditor({
+			plugins: [richTextPlugin()],
+			initial: {
+				children: [{ id: 'co1', type: 'callout', data: { icon: '💡' }, runs: [{ text: 'Note' }] }]
+			}
+		});
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(editor, host);
+		const menu = createBlockMenuController(editor);
+		let pickerBlockId: string | null = null;
+		host.addEventListener('edytor:callout-icon', (ev) => {
+			pickerBlockId = (ev as CustomEvent<{ blockId?: string }>).detail?.blockId ?? null;
+		});
+		try {
+			menu.open('co1');
+			const iconItem = menu.items().find((i) => i.id === 'callout.icon');
+			expect(iconItem?.label).toBe('Change icon');
+			expect(menu.activate('callout.icon')).toBe(true);
+			expect(pickerBlockId).toBe('co1');
+		} finally {
+			menu.destroy();
 			view.destroy();
 			host.remove();
 			editor.destroy();

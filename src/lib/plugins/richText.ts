@@ -4,7 +4,7 @@ import { pruneMoveIds } from '../core/local.js';
 import { blocksInRange, orderedRange } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, Editor, Plugin } from '../core/types.js';
 import { richTextEnglish } from '../labels.js';
-import { dispatchHost } from './dom.js';
+import { dispatchHost, domEl } from './dom.js';
 
 const PH = richTextEnglish.placeholders;
 
@@ -143,13 +143,13 @@ const TODO_DEF: BlockDef = {
 	blockAttrs: todoAttrs,
 	attrs: todoAttrs,
 	mount: (host, { block, editor, contentSlot, childrenSlot }) => {
-		const doc = host.ownerDocument;
-		const cb = doc.createElement('input');
-		cb.type = 'checkbox';
-		cb.className = 'v9-todo-checkbox';
-		cb.setAttribute('data-edytor-todo-checkbox', '');
+		const cb = domEl(host.ownerDocument, 'input', {
+			type: 'checkbox',
+			class: 'v9-todo-checkbox',
+			'data-edytor-todo-checkbox': '',
+			'aria-label': 'Toggle todo'
+		});
 		cb.contentEditable = 'false';
-		cb.setAttribute('aria-label', 'Toggle todo');
 
 		const sync = (b: BlockRecord) => {
 			const checked = Boolean(b.data?.checked);
@@ -190,17 +190,21 @@ const TOGGLE_DEF: BlockDef = {
 	attrs: toggleAttrs,
 	mount: (host, { block, editor, contentSlot, childrenSlot }) => {
 		const doc = host.ownerDocument;
-		const btn = doc.createElement('button');
-		btn.type = 'button';
-		btn.className = 'v9-toggle-btn';
-		btn.setAttribute('data-edytor-toggle-btn', '');
+		const btn = domEl(doc, 'button', {
+			type: 'button',
+			class: 'v9-toggle-btn',
+			'data-edytor-toggle-btn': '',
+			'aria-label': 'Toggle section'
+		});
 		btn.contentEditable = 'false';
-		btn.setAttribute('aria-label', 'Toggle section');
 
-		const emptyBody = doc.createElement('div');
-		emptyBody.setAttribute('data-edytor-empty-body', '');
+		const emptyBody = domEl(
+			doc,
+			'div',
+			{ 'data-edytor-empty-body': '' },
+			richTextEnglish.emptyBody.toggle
+		);
 		emptyBody.contentEditable = 'false';
-		emptyBody.textContent = richTextEnglish.emptyBody.toggle;
 
 		const sync = (b: BlockRecord) => {
 			const open = Boolean(b.data?.open);
@@ -248,12 +252,29 @@ const CALLOUT_DEF: BlockDef = {
 	placeholder: PH.callout,
 	blockAttrs: calloutAttrs,
 	attrs: calloutAttrs,
+	menu: (_ed, id) => [
+		{
+			id: 'callout.icon',
+			label: richTextEnglish.calloutIcon.change,
+			icon: 'callout.icon',
+			run: () => {
+				const el =
+					typeof document !== 'undefined'
+						? (document.querySelector(
+								`[data-edytor-block="${id}"] [data-edytor-callout-icon]`
+							) as HTMLElement | null)
+						: null;
+				el?.click();
+				return !!el;
+			}
+		}
+	],
 	mount: (host, { block, editor, contentSlot, childrenSlot }) => {
-		const doc = host.ownerDocument;
-		const iconEl = doc.createElement('button');
-		iconEl.type = 'button';
-		iconEl.className = 'v9-callout-icon';
-		iconEl.setAttribute('data-edytor-callout-icon', '');
+		const iconEl = domEl(host.ownerDocument, 'button', {
+			type: 'button',
+			class: 'v9-callout-icon',
+			'data-edytor-callout-icon': ''
+		});
 		iconEl.contentEditable = 'false';
 		contentSlot.setAttribute('data-edytor-callout-title', '');
 

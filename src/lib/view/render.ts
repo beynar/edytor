@@ -186,21 +186,13 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const lastRun = runs[runs.length - 1];
 		const needsTrailingBr = !!lastRun && !('atom' in lastRun) && lastRun.text.endsWith('\n');
 		const syncTrailingBr = () => {
-			const expectedCount = bv.runSlots.length + (needsTrailingBr ? 1 : 0);
-			let aligned = contentEl.childNodes.length === expectedCount;
-			for (let i = 0; aligned && i < bv.runSlots.length; i++) {
-				if (contentEl.childNodes[i] !== bv.runSlots[i]!.el) aligned = false;
-			}
-			if (aligned && needsTrailingBr) {
-				const last = contentEl.lastChild as HTMLElement | null;
-				if (
-					!last ||
-					last.nodeName !== 'BR' ||
-					last.getAttribute('data-edytor-trailing-br') !== 'true'
-				) {
-					aligned = false;
-				}
-			}
+			const kids = contentEl.childNodes;
+			const last = contentEl.lastChild as HTMLElement | null;
+			const aligned =
+				kids.length === bv.runSlots.length + (needsTrailingBr ? 1 : 0) &&
+				bv.runSlots.every((s, i) => kids[i] === s.el) &&
+				(!needsTrailingBr ||
+					(last?.nodeName === 'BR' && last.getAttribute('data-edytor-trailing-br') === 'true'));
 			if (!aligned) {
 				const nodes: Node[] = bv.runSlots.map((s) => s.el);
 				if (needsTrailingBr) nodes.push(mk('br', { 'data-edytor-trailing-br': 'true' }));
@@ -225,13 +217,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const used = new Set<number>();
 		for (const r of runs) {
 			const k = runKey(r);
-			let reuseIdx = -1;
-			for (let i = 0; i < bv.runSlots.length; i++) {
-				if (!used.has(i) && bv.runSlots[i]!.key === k) {
-					reuseIdx = i;
-					break;
-				}
-			}
+			const reuseIdx = bv.runSlots.findIndex((s, i) => !used.has(i) && s.key === k);
 			if (reuseIdx >= 0) {
 				used.add(reuseIdx);
 				nextSlots.push(repairSlot(bv.runSlots[reuseIdx]!, r, block.id));
@@ -420,20 +406,14 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 
 	const setBlockSelected = (id: BlockId, on: boolean) => {
 		const el = views.get(id)?.el;
-		if (!el) return;
-		for (const a of ['data-edytor-selected', 'aria-selected']) {
-			if (on) el.setAttribute(a, 'true');
-			else el.removeAttribute(a);
-		}
+		const v = on ? 'true' : null;
+		if (el) applyAttrs(el, { 'data-edytor-selected': v, 'aria-selected': v });
 	};
 
 	const clearAtomSelection = (id: BlockId) => {
-		const bv = views.get(id);
-		if (!bv) return;
-		for (const slot of bv.runSlots) {
-			if (slot.key.startsWith('a:') && slot.el instanceof HTMLElement) {
+		for (const slot of views.get(id)?.runSlots ?? []) {
+			if (slot.key.startsWith('a:') && slot.el instanceof HTMLElement)
 				slot.el.removeAttribute('data-selected');
-			}
 		}
 	};
 
@@ -441,19 +421,12 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const sel = editor.selection;
 
 		// 1. Block selection highlights — O(|prev| + |next|), zero work during normal typing
-		if (sel?.kind === 'blocks') {
-			const next = new Set<BlockId>();
-			for (const id of sel.ids) {
-				if (!views.has(id)) continue;
-				next.add(id);
-				if (!prevSelectedBlocks.has(id)) setBlockSelected(id, true);
-			}
-			for (const id of prevSelectedBlocks) if (!next.has(id)) setBlockSelected(id, false);
-			prevSelectedBlocks = next;
-		} else if (prevSelectedBlocks.size) {
-			for (const id of prevSelectedBlocks) setBlockSelected(id, false);
-			prevSelectedBlocks.clear();
-		}
+		const nextSel = new Set<BlockId>(
+			sel?.kind === 'blocks' ? sel.ids.filter((id) => views.has(id)) : []
+		);
+		for (const id of nextSel) if (!prevSelectedBlocks.has(id)) setBlockSelected(id, true);
+		for (const id of prevSelectedBlocks) if (!nextSel.has(id)) setBlockSelected(id, false);
+		prevSelectedBlocks = nextSel;
 
 		// 2. Focused empty-block placeholder — O(1)
 		const collapsedBlock = sel?.kind === 'range' && isCollapsed(sel) ? sel.anchor.block : null;
@@ -469,8 +442,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 				: null;
 
 		if (prevPlaceholderBlock && (prevPlaceholderBlock !== collapsedBlock || !nextPh)) {
-			const pb = editor.doc.block(prevPlaceholderBlock);
-			const pd = pb ? editor.blocks.get(pb.type) : undefined;
+			const pd = editor.blocks.get(editor.doc.block(prevPlaceholderBlock)?.type ?? '');
 			if (!pd?.role?.void && !pd?.role?.container) {
 				views.get(prevPlaceholderBlock)?.contentEl.removeAttribute('data-placeholder');
 			}
@@ -489,40 +461,30 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 
 		// 3. Inline atoms covered by an active non-collapsed range — O(|range| + |prevAtoms|)
 		const range = sel?.kind === 'range' && !isCollapsed(sel) ? orderedRange(editor.doc, sel) : null;
-		if (!range) {
-			if (prevAtomSelectedBlocks.size) {
-				for (const id of prevAtomSelectedBlocks) clearAtomSelection(id);
-				prevAtomSelectedBlocks.clear();
-			}
-			return;
-		}
-
 		const nextAtoms = new Set<BlockId>();
-		const markBlockAtoms = (id: BlockId) => {
-			const bv = views.get(id);
-			if (!bv?.hasAtoms) return;
-			const runs = editor.doc.block(id)?.runs ?? [];
-			const from = range.start.block === id ? range.start.offset : 0;
-			const to = range.end.block === id ? range.end.offset : 1e9;
-			let off = 0;
-			let hit = false;
-			for (let i = 0; i < bv.runSlots.length; i++) {
-				const slot = bv.runSlots[i]!;
-				const run = runs[i];
-				if (slot.key.startsWith('a:') && slot.el instanceof HTMLElement) {
-					if (off >= from && off + 1 <= to) {
-						slot.el.setAttribute('data-selected', 'true');
-						hit = true;
-					} else {
-						slot.el.removeAttribute('data-selected');
+		if (range) {
+			for (const id of blocksInRange(editor.doc, range.start, range.end)) {
+				const bv = views.get(id);
+				if (!bv?.hasAtoms) continue;
+				const runs = editor.doc.block(id)?.runs ?? [];
+				const from = range.start.block === id ? range.start.offset : 0;
+				const to = range.end.block === id ? range.end.offset : 1e9;
+				let off = 0;
+				let hit = false;
+				bv.runSlots.forEach((slot, i) => {
+					const run = runs[i];
+					if (slot.key.startsWith('a:') && slot.el instanceof HTMLElement) {
+						const on = off >= from && off + 1 <= to;
+						if (on) {
+							slot.el.setAttribute('data-selected', 'true');
+							hit = true;
+						} else slot.el.removeAttribute('data-selected');
 					}
-				}
-				off += run ? ('atom' in run ? 1 : run.text.length) : 0;
+					off += run ? ('atom' in run ? 1 : run.text.length) : 0;
+				});
+				if (hit) nextAtoms.add(id);
 			}
-			if (hit) nextAtoms.add(id);
-		};
-
-		for (const id of blocksInRange(editor.doc, range.start, range.end)) markBlockAtoms(id);
+		}
 		for (const id of prevAtomSelectedBlocks) if (!nextAtoms.has(id)) clearAtomSelection(id);
 		prevAtomSelectedBlocks = nextAtoms;
 	};
@@ -554,7 +516,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		syncSelectionDecorations();
 	};
 
-	const patchBlock = (id: BlockId, parentsToSync: Set<BlockId | null>) => {
+	const patchBlock = (id: BlockId, sync: Set<BlockId | null>) => {
 		const block = editor.doc.block(id);
 		if (!block) return;
 		const def = editor.blocks.get(block.type);
@@ -562,8 +524,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		if (!existing || existing.type !== block.type || existing.tag !== resolveTag(def, block)) {
 			if (existing) destroyBlockView(id);
 			buildBlockView(block);
-			parentsToSync.add(block.parent);
-			parentsToSync.add(id);
+			sync.add(block.parent).add(id);
 		} else {
 			if (def?.blockAttrs) applyAttrs(existing.el, def.blockAttrs(block));
 			if (def?.attrs) applyAttrs(existing.contentEl, def.attrs(block));
@@ -572,29 +533,26 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		}
 	};
 
+	const syncParents = (ids: Iterable<BlockId>, base?: Iterable<BlockId | null>) => {
+		const sync = new Set<BlockId | null>(base);
+		for (const id of ids) patchBlock(id, sync);
+		for (const p of sync) syncChildren(p);
+	};
+
 	const patch = (change: ChangeReport, skipBlock?: BlockId | null) => {
 		syncReadonly();
 		for (const id of change.removed) destroyBlockView(id);
-		const parentsToSync = new Set<BlockId | null>(change.orderChanged);
-		for (const id of change.dirty) {
-			if (id !== skipBlock) patchBlock(id, parentsToSync);
-		}
-		for (const p of parentsToSync) syncChildren(p);
+		syncParents(
+			skipBlock ? [...change.dirty].filter((id) => id !== skipBlock) : change.dirty,
+			change.orderChanged
+		);
 		syncSelectionDecorations();
 	};
 
-	const reconcileBlock = (id: BlockId) => {
-		const parentsToSync = new Set<BlockId | null>();
-		patchBlock(id, parentsToSync);
-		for (const p of parentsToSync) syncChildren(p);
-	};
+	const reconcileBlock = (id: BlockId) => syncParents([id]);
 
 	const destroy = () => {
 		for (const id of [...views.keys()]) destroyBlockView(id);
-		prevSelectedBlocks.clear();
-		prevAtomSelectedBlocks.clear();
-		prevPlaceholderBlock = null;
-		prevPlaceholderText = null;
 		placeholderEl?.remove();
 		placeholderEl = null;
 	};

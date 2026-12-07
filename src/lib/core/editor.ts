@@ -204,25 +204,14 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 	};
 
 	const roleOf = (type: string): BlockRole | undefined => blocks.get(type)?.role;
+	const roleAt = (id: string | null) => (id ? roleOf(backend.block(id)?.type ?? '') : undefined);
 
-	const isStructuralChild = (type: string): boolean => {
-		for (const def of blocks.values()) {
-			if (def.role?.container && def.defaultChild === type && type !== defaultBlockType) {
-				return true;
-			}
-		}
-		return false;
-	};
+	const isStructuralChild = (type: string): boolean =>
+		type !== defaultBlockType &&
+		[...blocks.values()].some((d) => d.role?.container && d.defaultChild === type);
 
-	const holdsLayout = (id: string): boolean => {
-		const b = backend.block(id);
-		if (!b) return false;
-		if (roleOf(b.type)?.layout) return true;
-		for (const kid of backend.children(id)) {
-			if (holdsLayout(kid)) return true;
-		}
-		return false;
-	};
+	const holdsLayout = (id: string): boolean =>
+		!!backend.block(id) && (!!roleAt(id)?.layout || backend.children(id).some(holdsLayout));
 
 	const someAncestor = (
 		start: string | null,
@@ -241,9 +230,8 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		const pDef = blocks.get(p.type);
 		const pRole = pDef?.role;
 		if (pRole?.void || pRole?.island) return false;
-		if (pRole?.container) {
-			const expected = pDef?.defaultChild;
-			if (expected && expected !== defaultBlockType) return childType === expected;
+		if (pRole?.container && pDef?.defaultChild && pDef.defaultChild !== defaultBlockType) {
+			return childType === pDef.defaultChild;
 		}
 		return !isStructuralChild(childType);
 	};
@@ -255,34 +243,23 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 			if (seen.has(id)) return false;
 			seen.add(id);
 			const b = backend.block(id);
-			if (
-				!b ||
-				someAncestor(backend.parentOf(id), (c) => !!roleOf(backend.block(c)?.type ?? '')?.island)
-			) {
-				return false;
-			}
 			const curParent = backend.parentOf(id);
+			if (!b || someAncestor(curParent, (c) => !!roleAt(c)?.island)) return false;
 			if (isStructuralChild(b.type)) {
-				const curPRole = curParent ? roleOf(backend.block(curParent)?.type ?? '') : undefined;
-				if (curPRole?.container && !curPRole.table && !curPRole.layout) return false;
-				if (parent !== undefined && parent !== curParent) return false;
+				const pr = roleAt(curParent);
+				if (
+					(pr?.container && !pr.table && !pr.layout) ||
+					(parent !== undefined && parent !== curParent)
+				)
+					return false;
 			}
 		}
-		if (parent === undefined || parent === null) {
-			return parent === undefined || ids.every((id) => fitsIn(null, backend.block(id)!.type));
-		}
+		if (parent === undefined) return true;
+		if (parent === null) return ids.every((id) => fitsIn(null, backend.block(id)!.type));
 		if (
 			!backend.block(parent) ||
-			someAncestor(parent, (c) => seen.has(c) || !!roleOf(backend.block(c)?.type ?? '')?.island)
-		) {
-			return false;
-		}
-		if (
-			someAncestor(
-				parent,
-				(_c, p) => p !== null && !!roleOf(backend.block(p)?.type ?? '')?.layout
-			) &&
-			ids.some(holdsLayout)
+			someAncestor(parent, (c) => seen.has(c) || !!roleAt(c)?.island) ||
+			(someAncestor(parent, (_c, p) => !!roleAt(p)?.layout) && ids.some(holdsLayout))
 		) {
 			return false;
 		}
@@ -341,27 +318,29 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 			offBeforeRemote?.();
 			offBackend();
 			if (ownsBackend) backend.destroy();
-			changeListeners.clear();
-			selListeners.clear();
-			anyListeners.clear();
-			invalidateListeners.clear();
+			for (const s of [changeListeners, selListeners, anyListeners, invalidateListeners]) s.clear();
 		}
 	};
 
-	// User-provided definitions take precedence
-	setDefs(blocks, options.blocks);
-	setDefs(marks, options.marks);
-	setDefs(atoms, options.atoms);
-	registerKeymap(options.keymap);
-
-	// Initialize plugins
+	const applyDefs = (
+		src: {
+			blocks?: Record<string, BlockDef>;
+			marks?: Record<string, MarkDef>;
+			atoms?: Record<string, AtomDef>;
+			keymap?: Record<string, KeyHandler>;
+		},
+		keep = false
+	) => {
+		setDefs(blocks, src.blocks, keep);
+		setDefs(marks, src.marks, keep);
+		setDefs(atoms, src.atoms, keep);
+		registerKeymap(src.keymap);
+	};
+	applyDefs(options);
 	for (const plugin of options.plugins ?? []) {
 		const res = plugin(editor);
 		if (!res) continue;
-		setDefs(blocks, res.blocks, true);
-		setDefs(marks, res.marks, true);
-		setDefs(atoms, res.atoms, true);
-		registerKeymap(res.keymap);
+		applyDefs(res, true);
 		if (res.onBeforeCommit) beforeCommitHooks.push(res.onBeforeCommit);
 		if (res.onChange) changeListeners.add(res.onChange);
 		if (res.onDestroy) destroyHooks.push(res.onDestroy);

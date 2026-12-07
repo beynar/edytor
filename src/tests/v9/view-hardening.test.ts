@@ -15,6 +15,7 @@ import {
 	type MarkDef,
 	type ViewHandle
 } from '../../lib/core-entry.js';
+import { moveTextRange } from '../../lib/commands/clipboard.js';
 import { scrollCaretIntoView, targetRangeToPoints } from '../../lib/view/domSelection.js';
 import { selectAll, stepHorizontal, stepVertical } from '../../lib/view/navigation.js';
 
@@ -771,5 +772,257 @@ describe('v9 browser view hardening', () => {
 			{ text: 'editable', marks: { code: true } },
 			{ text: '\nnext' }
 		]);
+	});
+
+	test('moveTextRange: same-line forward/backward, cross-block, multi-block, Alt-copy with fresh atom IDs, self-drop no-op, and 1-step undo', () => {
+		const { editor } = mountView({
+			children: [
+				{
+					id: 'p1',
+					type: 'paragraph',
+					runs: [
+						{ text: 'Hello ' },
+						{ text: 'bold', marks: { bold: true } },
+						{ text: ' ' },
+						{ atom: true, id: 'a1', type: 'mention', data: { label: '@ada' } },
+						{ text: ' world' }
+					]
+				},
+				{ id: 'p2', type: 'paragraph', runs: [{ text: 'Second line' }] },
+				{ id: 'p3', type: 'paragraph', runs: [{ text: 'Third line' }] }
+			]
+		});
+
+		// Drop inside self is a no-op
+		expect(
+			moveTextRange(
+				editor,
+				{ block: 'p1', offset: 6 },
+				{ block: 'p1', offset: 12 },
+				{ block: 'p1', offset: 9 }
+			)
+		).toBe(false);
+		expect(editor.doc.textOf('p1')).toBe('Hello bold \uFFFC world');
+
+		// Same-line forward move: "bold \uFFFC" (6..12) to end of p1 (18)
+		expect(
+			moveTextRange(
+				editor,
+				{ block: 'p1', offset: 6 },
+				{ block: 'p1', offset: 12 },
+				{ block: 'p1', offset: 18 }
+			)
+		).toBe(true);
+		expect(editor.doc.textOf('p1')).toBe('Hello  worldbold \uFFFC');
+		expect(editor.doc.block('p1')?.runs).toEqual([
+			{ text: 'Hello  world' },
+			{ text: 'bold', marks: { bold: true } },
+			{ text: ' ' },
+			{ atom: true, id: 'a1', type: 'mention', data: { label: '@ada' } }
+		]);
+		expect(editor.selection).toEqual(
+			rangeSelection({ block: 'p1', offset: 12 }, { block: 'p1', offset: 18 })
+		);
+
+		// Single Undo restores original line completely
+		expect(editor.undo()).toBe(true);
+		expect(editor.doc.textOf('p1')).toBe('Hello bold \uFFFC world');
+
+		// Same-line backward move: "world" (13..18) to offset 0
+		expect(
+			moveTextRange(
+				editor,
+				{ block: 'p1', offset: 13 },
+				{ block: 'p1', offset: 18 },
+				{ block: 'p1', offset: 0 }
+			)
+		).toBe(true);
+		expect(editor.doc.textOf('p1')).toBe('worldHello bold \uFFFC ');
+		expect(editor.selection).toEqual(
+			rangeSelection({ block: 'p1', offset: 0 }, { block: 'p1', offset: 5 })
+		);
+		expect(editor.undo()).toBe(true);
+
+		// Cross-block move preserving marks & atom: "bold \uFFFC" (p1:6..12) into p2 at offset 7
+		expect(
+			moveTextRange(
+				editor,
+				{ block: 'p1', offset: 6 },
+				{ block: 'p1', offset: 12 },
+				{ block: 'p2', offset: 7 }
+			)
+		).toBe(true);
+		expect(editor.doc.textOf('p1')).toBe('Hello  world');
+		expect(editor.doc.textOf('p2')).toBe('Second bold \uFFFCline');
+		expect(editor.selection).toEqual(
+			rangeSelection({ block: 'p2', offset: 7 }, { block: 'p2', offset: 13 })
+		);
+
+		// Single Undo restores both source and destination blocks
+		expect(editor.undo()).toBe(true);
+		expect(editor.doc.textOf('p1')).toBe('Hello bold \uFFFC world');
+		expect(editor.doc.textOf('p2')).toBe('Second line');
+
+		// Alt-copy preserves source and mints fresh atom ID
+		expect(
+			moveTextRange(
+				editor,
+				{ block: 'p1', offset: 6 },
+				{ block: 'p1', offset: 12 },
+				{ block: 'p2', offset: 0 },
+				true
+			)
+		).toBe(true);
+		expect(editor.doc.textOf('p1')).toBe('Hello bold \uFFFC world');
+		expect(editor.doc.textOf('p2')).toBe('bold \uFFFCSecond line');
+		const copiedAtom = editor.doc.block('p2')?.runs.find((r) => 'atom' in r);
+		expect(copiedAtom && 'atom' in copiedAtom ? copiedAtom.id : null).not.toBe('a1');
+		expect(editor.selection).toEqual(
+			rangeSelection({ block: 'p2', offset: 0 }, { block: 'p2', offset: 6 })
+		);
+		expect(editor.undo()).toBe(true);
+		expect(editor.doc.textOf('p2')).toBe('Second line');
+
+		// Multi-block move into a third block and 1-step Undo
+		expect(
+			moveTextRange(
+				editor,
+				{ block: 'p1', offset: 13 },
+				{ block: 'p2', offset: 6 },
+				{ block: 'p3', offset: 6 }
+			)
+		).toBe(true);
+		expect(editor.doc.textOf('p1')).toBe('Hello bold \uFFFC  line');
+		expect(editor.doc.block('p2')).toBeUndefined();
+		expect(editor.doc.textOf('p3')).toBe('Third world');
+		const ord = editor.doc.order();
+		expect(ord.length).toBe(3);
+		expect(editor.doc.textOf(ord[2]!)).toBe('Secondline');
+		expect(editor.undo()).toBe(true);
+		expect(editor.doc.textOf('p1')).toBe('Hello bold \uFFFC world');
+		expect(editor.doc.textOf('p2')).toBe('Second line');
+		expect(editor.doc.textOf('p3')).toBe('Third line');
+	});
+
+	test('native DOM dragstart/dragover/drop/dragend moves and Alt-copies selected text without hijacking block handles', () => {
+		const { editor, host, view } = mountView({
+			children: [
+				{ id: 'p1', type: 'paragraph', runs: [{ text: 'Alpha Beta Gamma' }] },
+				{ id: 'p2', type: 'paragraph', runs: [{ text: 'Target text' }] }
+			]
+		});
+
+		const makeDt = () => {
+			const store: Record<string, string> = {};
+			return {
+				effectAllowed: 'uninitialized',
+				dropEffect: 'none',
+				setData: (k: string, v: string) => {
+					store[k] = v;
+				},
+				getData: (k: string) => store[k] ?? '',
+				store
+			} as unknown as DataTransfer & { store: Record<string, string> };
+		};
+		const dragEvent = (
+			type: string,
+			dt: DataTransfer,
+			opts: { altKey?: boolean; clientX?: number; clientY?: number } = {}
+		) => {
+			const e = new Event(type, { bubbles: true, cancelable: true }) as DragEvent;
+			Object.defineProperty(e, 'dataTransfer', { value: dt });
+			Object.defineProperty(e, 'altKey', { value: !!opts.altKey });
+			Object.defineProperty(e, 'clientX', { value: opts.clientX ?? 10 });
+			Object.defineProperty(e, 'clientY', { value: opts.clientY ?? 10 });
+			return e;
+		};
+
+		// Mock document.caretRangeFromPoint to resolve drop coordinates onto p2 offset 7 ("Target |text")
+		const p2Text = view.renderer.contentOf('p2')!.firstChild as Text;
+		const origCaretRange = (document as Document & { caretRangeFromPoint?: unknown })
+			.caretRangeFromPoint;
+		(
+			document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range }
+		).caretRangeFromPoint = () => {
+			const r = document.createRange();
+			r.setStart(p2Text, 7);
+			r.collapse(true);
+			return r;
+		};
+		cleanups.push(() => {
+			(document as Document & { caretRangeFromPoint?: unknown }).caretRangeFromPoint =
+				origCaretRange;
+		});
+
+		// Select "Alpha " (0..6) in p1
+		editor.setSelection(rangeSelection({ block: 'p1', offset: 0 }, { block: 'p1', offset: 6 }));
+		const p1Content = view.renderer.contentOf('p1')!;
+
+		// 1. Block drag handle / [draggable="true"] inside host is ignored by text drag
+		const handle = document.createElement('button');
+		handle.setAttribute('data-edytor-drag-handle', '');
+		host.appendChild(handle);
+		const handleDt = makeDt();
+		handle.dispatchEvent(dragEvent('dragstart', handleDt));
+		expect(handleDt.store['text/plain']).toBeUndefined();
+		const overAfterHandle = dragEvent('dragover', handleDt);
+		host.dispatchEvent(overAfterHandle);
+		expect(overAfterHandle.defaultPrevented).toBe(false);
+		handle.remove();
+
+		// 2. Native text dragstart -> dragover -> drop moves "Alpha " to p2:7 in 1 undo step
+		const moveDt = makeDt();
+		p1Content.dispatchEvent(dragEvent('dragstart', moveDt));
+		expect(moveDt.store['text/plain']).toBe('Alpha ');
+		expect(moveDt.effectAllowed).toBe('copyMove');
+
+		const overMove = dragEvent('dragover', moveDt);
+		host.dispatchEvent(overMove);
+		expect(overMove.defaultPrevented).toBe(true);
+		expect(moveDt.dropEffect).toBe('move');
+
+		const dropMove = dragEvent('drop', moveDt);
+		host.dispatchEvent(dropMove);
+		expect(dropMove.defaultPrevented).toBe(true);
+		expect(editor.doc.textOf('p1')).toBe('Beta Gamma');
+		expect(editor.doc.textOf('p2')).toBe('Target Alpha text');
+		expect(editor.selection).toEqual(
+			rangeSelection({ block: 'p2', offset: 7 }, { block: 'p2', offset: 13 })
+		);
+
+		// Single Undo restores both blocks
+		expect(editor.undo()).toBe(true);
+		expect(editor.doc.textOf('p1')).toBe('Alpha Beta Gamma');
+		expect(editor.doc.textOf('p2')).toBe('Target text');
+
+		// 3. Alt-drag copies instead of moving
+		const p2FreshText = view.renderer.contentOf('p2')!.firstChild as Text;
+		(
+			document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range }
+		).caretRangeFromPoint = () => {
+			const r = document.createRange();
+			r.setStart(p2FreshText, 7);
+			r.collapse(true);
+			return r;
+		};
+		editor.setSelection(rangeSelection({ block: 'p1', offset: 0 }, { block: 'p1', offset: 6 }));
+		const copyDt = makeDt();
+		p1Content.dispatchEvent(dragEvent('dragstart', copyDt));
+		const overCopy = dragEvent('dragover', copyDt, { altKey: true });
+		host.dispatchEvent(overCopy);
+		expect(overCopy.defaultPrevented).toBe(true);
+		expect(copyDt.dropEffect).toBe('copy');
+		host.dispatchEvent(dragEvent('drop', copyDt, { altKey: true }));
+		expect(editor.doc.textOf('p1')).toBe('Alpha Beta Gamma');
+		expect(editor.doc.textOf('p2')).toBe('Target Alpha text');
+
+		// 4. dragend clears state so a later drop is ignored
+		editor.setSelection(rangeSelection({ block: 'p1', offset: 0 }, { block: 'p1', offset: 5 }));
+		const cancelDt = makeDt();
+		p1Content.dispatchEvent(dragEvent('dragstart', cancelDt));
+		document.dispatchEvent(dragEvent('dragend', cancelDt));
+		const dropAfterEnd = dragEvent('drop', cancelDt);
+		host.dispatchEvent(dropAfterEnd);
+		expect(dropAfterEnd.defaultPrevented).toBe(false);
 	});
 });

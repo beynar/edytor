@@ -6,7 +6,7 @@ import {
 	orderedRange,
 	rangeSelection
 } from '../core/selection.js';
-import type { BlockId, Editor, Point } from '../core/types.js';
+import type { BlockId, Editor, Point, Selection } from '../core/types.js';
 import {
 	ATOM_ATTR,
 	BLOCK_ATTR,
@@ -50,7 +50,7 @@ const blockIdOf = (host: HTMLElement, target: EventTarget | null): BlockId | nul
 	return b && host.contains(b) ? b.getAttribute(BLOCK_ATTR) : null;
 };
 
-const caretPointFromEvent = (host: HTMLElement, e: MouseEvent): Point | null => {
+export const caretPointFromEvent = (host: HTMLElement, e: MouseEvent): Point | null => {
 	const doc = host.ownerDocument as DocCaret;
 	const pos = doc.caretPositionFromPoint?.(e.clientX, e.clientY);
 	if (pos) {
@@ -106,7 +106,8 @@ export const attachPointer = (
 
 	const handleSpecial = (e: MouseEvent, allowShift: boolean): boolean => {
 		if (isInteractiveControl(host, e.target)) return false;
-		const finish = (): true => {
+		const finish = (sel?: Selection): true => {
+			if (sel !== undefined) editor.setSelection(sel);
 			e.preventDefault();
 			focusHost();
 			return true;
@@ -119,8 +120,8 @@ export const attachPointer = (
 			const parentId = emptyBody.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR);
 			if (parentId && !editor.readonly) {
 				const existing = editor.doc.children(parentId);
-				if (existing.length > 0) editor.setSelection(caret(existing[0]!, 0));
-				else insertDefault(parentId, 0);
+				if (existing.length) return finish(caret(existing[0]!, 0));
+				insertDefault(parentId, 0);
 				return finish();
 			}
 		}
@@ -130,35 +131,34 @@ export const attachPointer = (
 			const link = targetEl?.closest('a[href]') as HTMLAnchorElement | null;
 			if (link && host.contains(link) && link.href) {
 				e.preventDefault();
-				host.ownerDocument.defaultView?.open?.(link.href, '_blank', 'noopener,noreferrer');
+				doc.defaultView?.open?.(link.href, '_blank', 'noopener,noreferrer');
 				return true;
 			}
 		}
 
 		const id = blockIdOf(host, e.target);
-		if (id && isVoid(id) && !isInEditableCaption(host, e.target)) {
-			editor.setSelection(blocksSelection([id]));
-			return finish();
-		}
+		if (id && isVoid(id) && !isInEditableCaption(host, e.target))
+			return finish(blocksSelection([id]));
 		// Clicking an inline atom selects its 1-char range `[offset, offset + 1]`
 		if (id && e.detail < 2) {
 			const atomEl = targetEl?.closest(`[${ATOM_ATTR}]`) as HTMLElement | null;
 			const pt = atomEl && host.contains(atomEl) ? domToPoint(host, atomEl, 0) : null;
 			if (pt) {
 				const endPt: Point = { block: pt.block, offset: pt.offset + 1 };
-				editor.setSelection(
-					allowShift && e.shiftKey && editor.selection?.kind === 'range'
-						? rangeSelection(editor.selection.anchor, endPt)
-						: rangeSelection(pt, endPt)
+				return finish(
+					rangeSelection(
+						allowShift && e.shiftKey && editor.selection?.kind === 'range'
+							? editor.selection.anchor
+							: pt,
+						endPt
+					)
 				);
-				return finish();
 			}
 		}
 		if (e.detail >= 3 && id) {
-			editor.setSelection(
+			return finish(
 				rangeSelection({ block: id, offset: 0 }, { block: id, offset: editor.doc.lengthOf(id) })
 			);
-			return finish();
 		}
 		if (isBelowLastBlock(host, lastBlockEl(), e)) {
 			const ord = editor.doc.order();
@@ -170,17 +170,14 @@ export const attachPointer = (
 				const lastTopIsDefault =
 					!!lastTopId &&
 					editor.doc.block(lastTopId)?.type === editor.defaultBlockType &&
-					editor.doc.children(lastTopId).length === 0;
+					!editor.doc.children(lastTopId).length;
 				if (!lastTopIsDefault && !editor.readonly && !e.shiftKey) {
 					insertDefault(null, topKids.length);
 				} else {
-					const lastId = ord[ord.length - 1]!;
-					if (isVoid(lastId)) {
-						editor.setSelection(blocksSelection([lastId]));
-						return finish();
-					}
+					const lastId = ord.at(-1)!;
+					if (isVoid(lastId)) return finish(blocksSelection([lastId]));
 					const endPt: Point = { block: lastId, offset: editor.doc.lengthOf(lastId) };
-					editor.setSelection(
+					return finish(
 						e.shiftKey && editor.selection?.kind === 'range'
 							? rangeSelection(editor.selection.anchor, endPt)
 							: caret(endPt.block, endPt.offset)
@@ -191,10 +188,7 @@ export const attachPointer = (
 		}
 		if (allowShift && e.shiftKey && editor.selection?.kind === 'range') {
 			const pt = caretPointFromEvent(host, e);
-			if (pt) {
-				editor.setSelection(rangeSelection(editor.selection.anchor, pt));
-				return finish();
-			}
+			if (pt) return finish(rangeSelection(editor.selection.anchor, pt));
 		}
 		return false;
 	};
@@ -277,17 +271,24 @@ export const attachPointer = (
 		}
 	};
 
+	const cancelDrag = () => {
+		dragging = false;
+		dragAnchor = null;
+	};
+
 	const hostEvents: [string, EventListener][] = [
 		['pointerdown', onPointerDown as EventListener],
+		['pointercancel', cancelDrag],
+		['dragstart', cancelDrag],
 		['mousedown', onMouseDown as EventListener],
 		['click', onClick as EventListener],
 		['dblclick', onDblClick as EventListener]
 	];
-	for (const [ev, fn] of hostEvents) host.addEventListener(ev, fn);
-	doc.addEventListener('pointerup', onPointerUp);
-
-	return () => {
-		for (const [ev, fn] of hostEvents) host.removeEventListener(ev, fn);
-		doc.removeEventListener('pointerup', onPointerUp);
+	const bind = (add: boolean) => {
+		const m = add ? 'addEventListener' : 'removeEventListener';
+		for (const [ev, fn] of hostEvents) host[m](ev, fn);
+		doc[m]('pointerup', onPointerUp as EventListener);
 	};
+	bind(true);
+	return () => bind(false);
 };

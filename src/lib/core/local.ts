@@ -85,7 +85,7 @@ const applyPatch = (target: Record<string, unknown>, patch: Record<string, unkno
 	}
 };
 
-const sliceRuns = (runs: readonly ContentRun[], from: number, to: number): ContentRun[] => {
+export const sliceRuns = (runs: readonly ContentRun[], from: number, to: number): ContentRun[] => {
 	if (from >= to) return [];
 	const out: ContentRun[] = [];
 	let pos = 0;
@@ -105,15 +105,23 @@ const sliceRuns = (runs: readonly ContentRun[], from: number, to: number): Conte
 	return normalizeRuns(out);
 };
 
+const runBounds = (
+	runs: readonly ContentRun[],
+	offset: number,
+	len: number
+): [number, number, number] => {
+	const total = runsLen(runs);
+	const a = clamp(offset, total);
+	return [a, Math.max(a, clamp(a + len, total)), total];
+};
+
 const spliceRuns = (
 	runs: readonly ContentRun[],
 	offset: number,
 	del: number,
 	insert: readonly ContentRun[]
 ): ContentRun[] => {
-	const total = runsLen(runs);
-	const at = clamp(offset, total);
-	const end = Math.max(at, clamp(at + del, total));
+	const [at, end, total] = runBounds(runs, offset, del);
 	return normalizeRuns([...sliceRuns(runs, 0, at), ...insert, ...sliceRuns(runs, end, total)]);
 };
 
@@ -124,9 +132,7 @@ const formatRuns = (
 	marks: Marks
 ): ContentRun[] => {
 	if (len <= 0) return [...runs];
-	const total = runsLen(runs);
-	const a = clamp(offset, total);
-	const b = Math.max(a, clamp(a + len, total));
+	const [a, b, total] = runBounds(runs, offset, len);
 	const mid = sliceRuns(runs, a, b).map((r) => {
 		if ('atom' in r) return r;
 		const merged = cleanMarks({ ...r.marks, ...marks });
@@ -248,11 +254,12 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		return id;
 	};
 
-	const collectSubtree = (id: BlockId, out: BlockId[]) => {
+	const collectSubtree = (id: BlockId, out: BlockId[] = []): BlockId[] => {
 		const n = nodes.get(id);
-		if (!n) return;
+		if (!n) return out;
 		out.push(id);
 		for (const c of n.children) collectSubtree(c, out);
+		return out;
 	};
 
 	const emit = (
@@ -377,9 +384,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					const inserted: BlockId[] = [];
 					for (const spec of op.blocks) {
 						const id = createSpec(spec, op.parent);
-						const sub: BlockId[] = [];
-						collectSubtree(id, sub);
-						for (const sid of sub) {
+						for (const sid of collectSubtree(id)) {
 							beforeNodes.set(sid, null);
 							dirty.add(sid);
 						}
@@ -416,9 +421,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 						} else {
 							if (idx >= 0) kids.splice(idx, 1);
 							setKids(p, kids);
-							const sub: BlockId[] = [];
-							collectSubtree(id, sub);
-							deleteIds(sub);
+							deleteIds(collectSubtree(id));
 						}
 					}
 					break;
@@ -430,22 +433,13 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					);
 					if (!ids.length) break;
 					if (op.parent !== null && !nodes.has(op.parent)) break;
-					// Prevent moving a block into its own descendant
 					let cur: BlockId | null = op.parent;
-					let cycle = false;
-					while (cur !== null) {
-						if (ids.includes(cur)) {
-							cycle = true;
-							break;
-						}
-						cur = nodes.get(cur)?.parent ?? null;
-					}
-					if (cycle) break;
+					while (cur && !ids.includes(cur)) cur = nodes.get(cur)?.parent ?? null;
+					if (cur) break;
 					let destIndex = op.index;
 					const moving = new Set(ids);
 					for (const id of ids) {
-						const n = nodes.get(id)!;
-						const oldP = n.parent;
+						const oldP = nodes.get(id)!.parent;
 						touchKids(oldP);
 						const oldKids = [...kidsOf(oldP)];
 						const at = oldKids.indexOf(id);
@@ -454,9 +448,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 							oldKids.splice(at, 1);
 							setKids(oldP, oldKids);
 						}
-						touchNode(id);
-						n.parent = op.parent;
-						dirty.add(id);
+						reparent([id], op.parent);
 					}
 					touchKids(op.parent);
 					const nextKids = kidsOf(op.parent).filter((c) => !moving.has(c));
@@ -477,11 +469,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					if (!n) break;
 					touchNode(n.id);
 					if (op.type !== undefined) n.type = op.type;
-					if (op.data) {
-						const nextData = { ...n.data };
-						applyPatch(nextData, op.data);
-						n.data = nextData;
-					}
+					if (op.data) applyPatch((n.data = { ...n.data }), op.data);
 					dirty.add(n.id);
 					break;
 				}
@@ -492,25 +480,23 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					touchKids(n.parent);
 					const total = runsLen(n.runs);
 					const at = clamp(op.offset, total);
-					const head = sliceRuns(n.runs, 0, at);
 					const tail = sliceRuns(n.runs, at, total);
-					n.runs = head;
-					const created: Node = {
+					n.runs = sliceRuns(n.runs, 0, at);
+					beforeNodes.set(op.newId, null);
+					nodes.set(op.newId, {
 						id: op.newId,
 						type: op.type ?? n.type,
 						parent: n.parent,
 						data: {},
 						runs: tail,
 						children: []
-					};
-					beforeNodes.set(created.id, null);
-					nodes.set(created.id, created);
+					});
 					const siblings = [...kidsOf(n.parent)];
 					const pos = siblings.indexOf(n.id);
-					siblings.splice(pos >= 0 ? pos + 1 : siblings.length, 0, created.id);
+					siblings.splice(pos >= 0 ? pos + 1 : siblings.length, 0, op.newId);
 					setKids(n.parent, siblings);
 					dirty.add(n.id);
-					dirty.add(created.id);
+					dirty.add(op.newId);
 					break;
 				}
 				case 'merge': {
@@ -665,25 +651,18 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		children: (parent) => kidsOf(parent),
 		block: (id) => {
 			const n = nodes.get(id);
-			return n ? makeRecord(n) : undefined;
+			return n && makeRecord(n);
 		},
 		order: () => getOrder().ids,
 		indexOf: (id) => getOrder().idx.get(id) ?? -1,
 		parentOf: (id) => nodes.get(id)?.parent ?? null,
 		positionOf: (id) => {
 			const n = nodes.get(id);
-			if (!n) return undefined;
-			const index = kidsOf(n.parent).indexOf(id);
-			return index < 0 ? undefined : { parent: n.parent, index };
+			const index = n ? kidsOf(n.parent).indexOf(id) : -1;
+			return index < 0 ? undefined : { parent: n!.parent, index };
 		},
-		lengthOf: (id) => {
-			const n = nodes.get(id);
-			return n ? runsLen(n.runs) : 0;
-		},
-		textOf: (id) => {
-			const n = nodes.get(id);
-			return n ? runsText(n.runs) : '';
-		},
+		lengthOf: (id) => runsLen(nodes.get(id)?.runs ?? []),
+		textOf: (id) => runsText(nodes.get(id)?.runs ?? []),
 		marksAt: (p: Point): Marks => {
 			const n = nodes.get(p.block);
 			if (!n || !n.runs.length) return {};

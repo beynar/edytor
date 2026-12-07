@@ -58,8 +58,11 @@ export const skipNonStops = (
 	return i;
 };
 
+const roleOfBlock = (editor: Editor, doc: DocView, id: BlockId | null) =>
+	id ? editor.roleOf(doc.block(id)?.type ?? '') : undefined;
+
 const isStructuralContainer = (editor: Editor, doc: DocView, id: BlockId | null): boolean =>
-	!!id && !!editor.roleOf(doc.block(id)?.type ?? '')?.container;
+	!!roleOfBlock(editor, doc, id)?.container;
 
 const enclosingStructuralContainer = (editor: Editor, doc: DocView, id: BlockId): BlockId | null =>
 	findAncestor(doc, id, (cur) => isStructuralContainer(editor, doc, cur));
@@ -124,8 +127,8 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 	const firstId = spanned[0]!;
 	const lastId = spanned.at(-1)!;
 
-	const firstRole = editor ? editor.roleOf(doc.block(firstId)?.type ?? '') : undefined;
-	const lastRole = editor ? editor.roleOf(doc.block(lastId)?.type ?? '') : undefined;
+	const firstRole = editor ? roleOfBlock(editor, doc, firstId) : undefined;
+	const lastRole = editor ? roleOfBlock(editor, doc, lastId) : undefined;
 	const firstLen = doc.lengthOf(firstId);
 	if (!firstRole?.container && start.offset < firstLen) {
 		tx.splice(firstId, start.offset, firstLen - start.offset);
@@ -133,31 +136,17 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 
 	// Check if lastId sits inside a trailing table/columns shell that is 100% spanned from before it.
 	const trailingShell = editor ? enclosingTopShell(editor, doc, lastId) : null;
-	let removeTrailingShell = false;
-	if (
-		trailingShell &&
+	const lastIdx = doc.indexOf(lastId);
+	const nextId = lastIdx >= 0 ? doc.order()[lastIdx + 1] : undefined;
+	const removeTrailingShell =
+		!!trailingShell &&
 		trailingShell !== (editor ? enclosingTopShell(editor, doc, firstId) : null) &&
-		end.offset >= doc.lengthOf(lastId)
-	) {
-		const ord = doc.order();
-		const lastIdx = doc.indexOf(lastId);
-		const nextId = lastIdx >= 0 ? ord[lastIdx + 1] : undefined;
-		if (!nextId || !isDescendantOf(doc, nextId, trailingShell)) {
-			removeTrailingShell = true;
-		}
-	}
+		end.offset >= doc.lengthOf(lastId) &&
+		(!nextId || !isDescendantOf(doc, nextId, trailingShell));
 
 	if (!removeTrailingShell && !lastRole?.container && end.offset > 0) {
 		tx.splice(lastId, 0, end.offset);
 	}
-
-	const ancestorsOf = (id: BlockId) => {
-		const set = new Set<BlockId>();
-		findAncestor(doc, id, (c) => (set.add(c), false));
-		return set;
-	};
-	const ancestorsOfLast = ancestorsOf(lastId);
-	const ancestorsOfFirst = ancestorsOf(firstId);
 
 	const toRemove: BlockId[] = [];
 	const removedSet = new Set<BlockId>();
@@ -174,29 +163,27 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 	if (removeTrailingShell && trailingShell) scheduleRemove(trailingShell);
 
 	for (const id of spanned.slice(1, -1)) {
-		if (removedSet.has(id) || ancestorsOfFirst.has(id)) continue;
-		if (ancestorsOfLast.has(id) && !removeTrailingShell) {
+		const ancFirst = isDescendantOf(doc, firstId, id);
+		const ancLast = isDescendantOf(doc, lastId, id);
+		if (removedSet.has(id) || ancFirst) continue;
+		if (ancLast && !removeTrailingShell) {
 			clearText(id);
 			continue;
 		}
 		if (removeTrailingShell && trailingShell && isDescendantOf(doc, id, trailingShell)) continue;
 
 		if (editor) {
-			const blk = doc.block(id);
-			const role = blk ? editor.roleOf(blk.type) : undefined;
-			// Inside a partially spanned table: clear cell text rather than removing cells/rows (keeps grid rectangular).
-			if (blk?.type === 'tableCell') {
+			const t = doc.block(id)?.type;
+			if (t === 'tableCell') {
 				clearText(id);
 				continue;
 			}
-			if (blk?.type === 'tableRow') continue;
-			// Inside a partially spanned columns layout: remove spanned children and let columnsPlugin prune empty columns.
-			if (blk?.type === 'column') {
-				const parentLayout = doc.parentOf(id);
-				if (parentLayout && !removedSet.has(parentLayout) && ancestorsOfLast.has(parentLayout))
-					continue;
+			if (t === 'tableRow') continue;
+			if (t === 'column') {
+				const pl = doc.parentOf(id);
+				if (pl && !removedSet.has(pl) && isDescendantOf(doc, lastId, pl)) continue;
 			}
-			if (role?.container && (ancestorsOfLast.has(id) || ancestorsOfFirst.has(id))) continue;
+			if (t && editor.roleOf(t)?.container && (ancLast || ancFirst)) continue;
 		}
 		scheduleRemove(id);
 	}
@@ -569,63 +556,71 @@ const mergeAcrossInTx = (
 	return true;
 };
 
-/** Delete backward (Backspace): deletes range/blocks, 1 grapheme/atom, or merges into previous block. */
-export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): boolean => {
+const deleteDir = (
+	editor: Editor,
+	unit: 'char' | 'word',
+	dir: -1 | 1,
+	atBoundary: (p: Point) => boolean
+): boolean => {
 	const sel = editor.selection;
 	if (!sel) return false;
 	if (sel.kind === 'blocks' || !isCollapsed(sel)) return deleteExpanded(editor);
 	const p = sel.anchor;
-	if (p.offset > 0) return deleteInBlock(editor, p, unit, -1);
-	// At start of block: guard islands/voids, outdent nested items, reset non-paragraph, or merge safely
-	editor.backend.stopCapturing();
-	return !!editor.transact((tx) => {
-		const blk = tx.doc.block(p.block);
-		if (!blk) return false;
-		const role = editor.roleOf(blk.type);
-		if (role?.void) return false;
-		if (role?.island) {
-			if (blk.type === 'code' && tx.doc.lengthOf(p.block) === 0) {
-				tx.patch(p.block, { type: editor.defaultBlockType, data: RESET_BLOCK_DATA.code });
+	if (dir < 0 ? p.offset > 0 : p.offset < editor.doc.lengthOf(p.block))
+		return deleteInBlock(editor, p, unit, dir);
+	return atBoundary(p);
+};
+
+/** Delete backward (Backspace): deletes range/blocks, 1 grapheme/atom, or merges into previous block. */
+export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): boolean =>
+	deleteDir(editor, unit, -1, (p) => {
+		editor.backend.stopCapturing();
+		return !!editor.transact((tx) => {
+			const blk = tx.doc.block(p.block);
+			if (!blk) return false;
+			const role = editor.roleOf(blk.type);
+			if (role?.void) return false;
+			if (role?.island) {
+				if (blk.type === 'code' && !tx.doc.lengthOf(p.block)) {
+					tx.patch(p.block, { type: editor.defaultBlockType, data: RESET_BLOCK_DATA.code });
+					tx.select(caret(p.block, 0));
+					return true;
+				}
+				return false;
+			}
+			const parent = tx.doc.parentOf(p.block);
+			if (
+				parent &&
+				!isStructuralContainer(editor, tx.doc, parent) &&
+				(blk.type !== editor.defaultBlockType ||
+					(tx.doc.block(parent)?.type !== editor.defaultBlockType &&
+						tx.doc.positionOf(p.block)?.index === 0)) &&
+				outdentInTx(editor, tx, p.block)
+			) {
 				tx.select(caret(p.block, 0));
 				return true;
 			}
-			return false;
-		}
-		const parent = tx.doc.parentOf(p.block);
-		if (
-			parent &&
-			!isStructuralContainer(editor, tx.doc, parent) &&
-			(blk.type !== editor.defaultBlockType ||
-				(tx.doc.block(parent)?.type !== editor.defaultBlockType &&
-					tx.doc.positionOf(p.block)?.index === 0)) &&
-			outdentInTx(editor, tx, p.block)
-		) {
-			tx.select(caret(p.block, 0));
-			return true;
-		}
-		if (blk.type !== editor.defaultBlockType) {
-			tx.patch(p.block, { type: editor.defaultBlockType, data: RESET_BLOCK_DATA[blk.type] });
-			return true;
-		}
-		return mergeAcrossInTx(editor, tx, p.block, -1);
+			if (blk.type !== editor.defaultBlockType) {
+				tx.patch(p.block, { type: editor.defaultBlockType, data: RESET_BLOCK_DATA[blk.type] });
+				return true;
+			}
+			return mergeAcrossInTx(editor, tx, p.block, -1);
+		});
 	});
-};
 
 /** Delete forward (Delete): deletes range/blocks, 1 grapheme/atom, or merges next block into current. */
-export const deleteForward = (editor: Editor, unit: 'char' | 'word' = 'char'): boolean => {
-	const sel = editor.selection;
-	if (!sel) return false;
-	if (sel.kind === 'blocks' || !isCollapsed(sel)) return deleteExpanded(editor);
-	const p = sel.anchor;
-	if (p.offset < editor.doc.lengthOf(p.block)) return deleteInBlock(editor, p, unit, 1);
-	return !!editor.transact((tx) => {
-		const blk = tx.doc.block(p.block);
-		if (!blk) return false;
-		const role = editor.roleOf(blk.type);
-		if (role?.island || role?.void) return false;
-		if (blk.type === 'toggle' && !blk.data.open && tx.doc.children(p.block).length > 0) {
-			return false;
-		}
-		return mergeAcrossInTx(editor, tx, p.block, 1, p.offset);
-	});
-};
+export const deleteForward = (editor: Editor, unit: 'char' | 'word' = 'char'): boolean =>
+	deleteDir(
+		editor,
+		unit,
+		1,
+		(p) =>
+			!!editor.transact((tx) => {
+				const blk = tx.doc.block(p.block);
+				const role = blk ? editor.roleOf(blk.type) : undefined;
+				if (!blk || role?.island || role?.void) return false;
+				if (blk.type === 'toggle' && !blk.data.open && tx.doc.children(p.block).length > 0)
+					return false;
+				return mergeAcrossInTx(editor, tx, p.block, 1, p.offset);
+			})
+	);

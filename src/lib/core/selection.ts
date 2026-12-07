@@ -70,22 +70,27 @@ export const clampPoint = (doc: DocView, p: Point): Point | null => {
 /** Repair a selection against the current document after deletions or remote updates. */
 export const repairSelection = (doc: DocView, sel: Selection): Selection => {
 	if (!sel) return null;
-	if (sel.kind === 'blocks') {
-		const live = sel.ids.filter((id) => doc.block(id) !== undefined);
-		if (live.length) return live.length === sel.ids.length ? sel : { kind: 'blocks', ids: live };
+	const firstCaret = () => {
 		const first = doc.order()[0];
 		return first ? caret(first, 0) : null;
+	};
+	if (sel.kind === 'blocks') {
+		const live = sel.ids.filter((id) => doc.block(id) !== undefined);
+		return live.length
+			? live.length === sel.ids.length
+				? sel
+				: { kind: 'blocks', ids: live }
+			: firstCaret();
 	}
 	const anchor = clampPoint(doc, sel.anchor);
 	const focus = clampPoint(doc, sel.focus);
 	if (anchor && focus) {
-		if (anchor === sel.anchor && focus === sel.focus) return sel;
-		return rangeSelection(anchor, focus, sel.marks);
+		return anchor === sel.anchor && focus === sel.focus
+			? sel
+			: rangeSelection(anchor, focus, sel.marks);
 	}
 	const fallback = anchor ?? focus;
-	if (fallback) return caret(fallback.block, fallback.offset);
-	const first = doc.order()[0];
-	return first ? caret(first, 0) : null;
+	return fallback ? caret(fallback.block, fallback.offset) : firstCaret();
 };
 
 /** Blocks spanned by a range selection in display order. */

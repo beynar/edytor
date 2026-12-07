@@ -188,17 +188,35 @@ const voidBlockIdOf = (host: HTMLElement, node: Node | null): BlockId | null => 
 	return b?.getAttribute('contenteditable') === 'false' ? b.getAttribute(BLOCK_ATTR) : null;
 };
 
+const readEndpointPair = (
+	host: HTMLElement,
+	n1: Node | null,
+	o1: number,
+	n2: Node | null,
+	o2: number
+): { voidId: BlockId } | { start: Point; end: Point } | null => {
+	const v1 = voidBlockIdOf(host, n1);
+	if (v1 && v1 === voidBlockIdOf(host, n2)) return { voidId: v1 };
+	const start = domToPoint(host, n1, o1);
+	const end = domToPoint(host, n2, o2);
+	return start && end ? { start, end } : null;
+};
+
 /** Read the browser's live DOM Selection inside `host` as a canonical `Selection`. */
 export const readDomSelection = (host: HTMLElement): Selection => {
 	const dom = host.ownerDocument.getSelection();
-	if (!dom || dom.rangeCount === 0) return null;
-	const voidA = voidBlockIdOf(host, dom.anchorNode);
-	const voidF = voidBlockIdOf(host, dom.focusNode);
-	if (voidA && voidA === voidF) return { kind: 'blocks', ids: [voidA] };
-	const anchor = domToPoint(host, dom.anchorNode, dom.anchorOffset);
-	const focus = domToPoint(host, dom.focusNode, dom.focusOffset);
-	if (!anchor || !focus) return null;
-	return { kind: 'range', anchor, focus };
+	if (!dom || !dom.rangeCount) return null;
+	const res = readEndpointPair(
+		host,
+		dom.anchorNode,
+		dom.anchorOffset,
+		dom.focusNode,
+		dom.focusOffset
+	);
+	if (!res) return null;
+	return 'voidId' in res
+		? { kind: 'blocks', ids: [res.voidId] }
+		: { kind: 'range', anchor: res.start, focus: res.end };
 };
 
 /** Map `InputEvent.getTargetRanges()[0]` (Safari/Android autocorrect, swipe-delete, dead keys) to canonical points. */
@@ -213,12 +231,14 @@ export const targetRangeToPoints = (
 		return null;
 	}
 	if (!sr) return null;
-	const voidS = voidBlockIdOf(host, sr.startContainer);
-	const voidE = voidBlockIdOf(host, sr.endContainer);
-	if (voidS && voidS === voidE) return null;
-	const start = domToPoint(host, sr.startContainer, sr.startOffset);
-	const end = domToPoint(host, sr.endContainer, sr.endOffset);
-	return start && end ? { start, end } : null;
+	const res = readEndpointPair(
+		host,
+		sr.startContainer,
+		sr.startOffset,
+		sr.endContainer,
+		sr.endOffset
+	);
+	return res && 'start' in res ? res : null;
 };
 
 /** Project a canonical `Selection` into the browser's DOM Selection synchronously. */
@@ -309,19 +329,21 @@ export const scrollCaretIntoView = (host: HTMLElement): void => {
 	if (!rect) return;
 
 	const m = 24;
-	let sc: HTMLElement | null = host;
-	while (sc && sc !== doc.body && sc !== doc.documentElement) {
+	const delta = (top: number, bot: number) =>
+		rect.top < top + m ? rect.top - top - m : rect.bottom > bot - m ? rect.bottom - bot + m : 0;
+	for (
+		let sc: HTMLElement | null = host;
+		sc && sc !== doc.body && sc !== doc.documentElement;
+		sc = sc.parentElement
+	) {
 		const ov = win.getComputedStyle?.(sc)?.overflowY;
 		if ((ov === 'auto' || ov === 'scroll') && sc.scrollHeight > sc.clientHeight) {
 			const sr = sc.getBoundingClientRect();
-			if (rect.top < sr.top + m) sc.scrollTop += rect.top - sr.top - m;
-			else if (rect.bottom > sr.bottom - m) sc.scrollTop += rect.bottom - sr.bottom + m;
+			sc.scrollTop += delta(sr.top, sr.bottom);
 			return;
 		}
-		sc = sc.parentElement;
 	}
 	const vh = win.innerHeight || doc.documentElement.clientHeight;
-	if (!vh) return;
-	if (rect.top < m) win.scrollBy?.(0, rect.top - m);
-	else if (rect.bottom > vh - m) win.scrollBy?.(0, rect.bottom - (vh - m));
+	const d = vh ? delta(0, vh) : 0;
+	if (d) win.scrollBy?.(0, d);
 };

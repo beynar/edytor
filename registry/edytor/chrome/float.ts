@@ -103,8 +103,12 @@ export const float =
 		const root = node.ownerDocument.documentElement;
 		const header = parseFloat(getComputedStyle(root).scrollPaddingTop) || 0;
 		const padding = { top: 8 + header, right: 8, bottom: 8, left: 8 };
-		const update = () =>
-			computePosition(reference, node, {
+		let disposed = false;
+		let lastX = '';
+		let lastY = '';
+		const update = () => {
+			if (disposed) return;
+			void computePosition(reference, node, {
 				strategy: 'fixed',
 				placement,
 				middleware: [
@@ -112,7 +116,22 @@ export const float =
 					flip({ fallbackPlacements: fallback, padding }),
 					shift({ padding, crossAxis: true })
 				]
-			}).then(({ x, y }) => Object.assign(node.style, { left: `${x}px`, top: `${y}px` }));
-		// Every frame: a caret's or a selection's box moves with the typing.
-		return autoUpdate(reference, node, update, { animationFrame: true });
+			}).then(({ x, y }) => {
+				if (disposed) return;
+				const lx = `${Math.round(x)}px`;
+				const ly = `${Math.round(y)}px`;
+				if (lx !== lastX) node.style.left = lastX = lx;
+				if (ly !== lastY) node.style.top = lastY = ly;
+			});
+		};
+		// Real DOM Elements already fire scroll/resize/ResizeObserver in autoUpdate;
+		// only VirtualElements (caret, selection, virtual anchors) need frame polling.
+		const isVirtual = typeof Element === 'undefined' || !(reference instanceof Element);
+		const stop = autoUpdate(reference, node, update, {
+			animationFrame: isVirtual
+		});
+		return () => {
+			disposed = true;
+			stop();
+		};
 	};

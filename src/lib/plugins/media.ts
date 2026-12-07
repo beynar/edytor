@@ -4,6 +4,7 @@ import { blocksSelection } from '../core/selection.js';
 import { pageEnglish, richTextEnglish } from '../labels.js';
 import type { BlockDef, BlockId, BlockRecord, BlockSpec, Editor, Plugin } from '../core/types.js';
 import { startDrag } from '../utils/dom.js';
+import { setAttrs } from './dom.js';
 
 type MediaKind = 'image' | 'video' | 'audio' | 'file';
 type EditorUploaders = Partial<Record<MediaKind, MediaUploadFn>>;
@@ -535,10 +536,12 @@ export const imagePlugin =
 								cleanups.push(() => cancelDrag?.());
 								for (const side of ['left', 'right'] as const) {
 									const handle = doc.createElement('div');
-									handle.setAttribute('data-edytor-image-resize', side);
-									handle.setAttribute('data-edytor-control', '');
-									handle.setAttribute('role', 'separator');
-									handle.setAttribute('aria-label', `Resize image ${side}`);
+									setAttrs(handle, {
+										'data-edytor-image-resize': side,
+										'data-edytor-control': '',
+										role: 'separator',
+										'aria-label': `Resize image ${side}`
+									});
 									handle.contentEditable = 'false';
 									handle.style.touchAction = 'none';
 									const onDown = (e: PointerEvent) => {
@@ -801,14 +804,17 @@ export const embedPlugin =
 					contentSlot.replaceChildren();
 					const resolved = embedSourceOf(raw, providers);
 					if (resolved) {
-						const iframe = doc.createElement('iframe');
-						iframe.className = 'v9-embed-frame';
-						iframe.src = resolved.src;
-						iframe.title = resolved.provider.name;
-						iframe.setAttribute('sandbox', EMBED_SANDBOX);
-						iframe.setAttribute('allow', EMBED_ALLOW);
-						iframe.setAttribute('loading', 'lazy');
-						iframe.setAttribute('referrerpolicy', 'no-referrer');
+						const iframe = Object.assign(doc.createElement('iframe'), {
+							className: 'v9-embed-frame',
+							src: resolved.src,
+							title: resolved.provider.name
+						});
+						setAttrs(iframe, {
+							sandbox: EMBED_SANDBOX,
+							allow: EMBED_ALLOW,
+							loading: 'lazy',
+							referrerpolicy: 'no-referrer'
+						});
 						if (resolved.provider.height) {
 							iframe.style.height = `${resolved.provider.height}px`;
 						} else {

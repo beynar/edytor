@@ -928,6 +928,7 @@
 .edytor-notion .v9-table-resize-layer {
 	position: absolute;
 	inset: 0;
+	overflow: hidden;
 	pointer-events: none;
 	z-index: 4;
 }

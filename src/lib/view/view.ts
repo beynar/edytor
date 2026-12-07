@@ -200,17 +200,16 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (syncDepth > 0 || composing || nativeInsertLive()) return;
 		const dirty = new Set<BlockId>();
 		for (const rec of records) {
-			const node = rec.target;
-			const blockEl = elOf(node)?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
-			const id = blockEl?.getAttribute(BLOCK_ATTR);
-			if (!id) continue;
+			const el = elOf(rec.target);
+			if (!el || el.closest('[data-edytor-control]')) continue;
+			const id = el.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR);
+			const blk = id ? editor.doc.block(id) : undefined;
+			const def = blk ? editor.blocks.get(blk.type) : undefined;
+			if (!id || !blk || def?.role?.container) continue;
 			// For void blocks with captions (e.g. custom Svelte widget islands), ignore mutations
 			// outside the managed `[data-edytor-content]` caption slot.
-			const blk = editor.doc.block(id);
-			const def = blk ? editor.blocks.get(blk.type) : undefined;
-			if (def?.role?.void) {
-				const contentEl = renderer.contentOf(id);
-				if (!def.hasCaption || !contentEl || !contentEl.contains(node)) continue;
+			if (def?.role?.void && (!def.hasCaption || !renderer.contentOf(id)?.contains(rec.target))) {
+				continue;
 			}
 			dirty.add(id);
 		}
@@ -218,11 +217,8 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		const domSelBefore = readDomSelection(host);
 		withSync(() => {
 			for (const id of dirty) {
-				const blk = editor.doc.block(id);
-				const def = blk ? editor.blocks.get(blk.type) : undefined;
-				if (!blk || def?.role?.container || (def?.role?.void && !def?.hasCaption)) continue;
 				const contentEl = renderer.contentOf(id);
-				if (!contentEl || !host.contains(contentEl)) continue;
+				if (!editor.doc.block(id) || !contentEl || !host.contains(contentEl)) continue;
 				const modelText = editor.doc.textOf(id);
 				const domText = readDomText(contentEl);
 				// Adopt plain browser autocorrect/spellcheck edits cleanly into the model (preserving marks/atoms)

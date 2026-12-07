@@ -1,7 +1,8 @@
 import { nextId } from '../core/local.js';
 import { caret } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
-import { startDrag } from '../utils/dom.js';
+import { observeResize, startDrag } from '../utils/dom.js';
+import { setAttrs } from './dom.js';
 
 const insertionPosition = (editor: Editor, tx: Tx): { parent: BlockId | null; index: number } => {
 	const sel = editor.selection;
@@ -153,7 +154,13 @@ export const columnsPlugin = (): Plugin => (editor) => {
 					host.appendChild(handlesLayer);
 
 					let draggingCleanup: (() => void) | null = null;
+					let isNarrow = false;
+					let lastSig = '';
 					const handleCleanups: (() => void)[] = [];
+					const clearHandles = () => {
+						for (const fn of handleCleanups.splice(0)) fn();
+						if (handlesLayer.childElementCount) handlesLayer.replaceChildren();
+					};
 
 					const getWeights = (colIds: readonly BlockId[]): number[] => {
 						const raw = colIds.map((id) => {
@@ -168,51 +175,69 @@ export const columnsPlugin = (): Plugin => (editor) => {
 
 					const updateNarrow = () => {
 						const w = host.clientWidth;
-						const narrow = w > 0 && w < 480;
-						if (narrow) host.setAttribute('data-narrow', 'true');
-						else host.removeAttribute('data-narrow');
-						handlesLayer.hidden = narrow || ed.readonly;
+						// Hysteresis (enter < 480, exit >= 500) prevents scrollbar-width oscillation across the breakpoint.
+						const next = w > 0 && (isNarrow ? w < 500 : w < 480);
+						if (next !== isNarrow) {
+							isNarrow = next;
+							if (next) host.setAttribute('data-narrow', 'true');
+							else host.removeAttribute('data-narrow');
+						}
+						handlesLayer.hidden = isNarrow || ed.readonly;
 					};
 
-					const syncHandles = () => {
+					const syncHandles = (force = false) => {
 						if (draggingCleanup) return;
-						const focused =
-							doc.activeElement instanceof HTMLElement && handlesLayer.contains(doc.activeElement)
-								? doc.activeElement.getAttribute('data-edytor-column-resize')
-								: null;
-						for (const fn of handleCleanups.splice(0)) fn();
-						handlesLayer.replaceChildren();
 						updateNarrow();
-						if (ed.readonly || host.hasAttribute('data-narrow')) return;
+						if (ed.readonly || isNarrow) {
+							clearHandles();
+							lastSig = isNarrow ? 'n' : 'ro';
+							return;
+						}
 
 						const colIds = ed.doc.children(block.id);
-						if (colIds.length < 2) return;
+						if (colIds.length < 2) {
+							clearHandles();
+							lastSig = '';
+							return;
+						}
 						const colEls = [...childrenSlot.children].filter(
 							(c): c is HTMLElement =>
 								c instanceof HTMLElement && c.hasAttribute('data-edytor-column')
 						);
 						if (colEls.length !== colIds.length) return;
 						const hostRect = host.getBoundingClientRect();
+						const mids = colIds.slice(0, -1).map((_, i) => {
+							const lr = colEls[i]!.getBoundingClientRect();
+							const rr = colEls[i + 1]!.getBoundingClientRect();
+							return Math.round(
+								lr.width > 0 && rr.width > 0
+									? (lr.right + rr.left) / 2 - hostRect.left
+									: ((i + 1) / colIds.length) * (hostRect.width || 100)
+							);
+						});
+						const sig = `${colIds.join(',')}|${mids.join(',')}`;
+						if (!force && sig === lastSig) return;
+						lastSig = sig;
+
+						const focused =
+							doc.activeElement instanceof HTMLElement && handlesLayer.contains(doc.activeElement)
+								? doc.activeElement.getAttribute('data-edytor-column-resize')
+								: null;
+						clearHandles();
 
 						for (let i = 0; i < colIds.length - 1; i++) {
 							const leftEl = colEls[i]!;
 							const rightEl = colEls[i + 1]!;
-							const lr = leftEl.getBoundingClientRect();
-							const rr = rightEl.getBoundingClientRect();
-							const midX =
-								lr.width > 0 && rr.width > 0
-									? (lr.right + rr.left) / 2 - hostRect.left
-									: ((i + 1) / colIds.length) * (hostRect.width || 100);
+							const midX = mids[i]!;
 
 							const sep = doc.createElement('div');
-							for (const [k, v] of Object.entries({
+							setAttrs(sep, {
 								'data-edytor-column-resize': String(i),
 								'data-edytor-control': '',
 								role: 'separator',
 								'aria-orientation': 'vertical',
 								'aria-label': `Resize columns ${i + 1} and ${i + 2}`
-							}))
-								sep.setAttribute(k, v);
+							});
 							sep.tabIndex = 0;
 							sep.style.left = `${midX}px`;
 							sep.style.touchAction = 'none';
@@ -299,7 +324,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 										} else {
 											leftEl.style.flex = origLeftFlex;
 											rightEl.style.flex = origRightFlex;
-											syncHandles();
+											syncHandles(true);
 										}
 									}
 								);
@@ -316,29 +341,27 @@ export const columnsPlugin = (): Plugin => (editor) => {
 						}
 					};
 
-					const ro =
-						typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncHandles()) : null;
-					ro?.observe(host);
+					const offResize = observeResize(host, () => syncHandles());
 
 					const offChange = ed.onChange((c) => {
 						if (
 							c.orderChanged.has(block.id) ||
 							(c.dirty.size && ed.doc.children(block.id).some((id) => c.dirty.has(id)))
 						) {
-							syncHandles();
+							syncHandles(true);
 						}
 					});
-					queueMicrotask(syncHandles);
+					queueMicrotask(() => syncHandles(true));
 
 					return {
 						update: () => {
 							if (ed.readonly) draggingCleanup?.();
-							syncHandles();
+							syncHandles(true);
 						},
 						destroy: () => {
 							draggingCleanup?.();
-							for (const fn of handleCleanups.splice(0)) fn();
-							ro?.disconnect();
+							clearHandles();
+							offResize();
 							offChange();
 						}
 					};

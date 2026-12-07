@@ -125,13 +125,19 @@
 			const target = getTarget();
 			if (!target) return;
 			node.style.position = 'fixed';
+			let lastLeft = '';
+			let lastTop = '';
+			let lastGap = false;
 			const update = () => {
 				const r = target.getBoundingClientRect();
 				const col = target.closest('[data-edytor-column]') as HTMLElement | null;
 				const prevCol = col?.previousElementSibling as HTMLElement | null;
 				const overGap = !!col && !!prevCol && prevCol.hasAttribute('data-edytor-column');
-				if (overGap) node.setAttribute('data-over-gap', 'true');
-				else node.removeAttribute('data-over-gap');
+				if (overGap !== lastGap) {
+					lastGap = overGap;
+					if (overGap) node.setAttribute('data-over-gap', 'true');
+					else node.removeAttribute('data-over-gap');
+				}
 
 				const hw = node.offsetWidth || (overGap ? 22 : 58);
 				const hh = node.offsetHeight || 36;
@@ -150,11 +156,13 @@
 					// Flush with the block's left edge: right padding (6px) bridges the 4px gutter with zero dead gap.
 					left = anchorLeft - hw + 2;
 				}
-				node.style.left = `${left}px`;
-				node.style.top = `${top}px`;
+				const lx = `${Math.round(left)}px`;
+				const ly = `${Math.round(top)}px`;
+				if (lx !== lastLeft) node.style.left = lastLeft = lx;
+				if (ly !== lastTop) node.style.top = lastTop = ly;
 			};
 			update();
-			return autoUpdate(target, node, update, { animationFrame: true });
+			return autoUpdate(target, node, update);
 		};
 </script>
 

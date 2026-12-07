@@ -3,7 +3,8 @@ import { nextId } from '../core/local.js';
 import { caret, isCollapsed } from '../core/selection.js';
 import type { BlockId, BlockMenuAction, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
 import { tableEnglish } from '../labels.js';
-import { startDrag } from '../utils/dom.js';
+import { observeResize, startDrag } from '../utils/dom.js';
+import { setAttrs } from './dom.js';
 
 type CellSpec = BlockSpec & { readonly id: BlockId };
 type RowSpec = BlockSpec & { readonly id: BlockId; readonly children: readonly CellSpec[] };
@@ -466,7 +467,12 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 					host.appendChild(scrollWrap);
 
 					let cancelDrag: (() => void) | null = null;
+					let lastSig = '';
 					const handleCleanups: (() => void)[] = [];
+					const clearHandles = () => {
+						for (const fn of handleCleanups.splice(0)) fn();
+						if (resizeLayer.childElementCount) resizeLayer.replaceChildren();
+					};
 
 					const readColWidths = (
 						b: { data?: Record<string, unknown> },
@@ -511,24 +517,30 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 						}
 					};
 
-					const syncHandles = () => {
+					const syncHandles = (force = false) => {
 						if (cancelDrag) return;
-						for (const fn of handleCleanups.splice(0)) fn();
-						resizeLayer.replaceChildren();
 						const cur = ed.doc.block(block.id);
 						if (!cur) return;
 						const rows = ed.doc.children(block.id);
-						if (!rows.length) return;
+						if (!rows.length) {
+							clearHandles();
+							lastSig = '';
+							return;
+						}
 						const colCount = ed.doc.children(rows[0]!).length;
 						if (!colCount) return;
 
-						const explicit = readColWidths(cur, colCount);
-						applyWidthsToDom(
-							explicit ?? (cur.data?.fullWidth === false ? Array(colCount).fill(120) : null)
-						);
+						if (force) {
+							const explicit = readColWidths(cur, colCount);
+							applyWidthsToDom(
+								explicit ?? (cur.data?.fullWidth === false ? Array(colCount).fill(120) : null)
+							);
+						}
 
 						if (ed.readonly) {
+							clearHandles();
 							resizeLayer.hidden = true;
+							lastSig = 'ro';
 							return;
 						}
 						resizeLayer.hidden = false;
@@ -542,20 +554,30 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 						const gridRect = childrenSlot.getBoundingClientRect();
 						if (!cellEls.length || gridRect.height <= 0) return;
 
+						const xs = cellEls.map((c) =>
+							Math.min(
+								Math.round(c.getBoundingClientRect().right - gridRect.left),
+								Math.max(0, Math.round(gridRect.width) - 5)
+							)
+						);
+						const gh = Math.round(gridRect.height);
+						const sig = `${gh}|${xs.join(',')}`;
+						if (!force && sig === lastSig) return;
+						lastSig = sig;
+						clearHandles();
+
 						for (let i = 0; i < cellEls.length; i++) {
-							const cr = cellEls[i]!.getBoundingClientRect();
-							const x = cr.right - gridRect.left;
+							const x = xs[i]!;
 							const band = doc.createElement('div');
-							for (const [k, v] of Object.entries({
+							setAttrs(band, {
 								'data-edytor-table-resize': String(i),
 								'data-edytor-control': '',
 								role: 'separator',
 								'aria-orientation': 'vertical',
 								'aria-label': `Resize column ${i + 1}`
-							}))
-								band.setAttribute(k, v);
+							});
 							band.style.left = `${x}px`;
-							band.style.height = `${gridRect.height}px`;
+							band.style.height = `${gh}px`;
 							band.style.touchAction = 'none';
 
 							const onDown = (e: PointerEvent) => {
@@ -599,7 +621,7 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 											setTableColumnWidths(ed, block.id, latest);
 										} else {
 											applyWidthsToDom(readColWidths(ed.doc.block(block.id) ?? cur, colCount));
-											syncHandles();
+											syncHandles(true);
 										}
 									}
 								);
@@ -611,10 +633,7 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 						}
 					};
 
-					const ro =
-						typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncHandles()) : null;
-					ro?.observe(scrollWrap);
-					ro?.observe(childrenSlot);
+					const offResize = observeResize(childrenSlot, () => syncHandles());
 
 					const offChange = ed.onChange((c) => {
 						if (
@@ -622,20 +641,20 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 							(c.orderChanged.has(block.id) ||
 								ed.doc.children(block.id).some((r) => c.orderChanged.has(r)))
 						) {
-							syncHandles();
+							syncHandles(true);
 						}
 					});
-					queueMicrotask(syncHandles);
+					queueMicrotask(() => syncHandles(true));
 
 					return {
 						update: () => {
 							if (ed.readonly) cancelDrag?.();
-							syncHandles();
+							syncHandles(true);
 						},
 						destroy: () => {
 							cancelDrag?.();
-							for (const fn of handleCleanups.splice(0)) fn();
-							ro?.disconnect();
+							clearHandles();
+							offResize();
 							offChange();
 						}
 					};

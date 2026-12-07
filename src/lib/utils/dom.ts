@@ -85,3 +85,27 @@ export const startDrag = (
 	toggle(true);
 	return cancel;
 };
+
+/** Observe `el` resizes coalesced to at most one callback per animation frame. */
+export const observeResize = (el: Element, fn: () => void): (() => void) => {
+	if (typeof ResizeObserver === 'undefined') return () => {};
+	const win = el.ownerDocument.defaultView;
+	let raf: number | null = null;
+	const ro = new ResizeObserver(() => {
+		if (raf !== null) return;
+		if (win?.requestAnimationFrame) {
+			raf = win.requestAnimationFrame(() => {
+				raf = null;
+				fn();
+			});
+		} else {
+			fn();
+		}
+	});
+	ro.observe(el);
+	return () => {
+		if (raf !== null) win?.cancelAnimationFrame?.(raf);
+		raf = null;
+		ro.disconnect();
+	};
+};

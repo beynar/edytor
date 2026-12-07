@@ -1218,20 +1218,22 @@
 				() => {
 					const th = tableHover;
 					if (!th) return null;
-					const tr = th.tableEl.getBoundingClientRect();
-					const cr = th.cellEl.getBoundingClientRect();
 					return {
-						getBoundingClientRect: () => ({
-							top: tr.top,
-							bottom: tr.top,
-							left: cr.left,
-							right: cr.right,
-							width: cr.width,
-							height: 0,
-							x: cr.left,
-							y: tr.top,
-							toJSON: () => ({})
-						})
+						getBoundingClientRect: () => {
+							const tr = th.tableEl.getBoundingClientRect();
+							const cr = th.cellEl.getBoundingClientRect();
+							return {
+								top: tr.top,
+								bottom: tr.top,
+								left: cr.left,
+								right: cr.right,
+								width: cr.width,
+								height: 0,
+								x: cr.left,
+								y: tr.top,
+								toJSON: () => ({})
+							};
+						}
 					};
 				},
 				{ placement: 'top', gap: -9 }

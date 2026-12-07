@@ -90,22 +90,21 @@ export const startDrag = (
 export const observeResize = (el: Element, fn: () => void): (() => void) => {
 	if (typeof ResizeObserver === 'undefined') return () => {};
 	const win = el.ownerDocument.defaultView;
-	let raf: number | null = null;
+	let raf = 0;
 	const ro = new ResizeObserver(() => {
-		if (raf !== null) return;
-		if (win?.requestAnimationFrame) {
-			raf = win.requestAnimationFrame(() => {
-				raf = null;
-				fn();
-			});
-		} else {
+		if (raf) return;
+		if (!win?.requestAnimationFrame) return fn();
+		raf = -1;
+		const id = win.requestAnimationFrame(() => {
+			raf = 0;
 			fn();
-		}
+		});
+		if (raf < 0) raf = id;
 	});
 	ro.observe(el);
 	return () => {
-		if (raf !== null) win?.cancelAnimationFrame?.(raf);
-		raf = null;
+		if (raf > 0) win?.cancelAnimationFrame?.(raf);
+		raf = 0;
 		ro.disconnect();
 	};
 };

@@ -32,6 +32,8 @@ import { markdownShortcutsPlugin } from '../../lib/plugins/markdownShortcuts.js'
 import { insertUploadedFiles, mediaPlugin } from '../../lib/plugins/media.js';
 import { createSuggestionsController, suggestionsPlugin } from '../../lib/plugins/suggestions.js';
 import { createTocController } from '../../lib/plugins/toc.js';
+import { tablePlugin } from '../../lib/plugins/table.js';
+import { observeResize } from '../../lib/utils/dom.js';
 import { mountRemoteCarets } from '../../lib/view/remoteCarets.js';
 import { createPresence } from '../../lib/crdt/v9/presence.js';
 import {
@@ -738,5 +740,192 @@ describe('Sync token refresh & 4410 reseed (R2-5, R2-6)', () => {
 		await new Promise((r) => setTimeout(r, 20));
 		expect(refused).toContain(4410);
 		expect(reseeded).toBe(1);
+	});
+});
+
+describe('Resize stability regressions (observeResize, columns hysteresis, control MO guard)', () => {
+	test('observeResize coalesces burst ResizeObserver notifications into one RAF and cancels pending RAF on cleanup', () => {
+		const OrigRO = globalThis.ResizeObserver;
+		const origRaf = window.requestAnimationFrame;
+		const origCancel = window.cancelAnimationFrame;
+		let roCb: (() => void) | null = null;
+		let disconnected = 0;
+		const rafQueue = new Map<number, FrameRequestCallback>();
+		let nextRaf = 1;
+
+		class FakeRO {
+			constructor(cb: ResizeObserverCallback) {
+				roCb = () => cb([], this as unknown as ResizeObserver);
+			}
+			observe() {}
+			unobserve() {}
+			disconnect() {
+				disconnected++;
+			}
+		}
+
+		globalThis.ResizeObserver = FakeRO as unknown as typeof ResizeObserver;
+		window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+			const id = nextRaf++;
+			rafQueue.set(id, cb);
+			return id;
+		}) as typeof window.requestAnimationFrame;
+		window.cancelAnimationFrame = ((id: number) => {
+			rafQueue.delete(id);
+		}) as typeof window.cancelAnimationFrame;
+		cleanups.push(() => {
+			globalThis.ResizeObserver = OrigRO;
+			window.requestAnimationFrame = origRaf;
+			window.cancelAnimationFrame = origCancel;
+		});
+
+		const el = document.createElement('div');
+		document.body.appendChild(el);
+		cleanups.push(() => el.remove());
+
+		let calls = 0;
+		const stop = observeResize(el, () => calls++);
+		expect(roCb).toBeTruthy();
+
+		// 5 synchronous ResizeObserver bursts coalesce into a single scheduled RAF
+		for (let i = 0; i < 5; i++) roCb!();
+		expect(calls).toBe(0);
+		expect(rafQueue.size).toBe(1);
+
+		// Flush frame -> fires exactly once
+		const [first] = [...rafQueue.values()];
+		rafQueue.clear();
+		first!(16);
+		expect(calls).toBe(1);
+
+		// Pending RAF is cancelled cleanly on cleanup (never fires after teardown)
+		roCb!();
+		expect(rafQueue.size).toBe(1);
+		stop();
+		expect(disconnected).toBe(1);
+		expect(rafQueue.size).toBe(0);
+	});
+
+	test('columnsPlugin applies narrow hysteresis (480px enter / 500px exit) and view MO ignores [data-edytor-control] mutations', async () => {
+		const OrigRO = globalThis.ResizeObserver;
+		const origRaf = window.requestAnimationFrame;
+		const roCallbacks = new Map<Element, () => void>();
+
+		class FakeRO {
+			private cb: ResizeObserverCallback;
+			constructor(cb: ResizeObserverCallback) {
+				this.cb = cb;
+			}
+			observe(target: Element) {
+				roCallbacks.set(target, () => this.cb([], this as unknown as ResizeObserver));
+			}
+			unobserve(target: Element) {
+				roCallbacks.delete(target);
+			}
+			disconnect() {}
+		}
+
+		globalThis.ResizeObserver = FakeRO as unknown as typeof ResizeObserver;
+		window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+			cb(0);
+			return 1;
+		}) as typeof window.requestAnimationFrame;
+		cleanups.push(() => {
+			globalThis.ResizeObserver = OrigRO;
+			window.requestAnimationFrame = origRaf;
+		});
+
+		const editor = createEditor({
+			backend: createLocalBackend(),
+			plugins: [richTextPlugin(), columnsPlugin(), tablePlugin()],
+			initial: {
+				children: [
+					{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello' }] },
+					{
+						id: 'cols',
+						type: 'columns',
+						children: [
+							{
+								id: 'c1',
+								type: 'column',
+								children: [{ id: 'cp1', type: 'paragraph', runs: [{ text: 'Left' }] }]
+							},
+							{
+								id: 'c2',
+								type: 'column',
+								children: [{ id: 'cp2', type: 'paragraph', runs: [{ text: 'Right' }] }]
+							}
+						]
+					},
+					{
+						id: 'tbl',
+						type: 'table',
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{ id: 'tc1', type: 'tableCell', runs: [{ text: 'A' }] },
+									{ id: 'tc2', type: 'tableCell', runs: [{ text: 'B' }] }
+								]
+							}
+						]
+					}
+				]
+			}
+		});
+
+		const host = document.createElement('div');
+		const outside = document.createElement('p');
+		outside.textContent = 'External selection';
+		document.body.append(host, outside);
+		const view = createView(editor, host);
+		cleanups.push(() => {
+			view.destroy();
+			editor.destroy();
+			host.remove();
+			outside.remove();
+		});
+
+		const colsEl = host.querySelector<HTMLElement>('[data-edytor-block="cols"]')!;
+		let width = 600;
+		Object.defineProperty(colsEl, 'clientWidth', { get: () => width, configurable: true });
+		const fireColsResize = roCallbacks.get(colsEl)!;
+		expect(fireColsResize).toBeTruthy();
+
+		// Wide (>= 480) -> not narrow
+		fireColsResize();
+		expect(colsEl.hasAttribute('data-narrow')).toBe(false);
+
+		// Drop below 480 -> enters narrow
+		width = 475;
+		fireColsResize();
+		expect(colsEl.getAttribute('data-narrow')).toBe('true');
+
+		// Widen to 485 (within 480..499 hysteresis band) -> stays narrow, avoiding scrollbar oscillation
+		width = 485;
+		fireColsResize();
+		expect(colsEl.getAttribute('data-narrow')).toBe('true');
+
+		// Widen to >= 500 -> exits narrow
+		width = 500;
+		fireColsResize();
+		expect(colsEl.hasAttribute('data-narrow')).toBe(false);
+
+		// Mutating `[data-edytor-control]` inside table must NOT wake view MO or steal external selection
+		const domSel = document.getSelection()!;
+		const range = document.createRange();
+		range.setStart(outside.firstChild!, 0);
+		range.setEnd(outside.firstChild!, 8);
+		domSel.removeAllRanges();
+		domSel.addRange(range);
+
+		const resizeLayer = host.querySelector<HTMLElement>('.v9-table-resize-layer')!;
+		const probe = document.createElement('div');
+		resizeLayer.appendChild(probe);
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(outside.contains(domSel.anchorNode)).toBe(true);
+		expect(editor.doc.textOf('p1')).toBe('Hello');
 	});
 });

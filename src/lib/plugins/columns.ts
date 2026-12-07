@@ -163,14 +163,11 @@ export const columnsPlugin = (): Plugin => (editor) => {
 					};
 
 					const getWeights = (colIds: readonly BlockId[]): number[] => {
-						const raw = colIds.map((id) => {
-							const w = ed.doc.block(id)?.data?.width;
-							return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : NaN;
-						});
-						const hasAny = raw.some((v) => !Number.isNaN(v));
-						if (!hasAny) return colIds.map(() => 1 / colIds.length);
 						const fallback = 1 / colIds.length;
-						return raw.map((v) => (Number.isNaN(v) ? fallback : v));
+						return colIds.map((id) => {
+							const w = ed.doc.block(id)?.data?.width;
+							return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : fallback;
+						});
 					};
 
 					const updateNarrow = () => {

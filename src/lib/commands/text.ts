@@ -292,24 +292,31 @@ export const insertAtom = (editor: Editor, atom: AtomSpec): boolean =>
 		return true;
 	});
 
+const walkRangeSpans = (
+	doc: DocView,
+	r: { start: Point; end: Point },
+	visit: (id: BlockId, from: number, len: number) => boolean | void
+) => {
+	for (const id of blocksInRange(doc, r.start, r.end)) {
+		const from = id === r.start.block ? r.start.offset : 0;
+		const to = id === r.end.block ? r.end.offset : doc.lengthOf(id);
+		if (to > from && visit(id, from, to - from) === true) return;
+	}
+};
+
 /** Toggle or set a mark over the current range selection (or stage pending marks when collapsed). */
 export const toggleMark = (editor: Editor, name: string, value: unknown = true): boolean => {
 	const sel = editor.selection;
-	if (sel?.kind !== 'range') return false;
-	const r = orderedRange(editor.doc, sel);
-	if (!r) return false;
+	const r = sel?.kind === 'range' ? orderedRange(editor.doc, sel) : null;
+	if (!r || sel?.kind !== 'range') return false;
 	let sample: Marks = {};
 	if (isCollapsed(sel)) {
 		sample = sel.marks ?? inheritableMarks(editor.doc.marksAt(r.start));
 	} else {
-		for (const id of blocksInRange(editor.doc, r.start, r.end)) {
-			const from = id === r.start.block ? r.start.offset : 0;
-			const to = id === r.end.block ? r.end.offset : editor.doc.lengthOf(id);
-			if (to > from) {
-				sample = editor.doc.marksAt({ block: id, offset: from + 1 });
-				break;
-			}
-		}
+		walkRangeSpans(editor.doc, r, (id, from) => {
+			sample = editor.doc.marksAt({ block: id, offset: from + 1 });
+			return true;
+		});
 	}
 	const clearing = sample[name] === value || (value === true && Boolean(sample[name]));
 	return setMark(editor, name, clearing ? null : value);
@@ -318,9 +325,8 @@ export const toggleMark = (editor: Editor, name: string, value: unknown = true):
 /** Explicitly set a mark value (or pass `null` to clear) across the selection. */
 export const setMark = (editor: Editor, name: string, value: unknown): boolean => {
 	const sel = editor.selection;
-	if (sel?.kind !== 'range') return false;
-	const r = orderedRange(editor.doc, sel);
-	if (!r) return false;
+	const r = sel?.kind === 'range' ? orderedRange(editor.doc, sel) : null;
+	if (!r || sel?.kind !== 'range') return false;
 	if (isCollapsed(sel)) {
 		const cur = { ...(sel.marks ?? inheritableMarks(editor.doc.marksAt(r.start))) };
 		if (value === null || value === undefined || value === false) delete cur[name];
@@ -329,16 +335,21 @@ export const setMark = (editor: Editor, name: string, value: unknown): boolean =
 		return true;
 	}
 	return !!editor.transact((tx) => {
-		for (const id of blocksInRange(tx.doc, r.start, r.end)) {
-			const from = id === r.start.block ? r.start.offset : 0;
-			const to = id === r.end.block ? r.end.offset : tx.doc.lengthOf(id);
-			if (to > from) tx.format(id, from, to - from, { [name]: value });
-		}
+		walkRangeSpans(tx.doc, r, (id, from, len) => {
+			tx.format(id, from, len, { [name]: value });
+		});
 		return true;
 	});
 };
 
 const CONTINUING_LIST_TYPES = new Set(['bullet', 'ordered', 'todo']);
+const RESET_BLOCK_DATA: Record<string, Record<string, undefined>> = {
+	todo: { checked: undefined },
+	heading: { level: undefined },
+	toggle: { open: undefined },
+	callout: { icon: undefined, tone: undefined },
+	code: { language: undefined }
+};
 
 /** Split the block at the current selection (Enter). */
 export const splitBlock = (editor: Editor, nextType?: string): boolean => {
@@ -402,7 +413,7 @@ export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 				if (isSpecialExit) {
 					tx.patch(at.block, {
 						type: editor.defaultBlockType,
-						data: blk.type === 'todo' ? { checked: undefined } : undefined
+						data: RESET_BLOCK_DATA[blk.type]
 					});
 					tx.select(caret(at.block, 0));
 					return true;
@@ -471,13 +482,17 @@ export const stepGrapheme = (str: string, offset: number, dir: -1 | 1): number =
 			: offset + 1;
 };
 
+const WORD_SEG = '[\\p{L}\\p{N}_]+|[^\\s\\p{L}\\p{N}_\\uFFFC]+';
+const WORD_BACK_RE = new RegExp(`(?:${WORD_SEG})$`, 'u');
+const WORD_FWD_RE = new RegExp(`^(?:${WORD_SEG})`, 'u');
+
 export const stepWord = (str: string, offset: number, dir: -1 | 1): number => {
 	if (dir < 0) {
 		if (offset <= 0) return 0;
 		const before = str.slice(0, offset).replace(/\s+$/, '');
 		if (!before) return 0;
 		if (before.endsWith('\uFFFC')) return before.length - 1;
-		const m = before.match(/(?:[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_\uFFFC]+)$/u);
+		const m = before.match(WORD_BACK_RE);
 		return m ? before.length - m[0].length : stepGrapheme(str, offset, -1);
 	}
 	if (offset >= str.length) return str.length;
@@ -486,7 +501,7 @@ export const stepWord = (str: string, offset: number, dir: -1 | 1): number => {
 	const rest = after.slice(ws);
 	if (!rest) return str.length;
 	if (rest.startsWith('\uFFFC')) return offset + ws + 1;
-	const m = rest.match(/^(?:[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_\uFFFC]+)/u);
+	const m = rest.match(WORD_FWD_RE);
 	return m ? offset + ws + m[0].length : stepGrapheme(str, offset, 1);
 };
 
@@ -497,22 +512,25 @@ const deleteExpanded = (editor: Editor): boolean =>
 		return true;
 	});
 
+const deleteInBlock = (editor: Editor, p: Point, unit: 'char' | 'word', dir: -1 | 1): boolean =>
+	!!editor.transact((tx) => {
+		const text = tx.doc.textOf(p.block);
+		const edge =
+			unit === 'word' ? stepWord(text, p.offset, dir) : stepGrapheme(text, p.offset, dir);
+		const from = dir < 0 ? edge : p.offset;
+		const del = dir < 0 ? p.offset - edge : edge - p.offset;
+		tx.splice(p.block, from, del);
+		tx.select(caret(p.block, from));
+		return true;
+	});
+
 /** Delete backward (Backspace): deletes range/blocks, 1 grapheme/atom, or merges into previous block. */
 export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): boolean => {
 	const sel = editor.selection;
 	if (!sel) return false;
 	if (sel.kind === 'blocks' || !isCollapsed(sel)) return deleteExpanded(editor);
 	const p = sel.anchor;
-	if (p.offset > 0) {
-		return !!editor.transact((tx) => {
-			const text = tx.doc.textOf(p.block);
-			const from =
-				unit === 'word' ? stepWord(text, p.offset, -1) : stepGrapheme(text, p.offset, -1);
-			tx.splice(p.block, from, p.offset - from);
-			tx.select(caret(p.block, from));
-			return true;
-		});
-	}
+	if (p.offset > 0) return deleteInBlock(editor, p, unit, -1);
 	// At start of block: guard islands/voids, outdent nested items, reset non-paragraph, or merge safely
 	editor.backend.stopCapturing();
 	return !!editor.transact((tx) => {
@@ -526,7 +544,7 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 		// Island blocks (e.g. tableCell, code): tableCell never merges/converts; empty code resets to paragraph.
 		if (role?.island) {
 			if (blk.type === 'code' && tx.doc.lengthOf(p.block) === 0) {
-				tx.patch(p.block, { type: editor.defaultBlockType, data: { language: undefined } });
+				tx.patch(p.block, { type: editor.defaultBlockType, data: RESET_BLOCK_DATA.code });
 				tx.select(caret(p.block, 0));
 				return true;
 			}
@@ -538,7 +556,8 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 		if (
 			parent &&
 			!isStructuralContainer(editor, tx.doc, parent) &&
-			blk.type !== editor.defaultBlockType &&
+			(blk.type !== editor.defaultBlockType ||
+				tx.doc.block(parent)?.type !== editor.defaultBlockType) &&
 			outdentInTx(editor, tx, p.block)
 		) {
 			tx.select(caret(p.block, 0));
@@ -548,12 +567,7 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 		if (blk.type !== editor.defaultBlockType) {
 			tx.patch(p.block, {
 				type: editor.defaultBlockType,
-				data:
-					blk.type === 'todo'
-						? { checked: undefined }
-						: blk.type === 'heading'
-							? { level: undefined }
-							: undefined
+				data: RESET_BLOCK_DATA[blk.type]
 			});
 			return true;
 		}
@@ -595,15 +609,7 @@ export const deleteForward = (editor: Editor, unit: 'char' | 'word' = 'char'): b
 	if (sel.kind === 'blocks' || !isCollapsed(sel)) return deleteExpanded(editor);
 	const p = sel.anchor;
 	const len = editor.doc.lengthOf(p.block);
-	if (p.offset < len) {
-		return !!editor.transact((tx) => {
-			const text = tx.doc.textOf(p.block);
-			const to = unit === 'word' ? stepWord(text, p.offset, 1) : stepGrapheme(text, p.offset, 1);
-			tx.splice(p.block, p.offset, to - p.offset);
-			tx.select(caret(p.block, p.offset));
-			return true;
-		});
-	}
+	if (p.offset < len) return deleteInBlock(editor, p, unit, 1);
 	return !!editor.transact((tx) => {
 		const blk = tx.doc.block(p.block);
 		if (!blk) return false;

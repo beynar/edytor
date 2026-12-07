@@ -13,7 +13,7 @@ import {
 	rangeSelection
 } from '../core/selection.js';
 import type { BlockId, Editor, Marks, Point } from '../core/types.js';
-import { BLOCK_ATTR } from './domSelection.js';
+import { blockElOf } from './domSelection.js';
 
 const hasExitMark = (a: Marks, b: Marks): boolean =>
 	Object.entries(a).some(([k, v]) => v && b[k] !== v);
@@ -106,12 +106,7 @@ export const stepHorizontal = (
 	const sel = editor.selection;
 	const activeId =
 		sel?.kind === 'range' ? sel.focus.block : sel?.kind === 'blocks' ? sel.ids[0] : ord[0];
-	const targetEl =
-		(activeId
-			? (host.querySelector(
-					`[${BLOCK_ATTR}="${activeId.replace(/"/g, '\\"')}"]`
-				) as HTMLElement | null)
-			: null) ?? host;
+	const targetEl = (activeId ? blockElOf(host, activeId) : null) ?? host;
 	const d: -1 | 1 = isRtl(targetEl) ? (dir === 1 ? -1 : 1) : dir;
 
 	if (!sel) {
@@ -193,8 +188,8 @@ const isOnVisualEdge = (
 	if (!onHardEdge) return false;
 	if (!host) return true;
 	const dom = host.ownerDocument.getSelection();
-	const contentEl = host.querySelector(
-		`[${BLOCK_ATTR}="${blockId.replace(/"/g, '\\"')}"] [data-edytor-content]`
+	const contentEl = blockElOf(host, blockId)?.querySelector(
+		'[data-edytor-content]'
 	) as HTMLElement | null;
 	if (!dom || dom.rangeCount === 0 || !contentEl) return true;
 	const cr = dom.getRangeAt(0).getBoundingClientRect();

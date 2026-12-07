@@ -160,8 +160,15 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			);
 	}
 
+	const view = () => runsView.view();
+	const moveTo = (
+		v: ReturnType<typeof modelView>,
+		ids: readonly BlockId[],
+		parent: BlockId | null,
+		index: number
+	) => moveBlocksTo(doc, v, ids, parent, index, 0, 0, null);
 	const offReport = runsView.onReport((rep: IndexReport, origin: unknown, local: boolean) => {
-		const v = runsView.view();
+		const v = view();
 		const dirty = new Set<BlockId>([...rep.meta.keys(), ...rep.content.keys()]);
 		const addTree = (b: {
 			readonly id: BlockId;
@@ -292,15 +299,11 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 											if (kids.length && pos) {
 												const siblings = v.kids.get(pos.parent) ?? [];
 												const idx = siblings.findIndex((k) => k.id === id);
-												moveBlocksTo(
-													doc,
+												moveTo(
 													modelView(doc),
 													kids,
 													pos.parent,
-													idx >= 0 ? idx + 1 : siblings.length,
-													0,
-													0,
-													null
+													idx >= 0 ? idx + 1 : siblings.length
 												);
 											}
 											blockNodeOf(doc, id)?.setAttr(delKey, true);
@@ -321,7 +324,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										let beforeMoving = 0;
 										for (let i = 0; i < clamped; i++)
 											if (moving.has(siblings[i]!.id)) beforeMoving++;
-										moveBlocksTo(doc, v, ids, op.parent, clamped - beforeMoving, 0, 0, null);
+										moveTo(v, ids, op.parent, clamped - beforeMoving);
 									}
 									break;
 								}
@@ -365,16 +368,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 											slotOf(v2, op.from)?.parent === op.into
 												? intoKids.findIndex((k) => k.id === op.from)
 												: -1;
-										moveBlocksTo(
-											doc,
-											v2,
-											kids,
-											op.into,
-											fromIdx >= 0 ? fromIdx + 1 : intoKids.length,
-											0,
-											0,
-											null
-										);
+										moveTo(v2, kids, op.into, fromIdx >= 0 ? fromIdx + 1 : intoKids.length);
 									}
 									frame.quiet(() => claimInto(modelView(doc).own, op.from, op.into));
 									break;
@@ -417,7 +411,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	};
 
 	const block = (id: BlockId): BlockRecord | undefined => {
-		const v = runsView.view();
+		const v = view();
 		const rec = v.blocks.get(id);
 		if (!rec || !isLiveIn(v, id)) return undefined;
 		const slot = slotOf(v, id);
@@ -455,7 +449,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		indexOf: (id) => runsView.view().order.at.get(id) ?? -1,
 		parentOf: (id) => slotOf(runsView.view(), id)?.parent ?? null,
 		positionOf: (id) => {
-			const v = runsView.view();
+			const v = view();
 			const s = slotOf(v, id);
 			if (!s) return undefined;
 			const index = (v.kids.get(s.parent) ?? []).findIndex((k) => k.id === id);
@@ -510,7 +504,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		resolveAnchor: (a: Anchor): Point | null => {
 			const anchor = a as DocAnchor | null;
 			if (!anchor) return null;
-			const v = runsView.view();
+			const v = view();
 			const { blocks, own } = v;
 			const text = blocks.get(anchor.b)?.content;
 			if (text === undefined) {

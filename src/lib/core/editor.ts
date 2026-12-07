@@ -224,17 +224,12 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		return false;
 	};
 
-	const insideIsland = (id: string): boolean => {
-		for (let cur = backend.parentOf(id); cur !== null; cur = backend.parentOf(cur)) {
-			if (roleOf(backend.block(cur)?.type ?? '')?.island) return true;
-		}
-		return false;
-	};
-
-	const insideLayoutItem = (id: string): boolean => {
-		for (let cur: string | null = id; cur !== null; cur = backend.parentOf(cur)) {
-			const p = backend.parentOf(cur);
-			if (p !== null && roleOf(backend.block(p)?.type ?? '')?.layout) return true;
+	const someAncestor = (
+		start: string | null,
+		pred: (id: string, parent: string | null) => boolean
+	): boolean => {
+		for (let cur = start; cur !== null; cur = backend.parentOf(cur)) {
+			if (pred(cur, backend.parentOf(cur))) return true;
 		}
 		return false;
 	};
@@ -249,7 +244,6 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		if (pRole?.container) {
 			const expected = pDef?.defaultChild;
 			if (expected && expected !== defaultBlockType) return childType === expected;
-			return !isStructuralChild(childType);
 		}
 		return !isStructuralChild(childType);
 	};
@@ -261,32 +255,37 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 			if (seen.has(id)) return false;
 			seen.add(id);
 			const b = backend.block(id);
-			if (!b || insideIsland(id)) return false;
-			// Structural children (tableCell, tableRow, column) cannot leave their owning container.
+			if (
+				!b ||
+				someAncestor(backend.parentOf(id), (c) => !!roleOf(backend.block(c)?.type ?? '')?.island)
+			) {
+				return false;
+			}
 			const curParent = backend.parentOf(id);
 			if (isStructuralChild(b.type)) {
-				const curP = curParent ? backend.block(curParent) : undefined;
-				const curPRole = curP ? roleOf(curP.type) : undefined;
-				// tableCell (child of tableRow) is never independently movable.
+				const curPRole = curParent ? roleOf(backend.block(curParent)?.type ?? '') : undefined;
 				if (curPRole?.container && !curPRole.table && !curPRole.layout) return false;
-				// tableRow / column may only reorder within their own table / columns parent.
 				if (parent !== undefined && parent !== curParent) return false;
 			}
 		}
 		if (parent === undefined || parent === null) {
-			return parent === undefined ? true : ids.every((id) => fitsIn(null, backend.block(id)!.type));
+			return parent === undefined || ids.every((id) => fitsIn(null, backend.block(id)!.type));
 		}
-		if (!backend.block(parent)) return false;
-		// No cycles and never place inside an island (or any descendant of an island).
-		let anc: string | null = parent;
-		while (anc !== null) {
-			if (seen.has(anc)) return false;
-			const ab = backend.block(anc);
-			if (ab && roleOf(ab.type)?.island) return false;
-			anc = backend.parentOf(anc);
+		if (
+			!backend.block(parent) ||
+			someAncestor(parent, (c) => seen.has(c) || !!roleOf(backend.block(c)?.type ?? '')?.island)
+		) {
+			return false;
 		}
-		// Never nest a columns layout inside a column (layout item).
-		if (insideLayoutItem(parent) && ids.some(holdsLayout)) return false;
+		if (
+			someAncestor(
+				parent,
+				(_c, p) => p !== null && !!roleOf(backend.block(p)?.type ?? '')?.layout
+			) &&
+			ids.some(holdsLayout)
+		) {
+			return false;
+		}
 		return ids.every((id) => fitsIn(parent, backend.block(id)!.type));
 	};
 

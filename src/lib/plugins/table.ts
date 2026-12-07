@@ -4,7 +4,7 @@ import { caret, isCollapsed } from '../core/selection.js';
 import type { BlockId, BlockMenuAction, BlockSpec, Editor, Plugin } from '../core/types.js';
 import { tableEnglish } from '../labels.js';
 import { observeResize, startDrag } from '../utils/dom.js';
-import { domEl, flowInsertPos, setAttrs } from './dom.js';
+import { domEl, flowInsertPos } from './dom.js';
 
 type CellSpec = BlockSpec & { readonly id: BlockId };
 type RowSpec = BlockSpec & { readonly id: BlockId; readonly children: readonly CellSpec[] };
@@ -75,6 +75,8 @@ export const insertTable = (editor: Editor, rows = 3, cols = 3): BlockId | undef
 		return tableId;
 	});
 
+const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max));
+
 /** Insert a new row matching the table's column count at `index` (defaults to the end). */
 export const addTableRow = (
 	editor: Editor,
@@ -85,7 +87,7 @@ export const addTableRow = (
 		if (tx.doc.block(tableId)?.type !== 'table') return undefined;
 		const rows = tx.doc.children(tableId);
 		const cols = Math.max(1, rows.length ? tx.doc.children(rows[0]!).length : 1);
-		const at = index === undefined ? rows.length : Math.max(0, Math.min(index, rows.length));
+		const at = index === undefined ? rows.length : clamp(index, rows.length);
 		const rowSpec = makeRowSpec(cols);
 		tx.insert(tableId, at, [rowSpec]);
 		const firstCell = rowSpec.children[0]?.id;
@@ -106,9 +108,8 @@ export const addTableColumn = (
 		const created: BlockId[] = [];
 		for (const rowId of rows) {
 			const cells = tx.doc.children(rowId);
-			const at = index === undefined ? cells.length : Math.max(0, Math.min(index, cells.length));
 			const cell = makeCellSpec();
-			tx.insert(rowId, at, [cell]);
+			tx.insert(rowId, index === undefined ? cells.length : clamp(index, cells.length), [cell]);
 			created.push(cell.id);
 		}
 		return created;
@@ -175,7 +176,7 @@ export const moveTableRow = (
 		if (tx.doc.block(tableId)?.type !== 'table') return false;
 		const rows = tx.doc.children(tableId);
 		if (fromIndex < 0 || fromIndex >= rows.length) return false;
-		const slot = Math.max(0, Math.min(toIndex, rows.length));
+		const slot = clamp(toIndex, rows.length);
 		if (slot === fromIndex || slot === fromIndex + 1) return false;
 		tx.move([rows[fromIndex]!], tableId, slot);
 		return true;
@@ -194,14 +195,14 @@ export const moveTableColumn = (
 		if (!rows.length || fromIndex < 0) return false;
 		const maxCols = Math.max(...rows.map((r) => tx.doc.children(r).length));
 		if (fromIndex >= maxCols) return false;
-		const slot = Math.max(0, Math.min(toIndex, maxCols));
+		const slot = clamp(toIndex, maxCols);
 		if (slot === fromIndex || slot === fromIndex + 1) return false;
 		let moved = false;
 		for (const rowId of rows) {
 			const cells = tx.doc.children(rowId);
 			const cell = cells[fromIndex];
 			if (!cell) continue;
-			const rowSlot = Math.max(0, Math.min(slot, cells.length));
+			const rowSlot = clamp(slot, cells.length);
 			if (rowSlot !== fromIndex && rowSlot !== fromIndex + 1) {
 				tx.move([cell], rowId, rowSlot);
 				moved = true;
@@ -529,8 +530,7 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 
 						for (let i = 0; i < cellEls.length; i++) {
 							const x = xs[i]!;
-							const band = doc.createElement('div');
-							setAttrs(band, {
+							const band = domEl(doc, 'div', {
 								'data-edytor-table-resize': String(i),
 								'data-edytor-control': '',
 								role: 'separator',

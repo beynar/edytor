@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { parseHtmlToBlocks, pasteDataTransfer } from '../../lib/commands/clipboard.js';
+import { deleteBackward, insertText, splitBlock } from '../../lib/commands/text.js';
 import { createEditor } from '../../lib/core/editor.js';
 import { blocksSelection, caret, rangeSelection } from '../../lib/core/selection.js';
 import { createBlockMenuController } from '../../lib/plugins/chrome.js';
@@ -9,6 +11,7 @@ import {
 	insertEquation,
 	insertInlineEquation
 } from '../../lib/plugins/equation.js';
+import { markdownShortcutsPlugin } from '../../lib/plugins/markdownShortcuts.js';
 import { mediaPlugin } from '../../lib/plugins/media.js';
 import { richTextPlugin } from '../../lib/plugins/richText.js';
 import { insertTable, tablePlugin } from '../../lib/plugins/table.js';
@@ -349,6 +352,161 @@ describe('Notion parity — Lot 2: BlockMenu & multi-block actions', () => {
 			menu.destroy();
 			view.destroy();
 			host.remove();
+			editor.destroy();
+		}
+	});
+});
+
+const makeDt = (plain: string, html = ''): DataTransfer =>
+	({
+		files: [] as unknown as FileList,
+		getData: (mime: string) => (mime === 'text/plain' ? plain : mime === 'text/html' ? html : '')
+	}) as DataTransfer;
+
+describe('Notion parity — Lot 3: editing, HTML tables, and markdown', () => {
+	it('clears callout/toggle metadata on reset to paragraph and outdents nested paragraphs first', () => {
+		const editor = createEditor({
+			plugins: [richTextPlugin()],
+			initial: {
+				children: [
+					{
+						id: 'co',
+						type: 'callout',
+						data: { icon: '🚀', tone: 'blue' },
+						runs: [{ text: 'Title' }],
+						children: [{ id: 'kid', type: 'paragraph', runs: [{ text: 'Body' }] }]
+					},
+					{
+						id: 'tg',
+						type: 'toggle',
+						data: { open: true },
+						runs: []
+					}
+				]
+			}
+		});
+		try {
+			// Backspace at offset 0 of paragraph inside callout outdents it instead of merging into callout title
+			editor.setSelection(caret('kid', 0));
+			expect(deleteBackward(editor)).toBe(true);
+			expect(editor.doc.parentOf('kid')).toBeNull();
+			expect(editor.doc.textOf('co')).toBe('Title');
+			expect(editor.doc.textOf('kid')).toBe('Body');
+
+			// Backspace at offset 0 of callout resets to paragraph AND strips icon/tone
+			editor.setSelection(caret('co', 0));
+			expect(deleteBackward(editor)).toBe(true);
+			expect(editor.doc.block('co')?.type).toBe('paragraph');
+			expect(editor.doc.block('co')?.data.icon).toBeUndefined();
+			expect(editor.doc.block('co')?.data.tone).toBeUndefined();
+
+			// Backspace at offset 0 of toggle resets to paragraph AND strips open
+			editor.setSelection(caret('tg', 0));
+			expect(deleteBackward(editor)).toBe(true);
+			expect(editor.doc.block('tg')?.type).toBe('paragraph');
+			expect(editor.doc.block('tg')?.data.open).toBeUndefined();
+
+			// Enter on empty callout strips icon/tone too
+			editor.transact((tx) => {
+				tx.patch('tg', { type: 'callout', data: { icon: '🔥', tone: 'red' } });
+			});
+			editor.setSelection(caret('tg', 0));
+			expect(splitBlock(editor)).toBe(true);
+			expect(editor.doc.block('tg')?.type).toBe('paragraph');
+			expect(editor.doc.block('tg')?.data.icon).toBeUndefined();
+			expect(editor.doc.block('tg')?.data.tone).toBeUndefined();
+		} finally {
+			editor.destroy();
+		}
+	});
+
+	it('parses and pastes HTML <table> into real table blocks with headerRow and inline marks', () => {
+		const html = `<table><thead><tr><th><b>Name</b></th><th><i>Role</i></th></tr></thead><tbody><tr><td>Alice</td><td><p>Dev</p><p><a href="https://edytor.dev">Site</a></p></td></tr><tr><td>Bob</td></tr></tbody></table>`;
+		const specs = parseHtmlToBlocks(html);
+		expect(specs).toHaveLength(1);
+		expect(specs[0]?.type).toBe('table');
+		expect(specs[0]?.data?.headerRow).toBe(true);
+		expect(specs[0]?.children).toHaveLength(3);
+		expect(specs[0]?.children?.[2]?.children).toHaveLength(2); // ragged row padded
+
+		const editor = createEditor({
+			plugins: [richTextPlugin(), tablePlugin()],
+			initial: { children: [{ id: 'p1', type: 'paragraph', runs: [] }] }
+		});
+		try {
+			editor.setSelection(caret('p1', 0));
+			expect(pasteDataTransfer(editor, makeDt('Name\tRole', html))).toBe(true);
+			const top = editor.doc.children(null);
+			expect(top).toHaveLength(1);
+			const tblId = top[0]!;
+			expect(editor.doc.block(tblId)?.type).toBe('table');
+			expect(editor.doc.block(tblId)?.data.headerRow).toBe(true);
+			const rows = editor.doc.children(tblId);
+			expect(rows).toHaveLength(3);
+			const r0Cells = editor.doc.children(rows[0]!);
+			expect(editor.doc.textOf(r0Cells[0]!)).toBe('Name');
+			expect(editor.doc.block(r0Cells[0]!)?.runs[0]).toMatchObject({
+				text: 'Name',
+				marks: { bold: true }
+			});
+			const r1Cells = editor.doc.children(rows[1]!);
+			expect(editor.doc.textOf(r1Cells[1]!)).toBe('Dev\nSite');
+		} finally {
+			editor.destroy();
+		}
+
+		// Graceful fallback when tablePlugin is not installed
+		const plainEd = createEditor({
+			plugins: [richTextPlugin()],
+			initial: { children: [{ id: 'p1', type: 'paragraph', runs: [] }] }
+		});
+		try {
+			plainEd.setSelection(caret('p1', 0));
+			expect(pasteDataTransfer(plainEd, makeDt('Name\tRole', html))).toBe(true);
+			expect(plainEd.doc.textOf('p1')).toContain('Alice');
+		} finally {
+			plainEd.destroy();
+		}
+	});
+
+	it('supports _italic_, __bold__, and >> toggle without breaking snake_case or > quote', () => {
+		const editor = createEditor({
+			plugins: [richTextPlugin(), markdownShortcutsPlugin()],
+			initial: {
+				children: [
+					{ id: 'p1', type: 'paragraph', runs: [] },
+					{ id: 'p2', type: 'paragraph', runs: [] },
+					{ id: 'p3', type: 'paragraph', runs: [] }
+				]
+			}
+		});
+		try {
+			// Live typing: _italic_, __bold__, and snake_case untouched
+			editor.setSelection(caret('p1', 0));
+			for (const ch of 'foo_bar_baz _ital_ __bold__') insertText(editor, ch);
+			const runs = editor.doc.block('p1')!.runs;
+			expect(editor.doc.textOf('p1')).toBe('foo_bar_baz ital bold');
+			expect(runs.find((r) => !('atom' in r) && r.text === 'ital')).toMatchObject({
+				marks: { italic: true }
+			});
+			expect(runs.find((r) => !('atom' in r) && r.text === 'bold')).toMatchObject({
+				marks: { bold: true }
+			});
+
+			// >> creates toggle, > keeps quote
+			editor.setSelection(caret('p2', 0));
+			for (const ch of '>> ') insertText(editor, ch);
+			expect(editor.doc.block('p2')?.type).toBe('toggle');
+
+			editor.setSelection(caret('p3', 0));
+			for (const ch of '> ') insertText(editor, ch);
+			expect(editor.doc.block('p3')?.type).toBe('quote');
+
+			// Markdown paste with _italic_, __bold__, and snake_case
+			editor.setSelection(caret('p1', editor.doc.lengthOf('p1')));
+			expect(pasteDataTransfer(editor, makeDt(' my_var_name _em_ __strong__'))).toBe(true);
+			expect(editor.doc.textOf('p1')).toContain('my_var_name em strong');
+		} finally {
 			editor.destroy();
 		}
 	});

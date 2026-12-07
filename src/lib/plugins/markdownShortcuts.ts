@@ -17,6 +17,7 @@ const SPACE_BLOCK_RULES: readonly BlockRule[] = [
 	{ pattern: /^### $/, type: 'heading', data: () => ({ level: 3 }) },
 	{ pattern: /^## $/, type: 'heading', data: () => ({ level: 2 }) },
 	{ pattern: /^# $/, type: 'heading', data: () => ({ level: 1 }) },
+	{ pattern: /^>> $/, type: 'toggle', data: () => ({ open: true }) },
 	{ pattern: /^> $/, type: 'quote' },
 	{ pattern: /^[-*] $/, type: 'bullet' },
 	{ pattern: /^1\. $/, type: 'ordered' },
@@ -44,9 +45,11 @@ type InlineRule = {
 
 const INLINE_RULES: readonly InlineRule[] = [
 	{ trigger: '*', pattern: /(?<!\*)\*\*([^*]+)\*\*$/, openLen: 2, closeLen: 2, mark: 'bold' },
+	{ trigger: '_', pattern: /(?<![\w_])__([^_\n]+)__$/, openLen: 2, closeLen: 2, mark: 'bold' },
 	{ trigger: '~', pattern: /(?<!~)~~([^~]+)~~$/, openLen: 2, closeLen: 2, mark: 'strike' },
 	{ trigger: '`', pattern: /(?<!`)`([^`]+)`$/, openLen: 1, closeLen: 1, mark: 'code' },
-	{ trigger: '*', pattern: /(?<!\*)\*([^*]+)\*$/, openLen: 1, closeLen: 1, mark: 'italic' }
+	{ trigger: '*', pattern: /(?<!\*)\*([^*]+)\*$/, openLen: 1, closeLen: 1, mark: 'italic' },
+	{ trigger: '_', pattern: /(?<![\w_])_([^_\n]+)_$/, openLen: 1, closeLen: 1, mark: 'italic' }
 ];
 
 const applyShortcut = (tx: Tx, ops: Op[], selection: ReturnType<typeof caret>): true => {
@@ -216,7 +219,7 @@ const tryInlineRule = (tx: Tx): PendingMarkClear | null => {
 
 	const ins = op.ins as string;
 	const lastChar = ins[ins.length - 1]!;
-	if (lastChar !== '*' && lastChar !== '`' && lastChar !== '~') return null;
+	if (!'*`~_'.includes(lastChar)) return null;
 
 	const upToCaret = tx.doc.textOf(op.block).slice(0, op.offset) + ins;
 

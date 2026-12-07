@@ -13,6 +13,16 @@ export const elOf = (target: EventTarget | null): HTMLElement | null =>
 			: target.parentElement
 		: null;
 
+export const isInEditableCaption = (host: HTMLElement, target: EventTarget | null): boolean => {
+	const el = elOf(target);
+	const content =
+		el && host.contains(el) ? (el.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null) : null;
+	return !!content && host.contains(content) && content.getAttribute('contenteditable') === 'true';
+};
+
+export const blockElOf = (host: HTMLElement, id: BlockId): HTMLElement | null =>
+	host.querySelector(`[${BLOCK_ATTR}="${id.replace(/"/g, '\\"')}"]`) as HTMLElement | null;
+
 /** Walk all editable leaves (Text nodes and [data-edytor-atom] elements) inside a block's content element. */
 const walkLeaves = (
 	root: HTMLElement,
@@ -53,6 +63,21 @@ export const readDomText = (contentEl: HTMLElement): string => {
 	return out;
 };
 
+const findLeafOffset = (
+	content: HTMLElement,
+	check: (leaf: Text | HTMLElement, start: number, len: number) => number | undefined
+): number | null => {
+	let found: number | null = null;
+	walkLeaves(content, (leaf, start, len) => {
+		const res = check(leaf, start, len);
+		if (res !== undefined) {
+			found = res;
+			return true;
+		}
+	});
+	return found;
+};
+
 /** Resolve a DOM `(node, offset)` inside `host` to a single canonical `Point = { block, offset }`. */
 export const domToPoint = (host: HTMLElement, node: Node | null, offset: number): Point | null => {
 	if (!node || !host.contains(node)) return null;
@@ -64,20 +89,14 @@ export const domToPoint = (host: HTMLElement, node: Node | null, offset: number)
 	const content = contentEl ?? (blockEl.querySelector(`[${CONTENT_ATTR}]`) as HTMLElement | null);
 	if (!content) return { block: blockId, offset: 0 };
 
-	// Point inside an inline atom element (length 1 '\uFFFC')
 	const atomEl = el?.closest(`[${ATOM_ATTR}]`) as HTMLElement | null;
 	if (atomEl && content.contains(atomEl)) {
-		let found: number | null = null;
-		walkLeaves(content, (leaf, start) => {
-			if (leaf === atomEl) {
-				found = start + (offset > 0 ? 1 : 0);
-				return true;
-			}
-		});
+		const found = findLeafOffset(content, (leaf, start) =>
+			leaf === atomEl ? start + (offset > 0 ? 1 : 0) : undefined
+		);
 		if (found !== null) return { block: blockId, offset: found };
 	}
 
-	// Point inside transient caret anchor (outside a mark at end-of-line/block): map to offset right before anchor
 	const anchorEl = el?.closest(`[${CARET_ANCHOR_ATTR}]`) as HTMLElement | null;
 	if (anchorEl && content.contains(anchorEl)) {
 		let pos = 0;
@@ -91,36 +110,25 @@ export const domToPoint = (host: HTMLElement, node: Node | null, offset: number)
 		return { block: blockId, offset: pos };
 	}
 
-	// Fast-path: point is directly inside a Text node
 	if (node.nodeType === 3) {
-		let found: number | null = null;
-		walkLeaves(content, (leaf, start) => {
-			if (leaf === node) {
-				found = start + Math.min(offset, (leaf as Text).data.length);
-				return true;
-			}
-		});
-		return found !== null ? { block: blockId, offset: found } : { block: blockId, offset: 0 };
+		const found = findLeafOffset(content, (leaf, start) =>
+			leaf === node ? start + Math.min(offset, (leaf as Text).data.length) : undefined
+		);
+		return { block: blockId, offset: found ?? 0 };
 	}
 
-	// Point is on an Element boundary: count characters/atoms strictly before child `offset`
 	const container = node as HTMLElement;
-	const targetChild = offset < container.childNodes.length ? container.childNodes[offset]! : null;
+	const targetChild = container.childNodes[offset] ?? null;
 	let total = 0;
-	let resolved: number | null = null;
-	walkLeaves(content, (leaf, start, len) => {
-		if (targetChild && (leaf === targetChild || targetChild.contains(leaf))) {
-			resolved = start;
-			return true;
-		}
+	const resolved = findLeafOffset(content, (leaf, start, len) => {
 		if (
-			!targetChild &&
-			container !== content &&
-			!(container.compareDocumentPosition(leaf) & Node.DOCUMENT_POSITION_CONTAINED_BY) &&
-			container.compareDocumentPosition(leaf) & Node.DOCUMENT_POSITION_FOLLOWING
+			targetChild
+				? leaf === targetChild || targetChild.contains(leaf)
+				: container !== content &&
+					!(container.compareDocumentPosition(leaf) & Node.DOCUMENT_POSITION_CONTAINED_BY) &&
+					Boolean(container.compareDocumentPosition(leaf) & Node.DOCUMENT_POSITION_FOLLOWING)
 		) {
-			resolved = start;
-			return true;
+			return start;
 		}
 		total = start + len;
 	});
@@ -175,14 +183,9 @@ export const pointToDom = (
 };
 
 const voidBlockIdOf = (host: HTMLElement, node: Node | null): BlockId | null => {
-	if (!node || !host.contains(node)) return null;
-	const el = elOf(node);
-	const content = el?.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null;
-	if (content && host.contains(content) && content.getAttribute('contenteditable') === 'true') {
-		return null;
-	}
-	const b = el?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
-	return b && b.getAttribute('contenteditable') === 'false' ? b.getAttribute(BLOCK_ATTR) : null;
+	if (!node || !host.contains(node) || isInEditableCaption(host, node)) return null;
+	const b = elOf(node)?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null;
+	return b?.getAttribute('contenteditable') === 'false' ? b.getAttribute(BLOCK_ATTR) : null;
 };
 
 /** Read the browser's live DOM Selection inside `host` as a canonical `Selection`. */

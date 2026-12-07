@@ -331,6 +331,13 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			else touchNode(p);
 			orderChanged.add(p);
 		};
+		const reparent = (children: readonly BlockId[], nextParent: BlockId | null) => {
+			for (const c of children) {
+				touchNode(c);
+				nodes.get(c)!.parent = nextParent;
+				dirty.add(c);
+			}
+		};
 
 		for (const op of ops) {
 			switch (op.op) {
@@ -393,28 +400,25 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 						touchKids(p);
 						const kids = [...kidsOf(p)];
 						const idx = kids.indexOf(id);
+						const deleteIds = (list: readonly BlockId[]) => {
+							for (const sid of list) {
+								touchNode(sid);
+								nodes.delete(sid);
+								removed.add(sid);
+							}
+						};
 						if (op.promote && n.children.length) {
 							const promoted = n.children.filter((c) => !set.has(c));
-							for (const c of promoted) {
-								touchNode(c);
-								nodes.get(c)!.parent = p;
-								dirty.add(c);
-							}
+							reparent(promoted, p);
 							if (idx >= 0) kids.splice(idx, 1, ...promoted);
 							setKids(p, kids);
-							touchNode(id);
-							nodes.delete(id);
-							removed.add(id);
+							deleteIds([id]);
 						} else {
 							if (idx >= 0) kids.splice(idx, 1);
 							setKids(p, kids);
 							const sub: BlockId[] = [];
 							collectSubtree(id, sub);
-							for (const sid of sub) {
-								touchNode(sid);
-								nodes.delete(sid);
-								removed.add(sid);
-							}
+							deleteIds(sub);
 						}
 					}
 					break;
@@ -522,11 +526,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					const rest = oldSiblings.filter((c) => c !== from.id);
 					if (from.children.length) {
 						touchKids(into.id);
-						for (const c of from.children) {
-							touchNode(c);
-							nodes.get(c)!.parent = into.id;
-							dirty.add(c);
-						}
+						reparent(from.children, into.id);
 						if (from.parent === into.id && fromIdx >= 0) {
 							rest.splice(fromIdx, 0, ...from.children);
 						} else {
@@ -549,16 +549,21 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			const cur = nodes.get(id);
 			afterNodes.set(id, cur ? cloneNode(cur) : null);
 		}
-		const beforeSnap: Snapshot = {
-			nodes: beforeNodes,
-			...(beforeRoots ? { roots: beforeRoots } : {}),
-			...(beforeData ? { docData: beforeData } : {})
-		};
-		const afterSnap: Snapshot = {
-			nodes: afterNodes,
-			...(beforeRoots ? { roots: [...roots] } : {}),
-			...(beforeData ? { docData: structuredClone(docData) } : {})
-		};
+		const makeSnap = (
+			nMap: Map<BlockId, Node | null>,
+			r?: BlockId[],
+			d?: Record<string, unknown>
+		): Snapshot => ({
+			nodes: nMap,
+			...(r ? { roots: r } : {}),
+			...(d ? { docData: d } : {})
+		});
+		const beforeSnap = makeSnap(beforeNodes, beforeRoots, beforeData);
+		const afterSnap = makeSnap(
+			afterNodes,
+			beforeRoots ? [...roots] : undefined,
+			beforeData ? structuredClone(docData) : undefined
+		);
 
 		if (!UNTRACKED_ORIGIN.test(String(origin))) {
 			const now = Date.now();

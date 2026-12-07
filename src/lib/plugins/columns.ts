@@ -219,11 +219,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 							sep.style.left = `${midX}px`;
 							sep.style.touchAction = 'none';
 
-							const adjustByFraction = (deltaFrac: number) => {
-								if (ed.readonly) return;
-								const curIds = ed.doc.children(block.id);
-								if (curIds.length < 2 || i >= curIds.length - 1) return;
-								const weights = getWeights(curIds);
+							const resizePair = (weights: number[], deltaFrac: number): number[] => {
 								const sum = weights.reduce((a, b) => a + b, 0) || 1;
 								const minW = sum * 0.1;
 								const pair = weights[i]! + weights[i + 1]!;
@@ -234,14 +230,17 @@ export const columnsPlugin = (): Plugin => (editor) => {
 								const next = [...weights];
 								next[i] = nextLeft;
 								next[i + 1] = pair - nextLeft;
-								setColumnWidths(ed, block.id, next);
+								return next;
 							};
 
 							const onKeyDown = (ke: KeyboardEvent) => {
 								const d = ke.key === 'ArrowLeft' ? -0.02 : ke.key === 'ArrowRight' ? 0.02 : 0;
-								if (!d) return;
+								if (!d || ed.readonly) return;
 								ke.preventDefault();
-								adjustByFraction(d);
+								const curIds = ed.doc.children(block.id);
+								if (curIds.length >= 2 && i < curIds.length - 1) {
+									setColumnWidths(ed, block.id, resizePair(getWeights(curIds), d));
+								}
 							};
 
 							const onPointerDown = (e: PointerEvent) => {
@@ -251,9 +250,6 @@ export const columnsPlugin = (): Plugin => (editor) => {
 								const curIds = ed.doc.children(block.id);
 								if (curIds.length < 2 || i >= curIds.length - 1) return;
 								const startWeights = getWeights(curIds);
-								const totalSum = startWeights.reduce((a, b) => a + b, 0) || 1;
-								const minW = totalSum * 0.1;
-								const pairSum = startWeights[i]! + startWeights[i + 1]!;
 								const startX = e.clientX;
 								const totalPx =
 									colEls.reduce((acc, el) => acc + el.getBoundingClientRect().width, 0) ||
@@ -273,19 +269,10 @@ export const columnsPlugin = (): Plugin => (editor) => {
 											draggingCleanup?.();
 											return;
 										}
-										const dx = me.clientX - startX;
-										const deltaWeight = (dx / totalPx) * totalSum;
-										const nextLeft = Math.max(
-											minW,
-											Math.min(pairSum - minW, startWeights[i]! + deltaWeight)
-										);
-										const nextRight = pairSum - nextLeft;
-										latest = [...startWeights];
-										latest[i] = nextLeft;
-										latest[i + 1] = nextRight;
+										latest = resizePair(startWeights, (me.clientX - startX) / totalPx);
 										moved = true;
-										leftEl.style.flex = `${nextLeft} 1 0`;
-										rightEl.style.flex = `${nextRight} 1 0`;
+										leftEl.style.flex = `${latest[i]} 1 0`;
+										rightEl.style.flex = `${latest[i + 1]} 1 0`;
 										const nlr = leftEl.getBoundingClientRect();
 										const nrr = rightEl.getBoundingClientRect();
 										const nhr = host.getBoundingClientRect();

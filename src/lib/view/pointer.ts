@@ -13,6 +13,7 @@ import {
 	CONTENT_ATTR,
 	domToPoint,
 	elOf,
+	isInEditableCaption,
 	isMac,
 	readDomSelection
 } from './domSelection.js';
@@ -20,13 +21,6 @@ import {
 type DocCaret = Document & {
 	caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
 	caretRangeFromPoint?: (x: number, y: number) => Range | null;
-};
-
-const isInEditableCaption = (host: HTMLElement, target: EventTarget | null): boolean => {
-	const el = elOf(target);
-	if (!el || !host.contains(el)) return false;
-	const content = el.closest(`[${CONTENT_ATTR}]`) as HTMLElement | null;
-	return !!content && host.contains(content) && content.getAttribute('contenteditable') === 'true';
 };
 
 const INTERACTIVE_SELECTOR =
@@ -112,6 +106,11 @@ export const attachPointer = (
 
 	const handleSpecial = (e: MouseEvent, allowShift: boolean): boolean => {
 		if (isInteractiveControl(host, e.target)) return false;
+		const finish = (): true => {
+			e.preventDefault();
+			focusHost();
+			return true;
+		};
 		const targetEl = elOf(e.target);
 
 		// Click on an open empty toggle/callout body hint inserts a first child paragraph.
@@ -119,12 +118,10 @@ export const attachPointer = (
 		if (emptyBody && host.contains(emptyBody)) {
 			const parentId = emptyBody.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR);
 			if (parentId && !editor.readonly) {
-				e.preventDefault();
 				const existing = editor.doc.children(parentId);
 				if (existing.length > 0) editor.setSelection(caret(existing[0]!, 0));
 				else insertDefault(parentId, 0);
-				focusHost();
-				return true;
+				return finish();
 			}
 		}
 
@@ -140,39 +137,30 @@ export const attachPointer = (
 
 		const id = blockIdOf(host, e.target);
 		if (id && isVoid(id) && !isInEditableCaption(host, e.target)) {
-			e.preventDefault();
-			focusHost();
 			editor.setSelection(blocksSelection([id]));
-			return true;
+			return finish();
 		}
 		// Clicking an inline atom selects its 1-char range `[offset, offset + 1]`
 		if (id && e.detail < 2) {
 			const atomEl = targetEl?.closest(`[${ATOM_ATTR}]`) as HTMLElement | null;
-			if (atomEl && host.contains(atomEl)) {
-				const pt = domToPoint(host, atomEl, 0);
-				if (pt) {
-					e.preventDefault();
-					const endPt: Point = { block: pt.block, offset: pt.offset + 1 };
-					editor.setSelection(
-						allowShift && e.shiftKey && editor.selection?.kind === 'range'
-							? rangeSelection(editor.selection.anchor, endPt)
-							: rangeSelection(pt, endPt)
-					);
-					focusHost();
-					return true;
-				}
+			const pt = atomEl && host.contains(atomEl) ? domToPoint(host, atomEl, 0) : null;
+			if (pt) {
+				const endPt: Point = { block: pt.block, offset: pt.offset + 1 };
+				editor.setSelection(
+					allowShift && e.shiftKey && editor.selection?.kind === 'range'
+						? rangeSelection(editor.selection.anchor, endPt)
+						: rangeSelection(pt, endPt)
+				);
+				return finish();
 			}
 		}
 		if (e.detail >= 3 && id) {
-			e.preventDefault();
 			editor.setSelection(
 				rangeSelection({ block: id, offset: 0 }, { block: id, offset: editor.doc.lengthOf(id) })
 			);
-			focusHost();
-			return true;
+			return finish();
 		}
 		if (isBelowLastBlock(host, lastBlockEl(), e)) {
-			e.preventDefault();
 			const ord = editor.doc.order();
 			if (!ord.length) {
 				if (!editor.readonly) insertDefault(null, 0, 'materialize');
@@ -188,9 +176,8 @@ export const attachPointer = (
 				} else {
 					const lastId = ord[ord.length - 1]!;
 					if (isVoid(lastId)) {
-						focusHost();
 						editor.setSelection(blocksSelection([lastId]));
-						return true;
+						return finish();
 					}
 					const endPt: Point = { block: lastId, offset: editor.doc.lengthOf(lastId) };
 					editor.setSelection(
@@ -200,16 +187,13 @@ export const attachPointer = (
 					);
 				}
 			}
-			focusHost();
-			return true;
+			return finish();
 		}
 		if (allowShift && e.shiftKey && editor.selection?.kind === 'range') {
 			const pt = caretPointFromEvent(host, e);
 			if (pt) {
-				e.preventDefault();
 				editor.setSelection(rangeSelection(editor.selection.anchor, pt));
-				focusHost();
-				return true;
+				return finish();
 			}
 		}
 		return false;

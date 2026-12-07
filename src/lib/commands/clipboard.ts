@@ -46,9 +46,8 @@ const escapeHtml = (s: string): string => s.replace(/[&<>"]/g, (c) => ESC_HTML[c
 const atomPlainText = (run: AtomRun): string => {
 	const d = run.data ?? {};
 	if (run.type === 'mention') return `@${String(d.label ?? d.id ?? '')}`;
-	if (run.type === 'pageLink') return String(d.title ?? d.label ?? '');
 	if (run.type === 'equation') return typeof d.tex === 'string' ? `$${d.tex}$` : '';
-	return String(d.label ?? d.title ?? '');
+	return String(d.title ?? d.label ?? '');
 };
 
 const wrapBlockHtml = (b: BlockRecord, inner: string): string => {
@@ -147,38 +146,45 @@ const cloneSpecWithFreshIds = (
 	parentType: string | null = null
 ): BlockSpec => {
 	const rawType = typeof spec?.type === 'string' ? spec.type : editor.defaultBlockType;
-	const structuralOnly =
-		rawType !== editor.defaultBlockType &&
-		[...editor.blocks.values()].some((d) => d.role?.container && d.defaultChild === rawType);
+	let structuralOnly = false;
+	if (rawType !== editor.defaultBlockType) {
+		for (const d of editor.blocks.values()) {
+			if (d.role?.container && d.defaultChild === rawType) {
+				structuralOnly = true;
+				break;
+			}
+		}
+	}
 	const allowedHere =
 		editor.blocks.has(rawType) &&
 		(!structuralOnly ||
 			(parentType !== null && editor.blocks.get(parentType)?.defaultChild === rawType));
 	const type = allowedHere ? rawType : editor.defaultBlockType;
 	const runs = Array.isArray(spec?.runs)
-		? spec.runs
-				.filter((r) => r && typeof r === 'object')
-				.map((r): ContentRun => {
-					if ('atom' in r && r.atom) {
-						return {
+		? spec.runs.flatMap((r): ContentRun[] => {
+				if (!r || typeof r !== 'object') return [];
+				if ('atom' in r && r.atom) {
+					return [
+						{
 							atom: true,
 							id: nextId('a'),
 							type: typeof r.type === 'string' ? r.type : '',
 							data: r.data && typeof r.data === 'object' ? structuredClone(r.data) : {}
-						};
-					}
-					const text =
-						typeof (r as { text?: unknown }).text === 'string' ? (r as { text: string }).text : '';
-					const rawMarks = (r as { marks?: Marks }).marks;
-					const marks = rawMarks && typeof rawMarks === 'object' ? inheritableMarks(rawMarks) : {};
-					if (
-						marks.link !== undefined &&
-						(typeof marks.link !== 'string' || !SAFE_HREF_RE.test(marks.link))
-					) {
-						delete marks.link;
-					}
-					return Object.keys(marks).length ? { text, marks } : { text };
-				})
+						}
+					];
+				}
+				const text =
+					typeof (r as { text?: unknown }).text === 'string' ? (r as { text: string }).text : '';
+				const rawMarks = (r as { marks?: Marks }).marks;
+				const marks = rawMarks && typeof rawMarks === 'object' ? inheritableMarks(rawMarks) : {};
+				if (
+					marks.link !== undefined &&
+					(typeof marks.link !== 'string' || !SAFE_HREF_RE.test(marks.link))
+				) {
+					delete marks.link;
+				}
+				return [Object.keys(marks).length ? { text, marks } : { text }];
+			})
 		: undefined;
 	const children = Array.isArray(spec?.children)
 		? spec.children.map((c) => cloneSpecWithFreshIds(editor, c, type))
@@ -200,43 +206,38 @@ export const serializeSelection = (
 ): { plain: string; html: string; fragment?: string } | null => {
 	const sel = editor.selection;
 	if (!sel) return null;
-	if (sel.kind === 'blocks') {
-		const plains: string[] = [];
-		const htmls: string[] = [];
-		const specs: BlockSpec[] = [];
-		for (const id of pruneMoveIds(sel.ids, (x) => editor.doc.parentOf(x))) {
-			const b = editor.doc.block(id);
-			if (!b) continue;
-			const s = serializeBlockSlice(b, 0, editor.doc.lengthOf(id));
-			plains.push(s.plain);
-			htmls.push(wrapBlockHtml(b, s.html));
-			const spec = serializeBlockSubtree(editor, id);
-			if (spec) specs.push(spec);
-		}
-		return {
-			plain: plains.join('\n'),
-			html: htmls.join(''),
-			fragment: specs.length ? JSON.stringify(specs) : undefined
-		};
-	}
-	const r = orderedRange(editor.doc, sel);
-	if (!r) return null;
-	const ids = blocksInRange(editor.doc, r.start, r.end);
+	const isBlocks = sel.kind === 'blocks';
+	const r = isBlocks ? null : orderedRange(editor.doc, sel);
+	if (!isBlocks && !r) return null;
+	const ids = isBlocks
+		? pruneMoveIds(sel.ids, (x) => editor.doc.parentOf(x))
+		: blocksInRange(editor.doc, r!.start, r!.end);
 	const plains: string[] = [];
 	const htmls: string[] = [];
+	const specs: BlockSpec[] = [];
 	for (const id of ids) {
 		const b = editor.doc.block(id);
 		if (!b) continue;
-		const from = id === r.start.block ? r.start.offset : 0;
-		const to = id === r.end.block ? r.end.offset : editor.doc.lengthOf(id);
+		const len = editor.doc.lengthOf(id);
+		const from = r && id === r.start.block ? r.start.offset : 0;
+		const to = r && id === r.end.block ? r.end.offset : len;
 		const s = serializeBlockSlice(b, from, to);
 		plains.push(s.plain);
 		const wrapWhole =
+			isBlocks ||
 			ids.length > 1 ||
-			(from === 0 && to === editor.doc.lengthOf(id) && b.type !== editor.defaultBlockType);
+			(from === 0 && to === len && b.type !== editor.defaultBlockType);
 		htmls.push(wrapWhole ? wrapBlockHtml(b, s.html) : s.html);
+		if (isBlocks) {
+			const spec = serializeBlockSubtree(editor, id);
+			if (spec) specs.push(spec);
+		}
 	}
-	return { plain: plains.join('\n'), html: htmls.join('') };
+	return {
+		plain: plains.join('\n'),
+		html: htmls.join(''),
+		...(specs.length ? { fragment: JSON.stringify(specs) } : {})
+	};
 };
 
 const BLOCK_TAGS = new Set('p div h1 h2 h3 h4 h5 h6 li blockquote pre'.split(' '));
@@ -262,116 +263,139 @@ const extractStyleColor = (style: string, prop: string): string | null => {
 export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): BlockSpec[] => {
 	if (typeof DOMParser === 'undefined') return [];
 	const doc = new DOMParser().parseFromString(html, 'text/html');
-	const out: BlockSpec[] = [];
-	let curRuns: ContentRun[] = [];
-	const flush = (type = defaultType, data?: Record<string, unknown>) => {
-		if (curRuns.length) {
+	const parseContainer = (root: Node): BlockSpec[] => {
+		const out: BlockSpec[] = [];
+		let curRuns: ContentRun[] = [];
+		const flush = (type = defaultType, data?: Record<string, unknown>) => {
+			if (!curRuns.length) return;
 			out.push(
 				data && Object.keys(data).length ? { type, data, runs: curRuns } : { type, runs: curRuns }
 			);
 			curRuns = [];
-		}
-	};
-	const walk = (node: Node, marks: Marks, inPre = false) => {
-		if (node.nodeType === 3) {
-			const text = node.textContent ?? '';
-			if (!text) return;
-			// Ignore formatting whitespace (newlines/indentation) between block elements outside <pre>.
-			if (!inPre && !/\S/.test(text) && /[\r\n]/.test(text)) {
-				const parentTag = node.parentElement?.localName ?? '';
-				if (curRuns.length === 0 || /^(?:body|ul|ol|div|blockquote)$/.test(parentTag)) return;
+		};
+		const walk = (node: Node, marks: Marks, inPre = false) => {
+			if (node.nodeType === 3) {
+				const text = node.textContent ?? '';
+				if (!text) return;
+				if (!inPre && !/\S/.test(text) && /[\r\n]/.test(text)) {
+					const pt = node.parentElement?.localName ?? '';
+					if (!curRuns.length || /^(?:body|ul|ol|div|blockquote)$/.test(pt)) return;
+				}
+				curRuns.push(Object.keys(marks).length ? { text, marks: { ...marks } } : { text });
+				return;
 			}
-			curRuns.push(Object.keys(marks).length ? { text, marks: { ...marks } } : { text });
-			return;
-		}
-		if (node.nodeType !== 1) return;
-		const el = node as Element;
-		const tag = el.localName;
-		if (tag === 'script' || tag === 'style' || tag === 'meta') return;
+			if (node.nodeType !== 1) return;
+			const el = node as Element;
+			const tag = el.localName;
+			if (/^(?:script|style|meta)$/.test(tag)) return;
 
-		// Round-trip inline Edytor atoms (mention, pageLink, equation, etc.)
-		const atomType = el.getAttribute('data-edytor-atom-type');
-		if (atomType) {
-			let data: Record<string, unknown> = {};
-			const rawData = el.getAttribute('data-edytor-atom-data');
-			if (rawData) {
+			const atomType = el.getAttribute('data-edytor-atom-type');
+			if (atomType) {
+				let data: Record<string, unknown> = {};
 				try {
-					const parsed = JSON.parse(rawData);
+					const parsed = JSON.parse(el.getAttribute('data-edytor-atom-data') || '');
 					if (parsed && typeof parsed === 'object') data = parsed as Record<string, unknown>;
 				} catch {
 					// Ignore malformed atom JSON
 				}
+				curRuns.push({ atom: true, id: nextId('a'), type: atomType, data });
+				return;
 			}
-			curRuns.push({ atom: true, id: nextId('a'), type: atomType, data });
-			return;
-		}
 
-		if (tag === 'br') {
-			if (inPre) curRuns.push({ text: '\n' });
-			else flush();
-			return;
-		}
-		if (tag === 'ul' || tag === 'ol') {
-			flush();
-			for (const c of el.childNodes) walk(c, marks, false);
-			flush();
-			return;
-		}
-		if (BLOCK_TAGS.has(tag)) {
-			flush();
-			let nextType = defaultType;
-			let data: Record<string, unknown> | undefined;
-			if (/^h[1-6]$/.test(tag)) {
-				nextType = 'heading';
-				data = { level: Math.min(3, Number(tag[1]) || 1) };
-			} else if (tag === 'blockquote') {
-				nextType = 'quote';
-			} else if (tag === 'pre') {
-				nextType = 'code';
-				const lang = el.getAttribute('data-language');
-				if (lang) data = { language: lang };
-			} else if (tag === 'li') {
-				const listKind = el.getAttribute('data-edytor-list');
-				if (listKind === 'todo') {
-					nextType = 'todo';
-					data = { checked: el.getAttribute('data-checked') === 'true' };
-				} else if (listKind === 'ordered' || el.parentElement?.localName === 'ol') {
-					nextType = 'ordered';
-				} else {
-					nextType = 'bullet';
-				}
+			if (tag === 'br') {
+				if (inPre) curRuns.push({ text: '\n' });
+				else flush();
+				return;
 			}
-			const childInPre = tag === 'pre';
-			for (const c of el.childNodes) walk(c, childInPre ? {} : marks, childInPre);
-			flush(nextType, data);
-			return;
-		}
-		const next: Marks = { ...marks };
-		const mapped = TAG_TO_MARK[tag];
-		if (mapped) next[mapped] = true;
-		else if (tag === 'code' && !inPre) next.code = true;
-		else if (tag === 'mark') {
+			if (tag === 'table') {
+				flush();
+				const rows = [...el.querySelectorAll('tr')]
+					.filter((tr) => tr.closest('table') === el)
+					.map((tr) => [...tr.children].filter((c) => /^t[dh]$/.test(c.localName)))
+					.filter((r) => r.length);
+				if (rows.length) {
+					const cols = Math.max(...rows.map((r) => r.length));
+					const headerRow =
+						!!el.querySelector(':scope > thead tr') || rows[0]!.every((c) => c.localName === 'th');
+					out.push({
+						type: 'table',
+						...(headerRow ? { data: { headerRow: true } } : {}),
+						children: rows.map((cells) => ({
+							type: 'tableRow',
+							children: Array.from({ length: cols }, (_, ci) => {
+								const runs: ContentRun[] = [];
+								if (cells[ci]) {
+									parseContainer(cells[ci]!).forEach((b, i) => {
+										if (i) runs.push({ text: '\n' });
+										if (b.runs) runs.push(...b.runs);
+									});
+								}
+								return runs.length ? { type: 'tableCell', runs } : { type: 'tableCell' };
+							})
+						}))
+					});
+				}
+				return;
+			}
+			if (tag === 'ul' || tag === 'ol') {
+				flush();
+				for (const c of el.childNodes) walk(c, marks, false);
+				flush();
+				return;
+			}
+			if (BLOCK_TAGS.has(tag)) {
+				flush();
+				let nextType = defaultType;
+				let data: Record<string, unknown> | undefined;
+				if (/^h[1-6]$/.test(tag)) {
+					nextType = 'heading';
+					data = { level: Math.min(3, Number(tag[1]) || 1) };
+				} else if (tag === 'blockquote') nextType = 'quote';
+				else if (tag === 'pre') {
+					nextType = 'code';
+					const lang = el.getAttribute('data-language');
+					if (lang) data = { language: lang };
+				} else if (tag === 'li') {
+					const lk = el.getAttribute('data-edytor-list');
+					if (lk === 'todo') {
+						nextType = 'todo';
+						data = { checked: el.getAttribute('data-checked') === 'true' };
+					} else
+						nextType =
+							lk === 'ordered' || el.parentElement?.localName === 'ol' ? 'ordered' : 'bullet';
+				}
+				const childInPre = tag === 'pre';
+				for (const c of el.childNodes) walk(c, childInPre ? {} : marks, childInPre);
+				flush(nextType, data);
+				return;
+			}
+			const next: Marks = { ...marks };
 			const style = el.getAttribute('style') ?? '';
-			next.highlight =
-				extractStyleColor(style, 'background-color') ??
-				extractStyleColor(style, 'background') ??
-				true;
-		} else if (tag === 'a') {
-			const href = el.getAttribute('href');
-			if (href && SAFE_HREF_RE.test(href)) next.link = href;
-		}
-		const style = el.getAttribute('style');
-		if (style && tag !== 'mark') {
-			const fg = extractStyleColor(style, 'color');
-			const bg = extractStyleColor(style, 'background-color');
-			if (fg) next.textColor = fg;
-			if (bg) next.backgroundColor = bg;
-		}
-		for (const c of el.childNodes) walk(c, next, inPre);
+			const mapped = TAG_TO_MARK[tag];
+			if (mapped) next[mapped] = true;
+			else if (tag === 'code' && !inPre) next.code = true;
+			else if (tag === 'mark') {
+				next.highlight =
+					extractStyleColor(style, 'background-color') ??
+					extractStyleColor(style, 'background') ??
+					true;
+			} else if (tag === 'a') {
+				const href = el.getAttribute('href');
+				if (href && SAFE_HREF_RE.test(href)) next.link = href;
+			}
+			if (style && tag !== 'mark') {
+				const fg = extractStyleColor(style, 'color');
+				const bg = extractStyleColor(style, 'background-color');
+				if (fg) next.textColor = fg;
+				if (bg) next.backgroundColor = bg;
+			}
+			for (const c of el.childNodes) walk(c, next, inPre);
+		};
+		for (const c of root.childNodes) walk(c, {}, false);
+		flush();
+		return out;
 	};
-	for (const c of doc.body.childNodes) walk(c, {}, false);
-	flush();
-	return out;
+	return parseContainer(doc.body);
 };
 
 const URL_RE = /^https?:\/\/\S+$/i;
@@ -379,16 +403,16 @@ const URL_RE = /^https?:\/\/\S+$/i;
 const parseInlineMarkdown = (text: string): ContentRun[] => {
 	const runs: ContentRun[] = [];
 	const re =
-		/(\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|~~([^~]+)~~|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
+		/(\*\*([^*]+)\*\*|(?<![\w_])__([^_]+)__(?!\w)|\*([^*]+)\*|(?<![\w_])_([^_]+)_(?!\w)|`([^`]+)`|~~([^~]+)~~|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
 	let last = 0;
 	let m: RegExpExecArray | null;
-	const mdMarks = ['bold', 'italic', 'code', 'strike'] as const;
+	const mdMarks = ['bold', 'bold', 'italic', 'italic', 'code', 'strike'] as const;
 	while ((m = re.exec(text))) {
 		if (m.index > last) runs.push({ text: text.slice(last, m.index) });
-		if (m[6] !== undefined && m[7] !== undefined) {
-			runs.push({ text: m[6], marks: { link: m[7] } });
+		if (m[8] !== undefined && m[9] !== undefined) {
+			runs.push({ text: m[8], marks: { link: m[9] } });
 		} else {
-			for (let i = 0; i < 4; i++) {
+			for (let i = 0; i < mdMarks.length; i++) {
 				if (m[i + 2] !== undefined) {
 					runs.push({ text: m[i + 2]!, marks: { [mdMarks[i]!]: true } });
 					break;
@@ -401,6 +425,20 @@ const parseInlineMarkdown = (text: string): ContentRun[] => {
 	return runs;
 };
 
+const MD_LINE_RULES: readonly [
+	RegExp,
+	(m: RegExpMatchArray) => [string, string, Record<string, unknown>?]
+][] = [
+	[/^(#{1,3})\s+(.*)$/, (m) => ['heading', m[2]!, { level: m[1]!.length }]],
+	[
+		/^[-*]?\s*\[([ xX])\]\s+(.*)$/,
+		(m) => ['todo', m[2]!, { checked: m[1]!.toLowerCase() === 'x' }]
+	],
+	[/^[-*]\s+(.*)$/, (m) => ['bullet', m[1]!]],
+	[/^\d+\.\s+(.*)$/, (m) => ['ordered', m[1]!]],
+	[/^>\s+(.*)$/, (m) => ['quote', m[1]!]]
+];
+
 const parseMarkdownToBlocks = (plain: string, defaultType: string): BlockSpec[] | null => {
 	const lines = plain.replace(/\r\n?/g, '\n').split('\n');
 	const out: BlockSpec[] = [];
@@ -411,11 +449,7 @@ const parseMarkdownToBlocks = (plain: string, defaultType: string): BlockSpec[] 
 		if (fence) {
 			matched = true;
 			const codeLines: string[] = [];
-			i++;
-			while (i < lines.length && !/^```\s*$/.test(lines[i]!)) {
-				codeLines.push(lines[i]!);
-				i++;
-			}
+			while (++i < lines.length && !/^```\s*$/.test(lines[i]!)) codeLines.push(lines[i]!);
 			const codeText = codeLines.join('\n');
 			out.push({
 				type: 'code',
@@ -429,22 +463,87 @@ const parseMarkdownToBlocks = (plain: string, defaultType: string): BlockSpec[] 
 			out.push({ type: 'divider' });
 			continue;
 		}
-		const mdLine = (t: string, body: string, data?: Record<string, unknown>) => {
-			if (t !== defaultType) matched = true;
-			const runs = body ? parseInlineMarkdown(body) : [];
-			if (runs.some((r) => !('atom' in r) && r.marks)) matched = true;
-			out.push({ type: t, ...(data ? { data } : {}), runs });
-		};
-		let m: RegExpMatchArray | null;
-		if ((m = line.match(/^(#{1,3})\s+(.*)$/))) mdLine('heading', m[2]!, { level: m[1]!.length });
-		else if ((m = line.match(/^[-*]?\s*\[([ xX])\]\s+(.*)$/)))
-			mdLine('todo', m[2]!, { checked: m[1]!.toLowerCase() === 'x' });
-		else if ((m = line.match(/^[-*]\s+(.*)$/))) mdLine('bullet', m[1]!);
-		else if ((m = line.match(/^\d+\.\s+(.*)$/))) mdLine('ordered', m[1]!);
-		else if ((m = line.match(/^>\s+(.*)$/))) mdLine('quote', m[1]!);
-		else mdLine(defaultType, line);
+		let type = defaultType;
+		let body = line;
+		let data: Record<string, unknown> | undefined;
+		for (const [re, toSpec] of MD_LINE_RULES) {
+			const m = line.match(re);
+			if (m) {
+				[type, body, data] = toSpec(m);
+				matched = true;
+				break;
+			}
+		}
+		const runs = body ? parseInlineMarkdown(body) : [];
+		if (runs.some((r) => !('atom' in r) && r.marks)) matched = true;
+		out.push({ type, ...(data ? { data } : {}), runs });
 	}
 	return matched ? out : null;
+};
+
+const insertSpecsInTx = (
+	editor: Editor,
+	tx: Tx,
+	rawSpecs: readonly BlockSpec[],
+	preRange = editor.selection?.kind === 'range' ? orderedRange(tx.doc, editor.selection) : null,
+	at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx))
+): boolean => {
+	const pos = tx.doc.positionOf(at.block);
+	const blk = tx.doc.block(at.block);
+	const parent = pos ? pos.parent : null;
+	const parentType = parent ? (tx.doc.block(parent)?.type ?? null) : null;
+	const specs = rawSpecs.map((s) => cloneSpecWithFreshIds(editor, s, parentType));
+	const endId = preRange?.end.block;
+	const mergedEnd =
+		!!endId &&
+		endId !== at.block &&
+		tx.ops.some((o) => o.op === 'merge' && o.from === endId && o.into === at.block);
+	const trailingLen =
+		preRange && (endId === at.block || mergedEnd)
+			? tx.doc.lengthOf(endId!) - preRange.end.offset
+			: 0;
+	const willBeEmpty = preRange
+		? at.offset === 0 && trailingLen === 0
+		: tx.doc.lengthOf(at.block) === 0;
+	const isEmptyDefault =
+		blk?.type === editor.defaultBlockType && willBeEmpty && tx.doc.children(at.block).length === 0;
+	const role = editor.roleOf(blk?.type ?? '');
+	if (
+		!isEmptyDefault &&
+		at.offset > 0 &&
+		trailingLen > 0 &&
+		!role?.void &&
+		!role?.island &&
+		!role?.container
+	) {
+		tx.split(at.block, at.offset);
+	}
+	const idx = pos ? pos.index + (isEmptyDefault ? 0 : 1) : tx.doc.children(null).length;
+	const inserted = tx.insert(parent, idx, specs);
+	if (isEmptyDefault) tx.remove([at.block], false);
+	const lastId = inserted.at(-1);
+	if (lastId) {
+		const lastRole = editor.roleOf(tx.doc.block(lastId)?.type ?? '');
+		tx.select(
+			lastRole?.void || lastRole?.container
+				? { kind: 'blocks', ids: [lastId] }
+				: caret(lastId, tx.doc.lengthOf(lastId))
+		);
+	}
+	return true;
+};
+
+const flattenSpecRuns = (spec: BlockSpec): ContentRun[] => {
+	const out: ContentRun[] = [];
+	const visit = (s: BlockSpec) => {
+		if (s.runs?.length) {
+			if (out.length) out.push({ text: '\n' });
+			out.push(...s.runs);
+		}
+		for (const c of s.children ?? []) visit(c);
+	};
+	visit(spec);
+	return out;
 };
 
 /** Paste plain text, HTML, lossless Edytor fragments, URLs, or files from a DataTransfer. */
@@ -468,58 +567,7 @@ export const pasteDataTransfer = (
 			try {
 				const parsedFrag = JSON.parse(rawFrag);
 				if (Array.isArray(parsedFrag) && parsedFrag.length > 0) {
-					return !!editor.transact((tx) => {
-						const preRange =
-							editor.selection?.kind === 'range' ? orderedRange(tx.doc, editor.selection) : null;
-						const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
-						const pos = tx.doc.positionOf(at.block);
-						const blk = tx.doc.block(at.block);
-						const parent = pos ? pos.parent : null;
-						const parentType = parent ? (tx.doc.block(parent)?.type ?? null) : null;
-						const specs = parsedFrag.map((s) =>
-							cloneSpecWithFreshIds(editor, s as BlockSpec, parentType)
-						);
-						const endId = preRange?.end.block;
-						const mergedEnd =
-							!!endId &&
-							endId !== at.block &&
-							tx.ops.some((o) => o.op === 'merge' && o.from === endId && o.into === at.block);
-						const trailingLen =
-							preRange && (endId === at.block || mergedEnd)
-								? tx.doc.lengthOf(endId!) - preRange.end.offset
-								: 0;
-						const willBeEmpty = preRange
-							? at.offset === 0 && trailingLen === 0
-							: tx.doc.lengthOf(at.block) === 0;
-						const isEmptyDefault =
-							blk?.type === editor.defaultBlockType &&
-							willBeEmpty &&
-							tx.doc.children(at.block).length === 0;
-						const role = editor.roleOf(blk?.type ?? '');
-						if (
-							!isEmptyDefault &&
-							at.offset > 0 &&
-							trailingLen > 0 &&
-							!role?.void &&
-							!role?.island &&
-							!role?.container
-						) {
-							tx.split(at.block, at.offset);
-						}
-						const idx = pos ? pos.index + (isEmptyDefault ? 0 : 1) : tx.doc.children(null).length;
-						const inserted = tx.insert(parent, idx, specs);
-						if (isEmptyDefault) tx.remove([at.block], false);
-						const lastId = inserted.at(-1);
-						if (lastId) {
-							const lastRole = editor.roleOf(tx.doc.block(lastId)?.type ?? '');
-							tx.select(
-								lastRole?.void || lastRole?.container
-									? { kind: 'blocks', ids: [lastId] }
-									: caret(lastId, tx.doc.lengthOf(lastId))
-							);
-						}
-						return true;
-					});
+					return !!editor.transact((tx) => insertSpecsInTx(editor, tx, parsedFrag as BlockSpec[]));
 				}
 			} catch {
 				// Fall through to HTML/plain paste
@@ -588,7 +636,9 @@ export const pasteDataTransfer = (
 						.map((text) => ({ type: defType, runs: text ? [{ text }] : [] }))
 				: [];
 	const lines: BlockSpec[] = rawLines.map((spec) =>
-		editor.blocks.has(spec.type) ? spec : { ...spec, type: defType, data: undefined }
+		editor.blocks.has(spec.type)
+			? spec
+			: { type: defType, runs: spec.children?.length ? flattenSpecRuns(spec) : spec.runs }
 	);
 	if (!lines.length) return false;
 	const spliceRuns = (
@@ -612,6 +662,8 @@ export const pasteDataTransfer = (
 		return off;
 	};
 	return !!editor.transact((tx) => {
+		const preRange =
+			editor.selection?.kind === 'range' ? orderedRange(tx.doc, editor.selection) : null;
 		const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
 		const blk = tx.doc.block(at.block);
 		const role = blk ? editor.roleOf(blk.type) : undefined;
@@ -623,10 +675,14 @@ export const pasteDataTransfer = (
 			let off = at.offset;
 			for (let i = 0; i < lines.length; i++) {
 				if (i > 0) tx.splice(at.block, off++, 0, '\n');
-				off = spliceRuns(tx, at.block, off, lines[i]!.runs, isCode);
+				const runs = lines[i]!.children?.length ? flattenSpecRuns(lines[i]!) : lines[i]!.runs;
+				off = spliceRuns(tx, at.block, off, runs, isCode);
 			}
 			tx.select(caret(at.block, off));
 			return true;
+		}
+		if (lines.some((l) => l.children?.length)) {
+			return insertSpecsInTx(editor, tx, lines, preRange, at);
 		}
 
 		const first = lines[0]!;

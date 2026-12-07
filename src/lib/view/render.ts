@@ -77,6 +77,15 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		slot.cleanups.length = 0;
 	};
 
+	const mk = <K extends keyof HTMLElementTagNameMap>(
+		tag: K,
+		attrs?: Record<string, string | null | undefined>
+	) => {
+		const node = doc.createElement(tag);
+		applyAttrs(node, attrs);
+		return node;
+	};
+
 	const buildMarkElement = (
 		name: string,
 		value: unknown,
@@ -87,20 +96,17 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const def: MarkDef | undefined =
 			editor.marks.get(name) ?? (colon > 0 ? editor.marks.get(name.slice(0, colon)) : undefined);
 		if (def?.mount) {
-			const wrapper = doc.createElement('span');
-			wrapper.setAttribute('data-edytor-mark', name);
-			wrapper.style.display = 'contents';
-			const slot = doc.createElement('span');
-			slot.setAttribute('data-edytor-mark-slot', '');
-			slot.style.display = 'contents';
+			const wrapper = mk('span', { 'data-edytor-mark': name, style: 'display:contents' });
+			const slot = mk('span', { 'data-edytor-mark-slot': '', style: 'display:contents' });
 			slot.appendChild(inner);
 			const off = def.mount(wrapper, { value, slot });
 			if (typeof off === 'function') cleanups.push(off);
 			return { el: wrapper, innerHost: slot, isIsland: true };
 		}
-		const el = doc.createElement(def?.tag ?? 'span');
-		el.setAttribute('data-edytor-mark', name);
-		if (def?.class) el.className = def.class;
+		const el = mk((def?.tag ?? 'span') as keyof HTMLElementTagNameMap, {
+			'data-edytor-mark': name,
+			class: def?.class
+		});
 		if (def?.attrs) applyAttrs(el, def.attrs(value));
 		el.appendChild(inner);
 		return { el, innerHost: el, isIsland: false };
@@ -111,11 +117,12 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		const cleanups: (() => void)[] = [];
 		if ('atom' in run) {
 			const def = editor.atoms.get(run.type);
-			const el = doc.createElement(def?.tag ?? 'span');
-			el.setAttribute(ATOM_ATTR, run.id);
-			el.setAttribute('data-edytor-atom-type', run.type);
+			const el = mk((def?.tag ?? 'span') as keyof HTMLElementTagNameMap, {
+				[ATOM_ATTR]: run.id,
+				'data-edytor-atom-type': run.type,
+				class: def?.class
+			});
 			el.contentEditable = 'false';
-			if (def?.class) el.className = def.class;
 			if (def?.mount) {
 				const res = def.mount(el, { atom: run, blockId, editor });
 				if (typeof res === 'function') cleanups.push(res);
@@ -196,11 +203,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			}
 			if (!aligned) {
 				const nodes: Node[] = bv.runSlots.map((s) => s.el);
-				if (needsTrailingBr) {
-					const br = doc.createElement('br');
-					br.setAttribute('data-edytor-trailing-br', 'true');
-					nodes.push(br);
-				}
+				if (needsTrailingBr) nodes.push(mk('br', { 'data-edytor-trailing-br': 'true' }));
 				contentEl.replaceChildren(...nodes);
 			}
 		};
@@ -244,29 +247,27 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		syncTrailingBr();
 	};
 
-	const makeChildrenEl = () => {
-		const d = doc.createElement('div');
-		d.setAttribute('data-edytor-children', '');
-		return d;
-	};
+	const makeChildrenEl = () => mk('div', { 'data-edytor-children': '' });
 
 	const buildBlockView = (block: BlockRecord): BlockView => {
 		const def: BlockDef | undefined = editor.blocks.get(block.type);
 		const tag = resolveTag(def, block);
-		const el = doc.createElement('div');
-		el.id = `block-${block.id}`;
-		el.setAttribute(BLOCK_ATTR, block.id);
-		el.setAttribute('data-edytor-type', block.type);
+		const el = mk('div', {
+			id: `block-${block.id}`,
+			[BLOCK_ATTR]: block.id,
+			'data-edytor-type': block.type
+		});
 		if (def?.blockAttrs) applyAttrs(el, def.blockAttrs(block));
 
-		const contentEl = doc.createElement(tag);
-		contentEl.setAttribute(CONTENT_ATTR, '');
+		const contentEl = mk(tag as keyof HTMLElementTagNameMap, {
+			[CONTENT_ATTR]: '',
+			class: def?.class
+		});
 		if (def?.role?.void && def.hasCaption) {
 			el.contentEditable = 'false';
 			contentEl.contentEditable = editor.readonly ? 'false' : 'true';
 		}
 		if (shouldRenderContent(def)) contentEl.style.whiteSpace = 'pre-wrap';
-		if (def?.class) contentEl.className = def.class;
 		if (def?.attrs) applyAttrs(contentEl, def.attrs(block));
 
 		const lazyChildren = !def?.mount && !def?.role?.container && !def?.role?.void;
@@ -347,9 +348,10 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		if (parent === null && kids.length === 0) {
 			for (const id of [...views.keys()]) destroyBlockView(id);
 			if (!placeholderEl) {
-				placeholderEl = doc.createElement('p');
-				placeholderEl.setAttribute('data-edytor-empty', '');
-				if (editor.placeholder) placeholderEl.setAttribute('data-placeholder', editor.placeholder);
+				placeholderEl = mk('p', {
+					'data-edytor-empty': '',
+					'data-placeholder': editor.placeholder || null
+				});
 				placeholderEl.appendChild(doc.createElement('br'));
 			}
 			host.replaceChildren(placeholderEl);
@@ -533,8 +535,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		},
 		place(parent: Node, before: Node | null): Text {
 			caretAnchorEl?.remove();
-			const span = doc.createElement('span');
-			span.setAttribute(CARET_ANCHOR_ATTR, 'true');
+			const span = mk('span', { [CARET_ANCHOR_ATTR]: 'true' });
 			const zws = doc.createTextNode('\u200B');
 			span.appendChild(zws);
 			parent.insertBefore(span, before);

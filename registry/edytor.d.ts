@@ -18,4 +18,7 @@ declare module 'edytor/collab' {
 declare module 'edytor/export' {
 	export * from '$lib/export/index.js';
 }
+declare module 'edytor/migrate' {
+	export * from '$lib/crdt/v9/migrate.js';
+}
 declare module 'edytor/themes/notion.css';

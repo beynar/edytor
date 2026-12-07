@@ -15,7 +15,7 @@ import type {
 } from './types.js';
 
 export const UNTRACKED_ORIGIN =
-	/^(?:seed|history|remote|materialize|media-upload|find-reveal|comments)$/;
+	/^(?:seed|history|remote|materialize|media-upload|find-reveal|comments|v8-migrate)$/;
 
 export const pruneMoveIds = (
 	ids: readonly BlockId[],

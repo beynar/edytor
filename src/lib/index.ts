@@ -8,6 +8,7 @@
  * - `edytor/collab`      — v9 CRDT backend + WebSocket/IndexedDB sync + presence + remote carets
  * - `edytor/crdt`        — vendored Yjs v14 engine
  * - `edytor/crdt/edytor` — headless CRDT document API (Node, Cloudflare Workers)
+ * - `edytor/migrate`     — idempotent v8 → v9 JSON / backend / YDoc migration (Worker-safe)
  * - `edytor/export`      — HTML / Markdown / MDX export (0 KB Svelte)
  * - `edytor/protocol`    — wire & coordinator protocol vocabulary
  * - `edytor/cloudflare`  — Cloudflare Durable Object room

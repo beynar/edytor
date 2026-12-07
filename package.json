@@ -90,6 +90,10 @@
 			"types": "./dist/export/index.d.ts",
 			"default": "./dist/export/index.js"
 		},
+		"./migrate": {
+			"types": "./dist/crdt/v9/migrate.d.ts",
+			"default": "./dist/crdt/v9/migrate.js"
+		},
 		"./protocol": {
 			"types": "./dist/crdt/protocol.d.ts",
 			"default": "./dist/crdt/protocol.js"

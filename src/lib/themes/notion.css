@@ -992,9 +992,17 @@
 	[data-edytor-table][data-edytor-table-header-row='true']
 	[data-edytor-table-grid]
 	> [data-edytor-table-row]:first-child
-	[data-edytor-table-cell] {
+	[data-edytor-table-cell],
+.edytor-notion
+	[data-edytor-table][data-edytor-table-header-column='true']
+	[data-edytor-table-grid]
+	> [data-edytor-table-row]
+	[data-edytor-table-cell]:first-child {
 	background: var(--edytor-table-header-background, rgb(247, 246, 243));
 	font-weight: 600;
+}
+.edytor-notion [data-edytor-table][data-edytor-table-full-width='false'] [data-edytor-table-grid] {
+	width: auto;
 }
 
 /* ── Marks ──────────────────────────────────────────────────────────── */

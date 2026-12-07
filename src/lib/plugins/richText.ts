@@ -129,18 +129,17 @@ const PARAGRAPH_DEF: BlockDef = {
 	attrs: colorAttrs
 };
 
+const todoAttrs = (b: BlockRecord) => ({
+	'data-checked': b.data?.checked ? 'true' : 'false',
+	...colorAttrs(b)
+});
+
 const TODO_DEF: BlockDef = {
 	tag: 'div',
 	class: 'v9-todo-text',
 	placeholder: PH.todo,
-	blockAttrs: (b) => ({
-		'data-checked': b.data?.checked ? 'true' : 'false',
-		...colorAttrs(b)
-	}),
-	attrs: (b) => ({
-		'data-checked': b.data?.checked ? 'true' : 'false',
-		...colorAttrs(b)
-	}),
+	blockAttrs: todoAttrs,
+	attrs: todoAttrs,
 	mount: (host, { block, editor, contentSlot, childrenSlot }) => {
 		const doc = host.ownerDocument;
 		const cb = doc.createElement('input');
@@ -176,18 +175,17 @@ const TODO_DEF: BlockDef = {
 	}
 };
 
+const toggleAttrs = (b: BlockRecord) => ({
+	'data-open': b.data?.open ? 'true' : 'false',
+	...colorAttrs(b)
+});
+
 const TOGGLE_DEF: BlockDef = {
 	tag: 'div',
 	class: 'v9-toggle-summary',
 	placeholder: PH.toggle,
-	blockAttrs: (b) => ({
-		'data-open': b.data?.open ? 'true' : 'false',
-		...colorAttrs(b)
-	}),
-	attrs: (b) => ({
-		'data-open': b.data?.open ? 'true' : 'false',
-		...colorAttrs(b)
-	}),
+	blockAttrs: toggleAttrs,
+	attrs: toggleAttrs,
 	mount: (host, { block, editor, contentSlot, childrenSlot }) => {
 		const doc = host.ownerDocument;
 		const btn = doc.createElement('button');
@@ -200,7 +198,7 @@ const TOGGLE_DEF: BlockDef = {
 		const emptyBody = doc.createElement('div');
 		emptyBody.setAttribute('data-edytor-empty-body', '');
 		emptyBody.contentEditable = 'false';
-		emptyBody.textContent = 'Empty toggle. Click or drop blocks inside.';
+		emptyBody.textContent = richTextEnglish.emptyBody.toggle;
 
 		const sync = (b: BlockRecord) => {
 			const open = Boolean(b.data?.open);
@@ -236,20 +234,18 @@ const TOGGLE_DEF: BlockDef = {
 	}
 };
 
+const calloutAttrs = (b: BlockRecord) => ({
+	'data-icon': typeof b.data?.icon === 'string' ? b.data.icon : DEFAULT_CALLOUT_ICON,
+	'data-tone': typeof b.data?.tone === 'string' && b.data.tone ? b.data.tone : null,
+	...colorAttrs(b)
+});
+
 const CALLOUT_DEF: BlockDef = {
 	tag: 'div',
 	class: 'v9-callout-content',
 	placeholder: PH.callout,
-	blockAttrs: (b) => ({
-		'data-icon': typeof b.data?.icon === 'string' ? b.data.icon : DEFAULT_CALLOUT_ICON,
-		'data-tone': typeof b.data?.tone === 'string' && b.data.tone ? b.data.tone : null,
-		...colorAttrs(b)
-	}),
-	attrs: (b) => ({
-		'data-icon': typeof b.data?.icon === 'string' ? b.data.icon : DEFAULT_CALLOUT_ICON,
-		'data-tone': typeof b.data?.tone === 'string' && b.data.tone ? b.data.tone : null,
-		...colorAttrs(b)
-	}),
+	blockAttrs: calloutAttrs,
+	attrs: calloutAttrs,
 	mount: (host, { block, editor, contentSlot, childrenSlot }) => {
 		const doc = host.ownerDocument;
 		const iconEl = doc.createElement('button');
@@ -299,27 +295,72 @@ const isConvertibleTextBlock = (editor: Editor, id: BlockId): boolean => {
 	return !role?.void && !role?.container && b.type !== 'tableCell';
 };
 
-const setSelectionHeading = (editor: Editor, level: HeadingLevel): boolean => {
+const patchSelectionBlocks = (
+	editor: Editor,
+	change: { type: string; data: Record<string, unknown> }
+): boolean => {
 	const ids = selectedBlockIds(editor).filter((id) => isConvertibleTextBlock(editor, id));
 	if (!ids.length) return false;
 	return !!editor.transact((tx) => {
-		for (const id of ids) {
-			tx.patch(id, { type: 'heading', data: { level } });
-		}
+		for (const id of ids) tx.patch(id, change);
 		return true;
 	});
 };
 
-const setSelectionParagraph = (editor: Editor): boolean => {
-	const ids = selectedBlockIds(editor).filter((id) => isConvertibleTextBlock(editor, id));
-	if (!ids.length) return false;
-	return !!editor.transact((tx) => {
-		for (const id of ids) {
-			tx.patch(id, { type: 'paragraph', data: { level: undefined } });
+const indentSelection = (ed: Editor, indent: boolean): boolean => {
+	const rawIds = selectedBlockIds(ed);
+	if (!rawIds.length) return false;
+	const idSet = new Set(rawIds);
+	const ids = rawIds.filter((id) => {
+		for (let cur = ed.doc.parentOf(id); cur !== null; cur = ed.doc.parentOf(cur)) {
+			if (idSet.has(cur)) return false;
 		}
 		return true;
 	});
+	if (
+		!ids.length ||
+		ids.some((id) => {
+			const r = ed.roleOf(ed.doc.block(id)?.type ?? '');
+			return r?.island || r?.void || r?.container;
+		})
+	)
+		return false;
+	let moved = false;
+	if (indent) {
+		for (const id of ids) {
+			const pos = ed.doc.positionOf(id);
+			if (!pos || pos.index <= 0) continue;
+			const prev = ed.doc.children(pos.parent)[pos.index - 1];
+			const prevBlk = prev ? ed.doc.block(prev) : undefined;
+			const prevRole = prevBlk ? ed.roleOf(prevBlk.type) : undefined;
+			if (!prevBlk || prevRole?.void || prevRole?.container || prevRole?.island) continue;
+			if (prevBlk.type === 'toggle' && !prevBlk.data.open) continue;
+			if (nestBlock(ed, id)) moved = true;
+		}
+	} else {
+		for (let i = ids.length - 1; i >= 0; i--) {
+			const id = ids[i]!;
+			const parent = ed.doc.parentOf(id);
+			if (!parent || ed.roleOf(ed.doc.block(parent)?.type ?? '')?.container) continue;
+			if (unnestBlock(ed, id)) moved = true;
+		}
+	}
+	return (
+		moved ||
+		ids.some((id) => {
+			const t = ed.doc.block(id)?.type;
+			return t === 'bullet' || t === 'ordered' || t === 'todo';
+		})
+	);
 };
+
+const colorMark = (tag: string, prop: string) => ({
+	tag,
+	attrs: (v: unknown) => {
+		const c = safeCssColor(v);
+		return { style: c ? `${prop}:${c}` : null };
+	}
+});
 
 /** Full v9 rich-text plugin: blocks, marks (with URL & CSS sanitization), colors, and keymap. */
 export const richTextPlugin = (): Plugin => (editor) => {
@@ -391,27 +432,9 @@ export const richTextPlugin = (): Plugin => (editor) => {
 					};
 				}
 			},
-			highlight: {
-				tag: 'mark',
-				attrs: (v) => {
-					const c = safeCssColor(v);
-					return { style: c ? `background:${c}` : null };
-				}
-			},
-			textColor: {
-				tag: 'span',
-				attrs: (v) => {
-					const c = safeCssColor(v);
-					return { style: c ? `color:${c}` : null };
-				}
-			},
-			backgroundColor: {
-				tag: 'span',
-				attrs: (v) => {
-					const c = safeCssColor(v);
-					return { style: c ? `background-color:${c}` : null };
-				}
-			}
+			highlight: colorMark('mark', 'background'),
+			textColor: colorMark('span', 'color'),
+			backgroundColor: colorMark('span', 'background-color')
 		},
 		keymap: {
 			'mod+b': (ed) => toggleMark(ed, 'bold'),
@@ -426,101 +449,13 @@ export const richTextPlugin = (): Plugin => (editor) => {
 				host.dispatchEvent(new CustomEvent('edytor:open-link', { bubbles: true }));
 				return true;
 			},
-			'mod+alt+1': (ed) => setSelectionHeading(ed, 1),
-			'mod+alt+2': (ed) => setSelectionHeading(ed, 2),
-			'mod+alt+3': (ed) => setSelectionHeading(ed, 3),
-			'mod+alt+0': (ed) => setSelectionParagraph(ed),
-			tab: (ed) => {
-				const sel = ed.selection;
-				if (!sel) return false;
-				const rawIds =
-					sel.kind === 'blocks'
-						? sel.ids
-						: (() => {
-								const r = orderedRange(ed.doc, sel);
-								return r ? blocksInRange(ed.doc, r.start, r.end) : [];
-							})();
-				const idSet = new Set(rawIds);
-				const ids = rawIds.filter((id) => {
-					let cur = ed.doc.parentOf(id);
-					while (cur !== null) {
-						if (idSet.has(cur)) return false;
-						cur = ed.doc.parentOf(cur);
-					}
-					return true;
-				});
-				if (!ids.length) return false;
-				if (
-					ids.some((id) => {
-						const role = ed.roleOf(ed.doc.block(id)?.type ?? '');
-						return role?.island || role?.void || role?.container;
-					})
-				) {
-					return false;
-				}
-				let moved = false;
-				for (const id of ids) {
-					const pos = ed.doc.positionOf(id);
-					if (!pos || pos.index <= 0) continue;
-					const prev = ed.doc.children(pos.parent)[pos.index - 1];
-					const prevBlk = prev ? ed.doc.block(prev) : undefined;
-					const prevRole = prevBlk ? ed.roleOf(prevBlk.type) : undefined;
-					if (!prevBlk || prevRole?.void || prevRole?.container || prevRole?.island) continue;
-					if (prevBlk.type === 'toggle' && !prevBlk.data.open) continue;
-					if (nestBlock(ed, id)) moved = true;
-				}
-				return (
-					moved ||
-					ids.some((id) => {
-						const t = ed.doc.block(id)?.type;
-						return t === 'bullet' || t === 'ordered' || t === 'todo';
-					})
-				);
-			},
-			'shift+tab': (ed) => {
-				const sel = ed.selection;
-				if (!sel) return false;
-				const rawIds =
-					sel.kind === 'blocks'
-						? sel.ids
-						: (() => {
-								const r = orderedRange(ed.doc, sel);
-								return r ? blocksInRange(ed.doc, r.start, r.end) : [];
-							})();
-				const idSet = new Set(rawIds);
-				const ids = rawIds.filter((id) => {
-					let cur = ed.doc.parentOf(id);
-					while (cur !== null) {
-						if (idSet.has(cur)) return false;
-						cur = ed.doc.parentOf(cur);
-					}
-					return true;
-				});
-				if (!ids.length) return false;
-				if (
-					ids.some((id) => {
-						const role = ed.roleOf(ed.doc.block(id)?.type ?? '');
-						return role?.island || role?.void || role?.container;
-					})
-				) {
-					return false;
-				}
-				let moved = false;
-				for (let i = ids.length - 1; i >= 0; i--) {
-					const id = ids[i]!;
-					const parent = ed.doc.parentOf(id);
-					if (!parent) continue;
-					if (ed.roleOf(ed.doc.block(parent)?.type ?? '')?.container) continue;
-					if (unnestBlock(ed, id)) moved = true;
-				}
-				return (
-					moved ||
-					ids.some((id) => {
-						const t = ed.doc.block(id)?.type;
-						return t === 'bullet' || t === 'ordered' || t === 'todo';
-					})
-				);
-			}
+			'mod+alt+1': (ed) => patchSelectionBlocks(ed, { type: 'heading', data: { level: 1 } }),
+			'mod+alt+2': (ed) => patchSelectionBlocks(ed, { type: 'heading', data: { level: 2 } }),
+			'mod+alt+3': (ed) => patchSelectionBlocks(ed, { type: 'heading', data: { level: 3 } }),
+			'mod+alt+0': (ed) =>
+				patchSelectionBlocks(ed, { type: 'paragraph', data: { level: undefined } }),
+			tab: (ed) => indentSelection(ed, true),
+			'shift+tab': (ed) => indentSelection(ed, false)
 		}
 	};
 };

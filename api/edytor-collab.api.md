@@ -193,6 +193,7 @@ export type BlockDef = {
     hasCaption?: boolean;
     role?: BlockRole;
     defaultChild?: string;
+    menu?: (editor: Editor, blockId: BlockId) => readonly BlockMenuAction[];
     mount?: (host: HTMLElement, props: {
         block: BlockRecord;
         editor: Editor;
@@ -209,6 +210,20 @@ export type BlockDef = {
 
 ```ts
 export type BlockId = string;
+```
+
+#### core/types.d.ts#BlockMenuAction
+
+```ts
+export type BlockMenuAction = {
+    readonly id: string;
+    readonly label: string;
+    readonly icon?: string;
+    readonly disabled?: boolean;
+    readonly checked?: boolean;
+    readonly danger?: boolean;
+    readonly run?: (editor: Editor, blockId: BlockId) => boolean | void;
+};
 ```
 
 #### core/types.d.ts#BlockRecord

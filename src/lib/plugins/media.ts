@@ -1,7 +1,7 @@
 import { registerFilePasteHandler } from '../commands/clipboard.js';
 import { nextId } from '../core/local.js';
 import { blocksSelection } from '../core/selection.js';
-import { englishLabels } from '../labels.js';
+import { pageEnglish, richTextEnglish } from '../labels.js';
 import type { BlockDef, BlockId, BlockRecord, BlockSpec, Editor, Plugin } from '../core/types.js';
 import { startDrag } from '../utils/dom.js';
 
@@ -117,35 +117,18 @@ export const insertUploadedFiles = (
 
 	for (const item of accepted) {
 		const validate = item.kind === 'image' ? safeImageSrc : safeMediaSrc;
-		const finishLocal = () => {
+		const finish = (url?: unknown) => {
 			uploads.delete(item.id);
 			if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+			const safe = validate(url);
+			editor.transact((tx) => {
+				const cur = tx.doc.block(item.id);
+				if (!cur) return;
+				if (safe) tx.patch(item.id, { data: { src: safe } });
+				else if (!cur.data?.src) tx.remove([item.id]);
+			}, 'media-upload');
 		};
-		void Promise.resolve(item.upload(item.file)).then(
-			(url) => {
-				finishLocal();
-				const safe = validate(url);
-				if (safe && editor.doc.block(item.id)) {
-					editor.transact((tx) => {
-						if (!tx.doc.block(item.id)) return;
-						tx.patch(item.id, { data: { src: safe } });
-					}, 'media-upload');
-				} else if (editor.doc.block(item.id)) {
-					editor.transact((tx) => {
-						if (tx.doc.block(item.id)) tx.remove([item.id]);
-					}, 'media-upload');
-				}
-			},
-			() => {
-				finishLocal();
-				if (editor.doc.block(item.id)) {
-					editor.transact((tx) => {
-						const cur = tx.doc.block(item.id);
-						if (cur && !cur.data?.src) tx.remove([item.id]);
-					}, 'media-upload');
-				}
-			}
-		);
+		void Promise.resolve(item.upload(item.file)).then(finish, () => finish());
 	}
 	return true;
 };
@@ -459,11 +442,20 @@ export const insertPage = (
 	editor: Editor,
 	attrs: { title?: string; icon?: string; pageId?: string } = {}
 ): BlockId | undefined => {
-	const data: Record<string, unknown> = { title: attrs.title ?? englishLabels.page.untitled };
+	const data: Record<string, unknown> = { title: attrs.title ?? pageEnglish.untitled };
 	if (attrs.icon !== undefined) data.icon = attrs.icon;
 	if (attrs.pageId !== undefined) data.pageId = attrs.pageId;
 	return insertVoidAfterSelection(editor, { type: 'page', data });
 };
+
+const extLink = (doc: Document, className: string, href: string, text?: string) =>
+	Object.assign(doc.createElement('a'), {
+		className,
+		href,
+		target: '_blank',
+		rel: 'noopener noreferrer',
+		...(text !== undefined ? { textContent: text } : {})
+	});
 
 const createUploadControl = (
 	doc: Document,
@@ -639,10 +631,7 @@ export const imagePlugin =
 						const showEditable = Boolean(src) && !editor.readonly;
 						contentSlot.hidden = !hasRunCaption && !showEditable;
 						if (!hasRunCaption && showEditable) {
-							contentSlot.setAttribute(
-								'data-placeholder',
-								englishLabels.richText.placeholders.caption
-							);
+							contentSlot.setAttribute('data-placeholder', richTextEnglish.placeholders.caption);
 						} else {
 							contentSlot.removeAttribute('data-placeholder');
 						}
@@ -755,14 +744,14 @@ export const filePlugin =
 					contentSlot.replaceChildren();
 					const src = safeMediaSrc(b.data?.src);
 					if (src) {
-						const a = doc.createElement('a');
-						a.className = 'v9-file-link';
-						a.href = src;
-						a.target = '_blank';
-						a.rel = 'noopener noreferrer';
-						a.textContent =
-							typeof b.data?.name === 'string' && b.data.name ? b.data.name : fileNameOf(src);
-						contentSlot.appendChild(a);
+						contentSlot.appendChild(
+							extLink(
+								doc,
+								'v9-file-link',
+								src,
+								typeof b.data?.name === 'string' && b.data.name ? b.data.name : fileNameOf(src)
+							)
+						);
 					} else if (opts.upload) {
 						const ctrl = createUploadControl(
 							doc,
@@ -829,13 +818,7 @@ export const embedPlugin =
 					} else {
 						const fallbackUrl = safeWebUrl(raw);
 						if (fallbackUrl) {
-							const a = doc.createElement('a');
-							a.className = 'v9-embed-fallback';
-							a.href = fallbackUrl;
-							a.target = '_blank';
-							a.rel = 'noopener noreferrer';
-							a.textContent = fallbackUrl;
-							contentSlot.appendChild(a);
+							contentSlot.appendChild(extLink(doc, 'v9-embed-fallback', fallbackUrl, fallbackUrl));
 						}
 					}
 				};
@@ -862,22 +845,21 @@ export const bookmarkPlugin = (): Plugin => () => {
 				contentSlot.replaceChildren();
 				const href = safeWebUrl(b.data?.url);
 				if (!href) return;
-				const a = doc.createElement('a');
-				a.className = 'v9-bookmark-link';
-				a.href = href;
-				a.target = '_blank';
-				a.rel = 'noopener noreferrer';
+				const a = extLink(doc, 'v9-bookmark-link', href);
 
-				const title = doc.createElement('span');
-				title.className = 'v9-bookmark-title';
-				title.textContent = typeof b.data?.title === 'string' && b.data.title ? b.data.title : href;
+				const title = Object.assign(doc.createElement('span'), {
+					className: 'v9-bookmark-title',
+					textContent: typeof b.data?.title === 'string' && b.data.title ? b.data.title : href
+				});
 				a.appendChild(title);
 
 				if (typeof b.data?.description === 'string' && b.data.description) {
-					const desc = doc.createElement('span');
-					desc.className = 'v9-bookmark-description';
-					desc.textContent = b.data.description;
-					a.appendChild(desc);
+					a.appendChild(
+						Object.assign(doc.createElement('span'), {
+							className: 'v9-bookmark-description',
+							textContent: b.data.description
+						})
+					);
 				}
 				contentSlot.appendChild(a);
 			};
@@ -911,9 +893,7 @@ export const pagePlugin =
 					current = b;
 					const icon = typeof b.data?.icon === 'string' ? b.data.icon : '📄';
 					const title =
-						typeof b.data?.title === 'string' && b.data.title
-							? b.data.title
-							: englishLabels.page.untitled;
+						typeof b.data?.title === 'string' && b.data.title ? b.data.title : pageEnglish.untitled;
 					btn.textContent = icon ? `${icon} ${title}` : title;
 				};
 

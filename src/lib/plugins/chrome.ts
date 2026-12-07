@@ -1,6 +1,6 @@
 import { deleteBlocks, duplicateBlock, moveBlocks } from '../commands/blocks.js';
 import { toggleMark as toggleMarkCmd } from '../commands/text.js';
-import { englishLabels } from '../labels.js';
+import { blockMenuEnglish, codeEnglish, richTextEnglish } from '../labels.js';
 import { findControllerOf } from './find.js';
 import { BLOCK_COLORS, DEFAULT_CALLOUT_ICON } from './richText.js';
 import { sameMarks } from '../core/local.js';
@@ -389,11 +389,9 @@ export const createSlashMenuController = (
 		for (const fn of listeners) fn(s);
 	};
 
-	const close = () => {
+	const resetSlash = (clearDismiss = false) => {
+		if (clearDismiss) dismissed = null;
 		if (!open) return;
-		if (triggerBlock !== null && !insertMode) {
-			dismissed = { block: triggerBlock, offset: triggerOffset };
-		}
 		open = false;
 		insertMode = null;
 		query = '';
@@ -402,6 +400,14 @@ export const createSlashMenuController = (
 		triggerBlock = null;
 		triggerOffset = 0;
 		emit();
+	};
+
+	const close = () => {
+		if (!open) return;
+		if (triggerBlock !== null && !insertMode) {
+			dismissed = { block: triggerBlock, offset: triggerOffset };
+		}
+		resetSlash();
 	};
 
 	const openInsert = (blockId: BlockId, place: 'before' | 'after' = 'after') => {
@@ -447,15 +453,7 @@ export const createSlashMenuController = (
 				? sel.anchor.offset
 				: from + 1 + query.length;
 
-		open = false;
-		insertMode = null;
-		query = '';
-		filtered = [...allItems];
-		selectedIndex = 0;
-		triggerBlock = null;
-		triggerOffset = 0;
-		dismissed = null;
-		emit();
+		resetSlash(true);
 
 		editor.backend.stopCapturing();
 		let targetId = blockId;
@@ -487,16 +485,7 @@ export const createSlashMenuController = (
 		if (insertMode) return;
 		const sel = editor.selection;
 		if (editor.readonly || sel?.kind !== 'range' || !isCollapsed(sel)) {
-			dismissed = null;
-			if (open) {
-				open = false;
-				query = '';
-				filtered = [...allItems];
-				selectedIndex = 0;
-				triggerBlock = null;
-				triggerOffset = 0;
-				emit();
-			}
+			resetSlash(true);
 			return;
 		}
 
@@ -505,32 +494,14 @@ export const createSlashMenuController = (
 		const blk = editor.doc.block(blockId);
 		const blkRole = blk ? editor.roleOf(blk.type) : undefined;
 		if (!blk || blkRole?.island || blkRole?.void || blkRole?.container) {
-			dismissed = null;
-			if (open) {
-				open = false;
-				query = '';
-				filtered = [...allItems];
-				selectedIndex = 0;
-				triggerBlock = null;
-				triggerOffset = 0;
-				emit();
-			}
+			resetSlash(true);
 			return;
 		}
 
 		const before = editor.doc.textOf(blockId).slice(0, offset);
 		const match = before.match(/(?:^|\s)\/([^\s]*)$/);
 		if (!match || match.index === undefined) {
-			dismissed = null;
-			if (open) {
-				open = false;
-				query = '';
-				filtered = [...allItems];
-				selectedIndex = 0;
-				triggerBlock = null;
-				triggerOffset = 0;
-				emit();
-			}
+			resetSlash(true);
 			return;
 		}
 
@@ -787,7 +758,9 @@ export type BlockMenuSubmenuId = 'turnInto' | 'color';
 export type BlockMenuItem = {
 	readonly id: string;
 	readonly label: string;
+	readonly icon?: string;
 	readonly disabled?: boolean;
+	readonly checked?: boolean;
 	readonly submenu?: BlockMenuSubmenuId;
 	readonly children?: readonly BlockMenuItem[];
 	readonly danger?: boolean;
@@ -843,83 +816,47 @@ const patchBlock = (
 		return true;
 	});
 
-const TURN_INTO_ITEMS: readonly BlockMenuItem[] = [
-	{
-		id: 'turnInto:paragraph',
-		label: englishLabels.richText.kinds.paragraph,
-		run: (ed, id) => patchBlock(ed, id, { type: 'paragraph' })
-	},
-	{
-		id: 'turnInto:heading1',
-		label: englishLabels.richText.kinds.heading1,
-		run: (ed, id) => patchBlock(ed, id, { type: 'heading', data: { level: 1 } })
-	},
-	{
-		id: 'turnInto:heading2',
-		label: englishLabels.richText.kinds.heading2,
-		run: (ed, id) => patchBlock(ed, id, { type: 'heading', data: { level: 2 } })
-	},
-	{
-		id: 'turnInto:heading3',
-		label: englishLabels.richText.kinds.heading3,
-		run: (ed, id) => patchBlock(ed, id, { type: 'heading', data: { level: 3 } })
-	},
-	{
-		id: 'turnInto:quote',
-		label: englishLabels.richText.kinds.quote,
-		run: (ed, id) => patchBlock(ed, id, { type: 'quote' })
-	},
-	{
-		id: 'turnInto:bullet',
-		label: englishLabels.richText.kinds.bulletedList,
-		run: (ed, id) => patchBlock(ed, id, { type: 'bullet' })
-	},
-	{
-		id: 'turnInto:ordered',
-		label: englishLabels.richText.kinds.numberedList,
-		run: (ed, id) => patchBlock(ed, id, { type: 'ordered' })
-	},
-	{
-		id: 'turnInto:todo',
-		label: englishLabels.richText.kinds.todoList,
-		run: (ed, id) => patchBlock(ed, id, { type: 'todo', data: { checked: false } })
-	},
-	{
-		id: 'turnInto:toggle',
-		label: englishLabels.richText.kinds.toggleList,
-		run: (ed, id) => patchBlock(ed, id, { type: 'toggle', data: { open: true } })
-	},
-	{
-		id: 'turnInto:callout',
-		label: englishLabels.richText.kinds.callout,
-		run: (ed, id) => patchBlock(ed, id, { type: 'callout', data: { icon: DEFAULT_CALLOUT_ICON } })
-	},
-	{
-		id: 'turnInto:code',
-		label: englishLabels.code.code,
-		run: (ed, id) => patchBlock(ed, id, { type: 'code', data: { language: '' } })
-	}
-];
+const rk = richTextEnglish.kinds;
+const TURN_INTO_ITEMS: readonly BlockMenuItem[] = (
+	[
+		['paragraph', rk.paragraph, 'paragraph'],
+		['heading1', rk.heading1, 'heading', { level: 1 }],
+		['heading2', rk.heading2, 'heading', { level: 2 }],
+		['heading3', rk.heading3, 'heading', { level: 3 }],
+		['quote', rk.quote, 'quote'],
+		['bullet', rk.bulletedList, 'bullet'],
+		['ordered', rk.numberedList, 'ordered'],
+		['todo', rk.todoList, 'todo', { checked: false }],
+		['toggle', rk.toggleList, 'toggle', { open: true }],
+		['callout', rk.callout, 'callout', { icon: DEFAULT_CALLOUT_ICON }],
+		['code', codeEnglish.code, 'code', { language: '' }]
+	] as readonly [string, string, string, Record<string, unknown>?][]
+).map(([slug, label, type, data]) => ({
+	id: `turnInto:${slug}`,
+	label,
+	run: (ed, id) => patchBlock(ed, id, data ? { type, data } : { type })
+}));
 
+const bm = blockMenuEnglish;
 const COLOR_ITEMS: readonly BlockMenuItem[] = [
 	{
 		id: 'color:default',
-		label: englishLabels.blockMenu.colorText(englishLabels.blockMenu.colors.default ?? ''),
+		label: bm.colorText(bm.colors.default ?? ''),
 		run: (ed, id) => patchBlock(ed, id, { data: { color: undefined } })
 	},
 	...BLOCK_COLORS.map((name) => ({
 		id: `color:${name}`,
-		label: englishLabels.blockMenu.colorText(englishLabels.blockMenu.colors[name] ?? name),
+		label: bm.colorText(bm.colors[name] ?? name),
 		run: (ed: Editor, id: BlockId) => patchBlock(ed, id, { data: { color: name } })
 	})),
 	{
 		id: 'bg:default',
-		label: englishLabels.blockMenu.colorBackground(englishLabels.blockMenu.colors.default ?? ''),
+		label: bm.colorBackground(bm.colors.default ?? ''),
 		run: (ed, id) => patchBlock(ed, id, { data: { background: undefined } })
 	},
 	...BLOCK_COLORS.map((name) => ({
 		id: `bg:${name}`,
-		label: englishLabels.blockMenu.colorBackground(englishLabels.blockMenu.colors[name] ?? name),
+		label: bm.colorBackground(bm.colors[name] ?? name),
 		run: (ed: Editor, id: BlockId) => patchBlock(ed, id, { data: { background: name } })
 	}))
 ];
@@ -927,24 +864,26 @@ const COLOR_ITEMS: readonly BlockMenuItem[] = [
 const buildDefaultBlockMenuItems = (
 	canMoveUp: boolean,
 	canMoveDown: boolean,
-	canTurnInto = true
+	canTurnInto = true,
+	extra: readonly BlockMenuItem[] = []
 ): readonly BlockMenuItem[] => [
 	{
 		id: 'turnInto',
-		label: englishLabels.blockMenu.turnInto,
+		label: bm.turnInto,
 		disabled: !canTurnInto,
 		submenu: 'turnInto',
 		children: TURN_INTO_ITEMS
 	},
-	{ id: 'color', label: englishLabels.blockMenu.color, submenu: 'color', children: COLOR_ITEMS },
+	{ id: 'color', label: bm.color, submenu: 'color', children: COLOR_ITEMS },
+	...extra,
 	{
 		id: 'duplicate',
-		label: englishLabels.blockMenu.duplicate,
+		label: bm.duplicate,
 		run: (ed, id) => duplicateBlock(ed, id) !== undefined
 	},
 	{
 		id: 'copyLink',
-		label: englishLabels.blockMenu.copyLink,
+		label: bm.copyLink,
 		run: (_ed, id) => {
 			if (typeof location !== 'undefined' && typeof navigator !== 'undefined') {
 				const url = `${location.origin}${location.pathname}${location.search}#block-${id}`;
@@ -955,19 +894,19 @@ const buildDefaultBlockMenuItems = (
 	},
 	{
 		id: 'moveUp',
-		label: englishLabels.blockMenu.moveUp,
+		label: bm.moveUp,
 		disabled: !canMoveUp,
 		run: (ed, id) => moveBlockUp(ed, id)
 	},
 	{
 		id: 'moveDown',
-		label: englishLabels.blockMenu.moveDown,
+		label: bm.moveDown,
 		disabled: !canMoveDown,
 		run: (ed, id) => moveBlockDown(ed, id)
 	},
 	{
 		id: 'delete',
-		label: englishLabels.blockMenu.delete,
+		label: bm.delete,
 		danger: true,
 		run: (ed, id) => deleteBlocks(ed, [id], false)
 	}
@@ -1021,10 +960,12 @@ export const createBlockMenuController = (
 		const blk = editor.doc.block(blockId);
 		const role = blk ? editor.roleOf(blk.type) : undefined;
 		const canTurnInto = !!blk && !role?.container && !role?.void && blk.type !== 'tableCell';
+		const extra = blk ? (editor.blocks.get(blk.type)?.menu?.(editor, blockId) ?? []) : [];
 		return buildDefaultBlockMenuItems(
 			!!pos && pos.index > 0,
 			!!pos && pos.index < sibLen - 1,
-			canTurnInto
+			canTurnInto,
+			extra
 		);
 	};
 
@@ -1178,7 +1119,8 @@ export const createBlockMenuController = (
 		const targetBlock = blockId;
 		const res = item.run(editor, targetBlock);
 		if (res === false) return false;
-		close('action');
+		if (item.checked === undefined) close('action');
+		else emit();
 		return true;
 	};
 

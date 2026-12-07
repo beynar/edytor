@@ -188,12 +188,13 @@
 {#snippet list(items: readonly BlockMenuItem[], flyout: boolean, offset = 0)}
 	{#each items as item, index (item.id)}
 		{@const realIndex = offset + index}
-		{#if !flyout && !hasQuery && (item.id === 'delete' || item.id === 'duplicate')}
+		{#if !flyout && !hasQuery && (item.id === 'delete' || item.id === 'duplicate' || (index > 0 && items[index - 1]?.id === 'color'))}
 			<Separator class="block-menu-divider -mx-1 my-1 w-auto" />
 		{/if}
 		<button
 			type="button"
-			role="menuitem"
+			role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+			aria-checked={item.checked}
 			class={isBgColorItem(item)
 				? 'block-menu-row block-menu-color block-menu-bg'
 				: isTextColorItem(item)
@@ -202,6 +203,7 @@
 						? 'block-menu-row danger'
 						: 'block-menu-row'}
 			disabled={item.disabled}
+			data-checked={item.checked === undefined ? undefined : String(item.checked)}
 			data-selected={(flyout
 				? ctrlState.submenuIndex
 				: hasQuery
@@ -209,7 +211,7 @@
 					: ctrlState.selectedIndex) === realIndex}
 			data-submenu={item.submenu ? 'true' : undefined}
 			data-testid={`block-menu-${item.id}`}
-			style:--block-menu-icon={isColorItem(item) ? undefined : iconOf(item.id)}
+			style:--block-menu-icon={isColorItem(item) ? undefined : iconOf(item.icon ?? item.id)}
 			style:--block-menu-swatch={swatchOf(item)}
 			onmouseenter={() => {
 				if (hasQuery) {
@@ -373,6 +375,21 @@
 		color: var(--muted-foreground);
 		content: '›';
 		font-size: 16px;
+	}
+	/* A block switch (e.g. a table's Header row / Header column / Full width): Notion's small toggle. */
+	.block-menu-row[data-checked]::after {
+		content: '';
+		flex: none;
+		margin-left: auto;
+		width: 26px;
+		height: 14px;
+		border-radius: 7px;
+		background:
+			radial-gradient(circle at 7px 50%, var(--popover) 5px, transparent 5.5px), var(--border);
+	}
+	.block-menu-row[data-checked='true']::after {
+		background:
+			radial-gradient(circle at 19px 50%, var(--popover) 5px, transparent 5.5px), var(--primary);
 	}
 	.block-menu-row[data-selected='true']:not(:disabled),
 	.block-menu-row:hover:not(:disabled) {

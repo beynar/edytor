@@ -195,6 +195,16 @@ export type BlockRole = {
 	table?: boolean;
 };
 
+export type BlockMenuAction = {
+	readonly id: string;
+	readonly label: string;
+	readonly icon?: string;
+	readonly disabled?: boolean;
+	readonly checked?: boolean;
+	readonly danger?: boolean;
+	readonly run?: (editor: Editor, blockId: BlockId) => boolean | void;
+};
+
 /** Block definition: fast DOM tag by default, or framework island mount on demand. */
 export type BlockDef = {
 	tag?: string | ((block: BlockRecord) => string);
@@ -210,6 +220,8 @@ export type BlockDef = {
 	hasCaption?: boolean;
 	role?: BlockRole;
 	defaultChild?: string;
+	/** Optional block-specific actions appended to the block menu when opened on this block kind. */
+	menu?: (editor: Editor, blockId: BlockId) => readonly BlockMenuAction[];
 	/** Optional framework island mount: receives host, block record, editor, and imperative content/children slots. */
 	mount?: (
 		host: HTMLElement,

@@ -807,10 +807,69 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			toolbar.setBlockType('heading', { level: 1 });
 			expect(editor.doc.block('c2')?.type).toBe('tableCell');
 
-			// 6. BlockMenu opened on tableCell climbs to table and disables Turn into
+			// 6. BlockMenu opened on tableCell climbs to table, disables Turn into, and exposes table actions & switches
+			editor.setSelection(caret('c2', 0));
 			expect(blockMenu.open('c2')).toBe(true);
 			expect(blockMenu.blockId).toBe('tbl');
 			expect(blockMenu.items().find((i) => i.id === 'turnInto')?.disabled).toBe(true);
+			const tableItemIds = blockMenu
+				.items()
+				.filter((i) => i.id.startsWith('table.'))
+				.map((i) => i.id);
+			expect(tableItemIds).toEqual([
+				'table.insert-row-above',
+				'table.insert-row-below',
+				'table.insert-column-left',
+				'table.insert-column-right',
+				'table.delete-row',
+				'table.delete-column',
+				'table.distribute-columns',
+				'table.header-row',
+				'table.header-column',
+				'table.full-width'
+			]);
+
+			// Toggle switches keep the block menu open and update block data + DOM attributes live
+			expect(blockMenu.items().find((i) => i.id === 'table.header-row')?.checked).toBe(false);
+			expect(blockMenu.activate('table.header-row')).toBe(true);
+			expect(blockMenu.isOpen).toBe(true);
+			expect(editor.doc.block('tbl')?.data.headerRow).toBe(true);
+			expect(blockMenu.items().find((i) => i.id === 'table.header-row')?.checked).toBe(true);
+			expect(
+				host
+					.querySelector('[data-edytor-block="tbl"]')
+					?.getAttribute('data-edytor-table-header-row')
+			).toBe('true');
+
+			expect(blockMenu.activate('table.header-column')).toBe(true);
+			expect(blockMenu.isOpen).toBe(true);
+			expect(editor.doc.block('tbl')?.data.headerColumn).toBe(true);
+			expect(
+				host
+					.querySelector('[data-edytor-block="tbl"]')
+					?.getAttribute('data-edytor-table-header-column')
+			).toBe('true');
+
+			expect(blockMenu.items().find((i) => i.id === 'table.full-width')?.checked).toBe(true);
+			expect(blockMenu.activate('table.full-width')).toBe(true);
+			expect(blockMenu.isOpen).toBe(true);
+			expect(editor.doc.block('tbl')?.data.fullWidth).toBe(false);
+			expect(
+				host
+					.querySelector('[data-edytor-block="tbl"]')
+					?.getAttribute('data-edytor-table-full-width')
+			).toBe('false');
+
+			// Row/column actions act at the last active cell (c2 = row 0, col 1) and close the menu
+			expect(blockMenu.activate('table.insert-row-below')).toBe(true);
+			expect(blockMenu.isOpen).toBe(false);
+			expect(editor.doc.children('tbl')).toHaveLength(2);
+
+			// Distribute columns resets explicit widths
+			editor.transact((tx) => tx.patch('tbl', { data: { columns: [180, 220] } }));
+			expect(blockMenu.open('tbl')).toBe(true);
+			expect(blockMenu.activate('table.distribute-columns')).toBe(true);
+			expect(editor.doc.block('tbl')?.data.columns).toBeUndefined();
 		});
 	});
 });

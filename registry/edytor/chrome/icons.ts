@@ -178,6 +178,7 @@ const V9_ALIASES: Record<string, string> = {
 	columns5: 'columns.5',
 	turnInto: 'action.turn',
 	color: 'action.color',
+	copyLink: 'action.link',
 	duplicate: 'action.duplicate',
 	moveUp: 'action.up',
 	moveDown: 'action.down',

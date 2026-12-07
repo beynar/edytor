@@ -996,6 +996,8 @@
 			}
 			if (blk.type === 'code') {
 				dropMedia(id);
+				const prev = codeMounts.get(id);
+				if (prev && prev.slot.isConnected && prev.header.isConnected) return;
 				const header = root.querySelector(
 					`[data-edytor-block="${esc(id)}"] > [data-edytor-code-header]`
 				) as HTMLElement | null;
@@ -1003,31 +1005,31 @@
 					dropCode(id);
 					return;
 				}
-				const prev = codeMounts.get(id);
-				if (!prev || prev.header !== header || !prev.slot.isConnected) {
-					if (prev) dropCode(id);
-					const slot = root.ownerDocument.createElement('div');
-					slot.className = 'edytor-code-header-slot';
-					slot.setAttribute('data-edytor-control', '');
-					header.appendChild(slot);
-					const inst = mount(CodeHeader, {
-						target: slot,
-						props: {
-							editor,
-							blockId: id,
-							editable: !ro,
-							onOpenLanguages: (trigger: HTMLElement) => {
-								codeLangTarget =
-									codeLangTarget?.blockId === id ? null : { blockId: id, anchor: trigger };
-							}
+				if (prev) dropCode(id);
+				const slot = root.ownerDocument.createElement('div');
+				slot.className = 'edytor-code-header-slot';
+				slot.setAttribute('data-edytor-control', '');
+				header.appendChild(slot);
+				const inst = mount(CodeHeader, {
+					target: slot,
+					props: {
+						editor,
+						blockId: id,
+						editable: !ro,
+						onOpenLanguages: (trigger: HTMLElement) => {
+							codeLangTarget =
+								codeLangTarget?.blockId === id ? null : { blockId: id, anchor: trigger };
 						}
-					});
-					codeMounts.set(id, { slot, header, inst });
-				}
+					}
+				});
+				codeMounts.set(id, { slot, header, inst });
 				return;
 			}
 			dropCode(id);
 			if (MEDIA_EMPTY_KINDS.has(blk.type) && isEmptyMedia(id, blk.type, blk.data)) {
+				const kind = blk.type as MediaEmptyKind;
+				const prev = mediaMounts.get(id);
+				if (prev && prev.kind === kind && prev.slot.isConnected && prev.host.isConnected) return;
 				const blockEl = root.querySelector(
 					`[data-edytor-block="${esc(id)}"]`
 				) as HTMLElement | null;
@@ -1035,26 +1037,22 @@
 					dropMedia(id);
 					return;
 				}
-				const kind = blk.type as MediaEmptyKind;
-				const prev = mediaMounts.get(id);
-				if (!prev || prev.host !== blockEl || prev.kind !== kind || !prev.slot.isConnected) {
-					if (prev) dropMedia(id);
-					const resolvedUpload =
-						upload ??
-						(kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'file'
-							? mediaUploaderOf(editor, kind)
-							: undefined);
-					const slot = root.ownerDocument.createElement('div');
-					slot.className = 'edytor-media-empty-slot';
-					slot.setAttribute('data-edytor-control', '');
-					slot.contentEditable = 'false';
-					blockEl.appendChild(slot);
-					const inst = mount(MediaEmpty, {
-						target: slot,
-						props: { editor, blockId: id, kind, upload: resolvedUpload, readonly: ro }
-					});
-					mediaMounts.set(id, { slot, kind, host: blockEl, inst });
-				}
+				if (prev) dropMedia(id);
+				const resolvedUpload =
+					upload ??
+					(kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'file'
+						? mediaUploaderOf(editor, kind)
+						: undefined);
+				const slot = root.ownerDocument.createElement('div');
+				slot.className = 'edytor-media-empty-slot';
+				slot.setAttribute('data-edytor-control', '');
+				slot.contentEditable = 'false';
+				blockEl.appendChild(slot);
+				const inst = mount(MediaEmpty, {
+					target: slot,
+					props: { editor, blockId: id, kind, upload: resolvedUpload, readonly: ro }
+				});
+				mediaMounts.set(id, { slot, kind, host: blockEl, inst });
 				return;
 			}
 			dropMedia(id);
@@ -1071,11 +1069,6 @@
 			}
 			for (const id of change.dirty) syncOne(id);
 			if (change.orderChanged.size > 0) {
-				for (const parent of change.orderChanged) {
-					for (const cid of editor.doc.children(parent)) {
-						if (!change.dirty.has(cid)) syncOne(cid);
-					}
-				}
 				for (const [id, entry] of [...codeMounts]) {
 					if (!entry.slot.isConnected) syncOne(id);
 				}

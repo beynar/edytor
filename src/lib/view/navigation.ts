@@ -23,12 +23,13 @@ const roleAt = (editor: Editor, id: BlockId) => editor.roleOf(editor.doc.block(i
 const isVoid = (editor: Editor, id: BlockId): boolean => !!roleAt(editor, id)?.void;
 const isContainer = (editor: Editor, id: BlockId): boolean => !!roleAt(editor, id)?.container;
 
-const isRtl = (el: HTMLElement | null): boolean => {
-	if (!el) return false;
+const isRtl = (el: HTMLElement): boolean => {
 	const d = el.ownerDocument.defaultView?.getComputedStyle?.(el)?.direction;
-	if (d === 'rtl') return true;
-	if (el.style.direction === 'ltr') return false;
-	return el.closest('[dir]')?.getAttribute('dir')?.toLowerCase() === 'rtl';
+	return (
+		d === 'rtl' ||
+		(el.style.direction !== 'ltr' &&
+			el.closest('[dir]')?.getAttribute('dir')?.toLowerCase() === 'rtl')
+	);
 };
 
 const findEditable = (
@@ -117,15 +118,16 @@ export const stepHorizontal = (
 	}
 	if (sel.kind === 'blocks') return stepBlocks(editor, sel.ids, d, extend);
 
+	const after = (block: BlockId, t: string, off: number): Marks =>
+		d > 0 && off < t.length && t.charCodeAt(off) !== 10
+			? doc.marksAt({ block, offset: off + 1 })
+			: {};
+
 	if (!extend && !isCollapsed(sel)) {
 		const r = orderedRange(doc, sel)!;
 		const pt = d < 0 ? r.start : r.end;
-		const endText = doc.textOf(pt.block);
 		const endMarks = d > 0 ? doc.marksAt(pt) : {};
-		const afterMarks =
-			d > 0 && pt.offset < endText.length && endText.charCodeAt(pt.offset) !== 10
-				? doc.marksAt({ block: pt.block, offset: pt.offset + 1 })
-				: {};
+		const afterMarks = after(pt.block, doc.textOf(pt.block), pt.offset);
 		const exit = (endMarks.code && !afterMarks.code) || (endMarks.link && !afterMarks.link);
 		editor.setSelection(caret(pt.block, pt.offset, exit ? afterMarks : undefined));
 		return true;
@@ -137,10 +139,7 @@ export const stepHorizontal = (
 	if (!extend && !word) {
 		const cur = sel.marks ?? doc.marksAt(focus);
 		const atNl = text.charCodeAt(focus.offset - (d < 0 ? 1 : 0)) === 10;
-		const next =
-			d > 0 && focus.offset < text.length && !atNl
-				? doc.marksAt({ block: focus.block, offset: focus.offset + 1 })
-				: {};
+		const next = atNl ? {} : after(focus.block, text, focus.offset);
 		if ((d > 0 || !focus.offset || atNl) && hasExitMark(cur, next)) {
 			editor.setSelection(caret(focus.block, focus.offset, next));
 			return true;
@@ -299,11 +298,13 @@ export const selectAll = (editor: Editor): boolean => {
 			);
 		});
 	}
-	editor.setSelection(
-		blocksSelection(
-			target ? ord.filter((id) => id === target || isDescendantOf(doc, id, target!)) : ord
-		)
-	);
+	let ids: readonly BlockId[] = ord;
+	if (target) {
+		const sub = [target];
+		for (let i = 0; i < sub.length; i++) sub.splice(i + 1, 0, ...doc.children(sub[i]!));
+		ids = sub;
+	}
+	editor.setSelection(blocksSelection(ids));
 	return true;
 };
 

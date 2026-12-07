@@ -51,7 +51,7 @@ test.describe('a press on a void block (sel.press.void)', () => {
 			await page.mouse.click(x, y);
 			await expect.poll(() => opened.length).toBe(1);
 			expect(opened[0]).toContain(url.replace('https://', ''));
-			await expect(page.locator(`[data-edytor-id="${id}"][data-edytor-block]`)).not.toHaveAttribute(
+			await expect(page.locator(`[data-edytor-block="${id}"][data-edytor-block]`)).not.toHaveAttribute(
 				'data-edytor-selected',
 				'true'
 			);
@@ -90,7 +90,7 @@ test.describe('controls inside a void block keep their press (the demo widget)',
 		await expect(block).toHaveAttribute('data-edytor-selected', 'true');
 		await expect(page.locator('[data-edytor]')).toBeFocused();
 		// The caption is the browser's: a click there types at the click.
-		const caption = page.locator(`${widget} [data-edytor-text="true"]`);
+		const caption = page.locator(`${widget} [data-edytor-content]`);
 		await caption.click();
 		await page.keyboard.press('End');
 		await page.keyboard.type('!');

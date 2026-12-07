@@ -63,7 +63,7 @@ test.describe('cdp IME smoke under mobile emulation', () => {
 		await ime.detach();
 
 		await expect.poll(() => readBlockText(page, 0)).toBe('か');
-		await expect(page.locator('[data-edytor-text="true"]').first()).toHaveText('か');
+		await expect(page.locator('[data-edytor-content]').first()).toHaveText('か');
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],

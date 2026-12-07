@@ -123,7 +123,7 @@ test.describe('code block languages', () => {
 	const field = (page: Page) => menu(page).locator('input');
 	const languageOf = async (page: Page) => (await value(page)).children[0]?.data;
 	const caretInCode = async (page: Page) =>
-		page.locator('[data-edytor-type="codeLine"] [data-edytor-text]').first().click();
+		page.locator('[data-edytor-type="codeLine"] [data-edytor-content]').first().click();
 
 	test('code.language.picker: a click opens the languages; a click on Python stores it and highlights with its grammar', async ({
 		page

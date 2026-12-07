@@ -21,14 +21,14 @@ const turnInto = async (page: Page, id: string, label: string) => {
 
 const rootOrder = (page: Page) =>
 	page
-		.locator('[data-edytor] > [data-edytor-block="true"]')
-		.evaluateAll((blocks) => blocks.map((block) => block.getAttribute('data-edytor-id')));
+		.locator('[data-edytor] > [data-edytor-block]')
+		.evaluateAll((blocks) => blocks.map((block) => block.getAttribute('data-edytor-block')));
 
 test.describe('document demo', () => {
 	test('keeps code line hover consistent with the code surface', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await page.goto('/');
-		const line = page.locator('[data-edytor-id="page-code-line"]');
+		const line = page.locator('[data-edytor-block="page-code-line"]');
 		await expect(line).toBeVisible();
 		const background = await line.evaluate((node) => getComputedStyle(node).backgroundColor);
 		await line.hover();
@@ -41,7 +41,7 @@ test.describe('document demo', () => {
 	test('the block menu keeps its block selected, then returns to text', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await page.goto('/');
-		const block = page.locator('[data-edytor-id="page-section-intro"]');
+		const block = page.locator('[data-edytor-block="page-section-intro"]');
 		// Notion: the block stays highlighted while its menu is open…
 		await openBlockMenu(page, 'page-section-intro');
 		await expect(block).toHaveAttribute('data-edytor-selected', 'true');
@@ -65,19 +65,19 @@ test.describe('document demo', () => {
 	test('places a dragged block on a new line inside a bullet', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await page.goto('/');
-		const target = page.locator('[data-edytor-id="page-bullet-two"]');
+		const target = page.locator('[data-edytor-block="page-bullet-two"]');
 		const targetBox = await target.boundingBox();
 		if (!targetBox) throw new Error('Missing bullet target');
 		await handle(page, 'page-section-intro').dragTo(target, {
 			targetPosition: { x: Math.min(80, targetBox.width / 2), y: targetBox.height * 0.75 }
 		});
-		const child = target.locator('[data-edytor-id="page-section-intro"]');
+		const child = target.locator('[data-edytor-block="page-section-intro"]');
 		await expect(child).toHaveCount(1);
 		await expect
 			.poll(() =>
 				target.evaluate((list) => {
 					const content = list.querySelector(':scope > div:first-child');
-					const nested = list.querySelector('[data-edytor-id="page-section-intro"]');
+					const nested = list.querySelector('[data-edytor-block="page-section-intro"]');
 					if (!content || !nested) return false;
 					const contentRect = content.getBoundingClientRect();
 					const childRect = nested.getBoundingClientRect();
@@ -95,19 +95,19 @@ test.describe('document demo', () => {
 		test(`places a dragged block below ${name} content`, async ({ page }) => {
 			const issues = trackPageIssues(page);
 			await page.goto('/');
-			const target = page.locator(`[data-edytor-id="${blockId}"]`);
+			const target = page.locator(`[data-edytor-block="${blockId}"]`);
 			const targetBox = await target.boundingBox();
 			if (!targetBox) throw new Error(`Missing ${name} target`);
 			await handle(page, 'page-section-intro').dragTo(target, {
 				targetPosition: { x: Math.min(80, targetBox.width / 2), y: targetBox.height * 0.75 }
 			});
-			const child = target.locator('[data-edytor-id="page-section-intro"]');
+			const child = target.locator('[data-edytor-block="page-section-intro"]');
 			await expect(child).toHaveCount(1);
 			await expect
 				.poll(() =>
 					target.evaluate((block) => {
 						const content = block.querySelector(':scope > div:first-of-type');
-						const nested = block.querySelector('[data-edytor-id="page-section-intro"]');
+						const nested = block.querySelector('[data-edytor-block="page-section-intro"]');
 						if (!content || !nested) return false;
 						return nested.getBoundingClientRect().top >= content.getBoundingClientRect().bottom - 2;
 					})
@@ -130,25 +130,25 @@ test.describe('document demo', () => {
 			// A fresh local document per case: the demo persists, so `/` would keep the last move.
 			await page.goto(`/?doc=nested-${name.replace(/\s/g, '-')}`);
 			if (name === 'numbered list') await turnInto(page, blockId, 'Numbered list');
-			const target = page.locator(`[data-edytor-id="${blockId}"]`);
+			const target = page.locator(`[data-edytor-block="${blockId}"]`);
 			const targetBox = await target.boundingBox();
 			if (!targetBox) throw new Error(`Missing ${name} target`);
 			await handle(page, sourceId).dragTo(target, {
 				targetPosition: { x: Math.min(80, targetBox.width / 2), y: targetBox.height * 0.75 }
 			});
 			const parentId = await page
-				.locator(`[data-edytor-id="${sourceId}"]`)
+				.locator(`[data-edytor-block="${sourceId}"]`)
 				.evaluate((node) =>
-					node.parentElement?.closest('[data-edytor-block="true"]')?.getAttribute('data-edytor-id')
+					node.parentElement?.closest('[data-edytor-block]')?.getAttribute('data-edytor-block')
 				);
 			expect(parentId, `${name} owns the moved block`).toBe(blockId);
-			const child = target.locator(`[data-edytor-id="${sourceId}"]`);
+			const child = target.locator(`[data-edytor-block="${sourceId}"]`);
 			await expect(child, `${name} accepts the nested block`).toHaveCount(1);
 			const onNextRow = await target.evaluate((block, movedId) => {
 				const ownText = Array.from(
-					block.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
-				).filter((text) => text.closest('[data-edytor-block="true"]') === block);
-				const nested = block.querySelector<HTMLElement>(`[data-edytor-id="${movedId}"]`);
+					block.querySelectorAll<HTMLElement>('[data-edytor-content]')
+				).filter((text) => text.closest('[data-edytor-block]') === block);
+				const nested = block.querySelector<HTMLElement>(`[data-edytor-block="${movedId}"]`);
 				if (!ownText.length || !nested) return false;
 				const ownTextBottom = Math.max(
 					...ownText.map((text) => text.getBoundingClientRect().bottom)
@@ -162,7 +162,7 @@ test.describe('document demo', () => {
 
 	test('nests a dragged block into the closed toggle row', async ({ page }) => {
 		await page.goto('/');
-		const summary = page.locator('[data-edytor-id="page-toggle"] summary');
+		const summary = page.locator('[data-edytor-block="page-toggle"] summary');
 		// Both ends of the drag centered as a pair: a pointer near the window's
 		// edge (its top or bottom 180px) is in the drag's auto-scroll zone, which
 		// scrolls the page under it mid-drag (the demo's table stands between the
@@ -170,7 +170,7 @@ test.describe('document demo', () => {
 		// handle in the top zone: the page moved by a pixel after the target was
 		// measured).
 		await summary.evaluate((row) => {
-			const quote = row.ownerDocument.querySelector('[data-edytor-id="page-quote"]')!;
+			const quote = row.ownerDocument.querySelector('[data-edytor-block="page-quote"]')!;
 			const middle = (quote.getBoundingClientRect().top + row.getBoundingClientRect().bottom) / 2;
 			window.scrollBy({ top: middle - window.innerHeight / 2, behavior: 'instant' });
 		});
@@ -209,8 +209,8 @@ test.describe('document demo', () => {
 		expect(bar.x).toBeGreaterThanOrEqual(target.x + 20);
 		expect(bar.y).toBeGreaterThan(target.y + target.height / 2);
 		await page.mouse.up();
-		const toggle = page.locator('[data-edytor-id="page-toggle"]');
-		const nested = toggle.locator('[data-edytor-id="page-quote"]');
+		const toggle = page.locator('[data-edytor-block="page-toggle"]');
+		const nested = toggle.locator('[data-edytor-block="page-quote"]');
 		await expect(nested).toHaveCount(1);
 		await summary.click();
 		const summaryBox = await summary.boundingBox();
@@ -232,15 +232,15 @@ test.describe('document demo', () => {
 		await expect(page.locator('[data-edytor]')).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'A calmer place to think' })).toBeVisible();
 		const textIndex = await page
-			.locator('[data-edytor-text="true"]')
+			.locator('[data-edytor-content]')
 			.evaluateAll((texts) =>
-				texts.findIndex((text) => Boolean(text.closest('[data-edytor-id="page-section-intro"]')))
+				texts.findIndex((text) => Boolean(text.closest('[data-edytor-block="page-section-intro"]')))
 			);
 		expect(textIndex).toBeGreaterThanOrEqual(0);
 		await setSelectionByTextIndex(page, textIndex, 0, textIndex, 5);
 		await expect(page.getByTestId('selection-toolbar')).toBeVisible();
 		await page.getByTestId('toolbar-bold').click();
-		await expect(page.locator('[data-edytor-id="page-section-intro"] strong')).toHaveCount(1);
+		await expect(page.locator('[data-edytor-block="page-section-intro"] strong')).toHaveCount(1);
 
 		expect(hydrationWarnings).toEqual([]);
 		issues.assertClean();
@@ -252,7 +252,7 @@ test.describe('document demo', () => {
 		await expect(handle(page, 'page-callout')).toBeVisible();
 
 		await turnInto(page, 'page-section-intro', 'Heading 3');
-		await expect(page.locator('[data-edytor-id="page-section-intro"] > h3')).toHaveText(
+		await expect(page.locator('[data-edytor-block="page-section-intro"] > h3')).toHaveText(
 			'Start with a thought. Give it structure when you need it.'
 		);
 
@@ -280,16 +280,16 @@ test.describe('document demo', () => {
 			.toBe(originalOrder.indexOf('page-callout') - 1);
 
 		// Notion nests from the keyboard: Tab, then Shift+Tab.
-		await page.locator('[data-edytor-id="page-task-two"] [data-edytor-text]').first().click();
+		await page.locator('[data-edytor-block="page-task-two"] [data-edytor-content]').first().click();
 		await page.keyboard.press('Tab');
 		await expect(
-			page.locator('[data-edytor] > [data-edytor-block="true"][data-edytor-id="page-task-two"]')
+			page.locator('[data-edytor] > [data-edytor-block][data-edytor-block="page-task-two"]')
 		).toHaveCount(0);
 		await expect(handle(page, 'page-task-two')).toHaveCount(1);
 
 		await page.keyboard.press('Shift+Tab');
 		await expect(
-			page.locator('[data-edytor] > [data-edytor-block="true"][data-edytor-id="page-task-two"]')
+			page.locator('[data-edytor] > [data-edytor-block][data-edytor-block="page-task-two"]')
 		).toHaveCount(1);
 		issues.assertClean();
 	});
@@ -317,7 +317,7 @@ test.describe('document demo', () => {
 		await expect
 			.poll(() =>
 				page
-					.locator('[data-edytor-id="page-section-intro"]')
+					.locator('[data-edytor-block="page-section-intro"]')
 					.evaluate((node) => node.contains(window.getSelection()?.anchorNode ?? null))
 			)
 			.toBe(true);
@@ -327,12 +327,12 @@ test.describe('document demo', () => {
 	test('creates an editable code block from the slash menu', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await page.goto('/');
-		await page.locator('[data-edytor-id="page-end"] p').click();
+		await page.locator('[data-edytor-block="page-end"] p').click();
 		await page.keyboard.type('/code');
 		await expect(page.getByTestId('slash-menu-item')).toHaveText('Code');
 		await page.keyboard.press('Enter');
 		await page.keyboard.type('hello');
-		await expect(page.locator('[data-edytor-id="page-end"] pre code').last()).toContainText(
+		await expect(page.locator('[data-edytor-block="page-end"] pre code').last()).toContainText(
 			'hello'
 		);
 		issues.assertClean();

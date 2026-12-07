@@ -61,7 +61,7 @@ const readDom = (page: Page) =>
 	page.evaluate(() => {
 		const selection = window.getSelection();
 		const editor = document.querySelector('[data-edytor]');
-		const texts = Array.from(document.querySelectorAll('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll('[data-edytor-content]'));
 		const point = (node: Node | null, offset: number) => {
 			if (!node) return null;
 			const index = texts.findIndex((text) => text.contains(node));
@@ -87,7 +87,7 @@ test.describe('V4 projector — F-S6', () => {
 		await open(page);
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const element = document.querySelectorAll('[data-edytor-text="true"]')[0] as HTMLElement;
+			const element = document.querySelectorAll('[data-edytor-content]')[0] as HTMLElement;
 			const leaf = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
 			edytor.markUserGesture();
 			element.closest<HTMLElement>('[data-edytor]')!.focus();
@@ -129,7 +129,7 @@ test.describe('V4 projector — F-S9 focus verdict', () => {
 		expect(await activeInsideEditor(page)).toBe(true);
 		await page.keyboard.type('X');
 		await expect
-			.poll(() => page.locator('[data-edytor-text="true"]').first().textContent())
+			.poll(() => page.locator('[data-edytor-content]').first().textContent())
 			.toBe('leXad');
 		issues.assertClean();
 	});
@@ -253,7 +253,7 @@ test.describe('V4 projector — F-S11 the user’s move survives a remote apply 
 		await expectSelection(page, { startBlockPath: [0], yStart: 0, isCollapsed: true });
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const element = document.querySelectorAll('[data-edytor-text="true"]')[0] as HTMLElement;
+			const element = document.querySelectorAll('[data-edytor-content]')[0] as HTMLElement;
 			const leaf = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
 			window.getSelection()!.setBaseAndExtent(leaf, 1, leaf, 3);
 			edytor.doc.transact(

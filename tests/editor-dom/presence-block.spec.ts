@@ -31,10 +31,10 @@ test('a peer sharing blocks shows as a bar beside the block row', async ({ page 
 	await expect(bar).toBeVisible();
 	await expect(page.locator('[data-edytor-remote-cursor-label]')).toHaveText('Ada');
 	const row = (await page
-		.locator('[data-edytor-id="b"] [data-edytor-text]')
+		.locator('[data-edytor-block="b"] [data-edytor-content]')
 		.first()
 		.boundingBox())!;
-	const kid = (await page.locator('[data-edytor-id="k"][data-edytor-block]').boundingBox())!;
+	const kid = (await page.locator('[data-edytor-block="k"][data-edytor-block]').boundingBox())!;
 	const box = (await bar.boundingBox())!;
 	// Beside the block, spanning its own row, not its child.
 	expect(box.x).toBeLessThan(row.x);

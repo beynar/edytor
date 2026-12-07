@@ -35,7 +35,7 @@ const readBlockTexts = async (page: Page) =>
 	).children.map((block) => (block.content ?? []).map((part) => part.text ?? '@').join(''));
 const blockCounts = (page: Page) =>
 	page.evaluate(() => ({
-		dom: document.querySelectorAll('[data-edytor] [data-edytor-block="true"]').length,
+		dom: document.querySelectorAll('[data-edytor] [data-edytor-block]').length,
 		model: (window as Window & { __EDYTOR__?: any }).__EDYTOR__.facade.order().length
 	}));
 

@@ -56,7 +56,7 @@ const remoteFormatRange = (
 /** Pin the DOM node(s) the composition is hosted in so identity can be asserted later. */
 const stashCompositionDom = (page: Page, textIndex: number) =>
 	page.evaluate((index) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const host = texts[index];
 		if (!host) throw new Error(`Missing text element at index ${index}`);
 		const win = window as unknown as Record<string, unknown>;

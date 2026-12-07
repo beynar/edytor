@@ -85,7 +85,7 @@ const content = (page: Page) =>
 	});
 
 const box = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).first().boundingBox())!;
 
 /** A height in `id`'s first row: `at` 0 its top … 1 its bottom (24px rows). */
 const rowY = async (page: Page, id: string, at: number) => {
@@ -115,7 +115,7 @@ const shown = async (page: Page) => {
 	return page.evaluate(() => {
 		const bar = document.querySelector<HTMLElement>('[data-edytor-drop-indicator]');
 		const at = document.querySelector<HTMLElement>('[data-edytor-block-drop-position]');
-		return bar ? `${bar.dataset.position} ${at?.dataset.edytorId}` : null;
+		return bar ? `${bar.dataset.position} ${at?.dataset.edytorBlock}` : null;
 	});
 };
 
@@ -151,7 +151,7 @@ const dragTo = async (page: Page, id: string, to: { x: number; y: number }) => {
 				{ capture: true }
 			);
 	});
-	await page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first().hover();
+	await page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first().hover();
 	const grip = page.locator(`[data-testid="block-handle"][data-block-id="${id}"]`);
 	await expect(grip).toBeVisible();
 	const g = (await grip.boundingBox())!;

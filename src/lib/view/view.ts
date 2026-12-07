@@ -5,11 +5,13 @@ import {
 	serializeSelection
 } from '../commands/clipboard.js';
 import {
+	clearMarks,
 	deleteBackward,
 	deleteForward,
 	inheritableMarks,
 	insertText,
-	splitBlock
+	splitBlock,
+	toggleMark
 } from '../commands/text.js';
 import { eventChord } from '../core/editor.js';
 import { caret, isCollapsed, orderedRange, rangeSelection, samePoint } from '../core/selection.js';
@@ -167,6 +169,9 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const syncSel = (next: Selection, emit = false) => {
 		if (next && !sameEndpoints(next, editor.selection)) editor.setSelection(next, emit);
 	};
+	const adoptDomSel = (fallback?: Selection) => {
+		if (editor.selection?.kind !== 'blocks') syncSel(fallback ?? readDomSelection(host));
+	};
 
 	const syncFromDom = () => {
 		if (comp || suppressSelectionChange || syncDepth > 0 || isNativeControl(doc.activeElement)) {
@@ -311,9 +316,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		const tr = editor.selection?.kind === 'blocks' ? null : targetRangeToPoints(host, e);
 		const trExpanded =
 			!!tr && (tr.start.block !== tr.end.block || tr.start.offset !== tr.end.offset);
-		if (editor.selection?.kind !== 'blocks') {
-			syncSel(tr ? rangeSelection(tr.start, tr.end) : readDomSelection(host));
-		}
+		adoptDomSel(tr ? rangeSelection(tr.start, tr.end) : null);
 		// Never mutate block 0 silently when the document is non-empty and no selection is active.
 		if (!editor.selection && editor.doc.order().length > 0) {
 			e.preventDefault();
@@ -359,16 +362,22 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			} else if (e.inputType === 'insertReplacementText' && trExpanded) {
 				run(() => deleteBackward(editor));
 			} else handled = false;
-		} else if (e.inputType === 'deleteByDrag') {
-			run(() => {
-				if (editor.selection?.kind === 'range' && !isCollapsed(editor.selection))
-					deleteBackward(editor);
-			});
 		} else if (e.inputType === 'insertFromPaste' || e.inputType === 'insertFromDrop') {
 			if (e.dataTransfer) run(() => pasteDataTransfer(editor, e.dataTransfer!));
 			else handled = false;
-		} else if (trExpanded && e.inputType.startsWith('delete') && e.inputType.includes('Line')) {
-			run(() => deleteBackward(editor));
+		} else if (e.inputType.startsWith('delete') && (trExpanded || e.inputType === 'deleteByDrag')) {
+			run(() => {
+				if (trExpanded || (editor.selection?.kind === 'range' && !isCollapsed(editor.selection)))
+					deleteBackward(editor);
+			});
+		} else if (/^(?:format|indent|outdent)/.test(e.inputType)) {
+			const m = e.inputType.slice(6).toLowerCase().replace('strikethrough', 'strike');
+			if (m === 'remove') run(() => clearMarks(editor));
+			else if (editor.marks.has(m)) run(() => toggleMark(editor, m));
+			else {
+				e.preventDefault();
+				handled = false;
+			}
 		} else handled = false;
 		if (handled) scrollCaretIntoView(host);
 	};
@@ -379,9 +388,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		// Sync live browser DOM caret before keymap/editing (native Cmd+Left/Right, Home/End,
 		// or soft-line ArrowUp/Down can move DOM selection before async selectionchange fires),
 		// without clobbering an active block selection.
-		if (editor.selection?.kind !== 'blocks') {
-			syncSel(readDomSelection(host));
-		}
+		adoptDomSel();
 		const chord = eventChord(e);
 		if (!chord) return;
 		if (chord === 'mod+shift+v') {
@@ -526,13 +533,6 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		syncDomSelection();
 	};
 
-	const adoptDomSel = () => {
-		if (editor.selection?.kind !== 'blocks') {
-			const domSel = readDomSelection(host);
-			if (domSel) editor.setSelection(domSel, false);
-		}
-	};
-
 	const writeTransfer = (
 		dt: DataTransfer,
 		data: { plain: string; html: string; fragment?: string }
@@ -603,14 +603,6 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		const to = caretPointFromEvent(host, e);
 		if (to && moveTextRange(editor, drag.start, drag.end, to, e.altKey)) scrollCaretIntoView(host);
 	};
-	const onDragEnd = () => {
-		textDrag = null;
-	};
-
-	const onFocus = () => {
-		if (editor.selection?.kind === 'blocks') syncDomSelection();
-	};
-
 	const hostEvents: [string, EventListener][] = [
 		['beforeinput', onBeforeInput as EventListener],
 		['input', onInput as EventListener],
@@ -618,17 +610,17 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		['compositionstart', onCompositionStart as EventListener],
 		['compositionupdate', onCompositionUpdate as EventListener],
 		['compositionend', onCompositionEnd as EventListener],
-		['copy', (e) => void onCopy(e as ClipboardEvent)],
+		['copy', onCopy as unknown as EventListener],
 		['cut', onCut as EventListener],
 		['paste', onPaste as EventListener],
 		['dragstart', onDragStart as EventListener],
 		['dragover', onDragOver as EventListener],
 		['drop', onDrop as EventListener],
-		['focus', onFocus as EventListener]
+		['focus', () => editor.selection?.kind === 'blocks' && syncDomSelection()]
 	];
 	const docEvents: [string, EventListener][] = [
 		['selectionchange', onSelectionChange],
-		['dragend', onDragEnd]
+		['dragend', () => (textDrag = null)]
 	];
 	const bind = (add: boolean) => {
 		const m = add ? 'addEventListener' : 'removeEventListener';
@@ -650,11 +642,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		},
 		destroy() {
 			mo.disconnect();
-			offChange();
-			offInvalidate();
-			offSel();
-			offAny();
-			offPointer();
+			for (const off of [offChange, offInvalidate, offSel, offAny, offPointer]) off();
 			bind(false);
 			renderer.destroy();
 		}

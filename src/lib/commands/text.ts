@@ -23,15 +23,15 @@ export const findAncestor = (
 
 /** Outdent `id` inside `tx`: moves following siblings under `id` (preserving document order), then lifts `id` after its parent. */
 export const outdentInTx = (editor: Editor, tx: Tx, id: BlockId): boolean => {
-	const parent = tx.doc.parentOf(id);
-	if (parent === null) return false;
-	const parentPos = tx.doc.positionOf(parent);
+	const d = tx.doc;
+	const parent = d.parentOf(id);
+	const parentPos = parent !== null ? d.positionOf(parent) : null;
 	if (!parentPos || !editor.canPlace([id], parentPos.parent)) return false;
-	const siblings = tx.doc.children(parent);
+	const siblings = d.children(parent!);
 	const idx = siblings.indexOf(id);
 	const following = idx >= 0 ? siblings.slice(idx + 1) : [];
 	if (following.length && editor.canPlace(following, id)) {
-		tx.move(following, id, tx.doc.children(id).length);
+		tx.move(following, id, d.children(id).length);
 	}
 	tx.move([id], parentPos.parent, parentPos.index + 1);
 	return true;
@@ -230,14 +230,13 @@ export const deleteSelectionInTx = (editor: Editor, tx: Tx): Point | null => {
 };
 
 /** Ensure a valid insertion point inside `tx`, creating a fresh default block if all blocks were removed. */
-export const ensureCaretInTx = (editor: Editor, tx: Tx, pt: Point | null): Point => {
-	if (pt) return pt;
-	if (editor.selection?.kind !== 'blocks' && tx.doc.order().length > 0) {
-		return { block: tx.doc.order()[0]!, offset: 0 };
-	}
-	const [id] = tx.insert(null, 0, [{ type: editor.defaultBlockType }]);
-	return { block: id!, offset: 0 };
-};
+export const ensureCaretInTx = (editor: Editor, tx: Tx, pt: Point | null): Point =>
+	pt ?? {
+		block:
+			(editor.selection?.kind !== 'blocks' ? tx.doc.order()[0] : undefined) ??
+			tx.insert(null, 0, [{ type: editor.defaultBlockType }])[0]!,
+		offset: 0
+	};
 
 export const NON_INHERIT_MARK = /^(?:suggestion|comment(?::|$))/;
 export const inheritableMarks = (marks?: Marks): Marks => {
@@ -294,46 +293,49 @@ const walkRangeSpans = (
 	}
 };
 
-/** Toggle or set a mark over the current range selection (or stage pending marks when collapsed). */
-export const toggleMark = (editor: Editor, name: string, value: unknown = true): boolean => {
+const applyMark = (editor: Editor, name: string, value: unknown, toggle?: boolean): boolean => {
 	const sel = editor.selection;
 	if (sel?.kind !== 'range') return false;
 	const r = orderedRange(editor.doc, sel);
 	if (!r) return false;
-	let sample: Marks = {};
-	if (isCollapsed(sel)) {
-		sample = sel.marks ?? inheritableMarks(editor.doc.marksAt(r.start));
-	} else {
-		walkRangeSpans(editor.doc, r, (id, from) => {
-			sample = editor.doc.marksAt({ block: id, offset: from + 1 });
-			return true;
-		});
+	const collapsed = isCollapsed(sel);
+	const base = () => sel.marks ?? inheritableMarks(editor.doc.marksAt(r.start));
+	let v = value;
+	if (toggle) {
+		let sample: Marks = collapsed ? base() : {};
+		if (!collapsed) {
+			walkRangeSpans(editor.doc, r, (id, from) => {
+				sample = editor.doc.marksAt({ block: id, offset: from + 1 });
+				return true;
+			});
+		}
+		v = sample[name] === value || (value === true && Boolean(sample[name])) ? null : value;
 	}
-	return setMark(
-		editor,
-		name,
-		sample[name] === value || (value === true && Boolean(sample[name])) ? null : value
-	);
-};
-
-/** Explicitly set a mark value (or pass `null` to clear) across the selection. */
-export const setMark = (editor: Editor, name: string, value: unknown): boolean => {
-	const sel = editor.selection;
-	if (sel?.kind !== 'range') return false;
-	const r = orderedRange(editor.doc, sel);
-	if (!r) return false;
-	if (isCollapsed(sel)) {
-		const cur = { ...(sel.marks ?? inheritableMarks(editor.doc.marksAt(r.start))) };
-		if (value === null || value === undefined || value === false) delete cur[name];
-		else cur[name] = value;
+	if (collapsed) {
+		const cur = name ? { ...base() } : {};
+		if (name) {
+			if (!v) delete cur[name];
+			else cur[name] = v;
+		}
 		editor.setSelection(caret(r.start.block, r.start.offset, cur));
 		return true;
 	}
-	return !!editor.transact((tx) => {
-		walkRangeSpans(tx.doc, r, (id, from, len) => tx.format(id, from, len, { [name]: value }));
-		return true;
-	});
+	const patch: Marks = name ? { [name]: v } : {};
+	if (!name) for (const k of editor.marks.keys()) if (!NON_INHERIT_MARK.test(k)) patch[k] = null;
+	return !!editor.transact(
+		(tx) => (walkRangeSpans(tx.doc, r, (id, from, len) => tx.format(id, from, len, patch)), true)
+	);
 };
+
+/** Toggle or set a mark over the current range selection (or stage pending marks when collapsed). */
+export const toggleMark = (editor: Editor, name: string, value: unknown = true): boolean =>
+	applyMark(editor, name, value, true);
+
+/** Explicitly set a mark value (or pass `null` to clear; empty `name` clears all inheritable marks) across the selection. */
+export const setMark = (editor: Editor, name: string, value: unknown): boolean =>
+	applyMark(editor, name, value);
+
+export const clearMarks = (editor: Editor): boolean => applyMark(editor, '', null);
 
 export const CONTINUING_LIST_TYPES = new Set(
 	'bullet ordered todo bulleted-list-item numbered-list-item todo-item'.split(' ')
@@ -360,89 +362,59 @@ const insertAfterInTx = (tx: Tx, id: BlockId, type: string): boolean => {
 export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 	editor.backend.stopCapturing();
 	return !!editor.transact((tx) => {
-		// Enter while a block selection (e.g. void divider/equation/image) is active inserts a
-		// fresh paragraph right after the last selected block instead of deleting the selection.
-		if (editor.selection?.kind === 'blocks' && editor.selection.ids.length > 0) {
-			return insertAfterInTx(tx, editor.selection.ids.at(-1)!, nextType ?? editor.defaultBlockType);
+		const d = tx.doc;
+		const def = editor.defaultBlockType;
+		if (editor.selection?.kind === 'blocks' && editor.selection.ids.length) {
+			return insertAfterInTx(tx, editor.selection.ids.at(-1)!, nextType ?? def);
 		}
-
 		const at = deleteSelectionInTx(editor, tx);
-		if (!at) return false;
-		const blk = tx.doc.block(at.block);
-		if (!blk) return false;
+		const blk = at ? d.block(at.block) : undefined;
+		if (!at || !blk) return false;
 		const role = editor.roleOf(blk.type);
-
-		// Island blocks (e.g. tableCell, code) never split on Enter — insert a soft newline inside.
 		if (role?.island) {
 			tx.splice(at.block, at.offset, 0, '\n');
 			tx.select(caret(at.block, at.offset + 1));
 			return true;
 		}
-
-		// Void blocks with editable captions (e.g. image, custom widgets): never split the void;
-		// insert a fresh default paragraph right after the void block instead.
-		if (role?.void) return insertAfterInTx(tx, at.block, editor.defaultBlockType);
-
-		const len = tx.doc.lengthOf(at.block);
-		// Pressing Enter on an empty list/quote/callout item outdents (if nested) or exits to paragraph.
-		// Pressing Enter on an empty trailing default paragraph inside a non-container parent (callout/toggle/etc.)
-		// escapes one nesting level out after the parent.
-		if (!nextType && len === 0) {
-			const parent = tx.doc.parentOf(at.block);
-			const canOutdent = !!parent && !isStructuralContainer(editor, tx.doc, parent);
-			const isSpecialExit =
-				CONTINUING_LIST_TYPES.has(blk.type) || blk.type === 'quote' || blk.type === 'callout';
-			const isTrailingNested =
+		if (role?.void) return insertAfterInTx(tx, at.block, def);
+		const len = d.lengthOf(at.block);
+		if (!nextType && !len) {
+			const parent = d.parentOf(at.block);
+			const canOutdent = !!parent && !isStructuralContainer(editor, d, parent);
+			const special = CONTINUING_LIST_TYPES.has(blk.type) || blk.type === 'quote' || blk.type === 'callout';
+			const trailing =
 				canOutdent &&
-				blk.type === editor.defaultBlockType &&
-				!tx.doc.children(at.block).length &&
-				tx.doc.children(parent).at(-1) === at.block;
-			if (isSpecialExit || isTrailingNested) {
+				blk.type === def &&
+				!d.children(at.block).length &&
+				d.children(parent).at(-1) === at.block;
+			if (special || trailing) {
 				if (canOutdent && outdentInTx(editor, tx, at.block)) {
 					tx.select(caret(at.block, 0));
 					return true;
 				}
-				if (isSpecialExit) {
-					tx.patch(at.block, {
-						type: editor.defaultBlockType,
-						data: RESET_BLOCK_DATA[blk.type]
-					});
+				if (special) {
+					tx.patch(at.block, { type: def, data: RESET_BLOCK_DATA[blk.type] });
 					tx.select(caret(at.block, 0));
 					return true;
 				}
 			}
 		}
-
-		// Enter at the end of an open `toggle` or `callout` enters (or creates) its first child paragraph.
 		if (
 			!nextType &&
 			at.offset === len &&
-			((blk.type === 'toggle' && Boolean(blk.data?.open)) || blk.type === 'callout') &&
-			(len > 0 || tx.doc.children(at.block).length > 0)
+			((blk.type === 'toggle' && blk.data?.open) || blk.type === 'callout') &&
+			(len || d.children(at.block).length)
 		) {
-			const kids = tx.doc.children(at.block);
-			if (kids.length > 0 && tx.doc.lengthOf(kids[0]!) === 0) {
-				tx.select(caret(kids[0]!, 0));
-			} else {
-				const [childId] = tx.insert(at.block, 0, [{ type: editor.defaultBlockType }]);
-				if (childId) tx.select(caret(childId, 0));
-			}
+			const kids = d.children(at.block);
+			const id = kids.length && !d.lengthOf(kids[0]!) ? kids[0] : tx.insert(at.block, 0, [{ type: def }])[0];
+			if (id) tx.select(caret(id, 0));
 			return true;
 		}
-
 		const type =
-			nextType ??
-			(CONTINUING_LIST_TYPES.has(blk.type)
-				? blk.type
-				: at.offset === len
-					? editor.defaultBlockType
-					: blk.type);
+			nextType ?? (CONTINUING_LIST_TYPES.has(blk.type) ? blk.type : at.offset === len ? def : blk.type);
 		const newId = tx.split(at.block, at.offset, type);
-		if (type === 'todo' || type === 'todo-item') {
-			tx.patch(newId, { data: { checked: false } });
-		} else if (type === blk.type && Object.keys(blk.data).length > 0) {
-			tx.patch(newId, { data: { ...blk.data } });
-		}
+		if (type === 'todo' || type === 'todo-item') tx.patch(newId, { data: { checked: false } });
+		else if (type === blk.type && Object.keys(blk.data).length) tx.patch(newId, { data: { ...blk.data } });
 		tx.select(caret(newId, 0));
 		return true;
 	});
@@ -576,32 +548,32 @@ export const deleteBackward = (editor: Editor, unit: 'char' | 'word' = 'char'): 
 	deleteDir(editor, unit, -1, (p) => {
 		editor.backend.stopCapturing();
 		return !!editor.transact((tx) => {
-			const blk = tx.doc.block(p.block);
+			const d = tx.doc;
+			const def = editor.defaultBlockType;
+			const blk = d.block(p.block);
 			if (!blk) return false;
 			const role = editor.roleOf(blk.type);
 			if (role?.void) return false;
 			if (role?.island) {
-				if (blk.type === 'code' && !tx.doc.lengthOf(p.block)) {
-					tx.patch(p.block, { type: editor.defaultBlockType, data: RESET_BLOCK_DATA.code });
+				if (blk.type === 'code' && !d.lengthOf(p.block)) {
+					tx.patch(p.block, { type: def, data: RESET_BLOCK_DATA.code });
 					tx.select(caret(p.block, 0));
 					return true;
 				}
 				return false;
 			}
-			const parent = tx.doc.parentOf(p.block);
+			const parent = d.parentOf(p.block);
 			if (
 				parent &&
-				!isStructuralContainer(editor, tx.doc, parent) &&
-				(blk.type !== editor.defaultBlockType ||
-					(tx.doc.block(parent)?.type !== editor.defaultBlockType &&
-						tx.doc.positionOf(p.block)?.index === 0)) &&
+				!isStructuralContainer(editor, d, parent) &&
+				(blk.type !== def || (d.block(parent)?.type !== def && d.positionOf(p.block)?.index === 0)) &&
 				outdentInTx(editor, tx, p.block)
 			) {
 				tx.select(caret(p.block, 0));
 				return true;
 			}
-			if (blk.type !== editor.defaultBlockType) {
-				tx.patch(p.block, { type: editor.defaultBlockType, data: RESET_BLOCK_DATA[blk.type] });
+			if (blk.type !== def) {
+				tx.patch(p.block, { type: def, data: RESET_BLOCK_DATA[blk.type] });
 				return true;
 			}
 			return mergeAcrossInTx(editor, tx, p.block, -1);

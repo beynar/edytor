@@ -6,10 +6,10 @@ import { modKey, trackPageIssues, waitForEditorReady } from './helpers';
  * menu takes the typing, and the picked kind lands after the block, the
  * caret in it, as one undo step.
  */
-const topBlocks = (page: Page) => page.locator('[data-edytor] > [data-edytor-block="true"]');
+const topBlocks = (page: Page) => page.locator('[data-edytor] > [data-edytor-block]');
 
 const openPlus = async (page: Page, id: string) => {
-	await page.locator(`[data-edytor-id="${id}"]`).hover();
+	await page.locator(`[data-edytor-block="${id}"]`).hover();
 	await page
 		.locator(`[data-edytor-block-handle-host][data-block-id="${id}"] [data-testid="block-add"]`)
 		.click();
@@ -21,7 +21,7 @@ test('the + inserts nothing until a kind is picked, then one heading after the b
 	const issues = trackPageIssues(page);
 	await page.goto('/');
 	await waitForEditorReady(page);
-	await page.locator('[data-edytor-id="page-end"] p').click();
+	await page.locator('[data-edytor-block="page-end"] p').click();
 	await page.keyboard.type('One');
 	const count = await topBlocks(page).count();
 
@@ -32,24 +32,24 @@ test('the + inserts nothing until a kind is picked, then one heading after the b
 	await expect(field).toHaveValue('head');
 	// The typing went to the menu: the document is as it was.
 	await expect(topBlocks(page)).toHaveCount(count);
-	await expect(page.locator('[data-edytor-id="page-end"]')).toHaveText('One');
+	await expect(page.locator('[data-edytor-block="page-end"]')).toHaveText('One');
 
 	await page.keyboard.press('Enter');
 	await expect(page.getByTestId('slash-menu')).toHaveCount(0);
 	await expect(topBlocks(page)).toHaveCount(count + 1);
-	const added = page.locator('[data-edytor-id="page-end"] + [data-edytor-block="true"]');
+	const added = page.locator('[data-edytor-block="page-end"] + [data-edytor-block]');
 	await expect(added).toHaveAttribute('data-edytor-type', 'heading');
 	await expect(added.locator(':scope > h1')).toHaveCount(1);
 
 	// One undo step takes the insertion back; redo gives it back with its caret.
 	await page.keyboard.press(`${modKey}+Z`);
 	await expect(topBlocks(page)).toHaveCount(count);
-	await expect(page.locator('[data-edytor-id="page-end"]')).toHaveText('One');
+	await expect(page.locator('[data-edytor-block="page-end"]')).toHaveText('One');
 	await page.keyboard.press(`${modKey}+Shift+Z`);
 	await expect(added).toHaveAttribute('data-edytor-type', 'heading');
 	await expect(added.locator(':scope > h1')).toHaveCount(1);
 	await page.keyboard.type('Title');
 	await expect(added.locator(':scope > h1')).toHaveText('Title');
-	await expect(page.locator('[data-edytor-id="page-end"]')).toHaveText('One');
+	await expect(page.locator('[data-edytor-block="page-end"]')).toHaveText('One');
 	issues.assertClean();
 });

@@ -78,7 +78,7 @@ const open = async (page: Page) => {
 						.filter(Boolean)
 						.join(' '),
 					live: preview.querySelectorAll(
-						'[contenteditable], [id], [data-edytor-id], [data-edytor-block], [data-edytor-text], [data-edytor-selected]'
+						'[contenteditable], [id], [data-edytor-block], [data-edytor-block], [data-edytor-content], [data-edytor-selected]'
 					).length,
 					paint: [
 						...new Set(
@@ -125,12 +125,12 @@ const open = async (page: Page) => {
 
 /** Drag `id`'s grip a little way down and answer what the drag image was set to. */
 const dragGrip = async (page: Page, id: string) => {
-	await page.locator(`[data-edytor-id="${id}"]`).first().hover();
+	await page.locator(`[data-edytor-block="${id}"]`).first().hover();
 	const grip = page.locator(`[data-testid="block-handle"][data-block-id="${id}"]`);
 	await expect(grip).toBeVisible();
 	const box = (await grip.boundingBox())!;
 	const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-	const block = (await page.locator(`[data-edytor-id="${id}"]`).first().boundingBox())!;
+	const block = (await page.locator(`[data-edytor-block="${id}"]`).first().boundingBox())!;
 	await page.mouse.move(at.x, at.y);
 	await page.mouse.down();
 	await page.mouse.move(at.x + 4, at.y + 4, { steps: 2 });
@@ -197,7 +197,7 @@ test.describe('the drag ghost', () => {
 		const issues = trackPageIssues(page);
 		await open(page);
 		const title = await page
-			.locator('[data-edytor-id="T"] > h1')
+			.locator('[data-edytor-block="T"] > h1')
 			.evaluate((node) => getComputedStyle(node).fontSize);
 		expect(title).toBe('40px');
 		const { image } = await dragGrip(page, 'T');

@@ -80,9 +80,9 @@ export const TEXTS = [
 ];
 
 export const box = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).first().boundingBox())!;
 export const textBox = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"] [data-edytor-text="true"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first().boundingBox())!;
 
 export type Point = { x: number; y: number };
 
@@ -121,8 +121,8 @@ export const hitAt = (page: Page, x: number, y: number) =>
 			const handle = hit?.closest<HTMLElement>('[data-edytor-block-handle-host]');
 			if (handle) return `handle:${handle.dataset.blockId}`;
 			if (hit?.closest('[data-edytor-column-resize]')) return 'resize';
-			const block = hit?.closest<HTMLElement>('[data-edytor-block="true"]');
-			return block ? `block:${block.dataset.edytorId}` : 'page';
+			const block = hit?.closest<HTMLElement>('[data-edytor-block]');
+			return block ? `block:${block.dataset.edytorBlock}` : 'page';
 		},
 		[x, y]
 	);

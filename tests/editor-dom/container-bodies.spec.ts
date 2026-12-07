@@ -70,7 +70,7 @@ const callout = [
 
 /** Click at the end of block `id`'s own text. */
 const endOf = async (page: Page, id: string) => {
-	const text = page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first();
+	const text = page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first();
 	const box = (await text.boundingBox())!;
 	await page.mouse.click(box.x + box.width - 1, box.y + box.height / 2);
 	await expect.poll(() => caret(page)).toEqual([expect.anything(), expect.anything(), 4]);
@@ -83,7 +83,7 @@ test.describe('container bodies', () => {
 		const issues = trackPageIssues(page);
 		const clock = await pageClock(page);
 		await open(page, toggle);
-		const details = page.locator('[data-edytor-id="t"]');
+		const details = page.locator('[data-edytor-block="t"]');
 		const hint = details.locator('[data-edytor-empty-body]');
 		// Closed: the browser hides the body, the hint with it.
 		await expect(hint).toBeHidden();
@@ -117,7 +117,7 @@ test.describe('container bodies', () => {
 		const issues = trackPageIssues(page);
 		const clock = await pageClock(page);
 		await open(page, toggle);
-		const details = page.locator('[data-edytor-id="t"]');
+		const details = page.locator('[data-edytor-block="t"]');
 		await details.locator('summary').evaluate((summary) => {
 			(summary.parentElement as HTMLDetailsElement).open = true;
 		});
@@ -154,11 +154,11 @@ test.describe('container bodies', () => {
 	test('`> ` makes an open toggle; Enter after its title goes into its body', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await open(page, [{ id: 'a', type: 'paragraph', content: [] }]);
-		await page.locator('[data-edytor-id="a"]').click();
+		await page.locator('[data-edytor-block="a"]').click();
 		await expect.poll(() => caret(page)).toEqual(['root', 0, 0]);
 		await page.keyboard.type('> Title');
 		await expect.poll(() => outline(page)).toEqual(['toggle "Title"']);
-		const details = page.locator('[data-edytor-id="a"]');
+		const details = page.locator('[data-edytor-block="a"]');
 		await expect
 			.poll(() => details.evaluate((node) => (node as HTMLDetailsElement).open))
 			.toBe(true);
@@ -173,7 +173,7 @@ test.describe('container bodies', () => {
 		const issues = trackPageIssues(page);
 		await open(page, callout);
 		await notionTheme(page);
-		const title = page.locator('[data-edytor-id="c"] [data-edytor-callout-title]');
+		const title = page.locator('[data-edytor-block="c"] [data-edytor-callout-title]');
 		await expect(title).toHaveCSS('font-weight', '600');
 		await endOf(page, 'c');
 		await page.keyboard.press('Enter');
@@ -187,7 +187,7 @@ test.describe('container bodies', () => {
 	test("a callout's hint: a click starts its content", async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await open(page, callout);
-		const hint = page.locator('[data-edytor-id="c"] [data-edytor-empty-body]');
+		const hint = page.locator('[data-edytor-block="c"] [data-edytor-empty-body]');
 		await expect(hint).toHaveText('Empty callout. Click or drop blocks inside.');
 		await hint.click();
 		await page.keyboard.type('Body');
@@ -200,9 +200,9 @@ test.describe('container bodies', () => {
 	test('a block dropped on the hint nests inside the callout', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await open(page, callout, '&handles=true');
-		const hint = page.locator('[data-edytor-id="c"] [data-edytor-empty-body]');
+		const hint = page.locator('[data-edytor-block="c"] [data-edytor-empty-body]');
 		const box = (await hint.boundingBox())!;
-		await page.locator('[data-edytor-id="p"]').hover();
+		await page.locator('[data-edytor-block="p"]').hover();
 		await page
 			.locator('[data-testid="block-handle"][data-block-id="p"]')
 			.dragTo(hint, { targetPosition: { x: 8, y: box.height / 2 } });

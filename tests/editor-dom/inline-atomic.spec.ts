@@ -24,8 +24,8 @@ const stripIds = <T>(value: T): T => {
 const selectInlineBlockByIndex = async (page: Page, index: number) => {
 	await page.evaluate((inlineIndex) => {
 		const inlineBlocks = Array.from(
-			document.querySelectorAll<HTMLElement>('[data-edytor-inline-block]')
-		).filter((element) => !element.parentElement?.closest('[data-edytor-inline-block]'));
+			document.querySelectorAll<HTMLElement>('[data-edytor-atom]')
+		).filter((element) => !element.parentElement?.closest('[data-edytor-atom]'));
 		const target = inlineBlocks[inlineIndex];
 		const editor = document.querySelector<HTMLElement>('[data-edytor]');
 		if (!target || !editor) {
@@ -49,8 +49,8 @@ const selectInlineBlockByIndex = async (page: Page, index: number) => {
 const insertBogusLineBreakAroundInlineBlock = async (page: Page, placement: 'before' | 'after') => {
 	await page.evaluate((lineBreakPlacement) => {
 		const inlineBlocks = Array.from(
-			document.querySelectorAll<HTMLElement>('[data-edytor-inline-block]')
-		).filter((element) => !element.parentElement?.closest('[data-edytor-inline-block]'));
+			document.querySelectorAll<HTMLElement>('[data-edytor-atom]')
+		).filter((element) => !element.parentElement?.closest('[data-edytor-atom]'));
 		const target = inlineBlocks[1];
 		const parent = target?.parentNode;
 		if (!target || !parent) {
@@ -66,20 +66,20 @@ const insertBogusLineBreakAroundInlineBlock = async (page: Page, placement: 'bef
 const readTopLevelInlineBlockCount = (page: Page) =>
 	page.evaluate(
 		() =>
-			Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-inline-block]')).filter(
-				(element) => !element.parentElement?.closest('[data-edytor-inline-block]')
+			Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-atom]')).filter(
+				(element) => !element.parentElement?.closest('[data-edytor-atom]')
 			).length
 	);
 
 const installInlineTypingStabilityProbe = async (page: Page) => {
 	await page.evaluate(() => {
 		const targetText = Array.from(
-			document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
+			document.querySelectorAll<HTMLElement>('[data-edytor-content]')
 		).find((text) => text.textContent === 'lead ');
 		const parent = targetText?.closest('[data-edytor-type="paragraph"]');
-		const inlineBlock = parent?.querySelector<HTMLElement>('[data-edytor-inline-block]');
+		const inlineBlock = parent?.querySelector<HTMLElement>('[data-edytor-atom]');
 		const trailingText = Array.from(
-			parent?.querySelectorAll<HTMLElement>('[data-edytor-text="true"]') ?? []
+			parent?.querySelectorAll<HTMLElement>('[data-edytor-content]') ?? []
 		).find((text) => text.textContent === ' end');
 		if (!targetText || !parent || !inlineBlock || !trailingText) {
 			throw new Error('Missing inline stability probe targets');
@@ -143,12 +143,12 @@ const readInlineTypingStabilityProbe = (page: Page) =>
 
 		const parent = probe.inlineBlock.closest('[data-edytor-type="paragraph"]');
 		const currentLeadingText = Array.from(
-			parent?.querySelectorAll<HTMLElement>('[data-edytor-text="true"]') ?? []
+			parent?.querySelectorAll<HTMLElement>('[data-edytor-content]') ?? []
 		).find((text) => text.textContent === 'lead X');
 		const currentTrailingText = Array.from(
-			parent?.querySelectorAll<HTMLElement>('[data-edytor-text="true"]') ?? []
+			parent?.querySelectorAll<HTMLElement>('[data-edytor-content]') ?? []
 		).find((text) => text.textContent === ' end');
-		const currentInlineBlock = parent?.querySelector<HTMLElement>('[data-edytor-inline-block]');
+		const currentInlineBlock = parent?.querySelector<HTMLElement>('[data-edytor-atom]');
 
 		return {
 			removedTargets: probe.removedTargets,
@@ -162,11 +162,11 @@ const installMarkedInlineTypingStabilityProbe = async (page: Page) => {
 	await page.evaluate(() => {
 		const parent = document.querySelector<HTMLElement>('[data-edytor-type="paragraph"]');
 		const inlineBlocks = Array.from(
-			parent?.querySelectorAll<HTMLElement>('[data-edytor-inline-block]') ?? []
-		).filter((element) => !element.parentElement?.closest('[data-edytor-inline-block]'));
+			parent?.querySelectorAll<HTMLElement>('[data-edytor-atom]') ?? []
+		).filter((element) => !element.parentElement?.closest('[data-edytor-atom]'));
 		const secondInlineBlock = inlineBlocks[1];
 		const textParts = Array.from(
-			parent?.querySelectorAll<HTMLElement>('[data-edytor-text="true"]') ?? []
+			parent?.querySelectorAll<HTMLElement>('[data-edytor-content]') ?? []
 		);
 		const worldText = textParts.find((text) => text.textContent?.startsWith('World'));
 		const proutText = textParts.find((text) => text.textContent === 'Prout');
@@ -232,10 +232,10 @@ const readMarkedInlineTypingStabilityProbe = (page: Page) =>
 
 		const parent = document.querySelector<HTMLElement>('[data-edytor-type="paragraph"]');
 		const inlineBlocks = Array.from(
-			parent?.querySelectorAll<HTMLElement>('[data-edytor-inline-block]') ?? []
-		).filter((element) => !element.parentElement?.closest('[data-edytor-inline-block]'));
+			parent?.querySelectorAll<HTMLElement>('[data-edytor-atom]') ?? []
+		).filter((element) => !element.parentElement?.closest('[data-edytor-atom]'));
 		const textParts = Array.from(
-			parent?.querySelectorAll<HTMLElement>('[data-edytor-text="true"]') ?? []
+			parent?.querySelectorAll<HTMLElement>('[data-edytor-content]') ?? []
 		);
 
 		return {
@@ -249,8 +249,8 @@ const readMarkedInlineTypingStabilityProbe = (page: Page) =>
 const clickJustAfterInlineBlock = async (page: Page, inlineIndex: number) => {
 	const point = await page.evaluate((targetIndex) => {
 		const inlineBlocks = Array.from(
-			document.querySelectorAll<HTMLElement>('[data-edytor-inline-block]')
-		).filter((element) => !element.parentElement?.closest('[data-edytor-inline-block]'));
+			document.querySelectorAll<HTMLElement>('[data-edytor-atom]')
+		).filter((element) => !element.parentElement?.closest('[data-edytor-atom]'));
 		const inlineBlock = inlineBlocks[targetIndex];
 		if (!inlineBlock) {
 			throw new Error(`Missing inline block at index ${targetIndex}`);
@@ -269,8 +269,8 @@ const clickJustAfterInlineBlock = async (page: Page, inlineIndex: number) => {
 const clickJustBeforeInlineBlock = async (page: Page, inlineIndex: number) => {
 	const point = await page.evaluate((targetIndex) => {
 		const inlineBlocks = Array.from(
-			document.querySelectorAll<HTMLElement>('[data-edytor-inline-block]')
-		).filter((element) => !element.parentElement?.closest('[data-edytor-inline-block]'));
+			document.querySelectorAll<HTMLElement>('[data-edytor-atom]')
+		).filter((element) => !element.parentElement?.closest('[data-edytor-atom]'));
 		const inlineBlock = inlineBlocks[targetIndex];
 		if (!inlineBlock) {
 			throw new Error(`Missing inline block at index ${targetIndex}`);
@@ -323,7 +323,7 @@ test.describe('browser inline atomic behavior', () => {
 				{ type: 'mention', data: {} },
 				{ text: 'x', marks: { bold: true } }
 			]);
-		await expect(page.locator('[data-edytor-inline-block]')).not.toHaveCount(0);
+		await expect(page.locator('[data-edytor-atom]')).not.toHaveCount(0);
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
@@ -823,7 +823,7 @@ test.describe('browser inline atomic behavior', () => {
 		await page
 			.locator('[data-edytor-type="paragraph"]')
 			.nth(1)
-			.locator('[data-edytor-inline-block]')
+			.locator('[data-edytor-atom]')
 			.first()
 			.click();
 		await expect
@@ -867,7 +867,7 @@ test.describe('browser inline atomic behavior', () => {
 		await page
 			.locator('[data-edytor-type="paragraph"]')
 			.nth(1)
-			.locator('[data-edytor-inline-block]')
+			.locator('[data-edytor-atom]')
 			.first()
 			.click();
 		// Let the press's late `selectionchange` arrive before reading.
@@ -904,7 +904,7 @@ test.describe('browser inline atomic behavior', () => {
 		await page
 			.locator('[data-edytor-type="paragraph"]')
 			.nth(1)
-			.locator('[data-edytor-inline-block]')
+			.locator('[data-edytor-atom]')
 			.first()
 			.click();
 		await expect
@@ -995,7 +995,7 @@ test.describe('browser inline atomic behavior', () => {
 		await page
 			.locator('[data-edytor-type="paragraph"]')
 			.nth(1)
-			.locator('[data-edytor-inline-block]')
+			.locator('[data-edytor-atom]')
 			.first()
 			.click();
 		await expect
@@ -1042,7 +1042,7 @@ test.describe('browser inline atomic behavior', () => {
 
 		await page.goto('/test/dom?scenario=inline');
 		await waitForEditorReady(page);
-		const texts = page.locator('[data-edytor-text="true"]');
+		const texts = page.locator('[data-edytor-content]');
 		await expect(texts).toHaveCount(4);
 
 		await texts.nth(2).click({ clickCount: 3 });
@@ -1103,10 +1103,10 @@ test.describe('browser inline atomic behavior', () => {
 					page.evaluate(() => {
 						const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 						const elements = Array.from(
-							document.querySelectorAll<HTMLElement>('[data-edytor-inline-block]')
+							document.querySelectorAll<HTMLElement>('[data-edytor-atom]')
 						);
 						const inlineBlocks = elements.filter(
-							(element) => !element.parentElement?.closest('[data-edytor-inline-block]')
+							(element) => !element.parentElement?.closest('[data-edytor-atom]')
 						);
 						return {
 							inlineDomNodes: inlineBlocks.length,
@@ -1236,15 +1236,15 @@ test.describe('browser inline atomic behavior', () => {
 					}
 
 					const inlineAtoms = Array.from(
-						block.querySelectorAll<HTMLElement>('[data-edytor-inline-block]')
-					).filter((element) => !element.parentElement?.closest('[data-edytor-inline-block]'));
+						block.querySelectorAll<HTMLElement>('[data-edytor-atom]')
+					).filter((element) => !element.parentElement?.closest('[data-edytor-atom]'));
 					return {
 						boldText: Array.from(block.querySelectorAll<HTMLElement>('[data-edytor-mark="bold"]'))
 							.map((element) => element.textContent)
 							.join('|'),
 						inlineCount: inlineAtoms.length,
 						textLeaves: Array.from(
-							block.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
+							block.querySelectorAll<HTMLElement>('[data-edytor-content]')
 						).map((element) => element.textContent)
 					};
 				})

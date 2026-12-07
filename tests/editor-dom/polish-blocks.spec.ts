@@ -9,7 +9,7 @@ import { readJsonByTestId, trackPageIssues, waitForEditorReady } from './helpers
  */
 type Value = { children: Array<{ id?: string; type: string; data?: Record<string, unknown> }> };
 const ROUTE = '/test/dom?scenario=polish&polish=1&handles=true';
-const block = (page: Page, id: string) => page.locator(`[data-edytor-id="${id}"]`);
+const block = (page: Page, id: string) => page.locator(`[data-edytor-block="${id}"]`);
 const blockOf = async (page: Page, id: string) =>
 	(await readJsonByTestId<Value>(page, 'value')).children.find((b) => b.id === id);
 
@@ -45,7 +45,7 @@ test.describe('block colours, toggle headings, table of contents, page block', (
 		const issues = trackPageIssues(page);
 		await page.goto(ROUTE);
 		await waitForEditorReady(page);
-		const text = block(page, 'intro').locator('[data-edytor-text]').first();
+		const text = block(page, 'intro').locator('[data-edytor-content]').first();
 		await text.click();
 		await page.keyboard.press('Home');
 		await page.keyboard.type('> # ');
@@ -79,7 +79,7 @@ test.describe('block colours, toggle headings, table of contents, page block', (
 		await expect.poll(opened).toBe('page-2');
 
 		// A new line after the intro, then the slash menu's "Page".
-		const text = block(page, 'intro').locator('[data-edytor-text]').first();
+		const text = block(page, 'intro').locator('[data-edytor-content]').first();
 		await text.click();
 		await page.keyboard.press('End');
 		await page.keyboard.press('Enter');
@@ -134,7 +134,7 @@ test.describe('block colours, toggle headings, table of contents, page block', (
 		const issues = trackPageIssues(page);
 		await page.goto(ROUTE);
 		await waitForEditorReady(page);
-		const text = block(page, 'intro').locator('[data-edytor-text]').first();
+		const text = block(page, 'intro').locator('[data-edytor-content]').first();
 		await text.click();
 		await page.keyboard.press('End');
 		await page.keyboard.type(' /red');

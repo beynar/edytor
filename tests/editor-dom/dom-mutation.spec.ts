@@ -20,7 +20,7 @@ const replaceManagedTextNodeWithBrowserWrapper = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, value, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -56,7 +56,7 @@ const insertBrowserWrapperInsideManagedText = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, value, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -90,7 +90,7 @@ const insertWebKitConvertedSpaceInsideManagedText = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -126,7 +126,7 @@ const wrapManagedTextContentWithBrowserWrapper = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -164,7 +164,7 @@ const insertBrowserManagedMarkCloneInsideManagedText = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, value, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -202,7 +202,7 @@ const flipLinkBoldDomNestingInsideManagedText = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -261,7 +261,7 @@ const replaceManagedTextCharacterData = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, value, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -305,7 +305,7 @@ const splitManagedTextDomTextNode = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, splitOffset, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -911,7 +911,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 		await setSelectionByTextIndex(page, 0, 4);
 
 		await page.evaluate(() => {
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!text) {
 				throw new Error('Missing managed text element');
 			}
@@ -931,7 +931,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 						color: node.style.color,
 						spellcheck: node.getAttribute('spellcheck'),
 						edytorText: node.getAttribute('data-edytor-text'),
-						edytorId: node.getAttribute('data-edytor-id'),
+						edytorId: node.getAttribute('data-edytor-block'),
 						whiteSpace: node.style.whiteSpace
 					}));
 				return text;
@@ -970,7 +970,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 		// healing is in-place (the bound element keeps its node identity), so
 		// the stashed reference stays valid to assert on.
 		await page.evaluate(() => {
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!text) {
 				throw new Error('Missing managed text element');
 			}
@@ -990,7 +990,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 					}
 					return {
 						edytorText: element.getAttribute('data-edytor-text'),
-						edytorId: element.getAttribute('data-edytor-id'),
+						edytorId: element.getAttribute('data-edytor-block'),
 						empty: element.getAttribute('data-edytor-text-empty')
 					};
 				})
@@ -1015,7 +1015,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 		await setSelectionByTextIndex(page, 0, 4);
 
 		await page.evaluate(() => {
-			const block = document.querySelector<HTMLElement>('[data-edytor-block="true"]');
+			const block = document.querySelector<HTMLElement>('[data-edytor-block]');
 			if (!block) {
 				throw new Error('Missing managed block element');
 			}
@@ -1032,7 +1032,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 						return {
 							type: block?.getAttribute('data-edytor-type'),
 							block: block?.getAttribute('data-edytor-block'),
-							id: block?.getAttribute('data-edytor-id')
+							id: block?.getAttribute('data-edytor-block')
 						};
 					})
 			)
@@ -1082,7 +1082,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 		// wrapper). The characterData write collapses the DOM caret, so the
 		// selection is re-established the way the keyboard does.
 		await page.evaluate(() => {
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 			const textNode = Array.from(text?.childNodes ?? []).find(
 				(node) => node.nodeType === Node.TEXT_NODE
 			);
@@ -1134,7 +1134,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 		// ignore-guards and is not what the platform produces.
 		await page.evaluate(() => {
 			const editor = document.querySelector<HTMLElement>('[data-edytor]');
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 			const textNode = Array.from(text?.childNodes ?? []).find(
 				(node) => node.nodeType === Node.TEXT_NODE
 			) as Text | undefined;
@@ -1234,7 +1234,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 		await setSelectionByTextIndex(page, 0, 4);
 
 		await page.evaluate(() => {
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!text) {
 				throw new Error('Missing managed text element');
 			}
@@ -1318,7 +1318,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 					if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) {
 						return null;
 					}
-					const text = editor.querySelector<HTMLElement>('[data-edytor-text="true"]');
+					const text = editor.querySelector<HTMLElement>('[data-edytor-content]');
 					if (!text) return null;
 					const measure = document.createRange();
 					measure.selectNodeContents(text);
@@ -1342,7 +1342,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 			const selection = window.getSelection();
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			const range = selection!.getRangeAt(0);
-			const text = editor!.querySelector<HTMLElement>('[data-edytor-text="true"]')!;
+			const text = editor!.querySelector<HTMLElement>('[data-edytor-content]')!;
 			const measure = document.createRange();
 			measure.selectNodeContents(text);
 			measure.setEnd(range.startContainer, range.startOffset);

@@ -89,7 +89,7 @@ test.describe('a mouse selection crossing into another column becomes a block se
 		]).toContainEqual(done.ids);
 		// No native range is left once the button is up.
 		expect(await selectedText(page)).toBe('');
-		await expect(page.locator('[data-edytor-id="A2"]')).toHaveAttribute(
+		await expect(page.locator('[data-edytor-block="A2"]')).toHaveAttribute(
 			'data-edytor-selected',
 			'true'
 		);
@@ -145,7 +145,7 @@ test.describe('a mouse selection crossing into another column becomes a block se
 			ids: ['A', 'A2', 'A3', 'B', 'B2', 'B3']
 		});
 		await expect(
-			page.locator('[data-edytor-id="C"] [data-edytor-columns-selected="true"]')
+			page.locator('[data-edytor-block="C"] [data-edytor-columns-selected="true"]')
 		).toHaveCount(1);
 		issues.assertClean();
 	});

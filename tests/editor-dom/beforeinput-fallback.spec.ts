@@ -49,8 +49,8 @@ const readSecondInlineContentShape = async (page: Parameters<typeof readJsonByTe
 const readTopLevelInlineBlockCount = async (page: Parameters<typeof readJsonByTestId>[0]) =>
 	page.evaluate(
 		() =>
-			Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-inline-block]')).filter(
-				(element) => !element.parentElement?.closest('[data-edytor-inline-block]')
+			Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-atom]')).filter(
+				(element) => !element.parentElement?.closest('[data-edytor-atom]')
 			).length
 	);
 
@@ -76,10 +76,10 @@ const dispatchKeydownWithNativeBlockMerge = async (
 		async ({ key, inputType }) => {
 			const editor = document.querySelector<HTMLElement>('[data-edytor]');
 			const blocks = Array.from(
-				document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]')
+				document.querySelectorAll<HTMLElement>('[data-edytor-block]')
 			);
-			const firstText = blocks[0]?.querySelector<HTMLElement>('[data-edytor-text="true"]');
-			const secondText = blocks[1]?.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const firstText = blocks[0]?.querySelector<HTMLElement>('[data-edytor-content]');
+			const secondText = blocks[1]?.querySelector<HTMLElement>('[data-edytor-content]');
 			const secondBlock = blocks[1];
 			const firstTextNode =
 				firstText &&
@@ -134,8 +134,8 @@ const dispatchKeydownEnterWithNativeTrailingBlock = async (
 ) =>
 	page.evaluate(async () => {
 		const editor = document.querySelector<HTMLElement>('[data-edytor]');
-		const parentBlock = document.querySelector<HTMLElement>('[data-edytor-block="true"]');
-		const parentText = parentBlock?.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const parentBlock = document.querySelector<HTMLElement>('[data-edytor-block]');
+		const parentText = parentBlock?.querySelector<HTMLElement>('[data-edytor-content]');
 		if (!editor || !parentBlock || !parentText) {
 			throw new Error('Missing editable nodes for native Enter simulation');
 		}
@@ -178,7 +178,7 @@ const dispatchKeydownShiftEnterWithNativeLineBreak = async (
 	page: Parameters<typeof readJsonByTestId>[0]
 ) =>
 	page.evaluate(async () => {
-		const firstText = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const firstText = document.querySelector<HTMLElement>('[data-edytor-content]');
 		const firstTextNode =
 			firstText &&
 			Array.from(firstText.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
@@ -222,7 +222,7 @@ const dispatchKeydownShiftEnterWithNativeLineBreak = async (
 
 const dispatchModifierBackspaceWordDelete = async (page: Parameters<typeof readJsonByTestId>[0]) =>
 	page.evaluate(() => {
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		if (!text) {
 			throw new Error('Missing editable text node for native word deletion simulation');
 		}
@@ -240,7 +240,7 @@ const dispatchModifierBackspaceWordDelete = async (page: Parameters<typeof readJ
 
 const dispatchModifierDeleteWordForward = async (page: Parameters<typeof readJsonByTestId>[0]) =>
 	page.evaluate(() => {
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		if (!text) {
 			throw new Error('Missing editable text node for native forward word deletion simulation');
 		}
@@ -261,7 +261,7 @@ const dispatchModifierLineDelete = async (
 	direction: 'backward' | 'forward'
 ) =>
 	page.evaluate((direction) => {
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		if (!text) {
 			throw new Error('Missing editable text node for native line deletion simulation');
 		}
@@ -293,7 +293,7 @@ const dispatchSelectedBlockKeydownWithNativeSurvivorRemoval = async (
 	page.evaluate(async (key) => {
 		const editor = document.querySelector<HTMLElement>('[data-edytor]');
 		const selectedBlock = document.querySelector<HTMLElement>('[data-edytor-selected="true"]');
-		const survivorBlock = document.querySelector<HTMLElement>('[data-edytor-block="true"]');
+		const survivorBlock = document.querySelector<HTMLElement>('[data-edytor-block]');
 		if (!editor || !selectedBlock || !survivorBlock) {
 			throw new Error(
 				'Missing selected block or survivor block for native deletion drift simulation'
@@ -330,12 +330,12 @@ const dispatchRangeDeleteAcrossInlineWithNativeDrift = async (
 ) =>
 	page.evaluate(async (key) => {
 		const editor = document.querySelector<HTMLElement>('[data-edytor]');
-		const blocks = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]'));
+		const blocks = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block]'));
 		const targetBlock = blocks[1];
 		const texts = Array.from(
-			targetBlock?.querySelectorAll<HTMLElement>('[data-edytor-text="true"]') ?? []
+			targetBlock?.querySelectorAll<HTMLElement>('[data-edytor-content]') ?? []
 		);
-		const inline = targetBlock?.querySelector<HTMLElement>('[data-edytor-inline-block]');
+		const inline = targetBlock?.querySelector<HTMLElement>('[data-edytor-atom]');
 		const startText = texts[0];
 		const endText = texts[1];
 		const startTextNode =
@@ -471,7 +471,7 @@ test.describe('browser beforeinput fallback behavior', () => {
 		expect(wasPrevented).toBe(false);
 
 		await expect.poll(() => readBlockTexts(page)).toEqual(['leadnote', '']);
-		await expect(page.locator('[data-edytor-block="true"]')).toHaveCount(2);
+		await expect(page.locator('[data-edytor-block]')).toHaveCount(2);
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
@@ -500,7 +500,7 @@ test.describe('browser beforeinput fallback behavior', () => {
 		expect(wasPrevented).toBe(false);
 
 		await expect.poll(() => readBlockTexts(page)).toEqual(['leadnote', '']);
-		await expect(page.locator('[data-edytor-block="true"]')).toHaveCount(2);
+		await expect(page.locator('[data-edytor-block]')).toHaveCount(2);
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
@@ -741,7 +741,7 @@ test.describe('browser beforeinput fallback behavior', () => {
 			expect(wasPrevented).toBe(true);
 
 			await expect.poll(() => readBlockPlainTexts(page)).toEqual(['First block', 'lead  tail']);
-			await expect(page.locator('[data-edytor-block="true"]')).toHaveCount(2);
+			await expect(page.locator('[data-edytor-block]')).toHaveCount(2);
 			await expect(page.locator('[data-edytor-selected="true"]')).toHaveCount(0);
 			await expectSelection(page, {
 				startBlockPath: [0],

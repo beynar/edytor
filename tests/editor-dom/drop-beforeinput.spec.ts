@@ -68,7 +68,7 @@ const dispatchEditorDrop = async (page: Page, payload: EditorDropPayload) =>
 			} as unknown as DataTransfer;
 		}
 
-		const sourceText = editor.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const sourceText = editor.querySelector<HTMLElement>('[data-edytor-content]');
 		if (drop.internalDrag && sourceText) {
 			sourceText.dispatchEvent(
 				new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer })

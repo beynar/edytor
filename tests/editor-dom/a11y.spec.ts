@@ -67,7 +67,7 @@ const root = (page: Page) => page.getByRole('textbox', { name: 'A calmer place t
 /** The element an IDREF attribute of `locator` names. */
 const named = (page: Page, id: string | null) => page.locator(`[id="${id}"]`);
 const text = (page: Page, id: string) =>
-	page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first();
+	page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first();
 
 test.describe('the demo editor passes an axe audit (WCAG 2.2 A/AA)', () => {
 	test('idle: the root textbox is named, every handle labelled', async ({ page }) => {
@@ -141,7 +141,7 @@ test.describe('the demo editor passes an axe audit (WCAG 2.2 A/AA)', () => {
 		const issues = trackPageIssues(page);
 		await open(page);
 		const index = await text(page, 'page-section-intro').evaluate((node) =>
-			[...document.querySelectorAll('[data-edytor-text]')].indexOf(node)
+			[...document.querySelectorAll('[data-edytor-content]')].indexOf(node)
 		);
 		await setSelectionByTextIndex(page, index, 0, index, 5);
 		const toolbar = page.getByRole('toolbar', { name: 'Text formatting' });

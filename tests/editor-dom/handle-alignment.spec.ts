@@ -38,7 +38,7 @@ const readBlockAlignment = (page: Page) =>
 				`[data-testid="block-handle"][data-block-id="${id}"]`
 			);
 			const block = document.querySelector<HTMLElement>(
-				`[data-edytor-block][data-edytor-id="${id}"]`
+				`[data-edytor-block][data-edytor-block="${id}"]`
 			);
 			// Not drawn yet (the overlay measures after the page lays out): the
 			// poll reads again, as a row waits for the fact it needs.
@@ -49,7 +49,7 @@ const readBlockAlignment = (page: Page) =>
 			const line =
 				id === 'page-code'
 					? block.querySelector(':scope > div:first-child')
-					: block.querySelector('[data-edytor-text="true"]');
+					: block.querySelector('[data-edytor-content]');
 			if (!line) throw new Error(`Missing visible line for ${id}`);
 			const lineCenter =
 				id === 'page-code'
@@ -110,7 +110,7 @@ test.describe('demo block handle alignment', () => {
 		// rows themselves (the overlay follows a layout change a frame later).
 		await page.waitForFunction(
 			() =>
-				document.querySelector('[data-edytor-id="page-equation"] .katex') !== null &&
+				document.querySelector('[data-edytor-block="page-equation"] .katex') !== null &&
 				document.fonts.status === 'loaded'
 		);
 		await expect
@@ -147,7 +147,7 @@ test.describe('demo block handle alignment', () => {
 		const hostHeight = () =>
 			page.evaluate(() => document.querySelector('[data-edytor]')!.getBoundingClientRect().height);
 		const height = await hostHeight();
-		await page.addStyleTag({ content: '[data-edytor-id="page-intro"] { font-size: 40px }' });
+		await page.addStyleTag({ content: '[data-edytor-block="page-intro"] { font-size: 40px }' });
 		expect(await hostHeight()).toBe(height);
 		await expect.poll(aligned).toBe(true);
 		issues.assertClean();
@@ -220,8 +220,8 @@ test.describe('demo block handle alignment', () => {
 				page.evaluate(() => {
 					const handle = document.querySelector<HTMLElement>('[data-testid="block-handle"]');
 					const line = document
-						.querySelector(`[data-edytor-block][data-edytor-id="${handle?.dataset.blockId}"]`)
-						?.querySelector('[data-edytor-text]');
+						.querySelector(`[data-edytor-block][data-edytor-block="${handle?.dataset.blockId}"]`)
+						?.querySelector('[data-edytor-content]');
 					if (!handle || !line) return Infinity;
 					const handleRect = handle.getBoundingClientRect();
 					const lineRect = line.getClientRects()[0];

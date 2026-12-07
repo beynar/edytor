@@ -15,11 +15,11 @@ test.describe('P8 — IME on a large page', () => {
 		await page.goto('/test/large');
 		await page.waitForFunction(() => '__large' in window, null, { timeout: 60_000 });
 		const last = page.locator(
-			'main > [data-edytor] [data-edytor-id="b4999"] [data-edytor-text="true"]'
+			'main > [data-edytor] [data-edytor-block="b4999"] [data-edytor-content]'
 		);
 		const before = await last.textContent();
 		await page
-			.locator('main > [data-edytor] [data-edytor-id="b1"] [data-edytor-text="true"]')
+			.locator('main > [data-edytor] [data-edytor-block="b1"] [data-edytor-content]')
 			.click();
 		await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End');
 		// The editor adopts the browser's caret move (its selectionchange) before the IME starts.

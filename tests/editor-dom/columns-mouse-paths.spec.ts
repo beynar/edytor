@@ -35,7 +35,7 @@ const open = async (page: Page) => {
 const openDemo = async (page: Page) => {
 	await page.goto(`/?doc=mouse-paths-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 	await waitForEditorReady(page);
-	await expect(page.locator('[data-edytor-id="page-column-right-text"]')).toBeVisible();
+	await expect(page.locator('[data-edytor-block="page-column-right-text"]')).toBeVisible();
 };
 
 const tree = (page: Page) =>
@@ -51,11 +51,11 @@ const tree = (page: Page) =>
 const demoRoots = (page: Page) =>
 	page.evaluate(() =>
 		Array.from(
-			document.querySelectorAll<HTMLElement>('[contenteditable="true"] [data-edytor-block="true"]')
+			document.querySelectorAll<HTMLElement>('[contenteditable="true"] [data-edytor-block]')
 		)
-			.filter((block) => !block.parentElement?.closest('[data-edytor-block="true"]'))
+			.filter((block) => !block.parentElement?.closest('[data-edytor-block]'))
 			.map((block) =>
-				block.dataset.edytorType === 'columns' ? 'L' : (block.dataset.edytorId ?? '')
+				block.dataset.edytorType === 'columns' ? 'L' : (block.dataset.edytorBlock ?? '')
 			)
 	);
 
@@ -98,7 +98,7 @@ const hitAt = (page: Page, x: number, y: number) =>
 			const handle = hit?.closest<HTMLElement>('[data-edytor-block-handle-host]');
 			if (handle) return `handle:${handle.dataset.blockId}`;
 			if (hit?.closest('[data-edytor-column-resize]')) return 'resize';
-			if (hit?.closest('[data-edytor-block="true"]')) return 'block';
+			if (hit?.closest('[data-edytor-block]')) return 'block';
 			return 'page';
 		},
 		[x, y]
@@ -111,7 +111,7 @@ const hitAt = (page: Page, x: number, y: number) =>
  */
 const reachGrip = async (page: Page, id: string, step: number) => {
 	const text = (await page
-		.locator(`[data-edytor-id="${id}"] [data-edytor-text="true"]`)
+		.locator(`[data-edytor-block="${id}"] [data-edytor-content]`)
 		.first()
 		.boundingBox())!;
 	await page.mouse.move(text.x + 20, text.y + Math.min(text.height, 24) / 2);
@@ -160,9 +160,9 @@ test.describe('columns: a handle is reached by a person’s mouse path (R1)', ()
 	}) => {
 		await open(page);
 		const [a, a2, b] = [
-			await page.locator('[data-edytor-id="A"]').boundingBox(),
-			await page.locator('[data-edytor-id="A2"]').boundingBox(),
-			await page.locator('[data-edytor-id="B"]').boundingBox()
+			await page.locator('[data-edytor-block="A"]').boundingBox(),
+			await page.locator('[data-edytor-block="A2"]').boundingBox(),
+			await page.locator('[data-edytor-block="B"]').boundingBox()
 		];
 		const left = a!.x + a!.width;
 		const mid = (left + b!.x) / 2;
@@ -189,7 +189,7 @@ test.describe('columns: a handle is reached by a person’s mouse path (R1)', ()
 		await open(page);
 		await reachGrip(page, 'A2', 3);
 		await page.mouse.down();
-		const z = (await page.locator('[data-edytor-id="Z"] [data-edytor-text]').boundingBox())!;
+		const z = (await page.locator('[data-edytor-block="Z"] [data-edytor-content]').boundingBox())!;
 		await page.mouse.move(z.x + 10, z.y + z.height - 3, { steps: 16 });
 		await page.mouse.move(z.x + 11, z.y + z.height - 3);
 		await frames(page);
@@ -217,7 +217,7 @@ test.describe('columns: a handle is reached by a person’s mouse path (R1)', ()
 		await open(page);
 		await reachGrip(page, 'B', 3);
 		await page.mouse.down();
-		const z = (await page.locator('[data-edytor-id="Z"] [data-edytor-text]').boundingBox())!;
+		const z = (await page.locator('[data-edytor-block="Z"] [data-edytor-content]').boundingBox())!;
 		await page.mouse.move(z.x + 10, z.y + z.height - 3, { steps: 16 });
 		await page.mouse.move(z.x + 11, z.y + z.height - 3);
 		await frames(page);
@@ -236,7 +236,7 @@ test.describe('columns: a handle is reached by a person’s mouse path (R1)', ()
 		});
 		await reachGrip(page, 'B', 3);
 		await page.mouse.down();
-		const z = (await page.locator('[data-edytor-id="Z"] [data-edytor-text]').boundingBox())!;
+		const z = (await page.locator('[data-edytor-block="Z"] [data-edytor-content]').boundingBox())!;
 		await page.mouse.move(z.x + 10, z.y + z.height - 3, { steps: 16 });
 		await page.mouse.move(z.x + 11, z.y + z.height - 3);
 		await frames(page);
@@ -280,12 +280,12 @@ test.describe('the demo: a drag straight down the handle column reorders (R2)', 
 		await openDemo(page);
 		// Mid-viewport: the drag's auto-scroll (near the window's edges) stays still.
 		await page
-			.locator('[data-edytor-id="page-task-one"]')
+			.locator('[data-edytor-block="page-task-one"]')
 			.evaluate((node) => node.scrollIntoView({ block: 'center' }));
 		const before = await demoRoots(page);
 		const at = await reachGrip(page, 'page-task-one', 4);
 		await page.mouse.down();
-		const target = (await page.locator('[data-edytor-id="page-bullet-two"]').boundingBox())!;
+		const target = (await page.locator('[data-edytor-block="page-bullet-two"]').boundingBox())!;
 		const seen: Array<string | null> = [];
 		for (let y = at.y + 6; y <= target.y + target.height - 3; y += 4) {
 			await page.mouse.move(at.x, y);
@@ -317,7 +317,7 @@ test.describe('columns: every beside band along a person’s path (R2)', () => {
 	const pageMargin = (page: Page) =>
 		page.getByTestId('editor-shell').evaluate((shell) => (shell.style.marginLeft = '160px'));
 	const box = async (page: Page, id: string) =>
-		(await page.locator(`[data-edytor-id="${id}"]`).first().boundingBox())!;
+		(await page.locator(`[data-edytor-block="${id}"]`).first().boundingBox())!;
 	/** Walk the pointer from `from` to `to` in `step` px moves, a frame after each. */
 	const walk = async (
 		page: Page,
@@ -439,7 +439,7 @@ test.describe('the block menu’s Turn into, by mouse, at 1280×720 (round-2 fin
 		await openDemo(page);
 		// A block in the lower part of the viewport (the flyout below it would run off).
 		await page
-			.locator('[data-edytor-id="page-quote"]')
+			.locator('[data-edytor-block="page-quote"]')
 			.evaluate((node) => node.scrollIntoView({ block: 'end' }));
 		await reachGrip(page, 'page-quote', 6);
 		await page.mouse.down();
@@ -474,7 +474,7 @@ test.describe('the block menu’s Turn into, by mouse, at 1280×720 (round-2 fin
 		await page.mouse.move(row.x + 30, row.y + row.height / 2, { steps: 6 });
 		await page.mouse.click(row.x + 30, row.y + row.height / 2);
 		const layout = page.locator('[data-edytor-columns]').filter({
-			has: page.locator('[data-edytor-id="page-quote"]')
+			has: page.locator('[data-edytor-block="page-quote"]')
 		});
 		await expect(layout.locator('[data-edytor-column]')).toHaveCount(5);
 		issues.assertClean();

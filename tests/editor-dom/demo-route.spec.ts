@@ -9,11 +9,11 @@ import {
 } from './helpers';
 
 const textInBlock = (page: Page, id: string) =>
-	page.locator(`[data-edytor-id="${id}"] [data-edytor-text="true"]`).first();
+	page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first();
 
 const readTextValues = (page: Page) =>
 	page.evaluate(() =>
-		Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')).map(
+		Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]')).map(
 			(text) => text.textContent?.replaceAll('\u200B', '') ?? ''
 		)
 	);
@@ -25,10 +25,10 @@ const selectTextInBlock = async (
 	endOffset = startOffset
 ) => {
 	const index = await page
-		.locator('[data-edytor-text="true"]')
+		.locator('[data-edytor-content]')
 		.evaluateAll(
 			(texts, blockId) =>
-				texts.findIndex((text) => Boolean(text.closest(`[data-edytor-id="${blockId}"]`))),
+				texts.findIndex((text) => Boolean(text.closest(`[data-edytor-block="${blockId}"]`))),
 			id
 		);
 	expect(index).toBeGreaterThanOrEqual(0);
@@ -36,7 +36,7 @@ const selectTextInBlock = async (
 };
 
 const createTextInEndBlock = async (page: Page, value: string) => {
-	await page.locator('[data-edytor-id="page-end"] p').click();
+	await page.locator('[data-edytor-block="page-end"] p').click();
 	await page.keyboard.type(value);
 	await expect(textInBlock(page, 'page-end')).toHaveText(value);
 };
@@ -48,7 +48,7 @@ test.describe('demo route editing regressions', () => {
 		const issues = trackPageIssues(page);
 		await page.goto('/');
 		await waitForEditorReady(page);
-		await page.locator('[data-edytor-id="page-end"] p').click();
+		await page.locator('[data-edytor-block="page-end"] p').click();
 		await expect(getPlaceholderLocators(page)).toHaveCount(1);
 		await page.keyboard.type('A new thought');
 		await expect(textInBlock(page, 'page-end')).toHaveText('A new thought');
@@ -91,7 +91,7 @@ test.describe('demo route editing regressions', () => {
 		const issues = trackPageIssues(page);
 		await page.goto('/');
 		await waitForEditorReady(page);
-		await page.locator('[data-edytor-id="page-toggle"] summary').click();
+		await page.locator('[data-edytor-block="page-toggle"] summary').click();
 		const childText = 'Turn a block into a heading, list, quote, callout, or code.';
 		await textInBlock(page, 'page-toggle-child').click();
 		await page.keyboard.type('X');
@@ -101,10 +101,10 @@ test.describe('demo route editing regressions', () => {
 				return changed?.includes('X') && changed.replace('X', '') === childText;
 			})
 			.toBe(true);
-		await expect(page.locator('[data-edytor-id="page-toggle"] summary')).toHaveText(
+		await expect(page.locator('[data-edytor-block="page-toggle"] summary')).toHaveText(
 			'A few more ways to work'
 		);
-		await expect(page.locator('[data-edytor-id="page-toggle-child"]')).toHaveCount(1);
+		await expect(page.locator('[data-edytor-block="page-toggle-child"]')).toHaveCount(1);
 		issues.assertClean();
 	});
 
@@ -112,17 +112,17 @@ test.describe('demo route editing regressions', () => {
 		const issues = trackPageIssues(page);
 		await page.goto('/');
 		await waitForEditorReady(page);
-		await page.locator('[data-edytor-id="page-toggle"] summary').click();
+		await page.locator('[data-edytor-block="page-toggle"] summary').click();
 		await textInBlock(page, 'page-toggle-child').click();
 		await page.keyboard.press('End');
-		const children = page.locator('[data-edytor-id="page-toggle"] [data-edytor-block="true"]');
+		const children = page.locator('[data-edytor-block="page-toggle"] [data-edytor-block]');
 		const before = await children.count();
 		await page.keyboard.press('Enter');
 		await expect(children).toHaveCount(before + 1);
 		await expect(textInBlock(page, 'page-toggle-child')).toHaveText(
 			'Turn a block into a heading, list, quote, callout, or code.'
 		);
-		await expect(page.locator('[data-edytor-id="page-toggle"] summary')).toHaveText(
+		await expect(page.locator('[data-edytor-block="page-toggle"] summary')).toHaveText(
 			'A few more ways to work'
 		);
 		issues.assertClean();
@@ -135,12 +135,12 @@ test.describe('demo route editing regressions', () => {
 		const intro = await textInBlock(page, 'page-intro').textContent();
 		if (!intro) throw new Error('Missing demo introduction text');
 		await selectTextInBlock(page, 'page-intro', intro.length);
-		const blocks = page.locator('[data-edytor] > [data-edytor-block="true"]');
+		const blocks = page.locator('[data-edytor] > [data-edytor-block]');
 		const before = await blocks.count();
 		await page.keyboard.press('Enter');
 		await expect(blocks).toHaveCount(before + 1);
 		await expect(textInBlock(page, 'page-intro')).toHaveText(intro);
-		await expect(page.locator('[data-edytor-id="page-intro"] strong')).toHaveText('Select text');
+		await expect(page.locator('[data-edytor-block="page-intro"] strong')).toHaveText('Select text');
 		issues.assertClean();
 	});
 
@@ -157,7 +157,7 @@ test.describe('demo route editing regressions', () => {
 		await expect(textInBlock(page, 'page-intro')).toHaveText(intro);
 		await page.keyboard.press(`${modKey}+Shift+Z`);
 		await expect(textInBlock(page, 'page-intro')).toHaveText(`EU${intro.slice(1)}`);
-		await expect(page.locator('[data-edytor-id="page-intro"] strong')).toHaveText('Select text');
+		await expect(page.locator('[data-edytor-block="page-intro"] strong')).toHaveText('Select text');
 		issues.assertClean();
 	});
 
@@ -169,7 +169,7 @@ test.describe('demo route editing regressions', () => {
 		await selectTextInBlock(page, 'page-section-intro', 0, 5);
 		await page.keyboard.press(`${modKey}+B`);
 		await expect(textInBlock(page, 'page-section-intro')).toHaveText(value);
-		await expect(page.locator('[data-edytor-id="page-section-intro"] strong')).toHaveText('Start');
+		await expect(page.locator('[data-edytor-block="page-section-intro"] strong')).toHaveText('Start');
 		issues.assertClean();
 	});
 
@@ -197,7 +197,7 @@ test.describe('demo route editing regressions', () => {
 		await page.keyboard.press('Space');
 		await page.keyboard.press('Backspace');
 		await expect(textInBlock(page, 'page-end')).toHaveText('OneTwo ');
-		await expect(page.locator('[data-edytor-id="page-end"] strong')).toHaveText('Two');
+		await expect(page.locator('[data-edytor-block="page-end"] strong')).toHaveText('Two');
 		issues.assertClean();
 	});
 
@@ -214,7 +214,7 @@ test.describe('demo route editing regressions', () => {
 		await page.keyboard.press(`${modKey}+Z`);
 		await page.keyboard.press('Tab');
 		await expect(textInBlock(page, 'page-end')).toHaveText('OneTwo  ');
-		await expect(page.locator('[data-edytor-id="page-end"] strong')).toHaveText('Two');
+		await expect(page.locator('[data-edytor-block="page-end"] strong')).toHaveText('Two');
 		issues.assertClean();
 	});
 
@@ -223,7 +223,7 @@ test.describe('demo route editing regressions', () => {
 		await page.goto('/');
 		await waitForEditorReady(page);
 		await createTextInEndBlock(page, 'One');
-		const blocks = page.locator('[data-edytor] > [data-edytor-block="true"]');
+		const blocks = page.locator('[data-edytor] > [data-edytor-block]');
 		const before = await blocks.count();
 		await page.keyboard.press('Enter');
 		await expect(blocks).toHaveCount(before + 1);
@@ -263,7 +263,7 @@ test.describe('demo route editing regressions', () => {
 		await page.keyboard.press('Shift+Enter');
 		await page.keyboard.type('Br');
 		await page.keyboard.press('Tab');
-		const nested = page.locator('[data-edytor-id="page-end"] [data-edytor-block="true"]');
+		const nested = page.locator('[data-edytor-block="page-end"] [data-edytor-block]');
 		await expect(nested).toHaveCount(1);
 		await page.keyboard.press('Shift+Tab');
 		await expect(nested).toHaveCount(0);
@@ -282,14 +282,14 @@ test.describe('demo route editing regressions', () => {
 		await page.keyboard.press(`${modKey}+Z`);
 		// The `+` opens the slash menu and adds nothing until a row is picked:
 		// Enter picks the first (Text), a paragraph below with the caret.
-		await page.locator('[data-edytor-id="page-end"]').hover();
+		await page.locator('[data-edytor-block="page-end"]').hover();
 		await page
 			.locator(
 				'[data-edytor-block-handle-host][data-block-id="page-end"] [data-testid="block-add"]'
 			)
 			.click();
 		await expect(page.getByTestId('slash-menu')).toBeVisible();
-		await expect(page.locator('[data-edytor] > [data-edytor-block="true"]').last()).toHaveAttribute(
+		await expect(page.locator('[data-edytor] > [data-edytor-block]').last()).toHaveAttribute(
 			'data-edytor-id',
 			'page-end'
 		);
@@ -297,7 +297,7 @@ test.describe('demo route editing regressions', () => {
 		await expect
 			.poll(() =>
 				page.evaluate(() => {
-					const blocks = document.querySelectorAll('[data-edytor] > [data-edytor-block="true"]');
+					const blocks = document.querySelectorAll('[data-edytor] > [data-edytor-block]');
 					const lastBlock = blocks.item(blocks.length - 1);
 					return Boolean(lastBlock?.contains(window.getSelection()?.anchorNode ?? null));
 				})
@@ -307,9 +307,9 @@ test.describe('demo route editing regressions', () => {
 		await expect(textInBlock(page, 'page-end')).toHaveText('One');
 		await expect(
 			page
-				.locator('[data-edytor] > [data-edytor-block="true"]')
+				.locator('[data-edytor] > [data-edytor-block]')
 				.last()
-				.locator('[data-edytor-text="true"]')
+				.locator('[data-edytor-content]')
 		).toHaveText('After history');
 		issues.assertClean();
 	});
@@ -319,8 +319,8 @@ test.describe('demo route editing regressions', () => {
 		await page.goto('/');
 		await waitForEditorReady(page);
 		await createTextInEndBlock(page, 'One');
-		const count = await page.locator('[data-edytor] > [data-edytor-block="true"]').count();
-		await page.locator('[data-edytor-id="page-end"]').hover();
+		const count = await page.locator('[data-edytor] > [data-edytor-block]').count();
+		await page.locator('[data-edytor-block="page-end"]').hover();
 		await page
 			.locator(
 				'[data-edytor-block-handle-host][data-block-id="page-end"] [data-testid="block-add"]'
@@ -330,7 +330,7 @@ test.describe('demo route editing regressions', () => {
 		await page.keyboard.type('head');
 		await page.keyboard.press('Escape');
 		await expect(page.getByTestId('slash-menu')).toHaveCount(0);
-		await expect(page.locator('[data-edytor] > [data-edytor-block="true"]')).toHaveCount(count);
+		await expect(page.locator('[data-edytor] > [data-edytor-block]')).toHaveCount(count);
 		await page.keyboard.type(' two');
 		await expect(textInBlock(page, 'page-end')).toHaveText('One two');
 		issues.assertClean();

@@ -27,7 +27,7 @@ test.describe('bound inputs edit block properties', () => {
 		await page.locator('[data-card-done]').click();
 		await expect.poll(() => card(page)).toMatchObject({ title: 'Plan', done: true });
 		// The editor's text is untouched.
-		expect(await page.locator('[data-edytor-text]').first().textContent()).toBe('note');
+		expect(await page.locator('[data-edytor-content]').first().textContent()).toBe('note');
 	});
 
 	test('paste, copy and cut in a bound field are the field’s (DR-props-2)', async ({
@@ -54,7 +54,7 @@ test.describe('bound inputs edit block properties', () => {
 		await page.keyboard.press(`${modKey}+X`);
 		await expect(title).toHaveValue('');
 		await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Pasted');
-		expect(await page.locator('[data-edytor-text]').first().textContent()).toBe('note');
+		expect(await page.locator('[data-edytor-content]').first().textContent()).toBe('note');
 	});
 
 	test('a date field keeps its keys over a block selection (DR-props-2)', async ({
@@ -88,6 +88,6 @@ test.describe('bound inputs edit block properties', () => {
 		// Backspace in the field never deleted the selected paragraph.
 		const value = await readJsonByTestId<Value>(page, 'value');
 		expect(value.children.map((b) => b.type)).toEqual(['paragraph', 'card']);
-		expect(await page.locator('[data-edytor-text]').first().textContent()).toBe('note');
+		expect(await page.locator('[data-edytor-content]').first().textContent()).toBe('note');
 	});
 });

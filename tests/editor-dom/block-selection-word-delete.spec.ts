@@ -13,12 +13,12 @@ const shape = async (page: Page) =>
 	(await model(page)).map((row) => `${'  '.repeat(row.depth)}${row.id}:${row.text}`);
 
 const caretIn = (page: Page, id: string) =>
-	page.locator(`[data-edytor-id="${id}"] [data-edytor-text="true"]`).first().click();
+	page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first().click();
 
 const marked = (page: Page) =>
 	page
 		.locator('[data-edytor-selected="true"]')
-		.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-edytor-id')));
+		.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-edytor-block')));
 
 const CHORDS = ['Alt+Backspace', 'ControlOrMeta+Backspace', 'Alt+Delete'];
 

@@ -20,20 +20,20 @@ const FAMILY = [
 const marked = (page: Page) =>
 	page
 		.locator('[data-edytor-selected="true"]')
-		.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-edytor-id')));
+		.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-edytor-block')));
 
 const shape = async (page: Page) =>
 	(await model(page)).map((row) => `${'  '.repeat(row.depth)}${row.id}:${row.text}`);
 
 const caretIn = (page: Page, id: string) =>
-	page.locator(`[data-edytor-id="${id}"] [data-edytor-text="true"]`).first().click();
+	page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first().click();
 
 test.describe('sel.blocks.exact + del.blocks.promote', () => {
 	test('a handle click selects the parent alone; Backspace promotes its children; undo restores them under it', async ({
 		page
 	}) => {
 		await open(page, FAMILY, '&handles=true');
-		await page.locator('[data-edytor-id="P"]').first().hover();
+		await page.locator('[data-edytor-block="P"]').first().hover();
 		await page.locator('[data-testid="block-handle"][data-block-id="P"]').click();
 		await expect.poll(() => marked(page)).toEqual(['P']);
 		// The handle lives in the overlay beside the host: the key goes to the editor.
@@ -74,20 +74,20 @@ test.describe('sel.blocks.exact + del.blocks.promote', () => {
 		page
 	}) => {
 		await page.goto('/?doc=contracts-block-selection');
-		const one = page.locator('[data-edytor-id="page-bullet-one"]');
-		const two = page.locator('[data-edytor-id="page-bullet-two"]');
+		const one = page.locator('[data-edytor-block="page-bullet-one"]');
+		const two = page.locator('[data-edytor-block="page-bullet-two"]');
 		await expect(two).toBeVisible();
 		// Nest bullet two under bullet one (Tab), then select bullet one (the ladder's block step).
 		await caretIn(page, 'page-bullet-two');
 		await page.keyboard.press('Tab');
-		await expect(one.locator('[data-edytor-id="page-bullet-two"]')).toHaveCount(1);
+		await expect(one.locator('[data-edytor-block="page-bullet-two"]')).toHaveCount(1);
 		await caretIn(page, 'page-bullet-one');
 		await page.keyboard.press('ControlOrMeta+a');
 		await page.keyboard.press('ControlOrMeta+a');
 		await expect.poll(() => marked(page)).toEqual(['page-bullet-one']);
 		const background = (id: string) =>
 			page
-				.locator(`[data-edytor-id="${id}"]`)
+				.locator(`[data-edytor-block="${id}"]`)
 				.evaluate((node) => getComputedStyle(node).backgroundColor);
 		expect(await background('page-bullet-one')).toBe('rgba(35, 131, 226, 0.14)');
 		expect(await background('page-bullet-two')).toBe('rgb(255, 255, 255)');
@@ -95,7 +95,7 @@ test.describe('sel.blocks.exact + del.blocks.promote', () => {
 		await expect(one).toHaveCount(0);
 		await expect(two).toBeVisible();
 		expect(
-			await two.evaluate((node) => node.parentElement?.closest('[data-edytor-block="true"]'))
+			await two.evaluate((node) => node.parentElement?.closest('[data-edytor-block]'))
 		).toBeNull();
 	});
 });

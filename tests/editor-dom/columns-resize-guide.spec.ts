@@ -59,9 +59,9 @@ const FULL = [
 ];
 
 const box = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).first().boundingBox())!;
 const textBox = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"] [data-edytor-text="true"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first().boundingBox())!;
 
 type Point = { x: number; y: number };
 
@@ -100,8 +100,8 @@ const hitAt = (page: Page, x: number, y: number) =>
 			const handle = hit?.closest<HTMLElement>('[data-edytor-block-handle-host]');
 			if (handle) return `handle:${handle.dataset.blockId}`;
 			if (hit?.closest('[data-edytor-column-resize]')) return 'resize';
-			const block = hit?.closest<HTMLElement>('[data-edytor-block="true"]');
-			return block ? `block:${block.dataset.edytorId}` : 'page';
+			const block = hit?.closest<HTMLElement>('[data-edytor-block]');
+			return block ? `block:${block.dataset.edytorBlock}` : 'page';
 		},
 		[x, y]
 	);
@@ -434,7 +434,7 @@ const placementShown = (page: Page) =>
 		const bar = document.querySelector<HTMLElement>('[data-edytor-drop-indicator]');
 		const at = document.querySelector<HTMLElement>('[data-edytor-block-drop-position]');
 		if (!bar) return null;
-		return `${bar.dataset.position} ${at?.dataset.edytorId}${bar.dataset.blocked === 'true' ? ' blocked' : ''}`;
+		return `${bar.dataset.position} ${at?.dataset.edytorBlock}${bar.dataset.blocked === 'true' ? ' blocked' : ''}`;
 	});
 
 /** The root blocks' ids, a list with its items. */

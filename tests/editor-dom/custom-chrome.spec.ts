@@ -39,7 +39,7 @@ const root = (page: Page) => page.getByRole('textbox', { name: 'Custom chrome' }
 /** The element an IDREF names. */
 const named = (page: Page, id: string | null) => page.locator(`[id="${id}"]`);
 const text = (page: Page, id: string) =>
-	page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first();
+	page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first();
 /** The view's blocks, as the document holds them. */
 const blocks = (page: Page) =>
 	page.evaluate(() =>
@@ -271,7 +271,7 @@ const grid = (page: Page) =>
 			?.rows.map((row) => row.cells.map((c) => (c === null ? '_' : facade.blockText(c))));
 	});
 const cellBox = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).first().boundingBox())!;
 /** The pointer over cell `id`: the table's chrome shows on its row and column. */
 const overCell = async (page: Page, id: string) => {
 	const at = await cellBox(page, id);

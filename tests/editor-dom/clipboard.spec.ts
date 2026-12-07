@@ -31,8 +31,8 @@ const readTopLevelInlineBlockCount = (page: Page, blockIndex: number) =>
 			throw new Error(`Missing mounted block at index ${index}`);
 		}
 
-		return Array.from(blockNode.querySelectorAll<HTMLElement>('[data-edytor-inline-block]')).filter(
-			(element) => !element.parentElement?.closest('[data-edytor-inline-block]')
+		return Array.from(blockNode.querySelectorAll<HTMLElement>('[data-edytor-atom]')).filter(
+			(element) => !element.parentElement?.closest('[data-edytor-atom]')
 		).length;
 	}, blockIndex);
 
@@ -369,7 +369,7 @@ test.describe('browser clipboard behavior', () => {
 				page.evaluate(() => {
 					const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 					const blockNode = edytor?.root?.children[0]?.node as HTMLElement | undefined;
-					return blockNode?.querySelectorAll('[data-edytor-text="true"]').length ?? 0;
+					return blockNode?.querySelectorAll('[data-edytor-content]').length ?? 0;
 				})
 			)
 			.toBeGreaterThanOrEqual(2);

@@ -117,8 +117,12 @@
 	editor = ed;
 	setContext(EDYTOR_CTX, ed);
 
+	let lastReadonly = untrack(() => readonly);
 	$effect(() => {
-		ed.readonly = readonly;
+		if (readonly !== lastReadonly) {
+			lastReadonly = readonly;
+			ed.readonly = readonly;
+		}
 	});
 
 	const attach = (node: HTMLDivElement) => {

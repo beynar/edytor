@@ -69,14 +69,14 @@ const readSecondInlineContent = async (page: Parameters<typeof readJsonByTestId>
 
 const readSecondBlockDomText = async (page: Parameters<typeof readJsonByTestId>[0]) =>
 	page.evaluate(() => {
-		const block = document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]')[1];
-		const text = block?.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const block = document.querySelectorAll<HTMLElement>('[data-edytor-block]')[1];
+		const text = block?.querySelector<HTMLElement>('[data-edytor-content]');
 		return text?.textContent ?? '';
 	});
 
 const readDomText = async (page: Parameters<typeof readJsonByTestId>[0], textIndex: number) =>
 	page.evaluate((index) => {
-		const text = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[index];
+		const text = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[index];
 		return text?.textContent?.replaceAll('\u200B', '') ?? '';
 	}, textIndex);
 
@@ -126,8 +126,8 @@ const dispatchStructuralDeleteWithNativeDomDrift = async (
 		await Promise.resolve();
 		await Promise.resolve();
 
-		const block = document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]')[1];
-		const text = block?.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const block = document.querySelectorAll<HTMLElement>('[data-edytor-block]')[1];
+		const text = block?.querySelector<HTMLElement>('[data-edytor-content]');
 		const textNode =
 			text && Array.from(text.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
 		if (!text || !textNode) {
@@ -176,7 +176,7 @@ const dispatchBlockMergeWithNativeDomDrift = async (
 
 		editor.dispatchEvent(event);
 
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		const textNode =
 			text && Array.from(text.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
 		if (!text || !textNode) {
@@ -233,7 +233,7 @@ const dispatchCrossParagraphDeleteWithNativeSelectionDrift = async (
 		await Promise.resolve();
 		await Promise.resolve();
 
-		const firstText = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const firstText = document.querySelector<HTMLElement>('[data-edytor-content]');
 		const textNode =
 			firstText && document.createTreeWalker(firstText, NodeFilter.SHOW_TEXT).nextNode();
 		if (!firstText || !textNode) {
@@ -298,7 +298,7 @@ const dispatchNonCancelableAdvancedDeleteWithNativeDomDrift = async (
 		await Promise.resolve();
 		await Promise.resolve();
 
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		if (!text) {
 			throw new Error('Missing first managed text after advanced delete');
 		}
@@ -371,7 +371,7 @@ const dispatchBackspaceMisreportedAsParagraphWithNativeDomDrift = async (
 ) =>
 	page.evaluate(async () => {
 		const editor = document.querySelector<HTMLElement>('[data-edytor]');
-		const secondText = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[1];
+		const secondText = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[1];
 		if (!editor || !secondText) {
 			throw new Error('Missing editor or second text for misreported Backspace simulation');
 		}
@@ -448,7 +448,7 @@ const dispatchNonCancelableLineBreakWithNativeBrDrift = async (
 		await Promise.resolve();
 		await Promise.resolve();
 
-		const text = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'))[
+		const text = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'))[
 			textIndex
 		];
 		if (!text) {
@@ -505,7 +505,7 @@ const dispatchNonCancelablePasteWithNativeDomDrift = async (
 
 		editor.dispatchEvent(event);
 
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		const textNode =
 			text && Array.from(text.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
 		if (!text || !textNode) {
@@ -546,7 +546,7 @@ const dispatchSelectedBlockBeforeInputWithNativeSurvivorRemoval = async (
 		const editor = document.querySelector<HTMLElement>('[data-edytor]');
 		const selectedBlock = document.querySelector<HTMLElement>('[data-edytor-selected="true"]');
 		const survivorBlock = Array.from(
-			document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]')
+			document.querySelectorAll<HTMLElement>('[data-edytor-block]')
 		).find((block) => block !== selectedBlock);
 		if (!editor || !selectedBlock || !survivorBlock) {
 			throw new Error(
@@ -637,10 +637,10 @@ const dispatchNonCancelableInsertTextWithNativeDomDrift = async (
 
 			const text =
 				typeof globalTextIndex === 'number'
-					? document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[globalTextIndex]
-					: Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]'))[
+					? document.querySelectorAll<HTMLElement>('[data-edytor-content]')[globalTextIndex]
+					: Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block]'))[
 							blockIndex
-						]?.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[textIndex];
+						]?.querySelectorAll<HTMLElement>('[data-edytor-content]')[textIndex];
 			const textNode = text && document.createTreeWalker(text, NodeFilter.SHOW_TEXT).nextNode();
 			if (!text || !textNode) {
 				throw new Error(
@@ -664,7 +664,7 @@ const dispatchNonCancelableInsertTextWithNativeDomDrift = async (
 			selection?.addRange(range);
 
 			if (typeof selectionJumpGlobalTextIndex === 'number') {
-				const jumpText = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[
+				const jumpText = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[
 					selectionJumpGlobalTextIndex
 				];
 				const jumpTextNode =
@@ -779,7 +779,7 @@ test.describe('mobile browser beforeinput behavior', () => {
 			expect(wasPrevented).toBe(false);
 
 			await expect.poll(() => readBlockTexts(page)).toEqual(['First block', 'lead  tail']);
-			await expect(page.locator('[data-edytor-block="true"]')).toHaveCount(2);
+			await expect(page.locator('[data-edytor-block]')).toHaveCount(2);
 			await expect(page.locator('[data-edytor-selected="true"]')).toHaveCount(0);
 			await expectSelection(page, {
 				startBlockPath: [0],

@@ -52,7 +52,7 @@ const texts = (page: Page) =>
 	);
 
 const clickText = async (page: Page, id: string, at: 'end' | 'start' = 'end') => {
-	const text = page.locator(`[data-edytor-id="${id}"][data-edytor-block] [data-edytor-text]`);
+	const text = page.locator(`[data-edytor-block="${id}"][data-edytor-block] [data-edytor-content]`);
 	const box = (await text.boundingBox())!;
 	await page.mouse.click(at === 'end' ? box.x + box.width - 1 : box.x + 1, box.y + box.height / 2);
 };
@@ -62,7 +62,7 @@ test.describe('suggestions', () => {
 		page
 	}) => {
 		await open(page, [children[0], { id: 'e', type: 'paragraph', content: [] }, children[2]]);
-		const line = page.locator('[data-edytor-id="e"][data-edytor-block]');
+		const line = page.locator('[data-edytor-block="e"][data-edytor-block]');
 		const before = (await line.boundingBox())!;
 		await page.mouse.click(before.x + 4, before.y + before.height / 2);
 		await expect
@@ -101,7 +101,7 @@ test.describe('suggestions', () => {
 		await expect(preview).toContainText('Proposed text');
 		// Following blocks move down: the preview sits between a and b.
 		const [a, p, b] = await Promise.all(
-			['[data-edytor-id="a"]', '[data-edytor-suggestion]', '[data-edytor-id="b"]'].map(
+			['[data-edytor-block="a"]', '[data-edytor-suggestion]', '[data-edytor-block="b"]'].map(
 				async (selector) => (await page.locator(selector).first().boundingBox())!.y
 			)
 		);
@@ -194,7 +194,7 @@ test.describe('suggestions', () => {
 		await page.locator('[data-edytor-suggestion-bar] [data-edytor-suggestion-accept]').click();
 		await expect(page.locator('[data-edytor-suggestion]')).toHaveCount(0);
 		await expect(page.locator('[data-edytor-type="table"]')).toHaveCount(2);
-		await sideBySide('[data-edytor-type="table"]:not([data-edytor-id="T"])');
+		await sideBySide('[data-edytor-type="table"]:not([data-edytor-block="T"])');
 	});
 
 	test('Mod+Enter accepts and Escape discards the latest suggestion', async ({ page }) => {
@@ -273,14 +273,14 @@ test.describe('suggesting mode (sugg.view.runs)', () => {
 		await clickText(page, 'a');
 		await inPage(page, (_e, _a, shared) => (shared.suggesting = true));
 		await page.keyboard.type(' one');
-		await expect(page.locator('[data-edytor-id="a"][data-edytor-block]')).toHaveText('Alpha one');
+		await expect(page.locator('[data-edytor-block="a"][data-edytor-block]')).toHaveText('Alpha one');
 		await expect.poll(async () => (await rects(page, 'inserted')).length).toBeGreaterThan(0);
 		// Backspace past its own text proposes deleting "a": it stays, struck, and the caret goes before it.
 		for (let i = 0; i < 5; i++) await page.keyboard.press('Backspace');
-		await expect(page.locator('[data-edytor-id="a"][data-edytor-block]')).toHaveText('Alpha');
+		await expect(page.locator('[data-edytor-block="a"][data-edytor-block]')).toHaveText('Alpha');
 		await expect.poll(async () => (await rects(page, 'deleted')).length).toBeGreaterThan(0);
 		await page.keyboard.type('!');
-		await expect(page.locator('[data-edytor-id="a"][data-edytor-block]')).toHaveText('Alph!a');
+		await expect(page.locator('[data-edytor-block="a"][data-edytor-block]')).toHaveText('Alph!a');
 		expect(
 			await inPage(page, (_e, _a, shared) => shared.changes().map((c: any) => [c.kind, c.text]))
 		).toEqual([
@@ -291,7 +291,7 @@ test.describe('suggesting mode (sugg.view.runs)', () => {
 		expect(await texts(page)).toEqual(['Alpha', 'Beta', 'Gamma']);
 		// Accepted: the text is the document's, nothing is marked.
 		await inPage(page, (_e, _a, shared) => shared.acceptAll());
-		await expect(page.locator('[data-edytor-id="a"][data-edytor-block]')).toHaveText('Alph!');
+		await expect(page.locator('[data-edytor-block="a"][data-edytor-block]')).toHaveText('Alph!');
 		expect(await texts(page)).toEqual(['Alph!', 'Beta', 'Gamma']);
 		await expect.poll(async () => (await rects(page, 'inserted')).length).toBe(0);
 		await expect.poll(async () => (await rects(page, 'deleted')).length).toBe(0);

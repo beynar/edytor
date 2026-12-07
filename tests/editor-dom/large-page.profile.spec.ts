@@ -183,7 +183,7 @@ test.describe('WU-17 — large-page profile', () => {
 				// The keys, in a block in the middle.
 				const mid = `b${Math.floor(blocks / 2) + 1}`;
 				const text = page.locator(
-					`main > [data-edytor] [data-edytor-id="${mid}"] [data-edytor-text="true"]`
+					`main > [data-edytor] [data-edytor-block="${mid}"] [data-edytor-content]`
 				);
 				await text.scrollIntoViewIfNeeded();
 				await text.click();

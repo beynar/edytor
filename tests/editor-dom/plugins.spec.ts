@@ -69,7 +69,7 @@ test.describe('browser plugin semantics', () => {
 		await waitForEditorReady(page);
 		// Same model offset as `Link|`, but the DOM point is the start of ` tail`.
 		await page.evaluate(() => {
-			const text = document.querySelector('[data-edytor-text]')!;
+			const text = document.querySelector('[data-edytor-content]')!;
 			const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
 			let node = walker.nextNode();
 			while (node && node.textContent !== ' tail') node = walker.nextNode();

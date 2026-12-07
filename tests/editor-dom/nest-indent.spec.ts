@@ -38,8 +38,8 @@ const open = async (page: Page) => {
 const offsets = (page: Page) =>
 	page.evaluate(() => {
 		const textLeft = (id: string) => {
-			const block = document.querySelector(`[data-edytor-id="${id}"]`)!;
-			return block.querySelector('[data-edytor-text="true"]')!.getClientRects()[0]!.left;
+			const block = document.querySelector(`[data-edytor-block="${id}"]`)!;
+			return block.querySelector('[data-edytor-content]')!.getClientRects()[0]!.left;
 		};
 		return Object.fromEntries(
 			['P', 'H', 'Q', 'L', 'D', 'T', 'C'].map((id) => [

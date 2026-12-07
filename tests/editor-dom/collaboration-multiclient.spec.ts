@@ -312,7 +312,7 @@ test.describe('multi-client collaboration over the real provider stack', () => {
 				})
 			)
 			.toBe(false);
-		await expect(page.locator('[data-edytor-block="true"]')).toHaveCount(0);
+		await expect(page.locator('[data-edytor-block]')).toHaveCount(0);
 
 		await page.evaluate(async (name) => {
 			const runtime = (window as Window & { __EDYTOR_COLLABORATION_TEST__?: any })

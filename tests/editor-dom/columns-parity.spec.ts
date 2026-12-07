@@ -32,7 +32,7 @@ const open = async (page: Page, query = '') => {
 };
 
 const box = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).first().boundingBox())!;
 
 const KNOWN = ['P', 'C', 'K1', 'K2', 'A', 'A2', 'B', 'Z'];
 
@@ -62,10 +62,10 @@ const caretBlock = (page: Page) =>
 	);
 
 const textOf = (page: Page, id: string) =>
-	page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first().innerText();
+	page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first().innerText();
 
 const clickAt = async (page: Page, id: string, edge: 'start' | 'end') => {
-	const text = page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first();
+	const text = page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first();
 	const rect = (await text.boundingBox())!;
 	await page.mouse.click(
 		edge === 'start' ? rect.x + 1 : rect.x + rect.width - 1,
@@ -110,7 +110,7 @@ test.describe('columns: a block selection replaced in place (layout.flow-slot)',
 				],
 				'Z'
 			]);
-		await expect(page.locator('[data-edytor-id="K2"] [data-edytor-text]').first()).toHaveText('x');
+		await expect(page.locator('[data-edytor-block="K2"] [data-edytor-content]').first()).toHaveText('x');
 		await page.keyboard.press('ControlOrMeta+z');
 		await expect.poll(() => shape(page)).toEqual(['P', LAYOUT, 'Z']);
 		issues.assertClean();
@@ -196,7 +196,7 @@ test.describe('columns: the resize affordance', () => {
 					? 'strip'
 					: at?.closest('[data-edytor-block-handle-host]')
 						? 'handle'
-						: (at?.closest('[data-edytor-id]')?.getAttribute('data-edytor-id') ?? null);
+						: (at?.closest('[data-edytor-block]')?.getAttribute('data-edytor-block') ?? null);
 			},
 			[x, y]
 		);
@@ -248,7 +248,7 @@ test.describe('columns: the resize affordance', () => {
 		page
 	}) => {
 		await open(page);
-		await page.locator('[data-edytor-id="B"] [data-edytor-text]').first().hover();
+		await page.locator('[data-edytor-block="B"] [data-edytor-content]').first().hover();
 		const handle = page.locator('[data-edytor-block-handle-host][data-block-id="B"]');
 		await expect(handle).toHaveAttribute('data-visible', 'true');
 		const g = (await page
@@ -266,7 +266,7 @@ test.describe("columns: a column block's +", () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await open(page);
-		await page.locator('[data-edytor-id="A2"] [data-edytor-text]').first().hover();
+		await page.locator('[data-edytor-block="A2"] [data-edytor-content]').first().hover();
 		const add = page.locator(
 			'[data-edytor-block-handle-host][data-block-id="A2"] [data-testid="block-add"]'
 		);
@@ -294,9 +294,9 @@ test.describe("columns: a column block's +", () => {
 			]);
 		await page.keyboard.type('new');
 		const fresh = page
-			.locator('[data-edytor-id="C"] > [data-edytor-children] > [data-edytor-block]')
+			.locator('[data-edytor-block="C"] > [data-edytor-children] > [data-edytor-block]')
 			.nth(1);
-		await expect(fresh.locator('[data-edytor-text]').first()).toHaveText('new');
+		await expect(fresh.locator('[data-edytor-content]').first()).toHaveText('new');
 		await page.keyboard.press('ControlOrMeta+z');
 		await page.keyboard.press('ControlOrMeta+z');
 		await expect.poll(() => shape(page)).toEqual(['P', LAYOUT, 'Z']);
@@ -305,7 +305,7 @@ test.describe("columns: a column block's +", () => {
 
 	test("a column 2 block's + and grip sit in the gap, left of its column", async ({ page }) => {
 		await open(page);
-		await page.locator('[data-edytor-id="B"] [data-edytor-text]').first().hover();
+		await page.locator('[data-edytor-block="B"] [data-edytor-content]').first().hover();
 		const host = page.locator('[data-edytor-block-handle-host][data-block-id="B"]');
 		await expect(host.locator('[data-testid="block-add"]')).toBeVisible();
 		const [h, k1, k2] = [(await host.boundingBox())!, await box(page, 'K1'), await box(page, 'K2')];
@@ -381,14 +381,14 @@ test.describe('columns: Turn into N columns (demo)', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await page.goto('/');
-		await expect(page.locator('[data-edytor-id="page-section-intro"]')).toBeVisible();
-		const text = page.locator('[data-edytor-id="page-section-intro"] [data-edytor-text]').first();
+		await expect(page.locator('[data-edytor-block="page-section-intro"]')).toBeVisible();
+		const text = page.locator('[data-edytor-block="page-section-intro"] [data-edytor-content]').first();
 		await text.click();
 		await page.keyboard.press('End');
 		await page.keyboard.press('ControlOrMeta+a');
 		await page.keyboard.press('ControlOrMeta+a');
 		await page.keyboard.press('Shift+ArrowDown');
-		await expect(page.locator('[data-edytor-id="page-task-one"]')).toHaveAttribute(
+		await expect(page.locator('[data-edytor-block="page-task-one"]')).toHaveAttribute(
 			'data-edytor-selected',
 			'true'
 		);
@@ -403,12 +403,12 @@ test.describe('columns: Turn into N columns (demo)', () => {
 		).toBeVisible();
 		await page.keyboard.press('Enter');
 		const layout = page.locator('[data-edytor-columns]').filter({
-			has: page.locator('[data-edytor-id="page-section-intro"]')
+			has: page.locator('[data-edytor-block="page-section-intro"]')
 		});
 		await expect(layout).toHaveCount(1);
 		await expect(layout.locator('[data-edytor-column]')).toHaveCount(2);
 		await expect(
-			layout.locator('[data-edytor-column]').nth(1).locator('[data-edytor-id="page-task-one"]')
+			layout.locator('[data-edytor-column]').nth(1).locator('[data-edytor-block="page-task-one"]')
 		).toHaveCount(1);
 		await page.keyboard.press('ControlOrMeta+z');
 		await expect(layout).toHaveCount(0);
@@ -420,9 +420,9 @@ test.describe('columns: Turn into N columns (demo)', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await page.goto('/');
-		const intro = page.locator('[data-edytor-id="page-section-intro"]');
+		const intro = page.locator('[data-edytor-block="page-section-intro"]');
 		await expect(intro).toBeVisible();
-		await intro.locator('[data-edytor-text]').first().hover();
+		await intro.locator('[data-edytor-content]').first().hover();
 		await page.locator('[data-testid="block-handle"][data-block-id="page-section-intro"]').click();
 		await expect(page.getByRole('menu', { name: 'Block actions' })).toBeVisible();
 		await page.keyboard.type('3 col');
@@ -434,12 +434,12 @@ test.describe('columns: Turn into N columns (demo)', () => {
 		await expect(layout).toHaveCount(1);
 		const columns = layout.locator('[data-edytor-column]');
 		await expect(columns).toHaveCount(3);
-		await expect(columns.nth(0).locator('[data-edytor-id="page-section-intro"]')).toHaveCount(1);
+		await expect(columns.nth(0).locator('[data-edytor-block="page-section-intro"]')).toHaveCount(1);
 		for (const index of [1, 2]) {
-			const blocks = columns.nth(index).locator('[data-edytor-block="true"]');
+			const blocks = columns.nth(index).locator('[data-edytor-block]');
 			await expect(blocks).toHaveCount(1);
 			await expect(blocks.first()).toHaveAttribute('data-edytor-type', 'paragraph');
-			await expect(blocks.first().locator('[data-edytor-text]').first()).toHaveText('');
+			await expect(blocks.first().locator('[data-edytor-content]').first()).toHaveText('');
 		}
 		// The block stays selected.
 		await expect(intro).toHaveAttribute('data-edytor-selected', 'true');
@@ -466,7 +466,7 @@ const para = (id: string, text: string, children?: unknown[]) => ({
 });
 /** Press `id`'s grip and drag to `to`, the button kept down. */
 const dragTo = async (page: Page, id: string, to: { x: number; y: number }) => {
-	await page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first().hover();
+	await page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first().hover();
 	const grip = page.locator(`[data-testid="block-handle"][data-block-id="${id}"]`);
 	await expect(grip).toBeVisible();
 	const g = (await grip.boundingBox())!;
@@ -506,7 +506,7 @@ test.describe('columns: beside a block inside a toggle', () => {
 		await page.evaluate(() =>
 			document.querySelectorAll('details').forEach((d) => ((d as HTMLDetailsElement).open = true))
 		);
-		await expect(page.locator('[data-edytor-id="T1"] [data-edytor-text]').first()).toBeVisible();
+		await expect(page.locator('[data-edytor-block="T1"] [data-edytor-content]').first()).toBeVisible();
 		const t1 = await box(page, 'T1');
 		await dragTo(page, 'Z', { x: t1.x + t1.width - 12, y: t1.y + Math.min(t1.height, 28) / 2 });
 		await expect(indicator(page)).toHaveAttribute('data-position', 'right');
@@ -542,7 +542,7 @@ test.describe('columns: beside zones in the page margins', () => {
 
 	/** Drag `id` by its grip along `path` (the button kept down). */
 	const dragAlong = async (page: Page, id: string, path: { x: number; y: number }[]) => {
-		await page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first().hover();
+		await page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first().hover();
 		const grip = page.locator(`[data-testid="block-handle"][data-block-id="${id}"]`);
 		await expect(grip).toBeVisible();
 		const g = (await grip.boundingBox())!;
@@ -664,7 +664,7 @@ test.describe('a grip click with no menu answering (Notion)', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await open(page);
-		await page.locator('[data-edytor-id="P"] [data-edytor-text]').first().hover();
+		await page.locator('[data-edytor-block="P"] [data-edytor-content]').first().hover();
 		await page.locator('[data-testid="block-handle"][data-block-id="P"]').click();
 		await expect.poll(() => selected(page)).toEqual(['P']);
 		await page.keyboard.press('Shift+ArrowDown');

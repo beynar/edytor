@@ -43,7 +43,7 @@ test.describe('a press on the toolbar’s background keeps the editor’s focus 
 		await walk(page, { x: start.x + 8, y: row - 6 }, start, 3);
 		await page.mouse.down();
 		const word = await page.evaluate(() => {
-			const text = document.querySelector('[data-edytor-id="P"] [data-edytor-text="true"]')!;
+			const text = document.querySelector('[data-edytor-block="P"] [data-edytor-content]')!;
 			const leaf = document.createTreeWalker(text, NodeFilter.SHOW_TEXT).nextNode()!;
 			const range = document.createRange();
 			range.setStart(leaf, 0);

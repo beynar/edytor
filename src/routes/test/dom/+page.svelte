@@ -1,95 +1,280 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import {
 		Edytor,
 		caret,
+		codePlugin,
+		columnsPlugin,
 		commentsPlugin,
 		createCommentsController,
 		createCrdtBackend,
 		createSuggestionsController,
 		deleteBackward,
 		deleteForward,
+		dndPlugin,
 		EDYTOR_FRAGMENT_MIME,
+		equationPlugin,
+		findPlugin,
 		insertColumns,
 		insertTable,
 		insertText,
+		markdownShortcutsPlugin,
+		mediaPlugin,
+		mentionPlugin,
 		nestBlock,
+		pageLinkPlugin,
 		pasteDataTransfer,
 		point,
 		rangeSelection,
 		readDomSelection,
 		readDomText,
+		richTextPlugin,
 		setBlockType,
 		splitBlock,
 		suggestionsPlugin,
+		tablePlugin,
+		tocPlugin,
 		toggleMark,
 		unnestBlock,
+		type BlockSpec,
 		type CrdtBackend,
 		type Editor,
-		type JsonDoc
+		type JsonDoc,
+		type KeyHandler,
+		type Plugin
 	} from '$lib/index.js';
-	import { EdytorChrome, edytorPlugins } from '$registry/edytor/chrome/index.js';
+	import { connectSync } from '$lib/collab-entry.js';
+	import { migrateV8Json, type JSONBlock, type JSONDoc } from '$lib/crdt/v9/migrate.js';
+	import { EdytorChrome } from '$registry/edytor/chrome/index.js';
 	import type { PageData } from './$types';
 	import '$lib/themes/notion.css';
 	import '$registry/edytor/chrome/tokens.css';
 
 	let { data }: { data: PageData } = $props();
 
-	const scenarios: Record<string, JsonDoc> = {
+	/** V8-format scenario fixtures (migrated through `migrateV8Json` into v9 `JsonDoc`). */
+	const v8Scenarios: Record<string, JSONDoc> = {
 		basic: {
 			children: [
-				{ id: 'b0', type: 'paragraph', runs: [] },
-				{ id: 'b1', type: 'paragraph', runs: [{ text: 'note' }] },
-				{ id: 'b2', type: 'paragraph', runs: [{ text: 'tail' }] }
+				{ type: 'paragraph' },
+				{ type: 'paragraph', content: [{ text: 'note' }] },
+				{ type: 'paragraph', content: [{ text: 'tail' }] }
+			]
+		},
+		equation: {
+			children: [
+				{
+					type: 'paragraph',
+					content: [
+						{ text: 'see ' },
+						{ type: 'inlineEquation', data: { expression: 'x^2' } },
+						{ text: ' here' }
+					]
+				},
+				{ type: 'equation', data: { expression: 'a+b' } },
+				{ type: 'paragraph', content: [{ text: 'tail' }] }
+			]
+		},
+		words: {
+			children: [
+				{ type: 'paragraph', content: [{ text: 'alpha beta gamma' }] },
+				{ type: 'paragraph', content: [{ text: 'delta epsilon' }] }
+			]
+		},
+		compositionRepeat: {
+			children: [{ type: 'paragraph', content: [{ text: 'に' }] }]
+		},
+		callout: {
+			children: [
+				{ type: 'callout', content: [{ text: 'task' }], data: { icon: '!' } },
+				{ type: 'paragraph', content: [{ text: 'after callout' }] }
+			]
+		},
+		nested: {
+			children: [
+				{
+					type: 'paragraph',
+					content: [{ text: 'Hello' }],
+					children: [
+						{ type: 'paragraph', content: [{ text: 'Nested child' }] },
+						{ type: 'paragraph', content: [{ text: 'Nested tail' }] }
+					]
+				},
+				{ type: 'paragraph', content: [{ text: 'After' }] }
+			]
+		},
+		nestedInline: {
+			children: [
+				{
+					type: 'paragraph',
+					content: [
+						{ text: 'hello', marks: { bold: true } },
+						{ type: 'mention' },
+						{ text: 'World', marks: { bold: true } },
+						{ type: 'mention' },
+						{ text: 'Prout', marks: { bold: true } }
+					],
+					children: [{ type: 'paragraph', content: [{ text: 'One', marks: { bold: true } }] }]
+				},
+				{ type: 'paragraph', content: [{ text: 'After' }] }
+			]
+		},
+		navigation: {
+			children: [
+				{ type: 'paragraph', content: [{ text: 'Start' }] },
+				{
+					type: 'paragraph',
+					content: [{ text: 'Parent' }],
+					children: [{ type: 'paragraph', content: [{ text: 'Nested middle' }] }]
+				},
+				{ type: 'image', content: [{ text: 'image caption' }] },
+				{ type: 'paragraph', content: [{ text: 'Finish' }] }
 			]
 		},
 		marks: {
 			children: [
 				{
-					id: 'm1',
 					type: 'paragraph',
-					runs: [{ text: 'Alpha', marks: { bold: true } }, { text: ' beta' }]
+					content: [{ text: 'Alpha', marks: { bold: true } }, { text: ' beta' }]
 				},
 				{
-					id: 'm2',
 					type: 'paragraph',
-					runs: [
+					content: [
 						{ text: 'Gamma', marks: { italic: true } },
 						{ text: ' delta', marks: { underline: true } }
 					]
 				}
 			]
 		},
-		table: {
+		props: {
 			children: [
-				{ id: 'P', type: 'paragraph', runs: [{ text: 'before' }] },
+				{ type: 'paragraph', content: [{ text: 'note' }] },
+				{ type: 'paragraph', content: [{ text: 'card' }] }
+			]
+		},
+		links: {
+			children: [
 				{
-					id: 'T',
-					type: 'table',
+					type: 'paragraph',
+					content: [
+						{ text: 'Link', marks: { link: 'https://example.com' } },
+						{ text: ' tail' }
+					]
+				}
+			]
+		},
+		inline: {
+			children: [
+				{
+					type: 'paragraph',
+					content: [{ text: '' }, { type: 'mention', data: {} }, { text: 'tail' }]
+				},
+				{
+					type: 'paragraph',
+					content: [{ text: 'lead ' }, { type: 'mention', data: {} }, { text: ' end' }]
+				}
+			]
+		},
+		rtlInline: {
+			children: [
+				{
+					type: 'paragraph',
+					content: [{ text: 'שלום ' }, { type: 'mention', data: {} }, { text: ' סוף' }]
+				}
+			]
+		},
+		code: {
+			children: [
+				{
+					type: 'code',
+					content: [{ text: 'caption' }],
 					children: [
+						{ type: 'codeLine', content: [{ text: 'const a = 1;' }] },
+						{ type: 'codeLine', content: [{ text: 'return a;' }] }
+					]
+				},
+				{ type: 'paragraph', content: [{ text: 'after code' }] }
+			]
+		},
+		void: {
+			children: [
+				{ type: 'image', content: [{ text: 'caption' }] },
+				{ type: 'paragraph', content: [{ text: 'after image' }] }
+			]
+		},
+		image: {
+			children: [
+				{
+					id: 'img',
+					type: 'image',
+					data: { src: '/demo-image.svg' },
+					content: [{ text: 'caption' }]
+				},
+				{ id: 'after', type: 'paragraph', content: [{ text: 'after image' }] }
+			]
+		},
+		divider: {
+			children: [
+				{ type: 'paragraph', content: [{ text: 'before divider' }] },
+				{ type: 'divider' },
+				{ type: 'paragraph', content: [{ text: 'after divider' }] }
+			]
+		},
+		lists: {
+			children: [
+				{
+					type: 'ordered-list',
+					children: [
+						{ type: 'list-item', content: [{ text: 'First' }] },
 						{
-							id: 'R1',
-							type: 'tableRow',
-							children: [
-								{ id: 'A', type: 'tableCell', runs: [{ text: 'alpha' }] },
-								{ id: 'B', type: 'tableCell', runs: [{ text: 'beta' }] }
-							]
-						},
-						{
-							id: 'R2',
-							type: 'tableRow',
-							children: [
-								{ id: 'C', type: 'tableCell', runs: [{ text: 'gamma' }] },
-								{ id: 'D', type: 'tableCell', runs: [{ text: 'delta' }] }
-							]
+							type: 'list-item',
+							content: [{ text: 'Second' }],
+							children: [{ type: 'paragraph', content: [{ text: 'Nested item child' }] }]
 						}
 					]
 				},
-				{ id: 'Z', type: 'paragraph', runs: [{ text: 'after' }] }
+				{
+					type: 'unordered-list',
+					children: [{ type: 'list-item', content: [{ text: 'Bullet' }] }]
+				}
 			]
+		},
+		selection: {
+			children: [
+				{ type: 'paragraph', content: [{ text: 'First block' }] },
+				{
+					type: 'paragraph',
+					content: [
+						{ text: 'Marked ', marks: { bold: true } },
+						{ text: 'middle', marks: { italic: true } }
+					]
+				},
+				{
+					type: 'paragraph',
+					content: [{ text: 'lead ' }, { type: 'mention', data: {} }, { text: ' tail' }]
+				}
+			]
+		},
+		wordNavigation: {
+			children: [
+				{
+					type: 'paragraph',
+					content: [
+						{ text: 'alpha ' },
+						{ text: 'bold', marks: { bold: true } },
+						{ text: ' ' },
+						{ type: 'mention', data: {} },
+						{ text: ' rocket 🚀 tail' }
+					]
+				}
+			]
+		},
+		unicode: {
+			children: [{ type: 'paragraph', content: [{ text: 'A 🚀 e\u0301 Z' }] }]
 		},
 		columns: {
 			children: [
-				{ id: 'P', type: 'paragraph', runs: [{ text: 'before' }] },
+				{ id: 'P', type: 'paragraph', content: [{ text: 'before' }] },
 				{
 					id: 'C',
 					type: 'columns',
@@ -97,50 +282,132 @@
 						{
 							id: 'K1',
 							type: 'column',
-							children: [{ id: 'A', type: 'paragraph', runs: [{ text: 'left' }] }]
+							children: [
+								{ id: 'A', type: 'paragraph', content: [{ text: 'left one' }] },
+								{ id: 'A2', type: 'paragraph', content: [{ text: 'left two' }] }
+							]
 						},
 						{
 							id: 'K2',
 							type: 'column',
-							children: [{ id: 'B', type: 'paragraph', runs: [{ text: 'right' }] }]
+							children: [{ id: 'B', type: 'paragraph', content: [{ text: 'right' }] }]
 						}
 					]
 				},
-				{ id: 'Z', type: 'paragraph', runs: [{ text: 'after' }] }
+				{ id: 'Z', type: 'paragraph', content: [{ text: 'after' }] }
+			]
+		},
+		table: {
+			children: [
+				{ id: 'P', type: 'paragraph', content: [{ text: 'before' }] },
+				{
+					id: 'T',
+					type: 'table',
+					data: { columns: [{ id: 'c1' }, { id: 'c2' }], fullWidth: false },
+					children: [
+						{
+							id: 'R1',
+							type: 'tableRow',
+							children: [
+								{ id: 'A', type: 'tableCell', data: { column: 'c1' }, content: [{ text: 'alpha' }] },
+								{ id: 'B', type: 'tableCell', data: { column: 'c2' }, content: [{ text: 'beta' }] }
+							]
+						},
+						{
+							id: 'R2',
+							type: 'tableRow',
+							children: [
+								{ id: 'C', type: 'tableCell', data: { column: 'c1' }, content: [{ text: 'gamma' }] },
+								{ id: 'D', type: 'tableCell', data: { column: 'c2' }, content: [{ text: 'delta' }] }
+							]
+						}
+					]
+				},
+				{ id: 'Z', type: 'paragraph', content: [{ text: 'after' }] }
+			]
+		},
+		polish: {
+			children: [
+				{ id: 'toc', type: 'toc' },
+				{ id: 'title', type: 'heading', data: { level: 'h1' }, content: [{ text: 'Overview' }] },
+				{ id: 'intro', type: 'paragraph', content: [{ text: 'Paint me' }] },
+				{
+					id: 'faq',
+					type: 'toggle-heading',
+					data: { level: 'h2' },
+					content: [{ text: 'Questions' }],
+					children: [{ id: 'answer', type: 'paragraph', content: [{ text: 'Answers' }] }]
+				},
+				{ id: 'sub', type: 'page', data: { pageId: 'page-2', title: 'Roadmap' } },
+				...Array.from({ length: 40 }, (_, i) => ({
+					id: `filler-${i}`,
+					type: 'paragraph',
+					content: [{ text: `filler ${i}` }]
+				})),
+				{ id: 'last', type: 'heading', data: { level: 'h2' }, content: [{ text: 'Far below' }] }
 			]
 		},
 		collab: {
 			children: [
-				{ id: 'collab-b1', type: 'paragraph', runs: [{ text: 'alpha' }] },
-				{ id: 'collab-b2', type: 'paragraph', runs: [{ text: 'beta' }] },
-				{ id: 'collab-b3', type: 'paragraph', runs: [{ text: 'gamma' }] }
-			]
-		},
-		dst: {
-			children: [
-				{ id: 'p1', type: 'paragraph', runs: [{ text: 'Alpha beta' }] },
-				{ id: 'p2', type: 'heading', data: { level: 2 }, runs: [{ text: 'Section' }] },
-				{ id: 'p3', type: 'bullet', runs: [{ text: 'Item one' }] },
-				{
-					id: 'p4',
-					type: 'toggle',
-					data: { open: true },
-					runs: [{ text: 'Toggle' }],
-					children: [{ id: 'p4a', type: 'paragraph', runs: [{ text: 'Inside' }] }]
-				}
+				{ id: 'collab-b1', type: 'paragraph', content: [{ text: 'alpha' }] },
+				{ id: 'collab-b2', type: 'paragraph', content: [{ text: 'beta' }] },
+				{ id: 'collab-b3', type: 'paragraph', content: [{ text: 'gamma' }] }
 			]
 		}
 	};
 
+	const dstScenario: JsonDoc = {
+		children: [
+			{ id: 'p1', type: 'paragraph', runs: [{ text: 'Alpha beta' }] },
+			{ id: 'p2', type: 'heading', data: { level: 2 }, runs: [{ text: 'Section' }] },
+			{ id: 'p3', type: 'bullet', runs: [{ text: 'Item one' }] },
+			{
+				id: 'p4',
+				type: 'toggle',
+				data: { open: true },
+				runs: [{ text: 'Toggle' }],
+				children: [{ id: 'p4a', type: 'paragraph', runs: [{ text: 'Inside' }] }]
+			}
+		]
+	};
+
+	const resolveInitial = (
+		scenarioName: string,
+		emptyPos: string | null,
+		dstDoc: JSONDoc | undefined
+	): JsonDoc => {
+		if (!dstDoc && (scenarioName === 'dst' || scenarioName === 'dst-crdt')) {
+			return structuredClone(dstScenario);
+		}
+		const base = structuredClone(dstDoc ?? v8Scenarios[scenarioName] ?? v8Scenarios.basic!);
+		if (!dstDoc && scenarioName === 'basic') {
+			const texts = ['lead', 'note', 'tail'];
+			const emptyIdx = emptyPos === 'middle' ? 1 : emptyPos === 'last' ? 2 : 0;
+			base.children.forEach((p, idx) => {
+				if (idx === emptyIdx) delete p.content;
+				else p.content = [{ text: texts[idx]! }];
+			});
+		}
+		return migrateV8Json(base).doc;
+	};
+
 	const isCollabDst = $derived(data.scenario === 'collab-dst');
-	const initial = $derived(scenarios[data.scenario] ?? scenarios.dst!);
+	const initial = $derived(resolveInitial(data.scenario, data.empty, data.dstDocument));
+	const secondaryInitial: JsonDoc = {
+		children: [{ type: 'paragraph', runs: [{ text: 'other' }] }]
+	};
+
+	const needsCrdt = $derived(
+		data.scenario === 'collab' ||
+			data.scenario === 'dst-crdt' ||
+			Boolean(data.collab) ||
+			Boolean(data.collabws)
+	);
 	const backend = $derived<CrdtBackend | undefined>(
-		data.scenario === 'collab' || data.scenario === 'dst-crdt'
-			? createCrdtBackend({ initial })
-			: undefined
+		needsCrdt ? createCrdtBackend({ initial: data.collab || data.collabws ? undefined : initial }) : undefined
 	);
 	const backendA = $derived<CrdtBackend | undefined>(
-		isCollabDst ? createCrdtBackend({ initial: scenarios.dst }) : undefined
+		isCollabDst ? createCrdtBackend({ initial: dstScenario }) : undefined
 	);
 	const backendB = $derived<CrdtBackend | undefined>(
 		isCollabDst
@@ -151,15 +418,271 @@
 				})()
 			: undefined
 	);
-	const plugins = [...edytorPlugins(), commentsPlugin(), suggestionsPlugin()];
+
+	// Connect IndexedDB / WebSocket sync when collab query params are passed
+	$effect(() => {
+		const b = backend;
+		if (!b || (!data.collab && !data.collabws)) return;
+		const room = data.collabws ?? data.collab!;
+		const handle = connectSync(b, {
+			room,
+			url: data.collabws ? (data.wsserver ?? undefined) : undefined,
+			offline: data.wspersist !== 'off'
+		});
+		return () => handle.destroy();
+	});
+
+	type UploadHold = { __EDYTOR_UPLOAD_HOLD__?: boolean; __EDYTOR_RELEASE_UPLOADS__?: () => void };
+	const heldUploads: (() => void)[] = [];
+	const answerUpload = (resolve: () => void) => {
+		const w = window as unknown as UploadHold;
+		if (!w.__EDYTOR_UPLOAD_HOLD__) return void setTimeout(resolve, 150);
+		heldUploads.push(resolve);
+		w.__EDYTOR_RELEASE_UPLOADS__ = () => heldUploads.splice(0).forEach((fn) => fn());
+	};
+	const scenarioUpload = (file: File): Promise<string> =>
+		new Promise((resolve, reject) => {
+			if (!file.type.startsWith('image/')) {
+				answerUpload(() => resolve(URL.createObjectURL(file)));
+				return;
+			}
+			const reader = new FileReader();
+			reader.onload = () => answerUpload(() => resolve(String(reader.result)));
+			reader.onerror = () => reject(reader.error);
+			reader.readAsDataURL(file);
+		});
+
+	const emojiRulesPlugin: Plugin = (ed) => {
+		const rules: readonly [RegExp, string][] = [
+			[/:smile:$/, '😄'],
+			[/->$/, '→'],
+			[/\(c\)$/, '©']
+		];
+		return {
+			onChange: (change) => {
+				if (change.origin === 'emoji-rule') return;
+				const sel = ed.selection;
+				if (sel?.kind !== 'range' || sel.anchor.block !== sel.focus.block || sel.anchor.offset !== sel.focus.offset) return;
+				const text = ed.doc.textOf(sel.anchor.block).slice(0, sel.anchor.offset);
+				for (const [re, rep] of rules) {
+					const m = text.match(re);
+					if (m) {
+						const start = sel.anchor.offset - m[0].length;
+						ed.transact((tx) => {
+							tx.splice(sel.anchor.block, start, m[0].length, rep);
+							tx.select(caret(sel.anchor.block, start + rep.length));
+						}, 'emoji-rule');
+						return;
+					}
+				}
+			}
+		};
+	};
+
+	const plugins = $derived<Plugin[]>([
+		richTextPlugin(),
+		markdownShortcutsPlugin(),
+		codePlugin(),
+		tablePlugin(),
+		...(data.columns ? [columnsPlugin()] : []),
+		mediaPlugin({
+			upload:
+				data.scenario === 'image' || data.uploads || data.imageUploadsOnly
+					? scenarioUpload
+					: undefined,
+			onOpen: (blockId, blockData) =>
+				Object.assign(window, {
+					__EDYTOR_OPENED_PAGE__: String(blockData.pageId ?? blockId),
+					__EDYTOR_OPENED_IN_TAB__: false
+				})
+		}),
+		equationPlugin(),
+		tocPlugin(),
+		...(data.find ? [findPlugin()] : []),
+		dndPlugin(),
+		...(data.triggers
+			? [
+					mentionPlugin({
+						search: (q) =>
+							[
+								{ id: 'u1', label: 'Ada Lovelace' },
+								{ id: 'u2', label: 'Alan Turing' },
+								{ id: 'u3', label: 'Grace Hopper' }
+							].filter((p) => p.label.toLowerCase().includes(q.toLowerCase()))
+					}),
+					pageLinkPlugin({
+						search: (q) =>
+							new Promise<readonly { id: string; title: string; icon: string }[]>((resolve) =>
+								setTimeout(
+									() =>
+										resolve(
+											[
+												{ id: 'p1', title: 'Roadmap', icon: '🗺️' },
+												{ id: 'p2', title: 'Meeting notes', icon: '📝' }
+											].filter((p) => p.title.toLowerCase().includes(q.toLowerCase()))
+										),
+									50
+								)
+							)
+					}),
+					emojiRulesPlugin
+				]
+			: []),
+		commentsPlugin(),
+		suggestionsPlugin()
+	]);
+
+	const keymap = $derived.by<Record<string, KeyHandler> | undefined>(() => {
+		const map: Record<string, KeyHandler> = {};
+		const probe = (text: string): KeyHandler => (ed) => insertText(ed, text);
+		if (data.enterHotkey) map.enter = probe('!');
+		if (data.backspaceHotkey) map.backspace = probe('?');
+		if (data.altGraphHotkey) map['mod+alt+b'] = probe('!');
+		if (data.deadKeyHotkey) map['mod+alt+dead'] = probe('!');
+		return Object.keys(map).length ? map : undefined;
+	});
+
+	let runtimeReadonly = $state(untrack(() => Boolean(data.readonly)));
+	const readonly = $derived(data.dynamicReadonly ? runtimeReadonly : Boolean(data.readonly));
+	const direction = $derived<'ltr' | 'rtl'>(data.dir === 'rtl' ? 'rtl' : 'ltr');
+	const placeholder = $derived(data.placeholder ?? 'Write something here ...');
 
 	let editor = $state.raw<Editor | undefined>();
+	let secondaryEditor = $state.raw<Editor | undefined>();
 	let editorA = $state.raw<Editor | undefined>();
 	let editorB = $state.raw<Editor | undefined>();
+	let tick = $state(0);
+	let secondaryTick = $state(0);
+
+	$effect(() => {
+		const ed = editor;
+		if (!ed) return;
+		const bump = () => {
+			tick++;
+		};
+		const offC = ed.onChange(bump);
+		const offS = ed.onSelection(bump);
+		return () => {
+			offC();
+			offS();
+		};
+	});
+
+	$effect(() => {
+		const ed = secondaryEditor;
+		if (!ed) return;
+		const bump = () => {
+			secondaryTick++;
+		};
+		const offC = ed.onChange(bump);
+		const offS = ed.onSelection(bump);
+		return () => {
+			offC();
+			offS();
+		};
+	});
+
+	/** Serialize a v9 `Editor` into canonical `{ type: 'root', children }` JSON for `data-testid="value"`. */
+	const toTestValue = (ed: Editor | undefined): Record<string, unknown> => {
+		if (!ed) return { type: 'root', children: [] };
+		const conv = (spec: BlockSpec): Record<string, unknown> => ({
+			...(spec.id ? { id: spec.id } : {}),
+			type: spec.type,
+			data: spec.data ?? {},
+			...(spec.runs?.length
+				? {
+						content: spec.runs.map((r) =>
+							'atom' in r
+								? { id: r.id, type: r.type, ...(r.data ? { data: r.data } : {}) }
+								: { text: r.text, ...(r.marks ? { marks: r.marks } : {}) }
+						)
+					}
+				: {}),
+			...(spec.children?.length ? { children: spec.children.map(conv) } : {})
+		});
+		const j = ed.doc.toJSON();
+		return {
+			type: 'root',
+			...(j.data && Object.keys(j.data).length ? { data: j.data } : {}),
+			children: j.children.map(conv)
+		};
+	};
+
+	const toSelectionSnapshot = (ed: Editor | undefined) => {
+		const empty = {
+			startBlockPath: null,
+			endBlockPath: null,
+			startTextPath: null,
+			endTextPath: null,
+			yStart: 0,
+			yEnd: 0,
+			isCollapsed: true,
+			selectedBlockPaths: [] as number[][],
+			focusedBlockPaths: [] as number[][]
+		};
+		if (!ed?.selection) return empty;
+		const { doc, selection: sel } = ed;
+		const pathOf = (id: string): number[] => {
+			const p: number[] = [];
+			let cur: string | null = id;
+			while (cur) {
+				const pos = doc.positionOf(cur);
+				if (!pos) break;
+				p.unshift(pos.index);
+				cur = pos.parent;
+			}
+			return p;
+		};
+		if (sel.kind === 'blocks') {
+			const paths = sel.ids.map(pathOf);
+			return { ...empty, isCollapsed: false, selectedBlockPaths: paths, focusedBlockPaths: paths };
+		}
+		const ord = doc.order();
+		const ai = ord.indexOf(sel.anchor.block);
+		const fi = ord.indexOf(sel.focus.block);
+		const rev = ai > fi || (ai === fi && sel.anchor.offset > sel.focus.offset);
+		const start = rev ? sel.focus : sel.anchor;
+		const end = rev ? sel.anchor : sel.focus;
+		const sPath = pathOf(start.block);
+		const ePath = pathOf(end.block);
+		const focused: number[][] = [];
+		const sIdx = ord.indexOf(start.block);
+		const eIdx = ord.indexOf(end.block);
+		for (let i = Math.max(0, sIdx); i <= eIdx; i++) focused.push(pathOf(ord[i]!));
+		return {
+			startBlockPath: sPath,
+			endBlockPath: ePath,
+			startTextPath: [...sPath, 0],
+			endTextPath: [...ePath, 0],
+			yStart: start.offset,
+			yEnd: end.offset,
+			isCollapsed: start.block === end.block && start.offset === end.offset,
+			selectedBlockPaths: [],
+			focusedBlockPaths: focused
+		};
+	};
+
+	const serializedValue = $derived.by(() => {
+		void tick;
+		return JSON.stringify(toTestValue(editor));
+	});
+	const serializedSelection = $derived.by(() => {
+		void tick;
+		return JSON.stringify(toSelectionSnapshot(editor));
+	});
+	const serializedSecondaryValue = $derived.by(() => {
+		void secondaryTick;
+		return JSON.stringify(toTestValue(secondaryEditor));
+	});
+	const serializedSecondarySelection = $derived.by(() => {
+		void secondaryTick;
+		return JSON.stringify(toSelectionSnapshot(secondaryEditor));
+	});
 
 	$effect(() => {
 		const w = window as unknown as Record<string, unknown>;
 		w.__EDYTOR__ = editor ?? editorA;
+		if (data.secondary) w.__SECOND_EDYTOR__ = secondaryEditor;
 		w.__V9_DST__ = {
 			editor,
 			editorA,
@@ -200,20 +723,55 @@
 		</div>
 	</div>
 {:else}
-	<div
-		class="edytor-notion"
-		data-testid="editor-shell"
-		style="max-width: 720px; margin: 48px auto; padding: 0 48px;"
-	>
-		<Edytor
-			{initial}
-			{backend}
-			{plugins}
-			readonly={data.readonly}
-			aria-label="Test editor"
-			bind:editor
+	<div class="grid gap-4 p-6" style="min-width: 0; overflow-x: hidden;">
+		<div data-testid="scenario">{data.scenario}</div>
+		{#if data.dynamicReadonly}
+			<button
+				type="button"
+				data-testid="toggle-readonly"
+				aria-pressed={readonly}
+				onclick={() => {
+					runtimeReadonly = !runtimeReadonly;
+				}}
+			>
+				{readonly ? 'Set editable' : 'Set readonly'}
+			</button>
+		{/if}
+		<div
+			class="edytor-notion"
+			data-testid="editor-shell"
+			dir={direction}
+			style={data.marquee
+				? 'padding: 0 72px; max-width: 800px;'
+				: 'max-width: 720px; padding: 0 48px;'}
 		>
-			<EdytorChrome blockHandles={data.handles} find={data.find} marquee={data.marquee} />
-		</Edytor>
+			<Edytor
+				{initial}
+				{backend}
+				{plugins}
+				{keymap}
+				{placeholder}
+				{readonly}
+				aria-label="Test editor"
+				bind:editor
+			>
+				<EdytorChrome blockHandles={data.handles} find={data.find} marquee={data.marquee} />
+			</Edytor>
+		</div>
+		{#if data.secondary}
+			<div class="edytor-notion" data-testid="secondary-editor-shell" dir={direction}>
+				<Edytor
+					initial={secondaryInitial}
+					{plugins}
+					placeholder="Second editor"
+					aria-label="Second editor"
+					bind:editor={secondaryEditor}
+				/>
+			</div>
+			<pre data-testid="secondary-value" style="overflow-x: auto; max-width: 100%;">{serializedSecondaryValue}</pre>
+			<pre data-testid="secondary-selection" style="overflow-x: auto; max-width: 100%;">{serializedSecondarySelection}</pre>
+		{/if}
+		<pre data-testid="value" style="overflow-x: auto; max-width: 100%;">{serializedValue}</pre>
+		<pre data-testid="selection" style="overflow-x: auto; max-width: 100%;">{serializedSelection}</pre>
 	</div>
 {/if}

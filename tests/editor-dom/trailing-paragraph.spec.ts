@@ -52,14 +52,14 @@ const caret = (page: Page, ids: string[]) =>
 const expand = (page: Page, id: string, open = true) =>
 	page.evaluate(
 		([id, open]) => {
-			(document.querySelector(`[data-edytor-id="${id}"]`) as HTMLDetailsElement).open = open;
+			(document.querySelector(`[data-edytor-block="${id}"]`) as HTMLDetailsElement).open = open;
 		},
 		[id, open] as const
 	);
 
 /** Click at the end of block `id`'s text and wait until the model holds that caret. */
 const endOf = async (page: Page, id: string) => {
-	const text = page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first();
+	const text = page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first();
 	const box = (await text.boundingBox())!;
 	await page.mouse.click(box.x + box.width + 2, box.y + box.height / 2);
 	const length = (await text.textContent())!.length;
@@ -171,7 +171,7 @@ test.describe('ArrowDown at the last stop (nav.trailing.exit)', () => {
 	}) => {
 		await open(page, [block('callout', 'K', 'word '.repeat(80).trim())]);
 		await page.addStyleTag({ content: '[data-edytor] { width: 360px; }' });
-		const text = page.locator('[data-edytor-id="K"] [data-edytor-text]').first();
+		const text = page.locator('[data-edytor-block="K"] [data-edytor-content]').first();
 		const box = (await text.boundingBox())!;
 		// The first line box, a few characters in.
 		await page.mouse.click(box.x + 20, box.y + 6);

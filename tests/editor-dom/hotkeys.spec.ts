@@ -33,9 +33,9 @@ const readVisibleTopLevelBlockTexts = async (page: Parameters<typeof readJsonByT
 
 		return Array.from(editor.children)
 			.filter((child): child is HTMLElement => child instanceof HTMLElement)
-			.filter((child) => child.matches('[data-edytor-block="true"]'))
+			.filter((child) => child.matches('[data-edytor-block]'))
 			.map((block) =>
-				Array.from(block.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'))
+				Array.from(block.querySelectorAll<HTMLElement>('[data-edytor-content]'))
 					.map((text) => text.textContent?.replaceAll('\u200B', '') ?? '')
 					.join('')
 			);
@@ -106,7 +106,7 @@ test.describe('browser hotkey behavior', () => {
 				return value.children.length;
 			})
 			.toBe(0);
-		await expect(page.locator('[data-edytor-block="true"]')).toHaveCount(1);
+		await expect(page.locator('[data-edytor-block]')).toHaveCount(1);
 		expect(
 			await page.evaluate(() =>
 				(window as Window & { __EDYTOR__?: any }).__EDYTOR__.facade.virtual()
@@ -231,7 +231,7 @@ test.describe('browser hotkey behavior', () => {
 		await setSelectionByTextIndex(page, 0, 0);
 
 		const keydownPrevented = await page.evaluate(() => {
-			const target = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const target = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!target) {
 				throw new Error('Missing editable text node');
 			}
@@ -285,7 +285,7 @@ test.describe('browser hotkey behavior', () => {
 		await setSelectionByTextIndex(page, 0, 0);
 
 		const keydownPrevented = await page.evaluate(() => {
-			const target = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const target = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!target) {
 				throw new Error('Missing editable text node');
 			}
@@ -1325,7 +1325,7 @@ test.describe('browser hotkey behavior', () => {
 				const selection = await readNativeSelectionDirection(page);
 				const endpointTextIndexes = await page.evaluate(() => {
 					const texts = Array.from(
-						document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
+						document.querySelectorAll<HTMLElement>('[data-edytor-content]')
 					);
 					const nativeSelection = window.getSelection();
 					const indexOfEndpoint = (node: Node | null) =>
@@ -1596,10 +1596,10 @@ test.describe('browser hotkey behavior', () => {
 			.poll(() =>
 				page.evaluate(() => {
 					const codeLine = document.querySelector<HTMLElement>('[data-edytor-type="codeLine"]');
-					const text = codeLine?.querySelector<HTMLElement>('[data-edytor-text="true"]');
+					const text = codeLine?.querySelector<HTMLElement>('[data-edytor-content]');
 					return {
 						codeLineText: codeLine?.textContent?.replaceAll('\u200B', '') ?? null,
-						textNodeCount: codeLine?.querySelectorAll('[data-edytor-text="true"]').length ?? 0,
+						textNodeCount: codeLine?.querySelectorAll('[data-edytor-content]').length ?? 0,
 						textWrapperText: text?.textContent?.replaceAll('\u200B', '') ?? null
 					};
 				})
@@ -1735,7 +1735,7 @@ test.describe('browser hotkey behavior', () => {
 		await setSelectionByTextIndex(page, 0, 0, 0, 4);
 
 		const keydownPrevented = await page.evaluate(() => {
-			const target = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const target = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!target) {
 				throw new Error('Missing editable text node');
 			}
@@ -1774,7 +1774,7 @@ test.describe('browser hotkey behavior', () => {
 		// German-style AltGr: Ctrl+Alt on the physical KeyB position reports a
 		// remapped non-ASCII character — never a `mod+alt+b` command.
 		const keydownPrevented = await page.evaluate(() => {
-			const target = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const target = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!target) {
 				throw new Error('Missing editable text node');
 			}
@@ -1815,7 +1815,7 @@ test.describe('browser hotkey behavior', () => {
 		// produced letter wins, so this is mod+b (bold), never a `mod+n`
 		// lookup.
 		const keydownPrevented = await page.evaluate(() => {
-			const target = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const target = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!target) {
 				throw new Error('Missing editable text node');
 			}

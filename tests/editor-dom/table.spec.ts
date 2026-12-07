@@ -55,11 +55,11 @@ const nativeBlock = (page: Page) =>
 		() =>
 			getSelection()
 				?.focusNode?.parentElement?.closest('[data-edytor-block]')
-				?.getAttribute('data-edytor-id') ?? null
+				?.getAttribute('data-edytor-block') ?? null
 	);
 
 const box = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).first().boundingBox())!;
 
 /**
  * Click at the end of a cell's text: the caret lands there. The click is
@@ -67,7 +67,7 @@ const box = async (page: Page, id: string) =>
  * after a key pressed at once, which then acts from the caret before it).
  */
 const clickEnd = async (page: Page, id: string) => {
-	const text = page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first();
+	const text = page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first();
 	const rect = (await text.boundingBox())!;
 	await page.mouse.click(rect.x + rect.width - 1, rect.y + rect.height / 2);
 	await expect.poll(() => nativeBlock(page)).toBe(id);
@@ -186,7 +186,7 @@ test.describe('table: keys in a cell', () => {
 			/** The offsets where `id`'s line boxes start (the first at 0), from its characters' boxes. */
 			const starts = () =>
 				page.evaluate(() => {
-					const text = document.querySelector('[data-edytor-id="C"] [data-edytor-text]')!;
+					const text = document.querySelector('[data-edytor-block="C"] [data-edytor-content]')!;
 					const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
 					const range = document.createRange();
 					const out: number[] = [];

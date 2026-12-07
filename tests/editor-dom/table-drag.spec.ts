@@ -69,7 +69,7 @@ const grid = (page: Page) =>
 
 const box = async (page: Page, selector: string) =>
 	(await page.locator(selector).first().boundingBox())!;
-const blockBox = (page: Page, id: string) => box(page, `[data-edytor-id="${id}"]`);
+const blockBox = (page: Page, id: string) => box(page, `[data-edytor-block="${id}"]`);
 
 /** The pointer over cell `id`: the chrome shows on its table, row and column. */
 const hover = async (page: Page, id: string) => {
@@ -81,7 +81,7 @@ const hover = async (page: Page, id: string) => {
 const scroller = (page: Page) =>
 	page.evaluate(() => {
 		const node = document.querySelector<HTMLElement>(
-			'[data-edytor-id="T"] [data-edytor-table-scroll]'
+			'[data-edytor-block="T"] [data-edytor-table-scroll]'
 		)!;
 		const rect = node.getBoundingClientRect();
 		const grid = node.querySelector('[data-edytor-table-grid]')!.getBoundingClientRect();

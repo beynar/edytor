@@ -32,7 +32,7 @@ const open = async (page: Page, query = '') => {
 };
 
 const box = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).boundingBox())!;
 
 /** Root blocks as ids, a layout as its columns' blocks. */
 const shape = (page: Page) =>
@@ -52,11 +52,11 @@ const caretBlock = (page: Page) =>
 	);
 
 const textOf = (page: Page, id: string) =>
-	page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first().innerText();
+	page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first().innerText();
 
 /** Click at the start or the end of block `id`'s text. */
 const clickAt = async (page: Page, id: string, edge: 'start' | 'end') => {
-	const text = page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first();
+	const text = page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first();
 	const rect = (await text.boundingBox())!;
 	await page.mouse.click(
 		edge === 'start' ? rect.x + 1 : rect.x + rect.width - 1,
@@ -141,7 +141,7 @@ test.describe('columns', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await open(page);
-		await page.locator('[data-edytor-id="B"] [data-edytor-text]').hover();
+		await page.locator('[data-edytor-block="B"] [data-edytor-content]').hover();
 		const host = page.locator('[data-edytor-block-handle-host][data-block-id="B"]');
 		await expect(host).toHaveAttribute('data-visible', 'true');
 		// Its + too, as Notion (the review of 2026-10-04 revisited D3).

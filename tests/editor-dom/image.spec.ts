@@ -121,7 +121,7 @@ const recordCarets = (page: Page) =>
 	page.evaluate(() => {
 		const w = window as Window & { __EDYTOR__?: any; __carets?: unknown[] };
 		const caption = document.querySelector<HTMLElement>(
-			'[data-edytor-type="image"] [data-edytor-text="true"]'
+			'[data-edytor-type="image"] [data-edytor-content]'
 		)!;
 		let pressed = false;
 		w.__carets = [];
@@ -156,7 +156,7 @@ test.describe('a press in an image (sel.press.nested-editable, sel.press.void)',
 	}) => {
 		const issues = trackPageIssues(page);
 		await open(page);
-		const caption = page.locator('[data-edytor-type="image"] [data-edytor-text="true"]');
+		const caption = page.locator('[data-edytor-type="image"] [data-edytor-content]');
 		await expect(caption).toHaveText('caption');
 		await caption.scrollIntoViewIfNeeded();
 		const point = await getCaretPoint(page, 0, 4);
@@ -193,7 +193,7 @@ test.describe('a press in an image (sel.press.nested-editable, sel.press.void)',
 				page.evaluate(() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection.value)
 			)
 			.toMatchObject({ kind: 'blocks', ids: ['img'] });
-		await expect(page.locator('[data-edytor-id="img"][data-edytor-block]')).toHaveAttribute(
+		await expect(page.locator('[data-edytor-block="img"][data-edytor-block]')).toHaveAttribute(
 			'data-edytor-selected',
 			'true'
 		);
@@ -211,7 +211,7 @@ test.describe('image file paste and drop (WU-21)', () => {
 		const issues = trackPageIssues(page);
 		await open(page);
 		// The caret at the end of `after image`.
-		await page.locator('[data-edytor-text="true"]').last().click();
+		await page.locator('[data-edytor-content]').last().click();
 		await page.keyboard.press('End');
 		await page.evaluate(() => {
 			// A 1×1 PNG.
@@ -258,7 +258,7 @@ test.describe('image file paste and drop (WU-21)', () => {
 		await open(page);
 		// The drop point: the lower half of `after image`'s row, in its text column
 		// (`drop.files.place`: after it).
-		const box = (await page.locator('[data-edytor-text="true"]').last().boundingBox())!;
+		const box = (await page.locator('[data-edytor-content]').last().boundingBox())!;
 		await page.evaluate(
 			({ x, y }) => {
 				const bytes = Uint8Array.from(
@@ -312,7 +312,7 @@ test.describe('image file paste and drop (WU-21)', () => {
 		const issues = trackPageIssues(page);
 		await open(page);
 		await page.evaluate(() => Object.assign(window, { __EDYTOR_UPLOAD_HOLD__: true }));
-		const box = (await page.locator('[data-edytor-text="true"]').last().boundingBox())!;
+		const box = (await page.locator('[data-edytor-content]').last().boundingBox())!;
 		await page.evaluate(
 			({ x, y }) => {
 				const bytes = Uint8Array.from(
@@ -367,7 +367,7 @@ test.describe('image file paste and drop (WU-21)', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await open(page);
-		const box = (await page.locator('[data-edytor-text="true"]').last().boundingBox())!;
+		const box = (await page.locator('[data-edytor-content]').last().boundingBox())!;
 		await page.evaluate(
 			({ x, y }) => {
 				const bytes = Uint8Array.from(

@@ -17,14 +17,14 @@ import { trackPageIssues } from './helpers';
 
 const open = async (page: Page, query = '') => {
 	await page.goto(`/test/comments${query ? `?${query}` : ''}`);
-	await expect(page.locator('[data-edytor-id="a"]')).toBeVisible();
+	await expect(page.locator('[data-edytor-block="a"]')).toBeVisible();
 };
 
 /** The box of `word` in block `id`'s text (viewport coordinates). */
 const wordBox = (page: Page, id: string, word: string) =>
 	page.evaluate(
 		({ id, word }) => {
-			const block = document.querySelector(`[data-edytor-id="${id}"]`)!;
+			const block = document.querySelector(`[data-edytor-block="${id}"]`)!;
 			const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
 			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
 				const at = node.textContent!.indexOf(word);

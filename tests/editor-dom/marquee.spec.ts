@@ -49,7 +49,7 @@ const ids = (page: Page) =>
 	);
 
 const boxOf = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).boundingBox())!;
 
 /** The middle of block `id`'s row: `x` from its left edge (negative: in the left margin). */
 const at = async (page: Page, id: string, x: number) => {
@@ -149,7 +149,7 @@ test.describe('the marquee (sel.marquee)', () => {
 
 	test('Escape mid-drag gives back the caret from before the press', async ({ page }) => {
 		await open(page, [p('A'), p('B'), p('C')]);
-		const b = page.locator('[data-edytor-id="B"] [data-edytor-text]');
+		const b = page.locator('[data-edytor-block="B"] [data-edytor-content]');
 		const box = (await b.boundingBox())!;
 		await page.mouse.click(box.x + 2, box.y + box.height / 2);
 		await expect.poll(() => value(page)).toEqual(['text', 'B', 0]);
@@ -189,7 +189,7 @@ test.describe('the marquee (sel.marquee)', () => {
 		const height = page.viewportSize()!.height;
 		const shown = await page.evaluate(
 			(limit) =>
-				[...document.querySelectorAll('[data-edytor-block="true"]')].filter(
+				[...document.querySelectorAll('[data-edytor-block]')].filter(
 					(node) => node.getBoundingClientRect().top < limit
 				).length,
 			height

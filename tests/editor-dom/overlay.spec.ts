@@ -20,9 +20,9 @@ const readHandleRows = (page: Page) =>
 			(handle) => {
 				const id = handle.dataset.blockId;
 				const block = document.querySelector<HTMLElement>(
-					`[data-edytor-block="true"][data-edytor-id="${id}"]`
+					`[data-edytor-block][data-edytor-block="${id}"]`
 				);
-				const text = block?.querySelector('[data-edytor-text="true"]');
+				const text = block?.querySelector('[data-edytor-content]');
 				const row = text?.getClientRects()[0];
 				const rect = handle.getBoundingClientRect();
 				const blockRect = block?.getBoundingClientRect();
@@ -86,7 +86,7 @@ test.describe('R5 overlay', () => {
 				const caret = document
 					.querySelector('[data-edytor-remote-cursor][data-client-id="9001"]')!
 					.getBoundingClientRect();
-				const text = document.querySelectorAll('[data-edytor-text="true"]')[0]!;
+				const text = document.querySelectorAll('[data-edytor-content]')[0]!;
 				const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
 				let left = 5;
 				let node = walker.nextNode();

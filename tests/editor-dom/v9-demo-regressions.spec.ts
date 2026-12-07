@@ -18,8 +18,10 @@ test.describe('v9 demo regressions (equations, table block menu, resize stabilit
 		});
 
 		await page.goto('/?doc=pw-eq-regression', { waitUntil: 'networkidle' });
-		await expect(page.locator('[data-edytor-equation] .katex')).toBeVisible({ timeout: 10_000 });
-		await expect(page.locator('[data-edytor-inline-equation] .katex')).toBeVisible({
+		await expect(page.locator('[data-edytor-equation] .katex').first()).toBeVisible({
+			timeout: 10_000
+		});
+		await expect(page.locator('[data-edytor-inline-equation] .katex').first()).toBeVisible({
 			timeout: 10_000
 		});
 
@@ -255,14 +257,15 @@ test.describe('v9 demo regressions (equations, table block menu, resize stabilit
 		await page.keyboard.press('Escape');
 
 		// Insert empty image via slash menu -> MediaEmpty appears and submits URL
+		const beforeEmptyImgs = await page.locator('[data-edytor-image-add]').count();
 		await firstPara.click();
 		await page.keyboard.press('End');
 		await page.keyboard.press('Enter');
 		await page.keyboard.type('/image');
 		await expect(page.locator('[data-edytor-slash-menu], .slash-menu').first()).toBeVisible();
 		await page.keyboard.press('Enter');
+		await expect(page.locator('[data-edytor-image-add]')).toHaveCount(beforeEmptyImgs + 1);
 		const addImgBtn = page.locator('[data-edytor-image-add]').first();
-		await expect(addImgBtn).toBeVisible();
 		await addImgBtn.click();
 		const imgInput = page.locator('[data-edytor-image-form] input').first();
 		await expect(imgInput).toBeVisible();
@@ -270,7 +273,7 @@ test.describe('v9 demo regressions (equations, table block menu, resize stabilit
 			'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 		);
 		await page.keyboard.press('Enter');
-		await expect(addImgBtn).toBeHidden();
+		await expect(page.locator('[data-edytor-image-add]')).toHaveCount(beforeEmptyImgs);
 
 		// 4. Table + row bar updates width reactively when viewport resizes during hover
 		const table = page.locator('[data-edytor-table]').first();

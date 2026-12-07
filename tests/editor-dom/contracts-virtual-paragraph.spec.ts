@@ -29,8 +29,8 @@ const view = (page: Page) =>
 		const edytor = (window as EdytorWindow).__EDYTOR__;
 		return {
 			virtual: edytor.facade.virtual() as string | null,
-			blocks: Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]')).map(
-				(node) => node.getAttribute('data-edytor-id')
+			blocks: Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block]')).map(
+				(node) => node.getAttribute('data-edytor-block')
 			)
 		};
 	});
@@ -43,7 +43,7 @@ test.describe('doc.empty.virtual', () => {
 		page
 	}) => {
 		await open(page, [b('a', 'alpha')]);
-		await page.locator('[data-edytor-id="a"] [data-edytor-text="true"]').click();
+		await page.locator('[data-edytor-block="a"] [data-edytor-content]').click();
 		// A write this view did not issue (a peer's, an API call) deletes the last block.
 		await page.evaluate(() =>
 			(window as EdytorWindow).__EDYTOR__.document.facade.deleteBlocks(['a'])
@@ -71,7 +71,7 @@ test.describe('doc.empty.virtual', () => {
 				[one, 'a'],
 				[two, 'z']
 			] as const)
-				await page.locator(`[data-edytor-id="${id}"] [data-edytor-text="true"]`).click();
+				await page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).click();
 			room.relay.hold(room.room);
 			// Each peer deletes the block the other keeps (its block selection, Backspace).
 			for (const [page, id] of [

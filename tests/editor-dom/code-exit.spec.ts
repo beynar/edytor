@@ -44,7 +44,7 @@ const shape = (page: Page) =>
  * its own rows in `selection.spec.ts`).
  */
 const endOf = async (page: Page, id: string) => {
-	const text = page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`);
+	const text = page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`);
 	const box = (await text.boundingBox())!;
 	await page.mouse.click(box.x + box.width + 2, box.y + box.height / 2);
 	const length = (await text.textContent())!.length;

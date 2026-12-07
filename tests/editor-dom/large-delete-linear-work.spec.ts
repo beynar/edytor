@@ -33,7 +33,7 @@ const openParagraphs = async (page: Page, n: number) => {
 			for (const id of old) edytor.facade.deleteBlock(id);
 		});
 	}, n);
-	await expect(page.locator('[data-edytor-block="true"]')).toHaveCount(n);
+	await expect(page.locator('[data-edytor-block]')).toHaveCount(n);
 };
 
 /** Milliseconds from the key's keydown to the frame after its render. */

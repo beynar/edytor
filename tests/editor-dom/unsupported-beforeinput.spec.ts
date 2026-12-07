@@ -60,7 +60,7 @@ const readDocumentShape = async (page: Parameters<typeof readJsonByTestId>[0]) =
 
 const readEditorDomShape = async (page: Parameters<typeof readJsonByTestId>[0]) =>
 	page.evaluate(() => ({
-		blockTexts: Array.from(document.querySelectorAll('[data-edytor-block="true"]')).map(
+		blockTexts: Array.from(document.querySelectorAll('[data-edytor-block]')).map(
 			(block) => block.textContent?.replaceAll('\u200B', '') ?? ''
 		),
 		nativeStructuralNodes: document.querySelectorAll(
@@ -74,7 +74,7 @@ const readEditorDomShape = async (page: Parameters<typeof readJsonByTestId>[0]) 
 		// A block's own `dir` is the core's (`blockDir`: these lines are Latin, so
 		// `ltr` or none); any other `dir` is the browser's.
 		nativeDirectionNodes: Array.from(document.querySelectorAll('[data-edytor] [dir]')).filter(
-			(node) => !(node.matches('[data-edytor-block="true"]') && node.getAttribute('dir') === 'ltr')
+			(node) => !(node.matches('[data-edytor-block]') && node.getAttribute('dir') === 'ltr')
 		).length
 	}));
 

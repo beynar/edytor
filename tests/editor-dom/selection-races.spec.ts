@@ -32,7 +32,7 @@ test.describe('P1 — selection races (review-probes/selection)', () => {
 		await open(page, BASIC);
 		await caret(page, 'b1', 1);
 		await page.evaluate(() => {
-			const host = document.querySelector('[data-edytor-id="b2"] [data-edytor-text="true"]')!;
+			const host = document.querySelector('[data-edytor-block="b2"] [data-edytor-content]')!;
 			const node = document.createTreeWalker(host, NodeFilter.SHOW_TEXT).nextNode()!;
 			window.getSelection()!.setBaseAndExtent(node, 1, node, 3);
 			// A model change (and its render) in the same task, before selectionchange.
@@ -90,7 +90,7 @@ test.describe('P1 — selection races under remote traffic (review-probes/collab
 				);
 				// A new selection while the peer's update is in flight.
 				await a.evaluate(() => {
-					const host = document.querySelector('[data-edytor-id="c2"] [data-edytor-text="true"]')!;
+					const host = document.querySelector('[data-edytor-block="c2"] [data-edytor-content]')!;
 					const node = document.createTreeWalker(host, NodeFilter.SHOW_TEXT).nextNode()!;
 					window.getSelection()!.setBaseAndExtent(node, 1, node, 3);
 				});
@@ -169,7 +169,7 @@ test('typing over a reversed range across a removed mark run leaves the DOM care
 		.poll(() =>
 			page.evaluate(() => {
 				const range = window.getSelection()!.getRangeAt(0);
-				const text = document.querySelector('[data-edytor-id="b0"] [data-edytor-text="true"]')!;
+				const text = document.querySelector('[data-edytor-block="b0"] [data-edytor-content]')!;
 				const at = (node: Node, offset: number) => {
 					const r = document.createRange();
 					r.selectNodeContents(text);
@@ -198,7 +198,7 @@ test('a drag from an empty block into the next selects across both', async ({ pa
 	const edge = (id: string, side: 'left' | 'right') =>
 		page.evaluate(
 			({ id, side }) => {
-				const text = document.querySelector(`[data-edytor-id="${id}"] [data-edytor-text="true"]`)!;
+				const text = document.querySelector(`[data-edytor-block="${id}"] [data-edytor-content]`)!;
 				const rect = text.getBoundingClientRect();
 				return {
 					x: side === 'left' ? rect.left + 1 : rect.right - 1,

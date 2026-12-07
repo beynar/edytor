@@ -51,7 +51,7 @@ const openDoc = async (page: Page, children: unknown[]) => {
 };
 
 const box = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).first().boundingBox())!;
 
 /** The displayed tree: a layout or a column as its kind, any other block as its id. */
 const shape = (page: Page) =>
@@ -103,7 +103,7 @@ const indicator = (page: Page) => page.locator('[data-edytor-drop-indicator]');
  * stays down: the caller checks the indicator, then releases.
  */
 const dragTo = async (page: Page, id: string, to: { x: number; y: number }) => {
-	await page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first().hover();
+	await page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first().hover();
 	const grip = page.locator(`[data-testid="block-handle"][data-block-id="${id}"]`);
 	await expect(grip).toBeVisible();
 	const g = (await grip.boundingBox())!;
@@ -143,7 +143,7 @@ test.describe('columns by drag and drop', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await open(page);
-		await page.locator('[data-edytor-id="A"] [data-edytor-text]').click();
+		await page.locator('[data-edytor-block="A"] [data-edytor-content]').click();
 		await page.keyboard.press('End');
 		const before = await caret(page);
 		expect(before.block).toBe('A');
@@ -365,7 +365,7 @@ test.describe('resizing columns', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await open(page);
-		await page.locator('[data-edytor-id="A"] [data-edytor-text]').click();
+		await page.locator('[data-edytor-block="A"] [data-edytor-content]').click();
 		await expect(strip(page)).toHaveCount(1);
 		const s = (await strip(page).boundingBox())!;
 		const [k1, k2] = [await box(page, 'K1'), await box(page, 'K2')];
@@ -418,7 +418,7 @@ test.describe('resizing columns', () => {
 
 	test('no strip when readonly', async ({ page }) => {
 		await open(page, '&readonly=true');
-		await page.locator('[data-edytor-id="A"] [data-edytor-text]').hover();
+		await page.locator('[data-edytor-block="A"] [data-edytor-content]').hover();
 		await page.waitForTimeout(100);
 		await expect(strip(page)).toHaveCount(0);
 	});
@@ -426,7 +426,7 @@ test.describe('resizing columns', () => {
 	test('no strip when the layout stacks', async ({ page }) => {
 		await open(page);
 		await fit(page, 400);
-		await page.locator('[data-edytor-id="A"] [data-edytor-text]').hover();
+		await page.locator('[data-edytor-block="A"] [data-edytor-content]').hover();
 		await page.waitForTimeout(100);
 		await expect(strip(page)).toHaveCount(0);
 	});

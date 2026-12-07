@@ -61,7 +61,7 @@ const dragFiles = (
 
 /** The lower half of the last block's own row, just inside its text column. */
 const lowerHalfOfLast = async (page: Page) => {
-	const text = (await page.locator('[data-edytor-text="true"]').last().boundingBox())!;
+	const text = (await page.locator('[data-edytor-content]').last().boundingBox())!;
 	return { x: text.x + 2, y: text.y + text.height * 0.75, bottom: text.y + text.height };
 };
 
@@ -74,7 +74,7 @@ test.describe('drop.files.place', () => {
 		await waitForEditorReady(page);
 		await expect.poll(() => types(page)).toEqual(['image', 'paragraph']);
 		const at = await lowerHalfOfLast(page);
-		const block = (await page.locator('[data-edytor-block="true"]').last().boundingBox())!;
+		const block = (await page.locator('[data-edytor-block]').last().boundingBox())!;
 
 		await dragFiles(page, ['dragenter', 'dragover'], at);
 		const bar = page.locator('[data-edytor-drop-indicator]');

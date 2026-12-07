@@ -138,16 +138,20 @@
 
 	const applyLink = () => {
 		const trimmed = linkUrl.trim();
+		const sel = editor.selection;
 		setMark(editor, 'link', trimmed ? trimmed : null);
 		panel = null;
 		host?.focus({ preventScroll: true });
+		if (sel) editor.setSelection(sel);
 	};
 
 	const removeLink = () => {
+		const sel = editor.selection;
 		setMark(editor, 'link', null);
 		linkUrl = '';
 		panel = null;
 		host?.focus({ preventScroll: true });
+		if (sel) editor.setSelection(sel);
 	};
 
 	const onLinkKeyDown = (event: KeyboardEvent) => {

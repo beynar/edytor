@@ -118,6 +118,7 @@
 	let versions = $state<HistoryVersion[] | null>(null);
 	let selected = $state<string | null>(null);
 	let shown = $state<JSONDoc | null>(null);
+	let shownKey = $state<string | null>(null);
 	let reading = $state(false);
 	let busy = $state(false);
 	let undoable = $state(false);
@@ -162,6 +163,7 @@
 			const doc = await client.read(key);
 			if (selected !== key) return;
 			shown = doc;
+			shownKey = key;
 			if (!doc) status = 'unavailable';
 		} catch (err) {
 			if (selected === key) reportError(err);
@@ -251,7 +253,7 @@
 		return toV9Doc(src);
 	});
 
-	const previewKey = $derived(`${selected ?? ''}:${highlight ? 'diff' : 'raw'}:${docTick}`);
+	const previewKey = $derived(`${shownKey ?? ''}:${highlight ? 'diff' : 'raw'}:${docTick}`);
 
 	const previewPlugins = $derived<readonly Plugin[]>(
 		defaultPlugins ? [...plugins, richTextPlugin()] : plugins
@@ -282,15 +284,15 @@
 	const onListKeyDown = (event: KeyboardEvent) => {
 		if (!versions?.length) return;
 		const idx = versions.findIndex((v) => v.key === selected);
-		if (event.key === 'ArrowDown') {
-			event.preventDefault();
-			const next = versions[(idx + 1) % versions.length];
-			if (next) void select(next.key);
-		} else if (event.key === 'ArrowUp') {
-			event.preventDefault();
-			const prev = versions[(idx - 1 + versions.length) % versions.length];
-			if (prev) void select(prev.key);
-		}
+		const delta = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+		if (!delta) return;
+		event.preventDefault();
+		const target = versions[(idx + delta + versions.length) % versions.length];
+		if (!target) return;
+		void select(target.key);
+		(event.currentTarget as HTMLElement)
+			.querySelector<HTMLElement>(`[data-edytor-history-version="${CSS.escape(target.key)}"]`)
+			?.focus();
 	};
 </script>
 

@@ -51,7 +51,7 @@ const setSelectionInsideShell = async (
 ) => {
 	await page.evaluate(({ offset, shellTestId, textIndex = 0 }) => {
 		const shell = document.querySelector<HTMLElement>(`[data-testid="${shellTestId}"]`);
-		const text = shell?.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[textIndex];
+		const text = shell?.querySelectorAll<HTMLElement>('[data-edytor-content]')[textIndex];
 		const leaf = text
 			? Array.from(text.childNodes).find((node) => node.nodeType === Node.TEXT_NODE)
 			: null;
@@ -115,7 +115,7 @@ const setPartialOutsideNativeSelection = async (
 	await page.evaluate(
 		({ direction = 'editor-to-outside', editorTextIndex, editorOffset, outsideOffset }) => {
 			document.querySelector('[data-testid="outside-selection-target"]')?.remove();
-			const editorText = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[
+			const editorText = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[
 				editorTextIndex
 			];
 			const editorTextWalker = editorText
@@ -173,7 +173,7 @@ const setPartialOutsideNativeSelection = async (
 
 const selectEmptyPlaceholderNativeRange = async (page: Page, textIndex: number) => {
 	return page.evaluate((targetTextIndex) => {
-		const text = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[
+		const text = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[
 			targetTextIndex
 		];
 		const placeholder = text?.hasAttribute('data-placeholder') ? text : null;
@@ -206,7 +206,7 @@ const clickTextOffsetWithPointer = async (
 	}
 ) => {
 	const point = await page.evaluate(({ textIndex, offset, shiftKey }) => {
-		const text = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[textIndex];
+		const text = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[textIndex];
 		if (!text) {
 			throw new Error(`Missing editor text node at index ${textIndex}`);
 		}
@@ -326,7 +326,7 @@ const setShadowSelectionByTextIndex = async (
 			}
 
 			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
+				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
 			);
 			const start = texts[startIndex];
 			const end = texts[endIndex];
@@ -403,7 +403,7 @@ const setBuggyCollapsedShadowSelectionByTextIndex = async (
 			}
 
 			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
+				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
 			);
 			const start = texts[startIndex];
 			const end = texts[endIndex];
@@ -497,7 +497,7 @@ const setBackwardShadowSelectionByTextIndex = async (
 			}
 
 			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
+				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
 			);
 			const start = texts[startIndex];
 			const end = texts[endIndex];
@@ -596,7 +596,7 @@ const setComposedShadowSelectionByTextIndex = async (
 			});
 
 			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
+				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
 			);
 			const start = texts[startIndex];
 			const end = texts[endIndex];
@@ -686,7 +686,7 @@ const setNativeMultiRangeSelectionByTextIndex = async (
 	}>
 ) =>
 	page.evaluate((selectionRanges) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 
 		const resolvePoint = (textIndex: number, textOffset: number) => {
 			const text = texts[textIndex];
@@ -834,7 +834,7 @@ test.describe('browser selection behavior', () => {
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=basic&empty=first');
 		await page.evaluate(() => {
-			const block = document.querySelector<HTMLElement>('[data-edytor-block="true"]');
+			const block = document.querySelector<HTMLElement>('[data-edytor-block]');
 			if (!block) throw new Error('Missing empty block');
 
 			const range = document.createRange();
@@ -864,7 +864,7 @@ test.describe('browser selection behavior', () => {
 					return {
 						isCollapsed: selection?.isCollapsed ?? false,
 						insideEmptyText: Boolean(
-							anchorElement?.closest('[data-edytor-text="true"][data-edytor-text-empty="true"]')
+							anchorElement?.closest('[data-edytor-content][data-edytor-text-empty="true"]')
 						)
 					};
 				})
@@ -1117,7 +1117,7 @@ test.describe('browser selection behavior', () => {
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=nested');
 		await page.evaluate(() => {
-			const childText = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[1];
+			const childText = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[1];
 			const childBlock = childText?.closest('[data-edytor-block]');
 			const selectionContainer = childBlock?.parentNode;
 			if (!childBlock || !selectionContainer) {
@@ -1556,7 +1556,7 @@ test.describe('browser selection behavior', () => {
 		await page.mouse.move(dragMidpoint.x, dragMidpoint.y, { steps: 6 });
 		await page.evaluate(() => {
 			document
-				.querySelector('[data-edytor-block="true"]')
+				.querySelector('[data-edytor-block]')
 				?.setAttribute('data-test-during-drag-mutation', 'true');
 		});
 		await page.mouse.move(-20, -20, { steps: 6 });

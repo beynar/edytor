@@ -27,9 +27,9 @@ const open = async (page: Page) => {
 };
 
 const box = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).first().boundingBox())!;
 const textBox = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"] [data-edytor-text="true"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first().boundingBox())!;
 
 /** The displayed tree: a layout `L`, a column `col`, any other block its id. */
 const tree = (page: Page) =>
@@ -203,8 +203,8 @@ const hitAt = (page: Page, x: number, y: number) =>
 			const handle = hit?.closest<HTMLElement>('[data-edytor-block-handle-host]');
 			if (handle) return `handle:${handle.dataset.blockId}`;
 			if (hit?.closest('[data-edytor-column-resize]')) return 'resize';
-			const block = hit?.closest<HTMLElement>('[data-edytor-block="true"]');
-			return block ? `block:${block.dataset.edytorId}` : 'page';
+			const block = hit?.closest<HTMLElement>('[data-edytor-block]');
+			return block ? `block:${block.dataset.edytorBlock}` : 'page';
 		},
 		[x, y]
 	);
@@ -417,7 +417,7 @@ const shown = (page: Page) =>
 	page.evaluate(() => {
 		const bar = document.querySelector<HTMLElement>('[data-edytor-drop-indicator]');
 		const at = document.querySelector<HTMLElement>('[data-edytor-block-drop-position]');
-		return bar ? `${bar.dataset.position} ${at?.dataset.edytorId}` : null;
+		return bar ? `${bar.dataset.position} ${at?.dataset.edytorBlock}` : null;
 	});
 
 test.describe('the handle column reorders at the pointer’s row (round 3, gaps 4 and 5)', () => {
@@ -522,7 +522,7 @@ test.describe('small items (round 3, gap 6)', () => {
 				await page.goto(`/?doc=round3-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 				await waitForEditorReady(page);
 				await page
-					.locator(`[data-edytor-id="${id}"]`)
+					.locator(`[data-edytor-block="${id}"]`)
 					.evaluate((node) => node.scrollIntoView({ block: 'end' }));
 				await frames(page);
 				await reachGrip(page, id, 6);

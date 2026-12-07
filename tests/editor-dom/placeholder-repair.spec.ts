@@ -26,9 +26,9 @@ type Shown = { block: number; text: string };
 /** The placeholders a reader sees, by block index (document order) and text. */
 const readShown = (page: Page): Promise<Shown[]> =>
 	page.evaluate(() => {
-		const blocks = Array.from(document.querySelectorAll('[data-edytor-block="true"]'));
+		const blocks = Array.from(document.querySelectorAll('[data-edytor-block]'));
 		const blockOf = (node: Element) =>
-			blocks.indexOf(node.closest('[data-edytor-block="true"]') as Element);
+			blocks.indexOf(node.closest('[data-edytor-block]') as Element);
 		const shown: Shown[] = [];
 		// An in-flow placeholder element (the pre-R5 renderer).
 		for (const node of document.querySelectorAll('[data-edytor-text-placeholder]')) {
@@ -38,7 +38,7 @@ const readShown = (page: Page): Promise<Shown[]> =>
 			shown.push({ block: blockOf(node), text: node.textContent?.trim() ?? '' });
 		}
 		// A generated `::before` on the empty text (R5: the attribute + shipped rule).
-		for (const node of document.querySelectorAll('[data-edytor-text][data-placeholder]')) {
+		for (const node of document.querySelectorAll('[data-edytor-content][data-placeholder]')) {
 			const before = getComputedStyle(node, '::before');
 			const content = before.content;
 			if (!content || content === 'none' || content === 'normal') continue;
@@ -55,7 +55,7 @@ const shownIn = (...blocks: number[]) => blocks.map((block) => ({ block, text: '
 
 /** Click the start of block `index`'s first text row — where a placeholder is read. */
 const clickBlockStart = async (page: Page, index: number) => {
-	const text = getBlockLocators(page).nth(index).locator('[data-edytor-text="true"]').first();
+	const text = getBlockLocators(page).nth(index).locator('[data-edytor-content]').first();
 	const row = text.locator('xpath=..');
 	const box = await row.boundingBox();
 	if (!box) throw new Error(`Missing text row of block ${index}`);
@@ -260,7 +260,7 @@ test.describe('placeholder (user-visible)', () => {
 
 		await page.evaluate(() => {
 			document
-				.querySelector('[data-edytor-text="true"]')
+				.querySelector('[data-edytor-content]')
 				?.setAttribute('data-r5-preremount', 'true');
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			for (const block of edytor.root.children) edytor.cells.remount(block.id);

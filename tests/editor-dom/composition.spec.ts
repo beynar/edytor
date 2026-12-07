@@ -26,15 +26,15 @@ const stripIds = <T>(value: T): T => {
 
 const readFirstBlockDomText = async (page: Page) =>
 	page.evaluate(() => {
-		const block = document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]')[0];
-		const text = block?.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const block = document.querySelectorAll<HTMLElement>('[data-edytor-block]')[0];
+		const text = block?.querySelector<HTMLElement>('[data-edytor-content]');
 		return text?.textContent ?? '';
 	});
 
 const mutateDomDuringCompositionWithoutBeforeInput = async (page: Page, value: string) =>
 	page.evaluate((compositionText) => {
 		const editor = document.querySelector<HTMLElement>('[data-edytor]');
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		if (!editor || !text) {
 			throw new Error('Missing editor or managed text node for composition mutation');
 		}
@@ -147,7 +147,7 @@ const dispatchLateCompositionInputWithNativeDomDrift = async (
 	payload: { staleDomText: string; inputType: string; data: string; held?: boolean }
 ) =>
 	page.evaluate(async ({ staleDomText, inputType, data, held }) => {
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		const textNode =
 			text && Array.from(text.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
 		if (!text || !textNode) {
@@ -213,7 +213,7 @@ const dispatchShadowCompositionWithTargetRange = async (
 
 		const resolveTextPoint = (textIndex: number, textOffset: number) => {
 			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
+				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
 			);
 			const textElement = texts[textIndex];
 			if (!textElement) {
@@ -588,7 +588,7 @@ test.describe('browser composition and selection resilience', () => {
 				'compositionend',
 				() =>
 					setTimeout(() => {
-						const element = document.querySelector('[data-edytor-text="true"]')!;
+						const element = document.querySelector('[data-edytor-content]')!;
 						const leaf = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode();
 						window.getSelection()!.collapse(leaf ?? element, 0);
 					}, 20),
@@ -621,7 +621,7 @@ test.describe('browser composition and selection resilience', () => {
 			.poll(() =>
 				page.evaluate(() => {
 					const selection = window.getSelection()!;
-					const element = document.querySelector('[data-edytor-text="true"]')!;
+					const element = document.querySelector('[data-edytor-content]')!;
 					return (
 						element.contains(selection.anchorNode) &&
 						selection.isCollapsed &&
@@ -1212,7 +1212,7 @@ test.describe('browser composition and selection resilience', () => {
 		await expect
 			.poll(() =>
 				page.evaluate(() =>
-					Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')).map(
+					Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]')).map(
 						(text) => text.textContent?.replaceAll('\u200B', '') ?? ''
 					)
 				)

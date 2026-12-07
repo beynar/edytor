@@ -45,7 +45,7 @@ const caretAt = (block: number, offset: number) => ({
 });
 const directions = (page: Page) =>
 	page
-		.locator('[data-testid="editor-shell"] [data-edytor-text]')
+		.locator('[data-testid="editor-shell"] [data-edytor-content]')
 		.evaluateAll((texts) => texts.map((text) => getComputedStyle(text).direction));
 
 test.describe('bidi: each line takes the direction of its first strong character', () => {

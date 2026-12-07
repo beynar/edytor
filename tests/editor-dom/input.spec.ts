@@ -75,7 +75,7 @@ const dispatchDomTextInputMutationWithSelectionJump = async (
 	}
 ) => {
 	await page.evaluate(({ sourceTextIndex, value, jumpTextIndex, jumpOffset, inputType, data }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const sourceText = texts[sourceTextIndex];
 		const jumpedText = texts[jumpTextIndex];
 		if (!sourceText || !jumpedText) {
@@ -164,7 +164,7 @@ const dispatchShadowBeforeInputWithUnavailableSelection = async (
 
 		const resolveTextPoint = (textIndex: number, textOffset: number) => {
 			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
+				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]')
 			);
 			const textElement = texts[textIndex];
 			if (!textElement) {
@@ -315,7 +315,7 @@ const dispatchBeforeInputWithPartialOutsideTargetRange = async (
 			throw new Error('Missing [data-edytor] root');
 		}
 
-		const textElement = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[
+		const textElement = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[
 			textIndex
 		];
 		if (!textElement) {
@@ -817,10 +817,10 @@ test.describe('browser input behavior', () => {
 		}) =>
 			page.evaluate(({ blockIndex, boundary, data }) => {
 				const target = document.querySelector<HTMLElement>('[data-edytor]');
-				const block = document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]')[
+				const block = document.querySelectorAll<HTMLElement>('[data-edytor-block]')[
 					blockIndex
 				];
-				const inline = block?.querySelector<HTMLElement>('[data-edytor-inline-block]');
+				const inline = block?.querySelector<HTMLElement>('[data-edytor-atom]');
 				const selectionContainer = inline?.closest('p') ?? block;
 				if (!target || !block || !inline || !selectionContainer) {
 					throw new Error('Missing editor, block, inline mention, or selection container');
@@ -1169,7 +1169,7 @@ test.describe('browser input behavior', () => {
 		await expect(page.getByTestId('outside-history-focus')).toBeFocused();
 
 		await page.evaluate(() => {
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!text) {
 				throw new Error('Missing text wrapper for unfocused native undo');
 			}
@@ -1212,7 +1212,7 @@ test.describe('browser input behavior', () => {
 		});
 
 		await page.evaluate(() => {
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!text) {
 				throw new Error('Missing text wrapper for unfocused native redo');
 			}
@@ -2166,7 +2166,7 @@ test.describe('browser input behavior', () => {
 		expect(wasPrevented).toBe(false);
 
 		await page.evaluate(() => {
-			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const sourceText = texts[0];
 			const jumpedText = texts[1];
 			if (!sourceText || !jumpedText) {
@@ -2250,7 +2250,7 @@ test.describe('browser input behavior', () => {
 		expect(wasPrevented).toBe(false);
 
 		await page.evaluate(() => {
-			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const sourceText = texts[0];
 			const jumpedText = texts[1];
 			if (!sourceText || !jumpedText) {
@@ -2334,7 +2334,7 @@ test.describe('browser input behavior', () => {
 		expect(wasPrevented).toBe(false);
 
 		await page.evaluate(() => {
-			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const sourceText = texts[0];
 			const jumpedText = texts[1];
 			if (!sourceText || !jumpedText) {
@@ -2858,7 +2858,7 @@ test.describe('browser input behavior', () => {
 			textIndex: 0
 		});
 
-		await expect(page.locator('[data-edytor-text="true"]')).toHaveCount(3);
+		await expect(page.locator('[data-edytor-content]')).toHaveCount(3);
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{
@@ -2889,7 +2889,7 @@ test.describe('browser input behavior', () => {
 			blockIndex: 0
 		});
 
-		await expect(page.locator('[data-edytor-block="true"]')).toHaveCount(3);
+		await expect(page.locator('[data-edytor-block]')).toHaveCount(3);
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{

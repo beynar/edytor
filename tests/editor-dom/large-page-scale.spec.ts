@@ -66,7 +66,7 @@ const measure = async (page: Page, blocks: number): Promise<Record<string, Count
 	await page.waitForFunction(() => '__large' in window, null, { timeout: 60_000 });
 	const mid = `b${Math.floor(blocks / 2) + 1}`;
 	const text = page.locator(
-		`main > [data-edytor] [data-edytor-id="${mid}"] [data-edytor-text="true"]`
+		`main > [data-edytor] [data-edytor-block="${mid}"] [data-edytor-content]`
 	);
 	await text.scrollIntoViewIfNeeded();
 	await text.click();

@@ -133,18 +133,18 @@ export const readBlockTexts = async (page: Page) =>
 export const readBlockContent = async (page: Page, index: number) =>
 	(await readValue(page)).children[index]?.content ?? [];
 
-/** DOM `textContent` of the `index`-th `[data-edytor-text]` element. */
+/** DOM `textContent` of the `index`-th `[data-edytor-content]` element. */
 export const readDomText = (page: Page, textIndex: number) =>
 	page.evaluate((index) => {
-		const texts = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]');
+		const texts = document.querySelectorAll<HTMLElement>('[data-edytor-content]');
 		return texts[index]?.textContent ?? null;
 	}, textIndex);
 
 export type DomSelectionSnapshot = {
-	/** Index of the `[data-edytor-text]` element holding the anchor/focus, -1 if none. */
+	/** Index of the `[data-edytor-content]` element holding the anchor/focus, -1 if none. */
 	anchorTextIndex: number;
 	focusTextIndex: number;
-	/** Offset within the whole `[data-edytor-text]` element (text-node offsets summed). */
+	/** Offset within the whole `[data-edytor-content]` element (text-node offsets summed). */
 	anchorOffset: number;
 	focusOffset: number;
 	isCollapsed: boolean;
@@ -157,12 +157,12 @@ export const readDomSelection = (page: Page) =>
 	page.evaluate((): DomSelectionSnapshot | null => {
 		const selection = window.getSelection();
 		if (!selection || selection.rangeCount === 0) return null;
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const locate = (node: Node | null, offset: number) => {
 			if (!node) return { index: -1, offset };
 			const host = (
 				node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element)
-			)?.closest?.('[data-edytor-text="true"]') as HTMLElement | null | undefined;
+			)?.closest?.('[data-edytor-content]') as HTMLElement | null | undefined;
 			const index = host ? texts.indexOf(host) : -1;
 			if (!host) return { index, offset };
 			if (node.nodeType !== Node.TEXT_NODE) {
@@ -202,7 +202,7 @@ type NodeSnapshotWindow = Window & {
 
 /**
  * Pin the DOM text node the caret sits in (during a live composition: the
- * node the IME writes its preview into) and its `[data-edytor-text]` host,
+ * node the IME writes its preview into) and its `[data-edytor-content]` host,
  * under `key`. With `textIndex`, pin the first text node of that host
  * instead (e.g. before the composition starts).
  */
@@ -214,7 +214,7 @@ export const pinComposingNode = (page: Page, key: string, textIndex?: number) =>
 			if (textIndex === undefined) {
 				node = window.getSelection()?.focusNode ?? null;
 			} else {
-				const host = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[textIndex];
+				const host = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[textIndex];
 				if (!host) throw new Error(`Missing text element at index ${textIndex}`);
 				node = document.createTreeWalker(host, NodeFilter.SHOW_TEXT).nextNode() ?? host;
 			}
@@ -222,7 +222,7 @@ export const pinComposingNode = (page: Page, key: string, textIndex?: number) =>
 			const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element);
 			win.__cdpNodes = {
 				...win.__cdpNodes,
-				[key]: { node, host: element?.closest('[data-edytor-text="true"]') ?? null }
+				[key]: { node, host: element?.closest('[data-edytor-content]') ?? null }
 			};
 			return {
 				isText: node.nodeType === Node.TEXT_NODE,
@@ -235,7 +235,7 @@ export const pinComposingNode = (page: Page, key: string, textIndex?: number) =>
 export type PinnedNodeState = {
 	/** The pinned node is still in the document. */
 	connected: boolean;
-	/** Its pinned `[data-edytor-text]` host is still in the document and still its ancestor. */
+	/** Its pinned `[data-edytor-content]` host is still in the document and still its ancestor. */
 	hostIntact: boolean;
 	/** The pinned node is the node the DOM selection's focus sits in now. */
 	isFocusNode: boolean;

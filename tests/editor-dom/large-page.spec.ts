@@ -28,9 +28,9 @@ const open = async (page: Page, query = '') => {
 
 /** The visible view's block (a `peer=1` page holds a hidden second view). */
 const block = (page: Page, id: string) =>
-	page.locator(`main > [data-edytor] [data-edytor-id="${id}"]`);
+	page.locator(`main > [data-edytor] [data-edytor-block="${id}"]`);
 const textOf = (page: Page, id: string) =>
-	block(page, id).locator('[data-edytor-text="true"]').first();
+	block(page, id).locator('[data-edytor-content]').first();
 
 /** The top-level block ids, read through the editor. */
 const rootIds = (page: Page) =>
@@ -49,7 +49,7 @@ const focusBlock = (page: Page) =>
 const inViewport = (page: Page, id: string) =>
 	page.evaluate((id) => {
 		const rect = document
-			.querySelector(`main > [data-edytor] [data-edytor-id="${id}"]`)!
+			.querySelector(`main > [data-edytor] [data-edytor-block="${id}"]`)!
 			.getBoundingClientRect();
 		return rect.top >= 0 && rect.bottom <= window.innerHeight && rect.height > 0;
 	}, id);
@@ -63,12 +63,12 @@ test.describe('P8 — a large page with content-visibility', () => {
 		await open(page);
 		const styleOf = (id: string) =>
 			page.evaluate((id) => {
-				const style = getComputedStyle(document.querySelector(`[data-edytor-id="${id}"]`)!);
+				const style = getComputedStyle(document.querySelector(`[data-edytor-block="${id}"]`)!);
 				return [style.contentVisibility, style.containIntrinsicBlockSize];
 			}, id);
 		expect(await styleOf('b0')).toEqual(['auto', 'auto 32px']);
 		expect(await styleOf('b4999')).toEqual(['auto', 'auto 32px']);
-		expect(await page.locator('[data-edytor-block="true"]').count()).toBe(5000);
+		expect(await page.locator('[data-edytor-block]').count()).toBe(5000);
 		// Without the switch: rendered as usual, and no remembered height for the browser to track.
 		await open(page, 'cv=0');
 		expect(await styleOf('b4999')).toEqual(['visible', 'none']);
@@ -142,8 +142,8 @@ test.describe('P8 — a large page with content-visibility', () => {
 		const where = await page.evaluate(() => {
 			const node = window.getSelection()?.anchorNode;
 			return (node instanceof Element ? node : node?.parentElement)
-				?.closest('[data-edytor-block="true"]')
-				?.getAttribute('data-edytor-id');
+				?.closest('[data-edytor-block]')
+				?.getAttribute('data-edytor-block');
 		});
 		expect(where).toBe('b4321');
 		// The match is shown: its block is rendered and on screen.
@@ -164,8 +164,8 @@ test.describe('P8 — a large page with content-visibility', () => {
 			w.__paint = null;
 			const root = document.querySelector<HTMLElement>('main > [data-edytor]')!;
 			const tops = () =>
-				[...root.querySelectorAll<HTMLElement>(':scope > [data-edytor-block="true"]')].map(
-					(n) => n.dataset.edytorId!
+				[...root.querySelectorAll<HTMLElement>(':scope > [data-edytor-block]')].map(
+					(n) => n.dataset.edytorBlock!
 				);
 			const before = new Set(tops());
 			const observer = new ResizeObserver(() => {
@@ -207,7 +207,7 @@ test.describe('P8 — a large page with content-visibility', () => {
 		const aligned = () =>
 			page.evaluate(() => {
 				const text = document
-					.querySelector('[data-edytor-id="b3001"] [data-edytor-text="true"]')!
+					.querySelector('[data-edytor-block="b3001"] [data-edytor-content]')!
 					.getBoundingClientRect();
 				return [...document.querySelectorAll('[data-testid="block-handle"]')].some((h) => {
 					const r = h.getBoundingClientRect();
@@ -222,7 +222,7 @@ test.describe('P8 — a large page with content-visibility', () => {
 		// Drag b3001 below b3003.
 		const grip = await page.evaluate(() => {
 			const text = document
-				.querySelector('[data-edytor-id="b3001"] [data-edytor-text="true"]')!
+				.querySelector('[data-edytor-block="b3001"] [data-edytor-content]')!
 				.getBoundingClientRect();
 			const hit = [...document.querySelectorAll<HTMLElement>('[data-testid="block-handle"]')].find(
 				(h) => Math.abs(h.getBoundingClientRect().top + 12 - (text.top + 12)) <= 6
@@ -269,7 +269,7 @@ test.describe('P8 — a large page with content-visibility', () => {
 		expect(atTop.length).toBeLessThan(300);
 		expect(atTop).not.toContain('b2500');
 		await page.evaluate(() => {
-			const far = document.querySelector('main > [data-edytor] [data-edytor-id="b2500"]')!;
+			const far = document.querySelector('main > [data-edytor] [data-edytor-block="b2500"]')!;
 			window.scrollTo(0, far.getBoundingClientRect().top + window.scrollY);
 		});
 		await expect.poll(async () => (await handled()).includes('b2500')).toBe(true);
@@ -296,7 +296,7 @@ test.describe('P8 — a large page with content-visibility', () => {
 						.getBoundingClientRect();
 					const text = document
 						.querySelector(
-							'main > [data-edytor] [data-edytor-id="b4000"] [data-edytor-text="true"]'
+							'main > [data-edytor] [data-edytor-block="b4000"] [data-edytor-content]'
 						)!
 						.getBoundingClientRect();
 					return (

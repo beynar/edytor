@@ -51,8 +51,8 @@ export const isMac =
 export const eventChord = (e: KeyboardEvent): string => {
 	if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return '';
 	const mods: string[] = [];
-	if (isMac ? e.metaKey : e.ctrlKey) mods.push('mod');
-	if (isMac ? e.ctrlKey : e.metaKey) mods.push('ctrl');
+	if (e.metaKey || (!isMac && e.ctrlKey)) mods.push('mod');
+	if (isMac && e.ctrlKey) mods.push('ctrl');
 	if (e.altKey) mods.push('alt');
 	if (e.shiftKey) mods.push('shift');
 	const key =

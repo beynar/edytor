@@ -90,7 +90,7 @@ test.describe('columns: Notion’s spacing', () => {
 		const g = await gapOf(page);
 		expect(Math.round(g.right - g.left)).toBe(46);
 		const k2 = await box(page, 'K2');
-		await expect(page.locator('[data-edytor-id="T"][data-edytor-table]')).toHaveCount(1);
+		await expect(page.locator('[data-edytor-block="T"][data-edytor-table]')).toHaveCount(1);
 		for (const id of ['B', 'T', 'K']) {
 			expect(Math.abs((await left(page, id)) - k2.x)).toBeLessThanOrEqual(0.5);
 		}

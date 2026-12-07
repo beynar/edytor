@@ -41,7 +41,7 @@ test.describe('equations', () => {
 		await expect(page.locator('[data-edytor-equation-editor]')).toHaveCount(0);
 		await expect
 			.poll(async () => (await value(page)).children[1]?.data)
-			.toEqual({ expression: 'a+b+c' });
+			.toEqual({ tex: 'a+b+c' });
 		issues.assertClean();
 	});
 
@@ -61,7 +61,7 @@ test.describe('equations', () => {
 			.poll(async () => (await value(page)).children[2]?.content)
 			.toEqual([
 				{ text: 'tail ' },
-				expect.objectContaining({ type: 'inlineEquation', data: { expression: 'y_1' } })
+				expect.objectContaining({ type: 'equation', data: { tex: 'y_1' } })
 			]);
 		await expect(page.locator('[data-edytor-inline-equation] .katex')).toHaveCount(2);
 		issues.assertClean();
@@ -84,9 +84,9 @@ test.describe('equations: KaTeX from the CDN', () => {
 			if (KATEX_CDN_ROUTE.test(request.url())) fetched.push(request.url().split('/dist/')[1]!);
 		});
 		await page.goto('/');
-		const equation = page.locator('[data-edytor-id="page-equation"] [data-edytor-equation]');
+		const equation = page.locator('[data-edytor-block="page-equation"] [data-edytor-equation]');
 		await expect(equation.locator('.katex-display')).toBeVisible();
-		await expect(page.locator('[data-edytor-id="page-math"] .katex')).toBeVisible();
+		await expect(page.locator('[data-edytor-block="page-math"] .katex')).toBeVisible();
 		await expect(page.locator('head link[data-edytor-katex]')).toHaveCount(1);
 		expect(fetched.filter((path) => path === 'katex.mjs')).toHaveLength(1);
 		expect(fetched.filter((path) => path === 'katex.min.css')).toHaveLength(1);

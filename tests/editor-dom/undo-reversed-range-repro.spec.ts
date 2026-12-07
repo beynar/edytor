@@ -37,7 +37,7 @@ test('undo leaves model and native selection in agreement', async ({ page }) => 
 					const s = window.getSelection();
 					if (!s?.anchorNode) return 'none';
 					const el = s.anchorNode instanceof Element ? s.anchorNode : s.anchorNode.parentElement;
-					return el?.closest('[data-edytor-text]') ? 'text' : 'outside';
+					return el?.closest('[data-edytor-content]') ? 'text' : 'outside';
 				}),
 			{ timeout: 3000 }
 		)
@@ -48,10 +48,10 @@ test('undo leaves model and native selection in agreement', async ({ page }) => 
 		const e = (window as any).__EDYTOR__;
 		const s = window.getSelection();
 		if (!s?.anchorNode || !s.focusNode) return 'no-native';
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const idxOf = (n: Node) => {
 			const el = n instanceof Element ? n : n.parentElement;
-			const t = el?.closest('[data-edytor-text]');
+			const t = el?.closest('[data-edytor-content]');
 			return t ? texts.indexOf(t) : -1;
 		};
 		const state = ((s) =>

@@ -181,8 +181,8 @@ test.describe('native format beforeinput behavior', () => {
 				page.evaluate(() => {
 					const editor = document.querySelector('[data-edytor]');
 					const inlineAtoms = Array.from(
-						editor?.querySelectorAll<HTMLElement>('[data-edytor-inline-block]') ?? []
-					).filter((element) => !element.parentElement?.closest('[data-edytor-inline-block]'));
+						editor?.querySelectorAll<HTMLElement>('[data-edytor-atom]') ?? []
+					).filter((element) => !element.parentElement?.closest('[data-edytor-atom]'));
 					return {
 						boldCount: editor?.querySelectorAll('[data-edytor-mark="bold"]').length ?? 0,
 						italicCount: editor?.querySelectorAll('[data-edytor-mark="italic"]').length ?? 0,
@@ -353,7 +353,7 @@ test.describe("a commit that replaces a text's runs renders once", () => {
 	const content = async (page: Page) =>
 		(await readJsonByTestId<{ children: Array<{ content?: unknown }> }>(page, 'value')).children[0]
 			?.content;
-	const shown = (page: Page) => page.locator('[data-edytor-text]').first();
+	const shown = (page: Page) => page.locator('[data-edytor-content]').first();
 
 	test('Mod+B over the selected last word bolds it once', async ({ page }) => {
 		const issues = trackPageIssues(page);

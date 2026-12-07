@@ -43,7 +43,7 @@ const settleHandles = (page: Page) =>
 		.poll(() =>
 			page.evaluate(() => {
 				const blocks = Array.from(
-					document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]')
+					document.querySelectorAll<HTMLElement>('[data-edytor-block]')
 				).filter((block) => block.getBoundingClientRect().height > 0);
 				const hosts = Array.from(
 					document.querySelectorAll<HTMLElement>('[data-edytor-block-handle-host]')
@@ -70,9 +70,9 @@ const readRootTexts = async (page: Page) => (await readBlocks(page)).map(textOf)
 const textColumn = (page: Page, text: string) =>
 	page.evaluate((text) => {
 		const own = Array.from(
-			document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
+			document.querySelectorAll<HTMLElement>('[data-edytor-content]')
 		).find((node) => node.textContent === text)!;
-		const block = own.closest<HTMLElement>('[data-edytor-block="true"]')!;
+		const block = own.closest<HTMLElement>('[data-edytor-block]')!;
 		return { x: own.getClientRects()[0]!.left, blockX: block.getBoundingClientRect().left };
 	}, text);
 
@@ -88,9 +88,9 @@ const expectHandleHostsAligned = async (page: Page) => {
 					count: handles.length,
 					aligned: handles.every((handle) => {
 						const block = document.querySelector<HTMLElement>(
-							`[data-edytor-block="true"][data-edytor-id="${handle.dataset.blockId}"]`
+							`[data-edytor-block][data-edytor-block="${handle.dataset.blockId}"]`
 						);
-						const row = block?.querySelector('[data-edytor-text="true"]')?.getClientRects()[0];
+						const row = block?.querySelector('[data-edytor-content]')?.getClientRects()[0];
 						const rect = handle.getBoundingClientRect();
 						const blockRect = block?.getBoundingClientRect();
 						if (!row || !blockRect) return false;
@@ -112,7 +112,7 @@ const dragHandleToBlock = async (
 	verticalRatio: number,
 	options: { force?: boolean; horizontalOffset?: number } = {}
 ) => {
-	const target = page.locator('[data-edytor-block="true"]').nth(targetBlockIndex);
+	const target = page.locator('[data-edytor-block]').nth(targetBlockIndex);
 	const box = await target.boundingBox();
 	if (!box) {
 		throw new Error(`Missing target block ${targetBlockIndex}`);
@@ -205,7 +205,7 @@ test.describe('browser block handles and DnD', () => {
 		await page.goto('/test/dom?scenario=nested&handles=true');
 		await waitForEditorReady(page, { requireRuntime: true });
 		await settleHandles(page);
-		const blocks = page.locator('[data-edytor-block="true"]');
+		const blocks = page.locator('[data-edytor-block]');
 		const [parent, child, tail] = await Promise.all(
 			[0, 1, 2].map(async (index) => (await blocks.nth(index).boundingBox())!)
 		);
@@ -250,10 +250,10 @@ test.describe('browser block handles and DnD', () => {
 		// The backdrop's look is the theme's (its class on the editor: the overlay is its sibling).
 		await notionTheme(page);
 		await settleHandles(page);
-		const parent = page.locator('[data-edytor-block="true"]').first();
+		const parent = page.locator('[data-edytor-block]').first();
 		// Rounded blocks must not bend the backdrop: it is the overlay's, not a block style.
 		await parent.evaluate((node) => ((node as HTMLElement).style.borderRadius = '16px'));
-		const firstChild = page.locator('[data-edytor-block="true"]').nth(1);
+		const firstChild = page.locator('[data-edytor-block]').nth(1);
 		const row = await parent.locator('p').first().boundingBox();
 		const box = await parent.boundingBox();
 		const childBox = await firstChild.boundingBox();
@@ -271,8 +271,8 @@ test.describe('browser block handles and DnD', () => {
 		await expect(shown).toHaveCount(1);
 		const geometry = await page.evaluate(() => {
 			const backdrop = document.querySelector<HTMLElement>('[data-edytor-drop-backdrop]')!;
-			const block = document.querySelector<HTMLElement>('[data-edytor-block="true"]')!;
-			const child = block.querySelector<HTMLElement>('[data-edytor-block="true"]')!;
+			const block = document.querySelector<HTMLElement>('[data-edytor-block]')!;
+			const child = block.querySelector<HTMLElement>('[data-edytor-block]')!;
 			const [b, p, c] = [backdrop, block, child].map((node) => node.getBoundingClientRect());
 			return {
 				left: Math.round(b!.left - p!.left),
@@ -351,7 +351,7 @@ test.describe('browser block handles and DnD', () => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			edytor.setBlock(edytor.root.children[0].id, { type: 'toggle' });
 		});
-		const toggle = page.locator('details[data-edytor-block="true"]').first();
+		const toggle = page.locator('details[data-edytor-block]').first();
 		await expect(toggle).not.toHaveAttribute('open');
 		const summary = toggle.locator('summary');
 		await page
@@ -408,13 +408,13 @@ test.describe('browser block handles and DnD', () => {
 		// The lower half of "After", the last child, the pointer at Hello's text column (over
 		// Hello's indent, left of After's box): the root.
 		const hello = await textColumn(page, 'Hello');
-		const last = (await page.locator('[data-edytor-block="true"]').nth(3).boundingBox())!;
+		const last = (await page.locator('[data-edytor-block]').nth(3).boundingBox())!;
 		const source = (await page.getByTestId('block-handle').nth(1).boundingBox())!;
 		await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
 		await page.mouse.down();
 		await page.mouse.move(hello.x + 6, last.y + last.height * 0.9, { steps: 12 });
 		await page.mouse.move(hello.x + 2, last.y + last.height * 0.9, { steps: 4 });
-		await expect(page.locator('[data-edytor-block="true"]').first()).toHaveAttribute(
+		await expect(page.locator('[data-edytor-block]').first()).toHaveAttribute(
 			'data-edytor-block-drop-position',
 			'after'
 		);
@@ -447,16 +447,16 @@ test.describe('browser block handles and DnD', () => {
 		await settleHandles(page);
 		const ids = await page.evaluate(() =>
 			Object.fromEntries(
-				Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')).map(
+				Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]')).map(
 					(node) => [
 						node.textContent,
-						node.closest<HTMLElement>('[data-edytor-block="true"]')!.dataset.edytorId
+						node.closest<HTMLElement>('[data-edytor-block]')!.dataset.edytorBlock
 					]
 				)
 			)
 		);
 		const blockOf = (text: string) =>
-			page.locator(`[data-edytor-block="true"][data-edytor-id="${ids[text]}"]`);
+			page.locator(`[data-edytor-block][data-edytor-block="${ids[text]}"]`);
 		const deepest = (await blockOf('L4').boundingBox())!;
 		const lower = deepest.y + deepest.height * 0.75;
 		const after = await page.evaluate(
@@ -487,7 +487,7 @@ test.describe('browser block handles and DnD', () => {
 				3
 			);
 			if (parent) {
-				const id = await blockOf(parent).getAttribute('data-edytor-id');
+				const id = await blockOf(parent).getAttribute('data-edytor-block');
 				await expect(backdrop).toHaveAttribute('data-block-id', id!);
 			} else await expect(backdrop).toHaveCount(0);
 		}
@@ -521,9 +521,9 @@ test.describe('browser block handles and DnD', () => {
 			const parent = (window as Window & { __EDYTOR__?: any }).__EDYTOR__.root.children.at(-1);
 			return [parent.id as string, parent.children[0].id as string];
 		});
-		const lastBlock = page.locator(`[data-edytor-block="true"][data-edytor-id="${last}"]`);
+		const lastBlock = page.locator(`[data-edytor-block][data-edytor-block="${last}"]`);
 		const box = (await page
-			.locator(`[data-edytor-block="true"][data-edytor-id="${only}"]`)
+			.locator(`[data-edytor-block][data-edytor-block="${only}"]`)
 			.boundingBox())!;
 		const column = await textColumn(page, 'Last');
 		const row = (await lastBlock.locator('p').first().boundingBox())!;
@@ -590,7 +590,7 @@ test.describe('browser block handles and DnD', () => {
 				};
 			});
 			const blockOf = (text: 'Last' | 'Only') =>
-				page.locator(`[data-edytor-block="true"][data-edytor-id="${ids[text]}"]`);
+				page.locator(`[data-edytor-block][data-edytor-block="${ids[text]}"]`);
 			const only = (await blockOf('Only').boundingBox())!;
 			const last = (await blockOf('Last').boundingBox())!;
 			const below = last.y + last.height + 30;
@@ -645,7 +645,7 @@ test.describe('browser block handles and DnD', () => {
 		// "Nested tail" (handle 2) ends Hello's group: at Hello's column, its lower half
 		// would outdent it after Hello, were its own row a drop target.
 		const hello = await textColumn(page, 'Hello');
-		const tail = (await page.locator('[data-edytor-block="true"]').nth(2).boundingBox())!;
+		const tail = (await page.locator('[data-edytor-block]').nth(2).boundingBox())!;
 		const source = (await page.getByTestId('block-handle').nth(2).boundingBox())!;
 		await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
 		await page.mouse.down();
@@ -695,19 +695,19 @@ test.describe('browser block handles and DnD', () => {
 		await waitForEditorReady(page, { requireRuntime: true });
 		await settleHandles(page);
 		await page
-			.locator('[data-edytor-block="true"]')
+			.locator('[data-edytor-block]')
 			.first()
 			.evaluate((node) => {
 				(node as HTMLElement).style.borderRadius = '16px';
 			});
 		const source = await page.getByTestId('block-handle').nth(1).boundingBox();
-		const target = await page.locator('[data-edytor-block="true"]').first().boundingBox();
+		const target = await page.locator('[data-edytor-block]').first().boundingBox();
 		if (!source || !target) {
 			throw new Error('Missing drag source or target');
 		}
 
 		const expectStraightIndicator = async (position: 'before' | 'after') => {
-			await expect(page.locator('[data-edytor-block="true"]').first()).toHaveAttribute(
+			await expect(page.locator('[data-edytor-block]').first()).toHaveAttribute(
 				'data-edytor-block-drop-position',
 				position
 			);
@@ -733,7 +733,7 @@ test.describe('browser block handles and DnD', () => {
 		await page.mouse.up();
 
 		await expect(
-			page.locator('[data-edytor-block="true"][data-edytor-block-drop-position]')
+			page.locator('[data-edytor-block][data-edytor-block-drop-position]')
 		).toHaveCount(0);
 		await expect(page.locator('[data-edytor-drop-indicator]')).toHaveCount(0);
 		issues.assertClean();
@@ -746,14 +746,14 @@ test.describe('browser block handles and DnD', () => {
 		await waitForEditorReady(page, { requireRuntime: true });
 		await settleHandles(page);
 		await page
-			.locator('[data-edytor-block="true"]')
+			.locator('[data-edytor-block]')
 			.nth(1)
 			.evaluate((node) => {
 				(node as HTMLElement).style.marginTop = '24px';
 			});
 		const source = await page.getByTestId('block-handle').nth(2).boundingBox();
-		const first = await page.locator('[data-edytor-block="true"]').nth(0).boundingBox();
-		const second = await page.locator('[data-edytor-block="true"]').nth(1).boundingBox();
+		const first = await page.locator('[data-edytor-block]').nth(0).boundingBox();
+		const second = await page.locator('[data-edytor-block]').nth(1).boundingBox();
 		if (!source || !first || !second) {
 			throw new Error('Missing drag source or adjacent blocks');
 		}
@@ -791,14 +791,14 @@ test.describe('browser block handles and DnD', () => {
 		await waitForEditorReady(page, { requireRuntime: true });
 		await settleHandles(page);
 		await page
-			.locator('[data-edytor-block="true"]')
+			.locator('[data-edytor-block]')
 			.nth(1)
 			.evaluate((node) => {
 				(node as HTMLElement).style.marginTop = '24px';
 			});
 		const source = await page.getByTestId('block-handle').nth(2).boundingBox();
-		const target = await page.locator('[data-edytor-block="true"]').nth(1).boundingBox();
-		const previous = await page.locator('[data-edytor-block="true"]').first().boundingBox();
+		const target = await page.locator('[data-edytor-block]').nth(1).boundingBox();
+		const previous = await page.locator('[data-edytor-block]').first().boundingBox();
 		if (!source || !target || !previous) {
 			throw new Error('Missing drag source or target');
 		}
@@ -809,13 +809,13 @@ test.describe('browser block handles and DnD', () => {
 		await page.mouse.down();
 		await page.mouse.move(target.x + 32, target.y + 2, { steps: 12 });
 		await page.mouse.move(target.x + 64, target.y + 2, { steps: 5 });
-		await expect(page.locator('[data-edytor-block="true"]').nth(1)).toHaveAttribute(
+		await expect(page.locator('[data-edytor-block]').nth(1)).toHaveAttribute(
 			'data-edytor-block-drop-position',
 			'before'
 		);
 		await page.mouse.move(target.x + 64, gapY, { steps: 12 });
 		await page.mouse.move(target.x + 96, gapY, { steps: 5 });
-		await expect(page.locator('[data-edytor-block="true"]').nth(1)).toHaveAttribute(
+		await expect(page.locator('[data-edytor-block]').nth(1)).toHaveAttribute(
 			'data-edytor-block-drop-position',
 			'before'
 		);
@@ -855,7 +855,7 @@ test.describe('browser block handles and DnD', () => {
 			edytor.selection.selectText(start.firstText, 1, parent.children[0].firstText, 3);
 		});
 		const source = await page.getByTestId('block-handle').first().boundingBox();
-		const target = await page.locator('[data-edytor-block="true"]').last().boundingBox();
+		const target = await page.locator('[data-edytor-block]').last().boundingBox();
 		if (!source || !target) throw new Error('Missing drag source or target');
 
 		await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
@@ -888,10 +888,10 @@ test.describe('browser block handles and DnD', () => {
 		await waitForEditorReady(page, { requireRuntime: true });
 		await settleHandles(page);
 		const source = (await page.getByTestId('block-handle').nth(1).boundingBox())!;
-		const target = page.locator('[data-edytor-block="true"]').first();
+		const target = page.locator('[data-edytor-block]').first();
 		const box = (await target.boundingBox())!;
 		const textLeft = await target
-			.locator('[data-edytor-text="true"]')
+			.locator('[data-edytor-content]')
 			.first()
 			.evaluate((node) => node.getClientRects()[0]!.left);
 		const lower = box.y + box.height * 0.75;
@@ -1009,7 +1009,7 @@ test.describe('the handle column: a drag straight down or up it reorders (R2)', 
 	 * pressed: the drag starts in the handle column.
 	 */
 	const pressGrip = async (page: Page, id: string) => {
-		const text = (await page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).boundingBox())!;
+		const text = (await page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).boundingBox())!;
 		const y = text.y + text.height / 2;
 		await page.mouse.move(text.x + 20, y);
 		const grip = page.locator(`[data-testid="block-handle"][data-block-id="${id}"]`);
@@ -1023,7 +1023,7 @@ test.describe('the handle column: a drag straight down or up it reorders (R2)', 
 		return { x: gx, y: gy };
 	};
 	const box = async (page: Page, id: string) =>
-		(await page.locator(`[data-edytor-id="${id}"]`).boundingBox())!;
+		(await page.locator(`[data-edytor-block="${id}"]`).boundingBox())!;
 
 	// The slow row throttles Chromium's main thread, as a loaded CI runner.
 	for (const slow of [false, true])

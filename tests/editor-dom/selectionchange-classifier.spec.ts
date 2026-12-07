@@ -64,7 +64,7 @@ const expectSettled = async (page: Page, model: number[], ms = 150) => {
 const moveWithoutGesture = (page: Page, textIndex: number, start: number, end = start) =>
 	page.evaluate(
 		([index, from, to]) => {
-			const element = document.querySelectorAll('[data-edytor-text="true"]')[index]!;
+			const element = document.querySelectorAll('[data-edytor-content]')[index]!;
 			const leaf = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
 			window.getSelection()!.setBaseAndExtent(leaf, from, leaf, to);
 		},
@@ -79,7 +79,7 @@ test.describe('V5 classifier — F-S10 (after settle the DOM caret is the model 
 		await expectSelection(page, { startBlockPath: [0], yStart: 1, yEnd: 3 });
 		await page.keyboard.press(`${modKey}+b`);
 		await expect
-			.poll(() => page.locator('[data-edytor-text="true"]').first().locator('strong, b').count())
+			.poll(() => page.locator('[data-edytor-content]').first().locator('strong, b').count())
 			.toBeGreaterThan(0);
 		await expectSettled(page, [0, 1, 0, 3]);
 		issues.assertClean();
@@ -99,12 +99,12 @@ test.describe('V5 classifier — F-S10 (after settle the DOM caret is the model 
 			);
 		});
 		await expect
-			.poll(() => page.locator('[data-edytor-text="true"]').first().locator('strong, b').count())
+			.poll(() => page.locator('[data-edytor-content]').first().locator('strong, b').count())
 			.toBeGreaterThan(0);
 		await expectSettled(page, [0, 3, 0, 3]);
 		await page.keyboard.type('X');
 		await expect
-			.poll(() => page.locator('[data-edytor-text="true"]').first().textContent())
+			.poll(() => page.locator('[data-edytor-content]').first().textContent())
 			.toBe('leaXd');
 		issues.assertClean();
 	});
@@ -131,7 +131,7 @@ test.describe('V5 classifier — F-S10 (after settle the DOM caret is the model 
 		await expectSelection(page, { startBlockPath: [0], yStart: 2, isCollapsed: true });
 		await page.keyboard.type('X');
 		await expect
-			.poll(() => page.locator('[data-edytor-text="true"]').first().textContent())
+			.poll(() => page.locator('[data-edytor-content]').first().textContent())
 			.toBe('leXad');
 		await page.waitForTimeout(200);
 		await moveWithoutGesture(page, 0, 0, 3);
@@ -159,7 +159,7 @@ test.describe('V5 classifier — the IME post-commit jump (named rule)', () => {
 					'compositionend',
 					() =>
 						setTimeout(() => {
-							const element = document.querySelector('[data-edytor-text="true"]')!;
+							const element = document.querySelector('[data-edytor-content]')!;
 							const leaf = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode();
 							window.getSelection()!.collapse(leaf ?? element, 0);
 						}, delay),
@@ -181,7 +181,7 @@ test.describe('V5 classifier — the IME post-commit jump (named rule)', () => {
 		await clock.run(jumpAfterMs ?? 0);
 		await clock.release();
 		await expect
-			.poll(() => page.locator('[data-edytor-text="true"]').first().textContent())
+			.poll(() => page.locator('[data-edytor-content]').first().textContent())
 			.toBe('é');
 	};
 

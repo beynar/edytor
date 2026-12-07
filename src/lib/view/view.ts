@@ -83,9 +83,11 @@ const minimalTextDiff = (before: string, after: string, maxPrefix = before.lengt
 	};
 };
 
+const lineBreak = (ed: Editor) => insertText(ed, '\n');
+
 const SIMPLE_INPUT_OPS: Record<string, (ed: Editor) => unknown> = {
 	insertParagraph: splitBlock,
-	insertLineBreak: (ed) => insertText(ed, '\n'),
+	insertLineBreak: lineBreak,
 	deleteContentBackward: deleteBackward,
 	deleteByCut: deleteBackward,
 	deleteWordBackward: (ed) => deleteBackward(ed, 'word'),
@@ -97,7 +99,7 @@ const SIMPLE_INPUT_OPS: Record<string, (ed: Editor) => unknown> = {
 
 const FALLBACK_KEY_OPS: Record<string, (ed: Editor) => unknown> = {
 	enter: splitBlock,
-	'shift+enter': (ed) => insertText(ed, '\n'),
+	'shift+enter': lineBreak,
 	backspace: deleteBackward,
 	delete: deleteForward
 };
@@ -437,7 +439,15 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		}
 		// Fallback key handling for environments where beforeinput doesn't fire (e.g. jsdom / synthetic keys)
 		if (editor.readonly) return;
-		const fallbackOp = FALLBACK_KEY_OPS[chord];
+		const fallbackOp =
+			FALLBACK_KEY_OPS[chord] ??
+			(editor.selection?.kind === 'blocks' &&
+			e.key.length === 1 &&
+			!e.metaKey &&
+			!e.ctrlKey &&
+			!e.altKey
+				? (ed: Editor) => insertText(ed, e.key)
+				: undefined);
 		if (fallbackOp) {
 			e.preventDefault();
 			fallbackOp(editor);

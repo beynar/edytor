@@ -7,6 +7,7 @@ import {
 	createView,
 	rangeSelection,
 	richTextPlugin,
+	tablePlugin,
 	type Editor,
 	type JsonDoc,
 	type MarkDef,
@@ -187,7 +188,7 @@ describe('v9 browser view hardening', () => {
 		expect(stepVertical(editor, -1, false)).toBe(false);
 	});
 
-	test('two-step Mod+A select-all and Escape collapse / blur', () => {
+	test('three-step Mod+A select-all ladder (text → block/table → all blocks), typing on block selection, and Escape', () => {
 		const { editor, host } = mountView({
 			children: [
 				{ id: 'p1', type: 'paragraph', runs: [{ text: 'First' }] },
@@ -197,22 +198,28 @@ describe('v9 browser view hardening', () => {
 		});
 
 		editor.setSelection(caret('p1', 2));
-		// First Mod+A selects current block only
+		// 1st Mod+A selects current block's full text
 		const a1 = keyDown(host, 'a', { ctrlKey: true });
 		expect(a1.defaultPrevented).toBe(true);
 		expect(editor.selection).toEqual(
 			rangeSelection({ block: 'p1', offset: 0 }, { block: 'p1', offset: 5 })
 		);
 
-		// Second Mod+A selects the entire document
+		// 2nd Mod+A promotes to block selection for the current block
 		const a2 = keyDown(host, 'a', { ctrlKey: true });
 		expect(a2.defaultPrevented).toBe(true);
-		expect(editor.selection).toEqual(
-			rangeSelection({ block: 'p1', offset: 0 }, { block: 'p2', offset: 6 })
-		);
+		expect(editor.selection).toEqual(blocksSelection(['p1']));
+		expect(
+			host.querySelector('[data-edytor-block="p1"]')?.getAttribute('data-edytor-selected')
+		).toBe('true');
 
-		// On an empty block, selectAll immediately selects the entire document
-		const { editor: ed2 } = mountView({
+		// 3rd Mod+A selects every block in the document
+		const a3 = keyDown(host, 'a', { ctrlKey: true });
+		expect(a3.defaultPrevented).toBe(true);
+		expect(editor.selection).toEqual(blocksSelection(['p1', 'd1', 'p2']));
+
+		// On an empty block, 1st Mod+A selects the block, 2nd Mod+A selects all blocks
+		const { editor: ed2, host: host2 } = mountView({
 			children: [
 				{ id: 'e1', type: 'paragraph', runs: [] },
 				{ id: 'e2', type: 'paragraph', runs: [{ text: 'Tail' }] }
@@ -220,9 +227,53 @@ describe('v9 browser view hardening', () => {
 		});
 		ed2.setSelection(caret('e1', 0));
 		selectAll(ed2);
-		expect(ed2.selection).toEqual(
-			rangeSelection({ block: 'e1', offset: 0 }, { block: 'e2', offset: 4 })
+		expect(ed2.selection).toEqual(blocksSelection(['e1']));
+		selectAll(ed2);
+		expect(ed2.selection).toEqual(blocksSelection(['e1', 'e2']));
+
+		// Typing a printable key while blocks are selected replaces them cleanly
+		const typed = keyDown(host2, 'x');
+		expect(typed.defaultPrevented).toBe(true);
+		expect(ed2.doc.order().length).toBe(1);
+		expect(ed2.doc.textOf(ed2.doc.order()[0]!)).toBe('x');
+
+		// Inside a table cell: 1st Mod+A selects cell text, 2nd selects the table, 3rd selects all blocks
+		const tblHost = document.createElement('div');
+		document.body.appendChild(tblHost);
+		const tblEd = createEditor({
+			initial: {
+				children: [
+					{ id: 'tp', type: 'paragraph', runs: [{ text: 'Above' }] },
+					{
+						id: 'tbl1',
+						type: 'table',
+						children: [
+							{
+								id: 'tr1',
+								type: 'tableRow',
+								children: [{ id: 'tc1', type: 'tableCell', runs: [{ text: 'Cell' }] }]
+							}
+						]
+					}
+				]
+			},
+			plugins: [richTextPlugin(), tablePlugin()]
+		});
+		const tblView = createView(tblEd, tblHost);
+		cleanups.push(() => {
+			tblView.destroy();
+			tblEd.destroy();
+			tblHost.remove();
+		});
+		tblEd.setSelection(caret('tc1', 1));
+		selectAll(tblEd);
+		expect(tblEd.selection).toEqual(
+			rangeSelection({ block: 'tc1', offset: 0 }, { block: 'tc1', offset: 4 })
 		);
+		selectAll(tblEd);
+		expect(tblEd.selection).toEqual(blocksSelection(['tbl1']));
+		selectAll(tblEd);
+		expect(tblEd.selection).toEqual(blocksSelection(['tp', 'tbl1', 'tr1', 'tc1']));
 
 		// Escape on void block selection collapses to caret in adjacent editable block
 		editor.setSelection(blocksSelection(['d1']));

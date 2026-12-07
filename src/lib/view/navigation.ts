@@ -157,14 +157,12 @@ export const stepHorizontal = (
 	return true;
 };
 
-const enclosingColumn = (editor: Editor, id: BlockId): { col: BlockId; layout: BlockId } | null => {
-	let cur = editor.doc.parentOf(id);
-	while (cur !== null) {
-		if (editor.doc.block(cur)?.type === 'column') {
-			const layout = editor.doc.parentOf(cur);
-			if (layout && editor.doc.block(layout)?.type === 'columns') return { col: cur, layout };
+const enclosingColumn = ({ doc }: Editor, id: BlockId) => {
+	for (let cur = doc.parentOf(id); cur; cur = doc.parentOf(cur)) {
+		if (doc.block(cur)?.type === 'column') {
+			const layout = doc.parentOf(cur);
+			if (layout && doc.block(layout)?.type === 'columns') return { col: cur, layout };
 		}
-		cur = editor.doc.parentOf(cur);
 	}
 	return null;
 };
@@ -188,12 +186,10 @@ const isOnVisualEdge = (
 	const cr = dom.getRangeAt(0).getBoundingClientRect();
 	const br = contentEl.getBoundingClientRect();
 	if (br.height <= 0 || cr.height <= 0) return true;
-	const lh = cr.height || 18;
-	if (br.height > lh * 1.6) {
-		if (dir < 0 && cr.top - br.top > lh * 0.9) return false;
-		if (dir > 0 && br.bottom - cr.bottom > lh * 0.9) return false;
-	}
-	return true;
+	return (
+		br.height <= cr.height * 1.6 ||
+		(dir < 0 ? cr.top - br.top : br.bottom - cr.bottom) <= cr.height * 0.9
+	);
 };
 
 const appendTrailingParagraph = (editor: Editor): boolean => {
@@ -228,38 +224,32 @@ export const stepVertical = (
 	const text = doc.textOf(edge.block);
 	const onEdge = atBoundary || isOnVisualEdge(host, edge.block, text, edge.offset, dir);
 
+	// Find next visible stop in `dir`
+	const adjIdx = skipNonStops(editor, ord, idx + dir, dir);
+
 	// Inside a `column`: when at the vertical edge of the column's first/last block,
 	// leave the entire `columns` layout (instead of jumping sideways into the adjacent column).
 	const colCtx = enclosingColumn(editor, edge.block);
-	if (colCtx && onEdge) {
-		const nextInCol = skipNonStops(editor, ord, idx + dir, dir);
-		const staysInCol =
-			nextInCol >= 0 && nextInCol < ord.length && isDescendantOf(doc, ord[nextInCol]!, colCtx.col);
-		if (!staysInCol) {
-			// Skip past the entire `columns` layout in `dir`
-			let outIdx = idx + dir;
-			while (
-				outIdx >= 0 &&
-				outIdx < ord.length &&
-				(ord[outIdx] === colCtx.layout ||
-					isDescendantOf(doc, ord[outIdx]!, colCtx.layout) ||
-					isContainer(editor, ord[outIdx]!) ||
-					isHiddenInToggle(doc, ord[outIdx]!))
-			) {
-				outIdx += dir;
-			}
-			if (outIdx >= 0 && outIdx < ord.length) {
-				return crossBlock(editor, ord, outIdx - dir, dir, extend, sel.anchor);
-			}
-			if (dir > 0 && !extend) {
-				return appendTrailingParagraph(editor);
-			}
-			return false;
+	if (
+		colCtx &&
+		onEdge &&
+		!(adjIdx >= 0 && adjIdx < ord.length && isDescendantOf(doc, ord[adjIdx]!, colCtx.col))
+	) {
+		// Skip past the entire `columns` layout in `dir`
+		let outIdx = idx + dir;
+		while (
+			outIdx >= 0 &&
+			outIdx < ord.length &&
+			(ord[outIdx] === colCtx.layout || isDescendantOf(doc, ord[outIdx]!, colCtx.layout))
+		) {
+			outIdx += dir;
 		}
+		outIdx = skipNonStops(editor, ord, outIdx, dir);
+		if (outIdx >= 0 && outIdx < ord.length) {
+			return crossBlock(editor, ord, outIdx - dir, dir, extend, sel.anchor);
+		}
+		return dir > 0 && !extend && appendTrailingParagraph(editor);
 	}
-
-	// Find next visible stop in `dir`
-	const adjIdx = skipNonStops(editor, ord, idx + dir, dir);
 
 	// ArrowDown at the document's last stop: if it is not a top-level default paragraph,
 	// create a trailing top-level paragraph (`nav.trailing.exit`).
@@ -287,26 +277,30 @@ export const stepVertical = (
 	return moved;
 };
 
-/** Two-step Mod+A: first selects the current non-empty block, second selects the whole document. */
+const blockTargetOf = (editor: Editor, id: BlockId): BlockId => {
+	for (let cur = editor.doc.parentOf(id); cur; cur = editor.doc.parentOf(cur)) {
+		if (roleAt(editor, cur)?.table) return cur;
+	}
+	return id;
+};
+
+/** Three-step Mod+A ladder: block text → block (or enclosing table) → all blocks. */
 export const selectAll = (editor: Editor): boolean => {
 	const { doc } = editor;
 	const ord = doc.order();
 	if (!ord.length) return false;
 	const sel = editor.selection;
+	let next = blocksSelection(ord);
 	if (sel?.kind === 'range' && sel.anchor.block === sel.focus.block) {
 		const id = sel.anchor.block;
 		const len = doc.lengthOf(id);
 		const r = orderedRange(doc, sel)!;
-		if (len > 0 && !(r.start.offset === 0 && r.end.offset === len)) {
-			editor.setSelection(rangeSelection({ block: id, offset: 0 }, { block: id, offset: len }));
-			return true;
-		}
+		next =
+			len > 0 && (r.start.offset || r.end.offset !== len)
+				? rangeSelection({ block: id, offset: 0 }, { block: id, offset: len })
+				: blocksSelection([blockTargetOf(editor, id)]);
 	}
-	const first = findEditable(editor, ord, 0, 1) ?? ord[0]!;
-	const last = findEditable(editor, ord, ord.length - 1, -1) ?? ord[ord.length - 1]!;
-	editor.setSelection(
-		rangeSelection({ block: first, offset: 0 }, { block: last, offset: doc.lengthOf(last) })
-	);
+	editor.setSelection(next);
 	return true;
 };
 

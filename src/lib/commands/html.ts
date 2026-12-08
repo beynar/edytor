@@ -1,8 +1,7 @@
 import { hasKeys, nextId, normalizeRuns, sliceRuns, str } from '../core/local.js';
 import type { AtomRun, BlockRecord, BlockSpec, ContentRun, Marks } from '../core/types.js';
-import { escHtml, flattenRuns } from './clipboard.js';
+import { escHtml, flattenRuns, isObj, SAFE_HREF } from './clipboard.js';
 
-const SAFE_HREF = /^(?:https?:|mailto:|\/(?!\/)|#)/i;
 const SAFE_IMG = /^(?:https?:|blob:|\/(?!\/)|data:image\/(?!svg\+xml))/i;
 const BG = 'background-color';
 const BLOCK_TAG_RE = /^(?:p|div|h[1-6]|li|blockquote|pre)$/;
@@ -17,7 +16,6 @@ const TAG_TO_MARK: Record<string, string> = {
 	strike: 'strike'
 };
 
-const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
 const parseStyle = (style: string): Record<string, string> => {
 	const st: Record<string, string> = {};
 	for (const part of style.split(';')) {
@@ -137,7 +135,7 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 				let data: Record<string, unknown> = {};
 				try {
 					const p = JSON.parse(ga(el, 'data-edytor-atom-data'));
-					if (obj(p)) data = p;
+					if (isObj(p)) data = p;
 				} catch {
 					/* ignore */
 				}

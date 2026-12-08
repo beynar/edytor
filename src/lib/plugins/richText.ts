@@ -294,12 +294,10 @@ const CALLOUT_DEF = colorBlock(
 				label: CALLOUT_CHANGE_ICON,
 				icon: 'callout.icon',
 				run: (_e, _id, h) => {
-					const root = h ?? globalThis.document;
-					const el = root
-						? blockElOf(root as HTMLElement, id)?.querySelector<HTMLElement>(
-								'[data-edytor-callout-icon]'
-							)
-						: null;
+					const el = blockElOf(
+						(h ?? globalThis.document) as HTMLElement,
+						id
+					)?.querySelector<HTMLElement>('[data-edytor-callout-icon]');
 					return !!el && (el.click(), true);
 				}
 			}
@@ -473,10 +471,8 @@ export const richTextPlugin = (): Plugin => (editor) => {
 	});
 	// Upgrade the core's bare default `paragraph` so it inherits block color attributes
 	// without overwriting a user-provided custom `paragraph` definition.
-	const existingParagraph = editor.blocks.get('paragraph');
-	if (existingParagraph && !existingParagraph.attrs && !existingParagraph.mount) {
-		editor.blocks.set('paragraph', PARAGRAPH_DEF);
-	}
+	const existing = editor.blocks.get('paragraph');
+	if (existing && !existing.attrs && !existing.mount) editor.blocks.set('paragraph', PARAGRAPH_DEF);
 
 	const listDef = (kind: string): BlockDef =>
 		colorBlock('div', PH.list, () => ({ 'data-list': kind }), undefined, true);

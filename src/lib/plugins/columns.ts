@@ -260,7 +260,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 								const x = midX(colEls[i]!, colEls[i + 1]!, hostRect.left);
 								return Math.round(x >= 0 ? x : ((i + 1) / colIds.length) * (hostRect.width || 100));
 							});
-							const sig = `${colIds.join(',')}|${mids.join(',')}`;
+							const sig = `${colIds}|${mids}`;
 							if (!force && sig === lastSig) return;
 							lastSig = sig;
 							const focused =
@@ -270,6 +270,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 							clearHandles();
 							const curWeights = getWeights(colIds);
 							const wSum = sumNums(curWeights) || 1;
+							const liveCols = () => ed.doc.children(block.id);
 							for (let i = 0; i < colIds.length - 1; i++) {
 								const [leftEl, rightEl] = [colEls[i]!, colEls[i + 1]!];
 								const sep = addHandle(
@@ -282,13 +283,13 @@ export const columnsPlugin = (): Plugin => (editor) => {
 										style: `left:${mids[i]}px`
 									},
 									(e) => {
-										const curIds = ed.doc.children(block.id);
+										const curIds = liveCols();
 										if (curIds.length < 2 || i >= curIds.length - 1) return null;
 										const startWeights = getWeights(curIds);
 										const totalPx =
 											sumNums(colEls.map((el) => rect(el).width)) || rect(host).width || 600;
 										const [origL, origR] = [leftEl.style.flex, rightEl.style.flex];
-										let latest = [...startWeights];
+										let latest = startWeights;
 										let moved = false;
 										return {
 											onMove: (me) => {
@@ -300,11 +301,12 @@ export const columnsPlugin = (): Plugin => (editor) => {
 												const x = midX(leftEl, rightEl, rect(host).left);
 												if (x >= 0) sep.style.left = `${x}px`;
 											},
-											onEnd: (commit) => {
-												if (commit && moved && !ed.readonly) setColumnWidths(ed, block.id, latest);
-												else
-													((leftEl.style.flex = origL), (rightEl.style.flex = origR), rh.run(true));
-											}
+											onEnd: (commit) =>
+												commit && moved && !ed.readonly
+													? setColumnWidths(ed, block.id, latest)
+													: ((leftEl.style.flex = origL),
+														(rightEl.style.flex = origR),
+														rh.run(true))
 										};
 									}
 								);
@@ -317,7 +319,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 										const d = ke.key === 'ArrowLeft' ? -step : ke.key === 'ArrowRight' ? step : 0;
 										if (!d || ed.readonly) return;
 										ke.preventDefault();
-										const curIds = ed.doc.children(block.id);
+										const curIds = liveCols();
 										if (curIds.length >= 2 && i < curIds.length - 1)
 											setColumnWidths(ed, block.id, resizePair(getWeights(curIds), i, d));
 									}) as EventListener,

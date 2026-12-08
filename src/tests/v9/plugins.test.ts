@@ -530,6 +530,23 @@ describe.each(backends)('v9 plugin ecosystem (%s backend)', (_name, makeBackend)
 				tx.select(caret('c1', 7));
 			}, 'dom-adopt');
 			expect(editor.doc.textOf('c1')).toBe('foo     ');
+			// iOS Safari split sequence: Tx A replaces trailing ' ' with '.', Tx B inserts ' '
+			editor.transact((tx) => {
+				tx.splice('c1', 0, tx.doc.lengthOf('c1'), 'foo ');
+				tx.select(rangeSelection({ block: 'c1', offset: 3 }, { block: 'c1', offset: 4 }));
+			});
+			insertText(editor, '.');
+			insertText(editor, ' ');
+			expect(editor.doc.textOf('c1')).toBe('foo  ');
+			expect(editor.selection).toEqual(caret('c1', 5));
+			// Whole-word replacement ('foo ' -> 'foo. ')
+			editor.transact((tx) => {
+				tx.splice('c1', 0, tx.doc.lengthOf('c1'), 'foo ');
+				tx.select(rangeSelection({ block: 'c1', offset: 0 }, { block: 'c1', offset: 4 }));
+			});
+			insertText(editor, 'foo. ');
+			expect(editor.doc.textOf('c1')).toBe('foo  ');
+			expect(editor.selection).toEqual(caret('c1', 5));
 
 			// Smart Home / Cmd+ArrowLeft jumps to indentation first, then line start on 2nd press (and Shift extends)
 			editor.transact((tx) => {

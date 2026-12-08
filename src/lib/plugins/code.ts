@@ -36,45 +36,48 @@ const scripts = () =>
 
 const lang = (
 	id: string,
-	load?: () => Promise<object>,
-	label?: string | 1,
-	grammar = load ? id : undefined,
-	embeds = false
-): CodeLanguage => ({
-	id,
-	label: label === 1 ? id.toUpperCase() : (label ?? id[0]!.toUpperCase() + id.slice(1)),
-	...(grammar ? { grammar } : {}),
-	...(load && grammar
-		? {
-				load: () =>
-					Promise.all([load(), embeds ? scripts() : []]).then(([mod, embedded]) => [
-						(mod as Record<string, LanguageDefinition>)[grammar]!,
-						...embedded
-					])
-			}
-		: {})
-});
+	load?: (() => Promise<object>) | 0,
+	label?: string | 1 | 0,
+	grammar: string | 0 = 0,
+	embeds = 0
+): CodeLanguage => {
+	const g = grammar || (load ? id : undefined);
+	return {
+		id,
+		label: label === 1 ? id.toUpperCase() : label || id[0]!.toUpperCase() + id.slice(1),
+		...(g ? { grammar: g } : {}),
+		...(load && g
+			? {
+					load: () =>
+						Promise.all([load(), embeds ? scripts() : []]).then(([mod, embedded]) => [
+							(mod as Record<string, LanguageDefinition>)[g]!,
+							...embedded
+						])
+				}
+			: {})
+	};
+};
 
 export const CODE_LANGUAGES: readonly CodeLanguage[] = [
-	lang('plaintext', undefined, 'Plain text'),
-	lang('bash', () => import('@tanstack/highlight/languages/shell'), undefined, 'shell'),
+	lang('plaintext', 0, 'Plain text'),
+	lang('bash', () => import('@tanstack/highlight/languages/shell'), 0, 'shell'),
 	lang('cpp', () => import('@tanstack/highlight/languages/cpp'), 'C++'),
 	lang('css', css, 1),
 	lang('diff', () => import('@tanstack/highlight/languages/diff')),
-	lang('docker', () => import('@tanstack/highlight/languages/dockerfile'), undefined, 'dockerfile'),
+	lang('docker', () => import('@tanstack/highlight/languages/dockerfile'), 0, 'dockerfile'),
 	lang('go', () => import('@tanstack/highlight/languages/go')),
-	lang('html', html, 1, undefined, true),
-	lang('javascript', undefined, 'JavaScript', 'jsx'),
+	lang('html', html, 1, 0, 1),
+	lang('javascript', 0, 'JavaScript', 'jsx'),
 	lang('json', () => import('@tanstack/highlight/languages/json'), 1),
 	lang('markdown', () => import('@tanstack/highlight/languages/markdown')),
 	lang('mermaid', () => import('@tanstack/highlight/languages/mermaid')),
 	lang('php', () => import('@tanstack/highlight/languages/php'), 1),
 	lang('python', () => import('@tanstack/highlight/languages/python')),
 	lang('sql', () => import('@tanstack/highlight/languages/sql'), 1),
-	lang('svelte', () => import('@tanstack/highlight/languages/svelte'), undefined, undefined, true),
+	lang('svelte', () => import('@tanstack/highlight/languages/svelte'), 0, 0, 1),
 	lang('toml', () => import('@tanstack/highlight/languages/toml'), 1),
 	lang('typescript', ts, 'TypeScript', 'ts'),
-	lang('vue', () => import('@tanstack/highlight/languages/vue'), undefined, undefined, true),
+	lang('vue', () => import('@tanstack/highlight/languages/vue'), 0, 0, 1),
 	lang('xml', html, 1, 'html'),
 	lang('yaml', () => import('@tanstack/highlight/languages/yaml'), 1)
 ];
@@ -202,21 +205,18 @@ export const codePlugin = (): Plugin => (editor) => {
 				'data-edytor-control': '',
 				contenteditable: 'false'
 			});
-
 			const select = domEl(doc, 'select', {
 				class: 'edytor-code-lang-select',
 				'aria-label': 'Code language'
 			});
 			select.append(...CODE_LANGUAGES.map((l) => domEl(doc, 'option', { value: l.id }, l.label)));
-
 			const copyBtn = domEl(
 				doc,
 				'button',
 				{ type: 'button', class: 'edytor-code-copy-btn', 'data-edytor-code-copy': '' },
 				'Copy'
 			);
-
-			let copyTimer: ReturnType<typeof setTimeout> | null = null;
+			let t: ReturnType<typeof setTimeout> | null = null;
 			const off1 = on(
 				select,
 				'change',
@@ -225,23 +225,17 @@ export const codePlugin = (): Plugin => (editor) => {
 			const off2 = on(copyBtn, 'click', () => {
 				void navigator.clipboard?.writeText?.(ed.doc.textOf(block.id)).catch(() => {});
 				copyBtn.textContent = 'Copied';
-				if (copyTimer) clearTimeout(copyTimer);
-				copyTimer = setTimeout(() => (copyBtn.textContent = 'Copy'), 1500);
+				clearTimeout(t!);
+				t = setTimeout(() => (copyBtn.textContent = 'Copy'), 1500);
 			});
-
 			const sync = (b: BlockRecord) => {
 				select.value = resolveLanguage(b.data.language).id;
 				select.disabled = ed.readonly;
 			};
-
 			header.append(select, copyBtn);
 			sync(block);
 			host.append(header, contentSlot, childrenSlot);
-
-			return {
-				update: sync,
-				destroy: () => (copyTimer && clearTimeout(copyTimer), off1(), off2())
-			};
+			return { update: sync, destroy: () => (clearTimeout(t!), off1(), off2()) };
 		}
 	};
 
@@ -282,11 +276,13 @@ export const codePlugin = (): Plugin => (editor) => {
 					const ls = lineStart(text, off);
 					const ind = ls + leadingWs(text.slice(ls)).length;
 					const to = off > ind || (off === ls && ind > ls) ? ind : ls;
-					ed.backend.stopCapturing();
-					ed.setSelection(
-						extend ? rangeSelection(sel.anchor, { block: id, offset: to }) : caret(id, to)
+					return (
+						ed.backend.stopCapturing(),
+						ed.setSelection(
+							extend ? rangeSelection(sel.anchor, { block: id, offset: to }) : caret(id, to)
+						),
+						true
 					);
-					return true;
 				});
 			return {
 				enter: withCode((ed, id, sel) => {
@@ -314,27 +310,21 @@ export const codePlugin = (): Plugin => (editor) => {
 					const text = ed.doc.textOf(id);
 					const r = orderedRange(ed.doc, sel)!;
 					const cuts: [number, number][] = [];
-					for (let ls = lineStart(text, r.start.offset); ; ) {
-						const del = text.startsWith('  ', ls)
-							? 2
-							: text[ls] === '\t' || text[ls] === ' '
-								? 1
-								: 0;
+					for (let ls = lineStart(text, r.start.offset), p: number; ; ls = p + 1) {
+						const del = text.startsWith('  ', ls) ? 2 : /[ \t]/.test(text[ls] ?? '') ? 1 : 0;
 						if (del) cuts.push([ls, del]);
-						const p = text.indexOf('\n', ls);
-						if (p < 0 || p >= r.end.offset) break;
-						ls = p + 1;
+						if ((p = text.indexOf('\n', ls)) < 0 || p >= r.end.offset) break;
 					}
 					return (
 						!cuts.length ||
 						!!ed.transact((tx) => {
-							const shift = (o: number) =>
-								cuts.reduceRight((p, [at, del]) => (p > at ? p - Math.min(del, p - at) : p), o);
-							for (let i = cuts.length - 1; i >= 0; i--) tx.splice(id, cuts[i]![0], cuts[i]![1]);
+							const sh = (o: number) =>
+								cuts.reduceRight((p, [at, d]) => (p > at ? p - Math.min(d, p - at) : p), o);
+							for (let i = cuts.length; i--; ) tx.splice(id, cuts[i]![0], cuts[i]![1]);
 							tx.select(
 								rangeSelection(
-									{ block: id, offset: shift(sel.anchor.offset) },
-									{ block: id, offset: shift(sel.focus.offset) }
+									{ block: id, offset: sh(sel.anchor.offset) },
+									{ block: id, offset: sh(sel.focus.offset) }
 								)
 							);
 							return true;
@@ -346,10 +336,12 @@ export const codePlugin = (): Plugin => (editor) => {
 					const off = sel.anchor.offset;
 					if (!off) {
 						if (!ed.doc.lengthOf(id))
-							ed.transact((tx) => {
-								tx.patch(id, { type: ed.defaultBlockType, data: { language: undefined } });
-								tx.select(caret(id, 0));
-							});
+							ed.transact(
+								(tx) => (
+									tx.patch(id, { type: ed.defaultBlockType, data: { language: undefined } }),
+									tx.select(caret(id, 0))
+								)
+							);
 						return true;
 					}
 					const text = ed.doc.textOf(id);
@@ -363,40 +355,44 @@ export const codePlugin = (): Plugin => (editor) => {
 			if (op?.op !== 'splice' || tx.doc.block(op.block)?.type !== 'code') return;
 			const { block, offset, del, ins } = op;
 			const text = tx.doc.textOf(block);
-			const isPeriod = (s: unknown) => s === '. ' || s === '.\u00a0';
-			const set = (at: number, nextIns?: string) => {
-				if (nextIns === undefined) tx.ops.length = 0;
-				else tx.ops.splice(0, tx.ops.length, { ...op, ins: nextIns });
-				tx.selection = caret(block, at);
-			};
+			const isPer = (s: unknown, pre = '') => s === `${pre}. ` || s === `${pre}.\u00a0`;
+			const set = (at: number, nextIns?: string) => (
+				nextIns === undefined
+					? (tx.ops.length = 0)
+					: tx.ops.splice(0, tx.ops.length, { ...op, ins: nextIns }),
+				(tx.selection = caret(block, at))
+			);
 			const len = tx.ops.length;
 			const now = Date.now();
-			if (len === 1 && del === 1 && ins === undefined && text[offset] === ' ')
-				return void (delSpace = [block, offset, now]);
 			const ds = delSpace;
 			delSpace = null;
+			if (len === 1 && del === 1 && ins === undefined && text[offset] === ' ')
+				return void (delSpace = [block, offset, now]);
 			// Prevent macOS/iOS double-space period substitution inside code blocks
-			const period =
+			const rawIns =
 				len === 1
-					? isPeriod(ins)
+					? ins
 					: len === 2 &&
-						ins === undefined &&
-						op2?.op === 'splice' &&
-						op2.block === block &&
-						op2.offset === offset &&
-						!op2.del &&
-						isPeriod(op2.ins);
-			if (
-				period &&
-				((del === 1 && text[offset] === ' ') ||
-					(!del && ds?.[0] === block && ds[1] === offset && now - ds[2] < 50))
-			)
-				return set(offset + 2, '  ');
+						  ins === undefined &&
+						  op2?.op === 'splice' &&
+						  op2.block === block &&
+						  op2.offset === offset &&
+						  !op2.del
+						? op2.ins
+						: undefined;
+			const rep = del > 0 ? text.slice(offset, offset + del) : '';
+			if (rep.endsWith(' ')) {
+				const pre = rep.slice(0, -1);
+				if (isPer(rawIns, pre)) return void set(offset + rep.length + 1, `${rep} `);
+				if (rawIns === `${pre}.`) return void set(offset + rep.length);
+			}
+			if (!del && isPer(rawIns) && ds?.[0] === block && ds[1] === offset && now - ds[2] < 150)
+				return void set(offset + 2, '  ');
 			if (len !== 1 || del || typeof ins !== 'string' || ins.length !== 1) return;
 			const next = text[offset] ?? '';
 			if (tx.origin === 'dom-adopt')
 				return void (ins === '.' && next === ' ' && set(offset + 2, ' '));
-			if (CLOSERS.includes(ins) && next === ins) return set(offset + 1);
+			if (CLOSERS.includes(ins) && next === ins) return void set(offset + 1);
 			const close = PAIRS[ins];
 			if (close && !/\w/.test((close === ins ? (text[offset - 1] ?? '') : '') + next))
 				set(offset + 1, ins + close);

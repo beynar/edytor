@@ -39,7 +39,8 @@ import {
 } from './text.js';
 
 export const EDYTOR_FRAGMENT_MIME = 'application/x-edytor-fragment';
-const SAFE_HREF = /^(?:https?:|mailto:|\/(?!\/)|#)/i;
+export const SAFE_HREF = /^(?:https?:|mailto:|\/(?!\/)|#)/i;
+export const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
 
 export const registerFilePasteHandler =
 	portSetter<(editor: Editor, files: readonly File[]) => boolean>('filePaste');
@@ -78,7 +79,6 @@ export const registerHtmlCodec = portSetter<HtmlCodecPort>('html');
 
 const ESC: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 export const escHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ESC[c]!);
-const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
 
 export const flattenRuns = (spec: BlockSpec): ContentRun[] => {
 	const out: ContentRun[] = [];
@@ -110,17 +110,17 @@ export const cloneSpec = (
 	const type = ok ? raw : editor.defaultBlockType;
 	const runs = Array.isArray(spec?.runs)
 		? spec.runs.flatMap((r): ContentRun[] => {
-				if (!obj(r)) return [];
+				if (!isObj(r)) return [];
 				if (r.atom)
 					return [
 						{
 							atom: true,
 							id: nextId('a'),
 							type: str(r.type),
-							data: obj(r.data) ? structuredClone(r.data) : {}
+							data: isObj(r.data) ? structuredClone(r.data) : {}
 						}
 					];
-				const marks = obj(r.marks) ? inheritableMarks(r.marks as Marks) : {};
+				const marks = isObj(r.marks) ? inheritableMarks(r.marks as Marks) : {};
 				if (marks.link !== undefined && !SAFE_HREF.test(str(marks.link))) delete marks.link;
 				const text = str(r.text);
 				return [hasKeys(marks) ? { text, marks } : { text }];
@@ -132,7 +132,7 @@ export const cloneSpec = (
 	return {
 		id: nextId('b'),
 		type,
-		...(ok && obj(spec.data) ? { data: structuredClone(spec.data) } : {}),
+		...(ok && isObj(spec.data) ? { data: structuredClone(spec.data) } : {}),
 		...(runs?.length ? { runs } : {}),
 		...(children?.length ? { children } : {})
 	};

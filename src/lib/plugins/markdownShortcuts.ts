@@ -343,11 +343,11 @@ export const markdownShortcutsPlugin = (): Plugin => (editor) => {
 
 			if (insOp) {
 				const beforeText = tx.doc.textOf(insOp.block);
-				if (trySpaceBlockRule(tx, insOp, editor.defaultBlockType, beforeText))
-					return editor.backend.stopCapturing();
-				const res = tryInline(tx, insOp, beforeText, editor.atoms.has('equation'));
-				if (res) {
-					if (res !== true) pendingClear = res;
+				const hit =
+					trySpaceBlockRule(tx, insOp, editor.defaultBlockType, beforeText) ||
+					tryInline(tx, insOp, beforeText, editor.atoms.has('equation'));
+				if (hit) {
+					if (hit !== true) pendingClear = hit;
 					editor.backend.stopCapturing();
 				}
 				return;

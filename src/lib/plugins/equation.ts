@@ -49,11 +49,8 @@ const SAFE_BASE_RE = /^(?:https:\/\/|\/(?!\/))/i;
 const cdnCache = new Map<string, KatexRenderer | Promise<KatexRenderer | null>>();
 
 const extractKatex = (mod: unknown): KatexRenderer | null => {
-	const obj = mod as
-		| (Partial<KatexRenderer> & { default?: Partial<KatexRenderer> })
-		| null
-		| undefined;
-	const k = typeof obj?.renderToString === 'function' ? obj : obj?.default;
+	const o = mod as { renderToString?: unknown; default?: { renderToString?: unknown } } | null;
+	const k = typeof o?.renderToString === 'function' ? o : o?.default;
 	return typeof k?.renderToString === 'function' ? (k as KatexRenderer) : null;
 };
 
@@ -103,12 +100,10 @@ export const equationPlugin =
 				return pending;
 			}
 			if (!doc.defaultView || /jsdom/i.test(globalThis.navigator?.userAgent ?? '')) return null;
-			if (opt === undefined) {
-				const g = extractKatex((globalThis as { katex?: unknown }).katex);
-				if (g) return (k = g);
-			}
+			const g = opt === undefined ? extractKatex((globalThis as { katex?: unknown }).katex) : null;
+			if (g) return (k = g);
 			const raw = typeof opt === 'string' ? opt.trim() : opt === undefined ? KATEX_CDN : '';
-			const root = raw && SAFE_BASE_RE.test(raw) ? (raw.endsWith('/') ? raw : `${raw}/`) : null;
+			const root = SAFE_BASE_RE.test(raw) ? (raw.endsWith('/') ? raw : `${raw}/`) : null;
 			if (!root) return null;
 			const href = `${root}katex.min.css`;
 			if (
@@ -127,26 +122,6 @@ export const equationPlugin =
 					))
 				);
 			return 'renderToString' in hit ? (k = hit) : hit;
-		};
-
-		const applyKatex = (
-			el: HTMLElement,
-			tex: string,
-			displayMode: boolean,
-			renderer: KatexRenderer
-		) => {
-			try {
-				el.innerHTML = renderer.renderToString(tex, {
-					displayMode,
-					throwOnError: false,
-					trust: false,
-					strict: false,
-					macros
-				});
-				return true;
-			} catch {
-				return false;
-			}
 		};
 
 		const syncTex = (
@@ -168,7 +143,20 @@ export const equationPlugin =
 				return el.replaceChildren(ph);
 			}
 			const hit = resolveKatex(doc);
-			const apply = (r: KatexRenderer) => applyKatex(el, tex, displayMode, r);
+			const apply = (r: KatexRenderer) => {
+				try {
+					el.innerHTML = r.renderToString(tex, {
+						displayMode,
+						throwOnError: false,
+						trust: false,
+						strict: false,
+						macros
+					});
+					return true;
+				} catch {
+					return false;
+				}
+			};
 			if (hit && 'renderToString' in hit && apply(hit)) return;
 			el.replaceChildren(
 				domEl(doc, 'code', { class: 'v9-tex', 'data-edytor-equation-source': '' }, tex)

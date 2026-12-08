@@ -343,7 +343,7 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 				if (id) host.setAttribute('data-page-id', id);
 				const isLink = !!href && /^(?:https?:|\/(?!\/)|#)/i.test(href);
 				host.replaceChildren(
-					...(icon ? [domEl(doc, 'span', { class: 'icon' }, icon), doc.createTextNode(' ')] : []),
+					...(icon ? [domEl(doc, 'span', { class: 'icon' }, icon), ' '] : []),
 					domEl(
 						doc,
 						isLink ? 'a' : 'span',

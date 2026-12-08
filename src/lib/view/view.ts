@@ -662,7 +662,16 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		lastCompCaret = null;
 		if (ignorePostCompEnter) {
 			ignorePostCompEnter = false;
-			if (k === 'Enter' && Date.now() - lastCompEnd < 100) return e.preventDefault();
+			const ua = globalThis.navigator?.userAgent ?? '';
+			if (
+				(k === 'Enter' ||
+					(k === 'Backspace' &&
+						hostDomSel()?.isCollapsed &&
+						/WebKit/.test(ua) &&
+						!/Chrom|Edg/.test(ua))) &&
+				Date.now() - lastCompEnd < 100
+			)
+				return e.preventDefault();
 		}
 		adoptDomSel();
 		const chord = eventChord(e);

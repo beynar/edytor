@@ -282,12 +282,11 @@ const readEndpointPair = (
 export const readDomSelection = (host: HTMLElement): Selection => {
 	const dom = getSelectionFor(host);
 	if (!dom) return null;
-	let [aNode, aOff, fNode, fOff] = [
-		dom.anchorNode,
-		dom.anchorOffset,
-		dom.focusNode,
-		dom.focusOffset
-	];
+	const r0 = dom.rangeCount > 1 ? dom.getRangeAt(0) : null;
+	const rN = r0 && dom.getRangeAt(dom.rangeCount - 1);
+	let [aNode, aOff, fNode, fOff] = rN
+		? [r0!.startContainer, r0!.startOffset, rN.endContainer, rN.endOffset]
+		: [dom.anchorNode, dom.anchorOffset, dom.focusNode, dom.focusOffset];
 	if (!aNode || !host.contains(aNode)) {
 		const shadowRoots: ShadowRoot[] = [];
 		for (let cur: Node | null = host; cur; ) {
@@ -361,25 +360,33 @@ export const writeDomSelection = (
 	const dom = getSelectionFor(host);
 	if (!dom) return;
 	caretAnchor?.clear();
+	const doc = host.ownerDocument;
+	let a: { node: Node; offset: number } | null;
+	let f: { node: Node; offset: number } | null;
 	if (!sel || sel.kind !== 'range') {
-		if (dom.rangeCount && dom.anchorNode && host.contains(dom.anchorNode)) dom.removeAllRanges();
-		return;
-	}
-	const withMarks = sel.marks !== undefined && isCollapsed(sel);
-	let a = pointToDom(contentOf, sel.anchor, withMarks);
-	let f = withMarks ? a : pointToDom(contentOf, sel.focus);
-	if (!a || !f) return;
+		const empty = !sel && doc.activeElement === host && host.querySelector('[data-edytor-empty]');
+		if (!empty) {
+			if (dom.rangeCount && dom.anchorNode && host.contains(dom.anchorNode)) dom.removeAllRanges();
+			return;
+		}
+		a = f = { node: empty, offset: 0 };
+	} else {
+		const withMarks = sel.marks !== undefined && isCollapsed(sel);
+		a = pointToDom(contentOf, sel.anchor, withMarks);
+		f = withMarks ? a : pointToDom(contentOf, sel.focus);
+		if (!a || !f) return;
 
-	if (withMarks && caretAnchor) {
-		const content = contentOf(sel.anchor.block);
-		if (
-			content &&
-			((a.node === content && content.childNodes.length > 0) ||
-				(a.node.nodeType === 3 && !a.offset && (a.node as Text).data.startsWith('\n')))
-		) {
-			const parent = a.node === content ? content : a.node.parentNode;
-			const before = a.node === content ? (content.childNodes[a.offset] ?? null) : a.node;
-			if (parent) a = f = { node: caretAnchor.place(parent, before), offset: 1 };
+		if (withMarks && caretAnchor) {
+			const content = contentOf(sel.anchor.block);
+			if (
+				content &&
+				((a.node === content && content.childNodes.length > 0) ||
+					(a.node.nodeType === 3 && !a.offset && (a.node as Text).data.startsWith('\n')))
+			) {
+				const parent = a.node === content ? content : a.node.parentNode;
+				const before = a.node === content ? (content.childNodes[a.offset] ?? null) : a.node;
+				if (parent) a = f = { node: caretAnchor.place(parent, before), offset: 1 };
+			}
 		}
 	}
 	if (
@@ -397,7 +404,7 @@ export const writeDomSelection = (
 		// Fall back to forward Range restoration if setBaseAndExtent throws
 	}
 	try {
-		const r = host.ownerDocument.createRange();
+		const r = doc.createRange();
 		const [s, e] = (
 			a.node === f.node ? a.offset > f.offset : !!(a.node.compareDocumentPosition(f.node) & 2)
 		)

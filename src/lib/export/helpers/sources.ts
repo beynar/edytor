@@ -28,7 +28,7 @@ export type EmbedProvider = {
 
 /** The frame's `sandbox`: scripts and the provider's own origin, popups that leave it; no top navigation, modals, downloads or forms. */
 export const EMBED_SANDBOX =
-	'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-presentation';
+	'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox';
 /** The frame's permissions (`allow`): what a player needs, nothing that reads the viewer. */
 export const EMBED_ALLOW = 'fullscreen; picture-in-picture; encrypted-media; clipboard-write';
 

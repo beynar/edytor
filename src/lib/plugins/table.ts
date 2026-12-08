@@ -85,8 +85,8 @@ export const insertTable = (editor: Editor, rows = 3, cols = 3): BlockId | undef
 				(!!pt && !!(editor.roleOf(pt)?.island || editor.roleOf(pt)?.table))
 		);
 		tx.insert(parent, index, [{ id: tableId, type: 'table', children: rowSpecs }]);
-		const firstCell = rowSpecs[0]?.children[0]?.id;
-		if (firstCell) tx.select(caret(firstCell, 0));
+		const first = rowSpecs[0]?.children[0]?.id;
+		if (first) tx.select(caret(first, 0));
 		return tableId;
 	});
 
@@ -99,8 +99,8 @@ export const addTableRow = (
 	withTable(editor, tableId, (tx, rows) => {
 		const rowSpec = makeRowSpec(rows.length ? tx.doc.children(rows[0]!).length : 1);
 		tx.insert(tableId, index === undefined ? rows.length : clamp(index, rows.length), [rowSpec]);
-		const firstCell = rowSpec.children[0]?.id;
-		if (firstCell) tx.select(caret(firstCell, 0));
+		const first = rowSpec.children[0]?.id;
+		if (first) tx.select(caret(first, 0));
 		return rowSpec.id;
 	});
 
@@ -281,27 +281,27 @@ const stepTableVertical = (
 	if (!extend && !isOnVisualEdge(host, ctx.cellId, doc.textOf(ctx.cellId), focus.offset, dir))
 		return false;
 	const adjRow = ctx.rows[ctx.rowIndex + dir];
-	if (adjRow) {
-		const cells = doc.children(adjRow);
-		const target = cells[Math.min(ctx.colIndex, cells.length - 1)];
-		if (target) {
-			const pt = { block: target, offset: dir < 0 === extend ? 0 : doc.lengthOf(target) };
-			return (
-				ed.setSelection(extend ? rangeSelection(sel.anchor, pt) : caret(pt.block, pt.offset)),
-				true
-			);
-		}
+	const cells = adjRow ? doc.children(adjRow) : null;
+	const target = cells?.[Math.min(ctx.colIndex, cells.length - 1)];
+	if (target) {
+		const pt = { block: target, offset: dir < 0 === extend ? 0 : doc.lengthOf(target) };
+		return (
+			ed.setSelection(extend ? rangeSelection(sel.anchor, pt) : caret(pt.block, pt.offset)),
+			true
+		);
 	}
-	exitContainerVertical(
-		ed,
-		doc.order(),
-		ctx.tableId,
-		doc.indexOf(ctx.tableId),
-		dir,
-		extend,
-		sel.anchor
+	return (
+		exitContainerVertical(
+			ed,
+			doc.order(),
+			ctx.tableId,
+			doc.indexOf(ctx.tableId),
+			dir,
+			extend,
+			sel.anchor
+		),
+		true
 	);
-	return true;
 };
 
 const patchTable = (editor: Editor, tableId: BlockId, data: Record<string, unknown>): boolean =>
@@ -417,10 +417,9 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 		const d = ed.doc;
 		const blk = d.block(tableId);
 		if (blk?.type !== 'table') return [];
-		const t = tableMenuLabels;
 		const rows = d.children(tableId);
-		const rawCtx = findActiveCellContext(ed);
-		const ctx = rawCtx?.tableId === tableId ? rawCtx : findActiveCellContext(ed, false, lastCell);
+		const raw = findActiveCellContext(ed);
+		const ctx = raw?.tableId === tableId ? raw : findActiveCellContext(ed, false, lastCell);
 		const hit = ctx?.tableId === tableId ? ctx : null;
 		const rowIdx = hit ? hit.rowIndex : rows.length - 1;
 		const colIdx = hit
@@ -431,18 +430,18 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 		const rowId = rows[rowIdx];
 		const kebab = (k: string) => k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 		const tog = (k: 'headerRow' | 'headerColumn' | 'fullWidth') => {
-			const isFw = k === 'fullWidth';
-			const on = isFw ? blk.data[k] !== false : blk.data[k] === true;
+			const fw = k === 'fullWidth';
+			const on = fw ? blk.data[k] !== false : blk.data[k] === true;
 			return [
 				k,
 				`table.${kebab(k)}`,
-				() => patchTable(ed, tableId, isFw ? { fullWidth: !on, columns: undefined } : { [k]: !on }),
+				() => patchTable(ed, tableId, fw ? { fullWidth: !on, columns: undefined } : { [k]: !on }),
 				on
 			] as const;
 		};
 		const add = (row: boolean, at: number) => () =>
 			row ? !!addTableRow(ed, tableId, at) : addTableColumn(ed, tableId, at).length > 0;
-		const specs: (readonly [keyof typeof t, string, () => boolean, boolean?])[] = [
+		const specs: (readonly [keyof typeof tableMenuLabels, string, () => boolean, boolean?])[] = [
 			...(rowId
 				? ([
 						['insertRowAbove', 'action.up', add(true, rowIdx)],
@@ -458,13 +457,11 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 						]
 					] as const)
 				: []),
-			tog('headerRow'),
-			tog('headerColumn'),
-			tog('fullWidth')
+			...(['headerRow', 'headerColumn', 'fullWidth'] as const).map(tog)
 		];
 		return specs.map(([k, icon, run, checked]) => ({
 			id: `table.${kebab(k)}`,
-			label: t[k],
+			label: tableMenuLabels[k],
 			icon,
 			run,
 			...(checked === undefined ? {} : { checked })
@@ -498,22 +495,21 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 					const readColWidths = (b: { data?: Record<string, unknown> }, colCount: number) => {
 						const raw = b.data?.columns;
 						return Array.isArray(raw) && raw.length
-							? fill(colCount, (i) => {
-									const e = raw[i];
-									return clampW(typeof e === 'number' ? e : (e as { width?: unknown })?.width);
-								})
+							? fill(colCount, (i) =>
+									clampW(
+										typeof raw[i] === 'number' ? raw[i] : (raw[i] as { width?: unknown })?.width
+									)
+								)
 							: null;
 					};
-
+					const ROW_SEL = '[data-edytor-type="tableRow"]';
 					const cellsOfRow = (row: Element) =>
 						row.querySelectorAll<HTMLElement>(
 							':scope > [data-edytor-children] > [data-edytor-type="tableCell"]'
 						);
 					const applyWidthsToDom = (widths: number[] | null) => {
 						childrenSlot.style.width = widths ? `${sumNums(widths)}px` : '';
-						for (const row of childrenSlot.querySelectorAll(
-							':scope > [data-edytor-type="tableRow"]'
-						))
+						for (const row of childrenSlot.querySelectorAll(`:scope > ${ROW_SEL}`))
 							cellsOfRow(row).forEach(
 								(el, i) =>
 									(el.style.width =
@@ -534,8 +530,8 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 								ed.doc.children(block.id).some((r) => c.orderChanged.has(r))),
 						(force, clearHandles, resizeLayer, _cleanups, addHandle) => {
 							const cur = ed.doc.block(block.id);
+							const rows = cur ? ed.doc.children(block.id) : [];
 							if (!cur) return;
-							const rows = ed.doc.children(block.id);
 							if (!rows.length) return (clearHandles(), void (lastSig = ''));
 							const colCount = ed.doc.children(rows[0]!).length;
 							if (!colCount) return;
@@ -546,7 +542,7 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 								);
 							resizeLayer.hidden = ed.readonly;
 							if (ed.readonly) return (clearHandles(), void (lastSig = 'ro'));
-							const firstRow = childrenSlot.querySelector('[data-edytor-type="tableRow"]');
+							const firstRow = childrenSlot.querySelector(ROW_SEL);
 							const cellEls = firstRow ? [...cellsOfRow(firstRow)] : [];
 							const gridRect = rect(childrenSlot);
 							if (!cellEls.length || gridRect.height <= 0) return;
@@ -558,49 +554,48 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 								)
 							);
 							const gh = Math.round(gridRect.height);
-							const sig = `${gh}|${xs.join(',')}`;
+							const sig = `${gh}|${xs}`;
 							if (!force && sig === lastSig) return;
 							lastSig = sig;
 							clearHandles();
-							cellEls.forEach((_, i) => {
-								const band = addHandle(
+							cellEls.forEach((_, i) =>
+								addHandle(
 									{
 										'data-edytor-table-resize': String(i),
 										'aria-label': tableMenuLabels.resize,
 										style: `left:${xs[i]}px;height:${gh}px`
 									},
 									(e) => {
-										const startWidths = cellEls.map((c) => clampW(rect(c).width));
-										const cw = scrollWrap.clientWidth || gridRect.width || 600;
-										const atFullWidth = Math.abs(sumNums(startWidths) - cw) <= 4;
-										let latest = [...startWidths];
+										const startW = cellEls.map((c) => clampW(rect(c).width));
+										const atFull =
+											Math.abs(
+												sumNums(startW) - (scrollWrap.clientWidth || gridRect.width || 600)
+											) <= 4;
+										let latest = startW;
 										let moved = false;
 										return {
 											onMove: (me) => {
-												const next = [...startWidths];
-												const nextW = clampW(startWidths[i]! + me.clientX - e.clientX);
-												next[i] = nextW;
-												if (atFullWidth && i < startWidths.length - 1)
-													next[i + 1] = Math.max(
-														60,
-														startWidths[i + 1]! - (nextW - startWidths[i]!)
-													);
+												const next = [...startW];
+												const nextW = (next[i] = clampW(startW[i]! + me.clientX - e.clientX));
+												if (atFull && i < startW.length - 1)
+													next[i + 1] = Math.max(60, startW[i + 1]! - (nextW - startW[i]!));
 												latest = next;
 												moved = true;
 												applyWidthsToDom(latest);
-												band.style.left = `${colRight(cellEls[i]!, rect(childrenSlot).left)}px`;
+												(resizeLayer.children[i] as HTMLElement).style.left =
+													`${colRight(cellEls[i]!, rect(childrenSlot).left)}px`;
 											},
-											onEnd: (commit) => {
-												if (commit && moved && !ed.readonly)
-													setTableColumnWidths(ed, block.id, latest);
-												else
-													(applyWidthsToDom(readColWidths(ed.doc.block(block.id) ?? cur, colCount)),
-														rh.run(true));
-											}
+											onEnd: (commit) =>
+												commit && moved && !ed.readonly
+													? setTableColumnWidths(ed, block.id, latest)
+													: (applyWidthsToDom(
+															readColWidths(ed.doc.block(block.id) ?? cur, colCount)
+														),
+														rh.run(true))
 										};
 									}
-								);
-							});
+								)
+							);
 						}
 					);
 					scrollWrap.append(childrenSlot, rh.layer);

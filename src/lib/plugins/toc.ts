@@ -17,33 +17,31 @@ export type TocController = {
 	destroy(): void;
 };
 
-const clampLevel = (raw: unknown): number => {
-	const n = Number(raw ?? 1);
-	return Number.isFinite(n) ? Math.min(6, Math.max(1, Math.floor(n))) : 1;
-};
-
-const scrollBlockIntoView = (id: BlockId, scope?: ParentNode | null): void => {
-	const root = scope ?? globalThis.document;
-	if (root) blockElOf(root as HTMLElement, id)?.scrollIntoView?.({ block: 'nearest' });
-};
-
-const sameEntries = (a: readonly TocEntry[], b: readonly TocEntry[]): boolean =>
-	a.length === b.length &&
-	a.every((e, i) => e.id === b[i]!.id && e.level === b[i]!.level && e.text === b[i]!.text);
+const scrollTo = (id: BlockId, scope?: ParentNode | null) => (
+	(scope ?? globalThis.document) &&
+		blockElOf((scope ?? globalThis.document) as HTMLElement, id)?.scrollIntoView?.({
+			block: 'nearest'
+		}),
+	true
+);
 
 const entryOf = (doc: DocView, id: BlockId): TocEntry | null => {
 	const blk = doc.block(id);
-	return blk?.type === 'heading'
-		? { id, level: clampLevel(blk.data?.level), text: doc.textOf(id) }
-		: null;
+	if (blk?.type !== 'heading') return null;
+	const n = Number(blk.data?.level ?? 1);
+	return {
+		id,
+		level: Number.isFinite(n) ? Math.min(6, Math.max(1, Math.floor(n))) : 1,
+		text: doc.textOf(id)
+	};
 };
 
 /** Derive Table of Contents entries from all `heading` blocks in document display order. */
 export const tocEntries = (doc: DocView): TocEntry[] =>
-	doc
-		.order()
-		.map((id) => entryOf(doc, id))
-		.filter(Boolean) as TocEntry[];
+	doc.order().flatMap((id) => {
+		const e = entryOf(doc, id);
+		return e ? [e] : [];
+	});
 
 /** Headless Table of Contents controller that updates heading entries incrementally in O(|dirty| + |headings|). */
 export const createTocController = (editor: Editor): TocController => {
@@ -66,15 +64,20 @@ export const createTocController = (editor: Editor): TocController => {
 		}
 		if (!touched && !(change.orderChanged.size && headingMap.size > 1)) return;
 		const next = ordered();
-		if (sameEntries(current, next)) return;
+		if (
+			current.length === next.length &&
+			current.every(
+				(e, i) => e.id === next[i]!.id && e.level === next[i]!.level && e.text === next[i]!.text
+			)
+		)
+			return;
 		current = next;
 		for (const fn of listeners) fn(current);
 	});
 
 	return {
 		entries: () => current,
-		jumpTo: (id) =>
-			!!editor.doc.block(id) && (editor.setSelection(caret(id, 0)), scrollBlockIntoView(id), true),
+		jumpTo: (id) => !!editor.doc.block(id) && (editor.setSelection(caret(id, 0)), scrollTo(id)),
 		subscribe: (fn) => (listeners.add(fn), () => listeners.delete(fn)),
 		destroy: () => (offChange(), headingMap.clear(), listeners.clear())
 	};
@@ -94,9 +97,7 @@ export const tocPlugin = (): Plugin => () => ({
 
 				const ctrl = createTocController(editor);
 				const linkOf = (t: EventTarget | null) => elOf(t)?.closest('[data-edytor-toc-link]');
-				const stop = (e: Event) => {
-					if (linkOf(e.target)) stopEv(e);
-				};
+				const stop = (e: Event) => void (linkOf(e.target) && stopEv(e));
 				const offEv = bindEvents(list, [
 					['pointerdown', stop],
 					['mousedown', stop],
@@ -107,7 +108,7 @@ export const tocPlugin = (): Plugin => () => ({
 							if (!id) return;
 							stop(e);
 							editor.setSelection(caret(id, 0));
-							scrollBlockIntoView(id, host.closest('[data-edytor]') ?? doc);
+							scrollTo(id, host.closest('[data-edytor]') ?? doc);
 						}
 					]
 				]);

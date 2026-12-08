@@ -295,24 +295,22 @@ export const createFindController = (editor: Editor): FindController => {
 						const r = doc.createRange();
 						r.setStart(s.node, s.offset);
 						r.setEnd(e.node, e.offset);
-						rects = Array.from(r.getClientRects?.() ?? [])
+						rects = [...(r.getClientRects?.() ?? [])]
 							.filter((cr) => cr.width > 0 || cr.height > 0)
 							.map(overlay.rectRelative);
 					} catch {
 						/* detached */
 					}
-					if (!rects.length) {
-						const fb = contentOf(m.block);
-						if (fb) rects = [overlay.rectRelative(rect(fb))];
-					}
+					const fb = !rects.length && contentOf(m.block);
+					if (fb) rects = [overlay.rectRelative(rect(fb))];
 					const active = i === activeIndex;
-					for (const r of rects) {
+					for (const { left, top, width, height } of rects) {
 						const box = domEl(doc, 'span', {
 							'data-edytor-find-match': '',
 							'data-edytor-find-block': m.block,
 							'data-edytor-find-index': String(i),
 							'data-edytor-find-active': active ? 'true' : null,
-							style: `position:absolute;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border-radius:2px;pointer-events:none;background:rgba(${active ? '249,115,22,0.45' : '250,204,21,0.35'})`
+							style: `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;border-radius:2px;pointer-events:none;background:rgba(${active ? '249,115,22,.45' : '250,204,21,.35'})`
 						});
 						if (active && !activeBox) activeBox = box;
 						frag.appendChild(box);

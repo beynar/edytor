@@ -540,7 +540,7 @@ declare const EMBED_PROVIDERS: readonly EmbedProvider[];
 
 ```ts
 // plugins/media.d.ts
-declare const EMBED_SANDBOX = "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-presentation";
+declare const EMBED_SANDBOX = "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox";
 ```
 
 ### Editor

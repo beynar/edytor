@@ -162,7 +162,10 @@ const caretInKey = async (page: Page, times: number) => {
 
 const rootCount = (page: Page) =>
 	page.evaluate(
-		() => (window as unknown as { __edytor: any }).__edytor.value.children.length as number
+		() =>
+			(
+				window as unknown as { __edytor: { doc: { children(parent: null): string[] } } }
+			).__edytor.doc.children(null).length
 	);
 
 test.describe('WU-17 — large-page profile', () => {
@@ -187,7 +190,7 @@ test.describe('WU-17 — large-page profile', () => {
 				);
 				await text.scrollIntoViewIfNeeded();
 				await text.click();
-				await page.keyboard.press('End');
+				await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End');
 				await armTimer(page);
 				const type = await keys(page, 'x', 10);
 				const enter = await keys(page, 'Enter', 10);

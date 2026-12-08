@@ -8,6 +8,7 @@ import {
 	rangeSelection
 } from '../core/selection.js';
 import type { BlockId, Editor, Point, Selection } from '../core/types.js';
+import { rect as rectOf } from '../utils/dom.js';
 import {
 	ATOM_ATTR,
 	bindEvents,
@@ -64,8 +65,8 @@ const isBelowLastBlock = (
 	if (!el) return false;
 	if (el.closest('[data-edytor-empty]')) return true;
 	if (el.closest(`[${BLOCK_ATTR}]`) || (el !== host && !host.contains(el))) return false;
-	const rect = lastEl?.getBoundingClientRect?.();
-	return !rect || (!rect.height && !rect.bottom) || e.clientY >= rect.bottom;
+	const r = lastEl && rectOf(lastEl);
+	return !r || (!r.height && !r.bottom) || e.clientY >= r.bottom;
 };
 
 /** Attach pointer & mouse interaction handling (void blocks, triple-click, shift-click, bottom click, multi-block drag). */

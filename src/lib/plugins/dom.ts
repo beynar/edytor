@@ -1,14 +1,13 @@
 import { blocksSelection, orderedRange } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Tx } from '../core/types.js';
-import { observeResize, startDrag } from '../utils/dom.js';
+import { observeResize, rect, startDrag, stopEv } from '../utils/dom.js';
 import { domEl } from '../view/render.js';
-export { domEl };
+export { domEl, rect, stopEv };
 
 export const flushFns = (list: (() => void)[]) => {
 	for (const fn of list.splice(0)) fn();
 };
 export const sumNums = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0);
-export const rect = (el: Element) => el.getBoundingClientRect();
 export const on = (
 	el: EventTarget,
 	ev: string,
@@ -103,8 +102,7 @@ export const bindResize = (
 		'pointerdown',
 		((e: PointerEvent) => {
 			if (drag.c || e.button !== 0 || editor.readonly) return;
-			e.preventDefault();
-			e.stopPropagation();
+			stopEv(e);
 			const s = setup(e);
 			if (!s) return;
 			dragHost.setAttribute(dragAttr, 'true');

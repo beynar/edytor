@@ -17,6 +17,7 @@ import {
 	rangeSelection
 } from '../core/selection.js';
 import type { BlockId, Editor, Marks, Point, Selection } from '../core/types.js';
+import { rect as rectOf, styleOf } from '../utils/dom.js';
 import { blockElOf, focusCaretRect, LTR_RE, RTL_RE } from './domSelection.js';
 
 const hasExitMark = (a: Marks, b: Marks): boolean =>
@@ -27,7 +28,7 @@ const isEditable = (editor: Editor, id: BlockId): boolean =>
 	!isVoid(editor, id) && !isContainer(editor, id);
 
 const isRtl = (el: HTMLElement): boolean =>
-	el.ownerDocument.defaultView?.getComputedStyle?.(el)?.direction === 'rtl' ||
+	styleOf(el)?.direction === 'rtl' ||
 	(el.style.direction !== 'ltr' &&
 		el.closest('[dir]')?.getAttribute('dir')?.toLowerCase() === 'rtl');
 
@@ -257,8 +258,8 @@ export const isOnVisualEdge = (
 	const cEl = host && blockElOf(host, blockId)?.querySelector<HTMLElement>('[data-edytor-content]');
 	const cr = cEl && host ? focusCaretRect(host) : null;
 	if (!cEl || !cr) return true;
-	const br = cEl.getBoundingClientRect();
-	const cs = host!.ownerDocument.defaultView?.getComputedStyle?.(cEl);
+	const br = rectOf(cEl);
+	const cs = styleOf(cEl);
 	const top = br.top + (parseFloat(cs?.paddingTop ?? '') || 0);
 	const bot = br.bottom - (parseFloat(cs?.paddingBottom ?? '') || 0);
 	return (

@@ -243,9 +243,8 @@ export const createTriggerController = <T>(
 			offEditor();
 			for (const [chord, handler] of bindings) {
 				const list = editor.keymap.get(chord);
-				const idx = list ? list.indexOf(handler) : -1;
-				if (idx >= 0) list!.splice(idx, 1);
-				if (list && !list.length) editor.keymap.delete(chord);
+				const idx = list?.indexOf(handler) ?? -1;
+				if (idx >= 0 && (list!.splice(idx, 1), !list!.length)) editor.keymap.delete(chord);
 			}
 			listeners.clear();
 		}

@@ -166,11 +166,11 @@ export const normalizeRuns = (runs: readonly ContentRun[]): ContentRun[] => {
 		else if (r.text) {
 			const marks = cleanMarks(r.marks);
 			const prev = out.at(-1);
-			if (prev && !('atom' in prev) && sameMarks(prev.marks, marks)) {
-				out[out.length - 1] = marks
-					? { text: prev.text + r.text, marks }
-					: { text: prev.text + r.text };
-			} else out.push(marks ? { text: r.text, marks } : { text: r.text });
+			const text =
+				(prev && !('atom' in prev) && sameMarks(prev.marks, marks)
+					? (out.pop() as TextRun).text
+					: '') + r.text;
+			out.push(marks ? { text, marks } : { text });
 		}
 	}
 	return out;

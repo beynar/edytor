@@ -236,21 +236,18 @@ export const deleteSelectionInTx = (editor: Editor, tx: Tx, unhang = false): Poi
 export const ensureCaretInTx = (editor: Editor, tx: Tx, pt: Point | null): Point => {
 	const d = tx.doc;
 	if (pt && !isNonEditable(editor, d, pt.block)) return pt;
-	if (pt && roleOfBlock(editor, pt.block, d)?.void) {
-		const pos = d.positionOf(pt.block);
-		return {
-			block: tx.insert(pos?.parent ?? null, pos ? pos.index + 1 : d.children(null).length, [
-				{ type: editor.defaultBlockType }
-			])[0]!,
-			offset: 0
-		};
-	}
-	const firstEd =
-		editor.selection?.kind !== 'blocks'
+	const isVoid = !!pt && !!roleOfBlock(editor, pt.block, d)?.void;
+	const pos = isVoid ? d.positionOf(pt!.block) : null;
+	const found =
+		!isVoid && editor.selection?.kind !== 'blocks'
 			? d.order().find((id) => !isNonEditable(editor, d, id))
 			: undefined;
 	return {
-		block: firstEd ?? tx.insert(null, 0, [{ type: editor.defaultBlockType }])[0]!,
+		block:
+			found ??
+			tx.insert(pos?.parent ?? null, pos ? pos.index + 1 : isVoid ? d.children(null).length : 0, [
+				{ type: editor.defaultBlockType }
+			])[0]!,
 		offset: 0
 	};
 };
@@ -578,17 +575,7 @@ export const stepLineEdge = (str: string, offset: number, dir: -1 | 1): number =
 	const back = dir < 0;
 	if (atStrEdge(str, offset, dir)) return back ? 0 : str.length;
 	const nl = back ? str.lastIndexOf('\n', offset - 1) : str.indexOf('\n', offset);
-	return nl < 0
-		? back
-			? 0
-			: str.length
-		: back
-			? nl === offset - 1
-				? nl
-				: nl + 1
-			: nl === offset
-				? nl + 1
-				: nl;
+	return nl < 0 ? (back ? 0 : str.length) : nl + +(back ? nl !== offset - 1 : nl === offset);
 };
 
 const mergeAcrossInTx = (

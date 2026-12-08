@@ -312,7 +312,7 @@ export const createFindController = (editor: Editor): FindController => {
 							'data-edytor-find-block': m.block,
 							'data-edytor-find-index': String(i),
 							'data-edytor-find-active': active ? 'true' : null,
-							style: `position:absolute;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border-radius:2px;pointer-events:none;background:${active ? 'rgba(249,115,22,0.45)' : 'rgba(250,204,21,0.35)'}`
+							style: `position:absolute;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border-radius:2px;pointer-events:none;background:rgba(${active ? '249,115,22,0.45' : '250,204,21,0.35'})`
 						});
 						if (active && !activeBox) activeBox = box;
 						frag.appendChild(box);

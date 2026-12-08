@@ -314,11 +314,13 @@ const fileNameOf = (src: string): string => {
 	}
 };
 
-const normalizeWidth = (width: unknown): number | undefined =>
-	typeof width === 'number' && Number.isFinite(width) && width > 0
-		? Math.max(MIN_IMAGE_WIDTH, Math.round(width))
-		: undefined;
+const finiteNum = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : -1);
+const normalizeWidth = (width: unknown): number | undefined => {
+	const w = finiteNum(width);
+	return w > 0 ? Math.max(MIN_IMAGE_WIDTH, Math.round(w)) : undefined;
+};
 
+const optStr = (v: unknown) => strVal(v) || undefined;
 const insertVoid = (editor: Editor, type: string, data: Record<string, unknown>) =>
 	insertVoidAfterSelection(editor, {
 		type,
@@ -336,8 +338,8 @@ const insertChecked = (
 export const insertImage = (editor: Editor, input: string | ImageAttrs): BlockId | undefined => {
 	const a: ImageAttrs = typeof input === 'string' ? { src: input } : input;
 	return insertChecked(editor, 'image', 'src', safeImageSrc(a.src), {
-		alt: strVal(a.alt) || undefined,
-		caption: strVal(a.caption) || undefined,
+		alt: optStr(a.alt),
+		caption: optStr(a.caption),
 		width: normalizeWidth(a.width)
 	});
 };
@@ -357,7 +359,7 @@ const insertMediaKind =
 	(type: 'video' | 'audio') =>
 	(editor: Editor, attrs: { src: string; caption?: string }): BlockId | undefined =>
 		insertChecked(editor, type, 'src', safeMediaSrc(attrs.src), {
-			caption: attrs.caption || undefined
+			caption: optStr(attrs.caption)
 		});
 
 /** Insert a `video` void block after the selection (rejects unsafe URLs). */
@@ -370,11 +372,13 @@ export const insertAudio = insertMediaKind('audio');
 export const insertFile = (
 	editor: Editor,
 	a: { src: string; name?: string; size?: number }
-): BlockId | undefined =>
-	insertChecked(editor, 'file', 'src', safeMediaSrc(a.src), {
-		name: a.name || undefined,
-		size: typeof a.size === 'number' && Number.isFinite(a.size) && a.size >= 0 ? a.size : undefined
+): BlockId | undefined => {
+	const s = finiteNum(a.size);
+	return insertChecked(editor, 'file', 'src', safeMediaSrc(a.src), {
+		name: optStr(a.name),
+		size: s >= 0 ? s : undefined
 	});
+};
 
 /** Insert an `embed` void block for an allowlisted provider URL. */
 export const insertEmbed = (
@@ -394,8 +398,8 @@ export const insertBookmark = (
 	a: { url: string; title?: string; description?: string }
 ): BlockId | undefined =>
 	insertChecked(editor, 'bookmark', 'url', safeWebUrl(a.url), {
-		title: a.title || undefined,
-		description: a.description || undefined
+		title: optStr(a.title),
+		description: optStr(a.description)
 	});
 
 /** Insert a `page` sub-page link void block. */

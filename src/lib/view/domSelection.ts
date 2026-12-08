@@ -1,6 +1,7 @@
 import { isMac, isMacPlatform } from '../core/editor.js';
 import { isCollapsed } from '../core/selection.js';
 import type { BlockId, Point, Selection } from '../core/types.js';
+import { rect as rectOf, styleOf } from '../utils/dom.js';
 
 export const BLOCK_ATTR = 'data-edytor-block';
 export const CONTENT_ATTR = 'data-edytor-content';
@@ -444,11 +445,11 @@ export const scrollCaretIntoView = (host: HTMLElement): void => {
 		sc && sc !== doc.body && sc !== doc.documentElement;
 		sc = sc.parentElement
 	) {
-		const cs = win.getComputedStyle?.(sc);
+		const cs = styleOf(sc);
 		const oy = /auto|scroll/.test(cs?.overflowY ?? '') && sc.scrollHeight > sc.clientHeight;
 		const ox = /auto|scroll/.test(cs?.overflowX ?? '') && sc.scrollWidth > sc.clientWidth;
 		if (!oy && !ox) continue;
-		const sr = sc.getBoundingClientRect();
+		const sr = rectOf(sc);
 		for (const [ok, k, a, b, lo, hi, pad] of [
 			[oy, 'scrollTop', 0, 1, sr.top, sr.bottom, 24],
 			[ox, 'scrollLeft', 2, 3, sr.left, sr.right, 16]

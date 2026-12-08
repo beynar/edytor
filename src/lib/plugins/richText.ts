@@ -23,7 +23,7 @@ import { CALLOUT_CHANGE_ICON, richTextPlaceholders as PH, TOGGLE_EMPTY_BODY } fr
 import { blockElOf } from '../view/domSelection.js';
 import { attr } from '../view/render.js';
 import { registerInputOps } from '../view/view.js';
-import { cleanHref, dispatchHost, domEl, insertVoidAfterSelection, on } from './dom.js';
+import { cleanHref, dispatchHost, domEl, insertVoidAfterSelection, on, stopEv } from './dom.js';
 
 const CONTINUING_LIST_TYPES = new Set(
 	'bullet ordered todo bulleted-list-item numbered-list-item todo-item'.split(' ')
@@ -318,8 +318,7 @@ const CALLOUT_DEF = colorBlock(
 						attr(iconEl, 'data-empty', icon === '' ? '' : null);
 					},
 					onEvent: (e) => {
-						e.preventDefault();
-						e.stopPropagation();
+						stopEv(e);
 						if (!editor.readonly)
 							dispatchHost(e, 'edytor:callout-icon', { blockId: block.id, anchor: iconEl });
 					}

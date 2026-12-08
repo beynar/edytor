@@ -531,6 +531,32 @@ describe.each(backends)('v9 plugin ecosystem (%s backend)', (_name, makeBackend)
 			}, 'dom-adopt');
 			expect(editor.doc.textOf('c1')).toBe('foo     ');
 
+			// Smart Home / Cmd+ArrowLeft jumps to indentation first, then line start on 2nd press (and Shift extends)
+			editor.transact((tx) => {
+				tx.splice('c1', 0, tx.doc.lengthOf('c1'), 'fn() {\n    const x = 1;\n}');
+				tx.select(caret('c1', 18));
+			});
+			dispatchKey(host, 'Home');
+			expect(editor.selection).toEqual(caret('c1', 11));
+			dispatchKey(host, 'Home');
+			expect(editor.selection).toEqual(caret('c1', 7));
+			dispatchKey(host, 'Home');
+			expect(editor.selection).toEqual(caret('c1', 11));
+			// Shift+Home extends to indent first, then line start
+			editor.setSelection(caret('c1', 16));
+			dispatchKey(host, 'Home', { shiftKey: true });
+			expect(editor.selection).toEqual(
+				rangeSelection({ block: 'c1', offset: 16 }, { block: 'c1', offset: 11 })
+			);
+			dispatchKey(host, 'Home', { shiftKey: true });
+			expect(editor.selection).toEqual(
+				rangeSelection({ block: 'c1', offset: 16 }, { block: 'c1', offset: 7 })
+			);
+			// From inside leading spaces (offset 9), Home moves left to line start (7), never right
+			editor.setSelection(caret('c1', 9));
+			dispatchKey(host, 'Home');
+			expect(editor.selection).toEqual(caret('c1', 7));
+
 			// Double-Enter at unindented end still exits into a paragraph
 			editor.transact((tx) => {
 				tx.splice('c1', 0, tx.doc.lengthOf('c1'), 'x = 1');

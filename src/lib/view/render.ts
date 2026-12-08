@@ -10,6 +10,7 @@ import type {
 	Editor,
 	Marks
 } from '../core/types.js';
+import { styleOf } from '../utils/dom.js';
 import {
 	ATOM_ATTR,
 	BLOCK_ATTR,
@@ -239,9 +240,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			'dir',
 			rtl && (!ltr || rtl.index < ltr.index)
 				? 'rtl'
-				: ltr &&
-					  (!rtl || ltr.index < rtl.index) &&
-					  doc.defaultView?.getComputedStyle?.(host)?.direction === 'rtl'
+				: ltr && (!rtl || ltr.index < rtl.index) && styleOf(host)?.direction === 'rtl'
 					? 'ltr'
 					: null
 		);
@@ -264,7 +263,8 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			el.contentEditable = 'false';
 			if (def.hasCaption) contentEl.contentEditable = editor.readonly ? 'false' : 'true';
 		}
-		if (isEditableDef(def)) contentEl.style.whiteSpace = 'pre-wrap';
+		const editable = isEditableDef(def);
+		if (editable) contentEl.style.whiteSpace = 'pre-wrap';
 		applyAttrs(contentEl, def?.attrs?.(block));
 
 		const lazyChildren = !def?.mount && !def?.role?.container && !def?.role?.void;
@@ -292,7 +292,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			hasAtoms: false,
 			island
 		};
-		if (isEditableDef(def)) renderContent(bv, block);
+		if (editable) renderContent(bv, block);
 		views.set(block.id, bv);
 		return bv;
 	};
@@ -471,14 +471,15 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 				buildBlockView(block);
 				sync.add(block.parent).add(id);
 			} else {
-				if (isEditableDef(def) && !existing.el.contains(existing.contentEl)) {
+				const editable = isEditableDef(def);
+				if (editable && !existing.el.contains(existing.contentEl)) {
 					for (const n of [...existing.el.childNodes]) if (n !== existing.childrenEl) n.remove();
 					existing.el.insertBefore(existing.contentEl, existing.childrenEl);
 				}
 				applyAttrs(existing.el, def?.blockAttrs?.(block));
 				applyAttrs(existing.contentEl, def?.attrs?.(block));
 				existing.island?.update?.(block);
-				if (isEditableDef(def)) renderContent(existing, block);
+				if (editable) renderContent(existing, block);
 			}
 		}
 		for (const p of sync) syncChildren(p);

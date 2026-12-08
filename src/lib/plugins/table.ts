@@ -11,6 +11,7 @@ import { caret, isCollapsed, rangeSelection } from '../core/selection.js';
 import type { BlockId, BlockMenuAction, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
 import { tableMenuLabels } from '../labels.js';
 import { exitContainerVertical, isOnVisualEdge } from '../view/navigation.js';
+import { clamp as clampRange } from '../utils/dom.js';
 import { createResizeLayer, domEl, flowInsertPos, rect, sumNums } from './dom.js';
 import { ensureShellDelete } from './shellDelete.js';
 
@@ -55,7 +56,7 @@ const findActiveCellContext = (editor: Editor, useFocus = false, cellOverride?: 
 			};
 };
 
-const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max));
+const clamp = (n: number, max: number) => clampRange(n, 0, max);
 const clampW = (v: unknown) => Math.max(60, Math.round(Number(v) || 120));
 const noMove = (from: number, slot: number) => slot === from || slot === from + 1;
 const maxColsOf = (doc: Tx['doc'], rows: readonly BlockId[]) =>

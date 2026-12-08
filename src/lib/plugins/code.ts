@@ -5,9 +5,18 @@ import {
 } from '@tanstack/highlight/core';
 import { jsx } from '@tanstack/highlight/languages/jsx';
 import { insertDefaultInTx, insertText } from '../commands/text.js';
+import { isMacPlatform } from '../core/editor.js';
 import { runsText, str } from '../core/local.js';
 import { caret, isCollapsed, orderedRange, rangeSelection } from '../core/selection.js';
-import type { BlockDef, BlockId, BlockRecord, ContentRun, Editor, Plugin } from '../core/types.js';
+import type {
+	BlockDef,
+	BlockId,
+	BlockRecord,
+	ContentRun,
+	Editor,
+	Plugin,
+	Selection
+} from '../core/types.js';
 import { domEl, on } from './dom.js';
 
 export type CodeLanguage = {
@@ -132,6 +141,8 @@ const PAIRS: Record<string, string> = {
 	'`': '`'
 };
 const CLOSERS = ')]}"\'`';
+const lineStart = (s: string, off: number) => (off ? s.lastIndexOf('\n', off - 1) + 1 : 0);
+const leadingWs = (s: string) => /^[ \t]*/.exec(s)![0];
 
 const spliceCaret = (
 	ed: Editor,
@@ -142,15 +153,6 @@ const spliceCaret = (
 	next: number
 ): boolean =>
 	!!ed.transact((tx) => (tx.splice(id, at, del, ins), tx.select(caret(id, next)), true));
-
-const activeCodeBlockId = (editor: Editor): BlockId | null => {
-	const sel = editor.selection;
-	return sel?.kind === 'range' &&
-		sel.anchor.block === sel.focus.block &&
-		editor.doc.block(sel.anchor.block)?.type === 'code'
-		? sel.anchor.block
-		: null;
-};
 
 const exitCode = (ed: Editor, id: BlockId, trimAt = -1): boolean =>
 	!!ed.transact((tx) => {
@@ -260,21 +262,40 @@ export const codePlugin = (): Plugin => (editor) => {
 			}
 		},
 		keymap: (() => {
+			type RangeSel = Extract<Selection, { kind: 'range' }>;
 			const withCode =
-				(fn: (ed: Editor, id: BlockId) => boolean) =>
+				(fn: (ed: Editor, id: BlockId, sel: RangeSel) => boolean) =>
 				(ed: Editor): boolean => {
-					const id = activeCodeBlockId(ed);
-					return !!id && fn(ed, id);
-				};
-			return {
-				enter: withCode((ed, id) => {
 					const sel = ed.selection;
+					return (
+						sel?.kind === 'range' &&
+						sel.anchor.block === sel.focus.block &&
+						ed.doc.block(sel.anchor.block)?.type === 'code' &&
+						fn(ed, sel.anchor.block, sel)
+					);
+				};
+			const smartHome = (extend: boolean, macOnly = false) =>
+				withCode((ed, id, sel) => {
+					if (macOnly && !isMacPlatform()) return false;
 					const text = ed.doc.textOf(id);
-					if (sel?.kind !== 'range' || !isCollapsed(sel)) return insertText(ed, '\n');
+					const off = sel.focus.offset;
+					const ls = lineStart(text, off);
+					const ind = ls + leadingWs(text.slice(ls)).length;
+					const to = off > ind || (off === ls && ind > ls) ? ind : ls;
+					ed.backend.stopCapturing();
+					ed.setSelection(
+						extend ? rangeSelection(sel.anchor, { block: id, offset: to }) : caret(id, to)
+					);
+					return true;
+				});
+			return {
+				enter: withCode((ed, id, sel) => {
+					const text = ed.doc.textOf(id);
+					if (!isCollapsed(sel)) return insertText(ed, '\n');
 					const off = sel.anchor.offset;
 					if (off === text.length && text.endsWith('\n')) return exitCode(ed, id, off - 1);
-					const line = text.slice(off ? text.lastIndexOf('\n', off - 1) + 1 : 0, off);
-					const indent = /^[ \t]*/.exec(line)?.[0] ?? '';
+					const line = text.slice(lineStart(text, off), off);
+					const indent = leadingWs(line);
 					const prev = line.trimEnd().at(-1) ?? '';
 					const close = PAIRS[prev];
 					const open = !!close && close !== prev;
@@ -283,14 +304,17 @@ export const codePlugin = (): Plugin => (editor) => {
 						: insertText(ed, `\n${indent}${open || prev === ':' ? '  ' : ''}`);
 				}),
 				'mod+enter': withCode((ed, id) => exitCode(ed, id)),
+				home: smartHome(false),
+				'shift+home': smartHome(true),
+				'mod+arrowleft': smartHome(false, true),
+				'mod+shift+arrowleft': smartHome(true, true),
 				tab: withCode((ed) => insertText(ed, '  ')),
-				'shift+tab': withCode((ed, id) => {
-					const sel = ed.selection;
-					if (sel?.kind !== 'range' || ed.readonly) return false;
+				'shift+tab': withCode((ed, id, sel) => {
+					if (ed.readonly) return false;
 					const text = ed.doc.textOf(id);
 					const r = orderedRange(ed.doc, sel)!;
 					const cuts: [number, number][] = [];
-					for (let ls = text.lastIndexOf('\n', r.start.offset - 1) + 1; ; ) {
+					for (let ls = lineStart(text, r.start.offset); ; ) {
 						const del = text.startsWith('  ', ls)
 							? 2
 							: text[ls] === '\t' || text[ls] === ' '
@@ -317,9 +341,8 @@ export const codePlugin = (): Plugin => (editor) => {
 						})
 					);
 				}),
-				backspace: withCode((ed, id) => {
-					const sel = ed.selection;
-					if (sel?.kind !== 'range' || !isCollapsed(sel)) return false;
+				backspace: withCode((ed, id, sel) => {
+					if (!isCollapsed(sel)) return false;
 					const off = sel.anchor.offset;
 					if (!off) {
 						if (!ed.doc.lengthOf(id))

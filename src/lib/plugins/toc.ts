@@ -2,7 +2,7 @@ import { caret } from '../core/selection.js';
 import { UNTITLED } from '../labels.js';
 import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
 import { bindEvents, blockElOf, elOf } from '../view/domSelection.js';
-import { domEl } from './dom.js';
+import { domEl, stopEv } from './dom.js';
 
 export type TocEntry = {
 	readonly id: BlockId;
@@ -95,9 +95,7 @@ export const tocPlugin = (): Plugin => () => ({
 				const ctrl = createTocController(editor);
 				const linkOf = (t: EventTarget | null) => elOf(t)?.closest('[data-edytor-toc-link]');
 				const stop = (e: Event) => {
-					if (!linkOf(e.target)) return;
-					e.preventDefault();
-					e.stopPropagation();
+					if (linkOf(e.target)) stopEv(e);
 				};
 				const offEv = bindEvents(list, [
 					['pointerdown', stop],

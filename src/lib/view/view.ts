@@ -21,6 +21,7 @@ import { eventChord, isMacPlatform } from '../core/editor.js';
 import { portsOf, sameMarks, textDiff } from '../core/local.js';
 import { caret, isCollapsed, orderedRange, rangeSelection, samePoint } from '../core/selection.js';
 import type { Anchor, BlockId, Editor, Marks, Point, Selection } from '../core/types.js';
+import { stopEv } from '../utils/dom.js';
 import {
 	ATOM_ATTR,
 	bindEvents,
@@ -955,8 +956,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				textDrag = null;
 				internalDrag = false;
 				if (!drag && (wasInt || e.defaultPrevented || !isExtDrop(e.dataTransfer))) return;
-				e.preventDefault();
-				e.stopPropagation();
+				stopEv(e);
 				if (blocked(e.target)) return;
 				const to = caretPointFromEvent(host, e);
 				const ok = drag

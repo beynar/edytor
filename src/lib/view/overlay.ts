@@ -1,3 +1,4 @@
+import { rect as rectOf } from '../utils/dom.js';
 import { domEl } from './render.js';
 
 export type RelativeRect = {
@@ -65,13 +66,12 @@ export const createOverlay = (host: HTMLElement): OverlayHandle => {
 		},
 		rectRelative: (rect) => {
 			sync();
-			const rr = shared!.root.getBoundingClientRect?.();
-			const nz = !!rr && (rr.top || rr.left || rr.width || rr.height);
-			const origin = (!nz &&
-			shared!.root.parentElement === host &&
-			!doc.documentElement.clientHeight
-				? host.getBoundingClientRect?.()
-				: rr) ?? { top: 0, left: 0 };
+			const rr = rectOf(shared!.root);
+			const nz = !!(rr.top || rr.left || rr.width || rr.height);
+			const origin =
+				!nz && shared!.root.parentElement === host && !doc.documentElement.clientHeight
+					? rectOf(host)
+					: rr;
 			return {
 				top: rect.top - origin.top,
 				left: rect.left - origin.left,

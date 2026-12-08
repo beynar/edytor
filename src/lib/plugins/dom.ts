@@ -8,6 +8,7 @@ export const flushFns = (list: (() => void)[]) => {
 	for (const fn of list.splice(0)) fn();
 };
 export const sumNums = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0);
+export const rect = (el: Element) => el.getBoundingClientRect();
 export const on = (
 	el: EventTarget,
 	ev: string,
@@ -36,7 +37,7 @@ export const createResizeLayer = (
 		clear: () => void,
 		layer: HTMLElement,
 		cleanups: (() => void)[],
-		bind: (handle: HTMLElement, setup: ResizeSetup) => void
+		addHandle: (attrs: Record<string, string | null>, setup: ResizeSetup) => HTMLElement
 	) => void,
 	extraDestroy?: () => void
 ) => {
@@ -51,10 +52,18 @@ export const createResizeLayer = (
 		flushFns(cleanups);
 		if (layer.childElementCount) layer.replaceChildren();
 	};
-	const bind = (handle: HTMLElement, setup: ResizeSetup) =>
-		bindResize(handle, ed, cleanups, drag, handle, 'data-dragging', setup);
+	const addHandle = (attrs: Record<string, string | null>, setup: ResizeSetup) => {
+		const el = domEl(doc, 'div', {
+			'data-edytor-control': '',
+			role: 'separator',
+			'aria-orientation': 'vertical',
+			...attrs
+		});
+		bindResize(el, ed, cleanups, drag, el, 'data-dragging', setup);
+		return layer.appendChild(el);
+	};
 	const run = (force = false) => {
-		if (!drag.c) sync(force, clear, layer, cleanups, bind);
+		if (!drag.c) sync(force, clear, layer, cleanups, addHandle);
 	};
 	const offResize = observeResize(observeEl, () => run());
 	const offChange = ed.onChange((c) => onChangeFilter(c) && run(true));

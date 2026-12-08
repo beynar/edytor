@@ -11,22 +11,22 @@ import {
 	flowInsertPos,
 	flushFns,
 	insertVoidAfterSelection,
-	on
+	on,
+	rect
 } from './dom.js';
 
 type MediaKind = 'image' | 'video' | 'audio' | 'file';
 type EditorUploaders = Partial<Record<MediaKind, MediaUploadFn>>;
 type UploadMap = Map<BlockId, { previewUrl?: string }>;
 const mp = (ed: Editor) => portsOf(ed.keymap);
-const uploadersOf = (ed: Editor) => mp(ed).uploaders as EditorUploaders | undefined;
-const uploadsOf = (ed: Editor) => mp(ed).uploads as UploadMap | undefined;
-const getUploads = (ed: Editor): UploadMap =>
-	uploadsOf(ed) ?? ((mp(ed).uploads = new Map()) as UploadMap);
+const port = <T>(ed: Editor, k: string, init?: () => T) =>
+	(init ? (mp(ed)[k] ??= init()) : mp(ed)[k]) as T | undefined;
+const uploadersOf = (ed: Editor) => port<EditorUploaders>(ed, 'uploaders');
+const uploadsOf = (ed: Editor) => port<UploadMap>(ed, 'uploads');
 
 const registerUploader = (editor: Editor, kind: MediaKind, upload?: MediaUploadFn) => {
 	if (!upload) return;
-	const map = uploadersOf(editor) ?? ((mp(editor).uploaders = {}) as EditorUploaders);
-	map[kind] = upload;
+	port<EditorUploaders>(editor, 'uploaders', () => ({}))![kind] = upload;
 	registerFilePasteHandler(editor, insertUploadedFiles);
 };
 
@@ -84,7 +84,7 @@ export const insertUploadedFiles = (
 	}
 	if (!accepted.length) return false;
 
-	const uploads = getUploads(editor);
+	const uploads = port<UploadMap>(editor, 'uploads', () => new Map())!;
 	const specs: BlockSpec[] = accepted.map(
 		({ file, kind, id, previewUrl }) => (
 			uploads.set(id, { previewUrl }),
@@ -180,10 +180,9 @@ export const safeWebUrl = (value: unknown): string | null => {
 
 /** Allow `http(s):` or `blob:` (wrapping a safe web URL); never `data:` or `javascript:`. */
 export const safeMediaSrc = (value: unknown): string | null => {
-	const t = cleanHref(value);
-	const blob = t ? /^blob:(.*)$/i.exec(t) : null;
-	const inner = t ? safeWebUrl(blob ? blob[1] : t) : null;
-	return inner ? (blob ? `blob:${inner}` : inner) : null;
+	const m = /^blob:(.*)$/i.exec(cleanHref(value));
+	const inner = safeWebUrl(m ? m[1] : value);
+	return inner && (m ? `blob:${inner}` : inner);
 };
 
 /** Allow `http(s):`, `blob:`, safe same-origin `/...` paths, or safe raster `data:image/*` (excluding `svg`) URLs. */
@@ -196,6 +195,7 @@ export const safeImageSrc = (value: unknown): string | null => {
 	return /^data:image\/(?!svg)[a-z0-9.+-]+[;,]/i.test(trimmed) ? trimmed : null;
 };
 
+const re = (p: RegExp, s?: string | null) => !!s && p.test(s);
 const segs = (url: URL) => url.pathname.split('/').filter(Boolean);
 const hostSegs = (url: URL, domain: string, www = false) =>
 	url.hostname === domain || (www && url.hostname === `www.${domain}`) ? segs(url) : [];
@@ -209,51 +209,53 @@ const https = (s: string) => `https://${s}`;
 /** Allowlisted embed providers: YouTube, Vimeo, Loom, Figma, CodePen, Spotify. */
 export const EMBED_PROVIDERS: readonly EmbedProvider[] = Object.freeze([
 	makeProvider('YouTube', (url) => {
-		const [a = '', b] =
-			/^(?:(?:www|m|music)\.)?youtube\.com$|^youtu\.be$|^www\.youtube-nocookie\.com$/.test(
-				url.hostname
-			)
-				? segs(url)
-				: [];
+		const [a = '', b] = re(
+			/^(?:(?:www|m|music)\.)?youtube\.com$|^youtu\.be$|^www\.youtube-nocookie\.com$/,
+			url.hostname
+		)
+			? segs(url)
+			: [];
 		const q = url.searchParams;
 		const id =
 			url.hostname === 'youtu.be'
 				? a
 				: a === 'watch'
 					? q.get('v')
-					: /^(?:shorts|embed|live)$/.test(a) && b;
+					: re(/^(?:shorts|embed|live)$/, a)
+						? b
+						: null;
 		const t = q.get('t') ?? q.get('start');
-		return id && /^[\w-]{11}$/.test(id)
+		return re(/^[\w-]{11}$/, id)
 			? https(
-					`www.youtube-nocookie.com/embed/${id}${t && /^\d{1,6}s?$/.test(t) ? `?start=${parseInt(t, 10)}` : ''}`
+					`www.youtube-nocookie.com/embed/${id}${re(/^\d{1,6}s?$/, t) ? `?start=${parseInt(t!, 10)}` : ''}`
 				)
 			: null;
 	}),
 	makeProvider('Vimeo', (url) => {
 		const [p, ...v] = hostSegs(url, 'player.vimeo.com');
 		const [id, hash] = p === 'video' ? v : hostSegs(url, 'vimeo.com', true);
-		const h = hash && HASH_RE.test(hash) ? hash : url.searchParams.get('h');
-		return id && /^\d{1,12}$/.test(id)
-			? https(`player.vimeo.com/video/${id}${h && HASH_RE.test(h) ? `?h=${h}` : ''}`)
+		const h = re(HASH_RE, hash) ? hash : url.searchParams.get('h');
+		return re(/^\d{1,12}$/, id)
+			? https(`player.vimeo.com/video/${id}${re(HASH_RE, h) ? `?h=${h}` : ''}`)
 			: null;
 	}),
 	makeProvider('Loom', (url) => {
-		const [k = '', id = ''] = hostSegs(url, 'loom.com', true);
-		return /^(?:share|embed)$/.test(k) && /^[\da-f]{32}$/i.test(id)
+		const [k, id] = hostSegs(url, 'loom.com', true);
+		return re(/^(?:share|embed)$/, k) && re(/^[\da-f]{32}$/i, id)
 			? https(`www.loom.com/embed/${id}`)
 			: null;
 	}),
 	makeProvider('Figma', (url) => {
-		const [k = '', key = ''] = hostSegs(url, 'figma.com', true);
-		return ID_RE.test(key) && /^(?:file|design|proto|board|slides|deck)$/.test(k)
+		const [k, key] = hostSegs(url, 'figma.com', true);
+		return re(ID_RE, key) && re(/^(?:file|design|proto|board|slides|deck)$/, k)
 			? https(`www.figma.com/embed?embed_host=edytor&url=${encodeURIComponent(url.href)}`)
 			: null;
 	}),
 	makeProvider(
 		'CodePen',
 		(url) => {
-			const [u = '', k = '', id = ''] = hostSegs(url, 'codepen.io');
-			return ID_RE.test(u) && /^(?:pen|embed)$/.test(k) && ID_RE.test(id)
+			const [u, k, id] = hostSegs(url, 'codepen.io');
+			return re(ID_RE, u) && re(/^(?:pen|embed)$/, k) && re(ID_RE, id)
 				? https(`codepen.io/${u}/embed/${id}?default-tab=result`)
 				: null;
 		},
@@ -263,10 +265,10 @@ export const EMBED_PROVIDERS: readonly EmbedProvider[] = Object.freeze([
 		'Spotify',
 		(url) => {
 			let p = hostSegs(url, 'open.spotify.com');
-			if (/^(?:embed|intl-[a-z-]+)$/i.test(p[0] ?? '')) p = p.slice(1);
-			const [k = '', id = ''] = p;
-			return /^(?:track|album|playlist|episode|show|artist)$/.test(k) &&
-				/^[A-Za-z0-9]{1,64}$/.test(id)
+			if (re(/^(?:embed|intl-[a-z-]+)$/i, p[0])) p = p.slice(1);
+			const [k, id] = p;
+			return re(/^(?:track|album|playlist|episode|show|artist)$/, k) &&
+				re(/^[A-Za-z0-9]{1,64}$/, id)
 				? https(`open.spotify.com/embed/${k}/${id}`)
 				: null;
 		},
@@ -285,8 +287,7 @@ export const embedSourceOf = (
 	providers: readonly EmbedProvider[] = EMBED_PROVIDERS
 ): { src: string; provider: EmbedProvider } | null => {
 	const href = safeWebUrl(value);
-	if (!href) return null;
-	const url = parseUrl(href);
+	const url = href && parseUrl(href);
 	if (!url) return null;
 	for (const provider of providers) {
 		let src: string | null;
@@ -321,23 +322,27 @@ const normalizeWidth = (width: unknown): number | undefined =>
 		? Math.max(MIN_IMAGE_WIDTH, Math.round(width))
 		: undefined;
 
-const cleanData = (d: Record<string, unknown>) =>
-	Object.fromEntries(Object.entries(d).filter(([, v]) => v !== undefined));
 const insertVoid = (editor: Editor, type: string, data: Record<string, unknown>) =>
-	insertVoidAfterSelection(editor, { type, data: cleanData(data) });
+	insertVoidAfterSelection(editor, {
+		type,
+		data: Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined))
+	});
+const insertChecked = (
+	editor: Editor,
+	type: string,
+	key: string,
+	val: string | null,
+	extra?: Record<string, unknown>
+): BlockId | undefined => (val ? insertVoid(editor, type, { [key]: val, ...extra }) : undefined);
 
 /** Insert an `image` void block after the selection (rejects unsafe URLs). */
 export const insertImage = (editor: Editor, input: string | ImageAttrs): BlockId | undefined => {
 	const a: ImageAttrs = typeof input === 'string' ? { src: input } : input;
-	const src = safeImageSrc(a.src);
-	return src
-		? insertVoid(editor, 'image', {
-				src,
-				alt: strVal(a.alt) || undefined,
-				caption: strVal(a.caption) || undefined,
-				width: normalizeWidth(a.width)
-			})
-		: undefined;
+	return insertChecked(editor, 'image', 'src', safeImageSrc(a.src), {
+		alt: strVal(a.alt) || undefined,
+		caption: strVal(a.caption) || undefined,
+		width: normalizeWidth(a.width)
+	});
 };
 
 /** Set or clear (`null`) the CSS pixel width of an `image` block. */
@@ -353,10 +358,10 @@ export const setImageWidth = (editor: Editor, id: BlockId, width: number | null)
 
 const insertMediaKind =
 	(type: 'video' | 'audio') =>
-	(editor: Editor, attrs: { src: string; caption?: string }): BlockId | undefined => {
-		const src = safeMediaSrc(attrs.src);
-		return src ? insertVoid(editor, type, { src, caption: attrs.caption || undefined }) : undefined;
-	};
+	(editor: Editor, attrs: { src: string; caption?: string }): BlockId | undefined =>
+		insertChecked(editor, type, 'src', safeMediaSrc(attrs.src), {
+			caption: attrs.caption || undefined
+		});
 
 /** Insert a `video` void block after the selection (rejects unsafe URLs). */
 export const insertVideo = insertMediaKind('video');
@@ -368,17 +373,11 @@ export const insertAudio = insertMediaKind('audio');
 export const insertFile = (
 	editor: Editor,
 	a: { src: string; name?: string; size?: number }
-): BlockId | undefined => {
-	const src = safeMediaSrc(a.src);
-	return src
-		? insertVoid(editor, 'file', {
-				src,
-				name: a.name || undefined,
-				size:
-					typeof a.size === 'number' && Number.isFinite(a.size) && a.size >= 0 ? a.size : undefined
-			})
-		: undefined;
-};
+): BlockId | undefined =>
+	insertChecked(editor, 'file', 'src', safeMediaSrc(a.src), {
+		name: a.name || undefined,
+		size: typeof a.size === 'number' && Number.isFinite(a.size) && a.size >= 0 ? a.size : undefined
+	});
 
 /** Insert an `embed` void block for an allowlisted provider URL. */
 export const insertEmbed = (
@@ -386,26 +385,21 @@ export const insertEmbed = (
 	url: string,
 	providers: readonly EmbedProvider[] = EMBED_PROVIDERS
 ): BlockId | undefined => {
-	const resolved = embedSourceOf(url, providers);
-	return resolved
-		? insertVoid(editor, 'embed', { url: safeWebUrl(url)!, provider: resolved.provider.name })
-		: undefined;
+	const r = embedSourceOf(url, providers);
+	return insertChecked(editor, 'embed', 'url', r ? safeWebUrl(url) : null, {
+		provider: r?.provider.name
+	});
 };
 
 /** Insert a `bookmark` void block for an `http(s):` URL. */
 export const insertBookmark = (
 	editor: Editor,
 	a: { url: string; title?: string; description?: string }
-): BlockId | undefined => {
-	const url = safeWebUrl(a.url);
-	return url
-		? insertVoid(editor, 'bookmark', {
-				url,
-				title: a.title || undefined,
-				description: a.description || undefined
-			})
-		: undefined;
-};
+): BlockId | undefined =>
+	insertChecked(editor, 'bookmark', 'url', safeWebUrl(a.url), {
+		title: a.title || undefined,
+		description: a.description || undefined
+	});
 
 /** Insert a `page` sub-page link void block. */
 export const insertPage = (
@@ -425,7 +419,6 @@ const mountUpload = (
 	editor: Editor,
 	blockId: BlockId,
 	upload: MediaUploadFn,
-	validate: (src: unknown) => string | null,
 	extraPatch?: (file: File) => Record<string, unknown>
 ) => {
 	const input = domEl(doc, 'input', { type: 'file', accept, class: 'v9-upload-input' });
@@ -436,7 +429,7 @@ const mountUpload = (
 			const file = input.files?.[0];
 			if (!file || editor.readonly) return;
 			void Promise.resolve(upload(file)).then((url) => {
-				const safe = validate(url);
+				const safe = (accept[0] === 'i' ? safeImageSrc : safeMediaSrc)(url);
 				if (safe)
 					editor.transact(
 						(tx) =>
@@ -499,11 +492,11 @@ export const imagePlugin =
 											});
 											bindResize(handle, ed, cleanups, drag, figure, 'data-resizing', (e) => {
 												const startW =
-													img.getBoundingClientRect().width ||
+													rect(img).width ||
 													normalizeWidth((ed.doc.block(b.id) ?? b).data?.width) ||
 													320;
 												const origStyle = img.style.width;
-												const maxW = figure.getBoundingClientRect().width || 800;
+												const maxW = rect(figure).width || 800;
 												const mult = figure.getAttribute('data-align') === 'center' ? 2 : 1;
 												let latestW = Math.round(startW);
 												return {
@@ -525,24 +518,15 @@ export const imagePlugin =
 										}
 									}
 								} else if (opts.upload) {
-									mountUpload(
-										doc,
-										mediaWrap,
-										cleanups,
-										'image/*',
-										ed,
-										b.id,
-										opts.upload,
-										safeImageSrc
-									);
+									mountUpload(doc, mediaWrap, cleanups, 'image/*', ed, b.id, opts.upload);
 								}
 							}
 							if (imgEl) {
 								imgEl.alt = strVal(b.data?.alt);
 								if (!figure.hasAttribute('data-resizing')) {
 									const w = normalizeWidth(b.data?.width);
-									imgEl.style.width = w !== undefined ? `${w}px` : '';
-									attr(imgEl, 'width', w !== undefined ? String(w) : null);
+									imgEl.style.width = w ? `${w}px` : '';
+									attr(imgEl, 'width', w ? String(w) : null);
 								}
 							}
 							attr(figure, 'data-uploading', pending ? 'true' : null);
@@ -579,49 +563,41 @@ const syncCaption = (doc: Document, parent: HTMLElement, cur: HTMLElement | null
 	cur?.remove();
 	return null;
 };
-const voidBlock = (
-	tag: string,
-	className: string,
-	setup: (ctx: {
-		doc: Document;
-		block: BlockRecord;
-		editor: Editor;
-		slot: HTMLElement;
-		cleanups: (() => void)[];
-	}) => (b: BlockRecord) => void
-): BlockDef => ({
-	tag,
-	class: className,
-	role: { void: true },
-	mount: (host, { block, editor, contentSlot }) => {
-		const cleanups: (() => void)[] = [];
-		const update = setup({
-			doc: host.ownerDocument,
-			block,
-			editor,
-			slot: contentSlot,
-			cleanups
-		});
-		update(block);
-		host.appendChild(contentSlot);
-		return { update, destroy: () => flushFns(cleanups) };
-	}
-});
-
 const voidPlugin =
 	(
 		type: string,
 		tag: string,
-		setup: Parameters<typeof voidBlock>[2],
+		setup: (ctx: {
+			doc: Document;
+			block: BlockRecord;
+			editor: Editor;
+			slot: HTMLElement;
+			cleanups: (() => void)[];
+		}) => (b: BlockRecord) => void,
 		upload?: MediaUploadFn,
 		keymap?: Record<string, (ed: Editor, ev?: KeyboardEvent) => boolean | void>
 	): Plugin =>
 	(editor) => {
 		if (upload) registerUploader(editor, type as MediaKind, upload);
-		return {
-			blocks: { [type]: voidBlock(tag, `v9-${type}`, setup) },
-			...(keymap ? { keymap } : {})
+		const def: BlockDef = {
+			tag,
+			class: `v9-${type}`,
+			role: { void: true },
+			mount: (host, { block, editor: ed, contentSlot }) => {
+				const cleanups: (() => void)[] = [];
+				const update = setup({
+					doc: host.ownerDocument,
+					block,
+					editor: ed,
+					slot: contentSlot,
+					cleanups
+				});
+				update(block);
+				host.appendChild(contentSlot);
+				return { update, destroy: () => flushFns(cleanups) };
+			}
 		};
+		return { blocks: { [type]: def }, ...(keymap ? { keymap } : {}) };
 	};
 
 const mediaElementPlugin =
@@ -642,7 +618,7 @@ const mediaElementPlugin =
 						slot.replaceChildren();
 						if (src) slot.appendChild(domEl(doc, kind, { src, controls: '' }));
 						else if (opts.upload)
-							mountUpload(doc, slot, cleanups, `${kind}/*`, ed, b.id, opts.upload, safeMediaSrc);
+							mountUpload(doc, slot, cleanups, `${kind}/*`, ed, b.id, opts.upload);
 					}
 					capEl = syncCaption(doc, slot, capEl, strVal(b.data?.caption));
 				};
@@ -671,7 +647,7 @@ export const filePlugin = (opts: MediaPluginOptions = {}): Plugin =>
 						extLink(doc, 'v9-file-link', src, strVal(b.data?.name) || fileNameOf(src))
 					);
 				else if (opts.upload)
-					mountUpload(doc, slot, cleanups, '*/*', ed, b.id, opts.upload, safeMediaSrc, (f) => ({
+					mountUpload(doc, slot, cleanups, '*/*', ed, b.id, opts.upload, (f) => ({
 						name: f.name,
 						size: f.size
 					}));

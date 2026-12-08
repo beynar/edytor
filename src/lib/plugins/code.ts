@@ -55,7 +55,7 @@ export const CODE_LANGUAGES: readonly CodeLanguage[] = [
 	lang('docker', () => import('@tanstack/highlight/languages/dockerfile'), undefined, 'dockerfile'),
 	lang('go', () => import('@tanstack/highlight/languages/go')),
 	lang('html', html, 1, undefined, true),
-	lang('javascript', async () => ({ jsx }), 'JavaScript', 'jsx'),
+	lang('javascript', undefined, 'JavaScript', 'jsx'),
 	lang('json', () => import('@tanstack/highlight/languages/json'), 1),
 	lang('markdown', () => import('@tanstack/highlight/languages/markdown')),
 	lang('mermaid', () => import('@tanstack/highlight/languages/mermaid')),
@@ -122,6 +122,26 @@ const tokenize = (text: string, language: CodeLanguage): readonly ContentRun[] =
 	}
 	return cached;
 };
+
+const PAIRS: Record<string, string> = {
+	'(': ')',
+	'[': ']',
+	'{': '}',
+	'"': '"',
+	"'": "'",
+	'`': '`'
+};
+const CLOSERS = ')]}"\'`';
+
+const spliceCaret = (
+	ed: Editor,
+	id: BlockId,
+	at: number,
+	del: number,
+	ins: string,
+	next: number
+): boolean =>
+	!!ed.transact((tx) => (tx.splice(id, at, del, ins), tx.select(caret(id, next)), true));
 
 const activeCodeBlockId = (editor: Editor): BlockId | null => {
 	const sel = editor.selection;
@@ -233,66 +253,106 @@ export const codePlugin = (): Plugin => (editor) => {
 				})
 			}
 		},
-		keymap: {
-			enter: (ed) => {
-				const id = activeCodeBlockId(ed);
-				if (!id) return false;
-				const sel = ed.selection;
-				const text = ed.doc.textOf(id);
-				return sel?.kind === 'range' &&
-					isCollapsed(sel) &&
-					sel.anchor.offset === text.length &&
-					text.endsWith('\n')
-					? exitCode(ed, id, text.length - 1)
-					: insertText(ed, '\n');
-			},
-			'mod+enter': (ed) => {
-				const id = activeCodeBlockId(ed);
-				return !!id && exitCode(ed, id);
-			},
-			tab: (ed) => !!activeCodeBlockId(ed) && insertText(ed, '  '),
-			'shift+tab': (ed) => {
-				const id = activeCodeBlockId(ed);
-				const sel = ed.selection;
-				if (!id || sel?.kind !== 'range' || ed.readonly) return false;
-				const text = ed.doc.textOf(id);
-				const r = orderedRange(ed.doc, sel)!;
-				const cuts: [number, number][] = [];
-				for (let ls = text.lastIndexOf('\n', r.start.offset - 1) + 1; ; ) {
-					const del = text.startsWith('  ', ls) ? 2 : text[ls] === '\t' || text[ls] === ' ' ? 1 : 0;
-					if (del) cuts.push([ls, del]);
-					const p = text.indexOf('\n', ls);
-					if (p < 0 || p >= r.end.offset) break;
-					ls = p + 1;
-				}
-				return (
-					!cuts.length ||
-					!!ed.transact((tx) => {
-						const shift = (o: number) =>
-							cuts.reduceRight((p, [at, del]) => (p > at ? p - Math.min(del, p - at) : p), o);
-						for (let i = cuts.length - 1; i >= 0; i--) tx.splice(id, cuts[i]![0], cuts[i]![1]);
-						tx.select(
-							rangeSelection(
-								{ block: id, offset: shift(sel.anchor.offset) },
-								{ block: id, offset: shift(sel.focus.offset) }
-							)
-						);
+		keymap: (() => {
+			const withCode =
+				(fn: (ed: Editor, id: BlockId) => boolean) =>
+				(ed: Editor): boolean => {
+					const id = activeCodeBlockId(ed);
+					return !!id && fn(ed, id);
+				};
+			return {
+				enter: withCode((ed, id) => {
+					const sel = ed.selection;
+					const text = ed.doc.textOf(id);
+					if (sel?.kind !== 'range' || !isCollapsed(sel)) return insertText(ed, '\n');
+					const off = sel.anchor.offset;
+					if (off === text.length && text.endsWith('\n')) return exitCode(ed, id, off - 1);
+					const line = text.slice(off ? text.lastIndexOf('\n', off - 1) + 1 : 0, off);
+					const indent = /^[ \t]*/.exec(line)?.[0] ?? '';
+					const prev = line.trimEnd().at(-1) ?? '';
+					const close = PAIRS[prev];
+					const open = !!close && close !== prev;
+					return open && text[off] === close
+						? spliceCaret(ed, id, off, 0, `\n${indent}  \n${indent}`, off + 3 + indent.length)
+						: insertText(ed, `\n${indent}${open || prev === ':' ? '  ' : ''}`);
+				}),
+				'mod+enter': withCode((ed, id) => exitCode(ed, id)),
+				tab: withCode((ed) => insertText(ed, '  ')),
+				'shift+tab': withCode((ed, id) => {
+					const sel = ed.selection;
+					if (sel?.kind !== 'range' || ed.readonly) return false;
+					const text = ed.doc.textOf(id);
+					const r = orderedRange(ed.doc, sel)!;
+					const cuts: [number, number][] = [];
+					for (let ls = text.lastIndexOf('\n', r.start.offset - 1) + 1; ; ) {
+						const del = text.startsWith('  ', ls)
+							? 2
+							: text[ls] === '\t' || text[ls] === ' '
+								? 1
+								: 0;
+						if (del) cuts.push([ls, del]);
+						const p = text.indexOf('\n', ls);
+						if (p < 0 || p >= r.end.offset) break;
+						ls = p + 1;
+					}
+					return (
+						!cuts.length ||
+						!!ed.transact((tx) => {
+							const shift = (o: number) =>
+								cuts.reduceRight((p, [at, del]) => (p > at ? p - Math.min(del, p - at) : p), o);
+							for (let i = cuts.length - 1; i >= 0; i--) tx.splice(id, cuts[i]![0], cuts[i]![1]);
+							tx.select(
+								rangeSelection(
+									{ block: id, offset: shift(sel.anchor.offset) },
+									{ block: id, offset: shift(sel.focus.offset) }
+								)
+							);
+							return true;
+						})
+					);
+				}),
+				backspace: withCode((ed, id) => {
+					const sel = ed.selection;
+					if (sel?.kind !== 'range' || !isCollapsed(sel)) return false;
+					const off = sel.anchor.offset;
+					if (!off) {
+						if (!ed.doc.lengthOf(id))
+							ed.transact((tx) => {
+								tx.patch(id, { type: ed.defaultBlockType, data: { language: undefined } });
+								tx.select(caret(id, 0));
+							});
 						return true;
-					})
-				);
-			},
-			backspace: (ed) => {
-				const id = activeCodeBlockId(ed);
-				const sel = ed.selection;
-				if (!id || sel?.kind !== 'range' || !isCollapsed(sel) || sel.anchor.offset !== 0)
-					return false;
-				if (!ed.doc.lengthOf(id)) {
-					ed.transact((tx) => {
-						tx.patch(id, { type: ed.defaultBlockType, data: { language: undefined } });
-						tx.select(caret(id, 0));
-					});
-				}
-				return true;
+					}
+					const text = ed.doc.textOf(id);
+					const close = PAIRS[text[off - 1]!];
+					return !!close && text[off] === close && spliceCaret(ed, id, off - 1, 2, '', off - 1);
+				})
+			};
+		})(),
+		onBeforeCommit: (tx) => {
+			const [op] = tx.ops;
+			if (
+				tx.origin === 'dom-adopt' ||
+				tx.ops.length !== 1 ||
+				op?.op !== 'splice' ||
+				op.del ||
+				typeof op.ins !== 'string' ||
+				op.ins.length !== 1 ||
+				tx.doc.block(op.block)?.type !== 'code'
+			)
+				return;
+			const ch = op.ins;
+			const text = tx.doc.textOf(op.block);
+			const next = text[op.offset] ?? '';
+			if (CLOSERS.includes(ch) && next === ch) {
+				tx.ops.length = 0;
+				tx.selection = caret(op.block, op.offset + 1);
+				return;
+			}
+			const close = PAIRS[ch];
+			if (close && !/\w/.test((close === ch ? (text[op.offset - 1] ?? '') : '') + next)) {
+				tx.ops[0] = { ...op, ins: ch + close };
+				tx.selection = caret(op.block, op.offset + 1);
 			}
 		},
 		onDestroy: () => {

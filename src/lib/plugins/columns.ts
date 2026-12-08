@@ -6,7 +6,7 @@ import { COLUMNS_RESIZE } from '../labels.js';
 import { bindEvents } from '../view/domSelection.js';
 import { attr } from '../view/render.js';
 import { exitContainerVertical, registerVerticalExit } from '../view/navigation.js';
-import { createResizeLayer, domEl, flowInsertPos, on, sumNums } from './dom.js';
+import { createResizeLayer, flowInsertPos, on, rect, sumNums } from './dom.js';
 import { ensureShellDelete } from './shellDelete.js';
 
 /** Normalize any `columns` layout whose columns were emptied inside the current transaction (1 atomic undo step). */
@@ -188,7 +188,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 						...childrenSlot.querySelectorAll<HTMLElement>(':scope > [data-edytor-column]')
 					];
 					const midX = (l: HTMLElement, r: HTMLElement, hostLeft: number) => {
-						const [lr, rr] = [l.getBoundingClientRect(), r.getBoundingClientRect()];
+						const [lr, rr] = [rect(l), rect(r)];
 						return lr.width > 0 && rr.width > 0 ? (lr.right + rr.left) / 2 - hostLeft : -1;
 					};
 
@@ -213,14 +213,14 @@ export const columnsPlugin = (): Plugin => (editor) => {
 						const cols = colElsOf();
 						for (let i = 0; i < cols.length - 1; i++) {
 							const col = cols[i]!;
-							const lr = col.getBoundingClientRect();
+							const lr = rect(col);
 							if (
 								e.clientX > lr.right &&
 								e.clientX < midX(col, cols[i + 1]!, 0) &&
 								col.contains(s.anchorNode)
 							) {
 								for (const el of col.querySelectorAll<HTMLElement>('[data-edytor-content]')) {
-									const b = el.getBoundingClientRect();
+									const b = rect(el);
 									if (e.clientY >= b.top && e.clientY <= b.bottom)
 										return ((gapRow = [col, el]), clampGap());
 								}
@@ -241,7 +241,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 						(c) =>
 							c.orderChanged.has(block.id) ||
 							(!!c.dirty.size && ed.doc.children(block.id).some((id) => c.dirty.has(id))),
-						(force, clearHandles, handlesLayer, handleCleanups, bind) => {
+						(force, clearHandles, handlesLayer, handleCleanups, addHandle) => {
 							const w = host.clientWidth;
 							const nextNarrow = w > 0 && (isNarrow ? w < 500 : w < 480);
 							if (nextNarrow !== isNarrow) {
@@ -255,7 +255,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 							if (colIds.length < 2) return (clearHandles(), void (lastSig = ''));
 							const colEls = colElsOf();
 							if (colEls.length !== colIds.length) return;
-							const hostRect = host.getBoundingClientRect();
+							const hostRect = rect(host);
 							const mids = colIds.slice(0, -1).map((_, i) => {
 								const x = midX(colEls[i]!, colEls[i + 1]!, hostRect.left);
 								return Math.round(x >= 0 ? x : ((i + 1) / colIds.length) * (hostRect.width || 100));
@@ -272,17 +272,42 @@ export const columnsPlugin = (): Plugin => (editor) => {
 							const wSum = sumNums(curWeights) || 1;
 							for (let i = 0; i < colIds.length - 1; i++) {
 								const [leftEl, rightEl] = [colEls[i]!, colEls[i + 1]!];
-								const sep = domEl(doc, 'div', {
-									'data-edytor-column-resize': String(i),
-									'data-edytor-control': '',
-									role: 'separator',
-									'aria-orientation': 'vertical',
-									'aria-valuemin': '10',
-									'aria-valuemax': '90',
-									'aria-valuenow': String(Math.round((curWeights[i]! / wSum) * 100)),
-									'aria-label': COLUMNS_RESIZE,
-									style: `left:${mids[i]}px`
-								});
+								const sep = addHandle(
+									{
+										'data-edytor-column-resize': String(i),
+										'aria-valuemin': '10',
+										'aria-valuemax': '90',
+										'aria-valuenow': String(Math.round((curWeights[i]! / wSum) * 100)),
+										'aria-label': COLUMNS_RESIZE,
+										style: `left:${mids[i]}px`
+									},
+									(e) => {
+										const curIds = ed.doc.children(block.id);
+										if (curIds.length < 2 || i >= curIds.length - 1) return null;
+										const startWeights = getWeights(curIds);
+										const totalPx =
+											sumNums(colEls.map((el) => rect(el).width)) || rect(host).width || 600;
+										const [origL, origR] = [leftEl.style.flex, rightEl.style.flex];
+										let latest = [...startWeights];
+										let moved = false;
+										return {
+											onMove: (me) => {
+												if (ed.readonly) return rh.cancel();
+												latest = resizePair(startWeights, i, (me.clientX - e.clientX) / totalPx);
+												moved = true;
+												leftEl.style.flex = `${latest[i]} 1 0`;
+												rightEl.style.flex = `${latest[i + 1]} 1 0`;
+												const x = midX(leftEl, rightEl, rect(host).left);
+												if (x >= 0) sep.style.left = `${x}px`;
+											},
+											onEnd: (commit) => {
+												if (commit && moved && !ed.readonly) setColumnWidths(ed, block.id, latest);
+												else
+													((leftEl.style.flex = origL), (rightEl.style.flex = origR), rh.run(true));
+											}
+										};
+									}
+								);
 								sep.tabIndex = 0;
 								on(
 									sep,
@@ -298,35 +323,6 @@ export const columnsPlugin = (): Plugin => (editor) => {
 									}) as EventListener,
 									handleCleanups
 								);
-								bind(sep, (e) => {
-									const curIds = ed.doc.children(block.id);
-									if (curIds.length < 2 || i >= curIds.length - 1) return null;
-									const startWeights = getWeights(curIds);
-									const totalPx =
-										sumNums(colEls.map((el) => el.getBoundingClientRect().width)) ||
-										host.getBoundingClientRect().width ||
-										600;
-									const [origL, origR] = [leftEl.style.flex, rightEl.style.flex];
-									let latest = [...startWeights];
-									let moved = false;
-									return {
-										onMove: (me) => {
-											if (ed.readonly) return rh.cancel();
-											latest = resizePair(startWeights, i, (me.clientX - e.clientX) / totalPx);
-											moved = true;
-											leftEl.style.flex = `${latest[i]} 1 0`;
-											rightEl.style.flex = `${latest[i + 1]} 1 0`;
-											const x = midX(leftEl, rightEl, host.getBoundingClientRect().left);
-											if (x >= 0) sep.style.left = `${x}px`;
-										},
-										onEnd: (commit) => {
-											if (commit && moved && !ed.readonly) setColumnWidths(ed, block.id, latest);
-											else
-												((leftEl.style.flex = origL), (rightEl.style.flex = origR), rh.run(true));
-										}
-									};
-								});
-								handlesLayer.appendChild(sep);
 								if (focused === String(i)) sep.focus();
 							}
 						},

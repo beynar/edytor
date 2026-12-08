@@ -1,5 +1,5 @@
 import { nextId, portsOf, runLen, str } from '../core/local.js';
-import { caret, isCollapsed } from '../core/selection.js';
+import { caret, isCollapsed, samePoint } from '../core/selection.js';
 import type {
 	Anchor,
 	BlockId,
@@ -289,17 +289,14 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
 			(!!firstPureDelete &&
 				preSel?.kind === 'range' &&
 				isCollapsed(preSel) &&
-				preSel.anchor.block === firstPureDelete.block &&
-				preSel.anchor.offset === firstPureDelete.offset))
+				samePoint(preSel.anchor, firstPureDelete)))
 	) {
-		const aShift = shiftByBlock.get(sel.anchor.block) ?? 0;
-		const fShift = shiftByBlock.get(sel.focus.block) ?? 0;
-		if (aShift || fShift)
-			tx.selection = {
-				...sel,
-				anchor: { block: sel.anchor.block, offset: sel.anchor.offset + aShift },
-				focus: { block: sel.focus.block, offset: sel.focus.offset + fShift }
-			};
+		const shiftPt = (p: Point) => ({
+			block: p.block,
+			offset: p.offset + (shiftByBlock.get(p.block) ?? 0)
+		});
+		if (shiftByBlock.get(sel.anchor.block) || shiftByBlock.get(sel.focus.block))
+			tx.selection = { ...sel, anchor: shiftPt(sel.anchor), focus: shiftPt(sel.focus) };
 	}
 };
 

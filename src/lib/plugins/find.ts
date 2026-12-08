@@ -48,7 +48,7 @@ export type FindController = {
 
 const compilePattern = (
 	query: string,
-	opts: Required<FindOptions>,
+	opts: FindOptions,
 	global = true
 ): { re: RegExp | null; error: string | null } => {
 	if (!query) return { re: null, error: null };
@@ -83,11 +83,7 @@ const scanDoc = (doc: DocView, re: RegExp): FindMatch[] => {
 
 /** Pure search across all blocks of a document in display order. */
 export const findMatches = (doc: DocView, query: string, opts: FindOptions = {}): FindMatch[] => {
-	const { re } = compilePattern(query, {
-		caseSensitive: !!opts.caseSensitive,
-		wholeWord: !!opts.wholeWord,
-		regex: !!opts.regex
-	});
+	const { re } = compilePattern(query, opts);
 	return re ? scanDoc(doc, re) : [];
 };
 
@@ -193,9 +189,15 @@ export const createFindController = (editor: Editor): FindController => {
 		fn: (tx: Parameters<Parameters<Editor['transact']>[0]>[0], re: RegExp | null) => number,
 		after?: () => { block: BlockId; offset: number }
 	) => {
-		const res = runReplace((tx) =>
-			fn(tx, options.regex ? compilePattern(query, options, false).re : null)
-		);
+		if (destroyed || editor.readonly || !ready()) return 0;
+		const res = runInternal(() => {
+			editor.backend.stopCapturing();
+			const out = editor.transact((tx) =>
+				fn(tx, options.regex ? compilePattern(query, options, false).re : null)
+			);
+			editor.backend.stopCapturing();
+			return out;
+		});
 		if (!res) return 0;
 		recompute(after?.());
 		emit();
@@ -215,13 +217,6 @@ export const createFindController = (editor: Editor): FindController => {
 		tx.splice(m.block, m.start, m.end - m.start, text || undefined, marks);
 		return text;
 	};
-	const runReplace = <T>(fn: (tx: Parameters<Parameters<Editor['transact']>[0]>[0]) => T) =>
-		runInternal(() => {
-			editor.backend.stopCapturing();
-			const res = editor.transact(fn);
-			editor.backend.stopCapturing();
-			return res;
-		});
 
 	const subscribe = (fn: (state: FindState) => void): (() => void) => (
 		listeners.add(fn),
@@ -254,29 +249,27 @@ export const createFindController = (editor: Editor): FindController => {
 		next: () => step(1),
 		prev: () => step(-1),
 		replace: (replacement) => {
-			const m = !destroyed && !editor.readonly && ready() ? matches[activeIndex] : undefined;
-			if (!m) return false;
-			let endOff = m.start;
+			let endOff = 0;
 			return !!applyReplace(
-				(tx, re) => (
-					(endOff = m.start + spliceMatch(tx, m, replacement, re).length),
-					tx.select(caret(m.block, endOff)),
-					1
-				),
-				() => ({ block: m.block, offset: endOff })
+				(tx, re) => {
+					const m = matches[activeIndex];
+					if (!m) return 0;
+					endOff = m.start + spliceMatch(tx, m, replacement, re).length;
+					tx.select(caret(m.block, endOff));
+					return 1;
+				},
+				() => ({ block: matches[activeIndex]!.block, offset: endOff })
 			);
 		},
-		replaceAll: (replacement) => {
-			if (destroyed || editor.readonly || !ready()) return 0;
-			return applyReplace((tx, re) => {
+		replaceAll: (replacement) =>
+			applyReplace((tx, re) => {
 				for (let i = matches.length - 1; i >= 0; i--) {
 					const m = matches[i]!;
 					const text = spliceMatch(tx, m, replacement, re);
 					if (!i) tx.select(caret(m.block, m.start + text.length));
 				}
 				return matches.length;
-			});
-		},
+			}),
 		state: snapshot,
 		subscribe,
 		mountHighlights: (host, contentOf) => {

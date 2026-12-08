@@ -64,7 +64,7 @@ export type PageLinkPluginOptions<T extends PageLinkItem = PageLinkItem> = {
 };
 
 const isPromiseLike = <T>(v: unknown): v is PromiseLike<T> =>
-	typeof v === 'object' && v !== null && typeof (v as PromiseLike<T>).then === 'function';
+	typeof (v as PromiseLike<T> | null | undefined)?.then === 'function';
 
 type TriggerMap = Map<string, TriggerController<unknown>>;
 const triggersOf = (ed: Editor) => portsOf(ed.keymap).triggers as TriggerMap | undefined;
@@ -111,8 +111,7 @@ export const createTriggerController = <T>(
 		loading: false
 	};
 	let st: TriggerState<T> = CLOSED;
-	let triggerBlock: BlockId | null = null;
-	let triggerOffset = 0;
+	let at: { block: BlockId; offset: number } | null = null;
 	let dismissed: { block: BlockId; offset: number } | null = null;
 	let requestId = 0;
 	let destroyed = false;
@@ -129,17 +128,11 @@ export const createTriggerController = <T>(
 	};
 
 	const resetClosed = (recordDismissed: boolean) => {
-		dismissed =
-			recordDismissed && triggerBlock !== null
-				? { block: triggerBlock, offset: triggerOffset }
-				: recordDismissed
-					? dismissed
-					: null;
+		dismissed = recordDismissed ? (at ?? dismissed) : null;
 		if (!st.open && !st.loading) return;
 		requestId++;
 		st = CLOSED;
-		triggerOffset = 0;
-		triggerBlock = null;
+		at = null;
 		emit();
 	};
 
@@ -155,10 +148,10 @@ export const createTriggerController = <T>(
 	};
 
 	const choose = (): boolean => {
-		if (!st.open || st.loading || !st.items.length || triggerBlock === null) return false;
-		const item = st.items[st.selectedIndex];
-		if (item === undefined) return false;
-		const [block, from, sel] = [triggerBlock, triggerOffset, editor.selection];
+		const item = st.open && !st.loading && at ? st.items[st.selectedIndex] : undefined;
+		if (item === undefined || !at) return false;
+		const { block, offset: from } = at;
+		const sel = editor.selection;
 		const to =
 			sel?.kind === 'range' && sel.anchor.block === block
 				? sel.anchor.offset
@@ -199,11 +192,9 @@ export const createTriggerController = <T>(
 		const from = offset - q.length - trigger.length;
 		if (dismissed?.block === blockId && dismissed.offset === from) return;
 		dismissed = null;
-		const needsSearch =
-			!st.open || st.query !== q || triggerBlock !== blockId || triggerOffset !== from;
+		const needsSearch = !st.open || st.query !== q || at?.block !== blockId || at.offset !== from;
 		st = { ...st, open: true, query: q };
-		triggerBlock = blockId;
-		triggerOffset = from;
+		at = { block: blockId, offset: from };
 		if (needsSearch) runSearch(q);
 	};
 

@@ -76,23 +76,29 @@ export const sliceRichToHtmlPlain = (b: BlockRecord, from: number, to: number) =
 	return { plain, html };
 };
 
-export const wrapRichHtml = ({ type: t, data: d }: BlockRecord, inner: string): string =>
-	t === 'divider'
+export const wrapRichHtml = ({ type: t, data: d }: BlockRecord, inner: string): string => {
+	const w = (tag: string, attrs = '') => `<${tag}${attrs}>${inner}</${tag}>`;
+	return t === 'divider'
 		? '<hr>'
 		: t === 'heading'
-			? ((n) => `<h${n}>${inner}</h${n}>`)(Math.min(3, Math.max(1, +d.level! || 1)))
+			? w(`h${Math.min(3, Math.max(1, +d.level! || 1))}`)
 			: t === 'quote'
-				? `<blockquote>${inner}</blockquote>`
+				? w('blockquote')
 				: t === 'code'
 					? `<pre data-language="${escHtml(str(d.language))}"><code>${inner}</code></pre>`
 					: /^(?:bullet|ordered|todo)$/.test(t)
-						? `<li data-edytor-list="${t}"${t === 'todo' ? ` data-checked="${!!d.checked}"` : ''}>${inner}</li>`
-						: `<p>${inner}</p>`;
+						? w(
+								'li',
+								` data-edytor-list="${t}"${t === 'todo' ? ` data-checked="${!!d.checked}"` : ''}`
+							)
+						: w('p');
+};
 
 /** Parse pasted HTML into simple BlockSpecs with inline marks and inline atoms. */
 export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): BlockSpec[] => {
 	if (typeof DOMParser === 'undefined') return [];
 	const ga = (e: Element, k: string) => e.getAttribute(k) ?? '';
+	const tn = (e: Element | null) => e?.localName ?? '';
 	const parse = (root: Node): BlockSpec[] => {
 		const out: BlockSpec[] = [];
 		let cur: ContentRun[] = [];
@@ -117,8 +123,7 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 					(pre ||
 						/\S/.test(text) ||
 						!/[\r\n]/.test(text) ||
-						(cur.length &&
-							!/^(?:body|ul|ol|div|blockquote)$/.test(node.parentElement?.localName ?? '')))
+						(cur.length && !/^(?:body|ul|ol|div|blockquote)$/.test(tn(node.parentElement))))
 				)
 					pushText(text, marks);
 				return;
@@ -163,14 +168,13 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 					}
 				}
 				if (pre) return void pushText('\n');
-				if (!el.parentElement || /^(?:body|div)$/.test(el.parentElement.localName)) flush();
+				if (!el.parentElement || /^(?:body|div)$/.test(tn(el.parentElement))) flush();
 				return;
 			}
 			if (tag === 'table') {
 				flush();
 				const trs = [...el.querySelectorAll('tr')].filter((tr) => tr.closest('table') === el);
-				const cellsOf = (tr: Element) =>
-					[...tr.children].filter((c) => /^t[dh]$/.test(c.localName));
+				const cellsOf = (tr: Element) => [...tr.children].filter((c) => /^t[dh]$/.test(tn(c)));
 				const grid: (Element | null)[][] = [];
 				let cols = 0;
 				trs.forEach((tr, ri) => {
@@ -191,7 +195,7 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 					const fc = cellsOf(trs[0]!);
 					const hdr =
 						!!el.querySelector(':scope>thead tr') ||
-						(!!fc.length && fc.every((c) => c.localName === 'th'));
+						(!!fc.length && fc.every((c) => tn(c) === 'th'));
 					out.push({
 						type: 'table',
 						...(hdr ? { data: { headerRow: true } } : {}),
@@ -225,7 +229,7 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 					((type =
 						lk === 'todo'
 							? 'todo'
-							: lk === 'ordered' || el.parentElement?.localName === 'ol'
+							: lk === 'ordered' || tn(el.parentElement) === 'ol'
 								? 'ordered'
 								: 'bullet'),
 						(data = lk === 'todo' ? { checked: ga(el, 'data-checked') === 'true' } : undefined));
@@ -240,7 +244,7 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 						(tag === 'li' || tag === 'blockquote') &&
 							!usedInherit &&
 							c.nodeType === 1 &&
-							BLOCK_TAG_RE.test((c as Element).localName)
+							BLOCK_TAG_RE.test(tn(c as Element))
 							? ((usedInherit = true), { type, data })
 							: undefined
 					);
@@ -252,12 +256,12 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 						(tag === 'p' ||
 							(tag === 'div' &&
 								el.childNodes.length === 1 &&
-								(el.firstChild as Element)?.localName === 'br'))
+								tn(el.firstChild as Element) === 'br'))
 				);
 			}
 			const next: Marks = { ...marks };
 			const style = ga(el, 'style');
-			const st = style ? parseStyle(style) : {};
+			const st = parseStyle(style);
 			const fw = st['font-weight'] ?? '';
 			const bg = safeCssColor(st[BG]);
 			if (TAG_TO_MARK[tag]) next[TAG_TO_MARK[tag]!] = true;

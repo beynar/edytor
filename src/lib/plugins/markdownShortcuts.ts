@@ -22,21 +22,23 @@ const SPACE_RULES: readonly [
 ];
 
 const UB = '[\\p{L}\\p{N}_/:]';
-const INLINE_RULES: readonly [string, RegExp, number, string][] =
-	'**bold __bold ~~strike `code *italic _italic'.split(' ').map((spec) => {
-		const len = spec[0] === spec[1] ? 2 : 1;
-		const ch = spec[0]!;
-		const esc = ch === '*' ? '\\*' : ch;
-		const del = esc.repeat(len);
-		const lb = ch === '_' ? UB : esc;
-		const body = ch === '_' ? '[^_\\n]' : `[^${esc}]`;
-		return [
-			ch,
-			new RegExp(`(?<!${lb})${del}(${body}+)${del}$`, ch === '_' ? 'u' : ''),
-			len,
-			spec.slice(len)
-		];
-	});
+const INLINE_SPECS = '**bold __bold ~~strike `code *italic _italic'.split(' ').map((spec) => {
+	const len = spec[0] === spec[1] ? 2 : 1;
+	const ch = spec[0]!;
+	const esc = ch === '*' ? '\\*' : ch;
+	const del = esc.repeat(len);
+	const lb = ch === '_' ? UB : esc;
+	const body = ch === '_' ? '[^_\\n]' : `[^${esc}]`;
+	const src = `(?<!${lb})${del}(${body}+)${del}`;
+	return [
+		ch,
+		new RegExp(`${src}$`, ch === '_' ? 'u' : ''),
+		len,
+		spec.slice(len),
+		ch === '_' ? `${src}(?!${UB})` : src
+	] as const;
+});
+const INLINE_RULES = INLINE_SPECS;
 
 const applyShortcut = (tx: Tx, ops: Op[], selection: ReturnType<typeof caret>): true => {
 	tx.ops.splice(0, tx.ops.length, ...ops);
@@ -121,73 +123,73 @@ const tryInline = (
 	beforeText: string,
 	hasEquationAtom: boolean
 ): PendingMarkClear | true | null => {
-	const blk = tx.doc.block(op.block);
+	const { block, offset, ins } = op;
+	const blk = tx.doc.block(block);
 	if (
 		!blk ||
 		blk.type === 'code' ||
 		op.marks?.code ||
-		(op.offset > 0 && tx.doc.marksAt({ block: op.block, offset: op.offset }).code)
+		(offset > 0 && tx.doc.marksAt({ block, offset }).code)
 	)
 		return null;
 
 	const sp = (
-		offset: number,
+		at: number,
 		del: number,
-		ins?: string | { id: string; type: string; data: Record<string, unknown> },
+		text?: string | { id: string; type: string; data: Record<string, unknown> },
 		marks?: Marks
 	): Op => ({
 		op: 'splice',
-		block: op.block,
-		offset,
+		block,
+		offset: at,
 		del,
-		...(ins !== undefined ? { ins } : {}),
+		...(text !== undefined ? { ins: text } : {}),
 		...(marks ? { marks } : {})
 	});
 	const baseWithout = (at: number, mark: string): Marks => {
-		const m: Marks = at > 0 ? { ...tx.doc.marksAt({ block: op.block, offset: at }) } : {};
+		const m: Marks = at > 0 ? { ...tx.doc.marksAt({ block, offset: at }) } : {};
 		delete m[mark];
 		return m;
 	};
-	const ins = op.ins;
-	const upToCaret = beforeText.slice(0, op.offset) + ins;
+	const upToCaret = beforeText.slice(0, offset) + ins;
 
 	if (hasEquationAtom && ins.endsWith('$')) {
 		const m = upToCaret.match(/\$\$([^$\n]+)\$\$$/);
 		const tex = m?.[1]?.trim();
 		if (m?.index !== undefined && tex) {
-			const del = op.offset - m.index;
+			const del = offset - m.index;
 			return applyShortcut(
 				tx,
 				[
 					...(del > 0 ? [sp(m.index, del)] : []),
 					sp(m.index, 0, { id: nextId('a'), type: 'equation', data: { tex } })
 				],
-				caret(op.block, m.index + 1)
+				caret(block, m.index + 1)
 			);
 		}
 	}
 
 	if (ins === ' ') {
-		const m = beforeText.slice(0, op.offset).match(/(?:^|\s)(https?:\/\/[^\s<>()]+)$/);
+		const m = beforeText.slice(0, offset).match(/(?:^|\s)(https?:\/\/[^\s<>()]+)$/);
 		const rawUrl = m?.[1];
 		const url = rawUrl?.replace(/[.,;:!?]+$/, '');
 		if (rawUrl && url && url.length > 11) {
-			const urlStart = op.offset - rawUrl.length;
-			if (!tx.doc.marksAt({ block: op.block, offset: urlStart + 1 }).link) {
+			const urlStart = offset - rawUrl.length;
+			if (!tx.doc.marksAt({ block, offset: urlStart + 1 }).link) {
 				const baseMarks = baseWithout(urlStart, 'link');
 				return applyShortcut(
 					tx,
 					[
 						{
 							op: 'format',
-							block: op.block,
+							block,
 							offset: urlStart,
 							len: url.length,
 							marks: { link: url }
 						},
-						sp(op.offset, 0, ' ', baseMarks)
+						sp(offset, 0, ' ', baseMarks)
 					],
-					caret(op.block, op.offset + 1, baseMarks)
+					caret(block, offset + 1, baseMarks)
 				);
 			}
 		}
@@ -205,26 +207,25 @@ const tryInline = (
 		const matchStart = m.index;
 		const diff = len - ins.length;
 		const nextOps: Op[] =
-			diff > 0 ? [sp(op.offset - diff, diff)] : diff < 0 ? [op, sp(op.offset - diff, len)] : [];
+			diff > 0 ? [sp(offset - diff, diff)] : diff < 0 ? [op, sp(offset - diff, len)] : [];
 		nextOps.push(sp(matchStart, len), {
 			op: 'format',
-			block: op.block,
+			block,
 			offset: matchStart,
 			len: inner.length,
 			marks: { [mark]: true }
 		});
 		const landingOffset = matchStart + inner.length;
-		applyShortcut(tx, nextOps, caret(op.block, landingOffset, baseWithout(matchStart, mark)));
-		return { block: op.block, offset: landingOffset, mark };
+		applyShortcut(tx, nextOps, caret(block, landingOffset, baseWithout(matchStart, mark)));
+		return { block, offset: landingOffset, mark };
 	}
 	return null;
 };
 
 const INLINE_MD = new RegExp(
-	`(\\*\\*([^*]+)\\*\\*|(?<!${UB})__([^_]+)__(?!${UB})|\\*([^*]+)\\*|(?<!${UB})_([^_]+)_(?!${UB})|\`([^\`]+)\`|~~([^~]+)~~|\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\))`,
+	`(${INLINE_SPECS.map((s) => s[4]).join('|')}|\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\))`,
 	'gu'
 );
-const MD_MARKS = ['bold', 'bold', 'italic', 'italic', 'code', 'strike'] as const;
 const MD_LINES: readonly [
 	RegExp,
 	(m: RegExpMatchArray) => [string, string, Record<string, unknown>?]
@@ -281,8 +282,8 @@ const parseMarkdown = (plain: string, defaultType: string): BlockSpec[] | null =
 				if (m.index > last) runs.push({ text: body.slice(last, m.index) });
 				if (m[8] !== undefined) runs.push({ text: m[8], marks: { link: m[9]! } });
 				else {
-					const k = MD_MARKS.findIndex((_, j) => m![j + 2] !== undefined);
-					if (k >= 0) runs.push({ text: m[k + 2]!, marks: { [MD_MARKS[k]!]: true } });
+					const k = INLINE_SPECS.findIndex((_, j) => m![j + 2] !== undefined);
+					if (k >= 0) runs.push({ text: m[k + 2]!, marks: { [INLINE_SPECS[k]![3]]: true } });
 				}
 				hit = true;
 				last = m.index + m[0].length;

@@ -388,7 +388,7 @@ describe.each(backends)('v9 plugin ecosystem (%s backend)', (_name, makeBackend)
 			insertText(editor, 'let y = 2;');
 
 			expect(editor.doc.order()).toEqual(['c1']);
-			expect(editor.doc.textOf('c1')).toBe('  let x = 1;\nlet y = 2;');
+			expect(editor.doc.textOf('c1')).toBe('  let x = 1;\n  let y = 2;');
 
 			// Backspace at offset 0 of NON-empty code block preserves code block
 			editor.setSelection(caret('c1', 0));
@@ -413,6 +413,103 @@ describe.each(backends)('v9 plugin ecosystem (%s backend)', (_name, makeBackend)
 			})!;
 			dispatchKey(host, 'Backspace');
 			expect(editor.doc.block(emptyCode)?.type).toBe('paragraph');
+
+			view.destroy();
+			host.remove();
+			editor.destroy();
+		});
+
+		test('auto-pairs brackets/quotes, steps over closers, deletes empty pairs, and auto-indents on Enter', () => {
+			const editor = createEditor({
+				backend: makeBackend(),
+				plugins: [richTextPlugin(), codePlugin()],
+				initial: {
+					children: [{ id: 'c1', type: 'code', data: { language: 'ts' }, runs: [] }]
+				}
+			});
+			const host = document.createElement('div');
+			document.body.appendChild(host);
+			const view = createView(editor, host);
+
+			// Auto-pair (), [], {}, "", '', `` with caret inside
+			editor.setSelection(caret('c1', 0));
+			insertText(editor, 'fn');
+			insertText(editor, '(');
+			expect(editor.doc.textOf('c1')).toBe('fn()');
+			expect(editor.selection).toEqual(caret('c1', 3));
+
+			// Step-over closer ')' does not duplicate
+			insertText(editor, ')');
+			expect(editor.doc.textOf('c1')).toBe('fn()');
+			expect(editor.selection).toEqual(caret('c1', 4));
+
+			// Auto-pair '{' + Enter splits into 3 lines with extra indent
+			insertText(editor, ' ');
+			insertText(editor, '{');
+			expect(editor.doc.textOf('c1')).toBe('fn() {}');
+			expect(editor.selection).toEqual(caret('c1', 6));
+			dispatchKey(host, 'Enter');
+			expect(editor.doc.textOf('c1')).toBe('fn() {\n  \n}');
+			expect(editor.selection).toEqual(caret('c1', 9));
+
+			// Inside indented block: Enter after '[' + ']' splits with nested indent
+			insertText(editor, 'const a = ');
+			insertText(editor, '[');
+			expect(editor.doc.textOf('c1')).toBe('fn() {\n  const a = []\n}');
+			dispatchKey(host, 'Enter');
+			expect(editor.doc.textOf('c1')).toBe('fn() {\n  const a = [\n    \n  ]\n}');
+
+			// Quotes auto-pair at boundary, step over on close, and stay single inside words (don't)
+			insertText(editor, '"');
+			expect(editor.doc.textOf('c1')).toBe('fn() {\n  const a = [\n    ""\n  ]\n}');
+			insertText(editor, 'don');
+			insertText(editor, "'");
+			insertText(editor, 't');
+			insertText(editor, '"');
+			expect(editor.doc.textOf('c1')).toBe('fn() {\n  const a = [\n    "don\'t"\n  ]\n}');
+
+			// Backspace between empty pair deletes both characters
+			editor.transact((tx) => {
+				tx.splice('c1', 0, tx.doc.lengthOf('c1'));
+				tx.select(caret('c1', 0));
+			});
+			insertText(editor, '(');
+			expect(editor.doc.textOf('c1')).toBe('()');
+			dispatchKey(host, 'Backspace');
+			expect(editor.doc.textOf('c1')).toBe('');
+			expect(editor.selection).toEqual(caret('c1', 0));
+
+			// Backticks auto-pair & step over, and opening '(' right before a word does not auto-pair
+			insertText(editor, '`');
+			expect(editor.doc.textOf('c1')).toBe('``');
+			insertText(editor, '`');
+			expect(editor.selection).toEqual(caret('c1', 2));
+			editor.transact((tx) => {
+				tx.splice('c1', 0, 2, 'bar');
+				tx.select(caret('c1', 0));
+			});
+			insertText(editor, '(');
+			expect(editor.doc.textOf('c1')).toBe('(bar');
+
+			// Enter after ':' indents +2 (Python-style) and preserves indent on next line
+			editor.transact((tx) => {
+				tx.splice('c1', 0, tx.doc.lengthOf('c1'), '  if ok:');
+				tx.select(caret('c1', 8));
+			});
+			dispatchKey(host, 'Enter');
+			insertText(editor, 'pass');
+			dispatchKey(host, 'Enter');
+			expect(editor.doc.textOf('c1')).toBe('  if ok:\n    pass\n    ');
+
+			// Double-Enter at unindented end still exits into a paragraph
+			editor.transact((tx) => {
+				tx.splice('c1', 0, tx.doc.lengthOf('c1'), 'x = 1');
+				tx.select(caret('c1', 5));
+			});
+			dispatchKey(host, 'Enter');
+			dispatchKey(host, 'Enter');
+			expect(editor.doc.children(null)).toHaveLength(2);
+			expect(editor.doc.textOf('c1')).toBe('x = 1');
 
 			view.destroy();
 			host.remove();

@@ -431,23 +431,20 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			const d = tx.doc;
 			const def = ed.defaultBlockType;
 			const { block: id, offset } = at;
-			const isList = CONTINUING_LIST_TYPES.has(blk.type);
+			const bt = blk.type;
+			const isList = CONTINUING_LIST_TYPES.has(bt);
 			const todoData = (t: string) => (isTodoType(t) ? { checked: false } : undefined);
-			if (!nextType && !len && (isList || blk.type === 'quote' || blk.type === 'callout')) {
+			if (!nextType && !len && (isList || bt === 'quote' || bt === 'callout')) {
 				const parent = d.parentOf(id);
-				if (parent && !roleOfBlock(ed, parent, d)?.container && outdentInTx(ed, tx, id))
-					return (tx.select(caret(id, 0)), true);
-				return (
-					tx.patch(id, { type: def, data: RESET_BLOCK_DATA[blk.type] }),
-					tx.select(caret(id, 0)),
-					true
-				);
+				if (!(parent && !roleOfBlock(ed, parent, d)?.container && outdentInTx(ed, tx, id)))
+					tx.patch(id, { type: def, data: RESET_BLOCK_DATA[bt] });
+				return (tx.select(caret(id, 0)), true);
 			}
 			const kids = d.children(id);
 			if (
 				!nextType &&
 				offset === len &&
-				((blk.type === 'toggle' && blk.data?.open) || blk.type === 'callout') &&
+				((bt === 'toggle' && blk.data?.open) || bt === 'callout') &&
 				(len || kids.length)
 			) {
 				const k0 = kids[0];
@@ -459,19 +456,17 @@ export const richTextPlugin = (): Plugin => (editor) => {
 				!nextType &&
 				!offset &&
 				len > 0 &&
-				(blk.type === 'heading' ||
-					(isTodoType(blk.type) && !!blk.data.checked) ||
-					(isList && kids.length > 0))
+				(bt === 'heading' || (isTodoType(bt) && !!blk.data.checked) || (isList && kids.length > 0))
 			) {
 				const pos = d.positionOf(id);
 				if (pos) {
-					const above = isList ? blk.type : def;
+					const above = isList ? bt : def;
 					const data = todoData(above);
 					tx.insert(pos.parent, pos.index, [{ type: above, ...(data ? { data } : {}) }]);
 					return (tx.select(caret(id, 0, keepMarks)), true);
 				}
 			}
-			const type = nextType ?? (isList ? blk.type : undefined);
+			const type = nextType ?? (isList ? bt : undefined);
 			return type ? { type, data: todoData(type) } : false;
 		},
 		backIsland: (ed, tx, p, blk) =>

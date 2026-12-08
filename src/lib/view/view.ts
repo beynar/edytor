@@ -59,8 +59,16 @@ const sameEndpoints = (a: Selection, b: Selection): boolean =>
 const isNativeControl = (t: EventTarget | null): boolean =>
 	!!elOf(t)?.closest('input,textarea,select,option,[data-edytor-control]');
 
+const activeElOf = (host: HTMLElement): Element | null => {
+	const root = host.getRootNode?.() as Document | ShadowRoot;
+	return (
+		(root && 'activeElement' in root ? root.activeElement : null) ??
+		host.ownerDocument.activeElement
+	);
+};
+
 const isExternalTarget = (host: HTMLElement, target: EventTarget | null): boolean => {
-	if (isNativeControl(target) || isNativeControl(host.ownerDocument.activeElement)) return true;
+	if (isNativeControl(target) || isNativeControl(activeElOf(host))) return true;
 	if (target === host) return false;
 	const el = elOf(target);
 	const ce = el && host.contains(el) ? el.closest('[contenteditable]') : null;
@@ -128,6 +136,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	let comp: {
 		block: BlockId | null;
 		off: number;
+		endOff: number;
 		anchor: Anchor | null;
 		text: string;
 		marks?: Marks;
@@ -146,10 +155,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	let pendingBrowserEdit: (() => void) | null = null;
 	let didNativeCopy = false;
 
-	const activeEl = () => {
-		const root = host.getRootNode?.() as Document | ShadowRoot;
-		return (root && 'activeElement' in root ? root.activeElement : null) ?? doc.activeElement;
-	};
+	const activeEl = () => activeElOf(host);
 	const hasHostFocus = () => {
 		const a = activeEl();
 		return a === host || (!!a && host.contains(a) && !isNativeControl(a));
@@ -219,7 +225,9 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			editor.setSelection(shaped, emit);
 	};
 	const adoptDomSel = (fallback?: Selection) => {
-		if (editor.selection?.kind !== 'blocks') syncSel(fallback ?? readDomSelection(host));
+		const next = fallback ?? readDomSelection(host);
+		if (editor.selection?.kind !== 'blocks' || (next?.kind === 'range' && !isCollapsed(next)))
+			syncSel(next);
 	};
 
 	const adoptPendingRace = () => {
@@ -302,7 +310,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			[...nl].some((n) => n.nodeType === 1 && fn(n as Element));
 		for (const rec of records) {
 			const el = elOf(rec.target);
-			if (!el || el.closest('[data-edytor-control]')) continue;
+			if (!el || el.closest(`[data-edytor-control],[${ATOM_ATTR}]`)) continue;
 			if (isEmpty) {
 				rebuild = true;
 				continue;
@@ -399,8 +407,11 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			if (list![i]!(editor, e as KeyboardEvent) === true) return true;
 		return false;
 	};
-	const endCompFromInput = (e: InputEvent) =>
-		onCompositionEnd({ target: e.target, data: e.data ?? '' } as unknown as CompositionEvent);
+	const endCompFromInput = (e: InputEvent, preferData = false) =>
+		onCompositionEnd(
+			{ target: e.target, data: e.data ?? '' } as unknown as CompositionEvent,
+			preferData
+		);
 
 	const deferBlock = (id: BlockId, fn: (mt: string) => void) => {
 		pendingBrowserEdit = () =>
@@ -418,6 +429,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		});
 
 	const onInput = (e: Event) => {
+		if (ext(e.target)) return;
 		const p = pendingNativeInsert;
 		const be = pendingBrowserEdit;
 		pendingNativeInsert = pendingBrowserEdit = null;
@@ -443,17 +455,21 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (ext(e.target)) return;
 		if (editor.readonly) return e.preventDefault();
 		const type = e.inputType;
-		if (comp && type === 'insertFromComposition') return (e.preventDefault(), endCompFromInput(e));
-		if (comp && type === 'insertCompositionText') {
+		const isFrom = type === 'insertFromComposition';
+		if (comp && (isFrom || type === 'insertCompositionText')) {
 			const pts = !comp.seenTarget ? targetRangeToPoints(host, e) : null;
-			if (pts)
+			if (pts) {
+				const s = pts.start;
 				Object.assign(comp, {
 					seenTarget: true,
-					block: pts.start.block,
-					off: pts.start.offset,
-					text: d.textOf(pts.start.block),
-					anchor: backend.anchorAt(pts.start)
+					block: s.block,
+					off: s.offset,
+					endOff: s.block === pts.end.block ? pts.end.offset : s.offset,
+					text: d.textOf(s.block),
+					anchor: backend.anchorAt(s)
 				});
+			}
+			if (isFrom && e.cancelable) (e.preventDefault(), endCompFromInput(e, true));
 			return;
 		}
 		if (comp || e.isComposing || type === 'insertCompositionText') return;
@@ -739,6 +755,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		comp = {
 			block,
 			off,
+			endOff: off,
 			text: block ? d.textOf(block) : '',
 			marks,
 			dirty: false,
@@ -761,7 +778,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			sel
 		});
 
-	const onCompositionEnd = (e: CompositionEvent) => {
+	const onCompositionEnd = (e: CompositionEvent, preferData = false) => {
 		if (ext(e.target) || !comp) return;
 		const c = comp;
 		const domText = readBlockDom(c.block);
@@ -790,6 +807,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			!textDiff(c.text, domText!, c.off).ins;
 		if ((committed || emptyDel) && !editor.readonly) {
 			const usedDiff =
+				!(preferData && committed) &&
 				sameDom &&
 				adoptCompDom(c, targetBlock, domText!, (diff) => {
 					const fb = diff.prefix + diff.ins.length;
@@ -803,9 +821,18 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 					);
 				});
 			if (!usedDiff && committed) {
+				const del = !c.dirty && targetBlock === c.block && c.endOff > c.off ? c.endOff - c.off : 0;
 				backend.stopCapturing();
-				editor.setSelection(caret(targetBlock, startOffset, c.marks), false);
-				insertText(editor, committed);
+				editor.setSelection(
+					del
+						? rangeSelection(
+								{ block: targetBlock, offset: startOffset },
+								{ block: targetBlock, offset: startOffset + del }
+							)
+						: caret(targetBlock, startOffset, c.marks),
+					false
+				);
+				insertText(editor, committed, c.marks);
 				backend.stopCapturing();
 			}
 			scroll();
@@ -1000,6 +1027,12 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				pendingNativeInsert = null;
 				if (comp || suppressSelectionChange || syncDepth > 0 || ext(activeEl())) return;
 				const next = readDomSelection(host);
+				if (!next) {
+					const dom = getSelectionFor(host);
+					if (editor.readonly && editor.selection?.kind === 'range' && !dom?.rangeCount)
+						((lastProjected = null), editor.setSelection(null));
+					return;
+				}
 				if (
 					lastCompCaret &&
 					Date.now() - lastCompEnd < 60 &&

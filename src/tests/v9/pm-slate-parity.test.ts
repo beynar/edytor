@@ -715,4 +715,203 @@ describe('ProseMirror & Slate parity — DOM, View, IME & Pointer', () => {
 		host.remove();
 		ed.destroy();
 	});
+
+	test('IME insertFromComposition commits event data over stale pre-commit DOM text and replaces autocomplete target range (pm#1551, slate#6355)', () => {
+		const ed = createEditor({
+			backend: createLocalBackend(),
+			plugins: [richTextPlugin()],
+			initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'hel' }] }] }
+		});
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(ed, host);
+		ed.setSelection(caret('p1', 3));
+		const textNode = host.querySelector('[data-edytor-content]')!.firstChild as Text;
+
+		// Case 1: Gboard autocomplete targetRange [0..3] ("hel") → "hello"
+		host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+		const biComp = new InputEvent('beforeinput', {
+			bubbles: true,
+			cancelable: false,
+			inputType: 'insertCompositionText',
+			data: 'hel'
+		});
+		Object.defineProperty(biComp, 'getTargetRanges', {
+			value: () => [
+				{ startContainer: textNode, startOffset: 0, endContainer: textNode, endOffset: 3 }
+			]
+		});
+		host.dispatchEvent(biComp);
+		textNode.data = 'hel_pre'; // stale intermediate DOM before commit
+		host.dispatchEvent(
+			new InputEvent('beforeinput', {
+				bubbles: true,
+				cancelable: true,
+				inputType: 'insertFromComposition',
+				data: 'hello'
+			})
+		);
+		host.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'hello' }));
+		expect(ed.doc.textOf('p1')).toBe('hello');
+
+		// Case 2: CJK pinyin "ni" in DOM when cancelable insertFromComposition commits "你"
+		ed.setSelection(caret('p1', 5));
+		const tn2 = host.querySelector('[data-edytor-content]')!.firstChild as Text;
+		host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+		tn2.data = 'helloni';
+		host.dispatchEvent(
+			new InputEvent('beforeinput', {
+				bubbles: true,
+				cancelable: true,
+				inputType: 'insertFromComposition',
+				data: '你'
+			})
+		);
+		host.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你' }));
+		expect(ed.doc.textOf('p1')).toBe('hello你');
+
+		view.destroy();
+		host.remove();
+		ed.destroy();
+	});
+
+	test('range delete starting at first cell of table through trailing paragraph removes the whole table (pm#1540)', () => {
+		const ed = createEditor({
+			backend: createLocalBackend(),
+			plugins: [richTextPlugin(), tablePlugin()],
+			initial: {
+				children: [
+					{
+						id: 't1',
+						type: 'table',
+						data: { columns: ['col1', 'col2'] },
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{ id: 'c1', type: 'tableCell', data: { column: 'col1' }, runs: [{ text: 'A' }] },
+									{ id: 'c2', type: 'tableCell', data: { column: 'col2' }, runs: [{ text: 'B' }] }
+								]
+							}
+						]
+					},
+					{ id: 'p2', type: 'paragraph', runs: [{ text: 'after' }] }
+				]
+			}
+		});
+		// Starting at c2@0 (partial table) keeps table, clears c2, truncates p2
+		ed.setSelection(rangeSelection({ block: 'c2', offset: 0 }, { block: 'p2', offset: 2 }));
+		deleteBackward(ed);
+		expect(ed.doc.block('t1')).toBeDefined();
+		expect(ed.doc.textOf('c1')).toBe('A');
+		expect(ed.doc.textOf('c2')).toBe('');
+		expect(ed.doc.textOf('p2')).toBe('ter');
+
+		// Undo, then select from c1@0 (entire table) through p2@3 → table is completely removed
+		ed.undo();
+		ed.setSelection(rangeSelection({ block: 'c1', offset: 0 }, { block: 'p2', offset: 3 }));
+		deleteBackward(ed);
+		expect(ed.doc.block('t1')).toBeUndefined();
+		expect(ed.doc.children(null)).toEqual(['p2']);
+		expect(ed.doc.textOf('p2')).toBe('er');
+		expect(ed.selection).toEqual(caret('p2', 0));
+		ed.destroy();
+	});
+
+	test('Google Docs HTML paste with <br> between paragraphs does not insert extra newline runs (pm#1511)', () => {
+		const blocks = parseHtmlToBlocks(
+			'<b id="docs-internal-guid-1" style="font-weight:normal"><p>one</p><br><p>two</p><br class="Apple-interchange-newline"></b>'
+		);
+		expect(blocks).toEqual([
+			{ type: 'paragraph', runs: [{ text: 'one' }] },
+			{ type: 'paragraph', runs: [] },
+			{ type: 'paragraph', runs: [{ text: 'two' }] }
+		]);
+	});
+
+	test('readonly editor clears stale range selection when DOM selection becomes empty (pm#1563)', () => {
+		const ed = createEditor({
+			backend: createLocalBackend(),
+			plugins: [richTextPlugin()],
+			readonly: true,
+			initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello world' }] }] }
+		});
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(ed, host);
+		ed.setSelection(rangeSelection({ block: 'p1', offset: 0 }, { block: 'p1', offset: 5 }));
+		window.getSelection()?.removeAllRanges();
+		document.dispatchEvent(new Event('selectionchange'));
+		expect(ed.selection).toBeNull();
+
+		view.destroy();
+		host.remove();
+		ed.destroy();
+	});
+
+	test('input(historyUndo) inside an inline atom <input> does not undo editor document (slate#6360/#6391)', () => {
+		const inputAtom: AtomDef = {
+			tag: 'span',
+			mount(el) {
+				const inp = document.createElement('input');
+				el.appendChild(inp);
+			}
+		};
+		const ed = createEditor({
+			backend: createLocalBackend(),
+			plugins: [richTextPlugin(), () => ({ atoms: { field: inputAtom } })],
+			initial: {
+				children: [
+					{
+						id: 'p1',
+						type: 'paragraph',
+						runs: [{ text: 'A' }, { atom: true, id: 'a1', type: 'field', data: {} }]
+					}
+				]
+			}
+		});
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(ed, host);
+		ed.setSelection(caret('p1', 1));
+		insertText(ed, 'B');
+		expect(ed.doc.textOf('p1')).toBe('AB\uFFFC');
+
+		const inp = host.querySelector('input')!;
+		inp.focus();
+		inp.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'historyUndo' }));
+		expect(ed.doc.textOf('p1')).toBe('AB\uFFFC');
+
+		view.destroy();
+		host.remove();
+		ed.destroy();
+	});
+
+	test('copy adopts a freshly dragged expanded DOM range even if previous editor selection was blocks (slate#6364)', () => {
+		const ed = createEditor({
+			backend: createLocalBackend(),
+			plugins: [richTextPlugin()],
+			initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello world' }] }] }
+		});
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(ed, host);
+		ed.setSelection(blocksSelection(['p1']));
+		const tn = host.querySelector('[data-edytor-content]')!.firstChild as Text;
+		const domSel = window.getSelection()!;
+		domSel.setBaseAndExtent(tn, 0, tn, 5);
+
+		const store: Record<string, string> = {};
+		const ev = new Event('copy', { bubbles: true, cancelable: true }) as ClipboardEvent;
+		Object.defineProperty(ev, 'clipboardData', {
+			value: { setData: (k: string, v: string) => (store[k] = v) }
+		});
+		host.dispatchEvent(ev);
+		expect(store['text/plain']).toBe('Hello');
+
+		view.destroy();
+		host.remove();
+		ed.destroy();
+	});
 });

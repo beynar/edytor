@@ -36,7 +36,8 @@ import type { DocAnchor } from '../doc/types.js';
 import {
 	canCoalesce,
 	hasKeys,
-	historyHooks,
+	portsOf,
+	type HistoryHook,
 	nextId,
 	pruneMoveIds,
 	trackableStep,
@@ -160,7 +161,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	});
 	const um = createUndoManager({ trackedOrigins: new Set<unknown>([null, 'local']) });
 	const offUm = um.observe((ev, added) => {
-		const h = historyHooks.get(backend);
+		const h = portsOf(backend).hist as HistoryHook | undefined;
 		if (!h) return;
 		if (ev.origin === um) {
 			const s = um.currStackItem?.meta.get('sel') as HistorySelSlot | undefined;

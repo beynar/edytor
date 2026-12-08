@@ -91,12 +91,13 @@ export const registerColumnsNormalizer = (editor: Editor, fn: ColNormFn): void =
 };
 
 export type ShellDeletePort = {
-	trailingShell(
+	edgeShell(
 		editor: Editor,
 		doc: DocView,
-		firstId: BlockId,
-		lastId: BlockId,
-		endOffset: number
+		id: BlockId,
+		otherId: BlockId,
+		atEdge: boolean,
+		dir: -1 | 1
 	): BlockId | null;
 	midAction(
 		editor: Editor,
@@ -132,23 +133,27 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 	const firstRole = editor && roleOfBlock(editor, firstId, d);
 	const lastRole = editor && roleOfBlock(editor, lastId, d);
 	const firstLen = d.lengthOf(firstId);
-	if (editable(firstId) && start.offset < firstLen)
-		tx.splice(firstId, start.offset, firstLen - start.offset);
-
 	const shell = editor ? (portsOf(editor).shellDel as ShellDeletePort | undefined) : undefined;
-	const trailingShell = shell?.trailingShell(editor!, d, firstId, lastId, end.offset) ?? null;
+	const leadingShell = shell?.edgeShell(editor!, d, firstId, lastId, !start.offset, -1) ?? null;
+	const trailingShell =
+		shell?.edgeShell(editor!, d, lastId, firstId, end.offset >= d.lengthOf(lastId), 1) ?? null;
+	if (!leadingShell && editable(firstId) && start.offset < firstLen)
+		tx.splice(firstId, start.offset, firstLen - start.offset);
 	if (!trailingShell && editable(lastId) && end.offset > 0) tx.splice(lastId, 0, end.offset);
 
 	const toRemove: BlockId[] = [];
 	const removed = new Set<BlockId>();
+	const inRemoved = (id: BlockId) =>
+		removed.has(id) || findAncestor(d, id, (p) => removed.has(p)) !== null;
 	const scheduleRemove = (id: BlockId) => {
-		if (!findAncestor(d, id, (p) => removed.has(p))) (removed.add(id), toRemove.push(id));
+		if (!inRemoved(id)) (removed.add(id), toRemove.push(id));
 	};
 	const clearText = (id: BlockId) => {
 		const len = d.lengthOf(id);
 		if (len > 0) tx.splice(id, 0, len);
 	};
 
+	if (leadingShell) scheduleRemove(leadingShell);
 	if (trailingShell) scheduleRemove(trailingShell);
 	const lastType = d.block(lastId)?.type;
 	const removeLastIsland =
@@ -159,20 +164,19 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 	if (removeLastIsland) scheduleRemove(lastId);
 
 	for (const id of spanned.slice(1, -1)) {
-		if (removed.has(id) || isDescendantOf(d, firstId, id)) continue;
+		if (inRemoved(id) || isDescendantOf(d, firstId, id)) continue;
 		const ancLast = isDescendantOf(d, lastId, id);
 		if (ancLast && !trailingShell) {
 			clearText(id);
 			continue;
 		}
-		if (trailingShell && isDescendantOf(d, id, trailingShell)) continue;
 		const act = shell?.midAction(editor!, d, id, lastId, removed, ancLast);
 		if (act === 'clear') clearText(id);
 		else if (act !== 'skip') scheduleRemove(id);
 	}
 
 	if (toRemove.length) tx.remove(toRemove, false);
-	if (!start.offset && isDescendantOf(d, lastId, firstId) && !trailingShell) {
+	if (!leadingShell && !start.offset && isDescendantOf(d, lastId, firstId) && !trailingShell) {
 		const fp = d.positionOf(firstId);
 		const lifted = d.children(firstId).filter((c) => !removed.has(c) && c !== lastId);
 		if (fp && lifted.length) tx.move(lifted, fp.parent, fp.index + 1);
@@ -180,6 +184,7 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 
 	const ancCont = (id: BlockId) => findAncestor(d, id, (c) => isContainer(editor!, d, c));
 	const canMerge =
+		!leadingShell &&
 		!trailingShell &&
 		!removeLastIsland &&
 		(!editor ||
@@ -198,7 +203,7 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 		}
 		tx.merge(lastId, firstId);
 	}
-	return start;
+	return leadingShell && !trailingShell && !removeLastIsland ? { block: lastId, offset: 0 } : start;
 };
 
 /** Delete the current selection (range or blocks), returning the resulting caret point. */

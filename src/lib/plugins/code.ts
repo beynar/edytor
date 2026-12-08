@@ -5,7 +5,7 @@ import {
 } from '@tanstack/highlight/core';
 import { jsx } from '@tanstack/highlight/languages/jsx';
 import { insertDefaultInTx, insertText } from '../commands/text.js';
-import { runsText } from '../core/local.js';
+import { runsText, str } from '../core/local.js';
 import { caret, isCollapsed, orderedRange, rangeSelection } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, ContentRun, Editor, Plugin } from '../core/types.js';
 import { domEl, on } from './dom.js';
@@ -96,34 +96,29 @@ const loadGrammar = (language: CodeLanguage): Promise<void> => {
 };
 
 const resolveLanguage = (id: unknown): CodeLanguage => {
-	const raw = typeof id === 'string' ? id.trim().toLowerCase() : '';
+	const raw = str(id).trim().toLowerCase();
 	const aliased = raw === 'js' ? 'javascript' : raw === 'ts' ? 'typescript' : raw;
-	return (
-		CODE_LANGUAGES.find((l) => l.id === aliased) ??
-		CODE_LANGUAGES.find((l) => l.id === 'javascript') ??
-		CODE_LANGUAGES[0]!
-	);
+	return CODE_LANGUAGES.find((l) => l.id === aliased) ?? CODE_LANGUAGES[8]!;
 };
-
-const toRuns = (text: string, grammar: string): readonly ContentRun[] =>
-	highlighter
-		.tokenize(text, { lang: grammar })
-		.tokens.map(
-			({ className, value }): ContentRun =>
-				className ? { text: value, marks: { codeToken: className } } : { text: value }
-		);
 
 const tokenize = (text: string, language: CodeLanguage): readonly ContentRun[] => {
 	if (!text) return [];
 	const grammar = language.grammar;
 	if (!grammar || !grammars.has(grammar))
 		return (grammar && void loadGrammar(language), [{ text }]);
-	if (text.length > 20_000) return toRuns(text, grammar);
+	const run = () =>
+		highlighter
+			.tokenize(text, { lang: grammar })
+			.tokens.map(
+				({ className, value }): ContentRun =>
+					className ? { text: value, marks: { codeToken: className } } : { text: value }
+			);
+	if (text.length > 20_000) return run();
 	const key = `${grammar}\0${text}`;
 	let cached = tokenCache.get(key);
 	if (!cached) {
 		if (tokenCache.size >= 200) tokenCache.clear();
-		tokenCache.set(key, (cached = toRuns(text, grammar)));
+		tokenCache.set(key, (cached = run()));
 	}
 	return cached;
 };

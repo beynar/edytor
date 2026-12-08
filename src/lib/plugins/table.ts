@@ -10,18 +10,20 @@ import { caret, isCollapsed, rangeSelection } from '../core/selection.js';
 import type { BlockId, BlockMenuAction, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
 import { tableMenuLabels } from '../labels.js';
 import { exitContainerVertical, isOnVisualEdge } from '../view/navigation.js';
-import { createResizeLayer, domEl, flowInsertPos } from './dom.js';
+import { createResizeLayer, domEl, flowInsertPos, sumNums } from './dom.js';
 import { ensureShellDelete } from './shellDelete.js';
 
 type CellSpec = BlockSpec & { readonly id: BlockId };
 type RowSpec = BlockSpec & { readonly id: BlockId; readonly children: readonly CellSpec[] };
 
+const fill = <T>(n: number, fn: (i: number) => T): T[] =>
+	Array.from({ length: n }, (_, i) => fn(i));
 const makeCellSpec = (): CellSpec => ({ id: nextId('b'), type: 'tableCell' });
 
 const makeRowSpec = (cols: number): RowSpec => ({
 	id: nextId('b'),
 	type: 'tableRow',
-	children: Array.from({ length: Math.max(1, cols) }, makeCellSpec)
+	children: fill(Math.max(1, cols), makeCellSpec)
 });
 
 const findActiveCellContext = (editor: Editor, useFocus = false, cellOverride?: BlockId | null) => {
@@ -69,7 +71,7 @@ const withTable = <T>(
 /** Insert a `rows × cols` table after the current selection and place the caret in the first cell. */
 export const insertTable = (editor: Editor, rows = 3, cols = 3): BlockId | undefined =>
 	editor.transact((tx) => {
-		const rowSpecs = Array.from({ length: Math.max(1, rows) }, () => makeRowSpec(cols));
+		const rowSpecs = fill(Math.max(1, rows), () => makeRowSpec(cols));
 		const tableId = nextId('b');
 		const { parent, index } = flowInsertPos(
 			editor,
@@ -115,7 +117,7 @@ export const normalizeTableInTx = (tx: Tx, tableId: BlockId): boolean => {
 	for (const rowId of rows) {
 		const count = tx.doc.children(rowId).length;
 		if (count < maxCols) {
-			tx.insert(rowId, count, Array.from({ length: maxCols - count }, makeCellSpec));
+			tx.insert(rowId, count, fill(maxCols - count, makeCellSpec));
 			changed = true;
 		}
 	}
@@ -169,17 +171,16 @@ export const deleteTableRow = (editor: Editor, rowId: BlockId): boolean =>
 			const rows = d.children(tableId);
 			if (rows.length <= 1) return (tx.remove([tableId], false), true);
 			const rowIdx = rows.indexOf(rowId);
-			const fallbackRow = rows[rowIdx + 1] ?? rows[rowIdx - 1];
+			const fbRow = rows[rowIdx + 1] ?? rows[rowIdx - 1];
 			tx.remove([rowId], false);
 			const sel = editor.selection;
-			const fallbackCell =
-				sel?.kind === 'range' && d.parentOf(sel.anchor.block) === rowId && fallbackRow
-					? d.children(fallbackRow)[0]
+			const fbCell =
+				sel?.kind === 'range' && d.parentOf(sel.anchor.block) === rowId && fbRow
+					? d.children(fbRow)[0]
 					: undefined;
-			if (fallbackCell) tx.select(caret(fallbackCell, 0));
-			return true;
-		}
-		return (tx.remove([rowId], false), true);
+			if (fbCell) tx.select(caret(fbCell, 0));
+		} else tx.remove([rowId], false);
+		return true;
 	});
 
 /** Delete column `colIndex` from every row of `tableId` (or remove the table if it is the last column). */
@@ -341,9 +342,7 @@ const pasteTableIntoCellInTx = (
 			const rid = rows[ri]!;
 			const cur = d.children(rid);
 			if (cur.length < needCols) {
-				const added = Array.from({ length: needCols - cur.length }, (_, k) =>
-					mkCell(pCells, cur.length + k)
-				);
+				const added = fill(needCols - cur.length, (k) => mkCell(pCells, cur.length + k));
 				tx.insert(rid, cur.length, added);
 				if (pCells.length && lastCol >= cur.length) setLast(added[lastCol - cur.length]!);
 			}
@@ -355,7 +354,7 @@ const pasteTableIntoCellInTx = (
 				if (ri === pEnd - 1 && c === pCells.length - 1) ((lastId = cid), (lastOff = off));
 			}
 		} else {
-			const cells = Array.from({ length: needCols }, (_, ci) => mkCell(pCells, ci));
+			const cells = fill(needCols, (ci) => mkCell(pCells, ci));
 			tx.insert(tableId, ri, [{ id: nextId('b'), type: 'tableRow', children: cells }]);
 			setLast(cells[lastCol]!);
 		}
@@ -437,66 +436,42 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 				? Math.max(0, d.children(rows[rowIdx]!).length - 1)
 				: 0;
 		const rowId = rows[rowIdx];
-		const tog = (k: 'headerRow' | 'headerColumn' | 'fullWidth', slug: string) => {
+		const kebab = (k: string) => k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+		const tog = (k: 'headerRow' | 'headerColumn' | 'fullWidth') => {
 			const isFw = k === 'fullWidth';
 			const on = isFw ? blk.data[k] !== false : blk.data[k] === true;
 			return [
-				slug,
-				t[k],
-				`table.${slug}`,
+				k,
+				`table.${kebab(k)}`,
 				() => patchTable(ed, tableId, isFw ? { fullWidth: !on, columns: undefined } : { [k]: !on }),
 				on
 			] as const;
 		};
-		const specs: (readonly [string, string, string, () => boolean, boolean?])[] = [
+		const addRow = (at: number) => () => !!addTableRow(ed, tableId, at);
+		const addCol = (at: number) => () => addTableColumn(ed, tableId, at).length > 0;
+		const specs: (readonly [keyof typeof t, string, () => boolean, boolean?])[] = [
 			...(rowId
 				? ([
+						['insertRowAbove', 'action.up', addRow(rowIdx)],
+						['insertRowBelow', 'action.down', addRow(rowIdx + 1)],
+						['insertColumnLeft', 'table.left', addCol(colIdx)],
+						['insertColumnRight', 'table.right', addCol(colIdx + 1)],
+						['deleteRow', 'action.delete', () => deleteTableRow(ed, rowId)],
+						['deleteColumn', 'action.delete', () => deleteTableColumn(ed, tableId, colIdx)],
 						[
-							'insert-row-above',
-							t.insertRowAbove,
-							'action.up',
-							() => !!addTableRow(ed, tableId, rowIdx)
-						],
-						[
-							'insert-row-below',
-							t.insertRowBelow,
-							'action.down',
-							() => !!addTableRow(ed, tableId, rowIdx + 1)
-						],
-						[
-							'insert-column-left',
-							t.insertColumnLeft,
-							'table.left',
-							() => addTableColumn(ed, tableId, colIdx).length > 0
-						],
-						[
-							'insert-column-right',
-							t.insertColumnRight,
-							'table.right',
-							() => addTableColumn(ed, tableId, colIdx + 1).length > 0
-						],
-						['delete-row', t.deleteRow, 'action.delete', () => deleteTableRow(ed, rowId)],
-						[
-							'delete-column',
-							t.deleteColumn,
-							'action.delete',
-							() => deleteTableColumn(ed, tableId, colIdx)
-						],
-						[
-							'distribute-columns',
-							t.distributeColumns,
+							'distributeColumns',
 							'table.distribute-columns',
 							() => patchTable(ed, tableId, { columns: undefined })
 						]
 					] as const)
 				: []),
-			tog('headerRow', 'header-row'),
-			tog('headerColumn', 'header-column'),
-			tog('fullWidth', 'full-width')
+			tog('headerRow'),
+			tog('headerColumn'),
+			tog('fullWidth')
 		];
-		return specs.map(([slug, label, icon, run, checked]) => ({
-			id: `table.${slug}`,
-			label,
+		return specs.map(([k, icon, run, checked]) => ({
+			id: `table.${kebab(k)}`,
+			label: t[k],
 			icon,
 			run,
 			...(checked === undefined ? {} : { checked })
@@ -529,11 +504,12 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 
 					const readColWidths = (b: { data?: Record<string, unknown> }, colCount: number) => {
 						const raw = b.data?.columns;
-						if (!Array.isArray(raw) || !raw.length) return null;
-						return Array.from({ length: colCount }, (_, i) => {
-							const e = raw[i];
-							return clampW(typeof e === 'number' ? e : (e as { width?: unknown })?.width);
-						});
+						return Array.isArray(raw) && raw.length
+							? fill(colCount, (i) => {
+									const e = raw[i];
+									return clampW(typeof e === 'number' ? e : (e as { width?: unknown })?.width);
+								})
+							: null;
 					};
 
 					const cellsOfRow = (row: Element) =>
@@ -541,7 +517,7 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 							':scope > [data-edytor-children] > [data-edytor-type="tableCell"]'
 						);
 					const applyWidthsToDom = (widths: number[] | null) => {
-						childrenSlot.style.width = widths ? `${widths.reduce((a, b) => a + b, 0)}px` : '';
+						childrenSlot.style.width = widths ? `${sumNums(widths)}px` : '';
 						for (const row of childrenSlot.querySelectorAll(
 							':scope > [data-edytor-type="tableRow"]'
 						))
@@ -606,7 +582,7 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 								bind(band, (e) => {
 									const startWidths = cellEls.map((c) => clampW(c.getBoundingClientRect().width));
 									const cw = scrollWrap.clientWidth || gridRect.width || 600;
-									const atFullWidth = Math.abs(startWidths.reduce((a, b) => a + b, 0) - cw) <= 4;
+									const atFullWidth = Math.abs(sumNums(startWidths) - cw) <= 4;
 									let latest = [...startWidths];
 									let moved = false;
 									return {
@@ -670,6 +646,10 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 				else if (d > 0) addTableRow(ed, c.tableId);
 				return true;
 			};
+			const vstep =
+				(d: -1 | 1, ext = false) =>
+				(ed: Editor, ev?: KeyboardEvent) =>
+					stepTableVertical(ed, ev, d, ext);
 			return {
 				enter: (ed: Editor) => !!findActiveCellContext(ed) && insertText(ed, '\n'),
 				'mod+enter': (ed: Editor) => {
@@ -684,10 +664,10 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 				},
 				backspace: (ed: Editor) => edge(ed, false),
 				delete: (ed: Editor) => edge(ed, true),
-				arrowup: (ed: Editor, ev?: KeyboardEvent) => stepTableVertical(ed, ev, -1),
-				arrowdown: (ed: Editor, ev?: KeyboardEvent) => stepTableVertical(ed, ev, 1),
-				'shift+arrowup': (ed: Editor, ev?: KeyboardEvent) => stepTableVertical(ed, ev, -1, true),
-				'shift+arrowdown': (ed: Editor, ev?: KeyboardEvent) => stepTableVertical(ed, ev, 1, true),
+				arrowup: vstep(-1),
+				arrowdown: vstep(1),
+				'shift+arrowup': vstep(-1, true),
+				'shift+arrowdown': vstep(1, true),
 				tab: stepCell(1),
 				'shift+tab': stepCell(-1)
 			};

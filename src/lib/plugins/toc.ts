@@ -1,7 +1,7 @@
 import { caret } from '../core/selection.js';
 import { UNTITLED } from '../labels.js';
 import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
-import { bindEvents, blockElOf } from '../view/domSelection.js';
+import { bindEvents, blockElOf, elOf } from '../view/domSelection.js';
 import { domEl } from './dom.js';
 
 export type TocEntry = {
@@ -23,7 +23,7 @@ const clampLevel = (raw: unknown): number => {
 };
 
 const scrollBlockIntoView = (id: BlockId, scope?: ParentNode | null): void => {
-	const root = scope ?? (typeof document !== 'undefined' ? document : null);
+	const root = scope ?? globalThis.document;
 	if (root) blockElOf(root as HTMLElement, id)?.scrollIntoView?.({ block: 'nearest' });
 };
 
@@ -93,39 +93,44 @@ export const tocPlugin = (): Plugin => () => ({
 				host.appendChild(nav);
 
 				const ctrl = createTocController(editor);
+				const linkOf = (t: EventTarget | null) => elOf(t)?.closest('[data-edytor-toc-link]');
 				const stop = (e: Event) => {
+					if (!linkOf(e.target)) return;
 					e.preventDefault();
 					e.stopPropagation();
 				};
+				const offEv = bindEvents(list, [
+					['pointerdown', stop],
+					['mousedown', stop],
+					[
+						'click',
+						(e) => {
+							const id = linkOf(e.target)?.getAttribute('data-edytor-toc-link');
+							if (!id) return;
+							stop(e);
+							editor.setSelection(caret(id, 0));
+							scrollBlockIntoView(id, host.closest('[data-edytor]') ?? doc);
+						}
+					]
+				]);
 
 				const render = (items: readonly TocEntry[]) => {
 					const frag = doc.createDocumentFragment();
 					for (const item of items) {
 						const lvl = String(item.level);
 						const li = domEl(doc, 'li', { 'data-edytor-toc-item': '', 'data-level': lvl });
-						const link = domEl(
-							doc,
-							'a',
-							{
-								href: `#${encodeURIComponent(item.id)}`,
-								'data-edytor-toc-link': item.id,
-								'data-level': lvl
-							},
-							item.text || UNTITLED
+						li.appendChild(
+							domEl(
+								doc,
+								'a',
+								{
+									href: `#${encodeURIComponent(item.id)}`,
+									'data-edytor-toc-link': item.id,
+									'data-level': lvl
+								},
+								item.text || UNTITLED
+							)
 						);
-						bindEvents(link, [
-							['pointerdown', stop],
-							['mousedown', stop],
-							[
-								'click',
-								(e) => {
-									stop(e);
-									editor.setSelection(caret(item.id, 0));
-									scrollBlockIntoView(item.id, host.closest('[data-edytor]') ?? doc);
-								}
-							]
-						]);
-						li.appendChild(link);
 						frag.appendChild(li);
 					}
 					list.replaceChildren(frag);
@@ -135,11 +140,7 @@ export const tocPlugin = (): Plugin => () => ({
 				render(ctrl.entries());
 
 				return {
-					destroy() {
-						off();
-						ctrl.destroy();
-						nav.remove();
-					}
+					destroy: () => (offEv(), off(), ctrl.destroy(), nav.remove())
 				};
 			}
 		}

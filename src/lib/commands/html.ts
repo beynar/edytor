@@ -1,4 +1,4 @@
-import { hasKeys, nextId, normalizeRuns, sliceRuns } from '../core/local.js';
+import { hasKeys, nextId, normalizeRuns, sliceRuns, str } from '../core/local.js';
 import type { AtomRun, BlockRecord, BlockSpec, ContentRun, Marks } from '../core/types.js';
 import { escHtml, flattenRuns } from './clipboard.js';
 
@@ -17,7 +17,6 @@ const TAG_TO_MARK: Record<string, string> = {
 	strike: 'strike'
 };
 
-const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
 const parseStyle = (style: string): Record<string, string> => {
 	const st: Record<string, string> = {};
@@ -150,9 +149,19 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 				return;
 			}
 			if (tag === 'br') {
-				for (let s = el.nextSibling; s; s = s.nextSibling)
-					if (s.nodeType === 1 || (s.nodeType === 3 && /\S/.test(s.textContent ?? '')))
-						return void pushText('\n');
+				const isAppNl = (e: Element) => e.classList?.contains('Apple-interchange-newline');
+				if (isAppNl(el)) return;
+				for (let s = el.nextSibling; s; s = s.nextSibling) {
+					if (s.nodeType === 3 && /\S/.test(s.textContent ?? '')) return void pushText('\n');
+					if (s.nodeType === 1) {
+						const se = s as Element;
+						if (isAppNl(se)) continue;
+						return !cur.length &&
+							(BLOCK_TAG_RE.test(se.localName) || /^(?:ul|ol|table|hr)$/.test(se.localName))
+							? flush(defaultType, undefined, true)
+							: void pushText('\n');
+					}
+				}
 				if (pre) return void pushText('\n');
 				if (!el.parentElement || /^(?:body|div)$/.test(el.parentElement.localName)) flush();
 				return;

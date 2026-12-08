@@ -1,4 +1,4 @@
-import { nextId, portsOf, runLen } from '../core/local.js';
+import { nextId, portsOf, runLen, str } from '../core/local.js';
 import { caret, isCollapsed } from '../core/selection.js';
 import type {
 	Anchor,
@@ -195,8 +195,7 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
 	const shiftByBlock = new Map<BlockId, number>();
 	let txSharedId: string | null = null;
 	const ensureTxId = () => (txSharedId ??= nextId('s'));
-	const strMark = (m: Marks | undefined, k: string) =>
-		typeof m?.[k] === 'string' && m[k] ? (m[k] as string) : '';
+	const strMark = (m: Marks | undefined, k: string) => str(m?.[k]);
 	let firstPureDelete: { block: BlockId; offset: number } | null = null;
 
 	const markRangeDeleted = (blockId: BlockId, rangeStart: number, rangeEnd: number): number => {
@@ -307,7 +306,7 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
 const sugMark = (tag: string, cls: string) => ({
 	tag,
 	class: cls,
-	attrs: (v: unknown) => ({ 'data-suggestion-id': typeof v === 'string' ? v : null })
+	attrs: (v: unknown) => ({ 'data-suggestion-id': str(v) || null })
 });
 const SUGGESTION_MARKS = {
 	[SUGGESTION_INSERT_MARK]: sugMark('ins', 'v9-suggestion-insert'),

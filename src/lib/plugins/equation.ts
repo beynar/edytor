@@ -1,5 +1,5 @@
 import { insertAtom } from '../commands/text.js';
-import { nextId } from '../core/local.js';
+import { nextId, str } from '../core/local.js';
 import { isCollapsed, orderedRange } from '../core/selection.js';
 import type {
 	AtomDef,
@@ -58,8 +58,7 @@ const extractKatex = (mod: unknown): KatexRenderer | null => {
 };
 
 const loadMod = (p: Promise<unknown>) => p.then(extractKatex, () => null);
-const texOf = (d?: Record<string, unknown>): string =>
-	typeof d?.tex === 'string' ? d.tex : typeof d?.expression === 'string' ? d.expression : '';
+const texOf = (d?: Record<string, unknown>): string => str(d?.tex) || str(d?.expression);
 
 /** Insert an `equation` void block after the current selection. */
 export const insertEquation = (editor: Editor, tex = ''): BlockId | undefined =>
@@ -103,12 +102,7 @@ export const equationPlugin =
 				}
 				return pending;
 			}
-			if (
-				typeof window === 'undefined' ||
-				typeof document === 'undefined' ||
-				/jsdom/i.test(navigator.userAgent ?? '')
-			)
-				return null;
+			if (!doc.defaultView || /jsdom/i.test(globalThis.navigator?.userAgent ?? '')) return null;
 			if (opt === undefined) {
 				const g = extractKatex((globalThis as { katex?: unknown }).katex);
 				if (g) return (k = g);
@@ -125,14 +119,13 @@ export const equationPlugin =
 					domEl(doc, 'link', { rel: 'stylesheet', href, [KATEX_STYLE_ATTR]: '' })
 				);
 			let hit = cdnCache.get(root);
-			if (!hit) {
-				hit = loadMod(import(/* @vite-ignore */ `${root}katex.mjs`)).then((r) => {
-					if (r) cdnCache.set(root, r);
-					else cdnCache.delete(root);
-					return r;
-				});
-				cdnCache.set(root, hit);
-			}
+			if (!hit)
+				cdnCache.set(
+					root,
+					(hit = loadMod(import(/* @vite-ignore */ `${root}katex.mjs`)).then(
+						(r) => (r ? cdnCache.set(root, r) : cdnCache.delete(root), r)
+					))
+				);
 			return 'renderToString' in hit ? (k = hit) : hit;
 		};
 

@@ -4,6 +4,10 @@ import { observeResize, startDrag } from '../utils/dom.js';
 import { domEl } from '../view/render.js';
 export { domEl };
 
+export const flushFns = (list: (() => void)[]) => {
+	for (const fn of list.splice(0)) fn();
+};
+export const sumNums = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0);
 export const on = (
 	el: EventTarget,
 	ev: string,
@@ -44,7 +48,7 @@ export const createResizeLayer = (
 	const drag: { c: (() => void) | null } = { c: null };
 	const cleanups: (() => void)[] = [];
 	const clear = () => {
-		for (const fn of cleanups.splice(0)) fn();
+		flushFns(cleanups);
 		if (layer.childElementCount) layer.replaceChildren();
 	};
 	const bind = (handle: HTMLElement, setup: ResizeSetup) =>
@@ -125,20 +129,16 @@ export const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/
 export const flowInsertPos = (
 	editor: Editor,
 	tx: Tx,
-	climb: (blockType: string | undefined, parentType: string | undefined) => boolean
+	climb: (blockType: string | undefined, parentType: string | undefined) => boolean = () => false
 ): { parent: BlockId | null; index: number } => {
 	const sel = editor.selection;
 	const r = sel?.kind === 'range' ? orderedRange(editor.doc, sel) : null;
 	let id: BlockId | null =
-		r?.end.block ??
-		(sel?.kind === 'blocks' && sel.ids.length ? sel.ids[sel.ids.length - 1]! : null);
+		r?.end.block ?? (sel?.kind === 'blocks' ? (sel.ids.at(-1) ?? null) : null);
 	while (id) {
 		const p = tx.doc.parentOf(id);
-		if (climb(tx.doc.block(id)?.type, p ? tx.doc.block(p)?.type : undefined)) {
-			id = p;
-			continue;
-		}
-		break;
+		if (!climb(tx.doc.block(id)?.type, p ? tx.doc.block(p)?.type : undefined)) break;
+		id = p;
 	}
 	const pos = id ? tx.doc.positionOf(id) : undefined;
 	return pos
@@ -149,7 +149,7 @@ export const flowInsertPos = (
 /** Insert a void block after the current selection and select it. */
 export const insertVoidAfterSelection = (editor: Editor, spec: BlockSpec): BlockId | undefined =>
 	editor.transact((tx) => {
-		const { parent, index } = flowInsertPos(editor, tx, () => false);
+		const { parent, index } = flowInsertPos(editor, tx);
 		const [id] = tx.insert(parent, index, [spec]);
 		if (id) tx.select(blocksSelection([id]));
 		return id;

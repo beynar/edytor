@@ -1,5 +1,13 @@
 import { isStructuralChild } from '../core/editor.js';
-import { blockToSpec, hasKeys, nextId, portsOf, pruneMoveIds, sliceRuns } from '../core/local.js';
+import {
+	blockToSpec,
+	hasKeys,
+	nextId,
+	portsOf,
+	pruneMoveIds,
+	sliceRuns,
+	str
+} from '../core/local.js';
 import {
 	blocksInRange,
 	blocksSelection,
@@ -85,7 +93,6 @@ export const registerHtmlCodec = (editor: Editor, codec: HtmlCodecPort): void =>
 
 const ESC: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 export const escHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ESC[c]!);
-const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
 
 export const flattenRuns = (spec: BlockSpec): ContentRun[] => {
@@ -430,8 +437,8 @@ export const pasteDataTransfer = (
 		dt
 			.getData('text/uri-list')
 			.split(/\r?\n/)
-			.find((l) => l.trim() && l.trim()[0] !== '#')
-			?.trim() ||
+			.map((l) => l.trim())
+			.find((l) => l && l[0] !== '#') ||
 		'';
 	const trimmed = plain.trim();
 	const { doc, selection: sel, defaultBlockType: defType } = editor;

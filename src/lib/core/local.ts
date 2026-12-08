@@ -21,10 +21,7 @@ export type SavedSel = {
 	readonly remoteSeq?: number;
 };
 export type HistorySelSlot = { before?: SavedSel; after?: SavedSel };
-export const historyHooks = new WeakMap<
-	object,
-	{ before?: SavedSel; last?: HistorySelSlot; restored?: SavedSel }
->();
+export type HistoryHook = { before?: SavedSel; last?: HistorySelSlot; restored?: SavedSel };
 
 const portMaps = new WeakMap<object, Record<string, unknown>>();
 export const portsOf = (editor: object): Record<string, unknown> =>
@@ -71,6 +68,7 @@ export const canCoalesce = (
 export const UNTRACKED_ORIGIN =
 	/^(?:seed|history|remote|materialize|media-upload|find-reveal|comments|v8-migrate)$/;
 
+export const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 export const hasKeys = (o?: Record<string, unknown>): boolean => !!o && Object.keys(o).length > 0;
 
 export const blockToSpec = (
@@ -560,7 +558,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		if (!UNTRACKED_ORIGIN.test(String(origin))) {
 			const now = Date.now();
 			const top = undoStack.at(-1);
-			const h = historyHooks.get(backend);
+			const h = portsOf(backend).hist as HistoryHook | undefined;
 			const isColNorm = origin === 'columns-normalize';
 			const nextTrack = isColNorm ? lastTrack : canCoalesce(lastTrack, ops);
 			if (
@@ -653,7 +651,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			}
 		}
 		to.push(entry);
-		const h = historyHooks.get(backend);
+		const h = portsOf(backend).hist as HistoryHook | undefined;
 		if (h) h.restored = dir ? entry.sel?.after : entry.sel?.before;
 		return emit('history', dirty, orderChanged, removed, dataChanged, true);
 	};

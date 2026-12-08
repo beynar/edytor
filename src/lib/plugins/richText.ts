@@ -16,7 +16,7 @@ import {
 	toggleMark,
 	unhangEditorRange
 } from '../commands/text.js';
-import { pruneMoveIds } from '../core/local.js';
+import { pruneMoveIds, str } from '../core/local.js';
 import { blocksInRange, caret, orderedRange } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, Editor, Plugin } from '../core/types.js';
 import { CALLOUT_CHANGE_ICON, richTextPlaceholders as PH, TOGGLE_EMPTY_BODY } from '../labels.js';
@@ -116,9 +116,9 @@ export const setBlockColor = (
 	if (value !== null && next === null) return false;
 	return !!editor.transact((tx) => {
 		const blk = tx.doc.block(id);
-		if (!blk || editor.roleOf(blk.type)?.void) return false;
-		tx.patch(id, { data: { [field]: next } });
-		return true;
+		return (
+			!!blk && !editor.roleOf(blk.type)?.void && (tx.patch(id, { data: { [field]: next } }), true)
+		);
 	});
 };
 
@@ -130,9 +130,9 @@ const toggleField = (
 ): boolean =>
 	!!editor.transact((tx) => {
 		const blk = tx.doc.block(id);
-		if (!blk || !match(blk.type)) return false;
-		tx.patch(id, { data: { [field]: !blk.data?.[field] } });
-		return true;
+		return (
+			!!blk && match(blk.type) && (tx.patch(id, { data: { [field]: !blk.data?.[field] } }), true)
+		);
 	});
 
 /** Toggle the `checked` state of a `todo` block. */
@@ -148,8 +148,7 @@ export const setHeadingLevel = (editor: Editor, id: BlockId, level: HeadingLevel
 	if (level !== 1 && level !== 2 && level !== 3) return false;
 	return !!editor.transact((tx) => {
 		if (!tx.doc.block(id)) return false;
-		tx.patch(id, { type: 'heading', data: { level } });
-		return true;
+		return (tx.patch(id, { type: 'heading', data: { level } }), true);
 	});
 };
 
@@ -285,7 +284,7 @@ const CALLOUT_DEF = colorBlock(
 	PH.callout,
 	(b) => ({
 		'data-icon': calloutIcon(b),
-		'data-tone': typeof b.data?.tone === 'string' && b.data.tone ? b.data.tone : null
+		'data-tone': str(b.data?.tone) || null
 	}),
 	{
 		class: 'v9-callout-content',
@@ -295,7 +294,7 @@ const CALLOUT_DEF = colorBlock(
 				label: CALLOUT_CHANGE_ICON,
 				icon: 'callout.icon',
 				run: (_e, _id, h) => {
-					const root = h ?? (typeof document !== 'undefined' ? document : null);
+					const root = h ?? globalThis.document;
 					const el = root
 						? blockElOf(root as HTMLElement, id)?.querySelector<HTMLElement>(
 								'[data-edytor-callout-icon]'
@@ -309,7 +308,7 @@ const CALLOUT_DEF = colorBlock(
 			'button',
 			{ type: 'button', class: 'v9-callout-icon', 'data-edytor-callout-icon': '' },
 			'click',
-			(iconEl, { host, block, editor, contentSlot }) => {
+			(iconEl, { block, editor, contentSlot }) => {
 				contentSlot.setAttribute('data-edytor-callout-title', '');
 				return {
 					update: (b) => {
@@ -322,12 +321,7 @@ const CALLOUT_DEF = colorBlock(
 						e.preventDefault();
 						e.stopPropagation();
 						if (!editor.readonly)
-							host.dispatchEvent(
-								new CustomEvent('edytor:callout-icon', {
-									bubbles: true,
-									detail: { blockId: block.id, anchor: iconEl }
-								})
-							);
+							dispatchHost(e, 'edytor:callout-icon', { blockId: block.id, anchor: iconEl });
 					}
 				};
 			}
@@ -380,9 +374,7 @@ const indentSelection = (ed: Editor, indent: boolean): boolean => {
 				const pos = d.positionOf(id);
 				if (!pos || pos.index <= 0) continue;
 				const sibs = d.children(pos.parent);
-				let pi = pos.index - 1;
-				while (pi >= 0 && idSet.has(sibs[pi]!)) pi--;
-				const prev = pi >= 0 ? sibs[pi] : undefined;
+				const prev = sibs.slice(0, pos.index).findLast((s) => !idSet.has(s));
 				const prevBlk = prev ? d.block(prev) : undefined;
 				if (
 					prevBlk &&

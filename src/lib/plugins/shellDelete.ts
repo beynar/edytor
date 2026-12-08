@@ -3,6 +3,7 @@ import {
 	isDescendantOf,
 	registerShellDelete,
 	roleOfBlock,
+	skipNonStops,
 	type ShellDeletePort
 } from '../commands/text.js';
 import type { BlockId, DocView, Editor } from '../core/types.js';
@@ -26,15 +27,12 @@ const tableOf = (editor: Editor, doc: DocView, id: BlockId): BlockId | null =>
 	);
 
 const SHELL_PORT: ShellDeletePort = {
-	trailingShell(editor, d, firstId, lastId, endOffset) {
-		const sh = enclosingTopShell(editor, d, lastId);
-		const nextId = d.order()[d.indexOf(lastId) + 1];
-		return sh &&
-			sh !== enclosingTopShell(editor, d, firstId) &&
-			endOffset >= d.lengthOf(lastId) &&
-			(!nextId || !isDescendantOf(d, nextId, sh))
-			? sh
-			: null;
+	edgeShell(editor, d, id, otherId, atEdge, dir) {
+		const sh = atEdge ? enclosingTopShell(editor, d, id) : null;
+		if (!sh || sh === enclosingTopShell(editor, d, otherId)) return null;
+		const ord = d.order();
+		const adj = ord[skipNonStops(editor, ord, d.indexOf(id) + dir, dir, d)];
+		return !adj || !isDescendantOf(d, adj, sh) ? sh : null;
 	},
 	midAction(editor, d, id, lastId, removed, ancLast) {
 		const t = d.block(id)?.type;

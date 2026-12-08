@@ -6,7 +6,7 @@ import { COLUMNS_RESIZE } from '../labels.js';
 import { bindEvents } from '../view/domSelection.js';
 import { attr } from '../view/render.js';
 import { exitContainerVertical, registerVerticalExit } from '../view/navigation.js';
-import { createResizeLayer, domEl, flowInsertPos, on } from './dom.js';
+import { createResizeLayer, domEl, flowInsertPos, on, sumNums } from './dom.js';
 import { ensureShellDelete } from './shellDelete.js';
 
 /** Normalize any `columns` layout whose columns were emptied inside the current transaction (1 atomic undo step). */
@@ -37,7 +37,6 @@ const posWeight = (b?: { data?: Record<string, unknown> }) => {
 	const w = b?.data?.width;
 	return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : 0;
 };
-const sumNums = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0);
 const resizePair = (weights: readonly number[], i: number, deltaFrac: number): number[] => {
 	const sum = sumNums(weights) || 1;
 	const minW = sum * 0.1;
@@ -71,7 +70,7 @@ export const insertColumns = (editor: Editor, count = 2): BlockId | undefined =>
 			tx,
 			(_bt, pt) =>
 				!!pt &&
-				(['column', 'columns', 'tableRow', 'table'].includes(pt) ||
+				(/^(?:columns?|table(?:Row)?)$/.test(pt) ||
 					!!editor.roleOf(pt)?.island ||
 					!!editor.roleOf(pt)?.layout)
 		);

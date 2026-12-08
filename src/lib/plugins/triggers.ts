@@ -1,4 +1,4 @@
-import { portsOf } from '../core/local.js';
+import { portsOf, str } from '../core/local.js';
 import { caret, isCollapsed } from '../core/selection.js';
 import { UNTITLED } from '../labels.js';
 import type { AtomDef, BlockId, Editor, KeyHandler, Plugin } from '../core/types.js';
@@ -313,13 +313,13 @@ export const mentionPlugin = <T extends MentionItem = MentionItem>(
 		(item) => ({
 			id: item.id,
 			label: item.label,
-			...(typeof item.avatar === 'string' && item.avatar ? { avatar: item.avatar } : {})
+			...(str(item.avatar) ? { avatar: item.avatar } : {})
 		}),
 		() => ({
 			tag: 'span',
 			class: 'edytor-mention v9-mention',
 			mount: (host, { atom }) => {
-				const id = typeof atom.data?.id === 'string' ? atom.data.id : '';
+				const id = str(atom.data?.id);
 				if (id) host.setAttribute('data-mention-id', id);
 				host.textContent = `@${String(atom.data?.label ?? id)}`;
 			}
@@ -338,7 +338,7 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 			id: item.id,
 			title: item.title,
 			...(typeof item.icon === 'string' ? { icon: item.icon } : {}),
-			...(typeof item.href === 'string' && item.href ? { href: item.href } : {})
+			...(str(item.href) ? { href: item.href } : {})
 		}),
 		(o) => ({
 			tag: 'span',
@@ -346,11 +346,10 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 			mount: (host, { atom }) => {
 				const doc = host.ownerDocument;
 				const d = atom.data;
-				const s = (k: string) => (typeof d?.[k] === 'string' ? (d[k] as string) : undefined);
-				const id = s('id') ?? '';
+				const id = str(d?.id);
 				const title = String(d?.title ?? d?.label ?? UNTITLED);
-				const icon = s('icon') ?? '📄';
-				const href = s('href');
+				const icon = typeof d?.icon === 'string' ? d.icon : '📄';
+				const href = str(d?.href);
 				if (id) host.setAttribute('data-page-id', id);
 				const isLink = !!href && /^(?:https?:|\/(?!\/)|#)/i.test(href);
 				host.replaceChildren(

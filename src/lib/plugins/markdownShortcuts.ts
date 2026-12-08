@@ -17,7 +17,7 @@ const SPACE_RULES: readonly [
 	[/^[-*] $/, 'bullet'],
 	[/^\d+\. $/, 'ordered'],
 	[/^\[([ xX]?)\] $/, 'todo', (m) => ({ checked: m[1]?.toLowerCase() === 'x' })],
-	[/^```([a-zA-Z0-9_-]*) $/, 'code', (m) => ({ language: m[1] ?? '' }), 1],
+	[/^```([\w-]*) $/, 'code', (m) => ({ language: m[1] ?? '' }), 1],
 	[/^--- $/, 'divider', undefined, 3]
 ];
 
@@ -84,7 +84,7 @@ const tryEnterBlockRule = (tx: Tx, defaultType: string): boolean => {
 			!!tx.doc.positionOf(op.block) &&
 			replaceBlock(tx, op.block, 3, 'divider', undefined, op.newId, defaultType)
 		);
-	const m = text.match(/^```([a-zA-Z0-9_-]*)$/);
+	const m = text.match(/^```([\w-]*)$/);
 	return !!m && replaceBlock(tx, op.block, text.length, 'code', { language: m[1] ?? '' });
 };
 
@@ -245,7 +245,7 @@ const parseMarkdown = (plain: string, defaultType: string): BlockSpec[] | null =
 	let hit = false;
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i]!;
-		const fence = line.match(/^```([a-zA-Z0-9_-]*)\s*$/);
+		const fence = line.match(/^```([\w-]*)\s*$/);
 		if (fence) {
 			hit = true;
 			const code: string[] = [];

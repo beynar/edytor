@@ -1,9 +1,9 @@
 import {
 	createLocalBackend,
-	historyHooks,
 	nextId,
 	portsOf,
 	textDiff,
+	type HistoryHook,
 	type HistorySelSlot,
 	type SavedSel
 } from './local.js';
@@ -100,11 +100,7 @@ export const eventChord = (e: KeyboardEvent): string => {
 export const createEditor = (options: EditorOptions = {}): Editor => {
 	const backend = options.backend ?? createLocalBackend({ initial: options.initial });
 	const ownsBackend = !options.backend;
-	const historyHook: {
-		before?: SavedSel;
-		last?: HistorySelSlot;
-		restored?: SavedSel;
-	} = {};
+	const historyHook: HistoryHook = {};
 	const resolveAnchors = (a?: Anchor | null, f?: Anchor | null, marks?: Marks): Selection => {
 		const pa = a ? backend.resolveAnchor(a) : null;
 		const pf = f ? backend.resolveAnchor(f) : null;
@@ -120,7 +116,7 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 			saved.remoteSeq !== remoteSeq &&
 			resolveAnchors(saved.a, saved.f, saved.sel.marks)) ||
 		saved.sel;
-	historyHooks.set(backend, historyHook);
+	portsOf(backend).hist = historyHook;
 	if (options.backend && options.initial && !backend.children(null).length)
 		backend.seed(options.initial);
 

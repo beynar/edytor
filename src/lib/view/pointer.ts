@@ -269,6 +269,7 @@ export const attachPointer = (
 					editor.setSelection(rangeSelection(anchor, endPt));
 					justDragged = true;
 				} else if (domSel) editor.setSelection(domSel);
+				else if (editor.readonly && editor.selection?.kind === 'range') editor.setSelection(null);
 			}) as EventListener
 		]
 	]);

@@ -4,7 +4,7 @@ import { caret, comparePoint, rangeSelection } from '../core/selection.js';
 import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
 import { pointToDom } from '../view/domSelection.js';
 import { createOverlay } from '../view/overlay.js';
-import { domEl, escapeRegex, on } from './dom.js';
+import { domEl, escapeRegex, flushFns, on } from './dom.js';
 
 export type FindOptions = {
 	readonly caseSensitive?: boolean;
@@ -339,9 +339,9 @@ export const createFindController = (editor: Editor): FindController => {
 					raf = win.requestAnimationFrame(() => ((raf = 0), render()));
 				else render();
 			};
-			const offSub = subscribe(() => render(true));
-			const offScroll = on(host, 'scroll', schedule, undefined, { passive: true });
-			const offResize = win ? on(win, 'resize', schedule, undefined, { passive: true }) : undefined;
+			const cleanups = [subscribe(() => render(true))];
+			on(host, 'scroll', schedule, cleanups, { passive: true });
+			if (win) on(win, 'resize', schedule, cleanups, { passive: true });
 			render(true);
 
 			const cleanup = () => {
@@ -350,9 +350,7 @@ export const createFindController = (editor: Editor): FindController => {
 				if (raf) win?.cancelAnimationFrame?.(raf);
 				raf = 0;
 				highlightCleanups.delete(cleanup);
-				offSub();
-				offScroll();
-				offResize?.();
+				flushFns(cleanups);
 				layer.replaceChildren();
 				overlay.destroy();
 			};

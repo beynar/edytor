@@ -22,6 +22,7 @@
 	},
 	"include": [
 		"src/app.d.ts",
+		"registry/edytor.d.ts",
 		"src/tests/dom/setup.ts",
 		"src/tests/v9/**/*.ts",
 		"src/lib/core/**/*.ts",

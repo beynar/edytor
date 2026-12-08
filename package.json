@@ -14,7 +14,7 @@
 		"package": "svelte-kit sync && svelte-package && publint",
 		"prepublishOnly": "pnpm package",
 		"test": "vitest",
-		"test:oracles": "vitest --config ./vitest.oracles.config.ts --run",
+		"test:oracles": "svelte-kit sync && vitest --config ./vitest.oracles.config.ts --run",
 		"test:dom": "vitest --config ./vitest.dom.config.ts --run",
 		"test:dom:async": "EDYTOR_SVELTE_ASYNC=1 vitest --config ./vitest.dom.config.ts --run",
 		"test:dom:watch": "vitest --config ./vitest.dom.config.ts",

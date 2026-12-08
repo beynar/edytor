@@ -412,14 +412,14 @@ export const selectAll = (editor: Editor): boolean => {
 export const handleEscape = (editor: Editor, host: HTMLElement): boolean => {
 	const sel = editor.selection;
 	if (sel?.kind === 'blocks') {
-		const ord = editor.doc.order();
-		const idx = editor.doc.indexOf(sel.ids[0]!);
+		const { doc } = editor;
+		const ord = doc.order();
+		const idx = doc.indexOf(sel.ids[0]!);
 		const next = findEditable(editor, ord, idx, 1);
 		const prev = next ? null : findEditable(editor, ord, idx - 1, -1);
-		editor.setSelection(
-			next ? caret(next, 0) : prev ? caret(prev, editor.doc.lengthOf(prev)) : null
-		);
-		if (!next && !prev) host.blur();
+		const to = next ? caret(next, 0) : prev ? caret(prev, doc.lengthOf(prev)) : null;
+		editor.setSelection(to);
+		if (!to) host.blur();
 		return true;
 	}
 	return !(sel?.kind === 'range' && !isCollapsed(sel)) && (host.blur(), true);

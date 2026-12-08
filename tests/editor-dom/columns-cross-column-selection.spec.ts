@@ -37,6 +37,21 @@ const at = async (page: Page, id: string, dx: number): Promise<Point> => {
 	return { x: dx >= 0 ? t.x + dx : t.x + t.width + dx, y: row };
 };
 
+const charAt = (page: Page, id: string, offset: number): Promise<Point> =>
+	page.evaluate(
+		({ id, offset }) => {
+			const el = document.querySelector(`[data-edytor-block="${id}"] [data-edytor-content]`)!;
+			const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+			const node = w.nextNode()!;
+			const r = document.createRange();
+			r.setStart(node, offset);
+			r.setEnd(node, offset);
+			const rect = r.getBoundingClientRect();
+			return { x: rect.left, y: rect.top + rect.height / 2 };
+		},
+		{ id, offset }
+	);
+
 const press = async (page: Page, start: Point) => {
 	await walk(page, { x: start.x - 9, y: start.y - 6 }, start, 3);
 	await page.mouse.down();
@@ -69,7 +84,7 @@ test.describe('mouse text selection within and across columns', () => {
 	test('from A2 into B2’s text: selects a cross-column range from A2 to B2', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await openDoc(page, FULL);
-		const from = await press(page, await at(page, 'A2', 15));
+		const from = await press(page, await charAt(page, 'A2', 2));
 		await walk(page, from, await at(page, 'B2', 30), 4);
 		await release(page);
 		expect(await value(page)).toMatchObject({
@@ -85,7 +100,7 @@ test.describe('mouse text selection within and across columns', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await openDoc(page, FULL);
-		const from = await press(page, await at(page, 'A2', 15));
+		const from = await press(page, await charAt(page, 'A2', 2));
 		const b2 = await walk(page, from, await at(page, 'B2', 30), 4);
 		await walk(page, b2, await at(page, 'A3', 30), 4);
 		await release(page);
@@ -131,7 +146,7 @@ test.describe('mouse text selection within and across columns', () => {
 	test('a Shift+click in another column extends selection from caret to it', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await openDoc(page, FULL);
-		const from = await press(page, await at(page, 'A2', 15));
+		const from = await press(page, await charAt(page, 'A2', 2));
 		await release(page);
 		await walk(page, from, await at(page, 'B2', 20), 6);
 		await page.keyboard.down('Shift');
@@ -152,7 +167,7 @@ test.describe('mouse text selection within and across columns', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await openDoc(page, FULL);
-		const from = await press(page, await at(page, 'A2', 15));
+		const from = await press(page, await charAt(page, 'A2', 2));
 		await walk(page, from, await at(page, 'B2', 30), 4);
 		await release(page);
 		expect(await value(page)).toMatchObject({
@@ -174,7 +189,7 @@ test.describe('mouse text selection within and across columns', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await openDoc(page, FULL);
-		const from = await press(page, await at(page, 'A2', 15));
+		const from = await press(page, await charAt(page, 'A2', 2));
 		await walk(page, from, await at(page, 'B2', 30), 4);
 		await release(page);
 		await page.keyboard.type('Q');

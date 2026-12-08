@@ -241,13 +241,6 @@ export const attachPointer = (
 					);
 				}
 			}) as EventListener
-		],
-		[
-			'contextmenu',
-			() => {
-				const s = readDomSelection(host);
-				if (s) editor.setSelection(s);
-			}
 		]
 	]);
 

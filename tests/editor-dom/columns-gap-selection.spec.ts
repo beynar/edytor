@@ -9,7 +9,6 @@ import {
 	reachGrip,
 	resize,
 	selectionValue,
-	textBox,
 	texts,
 	walk,
 	widths,
@@ -38,9 +37,16 @@ test.describe('text selection into the gap’s left half stays in column 1', () 
 	test('from A2 into the gap’s left half: selection stays in A2', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await openDoc(page, FULL);
-		const a2 = await textBox(page, 'A2');
-		const row = a2.y + a2.height / 2;
-		const start: Point = { x: a2.x + 15, y: row };
+		const start: Point = await page.evaluate(() => {
+			const el = document.querySelector('[data-edytor-block="A2"] [data-edytor-content]')!;
+			const node = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()!;
+			const r = document.createRange();
+			r.setStart(node, 2);
+			r.setEnd(node, 2);
+			const rect = r.getBoundingClientRect();
+			return { x: rect.left, y: rect.top + rect.height / 2 };
+		});
+		const row = start.y;
 		await walk(page, { x: start.x - 9, y: row - 6 }, start, 3);
 		await page.mouse.down();
 		const gap = await gapOf(page);

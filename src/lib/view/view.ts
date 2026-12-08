@@ -148,6 +148,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	let suppressSelectionChange = false;
 	let pastePlainNext = false;
 	let pointerFocusing = false;
+	let ctxMenu = false;
 	let lastProjected: Selection = null;
 	let lastCompEnd = 0;
 	let lastCompCaret: Point | null = null;
@@ -157,6 +158,8 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	let didNativeCopy = false;
 
 	const activeEl = () => activeElOf(host);
+	const isCol = (s: Selection): s is Extract<Selection, { kind: 'range' }> =>
+		s?.kind === 'range' && isCollapsed(s);
 	const hasHostFocus = () => {
 		const a = activeEl();
 		return a === host || (!!a && host.contains(a) && !isNativeControl(a));
@@ -557,7 +560,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			if (dataText === '\t' && type === 'insertText' && runKeymap('tab', e))
 				return e.preventDefault();
 			const isRep = type === 'insertReplacementText';
-			const col = sel?.kind === 'range' && isCollapsed(sel);
+			const col = isCol(sel);
 			if (isRep && e.data !== null && !trExp && col)
 				return adoptDom(sel.anchor.block, { selBefore: sel });
 			if (dataText) {
@@ -608,7 +611,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 
 	const runMacEmacs = (chord: string): boolean => {
 		const s = editor.selection;
-		const col = s?.kind === 'range' && isCollapsed(s);
+		const col = isCol(s);
 		const k = chord[5];
 		if ((k === 'a' || k === 'e') && s?.kind === 'range') {
 			const r = orderedRange(d, s)!;
@@ -662,7 +665,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		lastCompCaret = null;
 		if (ignorePostCompEnter) {
 			ignorePostCompEnter = false;
-			const ua = globalThis.navigator?.userAgent ?? '';
+			const ua = navigator.userAgent;
 			if (
 				(k === 'Enter' ||
 					(k === 'Backspace' &&
@@ -674,6 +677,8 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				return e.preventDefault();
 		}
 		adoptDomSel();
+		const wasCtx = ctxMenu;
+		ctxMenu = false;
 		const chord = eventChord(e);
 		if (!chord) return;
 		if (chord === 'mod+shift+v') pastePlainNext = true;
@@ -682,6 +687,14 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 
 		const mac = isMacPlatform();
 		const noMod = !e.metaKey && !e.ctrlKey && !e.altKey;
+		const edge =
+			noMod && /^(?:Home|End|PageUp|PageDown)$/.test(k)
+				? k
+				: /^mod\+(?:shift\+)?arrow(up|down)$/.test(chord)
+					? k[5] === 'U'
+						? 'PageUp'
+						: 'PageDown'
+					: '';
 		const nav =
 			(k === 'ArrowLeft' || k === 'ArrowRight') && !e.metaKey && (!e.ctrlKey || !mac)
 				? stepHorizontal(
@@ -693,13 +706,13 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 					)
 				: (k === 'ArrowUp' || k === 'ArrowDown') && noMod
 					? stepVertical(editor, k === 'ArrowUp' ? -1 : 1, e.shiftKey, host)
-					: /^(?:Home|End|PageUp|PageDown)$/.test(k) && noMod
-						? stepEdge(editor, k as 'Home' | 'End' | 'PageUp' | 'PageDown', e.shiftKey)
+					: edge
+						? stepEdge(editor, edge as 'Home' | 'End' | 'PageUp' | 'PageDown', e.shiftKey)
 						: mac && e.ctrlKey && !e.metaKey && !e.altKey && runMacEmacs(chord);
 		if (nav) return done(e);
 		if (
 			(chord === 'mod+a' && selectAll(editor)) ||
-			(chord === 'escape' && handleEscape(editor, host))
+			(chord === 'escape' && !wasCtx && handleEscape(editor, host))
 		)
 			return e.preventDefault();
 		const isBlk = editor.selection?.kind === 'blocks';
@@ -975,9 +988,11 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				if (ok) scroll();
 			}) as EventListener
 		],
+		['contextmenu', () => ((ctxMenu = true), adoptDomSel())],
 		[
 			'pointerdown',
 			((e: PointerEvent) => {
+				ctxMenu = false;
 				pointerFocusing = true;
 				lastCompCaret = null;
 				const el = comp ? elOf(e.target) : null;
@@ -1000,11 +1015,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				const domSel = hostDomSel();
 				const domPt = readDomSelection(host);
 				const atZero =
-					!domPt ||
-					(domPt.kind === 'range' &&
-						isCollapsed(domPt) &&
-						domPt.anchor.block === d.order()[0] &&
-						!domPt.anchor.offset);
+					!domPt || (isCol(domPt) && domPt.anchor.block === d.order()[0] && !domPt.anchor.offset);
 				if (
 					(!fromPointer && atZero) ||
 					sel.kind === 'blocks' ||
@@ -1039,22 +1050,16 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 						((lastProjected = null), editor.setSelection(null));
 					return;
 				}
+				const col = isCol(next);
 				if (
+					col &&
 					lastCompCaret &&
 					Date.now() - lastCompEnd < 60 &&
-					next.kind === 'range' &&
-					isCollapsed(next) &&
 					next.anchor.block === lastCompCaret.block &&
 					!samePoint(next.anchor, lastCompCaret)
 				)
 					return syncDomSelection();
-				if (
-					editor.selection?.kind === 'blocks' &&
-					next.kind === 'range' &&
-					activeEl() === host &&
-					isCollapsed(next)
-				)
-					return;
+				if (col && editor.selection?.kind === 'blocks' && activeEl() === host) return;
 				lastProjected = next;
 				syncSel(next, true);
 			}

@@ -22,6 +22,7 @@
 	},
 	"include": [
 		"src/app.d.ts",
+		"registry/edytor.d.ts",
 		// Unit tests that run without node types (node-tooling tests import node:*).
 		"src/tests/adversarial-trim-regressions.test.ts",
 		"src/tests/blockRangeDeletionRestore.test.ts",

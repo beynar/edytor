@@ -1,5 +1,5 @@
 import { isEditableDef } from '../core/editor.js';
-import { hasKeys, portsOf, sameMarks, sliceRuns } from '../core/local.js';
+import { hasKeys, portSetter, portsOf, sameMarks, sliceRuns } from '../core/local.js';
 import {
 	blocksInRange,
 	blocksSelection,
@@ -86,9 +86,7 @@ export const unhangEditorRange = (
 	unhangRange(doc, r, (id) => !isContainer(editor, doc, id) && !isHiddenInToggle(doc, id));
 
 type ColNormFn = (tx: Tx, layoutId: BlockId | null) => readonly BlockId[] | null;
-export const registerColumnsNormalizer = (editor: Editor, fn: ColNormFn): void => {
-	portsOf(editor).colNorm = fn;
-};
+export const registerColumnsNormalizer = portSetter<ColNormFn>('colNorm');
 
 export type ShellDeletePort = {
 	edgeShell(
@@ -114,9 +112,7 @@ export type ShellDeletePort = {
 		adjId: BlockId
 	): { curTable: BlockId | null; cross: boolean };
 };
-export const registerShellDelete = (editor: Editor, port: ShellDeletePort): void => {
-	portsOf(editor).shellDel = port;
-};
+export const registerShellDelete = portSetter<ShellDeletePort>('shellDel');
 
 /** Delete an arbitrary single- or multi-block range inside a transaction, returning the landing point. */
 export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Editor): Point => {
@@ -454,9 +450,7 @@ export type TextRulesPort = {
 	backIsland?: (editor: Editor, tx: Tx, p: Point, blk: BlockRecord) => boolean;
 	canMergeForward?: (tx: Tx, p: Point, blk: BlockRecord) => boolean;
 };
-export const registerTextRules = (editor: Editor, rules: TextRulesPort): void => {
-	portsOf(editor).textRules = rules;
-};
+export const registerTextRules = portSetter<TextRulesPort>('textRules');
 const getTextRules = (editor: Editor) => portsOf(editor).textRules as TextRulesPort | undefined;
 export const resetDataOf = (editor: Editor, type: string) =>
 	getTextRules(editor)?.resetData?.[type];

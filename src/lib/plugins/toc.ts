@@ -55,14 +55,14 @@ export const createTocController = (editor: Editor): TocController => {
 
 	const offChange = editor.onChange((change) => {
 		let touched = false;
-		for (const id of change.removed) if (headingMap.delete(id)) touched = true;
+		for (const id of change.removed) touched ||= headingMap.delete(id);
 		for (const id of change.dirty) {
 			const next = entryOf(editor.doc, id);
 			const prev = headingMap.get(id);
 			if (next) {
 				if (!prev || prev.level !== next.level || prev.text !== next.text)
 					(headingMap.set(id, next), (touched = true));
-			} else if (headingMap.delete(id)) touched = true;
+			} else touched ||= headingMap.delete(id);
 		}
 		if (!touched && !(change.orderChanged.size && headingMap.size > 1)) return;
 		const next = ordered();

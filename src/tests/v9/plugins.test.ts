@@ -501,6 +501,36 @@ describe.each(backends)('v9 plugin ecosystem (%s backend)', (_name, makeBackend)
 			dispatchKey(host, 'Enter');
 			expect(editor.doc.textOf('c1')).toBe('  if ok:\n    pass\n    ');
 
+			// Double-space period substitution (macOS/iOS) turns into two spaces instead of '. '
+			const pre = host.querySelector('pre');
+			expect(pre?.getAttribute('spellcheck')).toBe('false');
+			expect(pre?.getAttribute('autocorrect')).toBe('off');
+			editor.transact((tx) => {
+				tx.splice('c1', 0, tx.doc.lengthOf('c1'), 'foo ');
+				tx.select(rangeSelection({ block: 'c1', offset: 3 }, { block: 'c1', offset: 4 }));
+			});
+			insertText(editor, '. ');
+			expect(editor.doc.textOf('c1')).toBe('foo  ');
+			expect(editor.selection).toEqual(caret('c1', 5));
+
+			// Single-op replacement, split delete+insert, and dom-adopt '.' before ' ' all stay spaces
+			editor.transact((tx) => {
+				tx.splice('c1', 4, 1, '.\u00a0');
+				tx.select(caret('c1', 6));
+			});
+			expect(editor.doc.textOf('c1')).toBe('foo   ');
+			editor.transact((tx) => {
+				tx.splice('c1', 5, 1);
+				tx.select(caret('c1', 5));
+			});
+			insertText(editor, '. ');
+			expect(editor.doc.textOf('c1')).toBe('foo    ');
+			editor.transact((tx) => {
+				tx.splice('c1', 6, 0, '.');
+				tx.select(caret('c1', 7));
+			}, 'dom-adopt');
+			expect(editor.doc.textOf('c1')).toBe('foo     ');
+
 			// Double-Enter at unindented end still exits into a paragraph
 			editor.transact((tx) => {
 				tx.splice('c1', 0, tx.doc.lengthOf('c1'), 'x = 1');

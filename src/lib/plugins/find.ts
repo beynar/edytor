@@ -4,7 +4,7 @@ import { caret, comparePoint, rangeSelection } from '../core/selection.js';
 import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
 import { pointToDom } from '../view/domSelection.js';
 import { createOverlay } from '../view/overlay.js';
-import { domEl, escapeRegex, flushFns, on } from './dom.js';
+import { domEl, escapeRegex, flushFns, on, rect } from './dom.js';
 
 export type FindOptions = {
 	readonly caseSensitive?: boolean;
@@ -302,8 +302,8 @@ export const createFindController = (editor: Editor): FindController => {
 						/* detached */
 					}
 					if (!rects.length) {
-						const fb = contentOf(m.block)?.getBoundingClientRect?.();
-						if (fb) rects = [overlay.rectRelative(fb)];
+						const fb = contentOf(m.block);
+						if (fb) rects = [overlay.rectRelative(rect(fb))];
 					}
 					const active = i === activeIndex;
 					for (const r of rects) {
@@ -311,7 +311,7 @@ export const createFindController = (editor: Editor): FindController => {
 							'data-edytor-find-match': '',
 							'data-edytor-find-block': m.block,
 							'data-edytor-find-index': String(i),
-							...(active ? { 'data-edytor-find-active': 'true' } : {}),
+							'data-edytor-find-active': active ? 'true' : null,
 							style: `position:absolute;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border-radius:2px;pointer-events:none;background:${active ? 'rgba(249,115,22,0.45)' : 'rgba(250,204,21,0.35)'}`
 						});
 						if (active && !activeBox) activeBox = box;
@@ -333,8 +333,10 @@ export const createFindController = (editor: Editor): FindController => {
 				else render();
 			};
 			const cleanups = [subscribe(() => render(true))];
-			on(host, 'scroll', schedule, cleanups, { passive: true });
-			if (win) on(win, 'resize', schedule, cleanups, { passive: true });
+			const onEvt = (t: EventTarget, ev: string) =>
+				on(t, ev, schedule, cleanups, { passive: true });
+			onEvt(host, 'scroll');
+			if (win) onEvt(win, 'resize');
 			render(true);
 
 			const cleanup = () => {

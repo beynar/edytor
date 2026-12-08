@@ -5,18 +5,22 @@ import type { BlockSpec, ContentRun, Marks, Op, Plugin, Tx } from '../core/types
 
 export const MARKDOWN_SHORTCUT_ORIGIN = 'markdown-shortcut';
 
-const SPACE_RULES: readonly [
+type BlockRule = readonly [
 	RegExp,
 	string,
 	((m: RegExpMatchArray) => Record<string, unknown>)?,
 	number?
-][] = [
-	[/^(#{1,3}) $/, 'heading', (m) => ({ level: m[1]!.length })],
+];
+const headingData = (m: RegExpMatchArray) => ({ level: m[1]!.length });
+const todoData = (m: RegExpMatchArray) => ({ checked: /x/i.test(m[1] ?? '') });
+
+const SPACE_RULES: readonly BlockRule[] = [
+	[/^(#{1,3}) $/, 'heading', headingData],
 	[/^>> $/, 'toggle', () => ({ open: true })],
 	[/^> $/, 'quote'],
 	[/^[-*] $/, 'bullet'],
 	[/^\d+\. $/, 'ordered'],
-	[/^\[([ xX]?)\] $/, 'todo', (m) => ({ checked: m[1]?.toLowerCase() === 'x' })],
+	[/^\[([ xX]?)\] $/, 'todo', todoData],
 	[/^```([\w-]*) $/, 'code', (m) => ({ language: m[1] ?? '' }), 1],
 	[/^--- $/, 'divider', undefined, 3]
 ];
@@ -151,7 +155,8 @@ const tryInline = (
 		delete m[mark];
 		return m;
 	};
-	const upToCaret = beforeText.slice(0, offset) + ins;
+	const before = beforeText.slice(0, offset);
+	const upToCaret = before + ins;
 
 	if (hasEquationAtom && ins.endsWith('$')) {
 		const m = upToCaret.match(/\$\$([^$\n]+)\$\$$/);
@@ -170,7 +175,7 @@ const tryInline = (
 	}
 
 	if (ins === ' ') {
-		const m = beforeText.slice(0, offset).match(/(?:^|\s)(https?:\/\/[^\s<>()]+)$/);
+		const m = before.match(/(?:^|\s)(https?:\/\/[^\s<>()]+)$/);
 		const rawUrl = m?.[1];
 		const url = rawUrl?.replace(/[.,;:!?]+$/, '');
 		if (rawUrl && url && url.length > 11) {
@@ -226,18 +231,12 @@ const INLINE_MD = new RegExp(
 	`(${INLINE_SPECS.map((s) => s[4]).join('|')}|\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\))`,
 	'gu'
 );
-const MD_LINES: readonly [
-	RegExp,
-	(m: RegExpMatchArray) => [string, string, Record<string, unknown>?]
-][] = [
-	[/^(#{1,3})\s+(.*)$/, (m) => ['heading', m[2]!, { level: m[1]!.length }]],
-	[
-		/^[-*]?\s*\[([ xX])\]\s+(.*)$/,
-		(m) => ['todo', m[2]!, { checked: m[1]!.toLowerCase() === 'x' }]
-	],
-	[/^[-*]\s+(.*)$/, (m) => ['bullet', m[1]!]],
-	[/^\d+\.\s+(.*)$/, (m) => ['ordered', m[1]!]],
-	[/^>\s+(.*)$/, (m) => ['quote', m[1]!]]
+const MD_LINES: readonly BlockRule[] = [
+	[/^(#{1,3})\s+(.*)$/, 'heading', headingData],
+	[/^[-*]?\s*\[([ xX])\]\s+(.*)$/, 'todo', todoData],
+	[/^[-*]\s+(.*)$/, 'bullet'],
+	[/^\d+\.\s+(.*)$/, 'ordered'],
+	[/^>\s+(.*)$/, 'quote']
 ];
 
 const parseMarkdown = (plain: string, defaultType: string): BlockSpec[] | null => {
@@ -265,10 +264,10 @@ const parseMarkdown = (plain: string, defaultType: string): BlockSpec[] | null =
 			line,
 			undefined
 		];
-		for (const [re, fn] of MD_LINES) {
+		for (const [re, t, dataFn] of MD_LINES) {
 			const m = line.match(re);
 			if (m) {
-				[type, body, data] = fn(m);
+				[type, body, data] = [t, m.at(-1)!, dataFn?.(m)];
 				hit = true;
 				break;
 			}

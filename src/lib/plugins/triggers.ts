@@ -74,7 +74,7 @@ const registerTrigger = <T>(
 	trigger: string,
 	controller: TriggerController<T>
 ): (() => void) => {
-	const map = triggersOf(editor) ?? ((portsOf(editor.keymap).triggers = new Map()) as TriggerMap);
+	const map = (portsOf(editor.keymap).triggers ??= new Map()) as TriggerMap;
 	map.set(trigger, controller as TriggerController<unknown>);
 	return () => {
 		const m = triggersOf(editor);
@@ -348,7 +348,11 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 					domEl(
 						doc,
 						isLink ? 'a' : 'span',
-						{ class: 'title', ...(isLink ? { href: href!, rel: 'noopener noreferrer' } : {}) },
+						{
+							class: 'title',
+							href: isLink ? href! : null,
+							rel: isLink ? 'noopener noreferrer' : null
+						},
 						title
 					)
 				);

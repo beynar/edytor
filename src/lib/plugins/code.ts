@@ -186,7 +186,12 @@ export const codePlugin = (): Plugin => (editor) => {
 		tag: 'pre',
 		class: 'th-code',
 		role: { island: true },
-		attrs: (b) => ({ 'data-language': String(b.data.language ?? '') }),
+		attrs: (b) => ({
+			'data-language': str(b.data.language),
+			spellcheck: 'false',
+			autocorrect: 'off',
+			autocapitalize: 'off'
+		}),
 		decorateRuns: (b) => tokenize(runsText(b.runs), resolveLanguage(b.data.language)),
 		mount: (host, { block, editor: ed, contentSlot, childrenSlot }) => {
 			const doc = host.ownerDocument;
@@ -238,6 +243,7 @@ export const codePlugin = (): Plugin => (editor) => {
 		}
 	};
 
+	let delSpace: [BlockId, number, number] | null = null;
 	const existing = editor.blocks.get('code');
 	if (existing && !existing.attrs && !existing.mount) {
 		editor.blocks.set('code', blockDef);
@@ -330,30 +336,47 @@ export const codePlugin = (): Plugin => (editor) => {
 			};
 		})(),
 		onBeforeCommit: (tx) => {
-			const [op] = tx.ops;
+			const [op, op2] = tx.ops;
+			if (op?.op !== 'splice' || tx.doc.block(op.block)?.type !== 'code') return;
+			const { block, offset, del, ins } = op;
+			const text = tx.doc.textOf(block);
+			const isPeriod = (s: unknown) => s === '. ' || s === '.\u00a0';
+			const set = (at: number, nextIns?: string) => {
+				if (nextIns === undefined) tx.ops.length = 0;
+				else tx.ops.splice(0, tx.ops.length, { ...op, ins: nextIns });
+				tx.selection = caret(block, at);
+			};
+			const len = tx.ops.length;
+			const now = Date.now();
+			if (len === 1 && del === 1 && ins === undefined && text[offset] === ' ')
+				return void (delSpace = [block, offset, now]);
+			const ds = delSpace;
+			delSpace = null;
+			// Prevent macOS/iOS double-space period substitution inside code blocks
+			const period =
+				len === 1
+					? isPeriod(ins)
+					: len === 2 &&
+						ins === undefined &&
+						op2?.op === 'splice' &&
+						op2.block === block &&
+						op2.offset === offset &&
+						!op2.del &&
+						isPeriod(op2.ins);
 			if (
-				tx.origin === 'dom-adopt' ||
-				tx.ops.length !== 1 ||
-				op?.op !== 'splice' ||
-				op.del ||
-				typeof op.ins !== 'string' ||
-				op.ins.length !== 1 ||
-				tx.doc.block(op.block)?.type !== 'code'
+				period &&
+				((del === 1 && text[offset] === ' ') ||
+					(!del && ds?.[0] === block && ds[1] === offset && now - ds[2] < 50))
 			)
-				return;
-			const ch = op.ins;
-			const text = tx.doc.textOf(op.block);
-			const next = text[op.offset] ?? '';
-			if (CLOSERS.includes(ch) && next === ch) {
-				tx.ops.length = 0;
-				tx.selection = caret(op.block, op.offset + 1);
-				return;
-			}
-			const close = PAIRS[ch];
-			if (close && !/\w/.test((close === ch ? (text[op.offset - 1] ?? '') : '') + next)) {
-				tx.ops[0] = { ...op, ins: ch + close };
-				tx.selection = caret(op.block, op.offset + 1);
-			}
+				return set(offset + 2, '  ');
+			if (len !== 1 || del || typeof ins !== 'string' || ins.length !== 1) return;
+			const next = text[offset] ?? '';
+			if (tx.origin === 'dom-adopt')
+				return void (ins === '.' && next === ' ' && set(offset + 2, ' '));
+			if (CLOSERS.includes(ins) && next === ins) return set(offset + 1);
+			const close = PAIRS[ins];
+			if (close && !/\w/.test((close === ins ? (text[offset - 1] ?? '') : '') + next))
+				set(offset + 1, ins + close);
 		},
 		onDestroy: () => {
 			grammarListeners.delete(onGrammarLoaded);

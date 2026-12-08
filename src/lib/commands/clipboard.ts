@@ -3,6 +3,7 @@ import {
 	blockToSpec,
 	hasKeys,
 	nextId,
+	portSetter,
 	portsOf,
 	pruneMoveIds,
 	sliceRuns,
@@ -40,12 +41,8 @@ import {
 export const EDYTOR_FRAGMENT_MIME = 'application/x-edytor-fragment';
 const SAFE_HREF = /^(?:https?:|mailto:|\/(?!\/)|#)/i;
 
-export const registerFilePasteHandler = (
-	editor: Editor,
-	fn: (editor: Editor, files: readonly File[]) => boolean
-): void => {
-	portsOf(editor).filePaste = fn;
-};
+export const registerFilePasteHandler =
+	portSetter<(editor: Editor, files: readonly File[]) => boolean>('filePaste');
 
 export type TableClipboardPort = {
 	paste(
@@ -61,23 +58,13 @@ export type TableClipboardPort = {
 		sliceId: (id: BlockId) => { plain: string; html: string }
 	): { plain: string; html: string } | null;
 };
-export const registerTableClipboard = (editor: Editor, port: TableClipboardPort): void => {
-	portsOf(editor).tblClip = port;
-};
-
-export const registerPlainPasteParser = (
-	editor: Editor,
-	fn: (plain: string, defaultType: string) => BlockSpec[] | null
-): void => {
-	portsOf(editor).plainParse = fn;
-};
+export const registerTableClipboard = portSetter<TableClipboardPort>('tblClip');
+export const registerPlainPasteParser =
+	portSetter<(plain: string, defaultType: string) => BlockSpec[] | null>('plainParse');
 
 type UrlPasteListener = (detail: { blockId: BlockId; url: string }) => void;
 export const onUrlPaste = (editor: Editor, fn: UrlPasteListener): (() => void) => {
-	const p = portsOf(editor);
-	const set =
-		(p.urlPaste as Set<UrlPasteListener> | undefined) ??
-		((p.urlPaste = new Set<UrlPasteListener>()) as Set<UrlPasteListener>);
+	const set = (portsOf(editor).urlPaste ??= new Set()) as Set<UrlPasteListener>;
 	set.add(fn);
 	return () => set.delete(fn);
 };
@@ -87,9 +74,7 @@ export type HtmlCodecPort = {
 	wrap(b: BlockRecord, inner: string): string;
 	slice(b: BlockRecord, from: number, to: number): { plain: string; html: string };
 };
-export const registerHtmlCodec = (editor: Editor, codec: HtmlCodecPort): void => {
-	portsOf(editor).html = codec;
-};
+export const registerHtmlCodec = portSetter<HtmlCodecPort>('html');
 
 const ESC: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 export const escHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ESC[c]!);

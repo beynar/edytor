@@ -79,8 +79,7 @@ type SuggestionBridge = {
 };
 
 const getBridge = (editor: Editor): SuggestionBridge =>
-	(portsOf(editor.keymap).sugBridge as SuggestionBridge | undefined) ??
-	((portsOf(editor.keymap).sugBridge = { suggesting: false }) as SuggestionBridge);
+	(portsOf(editor.keymap).sugBridge ??= { suggesting: false }) as SuggestionBridge;
 
 const stripSuggestionMarks = (marks?: Marks): Marks => {
 	const out: Marks = { ...(marks ?? {}) };

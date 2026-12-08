@@ -72,12 +72,11 @@ export const insertUploadedFiles = (
 	}[] = [];
 	for (const file of files) {
 		const kind = classifyFile(file, map);
-		const upload = kind && map[kind];
-		if (kind && upload)
+		if (kind)
 			accepted.push({
 				file,
 				kind,
-				upload,
+				upload: map[kind]!,
 				id: nextId('b'),
 				previewUrl: kind !== 'file' ? mkUrl?.(file) : undefined
 			});
@@ -175,7 +174,7 @@ const parseUrl = (href: string): URL | undefined => {
 export const safeWebUrl = (value: unknown): string | null => {
 	const href = cleanHref(value);
 	const url = href ? parseUrl(href) : undefined;
-	return url && (url.protocol === 'http:' || url.protocol === 'https:') && url.host ? href : null;
+	return url?.host && /^https?:$/.test(url.protocol) ? href : null;
 };
 
 /** Allow `http(s):` or `blob:` (wrapping a safe web URL); never `data:` or `javascript:`. */
@@ -188,11 +187,9 @@ export const safeMediaSrc = (value: unknown): string | null => {
 /** Allow `http(s):`, `blob:`, safe same-origin `/...` paths, or safe raster `data:image/*` (excluding `svg`) URLs. */
 export const safeImageSrc = (value: unknown): string | null => {
 	const media = safeMediaSrc(value);
-	if (media) return media;
-	if (typeof value !== 'string') return null;
-	const trimmed = value.trim();
-	if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
-	return /^data:image\/(?!svg)[a-z0-9.+-]+[;,]/i.test(trimmed) ? trimmed : null;
+	if (media || typeof value !== 'string') return media;
+	const t = value.trim();
+	return /^\/(?!\/)|^data:image\/(?!svg)[a-z0-9.+-]+[;,]/i.test(t) ? t : null;
 };
 
 const re = (p: RegExp, s?: string | null) => !!s && p.test(s);
@@ -298,7 +295,7 @@ export const embedSourceOf = (
 		}
 		if (!src) continue;
 		const player = parseUrl(src);
-		if (player && player.protocol === 'https:' && safeWebUrl(src) === src && !sameOrigin(player)) {
+		if (player?.protocol === 'https:' && safeWebUrl(src) === src && !sameOrigin(player)) {
 			return { src, provider };
 		}
 		return null;

@@ -8,7 +8,7 @@ import {
 	stepGrapheme,
 	stepWord
 } from '../commands/text.js';
-import { portsOf } from '../core/local.js';
+import { portSetter, portsOf } from '../core/local.js';
 import {
 	blocksSelection,
 	caret,
@@ -304,9 +304,7 @@ type VerticalExitFn = (
 	adjIdx: number,
 	anchor: Point
 ) => boolean | null;
-export const registerVerticalExit = (editor: Editor, fn: VerticalExitFn): void => {
-	portsOf(editor).vExit = fn;
-};
+export const registerVerticalExit = portSetter<VerticalExitFn>('vExit');
 
 /** Vertical boundary navigation: crosses block boundaries cleanly at block start/end, exits columns/last-stops, or steps across void blocks. */
 export const stepVertical = (

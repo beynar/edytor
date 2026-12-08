@@ -94,7 +94,7 @@ const delBack: InputOp = (ed) => deleteBackward(ed);
 const insData: InputOp = (ed, e) => !!e.data && insertText(ed, e.data);
 const INPUT_OPS: Record<string, InputOp> = {
 	insertParagraph: (ed) => splitBlock(ed),
-	insertLineBreak: (ed) => lineBreak(ed),
+	insertLineBreak: lineBreak,
 	deleteContent: delBack,
 	deleteByCut: delBack,
 	deleteEntireSoftLine: (ed) => deleteBackward(ed, 'block'),
@@ -238,10 +238,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			editor.setSelection(live, false);
 		}
 	};
-	const p = portsOf(editor);
-	const txHooks =
-		(p.beforeTx as Set<() => void> | undefined) ??
-		((p.beforeTx = new Set<() => void>()) as Set<() => void>);
+	const txHooks = (portsOf(editor).beforeTx ??= new Set()) as Set<() => void>;
 	txHooks.add(adoptPendingRace);
 
 	const materializeIfEmpty = () => {
@@ -844,11 +841,11 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	};
 
 	const writeSelectionTransfer = (dt: DataTransfer | null): boolean => {
-		const data = dt ? serializeSelection(editor) : null;
+		const data = dt && serializeSelection(editor);
 		if (!data) return false;
-		dt!.setData('text/plain', data.plain);
-		dt!.setData('text/html', data.html);
-		if (data.fragment) dt!.setData(EDYTOR_FRAGMENT_MIME, data.fragment);
+		dt.setData('text/plain', data.plain);
+		dt.setData('text/html', data.html);
+		if (data.fragment) dt.setData(EDYTOR_FRAGMENT_MIME, data.fragment);
 		return true;
 	};
 
@@ -1036,7 +1033,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				if (
 					lastCompCaret &&
 					Date.now() - lastCompEnd < 60 &&
-					next?.kind === 'range' &&
+					next.kind === 'range' &&
 					isCollapsed(next) &&
 					next.anchor.block === lastCompCaret.block &&
 					!samePoint(next.anchor, lastCompCaret)
@@ -1044,12 +1041,12 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 					return syncDomSelection();
 				if (
 					editor.selection?.kind === 'blocks' &&
-					next?.kind === 'range' &&
+					next.kind === 'range' &&
 					activeEl() === host &&
 					isCollapsed(next)
 				)
 					return;
-				if (next) lastProjected = next;
+				lastProjected = next;
 				syncSel(next, true);
 			}
 		],

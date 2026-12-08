@@ -79,6 +79,7 @@ export const attachPointer = (
 	let justDragged = false;
 	let dragAnchor: Point | null = null;
 
+	const inHost = (el: Element | null | undefined) => !!el && host.contains(el);
 	const isVoid = (id: BlockId): boolean => !!roleOfBlock(editor, id)?.void;
 	const hitVoid = (id: BlockId | null, target: EventTarget | null) =>
 		!!id && isVoid(id) && !isInEditableCaption(host, target);
@@ -102,8 +103,8 @@ export const attachPointer = (
 		const targetEl = elOf(e.target);
 
 		const emptyBody = targetEl?.closest('[data-edytor-empty-body]');
-		if (emptyBody && host.contains(emptyBody) && !editor.readonly) {
-			const parentId = emptyBody.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR);
+		if (inHost(emptyBody) && !editor.readonly) {
+			const parentId = emptyBody!.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR);
 			if (parentId) {
 				const existing = doc.children(parentId);
 				if (existing.length) return finish(caret(existing[0]!, 0));
@@ -113,7 +114,7 @@ export const attachPointer = (
 
 		if (e.type === 'click' && (e.metaKey || (!isMacPlatform() && e.ctrlKey))) {
 			const link = targetEl?.closest<HTMLAnchorElement>('a[href]');
-			if (link?.href && host.contains(link)) {
+			if (link?.href && inHost(link)) {
 				e.preventDefault();
 				host.ownerDocument.defaultView?.open?.(link.href, '_blank', 'noopener,noreferrer');
 				return true;
@@ -124,7 +125,7 @@ export const attachPointer = (
 		if (hitVoid(id, e.target)) return finish(blocksSelection([id!]));
 		if (id && e.detail < 2) {
 			const atomEl = targetEl?.closest(`[${ATOM_ATTR}]`);
-			const pt = atomEl && host.contains(atomEl) ? domToPoint(host, atomEl, 0) : null;
+			const pt = inHost(atomEl) ? domToPoint(host, atomEl!, 0) : null;
 			if (pt) {
 				if (!allowShift && e.shiftKey) return true;
 				return finish(

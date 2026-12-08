@@ -168,17 +168,15 @@ export const equationPlugin =
 				return el.replaceChildren(ph);
 			}
 			const hit = resolveKatex(doc);
-			if (hit && 'renderToString' in hit && applyKatex(el, tex, displayMode, hit)) return;
+			const apply = (r: KatexRenderer) => applyKatex(el, tex, displayMode, r);
+			if (hit && 'renderToString' in hit && apply(hit)) return;
 			el.replaceChildren(
 				domEl(doc, 'code', { class: 'v9-tex', 'data-edytor-equation-source': '' }, tex)
 			);
 			if (hit && 'then' in hit)
 				void hit.then(
 					(loaded) =>
-						loaded &&
-						el.isConnected &&
-						el.getAttribute('data-tex') === tex &&
-						applyKatex(el, tex, displayMode, loaded)
+						loaded && el.isConnected && el.getAttribute('data-tex') === tex && apply(loaded)
 				);
 		};
 		const mountEq = <T extends { data?: Record<string, unknown> }>(

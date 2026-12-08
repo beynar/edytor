@@ -37,17 +37,16 @@ export const getSelectionFor = (host: HTMLElement): globalThis.Selection | null 
 export const elOf = (t: EventTarget | null): HTMLElement | null =>
 	t instanceof Node ? (t.nodeType === 1 ? (t as HTMLElement) : t.parentElement) : null;
 
-export const blockIdOf = (host: HTMLElement, target: EventTarget | null): BlockId | null => {
+const hostClosest = (host: HTMLElement, target: EventTarget | null, sel: string) => {
 	const el = elOf(target);
-	const b = el && host.contains(el) ? el.closest(B_SEL) : null;
-	return b && host.contains(b) ? ga(b, BLOCK_ATTR) : null;
+	const hit = el && host.contains(el) ? el.closest(sel) : null;
+	return hit && host.contains(hit) ? hit : null;
 };
+export const blockIdOf = (host: HTMLElement, target: EventTarget | null): BlockId | null =>
+	ga(hostClosest(host, target, B_SEL), BLOCK_ATTR);
 
-export const isInEditableCaption = (host: HTMLElement, target: EventTarget | null): boolean => {
-	const el = elOf(target);
-	const c = el && host.contains(el) ? el.closest(C_SEL) : null;
-	return !!c && host.contains(c) && ga(c, 'contenteditable') === 'true';
-};
+export const isInEditableCaption = (host: HTMLElement, target: EventTarget | null): boolean =>
+	ga(hostClosest(host, target, C_SEL), 'contenteditable') === 'true';
 
 export const blockElOf = (host: HTMLElement, id: BlockId): HTMLElement | null =>
 	host.querySelector(`[${BLOCK_ATTR}="${id.replace(/"/g, '\\"')}"]`);

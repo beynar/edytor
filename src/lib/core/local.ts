@@ -26,6 +26,11 @@ export type HistoryHook = { before?: SavedSel; last?: HistorySelSlot; restored?:
 const portMaps = new WeakMap<object, Record<string, unknown>>();
 export const portsOf = (editor: object): Record<string, unknown> =>
 	portMaps.get(editor) ?? portMaps.set(editor, {}).get(editor)!;
+export const portSetter =
+	<T>(key: string) =>
+	(editor: object, val: T): void => {
+		portsOf(editor)[key] = val;
+	};
 
 // 0 = other, 1 = format, [2|3|4, block, offset] = ins | del | atom
 export type UndoStepTrack = 0 | 1 | readonly [2 | 3 | 4, BlockId, number];

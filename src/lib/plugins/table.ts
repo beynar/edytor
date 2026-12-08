@@ -171,19 +171,17 @@ export const deleteTableRow = (editor: Editor, rowId: BlockId): boolean =>
 		const row = d.block(rowId);
 		if (row?.type !== 'tableRow') return false;
 		const tableId = row.parent;
-		if (tableId && d.block(tableId)?.type === 'table') {
-			const rows = d.children(tableId);
-			if (rows.length <= 1) return (tx.remove([tableId], false), true);
-			const rowIdx = rows.indexOf(rowId);
-			const fbRow = rows[rowIdx + 1] ?? rows[rowIdx - 1];
-			tx.remove([rowId], false);
-			const sel = editor.selection;
-			const fbCell =
-				sel?.kind === 'range' && d.parentOf(sel.anchor.block) === rowId && fbRow
-					? d.children(fbRow)[0]
-					: undefined;
-			if (fbCell) tx.select(caret(fbCell, 0));
-		} else tx.remove([rowId], false);
+		const rows = tableId && d.block(tableId)?.type === 'table' ? d.children(tableId) : null;
+		if (rows && rows.length <= 1) return (tx.remove([tableId!], false), true);
+		const i = rows ? rows.indexOf(rowId) : -1;
+		const fbRow = rows?.[i + 1] ?? rows?.[i - 1];
+		tx.remove([rowId], false);
+		const sel = editor.selection;
+		const fbCell =
+			sel?.kind === 'range' && d.parentOf(sel.anchor.block) === rowId && fbRow
+				? d.children(fbRow)[0]
+				: undefined;
+		if (fbCell) tx.select(caret(fbCell, 0));
 		return true;
 	});
 
@@ -441,15 +439,15 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 				on
 			] as const;
 		};
-		const addRow = (at: number) => () => !!addTableRow(ed, tableId, at);
-		const addCol = (at: number) => () => addTableColumn(ed, tableId, at).length > 0;
+		const add = (row: boolean, at: number) => () =>
+			row ? !!addTableRow(ed, tableId, at) : addTableColumn(ed, tableId, at).length > 0;
 		const specs: (readonly [keyof typeof t, string, () => boolean, boolean?])[] = [
 			...(rowId
 				? ([
-						['insertRowAbove', 'action.up', addRow(rowIdx)],
-						['insertRowBelow', 'action.down', addRow(rowIdx + 1)],
-						['insertColumnLeft', 'table.left', addCol(colIdx)],
-						['insertColumnRight', 'table.right', addCol(colIdx + 1)],
+						['insertRowAbove', 'action.up', add(true, rowIdx)],
+						['insertRowBelow', 'action.down', add(true, rowIdx + 1)],
+						['insertColumnLeft', 'table.left', add(false, colIdx)],
+						['insertColumnRight', 'table.right', add(false, colIdx + 1)],
 						['deleteRow', 'action.delete', () => deleteTableRow(ed, rowId)],
 						['deleteColumn', 'action.delete', () => deleteTableColumn(ed, tableId, colIdx)],
 						[

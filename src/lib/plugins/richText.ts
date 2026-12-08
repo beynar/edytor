@@ -223,11 +223,11 @@ const TODO_DEF = colorBlock(
 			'change',
 			(cb, { block, editor }) => ({
 				update: (b) => {
-					cb.checked = Boolean(b.data?.checked);
+					cb.checked = !!b.data?.checked;
 					cb.disabled = editor.readonly;
 				},
 				onEvent: () => {
-					if (editor.readonly) cb.checked = Boolean(editor.doc.block(block.id)?.data?.checked);
+					if (editor.readonly) cb.checked = !!editor.doc.block(block.id)?.data?.checked;
 					else toggleTodo(editor, block.id);
 				}
 			})
@@ -254,7 +254,7 @@ const TOGGLE_DEF = colorBlock('div', PH.toggle, (b) => ({ 'data-open': String(!!
 				TOGGLE_EMPTY_BODY
 			);
 			const update = (b: BlockRecord) => {
-				const open = Boolean(b.data?.open);
+				const open = !!b.data?.open;
 				btn.setAttribute('aria-expanded', String(open));
 				childrenSlot.hidden = !open;
 				emptyBody.hidden = !open || editor.doc.children(b.id).length > 0 || editor.readonly;
@@ -329,18 +329,15 @@ const CALLOUT_DEF = colorBlock(
 	}
 );
 
-const isConvertibleTextBlock = (editor: Editor, id: BlockId): boolean => {
-	const b = editor.doc.block(id);
-	if (!b) return false;
-	const role = editor.roleOf(b.type);
-	return !role?.void && !role?.container && b.type !== 'tableCell';
-};
-
 const patchSelectionBlocks = (
 	editor: Editor,
 	change: { type: string; data?: Record<string, unknown> }
 ): boolean => {
-	const ids = selectedBlockIds(editor).filter((id) => isConvertibleTextBlock(editor, id));
+	const ids = selectedBlockIds(editor).filter((id) => {
+		const b = editor.doc.block(id);
+		const r = b && editor.roleOf(b.type);
+		return !!b && !r?.void && !r?.container && b.type !== 'tableCell';
+	});
 	return (
 		!!ids.length &&
 		!!editor.transact((tx) => {
@@ -393,11 +390,8 @@ const indentSelection = (ed: Editor, indent: boolean): boolean => {
 		const entries = [...groups.entries()];
 		if (!indent) entries.reverse();
 		for (const [k, group] of entries) {
-			if (indent) tx.move(group, k, d.children(k).length);
-			else {
-				const pPos = d.positionOf(k)!;
-				tx.move(group, pPos.parent, pPos.index + 1);
-			}
+			const p = indent ? null : d.positionOf(k)!;
+			tx.move(group, p ? p.parent : k, p ? p.index + 1 : d.children(k).length);
 		}
 		return entries.length > 0;
 	});
@@ -525,36 +519,37 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			textColor: colorMark('span', 'color'),
 			backgroundColor: colorMark('span', 'background-color')
 		},
-		keymap: {
-			...Object.fromEntries(
-				'b:bold i:italic u:underline e:code shift+s:strike'
-					.split(' ')
-					.map((s) => s.split(':'))
-					.map(([k, m]) => [`mod+${k}`, (ed: Editor) => toggleMark(ed, m!)])
-			),
-			'mod+k': (_ed, ev) => dispatchHost(ev, 'edytor:open-link'),
-			'mod+/': (ed, ev) => {
-				const id = selectedBlockIds(ed)[0];
-				return !!id && dispatchHost(ev, 'edytor:open-block-menu', { blockId: id });
-			},
-			'mod+d': (ed) => duplicateBlocks(ed, selectedBlockIds(ed)).length > 0,
-			'mod+shift+arrowup': (ed) => moveBlocksStep(ed, selectedBlockIds(ed), -1),
-			'mod+shift+arrowdown': (ed) => moveBlocksStep(ed, selectedBlockIds(ed), 1),
-			...Object.fromEntries(
-				'paragraph heading:1 heading:2 heading:3 todo bullet ordered toggle code quote'
-					.split(' ')
-					.map((s, i) => {
-						const [type, lvl] = s.split(':');
+		keymap: (() => {
+			const mapKeys = (
+				s: string,
+				fn: (parts: string[], i: number) => [string, (ed: Editor) => boolean]
+			) => Object.fromEntries(s.split(' ').map((x, i) => fn(x.split(':'), i)));
+			return {
+				...mapKeys('b:bold i:italic u:underline e:code shift+s:strike', ([k, m]) => [
+					`mod+${k}`,
+					(ed) => toggleMark(ed, m!)
+				]),
+				'mod+k': (_ed, ev) => dispatchHost(ev, 'edytor:open-link'),
+				'mod+/': (ed, ev) => {
+					const id = selectedBlockIds(ed)[0];
+					return !!id && dispatchHost(ev, 'edytor:open-block-menu', { blockId: id });
+				},
+				'mod+d': (ed) => duplicateBlocks(ed, selectedBlockIds(ed)).length > 0,
+				'mod+shift+arrowup': (ed) => moveBlocksStep(ed, selectedBlockIds(ed), -1),
+				'mod+shift+arrowdown': (ed) => moveBlocksStep(ed, selectedBlockIds(ed), 1),
+				...mapKeys(
+					'paragraph heading:1 heading:2 heading:3 todo bullet ordered toggle code quote',
+					([type, lvl], i) => {
 						const data = lvl ? { level: +lvl } : type === 'todo' ? { checked: false } : undefined;
 						return [
 							`mod+alt+${i}`,
-							(ed: Editor) =>
-								patchSelectionBlocks(ed, data ? { type: type!, data } : { type: type! })
+							(ed) => patchSelectionBlocks(ed, data ? { type: type!, data } : { type: type! })
 						];
-					})
-			),
-			tab: (ed) => indentSelection(ed, true),
-			'shift+tab': (ed) => indentSelection(ed, false)
-		}
+					}
+				),
+				tab: (ed) => indentSelection(ed, true),
+				'shift+tab': (ed) => indentSelection(ed, false)
+			};
+		})()
 	};
 };

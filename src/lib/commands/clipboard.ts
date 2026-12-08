@@ -452,11 +452,10 @@ export const pasteDataTransfer = (
 		}
 	}
 
-	const parsed = html
-		? ((ports.html as HtmlCodecPort | undefined)?.parse(html, defType) ?? [])
-		: [];
+	const codec = ports.html as HtmlCodecPort | undefined;
+	const parsed = html && codec ? codec.parse(html, defType) : [];
 	const fallbackText =
-		!parsed.length && !plain && html && typeof DOMParser !== 'undefined'
+		!codec && !plain && html && typeof DOMParser !== 'undefined'
 			? (new DOMParser().parseFromString(html, 'text/html').body.textContent ?? '')
 			: plain;
 	const inCode = sel?.kind === 'range' && doc.block(sel.anchor.block)?.type === 'code';

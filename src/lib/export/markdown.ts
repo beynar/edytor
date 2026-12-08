@@ -679,7 +679,8 @@ export const textToBlocks = (
 	if (streaming) extensions.push(STREAMING);
 	const document = parseMarkdown(hardBreaks(streaming ? settled(text) : text), {
 		extensions,
-		headingIds: false
+		headingIds: false,
+		frontmatter: false
 	});
 	return blocks(document.children, { type, components: components ?? {} });
 };

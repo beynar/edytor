@@ -2,7 +2,7 @@ import { hasKeys, nextId, normalizeRuns, sliceRuns, str } from '../core/local.js
 import type { AtomRun, BlockRecord, BlockSpec, ContentRun, Marks } from '../core/types.js';
 import { escHtml, flattenRuns, isObj, SAFE_HREF } from './clipboard.js';
 
-const SAFE_IMG = /^(?:https?:|blob:|\/(?!\/)|data:image\/(?!svg\+xml))/i;
+const SAFE_IMG = /^(?:https?:|blob:|\/(?!\/)|data:image\/(?!svg)[a-z0-9.+-]+[;,])/i;
 const BG = 'background-color';
 const BLOCK_TAG_RE = /^(?:p|div|h[1-6]|li|blockquote|pre)$/;
 export const MARK_TAGS =
@@ -26,12 +26,8 @@ const parseStyle = (style: string): Record<string, string> => {
 };
 /** Sanitize a CSS color value or palette token, blocking CSS injection payloads. */
 export const safeCssColor = (value: unknown): string | null => {
-	if (typeof value !== 'string') return null;
-	const t = value.trim();
-	return t &&
-		t.length <= 128 &&
-		!/[;{}<>\\'"`]/.test(t) &&
-		!/url\s*\(|expression\s*\(|\/\*|\*\//i.test(t)
+	const t = str(value).trim();
+	return t && t.length <= 128 && !/[;{}<>\\'"`]|(?:url|expression)\s*\(|\/\*|\*\//i.test(t)
 		? t
 		: null;
 };
@@ -129,7 +125,8 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 			if (node.nodeType !== 1) return;
 			const el = node as Element;
 			const tag = el.localName;
-			if (/^(?:script|style|meta)$/.test(tag)) return;
+			if (/^(?:script|style|meta|svg|iframe|object|embed|template|noscript|title|head)$/.test(tag))
+				return;
 			const atomType = ga(el, 'data-edytor-atom-type');
 			if (atomType) {
 				let data: Record<string, unknown> = {};
@@ -143,8 +140,8 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 			}
 			if (tag === 'hr') return (flush(), void out.push({ type: 'divider' }));
 			if (tag === 'img') {
-				const src = ga(el, 'src');
-				if (src && SAFE_IMG.test(src)) {
+				const src = ga(el, 'src').trim();
+				if (SAFE_IMG.test(src)) {
 					flush();
 					const alt = ga(el, 'alt');
 					out.push({ type: 'image', data: alt ? { src, alt } : { src } });
@@ -272,7 +269,7 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 			else if (tag === 'code' && !pre) next.code = true;
 			else if (tag === 'mark') next.highlight = bg || safeCssColor(st.background) || true;
 			else if (tag === 'a') {
-				const href = ga(el, 'href');
+				const href = ga(el, 'href').trim();
 				if (SAFE_HREF.test(href)) next.link = href;
 			}
 			if (style) {

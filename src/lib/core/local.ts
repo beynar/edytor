@@ -95,13 +95,7 @@ export const blockToSpec = (
 		...(b.runs.length
 			? {
 					runs: b.runs.map((r) =>
-						'atom' in r
-							? freshAtoms
-								? { ...r, id: nextId('a'), data: r.data ? clone(r.data) : undefined }
-								: { ...r }
-							: r.marks
-								? { text: r.text, marks: { ...r.marks } }
-								: { text: r.text }
+						'atom' in r && freshAtoms ? { ...clone(r), id: nextId('a') } : clone(r)
 					)
 				}
 			: {}),
@@ -183,11 +177,13 @@ export const runsText = (runs: readonly ContentRun[]): string =>
 	runs.map((r) => ('atom' in r ? '\uFFFC' : r.text)).join('');
 const clamp = (n: number, max: number): number => (n < 0 ? 0 : n > max ? max : n);
 const clone = <T>(v: T): T => structuredClone(v);
-const applyPatch = (target: Record<string, unknown>, patch: Record<string, unknown>) => {
-	for (const [k, v] of Object.entries(patch)) {
-		if (v === undefined) delete target[k];
-		else target[k] = clone(v);
-	}
+const applyPatch = (t: Record<string, unknown>, p: Record<string, unknown>) => {
+	let ch = false;
+	for (const [k, v] of Object.entries(p))
+		v === undefined
+			? k in t && (delete t[k], (ch = true))
+			: t[k] !== v && ((t[k] = clone(v)), (ch = true));
+	return ch;
 };
 
 export const sliceRuns = (runs: readonly ContentRun[], from: number, to: number): ContentRun[] => {
@@ -197,13 +193,12 @@ export const sliceRuns = (runs: readonly ContentRun[], from: number, to: number)
 	for (const r of runs) {
 		const len = runLen(r);
 		const end = pos + len;
-		if (end > from && pos < to) {
-			if ('atom' in r) out.push(r);
-			else {
-				const s = r.text.slice(Math.max(0, from - pos), Math.min(len, to - pos));
-				if (s) out.push(r.marks ? { text: s, marks: { ...r.marks } } : { text: s });
-			}
-		}
+		if (end > from && pos < to)
+			out.push(
+				'atom' in r
+					? r
+					: { text: r.text.slice(Math.max(0, from - pos), Math.min(len, to - pos)), marks: r.marks }
+			);
 		if ((pos = end) >= to) break;
 	}
 	return normalizeRuns(out);
@@ -230,11 +225,9 @@ const formatRuns = (
 	len <= 0
 		? [...runs]
 		: editRuns(runs, offset, len, (a, b) =>
-				sliceRuns(runs, a, b).map((r): ContentRun => {
-					if ('atom' in r) return r;
-					const merged = cleanMarks({ ...r.marks, ...marks });
-					return merged ? ({ text: r.text, marks: merged } satisfies TextRun) : { text: r.text };
-				})
+				sliceRuns(runs, a, b).map(
+					(r): ContentRun => ('atom' in r ? r : { text: r.text, marks: { ...r.marks, ...marks } })
+				)
 			);
 
 type Node = {
@@ -323,7 +316,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			children: []
 		};
 		nodes.set(id, node);
-		for (const c of spec.children ?? []) node.children.push(createSpec(c, id, onNew));
+		node.children = (spec.children ?? []).map((c) => createSpec(c, id, onNew));
 		return id;
 	};
 
@@ -413,33 +406,37 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		for (const op of ops) {
 			switch (op.op) {
 				case 'splice': {
-					const n = mod(op.block);
-					if (!n) break;
-					const ins: ContentRun[] =
-						op.ins === undefined
-							? []
-							: typeof op.ins === 'string'
-								? [{ text: op.ins, marks: cleanMarks(op.marks) }]
-								: [
-										{
-											atom: true,
-											id: op.ins.id ?? nextId('a'),
-											type: op.ins.type,
-											data: op.ins.data ? clone(op.ins.data) : undefined
-										}
-									];
-					n.runs = editRuns(n.runs, op.offset, op.del, () => ins);
-					const insLen = runsLen(ins);
-					shiftAnchors(n.id, (a) => {
-						if (a.offset > op.offset)
-							a.offset =
-								a.offset >= op.offset + op.del ? a.offset + insLen - op.del : op.offset + insLen;
+					const cur = nodes.get(op.block);
+					if (!cur) break;
+					const total = runsLen(cur.runs),
+						off = clamp(op.offset, total),
+						del = clamp(op.del, total - off),
+						insLen = typeof op.ins === 'string' ? op.ins.length : op.ins ? 1 : 0;
+					if (!del && !insLen) break;
+					mod(op.block);
+					const ins: ContentRun[] = !insLen
+						? []
+						: typeof op.ins === 'string'
+							? [{ text: op.ins, marks: cleanMarks(op.marks) }]
+							: [
+									{
+										atom: true,
+										id: op.ins!.id ?? nextId('a'),
+										type: op.ins!.type,
+										data: op.ins!.data ? clone(op.ins!.data) : undefined
+									}
+								];
+					cur.runs = editRuns(cur.runs, off, del, () => ins);
+					shiftAnchors(cur.id, (a) => {
+						if (a.offset > off)
+							a.offset = a.offset >= off + del ? a.offset + insLen - del : off + insLen;
 					});
 					break;
 				}
 				case 'format': {
-					const n = mod(op.block);
-					if (n) n.runs = formatRuns(n.runs, op.offset, op.len, op.marks);
+					const cur = op.len > 0 ? nodes.get(op.block) : undefined;
+					if (cur && op.offset < runsLen(cur.runs))
+						(mod(op.block), (cur.runs = formatRuns(cur.runs, op.offset, op.len, op.marks)));
 					break;
 				}
 				case 'insert': {
@@ -495,13 +492,15 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 				}
 				case 'patch': {
 					if (op.target === null) {
-						if (op.data)
-							((beforeData ??= clone(docData)), applyPatch(docData, op.data), (dataChanged = true));
+						const prev = op.data && clone(docData);
+						if (prev && applyPatch(docData, op.data!))
+							((beforeData ??= prev), (dataChanged = true));
 					} else {
-						const n = mod(op.target);
-						if (!n) break;
-						if (op.type !== undefined) n.type = op.type;
-						if (op.data) applyPatch((n.data = { ...n.data }), op.data);
+						const cur = nodes.get(op.target);
+						const nd = cur && op.data ? { ...cur.data } : null;
+						const d = !!nd && applyPatch(nd, op.data!);
+						const t = !!cur && op.type !== undefined && op.type !== cur.type;
+						if (d || t) (mod(op.target), t && (cur!.type = op.type!), d && (cur!.data = nd!));
 					}
 					break;
 				}
@@ -521,7 +520,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 						runs: tail,
 						children: []
 					});
-					shiftAnchors(n.id, (a) => a.offset >= at && ((a.block = op.newId), (a.offset -= at)));
+					shiftAnchors(n.id, (a) => a.offset > at && ((a.block = op.newId), (a.offset -= at)));
 					editKids(n.parent, (kids) => {
 						const pos = kids.indexOf(n.id);
 						kids.splice(pos >= 0 ? pos + 1 : kids.length, 0, op.newId);
@@ -589,21 +588,21 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			}
 			redoStack.length = 0;
 		} else {
-			const snaps: Snapshot[] = [];
-			for (const e of [...undoStack, ...redoStack]) for (const p of e.steps) snaps.push(p[0], p[1]);
+			const snaps = [...undoStack, ...redoStack].flatMap((e) => e.steps.flat());
 			for (const op of ops) {
-				if (op.op === 'patch' && op.target !== null && op.data) {
+				if (op.op === 'patch' && op.target && op.data) {
 					for (const snap of snaps) {
 						const sn = snap.nodes.get(op.target);
 						if (sn) applyPatch(sn.data, op.data);
 					}
 				} else if (op.op === 'format' && op.len > 0) {
 					const cur = nodes.get(op.block);
-					const seg = cur ? runsText(cur.runs).slice(op.offset, op.offset + op.len) : '';
+					const slice = (n: Node) => runsText(n.runs).slice(op.offset, op.offset + op.len);
+					const seg = cur ? slice(cur) : '';
 					if (seg.length === op.len)
 						for (const snap of snaps) {
 							const sn = snap.nodes.get(op.block);
-							if (sn && runsText(sn.runs).slice(op.offset, op.offset + op.len) === seg)
+							if (sn && slice(sn) === seg)
 								sn.runs = formatRuns(sn.runs, op.offset, op.len, op.marks);
 						}
 				}
@@ -615,9 +614,8 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 
 	const seed = (doc: JsonDoc) => {
 		nodes.clear();
-		roots = [];
 		docData = doc.data ? clone(doc.data) : {};
-		for (const spec of doc.children) roots.push(createSpec(spec, null));
+		roots = doc.children.map((spec) => createSpec(spec, null));
 		undoStack.length = redoStack.length = 0;
 		sealed = true;
 		lastOrigin = undefined;
@@ -661,6 +659,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		return emit('history', dirty, orderChanged, removed, dataChanged, true);
 	};
 
+	const runsOf = (id: BlockId) => nodes.get(id)?.runs ?? [];
 	const backend: DocBackend = {
 		get version() {
 			return version;
@@ -679,11 +678,11 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			const index = n ? kidsOf(n.parent).indexOf(id) : -1;
 			return index < 0 ? undefined : { parent: n!.parent, index };
 		},
-		lengthOf: (id) => runsLen(nodes.get(id)?.runs ?? []),
-		textOf: (id) => runsText(nodes.get(id)?.runs ?? []),
+		lengthOf: (id) => runsLen(runsOf(id)),
+		textOf: (id) => runsText(runsOf(id)),
 		marksAt: (p: Point): Marks => {
-			const runs = nodes.get(p.block)?.runs;
-			if (!runs?.length) return {};
+			const runs = runsOf(p.block);
+			if (!runs.length) return {};
 			const target = Math.max(0, p.offset - 1);
 			let pos = 0;
 			const hit = runs.find((r) => target < (pos += runLen(r))) ?? runs.at(-1);

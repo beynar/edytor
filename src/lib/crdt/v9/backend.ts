@@ -72,6 +72,27 @@ export type CrdtBackendOptions = {
 	defaultType?: string;
 };
 
+const normalizeMarksForCrdt = (marks: Marks): Record<string, unknown> => {
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(marks)) out[k] = v === false || v === undefined ? null : v;
+	return out;
+};
+
+const hasAncIn = (
+	v: ReturnType<typeof modelView>,
+	start: BlockId | null,
+	match: (id: BlockId) => boolean
+): boolean => {
+	for (let cur = start; cur; cur = slotOf(v, cur)?.parent ?? null) if (match(cur)) return true;
+	return false;
+};
+
+const depthIn = (v: ReturnType<typeof modelView>, id: BlockId): number => {
+	let d = 0;
+	for (let cur = slotOf(v, id)?.parent ?? null; cur; cur = slotOf(v, cur)?.parent ?? null) d++;
+	return d;
+};
+
 const slotOf = (
 	v: ReturnType<typeof modelView>,
 	id: BlockId
@@ -312,8 +333,14 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 							const { blocks, own } = v;
 							switch (op.op) {
 								case 'splice': {
-									if (op.del > 0) deleteRange(doc, blocks, own, op.block, op.offset, op.del);
-									if (op.ins !== undefined) {
+									if (!isLiveIn(v, op.block)) break;
+									const total = ownedLength(displayOf(op.block, blocks, own, undefined, true)!);
+									const off = Math.max(0, Math.min(op.offset, total));
+									const del = Math.min(Math.max(0, op.del), total - off);
+									const hasIns = op.ins !== undefined && op.ins !== '';
+									if (del <= 0 && !hasIns) break;
+									if (del > 0) deleteRange(doc, blocks, own, op.block, off, del);
+									if (hasIns) {
 										needStream(op.block);
 										const v2 = modelView(doc);
 										insertIntoText(
@@ -321,7 +348,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 											v2.blocks,
 											v2.own,
 											op.block,
-											op.offset,
+											off,
 											typeof op.ins === 'string'
 												? op.ins
 												: buildInline({
@@ -329,32 +356,55 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 														type: op.ins.type,
 														data: op.ins.data ?? {}
 													}),
-											typeof op.ins === 'string' ? op.marks : undefined
+											typeof op.ins === 'string' && op.marks
+												? normalizeMarksForCrdt(op.marks)
+												: undefined
 										);
 									}
 									break;
 								}
 								case 'format': {
-									if (op.len > 0)
-										formatRangeIn(doc, blocks, own, op.block, op.offset, op.len, op.marks);
+									if (!isLiveIn(v, op.block) || op.len <= 0) break;
+									const total = ownedLength(displayOf(op.block, blocks, own, undefined, true)!);
+									const off = Math.max(0, Math.min(op.offset, total));
+									const len = Math.min(op.len, total - off);
+									if (len > 0)
+										formatRangeIn(
+											doc,
+											blocks,
+											own,
+											op.block,
+											off,
+											len,
+											normalizeMarksForCrdt(op.marks)
+										);
 									break;
 								}
 								case 'insert': {
-									if (op.blocks.length)
-										insertSpecsAt(
-											doc,
-											v,
-											op.parent,
-											op.index,
-											op.blocks.map((s) => toCrdtSpec(s)),
-											null
-										);
+									if (!op.blocks.length || (op.parent !== null && !isLiveIn(v, op.parent))) break;
+									insertSpecsAt(
+										doc,
+										v,
+										op.parent,
+										op.index,
+										op.blocks.map((s) => toCrdtSpec(s)),
+										null
+									);
 									break;
 								}
 								case 'remove': {
 									const delKey = DEL_PREFIX + doc.clientID;
-									const remSet = new Set(op.ids);
-									for (const id of op.ids) {
+									const live = [...new Set(op.ids.filter((id) => isLiveIn(v, id)))];
+									if (!live.length) break;
+									const remSet = new Set(live);
+									const order = op.promote
+										? live.sort((a, b) => depthIn(v, b) - depthIn(v, a))
+										: live;
+									const markDeleted = (rid: BlockId) => {
+										for (const did of runsView.view().displays(rid))
+											blockNodeOf(doc, did)?.setAttr(delKey, true);
+									};
+									for (const id of order) {
 										if (op.promote) {
 											const v2 = modelView(doc);
 											const kids = (v2.kids.get(id) ?? [])
@@ -362,47 +412,53 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 												.filter((k) => !remSet.has(k));
 											const pos = slotOf(v2, id);
 											if (kids.length && pos) {
-												let p = pos.parent;
-												let anchor = id;
-												while (p && remSet.has(p)) {
-													anchor = p;
-													p = slotOf(v2, p)?.parent ?? null;
-												}
-												const siblings = v2.kids.get(p) ?? [];
-												const idx = siblings.findIndex((k) => k.id === anchor);
-												moveTo(v2, kids, p, idx >= 0 ? idx + 1 : siblings.length);
+												const siblings = v2.kids.get(pos.parent) ?? [];
+												const idx = siblings.findIndex((k) => k.id === id);
+												moveTo(v2, kids, pos.parent, idx >= 0 ? idx + 1 : siblings.length);
 											}
-											blockNodeOf(doc, id)?.setAttr(delKey, true);
+											markDeleted(id);
 										} else {
 											const all: BlockId[] = [];
 											collectRemoved(id, all);
-											for (const rid of all) blockNodeOf(doc, rid)?.setAttr(delKey, true);
+											for (const rid of all) markDeleted(rid);
 										}
 									}
 									break;
 								}
 								case 'move': {
-									const ids = pruneMoveIds(op.ids, (id) => slotOf(v, id)?.parent ?? null);
-									if (ids.length) {
-										const siblings = v.kids.get(op.parent) ?? [];
-										const moving = new Set(ids);
-										const clamped = Math.max(0, Math.min(op.index, siblings.length));
-										let beforeMoving = 0;
-										for (let i = 0; i < clamped; i++)
-											if (moving.has(siblings[i]!.id)) beforeMoving++;
-										moveTo(v, ids, op.parent, clamped - beforeMoving);
-									}
+									const ids = pruneMoveIds(
+										op.ids.filter((id) => isLiveIn(v, id)),
+										(id) => slotOf(v, id)?.parent ?? null
+									);
+									if (
+										!ids.length ||
+										(op.parent !== null && !isLiveIn(v, op.parent)) ||
+										hasAncIn(v, op.parent, (c) => ids.includes(c))
+									)
+										break;
+									const siblings = v.kids.get(op.parent) ?? [];
+									const moving = new Set(ids);
+									const clamped = Math.max(0, Math.min(op.index, siblings.length));
+									let beforeMoving = 0;
+									for (let i = 0; i < clamped; i++) if (moving.has(siblings[i]!.id)) beforeMoving++;
+									moveTo(v, ids, op.parent, clamped - beforeMoving);
 									break;
 								}
 								case 'patch': {
 									const node =
-										op.target === null ? doc.get(DOC_DATA_ROOT) : blockNodeOf(doc, op.target);
+										op.target === null
+											? doc.get(DOC_DATA_ROOT)
+											: isLiveIn(v, op.target)
+												? blockNodeOf(doc, op.target)
+												: undefined;
 									if (!node) break;
-									if (op.target !== null && op.type !== undefined) node.setAttr(TYPE, op.type);
+									if (op.target !== null && op.type !== undefined && op.type !== node.getAttr(TYPE))
+										node.setAttr(TYPE, op.type);
 									if (op.data) applyData(node, op.data);
 									break;
 								}
 								case 'split': {
+									if (!isLiveIn(v, op.block)) break;
 									needStream(op.block);
 									const v2 = modelView(doc);
 									const parent = slotOf(v2, op.block)?.parent ?? null;
@@ -425,6 +481,13 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 									break;
 								}
 								case 'merge': {
+									if (
+										!isLiveIn(v, op.from) ||
+										!isLiveIn(v, op.into) ||
+										op.from === op.into ||
+										hasAncIn(v, slotOf(v, op.into)?.parent ?? null, (c) => c === op.from)
+									)
+										break;
 									needStream(op.into, true);
 									const v2 = modelView(doc);
 									const kids = (v2.kids.get(op.from) ?? []).map((k) => k.id);

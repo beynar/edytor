@@ -225,17 +225,19 @@ const extractJsonRuns = (
 				rec.data && typeof rec.data === 'object'
 					? { ...(rec.data as Record<string, unknown>) }
 					: {};
+			let eqNormalized = false;
 			if (atomType === 'inlineEquation') {
 				atomType = 'equation';
-				report.equationsNormalized++;
+				eqNormalized = true;
 			}
 			if (atomType === 'equation' && 'expression' in atomData) {
 				if (typeof atomData.tex !== 'string' && typeof atomData.expression === 'string') {
 					atomData.tex = atomData.expression;
 				}
 				delete atomData.expression;
-				report.equationsNormalized++;
+				eqNormalized = true;
 			}
+			if (eqNormalized) report.equationsNormalized++;
 			const atom: AtomRun = {
 				atom: true,
 				id: typeof rec.id === 'string' && rec.id ? rec.id : nextId('a'),
@@ -380,9 +382,6 @@ const migrateJsonBlock = (
 			}
 			for (const extra of [...extras].sort()) colOrder.push(extra);
 
-			if (parsed.widths) data.columns = parsed.widths;
-			else delete data.columns;
-
 			const migratedRows = rawChildren.map((row) => {
 				const rowId = typeof row?.id === 'string' && row.id ? row.id : undefined;
 				const rowData =
@@ -410,6 +409,9 @@ const migrateJsonBlock = (
 					if (!rawCell) return { type: 'tableCell' };
 					return stripColumnData(migrateJsonBlock(rawCell, options, report));
 				});
+				while (uIdx < unnamed.length) {
+					orderedCells.push(stripColumnData(migrateJsonBlock(unnamed[uIdx++]!, options, report)));
+				}
 				return {
 					...(rowId ? { id: rowId } : {}),
 					type: 'tableRow',
@@ -417,6 +419,9 @@ const migrateJsonBlock = (
 					children: orderedCells
 				};
 			});
+
+			if (parsed.widths) data.columns = parsed.widths;
+			else delete data.columns;
 
 			report.tablesNormalized++;
 			return {
@@ -626,7 +631,10 @@ const planBackendMigration = (
 						const desiredSlots: (BlockId | null)[] = colOrder.map(
 							(colId) => byCol.get(colId) ?? unnamed[uIdx++] ?? null
 						);
-						const existingOrder = desiredSlots.filter((x): x is BlockId => x !== null);
+						const existingOrder = [
+							...desiredSlots.filter((x): x is BlockId => x !== null),
+							...unnamed.slice(uIdx)
+						];
 						const needsReorder =
 							existingOrder.length === cellIds.length
 								? existingOrder.some((cid, i) => cellIds[i] !== cid)

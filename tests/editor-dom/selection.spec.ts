@@ -2411,11 +2411,13 @@ test.describe('browser selection behavior', () => {
 
 	test('maps native Home and End navigation through rendered mark wrappers', async ({ page }) => {
 		const issues = trackPageIssues(page);
+		const lineStart = process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home';
+		const lineEnd = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End';
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=selection');
 		await setSelectionByTextIndex(page, 1, 3);
 
-		await page.keyboard.press('End');
+		await page.keyboard.press(lineEnd);
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
@@ -2426,7 +2428,7 @@ test.describe('browser selection behavior', () => {
 			isCollapsed: true
 		});
 
-		await page.keyboard.press('Home');
+		await page.keyboard.press(lineStart);
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
@@ -2438,7 +2440,7 @@ test.describe('browser selection behavior', () => {
 		});
 
 		await setSelectionByTextIndex(page, 1, 3);
-		await page.keyboard.press('Shift+End');
+		await page.keyboard.press(`Shift+${lineEnd}`);
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
@@ -2450,7 +2452,7 @@ test.describe('browser selection behavior', () => {
 		});
 
 		await setSelectionByTextIndex(page, 1, 3);
-		await page.keyboard.press('Shift+Home');
+		await page.keyboard.press(`Shift+${lineStart}`);
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],

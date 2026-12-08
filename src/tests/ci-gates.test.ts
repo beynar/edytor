@@ -64,6 +64,7 @@ const EVERY_PUSH = [
 	'pnpm test:dom:typecheck',
 	'pnpm test:do:typecheck',
 	'pnpm exec vitest --run',
+	'pnpm test:oracles',
 	'pnpm test:crdt',
 	'pnpm test:dom',
 	'pnpm test:dom:async',

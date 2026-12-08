@@ -116,7 +116,7 @@ test.describe('table: keys in a cell', () => {
 	test('Backspace at a cell’s start writes nothing and keeps the caret', async ({ page }) => {
 		await open(page);
 		await clickEnd(page, 'B');
-		await page.keyboard.press('Home');
+		await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home');
 		await expect.poll(() => caret(page)).toEqual({ block: 'B', offset: 0 });
 		await page.keyboard.press('Backspace');
 		await expect.poll(() => caret(page)).toEqual({ block: 'B', offset: 0 });
@@ -154,7 +154,7 @@ test.describe('table: keys in a cell', () => {
 	test('ArrowDown and ArrowUp go down and up the column', async ({ page }) => {
 		await open(page);
 		await clickEnd(page, 'A');
-		await page.keyboard.press('Home');
+		await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home');
 		await expect.poll(() => caret(page)).toEqual({ block: 'A', offset: 0 });
 		await page.keyboard.press('ArrowDown');
 		await expect.poll(() => caret(page)).toEqual({ block: 'C', offset: 0 });

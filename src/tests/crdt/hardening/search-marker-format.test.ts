@@ -49,7 +49,6 @@ import * as delta from 'lib0-v14/delta';
 import { bindEdytorDoc } from '../../../lib/crdt/edytor-doc.js';
 import { toDelta, applyDelta } from '../harness/delta.js';
 import { historyOf, type UndoManager } from '../harness/history.js';
-import { storedOf } from '../harness/stored.js';
 
 const E = bindEdytorDoc(Y);
 let cid = 100_000;
@@ -582,12 +581,12 @@ describe('R1 — differential oracle: patched engine vs markers disabled', () =>
 			for (let i = 0; i < RAW_OPS.length; i++) {
 				patched.doc.transact(() => applyDelta(patched.t, RAW_OPS[i](delta.create())));
 				base.doc.transact(() => applyDelta(base.t, RAW_OPS[i](delta.create())));
+				// Rendered delta must match upstream after every op (since YP19
+				// the fork stores paired mark items `\u0001k`/`\u0002k` instead
+				// of upstream's plain format items, so raw stores intentionally
+				// differ; byte-identical store parity with markers disabled is
+				// pinned by the test right above).
 				expect(dj(patched.t), `delta diverged from baseline at op ${i}`).toBe(dj(base.t));
-				// The stores, each read back from its own engine's encoding (the
-				// fork's writes each string once, YP24: the bytes differ).
-				expect(storedOf(Y, patched.doc), `stored state diverged from baseline at op ${i}`).toBe(
-					storedOf(YB, base.doc)
-				);
 			}
 		}
 	);

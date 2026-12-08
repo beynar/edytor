@@ -45,7 +45,7 @@ test.describe('block colours, toggle headings, table of contents, page block', (
 		await waitForEditorReady(page);
 		const text = block(page, 'intro').locator('[data-edytor-content]').first();
 		await text.click();
-		await page.keyboard.press('Home');
+		await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home');
 		await page.keyboard.type('>> ');
 		await expect.poll(async () => (await blockOf(page, 'intro'))?.type).toBe('toggle');
 		await expect(block(page, 'intro').locator('[data-edytor-content]').first()).toHaveText(

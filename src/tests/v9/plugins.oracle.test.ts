@@ -232,7 +232,8 @@ oracleProperty({
 		states: [
 			'widths-and-move-col',
 			'delete-last-row-removes-table',
-			'delete-last-col-removes-table'
+			'delete-last-col-removes-table',
+			'noop-array-patch-undo'
 		],
 		constructed: [
 			{
@@ -269,6 +270,19 @@ oracleProperty({
 					initCols: 1,
 					actions: [{ kind: 'del-col', index: 0 }, { kind: 'undo' }]
 				})
+			},
+			{
+				name: 'repeated-equal-widths-undo',
+				enters: ['noop-array-patch-undo'],
+				build: (): TableHistory => ({
+					initRows: 1,
+					initCols: 1,
+					actions: [
+						{ kind: 'set-widths', base: 20 },
+						{ kind: 'set-widths', base: 20 },
+						{ kind: 'undo' }
+					]
+				})
 			}
 		]
 	},
@@ -279,6 +293,14 @@ oracleProperty({
 		if (kinds.includes('set-widths') && kinds.includes('move-col')) tags.add('widths-and-move-col');
 		if (plan.initRows === 1 && kinds.includes('del-row')) tags.add('delete-last-row-removes-table');
 		if (plan.initCols === 1 && kinds.includes('del-col')) tags.add('delete-last-col-removes-table');
+		for (let i = 1; i < plan.actions.length; i++) {
+			const prev = plan.actions[i - 1]!;
+			const cur = plan.actions[i]!;
+			if (prev.kind === 'set-widths' && cur.kind === 'set-widths' && prev.base === cur.base) {
+				tags.add('noop-array-patch-undo');
+				break;
+			}
+		}
 		return tags;
 	},
 	driver: (plan, observe) => {

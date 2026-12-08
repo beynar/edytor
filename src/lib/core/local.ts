@@ -57,7 +57,7 @@ export const canCoalesce = (
 	if (prev === null || prev === 1) return null;
 	const next = trackableStep(ops);
 	if (next === 1) return null;
-	if (Array.isArray(prev) && Array.isArray(next)) {
+	if (isArr(prev) && isArr(next)) {
 		if (prev[1] !== next[1]) return null;
 		const { offset, del } = ops[0] as Extract<Op, { op: 'splice' }>;
 		const ok =
@@ -73,8 +73,10 @@ export const canCoalesce = (
 export const UNTRACKED_ORIGIN =
 	/^(?:seed|history|remote|materialize|media-upload|find-reveal|comments|v8-migrate)$/;
 
+const ks = Object.keys;
+const isArr = Array.isArray;
 export const str = (v: unknown): string => (typeof v === 'string' ? v : '');
-export const hasKeys = (o?: Record<string, unknown>): boolean => !!o && Object.keys(o).length > 0;
+export const hasKeys = (o?: Record<string, unknown>): boolean => !!o && ks(o).length > 0;
 
 export const blockToSpec = (
 	doc: Pick<DocBackend, 'block' | 'children'>,
@@ -106,17 +108,15 @@ export const blockToSpec = (
 export const textDiff = (before: string, after: string, maxPrefix = before.length) => {
 	const [bl, al] = [before.length, after.length];
 	const minLen = Math.min(bl, al);
+	const cc = (s: string, i: number) => s.charCodeAt(i);
 	let prefix = 0;
 	const cap = Math.min(minLen, maxPrefix);
-	while (prefix < cap && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix++;
-	if (prefix && (before.charCodeAt(prefix - 1) & 0xfc00) === 0xd800) prefix--;
+	while (prefix < cap && cc(before, prefix) === cc(after, prefix)) prefix++;
+	if (prefix && (cc(before, prefix - 1) & 0xfc00) === 0xd800) prefix--;
 	let suffix = 0;
-	while (
-		suffix < minLen - prefix &&
-		before.charCodeAt(bl - 1 - suffix) === after.charCodeAt(al - 1 - suffix)
-	)
+	while (suffix < minLen - prefix && cc(before, bl - 1 - suffix) === cc(after, al - 1 - suffix))
 		suffix++;
-	if (suffix && (before.charCodeAt(bl - suffix) & 0xfc00) === 0xdc00) suffix--;
+	if (suffix && (cc(before, bl - suffix) & 0xfc00) === 0xdc00) suffix--;
 	return { prefix, suffix, del: bl - prefix - suffix, ins: after.slice(prefix, al - suffix) };
 };
 
@@ -144,14 +144,20 @@ export const cleanMarks = (m?: Marks): Marks | undefined => {
 	return out;
 };
 
-export const sameMarks = (a?: Marks, b?: Marks): boolean => {
-	if (a === b) return true;
-	const ca = cleanMarks(a);
-	const cb = cleanMarks(b);
-	if (!ca || !cb) return ca === cb;
-	const ka = Object.keys(ca);
-	return ka.length === Object.keys(cb).length && ka.every((k) => ca[k] === cb[k]);
-};
+const eq = (a: unknown, b: unknown): boolean =>
+	a === b ||
+	(!!a &&
+		!!b &&
+		typeof a === 'object' &&
+		typeof b === 'object' &&
+		isArr(a) === isArr(b) &&
+		ks(a).length === ks(b).length &&
+		ks(a).every(
+			(k) => k in b && eq((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])
+		));
+
+export const sameMarks = (a?: Marks, b?: Marks): boolean =>
+	a === b || eq(cleanMarks(a), cleanMarks(b));
 
 export const normalizeRuns = (runs: readonly ContentRun[]): ContentRun[] => {
 	const out: ContentRun[] = [];
@@ -182,7 +188,7 @@ const applyPatch = (t: Record<string, unknown>, p: Record<string, unknown>) => {
 	for (const [k, v] of Object.entries(p))
 		v === undefined
 			? k in t && (delete t[k], (ch = true))
-			: t[k] !== v && ((t[k] = clone(v)), (ch = true));
+			: !eq(t[k], v) && ((t[k] = clone(v)), (ch = true));
 	return ch;
 };
 

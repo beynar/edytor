@@ -142,16 +142,16 @@ const insertViaFacade = (page: Page, blockId: string, offset: number, text: stri
 		({ blockId, offset, text }) => {
 			const edytor = (window as any).__EDYTOR__;
 			if (!edytor) throw new Error('Missing editor runtime');
-			return edytor.facade.insertText(blockId, offset, text);
+			return edytor.transact((tx: any) => tx.splice(blockId, offset, 0, text));
 		},
 		{ blockId, offset, text }
 	);
 
 const clientIdOf = (page: Page) =>
-	page.evaluate(() => (window as any).__EDYTOR__.doc.clientID as number);
+	page.evaluate(() => (window as any).__EDYTOR__.backend.ydoc.clientID as number);
 
 const remoteCursor = (page: Page, clientId: number) =>
-	page.locator(`[data-edytor-remote-cursor][data-client-id="${clientId}"]`);
+	page.locator(`[data-edytor-remote-caret="${clientId}"]`);
 
 /** Test-only hook: evict the room's Durable Object (memory gone). */
 const evictRoom = async (room: string, sockets: 'hibernate' | 'close' = 'hibernate') => {
@@ -558,11 +558,13 @@ test.describe('hosted room Durable Object — real browsers over real WebSockets
 		await expectConverged(peers.map((p) => p.page));
 		const writer = await clientIdOf(a.page);
 		// A deletes a block through its view: one undo step of its session.
-		await a.page.evaluate(() => (window as any).__EDYTOR__.deleteBlocks(['collab-b2']));
+		await a.page.evaluate(() =>
+			(window as any).__EDYTOR__.transact((tx: any) => tx.remove(['collab-b2']))
+		);
 		await expect.poll(() => readIds(b.page)).toEqual(['collab-b1', 'collab-b3']);
 		const released = (page: Page) =>
 			page.evaluate(() => {
-				const list = (window as any).__EDYTOR__.doc.get('released');
+				const list = (window as any).__EDYTOR__.backend.ydoc.get('released');
 				const out: number[] = [];
 				for (let it = list._start; it; it = it.right) if (!it.deleted) out.push(it.id.client);
 				return out;
@@ -571,7 +573,7 @@ test.describe('hosted room Durable Object — real browsers over real WebSockets
 		// A's page navigates away for good: what its pagehide left in the document.
 		await a.page.evaluate(() =>
 			window.addEventListener('pagehide', (event) => {
-				const doc = (window as any).__EDYTOR__.doc;
+				const doc = (window as any).__EDYTOR__.backend.ydoc;
 				localStorage.setItem(
 					'edytor-test-leave',
 					JSON.stringify({ persisted: event.persisted, released: doc.get('released').length })

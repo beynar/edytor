@@ -33,6 +33,7 @@ import { randOf, setDocRand } from '../rand.js';
 import { bindBlockAttribution } from '../attribution/block.js';
 import { docHistory } from '../doc/history.js';
 import type { DocAnchor } from '../doc/types.js';
+import { onPageLeave } from '../../utils/pageLeave.js';
 import {
 	canCoalesce,
 	hasKeys,
@@ -160,6 +161,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		disposed: () => disposed
 	});
 	const um = createUndoManager({ trackedOrigins: new Set<unknown>([null, 'local']) });
+	const offLeave = onPageLeave(() => um.end(), 'write');
 	const offUm = um.observe((ev, added) => {
 		const h = portsOf(backend).hist as HistoryHook | undefined;
 		if (!h) return;
@@ -633,6 +635,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		applyUpdate: (update, origin) => Y.applyUpdate(ydoc, update, origin),
 		destroy: () => {
 			disposed = true;
+			offLeave();
 			offUm();
 			um.destroy();
 			offReport();

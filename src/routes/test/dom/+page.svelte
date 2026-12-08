@@ -420,17 +420,19 @@
 		children: [{ type: 'paragraph', runs: [{ text: 'other' }] }]
 	};
 
+	let collabGeneration = $state(0);
 	const needsCrdt = $derived(
 		data.scenario === 'collab' ||
 			data.scenario === 'dst-crdt' ||
 			Boolean(data.collab) ||
 			Boolean(data.collabws)
 	);
-	const backend = $derived<CrdtBackend | undefined>(
-		needsCrdt
+	const backend = $derived.by<CrdtBackend | undefined>(() => {
+		void collabGeneration;
+		return needsCrdt
 			? createCrdtBackend({ initial: data.collab || data.collabws ? undefined : initial })
-			: undefined
-	);
+			: undefined;
+	});
 	const backendA = $derived<CrdtBackend | undefined>(
 		isCollabDst ? createCrdtBackend({ initial: dstScenario }) : undefined
 	);
@@ -456,6 +458,22 @@
 		const seedIfFresh = () => {
 			if (initial && b.order().length === 0) b.seed(initial);
 		};
+		if (data.collabws && data.wsserver && data.wssync === 'factory') {
+			const handle = connectSync(b, {
+				room,
+				url: data.wsserver,
+				offline: data.wspersist !== 'off',
+				onSynced: seedIfFresh,
+				onReseed: () => {
+					collabGeneration++;
+				}
+			});
+			syncHandle = handle;
+			return () => {
+				handle.destroy();
+				syncHandle = undefined;
+			};
+		}
 		if (data.collabws && data.wsserver) {
 			const awareness = new Awareness(b.ydoc);
 			const useIdb = data.wspersist !== 'off' && typeof indexedDB !== 'undefined';
@@ -472,6 +490,8 @@
 				maxBackoffTime: data.wsbackoff,
 				resyncInterval: data.wsresync ?? -1
 			});
+			const w = window as unknown as Record<string, unknown>;
+			w.__EDYTOR_COLLAB__ = { provider: ws, persistence: local, awareness };
 			const ready = () => {
 				seedIfFresh();
 				if (useIdb && !ws._destroyed) ws.connect();
@@ -486,6 +506,7 @@
 				awareness,
 				setToken: () => {},
 				destroy: () => {
+					delete w.__EDYTOR_COLLAB__;
 					ws.destroy();
 					void local?.destroy();
 					awareness.destroy();
@@ -876,34 +897,36 @@
 				? 'position: relative; padding: 0 72px; max-width: 800px;'
 				: 'position: relative; max-width: 720px; padding: 0 48px;'}
 		>
-			<Edytor
-				initial={data.collab || data.collabws ? undefined : initial}
-				{backend}
-				{plugins}
-				{keymap}
-				{placeholder}
-				{readonly}
-				translate={data.translate as 'yes' | 'no' | undefined}
-				spellcheck={data.spellcheck}
-				autocorrect={data.autocorrect as 'on' | 'off' | undefined}
-				autocomplete={data.autocomplete as 'on' | 'off' | undefined}
-				autocapitalize={data.autocapitalize as
-					| 'on'
-					| 'off'
-					| 'none'
-					| 'characters'
-					| 'sentences'
-					| 'words'
-					| undefined}
-				aria-label="Test editor"
-				bind:editor
-			>
-				<EdytorChrome
-					blockHandles={data.handles}
-					find={data.find}
-					marquee={data.marquee ? { container: '[data-testid="editor-shell"]' } : false}
-				/>
-			</Edytor>
+			{#key collabGeneration}
+				<Edytor
+					initial={data.collab || data.collabws ? undefined : initial}
+					{backend}
+					{plugins}
+					{keymap}
+					{placeholder}
+					{readonly}
+					translate={data.translate as 'yes' | 'no' | undefined}
+					spellcheck={data.spellcheck}
+					autocorrect={data.autocorrect as 'on' | 'off' | undefined}
+					autocomplete={data.autocomplete as 'on' | 'off' | undefined}
+					autocapitalize={data.autocapitalize as
+						| 'on'
+						| 'off'
+						| 'none'
+						| 'characters'
+						| 'sentences'
+						| 'words'
+						| undefined}
+					aria-label="Test editor"
+					bind:editor
+				>
+					<EdytorChrome
+						blockHandles={data.handles}
+						find={data.find}
+						marquee={data.marquee ? { container: '[data-testid="editor-shell"]' } : false}
+					/>
+				</Edytor>
+			{/key}
 		</div>
 		{#if data.secondary}
 			<div class="edytor-notion" data-testid="secondary-editor-shell" dir={direction}>

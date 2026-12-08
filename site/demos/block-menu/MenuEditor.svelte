@@ -1,151 +1,68 @@
 <script lang="ts">
 	import {
 		Edytor,
-		createBlockMenuPlugin,
+		createBlockMenuController,
+		richTextPlugin,
 		type BlockMenuController,
-		type JSONDoc,
+		type BlockMenuState,
+		type Editor,
+		type JsonDoc,
 		type Plugin
 	} from 'edytor';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
+	let editor = $state.raw<Editor | undefined>();
+	let wrapper = $state.raw<HTMLDivElement | undefined>();
+	let ctrl = $state.raw<BlockMenuController | undefined>();
+	let menuState = $state<BlockMenuState>({
+		isOpen: false,
+		blockId: null,
+		items: [],
+		selectedIndex: 0,
+		submenu: null,
+		submenuItems: [],
+		submenuIndex: 0,
+		focusReturn: 'document'
+	});
 
-	// The block menu drawn with the snippet below.
-	const blockMenu = createBlockMenuPlugin({ menu });
+	$effect(() => {
+		if (!editor || !wrapper) return;
+		const menu = createBlockMenuController(editor, { focusReturn: 'document' });
+		ctrl = menu;
+		menuState = menu.state;
+		const off = menu.subscribe((next) => (menuState = next));
+		const onOpen = (event: Event) => {
+			const detail = (event as CustomEvent<{ blockId?: string }>).detail;
+			if (detail?.blockId) menu.open(detail.blockId);
+		};
+		wrapper.addEventListener('edytor:open-block-menu', onOpen);
+		return () => {
+			wrapper?.removeEventListener('edytor:open-block-menu', onOpen);
+			off();
+			menu.destroy();
+			ctrl = undefined;
+		};
+	});
 </script>
 
-<!-- A dark command palette: the actions in a column, a flyout of chips beside it. -->
-{#snippet menu(controller: BlockMenuController)}
-	<div class="menu" data-edytor-block-menu>
-		<input
-			aria-label="Search actions"
-			placeholder="Search…"
-			value={controller.query}
-			oninput={(event) => controller.search(event.currentTarget.value)}
-			{@attach controller.keys}
-		/>
-		<div class="rows" aria-label="Block actions" {@attach controller.popup}>
-			{#each controller.rows as row, index (`${index}:${row.id}`)}
-				<button
-					class="row"
-					data-selected={controller.index === index}
-					data-danger={'danger' in row && row.danger}
-					{@attach controller.option(index)}
-					onmousemove={() => (controller.index = index)}
-					onclick={() => {
-						controller.index = index;
-						controller.run(row);
-					}}
-				>
-					{row.label}
-					{#if 'submenu' in row && row.submenu}<span class="more">›</span>{/if}
-					{#if 'hint' in row && row.hint}<span class="hint">{row.hint}</span>{/if}
-				</button>
-			{/each}
-			{#if controller.rows.length === 0}
-				<div class="none" role="status">No match</div>
-			{/if}
-		</div>
-		{#if controller.flyout}
-			<div class="flyout" data-edytor-block-menu-flyout {@attach controller.flyoutMenu}>
-				{#each controller.flyoutRows as row, index (row.id)}
-					<button
-						class="chip"
-						data-selected={controller.flyoutIndex === index}
-						{@attach controller.option(index, true)}
-						onmousemove={() => (controller.flyoutIndex = index)}
-						onclick={() => {
-							controller.flyoutIndex = index;
-							controller.run(row);
-						}}
-					>
-						{row.label}
-					</button>
-				{/each}
-			</div>
-		{/if}
+<div bind:this={wrapper}>
+	<Edytor {initial} plugins={[richTextPlugin(), ...plugins]} bind:editor aria-label="Block menu demo" />
+</div>
+
+{#if menuState.isOpen && ctrl}
+	<div class="palette" role="menu" tabindex="-1" onkeydown={(e) => ctrl?.handleKeyDown(e)}>
+		{#each menuState.items as item, i (item.id)}
+			<button
+				type="button"
+				role="menuitem"
+				data-selected={i === menuState.selectedIndex}
+				data-danger={item.danger}
+				disabled={item.disabled}
+				onclick={() => ctrl?.activate(item.id)}
+			>
+				{item.label}
+				{#if item.submenu}<span>›</span>{/if}
+			</button>
+		{/each}
 	</div>
-{/snippet}
-
-<Edytor {value} plugins={[blockMenu, ...plugins]} aria-label="Block menu demo" />
-
-<style>
-	.menu {
-		width: 220px;
-		padding: 8px;
-		border-radius: 12px;
-		background: #1f2328;
-		color: #e6edf3;
-		box-shadow: 0 12px 32px rgb(0 0 0 / 0.25);
-		font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
-	}
-	input {
-		box-sizing: border-box;
-		width: 100%;
-		margin-bottom: 6px;
-		padding: 6px 8px;
-		border: 1px solid #3d444d;
-		border-radius: 8px;
-		background: #151b23;
-		color: inherit;
-		font: inherit;
-		outline: none;
-	}
-	.rows {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-	.row,
-	.chip {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		padding: 5px 8px;
-		border: 0;
-		border-radius: 6px;
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		text-align: left;
-		cursor: pointer;
-	}
-	.row[data-danger='true'] {
-		color: #ff7b72;
-	}
-	.row[data-selected='true'],
-	.chip[data-selected='true'] {
-		background: #2f81f7;
-		color: #fff;
-	}
-	.more,
-	.hint {
-		margin-left: auto;
-		color: #9198a1;
-		font-size: 11px;
-	}
-	.row[data-selected='true'] .more,
-	.row[data-selected='true'] .hint {
-		color: #dbe9ff;
-	}
-	.none {
-		padding: 4px 8px;
-		color: #9198a1;
-	}
-	.flyout {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px;
-		width: 220px;
-		padding: 8px;
-		border-radius: 12px;
-		background: #1f2328;
-		color: #e6edf3;
-		box-shadow: 0 12px 32px rgb(0 0 0 / 0.25);
-	}
-	.chip {
-		padding: 3px 10px;
-		border: 1px solid #3d444d;
-		border-radius: 999px;
-	}
-</style>
+{/if}

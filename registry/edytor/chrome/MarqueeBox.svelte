@@ -1,17 +1,31 @@
 <script lang="ts">
-	import type { MarqueeBoxPayload } from 'edytor';
-
-	/** Notion's rubber band, drawn for `createMarqueePlugin({ box })`: its host is placed and sized to it. */
-	let { box }: { box: MarqueeBoxPayload } = $props();
+	/** Notion's rubber-band marquee selection rectangle. */
+	let {
+		rect = null,
+		adding = false
+	}: {
+		rect?: { left: number; top: number; width: number; height: number } | null;
+		adding?: boolean;
+	} = $props();
 </script>
 
-<div class="marquee" data-edytor-marquee data-adding={box.adding ? 'true' : undefined}></div>
+{#if rect}
+	<div
+		class="marquee"
+		data-edytor-marquee
+		data-adding={adding ? 'true' : undefined}
+		style:left="{rect.left}px"
+		style:top="{rect.top}px"
+		style:width="{rect.width}px"
+		style:height="{rect.height}px"
+	></div>
+{/if}
 
 <style>
 	.marquee {
+		position: absolute;
 		box-sizing: border-box;
-		width: 100%;
-		height: 100%;
+		pointer-events: none;
 		background: var(--edytor-marquee-background, color-mix(in oklab, var(--ring) 14%, transparent));
 		border: var(
 			--edytor-marquee-border,

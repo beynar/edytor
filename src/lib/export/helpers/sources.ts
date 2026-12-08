@@ -1,0 +1,181 @@
+/**
+ * The media kinds' pure source rules: which URL a media block may store or
+ * render, the embed providers and their players, a file's name, the element
+ * an import reads. No DOM state, no Svelte: the export entry reads them too.
+ */
+import { safeMediaSrc, safeWebUrl } from '$lib/utils/sanitize.js';
+
+export { safeMediaSrc, safeWebUrl };
+
+/** One allowlisted embed provider: which links it plays, and its player. */
+export type EmbedProvider = {
+	/** The provider's name: the frame's `title`. */
+	name: string;
+	/**
+	 * The player's URL for a link of this provider, else `null`. It must be
+	 * `https:` on another origin than the page's: any other answer is
+	 * refused (the frame has `allow-scripts` and `allow-same-origin`, so a
+	 * player on the page's origin, or on one that can script it, could lift
+	 * its own sandbox). Match the host exactly (never a
+	 * suffix or a substring) and check every id you copy into the player URL.
+	 */
+	embed: (url: URL) => string | null;
+	/** The frame's CSS `aspect-ratio` (default `16 / 9`); ignored with `height`. */
+	aspectRatio?: string;
+	/** A fixed frame height in pixels (a music player). */
+	height?: number;
+};
+
+/** The frame's `sandbox`: scripts and the provider's own origin, popups that leave it; no top navigation, modals, downloads or forms. */
+export const EMBED_SANDBOX =
+	'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox';
+/** The frame's permissions (`allow`): what a player needs, nothing that reads the viewer. */
+export const EMBED_ALLOW = 'fullscreen; picture-in-picture; encrypted-media; clipboard-write';
+
+const ID = /^[\w-]{1,128}$/;
+const HASH = /^[\da-f]{1,32}$/i;
+const segs = (url: URL) => url.pathname.split('/').filter(Boolean);
+/** `url`'s path segments (empty ones dropped) when its host is exactly one `hosts` matches, else none. */
+const on = (url: URL, hosts: RegExp) => (hosts.test(url.hostname) ? segs(url) : []);
+
+const make = (name: string, embed: EmbedProvider['embed'], height?: number): EmbedProvider =>
+	height ? { name, embed, height } : { name, embed };
+
+export const EMBED_PROVIDERS: readonly EmbedProvider[] = Object.freeze([
+	make('YouTube', (url) => {
+		const [first = '', second] = on(
+			url,
+			/^((www\.|m\.|music\.)?youtube\.com|youtu\.be|www\.youtube-nocookie\.com)$/
+		);
+		const q = url.searchParams;
+		const id =
+			url.hostname === 'youtu.be'
+				? first
+				: first === 'watch'
+					? q.get('v')
+					: /^(shorts|embed|live)$/.test(first) && second;
+		const t = q.get('t') ?? q.get('start');
+		return id && /^[\w-]{11}$/.test(id)
+			? `https://www.youtube-nocookie.com/embed/${id}${t && /^\d{1,6}s?$/.test(t) ? `?start=${parseInt(t, 10)}` : ''}`
+			: null;
+	}),
+	make('Vimeo', (url) => {
+		const [player, ...video] = on(url, /^player\.vimeo\.com$/);
+		const [id, hash] = player === 'video' ? video : on(url, /^(www\.)?vimeo\.com$/);
+		const h = hash && HASH.test(hash) ? hash : url.searchParams.get('h');
+		return id && /^\d{1,12}$/.test(id)
+			? `https://player.vimeo.com/video/${id}${h && HASH.test(h) ? `?h=${h}` : ''}`
+			: null;
+	}),
+	make('Loom', (url) => {
+		const [kind = '', id = ''] = on(url, /^(www\.)?loom\.com$/);
+		return /^(share|embed)$/.test(kind) && /^[\da-f]{32}$/i.test(id)
+			? `https://www.loom.com/embed/${id}`
+			: null;
+	}),
+	make('Figma', (url) => {
+		const [kind = '', key = ''] = on(url, /^(www\.)?figma\.com$/);
+		return ID.test(key) && /^(file|design|proto|board|slides|deck)$/.test(kind)
+			? `https://www.figma.com/embed?embed_host=edytor&url=${encodeURIComponent(url.href)}`
+			: null;
+	}),
+	make(
+		'CodePen',
+		(url) => {
+			const [user = '', kind = '', id = ''] = on(url, /^codepen\.io$/);
+			return ID.test(user) && /^(pen|embed)$/.test(kind) && ID.test(id)
+				? `https://codepen.io/${user}/embed/${id}?default-tab=result`
+				: null;
+		},
+		400
+	),
+	make(
+		'Spotify',
+		(url) => {
+			let parts = on(url, /^open\.spotify\.com$/);
+			if (/^(embed|intl-[a-z-]+)$/i.test(parts[0] ?? '')) parts = parts.slice(1);
+			const [kind = '', id = ''] = parts;
+			return /^(track|album|playlist|episode|show|artist)$/.test(kind) &&
+				/^[A-Za-z0-9]{1,64}$/.test(id)
+				? `https://open.spotify.com/embed/${kind}/${id}`
+				: null;
+		},
+		352
+	)
+]);
+
+/**
+ * `url` is on the page's own origin (in a browser): a frame there with
+ * `allow-scripts` and `allow-same-origin` could remove its own sandbox.
+ */
+const sameOrigin = (url: URL) => {
+	const origin = (globalThis as { location?: { origin?: unknown } }).location?.origin;
+	return typeof origin === 'string' && url.origin === origin;
+};
+
+/**
+ * The player for `value` (a stored or pasted link): the first provider of
+ * `providers` that plays it, and its `https:` player URL. `null` when the
+ * link is not a {@link safeWebUrl}, no provider plays it, or the player URL
+ * a provider answers is not `https:` or is on the page's own origin. The frame's `src` is always this
+ * answer, never the stored value.
+ */
+export const embedSourceOf = (
+	value: unknown,
+	providers: readonly EmbedProvider[] = EMBED_PROVIDERS
+): { src: string; provider: EmbedProvider } | null => {
+	const href = safeWebUrl(value);
+	if (!href) return null;
+	const url = new URL(href);
+	for (const provider of providers) {
+		let src: string | null;
+		try {
+			src = provider.embed(new URL(url.href));
+		} catch {
+			continue;
+		}
+		if (src === null || src === undefined) continue;
+		try {
+			const player = new URL(src);
+			if (player.protocol === 'https:' && safeWebUrl(src) === src && !sameOrigin(player))
+				return { src, provider };
+		} catch {
+			// An unparsable player URL is refused like any other non-https one.
+		}
+		return null;
+	}
+	return null;
+};
+
+/** A file's display name from its URL's last path segment, decoded. */
+export const fileNameOf = (src: string): string => {
+	try {
+		const last = segs(new URL(src)).at(-1);
+		return last ? decodeURIComponent(last) : src;
+	} catch {
+		return src;
+	}
+};
+
+/** A file block's name: its stored `name`, else its source's last segment (`''` without one). */
+export const fileNameFor = (data: { name?: unknown } | undefined, src: string | null) =>
+	String(data?.name || (src && fileNameOf(src)) || '');
+
+/**
+ * The element a media kind's HTML import reads: `element` itself when it
+ * is a `tag` (not inside a `figure`, which claims it), or a `figure`'s own
+ * `tag` child.
+ */
+export const claimed = (element: HTMLElement, tag: string): HTMLElement | undefined => {
+	if (element.localName === 'figure')
+		return [...element.children].find((child): child is HTMLElement => child.localName === tag);
+	return element.localName === tag && element.parentElement?.localName !== 'figure'
+		? element
+		: undefined;
+};
+
+/** An imported `video`'s or `audio`'s source: its `src`, else its first `source`'s. */
+export const mediaSourceOf = (element: HTMLElement | undefined) =>
+	safeMediaSrc(
+		element?.getAttribute('src') ?? element?.querySelector('source[src]')?.getAttribute('src')
+	);

@@ -1,184 +1,85 @@
 ---
 title: Blocks
-description: Block kinds, nesting, void and island blocks, containers and layouts, default children, and the kind catalogue that powers menus and markdown shortcuts.
+description: Block kinds, nesting, void and island blocks, containers, tables, layouts, default children, and converting blocks in Edytor v9.
 icon: blocks
 ---
 
-Every block has a kind, its `type`, and properties, its `data` (a heading's `level`, a to-do's `checked`: see [Properties](/docs/concepts/properties)). Kinds come from plugins: each plugin's `blocks` record declares the kinds it provides, how they render and how they behave structurally. This page covers the kinds that ship with Edytor and the structural rules every kind can opt into. To define your own, see [Custom blocks](/docs/customization/blocks).
+Every block has a kind (`type`), properties (`data`), inline content (`runs`), and optional nested `children`. Kinds come from plugins: each plugin's `blocks` map registers `BlockDef` records that describe how each block renders and what structural role it plays. To define your own, see [Custom blocks](/docs/customization/blocks).
 
 ## Bundled kinds
 
-`createRichTextPlugin()` (passed in `plugins`) provides the everyday rich text kinds:
+`richTextPlugin()` (passed in `plugins`) provides the everyday rich text kinds:
 
 | Type | Renders | `data` | Notes |
 | --- | --- | --- | --- |
-| `paragraph` | `div` > `p` | | The default block type. |
-| `heading` | `div` > `h1`–`h3` | `level: 'h1' \| 'h2' \| 'h3'` | Without a level, `h1`; any other level renders and copies as `h3`. Nested blocks render after the `h1`–`h3`, not inside it. |
-| `bulleted-list-item` | `li` | | Continues on <kbd>Enter</kbd>. |
-| `numbered-list-item` | `li` | | Continues on <kbd>Enter</kbd>. |
-| `todo-item` | `div` with a checkbox | `checked: boolean` | Clicking the checkbox writes `checked`. Continues on <kbd>Enter</kbd>. |
-| `toggle` | `details` | | Children form the collapsible body. Continues on <kbd>Enter</kbd>; a header over its children (`container`). Opens when created; an empty open one shows "Empty toggle. Click or drop blocks inside." |
-| `toggle-heading` | `details` > `summary` > `h1`–`h3` | `level: 'h1' \| 'h2' \| 'h3'` | Notion's toggle heading: a heading as a toggle's header (`container`). |
-| `callout` | `div` | `icon: string` | An icon (`💡` by default, `''` for none, picked by clicking it), a title (its text) and a content (its children, any blocks): <kbd>Enter</kbd> at the end of the title goes into the content (`container`, `body`). |
-| `quote` | `div` > `blockquote` | | A header over its children (`container`), which render after the `blockquote`. |
-| `divider` | `hr` | | Void, no content. Converting a block to it adds a paragraph after it for the caret. |
-| `ordered-list`, `unordered-list` | `ol`, `ul` | | Containers: children only, default child `list-item`. |
-| `list-item` | `li` | | |
+| `paragraph` | `p` | | The default block type. |
+| `heading` | `h1`–`h3` | `level: 1 \| 2 \| 3` | Defaults to level 1. |
+| `bullet` | `li` | | Flat bulleted list item; continues on <kbd>Enter</kbd>, indents with <kbd>Tab</kbd>. |
+| `ordered` | `li` | | Flat numbered list item; continues on <kbd>Enter</kbd>. |
+| `todo` | checkable item | `checked: boolean` | Clicking the checkbox or pressing <kbd>Mod</kbd>+<kbd>Enter</kbd> toggles `checked`. |
+| `toggle` | collapsible block | `open: boolean` | Children form the collapsible body (`role: { container: true }`). |
+| `callout` | callout box | `icon: string` | An icon (`💡` by default), editable header text, and optional nested children. |
+| `quote` | `blockquote` | | Styled quote block; supports nested children. |
+| `divider` | `hr` | | Void block (`role: { void: true }`). |
 
-Continuing kinds and `container` headers are described in [Enter and Backspace by role](/docs/customization/hotkeys#enter-and-backspace-by-role). Any block that shows its own text may hold `color` and `background` in its data, palette names the [block menu](/docs/plugins/block-menu#block-colors) sets and the core renders.
+Any text block may also carry `color` and `background` palette names (`BLOCK_COLORS`) set via `setBlockColor` or the block menu.
 
-`createImagePlugin()`, which you list yourself, provides `image`, a void `figure` with an image from `data.src` and an editable caption (see [Image](/docs/plugins/image)).
+Additional opt-in plugins add:
 
-`createCodePlugin()` provides `code`, an island whose children are `codeLine` blocks (default child `codeLine`), highlighted as you type.
-
-`createPagePlugin` (opt-in) provides `page`, a void link to another document (`data.pageId`, `data.title`; see [Page](/docs/plugins/page)), and `createTocPlugin()` (opt-in) `toc`, a void listing the document's headings (see [Table of contents](/docs/plugins/table-of-contents)).
-
-`createColumnsPlugin()` (opt-in) provides `columns`, a layout whose children are `column` blocks shown side by side, each holding any blocks (see [Layouts](#layouts) and [Columns](/docs/plugins/columns)).
+- `codePlugin()` — `code`, a single-block island (`role: { island: true }`) holding newline-delimited code with `data.language` and live TanStack Highlight tokenization.
+- `tablePlugin()` — `table` (`role: { table: true }`), `tableRow`, and `tableCell` with `data.headerRow`, `data.headerColumn`, and optional `data.columns: number[]` pixel widths.
+- `columnsPlugin()` — `columns` (`role: { layout: true }`, `data.count`) and `column` (`data.width`).
+- `mediaPlugin()` (or `imagePlugin()`, `videoPlugin()`, `audioPlugin()`, `filePlugin()`, `embedPlugin()`, `bookmarkPlugin()`, `pagePlugin()`) — void media blocks (`image` supports an editable caption via `hasCaption: true`).
+- `equationPlugin()` — `equation` block (`data.tex`) and inline `equation` atom, rendered with KaTeX.
+- `tocPlugin()` — `toc`, a void live table of contents listing the document's headings.
 
 ## Nesting
 
-Any block can hold `children` unless its kind is void. Children render inside the parent, wherever the kind's snippet places them.
+Any non-void block can hold `children` to arbitrary depth:
 
-In the editor:
+- <kbd>Tab</kbd> nests the current block (or selected sibling blocks) under the preceding sibling via `nestBlock`.
+- <kbd>Shift</kbd>+<kbd>Tab</kbd> outdents via `unnestBlock`.
+- <kbd>Backspace</kbd> at the start of an empty nested block outdents it one level.
+- Drag-and-drop (`dndPlugin()` + `attachBlockDnd`) moves blocks before, after, or inside other blocks, or beside them into columns.
+- `moveBlocks`, `nestBlock`, and `unnestBlock` perform the same moves from code (see [Commands](/docs/editor/commands)).
 
-- With [`allowNesting`](/docs/editor/edytor-component) set, <kbd>Tab</kbd> nests the current block under the block before it. <kbd>Shift</kbd>+<kbd>Tab</kbd> moves it out, after its parent; the blocks nested after it follow as its children, as in any outliner (an item of a list container leaves the list instead, see [Containers](#containers)). Over a selection of sibling blocks, both keys move them together and keep them selected.
-- <kbd>Backspace</kbd> at the start of a nested block that is its parent's last child moves it out one level instead of merging (a heading, list item or other menu kind first turns into a paragraph; see [Enter and Backspace by role](/docs/customization/hotkeys#enter-and-backspace-by-role)).
-- Block handles drag blocks before, after or inside other blocks, and, with the columns plugin, beside them (left or right, in columns).
-- `edytor.move` and `edytor.canMove` do the same from code (see [Commands](/docs/editor/commands#moving-blocks)).
+## Block roles (`BlockRole`)
 
-Deleting a block, or a block selection, does not delete the children that were not selected: they take the deleted block's place. `edytor.deleteBlocks(ids)` with the ids of the whole subtree removes it all.
+A `BlockDef` declares structural behavior through `role`:
 
-## Void blocks
+| Flag | Meaning | Examples |
+| --- | --- | --- |
+| `void: true` | Non-editable self-contained unit; cannot hold children and never merges with neighbors. Can still carry an editable caption when `hasCaption: true`. | `divider`, `image`, `video`, `audio`, `file`, `embed`, `bookmark`, `page`, `toc`, `equation` |
+| `island: true` | Editable inside, but structurally sealed: merges, range deletes, and drag-and-drop never cross its boundary. | `code` |
+| `container: true` | Holds child blocks in a dedicated children container. | `toggle`, `callout`, `column` |
+| `layout: true` | Multi-column layout container whose direct children are columns (`defaultChild: 'column'`). | `columns` |
+| `table: true` | Rectangular grid container (`defaultChild: 'tableRow'`, whose `defaultChild` is `'tableCell'`). | `table` |
 
-A void block (`void: true`) is a self-contained unit, such as a divider, an image or an embed. It is not part of the text flow:
-
-- Its element is `contenteditable="false"`; the editor does not edit its markup. Controls inside it (buttons, inputs) keep working.
-- It cannot receive children. Nothing can be inserted, moved or dropped into it. Turning a block with children into a void kind (`setBlockType`, `setBlock`, a menu conversion) moves the children out, right after it; they take the default type of that slot when they came from an island. `setBlock` with `children` for a void kind is refused. A child that still lands under it (a collaborator nests one at the same moment, or `value` places one there) is shown right after it instead ([concurrent editing](/docs/collaboration/concurrent-editing#void-blocks-hold-no-children)).
-- It never merges with a neighbor. Backspace at the start of the block after it selects the void block; a second Backspace deletes it.
-- Slash commands and markdown shortcuts don't convert it.
-
-A void kind can still render its `content`. That text stays editable, which is how an image gets an editable caption.
-
-## Island blocks
-
-An island (`island: true`) is editable inside but structurally sealed from the rest of the document. The code block is one: its lines are child blocks, but they belong to the code block only.
-
-- Blocks inside an island cannot be moved, and nothing can be moved or dropped into it. The island itself moves as one block.
-- Content never merges across its boundary. Backspace at the start of its first line does not join the line into the block before the island; with a single line, it selects the whole island.
-- A range delete that starts inside an island never merges out of it.
-- Extending a block selection with <kbd>Shift</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> from outside never steps into an island's inner blocks.
-- Slash commands and markdown shortcuts don't convert the island block itself.
-- When an island is deleted, its children take its place and are converted to the default child type of their new parent. A line a collaborator adds to the island at the same time shows the same way; undoing the delete shows it as a line of the island again.
-
-An island keeps whatever structure its interior builds: a table island of rows of cells, or a callout island holding a heading and nested paragraphs, keeps its kinds and nesting. An island that also declares `lines: true` is an island of lines, like the code block:
-
-- Every direct child shows as the island's `defaultChild` (a `codeLine`) and holds no children, even when an undo or a collaborator's edit puts another kind or a nested block there. A block nested under a line shows right after the island instead, and stays movable.
-- Inserting under a line is refused, and a block of the line kind outside such an island shows as its parent's default child.
-- The first line never merges into the island's own content when the island renders none (`rendersContent: false`).
-
-The difference in one line: a void keeps the editor out, an island keeps the structure in.
-
-These roles come from the plugins of the views attached to a document. A document edited with no view (a headless `createDocument`, a script) takes them from its `semantics` option instead, `defaultSemantics` (the bundled kinds) by default; add your own kinds with `mergeSemantics` (see [Block roles](/docs/reference/document-api#block-roles)). The server room applies `defaultSemantics` itself (see [the room](/docs/server/room#block-roles)).
-
-## Containers
-
-A kind that declares `rendersContent: false` has no text of its own. It only renders its children, like `ordered-list`, `unordered-list`, `code`, `columns` and `column`. The caret never lands in a container's own slot. A list container that a deletion empties is removed.
-
-A list holds only its items. Turn into converts the items a selection holds, never the list itself. <kbd>Enter</kbd> in an empty item outdents it, one level per press, until it ends the list. The keys at an item's edges are listed in [Enter and Backspace by role](/docs/customization/hotkeys#enter-and-backspace-by-role).
-
-| When | What happens |
-| --- | --- |
-| An item is turned into another kind | It leaves the list, where <kbd>Shift</kbd> + <kbd>Tab</kbd> lifts it: before the list, after it, or between its two halves. Out of a list nested right in a list it leaves both. |
-| An item is turned into the kind it already shows as (Numbered list in an ordered list) | It stays, and so does a block a merge left in the list turned into its own kind (Heading 2 on a heading). |
-| Turn into adds a divider or a code block after an item with text | It goes after the item outside the list, which splits there. |
-| A list is pasted into a list | A list of the list's own kind (an `<ol>` into an ordered list) gives items; another kind keeps its kind. |
-| The block between two halves of a split list goes | A list that a Turn into or an outdent split stays two lists: the second one's numbering restarts, and its first item does not nest under the first list's last item. Undo right after the split restores one list. |
-
-List containers come from JSON, the API or a paste of an Edytor fragment. An HTML paste (from Google Docs, Word or a web page) gives flat bulleted and numbered items, as the lists you type (`1. `, `- `) do, and flat items never split.
-
-## Layouts
-
-A kind whose record says `layout: true` is a **layout**, like the columns plugin's `columns`. Its `defaultChild` is its item kind (`column`), a container that holds any block; the layout shows its items side by side. A layout renders no content and holds only its items: nothing else moves or outdents directly into it, and no layout goes inside an item.
-
-The document shows a layout by its role, on every replica, whatever a race stored:
-
-- a block stored directly in a layout shows right after it;
-- an item that shows no block does not show;
-- a layout that shows one item, or none, shows as that item's blocks;
-- an item outside a layout shows as its blocks.
-
-Edits write what those rules show: an item emptied by a delete, a merge or a move goes, and a layout left with one item is replaced by that item's blocks, in the same undo step. Merges cross items in reading order: <kbd>Backspace</kbd> at the start of a column's first block joins the previous column's last line. A block selection holding every block of every item stands for the layout. See [Columns](/docs/plugins/columns) for the gestures and the API.
-
-## Tables
-
-A kind whose record says `table: true` is a **table**, like the table plugin's `table`. Its `defaultChild` is its row kind (`tableRow`, a container), whose `defaultChild` is its cell kind (`tableCell`, an island holding text). The table lists its columns in `data.columns`, in order, and each cell names its column in `data.column`, so a column moves or goes by one write of that list.
-
-The document shows a table by its role, on every replica, whatever a race stored:
-
-- a row shows its cells in the table's column order;
-- a cell shows only in a row of a table, for a listed column, once (a cell an undo withdrew while it holds another person's text still shows, its column after the listed ones);
-- a row shows only in a table and while it shows a cell, a table while it shows a row;
-- a row showing no cell for a column is padded there by the view, and the first edit there creates the cell.
-
-A cell never moves, merges or splits: <kbd>Enter</kbd> in it is a line break and <kbd>Backspace</kbd> at its start does nothing. See [Table](/docs/plugins/table) for the gestures and the API.
+Query a type's role at runtime with `editor.roleOf(type)`, and check whether blocks can be placed under a parent with `editor.canPlace(ids, parent)`.
 
 ## Default children
 
-When the editor creates a block next to the caret, the new block takes its parent's **default child** type. This covers <kbd>Enter</kbd> at the start or end of a block, the second half of a block split with <kbd>Enter</kbd>, and the lines of an island that merges out. At the root, pressing <kbd>Enter</kbd> at the end of a heading or a quote therefore creates a paragraph; inside an `ordered-list`, it creates a `list-item`.
+When a block declares `defaultChild`, operations that insert a child inside it (such as creating a row in a `table`, a cell in a `tableRow`, or a column in `columns`) use that child type. Otherwise, new blocks at the root or inside containers use `editor.defaultBlockType` (`'paragraph'` by default).
 
-Continuing kinds (bulleted and numbered items, to-dos, toggles) continue themselves instead, and a block with both text and children keeps its kind when <kbd>Enter</kbd> splits it at its end: see [Enter and Backspace by role](/docs/customization/hotkeys#enter-and-backspace-by-role).
+## Inspecting and converting blocks
 
-Where the type comes from:
-
-- A kind declares it with `defaultChild`. `ordered-list` and `unordered-list` declare `list-item`; `code` declares `codeLine`; `columns` declares `column`.
-- Kinds without one, and the root, use the document's default type, `paragraph`.
-- Two plugins declaring different default children for the same kind is an error (`SemanticConflictError`) when the editor starts.
-
-Read the answer at runtime with `edytor.defaultChild(parentBlock)`, which returns a type name.
-
-## Kinds and presets
-
-A kind lists the ways to create it as `presets`. Each preset is a row in the kind catalogue, `edytor.kinds`, which the slash menu, the markdown shortcuts and your own block menus read:
+All registered block definitions live in `editor.blocks` (`Map<string, BlockDef>`):
 
 ```ts title="src/lib/kinds.ts" check
-edytor.kinds;
-// [
-//   { id: 'block.paragraph', label: 'Text', icon: 'T', keywords: ['paragraph', 'plain'], value: { type: 'paragraph', data: {} }, replaces: false },
-//   { id: 'block.heading1', label: 'Heading 1', markdown: ['# '], value: { type: 'heading', data: { level: 'h1' } }, replaces: false },
-//   { id: 'block.heading2', label: 'Heading 2', … },
-//   { id: 'block.code', label: 'Code', markdown: ['```'], replaces: true, … },
-//   …
-// ]
+const registered = [...editor.blocks.keys()];
+const role = editor.roleOf('divider'); // { void: true }
+void [registered, role];
 ```
 
-Each row has the preset's `label`, `icon`, `keywords`, `data`, `markdown` prefixes and slash menu `group`, plus:
-
-| Field | Meaning |
-| --- | --- |
-| `id` | The command id: `block.<type>`, numbered from 1 when a kind has several presets (`block.heading2`). |
-| `value` | The conversion: type, the preset's data, and the kind's `empty` shape if it has one. |
-| `replaces` | `true` when the kind has an `empty` shape (a divider, a code block). It converts in place only a block that holds nothing; a block with text or children stays intact and the new block is inserted after it. See [presets](/docs/customization/blocks#presets). |
-
-Convert a block with `convertToKind`, or run the row's command by id:
+Convert a block using tree-shakable commands from `edytor` / `edytor/core`:
 
 ```ts title="src/lib/convert.ts" check
-import { convertToKind } from 'edytor';
+import { setBlockType, setHeadingLevel } from 'edytor';
 
-const row = edytor.kinds.find((kind) => kind.id === 'block.quote');
-const block = edytor.selection.caret?.block;
-if (row) convertToKind(edytor, block, row); // true when it applied
-
-await edytor.runCommand('block.heading2'); // converts the caret's block, or every selected or touched block
+const sel = editor.selection;
+const id = sel?.kind === 'range' ? sel.focus.block : sel?.ids[0];
+if (id) {
+	setBlockType(editor, id, 'quote');
+	setHeadingLevel(editor, id, 2);
+}
 ```
-
-A kind's command converts the caret's block, every block of a block selection, or every block a text range touches that shows its own text (a closed toggle's hidden body is not touched, and a list around the items stays a list), as one undo step. A replacing kind acts only on the block holding the selection's start. See [presets](/docs/customization/blocks#presets).
-
-A "Turn into" menu that keeps the block's text lists the rows with `replaces: false`:
-
-```svelte
-{#each edytor.kinds.filter((kind) => !kind.replaces) as kind (kind.id)}
-	<button onclick={() => convertToKind(edytor, block, kind)}>{kind.icon} {kind.label}</button>
-{/each}
-```
-
-Only convertible blocks convert: `block.convertible` is `false` for void blocks, islands and blocks inside an island.

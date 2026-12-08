@@ -69,10 +69,10 @@ The same holds for whatever Bob puts under "Tasks" without having seen the delet
 
 Alice's undo puts all of it back under "Tasks".
 
-To delete a whole subtree from code, pass `keepChildren: false`. Every block in the subtree is deleted; a block Bob adds inside it at the same time takes the subtree's place:
+To delete a whole subtree from code on a headless `EdytorDocument`, pass `keepChildren: false`. Every block in the subtree is deleted; a block Bob adds inside it at the same time takes the subtree's place:
 
 ```ts title="src/lib/delete-subtree.ts" check
-edytor.document.deleteBlock('tasks', { keepChildren: false });
+doc.deleteBlock('tasks', { keepChildren: false });
 ```
 
 ## Undoing a new block keeps a peer's text
@@ -107,7 +107,7 @@ A document can end up with no blocks, for example when two people delete its las
 | 2 | Sees an empty paragraph; types "Hi". | Sees an empty paragraph; types "Hello". |
 | 3 | Two lines: "Hi" and "Hello". | The same two lines. |
 
-The first edit in the virtual paragraph (typing, pasting, Enter, turning it into a heading) creates a real block in the same update. Nobody writes a placeholder block for having seen an empty document, so no empty paragraphs are duplicated. A read-only view shows the virtual paragraph but cannot create it. In a view, its handle is `edytor.root.children[0]` while the document is empty.
+The first edit in the virtual paragraph (typing, pasting, Enter, turning it into a heading) creates a real block in the same update. Nobody writes a placeholder block for having seen an empty document, so no empty paragraphs are duplicated. A read-only view shows the empty surface without writing to the document.
 
 ## Deleting everything keeps the first block
 
@@ -161,7 +161,7 @@ Two races still order lines by client id. Both people see the same document and 
 | Case | Alice | Bob | What can happen |
 | --- | --- | --- | --- |
 | Two pastes into one gap | Pastes a list at the start of the line "body", after "hello world". | Pastes a list at the end of "hello world". | Alice's list can show before Bob's, where either order of the two pastes puts Bob's first. |
-| One outdent call over lines that are not adjacent | Calls `unNestBlocks(['a', 'c'])` (on the document or the view) on the list items "a" to "e", "b" not included. | Outdents "d". | "a" can stay before "b", where the call alone puts "b" first. <kbd>Shift+Tab</kbd> and `edytor.moveBlocks` with `direction: 'out'` outdent one run of adjacent lines at a time, and keep the order. |
+| One outdent call over lines that are not adjacent | Calls `unNestBlocks(['a', 'c'])` on the document over the list items "a" to "e", "b" not included. | Outdents "d". | "a" can stay before "b", where the call alone puts "b" first. <kbd>Shift+Tab</kbd> and `unnestBlock` outdent one run of adjacent lines at a time, and keep the order. |
 
 ## Splits and joins next to a moved block
 

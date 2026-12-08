@@ -35,9 +35,6 @@ import { bindEdytorDoc } from '../../../lib/crdt/edytor-doc.js';
 import { setDocRand } from '../../../lib/crdt/rand.js';
 import { keepingReplaced } from '../../../lib/crdt/incarnations.js';
 
-const lib = import.meta.glob('../../../lib/surface/cells.ts', { eager: true });
-const { createCells } = Object.values(lib)[0] ?? {};
-
 const E = bindEdytorDoc(Y);
 
 const p = (id: string, text: string) => ({
@@ -180,7 +177,6 @@ describe('P2.8 fix — a skipped claim still invalidates its holder', () => {
 			]);
 			const B = open(b, undefined, Y.encodeStateAsUpdate(A.doc));
 			const um = A.ed.createUndoManager({ captureTimeout: 0 });
-			const cells = createCells(A.ed);
 			const changes = [];
 			A.ed.onChange((c) => changes.push(c));
 			// One commit: `k` moves to the root, `a` and `g` are deleted.
@@ -191,14 +187,13 @@ describe('P2.8 fix — a skipped claim still invalidates its holder', () => {
 			});
 			expect(changes).toHaveLength(1);
 			expect([...changes[0].removed].sort()).toEqual(['a', 'g']);
-			expect(cells.get('g')).toBeUndefined();
+			expect(A.ed.isVisibleBlock('g')).toBe(false);
 			// Concurrently B edits `g`; A learns it while `g` is not visible, then undoes.
 			B.ed.insertText('g', 2, '!');
 			Y.applyUpdate(A.doc, Y.encodeStateAsUpdate(B.doc, Y.encodeStateVector(A.doc)), 'remote');
 			um.undo();
 			expect(projected(A.ed, 'g')).toBe('gg!');
-			expect(text(cells.get('g').runs)).toBe('gg!');
-			cells.dispose();
+			expect(text(A.ed.runs('g'))).toBe('gg!');
 		});
 	}
 });

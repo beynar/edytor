@@ -26,8 +26,8 @@ test('a touch drag from the margin or from below the last block selects no block
 	page
 }) => {
 	await open(page);
-	const a = (await page.locator('[data-edytor-id="A"]').boundingBox())!;
-	const c = (await page.locator('[data-edytor-id="C"]').boundingBox())!;
+	const a = (await page.locator('[data-edytor-block="A"]').boundingBox())!;
+	const c = (await page.locator('[data-edytor-block="C"]').boundingBox())!;
 	// The browser's touch pointer events, as a finger's drag sends them.
 	const swipe = (target: string, from: { x: number; y: number }, to: { x: number; y: number }) =>
 		page.evaluate(

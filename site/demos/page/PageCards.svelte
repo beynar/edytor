@@ -1,27 +1,46 @@
 <script lang="ts">
-	import { Edytor, createPagePlugin, type JSONDoc, type PageBlockLinkPayload, type Plugin } from 'edytor';
+	import {
+		Edytor,
+		pagePlugin,
+		richTextPlugin,
+		type BlockRecord,
+		type Editor,
+		type JsonDoc,
+		type Plugin
+	} from 'edytor';
+	import type { Snippet } from 'svelte';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
 
-	// Subpages drawn with the `link` snippet below; opening one does nothing here.
-	const pages = createPagePlugin({
-		open: () => {},
-		create: () => ({ pageId: crypto.randomUUID(), title: 'Untitled' }),
-		link
-	});
+	function openPage(data: Record<string, unknown>) {
+		const pageId = typeof data.pageId === 'string' ? data.pageId : '';
+		if (pageId) console.log('open sub-page', pageId);
+	}
+
+	const pages = pagePlugin({ onOpen: (_id, data) => openPage(data) });
+
+	type PageBlockProps = { block: BlockRecord; editor: Editor; content: Snippet; children: Snippet };
 </script>
 
-<!-- A card: a paper icon, the title, and a hint of where it leads. -->
-{#snippet link(page: PageBlockLinkPayload)}
-	<button type="button" class="card" disabled={!page.openable} {@attach page.control}>
-		<span class="icon" aria-hidden="true">▤</span>
-		<span class="title">{page.label}</span>
+{#snippet pageCard({ block }: PageBlockProps)}
+	<button
+		type="button"
+		class="card"
+		contenteditable="false"
+		onclick={() => openPage(block.data)}
+	>
+		<span class="icon" aria-hidden="true">{typeof block.data.icon === 'string' ? block.data.icon : '▤'}</span>
+		<span class="title">{typeof block.data.title === 'string' && block.data.title ? block.data.title : 'Untitled'}</span>
 		<span class="go" aria-hidden="true">Open →</span>
 	</button>
 {/snippet}
 
-<Edytor {value} plugins={[pages, ...plugins]} aria-label="Page demo" />
+<Edytor
+	{initial}
+	plugins={[richTextPlugin(), pages, ...plugins]}
+	blocks={{ page: { role: { void: true }, snippet: pageCard } }}
+	aria-label="Page demo"
+/>
 
 <style>
 	.card {
@@ -29,7 +48,6 @@
 		align-items: center;
 		gap: 10px;
 		width: 100%;
-		margin: 2px 0;
 		padding: 8px 12px;
 		border: 1px solid #d9d7d2;
 		border-left: 4px solid #6b5bd2;
@@ -39,12 +57,6 @@
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
-	}
-	.card:hover {
-		background: #f0eeff;
-	}
-	.icon {
-		color: #6b5bd2;
 	}
 	.title {
 		flex: 1;

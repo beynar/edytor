@@ -19,14 +19,14 @@ test('a stacked layout on a phone: a tap in a column shows no resize strip', asy
 		.evaluate((shell) => (shell.style.width = `${Math.min(360, innerWidth - 32)}px`));
 	const [k1, k2, c] = await Promise.all(
 		['K1', 'K2', 'C'].map(
-			async (id) => (await page.locator(`[data-edytor-id="${id}"]`).boundingBox())!
+			async (id) => (await page.locator(`[data-edytor-block="${id}"]`).boundingBox())!
 		)
 	);
 	// Stacked: column 2 under column 1, both the layout's width.
 	expect(c.width).toBeLessThanOrEqual(480);
 	expect(k2.y).toBeGreaterThanOrEqual(k1.y + k1.height - 1);
 	expect(Math.round(k2.x)).toBe(Math.round(k1.x));
-	await page.locator('[data-edytor-id="B"] [data-edytor-text]').tap();
+	await page.locator('[data-edytor-block="B"] [data-edytor-content]').tap();
 	await page.waitForTimeout(100);
 	await expect(page.locator('[data-edytor-column-resize]')).toHaveCount(0);
 	issues.assertClean();

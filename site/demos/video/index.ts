@@ -1,27 +1,27 @@
-import type { JSONDoc } from 'edytor';
-import { mediaEmptyPlugin, video } from '$registry/edytor/chrome/index.js';
+import { videoPlugin, type JsonDoc } from 'edytor';
 import { basePlugins, objectUrlUpload } from '../base';
 import type { PluginDemo } from '../types';
 import VideoEditor from './VideoEditor.svelte';
 
-const value: JSONDoc = {
+const initial: JsonDoc = {
 	children: [
 		{
 			id: 'intro',
 			type: 'paragraph',
-			content: [{ text: 'A video block starts empty. Link a video file or upload one from your computer.' }]
+			runs: [
+				{
+					text: 'A video block starts empty. Link a video file or upload one from your computer.'
+				}
+			]
 		},
-		{ id: 'clip', type: 'video' },
-		{ id: 'end', type: 'paragraph', content: [{ text: '' }] }
+		{ id: 'clip', type: 'video', data: {} },
+		{ id: 'end', type: 'paragraph', runs: [] }
 	]
 };
 
 export default {
-	value,
-	plugins: () => [
-		video({ upload: objectUrlUpload }),
-		mediaEmptyPlugin,
-		...basePlugins()
-	],
+	initial,
+	plugins: () => [videoPlugin({ upload: objectUrlUpload }), ...basePlugins()],
+	chrome: { upload: objectUrlUpload },
 	custom: VideoEditor
 } satisfies PluginDemo;

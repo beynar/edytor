@@ -41,7 +41,7 @@ import type {
 } from '@tanstack/markdown';
 import type { JSONBlock, JSONText, SerializableContent } from '../utils/json.js';
 import { sanitizeLinkHref } from '../utils/sanitize.js';
-import { safeImageSrc } from '../plugins/image/image.js';
+import { safeImageSrc } from './helpers/image.js';
 import { tableBlock } from '../crdt/tables.js';
 import { headingLevel, languageOf } from './forms.js';
 
@@ -679,7 +679,8 @@ export const textToBlocks = (
 	if (streaming) extensions.push(STREAMING);
 	const document = parseMarkdown(hardBreaks(streaming ? settled(text) : text), {
 		extensions,
-		headingIds: false
+		headingIds: false,
+		frontmatter: false
 	});
 	return blocks(document.children, { type, components: components ?? {} });
 };

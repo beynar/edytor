@@ -1,109 +1,84 @@
 ---
 title: Placeholder
-description: Show placeholder text in empty blocks with a string, a function of the block or the bundled Notion placeholders, and style it through the data-placeholder attribute.
+description: Show placeholder text in empty blocks using the editor-level placeholder prop or per-block BlockDef.placeholder, and style it with CSS.
 icon: text-cursor
 ---
 
-A placeholder is hint text shown in an empty block, such as "Type '/' for commands". It is never part of the document: the editor renders it with CSS from a `data-placeholder` attribute.
+A placeholder is hint text displayed inside an empty block, such as `"Type '/' for commands"`. It is never stored in the document — the view sets a `data-placeholder` attribute on empty blocks and CSS renders it.
 
-## Setting a placeholder
+## Editor-level placeholder
 
-A placeholder is a plugin's: return `placeholder` from a plugin you list.
+Pass `placeholder` directly to `<Edytor>` (or `createEditor({ placeholder })`):
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
-	import { Edytor } from 'edytor';
+	import { Edytor, richTextPlugin } from 'edytor';
 </script>
 
-<Edytor plugins={[() => ({ placeholder: 'Start writing…' })]} />
+<Edytor plugins={[richTextPlugin()]} placeholder="Start writing…" />
 ```
 
-A string shows in every empty block. A function decides per block:
+## Per-block placeholders
+
+Each block definition (`BlockDef` or `SvelteBlockDef`) can declare its own `placeholder` as a static string or a function `(block: BlockRecord) => string`. When present, it overrides the editor-level placeholder for blocks of that kind:
 
 ```ts title="hints.ts" check
 import type { Plugin } from 'edytor';
 
 export const hintsPlugin: Plugin = () => ({
-	placeholder: ({ type, data, focused }) => {
-		if (type === 'heading') return `Heading ${String(data.level ?? 'h1').slice(1)}`;
-		if (type === 'todo-item') return 'To-do';
-		return focused ? "Type '/' for commands" : null;
+	blocks: {
+		heading: {
+			placeholder: (block) => `Heading ${Number(block.data.level ?? 1)}`
+		},
+		todo: {
+			placeholder: 'To-do'
+		},
+		quote: {
+			placeholder: 'Empty quote'
+		}
 	}
 });
 ```
 
-The function receives a view of the empty block and returns the text, or `null` for none:
+Because earlier definitions win per block name, list your placeholder override plugin before `richTextPlugin()` (or pass it in `<Edytor blocks={...} />`) to customize built-in kinds.
 
-<TypeTable
-  type={{
-    type: { type: "string", description: "The block's kind." },
-    data: { type: "object", description: "The block's data." },
-    focused: { type: "boolean", description: "The caret is in the block." },
-    empty: { type: "boolean", description: "Always true: the function is only asked for empty blocks." },
-  }}
-/>
+## Bundled placeholders
 
-The function re-runs when the block's kind, data or focus changes, so a placeholder can follow the caret. The plugin list itself is read once, when the editor mounts. Among plugins, the first one that declares a placeholder wins.
+`richTextPlugin()` sets Notion-style placeholders on its built-in kinds:
 
-## Notion placeholders
-
-`richTextPlaceholder` is a ready-made function with Notion's hints for the rich text and image kinds:
-
-```svelte title="RichEditor.svelte" check
-<script lang="ts">
-	import { Edytor, richTextPlaceholder } from 'edytor';
-</script>
-
-<Edytor plugins={[() => ({ placeholder: richTextPlaceholder })]} />
-```
-
-| Kind                                          | Placeholder                                   |
-| --------------------------------------------- | --------------------------------------------- |
-| `heading`                                     | "Heading 1", "Heading 2" or "Heading 3"       |
-| `toggle-heading`                              | "Toggle heading 1", "Toggle heading 2" or "Toggle heading 3" |
-| `bulleted-list-item`, `numbered-list-item`    | "List"                                        |
-| `todo-item`                                   | "To-do"                                       |
-| `toggle`                                      | "Toggle"                                      |
-| `quote`                                       | "Empty quote"                                 |
-| `callout` (its title)                         | "Callout title"                               |
-| `image`, `embed`, `bookmark`, `file`, `video`, `audio` (the caption) | "Write a caption…", only while focused |
-| any other kind, such as `paragraph`           | "Type '/' for commands", only while focused   |
-
-Its words are the view's `richText` labels' `placeholders` (`heading` is a function of the level): `<Edytor plugins={[() => ({ placeholder: richTextPlaceholder })]} labels={{ richText: { placeholders: { quote: 'Citation vide' } } }} />`. See [Localization](/docs/customization/localization). A placeholder function receives the empty block's values and the view; to change one case, wrap it: `placeholder: (view, edytor) => (view.type === 'quote' ? 'Quote' : richTextPlaceholder(view, edytor))`.
+| Kind | Placeholder |
+| --- | --- |
+| `heading` | `"Heading 1"`, `"Heading 2"`, or `"Heading 3"` (from `block.data.level`) |
+| `bullet`, `ordered` | `"List"` |
+| `todo` | `"To-do"` |
+| `toggle` | `"Toggle"` |
+| `quote` | `"Empty quote"` |
+| `callout` | `"Callout title"` |
+| `paragraph` (default) | The editor's `placeholder` prop (when focused) |
 
 ## When it shows
 
-A block shows its placeholder when its content is a single empty text: no characters and no inline atoms. Its children do not count. It is withheld while an IME composition is in progress in the block, so the hint never overlaps composed text. Kinds that render no content (list containers, dividers) never show one.
+A block displays `data-placeholder` when it has no text or atoms (empty `runs`), is not a `void` block without a caption, and is not currently in an IME composition.
 
 ## Styling
 
-The placeholder is an attribute on the empty text element:
-
-```html
-<span data-edytor-text="true" data-placeholder="Start writing…">​</span>
-```
-
-The editor ships one rule that draws it:
-
-```css
-[data-edytor-text][data-placeholder]::before {
-	content: attr(data-placeholder);
-	position: absolute;
-	white-space: nowrap;
-	pointer-events: none;
-	user-select: none;
-	opacity: 0.45;
-}
-```
-
-It is positioned out of flow, so the caret stays at the start of the line and clicks go to the text. Override the look with your own rule:
+The placeholder attribute sits on the block's empty content element (`[data-edytor-content][data-placeholder]`), rendered out-of-flow with `::before` so clicks and the caret stay at offset `0`:
 
 ```css
 [data-edytor] [data-placeholder]::before {
+	content: attr(data-placeholder);
 	color: #b6b4af;
-	opacity: 1;
+	pointer-events: none;
+	user-select: none;
 	font-style: italic;
 }
 ```
 
-To style by kind, go through the block element and the element holding its own text: `[data-edytor-type='heading'] > :is(h1, h2, h3) > [data-placeholder]::before`. A bare descendant selector (`[data-edytor-type='heading'] [data-placeholder]`) also reaches the placeholders of the blocks nested in it.
+To style placeholders for a specific block type, scope by `[data-edytor-type]`:
+
+```css
+[data-edytor-type='heading'] > [data-edytor-content][data-placeholder]::before {
+	font-style: normal;
+	opacity: 0.35;
+}
+```

@@ -1,8 +1,6 @@
 {
 	"extends": "./.svelte-kit/tsconfig.json",
 	"compilerOptions": {
-		"jsx": "react-jsx",
-		"jsxImportSource": "src/tests/jsx",
 		"allowJs": true,
 		"checkJs": false,
 		"esModuleInterop": true,
@@ -23,32 +21,35 @@
 		"types": ["vite/client"]
 	},
 	"include": [
-		"registry/edytor.d.ts",
 		"src/app.d.ts",
-		"src/tests/test.utils.ts",
-		// The API rows that run without node types (public-surface.test.ts runs node tooling).
-		"src/tests/api/command-surface.test.ts",
-		"src/tests/api/naming.test.ts",
-		"src/tests/api/retired-aliases.test.ts",
-		"src/tests/fixtures/**/*.ts",
-		"src/tests/fixtures/**/*.tsx",
-		"src/tests/jsx/**/*.ts",
-		"src/tests/jsx/**/*.tsx",
-		"src/lib/block/**/*.ts",
-		"src/lib/edytor.svelte.ts",
-		"src/lib/edytor.utils.ts",
-		"src/lib/events/**/*.ts",
-		"src/lib/hotkeys.ts",
-		"src/lib/plugins.ts",
-		"src/lib/plugins/**/*.d.ts",
-		"src/lib/plugins/**/*.svelte",
-		"src/lib/selection/**/*.ts",
-		"src/lib/text/**/*.ts",
-		"src/lib/utils/**/*.ts"
+		"registry/edytor.d.ts",
+		// Unit tests that run without node types (node-tooling tests import node:*).
+		"src/tests/adversarial-trim-regressions.test.ts",
+		"src/tests/blockRangeDeletionRestore.test.ts",
+		"src/tests/collaboration/comments.test.ts",
+		"src/tests/diffText.test.ts",
+		"src/tests/fixtures/labels.fr.ts",
+		"src/tests/jsonEquals.test.ts",
+		"src/tests/removeBlock-claim-release.test.ts",
+		"src/tests/ssr-editable.test.ts",
+		"src/lib/core/**/*.ts",
+		"src/lib/commands/**/*.ts",
+		"src/lib/plugins/**/*.ts",
+		"src/lib/view/**/*.ts",
+		"src/lib/svelte/**/*.ts",
+		"src/lib/svelte/**/*.svelte",
+		"src/lib/utils/**/*.ts",
+		"src/lib/labels.ts",
+		"src/lib/constants.ts",
+		"src/lib/index.ts",
+		"src/lib/core-entry.ts",
+		"src/lib/collab-entry.ts"
 	],
 	"exclude": [
 		// Vendored upstream JS is checked by tsconfig.vendor-dts.json —
 		// the same exclusion tsconfig.json already declares.
-		"src/lib/crdt/vendor/**"
+		"src/lib/crdt/vendor/**",
+		"src/lib/crdt/engine.js",
+		"src/lib/crdt/engine-room.js"
 	]
 }

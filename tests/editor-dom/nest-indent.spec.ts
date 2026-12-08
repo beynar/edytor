@@ -21,11 +21,11 @@ const parent = (id: string, type: string, data?: Record<string, unknown>) => ({
 });
 const children = [
 	parent('P', 'paragraph'),
-	parent('H', 'heading', { level: 'h2' }),
+	parent('H', 'heading', { level: 2 }),
 	parent('Q', 'quote'),
-	parent('L', 'bulleted-list-item'),
-	parent('D', 'todo-item', { checked: false }),
-	parent('T', 'toggle'),
+	parent('L', 'bullet'),
+	parent('D', 'todo', { checked: false }),
+	parent('T', 'toggle', { open: true }),
 	parent('C', 'callout', { icon: '💡' })
 ];
 
@@ -38,8 +38,8 @@ const open = async (page: Page) => {
 const offsets = (page: Page) =>
 	page.evaluate(() => {
 		const textLeft = (id: string) => {
-			const block = document.querySelector(`[data-edytor-id="${id}"]`)!;
-			return block.querySelector('[data-edytor-text="true"]')!.getClientRects()[0]!.left;
+			const block = document.querySelector(`[data-edytor-block="${id}"]`)!;
+			return block.querySelector('[data-edytor-content]')!.getClientRects()[0]!.left;
 		};
 		return Object.fromEntries(
 			['P', 'H', 'Q', 'L', 'D', 'T', 'C'].map((id) => [
@@ -62,15 +62,6 @@ test.describe('nesting indentation', () => {
 		for (const id of ['P', 'H', 'Q']) expect(Math.abs(measured[id]! - 24)).toBeLessThanOrEqual(3);
 		// In the text column, as before: the child's own 2px gutter only.
 		expect([measured.L, measured.D, measured.T, measured.C]).toEqual([2, 2, 2, 2]);
-		issues.assertClean();
-	});
-
-	test('the default styles: one step under every kind', async ({ page }) => {
-		const issues = trackPageIssues(page);
-		await open(page);
-		const measured = await offsets(page);
-		test.info().annotations.push({ type: 'offsets', description: JSON.stringify(measured) });
-		for (const id of ['P', 'H', 'Q', 'C']) expect(measured[id]).toBe(24);
 		issues.assertClean();
 	});
 

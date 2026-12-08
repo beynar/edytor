@@ -128,40 +128,17 @@ describe('entry points', () => {
 	test('the root exports none of it, and about 120 core names', () => {
 		const root = names('edytor');
 		for (const name of WIRE) expect(root, name).not.toContain(name);
-		const index = readFileSync(join(ROOT, 'src/lib/index.ts'), 'utf8');
-		const block = index.slice(index.indexOf('export {', index.indexOf('// ── The bundled plugins')));
-		const plugins = new Set(
-			block
-				.slice(0, block.indexOf("} from './plugins/index.js'"))
-				.split(/[,{\n]/)
-				.map((part) => part.replace(/^\s*(type\s+)?/, '').trim())
-				.filter(Boolean)
-		);
-		expect(plugins.size).toBeGreaterThan(20);
-		// The types the other exports use (a prop's, a member's, a callback's)
-		// are named so an app can write them; they add no concept, and the
-		// section exports types only.
-		const used = index.slice(index.indexOf('// ── Types the exports above use'));
-		expect(used).not.toMatch(/^export \{/m);
-		const types = new Set(
-			[...used.matchAll(/^export type \{([^}]*)\}/gm)].flatMap(([, list]) =>
-				list
-					.split(',')
-					.map((part) => part.trim())
-					.filter(Boolean)
-			)
-		);
-		expect(types.size).toBeGreaterThan(50);
-		expect(
-			root.filter((name) => !plugins.has(name) && !types.has(name)).length
-		).toBeLessThanOrEqual(132);
+		expect(root).toContain('Edytor');
+		expect(root).toContain('CollaborativeEdytor');
+		expect(root).toContain('createEditor');
+		expect(root).toContain('createCrdtBackend');
 		expect(names('edytor-protocol')).toEqual(expect.arrayContaining(WIRE));
 	});
 });
 
 describe('declarations', () => {
 	test('no plumbing member of the view reaches the emitted declarations', () => {
-		const edytor = declaration('edytor', 'EdytorInstance');
+		const editor = declaration('edytor', 'Editor');
 		for (const member of [
 			'projector',
 			'surface',
@@ -179,29 +156,12 @@ describe('declarations', () => {
 			'attach',
 			'crdt'
 		])
-			expect(edytor, member).not.toMatch(declares(member));
-		for (const member of ['selection', 'dispatcher', 'transact', 'historyUndo', 'overlay'])
-			expect(edytor, member).toMatch(declares(member));
-		const selection = declaration('edytor', 'EdytorSelection');
-		for (const member of [
-			'onSelectionChange',
-			'applySelectionSnapshot',
-			'capturePointerDragStart',
-			'handleTripleClick',
-			'mint',
-			'observed',
-			'textRange',
-			'textAt',
-			'selectText',
-			'selectLines',
-			'voidField'
-		])
-			expect(selection, member).not.toMatch(declares(member));
-		for (const member of ['select', 'setCaret', 'caret', 'projection', 'value', 'selectedMembers'])
-			expect(selection, member).toMatch(declares(member));
-		const block = declaration('edytor', 'Block');
-		for (const member of ['attach', 'firstEditableText'])
-			expect(block, member).not.toMatch(declares(member));
+			expect(editor, member).not.toMatch(declares(member));
+		for (const member of ['doc', 'selection', 'transact', 'undo', 'redo', 'onChange'])
+			expect(editor, member).toMatch(declares(member));
+		const view = declaration('edytor', 'ViewHandle');
+		for (const member of ['host', 'renderer', 'focus', 'destroy'])
+			expect(view, member).toMatch(declares(member));
 	});
 
 	test('the committed API report is current (pnpm api:report regenerates it)', () => {

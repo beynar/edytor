@@ -58,8 +58,8 @@ export default {
     }
 
     return routeDocumentSocket(request, env.ROOMS, documentId, (request) => {
-      // Development only: trusts whoever says they are `?user=…`.
-      const userId = new URL(request.url).searchParams.get('user');
+      // Development only: trusts whoever says they are `?token=…`.
+      const userId = new URL(request.url).searchParams.get('token');
       if (!userId) return null; // → closed 4403, the room is never reached
       return { userId, replica: requestedReplica(request) };
     });
@@ -83,7 +83,7 @@ The room is now at `ws://localhost:8787/rooms/<documentId>`. Wrangler runs the D
 </Step>
 <Step title="Connect the editor">
 
-Point the view at `/rooms`, use the document id as the room, and send the user as a parameter.
+Point the view at `/rooms`, use the document id as the room, and pass the user as `token`:
 
 ```svelte src/lib/Editor.svelte check
 <script lang="ts">
@@ -93,14 +93,14 @@ Point the view at `/rooms`, use the document id as the room, and send the user a
 </script>
 
 <CollaborativeEdytor
-  server="ws://localhost:8787/rooms"
+  url="ws://localhost:8787/rooms"
   room={documentId}
-  params={{ user: userId }}
-  actor={{ id: userId, name: userId }}
+  token={userId}
+  user={{ name: userId }}
 />
 ```
 
-Open the page in two browsers with different users: edits, carets and selections appear in both. In production, send a token instead of the user id (`params: { token }`) and derive the user from it in `authorize`.
+Open the page in two browsers with different users: edits, carets and selections appear in both. In production, pass a signed token (or an async token getter) in `token` and derive the user from it in `authorize`.
 
 </Step>
 <Step title="Deploy">
@@ -109,7 +109,7 @@ Open the page in two browsers with different users: edits, carets and selections
 npx wrangler deploy
 ```
 
-Then switch `server` to `wss://<your-worker-host>/rooms`.
+Then switch `url` to `wss://<your-worker-host>/rooms`.
 
 </Step>
 </Steps>

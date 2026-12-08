@@ -19,24 +19,27 @@ const config: PlaywrightTestConfig = {
 		port,
 		reuseExistingServer: !process.env.CI
 	},
-	testIgnore: [/editor-dst/, OWN_LANES],
+	testIgnore: [OWN_LANES],
 	use: {
 		baseURL: `http://127.0.0.1:${port}`
 	},
 	projects: [
 		{
 			name: 'chromium',
-			testIgnore: [/mobile-.+\.(test|spec)\.[jt]s/, /editor-dst/, CDP_SPEC, OWN_LANES],
-			use: { ...devices['Desktop Chrome'] }
+			testIgnore: [/mobile-.+\.(test|spec)\.[jt]s/, CDP_SPEC, OWN_LANES],
+			use: {
+				...devices['Desktop Chrome'],
+				...(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {})
+			}
 		},
 		{
 			name: 'firefox',
-			testIgnore: [/mobile-.+\.(test|spec)\.[jt]s/, /editor-dst/, CDP_SPEC, OWN_LANES],
+			testIgnore: [/mobile-.+\.(test|spec)\.[jt]s/, CDP_SPEC, OWN_LANES],
 			use: { ...devices['Desktop Firefox'] }
 		},
 		{
 			name: 'webkit',
-			testIgnore: [/mobile-.+\.(test|spec)\.[jt]s/, /editor-dst/, CDP_SPEC, OWN_LANES],
+			testIgnore: [/mobile-.+\.(test|spec)\.[jt]s/, CDP_SPEC, OWN_LANES],
 			use: { ...devices['Desktop Safari'] }
 		},
 		{

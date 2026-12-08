@@ -1,49 +1,64 @@
 ---
 title: Arrow move
-description: The arrow move plugin moves the caret's block with Mod+Shift and the arrow keys, as in Notion, and the selected blocks with Mod and the arrow keys.
+description: Move the current block or selected blocks up and down with Mod+Shift+ArrowUp and Mod+Shift+ArrowDown (built into richTextPlugin in v9).
 icon: arrow-up-down
 ---
 
-`createArrowMovePlugin()` moves blocks with the keyboard. <kbd>Mod</kbd> + <kbd>Shift</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd> moves the block holding the caret one step, as in Notion; <kbd>Mod</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd> moves the selected blocks. <kbd>Mod</kbd> is <kbd>Cmd</kbd> on macOS and <kbd>Ctrl</kbd> elsewhere.
+In Edytor v9, keyboard block moves are built directly into [`richTextPlugin()`](/docs/plugins/rich-text) — no separate arrow-move plugin is required:
 
-It is not a default plugin: list `createArrowMovePlugin()` in `plugins` to move blocks from the keyboard (see [Default plugins](/docs/plugins#default-plugins)). It takes no options.
+- <kbd>Mod</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> moves the active block (or selected blocks) up one sibling slot.
+- <kbd>Mod</kbd>+<kbd>Shift</kbd>+<kbd>↓</kbd> moves the active block (or selected blocks) down one sibling slot.
+
+<kbd>Mod</kbd> is <kbd>Cmd</kbd> on macOS and <kbd>Ctrl</kbd> elsewhere.
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
-	import { Edytor, createArrowMovePlugin } from 'edytor';
-
-	const plugins = [createArrowMovePlugin()];
+	import { Edytor, richTextPlugin } from 'edytor';
 </script>
 
-<Edytor {plugins} />
+<Edytor plugins={[richTextPlugin()]} />
 ```
 
 ## Try it
 
 <PluginDemo plugin="arrow-move" />
 
-Put the caret in a line and press <kbd>Mod</kbd> + <kbd>Shift</kbd> + <kbd>↑</kbd> or <kbd>↓</kbd> to move it. The editor is local to this page: a reload resets it.
+Place the caret in any line and press <kbd>Mod</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> or <kbd>↓</kbd> to reorder it. The editor is local to this page: a reload resets it.
 
 ## Behavior
 
-| Keys                                                   | Moves                                         | When                          |
-| ------------------------------------------------------ | --------------------------------------------- | ----------------------------- |
-| <kbd>Mod</kbd> + <kbd>Shift</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd> | The selected blocks; over a text range, every block it spans (as a [handle drag](/docs/plugins/block-handles#dragging-several-blocks) takes them); else the caret's block | A caret, text or block selection |
-| <kbd>Mod</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd>             | The selected blocks                           | A block selection             |
+- **Single block:** moves the block holding the caret up before its previous sibling or down after its next sibling.
+- **Multiple blocks:** when a block selection (`selection.kind === 'blocks'`) or a multi-block text range spans sibling blocks, all spanned top-level siblings move together as a contiguous group in one atomic undo step.
+- **Preserved subtrees:** any nested children of a moved block move with it.
+- **No nesting side effects:** arrow moves reorder within the same parent. To indent or outdent a block, use <kbd>Tab</kbd> and <kbd>Shift</kbd>+<kbd>Tab</kbd> (also bound by `richTextPlugin()`, or call `nestBlock` / `unnestBlock`).
 
-One step is:
+## Moving blocks programmatically or with custom chords
 
-| Direction | Move                                                                                 |
-| --------- | ------------------------------------------------------------------------------------ |
-| Up        | Before the previous sibling; from a first child, before the parent                   |
-| Down      | After the next sibling (never into its children); from a last child, after the parent |
+If you are not using `richTextPlugin()` — or want to bind additional chords such as <kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> — use `createBlockHandlesController` or the `moveBlocks` command directly:
 
-A key is claimed only when a block can take the step. Otherwise it keeps its default meaning: <kbd>Mod</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd> move the caret to the start or end of the document, and with <kbd>Shift</kbd> extend the selection there.
+```ts title="customArrowMove.ts" check
+import { moveBlocks, type Editor, type Plugin } from 'edytor';
 
-- Moving the caret's block keeps the caret in it, at the same offset; moving a text range's blocks keeps the range. A code block moves as one block: a caret or a range in its lines moves the code block.
-- A group of selected siblings, or of sibling blocks a text range spans, moves together, in document order (a block's children move with it, selected or not: the block selection a grip click makes over a range holds the children it covers). Blocks that are not siblings do not move.
-- Moved selected blocks stay selected, their selected children too, so you can press the key again.
-- A move never nests a block. To nest or outdent, use <kbd>Tab</kbd> and <kbd>Shift</kbd> + <kbd>Tab</kbd> (with [`allowNesting`](/docs/editor/edytor-component)), or a block handle's <kbd>Alt</kbd> + <kbd>→</kbd> and <kbd>Alt</kbd> + <kbd>←</kbd> (see [Block handles](/docs/plugins/block-handles#keyboard-moves)).
-- Each move is one undo step, and it runs as a `moveBlocks` operation that plugins can refuse.
+function moveActiveBlock(editor: Editor, dir: -1 | 1): boolean {
+	const sel = editor.selection;
+	const id = sel?.kind === 'range' ? sel.focus.block : sel?.ids[0];
+	if (!id) return false;
+	const pos = editor.doc.positionOf(id);
+	if (!pos) return false;
+	const siblings = editor.doc.children(pos.parent);
+	if (dir < 0 && pos.index > 0) {
+		return moveBlocks(editor, [id], pos.parent, pos.index - 1);
+	}
+	if (dir > 0 && pos.index < siblings.length - 1) {
+		return moveBlocks(editor, [siblings[pos.index + 1]!], pos.parent, pos.index);
+	}
+	return false;
+}
 
-The plugin calls `edytor.move({ blocks, direction })`, the same command block menus use. See [Commands](/docs/editor/commands).
+export const altArrowMovePlugin: Plugin = () => ({
+	keymap: {
+		'alt+arrowup': (ed) => moveActiveBlock(ed, -1),
+		'alt+arrowdown': (ed) => moveActiveBlock(ed, 1)
+	}
+});
+```

@@ -47,7 +47,7 @@ const commitMidWord = async (page: Page, jumpAfterMs: number | null) => {
 				'compositionend',
 				() =>
 					setTimeout(() => {
-						const element = document.querySelectorAll('[data-edytor-text="true"]')[1]!;
+						const element = document.querySelectorAll('[data-edytor-content]')[1]!;
 						const leaf = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
 						window.getSelection()!.collapse(leaf, 0);
 					}, delay),
@@ -63,7 +63,7 @@ const commitMidWord = async (page: Page, jumpAfterMs: number | null) => {
 	await ime.commit('か');
 	await ime.detach();
 	await expect
-		.poll(() => page.locator('[data-edytor-text="true"]').nth(1).textContent())
+		.poll(() => page.locator('[data-edytor-content]').nth(1).textContent())
 		.toBe('noかte');
 };
 
@@ -89,7 +89,7 @@ test.describe('cdp — the IME post-commit jump (V5, F-S10)', () => {
 		await expectSettled(page, [1, 3, true]);
 		await page.waitForTimeout(400);
 		await page.evaluate(() => {
-			const element = document.querySelectorAll('[data-edytor-text="true"]')[1]!;
+			const element = document.querySelectorAll('[data-edytor-content]')[1]!;
 			const leaf = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
 			window.getSelection()!.collapse(leaf, 1);
 		});

@@ -1,15 +1,14 @@
-import type { JSONDoc } from 'edytor';
-import { slashMenuPlugin } from '$registry/edytor/chrome/index.js';
+import type { JsonDoc } from 'edytor';
 import { basePlugins } from '../base';
 import type { PluginDemo } from '../types';
 import SlashEditor from './SlashEditor.svelte';
 
-const value: JSONDoc = {
+const initial: JsonDoc = {
 	children: [
 		{
 			id: 'intro',
 			type: 'paragraph',
-			content: [
+			runs: [
 				{ text: 'Type ' },
 				{ text: '/', marks: { code: true } },
 				{ text: ' on the empty line below, then ' },
@@ -19,16 +18,12 @@ const value: JSONDoc = {
 				{ text: ' to filter.' }
 			]
 		},
-		{ id: 'empty', type: 'paragraph', content: [{ text: '' }] }
+		{ id: 'empty', type: 'paragraph', runs: [] }
 	]
 };
 
-/** The editor around the Customize component: base chrome without the stock slash menu. */
-const customPlugins = () => basePlugins(slashMenuPlugin);
-
 export default {
-	value,
-	plugins: () => [...basePlugins()],
-	custom: SlashEditor,
-	customPlugins
+	initial,
+	plugins: () => basePlugins(),
+	custom: SlashEditor
 } satisfies PluginDemo;

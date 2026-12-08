@@ -1,6 +1,6 @@
 import { expect, test, type Page } from './editorTest';
 import { trackPageIssues } from './helpers';
-import { frames, openDoc, para, selectionValue, textBox, texts, walk } from './columnsPaths';
+import { frames, openDoc, para, textBox, walk } from './columnsPaths';
 
 /**
  * The formatting toolbar's chrome never takes focus on press (round 8): a
@@ -16,10 +16,19 @@ const focusInEditor = (page: Page) =>
 		return Boolean(root && document.activeElement && root.contains(document.activeElement));
 	});
 
+const selectionValue = (page: Page) =>
+	page.evaluate(() => (window as unknown as { __EDYTOR__: any }).__EDYTOR__.selection);
+
+const texts = (page: Page) =>
+	page.evaluate(() => {
+		const doc = (window as unknown as { __EDYTOR__: any }).__EDYTOR__.doc;
+		return doc.order().map((id: string) => doc.textOf(id));
+	});
+
 /** A point on the toolbar bar's own background: no button, no field under it. */
 const barBackground = (page: Page) =>
 	page.evaluate(() => {
-		const bar = document.querySelector<HTMLElement>('[data-edytor-toolbar-bar]')!;
+		const bar = document.querySelector<HTMLElement>('[data-testid="selection-toolbar"]')!;
 		const box = bar.getBoundingClientRect();
 		const y = box.top + box.height / 2;
 		for (let x = box.left + 1; x < box.right; x++) {
@@ -43,7 +52,7 @@ test.describe('a press on the toolbar’s background keeps the editor’s focus 
 		await walk(page, { x: start.x + 8, y: row - 6 }, start, 3);
 		await page.mouse.down();
 		const word = await page.evaluate(() => {
-			const text = document.querySelector('[data-edytor-id="P"] [data-edytor-text="true"]')!;
+			const text = document.querySelector('[data-edytor-block="P"] [data-edytor-content]')!;
 			const leaf = document.createTreeWalker(text, NodeFilter.SHOW_TEXT).nextNode()!;
 			const range = document.createRange();
 			range.setStart(leaf, 0);
@@ -63,7 +72,7 @@ test.describe('a press on the toolbar’s background keeps the editor’s focus 
 		await page.mouse.up();
 		await frames(page);
 		expect(await focusInEditor(page)).toBe(true);
-		expect(await selectionValue(page)).toMatchObject({ kind: 'text' });
+		expect(await selectionValue(page)).toMatchObject({ kind: 'range' });
 		await page.keyboard.type('Q');
 		await expect.poll(() => texts(page)).toEqual(['Q world', 'after']);
 		expect(await focusInEditor(page)).toBe(true);

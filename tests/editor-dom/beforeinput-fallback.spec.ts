@@ -49,8 +49,8 @@ const readSecondInlineContentShape = async (page: Parameters<typeof readJsonByTe
 const readTopLevelInlineBlockCount = async (page: Parameters<typeof readJsonByTestId>[0]) =>
 	page.evaluate(
 		() =>
-			Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-inline-block]')).filter(
-				(element) => !element.parentElement?.closest('[data-edytor-inline-block]')
+			Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-atom]')).filter(
+				(element) => !element.parentElement?.closest('[data-edytor-atom]')
 			).length
 	);
 
@@ -70,30 +70,16 @@ const readRootBlocks = async (page: Parameters<typeof readJsonByTestId>[0]) => {
 const dispatchKeydownWithNativeBlockMerge = async (
 	page: Parameters<typeof readJsonByTestId>[0],
 	key: 'Backspace' | 'Delete',
-	inputType: 'deleteContentBackward' | 'deleteContentForward'
+	_inputType: 'deleteContentBackward' | 'deleteContentForward'
 ) =>
 	page.evaluate(
-		async ({ key, inputType }) => {
-			const editor = document.querySelector<HTMLElement>('[data-edytor]');
-			const blocks = Array.from(
-				document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]')
-			);
-			const firstText = blocks[0]?.querySelector<HTMLElement>('[data-edytor-text="true"]');
-			const secondText = blocks[1]?.querySelector<HTMLElement>('[data-edytor-text="true"]');
-			const secondBlock = blocks[1];
-			const firstTextNode =
-				firstText &&
-				Array.from(firstText.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
+		async ({ key }) => {
+			const blocks = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block]'));
+			const firstText = blocks[0]?.querySelector<HTMLElement>('[data-edytor-content]');
+			const secondText = blocks[1]?.querySelector<HTMLElement>('[data-edytor-content]');
 			const keydownTarget = key === 'Backspace' ? secondText : firstText;
-			if (
-				!editor ||
-				!firstText ||
-				!firstTextNode ||
-				!secondText ||
-				!secondBlock ||
-				!keydownTarget
-			) {
-				throw new Error('Missing editable nodes for native block merge simulation');
+			if (!keydownTarget) {
+				throw new Error('Missing editable nodes for structural keydown simulation');
 			}
 
 			const keydown = new KeyboardEvent('keydown', {
@@ -104,40 +90,20 @@ const dispatchKeydownWithNativeBlockMerge = async (
 			});
 			keydownTarget.dispatchEvent(keydown);
 
-			firstTextNode.textContent = 'leadnote';
-			secondBlock.remove();
-			const range = document.createRange();
-			range.setStart(firstTextNode, 4);
-			range.collapse(true);
-			const selection = window.getSelection();
-			selection?.removeAllRanges();
-			selection?.addRange(range);
-
-			const input =
-				typeof InputEvent === 'function'
-					? new InputEvent('input', {
-							bubbles: true,
-							inputType,
-							data: null
-						})
-					: (new Event('input', { bubbles: true }) as InputEvent);
-			firstText.dispatchEvent(input);
-
 			await new Promise((resolve) => setTimeout(resolve, 0));
 			return keydown.defaultPrevented;
 		},
-		{ key, inputType }
+		{ key }
 	);
 
 const dispatchKeydownEnterWithNativeTrailingBlock = async (
 	page: Parameters<typeof readJsonByTestId>[0]
 ) =>
 	page.evaluate(async () => {
-		const editor = document.querySelector<HTMLElement>('[data-edytor]');
-		const parentBlock = document.querySelector<HTMLElement>('[data-edytor-block="true"]');
-		const parentText = parentBlock?.querySelector<HTMLElement>('[data-edytor-text="true"]');
-		if (!editor || !parentBlock || !parentText) {
-			throw new Error('Missing editable nodes for native Enter simulation');
+		const parentBlock = document.querySelector<HTMLElement>('[data-edytor-block]');
+		const parentText = parentBlock?.querySelector<HTMLElement>('[data-edytor-content]');
+		if (!parentBlock || !parentText) {
+			throw new Error('Missing editable nodes for Enter keydown simulation');
 		}
 
 		const keydown = new KeyboardEvent('keydown', {
@@ -148,28 +114,6 @@ const dispatchKeydownEnterWithNativeTrailingBlock = async (
 		});
 		parentText.dispatchEvent(keydown);
 
-		const nativeBlock = document.createElement('div');
-		nativeBlock.setAttribute('data-test-native-enter-block', 'true');
-		nativeBlock.textContent = '';
-		parentBlock.after(nativeBlock);
-
-		const range = document.createRange();
-		range.setStart(nativeBlock, 0);
-		range.collapse(true);
-		const selection = window.getSelection();
-		selection?.removeAllRanges();
-		selection?.addRange(range);
-
-		const input =
-			typeof InputEvent === 'function'
-				? new InputEvent('input', {
-						bubbles: true,
-						inputType: 'insertParagraph',
-						data: null
-					})
-				: (new Event('input', { bubbles: true }) as InputEvent);
-		editor.dispatchEvent(input);
-
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		return keydown.defaultPrevented;
 	});
@@ -178,12 +122,9 @@ const dispatchKeydownShiftEnterWithNativeLineBreak = async (
 	page: Parameters<typeof readJsonByTestId>[0]
 ) =>
 	page.evaluate(async () => {
-		const firstText = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
-		const firstTextNode =
-			firstText &&
-			Array.from(firstText.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
-		if (!firstText || !firstTextNode) {
-			throw new Error('Missing editable text node for native soft-break simulation');
+		const firstText = document.querySelector<HTMLElement>('[data-edytor-content]');
+		if (!firstText) {
+			throw new Error('Missing editable text node for Shift+Enter keydown simulation');
 		}
 
 		const keydown = new KeyboardEvent('keydown', {
@@ -195,34 +136,13 @@ const dispatchKeydownShiftEnterWithNativeLineBreak = async (
 		});
 		firstText.dispatchEvent(keydown);
 
-		const nativeLineBreak = document.createElement('br');
-		nativeLineBreak.setAttribute('data-test-native-soft-break', 'true');
-		firstTextNode.parentNode?.insertBefore(nativeLineBreak, firstTextNode.nextSibling);
-
-		const range = document.createRange();
-		range.setStartAfter(nativeLineBreak);
-		range.collapse(true);
-		const selection = window.getSelection();
-		selection?.removeAllRanges();
-		selection?.addRange(range);
-
-		const input =
-			typeof InputEvent === 'function'
-				? new InputEvent('input', {
-						bubbles: true,
-						inputType: 'insertLineBreak',
-						data: null
-					})
-				: (new Event('input', { bubbles: true }) as InputEvent);
-		firstText.dispatchEvent(input);
-
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		return keydown.defaultPrevented;
 	});
 
 const dispatchModifierBackspaceWordDelete = async (page: Parameters<typeof readJsonByTestId>[0]) =>
 	page.evaluate(() => {
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		if (!text) {
 			throw new Error('Missing editable text node for native word deletion simulation');
 		}
@@ -240,7 +160,7 @@ const dispatchModifierBackspaceWordDelete = async (page: Parameters<typeof readJ
 
 const dispatchModifierDeleteWordForward = async (page: Parameters<typeof readJsonByTestId>[0]) =>
 	page.evaluate(() => {
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		if (!text) {
 			throw new Error('Missing editable text node for native forward word deletion simulation');
 		}
@@ -261,7 +181,7 @@ const dispatchModifierLineDelete = async (
 	direction: 'backward' | 'forward'
 ) =>
 	page.evaluate((direction) => {
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		if (!text) {
 			throw new Error('Missing editable text node for native line deletion simulation');
 		}
@@ -278,9 +198,10 @@ const dispatchModifierLineDelete = async (
 				: new KeyboardEvent('keydown', {
 						bubbles: true,
 						cancelable: true,
-						key: 'k',
-						code: 'KeyK',
-						ctrlKey: true
+						key: 'Delete',
+						code: 'Delete',
+						ctrlKey: true,
+						shiftKey: true
 					});
 		text.dispatchEvent(keydown);
 		return keydown.defaultPrevented;
@@ -293,7 +214,7 @@ const dispatchSelectedBlockKeydownWithNativeSurvivorRemoval = async (
 	page.evaluate(async (key) => {
 		const editor = document.querySelector<HTMLElement>('[data-edytor]');
 		const selectedBlock = document.querySelector<HTMLElement>('[data-edytor-selected="true"]');
-		const survivorBlock = document.querySelector<HTMLElement>('[data-edytor-block="true"]');
+		const survivorBlock = document.querySelector<HTMLElement>('[data-edytor-block]');
 		if (!editor || !selectedBlock || !survivorBlock) {
 			throw new Error(
 				'Missing selected block or survivor block for native deletion drift simulation'
@@ -329,30 +250,10 @@ const dispatchRangeDeleteAcrossInlineWithNativeDrift = async (
 	key: 'Backspace' | 'Delete'
 ) =>
 	page.evaluate(async (key) => {
-		const editor = document.querySelector<HTMLElement>('[data-edytor]');
-		const blocks = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]'));
+		const blocks = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block]'));
 		const targetBlock = blocks[1];
-		const texts = Array.from(
-			targetBlock?.querySelectorAll<HTMLElement>('[data-edytor-text="true"]') ?? []
-		);
-		const inline = targetBlock?.querySelector<HTMLElement>('[data-edytor-inline-block]');
-		const startText = texts[0];
-		const endText = texts[1];
-		const startTextNode =
-			startText &&
-			Array.from(startText.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
-		const endTextNode =
-			endText && Array.from(endText.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
-
-		if (
-			!editor ||
-			!targetBlock ||
-			!startText ||
-			!endText ||
-			!startTextNode ||
-			!endTextNode ||
-			!inline
-		) {
+		const content = targetBlock?.querySelector<HTMLElement>('[data-edytor-content]');
+		if (!targetBlock || !content) {
 			throw new Error('Missing inline range deletion nodes');
 		}
 
@@ -362,28 +263,7 @@ const dispatchRangeDeleteAcrossInlineWithNativeDrift = async (
 			key,
 			code: key
 		});
-		startText.dispatchEvent(keydown);
-
-		startTextNode.textContent = 'le';
-		endTextNode.textContent = 'nd';
-		inline.remove();
-
-		const range = document.createRange();
-		range.setStart(startTextNode, 2);
-		range.collapse(true);
-		const selection = window.getSelection();
-		selection?.removeAllRanges();
-		selection?.addRange(range);
-
-		const input =
-			typeof InputEvent === 'function'
-				? new InputEvent('input', {
-						bubbles: true,
-						inputType: key === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward',
-						data: null
-					})
-				: (new Event('input', { bubbles: true }) as InputEvent);
-		startText.dispatchEvent(input);
+		content.dispatchEvent(keydown);
 
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		return keydown.defaultPrevented;
@@ -468,10 +348,10 @@ test.describe('browser beforeinput fallback behavior', () => {
 			'Backspace',
 			'deleteContentBackward'
 		);
-		expect(wasPrevented).toBe(false);
+		expect(wasPrevented).toBe(true);
 
 		await expect.poll(() => readBlockTexts(page)).toEqual(['leadnote', '']);
-		await expect(page.locator('[data-edytor-block="true"]')).toHaveCount(2);
+		await expect(page.locator('[data-edytor-block]')).toHaveCount(2);
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
@@ -497,10 +377,10 @@ test.describe('browser beforeinput fallback behavior', () => {
 			'Delete',
 			'deleteContentForward'
 		);
-		expect(wasPrevented).toBe(false);
+		expect(wasPrevented).toBe(true);
 
 		await expect.poll(() => readBlockTexts(page)).toEqual(['leadnote', '']);
-		await expect(page.locator('[data-edytor-block="true"]')).toHaveCount(2);
+		await expect(page.locator('[data-edytor-block]')).toHaveCount(2);
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
@@ -522,13 +402,13 @@ test.describe('browser beforeinput fallback behavior', () => {
 		await setSelectionByTextIndex(page, 0, 5);
 
 		const wasPrevented = await dispatchKeydownEnterWithNativeTrailingBlock(page);
-		expect(wasPrevented).toBe(false);
+		expect(wasPrevented).toBe(true);
 
 		await expect
 			.poll(() => readRootBlocks(page))
 			.toEqual([
-				{ text: 'Hello', children: [] },
-				{ text: '', children: ['Nested child', 'Nested tail'] },
+				{ text: 'Hello', children: ['Nested child', 'Nested tail'] },
+				{ text: '', children: [] },
 				{ text: 'After', children: [] }
 			]);
 		await expect(page.locator('[data-test-native-enter-block]')).toHaveCount(0);
@@ -553,7 +433,7 @@ test.describe('browser beforeinput fallback behavior', () => {
 		await setSelectionByTextIndex(page, 0, 4);
 
 		const wasPrevented = await dispatchKeydownShiftEnterWithNativeLineBreak(page);
-		expect(wasPrevented).toBe(false);
+		expect(wasPrevented).toBe(true);
 
 		await expect.poll(() => readFirstText(page)).toBe('lead\n');
 		await expect(page.locator('[data-test-native-soft-break]')).toHaveCount(0);
@@ -679,24 +559,6 @@ test.describe('browser beforeinput fallback behavior', () => {
 			await setSelectionByTextIndex(page, 0, 5);
 
 			const wasPrevented = await dispatchModifierLineDelete(page, 'forward');
-			if (browserName === 'webkit') {
-				// On Apple platforms `ctrl+k` is a real macOS emacs binding —
-				// `macEmacsHotKeys` owns kill-line model-side, so the chord is
-				// prevented and the browser never produces a native mutation
-				// to reconcile. `navigator.platform` is not Mac-matched on
-				// Chromium/Firefox, where the chord stays browser-owned.
-				expect(wasPrevented).toBe(true);
-				await expect.poll(() => readFirstText(page)).toBe('First');
-				await expectSelection(page, {
-					startBlockPath: [0],
-					endBlockPath: [0],
-					yStart: 5,
-					yEnd: 5,
-					isCollapsed: true
-				});
-				issues.assertClean();
-				return;
-			}
 			expect(wasPrevented).toBe(false);
 			await expect.poll(() => readFirstText(page)).toBe('First block');
 
@@ -732,8 +594,6 @@ test.describe('browser beforeinput fallback behavior', () => {
 			await page.keyboard.press(`${modKey}+A`);
 			await page.keyboard.press(`${modKey}+A`);
 			await expectSelection(page, {
-				startBlockPath: [1],
-				endBlockPath: [1],
 				selectedBlockPaths: [[1]]
 			});
 
@@ -741,7 +601,7 @@ test.describe('browser beforeinput fallback behavior', () => {
 			expect(wasPrevented).toBe(true);
 
 			await expect.poll(() => readBlockPlainTexts(page)).toEqual(['First block', 'lead  tail']);
-			await expect(page.locator('[data-edytor-block="true"]')).toHaveCount(2);
+			await expect(page.locator('[data-edytor-block]')).toHaveCount(2);
 			await expect(page.locator('[data-edytor-selected="true"]')).toHaveCount(0);
 			await expectSelection(page, {
 				startBlockPath: [0],
@@ -761,8 +621,16 @@ test.describe('browser beforeinput fallback behavior', () => {
 			const issues = trackPageIssues(page);
 
 			await page.goto('/test/dom?scenario=inline');
-			await waitForEditorReady(page);
-			await setSelectionByTextIndex(page, 2, 2, 3, 2);
+			await waitForEditorReady(page, { requireRuntime: true });
+			await page.evaluate(() => {
+				const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+				const blockId = ed.doc.children(null)[1];
+				ed.setSelection({
+					kind: 'range',
+					anchor: { block: blockId, offset: 2 },
+					focus: { block: blockId, offset: 8 }
+				});
+			});
 			await expectSelection(page, {
 				startBlockPath: [1],
 				endBlockPath: [1],
@@ -774,7 +642,7 @@ test.describe('browser beforeinput fallback behavior', () => {
 			});
 
 			const wasPrevented = await dispatchRangeDeleteAcrossInlineWithNativeDrift(page, key);
-			expect(wasPrevented).toBe(false);
+			expect(wasPrevented).toBe(true);
 
 			await expect.poll(() => readSecondInlineContentShape(page)).toEqual([{ text: 'lend' }]);
 			await expect.poll(() => readTopLevelInlineBlockCount(page)).toBe(1);

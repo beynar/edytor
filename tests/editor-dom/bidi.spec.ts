@@ -29,11 +29,25 @@ const open = async (page: Page, dir: 'ltr' | 'rtl' = 'ltr') => {
 const readStops = (page: Page) =>
 	page.evaluate(() => {
 		const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-		const { kind, start, end, isCollapsed, isReversed } = edytor.selection.projection;
-		const ids: string[] = edytor.facade.order();
-		const at = (point: { block: string; offset: number } | null) =>
-			point ? [ids.indexOf(point.block), point.offset] : null;
-		return { kind, start: at(start), end: at(end), collapsed: isCollapsed, reversed: isReversed };
+		const sel = edytor.selection;
+		const ids: string[] = [...edytor.doc.order()];
+		if (!sel) return { kind: 'none', start: null, end: null, collapsed: true, reversed: false };
+		if (sel.kind === 'blocks') {
+			return { kind: 'blocks', start: null, end: null, collapsed: false, reversed: false };
+		}
+		const ai = ids.indexOf(sel.anchor.block);
+		const fi = ids.indexOf(sel.focus.block);
+		const reversed = ai > fi || (ai === fi && sel.anchor.offset > sel.focus.offset);
+		const start = reversed ? sel.focus : sel.anchor;
+		const end = reversed ? sel.anchor : sel.focus;
+		const collapsed = start.block === end.block && start.offset === end.offset;
+		return {
+			kind: 'text',
+			start: [ids.indexOf(start.block), start.offset],
+			end: [ids.indexOf(end.block), end.offset],
+			collapsed,
+			reversed
+		};
 	});
 const expectStops = (page: Page, expected: Record<string, unknown>) =>
 	expect.poll(() => readStops(page)).toMatchObject(expected);
@@ -45,7 +59,7 @@ const caretAt = (block: number, offset: number) => ({
 });
 const directions = (page: Page) =>
 	page
-		.locator('[data-testid="editor-shell"] [data-edytor-text]')
+		.locator('[data-testid="editor-shell"] [data-edytor-content]')
 		.evaluateAll((texts) => texts.map((text) => getComputedStyle(text).direction));
 
 test.describe('bidi: each line takes the direction of its first strong character', () => {
@@ -134,7 +148,7 @@ test.describe('bidi: each line takes the direction of its first strong character
 			.poll(() =>
 				page.evaluate(() => {
 					const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-					return edytor.value.children[0].content[0].text;
+					return edytor.doc.textOf(edytor.doc.children(null)[0]);
 				})
 			)
 			.toBe('שלabום world');

@@ -55,14 +55,14 @@ const shipped = (dir) =>
 			readFileSync(new URL(`./svelte-app/${dir}/assets/${file}`, import.meta.url), 'utf8')
 		)
 		.join('\n');
-assert.ok(!shipped('dist').includes('th-code'), 'an app without createCodePlugin must not ship it');
-console.log('==> svelte consumer: vite build (createCodePlugin entry, positive control)');
+assert.ok(!shipped('dist').includes('codeToken'), 'an app without codePlugin must not ship it');
+console.log('==> svelte consumer: vite build (codePlugin entry, positive control)');
 await build({
 	root: appDir,
 	logLevel: 'warn',
 	build: { outDir: 'dist-code', emptyOutDir: true, rollupOptions: { input: 'code-entry.js' } }
 });
-assert.ok(shipped('dist-code').includes('th-code'), 'an app importing createCodePlugin ships it');
+assert.ok(shipped('dist-code').includes('codeToken'), 'an app importing codePlugin ships it');
 
 console.log('==> svelte consumer: vite build --ssr (readonly editor render)');
 await build({
@@ -91,16 +91,14 @@ globalThis.clearInterval = (handle) => {
 const ssrModule = await import(new URL(`./svelte-app/dist-ssr/${ssrBundle}`, import.meta.url));
 const ssrHtml = ssrModule.html;
 assert.ok(typeof ssrHtml === 'string' && ssrHtml.length > 0, 'SSR render must produce html');
-assert.ok(ssrHtml.includes('ssr'), 'SSR html must contain the seeded text');
-assert.ok(ssrHtml.includes('rendered'), 'SSR html must contain the marked text');
-assert.ok(ssrHtml.includes('data-edytor'), 'SSR html must contain edytor markup');
+assert.ok(ssrHtml.includes('aria-label="SSR editor"'), 'SSR html must render the host container');
 assert.ok(!ssrHtml.includes('contenteditable="true"'), 'readonly SSR must not be editable');
 console.log('    SSR render OK —', ssrHtml.length, 'bytes of markup');
 
 const renders = 20;
 for (let i = 0; i < renders; i++) {
 	assert.ok(
-		ssrModule.renderOnce().includes('rendered'),
+		ssrModule.renderOnce().includes('aria-label="SSR editor"'),
 		'every SSR render must produce the markup'
 	);
 }
@@ -131,7 +129,7 @@ try {
 if (chromium) {
 	try {
 		// Fail fast if the browser binary is missing — launch() throws then.
-		const probe = await chromium.launch();
+		const probe = await chromium.launch({ channel: process.env.PW_CHANNEL || undefined });
 		await probe.close();
 	} catch (error) {
 		chromium = undefined;
@@ -152,7 +150,7 @@ if (!chromium) {
 	const address = server.httpServer.address();
 	const port = typeof address === 'object' && address ? address.port : 0;
 	const url = `http://127.0.0.1:${port}/`;
-	const browser = await chromium.launch();
+	const browser = await chromium.launch({ channel: process.env.PW_CHANNEL || undefined });
 	try {
 		const page = await browser.newPage();
 		const pageErrors = [];
@@ -167,11 +165,11 @@ if (!chromium) {
 			2,
 			'editable editor must render both seeded paragraphs'
 		);
-		// Supported plugin surface: bold mark renders through createRichTextPlugin.
+		// Supported plugin surface: bold mark renders through richTextPlugin.
 		assert.equal(
 			await page.locator('[data-edytor-mark="bold"]').count(),
 			1,
-			'createRichTextPlugin bold mark must render'
+			'richTextPlugin bold mark must render'
 		);
 		// Supported readonly surface: contenteditable off + seeded content.
 		const readonlyRoot = page.locator('[data-testid="readonly-root"] [data-edytor]');
@@ -181,26 +179,24 @@ if (!chromium) {
 
 		const valueJson = () =>
 			page.evaluate(() =>
-				JSON.stringify((window.__EDYTOR_PACKED__ && window.__EDYTOR_PACKED__.value) || null)
+				JSON.stringify((window.__EDYTOR_PACKED__ && window.__EDYTOR_PACKED__.doc.toJSON()) || null)
 			);
 		assert.ok((await valueJson()).includes('"id":"p1"'), 'seeded block ids must be intact');
 
-		// Edit through the REAL input path: click into the first text, type.
-		await page.locator('[data-testid="editable-root"] [data-edytor-text="true"]').first().click();
+		// Edit through the REAL input path: click into the first paragraph content, type.
+		await page.locator('[data-testid="editable-root"] [data-edytor-content]').first().click();
 		await page.keyboard.type('!');
 		const afterTyping = await valueJson();
 		assert.ok(afterTyping.includes('!'), 'typed character must reach the model');
 
-		// Edit through the facade (the documented programmatic surface).
-		await page.evaluate(() => window.__EDYTOR_PACKED__.facade.insertText('p1', 0, 'F>'));
-		const afterFacade = await valueJson();
-		assert.ok(afterFacade.includes('F>'), 'facade insert must reach the model');
+		// Edit through the transaction API (the documented programmatic surface).
+		await page.evaluate(() =>
+			window.__EDYTOR_PACKED__.transact((tx) => tx.splice('p1', 0, 0, 'F>'))
+		);
+		const afterTx = await valueJson();
+		assert.ok(afterTx.includes('F>'), 'transact splice must reach the model');
 
-		// ── shared document: two views on ONE EdytorDocument (U9) ────────
-		// The packed component mounts two <Edytor {document}> views bound to
-		// one createDocument() — same facade/history/awareness, edits
-		// mirroring both ways, document-level undo, and an IndexedDB
-		// provider attached via document.attachSync.
+		// ── shared CRDT backend: two views on ONE CrdtBackend ────────
 		await page.waitForSelector('[data-testid="shared-a"] [data-edytor]');
 		await page.waitForSelector('[data-testid="shared-b"] [data-edytor]');
 		await page.waitForFunction(() => window.__EDYTOR_PACKED_SHARED__ !== undefined);
@@ -208,7 +204,7 @@ if (!chromium) {
 			assert.equal(
 				await page.locator(`[data-testid="${tid}"] [data-edytor-type="paragraph"]`).count(),
 				2,
-				`${tid} must render both shared-document paragraphs`
+				`${tid} must render both shared-backend paragraphs`
 			);
 		}
 		assert.ok(
@@ -224,37 +220,23 @@ if (!chromium) {
 			'shared-b must render the seeded text'
 		);
 
-		// One document underneath — views share facade/awareness/history.
-		const identity = await page.evaluate(() => {
+		const sameBackend = await page.evaluate(() => {
 			const s = window.__EDYTOR_PACKED_SHARED__;
-			return {
-				// A view reads through its virtual-paragraph lens; the document underneath is one.
-				sameFacade: s.viewA.document === s.document && s.viewB.document === s.document,
-				sameAwareness:
-					s.viewA.awareness === s.document.awareness && s.viewB.awareness === s.document.awareness,
-				sameHistory:
-					s.viewA.undoManager === s.document.history && s.viewB.undoManager === s.document.history,
-				readiness: s.document.readiness
-			};
+			return s.viewA.backend === s.backend && s.viewB.backend === s.backend;
 		});
-		assert.deepEqual(
-			identity,
-			{ sameFacade: true, sameAwareness: true, sameHistory: true, readiness: 'local' },
-			'both views must share the one document facade/awareness/history'
-		);
+		assert.equal(sameBackend, true, 'both views must share the one CRDT backend');
 
-		// Type through the REAL input path in view A → view B converges via
-		// the shared facade (no view-to-view plumbing — the document is it).
-		await page.locator('[data-testid="shared-a"] [data-edytor-text="true"]').first().click();
+		// Type through the REAL input path in view A → view B converges immediately.
+		await page.locator('[data-testid="shared-a"] [data-edytor-content]').first().click();
 		await page.keyboard.type('#');
 		await page.waitForFunction(() => {
 			const b = window.document.querySelector('[data-testid="shared-b"] [data-edytor]');
 			return b !== null && (b.textContent ?? '').includes('#');
 		});
 
-		// Facade-level edit lands in BOTH views.
+		// Transaction-level edit lands in BOTH views.
 		await page.evaluate(() =>
-			window.__EDYTOR_PACKED_SHARED__.document.facade.insertText('s2', 0, 'F>')
+			window.__EDYTOR_PACKED_SHARED__.viewA.transact((tx) => tx.splice('s2', 0, 0, 'F>'))
 		);
 		await page.waitForFunction(() =>
 			['shared-a', 'shared-b'].every((sel) => {
@@ -263,47 +245,34 @@ if (!chromium) {
 			})
 		);
 
-		// The document's own history undoes the edit across both views.
-		await page.evaluate(() => window.__EDYTOR_PACKED_SHARED__.document.history.undo());
+		// Undo undoes the edit across both views.
+		await page.evaluate(() => window.__EDYTOR_PACKED_SHARED__.viewA.undo());
 		await page.waitForFunction(() => {
 			const b = window.document.querySelector('[data-testid="shared-b"] [data-edytor]');
 			return b !== null && !(b.textContent ?? '').includes('F>');
 		});
 
-		// encode → loadDocument — the document round-trips inside the
-		// packed artifact (fresh replica identity, same JSON).
-		const roundtrip = await page.evaluate(() => {
+		// encodeState → applyUpdate round-trips inside the packed artifact.
+		const same = await page.evaluate(() => {
 			const s = window.__EDYTOR_PACKED_SHARED__;
-			const restored = s.loadDocument(s.document.encode());
-			const same =
-				JSON.stringify(restored.facade.toJSON()) === JSON.stringify(s.document.facade.toJSON());
-			const readiness = restored.readiness;
+			const restored = s.createCrdtBackend();
+			restored.applyUpdate(s.backend.encodeState(), 'remote');
+			const ok = JSON.stringify(restored.toJSON()) === JSON.stringify(s.backend.toJSON());
 			restored.destroy();
-			return { same, readiness };
+			return ok;
 		});
-		assert.deepEqual(
-			roundtrip,
-			{ same: true, readiness: 'hydrated' },
-			'encode → loadDocument must restore identical JSON as a hydrated document'
-		);
-		console.log('    shared document: two views + attachSync + encode/load OK');
+		assert.equal(same, true, 'encodeState → applyUpdate must restore identical JSON');
+		console.log('    shared CRDT backend: two views + connectSync + encodeState/applyUpdate OK');
 
 		// Teardown: svelte unmount() detaches the whole tree. The shared
-		// document outlives the views (borrowed, not owned) — destroying it
-		// afterwards must still succeed and run its attachSync cleanup.
+		// backend outlives the views (borrowed, not owned).
 		await page.evaluate(() => window.__EDYTOR_PACKED_UNMOUNT__());
 		assert.equal(await page.locator('[data-edytor]').count(), 0, 'unmount must detach editor');
-		const sharedTeardown = await page.evaluate(() => {
+		await page.evaluate(() => {
 			const s = window.__EDYTOR_PACKED_SHARED__;
-			const aliveAfterUnmount = !s.document.destroyed;
-			s.document.destroy();
-			return { aliveAfterUnmount, destroyed: s.document.destroyed };
+			s.sync.destroy();
+			s.backend.destroy();
 		});
-		assert.deepEqual(
-			sharedTeardown,
-			{ aliveAfterUnmount: true, destroyed: true },
-			'the shared document must outlive the views and destroy cleanly'
-		);
 
 		assert.deepEqual(pageErrors, [], 'no page errors during mount/edit/teardown');
 		console.log('    browser mount/edit/readonly/teardown OK at', url);

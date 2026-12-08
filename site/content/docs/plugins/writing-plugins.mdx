@@ -1,26 +1,36 @@
 ---
 title: Writing plugins
-description: The full plugin contract, every definition field and hook with its payload, and how to type snippets in your own plugins.
+description: The v9 plugin contract, every definition field and hook, custom DOM mounts, Svelte snippets, and exported types.
 icon: wrench
 ---
 
-This page lists everything a plugin can return and when each hook runs. The operation hooks, which see and can veto every edit, have their own page: [Operations](/docs/plugins/operations). For a complete plugin built from these pieces, see [Example plugin](/docs/plugins/example-plugin).
+This page documents everything a v9 plugin can return and when each hook runs. For transaction operations (`Tx` and `Op`), see [Operations](/docs/plugins/operations). For a complete plugin built from these pieces, see [Example plugin](/docs/plugins/example-plugin).
 
 ## The contract
 
 ```ts title="myPlugin.ts" check
 import type { Plugin } from 'edytor';
 
-export const myPlugin: Plugin = (edytor) => {
-	// Runs once, when the editor is created. Keep plugin state here.
+export const myPlugin: Plugin = (editor) => {
+	// Runs once when the editor is created. Keep plugin state and subscriptions here.
+	const offSelection = editor.onSelection((sel) => {
+		console.log('selection changed', sel);
+	});
+
 	return {
 		blocks: {},
 		marks: {},
-		inlineBlocks: {},
-		hotkeys: {},
-		commands: [],
-		onBeforeOperation: (change) => {},
-		onChange: (value) => {}
+		atoms: {},
+		keymap: {},
+		onBeforeCommit: (tx) => {
+			console.log('pending ops', tx.ops.length);
+		},
+		onChange: (change) => {
+			console.log('committed version', change.version);
+		},
+		onDestroy: () => {
+			offSelection();
+		}
 	};
 };
 ```
@@ -30,234 +40,255 @@ export const myPlugin: Plugin = (edytor) => {
 <TypeTable
   type={{
     blocks: {
-      type: "Record<string, BlockDefinition | Snippet>",
-      description: "Block kinds by type name. A bare snippet is shorthand for { snippet }. See Blocks.",
+      type: "Record<string, BlockDef>",
+      description: "Block kinds by type name: tag, class, attrs, blockAttrs, decorateRuns, placeholder, role, menu, and optional DOM mount.",
       typeDescriptionLink: "/docs/customization/blocks",
     },
     marks: {
-      type: "Record<string, MarkDefinition | Snippet>",
-      description: "Text marks by name. A bare snippet is shorthand for { snippet }. See Marks.",
+      type: "Record<string, MarkDef>",
+      description: "Inline text marks by name: tag, class, attrs, and optional mount.",
       typeDescriptionLink: "/docs/customization/marks",
     },
-    inlineBlocks: {
-      type: "Record<string, InlineBlockDefinition | Snippet>",
-      description: "Inline atoms by type name. See Inline blocks.",
+    atoms: {
+      type: "Record<string, AtomDef>",
+      description: "Inline atomic embeds (occupying offset length 1) by type name: tag, class, and optional mount.",
       typeDescriptionLink: "/docs/customization/inline-blocks",
     },
-    hotkeys: {
-      type: "Partial<Record<HotKeyCombination, HotKey>>",
-      description: "Key bindings such as 'mod+shift+k'. See Hotkeys.",
+    keymap: {
+      type: "Record<string, KeyHandler>",
+      description: "Normalized key chords such as 'mod+shift+k'. Return true to claim the key and stop later handlers.",
       typeDescriptionLink: "/docs/customization/hotkeys",
-    },
-    commands: {
-      type: "EditorCommand[]",
-      description: "Named commands. The slash menu lists them next to the block kinds.",
-    },
-    placeholder: {
-      type: "string | ((view) => string | null)",
-      description: "Text shown in empty blocks; the first plugin that declares one wins. See Placeholder.",
-      typeDescriptionLink: "/docs/customization/placeholder",
     },
   }}
 />
-
-Input rules and triggers are wired into the plugin's own hooks: return `withRulesAndTriggers(edytor, definitions, { inputRules, triggers })` ([Input rules and triggers](/docs/plugins/input-rules)).
 
 ### Hooks
 
 <TypeTable
   type={{
-    onBeforeOperation: {
-      type: "(change) => payload | void",
-      description: "Before every edit, on the command and each step it plans. Can veto, replace or rewrite it.",
-      typeDescriptionLink: "/docs/plugins/operations",
-    },
-    onAfterOperation: {
-      type: "(change) => void",
-      description: "Once per command, after it was written.",
+    onBeforeCommit: {
+      type: "(tx: Tx) => boolean | void",
+      description: "Runs before every local editor.transact() commits. Mutate tx.ops / tx.selection / tx.origin, or return false to cancel the commit.",
       typeDescriptionLink: "/docs/plugins/operations",
     },
     onChange: {
-      type: "(value: JSONDoc) => void",
-      description: "After every commit that changed the visible document.",
+      type: "(change: ChangeReport) => void",
+      description: "Runs after every commit (local, remote CRDT sync, or undo/redo) with the sets of dirty, orderChanged, and removed blocks.",
     },
-    onSelectionChange: {
-      type: "(selection: EdytorSelection) => void",
-      description: "After the selection value changed.",
-    },
-    onEdytorAttached: {
-      type: "({ node }) => (() => void) | void",
-      description: "When the editor element mounts. May return a cleanup.",
-    },
-    onBlockAttached: {
-      type: "({ node, block }) => (() => void) | void",
-      description: "When a block element mounts. May return a cleanup.",
-    },
-    onTextAttached: {
-      type: "({ node, text }) => (() => void) | void",
-      description: "When a text segment element mounts. May return a cleanup.",
-    },
-    onBeforeInput: {
-      type: "({ e, prevent }) => void",
-      description: "Before the editor performs a beforeinput it handles itself.",
-    },
-    onCopy: {
-      type: "({ e, prevent }) => void",
-      description: "Before the editor writes the clipboard on copy.",
-    },
-    onCut: {
-      type: "({ e, prevent }) => void",
-      description: "Before the editor writes the clipboard and deletes on cut.",
-    },
-    onPaste: {
-      type: "({ e, prevent }) => void",
-      description: "Before the editor imports external clipboard data or dropped files.",
-    },
-    onDeleteSelectedBlocks: {
-      type: "({ selectedBlocks, prevent }) => void",
-      description: "Before any gesture removes a block selection: Backspace or Delete (a word or line delete too), a cut, the block menu's Delete, or typing, a composition or a paste over it (Enter, Shift+Enter and a drop remove nothing, so they never run it).",
+    onDestroy: {
+      type: "() => void",
+      description: "Runs when editor.destroy() is called. Clean up listeners, timers, and controllers here.",
     },
   }}
 />
 
-## The prevent function
+In addition to the returned hooks, a plugin receives the `editor: Editor` instance when initialized and can subscribe directly to:
 
-Every hook whose payload has `prevent` can stop what the editor was about to do. Hotkeys use the same function:
+- `editor.onSelection((sel) => ...)` — notified whenever `editor.selection` changes.
+- `editor.subscribe(() => ...)` — notified on any document, selection, or readonly change.
+- `editor.onInvalidate((ids) => ...)` — notified when a visual-only re-render is requested via `editor.invalidate(ids)`.
 
-- `prevent()` stops the default behavior. Nothing is written.
-- `prevent(() => { ... })` stops it and runs your callback in its place.
+Remember to unsubscribe in `onDestroy`.
 
-`prevent` records the veto and returns: the rest of your hook still runs, so `return` after it when nothing else should happen. Within one hook the first call decides (a later `prevent(cb)` neither replaces its callback nor runs). The first plugin in list order that calls it wins; later plugins are not asked. The callback runs as a command of its own: if one of its edits is refused by another plugin, that edit is skipped and the callback continues.
+## Custom DOM rendering (`mount`)
 
-A `try`/`catch` around `prevent` changes nothing, since it throws nothing. A hook that throws `PreventionError` itself (the earlier way to veto) still vetoes; `PreventionError` and `isPrevention(error)` are exported from `edytor` for that transition.
+Fast blocks, marks, and atoms use declarative DOM descriptors (`tag`, `class`, `attrs`, `blockAttrs`). When a block needs interactive controls or third-party DOM libraries, define `mount(host, props)`:
 
-## Lifecycle hooks
+```ts title="badgeBlock.ts" check
+import type { BlockRecord, Plugin } from 'edytor';
 
-`onEdytorAttached`, `onBlockAttached` and `onTextAttached` run when the element mounts and may return a cleanup function, called when it unmounts. Anything else they return (nothing, a promise) is ignored. Use them to attach listeners or third-party libraries to the DOM.
+export const badgePlugin: Plugin = () => ({
+	blocks: {
+		badge: {
+			tag: 'div',
+			class: 'my-badge-body',
+			mount: (host, { block, editor, contentSlot, childrenSlot }) => {
+				const btn = host.ownerDocument.createElement('button');
+				btn.type = 'button';
+				btn.contentEditable = 'false';
 
-```ts title="anchors.ts" check
-import type { Plugin } from 'edytor';
+				const sync = (b: BlockRecord) => {
+					btn.textContent = String(b.data.label ?? 'Info');
+					btn.disabled = editor.readonly;
+				};
 
-export const anchorsPlugin: Plugin = () => ({
-	// Give every block element an id so it can be linked to.
-	onBlockAttached: ({ node, block }) => {
-		node.id = `block-${block.id}`;
-		return () => node.removeAttribute('id');
+				const onClick = () => {
+					const cur = editor.doc.block(block.id);
+					if (!cur || editor.readonly) return;
+					editor.transact((tx) => {
+						tx.patch(block.id, {
+							data: { label: cur.data.label === 'Done' ? 'Info' : 'Done' }
+						});
+					});
+				};
+
+				btn.addEventListener('click', onClick);
+				sync(block);
+				host.append(btn, contentSlot, childrenSlot);
+
+				return {
+					update: sync,
+					destroy: () => btn.removeEventListener('click', onClick)
+				};
+			}
+		}
 	}
 });
 ```
 
-- `onEdytorAttached({ node })` receives the contenteditable root. The overlay layer for your own chrome exists at this point as `edytor.overlay.layer`.
-- `onBlockAttached({ node, block })` runs once per block element. An element is re-created when its tag changes or the block moves, and the hook runs again for the new one.
-- `onTextAttached({ node, text })` runs for each text segment element, the span that holds a run of text between inline atoms.
+- `contentSlot` holds the editable text runs managed by Edytor's renderer. Append it into `host` where the text should appear.
+- `childrenSlot` holds nested child blocks. Append it into `host` if the block allows children.
+- Mark non-editable chrome controls with `contentEditable = 'false'` so the caret never enters them.
+- Return `{ update, destroy }` (or a cleanup function `() => void`) so updates patch in place without recreating DOM nodes.
 
-Attributes you add to a block element are left alone. Do not add or remove nodes inside the text elements: the editor restores the DOM it owns. See [Styling](/docs/customization/styling).
+## Block menu actions (`menu`)
 
-## Change and selection hooks
+Any `BlockDef` can declare a `menu(editor, blockId)` function returning `readonly BlockMenuAction[]`. When `createBlockMenuController` opens on a single block of that type, those actions are automatically included in the menu:
+
+```ts title="blockMenuAction.ts" check
+import type { Plugin } from 'edytor';
+
+export const resettablePlugin: Plugin = () => ({
+	blocks: {
+		callout: {
+			tag: 'div',
+			menu: (_editor, _blockId) => [
+				{
+					id: 'callout.reset',
+					label: 'Reset icon',
+					run: (ed, id) => {
+						ed.transact((tx) => tx.patch(id, { data: { icon: '💡' } }));
+						return true;
+					}
+				}
+			]
+		}
+	}
+});
+```
+
+## Change and selection subscriptions
 
 ```ts title="stats.ts" check
 import type { Plugin } from 'edytor';
 
-export const statsPlugin: Plugin = () => ({
-	onChange: (value) => {
-		// value is the whole document: { type: 'root', data?, children: [...] }
-		localStorage.setItem('draft', JSON.stringify({ data: value.data, children: value.children }));
-	},
-	onSelectionChange: (selection) => {
-		console.log(selection.value.kind); // 'none' | 'text' | 'atom' | 'blocks'
-	}
-});
-```
+export const statsPlugin: Plugin = (editor) => {
+	const offSelection = editor.onSelection((sel) => {
+		console.log('selection:', sel?.kind ?? 'none');
+	});
 
-- `onChange(value)` runs after every commit that changed the visible document: local edits, remote edits and undo or redo. `value` is the full JSON export, computed only when an `onChange` consumer exists. It is the same value the `<Edytor onChange>` prop receives.
-- `onDocChange(change)` runs after the same commits with the change report (`DocChange`: the blocks added, removed, moved, retyped or edited) and exports nothing, so a plugin that reacts to some blocks pays for those only. The report is shared with every other consumer and view, so it is read-only. A hook that throws is logged and the other consumers still run, as for `onChange`.
-- `onSelectionChange(selection)` runs after the selection value changed. A remote edit that only shifts where the selection is drawn does not trigger it. `selection` is the editor's `EdytorSelection`: `selection.value` is the value, `selection.projection` its blocks and offsets, `selection.caret` the caret as `{ block, offset }`.
-
-## Input and clipboard hooks
-
-These hooks receive the DOM event as `e` and a `prevent` function.
-
-**`onBeforeInput`** runs for the `beforeinput` events the editor performs itself instead of letting the browser apply them: <kbd>Enter</kbd> and <kbd>Shift</kbd> + <kbd>Enter</kbd>, deletions that are not a simple edit inside one text, the formatting input types (`formatBold` and the others that browser menus and iOS send), `insertLink`, `insertOrderedList`, `insertUnorderedList` and `insertHorizontalRule`. It runs after the key bindings and before the editor's own handling. The event's default is already prevented, so `prevent()` means nothing happens unless your callback does something. Plain typing that the browser performs is not seen here: it reaches `onBeforeOperation` as an `insertText` operation. Paste and drop do not reach this hook; use `onPaste`.
-
-**`onCopy` and `onCut`** run before the editor writes its clipboard data. `prevent()` stops the editor from writing anything and prevents the event's default; write your own data in the callback with `e.clipboardData.setData(...)`. A prevented cut also deletes nothing. Cut does not run in a readonly editor.
-
-**`onPaste`** runs after the editor checked for its own fragment format (content copied from an Edytor pastes without asking plugins), and before it imports external HTML or plain text. Pasted files reach the editor only through this hook: unclaimed files insert nothing. The hook also runs for dropped files and HTML, with an `e` that carries only `clipboardData`; for files dropped from outside it also gets `at`, where the drop indicator showed them landing (`{ block, position }`). A Shift-paste of plain text skips it.
-
-```ts title="noFiles.ts" check
-import type { Plugin } from 'edytor';
-
-export const noFilesPlugin: Plugin = () => ({
-	onPaste: ({ e, prevent }) => {
-		if (e.clipboardData?.files.length) {
-			prevent(() => alert('Upload files with the media button.'));
-		}
-	}
-});
-```
-
-**`onDeleteSelectedBlocks`** runs before any gesture removes a block selection, with the blocks that go, in document order. `prevent()` keeps them and refuses the gesture: nothing is inserted, a cut still writes the clipboard, and `edytor.dispatcher.last` reports `refused`.
-
-- **The gestures.** <kbd>Backspace</kbd> or <kbd>Delete</kbd> (with <kbd>Alt</kbd>, <kbd>Mod</kbd> or <kbd>Ctrl</kbd> too: a word or line delete removes the blocks as a plain one does), a cut, the block menu's Delete, and typing, a composition or a paste over the selection (each replaces the blocks with what it inserts).
-- **Not a removal.** A drop over a block selection inserts at the drop point, and <kbd>Enter</kbd> or <kbd>Shift</kbd>+<kbd>Enter</kbd> leaves the selection for the caret at the end of the first selected block's line, as in Notion (over selected dividers alone, it inserts a line after them): neither removes anything, so the hook does not run.
-- **The blocks named** (`edytor.selection.selectedMembers`): the selected blocks, a selected list or code block with its whole subtree (a closed toggle's hidden body in it too); any other selected block's unselected children stay, promoted into its place ([Block selection](/docs/editor/selection#block-selection)).
-- **Not named.** An unselected container that shows no text of its own (a list) left with no child goes with them but is not named; a plugin that tracks containers reads the command's `effect.removes` in `onBeforeOperation`. A code block is an island: it stays even when all of its lines go.
-
-To guard blocks against every command, including headless ones such as `edytor.deleteBlocks`, veto the operations whose `effect.removes` names them in `onBeforeOperation` ([Refusing an edit](/docs/plugins/operations#refusing-an-edit)).
-
-For the clipboard formats and paste rules, see [Clipboard](/docs/editor/clipboard).
-
-## Commands
-
-`commands` adds named actions that menus can list and run. The slash menu shows every command next to the block kinds, sectioned by `group`.
-
-```ts title="todoCommands.ts" check
-import type { Plugin } from 'edytor';
-
-export const todoCommandsPlugin: Plugin = () => ({
-	commands: [
-		{
-			id: 'todo.toggle',
-			label: 'Toggle to-do',
-			icon: '☑',
-			keywords: ['check', 'done'],
-			isEnabled: (edytor) => edytor.selection.caret?.block.type === 'todo-item',
-			run: (edytor) => {
-				const block = edytor.selection.caret?.block;
-				if (block) block.data.checked = !block.data.checked;
+	return {
+		onChange: (change) => {
+			if (change.dirty.size || change.removed.size) {
+				const snapshot = editor.doc.toJSON();
+				localStorage.setItem('draft', JSON.stringify(snapshot));
 			}
+		},
+		onDestroy: offSelection
+	};
+};
+```
+
+- `change.dirty` contains IDs of blocks whose content, type, or data changed.
+- `change.orderChanged` contains parent IDs (`null` for the root) whose child list changed.
+- `change.removed` contains IDs of removed blocks.
+- `change.local` is `true` for local edits and `false` for remote CRDT updates.
+- `change.history` is `true` when the change came from `undo()` or `redo()`.
+- `editor.doc.toJSON()` serializes the document to `JsonDoc` only when you call it, so plugins that inspect `change.dirty` pay nothing for untouched blocks.
+
+## Key bindings (`keymap`)
+
+Key chords are normalized via `normalizeChord` (case-insensitive, canonical modifier order `mod+ctrl+alt+shift+<key>` where `mod` is `⌘` on macOS and `Ctrl` elsewhere). Return `true` to handle the key and stop later handlers, or `false`/`undefined` to let the key fall through:
+
+```ts title="todoHotkey.ts" check
+import { toggleTodo, type Plugin } from 'edytor';
+
+export const todoHotkeyPlugin: Plugin = () => ({
+	keymap: {
+		'mod+shift+enter': (editor) => {
+			const sel = editor.selection;
+			if (sel?.kind !== 'range') return false;
+			return toggleTodo(editor, sel.focus.block);
 		}
-	]
+	}
 });
 ```
 
-<TypeTable
-  type={{
-    id: { type: "string", required: true, description: "Unique id. The first plugin to register an id wins." },
-    label: { type: "string", required: true, description: "Shown in menus." },
-    icon: { type: "string", description: "A short text icon." },
-    keywords: { type: "string[]", description: "Extra search terms." },
-    group: { type: "string", description: "The menu section. The slash menu lists 'Basic blocks' first, then groups in first-seen order; a command without one gets no heading." },
-    hint: { type: "string", description: "A shortcut shown right-aligned in the slash menu row, such as '##' or '⌘D'." },
-    isEnabled: { type: "(edytor) => boolean", description: "Hide or disable the command. Read the selection from the edytor passed: a + menu passes a view of the block being added." },
-    run: { type: "(edytor) => unknown", required: true, description: "The action. May be async." },
-  }}
+## Svelte snippets on `<Edytor>`
+
+If you prefer writing custom blocks or marks as Svelte 5 snippets instead of imperative `mount` functions, pass `SvelteBlockDef` or `SvelteMarkDef` directly to `<Edytor>`:
+
+```svelte title="CustomBlocks.svelte" check
+<script lang="ts">
+	import { Edytor, richTextPlugin, type BlockRecord, type Editor } from 'edytor';
+	import type { Snippet } from 'svelte';
+
+	type NoteProps = { block: BlockRecord; editor: Editor; content: Snippet; children: Snippet };
+</script>
+
+{#snippet noteBlock({ block, content, children }: NoteProps)}
+	<aside data-tone={String(block.data.tone ?? 'info')}>
+		<div class="note-content">{@render content()}</div>
+		<div class="note-children">{@render children()}</div>
+	</aside>
+{/snippet}
+
+<Edytor
+	plugins={[richTextPlugin()]}
+	blocks={{ note: { snippet: noteBlock } }}
 />
+```
 
-`isEnabled` hides the command wherever it answers `false`: the slash menu does not list it and `edytor.runCommand(id)` answers `false` without running it. Read the selection from the `edytor` it receives, not from an editor your plugin captured: the menu the block handle's `+` opens asks it of the block being added, through an `edytor` whose `selection.caret` is at the start of that block, an empty block of the parent's default kind (a stand-in with that `type` and the real `parent`, since the block does not exist yet). So `todo.toggle` above is not listed in a `+` menu: the block a `+` adds beside a to-do is a paragraph. A command that checks the parent (`caret?.block.parent?.type === 'callout'`) is listed beside a callout's children. See [From the block handle](/docs/plugins/slash-menu#from-the-block-handle).
+## Exported types
 
-Run a command by id with `edytor.runCommand(id)`. Block kinds with presets generate commands too, see [Blocks](/docs/customization/blocks#presets). See also [Commands](/docs/editor/commands).
-
-## Typing snippets
-
-The package exports the payload and instance types:
+All core plugin and editor types are exported from both `edytor` and `edytor/core` (`SvelteBlockDef` and `SvelteMarkDef` are exported from `edytor` and `edytor/svelte`):
 
 ```ts title="types.ts" check
 import type {
-	BlockSnippetPayload,
-	MarkSnippetPayload,
-	InlineBlockSnippetPayload,
-	EdytorInstance // the editor a plugin, hotkey or `bind:edytor` receives
+	AtomDef,
+	AtomRun,
+	AtomSpec,
+	BlockDef,
+	BlockId,
+	BlockMenuAction,
+	BlockRecord,
+	BlockRole,
+	BlockSpec,
+	ChangeReport,
+	Editor,
+	JsonDoc,
+	KeyHandler,
+	MarkDef,
+	Op,
+	Plugin,
+	Point,
+	Selection,
+	SvelteBlockDef,
+	SvelteMarkDef,
+	Tx
 } from 'edytor';
-```
 
-The UI plugins' snippets have their own types (`SlashMenuController`, `ToolbarController`, `BlockMenuController`, `BlockHandleSnippetPayload`, …); see [Menus and handles](/docs/customization/menus).
+export type PluginTypes = {
+	AtomDef: AtomDef;
+	AtomRun: AtomRun;
+	AtomSpec: AtomSpec;
+	BlockDef: BlockDef;
+	BlockId: BlockId;
+	BlockMenuAction: BlockMenuAction;
+	BlockRecord: BlockRecord;
+	BlockRole: BlockRole;
+	BlockSpec: BlockSpec;
+	ChangeReport: ChangeReport;
+	Editor: Editor;
+	JsonDoc: JsonDoc;
+	KeyHandler: KeyHandler;
+	MarkDef: MarkDef;
+	Op: Op;
+	Plugin: Plugin;
+	Point: Point;
+	Selection: Selection;
+	SvelteBlockDef: SvelteBlockDef;
+	SvelteMarkDef: SvelteMarkDef;
+	Tx: Tx;
+};
+```

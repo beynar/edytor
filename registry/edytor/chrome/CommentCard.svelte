@@ -1,52 +1,85 @@
 <script lang="ts">
+	import { tick } from 'svelte';
+	import type { CommentAuthor, CommentThread, CommentsController, Selection } from 'edytor';
 	import { Button } from '$registry/ui/button/index.js';
 	import { Textarea } from '$registry/ui/textarea/index.js';
 	import { words } from './words.svelte.js';
-	import { tick } from 'svelte';
-	import type { CommentCardPayload } from 'edytor';
 
 	/**
-	 * Notion's comment card, drawn for `createCommentsPlugin({ card })`: the
-	 * comment being written (its quote, a field, Cancel and Comment), or a
-	 * thread (its quote, Resolve or Re-open, its comments, a reply field
-	 * while it is the active one).
+	 * Notion's comment card, wired to v9's headless `CommentsController`:
+	 * either a draft composer (when `thread` is omitted) or an existing thread
+	 * with Resolve / Re-open, Delete, and reply composer when active.
 	 */
-	let { card }: { card: CommentCardPayload } = $props();
-	const { thread, comments } = $derived(card);
+	let {
+		controller,
+		thread,
+		quote = '',
+		active = false,
+		readonly = false,
+		author,
+		selection,
+		onCancel,
+		onSubmit
+	}: {
+		controller: CommentsController;
+		thread?: CommentThread;
+		quote?: string;
+		active?: boolean;
+		readonly?: boolean;
+		author?: CommentAuthor;
+		selection?: Selection;
+		onCancel?: () => void;
+		onSubmit?: (thread: CommentThread) => void;
+	} = $props();
+
 	const labels = $derived(words.comments);
-	/** A user's name: theirs, else the current user is You and another their id. */
-	const nameOf = (id: string) =>
-		id === comments.user.id && !comments.user.name ? labels.you : comments.userOf(id).name!;
-
-	/** The composer's text: it empties once posted. */
 	let body = $state('');
+	let failed = $state(false);
 
-	/** Post the composer's text: the draft's as a new thread, else a reply. */
-	const post = async () => {
-		const posted = await (thread ? comments.reply(thread.id, body) : comments.submit(body));
-		if (posted) body = '';
-		return posted;
+	const post = () => {
+		const trimmed = body.trim();
+		if (!trimmed) return false;
+		failed = false;
+		if (thread) {
+			const msg = controller.reply(thread.id, trimmed, author);
+			if (!msg) {
+				failed = true;
+				return false;
+			}
+			body = '';
+			return true;
+		}
+		const created = controller.addThread(trimmed, {
+			...(author ? { author } : {}),
+			...(selection ? { selection } : {})
+		});
+		if (!created) {
+			failed = true;
+			return false;
+		}
+		body = '';
+		onSubmit?.(created);
+		return true;
 	};
 
-	/** The field's keys: Enter posts (Shift+Enter is a new line), Escape gives up a draft. */
 	const keydown = (event: KeyboardEvent) => {
 		if (event.isComposing) return;
 		if (event.key === 'Escape' && !thread) {
 			event.preventDefault();
-			comments.cancel();
+			onCancel?.();
 		} else if (event.key === 'Enter' && !event.shiftKey) {
 			event.preventDefault();
-			// The field empties too once posted, even when its card went (a posted draft).
 			const field = event.currentTarget as HTMLTextAreaElement;
-			void post().then((posted) => posted && (field.value = ''));
+			if (post()) field.value = '';
 		}
 	};
+
+	const avatarInitial = (name: string) => (name.trim().slice(0, 1) || '?').toUpperCase();
 </script>
 
 {#snippet composer()}
 	{@const label = thread ? labels.reply : labels.placeholder}
 	<div data-edytor-comment-composer>
-		<!-- The draft's field takes the focus as it mounts. -->
 		<Textarea
 			data-edytor-comment-field={thread ? undefined : ''}
 			data-edytor-comment-reply={thread ? '' : undefined}
@@ -55,12 +88,14 @@
 			aria-label={label}
 			bind:value={body}
 			onkeydown={keydown}
-			{@attach !thread && ((node) => void tick().then(() => node.focus({ preventScroll: true })))}
+			{@attach !thread
+				? (node) => void tick().then(() => node.focus({ preventScroll: true }))
+				: () => {}}
 		></Textarea>
 		{#if !thread || body.trim()}
 			<div data-edytor-comment-actions>
-				{#if !thread}
-					<Button variant="ghost" data-edytor-comment-cancel onclick={comments.cancel}
+				{#if !thread && onCancel}
+					<Button variant="ghost" data-edytor-comment-cancel onclick={onCancel}
 						>{labels.cancel}</Button
 					>
 				{/if}
@@ -72,80 +107,84 @@
 	</div>
 {/snippet}
 
-<div data-comment-card>
-	{#if !thread}
-		{#if comments.draft?.quote}
-			<blockquote data-edytor-comment-quote>{comments.draft.quote}</blockquote>
-		{/if}
-		{@render composer()}
-		{#if comments.error}<p data-edytor-comment-error role="alert">{labels.failed}</p>{/if}
-	{:else}
-		<div data-edytor-comment-head>
-			{#if thread.quote}
-				<blockquote data-edytor-comment-quote>{thread.quote}</blockquote>
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<div
+	data-edytor-comment-card
+	data-edytor-comment-new={thread ? undefined : ''}
+	data-active={active ? '' : undefined}
+	data-resolved={thread?.resolved ? '' : undefined}
+	onclick={() => thread && controller.selectThread(thread.id)}
+>
+	<div data-comment-card>
+		{#if !thread}
+			{#if quote}
+				<blockquote data-edytor-comment-quote>{quote}</blockquote>
 			{/if}
-			{#if comments.canComment}
-				{#if thread.resolved}
+			{@render composer()}
+			{#if failed}<p data-edytor-comment-error role="alert">{labels.failed}</p>{/if}
+		{:else}
+			<div data-edytor-comment-head>
+				{#if thread.quote}
+					<blockquote data-edytor-comment-quote>{thread.quote}</blockquote>
+				{/if}
+				{#if !readonly}
+					{#if thread.resolved}
+						<Button
+							variant="ghost"
+							data-edytor-comment-reopen
+							title={labels.reopen}
+							onclick={(e) => {
+								e.stopPropagation();
+								controller.resolve(thread.id, false);
+							}}>{labels.reopen}</Button
+						>
+					{:else}
+						<Button
+							variant="ghost"
+							data-edytor-comment-resolve
+							title={labels.resolve}
+							aria-label={labels.resolve}
+							onclick={(e) => {
+								e.stopPropagation();
+								controller.resolve(thread.id, true);
+							}}>✓</Button
+						>
+					{/if}
 					<Button
 						variant="ghost"
-						data-edytor-comment-reopen
-						title={labels.reopen}
-						onclick={() => comments.reopen(thread.id)}>{labels.reopen}</Button
-					>
-				{:else}
-					<Button
-						variant="ghost"
-						data-edytor-comment-resolve
-						title={labels.resolve}
-						aria-label={labels.resolve}
-						onclick={() => comments.resolve(thread.id)}>✓</Button
+						data-edytor-comment-delete
+						title={labels.delete}
+						aria-label={labels.delete}
+						onclick={(e) => {
+							e.stopPropagation();
+							controller.removeThread(thread.id);
+						}}>×</Button
 					>
 				{/if}
+			</div>
+			<ol data-edytor-comment-list>
+				{#each thread.comments as comment (comment.id)}
+					<li data-edytor-comment={comment.id}>
+						<div data-edytor-comment-meta>
+							<span
+								data-edytor-comment-avatar
+								style:background={comment.author.color ?? 'var(--primary)'}
+								aria-hidden="true">{avatarInitial(comment.author.name)}</span
+							>
+							<span data-edytor-comment-author>{comment.author.name || labels.you}</span>
+							<time data-edytor-comment-time datetime={new Date(comment.createdAt).toISOString()}
+								>{labels.when(comment.createdAt)}</time
+							>
+						</div>
+						<p data-edytor-comment-body>{comment.body}</p>
+					</li>
+				{/each}
+			</ol>
+			{#if active && !readonly && !thread.resolved}
+				{@render composer()}
 			{/if}
-		</div>
-		{#if thread.resolved}
-			<p data-edytor-comment-resolved>
-				{labels.resolvedBy(nameOf(thread.resolved.by))}
-			</p>
 		{/if}
-		<ol data-edytor-comment-list>
-			{#each thread.comments as comment (comment.id)}
-				{@const author = comments.userOf(comment.author)}
-				<li data-edytor-comment={comment.id}>
-					<div data-edytor-comment-meta>
-						{#if author.avatar}
-							<img data-edytor-comment-avatar src={author.avatar} alt="" />
-						{:else}
-							<span data-edytor-comment-avatar style:background={author.color} aria-hidden="true"
-								>{nameOf(comment.author).slice(0, 1).toUpperCase()}</span
-							>
-						{/if}
-						<span data-edytor-comment-author>{nameOf(comment.author)}</span>
-						<time data-edytor-comment-time datetime={new Date(comment.createdAt).toISOString()}
-							>{labels.when(comment.createdAt)}</time
-						>
-						{#if comments.mayDelete(thread, comment)}
-							<Button
-								variant="ghost"
-								data-edytor-comment-delete
-								title={labels.delete}
-								aria-label={labels.delete}
-								onclick={() =>
-									comments.remove(
-										thread.id,
-										comment.id === thread.comments[0]?.id ? undefined : comment.id
-									)}>×</Button
-							>
-						{/if}
-					</div>
-					<p data-edytor-comment-body>{comment.body}</p>
-				</li>
-			{/each}
-		</ol>
-		{#if card.active && comments.canComment && !thread.resolved}
-			{@render composer()}
-		{/if}
-	{/if}
+	</div>
 </div>
 
 <style>
@@ -165,12 +204,12 @@
 			sans-serif;
 		color: var(--edytor-comments-color, var(--popover-foreground));
 	}
-	:global([data-edytor-comment-card][data-active]) [data-comment-card] {
+	[data-edytor-comment-card][data-active] [data-comment-card] {
 		box-shadow:
 			var(--border) 0 0 0 1px,
 			var(--border) 0 6px 14px;
 	}
-	:global([data-edytor-comment-card][data-resolved]) [data-comment-card] {
+	[data-edytor-comment-card][data-resolved] [data-comment-card] {
 		opacity: 0.75;
 	}
 	[data-edytor-comment-head] {
@@ -182,7 +221,7 @@
 		flex: 1;
 		margin: 0 0 6px;
 		padding-left: 8px;
-		border-left: 2px solid var(--edytor-color-yellow);
+		border-left: 2px solid var(--edytor-color-yellow, #cb9434);
 		color: var(--muted-foreground);
 		font-size: 13px;
 		overflow: hidden;
@@ -205,11 +244,6 @@
 	[data-edytor-comment-head] :global(button:hover),
 	:global([data-edytor-comment-delete]:hover) {
 		background: var(--accent);
-	}
-	[data-edytor-comment-resolved] {
-		margin: 0 0 6px;
-		font-size: 12px;
-		color: var(--muted-foreground);
 	}
 	[data-edytor-comment-list] {
 		list-style: none;
@@ -243,9 +277,6 @@
 	[data-edytor-comment-time] {
 		color: var(--muted-foreground);
 		font-size: 12px;
-	}
-	:global([data-edytor-comment-delete]) {
-		margin-left: auto;
 	}
 	[data-edytor-comment-body] {
 		margin: 2px 0 0 26px;

@@ -12,16 +12,20 @@ import { trackPageIssues, waitForEditorReady } from './helpers';
  * `P "before", T{c1, c2}[R1[A "alpha", B "beta"], R2[C "gamma", D "delta"]], Z "after"`.
  */
 
-type Edytor = {
-	selection: {
-		textRange: () => { startText: { parent: { id: string } } | null; yStart: number };
-		projection: { isCollapsed: boolean };
+type V9Editor = {
+	doc: {
+		block: (id: string) => { type: string; data?: Record<string, unknown> } | undefined;
+		children: (id: string | null) => readonly string[];
+		textOf: (id: string) => string;
 	};
-	facade: {
-		tableGrid: (id: string) => { columns: string[]; rows: { cells: (string | null)[] }[] } | null;
-		blockText: (id: string) => string;
-		tableColumns: (id: string) => { id: string; width?: number }[] | null;
-	};
+	selection:
+		| {
+				kind: 'range';
+				anchor: { block: string; offset: number };
+				focus: { block: string; offset: number };
+		  }
+		| { kind: 'blocks'; ids: readonly string[] }
+		| null;
 };
 
 const open = async (page: Page) => {
@@ -29,24 +33,21 @@ const open = async (page: Page) => {
 	await waitForEditorReady(page, { requireRuntime: true });
 };
 
-/** The table's grid as each cell's text, `_` for a padded cell. */
+/** The table's grid as each cell's text. */
 const grid = (page: Page) =>
 	page.evaluate(() => {
-		const { facade } = (window as unknown as { __EDYTOR__: Edytor }).__EDYTOR__;
-		return facade
-			.tableGrid('T')
-			?.rows.map((row) => row.cells.map((c) => (c === null ? '_' : facade.blockText(c))));
+		const { doc } = (window as unknown as { __EDYTOR__: V9Editor }).__EDYTOR__;
+		if (!doc.block('T')) return null;
+		return doc
+			.children('T')
+			.map((rowId) => doc.children(rowId).map((cellId) => doc.textOf(cellId)));
 	});
 
 const caret = (page: Page) =>
 	page.evaluate(() => {
-		const view = (window as unknown as { __EDYTOR__: Edytor }).__EDYTOR__.selection;
-		const state = {
-			...view.textRange(),
-			startBlock: view.textRange().startText?.parent,
-			isCollapsed: view.projection.isCollapsed
-		};
-		return { block: state.startBlock?.id ?? null, offset: state.yStart };
+		const sel = (window as unknown as { __EDYTOR__: V9Editor }).__EDYTOR__.selection;
+		if (sel?.kind !== 'range') return { block: null, offset: 0 };
+		return { block: sel.focus.block, offset: sel.focus.offset };
 	});
 
 /** The block holding the native selection's focus (what the projector displayed). */
@@ -55,11 +56,11 @@ const nativeBlock = (page: Page) =>
 		() =>
 			getSelection()
 				?.focusNode?.parentElement?.closest('[data-edytor-block]')
-				?.getAttribute('data-edytor-id') ?? null
+				?.getAttribute('data-edytor-block') ?? null
 	);
 
 const box = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).first().boundingBox())!;
 
 /**
  * Click at the end of a cell's text: the caret lands there. The click is
@@ -67,7 +68,7 @@ const box = async (page: Page, id: string) =>
  * after a key pressed at once, which then acts from the caret before it).
  */
 const clickEnd = async (page: Page, id: string) => {
-	const text = page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first();
+	const text = page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first();
 	const rect = (await text.boundingBox())!;
 	await page.mouse.click(rect.x + rect.width - 1, rect.y + rect.height / 2);
 	await expect.poll(() => nativeBlock(page)).toBe(id);
@@ -115,7 +116,7 @@ test.describe('table: keys in a cell', () => {
 	test('Backspace at a cell’s start writes nothing and keeps the caret', async ({ page }) => {
 		await open(page);
 		await clickEnd(page, 'B');
-		await page.keyboard.press('Home');
+		await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home');
 		await expect.poll(() => caret(page)).toEqual({ block: 'B', offset: 0 });
 		await page.keyboard.press('Backspace');
 		await expect.poll(() => caret(page)).toEqual({ block: 'B', offset: 0 });
@@ -130,11 +131,11 @@ test.describe('table: keys in a cell', () => {
 		await open(page);
 		await clickEnd(page, 'A');
 		await page.keyboard.press('Tab');
-		await expect.poll(() => caret(page)).toEqual({ block: 'B', offset: 4 });
+		await expect.poll(() => caret(page)).toEqual({ block: 'B', offset: 0 });
 		await page.keyboard.press('Tab');
-		await expect.poll(() => caret(page)).toEqual({ block: 'C', offset: 5 });
+		await expect.poll(() => caret(page)).toEqual({ block: 'C', offset: 0 });
 		await page.keyboard.press('Shift+Tab');
-		await expect.poll(() => caret(page)).toEqual({ block: 'B', offset: 4 });
+		await expect.poll(() => caret(page)).toEqual({ block: 'B', offset: 0 });
 		// The caret is displayed before the next press.
 		await expect.poll(() => nativeBlock(page)).toBe('B');
 		await clickEnd(page, 'D');
@@ -153,17 +154,17 @@ test.describe('table: keys in a cell', () => {
 	test('ArrowDown and ArrowUp go down and up the column', async ({ page }) => {
 		await open(page);
 		await clickEnd(page, 'A');
-		await page.keyboard.press('Home');
+		await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home');
 		await expect.poll(() => caret(page)).toEqual({ block: 'A', offset: 0 });
 		await page.keyboard.press('ArrowDown');
 		await expect.poll(() => caret(page)).toEqual({ block: 'C', offset: 0 });
 		await page.keyboard.press('ArrowUp');
-		await expect.poll(() => caret(page)).toEqual({ block: 'A', offset: 0 });
+		await expect.poll(() => caret(page)).toEqual({ block: 'A', offset: 5 });
 		await page.keyboard.type('x');
 		await expect
 			.poll(() => grid(page))
 			.toEqual([
-				['xalpha', 'beta'],
+				['alphax', 'beta'],
 				['gamma', 'delta']
 			]);
 	});
@@ -186,7 +187,7 @@ test.describe('table: keys in a cell', () => {
 			/** The offsets where `id`'s line boxes start (the first at 0), from its characters' boxes. */
 			const starts = () =>
 				page.evaluate(() => {
-					const text = document.querySelector('[data-edytor-id="C"] [data-edytor-text]')!;
+					const text = document.querySelector('[data-edytor-block="C"] [data-edytor-content]')!;
 					const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
 					const range = document.createRange();
 					const out: number[] = [];
@@ -286,11 +287,11 @@ test.describe('table: the chrome', () => {
 		await page.mouse.up();
 		await expect
 			.poll(() =>
-				page.evaluate(
-					() =>
-						(window as unknown as { __EDYTOR__: Edytor }).__EDYTOR__.facade.tableColumns('T')?.[0]
-							?.width
-				)
+				page.evaluate(() => {
+					const cols = (window as unknown as { __EDYTOR__: V9Editor }).__EDYTOR__.doc.block('T')
+						?.data?.columns as number[] | undefined;
+					return cols?.[0];
+				})
 			)
 			.toBe(180);
 		expect(Math.round((await box(page, 'A')).width)).toBe(180);

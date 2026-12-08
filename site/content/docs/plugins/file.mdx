@@ -1,80 +1,88 @@
 ---
 title: File
-description: The file plugin adds Notion's file block, an attachment uploaded through your upload function or linked, shown with its name and size.
+description: The file plugin adds a void attachment block for linked or uploaded files, storing src, name, and byte size.
 icon: paperclip
 ---
 
-`createFilePlugin()` adds Notion's file block: an empty panel (your `empty` snippet, `createMediaEmptyPlugin({ empty })`) until the block has a file, then the file's name and size, linking to it, with an editable caption. Files are uploaded through the `upload` function you provide, or linked. It is not a default plugin: list it.
+`filePlugin(options?)` adds the `file` void block (also included in `mediaPlugin(options?)`). When `data.src` is set, it renders a safe external download link (`target="_blank"`, `rel="noopener noreferrer"`); when empty and `upload` is provided, it renders a file picker and accepts pasted or dropped files not claimed by image/video/audio uploaders.
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
-	import { Edytor, createFilePlugin } from 'edytor';
+	import { Edytor, richTextPlugin, filePlugin } from 'edytor';
 
-	// Optional: an Upload button, and pasted or dropped files uploaded.
-	const files = createFilePlugin({
+	const files = filePlugin({
 		upload: async (file) => {
 			const body = new FormData();
 			body.append('file', file);
 			const response = await fetch('/api/uploads', { method: 'POST', body });
-			return (await response.json()).url;
+			return (await response.json()).url as string;
 		}
 	});
 </script>
 
-<Edytor plugins={[files]} />
+<Edytor plugins={[richTextPlugin(), files]} />
 ```
-
-A [slash menu](/docs/plugins/slash-menu) then lists "File" under `Media`. Without `upload`, files are linked only. The first media plugin given an `upload` (image, file, video or audio) also brings file drops: the drop line while files are dragged over the editor, and the blocks they become; without one, a file drop is ignored.
 
 ## Try it
 
 <PluginDemo plugin="file" />
 
-Press Upload on the empty block and pick any file, or type `/file` on an empty line. Drag a file from your desktop over the editor: a line shows where it lands. The upload keeps the file in this tab as an object URL. The editor is local to this page: a reload resets it.
+Upload or link a file in the empty block, or drag a file from your desktop over the editor. The editor is local to this page: a reload resets it.
 
 ## Customize
 
-The `row` snippet draws a file block that has a source. Here, a ticket with the extension as a badge, the name and the size.
+Override the `file` block snippet on `<Edytor blocks={{ file: ... }} />` to draw a custom attachment card while keeping `filePlugin({ upload })`'s upload handling:
 
 <PluginDemo plugin="file" variant="custom" />
 
 ```svelte title="FileEditor.svelte" check
 <script lang="ts">
-	import { Edytor, createFilePlugin, type FileRowPayload, type JSONDoc, type Plugin } from 'edytor';
+	import {
+		Edytor,
+		filePlugin,
+		richTextPlugin,
+		safeMediaSrc,
+		type BlockRecord,
+		type Editor,
+		type JsonDoc,
+		type Plugin
+	} from 'edytor';
+	import type { Snippet } from 'svelte';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
 
-	// File blocks drawn as a ticket: an extension badge, the name, the size.
-	// Uploads stay in this tab: the file's object URL.
-	const files = createFilePlugin({
-		row,
-		upload: async (file, report) => {
-			report.progress(1);
-			return URL.createObjectURL(file);
-		}
+	const files = filePlugin({
+		upload: async (file) => URL.createObjectURL(file)
 	});
+
+	type FileBlockProps = { block: BlockRecord; editor: Editor; content: Snippet; children: Snippet };
 
 	const extension = (name: string) => (name.split('.').pop() ?? 'file').slice(0, 4).toUpperCase();
 </script>
 
-{#snippet row(file: FileRowPayload)}
-	<a class="ticket" href={file.src} {@attach file.link}>
-		<span class="badge">{extension(file.name)}</span>
-		<span class="name">{file.name}</span>
-		{#if file.sizeLabel}<span class="size">{file.sizeLabel}</span>{/if}
-		<span class="arrow" aria-hidden="true">↓</span>
-	</a>
-	{#if file.uploading}<progress value={file.progress ?? undefined} max="1"></progress>{/if}
+{#snippet fileRow({ block }: FileBlockProps)}
+	{@const href = safeMediaSrc(block.data.src)}
+	{@const name = typeof block.data.name === 'string' && block.data.name ? block.data.name : 'Attachment'}
+	{#if href}
+		<a class="ticket" {href} target="_blank" rel="noopener noreferrer" contenteditable="false">
+			<span class="badge">{extension(name)}</span>
+			<span class="name">{name}</span>
+		</a>
+	{/if}
 {/snippet}
 
-<Edytor {value} plugins={[files, ...plugins]} aria-label="File demo" />
+<Edytor
+	{initial}
+	plugins={[richTextPlugin(), files, ...plugins]}
+	blocks={{ file: { role: { void: true }, snippet: fileRow } }}
+	aria-label="File demo"
+/>
 
 <style>
 	.ticket {
 		display: flex;
 		align-items: center;
-		gap: 12px;
+		gap: 10px;
 		padding: 10px 14px;
 		border: 1px dashed #c9a96e;
 		border-radius: 10px;
@@ -82,90 +90,54 @@ The `row` snippet draws a file block that has a source. Here, a ticket with the 
 		color: #4a3b1c;
 		text-decoration: none;
 	}
-	.ticket:hover {
-		background: #faf0d8;
-	}
 	.badge {
 		padding: 2px 8px;
 		border-radius: 6px;
 		background: #4a3b1c;
 		color: #fdf8ee;
-		font: 700 11px/18px ui-monospace, SFMono-Regular, Menlo, monospace;
-		letter-spacing: 0.06em;
+		font: 700 11px/18px ui-monospace, monospace;
 	}
 	.name {
-		flex: 1;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 		font-weight: 600;
-	}
-	.size {
-		color: #8a7547;
-		font-size: 12px;
-	}
-	.arrow {
-		color: #8a7547;
 	}
 </style>
 ```
 
-## Options
-
-`createFilePlugin(options)` takes a `FilePluginOptions`; the empty block is drawn by the view's media empty plugin. `upload` (an `Uploader`, `(file, report) => Promise<string>`) stores a file and answers its URL: the empty block's Upload and pasted or dropped files no other kind takes; without it the plugin takes links only.
+## Options (`MediaPluginOptions`)
 
 <TypeTable
   type={{
-    row: {
-      type: "Snippet<[FileRowPayload]>",
-      description: "The row of a file block with a source, replacing Notion's (a paperclip, the name and the size). The first file plugin listed in a view gives it.",
+    upload: {
+      type: "(file: File) => Promise<string>",
+      description: "Stores an uploaded file and resolves with its URL. Enables empty-block file pickers and pasted/dropped file uploads.",
     },
   }}
 />
 
-`row` receives a `FileRowPayload`: `block` (`undefined` in a suggestion's preview), `src`, `name`, `size` (bytes, when it was uploaded), `sizeLabel` (that size in the view's words, `''` without one), `uploading` (`true` while its file uploads: `name` and `size` are the file's at once, `src` its local object URL), `progress` (`0` to `1` while uploading, `null` until `upload` reports one) and `link`, the attachment of your `a`, as a menu's row takes its own: `target="_blank"`, `rel="noopener noreferrer nofollow"`, `draggable="false"` and `download` (the name). Render its `href={file.src}` yourself, so a server-rendered readonly view links too. A click on it opens the link, in an editable view too; a press on the block around it selects the block (see [presses on chrome](/docs/customization/blocks#presses-on-chrome)). It is drawn inside the block's void wrapper (`[data-edytor-file]`), above the caption.
+## Block shape & helpers
 
-```svelte title="Files.svelte" check
-<script lang="ts">
-	import { Edytor, createFilePlugin, type FileRowPayload } from 'edytor';
+| Field  | Type     | Meaning                                                               |
+| ------ | -------- | --------------------------------------------------------------------- |
+| `src`  | `string` | Validated via `safeMediaSrc(value)` (`http(s):` or `blob:` only)      |
+| `name` | `string` | Display filename (falls back to the last URL path segment if omitted) |
+| `size` | `number` | File size in bytes                                                    |
 
-	const files = createFilePlugin({ row });
-</script>
+```ts title="insertFileExample.ts" check
+import { insertFile, type BlockId, type Editor } from 'edytor';
 
-{#snippet row(file: FileRowPayload)}
-	<a class="attachment" href={file.src} {@attach file.link}>
-		<span>{file.name}</span>
-		{#if file.sizeLabel}<small>{file.sizeLabel}</small>{/if}
-	</a>
-{/snippet}
-
-<Edytor plugins={[files]} />
+export function attachSpecPdf(editor: Editor): BlockId | undefined {
+	return insertFile(editor, {
+		src: 'https://example.com/files/spec.pdf',
+		name: 'spec.pdf',
+		size: 245_760
+	});
+}
 ```
-
-
-## The kind
-
-| Kind   | Element  | Data                                          | Preset                                                                |
-| ------ | -------- | --------------------------------------------- | --------------------------------------------------------------------- |
-| `file` | `figure` | `{ src: string, name: string, size?: number }` | File (📎, group `Media`, keywords `attachment`, `upload`, `pdf`) |
-
-An upload stores the URL `upload` answers with the picked file's `name` and `size` (bytes), as one data write, only when the block is still there, a file block and without a source (a source a collaborator set while the upload ran stays); a link stores its URL with the name read from its last path segment. A source is accepted only when it is an `http:`/`https:` URL with a host or a `blob:` URL of one (`safeMediaSrc`), never `data:`: a file stored inline would be sent in every update. The rendered link has `target="_blank"`, `rel="noopener noreferrer nofollow"` and `download` set to the name.
-
-The block is void like the [image](/docs/plugins/image), and its only text is the caption. The command id is `block.file`. Its role is in `defaultSemantics`. In a readonly view the empty block is a passive placeholder, so a viewer never runs `upload`. With `upload`, pasted and dropped files no other kind takes (a PDF, an archive; an image goes to the image block, a video or audio file to theirs when those kinds upload) become file blocks, shown uploading with a progress bar, one undo step for the paste; a dropped file lands where the drop indicator shows while you drag it over the editor, between blocks, inside one or beside one, as a block drag does; see [Pasted and dropped files](/docs/editor/clipboard#pasted-and-dropped-files).
-
-## Clipboard
-
-- Copying exports `<figure data-edytor-file><a href="…">name</a><figcaption>caption</figcaption></figure>`; the plain text is the URL, then the caption.
-- Pasting that HTML back imports a file block.
 
 ## Styling
 
-| Selector                    | Matches                         |
-| --------------------------- | ------------------------------- |
-| `[data-edytor-type='file']` | The `figure`                    |
-| `[data-edytor-file]`        | The link's wrapper              |
-| `[data-edytor-file-name]`   | The name                        |
-| `[data-edytor-file-size]`   | The size (`5 B`, `1.2 MB`)      |
-
-The row's look (its shade, the hover, the muted size) is the [Notion theme](/docs/customization/styling#notion-theme)'s. The empty state uses the shared `media` selectors (see [Embed](/docs/plugins/embed#styling)).
+| Selector                    | Matches                |
+| --------------------------- | ---------------------- |
+| `[data-edytor-type='file']` | Outer block wrapper    |
+| `.v9-file`                  | Inner attachment wrapper |
+| `.v9-file-link`             | Attachment `<a>` link  |

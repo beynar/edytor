@@ -1,144 +1,365 @@
-import type { Block } from '$lib/block/block.svelte.js';
-import { convertToKind, type KindRow } from '$lib/kinds.js';
-import type { InputRule, Plugin } from '$lib/plugins.js';
-import { jsonEquals } from '$lib/utils/json.js';
-import { withRulesAndTriggers } from './triggers/triggers.js';
+import { registerPlainPasteParser } from '../commands/clipboard.js';
+import { nextId, portsOf } from '../core/local.js';
+import { caret, isCollapsed, samePoint } from '../core/selection.js';
+import type { BlockSpec, ContentRun, Marks, Op, Plugin, Tx } from '../core/types.js';
 
-/**
- * Notion's inline markdown, completed by the typed closing character: the
- * mark, the opening marker's start and length, the content's length and
- * the closing marker already typed. `**b**` bold, `*i*`/`_i_` italic,
- * `` `c` `` code, `~s~`/`~~s~~` strike.
- */
-const inlineMarkdown = (before: string, typed: string) => {
-	const find = (open: string, closing: string, mark: string) => {
-		const body = before.slice(0, before.length - closing.length);
-		const at = body.lastIndexOf(open);
-		const content = at === -1 ? '' : body.slice(at + open.length);
-		// Non-empty, not padded, and not the tail of a longer marker (`***`).
-		if (!content || content.trim() !== content || content.includes(open)) return null;
-		if (open.length === 1 && body[at - 1] === open) return null;
-		return { mark, start: at, open: open.length, content: content.length, closing: closing.length };
+export const MARKDOWN_SHORTCUT_ORIGIN = 'markdown-shortcut';
+
+type BlockRule = readonly [
+	RegExp,
+	string,
+	((m: RegExpMatchArray) => Record<string, unknown>)?,
+	number?
+];
+const headingData = (m: RegExpMatchArray) => ({ level: m[1]!.length });
+const todoData = (m: RegExpMatchArray) => ({ checked: /x/i.test(m[1] ?? '') });
+
+const SPACE_RULES: readonly BlockRule[] = [
+	[/^(#{1,3}) $/, 'heading', headingData],
+	[/^>> $/, 'toggle', () => ({ open: true })],
+	[/^> $/, 'quote'],
+	[/^[-*] $/, 'bullet'],
+	[/^\d+\. $/, 'ordered'],
+	[/^\[([ xX]?)\] $/, 'todo', todoData],
+	[/^```([\w-]*) $/, 'code', (m) => ({ language: m[1] ?? '' }), 1],
+	[/^--- $/, 'divider', undefined, 3]
+];
+
+const UB = '[\\p{L}\\p{N}_/:]';
+const INLINE_SPECS = '**bold __bold ~~strike `code *italic _italic'.split(' ').map((spec) => {
+	const len = spec[0] === spec[1] ? 2 : 1;
+	const ch = spec[0]!;
+	const esc = ch === '*' ? '\\*' : ch;
+	const del = esc.repeat(len);
+	const lb = ch === '_' ? UB : esc;
+	const body = ch === '_' ? '[^_\\n]' : `[^${esc}]`;
+	const src = `(?<!${lb})${del}(${body}+)${del}`;
+	return [
+		ch,
+		new RegExp(`${src}$`, ch === '_' ? 'u' : ''),
+		len,
+		spec.slice(len),
+		ch === '_' ? `${src}(?!${UB})` : src
+	] as const;
+});
+const INLINE_RULES = INLINE_SPECS;
+
+const applyShortcut = (tx: Tx, ops: Op[], selection: ReturnType<typeof caret>): true => {
+	tx.ops.splice(0, tx.ops.length, ...ops);
+	tx.selection = selection;
+	tx.origin = MARKDOWN_SHORTCUT_ORIGIN;
+	return true;
+};
+
+type TextInsertOp = Extract<Op, { op: 'splice' }> & { ins: string };
+
+const replaceBlock = (
+	tx: Tx,
+	block: string,
+	del: number,
+	type: string,
+	data?: Record<string, unknown>,
+	afterId?: string,
+	defaultType?: string
+): true => {
+	const pos = afterId ? tx.doc.positionOf(block) : null;
+	const ops: Op[] = [
+		...(del ? [{ op: 'splice' as const, block, offset: 0, del }] : []),
+		{ op: 'patch', target: block, type, ...(data ? { data } : {}) },
+		...(pos && afterId && defaultType
+			? [
+					{
+						op: 'insert' as const,
+						parent: pos.parent,
+						index: pos.index + 1,
+						blocks: [{ id: afterId, type: defaultType }]
+					}
+				]
+			: [])
+	];
+	return applyShortcut(tx, ops, caret(pos && afterId ? afterId : block, 0));
+};
+
+const tryEnterBlockRule = (tx: Tx, defaultType: string): boolean => {
+	const op = tx.ops.length === 1 ? tx.ops[0]! : null;
+	if (op?.op !== 'split' || tx.doc.block(op.block)?.type !== defaultType) return false;
+	const text = tx.doc.textOf(op.block);
+	if (op.offset !== text.length) return false;
+	if (text === '---')
+		return (
+			!!tx.doc.positionOf(op.block) &&
+			replaceBlock(tx, op.block, 3, 'divider', undefined, op.newId, defaultType)
+		);
+	const m = text.match(/^```([\w-]*)$/);
+	return !!m && replaceBlock(tx, op.block, text.length, 'code', { language: m[1] ?? '' });
+};
+
+const trySpaceBlockRule = (
+	tx: Tx,
+	op: TextInsertOp,
+	defaultType: string,
+	beforeText: string
+): boolean => {
+	if (!op.ins.endsWith(' ') || tx.doc.block(op.block)?.type !== defaultType) return false;
+	const prefix = beforeText.slice(0, op.offset) + op.ins;
+	const hasTail = beforeText.length > op.offset;
+	for (const [re, type, dataFn, flags = 0] of SPACE_RULES) {
+		const m = prefix.match(re);
+		if (!m || (flags & 1 && hasTail)) continue;
+		return replaceBlock(
+			tx,
+			op.block,
+			op.offset,
+			type,
+			dataFn?.(m),
+			flags & 2 ? nextId('b') : undefined,
+			defaultType
+		);
+	}
+	return false;
+};
+
+type PendingMarkClear = { readonly block: string; readonly offset: number; readonly mark: string };
+
+const tryInline = (
+	tx: Tx,
+	op: TextInsertOp,
+	beforeText: string,
+	hasEquationAtom: boolean
+): PendingMarkClear | true | null => {
+	const { block, offset, ins } = op;
+	const blk = tx.doc.block(block);
+	if (
+		!blk ||
+		blk.type === 'code' ||
+		op.marks?.code ||
+		(offset > 0 && tx.doc.marksAt({ block, offset }).code)
+	)
+		return null;
+
+	const sp = (
+		at: number,
+		del: number,
+		text?: string | { id: string; type: string; data: Record<string, unknown> },
+		marks?: Marks
+	): Op => ({
+		op: 'splice',
+		block,
+		offset: at,
+		del,
+		...(text !== undefined ? { ins: text } : {}),
+		...(marks ? { marks } : {})
+	});
+	const baseWithout = (at: number, mark: string): Marks => {
+		const m: Marks = at > 0 ? { ...tx.doc.marksAt({ block, offset: at }) } : {};
+		delete m[mark];
+		return m;
 	};
-	if (typed === '`') return find('`', '', 'code');
-	if (typed === '*')
-		return before.endsWith('*') ? find('**', '*', 'bold') : find('*', '', 'italic');
-	if (typed === '_') return find('_', '', 'italic');
-	if (typed === '~')
-		return before.endsWith('~') ? find('~~', '~', 'strike') : find('~', '', 'strike');
+	const before = beforeText.slice(0, offset);
+	const upToCaret = before + ins;
+
+	if (hasEquationAtom && ins.endsWith('$')) {
+		const m = upToCaret.match(/\$\$([^$\n]+)\$\$$/);
+		const tex = m?.[1]?.trim();
+		if (m?.index !== undefined && tex) {
+			const del = offset - m.index;
+			return applyShortcut(
+				tx,
+				[
+					...(del > 0 ? [sp(m.index, del)] : []),
+					sp(m.index, 0, { id: nextId('a'), type: 'equation', data: { tex } })
+				],
+				caret(block, m.index + 1)
+			);
+		}
+	}
+
+	if (ins === ' ') {
+		const m = before.match(/(?:^|\s)(https?:\/\/[^\s<>()]+)$/);
+		const rawUrl = m?.[1];
+		const url = rawUrl?.replace(/[.,;:!?]+$/, '');
+		if (rawUrl && url && url.length > 11) {
+			const urlStart = offset - rawUrl.length;
+			if (!tx.doc.marksAt({ block, offset: urlStart + 1 }).link) {
+				const baseMarks = baseWithout(urlStart, 'link');
+				return applyShortcut(
+					tx,
+					[
+						{
+							op: 'format',
+							block,
+							offset: urlStart,
+							len: url.length,
+							marks: { link: url }
+						},
+						sp(offset, 0, ' ', baseMarks)
+					],
+					caret(block, offset + 1, baseMarks)
+				);
+			}
+		}
+		return null;
+	}
+
+	const lastChar = ins[ins.length - 1]!;
+	if (!'*`~_'.includes(lastChar)) return null;
+	for (const [trigger, pattern, len, mark] of INLINE_RULES) {
+		if (trigger !== lastChar) continue;
+		const m = upToCaret.match(pattern);
+		if (m?.index === undefined) continue;
+		const inner = m[1]!;
+		if (mark !== 'code' && !inner.trim().length) continue;
+		const matchStart = m.index;
+		const diff = len - ins.length;
+		const nextOps: Op[] =
+			diff > 0 ? [sp(offset - diff, diff)] : diff < 0 ? [op, sp(offset - diff, len)] : [];
+		nextOps.push(sp(matchStart, len), {
+			op: 'format',
+			block,
+			offset: matchStart,
+			len: inner.length,
+			marks: { [mark]: true }
+		});
+		const landingOffset = matchStart + inner.length;
+		applyShortcut(tx, nextOps, caret(block, landingOffset, baseWithout(matchStart, mark)));
+		return { block, offset: landingOffset, mark };
+	}
 	return null;
 };
 
-/**
- * The text that can complete inline markdown: a closing marker after
- * marked-up text (the rule's filter; `inlineMarkdown` reads the markers).
- */
-const INLINE = new RegExp(
-	[
-		...['`', '\\*', '_', '~'].map((m) => `(?:^|[^${m}])${m}[^${m}\\s](?:[^${m}]*[^${m}\\s])?${m}$`),
-		...['\\*', '~'].map(
-			(m) => `${m}${m}[^${m}\\s](?:(?:[^${m}]|${m}(?!${m}))*[^${m}\\s])?${m}${m}$`
-		)
-	].join('|')
+const INLINE_MD = new RegExp(
+	`(${INLINE_SPECS.map((s) => s[4]).join('|')}|\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\))`,
+	'gu'
 );
+const MD_LINES: readonly BlockRule[] = [
+	[/^(#{1,3})\s+(.*)$/, 'heading', headingData],
+	[/^[-*]?\s*\[([ xX])\]\s+(.*)$/, 'todo', todoData],
+	[/^[-*]\s+(.*)$/, 'bullet'],
+	[/^\d+\.\s+(.*)$/, 'ordered'],
+	[/^>\s+(.*)$/, 'quote']
+];
 
-const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/**
- * The row a shortcut typed at `block`'s start names: a preset converting
- * `block`'s kind by it (`markdownFrom`), the one sharing the most data
- * values with the block when several do (a heading's level), else the
- * first preset whose `markdown` holds it.
- */
-const shortcutRow = (kinds: KindRow[], block: Block, typed: string) => {
-	const data = block.data ?? {};
-	const shared = (row: KindRow) =>
-		Object.entries(row.value.data ?? {}).filter(([key, value]) => jsonEquals(data[key], value))
-			.length;
-	let best: KindRow | undefined;
-	for (const row of kinds)
-		if (row.markdownFrom?.[block.type]?.includes(typed) && (!best || shared(row) > shared(best)))
-			best = row;
-	return best ?? kinds.find((kind) => kind.markdown?.includes(typed));
+const parseMarkdown = (plain: string, defaultType: string): BlockSpec[] | null => {
+	const lines = plain.replace(/\r\n?/g, '\n').split('\n');
+	const out: BlockSpec[] = [];
+	let hit = false;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i]!;
+		const fence = line.match(/^```([\w-]*)\s*$/);
+		if (fence) {
+			hit = true;
+			const code: string[] = [];
+			while (++i < lines.length && !/^```\s*$/.test(lines[i]!)) code.push(lines[i]!);
+			const text = code.join('\n');
+			out.push({ type: 'code', data: { language: fence[1] ?? '' }, runs: text ? [{ text }] : [] });
+			continue;
+		}
+		if (/^---+\s*$/.test(line)) {
+			hit = true;
+			out.push({ type: 'divider' });
+			continue;
+		}
+		let [type, body, data]: [string, string, Record<string, unknown>?] = [
+			defaultType,
+			line,
+			undefined
+		];
+		for (const [re, t, dataFn] of MD_LINES) {
+			const m = line.match(re);
+			if (m) {
+				[type, body, data] = [t, m.at(-1)!, dataFn?.(m)];
+				hit = true;
+				break;
+			}
+		}
+		const runs: ContentRun[] = [];
+		if (body) {
+			INLINE_MD.lastIndex = 0;
+			let last = 0;
+			let m: RegExpExecArray | null;
+			while ((m = INLINE_MD.exec(body))) {
+				if (m.index > last) runs.push({ text: body.slice(last, m.index) });
+				if (m[8] !== undefined) runs.push({ text: m[8], marks: { link: m[9]! } });
+				else {
+					const k = INLINE_SPECS.findIndex((_, j) => m![j + 2] !== undefined);
+					if (k >= 0) runs.push({ text: m[k + 2]!, marks: { [INLINE_SPECS[k]![3]]: true } });
+				}
+				hit = true;
+				last = m.index + m[0].length;
+			}
+			if (last < body.length) runs.push({ text: body.slice(last) });
+		}
+		out.push({ type, ...(data ? { data } : {}), runs });
+	}
+	return hit ? out : null;
 };
 
-/** Markdown prefixes come from the kind catalogue: a row whose shortcut the typed character completes. */
-export const createMarkdownShortcutsPlugin = (): Plugin => (edytor) => {
-	/** The catalogue's prefixes as one pattern, from a text's start (built once the catalogue is). */
-	let prefixes: { kinds: readonly KindRow[]; find: RegExp } | null = null;
-	const prefixPattern = () => {
-		if (prefixes?.kinds !== edytor.kinds) {
-			const all = edytor.kinds
-				.flatMap((kind) => [
-					...(kind.markdown ?? []),
-					...Object.values(kind.markdownFrom ?? {}).flat()
-				])
-				.map(escape);
-			prefixes = {
-				kinds: edytor.kinds,
-				find: all.length ? new RegExp(`^(?:${all.join('|')})$`) : /(?!)/
-			};
-		}
-		return prefixes.find;
-	};
+/**
+ * Markdown shortcuts plugin: transforms block prefixes on Space/Enter and inline delimiters
+ * (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`) inside `onBeforeCommit`.
+ */
+export const markdownShortcutsPlugin = (): Plugin => (editor) => {
+	registerPlainPasteParser(editor, parseMarkdown);
+	let pendingClear: PendingMarkClear | null = null;
 
-	/** Inline: a closing marker typed after marked-up text (not in code lines). */
-	const inline: InputRule = {
-		find: INLINE,
-		replace: (match, { block, to, typed, caret }) => {
-			const before = match.input.slice(0, match.input.length - typed.length);
-			const found = typed.length === 1 ? inlineMarkdown(before, typed) : null;
-			if (!found || !edytor.marks.has(found.mark)) return false;
-			const text = block.textAtOffset(to)?.text;
-			if (!text) return false;
-			const { id } = block;
-			// The segment's start, in block offsets: the caret (after the typed text), less the text before it.
-			const at = to - match.input.length + found.start;
-			const { facade, dispatcher } = edytor;
-			const plan = () =>
-				facade.compose(
-					facade.prepare.formatRange(id, at + found.open, found.content, { [found.mark]: true }),
-					// The closing marker, the typed character with it.
-					facade.prepare.deleteText(
-						id,
-						at + found.open + found.content,
-						found.closing + typed.length
-					),
-					facade.prepare.deleteText(id, at, found.open)
-				);
-			const payload = { value: typed, start: before.length, end: before.length };
-			const result = dispatcher.plan('inlineMarkdown', payload, plan, block, text);
-			if (result.status !== 'applied') return false;
-			// Typing after the shortcut continues without the mark.
-			edytor.selection.stage({});
-			caret(at + found.content);
-			return true;
-		}
-	};
+	const offSel = editor.onSelection((sel) => {
+		if (
+			pendingClear &&
+			(sel?.kind !== 'range' || !isCollapsed(sel) || !samePoint(sel.anchor, pendingClear))
+		)
+			pendingClear = null;
+	});
 
-	/**
-	 * A kind's prefix typed from the block's start, at a collapsed caret in
-	 * its first text: the prefix's removal leads the conversion (one plan, so
-	 * a refusal of either refuses both); the text after the caret is kept
-	 * (Notion). The caret lands at the start of the converted kind's first text.
-	 */
-	const prefix: InputRule = {
-		get find() {
-			return prefixPattern();
+	return {
+		onBeforeCommit: (tx) => {
+			if (
+				(portsOf(editor.keymap).sugBridge as { suggesting?: boolean } | undefined)?.suggesting ||
+				tx.origin === MARKDOWN_SHORTCUT_ORIGIN ||
+				tx.origin === 'dom-adopt'
+			) {
+				return;
+			}
+
+			const rawOp = tx.ops.length === 1 ? tx.ops[0]! : null;
+			const insOp =
+				rawOp?.op === 'splice' && !rawOp.del && typeof rawOp.ins === 'string' && rawOp.ins.length
+					? (rawOp as TextInsertOp)
+					: null;
+			if (pendingClear) {
+				const p = pendingClear;
+				pendingClear = null;
+				if (
+					insOp &&
+					insOp.block === p.block &&
+					insOp.offset === p.offset &&
+					insOp.marks &&
+					p.mark in insOp.marks
+				) {
+					const cleaned: Marks = { ...insOp.marks };
+					delete cleaned[p.mark];
+					tx.ops[0] = { ...insOp, marks: cleaned };
+				}
+			}
+
+			if (insOp) {
+				const beforeText = tx.doc.textOf(insOp.block);
+				const hit =
+					trySpaceBlockRule(tx, insOp, editor.defaultBlockType, beforeText) ||
+					tryInline(tx, insOp, beforeText, editor.atoms.has('equation'));
+				if (hit) {
+					if (hit !== true) pendingClear = hit;
+					editor.backend.stopCapturing();
+				}
+				return;
+			}
+			if (tryEnterBlockRule(tx, editor.defaultBlockType)) editor.backend.stopCapturing();
 		},
-		replace: (match, { block, from, to, typed, remove }) => {
-			if (from !== 0 || typed.length !== 1 || !block.convertible) return false;
-			const row = shortcutRow(edytor.kinds, block, match[0]);
-			if (!row) return false;
-			// A replacing kind (divider, code) would erase the rest: only a block holding just the prefix.
-			const text = block.firstText;
-			const alone = text === block.lastText && to === text?.length && !block.hasChildren;
-			if (row.replaces && !alone) return false;
-			let converted = false;
-			remove(() => (converted = convertToKind(edytor, block, row, true) === true));
-			return converted;
+		onChange: (c) => {
+			if (c.origin === MARKDOWN_SHORTCUT_ORIGIN) editor.backend.stopCapturing();
+		},
+		onDestroy: () => {
+			offSel();
+			pendingClear = null;
 		}
 	};
-
-	return withRulesAndTriggers(edytor, {}, { inputRules: [inline, prefix] });
 };

@@ -25,7 +25,7 @@ const open = async (page: Page, find = true) => {
 	);
 	await waitForEditorReady(page);
 	// A caret at the start of the first line.
-	const first = page.locator('[data-edytor-id="a"] [data-edytor-text="true"]').first();
+	const first = page.locator('[data-edytor-block="a"] [data-edytor-content]').first();
 	const box = (await first.boundingBox())!;
 	await page.mouse.click(box.x + 1, box.y + box.height / 2);
 };
@@ -47,7 +47,7 @@ const texts = async (page: Page) => {
 const geometry = (page: Page, id: string, offset: number, length: number) =>
 	page.evaluate(
 		([id, offset, length]) => {
-			const element = document.querySelector(`[data-edytor-id="${id}"] [data-edytor-text="true"]`)!;
+			const element = document.querySelector(`[data-edytor-block="${id}"] [data-edytor-content]`)!;
 			const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
 			const node = walker.nextNode()!;
 			const range = document.createRange();
@@ -55,7 +55,7 @@ const geometry = (page: Page, id: string, offset: number, length: number) =>
 			range.setEnd(node, offset + length);
 			const text = range.getBoundingClientRect();
 			const mark = document
-				.querySelector('[data-edytor-find-match][data-current]')!
+				.querySelector('[data-edytor-find-match][data-edytor-find-active]')!
 				.getBoundingClientRect();
 			return { text: [text.left, text.top, text.width], mark: [mark.left, mark.top, mark.width] };
 		},
@@ -92,7 +92,7 @@ test.describe('find and replace', () => {
 		await expect(page.locator('[data-edytor-find-count]')).toHaveText('2/3');
 		await page.keyboard.press('Enter');
 		await expect(page.locator('[data-edytor-find-count]')).toHaveText('3/3');
-		await expect(page.locator('[data-edytor-id="t"]')).toHaveJSProperty('open', true);
+		await expect(page.locator('[data-edytor-block="t"]')).toHaveAttribute('data-open', 'true');
 		await expect(page.locator('[data-edytor-find-match]')).toHaveCount(3);
 		await expect
 			.poll(async () => {

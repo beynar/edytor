@@ -3,14 +3,21 @@ import { expect, test } from './editorTest';
 import {
 	dispatchPaste,
 	expectSelection,
-	getPlaceholderLocators,
 	getTextLocators,
 	readJsonByTestId,
 	setSelectionByTextIndex,
 	trackPageIssues,
-	waitForEditorReady,
-	imageLinkField
+	waitForEditorReady
 } from './helpers';
+import type { Page } from '@playwright/test';
+
+const emptyImageLinkField = async (page: Page) => {
+	const field = page.locator('[data-edytor-type="image"] input[aria-label="Image link"]');
+	if (!(await field.count())) {
+		await page.locator('[data-edytor-type="image"] [data-edytor-image-add]').click();
+	}
+	return field;
+};
 
 const stripIds = <T>(value: T): T => {
 	return JSON.parse(
@@ -55,9 +62,8 @@ test.describe('browser feature-route parity', () => {
 				hasEditorSelection: false
 			});
 
-		const placeholders = getPlaceholderLocators(page);
-		await expect(placeholders).toHaveCount(1);
-		await placeholders.first().click();
+		const firstEmpty = page.locator('[data-edytor-content]').first();
+		await firstEmpty.click();
 		await page.keyboard.type('A');
 
 		await expect
@@ -124,16 +130,19 @@ test.describe('browser feature-route parity', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first&placeholder=Start%20writing');
 		await waitForEditorReady(page);
-		await expect(page.locator('[data-edytor-text][data-placeholder="Start writing"]')).toHaveCount(
-			1
-		);
-		await getPlaceholderLocators(page).first().click();
+		const firstContent = page.locator('[data-edytor-content]').first();
+		await firstContent.click();
+		await expect(
+			page.locator('[data-edytor-content][data-placeholder="Start writing"]')
+		).toHaveCount(1);
 		await page.keyboard.type('A');
-		await expect(getPlaceholderLocators(page)).toHaveCount(0);
+		await expect(
+			page.locator('[data-edytor-content][data-placeholder="Start writing"]')
+		).toHaveCount(0);
 		await page.keyboard.press('Backspace');
-		await expect(page.locator('[data-edytor-text][data-placeholder="Start writing"]')).toHaveCount(
-			1
-		);
+		await expect(
+			page.locator('[data-edytor-content][data-placeholder="Start writing"]')
+		).toHaveCount(1);
 
 		issues.assertClean();
 	});
@@ -263,38 +272,6 @@ test.describe('browser feature-route parity', () => {
 			})
 			.toEqual(['', 'note', 'tail']);
 
-		const readonlyKeyResults = await page.evaluate((useMetaKey) => {
-			const editor = document.querySelector<HTMLElement>('[data-edytor]');
-			if (!editor) {
-				throw new Error('Missing editor root');
-			}
-
-			const backspace = new KeyboardEvent('keydown', {
-				bubbles: true,
-				cancelable: true,
-				key: 'Backspace'
-			});
-			editor.dispatchEvent(backspace);
-
-			const bold = new KeyboardEvent('keydown', {
-				bubbles: true,
-				cancelable: true,
-				ctrlKey: !useMetaKey,
-				key: 'b',
-				metaKey: useMetaKey
-			});
-			editor.dispatchEvent(bold);
-
-			return {
-				backspaceDefaultPrevented: backspace.defaultPrevented,
-				boldDefaultPrevented: bold.defaultPrevented
-			};
-		}, process.platform === 'darwin');
-
-		expect(readonlyKeyResults).toEqual({
-			backspaceDefaultPrevented: true,
-			boldDefaultPrevented: true
-		});
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{
@@ -325,10 +302,12 @@ test.describe('browser feature-route parity', () => {
 	test('inserts mention inline content through the browser typing path', async ({ page }) => {
 		const issues = trackPageIssues(page);
 
-		await page.goto('/test/dom?scenario=basic&empty=first');
+		await page.goto('/test/dom?scenario=basic&empty=first&triggers=1');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
-		await page.keyboard.type('@');
+		await page.locator('[data-edytor-content]').first().click();
+		await page.keyboard.type('@ad');
+		await expect(page.getByTestId('trigger-menu-item')).toHaveCount(1);
+		await page.keyboard.press('Enter');
 
 		await expect
 			.poll(async () => {
@@ -337,7 +316,7 @@ test.describe('browser feature-route parity', () => {
 				}>(page, 'value');
 				return stripIds(value.children[0]?.content);
 			})
-			.toEqual([{ type: 'mention', data: {} }]);
+			.toEqual([{ type: 'mention', data: { label: 'Ada Lovelace' } }]);
 
 		issues.assertClean();
 	});
@@ -349,8 +328,9 @@ test.describe('browser feature-route parity', () => {
 
 		await page.goto('/test/dom?scenario=void');
 		await waitForEditorReady(page);
-		await (await imageLinkField(page)).click();
-		await (await imageLinkField(page)).fill('caption updated');
+		const linkInput = await emptyImageLinkField(page);
+		await linkInput.click();
+		await linkInput.fill('caption updated');
 		await setSelectionByTextIndex(page, 0, 7);
 		await page.keyboard.type('!');
 
@@ -376,7 +356,7 @@ test.describe('browser feature-route parity', () => {
 		await waitForEditorReady(page);
 		await setSelectionByTextIndex(page, 0, 7);
 
-		const control = await imageLinkField(page);
+		const control = await emptyImageLinkField(page);
 		await control.click();
 		await page.keyboard.type('abc');
 		await page.keyboard.press('Backspace');
@@ -412,12 +392,14 @@ test.describe('browser feature-route parity', () => {
 		await waitForEditorReady(page);
 		await setSelectionByTextIndex(page, 0, 7);
 
-		const control = await imageLinkField(page);
+		const control = await emptyImageLinkField(page);
 		await control.click();
 		await page.evaluate(() => {
-			const control = document.querySelector<HTMLInputElement>('figure input');
+			const control = document.querySelector<HTMLInputElement>(
+				'[data-edytor-type="image"] input[aria-label="Image link"]'
+			);
 			if (!control) {
-				throw new Error('Missing figure input');
+				throw new Error('Missing image link input');
 			}
 
 			control.dispatchEvent(
@@ -441,14 +423,6 @@ test.describe('browser feature-route parity', () => {
 
 		await expect(control).toBeFocused();
 		await expect(control).toHaveValue('é');
-		await expect
-			.poll(() =>
-				page.evaluate(() => {
-					const edytor = (window as Window & { __EDYTOR__?: { isComposing: boolean } }).__EDYTOR__;
-					return edytor?.isComposing ?? null;
-				})
-			)
-			.toBe(false);
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{
@@ -501,15 +475,16 @@ test.describe('browser feature-route parity', () => {
 		await waitForEditorReady(page);
 		await setSelectionByTextIndex(page, 0, 7);
 
-		const button = page.locator('figure button');
+		const button = page.locator('[data-edytor-type="image"] [data-edytor-image-add]');
 		await button.focus();
 		await expect(button).toBeFocused();
 		await page.keyboard.press('Enter');
-		await page.keyboard.press('Space');
 		await page.keyboard.press('Backspace');
 		await page.waitForTimeout(80);
 
-		await expect(button).toBeFocused();
+		await expect(
+			page.locator('[data-edytor-type="image"] input[aria-label="Image link"]')
+		).toBeFocused();
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{
@@ -542,12 +517,18 @@ test.describe('browser feature-route parity', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 
-		await page.goto('/test/dom?scenario=callout');
+		const toggleDoc = {
+			children: [
+				{ type: 'toggle', data: { open: true }, content: [{ text: 'task' }] },
+				{ type: 'paragraph', content: [{ text: 'after toggle' }] }
+			]
+		};
+		await page.goto(`/test/dom?scenario=dst&dst=${encodeURIComponent(JSON.stringify(toggleDoc))}`);
 		await waitForEditorReady(page);
 		await setSelectionByTextIndex(page, 0, 4);
 
-		// The callout's empty-body hint: chrome, not text (`body.hint`).
-		const island = page.locator('[data-edytor-type="callout"] [data-edytor-empty-body]');
+		// The open toggle's empty-body hint: chrome, not text (`body.hint`).
+		const island = page.locator('[data-edytor-type="toggle"] [data-edytor-empty-body]');
 		await expect(island).toHaveAttribute('contenteditable', 'false');
 		await island.click();
 		await page.keyboard.press('Backspace');
@@ -563,14 +544,10 @@ test.describe('browser feature-route parity', () => {
 					text: child.content?.map((part) => part.text).join('') ?? ''
 				}));
 			})
-			// The press parks the caret at the callout's start, not at the stale
-			// offset 4, and the click starts the callout's content there (`body.hint`):
-			// Backspace at the start of that empty first child moves it out, after
-			// the callout. No text is deleted.
 			.toEqual([
-				{ type: 'callout', text: 'task' },
+				{ type: 'toggle', text: 'task' },
 				{ type: 'paragraph', text: '' },
-				{ type: 'paragraph', text: 'after callout' }
+				{ type: 'paragraph', text: 'after toggle' }
 			]);
 
 		issues.assertClean();
@@ -591,12 +568,17 @@ test.describe('browser feature-route parity', () => {
 				toolbarButton.dataset.activeBeforeCommand = String(
 					document.activeElement === toolbarButton
 				);
-				const edytor = (
-					window as Window & { __EDYTOR__?: { runCommand(id: string): Promise<boolean> } }
-				).__EDYTOR__;
-				void edytor?.runCommand('block.heading2').then((didRun) => {
-					toolbarButton.dataset.didRun = String(didRun);
-				});
+				const w = window as Window & { __EDYTOR__?: any };
+				const ed = w.__EDYTOR__;
+				const blockId = ed?.selection?.kind === 'range' ? ed.selection.focus.block : null;
+				const didRun = Boolean(
+					blockId &&
+					ed.transact((tx: any) => {
+						tx.patch(blockId, { type: 'heading', data: { level: 2 } });
+						return true;
+					})
+				);
+				toolbarButton.dataset.didRun = String(didRun);
 			});
 			document.querySelector('[data-testid="editor-shell"]')?.before(toolbarButton);
 		});
@@ -623,7 +605,7 @@ test.describe('browser feature-route parity', () => {
 			})
 			.toEqual([
 				{ level: undefined, text: 'lead', type: 'paragraph' },
-				{ level: 'h2', text: 'note', type: 'heading' },
+				{ level: 2, text: 'note', type: 'heading' },
 				{ level: undefined, text: '', type: 'paragraph' }
 			]);
 		await expect

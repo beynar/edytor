@@ -1,2 +1,2 @@
-import { createCodePlugin } from 'edytor';
-console.log(createCodePlugin());
+import { codePlugin } from 'edytor';
+console.log(codePlugin());

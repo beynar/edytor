@@ -81,9 +81,10 @@ test.describe('P1 — select-all then type (review-probes/delete, flow.slot)', (
 		for (let i = 0; i < 3; i++) await page.keyboard.press('ControlOrMeta+a');
 		await expect
 			.poll(() =>
-				page.evaluate(
-					() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__.selection.selectedBlocks.size
-				)
+				page.evaluate(() => {
+					const sel = (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection;
+					return sel?.kind === 'blocks' ? sel.ids.length : 0;
+				})
 			)
 			.toBe(3);
 		await page.keyboard.type('Z');
@@ -98,14 +99,8 @@ test.describe('P1 — select-all then type (review-probes/delete, flow.slot)', (
 });
 
 const li = (id: string, text: string, children?: unknown[]) =>
-	b(id, text, { type: 'list-item', children });
-const LIST = [
-	b('p', 'para'),
-	b('ul', '', {
-		type: 'unordered-list',
-		children: [li('l1', 'one', [li('l2', 'two')]), li('l3', 'item')]
-	})
-];
+	b(id, text, { type: 'bullet', children });
+const LIST = [b('p', 'para'), li('l1', 'one', [li('l2', 'two')]), li('l3', 'item')];
 
 test.describe('P1 — list items (review-probes/delete, F-D4)', () => {
 	for (const [where, offset, expected, caretOffset] of [
@@ -119,15 +114,12 @@ test.describe('P1 — list items (review-probes/delete, F-D4)', () => {
 			await open(page, LIST);
 			await caret(page, 'l3', offset);
 			await page.keyboard.press('Enter');
-			await expect.poll(async () => (await model(page)).length).toBe(6);
+			await expect.poll(async () => (await model(page)).length).toBe(5);
 			const rows = await model(page);
 			const [first, second] = rows.slice(-2);
 			expect([first.text, second.text]).toEqual([...expected]);
-			expect([first.type, second.type], 'both halves are list items').toEqual([
-				'list-item',
-				'list-item'
-			]);
-			expect([first.depth, second.depth]).toEqual([1, 1]);
+			expect([first.type, second.type], 'both halves are list items').toEqual(['bullet', 'bullet']);
+			expect([first.depth, second.depth]).toEqual([0, 0]);
 			await expect
 				.poll(() => selection(page))
 				.toMatchObject({
@@ -144,10 +136,9 @@ test.describe('P1 — list items (review-probes/delete, F-D4)', () => {
 		const before = (await model(page)).map((r) => `${r.depth}:${r.id}:${r.type}:${r.text}`);
 		expect(before).toEqual([
 			'0:p:paragraph:para',
-			'0:ul:unordered-list:',
-			'1:l1:list-item:one',
-			'2:l2:list-item:two',
-			'1:l3:list-item:item'
+			'0:l1:bullet:one',
+			'1:l2:bullet:two',
+			'0:l3:bullet:item'
 		]);
 		await caret(page, 'l2', 0);
 		await page.keyboard.press('Backspace');
@@ -155,9 +146,8 @@ test.describe('P1 — list items (review-probes/delete, F-D4)', () => {
 			.poll(async () => (await model(page)).map((r) => `${r.depth}:${r.id}:${r.type}:${r.text}`))
 			.not.toEqual(before);
 		const after = (await model(page)).map((r) => `${r.depth}:${r.id}:${r.type}:${r.text}`);
-		const unnested = after.includes('1:l2:list-item:two');
-		const merged =
-			after.includes('1:l1:list-item:onetwo') && !after.some((r) => r.includes(':l2:'));
+		const unnested = after.includes('0:l2:bullet:two');
+		const merged = after.includes('0:l1:bullet:onetwo') && !after.some((r) => r.includes(':l2:'));
 		expect(unnested || merged, after.join(' | ')).toBe(true);
 		expect(await domTexts(page)).toEqual((await model(page)).map((r) => r.text));
 	});

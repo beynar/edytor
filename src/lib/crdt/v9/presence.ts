@@ -1,0 +1,111 @@
+import type { Awareness } from '../protocols/awareness.js';
+import type { Editor, Point, Selection } from '../../core/types.js';
+
+export type PresenceUser = {
+	name: string;
+	color?: string;
+};
+
+export type RemotePeer = {
+	clientId: number;
+	name: string;
+	color: string;
+	selection: { anchor: Point; focus: Point } | null;
+};
+
+export type PresenceHandle = {
+	peers(): RemotePeer[];
+	subscribe(fn: (peers: RemotePeer[]) => void): () => void;
+	destroy(): void;
+};
+
+const PALETTE = '#ef4444 #f97316 #eab308 #22c55e #14b8a6 #3b82f6 #8b5cf6 #ec4899'.split(' ');
+
+const colorFor = (clientId: number): string => PALETTE[Math.abs(clientId) % PALETTE.length]!;
+
+const asObj = (v: unknown): Record<string, unknown> | null =>
+	typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null;
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+
+/**
+ * Bind an editor's selection to Yjs Awareness using CRDT anchors so remote cursors
+ * survive concurrent edits and re-resolve immediately on document changes.
+ */
+export const createPresence = (
+	editor: Editor,
+	awareness: Awareness,
+	user?: PresenceUser
+): PresenceHandle => {
+	const localId = awareness.clientID;
+	const prevUser = asObj(awareness.getLocalState()?.user);
+	awareness.setLocalStateField('user', {
+		name: user?.name ?? str(prevUser?.name) ?? '',
+		color: user?.color ?? str(prevUser?.color) ?? colorFor(localId)
+	});
+
+	const listeners = new Set<(peers: RemotePeer[]) => void>();
+	let destroyed = false;
+
+	const publish = (sel: Selection) => {
+		if (destroyed) return;
+		const a = sel?.kind === 'range' ? editor.backend.anchorAt(sel.anchor) : null;
+		const f = sel?.kind === 'range' ? editor.backend.anchorAt(sel.focus) : null;
+		awareness.setLocalStateField('selection', a && f ? { a, f } : null);
+	};
+
+	const resolve = (): RemotePeer[] => {
+		const out: RemotePeer[] = [];
+		for (const [clientId, state] of awareness.getStates()) {
+			const s = clientId !== localId ? asObj(state) : null;
+			if (!s) continue;
+			const u = asObj(s.user);
+			const raw = asObj(s.selection);
+			const anchor = raw?.a != null ? editor.backend.resolveAnchor(raw.a) : null;
+			const focus = raw?.f != null ? editor.backend.resolveAnchor(raw.f) : null;
+			out.push({
+				clientId,
+				name: str(u?.name) ?? '',
+				color: str(u?.color) ?? colorFor(clientId),
+				selection: anchor && focus ? { anchor, focus } : null
+			});
+		}
+		return out;
+	};
+
+	let current = resolve();
+
+	const notify = () => {
+		if (destroyed) return;
+		current = resolve();
+		for (const fn of listeners) fn(current);
+	};
+
+	const onAwareness = (c: { added: number[]; updated: number[]; removed: number[] }) => {
+		if ([...c.added, ...c.updated, ...c.removed].some((id) => id !== localId)) notify();
+	};
+
+	publish(editor.selection);
+
+	const offSel = editor.onSelection(publish);
+	const offChange = editor.onChange(() => {
+		if (current.length > 0 || awareness.getStates().size > 1) notify();
+	});
+	awareness.on('change', onAwareness);
+
+	return {
+		peers: () => current,
+		subscribe: (fn) => {
+			listeners.add(fn);
+			return () => listeners.delete(fn);
+		},
+		destroy: () => {
+			if (destroyed) return;
+			destroyed = true;
+			offSel();
+			offChange();
+			awareness.off('change', onAwareness);
+			awareness.setLocalStateField('selection', null);
+			listeners.clear();
+		}
+	};
+};

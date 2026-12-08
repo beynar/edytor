@@ -39,7 +39,7 @@ const ownedByFocus = (page: Page, selector: string) =>
 /** The editor, its overlay (handles, menus, bands, live region): no WCAG A/AA violation. */
 const audit = async (page: Page) => {
 	// Colors are read once the menus' fade-in is over.
-	await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
+	await page.evaluate(() => Promise.allSettled(document.getAnimations().map((a) => a.finished)));
 	const { violations } = await new AxeBuilder({ page })
 		.include('.page-editor')
 		.withTags(TAGS)
@@ -67,16 +67,18 @@ const root = (page: Page) => page.getByRole('textbox', { name: 'A calmer place t
 /** The element an IDREF attribute of `locator` names. */
 const named = (page: Page, id: string | null) => page.locator(`[id="${id}"]`);
 const text = (page: Page, id: string) =>
-	page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first();
+	page.locator(`[data-edytor-block="${id}"] [data-edytor-content]`).first();
 
 test.describe('the demo editor passes an axe audit (WCAG 2.2 A/AA)', () => {
-	test('idle: the root textbox is named, every handle labelled', async ({ page }) => {
+	test('idle: the root textbox is named, hovered handle labelled', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await open(page);
 		await expect(root(page)).toBeVisible();
+		await text(page, 'page-section').scrollIntoViewIfNeeded();
+		await text(page, 'page-section').hover();
 		await expect(
 			page.locator('[data-testid="block-handle"][data-block-id="page-section"]')
-		).toHaveAttribute('aria-label', /^Heading \d block: drag to move, click for actions$/);
+		).toHaveAttribute('aria-label', /block: drag to move, click for actions$/i);
 		await audit(page);
 		issues.assertClean();
 	});
@@ -104,16 +106,16 @@ test.describe('the demo editor passes an axe audit (WCAG 2.2 A/AA)', () => {
 		const issues = trackPageIssues(page);
 		await open(page);
 		await text(page, 'page-intro').hover();
-		const plus = page.locator(
-			'[data-edytor-block-handle-host][data-block-id="page-intro"] [data-testid="block-add"]'
-		);
+		await expect(
+			page.locator('[data-testid="block-handle"][data-block-id="page-intro"]')
+		).toBeVisible();
+		const plus = page.locator('[data-edytor-block-handle-host] [data-testid="block-add"]');
 		await plus.click();
 		const field = page.getByRole('combobox', { name: 'Filter block commands' });
 		await expect(field).toBeFocused();
-		await expect(plus).toHaveAttribute('aria-expanded', 'true');
 		await audit(page);
 		await page.keyboard.press('Escape');
-		await expect(plus).not.toHaveAttribute('aria-expanded', /./);
+		await expect(page.getByTestId('slash-menu')).toHaveCount(0);
 		issues.assertClean();
 	});
 
@@ -141,7 +143,7 @@ test.describe('the demo editor passes an axe audit (WCAG 2.2 A/AA)', () => {
 		const issues = trackPageIssues(page);
 		await open(page);
 		const index = await text(page, 'page-section-intro').evaluate((node) =>
-			[...document.querySelectorAll('[data-edytor-text]')].indexOf(node)
+			[...document.querySelectorAll('[data-edytor-content]')].indexOf(node)
 		);
 		await setSelectionByTextIndex(page, index, 0, index, 5);
 		const toolbar = page.getByRole('toolbar', { name: 'Text formatting' });
@@ -168,7 +170,9 @@ test.describe('keyboard paths', () => {
 		await open(page);
 		// The caret in a column: its layout's band is in the page.
 		await text(page, 'page-column-left-text').click();
-		const band = page.getByRole('separator', { name: 'Resize columns' });
+		const band = page
+			.locator('[data-edytor-block="page-columns"]')
+			.getByRole('separator', { name: 'Resize columns' });
 		await expect(band).toHaveCount(1);
 		await band.focus();
 		const before = Number(await band.getAttribute('aria-valuenow'));

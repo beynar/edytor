@@ -74,14 +74,12 @@ const isComposing = (page: Page) =>
 const hostTexts = (page: Page) =>
 	page.evaluate(() =>
 		Array.from(
-			document.querySelectorAll('[data-edytor-id="collab-b2"] [data-edytor-text="true"]')
+			document.querySelectorAll('[data-edytor-block="collab-b2"] [data-edytor-content]')
 		).map((element) => (element.textContent ?? '').replace(/\u200B/g, ''))
 	);
 const hostAtoms = (page: Page) =>
 	page.evaluate(
-		() =>
-			document.querySelectorAll('[data-edytor-id="collab-b2"] span[data-edytor-inline-block]')
-				.length
+		() => document.querySelectorAll('[data-edytor-block="collab-b2"] span[data-edytor-atom]').length
 	);
 
 const withPair = async (

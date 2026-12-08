@@ -1,54 +1,71 @@
 <script lang="ts">
-	import { float } from './float.js';
+	import type { VirtualElement } from '@floating-ui/dom';
 	import { Button } from '$registry/ui/button/index.js';
-	import { words } from './words.svelte.js';
+	import { float } from './float.js';
 	import { linkIcon } from './icons.js';
-	import type { ToolbarController } from 'edytor';
+	import { keepFocus } from './keepFocus.js';
+	import { words } from './words.svelte.js';
 
-	/** The card under a hovered link, drawn for `createToolbarPlugin({ card })`. */
-	let { controller }: { controller: ToolbarController } = $props();
+	/** Notion's floating card under a hovered link: URL with Open, Edit and Remove. */
+	let {
+		href,
+		anchor = null,
+		onOpen,
+		onEdit,
+		onRemove
+	}: {
+		href: string;
+		anchor?: Element | VirtualElement | null;
+		onOpen?: () => void;
+		onEdit?: () => void;
+		onRemove?: () => void;
+	} = $props();
+
 	const labels = $derived(words.toolbar);
+
+	const openLink = () => {
+		if (onOpen) {
+			onOpen();
+			return;
+		}
+		if (typeof window !== 'undefined' && href) {
+			window.open(href, '_blank', 'noopener,noreferrer');
+		}
+	};
 </script>
 
-<!--
-	The link card (`link.card`, Notion): the hovered link's URL with Open,
-	Edit and Remove, just below the link. No press on it takes the editor's
-	focus (its host cancels each `mousedown`).
--->
 <div
 	class="link-card"
 	data-testid="link-card"
 	data-edytor-link-card
 	role="toolbar"
 	aria-label={labels.card}
-	{@attach float(() => controller.cardAnchor, { gap: 0 })}
+	tabindex="-1"
+	onmousedown={keepFocus}
+	{@attach float(() => anchor, { gap: 4 })}
 >
-	<span class="link-card-url" style:--link-card-icon={linkIcon} title={controller.hoveredHref}
-		>{controller.hoveredHref}</span
+	<span class="link-card-url" style:--link-card-icon={linkIcon} title={href}>{href}</span>
+	<Button variant="ghost" data-testid="link-card-open" title={labels.openLink} onclick={openLink}
+		>{labels.open}</Button
 	>
-	<Button
-		variant="ghost"
-		data-testid="link-card-open"
-		title={labels.openLink}
-		onclick={() => controller.openHovered()}>{labels.open}</Button
-	>
-	<Button
-		variant="ghost"
-		data-testid="link-card-edit"
-		title={labels.editLink}
-		onclick={() => controller.editHovered()}>{labels.edit}</Button
-	>
-	<Button
-		variant="ghost"
-		data-testid="link-card-remove"
-		title={labels.removeLink}
-		onclick={() => controller.removeHovered()}>{labels.remove}</Button
-	>
+	{#if onEdit}
+		<Button variant="ghost" data-testid="link-card-edit" title={labels.editLink} onclick={onEdit}
+			>{labels.edit}</Button
+		>
+	{/if}
+	{#if onRemove}
+		<Button
+			variant="ghost"
+			data-testid="link-card-remove"
+			title={labels.removeLink}
+			onclick={onRemove}>{labels.remove}</Button
+		>
+	{/if}
 </div>
 
 <style>
-	/* Its host's top padding bridges the link and the card for the pointer. */
 	.link-card {
+		z-index: 40;
 		display: flex;
 		align-items: center;
 		gap: 2px;

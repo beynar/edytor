@@ -15,63 +15,393 @@
 </script>
 
 <script lang="ts">
-	import { float } from './float.js';
+	import type { VirtualElement } from '@floating-ui/dom';
+	import {
+		addTableColumn,
+		addTableRow,
+		deleteTableColumn,
+		deleteTableRow,
+		moveTableColumn,
+		moveTableRow,
+		type BlockId,
+		type Editor
+	} from 'edytor';
 	import { Button } from '$registry/ui/button/index.js';
-	import { css } from './ui.js';
-	import { words } from './words.svelte.js';
+	import { float } from './float.js';
 	import { iconOf } from './icons.js';
 	import { keepFocus } from './keepFocus.js';
-	import type { TableAddPayload, TableChrome, TableGripPayload } from 'edytor';
+	import { css } from './ui.js';
+	import { words } from './words.svelte.js';
 
 	/**
-	 * Notion's table chrome, drawn for `createTablePlugin({ grip, menu, add })`:
-	 * one of a row's or a column's grip (`grip`), its menu (`menu`), or the
-	 * `+` under or beside the table (`add`).
+	 * Notion's table chrome, wired to v9's headless table commands:
+	 * row/column grip (`mode="grip"`), row/column menu (`mode="menu"`), or
+	 * `+` add button (`mode="add"`).
 	 */
-	let { grip, menu, add }: { grip?: TableGripPayload; menu?: TableChrome; add?: TableAddPayload } =
-		$props();
+	let {
+		editor,
+		tableId,
+		tableEl = null,
+		rowId,
+		rowIndex = 0,
+		colIndex = 0,
+		kind = 'row',
+		mode = 'menu',
+		anchor = null,
+		onOpenMenu,
+		onDragChange,
+		onClose
+	}: {
+		editor: Editor;
+		tableId: BlockId;
+		tableEl?: HTMLElement | null;
+		rowId?: BlockId;
+		rowIndex?: number;
+		colIndex?: number;
+		kind?: 'row' | 'column';
+		mode?: 'grip' | 'menu' | 'add';
+		anchor?: Element | VirtualElement | null;
+		onOpenMenu?: (trigger: HTMLElement) => void;
+		onDragChange?: (dragging: boolean) => void;
+		onClose?: () => void;
+	} = $props();
+
+	let selectedIndex = $state(0);
+	let dragging = $state(false);
+	let suppressClick = false;
+
+	const startGripDrag = (event: PointerEvent) => {
+		if (event.button !== 0 || editor.readonly || !tableEl) return;
+		const doc = tableEl.ownerDocument;
+		const startX = event.clientX;
+		const startY = event.clientY;
+		const sourceIdx = kind === 'column' ? colIndex : rowIndex;
+		let active = false;
+		let dropSlot = -1;
+		let lineEl: HTMLElement | null = null;
+		const dimmedEls: HTMLElement[] = [];
+
+		const cleanup = (commit: boolean) => {
+			doc.removeEventListener('pointermove', onMove);
+			doc.removeEventListener('pointerup', onUp);
+			doc.removeEventListener('pointercancel', onCancel);
+			doc.removeEventListener('keydown', onKey);
+			lineEl?.remove();
+			lineEl = null;
+			for (const el of dimmedEls.splice(0)) el.style.removeProperty('opacity');
+			doc.body?.style.removeProperty('user-select');
+			doc.body?.style.removeProperty('cursor');
+			if (active) {
+				active = false;
+				dragging = false;
+				onDragChange?.(false);
+				suppressClick = true;
+				setTimeout(() => {
+					suppressClick = false;
+				}, 100);
+				if (commit && dropSlot >= 0 && dropSlot !== sourceIdx && dropSlot !== sourceIdx + 1) {
+					if (kind === 'column') moveTableColumn(editor, tableId, sourceIdx, dropSlot);
+					else moveTableRow(editor, tableId, sourceIdx, dropSlot);
+				}
+			}
+		};
+
+		const onMove = (e: PointerEvent) => {
+			if (!active) {
+				if (Math.hypot(e.clientX - startX, e.clientY - startY) < 4) return;
+				active = true;
+				dragging = true;
+				onDragChange?.(true);
+				doc.body?.style.setProperty('user-select', 'none');
+				doc.body?.style.setProperty('cursor', 'grabbing');
+				try {
+					doc.getSelection()?.removeAllRanges();
+				} catch {
+					// Ignore selection errors
+				}
+				const rows = Array.from(
+					tableEl.querySelectorAll<HTMLElement>('[data-edytor-type="tableRow"]')
+				);
+				if (kind === 'column') {
+					for (const r of rows) {
+						const cell = r.querySelectorAll<HTMLElement>('[data-edytor-type="tableCell"]')[
+							sourceIdx
+						];
+						if (cell) {
+							cell.style.opacity = '0.45';
+							dimmedEls.push(cell);
+						}
+					}
+				} else if (rows[sourceIdx]) {
+					rows[sourceIdx]!.style.opacity = '0.45';
+					dimmedEls.push(rows[sourceIdx]!);
+				}
+				lineEl = doc.createElement('div');
+				lineEl.setAttribute('data-edytor-table-drop-line', kind);
+				doc.body?.appendChild(lineEl);
+			}
+
+			const tr = tableEl.getBoundingClientRect();
+			const rows = Array.from(
+				tableEl.querySelectorAll<HTMLElement>('[data-edytor-type="tableRow"]')
+			);
+			if (!rows.length || !lineEl) return;
+
+			const pad = 48;
+			const outside =
+				e.clientX < tr.left - pad ||
+				e.clientX > tr.right + pad ||
+				e.clientY < tr.top - pad ||
+				e.clientY > tr.bottom + pad;
+			if (outside) {
+				dropSlot = -1;
+				lineEl.style.display = 'none';
+				return;
+			}
+
+			if (kind === 'column') {
+				const firstCells = Array.from(
+					rows[0]!.querySelectorAll<HTMLElement>('[data-edytor-type="tableCell"]')
+				);
+				if (!firstCells.length) return;
+				const rects = firstCells.map((c) => c.getBoundingClientRect());
+				const boundaries: number[] = [rects[0]!.left];
+				for (let i = 0; i < rects.length - 1; i++) {
+					boundaries.push((rects[i]!.right + rects[i + 1]!.left) / 2);
+				}
+				boundaries.push(rects[rects.length - 1]!.right);
+				let bestSlot = 0;
+				let bestDist = Infinity;
+				for (let i = 0; i < boundaries.length; i++) {
+					const d = Math.abs(e.clientX - boundaries[i]!);
+					if (d < bestDist) {
+						bestDist = d;
+						bestSlot = i;
+					}
+				}
+				dropSlot = bestSlot;
+				if (bestSlot === sourceIdx || bestSlot === sourceIdx + 1) {
+					lineEl.style.display = 'none';
+					return;
+				}
+				const x = boundaries[bestSlot]!;
+				lineEl.style.cssText =
+					`position:fixed;display:block;left:${x - 2}px;top:${tr.top}px;width:4px;height:${Math.max(16, tr.height)}px;` +
+					'background:var(--edytor-table-drop-color,rgba(35,131,226,0.65));border-radius:2px;pointer-events:none;z-index:50;';
+			} else {
+				const rects = rows.map((r) => r.getBoundingClientRect());
+				const boundaries: number[] = [rects[0]!.top];
+				for (let i = 0; i < rects.length - 1; i++) {
+					boundaries.push((rects[i]!.bottom + rects[i + 1]!.top) / 2);
+				}
+				boundaries.push(rects[rects.length - 1]!.bottom);
+				let bestSlot = 0;
+				let bestDist = Infinity;
+				for (let i = 0; i < boundaries.length; i++) {
+					const d = Math.abs(e.clientY - boundaries[i]!);
+					if (d < bestDist) {
+						bestDist = d;
+						bestSlot = i;
+					}
+				}
+				dropSlot = bestSlot;
+				if (bestSlot === sourceIdx || bestSlot === sourceIdx + 1) {
+					lineEl.style.display = 'none';
+					return;
+				}
+				const y = boundaries[bestSlot]!;
+				lineEl.style.cssText =
+					`position:fixed;display:block;left:${tr.left}px;top:${y - 2}px;width:${Math.max(16, tr.width)}px;height:4px;` +
+					'background:var(--edytor-table-drop-color,rgba(35,131,226,0.65));border-radius:2px;pointer-events:none;z-index:50;';
+			}
+		};
+
+		const onUp = () => cleanup(true);
+		const onCancel = () => cleanup(false);
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === 'Escape' && active) {
+				e.preventDefault();
+				cleanup(false);
+			}
+		};
+
+		doc.addEventListener('pointermove', onMove);
+		doc.addEventListener('pointerup', onUp);
+		doc.addEventListener('pointercancel', onCancel);
+		doc.addEventListener('keydown', onKey);
+	};
+
+	type MenuAction = {
+		id: string;
+		label?: string;
+		danger?: boolean;
+		disabled?: boolean;
+		run: () => void;
+	};
+
+	const rowCount = $derived(editor.doc.children(tableId).length);
+	const colCount = $derived.by(() => {
+		const rows = editor.doc.children(tableId);
+		return rows.length ? editor.doc.children(rows[0]!).length : 0;
+	});
+
+	const items = $derived<MenuAction[]>(
+		kind === 'row'
+			? [
+					{
+						id: 'insert-above',
+						run: () => {
+							addTableRow(editor, tableId, rowIndex);
+							onClose?.();
+						}
+					},
+					{
+						id: 'insert-below',
+						run: () => {
+							addTableRow(editor, tableId, rowIndex + 1);
+							onClose?.();
+						}
+					},
+					{
+						id: 'move-up',
+						label: 'Move up',
+						disabled: rowIndex <= 0,
+						run: () => {
+							moveTableRow(editor, tableId, rowIndex, rowIndex - 1);
+							onClose?.();
+						}
+					},
+					{
+						id: 'move-down',
+						label: 'Move down',
+						disabled: rowIndex >= rowCount - 1,
+						run: () => {
+							moveTableRow(editor, tableId, rowIndex, rowIndex + 2);
+							onClose?.();
+						}
+					},
+					{
+						id: 'delete-row',
+						danger: true,
+						run: () => {
+							if (rowId) deleteTableRow(editor, rowId);
+							onClose?.();
+						}
+					}
+				]
+			: [
+					{
+						id: 'insert-left',
+						run: () => {
+							addTableColumn(editor, tableId, colIndex);
+							onClose?.();
+						}
+					},
+					{
+						id: 'insert-right',
+						run: () => {
+							addTableColumn(editor, tableId, colIndex + 1);
+							onClose?.();
+						}
+					},
+					{
+						id: 'move-left',
+						label: 'Move left',
+						disabled: colIndex <= 0,
+						run: () => {
+							moveTableColumn(editor, tableId, colIndex, colIndex - 1);
+							onClose?.();
+						}
+					},
+					{
+						id: 'move-right',
+						label: 'Move right',
+						disabled: colIndex >= colCount - 1,
+						run: () => {
+							moveTableColumn(editor, tableId, colIndex, colIndex + 2);
+							onClose?.();
+						}
+					},
+					{
+						id: 'delete-column',
+						danger: true,
+						run: () => {
+							deleteTableColumn(editor, tableId, colIndex);
+							onClose?.();
+						}
+					}
+				]
+	);
+
+	const labelFor = (item: MenuAction) =>
+		words.table[item.id.replace(/-./g, (m) => m[1]!.toUpperCase())] ?? item.label ?? item.id;
+
+	const onMenuKeyDown = (event: KeyboardEvent) => {
+		if (!items.length) return;
+		if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			selectedIndex = (selectedIndex + 1) % items.length;
+		} else if (event.key === 'ArrowUp') {
+			event.preventDefault();
+			selectedIndex = (selectedIndex - 1 + items.length) % items.length;
+		} else if (event.key === 'Enter' || event.key === ' ') {
+			event.preventDefault();
+			items[selectedIndex]?.run();
+		} else if (event.key === 'Escape') {
+			event.preventDefault();
+			onClose?.();
+		}
+	};
 </script>
 
-{#if grip}
+{#if mode === 'grip'}
 	<Button
 		variant="ghost"
 		class="table-grip"
-		data-edytor-table-grip={grip.kind}
-		aria-label={words.table[`${grip.kind}Menu`]}
-		{@attach grip.grip}
+		data-edytor-table-grip={kind}
+		data-dragging={dragging ? 'true' : undefined}
+		aria-label={words.table[`${kind}Menu`]}
+		onmousedown={keepFocus}
+		onpointerdown={startGripDrag}
+		onclick={(e) => {
+			if (suppressClick) return;
+			onOpenMenu?.(e.currentTarget as HTMLElement);
+		}}
 	></Button>
-{:else if menu}
+{:else if mode === 'menu'}
 	<div
 		class="table-menu"
-		aria-label={words.table[`${menu.menu?.kind ?? 'row'}Menu`]}
-		{@attach menu.popup}
-		{@attach menu.keys}
-		{@attach float(() => menu.anchor, { gap: 4 })}
+		role="menu"
+		tabindex="-1"
+		aria-label={words.table[`${kind}Menu`]}
+		onkeydown={onMenuKeyDown}
+		{@attach anchor ? float(() => anchor, { gap: 4 }) : () => {}}
 	>
-		{#each menu.items as item (item.item.id)}
+		{#each items as item, index (item.id)}
 			<Button
 				variant="ghost"
-				class={['table-menu-row', item.danger && 'danger']}
-				data-selected={item.selected}
+				role="menuitem"
 				disabled={item.disabled}
-				{@attach item.option}
-				data-testid={`table-menu-${item.item.id}`}
-				onmousemove={item.select}
+				class={['table-menu-row', item.danger && 'danger']}
+				data-selected={selectedIndex === index}
+				data-testid={`table-menu-${item.id}`}
+				onmousemove={() => (selectedIndex = index)}
 				onclick={item.run}
-				style={css({ '--table-menu-icon': iconOf(TABLE_ICONS[item.item.id] ?? '') })}
-				>{words.table[item.item.id.replace(/-./g, (m) => m[1]!.toUpperCase())]}</Button
+				style={css({ '--table-menu-icon': iconOf(TABLE_ICONS[item.id] ?? '') })}
+				>{labelFor(item)}</Button
 			>
 		{/each}
 	</div>
-{:else if add}
+{:else if mode === 'add'}
 	<Button
 		variant="ghost"
 		class="table-add"
-		data-edytor-table-add={add.kind}
-		aria-label={add.kind === 'row' ? words.table.addRow : words.table.addColumn}
-		title={add.kind === 'row' ? words.table.addRow : words.table.addColumn}
+		data-edytor-table-add={kind}
+		aria-label={kind === 'row' ? words.table.addRow : words.table.addColumn}
+		title={kind === 'row' ? words.table.addRow : words.table.addColumn}
 		onmousedown={keepFocus}
-		onclick={add.add}
+		onclick={() =>
+			kind === 'row' ? addTableRow(editor, tableId) : addTableColumn(editor, tableId)}
 	></Button>
 {/if}
 
@@ -137,6 +467,7 @@
 		background: var(--accent);
 	}
 	.table-menu {
+		z-index: 45;
 		min-width: 180px;
 		padding: 6px;
 		border-radius: 10px;
@@ -171,7 +502,6 @@
 		-webkit-mask: var(--table-menu-icon) center / 20px no-repeat;
 		mask: var(--table-menu-icon) center / 20px no-repeat;
 	}
-	/* The menu holds the keys; its keyboard's row shows as hovered. */
 	.table-menu:focus {
 		outline: none;
 	}

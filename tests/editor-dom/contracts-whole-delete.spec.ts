@@ -15,11 +15,11 @@ type EdytorWindow = Window & { __EDYTOR__?: any };
 /** The document (not the view's lens): its blocks as written, `[id, text]`. */
 const written = (page: Page) =>
 	page.evaluate(() =>
-		(window as EdytorWindow).__EDYTOR__.document.facade
+		(window as EdytorWindow).__EDYTOR__.doc
 			.toJSON()
-			.children.map((block: { id: string; content?: { text?: string }[] }) => [
-				block.id,
-				(block.content ?? []).map((c) => c.text ?? '').join('')
+			.children.map((block: { id?: string; runs?: { text?: string }[] }) => [
+				block.id ?? '',
+				(block.runs ?? []).map((c) => c.text ?? '').join('')
 			])
 	);
 
@@ -88,10 +88,10 @@ test.describe('del.range.whole-doc', () => {
 			room.relay.release(room.room);
 			// Wait for the exchange: each peer holds the other's writes.
 			const clientOf = (page: Page) =>
-				page.evaluate(() => (window as EdytorWindow).__EDYTOR__.doc.clientID as number);
+				page.evaluate(() => (window as EdytorWindow).__EDYTOR__.backend.ydoc.clientID as number);
 			const holds = (page: Page, client: number) =>
 				page.evaluate(
-					(c) => (window as EdytorWindow).__EDYTOR__.doc.store.clients.has(c) as boolean,
+					(c) => (window as EdytorWindow).__EDYTOR__.backend.ydoc.store.clients.has(c) as boolean,
 					client
 				);
 			await expect.poll(async () => holds(one, await clientOf(two))).toBe(true);

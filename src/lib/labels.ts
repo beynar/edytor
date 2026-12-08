@@ -258,12 +258,44 @@ const frozen = <T extends object>(value: T): T => {
 	return Object.freeze(value);
 };
 
-const UNTITLED = 'Untitled';
+export const UNTITLED = 'Untitled';
 /** An empty body's hint (`body.hint`). */
 /* @__NO_SIDE_EFFECTS__ */
 const emptyBody = (kind: string) => `Empty ${kind}. Click or drop blocks inside.`;
 const heading = (level: number) => `Heading ${level}`;
 const toggleHeading = (level: number) => `Toggle heading ${level}`;
+
+export const TOGGLE_EMPTY_BODY = /* @__PURE__ */ emptyBody('toggle');
+export const CALLOUT_CHANGE_ICON = 'Change icon';
+export const CAPTION_PLACEHOLDER = 'Write a caption…';
+export const IMAGE_LABEL = 'Image';
+export const COLUMNS_RESIZE = 'Resize columns';
+export const EQ_BLOCK_PH = 'Add a TeX equation';
+export const EQ_INLINE_PH = 'New equation';
+
+export const richTextPlaceholders = {
+	heading,
+	list: 'List',
+	todo: 'To-do',
+	toggle: 'Toggle',
+	quote: 'Empty quote',
+	callout: 'Callout title',
+	empty: "Type '/' for commands"
+};
+
+export const tableMenuLabels = {
+	headerRow: 'Header row',
+	headerColumn: 'Header column',
+	fullWidth: 'Full width',
+	insertRowAbove: 'Insert row above',
+	insertRowBelow: 'Insert row below',
+	insertColumnLeft: 'Insert column left',
+	insertColumnRight: 'Insert column right',
+	deleteRow: 'Delete row',
+	deleteColumn: 'Delete column',
+	distributeColumns: 'Distribute columns',
+	resize: 'Resize column'
+};
 
 /** The `editor` section in English. */
 export const editorEnglish: EditorLabels = /* @__PURE__ */ frozen({
@@ -310,20 +342,14 @@ export const richTextEnglish: RichTextLabels = /* @__PURE__ */ frozen({
 	},
 	checkbox: 'Done',
 	emptyBody: {
-		toggle: emptyBody('toggle'),
+		toggle: TOGGLE_EMPTY_BODY,
 		callout: emptyBody('callout')
 	},
-	calloutIcon: { change: 'Change icon', add: 'Add icon' },
+	calloutIcon: { change: CALLOUT_CHANGE_ICON, add: 'Add icon' },
 	placeholders: {
-		heading,
+		...richTextPlaceholders,
 		toggleHeading,
-		list: 'List',
-		todo: 'To-do',
-		toggle: 'Toggle',
-		quote: 'Empty quote',
-		callout: 'Callout title',
-		caption: 'Write a caption…',
-		empty: "Type '/' for commands"
+		caption: CAPTION_PLACEHOLDER
 	}
 });
 
@@ -356,7 +382,7 @@ export const blockMenuEnglish: BlockMenuLabels = /* @__PURE__ */ frozen({
 });
 
 /** The `image` section in English. */
-export const imageEnglish: ImageLabels = /* @__PURE__ */ frozen({ image: 'Image' });
+export const imageEnglish: ImageLabels = /* @__PURE__ */ frozen({ image: IMAGE_LABEL });
 
 /** The `media` section in English. */
 export const mediaEnglish: MediaLabels = /* @__PURE__ */ frozen({
@@ -375,7 +401,7 @@ export const codeEnglish: CodeLabels = /* @__PURE__ */ frozen({ code: 'Code' });
 /** The `columns` section in English. */
 export const columnsEnglish: ColumnsLabels = /* @__PURE__ */ frozen({
 	columns: (count) => `${count} columns`,
-	resize: 'Resize columns'
+	resize: COLUMNS_RESIZE
 });
 
 /** The `page` section in English. */
@@ -400,17 +426,7 @@ export const commentsEnglish: CommentsLabels = /* @__PURE__ */ frozen({
 /** The `table` section in English. */
 export const tableEnglish: TableLabels = /* @__PURE__ */ frozen({
 	table: 'Table',
-	headerRow: 'Header row',
-	headerColumn: 'Header column',
-	fullWidth: 'Full width',
-	insertRowAbove: 'Insert row above',
-	insertRowBelow: 'Insert row below',
-	insertColumnLeft: 'Insert column left',
-	insertColumnRight: 'Insert column right',
-	deleteRow: 'Delete row',
-	deleteColumn: 'Delete column',
-	distributeColumns: 'Distribute columns',
-	resize: 'Resize column',
+	...tableMenuLabels,
 	emptyCell: 'Empty cell'
 });
 
@@ -418,8 +434,8 @@ export const tableEnglish: TableLabels = /* @__PURE__ */ frozen({
 export const equationEnglish: EquationLabels = /* @__PURE__ */ frozen({
 	block: 'Block equation',
 	inline: 'Inline equation',
-	blockPlaceholder: 'Add a TeX equation',
-	inlinePlaceholder: 'New equation',
+	blockPlaceholder: EQ_BLOCK_PH,
+	inlinePlaceholder: EQ_INLINE_PH,
 	invalid: 'Invalid equation'
 });
 

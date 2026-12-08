@@ -74,7 +74,7 @@ test.describe('the block chrome under a finger', () => {
 		await expect.poll(() => ids(page)).toEqual(['B', 'A', 'C']);
 		// A touch leaves a hover behind: it shows no handle (iOS Safari takes a touch whose
 		// hover reveals content as a hover only, and sends no click).
-		await page.locator('[data-edytor-text="true"]').nth(2).hover();
+		await page.locator('[data-edytor-content]').nth(2).hover();
 		await expect
 			.poll(() =>
 				page
@@ -144,7 +144,7 @@ test.describe('the block chrome under a finger', () => {
 			)
 			.toBe('blocks');
 		await expect(host).toHaveAttribute('inputmode', 'none');
-		await page.locator('[data-edytor-text="true"]', { hasText: 'after image' }).tap();
+		await page.locator('[data-edytor-content]', { hasText: 'after image' }).tap();
 		await expect
 			.poll(() =>
 				page.evaluate(

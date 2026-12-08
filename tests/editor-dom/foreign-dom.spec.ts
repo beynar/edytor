@@ -27,7 +27,7 @@ test.describe('P1 — foreign DOM (review-probes/robustness, D-25)', () => {
 	}) => {
 		await open(page, BASIC);
 		await page.evaluate(() => {
-			const text = document.querySelector('[data-edytor-id="b1"] [data-edytor-text="true"]')!;
+			const text = document.querySelector('[data-edytor-block="b1"] [data-edytor-content]')!;
 			const span = document.createElement('span');
 			span.setAttribute('data-p1-foreign', '');
 			span.textContent = 'INJ';
@@ -44,7 +44,7 @@ test.describe('P1 — foreign DOM (review-probes/robustness, D-25)', () => {
 
 	test('a removed block element is restored from its cell', async ({ page }) => {
 		await open(page, BASIC);
-		await page.evaluate(() => document.querySelector('[data-edytor-id="b2"]')!.remove());
+		await page.evaluate(() => document.querySelector('[data-edytor-block="b2"]')!.remove());
 		await expect.poll(() => domTexts(page)).toEqual(['first', 'note', 'tail']);
 		await caret(page, 'b1', 4);
 		await page.keyboard.type('!');
@@ -57,7 +57,7 @@ test.describe('P1 — foreign DOM (review-probes/robustness, D-25)', () => {
 	}) => {
 		await open(page, BASIC);
 		await page.evaluate(() => {
-			const text = document.querySelector('[data-edytor-id="b1"] [data-edytor-text="true"]')!;
+			const text = document.querySelector('[data-edytor-block="b1"] [data-edytor-content]')!;
 			const ext = document.createElement('span');
 			ext.setAttribute('data-grammarly', '');
 			ext.contentEditable = 'false';
@@ -77,7 +77,7 @@ test.describe('P1 — foreign DOM (review-probes/robustness, D-25)', () => {
 	}) => {
 		await open(page, BASIC);
 		await page.evaluate(() => {
-			const text = document.querySelector('[data-edytor-id="b1"] [data-edytor-text="true"]')!;
+			const text = document.querySelector('[data-edytor-block="b1"] [data-edytor-content]')!;
 			document.createTreeWalker(text, NodeFilter.SHOW_TEXT).nextNode()!.textContent = 'NOTE';
 		});
 		await expect.poll(() => texts(page)).toEqual(['first', 'NOTE', 'tail']);
@@ -98,7 +98,7 @@ test.describe('P1 — foreign DOM (review-probes/robustness, D-25)', () => {
 test.describe('P1 — a foreign line between blocks does not swallow vertical keys', () => {
 	const appendForeignLine = (page: import('@playwright/test').Page, id: string) =>
 		page.evaluate((id) => {
-			const block = document.querySelector(`[data-edytor-block="true"][data-edytor-id="${id}"]`)!;
+			const block = document.querySelector(`[data-edytor-block][data-edytor-block="${id}"]`)!;
 			const span = document.createElement('span');
 			span.setAttribute('data-p1-foreign-line', '');
 			span.textContent = 'foreign';
@@ -109,7 +109,7 @@ test.describe('P1 — a foreign line between blocks does not swallow vertical ke
 		page.evaluate(() => {
 			const node = window.getSelection()?.anchorNode ?? null;
 			const element = node?.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element);
-			return Boolean(element?.closest('[data-edytor-text="true"]'));
+			return Boolean(element?.closest('[data-edytor-content]'));
 		});
 
 	for (const first of ['', 'first']) {

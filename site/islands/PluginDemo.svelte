@@ -11,6 +11,7 @@
 	 * component instead of the plain editor.
 	 */
 	import { Edytor } from 'edytor';
+	import { EdytorChrome } from '$registry/edytor/chrome/index.js';
 	import 'edytor/themes/notion.css';
 	import '$registry/edytor/chrome/tokens.css';
 	import { basePlugins } from '../demos/base';
@@ -23,11 +24,13 @@
 
 <div class="plugin-demo edytor-notion not-prose" data-plugin={plugin} data-variant={variant}>
 	{#await demo then demo}
-		{@const value = structuredClone(demo.value)}
+		{@const initial = structuredClone(demo.initial)}
 		{#if variant === 'custom' && demo.custom}
-			<demo.custom {value} plugins={(demo.customPlugins ?? basePlugins)()} />
+			<demo.custom {initial} plugins={(demo.customPlugins ?? basePlugins)()} />
 		{:else}
-			<Edytor {value} plugins={demo.plugins()} allowNesting aria-label="{plugin} demo" />
+			<Edytor {initial} plugins={demo.plugins()} aria-label="{plugin} demo">
+				<EdytorChrome {...demo.chrome} />
+			</Edytor>
 		{/if}
 	{:catch error}
 		<p class="plugin-demo-error">{error.message}</p>

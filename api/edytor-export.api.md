@@ -8,15 +8,15 @@ Review every change to this file: it is the public surface of the entry point.
 ### AtomForms
 
 ```ts
-// clipboard/serializeClipboardFragment.d.ts
-export type AtomForms = Pick<InlineBlockDefinition, 'html' | 'plain' | 'markdown' | 'parse'>;
+// export/helpers/serializeClipboardFragment.d.ts
+export type AtomForms = Partial<Pick<InlineBlockDefinition, 'html' | 'plain' | 'markdown' | 'parse'>>;
 ```
 
 ### BlockForms
 
 ```ts
-// clipboard/serializeClipboardFragment.d.ts
-export type BlockForms = Pick<BlockDefinition, 'html' | 'plain' | 'markdown' | 'parse' | 'element' | 'contentElement' | 'void' | 'island' | 'lines' | 'rendersContent' | 'defaultChild' | 'itemKind'> & {
+// export/helpers/serializeClipboardFragment.d.ts
+export type BlockForms = Partial<Pick<BlockDefinition, 'html' | 'plain' | 'markdown' | 'parse' | 'element' | 'contentElement' | 'void' | 'island' | 'lines' | 'rendersContent' | 'defaultChild' | 'itemKind'>> & {
     presets?: {
         data?: Record<string, SerializableContent>;
     }[];
@@ -26,7 +26,7 @@ export type BlockForms = Pick<BlockDefinition, 'html' | 'plain' | 'markdown' | '
 ### ExportKinds
 
 ```ts
-// clipboard/serializeClipboardFragment.d.ts
+// export/helpers/serializeClipboardFragment.d.ts
 export type ExportKinds = {
     readonly blocks: ReadonlyMap<string, BlockForms>;
     readonly marks: ReadonlyMap<string, MarkForms>;
@@ -47,7 +47,7 @@ export type ExportOptions = {
 ### HtmlParser
 
 ```ts
-// clipboard/htmlFlow.d.ts
+// export/helpers/htmlFlow.d.ts
 export type HtmlParser = new () => {
     parseFromString(html: string, type: 'text/html'): {
         body: Node | null;
@@ -78,8 +78,8 @@ export type KindForms = {
 ### MarkForms
 
 ```ts
-// clipboard/serializeClipboardFragment.d.ts
-export type MarkForms = Pick<MarkDefinition, 'tag' | 'attributes' | 'parse' | 'markdown'>;
+// export/helpers/serializeClipboardFragment.d.ts
+export type MarkForms = Partial<Pick<MarkDefinition, 'tag' | 'attributes' | 'parse' | 'markdown'>>;
 ```
 
 ### MarkdownComponents
@@ -92,11 +92,11 @@ export type MarkdownComponents = Readonly<Record<string, string>>;
 ### MarkdownContext
 
 ```ts
-// plugins.d.ts
+// export/helpers/serializeClipboardFragment.d.ts
 export type MarkdownContext = {
     index: number;
     indent: (text: string, prefix: string) => string;
-    inline: (content: JSONBlock['content']) => string;
+    inline: (parts: JSONContentPart[] | undefined) => string;
 };
 ```
 
@@ -196,12 +196,12 @@ declare const bundledForms: {
     inlineBlocks: {
         inlineEquation: {
             html?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
-            plain?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
             markdown?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
+            plain?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
             parse?: (element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined;
         };
-        mention: import("../clipboard/serializeClipboardFragment.js").AtomForms;
-        pageLink: import("../clipboard/serializeClipboardFragment.js").AtomForms;
+        mention: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "markdown" | "plain" | "parse">>;
+        pageLink: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "markdown" | "plain" | "parse">>;
     };
 };
 ```
@@ -233,19 +233,19 @@ declare const equationForms: (m?: MathML) => {
             defaultChild?: string;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string);
+            markdown?: (block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string;
             plain?: (block: JSONBlock, content: string, children: string) => string;
-            markdown?: (block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string;
             parse?: (element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined;
-            element?: import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement);
-            contentElement?: import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement);
+            element?: import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement);
+            contentElement?: import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement);
             itemKind?: string;
         };
     };
     inlineBlocks: {
         inlineEquation: {
             html?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
-            plain?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
             markdown?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
+            plain?: (data: import("../utils/json.js").JSONInlineBlock["data"]) => string;
             parse?: (element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined;
         };
     };
@@ -255,7 +255,7 @@ declare const equationForms: (m?: MathML) => {
 ### escapeHtml
 
 ```ts
-// clipboard/serializeClipboardFragment.d.ts
+// export/helpers/serializeClipboardFragment.d.ts
 declare const escapeHtml: (value: string) => string;
 ```
 
@@ -421,1116 +421,6 @@ declare const tocForms: () => Rows;
 
 ## Reachable, not exported
 
-#### block/block.svelte.d.ts#Block
-
-```ts
-export declare class Block {
-    #private;
-    readonly: boolean;
-    readonly edytor: Edytor;
-    readonly id: string;
-    node?: HTMLElement;
-    constructor(edytor: Edytor, id: string);
-    get isRoot(): boolean;
-    get parent(): Block | undefined;
-    get children(): Block[];
-    get content(): (Text | InlineBlock)[];
-    get type(): string;
-    get data(): Record<string, any>;
-    get definition(): BlockDefinition;
-    get selected(): boolean;
-    get focused(): boolean;
-    get movable(): boolean;
-    get convertible(): boolean;
-    get index(): number;
-    get depth(): number;
-    get path(): number[];
-    get isInTree(): boolean;
-    get nextBlock(): Block | null;
-    get previousBlock(): Block | null;
-    get closestPreviousBlock(): Block | null;
-    get closestNextBlock(): Block | null;
-    get hasChildren(): boolean;
-    get hasContent(): boolean;
-    get isEmpty(): boolean;
-    get isNested(): boolean;
-    get value(): JSONBlock;
-    isChildOf(block: Block): boolean;
-    get rendersContent(): boolean;
-    get isContainer(): boolean;
-    get isListItem(): boolean;
-    get list(): Block | undefined;
-    get firstText(): Text | undefined;
-    get lastText(): Text | undefined;
-    void: (node: HTMLElement) => void;
-    textAtOffset: (offset: number) => {
-        text: Text;
-        offset: number;
-    } | null;
-}
-```
-
-#### block/inlineBlock.svelte.d.ts#InlineBlock
-
-```ts
-export declare class InlineBlock {
-    #private;
-    readonly: boolean;
-    readonly edytor: Edytor;
-    readonly id: string;
-    blockId: string;
-    node: HTMLElement | undefined;
-    constructor(edytor: Edytor, blockId: string, id: string);
-    get parent(): Block;
-    get selected(): boolean;
-    get type(): string;
-    get data(): Record<string, any>;
-    get definition(): InlineBlockDefinition;
-    get index(): number;
-    get isInDocument(): boolean;
-    get value(): JSONInlineBlock;
-}
-```
-
-#### collaboration/awarenessSelection.d.ts#AwarenessLike
-
-```ts
-export type AwarenessLike = {
-    getLocalState: () => Record<string, unknown> | null;
-    setLocalState: (state: Record<string, unknown> | null) => void;
-};
-```
-
-#### collaboration/awarenessSelection.d.ts#EdytorAwarenessUser
-
-```ts
-export type EdytorAwarenessUser = {
-    name?: string;
-    color?: string;
-};
-```
-
-#### collaboration/awarenessSelection.d.ts#PresenceOptions
-
-```ts
-export type PresenceOptions = {
-    share?: PresenceShare;
-    throttle?: number;
-};
-```
-
-#### collaboration/awarenessSelection.d.ts#PresencePeer
-
-```ts
-export type PresencePeer = EdytorAwarenessUser & Record<string, unknown> & {
-    clientId: number;
-};
-```
-
-#### collaboration/awarenessSelection.d.ts#PresenceShare
-
-```ts
-export type PresenceShare = 'caret' | 'block' | 'none';
-```
-
-#### collaboration/awarenessSelection.d.ts#PresenceSource
-
-```ts
-export type PresenceSource = AwarenessLike & {
-    clientID: number;
-    getStates: () => Map<number, Record<string, unknown>>;
-    on: (name: 'change', listener: () => void) => void;
-    off: (name: 'change', listener: () => void) => void;
-};
-```
-
-#### collaboration/awarenessSelection.d.ts#PresenceWriter
-
-```ts
-export declare class PresenceWriter {
-    #private;
-    private readonly awareness;
-    private readonly key;
-    throttle: number;
-    constructor(awareness: PresenceSource, key: string, { share, throttle }?: PresenceOptions);
-    get share(): PresenceShare;
-    set share(share: PresenceShare);
-    get peers(): PresencePeer[];
-    write(payload: PresenceSelection | null, focus?: string | null): void;
-    clear(): void;
-}
-```
-
-#### constants.d.ts#TRANSACTION
-
-```ts
-export declare class TRANSACTION {
-}
-```
-
-#### crdt/attribution/attribution.d.ts#ActorProfile
-
-```ts
-export type ActorProfile = {
-    name?: string;
-    color?: string;
-};
-```
-
-#### crdt/attribution/attribution.d.ts#DocumentAttribution
-
-```ts
-export type DocumentAttribution = {
-    readonly actors: ReadonlyMap<string, ActorProfile>;
-    actorOf(client: number): string | undefined;
-    setProfile(profile: ActorProfile): void;
-    block(blockId: string): BlockAttribution | undefined;
-};
-```
-
-#### crdt/attribution/block.d.ts#ActorId
-
-```ts
-export type ActorId = string;
-```
-
-#### crdt/attribution/block.d.ts#BlockAttribution
-
-```ts
-export type BlockAttribution = {
-    createdBy?: ActorId;
-    contributors: ReadonlySet<ActorId>;
-    lastChangedBy?: ActorId;
-};
-```
-
-#### crdt/data.d.ts#DataPatch
-
-```ts
-export type DataPatch = {
-    readonly path: readonly string[];
-    readonly value?: unknown;
-    readonly splice?: readonly [
-        start: number,
-        deleteCount?: number,
-        ...items: unknown[]
-    ];
-    readonly order?: readonly number[];
-};
-```
-
-#### crdt/data.d.ts#DataWrite
-
-```ts
-export type DataWrite = LeafWrite | SlotWrite;
-```
-
-#### crdt/data.d.ts#LeafWrite
-
-```ts
-export type LeafWrite = readonly [
-    key: string,
-    value: unknown
-];
-```
-
-#### crdt/data.d.ts#SlotWrite
-
-```ts
-export type SlotWrite = {
-    seq: 'insert';
-    path: string;
-    after: string | null;
-    ids: string[];
-} | {
-    seq: 'move';
-    path: string;
-    after: string | null;
-    ids: string[];
-} | {
-    seq: 'remove';
-    path: string;
-    ids: string[];
-};
-```
-
-#### crdt/doc/ops.d.ts#NewInline
-
-```ts
-export type NewInline = Omit<InlineSpec, 'id'> & {
-    id?: string;
-};
-```
-
-#### crdt/doc/suggest.d.ts#SuggestedChange
-
-```ts
-export type SuggestedChange = {
-    readonly suggestion: string;
-    readonly kind: 'insert' | 'delete' | 'block' | 'split' | 'remove';
-    readonly block: BlockId;
-    readonly offset: number;
-    readonly length: number;
-    readonly text: string;
-};
-```
-
-#### crdt/doc/types.d.ts#AnchorAffinity
-
-```ts
-export type AnchorAffinity = 'left' | 'right';
-```
-
-#### crdt/doc/types.d.ts#BlockRole
-
-```ts
-export type BlockRole = {
-    void?: boolean;
-    island?: boolean;
-    lines?: boolean;
-    layout?: boolean;
-    table?: boolean;
-    atomic?: readonly (string | readonly string[])[];
-};
-```
-
-#### crdt/doc/types.d.ts#DataTarget
-
-```ts
-export type DataTarget = BlockId | null | {
-    block: BlockId;
-    atom: string;
-};
-```
-
-#### crdt/doc/types.d.ts#DocAnchor
-
-```ts
-export type DocAnchor = {
-    b: BlockId;
-    a: Anchor;
-};
-```
-
-#### crdt/doc/types.d.ts#DocChange
-
-```ts
-export type DocChange = {
-    origin: unknown;
-    local: boolean;
-    version: number;
-    added: ReadonlyMap<BlockId, ProjectedBlock>;
-    removed: ReadonlySet<BlockId>;
-    moved: ReadonlySet<BlockId>;
-    meta: ReadonlyMap<BlockId, {
-        type: string;
-        data?: Record<string, unknown>;
-    }>;
-    content: ReadonlyMap<BlockId, readonly ContentRun[]>;
-    order: ReadonlyMap<BlockId | null, readonly BlockId[]>;
-    data?: Record<string, unknown>;
-};
-```
-
-#### crdt/doc/types.d.ts#JsonObj
-
-```ts
-export type JsonObj = Record<string, unknown>;
-```
-
-#### crdt/doc/types.d.ts#OpResult
-
-```ts
-export type OpResult = {
-    readonly status: 'refused' | 'noop' | 'applied';
-    readonly ids: readonly BlockId[];
-    readonly reason?: string;
-};
-```
-
-#### crdt/doc/types.d.ts#OrderPolicy
-
-```ts
-export type OrderPolicy = {
-    sealed?: boolean;
-};
-```
-
-#### crdt/doc/types.d.ts#Plan
-
-```ts
-export type Plan = {
-    readonly ids: readonly BlockId[];
-    readonly writes: readonly PlanStep[];
-    readonly effect: PlanEffect;
-    readonly version: number;
-    readonly at?: DocPosition;
-};
-```
-
-#### crdt/doc/types.d.ts#PlanEffect
-
-```ts
-export type PlanEffect = {
-    creates: BlockId[];
-    removes: BlockId[];
-    merges: [
-        from: BlockId,
-        into: BlockId
-    ][];
-    moves: BlockId[];
-    meta: BlockId[];
-    textRanges: TextRange[];
-};
-```
-
-#### crdt/doc/types.d.ts#PlanStep
-
-```ts
-export type PlanStep = {
-    op: 'insertBlocks';
-    parent: BlockId | null;
-    index: number;
-    specs: BlockSpec[];
-    split?: BlockId;
-} | {
-    op: 'moveBlocks';
-    ids: BlockId[];
-    parent: BlockId | null;
-    index: number;
-    side?: 0 | 1;
-    part?: number;
-    at?: BlockId;
-} | {
-    op: 'deleteBlock';
-    id: BlockId;
-    marks: BlockId[];
-    removes: BlockId[];
-} | {
-    op: 'splitBlock';
-    id: BlockId;
-    offset: number;
-    length: number;
-    newId: BlockId;
-    tail: SplitTail;
-    parent: BlockId | null;
-    index: number;
-} | {
-    op: 'mergeBlocks';
-    from: BlockId;
-    into: BlockId;
-    at: number;
-    length: number;
-} | {
-    op: 'setBlockType';
-    id: BlockId;
-    type: string;
-} | {
-    op: 'patchData';
-    id?: BlockId;
-    inlineId?: string;
-    offset?: number;
-    ops: DataPatch[];
-    writes: DataWrite[];
-} | {
-    op: 'insertText';
-    id: BlockId;
-    offset: number;
-    text: string;
-    marks?: Record<string, unknown>;
-} | {
-    op: 'insertInline';
-    id: BlockId;
-    offset: number;
-    atom: InlineSpec;
-} | {
-    op: 'deleteText';
-    id: BlockId;
-    offset: number;
-    length: number;
-} | {
-    op: 'removeInline';
-    id: BlockId;
-    offset: number;
-    inlineId: string;
-} | {
-    op: 'formatRange';
-    id: BlockId;
-    offset: number;
-    length: number;
-    marks: Record<string, unknown>;
-};
-```
-
-#### crdt/doc/types.d.ts#Prepared
-
-```ts
-export type Prepared = Plan | OpResult;
-```
-
-#### crdt/doc/types.d.ts#TextRange
-
-```ts
-export type TextRange = {
-    block: BlockId;
-    offset: number;
-    length: number;
-};
-```
-
-#### crdt/document.d.ts#DocumentAccess
-
-```ts
-export type DocumentAccess = 'write' | 'suggest' | 'comment' | 'read';
-```
-
-#### crdt/document.d.ts#DocumentActor
-
-```ts
-export type DocumentActor = {
-    id: string;
-    name?: string;
-    color?: string;
-};
-```
-
-#### crdt/document.d.ts#DocumentReadiness
-
-```ts
-export type DocumentReadiness = 'pending' | 'local' | 'hydrated';
-```
-
-#### crdt/document.d.ts#DocumentSemanticsConfig
-
-```ts
-export type DocumentSemanticsConfig = {
-    roles?: Record<string, BlockRole>;
-    rendersContent?: Record<string, boolean>;
-    defaultChild?: Record<string, string>;
-    defaultType?: string;
-    marks?: Record<string, {
-        edge?: MarkEdge;
-    }>;
-};
-```
-
-#### crdt/document.d.ts#EdytorDocument
-
-```ts
-export interface EdytorDocument extends Omit<DocumentOperations, 'transact'> {
-}
-```
-
-#### crdt/document.d.ts#EdytorDocument
-
-```ts
-export declare class EdytorDocument {
-    #private;
-    readonly doc: YDoc;
-    readonly awareness: Awareness;
-    readonly actor: DocumentActor;
-    get attribution(): DocumentAttribution;
-    readonly transaction: TRANSACTION;
-    private _destroyed;
-    readonly requireHydration: boolean;
-    get data(): Record<string, any>;
-    get clientID(): number;
-    get ready(): boolean;
-    get readiness(): DocumentReadiness;
-    get destroyed(): boolean;
-    access: DocumentAccess;
-    get writable(): boolean;
-    onWritableChange: (listener: (writable: boolean) => void) => (() => void);
-    get historyLimit(): number;
-    get semantics(): {
-        defaultType: string;
-        roles: Map<string, BlockRole>;
-        rendersContent: Map<string, boolean>;
-        defaultChild: Map<string, string>;
-        marks: Map<string, MarkEdge>;
-    };
-    defaultChild: (parentType: string | null) => string;
-    rendersContent: (type: string) => boolean;
-    adoptSemantics: (config: DocumentSemanticsConfig) => void;
-    sync: (value?: JSONDoc) => void;
-    get history(): YUndoManager;
-    trackOrigin: (origin: unknown) => void;
-    untrackOrigin: (origin: unknown) => void;
-    clearHistory: () => void;
-    endHistory: () => void;
-    transact: <T>(cb: () => T, origin?: unknown) => T;
-    onReady: (listener: () => void) => (() => void);
-    get syncPending(): boolean;
-    get syncRefusal(): SyncRefusedError | undefined;
-    onSyncRefused: (listener: (refusal: SyncRefusedError) => void) => (() => void);
-    private _decide;
-    attachSync: (sync: EdytorSync, opts?: {
-        value?: JSONDoc;
-    }) => EdytorSyncCleanup | void;
-    encode: () => Uint8Array;
-    retain: () => (() => void);
-    destroy: () => void;
-}
-```
-
-#### crdt/engine-api.d.ts#YDoc
-
-```ts
-export type YDoc = InstanceType<typeof Y.Doc>;
-```
-
-#### crdt/engine-api.d.ts#YUndoManager
-
-```ts
-export type YUndoManager = import('./doc/history.js').UndoManager;
-```
-
-#### crdt/flow.d.ts#Flow
-
-```ts
-export type Flow = {
-    lines: FlowLine[];
-    whole?: boolean;
-};
-```
-
-#### crdt/flow.d.ts#FlowLine
-
-```ts
-export type FlowLine = Omit<BlockSpec, 'type'> & {
-    type?: string;
-};
-```
-
-#### crdt/flow.d.ts#FlowTarget
-
-```ts
-export type FlowTarget = DocPosition | {
-    replace: readonly BlockId[];
-} | {
-    slot: Destination;
-};
-```
-
-#### crdt/flow.d.ts#FlowView
-
-```ts
-export type FlowView = RangeView & {
-    itemKind?: (parent: BlockId) => string | undefined;
-    header?: (id: BlockId) => boolean | 'closed';
-};
-```
-
-#### crdt/operations.d.ts#DocumentOperations
-
-```ts
-export interface DocumentOperations extends DocumentWrites, DocumentReads {
-    readonly prepare: {
-        readonly [K in keyof DocumentWrites]: (...args: Parameters<DocumentWrites[K]>) => Prepared;
-    };
-    apply(plan: Prepared): OpResult;
-    compose(...parts: Prepared[]): Prepared;
-    transact<R>(fn: () => R, origin?: unknown): R;
-    onChange(listener: (change: DocChange) => void): () => void;
-    readonly version: number;
-}
-```
-
-#### crdt/operations.d.ts#DocumentReads
-
-```ts
-export interface DocumentReads {
-    toJSON(options?: {
-        suggestions?: boolean;
-    }): JSONDoc;
-    docData(): JsonObj;
-    dataItemIds(target: DataTarget, path: readonly string[]): string[];
-    project(): ProjectedDoc;
-    blockJSON(id: BlockId): JSONBlock;
-    childrenIds(parent: BlockId | null): BlockId[];
-    parentOf(id: BlockId): BlockId | null;
-    ancestorsOf(id: BlockId): BlockId[];
-    positionOf(id: BlockId): Destination | null;
-    pathOf(id: BlockId): number[] | null;
-    blockTypeOf(id: BlockId): string | undefined;
-    blockDataOf(id: BlockId): Record<string, unknown> | undefined;
-    blockText(id: BlockId): string | null;
-    contentItems(id: BlockId): ContentItem[];
-    displayLength(id: BlockId): number;
-    runs(id: BlockId): readonly ContentRun[];
-    hasBlock(id: BlockId): boolean;
-    isVisibleBlock(id: BlockId): boolean;
-    listBlockIds(): BlockId[];
-    blockAttribution(id: BlockId): BlockAttribution | undefined;
-    isVoid(id: BlockId): boolean;
-    isIsland(id: BlockId): boolean;
-    isLines(id: BlockId): boolean;
-    islandOf(id: BlockId): BlockId | null;
-    insideIsland(id: BlockId): boolean;
-    isLayout(id: BlockId): boolean;
-    isLayoutItem(id: BlockId): boolean;
-    besideAt(id: BlockId, kind?: string): BlockId;
-    isTable(id: BlockId): boolean;
-    isTableRow(id: BlockId): boolean;
-    isTableCell(id: BlockId): boolean;
-    tableOf(id: BlockId): BlockId | null;
-    tableColumns(id: BlockId): {
-        id: string;
-        width?: number;
-    }[] | null;
-    tableGrid(id: BlockId): {
-        columns: string[];
-        rows: {
-            id: BlockId;
-            cells: (BlockId | null)[];
-        }[];
-    } | null;
-    order(): readonly BlockId[];
-    compare(a: BlockId, b: BlockId): number;
-    next(id: BlockId, policy?: OrderPolicy): BlockId | null;
-    previous(id: BlockId, policy?: OrderPolicy): BlockId | null;
-    canPlace(ids: readonly BlockId[], parent?: BlockId | null): boolean;
-    canMerge(from: BlockId, into: BlockId): boolean;
-    fits(parent: BlockId | null, kind: string): boolean;
-    nestParent(ids: readonly BlockId[], parent: BlockId): BlockId;
-    landingOf(id: BlockId, kind: string, after?: boolean): {
-        parent: BlockId | null;
-        levels: BlockId[];
-    };
-    anchorAt(id: BlockId, offset: number, affinity?: AnchorAffinity): DocAnchor | null;
-    resolveAnchor(anchor: DocAnchor): {
-        blockId: BlockId;
-        offset: number;
-    } | null;
-}
-```
-
-#### crdt/operations.d.ts#DocumentWrites
-
-```ts
-export interface DocumentWrites {
-    insertBlocks(dest: Destination, specs: readonly (JSONBlock | BlockSpec)[]): OpResult;
-    moveBlocks(ids: readonly BlockId[], dest: Destination): OpResult;
-    nestBlock(id: BlockId, parent: BlockId): OpResult;
-    unNestBlock(id: BlockId): OpResult;
-    unNestBlocks(ids: readonly BlockId[]): OpResult;
-    liftOut(id: BlockId, kind: string, options?: {
-        keep?: boolean;
-        after?: readonly BlockSpec[];
-    }): OpResult;
-    wrapInLayout(ids: readonly BlockId[], kind?: string, columns?: number): OpResult;
-    placeBeside(ids: readonly BlockId[], target: BlockId, side: 'left' | 'right', kind?: string): OpResult;
-    splitBlock(id: BlockId, offset: number, newId: BlockId, tail?: SplitTail): OpResult;
-    mergeBlocks(fromId: BlockId, intoId: BlockId): OpResult;
-    mergeBackward(id: BlockId): OpResult;
-    mergeForward(id: BlockId): OpResult;
-    deleteBlock(id: BlockId, options?: {
-        keepChildren?: boolean;
-    }): OpResult;
-    deleteBlocks(ids: readonly BlockId[]): OpResult;
-    setBlock(id: BlockId, value: {
-        type?: string;
-        data?: Record<string, unknown>;
-        content?: (ContentItem | JSONText | JSONInlineBlock)[];
-        children?: (BlockSpec | JSONBlock)[];
-    }): OpResult;
-    setBlockType(id: BlockId, type: string): OpResult;
-    patchData(target: DataTarget, patches: readonly DataPatch[]): OpResult;
-    duplicateBlock(id: BlockId, freshId?: (oldId: string, kind: 'block' | 'inline') => string): OpResult;
-    insertText(id: BlockId, offset: number, text: string, marks?: Record<string, unknown>): OpResult;
-    deleteText(id: BlockId, offset: number, length: number): OpResult;
-    formatRange(id: BlockId, offset: number, length: number, marks: Record<string, unknown>): OpResult;
-    clearMarks(id: BlockId, offset: number, length: number): OpResult;
-    insertInline(id: BlockId, offset: number, atom: NewInline): OpResult;
-    removeInline(id: BlockId, inlineId: string): OpResult;
-    deleteRange(from: DocPosition, to: DocPosition, view?: RangeView): OpResult;
-    replaceRange(from: DocPosition, to: DocPosition, view?: RangeView): OpResult;
-    insertFlow(target: FlowTarget, flow: Flow, view?: FlowView): OpResult;
-}
-```
-
-#### crdt/parts.d.ts#AtomPart
-
-```ts
-export type AtomPart = {
-    readonly kind: 'inline';
-    readonly key: string;
-    readonly id: string;
-    readonly type: string;
-    readonly data: Readonly<Record<string, unknown>> | undefined;
-    readonly start: number;
-    readonly end: number;
-};
-```
-
-#### crdt/parts.d.ts#Part
-
-```ts
-export type Part = Segment | AtomPart;
-```
-
-#### crdt/parts.d.ts#Segment
-
-```ts
-export type Segment = {
-    readonly kind: 'text';
-    readonly key: string;
-    readonly text: string;
-    readonly runs: readonly TextRun[];
-    readonly segOrd: number;
-    readonly start: number;
-    readonly end: number;
-};
-```
-
-#### crdt/parts.d.ts#TextRun
-
-```ts
-type TextRun = Extract<ContentRun, {
-    kind: 'text';
-}>;
-```
-
-#### crdt/placement/model.d.ts#BlockId
-
-```ts
-export type BlockId = string;
-```
-
-#### crdt/placement/model.d.ts#BlockSpec
-
-```ts
-export type BlockSpec = {
-    id: BlockId;
-    type: string;
-    data?: Record<string, unknown>;
-    content?: ContentItem[];
-    children?: BlockSpec[];
-};
-```
-
-#### crdt/placement/model.d.ts#ContentItem
-
-```ts
-export type ContentItem = {
-    kind: 'text';
-    text: string;
-    marks?: Record<string, unknown>;
-} | {
-    kind: 'inline';
-    id: string;
-    type: string;
-    data?: Record<string, unknown>;
-};
-```
-
-#### crdt/placement/model.d.ts#Destination
-
-```ts
-export type Destination = {
-    parent: BlockId | null;
-    index: number;
-};
-```
-
-#### crdt/placement/model.d.ts#InlineSpec
-
-```ts
-export type InlineSpec = {
-    id: string;
-    type: string;
-    data?: Record<string, unknown>;
-};
-```
-
-#### crdt/placement/model.d.ts#ProjectedBlock
-
-```ts
-export type ProjectedBlock = {
-    id: BlockId;
-    type: string;
-    data?: Record<string, unknown>;
-    content: ContentItem[];
-    children: ProjectedBlock[];
-    malformed?: true;
-};
-```
-
-#### crdt/placement/model.d.ts#ProjectedDoc
-
-```ts
-export type ProjectedDoc = {
-    children: ProjectedBlock[];
-};
-```
-
-#### crdt/placement/model.d.ts#SplitTail
-
-```ts
-export type SplitTail = {
-    type: string;
-    data?: Record<string, unknown>;
-};
-```
-
-#### crdt/protocols/awareness.d.ts#Awareness
-
-```ts
-export declare class Awareness extends IsolatedObservable<AwarenessEvents> {
-    #private;
-    doc: AwarenessDoc;
-    clientID: number;
-    states: AwarenessStates;
-    meta: Map<number, MetaClientState>;
-    private _destroyed;
-    constructor(doc: AwarenessDoc);
-    destroy(): void;
-    getLocalState(): Record<string, unknown> | null;
-    setLocalState(state: Record<string, unknown> | null): void;
-    setLocalStateField(field: string, value: unknown): void;
-    getStates(): AwarenessStates;
-}
-```
-
-#### crdt/protocols/awareness.d.ts#AwarenessDoc
-
-```ts
-export interface AwarenessDoc {
-    clientID: number;
-    on(name: 'destroy', f: (doc: unknown) => void): void;
-}
-```
-
-#### crdt/protocols/awareness.d.ts#AwarenessEvents
-
-```ts
-type AwarenessEvents = {
-    destroy: (awareness: Awareness) => void;
-    update: (updates: AwarenessUpdate, origin: unknown) => void;
-    change: (changes: AwarenessUpdate, origin: unknown) => void;
-};
-```
-
-#### crdt/protocols/awareness.d.ts#AwarenessStates
-
-```ts
-export type AwarenessStates = Map<number, Record<string, unknown>>;
-```
-
-#### crdt/protocols/awareness.d.ts#AwarenessUpdate
-
-```ts
-export type AwarenessUpdate = {
-    added: number[];
-    updated: number[];
-    removed: number[];
-};
-```
-
-#### crdt/protocols/awareness.d.ts#MetaClientState
-
-```ts
-export type MetaClientState = {
-    clock: number;
-    lastUpdated: number;
-};
-```
-
-#### crdt/protocols/observable.d.ts#Events
-
-```ts
-type Events<E> = {
-    [K in keyof E]: (...args: any[]) => void;
-};
-```
-
-#### crdt/protocols/observable.d.ts#IsolatedObservable
-
-```ts
-export declare class IsolatedObservable<E extends Events<E>> extends Observable<E> {
-    emit<N extends keyof E & string>(name: N, args: Parameters<E[N]>): void;
-}
-```
-
-#### crdt/providers/index.d.ts#EdytorSync
-
-```ts
-export type EdytorSync = ((payload: EdytorSyncPayload) => void | EdytorSyncCleanup) & {
-    bound?: number;
-    target?: string;
-};
-```
-
-#### crdt/providers/index.d.ts#EdytorSyncCleanup
-
-```ts
-export type EdytorSyncCleanup = () => void | Promise<void>;
-```
-
-#### crdt/providers/index.d.ts#EdytorSyncPayload
-
-```ts
-export type EdytorSyncPayload = {
-    doc: YDoc;
-    awareness: Awareness;
-    synced: (provider?: unknown) => void;
-    failed?: (error: unknown, provider: unknown) => void;
-    armBound?: () => void;
-    holdBound?: () => void;
-    attach?: (sync: EdytorSync) => EdytorSyncCleanup | void;
-    access?: (access: 'write' | 'suggest' | 'comment' | 'read') => void;
-};
-```
-
-#### crdt/providers/room.d.ts#SyncRefusedError
-
-```ts
-export declare class SyncRefusedError extends Error {
-    code: number;
-    reason: string;
-    constructor(code: number, reason?: string);
-}
-```
-
-#### crdt/rangeDelete.d.ts#DocPosition
-
-```ts
-export type DocPosition = {
-    block: BlockId;
-    offset: number;
-};
-```
-
-#### crdt/rangeDelete.d.ts#RangeView
-
-```ts
-export type RangeView = {
-    hidden?: (id: BlockId, removed?: ReadonlySet<BlockId>) => boolean;
-};
-```
-
-#### crdt/text/marks.d.ts#MarkEdge
-
-```ts
-export type MarkEdge = 'inclusive' | 'exclusive' | 'side-dependent';
-```
-
-#### crdt/text/model.d.ts#Anchor
-
-```ts
-export type Anchor = {
-    i: {
-        c: number;
-        k: number;
-    } | null;
-    a: number;
-};
-```
-
-#### crdt/text/runs.d.ts#ContentRun
-
-```ts
-export type ContentRun = {
-    kind: 'text';
-    text: string;
-    marks?: Record<string, unknown>;
-} | {
-    kind: 'inline';
-    id: string;
-    type: string;
-    data?: Record<string, unknown>;
-};
-```
-
-#### edytor.svelte.d.ts#Edytor
-
-```ts
-export interface Edytor extends DocumentWrites {
-}
-```
-
-#### edytor.svelte.d.ts#Edytor
-
-```ts
-export declare class Edytor {
-    #private;
-    node?: HTMLElement;
-    marks: Map<string, MarkDefinition>;
-    blocks: Map<string, BlockDefinition>;
-    inlineBlocks: Map<string, InlineBlockDefinition>;
-    commands: Map<string, EditorCommand>;
-    kinds: KindRow[];
-    idToBlock: Handles;
-    readonly: boolean;
-    root: Block | undefined;
-    get synced(): boolean;
-    selection: EdytorSelection;
-    cells: Cells | undefined;
-    get data(): EdytorDocData;
-    readonly overlay: Overlay;
-    readonly popups: Popups;
-    readonly announcer: AnnouncerState;
-    readonly labels: PartialLabels;
-    readonly allowNesting: boolean;
-    private off;
-    private onChange?;
-    private onDocChange?;
-    placeholder?: Placeholder;
-    get isComposing(): boolean;
-    suggestions: Suggestions;
-    document: EdytorDocument;
-    get doc(): YDoc;
-    private lens?;
-    blockAfter: (block: Block, policy?: OrderPolicy) => Block | null;
-    blockBefore: (block: Block, policy?: OrderPolicy) => Block | null;
-    compareBlocks: (a: Block, b: Block) => number;
-    get awareness(): Awareness;
-    readonly dispatcher: Dispatcher;
-    transact: <T>(cb: () => T) => T;
-    canMove: (request: BlockMoveRequest) => boolean;
-    move: (request: BlockMoveRequest) => Block[];
-    historyUndo: () => void;
-    historyRedo: () => void;
-    constructor(options: EdytorOptions);
-    definitionOf: (type: string) => BlockDefinition;
-    private _valueCache;
-    get value(): JSONDoc;
-    runCommand: (id: string) => Promise<boolean>;
-    defaultChild: (parent: Block) => string;
-    focus: () => void;
-    clear: () => boolean;
-    presence?: PresenceWriter;
-    destroy: () => void;
-}
-```
-
-#### edytor.svelte.d.ts#EdytorDocData
-
-```ts
-export interface EdytorDocData extends Record<string, any> {
-}
-```
-
-#### edytor.svelte.d.ts#EdytorOptions
-
-```ts
-export type EdytorOptions = {
-    readonly?: boolean;
-    allowNesting?: boolean;
-    hotkeys?: Partial<Record<HotKeyCombination, HotKey>>;
-    plugins?: Plugin[];
-    document?: EdytorDocument;
-    actor?: DocumentActor;
-    requireHydration?: boolean;
-    sync?: boolean;
-    value?: JSONDoc;
-    onChange?: (value: JSONDoc) => void;
-    onDocChange?: (change: DocChange) => void;
-    onSelectionChange?: (selection: EdytorSelection) => void;
-    labels?: PartialLabels;
-};
-```
-
 #### export/forms.d.ts#Data
 
 ```ts
@@ -1567,11 +457,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         'bulleted-list-item': {
@@ -1582,11 +472,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         'numbered-list-item': {
@@ -1597,11 +487,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         'todo-item': {
@@ -1619,11 +509,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         'toggle-heading': {
@@ -1638,11 +528,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         callout: {
@@ -1653,11 +543,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         quote: {
@@ -1668,11 +558,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         divider: {
@@ -1683,11 +573,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         'ordered-list': {
@@ -1697,11 +587,11 @@ declare const bundledRead: () => {
             defaultChild: string;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         'unordered-list': {
@@ -1711,11 +601,11 @@ declare const bundledRead: () => {
             defaultChild: string;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         'list-item': Form;
@@ -1733,11 +623,11 @@ declare const bundledRead: () => {
             defaultChild: string;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
             table: true;
         };
@@ -1748,11 +638,11 @@ declare const bundledRead: () => {
             defaultChild: string;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         tableCell: {
@@ -1762,11 +652,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         image: {
@@ -1776,11 +666,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         embed: {
@@ -1790,11 +680,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         bookmark: {
@@ -1804,11 +694,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         file: {
@@ -1818,11 +708,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         video: {
@@ -1832,11 +722,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         audio: {
@@ -1846,11 +736,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         page: {
@@ -1860,11 +750,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         toc: {
@@ -1874,11 +764,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         equation: {
@@ -1888,11 +778,11 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void: boolean;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
         columns: {
@@ -1902,11 +792,11 @@ declare const bundledRead: () => {
             defaultChild: string;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
             layout: true;
         };
@@ -1917,688 +807,41 @@ declare const bundledRead: () => {
             defaultChild?: string | undefined;
             void?: boolean | undefined;
             html?: string | ((block: JSONBlock, content: string, children: string) => string) | undefined;
+            markdown?: ((block: JSONBlock, content: string, children: string, context: import("./markdownWriter.js").MarkdownContext) => string) | undefined;
             plain?: ((block: JSONBlock, content: string, children: string) => string) | undefined;
-            markdown?: ((block: JSONBlock, content: string, children: string, context: import("../plugins.js").MarkdownContext) => string) | undefined;
             parse?: ((element: HTMLElement) => Record<string, import("../utils/json.js").SerializableContent> | undefined) | undefined;
-            element?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
-            contentElement?: (import("../plugins.js").BlockElement | ((data: Record<string, any>, id?: string) => import("../plugins.js").BlockElement)) | undefined;
+            element?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
+            contentElement?: (import("./helpers/serializeClipboardFragment.js").BlockElement | ((data: Record<string, any>, id?: string) => import("./helpers/serializeClipboardFragment.js").BlockElement)) | undefined;
             itemKind?: string | undefined;
         };
     };
     marks: Record<string, MarkForms>;
     inlineBlocks: {
-        mention: AtomForms;
-        inlineEquation: AtomForms;
+        mention: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "markdown" | "plain" | "parse">>;
+        inlineEquation: Partial<Pick<import("./helpers/serializeClipboardFragment.js").InlineBlockDefinition, "html" | "markdown" | "plain" | "parse">>;
     };
 };
 ```
 
-#### kinds.d.ts#KindRow
+#### export/helpers/contentRange.d.ts#JSONContentPart
 
 ```ts
-export type KindRow = KindPreset & {
-    id: string;
-    value: JSONBlock;
-    replaces: boolean;
-    command?: EditorCommand;
-};
+export type JSONContentPart = JSONText | JSONInlineBlock;
 ```
 
-#### labels.d.ts#BlockMenuLabels
+#### export/helpers/page.d.ts#Attachment
 
 ```ts
-export type BlockMenuLabels = {
-    turnInto: string;
-    color: string;
-    colors: Record<string, string>;
-    colorText: (color: string) => string;
-    colorBackground: (color: string) => string;
-    copyLink: string;
-    duplicate: string;
-    moveUp: string;
-    moveDown: string;
-    delete: string;
-    ctrl: string;
-    shift: string;
-    deleteKey: string;
-};
+type Attachment<_T = any> = any;
 ```
 
-#### labels.d.ts#CodeLabels
+#### export/helpers/page.d.ts#Block
 
 ```ts
-export type CodeLabels = {
-    code: string;
-};
+type Block = Record<string, any>;
 ```
 
-#### labels.d.ts#ColumnsLabels
-
-```ts
-export type ColumnsLabels = {
-    columns: (count: number) => string;
-    resize: string;
-};
-```
-
-#### labels.d.ts#CommentsLabels
-
-```ts
-export type CommentsLabels = {
-    comment: string;
-    sidebar: string;
-};
-```
-
-#### labels.d.ts#EditorLabels
-
-```ts
-export type EditorLabels = {
-    suggestion: string;
-    block: (kind: string) => string;
-    blocks: (count: number) => string;
-    movedUp: (what: string) => string;
-    movedDown: (what: string) => string;
-    indented: (what: string) => string;
-    outdented: (what: string) => string;
-    moved: (what: string) => string;
-    deleted: (what: string) => string;
-};
-```
-
-#### labels.d.ts#EquationLabels
-
-```ts
-export type EquationLabels = {
-    block: string;
-    inline: string;
-    blockPlaceholder: string;
-    inlinePlaceholder: string;
-    invalid: string;
-};
-```
-
-#### labels.d.ts#ImageLabels
-
-```ts
-export type ImageLabels = {
-    image: string;
-};
-```
-
-#### labels.d.ts#Labels
-
-```ts
-export type Labels = {
-    editor: EditorLabels;
-    richText: RichTextLabels;
-    blockMenu: BlockMenuLabels;
-    image: ImageLabels;
-    media: MediaLabels;
-    code: CodeLabels;
-    columns: ColumnsLabels;
-    page: PageLabels;
-    toc: TocLabels;
-    pageLink: PageLinkLabels;
-    comments: CommentsLabels;
-    table: TableLabels;
-    equation: EquationLabels;
-    suggestions: SuggestionsLabels;
-};
-```
-
-#### labels.d.ts#MediaLabels
-
-```ts
-export type MediaLabels = {
-    embed: string;
-    bookmark: string;
-    file: string;
-    video: string;
-    audio: string;
-    fileSize: (bytes: number) => string;
-    uploading: string;
-};
-```
-
-#### labels.d.ts#Overrides
-
-```ts
-type Overrides<L> = {
-    [P in keyof L]?: L[P] extends (...args: never[]) => unknown ? L[P] : L[P] extends object ? Partial<L[P]> : L[P];
-};
-```
-
-#### labels.d.ts#PageLabels
-
-```ts
-export type PageLabels = {
-    page: string;
-    untitled: string;
-};
-```
-
-#### labels.d.ts#PageLinkLabels
-
-```ts
-export type PageLinkLabels = {
-    untitled: string;
-};
-```
-
-#### labels.d.ts#PartialLabels
-
-```ts
-export type PartialLabels = {
-    [K in keyof Labels]?: Overrides<Labels[K]>;
-} & {
-    keywords?: Partial<Record<string, string[]>>;
-};
-```
-
-#### labels.d.ts#RichTextLabels
-
-```ts
-export type RichTextLabels = {
-    kinds: {
-        paragraph: string;
-        heading1: string;
-        heading2: string;
-        heading3: string;
-        toggleHeading1: string;
-        toggleHeading2: string;
-        toggleHeading3: string;
-        bulletedList: string;
-        numberedList: string;
-        todoList: string;
-        toggleList: string;
-        callout: string;
-        quote: string;
-        divider: string;
-    };
-    marks: {
-        bold: string;
-        italic: string;
-        underline: string;
-        strike: string;
-        code: string;
-    };
-    checkbox: string;
-    emptyBody: {
-        toggle: string;
-        callout: string;
-    };
-    calloutIcon: {
-        change: string;
-        add: string;
-    };
-    placeholders: {
-        heading: (level: 1 | 2 | 3) => string;
-        toggleHeading: (level: 1 | 2 | 3) => string;
-        list: string;
-        todo: string;
-        toggle: string;
-        quote: string;
-        callout: string;
-        caption: string;
-        empty: string;
-    };
-};
-```
-
-#### labels.d.ts#SuggestionsLabels
-
-```ts
-export type SuggestionsLabels = {
-    notSuggested: string;
-};
-```
-
-#### labels.d.ts#TableLabels
-
-```ts
-export type TableLabels = {
-    table: string;
-    headerRow: string;
-    headerColumn: string;
-    fullWidth: string;
-    insertRowAbove: string;
-    insertRowBelow: string;
-    insertColumnLeft: string;
-    insertColumnRight: string;
-    deleteRow: string;
-    deleteColumn: string;
-    distributeColumns: string;
-    resize: string;
-    emptyCell: string;
-};
-```
-
-#### labels.d.ts#TocLabels
-
-```ts
-export type TocLabels = {
-    toc: string;
-    untitled: string;
-    empty: string;
-};
-```
-
-#### plugins.d.ts#AfterOperationPayload
-
-```ts
-export type AfterOperationPayload = ChangePayload extends infer C ? C extends unknown ? Omit<C, 'prevent'> : never : never;
-```
-
-#### plugins.d.ts#BlockDefinition
-
-```ts
-export type BlockDefinition = {
-    snippet?: Snippet<[
-        BlockSnippetPayload<any>
-    ]>;
-    element?: BlockElement | ((data: Record<string, any>, id?: string) => BlockElement);
-    contentElement?: BlockElement | ((data: Record<string, any>, id?: string) => BlockElement);
-    viewState?: string[];
-    void?: boolean;
-    island?: boolean;
-    lines?: boolean;
-    layout?: boolean;
-    table?: boolean;
-    menu?: (block: Block) => KindMenuAction[];
-    atomic?: readonly (string | readonly string[])[];
-    rendersContent?: boolean;
-    upload?: KindUpload;
-    continues?: boolean;
-    container?: boolean;
-    body?: boolean;
-    defaultChild?: string;
-    itemKind?: string;
-    presets?: KindPreset[];
-    empty?: Pick<JSONBlock, 'content' | 'children'>;
-    html?: string | ((block: JSONBlock, content: string, children: string) => string);
-    plain?: (block: JSONBlock, content: string, children: string) => string;
-    markdown?: (block: JSONBlock, content: string, children: string, context: MarkdownContext) => string;
-    parse?: (element: HTMLElement) => Record<string, SerializableContent> | undefined;
-    transformText?: TextTransform;
-    onFocus?: (payload: {
-        block: Block;
-    }) => void;
-    onBlur?: (payload: {
-        block: Block;
-    }) => void;
-    onSelect?: (payload: {
-        block: Block;
-    }) => void;
-    onDeselect?: (payload: {
-        block: Block;
-    }) => void;
-    normalizeContent?: (payload: {
-        block: Block;
-    }) => (() => void) | void;
-    normalizeChildren?: (payload: {
-        block: Block;
-    }) => (() => void) | void;
-};
-```
-
-#### plugins.d.ts#BlockElement
-
-```ts
-export type BlockElement = string | {
-    tag: string;
-    attributes?: Record<string, string | undefined>;
-};
-```
-
-#### plugins.d.ts#BlockSnippetPayload
-
-```ts
-export type BlockSnippetPayload<D = Record<string, any>> = {
-    block: BlockView<D>;
-    content: Snippet;
-    children: Snippet | null;
-};
-```
-
-#### plugins.d.ts#BlockView
-
-```ts
-export type BlockView<D = Record<string, any>> = {
-    readonly id: string;
-    readonly type: string;
-    readonly data: D;
-    readonly selected: boolean;
-    readonly focused: boolean;
-    readonly handle: Block | undefined;
-    void: Block['void'];
-};
-```
-
-#### plugins.d.ts#Change
-
-```ts
-type Change<K, P> = {
-    operation: K;
-    payload: P;
-    block: Block;
-    text?: Text;
-    prevent: Prevent;
-    effect?: PlanEffect;
-};
-```
-
-#### plugins.d.ts#ChangePayload
-
-```ts
-export type ChangePayload = {
-    [K in keyof DocumentWrites]: Change<K, Parameters<DocumentWrites[K]>>;
-}[keyof DocumentWrites] | {
-    [K in keyof Commands]: Change<K, Commands[K]>;
-}[keyof Commands];
-```
-
-#### plugins.d.ts#Commands
-
-```ts
-export interface Commands {
-    acceptSuggestion: {
-        suggestion: {
-            id: string;
-            at: ResolvedAt;
-            content: readonly JSONBlock[];
-        };
-    };
-    replaceMatches: {
-        matches: {
-            block: string;
-            offset: number;
-            length: number;
-        }[];
-        replacement: string;
-    };
-    addComment: {
-        thread: string;
-        runs: {
-            block: string;
-            offset: number;
-            length: number;
-        }[];
-    };
-    moveText: {
-        from: {
-            start: {
-                block: string;
-                offset: number;
-            };
-            end: {
-                block: string;
-                offset: number;
-            };
-        };
-        to: {
-            block: string;
-            offset: number;
-        };
-        copy: boolean;
-    };
-    inlineMarkdown: {
-        value: string;
-        start: number;
-        end: number;
-    };
-    insertDivider: Record<string, never>;
-    insertTableRow: {
-        index: number;
-    };
-    deleteTableRows: {
-        rows: Block[];
-    };
-    insertTableColumn: {
-        index: number;
-        width?: number;
-    };
-    deleteTableColumn: {
-        column: string | number;
-    };
-    moveTableColumn: {
-        column: string | number;
-        to: number;
-    };
-    moveTableRows: {
-        rows: Block[];
-        to: number;
-    };
-    fillTableCell: {
-        row: string;
-        column: string | number;
-    };
-}
-```
-
-#### plugins.d.ts#EditorCommand
-
-```ts
-export type EditorCommand = {
-    id: string;
-    label: string;
-    icon?: string;
-    keywords?: string[];
-    group?: string;
-    hint?: string;
-    isEnabled?: (edytor: Edytor) => boolean;
-    run: (edytor: Edytor) => unknown | Promise<unknown>;
-    turnsInto?: (blocks: Block[]) => boolean;
-    searchOnly?: boolean;
-};
-```
-
-#### plugins.d.ts#InitializedPlugin
-
-```ts
-export type InitializedPlugin = ReturnType<Plugin>;
-```
-
-#### plugins.d.ts#InlineBlockDefinition
-
-```ts
-export type InlineBlockDefinition = {
-    snippet: Snippet<[
-        InlineBlockSnippetPayload<any>
-    ]>;
-    plain?: (data: JSONInlineBlock['data']) => string;
-    html?: (data: JSONInlineBlock['data']) => string;
-    markdown?: (data: JSONInlineBlock['data']) => string;
-    parse?: (element: HTMLElement) => Record<string, SerializableContent> | undefined;
-};
-```
-
-#### plugins.d.ts#InlineBlockSnippetPayload
-
-```ts
-export type InlineBlockSnippetPayload<D = Record<string, any>> = {
-    block: InlineBlockView<D>;
-};
-```
-
-#### plugins.d.ts#InlineBlockView
-
-```ts
-export type InlineBlockView<D = Record<string, any>> = {
-    readonly id: string;
-    readonly type: string;
-    readonly data: D;
-    readonly selected: boolean;
-    readonly handle: InlineBlock | undefined;
-};
-```
-
-#### plugins.d.ts#KindMenuAction
-
-```ts
-export type KindMenuAction = {
-    id: string;
-    label: string;
-    icon?: string;
-    checked?: boolean;
-    isEnabled?: () => boolean;
-    run: () => unknown;
-};
-```
-
-#### plugins.d.ts#KindPreset
-
-```ts
-export type KindPreset = {
-    label: string;
-    icon?: string;
-    keywords?: string[];
-    data?: Record<string, SerializableContent>;
-    markdown?: string[];
-    markdownFrom?: Record<string, string[]>;
-    group?: string;
-};
-```
-
-#### plugins.d.ts#MarkDefinition
-
-```ts
-export type MarkDefinition = {
-    snippet?: Snippet<[
-        MarkSnippetPayload<any>
-    ]>;
-    tag?: string;
-    attributes?: (value: any) => Record<string, string | undefined>;
-    parse?: (element: HTMLElement) => SerializableContent | undefined;
-    markdown?: readonly [
-        string,
-        string
-    ] | ((value: any) => readonly [
-        string,
-        string
-    ] | undefined);
-    void?: boolean;
-    edge?: MarkEdge;
-    copy?: boolean;
-    toolbar?: {
-        label: string;
-        icon: string;
-        run?: (edytor: Edytor) => void;
-    };
-};
-```
-
-#### plugins.d.ts#MarkSnippetPayload
-
-```ts
-export type MarkSnippetPayload<D extends SerializableContent = SerializableContent> = {
-    content: Snippet;
-    mark: D;
-    text: Text;
-};
-```
-
-#### plugins.d.ts#Placeholder
-
-```ts
-export type Placeholder = string | ((view: PlaceholderView, edytor: Edytor) => string | null);
-```
-
-#### plugins.d.ts#PlaceholderView
-
-```ts
-export type PlaceholderView = {
-    type: string;
-    data: Readonly<Record<string, unknown>>;
-    focused: boolean;
-    empty: boolean;
-};
-```
-
-#### plugins.d.ts#Plugin
-
-```ts
-export type Plugin = (editor: Edytor) => PluginDefinitions & PluginOperations;
-```
-
-#### plugins.d.ts#PluginDefinitions
-
-```ts
-export type PluginDefinitions = {
-    marks?: Record<string, MarkDefinition | Snippet<[
-        MarkSnippetPayload<any>
-    ]>>;
-    blocks?: Record<string, BlockDefinition | Snippet<[
-        BlockSnippetPayload<any>
-    ]>>;
-    inlineBlocks?: Record<string, InlineBlockDefinition | Snippet<[
-        InlineBlockSnippetPayload<any>
-    ]>>;
-    hotkeys?: Partial<Record<HotKeyCombination, HotKey>>;
-    commands?: EditorCommand[];
-};
-```
-
-#### plugins.d.ts#PluginOperations
-
-```ts
-export type PluginOperations = {
-    onBeforeOperation?: <C extends ChangePayload>(payload: C) => C['payload'] | void;
-    onAfterOperation?: (payload: AfterOperationPayload) => void;
-    onChange?: (value: JSONDoc) => void;
-    onDocChange?: (change: DocChange) => void;
-    onSelectionChange?: (selection: EdytorSelection) => void;
-    placeholder?: Placeholder;
-    onEdytorAttached?: (payload: {
-        node: HTMLElement;
-    }) => (() => void) | void;
-    onBlockAttached?: (payload: {
-        node: HTMLElement;
-        block: Block;
-    }) => (() => void) | void;
-    onTextAttached?: (payload: {
-        node: HTMLElement;
-        text: Text;
-    }) => (() => void) | void;
-    onDeleteSelectedBlocks?: (payload: {
-        prevent: Prevent;
-        selectedBlocks: Block[];
-    }) => void;
-    onBeforeInput?: (payload: {
-        prevent: Prevent;
-        e: InputEvent;
-    }) => void;
-    onCopy?: (payload: {
-        prevent: Prevent;
-        e: ClipboardEvent;
-    }) => void;
-    onCut?: (payload: {
-        prevent: Prevent;
-        e: ClipboardEvent;
-    }) => void;
-    onPaste?: (payload: {
-        prevent: Prevent;
-        e: ClipboardEvent;
-        at?: {
-            block: string;
-            position: BlockMovePosition;
-        };
-    }) => void;
-};
-```
-
-#### plugins/media/sources.d.ts#EmbedProvider
-
-```ts
-export type EmbedProvider = {
-    name: string;
-    embed: (url: URL) => string | null;
-    aspectRatio?: string;
-    height?: number;
-};
-```
-
-#### plugins/page/page.d.ts#PageBlockLinkPayload
+#### export/helpers/page.d.ts#PageBlockLinkPayload
 
 ```ts
 export type PageBlockLinkPayload = {
@@ -2613,7 +856,7 @@ export type PageBlockLinkPayload = {
 };
 ```
 
-#### plugins/page/page.d.ts#PagePluginOptions
+#### export/helpers/page.d.ts#PagePluginOptions
 
 ```ts
 export type PagePluginOptions = {
@@ -2632,666 +875,78 @@ export type PagePluginOptions = {
 };
 ```
 
-#### plugins/uploads.svelte.d.ts#KindUpload
+#### export/helpers/page.d.ts#Snippet
 
 ```ts
-export type KindUpload = {
-    send: Uploader;
-    accepts: (file: File) => boolean;
-    fallback?: boolean;
-    data: (file: File, answer: string) => Record<string, unknown> | null;
-    filled: (data: Record<string, unknown>) => boolean;
+type Snippet<_T = any> = any;
+```
+
+#### export/helpers/serializeClipboardFragment.d.ts#BlockDefinition
+
+```ts
+export type BlockDefinition = {
+    html?: string | ((block: JSONBlock, content: string, children: string) => string);
+    plain?: (block: JSONBlock, content: string, children: string) => string;
+    markdown?: (block: JSONBlock, content: string, children: string, context: MarkdownContext) => string;
+    parse?: (element: HTMLElement) => Record<string, SerializableContent> | undefined;
+    element?: BlockElement | ((data: Record<string, any>, id?: string) => BlockElement);
+    contentElement?: BlockElement | ((data: Record<string, any>, id?: string) => BlockElement);
+    void?: boolean;
+    island?: boolean;
+    lines?: boolean;
+    rendersContent?: boolean;
+    defaultChild?: string;
+    itemKind?: string;
 };
 ```
 
-#### plugins/uploads.svelte.d.ts#UploadReport
+#### export/helpers/serializeClipboardFragment.d.ts#BlockElement
 
 ```ts
-export type UploadReport = {
-    progress(fraction: number): void;
+export type BlockElement = string | {
+    tag: string;
+    attributes?: Record<string, string | boolean | undefined>;
 };
 ```
 
-#### plugins/uploads.svelte.d.ts#Uploader
+#### export/helpers/serializeClipboardFragment.d.ts#InlineBlockDefinition
 
 ```ts
-export type Uploader = (file: File, report: UploadReport) => Promise<string>;
-```
-
-#### selection/selection.svelte.d.ts#Caret
-
-```ts
-export type Caret = {
-    block: Block;
-    offset: number;
+export type InlineBlockDefinition = {
+    html?: (data: JSONInlineBlock['data']) => string;
+    plain?: (data: JSONInlineBlock['data']) => string;
+    markdown?: (data: JSONInlineBlock['data']) => string;
+    parse?: (element: HTMLElement) => Record<string, SerializableContent> | undefined;
 };
 ```
 
-#### selection/selection.svelte.d.ts#EdytorSelection
+#### export/helpers/serializeClipboardFragment.d.ts#MarkDefinition
 
 ```ts
-export type EdytorSelection = {
-    edytor: Edytor;
-    readonly focusedBlocks: ReadonlySet<Block>;
-    readonly selectedBlocks: ReadonlySet<Block>;
-    readonly selectedMembers: Block[];
-    readonly value: SelectionValue;
-    readonly projection: SelectionProjection;
-    readonly caret: Caret | null;
-    readonly pending: PendingMarks | undefined;
-    select: (next: SelectionValue) => void;
-    setCaret: (caret: Caret | null | undefined) => void;
-    stage: (pending: Marks | undefined) => void;
-    valueAt: (start: SelectionPoint, end?: SelectionPoint, isReversed?: boolean, startAffinity?: 'left' | 'right') => SelectionValue;
-    textValue: (startText: Text, yStart: number, endText?: Text, yEnd?: number, isReversed?: boolean, startAffinity?: 'left' | 'right') => SelectionValue;
-    selectAt: (start: SelectionPoint, end?: SelectionPoint, isReversed?: boolean) => void;
-    clearInlineBlockSelection: () => void;
-    selectInlineBlock: (inlineBlock: InlineBlock, from?: AtomSide) => void;
+export type MarkDefinition = {
+    tag?: string;
+    attributes?: (value: any) => Record<string, string | undefined>;
+    parse?: (element: HTMLElement) => SerializableContent | undefined;
+    markdown?: readonly [
+        string,
+        string
+    ] | ((value: any) => readonly [
+        string,
+        string
+    ] | undefined);
+    edge?: string;
 };
 ```
 
-#### session/announcer.svelte.d.ts#Announcer
+#### export/helpers/sources.d.ts#EmbedProvider
 
 ```ts
-export type Announcer = {
-    message: string;
-    serial: number;
-    say: (message: string) => void;
-    what: (blocks: readonly Block[]) => string;
-    moved: (request: BlockMoveRequest, moved: readonly Block[]) => void;
-    deleted: (what: string) => void;
+export type EmbedProvider = {
+    name: string;
+    embed: (url: URL) => string | null;
+    aspectRatio?: string;
+    height?: number;
 };
-```
-
-#### session/commands.d.ts#CommandResult
-
-```ts
-export type CommandResult = {
-    operation: string;
-    status: 'refused' | 'noop' | 'applied' | 'failed';
-    error?: unknown;
-    selection?: SelectionValue;
-};
-```
-
-#### session/commands.d.ts#Dispatcher
-
-```ts
-export type Dispatcher = ReturnType<typeof createDispatcher>;
-```
-
-#### session/commands.d.ts#Normalizer
-
-```ts
-export type Normalizer = 'normalizeContent' | 'normalizeChildren';
-```
-
-#### session/commands.d.ts#Write
-
-```ts
-export type Write = keyof DocumentWrites;
-```
-
-#### session/commands.d.ts#createDispatcher
-
-```ts
-declare const createDispatcher: (edytor: Edytor) => {
-    readonly last: CommandResult | null;
-    readonly pendingLead: Plan | null;
-    readonly command: string | null;
-    authoring: SelectionValue | null;
-    writer: ((plan: Plan) => OpResult | null) | undefined;
-    record: (r: CommandResult | null) => undefined;
-    outside<T>(body: () => T): T;
-    permits: () => boolean;
-    cut: (k: string, phase?: "before" | "after") => void;
-    scope: <T>(body: () => T, onPrevent?: () => void) => T | undefined;
-    intercept(call: (plugin: InitializedPlugin) => void, onPrevent?: () => void): boolean;
-    run: <T>(k: string, body: () => T) => T | undefined;
-    each: <T, R>(k: string, parts: readonly T[], part: (item: T) => R) => (R | undefined)[];
-    dispatch: <P, R>(operation: string, payload: P, context: {
-        block: unknown;
-        text?: Text;
-    }, body: (payload: P, plan?: Prepared) => R, prepare?: (payload: P) => Prepared) => R | undefined;
-    plan: <P>(operation: string, payload: P, prepare: (payload: P) => Prepared, block?: Block, text?: Text) => OpResult;
-    operate<K extends Write>(operation: K, args: Parameters<DocumentWrites[K]>): OpResult;
-    write: (plan: Prepared) => OpResult;
-    lead<T>(l: Prepared, body: () => T): {
-        out: T | undefined;
-        taken: boolean;
-    };
-    alone<T>(body: () => T): T;
-    caret(c: Caret | DocPosition | null | undefined, ops?: () => OpResult): OpResult | undefined;
-    caretIn: (text: Text | null | undefined, offset: number, ops?: () => OpResult) => OpResult | undefined;
-    request: (id: string, normalize: Normalizer) => void;
-    drain(): void;
-};
-```
-
-#### session/editing/text.d.ts#PendingMarks
-
-```ts
-export type PendingMarks = Record<string, SerializableContent | null>;
-```
-
-#### session/handles.d.ts#Handles
-
-```ts
-export type Handles = ReturnType<typeof createHandles>;
-```
-
-#### session/handles.d.ts#createHandles
-
-```ts
-declare const createHandles: (edytor: Edytor) => {
-    root: Block;
-    block: (id: string) => Block;
-    get: (id: string) => Block | undefined;
-    has: (id: string) => boolean;
-    text: (blockId: string, ordinal: number) => Text;
-    textById: (id: string) => Text | undefined;
-    atom: (blockId: string, atomId: string) => InlineBlock;
-    parts: (id: string) => readonly Part[];
-    prune: (change: DocChange) => void;
-    clear: () => void;
-};
-```
-
-#### session/keymap.d.ts#CHARS
-
-```ts
-declare const CHARS = "abcdefghijklmnopqrstuvwxyz0123456789`~!@#$%^&*()-_=+[]{}\\|;:'\",.<>/?";
-```
-
-#### session/keymap.d.ts#Chars
-
-```ts
-type Chars<S extends string, Acc = never> = S extends `${infer C}${infer R}` ? Chars<R, Acc | C> : Acc;
-```
-
-#### session/keymap.d.ts#HotKey
-
-```ts
-export type HotKey = (payload: {
-    event?: KeyboardEvent;
-    edytor: Edytor;
-    prevent: (cb?: () => void) => void;
-}) => void;
-```
-
-#### session/keymap.d.ts#HotKeyCombination
-
-```ts
-export type HotKeyCombination = Key | `${Modifiers}+${Key}`;
-```
-
-#### session/keymap.d.ts#Key
-
-```ts
-export type Key = Chars<typeof CHARS> | (typeof NAMED)[number];
-```
-
-#### session/keymap.d.ts#Modifier
-
-```ts
-export type Modifier = 'mod' | 'alt' | 'ctrl' | 'shift';
-```
-
-#### session/keymap.d.ts#Modifiers
-
-```ts
-export type Modifiers = {
-    [A in Modifier]: A | {
-        [B in Exclude<Modifier, A>]: `${A}+${B}` | `${A}+${B}+${Exclude<Modifier, A | B>}`;
-    }[Exclude<Modifier, A>];
-}[Modifier];
-```
-
-#### session/keymap.d.ts#NAMED
-
-```ts
-declare const NAMED: readonly [
-    "arrowup",
-    "arrowdown",
-    "arrowleft",
-    "arrowright",
-    "tab",
-    "enter",
-    "backspace",
-    "delete",
-    "space",
-    "escape",
-    "home",
-    "end",
-    "pageup",
-    "pagedown",
-    "insert",
-    "f1",
-    "f2",
-    "f3",
-    "f4",
-    "f5",
-    "f6",
-    "f7",
-    "f8",
-    "f9",
-    "f10",
-    "f11",
-    "f12"
-];
-```
-
-#### session/moves.d.ts#BlockMoveDirection
-
-```ts
-export type BlockMoveDirection = 'up' | 'down' | 'in' | 'out';
-```
-
-#### session/moves.d.ts#BlockMovePosition
-
-```ts
-export type BlockMovePosition = 'before' | 'after' | 'inside' | 'left' | 'right';
-```
-
-#### session/moves.d.ts#BlockMoveRequest
-
-```ts
-export type BlockMoveRequest = {
-    blocks: Block[];
-} & ({
-    target: Block;
-    position: BlockMovePosition;
-} | {
-    direction: BlockMoveDirection;
-});
-```
-
-#### session/selection.d.ts#AtomSide
-
-```ts
-export type AtomSide = 'before' | 'after';
-```
-
-#### session/selection.d.ts#Marks
-
-```ts
-export type Marks = Record<string, unknown>;
-```
-
-#### session/selection.d.ts#PresenceSelection
-
-```ts
-export type PresenceSelection = {
-    start: DocAnchor;
-    end: DocAnchor;
-    collapsed: boolean;
-    reversed: boolean;
-} | {
-    blocks: BlockId[];
-} | {
-    atom: string;
-    block: BlockId;
-};
-```
-
-#### session/selection.d.ts#SelectionPoint
-
-```ts
-export type SelectionPoint = {
-    block: BlockId;
-    offset: number;
-};
-```
-
-#### session/selection.d.ts#SelectionProjection
-
-```ts
-export type SelectionProjection = {
-    kind: SelectionValue['kind'];
-    start: SelectionPoint | null;
-    end: SelectionPoint | null;
-    isCollapsed: boolean;
-    isReversed: boolean;
-    blocks: BlockId[];
-    segments: SelectionSegment[];
-    isAtStartOfText: boolean;
-    isAtEndOfText: boolean;
-    isAtStartOfBlock: boolean;
-    isAtEndOfBlock: boolean;
-    isTextSpanning: boolean;
-    isBlockSpanning: boolean;
-    islandRoot: BlockId | null;
-    voidRoot: BlockId | null;
-    readonly marks: Marks;
-    readonly content: string;
-};
-```
-
-#### session/selection.d.ts#SelectionSegment
-
-```ts
-export type SelectionSegment = {
-    block: BlockId;
-    kind: 'text';
-    segOrd: number;
-    start: number;
-    end: number;
-    runs: readonly TextRun[];
-} | {
-    block: BlockId;
-    kind: 'inline';
-    id: string;
-    start: number;
-    end: number;
-};
-```
-
-#### session/selection.d.ts#SelectionValue
-
-```ts
-export type SelectionValue = {
-    readonly kind: 'none';
-} | {
-    readonly kind: 'text';
-    readonly anchor: DocAnchor;
-    readonly focus: DocAnchor;
-    readonly pending?: Marks;
-} | {
-    readonly kind: 'atom';
-    readonly blockId: BlockId;
-    readonly atomId: string;
-    readonly from: AtomSide;
-} | {
-    readonly kind: 'blocks';
-    readonly ids: readonly BlockId[];
-};
-```
-
-#### session/selection.d.ts#TextRun
-
-```ts
-type TextRun = Extract<ContentRun, {
-    kind: 'text';
-}>;
-```
-
-#### session/suggestions.svelte.d.ts#AnySuggestion
-
-```ts
-export type AnySuggestion = Suggestion | SharedSuggestion;
-```
-
-#### session/suggestions.svelte.d.ts#ResolvedAt
-
-```ts
-export type ResolvedAt = Exclude<SuggestionAt, {
-    replace: 'selection';
-}>;
-```
-
-#### session/suggestions.svelte.d.ts#SharedSuggestion
-
-```ts
-export interface SharedSuggestion extends Omit<Suggestion, 'shared' | 'at'> {
-    readonly shared: true;
-    readonly at: ResolvedAt | null;
-    readonly by: string | undefined;
-    readonly via: string | undefined;
-    readonly changes: readonly SuggestedChange[];
-    readonly canDecide: boolean;
-    readonly mine: boolean;
-    reject(): OpResult;
-}
-```
-
-#### session/suggestions.svelte.d.ts#Suggestion
-
-```ts
-export type Suggestion = {
-    readonly id: string;
-    readonly at: ResolvedAt;
-    readonly label: string | undefined;
-    readonly shared: false;
-    readonly content: readonly JSONBlock[];
-    readonly status: SuggestionStatus;
-    readonly retryable: boolean;
-    readonly live: boolean;
-    update: (content: SuggestionContent) => void;
-    append: (text: string) => void;
-    done: () => void;
-    accept: () => OpResult;
-    discard: () => void;
-    retry: () => void;
-};
-```
-
-#### session/suggestions.svelte.d.ts#SuggestionAt
-
-```ts
-export type SuggestionAt = {
-    readonly after: BlockId;
-} | {
-    readonly before: BlockId;
-} | {
-    readonly inside: BlockId;
-} | {
-    readonly end: BlockId;
-} | {
-    readonly replace: readonly BlockId[] | 'selection' | SuggestionRange;
-};
-```
-
-#### session/suggestions.svelte.d.ts#SuggestionContent
-
-```ts
-export type SuggestionContent = string | JSONBlock[];
-```
-
-#### session/suggestions.svelte.d.ts#SuggestionOptions
-
-```ts
-export type SuggestionOptions = {
-    id?: string;
-    status?: SuggestionStatus;
-    label?: string;
-    onRetry?: (suggestion: Suggestion) => void;
-};
-```
-
-#### session/suggestions.svelte.d.ts#SuggestionRange
-
-```ts
-export type SuggestionRange = {
-    readonly anchor: DocAnchor;
-    readonly focus: DocAnchor;
-};
-```
-
-#### session/suggestions.svelte.d.ts#SuggestionStatus
-
-```ts
-export type SuggestionStatus = 'streaming' | 'ready';
-```
-
-#### session/suggestions.svelte.d.ts#Suggestions
-
-```ts
-export type Suggestions = {
-    readonly edytor: Edytor;
-    revision: number;
-    readonly list: readonly AnySuggestion[];
-    readonly latest: Suggestion | undefined;
-    get: (id: string) => AnySuggestion | undefined;
-    add: (at: SuggestionAt, content?: SuggestionContent, options?: SuggestionOptions) => Suggestion;
-    clear: () => void;
-    prune: () => void;
-    at: (id: BlockId) => SuggestionsAt;
-    accept: (suggestion: Suggestion) => OpResult;
-};
-```
-
-#### session/suggestions.svelte.d.ts#SuggestionsAt
-
-```ts
-export type SuggestionsAt = {
-    readonly before: readonly Suggestion[];
-    readonly after: readonly Suggestion[];
-    readonly inside: readonly Suggestion[];
-    readonly end: readonly Suggestion[];
-    readonly replaced: boolean;
-    readonly inPlace: boolean;
-};
-```
-
-#### surface/cells.d.ts#Cell
-
-```ts
-export type Cell = {
-    readonly id: BlockId;
-    readonly type: string;
-    readonly data: Data;
-    readonly childIds: readonly BlockId[];
-    readonly runs: readonly ContentRun[];
-};
-```
-
-#### surface/cells.d.ts#CellReport
-
-```ts
-export type CellReport = Pick<DocChange, 'added' | 'removed' | 'order' | 'meta' | 'content'>;
-```
-
-#### surface/cells.d.ts#Cells
-
-```ts
-export type Cells = {
-    readonly rootIds: readonly BlockId[];
-    readonly size: number;
-    get: (id: BlockId) => Cell | undefined;
-    apply: (report: CellReport) => Patched;
-    remount: (id: BlockId) => void;
-    epoch: (id: BlockId) => number;
-    dispose: () => void;
-};
-```
-
-#### surface/cells.d.ts#Data
-
-```ts
-type Data = Readonly<Record<string, unknown>> | undefined;
-```
-
-#### surface/cells.d.ts#Patched
-
-```ts
-export type Patched = ReadonlySet<BlockId | null>;
-```
-
-#### surface/cells.d.ts#TextTransform
-
-```ts
-export type TextTransform = (payload: {
-    text: {
-        stringContent: string;
-        value: JSONText[];
-    };
-    block: {
-        id: BlockId;
-        type: string;
-        data: Data;
-    };
-    content: JSONText[];
-}) => JSONText[];
-```
-
-#### surface/overlay.d.ts#Measure
-
-```ts
-export type Measure = (origin: DOMRect) => (() => void) | void;
-```
-
-#### surface/overlay.d.ts#Overlay
-
-```ts
-export type Overlay = ReturnType<typeof createOverlay>;
-```
-
-#### surface/overlay.d.ts#createOverlay
-
-```ts
-declare const createOverlay: () => {
-    layer: HTMLElement | null;
-    near: readonly Element[];
-    invalidate: () => void;
-    add: (measure: Measure) => () => undefined;
-    observe(node: Element): () => void;
-    mount<Props extends Record<string, unknown>>(component: Component<Props>, props: Props, name: string, zIndex: number, measure: (host: HTMLElement, origin: DOMRect) => (() => void) | void): () => void;
-    attach(h: HTMLElement): () => void;
-};
-```
-
-#### surface/popups.svelte.d.ts#Popup
-
-```ts
-export type Popup = {
-    id: string;
-    haspopup?: 'listbox' | 'menu' | 'dialog';
-    active?: string;
-    keys?: string;
-    opener?: PopupOpener;
-};
-```
-
-#### surface/popups.svelte.d.ts#PopupOpener
-
-```ts
-export type PopupOpener = {
-    block: string;
-    control: 'add' | 'grip';
-};
-```
-
-#### surface/popups.svelte.d.ts#Popups
-
-```ts
-export type Popups = {
-    idOf: (name: string) => string;
-    set: (owner: string, popup: Popup | null) => void;
-    readonly current: Popup | undefined;
-    openedBy: (block: string, control: PopupOpener['control']) => Popup | undefined;
-};
-```
-
-#### text/text.svelte.d.ts#Text
-
-```ts
-export declare class Text {
-    #private;
-    readonly: boolean;
-    readonly edytor: Edytor;
-    readonly blockId: string;
-    readonly ordinal: number;
-    readonly id: string;
-    node: HTMLElement | undefined;
-    constructor(edytor: Edytor, blockId: string, ordinal: number);
-    get parent(): Block;
-    get index(): number;
-    get value(): JSONText[];
-    get stringContent(): string;
-    get isEmpty(): boolean;
-    get endsWithNewline(): boolean;
-    get length(): number;
-    get segStart(): number;
-    get isInDocument(): boolean;
-    refreshFromModel: () => void;
-    getMarksAtRange: (start: number, end: number) => JSONText[];
-}
-```
-
-#### utils.d.ts#Prevent
-
-```ts
-export type Prevent = (cb?: () => void) => void;
 ```
 
 #### utils/json.d.ts#JSONBlock

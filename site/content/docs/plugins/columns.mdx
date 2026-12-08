@@ -1,19 +1,17 @@
 ---
 title: Columns
-description: The columns plugin adds Notion's multi-column layouts. Drag a block beside another, or pick "2 columns" to "5 columns"; resize by dragging the gap. Opt-in.
+description: The columns plugin adds multi-column layouts with proportional resize handles, responsive stacking below 480px, drag-beside creation, and automatic normalization.
 icon: columns-3
 ---
 
-`createColumnsPlugin()` adds Notion's columns: a **layout** shows two to five **columns** side by side, and each column holds any blocks (text, lists, to-dos, code, images, toggles). You make one by dragging a block to the left or right edge of another, or from the slash menu, the `+` menu or the block menu's Turn into, and you resize the columns by dragging the gap between them.
-
-The plugin is not a default plugin: list it in `plugins`.
+`columnsPlugin()` adds Notion-style multi-column layouts: a `columns` container holding two or more `column` children side by side, each capable of holding any block (paragraphs, headings, lists, code blocks, tables, images, toggles). Users create columns via `insertColumns(editor, count)`, the slash menu, or by dragging a block beside another block with `dndPlugin()`.
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
-	import { Edytor, createCodePlugin, createColumnsPlugin } from 'edytor';
+	import { Edytor, richTextPlugin, columnsPlugin, dndPlugin } from 'edytor';
 	import 'edytor/themes/notion.css';
 
-	const plugins = [createColumnsPlugin(), createCodePlugin()];
+	const plugins = [richTextPlugin(), columnsPlugin(), dndPlugin()];
 </script>
 
 <div class="edytor-notion">
@@ -21,17 +19,17 @@ The plugin is not a default plugin: list it in `plugins`.
 </div>
 ```
 
-List it in every view that may open a document holding layouts. A view without it does not know the kinds: it shows a layout's blocks one under the other, as unknown kinds, with no column rules (see [Collaboration](#collaboration)). Its stylesheet is imported with it.
+`columnsPlugin()` takes no options. Include it in every view that opens documents containing `columns` layouts.
 
 ## Try it
 
 <PluginDemo plugin="columns" />
 
-Drag the gap between the columns to resize them, or drag a block by its grip to the edge of another to make a new column. The editor is local to this page: a reload resets it.
+Drag the gap between columns to resize them, or drag a block beside another block to create a new column. The editor is local to this page: a reload resets it.
 
 ## Customize
 
-The plugin has no snippet options, so this restyles the two kinds with a kind override listed first: the layout's row and each column as a numbered card with an accent bar. Roles, weights and the resize bands are the plugin's own.
+Style layouts and columns through their data attributes (`[data-edytor-columns]`, `[data-edytor-column]`, `[data-edytor-column-resize]`) and expose buttons wired to `insertColumns`, `addLayoutColumn`, `setColumnWidths`, and `dissolveColumns`:
 
 <PluginDemo plugin="columns" variant="custom" />
 
@@ -39,302 +37,115 @@ The plugin has no snippet options, so this restyles the two kinds with a kind ov
 <script lang="ts">
 	import {
 		Edytor,
-		createColumnsPlugin,
-		type BlockSnippetPayload,
-		type JSONDoc,
+		columnsPlugin,
+		insertColumns,
+		richTextPlugin,
+		type Editor,
+		type JsonDoc,
 		type Plugin
 	} from 'edytor';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
-
-	// Listed first, naming only the snippets: the kinds keep their roles,
-	// elements and the column weights. The plugin itself follows.
-	const look: Plugin = () => ({
-		blocks: { columns: { snippet: layout }, column: { snippet: card } }
-	});
-	const columns = createColumnsPlugin({ minWidth: 0.2 });
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
+	let editor = $state.raw<Editor | undefined>();
 </script>
 
-<!-- The row of columns, numbering its cards. -->
-{#snippet layout({ children }: BlockSnippetPayload)}
-	{#if children}
-		<div data-edytor-children class="row">
-			{@render children()}
-		</div>
-	{/if}
-{/snippet}
+<div class="actions">
+	<button type="button" onclick={() => editor && insertColumns(editor, 2)}>Insert 2 columns</button>
+	<button type="button" onclick={() => editor && insertColumns(editor, 3)}>Insert 3 columns</button>
+</div>
 
-<!-- A column as a card with an accent bar and a number. -->
-{#snippet card({ children }: BlockSnippetPayload)}
-	{#if children}
-		<div data-edytor-children class="card">
-			{@render children()}
-		</div>
-	{/if}
-{/snippet}
-
-<Edytor {value} plugins={[look, columns, ...plugins]} aria-label="Columns demo" />
+<div class="card-columns">
+	<Edytor {initial} plugins={[richTextPlugin(), columnsPlugin(), ...plugins]} bind:editor aria-label="Columns demo" />
+</div>
 
 <style>
-	.row {
-		counter-reset: card;
-		margin-block: 8px;
-	}
-	.card {
-		counter-increment: card;
-		position: relative;
-		padding: 18px 14px 8px;
+	.card-columns :global([data-edytor-column]) {
+		padding: 12px 14px;
 		border: 1px solid #e3e0d8;
 		border-top: 3px solid #d9822b;
 		border-radius: 10px;
 		background: #fffaf2;
 	}
-	.card::before {
-		content: counter(card, decimal-leading-zero);
-		position: absolute;
-		top: -11px;
-		left: 12px;
-		padding: 0 8px;
-		border-radius: 999px;
-		background: #d9822b;
-		color: #fff;
-		font: 600 11px/20px ui-monospace, SFMono-Regular, Menlo, monospace;
-		letter-spacing: 0.06em;
-		pointer-events: none;
-	}
 </style>
 ```
 
-## Options
+## Block kinds & document shape
 
-`createColumnsPlugin(options)` takes a `ColumnsPluginOptions`; `createColumnsPlugin()` is the plugin with the defaults.
+| Type      | Element / Attrs              | Data                | Role                                                      |
+| --------- | ---------------------------- | ------------------- | --------------------------------------------------------- |
+| `columns` | `div[data-edytor-columns]`   | `{ count?: number }` | `{ container: true, layout: true }`, `defaultChild: 'column'` |
+| `column`  | `div[data-edytor-column]`    | `{ width?: number }` | `{ container: true }`, `defaultChild: 'paragraph'`        |
 
-<TypeTable
-  type={{
-    minWidth: {
-      type: "number",
-      default: "0.1",
-      description: "The narrowest a column may be resized to, as a fraction of its layout's width. View-only: the document stores weights, never widths.",
-    },
-  }}
-/>
+Each column's `data.width` is a positive proportional flex weight (`flex: <width> 1 0`); omitted weights default to equal shares.
 
-```ts title="plugins.ts" check
-import { createColumnsPlugin, type Plugin } from 'edytor';
+```ts title="columnsDoc.ts" check
+import type { JsonDoc } from 'edytor';
 
-export const columns: Plugin = createColumnsPlugin({ minWidth: 0.15 });
-```
-
-## The kinds
-
-| Kind      | Element                        | Data                | Role                                                                     |
-| --------- | ------------------------------ | ------------------- | ------------------------------------------------------------------------ |
-| `columns` | `div[data-edytor-columns]`     |                     | A layout (`layout: true`): renders no content, default child `column`    |
-| `column`  | `div[data-edytor-column]`      | `{ width?: number }` | A container that renders no content and holds any block                  |
-
-`columns` is a **layout**: its kind record says `layout: true`, a [block role](/docs/customization/blocks#options) like `void` or `island`, and its `defaultChild`, `column`, is its item kind. The core never names `columns` or `column`: every rule below is read from the role, so a kind of your own with `layout: true` behaves the same. The rows are exported as data: `layoutKinds` (the two kinds' structural rows) and `layoutSemantics` (the same as a document's `semantics`), and both are part of [`defaultSemantics`](/docs/reference/document-api), so a headless document and the [room](/docs/server/room) read layouts as a view does.
-
-A stored layout:
-
-```json
-{
-	"type": "columns",
-	"children": [
+export const initial: JsonDoc = {
+	children: [
 		{
-			"type": "column",
-			"data": { "width": 2 },
-			"children": [{ "type": "paragraph", "content": [{ "text": "Two thirds" }] }]
-		},
-		{
-			"type": "column",
-			"children": [
-				{ "type": "paragraph", "content": [{ "text": "One third" }] },
-				{ "type": "image", "data": { "src": "https://example.com/photo.jpg" } }
+			type: 'columns',
+			data: { count: 2 },
+			children: [
+				{
+					type: 'column',
+					data: { width: 2 },
+					children: [{ type: 'paragraph', runs: [{ text: 'Two thirds' }] }]
+				},
+				{
+					type: 'column',
+					data: { width: 1 },
+					children: [{ type: 'paragraph', runs: [{ text: 'One third' }] }]
+				}
 			]
 		}
 	]
+};
+```
+
+## Resizing, responsive stacking, and normalization
+
+- **Pointer & keyboard resize:** between every pair of adjacent columns, `columnsPlugin()` renders a focusable `role="separator"` handle (`[data-edytor-column-resize]`). Dragging previews live flex ratios and commits `setColumnWidths` in one atomic undo step on release (<kbd>Escape</kbd> cancels). Focusing a separator and pressing <kbd>←</kbd> or <kbd>→</kbd> shifts the boundary by 2%. Every column stays at least 10% of the row width.
+- **Responsive stacking:** when the layout container narrows below `480px` (with hysteresis back at `500px`), `data-narrow="true"` is set and resize handles hide so columns stack cleanly.
+- **Automatic normalization:** when the last block of a column is deleted or dragged out, the empty column is removed; if only one column remains, its children are promoted out and the `columns` wrapper dissolves automatically.
+- **No nested layouts:** `editor.canPlace` prevents placing a `columns` block inside another `column`.
+
+## Commands
+
+```ts title="layout.ts" check
+import {
+	addLayoutColumn,
+	columnsPlugin,
+	createEditor,
+	dissolveColumns,
+	insertColumns,
+	richTextPlugin,
+	setColumnWidths
+} from 'edytor';
+
+export function manageColumns() {
+	const editor = createEditor({ plugins: [richTextPlugin(), columnsPlugin()] });
+	const layoutId = insertColumns(editor, 2);
+	if (layoutId) {
+		addLayoutColumn(editor, layoutId); // now 3 columns
+		setColumnWidths(editor, layoutId, [1, 2, 1]); // 25% / 50% / 25%
+		dissolveColumns(editor, layoutId); // promote all column children to root
+	}
+	editor.destroy();
 }
 ```
 
-A column's `width` is a **weight**, a positive number (default `1`): a column takes `width / sum of the widths` of the row (`flex: <width> 1 0px`). A new column writes no width, so it has weight 1.
-
-## What shows
-
-The document shows a layout by four read-time rules, on every replica, whatever the stored tree holds (they are the `layout.*` rows of the delete contract):
-
-- **A layout shows only its columns.** Any other block stored directly in it (a raw `insertBlocks`, a collaborator's race) shows right after the layout.
-- **An empty column never shows.** A column with no shown block takes no width.
-- **A layout showing one column, or none, does not show.** That column's blocks show in its place.
-- **A column outside a layout does not show.** Its blocks take its place.
-
-Edits write what those rules would show, in the same undo step: removing a column's last block removes the column, and a layout left with one column is replaced by that column's blocks (it *dissolves*). Deleting a layout, or a block selection that stands for it, keeps nothing of it; deleting all of a column's blocks removes that column.
-
-## Making a layout
-
-### By dragging
-
-With the [block handles](/docs/plugins/block-handles#beside-columns), drag a block (or a block selection) by its grip:
-
-- **to the right edge of a block** (its last 15%, at least 32px, the slop past it, or the page margin right of the editor at its height): the dragged blocks go right of it;
-- **to its left edge** (the page margin left of the handle column at the block's height, or, in a column, the 20px left of the block in the gap): the dragged blocks go left of it;
-- **into the gap between two columns**: a new column between them.
-
-Beside a block at the top level, the block and the dragged blocks are wrapped in a new two-column layout. Beside a block in a column, the dragged blocks get a new column next to that one. Beside a list item, the layout wraps the whole list; beside a code line, the whole code block. Beside a toggle's or a callout's child, the layout is made inside the toggle or callout. A vertical 4px bar shows where the column goes; a band where the drop is refused (a layout dragged beside a block in a column) shows nothing, and letting go there moves nothing. Dragging a column's last block out removes the column, and the layout dissolves when one column is left. The drop is one undo step.
-
-### From the menus
-
-The plugin adds four commands, `columns.2` to `columns.5` ("2 columns" to "5 columns", group `Layout`). Each inserts a layout of N columns, each holding an empty paragraph, the caret in the first: it replaces an empty line holding only the slash query, and is inserted after any other line. The slash menu finds them by `columns`, `layout`, `side by side` and, as Notion, `/col3`, `/columns3` and `/column 3`. Inside a column the commands are disabled (no layout goes into a column), so a query that matches only them there closes the menu and stays text.
-
-The block menu's **Turn into** lists them as well (`EditorCommand.turnsInto`):
-
-- over one block, "2 columns" to "5 columns" make the block column 1 and fill the other columns with an empty paragraph;
-- over a block selection of N sibling blocks (2 to 5), "N columns" puts them one per column, in order.
-
-The blocks stay selected, one undo step. Both run `edytor.wrapInLayout`, the operation hooks see.
-
-### A column from the `+`
-
-A block directly in a column has the `+` and the grip in the gap before its column, flush with the column, as in Notion; the column's blocks (text, tables, code, images) start at the column's own edge, and column 1's handles stay in the page margin. <kbd>Alt</kbd>+click on its `+` adds a column right of the block's column, holding the block picked from the menu (a move with `position: 'right'`, one undo step). A plain click adds the block below, in the same column.
-
-## Resizing
-
-Hover a layout: in each 46px gap between two columns (`--edytor-columns-gap`), a 10px band in the gap's middle, the layout's height, shows a gray guide under the pointer, on the gap's middle line. The band is above the handles: where its guide shows, a press resizes. Press it and drag: both columns follow the pointer live, a blue line marks the gap, and nothing is written yet (the preview is this view's only; collaborators see the result at the release). The release writes the two columns' weights, keeping their sum, in one undo step; <kbd>Escape</kbd> puts them back. A column never gets narrower than `minWidth`. A drag ends at once if the view turns readonly, with nothing written. After the release the editor holds the keys, so <kbd>Mod</kbd>+<kbd>Z</kbd> undoes the resize straight away.
-
-Each band is also a focusable `separator` named "Resize columns", valued by the left column's share of the pair in percent (`aria-valuenow`). Focused, <kbd>→</kbd> and <kbd>←</kbd> move the gap by 1% of the layout's width, with <kbd>Shift</kbd> by 10%, and <kbd>Home</kbd> and <kbd>End</kbd> take the left or the right column to `minWidth`; each press is one write of both weights, one undo step. The bands of the layout holding the caret are in the page even when the pointer is elsewhere, and a focused band stays. See [Accessibility](/docs/editor/accessibility#column-widths-from-the-keyboard).
-
-The block handles of column 2 and later sit right of the band, in the same gap: the band and the handles never overlap, so wherever the guide shows, a press resizes.
-
-## Selection
-
-A block selection that holds every shown block of every column of a layout stands for the layout: one highlight covers the layout, and dragging it, <kbd>Alt</kbd>+arrows, <kbd>Mod</kbd>+<kbd>Shift</kbd>+arrows, Duplicate, Delete, cut and copy act on the layout as one block. Layouts and columns have no handle of their own, as in Notion.
-
-<kbd>Shift</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> and <kbd>↑</kbd>/<kbd>↓</kbd> over a block selection step over a layout and its columns to the next shown block, never selecting a column: from column 1's last block, the next is column 2's first. Typing, a composition or a paste over a block selection in a column replaces the blocks in place: the column and its layout stay.
-
-A text selection made with the mouse that has one end in a column and the other outside that column becomes a block selection, as in Notion. It selects every block from one end to the other, in reading order (from a column into the next: the rest of column 1, then column 2's blocks down to the pointer's row), each highlighted as a selected block, with no text highlight. Released, the blocks stay selected: <kbd>Backspace</kbd> or <kbd>Delete</kbd> removes them (a column it empties goes, and the layout dissolves when one column is left), copy and cut take them, and typing replaces them in place (the column and its layout stay).
-
-| Gesture | Selection |
-| --- | --- |
-| A drag from a column into another column of the same layout | Blocks |
-| A drag from above or below a layout into one of its columns | Blocks |
-| A drag from a column out of the layout | Blocks |
-| A <kbd>Shift</kbd>+click in another column or outside the layout | Blocks |
-| A sweep from column 1's first block to the last column's last block | The whole layout |
-| A drag over the bare gap between two columns | Up to the gap's middle, still a text selection in its row of column 1; past it, it enters column 2. |
-| A drag back so that both ends are in one column again (or both outside the layout) | Text again |
-| <kbd>Shift</kbd>+arrows, and a drag from above a layout to below it | Text, in reading order |
-
-While a text selection is being dragged, the handles and the resize bands take no pointer, so the selection follows the text the browser finds under the pointer.
-
-## Keys
-
-| Keys | In a column |
-| --- | --- |
-| <kbd>Backspace</kbd> at the start of a column's first block | Merges it into the last line of the column before (its text joins that line; an empty block is removed, the caret at that line's end). In column 1, into the line before the layout. A column it empties goes, and the layout dissolves when one column is left |
-| <kbd>Delete</kbd> at the end of a column's last line | Pulls the next column's first line into it. At the end of the line before a layout, column 1's first line |
-| <kbd>Backspace</kbd> at the start of the block after a layout | Joins the last column's last line |
-| <kbd>Backspace</kbd>, <kbd>Delete</kbd> over a text range across columns | Joins the range's two ends; a column it empties goes |
-| <kbd>Enter</kbd>, <kbd>Tab</kbd> | As anywhere, inside the column. <kbd>Tab</kbd> right after a layout nests the block into its last column |
-| <kbd>Shift</kbd>+<kbd>Tab</kbd> on a column's direct block | Nothing: a block never sits directly in a layout |
-| <kbd>Mod</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> at a column's first block, <kbd>↓</kbd> at its last | Moves the block out, before or after the layout (the keyboard's way out of a column) |
-
-Merges cross columns in reading order, as in Notion. The <kbd>←</kbd>/<kbd>→</kbd> and word keys follow document order too: from the end of column 1 to the start of column 2.
-
-<kbd>↑</kbd>/<kbd>↓</kbd> stay the browser's and differ per engine (pinned by the test suite):
-
-| From | Chromium, WebKit | Firefox |
-| --- | --- | --- |
-| Column 1's last line, <kbd>↓</kbd> | Column 2's first line | The block after the layout |
-| Column 2's last line, <kbd>↓</kbd> | The block after the layout | The block after the layout |
-| The block after the layout, <kbd>↑</kbd> | The last column's last line | Column 1's last line |
-| Column 2's first line, <kbd>↑</kbd> | Column 1's last line | The line before the layout |
-| The line before the layout, <kbd>↓</kbd> | Column 1's first line | Column 1's first line |
-
-## Nesting
-
-No layout goes inside a column, by any gesture: a drop, a move, <kbd>Tab</kbd>, an outdent, `placeBeside` and `wrapInLayout` refuse it, the layout commands are disabled there, and a layout pasted or dropped into a column lands as its blocks. A layout inside a toggle, a callout or a nested block is fine, as long as no column is around it. If a race or an explicit write (`insertBlocks`, a retype) puts a layout in a column anyway, it shows as it is: nothing flattens it.
-
-A layout never sits directly in a layout, and only a column moves or outdents directly into one.
-
-## Narrow layouts
-
-Below a layout width of 480px (a container query on the layout), the columns stack one above the other, each its own height. A stacked layout offers no beside band and no resize.
-
-## Clipboard
-
-- Copied HTML keeps the layout: `<div data-edytor-columns><div data-edytor-column data-width="1">…</div>…</div>`, and pasting that HTML (from another editor of yours) imports the layout with its weights.
-- Plain text lists the columns' blocks in reading order.
-- An Edytor fragment (a copy from one editor to another) keeps the layout as stored.
-- Pasted into a column, a layout lands as its blocks, one after the other.
-
-## Collaboration
-
-Every replica applies the read-time rules above, so two people editing a layout at once see the same thing after they sync:
-
-- Two people dragging blocks beside the same block each wrap it; the block ends in one of the layouts, and the other, left with one column, shows as its blocks.
-- A block a collaborator adds to a column another person deletes shows right after the layout; a column a collaborator adds to a deleted layout shows as its blocks.
-- Two resizes at once keep each column's latest weight: weights are per column, so the row stays filled.
-- Undoing a new layout withdraws it: a block a collaborator put in one of its columns meanwhile stays, in the layout's place.
-
-These rules come from the document's roles, so every replica must know the layout role: list the plugin in every view; a headless document holds them by default (`defaultSemantics`), as the room does. A client of an earlier pre-release, which has no layout role, shows a layout as unknown kinds, one block under the other. See [concurrent editing](/docs/collaboration/concurrent-editing#layouts).
+| Export                                            | What it does                                                                       |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `insertColumns(editor, count = 2)`                | Inserts a `columns` layout with `count` columns (each seeded with an empty paragraph) and places the caret in the first |
+| `addLayoutColumn(editor, layoutId)`               | Appends a new column to an existing layout and updates `data.count`                |
+| `setColumnWidths(editor, layoutId, widths)`       | Patches each column's proportional `data.width` in a single atomic undo step       |
+| `dissolveColumns(editor, layoutId)`               | Promotes every column's children into the layout's parent and removes the wrapper  |
 
 ## Styling
 
-`columns.css` lays the columns out, and the plugin places its resize bands and their guides in the overlay; the [Notion theme](/docs/customization/styling#notion-theme) adds the look: a column's first and last blocks flush with the layout's edges, one rounded highlight over a layout a block selection stands for (`--notion-block-selection`), and the guides' gray and blue lines. Without the theme a band still resizes (its pointer is `col-resize`) and its guides are unpainted.
-
-| Variable | Default | Sets |
-| --- | --- | --- |
-| `--edytor-columns-gap` | `46px` | The gap between two columns (the resize band takes its left 10px, a block's handle the rest) |
-| `--edytor-columns-resize-color` | `rgba(55, 53, 47, 0.16)` | The gray guide shown over a resize band on hover (the Notion theme) |
-| `--edytor-column-resize-color` | `rgba(35, 131, 226, 0.43)` | The blue line shown while a resize drags, and a focused band's guide (the Notion theme) |
-
-| Selector | Matches |
-| --- | --- |
-| `[data-edytor-columns]` | The layout's block element |
-| `[data-edytor-columns] > [data-edytor-children]` | The row of columns (a flex row) |
-| `[data-edytor-columns-selected]` | That row while a block selection stands for the layout |
-| `[data-edytor-column]` | A column's block element; its `style` sets `flex` from its weight |
-| `[data-edytor-column-resize]` | A resize band, in the overlay (`data-dragging="true"` while it drags); its `::after` is the hover guide, shown on hover and on a keyboard focus |
-| `[data-edytor-column-resize-guide]` | The line shown while a resize drags |
-
-Neither container indents its children: both set their children container's `padding-inline-start` to 0, and a column's first and last blocks lose their outer margin.
-
-## Document API
-
-On a document whose roles hold a layout kind (a view with the plugin, or `defaultSemantics`, a headless document's default):
-
-```ts title="layout.ts" check
-import { createDocument } from 'edytor';
-
-const document = createDocument({
-	value: {
-		children: [
-			{ id: 'a', type: 'paragraph', content: [{ text: 'left' }] },
-			{ id: 'b', type: 'paragraph', content: [{ text: 'right' }] },
-			{ id: 'c', type: 'paragraph', content: [{ text: 'alone' }] }
-		]
-	}
-});
-
-document.placeBeside(['b'], 'a', 'right'); // a layout: column [a], column [b]
-document.wrapInLayout(['c'], undefined, 3); // c in column 1 of 3, two empty columns
-const layout = document.parentOf(document.parentOf('a')!)!;
-document.isLayout(layout); // true
-document.isLayoutItem(document.parentOf('a')!); // true
-```
-
-| API | What it does |
-| --- | --- |
-| `placeBeside(ids, target, side, kind?)` | Places `ids` left or right of `target`: in a new column beside the target's column, or wraps the target and a new column holding them in a new layout of `kind` (else the only layout kind). One step, sources cleaned (an emptied column goes, a one-column layout dissolves). Refused for a target among the blocks or under them, for a column, a layout or a block holding one (no layout in a column), for blocks that do not fit a column, inside an island, and without a layout kind |
-| `wrapInLayout(ids, kind?, columns?)` | Wraps sibling blocks in a new layout of `columns` columns (default one per block, at least two), the blocks one per column, then empty paragraphs. See [Block operations](/docs/reference/document-api#block-operations) |
-| `isLayout(id)`, `isLayoutItem(id)` | Whether a block is a layout (its kind's role says `layout`), or a column of one |
-| `besideAt(id, kind?)` | The block a beside placement at `id` stands beside: a list item's list, a code line's code block, else the block itself where a layout fits, else its outermost block below the root or a column |
-
-In a view, moves take two more positions: `edytor.move({ blocks, target, position: 'left' | 'right' })` runs `placeBeside` (see [Commands](/docs/editor/commands#moving-blocks)); hooks see the `placeBeside` operation, its payload the arguments `[ids, target, side]`.
-
-## Limitations
-
-- A text selection made with <kbd>Shift</kbd>+arrows across columns is one range in reading order, as the browser gives it: it covers the rest of a column and the next column's rows above its end. Only a mouse selection becomes a block selection.
-- <kbd>Escape</kbd> from the block menu opened on a column's block gives back a caret, not the block selection.
-- There is no keyboard resize and no per-column colour.
-- A client of an earlier pre-release shows a stored layout as unknown kinds, one block under the other, and applies none of the rules above to it.
+| Selector                      | Matches                                                            |
+| ----------------------------- | ------------------------------------------------------------------ |
+| `[data-edytor-columns]`       | Layout block wrapper (`data-columns`, `data-narrow="true"`)        |
+| `[data-edytor-column]`        | Individual column wrapper (`style="flex: … 1 0"` when weighted)    |
+| `[data-edytor-column-resize]` | Vertical resize separator (`data-dragging="true"` while dragging)  |

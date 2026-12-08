@@ -42,15 +42,29 @@ type Row = { id: string; type: string; text: string; depth: number };
 /** The model, document order: id, type, text (atoms as `⟨type⟩`), depth. */
 export const model = (page: Page) =>
 	page.evaluate((): Row[] => {
-		const f = (window as Window & { __EDYTOR__?: any }).__EDYTOR__.facade;
-		return f.order().map((id: string) => ({
-			id,
-			type: f.blockTypeOf(id),
-			text: (f.blockJSON(id).content ?? [])
-				.map((c: { text?: string; type?: string }) => c.text ?? `⟨${c.type}⟩`)
-				.join(''),
-			depth: f.ancestorsOf(id).length
-		}));
+		const doc = (window as Window & { __EDYTOR__?: any }).__EDYTOR__.doc;
+		const depthOf = (id: string) => {
+			let d = 0;
+			let p = doc.parentOf(id);
+			while (p) {
+				d++;
+				p = doc.parentOf(p);
+			}
+			return d;
+		};
+		return doc.order().map((id: string) => {
+			const blk = doc.block(id);
+			return {
+				id,
+				type: blk?.type ?? 'paragraph',
+				text: (blk?.runs ?? [])
+					.map((r: { text?: string; atom?: true; type?: string }) =>
+						'atom' in r ? `⟨${r.type}⟩` : (r.text ?? '')
+					)
+					.join(''),
+				depth: depthOf(id)
+			};
+		});
 	});
 
 export const texts = async (page: Page) => (await model(page)).map((r) => r.text);
@@ -58,35 +72,56 @@ export const texts = async (page: Page) => (await model(page)).map((r) => r.text
 /** The selection value (model side). */
 export const selection = (page: Page) =>
 	page.evaluate(() => {
-		const s = (window as Window & { __EDYTOR__?: any }).__EDYTOR__.selection.projection;
+		const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+		const sel = ed?.selection;
 		const at = (p: { block: string; offset: number } | null) =>
 			p ? `${p.block}@${p.offset}` : null;
+		if (!sel) return { kind: 'none', range: 'null-null', collapsed: true };
+		if (sel.kind === 'blocks') {
+			return { kind: 'blocks', range: 'null-null', collapsed: false };
+		}
+		const ord = ed.doc.order() as readonly string[];
+		const ai = ord.indexOf(sel.anchor.block);
+		const fi = ord.indexOf(sel.focus.block);
+		const rev = ai > fi || (ai === fi && sel.anchor.offset > sel.focus.offset);
+		const start = rev ? sel.focus : sel.anchor;
+		const end = rev ? sel.anchor : sel.focus;
 		return {
-			kind: s.kind as string,
-			range: `${at(s.start)}-${at(s.end)}`,
-			collapsed: Boolean(s.isCollapsed)
+			kind: 'text',
+			range: `${at(start)}-${at(end)}`,
+			collapsed: start.block === end.block && start.offset === end.offset
 		};
 	});
 
 /**
- * In-page: the block's own units (its text elements and inline atoms, not
- * a nested block's) and the `(block, offset)` ↔ DOM point mapping.
+ * In-page: the block's own units (text nodes and inline atoms inside `[data-edytor-content]`)
+ * and the `(block, offset)` ↔ DOM point mapping.
  */
 const inPage = () => {
 	const blockEl = (id: string) =>
-		document.querySelector<HTMLElement>(`[data-edytor-block="true"][data-edytor-id="${id}"]`);
-	const ownerOf = (el: Element) => el.closest('[data-edytor-block="true"]');
-	const units = (host: Element) =>
-		[...host.querySelectorAll('[data-edytor-text="true"], [data-edytor-inline-block]')].filter(
-			(el) => ownerOf(el) === host && !el.parentElement?.closest('[data-edytor-inline-block]')
-		);
-	const textNodes = (el: Element): Text[] => {
-		if (el.getAttribute('data-edytor-text-empty') === 'true') return [];
-		const out: Text[] = [];
-		const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-		for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-			if (!n.parentElement?.closest('[data-edytor-trailing-newline]')) out.push(n as Text);
-		}
+		document.querySelector<HTMLElement>(`[data-edytor-block="${id}"]`);
+	const contentElOf = (host: Element) =>
+		[...host.querySelectorAll<HTMLElement>('[data-edytor-content]')].find(
+			(el) => el.closest('[data-edytor-block]') === host
+		) ?? null;
+	const walkUnits = (content: HTMLElement): Array<Text | HTMLElement> => {
+		const out: Array<Text | HTMLElement> = [];
+		const visit = (node: Node) => {
+			if (node.nodeType === Node.TEXT_NODE) {
+				const t = node as Text;
+				if (!t.parentElement?.closest('[data-edytor-caret-anchor]')) out.push(t);
+				return;
+			}
+			if (node.nodeType !== Node.ELEMENT_NODE) return;
+			const el = node as HTMLElement;
+			if (el.hasAttribute('data-edytor-caret-anchor')) return;
+			if (el.hasAttribute('data-edytor-atom')) {
+				out.push(el);
+				return;
+			}
+			for (const child of el.childNodes) visit(child);
+		};
+		for (const child of content.childNodes) visit(child);
 		return out;
 	};
 	/** Compare DOM points: < 0 when (a) is before (b). */
@@ -98,38 +133,42 @@ const inPage = () => {
 	const locate = (node: Node | null, offset: number) => {
 		if (!node) return null;
 		const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element);
-		const host = el?.closest('[data-edytor-block="true"]');
+		const host = el?.closest('[data-edytor-block]');
 		if (!host) return { block: null, offset: -1 };
+		const content = contentElOf(host);
+		if (!content) return { block: host.getAttribute('data-edytor-block'), offset: 0 };
 		let total = 0;
-		for (const u of units(host)) {
-			if (u.hasAttribute('data-edytor-inline-block')) {
+		for (const u of walkUnits(content)) {
+			if (u instanceof HTMLElement) {
 				const parent = u.parentNode!;
 				const index = [...parent.childNodes].indexOf(u as ChildNode);
 				if (cmp(parent, index + 1, node, offset) <= 0) total += 1;
 				else break;
 				continue;
 			}
-			for (const t of textNodes(u)) {
-				if (cmp(t, 0, node, offset) >= 0)
-					return { block: host.getAttribute('data-edytor-id'), offset: total };
-				if (cmp(t, t.data.length, node, offset) >= 0) {
-					return {
-						block: host.getAttribute('data-edytor-id'),
-						offset: total + (node === t ? offset : t.data.length)
-					};
-				}
-				total += t.data.length;
+			if (cmp(u, 0, node, offset) >= 0)
+				return { block: host.getAttribute('data-edytor-block'), offset: total };
+			if (cmp(u, u.data.length, node, offset) >= 0) {
+				return {
+					block: host.getAttribute('data-edytor-block'),
+					offset: total + (node === u ? offset : u.data.length)
+				};
 			}
+			total += u.data.length;
 		}
-		return { block: host.getAttribute('data-edytor-id'), offset: total };
+		return { block: host.getAttribute('data-edytor-block'), offset: total };
 	};
 	const point = (id: string, offset: number): [Node, number] => {
 		const host = blockEl(id);
 		if (!host) throw new Error(`missing block ${id}`);
+		const content = contentElOf(host);
+		if (!content) throw new Error(`missing content ${id}`);
+		const units = walkUnits(content);
+		if (!units.length) return [content, 0];
 		let left = offset;
 		let last: [Node, number] | null = null;
-		for (const u of units(host)) {
-			if (u.hasAttribute('data-edytor-inline-block')) {
+		for (const u of units) {
+			if (u instanceof HTMLElement) {
 				const parent = u.parentNode!;
 				const index = [...parent.childNodes].indexOf(u as ChildNode);
 				if (left === 0) return [parent, index];
@@ -137,31 +176,22 @@ const inPage = () => {
 				last = [parent, index + 1];
 				continue;
 			}
-			const nodes = textNodes(u);
-			if (nodes.length === 0) {
-				if (left === 0) return [u, 0];
-				continue;
-			}
-			for (const t of nodes) {
-				if (left <= t.data.length) return [t, left];
-				left -= t.data.length;
-				last = [t, t.data.length];
-			}
+			if (left <= u.data.length) return [u, left];
+			left -= u.data.length;
+			last = [u, u.data.length];
 		}
 		if (last) return last;
-		throw new Error(`no point ${id}@${offset}`);
+		return [content, 0];
 	};
 	/** The block's own text as the DOM shows it (atoms as `⟨type⟩`). */
 	const shown = (id: string) => {
 		const host = blockEl(id);
 		if (!host) return null;
-		return units(host)
+		const content = contentElOf(host);
+		if (!content) return '';
+		return walkUnits(content)
 			.map((u) =>
-				u.hasAttribute('data-edytor-inline-block')
-					? `⟨${u.getAttribute('data-edytor-inline-block')}⟩`
-					: textNodes(u)
-							.map((t) => t.data)
-							.join('')
+				u instanceof HTMLElement ? `⟨${u.getAttribute('data-edytor-atom-type')}⟩` : u.data
 			)
 			.join('');
 	};
@@ -186,8 +216,8 @@ export const domSelection = (page: Page) =>
 export const domTexts = (page: Page) =>
 	page.evaluate((src) => {
 		const h = new Function(`return (${src})()`)();
-		const f = (window as Window & { __EDYTOR__?: any }).__EDYTOR__.facade;
-		return f.order().map((id: string) => h.shown(id));
+		const doc = (window as Window & { __EDYTOR__?: any }).__EDYTOR__.doc;
+		return doc.order().map((id: string) => h.shown(id));
 	}, inPage.toString());
 
 /** Set the native selection at model coordinates (and focus the editor). */

@@ -1,44 +1,100 @@
-<script lang="ts">
-	import { float } from './float.js';
-	import { Button } from '$registry/ui/button/index.js';
-	import { words } from './words.svelte.js';
-	import type { UrlPasteController } from 'edytor';
-
-	/** The menu a URL pasted on an empty line opens, drawn for an embed or bookmark plugin's `menu`. */
-	let { controller }: { controller: UrlPasteController } = $props();
+<script module lang="ts">
+	export type UrlPasteOption = {
+		readonly id: string;
+		readonly icon?: string;
+		readonly label?: string;
+		readonly run: () => void;
+	};
 </script>
 
-<!--
-	The editor keeps the keyboard: its keys move and pick (the plugin's
-	hotkeys). The listbox's id, role and publication to the view's root are
-	the controller's `popup` attachment, a row's ARIA its
-	`option(index)`.
--->
-<div
-	class="url-paste-menu"
-	data-edytor-url-paste-menu
-	role="listbox"
-	aria-label={words.urlPaste.menu}
-	tabindex="-1"
-	{@attach controller.popup}
-	{@attach float(() => controller.anchor, { gap: 4 })}
->
-	{#each controller.open?.options ?? [] as option, index (option.id)}
-		<Button
-			variant="ghost"
-			class="url-paste-option"
-			data-selected={controller.index === index}
-			{@attach controller.option(index)}
-			data-edytor-url-paste-option={option.id}
-			onmousemove={() => (controller.index = index)}
-			onclick={() => controller.pick(option)}
-			><span aria-hidden="true">{option.icon}</span>{words.urlPaste[option.id] ?? option.id}</Button
-		>
-	{/each}
-</div>
+<script lang="ts">
+	import type { VirtualElement } from '@floating-ui/dom';
+	import { Button } from '$registry/ui/button/index.js';
+	import { float } from './float.js';
+	import { keepFocus } from './keepFocus.js';
+	import { words } from './words.svelte.js';
+
+	/** The floating menu opened when pasting a URL (Link / Embed / Bookmark). */
+	let {
+		options,
+		anchor = null,
+		onClose
+	}: {
+		options: readonly UrlPasteOption[];
+		anchor?: Element | VirtualElement | null;
+		onClose?: () => void;
+	} = $props();
+
+	let selectedIndex = $state(0);
+
+	$effect(() => {
+		if (selectedIndex >= options.length) selectedIndex = Math.max(0, options.length - 1);
+	});
+
+	const pick = (option: UrlPasteOption) => {
+		option.run();
+		onClose?.();
+	};
+
+	const onkeydown = (event: KeyboardEvent) => {
+		if (!options.length) return;
+		if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			event.stopPropagation();
+			selectedIndex = (selectedIndex + 1) % options.length;
+		} else if (event.key === 'ArrowUp') {
+			event.preventDefault();
+			event.stopPropagation();
+			selectedIndex = (selectedIndex - 1 + options.length) % options.length;
+		} else if (event.key === 'Enter') {
+			event.preventDefault();
+			event.stopPropagation();
+			const opt = options[selectedIndex];
+			if (opt) pick(opt);
+		} else if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			onClose?.();
+		}
+	};
+	$effect(() => {
+		if (!options.length || typeof window === 'undefined') return;
+		window.addEventListener('keydown', onkeydown, true);
+		return () => window.removeEventListener('keydown', onkeydown, true);
+	});
+</script>
+
+{#if options.length > 0}
+	<div
+		class="url-paste-menu"
+		data-edytor-url-paste-menu
+		role="listbox"
+		aria-label={words.urlPaste.menu}
+		tabindex="-1"
+		onmousedown={keepFocus}
+		{@attach anchor ? float(() => anchor, { gap: 4 }) : () => {}}
+	>
+		{#each options as option, index (option.id)}
+			<Button
+				variant="ghost"
+				role="option"
+				aria-selected={selectedIndex === index}
+				class="url-paste-option"
+				data-selected={selectedIndex === index}
+				data-edytor-url-paste-option={option.id}
+				onmousemove={() => (selectedIndex = index)}
+				onclick={() => pick(option)}
+				>{#if option.icon}<span aria-hidden="true">{option.icon}</span>{/if}{option.label ??
+					words.urlPaste[option.id] ??
+					option.id}</Button
+			>
+		{/each}
+	</div>
+{/if}
 
 <style>
 	.url-paste-menu {
+		z-index: 45;
 		display: flex;
 		flex-direction: column;
 		min-width: 200px;

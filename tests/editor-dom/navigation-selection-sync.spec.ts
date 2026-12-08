@@ -27,7 +27,7 @@ test.describe('browser navigation selection sync', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
+		await page.locator('[data-edytor-content]').first().click();
 		await page.keyboard.type('abc');
 
 		await expectSelection(page, {
@@ -199,7 +199,7 @@ test.describe('browser navigation selection sync', () => {
 		issues.assertClean();
 	});
 
-	test('uses the ArrowLeft-synced caret for middle mention insertion', async ({ page }) => {
+	test('uses the ArrowLeft-synced caret for middle character insertion', async ({ page }) => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=basic&empty=first');
@@ -208,10 +208,10 @@ test.describe('browser navigation selection sync', () => {
 		await page.keyboard.type('abc');
 
 		await page.keyboard.press('ArrowLeft');
-		await page.keyboard.type('@');
+		await page.keyboard.type('X');
 
-		await expect.poll(() => readBlockTexts(page)).toEqual(['ab[mention]c', 'note', 'tail']);
-		await expectSelection(page, { startBlockPath: [0], yStart: 0, yEnd: 0, isCollapsed: true });
+		await expect.poll(() => readBlockTexts(page)).toEqual(['abXc', 'note', 'tail']);
+		await expectSelection(page, { startBlockPath: [0], yStart: 3, yEnd: 3, isCollapsed: true });
 
 		issues.assertClean();
 	});

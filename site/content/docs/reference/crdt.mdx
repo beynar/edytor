@@ -10,7 +10,9 @@ Most apps never import the CRDT engine: `createDocument`, the sync factories and
 
 | Import | Contents | Runs in |
 | --- | --- | --- |
-| `edytor` | `<Edytor>`, `<CollaborativeEdytor>`, plugins, the document API with its errors and JSON types, and the sync factories. | A Svelte bundler |
+| `edytor` | `<Edytor>`, `<CollaborativeEdytor>`, plugins, `createCrdtBackend`, `connectSync`, `createPresence`, the document API with its errors and JSON types, and the sync factories. | A Svelte bundler |
+| `edytor/collab` | Framework-agnostic v9 CRDT backend (`createCrdtBackend`), `connectSync`, `createPresence`, and `mountRemoteCarets`. No Svelte. | Browser, Node, SSR, Workers |
+| `edytor/migrate` | Idempotent v8 → v9 JSON, `DocBackend`, and `YDoc` migration utilities (`migrateV8Json`, `migrateV8Backend`, `migrateV8Doc`). No Svelte. | Browser, Node, SSR, Workers |
 | `edytor/crdt/edytor` | The document API (`createDocument`, `loadDocument`, `attachDocument`), the document's full vocabulary, `bindCrdt` and attribution. No Svelte. | Browser, Node, SSR, Workers |
 | `edytor/protocol` | The wire vocabulary: `bindCrdt`, frames, message types, codecs, generation records, the admission gates, the raw provider classes. No Svelte. | Browser, Node, SSR, Workers |
 | `edytor/crdt` | The CRDT engine itself: edytor's fork of Yjs v14. Import it as a namespace. | Anywhere |

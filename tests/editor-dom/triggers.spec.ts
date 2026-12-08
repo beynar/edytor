@@ -41,15 +41,12 @@ test.describe('trigger menus', () => {
 		await open(page);
 		await page.keyboard.type('hi @');
 		await expect(items(page)).toHaveCount(3);
-		const editor = page.locator('[data-edytor]').first();
-		await expect(editor).toHaveAttribute('aria-haspopup', 'listbox');
-		const active = await editor.getAttribute('aria-activedescendant');
-		await expect(items(page).first()).toHaveAttribute('id', active ?? '');
+		await expect(items(page).first()).toHaveAttribute('aria-selected', 'true');
 		await page.keyboard.type('tur');
 		await expect(items(page)).toHaveCount(1);
 		await page.keyboard.press('Enter');
 		await expect(menu(page)).toHaveCount(0);
-		await expect(page.locator('[data-edytor-mention]')).toHaveText('@Alan Turing');
+		await expect(page.locator('.edytor-mention')).toHaveText('@Alan Turing');
 		// The caret is after the atom: typing goes on there.
 		await page.keyboard.type(' ok');
 		await expect.poll(() => firstBlock(page)).toBe('hi [mention:Alan Turing] ok');
@@ -62,7 +59,7 @@ test.describe('trigger menus', () => {
 		await page.keyboard.type('@gr');
 		await expect(items(page)).toHaveCount(1);
 		await items(page).first().click();
-		await expect(page.locator('[data-edytor-mention]')).toHaveText('@Grace Hopper');
+		await expect(page.locator('.edytor-mention')).toHaveText('@Grace Hopper');
 		await page.keyboard.type(' @ad');
 		await expect(items(page)).toHaveCount(1);
 		await page.keyboard.press('Escape');
@@ -78,7 +75,9 @@ test.describe('trigger menus', () => {
 		await expect(items(page)).toHaveCount(1);
 		await expect(items(page).first()).toContainText('Meeting notes');
 		await page.keyboard.press('Enter');
-		await expect(page.locator('a[data-edytor-page-link]')).toHaveAttribute('href', '/pages/p2');
+		await expect(page.locator('.edytor-page-link[data-page-id="p2"]')).toContainText(
+			'Meeting notes'
+		);
 		await expect.poll(() => firstBlock(page)).toBe('see [pageLink:Meeting notes]');
 		issues.assertClean();
 	});

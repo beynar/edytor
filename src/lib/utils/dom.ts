@@ -1,6 +1,6 @@
 export const BLOCK_SEL = '[data-edytor-block="true"]';
 export const rect = (el: Element) => el.getBoundingClientRect();
-export const styleOf = (el: Element) => el.ownerDocument.defaultView?.getComputedStyle(el);
+export const styleOf = (el: Element) => el.ownerDocument.defaultView?.getComputedStyle?.(el);
 export const stopEv = (e: Event) => {
 	e.preventDefault();
 	e.stopPropagation();
@@ -33,4 +33,70 @@ export const hasMod = (
 export const uaMatches = (yes: RegExp, no?: RegExp) => {
 	const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
 	return yes.test(ua) && (!no || !no.test(ua));
+};
+
+/** Shared pointer-drag session with capture, pointercancel/lostpointercapture, Escape cancel, and idempotent finish. */
+export const startDrag = (
+	el: HTMLElement,
+	e: PointerEvent,
+	onMove: (me: PointerEvent) => void,
+	onEnd: (commit: boolean) => void
+): (() => void) => {
+	const win = el.ownerDocument.defaultView;
+	if (!win) return () => {};
+	let done = false;
+	const cap = (set: boolean) => {
+		try {
+			if (set) el.setPointerCapture?.(e.pointerId);
+			else if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture?.(e.pointerId);
+		} catch {
+			/* synthetic pointer */
+		}
+	};
+	cap(true);
+	const same = (ev: Event) => (ev as PointerEvent).pointerId === e.pointerId;
+	const cancel = () => finish(false);
+	const evs: [string, EventListener][] = [
+		['pointermove', (ev) => same(ev) && onMove(ev as PointerEvent)],
+		['pointerup', (ev) => same(ev) && finish(true)],
+		['pointercancel', (ev) => same(ev) && finish(false)],
+		[
+			'keydown',
+			(ev) => (ev as KeyboardEvent).key === 'Escape' && (ev.preventDefault(), finish(false))
+		]
+	];
+	const toggle = (on: boolean) => {
+		const m = on ? 'addEventListener' : 'removeEventListener';
+		for (const [k, h] of evs) win[m](k, h, true);
+		el[m]('lostpointercapture', cancel);
+	};
+	const finish = (commit: boolean) => {
+		if (done) return;
+		done = true;
+		toggle(false);
+		cap(false);
+		onEnd(commit);
+	};
+	toggle(true);
+	return cancel;
+};
+
+/** Observe `el` resizes coalesced to at most one callback per animation frame. */
+export const observeResize = (el: Element, fn: () => void): (() => void) => {
+	if (typeof ResizeObserver === 'undefined') return () => {};
+	const win = el.ownerDocument.defaultView;
+	let raf = 0;
+	const ro = new ResizeObserver(() => {
+		if (raf) return;
+		if (!win?.requestAnimationFrame) return fn();
+		raf = -1;
+		const id = win.requestAnimationFrame(() => ((raf = 0), fn()));
+		if (raf < 0) raf = id;
+	});
+	ro.observe(el);
+	return () => {
+		if (raf > 0) win?.cancelAnimationFrame?.(raf);
+		raf = 0;
+		ro.disconnect();
+	};
 };

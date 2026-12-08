@@ -1,105 +1,73 @@
 ---
 title: Markdown shortcuts
-description: The markdown shortcuts plugin converts a block when you type a prefix such as "# " or "- " at its start, and formats text typed as **bold**, *italic*, `code` or ~strike~, as in Notion.
+description: The markdown shortcuts plugin converts block prefixes ("# ", "- ", "[] ", "```", "---") on Space or Enter, formats inline **bold**, *italic*, `code`, ~~strike~~, $$tex$$, and autolinks URLs.
 icon: hash
 ---
 
-`createMarkdownShortcutsPlugin()` brings Notion's markdown as you type. A prefix at the start of a block converts it: `# ` makes a heading, `- ` a bulleted list item, ` ``` ` a code block. The prefixes come from the `markdown` field of each block kind's presets, so the plugin has no list of its own. Inline, `**bold**`, `*italic*` and the others apply their mark when you type the closing marker.
+`markdownShortcutsPlugin()` adds Notion-style markdown as you type. It intercepts single-character insertions and splits inside `onBeforeCommit(tx)` so each transformation commits atomically and gets its own undo boundary.
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
-	import { Edytor, createMarkdownShortcutsPlugin, createCodePlugin } from 'edytor';
+	import { Edytor, richTextPlugin, codePlugin, markdownShortcutsPlugin } from 'edytor';
 </script>
 
-<Edytor plugins={[createCodePlugin(), createMarkdownShortcutsPlugin()]} />
+<Edytor plugins={[richTextPlugin(), codePlugin(), markdownShortcutsPlugin()]} />
 ```
 
-It takes no options. It is two [input rules](/docs/plugins/input-rules), one for the prefixes and one for the inline marks; a plugin of your own adds others the same way (`:smile:` → 😄).
+It takes no options and exports `MARKDOWN_SHORTCUT_ORIGIN` (`'markdown-shortcut'`) so other plugins can recognize commits produced by markdown shortcuts.
 
 ## Try it
 
 <PluginDemo plugin="markdown-shortcuts" />
 
-In the empty line, type `# `, `- `, `1. `, `[] `, `> ` or `---`, then try `**bold**` or `` `code` `` in a sentence. Mod+Z gives the typed text back. The editor is local to this page: a reload resets it.
+In an empty line, type `# `, `- `, `1. `, `[] `, `> `, `>> `, `` ```ts ``, or `---`, then try `**bold**`, `*italic*`, `` `code` ``, or `~~strike~~` in a sentence. Press <kbd>Mod</kbd>+<kbd>Z</kbd> to undo. The editor is local to this page: a reload resets it.
 
-## Prefixes
+## Block prefixes
 
-With the rich text and code plugins, the prefixes are Notion's:
+Typed at the start of a default paragraph block:
 
-| Type                        | Converts to                        |
+| Trigger on <kbd>Space</kbd> | Converts to                        |
 | --------------------------- | ---------------------------------- |
-| `# `                        | Heading 1                          |
-| `## `                       | Heading 2                          |
-| `### `                      | Heading 3                          |
-| `- `, `* ` or `+ `          | Bulleted list item                 |
-| `1. `, `a. ` or `i. `       | Numbered list item                 |
-| `[] ` or `[ ] `             | To-do                              |
-| `" `                        | Quote                              |
-| `> `                        | Toggle                             |
-| `> ` in a heading           | Toggle heading of the heading's level |
-| `# `, `## `, `### ` in a toggle or toggle heading | Toggle heading 1, 2, 3 |
-| `---`                       | Divider                            |
-| ` ``` `                     | Code block (code plugin)           |
+| `# `                        | Heading 1 (`{ level: 1 }`)         |
+| `## `                       | Heading 2 (`{ level: 2 }`)         |
+| `### `                      | Heading 3 (`{ level: 3 }`)         |
+| `- ` or `* `                | Bulleted list (`bullet`)           |
+| `1. `                       | Numbered list (`ordered`)          |
+| `[] ` or `[ ] `             | Unchecked to-do (`{ checked: false }`) |
+| `[x] ` or `[X] `            | Checked to-do (`{ checked: true }`) |
+| `> `                        | Quote (`quote`)                    |
+| `>> `                       | Open toggle (`{ open: true }`)     |
+| `` ``` `` or `` ```ts  ``   | Code block (`{ language }`, whole line only) |
+| `--- `                      | Divider + new paragraph below (whole line only) |
 
-:::note
-As in Notion, `> ` makes a toggle and `" ` a quote. In a heading, `> ` makes it a toggle heading instead, and in a toggle `# ` makes a toggle heading 1: `> # ` typed on a new line is a toggle heading 1.
-:::
+Also triggered on <kbd>Enter</kbd> at the end of a paragraph:
 
-## How it triggers
+| Trigger on <kbd>Enter</kbd> | Converts to                        |
+| --------------------------- | ---------------------------------- |
+| `---`                       | Divider + new paragraph below      |
+| `` ``` `` or `` ```python `` | Code block (`{ language }`)       |
 
-A conversion happens when the character you type completes a prefix, and all of these hold:
+Trailing text after the caret is preserved for non-whole-line rules: typing `- ` before `hello` turns the block into a bulleted item containing `hello` with the caret at offset `0`.
 
-- the caret is collapsed in the block's first text;
-- the text from the block's start to the caret plus the typed character equals the prefix exactly (so `# ` works at the start of a block, not after other words);
-- the block is convertible (not a void or island block, and not inside one); in a list's item, the new kind takes the item out of the list ([Containers](/docs/concepts/blocks#containers));
-- the typed input is one character.
+## Inline shortcuts & autolinking
 
-Removing the prefix and converting the block are one operation (`setBlock`, with a `deleteText` step for the prefix): a plugin that refuses either refuses both. When the conversion is refused, the character is inserted as normal text instead. The conversion is its own undo step, separate from the typing before it: undo after `## ` leaves a paragraph `## `, the typed space kept. After the conversion the caret is at the start of the converted block, or of its first child when the kind starts with one (a code block's first line).
+Outside `code` blocks, typing the closing delimiter formats the enclosed text and strips the delimiters:
 
-As in Notion, text after the caret is kept: typing `- ` at the start of `hello` makes a bulleted item `hello`, with the caret before it.
+| Type                       | Result                                                        |
+| -------------------------- | ------------------------------------------------------------- |
+| `**bold**` or `__bold__`   | `bold` mark                                                   |
+| `*italic*` or `_italic_`   | `italic` mark                                                 |
+| `` `code` ``               | `code` mark                                                   |
+| `~~strike~~`               | `strike` mark                                                 |
+| `$$E=mc^2$$`               | Inline `equation` atom (when `equationPlugin()` is loaded)    |
+| `https://edytor.dev `      | Autolinks the URL (`link` mark) and leaves the trailing space unlinked |
 
-A kind with an `empty` shape, such as the divider, replaces the block's content and children, so its prefix converts only a block that holds nothing but the prefix: `---` typed before `hello` stays text. Other kinds keep them.
+- Word-boundary checks prevent underscore rules from firing inside identifiers like `foo_bar_baz`.
+- After an inline mark shortcut completes, the caret continues **without** the applied mark so subsequent typing is plain text.
+- Trailing punctuation (`.`, `,`, `;`, `:`, `!`, `?`) is kept outside autolinked URLs.
 
-A kind that renders no content, such as the divider, cannot hold the caret: the conversion also adds a fresh block of the default kind where the divider lands after it, in the same step, and the caret lands there. In a list's empty item, both go out of the list, which splits around them (`---` in an item gives a divider and a paragraph between the list's two halves). Undo removes both.
+## Undo behavior and origin
 
-## Inline markdown
+Every markdown shortcut calls `editor.backend.stopCapturing()` and tags the transaction with `tx.origin = MARKDOWN_SHORTCUT_ORIGIN`, so pressing <kbd>Mod</kbd>+<kbd>Z</kbd> reverses the shortcut as its own undo step.
 
-Typing the closing marker after marked-up text applies the mark and removes both markers:
-
-| Type                         | Mark          |
-| ---------------------------- | ------------- |
-| `**bold**`                   | `bold`        |
-| `*italic*` or `_italic_`     | `italic`      |
-| `` `code` ``                 | `code`        |
-| `~strike~` or `~~strike~~`   | `strike`      |
-
-- The text between the markers must be non-empty and not start or end with a space: `* a*` and `** **` stay text.
-- Removing the markers and applying the mark are one undo step, separate from the typing before it; undo brings the markers back as text, as typed (`say **b**` undoes to `say **b**`). The step runs as an `inlineMarkdown` operation, visible to `onBeforeOperation`. A plugin that refuses it leaves the closing character typed as text.
-- Typing continues without the mark.
-- It works anywhere in a text, at a collapsed caret, except in code lines, and only for marks the editor defines.
-
-## Adding a prefix
-
-Declare `markdown` on a preset of your block kind:
-
-```ts
-blocks: {
-	note: {
-		snippet: note,
-		presets: [{ label: 'Note', icon: 'ℹ', data: { tone: 'info' }, markdown: ['!! '] }]
-	}
-}
-```
-
-The last character of a prefix triggers it. A prefix without a trailing space, such as `---`, converts as soon as it is complete.
-
-A preset may also convert blocks of named kinds with prefixes of their own (`markdownFrom`, by kind). In a block of a named kind they come before every preset's `markdown`, and when several presets answer the typed prefix, the one whose data shares the most values with the block's wins. This is how a heading's `> ` keeps its level:
-
-```ts
-presets: (['h1', 'h2', 'h3'] as const).map((level, i) => ({
-	label: `Toggle heading ${i + 1}`,
-	data: { level },
-	// `> ` in any heading (the preset of its level wins), `## ` in a toggle.
-	markdownFrom: { heading: ['> '], toggle: [`${'#'.repeat(i + 1)} `] }
-}))
-``` See [Blocks](/docs/customization/blocks#presets) for presets and the [example plugin](/docs/plugins/example-plugin) for a full kind.
+If you want to add custom prefixes or text replacements of your own (such as `:smile:` → 😄 or `!! ` → custom note block), write a small `onBeforeCommit` rule — see [Input rules and triggers](/docs/plugins/input-rules).

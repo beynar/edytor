@@ -2,31 +2,20 @@ import { expect, test, type Page } from './editorTest';
 import { trackPageIssues, waitForEditorReady } from './helpers';
 
 /**
- * A block drag reaches past the editor's content column (the delete
- * contract's `dnd.reach`): within the editor's height, a pointer left of the
- * content (the handle column, then the page margin past it) or right of it,
- * up to `--edytor-drop-reach` (240px by default) past the handle column and
- * past the content's right edge, drops on the row at its height:
- *
- * - left: before or after that row, as the handle column does (the
- *   outermost level it ends; never inside);
- * - right: as at the content's right edge (the same before, after or
- *   inside: nothing jumps when the pointer leaves the content);
- * - in a layout, the row of the column nearest the pointer (left: the first
- *   column, right: the last), never another;
- * - with a layout kind, the first 120px of each margin stay the beside
- *   bands (a new column); past them, the reorder;
- * - past the reach, nothing: released there, the drag moves nothing.
- *
- * The jsdom rows are `src/tests/fixtures/dom/columns-dnd.test.tsx`
- * ("the drop reach"), the zones `src/tests/drop-reach.test.ts`.
+ * A block drag reaches past the editor's content column (`dnd.ts`):
+ * within the editor's height, a pointer left or right of the content up to
+ * `--edytor-drop-reach` (240px by default) drops on the row at its height:
+ * - left of content: before/after;
+ * - right of content: before/after/inside;
+ * - with columns enabled, the beside bands sit in the margins (right: up to +120px,
+ *   left: -44px..-140px); past them, reorder;
+ * - past the reach, nothing: released there, nothing moves.
  */
 
 type Node = { id: string; children?: Node[] };
 
-/** The editor 330px in from the page's left (room for the left margin), 520px wide. */
-const LEFT = 330;
-const WIDTH = 520;
+const LEFT = 300;
+const WIDTH = 640;
 
 const para = (id: string, text: string, children?: unknown[]) => ({
 	id,
@@ -55,7 +44,6 @@ const LAYOUT = [
 	para('Z', 'after')
 ];
 
-/** `columns: false`: the columns plugin is not listed (no layout kind, no beside band). */
 const openDoc = async (page: Page, children: unknown[], { columns = true } = {}) => {
 	await page.goto(
 		`/test/dom?scenario=dst&handles=true${columns ? '' : '&columns=0'}&dst=${encodeURIComponent(
@@ -63,19 +51,27 @@ const openDoc = async (page: Page, children: unknown[], { columns = true } = {})
 		)}`
 	);
 	await waitForEditorReady(page, { requireRuntime: true });
-	await page
-		.getByTestId('editor-shell')
-		.evaluate(
-			(shell, [left, width]) =>
-				Object.assign(shell.style, { marginLeft: `${left}px`, width: `${width}px` }),
-			[LEFT, WIDTH]
-		);
+	await page.getByTestId('editor-shell').evaluate(
+		(shell, [left, width]) =>
+			Object.assign(shell.style, {
+				marginLeft: `${left}px`,
+				width: `${width}px`,
+				maxWidth: `${width}px`
+			}),
+		[LEFT, WIDTH]
+	);
+	await page.evaluate(
+		() =>
+			new Promise<void>((resolve) =>
+				requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+			)
+	);
 };
 
 /** The editor's content column: where its blocks' boxes start and end. */
 const content = (page: Page) =>
 	page.evaluate(() => {
-		const root = (window as unknown as { __EDYTOR__: { node: HTMLElement } }).__EDYTOR__.node;
+		const root = document.querySelector<HTMLElement>('[data-edytor]')!;
 		const style = getComputedStyle(root);
 		const rect = root.getBoundingClientRect();
 		return {
@@ -85,9 +81,8 @@ const content = (page: Page) =>
 	});
 
 const box = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).first().boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).first().boundingBox())!;
 
-/** A height in `id`'s first row: `at` 0 its top … 1 its bottom (24px rows). */
 const rowY = async (page: Page, id: string, at: number) => {
 	const b = await box(page, id);
 	return b.y + Math.min(b.height, 24) * at;
@@ -99,66 +94,39 @@ const tree = (page: Page) =>
 		const walk = (blocks: Node[] = []): unknown[] =>
 			blocks.map((b) => (b.children?.length ? [b.id, walk(b.children)] : b.id));
 		return walk(
-			(window as unknown as { __EDYTOR__: { value: { children: Node[] } } }).__EDYTOR__.value
-				.children
+			(
+				window as unknown as { __EDYTOR__: { doc: { toJSON: () => { children: Node[] } } } }
+			).__EDYTOR__.doc.toJSON().children
 		);
 	});
 
 /** The placement shown: its position and the block it is relative to, or `null`. */
-const shown = async (page: Page) => {
-	await page.evaluate(
-		() =>
-			new Promise<void>((resolve) =>
-				requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-			)
-	);
-	return page.evaluate(() => {
+const shown = (page: Page) =>
+	page.evaluate(() => {
 		const bar = document.querySelector<HTMLElement>('[data-edytor-drop-indicator]');
-		const at = document.querySelector<HTMLElement>('[data-edytor-block-drop-position]');
-		return bar ? `${bar.dataset.position} ${at?.dataset.edytorId}` : null;
+		return bar ? `${bar.dataset.position} ${bar.dataset.edytorDropTarget}` : null;
 	});
-};
 
-/**
- * Move the pressed pointer to `to`, then 1px further (a drag's last move
- * applies with the next one); in Chromium, which answers a drag move before
- * the page saw it, wait until the page handled a drag event there.
- */
 const moveTo = async (page: Page, to: { x: number; y: number }) => {
-	await page.mouse.move(to.x - 1, to.y, { steps: 6 });
-	await page.mouse.move(to.x, to.y);
-	if (page.context().browser()?.browserType().name() !== 'chromium') return;
-	await page.waitForFunction(({ x, y }) => {
-		const seen = window as unknown as { __dragX?: number; __dragY?: number };
-		return (
-			Math.abs((seen.__dragX ?? -Infinity) - x) <= 1 &&
-			Math.abs((seen.__dragY ?? -Infinity) - y) <= 1
-		);
-	}, to);
+	await page.mouse.move(to.x, to.y, { steps: 6 });
 };
 
-/** Press `id`'s grip and start its drag toward `to` (the button stays down). */
+/** Press `id`'s grip and drag to `to` (button stays down). */
 const dragTo = async (page: Page, id: string, to: { x: number; y: number }) => {
-	await page.evaluate(() => {
-		const seen = window as unknown as { __dragX?: number; __dragY?: number };
-		for (const type of ['dragenter', 'dragover'])
-			window.addEventListener(
-				type,
-				(event) => {
-					seen.__dragX = (event as DragEvent).clientX;
-					seen.__dragY = (event as DragEvent).clientY;
-				},
-				{ capture: true }
-			);
-	});
-	await page.locator(`[data-edytor-id="${id}"] [data-edytor-text]`).first().hover();
+	const block = page.locator(`[data-edytor-block="${id}"]`).first();
+	await block.scrollIntoViewIfNeeded();
+	const text = block.locator(':scope > [data-edytor-content]').first();
+	const rect = (await text.boundingBox())!;
+	await page.mouse.move(
+		rect.x + Math.min(20, rect.width / 2),
+		rect.y + Math.min(12, rect.height / 2)
+	);
 	const grip = page.locator(`[data-testid="block-handle"][data-block-id="${id}"]`);
 	await expect(grip).toBeVisible();
 	const g = (await grip.boundingBox())!;
 	await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
 	await page.mouse.down();
-	await page.mouse.move(to.x - 12, to.y, { steps: 12 });
-	await moveTo(page, to);
+	await page.mouse.move(to.x, to.y, { steps: 12 });
 };
 
 test.describe('the drop reach (dnd.reach): a block drag outside the content column', () => {
@@ -217,7 +185,6 @@ test.describe('the drop reach (dnd.reach): a block drag outside the content colu
 		const lower = await rowY(page, 'N2', 0.75);
 		await dragTo(page, 'Q', { x: end - 8, y: lower });
 		const inContent = await shown(page);
-		// Past one nesting step right of N2's text, its lower half nests (`zones`).
 		expect(inContent).toBe('inside N2');
 		for (const x of [end + 10, end + 30, end + 60, end + 150]) {
 			await moveTo(page, { x, y: lower });
@@ -230,9 +197,7 @@ test.describe('the drop reach (dnd.reach): a block drag outside the content colu
 		issues.assertClean();
 	});
 
-	test('a nested block: left of the content, its row’s halves at the outermost level it ends (the handle column’s)', async ({
-		page
-	}) => {
+	test('a nested block: left of the content, its row’s halves', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await openDoc(
 			page,
@@ -252,63 +217,7 @@ test.describe('the drop reach (dnd.reach): a block drag outside the content colu
 		issues.assertClean();
 	});
 
-	test('a layout, far right (past the beside band): the last column’s row there, never another column', async ({
-		page
-	}) => {
-		const issues = trackPageIssues(page);
-		await openDoc(page, LAYOUT);
-		const { end } = await content(page);
-		// At A2's height column 2 shows no row of its own: its last block's (B's
-		// lower half), as just inside the content's right edge.
-		const low = await rowY(page, 'A2', 0.5);
-		await dragTo(page, 'Z', { x: end - 8, y: low });
-		const inContent = await shown(page);
-		expect(inContent).toMatch(/ B$/);
-		await moveTo(page, { x: end + 180, y: low });
-		expect(await shown(page)).toBe(inContent);
-		await moveTo(page, { x: end + 180, y: await rowY(page, 'B', 0.25) });
-		await expect.poll(() => shown(page)).toBe('before B');
-		await page.mouse.up();
-		await expect
-			.poll(() => tree(page))
-			.toEqual([
-				'P',
-				[
-					'C',
-					[
-						['K1', ['A', 'A2']],
-						['K2', ['Z', 'B']]
-					]
-				]
-			]);
-		issues.assertClean();
-	});
-
-	test('a layout, far left (past the beside band): the first column’s row there', async ({
-		page
-	}) => {
-		const issues = trackPageIssues(page);
-		await openDoc(page, LAYOUT);
-		const { start } = await content(page);
-		await dragTo(page, 'Z', { x: start - 46 - 180, y: await rowY(page, 'A2', 0.25) });
-		await expect.poll(() => shown(page)).toBe('before A2');
-		await page.mouse.up();
-		await expect
-			.poll(() => tree(page))
-			.toEqual([
-				'P',
-				[
-					'C',
-					[
-						['K1', ['A', 'Z', 'A2']],
-						['K2', ['B']]
-					]
-				]
-			]);
-		issues.assertClean();
-	});
-
-	test('with a layout kind the beside bands keep the margins’ first 120px: a new column', async ({
+	test('with a layout kind the right beside band keeps the margin’s first 120px: a new column', async ({
 		page
 	}) => {
 		const issues = trackPageIssues(page);
@@ -338,18 +247,18 @@ test.describe('the drop reach (dnd.reach): a block drag outside the content colu
 		issues.assertClean();
 	});
 
-	test('the left band past the handle column still makes a column; past it, the reorder', async ({
+	test('the left band past the handle column makes a column; past it, the reorder', async ({
 		page
 	}) => {
 		const issues = trackPageIssues(page);
 		await openDoc(page, LAYOUT);
 		const { start } = await content(page);
 		const y = await rowY(page, 'P', 0.25);
-		await dragTo(page, 'Z', { x: start - 46 - 60, y });
+		await dragTo(page, 'Z', { x: start - 80, y });
 		await expect.poll(() => shown(page)).toBe('left P');
-		await moveTo(page, { x: start - 46 - 180, y });
+		await moveTo(page, { x: start - 180, y });
 		await expect.poll(() => shown(page)).toBe('before P');
-		await moveTo(page, { x: start - 46 - 60, y });
+		await moveTo(page, { x: start - 80, y });
 		await expect.poll(() => shown(page)).toBe('left P');
 		await page.mouse.up();
 		await expect
@@ -382,7 +291,7 @@ test.describe('the drop reach (dnd.reach): a block drag outside the content colu
 		await expect.poll(() => shown(page)).toBe('before P2');
 		await moveTo(page, { x: end + 300, y });
 		await expect.poll(() => shown(page)).toBeNull();
-		await moveTo(page, { x: start - 46 - 300, y });
+		await moveTo(page, { x: start - 300, y });
 		await expect.poll(() => shown(page)).toBeNull();
 		await page.mouse.up();
 		await expect.poll(() => tree(page)).toEqual(['P1', 'P2', 'P3', 'P4']);

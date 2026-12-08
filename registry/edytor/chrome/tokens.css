@@ -18,10 +18,10 @@
 	--notion-panel: var(--muted);
 	--notion-code-panel: var(--muted);
 	--notion-page: var(--background);
-	--notion-inline-code: var(--destructive);
+	--notion-inline-code: #9c2118;
 	--notion-blue: #2383e2;
 	--notion-text-selection: color-mix(in oklab, var(--ring) 35%, transparent);
-	--notion-block-selection: color-mix(in oklab, var(--ring) 18%, transparent);
+	--notion-block-selection: rgba(35, 131, 226, 0.14);
 	--edytor-table-border: var(--border);
 	--edytor-table-header-background: var(--muted);
 	--edytor-drop-indicator-color: color-mix(in oklab, var(--ring) 60%, transparent);
@@ -78,7 +78,7 @@
 	box-shadow: inset 0 0 0 1px var(--border);
 }
 :root .edytor-notion [data-edytor-equation-placeholder] {
-	color: var(--muted-foreground);
+	color: var(--foreground);
 }
 :root .edytor-notion [data-edytor-equation] [data-edytor-equation-placeholder] {
 	background: var(--muted);
@@ -103,8 +103,10 @@
 }
 :root
 	.edytor-notion
-	[data-edytor-type='todo-item']:has(> [data-edytor-todo-checkbox]:checked)
-	> div:first-of-type {
+	:is([data-edytor-type='todo'], [data-edytor-type='todo-item']):has(
+		> [data-edytor-todo-checkbox]:checked
+	)
+	> :is([data-edytor-content], div:first-of-type) {
 	text-decoration-color: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
 }
 

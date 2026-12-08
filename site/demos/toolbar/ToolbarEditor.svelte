@@ -1,17 +1,47 @@
 <script lang="ts">
 	import {
 		Edytor,
-		createToolbarPlugin,
-		type JSONDoc,
+		createToolbarController,
+		richTextPlugin,
+		setMark,
+		type AnchorRect,
+		type Editor,
+		type JsonDoc,
 		type Plugin,
-		type ToolbarController
+		type ToolbarController,
+		type ToolbarState
 	} from 'edytor';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
+	let editor = $state.raw<Editor | undefined>();
+	let wrapper = $state.raw<HTMLDivElement | undefined>();
+	let toolbar = $state.raw<ToolbarController | undefined>();
+	let toolbarState = $state<ToolbarState>({
+		visible: false,
+		marks: {},
+		blockType: null,
+		collapsed: true,
+		activeIndex: 0
+	});
+	let rect = $state<AnchorRect | null>(null);
 
-	// A dark pill for the selection, a matching card under hovered links.
-	const toolbar = createToolbarPlugin({ toolbar: bar, card });
+	$effect(() => {
+		if (!editor) return;
+		const ctrl = createToolbarController(editor);
+		toolbar = ctrl;
+		const sync = (next: ToolbarState) => {
+			toolbarState = next;
+			const host = wrapper?.querySelector('[data-edytor]') as HTMLElement | null;
+			rect = next.visible && host ? ctrl.anchorRect(host) : null;
+		};
+		sync(ctrl.state);
+		const off = ctrl.subscribe(sync);
+		return () => {
+			off();
+			ctrl.destroy();
+			toolbar = undefined;
+		};
+	});
 
 	const highlights = [
 		{ name: 'Yellow', value: '#fde68a' },
@@ -20,138 +50,48 @@
 	];
 </script>
 
-{#snippet bar(controller: ToolbarController)}
-	<div class="frame">
-		<div class="pill" {@attach controller.popup} {@attach controller.keys}>
-			{#each controller.marks as { mark, label, icon } (mark)}
-				<button
-					aria-label={label}
-					aria-pressed={controller.isActive(mark)}
-					onclick={() => controller.toggleMark(mark)}
-				>
-					{icon}
-				</button>
-			{/each}
-			<span class="rule" aria-hidden="true"></span>
-			{#each highlights as swatch (swatch.value)}
-				<button
-					class="dot"
-					aria-label="Highlight {swatch.name}"
-					style:background={swatch.value}
-					onclick={() => controller.setColor('highlight', swatch.value)}
-				></button>
-			{/each}
-			<button aria-label="Clear highlight" onclick={() => controller.setColor('highlight', null)}>
-				✕
+<div bind:this={wrapper}>
+	<Edytor {initial} plugins={[richTextPlugin(), ...plugins]} bind:editor aria-label="Toolbar demo" />
+</div>
+
+{#if toolbarState.visible && toolbar && rect}
+	<div
+		class="pill"
+		role="toolbar"
+		aria-label="Text formatting"
+		style:position="fixed"
+		style:top="{Math.max(8, rect.top - 42)}px"
+		style:left="{rect.left}px"
+		onkeydown={(e) => toolbar?.handleKeyDown(e)}
+	>
+		<button
+			type="button"
+			aria-pressed={Boolean(toolbarState.marks.bold)}
+			onmousedown={(e) => e.preventDefault()}
+			onclick={() => toolbar?.toggleMark('bold')}>B</button
+		>
+		<button
+			type="button"
+			aria-pressed={Boolean(toolbarState.marks.italic)}
+			onmousedown={(e) => e.preventDefault()}
+			onclick={() => toolbar?.toggleMark('italic')}>I</button
+		>
+		{#each highlights as swatch (swatch.value)}
+			<button
+				type="button"
+				aria-label="Highlight {swatch.name}"
+				style:background={swatch.value}
+				onmousedown={(e) => e.preventDefault()}
+				onclick={() => editor && setMark(editor, 'highlight', swatch.value)}
+			>
+				&nbsp;
 			</button>
-			<span class="rule" aria-hidden="true"></span>
-			<button aria-expanded={controller.panel === 'link'} onclick={() => controller.togglePanel('link')}>
-				Link
-			</button>
-		</div>
-		{#if controller.panel === 'link'}
-			<div class="field">
-				<input
-					aria-label="Link URL"
-					placeholder="https://…"
-					value={controller.linkUrl}
-					oninput={(event) => controller.setLinkUrl(event.currentTarget.value)}
-					{@attach controller.linkField}
-				/>
-				<button onclick={() => controller.applyLink()}>Apply</button>
-				<button onclick={() => controller.removeLink()}>Remove</button>
-			</div>
-		{/if}
+		{/each}
+		<button
+			type="button"
+			aria-label="Clear highlight"
+			onmousedown={(e) => e.preventDefault()}
+			onclick={() => editor && setMark(editor, 'highlight', null)}>✕</button
+		>
 	</div>
-{/snippet}
-
-{#snippet card(controller: ToolbarController)}
-	<div class="chip">
-		<span class="url">{controller.hoveredHref}</span>
-		<button onclick={() => controller.openHovered()}>Open ↗</button>
-		<button onclick={() => controller.removeHovered()}>Unlink</button>
-	</div>
-{/snippet}
-
-<Edytor {value} plugins={[toolbar, ...plugins]} aria-label="Toolbar demo" />
-
-<style>
-	.frame {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 6px;
-	}
-	.pill,
-	.field,
-	.chip {
-		display: flex;
-		align-items: center;
-		gap: 2px;
-		padding: 4px 6px;
-		border-radius: 999px;
-		background: #1f2328;
-		color: #e6edf3;
-		box-shadow: 0 12px 32px rgb(0 0 0 / 0.25);
-		font: 500 13px/1 ui-sans-serif, system-ui, sans-serif;
-		white-space: nowrap;
-	}
-	button {
-		min-width: 26px;
-		height: 26px;
-		padding: 0 8px;
-		border: 0;
-		border-radius: 999px;
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		cursor: pointer;
-	}
-	button:hover,
-	button[aria-expanded='true'] {
-		background: #373e47;
-	}
-	button[aria-pressed='true'] {
-		background: #2f81f7;
-		color: #fff;
-	}
-	.dot {
-		min-width: 14px;
-		width: 14px;
-		height: 14px;
-		margin: 0 3px;
-		padding: 0;
-		border: 1px solid rgb(255 255 255 / 0.3);
-	}
-	.rule {
-		width: 1px;
-		height: 16px;
-		margin: 0 4px;
-		background: #3d444d;
-	}
-	.field {
-		padding: 4px;
-		border-radius: 12px;
-	}
-	input {
-		width: 200px;
-		height: 26px;
-		padding: 0 8px;
-		border: 1px solid #3d444d;
-		border-radius: 8px;
-		background: #151b23;
-		color: inherit;
-		font: inherit;
-		outline: none;
-	}
-	.chip {
-		padding: 4px 4px 4px 12px;
-	}
-	.url {
-		max-width: 200px;
-		margin-right: 6px;
-		overflow: hidden;
-		color: #9198a1;
-		text-overflow: ellipsis;
-	}
-</style>
+{/if}

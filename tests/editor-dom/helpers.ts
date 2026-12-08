@@ -115,10 +115,8 @@ export const waitForEditorReady = async (
 	page: Page,
 	options: { requireRuntime?: boolean } = {}
 ) => {
-	await expect(page.locator('[data-edytor-block="true"]').first()).toBeVisible();
-	// Block elements render declaratively (R5), server-side too: a registered
-	// text element is what shows the client took over the editor.
-	await expect(page.locator('[data-edytor-text="true"]').first()).toBeAttached();
+	await expect(page.locator('[data-edytor-block]').first()).toBeVisible();
+	await expect(page.locator('[data-edytor-content]').first()).toBeAttached();
 	if (!options.requireRuntime) {
 		return;
 	}
@@ -127,7 +125,7 @@ export const waitForEditorReady = async (
 		.poll(() =>
 			page.evaluate(() => {
 				const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-				return Boolean(edytor?.synced && edytor.root);
+				return Boolean(edytor?.doc || (edytor?.synced && edytor.root));
 			})
 		)
 		.toBe(true);
@@ -152,69 +150,149 @@ export const gotoEditorRoute = async (
 	await waitForEditorReady(page, options);
 };
 
-export const getTextLocators = (page: Page) => page.locator('[data-edytor-text="true"]');
+export const getTextLocators = (page: Page) => page.locator('[data-edytor-content]');
 
-export const getBlockLocators = (page: Page) => page.locator('[data-edytor-block="true"]');
+export const getBlockLocators = (page: Page) => page.locator('[data-edytor-block]');
 
 /**
- * The rows that show a placeholder (D-8: `data-placeholder` on the empty text,
- * drawn by a `::before` rule): the element holding that text, where a click lands.
+ * Empty content rows (in v9, an empty content block contains only the trailing
+ * `<br data-edytor-trailing-br="true">` until text or an atom is inserted).
  */
 export const getPlaceholderLocators = (page: Page) =>
-	page.locator('[data-edytor-text][data-placeholder]').locator('xpath=..');
+	page.locator('[data-edytor-content]:has(> br:only-child)');
 
 export const readSelection = (page: Page) =>
 	page.evaluate(() => {
 		const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-		if (!edytor) {
-			return {
-				startBlockPath: null,
-				endBlockPath: null,
-				startTextPath: null,
-				endTextPath: null,
-				yStart: 0,
-				yEnd: 0,
-				isCollapsed: true,
-				isReversed: false,
-				selectedBlockPaths: [],
-				focusedBlockPaths: []
-			};
-		}
+		const empty = {
+			startBlockPath: null,
+			endBlockPath: null,
+			startTextPath: null,
+			endTextPath: null,
+			yStart: 0,
+			yEnd: 0,
+			isCollapsed: true,
+			isReversed: false,
+			selectedBlockPaths: [] as number[][],
+			focusedBlockPaths: [] as number[][]
+		};
+		if (!edytor?.doc) return empty;
+		const doc = edytor.doc;
+		const sel = edytor.selection;
+		if (!sel) return empty;
 
-		const getPartPath = (part: any) => {
-			const index = part.parent.content.findIndex((candidate: any) => candidate.id === part.id);
-			return [...part.parent.path, index === -1 ? part.index : index];
+		const pathOf = (id: string): number[] => {
+			const p: number[] = [];
+			let cur: string | null = id;
+			while (cur) {
+				const pos = doc.positionOf(cur);
+				if (!pos) break;
+				p.unshift(pos.index);
+				cur = pos.parent;
+			}
+			return p;
 		};
 
+		if (sel.kind === 'blocks') {
+			const paths = (sel.ids as string[]).map(pathOf);
+			return { ...empty, isCollapsed: false, selectedBlockPaths: paths, focusedBlockPaths: paths };
+		}
+
+		const a = sel.anchor as { block: string; offset: number };
+		const f = sel.focus as { block: string; offset: number };
+		const ord = doc.order() as readonly string[];
+		const ai = ord.indexOf(a.block);
+		const fi = ord.indexOf(f.block);
+		const isReversed = ai > fi || (ai === fi && a.offset > f.offset);
+		const start = isReversed ? f : a;
+		const end = isReversed ? a : f;
+		const isCollapsed = start.block === end.block && start.offset === end.offset;
+		const startBlockPath = pathOf(start.block);
+		const endBlockPath = pathOf(end.block);
+		const runSegment = (blockId: string, offset: number) => {
+			const blk = doc.block(blockId);
+			if (!blk) return { segIndex: 0, segOffset: offset };
+			let segIndex = 0;
+			let segOffset = 0;
+			let pos = 0;
+			for (const run of blk.runs as Array<{ atom?: true; text?: string }>) {
+				if ('atom' in run) {
+					if (offset <= pos) return { segIndex, segOffset };
+					pos += 1;
+					segIndex += 2;
+					segOffset = 0;
+				} else {
+					const len = run.text?.length ?? 0;
+					if (offset <= pos + len) return { segIndex, segOffset: segOffset + (offset - pos) };
+					pos += len;
+					segOffset += len;
+				}
+			}
+			return { segIndex, segOffset };
+		};
+		const sSeg = runSegment(start.block, start.offset);
+		const eSeg = runSegment(end.block, end.offset);
+		const focused: number[][] = [];
+		const sIdx = ord.indexOf(start.block);
+		const eIdx = ord.indexOf(end.block);
+		if (sIdx >= 0 && eIdx >= sIdx) {
+			for (let i = sIdx; i <= eIdx; i++) focused.push(pathOf(ord[i]!));
+		}
+
 		return {
-			startBlockPath: edytor.selection.textRange().startText?.parent?.path ?? null,
-			endBlockPath: edytor.selection.textRange().endText?.parent.path ?? null,
-			startTextPath: edytor.selection.textRange().startText
-				? getPartPath(edytor.selection.textRange().startText)
-				: null,
-			endTextPath: edytor.selection.textRange().endText
-				? getPartPath(edytor.selection.textRange().endText)
-				: null,
-			yStart: edytor.selection.textRange().yStart,
-			yEnd: edytor.selection.textRange().yEnd,
-			isCollapsed: edytor.selection.projection.isCollapsed,
-			isReversed: edytor.selection.projection.isReversed,
-			selectedBlockPaths: Array.from(edytor.selection.selectedBlocks).map(
-				(block: any) => block.path
-			),
-			focusedBlockPaths: Array.from(edytor.selection.focusedBlocks).map((block: any) => block.path)
+			startBlockPath,
+			endBlockPath,
+			startTextPath: [...startBlockPath, sSeg.segIndex],
+			endTextPath: [...endBlockPath, eSeg.segIndex],
+			yStart: sSeg.segOffset,
+			yEnd: eSeg.segOffset,
+			isCollapsed,
+			isReversed,
+			selectedBlockPaths: [],
+			focusedBlockPaths: focused
 		};
 	});
 
 export const readSelectedInlineBlockState = (page: Page) =>
 	page.evaluate(() => {
 		const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-		const selected = Array.from(edytor?.selection.selectedInlineBlock ?? []);
-		const deletionTarget = edytor?.selection.inlineBlockDeletionTarget ?? null;
-		return {
-			selectedCount: selected.length,
-			deletionTargetType: deletionTarget?.type ?? null
-		};
+		const sel = edytor?.selection;
+		if (!edytor?.doc || sel?.kind !== 'range') {
+			return { selectedCount: 0, deletionTargetType: null };
+		}
+		const doc = edytor.doc;
+		const ord = doc.order() as readonly string[];
+		const a = sel.anchor as { block: string; offset: number };
+		const f = sel.focus as { block: string; offset: number };
+		const ai = ord.indexOf(a.block);
+		const fi = ord.indexOf(f.block);
+		const rev = ai > fi || (ai === fi && a.offset > f.offset);
+		const start = rev ? f : a;
+		const end = rev ? a : f;
+		let selectedCount = 0;
+		let deletionTargetType: string | null = null;
+		const sIdx = ord.indexOf(start.block);
+		const eIdx = ord.indexOf(end.block);
+		for (let i = Math.max(0, sIdx); i <= eIdx; i++) {
+			const id = ord[i]!;
+			const blk = doc.block(id);
+			if (!blk) continue;
+			const from = id === start.block ? start.offset : 0;
+			const to = id === end.block ? end.offset : doc.lengthOf(id);
+			let off = 0;
+			for (const run of blk.runs as Array<{ atom?: true; type?: string; text?: string }>) {
+				if ('atom' in run) {
+					if (off >= from && off + 1 <= to) {
+						selectedCount++;
+						deletionTargetType ??= run.type ?? null;
+					}
+					off += 1;
+				} else {
+					off += run.text?.length ?? 0;
+				}
+			}
+		}
+		return { selectedCount, deletionTargetType };
 	});
 
 export const expectSelection = async (
@@ -240,9 +318,7 @@ const setSelectionByTextIndexDirection = async (
 				document.querySelector<HTMLElement>('[data-testid="shadow-editor-host"]')?.shadowRoot ??
 				document;
 			const queryRoot = getEditorQueryRoot() as Document | ShadowRoot;
-			const texts = Array.from(
-				queryRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
-			);
+			const texts = Array.from(queryRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const start = texts[fromIndex];
 			const end = texts[toIndex];
 
@@ -327,6 +403,8 @@ const setSelectionByTextIndexDirection = async (
 			// A DOM-first placement is a user decision — mark the gesture so
 			// the drift guard doesn't revert this echo as render churn.
 			(window as { __EDYTOR__?: { markUserGesture?: () => void } }).__EDYTOR__?.markUserGesture?.();
+			const host = start.closest<HTMLElement>('[data-edytor]');
+			(host ?? startLeaf.node.parentElement ?? start).focus();
 			selection?.removeAllRanges();
 			if (selectionDirection === 'backward' && selection) {
 				if (typeof selection.setBaseAndExtent === 'function') {
@@ -345,7 +423,6 @@ const setSelectionByTextIndexDirection = async (
 			} else {
 				selection?.addRange(range);
 			}
-			(startLeaf.node.parentElement ?? start).focus();
 			document.dispatchEvent(new Event('selectionchange'));
 		},
 		[startIndex, startOffset, endIndex, endOffset, direction] as const
@@ -438,7 +515,7 @@ export const setSelectionAtInlineElementBoundary = async (
 			document.querySelectorAll<HTMLElement>('[data-edytor-type="paragraph"]')
 		);
 		const block = blocks[blockIndex];
-		const inline = block?.querySelectorAll<HTMLElement>('[data-edytor-inline-block]')[inlineIndex];
+		const inline = block?.querySelectorAll<HTMLElement>('[data-edytor-atom]')[inlineIndex];
 		if (!block || !inline) {
 			throw new Error(`Missing block ${blockIndex} or inline block ${inlineIndex}`);
 		}
@@ -470,7 +547,7 @@ export const setSelectionAtInlineElementBoundary = async (
 export const getCaretPoint = async (page: Page, textIndex: number, offset: number) => {
 	return page.evaluate(
 		([index, targetOffset]) => {
-			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const text = texts[index];
 
 			if (!text) {
@@ -592,7 +669,7 @@ export const dispatchBeforeInput = async (
 		}
 
 		const resolveTextPoint = (textIndex: number, textOffset: number) => {
-			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const textElement = texts[textIndex];
 			if (!textElement) {
 				throw new Error(`Missing text node at index ${textIndex}`);
@@ -690,7 +767,7 @@ const applyDomTextMutation = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, value, caretOffset, inputType, data, dispatchInput }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing text node at index ${textIndex}`);
@@ -764,7 +841,7 @@ export const replaceManagedTextWithUnmanagedWrapper = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, value, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text?.parentNode) {
 			throw new Error(`Missing replaceable text node at index ${textIndex}`);
@@ -800,7 +877,7 @@ export const insertUnmanagedDomNode = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, text: insertedText }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		const paragraph = text?.closest('p');
 		if (!text || !paragraph) {
@@ -820,7 +897,7 @@ export const insertUnmanagedLineBreak = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing text node at index ${textIndex}`);
@@ -838,7 +915,7 @@ export const removeManagedTextNode = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing text node at index ${textIndex}`);
@@ -855,7 +932,7 @@ export const removeManagedBlockNode = async (
 	}
 ) => {
 	await page.evaluate(({ blockIndex }) => {
-		const blocks = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]'));
+		const blocks = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-block]'));
 		const block = blocks[blockIndex];
 		if (!block) {
 			throw new Error(`Missing block node at index ${blockIndex}`);
@@ -922,7 +999,7 @@ export const dispatchPaste = async (
 };
 
 /**
- * Pin the model caret to a `[data-edytor-text]` element offset and
+ * Pin the model caret to a `[data-edytor-content]` element offset and
  * dispatch the paste SYNCHRONOUSLY in the same task.
  *
  * The paste pipeline resolves its insertion point from
@@ -956,13 +1033,24 @@ export const dispatchPasteAtCaret = async (
 			throw new Error('Missing editor root');
 		}
 
-		const part = edytor.root?.children[blockIndex]?.content?.[contentIndex];
-		if (typeof part?.getMarksAtRange !== 'function' || typeof part?.stringContent !== 'string') {
-			throw new Error(
-				`content[${contentIndex}] of block ${blockIndex} is not a Text (got ${part?.constructor?.name})`
-			);
+		const blockId = edytor.doc?.children(null)?.[blockIndex];
+		const blk = blockId ? edytor.doc.block(blockId) : null;
+		if (!blockId || !blk) {
+			throw new Error(`Missing block at index ${blockIndex}`);
 		}
-		edytor.selection.selectText(part, yStart);
+		let seg = 0;
+		let off = 0;
+		for (const run of blk.runs as Array<{ atom?: true; text?: string }>) {
+			if (seg === contentIndex) break;
+			if ('atom' in run) {
+				off += 1;
+				seg += 2;
+			} else {
+				off += run.text?.length ?? 0;
+			}
+		}
+		const pt = { block: blockId, offset: off + yStart };
+		edytor.setSelection({ kind: 'range', anchor: pt, focus: pt });
 
 		const event = new Event('paste', {
 			bubbles: true,
@@ -1233,8 +1321,9 @@ export const getWordKey = (page: Page) =>
 
 /** The image block's native link field, opened from "Add an image" when it is closed. */
 export const imageLinkField = async (page: import('@playwright/test').Page) => {
-	const field = page.locator('figure input[aria-label="Image link"]');
-	if (!(await field.count())) await page.locator('figure [data-edytor-image-add]').click();
+	const field = page.locator('[data-edytor-type="image"] input[aria-label="Image link"]');
+	if (!(await field.count()))
+		await page.locator('[data-edytor-type="image"] [data-edytor-image-add]').click();
 	return field;
 };
 

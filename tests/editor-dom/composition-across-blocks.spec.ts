@@ -1,11 +1,6 @@
 import { expect, test, type Page } from './editorTest';
-import {
-	readJsonByTestId,
-	setReverseSelectionByTextIndex,
-	setSelectionByTextIndex,
-	trackPageIssues,
-	waitForEditorReady
-} from './helpers';
+import { readJsonByTestId, trackPageIssues, waitForEditorReady } from './helpers';
+import { setDom } from './probe-helpers';
 
 /**
  * A composition over a text range across blocks (`Composition.start`): the
@@ -35,45 +30,60 @@ const readBlockTexts = async (page: Page) =>
 	).children.map((block) => (block.content ?? []).map((part) => part.text ?? '@').join(''));
 const blockCounts = (page: Page) =>
 	page.evaluate(() => ({
-		dom: document.querySelectorAll('[data-edytor] [data-edytor-block="true"]').length,
-		model: (window as Window & { __EDYTOR__?: any }).__EDYTOR__.facade.order().length
+		dom: document.querySelectorAll('[data-edytor] [data-edytor-block]').length,
+		model: (window as Window & { __EDYTOR__?: any }).__EDYTOR__.doc.order().length
 	}));
 
 const two = [
-	{ type: 'paragraph', content: [{ text: 'ab' }] },
-	{ type: 'paragraph', content: [{ text: 'cd' }] }
+	{ id: 'b0', type: 'paragraph', content: [{ text: 'ab' }] },
+	{ id: 'b1', type: 'paragraph', content: [{ text: 'cd' }] }
 ];
 const withAtom = [
-	{ type: 'paragraph', content: [{ text: 'ab' }] },
-	{ type: 'paragraph', content: [{ text: 'cd' }, { type: 'mention', data: {} }, { text: 'ef' }] }
+	{ id: 'b0', type: 'paragraph', content: [{ text: 'ab' }] },
+	{
+		id: 'b1',
+		type: 'paragraph',
+		content: [{ text: 'cd' }, { type: 'mention', data: {} }, { text: 'ef' }]
+	}
 ];
 
 const cases = [
-	{ name: 'two lines', doc: two, range: [0, 1, 1, 1], reversed: false, texts: ['a漢d'] },
-	{ name: 'two lines, backward', doc: two, range: [0, 1, 1, 1], reversed: true, texts: ['a漢d'] },
-	{ name: 'over an atom', doc: withAtom, range: [0, 1, 2, 1], reversed: false, texts: ['a漢f'] },
+	{
+		name: 'two lines',
+		doc: two,
+		anchor: ['b0', 1] as [string, number],
+		focus: ['b1', 1] as [string, number],
+		texts: ['a漢d']
+	},
+	{
+		name: 'two lines, backward',
+		doc: two,
+		anchor: ['b1', 1] as [string, number],
+		focus: ['b0', 1] as [string, number],
+		texts: ['a漢d']
+	},
+	{
+		name: 'over an atom',
+		doc: withAtom,
+		anchor: ['b0', 1] as [string, number],
+		focus: ['b1', 4] as [string, number],
+		texts: ['a漢f']
+	},
 	{
 		name: 'before an atom',
 		doc: withAtom,
-		range: [0, 1, 1, 1],
-		reversed: false,
+		anchor: ['b0', 1] as [string, number],
+		focus: ['b1', 1] as [string, number],
 		texts: ['a漢d@ef']
 	}
 ] as const;
 
 test.describe('composition over a range across blocks', () => {
-	for (const { name, doc, range, reversed, texts } of cases) {
+	for (const { name, doc, anchor, focus, texts } of cases) {
 		test(`insertText: ${name}`, async ({ page }) => {
 			const issues = trackPageIssues(page);
 			await open(page, [...doc]);
-			const [si, so, ei, eo] = range;
-			await (reversed ? setReverseSelectionByTextIndex : setSelectionByTextIndex)(
-				page,
-				si,
-				so,
-				ei,
-				eo
-			);
+			await setDom(page, anchor, focus);
 			await page.keyboard.insertText('漢');
 			await expect.poll(() => readBlockTexts(page)).toEqual(texts);
 			await expect.poll(() => blockCounts(page)).toEqual({ dom: 1, model: 1 });

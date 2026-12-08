@@ -1,21 +1,19 @@
 ---
 title: Installation
-description: Install the edytor package in a Svelte 5 project and check the requirements for the editor, the CRDT entries and the server room.
+description: Install the edytor package in a Svelte 5 project and check the requirements for the editor, the framework-agnostic core, the CRDT entries and the server room.
 icon: download
 ---
 
-Edytor ships as one npm package, `edytor`. It contains the local-first `<Edytor>` component, the `<CollaborativeEdytor>` component, the bundled plugins, the collaborative document API and its CRDT engine, and a Cloudflare Durable Object room.
+Edytor ships as one npm package, `edytor`. It contains the framework-agnostic editing engine (`edytor/core`), Svelte 5 `<Edytor>` and `<CollaborativeEdytor>` components, tree-shakable headless plugins and chrome controllers, the collaborative CRDT backend (`edytor/collab`), the headless document API (`edytor/crdt/edytor`), v8 → v9 migration helpers (`edytor/migrate`), and a Cloudflare Durable Object room (`edytor/cloudflare`).
 
 :::warning[New release]
-Edytor `8.1.0` is on npm: its API follows semantic versioning, and every change is listed in the changelog. It has no production track record yet; read the [limitations](/docs/reference/limitations).
-
-These docs describe that release. `edytor@0.0.11`, the version `latest` named before it, predates it and uses a different API; the [changelog](/docs/reference/migration) lists every change.
+Edytor `9.0.0` is on npm: its API follows semantic versioning, and every breaking change from v8 is listed in the [changelog & migration guide](/docs/reference/migration) alongside the `edytor/migrate` helpers. Read the [limitations](/docs/reference/limitations) before deploying to production.
 :::
 
 ## Requirements
 
-- **Svelte 5.** `svelte` is a peer dependency (`^5.0.0`). The editor uses runes and snippets, so Svelte 4 is not supported.
-- **A Svelte-aware bundler.** The root entry ships `.svelte` files. SvelteKit, or Vite with `@sveltejs/vite-plugin-svelte`, compiles them with its default config: nothing to add to `vite.config`. Astro renders a component from a package on the server only when that package is bundled, so add `vite: { ssr: { noExternal: ['edytor'] } }` to `astro.config` (without it, a server-rendered island fails with "Unknown file extension .svelte").
+- **Svelte 5 (optional if using `edytor/core` directly).** `svelte` is a peer dependency (`^5.0.0`) for the Svelte components (`edytor`, `edytor/svelte`). The editor uses runes and snippets, so Svelte 4 is not supported.
+- **A Svelte-aware bundler** when importing Svelte components from `edytor` or `edytor/svelte`. SvelteKit, or Vite with `@sveltejs/vite-plugin-svelte`, compiles them with its default config: nothing to add to `vite.config`. Astro renders a component from a package on the server only when that package is bundled, so add `vite: { ssr: { noExternal: ['edytor'] } }` to `astro.config`.
 - **Node.js 22 or later** (the package's `engines` field).
 - **A Baseline 2024 browser.** Chrome and Edge 120, Firefox 125, Safari 17.4 or Chrome on Android 120, or later; the current versions are tested. Real phones and their keyboards are not tested yet. See [Platform support](/docs/reference/platform-support).
 
@@ -27,11 +25,9 @@ Edytor is on npm under `latest`:
 pnpm add edytor
 ```
 
-Each release is published from CI with npm provenance. The `2.0.0` pre-releases stay on npm under the `next` tag; do not install them.
+Each release is published from CI with npm provenance.
 
-Earlier installs by URL keep working: this site still serves every pre-release tarball it hosted, each at its versioned URL, and the bytes under a URL never change, so a lockfile's URL and integrity hash stay valid. Switch to `edytor` when you upgrade.
-
-If your project does not have Svelte yet, add it too:
+If your project does not have Svelte yet and you plan to use `<Edytor>` or `<CollaborativeEdytor>`, add it too:
 
 ```package-install
 npm i -D svelte
@@ -39,21 +35,21 @@ npm i -D svelte
 
 Do not install `yjs` for Edytor. The collaboration engine (a fork of Yjs v14) is vendored inside the package and is available as [`edytor/crdt`](/docs/getting-started/entry-points). The `yjs` package on npm is v13, which cannot exchange updates with v14.
 
-The core editor ships with almost zero runtime dependencies (drag-and-drop and the binary CRDT codec are built in). Optional packages are only bundled when you import the feature that uses them: `@tanstack/highlight` (code block highlighting in `createCodePlugin`) and `@tanstack/markdown` (Markdown import in `edytor/export`).
+The core editor (`edytor/core`) has zero Svelte dependency and almost zero runtime dependencies. Optional packages are only bundled when you import the feature that uses them: `@tanstack/highlight` (code block highlighting in `codePlugin`), `@tanstack/markdown` (Markdown import in `edytor/export`), and `katex` (optional peer dependency for `equationPlugin`).
 
 ## Next steps
 
 <CardGroup cols={2}>
   <Card title="Quick start" href="/docs/getting-started/quick-start" icon="zap">
-    Render an editor, add a plugin and read the document.
+    Render an editor, add plugins and read the document.
   </Card>
   <Card title="SvelteKit" href="/docs/getting-started/sveltekit" icon="server">
     Server rendering, readonly pages and documents on the server.
   </Card>
   <Card title="Entry points" href="/docs/getting-started/entry-points" icon="package">
-    What `edytor`, `edytor/crdt`, `edytor/crdt/edytor` and `edytor/cloudflare` contain.
+    What `edytor`, `edytor/core`, `edytor/collab`, `edytor/migrate`, `edytor/crdt/edytor` and `edytor/cloudflare` contain.
   </Card>
   <Card title="Document model" href="/docs/concepts/document-model" icon="file-json">
-    The JSON shape of a document.
+    The v9 JSON shape of a document (`JsonDoc` and `BlockSpec`).
   </Card>
 </CardGroup>

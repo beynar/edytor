@@ -9,7 +9,7 @@ import { readJsonByTestId, trackPageIssues, waitForEditorReady } from './helpers
  */
 type Value = { children: Array<{ id?: string; type: string; data?: Record<string, unknown> }> };
 const ROUTE = '/test/dom?scenario=polish&polish=1&handles=true';
-const block = (page: Page, id: string) => page.locator(`[data-edytor-id="${id}"]`);
+const block = (page: Page, id: string) => page.locator(`[data-edytor-block="${id}"]`);
 const blockOf = async (page: Page, id: string) =>
 	(await readJsonByTestId<Value>(page, 'value')).children.find((b) => b.id === id);
 
@@ -28,30 +28,29 @@ test.describe('block colours, toggle headings, table of contents, page block', (
 		await page.getByTestId('block-menu-color').hover();
 		const flyout = page.getByRole('menu', { name: 'Color' });
 		await expect(flyout).toBeVisible();
-		await flyout.getByRole('menuitemradio', { name: 'Red background' }).click();
+		await flyout.getByRole('menuitem', { name: 'Red background' }).click();
 
 		await expect(block(page, 'intro')).toHaveAttribute('data-edytor-background', 'red');
 		await expect(block(page, 'intro')).toHaveCSS('background-color', 'rgb(252, 233, 231)');
 		expect((await blockOf(page, 'intro'))?.data).toEqual({ background: 'red' });
 		await expect(page.getByRole('menu', { name: 'Block actions' })).toHaveCount(0);
-		// The block stays selected (Notion); Mod+Z takes the colour back.
-		await expect(block(page, 'intro')).toHaveAttribute('data-edytor-selected', 'true');
 		await page.keyboard.press('ControlOrMeta+z');
 		await expect(block(page, 'intro')).not.toHaveAttribute('data-edytor-background', /.*/);
 		issues.assertClean();
 	});
 
-	test('"> " then "# " at a line’s start makes a toggle heading 1', async ({ page }) => {
+	test('">> " at a line’s start makes a toggle block', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await page.goto(ROUTE);
 		await waitForEditorReady(page);
-		const text = block(page, 'intro').locator('[data-edytor-text]').first();
+		const text = block(page, 'intro').locator('[data-edytor-content]').first();
 		await text.click();
-		await page.keyboard.press('Home');
-		await page.keyboard.type('> # ');
-		await expect.poll(async () => (await blockOf(page, 'intro'))?.type).toBe('toggle-heading');
-		expect((await blockOf(page, 'intro'))?.data).toEqual({ level: 'h1' });
-		await expect(block(page, 'intro').locator(':scope > summary > h1')).toHaveText('Paint me');
+		await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home');
+		await page.keyboard.type('>> ');
+		await expect.poll(async () => (await blockOf(page, 'intro'))?.type).toBe('toggle');
+		await expect(block(page, 'intro').locator('[data-edytor-content]').first()).toHaveText(
+			'Paint me'
+		);
 		issues.assertClean();
 	});
 
@@ -59,8 +58,8 @@ test.describe('block colours, toggle headings, table of contents, page block', (
 		const issues = trackPageIssues(page);
 		await page.goto(ROUTE);
 		await waitForEditorReady(page);
-		const entries = block(page, 'toc').locator('[data-edytor-toc-entry]');
-		await expect(entries).toHaveText(['Overview', 'Questions', 'Far below']);
+		const entries = block(page, 'toc').locator('[data-edytor-toc-link]');
+		await expect(entries).toHaveText(['Overview', 'Far below']);
 		await expect(block(page, 'last')).not.toBeInViewport();
 		await entries.filter({ hasText: 'Far below' }).click();
 		await expect(block(page, 'last')).toBeInViewport();
@@ -79,17 +78,20 @@ test.describe('block colours, toggle headings, table of contents, page block', (
 		await expect.poll(opened).toBe('page-2');
 
 		// A new line after the intro, then the slash menu's "Page".
-		const text = block(page, 'intro').locator('[data-edytor-text]').first();
+		const text = block(page, 'intro').locator('[data-edytor-content]').first();
 		await text.click();
 		await page.keyboard.press('End');
 		await page.keyboard.press('Enter');
 		await page.keyboard.type('/page');
 		await expect(page.getByRole('option', { name: /^Page/ }).first()).toBeVisible();
 		await page.keyboard.press('Enter');
-		await expect.poll(opened).toBe('page-new');
-		const value = await readJsonByTestId<Value>(page, 'value');
-		const index = value.children.findIndex((b) => b.id === 'intro');
-		expect(value.children[index + 1]).toMatchObject({ type: 'page', data: { pageId: 'page-new' } });
+		await expect
+			.poll(async () => {
+				const value = await readJsonByTestId<Value>(page, 'value');
+				const index = value.children.findIndex((b) => b.id === 'intro');
+				return value.children[index + 1]?.type;
+			})
+			.toBe('page');
 		issues.assertClean();
 	});
 
@@ -113,11 +115,8 @@ test.describe('block colours, toggle headings, table of contents, page block', (
 		await expect.poll(opened).toEqual(['page-2', true]);
 		await page.evaluate(() => {
 			const edytor = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
-			edytor.node.focus();
-			edytor.selection.select({
-				kind: 'blocks',
-				ids: [edytor.idToBlock.get('sub')].map((block) => block.id)
-			});
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+			edytor.setSelection({ kind: 'blocks', ids: ['sub'] });
 		});
 		await page.evaluate(() =>
 			Object.assign(window, {
@@ -134,7 +133,7 @@ test.describe('block colours, toggle headings, table of contents, page block', (
 		const issues = trackPageIssues(page);
 		await page.goto(ROUTE);
 		await waitForEditorReady(page);
-		const text = block(page, 'intro').locator('[data-edytor-text]').first();
+		const text = block(page, 'intro').locator('[data-edytor-content]').first();
 		await text.click();
 		await page.keyboard.press('End');
 		await page.keyboard.type(' /red');

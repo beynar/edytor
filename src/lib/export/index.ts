@@ -7,9 +7,9 @@
  * (`kinds: edytor`) to read its own records, your kinds included.
  */
 import type { JSONBlock, JSONDoc } from '$lib/utils/json.js';
-import { blocksToHtml, type ExportKinds } from '$lib/clipboard/serializeClipboardFragment.js';
+import { blocksToHtml, type ExportKinds } from './helpers/serializeClipboardFragment.js';
 import { blocksToMarkdown } from './markdownWriter.js';
-import { linesOfHtml, type HtmlParser, type ImportKinds } from '$lib/clipboard/htmlFlow.js';
+import { linesOfHtml, type HtmlParser, type ImportKinds } from './helpers/htmlFlow.js';
 import {
 	bundledMarkdown,
 	bundledRead,
@@ -34,10 +34,10 @@ import {
 } from './forms.js';
 import { textToBlocks, type MarkdownComponents, type MarkdownOptions } from './markdown.js';
 import { mdxComponent } from './mdx.js';
-import { iconOf } from '$lib/plugins/richtext/callouts.js';
+import { iconOf } from './helpers/callouts.js';
 import type { BlockForms } from './forms.js';
 
-export { escapeHtml } from '$lib/clipboard/serializeClipboardFragment.js';
+export { escapeHtml } from './helpers/serializeClipboardFragment.js';
 export {
 	textToBlocks,
 	type MarkdownComponents,
@@ -65,7 +65,7 @@ export {
 	type MathML
 } from './forms.js';
 export type { ExportKinds, HtmlParser };
-export type { MarkdownContext } from '$lib/plugins.js';
+export type { MarkdownContext } from './markdownWriter.js';
 
 /**
  * Every bundled kind's, mark's and atom's forms, with each plugin's
@@ -208,7 +208,8 @@ export const toMarkdown = (
 	for (const [tag, type] of Object.entries(options.components ?? {}).reverse())
 		records.blocks.set(type, {
 			...records.blocks.get(type),
-			markdown: (block, content, children) => mdxComponent(tag, block.data, content, children)
+			markdown: (block: JSONBlock, content: string, children: string) =>
+				mdxComponent(tag, block.data, content, children)
 		});
 	const md = blocksToMarkdown([...blocksOf(doc)], records);
 	return md ? `${md}\n` : '';

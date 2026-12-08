@@ -121,25 +121,28 @@ document.attachSync(
 
 `document.destroy()` runs every attached provider's cleanup. Calling the returned cleanup yourself detaches that one provider.
 
-## One document, several views
+## One backend, several views
 
-Pass the same document to several `<Edytor>` views. They share one document API, one undo history and one awareness; undo restores the caret in the view that issued it.
+Pass the same `CrdtBackend` (from `createCrdtBackend`) to several `<Edytor>` views. They share one CRDT state, one undo history, and one sync connection:
 
 ```svelte title="src/routes/notes/+page.svelte" check
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { Edytor, createDocument, createIndexeddbSync } from 'edytor';
+  import { Edytor, connectSync, createCrdtBackend } from 'edytor';
 
-  const document = createDocument();
-  document.attachSync(createIndexeddbSync('notes/today'));
-  onDestroy(() => document.destroy());
+  const backend = createCrdtBackend();
+  const sync = connectSync(backend, { room: 'notes/today' });
+  onDestroy(() => {
+    sync.destroy();
+    backend.destroy();
+  });
 </script>
 
-<Edytor {document} />
-<Edytor {document} readonly />
+<Edytor {backend} />
+<Edytor {backend} readonly />
 ```
 
-A view never destroys a document you passed in: you created it, you destroy it. Views contribute the structural rules of their plugins (void and island blocks, default children) to the document. Two views whose plugins disagree on a rule throw `SemanticConflictError`. See [the Edytor component](/docs/editor/edytor-component) for the view's props.
+A view never destroys a backend you passed in: you created it, you destroy it. See [the Edytor component](/docs/editor/edytor-component) for the view's props.
 
 ## Headless use (Node and SSR)
 

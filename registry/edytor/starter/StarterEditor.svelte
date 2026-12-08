@@ -8,29 +8,39 @@
 </script>
 
 <!--
-	The starter editor: `<Edytor>` with every useful bundled plugin, the
-	ready-made chrome, and the page around the blocks (cover, icon, title,
-	properties) stored in the document's data. Each part is a prop: `false`
-	leaves it out, a snippet replaces its markup.
+	The starter editor (Edytor v9): `<Edytor>` (or `<CollaborativeEdytor>` when
+	`room` is given) with the full v9 headless plugin suite, `<EdytorChrome />`,
+	and the Notion-like page header (cover, icon, title, typed properties) stored
+	in the document's data (`editor.doc.docData()`).
 -->
 <script lang="ts">
 	import 'edytor/themes/notion.css';
-	// The theme's variables on your shadcn tokens: the blocks follow `.dark` with the menus.
 	import '../chrome/tokens.css';
-	import { onMount, tick, untrack } from 'svelte';
-	import { CollaborativeEdytor as Edytor, sharedSuggestionsController } from 'edytor';
-	import { starterPlugins } from './starterPlugins.js';
+	import { tick, untrack } from 'svelte';
+	import {
+		CollaborativeEdytor,
+		Edytor,
+		caret,
+		createCommentsController,
+		createSuggestionsController,
+		type CommentAuthor,
+		type CommentsController,
+		type SuggestionsController,
+		type SuggestionsState
+	} from 'edytor';
 	import ImageIcon from '@lucide/svelte/icons/image';
-	import SmileIcon from '@lucide/svelte/icons/smile';
 	import PencilIcon from '@lucide/svelte/icons/pencil-line';
+	import SmileIcon from '@lucide/svelte/icons/smile';
 	import { Button } from '$registry/ui/button/index.js';
+	import EdytorChrome from '../chrome/EdytorChrome.svelte';
 	import { words } from '../chrome/words.svelte.js';
 	import Cover from './page/Cover.svelte';
+	import IconPicker from './page/IconPicker.svelte';
 	import PageIcon from './page/PageIcon.svelte';
-	import Title from './page/Title.svelte';
 	import Properties from './page/Properties.svelte';
 	import PropertyCell from './page/PropertyCell.svelte';
-	import IconPicker from './page/IconPicker.svelte';
+	import Title from './page/Title.svelte';
+	import { starterPlugins } from './starterPlugins.js';
 	import type {
 		StarterCoverPayload,
 		StarterEditorProps,
@@ -42,6 +52,20 @@
 	} from './types.js';
 
 	let {
+		initial,
+		backend,
+		room,
+		url,
+		offline = true,
+		token,
+		blocks,
+		marks,
+		keymap,
+		defaultBlockType,
+		placeholder,
+		readonly = false,
+		'aria-label': ariaLabel,
+		class: className = '',
 		plugins,
 		extraPlugins,
 		upload,
@@ -57,49 +81,75 @@
 		comments,
 		user,
 		locale = 'en-US',
-		edytor = $bindable(),
+		editor = $bindable(),
+		presence = $bindable(),
 		rootClass,
 		review = true,
-		allowNesting = true,
-		readonly = false,
-		value,
-		snapshot,
-		'aria-label': ariaLabel,
-		...rest
+		toolbar = true,
+		slashMenu = true,
+		blockHandles = true,
+		blockMenu = true,
+		find = true,
+		dnd = true,
+		marquee = true
 	}: StarterEditorProps = $props();
 
 	// Read once, as `<Edytor>` reads its plugins.
 	const list = untrack(() =>
-		starterPlugins({ plugins, extraPlugins, upload, people, pages, comments, user })
+		starterPlugins({
+			plugins,
+			extraPlugins,
+			upload,
+			people,
+			pages,
+			comments: Boolean(comments)
+		})
 	);
 
-	/**
-	 * The page's data: the seed (`snapshot`, else `value`) until the view is
-	 * mounted and its document ready, so the server render and the
-	 * hydration draw the same page; then the live, writable `edytor.data`.
-	 */
-	const seed: StarterPageData = untrack(
-		() => (snapshot?.data ?? value?.data ?? {}) as StarterPageData
-	);
-	let mounted = $state(false);
-	onMount(() => (mounted = true));
-	const live = $derived(mounted && !!edytor?.synced);
-	const data = $derived((live ? edytor!.data : seed) as StarterPageData);
-	const editable = $derived(live && !readonly && !edytor!.readonly);
-	/** One write of the page's data: the writes of one task are one undo step. */
-	const write = (change: (data: StarterPageData) => void) => {
-		if (editable && edytor) change(edytor.data as StarterPageData);
-	};
+	const resolvedUser = $derived.by<CommentAuthor | undefined>(() => {
+		if (!user) {
+			const first = people[0];
+			return first ? { id: first.id, name: first.label } : undefined;
+		}
+		if (typeof user === 'string') {
+			const match = people.find((p) => p.id === user);
+			return { id: user, name: match?.label ?? user };
+		}
+		return user;
+	});
 
-	const setCover = (next: StarterPageData['cover']) => {
-		write((page) => {
-			if (next) page.cover = { url: next.url, position: next.position ?? 50 };
-			else delete page.cover;
+	const presenceUser = $derived(
+		resolvedUser
+			? {
+					name: resolvedUser.name,
+					...(resolvedUser.color ? { color: resolvedUser.color } : {})
+				}
+			: undefined
+	);
+
+	// Page metadata synced reactively with `editor.doc.docData()`.
+	const seedData: StarterPageData = untrack(() => (initial?.data ?? {}) as StarterPageData);
+	let pageData = $state<StarterPageData>(seedData);
+
+	$effect(() => {
+		const ed = editor;
+		if (!ed) return;
+		pageData = ed.doc.docData() as StarterPageData;
+		return ed.onChange(() => {
+			pageData = ed.doc.docData() as StarterPageData;
 		});
-		void refocus('[data-edytor-starter-change-cover]', '[data-edytor-starter-add-cover]');
+	});
+
+	const editable = $derived(!readonly && Boolean(editor) && !editor!.readonly);
+
+	const patchPageData = (patch: Record<string, unknown>) => {
+		if (!editable || !editor) return;
+		editor.transact((tx) => {
+			tx.patch(null, { data: patch });
+		});
 	};
+
 	let root = $state<HTMLElement>();
-	/** After a part appears or goes, the focus moves to the first of `selectors` shown. */
 	const refocus = async (...selectors: string[]) => {
 		await tick();
 		const active = root?.ownerDocument.activeElement;
@@ -109,72 +159,117 @@
 			if (next) return next.focus();
 		}
 	};
-	const setIcon = (next: StarterPageData['icon']) => {
-		write((page) => {
-			if (next) page.icon = next;
-			else delete page.icon;
+
+	const setCover = (next: StarterPageData['cover']) => {
+		patchPageData({
+			cover: next ? { url: next.url, position: next.position ?? 50 } : undefined
 		});
+		void refocus('[data-edytor-starter-change-cover]', '[data-edytor-starter-add-cover]');
+	};
+
+	const setIcon = (next: StarterPageData['icon']) => {
+		patchPageData({ icon: next ?? undefined });
 		void refocus('[data-edytor-starter-icon] button', '[data-edytor-starter-add-icon]');
 	};
-	const setTitle = (next: string) =>
-		write((page) => {
-			if ((page.title ?? '') !== next) page.title = next;
-		});
-	const setProperty = (id: string, next: StarterPropertyValue | undefined) =>
-		write((page) => {
-			const empty =
-				next === undefined || next === null || next === '' || (Array.isArray(next) && !next.length);
-			if (empty) {
-				if (page.properties && id in page.properties) delete page.properties[id];
-			} else if (!page.properties) page.properties = { [id]: next };
-			else page.properties[id] = next;
-		});
-	const showProperty = (id: string, shown: boolean) =>
-		write((page) => {
-			// Hiding keeps the value: the hidden properties show it, and Show brings it back.
-			if (!page.shownProperties) page.shownProperties = { [id]: shown };
-			else page.shownProperties[id] = shown;
-		});
-	/** The caret at the start of the first block. */
-	const enter = () => {
-		if (!edytor) return;
-		const first = edytor.root?.children[0];
-		if (first) edytor.selection.setCaret({ block: first, offset: 0 });
-		edytor.focus();
+
+	const setTitle = (next: string) => {
+		if ((pageData.title ?? '') === next) return;
+		patchPageData({ title: next });
 	};
 
-	// Review (the shared suggestions plugin): suggesting mode (always, for a user who may
-	// only suggest), and the pending shared suggestions this view may decide.
-	const shared = $derived(live ? sharedSuggestionsController(edytor!) : undefined);
-	const suggesting = $derived(!!shared?.suggesting);
-	const suggestOnly = $derived(
-		!!shared && (edytor!.suggestions.revision, edytor!.document.access === 'suggest')
-	);
-	const pending = $derived(
-		!!shared && edytor!.suggestions.list.some((s) => s.shared && s.canDecide)
-	);
+	const setProperty = (id: string, next: StarterPropertyValue | undefined) => {
+		const empty =
+			next === undefined || next === null || next === '' || (Array.isArray(next) && !next.length);
+		const current = { ...(pageData.properties ?? {}) };
+		if (empty) delete current[id];
+		else current[id] = next;
+		patchPageData({
+			properties: Object.keys(current).length ? current : undefined
+		});
+	};
+
+	const showProperty = (id: string, shown: boolean) => {
+		const current = { ...(pageData.shownProperties ?? {}), [id]: shown };
+		patchPageData({ shownProperties: current });
+	};
+
+	/** Move the caret to the start of the first block and focus the editing surface. */
+	const enter = () => {
+		if (!editor) return;
+		const first = editor.doc.order()[0];
+		if (first) editor.setSelection(caret(first, 0));
+		root?.querySelector<HTMLElement>('[data-edytor]')?.focus();
+	};
+
+	// ── Optional suggestions controller (review bar) ───────────────────────
+	let suggestionsCtrl = $state.raw<SuggestionsController | null>(null);
+	let suggestionsState = $state<SuggestionsState>({ suggesting: false, items: [] });
+
+	$effect(() => {
+		const ed = editor;
+		if (!ed || !review || plugins?.suggestions === false) {
+			suggestionsCtrl = null;
+			suggestionsState = { suggesting: false, items: [] };
+			return;
+		}
+		const ctrl = createSuggestionsController(ed, {
+			author: untrack(() => resolvedUser)
+		});
+		suggestionsCtrl = ctrl;
+		suggestionsState = ctrl.state;
+		const off = ctrl.subscribe((next) => {
+			suggestionsState = next;
+		});
+		return () => {
+			off();
+			ctrl.destroy();
+			suggestionsCtrl = null;
+		};
+	});
+
+	// ── Optional comments controller ───────────────────────────────────────
+	let commentsCtrl = $state.raw<CommentsController | null>(null);
+
+	$effect(() => {
+		const ed = editor;
+		if (!ed || !comments) {
+			commentsCtrl = null;
+			return;
+		}
+		const opts = typeof comments === 'object' ? comments : {};
+		const ctrl = createCommentsController(ed, {
+			user: untrack(() => resolvedUser),
+			...opts
+		});
+		commentsCtrl = ctrl;
+		return () => {
+			ctrl.destroy();
+			commentsCtrl = null;
+		};
+	});
 
 	const coverPayload: StarterCoverPayload = $derived({
-		cover: data.cover,
+		cover: pageData.cover,
 		set: setCover,
 		readonly: !editable,
 		upload
 	});
 	const iconPayload: StarterIconPayload = $derived({
-		icon: data.icon,
+		icon: pageData.icon,
 		set: setIcon,
 		readonly: !editable,
 		upload
 	});
 	const titlePayload: StarterTitlePayload = $derived({
-		title: data.title ?? '',
+		title: pageData.title ?? '',
 		set: setTitle,
 		enter,
 		readonly: !editable
 	});
+
 	const schema = $derived(properties ?? []);
 	const shownProperties = $derived(
-		schema.filter((property) => data.shownProperties?.[property.id] ?? !property.hidden)
+		schema.filter((property) => pageData.shownProperties?.[property.id] ?? !property.hidden)
 	);
 	const uid = $props.id();
 	const labelId = (id: string) => `${uid}-property-${id}`;
@@ -186,7 +281,7 @@
 		shown: shownProperties,
 		hidden: hiddenProperties,
 		addable: editable && editableProperties ? hiddenProperties : [],
-		values: data.properties ?? {},
+		values: pageData.properties ?? {},
 		set: setProperty,
 		show: (id: string) => showProperty(id, true),
 		hide: (id: string) => showProperty(id, false),
@@ -194,24 +289,29 @@
 		editable: editable && editableProperties,
 		people
 	});
+
+	const effectiveAriaLabel = $derived(ariaLabel ?? (pageData.title || words.starter.content));
+	const marqueeOption = $derived(
+		marquee ? ({ container: '[data-edytor-starter]' } as const) : false
+	);
 </script>
 
 <div class={['edytor-notion', 'edytor-starter', rootClass]} data-edytor-starter bind:this={root}>
 	{#if typeof cover === 'function'}
 		{@render cover(coverPayload)}
-	{:else if cover && data.cover?.url}
+	{:else if cover && pageData.cover?.url}
 		<Cover {...coverPayload} />
 	{/if}
-	<div class="starter-page" data-has-cover={cover && data.cover?.url ? '' : undefined}>
+	<div class="starter-page" data-has-cover={cover && pageData.cover?.url ? '' : undefined}>
 		<div class="starter-header" role="group" aria-label={words.starter.page}>
 			{#if typeof icon === 'function'}
 				{@render icon(iconPayload)}
-			{:else if icon && data.icon}
+			{:else if icon && pageData.icon}
 				<PageIcon {...iconPayload} />
 			{/if}
-			{#if editable && ((icon === true && !data.icon) || (cover === true && !data.cover?.url))}
+			{#if editable && ((icon === true && !pageData.icon) || (cover === true && !pageData.cover?.url))}
 				<div class="starter-controls" data-edytor-starter-controls>
-					{#if icon === true && !data.icon}
+					{#if icon === true && !pageData.icon}
 						<IconPicker {upload} current={undefined} onpick={setIcon}>
 							{#snippet trigger(props)}
 								<Button
@@ -227,7 +327,7 @@
 							{/snippet}
 						</IconPicker>
 					{/if}
-					{#if cover === true && !data.cover?.url}
+					{#if cover === true && !pageData.cover?.url}
 						<Button
 							variant="ghost"
 							size="sm"
@@ -244,11 +344,7 @@
 			{#if typeof title === 'function'}
 				{@render title(titlePayload)}
 			{:else if title}
-				<Title
-					{...titlePayload}
-					undo={() => edytor?.historyUndo()}
-					redo={() => edytor?.historyRedo()}
-				/>
+				<Title {...titlePayload} undo={() => editor?.undo()} redo={() => editor?.redo()} />
 			{/if}
 			{#if properties}
 				{#snippet cell(property: (typeof schema)[number])}
@@ -270,48 +366,109 @@
 				{/if}
 			{/if}
 		</div>
-		{#if review && editable && shared}
+
+		{#if review && editable && suggestionsCtrl}
 			<div class="starter-review" role="toolbar" aria-label={words.suggestions.suggestion}>
 				<Button
-					variant={suggesting ? 'secondary' : 'ghost'}
+					variant={suggestionsState.suggesting ? 'secondary' : 'ghost'}
 					size="sm"
-					aria-pressed={suggesting}
-					disabled={suggestOnly}
+					aria-pressed={suggestionsState.suggesting}
 					data-edytor-starter-suggesting
 					onmousedown={(event) => event.preventDefault()}
-					onclick={() => (shared.suggesting = !suggesting)}
+					onclick={() => {
+						if (suggestionsCtrl) suggestionsCtrl.suggesting = !suggestionsState.suggesting;
+					}}
 				>
 					<PencilIcon />
-					{suggesting ? words.suggestions.suggesting : words.suggestions.editing}
+					{suggestionsState.suggesting ? words.suggestions.suggesting : words.suggestions.editing}
 				</Button>
-				{#if pending}
+				{#if suggestionsState.items.length > 0}
 					<Button
 						variant="ghost"
 						size="sm"
 						data-edytor-starter-accept-all
 						onmousedown={(event) => event.preventDefault()}
-						onclick={() => shared.acceptAll()}>{words.suggestions.acceptAll}</Button
+						onclick={() => suggestionsCtrl?.acceptAll()}>{words.suggestions.acceptAll}</Button
 					>
 					<Button
 						variant="ghost"
 						size="sm"
 						data-edytor-starter-reject-all
 						onmousedown={(event) => event.preventDefault()}
-						onclick={() => shared.rejectAll()}>{words.suggestions.rejectAll}</Button
+						onclick={() => suggestionsCtrl?.rejectAll()}>{words.suggestions.rejectAll}</Button
 					>
 				{/if}
 			</div>
 		{/if}
-		<Edytor
-			{...rest}
-			{value}
-			{snapshot}
-			{readonly}
-			{allowNesting}
-			plugins={list}
-			aria-label={ariaLabel ?? (data.title || words.starter.content)}
-			bind:edytor
-		/>
+
+		{#if room}
+			<CollaborativeEdytor
+				{room}
+				{url}
+				{offline}
+				{token}
+				user={presenceUser}
+				{initial}
+				plugins={list}
+				{blocks}
+				{marks}
+				{keymap}
+				{defaultBlockType}
+				{placeholder}
+				{readonly}
+				aria-label={effectiveAriaLabel}
+				class={className}
+				bind:editor
+				bind:presence
+			>
+				{#snippet children({ editor: ed })}
+					<EdytorChrome
+						editor={ed}
+						{toolbar}
+						{slashMenu}
+						{blockHandles}
+						{blockMenu}
+						{find}
+						{dnd}
+						marquee={marqueeOption}
+						comments={commentsCtrl}
+						suggestions={suggestionsCtrl}
+						{readonly}
+					/>
+				{/snippet}
+			</CollaborativeEdytor>
+		{:else}
+			<Edytor
+				{backend}
+				{initial}
+				plugins={list}
+				{blocks}
+				{marks}
+				{keymap}
+				{defaultBlockType}
+				{placeholder}
+				{readonly}
+				aria-label={effectiveAriaLabel}
+				class={className}
+				bind:editor
+			>
+				{#snippet children({ editor: ed })}
+					<EdytorChrome
+						editor={ed}
+						{toolbar}
+						{slashMenu}
+						{blockHandles}
+						{blockMenu}
+						{find}
+						{dnd}
+						marquee={marqueeOption}
+						comments={commentsCtrl}
+						suggestions={suggestionsCtrl}
+						{readonly}
+					/>
+				{/snippet}
+			</Edytor>
+		{/if}
 	</div>
 </div>
 
@@ -354,7 +511,6 @@
 		gap: 2px;
 		margin: 0 0 4px -6px;
 	}
-	/* Like Notion, the controls show while the page header is hovered or focused. */
 	@media (hover: hover) {
 		.starter-controls {
 			opacity: 0;

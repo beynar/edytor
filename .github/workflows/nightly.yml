@@ -70,7 +70,7 @@ jobs:
           retention-days: 14
 
   dst:
-    name: DST (solo in three engines, collab in Chromium)
+    name: v9 DST (oracles + solo & collab in three engines)
     runs-on: macos-latest
     timeout-minutes: 120
     steps:
@@ -84,6 +84,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-all
       - run: pnpm exec playwright install --with-deps chromium firefox webkit
+      - run: pnpm test:oracles
       - run: pnpm test:dst
       - uses: actions/upload-artifact@v4
         if: failure()

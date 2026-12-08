@@ -13,9 +13,9 @@ const open = (page: Page) =>
 
 /** Press the first block's grip and drag to `(x, y)`, holding there for `ms`. */
 const dragFirstTo = async (page: Page, x: number, y: number, ms: number) => {
-	const first = page.locator('[data-edytor] > [data-edytor-block="true"]').first();
+	const first = page.locator('[data-edytor] > [data-edytor-block]').first();
 	await first.hover();
-	const id = await first.getAttribute('data-edytor-id');
+	const id = await first.getAttribute('data-edytor-block');
 	const grip = page.locator(`[data-testid="block-handle"][data-block-id="${id}"]`);
 	await expect(grip).toBeVisible();
 	const box = (await grip.boundingBox())!;

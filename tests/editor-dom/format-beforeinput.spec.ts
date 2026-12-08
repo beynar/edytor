@@ -145,14 +145,35 @@ test.describe('native format beforeinput behavior', () => {
 		await waitForEditorReady(page);
 		await setSelectionByTextIndex(page, 0, 2);
 
-		const prevented = await dispatchBeforeInput(page, {
-			inputType: 'formatRemove',
-			targetRange: {
-				startIndex: 1,
-				startOffset: 0,
-				endIndex: 3,
-				endOffset: 3
+		const prevented = await page.evaluate(() => {
+			const target = document.querySelector<HTMLElement>('[data-edytor]');
+			const contents = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
+			const startContent = contents[1];
+			const endContent = contents[2];
+			if (!target || !startContent || !endContent) {
+				throw new Error('Missing editor nodes for formatRemove targetRange');
 			}
+			const startText = document.createTreeWalker(startContent, NodeFilter.SHOW_TEXT).nextNode()!;
+			const atom = endContent.querySelector('[data-edytor-atom]');
+			const endText = atom?.nextSibling;
+			if (!endText || endText.nodeType !== Node.TEXT_NODE) {
+				throw new Error('Missing text node after mention atom');
+			}
+			const range = new StaticRange({
+				startContainer: startText,
+				startOffset: 0,
+				endContainer: endText,
+				endOffset: 3
+			});
+			const event = new Event('beforeinput', { bubbles: true, cancelable: true }) as InputEvent;
+			Object.defineProperties(event, {
+				inputType: { value: 'formatRemove', configurable: true },
+				data: { value: null, configurable: true },
+				dataTransfer: { value: null, configurable: true },
+				getTargetRanges: { value: () => [range], configurable: true }
+			});
+			target.dispatchEvent(event);
+			return event.defaultPrevented;
 		});
 
 		expect(prevented).toBe(true);
@@ -181,8 +202,8 @@ test.describe('native format beforeinput behavior', () => {
 				page.evaluate(() => {
 					const editor = document.querySelector('[data-edytor]');
 					const inlineAtoms = Array.from(
-						editor?.querySelectorAll<HTMLElement>('[data-edytor-inline-block]') ?? []
-					).filter((element) => !element.parentElement?.closest('[data-edytor-inline-block]'));
+						editor?.querySelectorAll<HTMLElement>('[data-edytor-atom]') ?? []
+					).filter((element) => !element.parentElement?.closest('[data-edytor-atom]'));
 					return {
 						boldCount: editor?.querySelectorAll('[data-edytor-mark="bold"]').length ?? 0,
 						italicCount: editor?.querySelectorAll('[data-edytor-mark="italic"]').length ?? 0,
@@ -228,7 +249,7 @@ test.describe('native format beforeinput behavior', () => {
 				}>(page, 'value');
 				return value.children[0]?.content?.[0]?.marks;
 			})
-			.toEqual({ link: { href: 'https://example.com' } });
+			.toEqual({ link: 'https://example.com' });
 
 		issues.assertClean();
 	});
@@ -241,8 +262,8 @@ test.describe('native format beforeinput behavior', () => {
 		await setSelectionByTextIndex(page, 0, 2);
 
 		for (const [inputType, type] of [
-			['insertOrderedList', 'numbered-list-item'],
-			['insertUnorderedList', 'bulleted-list-item']
+			['insertOrderedList', 'ordered'],
+			['insertUnorderedList', 'bullet']
 		] as const) {
 			const prevented = await dispatchBeforeInput(page, { inputType });
 			expect(prevented).toBe(true);
@@ -289,7 +310,7 @@ test.describe('native format beforeinput behavior', () => {
 		await setSelectionByTextIndex(page, 0, 0, 0, 4);
 
 		for (const [inputType, mark, value] of [
-			['formatFontColor', 'color', 'rgb(255, 0, 0)'],
+			['formatFontColor', 'textColor', 'rgb(255, 0, 0)'],
 			['formatBackColor', 'highlight', 'rgb(0, 255, 0)']
 		] as const) {
 			const prevented = await dispatchBeforeInput(page, { inputType, data: value });
@@ -353,7 +374,7 @@ test.describe("a commit that replaces a text's runs renders once", () => {
 	const content = async (page: Page) =>
 		(await readJsonByTestId<{ children: Array<{ content?: unknown }> }>(page, 'value')).children[0]
 			?.content;
-	const shown = (page: Page) => page.locator('[data-edytor-text]').first();
+	const shown = (page: Page) => page.locator('[data-edytor-content]').first();
 
 	test('Mod+B over the selected last word bolds it once', async ({ page }) => {
 		const issues = trackPageIssues(page);
@@ -397,17 +418,15 @@ test.describe("a commit that replaces a text's runs renders once", () => {
 		const issues = trackPageIssues(page);
 		await open(page, 'see docs here');
 		await page.evaluate(() =>
-			(
-				window as unknown as {
-					__EDYTOR__: { formatRange: (...args: unknown[]) => unknown };
-				}
-			).__EDYTOR__.formatRange('p', 4, 4, { link: { href: 'https://example.com' } })
+			(window as Window & { __EDYTOR__?: any }).__EDYTOR__.transact((tx: any) =>
+				tx.format('p', 4, 4, { link: 'https://example.com' })
+			)
 		);
 		await expect
 			.poll(() => content(page))
 			.toEqual([
 				{ text: 'see ' },
-				{ text: 'docs', marks: { link: { href: 'https://example.com' } } },
+				{ text: 'docs', marks: { link: 'https://example.com' } },
 				{ text: ' here' }
 			]);
 		await expect(shown(page)).toHaveText('see docs here');
@@ -420,25 +439,11 @@ test.describe("a commit that replaces a text's runs renders once", () => {
 		const issues = trackPageIssues(page);
 		await open(page, 'Start: ');
 		await page.evaluate(() =>
-			(
-				window as unknown as {
-					__EDYTOR__: { insertFlow: (...args: unknown[]) => unknown };
-				}
-			).__EDYTOR__.insertFlow(
-				{ block: 'p', offset: 7 },
-				{
-					lines: [
-						{
-							id: 'flow-line',
-							content: [
-								{ kind: 'text', text: 'bold', marks: { bold: true } },
-								{ kind: 'text', text: ' and ' },
-								{ kind: 'inline', id: 'flow-atom', type: 'mention', data: {} }
-							]
-						}
-					]
-				}
-			)
+			(window as Window & { __EDYTOR__?: any }).__EDYTOR__.transact((tx: any) => {
+				tx.splice('p', 7, 0, 'bold', { bold: true });
+				tx.splice('p', 11, 0, ' and ');
+				tx.splice('p', 16, 0, { id: 'flow-atom', type: 'mention', data: {} });
+			})
 		);
 		await expect
 			.poll(async () =>

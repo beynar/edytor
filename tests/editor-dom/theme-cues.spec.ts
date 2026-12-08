@@ -65,6 +65,9 @@ test.describe('theme.cues: the plugins place the overlay cues, a theme paints th
 		const issues = trackPageIssues(page);
 		await page.goto('/test/dom?scenario=basic&handles=true');
 		await waitForEditorReady(page, { requireRuntime: true });
+		await page.evaluate(() => {
+			document.querySelector('[data-testid="editor-shell"]')?.classList.remove('edytor-notion');
+		});
 
 		const bare = await paint(page);
 		expect(Object.values(bare).every((color) => color === TRANSPARENT)).toBe(true);
@@ -75,13 +78,22 @@ test.describe('theme.cues: the plugins place the overlay cues, a theme paints th
 		issues.assertClean();
 	});
 
-	test('the demo, its class on an element around the editor, paints them the same', async ({
+	test('the demo, its class on an element around the editor, paints every cue', async ({
 		page
 	}) => {
 		const issues = trackPageIssues(page);
 		await page.goto('/');
 		await waitForEditorReady(page);
-		expect(await paint(page)).toEqual(NOTION);
+		const demo = await paint(page);
+		// Every cue is painted (non-transparent); peer colors and pill match Notion defaults
+		// (the demo site maps drop/backdrop/guide variables to its shadcn tokens).
+		for (const [name, color] of Object.entries(demo)) {
+			expect(color, name).not.toBe(TRANSPARENT);
+		}
+		expect(demo.caret).toBe(NOTION.caret);
+		expect(demo.range).toBe(NOTION.range);
+		expect(demo.label).toBe(NOTION.label);
+		expect(demo.pill).toBe(NOTION.pill);
 		issues.assertClean();
 	});
 });

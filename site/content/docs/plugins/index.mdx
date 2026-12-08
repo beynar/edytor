@@ -4,148 +4,158 @@ description: What an Edytor plugin is, how to pass plugins to the editor, how pl
 icon: plug
 ---
 
-Everything the editor knows about content comes from plugins: block kinds, marks, inline atoms, key bindings, and hooks that can inspect or veto every edit. The core ships no block kinds of its own — every plugin is opt-in, so you only bundle what your editor uses.
+Everything the editor knows about content comes from plugins: block kinds, marks, inline atoms, key bindings, and transaction hooks that can inspect, rewrite, or cancel every edit. The core ships only a bare `paragraph` block — every other feature is opt-in and tree-shakeable, so you bundle only what your editor uses.
 
 ## What a plugin is
 
-A plugin is a function of the editor that returns definitions and hooks:
+A plugin is a framework-agnostic function of the `Editor` that returns definitions and hooks (or `void`):
 
 ```ts title="logger.ts" check
 import type { Plugin } from 'edytor';
 
-export const loggerPlugin: Plugin = (edytor) => ({
-	onBeforeOperation: ({ operation }) => {
-		console.log('about to run', operation);
+export const loggerPlugin: Plugin = (editor) => ({
+	onBeforeCommit: (tx) => {
+		console.log('committing', tx.ops.length, 'ops');
 	},
-	onChange: (value) => {
-		console.log('document now has', value.children?.length, 'top-level blocks');
+	onChange: (change) => {
+		console.log('document now has', editor.doc.children(null).length, 'top-level blocks', change.version);
 	}
 });
 ```
 
-The function runs once, when the editor is created. It receives the `Edytor` instance, so it can keep state in its closure and call editor methods from its hooks. Everything it returns is optional:
+The function runs once when the editor is created. It receives the `Editor` instance, so it can keep state in its closure, subscribe to selection changes, and call commands from its hooks. Every field it returns is optional:
 
-| Field                        | What it contributes                                                         |
-| ---------------------------- | --------------------------------------------------------------------------- |
-| `blocks`                     | Block kinds, see [Blocks](/docs/customization/blocks)                       |
-| `marks`                      | Text marks, see [Marks](/docs/customization/marks)                          |
-| `inlineBlocks`               | Inline atoms, see [Inline blocks](/docs/customization/inline-blocks)        |
-| `hotkeys`                    | Key bindings, see [Hotkeys](/docs/customization/hotkeys)                    |
-| `commands`                   | Named commands for menus such as the slash menu                             |
-| `placeholder`                | Text for empty blocks, see [Placeholder](/docs/customization/placeholder)   |
-| `onBeforeOperation` and more | Hooks into every edit, the DOM and the clipboard                            |
+| Field            | What it contributes                                                           |
+| ---------------- | ----------------------------------------------------------------------------- |
+| `blocks`         | Block definitions (`BlockDef`), see [Blocks](/docs/customization/blocks)      |
+| `marks`          | Text mark definitions (`MarkDef`), see [Marks](/docs/customization/marks)     |
+| `atoms`          | Inline atom definitions (`AtomDef`), see [Inline blocks](/docs/customization/inline-blocks) |
+| `keymap`         | Key bindings (`Record<string, KeyHandler>`), see [Hotkeys](/docs/customization/hotkeys) |
+| `onBeforeCommit` | Inspect, rewrite, or veto (`return false`) any transaction before it commits  |
+| `onChange`       | React to committed `ChangeReport`s (local, remote, undo/redo)                 |
+| `onDestroy`      | Cleanup hook called when `editor.destroy()` runs                              |
 
 [Writing plugins](/docs/plugins/writing-plugins) documents every field and hook.
 
 ## Passing plugins to the editor
 
-Pass an array to the `plugins` prop of `<Edytor>`:
+Pass an array to the `plugins` prop of `<Edytor>` (or `createEditor({ plugins })` without Svelte):
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
 	import {
 		Edytor,
-		createRichTextPlugin,
-		createCodePlugin,
-		createSlashMenuPlugin,
-		createMarkdownShortcutsPlugin,
-		type SlashMenuController
+		richTextPlugin,
+		codePlugin,
+		markdownShortcutsPlugin,
+		createSlashMenuController,
+		type Editor,
+		type SlashItem,
+		type SlashMenuState
 	} from 'edytor';
+	import { setBlockType, setHeadingLevel } from 'edytor';
 
-	const plugins = [
-		createRichTextPlugin(),
-		createCodePlugin(),
-		createMarkdownShortcutsPlugin(),
-		createSlashMenuPlugin({ menu })
+	const plugins = [richTextPlugin(), codePlugin(), markdownShortcutsPlugin()];
+
+	const items: SlashItem[] = [
+		{ id: 'h1', label: 'Heading 1', keywords: ['h1'], run: (ed, id) => void setHeadingLevel(ed, id, 1) },
+		{ id: 'quote', label: 'Quote', keywords: ['blockquote'], run: (ed, id) => void setBlockType(ed, id, 'quote') }
 	];
+
+	let editor = $state.raw<Editor | undefined>();
+	let slashState = $state<SlashMenuState>({ open: false, query: '', items: [], selectedIndex: 0 });
+	let slash = $state.raw<ReturnType<typeof createSlashMenuController> | undefined>();
+
+	$effect(() => {
+		if (!editor) return;
+		const ctrl = createSlashMenuController(editor, items);
+		slash = ctrl;
+		slashState = ctrl.state;
+		const off = ctrl.subscribe((s) => (slashState = s));
+		return () => {
+			off();
+			ctrl.destroy();
+			slash = undefined;
+		};
+	});
 </script>
 
-{#snippet menu(slash: SlashMenuController)}
-	<ul {@attach slash.popup}>
-		{#each slash.commands as command, index (command.id)}
-			<li {@attach slash.option(index)} onclick={() => void slash.run(command)}>{command.label}</li>
+<Edytor {plugins} bind:editor />
+
+{#if slashState.open && slash}
+	<ul role="listbox" aria-label="Insert block">
+		{#each slashState.items as item, index (item.id)}
+			<li role="option" aria-selected={index === slashState.selectedIndex}>
+				<button type="button" onmousedown={(e) => e.preventDefault()} onclick={() => slash?.choose()}>
+					{item.label}
+				</button>
+			</li>
 		{/each}
 	</ul>
-{/snippet}
-
-<Edytor {plugins} />
+{/if}
 ```
 
-A plugin with chrome (a menu, a toolbar, the block handles, a panel) ships its behavior and none of its markup: its factory takes the snippets that draw it, and without them it draws nothing ([Menus and handles](/docs/customization/menus)).
+Chrome (menus, toolbars, block handles, find bars, comment sidebars) is headless: `edytor` ships framework-agnostic controllers (`createToolbarController`, `createSlashMenuController`, `createBlockHandlesController`, `createBlockMenuController`, `createFindController`, `createCommentsController`, `createTocController`, `createTriggerController`, `createSuggestionsController`), and the `edytor-chrome` shadcn-svelte registry item ships `<EdytorChrome />` and ready-made Svelte components built on top of them ([Menus and handles](/docs/customization/menus)).
 
-Plugins are read once, when the component mounts. Changing the array afterwards has no effect.
+Plugins are read once when the editor is created. Changing the array afterwards has no effect.
 
 ### Default plugins
 
-`<Edytor>` installs **no** plugins by default, keeping the bare bundle small (~205 KB min) and tree-shakeable. List the plugins your editor needs in `plugins`:
-
-- [`createRichTextPlugin()`](/docs/plugins/rich-text) — paragraphs, headings, lists, to-dos, toggles, callouts, quotes, dividers, and ten marks.
-- [`createSuggestionsPlugin()`](/docs/editor/suggestions#the-default-ui) — keyboard shortcuts (<kbd>Mod</kbd>+<kbd>Enter</kbd>, <kbd>Escape</kbd>, <kbd>Tab</kbd>) for view-local suggestions.
-- [`createArrowMovePlugin()`](/docs/plugins/arrow-move) — move blocks up/down from the keyboard.
-- [`createPresencePlugin()`](/docs/collaboration/presence) — remote carets and selections (`<CollaborativeEdytor>` adds this automatically unless you list your own).
-- Any optional block, media, or chrome plugin: [`createImagePlugin({ upload })`](/docs/plugins/image), [`createColumnsPlugin()`](/docs/plugins/columns), [`createCodePlugin()`](/docs/plugins/code), [`createTablePlugin()`](/docs/plugins/table), [find](/docs/plugins/find), [`createMarqueePlugin()`](/docs/plugins/marquee), [comments](/docs/plugins/comments), [shared suggestions](/docs/editor/suggestions#shared-suggestions), media plugins ([embed](/docs/plugins/embed), [bookmark](/docs/plugins/bookmark), [file](/docs/plugins/file), [video](/docs/plugins/video), [audio](/docs/plugins/audio)), [page](/docs/plugins/page), [table of contents](/docs/plugins/table-of-contents), [equation](/docs/plugins/equation), block handles, block menu, slash menu, toolbar, and markdown shortcuts.
-
-If you want every bundled plugin pre-wired with Notion-style chrome, use [`<StarterEditor />`](/docs/starter).
+`<Edytor>` installs **no** plugins by default — only a bare `paragraph` block — keeping the core small and tree-shakeable. List the plugins your editor needs in `plugins`, or use `edytorPlugins()` from the `edytor-chrome` registry item for the full Notion-style set. If you want a complete page with cover, icon, title, properties, and chrome pre-wired, use [`<StarterEditor />`](/docs/starter).
 
 ## Plugin order
 
 The array order is the precedence order. Two rules follow from it:
 
-- **Definitions: first wins.** When two plugins define the same block kind, mark or inline atom, the fields of the one listed first are used, and a field it leaves out is the later one's: a plugin naming only a kind's `snippet`, listed first, restyles a bundled kind and keeps the rest of its definition ([Restyling a kind](/docs/editor/edytor-component#restyling-a-kind)). A command id is the first plugin's whole.
-- **Prevention: first wins.** Hooks and key bindings run in list order. The first plugin that calls `prevent()` stops the operation or claims the key, and the plugins after it are not asked.
+- **Definitions: first wins.** Explicit `blocks`, `marks`, and `atoms` passed directly to `<Edytor>` / `createEditor` take highest precedence. Among plugins, when two plugins define the same block kind, mark, or inline atom, the one listed first wins (with one convenience exception: `richTextPlugin()` and `codePlugin()` upgrade the core's bare built-in `paragraph` / `code` stub when no custom definition was registered).
+- **Keymap and commits: first wins.** `keymap` handlers run in registration order — the first handler returning `true` claims the key and stops later handlers. `onBeforeCommit` hooks run in registration order — returning `false` cancels the transaction before commit.
 
-Order therefore matters whenever two plugins touch the same thing: the same kind name, the same chord, or the same operation. Put a plugin that overrides or refuses something a bundled plugin does **before** that bundled plugin in the array.
+Put a plugin that overrides a bundled kind, key binding, or transaction behavior **before** that bundled plugin in `plugins`.
 
-One exception: two plugins that declare different `defaultChild` values for the same block kind are an error, whatever their order. The editor throws when it is created.
+## Framework-agnostic plugins vs Svelte snippets
 
-## Why plugins are Svelte files
+Because v9 plugins live in plain TypeScript (`BlockDef`, `MarkDef`, `AtomDef`), they work with zero Svelte overhead in `edytor/core`, Node, or any UI framework:
 
-Block, mark and inline atom definitions render through Svelte snippets. A snippet can only be declared in a `.svelte` file, and a component's `<script module>` block can reference the snippets declared in its markup. So a plugin that renders anything is usually a `.svelte` file that exports the plugin from `<script module>`:
+```ts title="highlightPlugin.ts" check
+import type { Plugin } from 'edytor';
 
-```svelte title="HighlightPlugin.svelte" check
-<script module lang="ts">
-	import type { Snippet } from 'svelte';
-	import type { Plugin } from 'edytor';
-
-	export const highlightPlugin: Plugin = () => ({
-		marks: { marker: { snippet: marker } }
-	});
-</script>
-
-{#snippet marker({ content }: { content: Snippet })}
-	<mark class="marker">{@render content()}</mark>
-{/snippet}
+export const highlightPlugin: Plugin = () => ({
+	marks: {
+		marker: { tag: 'mark', class: 'edytor-marker' }
+	}
+});
 ```
 
-Import it like any other module: `import { highlightPlugin } from './HighlightPlugin.svelte'`. A plugin that only adds hooks or key bindings can be a plain `.ts` file.
+When you want reactive Svelte markup for a custom block or mark, pass a Svelte snippet directly to `<Edytor blocks={{ ... }} marks={{ ... }} />` using `SvelteBlockDef` or `SvelteMarkDef` ([Blocks](/docs/customization/blocks), [Marks](/docs/customization/marks)).
 
-## Bundled plugins
+## Bundled plugins and controllers
 
-| Plugin                                                 | Export                    | What it adds                                                                               |
-| ------------------------------------------------------ | ------------------------- | ------------------------------------------------------------------------------------------ |
-| [Rich text](/docs/plugins/rich-text)                   | `createRichTextPlugin()`          | Paragraphs, headings, lists, to-dos, toggles, toggle headings, callouts, quotes, dividers, ten marks, and Notion's shortcuts. On by default |
-| [Code](/docs/plugins/code)                             | `createCodePlugin()`              | Code blocks with syntax highlighting and a Copy button                                     |
-| [Image](/docs/plugins/image)                           | `createImagePlugin` | Notion's image block: embed from a link or your upload, with an editable caption |
-| [Embed](/docs/plugins/embed)                           | `createEmbedPlugin` | Notion's embed block: a YouTube, Vimeo, Loom, Figma, CodePen or Spotify player in a sandboxed frame, from an allowlist you can extend. Opt-in |
-| [Bookmark](/docs/plugins/bookmark)                     | `createBookmarkPlugin` | Notion's web bookmark: a card with the page's title, description and images from your `unfurl`. Opt-in |
-| [File](/docs/plugins/file)                             | `createFilePlugin` | Notion's file block: an attachment uploaded or linked. Opt-in |
-| [Video](/docs/plugins/video) and [Audio](/docs/plugins/audio) | `createVideoPlugin`, `createAudioPlugin` | Video and audio files in the browser's players, linked or uploaded. Opt-in |
-| [Columns](/docs/plugins/columns)                       | `createColumnsPlugin` | Notion's multi-column layouts: drag a block beside another, "2 columns" to "5 columns", resize by dragging the gap. Opt-in: list it in `plugins` |
-| [Table](/docs/plugins/table)                           | `createTablePlugin` | Notion's simple table: cells of text in rows and columns, Tab between cells, rows and columns added, moved and deleted from the table's edges and grips, header row and column. Opt-in |
-| [Block handles](/docs/plugins/block-handles)           | `createBlockHandlesPlugin` | A `+` and a drag grip (your `handle`) beside each block, drag and drop, keyboard moves. Opt-in |
-| [Block menu](/docs/plugins/block-menu)                 | `createBlockMenuPlugin` | Notion's block menu (your `menu`) on a grip click: search, Turn into, Color, Duplicate, Move, Delete |
-| [Slash menu](/docs/plugins/slash-menu)                 | `createSlashMenuPlugin` | A command menu (your `menu`) opened by typing `/`                             |
-| [Toolbar](/docs/plugins/toolbar)                       | `createToolbarPlugin` | A floating toolbar (your `toolbar`) over text selections: Turn into, link, marks and colors    |
-| [Markdown shortcuts](/docs/plugins/markdown-shortcuts) | `createMarkdownShortcutsPlugin()` | Block prefixes such as `# ` or `- `, and inline `**bold**`, `*italic*`, `` `code` ``, `~strike~` |
-| [Arrow move](/docs/plugins/arrow-move)                 | `createArrowMovePlugin()`         | <kbd>Mod</kbd> + <kbd>Shift</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd> moves the caret's block; <kbd>Mod</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd> moves selected blocks |
-| [Find and replace](/docs/plugins/find)                 | `createFindPlugin` | <kbd>Mod</kbd> + <kbd>F</kbd> opens a find and replace bar: matches highlighted, closed toggles opened, Replace all in one undo step. Opt-in: list it in `plugins` |
-| [Marquee selection](/docs/plugins/marquee)             | `createMarqueePlugin` | Notion's rubber band: drag from the margins or below the last block to select blocks with a rectangle, live. Opt-in |
-| [Page](/docs/plugins/page)                             | `createPagePlugin` | Notion's subpage block: a link to another document with its title, opened, named and created by your functions. Opt-in |
-| [Table of contents](/docs/plugins/table-of-contents)   | `createTocPlugin` | Notion's table of contents: the document's headings, live, each scrolling to its heading. Opt-in |
-| [Comments](/docs/plugins/comments)                     | `createCommentsPlugin`    | Notion's comment threads on text: a sidebar beside it, replies, Resolve and Re-open, kept by the room. Opt-in |
-| [Mention](/docs/plugins/mention)                       | `createMentionPlugin`     | Notion's `@` mentions: a menu of your app's people, picked into an inline mention. Opt-in |
-| [Page link](/docs/plugins/page-link)                   | `createPageLinkPlugin`    | Notion's `[[` page links: a search of your app's pages, picked into an inline link. Opt-in |
-| [Equation](/docs/plugins/equation)                     | `createEquationPlugin`    | Notion's block and inline equations: TeX drawn by KaTeX, loaded from a CDN on demand, edited with a live preview. Opt-in |
-| [Shared suggestions](/docs/editor/suggestions#shared-suggestions) | `createSharedSuggestionsPlugin` | Google Docs' suggesting mode: suggestions in the document, reviewed by every collaborator, accepted or rejected by a writer; AI answers streamed into the document live. Opt-in |
+| Feature                                                | Export                                                                 | What it adds                                                                                         |
+| ------------------------------------------------------ | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| [Rich text](/docs/plugins/rich-text)                   | `richTextPlugin()`                                                     | Paragraphs, headings, lists, to-dos, toggles, callouts, quotes, dividers, 11 marks, Notion shortcuts |
+| [Code](/docs/plugins/code)                             | `codePlugin()`                                                         | Code island blocks with `@tanstack/highlight` syntax highlighting, language picker, and Copy button  |
+| [Media bundle](/docs/plugins/image)                    | `mediaPlugin(opts)`                                                    | Convenience bundle for image, video, audio, file, embed, bookmark, and page blocks                   |
+| [Image](/docs/plugins/image)                           | `imagePlugin(opts)`                                                    | Void image block with editable caption, drag resize handles, URL validation, and file upload         |
+| [Embed](/docs/plugins/embed)                           | `embedPlugin(opts)`                                                    | Sandboxed YouTube, Vimeo, Loom, Figma, CodePen, and Spotify embeds from an extensible allowlist      |
+| [Bookmark](/docs/plugins/bookmark)                     | `bookmarkPlugin()`                                                     | Web bookmark void block (`url`, `title`, `description`)                                              |
+| [File](/docs/plugins/file)                             | `filePlugin(opts)`                                                     | File attachment void block with upload support                                                       |
+| [Video](/docs/plugins/video) & [Audio](/docs/plugins/audio) | `videoPlugin(opts)`, `audioPlugin(opts)`                          | Native `<video>` and `<audio>` void blocks with upload and caption support                           |
+| [Columns](/docs/plugins/columns)                       | `columnsPlugin()`                                                      | Multi-column layouts with proportional resize handles, responsive stacking, and auto-normalization   |
+| [Table](/docs/plugins/table)                           | `tablePlugin()`                                                        | Simple tables with `Tab`/`Shift+Tab`/Arrow navigation, column resizing, and block menu actions       |
+| [Drag and drop](/docs/plugins/block-handles)           | `dndPlugin()`, `attachBlockDnd`, `createBlockHandlesController`        | Block drag-and-drop (before/after/inside/beside into columns) and headless hover/action controller   |
+| [Block menu](/docs/plugins/block-menu)                 | `createBlockMenuController`                                            | W3C APG headless block menu with Turn into, Color, Duplicate, Move, Delete, and per-block actions    |
+| [Slash menu](/docs/plugins/slash-menu)                 | `createSlashMenuController`                                            | Headless `/` command menu controller (plus `defaultSlashItems` in `edytor-chrome`)                   |
+| [Toolbar](/docs/plugins/toolbar)                       | `createToolbarController`                                              | Headless floating selection toolbar controller with mark state, RTL navigation, and anchor rects     |
+| [Markdown shortcuts](/docs/plugins/markdown-shortcuts) | `markdownShortcutsPlugin()`                                            | Block prefixes (`# `, `- `, `[] `, `` ``` ``, `---`), inline marks, `$$tex$$`, and URL autolinking   |
+| [Arrow move](/docs/plugins/arrow-move)                 | Built into `richTextPlugin()`                                          | <kbd>Mod</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> moves blocks up/down                       |
+| [Find and replace](/docs/plugins/find)                 | `findPlugin()`, `createFindController`                                 | <kbd>Mod</kbd>+<kbd>F</kbd> search, regex/word/case options, overlay highlights, Replace & Replace all |
+| [Marquee selection](/docs/plugins/marquee)             | `attachMarquee`                                                        | Rubber-band multi-block drag selection from margins with auto-scroll                                 |
+| [Page](/docs/plugins/page)                             | `pagePlugin(opts)`                                                     | Sub-page void block with click & <kbd>Enter</kbd> `onOpen` callback                                  |
+| [Table of contents](/docs/plugins/table-of-contents)   | `tocPlugin()`, `createTocController`                                   | Live `toc` void block and incremental headless heading controller                                    |
+| [Comments](/docs/plugins/comments)                     | `commentsPlugin()`, `createCommentsController`                         | CRDT-safe overlapping `comment:<id>` marks and headless thread controller                            |
+| [Mention](/docs/plugins/mention)                       | `mentionPlugin(opts)`                                                  | `@` trigger controller and `mention` inline atom                                                     |
+| [Page link](/docs/plugins/page-link)                   | `pageLinkPlugin(opts)`                                                 | `[[` trigger controller and `pageLink` inline atom                                                   |
+| [Equation](/docs/plugins/equation)                     | `equationPlugin(opts)`                                                 | Block and inline TeX equations rendered via KaTeX (CDN, lazy loader, direct renderer, or source-only) |
+| [Suggestions](/docs/editor/suggestions)                | `suggestionsPlugin()`, `createSuggestionsController`                   | Local AI streaming suggestions and CRDT-tracked suggesting mode                                      |
 
-All exports come from the package root, `edytor`. The `create…` factories take options, including snippets that replace the menus' and handles' markup (see [Menus and handles](/docs/customization/menus)). For the matching document look, add the [Notion theme](/docs/customization/styling#notion-theme).
+All exports are available from `edytor` and (without Svelte) from `edytor/core`. For the matching document look, import `edytor/themes/notion.css` ([Styling](/docs/customization/styling#notion-theme)).

@@ -1,10 +1,9 @@
-import type { JSONDoc } from 'edytor';
-import { mention } from '$registry/edytor/chrome/index.js';
+import { mentionPlugin, type JsonDoc, type MentionItem } from 'edytor';
 import { basePlugins, searchBy } from '../base';
 import type { PluginDemo } from '../types';
 import MentionEditor from './MentionEditor.svelte';
 
-const PEOPLE = [
+const PEOPLE: readonly MentionItem[] = [
 	{ id: 'u1', label: 'Ada Lovelace', description: 'Engineering' },
 	{ id: 'u2', label: 'Alan Turing', description: 'Research' },
 	{ id: 'u3', label: 'Grace Hopper', description: 'Compilers' },
@@ -12,23 +11,26 @@ const PEOPLE = [
 	{ id: 'u5', label: 'Margaret Hamilton', description: 'Flight software' }
 ];
 
-const value: JSONDoc = {
+const initial: JsonDoc = {
 	children: [
 		{
 			id: 'intro',
 			type: 'paragraph',
-			content: [
+			runs: [
 				{ text: 'Thanks ' },
-				{ type: 'mention', id: 'm1', data: { id: 'u1', label: 'Ada Lovelace' } },
+				{ atom: true, type: 'mention', id: 'm1', data: { id: 'u1', label: 'Ada Lovelace' } },
 				{ text: ' for the review. Who else should look at it?' }
 			]
 		},
-		{ id: 'end', type: 'paragraph', content: [{ text: 'Ask ' }] }
+		{ id: 'end', type: 'paragraph', runs: [{ text: 'Ask ' }] }
 	]
 };
 
 export default {
-	value,
-	plugins: () => [mention({ items: searchBy(PEOPLE, (person) => person.label) }), ...basePlugins()],
+	initial,
+	plugins: () => [
+		mentionPlugin({ search: searchBy(PEOPLE, (person) => person.label) }),
+		...basePlugins()
+	],
 	custom: MentionEditor
 } satisfies PluginDemo;

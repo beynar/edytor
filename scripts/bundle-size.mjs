@@ -54,29 +54,26 @@ const APPS = {
 <Edytor />`,
 	all: `<script>
 	import {
-		Edytor, createRichTextPlugin, createBlockHandlesPlugin, createBlockMenuPlugin, createSlashMenuPlugin, createToolbarPlugin,
-		createCodePlugin, createColumnsPlugin, createTablePlugin, createMarkdownShortcutsPlugin, createFindPlugin,
-		createTocPlugin, createEquationPlugin, createMentionPlugin, createPageLinkPlugin, createMarqueePlugin,
-		createEmbedPlugin, createBookmarkPlugin, createFilePlugin, createVideoPlugin, createAudioPlugin,
-		createPagePlugin, createCommentsPlugin, createArrowMovePlugin, createCalloutIconsPlugin,
-		createMediaEmptyPlugin, createImageToolbarPlugin, createSuggestionsPlugin, createSuggestionBarPlugin,
-		createSharedSuggestionsPlugin
+		Edytor, richTextPlugin, markdownShortcutsPlugin, tablePlugin, columnsPlugin, codePlugin,
+		mediaPlugin, equationPlugin, mentionPlugin, pageLinkPlugin, findPlugin, tocPlugin,
+		dndPlugin, commentsPlugin, suggestionsPlugin,
+		createToolbarController, createSlashMenuController, createBlockMenuController, createBlockHandlesController,
+		attachMarquee, attachBlockDnd
 	} from 'edytor';
 	const upload = async () => '';
 	const plugins = [
-		createRichTextPlugin(), createBlockHandlesPlugin(), createBlockMenuPlugin(), createSlashMenuPlugin(), createToolbarPlugin(),
-		createCodePlugin(), createColumnsPlugin(), createTablePlugin(), createMarkdownShortcutsPlugin(),
-		createFindPlugin(), createTocPlugin(), createEquationPlugin(),
-		createMentionPlugin({ search: () => [] }), createPageLinkPlugin({ search: () => [] }),
-		createMarqueePlugin(), createEmbedPlugin(), createBookmarkPlugin(), createFilePlugin({ upload }),
-		createVideoPlugin({ upload }), createAudioPlugin({ upload }), createPagePlugin(), createCommentsPlugin({}),
-		createArrowMovePlugin(), createCalloutIconsPlugin(),
-		createMediaEmptyPlugin({ empty }), createImageToolbarPlugin({ toolbar: empty }),
-		createSuggestionsPlugin(), createSuggestionBarPlugin({ bar: empty }), createSharedSuggestionsPlugin()
+		richTextPlugin(), markdownShortcutsPlugin(), tablePlugin(), columnsPlugin(), codePlugin(),
+		mediaPlugin({ upload }), equationPlugin(),
+		mentionPlugin({ search: () => [] }), pageLinkPlugin({ search: () => [] }),
+		findPlugin(), tocPlugin(), dndPlugin(), commentsPlugin(), suggestionsPlugin()
 	];
+	void [createToolbarController, createSlashMenuController, createBlockMenuController, createBlockHandlesController, attachMarquee, attachBlockDnd];
 </script>
-{#snippet empty()}{/snippet}
 <Edytor {plugins} />`,
+	collab: `<script>
+	import { CollaborativeEdytor } from 'edytor';
+</script>
+<CollaborativeEdytor room="demo" url="wss://example.com" />`,
 	// \`edytor/export\` alone: the HTML and Markdown conversions and the markdown parser.
 	export: `<script>
 	import { fromHTML, fromMarkdown, textToBlocks, toHTML, toMarkdown } from 'edytor/export';

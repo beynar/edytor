@@ -23,7 +23,7 @@ const open = async (page: Page) => {
 	await waitForEditorReady(page, { requireRuntime: true });
 };
 const value = (page: Page) =>
-	page.evaluate(() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection.value);
+	page.evaluate(() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection);
 const center = async (page: Page, selector: string) => {
 	const target = page.locator(selector).first();
 	await target.scrollIntoViewIfNeeded();
@@ -33,8 +33,8 @@ const center = async (page: Page, selector: string) => {
 
 test.describe('a press on a void block (sel.press.void)', () => {
 	for (const [name, id, selector, url] of [
-		['a bookmark card', 'bm', '[data-edytor-bookmark] a', 'https://example.com/'],
-		['a file row', 'f', '[data-edytor-file] a', 'https://example.com/report.pdf']
+		['a bookmark card', 'bm', '[data-edytor-type="bookmark"] a', 'https://example.com/'],
+		['a file row', 'f', '[data-edytor-type="file"] a', 'https://example.com/report.pdf']
 	] as const) {
 		test(`a plain click on ${name} opens its link and selects nothing`, async ({
 			page,
@@ -51,10 +51,9 @@ test.describe('a press on a void block (sel.press.void)', () => {
 			await page.mouse.click(x, y);
 			await expect.poll(() => opened.length).toBe(1);
 			expect(opened[0]).toContain(url.replace('https://', ''));
-			await expect(page.locator(`[data-edytor-id="${id}"][data-edytor-block]`)).not.toHaveAttribute(
-				'data-edytor-selected',
-				'true'
-			);
+			await expect(
+				page.locator(`[data-edytor-block="${id}"][data-edytor-block]`)
+			).not.toHaveAttribute('data-edytor-selected', 'true');
 			expect((await value(page))?.kind).not.toBe('blocks');
 		});
 	}
@@ -90,7 +89,7 @@ test.describe('controls inside a void block keep their press (the demo widget)',
 		await expect(block).toHaveAttribute('data-edytor-selected', 'true');
 		await expect(page.locator('[data-edytor]')).toBeFocused();
 		// The caption is the browser's: a click there types at the click.
-		const caption = page.locator(`${widget} [data-edytor-text="true"]`);
+		const caption = page.locator(`${widget} [data-edytor-content]`);
 		await caption.click();
 		await page.keyboard.press('End');
 		await page.keyboard.type('!');

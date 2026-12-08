@@ -1,45 +1,53 @@
 <script lang="ts">
 	import {
 		Edytor,
-		createRichTextPlugin,
-		type CalloutIconPayload,
-		type EmptyBodyPayload,
-		type JSONDoc,
-		type Plugin,
-		type TodoCheckboxPayload
+		richTextPlugin,
+		toggleTodo,
+		type BlockRecord,
+		type Editor,
+		type JsonDoc,
+		type Plugin
 	} from 'edytor';
+	import type { Snippet } from 'svelte';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
 
-	// Rich text with its three controls drawn by the snippets below.
-	const richText = createRichTextPlugin({ checkbox, calloutIcon, emptyBody });
+	type TodoProps = { block: BlockRecord; editor: Editor; content: Snippet; children: Snippet };
 </script>
 
-<!-- A round check that fills in when done. -->
-{#snippet checkbox(box: TodoCheckboxPayload)}
-	<button type="button" class="check" data-done={box.checked} {@attach box.control}>
-		{box.checked ? '✓' : ''}
-	</button>
+{#snippet todoBlock({ block, editor, content, children }: TodoProps)}
+	<div class="custom-todo" data-done={Boolean(block.data.checked)}>
+		<button
+			type="button"
+			class="check"
+			contenteditable="false"
+			aria-label="Toggle todo"
+			onclick={() => toggleTodo(editor, block.id)}
+		>
+			{block.data.checked ? '✓' : ''}
+		</button>
+		<div class="todo-body">{@render content()}</div>
+		<div class="todo-children">{@render children()}</div>
+	</div>
 {/snippet}
 
-<!-- The icon on a tinted tile. -->
-{#snippet calloutIcon(icon: CalloutIconPayload)}
-	{#if icon.editable}
-		<button type="button" class="icon" {@attach icon.control}>{icon.icon || '+'}</button>
-	{:else}
-		<span class="icon" {@attach icon.control}>{icon.icon}</span>
-	{/if}
-{/snippet}
-
-<!-- A dashed hint that says what a click does. -->
-{#snippet emptyBody(hint: EmptyBodyPayload)}
-	<p class="hint" {@attach hint.control}>＋ Add a {hint.kind} body</p>
-{/snippet}
-
-<Edytor {value} plugins={[richText, ...plugins]} aria-label="Rich text demo" />
+<Edytor
+	{initial}
+	plugins={[richTextPlugin(), ...plugins]}
+	blocks={{ todo: { snippet: todoBlock } }}
+	aria-label="Rich text demo"
+/>
 
 <style>
+	.custom-todo {
+		display: grid;
+		grid-template-columns: 22px minmax(0, 1fr);
+		gap: 6px;
+		align-items: start;
+	}
+	.todo-children {
+		grid-column: 2;
+	}
 	.check {
 		width: 18px;
 		height: 18px;
@@ -51,36 +59,8 @@
 		font: 700 11px/14px system-ui, sans-serif;
 		cursor: pointer;
 	}
-	.check[data-done='true'] {
+	.custom-todo[data-done='true'] .check {
 		border-color: #1a7f4b;
 		background: #1a7f4b;
-	}
-	.icon.icon {
-		display: inline-grid;
-		place-items: center;
-		width: 28px;
-		height: 28px;
-		padding: 0;
-		border: 0;
-		border-radius: 8px;
-		background: #fff3c4;
-		font-size: 16px;
-		line-height: 1;
-	}
-	button.icon {
-		cursor: pointer;
-	}
-	.hint {
-		margin: 2px 0;
-		padding: 2px 8px;
-		border: 1px dashed #c9c6c0;
-		border-radius: 6px;
-		color: #8a8782;
-		font-size: 13px;
-		cursor: pointer;
-	}
-	.hint:hover {
-		border-color: #8a8782;
-		color: #45433f;
 	}
 </style>

@@ -15,7 +15,7 @@
 			"type": "registry:block",
 			"title": "Edytor chrome",
 			"description": "The ready-made menus, toolbar, handles, panels and cards of every bundled edytor plugin, in shadcn-svelte components and tokens.",
-			"dependencies": ["edytor@^8.0.0", "@floating-ui/dom@^1.8.0"],
+			"dependencies": ["edytor@^9.0.0", "@floating-ui/dom@^1.8.0"],
 			"registryDependencies": ["button", "input", "kbd", "separator", "avatar", "textarea"],
 			"files": [
 				{
@@ -47,6 +47,11 @@
 					"path": "./registry/edytor/chrome/CommentsHeader.svelte",
 					"type": "registry:component",
 					"target": "edytor/chrome/CommentsHeader.svelte"
+				},
+				{
+					"path": "./registry/edytor/chrome/EdytorChrome.svelte",
+					"type": "registry:component",
+					"target": "edytor/chrome/EdytorChrome.svelte"
 				},
 				{
 					"path": "./registry/edytor/chrome/EquationPanel.svelte",
@@ -129,9 +134,9 @@
 					"target": "edytor/chrome/UrlPasteMenu.svelte"
 				},
 				{
-					"path": "./registry/edytor/chrome/chrome.svelte",
+					"path": "./registry/edytor/chrome/float.ts",
 					"type": "registry:component",
-					"target": "edytor/chrome/chrome.svelte"
+					"target": "edytor/chrome/float.ts"
 				},
 				{
 					"path": "./registry/edytor/chrome/icons.ts",
@@ -142,11 +147,6 @@
 					"path": "./registry/edytor/chrome/index.ts",
 					"type": "registry:component",
 					"target": "edytor/chrome/index.ts"
-				},
-				{
-					"path": "./registry/edytor/chrome/float.ts",
-					"type": "registry:component",
-					"target": "edytor/chrome/float.ts"
 				},
 				{
 					"path": "./registry/edytor/chrome/keepFocus.ts",
@@ -179,14 +179,14 @@
 					"target": "edytor/chrome/words.svelte.ts"
 				}
 			],
-			"docs": "Import the plugins from $lib/components/edytor/chrome (slashMenuPlugin, toolbarPlugin, \u2026) and put class=\"edytor-notion\" around <Edytor> with edytor/themes/notion.css imported. Docs: https://edytor.dev/docs/customization/ready-made-menus"
+			"docs": "Import EdytorChrome and edytorPlugins from $lib/components/edytor/chrome, pass plugins={edytorPlugins()} to <Edytor>, render <EdytorChrome /> inside, and put class=\"edytor-notion\" around <Edytor> with edytor/themes/notion.css imported. Docs: https://edytor.dev/docs/customization/ready-made-menus"
 		},
 		{
 			"name": "starter",
 			"type": "registry:block",
 			"title": "Edytor starter",
 			"description": "StarterEditor: a Notion-like page (cover, icon, title, typed properties, comments) with every edytor plugin and its chrome, in shadcn-svelte.",
-			"dependencies": ["edytor@^8.0.0", "@internationalized/date"],
+			"dependencies": ["edytor@^9.0.0", "@internationalized/date"],
 			"registryDependencies": [
 				"local:edytor-chrome",
 				"button",

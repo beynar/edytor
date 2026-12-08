@@ -1,43 +1,91 @@
 ---
 title: Toolbar
-description: The toolbar plugin shows Notion's floating toolbar over text selections, with Turn into, a link panel, a button for every mark that declares one, and text and background colors.
+description: Headless floating selection toolbar controller (createToolbarController) with active mark state, block type switching, APG arrow navigation, RTL support, and blur-resilient anchor rects.
 icon: bold
 ---
 
-`createToolbarPlugin({ toolbar })` shows a formatting toolbar above a text selection, Notion's `[Kind ⌄] | Link | B I U S </> | A ⌄` in the demo. The bar is your `toolbar` snippet: the plugin ships when it shows, its placement, its keys and every action, and no markup (see [Markup](#markup)). The mark buttons come from the mark definitions: every mark with a `toolbar` entry is in `controller.marks`.
+`createToolbarController(editor, options?)` is a framework-agnostic floating selection toolbar controller (0 KB Svelte). It tracks whether a non-collapsed text range is selected in an editable view (hiding automatically when readonly or while Find is open), exposes active `marks` and `blockType`, provides `toggleMark` and `setBlockType`, computes a blur-resilient `anchorRect(host)`, and implements W3C APG roving keyboard navigation (<kbd>←</kbd>, <kbd>→</kbd>, <kbd>Home</kbd>, <kbd>End</kbd>, <kbd>Escape</kbd>, with RTL mirroring).
 
 ```svelte title="Toolbar.svelte" check
 <script lang="ts">
-	import { Edytor, createToolbarPlugin, type ToolbarController } from 'edytor';
+	import {
+		Edytor,
+		createToolbarController,
+		richTextPlugin,
+		type Editor,
+		type ToolbarController,
+		type ToolbarState
+	} from 'edytor';
 
-	const plugins = [createToolbarPlugin({ toolbar })];
+	let editor = $state.raw<Editor | undefined>();
+	let toolbar = $state.raw<ToolbarController | undefined>();
+	let toolbarState = $state<ToolbarState>({
+		visible: false,
+		marks: {},
+		blockType: null,
+		collapsed: true,
+		activeIndex: 0
+	});
+
+	$effect(() => {
+		if (!editor) return;
+		const ctrl = createToolbarController(editor);
+		toolbar = ctrl;
+		toolbarState = ctrl.state;
+		const off = ctrl.subscribe((next) => (toolbarState = next));
+		return () => {
+			off();
+			ctrl.destroy();
+			toolbar = undefined;
+		};
+	});
+
+	const buttons = [
+		{ mark: 'bold', label: 'Bold', icon: 'B' },
+		{ mark: 'italic', label: 'Italic', icon: 'I' },
+		{ mark: 'underline', label: 'Underline', icon: 'U' },
+		{ mark: 'strike', label: 'Strikethrough', icon: 'S' },
+		{ mark: 'code', label: 'Code', icon: '</>' }
+	] as const;
 </script>
 
-{#snippet toolbar(controller: ToolbarController)}
-	<div class="bar" {@attach controller.popup} {@attach controller.keys}>
-		{#each controller.marks as { mark, label, icon } (mark)}
-			<button aria-label={label} aria-pressed={controller.isActive(mark)} onclick={() => controller.toggleMark(mark)}
-				>{icon}</button
-			>
-		{/each}
-		<button onclick={() => controller.setColor('highlight', '#fbf3db')}>Highlight</button>
-	</div>
-{/snippet}
+<Edytor plugins={[richTextPlugin()]} bind:editor />
 
-<Edytor {plugins} />
+{#if toolbarState.visible && toolbar}
+	<div role="toolbar" aria-label="Formatting" onkeydown={(e) => toolbar?.handleKeyDown(e)}>
+		{#each buttons as { mark, label, icon } (mark)}
+			<button
+				type="button"
+				aria-label={label}
+				aria-pressed={Boolean(toolbarState.marks[mark])}
+				onmousedown={(e) => e.preventDefault()}
+				onclick={() => toolbar?.toggleMark(mark)}
+			>
+				{icon}
+			</button>
+		{/each}
+		<button
+			type="button"
+			onmousedown={(e) => e.preventDefault()}
+			onclick={() => toolbar?.toggleMark('highlight', '#fbf3db')}
+		>
+			Highlight
+		</button>
+	</div>
+{/if}
 ```
 
-It formats through [`richTextOperations`](/docs/plugins/rich-text#formatting-from-code), so it relies on the rich text plugin (on by default), or on your own plugin that defines the `link`, `color` and `highlight` marks if you want the link and color panels to work.
+For Notion's full floating bar (Turn into dropdown, Link editor, hovered Link card, marks, text/background colors, and Comment button), render `<EdytorChrome />` from the `edytor-chrome` registry item.
 
 ## Try it
 
 <PluginDemo plugin="toolbar" />
 
-Select some words to open the bar, hover the link for its card, or press <kbd>Mod</kbd>+<kbd>K</kbd> over a selection to link it. The editor is local to this page: a reload resets it.
+Select some words to open the floating toolbar, hover a link for its card, or press <kbd>Mod</kbd>+<kbd>K</kbd> over a selection to add a link. The editor is local to this page: a reload resets it.
 
 ## Customize
 
-The bar and the link card are your snippets (`toolbar`, `card`). Here, a dark pill with the marks, three highlight dots and a link field, and a matching card under hovered links.
+Position your custom toolbar above the selection using `toolbar.anchorRect(host)` (which caches the last valid DOM range rectangle so clicking toolbar controls or opening a link input never causes the bar to jump):
 
 <PluginDemo plugin="toolbar" variant="custom" />
 
@@ -45,17 +93,47 @@ The bar and the link card are your snippets (`toolbar`, `card`). Here, a dark pi
 <script lang="ts">
 	import {
 		Edytor,
-		createToolbarPlugin,
-		type JSONDoc,
+		createToolbarController,
+		richTextPlugin,
+		setMark,
+		type AnchorRect,
+		type Editor,
+		type JsonDoc,
 		type Plugin,
-		type ToolbarController
+		type ToolbarController,
+		type ToolbarState
 	} from 'edytor';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
+	let editor = $state.raw<Editor | undefined>();
+	let wrapper = $state.raw<HTMLDivElement | undefined>();
+	let toolbar = $state.raw<ToolbarController | undefined>();
+	let toolbarState = $state<ToolbarState>({
+		visible: false,
+		marks: {},
+		blockType: null,
+		collapsed: true,
+		activeIndex: 0
+	});
+	let rect = $state<AnchorRect | null>(null);
 
-	// A dark pill for the selection, a matching card under hovered links.
-	const toolbar = createToolbarPlugin({ toolbar: bar, card });
+	$effect(() => {
+		if (!editor) return;
+		const ctrl = createToolbarController(editor);
+		toolbar = ctrl;
+		const sync = (next: ToolbarState) => {
+			toolbarState = next;
+			const host = wrapper?.querySelector('[data-edytor]') as HTMLElement | null;
+			rect = next.visible && host ? ctrl.anchorRect(host) : null;
+		};
+		sync(ctrl.state);
+		const off = ctrl.subscribe(sync);
+		return () => {
+			off();
+			ctrl.destroy();
+			toolbar = undefined;
+		};
+	});
 
 	const highlights = [
 		{ name: 'Yellow', value: '#fde68a' },
@@ -64,256 +142,79 @@ The bar and the link card are your snippets (`toolbar`, `card`). Here, a dark pi
 	];
 </script>
 
-{#snippet bar(controller: ToolbarController)}
-	<div class="frame">
-		<div class="pill" {@attach controller.popup} {@attach controller.keys}>
-			{#each controller.marks as { mark, label, icon } (mark)}
-				<button
-					aria-label={label}
-					aria-pressed={controller.isActive(mark)}
-					onclick={() => controller.toggleMark(mark)}
-				>
-					{icon}
-				</button>
-			{/each}
-			<span class="rule" aria-hidden="true"></span>
-			{#each highlights as swatch (swatch.value)}
-				<button
-					class="dot"
-					aria-label="Highlight {swatch.name}"
-					style:background={swatch.value}
-					onclick={() => controller.setColor('highlight', swatch.value)}
-				></button>
-			{/each}
-			<button aria-label="Clear highlight" onclick={() => controller.setColor('highlight', null)}>
-				✕
+<div bind:this={wrapper}>
+	<Edytor {initial} plugins={[richTextPlugin(), ...plugins]} bind:editor aria-label="Toolbar demo" />
+</div>
+
+{#if toolbarState.visible && toolbar && rect}
+	<div
+		class="pill"
+		role="toolbar"
+		aria-label="Text formatting"
+		style:position="fixed"
+		style:top="{Math.max(8, rect.top - 42)}px"
+		style:left="{rect.left}px"
+		onkeydown={(e) => toolbar?.handleKeyDown(e)}
+	>
+		<button
+			type="button"
+			aria-pressed={Boolean(toolbarState.marks.bold)}
+			onmousedown={(e) => e.preventDefault()}
+			onclick={() => toolbar?.toggleMark('bold')}>B</button
+		>
+		<button
+			type="button"
+			aria-pressed={Boolean(toolbarState.marks.italic)}
+			onmousedown={(e) => e.preventDefault()}
+			onclick={() => toolbar?.toggleMark('italic')}>I</button
+		>
+		{#each highlights as swatch (swatch.value)}
+			<button
+				type="button"
+				aria-label="Highlight {swatch.name}"
+				style:background={swatch.value}
+				onmousedown={(e) => e.preventDefault()}
+				onclick={() => editor && setMark(editor, 'highlight', swatch.value)}
+			>
+				&nbsp;
 			</button>
-			<span class="rule" aria-hidden="true"></span>
-			<button aria-expanded={controller.panel === 'link'} onclick={() => controller.togglePanel('link')}>
-				Link
-			</button>
-		</div>
-		{#if controller.panel === 'link'}
-			<div class="field">
-				<input
-					aria-label="Link URL"
-					placeholder="https://…"
-					value={controller.linkUrl}
-					oninput={(event) => controller.setLinkUrl(event.currentTarget.value)}
-					{@attach controller.linkField}
-				/>
-				<button onclick={() => controller.applyLink()}>Apply</button>
-				<button onclick={() => controller.removeLink()}>Remove</button>
-			</div>
-		{/if}
+		{/each}
+		<button
+			type="button"
+			aria-label="Clear highlight"
+			onmousedown={(e) => e.preventDefault()}
+			onclick={() => editor && setMark(editor, 'highlight', null)}>✕</button
+		>
 	</div>
-{/snippet}
-
-{#snippet card(controller: ToolbarController)}
-	<div class="chip">
-		<span class="url">{controller.hoveredHref}</span>
-		<button onclick={() => controller.openHovered()}>Open ↗</button>
-		<button onclick={() => controller.removeHovered()}>Unlink</button>
-	</div>
-{/snippet}
-
-<Edytor {value} plugins={[toolbar, ...plugins]} aria-label="Toolbar demo" />
-
-<style>
-	.frame {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 6px;
-	}
-	.pill,
-	.field,
-	.chip {
-		display: flex;
-		align-items: center;
-		gap: 2px;
-		padding: 4px 6px;
-		border-radius: 999px;
-		background: #1f2328;
-		color: #e6edf3;
-		box-shadow: 0 12px 32px rgb(0 0 0 / 0.25);
-		font: 500 13px/1 ui-sans-serif, system-ui, sans-serif;
-		white-space: nowrap;
-	}
-	button {
-		min-width: 26px;
-		height: 26px;
-		padding: 0 8px;
-		border: 0;
-		border-radius: 999px;
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		cursor: pointer;
-	}
-	button:hover,
-	button[aria-expanded='true'] {
-		background: #373e47;
-	}
-	button[aria-pressed='true'] {
-		background: #2f81f7;
-		color: #fff;
-	}
-	.dot {
-		min-width: 14px;
-		width: 14px;
-		height: 14px;
-		margin: 0 3px;
-		padding: 0;
-		border: 1px solid rgb(255 255 255 / 0.3);
-	}
-	.rule {
-		width: 1px;
-		height: 16px;
-		margin: 0 4px;
-		background: #3d444d;
-	}
-	.field {
-		padding: 4px;
-		border-radius: 12px;
-	}
-	input {
-		width: 200px;
-		height: 26px;
-		padding: 0 8px;
-		border: 1px solid #3d444d;
-		border-radius: 8px;
-		background: #151b23;
-		color: inherit;
-		font: inherit;
-		outline: none;
-	}
-	.chip {
-		padding: 4px 4px 4px 12px;
-	}
-	.url {
-		max-width: 200px;
-		margin-right: 6px;
-		overflow: hidden;
-		color: #9198a1;
-		text-overflow: ellipsis;
-	}
-</style>
+{/if}
 ```
 
-## What it offers
-
-What the controller offers, as the demo's bar shows it, from left to right:
-
-1. **The kind button**, labeled with the block's kind ("Heading 2", "Text"…): the preset sharing the most data with the block, or drawn with the same tag (a stored `h5` heading, drawn as an `h3`, is "Heading 3"). It opens a "Turn into" panel listing the kinds that keep content, with ✓ on the current one. Picking one converts every block the selection touches, nested ones included, as one undo step, and keeps the selection; a list's items leave the list ([Containers](/docs/concepts/blocks#containers)). A closed toggle's hidden body is not touched, as in Notion; an open toggle's children are.
-2. **Link** opens a link panel: a URL field (`data-testid="toolbar-link-input"`) showing the selection's current link, with Apply and Remove. The field takes the focus when the panel opens. <kbd>Enter</kbd> in the field applies and closes the panel; <kbd>Escape</kbd> closes it. Both give the editor its focus back with the text still selected. Applying an empty field removes the link.
-3. **One button per mark** whose definition has `toolbar: { label, icon }`, in registration order. With the rich text plugin: bold, italic, underline, strike and code. A button toggles its mark over the selection, and shows pressed (`aria-pressed="true"`, in blue) when the mark covers the whole selection.
-4. **A ⌄** (Color) opens Notion's colors: ten text colors and ten background colors. A text color sets the `color` mark, a background the `highlight` mark, and Default removes that mark: `controller.setColor('color' | 'highlight', value)` takes any CSS colour, so the palette is your markup's (the demo's is Notion's, `palette.ts`).
-
-One panel is open at a time; clicking its button again closes it. Panels drop below the bar, over the text.
-
-| Color   | Text      | Background |
-| ------- | --------- | ---------- |
-| Default | none      | none       |
-| Gray    | `#7d7a75` | `#f0efed`  |
-| Brown   | `#9f765a` | `#f5ede9`  |
-| Orange  | `#d27b2d` | `#fbebde`  |
-| Yellow  | `#cb9434` | `#f9f3dc`  |
-| Green   | `#50946e` | `#e8f1ec`  |
-| Blue    | `#387dc9` | `#e5f2fc`  |
-| Purple  | `#9a6bb4` | `#f3ebf9`  |
-| Pink    | `#c14c8a` | `#fae9f1`  |
-| Red     | `#cf5148` | `#fce9e7`  |
-
-The values are stored in the marks as written, so documents keep them if you restyle the editor.
-
-Add a button for your own mark by declaring `toolbar` on it:
-
-```ts
-marks: {
-	keyboard: { tag: 'kbd', toolbar: { label: 'Keyboard', icon: '⌨' } }
-}
-```
-
-The `icon` is text: a letter, a symbol or an emoji. With `run`, the button calls it instead of toggling the mark: the [comments plugin](/docs/plugins/comments)'s `comment` mark declares `toolbar: { label: 'Comment', icon: '💬', run }`, which opens a thread on the selection.
-
-## When it shows
-
-The toolbar shows when all of these hold:
-
-- the editor is not readonly (turning it readonly hides the toolbar; it shows again over the same selection when the editor is editable);
-- the selection is a non-collapsed text range;
-- no whole block and no inline atom is selected;
-- the selection is not inside a void or an island block (such as a code block).
-
-It follows the selection as it changes, and repositions on scroll, resize and edits. While it shows, the editor's root names it (`aria-controls`) and the key that reaches it (`aria-keyshortcuts="Alt+F10"`): <kbd>Alt</kbd>+<kbd>F10</kbd> moves the focus to its first button, <kbd>←</kbd>/<kbd>→</kbd>, <kbd>Home</kbd> and <kbd>End</kbd> walk the bar (one tab stop), and <kbd>Escape</kbd> gives the focus back to the editor over the same selection ([Accessibility](/docs/editor/accessibility#the-toolbar-from-the-keyboard)). Buttons keep the selection: clicking one does not move the caret, and the selection is restored after the format is applied. A press anywhere on the toolbar, its background included, never takes the editor's focus: typing after it goes on in the editor, replacing the selected text. Only its fields (the link panel's URL field) take focus.
-
-## Keyboard
-
-<kbd>Mod</kbd>+<kbd>K</kbd> opens the link panel, its field focused (`link.mod-k`, Notion): over the selected text, or, at a caret inside a link, over that whole link, which it selects first. At a caret outside any link, and wherever the toolbar does not show (a code block, a void, a readonly view), the key is not claimed.
-
-## Link card
-
-With a `card` snippet, hovering a link shows a card just below it (`link.card`, Notion), in the overlay with `data-edytor-link-card-host` (`z-index: 61`): in the demo, the link's URL, then three buttons.
-
-| Button | Calls              | Action                                                                                         |
-| ------ | ------------------ | ---------------------------------------------------------------------------------------------- |
-| Open   | `openHovered()`    | Opens the link in a new tab (`noopener`, `noreferrer`), as <kbd>Mod</kbd>+click does           |
-| Edit   | `editHovered()`    | Selects the whole link and opens the link panel on it, its field focused                       |
-| Remove | `removeHovered()`  | Removes the link from the whole link (the characters around it linked to the same URL), one undo step; the selection stays |
-
-The card stays while the pointer moves from the link onto it, and goes when the pointer leaves both. A press on it never takes the editor's focus. A readonly view shows no card. Without a `card`, no card shows.
-
-A URL typed in the link panel goes through the same sanitization as every link: a `javascript:` or other unsafe scheme is ignored. Colors go through `setMarkValueAtRange` and `removeMarkAtRange` (see [Formatting from code](/docs/plugins/rich-text#formatting-from-code)).
-
-## Placement
-
-The toolbar mounts in the editor's overlay, in a `position: fixed` host with the attribute `data-edytor-toolbar-host` and `z-index: 60`. Your bar places itself by `controller.anchor` (the selection's box): centered above it, below it when there is no room, `computePosition(controller.anchor, bar, { placement: 'top', … })` with Floating UI; the card by `controller.cardAnchor` (the hovered link). Its look is yours: the demo's Notion-style bar is `Toolbar.svelte` (and the card `LinkCard.svelte`) in the repository's [`registry/edytor/chrome`](https://github.com/beynar/edytor/tree/master/registry/edytor/chrome) (the `edytor-chrome` registry item, in your app after `shadcn-svelte add`).
-
-## Markup
-
-`createToolbarPlugin` takes a `toolbar` snippet, the whole bar (without it, nothing shows; <kbd>Mod</kbd>+<kbd>K</kbd> still opens the controller's link panel state). The plugin keeps deciding when it shows (the rules above), follows the selection and places it.
+## Options (`ToolbarControllerOptions`)
 
 <TypeTable
   type={{
-    toolbar: {
-      type: "Snippet<[ToolbarController]>",
-      description: "The toolbar. Rendered while controller.isVisible, centered above the selection.",
-    },
-    card: {
-      type: "Snippet<[ToolbarController]>",
-      description: "The link card. Rendered while controller.card, just below the hovered link (controller.hoveredHref; openHovered, editHovered, removeHovered). Without it, no card.",
-    },
+    itemCount: { type: "number | (() => number)", description: "Optional explicit toolbar button count (otherwise inferred from DOM focusable controls)." },
+    dir: { type: "'ltr' | 'rtl'", default: "'ltr'", description: "Text direction for Left/Right arrow focus movement." },
+    onEscape: { type: "() => void", description: "Callback invoked when Escape dismisses the toolbar." },
   }}
 />
 
-The snippet receives the `ToolbarController`. Every action keeps and restores the selection:
+## Controller API (`ToolbarController`)
 
 <TypeTable
   type={{
-    marks: { type: "{ mark, label, icon }[]", description: "The marks that declare a toolbar button, in registration order." },
-    "toggleMark(mark)": { type: "(mark: string) => void", description: "Toggle a mark over the selection, or call its toolbar entry's run when it has one." },
-    "isActive(mark)": { type: "(mark: string) => boolean", description: "Whether the mark covers every character of the selection, for a pressed state." },
-    kinds: { type: "KindRow[]", description: "The kinds the block may turn into while keeping its content." },
-    currentKind: { type: "KindRow | undefined", description: "The row naming the selection's block: of its kind's rows, the one whose preset data shares the most values with the block's (the first on a tie)." },
-    "turnInto(kind)": { type: "(kind: KindRow) => void", description: "Convert every block the selection touches, as one undo step." },
-    "setColor(mark, value)": { type: "('color' | 'highlight', value: string | null) => void", description: "Set the text or background color; null removes it." },
-    linkUrl: { type: "string", description: "The selection's current link, or the URL being typed." },
-    "setLinkUrl(value)": { type: "(value: string) => void", description: "Update linkUrl, for a link field." },
-    "applyLink()": { type: "() => void", description: "Link the selection to linkUrl; an empty URL removes the link." },
-    "removeLink()": { type: "() => void", description: "Remove the link from the selection." },
-    panel: { type: "'turn' | 'link' | 'color' | null", description: "The open panel, for your own panels." },
-    "togglePanel(panel)": { type: "(panel: 'turn' | 'link' | 'color') => void", description: "Open a panel, or close it when it is open. Opening the link panel focuses its field." },
-    "openLinkPanel()": { type: "() => boolean", description: "What Mod+K does: open the link panel over the selection, or over the link at the caret (selected first). Answers whether it opened." },
-    "closePanel(focus?)": { type: "(focus?: boolean) => void", description: "Close the open panel; with focus, give the editor its focus and the held selection back." },
-    "takeFieldFocus()": { type: "() => boolean", description: "Whether your link field, mounting now, should take the focus (true once per opening)." },
-    hovered: { type: "HTMLAnchorElement | null", description: "The link under the pointer, for the link card." },
-    popup: { type: "Attachment<HTMLElement>", description: "On the bar: its id, toolbar role and name, the placement's mark (data-edytor-toolbar-bar), and its publication to the editor's root while it shows (aria-controls, aria-keyshortcuts Alt+F10)." },
-    keys: { type: "Attachment<HTMLElement>", description: "On the bar: one tab stop (the control it last held), the arrows, Home and End walk its controls, Escape gives the focus back to the editor over the held selection; no key in it reaches the editor." },
-    linkField: { type: "Attachment<HTMLInputElement>", description: "On a link field: its id (linkFieldId, unique per editor, for a label), the focus when the link panel was just opened, Enter applies the link and Escape closes the panel, both giving the editor its focus back." },
-    linkFieldId: { type: "string", description: "The link field's id, for a label's for." },
+    visible: { type: "boolean", description: "True when editable, non-collapsed range is selected, not dismissed, and Find is closed." },
+    marks: { type: "Marks", description: "Active mark map at the start of the selection." },
+    blockType: { type: "string | null", description: "Block type of the selection's start block." },
+    collapsed: { type: "boolean", description: "Whether the current selection is collapsed." },
+    activeIndex: { type: "number", description: "Currently focused roving-tabindex control index." },
+    state: { type: "ToolbarState", description: "Immutable state snapshot." },
+    toggleMark: { type: "(name: string, value?: unknown) => boolean", description: "Toggle a mark across the selection (default value true)." },
+    setBlockType: { type: "(type: string, data?: Record<string, unknown>) => boolean", description: "Convert all convertible blocks covered by the selection." },
+    setItemCount: { type: "(count: number) => void", description: "Update the explicit control count." },
+    handleKeyDown: { type: "(e: KeyboardEvent, dir?: 'ltr' | 'rtl', itemCount?: number) => boolean", description: "Handle ArrowLeft, ArrowRight, Home, End, and Escape." },
+    anchorRect: { type: "(host: HTMLElement) => AnchorRect | null", description: "Returns the viewport rect of the current selection range (cached across transient blur)." },
+    subscribe: { type: "(fn: (state: ToolbarState) => void) => () => void", description: "Subscribe to toolbar state changes." },
+    destroy: { type: "() => void", description: "Clean up subscriptions and cached state." },
   }}
 />
-
-
-The example at the top of this page uses `popup` and `keys`. The plugin cancels the `mousedown` of every press in its host but in a field (an `input`, a `textarea`, a `select`), so your buttons keep the selection and the editor's focus without a `mousedown` handler of their own. See [Menus and handles](/docs/customization/menus) for the other menus.

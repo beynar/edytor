@@ -1,75 +1,124 @@
 <script lang="ts">
-	import { float } from './float.js';
+	import type { VirtualElement } from '@floating-ui/dom';
+	import { setBlockData, type BlockId, type Editor } from 'edytor';
 	import { Button } from '$registry/ui/button/index.js';
 	import { Input } from '$registry/ui/input/index.js';
-	import { words } from './words.svelte.js';
+	import { float } from './float.js';
 	import { alignIcons, altIcon } from './icons.js';
-	import type { ImageToolbar } from 'edytor';
+	import { keepFocus } from './keepFocus.js';
+	import { words } from './words.svelte.js';
 
-	/**
-	 * Notion's image toolbar, drawn for `createImageToolbarPlugin({ toolbar })`: the
-	 * three alignments and the alt text's button, and the alt text field
-	 * under them. A press on the toolbar keeps the editor's focus; the alt
-	 * field takes it.
-	 */
-	let { controls }: { controls: ImageToolbar } = $props();
+	/** Notion's image toolbar (alignment and alt text) wired to a v9 `Editor` and `blockId`. */
+	let {
+		editor,
+		blockId,
+		anchor = null
+	}: {
+		editor: Editor;
+		blockId: BlockId;
+		anchor?: Element | VirtualElement | null;
+	} = $props();
+
+	let align = $state<'left' | 'center' | 'right'>('center');
+	let alt = $state('');
+	let editingAlt = $state(false);
+	let toolbarEl = $state<HTMLElement>();
+
+	$effect(() => {
+		if (!editingAlt || typeof document === 'undefined') return;
+		const onDocDown = (e: PointerEvent) => {
+			if (!(e.target instanceof Node)) return;
+			if (toolbarEl?.contains(e.target)) return;
+			editingAlt = false;
+		};
+		document.addEventListener('pointerdown', onDocDown, true);
+		return () => document.removeEventListener('pointerdown', onDocDown, true);
+	});
+
+	const readBlock = () => {
+		const data = editor.doc.block(blockId)?.data;
+		const rawAlign = data?.align;
+		align = rawAlign === 'left' || rawAlign === 'right' ? rawAlign : 'center';
+		alt = typeof data?.alt === 'string' ? data.alt : '';
+	};
+
+	$effect(() => {
+		readBlock();
+		return editor.onChange(readBlock);
+	});
+
 	const labels = $derived(words.image);
-	/** The toolbar's buttons: the three alignments, then the alt text's (no `align`). */
 	const buttons = $derived([
-		{ align: 'left', label: labels.alignLeft, icon: alignIcons.left },
-		{ align: 'center', label: labels.alignCenter, icon: alignIcons.center },
-		{ align: 'right', label: labels.alignRight, icon: alignIcons.right },
+		{ align: 'left' as const, label: labels.alignLeft, icon: alignIcons.left },
+		{ align: 'center' as const, label: labels.alignCenter, icon: alignIcons.center },
+		{ align: 'right' as const, label: labels.alignRight, icon: alignIcons.right },
 		{ align: undefined, label: labels.alt, icon: altIcon }
-	] as const);
-	const keep = (event: MouseEvent) => event.preventDefault();
+	]);
+
+	const setAlign = (next: 'left' | 'center' | 'right') => {
+		align = next;
+		setBlockData(editor, blockId, { align: next });
+	};
+
+	const setAlt = (next: string) => {
+		alt = next;
+		setBlockData(editor, blockId, { alt: next });
+	};
 </script>
 
-{#if controls.box}
-	{@const box = controls.box}
-	<!-- Its role is the controller's `bar`. -->
-	<div
-		data-image-toolbar
-		aria-label={labels.toolbar}
-		{@attach controls.bar}
-		{@attach float(() => controls.anchor, {
-			placement: 'top-end',
-			gap: ({ rects }) => ({ mainAxis: -rects.floating.height - 6, crossAxis: 6 })
-		})}
-	>
-		{#each buttons as { align, label, icon } (icon)}
-			<Button
-				variant="ghost"
-				data-edytor-image-align={align}
-				data-edytor-image-alt-toggle={align ? undefined : ''}
-				aria-label={label}
-				title={label}
-				aria-pressed={align ? box.align === align : undefined}
-				aria-expanded={align ? undefined : controls.editing === box.id}
-				onmousedown={keep}
-				onclick={() => (align ? controls.align(align) : controls.toggleAlt())}
-				><span aria-hidden="true" style:mask-image={icon}></span></Button
-			>
-		{/each}
-	</div>
-	{#if controls.editing === box.id}
+<div
+	bind:this={toolbarEl}
+	data-image-toolbar
+	role="toolbar"
+	tabindex="-1"
+	aria-label={labels.toolbar}
+	onmousedown={keepFocus}
+	{@attach anchor
+		? float(() => anchor, {
+				placement: 'top-end',
+				gap: ({ rects }) => ({ mainAxis: -rects.floating.height - 6, crossAxis: -6 })
+			})
+		: () => {}}
+>
+	{#each buttons as btn (btn.icon)}
+		<Button
+			variant="ghost"
+			data-edytor-image-align={btn.align}
+			data-edytor-image-alt-toggle={btn.align ? undefined : ''}
+			aria-label={btn.label}
+			title={btn.label}
+			aria-pressed={btn.align ? align === btn.align : undefined}
+			aria-expanded={btn.align ? undefined : editingAlt}
+			onclick={() => (btn.align ? setAlign(btn.align) : (editingAlt = !editingAlt))}
+			><span aria-hidden="true" style:mask-image={btn.icon}></span></Button
+		>
+	{/each}
+	{#if editingAlt}
 		<div data-edytor-image-alt-panel>
 			<Input
 				data-edytor-image-alt
 				aria-label={labels.alt}
 				placeholder={labels.altPlaceholder}
-				value={controls.alt}
-				oninput={(event) => controls.setAlt(event.currentTarget.value)}
-				{@attach controls.altField}
+				value={alt}
+				oninput={(event) => setAlt(event.currentTarget.value)}
+				onkeydown={(event) => {
+					if (event.key === 'Escape' || event.key === 'Enter') {
+						event.preventDefault();
+						editingAlt = false;
+					}
+				}}
+				{@attach (node) => node.focus({ preventScroll: true })}
 			/>
 		</div>
 	{/if}
-{/if}
+</div>
 
 <style>
 	[data-image-toolbar] {
+		z-index: 40;
+		position: relative;
 		display: flex;
 		gap: 2px;
-		/* The layer has no width: size to the buttons, not to it. */
 		width: max-content;
 		margin-left: auto;
 		padding: 2px;

@@ -1,12 +1,5 @@
 <script>
-	import {
-		Edytor,
-		createRichTextPlugin,
-		createEquationPlugin,
-		createDocument,
-		createIndexeddbSync,
-		loadDocument
-	} from 'edytor';
+	import { Edytor, richTextPlugin, equationPlugin, createCrdtBackend, connectSync } from 'edytor';
 
 	// Deterministic ids — the driver asserts block identity, not just text.
 	const seed = {
@@ -14,12 +7,12 @@
 			{
 				type: 'paragraph',
 				id: 'p1',
-				content: [{ text: 'packed ' }, { text: 'seed', marks: { bold: true } }]
+				runs: [{ text: 'packed ' }, { text: 'seed', marks: { bold: true } }]
 			},
 			{
 				type: 'paragraph',
 				id: 'p2',
-				content: [{ text: 'second block' }]
+				runs: [{ text: 'second block' }]
 			}
 		]
 	};
@@ -29,59 +22,52 @@
 			{
 				type: 'paragraph',
 				id: 'ro1',
-				content: [{ text: 'readonly surface' }]
+				runs: [{ text: 'readonly surface' }]
 			}
 		]
 	};
 
-	// The equation plugin's default loads KaTeX from its CDN at first use:
-	// the build and the SSR need no `katex` installed (none is, here).
-	const plugins = [createEquationPlugin(), createRichTextPlugin()];
+	const plugins = [equationPlugin(), richTextPlugin()];
 
-	// Shared document — two views on ONE EdytorDocument (U9 headline
-	// surface): one facade, one history, one awareness; edits through one
-	// view must mirror into the sibling. A real IndexedDB provider is
-	// attached through `document.attachSync` (the document-lifetime
-	// provider path); the room is unique per run so reruns never hydrate
-	// stale rows.
+	// Shared CRDT backend — two views on ONE CrdtBackend + real IndexedDB sync.
 	const sharedSeed = {
 		children: [
-			{ type: 'paragraph', id: 's1', content: [{ text: 'shared alpha' }] },
-			{ type: 'paragraph', id: 's2', content: [{ text: 'shared beta' }] }
+			{ type: 'paragraph', id: 's1', runs: [{ text: 'shared alpha' }] },
+			{ type: 'paragraph', id: 's2', runs: [{ text: 'shared beta' }] }
 		]
 	};
-	const sharedDocument = createDocument({
-		value: sharedSeed,
-		actor: { id: 'packed-shared', name: 'Shared' }
+	const sharedBackend = createCrdtBackend({ initial: sharedSeed });
+	const sharedSync = connectSync(sharedBackend, {
+		room: `packed-shared-${crypto.randomUUID()}`
 	});
-	sharedDocument.attachSync(createIndexeddbSync(`packed-shared-${crypto.randomUUID()}`));
 
-	let edytor = $state();
-	let readonlyEdytor = $state();
-	let sharedA = $state();
-	let sharedB = $state();
+	let editor = $state.raw();
+	let readonlyEditor = $state.raw();
+	let sharedA = $state.raw();
+	let sharedB = $state.raw();
 
 	$effect(() => {
-		window.__EDYTOR_PACKED__ = edytor;
-		window.__EDYTOR_PACKED_READONLY__ = readonlyEdytor;
+		window.__EDYTOR_PACKED__ = editor;
+		window.__EDYTOR_PACKED_READONLY__ = readonlyEditor;
 		window.__EDYTOR_PACKED_SHARED__ = {
-			document: sharedDocument,
+			backend: sharedBackend,
+			sync: sharedSync,
 			viewA: sharedA,
 			viewB: sharedB,
-			loadDocument
+			createCrdtBackend
 		};
 	});
 </script>
 
 <div data-testid="editable-root">
-	<Edytor bind:edytor {plugins} value={seed} />
+	<Edytor bind:editor {plugins} initial={seed} />
 </div>
 <div data-testid="readonly-root">
-	<Edytor bind:edytor={readonlyEdytor} {plugins} value={readonlySeed} readonly />
+	<Edytor bind:editor={readonlyEditor} {plugins} initial={readonlySeed} readonly />
 </div>
 <div data-testid="shared-a">
-	<Edytor bind:edytor={sharedA} {plugins} document={sharedDocument} />
+	<Edytor bind:editor={sharedA} {plugins} backend={sharedBackend} />
 </div>
 <div data-testid="shared-b">
-	<Edytor bind:edytor={sharedB} {plugins} document={sharedDocument} />
+	<Edytor bind:editor={sharedB} {plugins} backend={sharedBackend} />
 </div>

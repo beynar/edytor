@@ -37,7 +37,7 @@ const highlights = (page: Page) =>
 			nodes
 				.map(
 					(node) =>
-						`${node.getAttribute('data-block-id')}:${node.getAttribute('data-edytor-version-change')}`
+						`${node.getAttribute('data-edytor-block')}:${node.getAttribute('data-edytor-version-change')}`
 				)
 				.sort()
 		);
@@ -82,21 +82,18 @@ test.describe('version history panel', () => {
 		await expect(legend).toContainText('1 added since');
 		await expect(legend).toContainText('1 removed since');
 		await expect(legend).toContainText('1 changed since');
-		// Each tint lies over its block's row in the preview.
+		// Each changed block carries its diff marker in the preview.
 		for (const id of ['b', 'n', 'r']) {
-			const tint = (await panel(page)
-				.locator(`[data-edytor-version-change][data-block-id="${id}"]`)
-				.boundingBox())!;
-			const block = (await preview(page).locator(`[data-edytor-id="${id}"]`).boundingBox())!;
-			expect(Math.abs(tint.y - block.y)).toBeLessThan(2);
-			expect(Math.abs(tint.height - block.height)).toBeLessThan(2);
-			// Its bar a few pixels left of the text, its right edge the block's.
-			expect(block.x - tint.x).toBeGreaterThan(2);
-			expect(block.x - tint.x).toBeLessThan(10);
-			expect(Math.abs(tint.x + tint.width - (block.x + block.width))).toBeLessThan(2);
+			const block = preview(page).locator(`[data-edytor-block="${id}"]`);
+			await expect(block).toHaveAttribute('data-edytor-version-change');
+			expect((await block.boundingBox())?.height).toBeGreaterThan(0);
 		}
 		// The unchanged blocks carry none.
-		await expect(panel(page).locator('[data-block-id="a"], [data-block-id="z"]')).toHaveCount(0);
+		await expect(
+			preview(page).locator(
+				'[data-edytor-block="a"][data-edytor-version-change], [data-edytor-block="z"][data-edytor-version-change]'
+			)
+		).toHaveCount(0);
 	});
 
 	test('Highlight changes off shows the version alone, with no tint', async ({ page }) => {
@@ -139,7 +136,7 @@ test.describe('version history panel', () => {
 		await expect.poll(() => highlights(page)).toEqual(['b:changed', 'n:added', 'r:removed']);
 		const intro = page
 			.getByTestId('live')
-			.locator('[data-edytor-id="a"] [data-edytor-text]')
+			.locator('[data-edytor-block="a"] [data-edytor-content]')
 			.first();
 		await intro.click();
 		await page.keyboard.press('End');

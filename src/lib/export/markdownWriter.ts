@@ -4,14 +4,15 @@
  * atoms' forms. The export's alone: a view ships none of it.
  */
 import type { JSONBlock } from '$lib/utils/json.js';
-import type { MarkdownContext } from '$lib/plugins.js';
-import { isTextPart } from '$lib/block/contentRange.js';
-import type { JSONContentPart } from '$lib/clipboard/types.js';
+import { isTextPart } from './helpers/contentRange.js';
+import type { JSONContentPart } from './helpers/types.js';
 import {
 	contentOf,
 	type ExportKinds,
-	type MarkForms
-} from '$lib/clipboard/serializeClipboardFragment.js';
+	type MarkForms,
+	type MarkdownContext
+} from './helpers/serializeClipboardFragment.js';
+export type { MarkdownContext };
 
 /** Characters markdown reads as syntax inside a line: escaped in exported text. */
 const MD_SPECIAL = /[\\`*_[\]~<]/g;

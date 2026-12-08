@@ -51,7 +51,7 @@ test.describe('browser slash menu', () => {
 			})
 			.toEqual({
 				type: 'heading',
-				level: 'h2',
+				level: 2,
 				text: 'Title'
 			});
 		await expectSelection(page, {
@@ -70,7 +70,7 @@ test.describe('browser slash menu', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
+		await page.locator('[data-edytor-block]').first().locator('[data-edytor-content]').click();
 		await page.keyboard.type('/h2');
 
 		await expect(page.getByTestId('slash-menu-item')).toHaveText('Heading 2');
@@ -96,7 +96,7 @@ test.describe('browser slash menu', () => {
 			})
 			.toEqual({
 				type: 'heading',
-				level: 'h2',
+				level: 2,
 				text: 'Title'
 			});
 
@@ -115,7 +115,7 @@ test.describe('browser slash menu', () => {
 		const item = page.getByTestId('slash-menu-item');
 		await expect(item).toHaveCount(1);
 		await expect(item).toHaveText('Code');
-		await expect(item).toHaveAttribute('data-icon', '</>');
+		await expect(item).toHaveAttribute('data-command-id', 'code');
 		await page.keyboard.press('Enter');
 		await page.keyboard.type('hello');
 		await expect
@@ -123,11 +123,11 @@ test.describe('browser slash menu', () => {
 				const value = await readJsonByTestId<{
 					children: Array<{
 						type: string;
-						children?: Array<{ type: string; content?: Array<{ text: string }> }>;
+						content?: Array<{ text: string }>;
 					}>;
 				}>(page, 'value');
 				const first = value.children[0];
-				return { type: first?.type, line: first?.children?.[0]?.content?.[0]?.text };
+				return { type: first?.type, line: first?.content?.[0]?.text };
 			})
 			.toEqual({ type: 'code', line: 'hello' });
 

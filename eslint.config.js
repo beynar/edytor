@@ -32,6 +32,7 @@ const LIB = path.join(ROOT, 'src/lib');
 const WORKER_SAFE = [
 	'src/lib/crdt/**/*.{js,ts}',
 	'src/lib/cloudflare/**/*.ts',
+	'src/lib/core/{local,types}.ts',
 	'src/lib/utils/json.ts',
 	'src/lib/utils/dataPatch.ts',
 	'src/lib/utils/pageLeave.ts',
@@ -41,6 +42,7 @@ const WORKER_SAFE = [
 const WORKER_SAFE_FILES = [
 	/^crdt\//,
 	/^cloudflare\//,
+	/^core\/(local|types)\.[jt]s$/,
 	/^utils\/(json|dataPatch|pageLeave)\.[jt]s$/,
 	/^utils\.[jt]s$/,
 	/^constants\.[jt]s$/
@@ -185,16 +187,11 @@ const contextImports = {
 const HOST_MUTATION =
 	'appendChild|insertBefore|removeChild|replaceChild|replaceWith|setAttribute|removeAttribute|toggleAttribute|prepend|append|remove';
 const HOST_WRITERS = [
-	'src/lib/components/**',
-	'src/lib/text/text.svelte.ts',
-	'src/lib/block/block.svelte.ts',
-	'src/lib/block/inlineBlock.svelte.ts',
-	'src/lib/surface/observer.svelte.ts',
-	'src/lib/surface/attributes.ts',
-	'src/lib/surface/overlay.ts',
-	// The drop indicator draws in the overlay's layer, and pragmatic owns drag handle/preview DOM.
-	'src/lib/dnd/placement.ts',
-	'src/lib/dnd/pragmatic.ts',
+	'src/lib/view/render.ts',
+	'src/lib/view/view.ts',
+	'src/lib/view/overlay.ts',
+	'src/lib/view/remoteCarets.ts',
+	'src/lib/svelte/**',
 	'src/lib/plugins/**',
 	'src/lib/collaboration/**'
 ];
@@ -202,15 +199,15 @@ const hostWriterRules = {
 	'no-restricted-syntax': [
 		'error',
 		{
-			selector: `CallExpression[callee.property.name=/^(${HOST_MUTATION})$/][arguments.length<3]`,
+			selector: `CallExpression[callee.object.name!='tx'][callee.property.name=/^(${HOST_MUTATION})$/][arguments.length<3]`,
 			message:
-				'Only template effects and attachment bodies write the host (the host-writer rule, docs/agents/selection-and-input.md): render it from cells or declared view state.'
+				'Only view renderers and plugin mounts write the host DOM (the host-writer rule, docs/agents/selection-and-input.md).'
 		},
 		{
 			selector:
 				'AssignmentExpression[left.property.name=/^(textContent|nodeValue|innerHTML|contentEditable)$/]',
 			message:
-				'Only template effects and attachment bodies write the host (the host-writer rule, docs/agents/selection-and-input.md): render it from cells or declared view state.'
+				'Only view renderers and plugin mounts write the host DOM (the host-writer rule, docs/agents/selection-and-input.md).'
 		}
 	]
 };
@@ -307,6 +304,7 @@ const repoConfig = [
 		rules: {
 			'no-undef': 'off',
 			'no-unused-vars': 'off',
+			'no-useless-assignment': 'off',
 			'svelte/no-navigation-without-resolve': 'off',
 			'svelte/no-useless-mustaches': 'off'
 		}

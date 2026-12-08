@@ -72,8 +72,17 @@ test.describe('Phase 6 deletion boundary contract', () => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=inline');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 1, 0);
+		await waitForEditorReady(page, { requireRuntime: true });
+		await page.evaluate(() => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const id = ed.doc.children(null)[0];
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 1 },
+				focus: { block: id, offset: 1 }
+			});
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		});
 		await page.keyboard.press('Backspace');
 
 		await expect
@@ -85,7 +94,7 @@ test.describe('Phase 6 deletion boundary contract', () => {
 				},
 				{
 					type: 'paragraph',
-					content: [{ text: 'lead ' }, { type: 'mention', data: {} }, { text: ' end' }]
+					content: [{ text: 'lead ' }, { type: 'mention' }, { text: ' end' }]
 				}
 			]);
 		await expectSelection(page, {

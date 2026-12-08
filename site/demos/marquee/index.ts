@@ -1,28 +1,28 @@
-import type { JSONDoc } from 'edytor';
-import { marqueePlugin } from '$registry/edytor/chrome/index.js';
+import type { JsonDoc } from 'edytor';
 import { basePlugins } from '../base';
 import type { PluginDemo } from '../types';
 import MarqueeEditor from './MarqueeEditor.svelte';
 
-const value: JSONDoc = {
+const initial: JsonDoc = {
 	children: [
-		{ id: 'title', type: 'heading', data: { level: 2 }, content: [{ text: 'Trip checklist' }] },
+		{ id: 'title', type: 'heading', data: { level: 2 }, runs: [{ text: 'Trip checklist' }] },
 		{
 			id: 'intro',
 			type: 'paragraph',
-			content: [{ text: 'Press in the empty margin beside the blocks and drag across them.' }]
+			runs: [{ text: 'Press in the empty margin beside the blocks and drag across them.' }]
 		},
-		{ id: 'a', type: 'paragraph', content: [{ text: 'Book the train tickets' }] },
-		{ id: 'b', type: 'paragraph', content: [{ text: 'Reserve a table for Friday' }] },
-		{ id: 'c', type: 'paragraph', content: [{ text: 'Pack the camera and a charger' }] },
-		{ id: 'd', type: 'paragraph', content: [{ text: 'Print the museum pass' }] },
-		{ id: 'e', type: 'paragraph', content: [{ text: 'Check the weather the night before' }] },
-		{ id: 'end', type: 'paragraph', content: [{ text: '' }] }
+		{ id: 'a', type: 'paragraph', runs: [{ text: 'Book the train tickets' }] },
+		{ id: 'b', type: 'paragraph', runs: [{ text: 'Reserve a table for Friday' }] },
+		{ id: 'c', type: 'paragraph', runs: [{ text: 'Pack the camera and a charger' }] },
+		{ id: 'd', type: 'paragraph', runs: [{ text: 'Print the museum pass' }] },
+		{ id: 'e', type: 'paragraph', runs: [{ text: 'Check the weather the night before' }] },
+		{ id: 'end', type: 'paragraph', runs: [] }
 	]
 };
 
 export default {
-	value,
-	plugins: () => [marqueePlugin, ...basePlugins()],
+	initial,
+	plugins: () => basePlugins(),
+	chrome: { marquee: { container: '.plugin-demo' } },
 	custom: MarqueeEditor
 } satisfies PluginDemo;

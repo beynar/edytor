@@ -1,8 +1,20 @@
 import type { Component } from 'svelte';
-import type { JSONDoc, Plugin } from 'edytor';
+import type { JsonDoc, MediaPluginOptions, Plugin, SlashItem } from 'edytor';
 
 /** What the "Customize" component receives: a copy of the seed and the rest of the editor. */
-export type DemoProps = { value: JSONDoc; plugins: Plugin[] };
+export type DemoProps = { initial: JsonDoc; plugins: Plugin[] };
+
+/** Optional `<EdytorChrome>` props passed by a demo's default editor. */
+export type DemoChromeOptions = {
+	toolbar?: boolean;
+	slashMenu?: boolean | readonly SlashItem[];
+	blockHandles?: boolean;
+	blockMenu?: boolean;
+	find?: boolean;
+	dnd?: boolean;
+	marquee?: boolean | { container?: HTMLElement | string; threshold?: number };
+	upload?: MediaPluginOptions['upload'];
+};
 
 /**
  * A plugin page's demo: the default export of `site/demos/<page>/index.ts`,
@@ -10,12 +22,14 @@ export type DemoProps = { value: JSONDoc; plugins: Plugin[] };
  */
 export type PluginDemo = {
 	/** The seed document. Each editor opens its own copy; nothing is saved. */
-	value: JSONDoc;
+	initial: JsonDoc;
 	/** The "Try it" editor's plugins: the page's own, listed first, then `basePlugins()`. */
 	plugins: () => Plugin[];
+	/** Optional chrome props forwarded to `<EdytorChrome />` in the default demo. */
+	chrome?: DemoChromeOptions;
 	/**
 	 * The "Customize" editor: the component the page shows in its `check`
-	 * fence, rendering `<Edytor {value} plugins={[...yours, ...plugins]} />`,
+	 * fence, rendering `<Edytor {initial} plugins={[...yours, ...plugins]} />`,
 	 * where `yours` is the page's plugin as the fence configures it. Leave it
 	 * out where the plugin renders nothing (arrow move, input rules).
 	 */

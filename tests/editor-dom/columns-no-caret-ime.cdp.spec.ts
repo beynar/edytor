@@ -68,7 +68,7 @@ for (const [label, run] of paths)
 		expect(await valueKind(page)).toBe('none');
 		// What the screen shows is the document: the IME's write is gone.
 		await expect
-			.poll(() => page.locator('[data-edytor-id="P"] [data-edytor-text="true"]').textContent())
+			.poll(() => page.locator('[data-edytor-block="P"] [data-edytor-content]').textContent())
 			.toBe('before');
 		// A plain key after it writes nothing either.
 		await page.keyboard.press('j');

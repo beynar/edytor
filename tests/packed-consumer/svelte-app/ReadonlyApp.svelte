@@ -1,15 +1,15 @@
 <script>
-	import { Edytor, createRichTextPlugin } from 'edytor';
+	import { Edytor, richTextPlugin } from 'edytor';
 
 	const seed = {
 		children: [
 			{
 				type: 'paragraph',
 				id: 'ssr1',
-				content: [{ text: 'ssr ' }, { text: 'rendered', marks: { bold: true } }]
+				runs: [{ text: 'ssr ' }, { text: 'rendered', marks: { bold: true } }]
 			}
 		]
 	};
 </script>
 
-<Edytor readonly value={seed} plugins={[createRichTextPlugin()]} />
+<Edytor readonly initial={seed} plugins={[richTextPlugin()]} aria-label="SSR editor" />

@@ -7,7 +7,6 @@
  * demo chrome's French words are `words.fr.ts`.
  */
 import type { Labels } from '$lib/labels.js';
-import { CODE_LANGUAGES } from '$lib/plugins/code/languages.js';
 
 const octets = (count: number) => {
 	const units = ['o', 'Ko', 'Mo', 'Go', 'To'];
@@ -165,11 +164,6 @@ export const fr: Labels = {
 		notSuggested: 'Seuls le texte et les blocs peuvent être proposés'
 	}
 };
-
-/** The code languages, named in French where the name differs. */
-export const frLanguages = CODE_LANGUAGES.map((language) =>
-	language.id === 'plaintext' ? { ...language, label: 'Texte brut' } : language
-);
 
 /** The French slash keywords, by command id (they replace the English ones: the English names are kept in them). */
 export const frKeywords: Record<string, string[]> = {

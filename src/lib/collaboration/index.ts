@@ -1,17 +1,4 @@
 export {
-	freshestPublishedSelection,
-	publishPresence,
-	PresenceWriter,
-	DEFAULT_PRESENCE_THROTTLE,
-	type PresenceOptions,
-	type PresenceShare,
-	type EdytorAwarenessSelection,
-	type EdytorAwarenessState,
-	type EdytorAwarenessUser,
-	type EdytorAwarenessViewSelection
-} from './awarenessSelection.js';
-export { whenDocumentReady } from './documentSync.js';
-export {
 	createIndexeddbSync,
 	createWebsocketSync,
 	clearDocument,
@@ -19,9 +6,39 @@ export {
 	lastUpdated,
 	documentSnapshot,
 	type EdytorSync,
-	type EdytorSyncCleanup,
 	type EdytorSyncPayload,
 	type IndexeddbSyncOptions,
 	type WebsocketSync,
 	type WebsocketSyncOptions
 } from './providers.js';
+export {
+	createCommentsClient,
+	createMemoryCommentsClient,
+	CommentRequestError,
+	commentAnchors,
+	type CommentDocument,
+	type CommentFeed,
+	type CommentResult,
+	type CommentsClient,
+	type CommentsClientOptions,
+	type MemoryCommentsClient,
+	type MemoryCommentsClientOptions,
+	type CommentChange,
+	type CommentRequest,
+	type CommentRun,
+	type CommentSnapshot,
+	type CommentThread,
+	type ThreadComment
+} from './comments/index.js';
+export {
+	createHistoryClient,
+	HistoryRequestError,
+	versionDiff,
+	type HistoryClient,
+	type HistoryClientOptions,
+	type HistoryRestoreResult,
+	type HistoryUndoResult,
+	type HistoryVersion,
+	type VersionChange,
+	type VersionDiff
+} from './history/index.js';

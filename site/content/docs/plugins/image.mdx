@@ -1,41 +1,39 @@
 ---
 title: Image
-description: The image plugin adds Notion's image block, a void figure with an editable caption, alt text, width and alignment, embedded from a link, an upload you provide, or a pasted or dropped file. List it to have images.
+description: The image plugin adds a void figure block with editable captions, drag resize handles, URL sanitization, and optimistic file uploads.
 icon: image
 ---
 
-`createImagePlugin()` adds Notion's image block: an "Add an image" panel (your `empty` snippet, `createMediaEmptyPlugin({ empty })`) until the block has a source, then the image with an editable caption. Hovering the image, or selecting its block, shows handles to resize it and a toolbar to align it and set its alt text. It is not a default plugin: list `createImagePlugin()` (or `createImagePlugin({ upload })`) and the slash menu lists "Image" under `Media`. Give it an `upload`, `createImagePlugin({ upload })`, and the empty block gets an Upload and pasted or dropped image files become image blocks too.
+`imagePlugin(options?)` adds the `image` void block (or load all seven media blocks together with `mediaPlugin(options?)`): an image with an editable caption (`hasCaption: true`), drag-to-resize side handles, alignment (`left` / `center` / `right`), URL sanitization (`safeImageSrc`), and optional file uploads on paste, drop, or file input.
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
-	import { Edytor, createImagePlugin } from 'edytor';
+	import { Edytor, richTextPlugin, imagePlugin } from 'edytor';
 
-	// An Upload button next to the link field, and pasted or dropped
-	// image files uploaded into image blocks.
-	const image = createImagePlugin({
+	const image = imagePlugin({
 		upload: async (file) => {
 			const body = new FormData();
 			body.append('file', file);
 			const response = await fetch('/api/uploads', { method: 'POST', body });
-			return (await response.json()).url;
+			return (await response.json()).url as string;
 		}
 	});
 </script>
 
-<Edytor plugins={[image]} />
+<Edytor plugins={[richTextPlugin(), image]} />
 ```
 
-The image plugin takes links; given an `upload` (`createImagePlugin({ upload })`), files too ([Pasted and dropped files](/docs/editor/clipboard#pasted-and-dropped-files)). Without one, the view takes no image files: a dropped image goes to the file block when the file plugin uploads, else nowhere. Dropping files on the editor, and the drop line that shows where they land, come with the first media plugin given an `upload`: with none, a file drop is ignored.
+Pass `dndPlugin()` alongside `imagePlugin({ upload })` to support dragging external image files from the desktop onto the editor with drop indicators. For Notion-style empty-block panels and the floating alignment/alt-text toolbar, add `<EdytorChrome />` from the `edytor-chrome` registry item (which renders `MediaEmpty.svelte` and `ImageToolbar.svelte`).
 
 ## Try it
 
 <PluginDemo plugin="image" />
 
-Hover the picture to align it, resize it or set its alt text; in the empty block, click "Add an image" and upload a file or paste a link. Drag a picture from your desktop over the editor: a line shows where it lands. The editor is local to this page: uploads stay in this tab and a reload resets it.
+Hover the picture to align it, resize it, or edit its alt text; click an empty image block to upload a file or paste a link; or drag an image from your desktop onto the editor. The editor is local to this page: uploads stay in this tab and a reload resets it.
 
 ## Customize
 
-The empty block's panel (`empty`) and the toolbar over the hovered image (`toolbar`) are your snippets. Here, a dashed drop zone with a file pill and a link field, and a dark pill with three alignments and an alt field.
+To replace the image block's rendering with your own Svelte markup, pass a `SvelteBlockDef` in `<Edytor blocks={{ image: ... }} />`, or compose custom chrome around `insertImage` and `setImageWidth`:
 
 <PluginDemo plugin="image" variant="custom" />
 
@@ -43,289 +41,112 @@ The empty block's panel (`empty`) and the toolbar over the hovered image (`toolb
 <script lang="ts">
 	import {
 		Edytor,
-		createImageToolbarPlugin,
-		createMediaEmptyPlugin,
-		type ImageToolbar,
-		type JSONDoc,
-		type MediaEmptyController,
+		imagePlugin,
+		insertImage,
+		richTextPlugin,
+		setBlockData,
+		setImageWidth,
+		type Editor,
+		type JsonDoc,
 		type Plugin
 	} from 'edytor';
 
-	// The page's document and the rest of your editor's plugins (the uploads one).
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
+	let editor = $state.raw<Editor | undefined>();
+	let draftUrl = $state('');
 
-	// The empty slot and the toolbar over the hovered image, drawn below.
-	const empty = createMediaEmptyPlugin({ empty: emptySlot });
-	const toolbar = createImageToolbarPlugin({ toolbar: bar });
+	const image = imagePlugin({
+		upload: async (file) => URL.createObjectURL(file)
+	});
 
-	const aligns = [
-		{ align: 'left', label: 'Left' },
-		{ align: 'center', label: 'Center' },
-		{ align: 'right', label: 'Right' }
-	] as const;
+	function addFromUrl() {
+		if (!editor || !draftUrl.trim()) return;
+		insertImage(editor, { src: draftUrl.trim(), alt: 'Embedded image', width: 480 });
+		draftUrl = '';
+	}
+
+	function alignSelected(align: 'left' | 'center' | 'right') {
+		if (!editor || editor.selection?.kind !== 'blocks') return;
+		const id = editor.selection.ids[0];
+		if (id && editor.doc.block(id)?.type === 'image') {
+			setBlockData(editor, id, { align });
+		}
+	}
+
+	function resetWidth() {
+		if (!editor || editor.selection?.kind !== 'blocks') return;
+		const id = editor.selection.ids[0];
+		if (id) setImageWidth(editor, id, null);
+	}
 </script>
 
-<!-- A dashed drop zone: pick a file or paste a link. -->
-{#snippet emptySlot(panel: MediaEmptyController)}
-	{#if panel.pending?.status === 'uploading'}
-		<!-- The picture at once, from the file in this tab; the bar until it is stored. -->
-		<div class="zone" role="status">
-			{#if panel.preview}<img class="preview" src={panel.preview} alt="" />{/if}
-			<progress value={panel.progress ?? undefined} max="1">Uploading…</progress>
-		</div>
-	{:else if panel.readonly}
-		<div class="zone">No picture yet</div>
-	{:else}
-		<div class="zone">
-			<span class="hint">{panel.icon} Drop a picture, or</span>
-			{#if panel.canUpload}
-				<label class="pick">
-					choose a file
-					<input
-						type="file"
-						accept={panel.accept}
-						hidden
-						onchange={(event) => {
-							const picked = event.currentTarget.files?.[0];
-							if (picked) void panel.upload(picked);
-						}}
-					/>
-				</label>
-			{/if}
-			<input
-				class="link"
-				aria-label="Image link"
-				placeholder="paste a link"
-				bind:value={panel.draft}
-				{@attach panel.field}
-				onkeydown={(event) => event.key === 'Enter' && panel.embed()}
-			/>
-			{#if panel.failed}
-				<small role="alert">That link or file was refused.</small>
-			{/if}
-		</div>
-	{/if}
-{/snippet}
+<div class="bar">
+	<input bind:value={draftUrl} placeholder="https://example.com/photo.jpg" aria-label="Image URL" />
+	<button type="button" onclick={addFromUrl}>Insert</button>
+	<button type="button" onclick={() => alignSelected('left')}>Left</button>
+	<button type="button" onclick={() => alignSelected('center')}>Center</button>
+	<button type="button" onclick={() => alignSelected('right')}>Right</button>
+	<button type="button" onclick={resetWidth}>Auto width</button>
+</div>
 
-<!-- A dark pill: three alignments and a quiet alt text field. -->
-{#snippet bar(controls: ImageToolbar)}
-	{#if controls.box}
-		{@const box = controls.box}
-		<div class="pill" {@attach controls.bar}>
-			{#each aligns as { align, label } (align)}
-				<button
-					type="button"
-					aria-pressed={box.align === align}
-					onmousedown={(event) => event.preventDefault()}
-					onclick={() => controls.align(align)}
-				>
-					{label}
-				</button>
-			{/each}
-			<button
-				type="button"
-				aria-expanded={controls.editing === box.id}
-				onmousedown={(event) => event.preventDefault()}
-				onclick={() => controls.toggleAlt()}
-			>
-				Alt
-			</button>
-			{#if controls.editing === box.id}
-				<input
-					class="alt"
-					aria-label="Alt text"
-					placeholder="Describe the picture"
-					value={controls.alt}
-					oninput={(event) => controls.setAlt(event.currentTarget.value)}
-					{@attach controls.altField}
-				/>
-			{/if}
-		</div>
-	{/if}
-{/snippet}
-
-<Edytor {value} plugins={[empty, toolbar, ...plugins]} aria-label="Image demo" />
-
-<style>
-	.zone {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 8px;
-		padding: 18px 14px;
-		border: 1.5px dashed #b9b5ad;
-		border-radius: 12px;
-		background: #faf8f4;
-		color: #6b6862;
-		font-size: 14px;
-	}
-	.pick {
-		padding: 3px 10px;
-		border-radius: 999px;
-		background: #355070;
-		color: #fff;
-		font-weight: 600;
-		cursor: pointer;
-	}
-	.link {
-		flex: 1;
-		min-width: 140px;
-		padding: 4px 10px;
-		border: 1px solid #d9d7d2;
-		border-radius: 999px;
-		background: #fff;
-		font: inherit;
-		outline: none;
-	}
-	small {
-		flex-basis: 100%;
-		color: #b3402f;
-	}
-	.pill {
-		display: flex;
-		position: relative;
-		align-items: center;
-		gap: 2px;
-		width: max-content;
-		margin-left: auto;
-		padding: 3px;
-		border-radius: 999px;
-		background: #1f2328;
-		box-shadow: 0 8px 20px rgb(0 0 0 / 0.25);
-	}
-	.pill button {
-		padding: 2px 10px;
-		border: 0;
-		border-radius: 999px;
-		background: transparent;
-		color: #c9d1d9;
-		font: 600 12px/20px ui-sans-serif, system-ui, sans-serif;
-		cursor: pointer;
-	}
-	.pill button:hover {
-		color: #fff;
-	}
-	.pill button[aria-pressed='true'],
-	.pill button[aria-expanded='true'] {
-		background: #2f81f7;
-		color: #fff;
-	}
-	.alt {
-		position: absolute;
-		top: 36px;
-		right: 0;
-		width: 220px;
-		padding: 6px 10px;
-		border: 0;
-		border-radius: 10px;
-		background: #1f2328;
-		color: #e6edf3;
-		font: 13px/1.4 ui-sans-serif, system-ui, sans-serif;
-		outline: none;
-	}
-	.preview {
-		max-width: 100%;
-		border-radius: 4px;
-	}
-</style>
+<Edytor {initial} plugins={[richTextPlugin(), image, ...plugins]} bind:editor aria-label="Image demo" />
 ```
 
-## Options
+## Options (`MediaPluginOptions`)
 
-`createImagePlugin(options)` takes an `ImagePluginOptions`: `upload`, an `Uploader` (`(file, report) => Promise<string>`) that stores a file and answers its URL; without it the plugin takes links only. Its chrome's parts that draw your markup are their own plugins: the empty block's panel (`createMediaEmptyPlugin({ empty })`), the toolbar over the hovered image (`createImageToolbarPlugin({ toolbar })`: the alignment buttons and the alt field at its top right, their behavior `{@attach toolbar.bar}` and `{@attach toolbar.altField}`; without it, the resize handles alone) See [Menus and handles](/docs/customization/menus#image-toolbar).
+<TypeTable
+  type={{
+    upload: {
+      type: "(file: File) => Promise<string>",
+      description: "Stores an image file and resolves with its URL. Enables file upload inputs on empty image blocks as well as pasted and dropped image files.",
+    },
+  }}
+/>
 
-## The kind
+You can also pass `upload` once to `mediaPlugin({ upload })` to register image, video, audio, file, embed, bookmark, and page blocks together.
 
-| Kind    | Element  | Data (`ImageData`)                                                   | Preset                                                        |
-| ------- | -------- | -------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `image` | `figure` | `{ src?: string, alt?: string, width?: number, align?: ImageAlign }` | Image (🖼, group `Media`, keywords `picture`, `photo`, `img`) |
+## Block shape & sanitization
 
-| Key     | Meaning                                                                                                                            |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `src`   | The image's source (see below). Without one the block shows the "Add an image" panel.                                               |
-| `alt`   | The image's text alternative, rendered as its `alt`. None renders `alt=""` (a decorative image).                                    |
-| `width` | Its width in CSS pixels, never more than its block (`max-width: 100%`). None: its natural width.                                    |
-| `align` | `'left'`, `'center'` (the default) or `'right'`: where an image narrower than its block sits. Any other value reads as `'center'`.  |
+| Field     | Type                           | Meaning                                                             |
+| --------- | ------------------------------ | ------------------------------------------------------------------- |
+| `src`     | `string`                       | Validated via `safeImageSrc(value)`                                 |
+| `alt`     | `string`                       | Image `alt` attribute (defaults to `""`)                            |
+| `width`   | `number`                       | CSS pixel width (minimum `48` px; omitted renders natural width)    |
+| `align`   | `'left' \| 'center' \| 'right'` | Horizontal alignment (defaults to `'center'`)                      |
+| `caption` | `string`                       | Optional static caption (editable captions live in `block.runs`)    |
 
-The block is void: it is not part of the text flow, takes no children and is never merged. Its only text is the caption, which stays editable. A click on the picture selects the block, as in Notion (its toolbar shows, <kbd>Delete</kbd> removes it, see [presses on chrome](/docs/customization/blocks#presses-on-chrome)); a click in the caption puts the caret there, at the click. The command id is `block.image`. The kind declares no `empty` shape, so turning a paragraph into an image keeps the paragraph's text as the caption.
-
-A source is accepted only when it is an `http:` or `https:` URL, a `blob:` URL or an inline `data:image/…` URL. Any other value, in the document or typed in the panel, is treated as no source. The check is exported as `safeImageSrc(value)` (the accepted source, or `null`), and the types `ImageData` and `ImageAlign` and the constant `MIN_IMAGE_WIDTH` are exported too. A failed `upload` shows the panel's error instead of an image.
-
-An inline image is stored in the document itself, and every catch-up and every update that carries the block sends it again, so the plugin takes one only up to `MAX_INLINE_IMAGE_BYTES` (1 MiB of its `data:` URL). Give the plugin an `upload` that stores the file and answers its URL: that is the way to add a large image.
-
-- A larger one pasted in the link field is refused with a message that points to the Upload button (or, without `upload`, to hosting the file and pasting its link), and an HTML paste does not import it. A document that already holds a larger one still shows it.
-- `storableImageSrc(value)` is the check the writes use (`safeImageSrc`, but no inline image over the cap).
-
-:::warning
-In a collaborative document, `upload` is also the way to add more than a few images: the [room's document quota](/docs/server/room#quotas) is 2 MiB by default, so two or three inline images near the cap fill it, and the room then refuses every later edit.
-:::
-
-## Empty block
-
-Without a source, the block shows an "Add an image" button. Clicking it opens a panel with:
-
-- a link field ("Paste the image link…"); <kbd>Enter</kbd> or the "Embed image" button sets `data.src`;
-- an "Upload" button, only with the plugin's `upload`. It opens a file picker for images, calls `upload(file)` and embeds the URL it answers;
-- a short error line when the link is not an accepted source.
-
-In a readonly view the block shows a passive placeholder instead, with no button, link field or file picker, so a viewer can never start `upload`. In an editable view the write is a `src` data write (`patchData`), one undo step.
+`safeImageSrc(value)` accepts absolute `http:`/`https:` URLs, `blob:` URLs wrapping a safe web URL, safe same-origin `/…` paths, and raster `data:image/*` URLs (excluding SVG to prevent script execution). Any other URL is rejected.
 
 ## Pasting and dropping files
 
-With the plugin's `upload`, the view claims a paste or a drop that carries image files (an `image/*` type), as Notion does:
+When `imagePlugin({ upload })` (or `mediaPlugin({ upload })`) is active:
 
-1. Each file becomes an empty image block. A pasted one goes where a pasted image goes (after the caret's line, the text after the caret moving to a new line, as for an [HTML image](/docs/editor/clipboard#where-pasted-content-goes)). A dropped one goes where the drop indicator shows while you drag it over the editor: the same line a block drag draws, between blocks, inside one or beside one, as Notion does ([Pasted and dropped files](/docs/editor/clipboard#pasted-and-dropped-files)); it never replaces a block selection. All the files of one paste or drop are one command and **one undo step**.
-2. While its file uploads, your `empty` snippet shows it: the picture shows at once: the controller's `preview` is a local `blob:` URL of the file (never stored, revoked once the upload ends) and its `progress` fills as `upload(file, report)` calls `report.progress(fraction)` (`null` without it), as for a media block (`pending` is `{ status: 'uploading', preview, name, size, progress }`); the demo shows the picture with a bar. Without the media empty plugin, the block's own markup shows the picture and the bar (`[data-edytor-upload]`). This is this view's state only: a peer sees the empty image block until the URL arrives.
-3. When `upload(file)` answers, its URL fills the block's `src`. That write is kept out of the history (`dispatcher.outside`, see [History](/docs/editor/history)), so the paste stays the one step: undo removes the image, URL included, and redo brings it back whole. When the upload ends while the image is not shown (its paste undone, the block deleted), this view keeps the URL and fills the block when it shows again (a redo, an undo of the delete), still outside the history. A block that never comes back gets nothing.
-4. A failed upload, or an answer that is not an accepted source, leaves the block empty, its panel open with "The upload failed: try again or paste a link." Embedding a link or an upload from that panel clears the error.
+1. Pasting or dropping image files calls `insertUploadedFiles(editor, files)`, inserting all accepted blocks in **one atomic undo step**.
+2. Each block immediately displays an optimistic local `blob:` preview (`data-uploading="true"`, queryable via `isMediaUploading(editor, blockId)`).
+3. When `upload(file)` resolves to a safe URL, the block's `data.src` is patched with origin `'media-upload'` and the temporary object URL is revoked. If the upload fails or returns an unsafe URL, the empty placeholder block is removed.
 
-A paste whose HTML shows text (an office app also puts a picture of the copied text on the clipboard) is imported as HTML instead. A file that is no image goes to the video, audio or file kind listed, in the same paste ([Pasted and dropped files](/docs/editor/clipboard#pasted-and-dropped-files)); one no kind takes is left to your own [`onPaste`](/docs/editor/clipboard#plugin-hooks) hook (unclaimed, it inserts nothing). A readonly view ignores the paste.
-
-## Resize, alignment and alt text
-
-Hovering an image in an editable view shows, in the editor's overlay (never inside the editable host), the chrome below. With no image under the pointer, an image block that is the whole block selection (clicked, or selected from the keyboard) shows it too, so its alignment and alt text are reachable without hovering.
-
-- **A resize handle on each side**, a pill at mid-height. Dragging one resizes the image live; the release writes `data.width` (whole pixels, one undo step). A centered image grows on both sides, so it changes by twice the pointer's move; a left- or right-aligned one changes by the move. The width stays between `MIN_IMAGE_WIDTH` (48 px) and the block's width. While you drag, only your view shows the new width (no peer gets a frame); <kbd>Escape</kbd> drops the drag and writes nothing, and the editor takes the keys after the release, so <kbd>Mod</kbd>+<kbd>Z</kbd> undoes it at once.
-- **A toolbar** at the image's top right: Align left, Align center and Align right (each sets `data.align`, one undo step) and Alt text, which opens a field under it. Typing there writes `data.alt` as you type; the keystrokes group into one undo step, as in a field bound to `block.data` (a replaced value, or a pause past the history's capture window, starts a new one). <kbd>Enter</kbd> or <kbd>Escape</kbd> closes it and gives the keys back to the editor; a press outside the field and the toolbar, or focus moving elsewhere, closes it too, and the chrome follows the pointer again.
-
-A readonly view shows none of this, and a drag in progress ends when the view turns readonly.
-
-## Image and caption
-
-With a source, the block renders the image (its `alt`, its `width`, not draggable) in a wrapper that places it by `align`, then the caption in a `<figcaption>`. With [`richTextPlaceholder`](/docs/customization/placeholder#notion-placeholders), an empty caption shows "Write a caption…" while focused.
-
-To set the source from code:
+## Commands & helpers
 
 ```ts title="src/lib/set-image.ts" check
-block.data.src = 'https://example.com/photo.jpg';
-block.data.alt = 'A red barn';
-block.data.width = 320;
-block.data.align = 'left';
+import { insertImage, safeImageSrc, setBlockData, setImageWidth, type BlockId, type Editor } from 'edytor';
+
+export function insertAndConfigureImage(editor: Editor): BlockId | undefined {
+	const src = safeImageSrc('https://example.com/photo.jpg');
+	if (!src) return undefined;
+	const id = insertImage(editor, { src, alt: 'A red barn', width: 320 });
+	if (id) {
+		setBlockData(editor, id, { align: 'left' });
+		setImageWidth(editor, id, 420);
+	}
+	return id;
+}
 ```
-
-The writes of one task are one `patchData`: one command and one undo step, however many properties they write.
-
-## Clipboard
-
-- Copying exports `<figure><img src="…" alt="…" width="…"><figcaption>caption</figcaption></figure>` (no `img` without a source, no `width` without one), with `data-align="left"` or `"right"` on the `figure` when the image is not centered.
-- Pasting HTML imports a `figure` that contains an `img` with an accepted `src`, and a bare `img` with one, as an image block: its source, its `alt`, its `width` attribute (when a positive number) and the figure's `data-align`. An `img` inside a paragraph splits it around the image ([HTML import](/docs/editor/clipboard#html-import)).
 
 ## Styling
 
-The [Notion theme](/docs/customization/styling#notion-theme) styles the block. Without it, target:
-
-| Selector                          | Matches                                |
-| --------------------------------- | -------------------------------------- |
-| `[data-edytor-type='image']`      | The `figure`                           |
-| `[data-edytor-image]`             | The wrapper around the `img` (`data-align`) |
-| `[data-edytor-image-empty]`       | Where the empty state (your `empty` snippet) renders |
-| `[data-edytor-image-resize]`      | A resize handle in the overlay (`="left"`, `="right"`; `data-dragging="true"` while it drags); its `::after` is the pill |
-| `[data-edytor-image-toolbar-slot]` | Where your `toolbar` renders, at the image's top right |
-| `[data-edytor-image-toolbar]`     | Your toolbar's bar (`toolbar.bar` marks it) |
-| `[data-edytor-image-alt]`         | Your alt text field (`controls.altField` marks it) |
-
-The plugin places the resize handles and their pills; the [Notion theme](/docs/customization/styling#notion-theme) paints the pills (a dark pill with a light ring, `--edytor-image-handle-color`), and without it they are unpainted. An `empty` failure is `"invalid"`, `"upload"` for a failed upload, or `"inline"` for an inline image over 1 MiB.
-
-To change the markup, list a plugin that names the `image` kind's `snippet` (see [Restyling a kind](/docs/editor/edytor-component#restyling-a-kind)) before `createImagePlugin(...)`: the image plugin's other fields stay. To replace the kind itself, define every field you need in your own plugin: definitions are first-wins, field by field.
-
-**Placement.** The package places no popup: your markup places itself by the image toolbar's `toolbar.anchor` (the image: its top right), a virtual element read live. With Floating UI, `computePosition(anchor, element, { strategy: 'fixed', middleware: [offset(8), flip(), shift({ padding: 8 })] })` under `autoUpdate`; with bits-ui, `customAnchor={anchor}`. See [Menus and handles](/docs/customization/menus).
+| Selector                      | Matches                                                            |
+| ----------------------------- | ------------------------------------------------------------------ |
+| `[data-edytor-type='image']`  | Outer block wrapper                                                |
+| `[data-edytor-image]`         | Inner `<figure class="v9-image">` (`data-align`, `data-resizing`, `data-uploading`) |
+| `[data-edytor-image-resize]`  | Side drag resize handles (`="left"`, `="right"`)                   |
+| `.v9-caption`                 | Editable `<figcaption>`                                            |

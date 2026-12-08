@@ -42,11 +42,25 @@ const open = async (page: Page, children: unknown[], dir: 'ltr' | 'rtl' = 'ltr')
 const readStops = (page: Page) =>
 	page.evaluate(() => {
 		const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-		const { kind, start, end, isCollapsed, isReversed } = edytor.selection.projection;
-		const ids: string[] = edytor.facade.order();
-		const at = (point: { block: string; offset: number } | null) =>
-			point ? [ids.indexOf(point.block), point.offset] : null;
-		return { kind, start: at(start), end: at(end), collapsed: isCollapsed, reversed: isReversed };
+		const sel = edytor.selection;
+		const ids: string[] = [...edytor.doc.order()];
+		if (!sel) return { kind: 'none', start: null, end: null, collapsed: true, reversed: false };
+		if (sel.kind === 'blocks') {
+			return { kind: 'blocks', start: null, end: null, collapsed: false, reversed: false };
+		}
+		const ai = ids.indexOf(sel.anchor.block);
+		const fi = ids.indexOf(sel.focus.block);
+		const reversed = ai > fi || (ai === fi && sel.anchor.offset > sel.focus.offset);
+		const start = reversed ? sel.focus : sel.anchor;
+		const end = reversed ? sel.anchor : sel.focus;
+		const collapsed = start.block === end.block && start.offset === end.offset;
+		return {
+			kind: 'text',
+			start: [ids.indexOf(start.block), start.offset],
+			end: [ids.indexOf(end.block), end.offset],
+			collapsed,
+			reversed
+		};
 	});
 
 const expectStops = (page: Page, expected: Record<string, unknown>) =>
@@ -129,10 +143,18 @@ test.describe('V6 — atoms at block edges', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await open(page, EDGES);
-		// Text elements: ab 0, y 1, '' 2, cd 3.
-		await setSelectionByTextIndex(page, 1, 1);
+		await page.evaluate(() => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const id = ed.doc.children(null)[1];
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 1 },
+				focus: { block: id, offset: 1 }
+			});
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		});
 		await page.keyboard.press('Shift+ArrowRight');
-		await expectStops(page, { kind: 'atom', start: [1, 1], end: [1, 2] });
+		await expectStops(page, { kind: 'text', start: [1, 1], end: [1, 2] });
 		await page.keyboard.press('Shift+ArrowRight');
 		await expectStops(page, { kind: 'text', start: [1, 1], end: [2, 0], reversed: false });
 		issues.assertClean();
@@ -143,8 +165,16 @@ test.describe('V6 — atoms at block edges', () => {
 	}) => {
 		const issues = trackPageIssues(page);
 		await open(page, [p('ab'), p('', '@', 'xy')]);
-		// Text elements: ab 0, '' 1, xy 2.
-		await setReverseSelectionByTextIndex(page, 2, 0, 2, 2);
+		await page.evaluate(() => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const id = ed.doc.children(null)[1];
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 3 },
+				focus: { block: id, offset: 1 }
+			});
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		});
 		await expectStops(page, { start: [1, 1], end: [1, 3], reversed: true });
 		await page.keyboard.press('Shift+ArrowLeft');
 		await expectStops(page, { kind: 'text', start: [1, 0], end: [1, 3], reversed: true });
@@ -159,6 +189,7 @@ test.describe('V6 follow-up — focus-moving vertical extension, anchored atom s
 	test('Shift+ArrowDown then Shift+ArrowUp returns to the original caret', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await open(page, [p('abcdef'), p('ghijkl'), p('mnopqr')]);
+		await page.addStyleTag({ content: '[data-edytor] { font-family: monospace; }' });
 		await setSelectionByTextIndex(page, 1, 3);
 		await page.keyboard.press('Shift+ArrowDown');
 		await expectStops(page, { start: [1, 3], end: [2, 3], reversed: false });
@@ -178,11 +209,19 @@ test.describe('V6 follow-up — focus-moving vertical extension, anchored atom s
 		}) => {
 			const issues = trackPageIssues(page);
 			await open(page, [p('ab', '@', 'cd')]);
-			// Text elements: ab 0, cd 1.
-			await setSelectionByTextIndex(page, offset === 2 ? 0 : 1, offset === 2 ? 2 : 0);
+			await page.evaluate((off) => {
+				const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+				const id = ed.doc.children(null)[0];
+				ed.setSelection({
+					kind: 'range',
+					anchor: { block: id, offset: off },
+					focus: { block: id, offset: off }
+				});
+				document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+			}, offset);
 			await expectStops(page, caretAt(0, offset));
 			await page.keyboard.press(`Shift+${first}`);
-			await expectStops(page, { kind: 'atom', start: [0, 2], end: [0, 3] });
+			await expectStops(page, { kind: 'text', start: [0, 2], end: [0, 3] });
 			await page.keyboard.press(`Shift+${second}`);
 			await expectStops(page, caretAt(0, offset));
 			issues.assertClean();

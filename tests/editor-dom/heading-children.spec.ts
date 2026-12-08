@@ -14,14 +14,14 @@ const children = [
 	{
 		id: 'T',
 		type: 'heading',
-		data: { level: 'h1' },
+		data: { level: 1 },
 		content: [{ text: 'Title' }],
 		children: [kid('a', 'nested')]
 	},
 	{
 		id: 'S',
 		type: 'heading',
-		data: { level: 'h2' },
+		data: { level: 2 },
 		content: [{ text: 'Section' }],
 		children: [kid('b', 'body')]
 	},
@@ -48,9 +48,12 @@ test.describe('a heading with children', () => {
 	test('a page-level h1 rule styles the title, not the nested paragraph', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await open(page);
+		await page.evaluate(() =>
+			document.querySelector('[data-testid="editor-shell"]')?.classList.remove('edytor-notion')
+		);
 		await page.addStyleTag({ content: 'h1 { letter-spacing: -2px; font-family: serif }' });
-		const title = await styleOf(page, '[data-edytor-id="T"] > h1');
-		const nested = await styleOf(page, '[data-edytor-id="a"] p');
+		const title = await styleOf(page, '[data-edytor-block="T"] > h1');
+		const nested = await styleOf(page, '[data-edytor-block="a"] p');
 		expect([title.letterSpacing, title.fontFamily]).toEqual(['-2px', 'serif']);
 		expect(nested.letterSpacing).not.toBe('-2px');
 		expect(nested.fontFamily).not.toBe('serif');
@@ -67,25 +70,25 @@ test.describe('a heading with children', () => {
 			content: 'h1 { letter-spacing: -2px } blockquote { margin: 20px; border-left: 5px solid red }'
 		});
 		await notionTheme(page);
-		expect(await styleOf(page, '[data-edytor-id="T"] > h1')).toMatchObject({
+		expect(await styleOf(page, '[data-edytor-block="T"] > h1')).toMatchObject({
 			fontSize: '40px',
 			fontWeight: '700',
 			letterSpacing: 'normal'
 		});
 		expect(
 			await page
-				.locator('[data-edytor-id="Q"] > blockquote')
+				.locator('[data-edytor-block="Q"] > blockquote')
 				.evaluate((node) => [
 					getComputedStyle(node).marginLeft,
 					getComputedStyle(node).borderLeftWidth
 				])
 		).toEqual(['0px', '0px']);
-		expect(await styleOf(page, '[data-edytor-id="S"] > h2')).toMatchObject({
+		expect(await styleOf(page, '[data-edytor-block="S"] > h2')).toMatchObject({
 			fontSize: '24px',
 			fontWeight: '600'
 		});
 		for (const id of ['a', 'b', 'c'])
-			expect(await styleOf(page, `[data-edytor-id="${id}"] p`)).toMatchObject({
+			expect(await styleOf(page, `[data-edytor-block="${id}"] p`)).toMatchObject({
 				fontSize: '16px',
 				fontWeight: '400'
 			});
@@ -99,7 +102,7 @@ test.describe('a heading with children', () => {
 			const issues = trackPageIssues(page);
 			await open(page);
 			if (themed) await notionTheme(page);
-			const title = page.locator('[data-edytor-id="T"] > h1');
+			const title = page.locator('[data-edytor-block="T"] > h1');
 			const box = (await title.boundingBox())!;
 			const text = await title.evaluate((node) => {
 				const range = document.createRange();

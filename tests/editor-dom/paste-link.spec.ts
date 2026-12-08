@@ -26,7 +26,7 @@ test.describe('pasting a URL over selected text', () => {
 
 		await expect
 			.poll(async () => (await readJsonByTestId<Value>(page, 'value')).children[1]?.content)
-			.toEqual([{ text: 'n' }, { text: 'ot', marks: { link: { href: URL } } }, { text: 'e' }]);
+			.toEqual([{ text: 'n' }, { text: 'ot', marks: { link: URL } }, { text: 'e' }]);
 		await expect(page.locator(`[data-edytor] a[href="${URL}"]`)).toHaveText('ot');
 		expect(await page.evaluate(() => getSelection()?.toString())).toBe('ot');
 

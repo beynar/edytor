@@ -4,14 +4,18 @@ description: The package entry points of edytor, what each exports, and where ea
 icon: package
 ---
 
-The `edytor` package has five code entry points and one stylesheet. Only the root contains Svelte components; the other entries have no Svelte in their import graph and run in Node and in Cloudflare Workers.
+The `edytor` package has ten code entry points and one stylesheet. Only `edytor` and `edytor/svelte` contain Svelte components; every other entry has zero Svelte in its import graph and runs in plain TypeScript, Node 22+, and Cloudflare Workers.
 
 | Import | Contains | Runs in |
 | --- | --- | --- |
-| `edytor` | `<Edytor>`, `<CollaborativeEdytor>`, bundled plugins, handles, the document API, sync factories | A Svelte bundler (SvelteKit, Vite) |
-| `edytor/crdt/edytor` | The document API and its full vocabulary, `bindCrdt`, awareness, attribution, migration | Browser, Node 22+, Workers |
+| `edytor` | `<Edytor>`, `<CollaborativeEdytor>`, `useEdytor`, `createEditor`, all bundled plugins & headless chrome controllers, `createCrdtBackend`, `connectSync`, `createPresence`, CRDT document API, sync factories | A Svelte bundler (SvelteKit, Vite) |
+| `edytor/core` | Framework-agnostic core (`createEditor`, `createLocalBackend`), selection & commands, imperative DOM view (`createView`), and all bundled v9 plugins & chrome controllers (0 KB Svelte) | Browser, Node 22+, Workers |
+| `edytor/svelte` | `<Edytor>`, `<CollaborativeEdytor>`, `useEdytor`, `SvelteBlockDef`, `SvelteMarkDef` | A Svelte bundler (SvelteKit, Vite) |
+| `edytor/collab` | `createCrdtBackend`, `connectSync`, `createPresence`, `mountRemoteCarets` (0 KB Svelte) | Browser, Node 22+, Workers |
+| `edytor/migrate` | Idempotent v8 → v9 migration utilities (`migrateV8Json`, `needsV8JsonMigration`, `migrateV8Backend`, `needsV8BackendMigration`, `migrateV8Doc`) | Browser, Node 22+, Workers |
+| `edytor/crdt/edytor` | Headless CRDT document API (`createDocument`, `loadDocument`, `attachDocument`, `EdytorDocument`), `bindCrdt`, awareness, attribution | Browser, Node 22+, Workers |
 | `edytor/export` | `toHTML`, `toMarkdown`, `fromHTML`, `fromMarkdown`, `textToBlocks`, `mdxComponent` and the bundled kinds' forms ([Import and export](/docs/editor/import-export)) | Browser, Node 22+, Workers |
-| `edytor/protocol` | The wire vocabulary: frames, message types, codecs, generation records, the admission gates, the raw provider classes | Browser, Node 22+, Workers |
+| `edytor/protocol` | The wire vocabulary: frames, message types, codecs, generation records, admission gates, raw provider classes (`WebsocketProvider`, `IndexeddbPersistence`) | Browser, Node 22+, Workers |
 | `edytor/crdt` | The vendored CRDT engine itself (Yjs v14 fork) | Browser, Node 22+, Workers |
 | `edytor/cloudflare` | `DocumentRoom` (a Durable Object), `attachRoom` (for your own Durable Object), `routeDocumentSocket` with `requestedReplica`, `routeDocumentHistory` (the [version history](/docs/server/history)), `routeDocumentComments` (the [comment threads](/docs/server/comments)), and `closedSocket` | Cloudflare Workers only |
 | `edytor/themes/notion.css` | The [Notion theme](/docs/customization/styling#notion-theme) stylesheet | Any bundler that imports CSS |
@@ -28,27 +32,79 @@ The root entry is what a Svelte app imports:
 import {
 	Edytor, // local-first editor component (zero Yjs)
 	CollaborativeEdytor, // collaborative editor with CRDT sync & presence
-	useEdytor, // the editor instance from inside the component tree
-	Block, Text, InlineBlock, // handle classes
-	createRichTextPlugin, createSuggestionsPlugin, // opt-in content & suggestion plugins
-	createArrowMovePlugin, createPresencePlugin, // keyboard moves & presence
-	createImagePlugin,
-	textToBlocks, // a string or markdown as blocks (suggestions)
-	createCodePlugin, createMarkdownShortcutsPlugin,
-	createSlashMenuPlugin, createToolbarPlugin, createBlockMenuPlugin, createBlockHandlesPlugin,
-	richTextOperations, richTextPlaceholder, convertToKind,
-	createDocument, loadDocument, attachDocument, // CRDT document API
-	createIndexeddbSync, createWebsocketSync, clearDocument // sync factories
+	useEdytor, // the Editor instance from inside the component tree
+	createEditor, // framework-agnostic editor factory
+	createLocalBackend, // in-memory single-user backend
+	createCrdtBackend, // Yjs v14 CRDT backend
+	connectSync, // IndexedDB + WebSocket + Awareness wiring
+	createPresence, // CRDT-anchored remote presence handle
+	richTextPlugin,
+	markdownShortcutsPlugin,
+	codePlugin,
+	tablePlugin,
+	columnsPlugin,
+	imagePlugin,
+	suggestionsPlugin,
+	commentsPlugin,
+	dndPlugin,
+	createSlashMenuController,
+	createToolbarController,
+	createBlockMenuController,
+	createBlockHandlesController,
+	toggleMark,
+	setBlockType,
+	createDocument,
+	loadDocument,
+	attachDocument, // headless CRDT document API
+	createIndexeddbSync,
+	createWebsocketSync,
+	clearDocument // sync factories
 } from 'edytor';
 ```
 
-It also exports what a Svelte app needs of `edytor/crdt/edytor`: the document factories and class, their errors (`SchemaMismatchError`, `SyncRefusedError`, …), `defaultSemantics` and `semanticsOf`, the JSON types (`JSONDoc`, `JSONBlock`, `JSONText`, `JSONInlineBlock`) and the command results (`OpResult`, `Plan`, `Prepared`, `DocChange`). The rest of the document's vocabulary (`BlockSpec`, `Destination`, `ProjectedDoc`, `DocAnchor`, `toBlockSpec`, …) is imported from `edytor/crdt/edytor`, which a Svelte app can import too.
-
 Because it contains `.svelte` files, the root entry needs a bundler that compiles Svelte. Plain Node cannot import it.
+
+## `edytor/core` and `edytor/collab`
+
+Use `edytor/core` when mounting Edytor without Svelte (vanilla JS, React, Vue, Web Components, or headless tests), and add `edytor/collab` for CRDT sync and presence:
+
+```ts title="vanilla.ts" check
+import { createEditor, createView, richTextPlugin } from 'edytor/core';
+import { createCrdtBackend, connectSync, createPresence } from 'edytor/collab';
+
+const backend = createCrdtBackend({
+	initial: { children: [{ type: 'paragraph', runs: [{ text: 'Hello v9' }] }] }
+});
+const editor = createEditor({ backend, plugins: [richTextPlugin()] });
+const sync = connectSync(backend, { room: 'doc-1' });
+const presence = createPresence(editor, sync.awareness, { name: 'Ada' });
+const view = createView(editor, document.getElementById('editor')!);
+
+void [presence, view];
+```
+
+## `edytor/migrate`
+
+Idempotent, DOM-free, Worker-safe migration helpers for upgrading v8 documents (`JSONDoc`, live v9 `DocBackend`, or vendored Yjs v14 `YDoc`) to canonical v9 shapes:
+
+```ts title="migrate.ts" check
+import { migrateV8Json, needsV8JsonMigration } from 'edytor/migrate';
+
+const legacy = {
+	children: [{ type: 'bulleted-list-item', content: [{ text: 'First item' }] }]
+};
+
+if (needsV8JsonMigration(legacy)) {
+	const { doc, report } = migrateV8Json(legacy);
+	console.log(report.blocksConverted, doc.children[0]);
+}
+```
+
+See the [v9 migration guide](/docs/reference/migration#900) for every transformation performed.
 
 ## `edytor/crdt/edytor`
 
-The same document surface without Svelte. Use it on a server, in a script, in a worker or anywhere the component cannot load:
+The headless CRDT document surface without Svelte. Use it on a server, in a script, in a worker or anywhere the component cannot load:
 
 ```ts title="headless.ts" check
 import { createDocument, loadDocument } from 'edytor/crdt/edytor';
@@ -148,15 +204,17 @@ It imports `cloudflare:workers`, so it loads only inside a Worker. It is built o
 
 ## Bundle size and tree-shaking
 
-- **Import what you render.** Every JavaScript module in the package is free of side effects (`sideEffects` lists only CSS), so a bundler drops the plugins you never import. The code plugin, with TanStack Highlight and its stylesheet, ships only in apps that import `createCodePlugin`.
-- **The engine is pruned.** `edytor/crdt` is Edytor's fork of Yjs v14, cut down to what Edytor runs on. The document API reaches the engine through one fixed object of the symbols it calls, so an app that never imports `edytor/crdt` itself bundles only what those symbols reach. `bindCrdt(Y)` with the whole namespace (`import * as Y from 'edytor/crdt'`) keeps the whole pruned engine.
-- **Headless code stays small.** `edytor/crdt/edytor` has no Svelte and no view code: a server route or Worker that reads and edits documents does not pull in the editor.
+- **Import what you render.** Every JavaScript module in the package is free of side effects (`sideEffects` lists only CSS), so a bundler drops the plugins and commands you never import. The code plugin, with TanStack Highlight, ships only in apps that import `codePlugin`.
+- **Zero-Svelte core.** `edytor/core` and `edytor/collab` carry zero Svelte runtime, and `<Edytor>` itself runs on `createLocalBackend` without bundling Yjs unless you import `CollaborativeEdytor` or `edytor/collab`.
+- **The engine is pruned.** `edytor/crdt` is Edytor's fork of Yjs v14, cut down to what Edytor runs on.
 - **One engine.** Never add the `yjs` package next to Edytor: it is a second, incompatible engine.
 
 ## Choosing an entry
 
-- Rendering an editor: `edytor`.
-- Reading, converting or editing a document in Node, a SvelteKit server route or a Worker: `edytor/crdt/edytor`.
+- Rendering an editor in Svelte: `edytor` (or `edytor/svelte` + `edytor/core`).
+- Framework-agnostic editor without Svelte: `edytor/core` (+ `edytor/collab` for real-time sync).
+- Migrating v8 JSON, backends, or YDocs to v9: `edytor/migrate`.
+- Reading, converting or editing a CRDT document in Node, a SvelteKit server route or a Worker: `edytor/crdt/edytor`.
 - Exporting a document as HTML or Markdown, or importing either, anywhere: `edytor/export`.
 - Speaking the wire protocol yourself, or driving a raw provider: `edytor/protocol`.
 - Handling raw updates, or passing the engine to `bindCrdt`: `edytor/crdt`.

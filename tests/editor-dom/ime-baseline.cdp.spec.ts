@@ -895,7 +895,7 @@ const threeLines = async (page: Page) => {
 };
 const domTexts = (page: Page) =>
 	page.evaluate(() =>
-		[...document.querySelectorAll('[data-edytor-text="true"]')].map((element) =>
+		[...document.querySelectorAll('[data-edytor-content]')].map((element) =>
 			(element.textContent ?? '').replace(/\u200B/g, '')
 		)
 	);
@@ -980,7 +980,7 @@ test.describe('cdp IME — composition over a text range (SW14-ime-1)', () => {
 				(document.querySelector('[data-edytor-block]')?.textContent ?? '').replace(/\u200B/g, '')
 			);
 		const mention = await page.evaluate(
-			() => document.querySelector('[data-edytor-inline-block]')?.textContent ?? ''
+			() => document.querySelector('[data-edytor-atom]')?.textContent ?? ''
 		);
 		for (const step of ['に', 'にほ']) {
 			await ime.compose(step);
@@ -1023,7 +1023,7 @@ test.describe('cdp IME — composition over a text range (SW14-ime-1)', () => {
 			);
 		// The atom after the range stays; its text follows it.
 		const mention = await page.evaluate(
-			() => document.querySelectorAll('[data-edytor-inline-block]')[1]?.textContent ?? ''
+			() => document.querySelectorAll('[data-edytor-atom]')[1]?.textContent ?? ''
 		);
 		for (const step of ['に', 'にほ']) {
 			await ime.compose(step);

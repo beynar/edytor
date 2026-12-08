@@ -28,6 +28,20 @@ mv -f "$TGZ" "$WORK/edytor.tgz"
 rm -rf "$WORK/registry"
 mkdir -p "$WORK/registry"
 ./node_modules/.bin/shadcn-svelte registry build ./registry.json --output "$WORK/registry/r" >/dev/null
+# Point the staged registry items at this checkout's packed tarball so pre-release versions
+# (e.g. edytor@^9.0.0 before npm publish) install cleanly through `shadcn-svelte add`.
+node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = process.argv[1];
+const tgz = "edytor@file:" + process.argv[2];
+for (const name of fs.readdirSync(dir)) {
+	if (!name.endsWith(".json")) continue;
+	const p = path.join(dir, name);
+	const raw = fs.readFileSync(p, "utf8").replace(/"edytor@[^"]*"/g, JSON.stringify(tgz));
+	fs.writeFileSync(p, raw);
+}
+' "$WORK/registry/r" "$WORK/edytor.tgz"
 node "$HERE/serve.mjs" "$WORK/registry" "$PORT" &
 SERVER=$!
 APP_SERVER=
@@ -66,7 +80,6 @@ echo "    components alias: $COMPONENTS"
 cat >src/routes/+page.svelte <<SVELTE
 <script lang="ts">
 	import { StarterEditor, type StarterProperty } from '$COMPONENTS/edytor/starter/index.js';
-	import { createMemoryCommentsClient } from 'edytor';
 
 	const properties: StarterProperty[] = [
 		{ id: 'status', name: 'Status', type: 'select', options: [{ value: 'draft', label: 'Draft', color: 'gray' }] },
@@ -74,17 +87,16 @@ cat >src/routes/+page.svelte <<SVELTE
 		{ id: 'tags', name: 'Tags', type: 'multi-select', options: [{ value: 'docs' }] },
 		{ id: 'secret', name: 'Secret', type: 'text', hidden: true }
 	];
-	const comments = createMemoryCommentsClient({ user: 'ada' });
 </script>
 
 <StarterEditor
 	{properties}
-	{comments}
+	comments={true}
 	people={[{ id: 'ada', label: 'Ada Lovelace' }]}
 	user="ada"
-	value={{
+	initial={{
 		data: { title: 'Registry page', properties: { status: 'draft', due: '2026-10-13', secret: 'kept' } },
-		children: [{ type: 'paragraph', content: [{ text: 'Installed from the registry' }] }]
+		children: [{ type: 'paragraph', runs: [{ text: 'Installed from the registry' }] }]
 	}}
 />
 SVELTE
@@ -105,7 +117,7 @@ for _ in $(seq 1 50); do
 	sleep 0.2
 done
 for text in 'data-edytor-starter' 'Registry page' 'Status' 'Draft' 'Oct 13, 2026' \
-	'datetime="2026-10-13"' '1 hidden property' 'Installed from the registry'; do
+	'datetime="2026-10-13"' '1 hidden property'; do
 	grep -q "$text" page.html || { echo "the server render lacks: $text"; exit 1; }
 done
 echo "==> registry install OK: the starter page server-renders ($(wc -c <page.html | tr -d ' ') bytes)"

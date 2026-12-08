@@ -156,13 +156,25 @@ export const positionsOfItem = (doc: EngineDoc, it: SeqItem): Entry[] =>
  * block that shows where it was found.
  */
 export function* slotsBefore(doc: EngineDoc, edge: Edge, home: Unit): Generator<Entry> {
-	const own = positionsOfItem(doc, edge.item);
-	let at = own.findIndex((e) => sameUnit(e.unit, home));
-	if (at < 0) at = edge.via ? own.length : 0;
-	for (let j = at - 1; j >= 0; j--) yield own[j]!;
-	for (let p = edge.item.left; p !== null; p = p.left) {
-		const list = positionsOfItem(doc, p);
-		for (let j = list.length - 1; j >= 0; j--) yield list[j]!;
+	for (let p: SeqItem | null = edge.item; p !== null; p = p.left) {
+		if (!isRecord(p)) {
+			const arr = !p.gone ? p.content.arr : undefined;
+			if (!arr) continue;
+			const end = p === edge.item ? (p.id.client === home.c ? home.k - p.id.clock : 0) : arr.length;
+			for (let j = Math.min(end, arr.length) - 1; j >= 0; j--) {
+				const value = arr[j];
+				if (isBlockSlot(value))
+					yield { value, unit: { c: p.id.client, k: p.id.clock + j }, via: null, at: j };
+			}
+		} else {
+			const list = positionsOfItem(doc, p);
+			let end = list.length;
+			if (p === edge.item) {
+				const at = list.findIndex((e) => sameUnit(e.unit, home));
+				end = at < 0 ? (edge.via ? list.length : 0) : at;
+			}
+			for (let j = end - 1; j >= 0; j--) yield list[j]!;
+		}
 	}
 }
 

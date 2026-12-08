@@ -1,27 +1,27 @@
-import type { JSONDoc } from 'edytor';
-import { audio, mediaEmptyPlugin } from '$registry/edytor/chrome/index.js';
+import { audioPlugin, type JsonDoc } from 'edytor';
 import { basePlugins, objectUrlUpload } from '../base';
 import type { PluginDemo } from '../types';
 import AudioEditor from './AudioEditor.svelte';
 
-const value: JSONDoc = {
+const initial: JsonDoc = {
 	children: [
 		{
 			id: 'intro',
 			type: 'paragraph',
-			content: [{ text: 'An audio block starts as an empty slot. Add a link or upload a sound from your computer.' }]
+			runs: [
+				{
+					text: 'An audio block starts as an empty slot. Add a link or upload a sound from your computer.'
+				}
+			]
 		},
-		{ id: 'clip', type: 'audio', data: {}, content: [{ text: '' }] },
-		{ id: 'end', type: 'paragraph', content: [{ text: '' }] }
+		{ id: 'clip', type: 'audio', data: {} },
+		{ id: 'end', type: 'paragraph', runs: [] }
 	]
 };
 
 export default {
-	value,
-	plugins: () => [
-		audio({ upload: objectUrlUpload }),
-		mediaEmptyPlugin,
-		...basePlugins()
-	],
+	initial,
+	plugins: () => [audioPlugin({ upload: objectUrlUpload }), ...basePlugins()],
+	chrome: { upload: objectUrlUpload },
 	custom: AudioEditor
 } satisfies PluginDemo;

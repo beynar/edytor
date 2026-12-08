@@ -26,23 +26,17 @@ export const LIB = path.join(ROOT, 'src/lib');
  */
 export const CONTEXTS = [
 	['sync', /^crdt\/(providers|protocols)\//],
+	['sync', /^crdt\/v9\/(presence|sync)\.ts$/],
 	['sync', /^cloudflare\//],
 	['doc', /^crdt\//],
-	['doc', /^local\//],
 	['shared', /^(utils|constants|labels)(\/|\.[jt]s$)/],
-	['surface', /^collaboration\/(remoteSelection\.ts|RemoteSelections\.svelte)$/],
 	['plugins', /^collaboration\/history\//],
 	['sync', /^collaboration\//],
-	['session', /^session\//],
-	['session', /^selection\/(replaceSelection|visibility)\.ts$/],
-	['session', /^(block|text|clipboard)\//],
-	['session', /^(kinds|edytor\.utils)\.ts$/],
-	[
-		'root',
-		/^(edytor\.svelte\.ts|index\.ts|components\/(Collaborative)?Edytor(Root|Session|View)?\.svelte)$/
-	],
-	['surface', /^(surface|events|components|selection|dnd)\//],
-	['plugins', /^plugins(\/|\.ts$)/],
+	['session', /^(core|commands)\//],
+	['surface', /^view\//],
+	['root', /^(index|core-entry|collab-entry)\.ts$/],
+	['root', /^svelte\//],
+	['plugins', /^plugins\//],
 	['plugins', /^export\//]
 ];
 

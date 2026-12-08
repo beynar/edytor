@@ -17,7 +17,7 @@ type Value = {
 };
 
 const YOUTUBE = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
-const linked = [{ text: YOUTUBE, marks: { link: { href: YOUTUBE } } }];
+const linked = [{ text: YOUTUBE, marks: { link: YOUTUBE } }];
 const first = async (page: Parameters<typeof readJsonByTestId>[0]) =>
 	(await readJsonByTestId<Value>(page, 'value')).children[0];
 
@@ -40,9 +40,9 @@ test.describe('pasting a URL on an empty line', () => {
 		const menu = page.locator('[data-edytor-url-paste-menu]');
 		await expect(menu).toBeVisible();
 		await expect(menu.locator('[data-edytor-url-paste-option]')).toHaveText([
-			/Link/,
-			/Embed/,
-			/Bookmark/
+			/Link/i,
+			/embed/i,
+			/Bookmark/i
 		]);
 
 		await page.keyboard.press('ArrowDown');

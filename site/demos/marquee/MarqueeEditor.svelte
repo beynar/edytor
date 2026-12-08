@@ -1,56 +1,40 @@
 <script lang="ts">
-	import {
-		Edytor,
-		createMarqueePlugin,
-		type JSONDoc,
-		type MarqueeBoxPayload,
-		type Plugin
-	} from 'edytor';
+	import { Edytor, attachMarquee, richTextPlugin, type Editor, type JsonDoc, type Plugin } from 'edytor';
 
-	// The page's document and the rest of your editor's plugins.
-	let { value, plugins = [] }: { value?: JSONDoc; plugins?: Plugin[] } = $props();
+	let { initial, plugins = [] }: { initial?: JsonDoc; plugins?: Plugin[] } = $props();
+	let editor = $state.raw<Editor | undefined>();
+	let pageEl = $state.raw<HTMLDivElement | undefined>();
+	let selectedCount = $state(0);
 
-	// The rubber band drawn by the snippet below.
-	const marquee = createMarqueePlugin({ box });
+	$effect(() => {
+		if (!editor || !pageEl) return;
+		const host = pageEl.querySelector('[data-edytor]') as HTMLElement | null;
+		const offSel = editor.onSelection((sel) => {
+			selectedCount = sel?.kind === 'blocks' ? sel.ids.length : 0;
+		});
+		const marquee = host ? attachMarquee(editor, host, { container: pageEl, threshold: 6 }) : null;
+		return () => {
+			offSel();
+			marquee?.destroy();
+		};
+	});
 </script>
 
-<!-- A dashed violet band with a badge counting the selected blocks. -->
-{#snippet box({ count, adding }: MarqueeBoxPayload)}
-	<div class="band" data-adding={adding}>
-		{#if count > 0}
-			<span class="badge">{count} {count === 1 ? 'block' : 'blocks'}</span>
-		{/if}
-	</div>
-{/snippet}
+{#if selectedCount > 0}
+	<p class="status">{selectedCount} {selectedCount === 1 ? 'block' : 'blocks'} selected</p>
+{/if}
 
-<Edytor {value} plugins={[marquee, ...plugins]} aria-label="Marquee demo" />
+<div class="surface" bind:this={pageEl}>
+	<Edytor {initial} plugins={[richTextPlugin(), ...plugins]} bind:editor aria-label="Marquee demo" />
+</div>
 
 <style>
-	.band {
-		position: relative;
-		width: 100%;
-		height: 100%;
-		box-sizing: border-box;
-		border: 1.5px dashed #7c5cdc;
-		border-radius: 8px;
-		background: rgb(124 92 220 / 0.1);
+	.surface {
+		padding: 24px 64px;
 	}
-	.band[data-adding='true'] {
-		border-color: #1a9d6b;
-		background: rgb(26 157 107 / 0.1);
-	}
-	.badge {
-		position: absolute;
-		right: 6px;
-		bottom: 6px;
-		padding: 1px 8px;
-		border-radius: 999px;
-		background: #7c5cdc;
-		color: #fff;
-		font: 600 11px/18px ui-monospace, SFMono-Regular, Menlo, monospace;
-		white-space: nowrap;
-	}
-	.band[data-adding='true'] .badge {
-		background: #1a9d6b;
+	.surface :global([data-edytor-marquee]) {
+		border: 1.5px dashed #7c5cdc !important;
+		background: rgb(124 92 220 / 0.1) !important;
+		border-radius: 6px !important;
 	}
 </style>

@@ -75,21 +75,23 @@ describe('the dependency check itself', () => {
 	});
 
 	it('assigns the view directories to the contexts the guide names', () => {
-		expect(contextOf('session/composition.svelte.ts')).toBe('session');
-		expect(contextOf('selection/replaceSelection.ts')).toBe('session');
-		expect(contextOf('selection/visibility.ts')).toBe('session');
-		expect(contextOf('block/block.svelte.ts')).toBe('session');
-		expect(contextOf('text/text.svelte.ts')).toBe('session');
-		expect(contextOf('clipboard/htmlFlow.ts')).toBe('session');
-		expect(contextOf('selection/selection.svelte.ts')).toBe('surface');
-		expect(contextOf('selection/domSelection.ts')).toBe('surface');
-		expect(contextOf('events/onKeyDown.ts')).toBe('surface');
-		expect(contextOf('components/Block.svelte')).toBe('surface');
-		expect(contextOf('components/Edytor.svelte')).toBe('root');
-		expect(contextOf('edytor.svelte.ts')).toBe('root');
+		expect(contextOf('core/editor.ts')).toBe('session');
+		expect(contextOf('core/selection.ts')).toBe('session');
+		expect(contextOf('commands/text.ts')).toBe('session');
+		expect(contextOf('commands/blocks.ts')).toBe('session');
+		expect(contextOf('commands/clipboard.ts')).toBe('session');
+		expect(contextOf('view/view.ts')).toBe('surface');
+		expect(contextOf('view/render.ts')).toBe('surface');
+		expect(contextOf('view/domSelection.ts')).toBe('surface');
+		expect(contextOf('view/navigation.ts')).toBe('surface');
+		expect(contextOf('svelte/Edytor.svelte')).toBe('root');
+		expect(contextOf('index.ts')).toBe('root');
+		expect(contextOf('core-entry.ts')).toBe('root');
 		expect(contextOf('crdt/edytor-doc.ts')).toBe('doc');
+		expect(contextOf('crdt/v9/backend.ts')).toBe('doc');
 		expect(contextOf('crdt/providers/websocket.ts')).toBe('sync');
-		expect(contextOf('plugins/toolbar/ToolbarController.svelte.ts')).toBe('plugins');
+		expect(contextOf('crdt/v9/sync.ts')).toBe('sync');
+		expect(contextOf('plugins/chrome.ts')).toBe('plugins');
 	});
 });
 
@@ -117,15 +119,15 @@ describe('src/lib', () => {
 		const root = join(import.meta.dirname, '../..');
 		const eslint = new ESLint({ cwd: root });
 		const code = [
-			"import { onKeyDown } from '$lib/events/onKeyDown.js';",
-			"import type { EdytorSelection } from '$lib/selection/selection.svelte.js';",
-			"import { type Overlay } from '$lib/surface/overlay.js';",
-			"import { caretAt } from '$lib/session/attempt.js';",
-			'export const used = [onKeyDown, caretAt] as unknown as [EdytorSelection, Overlay];',
+			"import { createView } from '$lib/view/view.js';",
+			"import type { ViewHandle } from '$lib/view/view.js';",
+			"import { type Overlay } from '$lib/view/overlay.js';",
+			"import { caret } from '$lib/core/selection.js';",
+			'export const used = [createView, caret] as unknown as [ViewHandle, Overlay];',
 			''
 		].join('\n');
 		const [result] = await eslint.lintText(code, {
-			filePath: join(root, 'src/lib/session/context-imports-fixture.ts')
+			filePath: join(root, 'src/lib/core/context-imports-fixture.ts')
 		});
 		const lines = result!.messages
 			.filter((m) => m.ruleId === 'edytor-contexts/context-imports')

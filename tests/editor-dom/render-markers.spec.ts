@@ -16,13 +16,13 @@ type Markers = { blocks: number; comments: number; emptyTexts: number; whitespac
 const markersOf = (page: Page, host: string) =>
 	page.locator(host).evaluate((root): Markers => {
 		const markers = { blocks: 0, comments: 0, emptyTexts: 0, whitespace: 0 };
-		markers.blocks = root.querySelectorAll('[data-edytor-block="true"]').length;
+		markers.blocks = root.querySelectorAll('[data-edytor-block]').length;
 		const walker = document.createTreeWalker(root, NodeFilter.SHOW_COMMENT | NodeFilter.SHOW_TEXT);
 		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
 			if (node.nodeType === Node.COMMENT_NODE) markers.comments++;
 			else if ((node as Text).data === '') markers.emptyTexts++;
 			// Whitespace between tags (a text's own spaces are content).
-			else if (!(node as Text).data.trim() && !node.parentElement?.closest('[data-edytor-text]'))
+			else if (!(node as Text).data.trim() && !node.parentElement?.closest('[data-edytor-content]'))
 				markers.whitespace++;
 		}
 		return markers;
@@ -53,7 +53,7 @@ test.describe('render markers (render.markers)', () => {
 
 	test('the demo page: at most its ceiling of markers per block', async ({ page }) => {
 		await page.goto('/');
-		await expect(page.locator('[data-edytor-id="page-code-line"]')).toBeVisible();
+		await expect(page.locator('[data-edytor-block="page-code"]')).toBeVisible();
 		const markers = await markersOf(page, '[data-edytor]');
 		report('demo', markers);
 		expect(markers.comments / markers.blocks).toBeLessThanOrEqual(CEILING.demo.comments);

@@ -45,6 +45,7 @@ pnpm test:do:typecheck
 
 ```bash
 pnpm exec vitest --run     # unit and model fixtures (the JSX fixture DSL is src/tests/jsx)
+pnpm test:oracles          # v9 property/oracle DST suite (dual-backend, CRDT chaos, export, migrate, plugins, clipboard)
 pnpm test:crdt             # engine, facade, sync
 pnpm test:dom              # editors mounted in jsdom (a Svelte dev warning fails the test)
 pnpm test:dom:async        # the same rows, compiled with Svelte's async mode (an app may turn it on)
@@ -73,7 +74,7 @@ pnpm test:integration --project=mobile-chromium
 pnpm test:integration --project=mobile-webkit
 pnpm test:integration:async --project=chromium  # the app built with Svelte's async mode (playwright.async.config.ts)
 pnpm test:cdp              # Chromium through the DevTools IME path
-pnpm test:dst              # the editor-input corpus: solo in three engines, collab in Chromium
+pnpm test:dst              # v9 browser DST (solo local+CRDT and 2-client collab in Chromium, Firefox, WebKit)
 pnpm test:registry-install # the starter registry added to a fresh SvelteKit + shadcn-svelte app, built, server-rendered (network)
 ```
 
@@ -91,7 +92,7 @@ pnpm bench:crdt                       # engine and facade timings, the scale wor
 ### Ports
 
 The Playwright lanes serve the app on a port of their own: `PW_PORT` (default 4173) for
-`playwright.config.ts` and `DST_PORT` (default 4183) for `playwright.dst.config.ts`. Set them when
+`playwright.config.ts`. Set it when
 several checkouts or worktrees run lanes side by side, for example
 `PW_PORT=4310 pnpm test:integration --project=chromium`.
 

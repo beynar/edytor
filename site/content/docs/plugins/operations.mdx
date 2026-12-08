@@ -1,302 +1,148 @@
 ---
 title: Operations
-description: The one set of document operations, written through the view (dispatched) or a bare document (raw), and how onBeforeOperation sees every write and its planned steps to veto, replace or rewrite it.
+description: The 8 atomic primitives understood by both local and CRDT backends, how editor.transact(tx) commits them, and how onBeforeCommit intercepts, rewrites, or cancels writes.
 icon: git-branch
 ---
 
-Every write is one of the document's operations: `insertBlocks`, `splitBlock`, `insertText`, `patchData`, `moveBlocks` and the others listed [below](#operation-reference). There is one set, with two entry points under the same names and arguments:
+Every document write in Edytor v9 is built from **8 atomic primitives** (`Op`) that execute identically on both the lightweight local backend (`createLocalBackend`) and the Yjs v14 CRDT backend (`createCrdtBackend`).
 
-- **Through a view**, `edytor.insertText(id, offset, text)`: the write is dispatched. A readonly view or a read-only document refuses it, every plugin's `onBeforeOperation` sees it and each step it plans before anything is written, it is one transaction and one undo step, the blocks it touches are normalized, and the caret it decides (a range deletion, a placed paste) is selected. This is how your app, your plugins and the editor's own keys, menus and drags write.
-- **On a bare document**, `edytor.document.insertText(id, offset, text)`: the write is raw. No hook sees it, no view's undo policy applies, and no readonly check runs. Use it headless, on a server, or for a write that must not look like the user's ([the document API](/docs/reference/document-api)).
+Write through `editor.transact(tx => ...)` (or the tree-shakable command helpers built on top of it):
 
-Both answer the document's `OpResult`: `status` (`'applied'`, `'noop'` or `'refused'`) and `ids`, the blocks the operation is about (the inserted or split-off block, the merge target). A view's write refused by the view itself (readonly) or by a plugin answers `refused` with `reason: 'view'`.
-
-Handles (`Block`, `Text`, `InlineBlock`) only read: pass their ids to the operations. Offsets are block offsets, an inline atom counting 1: a text segment's offset `o` is `text.segStart + o`.
+- Readonly editors refuse `transact()` and return `undefined`.
+- All operations pushed inside a single `transact()` callback commit atomically as one transaction and one change report.
+- Every plugin's `onBeforeCommit(tx)` runs before the backend commits, so plugins can inspect, rewrite, or veto (`return false`) the transaction.
+- `tx.select(selection)` updates the editor selection atomically with the commit.
 
 ```ts title="writes.ts" check
-const result = edytor.insertBlocks({ parent: null, index: 1 }, [
-	{ type: 'heading', data: { level: 2 }, content: [{ text: 'Notes' }] }
-]);
-if (result.status === 'applied') {
-	const [id] = result.ids;
-	edytor.insertText(id!, 5, '!');
-	edytor.patchData(id!, [{ path: ['level'], value: 3 }]);
+import { caret, type Editor } from 'edytor';
+
+export function appendNotesHeading(editor: Editor): void {
+	editor.transact((tx) => {
+		const [id] = tx.insert(null, tx.doc.children(null).length, [
+			{ type: 'heading', data: { level: 2 }, runs: [{ text: 'Notes' }] }
+		]);
+		if (!id) return;
+		tx.splice(id, 5, 0, '!');
+		tx.patch(id, { data: { level: 3 } });
+		tx.select(caret(id, 6));
+	});
 }
 ```
 
-Through a view, an `insertText` without marks takes the insertion's marks, as typing does (the text before it, or the caret's pending marks when it lands at the caret); pass `{}` for plain text. A range deletion or a placed paste reads the view's hidden blocks (a closed toggle's body) unless you pass a view of your own.
+Offsets are block offsets where each inline atom occupies length `1` (`\uFFFC`).
 
-## The change payload
+## The `Tx` builder
 
-`onBeforeOperation` receives one object per command and per step:
+Inside `editor.transact((tx) => ...)`, `tx` exposes the read-only document snapshot (`tx.doc`), the mutable `tx.ops` array, `tx.selection`, `tx.origin`, and helper methods for every primitive:
 
 <TypeTable
   type={{
-    operation: {
-      type: "string",
-      required: true,
-      description: "The operation's name, such as 'insertText' or 'mergeBackward'. Narrows payload.",
-    },
-    payload: {
-      type: "unknown[] | object",
-      required: true,
-      description: "A document operation's arguments, as a tuple (insertText: [id, offset, text, marks?]); a view command's payload object (table below).",
-    },
-    block: {
-      type: "Block",
-      required: true,
-      description: "The block the operation names first: its block, the first of its blocks, a destination's parent, a position's block (the root for none).",
-    },
-    text: {
-      type: "Text",
-      description: "The text segment at the offset a text operation names.",
-    },
-    effect: {
-      type: "PlanEffect",
-      description: "What the command would do. Present on a command that is one document plan; absent on steps.",
-    },
-    prevent: {
-      type: "(cb?: () => void) => void",
-      required: true,
-      description: "Refuse the whole command, optionally running cb in its place.",
-    },
+    doc: { type: "DocView", description: "Read-only query surface over the current document state." },
+    ops: { type: "Op[]", description: "Mutable list of queued operations that will be committed when the callback returns." },
+    selection: { type: "Selection | undefined", description: "Next selection to apply atomically with the commit (also set via tx.select())." },
+    origin: { type: "unknown", description: "Transaction origin passed to backend.commit() and surfaced in ChangeReport.origin." },
+    splice: { type: "(block, offset, del, ins?, marks?) => void", description: "Delete del units at offset and optionally insert a string or AtomSpec with marks." },
+    format: { type: "(block, offset, len, marks) => void", description: "Apply or clear (null/undefined) inline marks over [offset, offset + len)." },
+    insert: { type: "(parent, index, blocks) => readonly BlockId[]", description: "Insert BlockSpec trees under parent (null for root) at index; mints missing IDs and returns them." },
+    remove: { type: "(ids, promote?) => void", description: "Remove blocks by ID. When promote is true, children are promoted into the removed block's parent." },
+    move: { type: "(ids, parent, index) => void", description: "Move blocks to pre-removal index under parent." },
+    patch: { type: "(target, { type?, data? }) => void", description: "Change a block's type and/or merge fields into data (pass target = null for document data; set a data key to undefined to clear it)." },
+    split: { type: "(block, offset, type?, newId?) => BlockId", description: "Split block at offset into a new sibling (defaulting to the same type) and return newId." },
+    merge: { type: "(from, into) => void", description: "Merge block from into the end of block into." },
+    select: { type: "(sel: Selection) => void", description: "Set tx.selection." },
   }}
 />
 
-## Commands and steps
+## The 8 atomic primitives (`Op`)
 
-A command is shown first, under its own name. Each step it plans is then shown as the operation it performs, with that operation's arguments: `insertBlocks`, `moveBlocks`, `deleteBlock`, `splitBlock`, `mergeBlocks`, `setBlockType`, `patchData`, `insertText`, `insertInline`, `deleteText`, `removeInline` or `formatRange`. A step that is the command itself (same name, same block) is not shown twice, and a write into a block the plan creates is part of that creation. A few examples:
+| `op`     | Shape                                                                                 | Meaning                                                       |
+| -------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `splice` | `{ op: 'splice', block, offset, del, ins?, marks? }`                                  | Delete `del` code units/atoms at `offset`, optionally insert text or `AtomSpec` |
+| `format` | `{ op: 'format', block, offset, len, marks }`                                         | Apply or remove (`null`) inline marks over a range            |
+| `insert` | `{ op: 'insert', parent, index, blocks }`                                             | Insert one or more `BlockSpec` trees under `parent` at `index` |
+| `remove` | `{ op: 'remove', ids, promote? }`                                                     | Delete blocks (optionally promoting children)                 |
+| `move`   | `{ op: 'move', ids, parent, index }`                                                  | Reorder or reparent blocks to `parent` at pre-removal `index` |
+| `patch`  | `{ op: 'patch', target, type?, data? }`                                               | Update a block's `type` and/or `data` (`target: null` patches doc data) |
+| `split`  | `{ op: 'split', block, offset, newId, type? }`                                        | Split a block at `offset` into `newId`                        |
+| `merge`  | `{ op: 'merge', from, into }`                                                         | Append `from` onto `into` and remove `from`                   |
 
-| Gesture                                   | Command                        | Steps shown after it                                         |
-| ----------------------------------------- | ------------------------------ | ------------------------------------------------------------ |
-| Typing                                    | `insertText`                   | none                                                         |
-| <kbd>Enter</kbd>                          | `splitBlock`, `insertBlocks`, `unNestBlock` or `setBlock`, by the block's [role](/docs/customization/hotkeys#enter-and-backspace-by-role) | the steps it plans |
-| <kbd>Backspace</kbd> at a block start     | `setBlock`, `unNestBlock` or `mergeBackward`, by the block's [role](/docs/customization/hotkeys#enter-and-backspace-by-role) | `setBlockType`, `moveBlocks`, `mergeBlocks` |
-| <kbd>Tab</kbd>, <kbd>Shift</kbd> + <kbd>Tab</kbd> | `nestBlock`, `unNestBlock`; over several selected blocks, one `moveBlocks` or `unNestBlocks` per run of adjacent siblings | the moves it plans |
-| Deleting a range across blocks            | `deleteRange` (`replaceRange` when typing or a paste replaces it) | `deleteText`, `deleteBlock`, `mergeBlocks` |
-| Deleting a block selection                | `deleteBlocks`                 | one `deleteBlock` per selected block                         |
-| Paste or drop                             | `insertFlow`                   | `splitBlock`, `insertText`, `insertBlocks`                   |
-| Dragging selected text in the editor      | `moveText` (one undo step)     | the placement's steps, then the range's deletion's (with <kbd>Alt</kbd>, a copy: the placement's) |
-| Markdown shortcut or slash command        | `setBlock`                     | `deleteText` for the removed trigger text, `setBlockType`    |
-| Turn into (menus, <kbd>Mod</kbd> + <kbd>Alt</kbd> + digit) | `setBlock`, or `insertBlocks` for a kind inserted after the block; over several blocks, one per block | the moves and inserts that place the kind |
-| Formatting                                | `formatRange`, `clearMarks`    | none                                                         |
-| Block handle or arrow-move                | `moveBlocks`, `unNestBlocks` or `placeBeside` | the moves it plans                         |
-| Duplicate (block menu, <kbd>Mod</kbd> + <kbd>D</kbd>) | `duplicateBlock`   | `insertBlocks` on the parent                                 |
+## High-level command helpers
 
-Normalization a write asks for runs in its transaction and is not shown separately.
+For everyday edits, `edytor` and `edytor/core` export tree-shakable commands that wrap `editor.transact`:
 
-A command the document itself refuses is still shown, without steps, so a plugin can replace it.
+- **Text commands:** `insertText`, `insertAtom`, `toggleMark`, `setMark`, `splitBlock`, `deleteBackward`, `deleteForward`, `deleteRangeInTx`, `deleteSelectionInTx`
+- **Block commands:** `insertBlocks`, `deleteBlocks`, `moveBlocks`, `setBlockType`, `setBlockData`, `duplicateBlock`, `nestBlock`, `unnestBlock`
+- **Plugin commands:** `toggleTodo`, `toggleOpen`, `setHeadingLevel`, `setBlockColor`, `setCodeLanguage`, `insertTable`, `addTableRow`, `addTableColumn`, `deleteTableRow`, `deleteTableColumn`, `moveTableRow`, `moveTableColumn`, `setTableColumnWidths`, `insertColumns`, `addLayoutColumn`, `setColumnWidths`, `dissolveColumns`, `insertImage`, `setImageWidth`, `insertVideo`, `insertAudio`, `insertFile`, `insertEmbed`, `insertBookmark`, `insertPage`, `insertEquation`, `insertInlineEquation`, `setEquationTex`
 
-## Refusing an edit
+## Refusing an edit (`onBeforeCommit`)
 
-Call `prevent()` on the command or on any of its steps to refuse the whole command. Nothing is written and no undo step is recorded. `prevent` records the veto and returns, so the rest of your hook still runs (`return` after it when nothing else should happen); the first call decides.
-
-A gesture over several blocks that issues one command per part refuses only the part you veto, as the document refuses a part it cannot apply. The other parts apply, together one undo step, and `dispatcher.last` reports `applied` when one did. Your own gesture gets the same rule from `edytor.dispatcher.each(kind, parts, part)`.
-
-| Gesture | Commands | A veto keeps |
-| --- | --- | --- |
-| Turn into over several blocks | One per block | The vetoed block |
-| <kbd>Tab</kbd> and <kbd>Shift</kbd> + <kbd>Tab</kbd> over several runs of siblings | One per run | The vetoed run |
-| <kbd>Tab</kbd> and <kbd>Shift</kbd> + <kbd>Tab</kbd> over several lines of a code block | One `insertText` or `deleteText` per line | The vetoed line |
-| Formatting across blocks | One `formatRange` per block | The vetoed block |
-| The block menu's Duplicate | One per block | The vetoed block |
-| A block-selection delete, from the keyboard (any <kbd>Backspace</kbd> or <kbd>Delete</kbd> chord) or the block menu | One | Every block |
-| Typing or a paste over a block selection | One `insertFlow` replacing the blocks (`onDeleteSelectedBlocks` runs first, see [Writing plugins](/docs/plugins/writing-plugins)) | Every block |
+Return `false` from `onBeforeCommit(tx)` to cancel the entire transaction before anything is written to the backend or undo stack:
 
 ```ts title="lockedBlocks.ts" check
 import type { Plugin } from 'edytor';
 
 /** Blocks with data.locked cannot be deleted or merged away. */
-export const lockedBlocksPlugin: Plugin = (edytor) => ({
-	onBeforeOperation: ({ effect, prevent }) => {
-		if (!effect) return;
-		const leaving = [...effect.removes, ...effect.merges.map(([from]) => from)];
-		if (leaving.some((id) => edytor.idToBlock.get(id)?.data.locked)) prevent();
+export const lockedBlocksPlugin: Plugin = (editor) => ({
+	onBeforeCommit: (tx) => {
+		for (const op of tx.ops) {
+			if (op.op === 'remove' && op.ids.some((id) => editor.doc.block(id)?.data.locked)) {
+				return false;
+			}
+			if (op.op === 'merge' && editor.doc.block(op.from)?.data.locked) {
+				return false;
+			}
+		}
 	}
 });
 ```
 
-Because steps are shown too, this catches every path that would remove a locked block: <kbd>Backspace</kbd>, a range deletion, a cut, a block-selection delete.
+## Rewriting a transaction
 
-Typing, <kbd>Enter</kbd> or a paste over a text range runs two commands: `replaceRange` removes the range, then the insertion (`insertText`, `splitBlock`, `insertFlow`) runs at the caret it leaves. Refusing the insertion alone leaves the range deleted; to keep the range, refuse `replaceRange` or one of its steps.
+Because `tx.ops`, `tx.selection`, and `tx.origin` are mutable during `onBeforeCommit`, plugins can transform pending operations in place — this is how [`markdownShortcutsPlugin()`](/docs/plugins/markdown-shortcuts) turns `# ` into a heading or `**bold**` into formatted text in a single atomic commit.
 
-`effect` describes the whole plan:
-
-<TypeTable
-  type={{
-    creates: { type: "string[]", description: "Ids of blocks the command creates." },
-    removes: { type: "string[]", description: "Ids of blocks that leave the document." },
-    merges: { type: "[from: string, into: string][]", description: "Blocks merged into another." },
-    moves: { type: "string[]", description: "Blocks given a new place." },
-    meta: { type: "string[]", description: "Blocks whose type or data changes." },
-    textRanges: { type: "{ block, offset, length }[]", description: "Text ranges written." },
-  }}
-/>
-
-A step's veto refuses the command it belongs to, so check the operation name before you veto a step that many commands share, such as `insertText` or `deleteText`.
-
-## Replacing an edit
-
-`prevent(cb)` refuses the command and runs `cb` instead. This replaces a typed `@` with an inline atom at the caret (for a menu of people, use a [trigger](/docs/plugins/input-rules#triggers), as the [mention plugin](/docs/plugins/mention) does):
-
-```ts title="atMention.ts" check
-import type { Plugin } from 'edytor';
-
-export const atMention: Plugin = (edytor) => ({
-	onBeforeOperation: (change) => {
-		if (change.operation !== 'insertText') return;
-		const { payload, block, prevent } = change;
-		const [, offset, typed] = payload;
-		// Only an `@` typed at the caret: { block, offset }, an inline atom counting 1.
-		const caret = edytor.selection.caret;
-		if (typed !== '@' || caret?.block.id !== block.id || caret.offset !== offset) return;
-		prevent(() => {
-			const atom = edytor.insertInline(block.id, offset, { type: 'mention', data: {} });
-			if (atom.status === 'applied') edytor.selection.setCaret({ block, offset: offset + 1 });
-		});
-	}
-});
-```
-
-The callback is a command of its own. If another plugin refuses one of the operations it issues, that operation writes nothing and the callback carries on. Each plugin replaces a given command at most once: while your callback runs, your own `prevent(cb)` on the operations it issues is ignored, so the callback can call the operation it replaced without recursing.
-
-## Triggers: one plan
-
-A trigger plugin (`:smile:` → 😄, `@query` → a mention) removes the text that triggered it and writes its replacement. [Input rules and triggers](/docs/plugins/input-rules) do this for you, declared as data; this section is the machinery they are built on, for a replacement they do not cover. Issued as two operations, a veto of the second leaves the trigger text already gone. Three dispatcher members make the pair one refusable command, as the slash menu and markdown shortcuts do:
-
-- `edytor.dispatcher.lead(plan, body)` runs `body` with `plan`, prepared now, composed into the first operation `body` dispatches: one plan in one transaction. Hooks see the lead's steps with that operation's; a veto of any of them, or a refusal, writes neither. When the lead deletes a block's whole content and that operation replaces it, the lead's step is dropped. It answers `{ out, taken }`: `body`'s result, and whether an operation took the lead. When `taken` is `false`, nothing of the lead was written: either `body` dispatched nothing (remove the trigger yourself, as the slash menu does for a command that writes later), or the lead was a refusal and `body` did not run.
-- `edytor.dispatcher.plan(operation, payload, prepare, block?)` dispatches a command of your own, under your own name, that is one prepared plan: admission, `onBeforeOperation` for the command and each step `prepare(payload)` plans (a rewritten payload is prepared again), one transaction, normalization, `dispatcher.last` and `onAfterOperation`. It answers the plan's `OpResult`, `refused` with `reason: 'view'` when the view or a plugin refused it.
-- `edytor.dispatcher.caret(caret, ops?)` is the command's result caret, `{ block, offset }` in block offsets: selected once, recorded on `dispatcher.last.selection`, and shown after the DOM update. With `ops`, a write answering its `OpResult`, the caret is declared before `ops` runs, so it follows the edit, and is written only when `ops` is not refused. A caret inside text the edit deletes does not survive: set it after the edit instead.
-
-`edytor.dispatcher.permits()` answers whether the view accepts writes now: it is `false` in a readonly view, on a document that has become read-only, and before a document that requires hydration is decided. Every command asks it first and is refused when it answers `false`; ask it yourself before a raw write of your own on `edytor.document`.
-
-One more dispatcher member is not about triggers: `edytor.dispatcher.outside(body)` runs `body`'s commands outside the undo history. They are admitted, shown to hooks and recorded in `dispatcher.last` like any command, but they start no undo step and join none. Use it for a write that completes a step already taken, whose undo covers it, such as an upload's URL filling the image block its paste placed ([History](/docs/editor/history)). In development, it throws when a transaction is already open (a production build does not check).
-
-Prepare plans on the document itself: `edytor.document.prepare.<op>(…)` returns a `Prepared`: a `Plan`, or the operation's refusal. It writes nothing, so preparing outside the dispatcher is safe; what the plan writes goes through the command that applies it. Both types are exported from `edytor`, and `'writes' in prepared` tells them apart. See [the document API](/docs/reference/document-api).
-
-```ts title="emoji.ts" check
-import type { Plugin } from 'edytor';
-
-const EMOJI: Record<string, string> = { smile: '😄' };
-
-/** Typing the closing `:` of `:smile:` replaces the whole trigger with its emoji. */
-export const emojiPlugin: Plugin = (edytor) => ({
-	onBeforeOperation: (change) => {
-		if (change.operation !== 'insertText') return;
-		const { payload, block, prevent } = change;
-		const [, offset, typed] = payload;
-		// Only a `:` typed at the caret: another insertion completes no trigger.
-		const caret = edytor.selection.caret;
-		if (typed !== ':' || caret?.block.id !== block.id || caret.offset !== offset) return;
-		const at = block.textAtOffset(offset);
-		const match = at && /:(\w+)$/.exec(at.text.stringContent.slice(0, at.offset));
-		const emoji = match && EMOJI[match[1]!];
-		if (!match || !emoji) return;
-		const from = offset - match[0].length;
-		prevent(() => {
-			const { dispatcher, document } = edytor;
-			const trigger = document.prepare.deleteText(block.id, from, match[0].length);
-			dispatcher.lead(trigger, () => edytor.insertText(block.id, from, emoji));
-			if (dispatcher.last?.status === 'applied')
-				dispatcher.caret({ block, offset: from + emoji.length });
-		});
-	}
-});
-```
-
-If another plugin refuses the `insertText`, or the `deleteText` step that removes `:smile`, nothing is written and no undo step is recorded: the trigger text stays.
-
-## Rewriting the payload
-
-Return new arguments from `onBeforeOperation` to replace the command's. The code plugin auto-pairs brackets this way:
+For example, auto-pairing `(` into `()` inside code blocks:
 
 ```ts title="pairs.ts" check
-import type { Plugin } from 'edytor';
+import { caret, type Plugin } from 'edytor';
 
-export const pairs: Plugin = () => ({
-	onBeforeOperation: (change) => {
-		if (change.block.type !== 'codeLine' || change.operation !== 'insertText') return;
-		const [id, offset, typed, marks] = change.payload;
-		if (typed === '(') return [id, offset, '()', marks];
+export const pairsPlugin: Plugin = () => ({
+	onBeforeCommit: (tx) => {
+		if (tx.ops.length !== 1) return;
+		const op = tx.ops[0]!;
+		if (
+			op.op === 'splice' &&
+			op.del === 0 &&
+			op.ins === '(' &&
+			tx.doc.block(op.block)?.type === 'code'
+		) {
+			tx.ops[0] = { ...op, ins: '()' };
+			tx.select(caret(op.block, op.offset + 1));
+		}
 	}
 });
 ```
 
-The replacement is prepared again and shown to every plugin from the start. A Turn into is placed for the kind its replacement names (rewritten to a list's item, it stays in the list; rewritten to a heading, it leaves the list), that kind's `normalizeContent` runs on it, and the caret goes into it. Each plugin rewrites a command at most once. A payload returned for a step is ignored, with a warning in development.
+## Reacting after a commit (`onChange`)
 
-## After an edit
+`onChange(change)` runs after every committed transaction — local edits, remote CRDT syncs, and undo/redo. Use `change.origin` and `change.dirty` to inspect what happened without re-serializing the document:
 
-`onAfterOperation` runs once per command, after its transaction, with the original payload and the plan's `effect`. It does not run for steps or for refused commands, and it has no `prevent`. Its payload (`AfterOperationPayload`) narrows by `operation`, as `onBeforeOperation`'s does:
-
-```ts title="logTurnInto.ts" check
+```ts title="logChanges.ts" check
 import type { Plugin } from 'edytor';
 
-export const logTurnInto: Plugin = () => ({
-	onAfterOperation: (change) => {
-		if (change.operation === 'setBlock') console.log(change.block.id, 'is now', change.block.type);
-		if (change.operation === 'insertText') console.log('typed', change.payload[2], 'in', change.block.id);
+export const logChangesPlugin: Plugin = (editor) => ({
+	onChange: (change) => {
+		for (const id of change.dirty) {
+			const blk = editor.doc.block(id);
+			if (blk) console.log(id, 'is now', blk.type, 'via', change.origin);
+		}
 	}
 });
 ```
 
-## Reading the result
+## Grouping undo steps
 
-A view's operation answers its `OpResult`, and `edytor.dispatcher.last` holds the last command's result (read-only: the dispatcher records it), for a gesture that issues several:
+By default, consecutive typing merges into a single undo step until a boundary occurs. Call `editor.backend.stopCapturing()` before or after a transaction to force an explicit undo boundary (for example, so undoing an automated transformation restores the typed trigger text first).
 
-```ts title="result.ts" check
-const merged = edytor.mergeBackward(block.id);
-if (merged.status === 'refused') {
-	// A plugin, a readonly editor or the document refused it.
-}
-if (edytor.dispatcher.last?.status === 'refused') {
-	// The same, read from the last command.
-}
-```
+## Headless / backend writes
 
-`dispatcher.last.status` is `'applied'` (it wrote), `'noop'` (it ran and changed nothing), `'refused'` (a plugin, the readonly state or the document refused it) or `'failed'` (it threw; the error is rethrown and kept in `error`). A refusal is reported, never thrown.
-
-A readonly editor, or a document that has become read-only, refuses every command that would write. An error thrown by a hook is not swallowed: it surfaces to the caller.
-
-## Operation reference
-
-The document's operations, the same on `edytor` (dispatched) and on `edytor.document` (raw). A hook's `payload` is their arguments, in this order; offsets are block offsets.
-
-| Operation | Arguments |
-| --- | --- |
-| `insertBlocks` | `(dest: { parent, index }, blocks: JSONBlock[])`; ids are minted where missing |
-| `moveBlocks` | `(ids, dest)`; the index counts the destination's children without the moved blocks: within one parent, one place right of index `i` is `{ parent, index: i + 1 }` |
-| `nestBlock` | `(id, parent)`: the last child of `parent` (under its last item when it is a list) |
-| `unNestBlock`, `unNestBlocks` | `(id)`, `(ids)`: after their parent, the siblings after the last one becoming its children |
-| `liftOut` | `(id, kind, { keep?, after? })`: out of the containers a `kind` cannot sit in |
-| `wrapInLayout` | `(ids, kind?, columns?)`: a new layout around sibling blocks |
-| `placeBeside` | `(ids, target, side, kind?)`: a new column beside `target` |
-| `splitBlock` | `(id, offset, newId, tail?)`: the content after `offset` into a new block `newId` of `tail`'s kind (the block's by default) |
-| `mergeBlocks` | `(from, into)` |
-| `mergeBackward`, `mergeForward` | `(id)`: into the block before it, or the block after it into it |
-| `deleteBlock` | `(id, { keepChildren? })`: its children take its place unless `keepChildren: false`, which deletes the whole subtree (a container whose children belong to it, a tab of a tabs block) |
-| `deleteBlocks` | `(ids)`: a block selection; only the members leave |
-| `setBlock` | `(id, { type?, data?, content?, children? })`: content and children (JSON or specs) replace the block's |
-| `setBlockType` | `(id, type)` |
-| `patchData` | `(target, patches)`: `target` a block id, `{ block, atom }` for an inline atom, `null` for the document; each patch `{ path, value? }` (no `value` deletes), `{ path, splice }` or `{ path, order }` ([Properties](/docs/concepts/properties)) |
-| `duplicateBlock` | `(id, freshId?)`: a copy of the block and its subtree after it, under fresh ids |
-| `insertText` | `(id, offset, text, marks?)` |
-| `deleteText` | `(id, offset, length)` |
-| `formatRange` | `(id, offset, length, marks)`: `null` removes a mark |
-| `clearMarks` | `(id, offset, length)`: every mark in the range |
-| `insertInline` | `(id, offset, { id?, type, data? })` |
-| `removeInline` | `(id, atom)` |
-| `deleteRange`, `replaceRange` | `(from: { block, offset }, to, view?)`: a range across blocks (`replaceRange` keeps the head for a replacement) |
-| `insertFlow` | `(target, flow, view?)`: a paste's lines at a position, over blocks (`{ replace: ids }`) or at a slot |
-
-A view's commands that are one plan of several operations, with their payload objects:
-
-| Command | Payload |
-| --- | --- |
-| `moveText` | `{ from: { start, end }, to, copy }`: selected text [dragged](/docs/editor/clipboard#dragging-text) to `to` (positions are `{ block, offset }`), moved, or copied with <kbd>Alt</kbd>; one undo step |
-| `inlineMarkdown` | `{ value, start, end }`: a closing marker typed after marked-up text (`**bold**`) |
-| `insertDivider` | `{}` |
-| `acceptSuggestion` | `{ suggestion: { id, at, content } }`: a [suggestion](/docs/editor/suggestions) accepted, one undo step; its planned steps follow it (for a text range, its deletion's). A [shared one](/docs/editor/suggestions#reviewing)'s: `{ changes }`, the changes accepted; the block operations they run follow it (`deleteBlock`, `mergeBlocks`) |
-| `rejectSuggestion` | `{ changes }`: a shared suggestion's changes rejected (by a reviewer, or by its author: `discard()`), one undo step; the block operations that take its blocks away follow it (`deleteBlock`, `mergeBlocks`) |
-| `replaceMatches` | `{ matches: { block, offset, length }[], replacement }`: [find and replace](/docs/plugins/find)'s Replace or Replace all, one undo step; a `deleteText` and an `insertText` step follow it per match |
-| `addComment` | `{ thread, runs }`: a [comment](/docs/plugins/comments)'s anchor |
-| `insertTableRow`, `deleteTableRows`, `insertTableColumn`, `deleteTableColumn`, `moveTableColumn`, `moveTableRows`, `fillTableCell` | the [table](/docs/plugins/table)'s rows and columns |
+To commit directly to a backend without going through a view's `readonly` check or plugin `onBeforeCommit` hooks, call `editor.backend.commit(ops, origin)`. Both `createLocalBackend` and `createCrdtBackend` implement the same `DocBackend` interface.

@@ -51,7 +51,7 @@ const setSelectionInsideShell = async (
 ) => {
 	await page.evaluate(({ offset, shellTestId, textIndex = 0 }) => {
 		const shell = document.querySelector<HTMLElement>(`[data-testid="${shellTestId}"]`);
-		const text = shell?.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[textIndex];
+		const text = shell?.querySelectorAll<HTMLElement>('[data-edytor-content]')[textIndex];
 		const leaf = text
 			? Array.from(text.childNodes).find((node) => node.nodeType === Node.TEXT_NODE)
 			: null;
@@ -115,9 +115,8 @@ const setPartialOutsideNativeSelection = async (
 	await page.evaluate(
 		({ direction = 'editor-to-outside', editorTextIndex, editorOffset, outsideOffset }) => {
 			document.querySelector('[data-testid="outside-selection-target"]')?.remove();
-			const editorText = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[
-				editorTextIndex
-			];
+			const editorText =
+				document.querySelectorAll<HTMLElement>('[data-edytor-content]')[editorTextIndex];
 			const editorTextWalker = editorText
 				? document.createTreeWalker(editorText, NodeFilter.SHOW_TEXT)
 				: null;
@@ -173,17 +172,13 @@ const setPartialOutsideNativeSelection = async (
 
 const selectEmptyPlaceholderNativeRange = async (page: Page, textIndex: number) => {
 	return page.evaluate((targetTextIndex) => {
-		const text = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[
-			targetTextIndex
-		];
-		const placeholder = text?.hasAttribute('data-placeholder') ? text : null;
-		if (!text || !placeholder) {
+		const text = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[targetTextIndex];
+		if (!text || (text.textContent ?? '') !== '') {
 			throw new Error(`Missing empty placeholder for text index ${targetTextIndex}`);
 		}
 
 		const range = document.createRange();
-		range.setStart(text, 0);
-		range.setEndAfter(placeholder);
+		range.selectNodeContents(text);
 		const selection = window.getSelection();
 		selection?.removeAllRanges();
 		selection?.addRange(range);
@@ -206,7 +201,7 @@ const clickTextOffsetWithPointer = async (
 	}
 ) => {
 	const point = await page.evaluate(({ textIndex, offset, shiftKey }) => {
-		const text = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[textIndex];
+		const text = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[textIndex];
 		if (!text) {
 			throw new Error(`Missing editor text node at index ${textIndex}`);
 		}
@@ -325,9 +320,7 @@ const setShadowSelectionByTextIndex = async (
 				throw new Error('Missing shadow editor root');
 			}
 
-			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
-			);
+			const texts = Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const start = texts[startIndex];
 			const end = texts[endIndex];
 			if (!start || !end) {
@@ -402,9 +395,7 @@ const setBuggyCollapsedShadowSelectionByTextIndex = async (
 				throw new Error('Missing shadow editor root');
 			}
 
-			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
-			);
+			const texts = Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const start = texts[startIndex];
 			const end = texts[endIndex];
 			if (!start || !end) {
@@ -496,9 +487,7 @@ const setBackwardShadowSelectionByTextIndex = async (
 				throw new Error('Missing shadow editor root');
 			}
 
-			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
-			);
+			const texts = Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const start = texts[startIndex];
 			const end = texts[endIndex];
 			if (!start || !end) {
@@ -595,9 +584,7 @@ const setComposedShadowSelectionByTextIndex = async (
 				configurable: true
 			});
 
-			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
-			);
+			const texts = Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const start = texts[startIndex];
 			const end = texts[endIndex];
 			if (!start || !end) {
@@ -686,7 +673,7 @@ const setNativeMultiRangeSelectionByTextIndex = async (
 	}>
 ) =>
 	page.evaluate((selectionRanges) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 
 		const resolvePoint = (textIndex: number, textOffset: number) => {
 			const text = texts[textIndex];
@@ -752,15 +739,15 @@ test.describe('browser selection behavior', () => {
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=inline');
 		const texts = getTextLocators(page);
-		await expect(texts).toHaveCount(4);
+		await expect(texts).toHaveCount(2);
 
-		await texts.nth(1).click();
+		await texts.nth(0).click();
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0]
 		});
 
-		await texts.nth(2).click();
+		await texts.nth(1).click();
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1]
@@ -781,8 +768,6 @@ test.describe('browser selection behavior', () => {
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
-			startTextPath: [0, 0],
-			endTextPath: [0, 0],
 			yStart: 0,
 			yEnd: 0,
 			isCollapsed: true
@@ -810,11 +795,9 @@ test.describe('browser selection behavior', () => {
 
 		for (const empty of ['first', 'middle', 'last']) {
 			await gotoSelectionFixture(page, `/test/dom?scenario=basic&empty=${empty}`);
-			const placeholders = getPlaceholderLocators(page);
-			await expect(placeholders).toHaveCount(1);
-			await placeholders.first().click();
-
 			const expectedPath = empty === 'middle' ? [1] : empty === 'last' ? [2] : [0];
+			await page.locator('[data-edytor-content]').nth(expectedPath[0]).click();
+
 			await expectSelection(page, {
 				startBlockPath: expectedPath,
 				endBlockPath: expectedPath,
@@ -834,7 +817,7 @@ test.describe('browser selection behavior', () => {
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=basic&empty=first');
 		await page.evaluate(() => {
-			const block = document.querySelector<HTMLElement>('[data-edytor-block="true"]');
+			const block = document.querySelector<HTMLElement>('[data-edytor-block]');
 			if (!block) throw new Error('Missing empty block');
 
 			const range = document.createRange();
@@ -861,11 +844,10 @@ test.describe('browser selection behavior', () => {
 						selection?.anchorNode instanceof Element
 							? selection.anchorNode
 							: selection?.anchorNode?.parentElement;
+					const content = anchorElement?.closest('[data-edytor-content]');
 					return {
 						isCollapsed: selection?.isCollapsed ?? false,
-						insideEmptyText: Boolean(
-							anchorElement?.closest('[data-edytor-text="true"][data-edytor-text-empty="true"]')
-						)
+						insideEmptyText: Boolean(content && (content.textContent ?? '') === '')
 					};
 				})
 			)
@@ -983,7 +965,7 @@ test.describe('browser selection behavior', () => {
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=lists');
 		await clickTextOffsetWithPointer(page, {
-			textIndex: 2,
+			textIndex: 3,
 			offset: 7
 		});
 		await expectSelection(page, {
@@ -1020,36 +1002,29 @@ test.describe('browser selection behavior', () => {
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=code');
 		await clickTextOffsetWithPointer(page, {
-			textIndex: 1,
+			textIndex: 0,
 			offset: 3
 		});
 		await expectSelection(page, {
-			startBlockPath: [0, 1],
-			endBlockPath: [0, 1],
-			startTextPath: [0, 1, 0],
-			endTextPath: [0, 1, 0],
+			startBlockPath: [0],
+			endBlockPath: [0],
 			isCollapsed: true
 		});
 		const codeSelection = await readSelection(page);
 		await page.keyboard.type('C');
+		const initialCode = 'caption\nconst a = 1;\nreturn a;';
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{
 					children: Array<{
-						children?: Array<{ content?: Array<{ text?: string }> }>;
 						content?: Array<{ text?: string }>;
 					}>;
 				}>(page, 'value');
-				return {
-					caption: value.children[0]?.content?.[0]?.text,
-					line: value.children[0]?.children?.[1]?.content?.[0]?.text
-				};
+				return value.children[0]?.content?.[0]?.text ?? '';
 			})
-			.toEqual({
-				caption: 'caption',
-				line:
-					`return a;`.slice(0, codeSelection.yStart) + 'C' + `return a;`.slice(codeSelection.yStart)
-			});
+			.toBe(
+				initialCode.slice(0, codeSelection.yStart) + 'C' + initialCode.slice(codeSelection.yStart)
+			);
 
 		issues.assertClean();
 	});
@@ -1065,8 +1040,6 @@ test.describe('browser selection behavior', () => {
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
-			startTextPath: [1, 0],
-			endTextPath: [1, 0],
 			yStart: 'lead '.length,
 			yEnd: 'lead '.length,
 			isCollapsed: true
@@ -1117,7 +1090,7 @@ test.describe('browser selection behavior', () => {
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=nested');
 		await page.evaluate(() => {
-			const childText = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[1];
+			const childText = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[1];
 			const childBlock = childText?.closest('[data-edytor-block]');
 			const selectionContainer = childBlock?.parentNode;
 			if (!childBlock || !selectionContainer) {
@@ -1264,8 +1237,6 @@ test.describe('browser selection behavior', () => {
 		await page.keyboard.press(`${modKey}+A`);
 		await page.keyboard.press(`${modKey}+A`);
 		await expectSelection(page, {
-			startBlockPath: [1],
-			endBlockPath: [1],
 			selectedBlockPaths: [[1]]
 		});
 
@@ -1367,11 +1338,25 @@ test.describe('browser selection behavior', () => {
 		await gotoSelectionFixture(page, '/test/dom?scenario=selection');
 		await setSelectionByTextIndex(page, 1, 3);
 
-		await clickTextOffsetWithPointer(page, {
-			textIndex: 3,
-			offset: 3,
-			shiftKey: true
+		const shiftPoint = await page.evaluate(() => {
+			const content = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[2];
+			const atom = content?.querySelector<HTMLElement>('[data-edytor-atom]');
+			if (!content || !atom) throw new Error('Missing block 2 atom');
+			const afterText = Array.from(content.childNodes).find(
+				(n): n is Text =>
+					n.nodeType === Node.TEXT_NODE &&
+					Boolean(atom.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)
+			);
+			if (!afterText) throw new Error('Missing post-atom text node');
+			const range = document.createRange();
+			range.setStart(afterText, 3);
+			range.setEnd(afterText, 4);
+			const rect = range.getBoundingClientRect();
+			return { x: rect.left + 1, y: rect.top + Math.max(1, rect.height / 2) };
 		});
+		await page.keyboard.down('Shift');
+		await page.mouse.click(shiftPoint.x, shiftPoint.y);
+		await page.keyboard.up('Shift');
 
 		await expectSelection(page, {
 			startBlockPath: [1],
@@ -1454,7 +1439,7 @@ test.describe('browser selection behavior', () => {
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=selection');
 		const texts = getTextLocators(page);
-		await expect(texts).toHaveCount(4);
+		await expect(texts).toHaveCount(3);
 
 		await texts.nth(0).click({ clickCount: 3 });
 		await expectSelection(page, {
@@ -1549,20 +1534,43 @@ test.describe('browser selection behavior', () => {
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=inline');
 
-		const dragStart = await getCaretPoint(page, 2, 1);
-		const dragMidpoint = await getCaretPoint(page, 3, 2);
+		const { dragStart, dragMidpoint, editTarget } = await page.evaluate(() => {
+			const content = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[1];
+			const atom = content?.querySelector<HTMLElement>('[data-edytor-atom]');
+			if (!content || !atom) throw new Error('Missing inline content');
+			const textNodes = Array.from(content.childNodes).filter(
+				(n): n is Text => n.nodeType === Node.TEXT_NODE
+			);
+			const beforeText = textNodes.find((n) =>
+				Boolean(n.compareDocumentPosition(atom) & Node.DOCUMENT_POSITION_FOLLOWING)
+			)!;
+			const afterText = textNodes.find((n) =>
+				Boolean(atom.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)
+			)!;
+			const pt = (node: Text, off: number) => {
+				const r = document.createRange();
+				r.setStart(node, off);
+				r.collapse(true);
+				const rect = r.getClientRects()[0] ?? r.getBoundingClientRect();
+				return { x: rect.left + 0.5, y: rect.top + Math.max(1, rect.height / 2) };
+			};
+			return {
+				dragStart: pt(beforeText, 1),
+				dragMidpoint: pt(afterText, 2),
+				editTarget: pt(afterText, 2)
+			};
+		});
 		await page.mouse.move(dragStart.x, dragStart.y);
 		await page.mouse.down();
 		await page.mouse.move(dragMidpoint.x, dragMidpoint.y, { steps: 6 });
 		await page.evaluate(() => {
 			document
-				.querySelector('[data-edytor-block="true"]')
+				.querySelector('[data-edytor-block]')
 				?.setAttribute('data-test-during-drag-mutation', 'true');
 		});
 		await page.mouse.move(-20, -20, { steps: 6 });
 		await page.mouse.up();
 
-		const editTarget = await getCaretPoint(page, 3, 2);
 		await page.mouse.move(editTarget.x, editTarget.y);
 		await page.mouse.click(editTarget.x, editTarget.y);
 		await expectSelection(page, {
@@ -1817,12 +1825,12 @@ test.describe('browser selection behavior', () => {
 		await expectSelection(page, expectedEditorSelection);
 
 		await page.evaluate(() => {
-			const edytor = (window as Window & { __EDYTOR__?: { node?: HTMLElement } }).__EDYTOR__;
-			if (!edytor?.node) {
-				throw new Error('Missing Edytor runtime');
+			const node = document.querySelector<HTMLElement>('[data-edytor]');
+			if (!node) {
+				throw new Error('Missing Edytor host');
 			}
 
-			edytor.node.focus();
+			node.focus();
 		});
 		await page.keyboard.type('X');
 
@@ -1897,12 +1905,12 @@ test.describe('browser selection behavior', () => {
 		await expectSelection(page, expectedEditorSelection);
 
 		await page.evaluate(() => {
-			const edytor = (window as Window & { __EDYTOR__?: { node?: HTMLElement } }).__EDYTOR__;
-			if (!edytor?.node) {
-				throw new Error('Missing Edytor runtime');
+			const node = document.querySelector<HTMLElement>('[data-edytor]');
+			if (!node) {
+				throw new Error('Missing Edytor host');
 			}
 
-			edytor.node.focus();
+			node.focus();
 		});
 		await page.keyboard.type('X');
 
@@ -2060,12 +2068,12 @@ test.describe('browser selection behavior', () => {
 		await expect(page.getByTestId('programmatic-focus-target')).toBeFocused();
 
 		await page.evaluate(() => {
-			const edytor = (window as Window & { __EDYTOR__?: { node?: HTMLElement } }).__EDYTOR__;
-			if (!edytor?.node) {
-				throw new Error('Missing Edytor runtime');
+			const node = document.querySelector<HTMLElement>('[data-edytor]');
+			if (!node) {
+				throw new Error('Missing Edytor host');
 			}
 
-			edytor.node.focus();
+			node.focus();
 		});
 		await page.keyboard.type('X');
 
@@ -2106,17 +2114,29 @@ test.describe('browser selection behavior', () => {
 		await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
 
 		const focusResult = await page.evaluate(async () => {
-			const edytor = (window as Window & { __EDYTOR__?: { clear: () => void; node?: HTMLElement } })
-				.__EDYTOR__;
-			if (!edytor?.node) {
+			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const node = document.querySelector<HTMLElement>('[data-edytor]');
+			if (!edytor || !node) {
 				throw new Error('Missing Edytor runtime');
 			}
 
-			edytor.clear();
+			edytor.transact((tx: any) => {
+				const ids = tx.doc.children(null);
+				if (ids.length) tx.remove(ids);
+				const [id] = tx.insert(null, 0, [{ type: 'paragraph' }]);
+				if (id) {
+					tx.select({
+						kind: 'range',
+						anchor: { block: id, offset: 0 },
+						focus: { block: id, offset: 0 }
+					});
+				}
+			});
+			node.focus({ preventScroll: true });
 			await new Promise((resolve) => setTimeout(resolve, 80));
 
 			return {
-				activeIsEditor: document.activeElement === edytor.node,
+				activeIsEditor: document.activeElement === node,
 				scrollY: window.scrollY
 			};
 		});
@@ -2252,24 +2272,9 @@ test.describe('browser selection behavior', () => {
 		await gotoSelectionFixture(page, '/test/dom?scenario=selection');
 
 		await page.evaluate(async () => {
-			const edytor = (
-				window as Window & {
-					__EDYTOR__?: {
-						root?: { children: Array<{ firstText?: unknown }> };
-						selection?: {
-							selectText: (
-								startText: unknown,
-								startOffset: number,
-								endText: unknown,
-								endOffset: number,
-								isReversed?: boolean
-							) => void;
-						};
-					};
-				}
-			).__EDYTOR__;
-			const text = edytor?.root?.children[1]?.firstText;
-			if (!edytor?.selection || !text) {
+			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const blockId = edytor?.doc?.children(null)[1];
+			if (!edytor || !blockId) {
 				throw new Error('Missing Edytor selection runtime');
 			}
 
@@ -2291,7 +2296,12 @@ test.describe('browser selection behavior', () => {
 				configurable: true
 			});
 
-			await edytor.selection.selectText(text, 2, text, 6, true);
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+			edytor.setSelection({
+				kind: 'range',
+				anchor: { block: blockId, offset: 6 },
+				focus: { block: blockId, offset: 2 }
+			});
 		});
 
 		await expectSelection(page, {
@@ -2401,11 +2411,13 @@ test.describe('browser selection behavior', () => {
 
 	test('maps native Home and End navigation through rendered mark wrappers', async ({ page }) => {
 		const issues = trackPageIssues(page);
+		const lineStart = process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home';
+		const lineEnd = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End';
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=selection');
 		await setSelectionByTextIndex(page, 1, 3);
 
-		await page.keyboard.press('End');
+		await page.keyboard.press(lineEnd);
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
@@ -2416,7 +2428,7 @@ test.describe('browser selection behavior', () => {
 			isCollapsed: true
 		});
 
-		await page.keyboard.press('Home');
+		await page.keyboard.press(lineStart);
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
@@ -2428,7 +2440,7 @@ test.describe('browser selection behavior', () => {
 		});
 
 		await setSelectionByTextIndex(page, 1, 3);
-		await page.keyboard.press('Shift+End');
+		await page.keyboard.press(`Shift+${lineEnd}`);
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
@@ -2440,7 +2452,7 @@ test.describe('browser selection behavior', () => {
 		});
 
 		await setSelectionByTextIndex(page, 1, 3);
-		await page.keyboard.press('Shift+Home');
+		await page.keyboard.press(`Shift+${lineStart}`);
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
@@ -2529,14 +2541,23 @@ test.describe('browser selection behavior', () => {
 		const wordKey = await getWordKey(page);
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=wordNavigation');
+		const setWordCaret = (offset: number) =>
+			page.evaluate((off) => {
+				const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+				const id = ed.doc.children(null)[0];
+				ed.setSelection({
+					kind: 'range',
+					anchor: { block: id, offset: off },
+					focus: { block: id, offset: off }
+				});
+				document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+			}, offset);
 
-		await setSelectionByTextIndex(page, 1, 0);
+		await setWordCaret(12);
 		await page.keyboard.press(`${wordKey}+ArrowLeft`);
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
-			startTextPath: [0, 0],
-			endTextPath: [0, 0],
 			yStart: 11,
 			yEnd: 11,
 			isCollapsed: true
@@ -2553,7 +2574,7 @@ test.describe('browser selection behavior', () => {
 			isCollapsed: true
 		});
 
-		await setSelectionByTextIndex(page, 0, 10);
+		await setWordCaret(10);
 		await page.keyboard.press(`${wordKey}+ArrowLeft`);
 		await expectSelection(page, {
 			startBlockPath: [0],
@@ -2565,7 +2586,7 @@ test.describe('browser selection behavior', () => {
 			isCollapsed: true
 		});
 
-		await setSelectionByTextIndex(page, 1, 15);
+		await setWordCaret(27);
 		await page.keyboard.press(`${wordKey}+ArrowLeft`);
 		await expectSelection(page, {
 			startBlockPath: [0],
@@ -2583,12 +2604,23 @@ test.describe('browser selection behavior', () => {
 			endBlockPath: [0],
 			startTextPath: [0, 2],
 			endTextPath: [0, 2],
+			yStart: 8,
+			yEnd: 8,
+			isCollapsed: true
+		});
+
+		await page.keyboard.press(`${wordKey}+ArrowLeft`);
+		await expectSelection(page, {
+			startBlockPath: [0],
+			endBlockPath: [0],
+			startTextPath: [0, 2],
+			endTextPath: [0, 2],
 			yStart: 1,
 			yEnd: 1,
 			isCollapsed: true
 		});
 
-		await setSelectionByTextIndex(page, 0, 11);
+		await setWordCaret(11);
 		await page.keyboard.press(`Shift+${wordKey}+ArrowRight`);
 		await expect
 			.poll(() => readSelectedInlineBlockState(page))
@@ -2602,8 +2634,10 @@ test.describe('browser selection behavior', () => {
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=void');
 
-		await (await imageLinkField(page)).click();
-		await expect(await imageLinkField(page)).toBeFocused();
+		await page.locator('[data-edytor-type="image"] [data-edytor-image-add]').click();
+		const linkInput = page.locator('[data-edytor-type="image"] input[aria-label="Image link"]');
+		await linkInput.click();
+		await expect(linkInput).toBeFocused();
 
 		await getTextLocators(page).nth(0).click();
 		await expectSelection(page, {
@@ -2644,7 +2678,7 @@ test.describe('browser selection behavior', () => {
 		const issues = trackPageIssues(page);
 
 		await gotoSelectionFixture(page, '/test/dom?scenario=code');
-		await setSelectionByTextIndex(page, 1, 0);
+		await setSelectionByTextIndex(page, 0, 'caption\nconst a = 1;\n'.length);
 		await page.keyboard.press('ArrowUp');
 		await page.keyboard.type('X');
 
@@ -2652,19 +2686,17 @@ test.describe('browser selection behavior', () => {
 			.poll(async () => {
 				const value = await readJsonByTestId<{
 					children: Array<{
-						children?: Array<{ content?: Array<{ text: string }> }>;
+						content?: Array<{ text: string }>;
 					}>;
 				}>(page, 'value');
-				return value.children[0]?.children?.map(
-					(line) => line.content?.map((part) => part.text).join('') ?? ''
-				);
+				return value.children[0]?.content?.map((part) => part.text).join('') ?? '';
 			})
-			.toEqual(['Xconst a = 1;', 'return a;']);
+			.toBe('caption\nXconst a = 1;\nreturn a;');
 		await expectSelection(page, {
-			startBlockPath: [0, 0],
-			endBlockPath: [0, 0],
-			yStart: 1,
-			yEnd: 1,
+			startBlockPath: [0],
+			endBlockPath: [0],
+			yStart: 'caption\nX'.length,
+			yEnd: 'caption\nX'.length,
 			isCollapsed: true
 		});
 

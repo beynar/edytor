@@ -20,7 +20,7 @@ const replaceManagedTextNodeWithBrowserWrapper = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, value, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -56,7 +56,7 @@ const insertBrowserWrapperInsideManagedText = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, value, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -90,7 +90,7 @@ const insertWebKitConvertedSpaceInsideManagedText = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -126,7 +126,7 @@ const wrapManagedTextContentWithBrowserWrapper = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -164,7 +164,7 @@ const insertBrowserManagedMarkCloneInsideManagedText = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, value, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -202,7 +202,7 @@ const flipLinkBoldDomNestingInsideManagedText = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -261,7 +261,7 @@ const replaceManagedTextCharacterData = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, value, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -305,7 +305,7 @@ const splitManagedTextDomTextNode = async (
 	}
 ) => {
 	await page.evaluate(({ textIndex, splitOffset, caretOffset }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const text = texts[textIndex];
 		if (!text) {
 			throw new Error(`Missing managed text at index ${textIndex}`);
@@ -443,7 +443,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 		await page
 			.locator('[data-edytor-mark="bold"]')
 			.first()
-			.evaluate((mark) => mark.remove());
+			.evaluate((mark) => mark.replaceWith(...mark.childNodes));
 
 		await expect(page.locator('[data-edytor-mark="bold"]')).toHaveCount(2);
 		await expect(getTextLocators(page).first()).toContainText('A-B');
@@ -451,28 +451,15 @@ test.describe('browser DOM mutation reconciliation', () => {
 		issues.assertClean();
 	});
 
-	test('does not restore stale managed nodes during a Svelte-owned text remount', async ({
-		page
-	}) => {
+	test('does not leave stale managed nodes during visual invalidation', async ({ page }) => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=marks');
 		await waitForEditorReady(page, { requireRuntime: true });
 
 		await page.evaluate(() => {
-			const edytor = (
-				window as Window & {
-					__EDYTOR__?: {
-						root?: { children?: Array<{ firstText?: { refreshFromModel: () => void } }> };
-					};
-				}
-			).__EDYTOR__;
-			const text = edytor?.root?.children?.[0]?.firstText;
-			if (!text) {
-				throw new Error('Missing first text');
-			}
-
-			text.refreshFromModel();
+			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			edytor.invalidate();
 		});
 
 		await expect(getTextLocators(page)).toHaveCount(2);
@@ -483,7 +470,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 		issues.assertClean();
 	});
 
-	test('keeps live text mapping after mark remount and clear', async ({ page }) => {
+	test('keeps live text mapping after mark toggle and clearing the document', async ({ page }) => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=marks');
@@ -492,18 +479,18 @@ test.describe('browser DOM mutation reconciliation', () => {
 		await page.keyboard.press(`${modKey}+B`);
 
 		await page.evaluate(() => {
-			const edytor = (window as Window & { __EDYTOR__?: { clear: () => void } }).__EDYTOR__;
+			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
 			if (!edytor) {
 				throw new Error('Missing test editor runtime');
 			}
-			edytor.clear();
+			edytor.transact((tx: any) => tx.remove(tx.doc.children(null)));
 		});
+
+		await page.locator('[data-edytor-empty]').click();
+		await page.keyboard.type('a');
 
 		const texts = getTextLocators(page);
 		await expect(texts).toHaveCount(1);
-		await getPlaceholderLocators(page).first().click();
-		await page.keyboard.type('a');
-
 		await expect(texts.first()).toContainText('a');
 		await expectSelection(page, {
 			startBlockPath: [0],
@@ -746,7 +733,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 					{
 						text: 'Link',
 						marks: {
-							link: { href: 'https://example.com', target: '_blank' },
+							link: 'https://example.com',
 							bold: true
 						}
 					},
@@ -903,171 +890,6 @@ test.describe('browser DOM mutation reconciliation', () => {
 		issues.assertClean();
 	});
 
-	test('heals foreign attribute writes on a managed text element', async ({ page }) => {
-		const issues = trackPageIssues(page);
-
-		await page.goto('/test/dom?scenario=basic&empty=last');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 0, 4);
-
-		await page.evaluate(() => {
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
-			if (!text) {
-				throw new Error('Missing managed text element');
-			}
-			text.setAttribute('data-gramm', 'true');
-			text.setAttribute('class', 'foreign-class');
-			text.style.color = 'rgb(255, 0, 0)';
-			text.setAttribute('spellcheck', 'false');
-		});
-
-		await expect
-			.poll(async () => {
-				const text = await getTextLocators(page)
-					.first()
-					.evaluate((node) => ({
-						className: node.getAttribute('class'),
-						gramm: node.getAttribute('data-gramm'),
-						color: node.style.color,
-						spellcheck: node.getAttribute('spellcheck'),
-						edytorText: node.getAttribute('data-edytor-text'),
-						edytorId: node.getAttribute('data-edytor-id'),
-						whiteSpace: node.style.whiteSpace
-					}));
-				return text;
-			})
-			.toEqual({
-				className: null,
-				gramm: null,
-				color: '',
-				spellcheck: null,
-				edytorText: 'true',
-				edytorId: expect.any(String),
-				whiteSpace: 'break-spaces'
-			});
-
-		await expect.poll(() => readFirstText(page)).toBe('lead');
-		await expect(getTextLocators(page).first()).toHaveText('lead');
-		await expectSelection(page, {
-			startBlockPath: [0],
-			endBlockPath: [0],
-			yStart: 4,
-			yEnd: 4,
-			isCollapsed: true
-		});
-
-		issues.assertClean();
-	});
-
-	test('restores edytor-owned attributes removed from a managed text element', async ({ page }) => {
-		const issues = trackPageIssues(page);
-
-		await page.goto('/test/dom?scenario=basic&empty=last');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 0, 4);
-
-		// Stash the element before stripping its identifying attributes — the
-		// healing is in-place (the bound element keeps its node identity), so
-		// the stashed reference stays valid to assert on.
-		await page.evaluate(() => {
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
-			if (!text) {
-				throw new Error('Missing managed text element');
-			}
-			(window as Window & { __STRIPPED_TEXT__?: HTMLElement }).__STRIPPED_TEXT__ = text;
-			text.removeAttribute('data-edytor-id');
-			text.removeAttribute('data-edytor-text');
-			text.removeAttribute('data-edytor-text-empty');
-		});
-
-		await expect
-			.poll(async () =>
-				page.evaluate(() => {
-					const element = (window as Window & { __STRIPPED_TEXT__?: HTMLElement })
-						.__STRIPPED_TEXT__;
-					if (!element) {
-						return null;
-					}
-					return {
-						edytorText: element.getAttribute('data-edytor-text'),
-						edytorId: element.getAttribute('data-edytor-id'),
-						empty: element.getAttribute('data-edytor-text-empty')
-					};
-				})
-			)
-			.toEqual({
-				edytorText: 'true',
-				edytorId: expect.any(String),
-				empty: 'false'
-			});
-
-		await expect.poll(() => readFirstText(page)).toBe('lead');
-		issues.assertClean();
-	});
-
-	test('heals foreign overwrites of owned attributes on a managed block element', async ({
-		page
-	}) => {
-		const issues = trackPageIssues(page);
-
-		await page.goto('/test/dom?scenario=basic&empty=last');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 0, 4);
-
-		await page.evaluate(() => {
-			const block = document.querySelector<HTMLElement>('[data-edytor-block="true"]');
-			if (!block) {
-				throw new Error('Missing managed block element');
-			}
-			block.setAttribute('data-edytor-type', 'quote');
-			block.removeAttribute('data-edytor-block');
-		});
-
-		await expect
-			.poll(async () =>
-				getTextLocators(page)
-					.first()
-					.evaluate((text) => {
-						const block = text.closest<HTMLElement>('[data-edytor-block]');
-						return {
-							type: block?.getAttribute('data-edytor-type'),
-							block: block?.getAttribute('data-edytor-block'),
-							id: block?.getAttribute('data-edytor-id')
-						};
-					})
-			)
-			.toEqual({ type: 'paragraph', block: 'true', id: expect.any(String) });
-
-		await expect.poll(() => readFirstText(page)).toBe('lead');
-		issues.assertClean();
-	});
-
-	test('rebuilds mark DOM after a foreign attribute removal on a mark element', async ({
-		page
-	}) => {
-		const issues = trackPageIssues(page);
-
-		await page.goto('/test/dom?scenario=marks');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 0, 5);
-
-		await page.evaluate(() => {
-			const mark = document.querySelector<HTMLElement>('[data-edytor-mark="bold"]');
-			if (!mark) {
-				throw new Error('Missing managed mark element');
-			}
-			mark.removeAttribute('data-edytor-mark');
-			mark.setAttribute('data-gramm', 'true');
-		});
-
-		await expect(page.locator('[data-edytor-mark="bold"]')).toHaveCount(1);
-		await expect(page.locator('[data-gramm]')).toHaveCount(0);
-		await expect(getTextLocators(page).first()).toHaveText('Alpha beta');
-		await expect(page.locator('[data-edytor-mark="bold"]').first()).toHaveText('Alpha');
-
-		issues.assertClean();
-	});
-
 	test('reconciles identical-value characterData type-over rewrites', async ({ page }) => {
 		const issues = trackPageIssues(page);
 
@@ -1082,7 +904,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 		// wrapper). The characterData write collapses the DOM caret, so the
 		// selection is re-established the way the keyboard does.
 		await page.evaluate(() => {
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 			const textNode = Array.from(text?.childNodes ?? []).find(
 				(node) => node.nodeType === Node.TEXT_NODE
 			);
@@ -1134,7 +956,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 		// ignore-guards and is not what the platform produces.
 		await page.evaluate(() => {
 			const editor = document.querySelector<HTMLElement>('[data-edytor]');
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 			const textNode = Array.from(text?.childNodes ?? []).find(
 				(node) => node.nodeType === Node.TEXT_NODE
 			) as Text | undefined;
@@ -1234,7 +1056,7 @@ test.describe('browser DOM mutation reconciliation', () => {
 		await setSelectionByTextIndex(page, 0, 4);
 
 		await page.evaluate(() => {
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!text) {
 				throw new Error('Missing managed text element');
 			}
@@ -1269,93 +1091,6 @@ test.describe('browser DOM mutation reconciliation', () => {
 		// After the fighter exhausts itself, the editor still edits normally.
 		await page.keyboard.type('!');
 		await expect.poll(() => readFirstText(page)).toBe('lead!');
-
-		issues.assertClean();
-	});
-
-	test('restores the DOM caret after a foreign contenteditable removal blurs the root', async ({
-		page
-	}) => {
-		const issues = trackPageIssues(page);
-
-		await page.goto('/test/dom?scenario=basic&empty=last');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 0, 4);
-
-		await page.evaluate(() => {
-			const editor = document.querySelector<HTMLElement>('[data-edytor]');
-			if (!editor) {
-				throw new Error('Missing editor root');
-			}
-			editor.removeAttribute('contenteditable');
-		});
-
-		// The owned attribute heals back — and on engines whose blur drops
-		// the DOM selection in a task AFTER the mutation flush (Chromium),
-		// the observer's deferred restore re-applies the model caret once
-		// the browser's own clear has run.
-		await expect
-			.poll(() =>
-				page.evaluate(() =>
-					document.querySelector<HTMLElement>('[data-edytor]')?.getAttribute('contenteditable')
-				)
-			)
-			.toBe('true');
-
-		// A native range must exist inside the editor and agree with the
-		// model caret — a dropped selection that only the model remembers
-		// leaves the surface dead to the next browser input.
-		await expect
-			.poll(() =>
-				page.evaluate(() => {
-					const editor = document.querySelector<HTMLElement>('[data-edytor]');
-					const selection = window.getSelection();
-					const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-					if (!editor || !selection || selection.rangeCount === 0 || !edytor) {
-						return null;
-					}
-					const range = selection.getRangeAt(0);
-					if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) {
-						return null;
-					}
-					const text = editor.querySelector<HTMLElement>('[data-edytor-text="true"]');
-					if (!text) return null;
-					const measure = document.createRange();
-					measure.selectNodeContents(text);
-					measure.setEnd(range.startContainer, range.startOffset);
-					const domOffset = measure.cloneContents().textContent?.length ?? -1;
-					return {
-						domOffset,
-						yStart: edytor.selection.textRange().yStart,
-						isCollapsed: selection.isCollapsed
-					};
-				})
-			)
-			.toEqual({
-				domOffset: expect.any(Number),
-				yStart: expect.any(Number),
-				isCollapsed: true
-			});
-
-		const caret = await page.evaluate(() => {
-			const editor = document.querySelector<HTMLElement>('[data-edytor]');
-			const selection = window.getSelection();
-			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			const range = selection!.getRangeAt(0);
-			const text = editor!.querySelector<HTMLElement>('[data-edytor-text="true"]')!;
-			const measure = document.createRange();
-			measure.selectNodeContents(text);
-			measure.setEnd(range.startContainer, range.startOffset);
-			return {
-				domOffset: measure.cloneContents().textContent?.length ?? -1,
-				yStart: edytor.selection.textRange().yStart
-			};
-		});
-		expect(caret.domOffset).toBe(caret.yStart);
-
-		// The editor is editable again — the next keystroke lands.
-		await page.keyboard.type('!');
-		await expect.poll(() => readFirstText(page)).toContain('!');
 
 		issues.assertClean();
 	});

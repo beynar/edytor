@@ -28,28 +28,31 @@ const open = async (page: Page, children: Json[]) => {
 const selected = (page: Page) =>
 	page.evaluate(() => {
 		const edytor = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
-		return [...edytor.selection.selectedBlocks]
-			.sort(edytor.compareBlocks)
-			.map((block: { id: string }) => block.id);
+		if (edytor.selection?.kind !== 'blocks') return [];
+		const order = edytor.doc.order() as string[];
+		return [...(edytor.selection.ids as string[])].sort(
+			(a, b) => order.indexOf(a) - order.indexOf(b)
+		);
 	});
 
 /** The selection's kind and the caret's block and offset. */
 const value = (page: Page) =>
 	page.evaluate(() => {
-		const { selection } = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
-		const caret = selection.caret;
-		return [selection.value.kind, caret?.block.id ?? null, caret?.offset ?? null];
+		const sel = (window as unknown as { __EDYTOR__: any }).__EDYTOR__.selection;
+		if (!sel) return ['none', null, null];
+		if (sel.kind === 'blocks') return ['blocks', null, null];
+		const collapsed =
+			sel.anchor.block === sel.focus.block && sel.anchor.offset === sel.focus.offset;
+		return ['text', collapsed ? sel.focus.block : null, collapsed ? sel.focus.offset : null];
 	});
 
 const ids = (page: Page) =>
-	page.evaluate(() =>
-		(window as unknown as { __EDYTOR__: any }).__EDYTOR__.value.children.map(
-			(block: { id: string }) => block.id
-		)
-	);
+	page.evaluate(() => [
+		...(window as unknown as { __EDYTOR__: any }).__EDYTOR__.doc.children(null)
+	]);
 
 const boxOf = async (page: Page, id: string) =>
-	(await page.locator(`[data-edytor-id="${id}"]`).boundingBox())!;
+	(await page.locator(`[data-edytor-block="${id}"]`).boundingBox())!;
 
 /** The middle of block `id`'s row: `x` from its left edge (negative: in the left margin). */
 const at = async (page: Page, id: string, x: number) => {
@@ -120,11 +123,13 @@ test.describe('the marquee (sel.marquee)', () => {
 		await page.keyboard.type('x');
 		await expect
 			.poll(() =>
-				page.evaluate(
-					() => (window as unknown as { __EDYTOR__: any }).__EDYTOR__.value.children[2].content
-				)
+				page.evaluate(() => {
+					const doc = (window as unknown as { __EDYTOR__: any }).__EDYTOR__.doc;
+					const lastId = doc.children(null)[2];
+					return lastId ? doc.textOf(lastId) : '';
+				})
 			)
-			.toEqual([{ text: 'x' }]);
+			.toBe('x');
 	});
 
 	test('a drag that starts in text stays a text selection', async ({ page }) => {
@@ -149,7 +154,7 @@ test.describe('the marquee (sel.marquee)', () => {
 
 	test('Escape mid-drag gives back the caret from before the press', async ({ page }) => {
 		await open(page, [p('A'), p('B'), p('C')]);
-		const b = page.locator('[data-edytor-id="B"] [data-edytor-text]');
+		const b = page.locator('[data-edytor-block="B"] [data-edytor-content]');
 		const box = (await b.boundingBox())!;
 		await page.mouse.click(box.x + 2, box.y + box.height / 2);
 		await expect.poll(() => value(page)).toEqual(['text', 'B', 0]);
@@ -189,7 +194,7 @@ test.describe('the marquee (sel.marquee)', () => {
 		const height = page.viewportSize()!.height;
 		const shown = await page.evaluate(
 			(limit) =>
-				[...document.querySelectorAll('[data-edytor-block="true"]')].filter(
+				[...document.querySelectorAll('[data-edytor-block]')].filter(
 					(node) => node.getBoundingClientRect().top < limit
 				).length,
 			height
@@ -204,6 +209,63 @@ test.describe('the marquee (sel.marquee)', () => {
 		expect(chosen[0]).toBe('b0');
 		// More blocks than the viewport showed at the press: the rectangle grew with the scroll.
 		expect(chosen.length).toBeGreaterThan(shown);
+	});
+
+	test('dragging over a heading and the left column selects and visibly highlights those blocks only (sel.marquee.blocks)', async ({
+		page
+	}) => {
+		const issues = trackPageIssues(page);
+		await open(page, [
+			{ id: 'H', type: 'heading', data: { level: 2 }, content: [{ text: 'Columns heading' }] },
+			{
+				id: 'L',
+				type: 'columns',
+				data: { count: 2 },
+				children: [
+					{
+						id: 'C1',
+						type: 'column',
+						children: [
+							p('P1', 'Left para'),
+							{
+								id: 'B1',
+								type: 'bullet',
+								content: [{ text: 'Bullet inside column' }],
+								children: [
+									{
+										id: 'B2',
+										type: 'bullet',
+										content: [{ text: 'Nested bullet' }]
+									}
+								]
+							}
+						]
+					},
+					{
+						id: 'C2',
+						type: 'column',
+						children: [p('P2', 'Right para')]
+					}
+				]
+			}
+		]);
+		const start = await at(page, 'H', -40);
+		const end = await at(page, 'B2', 60);
+		await drag(page, start);
+		await to(page, end);
+		// Must select H, P1, B1, B2 — never the `columns`/`column` containers or untouched right column `P2`
+		await expect.poll(() => selected(page)).toEqual(['H', 'P1', 'B1', 'B2']);
+		// And the selected column blocks must actually have a visible highlight (not transparent!)
+		const bgs = await page.evaluate(() =>
+			['H', 'P1', 'B1'].map(
+				(id) =>
+					getComputedStyle(document.querySelector(`[data-edytor-block="${id}"]`)!).backgroundColor
+			)
+		);
+		for (const bg of bgs) expect(bg).not.toBe('rgba(0, 0, 0, 0)');
+		await page.mouse.up();
+		await expect.poll(() => selected(page)).toEqual(['H', 'P1', 'B1', 'B2']);
+		issues.assertClean();
 	});
 });
 

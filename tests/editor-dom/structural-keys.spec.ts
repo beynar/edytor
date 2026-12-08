@@ -36,23 +36,20 @@ const readBlockTexts = async (page: Parameters<typeof getTextLocators>[0]) => {
 };
 
 test.describe('structural key behavior', () => {
-	test('Enter splits a code line instead of inserting a soft break', async ({ page }) => {
+	test('Enter splits a code line with a newline inside the code block', async ({ page }) => {
 		const issues = trackPageIssues(page);
 
 		await gotoEditorRoute(page, '/test/dom?scenario=code', { requireRuntime: true });
-		const index = await textIndexOf(page, 'const a = 1;');
-		await setSelectionByTextIndex(page, index, 5);
+		await setSelectionByTextIndex(page, 0, 'caption\nconst'.length);
 
 		await page.keyboard.press('Enter');
 
 		await expect
 			.poll(async () => {
 				const value = await readBlockTexts(page);
-				return value.children[0]?.children?.map(
-					(child) => child.content?.map((part) => part.text ?? '').join('') ?? ''
-				);
+				return value.children[0]?.content?.map((part) => part.text ?? '').join('') ?? '';
 			})
-			.toEqual(['const', ' a = 1;', 'return a;']);
+			.toBe('caption\nconst\n a = 1;\nreturn a;');
 
 		issues.assertClean();
 	});
@@ -137,7 +134,7 @@ test.describe('structural key behavior', () => {
 		await page.keyboard.press(`${modKey}+A`);
 		await expect.poll(async () => (await readSelection(page)).selectedBlockPaths).toEqual([[0, 0]]);
 
-		// Stage 3: every block, nested ones included (a block selection is exactly its members).
+		// Stage 3: every block, nested ones included (`sel.blocks.exact`).
 		await page.keyboard.press(`${modKey}+A`);
 		await expect
 			.poll(async () =>

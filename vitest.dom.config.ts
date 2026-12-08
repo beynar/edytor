@@ -10,7 +10,7 @@ export default defineConfig({
 		conditions: ['browser']
 	},
 	test: {
-		include: ['src/tests/fixtures/dom/**/*.{test,spec}.{js,ts,tsx}'],
+		include: ['src/tests/v9/**/*.{test,spec}.{js,ts,tsx}'],
 		environment: 'jsdom',
 		setupFiles: [
 			'src/tests/setup/engine-reads.ts',

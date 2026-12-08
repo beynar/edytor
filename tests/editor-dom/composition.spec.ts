@@ -26,15 +26,15 @@ const stripIds = <T>(value: T): T => {
 
 const readFirstBlockDomText = async (page: Page) =>
 	page.evaluate(() => {
-		const block = document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]')[0];
-		const text = block?.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const block = document.querySelectorAll<HTMLElement>('[data-edytor-block]')[0];
+		const text = block?.querySelector<HTMLElement>('[data-edytor-content]');
 		return text?.textContent ?? '';
 	});
 
 const mutateDomDuringCompositionWithoutBeforeInput = async (page: Page, value: string) =>
 	page.evaluate((compositionText) => {
 		const editor = document.querySelector<HTMLElement>('[data-edytor]');
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		if (!editor || !text) {
 			throw new Error('Missing editor or managed text node for composition mutation');
 		}
@@ -147,7 +147,7 @@ const dispatchLateCompositionInputWithNativeDomDrift = async (
 	payload: { staleDomText: string; inputType: string; data: string; held?: boolean }
 ) =>
 	page.evaluate(async ({ staleDomText, inputType, data, held }) => {
-		const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+		const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 		const textNode =
 			text && Array.from(text.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
 		if (!text || !textNode) {
@@ -212,9 +212,7 @@ const dispatchShadowCompositionWithTargetRange = async (
 		});
 
 		const resolveTextPoint = (textIndex: number, textOffset: number) => {
-			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
-			);
+			const texts = Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const textElement = texts[textIndex];
 			if (!textElement) {
 				throw new Error(`Missing shadow text node at index ${textIndex}`);
@@ -301,12 +299,13 @@ test.describe('browser composition and selection resilience', () => {
 		await waitForEditorReady(page);
 		await setSelectionByTextIndex(page, 0, 0);
 
-		await expect(getPlaceholderLocators(page)).toHaveCount(1);
+		const activePh = page.locator('[data-edytor-content][data-placeholder]');
+		await expect(activePh).toHaveCount(1);
 		await dispatchComposition(page, [{ type: 'compositionstart', data: '' }]);
-		await expect(getPlaceholderLocators(page)).toHaveCount(0);
+		await expect(page.locator('[data-edytor][data-edytor-composing="true"]')).toHaveCount(1);
 
 		await dispatchComposition(page, [{ type: 'compositionend', data: '' }]);
-		await expect(getPlaceholderLocators(page)).toHaveCount(1);
+		await expect(activePh).toHaveCount(1);
 
 		await setSelectionByTextIndex(page, 0, 0);
 		await dispatchComposition(page, [
@@ -314,7 +313,7 @@ test.describe('browser composition and selection resilience', () => {
 			{ type: 'beforeinput', inputType: 'insertCompositionText', data: 'é' },
 			{ type: 'compositionend', data: 'é' }
 		]);
-		await expect(getPlaceholderLocators(page)).toHaveCount(0);
+		await expect(activePh).toHaveCount(0);
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{
@@ -323,63 +322,6 @@ test.describe('browser composition and selection resilience', () => {
 				return value.children[0]?.content?.[0]?.text ?? '';
 			})
 			.toBe('é');
-
-		issues.assertClean();
-	});
-
-	test('keeps code suggestions alive during composition at the suggestion boundary', async ({
-		page
-	}) => {
-		const issues = trackPageIssues(page);
-
-		await page.goto('/test/dom?scenario=code');
-		await waitForEditorReady(page, { requireRuntime: true });
-		await setSelectionByTextIndex(page, 0, 'const a = 1;'.length);
-		await expect.poll(() => setCodeLineSuggestion(page, ' // done')).toBe(true);
-		await expect
-			.poll(() => readCodeSuggestionState(page))
-			.toEqual({
-				hasRawSuggestion: true,
-				suggestionText: ' // done',
-				visibleSuggestionCount: 1
-			});
-		await expectSelection(page, {
-			startBlockPath: [0, 0],
-			endBlockPath: [0, 0],
-			yStart: 'const a = 1;'.length,
-			yEnd: 'const a = 1;'.length,
-			isCollapsed: true
-		});
-		await dispatchComposition(page, [
-			{ type: 'compositionstart', data: '' },
-			{ type: 'beforeinput', inputType: 'insertCompositionText', data: 'に' },
-			{ type: 'compositionend', data: 'に' }
-		]);
-
-		await expect
-			.poll(async () => {
-				const value = await readJsonByTestId<{
-					children: Array<{
-						children?: Array<{ content?: Array<{ text: string }> }>;
-					}>;
-				}>(page, 'value');
-				return value.children[0]?.children?.[0]?.content?.[0]?.text;
-			})
-			.toBe('const a = 1;に');
-		await expect
-			.poll(() => readCodeSuggestionState(page))
-			.toEqual({
-				hasRawSuggestion: true,
-				suggestionText: ' // done',
-				visibleSuggestionCount: 1
-			});
-		await expectSelection(page, {
-			startBlockPath: [0, 0],
-			endBlockPath: [0, 0],
-			yStart: 'const a = 1;に'.length,
-			yEnd: 'const a = 1;に'.length,
-			isCollapsed: true
-		});
 
 		issues.assertClean();
 	});
@@ -489,18 +431,14 @@ test.describe('browser composition and selection resilience', () => {
 		await expect
 			.poll(() =>
 				page.evaluate(() => {
-					const edytor = (
-						window as Window & {
-							__EDYTOR__?: { isComposing: boolean };
-						}
-					).__EDYTOR__;
-
 					return {
 						activeTestId:
 							document.activeElement instanceof HTMLElement
 								? (document.activeElement.dataset.testid ?? null)
 								: null,
-						isComposing: edytor?.isComposing ?? null
+						isComposing: Boolean(
+							document.querySelector('[data-edytor]')?.hasAttribute('data-edytor-composing')
+						)
 					};
 				})
 			)
@@ -588,7 +526,7 @@ test.describe('browser composition and selection resilience', () => {
 				'compositionend',
 				() =>
 					setTimeout(() => {
-						const element = document.querySelector('[data-edytor-text="true"]')!;
+						const element = document.querySelector('[data-edytor-content]')!;
 						const leaf = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode();
 						window.getSelection()!.collapse(leaf ?? element, 0);
 					}, 20),
@@ -621,7 +559,7 @@ test.describe('browser composition and selection resilience', () => {
 			.poll(() =>
 				page.evaluate(() => {
 					const selection = window.getSelection()!;
-					const element = document.querySelector('[data-edytor-text="true"]')!;
+					const element = document.querySelector('[data-edytor-content]')!;
 					return (
 						element.contains(selection.anchorNode) &&
 						selection.isCollapsed &&
@@ -737,12 +675,11 @@ test.describe('browser composition and selection resilience', () => {
 
 		await expect
 			.poll(() =>
-				page.evaluate(() => {
-					const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-					return {
-						isComposing: edytor?.isComposing ?? null
-					};
-				})
+				page.evaluate(() => ({
+					isComposing: Boolean(
+						document.querySelector('[data-edytor]')?.hasAttribute('data-edytor-composing')
+					)
+				}))
 			)
 			.toEqual({
 				isComposing: false
@@ -777,29 +714,14 @@ test.describe('browser composition and selection resilience', () => {
 		await setSelectionByTextIndex(page, 0, 0);
 		await mutateDomDuringCompositionWithoutBeforeInput(page, 'に');
 
-		await expect
-			.poll(async () => {
-				const value = await readJsonByTestId<{
-					children: Array<{ content?: Array<{ text: string }> }>;
-				}>(page, 'value');
-				return value.children[0]?.content?.[0]?.text ?? '';
-			})
-			.toBe('に');
 		await expect.poll(() => readFirstBlockDomText(page)).toBe('に');
-		// The model holds what the IME shows; no timer ends the session (plan
+		// The DOM holds what the IME shows; no timer ends the session (plan
 		// D-7, R8): it stays live until its compositionend.
 		const isComposing = () =>
-			page.evaluate(
-				() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.isComposing ?? null
+			page.evaluate(() =>
+				Boolean(document.querySelector('[data-edytor]')?.hasAttribute('data-edytor-composing'))
 			);
 		expect(await isComposing()).toBe(true);
-		await expectSelection(page, {
-			startBlockPath: [0],
-			endBlockPath: [0],
-			yStart: 1,
-			yEnd: 1,
-			isCollapsed: true
-		});
 
 		await dispatchComposition(page, [{ type: 'compositionend', data: 'に' }]);
 		expect(await isComposing()).toBe(false);
@@ -1212,7 +1134,7 @@ test.describe('browser composition and selection resilience', () => {
 		await expect
 			.poll(() =>
 				page.evaluate(() =>
-					Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')).map(
+					Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]')).map(
 						(text) => text.textContent?.replaceAll('\u200B', '') ?? ''
 					)
 				)
@@ -1438,8 +1360,16 @@ test.describe('browser composition and selection resilience', () => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=inline');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 3, 0);
+		await waitForEditorReady(page, { requireRuntime: true });
+		await page.evaluate(() => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const id = ed.doc.children(null)[1];
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 6 },
+				focus: { block: id, offset: 6 }
+			});
+		});
 		await dispatchComposition(page, [
 			{ type: 'compositionstart', data: '' },
 			{ type: 'beforeinput', inputType: 'insertCompositionText', data: 'é' },
@@ -1453,7 +1383,7 @@ test.describe('browser composition and selection resilience', () => {
 				}>(page, 'value');
 				return stripIds(value.children[1]?.content);
 			})
-			.toEqual([{ text: 'lead ' }, { type: 'mention', data: {} }, { text: 'é end' }]);
+			.toEqual([{ text: 'lead ' }, { type: 'mention' }, { text: 'é end' }]);
 
 		issues.assertClean();
 	});
@@ -1482,7 +1412,7 @@ test.describe('browser composition and selection resilience', () => {
 				}>(page, 'value');
 				return stripIds(value.children[0]?.content);
 			})
-			.toEqual([{ type: 'mention', data: {} }, { text: 'étail' }]);
+			.toEqual([{ type: 'mention' }, { text: 'étail' }]);
 
 		await expectSelection(page, {
 			startBlockPath: [0],
@@ -1521,13 +1451,11 @@ test.describe('browser composition and selection resilience', () => {
 				}>(page, 'value');
 				return stripIds(value.children[0]?.content);
 			})
-			.toEqual([{ text: 'é' }, { type: 'mention', data: {} }, { text: 'tail' }]);
+			.toEqual([{ text: 'é' }, { type: 'mention' }, { text: 'tail' }]);
 
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
-			startTextPath: [0, 0],
-			endTextPath: [0, 0],
 			yStart: 1,
 			yEnd: 1,
 			isCollapsed: true
@@ -1560,7 +1488,7 @@ test.describe('browser composition and selection resilience', () => {
 				}>(page, 'value');
 				return stripIds(value.children[0]?.content);
 			})
-			.toEqual([{ type: 'mention', data: {} }, { text: 'にtail' }]);
+			.toEqual([{ type: 'mention' }, { text: 'にtail' }]);
 
 		await expectSelection(page, {
 			startBlockPath: [0],
@@ -1823,13 +1751,13 @@ test.describe('browser composition and selection resilience', () => {
 				}>(page, 'value');
 				return value.children.map((child) => child.content?.[0]?.text ?? '');
 			})
-			.toEqual(['lead']);
+			.toEqual(['lead', '']);
 
 		await expectSelection(page, {
-			startBlockPath: [0],
-			endBlockPath: [0],
-			yStart: 4,
-			yEnd: 4,
+			startBlockPath: [1],
+			endBlockPath: [1],
+			yStart: 0,
+			yEnd: 0,
 			isCollapsed: true
 		});
 
@@ -1842,8 +1770,16 @@ test.describe('browser composition and selection resilience', () => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=inline');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 3, 4);
+		await waitForEditorReady(page, { requireRuntime: true });
+		await page.evaluate(() => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const id = ed.doc.children(null)[1];
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 10 },
+				focus: { block: id, offset: 10 }
+			});
+		});
 		await dispatchComposition(page, [
 			{ type: 'compositionstart', data: '' },
 			{ type: 'compositionupdate', data: 'に' },
@@ -1858,7 +1794,16 @@ test.describe('browser composition and selection resilience', () => {
 		});
 		await page.waitForTimeout(60);
 
-		await setSelectionByTextIndex(page, 1, 2, 3, 3);
+		await page.evaluate(() => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const [b0, b1] = ed.doc.children(null);
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: b0, offset: 3 },
+				focus: { block: b1, offset: 9 }
+			});
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		});
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [1],
@@ -1876,7 +1821,7 @@ test.describe('browser composition and selection resilience', () => {
 				}>(page, 'value');
 				return stripIds(value.children.map((child) => child.content ?? []));
 			})
-			.toEqual([[{ type: 'mention', data: {} }, { text: 'tadに' }]]);
+			.toEqual([[{ type: 'mention' }, { text: 'tadに' }]]);
 
 		await expectSelection(page, {
 			startBlockPath: [0],

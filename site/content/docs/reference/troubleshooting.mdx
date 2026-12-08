@@ -18,7 +18,7 @@ Edytor reports problems three ways: it **throws** when you misuse an API, a **pr
 | `GenerationMismatchError` | Reported, not thrown, by an IndexedDB store (the provider's `failed`) and by the room (its `failure`) | A store of another schema generation, never converted: re-import it from JSON. For a room, `reset()` drops the stored container and starts again from `onLoad` ([generation cutover](/docs/server/room#generation-cutover)). |
 | `TypeError: room id "…" cannot be dialed` | `WebsocketProvider`, `createWebsocketSync` | The room id is empty, `.`, `..`, over 256 characters, or holds a lone surrogate. A URL collapses a `.` or `..` segment, and cannot encode a lone surrogate, so no dial could reach that room. Pick another id. (`<CollaborativeEdytor server room>` does not throw: it reports the `4400` refusal below.) |
 | `Error: [edytor-doc] stale plan` | `document.apply(plan)` | The plan was prepared before another write. Prepare and apply in the same turn, or `compose` plans prepared at one version. |
-| `Error: No Edytor found` | `useEdytor()` | Called outside a component rendered inside `<Edytor>`. |
+| `Error: useEdytor() must be called inside <Edytor>.` | `useEdytor()` | Called outside a component rendered inside `<Edytor>`. |
 | `Error: EdytorOptions: document cannot be combined…` | `new Edytor(…)`, in development | Pass either `document` or `actor`/`requireHydration`, not both (a production build does not check: the `document` wins). |
 
 [Documents](/docs/collaboration/documents#errors) lists the document errors with their options.
@@ -61,22 +61,25 @@ Other provider signals:
 
 ## Refused commands
 
-Editing commands never throw because they cannot apply. They report a status:
+Editing commands never throw because they cannot apply:
 
-- `edytor.dispatcher.last.status` after a view command: `applied`, `noop` (it ran and changed nothing), `refused` (nothing was written and no undo step recorded) or `failed` (a hook or the command threw; the error is rethrown and kept in `last.error`).
-- An [`OpResult`](/docs/reference/document-api#results) from a document operation: `applied`, `noop` or `refused`, with a `reason` when the document names one (`id-collision`).
+- View commands (such as `setBlockData`, `setBlockType`, `toggleMark`) return `boolean` (`true` when applied, `false` when refused or a no-op, e.g. when `editor.readonly` is `true` or a plugin's `onBeforeCommit` returned `false`).
+- Headless CRDT document operations (`EdytorDocument`) return an [`OpResult`](/docs/reference/document-api#results): `applied`, `noop` or `refused`, with a `reason` when the document names one (`id-collision`).
 
 A command is refused when:
 
-- the view is `readonly`, or the document is not `writable`;
-- a plugin's `onBeforeOperation` called `prevent()` on the command or on one of its steps;
-- the document forbids it: a void block takes no children and never merges or splits, an island's blocks never leave it and nothing moves into it, a block would sit directly in a list it is no item of (a move or outdent of an image there; see [containers](/docs/concepts/blocks#containers)), a target is missing or deleted, or an id already exists.
+- `editor.readonly` is `true`, or the CRDT document is not `writable`;
+- a plugin's `onBeforeCommit` returned `false` to veto the transaction;
+- the document forbids it: a void block takes no children and never merges or splits, an island's blocks never leave it and nothing moves into it, a target is missing or deleted, or an id already exists.
 
-Check `last.status` after a command you issue when the next step depends on it:
+Check the boolean return value when the next step depends on it:
 
 ```ts title="check-todo.ts" check
-edytor.patchData(block.id, [{ path: ['checked'], value: true }]);
-if (edytor.dispatcher.last?.status === 'refused') alert('This note is read-only.');
+import { setBlockData } from 'edytor';
+
+if (!setBlockData(editor, block.id, { checked: true }) && editor.readonly) {
+	alert('This note is read-only.');
+}
 ```
 
 ## Installing a hosted tarball

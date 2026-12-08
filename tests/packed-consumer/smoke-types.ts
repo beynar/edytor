@@ -8,13 +8,20 @@
 import * as Y from 'edytor/crdt';
 import {
 	Edytor,
+	CollaborativeEdytor,
+	createEditor,
+	createCrdtBackend,
+	connectSync,
 	createDocument,
 	loadDocument,
 	attachDocument,
 	createIndexeddbSync,
 	createWebsocketSync,
 	clearDocument,
-	createRichTextPlugin,
+	richTextPlugin,
+	type CrdtBackend,
+	type Editor,
+	type SyncHandle,
 	type DocumentActor,
 	type DocumentReadiness,
 	type EdytorDocument,
@@ -23,6 +30,9 @@ import {
 	type JSONDoc,
 	type Plugin
 } from 'edytor';
+import { createLocalBackend } from 'edytor/core';
+import { useEdytor } from 'edytor/svelte';
+import { mountRemoteCarets } from 'edytor/collab';
 import * as bindings from 'edytor/crdt/edytor';
 import {
 	bindCrdt,
@@ -117,7 +127,18 @@ const IdbProvider: typeof IndexeddbPersistence = IndexeddbPersistence;
 const WsProvider: typeof WebsocketProvider = WebsocketProvider;
 const clearDoc: typeof clearDocument = clearDocument;
 const store: typeof storeState = storeState;
-const plugins: Plugin[] = [createRichTextPlugin()];
+const plugins: Plugin[] = [richTextPlugin()];
+const v9Backend: CrdtBackend = createCrdtBackend();
+const v9Ed: Editor = createEditor({ backend: v9Backend, plugins });
+const v9Sync: SyncHandle = connectSync(v9Backend, { room: 'typecheck', offline: false });
+v9Sync.setToken('t');
+v9Sync.destroy();
+v9Ed.destroy();
+v9Backend.destroy();
+void createLocalBackend;
+void useEdytor;
+void mountRemoteCarets;
+void CollaborativeEdytor;
 void idbSync;
 void wsSync;
 void IdbProvider;

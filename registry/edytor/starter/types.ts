@@ -1,37 +1,28 @@
 /**
  * The starter editor's public types: its props, the page's stored shape,
- * the properties schema and the theme (`edytor/starter`).
+ * the properties schema, and plugin toggles (`edytor/starter`).
  */
 import type { Snippet } from 'svelte';
 import type {
-	AudioPluginOptions,
-	BlockHandlesOptions,
-	BlockMenuOptions,
-	BookmarkPluginOptions,
-	CalloutIconsOptions,
-	CodePluginOptions,
-	CommentsClient,
-	CommentsPluginOptions,
-	EdytorInstance,
-	CollaborativeEdytorProps,
-	EmbedPluginOptions,
+	CommentAuthor,
+	CommentsControllerOptions,
+	DocBackend,
+	Editor,
 	EquationPluginOptions,
-	FilePluginOptions,
-	FindPluginOptions,
-	ImagePluginOptions,
-	MarqueePluginOptions,
+	JsonDoc,
+	KeyHandler,
+	MediaPluginOptions,
 	MentionItem,
-	MentionPluginOptions,
 	PageLinkItem,
-	PageLinkPluginOptions,
 	Plugin,
-	RichTextPluginOptions,
-	SlashMenuOptions,
-	TablePluginOptions,
-	ToolbarOptions,
-	Uploader,
-	VideoPluginOptions
+	PresenceHandle,
+	SlashItem,
+	SvelteBlockDef,
+	SvelteMarkDef
 } from 'edytor';
+
+/** Uploads a picked file (image, video, audio, attachment, cover, icon) and returns its URL. */
+export type Uploader = NonNullable<MediaPluginOptions['upload']>;
 
 /** A person the `person` properties and `@` mentions pick from (a mention item). */
 export type StarterPerson = MentionItem;
@@ -82,7 +73,7 @@ export type StarterProperty = {
 /** A property's value as stored: a string, a number, a boolean or a list of strings. */
 export type StarterPropertyValue = string | number | boolean | string[] | null;
 
-/** The page around the blocks, in the document's data (`edytor.data`). */
+/** The page around the blocks, stored in the document's data (`editor.doc.docData()`). */
 export type StarterPageData = {
 	title?: string;
 	/** An emoji, or an image URL. */
@@ -95,45 +86,46 @@ export type StarterPageData = {
 	shownProperties?: Record<string, boolean>;
 };
 
-/** Each bundled plugin's options, by its key in `plugins`. */
+/** Options for the v9 mention plugin inside the starter editor. */
+export type StarterMentionOptions = {
+	search?: (query: string) => readonly StarterPerson[] | Promise<readonly StarterPerson[]>;
+	trigger?: string;
+};
+
+/** Options for the v9 page-link plugin inside the starter editor. */
+export type StarterPageLinkOptions = {
+	search?: (query: string) => readonly PageLinkItem[] | Promise<readonly PageLinkItem[]>;
+	trigger?: string;
+	onOpen?: (item: { id: string; title: string; href?: string }) => void;
+};
+
+/** Each bundled v9 plugin's options, by its key in `plugins`. */
 export type StarterPluginOptions = {
-	richText: RichTextPluginOptions;
-	code: CodePluginOptions;
-	table: TablePluginOptions;
-	columns: true;
-	image: ImagePluginOptions;
-	file: FilePluginOptions;
-	video: VideoPluginOptions;
-	audio: AudioPluginOptions;
-	embed: EmbedPluginOptions;
-	bookmark: BookmarkPluginOptions;
-	equation: EquationPluginOptions;
-	mention: Partial<MentionPluginOptions>;
-	pageLink: Partial<PageLinkPluginOptions>;
-	toc: true;
+	richText: true;
 	markdownShortcuts: true;
-	find: FindPluginOptions;
-	marquee: MarqueePluginOptions;
-	arrowMove: true;
-	placeholder: true;
-	blockHandles: BlockHandlesOptions;
-	blockMenu: BlockMenuOptions;
-	slashMenu: SlashMenuOptions;
-	toolbar: ToolbarOptions;
-	comments: Partial<Omit<CommentsPluginOptions, 'client'>>;
-	calloutIcons: CalloutIconsOptions;
-	imageToolbar: true;
-	mediaEmpty: true;
+	code: true;
+	table: true;
+	columns: true;
+	image: MediaPluginOptions;
+	video: MediaPluginOptions;
+	audio: MediaPluginOptions;
+	file: MediaPluginOptions;
+	embed: true;
+	bookmark: true;
+	page: { onOpen?: (blockId: string, data: Record<string, unknown>) => void };
+	equation: EquationPluginOptions;
+	mention: StarterMentionOptions;
+	pageLink: StarterPageLinkOptions;
+	toc: true;
+	find: true;
+	dnd: true;
+	comments: true;
 	suggestions: true;
-	suggestionBar: true;
-	sharedSuggestions: true;
 };
 
 /**
- * Which bundled plugins the editor lists, and their options: `false` leaves
- * one out, `true` (or absent) lists it with the starter's options, an
- * object lists it with these options over the starter's (a chrome snippet
- * among them: `{ slashMenu: { menu } }`).
+ * Which bundled v9 plugins the starter lists, and their options: `false` leaves
+ * one out, `true` (or absent) lists it with defaults, an object overrides its options.
  */
 export type StarterPlugins = {
 	[K in keyof StarterPluginOptions]?: boolean | StarterPluginOptions[K];
@@ -206,11 +198,35 @@ export type StarterPropertiesPayload = {
 /** A page part: `false` hides it, a snippet replaces its markup. */
 export type StarterPart<T> = boolean | Snippet<[T]>;
 
-export type StarterEditorProps = Omit<CollaborativeEdytorProps, 'plugins' | 'edytor'> & {
-	/** The bundled plugins on or off, and their options. */
+export type StarterEditorProps = {
+	/** Initial v9 document (blocks + optional `data` for page cover, icon, title, properties). */
+	initial?: JsonDoc;
+	/** Custom backend (ignored when `room` is set, which uses the collaborative CRDT backend). */
+	backend?: DocBackend;
+	/** Room ID for collaborative editing via `<CollaborativeEdytor>`. Omit for local-only editing. */
+	room?: string;
+	/** WebSocket sync server URL when `room` is set. */
+	url?: string;
+	/** Enable IndexedDB offline persistence when `room` is set (default `true`). */
+	offline?: boolean;
+	/** Auth token (or async getter) sent when connecting to `url`. */
+	token?: string | (() => string | Promise<string>);
+	/** Additional block definitions. */
+	blocks?: Record<string, SvelteBlockDef>;
+	/** Additional mark definitions. */
+	marks?: Record<string, SvelteMarkDef>;
+	/** Additional key bindings. */
+	keymap?: Record<string, KeyHandler>;
+	defaultBlockType?: string;
+	placeholder?: string;
+	readonly?: boolean;
+	'aria-label'?: string;
+	/** Class applied to the editing host. */
+	class?: string;
+	/** The bundled v9 plugins on or off, and their options. */
 	plugins?: StarterPlugins;
-	/** Your own plugins, listed before the bundled ones (their kinds and keys win). */
-	extraPlugins?: Plugin[];
+	/** Your own plugins, listed before the bundled ones. */
+	extraPlugins?: readonly Plugin[];
 	/** Stores an image, file, video or audio a user adds, and the cover and icon they upload. */
 	upload?: Uploader;
 	/** The people of `person` properties and `@` mentions. */
@@ -228,25 +244,26 @@ export type StarterEditorProps = Omit<CollaborativeEdytorProps, 'plugins' | 'edy
 	propertyList?: Snippet<[StarterPropertiesPayload]>;
 	/** Replaces the cell of each property of a type. */
 	propertyCells?: Partial<Record<StarterPropertyType, Snippet<[StarterPropertyCellPayload]>>>;
-	/**
-	 * The comment threads' store: `createMemoryCommentsClient()` locally, the
-	 * room's client (`createCommentsClient`) with a server. None (or `false`):
-	 * no comments.
-	 */
-	comments?: CommentsClient | false;
-	/** The current user's id among `people` (the comments' author; default the first person). */
-	user?: string;
-	/** The locale dates are shown in (default `en-US`; the same on the server and in the browser). */
+	/** Enable the comments panel (pass `true` or `CommentsControllerOptions`). */
+	comments?: boolean | CommentsControllerOptions;
+	/** The current user's id among `people`, or an author object (used for presence, comments, suggestions). */
+	user?: string | CommentAuthor;
+	/** The locale dates are shown in (default `en-US`). */
 	locale?: string;
-	/** The editor instance, once it exists. */
-	edytor?: EdytorInstance;
+	/** Bindable v9 `Editor` instance. */
+	editor?: Editor;
+	/** Bindable presence handle (populated when `room` is set). */
+	presence?: PresenceHandle;
 	/** A class on the starter's root element (`class` is the editing host's). */
 	rootClass?: string;
-	/**
-	 * The review controls above the blocks (default `true`, with the
-	 * `sharedSuggestions` plugin on): the Editing / Suggesting switch (a user
-	 * who may only suggest stays suggesting), and Accept all and Reject all
-	 * while shared suggestions are pending.
-	 */
+	/** Show Editing / Suggesting review controls above the blocks (default `true`). */
 	review?: boolean;
+	/** Chrome toggles forwarded to `<EdytorChrome />`. */
+	toolbar?: boolean;
+	slashMenu?: boolean | readonly SlashItem[];
+	blockHandles?: boolean;
+	blockMenu?: boolean;
+	find?: boolean;
+	dnd?: boolean;
+	marquee?: boolean;
 };

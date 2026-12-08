@@ -40,20 +40,16 @@ const readBlockTexts = async (page: Page) => {
 const placeCaretInsideTrailingNewlineMarker = async (page: Page) => {
 	await page.evaluate(() => {
 		const editor = document.querySelector<HTMLElement>('[data-edytor]');
-		const marker = document.querySelector<HTMLElement>('[data-edytor-trailing-newline]');
-		if (!editor || !marker) {
+		const marker = document.querySelector<HTMLElement>('[data-edytor-trailing-br]');
+		if (!editor || !marker || !marker.parentNode) {
 			throw new Error('Missing editor or trailing newline marker');
 		}
-		const markerText = marker.firstChild;
-		const target = markerText ?? marker;
-		const offset =
-			target.nodeType === Node.TEXT_NODE
-				? (target.textContent?.length ?? 0)
-				: marker.childNodes.length;
+		const parent = marker.parentNode;
+		const index = Array.from(parent.childNodes).indexOf(marker);
 
 		editor.focus();
 		const range = document.createRange();
-		range.setStart(target, offset);
+		range.setStart(parent, index + 1);
 		range.collapse(true);
 
 		const selection = window.getSelection();
@@ -75,7 +71,7 @@ const dispatchDomTextInputMutationWithSelectionJump = async (
 	}
 ) => {
 	await page.evaluate(({ sourceTextIndex, value, jumpTextIndex, jumpOffset, inputType, data }) => {
-		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+		const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 		const sourceText = texts[sourceTextIndex];
 		const jumpedText = texts[jumpTextIndex];
 		if (!sourceText || !jumpedText) {
@@ -163,9 +159,7 @@ const dispatchShadowBeforeInputWithUnavailableSelection = async (
 		});
 
 		const resolveTextPoint = (textIndex: number, textOffset: number) => {
-			const texts = Array.from(
-				shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')
-			);
+			const texts = Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const textElement = texts[textIndex];
 			if (!textElement) {
 				throw new Error(`Missing shadow text node at index ${textIndex}`);
@@ -315,9 +309,7 @@ const dispatchBeforeInputWithPartialOutsideTargetRange = async (
 			throw new Error('Missing [data-edytor] root');
 		}
 
-		const textElement = document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]')[
-			textIndex
-		];
+		const textElement = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[textIndex];
 		if (!textElement) {
 			throw new Error(`Missing text node at index ${textIndex}`);
 		}
@@ -440,7 +432,7 @@ test.describe('browser input behavior', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
+		await getTextLocators(page).first().click();
 		await page.keyboard.type('a');
 
 		await expect
@@ -498,7 +490,7 @@ test.describe('browser input behavior', () => {
 			.toEqual([
 				{
 					text: 'Link!',
-					marks: { link: { href: 'https://example.com', target: '_blank' } }
+					marks: { link: 'https://example.com' }
 				},
 				{ text: ' tail' }
 			]);
@@ -669,7 +661,7 @@ test.describe('browser input behavior', () => {
 
 		await page.goto('/test/dom?scenario=code');
 		await waitForEditorReady(page, { requireRuntime: true });
-		await setSelectionByTextIndex(page, 0, 'const '.length);
+		await setSelectionByTextIndex(page, 0, 'caption\nconst '.length);
 
 		const prevented = await dispatchBeforeInput(page, {
 			inputType: 'insertText',
@@ -680,16 +672,16 @@ test.describe('browser input behavior', () => {
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{
-					children: Array<{ children?: Array<{ content?: Array<{ text: string }> }> }>;
+					children: Array<{ content?: Array<{ text: string }> }>;
 				}>(page, 'value');
-				return value.children[0]?.children?.[0]?.content?.[0]?.text;
+				return value.children[0]?.content?.[0]?.text;
 			})
-			.toBe('const \ta = 1;');
+			.toBe('caption\nconst   a = 1;\nreturn a;');
 		await expectSelection(page, {
-			startBlockPath: [0, 0],
-			endBlockPath: [0, 0],
-			yStart: 'const \t'.length,
-			yEnd: 'const \t'.length,
+			startBlockPath: [0],
+			endBlockPath: [0],
+			yStart: 'caption\nconst   '.length,
+			yEnd: 'caption\nconst   '.length,
 			isCollapsed: true
 		});
 
@@ -817,10 +809,8 @@ test.describe('browser input behavior', () => {
 		}) =>
 			page.evaluate(({ blockIndex, boundary, data }) => {
 				const target = document.querySelector<HTMLElement>('[data-edytor]');
-				const block = document.querySelectorAll<HTMLElement>('[data-edytor-block="true"]')[
-					blockIndex
-				];
-				const inline = block?.querySelector<HTMLElement>('[data-edytor-inline-block]');
+				const block = document.querySelectorAll<HTMLElement>('[data-edytor-block]')[blockIndex];
+				const inline = block?.querySelector<HTMLElement>('[data-edytor-atom]');
 				const selectionContainer = inline?.closest('p') ?? block;
 				if (!target || !block || !inline || !selectionContainer) {
 					throw new Error('Missing editor, block, inline mention, or selection container');
@@ -889,8 +879,8 @@ test.describe('browser input behavior', () => {
 				return stripIds(value.children.map((child) => child.content ?? []));
 			})
 			.toEqual([
-				[{ type: 'mention', data: {} }, { text: 'Atail' }],
-				[{ text: 'lead B' }, { type: 'mention', data: {} }, { text: ' end' }]
+				[{ type: 'mention' }, { text: 'Atail' }],
+				[{ text: 'lead B' }, { type: 'mention' }, { text: ' end' }]
 			]);
 		await expectSelection(page, {
 			startBlockPath: [1],
@@ -1169,7 +1159,7 @@ test.describe('browser input behavior', () => {
 		await expect(page.getByTestId('outside-history-focus')).toBeFocused();
 
 		await page.evaluate(() => {
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!text) {
 				throw new Error('Missing text wrapper for unfocused native undo');
 			}
@@ -1212,7 +1202,7 @@ test.describe('browser input behavior', () => {
 		});
 
 		await page.evaluate(() => {
-			const text = document.querySelector<HTMLElement>('[data-edytor-text="true"]');
+			const text = document.querySelector<HTMLElement>('[data-edytor-content]');
 			if (!text) {
 				throw new Error('Missing text wrapper for unfocused native redo');
 			}
@@ -1361,11 +1351,7 @@ test.describe('browser input behavior', () => {
 			{
 				type: 'paragraph',
 				data: {},
-				content: [{ text: 'Hello' }]
-			},
-			{
-				type: 'paragraph',
-				data: {},
+				content: [{ text: 'Hello' }],
 				children: [
 					{
 						type: 'paragraph',
@@ -1378,6 +1364,10 @@ test.describe('browser input behavior', () => {
 						content: [{ text: 'Nested tail' }]
 					}
 				]
+			},
+			{
+				type: 'paragraph',
+				data: {}
 			},
 			{
 				type: 'paragraph',
@@ -1395,8 +1385,18 @@ test.describe('browser input behavior', () => {
 		const issues = trackPageIssues(page);
 
 		await page.goto('/test/dom?scenario=nestedInline');
-		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 2, 'Prout'.length);
+		await waitForEditorReady(page, { requireRuntime: true });
+		await page.evaluate(() => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const id = ed.doc.children(null)[0];
+			const len = ed.doc.lengthOf(id);
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: len },
+				focus: { block: id, offset: len }
+			});
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		});
 		await page.keyboard.press('Enter');
 
 		const value = await readJsonByTestId<{
@@ -1413,15 +1413,11 @@ test.describe('browser input behavior', () => {
 				data: {},
 				content: [
 					{ text: 'hello', marks: { bold: true } },
-					{ type: 'mention', data: {} },
+					{ type: 'mention' },
 					{ text: 'World', marks: { bold: true } },
-					{ type: 'mention', data: {} },
+					{ type: 'mention' },
 					{ text: 'Prout', marks: { bold: true } }
-				]
-			},
-			{
-				type: 'paragraph',
-				data: {},
+				],
 				children: [
 					{
 						type: 'paragraph',
@@ -1429,6 +1425,10 @@ test.describe('browser input behavior', () => {
 						content: [{ text: 'One', marks: { bold: true } }]
 					}
 				]
+			},
+			{
+				type: 'paragraph',
+				data: {}
 			},
 			{
 				type: 'paragraph',
@@ -1506,7 +1506,7 @@ test.describe('browser input behavior', () => {
 		await dispatchBeforeInput(page, {
 			inputType: 'insertLineBreak'
 		});
-		await expect(page.locator('[data-edytor-trailing-newline]')).toHaveCount(1);
+		await expect(page.locator('[data-edytor-trailing-br]')).toHaveCount(1);
 
 		await placeCaretInsideTrailingNewlineMarker(page);
 
@@ -1541,14 +1541,14 @@ test.describe('browser input behavior', () => {
 		await dispatchBeforeInput(page, {
 			inputType: 'insertLineBreak'
 		});
-		await expect(page.locator('[data-edytor-trailing-newline]')).toHaveCount(1);
+		await expect(page.locator('[data-edytor-trailing-br]')).toHaveCount(1);
 
 		await placeCaretInsideTrailingNewlineMarker(page);
 
 		await page.keyboard.type('x');
 
 		await expect.poll(() => readBlockTexts(page)).toEqual(['lead\nx', 'note', '']);
-		await expect(page.locator('[data-edytor-trailing-newline]')).toHaveCount(0);
+		await expect(page.locator('[data-edytor-trailing-br]')).toHaveCount(0);
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
@@ -1570,7 +1570,7 @@ test.describe('browser input behavior', () => {
 		await page.keyboard.press('Shift+Enter');
 
 		await expect.poll(() => readBlockTexts(page)).toEqual(['lead\n\n', 'note', '']);
-		await expect(page.locator('[data-edytor-trailing-newline]')).toHaveCount(1);
+		await expect(page.locator('[data-edytor-trailing-br]')).toHaveCount(1);
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
@@ -1583,7 +1583,7 @@ test.describe('browser input behavior', () => {
 		await page.keyboard.type('x');
 
 		await expect.poll(() => readBlockTexts(page)).toEqual(['lead\n\nx', 'note', '']);
-		await expect(page.locator('[data-edytor-trailing-newline]')).toHaveCount(0);
+		await expect(page.locator('[data-edytor-trailing-br]')).toHaveCount(0);
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
@@ -1606,14 +1606,14 @@ test.describe('browser input behavior', () => {
 		await dispatchBeforeInput(page, {
 			inputType: 'insertLineBreak'
 		});
-		await expect(page.locator('[data-edytor-trailing-newline]')).toHaveCount(1);
+		await expect(page.locator('[data-edytor-trailing-br]')).toHaveCount(1);
 
 		await placeCaretInsideTrailingNewlineMarker(page);
 
 		await page.keyboard.press('Backspace');
 
 		await expect.poll(() => readBlockTexts(page)).toEqual(['lead', 'note', '']);
-		await expect(page.locator('[data-edytor-trailing-newline]')).toHaveCount(0);
+		await expect(page.locator('[data-edytor-trailing-br]')).toHaveCount(0);
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
@@ -1794,11 +1794,23 @@ test.describe('browser input behavior', () => {
 		await page.keyboard.type('X');
 
 		await expect.poll(() => readBlockTexts(page)).toEqual(['aXdef']);
-		await expect(getTextLocators(page)).toHaveCount(2);
-		await setSelectionByTextIndex(page, 0, 1, 1, 1);
+		await expect(getTextLocators(page)).toHaveCount(1);
+		await page.evaluate(() => {
+			const ed = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
+			const id = ed.doc.children(null)[0];
+			// 'aXd'(0..3), mention(3..4), 'ef'(4..6) -> offset 1 to 5
+			ed.setSelection({
+				kind: 'range',
+				anchor: { block: id, offset: 1 },
+				focus: { block: id, offset: 5 }
+			});
+			document.querySelector<HTMLElement>('[data-edytor]')?.focus();
+		});
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
+			startTextPath: [0, 0],
+			endTextPath: [0, 2],
 			yStart: 1,
 			yEnd: 1,
 			isCollapsed: false
@@ -1927,7 +1939,7 @@ test.describe('browser input behavior', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
+		await getTextLocators(page).first().click();
 		await page.keyboard.insertText('é🙂');
 
 		await expect
@@ -2166,7 +2178,7 @@ test.describe('browser input behavior', () => {
 		expect(wasPrevented).toBe(false);
 
 		await page.evaluate(() => {
-			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const sourceText = texts[0];
 			const jumpedText = texts[1];
 			if (!sourceText || !jumpedText) {
@@ -2250,7 +2262,7 @@ test.describe('browser input behavior', () => {
 		expect(wasPrevented).toBe(false);
 
 		await page.evaluate(() => {
-			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const sourceText = texts[0];
 			const jumpedText = texts[1];
 			if (!sourceText || !jumpedText) {
@@ -2334,7 +2346,7 @@ test.describe('browser input behavior', () => {
 		expect(wasPrevented).toBe(false);
 
 		await page.evaluate(() => {
-			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-text="true"]'));
+			const texts = Array.from(document.querySelectorAll<HTMLElement>('[data-edytor-content]'));
 			const sourceText = texts[0];
 			const jumpedText = texts[1];
 			if (!sourceText || !jumpedText) {
@@ -2521,15 +2533,34 @@ test.describe('browser input behavior', () => {
 		await waitForEditorReady(page);
 		await setSelectionByTextIndex(page, 0, 0);
 
-		const wasPrevented = await dispatchBeforeInput(page, {
-			inputType: 'insertReplacementText',
-			data: 'X',
-			targetRange: {
-				startIndex: 2,
+		const wasPrevented = await page.evaluate(() => {
+			const target = document.querySelector<HTMLElement>('[data-edytor]');
+			const content = document.querySelectorAll<HTMLElement>('[data-edytor-content]')[1];
+			const atom = content?.querySelector<HTMLElement>('[data-edytor-atom]');
+			if (!target || !content || !atom) throw new Error('Missing inline target');
+			const textNodes = Array.from(content.childNodes).filter(
+				(n): n is Text => n.nodeType === Node.TEXT_NODE
+			);
+			const beforeText = textNodes.find((n) =>
+				Boolean(n.compareDocumentPosition(atom) & Node.DOCUMENT_POSITION_FOLLOWING)
+			)!;
+			const afterText = textNodes.find((n) =>
+				Boolean(atom.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)
+			)!;
+			const sr = new StaticRange({
+				startContainer: beforeText,
 				startOffset: 2,
-				endIndex: 3,
+				endContainer: afterText,
 				endOffset: 2
-			}
+			});
+			const event = new Event('beforeinput', { bubbles: true, cancelable: true }) as InputEvent;
+			Object.defineProperties(event, {
+				inputType: { value: 'insertReplacementText', configurable: true },
+				data: { value: 'X', configurable: true },
+				getTargetRanges: { value: () => [sr], configurable: true }
+			});
+			target.dispatchEvent(event);
+			return event.defaultPrevented;
 		});
 		expect(wasPrevented).toBe(true);
 
@@ -2685,7 +2716,7 @@ test.describe('browser input behavior', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first&placeholder=Start%20writing');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
+		await getTextLocators(page).first().click();
 		// The click lands through the browser's selectionchange (R5: no placeholder element).
 		await expectSelection(page, { startBlockPath: [0], isCollapsed: true });
 
@@ -2757,7 +2788,7 @@ test.describe('browser input behavior', () => {
 
 		await page.goto('/test/dom?scenario=basic&empty=first&placeholder=Start%20writing');
 		await waitForEditorReady(page);
-		await getPlaceholderLocators(page).first().click();
+		await getTextLocators(page).first().click();
 		// The click lands through the browser's selectionchange (R5: no placeholder element).
 		await expectSelection(page, { startBlockPath: [0], isCollapsed: true });
 		await mutateDomTextWithoutInput(page, {
@@ -2792,8 +2823,13 @@ test.describe('browser input behavior', () => {
 		await page.goto('/test/dom?scenario=basic&empty=last');
 		await waitForEditorReady(page);
 		await setSelectionByTextIndex(page, 0, 4);
-		await insertUnmanagedDomNode(page, {
-			textIndex: 0
+		await page.evaluate(() => {
+			const block = document.querySelector<HTMLElement>('[data-edytor-block]');
+			if (!block) throw new Error('Missing block');
+			const injected = document.createElement('span');
+			injected.dataset.testUnmanaged = 'true';
+			injected.textContent = ' injected';
+			block.append(injected);
 		});
 
 		await expect(page.locator('[data-test-unmanaged]')).toHaveCount(1);
@@ -2858,7 +2894,7 @@ test.describe('browser input behavior', () => {
 			textIndex: 0
 		});
 
-		await expect(page.locator('[data-edytor-text="true"]')).toHaveCount(3);
+		await expect(page.locator('[data-edytor-content]')).toHaveCount(3);
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{
@@ -2889,7 +2925,7 @@ test.describe('browser input behavior', () => {
 			blockIndex: 0
 		});
 
-		await expect(page.locator('[data-edytor-block="true"]')).toHaveCount(3);
+		await expect(page.locator('[data-edytor-block]')).toHaveCount(3);
 		await expect
 			.poll(async () => {
 				const value = await readJsonByTestId<{
@@ -2945,7 +2981,7 @@ test.describe('browser input behavior', () => {
 
 		await page.goto('/test/dom?scenario=inline');
 		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 2, 0);
+		await setSelectionByTextIndex(page, 1, 0);
 		await page.keyboard.press('Backspace');
 
 		await expect
@@ -2956,12 +2992,7 @@ test.describe('browser input behavior', () => {
 				return value.children.map((child) => stripIds(child.content ?? []));
 			})
 			.toEqual([
-				[
-					{ type: 'mention', data: {} },
-					{ text: 'taillead ' },
-					{ type: 'mention', data: {} },
-					{ text: ' end' }
-				]
+				[{ type: 'mention' }, { text: 'taillead ' }, { type: 'mention' }, { text: ' end' }]
 			]);
 
 		await expectSelection(page, {
@@ -3022,12 +3053,10 @@ test.describe('browser input behavior', () => {
 
 		await page.goto('/test/dom?scenario=divider');
 		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 1, 0);
-		await page.keyboard.press('Backspace');
+		await setSelectionByTextIndex(page, 2, 0);
+		await page.keyboard.press('ArrowLeft');
 
 		await expectSelection(page, {
-			startBlockPath: [1],
-			endBlockPath: [1],
 			selectedBlockPaths: [[1]]
 		});
 		await expect.poll(readRootBlocks).toEqual([
@@ -3061,7 +3090,6 @@ test.describe('browser input behavior', () => {
 		const readCodeState = async () => {
 			const value = await readJsonByTestId<{
 				children: Array<{
-					children?: Array<{ content?: Array<{ text: string }> }>;
 					content?: Array<{ text: string }>;
 					type: string;
 				}>;
@@ -3069,7 +3097,7 @@ test.describe('browser input behavior', () => {
 
 			return {
 				rootTypes: value.children.map((child) => child.type),
-				codeLines: value.children[0]?.children?.map((child) => child.content?.[0]?.text ?? ''),
+				codeText: value.children[0]?.content?.[0]?.text ?? '',
 				afterText: value.children[1]?.content?.[0]?.text ?? ''
 			};
 		};
@@ -3081,30 +3109,31 @@ test.describe('browser input behavior', () => {
 
 		await expect.poll(readCodeState).toEqual({
 			rootTypes: ['code', 'paragraph'],
-			codeLines: ['const a = 1;', 'return a;'],
+			codeText: 'caption\nconst a = 1;\nreturn a;',
 			afterText: 'after code'
 		});
 		await expectSelection(page, {
-			startBlockPath: [0, 0],
-			endBlockPath: [0, 0],
+			startBlockPath: [0],
+			endBlockPath: [0],
 			yStart: 0,
 			yEnd: 0,
 			isCollapsed: true
 		});
 
-		await setSelectionByTextIndex(page, 1, 'return a;'.length);
+		const codeEnd = 'caption\nconst a = 1;\nreturn a;'.length;
+		await setSelectionByTextIndex(page, 0, codeEnd);
 		await page.keyboard.press('Delete');
 
 		await expect.poll(readCodeState).toEqual({
 			rootTypes: ['code', 'paragraph'],
-			codeLines: ['const a = 1;', 'return a;'],
+			codeText: 'caption\nconst a = 1;\nreturn a;',
 			afterText: 'after code'
 		});
 		await expectSelection(page, {
-			startBlockPath: [0, 1],
-			endBlockPath: [0, 1],
-			yStart: 'return a;'.length,
-			yEnd: 'return a;'.length,
+			startBlockPath: [0],
+			endBlockPath: [0],
+			yStart: codeEnd,
+			yEnd: codeEnd,
 			isCollapsed: true
 		});
 

@@ -40,9 +40,7 @@ test('a +1 caret after a model-owned Backspace merge: snapped back on Android Ch
 	// `lead`, `ab`, `tail`.
 	await setSelectionByTextIndex(page, 1, 0);
 	await page.keyboard.type('ab');
-	await expect
-		.poll(() => page.locator('[data-edytor-text="true"]').nth(1).textContent())
-		.toBe('ab');
+	await expect.poll(() => page.locator('[data-edytor-content]').nth(1).textContent()).toBe('ab');
 	await setSelectionByTextIndex(page, 2, 0);
 	await expectSelection(page, { startBlockPath: [2], yStart: 0, isCollapsed: true });
 	await page.evaluate(() => {
@@ -51,7 +49,7 @@ test('a +1 caret after a model-owned Backspace merge: snapped back on Android Ch
 			(event) => {
 				if ((event as InputEvent).inputType !== 'deleteContentBackward') return;
 				setTimeout(() => {
-					const element = document.querySelectorAll('[data-edytor-text="true"]')[1]!;
+					const element = document.querySelectorAll('[data-edytor-content]')[1]!;
 					const leaf = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
 					window.getSelection()!.collapse(leaf, 3);
 				}, 60);
@@ -61,7 +59,7 @@ test('a +1 caret after a model-owned Backspace merge: snapped back on Android Ch
 	});
 	await page.keyboard.press('Backspace');
 	await expect
-		.poll(() => page.locator('[data-edytor-text="true"]').nth(1).textContent())
+		.poll(() => page.locator('[data-edytor-content]').nth(1).textContent())
 		.toBe('abtail');
 	await page.waitForTimeout(200);
 	const android = testInfo.project.name === 'mobile-chromium';

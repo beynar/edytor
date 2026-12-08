@@ -66,7 +66,7 @@ const measure = async (page: Page, blocks: number): Promise<Record<string, Count
 	await page.waitForFunction(() => '__large' in window, null, { timeout: 60_000 });
 	const mid = `b${Math.floor(blocks / 2) + 1}`;
 	const text = page.locator(
-		`main > [data-edytor] [data-edytor-id="${mid}"] [data-edytor-text="true"]`
+		`main > [data-edytor] [data-edytor-block="${mid}"] [data-edytor-content]`
 	);
 	await text.scrollIntoViewIfNeeded();
 	await text.click();
@@ -74,14 +74,14 @@ const measure = async (page: Page, blocks: number): Promise<Record<string, Count
 	// Count the view's reads of the whole document order.
 	await page.evaluate(() => {
 		const w = window as unknown as {
-			__edytor: { facade: Record<string, (...args: unknown[]) => unknown> };
+			__edytor: { doc: Record<string, (...args: unknown[]) => unknown> };
 			__order: number;
 		};
 		w.__order = 0;
-		const { facade } = w.__edytor;
-		for (const name of ['order', 'compare']) {
-			const read = facade[name]!;
-			facade[name] = (...args) => (w.__order++, read(...args));
+		const { doc } = w.__edytor;
+		if (typeof doc.order === 'function') {
+			const read = doc.order.bind(doc);
+			doc.order = (...args: unknown[]) => (w.__order++, read(...args));
 		}
 	});
 	const frames = () =>

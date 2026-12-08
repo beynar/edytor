@@ -24,7 +24,7 @@ const box = (page: Page) => page.locator('[data-edytor-todo-checkbox]').first();
 const modelChecked = (page: Page) =>
 	page.evaluate(() => {
 		const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-		return edytor.idToBlock.block('task').data.checked ?? false;
+		return Boolean(edytor.doc.block('task')?.data?.checked);
 	});
 
 test.describe('to-do checkbox', () => {
@@ -48,7 +48,7 @@ test.describe('to-do checkbox', () => {
 		await open(page);
 		await page.evaluate(() => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			edytor.patchData('task', [{ path: ['checked'], value: true }]);
+			edytor.transact((tx: any) => tx.patch('task', { data: { checked: true } }));
 		});
 		await expect(box(page)).toBeChecked();
 		issues.assertClean();

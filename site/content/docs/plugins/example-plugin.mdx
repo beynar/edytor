@@ -1,109 +1,140 @@
 ---
 title: Example plugin
-description: A complete plugin in one Svelte file, with a note block kind that has data and chrome, a keyboard mark, a hotkey, presets and an operation hook.
+description: A complete v9 plugin in TypeScript with a note block kind that has reactive data and a clickable icon, a keyboard mark, a hotkey, a block menu action, and a commit hook.
 icon: puzzle
 ---
 
-This page builds a note plugin from start to finish. It adds:
+This page builds a `note` plugin from start to finish. It adds:
 
-- a `note` block kind with a `tone` in its data (`info` or `warning`), a clickable icon to switch it, and nested children;
-- a `keyboard` mark that renders as `<kbd>` and gets a toolbar button;
-- a <kbd>Mod</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd> hotkey that toggles the mark;
-- presets, so the slash menu, markdown shortcuts and block menus can create notes;
-- an operation hook: <kbd>Enter</kbd> in an empty note turns it back into a paragraph.
+- a `note` block kind with a `tone` in its data (`info` or `warning`), a clickable icon button to toggle it, and nested children;
+- a `keyboard` mark that renders as `<kbd>`;
+- a <kbd>Mod</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> hotkey that toggles the mark;
+- a `!! ` input rule that converts a paragraph into a note;
+- an `onBeforeCommit` hook: pressing <kbd>Enter</kbd> in an empty note converts it back into a paragraph.
 
-It uses the snippet types from [Typing snippets](/docs/plugins/writing-plugins#typing-snippets).
+## The plugin module
 
-## The plugin file
+In v9, plugins are plain framework-agnostic TypeScript modules (0 KB Svelte):
 
-```svelte title="src/lib/NotePlugin.svelte" check
-<script module lang="ts">
-	import { richTextOperations, type Block, type Plugin } from 'edytor';
-	import type { BlockSnippetPayload, EdytorInstance } from 'edytor';
-	import './note.css';
+```ts title="src/lib/notePlugin.ts" check
+import { caret, toggleMark, type BlockRecord, type Editor, type Plugin } from 'edytor';
 
-	const toneOf = (data: Record<string, unknown>) => (data.tone === 'warning' ? 'warning' : 'info');
+const toneOf = (data: Record<string, unknown>) =>
+	data.tone === 'warning' ? 'warning' : 'info';
 
-	/** Switch a note between info and warning. */
-	const cycleTone = (note: Block) => {
-		note.data.tone = toneOf(note.data) === 'info' ? 'warning' : 'info';
-	};
+/** Switch a note between info and warning. */
+const cycleTone = (editor: Editor, blockId: string) => {
+	const blk = editor.doc.block(blockId);
+	if (!blk || editor.readonly) return;
+	const next = toneOf(blk.data) === 'info' ? 'warning' : 'info';
+	editor.transact((tx) => tx.patch(blockId, { data: { tone: next } }));
+};
 
-	/** Toggle the keyboard mark over the selection, or stage it for the next character typed. */
-	const toggleKeyboard = (edytor: EdytorInstance) =>
-		richTextOperations(edytor).setMarkAtRange('keyboard');
+export const notePlugin: Plugin = (editor) => ({
+	blocks: {
+		note: {
+			tag: 'div',
+			class: 'note-body',
+			placeholder: 'Write a note…',
+			blockAttrs: (b) => ({ 'data-tone': toneOf(b.data) }),
+			menu: (_ed, _id) => [
+				{
+					id: 'note.toggleTone',
+					label: 'Switch tone',
+					run: (ed, id) => {
+						cycleTone(ed, id);
+						return true;
+					}
+				}
+			],
+			mount: (host, { block, editor: ed, contentSlot, childrenSlot }) => {
+				const btn = host.ownerDocument.createElement('button');
+				btn.type = 'button';
+				btn.className = 'note-icon';
+				btn.contentEditable = 'false';
+				btn.setAttribute('aria-label', 'Switch note tone');
 
-	export const notePlugin: Plugin = (edytor) => ({
-		blocks: {
-			note: {
-				snippet: note,
-				// The core renders <aside data-tone="…">; the snippet renders inside it.
-				element: (data) => ({ tag: 'aside', attributes: { 'data-tone': toneOf(data) } }),
-				presets: [
-					{
-						label: 'Note',
-						icon: 'ℹ',
-						keywords: ['info', 'aside'],
-						data: { tone: 'info' },
-						markdown: ['!! ']
-					},
-					{ label: 'Warning', icon: '⚠', keywords: ['caution'], data: { tone: 'warning' } }
-				],
-				// Clipboard: export as <aside data-tone>, and read it back on paste.
-				html: (block, content, children) =>
-					`<aside data-tone="${toneOf(block.data ?? {})}">${content}${children}</aside>`,
-				parse: (element) =>
-					element.localName === 'aside'
-						? { tone: element.dataset.tone === 'warning' ? 'warning' : 'info' }
-						: undefined
-			}
-		},
-		marks: {
-			keyboard: { tag: 'kbd', toolbar: { label: 'Keyboard', icon: '⌨' } }
-		},
-		hotkeys: {
-			'mod+shift+k': ({ prevent }) => prevent(() => toggleKeyboard(edytor))
-		},
-		onBeforeOperation: ({ operation, prevent }) => {
-			// Enter in an empty note inserts a block after it. Leave the note instead.
-			const at = edytor.selection.caret?.block;
-			if (operation === 'insertBlocks' && at?.type === 'note' && at.isEmpty) {
-				prevent(() => edytor.setBlock(at.id, { type: 'paragraph', data: {} }));
+				const sync = (b: BlockRecord) => {
+					btn.textContent = toneOf(b.data) === 'warning' ? '⚠' : 'ℹ';
+					btn.disabled = ed.readonly;
+				};
+
+				const onClick = (e: MouseEvent) => {
+					e.preventDefault();
+					cycleTone(ed, block.id);
+				};
+
+				btn.addEventListener('click', onClick);
+				sync(block);
+				host.append(btn, contentSlot, childrenSlot);
+
+				return {
+					update: sync,
+					destroy: () => btn.removeEventListener('click', onClick)
+				};
 			}
 		}
-	});
-</script>
+	},
+	marks: {
+		keyboard: { tag: 'kbd', class: 'edytor-kbd' }
+	},
+	keymap: {
+		'mod+shift+k': (ed) => toggleMark(ed, 'keyboard')
+	},
+	onBeforeCommit: (tx) => {
+		if (tx.ops.length !== 1) return;
+		const op = tx.ops[0]!;
 
-{#snippet note({ block, content, children }: BlockSnippetPayload)}
-	<button
-		type="button"
-		class="note-icon"
-		use:block.void
-		aria-label="Switch note tone"
-		onclick={() => block.handle && cycleTone(block.handle)}
-	>
-		{toneOf(block.data) === 'warning' ? '⚠' : 'ℹ'}
-	</button>
-	<div class="note-body">{@render content()}</div>
-	{#if children}
-		<div class="note-children">{@render children()}</div>
-	{/if}
-{/snippet}
+		// Typing `!! ` at the start of a paragraph converts it to a note.
+		if (
+			op.op === 'splice' &&
+			op.del === 0 &&
+			op.ins === ' ' &&
+			tx.doc.block(op.block)?.type === editor.defaultBlockType
+		) {
+			const prefix = tx.doc.textOf(op.block).slice(0, op.offset) + op.ins;
+			if (prefix === '!! ') {
+				editor.backend.stopCapturing();
+				tx.ops.splice(
+					0,
+					1,
+					{ op: 'splice', block: op.block, offset: 0, del: op.offset },
+					{ op: 'patch', target: op.block, type: 'note', data: { tone: 'info' } }
+				);
+				tx.select(caret(op.block, 0));
+				return;
+			}
+		}
+
+		// Pressing Enter in an empty note converts it back to a paragraph.
+		if (
+			op.op === 'split' &&
+			tx.doc.block(op.block)?.type === 'note' &&
+			tx.doc.lengthOf(op.block) === 0
+		) {
+			tx.ops.splice(0, 1, {
+				op: 'patch',
+				target: op.block,
+				type: editor.defaultBlockType,
+				data: { tone: undefined }
+			});
+			tx.select(caret(op.block, 0));
+		}
+	}
+});
 ```
 
 A few things to note:
 
-- The snippet renders only the inside of the block. The core renders the `<aside>` from `element`, with the editor's data attributes on it.
-- `use:block.void` marks the icon button as non-editable chrome, so the caret never lands in it. The button is a native control, so its click is its own.
-- `block.data` in the snippet is reactive: switching the tone re-renders the icon and, through `element`, the `data-tone` attribute. It is writable too: `note.data.tone = …` is a `patchData` dispatched through the view (hooks, undo, readonly).
-- The assignment writes the one property, so a collaborator's concurrent edit of another property is kept.
-- The note has two presets, so its commands are `block.note1` and `block.note2`. Typing `!! ` at the start of an empty block converts it, with the markdown shortcuts plugin.
-- The hook refuses `insertBlocks` only while the caret is in an empty note (the hook's `block` is where the blocks go: their parent). Other edits pass through.
-- The paragraph conversion assumes the rich text plugin defines `paragraph`.
+- `blockAttrs` writes `data-tone` directly onto the outer `[data-edytor-block]` element so CSS selectors can style the whole block.
+- `btn.contentEditable = 'false'` keeps the caret out of the toggle button while leaving `contentSlot` fully editable.
+- `tx.patch(blockId, { data: { tone: next } })` patches only `tone`, so concurrent edits to other data fields merge cleanly over CRDT sync.
+- Returning `menu` items from `BlockDef` automatically registers "Switch tone" inside [`createBlockMenuController`](/docs/plugins/block-menu).
+- `onBeforeCommit` handles both the `!! ` shortcut and exiting an empty note on <kbd>Enter</kbd> atomically.
 
 ## The styles
 
-Style the block through its stable attributes. Put nested blocks in a separate grid row so they start below the note's text:
+Style the block through its stable data attributes:
 
 ```css title="src/lib/note.css"
 [data-edytor-type='note'] {
@@ -119,14 +150,16 @@ Style the block through its stable attributes. Put nested blocks in a separate g
 	background: #fff4e5;
 }
 [data-edytor-type='note'] > .note-body,
-[data-edytor-type='note'] > .note-children {
+[data-edytor-type='note'] > [data-edytor-children] {
 	grid-column: 2;
 	min-width: 0;
 }
 .note-icon {
 	cursor: pointer;
+	background: transparent;
+	border: 0;
 }
-kbd[data-edytor-mark='keyboard'] {
+kbd.edytor-kbd {
 	padding: 1px 5px;
 	border: 1px solid #d4d4d4;
 	border-radius: 4px;
@@ -136,27 +169,31 @@ kbd[data-edytor-mark='keyboard'] {
 
 ## Using it
 
-Pass it with the bundled plugins (`<Edytor>` adds rich text after them). None of its names overlap theirs, so order does not matter here; listing your own plugins first lets them override bundled definitions later.
+Pass `notePlugin` alongside `richTextPlugin()` and `markdownShortcutsPlugin()`:
 
 ```svelte title="src/routes/+page.svelte" check
 <script lang="ts">
-	import { Edytor, createMarkdownShortcutsPlugin } from 'edytor';
-	import { notePlugin } from '$lib/NotePlugin.svelte';
+	import { Edytor, richTextPlugin, markdownShortcutsPlugin, type JsonDoc } from 'edytor';
+	import { notePlugin } from '$lib/notePlugin';
 
-	const plugins = [notePlugin, createMarkdownShortcutsPlugin()];
+	const plugins = [notePlugin, richTextPlugin(), markdownShortcutsPlugin()];
 
-	const value = {
+	const initial: JsonDoc = {
 		children: [
 			{
 				type: 'note',
 				data: { tone: 'warning' },
-				content: [{ text: 'Press ' }, { text: 'Mod+S', marks: { keyboard: true } }, { text: ' to save.' }]
+				runs: [
+					{ text: 'Press ' },
+					{ text: 'Mod+S', marks: { keyboard: true } },
+					{ text: ' to save.' }
+				]
 			}
 		]
 	};
 </script>
 
-<Edytor {plugins} {value} />
+<Edytor {plugins} {initial} />
 ```
 
-Type `/note` to insert a note from the slash menu, select text and press <kbd>Mod</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd> or the toolbar's ⌨ button to mark it, and click the icon to switch the tone.
+Type `!! ` at the start of an empty paragraph to create a note, select text and press <kbd>Mod</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> to toggle the `<kbd>` mark, and click the icon button to switch between `info` and `warning`.

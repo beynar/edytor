@@ -21,9 +21,9 @@ flowchart LR
   W <--> R[DocumentRoom<br/>Durable Object]
 ```
 
-- **The document** is created with `createDocument` or restored with `loadDocument`. It works with no view at all (Node, SSR, tests) or behind any number of `<Edytor>` / `<CollaborativeEdytor>` views. See [Documents](/docs/collaboration/documents).
-- **A sync** attaches a provider to the document. On `<CollaborativeEdytor>`, the `room` and `server` props build it for you; for a shared document, attach a factory such as `createWebsocketSync(options)` with `document.attachSync(…)`. The provider lives as long as the document, not the view.
-- **Awareness** carries presence: who is here, their name and color, and their selection. Every view and provider shares the document's single awareness instance. See [Presence](/docs/collaboration/presence).
+- **The backend / document** is created with `createCrdtBackend` (for `<Edytor {backend}>` and `createEditor`) or `createDocument` / `loadDocument` (the headless CRDT document API in `edytor/crdt/edytor`). Both run with no view at all (Node, SSR, tests) or behind any number of `<Edytor>` views. See [Documents](/docs/collaboration/documents).
+- **Sync** attaches IndexedDB and/or WebSocket providers. On `<CollaborativeEdytor>`, the `room`, `url`, `offline`, and `token` props wire `connectSync` for you; for a shared backend, call `connectSync(backend, options)` (from `edytor` or `edytor/collab`), or attach `createWebsocketSync(options)` to an `EdytorDocument`.
+- **Awareness** carries presence: who is here, their name and color, and their selection. Every view and provider shares the session's single awareness instance via `createPresence`. See [Presence](/docs/collaboration/presence).
 - **The room** is `DocumentRoom`, a Cloudflare Durable Object that edytor ships, or any Durable Object of yours with `attachRoom(this)`. You deploy it on your own account; it authorizes sockets through your code, stores the document in SQLite and relays edits. See [Server](/docs/server/quick-start).
 
 When two replicas meet, whether a tab and the server or two tabs, each tells the other what it already holds, and each sends back what the other lacks. There is no "last save wins": offline edits merge the next time a connection opens.
@@ -48,12 +48,12 @@ For single-user editing with no persistence or Yjs bundle overhead, use `<Edytor
 
 ```svelte title="src/lib/LocalEditor.svelte" check
 <script lang="ts">
-  import { Edytor, createRichTextPlugin } from 'edytor';
+  import { Edytor, richTextPlugin, type JsonDoc } from 'edytor';
 
-  const value = { children: [{ type: 'paragraph', content: [{ text: 'Hello' }] }] };
+  const initial: JsonDoc = { children: [{ type: 'paragraph', runs: [{ text: 'Hello' }] }] };
 </script>
 
-<Edytor {value} plugins={[createRichTextPlugin()]} />
+<Edytor {initial} plugins={[richTextPlugin()]} />
 ```
 
 ### IndexedDB
@@ -62,36 +62,36 @@ Switch to `<CollaborativeEdytor>` — `room` alone keeps a local IndexedDB copy 
 
 ```svelte title="src/lib/PersistedEditor.svelte" check
 <script lang="ts">
-  import { CollaborativeEdytor, createRichTextPlugin } from 'edytor';
+  import { CollaborativeEdytor, richTextPlugin } from 'edytor';
 </script>
 
-<CollaborativeEdytor room="notes/today" plugins={[createRichTextPlugin()]} />
+<CollaborativeEdytor room="notes/today" plugins={[richTextPlugin()]} />
 ```
 
 ### WebSocket room
 
-Add a `server`, and `<CollaborativeEdytor>` joins the room `<server>/<room>`:
+Add a `url`, and `<CollaborativeEdytor>` joins the room `<url>/<room>`:
 
 ```svelte title="src/lib/RoomEditor.svelte" check
 <script lang="ts">
-  import { CollaborativeEdytor, createRichTextPlugin } from 'edytor';
+  import { CollaborativeEdytor, richTextPlugin } from 'edytor';
 
-  let { token, userId }: { token: string; userId: string } = $props();
+  let { token }: { token: string } = $props();
 </script>
 
 <CollaborativeEdytor
-  plugins={[createRichTextPlugin()]}
-  server="wss://rooms.example.com/rooms"
+  plugins={[richTextPlugin()]}
+  url="wss://rooms.example.com/rooms"
   room="doc-42"
-  params={{ token }}
-  actor={{ id: userId, name: 'Ada' }}
+  {token}
+  user={{ name: 'Ada', color: '#7559ee' }}
 />
 ```
 
-The room keeps a local IndexedDB copy too, so the third setup also covers the second. `params` travel with each connection (see the [server quick start](/docs/server/quick-start)); `actor` names the author for undo, attribution and presence.
+The room keeps a local IndexedDB copy too (`offline={true}` by default), so the third setup also covers the second. `token` travels with each connection (accepting a string or an async getter that automatically refreshes on `4401`, see the [server quick start](/docs/server/quick-start)); `user` names the local collaborator for presence and remote carets.
 
 :::note
-`room` and `server` are read once, when the view mounts; wrap the view in `{#key documentId}` to switch documents. A `readonly` view connects too: it is a live viewer that shows every collaborator's edit, and switching `readonly` keeps its connection (see [Readonly mode](/docs/editor/readonly#a-live-viewer)). For a custom provider, pass a factory as `sync`.
+Changing `room`, `url`, or `offline` tears down and reconnects the session cleanly; updating `token` updates credentials in place for subsequent reconnects without tearing down the session. A `readonly` view connects too: it is a live viewer that shows every collaborator's edit, and switching `readonly` keeps its connection (see [Readonly mode](/docs/editor/readonly#a-live-viewer)). For custom providers or sharing one CRDT backend across multiple views, build a `createCrdtBackend()` + `connectSync()` session and pass `backend` to `<Edytor>`.
 :::
 
 ## In this section

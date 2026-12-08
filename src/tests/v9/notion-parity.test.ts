@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseHtmlToBlocks, pasteDataTransfer } from '../../lib/commands/clipboard.js';
+import { pasteDataTransfer } from '../../lib/commands/clipboard.js';
+import { parseHtmlToBlocks } from '../../lib/commands/html.js';
 import { deleteBackward, insertText, splitBlock } from '../../lib/commands/text.js';
 import { createEditor } from '../../lib/core/editor.js';
 import { blocksSelection, caret, rangeSelection } from '../../lib/core/selection.js';

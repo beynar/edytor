@@ -4,10 +4,11 @@ import {
 	type LanguageDefinition
 } from '@tanstack/highlight/core';
 import { jsx } from '@tanstack/highlight/languages/jsx';
-import { insertText } from '../commands/text.js';
-import { caret, isCollapsed } from '../core/selection.js';
+import { insertDefaultInTx, insertText } from '../commands/text.js';
+import { runsText } from '../core/local.js';
+import { caret, isCollapsed, orderedRange, rangeSelection } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, ContentRun, Editor, Plugin } from '../core/types.js';
-import { domEl } from './dom.js';
+import { domEl, on } from './dom.js';
 
 export type CodeLanguage = {
 	readonly id: string;
@@ -87,22 +88,20 @@ const loadGrammar = (language: CodeLanguage): Promise<void> => {
 				tokenCache.clear();
 				for (const fn of grammarListeners) fn();
 			},
-			() => {
-				loading.delete(grammar);
-			}
+			() => void loading.delete(grammar)
 		);
 		loading.set(grammar, pending);
 	}
 	return pending;
 };
 
-const resolveLanguage = (id: unknown, languages: readonly CodeLanguage[]): CodeLanguage => {
+const resolveLanguage = (id: unknown): CodeLanguage => {
 	const raw = typeof id === 'string' ? id.trim().toLowerCase() : '';
 	const aliased = raw === 'js' ? 'javascript' : raw === 'ts' ? 'typescript' : raw;
 	return (
-		languages.find((l) => l.id === aliased) ??
-		languages.find((l) => l.id === 'javascript') ??
-		languages[0]!
+		CODE_LANGUAGES.find((l) => l.id === aliased) ??
+		CODE_LANGUAGES.find((l) => l.id === 'javascript') ??
+		CODE_LANGUAGES[0]!
 	);
 };
 
@@ -117,34 +116,41 @@ const toRuns = (text: string, grammar: string): readonly ContentRun[] =>
 const tokenize = (text: string, language: CodeLanguage): readonly ContentRun[] => {
 	if (!text) return [];
 	const grammar = language.grammar;
-	if (!grammar || !grammars.has(grammar)) {
-		if (grammar) void loadGrammar(language);
-		return [{ text }];
-	}
+	if (!grammar || !grammars.has(grammar))
+		return (grammar && void loadGrammar(language), [{ text }]);
 	if (text.length > 20_000) return toRuns(text, grammar);
 	const key = `${grammar}\0${text}`;
 	let cached = tokenCache.get(key);
 	if (!cached) {
 		if (tokenCache.size >= 200) tokenCache.clear();
-		cached = toRuns(text, grammar);
-		tokenCache.set(key, cached);
+		tokenCache.set(key, (cached = toRuns(text, grammar)));
 	}
 	return cached;
 };
 
 const activeCodeBlockId = (editor: Editor): BlockId | null => {
 	const sel = editor.selection;
-	if (sel?.kind !== 'range' || sel.anchor.block !== sel.focus.block) return null;
-	return editor.doc.block(sel.anchor.block)?.type === 'code' ? sel.anchor.block : null;
+	return sel?.kind === 'range' &&
+		sel.anchor.block === sel.focus.block &&
+		editor.doc.block(sel.anchor.block)?.type === 'code'
+		? sel.anchor.block
+		: null;
 };
+
+const exitCode = (ed: Editor, id: BlockId, trimAt = -1): boolean =>
+	!!ed.transact((tx) => {
+		const pos = tx.doc.positionOf(id);
+		if (!pos) return false;
+		if (trimAt >= 0) tx.splice(id, trimAt, 1);
+		return !!insertDefaultInTx(ed, tx, pos.parent, pos.index + 1);
+	});
 
 /** Update the language attribute on a `code` block. */
 export const setCodeLanguage = (editor: Editor, blockId: BlockId, language: string): boolean =>
-	!!editor.transact((tx) => {
-		if (tx.doc.block(blockId)?.type !== 'code') return false;
-		tx.patch(blockId, { data: { language } });
-		return true;
-	});
+	!!editor.transact(
+		(tx) =>
+			tx.doc.block(blockId)?.type === 'code' && (tx.patch(blockId, { data: { language } }), true)
+	);
 
 /**
  * Code block plugin:
@@ -166,28 +172,20 @@ export const codePlugin = (): Plugin => (editor) => {
 		class: 'th-code',
 		role: { island: true },
 		attrs: (b) => ({ 'data-language': String(b.data.language ?? '') }),
-		decorateRuns: (b) => {
-			let text = '';
-			for (const r of b.runs) text += 'atom' in r ? '\uFFFC' : r.text;
-			const language = resolveLanguage(b.data.language, CODE_LANGUAGES);
-			return tokenize(text, language);
-		},
+		decorateRuns: (b) => tokenize(runsText(b.runs), resolveLanguage(b.data.language)),
 		mount: (host, { block, editor: ed, contentSlot, childrenSlot }) => {
 			const doc = host.ownerDocument;
 			const header = domEl(doc, 'div', {
 				'data-edytor-code-header': '',
-				'data-edytor-control': ''
+				'data-edytor-control': '',
+				contenteditable: 'false'
 			});
-			header.contentEditable = 'false';
 
 			const select = domEl(doc, 'select', {
 				class: 'edytor-code-lang-select',
 				'aria-label': 'Code language'
 			});
-			for (const item of CODE_LANGUAGES) {
-				const opt = domEl(doc, 'option', { value: item.id }, item.label);
-				select.appendChild(opt);
-			}
+			select.append(...CODE_LANGUAGES.map((l) => domEl(doc, 'option', { value: l.id }, l.label)));
 
 			const copyBtn = domEl(
 				doc,
@@ -197,26 +195,21 @@ export const codePlugin = (): Plugin => (editor) => {
 			);
 
 			let copyTimer: ReturnType<typeof setTimeout> | null = null;
-			const onLangChange = () => {
-				if (!ed.readonly) setCodeLanguage(ed, block.id, select.value);
-			};
-			const onCopy = () => {
-				const text = ed.doc.textOf(block.id);
-				void navigator.clipboard?.writeText?.(text).catch(() => {});
+			const off1 = on(
+				select,
+				'change',
+				() => !ed.readonly && setCodeLanguage(ed, block.id, select.value)
+			);
+			const off2 = on(copyBtn, 'click', () => {
+				void navigator.clipboard?.writeText?.(ed.doc.textOf(block.id)).catch(() => {});
 				copyBtn.textContent = 'Copied';
 				if (copyTimer) clearTimeout(copyTimer);
-				copyTimer = setTimeout(() => {
-					copyBtn.textContent = 'Copy';
-				}, 1500);
-			};
-			select.addEventListener('change', onLangChange);
-			copyBtn.addEventListener('click', onCopy);
+				copyTimer = setTimeout(() => (copyBtn.textContent = 'Copy'), 1500);
+			});
 
 			const sync = (b: BlockRecord) => {
-				const resolved = resolveLanguage(b.data.language, CODE_LANGUAGES);
-				select.value = resolved.id;
+				select.value = resolveLanguage(b.data.language).id;
 				select.disabled = ed.readonly;
-				contentSlot.setAttribute('data-language', String(b.data.language ?? ''));
 			};
 
 			header.append(select, copyBtn);
@@ -225,11 +218,7 @@ export const codePlugin = (): Plugin => (editor) => {
 
 			return {
 				update: sync,
-				destroy: () => {
-					if (copyTimer) clearTimeout(copyTimer);
-					select.removeEventListener('change', onLangChange);
-					copyBtn.removeEventListener('click', onCopy);
-				}
+				destroy: () => (copyTimer && clearTimeout(copyTimer), off1(), off2())
 			};
 		}
 	};
@@ -255,46 +244,54 @@ export const codePlugin = (): Plugin => (editor) => {
 				if (!id) return false;
 				const sel = ed.selection;
 				const text = ed.doc.textOf(id);
-				// Enter on an already-empty last line of a code block removes the empty line and exits into a paragraph below.
-				if (
-					sel?.kind === 'range' &&
+				return sel?.kind === 'range' &&
 					isCollapsed(sel) &&
 					sel.anchor.offset === text.length &&
 					text.endsWith('\n')
-				) {
-					return !!ed.transact((tx) => {
-						const pos = tx.doc.positionOf(id);
-						if (!pos) return false;
-						tx.splice(id, text.length - 1, 1);
-						const [newId] = tx.insert(pos.parent, pos.index + 1, [{ type: ed.defaultBlockType }]);
-						if (newId) tx.select(caret(newId, 0));
-						return true;
-					});
-				}
-				return insertText(ed, '\n');
+					? exitCode(ed, id, text.length - 1)
+					: insertText(ed, '\n');
 			},
 			'mod+enter': (ed) => {
 				const id = activeCodeBlockId(ed);
-				if (!id) return false;
-				return !!ed.transact((tx) => {
-					const pos = tx.doc.positionOf(id);
-					if (!pos) return false;
-					const [newId] = tx.insert(pos.parent, pos.index + 1, [{ type: ed.defaultBlockType }]);
-					if (newId) tx.select(caret(newId, 0));
-					return true;
-				});
+				return !!id && exitCode(ed, id);
 			},
-			tab: (ed) => {
-				if (!activeCodeBlockId(ed)) return false;
-				return insertText(ed, '  ');
+			tab: (ed) => !!activeCodeBlockId(ed) && insertText(ed, '  '),
+			'shift+tab': (ed) => {
+				const id = activeCodeBlockId(ed);
+				const sel = ed.selection;
+				if (!id || sel?.kind !== 'range' || ed.readonly) return false;
+				const text = ed.doc.textOf(id);
+				const r = orderedRange(ed.doc, sel)!;
+				const cuts: [number, number][] = [];
+				for (let ls = text.lastIndexOf('\n', r.start.offset - 1) + 1; ; ) {
+					const del = text.startsWith('  ', ls) ? 2 : text[ls] === '\t' || text[ls] === ' ' ? 1 : 0;
+					if (del) cuts.push([ls, del]);
+					const p = text.indexOf('\n', ls);
+					if (p < 0 || p >= r.end.offset) break;
+					ls = p + 1;
+				}
+				return (
+					!cuts.length ||
+					!!ed.transact((tx) => {
+						const shift = (o: number) =>
+							cuts.reduceRight((p, [at, del]) => (p > at ? p - Math.min(del, p - at) : p), o);
+						for (let i = cuts.length - 1; i >= 0; i--) tx.splice(id, cuts[i]![0], cuts[i]![1]);
+						tx.select(
+							rangeSelection(
+								{ block: id, offset: shift(sel.anchor.offset) },
+								{ block: id, offset: shift(sel.focus.offset) }
+							)
+						);
+						return true;
+					})
+				);
 			},
 			backspace: (ed) => {
 				const id = activeCodeBlockId(ed);
 				const sel = ed.selection;
-				if (!id || sel?.kind !== 'range' || !isCollapsed(sel) || sel.anchor.offset !== 0) {
+				if (!id || sel?.kind !== 'range' || !isCollapsed(sel) || sel.anchor.offset !== 0)
 					return false;
-				}
-				if (ed.doc.lengthOf(id) === 0) {
+				if (!ed.doc.lengthOf(id)) {
 					ed.transact((tx) => {
 						tx.patch(id, { type: ed.defaultBlockType, data: { language: undefined } });
 						tx.select(caret(id, 0));

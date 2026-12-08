@@ -1,6 +1,5 @@
 import type {
 	Anchor,
-	AtomRun,
 	BlockId,
 	BlockRecord,
 	BlockSpec,
@@ -15,37 +14,113 @@ import type {
 	TextRun
 } from './types.js';
 
-export type HistorySelSlot = { before?: Selection; after?: Selection };
+export type SavedSel = {
+	readonly sel: Selection;
+	readonly a?: Anchor | null;
+	readonly f?: Anchor | null;
+	readonly remoteSeq?: number;
+};
+export type HistorySelSlot = { before?: SavedSel; after?: SavedSel };
 export const historyHooks = new WeakMap<
 	object,
-	{ before?: Selection; last?: HistorySelSlot; restored?: Selection }
+	{ before?: SavedSel; last?: HistorySelSlot; restored?: SavedSel }
 >();
-export const beforeTransactHooks = new WeakMap<object, Set<() => void>>();
+
+const portMaps = new WeakMap<object, Record<string, unknown>>();
+export const portsOf = (editor: object): Record<string, unknown> =>
+	portMaps.get(editor) ?? portMaps.set(editor, {}).get(editor)!;
+
+// 0 = other, 1 = format, [2|3|4, block, offset] = ins | del | atom
+export type UndoStepTrack = 0 | 1 | readonly [2 | 3 | 4, BlockId, number];
+
+export const trackableStep = (ops: readonly Op[]): UndoStepTrack => {
+	if (ops.length && ops.every((o) => o.op === 'format')) return 1;
+	const o = ops.length === 1 ? ops[0]! : null;
+	if (o?.op === 'splice') {
+		if (o.del > 0 && o.ins === undefined) return [3, o.block, o.offset];
+		if (!o.del && o.ins !== undefined)
+			return typeof o.ins === 'string'
+				? o.ins.includes('\n')
+					? 0
+					: [2, o.block, o.offset + o.ins.length]
+				: [4, o.block, o.offset + 1];
+	}
+	return 0;
+};
+
+export const canCoalesce = (
+	prev: UndoStepTrack | null,
+	ops: readonly Op[]
+): UndoStepTrack | null => {
+	if (prev === null || prev === 1) return null;
+	const next = trackableStep(ops);
+	if (next === 1) return null;
+	if (Array.isArray(prev) && Array.isArray(next)) {
+		if (prev[1] !== next[1]) return null;
+		const { offset, del } = ops[0] as Extract<Op, { op: 'splice' }>;
+		const ok =
+			(next[0] === 2 && prev[0] !== 4 && offset === prev[2]) ||
+			(next[0] === 3 &&
+				((prev[0] === 3 && (offset + del === prev[2] || offset === prev[2])) ||
+					(prev[0] === 4 && offset + del === prev[2])));
+		return ok ? next : null;
+	}
+	return next;
+};
 
 export const UNTRACKED_ORIGIN =
 	/^(?:seed|history|remote|materialize|media-upload|find-reveal|comments|v8-migrate)$/;
 
 export const hasKeys = (o?: Record<string, unknown>): boolean => !!o && Object.keys(o).length > 0;
 
+export const blockToSpec = (
+	doc: Pick<DocBackend, 'block' | 'children'>,
+	id: BlockId,
+	keepId = false,
+	freshAtoms = false
+): BlockSpec | null => {
+	const b = doc.block(id);
+	if (!b) return null;
+	const kids = doc
+		.children(id)
+		.map((c) => blockToSpec(doc, c, keepId, freshAtoms))
+		.filter(Boolean) as BlockSpec[];
+	return {
+		...(keepId ? { id: b.id } : {}),
+		type: b.type,
+		...(hasKeys(b.data) ? { data: clone(b.data) } : {}),
+		...(b.runs.length
+			? {
+					runs: b.runs.map((r) =>
+						'atom' in r
+							? freshAtoms
+								? { ...r, id: nextId('a'), data: r.data ? clone(r.data) : undefined }
+								: { ...r }
+							: r.marks
+								? { text: r.text, marks: { ...r.marks } }
+								: { text: r.text }
+					)
+				}
+			: {}),
+		...(kids.length ? { children: kids } : {})
+	};
+};
+
 export const textDiff = (before: string, after: string, maxPrefix = before.length) => {
+	const [bl, al] = [before.length, after.length];
+	const minLen = Math.min(bl, al);
 	let prefix = 0;
-	const minLen = Math.min(before.length, after.length);
 	const cap = Math.min(minLen, maxPrefix);
 	while (prefix < cap && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix++;
+	if (prefix && (before.charCodeAt(prefix - 1) & 0xfc00) === 0xd800) prefix--;
 	let suffix = 0;
-	const maxSuffix = minLen - prefix;
 	while (
-		suffix < maxSuffix &&
-		before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)
-	) {
+		suffix < minLen - prefix &&
+		before.charCodeAt(bl - 1 - suffix) === after.charCodeAt(al - 1 - suffix)
+	)
 		suffix++;
-	}
-	return {
-		prefix,
-		suffix,
-		del: before.length - prefix - suffix,
-		ins: after.slice(prefix, after.length - suffix)
-	};
+	if (suffix && (before.charCodeAt(bl - suffix) & 0xfc00) === 0xdc00) suffix--;
+	return { prefix, suffix, del: bl - prefix - suffix, ins: after.slice(prefix, al - suffix) };
 };
 
 export const pruneMoveIds = (
@@ -98,9 +173,10 @@ export const normalizeRuns = (runs: readonly ContentRun[]): ContentRun[] => {
 	return out;
 };
 
-const runLen = (r: ContentRun): number => ('atom' in r ? 1 : r.text.length);
-const runsLen = (runs: readonly ContentRun[]): number => runs.reduce((n, r) => n + runLen(r), 0);
-const runsText = (runs: readonly ContentRun[]): string =>
+export const runLen = (r: ContentRun): number => ('atom' in r ? 1 : r.text.length);
+export const runsLen = (runs: readonly ContentRun[]): number =>
+	runs.reduce((n, r) => n + runLen(r), 0);
+export const runsText = (runs: readonly ContentRun[]): string =>
 	runs.map((r) => ('atom' in r ? '\uFFFC' : r.text)).join('');
 const clamp = (n: number, max: number): number => (n < 0 ? 0 : n > max ? max : n);
 const clone = <T>(v: T): T => structuredClone(v);
@@ -176,6 +252,7 @@ type Snapshot = {
 export type LocalBackendOptions = {
 	initial?: JsonDoc;
 	captureTimeout?: number;
+	historyLimit?: number;
 };
 
 /**
@@ -222,11 +299,18 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 	const undoStack: HistoryEntry[] = [];
 	const redoStack: HistoryEntry[] = [];
 	const captureTimeout = options.captureTimeout ?? 500;
+	const historyLimit = options.historyLimit ?? 200;
 	let sealed = true;
 	let lastOrigin: unknown;
+	let lastTrack: UndoStepTrack | null = null;
 
-	const createSpec = (spec: BlockSpec, parent: BlockId | null): BlockId => {
+	const createSpec = (
+		spec: BlockSpec,
+		parent: BlockId | null,
+		onNew?: (id: BlockId) => void
+	): BlockId => {
 		const id = spec.id ?? nextId('b');
+		onNew?.(id);
 		const node: Node = {
 			id,
 			type: spec.type,
@@ -236,7 +320,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			children: []
 		};
 		nodes.set(id, node);
-		for (const c of spec.children ?? []) node.children.push(createSpec(c, id));
+		for (const c of spec.children ?? []) node.children.push(createSpec(c, id, onNew));
 		return id;
 	};
 
@@ -257,6 +341,8 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		dataChanged: boolean,
 		history?: boolean
 	): ChangeReport => {
+		if (orderChanged.size || removed.size) orderCache = null;
+		version++;
 		const report: ChangeReport = {
 			version,
 			local: true,
@@ -282,11 +368,17 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		let beforeRoots: BlockId[] | undefined;
 		let beforeData: Record<string, unknown> | undefined;
 
+		const snapNode = (id: BlockId) => {
+			const cur = nodes.get(id);
+			return cur ? clone(cur) : null;
+		};
 		const touch = (id: BlockId) => {
-			if (!beforeNodes.has(id)) {
-				const cur = nodes.get(id);
-				beforeNodes.set(id, cur ? clone(cur) : null);
-			}
+			if (!beforeNodes.has(id)) beforeNodes.set(id, snapNode(id));
+		};
+		const mod = (id: BlockId) => {
+			const n = nodes.get(id);
+			if (n) (touch(id), dirty.add(id));
+			return n;
 		};
 		const editKids = (p: BlockId | null, fn: (kids: BlockId[]) => BlockId[] | void) => {
 			if (p === null) beforeRoots ??= [...roots];
@@ -295,230 +387,226 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			const next = [...kidsOf(p)];
 			setKids(p, fn(next) ?? next);
 		};
+		const dropFrom = (p: BlockId | null, id: BlockId, rep: readonly BlockId[] = []) => {
+			let idx = -1;
+			editKids(p, (kids) => {
+				idx = kids.indexOf(id);
+				if (idx >= 0) kids.splice(idx, 1, ...rep);
+			});
+			return idx;
+		};
 		const reparent = (children: readonly BlockId[], nextParent: BlockId | null) => {
 			for (const c of children) (touch(c), (nodes.get(c)!.parent = nextParent), dirty.add(c));
 		};
-		const delNodes = (list: readonly BlockId[]) => {
-			for (const sid of list) (touch(sid), nodes.delete(sid), removed.add(sid));
+		const parentOf = (id: BlockId) => nodes.get(id)?.parent ?? null;
+		const hasAnc = (start: BlockId | null, match: (id: BlockId) => boolean) => {
+			for (let cur = start; cur; cur = parentOf(cur)) if (match(cur)) return true;
+			return false;
+		};
+		const shiftAnchors = (block: BlockId, fn: (a: { block: BlockId; offset: number }) => void) => {
+			for (const a of anchors) if (a.block === block) fn(a);
 		};
 
 		for (const op of ops) {
-			if (op.op === 'splice') {
-				const n = nodes.get(op.block);
-				if (!n) continue;
-				touch(n.id);
-				const ins: ContentRun[] =
-					op.ins === undefined
-						? []
-						: typeof op.ins === 'string'
-							? [{ text: op.ins, marks: cleanMarks(op.marks) }]
-							: [
-									{
-										atom: true,
-										id: op.ins.id ?? nextId('a'),
-										type: op.ins.type,
-										data: op.ins.data ? clone(op.ins.data) : undefined
-									} satisfies AtomRun
-								];
-				n.runs = editRuns(n.runs, op.offset, op.del, () => ins);
-				const insLen = runsLen(ins);
-				const end = op.offset + op.del;
-				for (const a of anchors) {
-					if (a.block === n.id) {
-						if (a.offset >= end) a.offset += insLen - op.del;
-						else if (a.offset > op.offset) a.offset = op.offset + insLen;
+			switch (op.op) {
+				case 'splice': {
+					const n = mod(op.block);
+					if (!n) break;
+					const ins: ContentRun[] =
+						op.ins === undefined
+							? []
+							: typeof op.ins === 'string'
+								? [{ text: op.ins, marks: cleanMarks(op.marks) }]
+								: [
+										{
+											atom: true,
+											id: op.ins.id ?? nextId('a'),
+											type: op.ins.type,
+											data: op.ins.data ? clone(op.ins.data) : undefined
+										}
+									];
+					n.runs = editRuns(n.runs, op.offset, op.del, () => ins);
+					const insLen = runsLen(ins);
+					shiftAnchors(n.id, (a) => {
+						if (a.offset > op.offset)
+							a.offset =
+								a.offset >= op.offset + op.del ? a.offset + insLen - op.del : op.offset + insLen;
+					});
+					break;
+				}
+				case 'format': {
+					const n = mod(op.block);
+					if (n) n.runs = formatRuns(n.runs, op.offset, op.len, op.marks);
+					break;
+				}
+				case 'insert': {
+					if (!op.blocks.length || (op.parent !== null && !nodes.has(op.parent))) break;
+					editKids(op.parent, (kids) => {
+						const inserted = op.blocks.map((spec) =>
+							createSpec(spec, op.parent, (sid) => (beforeNodes.set(sid, null), dirty.add(sid)))
+						);
+						kids.splice(clamp(op.index, kids.length), 0, ...inserted);
+					});
+					break;
+				}
+				case 'remove': {
+					const set = new Set(op.ids.filter((id) => nodes.has(id)));
+					if (!set.size) break;
+					const depth = (id: BlockId) => {
+						let n = 0;
+						for (let p = parentOf(id); p; p = parentOf(p)) n++;
+						return n;
+					};
+					const order = op.promote ? [...set].sort((a, b) => depth(b) - depth(a)) : set;
+					for (const id of order) {
+						const n = nodes.get(id);
+						if (!n) continue;
+						const promoted = op.promote ? n.children.filter((c) => !set.has(c)) : [];
+						dropFrom(n.parent, id, promoted);
+						reparent(promoted, n.parent);
+						for (const sid of op.promote ? [id] : collectSubtree(id))
+							(touch(sid), nodes.delete(sid), removed.add(sid));
 					}
+					break;
 				}
-				dirty.add(n.id);
-			} else if (op.op === 'format') {
-				const n = nodes.get(op.block);
-				if (!n) continue;
-				touch(n.id);
-				n.runs = formatRuns(n.runs, op.offset, op.len, op.marks);
-				dirty.add(n.id);
-			} else if (op.op === 'insert') {
-				if (!op.blocks.length || (op.parent !== null && !nodes.has(op.parent))) continue;
-				editKids(op.parent, (kids) => {
-					const inserted = op.blocks.map((spec) => {
-						const id = createSpec(spec, op.parent);
-						for (const sid of collectSubtree(id)) (beforeNodes.set(sid, null), dirty.add(sid));
-						return id;
+				case 'move': {
+					const ids = pruneMoveIds(
+						op.ids.filter((id) => nodes.has(id)),
+						parentOf
+					);
+					if (
+						!ids.length ||
+						(op.parent !== null && !nodes.has(op.parent)) ||
+						hasAnc(op.parent, (c) => ids.includes(c))
+					)
+						break;
+					let dest = op.index;
+					for (const id of ids) {
+						const oldP = nodes.get(id)!.parent;
+						const at = dropFrom(oldP, id);
+						if (at >= 0 && oldP === op.parent && at < dest) dest--;
+					}
+					reparent(ids, op.parent);
+					editKids(op.parent, (kids) => void kids.splice(clamp(dest, kids.length), 0, ...ids));
+					break;
+				}
+				case 'patch': {
+					if (op.target === null) {
+						if (op.data)
+							((beforeData ??= clone(docData)), applyPatch(docData, op.data), (dataChanged = true));
+					} else {
+						const n = mod(op.target);
+						if (!n) break;
+						if (op.type !== undefined) n.type = op.type;
+						if (op.data) applyPatch((n.data = { ...n.data }), op.data);
+					}
+					break;
+				}
+				case 'split': {
+					const n = mod(op.block);
+					if (!n) break;
+					const total = runsLen(n.runs);
+					const at = clamp(op.offset, total);
+					const tail = sliceRuns(n.runs, at, total);
+					n.runs = sliceRuns(n.runs, 0, at);
+					beforeNodes.set(op.newId, null);
+					nodes.set(op.newId, {
+						id: op.newId,
+						type: op.type ?? n.type,
+						parent: n.parent,
+						data: {},
+						runs: tail,
+						children: []
 					});
-					kids.splice(clamp(op.index, kids.length), 0, ...inserted);
-				});
-			} else if (op.op === 'remove') {
-				const set = new Set(op.ids.filter((id) => nodes.has(id)));
-				if (!set.size) continue;
-				const depth = (id: BlockId) => {
-					let d = 0;
-					for (let p = nodes.get(id)?.parent ?? null; p !== null; p = nodes.get(p)?.parent ?? null)
-						d++;
-					return d;
-				};
-				const ordered = op.promote ? [...set].sort((a, b) => depth(b) - depth(a)) : [...set];
-				for (const id of ordered) {
-					const n = nodes.get(id);
-					if (!n) continue;
-					const promoted = op.promote ? n.children.filter((c) => !set.has(c)) : [];
+					shiftAnchors(n.id, (a) => a.offset >= at && ((a.block = op.newId), (a.offset -= at)));
 					editKids(n.parent, (kids) => {
-						const idx = kids.indexOf(id);
-						if (idx >= 0) kids.splice(idx, 1, ...promoted);
+						const pos = kids.indexOf(n.id);
+						kids.splice(pos >= 0 ? pos + 1 : kids.length, 0, op.newId);
 					});
-					if (promoted.length) reparent(promoted, n.parent);
-					delNodes(op.promote ? [id] : collectSubtree(id));
+					dirty.add(op.newId);
+					break;
 				}
-			} else if (op.op === 'move') {
-				const ids = pruneMoveIds(
-					op.ids.filter((id) => nodes.has(id)),
-					(id) => nodes.get(id)?.parent ?? null
-				);
-				if (!ids.length || (op.parent !== null && !nodes.has(op.parent))) continue;
-				let cur: BlockId | null = op.parent;
-				while (cur && !ids.includes(cur)) cur = nodes.get(cur)?.parent ?? null;
-				if (cur) continue;
-				let dest = op.index;
-				const moving = new Set(ids);
-				for (const id of ids) {
-					const oldP = nodes.get(id)!.parent;
-					editKids(oldP, (kids) => {
-						const at = kids.indexOf(id);
-						if (at >= 0) {
-							if (oldP === op.parent && at < dest) dest--;
-							kids.splice(at, 1);
-						}
-					});
-					reparent([id], op.parent);
+				case 'merge': {
+					const from = nodes.get(op.from);
+					const into = nodes.get(op.into);
+					if (!from || !into || from.id === into.id || hasAnc(into.parent, (c) => c === from.id))
+						break;
+					const intoPrevLen = runsLen(into.runs);
+					mod(into.id);
+					touch(from.id);
+					into.runs = normalizeRuns([...into.runs, ...from.runs]);
+					shiftAnchors(from.id, (a) => ((a.block = into.id), (a.offset += intoPrevLen)));
+					dropFrom(from.parent, from.id, from.parent === into.id ? from.children : []);
+					if (from.children.length) {
+						reparent(from.children, into.id);
+						if (from.parent !== into.id)
+							editKids(into.id, (kids) => void kids.push(...from.children));
+					}
+					nodes.delete(from.id);
+					removed.add(from.id);
 				}
-				editKids(op.parent, (kids) => {
-					const next = kids.filter((c) => !moving.has(c));
-					next.splice(clamp(dest, next.length), 0, ...ids);
-					return next;
-				});
-			} else if (op.op === 'patch') {
-				if (op.target === null) {
-					if (op.data)
-						((beforeData ??= clone(docData)), applyPatch(docData, op.data), (dataChanged = true));
-				} else {
-					const n = nodes.get(op.target);
-					if (!n) continue;
-					touch(n.id);
-					if (op.type !== undefined) n.type = op.type;
-					if (op.data) applyPatch((n.data = { ...n.data }), op.data);
-					dirty.add(n.id);
-				}
-			} else if (op.op === 'split') {
-				const n = nodes.get(op.block);
-				if (!n) continue;
-				touch(n.id);
-				const total = runsLen(n.runs);
-				const at = clamp(op.offset, total);
-				const tail = sliceRuns(n.runs, at, total);
-				n.runs = sliceRuns(n.runs, 0, at);
-				beforeNodes.set(op.newId, null);
-				nodes.set(op.newId, {
-					id: op.newId,
-					type: op.type ?? n.type,
-					parent: n.parent,
-					data: {},
-					runs: tail,
-					children: []
-				});
-				editKids(n.parent, (kids) => {
-					const pos = kids.indexOf(n.id);
-					kids.splice(pos >= 0 ? pos + 1 : kids.length, 0, op.newId);
-				});
-				dirty.add(n.id).add(op.newId);
-			} else if (op.op === 'merge') {
-				const from = nodes.get(op.from);
-				const into = nodes.get(op.into);
-				if (!from || !into || from.id === into.id) continue;
-				touch(into.id);
-				touch(from.id);
-				into.runs = normalizeRuns([...into.runs, ...from.runs]);
-				let fromIdx = -1;
-				editKids(from.parent, (kids) => {
-					fromIdx = kids.indexOf(from.id);
-					const rest = kids.filter((c) => c !== from.id);
-					if (from.children.length && from.parent === into.id && fromIdx >= 0)
-						rest.splice(fromIdx, 0, ...from.children);
-					return rest;
-				});
-				if (from.children.length) {
-					reparent(from.children, into.id);
-					if (from.parent !== into.id)
-						editKids(into.id, (kids) => void kids.push(...from.children));
-				}
-				nodes.delete(from.id);
-				removed.add(from.id);
-				dirty.add(into.id);
 			}
 		}
 
 		if (!dirty.size && !orderChanged.size && !removed.size && !dataChanged) return null;
 
 		const afterNodes = new Map<BlockId, Node | null>();
-		for (const id of beforeNodes.keys()) {
-			const cur = nodes.get(id);
-			afterNodes.set(id, cur ? clone(cur) : null);
-		}
-		const beforeSnap: Snapshot = {
-			nodes: beforeNodes,
-			...(beforeRoots ? { roots: beforeRoots } : {}),
-			...(beforeData ? { docData: beforeData } : {})
-		};
-		const afterSnap: Snapshot = {
-			nodes: afterNodes,
-			...(beforeRoots ? { roots: [...roots] } : {}),
-			...(beforeData ? { docData: clone(docData) } : {})
-		};
+		for (const id of beforeNodes.keys()) afterNodes.set(id, snapNode(id));
+		const pair: [Snapshot, Snapshot] = [
+			{ nodes: beforeNodes, roots: beforeRoots, docData: beforeData },
+			{ nodes: afterNodes, roots: beforeRoots && [...roots], docData: beforeData && clone(docData) }
+		];
 
 		if (!UNTRACKED_ORIGIN.test(String(origin))) {
 			const now = Date.now();
 			const top = undoStack.at(-1);
 			const h = historyHooks.get(backend);
+			const isColNorm = origin === 'columns-normalize';
+			const nextTrack = isColNorm ? lastTrack : canCoalesce(lastTrack, ops);
 			if (
 				!sealed &&
 				top &&
-				now - top.time <= captureTimeout &&
-				(origin === lastOrigin || origin === 'columns-normalize')
+				(isColNorm ||
+					(now - top.time <= captureTimeout && origin === lastOrigin && nextTrack !== null))
 			) {
-				top.steps.push([beforeSnap, afterSnap]);
+				top.steps.push(pair);
 				top.time = now;
 				if (h) h.last = top.sel;
 			} else {
 				const sel: HistorySelSlot | undefined = h ? { before: h.before } : undefined;
 				if (h) h.last = sel;
-				undoStack.push({ time: now, steps: [[beforeSnap, afterSnap]], sel });
+				undoStack.push({ time: now, steps: [pair], sel });
+				if (undoStack.length > historyLimit) undoStack.splice(0, undoStack.length - historyLimit);
 				sealed = false;
 			}
-			if (ops.some((o) => o.op === 'split')) sealed = true;
-			if (origin !== 'columns-normalize') lastOrigin = origin;
+			if (!isColNorm) {
+				lastOrigin = origin;
+				lastTrack = nextTrack ?? trackableStep(ops);
+				if (lastTrack === 1 || ops.some((o) => o.op === 'split')) sealed = true;
+			}
 			redoStack.length = 0;
 		} else {
-			for (const snap of [...undoStack, ...redoStack].flatMap((e) => e.steps.flat())) {
-				for (const op of ops) {
-					if (op.op === 'patch' && op.target !== null && op.data) {
+			const snaps: Snapshot[] = [];
+			for (const e of [...undoStack, ...redoStack]) for (const p of e.steps) snaps.push(p[0], p[1]);
+			for (const op of ops) {
+				if (op.op === 'patch' && op.target !== null && op.data) {
+					for (const snap of snaps) {
 						const sn = snap.nodes.get(op.target);
 						if (sn) applyPatch(sn.data, op.data);
-					} else if (op.op === 'format' && op.len > 0) {
-						const sn = snap.nodes.get(op.block);
-						const cur = nodes.get(op.block);
-						if (sn && cur) {
-							const seg = runsText(cur.runs).slice(op.offset, op.offset + op.len);
-							if (
-								seg.length === op.len &&
-								runsText(sn.runs).slice(op.offset, op.offset + op.len) === seg
-							) {
-								sn.runs = formatRuns(sn.runs, op.offset, op.len, op.marks);
-							}
-						}
 					}
+				} else if (op.op === 'format' && op.len > 0) {
+					const cur = nodes.get(op.block);
+					const seg = cur ? runsText(cur.runs).slice(op.offset, op.offset + op.len) : '';
+					if (seg.length === op.len)
+						for (const snap of snaps) {
+							const sn = snap.nodes.get(op.block);
+							if (sn && runsText(sn.runs).slice(op.offset, op.offset + op.len) === seg)
+								sn.runs = formatRuns(sn.runs, op.offset, op.len, op.marks);
+						}
 				}
 			}
 		}
 
-		if (orderChanged.size || removed.size) orderCache = null;
-		version++;
 		return emit(origin, dirty, orderChanged, removed, dataChanged);
 	};
 
@@ -527,11 +615,10 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		roots = [];
 		docData = doc.data ? clone(doc.data) : {};
 		for (const spec of doc.children) roots.push(createSpec(spec, null));
-		orderCache = null;
 		undoStack.length = redoStack.length = 0;
 		sealed = true;
 		lastOrigin = undefined;
-		version++;
+		lastTrack = null;
 		emit('seed', new Set(nodes.keys()), new Set([null, ...nodes.keys()]), new Set(), true);
 	};
 
@@ -545,6 +632,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		const entry = from.pop();
 		if (!entry) return null;
 		sealed = true;
+		lastTrack = null;
 		const dirty = new Set<BlockId>();
 		const orderChanged = new Set<BlockId | null>();
 		const removed = new Set<BlockId>();
@@ -564,23 +652,10 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 				}
 			}
 		}
-		if (orderChanged.size || removed.size) orderCache = null;
-		version++;
 		to.push(entry);
 		const h = historyHooks.get(backend);
 		if (h) h.restored = dir ? entry.sel?.after : entry.sel?.before;
 		return emit('history', dirty, orderChanged, removed, dataChanged, true);
-	};
-
-	const toSpec = (id: BlockId): BlockSpec => {
-		const n = nodes.get(id)!;
-		return {
-			id: n.id,
-			type: n.type,
-			...(hasKeys(n.data) ? { data: clone(n.data) } : {}),
-			...(n.runs.length ? { runs: n.runs.map((r) => ({ ...r })) } : {}),
-			...(n.children.length ? { children: n.children.map(toSpec) } : {})
-		};
 	};
 
 	const backend: DocBackend = {
@@ -608,17 +683,12 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			if (!runs?.length) return {};
 			const target = Math.max(0, p.offset - 1);
 			let pos = 0;
-			for (const r of runs) {
-				const len = runLen(r);
-				if (target < pos + len) return 'atom' in r ? {} : { ...r.marks };
-				pos += len;
-			}
-			const last = runs.at(-1);
-			return last && !('atom' in last) ? { ...last.marks } : {};
+			const hit = runs.find((r) => target < (pos += runLen(r))) ?? runs.at(-1);
+			return hit && !('atom' in hit) ? { ...hit.marks } : {};
 		},
 		toJSON: (): JsonDoc => ({
 			...(hasKeys(docData) ? { data: clone(docData) } : {}),
-			children: roots.map(toSpec)
+			children: roots.map((id) => blockToSpec(backend, id, true)!)
 		}),
 		commit,
 		seed,
@@ -626,9 +696,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		canRedo: () => redoStack.length > 0,
 		undo: () => runHistory(undoStack, redoStack, 0),
 		redo: () => runHistory(redoStack, undoStack, 1),
-		stopCapturing: () => {
-			sealed = true;
-		},
+		stopCapturing: () => ((sealed = true), (lastTrack = null)),
 		anchorAt: (p: Point): Anchor => {
 			const a = { block: p.block, offset: p.offset };
 			anchors.add(a);

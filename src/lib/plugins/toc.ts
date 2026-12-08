@@ -1,7 +1,7 @@
 import { caret } from '../core/selection.js';
-import { tocEnglish } from '../labels.js';
+import { UNTITLED } from '../labels.js';
 import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
-import { BLOCK_ATTR } from '../view/domSelection.js';
+import { bindEvents, blockElOf } from '../view/domSelection.js';
 import { domEl } from './dom.js';
 
 export type TocEntry = {
@@ -24,90 +24,59 @@ const clampLevel = (raw: unknown): number => {
 
 const scrollBlockIntoView = (id: BlockId, scope?: ParentNode | null): void => {
 	const root = scope ?? (typeof document !== 'undefined' ? document : null);
-	if (!root) return;
-	try {
-		const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
-		(root.querySelector(`[${BLOCK_ATTR}="${safeId}"]`) as HTMLElement | null)?.scrollIntoView?.({
-			block: 'nearest'
-		});
-	} catch {
-		// Ignore selector/scroll failures in non-browser environments
-	}
+	if (root) blockElOf(root as HTMLElement, id)?.scrollIntoView?.({ block: 'nearest' });
 };
 
 const sameEntries = (a: readonly TocEntry[], b: readonly TocEntry[]): boolean =>
 	a.length === b.length &&
 	a.every((e, i) => e.id === b[i]!.id && e.level === b[i]!.level && e.text === b[i]!.text);
 
-/** Derive Table of Contents entries from all `heading` blocks in document display order. */
-export const tocEntries = (doc: DocView): TocEntry[] => {
-	const out: TocEntry[] = [];
-	for (const id of doc.order()) {
-		const blk = doc.block(id);
-		if (blk && blk.type === 'heading') {
-			out.push({ id, level: clampLevel(blk.data?.level), text: doc.textOf(id) });
-		}
-	}
-	return out;
+const entryOf = (doc: DocView, id: BlockId): TocEntry | null => {
+	const blk = doc.block(id);
+	return blk?.type === 'heading'
+		? { id, level: clampLevel(blk.data?.level), text: doc.textOf(id) }
+		: null;
 };
+
+/** Derive Table of Contents entries from all `heading` blocks in document display order. */
+export const tocEntries = (doc: DocView): TocEntry[] =>
+	doc
+		.order()
+		.map((id) => entryOf(doc, id))
+		.filter(Boolean) as TocEntry[];
 
 /** Headless Table of Contents controller that updates heading entries incrementally in O(|dirty| + |headings|). */
 export const createTocController = (editor: Editor): TocController => {
-	const headingMap = new Map<BlockId, TocEntry>();
-	for (const e of tocEntries(editor.doc)) headingMap.set(e.id, e);
-	const orderedEntries = (): TocEntry[] =>
+	const headingMap = new Map(tocEntries(editor.doc).map((e) => [e.id, e]));
+	const ordered = () =>
 		[...headingMap.values()].sort((a, b) => editor.doc.indexOf(a.id) - editor.doc.indexOf(b.id));
-	let current: TocEntry[] = orderedEntries();
+	let current = ordered();
 	const listeners = new Set<(entries: readonly TocEntry[]) => void>();
 
 	const offChange = editor.onChange((change) => {
 		let touched = false;
-		for (const id of change.removed) {
-			if (headingMap.delete(id)) touched = true;
-		}
+		for (const id of change.removed) if (headingMap.delete(id)) touched = true;
 		for (const id of change.dirty) {
-			const blk = editor.doc.block(id);
-			if (blk && blk.type === 'heading') {
-				const next: TocEntry = {
-					id,
-					level: clampLevel(blk.data?.level),
-					text: editor.doc.textOf(id)
-				};
-				const prev = headingMap.get(id);
-				if (!prev || prev.level !== next.level || prev.text !== next.text) {
-					headingMap.set(id, next);
-					touched = true;
-				}
-			} else if (headingMap.delete(id)) {
-				touched = true;
-			}
+			const next = entryOf(editor.doc, id);
+			const prev = headingMap.get(id);
+			if (next) {
+				if (!prev || prev.level !== next.level || prev.text !== next.text)
+					(headingMap.set(id, next), (touched = true));
+			} else if (headingMap.delete(id)) touched = true;
 		}
-		if (!touched && !(change.orderChanged.size > 0 && headingMap.size > 1)) return;
-		const next = orderedEntries();
+		if (!touched && !(change.orderChanged.size && headingMap.size > 1)) return;
+		const next = ordered();
 		if (sameEntries(current, next)) return;
 		current = next;
 		for (const fn of listeners) fn(current);
 	});
 
-	const jumpTo = (id: BlockId): boolean => {
-		if (!editor.doc.block(id)) return false;
-		editor.setSelection(caret(id, 0));
-		scrollBlockIntoView(id);
-		return true;
-	};
-
 	return {
 		entries: () => current,
-		jumpTo: (id) => jumpTo(id),
-		subscribe: (fn) => {
-			listeners.add(fn);
-			return () => listeners.delete(fn);
-		},
-		destroy: () => {
-			offChange();
-			headingMap.clear();
-			listeners.clear();
-		}
+		jumpTo: (id) =>
+			!!editor.doc.block(id) && (editor.setSelection(caret(id, 0)), scrollBlockIntoView(id), true),
+		subscribe: (fn) => (listeners.add(fn), () => listeners.delete(fn)),
+		destroy: () => (offChange(), headingMap.clear(), listeners.clear())
 	};
 };
 
@@ -119,11 +88,8 @@ export const tocPlugin = (): Plugin => () => ({
 			role: { void: true },
 			mount(host, { editor }) {
 				const doc = host.ownerDocument;
-				host.contentEditable = 'false';
-
 				const nav = domEl(doc, 'nav', { 'data-edytor-toc': '', 'aria-label': 'Table of contents' });
-				const list = domEl(doc, 'ul', { 'data-edytor-toc-list': '' });
-				nav.appendChild(list);
+				const list = nav.appendChild(domEl(doc, 'ul', { 'data-edytor-toc-list': '' }));
 				host.appendChild(nav);
 
 				const ctrl = createTocController(editor);
@@ -145,15 +111,20 @@ export const tocPlugin = (): Plugin => () => ({
 								'data-edytor-toc-link': item.id,
 								'data-level': lvl
 							},
-							item.text || tocEnglish.untitled
+							item.text || UNTITLED
 						);
-						link.addEventListener('pointerdown', stop);
-						link.addEventListener('mousedown', stop);
-						link.addEventListener('click', (e) => {
-							stop(e);
-							editor.setSelection(caret(item.id, 0));
-							scrollBlockIntoView(item.id, host.closest('[data-edytor]') ?? doc);
-						});
+						bindEvents(link, [
+							['pointerdown', stop],
+							['mousedown', stop],
+							[
+								'click',
+								(e) => {
+									stop(e);
+									editor.setSelection(caret(item.id, 0));
+									scrollBlockIntoView(item.id, host.closest('[data-edytor]') ?? doc);
+								}
+							]
+						]);
 						li.appendChild(link);
 						frag.appendChild(li);
 					}

@@ -1,64 +1,42 @@
-import { nextId } from '../core/local.js';
-import { caret } from '../core/selection.js';
-import type { Marks, Op, Plugin, Tx } from '../core/types.js';
-import { suggestingEditors } from './suggestingState.js';
+import { registerPlainPasteParser } from '../commands/clipboard.js';
+import { nextId, portsOf } from '../core/local.js';
+import { caret, isCollapsed, samePoint } from '../core/selection.js';
+import type { BlockSpec, ContentRun, Marks, Op, Plugin, Tx } from '../core/types.js';
 
 export const MARKDOWN_SHORTCUT_ORIGIN = 'markdown-shortcut';
 
-type BlockRule = {
-	readonly pattern: RegExp;
-	readonly type: string;
-	readonly data?: (match: RegExpMatchArray) => Record<string, unknown>;
-	readonly insertAfter?: boolean;
-	readonly wholeLine?: boolean;
-};
-
-const SPACE_BLOCK_RULES: readonly BlockRule[] = [
-	{ pattern: /^### $/, type: 'heading', data: () => ({ level: 3 }) },
-	{ pattern: /^## $/, type: 'heading', data: () => ({ level: 2 }) },
-	{ pattern: /^# $/, type: 'heading', data: () => ({ level: 1 }) },
-	{ pattern: /^>> $/, type: 'toggle', data: () => ({ open: true }) },
-	{ pattern: /^> $/, type: 'quote' },
-	{ pattern: /^[-*] $/, type: 'bullet' },
-	{ pattern: /^1\. $/, type: 'ordered' },
-	{
-		pattern: /^\[([ xX]?)\] $/,
-		type: 'todo',
-		data: (m) => ({ checked: m[1]?.toLowerCase() === 'x' })
-	},
-	{
-		pattern: /^```([a-zA-Z0-9_-]*) $/,
-		type: 'code',
-		data: (m) => ({ language: m[1] ?? '' }),
-		wholeLine: true
-	},
-	{ pattern: /^--- $/, type: 'divider', insertAfter: true, wholeLine: true }
+const SPACE_RULES: readonly [
+	RegExp,
+	string,
+	((m: RegExpMatchArray) => Record<string, unknown>)?,
+	number?
+][] = [
+	[/^(#{1,3}) $/, 'heading', (m) => ({ level: m[1]!.length })],
+	[/^>> $/, 'toggle', () => ({ open: true })],
+	[/^> $/, 'quote'],
+	[/^[-*] $/, 'bullet'],
+	[/^\d+\. $/, 'ordered'],
+	[/^\[([ xX]?)\] $/, 'todo', (m) => ({ checked: m[1]?.toLowerCase() === 'x' })],
+	[/^```([a-zA-Z0-9_-]*) $/, 'code', (m) => ({ language: m[1] ?? '' }), 1],
+	[/^--- $/, 'divider', undefined, 3]
 ];
-
-type InlineRule = {
-	readonly trigger: string;
-	readonly pattern: RegExp;
-	readonly openLen: number;
-	readonly closeLen: number;
-	readonly mark: string;
-};
 
 const UB = '[\\p{L}\\p{N}_/:]';
-const ir = (trigger: string, pattern: RegExp, len: number, mark: string): InlineRule => ({
-	trigger,
-	pattern,
-	openLen: len,
-	closeLen: len,
-	mark
-});
-const INLINE_RULES: readonly InlineRule[] = [
-	ir('*', /(?<!\*)\*\*([^*]+)\*\*$/, 2, 'bold'),
-	ir('_', new RegExp(`(?<!${UB})__([^_\\n]+)__$`, 'u'), 2, 'bold'),
-	ir('~', /(?<!~)~~([^~]+)~~$/, 2, 'strike'),
-	ir('`', /(?<!`)`([^`]+)`$/, 1, 'code'),
-	ir('*', /(?<!\*)\*([^*]+)\*$/, 1, 'italic'),
-	ir('_', new RegExp(`(?<!${UB})_([^_\\n]+)_$`, 'u'), 1, 'italic')
-];
+const INLINE_RULES: readonly [string, RegExp, number, string][] =
+	'**bold __bold ~~strike `code *italic _italic'.split(' ').map((spec) => {
+		const len = spec[0] === spec[1] ? 2 : 1;
+		const ch = spec[0]!;
+		const esc = ch === '*' ? '\\*' : ch;
+		const del = esc.repeat(len);
+		const lb = ch === '_' ? UB : esc;
+		const body = ch === '_' ? '[^_\\n]' : `[^${esc}]`;
+		return [
+			ch,
+			new RegExp(`(?<!${lb})${del}(${body}+)${del}$`, ch === '_' ? 'u' : ''),
+			len,
+			spec.slice(len)
+		];
+	});
 
 const applyShortcut = (tx: Tx, ops: Op[], selection: ReturnType<typeof caret>): true => {
 	tx.ops.splice(0, tx.ops.length, ...ops);
@@ -67,137 +45,136 @@ const applyShortcut = (tx: Tx, ops: Op[], selection: ReturnType<typeof caret>): 
 	return true;
 };
 
-const singleTextInsert = (tx: Tx): (Extract<Op, { op: 'splice' }> & { ins: string }) | null => {
-	if (tx.ops.length !== 1) return null;
-	const op = tx.ops[0]!;
-	return op.op === 'splice' && op.del === 0 && typeof op.ins === 'string' && op.ins.length
-		? (op as Extract<Op, { op: 'splice' }> & { ins: string })
-		: null;
+type TextInsertOp = Extract<Op, { op: 'splice' }> & { ins: string };
+
+const replaceBlock = (
+	tx: Tx,
+	block: string,
+	del: number,
+	type: string,
+	data?: Record<string, unknown>,
+	afterId?: string,
+	defaultType?: string
+): true => {
+	const pos = afterId ? tx.doc.positionOf(block) : null;
+	const ops: Op[] = [
+		...(del ? [{ op: 'splice' as const, block, offset: 0, del }] : []),
+		{ op: 'patch', target: block, type, ...(data ? { data } : {}) },
+		...(pos && afterId && defaultType
+			? [
+					{
+						op: 'insert' as const,
+						parent: pos.parent,
+						index: pos.index + 1,
+						blocks: [{ id: afterId, type: defaultType }]
+					}
+				]
+			: [])
+	];
+	return applyShortcut(tx, ops, caret(pos && afterId ? afterId : block, 0));
 };
 
 const tryEnterBlockRule = (tx: Tx, defaultType: string): boolean => {
-	if (tx.ops.length !== 1) return false;
-	const op = tx.ops[0]!;
-	if (op.op !== 'split' || tx.doc.block(op.block)?.type !== defaultType) return false;
+	const op = tx.ops.length === 1 ? tx.ops[0]! : null;
+	if (op?.op !== 'split' || tx.doc.block(op.block)?.type !== defaultType) return false;
 	const text = tx.doc.textOf(op.block);
 	if (op.offset !== text.length) return false;
-
-	if (text === '---') {
-		const pos = tx.doc.positionOf(op.block);
+	if (text === '---')
 		return (
-			!!pos &&
-			applyShortcut(
-				tx,
-				[
-					{ op: 'splice', block: op.block, offset: 0, del: 3 },
-					{ op: 'patch', target: op.block, type: 'divider' },
-					{
-						op: 'insert',
-						parent: pos.parent,
-						index: pos.index + 1,
-						blocks: [{ id: op.newId, type: defaultType }]
-					}
-				],
-				caret(op.newId, 0)
-			)
+			!!tx.doc.positionOf(op.block) &&
+			replaceBlock(tx, op.block, 3, 'divider', undefined, op.newId, defaultType)
 		);
-	}
-
-	const codeMatch = text.match(/^```([a-zA-Z0-9_-]*)$/);
-	return (
-		!!codeMatch &&
-		applyShortcut(
-			tx,
-			[
-				{ op: 'splice', block: op.block, offset: 0, del: text.length },
-				{ op: 'patch', target: op.block, type: 'code', data: { language: codeMatch[1] ?? '' } }
-			],
-			caret(op.block, 0)
-		)
-	);
+	const m = text.match(/^```([a-zA-Z0-9_-]*)$/);
+	return !!m && replaceBlock(tx, op.block, text.length, 'code', { language: m[1] ?? '' });
 };
 
-const trySpaceBlockRule = (tx: Tx, defaultType: string): boolean => {
-	const op = singleTextInsert(tx);
-	if (!op || !op.ins!.endsWith(' ') || tx.doc.block(op.block)?.type !== defaultType) return false;
-
-	const beforeText = tx.doc.textOf(op.block);
+const trySpaceBlockRule = (
+	tx: Tx,
+	op: TextInsertOp,
+	defaultType: string,
+	beforeText: string
+): boolean => {
+	if (!op.ins.endsWith(' ') || tx.doc.block(op.block)?.type !== defaultType) return false;
 	const prefix = beforeText.slice(0, op.offset) + op.ins;
-	const trailing = beforeText.slice(op.offset);
-
-	for (const rule of SPACE_BLOCK_RULES) {
-		const m = prefix.match(rule.pattern);
-		if (!m || (rule.wholeLine && trailing.length > 0)) continue;
-
-		const nextOps: Op[] = [];
-		if (op.offset > 0) nextOps.push({ op: 'splice', block: op.block, offset: 0, del: op.offset });
-		const data = rule.data?.(m);
-		nextOps.push({ op: 'patch', target: op.block, type: rule.type, ...(data ? { data } : {}) });
-
-		let sel = caret(op.block, 0);
-		if (rule.insertAfter) {
-			const pos = tx.doc.positionOf(op.block);
-			if (pos) {
-				const afterId = nextId('b');
-				nextOps.push({
-					op: 'insert',
-					parent: pos.parent,
-					index: pos.index + 1,
-					blocks: [{ id: afterId, type: defaultType }]
-				});
-				sel = caret(afterId, 0);
-			}
-		}
-		return applyShortcut(tx, nextOps, sel);
+	const hasTail = beforeText.length > op.offset;
+	for (const [re, type, dataFn, flags = 0] of SPACE_RULES) {
+		const m = prefix.match(re);
+		if (!m || (flags & 1 && hasTail)) continue;
+		return replaceBlock(
+			tx,
+			op.block,
+			op.offset,
+			type,
+			dataFn?.(m),
+			flags & 2 ? nextId('b') : undefined,
+			defaultType
+		);
 	}
 	return false;
 };
 
-type PendingMarkClear = {
-	readonly block: string;
-	readonly offset: number;
-	readonly mark: string;
-};
+type PendingMarkClear = { readonly block: string; readonly offset: number; readonly mark: string };
 
-const tryInlineEquationOrAutolink = (tx: Tx, hasEquationAtom: boolean): boolean => {
-	const op = singleTextInsert(tx);
-	if (!op) return false;
+const tryInline = (
+	tx: Tx,
+	op: TextInsertOp,
+	beforeText: string,
+	hasEquationAtom: boolean
+): PendingMarkClear | true | null => {
 	const blk = tx.doc.block(op.block);
-	if (!blk || blk.type === 'code') return false;
+	if (
+		!blk ||
+		blk.type === 'code' ||
+		op.marks?.code ||
+		(op.offset > 0 && tx.doc.marksAt({ block: op.block, offset: op.offset }).code)
+	)
+		return null;
 
-	const beforeText = tx.doc.textOf(op.block);
-	const upToCaret = beforeText.slice(0, op.offset) + op.ins;
+	const sp = (
+		offset: number,
+		del: number,
+		ins?: string | { id: string; type: string; data: Record<string, unknown> },
+		marks?: Marks
+	): Op => ({
+		op: 'splice',
+		block: op.block,
+		offset,
+		del,
+		...(ins !== undefined ? { ins } : {}),
+		...(marks ? { marks } : {})
+	});
+	const baseWithout = (at: number, mark: string): Marks => {
+		const m: Marks = at > 0 ? { ...tx.doc.marksAt({ block: op.block, offset: at }) } : {};
+		delete m[mark];
+		return m;
+	};
+	const ins = op.ins;
+	const upToCaret = beforeText.slice(0, op.offset) + ins;
 
-	// 1. Inline equation `$$tex$$` -> equation atom
-	if (hasEquationAtom && op.ins!.endsWith('$')) {
+	if (hasEquationAtom && ins.endsWith('$')) {
 		const m = upToCaret.match(/\$\$([^$\n]+)\$\$$/);
 		const tex = m?.[1]?.trim();
-		if (m && m.index !== undefined && tex) {
-			const removeLen = op.offset - m.index;
-			const nextOps: Op[] =
-				removeLen > 0 ? [{ op: 'splice', block: op.block, offset: m.index, del: removeLen }] : [];
-			nextOps.push({
-				op: 'splice',
-				block: op.block,
-				offset: m.index,
-				del: 0,
-				ins: { id: nextId('a'), type: 'equation', data: { tex } }
-			});
-			return applyShortcut(tx, nextOps, caret(op.block, m.index + 1));
+		if (m?.index !== undefined && tex) {
+			const del = op.offset - m.index;
+			return applyShortcut(
+				tx,
+				[
+					...(del > 0 ? [sp(m.index, del)] : []),
+					sp(m.index, 0, { id: nextId('a'), type: 'equation', data: { tex } })
+				],
+				caret(op.block, m.index + 1)
+			);
 		}
 	}
 
-	// 2. Typed URL + Space -> autolink the URL and leave the space unlinked
-	if (op.ins === ' ') {
+	if (ins === ' ') {
 		const m = beforeText.slice(0, op.offset).match(/(?:^|\s)(https?:\/\/[^\s<>()]+)$/);
 		const rawUrl = m?.[1];
 		const url = rawUrl?.replace(/[.,;:!?]+$/, '');
 		if (rawUrl && url && url.length > 11) {
 			const urlStart = op.offset - rawUrl.length;
 			if (!tx.doc.marksAt({ block: op.block, offset: urlStart + 1 }).link) {
-				const baseMarks =
-					urlStart > 0 ? { ...tx.doc.marksAt({ block: op.block, offset: urlStart }) } : {};
-				delete baseMarks.link;
+				const baseMarks = baseWithout(urlStart, 'link');
 				return applyShortcut(
 					tx,
 					[
@@ -208,77 +185,113 @@ const tryInlineEquationOrAutolink = (tx: Tx, hasEquationAtom: boolean): boolean 
 							len: url.length,
 							marks: { link: url }
 						},
-						{ op: 'splice', block: op.block, offset: op.offset, del: 0, ins: ' ', marks: baseMarks }
+						sp(op.offset, 0, ' ', baseMarks)
 					],
 					caret(op.block, op.offset + 1, baseMarks)
 				);
 			}
 		}
+		return null;
 	}
 
-	return false;
-};
-
-const tryInlineRule = (tx: Tx): PendingMarkClear | null => {
-	const op = singleTextInsert(tx);
-	if (!op) return null;
-	const blk = tx.doc.block(op.block);
-	if (!blk || blk.type === 'code') return null;
-
-	const ins = op.ins as string;
 	const lastChar = ins[ins.length - 1]!;
 	if (!'*`~_'.includes(lastChar)) return null;
-
-	const upToCaret = tx.doc.textOf(op.block).slice(0, op.offset) + ins;
-
-	for (const rule of INLINE_RULES) {
-		if (rule.trigger !== lastChar) continue;
-		const m = upToCaret.match(rule.pattern);
-		if (!m || m.index === undefined) continue;
+	for (const [trigger, pattern, len, mark] of INLINE_RULES) {
+		if (trigger !== lastChar) continue;
+		const m = upToCaret.match(pattern);
+		if (m?.index === undefined) continue;
 		const inner = m[1]!;
-		if (rule.mark !== 'code' && !inner.trim().length) continue;
-
+		if (mark !== 'code' && !inner.trim().length) continue;
 		const matchStart = m.index;
-		const nextOps: Op[] = [];
-		if (ins.length <= rule.closeLen) {
-			const remClose = rule.closeLen - ins.length;
-			if (remClose > 0) {
-				nextOps.push({
-					op: 'splice',
-					block: op.block,
-					offset: op.offset - remClose,
-					del: remClose
-				});
-			}
-		} else {
-			nextOps.push(op, {
-				op: 'splice',
-				block: op.block,
-				offset: op.offset + ins.length - rule.closeLen,
-				del: rule.closeLen
-			});
-		}
-		nextOps.push(
-			{ op: 'splice', block: op.block, offset: matchStart, del: rule.openLen },
-			{
-				op: 'format',
-				block: op.block,
-				offset: matchStart,
-				len: inner.length,
-				marks: { [rule.mark]: true }
-			}
-		);
-
-		const baseMarks: Marks =
-			matchStart > 0 ? { ...tx.doc.marksAt({ block: op.block, offset: matchStart }) } : {};
-		delete baseMarks[rule.mark];
-
+		const diff = len - ins.length;
+		const nextOps: Op[] =
+			diff > 0 ? [sp(op.offset - diff, diff)] : diff < 0 ? [op, sp(op.offset - diff, len)] : [];
+		nextOps.push(sp(matchStart, len), {
+			op: 'format',
+			block: op.block,
+			offset: matchStart,
+			len: inner.length,
+			marks: { [mark]: true }
+		});
 		const landingOffset = matchStart + inner.length;
-		applyShortcut(tx, nextOps, caret(op.block, landingOffset, baseMarks));
-		return { block: op.block, offset: landingOffset, mark: rule.mark };
+		applyShortcut(tx, nextOps, caret(op.block, landingOffset, baseWithout(matchStart, mark)));
+		return { block: op.block, offset: landingOffset, mark };
 	}
-
 	return null;
+};
+
+const INLINE_MD = new RegExp(
+	`(\\*\\*([^*]+)\\*\\*|(?<!${UB})__([^_]+)__(?!${UB})|\\*([^*]+)\\*|(?<!${UB})_([^_]+)_(?!${UB})|\`([^\`]+)\`|~~([^~]+)~~|\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\))`,
+	'gu'
+);
+const MD_MARKS = ['bold', 'bold', 'italic', 'italic', 'code', 'strike'] as const;
+const MD_LINES: readonly [
+	RegExp,
+	(m: RegExpMatchArray) => [string, string, Record<string, unknown>?]
+][] = [
+	[/^(#{1,3})\s+(.*)$/, (m) => ['heading', m[2]!, { level: m[1]!.length }]],
+	[
+		/^[-*]?\s*\[([ xX])\]\s+(.*)$/,
+		(m) => ['todo', m[2]!, { checked: m[1]!.toLowerCase() === 'x' }]
+	],
+	[/^[-*]\s+(.*)$/, (m) => ['bullet', m[1]!]],
+	[/^\d+\.\s+(.*)$/, (m) => ['ordered', m[1]!]],
+	[/^>\s+(.*)$/, (m) => ['quote', m[1]!]]
+];
+
+const parseMarkdown = (plain: string, defaultType: string): BlockSpec[] | null => {
+	const lines = plain.replace(/\r\n?/g, '\n').split('\n');
+	const out: BlockSpec[] = [];
+	let hit = false;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i]!;
+		const fence = line.match(/^```([a-zA-Z0-9_-]*)\s*$/);
+		if (fence) {
+			hit = true;
+			const code: string[] = [];
+			while (++i < lines.length && !/^```\s*$/.test(lines[i]!)) code.push(lines[i]!);
+			const text = code.join('\n');
+			out.push({ type: 'code', data: { language: fence[1] ?? '' }, runs: text ? [{ text }] : [] });
+			continue;
+		}
+		if (/^---+\s*$/.test(line)) {
+			hit = true;
+			out.push({ type: 'divider' });
+			continue;
+		}
+		let [type, body, data]: [string, string, Record<string, unknown>?] = [
+			defaultType,
+			line,
+			undefined
+		];
+		for (const [re, fn] of MD_LINES) {
+			const m = line.match(re);
+			if (m) {
+				[type, body, data] = fn(m);
+				hit = true;
+				break;
+			}
+		}
+		const runs: ContentRun[] = [];
+		if (body) {
+			INLINE_MD.lastIndex = 0;
+			let last = 0;
+			let m: RegExpExecArray | null;
+			while ((m = INLINE_MD.exec(body))) {
+				if (m.index > last) runs.push({ text: body.slice(last, m.index) });
+				if (m[8] !== undefined) runs.push({ text: m[8], marks: { link: m[9]! } });
+				else {
+					const k = MD_MARKS.findIndex((_, j) => m![j + 2] !== undefined);
+					if (k >= 0) runs.push({ text: m[k + 2]!, marks: { [MD_MARKS[k]!]: true } });
+				}
+				hit = true;
+				last = m.index + m[0].length;
+			}
+			if (last < body.length) runs.push({ text: body.slice(last) });
+		}
+		out.push({ type, ...(data ? { data } : {}), runs });
+	}
+	return hit ? out : null;
 };
 
 /**
@@ -286,71 +299,63 @@ const tryInlineRule = (tx: Tx): PendingMarkClear | null => {
  * (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`) inside `onBeforeCommit`.
  */
 export const markdownShortcutsPlugin = (): Plugin => (editor) => {
+	registerPlainPasteParser(editor, parseMarkdown);
 	let pendingClear: PendingMarkClear | null = null;
 
 	const offSel = editor.onSelection((sel) => {
-		if (!pendingClear) return;
 		if (
-			sel?.kind !== 'range' ||
-			sel.anchor.block !== pendingClear.block ||
-			sel.anchor.offset !== pendingClear.offset ||
-			sel.focus.block !== pendingClear.block ||
-			sel.focus.offset !== pendingClear.offset
-		) {
+			pendingClear &&
+			(sel?.kind !== 'range' || !isCollapsed(sel) || !samePoint(sel.anchor, pendingClear))
+		)
 			pendingClear = null;
-		}
 	});
 
 	return {
 		onBeforeCommit: (tx) => {
 			if (
-				suggestingEditors.has(editor) ||
+				(portsOf(editor.keymap).sugBridge as { suggesting?: boolean } | undefined)?.suggesting ||
 				tx.origin === MARKDOWN_SHORTCUT_ORIGIN ||
 				tx.origin === 'dom-adopt'
 			) {
 				return;
 			}
 
+			const rawOp = tx.ops.length === 1 ? tx.ops[0]! : null;
+			const insOp =
+				rawOp?.op === 'splice' && !rawOp.del && typeof rawOp.ins === 'string' && rawOp.ins.length
+					? (rawOp as TextInsertOp)
+					: null;
 			if (pendingClear) {
 				const p = pendingClear;
 				pendingClear = null;
-				if (tx.ops.length === 1) {
-					const op = tx.ops[0]!;
-					if (
-						op.op === 'splice' &&
-						op.del === 0 &&
-						typeof op.ins === 'string' &&
-						op.block === p.block &&
-						op.offset === p.offset &&
-						op.marks &&
-						p.mark in op.marks
-					) {
-						const cleaned: Marks = { ...op.marks };
-						delete cleaned[p.mark];
-						tx.ops[0] = { ...op, marks: cleaned };
-					}
+				if (
+					insOp &&
+					insOp.block === p.block &&
+					insOp.offset === p.offset &&
+					insOp.marks &&
+					p.mark in insOp.marks
+				) {
+					const cleaned: Marks = { ...insOp.marks };
+					delete cleaned[p.mark];
+					tx.ops[0] = { ...insOp, marks: cleaned };
 				}
 			}
 
-			if (trySpaceBlockRule(tx, editor.defaultBlockType)) {
-				editor.backend.stopCapturing();
+			if (insOp) {
+				const beforeText = tx.doc.textOf(insOp.block);
+				if (trySpaceBlockRule(tx, insOp, editor.defaultBlockType, beforeText))
+					return editor.backend.stopCapturing();
+				const res = tryInline(tx, insOp, beforeText, editor.atoms.has('equation'));
+				if (res) {
+					if (res !== true) pendingClear = res;
+					editor.backend.stopCapturing();
+				}
 				return;
 			}
-			if (tryEnterBlockRule(tx, editor.defaultBlockType)) {
-				editor.backend.stopCapturing();
-				return;
-			}
-			if (tryInlineEquationOrAutolink(tx, editor.atoms.has('equation'))) {
-				editor.backend.stopCapturing();
-				return;
-			}
-			pendingClear = tryInlineRule(tx);
-			if (pendingClear) editor.backend.stopCapturing();
+			if (tryEnterBlockRule(tx, editor.defaultBlockType)) editor.backend.stopCapturing();
 		},
-		onChange: (change) => {
-			if (change.origin === MARKDOWN_SHORTCUT_ORIGIN) {
-				editor.backend.stopCapturing();
-			}
+		onChange: (c) => {
+			if (c.origin === MARKDOWN_SHORTCUT_ORIGIN) editor.backend.stopCapturing();
 		},
 		onDestroy: () => {
 			offSel();

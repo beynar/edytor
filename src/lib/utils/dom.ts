@@ -45,27 +45,26 @@ export const startDrag = (
 	const win = el.ownerDocument.defaultView;
 	if (!win) return () => {};
 	let done = false;
-	try {
-		el.setPointerCapture?.(e.pointerId);
-	} catch {
-		// Synthetic PointerEvent without an active pointer (e.g. jsdom)
-	}
-	const samePtr = (ev: Event) => (ev as PointerEvent).pointerId === e.pointerId;
+	const cap = (set: boolean) => {
+		try {
+			if (set) el.setPointerCapture?.(e.pointerId);
+			else if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture?.(e.pointerId);
+		} catch {
+			/* synthetic pointer */
+		}
+	};
+	cap(true);
+	const same = (ev: Event) => (ev as PointerEvent).pointerId === e.pointerId;
+	const cancel = () => finish(false);
 	const evs: [string, EventListener][] = [
-		['pointermove', (ev) => samePtr(ev) && onMove(ev as PointerEvent)],
-		['pointerup', (ev) => samePtr(ev) && finish(true)],
-		['pointercancel', (ev) => samePtr(ev) && finish(false)],
+		['pointermove', (ev) => same(ev) && onMove(ev as PointerEvent)],
+		['pointerup', (ev) => same(ev) && finish(true)],
+		['pointercancel', (ev) => same(ev) && finish(false)],
 		[
 			'keydown',
-			(ev) => {
-				if ((ev as KeyboardEvent).key === 'Escape') {
-					ev.preventDefault();
-					finish(false);
-				}
-			}
+			(ev) => (ev as KeyboardEvent).key === 'Escape' && (ev.preventDefault(), finish(false))
 		]
 	];
-	const cancel = () => finish(false);
 	const toggle = (on: boolean) => {
 		const m = on ? 'addEventListener' : 'removeEventListener';
 		for (const [k, h] of evs) win[m](k, h, true);
@@ -75,11 +74,7 @@ export const startDrag = (
 		if (done) return;
 		done = true;
 		toggle(false);
-		try {
-			if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture?.(e.pointerId);
-		} catch {
-			// Ignore
-		}
+		cap(false);
 		onEnd(commit);
 	};
 	toggle(true);
@@ -95,10 +90,7 @@ export const observeResize = (el: Element, fn: () => void): (() => void) => {
 		if (raf) return;
 		if (!win?.requestAnimationFrame) return fn();
 		raf = -1;
-		const id = win.requestAnimationFrame(() => {
-			raf = 0;
-			fn();
-		});
+		const id = win.requestAnimationFrame(() => ((raf = 0), fn()));
 		if (raf < 0) raf = id;
 	});
 	ro.observe(el);

@@ -1,4 +1,4 @@
-import { nextId } from '../core/local.js';
+import { nextId, portsOf, runLen } from '../core/local.js';
 import { caret, isCollapsed } from '../core/selection.js';
 import type {
 	Anchor,
@@ -11,7 +11,6 @@ import type {
 	TextRun,
 	Tx
 } from '../core/types.js';
-import { suggestingEditors } from './suggestingState.js';
 
 export const SUGGESTION_INSERT_MARK = 'suggestionInsert';
 export const SUGGESTION_DELETE_MARK = 'suggestionDelete';
@@ -79,16 +78,9 @@ type SuggestionBridge = {
 	author?: SuggestionAuthor;
 };
 
-const bridges = new WeakMap<Editor['keymap'], SuggestionBridge>();
-
-const getBridge = (editor: Editor): SuggestionBridge => {
-	let b = bridges.get(editor.keymap);
-	if (!b) {
-		b = { suggesting: false };
-		bridges.set(editor.keymap, b);
-	}
-	return b;
-};
+const getBridge = (editor: Editor): SuggestionBridge =>
+	(portsOf(editor.keymap).sugBridge as SuggestionBridge | undefined) ??
+	((portsOf(editor.keymap).sugBridge = { suggesting: false }) as SuggestionBridge);
 
 const stripSuggestionMarks = (marks?: Marks): Marks => {
 	const out: Marks = { ...(marks ?? {}) };
@@ -113,7 +105,7 @@ const scanBlockTracked = (editor: Editor, blockId: BlockId): TrackedSeg[] => {
 	const segs: TrackedSeg[] = [];
 	let pos = 0;
 	for (const run of blk.runs) {
-		const len = 'atom' in run ? 1 : run.text.length;
+		const len = runLen(run);
 		if (!('atom' in run)) {
 			const m = (run as TextRun).marks;
 			const insId = m?.[SUGGESTION_INSERT_MARK];
@@ -187,40 +179,40 @@ const aggregateTracked = (segs: readonly TrackedSeg[]): Suggestion[] => {
 
 /** Intercept edits in `onBeforeCommit` when `suggesting` mode is active (vetoes non-tracked structural ops). */
 const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
-	const hasSplice = tx.ops.some((o) => o.op === 'splice');
-	const hasRemove = tx.ops.some((o) => o.op === 'remove');
-	for (const op of tx.ops) {
-		if (op.op === 'splice' || op.op === 'format' || op.op === 'remove') continue;
-		// Allow `merge` only when paired with a multi-block range-delete `splice`/`remove` (it will be dropped).
-		if (op.op === 'merge' && (hasSplice || hasRemove)) continue;
-		return false;
+	let hasMut = false;
+	let hasIns = false;
+	for (const o of tx.ops) {
+		if (o.op === 'splice') {
+			hasMut = true;
+			if (o.ins !== undefined) hasIns = true;
+		} else if (o.op === 'remove') hasMut = true;
+		else if (o.op !== 'format' && o.op !== 'merge') return false;
 	}
-	if (!hasSplice && !hasRemove) return;
+	if (!hasMut) return tx.ops.some((o) => o.op === 'merge') ? false : undefined;
 
 	const preSel = editor.selection;
-	const hasAnyInsert = tx.ops.some((o) => o.op === 'splice' && o.ins !== undefined);
 	const rewritten: Op[] = [];
 	const shiftByBlock = new Map<BlockId, number>();
 	let txSharedId: string | null = null;
 	const ensureTxId = () => (txSharedId ??= nextId('s'));
-
-	let firstPureDelete: { block: BlockId; offset: number; del: number } | null = null;
+	const strMark = (m: Marks | undefined, k: string) =>
+		typeof m?.[k] === 'string' && m[k] ? (m[k] as string) : '';
+	let firstPureDelete: { block: BlockId; offset: number } | null = null;
 
 	const markRangeDeleted = (blockId: BlockId, rangeStart: number, rangeEnd: number): number => {
 		const blk = tx.doc.block(blockId);
 		if (!blk || rangeEnd <= rangeStart) return 0;
 		let actualDeleted = 0;
-		let keptHere = 0;
+		let kept = 0;
 		let pos = 0;
 		for (const run of blk.runs) {
-			const len = 'atom' in run ? 1 : run.text.length;
+			const len = runLen(run);
 			const end = pos + len;
 			if (end > rangeStart && pos < rangeEnd) {
 				const segStart = Math.max(pos, rangeStart);
-				const segEnd = Math.min(end, rangeEnd);
-				const segLen = segEnd - segStart;
-
-				if ('atom' in run) {
+				const segLen = Math.min(end, rangeEnd) - segStart;
+				const tr = 'atom' in run ? null : (run as TextRun);
+				if (!tr || strMark(tr.marks, SUGGESTION_INSERT_MARK)) {
 					rewritten.push({
 						op: 'splice',
 						block: blockId,
@@ -229,102 +221,59 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
 					});
 					actualDeleted += segLen;
 				} else {
-					const tr = run as TextRun;
-					const existingIns = tr.marks?.[SUGGESTION_INSERT_MARK];
-					if (typeof existingIns === 'string' && existingIns) {
-						// Deleting unaccepted inserted text removes it directly instead of double-marking.
-						rewritten.push({
-							op: 'splice',
-							block: blockId,
-							offset: segStart - actualDeleted,
-							del: segLen
-						});
-						actualDeleted += segLen;
-					} else {
-						const existingDel = tr.marks?.[SUGGESTION_DELETE_MARK];
-						const delId =
-							txSharedId ??
-							(hasAnyInsert
-								? ensureTxId()
-								: typeof existingDel === 'string' && existingDel
-									? existingDel
-									: ensureTxId());
-						rewritten.push({
-							op: 'format',
-							block: blockId,
-							offset: segStart - actualDeleted,
-							len: segLen,
-							marks: { [SUGGESTION_DELETE_MARK]: delId }
-						});
-						keptHere += segLen;
-					}
+					const delId =
+						txSharedId ?? ((!hasIns && strMark(tr.marks, SUGGESTION_DELETE_MARK)) || ensureTxId());
+					rewritten.push({
+						op: 'format',
+						block: blockId,
+						offset: segStart - actualDeleted,
+						len: segLen,
+						marks: { [SUGGESTION_DELETE_MARK]: delId }
+					});
+					kept += segLen;
 				}
 			}
-			pos = end;
-			if (pos >= rangeEnd) break;
+			if ((pos = end) >= rangeEnd) break;
 		}
-		return keptHere;
-	};
-
-	const collectSubtree = (id: BlockId, out: Set<BlockId>) => {
-		if (out.has(id) || !tx.doc.block(id)) return;
-		out.add(id);
-		for (const cid of tx.doc.children(id)) collectSubtree(cid, out);
+		return kept;
 	};
 
 	for (const op of tx.ops) {
 		if (op.op === 'merge') continue;
 		if (op.op === 'remove') {
-			const targets = new Set<BlockId>();
-			for (const id of op.ids) collectSubtree(id, targets);
-			for (const id of targets) {
-				const len = tx.doc.lengthOf(id);
-				if (len > 0) markRangeDeleted(id, 0, len);
+			const seen = new Set<BlockId>();
+			const q = [...op.ids];
+			for (const id of q) {
+				if (seen.has(id) || !tx.doc.block(id)) continue;
+				seen.add(id);
+				q.push(...tx.doc.children(id));
+				markRangeDeleted(id, 0, tx.doc.lengthOf(id));
 			}
-			continue;
-		}
-		if (op.op !== 'splice') {
+		} else if (op.op !== 'splice') {
 			rewritten.push(op);
-			continue;
-		}
-
-		const prevShift = shiftByBlock.get(op.block) ?? 0;
-		const adjOffset = op.offset + prevShift;
-
-		if (op.del > 0) {
-			if (!firstPureDelete && op.ins === undefined) {
-				firstPureDelete = { block: op.block, offset: op.offset, del: op.del };
+		} else {
+			let shift = shiftByBlock.get(op.block) ?? 0;
+			if (op.del > 0) {
+				if (!firstPureDelete && op.ins === undefined)
+					firstPureDelete = { block: op.block, offset: op.offset };
+				const kept = markRangeDeleted(op.block, op.offset + shift, op.offset + shift + op.del);
+				if (kept > 0) shiftByBlock.set(op.block, (shift += kept));
 			}
-			const keptHere = markRangeDeleted(op.block, adjOffset, adjOffset + op.del);
-			if (keptHere > 0) shiftByBlock.set(op.block, prevShift + keptHere);
-		}
-
-		if (op.ins !== undefined) {
-			const curShift = shiftByBlock.get(op.block) ?? 0;
-			const insOffset = op.offset + curShift;
-			if (typeof op.ins === 'string') {
-				const marks: Marks = { ...(op.marks ?? {}) };
-				delete marks[SUGGESTION_DELETE_MARK];
-				const existingIns = marks[SUGGESTION_INSERT_MARK];
-				const insId =
-					txSharedId ??
-					(typeof existingIns === 'string' && existingIns ? existingIns : ensureTxId());
-				marks[SUGGESTION_INSERT_MARK] = insId;
+			if (op.ins !== undefined) {
+				let marks: Marks | undefined;
+				if (typeof op.ins === 'string') {
+					marks = { ...op.marks };
+					delete marks[SUGGESTION_DELETE_MARK];
+					marks[SUGGESTION_INSERT_MARK] =
+						txSharedId ?? (strMark(marks, SUGGESTION_INSERT_MARK) || ensureTxId());
+				}
 				rewritten.push({
 					op: 'splice',
 					block: op.block,
-					offset: insOffset,
+					offset: op.offset + shift,
 					del: 0,
 					ins: op.ins,
-					marks
-				});
-			} else {
-				rewritten.push({
-					op: 'splice',
-					block: op.block,
-					offset: insOffset,
-					del: 0,
-					ins: op.ins
+					...(marks ? { marks } : {})
 				});
 			}
 		}
@@ -333,50 +282,36 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
 	if (!rewritten.length) return false;
 	tx.ops.splice(0, tx.ops.length, ...rewritten);
 
-	if (shiftByBlock.size > 0 && tx.selection?.kind === 'range') {
-		const isForwardDelete =
-			!hasAnyInsert &&
-			!!firstPureDelete &&
-			preSel?.kind === 'range' &&
-			isCollapsed(preSel) &&
-			preSel.anchor.block === firstPureDelete.block &&
-			preSel.anchor.offset === firstPureDelete.offset;
-
-		if (hasAnyInsert || isForwardDelete) {
-			const aShift = shiftByBlock.get(tx.selection.anchor.block) ?? 0;
-			const fShift = shiftByBlock.get(tx.selection.focus.block) ?? 0;
-			if (aShift || fShift) {
-				tx.selection = {
-					...tx.selection,
-					anchor: {
-						block: tx.selection.anchor.block,
-						offset: tx.selection.anchor.offset + aShift
-					},
-					focus: {
-						block: tx.selection.focus.block,
-						offset: tx.selection.focus.offset + fShift
-					}
-				};
-			}
-		}
+	const sel = tx.selection;
+	if (
+		shiftByBlock.size &&
+		sel?.kind === 'range' &&
+		(hasIns ||
+			(!!firstPureDelete &&
+				preSel?.kind === 'range' &&
+				isCollapsed(preSel) &&
+				preSel.anchor.block === firstPureDelete.block &&
+				preSel.anchor.offset === firstPureDelete.offset))
+	) {
+		const aShift = shiftByBlock.get(sel.anchor.block) ?? 0;
+		const fShift = shiftByBlock.get(sel.focus.block) ?? 0;
+		if (aShift || fShift)
+			tx.selection = {
+				...sel,
+				anchor: { block: sel.anchor.block, offset: sel.anchor.offset + aShift },
+				focus: { block: sel.focus.block, offset: sel.focus.offset + fShift }
+			};
 	}
 };
 
+const sugMark = (tag: string, cls: string) => ({
+	tag,
+	class: cls,
+	attrs: (v: unknown) => ({ 'data-suggestion-id': typeof v === 'string' ? v : null })
+});
 const SUGGESTION_MARKS = {
-	[SUGGESTION_INSERT_MARK]: {
-		tag: 'ins',
-		class: 'v9-suggestion-insert',
-		attrs: (value: unknown) => ({
-			'data-suggestion-id': typeof value === 'string' ? value : null
-		})
-	},
-	[SUGGESTION_DELETE_MARK]: {
-		tag: 'del',
-		class: 'v9-suggestion-delete',
-		attrs: (value: unknown) => ({
-			'data-suggestion-id': typeof value === 'string' ? value : null
-		})
-	}
+	[SUGGESTION_INSERT_MARK]: sugMark('ins', 'v9-suggestion-insert'),
+	[SUGGESTION_DELETE_MARK]: sugMark('del', 'v9-suggestion-delete')
 };
 
 /**
@@ -393,7 +328,7 @@ export const suggestionsPlugin = (): Plugin => (editor) => {
 			return rewriteSuggestingTx(editor, tx);
 		},
 		onDestroy: () => {
-			suggestingEditors.delete(editor);
+			bridge.suggesting = false;
 		}
 	};
 };
@@ -427,8 +362,6 @@ export const createSuggestionsController = (
 	const bridge = getBridge(editor);
 	const setSuggesting = (value: boolean) => {
 		bridge.suggesting = value;
-		if (value) suggestingEditors.add(editor);
-		else suggestingEditors.delete(editor);
 	};
 	if (opts.suggesting !== undefined) setSuggesting(opts.suggesting);
 	if (opts.author !== undefined) bridge.author = opts.author;

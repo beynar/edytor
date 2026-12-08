@@ -64,25 +64,23 @@ const COMMENT_PREFIX = `${COMMENT_MARK}:`;
 
 /** Parse a `comment` mark value (string id list) or a `Marks` record (`comment:<id>` keys) into unique thread IDs. */
 export const parseCommentIds = (value: unknown): string[] => {
-	const out: string[] = [];
+	const out = new Set<string>();
 	const push = (raw: string) => {
 		for (const part of raw.split(',')) {
 			const id = part.trim();
-			if (id && !out.includes(id)) out.push(id);
+			if (id) out.add(id);
 		}
 	};
-	if (typeof value === 'string' && value) push(value);
+	if (typeof value === 'string') push(value);
 	else if (value && typeof value === 'object') {
 		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
 			if (!v) continue;
 			if (k === COMMENT_MARK && typeof v === 'string') push(v);
-			else if (k.startsWith(COMMENT_PREFIX)) {
-				const id = typeof v === 'string' ? v : k.slice(COMMENT_PREFIX.length);
-				if (id && !out.includes(id)) out.push(id);
-			}
+			else if (k.startsWith(COMMENT_PREFIX))
+				out.add(typeof v === 'string' ? v : k.slice(COMMENT_PREFIX.length));
 		}
 	}
-	return out;
+	return [...out].filter(Boolean);
 };
 
 const formatCommentIds = (ids: readonly string[]): string | null =>

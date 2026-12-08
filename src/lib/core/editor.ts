@@ -1,11 +1,20 @@
 import {
-	beforeTransactHooks,
 	createLocalBackend,
 	historyHooks,
 	nextId,
-	textDiff
+	portsOf,
+	textDiff,
+	type HistorySelSlot,
+	type SavedSel
 } from './local.js';
-import { caret, rangeSelection, repairSelection, sameSelection } from './selection.js';
+import {
+	blocksSelection,
+	caret,
+	isCollapsed,
+	rangeSelection,
+	repairSelection,
+	sameSelection
+} from './selection.js';
 import type {
 	Anchor,
 	AtomDef,
@@ -55,6 +64,9 @@ export const isMacPlatform = (): boolean =>
 
 export const isMac = isMacPlatform();
 
+export const isEditableDef = (def: BlockDef | undefined): boolean =>
+	!def?.role?.container && (!def?.role?.void || Boolean(def.hasCaption));
+
 export const isStructuralChild = (
 	editor: Pick<Editor, 'blocks' | 'defaultBlockType'>,
 	type: string
@@ -89,10 +101,25 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 	const backend = options.backend ?? createLocalBackend({ initial: options.initial });
 	const ownsBackend = !options.backend;
 	const historyHook: {
-		before?: Selection;
-		last?: { before?: Selection; after?: Selection };
-		restored?: Selection;
+		before?: SavedSel;
+		last?: HistorySelSlot;
+		restored?: SavedSel;
 	} = {};
+	const resolveAnchors = (a?: Anchor | null, f?: Anchor | null, marks?: Marks): Selection => {
+		const pa = a ? backend.resolveAnchor(a) : null;
+		const pf = f ? backend.resolveAnchor(f) : null;
+		return pa && pf ? rangeSelection(pa, pf, marks) : null;
+	};
+	let remoteSeq = 0;
+	const captureSel = (sel: Selection): SavedSel =>
+		sel?.kind === 'range'
+			? { sel, a: backend.anchorAt(sel.anchor), f: backend.anchorAt(sel.focus), remoteSeq }
+			: { sel, remoteSeq };
+	const restoreSel = (saved: SavedSel): Selection =>
+		(saved.sel?.kind === 'range' &&
+			saved.remoteSeq !== remoteSeq &&
+			resolveAnchors(saved.a, saved.f, saved.sel.marks)) ||
+		saved.sel;
 	historyHooks.set(backend, historyHook);
 	if (options.backend && options.initial && !backend.children(null).length)
 		backend.seed(options.initial);
@@ -118,8 +145,20 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		for (const fn of anyListeners) fn();
 	};
 
+	const isEdBlock = (id: string) => isEditableDef(blocks.get(backend.block(id)?.type ?? ''));
+	const sanitizeSel = (raw: Selection): Selection => {
+		const repaired = repairSelection(backend, raw);
+		if (repaired?.kind !== 'range' || isEdBlock(repaired.anchor.block)) return repaired;
+		const firstEd = backend.order().find(isEdBlock);
+		return firstEd
+			? caret(firstEd, 0)
+			: roleAt(repaired.anchor.block)?.void
+				? blocksSelection([repaired.anchor.block])
+				: null;
+	};
+
 	const setSelection = (next: Selection, emit = true) => {
-		const repaired = repairSelection(backend, next);
+		const repaired = sanitizeSel(next);
 		if (sameSelection(selection, repaired)) return;
 		selection = repaired;
 		if (emit) {
@@ -128,41 +167,38 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		}
 	};
 
-	let savedRemote: { a: Anchor | null; f: Anchor | null } | null = null;
-	const saveAnchors = () => {
-		savedRemote =
-			selection?.kind === 'range'
-				? { a: backend.anchorAt(selection.anchor), f: backend.anchorAt(selection.focus) }
-				: null;
-	};
+	let savedRemote: SavedSel | null = null;
 	const runBeforeTransact = () => {
-		for (const fn of beforeTransactHooks.get(editor) ?? []) fn();
-		saveAnchors();
+		for (const fn of (portsOf(editor).beforeTx as Set<() => void> | undefined) ?? []) fn();
+		savedRemote = selection?.kind === 'range' ? captureSel(selection) : null;
 	};
-	const offBeforeRemote = backend.onBeforeRemote?.(runBeforeTransact);
+	const offBeforeRemote = backend.onBeforeRemote?.(() => {
+		remoteSeq++;
+		runBeforeTransact();
+	});
 
 	let pendingTxSelection: Selection | undefined;
 
 	const offBackend = backend.onChange((change) => {
+		if (change.origin === 'remote') remoteSeq++;
 		let nextSel: Selection;
 		if (pendingTxSelection !== undefined) {
-			nextSel = repairSelection(backend, pendingTxSelection);
+			nextSel = sanitizeSel(pendingTxSelection);
 			pendingTxSelection = undefined;
 		} else if (savedRemote) {
-			const a = savedRemote.a ? backend.resolveAnchor(savedRemote.a) : null;
-			const f = savedRemote.f ? backend.resolveAnchor(savedRemote.f) : null;
-			const keepMarks =
-				selection?.kind === 'range' &&
-				selection.marks !== undefined &&
-				a &&
-				f &&
-				a.block === f.block &&
-				a.offset === f.offset
-					? selection.marks
-					: undefined;
-			nextSel = a && f ? rangeSelection(a, f, keepMarks) : repairSelection(backend, selection);
+			const r = resolveAnchors(savedRemote.a, savedRemote.f);
+			nextSel =
+				r?.kind === 'range'
+					? rangeSelection(
+							r.anchor,
+							r.focus,
+							selection?.kind === 'range' && selection.marks !== undefined && isCollapsed(r)
+								? selection.marks
+								: undefined
+						)
+					: sanitizeSel(selection);
 		} else {
-			nextSel = repairSelection(backend, selection);
+			nextSel = sanitizeSel(selection);
 		}
 		savedRemote = null;
 		const selChanged = !sameSelection(nextSel, selection);
@@ -175,28 +211,29 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 	const transact = <R = void>(fn: (tx: Tx) => R, origin: unknown = 'local'): R | undefined => {
 		if (readonly) return undefined;
 		const ops: Op[] = [];
+		const push = (op: Op) => ops.push(op);
 		const tx: Tx = {
 			doc: backend,
 			ops,
 			selection: undefined,
 			origin,
-			push: (op) => ops.push(op),
+			push,
 			splice: (block, offset, del, ins?: string | AtomSpec, m?: Marks) =>
-				ops.push({ op: 'splice', block, offset, del, ins, marks: m }),
-			format: (block, offset, len, m) => ops.push({ op: 'format', block, offset, len, marks: m }),
+				push({ op: 'splice', block, offset, del, ins, marks: m }),
+			format: (block, offset, len, m) => push({ op: 'format', block, offset, len, marks: m }),
 			insert: (parent, index, specs: readonly BlockSpec[]) => {
 				const withIds = specs.map((s) => (s.id ? s : { ...s, id: nextId('b') }));
-				ops.push({ op: 'insert', parent, index, blocks: withIds });
+				push({ op: 'insert', parent, index, blocks: withIds });
 				return withIds.map((s) => s.id!);
 			},
-			remove: (ids, promote) => ops.push({ op: 'remove', ids, promote }),
-			move: (ids, parent, index) => ops.push({ op: 'move', ids, parent, index }),
-			patch: (target, change) => ops.push({ op: 'patch', target, ...change }),
+			remove: (ids, promote) => push({ op: 'remove', ids, promote }),
+			move: (ids, parent, index) => push({ op: 'move', ids, parent, index }),
+			patch: (target, change) => push({ op: 'patch', target, ...change }),
 			split: (block, offset, type, newId = nextId('b')) => (
-				ops.push({ op: 'split', block, offset, newId, type }),
+				push({ op: 'split', block, offset, newId, type }),
 				newId
 			),
-			merge: (from, into) => ops.push({ op: 'merge', from, into }),
+			merge: (from, into) => push({ op: 'merge', from, into }),
 			select: (sel) => {
 				tx.selection = sel;
 			}
@@ -208,7 +245,7 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 			if (tx.selection === undefined) runBeforeTransact();
 			const prevPending = pendingTxSelection;
 			pendingTxSelection = tx.selection;
-			historyHook.before = selection;
+			historyHook.before = captureSel(selection);
 			historyHook.last = undefined;
 			let committed: ChangeReport | null;
 			try {
@@ -218,8 +255,8 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 				savedRemote = null;
 			}
 			if (!committed && tx.selection !== undefined) setSelection(tx.selection);
-			const lastSlot = historyHook.last as { before?: Selection; after?: Selection } | undefined;
-			if (lastSlot) lastSlot.after = selection;
+			const last = (historyHook as { last?: HistorySelSlot }).last;
+			if (last) last.after = captureSel(selection);
 		} else if (tx.selection !== undefined) setSelection(tx.selection);
 		return res;
 	};
@@ -232,34 +269,35 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		start: string | null,
 		pred: (id: string, parent: string | null) => boolean
 	): boolean => {
-		for (let cur = start; cur !== null; cur = backend.parentOf(cur)) {
+		for (let cur = start; cur; cur = backend.parentOf(cur))
 			if (pred(cur, backend.parentOf(cur))) return true;
-		}
 		return false;
 	};
 
 	const fitsIn = (parentId: string | null, childType: string): boolean => {
-		if (parentId === null) return !isStructuralChild(editor, childType);
+		if (!parentId) return !isStructuralChild(editor, childType);
 		const p = backend.block(parentId);
-		if (!p) return false;
-		const pDef = blocks.get(p.type);
-		const pRole = pDef?.role;
-		if (pRole?.void || pRole?.island) return false;
-		if (pRole?.container && pDef?.defaultChild && pDef.defaultChild !== defaultBlockType) {
-			return childType === pDef.defaultChild;
-		}
-		return !isStructuralChild(editor, childType);
+		const pDef = p && blocks.get(p.type);
+		const pr = pDef?.role;
+		return (
+			!!p &&
+			!pr?.void &&
+			!pr?.island &&
+			(pr?.container && pDef?.defaultChild && pDef.defaultChild !== defaultBlockType
+				? childType === pDef.defaultChild
+				: !isStructuralChild(editor, childType))
+		);
 	};
 
 	const canPlace = (ids: readonly string[], parent?: string | null): boolean => {
 		if (!ids.length) return false;
 		const seen = new Set<string>();
+		const isIsland = (c: string) => !!roleAt(c)?.island;
 		for (const id of ids) {
-			if (seen.has(id)) return false;
-			seen.add(id);
-			const b = backend.block(id);
+			const b = !seen.has(id) && backend.block(id);
 			const curParent = backend.parentOf(id);
-			if (!b || someAncestor(curParent, (c) => !!roleAt(c)?.island)) return false;
+			if (!b || someAncestor(curParent, isIsland)) return false;
+			seen.add(id);
 			if (isStructuralChild(editor, b.type)) {
 				const pr = roleAt(curParent);
 				if (
@@ -271,13 +309,12 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		}
 		if (parent === undefined) return true;
 		if (
-			parent !== null &&
+			parent &&
 			(!backend.block(parent) ||
-				someAncestor(parent, (c) => seen.has(c) || !!roleAt(c)?.island) ||
-				(someAncestor(parent, (_c, p) => !!roleAt(p)?.layout) && ids.some(holdsLayout)))
-		) {
+				someAncestor(parent, (c) => seen.has(c) || isIsland(c)) ||
+				(someAncestor(parent, (_, p) => !!roleAt(p)?.layout) && ids.some(holdsLayout)))
+		)
 			return false;
-		}
 		return ids.every((id) => fitsIn(parent, backend.block(id)!.type));
 	};
 
@@ -297,7 +334,7 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		if (!rep) return false;
 		const restored = historyHook.restored;
 		historyHook.restored = undefined;
-		if (restored !== undefined) return (setSelection(restored), true);
+		if (restored !== undefined) return (setSelection(restoreSel(restored)), true);
 		if (id && before !== null && rep.dirty.size === 1 && rep.dirty.has(id) && backend.block(id)) {
 			const after = backend.textOf(id);
 			if (after !== before) setSelection(caret(id, after.length - textDiff(before, after).suffix));

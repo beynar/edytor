@@ -1,3 +1,5 @@
+import { isEditableDef } from '../core/editor.js';
+import { runLen, runsText } from '../core/local.js';
 import { blocksInRange, isCollapsed, orderedRange } from '../core/selection.js';
 import type {
 	BlockDef,
@@ -8,7 +10,31 @@ import type {
 	Editor,
 	Marks
 } from '../core/types.js';
-import { ATOM_ATTR, BLOCK_ATTR, CARET_ANCHOR_ATTR, CONTENT_ATTR } from './domSelection.js';
+import {
+	ATOM_ATTR,
+	BLOCK_ATTR,
+	CARET_ANCHOR_ATTR,
+	CONTENT_ATTR,
+	LTR_RE,
+	RTL_RE
+} from './domSelection.js';
+
+export const attr = (el: Element, k: string, v?: string | null) =>
+	v == null ? el.removeAttribute(k) : el.setAttribute(k, v);
+export const applyAttrs = (el: Element, attrs?: Record<string, string | null | undefined>) => {
+	for (const [k, v] of Object.entries(attrs ?? {})) attr(el, k, v);
+};
+export const domEl = <K extends keyof HTMLElementTagNameMap>(
+	doc: Document,
+	tag: K,
+	attrs?: Record<string, string | null | undefined>,
+	text?: string
+): HTMLElementTagNameMap[K] => {
+	const el = doc.createElement(tag);
+	if (attrs) applyAttrs(el, attrs);
+	if (text !== undefined) el.textContent = text;
+	return el;
+};
 
 type RunSlot = {
 	el: HTMLElement | Text;
@@ -16,6 +42,8 @@ type RunSlot = {
 	textNode?: Text;
 	textHost?: HTMLElement;
 	isIsland?: boolean;
+	atomUpdate?: (atom: Extract<ContentRun, { atom: true }>) => void;
+	atomDataKey?: string;
 	cleanups: (() => void)[];
 };
 
@@ -35,16 +63,6 @@ type BlockView = {
 const resolveTag = (def: BlockDef | undefined, block: BlockRecord): string =>
 	typeof def?.tag === 'function' ? def.tag(block) : (def?.tag ?? 'p');
 
-const shouldRenderContent = (def: BlockDef | undefined): boolean =>
-	!def?.role?.container && (!def?.role?.void || Boolean(def.hasCaption));
-
-const applyAttrs = (el: HTMLElement, attrs?: Record<string, string | null | undefined>) => {
-	for (const [k, v] of Object.entries(attrs ?? {})) {
-		if (v == null) el.removeAttribute(k);
-		else el.setAttribute(k, v);
-	}
-};
-
 const markEntries = (marks?: Marks): [string, unknown][] =>
 	marks
 		? Object.entries(marks)
@@ -53,18 +71,24 @@ const markEntries = (marks?: Marks): [string, unknown][] =>
 		: [];
 
 const runKey = (r: ContentRun): string =>
-	'atom' in r
-		? `a:${r.id}:${r.type}:${JSON.stringify(r.data ?? null)}`
-		: `t:${JSON.stringify(markEntries(r.marks))}`;
+	'atom' in r ? `a:${r.id}:${r.type}` : `t:${JSON.stringify(markEntries(r.marks))}`;
 
-const RTL_RE = /[\u0591-\u07FF\u200F\uFB1D-\uFDFD\uFE70-\uFEFC]/;
-const LTR_RE = /[A-Za-z\u00C0-\u02B8\u0370-\u0590\u0800-\u1FFF\u2C00-\uFB1C]/;
+const diffAttr = (
+	prev: Set<HTMLElement>,
+	next: Set<HTMLElement>,
+	name: string
+): Set<HTMLElement> => {
+	for (const el of next) if (!prev.has(el)) el.setAttribute(name, 'true');
+	for (const el of prev) if (!next.has(el)) el.removeAttribute(name);
+	return next;
+};
 
 /**
  * Synchronous, incremental imperative DOM renderer (0 KB Svelte):
  * renders blocks, marks, atoms, and framework islands in place without breaking IME.
  */
 export const createRenderer = (editor: Editor, host: HTMLElement) => {
+	const { doc: d, blocks } = editor;
 	const views = new Map<BlockId, BlockView>();
 	let placeholderEl: HTMLElement | null = null;
 	const doc = host.ownerDocument;
@@ -74,32 +98,32 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		slot.cleanups.length = 0;
 	};
 
-	const mk = <K extends keyof HTMLElementTagNameMap>(
-		tag: K,
-		attrs?: Record<string, string | null | undefined>
-	) => {
-		const node = doc.createElement(tag);
-		applyAttrs(node, attrs);
-		return node;
-	};
+	const mk = (tag: string, attrs?: Record<string, string | null | undefined>) =>
+		domEl(doc, tag as keyof HTMLElementTagNameMap, attrs);
+
+	const atomLabel = (r: Extract<ContentRun, { atom: true }>) => String(r.data?.label ?? r.type);
 
 	const createRunSlot = (run: ContentRun, blockId: BlockId): RunSlot => {
 		const key = runKey(run);
 		const cleanups: (() => void)[] = [];
 		if ('atom' in run) {
 			const def = editor.atoms.get(run.type);
-			const el = mk((def?.tag ?? 'span') as keyof HTMLElementTagNameMap, {
+			const el = mk(def?.tag ?? 'span', {
 				[ATOM_ATTR]: run.id,
 				'data-edytor-atom-type': run.type,
 				class: def?.class
 			});
 			el.contentEditable = 'false';
+			let atomUpdate: RunSlot['atomUpdate'];
 			if (def?.mount) {
 				const res = def.mount(el, { atom: run, blockId, editor });
-				const off = typeof res === 'function' ? res : res?.destroy;
-				if (off) cleanups.push(off);
-			} else el.textContent = String(run.data?.label ?? run.type);
-			return { el, key, cleanups };
+				if (typeof res === 'function') cleanups.push(res);
+				else if (res) {
+					if (res.destroy) cleanups.push(res.destroy);
+					atomUpdate = res.update;
+				}
+			} else el.textContent = atomLabel(run);
+			return { el, key, atomUpdate, atomDataKey: JSON.stringify(run.data ?? null), cleanups };
 		}
 		const textNode = doc.createTextNode(run.text);
 		const active = markEntries(run.marks);
@@ -108,9 +132,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		let isIsland = false;
 		for (let i = active.length - 1; i >= 0; i--) {
 			const [name, value] = active[i]!;
-			const colon = name.indexOf(':');
-			const def =
-				editor.marks.get(name) ?? (colon > 0 ? editor.marks.get(name.slice(0, colon)) : undefined);
+			const def = editor.marks.get(name) ?? editor.marks.get(name.split(':')[0]!);
 			let el: HTMLElement;
 			let innerHost: HTMLElement;
 			if (def?.mount) {
@@ -121,10 +143,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 				if (typeof off === 'function') cleanups.push(off);
 				isIsland = true;
 			} else {
-				el = mk((def?.tag ?? 'span') as keyof HTMLElementTagNameMap, {
-					'data-edytor-mark': name,
-					class: def?.class
-				});
+				el = mk(def?.tag ?? 'span', { 'data-edytor-mark': name, class: def?.class });
 				if (def?.attrs) applyAttrs(el, def.attrs(value));
 				el.appendChild(node);
 				innerHost = el;
@@ -136,39 +155,48 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 	};
 
 	const repairSlot = (slot: RunSlot, run: ContentRun, blockId: BlockId): RunSlot => {
-		if ('atom' in run || !slot.textNode) return slot;
+		const rebuild = () => (disposeSlot(slot), createRunSlot(run, blockId));
+		if ('atom' in run) {
+			const nextDataKey = JSON.stringify(run.data ?? null);
+			if (slot.atomDataKey !== nextDataKey) {
+				if (slot.atomUpdate) slot.atomUpdate(run);
+				else if (!editor.atoms.get(run.type)?.mount && slot.el instanceof HTMLElement)
+					slot.el.textContent = atomLabel(run);
+				else return rebuild();
+				slot.atomDataKey = nextDataKey;
+			}
+			return slot;
+		}
+		if (!slot.textNode) return slot;
 		if (slot.textNode.data !== run.text) slot.textNode.data = run.text;
 		const th = slot.textHost;
 		if (!th) return slot;
-		if (!(slot.el instanceof HTMLElement) || !slot.el.contains(th)) {
-			disposeSlot(slot);
-			return createRunSlot(run, blockId);
-		}
+		if (!(slot.el instanceof HTMLElement) || !slot.el.contains(th)) return rebuild();
 		if (th.childNodes.length !== 1 || th.firstChild !== slot.textNode)
 			th.replaceChildren(slot.textNode);
-		if (!slot.isIsland && slot.el !== th && slot.el.textContent !== run.text) {
-			disposeSlot(slot);
-			return createRunSlot(run, blockId);
-		}
-		return slot;
+		return !slot.isIsland && slot.el !== th && slot.el.textContent !== run.text ? rebuild() : slot;
 	};
 
 	const renderContent = (bv: BlockView, block: BlockRecord) => {
-		const def = editor.blocks.get(block.type);
+		const def = blocks.get(block.type);
 		const runs = def?.decorateRuns ? def.decorateRuns(block) : block.runs;
 		const contentEl = bv.contentEl;
 		if (!runs.length) {
 			for (const s of bv.runSlots) disposeSlot(s);
 			bv.runSlots = [];
 			bv.hasAtoms = false;
-			if (contentEl.childNodes.length !== 1 || contentEl.firstChild?.nodeName !== 'BR') {
+			if (contentEl.childNodes.length !== 1 || contentEl.firstChild?.nodeName !== 'BR')
 				contentEl.replaceChildren(doc.createElement('br'));
-			}
-			bv.el.removeAttribute('dir');
+			const pos = d.positionOf(block.id);
+			const prevId = pos && pos.index > 0 ? d.children(pos.parent)[pos.index - 1] : null;
+			attr(
+				bv.el,
+				'dir',
+				prevId && views.get(prevId)?.el.getAttribute('dir') === 'rtl' ? 'rtl' : null
+			);
 			return;
 		}
 
-		// Reconcile slots: O(n) in-place fast path when keys match at index i, else reuse by key
 		const nextSlots: RunSlot[] = [];
 		const used = new Set<number>();
 		for (let i = 0; i < runs.length; i++) {
@@ -178,23 +206,22 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 				!used.has(i) && bv.runSlots[i]?.key === k
 					? i
 					: bv.runSlots.findIndex((s, j) => !used.has(j) && s.key === k);
-			if (reuseIdx >= 0) {
-				used.add(reuseIdx);
-				nextSlots.push(repairSlot(bv.runSlots[reuseIdx]!, r, block.id));
-			} else {
-				nextSlots.push(createRunSlot(r, block.id));
-			}
+			nextSlots.push(
+				reuseIdx >= 0
+					? (used.add(reuseIdx), repairSlot(bv.runSlots[reuseIdx]!, r, block.id))
+					: createRunSlot(r, block.id)
+			);
 		}
-		for (let i = 0; i < bv.runSlots.length; i++) if (!used.has(i)) disposeSlot(bv.runSlots[i]!);
+		bv.runSlots.forEach((s, i) => !used.has(i) && disposeSlot(s));
 		bv.runSlots = nextSlots;
-		bv.hasAtoms = nextSlots.some((s) => s.key.startsWith('a:'));
+		bv.hasAtoms = nextSlots.some((s) => s.key[0] === 'a');
 
 		const lastRun = runs.at(-1);
 		const needsBr = !!lastRun && !('atom' in lastRun) && lastRun.text.endsWith('\n');
 		const kids = contentEl.childNodes;
 		const last = contentEl.lastChild as HTMLElement | null;
 		if (
-			kids.length !== nextSlots.length + (needsBr ? 1 : 0) ||
+			kids.length !== nextSlots.length + +needsBr ||
 			!nextSlots.every((s, i) => kids[i] === s.el) ||
 			(needsBr &&
 				(last?.nodeName !== 'BR' || last.getAttribute('data-edytor-trailing-br') !== 'true'))
@@ -204,24 +231,26 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			contentEl.replaceChildren(...nodes);
 		}
 
-		const txt = runs.map((r) => ('atom' in r ? '' : r.text)).join('');
+		const txt = runsText(runs);
 		const rtl = RTL_RE.exec(txt);
 		const ltr = LTR_RE.exec(txt);
-		const dir =
+		attr(
+			bv.el,
+			'dir',
 			rtl && (!ltr || rtl.index < ltr.index)
 				? 'rtl'
 				: ltr &&
 					  (!rtl || ltr.index < rtl.index) &&
 					  doc.defaultView?.getComputedStyle?.(host)?.direction === 'rtl'
 					? 'ltr'
-					: null;
-		applyAttrs(bv.el, { dir });
+					: null
+		);
 	};
 
 	const makeChildrenEl = () => mk('div', { 'data-edytor-children': '' });
 
 	const buildBlockView = (block: BlockRecord): BlockView => {
-		const def = editor.blocks.get(block.type);
+		const def = blocks.get(block.type);
 		const tag = resolveTag(def, block);
 		const el = mk('div', {
 			id: `block-${block.id}`,
@@ -230,15 +259,12 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		});
 		applyAttrs(el, def?.blockAttrs?.(block));
 
-		const contentEl = mk(tag as keyof HTMLElementTagNameMap, {
-			[CONTENT_ATTR]: '',
-			class: def?.class
-		});
-		if (def?.role?.void && def.hasCaption) {
+		const contentEl = mk(tag, { [CONTENT_ATTR]: '', class: def?.class });
+		if (def?.role?.void) {
 			el.contentEditable = 'false';
-			contentEl.contentEditable = editor.readonly ? 'false' : 'true';
+			if (def.hasCaption) contentEl.contentEditable = editor.readonly ? 'false' : 'true';
 		}
-		if (shouldRenderContent(def)) contentEl.style.whiteSpace = 'pre-wrap';
+		if (isEditableDef(def)) contentEl.style.whiteSpace = 'pre-wrap';
 		applyAttrs(contentEl, def?.attrs?.(block));
 
 		const lazyChildren = !def?.mount && !def?.role?.container && !def?.role?.void;
@@ -252,12 +278,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 				childrenSlot: childrenEl!
 			});
 			island = typeof res === 'function' ? { destroy: res } : res || undefined;
-		} else if (def?.role?.container) {
-			el.appendChild(childrenEl!);
-		} else {
-			if (def?.role?.void) el.contentEditable = 'false';
-			el.appendChild(contentEl);
-		}
+		} else el.appendChild(def?.role?.container ? childrenEl! : contentEl);
 
 		const bv: BlockView = {
 			id: block.id,
@@ -271,15 +292,14 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			hasAtoms: false,
 			island
 		};
-		if (shouldRenderContent(def)) renderContent(bv, block);
+		if (isEditableDef(def)) renderContent(bv, block);
 		views.set(block.id, bv);
 		return bv;
 	};
 
-	let prevSelected = new Set<BlockId>();
+	let prevSelected = new Set<HTMLElement>();
+	let prevAtomEls = new Set<HTMLElement>();
 	let prevPhBlock: BlockId | null = null;
-	let prevPhText: string | null = null;
-	let prevAtomBlocks = new Set<BlockId>();
 
 	const destroyBlockView = (id: BlockId) => {
 		const bv = views.get(id);
@@ -288,13 +308,15 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		bv.island?.destroy?.();
 		bv.el.remove();
 		views.delete(id);
-		prevSelected.delete(id);
-		prevAtomBlocks.delete(id);
-		if (prevPhBlock === id) prevPhBlock = prevPhText = null;
+		if (prevPhBlock === id) prevPhBlock = null;
+	};
+
+	const clearViews = () => {
+		for (const id of [...views.keys()]) destroyBlockView(id);
 	};
 
 	const syncChildren = (parent: BlockId | null) => {
-		const kids = editor.doc.children(parent);
+		const kids = d.children(parent);
 		let container: HTMLElement | null;
 		if (parent === null) {
 			container = host;
@@ -310,7 +332,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		}
 
 		if (parent === null && !kids.length) {
-			for (const id of [...views.keys()]) destroyBlockView(id);
+			clearViews();
 			if (!placeholderEl) {
 				placeholderEl = mk('p', {
 					'data-edytor-empty': '',
@@ -318,22 +340,16 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 				});
 				placeholderEl.appendChild(doc.createElement('br'));
 			}
-			host.replaceChildren(placeholderEl);
-			return;
+			return host.replaceChildren(placeholderEl);
 		}
 		if (parent === null && placeholderEl) (placeholderEl.remove(), (placeholderEl = null));
 
-		const desired: HTMLElement[] = [];
-		for (const cid of kids) {
-			const bv =
-				views.get(cid) ??
-				(editor.doc.block(cid) ? buildBlockView(editor.doc.block(cid)!) : undefined);
-			if (bv) desired.push(bv.el);
-		}
 		let cur = container.firstChild;
-		for (const want of desired) {
-			if (cur === want) cur = cur.nextSibling;
-			else container.insertBefore(want, cur);
+		for (const cid of kids) {
+			const bv = views.get(cid) ?? (d.block(cid) ? buildBlockView(d.block(cid)!) : undefined);
+			if (!bv) continue;
+			if (cur === bv.el) cur = cur.nextSibling;
+			else container.insertBefore(bv.el, cur);
 		}
 		while (cur) {
 			const next = cur.nextSibling;
@@ -346,14 +362,13 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 	const syncReadonly = () => {
 		const ro = editor.readonly;
 		const ce = ro ? 'false' : 'true';
-		const aria = ro ? 'true' : 'false';
 		if (host.contentEditable !== ce) host.contentEditable = ce;
-		if (host.getAttribute('aria-readonly') !== aria) host.setAttribute('aria-readonly', aria);
+		attr(host, 'aria-readonly', ro ? 'true' : 'false');
 		if (lastReadonly !== null && lastReadonly !== ro) {
 			for (const [id, bv] of views) {
-				const block = editor.doc.block(id);
+				const block = d.block(id);
 				if (!block) continue;
-				const def = editor.blocks.get(block.type);
+				const def = blocks.get(block.type);
 				if (def?.role?.void && def.hasCaption) bv.contentEl.contentEditable = ce;
 				bv.island?.update?.(block);
 			}
@@ -364,28 +379,20 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 
 	const syncSelectionDecorations = () => {
 		const sel = editor.selection;
+		const nextSel = new Set<HTMLElement>();
+		if (sel?.kind === 'blocks')
+			for (const id of sel.ids) {
+				const bv = views.get(id);
+				if (bv) nextSel.add(bv.el);
+			}
+		prevSelected = diffAttr(prevSelected, nextSel, 'data-edytor-selected');
 
-		// 1. Block selection highlights
-		const nextSel = new Set<BlockId>(
-			sel?.kind === 'blocks' ? sel.ids.filter((id) => views.has(id)) : []
-		);
-		for (const id of nextSel)
-			if (!prevSelected.has(id)) applyAttrs(views.get(id)!.el, { 'data-edytor-selected': 'true' });
-		for (const id of prevSelected)
-			if (!nextSel.has(id)) views.get(id)?.el.removeAttribute('data-edytor-selected');
-		prevSelected = nextSel;
-
-		// 2. Focused empty-block placeholder
 		const cId = sel?.kind === 'range' && isCollapsed(sel) ? sel.anchor.block : null;
 		const tBv = cId ? views.get(cId) : undefined;
-		const tBlk = tBv ? editor.doc.block(cId!) : undefined;
-		const tDef = tBlk ? editor.blocks.get(tBlk.type) : undefined;
+		const tBlk = tBv ? d.block(cId!) : undefined;
+		const tDef = tBlk ? blocks.get(tBlk.type) : undefined;
 		const rawPh =
-			tBlk &&
-			!editor.readonly &&
-			!tDef?.role?.void &&
-			!tDef?.role?.container &&
-			!editor.doc.lengthOf(cId!)
+			tBlk && !editor.readonly && !tDef?.role?.void && !tDef?.role?.container && !d.lengthOf(cId!)
 				? tBlk.type === editor.defaultBlockType && editor.placeholder
 					? editor.placeholder
 					: typeof tDef?.placeholder === 'function'
@@ -394,50 +401,35 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 				: null;
 
 		if (prevPhBlock && (prevPhBlock !== cId || !rawPh)) {
-			const pd = editor.blocks.get(editor.doc.block(prevPhBlock)?.type ?? '');
+			const pd = blocks.get(d.block(prevPhBlock)?.type ?? '');
 			if (!pd?.role?.void && !pd?.role?.container)
 				views.get(prevPhBlock)?.contentEl.removeAttribute('data-placeholder');
-			prevPhBlock = prevPhText = null;
+			prevPhBlock = null;
 		}
-		if (cId && tBv && rawPh && (prevPhBlock !== cId || prevPhText !== rawPh)) {
-			tBv.contentEl.setAttribute('data-placeholder', rawPh);
+		if (cId && tBv && rawPh) {
+			attr(tBv.contentEl, 'data-placeholder', rawPh);
 			prevPhBlock = cId;
-			prevPhText = rawPh;
 		}
 
-		// 3. Inline atoms covered by an active non-collapsed range
-		const range = sel?.kind === 'range' && !isCollapsed(sel) ? orderedRange(editor.doc, sel) : null;
-		const nextAtoms = new Set<BlockId>();
+		const range = sel?.kind === 'range' && !isCollapsed(sel) ? orderedRange(d, sel) : null;
+		const nextAtoms = new Set<HTMLElement>();
 		if (range) {
-			for (const id of blocksInRange(editor.doc, range.start, range.end)) {
+			for (const id of blocksInRange(d, range.start, range.end)) {
 				const bv = views.get(id);
 				if (!bv?.hasAtoms) continue;
-				const runs = editor.doc.block(id)?.runs ?? [];
+				const runs = d.block(id)?.runs ?? [];
 				const from = range.start.block === id ? range.start.offset : 0;
 				const to = range.end.block === id ? range.end.offset : 1e9;
 				let off = 0;
-				let hit = false;
 				bv.runSlots.forEach((slot, i) => {
 					const run = runs[i];
-					if (slot.key.startsWith('a:') && slot.el instanceof HTMLElement) {
-						const on = off >= from && off + 1 <= to;
-						applyAttrs(slot.el, { 'data-selected': on ? 'true' : null });
-						if (on) hit = true;
-					}
-					off += run ? ('atom' in run ? 1 : run.text.length) : 0;
+					if (slot.key[0] === 'a' && slot.el instanceof HTMLElement && off >= from && off + 1 <= to)
+						nextAtoms.add(slot.el);
+					off += run ? runLen(run) : 0;
 				});
-				if (hit) nextAtoms.add(id);
 			}
 		}
-		for (const id of prevAtomBlocks) {
-			if (!nextAtoms.has(id)) {
-				for (const s of views.get(id)?.runSlots ?? []) {
-					if (s.key.startsWith('a:') && s.el instanceof HTMLElement)
-						s.el.removeAttribute('data-selected');
-				}
-			}
-		}
-		prevAtomBlocks = nextAtoms;
+		prevAtomEls = diffAttr(prevAtomEls, nextAtoms, 'data-selected');
 	};
 
 	let caretAnchorEl: HTMLElement | null = null;
@@ -461,7 +453,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		syncReadonly();
 		const walk = (parent: BlockId | null) => {
 			syncChildren(parent);
-			for (const cid of editor.doc.children(parent)) walk(cid);
+			for (const cid of d.children(parent)) walk(cid);
 		};
 		walk(null);
 		syncSelectionDecorations();
@@ -470,23 +462,23 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 	const syncParents = (ids: Iterable<BlockId>, base?: Iterable<BlockId | null>) => {
 		const sync = new Set<BlockId | null>(base);
 		for (const id of ids) {
-			const block = editor.doc.block(id);
+			const block = d.block(id);
 			if (!block) continue;
-			const def = editor.blocks.get(block.type);
+			const def = blocks.get(block.type);
 			const existing = views.get(id);
 			if (!existing || existing.type !== block.type || existing.tag !== resolveTag(def, block)) {
 				if (existing) destroyBlockView(id);
 				buildBlockView(block);
 				sync.add(block.parent).add(id);
 			} else {
-				if (shouldRenderContent(def) && !existing.el.contains(existing.contentEl)) {
+				if (isEditableDef(def) && !existing.el.contains(existing.contentEl)) {
 					for (const n of [...existing.el.childNodes]) if (n !== existing.childrenEl) n.remove();
 					existing.el.insertBefore(existing.contentEl, existing.childrenEl);
 				}
 				applyAttrs(existing.el, def?.blockAttrs?.(block));
 				applyAttrs(existing.contentEl, def?.attrs?.(block));
 				existing.island?.update?.(block);
-				if (shouldRenderContent(def)) renderContent(existing, block);
+				if (isEditableDef(def)) renderContent(existing, block);
 			}
 		}
 		for (const p of sync) syncChildren(p);
@@ -502,7 +494,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		syncSelectionDecorations();
 	};
 	const destroy = () => {
-		for (const id of [...views.keys()]) destroyBlockView(id);
+		clearViews();
 		placeholderEl?.remove();
 		placeholderEl = null;
 	};

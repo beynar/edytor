@@ -1,6 +1,7 @@
-import { nestBlock, unnestBlock } from '../commands/blocks.js';
-import { normalizeColumnsInTx } from '../commands/text.js';
-import { nextId, pruneMoveIds } from '../core/local.js';
+import { moveBlocksStep, nestBlock, rootBlockIds, unnestBlock } from '../commands/blocks.js';
+import { findAncestor } from '../commands/text.js';
+import { normalizeColumnsInTx } from './columns.js';
+import { nextId } from '../core/local.js';
 import { blocksInRange, blocksSelection, isCollapsed, orderedRange } from '../core/selection.js';
 import type { BlockId, DocView, Editor, Plugin, Tx } from '../core/types.js';
 import { BLOCK_ATTR } from '../view/domSelection.js';
@@ -28,31 +29,15 @@ const isSelfOrDescendant = (
 	doc: DocView,
 	candidate: BlockId,
 	ancestors: ReadonlySet<BlockId>
-): boolean => {
-	let cur: BlockId | null = candidate;
-	while (cur !== null) {
-		if (ancestors.has(cur)) return true;
-		cur = doc.parentOf(cur);
-	}
-	return false;
-};
+): boolean =>
+	ancestors.has(candidate) || findAncestor(doc, candidate, (c) => ancestors.has(c)) !== null;
 
-/** Normalize a set of block IDs: live only, top-level roots (no redundant descendants), sorted in display order. */
-const normalizeMoveIds = (doc: DocView, raw: readonly BlockId[]): BlockId[] =>
-	pruneMoveIds(
-		raw.filter((id) => doc.block(id) !== undefined),
-		(id) => doc.parentOf(id)
-	).sort((a, b) => doc.indexOf(a) - doc.indexOf(b));
+const normalizeMoveIds = rootBlockIds;
 
 const collectEnclosingLayouts = (doc: DocView, ids: readonly BlockId[]): Set<BlockId> => {
 	const layouts = new Set<BlockId>();
-	for (const id of ids) {
-		let cur = doc.parentOf(id);
-		while (cur !== null) {
-			if (doc.block(cur)?.type === 'columns') layouts.add(cur);
-			cur = doc.parentOf(cur);
-		}
-	}
+	for (const id of ids)
+		findAncestor(doc, id, (cur, b) => (b?.type === 'columns' && layouts.add(cur), false));
 	return layouts;
 };
 
@@ -60,10 +45,6 @@ const normalizeLayoutsInTx = (tx: Tx, layoutIds: ReadonlySet<BlockId>) => {
 	for (const layoutId of layoutIds) normalizeColumnsInTx(tx, layoutId);
 };
 
-/**
- * Backend-agnostic move to a pre-removal sibling index `preIndex` under `parent`.
- * Normalizes any emptied source `columns` layouts atomically inside the same undo step.
- */
 const commitMove = (
 	editor: Editor,
 	rawIds: readonly BlockId[],
@@ -72,28 +53,24 @@ const commitMove = (
 	selectMoved = false
 ): boolean => {
 	if (editor.readonly) return false;
-	const ids = normalizeMoveIds(editor.doc, rawIds);
-	if (!ids.length) return false;
-	if (!editor.canPlace(ids, parent)) return false;
+	const { doc } = editor;
+	const ids = normalizeMoveIds(doc, rawIds);
 	const moving = new Set(ids);
-	if (parent !== null && isSelfOrDescendant(editor.doc, parent, moving)) return false;
-
-	const siblings = editor.doc.children(parent);
+	if (
+		!ids.length ||
+		!editor.canPlace(ids, parent) ||
+		(parent && isSelfOrDescendant(doc, parent, moving))
+	)
+		return false;
+	const siblings = doc.children(parent);
 	const clampedPre = Math.max(0, Math.min(preIndex, siblings.length));
-	let beforeMoving = 0;
-	for (let i = 0; i < clampedPre; i++) {
-		if (moving.has(siblings[i]!)) beforeMoving++;
-	}
-	const postIndex = clampedPre - beforeMoving;
-
-	// Skip no-op moves where order is already identical
+	let postIndex = clampedPre;
+	for (let i = 0; i < clampedPre; i++) if (moving.has(siblings[i]!)) postIndex--;
 	const remaining = siblings.filter((id) => !moving.has(id));
 	const expected = [...remaining.slice(0, postIndex), ...ids, ...remaining.slice(postIndex)];
-	if (expected.length === siblings.length && expected.every((id, i) => id === siblings[i])) {
+	if (expected.length === siblings.length && expected.every((id, i) => id === siblings[i]))
 		return false;
-	}
-
-	const srcLayouts = collectEnclosingLayouts(editor.doc, ids);
+	const srcLayouts = collectEnclosingLayouts(doc, ids);
 	return !!editor.transact((tx) => {
 		tx.move(ids, parent, clampedPre);
 		normalizeLayoutsInTx(tx, srcLayouts);
@@ -199,36 +176,19 @@ const dropReachPx = (host: HTMLElement): number => {
 	return Number.isFinite(n) && n >= 0 ? n : 240;
 };
 
-/** Move the currently selected block(s) up (-1) or down (+1) among their siblings. */
-export const moveSelectedBlocks = (editor: Editor, dir: -1 | 1): boolean => {
-	if (editor.readonly) return false;
-	const sel = editor.selection;
-	if (!sel) return false;
-
-	const raw =
-		sel.kind === 'blocks'
-			? sel.ids
-			: (() => {
-					const r = orderedRange(editor.doc, sel);
-					return r ? blocksInRange(editor.doc, r.start, r.end) : [];
-				})();
-	const ids = normalizeMoveIds(editor.doc, raw);
-	if (!ids.length) return false;
-
-	const parent = editor.doc.parentOf(ids[0]!);
-	if (!ids.every((id) => editor.doc.parentOf(id) === parent)) return false;
-	const siblings = editor.doc.children(parent);
-	const firstIdx = siblings.indexOf(ids[0]!);
-	const lastIdx = siblings.indexOf(ids[ids.length - 1]!);
-	if (firstIdx < 0 || lastIdx < 0) return false;
-
-	if (dir < 0) {
-		if (firstIdx <= 0) return false;
-		return commitMove(editor, ids, parent, firstIdx - 1);
-	}
-	if (lastIdx >= siblings.length - 1) return false;
-	return commitMove(editor, ids, parent, lastIdx + 2);
+const selectedRootIds = (editor: Editor): BlockId[] => {
+	const sel = !editor.readonly ? editor.selection : null;
+	if (!sel) return [];
+	const r = sel.kind === 'range' ? orderedRange(editor.doc, sel) : null;
+	return normalizeMoveIds(
+		editor.doc,
+		sel.kind === 'blocks' ? sel.ids : r ? blocksInRange(editor.doc, r.start, r.end) : []
+	);
 };
+
+/** Move the currently selected block(s) up (-1) or down (+1) among their siblings. */
+export const moveSelectedBlocks = (editor: Editor, dir: -1 | 1): boolean =>
+	moveBlocksStep(editor, selectedRootIds(editor), dir);
 
 const ownRowRect = (el: HTMLElement): RectLike => {
 	const r = el.getBoundingClientRect();
@@ -1019,28 +979,10 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 };
 
 const indentOrOutdentSelected = (editor: Editor, dir: -1 | 1): boolean => {
-	if (editor.readonly) return false;
-	const sel = editor.selection;
-	if (!sel) return false;
-	const raw =
-		sel.kind === 'blocks'
-			? sel.ids
-			: (() => {
-					const r = orderedRange(editor.doc, sel);
-					return r ? blocksInRange(editor.doc, r.start, r.end) : [];
-				})();
-	const ids = normalizeMoveIds(editor.doc, raw);
-	if (!ids.length) return false;
+	const ids = selectedRootIds(editor);
 	let moved = false;
-	if (dir > 0) {
-		for (const id of ids) {
-			if (nestBlock(editor, id)) moved = true;
-		}
-	} else {
-		for (let i = ids.length - 1; i >= 0; i--) {
-			if (unnestBlock(editor, ids[i]!)) moved = true;
-		}
-	}
+	for (const id of dir > 0 ? ids : [...ids].reverse())
+		if ((dir > 0 ? nestBlock : unnestBlock)(editor, id)) moved = true;
 	return moved;
 };
 

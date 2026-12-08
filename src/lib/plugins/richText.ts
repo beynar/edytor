@@ -1,12 +1,51 @@
-import { duplicateBlocks, moveBlocksStep, nestBlock, unnestBlock } from '../commands/blocks.js';
-import { CONTINUING_LIST_TYPES, RESET_BLOCK_DATA, toggleMark } from '../commands/text.js';
+import { duplicateBlocks, moveBlocksStep, prepareCodeInTx } from '../commands/blocks.js';
+import { registerHtmlCodec } from '../commands/clipboard.js';
+import {
+	MARK_TAGS,
+	parseHtmlToBlocks,
+	safeCssColor,
+	sliceRichToHtmlPlain,
+	wrapRichHtml
+} from '../commands/html.js';
+export { safeCssColor };
+import {
+	insertDefaultInTx,
+	outdentInTx,
+	registerTextRules,
+	roleOfBlock,
+	toggleMark,
+	unhangEditorRange
+} from '../commands/text.js';
 import { pruneMoveIds } from '../core/local.js';
-import { blocksInRange, orderedRange } from '../core/selection.js';
+import { blocksInRange, caret, orderedRange } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, Editor, Plugin } from '../core/types.js';
-import { richTextEnglish } from '../labels.js';
-import { dispatchHost, domEl } from './dom.js';
+import { CALLOUT_CHANGE_ICON, richTextPlaceholders as PH, TOGGLE_EMPTY_BODY } from '../labels.js';
+import { blockElOf } from '../view/domSelection.js';
+import { attr } from '../view/render.js';
+import { registerInputOps } from '../view/view.js';
+import { cleanHref, dispatchHost, domEl, insertVoidAfterSelection, on } from './dom.js';
 
-const PH = richTextEnglish.placeholders;
+const CONTINUING_LIST_TYPES = new Set(
+	'bullet ordered todo bulleted-list-item numbered-list-item todo-item'.split(' ')
+);
+const RESET_TODO = { checked: undefined };
+const RESET_BLOCK_DATA: Record<string, Record<string, undefined>> = {
+	todo: RESET_TODO,
+	'todo-item': RESET_TODO,
+	heading: { level: undefined },
+	toggle: { open: undefined },
+	callout: { icon: undefined, tone: undefined },
+	code: { language: undefined }
+};
+const isTodoType = (t: string) => t === 'todo' || t === 'todo-item';
+
+const toggleList = (ed: Editor, target: string) => {
+	const id = ed.selection?.kind === 'range' ? ed.selection.anchor.block : ed.selection?.ids[0];
+	if (id && ed.blocks.has(target))
+		ed.transact((tx) =>
+			tx.patch(id, { type: tx.doc.block(id)?.type === target ? ed.defaultBlockType : target })
+		);
+};
 
 /** Notion-style block palette names (`null` resets to default). */
 export const BLOCK_COLORS = [
@@ -37,34 +76,19 @@ const SAFE_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
 
 /** Sanitize a link href: allow `http:`, `https:`, `mailto:`, `tel:`, and relative URLs only. */
 export const safeLinkHref = (href: unknown): string | null => {
-	if (typeof href !== 'string') return null;
-	// eslint-disable-next-line no-control-regex
-	const trimmed = href.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '');
+	const trimmed = cleanHref(href);
 	if (!trimmed) return null;
 	try {
-		const url = new URL(trimmed, 'https://relative.invalid/');
-		return SAFE_LINK_PROTOCOLS.has(url.protocol) ? trimmed : null;
+		return SAFE_LINK_PROTOCOLS.has(new URL(trimmed, 'https://relative.invalid/').protocol)
+			? trimmed
+			: null;
 	} catch {
 		return null;
 	}
 };
 
-/** Sanitize a CSS color value or palette token, blocking CSS injection payloads. */
-export const safeCssColor = (value: unknown): string | null => {
-	if (typeof value !== 'string') return null;
-	const trimmed = value.trim();
-	if (!trimmed || trimmed.length > 128) return null;
-	if (/[;{}<>\\'"`]/.test(trimmed) || /url\s*\(|expression\s*\(|\/\*|\*\//i.test(trimmed)) {
-		return null;
-	}
-	return trimmed;
-};
-
-const clampHeadingLevel = (value: unknown): HeadingLevel => {
-	if (value === 2 || value === 'h2') return 2;
-	if (value === 3 || value === 'h3') return 3;
-	return 1;
-};
+const clampHeadingLevel = (value: unknown): HeadingLevel =>
+	value === 2 || value === 'h2' ? 2 : value === 3 || value === 'h3' ? 3 : 1;
 
 const colorAttrs = (b: BlockRecord): Record<string, string | null> => ({
 	'data-edytor-color': safeCssColor(b.data?.color),
@@ -75,8 +99,10 @@ const selectedBlockIds = (editor: Editor): readonly BlockId[] => {
 	const sel = editor.selection;
 	if (!sel) return [];
 	if (sel.kind === 'blocks') return sel.ids;
-	const r = orderedRange(editor.doc, sel);
-	return r ? blocksInRange(editor.doc, r.start, r.end) : [];
+	const raw = orderedRange(editor.doc, sel);
+	if (!raw) return [];
+	const r = unhangEditorRange(editor, raw);
+	return blocksInRange(editor.doc, r.start, r.end);
 };
 
 /** Set or clear (`null`) a block's `color` or `background` data field. */
@@ -111,7 +137,7 @@ const toggleField = (
 
 /** Toggle the `checked` state of a `todo` block. */
 export const toggleTodo = (editor: Editor, id: BlockId): boolean =>
-	toggleField(editor, id, (t) => t === 'todo' || t === 'todo-item', 'checked');
+	toggleField(editor, id, isTodoType, 'checked');
 
 /** Toggle the `open` state of a `toggle` block. */
 export const toggleOpen = (editor: Editor, id: BlockId): boolean =>
@@ -127,191 +153,187 @@ export const setHeadingLevel = (editor: Editor, id: BlockId, level: HeadingLevel
 	});
 };
 
-const PARAGRAPH_DEF: BlockDef = {
-	tag: 'p',
-	placeholder: PH.empty,
-	blockAttrs: colorAttrs,
-	attrs: colorAttrs
+const colorBlock = (
+	tag: BlockDef['tag'],
+	placeholder: BlockDef['placeholder'],
+	extraAttrs?: BlockDef['attrs'],
+	extra?: Partial<BlockDef>,
+	onlyContentAttrs = false
+): BlockDef => {
+	const merged: BlockDef['attrs'] = extraAttrs
+		? (b) => ({ ...extraAttrs(b), ...colorAttrs(b) })
+		: colorAttrs;
+	return {
+		tag,
+		placeholder,
+		blockAttrs: onlyContentAttrs ? colorAttrs : merged,
+		attrs: merged,
+		...extra
+	};
 };
 
-const todoAttrs = (b: BlockRecord) => ({
-	'data-checked': b.data?.checked ? 'true' : 'false',
-	...colorAttrs(b)
-});
+const PARAGRAPH_DEF = colorBlock('p', PH.empty);
 
-const TODO_DEF: BlockDef = {
-	tag: 'div',
-	class: 'v9-todo-text',
-	placeholder: PH.todo,
-	blockAttrs: todoAttrs,
-	attrs: todoAttrs,
-	mount: (host, { block, editor, contentSlot, childrenSlot }) => {
-		const cb = domEl(host.ownerDocument, 'input', {
-			type: 'checkbox',
-			class: 'v9-todo-checkbox',
-			'data-edytor-todo-checkbox': '',
-			'aria-label': 'Toggle todo'
-		});
-		cb.contentEditable = 'false';
-
-		const sync = (b: BlockRecord) => {
-			const checked = Boolean(b.data?.checked);
-			cb.checked = checked;
-			cb.disabled = editor.readonly;
-			host.setAttribute('data-checked', checked ? 'true' : 'false');
-		};
-
-		const onChange = () => {
-			if (editor.readonly) {
-				cb.checked = Boolean(editor.doc.block(block.id)?.data?.checked);
-				return;
+const mountWithCtrl =
+	<K extends keyof HTMLElementTagNameMap>(
+		tag: K,
+		attrs: Record<string, string>,
+		event: 'change' | 'click',
+		setup: (
+			ctrl: HTMLElementTagNameMap[K],
+			ctx: {
+				host: HTMLElement;
+				doc: Document;
+				block: BlockRecord;
+				editor: Editor;
+				contentSlot: HTMLElement;
+				childrenSlot: HTMLElement;
 			}
-			toggleTodo(editor, block.id);
-		};
-		cb.addEventListener('change', onChange);
-
-		sync(block);
-		host.append(cb, contentSlot, childrenSlot);
-
-		return {
-			update: sync,
-			destroy: () => cb.removeEventListener('change', onChange)
-		};
-	}
-};
-
-const toggleAttrs = (b: BlockRecord) => ({
-	'data-open': b.data?.open ? 'true' : 'false',
-	...colorAttrs(b)
-});
-
-const TOGGLE_DEF: BlockDef = {
-	tag: 'div',
-	class: 'v9-toggle-summary',
-	placeholder: PH.toggle,
-	blockAttrs: toggleAttrs,
-	attrs: toggleAttrs,
-	mount: (host, { block, editor, contentSlot, childrenSlot }) => {
+		) => {
+			update: (b: BlockRecord) => void;
+			onEvent: (e: Event) => void;
+			extra?: HTMLElement;
+			onDestroy?: () => void;
+		}
+	): BlockDef['mount'] =>
+	(host, ctx) => {
 		const doc = host.ownerDocument;
-		const btn = domEl(doc, 'button', {
+		const ctrl = domEl(doc, tag, attrs);
+		ctrl.contentEditable = 'false';
+		const { update, onEvent, extra, onDestroy } = setup(ctrl, { host, doc, ...ctx });
+		const offEv = on(ctrl, event, onEvent);
+		update(ctx.block);
+		host.append(ctrl, ctx.contentSlot, ctx.childrenSlot, ...(extra ? [extra] : []));
+		return { update, destroy: () => (onDestroy?.(), offEv()) };
+	};
+
+const TODO_DEF = colorBlock(
+	'div',
+	PH.todo,
+	(b) => ({ 'data-checked': String(!!b.data?.checked) }),
+	{
+		class: 'v9-todo-text',
+		mount: mountWithCtrl(
+			'input',
+			{
+				type: 'checkbox',
+				class: 'v9-todo-checkbox',
+				'data-edytor-todo-checkbox': '',
+				'aria-label': 'Toggle todo'
+			},
+			'change',
+			(cb, { block, editor }) => ({
+				update: (b) => {
+					cb.checked = Boolean(b.data?.checked);
+					cb.disabled = editor.readonly;
+				},
+				onEvent: () => {
+					if (editor.readonly) cb.checked = Boolean(editor.doc.block(block.id)?.data?.checked);
+					else toggleTodo(editor, block.id);
+				}
+			})
+		)
+	}
+);
+
+const TOGGLE_DEF = colorBlock('div', PH.toggle, (b) => ({ 'data-open': String(!!b.data?.open) }), {
+	class: 'v9-toggle-summary',
+	mount: mountWithCtrl(
+		'button',
+		{
 			type: 'button',
 			class: 'v9-toggle-btn',
 			'data-edytor-toggle-btn': '',
 			'aria-label': 'Toggle section'
-		});
-		btn.contentEditable = 'false';
-
-		const emptyBody = domEl(
-			doc,
-			'div',
-			{ 'data-edytor-empty-body': '' },
-			richTextEnglish.emptyBody.toggle
-		);
-		emptyBody.contentEditable = 'false';
-
-		const sync = (b: BlockRecord) => {
-			const open = Boolean(b.data?.open);
-			btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-			host.setAttribute('data-open', open ? 'true' : 'false');
-			childrenSlot.hidden = !open;
-			const hasChildren = editor.doc.children(b.id).length > 0;
-			emptyBody.hidden = !open || hasChildren || editor.readonly;
-		};
-
-		const onClick = (e: MouseEvent) => {
-			e.preventDefault();
-			if (!editor.readonly) toggleOpen(editor, block.id);
-		};
-		btn.addEventListener('click', onClick);
-
-		sync(block);
-		host.append(btn, contentSlot, childrenSlot, emptyBody);
-
-		const offChange = editor.onChange((c) => {
-			if (!c.orderChanged.has(block.id)) return;
-			const cur = editor.doc.block(block.id);
-			if (cur) sync(cur);
-		});
-
-		return {
-			update: sync,
-			destroy: () => {
-				offChange();
-				btn.removeEventListener('click', onClick);
-			}
-		};
-	}
-};
-
-const calloutAttrs = (b: BlockRecord) => ({
-	'data-icon': typeof b.data?.icon === 'string' ? b.data.icon : DEFAULT_CALLOUT_ICON,
-	'data-tone': typeof b.data?.tone === 'string' && b.data.tone ? b.data.tone : null,
-	...colorAttrs(b)
+		},
+		'click',
+		(btn, { doc, block, editor, childrenSlot }) => {
+			const emptyBody = domEl(
+				doc,
+				'div',
+				{ 'data-edytor-empty-body': '', contenteditable: 'false' },
+				TOGGLE_EMPTY_BODY
+			);
+			const update = (b: BlockRecord) => {
+				const open = Boolean(b.data?.open);
+				btn.setAttribute('aria-expanded', String(open));
+				childrenSlot.hidden = !open;
+				emptyBody.hidden = !open || editor.doc.children(b.id).length > 0 || editor.readonly;
+			};
+			const onDestroy = editor.onChange((c) => {
+				const cur = c.orderChanged.has(block.id) ? editor.doc.block(block.id) : undefined;
+				if (cur) update(cur);
+			});
+			return {
+				update,
+				extra: emptyBody,
+				onDestroy,
+				onEvent: (e) => {
+					e.preventDefault();
+					if (!editor.readonly) toggleOpen(editor, block.id);
+				}
+			};
+		}
+	)
 });
 
-const CALLOUT_DEF: BlockDef = {
-	tag: 'div',
-	class: 'v9-callout-content',
-	placeholder: PH.callout,
-	blockAttrs: calloutAttrs,
-	attrs: calloutAttrs,
-	menu: (_ed, id) => [
-		{
-			id: 'callout.icon',
-			label: richTextEnglish.calloutIcon.change,
-			icon: 'callout.icon',
-			run: (_e, _id, h) => {
-				const root = h ?? (typeof document !== 'undefined' ? document : null);
-				const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
-				const el = root?.querySelector(
-					`[data-edytor-block="${esc}"] [data-edytor-callout-icon]`
-				) as HTMLElement | null;
-				el?.click();
-				return !!el;
+const calloutIcon = (b: BlockRecord) =>
+	typeof b.data?.icon === 'string' ? b.data.icon : DEFAULT_CALLOUT_ICON;
+
+const CALLOUT_DEF = colorBlock(
+	'div',
+	PH.callout,
+	(b) => ({
+		'data-icon': calloutIcon(b),
+		'data-tone': typeof b.data?.tone === 'string' && b.data.tone ? b.data.tone : null
+	}),
+	{
+		class: 'v9-callout-content',
+		menu: (_ed, id) => [
+			{
+				id: 'callout.icon',
+				label: CALLOUT_CHANGE_ICON,
+				icon: 'callout.icon',
+				run: (_e, _id, h) => {
+					const root = h ?? (typeof document !== 'undefined' ? document : null);
+					const el = root
+						? blockElOf(root as HTMLElement, id)?.querySelector<HTMLElement>(
+								'[data-edytor-callout-icon]'
+							)
+						: null;
+					return !!el && (el.click(), true);
+				}
 			}
-		}
-	],
-	mount: (host, { block, editor, contentSlot, childrenSlot }) => {
-		const iconEl = domEl(host.ownerDocument, 'button', {
-			type: 'button',
-			class: 'v9-callout-icon',
-			'data-edytor-callout-icon': ''
-		});
-		iconEl.contentEditable = 'false';
-		contentSlot.setAttribute('data-edytor-callout-title', '');
-
-		const sync = (b: BlockRecord) => {
-			const icon = typeof b.data?.icon === 'string' ? b.data.icon : DEFAULT_CALLOUT_ICON;
-			iconEl.textContent = icon;
-			iconEl.disabled = editor.readonly;
-			if (icon === '') iconEl.setAttribute('data-empty', '');
-			else iconEl.removeAttribute('data-empty');
-			const tone = typeof b.data?.tone === 'string' && b.data.tone ? b.data.tone : null;
-			if (tone) host.setAttribute('data-tone', tone);
-			else host.removeAttribute('data-tone');
-		};
-
-		const onClick = (e: MouseEvent) => {
-			e.preventDefault();
-			e.stopPropagation();
-			if (editor.readonly) return;
-			host.dispatchEvent(
-				new CustomEvent('edytor:callout-icon', {
-					bubbles: true,
-					detail: { blockId: block.id, anchor: iconEl }
-				})
-			);
-		};
-		iconEl.addEventListener('click', onClick);
-
-		sync(block);
-		host.append(iconEl, contentSlot, childrenSlot);
-		return {
-			update: sync,
-			destroy: () => iconEl.removeEventListener('click', onClick)
-		};
+		],
+		mount: mountWithCtrl(
+			'button',
+			{ type: 'button', class: 'v9-callout-icon', 'data-edytor-callout-icon': '' },
+			'click',
+			(iconEl, { host, block, editor, contentSlot }) => {
+				contentSlot.setAttribute('data-edytor-callout-title', '');
+				return {
+					update: (b) => {
+						const icon = calloutIcon(b);
+						iconEl.textContent = icon;
+						iconEl.disabled = editor.readonly;
+						attr(iconEl, 'data-empty', icon === '' ? '' : null);
+					},
+					onEvent: (e) => {
+						e.preventDefault();
+						e.stopPropagation();
+						if (!editor.readonly)
+							host.dispatchEvent(
+								new CustomEvent('edytor:callout-icon', {
+									bubbles: true,
+									detail: { blockId: block.id, anchor: iconEl }
+								})
+							);
+					}
+				};
+			}
+		)
 	}
-};
+);
 
 const isConvertibleTextBlock = (editor: Editor, id: BlockId): boolean => {
 	const b = editor.doc.block(id);
@@ -325,50 +347,68 @@ const patchSelectionBlocks = (
 	change: { type: string; data?: Record<string, unknown> }
 ): boolean => {
 	const ids = selectedBlockIds(editor).filter((id) => isConvertibleTextBlock(editor, id));
-	if (!ids.length) return false;
-	return !!editor.transact((tx) => {
-		for (const id of ids) {
-			const reset =
-				change.type === editor.defaultBlockType
-					? RESET_BLOCK_DATA[tx.doc.block(id)?.type ?? '']
-					: undefined;
-			const data = reset ? { ...reset, ...change.data } : change.data;
-			tx.patch(id, data ? { type: change.type, data } : { type: change.type });
-		}
-		return true;
-	});
+	return (
+		!!ids.length &&
+		!!editor.transact((tx) => {
+			for (const id of ids) {
+				const blk = tx.doc.block(id);
+				if (!blk) continue;
+				const reset = blk.type !== change.type ? RESET_BLOCK_DATA[blk.type] : undefined;
+				const data = reset ? { ...reset, ...change.data } : change.data;
+				if (change.type === 'code') prepareCodeInTx(editor, tx, id, true);
+				tx.patch(id, data ? { type: change.type, data } : { type: change.type });
+			}
+			return true;
+		})
+	);
 };
 
 const indentSelection = (ed: Editor, indent: boolean): boolean => {
 	const ids = pruneMoveIds(selectedBlockIds(ed), (id) => ed.doc.parentOf(id));
-	if (
-		!ids.length ||
-		ids.some((id) => {
-			const r = ed.roleOf(ed.doc.block(id)?.type ?? '');
-			return r?.island || r?.void || r?.container;
-		})
-	)
-		return false;
-	let moved = false;
-	if (indent) {
+	const isFlat = (id: BlockId) => {
+		const r = roleOfBlock(ed, id);
+		return !r?.island && !r?.void && !r?.container;
+	};
+	if (!ids.length || !ids.every(isFlat)) return false;
+	const idSet = new Set(ids);
+	const moved = !!ed.transact((tx) => {
+		const d = tx.doc;
+		const groups = new Map<BlockId, BlockId[]>();
+		const add = (k: BlockId, id: BlockId) => (groups.get(k) ?? groups.set(k, []).get(k)!).push(id);
 		for (const id of ids) {
-			const pos = ed.doc.positionOf(id);
-			if (!pos || pos.index <= 0) continue;
-			const prev = ed.doc.children(pos.parent)[pos.index - 1];
-			const prevBlk = prev ? ed.doc.block(prev) : undefined;
-			const prevRole = prevBlk ? ed.roleOf(prevBlk.type) : undefined;
-			if (!prevBlk || prevRole?.void || prevRole?.container || prevRole?.island) continue;
-			if (prevBlk.type === 'toggle' && !prevBlk.data.open) continue;
-			if (nestBlock(ed, id)) moved = true;
+			if (indent) {
+				const pos = d.positionOf(id);
+				if (!pos || pos.index <= 0) continue;
+				const sibs = d.children(pos.parent);
+				let pi = pos.index - 1;
+				while (pi >= 0 && idSet.has(sibs[pi]!)) pi--;
+				const prev = pi >= 0 ? sibs[pi] : undefined;
+				const prevBlk = prev ? d.block(prev) : undefined;
+				if (
+					prevBlk &&
+					isFlat(prev!) &&
+					(prevBlk.type !== 'toggle' || prevBlk.data.open) &&
+					ed.canPlace([id], prev!)
+				)
+					add(prev!, id);
+			} else {
+				const parent = d.parentOf(id);
+				const parentPos =
+					parent && !roleOfBlock(ed, parent, d)?.container ? d.positionOf(parent) : null;
+				if (parentPos && ed.canPlace([id], parentPos.parent)) add(parent!, id);
+			}
 		}
-	} else {
-		for (let i = ids.length - 1; i >= 0; i--) {
-			const id = ids[i]!;
-			const parent = ed.doc.parentOf(id);
-			if (!parent || ed.roleOf(ed.doc.block(parent)?.type ?? '')?.container) continue;
-			if (unnestBlock(ed, id)) moved = true;
+		const entries = [...groups.entries()];
+		if (!indent) entries.reverse();
+		for (const [k, group] of entries) {
+			if (indent) tx.move(group, k, d.children(k).length);
+			else {
+				const pPos = d.positionOf(k)!;
+				tx.move(group, pPos.parent, pPos.index + 1);
+			}
 		}
-	}
+		return entries.length > 0;
+	});
 	return moved || ids.some((id) => CONTINUING_LIST_TYPES.has(ed.doc.block(id)?.type ?? ''));
 };
 
@@ -382,6 +422,75 @@ const colorMark = (tag: string, prop: string) => ({
 
 /** Full v9 rich-text plugin: blocks, marks (with URL & CSS sanitization), colors, and keymap. */
 export const richTextPlugin = (): Plugin => (editor) => {
+	registerHtmlCodec(editor, {
+		parse: parseHtmlToBlocks,
+		wrap: wrapRichHtml,
+		slice: sliceRichToHtmlPlain
+	});
+	registerInputOps(editor, {
+		insertOrderedList: (ed) => toggleList(ed, 'ordered'),
+		insertUnorderedList: (ed) => toggleList(ed, 'bullet'),
+		insertHorizontalRule: (ed) =>
+			void (ed.blocks.has('divider') && insertVoidAfterSelection(ed, { type: 'divider' }))
+	});
+	registerTextRules(editor, {
+		resetData: RESET_BLOCK_DATA,
+		split(ed, tx, at, blk, len, nextType, keepMarks) {
+			const d = tx.doc;
+			const def = ed.defaultBlockType;
+			const { block: id, offset } = at;
+			const isList = CONTINUING_LIST_TYPES.has(blk.type);
+			const todoData = (t: string) => (isTodoType(t) ? { checked: false } : undefined);
+			if (!nextType && !len && (isList || blk.type === 'quote' || blk.type === 'callout')) {
+				const parent = d.parentOf(id);
+				if (parent && !roleOfBlock(ed, parent, d)?.container && outdentInTx(ed, tx, id))
+					return (tx.select(caret(id, 0)), true);
+				return (
+					tx.patch(id, { type: def, data: RESET_BLOCK_DATA[blk.type] }),
+					tx.select(caret(id, 0)),
+					true
+				);
+			}
+			const kids = d.children(id);
+			if (
+				!nextType &&
+				offset === len &&
+				((blk.type === 'toggle' && blk.data?.open) || blk.type === 'callout') &&
+				(len || kids.length)
+			) {
+				const k0 = kids[0];
+				if (k0 && !d.lengthOf(k0)) tx.select(caret(k0, 0));
+				else insertDefaultInTx(ed, tx, id, 0, def);
+				return true;
+			}
+			if (
+				!nextType &&
+				!offset &&
+				len > 0 &&
+				(blk.type === 'heading' ||
+					(isTodoType(blk.type) && !!blk.data.checked) ||
+					(isList && kids.length > 0))
+			) {
+				const pos = d.positionOf(id);
+				if (pos) {
+					const above = isList ? blk.type : def;
+					const data = todoData(above);
+					tx.insert(pos.parent, pos.index, [{ type: above, ...(data ? { data } : {}) }]);
+					return (tx.select(caret(id, 0, keepMarks)), true);
+				}
+			}
+			const type = nextType ?? (isList ? blk.type : undefined);
+			return type ? { type, data: todoData(type) } : false;
+		},
+		backIsland: (ed, tx, p, blk) =>
+			blk.type === 'code' &&
+			!tx.doc.lengthOf(p.block) &&
+			(tx.patch(p.block, { type: ed.defaultBlockType, data: RESET_BLOCK_DATA.code }),
+			tx.select(caret(p.block, 0)),
+			true),
+		canMergeForward: (tx, p, blk) =>
+			!(blk.type === 'toggle' && !blk.data.open && tx.doc.children(p.block).length)
+	});
 	// Upgrade the core's bare default `paragraph` so it inherits block color attributes
 	// without overwriting a user-provided custom `paragraph` definition.
 	const existingParagraph = editor.blocks.get('paragraph');
@@ -389,33 +498,22 @@ export const richTextPlugin = (): Plugin => (editor) => {
 		editor.blocks.set('paragraph', PARAGRAPH_DEF);
 	}
 
-	const listDef = (kind: string): BlockDef => ({
-		tag: 'div',
-		placeholder: PH.list,
-		blockAttrs: colorAttrs,
-		attrs: (b) => ({ 'data-list': kind, ...colorAttrs(b) })
-	});
+	const listDef = (kind: string): BlockDef =>
+		colorBlock('div', PH.list, () => ({ 'data-list': kind }), undefined, true);
 	const bulletDef = listDef('bullet');
 	const orderedDef = listDef('ordered');
 
 	return {
 		blocks: {
 			paragraph: PARAGRAPH_DEF,
-			heading: {
-				tag: (b) => `h${clampHeadingLevel(b.data?.level)}`,
-				placeholder: (b) => PH.heading(clampHeadingLevel(b.data?.level)),
-				blockAttrs: colorAttrs,
-				attrs: (b) => ({
-					'data-level': String(clampHeadingLevel(b.data?.level)),
-					...colorAttrs(b)
-				})
-			},
-			quote: {
-				tag: 'blockquote',
-				placeholder: PH.quote,
-				blockAttrs: colorAttrs,
-				attrs: colorAttrs
-			},
+			heading: colorBlock(
+				(b) => `h${clampHeadingLevel(b.data?.level)}`,
+				(b) => PH.heading(clampHeadingLevel(b.data?.level)),
+				(b) => ({ 'data-level': String(clampHeadingLevel(b.data?.level)) }),
+				undefined,
+				true
+			),
+			quote: colorBlock('blockquote', PH.quote),
 			bullet: bulletDef,
 			'bulleted-list-item': bulletDef,
 			ordered: orderedDef,
@@ -428,28 +526,12 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			divider: { tag: 'hr', role: { void: true } }
 		},
 		marks: {
-			bold: { tag: 'strong' },
-			italic: { tag: 'em' },
-			underline: { tag: 'u' },
-			strike: { tag: 's' },
-			superscript: { tag: 'sup' },
-			subscript: { tag: 'sub' },
-			code: { tag: 'code' },
+			...Object.fromEntries(MARK_TAGS.map(([k, tag]) => [k, { tag }])),
 			link: {
 				tag: 'a',
 				attrs: (v) => {
-					const raw =
-						typeof v === 'string'
-							? v
-							: v && typeof v === 'object' && 'href' in v
-								? (v as { href?: unknown }).href
-								: null;
-					const href = safeLinkHref(raw);
-					return {
-						href,
-						rel: href ? 'noopener noreferrer' : null,
-						target: href ? '_blank' : null
-					};
+					const href = safeLinkHref(typeof v === 'string' ? v : (v as { href?: unknown })?.href);
+					return { href, rel: href ? 'noopener noreferrer' : null, target: href ? '_blank' : null };
 				}
 			},
 			highlight: colorMark('mark', 'background'),
@@ -457,11 +539,12 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			backgroundColor: colorMark('span', 'background-color')
 		},
 		keymap: {
-			'mod+b': (ed) => toggleMark(ed, 'bold'),
-			'mod+i': (ed) => toggleMark(ed, 'italic'),
-			'mod+u': (ed) => toggleMark(ed, 'underline'),
-			'mod+e': (ed) => toggleMark(ed, 'code'),
-			'mod+shift+s': (ed) => toggleMark(ed, 'strike'),
+			...Object.fromEntries(
+				'b:bold i:italic u:underline e:code shift+s:strike'
+					.split(' ')
+					.map((s) => s.split(':'))
+					.map(([k, m]) => [`mod+${k}`, (ed: Editor) => toggleMark(ed, m!)])
+			),
 			'mod+k': (_ed, ev) => dispatchHost(ev, 'edytor:open-link'),
 			'mod+/': (ed, ev) => {
 				const id = selectedBlockIds(ed)[0];
@@ -471,23 +554,17 @@ export const richTextPlugin = (): Plugin => (editor) => {
 			'mod+shift+arrowup': (ed) => moveBlocksStep(ed, selectedBlockIds(ed), -1),
 			'mod+shift+arrowdown': (ed) => moveBlocksStep(ed, selectedBlockIds(ed), 1),
 			...Object.fromEntries(
-				(
-					[
-						['0', 'paragraph'],
-						['1', 'heading', { level: 1 }],
-						['2', 'heading', { level: 2 }],
-						['3', 'heading', { level: 3 }],
-						['4', 'todo', { checked: false }],
-						['5', 'bullet'],
-						['6', 'ordered'],
-						['7', 'toggle'],
-						['8', 'code'],
-						['9', 'quote']
-					] as const
-				).map(([k, type, data]) => [
-					`mod+alt+${k}`,
-					(ed: Editor) => patchSelectionBlocks(ed, data ? { type, data } : { type })
-				])
+				'paragraph heading:1 heading:2 heading:3 todo bullet ordered toggle code quote'
+					.split(' ')
+					.map((s, i) => {
+						const [type, lvl] = s.split(':');
+						const data = lvl ? { level: +lvl } : type === 'todo' ? { checked: false } : undefined;
+						return [
+							`mod+alt+${i}`,
+							(ed: Editor) =>
+								patchSelectionBlocks(ed, data ? { type: type!, data } : { type: type! })
+						];
+					})
 			),
 			tab: (ed) => indentSelection(ed, true),
 			'shift+tab': (ed) => indentSelection(ed, false)

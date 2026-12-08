@@ -1,7 +1,7 @@
-import { nextId, pruneMoveIds } from '../core/local.js';
+import { blockToSpec, pruneMoveIds } from '../core/local.js';
 import { blocksSelection, caret } from '../core/selection.js';
-import type { BlockId, BlockSpec, Editor } from '../core/types.js';
-import { outdentInTx } from './text.js';
+import type { BlockId, BlockSpec, Editor, Marks, Tx } from '../core/types.js';
+import { NON_INHERIT_MARK, outdentInTx, resetDataOf } from './text.js';
 
 export { outdentInTx };
 
@@ -23,46 +23,59 @@ export const moveBlocks = (
 	ids: readonly BlockId[],
 	parent: BlockId | null,
 	index: number
-): boolean => {
-	if (!editor.canPlace(ids, parent)) return false;
-	return !!editor.transact((tx) => {
-		tx.move(ids, parent, index);
-		return true;
-	});
+): boolean =>
+	editor.canPlace(ids, parent) && !!editor.transact((tx) => (tx.move(ids, parent, index), true));
+
+export const prepareCodeInTx = (editor: Editor, tx: Tx, id: BlockId, fromRuns = false): void => {
+	const blk = tx.doc.block(id);
+	if (!blk) return;
+	const kids = tx.doc.children(id);
+	const pos = tx.doc.positionOf(id);
+	if (kids.length && pos) tx.move(kids, pos.parent, pos.index + 1);
+	const len = tx.doc.lengthOf(id);
+	if (!len) return;
+	const clear: Marks = {};
+	if (fromRuns) {
+		for (const r of blk.runs)
+			if (!('atom' in r) && r.marks) for (const k in r.marks) clear[k] = null;
+	} else {
+		for (const k of editor.marks.keys()) if (!NON_INHERIT_MARK.test(k)) clear[k] = null;
+	}
+	if (Object.keys(clear).length) tx.format(id, 0, len, clear);
 };
 
 export const setBlockType = (editor: Editor, id: BlockId, type: string): boolean =>
 	!!editor.transact((tx) => {
-		tx.patch(id, { type });
-		return true;
+		const blk = tx.doc.block(id);
+		if (!blk) return false;
+		const reset = blk.type !== type ? resetDataOf(editor, blk.type) : undefined;
+		if (type === 'code' && blk.type !== 'code') prepareCodeInTx(editor, tx, id);
+		return (tx.patch(id, { type, ...(reset ? { data: reset } : {}) }), true);
 	});
 
 export const setBlockData = (
 	editor: Editor,
 	id: BlockId | null,
 	data: Record<string, unknown>
-): boolean =>
-	!!editor.transact((tx) => {
-		tx.patch(id, { data });
-		return true;
-	});
+): boolean => !!editor.transact((tx) => (tx.patch(id, { data }), true));
 
 /** Indent a block under its previous sibling. */
 export const nestBlock = (editor: Editor, id: BlockId): boolean =>
 	!!editor.transact((tx) => {
 		const pos = tx.doc.positionOf(id);
-		if (!pos || pos.index <= 0) return false;
-		const prevSibling = tx.doc.children(pos.parent)[pos.index - 1]!;
-		if (!editor.canPlace([id], prevSibling)) return false;
-		tx.move([id], prevSibling, tx.doc.children(prevSibling).length);
-		return true;
+		const prev = pos && pos.index > 0 ? tx.doc.children(pos.parent)[pos.index - 1] : undefined;
+		return (
+			!!prev &&
+			editor.canPlace([id], prev) &&
+			(tx.move([id], prev, tx.doc.children(prev).length), true)
+		);
 	});
 
 /** Outdent a block to sit right after its parent, adopting any following siblings as its children. */
 export const unnestBlock = (editor: Editor, id: BlockId): boolean =>
 	!!editor.transact((tx) => outdentInTx(editor, tx, id));
 
-const rootBlockIds = (doc: Editor['doc'], raw: readonly BlockId[]): BlockId[] =>
+export const rootBlockIds = (doc: Editor['doc'], raw: readonly BlockId[]): BlockId[] =>
 	pruneMoveIds(
 		raw.filter((id) => doc.block(id) !== undefined),
 		(id) => doc.parentOf(id)
@@ -74,48 +87,53 @@ export const moveBlocksStep = (
 	rawIds: readonly BlockId[],
 	dir: -1 | 1
 ): boolean => {
-	const ids = rootBlockIds(editor.doc, rawIds);
+	const { doc } = editor;
+	const ids = rootBlockIds(doc, rawIds);
 	if (!ids.length) return false;
-	const parent = editor.doc.parentOf(ids[0]!);
-	if (ids.some((id) => editor.doc.parentOf(id) !== parent)) return false;
-	const siblings = editor.doc.children(parent);
+	const parent = doc.parentOf(ids[0]!);
+	if (ids.some((id) => doc.parentOf(id) !== parent)) return false;
+	const siblings = doc.children(parent);
 	const first = siblings.indexOf(ids[0]!);
 	const last = siblings.indexOf(ids.at(-1)!);
 	if (first < 0 || last < 0) return false;
 	if (dir < 0) return first > 0 && moveBlocks(editor, ids, parent, first - 1);
 	if (last >= siblings.length - 1) return false;
-	// Moving the next sibling up to `first` swaps identically across local & CRDT backends.
-	return moveBlocks(editor, [siblings[last + 1]!], parent, first);
+	const idSet = new Set(ids);
+	const runs: [number, number][] = [];
+	for (let i = 0; i < siblings.length; i++) {
+		if (!idSet.has(siblings[i]!)) continue;
+		const start = i;
+		while (i + 1 < siblings.length && idSet.has(siblings[i + 1]!)) i++;
+		runs.push([start, i]);
+	}
+	return !!editor.transact((tx) => {
+		let moved = false;
+		for (let r = runs.length - 1; r >= 0; r--) {
+			const [start, end] = runs[r]!;
+			const nextSib = siblings[end + 1];
+			if (nextSib && editor.canPlace([nextSib], parent))
+				(tx.move([nextSib], parent, start), (moved = true));
+		}
+		return moved;
+	});
 };
 
 /** Duplicate one or more blocks (with their subtrees) right below the last selected block. */
 export const duplicateBlocks = (editor: Editor, rawIds: readonly BlockId[]): readonly BlockId[] =>
 	editor.transact((tx) => {
 		const ids = rootBlockIds(tx.doc, rawIds);
-		if (!ids.length) return [];
-		const lastPos = tx.doc.positionOf(ids.at(-1)!);
+		const lastPos = ids.length ? tx.doc.positionOf(ids.at(-1)!) : null;
 		if (!lastPos || !editor.canPlace(ids, lastPos.parent)) return [];
-		const cloneTree = (bid: BlockId): BlockSpec => {
-			const b = tx.doc.block(bid)!;
-			return {
-				type: b.type,
-				data: structuredClone(b.data),
-				runs: b.runs.map((r) =>
-					'atom' in r
-						? { ...r, id: nextId('a'), data: r.data ? structuredClone(r.data) : undefined }
-						: r.marks
-							? { text: r.text, marks: { ...r.marks } }
-							: { text: r.text }
-				),
-				children: tx.doc.children(bid).map(cloneTree)
-			};
-		};
-		const created = tx.insert(lastPos.parent, lastPos.index + 1, ids.map(cloneTree));
-		if (created.length === 1 && !editor.roleOf(tx.doc.block(created[0]!)?.type ?? '')?.void) {
-			tx.select(caret(created[0]!, 0));
-		} else if (created.length) {
-			tx.select(blocksSelection(created));
-		}
+		const specs = ids
+			.map((id) => blockToSpec(tx.doc, id, false, true))
+			.filter(Boolean) as BlockSpec[];
+		const created = tx.insert(lastPos.parent, lastPos.index + 1, specs);
+		if (created.length)
+			tx.select(
+				created.length === 1 && !editor.roleOf(tx.doc.block(created[0]!)?.type ?? '')?.void
+					? caret(created[0]!, 0)
+					: blocksSelection(created)
+			);
 		return created;
 	}) ?? [];
 

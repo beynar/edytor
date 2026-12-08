@@ -1,15 +1,19 @@
 import { isMac, isMacPlatform } from '../core/editor.js';
+import { isCollapsed } from '../core/selection.js';
 import type { BlockId, Point, Selection } from '../core/types.js';
 
 export const BLOCK_ATTR = 'data-edytor-block';
 export const CONTENT_ATTR = 'data-edytor-content';
 export const ATOM_ATTR = 'data-edytor-atom';
 export const CARET_ANCHOR_ATTR = 'data-edytor-caret-anchor';
+export const RTL_RE = /[\u0591-\u07FF\u200F\uFB1D-\uFDFD\uFE70-\uFEFC]/;
+export const LTR_RE = /[A-Za-z\u00C0-\u02B8\u0370-\u0590\u0800-\u1FFF\u2C00-\uFB1C]/;
 export { isMac, isMacPlatform };
 
 const B_SEL = `[${BLOCK_ATTR}]`;
 const C_SEL = `[${CONTENT_ATTR}]`;
 const ga = (el: Element | null | undefined, k: string) => el?.getAttribute(k) ?? null;
+const childIdx = (p: Node, c: Node) => Array.prototype.indexOf.call(p.childNodes, c);
 
 export const bindEvents = (
 	target: EventTarget,
@@ -50,23 +54,35 @@ export const blockElOf = (host: HTMLElement, id: BlockId): HTMLElement | null =>
 
 const walkLeaves = (
 	root: HTMLElement,
-	visit: (leaf: Text | HTMLElement, start: number, len: number) => boolean | void
+	visit: (leaf: Text | HTMLElement, start: number, len: number, text?: string) => boolean | void,
+	includeAnchor = false
 ) => {
 	let off = 0;
-	const walk = (n: Node): boolean => {
+	const walk = (n: Node, inAnchor = false): boolean => {
 		if (n.nodeType === 3) {
-			const len = (n as Text).data.length;
-			if (visit(n as Text, off, len) === true) return true;
-			off += len;
+			const raw = (n as Text).data;
+			const txt = inAnchor ? raw.replace(/\u200B/g, '') : raw;
+			if (txt.length || !inAnchor) {
+				if (visit(n as Text, off, txt.length, txt) === true) return true;
+				off += txt.length;
+			}
 		} else if (n.nodeType === 1) {
 			const el = n as HTMLElement;
-			if (el.hasAttribute(CARET_ANCHOR_ATTR)) return false;
-			if (el.hasAttribute(ATOM_ATTR)) {
-				if (visit(el, off, 1) === true) return true;
-				off++;
+			if (el.hasAttribute(CARET_ANCHOR_ATTR)) {
+				if (!includeAnchor) return false;
+				inAnchor = true;
+			} else if (el.hasAttribute(ATOM_ATTR)) {
+				return visit(el, off++, 1) === true;
+			} else if (
+				el !== root &&
+				(el.hasAttribute('data-edytor-control') || ga(el, 'contenteditable') === 'false')
+			) {
 				return false;
+			} else if (el.hasAttribute('data-edytor-mark')) {
+				const slot = el.querySelector<HTMLElement>('[data-edytor-mark-slot]');
+				if (slot) return walk(slot, inAnchor);
 			}
-			for (let c = el.firstChild; c; c = c.nextSibling) if (walk(c)) return true;
+			for (let c = el.firstChild; c; c = c.nextSibling) if (walk(c, inAnchor)) return true;
 		}
 		return false;
 	};
@@ -76,14 +92,18 @@ const walkLeaves = (
 /** Read the canonical text representation of a block's content element (atoms as '\uFFFC'). */
 export const readDomText = (contentEl: HTMLElement): string => {
 	let out = '';
-	walkLeaves(contentEl, (leaf) => {
-		out +=
-			leaf.nodeType === 3
-				? leaf.parentElement?.classList?.contains('Apple-converted-space')
-					? (leaf as Text).data.replace(/\u00A0/g, ' ')
-					: (leaf as Text).data
-				: '\uFFFC';
-	});
+	walkLeaves(
+		contentEl,
+		(leaf, _start, _len, txt) => {
+			out +=
+				txt === undefined
+					? '\uFFFC'
+					: leaf.parentElement?.classList?.contains('Apple-converted-space')
+						? txt.replace(/\u00A0/g, ' ')
+						: txt;
+		},
+		true
+	);
 	return out;
 };
 
@@ -99,40 +119,36 @@ const findLeafOffset = (
 	return found;
 };
 
+const edgeBlockEl = (root: HTMLElement, last = false): HTMLElement | null => {
+	const list = root.querySelectorAll<HTMLElement>(C_SEL);
+	if (list.length) return (last ? list[list.length - 1]! : list[0]!).closest<HTMLElement>(B_SEL);
+	const bs = root.querySelectorAll<HTMLElement>(B_SEL);
+	return bs.length ? (last ? bs[bs.length - 1]! : bs[0]!) : null;
+};
+
 /** Resolve a DOM `(node, offset)` inside `host` to a single canonical `Point = { block, offset }`. */
 export const domToPoint = (host: HTMLElement, node: Node | null, offset: number): Point | null => {
 	if (!node || !host.contains(node)) return null;
 	const el = elOf(node);
-	const contentEl = el?.closest(C_SEL) as HTMLElement | null;
+	const contentEl = el?.closest<HTMLElement>(C_SEL) ?? null;
 
 	if (!contentEl && node.nodeType === 1) {
-		const container = node as HTMLElement;
-		if (node === host) {
-			const blocks = host.querySelectorAll<HTMLElement>(B_SEL);
-			if (!blocks.length) return null;
-			if (offset <= 0) {
-				const id = ga(blocks[0], BLOCK_ATTR);
-				return id ? { block: id, offset: 0 } : null;
-			}
-			if (offset >= host.childNodes.length) {
-				const last = blocks[blocks.length - 1]!;
-				const id = ga(last, BLOCK_ATTR);
-				const c = last.querySelector<HTMLElement>(C_SEL);
-				return id ? { block: id, offset: c ? readDomText(c).length : 0 } : null;
-			}
+		if (node === host && (offset <= 0 || offset >= host.childNodes.length)) {
+			const edge = edgeBlockEl(host, offset > 0);
+			const id = ga(edge, BLOCK_ATTR);
+			const c = offset > 0 ? edge?.querySelector<HTMLElement>(C_SEL) : null;
+			return id ? { block: id, offset: c ? readDomText(c).length : 0 } : null;
 		}
-		const child = container.childNodes[offset] as HTMLElement | undefined;
+		const child = node.childNodes[offset] as HTMLElement | undefined;
 		if (child?.nodeType === 1) {
-			const nested = child.hasAttribute(BLOCK_ATTR)
-				? child
-				: (child.closest(B_SEL) ?? child.querySelector<HTMLElement>(B_SEL));
+			const nested = edgeBlockEl(child) ?? child.closest(B_SEL);
 			const nid = ga(nested, BLOCK_ATTR);
-			if (nid && (node === host || nested !== container)) return { block: nid, offset: 0 };
+			if (nid && (node === host || nested !== node)) return { block: nid, offset: 0 };
 		}
 		if (node === host) return null;
 	}
 
-	const blockEl = (contentEl ?? el)?.closest(B_SEL) as HTMLElement | null;
+	const blockEl = (contentEl ?? el)?.closest<HTMLElement>(B_SEL);
 	const block = ga(blockEl, BLOCK_ATTR);
 	if (!block || !blockEl) return null;
 	const content = contentEl ?? blockEl.querySelector<HTMLElement>(C_SEL);
@@ -152,17 +168,21 @@ export const domToPoint = (host: HTMLElement, node: Node | null, offset: number)
 		walkLeaves(content, (leaf, start, len) =>
 			anchorEl.compareDocumentPosition(leaf) & 4 ? ((pos = start), true) : void (pos = start + len)
 		);
+		if (node.nodeType === 3)
+			pos += (node as Text).data.slice(0, offset).replace(/\u200B/g, '').length;
 		return { block, offset: pos };
 	}
 
 	if (node.nodeType === 3) {
 		const data = (node as Text).data;
 		let off = Math.min(offset, data.length);
-		if (off > 0 && off < data.length) {
-			const hi = data.charCodeAt(off - 1);
-			const lo = data.charCodeAt(off);
-			if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) off++;
-		}
+		if (
+			off > 0 &&
+			off < data.length &&
+			(data.charCodeAt(off - 1) & 0xfc00) === 0xd800 &&
+			(data.charCodeAt(off) & 0xfc00) === 0xdc00
+		)
+			off++;
 		return {
 			block,
 			offset:
@@ -170,15 +190,14 @@ export const domToPoint = (host: HTMLElement, node: Node | null, offset: number)
 		};
 	}
 
-	const container = node as HTMLElement;
-	const target = container.childNodes[offset] ?? null;
+	const target = node.childNodes[offset] ?? null;
 	let total = 0;
 	const resolved = findLeafOffset(content, (leaf, start, len) => {
-		const rel = target ? 0 : container.compareDocumentPosition(leaf);
+		const rel = target ? 0 : node.compareDocumentPosition(leaf);
 		if (
 			target
 				? leaf === target || target.contains(leaf)
-				: container !== content && !(rel & 16) && !!(rel & 4)
+				: node !== content && !(rel & 16) && !!(rel & 4)
 		)
 			return start;
 		total = start + len;
@@ -202,11 +221,20 @@ export const pointToDom = (
 		totalLen = start + len;
 		if (leaf.nodeType === 3) {
 			lastText = leaf as Text;
-			if (point.offset < totalLen || (point.offset === totalLen && !preferOutside)) {
-				return ((hit = { node: leaf, offset: Math.max(0, point.offset - start) }), true);
+			if (
+				preferOutside &&
+				point.offset === start &&
+				leaf.parentNode &&
+				leaf.parentNode !== content
+			) {
+				let w: Node = leaf;
+				while (w.parentNode && w.parentNode !== content) w = w.parentNode;
+				return ((hit = { node: content, offset: childIdx(content, w) }), true);
 			}
+			if (point.offset < totalLen || (point.offset === totalLen && !preferOutside))
+				return ((hit = { node: leaf, offset: Math.max(0, point.offset - start) }), true);
 		} else if (leaf.parentNode && point.offset <= start + 1) {
-			const idx = Array.prototype.indexOf.call(leaf.parentNode.childNodes, leaf);
+			const idx = childIdx(leaf.parentNode, leaf);
 			return (
 				(hit = { node: leaf.parentNode, offset: point.offset <= start ? idx : idx + 1 }),
 				true
@@ -214,16 +242,24 @@ export const pointToDom = (
 		}
 	});
 	if (hit) return hit;
-	if (preferOutside && point.offset >= totalLen)
-		return { node: content, offset: content.childNodes.length };
+	if (preferOutside && point.offset >= totalLen) {
+		return {
+			node: content,
+			offset: Math.max(
+				0,
+				content.childNodes.length - (content.lastChild?.nodeName === 'BR' ? 1 : 0)
+			)
+		};
+	}
 	return lastText
 		? { node: lastText, offset: (lastText as Text).data.length }
 		: { node: content, offset: 0 };
 };
 
-const voidBlockIdOf = (host: HTMLElement, node: Node | null): BlockId | null => {
+const voidBlockIdOf = (host: HTMLElement, node: Node | null, offset?: number): BlockId | null => {
 	if (!node || !host.contains(node) || isInEditableCaption(host, node)) return null;
-	const b = elOf(node)?.closest(B_SEL);
+	const ch = node === host && offset !== undefined ? host.childNodes[offset] : null;
+	const b = ch?.nodeType === 1 ? (ch as Element) : elOf(node)?.closest(B_SEL);
 	return ga(b, 'contenteditable') === 'false' ? ga(b, BLOCK_ATTR) : null;
 };
 
@@ -234,8 +270,9 @@ const readEndpointPair = (
 	n2: Node | null,
 	o2: number
 ): { voidId: BlockId } | { start: Point; end: Point } | null => {
-	const v1 = voidBlockIdOf(host, n1);
-	if (v1 && v1 === voidBlockIdOf(host, n2)) return { voidId: v1 };
+	const v1 = voidBlockIdOf(host, n1, o1);
+	const v2 = voidBlockIdOf(host, n2, n2 === host && o2 > o1 ? o2 - 1 : o2);
+	if (v1 && v1 === v2) return { voidId: v1 };
 	const start = domToPoint(host, n1, o1);
 	const end = domToPoint(host, n2, o2);
 	return start && end ? { start, end } : null;
@@ -251,19 +288,26 @@ export const readDomSelection = (host: HTMLElement): Selection => {
 		dom.focusNode,
 		dom.focusOffset
 	];
-	const root = host.getRootNode?.() as Document | ShadowRoot;
-	if ((!aNode || !host.contains(aNode)) && root && root !== host.ownerDocument) {
+	if (!aNode || !host.contains(aNode)) {
+		const shadowRoots: ShadowRoot[] = [];
+		for (let cur: Node | null = host; cur; ) {
+			const r = cur.getRootNode?.();
+			if (r && r !== host.ownerDocument && 'host' in r) {
+				shadowRoots.push(r as ShadowRoot);
+				cur = (r as ShadowRoot).host;
+			} else break;
+		}
 		const getComp = (dom as unknown as { getComposedRanges?: (...a: unknown[]) => StaticRange[] })
 			.getComposedRanges;
-		if (typeof getComp === 'function') {
+		if (shadowRoots.length && typeof getComp === 'function') {
 			let r: StaticRange | undefined;
 			try {
-				r = getComp.call(dom, { shadowRoots: [root] })?.[0];
+				r = getComp.call(dom, { shadowRoots })?.[0];
 			} catch {
 				try {
-					r = getComp.call(dom, root)?.[0];
+					r = getComp.apply(dom, shadowRoots)?.[0];
 				} catch {
-					r = undefined;
+					/* unsupported */
 				}
 			}
 			if (r)
@@ -321,10 +365,7 @@ export const writeDomSelection = (
 		if (dom.rangeCount && dom.anchorNode && host.contains(dom.anchorNode)) dom.removeAllRanges();
 		return;
 	}
-	const withMarks =
-		sel.marks !== undefined &&
-		sel.anchor.block === sel.focus.block &&
-		sel.anchor.offset === sel.focus.offset;
+	const withMarks = sel.marks !== undefined && isCollapsed(sel);
 	let a = pointToDom(contentOf, sel.anchor, withMarks);
 	let f = withMarks ? a : pointToDom(contentOf, sel.focus);
 	if (!a || !f) return;
@@ -357,14 +398,11 @@ export const writeDomSelection = (
 	}
 	try {
 		const r = host.ownerDocument.createRange();
-		const [s, e] =
-			(a.node === f.node
-				? a.offset - f.offset
-				: a.node.compareDocumentPosition(f.node) & 2
-					? 1
-					: -1) <= 0
-				? [a, f]
-				: [f, a];
+		const [s, e] = (
+			a.node === f.node ? a.offset > f.offset : !!(a.node.compareDocumentPosition(f.node) & 2)
+		)
+			? [f, a]
+			: [a, f];
 		r.setStart(s.node, s.offset);
 		r.setEnd(e.node, e.offset);
 		dom.removeAllRanges();
@@ -377,39 +415,55 @@ export const writeDomSelection = (
 const hasRect = (r?: DOMRect): r is DOMRect =>
 	!!r && (r.height > 0 || r.top !== 0 || r.bottom !== 0);
 
-/** Gently scroll the caret into view only when its rect lies outside the visible viewport/scroller. */
-export const scrollCaretIntoView = (host: HTMLElement): void => {
-	const doc = host.ownerDocument;
-	const win = doc.defaultView;
-	const dom = doc.getSelection();
-	if (!win || !dom?.rangeCount || !dom.focusNode || !host.contains(dom.focusNode)) return;
-	let rect: DOMRect | undefined;
+/** Measure the collapsed DOMRect of the browser's live focus caret inside `host`. */
+export const focusCaretRect = (host: HTMLElement): DOMRect | null => {
+	const dom = getSelectionFor(host);
+	if (!dom?.rangeCount || !dom.focusNode || !host.contains(dom.focusNode)) return null;
 	try {
-		const r = doc.createRange();
+		const r = host.ownerDocument.createRange();
 		r.setStart(dom.focusNode, dom.focusOffset);
 		r.collapse(true);
 		const first = r.getClientRects?.()[0];
 		const cand = hasRect(first) ? first : elOf(dom.focusNode)?.getBoundingClientRect?.();
-		rect = hasRect(cand) ? cand : undefined;
+		return hasRect(cand) ? cand : null;
 	} catch {
-		return;
+		return null;
 	}
-	if (!rect) return;
-	const delta = (top: number, bot: number) =>
-		rect.top < top + 24 ? rect.top - top - 24 : rect.bottom > bot - 24 ? rect.bottom - bot + 24 : 0;
+};
+
+/** Gently scroll the caret into view only when its rect lies outside the visible viewport/scroller. */
+export const scrollCaretIntoView = (host: HTMLElement): void => {
+	const doc = host.ownerDocument;
+	const win = doc.defaultView;
+	const rect = win ? focusCaretRect(host) : null;
+	if (!win || !rect) return;
+	const delta = (a: number, b: number, lo: number, hi: number, pad: number) =>
+		a < lo + pad ? a - lo - pad : b > hi - pad ? b - hi + pad : 0;
+	const pos = [rect.top, rect.bottom, rect.left, rect.right];
 	for (
 		let sc: HTMLElement | null = host;
 		sc && sc !== doc.body && sc !== doc.documentElement;
 		sc = sc.parentElement
 	) {
-		const ov = win.getComputedStyle?.(sc)?.overflowY;
-		if ((ov === 'auto' || ov === 'scroll') && sc.scrollHeight > sc.clientHeight) {
-			const sr = sc.getBoundingClientRect();
-			sc.scrollTop += delta(sr.top, sr.bottom);
-			return;
+		const cs = win.getComputedStyle?.(sc);
+		const oy = /auto|scroll/.test(cs?.overflowY ?? '') && sc.scrollHeight > sc.clientHeight;
+		const ox = /auto|scroll/.test(cs?.overflowX ?? '') && sc.scrollWidth > sc.clientWidth;
+		if (!oy && !ox) continue;
+		const sr = sc.getBoundingClientRect();
+		for (const [ok, k, a, b, lo, hi, pad] of [
+			[oy, 'scrollTop', 0, 1, sr.top, sr.bottom, 24],
+			[ox, 'scrollLeft', 2, 3, sr.left, sr.right, 16]
+		] as const) {
+			if (!ok) continue;
+			const prev = sc[k];
+			sc[k] += delta(pos[a]!, pos[b]!, lo, hi, pad);
+			const ap = sc[k] - prev;
+			((pos[a]! -= ap), (pos[b]! -= ap));
 		}
 	}
-	const vh = win.innerHeight || doc.documentElement.clientHeight;
-	const d = vh ? delta(0, vh) : 0;
-	if (d) win.scrollBy?.(0, d);
+	const vv = win.visualViewport;
+	const vpTop = vv?.offsetTop ?? 0;
+	const vpBot = vv ? vpTop + vv.height : win.innerHeight || doc.documentElement.clientHeight;
+	const dy = vpBot > vpTop ? delta(pos[0]!, pos[1]!, vpTop, vpBot, 24) : 0;
+	if (dy) win.scrollBy?.(0, dy);
 };

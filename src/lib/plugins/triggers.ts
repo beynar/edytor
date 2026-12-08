@@ -1,7 +1,8 @@
+import { portsOf } from '../core/local.js';
 import { caret, isCollapsed } from '../core/selection.js';
-import { pageLinkEnglish } from '../labels.js';
+import { UNTITLED } from '../labels.js';
 import type { AtomDef, BlockId, Editor, KeyHandler, Plugin } from '../core/types.js';
-import { escapeRegex } from './dom.js';
+import { domEl, escapeRegex, on } from './dom.js';
 
 export type TriggerRange = {
 	readonly block: BlockId;
@@ -65,24 +66,19 @@ export type PageLinkPluginOptions<T extends PageLinkItem = PageLinkItem> = {
 const isPromiseLike = <T>(v: unknown): v is PromiseLike<T> =>
 	typeof v === 'object' && v !== null && typeof (v as PromiseLike<T>).then === 'function';
 
-const editorTriggers = new WeakMap<Editor['keymap'], Map<string, TriggerController<unknown>>>();
+type TriggerMap = Map<string, TriggerController<unknown>>;
+const triggersOf = (ed: Editor) => portsOf(ed.keymap).triggers as TriggerMap | undefined;
 
 const registerTrigger = <T>(
 	editor: Editor,
 	trigger: string,
 	controller: TriggerController<T>
 ): (() => void) => {
-	let map = editorTriggers.get(editor.keymap);
-	if (!map) {
-		map = new Map();
-		editorTriggers.set(editor.keymap, map);
-	}
+	const map = triggersOf(editor) ?? ((portsOf(editor.keymap).triggers = new Map()) as TriggerMap);
 	map.set(trigger, controller as TriggerController<unknown>);
 	return () => {
-		const m = editorTriggers.get(editor.keymap);
-		if (m?.get(trigger) === (controller as TriggerController<unknown>)) {
-			m.delete(trigger);
-		}
+		const m = triggersOf(editor);
+		if (m?.get(trigger) === (controller as TriggerController<unknown>)) m.delete(trigger);
 	};
 };
 
@@ -91,7 +87,7 @@ export const getTriggerController = <T = unknown>(
 	editor: Editor,
 	trigger: string
 ): TriggerController<T> | undefined =>
-	editorTriggers.get(editor.keymap)?.get(trigger) as TriggerController<T> | undefined;
+	triggersOf(editor)?.get(trigger) as TriggerController<T> | undefined;
 
 /**
  * Headless inline trigger controller:
@@ -103,13 +99,18 @@ export const createTriggerController = <T>(
 	opts: TriggerOptions<T>
 ): TriggerController<T> => {
 	const trigger = opts.trigger;
-	const pattern = trigger ? new RegExp(`(?:^|\\s)${escapeRegex(trigger)}([^\\s]*)$`) : null;
+	const pattern = trigger
+		? new RegExp(`(?:^|[\\s\\uFFFC])${escapeRegex(trigger)}([^\\s\\uFFFC]*)$`)
+		: null;
 
-	let open = false;
-	let query = '';
-	let items: readonly T[] = [];
-	let selectedIndex = 0;
-	let loading = false;
+	const CLOSED: TriggerState<T> = {
+		open: false,
+		query: '',
+		items: [],
+		selectedIndex: 0,
+		loading: false
+	};
+	let st: TriggerState<T> = CLOSED;
 	let triggerBlock: BlockId | null = null;
 	let triggerOffset = 0;
 	let dismissed: { block: BlockId; offset: number } | null = null;
@@ -117,64 +118,51 @@ export const createTriggerController = <T>(
 	let destroyed = false;
 
 	const listeners = new Set<(state: TriggerState<T>) => void>();
-
-	const snapshot = (): TriggerState<T> => ({
-		open,
-		query,
-		items,
-		selectedIndex,
-		loading
-	});
-
+	const snapshot = (): TriggerState<T> => ({ ...st });
 	const emit = () => {
 		const s = snapshot();
 		for (const fn of listeners) fn(s);
 	};
+	const settle = (next: readonly T[]) => {
+		st = { ...st, items: [...next], loading: false, selectedIndex: 0 };
+		emit();
+	};
 
 	const resetClosed = (recordDismissed: boolean) => {
-		if (recordDismissed && triggerBlock !== null) {
-			dismissed = { block: triggerBlock, offset: triggerOffset };
-		} else if (!recordDismissed) {
-			dismissed = null;
-		}
-		if (!open && !loading) return;
+		dismissed =
+			recordDismissed && triggerBlock !== null
+				? { block: triggerBlock, offset: triggerOffset }
+				: recordDismissed
+					? dismissed
+					: null;
+		if (!st.open && !st.loading) return;
 		requestId++;
-		open = false;
-		query = '';
-		items = [];
-		selectedIndex = 0;
-		loading = false;
-		triggerBlock = null;
+		st = CLOSED;
 		triggerOffset = 0;
+		triggerBlock = null;
 		emit();
 	};
 
 	const close = () => {
-		if (!open) return;
-		resetClosed(true);
+		if (st.open) resetClosed(true);
 	};
 
 	const move = (delta: number) => {
-		if (!open || !items.length) return;
-		const len = items.length;
-		const next = (((selectedIndex + delta) % len) + len) % len;
-		if (next === selectedIndex) return;
-		selectedIndex = next;
-		emit();
+		if (!st.open || !st.items.length) return;
+		const len = st.items.length;
+		const next = (((st.selectedIndex + delta) % len) + len) % len;
+		if (next !== st.selectedIndex) ((st = { ...st, selectedIndex: next }), emit());
 	};
 
 	const choose = (): boolean => {
-		if (!open || loading || !items.length || triggerBlock === null) return false;
-		const item = items[selectedIndex];
+		if (!st.open || st.loading || !st.items.length || triggerBlock === null) return false;
+		const item = st.items[st.selectedIndex];
 		if (item === undefined) return false;
-		const block = triggerBlock;
-		const from = triggerOffset;
-		const sel = editor.selection;
+		const [block, from, sel] = [triggerBlock, triggerOffset, editor.selection];
 		const to =
 			sel?.kind === 'range' && sel.anchor.block === block
 				? sel.anchor.offset
-				: from + trigger.length + query.length;
-
+				: from + trigger.length + st.query.length;
 		resetClosed(false);
 		opts.onSelect(editor, item, { block, from, to });
 		return true;
@@ -186,137 +174,69 @@ export const createTriggerController = <T>(
 		try {
 			res = opts.search(q);
 		} catch {
-			items = [];
-			loading = false;
-			selectedIndex = 0;
-			emit();
-			return;
+			return settle([]);
 		}
 		if (isPromiseLike<readonly T[]>(res)) {
-			loading = true;
+			st = { ...st, loading: true };
 			emit();
-			res.then(
-				(next) => {
-					if (destroyed || req !== requestId || !open) return;
-					items = [...next];
-					loading = false;
-					selectedIndex = 0;
-					emit();
-				},
-				() => {
-					if (destroyed || req !== requestId || !open) return;
-					items = [];
-					loading = false;
-					selectedIndex = 0;
-					emit();
-				}
-			);
-		} else {
-			items = [...res];
-			loading = false;
-			selectedIndex = 0;
-			emit();
-		}
+			const finish = (next: readonly T[]) => {
+				if (!destroyed && req === requestId && st.open) settle(next);
+			};
+			res.then(finish, () => finish([]));
+		} else settle(res);
 	};
 
 	const syncFromEditor = () => {
 		if (destroyed || !pattern) return;
 		const sel = editor.selection;
-		if (editor.readonly || sel?.kind !== 'range' || !isCollapsed(sel)) {
-			resetClosed(false);
-			return;
-		}
-
-		const blockId = sel.anchor.block;
-		const offset = sel.anchor.offset;
+		if (editor.readonly || sel?.kind !== 'range' || !isCollapsed(sel)) return resetClosed(false);
+		const { block: blockId, offset } = sel.anchor;
 		const blk = editor.doc.block(blockId);
-		if (!blk || blk.type === 'code' || editor.roleOf(blk.type)?.void) {
-			resetClosed(false);
-			return;
-		}
-
-		const before = editor.doc.textOf(blockId).slice(0, offset);
-		const match = pattern.exec(before);
-		if (!match) {
-			resetClosed(false);
-			return;
-		}
-
+		if (!blk || blk.type === 'code' || editor.roleOf(blk.type)?.void) return resetClosed(false);
+		const match = pattern.exec(editor.doc.textOf(blockId).slice(0, offset));
+		if (!match) return resetClosed(false);
 		const q = match[1] ?? '';
 		const from = offset - q.length - trigger.length;
-		if (dismissed && dismissed.block === blockId && dismissed.offset === from) {
-			return;
-		}
+		if (dismissed?.block === blockId && dismissed.offset === from) return;
 		dismissed = null;
-
-		const needsSearch = !open || query !== q || triggerBlock !== blockId || triggerOffset !== from;
-		open = true;
-		query = q;
+		const needsSearch =
+			!st.open || st.query !== q || triggerBlock !== blockId || triggerOffset !== from;
+		st = { ...st, open: true, query: q };
 		triggerBlock = blockId;
 		triggerOffset = from;
-
 		if (needsSearch) runSearch(q);
 	};
 
 	const offEditor = editor.subscribe(syncFromEditor);
-
+	const whenOpen =
+		(fn: () => boolean | void): KeyHandler =>
+		() =>
+			st.open && (fn() ?? true);
 	const bindings: [string, KeyHandler][] = [
-		[
-			'arrowdown',
-			() => {
-				if (!open) return false;
-				move(1);
-				return true;
-			}
-		],
-		[
-			'arrowup',
-			() => {
-				if (!open) return false;
-				move(-1);
-				return true;
-			}
-		],
-		[
-			'enter',
-			() => {
-				if (!open) return false;
-				return choose();
-			}
-		],
-		[
-			'escape',
-			() => {
-				if (!open) return false;
-				close();
-				return true;
-			}
-		]
+		['arrowdown', whenOpen(() => void move(1))],
+		['arrowup', whenOpen(() => void move(-1))],
+		['enter', whenOpen(choose)],
+		['escape', whenOpen(close)]
 	];
-
-	for (const [chord, handler] of bindings) {
-		const list = editor.keymap.get(chord) ?? [];
-		list.push(handler);
-		editor.keymap.set(chord, list);
-	}
-
+	for (const [chord, handler] of bindings)
+		(editor.keymap.get(chord) ?? editor.keymap.set(chord, []).get(chord)!).push(handler);
 	syncFromEditor();
 
 	return {
 		get open() {
-			return open;
+			return st.open;
 		},
 		get query() {
-			return query;
+			return st.query;
 		},
 		get items() {
-			return items;
+			return st.items;
 		},
 		get selectedIndex() {
-			return selectedIndex;
+			return st.selectedIndex;
 		},
 		get loading() {
-			return loading;
+			return st.loading;
 		},
 		get state() {
 			return snapshot();
@@ -324,10 +244,7 @@ export const createTriggerController = <T>(
 		move,
 		choose,
 		close,
-		subscribe: (fn) => {
-			listeners.add(fn);
-			return () => listeners.delete(fn);
-		},
+		subscribe: (fn) => (listeners.add(fn), () => listeners.delete(fn)),
 		destroy: () => {
 			if (destroyed) return;
 			destroyed = true;
@@ -335,134 +252,125 @@ export const createTriggerController = <T>(
 			offEditor();
 			for (const [chord, handler] of bindings) {
 				const list = editor.keymap.get(chord);
-				if (!list) continue;
-				const idx = list.indexOf(handler);
-				if (idx >= 0) list.splice(idx, 1);
-				if (!list.length) editor.keymap.delete(chord);
+				const idx = list ? list.indexOf(handler) : -1;
+				if (idx >= 0) list!.splice(idx, 1);
+				if (list && !list.length) editor.keymap.delete(chord);
 			}
 			listeners.clear();
 		}
 	};
 };
 
+const atomTriggerPlugin =
+	<T>(
+		atomName: string,
+		defaultTrigger: string,
+		origin: string,
+		toData: (item: T) => Record<string, unknown>,
+		atomDef: (opts: { onOpen?: PageLinkPluginOptions['onOpen'] }) => AtomDef
+	) =>
+	(opts: {
+		search: TriggerOptions<T>['search'];
+		trigger?: string;
+		onSelect?: TriggerOptions<T>['onSelect'];
+		onController?: (c: TriggerController<T>) => void;
+		onOpen?: PageLinkPluginOptions['onOpen'];
+	}): Plugin => {
+		const trigger = opts.trigger ?? defaultTrigger;
+		return (editor) => {
+			const controller = createTriggerController<T>(editor, {
+				trigger,
+				search: opts.search,
+				onSelect:
+					opts.onSelect ??
+					((ed, item, r) => {
+						ed.transact((tx) => {
+							tx.splice(r.block, r.from, Math.max(0, r.to - r.from), {
+								type: atomName,
+								data: toData(item)
+							});
+							tx.select(caret(r.block, r.from + 1));
+						}, origin);
+					})
+			});
+			const unregister = registerTrigger(editor, trigger, controller);
+			opts.onController?.(controller);
+			return {
+				atoms: { [atomName]: atomDef(opts) },
+				onDestroy: () => (unregister(), controller.destroy())
+			};
+		};
+	};
+
 /** Mention plugin: registers the `mention` inline atom and the `@` trigger controller. */
 export const mentionPlugin = <T extends MentionItem = MentionItem>(
 	opts: MentionPluginOptions<T>
-): Plugin => {
-	const trigger = opts.trigger ?? '@';
-	return (editor) => {
-		const controller = createTriggerController<T>(editor, {
-			trigger,
-			search: opts.search,
-			onSelect:
-				opts.onSelect ??
-				((ed, item, range) => {
-					ed.transact((tx) => {
-						const data: Record<string, unknown> = { id: item.id, label: item.label };
-						if (typeof item.avatar === 'string' && item.avatar) data.avatar = item.avatar;
-						tx.splice(range.block, range.from, Math.max(0, range.to - range.from), {
-							type: 'mention',
-							data
-						});
-						tx.select(caret(range.block, range.from + 1));
-					}, 'mention');
-				})
-		});
-		const unregister = registerTrigger(editor, trigger, controller);
-		opts.onController?.(controller);
-
-		const atomDef: AtomDef = {
+): Plugin =>
+	atomTriggerPlugin<T>(
+		'mention',
+		'@',
+		'mention',
+		(item) => ({
+			id: item.id,
+			label: item.label,
+			...(typeof item.avatar === 'string' && item.avatar ? { avatar: item.avatar } : {})
+		}),
+		() => ({
 			tag: 'span',
 			class: 'edytor-mention v9-mention',
 			mount: (host, { atom }) => {
 				const id = typeof atom.data?.id === 'string' ? atom.data.id : '';
-				const label = String(atom.data?.label ?? id);
 				if (id) host.setAttribute('data-mention-id', id);
-				host.textContent = `@${label}`;
+				host.textContent = `@${String(atom.data?.label ?? id)}`;
 			}
-		};
-
-		return {
-			atoms: { mention: atomDef },
-			onDestroy: () => {
-				unregister();
-				controller.destroy();
-			}
-		};
-	};
-};
+		})
+	)(opts);
 
 /** Page-link plugin: registers the `pageLink` inline atom and the `[[` trigger controller. */
 export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 	opts: PageLinkPluginOptions<T>
-): Plugin => {
-	const trigger = opts.trigger ?? '[[';
-	return (editor) => {
-		const controller = createTriggerController<T>(editor, {
-			trigger,
-			search: opts.search,
-			onSelect:
-				opts.onSelect ??
-				((ed, item, range) => {
-					ed.transact((tx) => {
-						const data: Record<string, unknown> = { id: item.id, title: item.title };
-						if (typeof item.icon === 'string') data.icon = item.icon;
-						if (typeof item.href === 'string' && item.href) data.href = item.href;
-						tx.splice(range.block, range.from, Math.max(0, range.to - range.from), {
-							type: 'pageLink',
-							data
-						});
-						tx.select(caret(range.block, range.from + 1));
-					}, 'page-link');
-				})
-		});
-		const unregister = registerTrigger(editor, trigger, controller);
-		opts.onController?.(controller);
-
-		const atomDef: AtomDef = {
+): Plugin =>
+	atomTriggerPlugin<T>(
+		'pageLink',
+		'[[',
+		'page-link',
+		(item) => ({
+			id: item.id,
+			title: item.title,
+			...(typeof item.icon === 'string' ? { icon: item.icon } : {}),
+			...(typeof item.href === 'string' && item.href ? { href: item.href } : {})
+		}),
+		(o) => ({
 			tag: 'span',
 			class: 'edytor-page-link v9-page-link',
 			mount: (host, { atom }) => {
 				const doc = host.ownerDocument;
-				const id = typeof atom.data?.id === 'string' ? atom.data.id : '';
-				const title = String(atom.data?.title ?? atom.data?.label ?? pageLinkEnglish.untitled);
-				const icon = typeof atom.data?.icon === 'string' ? atom.data.icon : '📄';
-				const href = typeof atom.data?.href === 'string' ? atom.data.href : undefined;
+				const d = atom.data;
+				const s = (k: string) => (typeof d?.[k] === 'string' ? (d[k] as string) : undefined);
+				const id = s('id') ?? '';
+				const title = String(d?.title ?? d?.label ?? UNTITLED);
+				const icon = s('icon') ?? '📄';
+				const href = s('href');
 				if (id) host.setAttribute('data-page-id', id);
-				host.replaceChildren();
-				if (icon) {
-					const iconEl = doc.createElement('span');
-					iconEl.className = 'icon';
-					iconEl.textContent = icon;
-					host.append(iconEl, doc.createTextNode(' '));
-				}
-				const titleEl =
-					href && /^(?:https?:|\/(?!\/)|#)/i.test(href)
-						? doc.createElement('a')
-						: doc.createElement('span');
-				titleEl.className = 'title';
-				titleEl.textContent = title;
-				if (titleEl instanceof HTMLAnchorElement && href) {
-					titleEl.href = href;
-					titleEl.rel = 'noopener noreferrer';
-				}
-				host.appendChild(titleEl);
-				if (!opts.onOpen) return;
-				const onClick = (e: MouseEvent) => {
-					if (href) e.preventDefault();
-					opts.onOpen?.({ id, title, ...(href ? { href } : {}) });
-				};
-				host.addEventListener('click', onClick);
-				return () => host.removeEventListener('click', onClick);
+				const isLink = !!href && /^(?:https?:|\/(?!\/)|#)/i.test(href);
+				host.replaceChildren(
+					...(icon ? [domEl(doc, 'span', { class: 'icon' }, icon), doc.createTextNode(' ')] : []),
+					domEl(
+						doc,
+						isLink ? 'a' : 'span',
+						{ class: 'title', ...(isLink ? { href: href!, rel: 'noopener noreferrer' } : {}) },
+						title
+					)
+				);
+				if (!o.onOpen) return;
+				return on(
+					host,
+					'click',
+					((e: MouseEvent) => (
+						href && e.preventDefault(),
+						o.onOpen?.({ id, title, ...(href ? { href } : {}) })
+					)) as EventListener
+				);
 			}
-		};
-
-		return {
-			atoms: { pageLink: atomDef },
-			onDestroy: () => {
-				unregister();
-				controller.destroy();
-			}
-		};
-	};
-};
+		})
+	)(opts);

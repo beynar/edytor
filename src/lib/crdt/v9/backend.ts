@@ -34,11 +34,15 @@ import { bindBlockAttribution } from '../attribution/block.js';
 import { docHistory } from '../doc/history.js';
 import type { DocAnchor } from '../doc/types.js';
 import {
+	canCoalesce,
+	hasKeys,
 	historyHooks,
 	nextId,
 	pruneMoveIds,
+	trackableStep,
 	UNTRACKED_ORIGIN,
-	type HistorySelSlot
+	type HistorySelSlot,
+	type UndoStepTrack
 } from '../../core/local.js';
 import type {
 	Anchor,
@@ -101,8 +105,6 @@ const toCrdtSpec = (spec: BlockSpec, mint?: (p: string) => string): CrdtBlockSpe
 		: {}),
 	...(spec.children?.length ? { children: spec.children.map((c) => toCrdtSpec(c, mint)) } : {})
 });
-
-const hasKeys = (o?: Record<string, unknown>): boolean => !!o && Object.keys(o).length > 0;
 
 const fromCrdtRun = (r: CrdtRun): ContentRun =>
 	r.kind === 'inline'
@@ -178,7 +180,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	});
 	const UNSET = Symbol();
 	let lastTrackedOrigin: unknown;
-	let lastOpKind: 'ins' | 'del' | 'other' | null = null;
+	let lastTrack: UndoStepTrack | null = null;
 	let commitOrigin: unknown = UNSET;
 
 	let changeVersion = 0;
@@ -280,25 +282,18 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	const commit = (ops: readonly Op[], origin: unknown = 'local'): ChangeReport | null => {
 		if (!ops.length || disposed) return null;
 		const isUntracked = origin === um || UNTRACKED_ORIGIN.test(String(origin));
-		const opKind: 'ins' | 'del' | 'other' =
-			ops.length === 1 && ops[0]!.op === 'splice'
-				? ops[0]!.del > 0 && ops[0]!.ins === undefined
-					? 'del'
-					: ops[0]!.del === 0
-						? 'ins'
-						: 'other'
-				: 'other';
+		const nextTrack = origin === 'columns-normalize' ? lastTrack : canCoalesce(lastTrack, ops);
 		const hasSplit = ops.some((o) => o.op === 'split');
 		if (
 			!isUntracked &&
 			origin !== 'columns-normalize' &&
-			(origin !== lastTrackedOrigin || (lastOpKind && opKind !== lastOpKind && opKind !== 'other'))
+			(origin !== lastTrackedOrigin || nextTrack === null)
 		) {
 			um.stopCapturing();
 		}
 		if (!isUntracked && origin !== 'columns-normalize') {
 			lastTrackedOrigin = origin;
-			lastOpKind = opKind;
+			lastTrack = nextTrack ?? trackableStep(ops);
 		}
 		const yOrigin = isUntracked ? origin : 'local';
 		const report = captureReport(() => {
@@ -451,9 +446,9 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 				commitOrigin = prevOrigin;
 			}
 		});
-		if (!isUntracked && hasSplit) {
+		if (!isUntracked && origin !== 'columns-normalize' && (hasSplit || lastTrack === 1)) {
 			um.stopCapturing();
-			lastOpKind = null;
+			lastTrack = null;
 		}
 		return report;
 	};
@@ -593,9 +588,12 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		seed,
 		canUndo: () => um.canUndo(),
 		canRedo: () => um.canRedo(),
-		undo: () => (um.canUndo() ? captureReport(() => um.undo()) : null),
-		redo: () => (um.canRedo() ? captureReport(() => um.redo()) : null),
-		stopCapturing: () => um.stopCapturing(),
+		undo: () => ((lastTrack = null), um.canUndo() ? captureReport(() => um.undo()) : null),
+		redo: () => ((lastTrack = null), um.canRedo() ? captureReport(() => um.redo()) : null),
+		stopCapturing: () => {
+			lastTrack = null;
+			um.stopCapturing();
+		},
 		anchorAt: (p: Point): Anchor | null => {
 			const { blocks, own } = runsView.view();
 			if (!blocks.has(p.block)) return null;

@@ -27,7 +27,8 @@ export {
 	insertText,
 	setMark,
 	splitBlock,
-	toggleMark
+	toggleMark,
+	type DeleteUnit
 } from './commands/text.js';
 export {
 	deleteBlocks,
@@ -42,10 +43,10 @@ export {
 export {
 	EDYTOR_FRAGMENT_MIME,
 	onUrlPaste,
-	parseHtmlToBlocks,
 	pasteDataTransfer,
 	serializeSelection
 } from './commands/clipboard.js';
+export { parseHtmlToBlocks } from './commands/html.js';
 
 // Imperative DOM view (0 KB Svelte)
 export { createView, type ViewHandle } from './view/view.js';

@@ -1,22 +1,108 @@
 import { blocksSelection, orderedRange } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Tx } from '../core/types.js';
+import { observeResize, startDrag } from '../utils/dom.js';
+import { domEl } from '../view/render.js';
+export { domEl };
 
-/** Batch `setAttribute` calls on plugin-mounted DOM nodes. */
-export const setAttrs = (el: Element, attrs: Record<string, string>): void => {
-	for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+export const on = (
+	el: EventTarget,
+	ev: string,
+	fn: EventListener,
+	cleanups?: (() => void)[],
+	opts?: AddEventListenerOptions
+): (() => void) => {
+	el.addEventListener(ev, fn, opts);
+	const off = () => el.removeEventListener(ev, fn, opts);
+	cleanups?.push(off);
+	return off;
 };
 
-/** Create a plugin-mounted element with optional attributes and text content. */
-export const domEl = <K extends keyof HTMLElementTagNameMap>(
+export type ResizeSetup = (
+	e: PointerEvent
+) => { onMove: (me: PointerEvent) => void; onEnd: (commit: boolean) => void } | null;
+
+export const createResizeLayer = (
 	doc: Document,
-	tag: K,
-	attrs?: Record<string, string>,
-	text?: string
-): HTMLElementTagNameMap[K] => {
-	const el = doc.createElement(tag);
-	if (attrs) setAttrs(el, attrs);
-	if (text !== undefined) el.textContent = text;
-	return el;
+	cls: string,
+	observeEl: HTMLElement,
+	ed: Editor,
+	onChangeFilter: (c: Parameters<Parameters<Editor['onChange']>[0]>[0]) => boolean,
+	sync: (
+		force: boolean,
+		clear: () => void,
+		layer: HTMLElement,
+		cleanups: (() => void)[],
+		bind: (handle: HTMLElement, setup: ResizeSetup) => void
+	) => void,
+	extraDestroy?: () => void
+) => {
+	const layer = domEl(doc, 'div', {
+		class: cls,
+		'data-edytor-control': '',
+		contenteditable: 'false'
+	});
+	const drag: { c: (() => void) | null } = { c: null };
+	const cleanups: (() => void)[] = [];
+	const clear = () => {
+		for (const fn of cleanups.splice(0)) fn();
+		if (layer.childElementCount) layer.replaceChildren();
+	};
+	const bind = (handle: HTMLElement, setup: ResizeSetup) =>
+		bindResize(handle, ed, cleanups, drag, handle, 'data-dragging', setup);
+	const run = (force = false) => {
+		if (!drag.c) sync(force, clear, layer, cleanups, bind);
+	};
+	const offResize = observeResize(observeEl, () => run());
+	const offChange = ed.onChange((c) => onChangeFilter(c) && run(true));
+	queueMicrotask(() => run(true));
+	return {
+		layer,
+		run,
+		isDragging: () => !!drag.c,
+		cancel: () => drag.c?.(),
+		lifecycle: {
+			update: () => (ed.readonly && drag.c?.(), run(true)),
+			destroy: () => (drag.c?.(), clear(), extraDestroy?.(), offResize(), offChange())
+		}
+	};
+};
+
+/** Strip control chars and outer whitespace from a candidate URL/href string. */
+export const cleanHref = (value: unknown): string =>
+	typeof value === 'string'
+		? // eslint-disable-next-line no-control-regex
+			value.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '')
+		: '';
+
+/** Attach a horizontal pointer-drag resize handler with live preview, Escape cancel, and cleanup registration. */
+export const bindResize = (
+	handle: HTMLElement,
+	editor: Editor,
+	cleanups: (() => void)[],
+	drag: { c: (() => void) | null },
+	dragHost: HTMLElement,
+	dragAttr: string,
+	setup: ResizeSetup
+): void => {
+	handle.style.touchAction = 'none';
+	on(
+		handle,
+		'pointerdown',
+		((e: PointerEvent) => {
+			if (drag.c || e.button !== 0 || editor.readonly) return;
+			e.preventDefault();
+			e.stopPropagation();
+			const s = setup(e);
+			if (!s) return;
+			dragHost.setAttribute(dragAttr, 'true');
+			drag.c = startDrag(handle, e, s.onMove, (commit) => {
+				drag.c = null;
+				dragHost.removeAttribute(dragAttr);
+				s.onEnd(commit);
+			});
+		}) as EventListener,
+		cleanups
+	);
 };
 
 /** Dispatch a bubbling custom event on the enclosing `[data-edytor]` host. */

@@ -21,10 +21,7 @@ const sameOptMarks = (a?: Marks, b?: Marks): boolean => {
 	if (a === b) return true;
 	if (!a || !b) return false;
 	const ka = Object.keys(a);
-	const kb = Object.keys(b);
-	if (ka.length !== kb.length) return false;
-	for (const k of ka) if (a[k] !== b[k]) return false;
-	return true;
+	return ka.length === Object.keys(b).length && ka.every((k) => a[k] === b[k]);
 };
 
 export const sameSelection = (a: Selection, b: Selection): boolean => {
@@ -59,6 +56,22 @@ export const orderedRange = (
 		: { start: sel.focus, end: sel.anchor, backward: true };
 };
 
+/** Pull a hanging range (`start.offset === 0 && end.offset === 0` across blocks) back to the end of the preceding stop. */
+export const unhangRange = (
+	doc: DocView,
+	r: { start: Point; end: Point },
+	isStop?: (id: BlockId) => boolean
+): { start: Point; end: Point } => {
+	if (r.start.block === r.end.block || r.start.offset > 0 || r.end.offset > 0) return r;
+	const ord = doc.order();
+	const startIdx = doc.indexOf(r.start.block);
+	let i = doc.indexOf(r.end.block) - 1;
+	while (i > startIdx && isStop && !isStop(ord[i]!)) i--;
+	if (i < startIdx || !ord[i]) return r;
+	const prev = ord[i]!;
+	return { start: r.start, end: { block: prev, offset: doc.lengthOf(prev) } };
+};
+
 /** Clamp a point into a live block's valid offset range. */
 export const clampPoint = (doc: DocView, p: Point): Point | null => {
 	if (!doc.block(p.block)) return null;
@@ -76,21 +89,20 @@ export const repairSelection = (doc: DocView, sel: Selection): Selection => {
 	};
 	if (sel.kind === 'blocks') {
 		const live = sel.ids.filter((id) => doc.block(id) !== undefined);
-		return live.length
-			? live.length === sel.ids.length
+		return !live.length
+			? firstCaret()
+			: live.length === sel.ids.length
 				? sel
-				: { kind: 'blocks', ids: live }
-			: firstCaret();
+				: { kind: 'blocks', ids: live };
 	}
 	const anchor = clampPoint(doc, sel.anchor);
 	const focus = clampPoint(doc, sel.focus);
-	if (anchor && focus) {
+	if (anchor && focus)
 		return anchor === sel.anchor && focus === sel.focus
 			? sel
 			: rangeSelection(anchor, focus, sel.marks);
-	}
-	const fallback = anchor ?? focus;
-	return fallback ? caret(fallback.block, fallback.offset) : firstCaret();
+	const fb = anchor ?? focus;
+	return fb ? caret(fb.block, fb.offset) : firstCaret();
 };
 
 /** Blocks spanned by a range selection in display order. */

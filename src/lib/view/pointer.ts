@@ -36,12 +36,7 @@ const isInteractiveControl = (host: HTMLElement, target: EventTarget | null): bo
 	const a = el.closest('a[href]');
 	if (!a || isInEditableCaption(host, a)) return false;
 	const c = a.closest(`[${CONTENT_ATTR}]`);
-	return (
-		!c ||
-		!host.contains(c) ||
-		c.getAttribute('contenteditable') === 'false' ||
-		!!a.closest('[contenteditable="false"]')
-	);
+	return !c || !host.contains(c) || !!a.closest('[contenteditable="false"]');
 };
 
 export const caretPointFromEvent = (host: HTMLElement, e: MouseEvent): Point | null => {
@@ -50,8 +45,14 @@ export const caretPointFromEvent = (host: HTMLElement, e: MouseEvent): Point | n
 	const p1 = pos && domToPoint(host, pos.offsetNode, pos.offset);
 	if (p1) return p1;
 	const r = doc.caretRangeFromPoint?.(e.clientX, e.clientY);
-	const p2 = r && domToPoint(host, r.startContainer, r.startOffset);
-	return p2 ?? (e.target instanceof Node ? domToPoint(host, e.target, 0) : null);
+	return (
+		(r && domToPoint(host, r.startContainer, r.startOffset)) ||
+		((pos || r) && e.target === host
+			? null
+			: e.target instanceof Node
+				? domToPoint(host, e.target, 0)
+				: null)
+	);
 };
 
 const isBelowLastBlock = (
@@ -73,21 +74,26 @@ export const attachPointer = (
 	host: HTMLElement,
 	contentOf: (id: BlockId) => HTMLElement | undefined
 ): (() => void) => {
+	const { doc } = editor;
 	let dragging = false;
 	let justDragged = false;
 	let dragAnchor: Point | null = null;
 
 	const isVoid = (id: BlockId): boolean => !!roleOfBlock(editor, id)?.void;
+	const hitVoid = (id: BlockId | null, target: EventTarget | null) =>
+		!!id && isVoid(id) && !isInEditableCaption(host, target);
 	const lastBlockEl = () => {
-		const lastId = editor.doc.order().at(-1);
+		const lastId = doc.order().at(-1);
 		return lastId ? (contentOf(lastId)?.closest(`[${BLOCK_ATTR}]`) as HTMLElement | null) : null;
 	};
+	const belowLast = (e: MouseEvent) => isBelowLastBlock(host, lastBlockEl(), e);
 	const insertDefault = (parent: BlockId | null, index: number, origin?: string) =>
 		editor.transact((tx) => !!insertDefaultInTx(editor, tx, parent, index), origin);
 
 	const handleSpecial = (e: MouseEvent, allowShift: boolean): boolean => {
 		if (isInteractiveControl(host, e.target)) return false;
 		const finish = (sel?: Selection): true => {
+			editor.backend.stopCapturing();
 			if (sel !== undefined) editor.setSelection(sel);
 			e.preventDefault();
 			host.focus({ preventScroll: true });
@@ -99,16 +105,15 @@ export const attachPointer = (
 		if (emptyBody && host.contains(emptyBody) && !editor.readonly) {
 			const parentId = emptyBody.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR);
 			if (parentId) {
-				const existing = editor.doc.children(parentId);
+				const existing = doc.children(parentId);
 				if (existing.length) return finish(caret(existing[0]!, 0));
-				insertDefault(parentId, 0);
-				return finish();
+				return (insertDefault(parentId, 0), finish());
 			}
 		}
 
 		if (e.type === 'click' && (e.metaKey || (!isMacPlatform() && e.ctrlKey))) {
-			const link = targetEl?.closest('a[href]') as HTMLAnchorElement | null;
-			if (link && host.contains(link) && link.href) {
+			const link = targetEl?.closest<HTMLAnchorElement>('a[href]');
+			if (link?.href && host.contains(link)) {
 				e.preventDefault();
 				host.ownerDocument.defaultView?.open?.(link.href, '_blank', 'noopener,noreferrer');
 				return true;
@@ -116,12 +121,12 @@ export const attachPointer = (
 		}
 
 		const id = blockIdOf(host, e.target);
-		if (id && isVoid(id) && !isInEditableCaption(host, e.target))
-			return finish(blocksSelection([id]));
+		if (hitVoid(id, e.target)) return finish(blocksSelection([id!]));
 		if (id && e.detail < 2) {
 			const atomEl = targetEl?.closest(`[${ATOM_ATTR}]`);
 			const pt = atomEl && host.contains(atomEl) ? domToPoint(host, atomEl, 0) : null;
 			if (pt) {
+				if (!allowShift && e.shiftKey) return true;
 				return finish(
 					rangeSelection(
 						allowShift && e.shiftKey && editor.selection?.kind === 'range'
@@ -132,27 +137,27 @@ export const attachPointer = (
 				);
 			}
 		}
-		if (e.detail >= 3 && id) {
+		if (e.detail >= 3 && id)
 			return finish(
-				rangeSelection({ block: id, offset: 0 }, { block: id, offset: editor.doc.lengthOf(id) })
+				rangeSelection({ block: id, offset: 0 }, { block: id, offset: doc.lengthOf(id) })
 			);
-		}
-		if (isBelowLastBlock(host, lastBlockEl(), e)) {
-			const ord = editor.doc.order();
+
+		if (belowLast(e)) {
+			const ord = doc.order();
 			if (!ord.length) {
 				if (!editor.readonly) insertDefault(null, 0, 'materialize');
 			} else {
-				const topKids = editor.doc.children(null);
+				const topKids = doc.children(null);
 				const lastTop = topKids.at(-1);
 				const isDef =
 					!!lastTop &&
-					editor.doc.block(lastTop)?.type === editor.defaultBlockType &&
-					!editor.doc.children(lastTop).length;
+					doc.block(lastTop)?.type === editor.defaultBlockType &&
+					!doc.children(lastTop).length;
 				if (!isDef && !editor.readonly && !e.shiftKey) insertDefault(null, topKids.length);
 				else {
 					const lastId = ord.at(-1)!;
 					if (isVoid(lastId)) return finish(blocksSelection([lastId]));
-					const endPt: Point = { block: lastId, offset: editor.doc.lengthOf(lastId) };
+					const endPt: Point = { block: lastId, offset: doc.lengthOf(lastId) };
 					return finish(
 						e.shiftKey && editor.selection?.kind === 'range'
 							? rangeSelection(editor.selection.anchor, endPt)
@@ -169,10 +174,7 @@ export const attachPointer = (
 		return false;
 	};
 
-	const cancelDrag = () => {
-		dragging = false;
-		dragAnchor = null;
-	};
+	const cancelDrag = () => ((dragging = false), (dragAnchor = null));
 
 	const offHost = bindEvents(host, [
 		[
@@ -182,10 +184,10 @@ export const attachPointer = (
 				if (isInteractiveControl(host, e.target)) return void (dragging = false);
 				justDragged = false;
 				const id = blockIdOf(host, e.target);
-				const voidHit = !!id && isVoid(id) && !isInEditableCaption(host, e.target);
-				if (voidHit || (e.detail >= 3 && id) || isBelowLastBlock(host, lastBlockEl(), e)) {
+				const special = hitVoid(id, e.target) || (e.detail >= 3 && !!id);
+				if (special || belowLast(e)) {
 					dragging = false;
-					if (voidHit || (e.detail >= 3 && id)) handleSpecial(e, false);
+					if (special) handleSpecial(e, false);
 					return;
 				}
 				dragging = true;
@@ -204,9 +206,10 @@ export const attachPointer = (
 		[
 			'click',
 			((e: MouseEvent) => {
-				if (e.button !== 0) return;
-				if (justDragged) justDragged = false;
-				else handleSpecial(e, false);
+				if (e.button === 0) {
+					if (justDragged) justDragged = false;
+					else handleSpecial(e, false);
+				}
 			}) as EventListener
 		],
 		[
@@ -215,15 +218,17 @@ export const attachPointer = (
 				if (e.button !== 0 || isInteractiveControl(host, e.target)) return;
 				const domSel = readDomSelection(host) ?? editor.selection;
 				if (domSel?.kind !== 'range' || domSel.anchor.block === domSel.focus.block) return;
-				const r = orderedRange(editor.doc, domSel);
-				if (!r || r.start.offset !== editor.doc.lengthOf(r.start.block) || r.end.offset) return;
+				const r = orderedRange(doc, domSel);
 				if (
-					blocksInRange(editor.doc, r.start, r.end)
+					!r ||
+					r.start.offset !== doc.lengthOf(r.start.block) ||
+					r.end.offset ||
+					blocksInRange(doc, r.start, r.end)
 						.slice(1, -1)
-						.some((bid) => editor.doc.lengthOf(bid) > 0)
+						.some((bid) => doc.lengthOf(bid) > 0)
 				)
 					return;
-				const trimmed = editor.doc.textOf(r.start.block).replace(/\s+$/, '');
+				const trimmed = doc.textOf(r.start.block).replace(/\s+$/, '');
 				const m = trimmed.match(/[\p{L}\p{N}_]+$/u);
 				if (m) {
 					editor.setSelection(
@@ -252,6 +257,7 @@ export const attachPointer = (
 				dragging = false;
 				const anchor = dragAnchor;
 				dragAnchor = null;
+				editor.backend.stopCapturing();
 				const domSel = readDomSelection(host);
 				if (domSel?.kind === 'range' && !isCollapsed(domSel)) {
 					editor.setSelection(domSel);

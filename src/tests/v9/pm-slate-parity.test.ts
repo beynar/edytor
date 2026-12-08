@@ -914,4 +914,68 @@ describe('ProseMirror & Slate parity — DOM, View, IME & Pointer', () => {
 		host.remove();
 		ed.destroy();
 	});
+
+	test('Mod+D inside a table cell or on a selected table duplicates the table below and selects it', () => {
+		const ed = createEditor({
+			backend: createLocalBackend(),
+			plugins: [richTextPlugin(), tablePlugin()],
+			initial: {
+				children: [
+					{ id: 'p0', type: 'paragraph', runs: [{ text: 'Before' }] },
+					{
+						id: 't1',
+						type: 'table',
+						data: { headerRow: true },
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{ id: 'c1', type: 'tableCell', runs: [{ text: 'A' }] },
+									{ id: 'c2', type: 'tableCell', runs: [{ text: 'B' }] }
+								]
+							}
+						]
+					}
+				]
+			}
+		});
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(ed, host);
+
+		// 1. Caret inside a table cell → Mod+D duplicates the whole table right below it
+		ed.setSelection(caret('c1', 1));
+		const ev1 = new KeyboardEvent('keydown', {
+			key: 'd',
+			metaKey: true,
+			ctrlKey: true,
+			bubbles: true,
+			cancelable: true
+		});
+		host.dispatchEvent(ev1);
+		expect(ev1.defaultPrevented).toBe(true);
+		const top1 = ed.doc.children(null);
+		expect(top1).toHaveLength(3);
+		const dup1 = top1[2]!;
+		expect(ed.doc.block(dup1)?.type).toBe('table');
+		expect(ed.doc.block(dup1)?.data.headerRow).toBe(true);
+		expect(ed.selection).toEqual(blocksSelection([dup1]));
+
+		// 2. Pressing Mod+D again while the duplicated table is selected duplicates it again
+		const ev2 = new KeyboardEvent('keydown', {
+			key: 'd',
+			metaKey: true,
+			ctrlKey: true,
+			bubbles: true,
+			cancelable: true
+		});
+		host.dispatchEvent(ev2);
+		expect(ed.doc.children(null)).toHaveLength(4);
+		expect(ed.selection).toEqual(blocksSelection([ed.doc.children(null)[3]!]));
+
+		view.destroy();
+		host.remove();
+		ed.destroy();
+	});
 });

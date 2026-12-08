@@ -1,3 +1,4 @@
+import { duplicateBlocks } from '../commands/blocks.js';
 import {
 	cloneSpec,
 	registerTableClipboard,
@@ -488,8 +489,8 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 				menu: tableMenu,
 				blockAttrs: (b) => ({
 					'data-edytor-table': '',
-					...(b.data?.headerRow ? { 'data-edytor-table-header-row': 'true' } : {}),
-					...(b.data?.headerColumn ? { 'data-edytor-table-header-column': 'true' } : {}),
+					'data-edytor-table-header-row': b.data?.headerRow ? 'true' : null,
+					'data-edytor-table-header-column': b.data?.headerColumn ? 'true' : null,
 					'data-edytor-table-full-width': b.data?.fullWidth === false ? 'false' : 'true'
 				}),
 				mount: (host, { block, editor: ed, childrenSlot }) => {
@@ -628,42 +629,43 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 			}
 		},
 		keymap: (() => {
-			const edge = (ed: Editor, end: boolean) => {
-				const c = findActiveCellContext(ed);
-				const s = ed.selection;
-				return (
-					!!c &&
-					s?.kind === 'range' &&
-					isCollapsed(s) &&
-					(end ? s.anchor.offset >= ed.doc.lengthOf(c.cellId) : !s.anchor.offset)
-				);
-			};
-			const stepCell = (d: -1 | 1) => (ed: Editor) => {
-				const c = findActiveCellContext(ed);
-				if (!c) return false;
-				const next = c.cells[c.index + d];
-				if (next) ed.setSelection(caret(next, 0));
-				else if (d > 0) addTableRow(ed, c.tableId);
-				return true;
-			};
+			const withCtx =
+				(fn: (ed: Editor, c: NonNullable<ReturnType<typeof findActiveCellContext>>) => unknown) =>
+				(ed: Editor) => {
+					const c = findActiveCellContext(ed);
+					return !!c && !!fn(ed, c);
+				};
+			const edge = (end: boolean) =>
+				withCtx((ed, c) => {
+					const s = ed.selection;
+					return (
+						s?.kind === 'range' &&
+						isCollapsed(s) &&
+						(end ? s.anchor.offset >= ed.doc.lengthOf(c.cellId) : !s.anchor.offset)
+					);
+				});
+			const stepCell = (d: -1 | 1) =>
+				withCtx((ed, c) => {
+					const next = c.cells[c.index + d];
+					if (next) ed.setSelection(caret(next, 0));
+					else if (d > 0) addTableRow(ed, c.tableId);
+					return true;
+				});
 			const vstep =
 				(d: -1 | 1, ext = false) =>
 				(ed: Editor, ev?: KeyboardEvent) =>
 					stepTableVertical(ed, ev, d, ext);
 			return {
-				enter: (ed: Editor) => !!findActiveCellContext(ed) && insertText(ed, '\n'),
-				'mod+enter': (ed: Editor) => {
-					const ctx = findActiveCellContext(ed);
-					return (
-						!!ctx &&
-						!!ed.transact((tx) => {
-							const pos = tx.doc.positionOf(ctx.tableId);
-							return !!pos && !!insertDefaultInTx(ed, tx, pos.parent, pos.index + 1);
-						})
-					);
-				},
-				backspace: (ed: Editor) => edge(ed, false),
-				delete: (ed: Editor) => edge(ed, true),
+				enter: withCtx((ed) => insertText(ed, '\n')),
+				'mod+d': withCtx((ed, c) => duplicateBlocks(ed, [c.tableId]).length),
+				'mod+enter': withCtx((ed, c) =>
+					ed.transact((tx) => {
+						const pos = tx.doc.positionOf(c.tableId);
+						return !!pos && !!insertDefaultInTx(ed, tx, pos.parent, pos.index + 1);
+					})
+				),
+				backspace: edge(false),
+				delete: edge(true),
 				arrowup: vstep(-1),
 				arrowdown: vstep(1),
 				'shift+arrowup': vstep(-1, true),

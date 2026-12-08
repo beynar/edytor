@@ -1,4 +1,4 @@
-import { blockToSpec, pruneMoveIds } from '../core/local.js';
+import { blockToSpec, hasKeys, pruneMoveIds } from '../core/local.js';
 import { blocksSelection, caret } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Marks, Tx } from '../core/types.js';
 import { NON_INHERIT_MARK, outdentInTx, resetDataOf } from './text.js';
@@ -41,7 +41,7 @@ export const prepareCodeInTx = (editor: Editor, tx: Tx, id: BlockId, fromRuns = 
 	} else {
 		for (const k of editor.marks.keys()) if (!NON_INHERIT_MARK.test(k)) clear[k] = null;
 	}
-	if (Object.keys(clear).length) tx.format(id, 0, len, clear);
+	if (hasKeys(clear)) tx.format(id, 0, len, clear);
 };
 
 export const setBlockType = (editor: Editor, id: BlockId, type: string): boolean =>
@@ -128,12 +128,14 @@ export const duplicateBlocks = (editor: Editor, rawIds: readonly BlockId[]): rea
 			.map((id) => blockToSpec(tx.doc, id, false, true))
 			.filter(Boolean) as BlockSpec[];
 		const created = tx.insert(lastPos.parent, lastPos.index + 1, specs);
-		if (created.length)
+		if (created.length) {
+			const r = editor.roleOf(specs[0]!.type);
 			tx.select(
-				created.length === 1 && !editor.roleOf(tx.doc.block(created[0]!)?.type ?? '')?.void
+				created.length === 1 && !r?.void && !r?.container
 					? caret(created[0]!, 0)
 					: blocksSelection(created)
 			);
+		}
 		return created;
 	}) ?? [];
 

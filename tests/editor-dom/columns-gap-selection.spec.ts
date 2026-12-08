@@ -9,6 +9,7 @@ import {
 	reachGrip,
 	resize,
 	selectionValue,
+	textBox,
 	texts,
 	walk,
 	widths,

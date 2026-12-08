@@ -302,28 +302,12 @@ const clickJustBeforeInlineBlock = async (page: Page, inlineIndex: number) => {
 		}
 
 		const rect = inlineBlock.getBoundingClientRect();
-		const prev = inlineBlock.previousSibling;
-		if (
-			prev &&
-			prev.nodeType === Node.TEXT_NODE &&
-			prev.textContent &&
-			prev.textContent.length > 0
-		) {
-			const r = document.createRange();
-			r.setStart(prev, prev.textContent.length);
-			r.setEnd(prev, prev.textContent.length);
-			const pr = r.getBoundingClientRect();
-			if (pr.height > 0) {
-				return {
-					x: Math.min(pr.right, Math.floor(rect.left) - 2),
-					y: pr.top + pr.height / 2
-				};
-			}
+		const y = rect.top + Math.max(1, rect.height / 3);
+		let x = rect.left - 0.5;
+		while (x > 0 && inlineBlock.contains(document.elementFromPoint(x, y))) {
+			x -= 0.5;
 		}
-		return {
-			x: Math.floor(rect.left) - 2,
-			y: rect.top + Math.max(1, rect.height / 3)
-		};
+		return { x, y };
 	}, inlineIndex);
 
 	await page.mouse.click(point.x, point.y);

@@ -210,6 +210,63 @@ test.describe('the marquee (sel.marquee)', () => {
 		// More blocks than the viewport showed at the press: the rectangle grew with the scroll.
 		expect(chosen.length).toBeGreaterThan(shown);
 	});
+
+	test('dragging over a heading and the left column selects and visibly highlights those blocks only (sel.marquee.blocks)', async ({
+		page
+	}) => {
+		const issues = trackPageIssues(page);
+		await open(page, [
+			{ id: 'H', type: 'heading', data: { level: 2 }, content: [{ text: 'Columns heading' }] },
+			{
+				id: 'L',
+				type: 'columns',
+				data: { count: 2 },
+				children: [
+					{
+						id: 'C1',
+						type: 'column',
+						children: [
+							p('P1', 'Left para'),
+							{
+								id: 'B1',
+								type: 'bullet',
+								content: [{ text: 'Bullet inside column' }],
+								children: [
+									{
+										id: 'B2',
+										type: 'bullet',
+										content: [{ text: 'Nested bullet' }]
+									}
+								]
+							}
+						]
+					},
+					{
+						id: 'C2',
+						type: 'column',
+						children: [p('P2', 'Right para')]
+					}
+				]
+			}
+		]);
+		const start = await at(page, 'H', -40);
+		const end = await at(page, 'B2', 60);
+		await drag(page, start);
+		await to(page, end);
+		// Must select H, P1, B1, B2 — never the `columns`/`column` containers or untouched right column `P2`
+		await expect.poll(() => selected(page)).toEqual(['H', 'P1', 'B1', 'B2']);
+		// And the selected column blocks must actually have a visible highlight (not transparent!)
+		const bgs = await page.evaluate(() =>
+			['H', 'P1', 'B1'].map(
+				(id) =>
+					getComputedStyle(document.querySelector(`[data-edytor-block="${id}"]`)!).backgroundColor
+			)
+		);
+		for (const bg of bgs) expect(bg).not.toBe('rgba(0, 0, 0, 0)');
+		await page.mouse.up();
+		await expect.poll(() => selected(page)).toEqual(['H', 'P1', 'B1', 'B2']);
+		issues.assertClean();
+	});
 });
 
 test.describe('sel.blocks.outside: a press outside the view ends its block selection', () => {

@@ -523,6 +523,124 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			host.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
 			expect(editor.selection).toEqual(blocksSelection(['b2', 'b3']));
 		});
+
+		test('marquee over columns, nested children, closed toggles, and tables follows sel.marquee.blocks', () => {
+			const container = document.createElement('div');
+			const host = document.createElement('div');
+			container.appendChild(host);
+			document.body.appendChild(container);
+			cleanups.push(() => container.remove());
+
+			const editor = createEditor({
+				backend: makeBackend(),
+				plugins: [richTextPlugin(), columnsPlugin(), tablePlugin()],
+				initial: {
+					children: [
+						{ id: 'h1', type: 'heading', data: { level: 2 }, runs: [{ text: 'Columns' }] },
+						{
+							id: 'lay',
+							type: 'columns',
+							data: { count: 2 },
+							children: [
+								{
+									id: 'col1',
+									type: 'column',
+									children: [
+										{ id: 'c1p', type: 'paragraph', runs: [{ text: 'Left para' }] },
+										{
+											id: 'c1b',
+											type: 'bullet',
+											runs: [{ text: 'Bullet' }],
+											children: [{ id: 'c1nb', type: 'bullet', runs: [{ text: 'Nested' }] }]
+										}
+									]
+								},
+								{
+									id: 'col2',
+									type: 'column',
+									children: [{ id: 'c2p', type: 'paragraph', runs: [{ text: 'Right para' }] }]
+								}
+							]
+						},
+						{
+							id: 'tog',
+							type: 'toggle',
+							data: { open: false },
+							runs: [{ text: 'Closed toggle' }],
+							children: [{ id: 'thid', type: 'paragraph', runs: [{ text: 'Hidden' }] }]
+						},
+						{
+							id: 'tbl',
+							type: 'table',
+							data: { columns: ['a'] },
+							children: [
+								{
+									id: 'tr1',
+									type: 'tableRow',
+									children: [{ id: 'tc1', type: 'tableCell', runs: [{ text: 'Cell' }] }]
+								}
+							]
+						}
+					]
+				}
+			});
+			const view = createView(editor, host);
+			const marquee = attachMarquee(editor, host, { container });
+			cleanups.push(() => {
+				marquee.destroy();
+				view.destroy();
+				editor.destroy();
+			});
+
+			const el = (id: string) => host.querySelector<HTMLElement>(`[data-edytor-block="${id}"]`)!;
+			mockRect(host, rect(20, 0, 600, 400));
+			mockRect(el('h1'), rect(20, 10, 500, 30));
+			mockRect(el('lay'), rect(20, 50, 500, 120));
+			mockRect(el('col1'), rect(20, 50, 220, 120));
+			mockRect(el('c1p'), rect(20, 50, 220, 30));
+			mockRect(el('c1b'), rect(20, 90, 220, 70));
+			mockRect(el('c1b').querySelector(':scope > [data-edytor-children]')!, rect(40, 125, 200, 35));
+			mockRect(el('c1nb'), rect(40, 125, 200, 30));
+			mockRect(el('col2'), rect(280, 50, 220, 40));
+			mockRect(el('c2p'), rect(280, 50, 220, 30));
+			mockRect(el('tog'), rect(20, 180, 500, 30));
+			mockRect(el('tbl'), rect(20, 220, 500, 60));
+			mockRect(el('tr1'), rect(20, 220, 500, 60));
+			mockRect(el('tc1'), rect(20, 220, 500, 60));
+
+			const dragRect = (x1: number, y1: number, x2: number, y2: number) => {
+				container.dispatchEvent(
+					new MouseEvent('pointerdown', {
+						bubbles: true,
+						cancelable: true,
+						button: 0,
+						clientX: x1,
+						clientY: y1
+					})
+				);
+				document.dispatchEvent(
+					new MouseEvent('pointermove', {
+						bubbles: true,
+						cancelable: true,
+						clientX: x2,
+						clientY: y2
+					})
+				);
+				document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+			};
+
+			// 1. Marquee across heading + column 1 selects heading and column 1's blocks — NEVER `lay`, `col1`, or untouched `col2`
+			dragRect(5, 15, 150, 150);
+			expect(editor.selection).toEqual(blocksSelection(['h1', 'c1p', 'c1b', 'c1nb']));
+
+			// 2. Marquee hitting ONLY the nested bullet row selects only `c1nb`, not its parent `c1b`
+			dragRect(5, 130, 150, 150);
+			expect(editor.selection).toEqual(blocksSelection(['c1nb']));
+
+			// 3. Marquee across closed toggle + table selects toggle (without hidden body) and table as one unit (no row/cell)
+			dragRect(5, 185, 150, 250);
+			expect(editor.selection).toEqual(blocksSelection(['tog', 'tbl']));
+		});
 	});
 
 	describe('attachBlockDnd & dndPlugin', () => {

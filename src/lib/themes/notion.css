@@ -1192,11 +1192,18 @@
 	background: transparent;
 }
 .edytor-notion
+	[data-edytor-block][data-edytor-columns][data-edytor-selected]
+	> [data-edytor-children],
+.edytor-notion
 	[data-edytor-block][data-edytor-columns]
 	> [data-edytor-children][data-edytor-columns-selected] {
 	border-radius: 4px;
 	background: var(--notion-block-selection);
 }
+.edytor-notion
+	[data-edytor-block][data-edytor-columns][data-edytor-selected]
+	> [data-edytor-children]
+	[data-edytor-block],
 .edytor-notion
 	[data-edytor-block][data-edytor-columns]
 	> [data-edytor-children][data-edytor-columns-selected]

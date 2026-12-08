@@ -24,9 +24,15 @@ const isBlockTextTarget = (host: HTMLElement, target: EventTarget | null): boole
 const intersects = (
 	a: { left: number; top: number; right: number; bottom: number },
 	b: { left: number; top: number; right: number; bottom: number }
-): boolean => {
-	if (a.right - a.left === 0 && a.bottom - a.top === 0) return false;
-	return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
+): boolean => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+const ownRowBox = (el: HTMLElement, r: DOMRect) => {
+	const kids = el.querySelector<HTMLElement>(':scope > [data-edytor-children]');
+	if (!kids || kids.hidden || !kids.childElementCount) return r;
+	const kr = kids.getBoundingClientRect();
+	return kr.top > r.top && kr.top < r.bottom
+		? { left: r.left, top: r.top, right: r.right, bottom: kr.top }
+		: r;
 };
 
 /**
@@ -97,14 +103,40 @@ export const attachMarquee = (
 			'border:1px solid rgba(59,130,246,0.8);background:rgba(59,130,246,0.12);border-radius:2px;pointer-events:none;box-sizing:border-box;';
 
 		const hitSet = new Set<BlockId>(shiftBaseIds);
-		const els = host.querySelectorAll(`[${BLOCK_ATTR}]`);
-		for (let i = 0; i < els.length; i++) {
-			const el = els[i] as HTMLElement;
+		const blockElById = new Map<BlockId, HTMLElement>();
+		for (const el of host.querySelectorAll<HTMLElement>(`[${BLOCK_ATTR}]`)) {
 			const id = el.getAttribute(BLOCK_ATTR);
-			if (!id) continue;
-			const r = el.getBoundingClientRect();
-			if (intersects(r, box)) hitSet.add(id);
+			if (id) blockElById.set(id, el);
 		}
+		const addShownSubtree = (id: BlockId) => {
+			hitSet.add(id);
+			const b = editor.doc.block(id);
+			if (b?.type === 'toggle' && !b.data?.open) return;
+			for (const cid of editor.doc.children(id)) addShownSubtree(cid);
+		};
+		const walk = (parentId: BlockId | null) => {
+			for (const id of editor.doc.children(parentId)) {
+				const el = blockElById.get(id);
+				const b = editor.doc.block(id);
+				if (!el || !b) continue;
+				const role = editor.roleOf(b.type);
+				const r = el.getBoundingClientRect();
+				const hasBox = r.right > r.left || r.bottom > r.top;
+				if (role?.layout || (role?.container && !role.table)) {
+					if (!hasBox || intersects(r, box)) walk(id);
+					continue;
+				}
+				if (!hasBox || !intersects(r, box)) continue;
+				if (role?.table || role?.void || role?.island) {
+					hitSet.add(id);
+					continue;
+				}
+				const closedToggle = b.type === 'toggle' && !b.data?.open;
+				if (intersects(ownRowBox(el, r), box)) addShownSubtree(id);
+				else if (!closedToggle) walk(id);
+			}
+		};
+		walk(null);
 		// Order matched IDs in canonical document display order
 		const ids = editor.doc.order().filter((id) => hitSet.has(id));
 		editor.setSelection(blocksSelection(ids));

@@ -9,6 +9,16 @@ icon: circle-arrow-up
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
 
+## Unreleased
+
+### Added (9.1.0, additive — zero breaking changes)
+
+- **Atomic transaction normalization (`Plugin.normalize`).** Plugins can return `normalize(tx, touched)` to repair structural invariants inside the same commit and single undo step (bounded to 8 passes, skipping `remote`, `seed`, `history`, `suggestion`, and `suggestOnly`). `columnsPlugin` now runs on `normalize`, removing the internal `colNorm` port and second-commit undo workarounds.
+- **Core pull decorations (`Plugin.decorate`).** Added `DecorationAttrs`, `InlineDecoration`, `BlockDecorations`, and `BlockDecorator` for render-only inline spans, block attributes, and zero-width CSS `::before`/`::after` ghost text (`data-edytor-before` / `data-edytor-after`) without mutating the document model or CRDT. `findPlugin` and `codePlugin` now render via `decorate` (composing Find highlights cleanly inside syntax-highlighted code blocks while keeping `BlockDef.decorateRuns` working as a backwards-compatible adapter).
+- **Nested Shadow DOM & `<slot>` support.** Selection reading, `focusCaretRect`, `caretPointFromEvent`, active-element detection, and `scrollCaretIntoView` now walk nested `ShadowRoot`s and `<slot>` projections cleanly across Chromium, Firefox, and WebKit.
+- **Leading edge paragraph (`ArrowUp`).** Pressing `ArrowUp` at the top boundary of a leading void, table, columns, code, or callout block inserts a top-level default paragraph above it in one undoable step (mirroring trailing `ArrowDown`).
+- **Collab bundle split & core perf fixes.** `<CollaborativeEdytor>` now mounts an internal `EdytorView` over `buildEditor` so `edytor/collab` no longer bundles `createLocalBackend` (~6.3 KB smaller); fixed local history anchor leaks, made `RunSlot` reuse O(n), fixed atom selection indexing on decorated blocks, fixed `domToPoint` skipped-child resolution, and fixed CRDT `removeUnit` `_searchMarker` invalidation.
+
 ## 9.0.0
 
 Edytor v9 splits the engine into a zero-Svelte, framework-agnostic core (`edytor/core`), a thin Svelte 5 wrapper (`edytor/svelte` and root `edytor`), a standalone CRDT/sync/presence layer (`edytor/collab`), and a tree-shakable, headless plugin and chrome-controller architecture. The vendored Yjs v14 wire format and schema generation (12) stay compatible with v8, and `edytor/migrate` converts v8 block/mark/table/code shapes into canonical v9 shapes in place.

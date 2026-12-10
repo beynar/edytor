@@ -198,7 +198,7 @@ export type ContentRun = TextRun | AtomRun;
 ```ts
 export interface DocBackend extends DocView {
     readonly isCrdt?: boolean;
-    commit(ops: readonly Op[], origin?: unknown): ChangeReport | null;
+    commit(ops: readonly Op[], origin?: unknown, next?: (applied: readonly Op[]) => readonly Op[]): ChangeReport | null;
     seed(doc: JsonDoc): void;
     canUndo(): boolean;
     canRedo(): boolean;

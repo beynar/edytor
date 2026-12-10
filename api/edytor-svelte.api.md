@@ -26,7 +26,7 @@ type Edytor = ReturnType<typeof Edytor>;
 ### SvelteBlockDef
 
 ```ts
-// svelte/Edytor.svelte.d.ts
+// svelte/mount.svelte.d.ts
 export type SvelteBlockDef = BlockDef & {
     snippet?: Snippet<[
         {
@@ -42,7 +42,7 @@ export type SvelteBlockDef = BlockDef & {
 ### SvelteMarkDef
 
 ```ts
-// svelte/Edytor.svelte.d.ts
+// svelte/mount.svelte.d.ts
 export type SvelteMarkDef = MarkDef & {
     snippet?: Snippet<[
         {
@@ -56,7 +56,7 @@ export type SvelteMarkDef = MarkDef & {
 ### useEdytor
 
 ```ts
-// svelte/Edytor.svelte.d.ts
+// svelte/mount.svelte.d.ts
 declare const useEdytor: () => Editor;
 ```
 
@@ -104,6 +104,21 @@ export type AtomSpec = {
     readonly type: string;
     readonly data?: Record<string, unknown>;
 };
+```
+
+#### core/types.d.ts#BlockDecorations
+
+```ts
+export type BlockDecorations = {
+    readonly inline?: readonly InlineDecoration[];
+    readonly attrs?: DecorationAttrs;
+};
+```
+
+#### core/types.d.ts#BlockDecorator
+
+```ts
+export type BlockDecorator = (block: BlockRecord) => BlockDecorations | null | undefined;
 ```
 
 #### core/types.d.ts#BlockDef
@@ -209,12 +224,18 @@ export type ChangeReport = {
 export type ContentRun = TextRun | AtomRun;
 ```
 
+#### core/types.d.ts#DecorationAttrs
+
+```ts
+export type DecorationAttrs = Readonly<Record<string, string | null | undefined>>;
+```
+
 #### core/types.d.ts#DocBackend
 
 ```ts
 export interface DocBackend extends DocView {
     readonly isCrdt?: boolean;
-    commit(ops: readonly Op[], origin?: unknown): ChangeReport | null;
+    commit(ops: readonly Op[], origin?: unknown, next?: (applied: readonly Op[]) => readonly Op[]): ChangeReport | null;
     seed(doc: JsonDoc): void;
     canUndo(): boolean;
     canRedo(): boolean;
@@ -279,6 +300,19 @@ export interface Editor {
     canPlace(ids: readonly BlockId[], parent?: BlockId | null): boolean;
     destroy(): void;
 }
+```
+
+#### core/types.d.ts#InlineDecoration
+
+```ts
+export type InlineDecoration = {
+    readonly from: number;
+    readonly to: number;
+    readonly class?: string;
+    readonly attrs?: DecorationAttrs;
+    readonly before?: string;
+    readonly after?: string;
+};
 ```
 
 #### core/types.d.ts#JsonDoc
@@ -373,6 +407,8 @@ export type Plugin = (editor: Editor) => {
     atoms?: Record<string, AtomDef>;
     keymap?: Record<string, KeyHandler>;
     onBeforeCommit?: (tx: Tx) => boolean | void;
+    normalize?: (tx: Tx, touched: ReadonlySet<BlockId | null>) => void;
+    decorate?: BlockDecorator;
     onChange?: (change: ChangeReport) => void;
     onDestroy?: () => void;
 } | void;

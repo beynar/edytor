@@ -1,6 +1,6 @@
 ---
 title: Find and replace
-description: Find and replace across the whole document with Mod+F, case/whole-word/regex options, closed-toggle reveal, overlay match highlights, and single-undo Replace all.
+description: Find and replace across the whole document with Mod+F, case/whole-word/regex options, closed-toggle reveal, inline decoration match highlights, and single-undo Replace all.
 icon: search
 ---
 
@@ -69,7 +69,7 @@ Press <kbd>Mod</kbd>+<kbd>F</kbd>, search for a repeated word, step through matc
 
 ## Customize
 
-Add case sensitivity, whole-word, regex toggles, Replace / Replace all, and live overlay match highlights via `ctrl.mountHighlights(host, contentOf)`:
+Add case sensitivity, whole-word, regex toggles, Replace / Replace all, and active-match scrolling via `ctrl.mountHighlights(host, contentOf)` (highlights render natively via Edytor's inline decoration engine without DOM overlays):
 
 <PluginDemo plugin="find" variant="custom" />
 
@@ -174,7 +174,7 @@ Add case sensitivity, whole-word, regex toggles, Replace / Replace all, and live
     replaceAll: { type: "(replacement: string) => number", description: "Replace all matches in one undo step and return the replacement count." },
     state: { type: "() => FindState", description: "Return the current { open, query, options, matches, activeIndex, active, error } snapshot." },
     subscribe: { type: "(fn: (state: FindState) => void) => () => void", description: "Subscribe to state updates." },
-    mountHighlights: { type: "(host: HTMLElement, contentOf: (id: BlockId) => HTMLElement | undefined) => () => void", description: "Draw live match highlight boxes on the editor overlay; returns a cleanup function." },
+    mountHighlights: { type: "(host: HTMLElement, contentOf: (id: BlockId) => HTMLElement | undefined) => () => void", description: "Register inline decoration match highlights (if not already registered via findPlugin) and scroll the active match into view; returns a cleanup function." },
     destroy: { type: "() => void", description: "Unbind listeners, clear highlights, and detach from editor." },
   }}
 />

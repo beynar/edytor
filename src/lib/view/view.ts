@@ -615,7 +615,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (k === 'n' || k === 'p') return stepVertical(editor, dir, false, host);
 		if (editor.readonly) return false;
 		if (k === 'd' || k === 'h') return (k === 'd' ? deleteForward : deleteBackward)(editor);
-		if (!col || !'tko'.includes(k ?? '')) return false;
+		if (!col || !'tko'.includes(k)) return false;
 		const { block, offset } = s.anchor;
 		const text = d.textOf(block);
 		if (k === 't') {

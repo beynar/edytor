@@ -33,13 +33,9 @@ export const bindEvents = (
 	};
 };
 
-export const activeElOf = (host: HTMLElement): Element | null => {
-	const root = host.getRootNode?.() as Document | ShadowRoot;
-	return (
-		(root && 'activeElement' in root ? root.activeElement : null) ??
-		host.ownerDocument.activeElement
-	);
-};
+export const activeElOf = (host: HTMLElement): Element | null =>
+	(host.getRootNode?.() as { activeElement?: Element | null } | undefined)?.activeElement ??
+	host.ownerDocument.activeElement;
 
 export const shadowRootsOf = (host: HTMLElement): ShadowRoot[] => {
 	const out: ShadowRoot[] = [];
@@ -53,14 +49,10 @@ export const shadowRootsOf = (host: HTMLElement): ShadowRoot[] => {
 	return out;
 };
 
-export const getSelectionFor = (host: HTMLElement): globalThis.Selection | null => {
-	const root = host.getRootNode?.() as
-		| (ShadowRoot & { getSelection?: () => globalThis.Selection | null })
-		| Document;
-	return root && root !== host.ownerDocument && typeof root.getSelection === 'function'
-		? root.getSelection()
-		: host.ownerDocument.getSelection();
-};
+export const getSelectionFor = (host: HTMLElement): globalThis.Selection | null =>
+	(
+		host.getRootNode?.() as { getSelection?: () => globalThis.Selection | null } | undefined
+	)?.getSelection?.() ?? host.ownerDocument.getSelection();
 
 const hostClosest = (host: HTMLElement, target: EventTarget | null, sel: string) => {
 	const el = elOf(target);
@@ -419,7 +411,19 @@ export const writeDomSelection = (
 	try {
 		dom.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
 	} catch {
-		// Detached node or stale offset
+		try {
+			const r = host.ownerDocument.createRange();
+			const [s, e] = (
+				a.node === f.node ? a.offset > f.offset : a.node.compareDocumentPosition(f.node) & 2
+			)
+				? [f, a]
+				: [a, f];
+			r.setStart(s.node, s.offset);
+			r.setEnd(e.node, e.offset);
+			(dom.removeAllRanges(), dom.addRange(r));
+		} catch {
+			// Detached node or stale offset
+		}
 	}
 };
 

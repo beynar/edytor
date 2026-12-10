@@ -209,8 +209,8 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 export const deleteSelectionInTx = (editor: Editor, tx: Tx, unhang = false): Point | null => {
 	const sel = editor.selection;
 	if (!sel) return null;
+	const d = tx.doc;
 	if (isBlocks(sel)) {
-		const d = tx.doc;
 		const ord = d.order();
 		const set = new Set(sel.ids);
 		const promote = sel.ids.every((id) => !isContainer(editor, d, id));
@@ -229,9 +229,9 @@ export const deleteSelectionInTx = (editor: Editor, tx: Tx, unhang = false): Poi
 				? { block: next, offset: 0 }
 				: null;
 	}
-	const raw = orderedRange(tx.doc, sel);
+	const raw = orderedRange(d, sel);
 	if (!raw) return null;
-	const r = unhang ? unhangEditorRange(editor, raw, tx.doc) : raw;
+	const r = unhang ? unhangEditorRange(editor, raw, d) : raw;
 	return deleteRangeInTx(tx, r.start, r.end, editor);
 };
 
@@ -311,9 +311,10 @@ export const replaceBlocksInTx = (
 	ids: readonly BlockId[],
 	promote?: boolean
 ): Point => {
-	const sorted = [...ids].sort((a, b) => tx.doc.indexOf(a) - tx.doc.indexOf(b));
-	const fp = sorted[0] ? tx.doc.positionOf(sorted[0]) : undefined;
-	tx.remove(sorted, promote ?? sorted.every((id) => !isContainer(editor, tx.doc, id)));
+	const d = tx.doc;
+	const sorted = [...ids].sort((a, b) => d.indexOf(a) - d.indexOf(b));
+	const fp = sorted[0] ? d.positionOf(sorted[0]) : undefined;
+	tx.remove(sorted, promote ?? sorted.every((id) => !isContainer(editor, d, id)));
 	return {
 		block: tx.insert(fp?.parent ?? null, fp?.index ?? 0, [{ type: editor.defaultBlockType }])[0]!,
 		offset: 0
@@ -347,10 +348,7 @@ export const insertText = (editor: Editor, text: string, marks?: Marks): boolean
 	!!text &&
 	insertAtSel(editor, (tx, at) => {
 		const raw = marks ?? sampleActiveMarks(tx.doc, editor.selection) ?? {};
-		const active =
-			!marks && text === '\n' && (raw.code || raw.link)
-				? { ...raw, code: undefined, link: undefined }
-				: raw;
+		const active = !marks && text === '\n' && (raw.code || raw.link) ? caretCarriedMarks(raw) : raw;
 		tx.splice(at.block, at.offset, 0, text, active);
 		tx.select(caret(at.block, at.offset + text.length));
 	});
@@ -386,27 +384,23 @@ const walkMarkSpans = (
 };
 
 const applyMark = (editor: Editor, name: string, value: unknown, toggle?: boolean): boolean => {
-	const sel = editor.selection;
+	const { doc, selection: sel } = editor;
 	if (!sel) return false;
-	const match = (m?: Marks) => m?.[name] === value || (value === true && Boolean(m?.[name]));
+	const match = (m?: Marks) => m?.[name] === value || (value === true && !!m?.[name]);
 	if (isRange(sel) && isCollapsed(sel)) {
 		const p = sel.anchor;
-		const base = sel.marks ?? inheritableMarks(editor.doc.marksAt(p));
+		const base = sel.marks ?? inheritableMarks(doc.marksAt(p));
 		const v = toggle && match(base) ? null : value;
 		const cur = name ? { ...base } : {};
-		if (name) {
-			if (!v) delete cur[name];
-			else cur[name] = v;
-		}
-		editor.setSelection(caret(p.block, p.offset, cur));
-		return true;
+		if (name) v ? (cur[name] = v) : delete cur[name];
+		return (editor.setSelection(caret(p.block, p.offset, cur)), true);
 	}
 	let v = value;
 	if (toggle) {
 		// bit 0: seen any, bit 1: missing on any, bit 2: seen non-ws, bit 3: missing on non-ws
 		let f = 0;
-		walkMarkSpans(editor, editor.doc, (id, from, len) => {
-			for (const run of sliceRuns(editor.doc.block(id)!.runs, from, from + len)) {
+		walkMarkSpans(editor, doc, (id, from, len) => {
+			for (const run of sliceRuns(doc.block(id)!.runs, from, from + len)) {
 				if ('atom' in run || !run.text) continue;
 				const has = match(run.marks);
 				f |= 1 | (has ? 0 : 2);

@@ -111,8 +111,9 @@ export const attachPointer = (
 	const insertDefault = (parent: BlockId | null, index: number, origin?: string) =>
 		editor.transact((tx) => !!insertDefaultInTx(editor, tx, parent, index), origin);
 
+	const isCtrl = (t: EventTarget | null) => isInteractiveControl(host, t);
 	const handleSpecial = (e: MouseEvent, allowShift: boolean): boolean => {
-		if (isInteractiveControl(host, e.target)) return false;
+		if (isCtrl(e.target)) return false;
 		const finish = (sel?: Selection): true => {
 			editor.backend.stopCapturing();
 			if (sel !== undefined) editor.setSelection(sel);
@@ -199,8 +200,8 @@ export const attachPointer = (
 		[
 			'pointerdown',
 			((e: PointerEvent) => {
-				if (e.button !== 0) return;
-				if (isInteractiveControl(host, e.target)) return void (dragging = false);
+				if (e.button) return;
+				if (isCtrl(e.target)) return void (dragging = false);
 				justDragged = false;
 				const id = blockIdOf(host, e.target);
 				const special = hitVoid(id, e.target) || (e.detail >= 3 && !!id);
@@ -220,12 +221,12 @@ export const attachPointer = (
 		[
 			'mousedown',
 			((e: MouseEvent) =>
-				void (e.button === 0 && handleSpecial(e, true) && (dragging = false))) as EventListener
+				void (!e.button && handleSpecial(e, true) && (dragging = false))) as EventListener
 		],
 		[
 			'click',
 			((e: MouseEvent) => {
-				if (e.button === 0) {
+				if (!e.button) {
 					if (justDragged) justDragged = false;
 					else handleSpecial(e, false);
 				}
@@ -234,7 +235,7 @@ export const attachPointer = (
 		[
 			'dblclick',
 			((e: MouseEvent) => {
-				if (e.button !== 0 || isInteractiveControl(host, e.target)) return;
+				if (e.button || isCtrl(e.target)) return;
 				const domSel = readDomSelection(host) ?? editor.selection;
 				if (!isRange(domSel) || domSel.anchor.block === domSel.focus.block) return;
 				const r = orderedRange(doc, domSel);

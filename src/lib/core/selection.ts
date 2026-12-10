@@ -93,12 +93,12 @@ export const repairSelection = (doc: DocView, sel: Selection): Selection => {
 		return first ? caret(first, 0) : null;
 	};
 	if (isBlocks(sel)) {
-		const live = sel.ids.filter((id) => doc.block(id) !== undefined);
+		const live = sel.ids.filter((id) => doc.block(id));
 		return !live.length
 			? firstCaret()
 			: live.length === sel.ids.length
 				? sel
-				: { kind: 'blocks', ids: live };
+				: blocksSelection(live);
 	}
 	const anchor = clampPoint(doc, sel.anchor);
 	const focus = clampPoint(doc, sel.focus);

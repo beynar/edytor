@@ -67,7 +67,7 @@ export const isMacPlatform = (): boolean =>
 export const isMac = isMacPlatform();
 
 export const isEditableDef = (def: BlockDef | undefined): boolean =>
-	!def?.role?.container && (!def?.role?.void || Boolean(def.hasCaption));
+	!def?.role?.container && (!def?.role?.void || !!def.hasCaption);
 
 export const isStructuralChild = (
 	editor: Pick<Editor, 'blocks' | 'defaultBlockType'>,

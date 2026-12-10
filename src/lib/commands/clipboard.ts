@@ -396,7 +396,7 @@ export const pasteDataTransfer = (
 	opts?: { plainOnly?: boolean }
 ): boolean => {
 	const ports = portsOf(editor);
-	const plainOnly = Boolean(opts?.plainOnly);
+	const plainOnly = !!opts?.plainOnly;
 	if (
 		!plainOnly &&
 		dt.files?.length &&
@@ -449,8 +449,9 @@ export const pasteDataTransfer = (
 				return at.block;
 			});
 			if (wasEmpty && targetId)
-				for (const fn of (ports.urlPaste as Set<UrlPasteListener> | undefined) ?? [])
-					fn({ blockId: targetId, url: trimmed });
+				(ports.urlPaste as Set<UrlPasteListener> | undefined)?.forEach((fn) =>
+					fn({ blockId: targetId, url: trimmed })
+				);
 			return !!targetId;
 		}
 	}

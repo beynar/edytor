@@ -27,12 +27,13 @@ export const moveBlocks = (
 	editor.canPlace(ids, parent) && !!editor.transact((tx) => (tx.move(ids, parent, index), true));
 
 export const prepareCodeInTx = (editor: Editor, tx: Tx, id: BlockId, fromRuns = false): void => {
-	const blk = tx.doc.block(id);
+	const d = tx.doc;
+	const blk = d.block(id);
 	if (!blk) return;
-	const kids = tx.doc.children(id);
-	const pos = tx.doc.positionOf(id);
+	const kids = d.children(id);
+	const pos = d.positionOf(id);
 	if (kids.length && pos) tx.move(kids, pos.parent, pos.index + 1);
-	const len = tx.doc.lengthOf(id);
+	const len = d.lengthOf(id);
 	if (!len) return;
 	const clear: Marks = {};
 	if (fromRuns) {
@@ -62,12 +63,11 @@ export const setBlockData = (
 /** Indent a block under its previous sibling. */
 export const nestBlock = (editor: Editor, id: BlockId): boolean =>
 	!!editor.transact((tx) => {
-		const pos = tx.doc.positionOf(id);
-		const prev = pos && pos.index > 0 ? tx.doc.children(pos.parent)[pos.index - 1] : undefined;
+		const d = tx.doc;
+		const pos = d.positionOf(id);
+		const prev = pos && pos.index > 0 ? d.children(pos.parent)[pos.index - 1] : undefined;
 		return (
-			!!prev &&
-			editor.canPlace([id], prev) &&
-			(tx.move([id], prev, tx.doc.children(prev).length), true)
+			!!prev && editor.canPlace([id], prev) && (tx.move([id], prev, d.children(prev).length), true)
 		);
 	});
 
@@ -121,12 +121,11 @@ export const moveBlocksStep = (
 /** Duplicate one or more blocks (with their subtrees) right below the last selected block. */
 export const duplicateBlocks = (editor: Editor, rawIds: readonly BlockId[]): readonly BlockId[] =>
 	editor.transact((tx) => {
-		const ids = rootBlockIds(tx.doc, rawIds);
-		const lastPos = ids.length ? tx.doc.positionOf(ids.at(-1)!) : null;
+		const d = tx.doc;
+		const ids = rootBlockIds(d, rawIds);
+		const lastPos = ids.length ? d.positionOf(ids.at(-1)!) : null;
 		if (!lastPos || !editor.canPlace(ids, lastPos.parent)) return [];
-		const specs = ids
-			.map((id) => blockToSpec(tx.doc, id, false, true))
-			.filter(Boolean) as BlockSpec[];
+		const specs = ids.map((id) => blockToSpec(d, id, false, true)).filter(Boolean) as BlockSpec[];
 		const created = tx.insert(lastPos.parent, lastPos.index + 1, specs);
 		if (created.length) {
 			const r = editor.roleOf(specs[0]!.type);

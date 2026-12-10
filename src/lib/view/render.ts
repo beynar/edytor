@@ -131,13 +131,8 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 	let placeholderEl: HTMLElement | null = null;
 	const doc = host.ownerDocument;
 
-	const disposeSlot = (slot: RunSlot) => {
-		for (const fn of slot.cleanups) fn();
-		slot.cleanups.length = 0;
-	};
-	const disposeAll = (bv: BlockView) => {
-		for (const s of bv.runSlots) disposeSlot(s);
-	};
+	const disposeSlot = (slot: RunSlot) => slot.cleanups.splice(0).forEach((fn) => fn());
+	const disposeAll = (bv: BlockView) => bv.runSlots.forEach(disposeSlot);
 	const dataKey = (v: unknown) => JSON.stringify(v ?? null);
 
 	const mk = (tag: string, attrs?: Record<string, string | null | undefined>) =>
@@ -160,10 +155,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 			if (def?.mount) {
 				const res = def.mount(el, { atom: run, blockId, editor });
 				if (typeof res === 'function') cleanups.push(res);
-				else if (res) {
-					if (res.destroy) cleanups.push(res.destroy);
-					atomUpdate = res.update;
-				}
+				else if (res) (res.destroy && cleanups.push(res.destroy), (atomUpdate = res.update));
 			} else el.textContent = atomLabel(run);
 			return {
 				el,
@@ -404,9 +396,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 		if (prevPhBlock === id) prevPhBlock = null;
 	};
 
-	const clearViews = () => {
-		for (const id of [...views.keys()]) destroyBlockView(id);
-	};
+	const clearViews = () => views.forEach((_, id) => destroyBlockView(id));
 
 	const syncChildren = (parent: BlockId | null) => {
 		const kids = d.children(parent);

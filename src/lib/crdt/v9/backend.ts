@@ -303,19 +303,19 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		return captured;
 	};
 
-	const commit = (ops: readonly Op[], origin: unknown = 'local'): ChangeReport | null => {
+	const commit = (
+		ops: readonly Op[],
+		origin: unknown = 'local',
+		next?: (applied: readonly Op[]) => readonly Op[]
+	): ChangeReport | null => {
 		if (!ops.length || disposed) return null;
 		const isUntracked = origin === um || UNTRACKED_ORIGIN.test(String(origin));
-		const nextTrack = origin === 'columns-normalize' ? lastTrack : canCoalesce(lastTrack, ops);
+		const nextTrack = canCoalesce(lastTrack, ops);
 		const hasSplit = ops.some((o) => o.op === 'split');
-		if (
-			!isUntracked &&
-			origin !== 'columns-normalize' &&
-			(origin !== lastTrackedOrigin || nextTrack === null)
-		) {
+		if (!isUntracked && (origin !== lastTrackedOrigin || nextTrack === null)) {
 			um.stopCapturing();
 		}
-		if (!isUntracked && origin !== 'columns-normalize') {
+		if (!isUntracked) {
 			lastTrackedOrigin = origin;
 			lastTrack = nextTrack ?? trackableStep(ops);
 		}
@@ -328,182 +328,193 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 					stampMeta(doc);
 					const frame = runsView.track();
 					try {
-						for (const op of ops) {
-							const v = modelView(doc);
-							const { blocks, own } = v;
-							switch (op.op) {
-								case 'splice': {
-									if (!isLiveIn(v, op.block)) break;
-									const total = ownedLength(displayOf(op.block, blocks, own, undefined, true)!);
-									const off = Math.max(0, Math.min(op.offset, total));
-									const del = Math.min(Math.max(0, op.del), total - off);
-									const hasIns = op.ins !== undefined && op.ins !== '';
-									if (del <= 0 && !hasIns) break;
-									if (del > 0) deleteRange(doc, blocks, own, op.block, off, del);
-									if (hasIns) {
+						let batch: readonly Op[] = ops;
+						for (let pass = 0; batch.length && pass < 8; pass++) {
+							for (const op of batch) {
+								const v = modelView(doc);
+								const { blocks, own } = v;
+								switch (op.op) {
+									case 'splice': {
+										if (!isLiveIn(v, op.block)) break;
+										const total = ownedLength(displayOf(op.block, blocks, own, undefined, true)!);
+										const off = Math.max(0, Math.min(op.offset, total));
+										const del = Math.min(Math.max(0, op.del), total - off);
+										const hasIns = op.ins !== undefined && op.ins !== '';
+										if (del <= 0 && !hasIns) break;
+										if (del > 0) deleteRange(doc, blocks, own, op.block, off, del);
+										if (hasIns) {
+											needStream(op.block);
+											const v2 = modelView(doc);
+											insertIntoText(
+												doc,
+												v2.blocks,
+												v2.own,
+												op.block,
+												off,
+												typeof op.ins === 'string'
+													? op.ins
+													: buildInline({
+															id: op.ins.id ?? nextId('a'),
+															type: op.ins.type,
+															data: op.ins.data ?? {}
+														}),
+												typeof op.ins === 'string' && op.marks
+													? normalizeMarksForCrdt(op.marks)
+													: undefined
+											);
+										}
+										break;
+									}
+									case 'format': {
+										if (!isLiveIn(v, op.block) || op.len <= 0) break;
+										const total = ownedLength(displayOf(op.block, blocks, own, undefined, true)!);
+										const off = Math.max(0, Math.min(op.offset, total));
+										const len = Math.min(op.len, total - off);
+										if (len > 0)
+											formatRangeIn(
+												doc,
+												blocks,
+												own,
+												op.block,
+												off,
+												len,
+												normalizeMarksForCrdt(op.marks)
+											);
+										break;
+									}
+									case 'insert': {
+										if (!op.blocks.length || (op.parent !== null && !isLiveIn(v, op.parent))) break;
+										insertSpecsAt(
+											doc,
+											v,
+											op.parent,
+											op.index,
+											op.blocks.map((s) => toCrdtSpec(s)),
+											null
+										);
+										break;
+									}
+									case 'remove': {
+										const delKey = DEL_PREFIX + doc.clientID;
+										const live = [...new Set(op.ids.filter((id) => isLiveIn(v, id)))];
+										if (!live.length) break;
+										const remSet = new Set(live);
+										const order = op.promote
+											? live.sort((a, b) => depthIn(v, b) - depthIn(v, a))
+											: live;
+										const markDeleted = (rid: BlockId) => {
+											for (const did of runsView.view().displays(rid))
+												blockNodeOf(doc, did)?.setAttr(delKey, true);
+										};
+										for (const id of order) {
+											if (op.promote) {
+												const v2 = modelView(doc);
+												const kids = (v2.kids.get(id) ?? [])
+													.map((k) => k.id)
+													.filter((k) => !remSet.has(k));
+												const pos = slotOf(v2, id);
+												if (kids.length && pos) {
+													const siblings = v2.kids.get(pos.parent) ?? [];
+													const idx = siblings.findIndex((k) => k.id === id);
+													moveTo(v2, kids, pos.parent, idx >= 0 ? idx + 1 : siblings.length);
+												}
+												markDeleted(id);
+											} else {
+												const all: BlockId[] = [];
+												collectRemoved(id, all);
+												for (const rid of all) markDeleted(rid);
+											}
+										}
+										break;
+									}
+									case 'move': {
+										const ids = pruneMoveIds(
+											op.ids.filter((id) => isLiveIn(v, id)),
+											(id) => slotOf(v, id)?.parent ?? null
+										);
+										if (
+											!ids.length ||
+											(op.parent !== null && !isLiveIn(v, op.parent)) ||
+											hasAncIn(v, op.parent, (c) => ids.includes(c))
+										)
+											break;
+										const siblings = v.kids.get(op.parent) ?? [];
+										const moving = new Set(ids);
+										const clamped = Math.max(0, Math.min(op.index, siblings.length));
+										let beforeMoving = 0;
+										for (let i = 0; i < clamped; i++)
+											if (moving.has(siblings[i]!.id)) beforeMoving++;
+										moveTo(v, ids, op.parent, clamped - beforeMoving);
+										break;
+									}
+									case 'patch': {
+										const node =
+											op.target === null
+												? doc.get(DOC_DATA_ROOT)
+												: isLiveIn(v, op.target)
+													? blockNodeOf(doc, op.target)
+													: undefined;
+										if (!node) break;
+										if (
+											op.target !== null &&
+											op.type !== undefined &&
+											op.type !== node.getAttr(TYPE)
+										)
+											node.setAttr(TYPE, op.type);
+										if (op.data) applyData(node, op.data);
+										break;
+									}
+									case 'split': {
+										if (!isLiveIn(v, op.block)) break;
 										needStream(op.block);
 										const v2 = modelView(doc);
-										insertIntoText(
+										const parent = slotOf(v2, op.block)?.parent ?? null;
+										const siblings = v2.kids.get(parent) ?? [];
+										const posIdx = siblings.findIndex((k) => k.id === op.block);
+										writeSplit(
 											doc,
-											v2.blocks,
-											v2.own,
 											op.block,
-											off,
-											typeof op.ins === 'string'
-												? op.ins
-												: buildInline({
-														id: op.ins.id ?? nextId('a'),
-														type: op.ins.type,
-														data: op.ins.data ?? {}
-													}),
-											typeof op.ins === 'string' && op.marks
-												? normalizeMarksForCrdt(op.marks)
-												: undefined
+											op.offset,
+											op.newId,
+											{
+												type:
+													op.type ??
+													(blockNodeOf(doc, op.block)?.getAttr(TYPE) as string) ??
+													defaultType
+											},
+											parent,
+											posIdx >= 0 ? posIdx + 1 : siblings.length
 										);
+										break;
 									}
-									break;
-								}
-								case 'format': {
-									if (!isLiveIn(v, op.block) || op.len <= 0) break;
-									const total = ownedLength(displayOf(op.block, blocks, own, undefined, true)!);
-									const off = Math.max(0, Math.min(op.offset, total));
-									const len = Math.min(op.len, total - off);
-									if (len > 0)
-										formatRangeIn(
-											doc,
-											blocks,
-											own,
-											op.block,
-											off,
-											len,
-											normalizeMarksForCrdt(op.marks)
-										);
-									break;
-								}
-								case 'insert': {
-									if (!op.blocks.length || (op.parent !== null && !isLiveIn(v, op.parent))) break;
-									insertSpecsAt(
-										doc,
-										v,
-										op.parent,
-										op.index,
-										op.blocks.map((s) => toCrdtSpec(s)),
-										null
-									);
-									break;
-								}
-								case 'remove': {
-									const delKey = DEL_PREFIX + doc.clientID;
-									const live = [...new Set(op.ids.filter((id) => isLiveIn(v, id)))];
-									if (!live.length) break;
-									const remSet = new Set(live);
-									const order = op.promote
-										? live.sort((a, b) => depthIn(v, b) - depthIn(v, a))
-										: live;
-									const markDeleted = (rid: BlockId) => {
-										for (const did of runsView.view().displays(rid))
-											blockNodeOf(doc, did)?.setAttr(delKey, true);
-									};
-									for (const id of order) {
-										if (op.promote) {
-											const v2 = modelView(doc);
-											const kids = (v2.kids.get(id) ?? [])
-												.map((k) => k.id)
-												.filter((k) => !remSet.has(k));
-											const pos = slotOf(v2, id);
-											if (kids.length && pos) {
-												const siblings = v2.kids.get(pos.parent) ?? [];
-												const idx = siblings.findIndex((k) => k.id === id);
-												moveTo(v2, kids, pos.parent, idx >= 0 ? idx + 1 : siblings.length);
-											}
-											markDeleted(id);
-										} else {
-											const all: BlockId[] = [];
-											collectRemoved(id, all);
-											for (const rid of all) markDeleted(rid);
+									case 'merge': {
+										if (
+											!isLiveIn(v, op.from) ||
+											!isLiveIn(v, op.into) ||
+											op.from === op.into ||
+											hasAncIn(v, slotOf(v, op.into)?.parent ?? null, (c) => c === op.from)
+										)
+											break;
+										needStream(op.into, true);
+										const v2 = modelView(doc);
+										const kids = (v2.kids.get(op.from) ?? []).map((k) => k.id);
+										if (kids.length) {
+											const intoKids = v2.kids.get(op.into) ?? [];
+											const fromIdx =
+												slotOf(v2, op.from)?.parent === op.into
+													? intoKids.findIndex((k) => k.id === op.from)
+													: -1;
+											moveTo(v2, kids, op.into, fromIdx >= 0 ? fromIdx + 1 : intoKids.length);
 										}
-									}
-									break;
-								}
-								case 'move': {
-									const ids = pruneMoveIds(
-										op.ids.filter((id) => isLiveIn(v, id)),
-										(id) => slotOf(v, id)?.parent ?? null
-									);
-									if (
-										!ids.length ||
-										(op.parent !== null && !isLiveIn(v, op.parent)) ||
-										hasAncIn(v, op.parent, (c) => ids.includes(c))
-									)
+										frame.quiet(() => claimInto(modelView(doc).own, op.from, op.into));
 										break;
-									const siblings = v.kids.get(op.parent) ?? [];
-									const moving = new Set(ids);
-									const clamped = Math.max(0, Math.min(op.index, siblings.length));
-									let beforeMoving = 0;
-									for (let i = 0; i < clamped; i++) if (moving.has(siblings[i]!.id)) beforeMoving++;
-									moveTo(v, ids, op.parent, clamped - beforeMoving);
-									break;
-								}
-								case 'patch': {
-									const node =
-										op.target === null
-											? doc.get(DOC_DATA_ROOT)
-											: isLiveIn(v, op.target)
-												? blockNodeOf(doc, op.target)
-												: undefined;
-									if (!node) break;
-									if (op.target !== null && op.type !== undefined && op.type !== node.getAttr(TYPE))
-										node.setAttr(TYPE, op.type);
-									if (op.data) applyData(node, op.data);
-									break;
-								}
-								case 'split': {
-									if (!isLiveIn(v, op.block)) break;
-									needStream(op.block);
-									const v2 = modelView(doc);
-									const parent = slotOf(v2, op.block)?.parent ?? null;
-									const siblings = v2.kids.get(parent) ?? [];
-									const posIdx = siblings.findIndex((k) => k.id === op.block);
-									writeSplit(
-										doc,
-										op.block,
-										op.offset,
-										op.newId,
-										{
-											type:
-												op.type ??
-												(blockNodeOf(doc, op.block)?.getAttr(TYPE) as string) ??
-												defaultType
-										},
-										parent,
-										posIdx >= 0 ? posIdx + 1 : siblings.length
-									);
-									break;
-								}
-								case 'merge': {
-									if (
-										!isLiveIn(v, op.from) ||
-										!isLiveIn(v, op.into) ||
-										op.from === op.into ||
-										hasAncIn(v, slotOf(v, op.into)?.parent ?? null, (c) => c === op.from)
-									)
-										break;
-									needStream(op.into, true);
-									const v2 = modelView(doc);
-									const kids = (v2.kids.get(op.from) ?? []).map((k) => k.id);
-									if (kids.length) {
-										const intoKids = v2.kids.get(op.into) ?? [];
-										const fromIdx =
-											slotOf(v2, op.from)?.parent === op.into
-												? intoKids.findIndex((k) => k.id === op.from)
-												: -1;
-										moveTo(v2, kids, op.into, fromIdx >= 0 ? fromIdx + 1 : intoKids.length);
 									}
-									frame.quiet(() => claimInto(modelView(doc).own, op.from, op.into));
-									break;
 								}
 							}
+							if (!next) break;
+							batch = next(batch);
 						}
+						if (next && batch.length) console.warn('[edytor] normalize cap');
 					} finally {
 						frame.end();
 					}
@@ -512,7 +523,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 				commitOrigin = prevOrigin;
 			}
 		});
-		if (!isUntracked && origin !== 'columns-normalize' && (hasSplit || lastTrack === 1)) {
+		if (!isUntracked && (hasSplit || lastTrack === 1)) {
 			um.stopCapturing();
 			lastTrack = null;
 		}

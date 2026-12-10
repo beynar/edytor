@@ -1,6 +1,7 @@
 import { isStructuralChild } from '../core/editor.js';
 import {
 	blockToSpec,
+	clone,
 	hasKeys,
 	nextId,
 	portSetter,
@@ -14,7 +15,9 @@ import {
 	blocksSelection,
 	caret,
 	comparePoint,
+	isBlocks,
 	isCollapsed,
+	isRange,
 	orderedRange,
 	rangeSelection
 } from '../core/selection.js';
@@ -117,7 +120,7 @@ export const cloneSpec = (
 							atom: true,
 							id: nextId('a'),
 							type: str(r.type),
-							data: isObj(r.data) ? structuredClone(r.data) : {}
+							data: isObj(r.data) ? clone(r.data) : {}
 						}
 					];
 				const marks = isObj(r.marks) ? inheritableMarks(r.marks as Marks) : {};
@@ -132,7 +135,7 @@ export const cloneSpec = (
 	return {
 		id: nextId('b'),
 		type,
-		...(ok && isObj(spec.data) ? { data: structuredClone(spec.data) } : {}),
+		...(ok && isObj(spec.data) ? { data: clone(spec.data) } : {}),
 		...(runs?.length ? { runs } : {}),
 		...(children?.length ? { children } : {})
 	};
@@ -144,7 +147,7 @@ export const serializeSelection = (
 ): { plain: string; html: string; fragment?: string } | null => {
 	const { doc, selection: sel } = editor;
 	if (!sel) return null;
-	const isBlk = sel.kind === 'blocks';
+	const isBlk = isBlocks(sel);
 	const r = isBlk ? null : unhangEditorRange(editor, orderedRange(doc, sel)!, doc);
 	const ids = isBlk
 		? pruneMoveIds(sel.ids, (x) => doc.parentOf(x))
@@ -238,7 +241,7 @@ const insertPastedInTx = (
 		const pt = p ? (d.block(p)?.type ?? null) : null;
 		return rawSpecs.map((s) => cloneSpec(editor, s, pt));
 	};
-	if (!opts.at && !opts.selectRange && sel?.kind === 'blocks' && sel.ids.length) {
+	if (!opts.at && !opts.selectRange && isBlocks(sel) && sel.ids.length) {
 		const p = d.positionOf(sel.ids[0]!);
 		if (p)
 			return (
@@ -252,7 +255,7 @@ const insertPastedInTx = (
 			);
 	}
 	const preRange =
-		!opts.at && sel?.kind === 'range' ? unhangEditorRange(editor, orderedRange(d, sel)!, d) : null;
+		!opts.at && isRange(sel) ? unhangEditorRange(editor, orderedRange(d, sel)!, d) : null;
 	const at = opts.at ?? ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx, true));
 	const blk = d.block(at.block);
 	const role = blk && editor.roleOf(blk.type);
@@ -393,7 +396,7 @@ export const pasteDataTransfer = (
 	opts?: { plainOnly?: boolean }
 ): boolean => {
 	const ports = portsOf(editor);
-	const plainOnly = Boolean(opts?.plainOnly);
+	const plainOnly = !!opts?.plainOnly;
 	if (
 		!plainOnly &&
 		dt.files?.length &&
@@ -403,7 +406,8 @@ export const pasteDataTransfer = (
 	)
 		return true;
 
-	const rawFrag = plainOnly ? '' : dt.getData(EDYTOR_FRAGMENT_MIME);
+	const get = (t: string) => dt.getData(t);
+	const rawFrag = plainOnly ? '' : get(EDYTOR_FRAGMENT_MIME);
 	if (rawFrag) {
 		try {
 			const parsedFrag = JSON.parse(rawFrag);
@@ -416,11 +420,10 @@ export const pasteDataTransfer = (
 		}
 	}
 
-	const html = plainOnly ? '' : dt.getData('text/html');
+	const html = plainOnly ? '' : get('text/html');
 	const plain =
-		dt.getData('text/plain') ||
-		dt
-			.getData('text/uri-list')
+		get('text/plain') ||
+		get('text/uri-list')
 			.split(/\r?\n/)
 			.map((l) => l.trim())
 			.find((l) => l && l[0] !== '#') ||
@@ -431,7 +434,7 @@ export const pasteDataTransfer = (
 		!plainOnly &&
 		URL_RE.test(trimmed) &&
 		(!html || html.replace(/<[^>]+>/g, '').trim() === trimmed) &&
-		sel?.kind === 'range'
+		isRange(sel)
 	) {
 		const r = orderedRange(doc, sel);
 		const blk = r ? doc.block(r.start.block) : undefined;
@@ -446,8 +449,9 @@ export const pasteDataTransfer = (
 				return at.block;
 			});
 			if (wasEmpty && targetId)
-				for (const fn of (ports.urlPaste as Set<UrlPasteListener> | undefined) ?? [])
-					fn({ blockId: targetId, url: trimmed });
+				(ports.urlPaste as Set<UrlPasteListener> | undefined)?.forEach((fn) =>
+					fn({ blockId: targetId, url: trimmed })
+				);
 			return !!targetId;
 		}
 	}
@@ -458,7 +462,7 @@ export const pasteDataTransfer = (
 		!codec && !plain && html && typeof DOMParser !== 'undefined'
 			? (new DOMParser().parseFromString(html, 'text/html').body.textContent ?? '')
 			: plain;
-	const inCode = sel?.kind === 'range' && doc.block(sel.anchor.block)?.type === 'code';
+	const inCode = isRange(sel) && doc.block(sel.anchor.block)?.type === 'code';
 	const rawLines: BlockSpec[] = parsed.length
 		? parsed
 		: (!plainOnly &&

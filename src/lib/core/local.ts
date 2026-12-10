@@ -105,18 +105,26 @@ export const blockToSpec = (
 	};
 };
 
+export const isSurrSplit = (s: string, p: number): boolean =>
+	p > 0 &&
+	p < s.length &&
+	(s.charCodeAt(p - 1) & 0xfc00) === 0xd800 &&
+	(s.charCodeAt(p) & 0xfc00) === 0xdc00;
+
 export const textDiff = (before: string, after: string, maxPrefix = before.length) => {
 	const [bl, al] = [before.length, after.length];
 	const minLen = Math.min(bl, al);
-	const cc = (s: string, i: number) => s.charCodeAt(i);
 	let prefix = 0;
 	const cap = Math.min(minLen, maxPrefix);
-	while (prefix < cap && cc(before, prefix) === cc(after, prefix)) prefix++;
-	if (prefix && (cc(before, prefix - 1) & 0xfc00) === 0xd800) prefix--;
+	while (prefix < cap && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix++;
+	if (isSurrSplit(before, prefix)) prefix--;
 	let suffix = 0;
-	while (suffix < minLen - prefix && cc(before, bl - 1 - suffix) === cc(after, al - 1 - suffix))
+	while (
+		suffix < minLen - prefix &&
+		before.charCodeAt(bl - 1 - suffix) === after.charCodeAt(al - 1 - suffix)
+	)
 		suffix++;
-	if (suffix && (cc(before, bl - suffix) & 0xfc00) === 0xdc00) suffix--;
+	if (isSurrSplit(before, bl - suffix)) suffix--;
 	return { prefix, suffix, del: bl - prefix - suffix, ins: after.slice(prefix, al - suffix) };
 };
 
@@ -181,8 +189,8 @@ export const runsLen = (runs: readonly ContentRun[]): number =>
 	runs.reduce((n, r) => n + runLen(r), 0);
 export const runsText = (runs: readonly ContentRun[]): string =>
 	runs.map((r) => ('atom' in r ? '\uFFFC' : r.text)).join('');
-const clamp = (n: number, max: number): number => (n < 0 ? 0 : n > max ? max : n);
-const clone = <T>(v: T): T => structuredClone(v);
+export const clamp0 = (n: number, max: number): number => (n < 0 ? 0 : n > max ? max : n);
+export const clone = <T>(v: T): T => structuredClone(v);
 const applyPatch = (t: Record<string, unknown>, p: Record<string, unknown>) => {
 	let ch = false;
 	for (const [k, v] of Object.entries(p))
@@ -217,8 +225,8 @@ const editRuns = (
 	mid: (a: number, b: number) => readonly ContentRun[]
 ) => {
 	const total = runsLen(runs);
-	const a = clamp(offset, total);
-	const b = Math.max(a, clamp(a + len, total));
+	const a = clamp0(offset, total);
+	const b = Math.max(a, clamp0(a + len, total));
 	return normalizeRuns([...sliceRuns(runs, 0, a), ...mid(a, b), ...sliceRuns(runs, b, total)]);
 };
 
@@ -245,11 +253,12 @@ type Node = {
 	children: BlockId[];
 };
 
-type Snapshot = {
-	nodes: Map<BlockId, Node | null>;
-	roots?: BlockId[];
-	docData?: Record<string, unknown>;
-};
+type Snapshot = [
+	nodes: Map<BlockId, Node | null>,
+	roots?: BlockId[],
+	docData?: Record<string, unknown>
+];
+type HistoryEntry = [time: number, steps: [Snapshot, Snapshot][], sel?: HistorySelSlot];
 
 export type LocalBackendOptions = {
 	initial?: JsonDoc;
@@ -268,7 +277,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 	let docData: Record<string, unknown> = {};
 	let version = 0;
 
-	let orderCache: { ids: BlockId[]; idx: Map<BlockId, number> } | null = null;
+	let orderCache: [BlockId[], Map<BlockId, number>] | null = null;
 	const getOrder = () => {
 		if (orderCache) return orderCache;
 		const ids: BlockId[] = [];
@@ -283,7 +292,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			}
 		};
 		walk(roots);
-		return (orderCache = { ids, idx });
+		return (orderCache = [ids, idx]);
 	};
 
 	const kidsOf = (p: BlockId | null): BlockId[] =>
@@ -297,7 +306,6 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 	};
 
 	const listeners = new Set<(change: ChangeReport) => void>();
-	type HistoryEntry = { time: number; steps: [Snapshot, Snapshot][]; sel?: HistorySelSlot };
 	const undoStack: HistoryEntry[] = [];
 	const redoStack: HistoryEntry[] = [];
 	const captureTimeout = options.captureTimeout ?? 500;
@@ -359,11 +367,19 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		return report;
 	};
 
-	const commit = (ops: readonly Op[], origin: unknown = 'local'): ChangeReport | null => {
+	const mkSets = (): [Set<BlockId>, Set<BlockId | null>, Set<BlockId>] => [
+		new Set(),
+		new Set(),
+		new Set()
+	];
+
+	const commit = (
+		ops: readonly Op[],
+		origin: unknown = 'local',
+		next?: (applied: readonly Op[]) => readonly Op[]
+	): ChangeReport | null => {
 		if (!ops.length) return null;
-		const dirty = new Set<BlockId>();
-		const orderChanged = new Set<BlockId | null>();
-		const removed = new Set<BlockId>();
+		const [dirty, orderChanged, removed] = mkSets();
 		let dataChanged = false;
 
 		const beforeNodes = new Map<BlockId, Node | null>();
@@ -409,196 +425,202 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			for (const a of anchors) if (a.block === block) fn(a);
 		};
 
-		for (const op of ops) {
-			switch (op.op) {
-				case 'splice': {
-					const cur = nodes.get(op.block);
-					if (!cur) break;
-					const total = runsLen(cur.runs),
-						off = clamp(op.offset, total),
-						del = clamp(op.del, total - off),
-						insLen = typeof op.ins === 'string' ? op.ins.length : op.ins ? 1 : 0;
-					if (!del && !insLen) break;
-					mod(op.block);
-					const ins: ContentRun[] = !insLen
-						? []
-						: typeof op.ins === 'string'
-							? [{ text: op.ins, marks: cleanMarks(op.marks) }]
-							: [
-									{
-										atom: true,
-										id: op.ins!.id ?? nextId('a'),
-										type: op.ins!.type,
-										data: op.ins!.data ? clone(op.ins!.data) : undefined
-									}
-								];
-					cur.runs = editRuns(cur.runs, off, del, () => ins);
-					shiftAnchors(cur.id, (a) => {
-						if (a.offset > off)
-							a.offset = a.offset >= off + del ? a.offset + insLen - del : off + insLen;
-					});
-					break;
-				}
-				case 'format': {
-					const cur = op.len > 0 ? nodes.get(op.block) : undefined;
-					if (cur && op.offset < runsLen(cur.runs))
-						(mod(op.block), (cur.runs = formatRuns(cur.runs, op.offset, op.len, op.marks)));
-					break;
-				}
-				case 'insert': {
-					if (!op.blocks.length || (op.parent !== null && !nodes.has(op.parent))) break;
-					editKids(op.parent, (kids) => {
-						const inserted = op.blocks.map((spec) =>
-							createSpec(spec, op.parent, (sid) => (beforeNodes.set(sid, null), dirty.add(sid)))
+		const appliedAll: Op[] = [];
+		let batch: readonly Op[] = ops;
+		for (let pass = 0; batch.length && pass < 8; pass++) {
+			for (const op of batch) {
+				appliedAll.push(op);
+				switch (op.op) {
+					case 'splice': {
+						const cur = nodes.get(op.block);
+						if (!cur) break;
+						const total = runsLen(cur.runs),
+							off = clamp0(op.offset, total),
+							del = clamp0(op.del, total - off),
+							insLen = typeof op.ins === 'string' ? op.ins.length : op.ins ? 1 : 0;
+						if (!del && !insLen) break;
+						mod(op.block);
+						const ins: ContentRun[] = !insLen
+							? []
+							: typeof op.ins === 'string'
+								? [{ text: op.ins, marks: cleanMarks(op.marks) }]
+								: [
+										{
+											atom: true,
+											id: op.ins!.id ?? nextId('a'),
+											type: op.ins!.type,
+											data: op.ins!.data ? clone(op.ins!.data) : undefined
+										}
+									];
+						cur.runs = editRuns(cur.runs, off, del, () => ins);
+						shiftAnchors(cur.id, (a) => {
+							if (a.offset > off)
+								a.offset = a.offset >= off + del ? a.offset + insLen - del : off + insLen;
+						});
+						break;
+					}
+					case 'format': {
+						const cur = op.len > 0 ? nodes.get(op.block) : undefined;
+						if (cur && op.offset < runsLen(cur.runs))
+							(mod(op.block), (cur.runs = formatRuns(cur.runs, op.offset, op.len, op.marks)));
+						break;
+					}
+					case 'insert': {
+						if (!op.blocks.length || (op.parent !== null && !nodes.has(op.parent))) break;
+						editKids(op.parent, (kids) => {
+							const inserted = op.blocks.map((spec) =>
+								createSpec(spec, op.parent, (sid) => (beforeNodes.set(sid, null), dirty.add(sid)))
+							);
+							kids.splice(clamp0(op.index, kids.length), 0, ...inserted);
+						});
+						break;
+					}
+					case 'remove': {
+						const set = new Set(op.ids.filter((id) => nodes.has(id)));
+						if (!set.size) break;
+						const depth = (id: BlockId) => {
+							let n = 0;
+							for (let p = parentOf(id); p; p = parentOf(p)) n++;
+							return n;
+						};
+						for (const id of op.promote ? [...set].sort((a, b) => depth(b) - depth(a)) : set) {
+							const n = nodes.get(id);
+							if (!n) continue;
+							const promoted = op.promote ? n.children.filter((c) => !set.has(c)) : [];
+							dropFrom(n.parent, id, promoted);
+							reparent(promoted, n.parent);
+							for (const sid of op.promote ? [id] : collectSubtree(id))
+								(touch(sid), nodes.delete(sid), removed.add(sid));
+						}
+						break;
+					}
+					case 'move': {
+						const ids = pruneMoveIds(
+							op.ids.filter((id) => nodes.has(id)),
+							parentOf
 						);
-						kids.splice(clamp(op.index, kids.length), 0, ...inserted);
-					});
-					break;
-				}
-				case 'remove': {
-					const set = new Set(op.ids.filter((id) => nodes.has(id)));
-					if (!set.size) break;
-					const depth = (id: BlockId) => {
-						let n = 0;
-						for (let p = parentOf(id); p; p = parentOf(p)) n++;
-						return n;
-					};
-					const order = op.promote ? [...set].sort((a, b) => depth(b) - depth(a)) : set;
-					for (const id of order) {
-						const n = nodes.get(id);
-						if (!n) continue;
-						const promoted = op.promote ? n.children.filter((c) => !set.has(c)) : [];
-						dropFrom(n.parent, id, promoted);
-						reparent(promoted, n.parent);
-						for (const sid of op.promote ? [id] : collectSubtree(id))
-							(touch(sid), nodes.delete(sid), removed.add(sid));
-					}
-					break;
-				}
-				case 'move': {
-					const ids = pruneMoveIds(
-						op.ids.filter((id) => nodes.has(id)),
-						parentOf
-					);
-					if (
-						!ids.length ||
-						(op.parent !== null && !nodes.has(op.parent)) ||
-						hasAnc(op.parent, (c) => ids.includes(c))
-					)
+						if (
+							!ids.length ||
+							(op.parent !== null && !nodes.has(op.parent)) ||
+							hasAnc(op.parent, (c) => ids.includes(c))
+						)
+							break;
+						let dest = op.index;
+						for (const id of ids) {
+							const oldP = nodes.get(id)!.parent;
+							const at = dropFrom(oldP, id);
+							if (at >= 0 && oldP === op.parent && at < dest) dest--;
+						}
+						reparent(ids, op.parent);
+						editKids(op.parent, (kids) => void kids.splice(clamp0(dest, kids.length), 0, ...ids));
 						break;
-					let dest = op.index;
-					for (const id of ids) {
-						const oldP = nodes.get(id)!.parent;
-						const at = dropFrom(oldP, id);
-						if (at >= 0 && oldP === op.parent && at < dest) dest--;
 					}
-					reparent(ids, op.parent);
-					editKids(op.parent, (kids) => void kids.splice(clamp(dest, kids.length), 0, ...ids));
-					break;
-				}
-				case 'patch': {
-					if (op.target === null) {
-						const prev = op.data && clone(docData);
-						if (prev && applyPatch(docData, op.data!))
-							((beforeData ??= prev), (dataChanged = true));
-					} else {
-						const cur = nodes.get(op.target);
-						const nd = cur && op.data ? { ...cur.data } : null;
-						const d = !!nd && applyPatch(nd, op.data!);
-						const t = !!cur && op.type !== undefined && op.type !== cur.type;
-						if (d || t) (mod(op.target), t && (cur!.type = op.type!), d && (cur!.data = nd!));
-					}
-					break;
-				}
-				case 'split': {
-					const n = mod(op.block);
-					if (!n) break;
-					const total = runsLen(n.runs);
-					const at = clamp(op.offset, total);
-					const tail = sliceRuns(n.runs, at, total);
-					n.runs = sliceRuns(n.runs, 0, at);
-					beforeNodes.set(op.newId, null);
-					nodes.set(op.newId, {
-						id: op.newId,
-						type: op.type ?? n.type,
-						parent: n.parent,
-						data: {},
-						runs: tail,
-						children: []
-					});
-					shiftAnchors(n.id, (a) => a.offset > at && ((a.block = op.newId), (a.offset -= at)));
-					editKids(n.parent, (kids) => {
-						const pos = kids.indexOf(n.id);
-						kids.splice(pos >= 0 ? pos + 1 : kids.length, 0, op.newId);
-					});
-					dirty.add(op.newId);
-					break;
-				}
-				case 'merge': {
-					const from = nodes.get(op.from);
-					const into = nodes.get(op.into);
-					if (!from || !into || from.id === into.id || hasAnc(into.parent, (c) => c === from.id))
+					case 'patch': {
+						if (op.target === null) {
+							const prev = op.data && clone(docData);
+							if (prev && applyPatch(docData, op.data!))
+								((beforeData ??= prev), (dataChanged = true));
+						} else {
+							const cur = nodes.get(op.target);
+							const nd = cur && op.data ? { ...cur.data } : null;
+							const d = !!nd && applyPatch(nd, op.data!);
+							const t = !!cur && op.type !== undefined && op.type !== cur.type;
+							if (d || t) (mod(op.target), t && (cur!.type = op.type!), d && (cur!.data = nd!));
+						}
 						break;
-					const intoPrevLen = runsLen(into.runs);
-					mod(into.id);
-					touch(from.id);
-					into.runs = normalizeRuns([...into.runs, ...from.runs]);
-					shiftAnchors(from.id, (a) => ((a.block = into.id), (a.offset += intoPrevLen)));
-					dropFrom(from.parent, from.id, from.parent === into.id ? from.children : []);
-					if (from.children.length) {
-						reparent(from.children, into.id);
-						if (from.parent !== into.id)
-							editKids(into.id, (kids) => void kids.push(...from.children));
 					}
-					nodes.delete(from.id);
-					removed.add(from.id);
+					case 'split': {
+						const n = mod(op.block);
+						if (!n) break;
+						const total = runsLen(n.runs);
+						const at = clamp0(op.offset, total);
+						const tail = sliceRuns(n.runs, at, total);
+						n.runs = sliceRuns(n.runs, 0, at);
+						beforeNodes.set(op.newId, null);
+						nodes.set(op.newId, {
+							id: op.newId,
+							type: op.type ?? n.type,
+							parent: n.parent,
+							data: {},
+							runs: tail,
+							children: []
+						});
+						shiftAnchors(n.id, (a) => a.offset > at && ((a.block = op.newId), (a.offset -= at)));
+						editKids(n.parent, (kids) => {
+							const pos = kids.indexOf(n.id);
+							kids.splice(pos >= 0 ? pos + 1 : kids.length, 0, op.newId);
+						});
+						dirty.add(op.newId);
+						break;
+					}
+					case 'merge': {
+						const from = nodes.get(op.from);
+						const into = nodes.get(op.into);
+						if (!from || !into || from.id === into.id || hasAnc(into.parent, (c) => c === from.id))
+							break;
+						const intoPrevLen = runsLen(into.runs);
+						mod(into.id);
+						touch(from.id);
+						into.runs = normalizeRuns([...into.runs, ...from.runs]);
+						shiftAnchors(from.id, (a) => ((a.block = into.id), (a.offset += intoPrevLen)));
+						dropFrom(from.parent, from.id, from.parent === into.id ? from.children : []);
+						if (from.children.length) {
+							reparent(from.children, into.id);
+							if (from.parent !== into.id)
+								editKids(into.id, (kids) => void kids.push(...from.children));
+						}
+						nodes.delete(from.id);
+						removed.add(from.id);
+					}
 				}
 			}
+			if (!next) break;
+			if (orderChanged.size) orderCache = null;
+			batch = next(batch);
 		}
+		if (next && batch.length) console.warn('[edytor] normalize cap');
 
 		if (!dirty.size && !orderChanged.size && !removed.size && !dataChanged) return null;
 
 		const afterNodes = new Map<BlockId, Node | null>();
 		for (const id of beforeNodes.keys()) afterNodes.set(id, snapNode(id));
 		const pair: [Snapshot, Snapshot] = [
-			{ nodes: beforeNodes, roots: beforeRoots, docData: beforeData },
-			{ nodes: afterNodes, roots: beforeRoots && [...roots], docData: beforeData && clone(docData) }
+			[beforeNodes, beforeRoots, beforeData],
+			[afterNodes, beforeRoots && [...roots], beforeData && clone(docData)]
 		];
 
 		if (!UNTRACKED_ORIGIN.test(String(origin))) {
 			const now = Date.now();
 			const top = undoStack.at(-1);
 			const h = portsOf(backend).hist as HistoryHook | undefined;
-			const isColNorm = origin === 'columns-normalize';
-			const nextTrack = isColNorm ? lastTrack : canCoalesce(lastTrack, ops);
+			const nextTrack = canCoalesce(lastTrack, ops);
 			if (
 				!sealed &&
 				top &&
-				(isColNorm ||
-					(now - top.time <= captureTimeout && origin === lastOrigin && nextTrack !== null))
+				now - top[0] <= captureTimeout &&
+				origin === lastOrigin &&
+				nextTrack !== null
 			) {
-				top.steps.push(pair);
-				top.time = now;
-				if (h) h.last = top.sel;
+				top[1].push(pair);
+				top[0] = now;
+				if (h) h.last = top[2];
 			} else {
 				const sel: HistorySelSlot | undefined = h ? { before: h.before } : undefined;
 				if (h) h.last = sel;
-				undoStack.push({ time: now, steps: [pair], sel });
+				undoStack.push([now, [pair], sel]);
 				if (undoStack.length > historyLimit) undoStack.splice(0, undoStack.length - historyLimit);
 				sealed = false;
 			}
-			if (!isColNorm) {
-				lastOrigin = origin;
-				lastTrack = nextTrack ?? trackableStep(ops);
-				if (lastTrack === 1 || ops.some((o) => o.op === 'split')) sealed = true;
-			}
+			lastOrigin = origin;
+			lastTrack = nextTrack ?? trackableStep(ops);
+			if (lastTrack === 1 || ops.some((o) => o.op === 'split')) sealed = true;
 			redoStack.length = 0;
-		} else {
-			const snaps = [...undoStack, ...redoStack].flatMap((e) => e.steps.flat());
-			for (const op of ops) {
+		} else if (undoStack.length || redoStack.length) {
+			const snaps = [...undoStack, ...redoStack].flatMap((e) => e[1].flat());
+			for (const op of appliedAll) {
 				if (op.op === 'patch' && op.target && op.data) {
 					for (const snap of snaps) {
-						const sn = snap.nodes.get(op.target);
+						const sn = snap[0].get(op.target);
 						if (sn) applyPatch(sn.data, op.data);
 					}
 				} else if (op.op === 'format' && op.len > 0) {
@@ -607,7 +629,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 					const seg = cur ? slice(cur) : '';
 					if (seg.length === op.len)
 						for (const snap of snaps) {
-							const sn = snap.nodes.get(op.block);
+							const sn = snap[0].get(op.block);
 							if (sn && slice(sn) === seg)
 								sn.runs = formatRuns(sn.runs, op.offset, op.len, op.marks);
 						}
@@ -640,15 +662,13 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		if (!entry) return null;
 		sealed = true;
 		lastTrack = null;
-		const dirty = new Set<BlockId>();
-		const orderChanged = new Set<BlockId | null>();
-		const removed = new Set<BlockId>();
+		const [dirty, orderChanged, removed] = mkSets();
 		let dataChanged = false;
-		for (const pair of dir ? entry.steps : [...entry.steps].reverse()) {
-			const snap = pair[dir];
-			if (snap.docData) ((docData = clone(snap.docData)), (dataChanged = true));
-			if (snap.roots) ((roots = [...snap.roots]), orderChanged.add(null));
-			for (const [id, val] of snap.nodes) {
+		for (const pair of dir ? entry[1] : [...entry[1]].reverse()) {
+			const [snNodes, snRoots, snData] = pair[dir];
+			if (snData) ((docData = clone(snData)), (dataChanged = true));
+			if (snRoots) ((roots = [...snRoots]), orderChanged.add(null));
+			for (const [id, val] of snNodes) {
 				if (val === null) (nodes.delete(id), removed.add(id));
 				else {
 					const prev = nodes.get(id);
@@ -661,7 +681,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		}
 		to.push(entry);
 		const h = portsOf(backend).hist as HistoryHook | undefined;
-		if (h) h.restored = dir ? entry.sel?.after : entry.sel?.before;
+		if (h) h.restored = dir ? entry[2]?.after : entry[2]?.before;
 		return emit('history', dirty, orderChanged, removed, dataChanged, true);
 	};
 
@@ -676,8 +696,8 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 			const n = nodes.get(id);
 			return n && { id: n.id, type: n.type, parent: n.parent, data: { ...n.data }, runs: n.runs };
 		},
-		order: () => getOrder().ids,
-		indexOf: (id) => getOrder().idx.get(id) ?? -1,
+		order: () => getOrder()[0],
+		indexOf: (id) => getOrder()[1].get(id) ?? -1,
 		parentOf: (id) => nodes.get(id)?.parent ?? null,
 		positionOf: (id) => {
 			const n = nodes.get(id);
@@ -719,6 +739,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		onChange: (fn) => (listeners.add(fn), () => listeners.delete(fn)),
 		destroy: () => (listeners.clear(), anchors.clear())
 	};
+	portsOf(backend).anchors = anchors;
 
 	return backend;
 };

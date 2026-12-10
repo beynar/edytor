@@ -17,7 +17,7 @@ import {
 	unhangEditorRange
 } from '../commands/text.js';
 import { pruneMoveIds, str } from '../core/local.js';
-import { blocksInRange, caret, orderedRange } from '../core/selection.js';
+import { blocksInRange, caret, isBlocks, isRange, orderedRange } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, Editor, Plugin } from '../core/types.js';
 import { CALLOUT_CHANGE_ICON, richTextPlaceholders as PH, TOGGLE_EMPTY_BODY } from '../labels.js';
 import { blockElOf } from '../view/domSelection.js';
@@ -40,7 +40,7 @@ const RESET_BLOCK_DATA: Record<string, Record<string, undefined>> = {
 const isTodoType = (t: string) => t === 'todo' || t === 'todo-item';
 
 const toggleList = (ed: Editor, target: string) => {
-	const id = ed.selection?.kind === 'range' ? ed.selection.anchor.block : ed.selection?.ids[0];
+	const id = isRange(ed.selection) ? ed.selection.anchor.block : ed.selection?.ids[0];
 	if (id && ed.blocks.has(target))
 		ed.transact((tx) =>
 			tx.patch(id, { type: tx.doc.block(id)?.type === target ? ed.defaultBlockType : target })
@@ -98,7 +98,7 @@ const colorAttrs = (b: BlockRecord): Record<string, string | null> => ({
 const selectedBlockIds = (editor: Editor): readonly BlockId[] => {
 	const sel = editor.selection;
 	if (!sel) return [];
-	if (sel.kind === 'blocks') return sel.ids;
+	if (isBlocks(sel)) return sel.ids;
 	const raw = orderedRange(editor.doc, sel);
 	if (!raw) return [];
 	const r = unhangEditorRange(editor, raw);

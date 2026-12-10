@@ -1,29 +1,36 @@
-import { findAncestor, isDescendantOf, registerColumnsNormalizer } from '../commands/text.js';
+import { findAncestor, isDescendantOf } from '../commands/text.js';
 import { nextId } from '../core/local.js';
-import { caret } from '../core/selection.js';
+import { caret, isRange } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
 import { COLUMNS_RESIZE } from '../labels.js';
-import { bindEvents } from '../view/domSelection.js';
+import { activeElOf, bindEvents, getSelectionFor } from '../view/domSelection.js';
 import { attr } from '../view/render.js';
 import { exitContainerVertical, registerVerticalExit } from '../view/navigation.js';
 import { createResizeLayer, flowInsertPos, on, rect, sumNums } from './dom.js';
 import { ensureShellDelete } from './shellDelete.js';
+
+const isCols = (b?: { type: string }) => b?.type === 'columns';
 
 /** Normalize any `columns` layout whose columns were emptied inside the current transaction (1 atomic undo step). */
 export const normalizeColumnsInTx = (
 	tx: Tx,
 	layoutId: BlockId | null
 ): readonly BlockId[] | null => {
-	const pos =
-		layoutId && tx.doc.block(layoutId)?.type === 'columns' ? tx.doc.positionOf(layoutId) : null;
+	const d = tx.doc;
+	const blk = layoutId ? d.block(layoutId) : undefined;
+	const pos = isCols(blk) ? d.positionOf(layoutId!) : null;
 	if (!pos) return null;
-	const cols = tx.doc.children(layoutId!);
+	const cols = d.children(layoutId!);
+	if (cols.some((cid) => d.block(cid)?.type !== 'column')) return null;
 	const empty: BlockId[] = [];
 	const live: BlockId[] = [];
-	for (const cid of cols) (tx.doc.children(cid).length ? live : empty).push(cid);
-	if (!empty.length && cols.length >= 2) return null;
+	for (const cid of cols) (d.children(cid).length ? live : empty).push(cid);
+	if (!empty.length && cols.length >= 2)
+		return blk!.data.count !== cols.length
+			? (tx.patch(layoutId!, { data: { count: cols.length } }), [])
+			: null;
 	if (live.length <= 1) {
-		const promoted = live[0] ? tx.doc.children(live[0]) : [];
+		const promoted = live[0] ? d.children(live[0]) : [];
 		if (promoted.length) tx.move(promoted, pos.parent, pos.index);
 		tx.remove([layoutId!], false);
 		return promoted;
@@ -84,8 +91,9 @@ export const insertColumns = (editor: Editor, count = 2): BlockId | undefined =>
 /** Append a new column (with an empty default paragraph) to an existing `columns` layout. */
 export const addLayoutColumn = (editor: Editor, layoutId: BlockId): BlockId | undefined =>
 	editor.transact((tx) => {
-		if (tx.doc.block(layoutId)?.type !== 'columns') return undefined;
-		const existing = tx.doc.children(layoutId);
+		const d = tx.doc;
+		if (!isCols(d.block(layoutId))) return undefined;
+		const existing = d.children(layoutId);
 		const { paraId, spec } = makeCol(editor.defaultBlockType);
 		tx.insert(layoutId, existing.length, [spec]);
 		tx.patch(layoutId, { data: { count: existing.length + 1 } });
@@ -101,16 +109,17 @@ export const setColumnWidths = (
 ): boolean => {
 	editor.backend.stopCapturing();
 	const ok = !!editor.transact((tx) => {
-		if (tx.doc.block(layoutId)?.type !== 'columns') return false;
-		const cols = tx.doc.children(layoutId);
+		const d = tx.doc;
+		const cols = isCols(d.block(layoutId)) ? d.children(layoutId) : null;
 		if (
+			!cols ||
 			cols.length < 2 ||
 			cols.length !== widths.length ||
 			widths.some((w) => !Number.isFinite(+w) || +w <= 0)
 		)
 			return false;
 		cols.forEach((cid, i) =>
-			tx.patch(cid, { data: { width: Math.round(widths[i]! * 10000) / 10000 } })
+			tx.patch(cid, { data: { width: Math.round(widths[i]! * 1e4) / 1e4 } })
 		);
 		return true;
 	});
@@ -125,12 +134,11 @@ const selectPromoted = (
 	layoutId: BlockId,
 	colIds: readonly BlockId[]
 ) => {
-	const sel = editor.selection;
+	const sel = tx.selection ?? editor.selection;
+	const b = isRange(sel) ? sel.anchor.block : null;
 	if (
 		promoted.length &&
-		(!sel ||
-			(sel.kind === 'range' &&
-				(sel.anchor.block === layoutId || colIds.includes(sel.anchor.block))))
+		(!sel || (b && (b === layoutId || colIds.includes(b) || !tx.doc.block(b))))
 	)
 		tx.select(caret(promoted[0]!, 0));
 };
@@ -138,10 +146,11 @@ const selectPromoted = (
 /** Promote all blocks inside every column out to the layout's parent and remove the `columns` wrapper. */
 export const dissolveColumns = (editor: Editor, layoutId: BlockId): boolean =>
 	!!editor.transact((tx) => {
-		const pos = tx.doc.block(layoutId)?.type === 'columns' ? tx.doc.positionOf(layoutId) : null;
+		const d = tx.doc;
+		const pos = isCols(d.block(layoutId)) ? d.positionOf(layoutId) : null;
 		if (!pos) return false;
-		const colIds = tx.doc.children(layoutId);
-		const promoted = colIds.flatMap((c) => tx.doc.children(c));
+		const colIds = d.children(layoutId);
+		const promoted = colIds.flatMap((c) => d.children(c));
 		if (promoted.length) tx.move(promoted, pos.parent, pos.index);
 		tx.remove([layoutId], false);
 		selectPromoted(editor, tx, promoted, layoutId, colIds);
@@ -151,14 +160,13 @@ export const dissolveColumns = (editor: Editor, layoutId: BlockId): boolean =>
 /** Multi-column layout plugin registering `columns` and `column` container blocks with proportional weights, resize handles, and responsive stacking (<480px). */
 export const columnsPlugin = (): Plugin => (editor) => {
 	ensureShellDelete(editor);
-	registerColumnsNormalizer(editor, normalizeColumnsInTx);
 	registerVerticalExit(editor, (ed, ord, edgeBlock, idx, dir, extend, onEdge, adjIdx, anchor) => {
 		const d = ed.doc;
 		const col = findAncestor(d, edgeBlock, (_, b) => b?.type === 'column');
 		const layout = col ? d.parentOf(col) : null;
 		return !col ||
 			!layout ||
-			d.block(layout)?.type !== 'columns' ||
+			!isCols(d.block(layout)) ||
 			!onEdge ||
 			(ord[adjIdx] && isDescendantOf(d, ord[adjIdx]!, col))
 			? null
@@ -195,7 +203,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 					// Clamp Chromium flex-gap selection when dragging into the left half of a column gap.
 					let gapRow: [HTMLElement, HTMLElement] | null = null;
 					const clampGap = () => {
-						const s = gapRow && doc.getSelection();
+						const s = gapRow && getSelectionFor(host);
 						if (
 							!s?.anchorNode ||
 							!gapRow![0].contains(s.anchorNode) ||
@@ -208,7 +216,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 					};
 					const onGapMove = (e: MouseEvent) => {
 						gapRow = null;
-						const s = e.buttons === 1 && !rh.isDragging() ? doc.getSelection() : null;
+						const s = e.buttons === 1 && !rh.isDragging() ? getSelectionFor(host) : null;
 						if (!s?.anchorNode) return;
 						const cols = colElsOf();
 						for (let i = 0; i < cols.length - 1; i++) {
@@ -263,9 +271,10 @@ export const columnsPlugin = (): Plugin => (editor) => {
 							const sig = `${colIds}|${mids}`;
 							if (!force && sig === lastSig) return;
 							lastSig = sig;
+							const act = activeElOf(host);
 							const focused =
-								doc.activeElement instanceof HTMLElement && handlesLayer.contains(doc.activeElement)
-									? doc.activeElement.getAttribute('data-edytor-column-resize')
+								act instanceof HTMLElement && handlesLayer.contains(act)
+									? act.getAttribute('data-edytor-column-resize')
 									: null;
 							clearHandles();
 							const curWeights = getWeights(colIds);
@@ -348,38 +357,22 @@ export const columnsPlugin = (): Plugin => (editor) => {
 				}
 			}
 		},
-		onChange(change) {
-			const d = editor.doc;
-			if (
-				editor.readonly ||
-				!change.local ||
-				change.history ||
-				change.origin === 'columns-normalize' ||
-				(!change.removed.size &&
-					![...change.orderChanged].some((pid) => pid && d.block(pid)?.type === 'column'))
-			)
-				return;
-
-			for (const layoutId of [...d.order()]) {
-				const layout = d.block(layoutId);
-				if (layout?.type !== 'columns') continue;
+		normalize(tx, touched) {
+			const d = tx.doc;
+			const layouts = new Set<BlockId>();
+			for (const id of touched) {
+				const lid = id && (isCols(d.block(id)) ? id : findAncestor(d, id, (_, b) => isCols(b)));
+				if (lid) layouts.add(lid);
+			}
+			const repaired: BlockId[] = [];
+			for (const layoutId of [...layouts].sort((a, b) => d.indexOf(b) - d.indexOf(a))) {
+				if (repaired.some((c) => isDescendantOf(d, c, layoutId))) continue;
 				const cols = d.children(layoutId);
-				if (
-					!cols.some((cid) => !d.children(cid).length) &&
-					cols.length >= 2 &&
-					layout.data.count === cols.length
-				)
-					continue;
-				editor.transact((tx) => {
-					const promoted = normalizeColumnsInTx(tx, layoutId);
-					if (promoted === null)
-						return (
-							layout.data.count !== cols.length &&
-							(tx.patch(layoutId, { data: { count: cols.length } }), true)
-						);
+				const promoted = normalizeColumnsInTx(tx, layoutId);
+				if (promoted) {
+					repaired.push(layoutId);
 					selectPromoted(editor, tx, promoted, layoutId, cols);
-					return true;
-				}, 'columns-normalize');
+				}
 			}
 		}
 	};

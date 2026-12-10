@@ -63,8 +63,8 @@ To pair code blocks with a custom Notion-style searchable language popover, add 
 
 | Definition  | Kind  | Details                                                                                    |
 | ----------- | ----- | ------------------------------------------------------------------------------------------ |
-| `code`      | block | `<pre class="th-code" data-language="…">`, `role: { island: true }`, with header bar       |
-| `codeToken` | mark  | Visual decoration `<span class="th-…">` produced by `decorateRuns`; never persisted        |
+| `code`      | block    | `<pre class="th-code" data-language="…">`, `role: { island: true }`, with header bar       |
+| `decorate`  | hook     | Pull-based inline decorations (`<span class="th-…">`); composes with `findPlugin`, never persisted |
 
 A stored code block in v9 `JsonDoc` format holds its lines in `runs` separated by `\n`:
 
@@ -124,7 +124,7 @@ export function switchToPython(editor: Editor, blockId: BlockId): boolean {
 
 ## Highlighting
 
-`codePlugin` implements `BlockDef.decorateRuns(block)` to return decorated `ContentRun`s carrying `{ marks: { codeToken: className } }`. Because decorations are visual-only, the document model, CRDT state, and plain-text clipboard always contain raw unformatted source code.
+`codePlugin` implements `Plugin.decorate(block)` to return inline token decorations (`{ from, to, class: 'th-…' }`). Because decorations are render-only, they compose cleanly with other decorators (such as `findPlugin` highlights) while the document model, CRDT state, and plain-text clipboard always contain raw unformatted source code.
 
 The [Notion theme](/docs/customization/styling#notion-theme) (`edytor/themes/notion.css`) styles the `th-*` token classes:
 

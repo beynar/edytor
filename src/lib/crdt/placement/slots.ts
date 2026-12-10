@@ -212,6 +212,10 @@ export const removeUnit = (doc: EngineDoc, u: Unit): void => {
 	Y.transact(asYDoc(doc), (tr) => {
 		const it = Y.getItemCleanStart(tr, Y.createID(u.c, u.k));
 		if (it.length > 1) Y.getItemCleanStart(tr, Y.createID(u.c, u.k + 1));
-		if (!it.removed) ops.remove(tr, it as unknown as StoreStruct);
+		if (!it.removed) {
+			const markers = (it.parent as { _searchMarker?: unknown[] | null } | null)?._searchMarker;
+			if (markers) markers.length = 0;
+			ops.remove(tr, it as unknown as StoreStruct);
+		}
 	});
 };

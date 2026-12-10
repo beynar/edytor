@@ -12,10 +12,13 @@ import { pruneMoveIds, sameMarks } from '../core/local.js';
 import {
 	blocksInRange,
 	caret,
+	isBlocks,
 	isCollapsed,
+	isRange,
 	orderedRange,
 	sameSelection
 } from '../core/selection.js';
+import { getSelectionFor } from '../view/domSelection.js';
 import type { BlockId, Editor, KeyHandler, Marks, Selection } from '../core/types.js';
 
 export type TextDirection = 'ltr' | 'rtl';
@@ -75,7 +78,7 @@ const readToolbarState = (
 	if (!sel) {
 		return { visible: false, marks: {}, blockType: null, collapsed: true, activeIndex };
 	}
-	if (sel.kind === 'blocks') {
+	if (isBlocks(sel)) {
 		const first = sel.ids[0];
 		return {
 			visible: false,
@@ -166,7 +169,7 @@ export const createToolbarController = (
 		if (!sameSelection(sel, lastSelection)) {
 			lastSelection = sel;
 			dismissed = false;
-			if (!sel || sel.kind !== 'range' || isCollapsed(sel)) {
+			if (!isRange(sel) || isCollapsed(sel)) {
 				cachedRect = null;
 			}
 		}
@@ -232,12 +235,12 @@ export const createToolbarController = (
 
 	const anchorRect = (host: HTMLElement): AnchorRect | null => {
 		const sel = editor.selection;
-		if (!sel || sel.kind !== 'range' || isCollapsed(sel)) {
+		if (!isRange(sel) || isCollapsed(sel)) {
 			cachedRect = null;
 			return null;
 		}
 
-		const dom = host.ownerDocument.getSelection();
+		const dom = getSelectionFor(host);
 		if (dom && dom.rangeCount > 0 && dom.anchorNode && host.contains(dom.anchorNode)) {
 			try {
 				const range = dom.getRangeAt(0);
@@ -283,13 +286,12 @@ export const createToolbarController = (
 			const sel = editor.selection;
 			if (!sel) return false;
 			return !!editor.transact((tx) => {
-				const ids =
-					sel.kind === 'blocks'
-						? sel.ids
-						: (() => {
-								const r = orderedRange(tx.doc, sel);
-								return r ? blocksInRange(tx.doc, r.start, r.end) : [];
-							})();
+				const ids = isBlocks(sel)
+					? sel.ids
+					: (() => {
+							const r = orderedRange(tx.doc, sel);
+							return r ? blocksInRange(tx.doc, r.start, r.end) : [];
+						})();
 				if (!ids.length) return false;
 				for (const id of ids) {
 					const b = tx.doc.block(id);
@@ -466,9 +468,7 @@ export const createSlashMenuController = (
 		const pendingInsert = insertMode;
 		const sel = editor.selection;
 		const to =
-			sel?.kind === 'range' && sel.anchor.block === blockId
-				? sel.anchor.offset
-				: from + 1 + query.length;
+			isRange(sel) && sel.anchor.block === blockId ? sel.anchor.offset : from + 1 + query.length;
 
 		resetSlash(true);
 
@@ -501,7 +501,7 @@ export const createSlashMenuController = (
 	const syncFromEditor = () => {
 		if (insertMode) return;
 		const sel = editor.selection;
-		if (editor.readonly || sel?.kind !== 'range' || !isCollapsed(sel)) {
+		if (editor.readonly || !isRange(sel) || !isCollapsed(sel)) {
 			resetSlash(true);
 			return;
 		}
@@ -668,7 +668,7 @@ export const createBlockHandlesController = (editor: Editor): BlockHandlesContro
 		if (hoveredId) hoveredId = null;
 		const sel = editor.selection;
 		if (!sel) return null;
-		const id = sel.kind === 'range' ? sel.anchor.block : (sel.ids[0] ?? null);
+		const id = isRange(sel) ? sel.anchor.block : (sel.ids[0] ?? null);
 		return id && editor.doc.block(id) ? id : null;
 	};
 
@@ -812,7 +812,7 @@ export type BlockMenuController = {
 
 const targetIdsFor = (editor: Editor, id: BlockId): readonly BlockId[] => {
 	const sel = editor.selection;
-	if (sel?.kind === 'blocks' && sel.ids.length > 1 && sel.ids.includes(id)) {
+	if (isBlocks(sel) && sel.ids.length > 1 && sel.ids.includes(id)) {
 		const live = sel.ids.filter((x) => editor.doc.block(x) !== undefined);
 		if (live.length) return live;
 	}
@@ -1105,7 +1105,7 @@ export const createBlockMenuController = (
 		selectedIndex = firstEnabledIndex(getRootItems());
 		if (focusReturn === 'document') {
 			const sel = editor.selection;
-			if (!(sel?.kind === 'blocks' && sel.ids.includes(targetId))) {
+			if (!(isBlocks(sel) && sel.ids.includes(targetId))) {
 				editor.setSelection({ kind: 'blocks', ids: [targetId] });
 			}
 		}

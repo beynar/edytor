@@ -1,20 +1,27 @@
 import { isMac, isMacPlatform } from '../core/editor.js';
-import { isCollapsed } from '../core/selection.js';
+import { isSurrSplit } from '../core/local.js';
+import { isCollapsed, isRange } from '../core/selection.js';
 import type { BlockId, Point, Selection } from '../core/types.js';
-import { rect as rectOf, styleOf } from '../utils/dom.js';
+import { elOf, rect as rectOf, styleOf } from '../utils/dom.js';
 
-export const BLOCK_ATTR = 'data-edytor-block';
-export const CONTENT_ATTR = 'data-edytor-content';
-export const ATOM_ATTR = 'data-edytor-atom';
-export const CARET_ANCHOR_ATTR = 'data-edytor-caret-anchor';
+export const edAttr = (s: string) => `data-edytor-${s}`;
+export const BLOCK_ATTR = edAttr('block');
+export const CONTENT_ATTR = edAttr('content');
+export const ATOM_ATTR = edAttr('atom');
+export const CARET_ANCHOR_ATTR = edAttr('caret-anchor');
+export const CHILDREN_ATTR = edAttr('children');
+export const CONTROL_ATTR = edAttr('control');
+export const EMPTY_ATTR = edAttr('empty');
 export const RTL_RE = /[\u0591-\u07FF\u200F\uFB1D-\uFDFD\uFE70-\uFEFC]/;
 export const LTR_RE = /[A-Za-z\u00C0-\u02B8\u0370-\u0590\u0800-\u1FFF\u2C00-\uFB1C]/;
-export { isMac, isMacPlatform };
+export { elOf, isMac, isMacPlatform };
 
 const B_SEL = `[${BLOCK_ATTR}]`;
 const C_SEL = `[${CONTENT_ATTR}]`;
-const ga = (el: Element | null | undefined, k: string) => el?.getAttribute(k) ?? null;
-const childIdx = (p: Node, c: Node) => Array.prototype.indexOf.call(p.childNodes, c);
+const CE = 'contenteditable';
+export const ga = (el: Element | null | undefined, k: string) => el?.getAttribute(k) ?? null;
+export const hasAttr = (el: Element, k: string) => el.hasAttribute(k);
+const childIdx = (p: Node, c: Node) => [...p.childNodes].indexOf(c as ChildNode);
 
 export const bindEvents = (
 	target: EventTarget,
@@ -26,17 +33,26 @@ export const bindEvents = (
 	};
 };
 
-export const getSelectionFor = (host: HTMLElement): globalThis.Selection | null => {
-	const root = host.getRootNode?.() as
-		| (ShadowRoot & { getSelection?: () => globalThis.Selection | null })
-		| Document;
-	return root && root !== host.ownerDocument && typeof root.getSelection === 'function'
-		? root.getSelection()
-		: host.ownerDocument.getSelection();
+export const activeElOf = (host: HTMLElement): Element | null =>
+	(host.getRootNode?.() as { activeElement?: Element | null } | undefined)?.activeElement ??
+	host.ownerDocument.activeElement;
+
+export const shadowRootsOf = (host: HTMLElement): ShadowRoot[] => {
+	const out: ShadowRoot[] = [];
+	for (let cur: Node | null = host; cur; ) {
+		const r = cur.getRootNode?.();
+		if (r && r !== host.ownerDocument && 'host' in r) {
+			out.push(r as ShadowRoot);
+			cur = (r as ShadowRoot).host;
+		} else break;
+	}
+	return out;
 };
 
-export const elOf = (t: EventTarget | null): HTMLElement | null =>
-	t instanceof Node ? (t.nodeType === 1 ? (t as HTMLElement) : t.parentElement) : null;
+export const getSelectionFor = (host: HTMLElement): globalThis.Selection | null =>
+	(
+		host.getRootNode?.() as { getSelection?: () => globalThis.Selection | null } | undefined
+	)?.getSelection?.() ?? host.ownerDocument.getSelection();
 
 const hostClosest = (host: HTMLElement, target: EventTarget | null, sel: string) => {
 	const el = elOf(target);
@@ -47,7 +63,7 @@ export const blockIdOf = (host: HTMLElement, target: EventTarget | null): BlockI
 	ga(hostClosest(host, target, B_SEL), BLOCK_ATTR);
 
 export const isInEditableCaption = (host: HTMLElement, target: EventTarget | null): boolean =>
-	ga(hostClosest(host, target, C_SEL), 'contenteditable') === 'true';
+	ga(hostClosest(host, target, C_SEL), CE) === 'true';
 
 export const blockElOf = (host: HTMLElement, id: BlockId): HTMLElement | null =>
 	host.querySelector(`[${BLOCK_ATTR}="${id.replace(/"/g, '\\"')}"]`);
@@ -68,18 +84,15 @@ const walkLeaves = (
 			}
 		} else if (n.nodeType === 1) {
 			const el = n as HTMLElement;
-			if (el.hasAttribute(CARET_ANCHOR_ATTR)) {
+			if (hasAttr(el, CARET_ANCHOR_ATTR)) {
 				if (!includeAnchor) return false;
 				inAnchor = true;
-			} else if (el.hasAttribute(ATOM_ATTR)) {
+			} else if (hasAttr(el, ATOM_ATTR)) {
 				return visit(el, off++, 1) === true;
-			} else if (
-				el !== root &&
-				(el.hasAttribute('data-edytor-control') || ga(el, 'contenteditable') === 'false')
-			) {
+			} else if (el !== root && (hasAttr(el, CONTROL_ATTR) || ga(el, CE) === 'false')) {
 				return false;
-			} else if (el.hasAttribute('data-edytor-mark')) {
-				const slot = el.querySelector<HTMLElement>('[data-edytor-mark-slot]');
+			} else if (hasAttr(el, edAttr('mark'))) {
+				const slot = el.querySelector<HTMLElement>(`[${edAttr('mark-slot')}]`);
 				if (slot) return walk(slot, inAnchor);
 			}
 			for (let c = el.firstChild; c; c = c.nextSibling) if (walk(c, inAnchor)) return true;
@@ -176,13 +189,7 @@ export const domToPoint = (host: HTMLElement, node: Node | null, offset: number)
 	if (node.nodeType === 3) {
 		const data = (node as Text).data;
 		let off = Math.min(offset, data.length);
-		if (
-			off > 0 &&
-			off < data.length &&
-			(data.charCodeAt(off - 1) & 0xfc00) === 0xd800 &&
-			(data.charCodeAt(off) & 0xfc00) === 0xdc00
-		)
-			off++;
+		if (isSurrSplit(data, off)) off++;
 		return {
 			block,
 			offset:
@@ -196,7 +203,7 @@ export const domToPoint = (host: HTMLElement, node: Node | null, offset: number)
 		const rel = target ? 0 : node.compareDocumentPosition(leaf);
 		if (
 			target
-				? leaf === target || target.contains(leaf)
+				? leaf === target || !!(target.compareDocumentPosition(leaf) & 4)
 				: node !== content && !(rel & 16) && !!(rel & 4)
 		)
 			return start;
@@ -260,7 +267,7 @@ const voidBlockIdOf = (host: HTMLElement, node: Node | null, offset?: number): B
 	if (!node || !host.contains(node) || isInEditableCaption(host, node)) return null;
 	const ch = node === host && offset !== undefined ? host.childNodes[offset] : null;
 	const b = ch?.nodeType === 1 ? (ch as Element) : elOf(node)?.closest(B_SEL);
-	return ga(b, 'contenteditable') === 'false' ? ga(b, BLOCK_ATTR) : null;
+	return ga(b, CE) === 'false' ? ga(b, BLOCK_ATTR) : null;
 };
 
 const readEndpointPair = (
@@ -278,42 +285,46 @@ const readEndpointPair = (
 	return start && end ? { start, end } : null;
 };
 
-/** Read the browser's live DOM Selection inside `host` as a canonical `Selection`. */
-export const readDomSelection = (host: HTMLElement): Selection => {
-	const dom = getSelectionFor(host);
+const domEndpoints = (
+	host: HTMLElement,
+	dom = getSelectionFor(host)
+): [Node | null, number, Node | null, number] | null => {
 	if (!dom) return null;
 	const r0 = dom.rangeCount > 1 ? dom.getRangeAt(0) : null;
 	const rN = r0 && dom.getRangeAt(dom.rangeCount - 1);
-	let [aNode, aOff, fNode, fOff] = rN
+	let ep: [Node | null, number, Node | null, number] = rN
 		? [r0!.startContainer, r0!.startOffset, rN.endContainer, rN.endOffset]
 		: [dom.anchorNode, dom.anchorOffset, dom.focusNode, dom.focusOffset];
-	if (!aNode || !host.contains(aNode)) {
-		const shadowRoots: ShadowRoot[] = [];
-		for (let cur: Node | null = host; cur; ) {
-			const r = cur.getRootNode?.();
-			if (r && r !== host.ownerDocument && 'host' in r) {
-				shadowRoots.push(r as ShadowRoot);
-				cur = (r as ShadowRoot).host;
-			} else break;
-		}
-		const getComp = (dom as unknown as { getComposedRanges?: (...a: unknown[]) => StaticRange[] })
+	if (!ep[0] || !host.contains(ep[0])) {
+		const shadowRoots = shadowRootsOf(host);
+		const fn = (dom as unknown as { getComposedRanges?: (...a: unknown[]) => StaticRange[] })
 			.getComposedRanges;
-		if (shadowRoots.length && typeof getComp === 'function') {
+		if (shadowRoots.length && fn) {
 			let r: StaticRange | undefined;
 			try {
-				r = getComp.call(dom, { shadowRoots })?.[0];
+				r = fn.call(dom, { shadowRoots })?.[0];
 			} catch {
+				// WebKit <18.2 (Safari 17.x) takes variadic (...shadowRoots) instead of an options dict
 				try {
-					r = getComp.apply(dom, shadowRoots)?.[0];
+					r = fn.apply(dom, shadowRoots)?.[0];
 				} catch {
 					/* unsupported */
 				}
 			}
 			if (r)
-				[aNode, aOff, fNode, fOff] = [r.startContainer, r.startOffset, r.endContainer, r.endOffset];
+				ep =
+					(dom as { direction?: string }).direction === 'backward'
+						? [r.endContainer, r.endOffset, r.startContainer, r.startOffset]
+						: [r.startContainer, r.startOffset, r.endContainer, r.endOffset];
 		}
 	}
-	const res = aNode && fNode ? readEndpointPair(host, aNode, aOff, fNode, fOff) : null;
+	return ep;
+};
+
+/** Read the browser's live DOM Selection inside `host` as a canonical `Selection`. */
+export const readDomSelection = (host: HTMLElement): Selection => {
+	const ep = domEndpoints(host);
+	const res = ep?.[0] && ep[2] ? readEndpointPair(host, ...ep) : null;
 	return !res
 		? null
 		: 'voidId' in res
@@ -360,13 +371,13 @@ export const writeDomSelection = (
 	const dom = getSelectionFor(host);
 	if (!dom) return;
 	caretAnchor?.clear();
-	const doc = host.ownerDocument;
 	let a: { node: Node; offset: number } | null;
 	let f: { node: Node; offset: number } | null;
-	if (!sel || sel.kind !== 'range') {
-		const empty = !sel && doc.activeElement === host && host.querySelector('[data-edytor-empty]');
+	if (!isRange(sel)) {
+		const empty = !sel && activeElOf(host) === host && host.querySelector(`[${EMPTY_ATTR}]`);
 		if (!empty) {
-			if (dom.rangeCount && dom.anchorNode && host.contains(dom.anchorNode)) dom.removeAllRanges();
+			const a0 = dom.rangeCount ? domEndpoints(host, dom)?.[0] : null;
+			if (a0 && host.contains(a0)) dom.removeAllRanges();
 			return;
 		}
 		a = f = { node: empty, offset: 0 };
@@ -398,24 +409,21 @@ export const writeDomSelection = (
 		return;
 	}
 	try {
-		if (typeof dom.setBaseAndExtent === 'function')
-			return dom.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
+		dom.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
 	} catch {
-		// Fall back to forward Range restoration if setBaseAndExtent throws
-	}
-	try {
-		const r = doc.createRange();
-		const [s, e] = (
-			a.node === f.node ? a.offset > f.offset : !!(a.node.compareDocumentPosition(f.node) & 2)
-		)
-			? [f, a]
-			: [a, f];
-		r.setStart(s.node, s.offset);
-		r.setEnd(e.node, e.offset);
-		dom.removeAllRanges();
-		dom.addRange(r);
-	} catch {
-		// Detached or transiently unmounted DOM node
+		try {
+			const r = host.ownerDocument.createRange();
+			const [s, e] = (
+				a.node === f.node ? a.offset > f.offset : a.node.compareDocumentPosition(f.node) & 2
+			)
+				? [f, a]
+				: [a, f];
+			r.setStart(s.node, s.offset);
+			r.setEnd(e.node, e.offset);
+			(dom.removeAllRanges(), dom.addRange(r));
+		} catch {
+			// Detached node or stale offset
+		}
 	}
 };
 
@@ -424,14 +432,15 @@ const hasRect = (r?: DOMRect): r is DOMRect =>
 
 /** Measure the collapsed DOMRect of the browser's live focus caret inside `host`. */
 export const focusCaretRect = (host: HTMLElement): DOMRect | null => {
-	const dom = getSelectionFor(host);
-	if (!dom?.rangeCount || !dom.focusNode || !host.contains(dom.focusNode)) return null;
+	const ep = domEndpoints(host);
+	const fNode = ep?.[2];
+	if (!fNode || !host.contains(fNode)) return null;
 	try {
 		const r = host.ownerDocument.createRange();
-		r.setStart(dom.focusNode, dom.focusOffset);
+		r.setStart(fNode, ep[3]);
 		r.collapse(true);
 		const first = r.getClientRects?.()[0];
-		const cand = hasRect(first) ? first : elOf(dom.focusNode)?.getBoundingClientRect?.();
+		const cand = hasRect(first) ? first : elOf(fNode)?.getBoundingClientRect?.();
 		return hasRect(cand) ? cand : null;
 	} catch {
 		return null;
@@ -450,7 +459,11 @@ export const scrollCaretIntoView = (host: HTMLElement): void => {
 	for (
 		let sc: HTMLElement | null = host;
 		sc && sc !== doc.body && sc !== doc.documentElement;
-		sc = sc.parentElement
+		sc =
+			sc.assignedSlot ??
+			sc.parentElement ??
+			((sc.getRootNode?.() as ShadowRoot)?.host as HTMLElement | undefined) ??
+			null
 	) {
 		const cs = styleOf(sc);
 		const oy = /auto|scroll/.test(cs?.overflowY ?? '') && sc.scrollHeight > sc.clientHeight;

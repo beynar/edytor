@@ -1,4 +1,4 @@
-import { blocksSelection, orderedRange } from '../core/selection.js';
+import { blocksSelection, isBlocks, isRange, orderedRange } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Tx } from '../core/types.js';
 import { observeResize, rect, startDrag, stopEv } from '../utils/dom.js';
 import { domEl } from '../view/render.js';
@@ -139,9 +139,8 @@ export const flowInsertPos = (
 	climb: (blockType: string | undefined, parentType: string | undefined) => boolean = () => false
 ): { parent: BlockId | null; index: number } => {
 	const sel = editor.selection;
-	const r = sel?.kind === 'range' ? orderedRange(editor.doc, sel) : null;
-	let id: BlockId | null =
-		r?.end.block ?? (sel?.kind === 'blocks' ? (sel.ids.at(-1) ?? null) : null);
+	const r = isRange(sel) ? orderedRange(editor.doc, sel) : null;
+	let id: BlockId | null = r?.end.block ?? (isBlocks(sel) ? (sel.ids.at(-1) ?? null) : null);
 	while (id) {
 		const p = tx.doc.parentOf(id);
 		if (!climb(tx.doc.block(id)?.type, p ? tx.doc.block(p)?.type : undefined)) break;

@@ -1,6 +1,7 @@
-import { blocksSelection } from '../core/selection.js';
+import { blocksSelection, isBlocks } from '../core/selection.js';
 import type { BlockId, Editor, Selection } from '../core/types.js';
 import { BLOCK_ATTR, CONTENT_ATTR } from '../view/domSelection.js';
+import { getSelectionFor } from '../view/domSelection.js';
 import { createOverlay } from '../view/overlay.js';
 
 export type MarqueeOptions = {
@@ -165,8 +166,7 @@ export const attachMarquee = (
 		active = false;
 		cancelled = false;
 		prevSelection = editor.selection;
-		shiftBaseIds =
-			e.shiftKey && editor.selection?.kind === 'blocks' ? [...editor.selection.ids] : [];
+		shiftBaseIds = e.shiftKey && isBlocks(editor.selection) ? [...editor.selection.ids] : [];
 		startPageX = e.clientX + scrollX();
 		startPageY = e.clientY + scrollY();
 		lastClientX = e.clientX;
@@ -175,7 +175,7 @@ export const attachMarquee = (
 
 	const onDocPointerDown = (e: MouseEvent) => {
 		if (destroyed || e.button !== 0) return;
-		if (editor.selection?.kind !== 'blocks') return;
+		if (!isBlocks(editor.selection)) return;
 		const target = e.target;
 		if (!(target instanceof Node)) return;
 		if (host.contains(target)) return;
@@ -207,7 +207,7 @@ export const attachMarquee = (
 			const dy = e.clientY + scrollY() - startPageY;
 			if (Math.hypot(dx, dy) < threshold) return;
 			active = true;
-			doc.getSelection()?.removeAllRanges();
+			getSelectionFor(host)?.removeAllRanges();
 		}
 		e.preventDefault();
 		updateBoxAndSelection(e.clientX, e.clientY);
@@ -228,7 +228,7 @@ export const attachMarquee = (
 				suppressClick = true;
 				editor.setSelection(prevSelection);
 			} else {
-				if (editor.selection?.kind === 'blocks' && editor.selection.ids.length > 0) {
+				if (isBlocks(editor.selection) && editor.selection.ids.length > 0) {
 					host.focus({ preventScroll: true });
 				}
 				suppressClick = true;

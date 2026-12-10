@@ -10,8 +10,10 @@
 		commentsPlugin,
 		createCommentsController,
 		createCrdtBackend,
+		createEditor,
 		createPresence,
 		createSuggestionsController,
+		createView,
 		deleteBackward,
 		deleteForward,
 		dndPlugin,
@@ -19,6 +21,7 @@
 		embedPlugin,
 		equationPlugin,
 		filePlugin,
+		findControllerOf,
 		findPlugin,
 		imagePlugin,
 		insertColumns,
@@ -36,6 +39,7 @@
 		readDomSelection,
 		readDomText,
 		richTextPlugin,
+		scrollCaretIntoView,
 		setBlockType,
 		splitBlock,
 		suggestionsPlugin,
@@ -859,7 +863,13 @@
 			pasteDataTransfer,
 			EDYTOR_FRAGMENT_MIME,
 			createSuggestionsController,
-			createCommentsController
+			createCommentsController,
+			createEditor,
+			createView,
+			richTextPlugin,
+			findPlugin,
+			findControllerOf,
+			scrollCaretIntoView
 		};
 	});
 </script>

@@ -46,7 +46,7 @@
  * both feed {@link wellFormedProblems}; each backend supplies the inputs it
  * can answer, and a check whose input is absent is skipped.
  */
-import { listedColumns, unlistedOrder } from '../../../../lib/crdt/tables.js';
+import { unlistedOrder } from '../../../../lib/crdt/tables.js';
 
 export type WfBlock = {
 	id: string;
@@ -229,7 +229,17 @@ export const WELL_FORMED_CHECKS: Record<string, Check> = {
 			const cells = new Map([...tables].map(([, k]) => [k.cell, k.row]));
 			const out: string[] = [];
 			const typeOf = (b: WfBlock | null) => (typeof b?.type === 'string' ? b.type : '');
-			const columnsOf = (b: WfBlock): string[] | null => listedColumns(b.data);
+			const columnsOf = (b: WfBlock): string[] | null => {
+				const columns = (b.data as { columns?: unknown } | undefined)?.columns;
+				if (!Array.isArray(columns)) return null;
+				const ids = columns.map((c) => {
+					const id = (c as { id?: unknown } | null)?.id;
+					return typeof id === 'string' ? id : null;
+				});
+				return columns.length && !ids.every(Boolean)
+					? null
+					: [...new Set(ids)].filter((id): id is string => id !== null);
+			};
 			const visit = (b: WfBlock, parent: WfBlock | null, grand: WfBlock | null) => {
 				const type = typeOf(b);
 				const kids = b.children ?? [];

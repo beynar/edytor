@@ -14,10 +14,13 @@ import { createCrdtBackend } from '../../../lib/crdt/v9/backend.js';
 import {
 	addTableColumn,
 	addTableRow,
+	deleteTableColumn,
 	insertTable,
+	moveTableColumn,
 	setTableColumnWidths,
 	tablePlugin
 } from '../../../lib/plugins/table.js';
+import { fromMarkdown } from '../../../lib/export/index.js';
 import { codePlugin } from '../../../lib/plugins/code.js';
 import { richTextPlugin } from '../../../lib/plugins/richText.js';
 import { Y } from '../../../lib/crdt/engine.js';
@@ -272,5 +275,252 @@ describe('Phase 0 (9.1.1): v9 table and code preservation across room JSON, re-s
 		target.destroy();
 		roomDoc.destroy();
 		editor.destroy();
+	});
+
+	it('P1-1: preserves placement order across 60 added unlabelled rows (no base-36 id swap on re-seed)', () => {
+		const v8SeedDoc = createDocument({
+			value: {
+				children: [
+					{
+						...tableBlock({
+							cells: [['H1', 'H2']],
+							widths: [140, 160]
+						}),
+						id: 'T1'
+					}
+				]
+			},
+			actor: { id: 'seed' },
+			semantics: defaultSemantics
+		});
+		const backend = createCrdtBackend();
+		backend.applyUpdate(v8SeedDoc.encode(), 'remote');
+		const editor = createEditor({ backend, plugins: [richTextPlugin(), tablePlugin()] });
+
+		const expectedRows: string[][] = [['H1', 'H2']];
+		// Explicit unlabelled row whose block ids sort opposite to placement order ('c10' < 'cz'):
+		// without placement-rank tie-breaking (`LAST_CELL + rank`), `bySlot` swaps them on re-seed.
+		backend.commit([
+			{
+				op: 'insert',
+				parent: 'T1',
+				index: 1,
+				blocks: [
+					{
+						id: 'r-rev',
+						type: 'tableRow',
+						children: [
+							{ id: 'cz', type: 'tableCell', runs: [{ text: 'FIRST' }] },
+							{ id: 'c10', type: 'tableCell', runs: [{ text: 'SECOND' }] }
+						]
+					}
+				]
+			}
+		]);
+		expectedRows.push(['FIRST', 'SECOND']);
+		for (let i = 1; i <= 60; i++) {
+			const rowId = addTableRow(editor, 'T1')!;
+			const cells = editor.doc.children(rowId);
+			editor.transact((tx) => {
+				tx.splice(cells[0]!, 0, 0, `L${i}`);
+				tx.splice(cells[1]!, 0, 0, `R${i}`);
+			});
+			expectedRows.push([`L${i}`, `R${i}`]);
+		}
+
+		const roomDoc = loadDocument(backend.encodeState(), {
+			actor: { id: 'room' },
+			semantics: defaultSemantics
+		});
+		roomDoc.sync();
+		const { document: epoch } = cutDocument(asReplica(roomDoc), makeSeed);
+		const rowsAfter = findByType(epoch.facade.toJSON(), 'tableRow').map((r) =>
+			(r.children ?? []).map((c) =>
+				(c.content ?? []).map((t) => ('text' in t ? t.text : '')).join('')
+			)
+		);
+		expect(rowsAfter).toEqual(expectedRows);
+
+		roomDoc.destroy();
+		editor.destroy();
+		v8SeedDoc.destroy();
+	});
+
+	it('P1-1/P1-2: fromMarkdown {id} table survives middle column insert, re-seed, and delete without scrambling or dropping columns', () => {
+		const mdDoc = fromMarkdown('| A | B |\n| --- | --- |\n| A2 | B2 |');
+		const seeded = createDocument({
+			value: mdDoc,
+			actor: { id: 'seed' },
+			semantics: defaultSemantics
+		});
+		const backend = createCrdtBackend();
+		backend.applyUpdate(seeded.encode(), 'remote');
+		const editor = createEditor({ backend, plugins: [richTextPlugin(), tablePlugin()] });
+		const tableId = editor.doc.children(null).find((id) => editor.doc.block(id)?.type === 'table')!;
+
+		// Insert middle column at index 1 and fill cells
+		const created = addTableColumn(editor, tableId, 1);
+		expect(created).toHaveLength(2);
+		editor.transact((tx) => {
+			tx.splice(created[0]!, 0, 0, 'N1');
+			tx.splice(created[1]!, 0, 0, 'N2');
+		});
+		// Add a third row
+		const row3 = addTableRow(editor, tableId)!;
+		const r3Cells = editor.doc.children(row3);
+		editor.transact((tx) => {
+			tx.splice(r3Cells[0]!, 0, 0, 'A3');
+			tx.splice(r3Cells[1]!, 0, 0, 'N3');
+			tx.splice(r3Cells[2]!, 0, 0, 'B3');
+		});
+
+		// Re-seed 1: middle column must stay at index 1 across all rows
+		const room1 = loadDocument(backend.encodeState(), {
+			actor: { id: 'room' },
+			semantics: defaultSemantics
+		});
+		room1.sync();
+		const { document: epoch1 } = cutDocument(asReplica(room1), makeSeed);
+		expect(collectTexts(epoch1.facade.toJSON())).toEqual([
+			'A',
+			'N1',
+			'B',
+			'A2',
+			'N2',
+			'B2',
+			'A3',
+			'N3',
+			'B3'
+		]);
+
+		// Reload v9 client from epoch1, delete middle column (index 1), then re-seed 2: column B must NOT vanish
+		const backend2 = createCrdtBackend();
+		backend2.applyUpdate(Y.encodeStateAsUpdate(epoch1.doc as never), 'remote');
+		const editor2 = createEditor({ backend: backend2, plugins: [richTextPlugin(), tablePlugin()] });
+		const t2 = editor2.doc.children(null).find((id) => editor2.doc.block(id)?.type === 'table')!;
+		expect(deleteTableColumn(editor2, t2, 1)).toBe(true);
+
+		const room2 = loadDocument(backend2.encodeState(), {
+			actor: { id: 'room' },
+			semantics: defaultSemantics
+		});
+		room2.sync();
+		const { document: epoch2 } = cutDocument(asReplica(room2), makeSeed);
+		expect(collectTexts(epoch2.facade.toJSON())).toEqual(['A', 'B', 'A2', 'B2', 'A3', 'B3']);
+
+		room2.destroy();
+		editor2.destroy();
+		room1.destroy();
+		editor.destroy();
+		seeded.destroy();
+	});
+
+	it('P1-1/P1-2: v8 reordered {id} columns + v9 moveTableColumn/deleteTableColumn preserves surviving cells across re-seed', () => {
+		// Simulate a v8 table where column order in data.columns is ['c2', 'c1'] while cells sit in [c1, c2] placement order
+		const v8SeedDoc = createDocument({
+			value: {
+				children: [
+					{
+						id: 'T1',
+						type: 'table',
+						data: {
+							columns: [
+								{ id: 'c2', width: 160 },
+								{ id: 'c1', width: 140 }
+							]
+						},
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{
+										id: 'a1',
+										type: 'tableCell',
+										data: { column: 'c1' },
+										content: [{ text: 'A1' }]
+									},
+									{ id: 'b1', type: 'tableCell', data: { column: 'c2' }, content: [{ text: 'B1' }] }
+								]
+							},
+							{
+								id: 'r2',
+								type: 'tableRow',
+								children: [
+									{
+										id: 'a2',
+										type: 'tableCell',
+										data: { column: 'c1' },
+										content: [{ text: 'A2' }]
+									},
+									{ id: 'b2', type: 'tableCell', data: { column: 'c2' }, content: [{ text: 'B2' }] }
+								]
+							}
+						]
+					}
+				]
+			},
+			actor: { id: 'seed' },
+			semantics: defaultSemantics
+		});
+		const backend = createCrdtBackend();
+		backend.applyUpdate(v8SeedDoc.encode(), 'remote');
+		const editor = createEditor({ backend, plugins: [richTextPlugin(), tablePlugin()] });
+
+		// v9 deletes column 0 (raw placement A1/A2): surviving column B1/B2 and the table must NOT vanish!
+		expect(deleteTableColumn(editor, 'T1', 0)).toBe(true);
+		const roomDoc = loadDocument(backend.encodeState(), {
+			actor: { id: 'room' },
+			semantics: defaultSemantics
+		});
+		roomDoc.sync();
+		const { document: epoch } = cutDocument(asReplica(roomDoc), makeSeed);
+		expect(findByType(epoch.facade.toJSON(), 'table')).toHaveLength(1);
+		expect(collectTexts(epoch.facade.toJSON())).toEqual(['B1', 'B2']);
+
+		// Also verify moveTableColumn on a fresh {id} table with an added row keeps all rows aligned after re-seed
+		const v8MoveDoc = createDocument({
+			value: {
+				children: [
+					{
+						...tableBlock({
+							cells: [
+								['A1', 'B1'],
+								['A2', 'B2']
+							],
+							widths: [140, 160]
+						}),
+						id: 'T2'
+					}
+				]
+			},
+			actor: { id: 'seed' },
+			semantics: defaultSemantics
+		});
+		const bMove = createCrdtBackend();
+		bMove.applyUpdate(v8MoveDoc.encode(), 'remote');
+		const edMove = createEditor({ backend: bMove, plugins: [richTextPlugin(), tablePlugin()] });
+		const r3 = addTableRow(edMove, 'T2')!;
+		const r3c = edMove.doc.children(r3);
+		edMove.transact((tx) => {
+			tx.splice(r3c[0]!, 0, 0, 'A3');
+			tx.splice(r3c[1]!, 0, 0, 'B3');
+		});
+		expect(moveTableColumn(edMove, 'T2', 0, 2)).toBe(true);
+
+		const roomMove = loadDocument(bMove.encodeState(), {
+			actor: { id: 'room' },
+			semantics: defaultSemantics
+		});
+		roomMove.sync();
+		const { document: epochMove } = cutDocument(asReplica(roomMove), makeSeed);
+		expect(collectTexts(epochMove.facade.toJSON())).toEqual(['B1', 'A1', 'B2', 'A2', 'B3', 'A3']);
+
+		roomMove.destroy();
+		edMove.destroy();
+		v8MoveDoc.destroy();
+		roomDoc.destroy();
+		editor.destroy();
+		v8SeedDoc.destroy();
 	});
 });

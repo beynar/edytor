@@ -108,7 +108,14 @@ const padCols = (cols: unknown[], n: number) => {
 };
 const patchTableColumns = (tx: Tx, tableId: BlockId, mutate: (cols: unknown[]) => unknown[]) => {
 	const raw = tx.doc.block(tableId)?.data?.columns;
-	if (Array.isArray(raw) && raw.length) tx.patch(tableId, { data: { columns: mutate([...raw]) } });
+	if (Array.isArray(raw) && raw.length)
+		tx.patch(tableId, {
+			data: {
+				columns: mutate(
+					raw.map((c) => +((c as { width?: number } | null)?.width ?? (c as number)) || 120)
+				)
+			}
+		});
 };
 
 /** Normalize a table in place: remove empty tables, pad ragged rows to `maxCols`, and align `data.columns`. */

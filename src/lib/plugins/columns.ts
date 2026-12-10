@@ -257,9 +257,9 @@ export const columnsPlugin = (): Plugin => (editor) => {
 								attr(host, 'data-narrow', isNarrow ? 'true' : null);
 							}
 							handlesLayer.hidden = isNarrow || ed.readonly;
-							if (ed.readonly || isNarrow) return (clearHandles(), void (lastCols = ''));
 							const colIds = ed.doc.children(block.id);
-							if (colIds.length < 2) return (clearHandles(), void (lastCols = ''));
+							if (handlesLayer.hidden || colIds.length < 2)
+								return (clearHandles(), void (lastCols = ''));
 							const colEls = colElsOf();
 							if (colEls.length !== colIds.length) return;
 							const hostRect = rect(host);

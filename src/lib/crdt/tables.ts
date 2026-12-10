@@ -29,7 +29,7 @@ export const columnIds = (data: unknown): (string | null)[] | null => {
 		const id = (c as { id?: unknown } | null)?.id;
 		return typeof id === 'string' ? id : null;
 	});
-	return columns.length && !ids.some(Boolean) ? null : ids;
+	return columns.length && !ids.every(Boolean) ? null : ids;
 };
 
 /** The columns a table lists, in order, each once ({@link columnIds}); `null` when none. */

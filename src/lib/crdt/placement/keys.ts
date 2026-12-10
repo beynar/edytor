@@ -99,5 +99,5 @@ export const claimedRank = (path: readonly number[], rank: string): string =>
 export const cellKey = (at: number): string => '0' + denseKey(at);
 /** A withdrawn cell's column the table no longer lists: after the listed ones, by `unlistedRank`. */
 export const unlistedCellKey = (hash: number): string => '1' + denseKey(hash % 2 ** 24);
-/** A cell of no listed column: last (it does not display, `table.cell`). */
+/** A cell of no listed column (or unlabelled): last (`table.cell`). */
 export const LAST_CELL = '2';

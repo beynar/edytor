@@ -650,9 +650,11 @@ const buildIndex = (doc: EngineDoc): RunView => {
 					if (!ctx.columns) shows = true;
 					else {
 						const col = columnOf(id);
-						shows =
-							col !== undefined && (ctx.columns.has(col) || shells.has(id)) && !ctx.seen.has(col);
-						if (shows) ctx.seen.add(col!);
+						if (col === undefined) shows = true;
+						else {
+							shows = (ctx.columns.has(col) || shells.has(id)) && !ctx.seen.has(col);
+							if (shows) ctx.seen.add(col);
+						}
 					}
 				}
 				if (shows) shown.push({ id, kids: sub.map((x) => x.id) });

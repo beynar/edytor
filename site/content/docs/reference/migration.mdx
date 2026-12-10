@@ -9,6 +9,19 @@ icon: circle-arrow-up
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
 
+## 9.1.1
+
+Patch release fixing table preservation in the CRDT room/server facade and column resize handle stability.
+
+> **Cloudflare Worker / room hosts:** redeploy your Worker with `9.1.1` **before** running a room re-seed (`cutDocument`), snapshot restore (`restoreDocument`), or cross-room block move (`moveBlocksBetweenRooms`) on documents containing v9 tables.
+
+### Fixed
+
+- **Table preservation across room `toJSON()`, re-seed, restore, and cross-room moves.**
+  - v9 tables with numeric column widths (`data.columns: number[]`) are no longer treated as empty `{ id }` column lists by the CRDT table index (previously causing the entire table to vanish during `cutDocument` / `restoreDocument` / `moveBlocksBetweenRooms`).
+  - Unlabelled cells added by v9 `addTableRow` / `addTableColumn` inside unmigrated v8 `{ id }` tables now render last instead of being hidden by the CRDT index, preserving every row and column across server round-trips while keeping explicitly deleted-column cells hidden.
+- **Column resize handles on container resize.** Updating column midpoint positions in place on `ResizeObserver` avoids detaching and recreating `[data-edytor-column-resize]` elements when the editor container resizes.
+
 ## 9.1.0
 
 Additive minor release with zero breaking changes.

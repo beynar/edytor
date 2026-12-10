@@ -9,9 +9,11 @@ icon: circle-arrow-up
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
 
-## Unreleased
+## 9.1.0
 
-### Added (9.1.0, additive — zero breaking changes)
+Additive minor release with zero breaking changes.
+
+### New
 
 - **Atomic transaction normalization (`Plugin.normalize`).** Plugins can return `normalize(tx, touched)` to repair structural invariants inside the same commit and single undo step (bounded to 8 passes, skipping `remote`, `seed`, `history`, and `suggestion`). `columnsPlugin` now runs on `normalize`, removing the internal `colNorm` port and second-commit undo workarounds.
 - **Core pull decorations (`Plugin.decorate`).** Added `DecorationAttrs`, `InlineDecoration`, `BlockDecorations`, and `BlockDecorator` for render-only inline spans, block attributes, and zero-width CSS `::before`/`::after` ghost text (`data-edytor-before` / `data-edytor-after`) without mutating the document model or CRDT. `findPlugin` and `codePlugin` now render via `decorate` (composing Find highlights cleanly inside syntax-highlighted code blocks while keeping `BlockDef.decorateRuns` working as a backwards-compatible adapter).

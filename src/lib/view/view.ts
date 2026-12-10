@@ -1010,9 +1010,9 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				pendingNativeInsert = null;
 				if (comp || suppressSelectionChange || syncDepth > 0 || ext(activeEl())) return;
 				const next = readDomSelection(host);
+				const cur = editor.selection;
 				if (!next) {
-					const dom = getSelectionFor(host);
-					if (editor.readonly && isRange(editor.selection) && !dom?.rangeCount)
+					if (editor.readonly && isRange(cur) && !getSelectionFor(host)?.rangeCount)
 						((lastProjected = null), editor.setSelection(null));
 					return;
 				}
@@ -1025,7 +1025,12 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 					!samePoint(next.anchor, lastCompCaret)
 				)
 					return syncDomSelection();
-				if (!isExp(next) && isBlocks(editor.selection) && activeEl() === host) return;
+				if (
+					isBlocks(cur) &&
+					activeEl() === host &&
+					(col || (isBlocks(next) && cur.ids.includes(next.ids[0]!)))
+				)
+					return;
 				lastProjected = next;
 				syncSel(next, true);
 			}
@@ -1041,10 +1046,8 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		host,
 		renderer,
 		focus() {
-			if (!editor.selection) {
-				const first = d.order()[0];
-				if (first) editor.setSelection(caret(first, 0));
-			}
+			const first = !editor.selection && d.order()[0];
+			if (first) editor.setSelection(caret(first, 0));
 			host.focus({ preventScroll: true });
 			syncDomSelection();
 		},

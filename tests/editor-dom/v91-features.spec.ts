@@ -383,4 +383,79 @@ test.describe('v9.1: Decorations, Shadow DOM, edgeParagraph & BiDi', () => {
 		await expect.poll(() => shape(page)).toEqual(['paragraph:keep']);
 		issues.assertClean();
 	});
+
+	test('ArrowUp on expanded range inside leading columns does not insert a paragraph (P2-1)', async ({
+		page
+	}) => {
+		const issues = trackPageIssues(page);
+		await openDoc(page, [
+			{
+				id: 'L',
+				type: 'columns',
+				data: { count: 2 },
+				children: [
+					{ id: 'c1', type: 'column', children: [p('p1', 'alpha beta')] },
+					{ id: 'c2', type: 'column', children: [p('p2', 'gamma')] }
+				]
+			}
+		]);
+		await page.evaluate(() => {
+			const api = (window as unknown as { __V9_DST__: any }).__V9_DST__;
+			api.editor.setSelection({
+				kind: 'range',
+				anchor: { block: 'p1', offset: 0 },
+				focus: { block: 'p1', offset: 5 }
+			});
+			(document.querySelector('[data-edytor]') as HTMLElement)?.focus();
+		});
+		await page.keyboard.press('ArrowUp');
+		await expect.poll(() => shape(page)).toEqual(['columns:']);
+		issues.assertClean();
+	});
+
+	test('find.next() into a closed toggle lights all matches inside it (P2-3)', async ({ page }) => {
+		const issues = trackPageIssues(page);
+		await openDoc(
+			page,
+			[
+				p('a', 'needle top'),
+				block('toggle', 'T', 'summary', {
+					data: { open: false },
+					children: [p('t1', 'needle one'), p('t2', 'needle two')]
+				})
+			],
+			'scenario=dst&find=true'
+		);
+		await page.locator('[data-edytor-block="a"] [data-edytor-content]').first().click();
+		await page.keyboard.press(`${modKey}+f`);
+		await page.keyboard.type('needle');
+		await expect(page.locator('[data-edytor-find-count]')).toHaveText('1/3');
+		await page.keyboard.press('Enter');
+		await expect(page.locator('[data-edytor-find-count]')).toHaveText('2/3');
+		await expect(page.locator('[data-edytor-find-match]')).toHaveCount(3);
+		issues.assertClean();
+	});
+
+	test('selectionchange onto another void block replaces prior block selection (P2-2)', async ({
+		page
+	}) => {
+		const issues = trackPageIssues(page);
+		await openDoc(page, [block('divider', 'D1', ''), block('divider', 'D2', ''), p('P', 'tail')]);
+		const ids = await page.evaluate(() => {
+			const ed = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
+			const host = document.querySelector('[data-edytor]') as HTMLElement;
+			ed.setSelection({ kind: 'blocks', ids: ['D1'] });
+			host.focus();
+			const d2 = host.querySelector('[data-edytor-block="D2"]')!;
+			const sel = document.getSelection()!;
+			sel.removeAllRanges();
+			const r = document.createRange();
+			r.selectNode(d2);
+			sel.addRange(r);
+			document.dispatchEvent(new Event('selectionchange'));
+			return ed.selection?.kind === 'blocks' ? ed.selection.ids : null;
+		});
+		expect(ids).toEqual(['D2']);
+		issues.assertClean();
+	});
 });

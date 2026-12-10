@@ -9,6 +9,8 @@ import { exitContainerVertical, registerVerticalExit } from '../view/navigation.
 import { createResizeLayer, flowInsertPos, on, rect, sumNums } from './dom.js';
 import { ensureShellDelete } from './shellDelete.js';
 
+const isCols = (b?: { type: string }) => b?.type === 'columns';
+
 /** Normalize any `columns` layout whose columns were emptied inside the current transaction (1 atomic undo step). */
 export const normalizeColumnsInTx = (
 	tx: Tx,
@@ -16,7 +18,7 @@ export const normalizeColumnsInTx = (
 ): readonly BlockId[] | null => {
 	const d = tx.doc;
 	const blk = layoutId ? d.block(layoutId) : undefined;
-	const pos = blk?.type === 'columns' ? d.positionOf(layoutId!) : null;
+	const pos = isCols(blk) ? d.positionOf(layoutId!) : null;
 	if (!pos) return null;
 	const cols = d.children(layoutId!);
 	if (cols.some((cid) => d.block(cid)?.type !== 'column')) return null;
@@ -89,8 +91,9 @@ export const insertColumns = (editor: Editor, count = 2): BlockId | undefined =>
 /** Append a new column (with an empty default paragraph) to an existing `columns` layout. */
 export const addLayoutColumn = (editor: Editor, layoutId: BlockId): BlockId | undefined =>
 	editor.transact((tx) => {
-		if (tx.doc.block(layoutId)?.type !== 'columns') return undefined;
-		const existing = tx.doc.children(layoutId);
+		const d = tx.doc;
+		if (!isCols(d.block(layoutId))) return undefined;
+		const existing = d.children(layoutId);
 		const { paraId, spec } = makeCol(editor.defaultBlockType);
 		tx.insert(layoutId, existing.length, [spec]);
 		tx.patch(layoutId, { data: { count: existing.length + 1 } });
@@ -106,16 +109,17 @@ export const setColumnWidths = (
 ): boolean => {
 	editor.backend.stopCapturing();
 	const ok = !!editor.transact((tx) => {
-		if (tx.doc.block(layoutId)?.type !== 'columns') return false;
-		const cols = tx.doc.children(layoutId);
+		const d = tx.doc;
+		const cols = isCols(d.block(layoutId)) ? d.children(layoutId) : null;
 		if (
+			!cols ||
 			cols.length < 2 ||
 			cols.length !== widths.length ||
 			widths.some((w) => !Number.isFinite(+w) || +w <= 0)
 		)
 			return false;
 		cols.forEach((cid, i) =>
-			tx.patch(cid, { data: { width: Math.round(widths[i]! * 10000) / 10000 } })
+			tx.patch(cid, { data: { width: Math.round(widths[i]! * 1e4) / 1e4 } })
 		);
 		return true;
 	});
@@ -131,13 +135,10 @@ const selectPromoted = (
 	colIds: readonly BlockId[]
 ) => {
 	const sel = tx.selection ?? editor.selection;
+	const b = isRange(sel) ? sel.anchor.block : null;
 	if (
 		promoted.length &&
-		(!sel ||
-			(isRange(sel) &&
-				(sel.anchor.block === layoutId ||
-					colIds.includes(sel.anchor.block) ||
-					!tx.doc.block(sel.anchor.block))))
+		(!sel || (b && (b === layoutId || colIds.includes(b) || !tx.doc.block(b))))
 	)
 		tx.select(caret(promoted[0]!, 0));
 };
@@ -145,10 +146,11 @@ const selectPromoted = (
 /** Promote all blocks inside every column out to the layout's parent and remove the `columns` wrapper. */
 export const dissolveColumns = (editor: Editor, layoutId: BlockId): boolean =>
 	!!editor.transact((tx) => {
-		const pos = tx.doc.block(layoutId)?.type === 'columns' ? tx.doc.positionOf(layoutId) : null;
+		const d = tx.doc;
+		const pos = isCols(d.block(layoutId)) ? d.positionOf(layoutId) : null;
 		if (!pos) return false;
-		const colIds = tx.doc.children(layoutId);
-		const promoted = colIds.flatMap((c) => tx.doc.children(c));
+		const colIds = d.children(layoutId);
+		const promoted = colIds.flatMap((c) => d.children(c));
 		if (promoted.length) tx.move(promoted, pos.parent, pos.index);
 		tx.remove([layoutId], false);
 		selectPromoted(editor, tx, promoted, layoutId, colIds);
@@ -164,7 +166,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 		const layout = col ? d.parentOf(col) : null;
 		return !col ||
 			!layout ||
-			d.block(layout)?.type !== 'columns' ||
+			!isCols(d.block(layout)) ||
 			!onEdge ||
 			(ord[adjIdx] && isDescendantOf(d, ord[adjIdx]!, col))
 			? null
@@ -359,12 +361,8 @@ export const columnsPlugin = (): Plugin => (editor) => {
 			const d = tx.doc;
 			const layouts = new Set<BlockId>();
 			for (const id of touched) {
-				if (!id) continue;
-				const layoutId =
-					d.block(id)?.type === 'columns'
-						? id
-						: findAncestor(d, id, (_, b) => b?.type === 'columns');
-				if (layoutId) layouts.add(layoutId);
+				const lid = id && (isCols(d.block(id)) ? id : findAncestor(d, id, (_, b) => isCols(b)));
+				if (lid) layouts.add(lid);
 			}
 			const repaired: BlockId[] = [];
 			for (const layoutId of [...layouts].sort((a, b) => d.indexOf(b) - d.indexOf(a))) {

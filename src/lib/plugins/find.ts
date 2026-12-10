@@ -155,7 +155,8 @@ export const createFindController = (editor: Editor): FindController => {
 
 	const syncDecos = (defer = false) => {
 		const next = new Set<BlockId>(isOpen ? matches.map((m) => m.block) : []);
-		const ids = [...new Set([...lit, ...next])];
+		for (const id of next) lit.add(id);
+		const ids = [...lit];
 		lit = next;
 		if (ids.length)
 			defer ? queueMicrotask(() => !destroyed && editor.invalidate(ids)) : editor.invalidate(ids);
@@ -198,10 +199,10 @@ export const createFindController = (editor: Editor): FindController => {
 	};
 
 	const reveal = (blockId: BlockId) => {
-		if (editor.readonly) return;
 		const closed: BlockId[] = [];
-		for (let cur = d.parentOf(blockId); cur; cur = d.parentOf(cur))
-			if (d.block(cur)?.type === 'toggle' && !d.block(cur)!.data?.open) closed.push(cur);
+		if (!editor.readonly)
+			for (let cur = d.parentOf(blockId); cur; cur = d.parentOf(cur))
+				if (d.block(cur)?.type === 'toggle' && !d.block(cur)!.data?.open) closed.push(cur);
 		if (closed.length)
 			runInternal(() =>
 				editor.transact(
@@ -209,6 +210,7 @@ export const createFindController = (editor: Editor): FindController => {
 					'find-reveal'
 				)
 			);
+		return !!closed.length;
 	};
 
 	const ready = () => (stale && recompute(undefined, false), matches.length);
@@ -219,9 +221,10 @@ export const createFindController = (editor: Editor): FindController => {
 		const len = matches.length;
 		activeIndex = activeIndex < 0 ? (delta > 0 ? 0 : len - 1) : (activeIndex + delta + len) % len;
 		const m = matches[activeIndex]!;
-		reveal(m.block);
+		const opened = reveal(m.block);
 		selectMatch(m);
-		editor.invalidate(prevBlock && prevBlock !== m.block ? [prevBlock, m.block] : [m.block]);
+		if (opened) syncDecos();
+		else editor.invalidate(prevBlock && prevBlock !== m.block ? [prevBlock, m.block] : [m.block]);
 		emit();
 		return m;
 	};
@@ -233,7 +236,7 @@ export const createFindController = (editor: Editor): FindController => {
 			m.start,
 			m.end - m.start,
 			text || undefined,
-			tx.doc.marksAt({ block: m.block, offset: m.end > m.start ? m.start + 1 : m.start })
+			tx.doc.marksAt({ block: m.block, offset: m.start + +(m.end > m.start) })
 		);
 		return text;
 	};
@@ -265,11 +268,11 @@ export const createFindController = (editor: Editor): FindController => {
 		if (!res) return 0;
 		cache.clear();
 		recompute(after, false);
-		syncDecos();
-		emit();
+		syncEmit();
 		return res;
 	};
 
+	const syncEmit = () => (syncDecos(), emit());
 	const subscribe = (fn: (state: FindState) => void): (() => void) => (
 		listeners.add(fn),
 		() => listeners.delete(fn)
@@ -298,8 +301,7 @@ export const createFindController = (editor: Editor): FindController => {
 			if (opts) options = { ...options, ...opts };
 			activeIndex = -1;
 			recompute();
-			syncDecos();
-			emit();
+			syncEmit();
 		},
 		next: () => step(1),
 		prev: () => step(-1),
@@ -330,7 +332,7 @@ export const createFindController = (editor: Editor): FindController => {
 			if (destroyed) return;
 			destroyed = true;
 			offChange();
-			for (const fn of [...cleanups]) fn();
+			cleanups.forEach((fn) => fn());
 			decos()?.delete(deco);
 			if (lit.size) editor.invalidate([...lit]);
 			lit.clear();

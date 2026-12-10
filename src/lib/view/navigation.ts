@@ -299,8 +299,9 @@ export const exitContainerVertical = (
 	while (ord[i] && (ord[i] === containerId || isDescendantOf(editor.doc, ord[i]!, containerId)))
 		i += dir;
 	i = skipNonStops(editor, ord, i, dir);
-	if (ord[i]) return crossBlock(editor, ord, i - dir, dir, extend, anchor);
-	return !extend && edgeParagraph(editor, dir);
+	return ord[i]
+		? crossBlock(editor, ord, i - dir, dir, extend, anchor)
+		: !extend && (dir > 0 || isCollapsed(editor.selection)) && edgeParagraph(editor, dir);
 };
 
 type VerticalExitFn = (

@@ -1,6 +1,7 @@
 import { blocksSelection } from '../core/selection.js';
 import type { BlockId, Editor, Selection } from '../core/types.js';
 import { BLOCK_ATTR, CONTENT_ATTR } from '../view/domSelection.js';
+import { getSelectionFor } from '../view/domSelection.js';
 import { createOverlay } from '../view/overlay.js';
 
 export type MarqueeOptions = {
@@ -207,7 +208,7 @@ export const attachMarquee = (
 			const dy = e.clientY + scrollY() - startPageY;
 			if (Math.hypot(dx, dy) < threshold) return;
 			active = true;
-			doc.getSelection()?.removeAllRanges();
+			getSelectionFor(host)?.removeAllRanges();
 		}
 		e.preventDefault();
 		updateBoxAndSelection(e.clientX, e.clientY);

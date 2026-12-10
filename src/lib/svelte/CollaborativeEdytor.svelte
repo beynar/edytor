@@ -6,7 +6,7 @@
 	import type { BlockId, Editor, JsonDoc, KeyHandler, Plugin } from '../core/types.js';
 	import { BLOCK_ATTR, CONTENT_ATTR } from '../view/domSelection.js';
 	import { mountRemoteCarets } from '../view/remoteCarets.js';
-	import Edytor, { type SvelteBlockDef, type SvelteMarkDef } from './Edytor.svelte';
+	import EdytorView, { type SvelteBlockDef, type SvelteMarkDef } from './EdytorView.svelte';
 
 	let {
 		room,
@@ -141,7 +141,7 @@
 
 <div style="position:relative" bind:this={wrapper}>
 	{#key session.backend}
-		<Edytor
+		<EdytorView
 			backend={session.backend}
 			{plugins}
 			{blocks}

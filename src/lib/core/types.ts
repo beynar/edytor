@@ -139,7 +139,11 @@ export type Anchor = unknown;
 /** Pluggable backend: tiny local store or Edytor's Yjs v14 streams CRDT. */
 export interface DocBackend extends DocView {
 	readonly isCrdt?: boolean;
-	commit(ops: readonly Op[], origin?: unknown): ChangeReport | null;
+	commit(
+		ops: readonly Op[],
+		origin?: unknown,
+		next?: (applied: readonly Op[]) => readonly Op[]
+	): ChangeReport | null;
 	seed(doc: JsonDoc): void;
 	canUndo(): boolean;
 	canRedo(): boolean;
@@ -243,6 +247,26 @@ export type AtomDef = {
 	) => { update?: (atom: AtomRun) => void; destroy?: () => void } | (() => void) | void;
 };
 
+export type DecorationAttrs = Readonly<Record<string, string | null | undefined>>;
+
+export type InlineDecoration = {
+	readonly from: number;
+	readonly to: number;
+	readonly class?: string;
+	readonly attrs?: DecorationAttrs;
+	/** Visual-only text via CSS ::before / ::after (never in DOM text, selection, or clipboard). */
+	readonly before?: string;
+	readonly after?: string;
+};
+
+export type BlockDecorations = {
+	readonly inline?: readonly InlineDecoration[];
+	/** Attributes diffed on `[data-edytor-block]` (use `class` or `data-*`; never collide with `blockAttrs`). */
+	readonly attrs?: DecorationAttrs;
+};
+
+export type BlockDecorator = (block: BlockRecord) => BlockDecorations | null | undefined;
+
 export type KeyHandler = (editor: Editor, event: KeyboardEvent) => boolean | void;
 
 export type Plugin = (editor: Editor) => {
@@ -251,6 +275,8 @@ export type Plugin = (editor: Editor) => {
 	atoms?: Record<string, AtomDef>;
 	keymap?: Record<string, KeyHandler>;
 	onBeforeCommit?: (tx: Tx) => boolean | void;
+	normalize?: (tx: Tx, touched: ReadonlySet<BlockId | null>) => void;
+	decorate?: BlockDecorator;
 	onChange?: (change: ChangeReport) => void;
 	onDestroy?: () => void;
 } | void;

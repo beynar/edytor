@@ -1,9 +1,10 @@
-import { insertDefaultInTx, roleOfBlock } from '../commands/text.js';
+import { insertDefaultInTx, isVoidBlock } from '../commands/text.js';
 import {
 	blocksInRange,
 	blocksSelection,
 	caret,
 	isCollapsed,
+	isRange,
 	orderedRange,
 	rangeSelection
 } from '../core/selection.js';
@@ -15,20 +16,28 @@ import {
 	BLOCK_ATTR,
 	blockIdOf,
 	CONTENT_ATTR,
+	CONTROL_ATTR,
 	domToPoint,
+	edAttr,
 	elOf,
+	EMPTY_ATTR,
+	ga,
 	isInEditableCaption,
 	isMacPlatform,
-	readDomSelection
+	readDomSelection,
+	shadowRootsOf
 } from './domSelection.js';
 
 type DocCaret = Document & {
-	caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+	caretPositionFromPoint?: (
+		x: number,
+		y: number,
+		opts?: { shadowRoots?: ShadowRoot[] }
+	) => { offsetNode: Node; offset: number } | null;
 	caretRangeFromPoint?: (x: number, y: number) => Range | null;
 };
 
-const INTERACTIVE_SEL =
-	'button,input,select,textarea,[data-edytor-control],[role="button"],[role="link"],[role="checkbox"],[role="switch"],[role="tab"],[role="menuitem"],[role="option"],[role="slider"]';
+const INTERACTIVE_SEL = `button,input,select,textarea,[${CONTROL_ATTR}],[role="button"],[role="link"],[role="checkbox"],[role="switch"],[role="tab"],[role="menuitem"],[role="option"],[role="slider"]`;
 
 const isInteractiveControl = (host: HTMLElement, target: EventTarget | null): boolean => {
 	const el = elOf(target);
@@ -42,7 +51,17 @@ const isInteractiveControl = (host: HTMLElement, target: EventTarget | null): bo
 
 export const caretPointFromEvent = (host: HTMLElement, e: MouseEvent): Point | null => {
 	const doc = host.ownerDocument as DocCaret;
-	const pos = doc.caretPositionFromPoint?.(e.clientX, e.clientY);
+	const roots = shadowRootsOf(host);
+	let pos: { offsetNode: Node; offset: number } | null | undefined;
+	try {
+		pos = doc.caretPositionFromPoint?.(
+			e.clientX,
+			e.clientY,
+			roots.length ? { shadowRoots: roots } : undefined
+		);
+	} catch {
+		pos = doc.caretPositionFromPoint?.(e.clientX, e.clientY);
+	}
 	const p1 = pos && domToPoint(host, pos.offsetNode, pos.offset);
 	if (p1) return p1;
 	const r = doc.caretRangeFromPoint?.(e.clientX, e.clientY);
@@ -63,7 +82,7 @@ const isBelowLastBlock = (
 ): boolean => {
 	const el = elOf(e.target);
 	if (!el) return false;
-	if (el.closest('[data-edytor-empty]')) return true;
+	if (el.closest(`[${EMPTY_ATTR}]`)) return true;
 	if (el.closest(`[${BLOCK_ATTR}]`) || (el !== host && !host.contains(el))) return false;
 	const r = lastEl && rectOf(lastEl);
 	return !r || (!r.height && !r.bottom) || e.clientY >= r.bottom;
@@ -81,7 +100,7 @@ export const attachPointer = (
 	let dragAnchor: Point | null = null;
 
 	const inHost = (el: Element | null | undefined) => !!el && host.contains(el);
-	const isVoid = (id: BlockId): boolean => !!roleOfBlock(editor, id)?.void;
+	const isVoid = (id: BlockId) => isVoidBlock(editor, id);
 	const hitVoid = (id: BlockId | null, target: EventTarget | null) =>
 		!!id && isVoid(id) && !isInEditableCaption(host, target);
 	const lastBlockEl = () => {
@@ -103,9 +122,9 @@ export const attachPointer = (
 		};
 		const targetEl = elOf(e.target);
 
-		const emptyBody = targetEl?.closest('[data-edytor-empty-body]');
+		const emptyBody = targetEl?.closest(`[${edAttr('empty-body')}]`);
 		if (inHost(emptyBody) && !editor.readonly) {
-			const parentId = emptyBody!.closest(`[${BLOCK_ATTR}]`)?.getAttribute(BLOCK_ATTR);
+			const parentId = ga(emptyBody!.closest(`[${BLOCK_ATTR}]`), BLOCK_ATTR);
 			if (parentId) {
 				const existing = doc.children(parentId);
 				if (existing.length) return finish(caret(existing[0]!, 0));
@@ -131,9 +150,7 @@ export const attachPointer = (
 				if (!allowShift && e.shiftKey) return true;
 				return finish(
 					rangeSelection(
-						allowShift && e.shiftKey && editor.selection?.kind === 'range'
-							? editor.selection.anchor
-							: pt,
+						allowShift && e.shiftKey && isRange(editor.selection) ? editor.selection.anchor : pt,
 						{ block: pt.block, offset: pt.offset + 1 }
 					)
 				);
@@ -161,7 +178,7 @@ export const attachPointer = (
 					if (isVoid(lastId)) return finish(blocksSelection([lastId]));
 					const endPt: Point = { block: lastId, offset: doc.lengthOf(lastId) };
 					return finish(
-						e.shiftKey && editor.selection?.kind === 'range'
+						e.shiftKey && isRange(editor.selection)
 							? rangeSelection(editor.selection.anchor, endPt)
 							: caret(endPt.block, endPt.offset)
 					);
@@ -169,7 +186,7 @@ export const attachPointer = (
 			}
 			return finish();
 		}
-		if (allowShift && e.shiftKey && editor.selection?.kind === 'range') {
+		if (allowShift && e.shiftKey && isRange(editor.selection)) {
 			const pt = caretPointFromEvent(host, e);
 			if (pt) return finish(rangeSelection(editor.selection.anchor, pt));
 		}
@@ -195,7 +212,7 @@ export const attachPointer = (
 				dragging = true;
 				dragAnchor =
 					caretPointFromEvent(host, e) ??
-					(editor.selection?.kind === 'range' ? editor.selection.anchor : null);
+					(isRange(editor.selection) ? editor.selection.anchor : null);
 			}) as EventListener
 		],
 		['pointercancel', cancelDrag],
@@ -219,7 +236,7 @@ export const attachPointer = (
 			((e: MouseEvent) => {
 				if (e.button !== 0 || isInteractiveControl(host, e.target)) return;
 				const domSel = readDomSelection(host) ?? editor.selection;
-				if (domSel?.kind !== 'range' || domSel.anchor.block === domSel.focus.block) return;
+				if (!isRange(domSel) || domSel.anchor.block === domSel.focus.block) return;
 				const r = orderedRange(doc, domSel);
 				if (
 					!r ||
@@ -254,7 +271,7 @@ export const attachPointer = (
 				dragAnchor = null;
 				editor.backend.stopCapturing();
 				const domSel = readDomSelection(host);
-				if (domSel?.kind === 'range' && !isCollapsed(domSel)) {
+				if (isRange(domSel) && !isCollapsed(domSel)) {
 					editor.setSelection(domSel);
 					if (domSel.anchor.block !== domSel.focus.block) justDragged = true;
 					return;
@@ -264,7 +281,7 @@ export const attachPointer = (
 					editor.setSelection(rangeSelection(anchor, endPt));
 					justDragged = true;
 				} else if (domSel) editor.setSelection(domSel);
-				else if (editor.readonly && editor.selection?.kind === 'range') editor.setSelection(null);
+				else if (editor.readonly && isRange(editor.selection)) editor.setSelection(null);
 			}) as EventListener
 		]
 	]);

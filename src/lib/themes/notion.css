@@ -13,6 +13,20 @@
 	contain-intrinsic-block-size: auto 32px;
 }
 
+/* Visual-only inline decoration ghost text (never in DOM text, selection, or clipboard) */
+[data-edytor-before]::before {
+	content: attr(data-edytor-before);
+	pointer-events: none;
+	user-select: none;
+	color: var(--edytor-ghost, rgba(55, 53, 47, 0.35));
+}
+[data-edytor-after]::after {
+	content: attr(data-edytor-after);
+	pointer-events: none;
+	user-select: none;
+	color: var(--edytor-ghost, rgba(55, 53, 47, 0.35));
+}
+
 .edytor-notion {
 	--notion-text: #2c2c2b;
 	--notion-text-secondary: #5c5b57;

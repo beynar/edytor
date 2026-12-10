@@ -4,13 +4,13 @@ import {
 	portsOf,
 	textDiff,
 	type HistoryHook,
-	type HistorySelSlot,
 	type SavedSel
 } from './local.js';
 import {
 	blocksSelection,
 	caret,
 	isCollapsed,
+	isRange,
 	rangeSelection,
 	repairSelection,
 	sameSelection
@@ -19,7 +19,9 @@ import type {
 	Anchor,
 	AtomDef,
 	AtomSpec,
+	BlockDecorator,
 	BlockDef,
+	BlockId,
 	BlockRole,
 	BlockSpec,
 	ChangeReport,
@@ -74,8 +76,11 @@ export const isStructuralChild = (
 	type !== editor.defaultBlockType &&
 	[...editor.blocks.values()].some((d) => d.role?.container && d.defaultChild === type);
 
+export const isCompKey = (e: KeyboardEvent): boolean =>
+	e.isComposing || e.keyCode === 229 || e.key === 'Process';
+
 export const eventChord = (e: KeyboardEvent): string => {
-	if (e.isComposing || e.keyCode === 229 || e.key === 'Process' || e.key === 'Dead') return '';
+	if (isCompKey(e) || e.key === 'Dead') return '';
 	if (e.getModifierState?.('AltGraph') && e.key.length === 1) return '';
 	const mac = isMacPlatform();
 	const mods: string[] = [];
@@ -97,27 +102,34 @@ export const eventChord = (e: KeyboardEvent): string => {
 	return [...mods, key].join('+');
 };
 
-export const createEditor = (options: EditorOptions = {}): Editor => {
-	const backend = options.backend ?? createLocalBackend({ initial: options.initial });
-	const ownsBackend = !options.backend;
+export const buildEditor = (
+	backend: DocBackend,
+	options: Omit<EditorOptions, 'backend'> = {},
+	ownsBackend = false
+): Editor => {
+	const isCrdt = !!backend.isCrdt;
 	const historyHook: HistoryHook = {};
 	const resolveAnchors = (a?: Anchor | null, f?: Anchor | null, marks?: Marks): Selection => {
 		const pa = a ? backend.resolveAnchor(a) : null;
 		const pf = f ? backend.resolveAnchor(f) : null;
 		return pa && pf ? rangeSelection(pa, pf, marks) : null;
 	};
+	const dropSaved = (s: SavedSel | null) => {
+		const set = s && (portsOf(backend).anchors as Set<Anchor> | undefined);
+		if (set) (s.a && set.delete(s.a), s.f && set.delete(s.f));
+	};
 	let remoteSeq = 0;
-	const captureSel = (sel: Selection): SavedSel =>
-		sel?.kind === 'range'
+	const captureSel = (sel: Selection, withAnchors = true): SavedSel =>
+		withAnchors && isRange(sel)
 			? { sel, a: backend.anchorAt(sel.anchor), f: backend.anchorAt(sel.focus), remoteSeq }
 			: { sel, remoteSeq };
 	const restoreSel = (saved: SavedSel): Selection =>
-		(saved.sel?.kind === 'range' &&
+		(isRange(saved.sel) &&
 			saved.remoteSeq !== remoteSeq &&
 			resolveAnchors(saved.a, saved.f, saved.sel.marks)) ||
 		saved.sel;
 	portsOf(backend).hist = historyHook;
-	if (options.backend && options.initial && !backend.children(null).length)
+	if (!ownsBackend && options.initial && !backend.children(null).length)
 		backend.seed(options.initial);
 
 	const blocks = new Map<string, BlockDef>([['paragraph', { tag: 'p' }]]);
@@ -125,6 +137,8 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 	const atoms = new Map<string, AtomDef>();
 	const keymap = new Map<string, KeyHandler[]>();
 	const beforeCommitHooks: ((tx: Tx) => boolean | void)[] = [];
+	const normalizeHooks: ((tx: Tx, touched: ReadonlySet<BlockId | null>) => void)[] = [];
+	const decos = new Set<BlockDecorator>();
 	const destroyHooks: (() => void)[] = [];
 	const changeListeners = new Set<(c: ChangeReport) => void>();
 	const selListeners = new Set<(s: Selection) => void>();
@@ -144,7 +158,7 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 	const isEdBlock = (id: string) => isEditableDef(blocks.get(backend.block(id)?.type ?? ''));
 	const sanitizeSel = (raw: Selection): Selection => {
 		const repaired = repairSelection(backend, raw);
-		if (repaired?.kind !== 'range' || isEdBlock(repaired.anchor.block)) return repaired;
+		if (!isRange(repaired) || isEdBlock(repaired.anchor.block)) return repaired;
 		const firstEd = backend.order().find(isEdBlock);
 		return firstEd
 			? caret(firstEd, 0)
@@ -166,7 +180,8 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 	let savedRemote: SavedSel | null = null;
 	const runBeforeTransact = () => {
 		for (const fn of (portsOf(editor).beforeTx as Set<() => void> | undefined) ?? []) fn();
-		savedRemote = selection?.kind === 'range' ? captureSel(selection) : null;
+		dropSaved(savedRemote);
+		savedRemote = isRange(selection) ? captureSel(selection) : null;
 	};
 	const offBeforeRemote = backend.onBeforeRemote?.(() => {
 		remoteSeq++;
@@ -174,44 +189,32 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 	});
 
 	let pendingTxSelection: Selection | undefined;
+	let inNorm = false;
 
-	const offBackend = backend.onChange((change) => {
-		if (change.origin === 'remote') remoteSeq++;
-		let nextSel: Selection;
-		if (pendingTxSelection !== undefined) {
-			nextSel = sanitizeSel(pendingTxSelection);
-			pendingTxSelection = undefined;
-		} else if (savedRemote) {
-			const r = resolveAnchors(savedRemote.a, savedRemote.f);
-			nextSel =
-				r?.kind === 'range'
-					? rangeSelection(
-							r.anchor,
-							r.focus,
-							selection?.kind === 'range' && selection.marks !== undefined && isCollapsed(r)
-								? selection.marks
-								: undefined
-						)
-					: sanitizeSel(selection);
-		} else {
-			nextSel = sanitizeSel(selection);
+	const touchedOf = (
+		list: readonly Op[],
+		parents: boolean,
+		out = new Set<BlockId | null>()
+	): Set<BlockId | null> => {
+		const add = (id?: BlockId | null) => {
+			if (id !== undefined) (out.add(id), parents && id !== null && out.add(backend.parentOf(id)));
+		};
+		for (const o of list as readonly Record<string, unknown>[]) {
+			for (const k of ['block', 'from', 'into', 'target']) add(o[k] as BlockId | null | undefined);
+			if (o.newId) out.add(o.newId as BlockId);
+			if ('parent' in o) out.add(o.parent as BlockId | null);
+			for (const id of (o.ids as BlockId[] | undefined) ?? []) add(id);
+			for (const b of (o.blocks as BlockSpec[] | undefined) ?? []) if (b.id) out.add(b.id);
 		}
-		savedRemote = null;
-		const selChanged = !sameSelection(nextSel, selection);
-		if (selChanged) selection = nextSel;
-		for (const fn of changeListeners) fn(change);
-		if (selChanged) for (const fn of selListeners) fn(selection);
-		notifyAny();
-	});
+		return out;
+	};
 
-	const transact = <R = void>(fn: (tx: Tx) => R, origin: unknown = 'local'): R | undefined => {
-		if (readonly) return undefined;
-		const ops: Op[] = [];
+	const makeTx = (ops: Op[], origin: unknown, sel?: Selection): Tx => {
 		const push = (op: Op) => ops.push(op);
 		const tx: Tx = {
 			doc: backend,
 			ops,
-			selection: undefined,
+			selection: sel,
 			origin,
 			push,
 			splice: (block, offset, del, ins?: string | AtomSpec, m?: Marks) =>
@@ -230,30 +233,102 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 				newId
 			),
 			merge: (from, into) => push({ op: 'merge', from, into }),
-			select: (sel) => {
-				tx.selection = sel;
-			}
+			select: (s) => void (tx.selection = s)
 		};
+		return tx;
+	};
 
+	const offBackend = backend.onChange((change) => {
+		if (change.origin === 'remote') remoteSeq++;
+		const r =
+			pendingTxSelection === undefined && savedRemote
+				? resolveAnchors(savedRemote.a, savedRemote.f)
+				: null;
+		const nextSel =
+			pendingTxSelection !== undefined
+				? sanitizeSel(pendingTxSelection)
+				: isRange(r)
+					? rangeSelection(
+							r.anchor,
+							r.focus,
+							isRange(selection) && selection.marks !== undefined && isCollapsed(r)
+								? selection.marks
+								: undefined
+						)
+					: sanitizeSel(selection);
+		pendingTxSelection = undefined;
+		dropSaved(savedRemote);
+		savedRemote = null;
+		const selChanged = !sameSelection(nextSel, selection);
+		if (selChanged) selection = nextSel;
+		for (const fn of changeListeners) fn(change);
+		if (selChanged) for (const fn of selListeners) fn(selection);
+		notifyAny();
+	});
+
+	const transact = <R = void>(fn: (tx: Tx) => R, origin: unknown = 'local'): R | undefined => {
+		if (inNorm) throw new Error('transact inside normalize');
+		if (readonly) return undefined;
+		const ops: Op[] = [];
+		const tx = makeTx(ops, origin);
 		const res = fn(tx);
 		for (const hook of beforeCommitHooks) if (hook(tx) === false) return undefined;
-		if (ops.length) {
-			if (tx.selection === undefined) runBeforeTransact();
-			const prevPending = pendingTxSelection;
-			pendingTxSelection = tx.selection;
-			historyHook.before = captureSel(selection);
-			historyHook.last = undefined;
-			let committed: ChangeReport | null;
-			try {
-				committed = backend.commit(ops, tx.origin ?? origin);
-			} finally {
-				pendingTxSelection = prevPending;
-				savedRemote = null;
-			}
-			if (!committed && tx.selection !== undefined) setSelection(tx.selection);
-			const last = (historyHook as { last?: HistorySelSlot }).last;
-			if (last) last.after = captureSel(selection);
-		} else if (tx.selection !== undefined) setSelection(tx.selection);
+		if (!ops.length) return (tx.selection !== undefined && setSelection(tx.selection), res);
+		if (tx.selection === undefined) runBeforeTransact();
+		const prevPending = pendingTxSelection;
+		pendingTxSelection = tx.selection;
+		historyHook.before = captureSel(selection, isCrdt);
+		historyHook.last = undefined;
+		const eff = tx.origin ?? origin;
+		let pre =
+			normalizeHooks.length &&
+			!/^(?:remote|seed|history|suggestion)$/.test(String(eff)) &&
+			!portsOf(editor).suggestOnly
+				? touchedOf(ops, true)
+				: null;
+		const next = pre
+			? (batch: readonly Op[]): readonly Op[] => {
+					const touched = touchedOf(
+						batch,
+						batch.some((o) => 'ids' in o || 'newId' in o || 'from' in o || 'blocks' in o),
+						pre!
+					);
+					const out: Op[] = [];
+					inNorm = true;
+					try {
+						for (const hook of normalizeHooks) {
+							const nOps: Op[] = [];
+							const prevSel = pendingTxSelection;
+							const nTx = makeTx(nOps, eff, prevSel);
+							try {
+								hook(nTx, touched);
+							} catch (e) {
+								console.error(e);
+								continue;
+							}
+							if (nOps.length) {
+								out.push(...nOps);
+								if (nTx.selection !== prevSel) pendingTxSelection = nTx.selection;
+							}
+						}
+					} finally {
+						inNorm = false;
+					}
+					pre = out.length ? touchedOf(out, true) : new Set();
+					return out;
+				}
+			: undefined;
+		let committed: ChangeReport | null;
+		try {
+			committed = backend.commit(ops, eff, next);
+		} finally {
+			pendingTxSelection = prevPending;
+			dropSaved(savedRemote);
+			savedRemote = null;
+		}
+		if (!committed && tx.selection !== undefined) setSelection(tx.selection);
+		const last = (historyHook as HistoryHook).last;
+		if (last) last.after = captureSel(selection, isCrdt);
 		return res;
 	};
 
@@ -323,7 +398,7 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 
 	const runHistory = (fn: () => ChangeReport | null): boolean => {
 		if (readonly) return false;
-		const id = selection?.kind === 'range' ? selection.anchor.block : null;
+		const id = isRange(selection) ? selection.anchor.block : null;
 		const before = id ? backend.textOf(id) : null;
 		historyHook.restored = undefined;
 		const rep = fn();
@@ -379,9 +454,11 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 			offBeforeRemote?.();
 			offBackend();
 			if (ownsBackend) backend.destroy();
-			for (const s of [changeListeners, selListeners, anyListeners, invalidateListeners]) s.clear();
+			for (const s of [changeListeners, selListeners, anyListeners, invalidateListeners, decos])
+				s.clear();
 		}
 	};
+	portsOf(editor).decos = decos;
 
 	const applyDefs = (
 		src: {
@@ -406,9 +483,16 @@ export const createEditor = (options: EditorOptions = {}): Editor => {
 		if (!res) continue;
 		applyDefs(res, true);
 		if (res.onBeforeCommit) beforeCommitHooks.push(res.onBeforeCommit);
+		if (res.normalize) normalizeHooks.push(res.normalize);
+		if (res.decorate) decos.add(res.decorate);
 		if (res.onChange) changeListeners.add(res.onChange);
 		if (res.onDestroy) destroyHooks.push(res.onDestroy);
 	}
 
 	return editor;
+};
+
+export const createEditor = (options: EditorOptions = {}): Editor => {
+	const backend = options.backend ?? createLocalBackend({ initial: options.initial });
+	return buildEditor(backend, options, !options.backend);
 };

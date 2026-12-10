@@ -1,3 +1,4 @@
+import { clamp0 } from './local.js';
 import type { BlockId, DocView, Marks, Point, Selection } from './types.js';
 
 export const point = (block: BlockId, offset: number): Point => ({ block, offset });
@@ -14,8 +15,13 @@ export const blocksSelection = (ids: readonly BlockId[]): Selection =>
 export const samePoint = (a: Point | null | undefined, b: Point | null | undefined): boolean =>
 	a === b || (!!a && !!b && a.block === b.block && a.offset === b.offset);
 
+export const isRange = (sel: Selection): sel is Extract<Selection, { kind: 'range' }> =>
+	sel?.kind === 'range';
+export const isBlocks = (sel: Selection): sel is Extract<Selection, { kind: 'blocks' }> =>
+	sel?.kind === 'blocks';
+
 export const isCollapsed = (sel: Selection): boolean =>
-	sel?.kind === 'range' && samePoint(sel.anchor, sel.focus);
+	isRange(sel) && samePoint(sel.anchor, sel.focus);
 
 const sameOptMarks = (a?: Marks, b?: Marks): boolean => {
 	if (a === b) return true;
@@ -27,11 +33,11 @@ const sameOptMarks = (a?: Marks, b?: Marks): boolean => {
 export const sameSelection = (a: Selection, b: Selection): boolean => {
 	if (a === b) return true;
 	if (!a || !b || a.kind !== b.kind) return false;
-	if (a.kind === 'blocks' && b.kind === 'blocks')
+	if (isBlocks(a) && isBlocks(b))
 		return a.ids.length === b.ids.length && a.ids.every((id, i) => id === b.ids[i]);
 	return (
-		a.kind === 'range' &&
-		b.kind === 'range' &&
+		isRange(a) &&
+		isRange(b) &&
 		samePoint(a.anchor, b.anchor) &&
 		samePoint(a.focus, b.focus) &&
 		sameOptMarks(a.marks, b.marks)
@@ -49,7 +55,7 @@ export const orderedRange = (
 	doc: DocView,
 	sel: Selection
 ): { start: Point; end: Point; backward: boolean } | null => {
-	if (sel?.kind !== 'range') return null;
+	if (!isRange(sel)) return null;
 	const cmp = comparePoint(doc, sel.anchor, sel.focus);
 	return cmp <= 0
 		? { start: sel.anchor, end: sel.focus, backward: false }
@@ -75,8 +81,7 @@ export const unhangRange = (
 /** Clamp a point into a live block's valid offset range. */
 export const clampPoint = (doc: DocView, p: Point): Point | null => {
 	if (!doc.block(p.block)) return null;
-	const max = doc.lengthOf(p.block);
-	const offset = p.offset < 0 ? 0 : p.offset > max ? max : p.offset;
+	const offset = clamp0(p.offset, doc.lengthOf(p.block));
 	return offset === p.offset ? p : { block: p.block, offset };
 };
 
@@ -87,7 +92,7 @@ export const repairSelection = (doc: DocView, sel: Selection): Selection => {
 		const first = doc.order()[0];
 		return first ? caret(first, 0) : null;
 	};
-	if (sel.kind === 'blocks') {
+	if (isBlocks(sel)) {
 		const live = sel.ids.filter((id) => doc.block(id) !== undefined);
 		return !live.length
 			? firstCaret()

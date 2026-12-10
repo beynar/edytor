@@ -4,7 +4,9 @@ import {
 	blocksInRange,
 	blocksSelection,
 	caret,
+	isBlocks,
 	isCollapsed,
+	isRange,
 	orderedRange,
 	unhangRange
 } from '../core/selection.js';
@@ -37,8 +39,14 @@ export const isDescendantOf = (doc: DocView, id: BlockId, ancestor: BlockId): bo
 export const roleOfBlock = (editor: Editor, id: BlockId | null, doc: DocView = editor.doc) =>
 	id ? editor.roleOf(doc.block(id)?.type ?? '') : undefined;
 
-const isContainer = (editor: Editor, doc: DocView, id: BlockId | null): boolean =>
+export const isContainer = (editor: Editor, doc: DocView, id: BlockId | null): boolean =>
 	!!roleOfBlock(editor, id, doc)?.container;
+
+export const isVoidBlock = (
+	editor: Editor,
+	id: BlockId | null,
+	doc: DocView = editor.doc
+): boolean => !!roleOfBlock(editor, id, doc)?.void;
 
 const isNonEditable = (editor: Editor, doc: DocView, id: BlockId | null): boolean =>
 	!id || !isEditableDef(editor.blocks.get(doc.block(id)?.type ?? ''));
@@ -85,9 +93,6 @@ export const unhangEditorRange = (
 ): { start: Point; end: Point } =>
 	unhangRange(doc, r, (id) => !isContainer(editor, doc, id) && !isHiddenInToggle(doc, id));
 
-type ColNormFn = (tx: Tx, layoutId: BlockId | null) => readonly BlockId[] | null;
-export const registerColumnsNormalizer = portSetter<ColNormFn>('colNorm');
-
 export type ShellDeletePort = {
 	edgeShell(
 		editor: Editor,
@@ -126,13 +131,14 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 	const spanned = blocksInRange(d, start, end);
 	if (!spanned.length) return start;
 	const [firstId, lastId] = [spanned[0]!, spanned.at(-1)!];
-	const firstRole = editor && roleOfBlock(editor, firstId, d);
-	const lastRole = editor && roleOfBlock(editor, lastId, d);
-	const firstLen = d.lengthOf(firstId);
+	const [firstRole, lastRole] = editor
+		? [roleOfBlock(editor, firstId, d), roleOfBlock(editor, lastId, d)]
+		: [];
+	const [firstLen, lastLen] = [d.lengthOf(firstId), d.lengthOf(lastId)];
 	const shell = editor ? (portsOf(editor).shellDel as ShellDeletePort | undefined) : undefined;
 	const leadingShell = shell?.edgeShell(editor!, d, firstId, lastId, !start.offset, -1) ?? null;
 	const trailingShell =
-		shell?.edgeShell(editor!, d, lastId, firstId, end.offset >= d.lengthOf(lastId), 1) ?? null;
+		shell?.edgeShell(editor!, d, lastId, firstId, end.offset >= lastLen, 1) ?? null;
 	if (!leadingShell && editable(firstId) && start.offset < firstLen)
 		tx.splice(firstId, start.offset, firstLen - start.offset);
 	if (!trailingShell && editable(lastId) && end.offset > 0) tx.splice(lastId, 0, end.offset);
@@ -141,34 +147,33 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 	const removed = new Set<BlockId>();
 	const inRemoved = (id: BlockId) =>
 		removed.has(id) || findAncestor(d, id, (p) => removed.has(p)) !== null;
-	const scheduleRemove = (id: BlockId) => {
-		if (!inRemoved(id)) (removed.add(id), toRemove.push(id));
+	const schedule = (id?: BlockId | null) => {
+		if (id && !inRemoved(id)) (removed.add(id), toRemove.push(id));
 	};
 	const clearText = (id: BlockId) => {
 		const len = d.lengthOf(id);
 		if (len > 0) tx.splice(id, 0, len);
 	};
 
-	if (leadingShell) scheduleRemove(leadingShell);
-	if (trailingShell) scheduleRemove(trailingShell);
+	schedule(leadingShell);
+	schedule(trailingShell);
 	const lastType = d.block(lastId)?.type;
 	const removeLastIsland =
 		!trailingShell &&
 		(!!lastRole?.island || !!lastRole?.void) &&
 		lastType !== 'tableCell' &&
-		end.offset >= d.lengthOf(lastId);
-	if (removeLastIsland) scheduleRemove(lastId);
+		end.offset >= lastLen;
+	if (removeLastIsland) schedule(lastId);
 
 	for (const id of spanned.slice(1, -1)) {
 		if (inRemoved(id) || isDescendantOf(d, firstId, id)) continue;
 		const ancLast = isDescendantOf(d, lastId, id);
-		if (ancLast && !trailingShell) {
-			clearText(id);
-			continue;
-		}
-		const act = shell?.midAction(editor!, d, id, lastId, removed, ancLast);
+		const act =
+			ancLast && !trailingShell
+				? 'clear'
+				: shell?.midAction(editor!, d, id, lastId, removed, ancLast);
 		if (act === 'clear') clearText(id);
-		else if (act !== 'skip') scheduleRemove(id);
+		else if (act !== 'skip') schedule(id);
 	}
 
 	if (toRemove.length) tx.remove(toRemove, false);
@@ -179,24 +184,22 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 	}
 
 	const ancCont = (id: BlockId) => findAncestor(d, id, (c) => isContainer(editor!, d, c));
-	const canMerge =
+	if (
 		!leadingShell &&
 		!trailingShell &&
 		!removeLastIsland &&
 		(!editor ||
 			(ancCont(firstId) === ancCont(lastId) &&
-				![firstRole, lastRole].some((r) => r?.island || r?.void || r?.container)));
-	if (canMerge) {
+				![firstRole, lastRole].some((r) => r?.island || r?.void || r?.container)))
+	) {
 		if (
 			!start.offset &&
 			!firstLen &&
 			!d.children(firstId).some((c) => !removed.has(c)) &&
 			d.parentOf(firstId) === d.parentOf(lastId) &&
 			d.block(firstId)?.type !== lastType
-		) {
-			tx.remove([firstId], false);
-			return { block: lastId, offset: 0 };
-		}
+		)
+			return (tx.remove([firstId], false), { block: lastId, offset: 0 });
 		tx.merge(lastId, firstId);
 	}
 	return leadingShell && !trailingShell && !removeLastIsland ? { block: lastId, offset: 0 } : start;
@@ -206,7 +209,7 @@ export const deleteRangeInTx = (tx: Tx, start: Point, end: Point, editor?: Edito
 export const deleteSelectionInTx = (editor: Editor, tx: Tx, unhang = false): Point | null => {
 	const sel = editor.selection;
 	if (!sel) return null;
-	if (sel.kind === 'blocks') {
+	if (isBlocks(sel)) {
 		const d = tx.doc;
 		const ord = d.order();
 		const set = new Set(sel.ids);
@@ -239,7 +242,7 @@ export const ensureCaretInTx = (editor: Editor, tx: Tx, pt: Point | null): Point
 	const isVoid = !!pt && !!roleOfBlock(editor, pt.block, d)?.void;
 	const pos = isVoid ? d.positionOf(pt!.block) : null;
 	const found =
-		!isVoid && editor.selection?.kind !== 'blocks'
+		!isVoid && !isBlocks(editor.selection)
 			? d.order().find((id) => !isNonEditable(editor, d, id))
 			: undefined;
 	return {
@@ -318,13 +321,13 @@ export const replaceBlocksInTx = (
 };
 
 const insertionPointInTx = (editor: Editor, tx: Tx): Point =>
-	editor.selection?.kind === 'blocks' && editor.selection.ids.length
+	isBlocks(editor.selection) && editor.selection.ids.length
 		? replaceBlocksInTx(editor, tx, editor.selection.ids)
 		: ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx));
 
 const sampleActiveMarks = (doc: DocView, sel: Editor['selection']): Marks | undefined => {
-	const r = sel?.kind === 'range' ? orderedRange(doc, sel) : null;
-	if (!r || sel?.kind !== 'range') return undefined;
+	const r = isRange(sel) ? orderedRange(doc, sel) : null;
+	if (!r || !isRange(sel)) return undefined;
 	return (
 		sel.marks ??
 		(isCollapsed(sel) ? inheritableMarks(doc.marksAt(r.start)) : marksInsideRange(doc, r))
@@ -358,9 +361,9 @@ export const insertAtom = (editor: Editor, atom: AtomSpec): boolean =>
 		const sel = editor.selection;
 		const raw = sampleActiveMarks(tx.doc, sel);
 		const inherited =
-			sel?.kind === 'range' && sel.marks !== undefined ? sel.marks : raw && caretCarriedMarks(raw);
+			isRange(sel) && sel.marks !== undefined ? sel.marks : raw && caretCarriedMarks(raw);
 		const pending =
-			inherited && hasKeys(inherited) ? inherited : sel?.kind === 'range' ? sel.marks : undefined;
+			inherited && hasKeys(inherited) ? inherited : isRange(sel) ? sel.marks : undefined;
 		tx.splice(at.block, at.offset, 0, atom);
 		tx.select(caret(at.block, at.offset + 1, pending));
 	});
@@ -372,13 +375,13 @@ const walkMarkSpans = (
 ) => {
 	const sel = editor.selection;
 	if (!sel) return;
-	const r = sel.kind === 'range' ? orderedRange(doc, sel) : null;
-	const ids = (
-		sel.kind === 'blocks' ? sel.ids : r ? blocksInRange(doc, r.start, r.end) : []
-	).filter((id) => {
-		const b = doc.block(id);
-		return !!b && b.type !== 'code' && !isNonEditable(editor, doc, id);
-	});
+	const r = isRange(sel) ? orderedRange(doc, sel) : null;
+	const ids = (isBlocks(sel) ? sel.ids : r ? blocksInRange(doc, r.start, r.end) : []).filter(
+		(id) => {
+			const b = doc.block(id);
+			return !!b && b.type !== 'code' && !isNonEditable(editor, doc, id);
+		}
+	);
 	eachSpan(doc, ids, r, visit);
 };
 
@@ -386,7 +389,7 @@ const applyMark = (editor: Editor, name: string, value: unknown, toggle?: boolea
 	const sel = editor.selection;
 	if (!sel) return false;
 	const match = (m?: Marks) => m?.[name] === value || (value === true && Boolean(m?.[name]));
-	if (sel.kind === 'range' && isCollapsed(sel)) {
+	if (isRange(sel) && isCollapsed(sel)) {
 		const p = sel.anchor;
 		const base = sel.marks ?? inheritableMarks(editor.doc.marksAt(p));
 		const v = toggle && match(base) ? null : value;
@@ -464,10 +467,9 @@ export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 		const d = tx.doc;
 		const def = editor.defaultBlockType;
 		const prevSel = editor.selection;
-		const sm =
-			prevSel?.kind === 'range' && prevSel.marks ? caretCarriedMarks(prevSel.marks) : undefined;
+		const sm = isRange(prevSel) && prevSel.marks ? caretCarriedMarks(prevSel.marks) : undefined;
 		const keepMarks = sm && hasKeys(sm) ? sm : undefined;
-		if (prevSel?.kind === 'blocks' && prevSel.ids.length)
+		if (isBlocks(prevSel) && prevSel.ids.length)
 			return insertAfterInTx(editor, tx, prevSel.ids.at(-1)!, nextType ?? def);
 		const at = deleteSelectionInTx(editor, tx);
 		const blk = at ? d.block(at.block) : undefined;
@@ -514,34 +516,17 @@ export const splitBlock = (editor: Editor, nextType?: string): boolean => {
 	});
 };
 
-const mkSeg = (g: 'grapheme' | 'word') =>
-	typeof Intl !== 'undefined' && 'Segmenter' in Intl
-		? new Intl.Segmenter(undefined, { granularity: g })
-		: null;
-const graphemeSeg = mkSeg('grapheme');
-const wordSeg = mkSeg('word');
+const graphemeSeg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const wordSeg = new Intl.Segmenter(undefined, { granularity: 'word' });
 
 const atStrEdge = (s: string, o: number, d: -1 | 1) => (d < 0 ? o <= 0 : o >= s.length);
 
 export const stepGrapheme = (str: string, offset: number, dir: -1 | 1): number => {
 	const back = dir < 0;
 	if (atStrEdge(str, offset, dir)) return back ? 0 : str.length;
-	const c = str.charCodeAt(back ? offset - 1 : offset);
-	if (c === 0xfffc) return offset + dir;
-	if (graphemeSeg) {
-		let prev = 0;
-		for (const { index, segment } of graphemeSeg.segment(str)) {
-			const end = index + segment.length;
-			if (index < offset && end > offset) return back ? index : end;
-			if (index >= offset) return back ? prev : end;
-			prev = index;
-		}
-		return back ? prev : str.length;
-	}
-	const surr = back
-		? offset >= 2 && (c & 0xfc00) === 0xdc00
-		: offset + 1 < str.length && (c & 0xfc00) === 0xd800;
-	return offset + dir * (surr ? 2 : 1);
+	if (str.charCodeAt(back ? offset - 1 : offset) === 0xfffc) return offset + dir;
+	const seg = graphemeSeg.segment(str).containing(back ? offset - 1 : offset);
+	return seg ? (back ? seg.index : seg.index + seg.segment.length) : back ? 0 : str.length;
 };
 
 export const stepWord = (str: string, offset: number, dir: -1 | 1): number => {
@@ -557,18 +542,13 @@ export const stepWord = (str: string, offset: number, dir: -1 | 1): number => {
 	const base = back ? edge : offset + (raw.length - trimmed.length);
 	if (back ? trimmed.endsWith('\uFFFC') : trimmed.startsWith('\uFFFC'))
 		return back ? base + trimmed.length - 1 : base + 1;
-	if (wordSeg) {
-		const segs = [...wordSeg.segment(trimmed)];
-		const [a, b, c] = back
-			? [segs.at(-1)!, segs.at(-2), segs.at(-3)]
-			: [segs[0]!, segs[1], segs[2]];
-		const join = a.isWordLike && b && /['\u2019]/.test(b.segment) && c?.isWordLike;
-		return (
-			base +
-			(back ? (join ? c!.index : a.index) : join ? c!.index + c!.segment.length : a.segment.length)
-		);
-	}
-	return stepGrapheme(str, offset, dir);
+	const segs = [...wordSeg.segment(trimmed)];
+	const [a, b, c] = back ? [segs.at(-1)!, segs.at(-2), segs.at(-3)] : [segs[0]!, segs[1], segs[2]];
+	const join = a.isWordLike && b && /['\u2019]/.test(b.segment) && c?.isWordLike;
+	return (
+		base +
+		(back ? (join ? c!.index : a.index) : join ? c!.index + c!.segment.length : a.segment.length)
+	);
 };
 
 export const stepLineEdge = (str: string, offset: number, dir: -1 | 1): number => {
@@ -591,12 +571,7 @@ const mergeAcrossInTx = (
 	const adjId = ord[curIdx < 0 ? -1 : skipNonStops(editor, ord, curIdx + dir, dir, d)];
 	const adjRole = adjId ? roleOfBlock(editor, adjId, d) : undefined;
 	if (!adjId || adjRole?.container) return false;
-	const normCol = (id: BlockId) =>
-		(portsOf(editor).colNorm as ColNormFn | undefined)?.(
-			tx,
-			findAncestor(d, id, (_, b) => b?.type === 'columns')
-		);
-	const rm = (id: BlockId) => (tx.remove([id], false), normCol(id));
+	const rm = (id: BlockId) => tx.remove([id], false);
 	const curEmpty = !d.lengthOf(curId) && !d.children(curId).length;
 	const { curTable, cross: crossTable } = (
 		portsOf(editor).shellDel as ShellDeletePort | undefined
@@ -612,7 +587,6 @@ const mergeAcrossInTx = (
 	if (adjRole?.void) return (rm(adjId), true);
 	const [fromId, intoId] = dir < 0 ? [curId, adjId] : [adjId, curId];
 	tx.merge(fromId, intoId);
-	normCol(fromId);
 	tx.select(caret(intoId, dir < 0 ? d.lengthOf(intoId) : (caretOffset ?? d.lengthOf(intoId))));
 	return true;
 };
@@ -632,9 +606,9 @@ const deleteDir = (
 ): boolean => {
 	const sel = editor.selection;
 	if (!sel) return false;
-	if (sel.kind === 'blocks' || !isCollapsed(sel)) {
+	if (isBlocks(sel) || !isCollapsed(sel)) {
 		return !!editor.transact((tx) => {
-			const r = sel.kind === 'range' ? orderedRange(tx.doc, sel) : null;
+			const r = isRange(sel) ? orderedRange(tx.doc, sel) : null;
 			const delMarks = r ? caretCarriedMarks(marksInsideRange(tx.doc, r)) : undefined;
 			const at = deleteSelectionInTx(editor, tx);
 			if (at)

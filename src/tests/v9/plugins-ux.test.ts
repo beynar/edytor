@@ -266,12 +266,17 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			expect(ctrl.state().activeIndex).toBe(0);
 			expect(states.at(-1)).toBe(4);
 
-			// Overlay highlight layer renders all 4 matches with active marker on index 0
-			const findLayer = wrapper.querySelector('[data-edytor-overlay-layer="find"]')!;
-			expect(findLayer.querySelectorAll('[data-edytor-find-match]')).toHaveLength(4);
-			expect(findLayer.querySelectorAll('[data-edytor-find-active="true"]')).toHaveLength(1);
+			// Inline decoration highlights render all 4 matches with active marker on index 0
+			const uniqueMatchIndices = (root: ParentNode) =>
+				new Set(
+					[...root.querySelectorAll('[data-edytor-find-match]')].map((el) =>
+						el.getAttribute('data-edytor-find-index')
+					)
+				).size;
+			expect(uniqueMatchIndices(host)).toBe(4);
+			expect(host.querySelectorAll('[data-edytor-find-active="true"]')).toHaveLength(1);
 			expect(
-				findLayer
+				host
 					.querySelector('[data-edytor-find-active="true"]')
 					?.getAttribute('data-edytor-find-index')
 			).toBe('0');
@@ -283,7 +288,7 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 				rangeSelection({ block: 'p1', offset: 4 }, { block: 'p1', offset: 7 })
 			);
 			expect(
-				findLayer
+				host
 					.querySelector('[data-edytor-find-active="true"]')
 					?.getAttribute('data-edytor-find-index')
 			).toBe('1');
@@ -328,7 +333,7 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			const esc = dispatchKey(host, 'Escape');
 			expect(esc.defaultPrevented).toBe(true);
 			expect(ctrl.state().open).toBe(false);
-			expect(findLayer.querySelectorAll('[data-edytor-find-match]')).toHaveLength(0);
+			expect(host.querySelectorAll('[data-edytor-find-match]')).toHaveLength(0);
 
 			unmountHighlights();
 			offSub();

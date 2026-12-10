@@ -1,9 +1,9 @@
-import { findAncestor, isDescendantOf, registerColumnsNormalizer } from '../commands/text.js';
+import { findAncestor, isDescendantOf } from '../commands/text.js';
 import { nextId } from '../core/local.js';
 import { caret } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
 import { COLUMNS_RESIZE } from '../labels.js';
-import { bindEvents } from '../view/domSelection.js';
+import { activeElOf, bindEvents, getSelectionFor } from '../view/domSelection.js';
 import { attr } from '../view/render.js';
 import { exitContainerVertical, registerVerticalExit } from '../view/navigation.js';
 import { createResizeLayer, flowInsertPos, on, rect, sumNums } from './dom.js';
@@ -14,14 +14,18 @@ export const normalizeColumnsInTx = (
 	tx: Tx,
 	layoutId: BlockId | null
 ): readonly BlockId[] | null => {
-	const pos =
-		layoutId && tx.doc.block(layoutId)?.type === 'columns' ? tx.doc.positionOf(layoutId) : null;
+	const blk = layoutId ? tx.doc.block(layoutId) : undefined;
+	const pos = blk?.type === 'columns' ? tx.doc.positionOf(layoutId!) : null;
 	if (!pos) return null;
 	const cols = tx.doc.children(layoutId!);
 	const empty: BlockId[] = [];
 	const live: BlockId[] = [];
 	for (const cid of cols) (tx.doc.children(cid).length ? live : empty).push(cid);
-	if (!empty.length && cols.length >= 2) return null;
+	if (!empty.length && cols.length >= 2) {
+		if (blk!.data.count !== cols.length)
+			return (tx.patch(layoutId!, { data: { count: cols.length } }), []);
+		return null;
+	}
 	if (live.length <= 1) {
 		const promoted = live[0] ? tx.doc.children(live[0]) : [];
 		if (promoted.length) tx.move(promoted, pos.parent, pos.index);
@@ -125,12 +129,14 @@ const selectPromoted = (
 	layoutId: BlockId,
 	colIds: readonly BlockId[]
 ) => {
-	const sel = editor.selection;
+	const sel = tx.selection ?? editor.selection;
 	if (
 		promoted.length &&
 		(!sel ||
 			(sel.kind === 'range' &&
-				(sel.anchor.block === layoutId || colIds.includes(sel.anchor.block))))
+				(sel.anchor.block === layoutId ||
+					colIds.includes(sel.anchor.block) ||
+					!tx.doc.block(sel.anchor.block))))
 	)
 		tx.select(caret(promoted[0]!, 0));
 };
@@ -151,7 +157,6 @@ export const dissolveColumns = (editor: Editor, layoutId: BlockId): boolean =>
 /** Multi-column layout plugin registering `columns` and `column` container blocks with proportional weights, resize handles, and responsive stacking (<480px). */
 export const columnsPlugin = (): Plugin => (editor) => {
 	ensureShellDelete(editor);
-	registerColumnsNormalizer(editor, normalizeColumnsInTx);
 	registerVerticalExit(editor, (ed, ord, edgeBlock, idx, dir, extend, onEdge, adjIdx, anchor) => {
 		const d = ed.doc;
 		const col = findAncestor(d, edgeBlock, (_, b) => b?.type === 'column');
@@ -195,7 +200,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 					// Clamp Chromium flex-gap selection when dragging into the left half of a column gap.
 					let gapRow: [HTMLElement, HTMLElement] | null = null;
 					const clampGap = () => {
-						const s = gapRow && doc.getSelection();
+						const s = gapRow && getSelectionFor(host);
 						if (
 							!s?.anchorNode ||
 							!gapRow![0].contains(s.anchorNode) ||
@@ -208,7 +213,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 					};
 					const onGapMove = (e: MouseEvent) => {
 						gapRow = null;
-						const s = e.buttons === 1 && !rh.isDragging() ? doc.getSelection() : null;
+						const s = e.buttons === 1 && !rh.isDragging() ? getSelectionFor(host) : null;
 						if (!s?.anchorNode) return;
 						const cols = colElsOf();
 						for (let i = 0; i < cols.length - 1; i++) {
@@ -263,9 +268,10 @@ export const columnsPlugin = (): Plugin => (editor) => {
 							const sig = `${colIds}|${mids}`;
 							if (!force && sig === lastSig) return;
 							lastSig = sig;
+							const act = activeElOf(host);
 							const focused =
-								doc.activeElement instanceof HTMLElement && handlesLayer.contains(doc.activeElement)
-									? doc.activeElement.getAttribute('data-edytor-column-resize')
+								act instanceof HTMLElement && handlesLayer.contains(act)
+									? act.getAttribute('data-edytor-column-resize')
 									: null;
 							clearHandles();
 							const curWeights = getWeights(colIds);
@@ -348,38 +354,20 @@ export const columnsPlugin = (): Plugin => (editor) => {
 				}
 			}
 		},
-		onChange(change) {
-			const d = editor.doc;
-			if (
-				editor.readonly ||
-				!change.local ||
-				change.history ||
-				change.origin === 'columns-normalize' ||
-				(!change.removed.size &&
-					![...change.orderChanged].some((pid) => pid && d.block(pid)?.type === 'column'))
-			)
-				return;
-
-			for (const layoutId of [...d.order()]) {
-				const layout = d.block(layoutId);
-				if (layout?.type !== 'columns') continue;
+		normalize(tx, touched) {
+			const d = tx.doc;
+			const seen = new Set<BlockId>();
+			for (const id of touched) {
+				if (!id) continue;
+				const layoutId =
+					d.block(id)?.type === 'columns'
+						? id
+						: findAncestor(d, id, (_, b) => b?.type === 'columns');
+				if (!layoutId || seen.has(layoutId)) continue;
+				seen.add(layoutId);
 				const cols = d.children(layoutId);
-				if (
-					!cols.some((cid) => !d.children(cid).length) &&
-					cols.length >= 2 &&
-					layout.data.count === cols.length
-				)
-					continue;
-				editor.transact((tx) => {
-					const promoted = normalizeColumnsInTx(tx, layoutId);
-					if (promoted === null)
-						return (
-							layout.data.count !== cols.length &&
-							(tx.patch(layoutId, { data: { count: cols.length } }), true)
-						);
-					selectPromoted(editor, tx, promoted, layoutId, cols);
-					return true;
-				}, 'columns-normalize');
+				const promoted = normalizeColumnsInTx(tx, layoutId);
+				if (promoted) selectPromoted(editor, tx, promoted, layoutId, cols);
 			}
 		}
 	};

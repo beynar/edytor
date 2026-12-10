@@ -12,8 +12,8 @@ import type {
 	BlockDef,
 	BlockId,
 	BlockRecord,
-	ContentRun,
 	Editor,
+	InlineDecoration,
 	Plugin,
 	Selection
 } from '../core/types.js';
@@ -84,7 +84,7 @@ export const CODE_LANGUAGES: readonly CodeLanguage[] = [
 
 const grammars = new Map<string, LanguageDefinition>([[jsx.name, jsx]]);
 let highlighter: Highlighter = createHighlighter({ languages: [jsx] });
-const tokenCache = new Map<string, readonly ContentRun[]>();
+const tokenCache = new Map<string, readonly InlineDecoration[]>();
 const loading = new Map<string, Promise<void>>();
 const grammarListeners = new Set<() => void>();
 
@@ -113,18 +113,25 @@ const resolveLanguage = (id: unknown): CodeLanguage => {
 	return CODE_LANGUAGES.find((l) => l.id === aliased) ?? CODE_LANGUAGES[8]!;
 };
 
-const tokenize = (text: string, language: CodeLanguage): readonly ContentRun[] => {
+const tokenize = (text: string, language: CodeLanguage): readonly InlineDecoration[] => {
 	if (!text) return [];
 	const grammar = language.grammar;
-	if (!grammar || !grammars.has(grammar))
-		return (grammar && void loadGrammar(language), [{ text }]);
-	const run = () =>
-		highlighter
-			.tokenize(text, { lang: grammar })
-			.tokens.map(
-				({ className, value }): ContentRun =>
-					className ? { text: value, marks: { codeToken: className } } : { text: value }
-			);
+	if (!grammar || !grammars.has(grammar)) return (grammar && void loadGrammar(language), []);
+	const run = () => {
+		const out: InlineDecoration[] = [];
+		let off = 0;
+		for (const { className, value } of highlighter.tokenize(text, { lang: grammar }).tokens) {
+			const end = off + value.length;
+			if (className && value.length)
+				out.push({
+					from: off,
+					to: end,
+					class: className.startsWith('th-') ? className : `th-${className}`
+				});
+			off = end;
+		}
+		return out;
+	};
 	if (text.length > 20_000) return run();
 	const key = `${grammar}\0${text}`;
 	let cached = tokenCache.get(key);
@@ -197,7 +204,6 @@ export const codePlugin = (): Plugin => (editor) => {
 			autocorrect: 'off',
 			autocapitalize: 'off'
 		}),
-		decorateRuns: (b) => tokenize(runsText(b.runs), resolveLanguage(b.data.language)),
 		mount: (host, { block, editor: ed, contentSlot, childrenSlot }) => {
 			const doc = host.ownerDocument;
 			const header = domEl(doc, 'div', {
@@ -247,14 +253,10 @@ export const codePlugin = (): Plugin => (editor) => {
 
 	return {
 		blocks: { code: blockDef },
-		marks: {
-			codeToken: {
-				tag: 'span',
-				attrs: (v) => ({
-					class: typeof v === 'string' && v ? (v.startsWith('th-') ? v : `th-${v}`) : null
-				})
-			}
-		},
+		decorate: (b) =>
+			b.type === 'code'
+				? { inline: tokenize(runsText(b.runs), resolveLanguage(b.data.language)) }
+				: null,
 		keymap: (() => {
 			type RangeSel = Extract<Selection, { kind: 'range' }>;
 			const withCode =

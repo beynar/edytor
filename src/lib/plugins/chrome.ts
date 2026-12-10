@@ -16,6 +16,7 @@ import {
 	orderedRange,
 	sameSelection
 } from '../core/selection.js';
+import { getSelectionFor } from '../view/domSelection.js';
 import type { BlockId, Editor, KeyHandler, Marks, Selection } from '../core/types.js';
 
 export type TextDirection = 'ltr' | 'rtl';
@@ -237,7 +238,7 @@ export const createToolbarController = (
 			return null;
 		}
 
-		const dom = host.ownerDocument.getSelection();
+		const dom = getSelectionFor(host);
 		if (dom && dom.rangeCount > 0 && dom.anchorNode && host.contains(dom.anchorNode)) {
 			try {
 				const range = dom.getRangeAt(0);

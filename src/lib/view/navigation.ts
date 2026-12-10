@@ -1,8 +1,10 @@
 import {
 	findAncestor,
 	insertDefaultInTx,
+	isContainer,
 	isDescendantOf,
 	isHiddenInToggle,
+	isVoidBlock,
 	roleOfBlock,
 	skipNonStops,
 	stepGrapheme,
@@ -12,20 +14,28 @@ import { portSetter, portsOf } from '../core/local.js';
 import {
 	blocksSelection,
 	caret,
+	isBlocks,
 	isCollapsed,
+	isRange,
 	orderedRange,
 	rangeSelection
 } from '../core/selection.js';
 import type { BlockId, Editor, Marks, Point, Selection } from '../core/types.js';
 import { rect as rectOf, styleOf } from '../utils/dom.js';
-import { blockElOf, focusCaretRect, LTR_RE, RTL_RE } from './domSelection.js';
+import {
+	blockElOf,
+	CHILDREN_ATTR,
+	CONTENT_ATTR,
+	focusCaretRect,
+	hasAttr,
+	LTR_RE,
+	RTL_RE
+} from './domSelection.js';
 
 const hasExitMark = (a: Marks, b: Marks): boolean =>
 	Object.entries(a).some(([k, v]) => v && b[k] !== v);
-const isVoid = (editor: Editor, id: BlockId): boolean => !!roleOfBlock(editor, id)?.void;
-const isContainer = (editor: Editor, id: BlockId): boolean => !!roleOfBlock(editor, id)?.container;
 const isEditable = (editor: Editor, id: BlockId): boolean =>
-	!isVoid(editor, id) && !isContainer(editor, id);
+	!isVoidBlock(editor, id) && !isContainer(editor, editor.doc, id);
 
 const isRtl = (el: HTMLElement): boolean =>
 	styleOf(el)?.direction === 'rtl' ||
@@ -54,7 +64,7 @@ const ptSel = (pt: Point, extend?: boolean, anchor?: Point): Selection =>
 	extend && anchor ? rangeSelection(anchor, pt) : caret(pt.block, pt.offset);
 
 const stopSel = (editor: Editor, id: BlockId, toStart: boolean): Selection =>
-	isVoid(editor, id) ? blocksSelection([id]) : ptSel(edgePoint(editor, id, toStart));
+	isVoidBlock(editor, id) ? blocksSelection([id]) : ptSel(edgePoint(editor, id, toStart));
 
 const setSel = (editor: Editor, sel: Selection): true => (editor.setSelection(sel), true);
 const setStop = (editor: Editor, sel: Selection): true => (
@@ -74,7 +84,7 @@ export const crossBlock = (
 	const adjIdx = skipNonStops(editor, ord, idx + dir, dir);
 	const adj = ord[adjIdx];
 	if (!adj) return !!prevIds;
-	if (isVoid(editor, adj)) {
+	if (isVoidBlock(editor, adj)) {
 		if (!extend || !anchor)
 			return setSel(
 				editor,
@@ -138,7 +148,7 @@ export const stepEdge = (
 	if (!ord.length || !sel) return false;
 	const toStart = key === 'Home' || key === 'PageUp';
 	const isPage = key[0] === 'P';
-	const indices = sel.kind === 'blocks' ? sortedIndices(editor, sel.ids) : null;
+	const indices = isBlocks(sel) ? sortedIndices(editor, sel.ids) : null;
 	if (indices && !indices.length) return false;
 
 	if (isPage) {
@@ -153,10 +163,10 @@ export const stepEdge = (
 				blocksSelection(
 					ord
 						.slice(Math.min(edgeIdx, indices[0]!), Math.max(edgeIdx, indices.at(-1)!) + 1)
-						.filter((id) => !isContainer(editor, id))
+						.filter((id) => !isContainer(editor, editor.doc, id))
 				)
 			);
-		const edTarget = isVoid(editor, target)
+		const edTarget = isVoidBlock(editor, target)
 			? findEditable(editor, ord, edgeIdx + dir, dir)
 			: target;
 		return (
@@ -174,7 +184,7 @@ export const stepEdge = (
 	if (indices) {
 		const edgeId = ord[toStart ? indices[0]! : indices.at(-1)!]!;
 		return (
-			isVoid(editor, edgeId) ||
+			isVoidBlock(editor, edgeId) ||
 			setStop(
 				editor,
 				ptSel(edgePoint(editor, edgeId, toStart), extend, edgePoint(editor, edgeId, !toStart))
@@ -200,14 +210,13 @@ export const stepHorizontal = (
 	const ord = doc.order();
 	if (!ord.length) return false;
 	const sel = editor.selection;
-	const activeId =
-		sel?.kind === 'range' ? sel.focus.block : sel?.kind === 'blocks' ? sel.ids[0] : ord[0];
+	const activeId = isRange(sel) ? sel.focus.block : isBlocks(sel) ? sel.ids[0] : ord[0];
 	const d: -1 | 1 = isRtl((activeId ? blockElOf(host, activeId) : null) ?? host)
 		? (-dir as -1 | 1)
 		: dir;
 
 	if (!sel) return setStop(editor, stopSel(editor, d > 0 ? ord[0]! : ord.at(-1)!, d > 0));
-	if (sel.kind === 'blocks')
+	if (isBlocks(sel))
 		return (editor.backend.stopCapturing(), stepBlocks(editor, sel.ids, d, extend, word));
 
 	const after = (block: BlockId, t: string, off: number): Marks =>
@@ -255,7 +264,7 @@ export const isOnVisualEdge = (
 ): boolean => {
 	if (dir < 0 ? text.lastIndexOf('\n', offset - 1) !== -1 : text.indexOf('\n', offset) !== -1)
 		return false;
-	const cEl = host && blockElOf(host, blockId)?.querySelector<HTMLElement>('[data-edytor-content]');
+	const cEl = host && blockElOf(host, blockId)?.querySelector<HTMLElement>(`[${CONTENT_ATTR}]`);
 	const cr = cEl && host ? focusCaretRect(host) : null;
 	if (!cEl || !cr) return true;
 	const br = rectOf(cEl);
@@ -267,11 +276,11 @@ export const isOnVisualEdge = (
 	);
 };
 
-export const appendTrailingParagraph = (editor: Editor): boolean => {
+export const edgeParagraph = (editor: Editor, dir: -1 | 1): boolean => {
 	if (editor.readonly) return false;
 	editor.backend.stopCapturing();
 	const ok = !!editor.transact(
-		(tx) => !!insertDefaultInTx(editor, tx, null, tx.doc.children(null).length)
+		(tx) => !!insertDefaultInTx(editor, tx, null, dir < 0 ? 0 : tx.doc.children(null).length)
 	);
 	editor.backend.stopCapturing();
 	return ok;
@@ -291,7 +300,7 @@ export const exitContainerVertical = (
 		i += dir;
 	i = skipNonStops(editor, ord, i, dir);
 	if (ord[i]) return crossBlock(editor, ord, i - dir, dir, extend, anchor);
-	return dir > 0 && !extend && appendTrailingParagraph(editor);
+	return !extend && edgeParagraph(editor, dir);
 };
 
 type VerticalExitFn = (
@@ -307,6 +316,9 @@ type VerticalExitFn = (
 ) => boolean | null;
 export const registerVerticalExit = portSetter<VerticalExitFn>('vExit');
 
+const isNonRootDef = (editor: Editor, id: BlockId) =>
+	editor.doc.parentOf(id) !== null || editor.doc.block(id)?.type !== editor.defaultBlockType;
+
 /** Vertical boundary navigation: crosses block boundaries cleanly at block start/end, exits columns/last-stops, or steps across void blocks. */
 export const stepVertical = (
 	editor: Editor,
@@ -318,8 +330,18 @@ export const stepVertical = (
 	const ord = doc.order();
 	const sel = editor.selection;
 	if (!ord.length || !sel) return false;
-	if (sel.kind === 'blocks')
+	if (isBlocks(sel)) {
+		const indices = sortedIndices(editor, sel.ids);
+		if (
+			dir < 0 &&
+			!extend &&
+			indices.length &&
+			skipNonStops(editor, ord, indices[0]! - 1, -1) < 0 &&
+			isNonRootDef(editor, ord[indices[0]!]!)
+		)
+			return edgeParagraph(editor, -1);
 		return (editor.backend.stopCapturing(), stepBlocks(editor, sel.ids, dir, extend));
+	}
 
 	const r = orderedRange(doc, sel)!;
 	const edge = extend ? sel.focus : dir < 0 ? r.start : r.end;
@@ -344,13 +366,8 @@ export const stepVertical = (
 	);
 	if (exitRes !== undefined && exitRes !== null) return exitRes;
 
-	if (dir > 0 && !extend && adjIdx >= ord.length && onEdge) {
-		if (
-			doc.parentOf(edge.block) !== null ||
-			doc.block(edge.block)?.type !== editor.defaultBlockType
-		) {
-			return appendTrailingParagraph(editor);
-		}
+	if (!extend && onEdge && (dir > 0 ? adjIdx >= ord.length : adjIdx < 0)) {
+		if (isNonRootDef(editor, edge.block)) return edgeParagraph(editor, dir);
 		if (!atBoundary) return false;
 	}
 
@@ -359,9 +376,9 @@ export const stepVertical = (
 		const bEl = blockElOf(host, edge.block);
 		if (
 			![...(bEl?.children ?? [])].some(
-				(c) => !c.hasAttribute('data-edytor-content') && !c.hasAttribute('data-edytor-children')
+				(c) => !hasAttr(c, CONTENT_ATTR) && !hasAttr(c, CHILDREN_ATTR)
 			) &&
-			(!ord[adjIdx] || !isVoid(editor, ord[adjIdx]!))
+			(!ord[adjIdx] || !isVoidBlock(editor, ord[adjIdx]!))
 		)
 			return false;
 	}
@@ -381,7 +398,7 @@ export const selectAll = (editor: Editor): boolean => {
 	const sel = editor.selection;
 	let target: BlockId | null = null;
 	let expand = false;
-	if (sel?.kind === 'range' && sel.anchor.block === sel.focus.block) {
+	if (isRange(sel) && sel.anchor.block === sel.focus.block) {
 		const id = sel.anchor.block;
 		const len = doc.lengthOf(id);
 		const r = orderedRange(doc, sel)!;
@@ -389,7 +406,7 @@ export const selectAll = (editor: Editor): boolean => {
 			return setSel(editor, rangeSelection({ block: id, offset: 0 }, { block: id, offset: len }));
 		target = findAncestor(doc, id, (c) => !!roleOfBlock(editor, c)?.table) ?? id;
 		expand = target !== id;
-	} else if (sel?.kind === 'blocks' && sel.ids[0]) {
+	} else if (isBlocks(sel) && sel.ids[0]) {
 		target = findAncestor(doc, sel.ids[0], (c) => {
 			const r = roleOfBlock(editor, c);
 			return (
@@ -411,7 +428,7 @@ export const selectAll = (editor: Editor): boolean => {
 /** Escape: collapses block/expanded selection to a caret, or blurs host when already collapsed. */
 export const handleEscape = (editor: Editor, host: HTMLElement): boolean => {
 	const sel = editor.selection;
-	if (sel?.kind === 'blocks') {
+	if (isBlocks(sel)) {
 		const { doc } = editor;
 		const ord = doc.order();
 		const idx = doc.indexOf(sel.ids[0]!);
@@ -422,5 +439,5 @@ export const handleEscape = (editor: Editor, host: HTMLElement): boolean => {
 		if (!to) host.blur();
 		return true;
 	}
-	return !(sel?.kind === 'range' && !isCollapsed(sel)) && (host.blur(), true);
+	return !(isRange(sel) && !isCollapsed(sel)) && (host.blur(), true);
 };

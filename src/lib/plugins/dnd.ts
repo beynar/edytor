@@ -4,7 +4,7 @@ import { normalizeColumnsInTx } from './columns.js';
 import { nextId } from '../core/local.js';
 import { blocksInRange, blocksSelection, isCollapsed, orderedRange } from '../core/selection.js';
 import type { BlockId, DocView, Editor, Plugin, Tx } from '../core/types.js';
-import { BLOCK_ATTR } from '../view/domSelection.js';
+import { BLOCK_ATTR, getSelectionFor } from '../view/domSelection.js';
 import { createOverlay, type RectLike } from '../view/overlay.js';
 import { canUploadFile, insertUploadedFiles } from './media.js';
 
@@ -857,7 +857,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			doc.body?.style.setProperty('cursor', 'grabbing');
 			// Clear blinking DOM caret so it doesn't stay stuck inside the dragged block.
 			try {
-				doc.getSelection()?.removeAllRanges();
+				getSelectionFor(host)?.removeAllRanges();
 			} catch {
 				// Ignore selection errors
 			}

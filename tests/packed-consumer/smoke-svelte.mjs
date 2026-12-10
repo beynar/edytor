@@ -55,14 +55,14 @@ const shipped = (dir) =>
 			readFileSync(new URL(`./svelte-app/${dir}/assets/${file}`, import.meta.url), 'utf8')
 		)
 		.join('\n');
-assert.ok(!shipped('dist').includes('codeToken'), 'an app without codePlugin must not ship it');
+assert.ok(!shipped('dist').includes('th-code'), 'an app without codePlugin must not ship it');
 console.log('==> svelte consumer: vite build (codePlugin entry, positive control)');
 await build({
 	root: appDir,
 	logLevel: 'warn',
 	build: { outDir: 'dist-code', emptyOutDir: true, rollupOptions: { input: 'code-entry.js' } }
 });
-assert.ok(shipped('dist-code').includes('codeToken'), 'an app importing codePlugin ships it');
+assert.ok(shipped('dist-code').includes('th-code'), 'an app importing codePlugin ships it');
 
 console.log('==> svelte consumer: vite build --ssr (readonly editor render)');
 await build({

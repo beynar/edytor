@@ -49,10 +49,22 @@ const geometry = (page: Page, id: string, offset: number, length: number) =>
 		([id, offset, length]) => {
 			const element = document.querySelector(`[data-edytor-block="${id}"] [data-edytor-content]`)!;
 			const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-			const node = walker.nextNode()!;
+			const end = offset + length;
+			let pos = 0;
 			const range = document.createRange();
-			range.setStart(node, offset);
-			range.setEnd(node, offset + length);
+			let started = false;
+			for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+				const len = n.data.length;
+				if (!started && pos + len >= offset) {
+					range.setStart(n, offset - pos);
+					started = true;
+				}
+				if (started && pos + len >= end) {
+					range.setEnd(n, end - pos);
+					break;
+				}
+				pos += len;
+			}
 			const text = range.getBoundingClientRect();
 			const mark = document
 				.querySelector('[data-edytor-find-match][data-edytor-find-active]')!

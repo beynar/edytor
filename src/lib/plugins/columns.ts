@@ -1,6 +1,6 @@
 import { findAncestor, isDescendantOf } from '../commands/text.js';
 import { nextId } from '../core/local.js';
-import { caret } from '../core/selection.js';
+import { caret, isRange } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
 import { COLUMNS_RESIZE } from '../labels.js';
 import { activeElOf, bindEvents, getSelectionFor } from '../view/domSelection.js';
@@ -14,20 +14,21 @@ export const normalizeColumnsInTx = (
 	tx: Tx,
 	layoutId: BlockId | null
 ): readonly BlockId[] | null => {
-	const blk = layoutId ? tx.doc.block(layoutId) : undefined;
-	const pos = blk?.type === 'columns' ? tx.doc.positionOf(layoutId!) : null;
+	const d = tx.doc;
+	const blk = layoutId ? d.block(layoutId) : undefined;
+	const pos = blk?.type === 'columns' ? d.positionOf(layoutId!) : null;
 	if (!pos) return null;
-	const cols = tx.doc.children(layoutId!);
+	const cols = d.children(layoutId!);
+	if (cols.some((cid) => d.block(cid)?.type !== 'column')) return null;
 	const empty: BlockId[] = [];
 	const live: BlockId[] = [];
-	for (const cid of cols) (tx.doc.children(cid).length ? live : empty).push(cid);
-	if (!empty.length && cols.length >= 2) {
-		if (blk!.data.count !== cols.length)
-			return (tx.patch(layoutId!, { data: { count: cols.length } }), []);
-		return null;
-	}
+	for (const cid of cols) (d.children(cid).length ? live : empty).push(cid);
+	if (!empty.length && cols.length >= 2)
+		return blk!.data.count !== cols.length
+			? (tx.patch(layoutId!, { data: { count: cols.length } }), [])
+			: null;
 	if (live.length <= 1) {
-		const promoted = live[0] ? tx.doc.children(live[0]) : [];
+		const promoted = live[0] ? d.children(live[0]) : [];
 		if (promoted.length) tx.move(promoted, pos.parent, pos.index);
 		tx.remove([layoutId!], false);
 		return promoted;
@@ -133,7 +134,7 @@ const selectPromoted = (
 	if (
 		promoted.length &&
 		(!sel ||
-			(sel.kind === 'range' &&
+			(isRange(sel) &&
 				(sel.anchor.block === layoutId ||
 					colIds.includes(sel.anchor.block) ||
 					!tx.doc.block(sel.anchor.block))))
@@ -356,18 +357,24 @@ export const columnsPlugin = (): Plugin => (editor) => {
 		},
 		normalize(tx, touched) {
 			const d = tx.doc;
-			const seen = new Set<BlockId>();
+			const layouts = new Set<BlockId>();
 			for (const id of touched) {
 				if (!id) continue;
 				const layoutId =
 					d.block(id)?.type === 'columns'
 						? id
 						: findAncestor(d, id, (_, b) => b?.type === 'columns');
-				if (!layoutId || seen.has(layoutId)) continue;
-				seen.add(layoutId);
+				if (layoutId) layouts.add(layoutId);
+			}
+			const repaired: BlockId[] = [];
+			for (const layoutId of [...layouts].sort((a, b) => d.indexOf(b) - d.indexOf(a))) {
+				if (repaired.some((c) => isDescendantOf(d, c, layoutId))) continue;
 				const cols = d.children(layoutId);
 				const promoted = normalizeColumnsInTx(tx, layoutId);
-				if (promoted) selectPromoted(editor, tx, promoted, layoutId, cols);
+				if (promoted) {
+					repaired.push(layoutId);
+					selectPromoted(editor, tx, promoted, layoutId, cols);
+				}
 			}
 		}
 	};

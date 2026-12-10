@@ -13,7 +13,7 @@
  * ed.undo() // → restores the entire columns layout and deleted block atomically
  * // Plain typing with a no-op normalizer registered
  * // → 0 local order-cache rebuilds, 0 mid-transaction parentOf reads
- * // Remote updates, undo/redo, seed, and suggestOnly
+ * // Remote updates, undo/redo, seed, and suggestion
  * // → 0 calls to normalize()
  * ```
  *
@@ -33,10 +33,11 @@
  *   re-entrant `editor.transact`), the commit loop caps at 8 passes without
  *   losing the user's edit, isolates exceptions cleanly, rejects re-entrancy,
  *   reflects mid-transaction writes on CRDT, skips `remote`/`undo`/`redo`/
- *   `seed`/`suggestOnly`, and performs zero local order-cache rebuilds or
+ *   `seed`/`suggestion`, and performs zero local order-cache rebuilds or
  *   mid-transaction parent reads on plain typing.
- * - For concurrent 2-peer CRDT edits that empty columns on separate peers,
- *   both peers converge to identical documents with zero errors or loops.
+ * - For multi-layout single-tx empties (sibling layouts and nested layouts) and
+ *   concurrent CRDT edits (including bare non-column children inside `columns`),
+ *   order and collaborator text are preserved with zero errors or loops.
  *
  * Limits: Concurrent deletion of the last blocks of the same column by two
  * separate peers is not re-normalized on `remote` updates (by design:
@@ -47,7 +48,7 @@ import { differs, oracleProperty, pass, violation } from '@tanstack/oracles';
 import { deleteBlocks, moveBlocks } from '../../lib/commands/blocks.js';
 import { deleteBackward, insertText } from '../../lib/commands/text.js';
 import { createEditor } from '../../lib/core/editor.js';
-import { createLocalBackend, portsOf } from '../../lib/core/local.js';
+import { createLocalBackend } from '../../lib/core/local.js';
 import { caret } from '../../lib/core/selection.js';
 import type { BlockId, Editor, JsonDoc, Plugin } from '../../lib/core/types.js';
 import { createCrdtBackend } from '../../lib/crdt/v9/backend.js';
@@ -130,14 +131,14 @@ const runColScenario = (ed: Editor, h: ColNormHistory) => {
 		}
 	}
 
-	// Idempotence: a no-op patch on a surviving block must leave JSON identical
-	const firstId = ed.doc.order()[0];
-	if (firstId) {
+	// Idempotence: touching the surviving columns layout itself (if any) must be a no-op
+	const targetId = ed.doc.block('cols') ? 'cols' : ed.doc.order()[0];
+	if (targetId) {
 		ed.transact((tx) => {
-			tx.patch(firstId, { data: { _idem: true } });
+			tx.patch(targetId, { data: { _idem: true } });
 		}, 'media-upload');
 		ed.transact((tx) => {
-			tx.patch(firstId, { data: { _idem: undefined } });
+			tx.patch(targetId, { data: { _idem: undefined } });
 		}, 'media-upload');
 	}
 	const afterIdem = ed.doc.toJSON();
@@ -315,7 +316,7 @@ oracleProperty({
 	],
 	law: {
 		statement:
-			'Normalize caps ping-pong loops at 8 passes without losing user edits, isolates thrown errors, rejects re-entrant editor.transact calls, reflects mid-transaction CRDT writes, never rebuilds local orderCache or calls mid-tx parentOf on plain typing, and never runs on remote, undo/redo, seed, or suggestOnly.',
+			'Normalize caps ping-pong loops at 8 passes without losing user edits, isolates thrown errors, rejects re-entrant editor.transact calls, reflects mid-transaction CRDT writes, never rebuilds local orderCache or calls mid-tx parentOf on plain typing, and never runs on remote, undo/redo, seed, or suggestion.',
 		authority: 'Phase 2.2-2.3 normalization invariants in v9.1-implementation-plan.md',
 		limits: 'Suppresses expected console.warn/error inside hostile normalizer scenarios.'
 	},
@@ -556,9 +557,8 @@ oracleProperty({
 				edA.redo();
 				const afterHistory = normCalls;
 
-				// suggestOnly (0 calls)
-				portsOf(edA).suggestOnly = true;
-				insertText(edA, 'S');
+				// suggestion origin (0 calls)
+				edA.transact((tx) => tx.splice('p1', 0, 0, 'S'), 'suggestion');
 				const afterSuggest = normCalls;
 
 				ok = afterRemote === 0 && afterLocal === 1 && afterHistory === 1 && afterSuggest === 1;
@@ -642,7 +642,7 @@ oracleProperty({
 			}
 		]
 	},
-	model: () => ({ converged: true, threw: false }),
+	model: () => ({ converged: true, preserved: true, threw: false }),
 	reached: (h) => {
 		const s = new Set<string>();
 		if (h.peerAOp === 'remove-p1' && h.peerBOp === 'remove-p2') s.add('both-empty-columns');
@@ -676,7 +676,15 @@ oracleProperty({
 			threw = true;
 		}
 		const converged = JSON.stringify(edA.doc.toJSON()) === JSON.stringify(edB.doc.toJSON());
-		observe('chaos', { converged, threw });
+		const allText = edA.doc
+			.order()
+			.map((id) => edA.doc.textOf(id))
+			.join('|');
+		const preserved =
+			allText.includes('intro') &&
+			(h.peerAOp !== 'edit-p1' || allText.includes('Acol1')) &&
+			(h.peerBOp !== 'edit-p2' || allText.includes('Bcol2'));
+		observe('chaos', { converged, preserved, threw });
 		edA.destroy();
 		edB.destroy();
 	},
@@ -696,8 +704,260 @@ oracleProperty({
 			corrupt: (trace) =>
 				trace.map((obs) => ({
 					...obs,
-					value: { converged: false, threw: false }
+					value: { converged: false, preserved: true, threw: false }
 				}))
+		}
+	]
+});
+
+type MultiLayoutKind = 'sibling-layouts' | 'nested-layouts' | 'crdt-bare-child';
+
+oracleProperty({
+	id: 'normalize-multi-layout-and-bare-child-safety',
+	owns: [
+		'src/lib/plugins/columns.ts#columnsPlugin',
+		'src/lib/plugins/columns.ts#normalizeColumnsInTx'
+	],
+	law: {
+		statement:
+			'Emptying columns across sibling or nested layouts in one transaction preserves exact block order and content on both local and CRDT backends (with 1-step undo), and typing in a layout containing a bare non-column child from a concurrent CRDT merge never deletes that collaborator text.',
+		authority: 'Opus adversarial review P0/P1 invariants for columnsPlugin.normalize',
+		limits: 'Covers sibling layouts, nested layouts, and CRDT concurrent split+delete bare child.'
+	},
+	histories: {
+		arbitrary: fc.constantFrom<MultiLayoutKind>(
+			'sibling-layouts',
+			'nested-layouts',
+			'crdt-bare-child'
+		),
+		runs: 15,
+		fixedSeeds: [2204],
+		bases: 2,
+		states: ['sibling-layouts', 'nested-layouts', 'crdt-bare-child'],
+		constructed: [
+			{
+				name: 'sibling-layouts-order-preserved',
+				enters: ['sibling-layouts'],
+				build: (): MultiLayoutKind => 'sibling-layouts'
+			},
+			{
+				name: 'nested-layouts-content-preserved',
+				enters: ['nested-layouts'],
+				build: (): MultiLayoutKind => 'nested-layouts'
+			},
+			{
+				name: 'crdt-bare-child-not-deleted-on-typing',
+				enters: ['crdt-bare-child'],
+				build: (): MultiLayoutKind => 'crdt-bare-child'
+			}
+		]
+	},
+	reached: (k) => new Set([k]),
+	model: () => ({ ok: true }),
+	driver: (kind, observe) => {
+		let ok: boolean;
+		if (kind === 'sibling-layouts') {
+			const initial: JsonDoc = {
+				children: [
+					{
+						id: 'L1',
+						type: 'columns',
+						data: { count: 2 },
+						children: [
+							{
+								id: 'a',
+								type: 'column',
+								children: [
+									{ id: 'p1', type: 'paragraph', runs: [{ text: 'p1' }] },
+									{ id: 'p2', type: 'paragraph', runs: [{ text: 'p2' }] },
+									{ id: 'p3', type: 'paragraph', runs: [{ text: 'p3' }] }
+								]
+							},
+							{
+								id: 'b',
+								type: 'column',
+								children: [{ id: 'x', type: 'paragraph', runs: [{ text: 'x' }] }]
+							}
+						]
+					},
+					{
+						id: 'L2',
+						type: 'columns',
+						data: { count: 2 },
+						children: [
+							{
+								id: 'c',
+								type: 'column',
+								children: [
+									{ id: 'q1', type: 'paragraph', runs: [{ text: 'q1' }] },
+									{ id: 'q2', type: 'paragraph', runs: [{ text: 'q2' }] }
+								]
+							},
+							{
+								id: 'd',
+								type: 'column',
+								children: [{ id: 'y', type: 'paragraph', runs: [{ text: 'y' }] }]
+							}
+						]
+					},
+					{ id: 'end', type: 'paragraph', runs: [{ text: 'end' }] }
+				]
+			};
+			const check = (ed: Editor) => {
+				const before = JSON.stringify(ed.doc.toJSON());
+				deleteBlocks(ed, ['x', 'y']);
+				const texts = ed.doc.order().map((id) => ed.doc.textOf(id));
+				ed.undo();
+				const restored = JSON.stringify(ed.doc.toJSON()) === before;
+				ed.destroy();
+				return JSON.stringify(texts) === '["p1","p2","p3","q1","q2","end"]' && restored;
+			};
+			ok =
+				check(
+					createEditor({
+						backend: createLocalBackend({ initial }),
+						plugins: [richTextPlugin(), columnsPlugin()]
+					})
+				) &&
+				check(
+					createEditor({
+						backend: createCrdtBackend({ initial }),
+						plugins: [richTextPlugin(), columnsPlugin()]
+					})
+				);
+		} else if (kind === 'nested-layouts') {
+			const initial: JsonDoc = {
+				children: [
+					{
+						id: 'L1',
+						type: 'columns',
+						data: { count: 2 },
+						children: [
+							{
+								id: 'a',
+								type: 'column',
+								children: [
+									{
+										id: 'L2',
+										type: 'columns',
+										data: { count: 2 },
+										children: [
+											{
+												id: 'c',
+												type: 'column',
+												children: [{ id: 'q1', type: 'paragraph', runs: [{ text: 'q1' }] }]
+											},
+											{
+												id: 'd',
+												type: 'column',
+												children: [{ id: 'y', type: 'paragraph', runs: [{ text: 'y' }] }]
+											}
+										]
+									}
+								]
+							},
+							{
+								id: 'b',
+								type: 'column',
+								children: [{ id: 'x', type: 'paragraph', runs: [{ text: 'x' }] }]
+							}
+						]
+					}
+				]
+			};
+			const check = (ed: Editor) => {
+				const before = JSON.stringify(ed.doc.toJSON());
+				deleteBlocks(ed, ['x', 'y']);
+				const texts = ed.doc.order().map((id) => ed.doc.textOf(id));
+				ed.undo();
+				const restored = JSON.stringify(ed.doc.toJSON()) === before;
+				ed.destroy();
+				return JSON.stringify(texts) === '["q1"]' && restored;
+			};
+			ok =
+				check(
+					createEditor({
+						backend: createLocalBackend({ initial }),
+						plugins: [richTextPlugin(), columnsPlugin()]
+					})
+				) &&
+				check(
+					createEditor({
+						backend: createCrdtBackend({ initial }),
+						plugins: [richTextPlugin(), columnsPlugin()]
+					})
+				);
+		} else {
+			// P0: CRDT concurrent remove of c2 + split inside p2 leaves bare paragraph under L1.
+			// Subsequent local typing in p1 must NOT delete the bare paragraph!
+			const initial: JsonDoc = {
+				children: [
+					{
+						id: 'L1',
+						type: 'columns',
+						data: { count: 3 },
+						children: [
+							{
+								id: 'c1',
+								type: 'column',
+								children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'p1' }] }]
+							},
+							{
+								id: 'c2',
+								type: 'column',
+								children: [{ id: 'p2', type: 'paragraph', runs: [{ text: 'p2' }] }]
+							},
+							{
+								id: 'c3',
+								type: 'column',
+								children: [{ id: 'p3', type: 'paragraph', runs: [{ text: 'p3' }] }]
+							}
+						]
+					}
+				]
+			};
+			const bA = createCrdtBackend({ initial });
+			const bB = createCrdtBackend({ initial });
+			const edA = createEditor({ backend: bA, plugins: [richTextPlugin(), columnsPlugin()] });
+			const edB = createEditor({ backend: bB, plugins: [richTextPlugin(), columnsPlugin()] });
+			deleteBlocks(edA, ['p2']);
+			edB.transact((tx) => {
+				const nid = tx.split('p2', 2);
+				tx.splice(nid, 0, 0, 'IMPORTANT');
+			});
+			const sA = bA.encodeState();
+			const sB = bB.encodeState();
+			bA.applyUpdate(sB, 'remote');
+			bB.applyUpdate(sA, 'remote');
+			// Now peer A types one char in p1
+			edA.setSelection(caret('p1', 2));
+			insertText(edA, 'x');
+			bB.applyUpdate(bA.encodeState(), 'remote');
+			const textsA = edA.doc.order().map((id) => edA.doc.textOf(id));
+			const textsB = edB.doc.order().map((id) => edB.doc.textOf(id));
+			ok =
+				textsA.includes('IMPORTANT') &&
+				textsA.includes('p1x') &&
+				JSON.stringify(textsA) === JSON.stringify(textsB);
+			edA.destroy();
+			edB.destroy();
+		}
+		observe('multi', { ok });
+	},
+	check: (_h, trace, expected) =>
+		differs(
+			'multi',
+			'normalize-multi-layout-and-bare-child-safety',
+			trace[0]!.value,
+			expected,
+			'multi-layout or bare-child safety invariant failed'
+		) ?? pass,
+	calibrations: [
+		{
+			name: 'rejects-multi-layout-failure',
+			law: 'normalize-multi-layout-and-bare-child-safety',
+			history: { constructed: 'crdt-bare-child-not-deleted-on-typing' },
+			corrupt: (trace) => trace.map((obs) => ({ ...obs, value: { ok: false } }))
 		}
 	]
 });

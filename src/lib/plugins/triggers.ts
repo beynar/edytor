@@ -1,5 +1,5 @@
 import { portsOf, str } from '../core/local.js';
-import { caret, isCollapsed } from '../core/selection.js';
+import { caret, isCollapsed, isRange } from '../core/selection.js';
 import { UNTITLED } from '../labels.js';
 import type { AtomDef, BlockId, Editor, KeyHandler, Plugin } from '../core/types.js';
 import { domEl, escapeRegex, on } from './dom.js';
@@ -153,7 +153,7 @@ export const createTriggerController = <T>(
 		const { block, offset: from } = at;
 		const sel = editor.selection;
 		const to =
-			sel?.kind === 'range' && sel.anchor.block === block
+			isRange(sel) && sel.anchor.block === block
 				? sel.anchor.offset
 				: from + trigger.length + st.query.length;
 		resetClosed(false);

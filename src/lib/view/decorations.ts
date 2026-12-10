@@ -27,9 +27,12 @@ const merge = (
 	};
 	addCls(cls);
 	if (src)
-		for (const [k, v] of Object.entries(src))
+		for (const [k, v] of Object.entries(src)) {
+			if (v == null) continue;
 			if (k === 'class') addCls(v);
+			else if (k === 'style' && out.style) out.style = `${out.style};${v}`;
 			else out[k] = v;
+		}
 	if (before) out[BEFORE_ATTR] = (out[BEFORE_ATTR] ?? '') + before;
 	if (after) out[AFTER_ATTR] = (out[AFTER_ATTR] ?? '') + after;
 	return out;
@@ -43,10 +46,14 @@ export const collectBlockDecos = (
 	const inline: InlineDecoration[] = [];
 	let attrs: FlatAttrs | undefined;
 	for (const fn of decos) {
-		const res = fn(block);
-		if (!res) continue;
-		if (res.inline?.length) inline.push(...res.inline);
-		if (res.attrs) attrs = merge(attrs, res.attrs);
+		try {
+			const res = fn(block);
+			if (!res) continue;
+			if (res.inline?.length) inline.push(...res.inline);
+			if (res.attrs) attrs = merge(attrs, res.attrs);
+		} catch (e) {
+			console.error(e);
+		}
 	}
 	return inline.length || attrs ? [inline, attrs] : null;
 };
@@ -80,44 +87,53 @@ export const applyInlineDecorations = (
 
 	const sorted = [...cuts].sort((a, b) => a - b);
 	const pieces: [ContentRun, number, number, FlatAttrs?][] = [];
+	const starts = new Map<number, number>();
+	const addPiece = (run: ContentRun, s: number, e: number) => {
+		starts.set(s, pieces.length);
+		pieces.push([run, s, e]);
+	};
 	let off = 0;
+	let ci = 0;
 	for (const r of baseRuns) {
 		const end = off + runLen(r);
-		if ('atom' in r) pieces.push([r, off, end]);
+		while (ci < sorted.length && sorted[ci]! <= off) ci++;
+		if ('atom' in r) addPiece(r, off, end);
 		else {
 			const push = (s: number, e: number) =>
-				pieces.push([
+				addPiece(
 					s === off && e === end
 						? r
 						: { text: r.text.slice(s - off, e - off), ...(r.marks ? { marks: r.marks } : {}) },
 					s,
 					e
-				]);
+				);
 			let cur = off;
-			for (const c of sorted) if (c > cur && c < end) (push(cur, c), (cur = c));
+			while (ci < sorted.length && sorted[ci]! < end)
+				(push(cur, sorted[ci]!), (cur = sorted[ci++]!));
 			if (cur < end) push(cur, end);
 		}
 		off = end;
 	}
 
 	for (const [f, t, d, g] of norm) {
+		const ri = starts.get(f) ?? pieces.length;
 		if (g) {
-			const l = pieces.find((p) => p[2] === f);
-			const r = pieces.find((p) => p[1] === f);
-			if (l && !('atom' in l[0])) l[3] = merge(l[3], undefined, undefined, undefined, g);
-			else if (r && !('atom' in r[0])) r[3] = merge(r[3], undefined, undefined, g);
-			else if (l) l[3] = merge(l[3], undefined, undefined, undefined, g);
+			const l = pieces[ri - 1];
+			const r = pieces[ri];
+			if ((l && !('atom' in l[0])) || (l && (!r || 'atom' in r[0])))
+				l[3] = merge(l[3], undefined, undefined, undefined, g);
 			else if (r) r[3] = merge(r[3], undefined, undefined, g);
 		} else {
-			for (const p of pieces)
-				if (p[1] >= f && p[2] <= t)
-					p[3] = merge(
-						p[3],
-						d.attrs,
-						d.class,
-						p[1] === f ? d.before : undefined,
-						p[2] === t ? d.after : undefined
-					);
+			for (let k = ri; k < pieces.length && pieces[k]![1] < t; k++) {
+				const p = pieces[k]!;
+				p[3] = merge(
+					p[3],
+					d.attrs,
+					d.class,
+					p[1] === f ? d.before : undefined,
+					p[2] === t ? d.after : undefined
+				);
+			}
 		}
 	}
 

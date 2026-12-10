@@ -7,7 +7,7 @@ import { jsx } from '@tanstack/highlight/languages/jsx';
 import { insertDefaultInTx, insertText } from '../commands/text.js';
 import { isMacPlatform } from '../core/editor.js';
 import { runsText, str } from '../core/local.js';
-import { caret, isCollapsed, orderedRange, rangeSelection } from '../core/selection.js';
+import { caret, isCollapsed, isRange, orderedRange, rangeSelection } from '../core/selection.js';
 import type {
 	BlockDef,
 	BlockId,
@@ -264,7 +264,7 @@ export const codePlugin = (): Plugin => (editor) => {
 				(ed: Editor): boolean => {
 					const sel = ed.selection;
 					return (
-						sel?.kind === 'range' &&
+						isRange(sel) &&
 						sel.anchor.block === sel.focus.block &&
 						ed.doc.block(sel.anchor.block)?.type === 'code' &&
 						fn(ed, sel.anchor.block, sel)

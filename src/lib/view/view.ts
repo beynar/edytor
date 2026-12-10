@@ -161,8 +161,6 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const isCol = (s: Selection): s is Extract<Selection, { kind: 'range' }> =>
 		isRange(s) && isCollapsed(s);
 	const isExp = (s: Selection) => isRange(s) && !isCollapsed(s);
-	const isRng = isRange;
-	const isBlkSel = isBlocks;
 	const hasHostFocus = () => {
 		const a = activeEl();
 		return a === host || (!!a && host.contains(a) && !isNativeControl(a));
@@ -228,17 +226,17 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		const cur = editor.selection;
 		if (
 			!sameEndpoints(shaped, cur) ||
-			(isRng(shaped) && isRng(cur) && shaped.marks !== undefined && cur.marks === undefined)
+			(isRange(shaped) && isRange(cur) && shaped.marks !== undefined && cur.marks === undefined)
 		)
 			editor.setSelection(shaped, emit);
 	};
 	const adoptDomSel = (fallback?: Selection) => {
 		const next = fallback ?? readDomSelection(host);
-		if (!isBlkSel(editor.selection) || isExp(next)) syncSel(next);
+		if (!isBlocks(editor.selection) || isExp(next)) syncSel(next);
 	};
 
 	const adoptPendingRace = () => {
-		if (comp || syncDepth > 0 || !hasHostFocus() || isBlkSel(editor.selection)) return;
+		if (comp || syncDepth > 0 || !hasHostFocus() || isBlocks(editor.selection)) return;
 		const live = readDomSelection(host);
 		if (live && lastProjected && !sameEndpoints(live, lastProjected))
 			((lastProjected = live), editor.setSelection(live, false));
@@ -471,12 +469,12 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		const sel0 = editor.selection;
 		const dataText = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
 		if (!e.cancelable) {
-			const r = isRng(sel0) ? orderedRange(d, sel0) : null;
+			const r = isRange(sel0) ? orderedRange(d, sel0) : null;
 			const back = type === 'deleteContentBackward';
 			if (
 				type === 'insertParagraph' ||
 				((back || type === 'deleteContentForward') &&
-					(isBlkSel(sel0) ||
+					(isBlocks(sel0) ||
 						(!!r &&
 							(r.start.block !== r.end.block ||
 								(isCollapsed(sel0!) &&
@@ -516,7 +514,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		const rawTr = firstTargetRange(e);
 		if (rawTr && (!host.contains(rawTr.startContainer) || !host.contains(rawTr.endContainer)))
 			return e.preventDefault();
-		const rawPts = isBlkSel(sel0) ? null : staticRangeToPoints(host, rawTr);
+		const rawPts = isBlocks(sel0) ? null : staticRangeToPoints(host, rawTr);
 		const tr =
 			rawPts &&
 			!(
@@ -601,8 +599,8 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const runMacEmacs = (chord: string): boolean => {
 		const s = editor.selection;
 		const col = isCol(s);
-		const k = chord[5];
-		if ((k === 'a' || k === 'e') && isRng(s)) {
+		const k = chord.slice(5);
+		if ((k === 'a' || k === 'e') && isRange(s)) {
 			const r = orderedRange(d, s)!;
 			const a = k === 'a';
 			const pt = a ? r.start : r.end;
@@ -645,7 +643,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		const k = e.key;
 		const isCompEvt = isCompKey(e);
 		if (comp && !isCompEvt) {
-			if ((k === 'Backspace' || k === 'Delete') && isBlkSel(editor.selection)) {
+			if ((k === 'Backspace' || k === 'Delete') && isBlocks(editor.selection)) {
 				const b = comp.b;
 				endComp();
 				if (b) withSync(() => renderer.reconcileBlock(b));
@@ -701,7 +699,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			(chord === 'escape' && !wasCtx && handleEscape(editor, host))
 		)
 			return e.preventDefault();
-		const isBlk = isBlkSel(editor.selection);
+		const isBlk = isBlocks(editor.selection);
 		if (isBlk && (chord === 'mod+c' || chord === 'mod+x')) {
 			didNativeCopy = false;
 			const isCut = chord === 'mod+x';
@@ -716,7 +714,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			return (chord === 'mod+z' ? editor.undo() : editor.redo(), done(e));
 		if (editor.readonly) return;
 		const op =
-			FALLBACK_KEY_OPS[chord] ??
+			FALLBACK_KEY_OPS[isBlk && /^(?:Back|Del)/.test(k) ? k.toLowerCase() : chord] ??
 			(isBlk && k.length === 1 && noMod ? (ed: Editor) => insertText(ed, k) : undefined);
 		if (op) (op(editor), done(e));
 	};
@@ -728,8 +726,8 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (!d.order().length) materializeIfEmpty();
 		else adoptDomSel();
 		const sel = editor.selection;
-		let marks = isRng(sel) ? sel.marks : undefined;
-		if (isBlkSel(sel) && sel.ids.length) {
+		let marks = isRange(sel) ? sel.marks : undefined;
+		if (isBlocks(sel) && sel.ids.length) {
 			editor.transact((tx) =>
 				tx.select(caret(replaceBlocksInTx(editor, tx, sel.ids, false).block, 0))
 			);
@@ -804,7 +802,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 					const fb = diff.prefix + diff.ins.length;
 					return caret(
 						targetBlock,
-						isRng(domSel) && domSel.focus.block === targetBlock && domSel.focus.offset >= fb
+						isRange(domSel) && domSel.focus.block === targetBlock && domSel.focus.offset >= fb
 							? domSel.focus.offset
 							: fb
 					);
@@ -827,7 +825,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			scroll();
 		} else editor.setSelection(caret(targetBlock, startOffset, c.m), false);
 		lastCompEnd = Date.now();
-		lastCompCaret = isRng(editor.selection) ? editor.selection.focus : null;
+		lastCompCaret = isRange(editor.selection) ? editor.selection.focus : null;
 		ignorePostCompEnter = true;
 		syncDomSelection();
 	};
@@ -847,7 +845,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		adoptDomSel();
 		const sel = editor.selection;
 		return (
-			(isBlkSel(sel) || isExp(sel)) &&
+			(isBlocks(sel) || isExp(sel)) &&
 			writeSelectionTransfer(e.clipboardData) &&
 			(e.preventDefault(), true)
 		);
@@ -858,7 +856,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	let internalDrag = false;
 	const clearDrag = () => ((textDrag = null), (internalDrag = false));
 	const isExtDrop = (dt: DataTransfer | null) => {
-		const t = Array.from(dt?.types ?? []);
+		const t = [...(dt?.types ?? [])];
 		return (
 			!t.includes('application/x-v9-blocks') &&
 			!t.includes('Files') &&
@@ -986,7 +984,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 					!domPt || (isCol(domPt) && domPt.anchor.block === d.order()[0] && !domPt.anchor.offset);
 				if (
 					(!fromPointer && atZero) ||
-					sel.kind === 'blocks' ||
+					isBlocks(sel) ||
 					!domSel ||
 					(!isCollapsed(sel) && domSel.isCollapsed)
 				)
@@ -1014,7 +1012,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				const next = readDomSelection(host);
 				if (!next) {
 					const dom = getSelectionFor(host);
-					if (editor.readonly && isRng(editor.selection) && !dom?.rangeCount)
+					if (editor.readonly && isRange(editor.selection) && !dom?.rangeCount)
 						((lastProjected = null), editor.setSelection(null));
 					return;
 				}
@@ -1027,7 +1025,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 					!samePoint(next.anchor, lastCompCaret)
 				)
 					return syncDomSelection();
-				if (col && isBlkSel(editor.selection) && activeEl() === host) return;
+				if (!isExp(next) && isBlocks(editor.selection) && activeEl() === host) return;
 				lastProjected = next;
 				syncSel(next, true);
 			}

@@ -97,6 +97,8 @@ export const createFindController = (editor: Editor): FindController => {
 
 	const cache = new Map<BlockId, [string, FindMatch[]]>();
 	let lit = new Set<BlockId>();
+	let mountCount = 0;
+	let mountOwned = false;
 	const listeners = new Set<(state: FindState) => void>();
 	const cleanups = new Set<() => void>();
 
@@ -151,9 +153,9 @@ export const createFindController = (editor: Editor): FindController => {
 		for (const fn of listeners) fn(s);
 	};
 
-	const syncDecos = (skip?: ReadonlySet<BlockId>, defer = false) => {
+	const syncDecos = (defer = false) => {
 		const next = new Set<BlockId>(isOpen ? matches.map((m) => m.block) : []);
-		const ids = [...new Set([...lit, ...next])].filter((id) => !skip?.has(id));
+		const ids = [...new Set([...lit, ...next])];
 		lit = next;
 		if (ids.length)
 			defer ? queueMicrotask(() => !destroyed && editor.invalidate(ids)) : editor.invalidate(ids);
@@ -183,7 +185,7 @@ export const createFindController = (editor: Editor): FindController => {
 		if (!isOpen) return void (stale = true);
 		recompute(undefined, false);
 		emit();
-		syncDecos(c.dirty, true);
+		syncDecos(true);
 	});
 
 	const runInternal = <T>(fn: () => T): T => {
@@ -213,12 +215,13 @@ export const createFindController = (editor: Editor): FindController => {
 
 	const step = (delta: 1 | -1): FindMatch | null => {
 		if (destroyed || !ready()) return null;
+		const prevBlock = matches[activeIndex]?.block;
 		const len = matches.length;
 		activeIndex = activeIndex < 0 ? (delta > 0 ? 0 : len - 1) : (activeIndex + delta + len) % len;
 		const m = matches[activeIndex]!;
 		reveal(m.block);
 		selectMatch(m);
-		syncDecos();
+		editor.invalidate(prevBlock && prevBlock !== m.block ? [prevBlock, m.block] : [m.block]);
 		emit();
 		return m;
 	};
@@ -306,8 +309,7 @@ export const createFindController = (editor: Editor): FindController => {
 		subscribe,
 		mountHighlights: (_host, contentOf) => {
 			const set = decos();
-			const owned = !!set && !set.has(deco);
-			if (owned) set.add(deco);
+			if (!mountCount++ && set && !set.has(deco)) (set.add(deco), (mountOwned = true));
 			const scroll = () => {
 				const act = isOpen ? matches[activeIndex] : null;
 				(
@@ -319,7 +321,7 @@ export const createFindController = (editor: Editor): FindController => {
 			const cleanup = () => {
 				if (!cleanups.delete(cleanup)) return;
 				off();
-				if (owned) (set?.delete(deco), syncDecos());
+				if (!--mountCount && mountOwned) ((mountOwned = false), set?.delete(deco), syncDecos());
 			};
 			cleanups.add(cleanup);
 			return cleanup;
@@ -331,7 +333,9 @@ export const createFindController = (editor: Editor): FindController => {
 			for (const fn of [...cleanups]) fn();
 			decos()?.delete(deco);
 			if (lit.size) editor.invalidate([...lit]);
-			for (const m of [lit, cache, listeners]) m.clear();
+			lit.clear();
+			cache.clear();
+			listeners.clear();
 			const p = portsOf(editor.keymap);
 			if (p.find === controller) delete p.find;
 		}

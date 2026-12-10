@@ -316,8 +316,14 @@ type VerticalExitFn = (
 ) => boolean | null;
 export const registerVerticalExit = portSetter<VerticalExitFn>('vExit');
 
-const isNonRootDef = (editor: Editor, id: BlockId) =>
-	editor.doc.parentOf(id) !== null || editor.doc.block(id)?.type !== editor.defaultBlockType;
+const isEdgeBlock = (editor: Editor, id: BlockId, lead: boolean) => {
+	const b = editor.doc.block(id);
+	if (!b) return false;
+	if (editor.doc.parentOf(id) !== null) return true;
+	if (!lead) return b.type !== editor.defaultBlockType;
+	const r = editor.roleOf(b.type);
+	return !!(r?.void || r?.container || r?.island) || b.type === 'callout';
+};
 
 /** Vertical boundary navigation: crosses block boundaries cleanly at block start/end, exits columns/last-stops, or steps across void blocks. */
 export const stepVertical = (
@@ -335,9 +341,10 @@ export const stepVertical = (
 		if (
 			dir < 0 &&
 			!extend &&
+			sel.ids.length === 1 &&
 			indices.length &&
 			skipNonStops(editor, ord, indices[0]! - 1, -1) < 0 &&
-			isNonRootDef(editor, ord[indices[0]!]!)
+			isEdgeBlock(editor, ord[indices[0]!]!, true)
 		)
 			return edgeParagraph(editor, -1);
 		return (editor.backend.stopCapturing(), stepBlocks(editor, sel.ids, dir, extend));
@@ -366,8 +373,8 @@ export const stepVertical = (
 	);
 	if (exitRes !== undefined && exitRes !== null) return exitRes;
 
-	if (!extend && onEdge && (dir > 0 ? adjIdx >= ord.length : adjIdx < 0)) {
-		if (isNonRootDef(editor, edge.block)) return edgeParagraph(editor, dir);
+	if (!extend && onEdge && (dir > 0 ? adjIdx >= ord.length : adjIdx < 0 && isCollapsed(sel))) {
+		if (isEdgeBlock(editor, edge.block, dir < 0)) return edgeParagraph(editor, dir);
 		if (!atBoundary) return false;
 	}
 

@@ -281,9 +281,7 @@ export const buildEditor = (
 		historyHook.last = undefined;
 		const eff = tx.origin ?? origin;
 		let pre =
-			normalizeHooks.length &&
-			!/^(?:remote|seed|history|suggestion)$/.test(String(eff)) &&
-			!portsOf(editor).suggestOnly
+			normalizeHooks.length && !/^(?:remote|seed|history|suggestion)$/.test(String(eff))
 				? touchedOf(ops, true)
 				: null;
 		const next = pre
@@ -298,18 +296,14 @@ export const buildEditor = (
 					try {
 						for (const hook of normalizeHooks) {
 							const nOps: Op[] = [];
-							const prevSel = pendingTxSelection;
-							const nTx = makeTx(nOps, eff, prevSel);
+							const nTx = makeTx(nOps, eff, pendingTxSelection);
 							try {
 								hook(nTx, touched);
 							} catch (e) {
 								console.error(e);
 								continue;
 							}
-							if (nOps.length) {
-								out.push(...nOps);
-								if (nTx.selection !== prevSel) pendingTxSelection = nTx.selection;
-							}
+							if (nOps.length) (out.push(...nOps), (pendingTxSelection = nTx.selection));
 						}
 					} finally {
 						inNorm = false;
@@ -379,14 +373,13 @@ export const buildEditor = (
 			}
 		}
 		if (parent === undefined) return true;
-		if (
-			parent &&
-			(!backend.block(parent) ||
-				someAncestor(parent, (c) => seen.has(c) || isIsland(c)) ||
-				(someAncestor(parent, (_, p) => !!roleAt(p)?.layout) && ids.some(holdsLayout)))
-		)
-			return false;
-		return ids.every((id) => fitsIn(parent, backend.block(id)!.type));
+		return (
+			(!parent ||
+				(!!backend.block(parent) &&
+					!someAncestor(parent, (c) => seen.has(c) || isIsland(c)) &&
+					!(someAncestor(parent, (_, p) => !!roleAt(p)?.layout) && ids.some(holdsLayout)))) &&
+			ids.every((id) => fitsIn(parent, backend.block(id)!.type))
+		);
 	};
 
 	const addListener =

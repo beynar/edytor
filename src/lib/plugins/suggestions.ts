@@ -1,5 +1,5 @@
 import { nextId, portsOf, runLen, str } from '../core/local.js';
-import { caret, isCollapsed, samePoint } from '../core/selection.js';
+import { caret, isCollapsed, isRange, samePoint } from '../core/selection.js';
 import type {
 	Anchor,
 	BlockId,
@@ -277,10 +277,12 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
 	const sel = tx.selection;
 	if (
 		shiftByBlock.size &&
-		sel?.kind === 'range' &&
+		sel &&
+		isRange(sel) &&
 		(hasIns ||
 			(!!firstPureDelete &&
-				preSel?.kind === 'range' &&
+				preSel &&
+				isRange(preSel) &&
 				isCollapsed(preSel) &&
 				samePoint(preSel.anchor, firstPureDelete)))
 	) {
@@ -582,7 +584,7 @@ export const createSuggestionsController = (
 			if (bridge.suggesting === value) return;
 			setSuggesting(value);
 			const sel = editor.selection;
-			if (!value && sel?.kind === 'range' && isCollapsed(sel)) {
+			if (!value && isRange(sel) && isCollapsed(sel)) {
 				const p = sel.anchor;
 				const curMarks = sel.marks ?? editor.doc.marksAt(p);
 				if (SUGGESTION_INSERT_MARK in curMarks || SUGGESTION_DELETE_MARK in curMarks)

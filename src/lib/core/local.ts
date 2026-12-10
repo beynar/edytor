@@ -367,15 +367,19 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		return report;
 	};
 
+	const mkSets = (): [Set<BlockId>, Set<BlockId | null>, Set<BlockId>] => [
+		new Set(),
+		new Set(),
+		new Set()
+	];
+
 	const commit = (
 		ops: readonly Op[],
 		origin: unknown = 'local',
 		next?: (applied: readonly Op[]) => readonly Op[]
 	): ChangeReport | null => {
 		if (!ops.length) return null;
-		const dirty = new Set<BlockId>();
-		const orderChanged = new Set<BlockId | null>();
-		const removed = new Set<BlockId>();
+		const [dirty, orderChanged, removed] = mkSets();
 		let dataChanged = false;
 
 		const beforeNodes = new Map<BlockId, Node | null>();
@@ -658,9 +662,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		if (!entry) return null;
 		sealed = true;
 		lastTrack = null;
-		const dirty = new Set<BlockId>();
-		const orderChanged = new Set<BlockId | null>();
-		const removed = new Set<BlockId>();
+		const [dirty, orderChanged, removed] = mkSets();
 		let dataChanged = false;
 		for (const pair of dir ? entry[1] : [...entry[1]].reverse()) {
 			const [snNodes, snRoots, snData] = pair[dir];

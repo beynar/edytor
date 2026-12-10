@@ -96,10 +96,7 @@ const syncBlockDecoAttrs = (
 	prev: DecoAttrState | undefined,
 	next: FlatAttrs | undefined
 ): DecoAttrState | undefined => {
-	if (prev) {
-		for (const c of prev[0]) el.classList.remove(c);
-		for (const k of prev[1]) el.removeAttribute(k);
-	}
+	if (prev) (el.classList.remove(...prev[0]), prev[1].forEach((k) => el.removeAttribute(k)));
 	if (!next) return undefined;
 	const cls: string[] = [];
 	const keys: string[] = [];
@@ -501,14 +498,15 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 						: (tDef?.placeholder ?? null)
 				: null;
 
+		const PH = 'data-placeholder';
 		if (prevPhBlock && (prevPhBlock !== cId || !rawPh)) {
 			const pd = blocks.get(d.block(prevPhBlock)?.type ?? '');
 			if (!pd?.role?.void && !pd?.role?.container)
-				views.get(prevPhBlock)?.contentEl.removeAttribute('data-placeholder');
+				views.get(prevPhBlock)?.contentEl.removeAttribute(PH);
 			prevPhBlock = null;
 		}
 		if (cId && tBv && rawPh) {
-			attr(tBv.contentEl, 'data-placeholder', rawPh);
+			attr(tBv.contentEl, PH, rawPh);
 			prevPhBlock = cId;
 		}
 
@@ -599,7 +597,11 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 	return {
 		renderAll,
 		patch,
-		reconcileBlock: (id: BlockId) => (syncParents([id]), syncSelectionDecorations()),
+		reconcileBlock: (id: BlockId) => {
+			const g = views.get(id)?.ghost;
+			syncParents([id]);
+			if (views.get(id)?.ghost !== g) syncSelectionDecorations();
+		},
 		isDecorated: (id: BlockId) => !!views.get(id)?.decorated,
 		syncSelectionDecorations,
 		syncReadonly,

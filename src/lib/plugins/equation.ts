@@ -1,6 +1,6 @@
 import { insertAtom } from '../commands/text.js';
 import { nextId, str } from '../core/local.js';
-import { isCollapsed, orderedRange } from '../core/selection.js';
+import { isBlocks, isCollapsed, isRange, orderedRange } from '../core/selection.js';
 import type {
 	AtomDef,
 	AtomRun,
@@ -199,13 +199,13 @@ export const equationPlugin =
 			atoms: { equation: atomDef, inlineEquation: atomDef },
 			keymap: {
 				enter: (ed, ev) =>
-					ed.selection?.kind === 'blocks' &&
+					isBlocks(ed.selection) &&
 					ed.selection.ids.length === 1 &&
 					openEqBlock(ed, ev, ed.selection.ids[0]),
 				'mod+shift+e': (ed, ev) => {
 					const sel = ed.selection;
 					if (ed.readonly || !sel) return false;
-					if (sel.kind === 'blocks') return openEqBlock(ed, ev, sel.ids[0]);
+					if (isBlocks(sel)) return openEqBlock(ed, ev, sel.ids[0]);
 					const r = orderedRange(ed.doc, sel);
 					if (!r || ed.roleOf(ed.doc.block(r.start.block)?.type ?? '')?.island) return false;
 					const tex =
@@ -219,7 +219,7 @@ export const equationPlugin =
 					const atomId = nextId('a');
 					if (!insertAtom(ed, { id: atomId, type: 'equation', data: { tex } })) return false;
 					const next = ed.selection;
-					if (next?.kind === 'range')
+					if (isRange(next))
 						dispatchHost(ev, 'edytor:open-equation', { blockId: next.focus.block, atomId });
 					return true;
 				}

@@ -6,6 +6,7 @@ import {
 	caret,
 	codePlugin,
 	createEditor,
+	createFindController,
 	createLocalBackend,
 	createView,
 	domToPoint,
@@ -21,6 +22,7 @@ import {
 	type Editor,
 	type InlineDecoration
 } from '../../lib/core-entry.js';
+import { applyInlineDecorations } from '../../lib/view/decorations.js';
 
 type DecoOp =
 	| {
@@ -138,8 +140,19 @@ const runDecoHistory = (c: DecoCase, crdt: boolean) => {
 		let modelUntouched = true;
 		let emptyPlaceholderSuppressed = true;
 		let cleanRemoval = true;
+		let decosLanded = true;
 		let siblingPreserved = true;
 		let lastFail = '';
+
+		const checkAtomsClean = (cEl: HTMLElement) =>
+			[...cEl.querySelectorAll('[data-edytor-atom]')].every(
+				(a) =>
+					!a.hasAttribute('data-tag') &&
+					!a.hasAttribute('data-edytor-before') &&
+					!a.hasAttribute('data-edytor-after') &&
+					!a.classList.contains('hl') &&
+					!a.classList.contains('err')
+			);
 
 		const checkAll = (step: string, expectEmptyGhost: boolean) => {
 			const cEl = view.renderer.contentOf(targetId)!;
@@ -212,15 +225,39 @@ const runDecoHistory = (c: DecoCase, crdt: boolean) => {
 				!editor.doc.lengthOf(targetId) &&
 				inlines.some((d) => d.from <= 0 && d.to >= 0 && !!(d.before || d.after));
 			checkAll(`op#${i}:${op.kind}`, hasEmptyGhost);
-			if (op.kind === 'clear') {
-				const bEl = view.renderer.blockOf(targetId)!;
-				const cEl = view.renderer.contentOf(targetId)!;
+			const bEl = view.renderer.blockOf(targetId)!;
+			const cEl = view.renderer.contentOf(targetId)!;
+			const totalLen = editor.doc.lengthOf(targetId);
+			if (op.kind === 'inline' && totalLen > 0) {
+				const f = Math.max(0, Math.min(op.from, totalLen));
+				const t = Math.max(0, Math.min(op.to, totalLen));
+				if (f < t && op.cls) {
+					const cls0 = op.cls.split(' ')[0]!;
+					if (!cEl.querySelector(`.${cls0}`)) {
+						decosLanded = false;
+						lastFail = `op#${i}: expected inline class .${cls0} on [${f},${t})`;
+					}
+				}
+				if (f < t && op.tag && !cEl.querySelector(`[data-tag="${op.tag}"]`)) {
+					decosLanded = false;
+					lastFail = `op#${i}: expected inline [data-tag="${op.tag}"] on [${f},${t})`;
+				}
+			} else if (op.kind === 'blockAttrs') {
+				if (
+					(op.flag && bEl.getAttribute('data-flag') !== op.flag) ||
+					(op.cls && !bEl.classList.contains(op.cls.split(' ')[0]!))
+				) {
+					decosLanded = false;
+					lastFail = `op#${i}: expected blockAttrs ${JSON.stringify(op)} to land`;
+				}
+			} else if (op.kind === 'clear') {
 				if (
 					cEl.querySelector('[data-edytor-deco]') ||
 					cEl.hasAttribute('data-edytor-before') ||
 					bEl.hasAttribute('data-flag') ||
 					bEl.classList.contains('focused') ||
-					bEl.classList.contains('warn')
+					bEl.classList.contains('warn') ||
+					!checkAtomsClean(cEl)
 				) {
 					cleanRemoval = false;
 					lastFail = `op#${i}: stale deco attr remained after clear`;
@@ -236,7 +273,8 @@ const runDecoHistory = (c: DecoCase, crdt: boolean) => {
 		if (
 			cEl.querySelector('[data-edytor-deco]') ||
 			cEl.hasAttribute('data-edytor-before') ||
-			bEl.hasAttribute('data-flag')
+			bEl.hasAttribute('data-flag') ||
+			!checkAtomsClean(cEl)
 		) {
 			cleanRemoval = false;
 			lastFail = 'final-clear: leaked deco DOM';
@@ -252,6 +290,7 @@ const runDecoHistory = (c: DecoCase, crdt: boolean) => {
 			modelUntouched,
 			emptyPlaceholderSuppressed,
 			cleanRemoval,
+			decosLanded,
 			siblingPreserved,
 			lastFail,
 			text: editor.doc.textOf(targetId)
@@ -269,6 +308,7 @@ type DecoObs = {
 	modelUntouched: boolean;
 	emptyPlaceholderSuppressed: boolean;
 	cleanRemoval: boolean;
+	decosLanded: boolean;
 	siblingPreserved: boolean;
 	parity: boolean;
 	diag: string;
@@ -380,6 +420,7 @@ oracleProperty({
 		modelUntouched: true,
 		emptyPlaceholderSuppressed: true,
 		cleanRemoval: true,
+		decosLanded: true,
 		siblingPreserved: true,
 		parity: true
 	}),
@@ -392,6 +433,7 @@ oracleProperty({
 			modelUntouched: loc.modelUntouched && crdt.modelUntouched,
 			emptyPlaceholderSuppressed: loc.emptyPlaceholderSuppressed && crdt.emptyPlaceholderSuppressed,
 			cleanRemoval: loc.cleanRemoval && crdt.cleanRemoval,
+			decosLanded: loc.decosLanded && crdt.decosLanded,
 			siblingPreserved: loc.siblingPreserved && crdt.siblingPreserved,
 			parity: loc.text === crdt.text,
 			diag: loc.lastFail || crdt.lastFail
@@ -405,6 +447,7 @@ oracleProperty({
 			'modelUntouched',
 			'emptyPlaceholderSuppressed',
 			'cleanRemoval',
+			'decosLanded',
 			'siblingPreserved',
 			'parity'
 		] as const) {
@@ -419,7 +462,10 @@ oracleProperty({
 type CompositionScenario =
 	| { kind: 'code-plus-find'; word: string; query: string }
 	| { kind: 'legacy-decorateRuns-plus-find'; text: string; query: string }
-	| { kind: 'ime-freeze-decorated'; initial: string; composed: string };
+	| { kind: 'ime-freeze-decorated'; initial: string; composed: string }
+	| { kind: 'merge-style-null-and-throw'; text: string }
+	| { kind: 'late-find-and-double-mount'; text: string }
+	| { kind: 'large-linear-tokens'; count: number };
 
 const compArb: fc.Arbitrary<CompositionScenario> = fc.oneof(
 	fc.record({
@@ -436,6 +482,18 @@ const compArb: fc.Arbitrary<CompositionScenario> = fc.oneof(
 		kind: fc.constant('ime-freeze-decorated' as const),
 		initial: fc.constantFrom('hello', 'test'),
 		composed: fc.constantFrom('世界', 'é')
+	}),
+	fc.record({
+		kind: fc.constant('merge-style-null-and-throw' as const),
+		text: fc.constantFrom('abcdef', 'hello world')
+	}),
+	fc.record({
+		kind: fc.constant('late-find-and-double-mount' as const),
+		text: fc.constantFrom('xx target yy', 'a target b')
+	}),
+	fc.record({
+		kind: fc.constant('large-linear-tokens' as const),
+		count: fc.constantFrom(500, 2000)
 	})
 );
 
@@ -532,6 +590,100 @@ const runCompositionScenario = (s: CompositionScenario) => {
 		}
 	}
 
+	if (s.kind === 'merge-style-null-and-throw') {
+		const origErr = console.error;
+		console.error = () => {};
+		const editor = createEditor({
+			plugins: [
+				richTextPlugin(),
+				() => ({
+					decorate: (b) =>
+						b.id === 'p1'
+							? {
+									inline: [
+										{ from: 0, to: 4, attrs: { style: 'color:red', 'data-keep': 'yes' } },
+										{ from: 2, to: 5, attrs: { style: 'font-weight:bold', 'data-keep': null } }
+									]
+								}
+							: null
+				}),
+				() => ({
+					decorate: () => {
+						throw new Error('deco-boom');
+					}
+				})
+			],
+			initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: s.text }] }] }
+		});
+		const view = createView(editor, host);
+		try {
+			const cEl = view.renderer.contentOf('p1')!;
+			const spans = [...cEl.querySelectorAll('[data-edytor-deco]')];
+			const mid = spans.find((el) => el.textContent === s.text.slice(2, 4));
+			const style = mid?.getAttribute('style') ?? '';
+			const ok =
+				readDomText(cEl) === s.text &&
+				!!mid &&
+				style.includes('color:red') &&
+				style.includes('font-weight:bold') &&
+				mid.getAttribute('data-keep') === 'yes';
+			return { ok, detail: JSON.stringify({ style, keep: mid?.getAttribute('data-keep') }) };
+		} finally {
+			console.error = origErr;
+			view.destroy();
+			editor.destroy();
+			host.remove();
+		}
+	}
+
+	if (s.kind === 'late-find-and-double-mount') {
+		const editor = createEditor({
+			plugins: [richTextPlugin()],
+			initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: s.text }] }] }
+		});
+		const view = createView(editor, host);
+		const ctrl = createFindController(editor);
+		try {
+			const off1 = ctrl.mountHighlights(host, view.renderer.contentOf);
+			const off2 = ctrl.mountHighlights(host, view.renderer.contentOf);
+			ctrl.open();
+			ctrl.setQuery('target');
+			const cEl = view.renderer.contentOf('p1')!;
+			const activeInitial = !!cEl.querySelector('[data-edytor-find-active="true"]');
+			off1();
+			const staysAfterFirstUnmount = !!cEl.querySelector('[data-edytor-find-active="true"]');
+			off2();
+			const clearsAfterSecondUnmount = !cEl.querySelector('[data-edytor-find-match]');
+			return {
+				ok: activeInitial && staysAfterFirstUnmount && clearsAfterSecondUnmount,
+				detail: JSON.stringify({ activeInitial, staysAfterFirstUnmount, clearsAfterSecondUnmount })
+			};
+		} finally {
+			ctrl.destroy();
+			view.destroy();
+			editor.destroy();
+			host.remove();
+		}
+	}
+
+	if (s.kind === 'large-linear-tokens') {
+		host.remove();
+		const text = 'ab '.repeat(s.count);
+		const decos: InlineDecoration[] = Array.from({ length: s.count }, (_, i) => ({
+			from: i * 3,
+			to: i * 3 + 2,
+			class: 'tok'
+		}));
+		const [runs] = applyInlineDecorations([{ text }], decos);
+		const tokCount = runs.filter(
+			(r) => 'marks' in r && (r.marks?.['~d'] as { class?: string })?.class === 'tok'
+		).length;
+		return {
+			ok: tokCount === s.count && runs.map((r) => ('text' in r ? r.text : '')).join('') === text,
+			detail: JSON.stringify({ tokCount, expected: s.count })
+		};
+	}
+
 	let active = true;
 	const editor = createEditor({
 		plugins: [
@@ -593,7 +745,14 @@ oracleProperty({
 		runs: 24,
 		fixedSeeds: [2302],
 		bases: 2,
-		states: ['code-plus-find', 'legacy-decorateRuns', 'ime-freeze'],
+		states: [
+			'code-plus-find',
+			'legacy-decorateRuns',
+			'ime-freeze',
+			'merge-style-null-and-throw',
+			'late-find-and-double-mount',
+			'large-linear-tokens'
+		],
 		constructed: [
 			{
 				name: 'code-find-overlap',
@@ -621,6 +780,30 @@ oracleProperty({
 					initial: 'hello',
 					composed: '世界'
 				})
+			},
+			{
+				name: 'overlapping-style-null-and-throwing-decorator',
+				enters: ['merge-style-null-and-throw'],
+				build: (): CompositionScenario => ({
+					kind: 'merge-style-null-and-throw',
+					text: 'abcdef'
+				})
+			},
+			{
+				name: 'late-find-controller-double-mount',
+				enters: ['late-find-and-double-mount'],
+				build: (): CompositionScenario => ({
+					kind: 'late-find-and-double-mount',
+					text: 'xx target yy'
+				})
+			},
+			{
+				name: 'large-2000-token-linear-decorations',
+				enters: ['large-linear-tokens'],
+				build: (): CompositionScenario => ({
+					kind: 'large-linear-tokens',
+					count: 2000
+				})
 			}
 		]
 	},
@@ -630,7 +813,7 @@ oracleProperty({
 				? 'legacy-decorateRuns'
 				: s.kind === 'ime-freeze-decorated'
 					? 'ime-freeze'
-					: 'code-plus-find'
+					: s.kind
 		]),
 	model: () => ({ ok: true }),
 	driver: (s, observe) => observe('result', runCompositionScenario(s)),

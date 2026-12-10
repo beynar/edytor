@@ -6,12 +6,11 @@ import {
 	spliceRuns
 } from '../commands/clipboard.js';
 import { insertDefaultInTx, insertText } from '../commands/text.js';
-import { nextId, runsLen } from '../core/local.js';
-import { caret, isCollapsed, rangeSelection } from '../core/selection.js';
+import { clamp0, nextId, runsLen } from '../core/local.js';
+import { caret, isCollapsed, isRange, rangeSelection } from '../core/selection.js';
 import type { BlockId, BlockMenuAction, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
 import { tableMenuLabels } from '../labels.js';
 import { exitContainerVertical, isOnVisualEdge } from '../view/navigation.js';
-import { clamp as clampRange } from '../utils/dom.js';
 import { createResizeLayer, domEl, flowInsertPos, rect, sumNums } from './dom.js';
 import { ensureShellDelete } from './shellDelete.js';
 
@@ -31,8 +30,7 @@ const makeRowSpec = (cols: number): RowSpec => ({
 const findActiveCellContext = (editor: Editor, useFocus = false, cellOverride?: BlockId | null) => {
 	const sel = editor.selection;
 	let cur: BlockId | null =
-		cellOverride ??
-		(sel?.kind === 'range' ? (useFocus ? sel.focus.block : sel.anchor.block) : null);
+		cellOverride ?? (isRange(sel) ? (useFocus ? sel.focus.block : sel.anchor.block) : null);
 	if (!cur) return null;
 	const { doc } = editor;
 	while (cur && doc.block(cur)?.type !== 'tableCell') cur = doc.parentOf(cur);
@@ -56,7 +54,7 @@ const findActiveCellContext = (editor: Editor, useFocus = false, cellOverride?: 
 			};
 };
 
-const clamp = (n: number, max: number) => clampRange(n, 0, max);
+const clamp = clamp0;
 const clampW = (v: unknown) => Math.max(60, Math.round(Number(v) || 120));
 const noMove = (from: number, slot: number) => slot === from || slot === from + 1;
 const maxColsOf = (doc: Tx['doc'], rows: readonly BlockId[]) =>
@@ -179,7 +177,7 @@ export const deleteTableRow = (editor: Editor, rowId: BlockId): boolean =>
 		tx.remove([rowId], false);
 		const sel = editor.selection;
 		const fbCell =
-			sel?.kind === 'range' && d.parentOf(sel.anchor.block) === rowId && fbRow
+			isRange(sel) && d.parentOf(sel.anchor.block) === rowId && fbRow
 				? d.children(fbRow)[0]
 				: undefined;
 		if (fbCell) tx.select(caret(fbCell, 0));
@@ -195,7 +193,7 @@ export const deleteTableColumn = (editor: Editor, tableId: BlockId, colIndex: nu
 		if (maxCols <= 1) return (tx.remove([tableId], false), true);
 		const toRemove: BlockId[] = [];
 		let fallbackCell: BlockId | undefined;
-		const selBlock = editor.selection?.kind === 'range' ? editor.selection.anchor.block : null;
+		const selBlock = isRange(editor.selection) ? editor.selection.anchor.block : null;
 		for (const rowId of rows) {
 			const cells = d.children(rowId);
 			const cell = cells[colIndex];
@@ -272,7 +270,7 @@ const stepTableVertical = (
 ): boolean => {
 	const ctx = findActiveCellContext(ed, extend);
 	const sel = ed.selection;
-	if (!ctx || sel?.kind !== 'range' || (!extend && !isCollapsed(sel))) return false;
+	if (!ctx || !isRange(sel) || (!extend && !isCollapsed(sel))) return false;
 	const { doc } = ed;
 	const focus = extend ? sel.focus : sel.anchor;
 	const host =
@@ -626,7 +624,7 @@ export const tablePlugin = (): Plugin => (pluginEditor) => {
 				withCtx((ed, c) => {
 					const s = ed.selection;
 					return (
-						s?.kind === 'range' &&
+						isRange(s) &&
 						isCollapsed(s) &&
 						(end ? s.anchor.offset >= ed.doc.lengthOf(c.cellId) : !s.anchor.offset)
 					);

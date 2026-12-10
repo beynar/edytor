@@ -1,6 +1,6 @@
 import { registerFilePasteHandler } from '../commands/clipboard.js';
 import { nextId, portsOf, str as strVal } from '../core/local.js';
-import { blocksSelection } from '../core/selection.js';
+import { blocksSelection, isBlocks } from '../core/selection.js';
 import { CAPTION_PLACEHOLDER, IMAGE_LABEL, UNTITLED } from '../labels.js';
 import type { BlockDef, BlockId, BlockRecord, BlockSpec, Editor, Plugin } from '../core/types.js';
 import { attr } from '../view/render.js';
@@ -733,7 +733,7 @@ export const pagePlugin = (opts: PagePluginOptions = {}): Plugin =>
 		{
 			enter: (ed) => {
 				const sel = ed.selection;
-				const b = sel?.kind === 'blocks' && sel.ids.length === 1 ? ed.doc.block(sel.ids[0]!) : null;
+				const b = isBlocks(sel) && sel.ids.length === 1 ? ed.doc.block(sel.ids[0]!) : null;
 				return b?.type === 'page' && (opts.onOpen?.(b.id, b.data ?? {}), true);
 			}
 		}

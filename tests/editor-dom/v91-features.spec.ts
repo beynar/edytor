@@ -254,7 +254,30 @@ test.describe('v9.1: Decorations, Shadow DOM, edgeParagraph & BiDi', () => {
 			expect(afterType.hasSel).toBe(true);
 			expect(afterType.scrolled).toBeGreaterThan(0);
 
-			// Escape blurs host inside nested shadow root
+			// Backward selection + block selection clearing inside nested Shadow DOM (WebKit getComposedRanges regression)
+			const shadowSel = await page.evaluate(() => {
+				const st = (window as unknown as Record<string, any>).__SHADOW_TEST__;
+				const api = (window as unknown as { __V9_DST__: any }).__V9_DST__;
+				st.ed.setSelection({
+					kind: 'range',
+					anchor: { block: 's0', offset: 8 },
+					focus: { block: 's0', offset: 2 }
+				});
+				const readBack = api.readDomSelection(st.editorHost);
+				const backwardOk =
+					readBack?.kind === 'range' &&
+					readBack.anchor.block === 's0' &&
+					readBack.focus.block === 's0' &&
+					readBack.anchor.offset === 8 &&
+					readBack.focus.offset === 2;
+				st.ed.setSelection({ kind: 'blocks', ids: ['s0'] });
+				const afterBlk = api.readDomSelection(st.editorHost);
+				return { backwardOk, blockCleared: afterBlk === null };
+			});
+			expect(shadowSel).toEqual({ backwardOk: true, blockCleared: true });
+
+			// Escape clears block selection first, then blurs host inside nested shadow root
+			await page.keyboard.press('Escape');
 			await page.keyboard.press('Escape');
 			const activeAfterEsc = await page.evaluate(() => {
 				const st = (window as unknown as Record<string, any>).__SHADOW_TEST__;
@@ -297,6 +320,67 @@ test.describe('v9.1: Decorations, Shadow DOM, edgeParagraph & BiDi', () => {
 			if (cur?.[0] === 'n') break;
 		}
 		expect(visited.some(([b]) => b === 'n')).toBe(true);
+		issues.assertClean();
+	});
+
+	test('ArrowUp on expanded range, multi-block selection, or leading heading/list collapses without inserting a paragraph', async ({
+		page
+	}) => {
+		const issues = trackPageIssues(page);
+		await openDoc(page, [block('heading', 'H', 'Title', { data: { level: 1 } }), p('P', 'body')]);
+		// 1. Collapsed caret at start of leading heading: ArrowUp must NOT insert a paragraph
+		await page.evaluate(() => {
+			const api = (window as unknown as { __V9_DST__: any }).__V9_DST__;
+			api.editor.setSelection(api.caret('H', 0));
+			(document.querySelector('[data-edytor]') as HTMLElement)?.focus();
+		});
+		await page.keyboard.press('ArrowUp');
+		await expect.poll(() => shape(page)).toEqual(['heading:Title', 'paragraph:body']);
+
+		// 2. Expanded range over leading heading: ArrowUp must collapse, NOT insert
+		await page.evaluate(() => {
+			const api = (window as unknown as { __V9_DST__: any }).__V9_DST__;
+			api.editor.setSelection({
+				kind: 'range',
+				anchor: { block: 'H', offset: 0 },
+				focus: { block: 'P', offset: 4 }
+			});
+		});
+		await page.keyboard.press('ArrowUp');
+		await expect.poll(() => shape(page)).toEqual(['heading:Title', 'paragraph:body']);
+
+		// 3. Multi-block selection starting with a leading void divider: ArrowUp must NOT insert
+		await openDoc(page, [block('divider', 'D', ''), p('P', 'below')]);
+		await page.evaluate(() => {
+			const ed = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
+			ed.setSelection({ kind: 'blocks', ids: ['D', 'P'] });
+			(document.querySelector('[data-edytor]') as HTMLElement)?.focus();
+		});
+		await page.keyboard.press('ArrowUp');
+		await expect.poll(() => shape(page)).toEqual(['divider:', 'paragraph:below']);
+		issues.assertClean();
+	});
+
+	test('Alt+Backspace and Shift+Delete delete a selected block (P1 modifier regression)', async ({
+		page
+	}) => {
+		const issues = trackPageIssues(page);
+		await openDoc(page, [block('divider', 'D1', ''), block('divider', 'D2', ''), p('P', 'keep')]);
+		await page.evaluate(() => {
+			const ed = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
+			ed.setSelection({ kind: 'blocks', ids: ['D1'] });
+			(document.querySelector('[data-edytor]') as HTMLElement)?.focus();
+		});
+		await page.keyboard.press('Alt+Backspace');
+		await expect.poll(() => shape(page)).toEqual(['divider:', 'paragraph:keep']);
+
+		await page.evaluate(() => {
+			const ed = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
+			ed.setSelection({ kind: 'blocks', ids: ['D2'] });
+			(document.querySelector('[data-edytor]') as HTMLElement)?.focus();
+		});
+		await page.keyboard.press('Shift+Delete');
+		await expect.poll(() => shape(page)).toEqual(['paragraph:keep']);
 		issues.assertClean();
 	});
 });

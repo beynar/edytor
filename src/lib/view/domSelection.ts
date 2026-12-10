@@ -21,7 +21,7 @@ const C_SEL = `[${CONTENT_ATTR}]`;
 const CE = 'contenteditable';
 export const ga = (el: Element | null | undefined, k: string) => el?.getAttribute(k) ?? null;
 export const hasAttr = (el: Element, k: string) => el.hasAttribute(k);
-const childIdx = (p: Node, c: Node) => Array.prototype.indexOf.call(p.childNodes, c);
+const childIdx = (p: Node, c: Node) => [...p.childNodes].indexOf(c as ChildNode);
 
 export const bindEvents = (
 	target: EventTarget,
@@ -293,8 +293,10 @@ const readEndpointPair = (
 	return start && end ? { start, end } : null;
 };
 
-const domEndpoints = (host: HTMLElement): [Node | null, number, Node | null, number] | null => {
-	const dom = getSelectionFor(host);
+const domEndpoints = (
+	host: HTMLElement,
+	dom = getSelectionFor(host)
+): [Node | null, number, Node | null, number] | null => {
 	if (!dom) return null;
 	const r0 = dom.rangeCount > 1 ? dom.getRangeAt(0) : null;
 	const rN = r0 && dom.getRangeAt(dom.rangeCount - 1);
@@ -303,21 +305,25 @@ const domEndpoints = (host: HTMLElement): [Node | null, number, Node | null, num
 		: [dom.anchorNode, dom.anchorOffset, dom.focusNode, dom.focusOffset];
 	if (!ep[0] || !host.contains(ep[0])) {
 		const shadowRoots = shadowRootsOf(host);
-		const getComp = (dom as unknown as { getComposedRanges?: (...a: unknown[]) => StaticRange[] })
+		const fn = (dom as unknown as { getComposedRanges?: (...a: unknown[]) => StaticRange[] })
 			.getComposedRanges;
-		if (shadowRoots.length && typeof getComp === 'function') {
+		if (shadowRoots.length && fn) {
 			let r: StaticRange | undefined;
 			try {
-				r = getComp.call(dom, { shadowRoots })?.[0];
+				r = fn.call(dom, { shadowRoots })?.[0];
 			} catch {
 				// WebKit <18.2 (Safari 17.x) takes variadic (...shadowRoots) instead of an options dict
 				try {
-					r = getComp.apply(dom, shadowRoots)?.[0];
+					r = fn.apply(dom, shadowRoots)?.[0];
 				} catch {
 					/* unsupported */
 				}
 			}
-			if (r) ep = [r.startContainer, r.startOffset, r.endContainer, r.endOffset];
+			if (r)
+				ep =
+					(dom as { direction?: string }).direction === 'backward'
+						? [r.endContainer, r.endOffset, r.startContainer, r.startOffset]
+						: [r.startContainer, r.startOffset, r.endContainer, r.endOffset];
 		}
 	}
 	return ep;
@@ -326,7 +332,7 @@ const domEndpoints = (host: HTMLElement): [Node | null, number, Node | null, num
 /** Read the browser's live DOM Selection inside `host` as a canonical `Selection`. */
 export const readDomSelection = (host: HTMLElement): Selection => {
 	const ep = domEndpoints(host);
-	const res = ep?.[0] && ep[2] ? readEndpointPair(host, ep[0], ep[1], ep[2], ep[3]) : null;
+	const res = ep?.[0] && ep[2] ? readEndpointPair(host, ...ep) : null;
 	return !res
 		? null
 		: 'voidId' in res
@@ -378,7 +384,8 @@ export const writeDomSelection = (
 	if (!isRange(sel)) {
 		const empty = !sel && activeElOf(host) === host && host.querySelector(`[${EMPTY_ATTR}]`);
 		if (!empty) {
-			if (dom.rangeCount && dom.anchorNode && host.contains(dom.anchorNode)) dom.removeAllRanges();
+			const a0 = dom.rangeCount ? domEndpoints(host, dom)?.[0] : null;
+			if (a0 && host.contains(a0)) dom.removeAllRanges();
 			return;
 		}
 		a = f = { node: empty, offset: 0 };

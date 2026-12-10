@@ -73,7 +73,7 @@ export const myPlugin: Plugin = (editor) => {
     },
     normalize: {
       type: "(tx: Tx, touched: ReadonlySet<BlockId | null>) => void",
-      description: "Runs inside the same atomic commit and single undo step after ops apply (bounded to 8 passes). Skips remote, seed, history, suggestion, and suggestOnly writes.",
+      description: "Runs inside the same atomic commit and single undo step after ops apply (bounded to 8 passes). Skips remote, seed, history, and suggestion writes.",
       typeDescriptionLink: "/docs/plugins/operations",
     },
     decorate: {
@@ -226,7 +226,7 @@ export const nonEmptyCalloutPlugin: Plugin = () => ({
 ```
 
 - `touched` contains the block IDs and parents affected by the current pass, so normalizers stay O(touched) instead of scanning the full document.
-- `normalize` never runs on `remote`, `seed`, `history`, `suggestion`, or `suggestOnly` transactions, so remote peers never trigger write amplification loops.
+- `normalize` never runs on `remote`, `seed`, `history`, or `suggestion` transactions, so remote peers never trigger write amplification loops.
 
 ## Pull decorations (`decorate`)
 
@@ -259,7 +259,7 @@ export const todoHintPlugin = (): Plugin => (editor) => {
 ```
 
 - Call `editor.invalidate(ids)` (or `editor.invalidate()` for all blocks) when external state behind a decorator changes.
-- Zero-width decorations (`from === to`) with `before`/`after` render as non-editable CSS `::before`/`::after` pseudo-elements via `data-edytor-before` / `data-edytor-after`, leaving DOM text and caret offsets identical to the document model.
+- Zero-width decorations (`from === to`) with `before`/`after` render as non-editable CSS `::before`/`::after` pseudo-elements via `data-edytor-before` / `data-edytor-after` (styled by `edytor/themes/notion.css` or your own `[data-edytor-before]::before` / `[data-edytor-after]::after` CSS rules), leaving DOM text and caret offsets identical to the document model.
 
 ## Key bindings (`keymap`)
 

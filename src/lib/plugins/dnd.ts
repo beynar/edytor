@@ -1,9 +1,15 @@
 import { moveBlocksStep, nestBlock, rootBlockIds, unnestBlock } from '../commands/blocks.js';
 import { findAncestor } from '../commands/text.js';
-import { normalizeColumnsInTx } from './columns.js';
 import { nextId } from '../core/local.js';
-import { blocksInRange, blocksSelection, isCollapsed, orderedRange } from '../core/selection.js';
-import type { BlockId, DocView, Editor, Plugin, Tx } from '../core/types.js';
+import {
+	blocksInRange,
+	blocksSelection,
+	isBlocks,
+	isCollapsed,
+	isRange,
+	orderedRange
+} from '../core/selection.js';
+import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
 import { BLOCK_ATTR, getSelectionFor } from '../view/domSelection.js';
 import { createOverlay, type RectLike } from '../view/overlay.js';
 import { canUploadFile, insertUploadedFiles } from './media.js';
@@ -34,17 +40,6 @@ const isSelfOrDescendant = (
 
 const normalizeMoveIds = rootBlockIds;
 
-const collectEnclosingLayouts = (doc: DocView, ids: readonly BlockId[]): Set<BlockId> => {
-	const layouts = new Set<BlockId>();
-	for (const id of ids)
-		findAncestor(doc, id, (cur, b) => (b?.type === 'columns' && layouts.add(cur), false));
-	return layouts;
-};
-
-const normalizeLayoutsInTx = (tx: Tx, layoutIds: ReadonlySet<BlockId>) => {
-	for (const layoutId of layoutIds) normalizeColumnsInTx(tx, layoutId);
-};
-
 const commitMove = (
 	editor: Editor,
 	rawIds: readonly BlockId[],
@@ -70,10 +65,8 @@ const commitMove = (
 	const expected = [...remaining.slice(0, postIndex), ...ids, ...remaining.slice(postIndex)];
 	if (expected.length === siblings.length && expected.every((id, i) => id === siblings[i]))
 		return false;
-	const srcLayouts = collectEnclosingLayouts(doc, ids);
 	return !!editor.transact((tx) => {
 		tx.move(ids, parent, clampedPre);
-		normalizeLayoutsInTx(tx, srcLayouts);
 		if (selectMoved) tx.select(blocksSelection(ids));
 		return true;
 	});
@@ -102,7 +95,6 @@ const commitBesideMove = (
 	const moving = new Set(ids);
 	if (isSelfOrDescendant(editor.doc, targetId, moving)) return false;
 
-	const srcLayouts = collectEnclosingLayouts(editor.doc, ids);
 	return !!editor.transact((tx) => {
 		const targetPos = tx.doc.positionOf(targetId);
 		if (!targetPos) return false;
@@ -117,11 +109,6 @@ const commitBesideMove = (
 				const insertAt = side === 'left' ? colPos.index : colPos.index + 1;
 				tx.insert(layout.id, insertAt, [{ id: newColId, type: 'column' }]);
 				tx.move(ids, newColId, 0);
-				srcLayouts.add(layout.id);
-				normalizeLayoutsInTx(tx, srcLayouts);
-				if (tx.doc.block(layout.id)) {
-					tx.patch(layout.id, { data: { count: tx.doc.children(layout.id).length } });
-				}
 				tx.select(blocksSelection(ids));
 				return true;
 			}
@@ -149,7 +136,6 @@ const commitBesideMove = (
 			tx.move([targetId], leftColId, 0);
 			tx.move(ids, rightColId, 0);
 		}
-		normalizeLayoutsInTx(tx, srcLayouts);
 		tx.select(blocksSelection(ids));
 		return true;
 	});
@@ -179,10 +165,10 @@ const dropReachPx = (host: HTMLElement): number => {
 const selectedRootIds = (editor: Editor): BlockId[] => {
 	const sel = !editor.readonly ? editor.selection : null;
 	if (!sel) return [];
-	const r = sel.kind === 'range' ? orderedRange(editor.doc, sel) : null;
+	const r = isRange(sel) ? orderedRange(editor.doc, sel) : null;
 	return normalizeMoveIds(
 		editor.doc,
-		sel.kind === 'blocks' ? sel.ids : r ? blocksInRange(editor.doc, r.start, r.end) : []
+		isBlocks(sel) ? sel.ids : r ? blocksInRange(editor.doc, r.start, r.end) : []
 	);
 };
 
@@ -570,20 +556,15 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	const startDrag = (input: BlockId | readonly BlockId[]): readonly BlockId[] => {
 		reset();
 		if (editor.readonly) return [];
-		let list: readonly BlockId[];
+		let list: readonly BlockId[] = typeof input === 'string' ? [input] : input;
 		if (typeof input === 'string') {
 			const sel = editor.selection;
-			if (sel?.kind === 'blocks' && sel.ids.includes(input)) {
-				list = sel.ids;
-			} else if (sel?.kind === 'range' && !isCollapsed(sel)) {
+			if (isBlocks(sel) && sel.ids.includes(input)) list = sel.ids;
+			else if (isRange(sel) && !isCollapsed(sel)) {
 				const r = orderedRange(editor.doc, sel);
 				const spanned = r ? blocksInRange(editor.doc, r.start, r.end) : [];
-				list = spanned.length > 1 && spanned.includes(input) ? spanned : [input];
-			} else {
-				list = [input];
+				if (spanned.length > 1 && spanned.includes(input)) list = spanned;
 			}
-		} else {
-			list = input;
 		}
 		draggingIds = normalizeMoveIds(editor.doc, list);
 		if (draggingIds.length) {

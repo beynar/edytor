@@ -24,12 +24,12 @@ export const unlistedRank = (column: string): number => hash32(column);
  */
 export const columnIds = (data: unknown): (string | null)[] | null => {
 	const columns = (data as { columns?: unknown } | null | undefined)?.columns;
-	return Array.isArray(columns)
-		? columns.map((c) => {
-				const id = (c as { id?: unknown } | null)?.id;
-				return typeof id === 'string' ? id : null;
-			})
-		: null;
+	if (!Array.isArray(columns)) return null;
+	const ids = columns.map((c) => {
+		const id = (c as { id?: unknown } | null)?.id;
+		return typeof id === 'string' ? id : null;
+	});
+	return columns.length && !ids.every(Boolean) ? null : ids;
 };
 
 /** The columns a table lists, in order, each once ({@link columnIds}); `null` when none. */

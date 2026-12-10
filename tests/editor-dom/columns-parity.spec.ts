@@ -27,11 +27,15 @@ type V9Editor = {
 		| null;
 };
 
-const fit = (page: Page, width = 800) =>
-	page.getByTestId('editor-shell').evaluate((shell, px) => {
+const fit = async (page: Page, width = 800) => {
+	await page.getByTestId('editor-shell').evaluate((shell, px) => {
 		shell.style.width = `${px}px`;
 		shell.style.maxWidth = `${px}px`;
 	}, width);
+	await page.evaluate(
+		() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+	);
+};
 
 const open = async (page: Page, query = '') => {
 	await page.goto(`/test/dom?scenario=columns&handles=true${query}`);
@@ -203,6 +207,7 @@ test.describe('columns: the resize affordance', () => {
 
 		await page.mouse.move(a2.x + 10, a2.y + a2.height / 2);
 		await expect(strip(page)).toHaveCount(1);
+		await expect(strip(page)).toBeVisible();
 		const s = (await strip(page).boundingBox())!;
 		expect(Math.abs(s.x + s.width / 2 - mid)).toBeLessThanOrEqual(2);
 		expect(await hit(page, mid, a2.y + a2.height / 2)).toBe('strip');

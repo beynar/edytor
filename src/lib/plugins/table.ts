@@ -106,9 +106,24 @@ const padCols = (cols: unknown[], n: number) => {
 	while (cols.length < n) cols.push(120);
 	return cols;
 };
-const patchTableColumns = (tx: Tx, tableId: BlockId, mutate: (cols: unknown[]) => unknown[]) => {
+const patchTableColumns = (
+	tx: Tx,
+	tableId: BlockId,
+	maxCols: number,
+	mutate: (cols: unknown[]) => unknown[]
+) => {
 	const raw = tx.doc.block(tableId)?.data?.columns;
-	if (Array.isArray(raw) && raw.length) tx.patch(tableId, { data: { columns: mutate([...raw]) } });
+	if (Array.isArray(raw) && raw.length)
+		tx.patch(tableId, {
+			data: {
+				columns: mutate(
+					padCols(
+						raw.map((c) => +((c as { width?: number } | null)?.width ?? (c as number)) || 120),
+						maxCols
+					)
+				)
+			}
+		});
 };
 
 /** Normalize a table in place: remove empty tables, pad ragged rows to `maxCols`, and align `data.columns`. */
@@ -158,7 +173,8 @@ export const addTableColumn = (
 		patchTableColumns(
 			tx,
 			tableId,
-			(cols) => (padCols(cols, maxCols).splice(clamp(colAt, cols.length), 0, 120), cols)
+			maxCols,
+			(cols) => (cols.splice(clamp(colAt, cols.length), 0, 120), cols)
 		);
 		return created;
 	}) ?? [];
@@ -203,7 +219,7 @@ export const deleteTableColumn = (editor: Editor, tableId: BlockId, colIndex: nu
 			}
 		}
 		tx.remove(toRemove, false);
-		patchTableColumns(tx, tableId, (cols) => (cols.splice(colIndex, 1), cols));
+		patchTableColumns(tx, tableId, maxCols, (cols) => (cols.splice(colIndex, 1), cols));
 		if (fallbackCell) tx.select(caret(fallbackCell, 0));
 		return true;
 	});
@@ -244,11 +260,9 @@ export const moveTableColumn = (
 			}
 		}
 		if (moved) {
-			patchTableColumns(tx, tableId, (cols) => {
-				if (fromIndex < cols.length) {
-					const [item] = cols.splice(fromIndex, 1);
-					cols.splice(clamp(slot > fromIndex ? slot - 1 : slot, cols.length), 0, item);
-				}
+			patchTableColumns(tx, tableId, maxCols, (cols) => {
+				const [item] = cols.splice(fromIndex, 1);
+				cols.splice(clamp(slot > fromIndex ? slot - 1 : slot, cols.length), 0, item);
 				return cols;
 			});
 		}

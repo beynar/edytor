@@ -189,7 +189,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 					host.appendChild(childrenSlot);
 
 					let isNarrow = false;
-					let lastSig = '';
+					let lastCols = '';
 					const getWeights = (colIds: readonly BlockId[]) =>
 						colIds.map((id) => posWeight(ed.doc.block(id)) || 1 / colIds.length);
 					const colElsOf = () => [
@@ -257,10 +257,9 @@ export const columnsPlugin = (): Plugin => (editor) => {
 								attr(host, 'data-narrow', isNarrow ? 'true' : null);
 							}
 							handlesLayer.hidden = isNarrow || ed.readonly;
-							if (ed.readonly || isNarrow)
-								return (clearHandles(), void (lastSig = isNarrow ? 'n' : 'ro'));
 							const colIds = ed.doc.children(block.id);
-							if (colIds.length < 2) return (clearHandles(), void (lastSig = ''));
+							if (handlesLayer.hidden || colIds.length < 2)
+								return (clearHandles(), void (lastCols = ''));
 							const colEls = colElsOf();
 							if (colEls.length !== colIds.length) return;
 							const hostRect = rect(host);
@@ -268,9 +267,12 @@ export const columnsPlugin = (): Plugin => (editor) => {
 								const x = midX(colEls[i]!, colEls[i + 1]!, hostRect.left);
 								return Math.round(x >= 0 ? x : ((i + 1) / colIds.length) * (hostRect.width || 100));
 							});
-							const sig = `${colIds}|${mids}`;
-							if (!force && sig === lastSig) return;
-							lastSig = sig;
+							const key = `${colIds}`;
+							if (!force && key === lastCols)
+								return mids.forEach(
+									(x, i) => ((handlesLayer.children[i] as HTMLElement).style.left = `${x}px`)
+								);
+							lastCols = key;
 							const act = activeElOf(host);
 							const focused =
 								act instanceof HTMLElement && handlesLayer.contains(act)

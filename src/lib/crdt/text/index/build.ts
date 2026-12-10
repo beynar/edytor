@@ -604,7 +604,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		}
 		return '';
 	};
-	const cellRank = (row: BlockId, id: BlockId): string | undefined => {
+	const cellRank = (row: BlockId, id: BlockId, rank: string): string | undefined => {
 		const cell = cellKind(row);
 		if (cell === undefined || blocks.get(id)?.type !== cell) return undefined;
 		const table = placementsMap.get(row)?.parent;
@@ -614,7 +614,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		const at = column === undefined ? undefined : index.get(column);
 		if (at === undefined && column !== undefined && shells.has(id))
 			return unlistedCellKey(unlistedRank(column));
-		return at === undefined ? LAST_CELL : cellKey(at);
+		return at === undefined ? LAST_CELL + rank : cellKey(at);
 	};
 
 	type Shown = { id: BlockId; kids: BlockId[] };
@@ -650,9 +650,11 @@ const buildIndex = (doc: EngineDoc): RunView => {
 					if (!ctx.columns) shows = true;
 					else {
 						const col = columnOf(id);
-						shows =
-							col !== undefined && (ctx.columns.has(col) || shells.has(id)) && !ctx.seen.has(col);
-						if (shows) ctx.seen.add(col!);
+						if (col === undefined) shows = true;
+						else {
+							shows = (ctx.columns.has(col) || shells.has(id)) && !ctx.seen.has(col);
+							if (shows) ctx.seen.add(col);
+						}
 					}
 				}
 				if (shows) shown.push({ id, kids: sub.map((x) => x.id) });
@@ -754,7 +756,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			const only = itemKind(owner) ?? rowKind(owner) ?? cellKind(owner);
 			return only !== undefined && blocks.get(child)?.type !== only;
 		},
-		slotRank: (owner, id) => cellRank(owner, id),
+		slotRank: cellRank,
 		top,
 		claimIndex: (holder, m) => blocks.get(holder)?.claims.findIndex((c) => c.m === m) ?? -1,
 		streamOf,

@@ -147,9 +147,7 @@ export const displaySlotOf = (
 				rank:
 					owner !== parent
 						? claimedRank(claimPath(own, owner, parent), rank)
-						: hops === 0
-							? (own.slotRank?.(owner, id, rank) ?? rank)
-							: rank,
+						: (own.slotRank?.(owner, id, rank) ?? rank),
 				reset
 			};
 		}

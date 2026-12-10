@@ -231,9 +231,14 @@ export const WELL_FORMED_CHECKS: Record<string, Check> = {
 			const typeOf = (b: WfBlock | null) => (typeof b?.type === 'string' ? b.type : '');
 			const columnsOf = (b: WfBlock): string[] | null => {
 				const columns = (b.data as { columns?: unknown } | undefined)?.columns;
-				return Array.isArray(columns)
-					? columns.map((c) => String((c as { id?: unknown } | null)?.id))
-					: null;
+				if (!Array.isArray(columns)) return null;
+				const ids = columns.map((c) => {
+					const id = (c as { id?: unknown } | null)?.id;
+					return typeof id === 'string' ? id : null;
+				});
+				return columns.length && !ids.every(Boolean)
+					? null
+					: [...new Set(ids)].filter((id): id is string => id !== null);
 			};
 			const visit = (b: WfBlock, parent: WfBlock | null, grand: WfBlock | null) => {
 				const type = typeOf(b);
@@ -253,14 +258,25 @@ export const WELL_FORMED_CHECKS: Record<string, Check> = {
 						if (k.type !== cell) out.push(`${k.id} shows ${String(k.type)} in the row ${b.id}`);
 					const listed = parent === null ? null : columnsOf(parent);
 					if (listed !== null) {
-						const columnOf = (k: WfBlock) =>
-							String((k.data as { column?: unknown } | undefined)?.column);
+						const columnOf = (k: WfBlock): string | undefined => {
+							const c = (k.data as { column?: unknown } | undefined)?.column;
+							return typeof c === 'string' ? c : undefined;
+						};
+						// Unlabelled cells (e.g. v9 row/column inserts on an unmigrated v8 `{id}` table)
+						// show last, after all listed and withdrawn-unlisted labelled cells.
+						const firstUnlabelled = kids.findIndex((k) => columnOf(k) === undefined);
+						const labelled = kids.filter((k) => columnOf(k) !== undefined);
+						if (
+							firstUnlabelled >= 0 &&
+							kids.slice(firstUnlabelled).some((k) => columnOf(k) !== undefined)
+						)
+							out.push(`row ${b.id} shows an unlabelled cell before a labelled column`);
 						// A withdrawn cell of a column no longer listed shows after the listed ones,
 						// those columns in their one order (`table.cell`).
-						const unlisted = kids.filter((k) => !listed.includes(columnOf(k)));
-						const extra = unlistedOrder(unlisted.map(columnOf));
+						const unlisted = labelled.filter((k) => !listed.includes(columnOf(k)!));
+						const extra = unlistedOrder(unlisted.map((k) => columnOf(k)!));
 						const all = [...listed, ...extra];
-						const at = kids.map((k) => all.indexOf(columnOf(k)));
+						const at = labelled.map((k) => all.indexOf(columnOf(k)!));
 						if (unlisted.some((k) => !withdrawn?.(k.id)))
 							out.push(`row ${b.id} shows a cell of no listed column`);
 						if (at.some((i, j) => j > 0 && i <= at[j - 1]!))

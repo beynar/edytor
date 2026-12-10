@@ -1877,7 +1877,11 @@ another writer's text displays for its unlisted column, after the listed
 ones (the unlisted columns in one order, a hash of the id then the id:
 `unlistedRank`), first per column; its other rows are padded there
 (`table.pad`), and the column goes once that text does
-(`table.conc.column-undo`).
+(`table.conc.column-undo`). An unlabelled cell (no string `data.column`,
+such as a v9 row insert onto an unmigrated `{ id }` table) also displays
+last in its own placement order (`LAST_CELL + rank`), never hidden; a table
+whose `data.columns` holds non-`{ id }` entries (numeric widths or mixed
+entries) falls back to placement order (`table.columns`).
 
 ### `table.row` — no empty row, no row outside a table (read)
 

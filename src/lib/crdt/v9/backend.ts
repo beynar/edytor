@@ -665,8 +665,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		seed,
 		canUndo: () => um.canUndo(),
 		canRedo: () => um.canRedo(),
-		undo: () => ((lastTrack = null), um.canUndo() ? captureReport(() => um.undo()) : null),
-		redo: () => ((lastTrack = null), um.canRedo() ? captureReport(() => um.redo()) : null),
+		undo: () => (um.canUndo() ? ((lastTrack = null), captureReport(() => um.undo())) : null),
+		redo: () => (um.canRedo() ? ((lastTrack = null), captureReport(() => um.redo())) : null),
 		stopCapturing: () => {
 			lastTrack = null;
 			um.stopCapturing();

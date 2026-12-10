@@ -11,17 +11,18 @@ icon: circle-arrow-up
 
 ## 9.1.1
 
-Patch release fixing table preservation in the CRDT room/server facade and column resize handle stability. Note: `9.1.0` was not published to npm due to a CI test flake, so npm users upgrading from `9.0.0` go directly to `9.1.1` (including everything listed under [9.1.0](#910) below).
+Patch release fixing table preservation across the CRDT room/server facade and v9 clients, column resize handle stability, and a dual-backend undo coalescing edge case. Note: `9.1.0` was not published to npm due to a CI test flake, so npm users upgrading from `9.0.0` go directly to `9.1.1` (including everything listed under [9.1.0](#910) below).
 
-> **Cloudflare Worker / room hosts:** room re-seed (`cutDocument`) runs automatically by default. Redeploy your Worker with `9.1.1` as soon as possible (or set `EDYTOR_RESEED=off` until you redeploy) if your rooms hold v9 tables, Markdown/HTML-imported tables, or run `restoreDocument` / `moveBlocksBetweenRooms`.
+> **Upgrade both Workers and clients to `9.1.1`:** room re-seed (`cutDocument`) runs automatically by default. Redeploy your Cloudflare Worker with `9.1.1` first (you can set `EDYTOR_RESEED=off` to pause automatic re-seed until redeployed; note that `EDYTOR_RESEED=off` does not guard explicit `restoreDocument` or `moveBlocksBetweenRooms` calls), and upgrade clients to `9.1.1` so v9 column edits normalize column metadata cleanly.
 
 ### Fixed
 
 - **Table preservation across room `toJSON()`, automatic re-seed, restore, and cross-room moves.**
   - v9 tables with numeric column widths (`data.columns: number[]`) or mixed arrays now fall back to placement order instead of being treated as `{ id }` column lists by the CRDT table index (previously causing tables or columns to vanish on re-seed, restore, or cross-room moves).
-  - Unlabelled cells added to unmigrated `{ id }` tables now display last in their original placement order (`LAST_CELL + rank`, rather than breaking ties by block id), while explicitly labelled cells whose column was deleted remain hidden (`table.cell`).
-  - v9 column edits (`addTableColumn`, `deleteTableColumn`, `moveTableColumn`, `setTableColumnWidths`) normalize `data.columns` entries to numeric widths before mutating, preventing index/id mismatches when editing `{ id }` tables.
+  - Unlabelled cells added to unmigrated `{ id }` tables now display last in their original placement order rather than breaking ties by block id, while explicitly labelled cells whose column was deleted remain hidden.
+  - v9 column edits (`addTableColumn`, `deleteTableColumn`, `moveTableColumn`, `setTableColumnWidths`) normalize and pad `data.columns` entries to numeric widths before mutating, preventing index/id mismatches or empty column lists when editing `{ id }` tables.
 - **Column resize handles on container resize.** Updating column midpoint positions in place on `ResizeObserver` avoids detaching and recreating `[data-edytor-column-resize]` elements when the editor container resizes.
+- **CRDT undo coalescing parity.** Calling `undo()` or `redo()` on an empty stack no longer breaks capture coalescing on the CRDT backend (matching `createLocalBackend`).
 
 ## 9.1.0
 

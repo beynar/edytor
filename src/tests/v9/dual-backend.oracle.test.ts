@@ -1632,6 +1632,22 @@ oracleProperty({
 						{ kind: 'undo' }
 					]
 				})
+			},
+			{
+				name: 'nest-noop-redo-unnest-undo',
+				enters: ['nest-and-unnest'],
+				build: (base): EditorHistory => ({
+					...base,
+					initialTexts: [' ', ' '],
+					commands: [
+						{ kind: 'select-range', aBlock: 1, aOff: 0, fBlock: 0, fOff: 0 },
+						{ kind: 'nest' },
+						{ kind: 'redo' },
+						{ kind: 'unnest' },
+						{ kind: 'undo' },
+						{ kind: 'undo' }
+					]
+				})
 			}
 		]
 	},

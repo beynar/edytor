@@ -523,4 +523,108 @@ describe('Phase 0 (9.1.1): v9 table and code preservation across room JSON, re-s
 		editor.destroy();
 		v8SeedDoc.destroy();
 	});
+
+	it('preserves a pre-stored mixed [{id},{id},120] table with unlabelled middle cells in placement order across re-seed', () => {
+		// Directly exercises `columnIds` mixed-array fallback (`!ids.every(Boolean)`):
+		// reverting `every` -> `some` would move unlabelled middle cell M1/M2 to the end.
+		const mixedDoc = createDocument({
+			value: {
+				children: [
+					{
+						id: 'TM',
+						type: 'table',
+						data: { columns: [{ id: 'c1', width: 140 }, { id: 'c2', width: 160 }, 120] },
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{
+										id: 'a1',
+										type: 'tableCell',
+										data: { column: 'c1' },
+										content: [{ text: 'A1' }]
+									},
+									{ id: 'm1', type: 'tableCell', content: [{ text: 'M1' }] },
+									{ id: 'b1', type: 'tableCell', data: { column: 'c2' }, content: [{ text: 'B1' }] }
+								]
+							},
+							{
+								id: 'r2',
+								type: 'tableRow',
+								children: [
+									{
+										id: 'a2',
+										type: 'tableCell',
+										data: { column: 'c1' },
+										content: [{ text: 'A2' }]
+									},
+									{ id: 'm2', type: 'tableCell', content: [{ text: 'M2' }] },
+									{ id: 'b2', type: 'tableCell', data: { column: 'c2' }, content: [{ text: 'B2' }] }
+								]
+							}
+						]
+					}
+				]
+			},
+			actor: { id: 'room' },
+			semantics: defaultSemantics
+		});
+
+		expect(collectTexts(mixedDoc.toJSON())).toEqual(['A1', 'M1', 'B1', 'A2', 'M2', 'B2']);
+		const { document: epoch } = cutDocument(asReplica(mixedDoc), makeSeed);
+		expect(collectTexts(epoch.facade.toJSON())).toEqual(['A1', 'M1', 'B1', 'A2', 'M2', 'B2']);
+		mixedDoc.destroy();
+	});
+
+	it('pads short data.columns before moveTableColumn/deleteTableColumn so a 1-col {id} table with wider rows never writes columns: []', () => {
+		const v8OneCol = createDocument({
+			value: {
+				children: [
+					{
+						id: 'T1',
+						type: 'table',
+						data: { columns: [{ id: 'c1', width: 140 }] },
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{
+										id: 'a1',
+										type: 'tableCell',
+										data: { column: 'c1' },
+										content: [{ text: 'A1' }]
+									},
+									{ id: 'b1', type: 'tableCell', content: [{ text: 'B1' }] }
+								]
+							}
+						]
+					}
+				]
+			},
+			actor: { id: 'seed' },
+			semantics: defaultSemantics
+		});
+		const backend = createCrdtBackend();
+		backend.applyUpdate(v8OneCol.encode(), 'remote');
+		const editor = createEditor({ backend, plugins: [richTextPlugin(), tablePlugin()] });
+
+		expect(moveTableColumn(editor, 'T1', 0, 2)).toBe(true);
+		expect(deleteTableColumn(editor, 'T1', 0)).toBe(true);
+		expect(editor.doc.block('T1')?.data.columns).toEqual([140]);
+
+		const roomDoc = loadDocument(backend.encodeState(), {
+			actor: { id: 'room' },
+			semantics: defaultSemantics
+		});
+		roomDoc.sync();
+		const { document: epoch } = cutDocument(asReplica(roomDoc), makeSeed);
+		expect(findByType(epoch.facade.toJSON(), 'table')).toHaveLength(1);
+		expect(collectTexts(epoch.facade.toJSON())).toEqual(['A1']);
+
+		roomDoc.destroy();
+		editor.destroy();
+		v8OneCol.destroy();
+	});
 });

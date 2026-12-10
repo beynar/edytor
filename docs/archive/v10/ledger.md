@@ -4,7 +4,7 @@ Tracks each phase of [edytor-v9x-to-v10-plan.md](./edytor-v9x-to-v10-plan.md).
 
 | Phase | Target | Branch / PR | Status | npm Version | `minimal` / `all` / `collab` (B) | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| **0** | `9.1.1` — P0 table data-loss fixes + deflake `columns-parity` + archive plan + refresh `AGENTS.md` | `fix/v9.1.1-table-dataloss` (PR #55) | `pr_open` | `9.1.1` (ready to merge/tag) | `76,977` / `176,989` / `225,029` | Fixed numeric/mixed `data.columns`, `LAST_CELL + rank` unlabelled cell ordering, v9 `patchTableColumns` width normalization, promoted cell `slotRank`, in-place column resize handles (`columns-parity` 10/10); all gates exit 0 |
+| **0** | `9.1.1` — P0 table data-loss fixes + deflake `columns-parity` + archive plan + refresh `AGENTS.md` | `fix/v9.1.1-table-dataloss` (PR #55) | `pr_open` | `9.1.1` (ready to merge/tag) | `76,977` / `176,995` / `225,029` | Fixed numeric/mixed `data.columns`, `LAST_CELL + rank` unlabelled cell ordering, v9 `patchTableColumns` width normalization & padding, CRDT no-op undo/redo coalescing parity, promoted cell `slotRank`, in-place column resize handles; all gates exit 0 |
 | **0b** | `hosted` Playwright job in `ci.yml` (after `9.1.1` on npm) | — | `pending` | — | — | Must sit after sharded `chromium` job in `ci.yml` |
 | **1** | `9.2.0` — `minimal` byte bank (≥ 400 B) + One Document (`json.ts`, `export`, `DocumentRoom`, client roles) + cheap DX | — | `pending` | — | — | Also stop flattening `{id}` columns in `migrate.ts` |
 | **2** | `9.3.0` — `all` byte bank (≥ 2.5 KB) + Tables (column IDs, `normalize`, rect selection) + custom block clipboard | — | `pending` | — | — | Hard stop if `all > 174,500 B` after Step 1 |

@@ -616,7 +616,7 @@ describe('Phase 0 (9.1.1): v9 table and code preservation across room JSON, re-s
 
 		expect(moveTableColumn(editor, 'T1', 0, 2)).toBe(true);
 		expect(deleteTableColumn(editor, 'T1', 0)).toBe(true);
-		expect(editor.doc.block('T1')?.data.columns).toEqual([140]);
+		expect(editor.doc.block('T1')?.data.columns).toEqual([{ id: 'c1', width: 140 }]);
 
 		const roomDoc = loadDocument(backend.encodeState(), {
 			actor: { id: 'room' },

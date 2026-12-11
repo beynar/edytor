@@ -1,16 +1,11 @@
-import { insertAtom } from '../commands/text.js';
+import { insertAtom, roleOfBlock } from '../commands/text.js';
 import { nextId, str } from '../core/local.js';
-import { isBlocks, isCollapsed, isRange, orderedRange } from '../core/selection.js';
-import type {
-	AtomDef,
-	AtomRun,
-	BlockDef,
-	BlockId,
-	BlockRecord,
-	Editor,
-	Plugin
-} from '../core/types.js';
+import { isBlocks, isRange, orderedRange } from '../core/selection.js';
+import type { AtomDef, AtomRun, BlockId, BlockRecord, Editor, Plugin } from '../core/types.js';
 import { EQ_BLOCK_PH, EQ_INLINE_PH } from '../labels.js';
+import { uaMatches } from '../utils/dom.js';
+import { edAttr, ga } from '../view/domSelection.js';
+import { attr } from '../view/render.js';
 import { dispatchHost, domEl, insertVoidAfterSelection } from './dom.js';
 
 export const KATEX_VERSION = '0.18.7';
@@ -44,84 +39,80 @@ export type EquationPluginOptions = {
 	macros?: Record<string, string>;
 };
 
-const KATEX_STYLE_ATTR = 'data-edytor-katex';
+const EQ_TYPE = 'equation';
+const EQ = edAttr(EQ_TYPE);
+const TEX = 'data-tex';
+const KATEX_ATTR = edAttr('katex');
+const OPEN_EV = 'edytor:open-equation';
 const SAFE_BASE_RE = /^(?:https:\/\/|\/(?!\/))/i;
 const cdnCache = new Map<string, KatexRenderer | Promise<KatexRenderer | null>>();
 
+const isK = (v: unknown): v is KatexRenderer =>
+	typeof (v as KatexRenderer | null | undefined)?.renderToString === 'function';
 const extractKatex = (mod: unknown): KatexRenderer | null => {
-	const o = mod as { renderToString?: unknown; default?: { renderToString?: unknown } } | null;
-	const k = typeof o?.renderToString === 'function' ? o : o?.default;
-	return typeof k?.renderToString === 'function' ? (k as KatexRenderer) : null;
+	const d = (mod as { default?: unknown } | null)?.default;
+	return isK(mod) ? mod : isK(d) ? d : null;
 };
-
-const loadMod = (p: Promise<unknown>) => p.then(extractKatex, () => null);
+const loadMod = (p: Promise<unknown>, done: (r: KatexRenderer | null) => void) =>
+	p.then(extractKatex, () => null).then((r) => (done(r), r));
 const texOf = (d?: Record<string, unknown>): string => str(d?.tex) || str(d?.expression);
 
 /** Insert an `equation` void block after the current selection. */
 export const insertEquation = (editor: Editor, tex = ''): BlockId | undefined =>
-	insertVoidAfterSelection(editor, { type: 'equation', data: { tex } });
+	insertVoidAfterSelection(editor, { type: EQ_TYPE, data: { tex } });
 
 /** Insert an inline `equation` atom (`\uFFFC`) at the current selection. */
 export const insertInlineEquation = (editor: Editor, tex: string): boolean =>
-	insertAtom(editor, { type: 'equation', data: { tex } });
+	insertAtom(editor, { type: EQ_TYPE, data: { tex } });
 
 /** Update the `tex` source on an `equation` block. */
 export const setEquationTex = (editor: Editor, blockId: BlockId, tex: string): boolean =>
 	!!editor.transact(
-		(tx) =>
-			tx.doc.block(blockId)?.type === 'equation' && (tx.patch(blockId, { data: { tex } }), true)
+		(tx) => tx.doc.block(blockId)?.type === EQ_TYPE && (tx.patch(blockId, { data: { tex } }), true)
 	);
 
 const openEqBlock = (ed: Editor, ev: KeyboardEvent | undefined, id: BlockId | undefined): boolean =>
-	!!id &&
-	ed.doc.block(id)?.type === 'equation' &&
-	dispatchHost(ev, 'edytor:open-equation', { blockId: id }, true);
+	!!id && ed.doc.block(id)?.type === EQ_TYPE && dispatchHost(ev, OPEN_EV, { blockId: id }, true);
 
 /** Equation plugin: registers `equation` void block and `equation` / `inlineEquation` inline atoms with KaTeX rendering. */
 export const equationPlugin =
 	(opts: EquationPluginOptions = {}): Plugin =>
 	() => {
 		const { katex: opt, macros } = opts;
-		let k: KatexRenderer | null = opt && typeof opt === 'object' ? extractKatex(opt) : null;
+		let k: KatexRenderer | null = typeof opt === 'object' ? extractKatex(opt) : null;
 		let pending: Promise<KatexRenderer | null> | null = null;
 
 		const resolveKatex = (doc: Document): KatexRenderer | Promise<KatexRenderer | null> | null => {
 			if (k || opt === false) return k;
 			if (typeof opt === 'function') {
-				if (!pending) {
+				if (!pending)
 					try {
-						pending = loadMod(Promise.resolve(opt())).then((r) =>
-							r ? (k = r) : ((pending = null), r)
-						);
+						pending = loadMod(Promise.resolve(opt()), (r) => (r ? (k = r) : (pending = null)));
 					} catch {
 						return null;
 					}
-				}
 				return pending;
 			}
-			if (!doc.defaultView || /jsdom/i.test(globalThis.navigator?.userAgent ?? '')) return null;
-			const g = opt === undefined ? extractKatex((globalThis as { katex?: unknown }).katex) : null;
+			if (!doc.defaultView || uaMatches(/jsdom/i)) return null;
+			const isUndef = opt === undefined;
+			const g = isUndef ? extractKatex((globalThis as { katex?: unknown }).katex) : null;
 			if (g) return (k = g);
-			const raw = typeof opt === 'string' ? opt.trim() : opt === undefined ? KATEX_CDN : '';
-			const root = SAFE_BASE_RE.test(raw) ? (raw.endsWith('/') ? raw : `${raw}/`) : null;
+			const raw = (typeof opt === 'string' ? opt : isUndef ? KATEX_CDN : '').trim();
+			const root = SAFE_BASE_RE.test(raw) ? raw.replace(/\/?$/, '/') : '';
 			if (!root) return null;
 			const href = `${root}katex.min.css`;
-			if (
-				doc.head &&
-				!doc.head.querySelector(`link[${KATEX_STYLE_ATTR}][href="${href.replace(/"/g, '\\"')}"]`)
-			)
-				doc.head.appendChild(
-					domEl(doc, 'link', { rel: 'stylesheet', href, [KATEX_STYLE_ATTR]: '' })
-				);
+			const head = doc.head;
+			if (head && !head.querySelector(`link[${KATEX_ATTR}][href="${href.replace(/"/g, '\\"')}"]`))
+				head.appendChild(domEl(doc, 'link', { rel: 'stylesheet', href, [KATEX_ATTR]: '' }));
 			let hit = cdnCache.get(root);
 			if (!hit)
 				cdnCache.set(
 					root,
-					(hit = loadMod(import(/* @vite-ignore */ `${root}katex.mjs`)).then(
-						(r) => (r ? cdnCache.set(root, r) : cdnCache.delete(root), r)
+					(hit = loadMod(import(/* @vite-ignore */ `${root}katex.mjs`), (r) =>
+						r ? cdnCache.set(root, r) : cdnCache.delete(root)
 					))
 				);
-			return 'renderToString' in hit ? (k = hit) : hit;
+			return isK(hit) ? (k = hit) : hit;
 		};
 
 		const syncTex = (
@@ -130,16 +121,20 @@ export const equationPlugin =
 			displayMode: boolean
 		) => {
 			const tex = texOf(data);
-			el.setAttribute('data-tex', tex);
+			attr(el, TEX, tex);
 			const doc = el.ownerDocument;
 			if (!tex.trim()) {
-				const ph = domEl(doc, 'span', { 'data-edytor-equation-placeholder': '' });
+				const ph = domEl(
+					doc,
+					'span',
+					{ [`${EQ}-placeholder`]: '' },
+					displayMode ? undefined : EQ_INLINE_PH
+				);
 				if (displayMode)
 					ph.append(
-						domEl(doc, 'span', { 'data-edytor-equation-icon': '' }, '√x'),
+						domEl(doc, 'span', { [`${EQ}-icon`]: '' }, '√x'),
 						domEl(doc, 'span', undefined, EQ_BLOCK_PH)
 					);
-				else ph.textContent = EQ_INLINE_PH;
 				return el.replaceChildren(ph);
 			}
 			const hit = resolveKatex(doc);
@@ -157,15 +152,10 @@ export const equationPlugin =
 					return false;
 				}
 			};
-			if (hit && 'renderToString' in hit && apply(hit)) return;
-			el.replaceChildren(
-				domEl(doc, 'code', { class: 'v9-tex', 'data-edytor-equation-source': '' }, tex)
-			);
-			if (hit && 'then' in hit)
-				void hit.then(
-					(loaded) =>
-						loaded && el.isConnected && el.getAttribute('data-tex') === tex && apply(loaded)
-				);
+			if (isK(hit) && apply(hit)) return;
+			el.replaceChildren(domEl(doc, 'code', { class: 'v9-tex', [`${EQ}-source`]: '' }, tex));
+			if (hit && !isK(hit))
+				void hit.then((r) => r && el.isConnected && ga(el, TEX) === tex && apply(r));
 		};
 		const mountEq = <T extends { data?: Record<string, unknown> }>(
 			el: HTMLElement,
@@ -173,54 +163,54 @@ export const equationPlugin =
 			init: T,
 			displayMode: boolean
 		) => {
-			el.setAttribute(attrName, '');
+			attr(el, attrName, '');
 			const update = (x: T) => syncTex(el, x.data, displayMode);
-			update(init);
-			return { update };
-		};
-		const blockDef: BlockDef = {
-			tag: 'div',
-			class: 'v9-equation',
-			role: { void: true },
-			attrs: (b) => ({ 'data-edytor-equation': '', 'data-tex': texOf(b.data) }),
-			mount: (host, { block, contentSlot }) => (
-				host.appendChild(contentSlot),
-				mountEq<BlockRecord>(contentSlot, 'data-edytor-equation', block, true)
-			)
+			return (update(init), { update });
 		};
 		const atomDef: AtomDef = {
 			tag: 'span',
 			class: 'v9-inline-equation',
-			mount: (host, { atom }) => mountEq<AtomRun>(host, 'data-edytor-inline-equation', atom, false)
+			mount: (host, { atom }) => mountEq<AtomRun>(host, edAttr('inline-equation'), atom, false)
 		};
 
 		return {
-			blocks: { equation: blockDef },
-			atoms: { equation: atomDef, inlineEquation: atomDef },
+			blocks: {
+				[EQ_TYPE]: {
+					tag: 'div',
+					class: 'v9-equation',
+					role: { void: true },
+					attrs: (b) => ({ [EQ]: '', [TEX]: texOf(b.data) }),
+					mount: (host, { block, contentSlot }) => (
+						host.appendChild(contentSlot),
+						mountEq<BlockRecord>(contentSlot, EQ, block, true)
+					)
+				}
+			},
+			atoms: { [EQ_TYPE]: atomDef, inlineEquation: atomDef },
 			keymap: {
 				enter: (ed, ev) =>
 					isBlocks(ed.selection) &&
 					ed.selection.ids.length === 1 &&
 					openEqBlock(ed, ev, ed.selection.ids[0]),
 				'mod+shift+e': (ed, ev) => {
-					const sel = ed.selection;
+					const { doc, selection: sel } = ed;
 					if (ed.readonly || !sel) return false;
 					if (isBlocks(sel)) return openEqBlock(ed, ev, sel.ids[0]);
-					const r = orderedRange(ed.doc, sel);
-					if (!r || ed.roleOf(ed.doc.block(r.start.block)?.type ?? '')?.island) return false;
+					const r = orderedRange(doc, sel);
+					if (!r || roleOfBlock(ed, r.start.block)?.island) return false;
+					const { block: sb, offset: so } = r.start;
 					const tex =
-						!isCollapsed(sel) && r.start.block === r.end.block
-							? ed.doc
-									.textOf(r.start.block)
-									.slice(r.start.offset, r.end.offset)
+						sb === r.end.block
+							? doc
+									.textOf(sb)
+									.slice(so, r.end.offset)
 									.replace(/\uFFFC/g, '')
 							: '';
 					ed.backend.stopCapturing();
 					const atomId = nextId('a');
-					if (!insertAtom(ed, { id: atomId, type: 'equation', data: { tex } })) return false;
-					const next = ed.selection;
-					if (isRange(next))
-						dispatchHost(ev, 'edytor:open-equation', { blockId: next.focus.block, atomId });
+					if (!insertAtom(ed, { id: atomId, type: EQ_TYPE, data: { tex } })) return false;
+					if (isRange(ed.selection))
+						dispatchHost(ev, OPEN_EV, { blockId: ed.selection.focus.block, atomId });
 					return true;
 				}
 			}

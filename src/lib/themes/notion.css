@@ -1024,6 +1024,13 @@
 .edytor-notion [data-edytor-table][data-edytor-table-full-width='false'] [data-edytor-table-grid] {
 	width: auto;
 }
+.edytor-notion
+	[data-edytor-table]
+	[data-edytor-table-grid]
+	> [data-edytor-table-row]
+	[data-edytor-table-cell][data-edytor-selected='true'] {
+	background: var(--notion-block-selection);
+}
 
 /* ── Marks ──────────────────────────────────────────────────────────── */
 [data-edytor]:is(.edytor-notion, .edytor-notion *) strong {

@@ -42,23 +42,26 @@ const lang = (
 	embeds = 0
 ): CodeLanguage => {
 	const g = grammar || (load ? id : undefined);
-	return {
+	const out: {
+		id: string;
+		label: string;
+		grammar?: string;
+		load?: () => Promise<readonly LanguageDefinition[]>;
+	} = {
 		id,
-		label: label === 1 ? id.toUpperCase() : label || id[0]!.toUpperCase() + id.slice(1),
-		...(g ? { grammar: g } : {}),
-		...(load && g
-			? {
-					load: () =>
-						Promise.all([load(), embeds ? scripts() : []]).then(([mod, embedded]) => [
-							(mod as Record<string, LanguageDefinition>)[g]!,
-							...embedded
-						])
-				}
-			: {})
+		label: label === 1 ? id.toUpperCase() : label || id[0]!.toUpperCase() + id.slice(1)
 	};
+	if (g) out.grammar = g;
+	if (load && g)
+		out.load = () =>
+			Promise.all([load(), embeds ? scripts() : []]).then(([mod, embedded]) => [
+				(mod as Record<string, LanguageDefinition>)[g]!,
+				...embedded
+			]);
+	return out;
 };
 
-export const CODE_LANGUAGES: readonly CodeLanguage[] = [
+export const CODE_LANGUAGES: readonly CodeLanguage[] = /* @__PURE__ */ [
 	lang('plaintext', 0, 'Plain text'),
 	lang('bash', () => import('@tanstack/highlight/languages/shell'), 0, 'shell'),
 	lang('cpp', () => import('@tanstack/highlight/languages/cpp'), 'C++'),
@@ -82,28 +85,29 @@ export const CODE_LANGUAGES: readonly CodeLanguage[] = [
 	lang('yaml', () => import('@tanstack/highlight/languages/yaml'), 1)
 ];
 
-const grammars = new Map<string, LanguageDefinition>([[jsx.name, jsx]]);
-let highlighter: Highlighter = createHighlighter({ languages: [jsx] });
-const tokenCache = new Map<string, readonly InlineDecoration[]>();
-const loading = new Map<string, Promise<void>>();
-const grammarListeners = new Set<() => void>();
+const grammars = /* @__PURE__ */ new Map<string, LanguageDefinition>([[jsx.name, jsx]]);
+let highlighter: Highlighter = /* @__PURE__ */ createHighlighter({ languages: [jsx] });
+const tokenCache = /* @__PURE__ */ new Map<string, readonly InlineDecoration[]>();
+const loading = /* @__PURE__ */ new Map<string, Promise<void>>();
+const grammarListeners = /* @__PURE__ */ new Set<() => void>();
 
 const loadGrammar = (language: CodeLanguage): Promise<void> => {
 	const { grammar, load } = language;
 	if (!grammar || !load || grammars.has(grammar)) return Promise.resolve();
 	let pending = loading.get(grammar);
-	if (!pending) {
-		pending = load().then(
-			(defs) => {
-				for (const d of defs) grammars.set(d.name, d);
-				highlighter = createHighlighter({ languages: [...grammars.values()] });
-				tokenCache.clear();
-				for (const fn of grammarListeners) fn();
-			},
-			() => void loading.delete(grammar)
+	if (!pending)
+		loading.set(
+			grammar,
+			(pending = load().then(
+				(defs) => {
+					for (const d of defs) grammars.set(d.name, d);
+					highlighter = createHighlighter({ languages: [...grammars.values()] });
+					tokenCache.clear();
+					for (const fn of grammarListeners) fn();
+				},
+				() => void loading.delete(grammar)
+			))
 		);
-		loading.set(grammar, pending);
-	}
 	return pending;
 };
 
@@ -247,9 +251,36 @@ export const codePlugin = (): Plugin => (editor) => {
 
 	let delSpace: [BlockId, number, number] | null = null;
 	const existing = editor.blocks.get('code');
-	if (existing && !existing.attrs && !existing.mount) {
-		editor.blocks.set('code', blockDef);
-	}
+	if (existing && !existing.attrs && !existing.mount) editor.blocks.set('code', blockDef);
+
+	type RangeSel = Extract<Selection, { kind: 'range' }>;
+	const withCode =
+		(fn: (ed: Editor, id: BlockId, sel: RangeSel) => boolean) =>
+		(ed: Editor): boolean => {
+			const sel = ed.selection;
+			return (
+				isRange(sel) &&
+				sel.anchor.block === sel.focus.block &&
+				ed.doc.block(sel.anchor.block)?.type === 'code' &&
+				fn(ed, sel.anchor.block, sel)
+			);
+		};
+	const smartHome = (extend: boolean, macOnly = false) =>
+		withCode((ed, id, sel) => {
+			if (macOnly && !isMacPlatform()) return false;
+			const text = ed.doc.textOf(id);
+			const off = sel.focus.offset;
+			const ls = lineStart(text, off);
+			const ind = ls + leadingWs(text.slice(ls)).length;
+			const to = off > ind || (off === ls && ind > ls) ? ind : ls;
+			return (
+				ed.backend.stopCapturing(),
+				ed.setSelection(
+					extend ? rangeSelection(sel.anchor, { block: id, offset: to }) : caret(id, to)
+				),
+				true
+			);
+		});
 
 	return {
 		blocks: { code: blockDef },
@@ -257,101 +288,71 @@ export const codePlugin = (): Plugin => (editor) => {
 			b.type === 'code'
 				? { inline: tokenize(runsText(b.runs), resolveLanguage(b.data.language)) }
 				: null,
-		keymap: (() => {
-			type RangeSel = Extract<Selection, { kind: 'range' }>;
-			const withCode =
-				(fn: (ed: Editor, id: BlockId, sel: RangeSel) => boolean) =>
-				(ed: Editor): boolean => {
-					const sel = ed.selection;
-					return (
-						isRange(sel) &&
-						sel.anchor.block === sel.focus.block &&
-						ed.doc.block(sel.anchor.block)?.type === 'code' &&
-						fn(ed, sel.anchor.block, sel)
-					);
-				};
-			const smartHome = (extend: boolean, macOnly = false) =>
-				withCode((ed, id, sel) => {
-					if (macOnly && !isMacPlatform()) return false;
-					const text = ed.doc.textOf(id);
-					const off = sel.focus.offset;
-					const ls = lineStart(text, off);
-					const ind = ls + leadingWs(text.slice(ls)).length;
-					const to = off > ind || (off === ls && ind > ls) ? ind : ls;
-					return (
-						ed.backend.stopCapturing(),
-						ed.setSelection(
-							extend ? rangeSelection(sel.anchor, { block: id, offset: to }) : caret(id, to)
-						),
-						true
-					);
-				});
-			return {
-				enter: withCode((ed, id, sel) => {
-					const text = ed.doc.textOf(id);
-					if (!isCollapsed(sel)) return insertText(ed, '\n');
-					const off = sel.anchor.offset;
-					if (off === text.length && text.endsWith('\n')) return exitCode(ed, id, off - 1);
-					const line = text.slice(lineStart(text, off), off);
-					const indent = leadingWs(line);
-					const prev = line.trimEnd().at(-1) ?? '';
-					const close = PAIRS[prev];
-					const open = !!close && close !== prev;
-					return open && text[off] === close
-						? spliceCaret(ed, id, off, 0, `\n${indent}  \n${indent}`, off + 3 + indent.length)
-						: insertText(ed, `\n${indent}${open || prev === ':' ? '  ' : ''}`);
-				}),
-				'mod+enter': withCode((ed, id) => exitCode(ed, id)),
-				home: smartHome(false),
-				'shift+home': smartHome(true),
-				'mod+arrowleft': smartHome(false, true),
-				'mod+shift+arrowleft': smartHome(true, true),
-				tab: withCode((ed) => insertText(ed, '  ')),
-				'shift+tab': withCode((ed, id, sel) => {
-					if (ed.readonly) return false;
-					const text = ed.doc.textOf(id);
-					const r = orderedRange(ed.doc, sel)!;
-					const cuts: [number, number][] = [];
-					for (let ls = lineStart(text, r.start.offset), p: number; ; ls = p + 1) {
-						const del = text.startsWith('  ', ls) ? 2 : /[ \t]/.test(text[ls] ?? '') ? 1 : 0;
-						if (del) cuts.push([ls, del]);
-						if ((p = text.indexOf('\n', ls)) < 0 || p >= r.end.offset) break;
-					}
-					return (
-						!cuts.length ||
-						!!ed.transact((tx) => {
-							const sh = (o: number) =>
-								cuts.reduceRight((p, [at, d]) => (p > at ? p - Math.min(d, p - at) : p), o);
-							for (let i = cuts.length; i--; ) tx.splice(id, cuts[i]![0], cuts[i]![1]);
-							tx.select(
-								rangeSelection(
-									{ block: id, offset: sh(sel.anchor.offset) },
-									{ block: id, offset: sh(sel.focus.offset) }
-								)
-							);
-							return true;
-						})
-					);
-				}),
-				backspace: withCode((ed, id, sel) => {
-					if (!isCollapsed(sel)) return false;
-					const off = sel.anchor.offset;
-					if (!off) {
-						if (!ed.doc.lengthOf(id))
-							ed.transact(
-								(tx) => (
-									tx.patch(id, { type: ed.defaultBlockType, data: { language: undefined } }),
-									tx.select(caret(id, 0))
-								)
-							);
+		keymap: {
+			enter: withCode((ed, id, sel) => {
+				const text = ed.doc.textOf(id);
+				if (!isCollapsed(sel)) return insertText(ed, '\n');
+				const off = sel.anchor.offset;
+				if (off === text.length && text.endsWith('\n')) return exitCode(ed, id, off - 1);
+				const line = text.slice(lineStart(text, off), off);
+				const indent = leadingWs(line);
+				const prev = line.trimEnd().at(-1) ?? '';
+				const close = PAIRS[prev];
+				const open = !!close && close !== prev;
+				return open && text[off] === close
+					? spliceCaret(ed, id, off, 0, `\n${indent}  \n${indent}`, off + 3 + indent.length)
+					: insertText(ed, `\n${indent}${open || prev === ':' ? '  ' : ''}`);
+			}),
+			'mod+enter': withCode((ed, id) => exitCode(ed, id)),
+			home: smartHome(false),
+			'shift+home': smartHome(true),
+			'mod+arrowleft': smartHome(false, true),
+			'mod+shift+arrowleft': smartHome(true, true),
+			tab: withCode((ed) => insertText(ed, '  ')),
+			'shift+tab': withCode((ed, id, sel) => {
+				if (ed.readonly) return false;
+				const text = ed.doc.textOf(id);
+				const r = orderedRange(ed.doc, sel)!;
+				const cuts: [number, number][] = [];
+				for (let ls = lineStart(text, r.start.offset), p: number; ; ls = p + 1) {
+					const del = text.startsWith('  ', ls) ? 2 : /[ \t]/.test(text[ls] ?? '') ? 1 : 0;
+					if (del) cuts.push([ls, del]);
+					if ((p = text.indexOf('\n', ls)) < 0 || p >= r.end.offset) break;
+				}
+				return (
+					!cuts.length ||
+					!!ed.transact((tx) => {
+						const sh = (o: number) =>
+							cuts.reduceRight((p, [at, d]) => (p > at ? p - Math.min(d, p - at) : p), o);
+						for (let i = cuts.length; i--; ) tx.splice(id, cuts[i]![0], cuts[i]![1]);
+						tx.select(
+							rangeSelection(
+								{ block: id, offset: sh(sel.anchor.offset) },
+								{ block: id, offset: sh(sel.focus.offset) }
+							)
+						);
 						return true;
-					}
-					const text = ed.doc.textOf(id);
-					const close = PAIRS[text[off - 1]!];
-					return !!close && text[off] === close && spliceCaret(ed, id, off - 1, 2, '', off - 1);
-				})
-			};
-		})(),
+					})
+				);
+			}),
+			backspace: withCode((ed, id, sel) => {
+				if (!isCollapsed(sel)) return false;
+				const off = sel.anchor.offset;
+				if (!off) {
+					if (!ed.doc.lengthOf(id))
+						ed.transact(
+							(tx) => (
+								tx.patch(id, { type: ed.defaultBlockType, data: { language: undefined } }),
+								tx.select(caret(id, 0))
+							)
+						);
+					return true;
+				}
+				const text = ed.doc.textOf(id);
+				const close = PAIRS[text[off - 1]!];
+				return !!close && text[off] === close && spliceCaret(ed, id, off - 1, 2, '', off - 1);
+			})
+		},
 		onBeforeCommit: (tx) => {
 			const [op, op2] = tx.ops;
 			if (op?.op !== 'splice' || tx.doc.block(op.block)?.type !== 'code') return;

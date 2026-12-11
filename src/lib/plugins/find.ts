@@ -1,7 +1,8 @@
-import { isHiddenInToggle } from '../commands/text.js';
+import { findAncestor, isHiddenInToggle } from '../commands/text.js';
 import { portsOf, runsText } from '../core/local.js';
 import { caret, comparePoint, rangeSelection } from '../core/selection.js';
 import type { BlockDecorator, BlockId, DocView, Editor, Plugin, Tx } from '../core/types.js';
+import { edAttr } from '../view/domSelection.js';
 import { escapeRegex } from './dom.js';
 
 export type FindOptions = {
@@ -44,19 +45,25 @@ export type FindController = {
 	destroy(): void;
 };
 
-const compile = (query: string, opts: FindOptions, global = true) => {
-	if (!query) return { re: null, error: null };
+const FP = edAttr('find-');
+
+const compile = (
+	query: string,
+	opts: FindOptions,
+	global = true
+): [RegExp | null, string | null] => {
+	if (!query) return [null, null];
 	const core = opts.regex ? query : escapeRegex(query);
 	try {
-		return {
-			re: new RegExp(
+		return [
+			new RegExp(
 				opts.wholeWord ? `\\b(?:${core})\\b` : core,
-				`${global ? 'g' : ''}${opts.caseSensitive ? '' : 'i'}`
+				(global ? 'g' : '') + (opts.caseSensitive ? '' : 'i')
 			),
-			error: null
-		};
+			null
+		];
 	} catch (err) {
-		return { re: null, error: err instanceof Error ? err.message : String(err) };
+		return [null, err instanceof Error ? err.message : String(err)];
 	}
 };
 
@@ -73,7 +80,7 @@ const scanBlock = (block: BlockId, text: string, re: RegExp): FindMatch[] => {
 
 /** Pure search across all blocks of a document in display order. */
 export const findMatches = (doc: DocView, query: string, opts: FindOptions = {}): FindMatch[] => {
-	const { re } = compile(query, opts);
+	const [re] = compile(query, opts);
 	return re ? doc.order().flatMap((id) => scanBlock(id, doc.textOf(id), re)) : [];
 };
 
@@ -110,7 +117,6 @@ export const createFindController = (editor: Editor): FindController => {
 		return (cache.set(id, [text, list]), list);
 	};
 
-	const FP = 'data-edytor-find-';
 	const deco: BlockDecorator = (block) => {
 		if (!isOpen || !compiled || isHiddenInToggle(d, block.id)) return null;
 		const list = scan(block.id, runsText(block.runs));
@@ -154,7 +160,7 @@ export const createFindController = (editor: Editor): FindController => {
 	};
 
 	const syncDecos = (defer = false) => {
-		const next = new Set<BlockId>(isOpen ? matches.map((m) => m.block) : []);
+		const next = new Set(isOpen ? matches.map((m) => m.block) : []);
 		for (const id of next) lit.add(id);
 		const ids = [...lit];
 		lit = next;
@@ -164,15 +170,15 @@ export const createFindController = (editor: Editor): FindController => {
 
 	const recompute = (preferAfter?: { block: BlockId; offset: number }, recompile = true) => {
 		stale = false;
-		if (recompile) (({ re: compiled, error } = compile(query, options)), cache.clear());
+		if (recompile) (([compiled, error] = compile(query, options)), cache.clear());
 		matches = compiled ? d.order().flatMap((id) => scan(id, d.textOf(id))) : [];
 		if (!matches.length) return void (activeIndex = -1);
-		if (preferAfter) {
-			const idx = matches.findIndex(
-				(m) => comparePoint(d, { block: m.block, offset: m.start }, preferAfter) >= 0
-			);
-			activeIndex = idx < 0 ? 0 : idx;
-		} else activeIndex = activeIndex < 0 ? 0 : Math.min(activeIndex, matches.length - 1);
+		const idx = preferAfter
+			? matches.findIndex(
+					(m) => comparePoint(d, { block: m.block, offset: m.start }, preferAfter) >= 0
+				)
+			: activeIndex;
+		activeIndex = idx < 0 ? 0 : Math.min(idx, matches.length - 1);
 	};
 
 	const selectMatch = (m: FindMatch) =>
@@ -189,10 +195,10 @@ export const createFindController = (editor: Editor): FindController => {
 		syncDecos(true);
 	});
 
-	const runInternal = <T>(fn: () => T): T => {
+	const txInternal = <T>(fn: (tx: Tx) => T, origin?: string): T | undefined => {
 		internal = true;
 		try {
-			return fn();
+			return editor.transact(fn, origin);
 		} finally {
 			internal = false;
 		}
@@ -201,16 +207,19 @@ export const createFindController = (editor: Editor): FindController => {
 	const reveal = (blockId: BlockId) => {
 		const closed: BlockId[] = [];
 		if (!editor.readonly)
-			for (let cur = d.parentOf(blockId); cur; cur = d.parentOf(cur))
-				if (d.block(cur)?.type === 'toggle' && !d.block(cur)!.data?.open) closed.push(cur);
-		if (closed.length)
-			runInternal(() =>
-				editor.transact(
-					(tx) => closed.forEach((id) => tx.patch(id, { data: { open: true } })),
-					'find-reveal'
-				)
+			findAncestor(
+				d,
+				blockId,
+				(cur, b) => (b?.type === 'toggle' && !b.data?.open && closed.push(cur), false)
 			);
-		return !!closed.length;
+		return (
+			!!closed.length &&
+			(txInternal(
+				(tx) => closed.forEach((id) => tx.patch(id, { data: { open: true } })),
+				'find-reveal'
+			),
+			true)
+		);
 	};
 
 	const ready = () => (stale && recompute(undefined, false), matches.length);
@@ -229,42 +238,35 @@ export const createFindController = (editor: Editor): FindController => {
 		return m;
 	};
 
-	const spliceMatch = (tx: Tx, m: FindMatch, rep: string, re: RegExp | null) => {
-		const text = re ? m.text.replace(re, rep) : rep;
-		tx.splice(
-			m.block,
-			m.start,
-			m.end - m.start,
-			text || undefined,
-			tx.doc.marksAt({ block: m.block, offset: m.start + +(m.end > m.start) })
-		);
-		return text;
-	};
-
 	const applyReplace = (all: boolean, rep: string) => {
-		if (destroyed || editor.readonly || !ready()) return 0;
+		if (destroyed || editor.readonly) return 0;
+		ready();
+		const cur = matches[activeIndex];
+		const targets = all ? matches : cur ? [cur] : [];
+		if (!targets.length) return 0;
 		let after: { block: BlockId; offset: number } | undefined;
-		const res = runInternal(() => {
-			editor.backend.stopCapturing();
-			const re = options.regex ? compile(query, options, false).re : null;
-			const out = editor.transact((tx) => {
-				if (!all) {
-					const m = matches[activeIndex];
-					if (!m) return 0;
-					const off = m.start + spliceMatch(tx, m, rep, re).length;
-					after = { block: m.block, offset: off };
-					return (tx.select(caret(m.block, off)), 1);
+		editor.backend.stopCapturing();
+		const re = options.regex ? compile(query, options, false)[0] : null;
+		const res = txInternal((tx) => {
+			for (let i = targets.length - 1; i >= 0; i--) {
+				const m = targets[i]!;
+				const text = re ? m.text.replace(re, rep) : rep;
+				tx.splice(
+					m.block,
+					m.start,
+					m.end - m.start,
+					text || undefined,
+					tx.doc.marksAt({ block: m.block, offset: m.start + +(m.end > m.start) })
+				);
+				if (!i) {
+					const off = m.start + text.length;
+					if (!all) after = { block: m.block, offset: off };
+					tx.select(caret(m.block, off));
 				}
-				for (let i = matches.length - 1; i >= 0; i--) {
-					const m = matches[i]!;
-					const t = spliceMatch(tx, m, rep, re);
-					if (!i) tx.select(caret(m.block, m.start + t.length));
-				}
-				return matches.length;
-			});
-			editor.backend.stopCapturing();
-			return out;
+			}
+			return targets.length;
 		});
+		editor.backend.stopCapturing();
 		if (!res) return 0;
 		cache.clear();
 		recompute(after, false);
@@ -314,9 +316,10 @@ export const createFindController = (editor: Editor): FindController => {
 			if (!mountCount++ && set && !set.has(deco)) (set.add(deco), (mountOwned = true));
 			const scroll = () => {
 				const act = isOpen ? matches[activeIndex] : null;
-				(
-					act && (contentOf(act.block)?.querySelector(`[${FP}active]`) as HTMLElement | null)
-				)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+				act &&
+					contentOf(act.block)
+						?.querySelector(`[${FP}active]`)
+						?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 			};
 			const off = subscribe(scroll);
 			if (isOpen && matches.length) (syncDecos(), scroll());
@@ -325,8 +328,7 @@ export const createFindController = (editor: Editor): FindController => {
 				off();
 				if (!--mountCount && mountOwned) ((mountOwned = false), set?.delete(deco), syncDecos());
 			};
-			cleanups.add(cleanup);
-			return cleanup;
+			return (cleanups.add(cleanup), cleanup);
 		},
 		destroy: () => {
 			if (destroyed) return;

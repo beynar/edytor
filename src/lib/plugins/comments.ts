@@ -1,4 +1,4 @@
-import { nextId } from '../core/local.js';
+import { nextId, runLen } from '../core/local.js';
 import { blocksInRange, isCollapsed, orderedRange } from '../core/selection.js';
 import type { BlockId, Editor, Plugin, Selection } from '../core/types.js';
 
@@ -58,8 +58,6 @@ export type CommentsController = {
 	destroy(): void;
 };
 
-const DEFAULT_USER: CommentAuthor = { id: 'anonymous', name: '' };
-
 const COMMENT_PREFIX = `${COMMENT_MARK}:`;
 
 /** Parse a `comment` mark value (string id list) or a `Marks` record (`comment:<id>` keys) into unique thread IDs. */
@@ -82,9 +80,6 @@ export const parseCommentIds = (value: unknown): string[] => {
 	}
 	return [...out].filter(Boolean);
 };
-
-const formatCommentIds = (ids: readonly string[]): string | null =>
-	ids.length ? ids.join(',') : null;
 
 /**
  * Comments plugin: registers the `comment` mark rendering
@@ -109,23 +104,23 @@ export const createCommentsController = (
 	editor: Editor,
 	opts: CommentsControllerOptions = {}
 ): CommentsController => {
-	const defaultUser = opts.user ?? DEFAULT_USER;
-	const store = new Map<string, CommentThread>();
-	if (opts.initialThreads) {
-		for (const t of opts.initialThreads) store.set(t.id, t);
-	}
+	const defaultUser = opts.user ?? { id: 'anonymous', name: '' };
+	const store = new Map<string, CommentThread>(opts.initialThreads?.map((t) => [t.id, t]));
 	let activeThreadId: string | null = null;
 	const listeners = new Set<(state: CommentsState) => void>();
 
 	const listThreads = (): readonly CommentThread[] => [...store.values()];
-	const snapshot = (): CommentsState => ({
-		threads: listThreads(),
-		activeThreadId
-	});
+	const snapshot = (): CommentsState => ({ threads: listThreads(), activeThreadId });
 	const emit = () => {
 		const s = snapshot();
 		for (const fn of listeners) fn(s);
 	};
+	const mkMsg = (author: CommentAuthor, body: string, createdAt = Date.now()): CommentMessage => ({
+		id: nextId('cm'),
+		author,
+		body,
+		createdAt
+	});
 
 	const addThread = (
 		body: string,
@@ -135,46 +130,30 @@ export const createCommentsController = (
 		const sel = threadOpts?.selection ?? editor.selection;
 		if (sel?.kind !== 'range' || isCollapsed(sel)) return null;
 		const r = orderedRange(editor.doc, sel);
-		if (!r) return null;
+		const spanned = r ? blocksInRange(editor.doc, r.start, r.end) : [];
+		if (!r || !spanned.length) return null;
 
-		const spanned = blocksInRange(editor.doc, r.start, r.end);
-		if (!spanned.length) return null;
-
+		const slices: [BlockId, number, number][] = [];
 		const quoteParts: string[] = [];
 		for (const id of spanned) {
 			const text = editor.doc.textOf(id);
 			const from = id === r.start.block ? r.start.offset : 0;
 			const to = id === r.end.block ? r.end.offset : text.length;
-			if (to > from) quoteParts.push(text.slice(from, to));
+			if (to > from) (slices.push([id, from, to - from]), quoteParts.push(text.slice(from, to)));
 		}
 		const quote = quoteParts.join('\n');
-		if (!quote.length) return null;
+		if (!quote) return null;
 
 		const threadId = threadOpts?.id ?? nextId('c');
 		const author = threadOpts?.author ?? defaultUser;
-
 		const markKey = `${COMMENT_PREFIX}${threadId}`;
 		const applied = editor.transact((tx) => {
-			let wrote = false;
-			for (const blockId of spanned) {
-				const rangeFrom = blockId === r.start.block ? r.start.offset : 0;
-				const rangeTo = blockId === r.end.block ? r.end.offset : tx.doc.lengthOf(blockId);
-				if (rangeTo <= rangeFrom) continue;
-				tx.format(blockId, rangeFrom, rangeTo - rangeFrom, { [markKey]: threadId });
-				wrote = true;
-			}
-			return wrote;
+			for (const [id, from, len] of slices) tx.format(id, from, len, { [markKey]: threadId });
+			return true;
 		}, 'comments');
-
 		if (!applied) return null;
 
 		const now = Date.now();
-		const firstMsg: CommentMessage = {
-			id: nextId('cm'),
-			author,
-			body,
-			createdAt: now
-		};
 		const thread: CommentThread = {
 			id: threadId,
 			blockId: r.start.block,
@@ -182,7 +161,7 @@ export const createCommentsController = (
 			author,
 			resolved: false,
 			createdAt: now,
-			comments: [firstMsg]
+			comments: [mkMsg(author, body, now)]
 		};
 		store.set(threadId, thread);
 		activeThreadId = threadId;
@@ -198,16 +177,8 @@ export const createCommentsController = (
 	): CommentMessage | null => {
 		const existing = store.get(threadId);
 		if (!existing) return null;
-		const message: CommentMessage = {
-			id: nextId('cm'),
-			author,
-			body,
-			createdAt: Date.now()
-		};
-		const updated: CommentThread = {
-			...existing,
-			comments: [...existing.comments, message]
-		};
+		const message = mkMsg(author, body);
+		const updated: CommentThread = { ...existing, comments: [...existing.comments, message] };
 		store.set(threadId, updated);
 		opts.onReply?.(updated, message);
 		emit();
@@ -228,7 +199,6 @@ export const createCommentsController = (
 	const removeThread = (threadId: string): boolean => {
 		const existing = store.get(threadId);
 		let clearedMark = false;
-
 		const markKey = `${COMMENT_PREFIX}${threadId}`;
 		if (!editor.readonly) {
 			editor.transact((tx) => {
@@ -237,7 +207,7 @@ export const createCommentsController = (
 					if (!blk) continue;
 					let pos = 0;
 					for (const run of blk.runs) {
-						const len = 'atom' in run ? 1 : run.text.length;
+						const len = runLen(run);
 						if (!('atom' in run)) {
 							if (run.marks?.[markKey]) {
 								tx.format(blockId, pos, len, { [markKey]: null });
@@ -245,8 +215,9 @@ export const createCommentsController = (
 							}
 							const legacy = parseCommentIds(run.marks?.[COMMENT_MARK]);
 							if (legacy.includes(threadId)) {
+								const kept = legacy.filter((id) => id !== threadId);
 								tx.format(blockId, pos, len, {
-									[COMMENT_MARK]: formatCommentIds(legacy.filter((id) => id !== threadId))
+									[COMMENT_MARK]: kept.length ? kept.join(',') : null
 								});
 								clearedMark = true;
 							}
@@ -265,12 +236,6 @@ export const createCommentsController = (
 		return true;
 	};
 
-	const selectThread = (threadId: string | null) => {
-		if (activeThreadId === threadId) return;
-		activeThreadId = threadId;
-		emit();
-	};
-
 	return {
 		get activeThreadId() {
 			return activeThreadId;
@@ -282,15 +247,14 @@ export const createCommentsController = (
 		reply,
 		resolve,
 		removeThread,
-		selectThread,
+		selectThread: (threadId) => {
+			if (activeThreadId === threadId) return;
+			activeThreadId = threadId;
+			emit();
+		},
 		threads: listThreads,
 		getThread: (threadId) => store.get(threadId),
-		subscribe: (fn) => {
-			listeners.add(fn);
-			return () => listeners.delete(fn);
-		},
-		destroy: () => {
-			listeners.clear();
-		}
+		subscribe: (fn) => (listeners.add(fn), () => listeners.delete(fn)),
+		destroy: () => listeners.clear()
 	};
 };

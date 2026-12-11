@@ -101,7 +101,7 @@ const stripIds = (v: unknown): unknown => {
 	if (v && typeof v === 'object') {
 		const out: Record<string, unknown> = {};
 		for (const k of Object.keys(v as Record<string, unknown>).sort()) {
-			if (k === 'id') continue;
+			if (k === 'id' || k === 'column') continue;
 			const val = (v as Record<string, unknown>)[k];
 			if (val !== undefined) out[k] = stripIds(val);
 		}
@@ -139,7 +139,19 @@ const checkTableGrid = (ed: Editor): string | null => {
 			if (cols.length !== firstCols) {
 				return `table data.columns length (${cols.length}) !== col count (${firstCols})`;
 			}
-			if (cols.some((w) => typeof w !== 'number' || !Number.isFinite(w) || w < 60)) {
+			if (
+				cols.some((c) => {
+					if (typeof c === 'number') return !Number.isFinite(c) || c < 60;
+					if (!c || typeof c !== 'object') return true;
+					const { id, width } = c as { id?: unknown; width?: unknown };
+					return (
+						typeof id !== 'string' ||
+						!id ||
+						(width !== undefined &&
+							(typeof width !== 'number' || !Number.isFinite(width) || width < 60))
+					);
+				})
+			) {
 				return `invalid table column width in ${JSON.stringify(cols)}`;
 			}
 		}

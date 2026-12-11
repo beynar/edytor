@@ -11,13 +11,21 @@ export { MARKDOWN_SHORTCUT_ORIGIN, markdownShortcutsPlugin } from './markdownSho
 export {
 	addTableColumn,
 	addTableRow,
+	cellRect,
 	deleteTableColumn,
 	deleteTableRow,
+	ensureColumnIds,
 	insertTable,
 	moveTableColumn,
 	moveTableRow,
+	normalizeTable,
+	normalizeTableInTx,
 	setTableColumnWidths,
-	tablePlugin
+	tableColumns,
+	tablePlugin,
+	type CellRect,
+	type TableColumn,
+	type TablePluginOptions
 } from './table.js';
 export {
 	addLayoutColumn,

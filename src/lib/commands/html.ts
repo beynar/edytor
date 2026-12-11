@@ -1,9 +1,14 @@
 import { hasKeys, nextId, normalizeRuns, sliceRuns, str } from '../core/local.js';
-import type { AtomRun, BlockRecord, BlockSpec, ContentRun, Marks } from '../core/types.js';
+import type { BlockDef, BlockRecord, BlockSpec, ContentRun, Marks } from '../core/types.js';
+import { clamp } from '../utils/dom.js';
 import { escHtml, flattenRuns, isObj, SAFE_HREF } from './clipboard.js';
 
 const SAFE_IMG = /^(?:https?:|blob:|\/(?!\/)|data:image\/(?!svg)[a-z0-9.+-]+[;,])/i;
 const BG = 'background-color';
+const ATOM = 'data-edytor-atom-';
+const DL = 'data-language';
+const LIST = 'data-edytor-list';
+const CHK = 'data-checked';
 const BLOCK_TAG_RE = /^(?:p|div|h[1-6]|li|blockquote|pre)$/;
 export const MARK_TAGS =
 	'code:code bold:strong italic:em strike:s underline:u superscript:sup subscript:sub'
@@ -15,15 +20,9 @@ const TAG_TO_MARK: Record<string, string> = {
 	del: 'strike',
 	strike: 'strike'
 };
+const elHtml = (t: string, inner: string, attrs = '') => `<${t}${attrs}>${inner}</${t}>`;
+const at = (k: string, v: string) => ` ${k}="${escHtml(v)}"`;
 
-const parseStyle = (style: string): Record<string, string> => {
-	const st: Record<string, string> = {};
-	for (const part of style.split(';')) {
-		const i = part.indexOf(':');
-		if (i > 0) st[part.slice(0, i).trim().toLowerCase()] = part.slice(i + 1).trim();
-	}
-	return st;
-};
 /** Sanitize a CSS color value or palette token, blocking CSS injection payloads. */
 export const safeCssColor = (value: unknown): string | null => {
 	const t = str(value).trim();
@@ -32,37 +31,44 @@ export const safeCssColor = (value: unknown): string | null => {
 		: null;
 };
 
-const atomText = ({ type, data: d = {} }: AtomRun) =>
-	type === 'mention'
-		? `@${d.label ?? d.id ?? ''}`
-		: type === 'equation'
-			? typeof d.tex === 'string'
-				? `$${d.tex}$`
-				: ''
-			: String(d.title ?? d.label ?? '');
-
 export const sliceRichToHtmlPlain = (b: BlockRecord, from: number, to: number) => {
 	let plain = '';
 	let html = '';
 	for (const r of sliceRuns(b.runs, from, to)) {
 		if ('atom' in r) {
-			const label = atomText(r);
+			const d = r.data ?? {};
+			const label =
+				r.type === 'mention'
+					? `@${d.label ?? d.id ?? ''}`
+					: r.type === 'equation'
+						? typeof d.tex === 'string'
+							? `$${d.tex}$`
+							: ''
+						: String(d.title ?? d.label ?? '');
 			plain += label;
-			html += `<span data-edytor-atom-type="${escHtml(r.type)}" data-edytor-atom-data="${escHtml(JSON.stringify(r.data ?? {}))}">${escHtml(label)}</span>`;
+			html += elHtml(
+				'span',
+				escHtml(label),
+				at(`${ATOM}type`, r.type) + at(`${ATOM}data`, JSON.stringify(d))
+			);
 		} else {
 			plain += r.text;
 			let f = escHtml(r.text);
 			const m = r.marks;
 			if (m) {
-				for (const [k, t] of MARK_TAGS) if (m[k]) f = `<${t}>${f}</${t}>`;
+				for (const [k, t] of MARK_TAGS) if (m[k]) f = elHtml(t, f);
 				if (m.highlight)
-					f = `<mark${typeof m.highlight === 'string' ? ` style="background:${escHtml(m.highlight)}"` : ''}>${f}</mark>`;
+					f = elHtml(
+						'mark',
+						f,
+						typeof m.highlight === 'string' ? at('style', `background:${m.highlight}`) : ''
+					);
 				const fg = str(m.textColor) || str(m.color);
 				const bg = str(m.backgroundColor);
-				const st = [fg && `color:${escHtml(fg)}`, bg && `${BG}:${escHtml(bg)}`].filter(Boolean);
-				if (st.length) f = `<span style="${st.join(';')}">${f}</span>`;
+				const st = `${fg ? `color:${fg}${bg ? ';' : ''}` : ''}${bg ? `${BG}:${bg}` : ''}`;
+				if (st) f = elHtml('span', f, at('style', st));
 				const href = str(m.link);
-				if (href && SAFE_HREF.test(href)) f = `<a href="${escHtml(href)}">${f}</a>`;
+				if (SAFE_HREF.test(href)) f = elHtml('a', f, at('href', href));
 			}
 			html += f;
 		}
@@ -70,39 +76,54 @@ export const sliceRichToHtmlPlain = (b: BlockRecord, from: number, to: number) =
 	return { plain, html };
 };
 
-export const wrapRichHtml = ({ type: t, data: d }: BlockRecord, inner: string): string => {
-	const w = (tag: string, attrs = '') => `<${tag}${attrs}>${inner}</${tag}>`;
+export const wrapRichHtml = (
+	b: BlockRecord,
+	inner: string,
+	blocks?: ReadonlyMap<string, BlockDef>
+): string => {
+	const { type: t, data: d } = b;
+	const h = blocks?.get(t)?.html;
+	if (h !== undefined)
+		return typeof h === 'function'
+			? h(b, inner, '')
+			: elHtml(/^[a-z][a-z0-9-]*$/i.test(h) ? h : 'p', inner);
 	return t === 'divider'
 		? '<hr>'
 		: t === 'heading'
-			? w(`h${Math.min(3, Math.max(1, +d.level! || 1))}`)
+			? elHtml(`h${clamp(+d.level! || 1, 1, 3)}`, inner)
 			: t === 'quote'
-				? w('blockquote')
+				? elHtml('blockquote', inner)
 				: t === 'code'
-					? `<pre data-language="${escHtml(str(d.language))}"><code>${inner}</code></pre>`
+					? elHtml('pre', elHtml('code', inner), at(DL, str(d.language)))
 					: /^(?:bullet|ordered|todo)$/.test(t)
-						? w(
-								'li',
-								` data-edytor-list="${t}"${t === 'todo' ? ` data-checked="${!!d.checked}"` : ''}`
-							)
-						: w('p');
+						? elHtml('li', inner, at(LIST, t) + (t === 'todo' ? at(CHK, String(!!d.checked)) : ''))
+						: elHtml('p', inner);
 };
 
 /** Parse pasted HTML into simple BlockSpecs with inline marks and inline atoms. */
-export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): BlockSpec[] => {
+export const parseHtmlToBlocks = (
+	html: string,
+	defaultType = 'paragraph',
+	blocks?: ReadonlyMap<string, BlockDef>
+): BlockSpec[] => {
 	if (typeof DOMParser === 'undefined') return [];
 	const ga = (e: Element, k: string) => e.getAttribute(k) ?? '';
-	const tn = (e: Element | null) => e?.localName ?? '';
-	const parse = (root: Node): BlockSpec[] => {
+	const tn = (e: Node | null) => (e as Element | null)?.localName ?? '';
+	const isApp = (e: Element) => e.classList?.contains('Apple-interchange-newline');
+	const parsers = blocks ? [...blocks].filter(([, d]) => d.parse) : [];
+	const parse = (root: Node, dt = defaultType): BlockSpec[] => {
 		const out: BlockSpec[] = [];
 		let cur: ContentRun[] = [];
 		const pushText = (text: string, marks?: Marks) =>
 			cur.push(hasKeys(marks) ? { text, marks: { ...marks } } : { text });
-		const flush = (type = defaultType, data?: Record<string, unknown>, forceEmpty = false) => {
+		const flush = (type = dt, data?: Record<string, unknown>, forceEmpty = false) => {
 			const runs = normalizeRuns(cur);
 			cur = [];
 			if (runs.length || forceEmpty)
 				out.push(hasKeys(data) ? { type, data, runs } : { type, runs });
+		};
+		const walkKids = (n: Node, marks: Marks, pre?: boolean) => {
+			for (const c of n.childNodes) walk(c, marks, pre);
 		};
 		const walk = (
 			node: Node,
@@ -127,16 +148,35 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 			const tag = el.localName;
 			if (/^(?:script|style|meta|svg|iframe|object|embed|template|noscript|title|head)$/.test(tag))
 				return;
-			const atomType = ga(el, 'data-edytor-atom-type');
+			const atomType = ga(el, `${ATOM}type`);
 			if (atomType) {
 				let data: Record<string, unknown> = {};
 				try {
-					const p = JSON.parse(ga(el, 'data-edytor-atom-data'));
+					const p = JSON.parse(ga(el, `${ATOM}data`));
 					if (isObj(p)) data = p;
 				} catch {
 					/* ignore */
 				}
 				return void cur.push({ atom: true, id: nextId('a'), type: atomType, data });
+			}
+			for (const [type, def] of parsers) {
+				let parsed: unknown;
+				try {
+					parsed = def.parse!(el as HTMLElement);
+				} catch {
+					continue;
+				}
+				if (!isObj(parsed)) continue;
+				flush();
+				const data = hasKeys(parsed) ? parsed : undefined;
+				if (def.role?.void) return void out.push(data ? { type, data } : { type });
+				const kids = parse(el, def.defaultChild ?? dt);
+				const runs = def.role?.container
+					? null
+					: normalizeRuns(flattenRuns({ type, children: kids }));
+				const body = runs ? runs.length && { runs } : kids.length && { children: kids };
+				if (data || body) out.push({ type, ...(data ? { data } : {}), ...(body || {}) });
+				return;
 			}
 			if (tag === 'hr') return (flush(), void out.push({ type: 'divider' }));
 			if (tag === 'img') {
@@ -149,36 +189,35 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 				return;
 			}
 			if (tag === 'br') {
-				const isAppNl = (e: Element) => e.classList?.contains('Apple-interchange-newline');
-				if (isAppNl(el)) return;
+				if (isApp(el)) return;
 				for (let s = el.nextSibling; s; s = s.nextSibling) {
 					if (s.nodeType === 3 && /\S/.test(s.textContent ?? '')) return void pushText('\n');
-					if (s.nodeType === 1) {
-						const se = s as Element;
-						if (isAppNl(se)) continue;
-						return !cur.length &&
-							(BLOCK_TAG_RE.test(se.localName) || /^(?:ul|ol|table|hr)$/.test(se.localName))
-							? flush(defaultType, undefined, true)
+					if (s.nodeType === 1 && !isApp(s as Element)) {
+						const st = tn(s);
+						return !cur.length && (BLOCK_TAG_RE.test(st) || /^(?:ul|ol|table|hr)$/.test(st))
+							? flush(dt, undefined, true)
 							: void pushText('\n');
 					}
 				}
-				if (pre) return void pushText('\n');
-				if (!el.parentElement || /^(?:body|div)$/.test(tn(el.parentElement))) flush();
+				if (pre) pushText('\n');
+				else if (!el.parentElement || /^(?:body|div)$/.test(tn(el.parentElement))) flush();
 				return;
 			}
 			if (tag === 'table') {
 				flush();
-				const trs = [...el.querySelectorAll('tr')].filter((tr) => tr.closest('table') === el);
-				const cellsOf = (tr: Element) => [...tr.children].filter((c) => /^t[dh]$/.test(tn(c)));
+				const trCells = [...el.querySelectorAll('tr')]
+					.filter((tr) => tr.closest('table') === el)
+					.map((tr) => [...tr.children].filter((c) => /^t[dh]$/.test(tn(c))));
 				const grid: (Element | null)[][] = [];
 				let cols = 0;
-				trs.forEach((tr, ri) => {
+				const span = (c: Element, k: string) => Math.max(1, +ga(c, `${k}span`) || 1);
+				trCells.forEach((cells, ri) => {
 					const row = (grid[ri] ??= []);
 					let ci = 0;
-					for (const c of cellsOf(tr)) {
+					for (const c of cells) {
 						while (row[ci] !== undefined) ci++;
-						const cs = Math.max(1, +ga(c, 'colspan') || 1);
-						const rs = Math.max(1, +ga(c, 'rowspan') || 1);
+						const cs = span(c, 'col'),
+							rs = span(c, 'row');
 						for (let dr = 0; dr < rs; dr++)
 							for (let dc = 0; dc < cs; dc++) (grid[ri + dr] ??= [])[ci + dc] = dr || dc ? null : c;
 						ci += cs;
@@ -186,8 +225,8 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 					cols = Math.max(cols, row.length);
 				});
 				const rows = grid.filter((r) => r.length);
-				if (rows.length && cols) {
-					const fc = cellsOf(trs[0]!);
+				if (rows.length) {
+					const fc = trCells[0]!;
 					const hdr =
 						!!el.querySelector(':scope>thead tr') ||
 						(!!fc.length && fc.every((c) => tn(c) === 'th'));
@@ -205,65 +244,55 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 				}
 				return;
 			}
-			if (tag === 'ul' || tag === 'ol') {
-				flush();
-				for (const c of el.childNodes) walk(c, marks);
-				return flush();
-			}
+			if (tag === 'ul' || tag === 'ol') return (flush(), walkKids(el, marks), flush());
 			if (BLOCK_TAG_RE.test(tag)) {
 				flush();
-				let { type = defaultType, data } = inherit ?? {};
 				const isPre = tag === 'pre';
-				if (tag[0] === 'h') ((type = 'heading'), (data = { level: Math.min(3, +tag[1]! || 1) }));
-				else if (tag === 'blockquote') ((type = 'quote'), (data = undefined));
+				let type = dt;
+				let data: Record<string, unknown> | undefined;
+				if (tag[0] === 'h') ((type = 'heading'), (data = { level: Math.min(3, +tag[1]!) }));
+				else if (tag === 'blockquote') type = 'quote';
 				else if (isPre) {
-					const lang = ga(el, 'data-language');
-					((type = 'code'), (data = lang ? { language: lang } : undefined));
+					const lang = ga(el, DL);
+					type = 'code';
+					if (lang) data = { language: lang };
 				} else if (tag === 'li') {
-					const lk = ga(el, 'data-edytor-list');
-					((type =
-						lk === 'todo'
-							? 'todo'
-							: lk === 'ordered' || tn(el.parentElement) === 'ol'
-								? 'ordered'
-								: 'bullet'),
-						(data = lk === 'todo' ? { checked: ga(el, 'data-checked') === 'true' } : undefined));
-				}
+					const lk = ga(el, LIST);
+					if (lk === 'todo') ((type = 'todo'), (data = { checked: ga(el, CHK) === 'true' }));
+					else type = lk === 'ordered' || tn(el.parentElement) === 'ol' ? 'ordered' : 'bullet';
+				} else if (inherit) ({ type, data } = inherit);
 				const before = out.length;
-				let usedInherit = false;
-				for (const c of el.childNodes)
-					walk(
-						c,
-						isPre ? {} : marks,
-						isPre,
-						(tag === 'li' || tag === 'blockquote') &&
-							!usedInherit &&
-							c.nodeType === 1 &&
-							BLOCK_TAG_RE.test(tn(c as Element))
-							? ((usedInherit = true), { type, data })
-							: undefined
-					);
+				let inh = tag === 'li' || tag === 'blockquote' ? { type, data } : undefined;
+				for (const c of el.childNodes) {
+					const pass = inh && c.nodeType === 1 && BLOCK_TAG_RE.test(tn(c)) ? inh : undefined;
+					if (pass) inh = undefined;
+					walk(c, isPre ? {} : marks, isPre, pass);
+				}
 				return flush(
 					type,
 					data,
 					out.length === before &&
 						!cur.length &&
 						(tag === 'p' ||
-							(tag === 'div' &&
-								el.childNodes.length === 1 &&
-								tn(el.firstChild as Element) === 'br'))
+							(tag === 'div' && el.childNodes.length === 1 && tn(el.firstChild) === 'br'))
 				);
 			}
 			const next: Marks = { ...marks };
 			const style = ga(el, 'style');
-			const st = parseStyle(style);
+			const st: Record<string, string> = {};
+			if (style)
+				for (const p of style.split(';')) {
+					const i = p.indexOf(':');
+					if (i > 0) st[p.slice(0, i).trim().toLowerCase()] = p.slice(i + 1).trim();
+				}
 			const fw = st['font-weight'] ?? '';
 			const bg = safeCssColor(st[BG]);
 			if (TAG_TO_MARK[tag]) next[TAG_TO_MARK[tag]!] = true;
 			else if (
 				tag === 'b' &&
-				!el.id?.startsWith('docs-internal-guid') &&
-				!(fw && (/^(?:normal|lighter)$/i.test(fw) || (+fw > 0 && +fw < 600)))
+				!el.id.startsWith('docs-internal-guid') &&
+				!/^(?:normal|lighter)$/i.test(fw) &&
+				!(+fw > 0 && +fw < 600)
 			)
 				next.bold = true;
 			else if (tag === 'code' && !pre) next.code = true;
@@ -275,7 +304,7 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 			if (style) {
 				if (/^(?:bold|bolder)$/i.test(fw) || +fw >= 600) next.bold = true;
 				if (/^(?:italic|oblique)$/i.test(st['font-style'] ?? '')) next.italic = true;
-				const td = st['text-decoration'] ?? st['text-decoration-line'] ?? '';
+				const td = st['text-decoration'] || st['text-decoration-line'] || '';
 				if (/underline/i.test(td)) next.underline = true;
 				if (/line-through/i.test(td)) next.strike = true;
 				if (tag !== 'mark') {
@@ -284,15 +313,15 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 					if (bg) next.backgroundColor = bg;
 				}
 			}
-			for (const c of el.childNodes) walk(c, next, pre);
+			walkKids(el, next, pre);
 		};
-		for (const c of root.childNodes) walk(c, {});
+		walkKids(root, {});
 		flush();
 		return out;
 	};
 	return parse(
 		new DOMParser().parseFromString(
-			/^\s*<t(?:r|d|h|body|head|foot)\b/i.test(html) ? `<table>${html}</table>` : html,
+			/^\s*<t(?:[rdh]|body|head|foot)\b/i.test(html) ? `<table>${html}</table>` : html,
 			'text/html'
 		).body
 	);

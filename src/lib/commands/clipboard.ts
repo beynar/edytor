@@ -60,7 +60,7 @@ export type TableClipboardPort = {
 		editor: Editor,
 		ids: readonly BlockId[],
 		sliceId: (id: BlockId) => { plain: string; html: string }
-	): { plain: string; html: string } | null;
+	): { plain: string; html: string; fragment?: string } | null;
 };
 export const registerTableClipboard = portSetter<TableClipboardPort>('tblClip');
 export const registerPlainPasteParser =
@@ -161,8 +161,7 @@ export const serializeSelection = (
 		const to = r && id === r.end.block ? r.end.offset : len;
 		return { b, len, from, to, ...(codec ? codec.slice(b, from, to) : plainSlice(b, from, to)) };
 	};
-	const tblSer =
-		!isBlk && (ports.tblClip as TableClipboardPort | undefined)?.serialize(editor, ids, sliceId);
+	const tblSer = (ports.tblClip as TableClipboardPort | undefined)?.serialize(editor, ids, sliceId);
 	if (tblSer) return tblSer;
 
 	const plains: string[] = [];
@@ -241,7 +240,14 @@ const insertPastedInTx = (
 		const pt = p ? (d.block(p)?.type ?? null) : null;
 		return rawSpecs.map((s) => cloneSpec(editor, s, pt));
 	};
+	const isComplex =
+		!!opts.asBlocks ||
+		rawSpecs.some(
+			(s) => s.children?.length || editor.roleOf(s.type)?.void || editor.roleOf(s.type)?.container
+		);
+	const tblClip = portsOf(editor).tblClip as TableClipboardPort | undefined;
 	if (!opts.at && !opts.selectRange && isBlocks(sel) && sel.ids.length) {
+		if (tblClip?.paste(editor, tx, sel.ids[0]!, rawSpecs, isComplex)) return true;
 		const p = d.positionOf(sel.ids[0]!);
 		if (p)
 			return (
@@ -259,22 +265,8 @@ const insertPastedInTx = (
 	const at = opts.at ?? ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx, true));
 	const blk = d.block(at.block);
 	const role = blk && editor.roleOf(blk.type);
-	const isComplex =
-		!!opts.asBlocks ||
-		rawSpecs.some(
-			(s) => s.children?.length || editor.roleOf(s.type)?.void || editor.roleOf(s.type)?.container
-		);
 
-	if (
-		(portsOf(editor).tblClip as TableClipboardPort | undefined)?.paste(
-			editor,
-			tx,
-			at.block,
-			rawSpecs,
-			isComplex
-		)
-	)
-		return true;
+	if (tblClip?.paste(editor, tx, at.block, rawSpecs, isComplex)) return true;
 
 	const finish = (end: Point) => (
 		tx.select(opts.selectRange ? rangeSelection(at, end) : caret(end.block, end.offset)),

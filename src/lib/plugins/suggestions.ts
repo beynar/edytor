@@ -1,4 +1,4 @@
-import { nextId, portsOf, runLen, str } from '../core/local.js';
+import { clamp0, hasKeys, nextId, portsOf, runLen, str } from '../core/local.js';
 import { caret, isCollapsed, isRange, samePoint } from '../core/selection.js';
 import type {
 	Anchor,
@@ -82,7 +82,7 @@ const getBridge = (editor: Editor): SuggestionBridge =>
 	(portsOf(editor.keymap).sugBridge ??= { suggesting: false }) as SuggestionBridge;
 
 const stripSuggestionMarks = (marks?: Marks): Marks => {
-	const out: Marks = { ...(marks ?? {}) };
+	const out: Marks = { ...marks };
 	delete out[SUGGESTION_INSERT_MARK];
 	delete out[SUGGESTION_DELETE_MARK];
 	return out;
@@ -107,14 +107,12 @@ const scanBlockTracked = (editor: Editor, blockId: BlockId): TrackedSeg[] => {
 		const len = runLen(run);
 		if (!('atom' in run)) {
 			const m = (run as TextRun).marks;
-			const insId = m?.[SUGGESTION_INSERT_MARK];
-			const delId = m?.[SUGGESTION_DELETE_MARK];
-			if (typeof insId === 'string' && insId) {
+			const insId = str(m?.[SUGGESTION_INSERT_MARK]);
+			const delId = str(m?.[SUGGESTION_DELETE_MARK]);
+			if (insId)
 				segs.push({ blockId, offset: pos, len, kind: 'insert', id: insId, text: run.text });
-			}
-			if (typeof delId === 'string' && delId) {
+			if (delId)
 				segs.push({ blockId, offset: pos, len, kind: 'delete', id: delId, text: run.text });
-			}
 		}
 		pos += len;
 	}
@@ -129,74 +127,66 @@ const aggregateTracked = (segs: readonly TrackedSeg[]): Suggestion[] => {
 			id: string;
 			blockId: BlockId;
 			offset: number;
-			insertText: string;
-			deleteText: string;
-			hasInsert: boolean;
-			hasDelete: boolean;
+			ins: string;
+			del: string;
+			hasIns: boolean;
+			hasDel: boolean;
 		}
 	>();
 
-	for (const seg of segs) {
-		let rec = byId.get(seg.id);
-		if (!rec) {
-			rec = {
-				id: seg.id,
-				blockId: seg.blockId,
-				offset: seg.offset,
-				insertText: '',
-				deleteText: '',
-				hasInsert: false,
-				hasDelete: false
-			};
-			byId.set(seg.id, rec);
-		}
-		if (seg.kind === 'insert') {
-			rec.hasInsert = true;
-			rec.insertText += seg.text;
-		} else {
-			rec.hasDelete = true;
-			rec.deleteText += seg.text;
-		}
+	for (const s of segs) {
+		let r = byId.get(s.id);
+		if (!r)
+			byId.set(
+				s.id,
+				(r = {
+					id: s.id,
+					blockId: s.blockId,
+					offset: s.offset,
+					ins: '',
+					del: '',
+					hasIns: false,
+					hasDel: false
+				})
+			);
+		if (s.kind === 'insert') ((r.hasIns = true), (r.ins += s.text));
+		else ((r.hasDel = true), (r.del += s.text));
 	}
 
-	const out: Suggestion[] = [];
-	for (const rec of byId.values()) {
-		const kind: SuggestionKind =
-			rec.hasInsert && rec.hasDelete ? 'replace' : rec.hasInsert ? 'insert' : 'delete';
-		out.push({
-			id: rec.id,
-			mode: 'tracked',
-			kind,
-			blockId: rec.blockId,
-			offset: rec.offset,
-			content: rec.insertText,
-			...(rec.hasDelete ? { deletedText: rec.deleteText } : {})
-		});
-	}
-	return out;
+	return [...byId.values()].map((r) => ({
+		id: r.id,
+		mode: 'tracked',
+		kind: r.hasIns && r.hasDel ? 'replace' : r.hasIns ? 'insert' : 'delete',
+		blockId: r.blockId,
+		offset: r.offset,
+		content: r.ins,
+		...(r.hasDel ? { deletedText: r.del } : {})
+	}));
 };
 
 /** Intercept edits in `onBeforeCommit` when `suggesting` mode is active (vetoes non-tracked structural ops). */
 const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
 	let hasMut = false;
 	let hasIns = false;
+	let hasMerge = false;
 	for (const o of tx.ops) {
 		if (o.op === 'splice') ((hasMut = true), (hasIns ||= o.ins !== undefined));
 		else if (o.op === 'remove') hasMut = true;
-		else if (o.op !== 'format' && o.op !== 'merge') return false;
+		else if (o.op === 'merge') hasMerge = true;
+		else if (o.op !== 'format') return false;
 	}
-	if (!hasMut) return tx.ops.some((o) => o.op === 'merge') ? false : undefined;
+	if (!hasMut) return hasMerge ? false : undefined;
 
+	const { doc } = tx;
 	const preSel = editor.selection;
 	const rewritten: Op[] = [];
 	const shiftByBlock = new Map<BlockId, number>();
 	let txSharedId: string | null = null;
 	const ensureTxId = () => (txSharedId ??= nextId('s'));
-	const strMark = (m: Marks | undefined, k: string) => str(m?.[k]);
-	let firstPureDelete: { block: BlockId; offset: number } | null = null;
+	let firstPureDelete: Point | null = null;
 
 	const markRangeDeleted = (blockId: BlockId, rangeStart: number, rangeEnd: number): number => {
-		const blk = tx.doc.block(blockId);
+		const blk = doc.block(blockId);
 		if (!blk || rangeEnd <= rangeStart) return 0;
 		let del = 0;
 		let kept = 0;
@@ -206,9 +196,8 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
 			if (end > rangeStart && pos < rangeEnd) {
 				const segStart = Math.max(pos, rangeStart);
 				const segLen = Math.min(end, rangeEnd) - segStart;
-				const tr = 'atom' in run ? null : (run as TextRun);
 				const at = segStart - del;
-				if (!tr || strMark(tr.marks, SUGGESTION_INSERT_MARK)) {
+				if ('atom' in run || str(run.marks?.[SUGGESTION_INSERT_MARK])) {
 					rewritten.push({ op: 'splice', block: blockId, offset: at, del: segLen });
 					del += segLen;
 				} else {
@@ -220,7 +209,7 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
 						marks: {
 							[SUGGESTION_DELETE_MARK]:
 								txSharedId ??
-								((!hasIns && strMark(tr.marks, SUGGESTION_DELETE_MARK)) || ensureTxId())
+								((!hasIns && str(run.marks?.[SUGGESTION_DELETE_MARK])) || ensureTxId())
 						}
 					});
 					kept += segLen;
@@ -237,10 +226,10 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
 			const seen = new Set<BlockId>();
 			const q = [...op.ids];
 			for (const id of q) {
-				if (seen.has(id) || !tx.doc.block(id)) continue;
+				if (seen.has(id) || !doc.block(id)) continue;
 				seen.add(id);
-				q.push(...tx.doc.children(id));
-				markRangeDeleted(id, 0, tx.doc.lengthOf(id));
+				q.push(...doc.children(id));
+				markRangeDeleted(id, 0, doc.lengthOf(id));
 			}
 		} else if (op.op !== 'splice') rewritten.push(op);
 		else {
@@ -257,7 +246,7 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
 					marks = { ...op.marks };
 					delete marks[SUGGESTION_DELETE_MARK];
 					marks[SUGGESTION_INSERT_MARK] =
-						txSharedId ?? (strMark(marks, SUGGESTION_INSERT_MARK) || ensureTxId());
+						txSharedId ?? (str(marks[SUGGESTION_INSERT_MARK]) || ensureTxId());
 				}
 				rewritten.push({
 					op: 'splice',
@@ -281,7 +270,6 @@ const rewriteSuggestingTx = (editor: Editor, tx: Tx): boolean | void => {
 		isRange(sel) &&
 		(hasIns ||
 			(!!firstPureDelete &&
-				preSel &&
 				isRange(preSel) &&
 				isCollapsed(preSel) &&
 				samePoint(preSel.anchor, firstPureDelete)))
@@ -300,9 +288,9 @@ const sugMark = (tag: string, cls: string) => ({
 	class: cls,
 	attrs: (v: unknown) => ({ 'data-suggestion-id': str(v) || null })
 });
-const SUGGESTION_MARKS = {
-	[SUGGESTION_INSERT_MARK]: sugMark('ins', 'v9-suggestion-insert'),
-	[SUGGESTION_DELETE_MARK]: sugMark('del', 'v9-suggestion-delete')
+const SUGGESTION_MARKS = /* @__PURE__ */ {
+	[SUGGESTION_INSERT_MARK]: /* @__PURE__ */ sugMark('ins', 'v9-suggestion-insert'),
+	[SUGGESTION_DELETE_MARK]: /* @__PURE__ */ sugMark('del', 'v9-suggestion-delete')
 };
 
 /**
@@ -314,10 +302,10 @@ export const suggestionsPlugin = (): Plugin => (editor) => {
 	const bridge = getBridge(editor);
 	return {
 		marks: SUGGESTION_MARKS,
-		onBeforeCommit: (tx) => {
-			if (!bridge.suggesting || tx.origin === SUGGESTION_ORIGIN) return;
-			return rewriteSuggestingTx(editor, tx);
-		},
+		onBeforeCommit: (tx) =>
+			bridge.suggesting && tx.origin !== SUGGESTION_ORIGIN
+				? rewriteSuggestingTx(editor, tx)
+				: undefined,
 		onDestroy: () => {
 			bridge.suggesting = false;
 		}
@@ -346,30 +334,28 @@ export const createSuggestionsController = (
 	opts: SuggestionsControllerOptions = {}
 ): SuggestionsController => {
 	// Ensure suggestion mark descriptors exist even if controller is used standalone.
-	for (const [k, v] of Object.entries(SUGGESTION_MARKS)) {
+	for (const [k, v] of Object.entries(SUGGESTION_MARKS))
 		if (!editor.marks.has(k)) editor.marks.set(k, v);
-	}
 
 	const bridge = getBridge(editor);
-	const setSuggesting = (value: boolean) => {
-		bridge.suggesting = value;
-	};
-	if (opts.suggesting !== undefined) setSuggesting(opts.suggesting);
+	if (opts.suggesting !== undefined) bridge.suggesting = opts.suggesting;
 	if (opts.author !== undefined) bridge.author = opts.author;
 
 	const localMap = new Map<string, LocalEntry>();
 	const listeners = new Set<(state: SuggestionsState) => void>();
 
+	const resolvePt = (entry: LocalEntry): Point =>
+		(entry.anchor ? editor.backend.resolveAnchor(entry.anchor) : null) ?? {
+			block: entry.blockId,
+			offset: entry.offset
+		};
+
 	const resolveEntry = (entry: LocalEntry): Suggestion => {
-		const resolved = entry.anchor ? editor.backend.resolveAnchor(entry.anchor) : null;
-		const blockId = resolved?.block ?? entry.blockId;
-		const offset = resolved?.offset ?? entry.offset;
-		const kind: SuggestionKind =
-			entry.replaceLength > 0 ? (entry.content ? 'replace' : 'delete') : 'insert';
+		const { block: blockId, offset } = resolvePt(entry);
 		return {
 			id: entry.id,
 			mode: 'local',
-			kind,
+			kind: entry.replaceLength > 0 ? (entry.content ? 'replace' : 'delete') : 'insert',
 			blockId,
 			offset,
 			content: entry.content,
@@ -396,28 +382,18 @@ export const createSuggestionsController = (
 	const orderedTracked = (filterId?: string): TrackedSeg[] => {
 		if (cachedVersion !== editor.doc.version) rebuildTrackedCache();
 		if (!trackedByBlock.size) return [];
-		const ids = [...trackedByBlock.keys()].sort(
-			(a, b) => editor.doc.indexOf(a) - editor.doc.indexOf(b)
-		);
-		const segs: TrackedSeg[] = [];
-		for (const id of ids) {
-			for (const s of trackedByBlock.get(id)!) {
-				if (!filterId || s.id === filterId) segs.push(s);
-			}
-		}
-		return segs;
+		return [...trackedByBlock.keys()]
+			.sort((a, b) => editor.doc.indexOf(a) - editor.doc.indexOf(b))
+			.flatMap((id) => {
+				const arr = trackedByBlock.get(id)!;
+				return filterId ? arr.filter((s) => s.id === filterId) : arr;
+			});
 	};
 
 	const list = (): readonly Suggestion[] => {
 		const locals: Suggestion[] = [];
-		for (const entry of localMap.values()) {
-			if (
-				editor.doc.block(entry.blockId) ||
-				(entry.anchor && editor.backend.resolveAnchor(entry.anchor))
-			) {
-				locals.push(resolveEntry(entry));
-			}
-		}
+		for (const entry of localMap.values())
+			if (editor.doc.block(resolvePt(entry).block)) locals.push(resolveEntry(entry));
 		const segs = orderedTracked();
 		return segs.length ? [...locals, ...aggregateTracked(segs)] : locals;
 	};
@@ -435,17 +411,11 @@ export const createSuggestionsController = (
 	const offChange = editor.onChange((change) => {
 		let touched = false;
 		if (cachedVersion !== editor.doc.version) {
-			for (const id of change.removed) {
-				if (trackedByBlock.delete(id)) touched = true;
-			}
+			for (const id of change.removed) if (trackedByBlock.delete(id)) touched = true;
 			for (const id of change.dirty) {
 				const next = scanBlockTracked(editor, id);
-				if (next.length) {
-					trackedByBlock.set(id, next);
-					touched = true;
-				} else if (trackedByBlock.delete(id)) {
-					touched = true;
-				}
+				if (next.length) (trackedByBlock.set(id, next), (touched = true));
+				else if (trackedByBlock.delete(id)) touched = true;
 			}
 			cachedVersion = editor.doc.version;
 		}
@@ -458,30 +428,24 @@ export const createSuggestionsController = (
 		const segs = orderedTracked(filterId);
 		if (!segs.length) return false;
 
-		const stripKind = action === 'accept' ? 'insert' : 'delete';
-		const deleteKind = action === 'accept' ? 'delete' : 'insert';
-		const stripMark = action === 'accept' ? SUGGESTION_INSERT_MARK : SUGGESTION_DELETE_MARK;
-
-		const toStrip = segs.filter((s) => s.kind === stripKind);
-		const toDelete = segs.filter((s) => s.kind === deleteKind);
-
-		// Group deletions by block and apply right-to-left so earlier offsets stay valid.
+		const isAccept = action === 'accept';
+		const stripKind = isAccept ? 'insert' : 'delete';
+		const stripMark = isAccept ? SUGGESTION_INSERT_MARK : SUGGESTION_DELETE_MARK;
 		const delByBlock = new Map<BlockId, TrackedSeg[]>();
-		for (const seg of toDelete) {
-			const arr = delByBlock.get(seg.blockId) ?? [];
-			arr.push(seg);
-			delByBlock.set(seg.blockId, arr);
-		}
 
 		editor.transact((tx) => {
-			for (const seg of toStrip) {
-				tx.format(seg.blockId, seg.offset, seg.len, { [stripMark]: null });
+			for (const seg of segs) {
+				if (seg.kind === stripKind)
+					tx.format(seg.blockId, seg.offset, seg.len, { [stripMark]: null });
+				else {
+					let arr = delByBlock.get(seg.blockId);
+					if (!arr) delByBlock.set(seg.blockId, (arr = []));
+					arr.push(seg);
+				}
 			}
 			for (const [blockId, listForBlock] of delByBlock) {
 				listForBlock.sort((a, b) => b.offset - a.offset);
-				for (const seg of listForBlock) {
-					tx.splice(blockId, seg.offset, seg.len);
-				}
+				for (const seg of listForBlock) tx.splice(blockId, seg.offset, seg.len);
 			}
 		}, SUGGESTION_ORIGIN);
 
@@ -490,16 +454,12 @@ export const createSuggestionsController = (
 
 	const acceptLocalEntry = (entry: LocalEntry): boolean => {
 		if (editor.readonly) return false;
-		const resolved = entry.anchor ? editor.backend.resolveAnchor(entry.anchor) : null;
-		const target = resolved ?? { block: entry.blockId, offset: entry.offset };
-		if (!editor.doc.block(target.block)) {
-			localMap.delete(entry.id);
-			return false;
-		}
+		const target = resolvePt(entry);
 		localMap.delete(entry.id);
+		if (!editor.doc.block(target.block)) return false;
 		const maxLen = editor.doc.lengthOf(target.block);
-		const at = Math.max(0, Math.min(target.offset, maxLen));
-		const del = Math.max(0, Math.min(entry.replaceLength, maxLen - at));
+		const at = clamp0(target.offset, maxLen);
+		const del = clamp0(entry.replaceLength, maxLen - at);
 		const baseMarks = stripSuggestionMarks(editor.doc.marksAt({ block: target.block, offset: at }));
 
 		editor.transact((tx) => {
@@ -508,7 +468,7 @@ export const createSuggestionsController = (
 				at,
 				del,
 				entry.content || undefined,
-				Object.keys(baseMarks).length ? baseMarks : undefined
+				hasKeys(baseMarks) ? baseMarks : undefined
 			);
 			tx.select(caret(target.block, at + entry.content.length));
 		}, SUGGESTION_ORIGIN);
@@ -538,43 +498,6 @@ export const createSuggestionsController = (
 		const entry = localMap.get(id);
 		return !!entry && (fn(entry) && emit(), true);
 	};
-	const update = (id: string, content: string): boolean =>
-		mutateLocal(id, (e) => e.content !== content && ((e.content = content), true));
-
-	const append = (id: string, chunk: string): boolean =>
-		mutateLocal(id, (e) => !!chunk && ((e.content += chunk), true));
-
-	const accept = (id: string): boolean => {
-		const local = localMap.get(id);
-		return local ? acceptLocalEntry(local) && (emit(), true) : commitTracked('accept', id);
-	};
-
-	const reject = (id: string): boolean =>
-		localMap.delete(id) ? (emit(), true) : commitTracked('reject', id);
-
-	const acceptAll = (): boolean => {
-		if (editor.readonly) return false;
-		let changed = false;
-		const locals = [...localMap.values()]
-			.map((entry) => ({ entry, resolved: resolveEntry(entry) }))
-			.sort(
-				(a, b) =>
-					editor.doc.indexOf(b.resolved.blockId) - editor.doc.indexOf(a.resolved.blockId) ||
-					b.resolved.offset - a.resolved.offset
-			);
-		for (const { entry } of locals) changed = acceptLocalEntry(entry) || changed;
-		if (commitTracked('accept')) changed = true;
-		if (changed) emit();
-		return changed;
-	};
-
-	const rejectAll = (): boolean => {
-		let changed = localMap.size > 0;
-		if (changed) localMap.clear();
-		if (commitTracked('reject')) changed = true;
-		if (changed) emit();
-		return changed;
-	};
 
 	return {
 		get suggesting() {
@@ -582,7 +505,7 @@ export const createSuggestionsController = (
 		},
 		set suggesting(value: boolean) {
 			if (bridge.suggesting === value) return;
-			setSuggesting(value);
+			bridge.suggesting = value;
 			const sel = editor.selection;
 			if (!value && isRange(sel) && isCollapsed(sel)) {
 				const p = sel.anchor;
@@ -596,12 +519,36 @@ export const createSuggestionsController = (
 			return snapshot();
 		},
 		add,
-		update,
-		append,
-		accept,
-		reject,
-		acceptAll,
-		rejectAll,
+		update: (id, content) =>
+			mutateLocal(id, (e) => e.content !== content && ((e.content = content), true)),
+		append: (id, chunk) => mutateLocal(id, (e) => !!chunk && ((e.content += chunk), true)),
+		accept: (id) => {
+			const local = localMap.get(id);
+			return local ? acceptLocalEntry(local) && (emit(), true) : commitTracked('accept', id);
+		},
+		reject: (id) => (localMap.delete(id) ? (emit(), true) : commitTracked('reject', id)),
+		acceptAll: () => {
+			if (editor.readonly) return false;
+			let changed = false;
+			const locals = [...localMap.values()]
+				.map((entry) => ({ entry, resolved: resolveEntry(entry) }))
+				.sort(
+					(a, b) =>
+						editor.doc.indexOf(b.resolved.blockId) - editor.doc.indexOf(a.resolved.blockId) ||
+						b.resolved.offset - a.resolved.offset
+				);
+			for (const { entry } of locals) changed = acceptLocalEntry(entry) || changed;
+			if (commitTracked('accept')) changed = true;
+			if (changed) emit();
+			return changed;
+		},
+		rejectAll: () => {
+			let changed = localMap.size > 0;
+			if (changed) localMap.clear();
+			if (commitTracked('reject')) changed = true;
+			if (changed) emit();
+			return changed;
+		},
 		list,
 		get: (id) => list().find((s) => s.id === id),
 		subscribe: (fn) => (listeners.add(fn), () => listeners.delete(fn)),

@@ -149,8 +149,11 @@ describe('Wave 1 & Wave 2 regressions and invariants', () => {
 		freshHandle.dispatchEvent(new Event('lostpointercapture'));
 		off();
 		expect(commits).toBe(1);
-		const committedWidths = editor.doc.block(tableId)?.data.columns as number[];
-		expect(committedWidths[0]!).toBeGreaterThan(200);
+		const committedWidths = editor.doc.block(tableId)?.data.columns as {
+			id: string;
+			width?: number;
+		}[];
+		expect(committedWidths[0]!.width).toBeGreaterThan(200);
 
 		// Escape cancels a column drag and restores starting widths
 		editor.setSelection(caret('p1', 0));

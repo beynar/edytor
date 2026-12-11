@@ -7,7 +7,7 @@ import {
 import { keySegment, type DataPatch } from '../crdt/data.js';
 import { effectOf } from '../crdt/doc/plan.js';
 import type { DocSuggest, SuggestionRecord } from '../crdt/doc/suggest.js';
-import type { DocAnchor, Plan, PlanStep } from '../crdt/doc/types.js';
+import type { DocAnchor, Plan, PlanStep, Prepared } from '../crdt/doc/types.js';
 import type { DocFacade } from '../crdt/edytor-doc.js';
 import type { EngineDoc, EngineNode } from '../crdt/engine-api.js';
 import type {
@@ -154,12 +154,54 @@ const collectSpecIds = (spec: BlockSpec, out: Set<BlockId>): void => {
 };
 
 const isPlainTextOp = (ops: readonly Op[]): boolean => {
-	if (ops.length !== 1) return false;
-	const o = ops[0]!;
-	if (o.op !== 'splice') return false;
-	if (o.del === 0 && typeof o.ins === 'string' && !o.ins.includes('\n')) return true;
-	if (o.del > 0 && o.ins === undefined) return true;
-	return false;
+	const o = ops.length === 1 ? ops[0]! : null;
+	return (
+		o?.op === 'splice' &&
+		((o.del === 0 && typeof o.ins === 'string' && !o.ins.includes('\n')) ||
+			(o.del > 0 && o.ins === undefined))
+	);
+};
+
+export const clamp = (v: number, hi: number) => (v < 0 ? 0 : v > hi ? hi : v);
+const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
+
+export const isFormatEntry = (v: unknown): v is FormatSuggestionEntry =>
+	obj(v) && obj(v.s) && obj(v.e) && obj(v.m) && !Array.isArray(v.m) && hasKeys(v.m);
+
+export const eachPendingFormat = (
+	node: EngineNode,
+	fn: (fid: string, entry: FormatSuggestionEntry) => void
+): void => {
+	for (const key of node.attrKeys()) {
+		if (!key.startsWith(FORMAT_ATTR_PREFIX)) continue;
+		const fid = key.slice(4);
+		const settled = node.getAttr(FORMAT_SETTLED_PREFIX + fid);
+		if (settled === 1 || settled === 0) continue;
+		const val = node.getAttr(key);
+		if (isFormatEntry(val)) fn(fid, val);
+	}
+};
+
+export const withHistorySel = (
+	backend: CrdtBackend,
+	editor: Editor,
+	reset: () => void,
+	fn: () => void
+): void => {
+	backend.stopCapturing();
+	reset();
+	const h = portsOf(backend).hist as HistoryHook | undefined;
+	if (h) {
+		h.before = captureSel(backend, editor.selection);
+		h.last = undefined;
+	}
+	try {
+		fn();
+	} finally {
+		backend.stopCapturing();
+		reset();
+	}
+	if (h?.last) h.last.after = captureSel(backend, editor.selection);
 };
 
 const applyFormatSuggestion = (
@@ -187,37 +229,25 @@ const applyFormatSuggestion = (
 			if (!isOwnRecord(r)) continue;
 			const node = suggestRoot.getAttr(r.id) as EngineNode | undefined;
 			if (!node || !isNodeLike(node)) continue;
-			for (const attrKey of node.attrKeys()) {
-				if (!attrKey.startsWith(FORMAT_ATTR_PREFIX)) continue;
-				const fid = attrKey.slice(FORMAT_ATTR_PREFIX.length);
-				const settled = node.getAttr(FORMAT_SETTLED_PREFIX + fid);
-				if (settled === 1 || settled === 0) continue;
-				const val = node.getAttr(attrKey);
-				if (!val || typeof val !== 'object') continue;
-				const entry = val as Partial<FormatSuggestionEntry>;
-				if (!entry.s || !entry.e || !entry.m || typeof entry.m !== 'object') continue;
+			eachPendingFormat(node, (fid, entry) => {
 				const mKeys = Object.keys(entry.m);
-				if (mKeys.length !== 1 || mKeys[0] !== k || entry.m[k] !== v) continue;
-				const rs = facade.resolveAnchor(entry.s as DocAnchor);
-				const re = facade.resolveAnchor(entry.e as DocAnchor);
+				if (mKeys.length !== 1 || mKeys[0] !== k || entry.m[k] !== v) return;
+				const rs = facade.resolveAnchor(entry.s);
+				const re = facade.resolveAnchor(entry.e);
 				if (
-					rs &&
-					re &&
-					rs.blockId === block &&
-					re.blockId === block &&
+					rs?.blockId === block &&
+					re?.blockId === block &&
 					rs.offset === from &&
 					re.offset === from + len
 				) {
 					toToggle.push({ node, fid });
 				}
-			}
+			});
 		}
 		if (toToggle.length) {
 			runAsWriter(facade, doc, rec.writer, () => {
 				ensureWriterBound(doc, rec.writer, user);
-				for (const t of toToggle) {
-					t.node.setAttr(FORMAT_SETTLED_PREFIX + t.fid, 0);
-				}
+				for (const t of toToggle) t.node.setAttr(FORMAT_SETTLED_PREFIX + t.fid, 0);
 			});
 			return;
 		}
@@ -225,13 +255,11 @@ const applyFormatSuggestion = (
 
 	const s = facade.anchorAt(block, from, 'right');
 	const e = facade.anchorAt(block, from + len, 'left');
-	if (!s || !e) return;
-	const recNode = suggestRoot.getAttr(rec.id) as EngineNode | undefined;
+	const recNode = s && e ? (suggestRoot.getAttr(rec.id) as EngineNode | undefined) : undefined;
 	if (!recNode) return;
-	const fid = nextId('f');
 	runAsWriter(facade, doc, rec.writer, () => {
 		ensureWriterBound(doc, rec.writer, user);
-		recNode.setAttr(FORMAT_ATTR_PREFIX + fid, { s, e, m: norm });
+		recNode.setAttr(FORMAT_ATTR_PREFIX + nextId('f'), { s, e, m: norm });
 	});
 };
 
@@ -253,6 +281,23 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 		lastTrack = null;
 	};
 
+	const isSplitBorn = (id: BlockId) => {
+		const s = facade.part.view().own.streamOf(id);
+		return !!s && s.home !== id;
+	};
+	const isOwnCreatedBlock = (id: BlockId) => ctx.isOwnPendingBlock(id) && !isSplitBorn(id);
+	const sourceOf = (id: BlockId): BlockId | null | undefined => {
+		const { own } = facade.part.view();
+		const s = own.streamOf(id);
+		if (!s || s.home === id) return undefined;
+		const streams = own.streamsIn(s.home);
+		for (let i = streams.findIndex((x) => x.block === id) - 1; i >= 0; i--) {
+			const owner = own.ownerOf(streams[i]!.block);
+			if (typeof owner === 'string' && owner !== id && facade.isVisibleBlock(owner)) return owner;
+		}
+		return null;
+	};
+
 	const onBeforeCommit = (tx: Tx): boolean | void => {
 		if (ctx.getMode() !== 'suggest') return undefined;
 		if (!tx.ops.length) return undefined;
@@ -264,61 +309,53 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 		};
 
 		// Pre-validate before opening a suggestion record or mutating undo capture state.
-		const willCreate = new Set<BlockId>();
+		const willCreateFresh = new Set<BlockId>();
+		const willSplit = new Map<BlockId, BlockId>();
+		const willExist = (id: BlockId): boolean => willCreateFresh.has(id) || willSplit.has(id);
+		const isOwnSplitSource = (from: BlockId, into: BlockId) =>
+			ctx.isOwnPendingBlock(from) && isSplitBorn(from) && into === sourceOf(from);
+		const canMergePlanned = (from: BlockId, into: BlockId): boolean =>
+			willCreateFresh.has(from) ||
+			isOwnCreatedBlock(from) ||
+			willSplit.get(from) === into ||
+			isOwnSplitSource(from, into);
 		const hasDeleteOrRemove = tx.ops.some(
 			(o) => (o.op === 'splice' && o.del > 0) || o.op === 'remove'
 		);
 		for (const op of tx.ops) {
 			if (op.op === 'insert') {
-				for (const s of op.blocks) collectSpecIds(s, willCreate);
+				for (const s of op.blocks) collectSpecIds(s, willCreateFresh);
 			} else if (op.op === 'split') {
 				if (
-					!willCreate.has(op.block) &&
+					!willExist(op.block) &&
 					facade.isVisibleBlock(op.block) &&
 					facade.childrenIds(op.block).length > 0
-				) {
+				)
 					return refuse('split');
-				}
-				willCreate.add(op.newId);
-			} else if (op.op === 'move') {
-				return refuse('move');
-			} else if (op.op === 'merge') {
-				const ownFrom = willCreate.has(op.from) || ctx.isOwnPendingBlock(op.from);
-				if (!ownFrom && !hasDeleteOrRemove) return refuse('merge');
+				willSplit.set(op.newId, op.block);
+			} else if (op.op === 'move') return refuse('move');
+			else if (op.op === 'merge') {
+				if (!canMergePlanned(op.from, op.into) && !hasDeleteOrRemove) return refuse('merge');
 			} else if (op.op === 'patch') {
 				if (op.target === null) return refuse('patch-doc');
-				if (!willCreate.has(op.target) && !ctx.isOwnPendingBlock(op.target)) {
-					return refuse('patch');
-				}
+				if (!willExist(op.target) && !ctx.isOwnPendingBlock(op.target)) return refuse('patch');
 			}
 		}
 
 		const hasEffect = tx.ops.some((op) => {
-			switch (op.op) {
-				case 'splice':
-					return (
-						(willCreate.has(op.block) || facade.isVisibleBlock(op.block)) &&
-						(op.del > 0 || (op.ins !== undefined && op.ins !== ''))
-					);
-				case 'format':
-					return (
-						op.len > 0 &&
-						hasKeys(op.marks) &&
-						(willCreate.has(op.block) || facade.isVisibleBlock(op.block))
-					);
-				case 'insert':
-					return op.blocks.length > 0;
-				case 'split':
-					return willCreate.has(op.block) || facade.isVisibleBlock(op.block);
-				case 'remove':
-					return op.ids.some((id) => willCreate.has(id) || facade.isVisibleBlock(id));
-				case 'merge':
-					return willCreate.has(op.from) || ctx.isOwnPendingBlock(op.from);
-				case 'patch':
-					return op.target !== null && (op.type !== undefined || op.data !== undefined);
-				default:
-					return false;
-			}
+			if (op.op === 'insert') return op.blocks.length > 0;
+			if (op.op === 'remove')
+				return op.ids.some((id) => willExist(id) || facade.isVisibleBlock(id));
+			if (op.op === 'merge') return canMergePlanned(op.from, op.into);
+			if (op.op === 'patch')
+				return op.target !== null && (op.type !== undefined || op.data !== undefined);
+			if (op.op === 'move') return false;
+			if (!willExist(op.block) && !facade.isVisibleBlock(op.block)) return false;
+			return op.op === 'split'
+				? true
+				: op.op === 'format'
+					? op.len > 0 && hasKeys(op.marks)
+					: op.del > 0 || (op.ins !== undefined && op.ins !== '');
 		});
 		if (!hasEffect) {
 			tx.ops.length = 0;
@@ -357,28 +394,103 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 		}
 
 		const rec = ctx.ensureActive();
-		const createdInTx = new Set<BlockId>();
-		const keptSpans = new Map<BlockId, { at: number; len: number }[]>();
-		const toDisplayOffset = (block: BlockId, logicalOffset: number): number => {
-			const spans = keptSpans.get(block);
-			if (!spans?.length) return logicalOffset;
-			let d = logicalOffset;
-			for (const s of spans) {
-				if (d >= s.at) d += s.len;
+		const createdFreshInTx = new Set<BlockId>();
+		const splitInTx = new Set<BlockId>();
+		type Span = [number, number];
+		const keptSpans = new Map<BlockId, Span[]>();
+		const virtualTail = new Map<BlockId, { block: BlockId; start: number }[]>();
+		const logicalLen = (b: BlockId) =>
+			Math.max(0, facade.displayLength(b) - (keptSpans.get(b)?.reduce((a, s) => a + s[1], 0) ?? 0));
+		const resolveVirtual = (block: BlockId, offset: number) => {
+			const segs = virtualTail.get(block);
+			if (segs)
+				for (let i = segs.length - 1; i >= 0; i--)
+					if (offset > segs[i]!.start)
+						return { block: segs[i]!.block, offset: offset - segs[i]!.start };
+			return { block, offset };
+		};
+		const toDisplay = (b: BlockId, off: number, end = false) => {
+			let d = off;
+			for (const [st, ln] of keptSpans.get(b) ?? []) {
+				if (end ? d > st : d >= st) d += ln;
+				else break;
 			}
 			return d;
 		};
-		const recordKept = (block: BlockId, at: number, len: number) => {
-			if (len <= 0) return;
-			let list = keptSpans.get(block);
-			if (!list) keptSpans.set(block, (list = []));
-			list.push({ at, len });
+		const setSpans = (b: BlockId, raw: Span[]) => {
+			raw.sort((x, y) => x[0] - y[0]);
+			const out: Span[] = [];
+			for (const [st, ln] of raw) {
+				if (ln <= 0) continue;
+				const p = out.at(-1);
+				if (p && p[0] + p[1] >= st) p[1] = Math.max(p[0] + p[1], st + ln) - p[0];
+				else out.push([st, ln]);
+			}
+			if (out.length) keptSpans.set(b, out);
+			else keptSpans.delete(b);
+		};
+		const updateKept = (
+			b: BlockId,
+			dOff: number,
+			del: number,
+			actDel: number,
+			kept: number,
+			ins: number
+		) => {
+			const spans = keptSpans.get(b);
+			if (!spans?.length && kept <= 0) return;
+			const delEnd = dOff + del;
+			const delta = ins - actDel;
+			const next: Span[] = [];
+			for (const s of spans ?? []) {
+				const [st, ln] = s;
+				const sEnd = st + ln;
+				if (!del) {
+					if (st >= dOff) next.push([st + ins, ln]);
+					else if (sEnd > dOff) next.push([st, dOff - st], [dOff + ins, sEnd - dOff]);
+					else next.push(s);
+				} else if (sEnd <= dOff) next.push(s);
+				else if (st >= delEnd) next.push([st + delta, ln]);
+				else {
+					if (st < dOff) next.push([st, dOff - st]);
+					if (sEnd > delEnd) next.push([delEnd + delta, sEnd - delEnd]);
+				}
+			}
+			if (kept > 0) next.push([dOff, kept]);
+			setSpans(b, next);
+		};
+		const splitKept = (from: BlockId, dOff: number, into: BlockId) => {
+			const spans = keptSpans.get(from);
+			if (!spans?.length) return;
+			const l: Span[] = [];
+			const r: Span[] = [];
+			for (const s of spans) {
+				const [st, ln] = s;
+				const sEnd = st + ln;
+				if (sEnd <= dOff) l.push(s);
+				else if (st >= dOff) r.push([st - dOff, ln]);
+				else (l.push([st, dOff - st]), r.push([0, sEnd - dOff]));
+			}
+			setSpans(from, l);
+			setSpans(into, r);
 		};
 
 		let resAt: { block: BlockId; offset: number } | undefined;
 		let refusedReason: string | null = null;
 		let hasInsert = false;
 		let hasDelete = false;
+		const runPlan = (p: Prepared, reason: string, allowEmpty = false): boolean => {
+			if (!('writes' in p)) {
+				refusedReason = reason;
+				return false;
+			}
+			if (allowEmpty && !p.writes.length) return true;
+			if (suggest.apply(rec.id, p).result.status === 'refused') {
+				refusedReason = reason;
+				return false;
+			}
+			return true;
+		};
 
 		// Execute sequentially inside ONE outer transaction so each op prepares against live
 		// post-prior-op state (fixing multi-line paste and mixed text+format edits) while
@@ -388,10 +500,16 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 				if (refusedReason !== null) break;
 				switch (op.op) {
 					case 'splice': {
-						if (!facade.isVisibleBlock(op.block)) break;
-						const curLen = facade.displayLength(op.block);
-						const dOff = Math.max(0, Math.min(toDisplayOffset(op.block, op.offset), curLen));
-						const del = Math.min(Math.max(0, op.del), curLen - dOff);
+						const v = resolveVirtual(op.block, op.offset);
+						const blk = v.block;
+						if (!facade.isVisibleBlock(blk)) break;
+						const curLen = facade.displayLength(blk);
+						const dOff = clamp(toDisplay(blk, v.offset), curLen);
+						const dEnd =
+							op.del > 0
+								? Math.max(dOff, clamp(toDisplay(blk, v.offset + op.del, true), curLen))
+								: dOff;
+						const del = dEnd - dOff;
 						const hasIns = op.ins !== undefined && op.ins !== '';
 						if (del <= 0 && !hasIns) break;
 
@@ -399,7 +517,7 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 						let insLen = 0;
 						if (del > 0) {
 							hasDelete = true;
-							steps.push({ op: 'deleteText', id: op.block, offset: dOff, length: del });
+							steps.push({ op: 'deleteText', id: blk, offset: dOff, length: del });
 						}
 						if (hasIns) {
 							hasInsert = true;
@@ -407,72 +525,70 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 								const norm = op.marks ? normalizeMarksForCrdt(op.marks) : undefined;
 								steps.push({
 									op: 'insertText',
-									id: op.block,
+									id: blk,
 									offset: dOff,
 									text: op.ins,
 									...(norm && hasKeys(norm) ? { marks: norm } : {})
 								});
 								insLen = op.ins.length;
 							} else {
-								const atom = {
-									kind: 'inline' as const,
-									id: op.ins!.id ?? nextId('a'),
-									type: op.ins!.type,
-									data: op.ins!.data ?? {}
-								};
-								steps.push({ op: 'insertInline', id: op.block, offset: dOff, atom });
+								steps.push({
+									op: 'insertInline',
+									id: blk,
+									offset: dOff,
+									atom: {
+										id: op.ins!.id ?? nextId('a'),
+										type: op.ins!.type,
+										data: op.ins!.data ?? {}
+									}
+								});
 								insLen = 1;
 							}
 						}
 						const planAt = hasIns
-							? { block: op.block, offset: dOff + insLen }
+							? { block: blk, offset: dOff + insLen }
 							: isForwardDelete
-								? { block: op.block, offset: dOff }
+								? { block: blk, offset: dOff }
 								: undefined;
-						const plan: Plan = {
-							ids: [op.block],
+						const res = suggest.apply(rec.id, {
+							ids: [blk],
 							writes: steps,
 							effect: effectOf(steps),
 							version: facade.runsView.version(),
 							...(planAt ? { at: planAt } : {})
-						};
-						const res = suggest.apply(rec.id, plan);
+						} as Plan);
 						if (res.result.status === 'refused') {
 							refusedReason = 'splice';
 							break;
 						}
-						if (del > 0) {
-							const afterLen = facade.displayLength(op.block);
-							const kept = del - (curLen + insLen - afterLen);
-							recordKept(op.block, dOff, kept);
+						const actualDel = Math.max(0, curLen + insLen - facade.displayLength(blk));
+						updateKept(blk, dOff, del, actualDel, Math.max(0, del - actualDel), insLen);
+						if (blk === op.block && insLen !== op.del) {
+							for (const seg of virtualTail.get(op.block) ?? [])
+								seg.start = Math.max(0, seg.start + insLen - op.del);
 						}
-						if (hasIns || isForwardDelete) {
-							resAt = res.at;
-						}
+						if (hasIns || isForwardDelete) resAt = res.at;
 						break;
 					}
 					case 'format': {
-						if (op.len <= 0 || !hasKeys(op.marks) || !facade.isVisibleBlock(op.block)) break;
-						const curLen = facade.displayLength(op.block);
-						const dFrom = Math.max(0, Math.min(toDisplayOffset(op.block, op.offset), curLen));
-						const dEnd = Math.max(
-							dFrom,
-							Math.min(toDisplayOffset(op.block, op.offset + op.len), curLen)
-						);
-						const dLen = dEnd - dFrom;
+						const v = resolveVirtual(op.block, op.offset);
+						const blk = v.block;
+						if (op.len <= 0 || !hasKeys(op.marks) || !facade.isVisibleBlock(blk)) break;
+						const curLen = facade.displayLength(blk);
+						const dFrom = clamp(toDisplay(blk, v.offset), curLen);
+						const dLen =
+							Math.max(dFrom, clamp(toDisplay(blk, v.offset + op.len, true), curLen)) - dFrom;
 						if (dLen <= 0) break;
 						const norm = normalizeMarksForCrdt(op.marks);
 						if (!hasKeys(norm)) break;
-						if (createdInTx.has(op.block) || ctx.isOwnPendingBlock(op.block)) {
-							const p = facade.prepare.formatRange(op.block, dFrom, dLen, norm);
-							if ('writes' in p && p.writes.length) {
-								const res = suggest.apply(rec.id, p);
-								if (res.result.status === 'refused') {
-									refusedReason = 'format';
-									break;
-								}
-							}
-						} else {
+						let formattedDirectly = false;
+						if (createdFreshInTx.has(blk) || isOwnCreatedBlock(blk)) {
+							const p = facade.prepare.formatRange(blk, dFrom, dLen, norm);
+							formattedDirectly =
+								'writes' in p &&
+								(!p.writes.length || suggest.apply(rec.id, p).result.status !== 'refused');
+						}
+						if (!formattedDirectly) {
 							applyFormatSuggestion(
 								facade,
 								doc,
@@ -480,7 +596,7 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 								rec,
 								user,
 								ctx.isOwnRecord,
-								op.block,
+								blk,
 								dFrom,
 								dLen,
 								norm
@@ -491,44 +607,29 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 					case 'insert': {
 						if (!op.blocks.length) break;
 						const addedIds = new Set<BlockId>();
-						const crdtSpecs = op.blocks.map((s) => toCrdtSpec(s, addedIds));
 						const p = facade.prepare.insertBlocks(
 							{ parent: op.parent, index: op.index },
-							crdtSpecs
+							op.blocks.map((s) => toCrdtSpec(s, addedIds))
 						);
-						if (!('writes' in p)) {
-							refusedReason = 'insert';
-							break;
-						}
-						const res = suggest.apply(rec.id, p);
-						if (res.result.status === 'refused') {
-							refusedReason = 'insert';
-							break;
-						}
-						for (const id of addedIds) createdInTx.add(id);
+						if (!runPlan(p, 'insert')) break;
+						for (const id of addedIds) createdFreshInTx.add(id);
 						resAt = undefined;
 						break;
 					}
 					case 'split': {
-						if (!facade.isVisibleBlock(op.block)) break;
-						const curLen = facade.displayLength(op.block);
-						const dOff = Math.max(0, Math.min(toDisplayOffset(op.block, op.offset), curLen));
+						const v = resolveVirtual(op.block, op.offset);
+						const blk = v.block;
+						if (!facade.isVisibleBlock(blk)) break;
+						const dOff = clamp(toDisplay(blk, v.offset), facade.displayLength(blk));
 						const p = facade.prepare.splitBlock(
-							op.block,
+							blk,
 							dOff,
 							op.newId,
 							op.type ? { type: op.type } : undefined
 						);
-						if (!('writes' in p)) {
-							refusedReason = 'split';
-							break;
-						}
-						const res = suggest.apply(rec.id, p);
-						if (res.result.status === 'refused') {
-							refusedReason = 'split';
-							break;
-						}
-						createdInTx.add(op.newId);
+						if (!runPlan(p, 'split')) break;
+						splitInTx.add(op.newId);
+						splitKept(blk, dOff, op.newId);
 						resAt = undefined;
 						break;
 					}
@@ -536,48 +637,45 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 						const liveIds = [...new Set(op.ids.filter((id) => facade.isVisibleBlock(id)))];
 						if (!liveIds.length) break;
 						if (op.promote) {
-							const p = facade.prepare.deleteBlocks(liveIds);
-							if (!('writes' in p)) {
-								refusedReason = 'remove';
-								break;
-							}
-							const res = suggest.apply(rec.id, p);
-							if (res.result.status === 'refused') {
-								refusedReason = 'remove';
-								break;
-							}
+							runPlan(facade.prepare.deleteBlocks(liveIds), 'remove');
 						} else {
 							for (const id of pruneAncestors(facade, liveIds)) {
-								const p = facade.prepare.deleteBlock(id, { keepChildren: false });
-								if (!('writes' in p)) {
-									refusedReason = 'remove';
+								if (!runPlan(facade.prepare.deleteBlock(id, { keepChildren: false }), 'remove'))
 									break;
-								}
-								const res = suggest.apply(rec.id, p);
-								if (res.result.status === 'refused') {
-									refusedReason = 'remove';
-									break;
-								}
 							}
 						}
 						resAt = undefined;
 						break;
 					}
 					case 'merge': {
-						if (!createdInTx.has(op.from) && !ctx.isOwnPendingBlock(op.from)) {
-							// Cross-block range delete / type-over / select-all: skip merge on non-own block
-							// while preserving the proposed text deletes and block removes.
+						if (
+							!createdFreshInTx.has(op.from) &&
+							!isOwnCreatedBlock(op.from) &&
+							!isOwnSplitSource(op.from, op.into)
+						) {
+							if (facade.isVisibleBlock(op.from) && facade.isVisibleBlock(op.into)) {
+								const existing = virtualTail.get(op.into) ?? [];
+								const last = existing.at(-1);
+								const tailBase = last ? last.start + logicalLen(last.block) : logicalLen(op.into);
+								existing.push({ block: op.from, start: tailBase });
+								for (const seg of virtualTail.get(op.from) ?? [])
+									existing.push({ block: seg.block, start: tailBase + seg.start });
+								virtualTail.delete(op.from);
+								virtualTail.set(op.into, existing);
+							}
 							break;
 						}
-						const p = facade.prepare.mergeBlocks(op.from, op.into);
-						if (!('writes' in p)) {
-							refusedReason = 'merge';
-							break;
-						}
-						const res = suggest.apply(rec.id, p);
-						if (res.result.status === 'refused') {
-							refusedReason = 'merge';
-							break;
+						const intoLenBefore = facade.isVisibleBlock(op.into)
+							? facade.displayLength(op.into)
+							: 0;
+						const fromSpans = keptSpans.get(op.from);
+						if (!runPlan(facade.prepare.mergeBlocks(op.from, op.into), 'merge')) break;
+						keptSpans.delete(op.from);
+						if (fromSpans?.length) {
+							setSpans(op.into, [
+								...(keptSpans.get(op.into) ?? []),
+								...fromSpans.map(([st, ln]): Span => [st + intoLenBefore, ln])
+							]);
 						}
 						resAt = undefined;
 						break;
@@ -587,36 +685,24 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 							refusedReason = 'patch-doc';
 							break;
 						}
-						if (!createdInTx.has(op.target) && !ctx.isOwnPendingBlock(op.target)) {
+						if (
+							!createdFreshInTx.has(op.target) &&
+							!splitInTx.has(op.target) &&
+							!ctx.isOwnPendingBlock(op.target)
+						) {
 							refusedReason = 'patch';
 							break;
 						}
-						if (op.type !== undefined) {
-							const p = facade.prepare.setBlockType(op.target, op.type);
-							if (!('writes' in p)) {
-								refusedReason = 'patch';
-								break;
-							}
-							const res = suggest.apply(rec.id, p);
-							if (res.result.status === 'refused') {
-								refusedReason = 'patch';
-								break;
-							}
-						}
-						if (op.data !== undefined) {
-							const p = facade.prepare.patchData(op.target, toDataPatches(op.data));
-							if (!('writes' in p)) {
-								refusedReason = 'patch';
-								break;
-							}
-							if (p.writes.length) {
-								const res = suggest.apply(rec.id, p);
-								if (res.result.status === 'refused') {
-									refusedReason = 'patch';
-									break;
-								}
-							}
-						}
+						if (
+							op.type !== undefined &&
+							!runPlan(facade.prepare.setBlockType(op.target, op.type), 'patch')
+						)
+							break;
+						if (
+							op.data !== undefined &&
+							!runPlan(facade.prepare.patchData(op.target, toDataPatches(op.data)), 'patch', true)
+						)
+							break;
 						break;
 					}
 				}

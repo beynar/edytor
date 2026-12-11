@@ -1248,14 +1248,15 @@ oracleProperty({
 	histories: {
 		arbitrary: undoIsolationArb,
 		runs: 40,
-		fixedSeeds: [9402],
+		fixedSeeds: [9402, -207623706],
 		bases: 2,
 		states: [
 			'phantom-undo-guard',
 			'format-reject-preserves-marks',
 			'format-undo-preserves-marks',
 			'format-accept-applies-marks',
-			'two-peer-undo-convergence'
+			'two-peer-undo-convergence',
+			'same-text-replace-format-sync'
 		],
 		constructed: [
 			{
@@ -1310,6 +1311,22 @@ oracleProperty({
 					formatResolution: 'accept',
 					formatMark: 'bold'
 				})
+			},
+			{
+				name: 'same-text-replace-format-sync-seq',
+				enters: ['same-text-replace-format-sync'],
+				build: (): UndoIsolationHistory => ({
+					twoPeer: true,
+					initialTexts: ['hello world', 'quick brown fox'],
+					steps: [
+						{ kind: 'suggest-insert-block', index: 0, text: 'a' },
+						{ kind: 'propose-format', blockIdx: 0, offset: 0, len: 1, mark: 'bold' },
+						{ kind: 'suggest-delete', blockIdx: 1, offset: 0, count: 1 },
+						{ kind: 'suggest-replace', blockIdx: 0, offset: 0, count: 1, text: 'a' }
+					],
+					formatResolution: 'reject',
+					formatMark: 'bold'
+				})
 			}
 		]
 	},
@@ -1321,6 +1338,14 @@ oracleProperty({
 		if (h.formatResolution === 'undo') tags.add('format-undo-preserves-marks');
 		if (h.formatResolution === 'accept') tags.add('format-accept-applies-marks');
 		if (h.twoPeer && h.steps.some((s) => s.kind === 'undo')) tags.add('two-peer-undo-convergence');
+		if (
+			h.twoPeer &&
+			h.steps.some((s) => s.kind === 'suggest-insert-block') &&
+			h.steps.some((s) => s.kind === 'propose-format') &&
+			h.steps.some((s) => s.kind === 'suggest-replace')
+		) {
+			tags.add('same-text-replace-format-sync');
+		}
 		return tags;
 	},
 	driver: (h, observe) => {

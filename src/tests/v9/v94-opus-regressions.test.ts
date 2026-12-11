@@ -10,11 +10,13 @@ import {
 	type RoomAccess
 } from '../../lib/collab-entry.js';
 import {
+	blocksSelection,
 	caret,
 	commentsPlugin,
 	createCommentsController,
 	createEditor,
 	deleteBackward,
+	deleteBlocks,
 	insertBlocks,
 	insertText,
 	markdownShortcutsPlugin,
@@ -30,6 +32,7 @@ import {
 	type JsonDoc,
 	type Plugin
 } from '../../lib/core-entry.js';
+import { moveTextRange } from '../../lib/commands/clipboard.js';
 import { ACTOR_PREFIX } from '../../lib/crdt/attribution/attribution.js';
 import type { EngineDoc } from '../../lib/crdt/engine-api.js';
 import { ATTRIBUTION_ROOT } from '../../lib/crdt/schema.js';
@@ -95,11 +98,11 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 
 		const ed1 = createEditor({
 			backend: b1,
-			plugins: [richTextPlugin(), reviewPlugin({ user: adaUser, mode: 'suggest' })]
+			plugins: [richTextPlugin(), reviewPlugin({ backend: b1, user: adaUser, mode: 'suggest' })]
 		});
 		const ed2 = createEditor({
 			backend: b2,
-			plugins: [richTextPlugin(), reviewPlugin({ user: adaUser, mode: 'suggest' })]
+			plugins: [richTextPlugin(), reviewPlugin({ backend: b2, user: adaUser, mode: 'suggest' })]
 		});
 		const rev1 = getReviewController(ed1)!;
 		const rev2 = getReviewController(ed2)!;
@@ -229,7 +232,7 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 			backend,
 			plugins: [
 				richTextPlugin(),
-				reviewPlugin({ user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+				reviewPlugin({ backend, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
 			]
 		});
 		const review = getReviewController(editor)!;
@@ -275,7 +278,11 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 			backend: adaBackend,
 			plugins: [
 				richTextPlugin(),
-				reviewPlugin({ user: { id: 'ada', name: 'Ada', color: '#2563eb' }, mode: 'suggest' })
+				reviewPlugin({
+					backend: adaBackend,
+					user: { id: 'ada', name: 'Ada', color: '#2563eb' },
+					mode: 'suggest'
+				})
 			]
 		});
 		const adaReview = getReviewController(adaEditor)!;
@@ -294,7 +301,11 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 				backend: samBackend,
 				plugins: [
 					richTextPlugin(),
-					reviewPlugin({ user: { id: 'sam', name: 'Sam', color: '#16a34a' }, mode: 'suggest' }),
+					reviewPlugin({
+						backend: samBackend,
+						user: { id: 'sam', name: 'Sam', color: '#16a34a' },
+						mode: 'suggest'
+					}),
 					captureSam
 				]
 			}
@@ -391,7 +402,7 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 			backend: b1,
 			plugins: [
 				richTextPlugin(),
-				reviewPlugin({ user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+				reviewPlugin({ backend: b1, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
 			]
 		});
 		const rev1 = getReviewController(ed1)!;
@@ -418,7 +429,7 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 			backend: b2,
 			plugins: [
 				richTextPlugin(),
-				reviewPlugin({ user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+				reviewPlugin({ backend: b2, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
 			]
 		});
 		const rev2 = getReviewController(ed2)!;
@@ -468,6 +479,7 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 				richTextPlugin(),
 				markdownShortcutsPlugin(),
 				reviewPlugin({
+					backend,
 					user: { id: 'ada', name: 'Ada' },
 					mode: 'suggest',
 					onRefuse: (reason, ops) => refused.push({ reason, opCount: ops.length })
@@ -561,7 +573,7 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 				backend,
 				plugins: [
 					richTextPlugin(),
-					reviewPlugin({ user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+					reviewPlugin({ backend, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
 				]
 			});
 			const review = getReviewController(editor)!;
@@ -585,7 +597,7 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 				backend,
 				plugins: [
 					richTextPlugin(),
-					reviewPlugin({ user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+					reviewPlugin({ backend, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
 				]
 			});
 			const review = getReviewController(editor)!;
@@ -607,7 +619,7 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 				backend,
 				plugins: [
 					richTextPlugin(),
-					reviewPlugin({ user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+					reviewPlugin({ backend, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
 				]
 			});
 			const review = getReviewController(editor)!;
@@ -634,7 +646,11 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 			backend: attackerBackend,
 			plugins: [
 				richTextPlugin(),
-				reviewPlugin({ user: { id: 'mallory', name: 'Mallory' }, mode: 'suggest' })
+				reviewPlugin({
+					backend: attackerBackend,
+					user: { id: 'mallory', name: 'Mallory' },
+					mode: 'suggest'
+				})
 			]
 		});
 
@@ -666,7 +682,11 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 				backend: victimBackend,
 				plugins: [
 					richTextPlugin(),
-					reviewPlugin({ user: { id: 'ada', name: 'Ada', color: '#2563eb' }, mode: 'edit' }),
+					reviewPlugin({
+						backend: victimBackend,
+						user: { id: 'ada', name: 'Ada', color: '#2563eb' },
+						mode: 'edit'
+					}),
 					captureVictim
 				]
 			}
@@ -704,14 +724,14 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 				backend: bAda,
 				plugins: [
 					richTextPlugin(),
-					reviewPlugin({ user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+					reviewPlugin({ backend: bAda, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
 				]
 			});
 			const edBob = createEditor({
 				backend: bBob,
 				plugins: [
 					richTextPlugin(),
-					reviewPlugin({ user: { id: 'bob', name: 'Bob' }, mode: 'edit' })
+					reviewPlugin({ backend: bBob, user: { id: 'bob', name: 'Bob' }, mode: 'edit' })
 				]
 			});
 			const revAda = getReviewController(edAda)!;
@@ -784,7 +804,7 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 				backend,
 				plugins: [
 					richTextPlugin(),
-					reviewPlugin({ user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+					reviewPlugin({ backend, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
 				]
 			});
 			const review = getReviewController(editor)!;
@@ -817,7 +837,7 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 			backend.destroy();
 		}
 
-		// 2. Late createCommentsController mounted AFTER applyRoomAccess set 'comment' inherits access: 'comment'
+		// 2. Late createCommentsController mounted AFTER applyRoomAccess inherits roomAccess ('comment' AND 'read')
 		{
 			const backend = createCrdtBackend({
 				initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'hello world' }] }] }
@@ -830,13 +850,58 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 			const off = applyRoomAccess(editor, sync);
 			expect(editor.readonly).toBe(true);
 
-			// Mount comments controller AFTER applyRoomAccess already ran
+			// Mount comments controller AFTER applyRoomAccess already set 'comment'
 			const comments = createCommentsController(editor, {
 				client: createMemoryCommentsClient({ user: 'cal' }),
 				me: { id: 'cal', name: 'Cal' }
 			});
 			expect(editor.readonly).toBe(true);
 			expect(comments.canComment).toBe(true);
+			const added = comments.addThread('Late comment allowed', {
+				id: 't_late_comment',
+				selection: rangeSelection(point('p1', 0), point('p1', 5))
+			});
+			expect(added).toBeTruthy();
+			expect(comments.getThread('t_late_comment')?.comments[0]?.body).toBe('Late comment allowed');
+			expect(
+				editor.transact((tx) => {
+					tx.splice('p1', 0, 0, 'X');
+					return true;
+				})
+			).toBeUndefined();
+			expect(editor.doc.textOf('p1')).toBe('hello world');
+
+			off();
+			comments.destroy();
+			editor.destroy();
+			backend.destroy();
+		}
+
+		// 2b. Companion check: late createCommentsController under 'read' inherits canComment === false (would fail under default 'write')
+		{
+			const backend = createCrdtBackend({
+				initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'hello world' }] }] }
+			});
+			const editor = createEditor({
+				backend,
+				plugins: [richTextPlugin(), commentsPlugin()]
+			});
+			const sync = makeMockSync('read');
+			const off = applyRoomAccess(editor, sync);
+			expect(editor.readonly).toBe(true);
+
+			const comments = createCommentsController(editor, {
+				client: createMemoryCommentsClient({ user: 'reader' }),
+				me: { id: 'reader', name: 'Reader' }
+			});
+			expect(editor.readonly).toBe(true);
+			expect(comments.canComment).toBe(false);
+			expect(
+				comments.addThread('Should be blocked', {
+					id: 't_late_read',
+					selection: rangeSelection(point('p1', 0), point('p1', 5))
+				})
+			).toBeNull();
 
 			off();
 			comments.destroy();
@@ -930,6 +995,522 @@ describe('v9.4 Opus Round-1 regressions (P0-1 through P2)', () => {
 			comments.destroy();
 			editor.destroy();
 			backend.destroy();
+		}
+	});
+});
+
+describe('v9.4 Opus Round-2 regressions (P0, P1, P2-1..P2-4)', () => {
+	const textsOf = (doc: JsonDoc): string[] =>
+		doc.children.map((c) => (c.runs ?? []).map((r) => ('text' in r ? r.text : '')).join(''));
+
+	const THREE_BLOCKS: JsonDoc = {
+		children: [
+			{ id: 'p0', type: 'paragraph', runs: [{ text: 'before' }] },
+			{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello World' }] },
+			{ id: 'p2', type: 'paragraph', runs: [{ text: 'after' }] }
+		]
+	};
+
+	test('P0 (local): all 3 split-tail rows, select-all + delete after split, and type-over across split preserve foreign text', () => {
+		const make = () => {
+			const backend = createCrdtBackend({ initial: THREE_BLOCKS });
+			const editor = createEditor({
+				backend,
+				plugins: [
+					richTextPlugin(),
+					reviewPlugin({ backend, user: { id: 'sam', name: 'Sam' }, mode: 'suggest' })
+				]
+			});
+			const review = getReviewController(editor)!;
+			return { backend, editor, review };
+		};
+
+		// Row 1: split Hello| World, block-select splitId, deleteBackward -> rejectAll & acceptAll
+		{
+			const { backend, editor, review } = make();
+			editor.setSelection(caret('p1', 5));
+			expect(splitBlock(editor)).toBe(true);
+			const splitId = editor.doc.order()[2]!;
+			expect(editor.doc.textOf(splitId)).toBe(' World');
+
+			editor.setSelection(blocksSelection([splitId]));
+			expect(deleteBackward(editor)).toBe(true);
+			expect(review.changes().some((c) => c.kind === 'delete' && c.text === ' World')).toBe(true);
+			expect(textsOf(review.baseJSON())).toEqual(['before', 'Hello World', 'after']);
+
+			expect(review.rejectAll()).toBe(true);
+			expect(review.changes()).toEqual([]);
+			expect(textsOf(editor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+			editor.destroy();
+			backend.destroy();
+		}
+		{
+			const { backend, editor, review } = make();
+			editor.setSelection(caret('p1', 5));
+			expect(splitBlock(editor)).toBe(true);
+			const splitId = editor.doc.order()[2]!;
+			expect(deleteBlocks(editor, [splitId])).toBe(true);
+			expect(review.acceptAll()).toBe(true);
+			expect(textsOf(editor.doc.toJSON())).toEqual(['before', 'Hello', 'after']);
+			editor.destroy();
+			backend.destroy();
+		}
+
+		// Row 2: split Hello| World, drag He|llo -> aft|er + Backspace
+		{
+			const { backend, editor, review } = make();
+			editor.setSelection(caret('p1', 5));
+			expect(splitBlock(editor)).toBe(true);
+
+			editor.setSelection(rangeSelection(point('p1', 2), point('p2', 3)));
+			expect(deleteBackward(editor)).toBe(true);
+			const delText = review
+				.changes()
+				.filter((c) => c.kind === 'delete')
+				.map((c) => c.text)
+				.join('');
+			expect(delText).toContain(' World');
+			expect(textsOf(review.baseJSON())).toEqual(['before', 'Hello World', 'after']);
+
+			expect(review.rejectAll()).toBe(true);
+			expect(textsOf(editor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+			editor.destroy();
+			backend.destroy();
+		}
+
+		// Row 3: split Hello| World, drag be|fore ->  Wo|rld + Backspace
+		{
+			const { backend, editor, review } = make();
+			editor.setSelection(caret('p1', 5));
+			expect(splitBlock(editor)).toBe(true);
+			const splitId = editor.doc.order()[2]!;
+
+			editor.setSelection(rangeSelection(point('p0', 2), point(splitId, 3)));
+			expect(deleteBackward(editor)).toBe(true);
+			expect(editor.doc.textOf('p0')).toBe('before');
+			expect(textsOf(review.baseJSON())).toEqual(['before', 'Hello World', 'after']);
+
+			expect(review.rejectAll()).toBe(true);
+			expect(textsOf(editor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+			editor.destroy();
+			backend.destroy();
+		}
+
+		// Select-all + delete after splitting
+		{
+			const { backend, editor, review } = make();
+			editor.setSelection(caret('p1', 5));
+			expect(splitBlock(editor)).toBe(true);
+
+			editor.setSelection(caret('p0', 0));
+			selectAll(editor);
+			expect(deleteBackward(editor)).toBe(true);
+			expect(textsOf(review.baseJSON())).toEqual(['before', 'Hello World', 'after']);
+
+			expect(review.rejectAll()).toBe(true);
+			expect(textsOf(editor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+			editor.destroy();
+			backend.destroy();
+		}
+
+		// Type-over across split
+		{
+			const { backend, editor, review } = make();
+			editor.setSelection(caret('p1', 5));
+			expect(splitBlock(editor)).toBe(true);
+			const splitId = editor.doc.order()[2]!;
+
+			editor.setSelection(rangeSelection(point('p1', 2), point(splitId, 3)));
+			expect(insertText(editor, 'X')).toBe(true);
+			expect(review.changes().some((c) => c.kind === 'insert' && c.text === 'X')).toBe(true);
+			expect(review.changes().some((c) => c.kind === 'delete')).toBe(true);
+			expect(textsOf(review.baseJSON())).toEqual(['before', 'Hello World', 'after']);
+
+			expect(review.rejectAll()).toBe(true);
+			expect(textsOf(editor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+			editor.destroy();
+			backend.destroy();
+		}
+	});
+
+	test('P1 (local): Cmd+B / toggleMark on split tail emits fmt/ proposal rather than direct mark', () => {
+		const initial: JsonDoc = {
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello World' }] }]
+		};
+		for (const decision of ['reject', 'accept'] as const) {
+			const backend = createCrdtBackend({ initial });
+			const editor = createEditor({
+				backend,
+				plugins: [
+					richTextPlugin(),
+					reviewPlugin({ backend, user: { id: 'sam', name: 'Sam' }, mode: 'suggest' })
+				]
+			});
+			const review = getReviewController(editor)!;
+
+			editor.setSelection(caret('p1', 5));
+			expect(splitBlock(editor)).toBe(true);
+			const splitId = editor.doc.order()[1]!;
+			expect(editor.doc.textOf(splitId)).toBe(' World');
+
+			editor.setSelection(rangeSelection(point(splitId, 1), point(splitId, 6)));
+			expect(toggleMark(editor, 'bold')).toBe(true);
+
+			// Must be a pending fmt/ suggestion, NOT a direct mark on the split block!
+			expect(editor.doc.marksAt(point(splitId, 2)).bold).toBeFalsy();
+			const fmt = review.changes().find((c) => c.kind === 'format');
+			expect(fmt).toBeTruthy();
+			expect(fmt?.text).toBe('World');
+			expect(fmt?.marks).toEqual({ bold: true });
+			expect(fmt?.formatId).toBeTruthy();
+
+			if (decision === 'reject') {
+				expect(review.rejectAll()).toBe(true);
+				expect(review.changes()).toEqual([]);
+				expect(editor.doc.toJSON().children).toEqual([
+					{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello World' }] }
+				]);
+			} else {
+				expect(review.acceptAll()).toBe(true);
+				expect(review.changes()).toEqual([]);
+				expect(editor.doc.toJSON().children).toEqual([
+					{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello' }] },
+					{
+						id: splitId,
+						type: 'paragraph',
+						runs: [{ text: ' ' }, { text: 'World', marks: { bold: true } }]
+					}
+				]);
+			}
+
+			editor.destroy();
+			backend.destroy();
+		}
+	});
+
+	test('P2-1 (local): setMode("edit"), mode = "edit", and suggesting = false are no-ops under access: "suggest"', () => {
+		const backend = createCrdtBackend({
+			initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello' }] }] }
+		});
+		const editor = createEditor({
+			backend,
+			plugins: [
+				richTextPlugin(),
+				reviewPlugin({ backend, user: { id: 'sam', name: 'Sam' }, mode: 'edit' })
+			]
+		});
+		const review = getReviewController(editor)!;
+		const sync = makeMockSync('suggest');
+		const off = applyRoomAccess(editor, sync);
+
+		expect(review.mode).toBe('suggest');
+		review.setMode('edit');
+		expect(review.mode).toBe('suggest');
+		expect(review.suggesting).toBe(true);
+
+		review.mode = 'edit';
+		expect(review.mode).toBe('suggest');
+		expect(review.suggesting).toBe(true);
+
+		review.suggesting = false;
+		expect(review.mode).toBe('suggest');
+		expect(review.suggesting).toBe(true);
+
+		editor.setSelection(caret('p1', 5));
+		expect(insertText(editor, ' RAW')).toBe(true);
+		expect(review.changes().some((c) => c.kind === 'insert' && c.text === ' RAW')).toBe(true);
+		expect(review.baseJSON().children[0]?.runs).toEqual([{ text: 'Hello' }]);
+
+		off();
+		editor.destroy();
+		backend.destroy();
+	});
+
+	test('P2-2: unsorted splices + insert shift in keptSpans and cross-block moveTextRange to AFTER selection preserve exact text', () => {
+		// 1. Three unsorted splices in one transaction on '0123456789abcdefghij'
+		{
+			const initial: JsonDoc = {
+				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: '0123456789abcdefghij' }] }]
+			};
+			const backend = createCrdtBackend({ initial });
+			const editor = createEditor({
+				backend,
+				plugins: [
+					richTextPlugin(),
+					reviewPlugin({ backend, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+				]
+			});
+			const review = getReviewController(editor)!;
+
+			expect(
+				editor.transact((tx) => {
+					tx.splice('p1', 10, 5); // deletes 'abcde' -> '0123456789fghij'
+					tx.splice('p1', 3, 4); // deletes '3456'  -> '012789fghij'
+					tx.splice('p1', 6, 1); // deletes 'f'     -> '012789ghij'
+					return true;
+				})
+			).toBe(true);
+			expect(review.baseJSON().children[0]?.runs).toEqual([{ text: '0123456789abcdefghij' }]);
+
+			expect(review.acceptAll()).toBe(true);
+			expect(editor.doc.textOf('p1')).toBe('012789ghij');
+
+			editor.destroy();
+			backend.destroy();
+		}
+
+		// 2. Insert before an existing keptSpan shifts the keptSpan for subsequent deletes
+		{
+			const initial: JsonDoc = {
+				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: '0123456789ab' }] }]
+			};
+			const backend = createCrdtBackend({ initial });
+			const editor = createEditor({
+				backend,
+				plugins: [
+					richTextPlugin(),
+					reviewPlugin({ backend, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+				]
+			});
+			const review = getReviewController(editor)!;
+
+			expect(
+				editor.transact((tx) => {
+					tx.splice('p1', 5, 3); // deletes '567' -> '0123489ab'
+					tx.splice('p1', 2, 0, 'XX'); // inserts 'XX' -> '01XX23489ab'
+					tx.splice('p1', 8, 2); // deletes '9a' -> '01XX2348b'
+					return true;
+				})
+			).toBe(true);
+			expect(review.baseJSON().children[0]?.runs).toEqual([{ text: '0123456789ab' }]);
+
+			expect(review.acceptAll()).toBe(true);
+			expect(editor.doc.textOf('p1')).toBe('01XX2348b');
+
+			editor.destroy();
+			backend.destroy();
+		}
+
+		// 3a. moveTextRange dragging a cross-block selection (foreign blocks) to a point AFTER it in suggest mode (accept & reject)
+		for (const decision of ['accept', 'reject'] as const) {
+			const initial: JsonDoc = {
+				children: [
+					{ id: 'p1', type: 'paragraph', runs: [{ text: 'Alpha beta' }] },
+					{ id: 'p2', type: 'paragraph', runs: [{ text: 'Gamma delta epsilon' }] }
+				]
+			};
+			const backend = createCrdtBackend({ initial });
+			const editor = createEditor({
+				backend,
+				plugins: [
+					richTextPlugin(),
+					reviewPlugin({ backend, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+				]
+			});
+			const review = getReviewController(editor)!;
+
+			// Drag "beta\nGamma" to after " delta" (before " epsilon")
+			expect(moveTextRange(editor, point('p1', 6), point('p2', 5), point('p2', 11))).toBe(true);
+			expect(textsOf(review.baseJSON())).toEqual(['Alpha beta', 'Gamma delta epsilon']);
+
+			if (decision === 'accept') {
+				expect(review.acceptAll()).toBe(true);
+				expect(textsOf(editor.doc.toJSON())).toEqual(['Alpha ', ' deltabeta', 'Gamma epsilon']);
+			} else {
+				expect(review.rejectAll()).toBe(true);
+				expect(textsOf(editor.doc.toJSON())).toEqual(['Alpha beta', 'Gamma delta epsilon']);
+			}
+
+			editor.destroy();
+			backend.destroy();
+		}
+
+		// 3b. moveTextRange dragging a cross-block selection across a split-born block to AFTER it in suggest mode (accept & reject)
+		for (const decision of ['accept', 'reject'] as const) {
+			const initial: JsonDoc = {
+				children: [
+					{ id: 'p1', type: 'paragraph', runs: [{ text: 'Alpha betaGamma delta epsilon' }] }
+				]
+			};
+			const backend = createCrdtBackend({ initial });
+			const editor = createEditor({
+				backend,
+				plugins: [
+					richTextPlugin(),
+					reviewPlugin({ backend, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+				]
+			});
+			const review = getReviewController(editor)!;
+
+			editor.setSelection(caret('p1', 10));
+			expect(splitBlock(editor)).toBe(true);
+			const splitId = editor.doc.order()[1]!;
+			expect(editor.doc.textOf(splitId)).toBe('Gamma delta epsilon');
+
+			// Drag "beta\nGamma" across p1 -> splitId to after " delta" (offset 11 of splitId)
+			expect(moveTextRange(editor, point('p1', 6), point(splitId, 5), point(splitId, 11))).toBe(
+				true
+			);
+			expect(textsOf(review.baseJSON())).toEqual(['Alpha betaGamma delta epsilon']);
+
+			if (decision === 'accept') {
+				expect(review.acceptAll()).toBe(true);
+				expect(textsOf(editor.doc.toJSON())).toEqual(['Alpha  deltabeta', 'Gamma epsilon']);
+			} else {
+				expect(review.rejectAll()).toBe(true);
+				expect(textsOf(editor.doc.toJSON())).toEqual(['Alpha betaGamma delta epsilon']);
+			}
+
+			editor.destroy();
+			backend.destroy();
+		}
+
+		// 3c. moveTextRange dragging a cross-block selection to AFTER it in edit mode also preserves text
+		{
+			const initial: JsonDoc = {
+				children: [
+					{ id: 'p1', type: 'paragraph', runs: [{ text: 'Alpha beta' }] },
+					{ id: 'p2', type: 'paragraph', runs: [{ text: 'Gamma delta epsilon' }] }
+				]
+			};
+			const backend = createCrdtBackend({ initial });
+			const editor = createEditor({ backend, plugins: [richTextPlugin()] });
+
+			expect(moveTextRange(editor, point('p1', 6), point('p2', 5), point('p2', 11))).toBe(true);
+			expect(textsOf(editor.doc.toJSON())).toEqual(['Alpha  deltabeta', 'Gamma epsilon']);
+
+			editor.destroy();
+			backend.destroy();
+		}
+	});
+
+	test('P2-3: suggest-insert-block "a" -> propose-format [0,1) -> suggest-delete -> suggest-replace "a" -> "a" -> sync converges changes()', () => {
+		const initial: JsonDoc = {
+			children: [
+				{ id: 'u0', type: 'paragraph', runs: [{ text: 'hello world' }] },
+				{ id: 'u1', type: 'paragraph', runs: [{ text: 'quick brown fox' }] }
+			]
+		};
+		const bA = createCrdtBackend({ initial });
+		const bB = createCrdtBackend();
+		bB.applyUpdate(bA.encodeState(), 'remote');
+
+		const edA = createEditor({
+			backend: bA,
+			plugins: [
+				richTextPlugin(),
+				reviewPlugin({ backend: bA, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+			]
+		});
+		const edB = createEditor({
+			backend: bB,
+			plugins: [
+				richTextPlugin(),
+				reviewPlugin({ backend: bB, user: { id: 'sam', name: 'Sam' }, mode: 'edit' })
+			]
+		});
+		const revA = getReviewController(edA)!;
+		const revB = getReviewController(edB)!;
+
+		// 1. suggest-insert-block "a" at index 0
+		const [newBlockId] = insertBlocks(edA, null, 0, [{ type: 'paragraph', runs: [{ text: 'a' }] }]);
+		expect(newBlockId).toBeTruthy();
+		bA.stopCapturing();
+
+		// 2. propose-format [0, 1) on newBlockId
+		const fid = revA.proposeFormat(newBlockId!, 0, 1, { bold: true });
+		expect(fid).toBeTruthy();
+		expect(revA.changes().some((c) => c.kind === 'format' && c.formatId === fid)).toBe(true);
+
+		// 3. suggest-delete on u0
+		edA.setSelection(rangeSelection(point('u0', 0), point('u0', 1)));
+		expect(deleteBackward(edA)).toBe(true);
+		bA.stopCapturing();
+
+		// 4. suggest-replace "a" -> "a" on newBlockId (same display text, new CRDT item -> format anchor collapses)
+		edA.setSelection(rangeSelection(point(newBlockId!, 0), point(newBlockId!, 1)));
+		expect(insertText(edA, 'a')).toBe(true);
+		bA.stopCapturing();
+
+		// 5. Sync -> both peers MUST agree on changes(), list(), and toJSON()!
+		syncTwo(bA, bB);
+		const norm = (list: ReturnType<typeof revA.changes>) =>
+			list.map((c) => ({
+				suggestion: c.suggestion,
+				kind: c.kind,
+				block: c.block,
+				offset: c.offset,
+				length: c.length,
+				text: c.text,
+				formatId: c.formatId ?? null
+			}));
+		expect(norm(revA.changes())).toEqual(norm(revB.changes()));
+		expect(revA.list().map((i) => i.id)).toEqual(revB.list().map((i) => i.id));
+		expect(edA.doc.toJSON()).toEqual(edB.doc.toJSON());
+
+		edA.destroy();
+		edB.destroy();
+		bA.destroy();
+		bB.destroy();
+	});
+
+	test('P2-4 (extraRecIds): rejectAll() and reject(id) settle hidden format proposals so they never resurrect', () => {
+		for (const via of ['rejectAll', 'rejectById'] as const) {
+			const bAda = createCrdtBackend({
+				initial: { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: '0123456789' }] }] }
+			});
+			const bBob = createCrdtBackend();
+			bBob.applyUpdate(bAda.encodeState(), 'remote');
+
+			const edAda = createEditor({
+				backend: bAda,
+				plugins: [
+					richTextPlugin(),
+					reviewPlugin({ backend: bAda, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+				]
+			});
+			const edBob = createEditor({
+				backend: bBob,
+				plugins: [
+					richTextPlugin(),
+					reviewPlugin({ backend: bBob, user: { id: 'bob', name: 'Bob' }, mode: 'edit' })
+				]
+			});
+			const revAda = getReviewController(edAda)!;
+			const revBob = getReviewController(edBob)!;
+
+			// Ada proposes bold on '34567' in suggestion sugId
+			const sugId = revAda.newSuggestion({ label: 'hidden-fmt' });
+			expect(revAda.proposeFormat('p1', 3, 5, { bold: true })).toBeTruthy();
+			expect(revAda.changes().filter((c) => c.kind === 'format')).toHaveLength(1);
+			syncTwo(bAda, bBob);
+
+			// Bob (edit mode) deletes '34567' -> anchor collapses to zero width -> format hidden from changes()
+			edBob.setSelection(rangeSelection(point('p1', 3), point('p1', 8)));
+			expect(deleteBackward(edBob)).toBe(true);
+			bBob.stopCapturing();
+			syncTwo(bAda, bBob);
+
+			expect(revAda.changes()).toEqual([]);
+			expect(revBob.changes()).toEqual([]);
+
+			// Settling via rejectAll() or reject(sugId) MUST still settle the hidden fmt/ entry via extraRecIds!
+			if (via === 'rejectAll') expect(revAda.rejectAll()).toBe(true);
+			else expect(revAda.reject(sugId)).toBe(true);
+			syncTwo(bAda, bBob);
+
+			// Bob undoes his delete -> '34567' reappears, but the rejected format proposal MUST NOT resurrect!
+			expect(edBob.undo()).toBe(true);
+			syncTwo(bAda, bBob);
+
+			expect(edAda.doc.textOf('p1')).toBe('0123456789');
+			expect(revAda.changes()).toEqual([]);
+			expect(revBob.changes()).toEqual([]);
+
+			edAda.destroy();
+			edBob.destroy();
+			bAda.destroy();
+			bBob.destroy();
 		}
 	});
 });

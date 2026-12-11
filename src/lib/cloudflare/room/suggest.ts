@@ -26,11 +26,16 @@ import {
 	ATTRIBUTION_ROOT,
 	BLOCK_NODE,
 	CONTENT_NODE,
+	DEL_PREFIX,
 	INLINE_NODE,
 	REGISTRY_KEY,
 	SUGGEST_ROOT,
-	TEXT_DELETES_ROOT
+	TEXT_DELETES_ROOT,
+	WITHDRAW_PREFIX
 } from '../../crdt/schema.js';
+import { asEngineDoc, firstItem } from '../../crdt/structs.js';
+import { isBoundary, isClaimItem } from '../../crdt/text/items.js';
+import { indexOf } from '../../crdt/text/runs.js';
 import type { YDoc } from '../../crdt/index.js';
 import type { Decoded, Struct } from './context.js';
 import { isId } from './forged.js';
@@ -43,6 +48,13 @@ type Content = {
 	ids?: number[];
 	priority?: number;
 	getContent?: () => unknown[];
+};
+type SeqItem = {
+	id: Id;
+	deleted: boolean;
+	left?: SeqItem | null;
+	right: SeqItem | null;
+	content: Content;
 };
 
 /** What a frame of a suggest-only socket may not write: the clients to strip, the deletes to drop. */
@@ -144,6 +156,140 @@ export const suggestOnly = (
 		}
 		return frameOwnBlocks.has(id);
 	};
+	let cachedOwn: ReturnType<ReturnType<typeof indexOf>['view']>['own'] | null = null;
+	const own = () => (cachedOwn ??= indexOf(asEngineDoc(doc)).view().own);
+	/** The block id of a `BLOCK_NODE` item in `REGISTRY_KEY` (stored or frame). */
+	const blockIdOf = (itemId: Id | undefined): string | null => {
+		if (!itemId) return null;
+		const p = placeIn(itemId);
+		return p?.key != null && nodeOf(p.parent).root === REGISTRY_KEY ? p.key : null;
+	};
+	/** The home block id of a `CONTENT_NODE` parent (stored or frame). */
+	const contentBlockId = (parent: unknown): string | null => {
+		const cn = nodeOf(parent);
+		if (cn.name !== CONTENT_NODE || !cn.item) return null;
+		const cp = placeIn(cn.item);
+		if (!cp) return null;
+		const bn = nodeOf(cp.parent);
+		return bn.name === BLOCK_NODE ? blockIdOf(bn.item) : null;
+	};
+	let frameContentScanned = false;
+	const frameSplits = new Map<string, { home: string; id: Id }[]>();
+	const frameClaims = new Map<string, { home: string; id: Id; item: Struct }[]>();
+	const scanFrameContent = () => {
+		if (frameContentScanned) return;
+		frameContentScanned = true;
+		for (const s of structs) {
+			if (!(s instanceof Y.Item)) continue;
+			const p = placeIn(s.id);
+			if (!p) continue;
+			const home = contentBlockId(p.parent);
+			if (home === null) continue;
+			const v = (s as Struct & { content: Content }).content.getContent?.()[0];
+			if (isBoundary(v)) {
+				let list = frameSplits.get(v.s);
+				if (!list) frameSplits.set(v.s, (list = []));
+				list.push({ home, id: s.id });
+			} else if (isClaimItem(v) && owns(s.id.client)) {
+				let list = frameClaims.get(v.m);
+				if (!list) frameClaims.set(v.m, (list = []));
+				list.push({ home, id: s.id, item: s });
+			}
+		}
+	};
+	/**
+	 * If block `b` is split-born on a foreign block's `CONTENT_NODE` (`home !== b && !ownBlock(home)`),
+	 * returns that foreign `home` block id; otherwise `null`.
+	 */
+	const foreignStreamHome = (b: string): string | null => {
+		const docStream = own().streamOf(b);
+		if (docStream && docStream.home !== b && !ownBlock(docStream.home)) return docStream.home;
+		scanFrameContent();
+		for (const entry of frameSplits.get(b) ?? []) {
+			if (entry.home !== b && !ownBlock(entry.home)) return entry.home;
+		}
+		return null;
+	};
+	/** Whether every live split boundary `{ s: b }` in `home`'s content (doc and frame) is deleted by `ds`. */
+	const boundaryDeleted = (b: string, home: string): boolean => {
+		const docStream = own().streamOf(b);
+		if (docStream && docStream.home === home) {
+			for (let it = firstItem<SeqItem>(docStream.text); it; it = it.right) {
+				if (it.deleted) continue;
+				const v = it.content.getContent?.()[0];
+				if (isBoundary(v) && v.s === b && !ds.has(it.id.client, it.id.clock)) return false;
+			}
+		}
+		scanFrameContent();
+		for (const entry of frameSplits.get(b) ?? []) {
+			if (entry.home === home && !ds.has(entry.id.client, entry.id.clock)) return false;
+		}
+		return true;
+	};
+	/** Whether a frame merge claim item `{ m: b }` is placed inside `b`'s own stream (a self-claim). */
+	const isInsideOwnStream = (
+		item: Struct,
+		b: string,
+		docStream: ReturnType<ReturnType<typeof own>['streamOf']>
+	): boolean => {
+		const seen = new Set<Struct>();
+		let cur: Id | null = (item as unknown as { origin?: Id | null }).origin ?? null;
+		while (cur !== null) {
+			const stored = storedStruct(doc, cur.client, cur.clock);
+			if (stored) {
+				if (!(stored instanceof Y.Item)) return false;
+				const si = stored as unknown as SeqItem;
+				const v = si.content.getContent?.()[0];
+				if (isBoundary(v) && v.s === b) return true;
+				if (docStream) {
+					const pos = Y.indexOfId(doc, stored.id, 0);
+					if (pos) {
+						if (pos.index >= docStream.start && pos.index < docStream.end) return true;
+						if (si.deleted && pos.index === docStream.start) {
+							for (let p = si.left ?? null; p; p = p.left ?? null) {
+								if (p.deleted) continue;
+								const pv = p.content.getContent?.()[0];
+								return isBoundary(pv) && pv.s === b;
+							}
+						}
+					}
+				}
+				return false;
+			}
+			const fItem = structAt(frame.get(cur.client) ?? [], cur.clock);
+			if (!(fItem instanceof Y.Item) || seen.has(fItem)) return false;
+			seen.add(fItem);
+			const v = (fItem as Struct & { content: Content }).content.getContent?.()[0];
+			if (isBoundary(v) && v.s === b) return true;
+			cur = (fItem as unknown as { origin?: Id | null }).origin ?? null;
+		}
+		return false;
+	};
+	/** Whether a live non-self merge claim `{ m: b }` exists in `home`'s content (doc or owned frame item). */
+	const hasLiveMergeClaim = (b: string, home: string): boolean => {
+		const docStream = own().streamOf(b);
+		if (docStream && docStream.home === home) {
+			const claimer = own().top(b);
+			if (claimer !== undefined && claimer !== b) {
+				for (let it = firstItem<SeqItem>(docStream.text); it; it = it.right) {
+					if (it.deleted) continue;
+					const v = it.content.getContent?.()[0];
+					if (isClaimItem(v) && v.m === b && !ds.has(it.id.client, it.id.clock)) return true;
+				}
+			}
+		}
+		scanFrameContent();
+		for (const entry of frameClaims.get(b) ?? []) {
+			if (
+				entry.home === home &&
+				!ds.has(entry.id.client, entry.id.clock) &&
+				!isInsideOwnStream(entry.item, b, docStream)
+			) {
+				return true;
+			}
+		}
+		return false;
+	};
 	const allowed = (s: Struct & { content: Content }): boolean => {
 		const place = placeIn(s.id);
 		if (place === null) return false;
@@ -166,7 +312,12 @@ export const suggestOnly = (
 					(isId(origin) && owns(origin.client)) || (isId(rightOrigin) && owns(rightOrigin.client))
 				);
 			}
-			return value?.m === undefined || ownBlock(value.m);
+			if (value?.m !== undefined) {
+				if (!ownBlock(value.m)) return false;
+				const home = foreignStreamHome(value.m as string);
+				return home === null || contentBlockId(place.parent) === home;
+			}
+			return true;
 		}
 		if (parent.name === INLINE_NODE) return !!parent.item && owns(parent.item.client);
 		if (parent.root === REGISTRY_KEY) {
@@ -178,7 +329,18 @@ export const suggestOnly = (
 		if (parent.name === BLOCK_NODE) {
 			if (s.content.priority !== undefined) return false;
 			if (place.key === null && value?.b !== undefined) return ownBlock(value.b);
-			return !!parent.item && owns(parent.item.client);
+			if (!parent.item || !owns(parent.item.client)) return false;
+			if (
+				place.key !== null &&
+				(place.key.startsWith(DEL_PREFIX) || place.key.startsWith(WITHDRAW_PREFIX))
+			) {
+				const b = blockIdOf(parent.item);
+				const home = b ? foreignStreamHome(b) : null;
+				if (home !== null && !boundaryDeleted(b!, home) && !hasLiveMergeClaim(b!, home)) {
+					return false;
+				}
+			}
+			return true;
 		}
 		return false;
 	};

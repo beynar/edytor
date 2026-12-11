@@ -289,8 +289,9 @@ test.describe('table: the chrome', () => {
 			.poll(() =>
 				page.evaluate(() => {
 					const cols = (window as unknown as { __EDYTOR__: V9Editor }).__EDYTOR__.doc.block('T')
-						?.data?.columns as number[] | undefined;
-					return cols?.[0];
+						?.data?.columns as ({ width?: number } | number)[] | undefined;
+					const first = cols?.[0];
+					return typeof first === 'number' ? first : first?.width;
 				})
 			)
 			.toBe(180);

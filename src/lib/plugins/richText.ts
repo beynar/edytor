@@ -409,8 +409,8 @@ const colorMark = (tag: string, prop: string) => ({
 /** Full v9 rich-text plugin: blocks, marks (with URL & CSS sanitization), colors, and keymap. */
 export const richTextPlugin = (): Plugin => (editor) => {
 	registerHtmlCodec(editor, {
-		parse: parseHtmlToBlocks,
-		wrap: wrapRichHtml,
+		parse: (html, def) => parseHtmlToBlocks(html, def, editor.blocks),
+		wrap: (b, inner) => wrapRichHtml(b, inner, editor.blocks),
 		slice: sliceRichToHtmlPlain
 	});
 	registerInputOps(editor, {

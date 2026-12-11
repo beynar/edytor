@@ -1,5 +1,5 @@
 import { hasKeys, nextId, normalizeRuns, sliceRuns, str } from '../core/local.js';
-import type { BlockRecord, BlockSpec, ContentRun, Marks } from '../core/types.js';
+import type { BlockDef, BlockRecord, BlockSpec, ContentRun, Marks } from '../core/types.js';
 import { clamp } from '../utils/dom.js';
 import { escHtml, flattenRuns, isObj, SAFE_HREF } from './clipboard.js';
 
@@ -76,8 +76,18 @@ export const sliceRichToHtmlPlain = (b: BlockRecord, from: number, to: number) =
 	return { plain, html };
 };
 
-export const wrapRichHtml = ({ type: t, data: d }: BlockRecord, inner: string): string =>
-	t === 'divider'
+export const wrapRichHtml = (
+	b: BlockRecord,
+	inner: string,
+	blocks?: ReadonlyMap<string, BlockDef>
+): string => {
+	const { type: t, data: d } = b;
+	const h = blocks?.get(t)?.html;
+	if (h !== undefined)
+		return typeof h === 'function'
+			? h(b, inner, '')
+			: elHtml(/^[a-z][a-z0-9-]*$/i.test(h) ? h : 'p', inner);
+	return t === 'divider'
 		? '<hr>'
 		: t === 'heading'
 			? elHtml(`h${clamp(+d.level! || 1, 1, 3)}`, inner)
@@ -88,19 +98,25 @@ export const wrapRichHtml = ({ type: t, data: d }: BlockRecord, inner: string): 
 					: /^(?:bullet|ordered|todo)$/.test(t)
 						? elHtml('li', inner, at(LIST, t) + (t === 'todo' ? at(CHK, String(!!d.checked)) : ''))
 						: elHtml('p', inner);
+};
 
 /** Parse pasted HTML into simple BlockSpecs with inline marks and inline atoms. */
-export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): BlockSpec[] => {
+export const parseHtmlToBlocks = (
+	html: string,
+	defaultType = 'paragraph',
+	blocks?: ReadonlyMap<string, BlockDef>
+): BlockSpec[] => {
 	if (typeof DOMParser === 'undefined') return [];
 	const ga = (e: Element, k: string) => e.getAttribute(k) ?? '';
 	const tn = (e: Node | null) => (e as Element | null)?.localName ?? '';
 	const isApp = (e: Element) => e.classList?.contains('Apple-interchange-newline');
-	const parse = (root: Node): BlockSpec[] => {
+	const parsers = blocks ? [...blocks].filter(([, d]) => d.parse) : [];
+	const parse = (root: Node, dt = defaultType): BlockSpec[] => {
 		const out: BlockSpec[] = [];
 		let cur: ContentRun[] = [];
 		const pushText = (text: string, marks?: Marks) =>
 			cur.push(hasKeys(marks) ? { text, marks: { ...marks } } : { text });
-		const flush = (type = defaultType, data?: Record<string, unknown>, forceEmpty = false) => {
+		const flush = (type = dt, data?: Record<string, unknown>, forceEmpty = false) => {
 			const runs = normalizeRuns(cur);
 			cur = [];
 			if (runs.length || forceEmpty)
@@ -142,6 +158,20 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 				}
 				return void cur.push({ atom: true, id: nextId('a'), type: atomType, data });
 			}
+			for (const [type, def] of parsers) {
+				const parsed = def.parse!(el as HTMLElement);
+				if (!isObj(parsed)) continue;
+				flush();
+				const data = hasKeys(parsed) ? parsed : undefined;
+				if (def.role?.void) return void out.push(data ? { type, data } : { type });
+				const kids = parse(el, def.defaultChild ?? dt);
+				const runs = def.role?.container
+					? null
+					: normalizeRuns(flattenRuns({ type, children: kids }));
+				const body = runs ? runs.length && { runs } : kids.length && { children: kids };
+				if (data || body) out.push({ type, ...(data ? { data } : {}), ...(body || {}) });
+				return;
+			}
 			if (tag === 'hr') return (flush(), void out.push({ type: 'divider' }));
 			if (tag === 'img') {
 				const src = ga(el, 'src').trim();
@@ -159,7 +189,7 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 					if (s.nodeType === 1 && !isApp(s as Element)) {
 						const st = tn(s);
 						return !cur.length && (BLOCK_TAG_RE.test(st) || /^(?:ul|ol|table|hr)$/.test(st))
-							? flush(defaultType, undefined, true)
+							? flush(dt, undefined, true)
 							: void pushText('\n');
 					}
 				}
@@ -212,7 +242,7 @@ export const parseHtmlToBlocks = (html: string, defaultType = 'paragraph'): Bloc
 			if (BLOCK_TAG_RE.test(tag)) {
 				flush();
 				const isPre = tag === 'pre';
-				let type = defaultType;
+				let type = dt;
 				let data: Record<string, unknown> | undefined;
 				if (tag[0] === 'h') ((type = 'heading'), (data = { level: Math.min(3, +tag[1]!) }));
 				else if (tag === 'blockquote') type = 'quote';

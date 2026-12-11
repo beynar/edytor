@@ -4,6 +4,7 @@ import {
 	addTableRow,
 	blocksSelection,
 	caret,
+	cellRect,
 	codePlugin,
 	createEditor,
 	createLocalBackend,
@@ -28,6 +29,7 @@ import {
 	setMark,
 	setTableColumnWidths,
 	splitBlock,
+	tableColumns,
 	tablePlugin,
 	toggleMark
 } from '../../lib/core-entry.js';
@@ -415,35 +417,47 @@ describe.each(backends)('ProseMirror & Slate parity (%s backend)', (backendName,
 		setTableColumnWidths(ed, tblId, [100, 200, 300]);
 
 		addTableColumn(ed, tblId, 1);
-		expect(ed.doc.block(tblId)?.data.columns).toEqual([100, 120, 200, 300]);
+		expect(tableColumns(ed.doc, tblId).map((c) => c.width)).toEqual([100, undefined, 200, 300]);
 
 		moveTableColumn(ed, tblId, 0, 4);
-		expect(ed.doc.block(tblId)?.data.columns).toEqual([120, 200, 300, 100]);
+		expect(tableColumns(ed.doc, tblId).map((c) => c.width)).toEqual([undefined, 200, 300, 100]);
 
 		// Place caret in column 1 and delete column 1 -> caret lands in surviving adjacent cell of same row
 		const r0 = ed.doc.children(tblId)[0]!;
 		const r0CellsBefore = ed.doc.children(r0);
 		ed.setSelection(caret(r0CellsBefore[1]!, 0));
 		deleteTableColumn(ed, tblId, 1);
-		expect(ed.doc.block(tblId)?.data.columns).toEqual([120, 300, 100]);
+		expect(tableColumns(ed.doc, tblId).map((c) => c.width)).toEqual([undefined, 300, 100]);
 		expect(ed.selection).toEqual(caret(r0CellsBefore[2]!, 0));
 
-		// Shift+ArrowDown extends selection to same column in row 1
+		// Shift+ArrowDown extends selection to rectangular multi-cell selection in same column
 		const r1 = ed.doc.children(tblId)[1]!;
 		const r1Col1 = ed.doc.children(r1)[1]!;
 		dispatchKey(host, 'ArrowDown', { shiftKey: true });
-		expect(ed.selection?.kind).toBe('range');
-		if (ed.selection?.kind === 'range') {
-			expect(ed.selection.anchor.block).toBe(r0CellsBefore[2]);
-			expect(ed.selection.focus.block).toBe(r1Col1);
-		}
+		expect(ed.selection).toEqual(blocksSelection([r0CellsBefore[2]!, r1Col1]));
+		expect(cellRect(ed)).toEqual({
+			tableId: tblId,
+			r0: 0,
+			r1: 1,
+			c0: 1,
+			c1: 1,
+			cellIds: [r0CellsBefore[2]!, r1Col1]
+		});
 
-		// Ragged table normalization pads missing cells
-		const raggedRow = addTableRow(ed, tblId)!;
-		ed.transact((tx) => tx.remove([tx.doc.children(raggedRow)[0]!], false));
-		expect(ed.doc.children(raggedRow)).toHaveLength(2);
-		expect(normalizeTable(ed, tblId)).toBe(true);
-		expect(ed.doc.children(raggedRow)).toHaveLength(3);
+		// Ragged table normalization pads missing cells (manual normalizeTable with auto-normalize disabled)
+		const edManual = createEditor({
+			backend: makeBackend(),
+			plugins: [richTextPlugin(), tablePlugin({ normalize: false })],
+			initial: { children: [{ id: 'p0', type: 'paragraph', runs: [] }] }
+		});
+		edManual.setSelection(caret('p0', 0));
+		const manualTblId = insertTable(edManual, 2, 3)!;
+		const raggedRow = addTableRow(edManual, manualTblId)!;
+		edManual.transact((tx) => tx.remove([tx.doc.children(raggedRow)[0]!], false));
+		expect(edManual.doc.children(raggedRow)).toHaveLength(2);
+		expect(normalizeTable(edManual, manualTblId)).toBe(true);
+		expect(edManual.doc.children(raggedRow)).toHaveLength(3);
+		edManual.destroy();
 
 		view.destroy();
 		host.remove();

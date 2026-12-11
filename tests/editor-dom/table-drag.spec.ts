@@ -95,7 +95,11 @@ const storedWidths = (page: Page) =>
 	page.evaluate(() => {
 		const cols = (window as unknown as { __EDYTOR__: V9Editor }).__EDYTOR__.doc.block('T')?.data
 			?.columns;
-		return Array.isArray(cols) ? (cols as number[]) : null;
+		if (!Array.isArray(cols)) return null;
+		const ws = cols.map((c) =>
+			typeof c === 'number' ? c : (c as { width?: number } | null)?.width
+		);
+		return ws.some((w) => typeof w === 'number') ? (ws as number[]) : null;
 	});
 
 /** Press the `kind` grip of cell `id`'s row or column (pointer-driven drag in v9). */

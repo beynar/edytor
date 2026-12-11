@@ -988,11 +988,11 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			expect(blockMenu.isOpen).toBe(false);
 			expect(editor.doc.children('tbl')).toHaveLength(2);
 
-			// Distribute columns resets explicit widths
+			// Distribute columns resets explicit widths while preserving column IDs
 			editor.transact((tx) => tx.patch('tbl', { data: { columns: [180, 220] } }));
 			expect(blockMenu.open('tbl')).toBe(true);
 			expect(blockMenu.activate('table.distribute-columns')).toBe(true);
-			expect(editor.doc.block('tbl')?.data.columns).toBeUndefined();
+			expect(editor.doc.block('tbl')?.data.columns).toEqual([{ id: 'c1' }, { id: 'c2' }]);
 		});
 	});
 });

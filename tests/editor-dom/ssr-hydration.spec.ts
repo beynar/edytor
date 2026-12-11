@@ -53,6 +53,7 @@ test.describe('v9.6 SvelteKit SSR & zero-CLS hydration', () => {
 		});
 		const ssrPage = await ssrContext.newPage();
 		const ssrHeights: Record<string, number> = {};
+		let ssrTableGridWidth: number;
 		try {
 			await ssrPage.goto('/test/ssr', { waitUntil: 'load' });
 			await expect(ssrPage.locator('[data-edytor-block="tg-closed-child"]')).toBeHidden();
@@ -62,6 +63,12 @@ test.describe('v9.6 SvelteKit SSR & zero-CLS hydration', () => {
 			await expect(ssrPage.locator('[data-edytor-block="yt1"] .v9-embed-frame')).toBeVisible();
 			await expect(ssrPage.locator('[data-edytor-block="eq1"] .v9-equation')).toBeVisible();
 			await expect(ssrPage.locator('[data-edytor-block="toc1"] [data-edytor-toc]')).toBeVisible();
+
+			const t1GridBox = await ssrPage
+				.locator('[data-edytor-block="t1"] [data-edytor-table-grid]')
+				.boundingBox();
+			expect(t1GridBox).not.toBeNull();
+			ssrTableGridWidth = t1GridBox!.width;
 
 			for (const id of PARITY_IDS) {
 				const box = await ssrPage.locator(`[data-edytor-block="${id}"]`).boundingBox();
@@ -141,6 +148,16 @@ test.describe('v9.6 SvelteKit SSR & zero-CLS hydration', () => {
 		expect(consoleWarnings).toEqual([]);
 		expect(pageErrors).toEqual([]);
 		expect(cls).toBeLessThan(0.01);
+
+		// Verify SSR vs live rendered table grid width parity (zero horizontal jump on hydration)
+		const liveTableGridBox = await page
+			.locator('[data-edytor-block="t1"] [data-edytor-table-grid]')
+			.boundingBox();
+		expect(liveTableGridBox).not.toBeNull();
+		expect(
+			Math.abs(liveTableGridBox!.width - ssrTableGridWidth),
+			`SSR (${ssrTableGridWidth}px) vs live (${liveTableGridBox!.width}px) table grid width drift`
+		).toBeLessThanOrEqual(2);
 
 		// Verify SSR vs live rendered heights match closely across all P1-5 blocks
 		for (const id of PARITY_IDS) {

@@ -13,7 +13,9 @@ import {
 	view as modelView,
 	writeSplit,
 	type BlockSpec as CrdtBlockSpec,
-	type ContentItem as CrdtContentItem
+	type ChildSlot,
+	type ContentItem as CrdtContentItem,
+	type ModelView
 } from '../placement/model.js';
 import {
 	anchorAt as textAnchorAt,
@@ -389,6 +391,26 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 				doc.transact(() => {
 					stampMeta(doc);
 					const frame = runsView.track();
+					const curHidden = runsView.dissolvedIds();
+					const preHidden = curHidden.size ? new Set(curHidden) : null;
+					const placeView = (v: ModelView, pass: number): ModelView => {
+						if (pass > 0 || !preHidden) return v;
+						const kids = {
+							get(p: BlockId | null): readonly ChildSlot[] | undefined {
+								const raw = v.kids.get(p);
+								if (!raw || !raw.some((k) => preHidden.has(k.id))) return raw;
+								const out: ChildSlot[] = [];
+								const push = (list: readonly ChildSlot[]) => {
+									for (const k of list)
+										if (preHidden.has(k.id)) push(v.kids.get(k.id) ?? []);
+										else out.push(k);
+								};
+								push(raw);
+								return out;
+							}
+						} as ModelView['kids'];
+						return { ...v, kids };
+					};
 					inCommit = true;
 					try {
 						let batch: readonly Op[] = ops;
@@ -449,7 +471,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										if (!op.blocks.length || (op.parent !== null && !isLiveIn(v, op.parent))) break;
 										insertSpecsAt(
 											doc,
-											v,
+											placeView(v, pass),
 											op.parent,
 											op.index,
 											op.blocks.map((s) => toCrdtSpec(s)),
@@ -501,13 +523,14 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 											hasAncIn(v, op.parent, (c) => ids.includes(c))
 										)
 											break;
-										const siblings = v.kids.get(op.parent) ?? [];
+										const pv = placeView(v, pass);
+										const siblings = pv.kids.get(op.parent) ?? [];
 										const moving = new Set(ids);
 										const clamped = Math.max(0, Math.min(op.index, siblings.length));
 										let beforeMoving = 0;
 										for (let i = 0; i < clamped; i++)
 											if (moving.has(siblings[i]!.id)) beforeMoving++;
-										moveTo(v, ids, op.parent, clamped - beforeMoving);
+										moveTo(pv, ids, op.parent, clamped - beforeMoving);
 										break;
 									}
 									case 'patch': {

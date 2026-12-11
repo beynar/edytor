@@ -13,6 +13,8 @@ import {
 	createEditor,
 	createLocalBackend,
 	deleteTableColumn,
+	insertColumns,
+	insertTable,
 	insertText,
 	moveTableColumn,
 	nestBlock,
@@ -518,6 +520,204 @@ describe('Phase 1 Opus adversarial regressions — P2 & P3', () => {
 			expect(stripIds(pair.crdt.doc.toJSON())).toEqual(stripIds(pair.local.doc.toJSON()));
 		} finally {
 			pair.destroy();
+		}
+	});
+});
+
+describe('Phase 1 Opus re-check P1: inserts and moves with pre-existing hidden shells', () => {
+	const makeHiddenTablePeer = () => {
+		const initial: JsonDoc = {
+			children: [
+				P('x', 'X'),
+				{
+					id: 't1',
+					type: 'table',
+					children: [
+						{
+							id: 'r1',
+							type: 'tableRow',
+							children: [
+								{ id: 'c0', type: 'tableCell', runs: [{ text: '0' }] },
+								{ id: 'c1', type: 'tableCell', runs: [{ text: '1' }] }
+							]
+						}
+					]
+				},
+				P('y', 'Y'),
+				P('w', 'W')
+			]
+		};
+		const bA = createCrdtBackend({ initial });
+		const bB = createCrdtBackend();
+		bB.applyUpdate(bA.encodeState(), 'remote');
+		const edA = createEditor({
+			backend: bA,
+			plugins: [richTextPlugin(), tablePlugin(), columnsPlugin()]
+		});
+		const edB = createEditor({
+			backend: bB,
+			plugins: [richTextPlugin(), tablePlugin(), columnsPlugin()]
+		});
+		// Concurrent delete of col 0 on A and col 1 on B leaves an invisible empty table shell at root
+		expect(deleteTableColumn(edA, 't1', 0)).toBe(true);
+		expect(deleteTableColumn(edB, 't1', 1)).toBe(true);
+		const uA = bA.encodeState();
+		const uB = bB.encodeState();
+		bA.applyUpdate(uB, 'remote');
+		bB.applyUpdate(uA, 'remote');
+		expect(edA.doc.children(null).map((id) => edA.doc.textOf(id))).toEqual(['X', 'Y', 'W']);
+		return { edA, edB, destroy: () => (edA.destroy(), edB.destroy()) };
+	};
+
+	test('block-select W and type T lands at X Y T (not X T Y) after concurrent table empty', () => {
+		const { edA, destroy } = makeHiddenTablePeer();
+		try {
+			edA.setSelection(blocksSelection(['w']));
+			insertText(edA, 'T');
+			expect(edA.doc.children(null).map((id) => edA.doc.textOf(id))).toEqual(['X', 'Y', 'T']);
+		} finally {
+			destroy();
+		}
+	});
+
+	test('insertTable after Y lands at X Y [table] W after concurrent table empty', () => {
+		const { edA, destroy } = makeHiddenTablePeer();
+		try {
+			edA.setSelection(caret('y', 1));
+			insertTable(edA, 1, 1);
+			expect(
+				edA.doc.children(null).map((id) => {
+					const b = edA.doc.block(id)!;
+					return b.type === 'table' ? 'TABLE' : edA.doc.textOf(id);
+				})
+			).toEqual(['X', 'Y', 'TABLE', 'W']);
+		} finally {
+			destroy();
+		}
+	});
+
+	test('insertColumns at W lands at X Y W [columns] after concurrent table empty', () => {
+		const { edA, destroy } = makeHiddenTablePeer();
+		try {
+			edA.setSelection(caret('w', 1));
+			insertColumns(edA, 2);
+			expect(
+				edA.doc.children(null).map((id) => {
+					const b = edA.doc.block(id)!;
+					return b.type === 'columns' ? 'COLS' : edA.doc.textOf(id);
+				})
+			).toEqual(['X', 'Y', 'W', 'COLS']);
+		} finally {
+			destroy();
+		}
+	});
+
+	test('concurrent 3-column dissolve showing D E F: insert after D lands at D NEW E F', () => {
+		const initial: JsonDoc = {
+			children: [
+				{
+					id: 'L',
+					type: 'columns',
+					data: { count: 3 },
+					children: [
+						{ id: 'c1', type: 'column', children: [P('d', 'D'), P('e', 'E'), P('f', 'F')] },
+						{ id: 'c2', type: 'column', children: [P('g', 'G')] },
+						{ id: 'c3', type: 'column', children: [P('h', 'H')] }
+					]
+				}
+			]
+		};
+		const bA = createCrdtBackend({ initial });
+		const bB = createCrdtBackend();
+		bB.applyUpdate(bA.encodeState(), 'remote');
+		// Concurrent remove of g on A and h on B dissolves L at read time -> visible [D, E, F]
+		bA.commit([{ op: 'remove', ids: ['g'], promote: false }]);
+		bB.commit([{ op: 'remove', ids: ['h'], promote: false }]);
+		const uA = bA.encodeState();
+		const uB = bB.encodeState();
+		bA.applyUpdate(uB, 'remote');
+		bB.applyUpdate(uA, 'remote');
+		const edA = createEditor({
+			backend: bA,
+			plugins: [richTextPlugin(), columnsPlugin()]
+		});
+		try {
+			expect(edA.doc.children(null).map((id) => edA.doc.textOf(id))).toEqual(['D', 'E', 'F']);
+			edA.transact((tx) => tx.insert(null, 1, [P('n1', 'NEW')]));
+			expect(edA.doc.children(null).map((id) => edA.doc.textOf(id))).toEqual([
+				'D',
+				'NEW',
+				'E',
+				'F'
+			]);
+		} finally {
+			edA.destroy();
+			bB.destroy();
+		}
+	});
+
+	test('two pre-existing hidden tables before a 2-column layout still dissolve the layout in place', () => {
+		const initial: JsonDoc = {
+			children: [
+				P('x', 'X'),
+				{
+					id: 't1',
+					type: 'table',
+					children: [
+						{
+							id: 'r1',
+							type: 'tableRow',
+							children: [
+								{ id: 't1c0', type: 'tableCell', runs: [{ text: '0' }] },
+								{ id: 't1c1', type: 'tableCell', runs: [{ text: '1' }] }
+							]
+						}
+					]
+				},
+				{
+					id: 't2',
+					type: 'table',
+					children: [
+						{
+							id: 'r2',
+							type: 'tableRow',
+							children: [
+								{ id: 't2c0', type: 'tableCell', runs: [{ text: '2' }] },
+								{ id: 't2c1', type: 'tableCell', runs: [{ text: '3' }] }
+							]
+						}
+					]
+				},
+				{
+					id: 'L',
+					type: 'columns',
+					data: { count: 2 },
+					children: [
+						{ id: 'c1', type: 'column', children: [P('a', 'A')] },
+						{ id: 'c2', type: 'column', children: [P('b', 'B')] }
+					]
+				},
+				P('y', 'Y'),
+				P('z', 'Z')
+			]
+		};
+		const bA = createCrdtBackend({ initial });
+		const bB = createCrdtBackend();
+		bB.applyUpdate(bA.encodeState(), 'remote');
+		bA.commit([{ op: 'remove', ids: ['t1c0', 't2c0'], promote: false }]);
+		bB.commit([{ op: 'remove', ids: ['t1c1', 't2c1'], promote: false }]);
+		bA.applyUpdate(bB.encodeState(), 'remote');
+		const ed = createEditor({
+			backend: bA,
+			plugins: [richTextPlugin(), tablePlugin(), columnsPlugin()]
+		});
+		try {
+			// Emptying c2 dissolves L via normalize; promoted A must stay between X and Y!
+			ed.transact((tx) => tx.remove(['b'], false));
+			expect(ed.doc.children(null).map((id) => ed.doc.textOf(id))).toEqual(['X', 'A', 'Y', 'Z']);
+		} finally {
+			ed.destroy();
+			bB.destroy();
 		}
 	});
 });

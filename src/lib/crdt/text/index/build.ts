@@ -2232,6 +2232,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			return shown === blocks.get(id)?.type ? undefined : shown;
 		},
 		dissolved: (id) => (syncAll(), ensurePlacements(), dissolved.has(id)),
+		dissolvedIds: () => (syncAll(), ensurePlacements(), dissolved),
 		project: (root?: BlockId): ProjectedBlock[] => {
 			syncAll();
 			ensurePlacements();

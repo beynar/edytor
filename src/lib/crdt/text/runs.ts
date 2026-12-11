@@ -198,6 +198,8 @@ export type RunView = {
 	 * without a delete mark, its children shown in its slot.
 	 */
 	dissolved: (id: BlockId) => boolean;
+	/** Currently dissolved shell ids (read-only snapshot; empty when no shells are hidden). */
+	dissolvedIds: () => ReadonlySet<BlockId>;
 	/** Un-dissolved view (keeps table column order and real deletes/merges, omits transient shell hiding). */
 	rawView: () => ModelView;
 	/**

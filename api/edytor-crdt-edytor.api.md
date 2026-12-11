@@ -3362,6 +3362,7 @@ export type RunView = {
     roles: (roles: DisplayRoles) => void;
     displayType: (id: BlockId) => string | undefined;
     dissolved: (id: BlockId) => boolean;
+    dissolvedIds: () => ReadonlySet<BlockId>;
     rawView: () => ModelView;
     track: () => {
         end: () => Folded;

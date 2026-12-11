@@ -208,7 +208,10 @@
 		const ed = editor;
 		const { sync } = session;
 		if (!ed || !sync) return;
-		return applyRoomAccess(ed, sync, { readonly, onAccess: (a) => untrack(() => onAccess)?.(a) });
+		return applyRoomAccess(ed, sync, {
+			readonly: readonly || !!preview,
+			onAccess: (a) => untrack(() => onAccess)?.(a)
+		});
 	});
 
 	$effect(() => {

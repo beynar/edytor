@@ -1569,6 +1569,7 @@ describe('v9.6 React SSR, hydration, hooks, collaboration & islands', () => {
 			expect(p2TextNode.nodeType).toBe(Node.TEXT_NODE);
 			extInput.blur();
 			p2Content.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+			p2Content.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
 			const domSel = window.getSelection()!;
 			const p2Range = document.createRange();
 			p2Range.setStart(p2TextNode, 5);

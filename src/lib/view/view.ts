@@ -962,7 +962,6 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			'pointerdown',
 			((e: PointerEvent) => {
 				ctxMenu = false;
-				pointerFocusing = true;
 				lastCompCaret = null;
 				const el = comp ? elOf(e.target) : null;
 				if (
@@ -974,6 +973,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 					flushComp();
 			}) as EventListener
 		],
+		['mousedown', (e: Event) => void (pointerFocusing = !e.defaultPrevented)],
 		[
 			'focus',
 			() => {
@@ -1040,6 +1040,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			'keydown',
 			((e: KeyboardEvent) => e.target === doc && hasHostFocus() && onKeyDown(e)) as EventListener
 		],
+		['mouseup', () => void (pointerFocusing = false)],
 		['dragend', clearDrag]
 	]);
 

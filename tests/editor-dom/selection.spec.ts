@@ -2812,4 +2812,44 @@ test.describe('browser selection behavior', () => {
 
 		issues.assertClean();
 	});
+
+	test('clicking an empty toggle hint after focusing an external input types inside the toggle, not document start', async ({
+		page
+	}) => {
+		const issues = trackPageIssues(page);
+
+		await gotoSelectionFixture(page, '/test/ssr');
+
+		await page.evaluate(() => {
+			document.querySelector('[data-testid="ext-title-input"]')?.remove();
+			const input = document.createElement('input');
+			input.type = 'text';
+			input.setAttribute('data-testid', 'ext-title-input');
+			input.value = 'External field';
+			document.body.prepend(input);
+		});
+
+		const firstBlock = page.locator('[data-edytor-block="h1"] [data-edytor-content]');
+		const firstBefore = (await firstBlock.textContent()) ?? '';
+
+		// Focus external input (no prior editor selection needed)
+		const extInput = page.getByTestId('ext-title-input');
+		await extInput.click();
+		await expect(extInput).toBeFocused();
+
+		// Click the empty toggle hint (preventDefault + setSelection + host.focus inside pointer.ts)
+		const hint = page.locator('[data-edytor-block="tg-open-empty"] [data-edytor-empty-body]');
+		await hint.scrollIntoViewIfNeeded();
+		await hint.click();
+
+		// Typing must land in the toggle's newly created child paragraph, NOT at document start
+		await page.keyboard.type('ZZ');
+
+		await expect(
+			page.locator('[data-edytor-block="tg-open-empty"] [data-edytor-children]')
+		).toContainText('ZZ');
+		await expect(firstBlock).toHaveText(firstBefore);
+
+		issues.assertClean();
+	});
 });

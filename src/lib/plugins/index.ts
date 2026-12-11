@@ -114,9 +114,11 @@ export {
 	type CommentAuthor,
 	type CommentMessage,
 	type CommentThread,
+	type CommentsAccessLevel,
 	type CommentsController,
 	type CommentsControllerOptions,
-	type CommentsState
+	type CommentsState,
+	type ProtocolCommentThread
 } from './comments.js';
 export {
 	createSuggestionsController,

@@ -1,6 +1,15 @@
 // Framework-agnostic Edytor v9 CRDT & Presence (0 KB Svelte)
 export { createCrdtBackend, type CrdtBackend, type CrdtBackendOptions } from './crdt/v9/backend.js';
-export { connectSync, type SyncHandle, type SyncOptions } from './crdt/v9/sync.js';
+export {
+	connectSync,
+	applyRoomAccess,
+	type SyncHandle,
+	type SyncOptions,
+	type RoomAccess,
+	type ApplyRoomAccessOptions,
+	type ReviewAccessTarget,
+	type CommentsAccessTarget
+} from './crdt/v9/sync.js';
 export {
 	createPresence,
 	type PresenceHandle,
@@ -8,3 +17,22 @@ export {
 	type RemotePeer
 } from './crdt/v9/presence.js';
 export { mountRemoteCarets, type RemoteCaretsHandle } from './view/remoteCarets.js';
+export {
+	createCommentsClient,
+	createMemoryCommentsClient,
+	CommentRequestError,
+	type CommentsClient,
+	type CommentsClientOptions,
+	type CommentFeed,
+	type CommentResult,
+	type MemoryCommentsClient,
+	type MemoryCommentsClientOptions,
+	type CommentDocument
+} from './collaboration/comments/client.js';
+export type {
+	CommentMessage as ProtocolCommentMessage,
+	CommentChange,
+	CommentRequest,
+	CommentSnapshot,
+	CommentThread as ProtocolCommentThread
+} from './crdt/protocols/comments.js';

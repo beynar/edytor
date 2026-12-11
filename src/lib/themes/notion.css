@@ -1092,6 +1092,56 @@
 	background: rgba(239, 68, 68, 0.24);
 	color: #fca5a5;
 }
+.edytor-notion .v9-review-insert {
+	text-decoration: none;
+	background: rgba(34, 197, 94, 0.16);
+	color: #15803d;
+	border-bottom: 2px solid #22c55e;
+	border-radius: 2px;
+}
+.edytor-notion .v9-review-delete {
+	text-decoration: line-through;
+	background: rgba(239, 68, 68, 0.14);
+	color: #b91c1c;
+	border-radius: 2px;
+}
+.edytor-notion .v9-review-format {
+	background: rgba(35, 131, 226, 0.12);
+	border-bottom: 2px dotted rgba(35, 131, 226, 0.7);
+	border-radius: 2px;
+}
+:is(.dark, :root .dark) .edytor-notion .v9-review-insert {
+	background: rgba(34, 197, 94, 0.22);
+	color: #86efac;
+}
+:is(.dark, :root .dark) .edytor-notion .v9-review-delete {
+	background: rgba(239, 68, 68, 0.24);
+	color: #fca5a5;
+}
+:is(.dark, :root .dark) .edytor-notion .v9-review-format {
+	background: rgba(59, 130, 246, 0.2);
+	border-bottom-color: rgba(96, 165, 250, 0.8);
+}
+.edytor-notion [data-review-block='block'],
+.edytor-notion [data-review-block='split'] {
+	box-shadow: inset 2px 0 0 var(--edytor-review-insert-border, #22c55e);
+	background: var(--edytor-review-insert-background, rgba(34, 197, 94, 0.08));
+}
+.edytor-notion [data-review-block='remove'] {
+	box-shadow: inset 2px 0 0 var(--edytor-review-delete-border, #ef4444);
+	background: var(--edytor-review-delete-background, rgba(239, 68, 68, 0.08));
+}
+.edytor-notion [data-review-block='remove'] [data-edytor-content] {
+	text-decoration: line-through;
+	text-decoration-color: rgba(239, 68, 68, 0.6);
+}
+:is(.dark, :root .dark) .edytor-notion [data-review-block='block'],
+:is(.dark, :root .dark) .edytor-notion [data-review-block='split'] {
+	background: var(--edytor-review-insert-background, rgba(34, 197, 94, 0.14));
+}
+:is(.dark, :root .dark) .edytor-notion [data-review-block='remove'] {
+	background: var(--edytor-review-delete-background, rgba(239, 68, 68, 0.14));
+}
 
 /* ── Placeholder, selection, focus ──────────────────────────────────── */
 .edytor-notion [data-edytor-content][data-placeholder],

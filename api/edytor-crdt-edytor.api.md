@@ -1656,6 +1656,7 @@ declare const bindCrdt: (Y: EngineApi) => {
                 disableBc: boolean;
                 _bcSubscriber: (data: ArrayBuffer | Uint8Array, origin: unknown) => void;
                 _fromTab: {};
+                _access: "write" | "suggest" | "comment" | "read";
                 wsUnsuccessfulReconnects: number;
                 wsLastMessageReceived: number;
                 wsLastPingSent: number;
@@ -3057,6 +3058,7 @@ declare const bindProviders: (Y: EngineApi) => {
             disableBc: boolean;
             _bcSubscriber: (data: ArrayBuffer | Uint8Array, origin: unknown) => void;
             _fromTab: {};
+            _access: "write" | "suggest" | "comment" | "read";
             wsUnsuccessfulReconnects: number;
             wsLastMessageReceived: number;
             wsLastPingSent: number;

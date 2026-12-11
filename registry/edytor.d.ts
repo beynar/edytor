@@ -15,6 +15,9 @@ declare module 'edytor/svelte' {
 declare module 'edytor/collab' {
 	export * from '$lib/collab-entry.js';
 }
+declare module 'edytor/review' {
+	export * from '$lib/review/index.js';
+}
 declare module 'edytor/export' {
 	export * from '$lib/export/index.js';
 }

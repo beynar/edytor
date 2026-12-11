@@ -666,7 +666,7 @@ const docSuggest = (f: SuggestFacade) => {
 			if (into !== null) return entry(recOf(into), ids);
 			doc.get(TEXT_DELETES_ROOT).hold(ids);
 			const actor = c.config.actor?.();
-			for (const b of actor ? blocks : []) {
+			for (const b of actor && !writers.has(doc.clientID) ? blocks : []) {
 				const node = c.nodeOf(b);
 				if (node) c.stampChange(node, b, actor!.id);
 			}

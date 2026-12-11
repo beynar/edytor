@@ -1,7 +1,12 @@
+import { DEV } from 'esm-env';
+import { portsOf } from '../../core/local.js';
+import type { Editor } from '../../core/types.js';
 import { Y } from '../engine.js';
-import { bindIndexeddbProvider } from '../providers/indexeddb.js';
-import { bindWebsocketProvider } from '../providers/websocket.js';
+import { READ_ONLY_DENIAL } from '../protocols/auth.js';
 import { Awareness } from '../protocols/awareness.js';
+import type { CommentMessage } from '../protocols/comments.js';
+import { bindIndexeddbProvider } from '../providers/indexeddb.js';
+import { bindWebsocketProvider, type WebsocketPolyfill } from '../providers/websocket.js';
 import type { CrdtBackend } from './backend.js';
 
 export {
@@ -10,6 +15,8 @@ export {
 	type PresenceUser,
 	type RemotePeer
 } from './presence.js';
+
+export type RoomAccess = 'write' | 'suggest' | 'comment' | 'read';
 
 export type SyncOptions = {
 	room: string;
@@ -23,13 +30,81 @@ export type SyncOptions = {
 	onRefused?: (refusal: { code: number; reason: string }) => void;
 	/** Called after a `4410` room re-seed has cleared local persistence so the caller can recreate the session. */
 	onReseed?: () => void;
+	/** Optional extra query parameters sent on every WebSocket dial (merged with `token`). */
+	params?: Record<string, string>;
+	/** Optional WebSocket constructor override (e.g. for Workers/Node tests). */
+	WebSocketPolyfill?: WebsocketPolyfill;
+	/** Called whenever the room's granted access level changes. */
+	onAccess?: (access: RoomAccess) => void;
 };
 
 export type SyncHandle = {
 	readonly awareness: Awareness;
+	readonly access: RoomAccess;
+	/** Subscribe to room access changes; returns an unsubscribe function. */
+	onAccess(fn: (access: RoomAccess) => void): () => void;
+	/** Subscribe to comment messages over the shared WebSocket provider for this room. */
+	watchComments(listener: (message: CommentMessage) => void): () => void;
 	/** Update the auth token (string or async getter) for subsequent reconnects without tearing down the session. */
 	setToken(token?: string | (() => string | Promise<string>)): void;
 	destroy(): void;
+};
+
+export type ReviewAccessTarget = { setMode(mode: 'edit' | 'suggest'): void };
+export type CommentsAccessTarget = { setAccess?(access: RoomAccess): void };
+export type ApplyRoomAccessOptions = {
+	review?: ReviewAccessTarget | null;
+	comments?: CommentsAccessTarget | null;
+	readonly?: boolean;
+	onAccess?: (access: RoomAccess) => void;
+};
+
+/**
+ * Enforce the room's granted access level (`write` | `suggest` | `comment` | `read`) on an editor,
+ * its review controller, and its comments controller. Fails closed to `readonly` when `suggest` is
+ * granted without `reviewPlugin` mounted.
+ */
+export const applyRoomAccess = (
+	editor: Editor,
+	sync: Pick<SyncHandle, 'access' | 'onAccess'>,
+	opts: ApplyRoomAccessOptions = {}
+): (() => void) => {
+	let warnedSuggest = false;
+	const apply = (access: RoomAccess) => {
+		const review =
+			opts.review !== undefined
+				? opts.review
+				: (portsOf(editor).review as ReviewAccessTarget | undefined);
+		const comments =
+			opts.comments !== undefined
+				? opts.comments
+				: (portsOf(editor).comments as CommentsAccessTarget | undefined);
+		if (opts.readonly) {
+			editor.readonly = true;
+		} else if (access === 'write') {
+			editor.readonly = false;
+			review?.setMode('edit');
+		} else if (access === 'suggest') {
+			if (review) {
+				editor.readonly = false;
+				review.setMode('suggest');
+			} else {
+				editor.readonly = true;
+				if (DEV && !warnedSuggest) {
+					warnedSuggest = true;
+					console.warn(
+						'[edytor] Room granted "suggest" access without reviewPlugin mounted; failing closed to readonly. Mount reviewPlugin() from "edytor/review" to enable suggesting.'
+					);
+				}
+			}
+		} else {
+			editor.readonly = true;
+		}
+		comments?.setAccess?.(access);
+		opts.onAccess?.(access);
+	};
+	apply(sync.access);
+	return sync.onAccess(apply);
 };
 
 /**
@@ -51,8 +126,19 @@ export const connectSync = (backend: CrdtBackend, options: SyncOptions): SyncHan
 	let destroyed = false;
 	let failed = false;
 	let syncedFired = false;
+	let access: RoomAccess = 'write';
+	const accessListeners = new Set<(access: RoomAccess) => void>();
+	const commentUnsubs = new Set<() => void>();
+	const server = options.url ? options.url.replace(/\/+$/, '') : null;
 	let tokenSource = options.token;
 	let latestToken = typeof options.token === 'string' ? options.token : undefined;
+
+	const setAccess = (next: RoomAccess) => {
+		if (destroyed || next === access) return;
+		access = next;
+		options.onAccess?.(next);
+		for (const fn of [...accessListeners]) fn(next);
+	};
 
 	const applyToken = (t?: string) => {
 		latestToken = t || undefined;
@@ -83,9 +169,7 @@ export const connectSync = (backend: CrdtBackend, options: SyncOptions): SyncHan
 		latestToken = resolvedToken || latestToken;
 		const useIdb = options.offline !== false && typeof indexedDB !== 'undefined';
 		const idbApi = useIdb ? bindIndexeddbProvider(Y) : null;
-		const persistName = options.url
-			? `edytor:${options.url.replace(/\/+$/, '')}/${options.room}`
-			: options.room;
+		const persistName = server ? `edytor:${server}/${options.room}` : options.room;
 		const local = idbApi
 			? new idbApi.IndexeddbPersistence(persistName, backend.ydoc, {
 					awareness,
@@ -96,14 +180,23 @@ export const connectSync = (backend: CrdtBackend, options: SyncOptions): SyncHan
 
 		if (options.url) {
 			const { WebsocketProvider } = bindWebsocketProvider(Y);
+			const params: Record<string, string> = {
+				...options.params,
+				...(latestToken ? { token: latestToken } : {})
+			};
 			const provider = new WebsocketProvider(options.url, options.room, backend.ydoc, {
 				awareness,
-				...(latestToken ? { params: { token: latestToken } } : {}),
+				...(Object.keys(params).length ? { params } : {}),
+				...(options.WebSocketPolyfill ? { WebSocketPolyfill: options.WebSocketPolyfill } : {}),
 				disableBc: useIdb,
 				connect: !useIdb
 			});
 			ws = provider;
 			provider.on('synced', (ok) => ok && finishSync());
+			provider.on('access', (a) => setAccess(a));
+			provider.on('permission-denied', (reason) => {
+				if (reason === READ_ONLY_DENIAL) setAccess('read');
+			});
 			provider.on('expired', refreshToken);
 			provider.on('failed', markFailed);
 			provider.on('refused', (refusal) => {
@@ -133,6 +226,26 @@ export const connectSync = (backend: CrdtBackend, options: SyncOptions): SyncHan
 
 	return {
 		awareness,
+		get access() {
+			return access;
+		},
+		onAccess(fn) {
+			if (destroyed) return () => {};
+			accessListeners.add(fn);
+			return () => {
+				accessListeners.delete(fn);
+			};
+		},
+		watchComments(listener) {
+			if (destroyed || !server) return () => {};
+			const unsub = bindWebsocketProvider(Y).watchComments(server, options.room, listener);
+			const stop = () => {
+				commentUnsubs.delete(stop);
+				unsub();
+			};
+			commentUnsubs.add(stop);
+			return stop;
+		},
 		setToken(next) {
 			tokenSource = next;
 			if (typeof next === 'function') refreshToken();
@@ -140,6 +253,9 @@ export const connectSync = (backend: CrdtBackend, options: SyncOptions): SyncHan
 		},
 		destroy() {
 			destroyed = true;
+			accessListeners.clear();
+			for (const stop of [...commentUnsubs]) stop();
+			commentUnsubs.clear();
 			ws?.destroy();
 			void idb?.destroy();
 			awareness.destroy();

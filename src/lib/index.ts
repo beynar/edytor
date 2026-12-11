@@ -6,6 +6,7 @@
  * - `edytor/core`        — framework-agnostic core + commands + view + plugins (0 KB Svelte)
  * - `edytor/svelte`      — `<Edytor />`, `<CollaborativeEdytor />`, `useEdytor`
  * - `edytor/collab`      — v9 CRDT backend + WebSocket/IndexedDB sync + presence + remote carets
+ * - `edytor/review`      — collaborative CRDT review & tracked suggestions (`reviewPlugin`, `ReviewController`)
  * - `edytor/crdt`        — vendored Yjs v14 engine
  * - `edytor/crdt/edytor` — headless CRDT document API (Node, Cloudflare Workers)
  * - `edytor/migrate`     — idempotent v8 → v9 JSON / backend / YDoc migration (Worker-safe)
@@ -68,9 +69,6 @@ export {
 	prefetch,
 	lastUpdated,
 	documentSnapshot,
-	createCommentsClient,
-	createMemoryCommentsClient,
-	CommentRequestError,
 	commentAnchors,
 	createHistoryClient,
 	HistoryRequestError,
@@ -80,17 +78,7 @@ export {
 	type IndexeddbSyncOptions,
 	type WebsocketSync,
 	type WebsocketSyncOptions,
-	type CommentDocument,
-	type CommentFeed,
-	type CommentResult,
-	type CommentsClient,
-	type CommentsClientOptions,
-	type MemoryCommentsClient,
-	type MemoryCommentsClientOptions,
-	type CommentChange,
-	type CommentRequest,
 	type CommentRun,
-	type CommentSnapshot,
 	type ThreadComment,
 	type HistoryClient,
 	type HistoryClientOptions,

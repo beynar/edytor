@@ -1,11 +1,28 @@
 <script lang="ts">
-	import type { Suggestion, SuggestionsController } from 'edytor';
 	import { Button } from '$registry/ui/button/index.js';
 	import { words } from './words.svelte.js';
 
+	export type BarController = {
+		accept(id: string): boolean;
+		reject(id: string): boolean;
+	};
+
+	export type BarSuggestion = {
+		readonly id: string;
+		readonly mode?: 'local' | 'tracked';
+		readonly author?: {
+			readonly id: string;
+			readonly name?: string;
+			readonly color?: string;
+		};
+		readonly streaming?: boolean;
+		readonly label?: string;
+		readonly meta?: Record<string, unknown>;
+	};
+
 	/**
-	 * Notion AI / review bar under a suggestion, wired to v9's headless
-	 * `SuggestionsController`.
+	 * Notion AI / review bar under a suggestion, wired to either v9's headless
+	 * `SuggestionsController` or `ReviewController`.
 	 */
 	let {
 		controller,
@@ -13,8 +30,8 @@
 		readonly = false,
 		onRetry
 	}: {
-		controller: SuggestionsController;
-		suggestion: Suggestion;
+		controller: BarController;
+		suggestion: BarSuggestion;
 		readonly?: boolean;
 		onRetry?: () => void;
 	} = $props();
@@ -23,9 +40,10 @@
 	const keep = (event: MouseEvent) => event.preventDefault();
 	const isMac =
 		typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
-	const isTracked = $derived(suggestion.mode === 'tracked');
+	const isTracked = $derived(suggestion.mode !== 'local');
 	const metaLabel = $derived(
-		typeof suggestion.meta?.label === 'string' ? suggestion.meta.label : undefined
+		suggestion.label ??
+			(typeof suggestion.meta?.label === 'string' ? suggestion.meta.label : undefined)
 	);
 	const authorName = $derived(
 		suggestion.author

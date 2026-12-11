@@ -12,7 +12,9 @@ import type {
 	Tx
 } from '../core/types.js';
 
+/** @deprecated Use `reviewPlugin` from `edytor/review` instead. Will be removed in v10.0.0. */
 export const SUGGESTION_INSERT_MARK = 'suggestionInsert';
+/** @deprecated Use `reviewPlugin` from `edytor/review` instead. Will be removed in v10.0.0. */
 export const SUGGESTION_DELETE_MARK = 'suggestionDelete';
 export const SUGGESTION_ORIGIN = 'suggestion';
 
@@ -25,6 +27,7 @@ export type SuggestionAuthor = {
 export type SuggestionKind = 'insert' | 'delete' | 'replace';
 export type SuggestionMode = 'local' | 'tracked';
 
+/** @deprecated Use `reviewPlugin` from `edytor/review` instead. Will be removed in v10.0.0. */
 export type Suggestion = {
 	readonly id: string;
 	readonly mode: SuggestionMode;
@@ -47,16 +50,19 @@ export type AddSuggestionOptions = {
 	meta?: Record<string, unknown>;
 };
 
+/** @deprecated Use `reviewPlugin` from `edytor/review` instead. Will be removed in v10.0.0. */
 export type SuggestionsState = {
 	readonly suggesting: boolean;
 	readonly items: readonly Suggestion[];
 };
 
+/** @deprecated Use `reviewPlugin` from `edytor/review` instead. Will be removed in v10.0.0. */
 export type SuggestionsControllerOptions = {
 	suggesting?: boolean;
 	author?: SuggestionAuthor;
 };
 
+/** @deprecated Use `reviewPlugin` from `edytor/review` instead. Will be removed in v10.0.0. */
 export type SuggestionsController = {
 	suggesting: boolean;
 	readonly state: SuggestionsState;
@@ -297,6 +303,8 @@ const SUGGESTION_MARKS = /* @__PURE__ */ {
  * Suggestions plugin: registers `suggestionInsert` (`<ins>`) and `suggestionDelete` (`<del>`)
  * marks and intercepts `splice` edits in `onBeforeCommit` whenever `controller.suggesting = true`.
  * Replicates seamlessly across peers via standard Yjs marks on the CRDT backend.
+ *
+ * @deprecated Use `reviewPlugin` from `edytor/review` instead. Will be removed in v10.0.0.
  */
 export const suggestionsPlugin = (): Plugin => (editor) => {
 	const bridge = getBridge(editor);
@@ -328,6 +336,8 @@ type LocalEntry = {
  * Headless suggestions controller supporting both:
  * 1. Local ephemeral AI / streaming suggestions (`add`, `update`, `append`, `accept`, `reject`), and
  * 2. Shared / CRDT tracked suggestions (`controller.suggesting = true`).
+ *
+ * @deprecated Use `reviewPlugin` from `edytor/review` instead. Will be removed in v10.0.0.
  */
 export const createSuggestionsController = (
 	editor: Editor,

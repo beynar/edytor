@@ -1,0 +1,8 @@
+{
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"lib": ["ES2024", "WebWorker", "DOM", "DOM.Iterable"]
+	},
+	"include": ["./v9-review.test.ts"],
+	"exclude": []
+}

@@ -35,7 +35,6 @@
 		type SlashItem,
 		type SlashMenuController,
 		type SuggestionsController,
-		type SuggestionsState,
 		type ToolbarController,
 		type TriggerController
 	} from 'edytor';
@@ -54,12 +53,23 @@
 	import MentionMenu from './MentionMenu.svelte';
 	import PageLinkMenu from './PageLinkMenu.svelte';
 	import SlashMenu from './SlashMenu.svelte';
-	import SuggestionBar from './SuggestionBar.svelte';
+	import SuggestionBar, { type BarSuggestion } from './SuggestionBar.svelte';
 	import TableChrome from './TableChrome.svelte';
 	import Toolbar from './Toolbar.svelte';
 	import UrlPasteMenu, { type UrlPasteOption } from './UrlPasteMenu.svelte';
 	import { float, virtualAnchor } from './float.js';
 	import { defaultSlashItems } from './plugins.js';
+
+	type ReviewStateLike = {
+		readonly suggesting: boolean;
+		readonly items: readonly BarSuggestion[];
+	};
+	type ReviewControllerLike = {
+		readonly state: ReviewStateLike;
+		accept(id: string): boolean;
+		reject(id: string): boolean;
+		subscribe(fn: (s: ReviewStateLike) => void): () => void;
+	};
 
 	/**
 	 * All-in-one Notion-style chrome for Edytor v9.
@@ -99,7 +109,7 @@
 		mentions?: boolean | TriggerController<MentionItem>;
 		pageLinks?: boolean | TriggerController<PageLinkItem>;
 		comments?: CommentsController | null;
-		suggestions?: SuggestionsController | null;
+		suggestions?: SuggestionsController | ReviewControllerLike | null;
 		readonly?: boolean;
 		upload?: MediaPluginOptions['upload'];
 	} = $props();
@@ -1425,9 +1435,14 @@
 	const visibleThreads = $derived(
 		commentsState.threads.filter((t) => showResolvedComments || !t.resolved)
 	);
+	const canComment = $derived.by(() => {
+		void commentsState;
+		void isReadonly;
+		return comments ? (comments.canComment ?? !isReadonly) : false;
+	});
 
 	// ── Suggestions state ──────────────────────────────────────────────────
-	let suggestionsState = $state<SuggestionsState>({ suggesting: false, items: [] });
+	let suggestionsState = $state<ReviewStateLike>({ suggesting: false, items: [] });
 	$effect(() => {
 		if (!suggestions) {
 			suggestionsState = { suggesting: false, items: [] };
@@ -1448,7 +1463,7 @@
 			controller={toolbarCtrl}
 			editor={ed}
 			host={hostEl}
-			onComment={comments && !isReadonly
+			onComment={canComment
 				? () => {
 						commentDraftSelection = ed.selection;
 						commentingDraft = true;
@@ -1734,7 +1749,7 @@
 			{#if commentsState.threads.length > 0}
 				<CommentsHeader controller={comments} bind:showResolved={showResolvedComments} />
 			{/if}
-			{#if commentingDraft && !isReadonly}
+			{#if commentingDraft && canComment}
 				<CommentCard
 					controller={comments}
 					selection={commentDraftSelection}
@@ -1753,7 +1768,7 @@
 					controller={comments}
 					{thread}
 					active={commentsState.activeThreadId === thread.id}
-					readonly={isReadonly}
+					readonly={!canComment}
 				/>
 			{/each}
 		</aside>

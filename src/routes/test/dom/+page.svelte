@@ -508,6 +508,9 @@
 			}
 			const handle: SyncHandle = {
 				awareness,
+				access: 'write',
+				onAccess: () => () => {},
+				watchComments: () => () => {},
 				setToken: () => {},
 				destroy: () => {
 					delete w.__EDYTOR_COLLAB__;

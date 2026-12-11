@@ -1,15 +1,39 @@
 import { findAncestor, isDescendantOf } from '../commands/text.js';
 import { nextId } from '../core/local.js';
 import { caret, isRange } from '../core/selection.js';
-import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
+import type { BlockId, BlockSpec, DocView, Editor, Plugin, Tx } from '../core/types.js';
 import { COLUMNS_RESIZE } from '../labels.js';
-import { activeElOf, bindEvents, getSelectionFor } from '../view/domSelection.js';
-import { attr } from '../view/render.js';
+import { clamp } from '../utils/dom.js';
+import {
+	activeElOf,
+	bindEvents,
+	CONTENT_ATTR,
+	edAttr,
+	ga,
+	getSelectionFor
+} from '../view/domSelection.js';
 import { exitContainerVertical, registerVerticalExit } from '../view/navigation.js';
+import { attr } from '../view/render.js';
 import { createResizeLayer, flowInsertPos, on, rect, sumNums } from './dom.js';
 import { ensureShellDelete } from './shellDelete.js';
 
+const COL_ATTR = edAttr('column');
+const RATTR = `${COL_ATTR}-resize`;
 const isCols = (b?: { type: string }) => b?.type === 'columns';
+const posNum = (v: unknown) => (Number.isFinite(v) && (v as number) > 0 ? (v as number) : 0);
+const colsPos = (d: DocView, id: BlockId | null) =>
+	id && isCols(d.block(id)) ? d.positionOf(id) : null;
+const unwrapCols = (
+	tx: Tx,
+	layoutId: BlockId,
+	pos: { parent: BlockId | null; index: number },
+	cols: readonly BlockId[]
+) => {
+	const promoted = cols.flatMap((c) => tx.doc.children(c));
+	if (promoted.length) tx.move(promoted, pos.parent, pos.index);
+	tx.remove([layoutId], false);
+	return promoted;
+};
 
 /** Normalize any `columns` layout whose columns were emptied inside the current transaction (1 atomic undo step). */
 export const normalizeColumnsInTx = (
@@ -17,53 +41,35 @@ export const normalizeColumnsInTx = (
 	layoutId: BlockId | null
 ): readonly BlockId[] | null => {
 	const d = tx.doc;
-	const blk = layoutId ? d.block(layoutId) : undefined;
-	const pos = isCols(blk) ? d.positionOf(layoutId!) : null;
+	const pos = colsPos(d, layoutId);
 	if (!pos) return null;
 	const cols = d.children(layoutId!);
 	if (cols.some((cid) => d.block(cid)?.type !== 'column')) return null;
 	const empty: BlockId[] = [];
 	const live: BlockId[] = [];
 	for (const cid of cols) (d.children(cid).length ? live : empty).push(cid);
-	if (!empty.length && cols.length >= 2)
-		return blk!.data.count !== cols.length
-			? (tx.patch(layoutId!, { data: { count: cols.length } }), [])
-			: null;
-	if (live.length <= 1) {
-		const promoted = live[0] ? d.children(live[0]) : [];
-		if (promoted.length) tx.move(promoted, pos.parent, pos.index);
-		tx.remove([layoutId!], false);
-		return promoted;
-	}
+	if (live.length <= 1) return unwrapCols(tx, layoutId!, pos, live);
+	if (!empty.length && d.block(layoutId!)!.data.count === live.length) return null;
 	if (empty.length) tx.remove(empty, false);
-	tx.patch(layoutId!, { data: { count: live.length } });
-	return [];
+	return (tx.patch(layoutId!, { data: { count: live.length } }), []);
 };
 
-const posWeight = (b?: { data?: Record<string, unknown> }) => {
-	const w = b?.data?.width;
-	return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : 0;
-};
 const resizePair = (weights: readonly number[], i: number, deltaFrac: number): number[] => {
 	const sum = sumNums(weights) || 1;
 	const minW = sum * 0.1;
 	const pair = weights[i]! + weights[i + 1]!;
-	const nextLeft = Math.max(minW, Math.min(pair - minW, weights[i]! + deltaFrac * sum));
+	const nextLeft = clamp(weights[i]! + deltaFrac * sum, minW, pair - minW);
 	const next = [...weights];
 	((next[i] = nextLeft), (next[i + 1] = pair - nextLeft));
 	return next;
 };
 
-const makeCol = (defaultType: string) => {
+const makeCol = (defaultType: string): [BlockId, BlockSpec & { id: BlockId }] => {
 	const paraId = nextId('b');
-	return {
+	return [
 		paraId,
-		spec: {
-			id: nextId('b'),
-			type: 'column',
-			children: [{ id: paraId, type: defaultType }]
-		} as BlockSpec & { id: BlockId }
-	};
+		{ id: nextId('b'), type: 'column', children: [{ id: paraId, type: defaultType }] }
+	];
 };
 
 /** Insert a multi-column layout block (`count` columns, each seeded with an empty paragraph). */
@@ -72,19 +78,14 @@ export const insertColumns = (editor: Editor, count = 2): BlockId | undefined =>
 		const n = Math.max(1, Math.floor(count));
 		const layoutId = nextId('b');
 		const cols = Array.from({ length: n }, () => makeCol(editor.defaultBlockType));
-		const { parent, index } = flowInsertPos(
-			editor,
-			tx,
-			(_bt, pt) =>
-				!!pt &&
-				(/^(?:columns?|table(?:Row)?)$/.test(pt) ||
-					!!editor.roleOf(pt)?.island ||
-					!!editor.roleOf(pt)?.layout)
-		);
+		const { parent, index } = flowInsertPos(editor, tx, (_bt, pt) => {
+			const r = pt ? editor.roleOf(pt) : undefined;
+			return !!pt && (/^(?:columns?|table(?:Row)?)$/.test(pt) || !!(r?.island || r?.layout));
+		});
 		tx.insert(parent, index, [
-			{ id: layoutId, type: 'columns', data: { count: n }, children: cols.map((c) => c.spec) }
+			{ id: layoutId, type: 'columns', data: { count: n }, children: cols.map((c) => c[1]) }
 		]);
-		if (cols[0]) tx.select(caret(cols[0].paraId, 0));
+		if (cols[0]) tx.select(caret(cols[0][0], 0));
 		return layoutId;
 	});
 
@@ -93,10 +94,10 @@ export const addLayoutColumn = (editor: Editor, layoutId: BlockId): BlockId | un
 	editor.transact((tx) => {
 		const d = tx.doc;
 		if (!isCols(d.block(layoutId))) return undefined;
-		const existing = d.children(layoutId);
-		const { paraId, spec } = makeCol(editor.defaultBlockType);
-		tx.insert(layoutId, existing.length, [spec]);
-		tx.patch(layoutId, { data: { count: existing.length + 1 } });
+		const n = d.children(layoutId).length;
+		const [paraId, spec] = makeCol(editor.defaultBlockType);
+		tx.insert(layoutId, n, [spec]);
+		tx.patch(layoutId, { data: { count: n + 1 } });
 		tx.select(caret(paraId, 0));
 		return spec.id;
 	});
@@ -115,7 +116,7 @@ export const setColumnWidths = (
 			!cols ||
 			cols.length < 2 ||
 			cols.length !== widths.length ||
-			widths.some((w) => !Number.isFinite(+w) || +w <= 0)
+			widths.some((w) => !posNum(+w))
 		)
 			return false;
 		cols.forEach((cid, i) =>
@@ -147,13 +148,10 @@ const selectPromoted = (
 export const dissolveColumns = (editor: Editor, layoutId: BlockId): boolean =>
 	!!editor.transact((tx) => {
 		const d = tx.doc;
-		const pos = isCols(d.block(layoutId)) ? d.positionOf(layoutId) : null;
+		const pos = colsPos(d, layoutId);
 		if (!pos) return false;
 		const colIds = d.children(layoutId);
-		const promoted = colIds.flatMap((c) => d.children(c));
-		if (promoted.length) tx.move(promoted, pos.parent, pos.index);
-		tx.remove([layoutId], false);
-		selectPromoted(editor, tx, promoted, layoutId, colIds);
+		selectPromoted(editor, tx, unwrapCols(tx, layoutId, pos, colIds), layoutId, colIds);
 		return true;
 	});
 
@@ -180,7 +178,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 				defaultChild: 'column',
 				blockAttrs: (b) => ({
 					class: 'v9-columns',
-					'data-edytor-columns': '',
+					[`${COL_ATTR}s`]: '',
 					'data-columns': String(b.data.count ?? 2)
 				}),
 				mount: (host, { block, editor: ed, childrenSlot }) => {
@@ -190,12 +188,13 @@ export const columnsPlugin = (): Plugin => (editor) => {
 
 					let isNarrow = false;
 					let lastCols = '';
+					const colsOf = () => ed.doc.children(block.id);
 					const getWeights = (colIds: readonly BlockId[]) =>
-						colIds.map((id) => posWeight(ed.doc.block(id)) || 1 / colIds.length);
+						colIds.map((id) => posNum(ed.doc.block(id)?.data.width) || 1 / colIds.length);
 					const colElsOf = () => [
-						...childrenSlot.querySelectorAll<HTMLElement>(':scope > [data-edytor-column]')
+						...childrenSlot.querySelectorAll<HTMLElement>(`:scope > [${COL_ATTR}]`)
 					];
-					const midX = (l: HTMLElement, r: HTMLElement, hostLeft: number) => {
+					const midX = (l: HTMLElement, r: HTMLElement, hostLeft = 0) => {
 						const [lr, rr] = [rect(l), rect(r)];
 						return lr.width > 0 && rr.width > 0 ? (lr.right + rr.left) / 2 - hostLeft : -1;
 					};
@@ -204,15 +203,9 @@ export const columnsPlugin = (): Plugin => (editor) => {
 					let gapRow: [HTMLElement, HTMLElement] | null = null;
 					const clampGap = () => {
 						const s = gapRow && getSelectionFor(host);
-						if (
-							!s?.anchorNode ||
-							!gapRow![0].contains(s.anchorNode) ||
-							(s.focusNode && gapRow![0].contains(s.focusNode))
-						)
-							return;
-						const r = doc.createRange();
-						r.selectNodeContents(gapRow![1]);
-						s.extend(r.endContainer, r.endOffset);
+						const has = (n: Node | null) => !!n && gapRow![0].contains(n);
+						if (s && has(s.anchorNode) && !has(s.focusNode))
+							s.extend(gapRow![1], gapRow![1].childNodes.length);
 					};
 					const onGapMove = (e: MouseEvent) => {
 						gapRow = null;
@@ -221,13 +214,12 @@ export const columnsPlugin = (): Plugin => (editor) => {
 						const cols = colElsOf();
 						for (let i = 0; i < cols.length - 1; i++) {
 							const col = cols[i]!;
-							const lr = rect(col);
 							if (
-								e.clientX > lr.right &&
-								e.clientX < midX(col, cols[i + 1]!, 0) &&
-								col.contains(s.anchorNode)
+								col.contains(s.anchorNode) &&
+								e.clientX > rect(col).right &&
+								e.clientX < midX(col, cols[i + 1]!)
 							) {
-								for (const el of col.querySelectorAll<HTMLElement>('[data-edytor-content]')) {
+								for (const el of col.querySelectorAll<HTMLElement>(`[${CONTENT_ATTR}]`)) {
 									const b = rect(el);
 									if (e.clientY >= b.top && e.clientY <= b.bottom)
 										return ((gapRow = [col, el]), clampGap());
@@ -248,54 +240,55 @@ export const columnsPlugin = (): Plugin => (editor) => {
 						ed,
 						(c) =>
 							c.orderChanged.has(block.id) ||
-							(!!c.dirty.size && ed.doc.children(block.id).some((id) => c.dirty.has(id))),
+							(!!c.dirty.size && colsOf().some((id) => c.dirty.has(id))),
 						(force, clearHandles, handlesLayer, handleCleanups, addHandle) => {
 							const w = host.clientWidth;
 							const nextNarrow = w > 0 && (isNarrow ? w < 500 : w < 480);
-							if (nextNarrow !== isNarrow) {
-								isNarrow = nextNarrow;
-								attr(host, 'data-narrow', isNarrow ? 'true' : null);
-							}
+							if (nextNarrow !== isNarrow)
+								((isNarrow = nextNarrow), attr(host, 'data-narrow', isNarrow ? 'true' : null));
 							handlesLayer.hidden = isNarrow || ed.readonly;
-							const colIds = ed.doc.children(block.id);
+							const colIds = colsOf();
 							if (handlesLayer.hidden || colIds.length < 2)
 								return (clearHandles(), void (lastCols = ''));
 							const colEls = colElsOf();
 							if (colEls.length !== colIds.length) return;
-							const hostRect = rect(host);
-							const mids = colIds.slice(0, -1).map((_, i) => {
-								const x = midX(colEls[i]!, colEls[i + 1]!, hostRect.left);
-								return Math.round(x >= 0 ? x : ((i + 1) / colIds.length) * (hostRect.width || 100));
-							});
+							const hr = rect(host);
+							const midAt = (i: number) => {
+								const x = midX(colEls[i]!, colEls[i + 1]!, hr.left);
+								return Math.round(x >= 0 ? x : ((i + 1) / colIds.length) * (hr.width || 100));
+							};
 							const key = `${colIds}`;
-							if (!force && key === lastCols)
-								return mids.forEach(
-									(x, i) => ((handlesLayer.children[i] as HTMLElement).style.left = `${x}px`)
-								);
+							if (!force && key === lastCols) {
+								for (let i = 0; i < colIds.length - 1; i++)
+									(handlesLayer.children[i] as HTMLElement).style.left = `${midAt(i)}px`;
+								return;
+							}
 							lastCols = key;
 							const act = activeElOf(host);
-							const focused =
-								act instanceof HTMLElement && handlesLayer.contains(act)
-									? act.getAttribute('data-edytor-column-resize')
-									: null;
+							const focused = act && handlesLayer.contains(act) ? ga(act, RATTR) : null;
 							clearHandles();
 							const curWeights = getWeights(colIds);
 							const wSum = sumNums(curWeights) || 1;
-							const liveCols = () => ed.doc.children(block.id);
 							for (let i = 0; i < colIds.length - 1; i++) {
 								const [leftEl, rightEl] = [colEls[i]!, colEls[i + 1]!];
+								const flexPair = (l: string, r: string) => (
+									(leftEl.style.flex = l),
+									(rightEl.style.flex = r)
+								);
+								const idx = String(i);
 								const sep = addHandle(
 									{
-										'data-edytor-column-resize': String(i),
+										[RATTR]: idx,
+										tabindex: '0',
 										'aria-valuemin': '10',
 										'aria-valuemax': '90',
 										'aria-valuenow': String(Math.round((curWeights[i]! / wSum) * 100)),
 										'aria-label': COLUMNS_RESIZE,
-										style: `left:${mids[i]}px`
+										style: `left:${midAt(i)}px`
 									},
 									(e) => {
-										const curIds = liveCols();
-										if (curIds.length < 2 || i >= curIds.length - 1) return null;
+										const curIds = colsOf();
+										if (i >= curIds.length - 1) return null;
 										const startWeights = getWeights(curIds);
 										const totalPx =
 											sumNums(colEls.map((el) => rect(el).width)) || rect(host).width || 600;
@@ -307,21 +300,17 @@ export const columnsPlugin = (): Plugin => (editor) => {
 												if (ed.readonly) return rh.cancel();
 												latest = resizePair(startWeights, i, (me.clientX - e.clientX) / totalPx);
 												moved = true;
-												leftEl.style.flex = `${latest[i]} 1 0`;
-												rightEl.style.flex = `${latest[i + 1]} 1 0`;
+												flexPair(`${latest[i]} 1 0`, `${latest[i + 1]} 1 0`);
 												const x = midX(leftEl, rightEl, rect(host).left);
 												if (x >= 0) sep.style.left = `${x}px`;
 											},
 											onEnd: (commit) =>
 												commit && moved && !ed.readonly
 													? setColumnWidths(ed, block.id, latest)
-													: ((leftEl.style.flex = origL),
-														(rightEl.style.flex = origR),
-														rh.run(true))
+													: (flexPair(origL, origR), rh.run(true))
 										};
 									}
 								);
-								sep.tabIndex = 0;
 								on(
 									sep,
 									'keydown',
@@ -330,13 +319,13 @@ export const columnsPlugin = (): Plugin => (editor) => {
 										const d = ke.key === 'ArrowLeft' ? -step : ke.key === 'ArrowRight' ? step : 0;
 										if (!d || ed.readonly) return;
 										ke.preventDefault();
-										const curIds = liveCols();
-										if (curIds.length >= 2 && i < curIds.length - 1)
+										const curIds = colsOf();
+										if (i < curIds.length - 1)
 											setColumnWidths(ed, block.id, resizePair(getWeights(curIds), i, d));
 									}) as EventListener,
 									handleCleanups
 								);
-								if (focused === String(i)) sep.focus();
+								if (focused === idx) sep.focus();
 							}
 						},
 						() => (offGap1(), offGap2())
@@ -350,10 +339,10 @@ export const columnsPlugin = (): Plugin => (editor) => {
 				role: { container: true },
 				defaultChild: 'paragraph',
 				blockAttrs: (b) => {
-					const w = posWeight(b);
+					const w = posNum(b.data.width);
 					return {
 						class: 'v9-column',
-						'data-edytor-column': '',
+						[COL_ATTR]: '',
 						style: w ? `flex: ${w} 1 0` : null
 					};
 				}

@@ -15,8 +15,12 @@ import {
 	CONTENT,
 	DEL_PREFIX,
 	NONCE,
-	REGISTRY_KEY
+	REGISTRY_KEY,
+	SUGGEST_ROOT,
+	TYPE
 } from '../../src/lib/crdt/schema.js';
+import { Y } from '../../src/lib/crdt/engine.js';
+import { suggestOnly } from '../../src/lib/cloudflare/room/suggest.js';
 import { createCrdtBackend } from '../../src/lib/crdt/v9/backend.js';
 import { applyRoomAccess, connectSync, type RoomAccess } from '../../src/lib/crdt/v9/sync.js';
 import {
@@ -25,7 +29,7 @@ import {
 	parseCommentIds
 } from '../../src/lib/plugins/comments.js';
 import { getReviewController, reviewPlugin } from '../../src/lib/review/index.js';
-import { ORIGIN, SelfWebSocket } from './client';
+import { ORIGIN, RawClient, SelfWebSocket } from './client';
 import type { CommentRoom } from './worker';
 
 declare global {
@@ -1688,6 +1692,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 		const attacks: Array<{
 			name: string;
 			needsSplit: boolean;
+			useRawClient?: boolean;
 			attack: (malDoc: EngineDoc, splitId: string | null, writer: number) => void;
 		}> = [
 			{
@@ -1745,10 +1750,87 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 						p1Content.insert(0, [{ s: 'p2', n: p2Nonce }]);
 					});
 				}
+			},
+			{
+				name: 'root-suggest-hold',
+				needsSplit: false,
+				attack: (malDoc) => {
+					const p1Node = malDoc.get(REGISTRY_KEY).getAttr('p1') as EngineNode;
+					const p1Content = p1Node.getAttr(CONTENT) as EngineNode & {
+						_start?: { id: { client: number; clock: number }; length: number } | null;
+					};
+					const first = p1Content._start!;
+					malDoc.transact(() => {
+						malDoc.get(SUGGEST_ROOT).hold([first.id.client, first.id.clock, first.length]);
+					});
+				}
+			},
+			{
+				name: 'root-attribution-hold',
+				needsSplit: false,
+				attack: (malDoc) => {
+					const p1Node = malDoc.get(REGISTRY_KEY).getAttr('p1') as EngineNode;
+					const p1Content = p1Node.getAttr(CONTENT) as EngineNode & {
+						_start?: { id: { client: number; clock: number }; length: number } | null;
+					};
+					const first = p1Content._start!;
+					malDoc.transact(() => {
+						malDoc.get(ATTRIBUTION_ROOT).hold([first.id.client, first.id.clock, first.length]);
+					});
+				}
+			},
+			{
+				name: 'retype-split-to-columns',
+				needsSplit: true,
+				attack: (malDoc, splitId) => {
+					malDoc.transact(() => {
+						const splitNode = malDoc.get(REGISTRY_KEY).getAttr(splitId!) as EngineNode;
+						splitNode.setAttr(TYPE, 'columns');
+					});
+				}
+			},
+			{
+				name: 'brick-content-payload',
+				needsSplit: false,
+				useRawClient: true,
+				attack: (malDoc) => {
+					malDoc.transact(() => {
+						const p1Node = malDoc.get(REGISTRY_KEY).getAttr('p1') as EngineNode;
+						const p1Content = p1Node.getAttr(CONTENT) as EngineNode;
+						p1Content.insert(2, [7]);
+					});
+				}
+			},
+			{
+				name: 'multi-elem-foreign-boundary',
+				needsSplit: true,
+				attack: (malDoc, splitId) => {
+					malDoc.transact(() => {
+						const p1Node = malDoc.get(REGISTRY_KEY).getAttr('p1') as EngineNode;
+						const p2Node = malDoc.get(REGISTRY_KEY).getAttr('p2') as EngineNode;
+						const p1Content = p1Node.getAttr(CONTENT) as EngineNode;
+						const p2Nonce = p2Node.getAttr(NONCE);
+						p1Content.insert(0, [
+							{ s: splitId!, n: -1 },
+							{ s: 'p2', n: p2Nonce }
+						]);
+					});
+				}
+			},
+			{
+				name: 'multi-elem-hidden-merge',
+				needsSplit: true,
+				attack: (malDoc, splitId) => {
+					malDoc.transact(() => {
+						const p0Node = malDoc.get(REGISTRY_KEY).getAttr('p0') as EngineNode;
+						const p0Content = p0Node.getAttr(CONTENT) as EngineNode;
+						p0Content.insert(0, [{ s: splitId!, n: -1 }, { m: 'p1' }]);
+					});
+				}
 			}
 		];
 
-		for (const { name, needsSplit, attack } of attacks) {
+		for (const { name, needsSplit, useRawClient, attack } of attacks) {
 			const roomName = `v9-review-r3-p0-${name}`;
 			const { adaEditor, adaReview, peerBackend, peerEditor, cleanup } = await setupRoom(
 				roomName,
@@ -1756,6 +1838,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 				baseInitial(),
 				'mallory'
 			);
+			let rawClient: RawClient | null = null;
 			try {
 				let splitId: string | null = null;
 				if (needsSplit) {
@@ -1776,14 +1859,23 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 				}
 				expect(await suggestRefusals(roomName, 'mallory')).toEqual([]);
 
-				const malDoc = peerBackend.ydoc as unknown as EngineDoc;
-				const writer = findMintedWriter(malDoc, 'mallory');
-				const prevClient = malDoc.clientID;
-				malDoc.clientID = writer;
+				const baseMalDoc = peerBackend.ydoc as unknown as EngineDoc;
+				const writer = findMintedWriter(baseMalDoc, 'mallory');
+				let targetDoc = baseMalDoc;
+				if (useRawClient) {
+					rawClient = await RawClient.connect(roomName, undefined, {
+						user: 'mallory',
+						access: 'suggest'
+					});
+					await vi.waitFor(() => expect(rawClient!.synced).toBe(true));
+					targetDoc = rawClient.doc as unknown as EngineDoc;
+				}
+				const prevClient = targetDoc.clientID;
+				targetDoc.clientID = writer;
 				try {
-					attack(malDoc, splitId, writer);
+					attack(targetDoc, splitId, writer);
 				} finally {
-					malDoc.clientID = prevClient;
+					targetDoc.clientID = prevClient;
 				}
 
 				await vi.waitFor(async () => {
@@ -1807,6 +1899,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 					]);
 				});
 			} finally {
+				rawClient?.close();
 				cleanup();
 			}
 		}
@@ -1957,5 +2050,101 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 		} finally {
 			cleanup();
 		}
+	});
+
+	it('Round-4 Blocker #1: splitting above TWO or more earlier merges by Ada (multi-claim item) never scrambles or refuses', async () => {
+		const roomName = 'v9-review-r4-multi-claim-split';
+		const { adaBackend, adaEditor, adaReview, peerBackend, peerEditor, peerReview, cleanup } =
+			await setupRoom(roomName, 'r4-b1', baseInitial(), 'sam');
+		try {
+			// Exact Opus repro: Ada presses Enter+Backspace at p1@2, then at p1@7 -> p1 holds 2 claims
+			adaEditor.setSelection(caret('p1', 2));
+			expect(splitBlock(adaEditor)).toBe(true);
+			adaBackend.stopCapturing();
+			const sA = adaEditor.doc.order()[2]!;
+			adaEditor.setSelection(caret(sA, 0));
+			expect(deleteBackward(adaEditor)).toBe(true);
+			adaBackend.stopCapturing();
+
+			adaEditor.setSelection(caret('p1', 7));
+			expect(splitBlock(adaEditor)).toBe(true);
+			adaBackend.stopCapturing();
+			const sB = adaEditor.doc.order()[2]!;
+			adaEditor.setSelection(caret(sB, 0));
+			expect(deleteBackward(adaEditor)).toBe(true);
+			adaBackend.stopCapturing();
+
+			await vi.waitFor(() => {
+				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+			});
+
+			// Sam presses Enter at p1@1 -> splitAt moves BOTH claims in one ContentAny item [{m:sA},{m:sB}]
+			peerEditor.setSelection(caret('p1', 1));
+			expect(splitBlock(peerEditor)).toBe(true);
+			peerBackend.stopCapturing();
+
+			await vi.waitFor(async () => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'H', 'ello World', 'after']);
+				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'H', 'ello World', 'after']);
+				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					'before',
+					'Hello World',
+					'after'
+				]);
+			});
+			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
+
+			// Undo restores exact text with 0 refusals
+			expect(peerEditor.undo()).toBe(true);
+			await vi.waitFor(async () => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+			});
+			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
+
+			// Merge p1 into p0 AND p2 into p0 -> split at multiple offsets -> rejectAll cleanly restores exact text
+			adaEditor.setSelection(caret('p1', 0));
+			expect(deleteBackward(adaEditor)).toBe(true);
+			adaBackend.stopCapturing();
+			adaEditor.setSelection(caret('p2', 0));
+			expect(deleteBackward(adaEditor)).toBe(true);
+			adaBackend.stopCapturing();
+			await vi.waitFor(() => {
+				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['beforeHello Worldafter']);
+			});
+
+			for (const off of [2, 6, 8, 12, 18]) {
+				peerEditor.setSelection(caret('p0', off));
+				expect(splitBlock(peerEditor)).toBe(true);
+				peerBackend.stopCapturing();
+				await vi.waitFor(() => {
+					expect(textsOf(adaEditor.doc.toJSON())).toEqual([
+						'beforeHello Worldafter'.slice(0, off),
+						'beforeHello Worldafter'.slice(off)
+					]);
+				});
+				expect(adaReview.rejectAll()).toBe(true);
+				await vi.waitFor(async () => {
+					expect(textsOf(adaEditor.doc.toJSON())).toEqual(['beforeHello Worldafter']);
+					expect(textsOf(peerEditor.doc.toJSON())).toEqual(['beforeHello Worldafter']);
+					expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+						'beforeHello Worldafter'
+					]);
+				});
+			}
+			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	it('Round-4 Blocker #6: 1e8 delete range on an owned client runs in O(actual structs) without stalling', () => {
+		const doc = new Y.Doc();
+		const ds = Y.createIdSet();
+		ds.add(42, 0, 1e8);
+		const t0 = Date.now();
+		const res = suggestOnly(doc, { structs: [], ds }, new Set(), (c) => c === 42, 1);
+		expect(Date.now() - t0).toBeLessThan(200);
+		expect(res.strip.size).toBe(0);
 	});
 });

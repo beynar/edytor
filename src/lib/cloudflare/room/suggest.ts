@@ -4,26 +4,31 @@
  * be a suggestion's, under a client id of that user that is not the socket's
  * own replica (its writes are suggestion writers'):
  *
- * - a suggestion record (an attr of the root `suggest`), and what a record
- *   of its user holds (its attrs, its writer's id lists and operations);
- * - its own binding and profile (the attribution root: the trust rules
- *   check them);
- * - text in a block's backing text (an insertion; a split's boundary for its
- *   user's own block; a merge's claim of a block its user made — or a claim
- *   relocated by an own split/undo within the same display owner; a mark next
- *   to its user's own text), and an atom's attrs of an atom its user made;
+ * - a suggestion record (a map attr of the root `suggest`, never a root hold
+ *   or move record), and what a record of its user holds (its attrs, its
+ *   writer's id lists and operations);
+ * - its own binding and profile (map attrs of the attribution root, never a
+ *   root hold or move record);
+ * - text in a block's backing text: plain text strings, inline atom nodes,
+ *   format marks next to its user's own text, split boundaries naming only its
+ *   user's own block, and merge claims naming its user's own block (or
+ *   relocating an existing claim during an own split / undo within the same
+ *   display owner) — every element of multi-element items checked, never
+ *   arbitrary values;
  * - a block its user made (its registry entry, attrs, children's slots, with
- *   incarnation nonce `n` write-once and split-born blocks protected against
- *   deletion/re-nesting while their boundary stands) and a home slot naming
- *   such a block in any block's sequence;
- * - a hold record naming only its user's units (deleting its own text).
+ *   incarnation nonce `n` write-once, split-born blocks protected against
+ *   deletion/re-nesting/non-content retyping while their boundary stands) and
+ *   a home slot naming such a block in any block's sequence;
+ * - a hold record in `textdel` naming only its user's units (deleting its own
+ *   text).
  *
  * Anything else strips the client from the frame, as a forged mark does, and
  * a delete of an item another user wrote (or of a split-born block's own
- * structural entries while its boundary stands) is dropped. As a final
- * invariant, any structural frame that would hide or drop even one displayed
- * text/inline unit owned by another user is rejected whole. Pure reads of the
- * room document and the frame.
+ * structural entries while its boundary stands) is dropped in O(actual structs).
+ * As a final defense-in-depth invariant, any non-plain-text frame (or frame
+ * with missing origins / pending structs) is simulated on a scratch copy with
+ * the room's block semantics and rejected whole if it leaves pending structs,
+ * throws, or loses/reorders even one displayed foreign text/inline unit.
  */
 import { Y } from '../../crdt/engine.js';
 import {
@@ -37,8 +42,10 @@ import {
 	REGISTRY_KEY,
 	SUGGEST_ROOT,
 	TEXT_DELETES_ROOT,
+	TYPE,
 	WITHDRAW_PREFIX
 } from '../../crdt/schema.js';
+import { defaultSemantics, facadeConfigOf } from '../../crdt/semantics.js';
 import { asEngineDoc, firstItem } from '../../crdt/structs.js';
 import { isBoundary, isClaimItem } from '../../crdt/text/items.js';
 import { openRangeCursor } from '../../crdt/text/model.js';
@@ -51,6 +58,7 @@ import { heldClock, runsOf, storedStruct, structAt, withoutClients } from './upd
 type Id = { client: number; clock: number };
 type Content = {
 	type?: { name?: string };
+	str?: string;
 	key?: string;
 	ids?: number[];
 	priority?: number;
@@ -63,13 +71,29 @@ type SeqItem = {
 	right: SeqItem | null;
 	content: Content;
 };
+type Lookups = ReturnType<typeof facadeConfigOf>;
 
-/** Collect every displayed text/inline unit id (`client:clock`) NOT owned by `owns`. */
-const visibleForeignUnits = (d: YDoc, owns: (client: number) => boolean): Set<string> => {
-	const out = new Set<string>();
+const DEFAULT_LOOKUPS: Lookups = facadeConfigOf(defaultSemantics);
+
+/**
+ * Collect every displayed text/inline unit id (`client:clock`) NOT owned by `owns`,
+ * in exact document display order, obeying the room's `rendersContent` / layout roles.
+ */
+const visibleForeignSequence = (
+	d: YDoc,
+	owns: (client: number) => boolean,
+	lookups: Lookups
+): string[] => {
+	const out: string[] = [];
 	const v = indexOf(asEngineDoc(d)).view();
 	const cursors = new Map<unknown, ReturnType<typeof openRangeCursor>>();
 	for (const id of v.order.ids) {
+		const rec = v.blocks.get(id);
+		if (!rec || rec.deleted) continue;
+		const type = rec.node.getAttr(TYPE);
+		if (typeof type === 'string' && lookups.rendersContent && !lookups.rendersContent(type)) {
+			continue;
+		}
 		const segs = v.own.display(id);
 		if (!segs?.length) continue;
 		for (const seg of segs) {
@@ -78,12 +102,25 @@ const visibleForeignUnits = (d: YDoc, owns: (client: number) => boolean): Set<st
 			for (const p of cur.read(seg.i0, seg.i1)) {
 				if (p.len <= 0 || owns(p.id.client)) continue;
 				for (let i = 0; i < p.len; i++) {
-					out.add(`${p.id.client}:${p.id.clock + p.offset + i}`);
+					out.push(`${p.id.client}:${p.id.clock + p.offset + i}`);
 				}
 			}
 		}
 	}
 	return out;
+};
+
+/** Binary-search the first struct in sorted `list` whose end exceeds `clock`. */
+const firstOverlapping = (list: readonly Struct[], clock: number): number => {
+	let lo = 0;
+	let hi = list.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		const s = list[mid]!;
+		if (s.id.clock + s.length <= clock) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo;
 };
 
 /** What a frame of a suggest-only socket may not write: the clients to strip, the deletes to drop. */
@@ -93,7 +130,8 @@ export const suggestOnly = (
 	skip: Set<number>,
 	owns: (client: number) => boolean,
 	replica: number | null,
-	frame: Map<number, Struct[]> = runsOf(decoded.structs)
+	frame: Map<number, Struct[]> = runsOf(decoded.structs),
+	lookups: Lookups = DEFAULT_LOOKUPS
 ): { strip: Set<number>; deletes: Decoded['ds'] } => {
 	const { structs, ds } = decoded;
 	const strip = new Set<number>();
@@ -105,6 +143,47 @@ export const suggestOnly = (
 		(storedStruct(doc, id.client, id.clock) ?? structAt(frame.get(id.client) ?? [], id.clock)) as
 			| (Struct & { content: Content })
 			| undefined;
+	/**
+	 * Walk every real `Y.Item` overlapping `[clock, clock + len)` in `doc` and `frame`
+	 * in O(overlapping structs), never iterating unbounded sender-supplied lengths.
+	 */
+	const eachItemInRange = (
+		client: number,
+		clock: number,
+		len: number,
+		fn: (
+			item: Struct & { content: Content },
+			startOff: number,
+			endOff: number,
+			inDoc: boolean
+		) => void
+	) => {
+		const end = clock + len;
+		const docStructs = doc.store.clients.get(client);
+		if (docStructs?.length) {
+			for (let i = firstOverlapping(docStructs, clock); i < docStructs.length; i++) {
+				const s = docStructs[i]!;
+				if (s.id.clock >= end) break;
+				if (!(s instanceof Y.Item)) continue;
+				const s0 = Math.max(clock, s.id.clock);
+				const s1 = Math.min(end, s.id.clock + s.length);
+				if (s0 < s1) fn(s as Struct & { content: Content }, s0 - s.id.clock, s1 - s.id.clock, true);
+			}
+		}
+		const frameStructs = frame.get(client);
+		if (frameStructs?.length) {
+			for (let i = firstOverlapping(frameStructs, clock); i < frameStructs.length; i++) {
+				const s = frameStructs[i]!;
+				if (s.id.clock >= end) break;
+				if (!(s instanceof Y.Item)) continue;
+				if (storedStruct(doc, client, s.id.clock) !== null) continue;
+				const s0 = Math.max(clock, s.id.clock);
+				const s1 = Math.min(end, s.id.clock + s.length);
+				if (s0 < s1)
+					fn(s as Struct & { content: Content }, s0 - s.id.clock, s1 - s.id.clock, false);
+			}
+		}
+	};
 	/**
 	 * Where the item at `id` sits: its map key (`null` in a sequence) and its
 	 * parent, read from the item or, for an encoded one that names neither,
@@ -168,6 +247,8 @@ export const suggestOnly = (
 	};
 	const registryMap = (doc.share.get(REGISTRY_KEY) as { _map?: Map<string, Struct> } | undefined)
 		?._map;
+	const suggestMap = (doc.share.get(SUGGEST_ROOT) as { _map?: Map<string, Struct> } | undefined)
+		?._map;
 	let frameOwnBlocks: Set<string> | null = null;
 	/** A block `id` whose node a client of this user made (in the room or the frame). */
 	const ownBlock = (id: unknown): boolean => {
@@ -223,15 +304,22 @@ export const suggestOnly = (
 			}
 			const home = contentBlockId(p.parent);
 			if (home === null) continue;
-			const v = (s as Struct & { content: Content }).content.getContent?.()[0];
-			if (isBoundary(v)) {
-				let list = frameSplits.get(v.s);
-				if (!list) frameSplits.set(v.s, (list = []));
-				list.push({ home, id: s.id });
-				if (owns(s.id.client) && ownBlock(v.s)) {
-					let byHome = frameSplitsByHome.get(home);
-					if (!byHome) frameSplitsByHome.set(home, (byHome = []));
-					byHome.push({ s: v.s, id: s.id });
+			const content = (s as Struct & { content: Content }).content;
+			if (content.str !== undefined || content.key !== undefined || content.type !== undefined)
+				continue;
+			const items = content.getContent?.() ?? [];
+			for (let i = 0; i < items.length; i++) {
+				const v = items[i];
+				if (isBoundary(v)) {
+					const itemId = { client: s.id.client, clock: s.id.clock + i };
+					let list = frameSplits.get(v.s);
+					if (!list) frameSplits.set(v.s, (list = []));
+					list.push({ home, id: itemId });
+					if (owns(s.id.client) && ownBlock(v.s)) {
+						let byHome = frameSplitsByHome.get(home);
+						if (!byHome) frameSplitsByHome.set(home, (byHome = []));
+						byHome.push({ s: v.s, id: itemId });
+					}
 				}
 			}
 		}
@@ -255,8 +343,13 @@ export const suggestOnly = (
 		if (docStream && docStream.home === home) {
 			for (let it = firstItem<SeqItem>(docStream.text); it; it = it.right) {
 				if (it.deleted) continue;
-				const v = it.content.getContent?.()[0];
-				if (isBoundary(v) && v.s === b && !ds.has(it.id.client, it.id.clock)) return false;
+				if (it.content.str !== undefined || it.content.key !== undefined || it.content.type)
+					continue;
+				const arr = it.content.getContent?.() ?? [];
+				for (let i = 0; i < arr.length; i++) {
+					const v = arr[i];
+					if (isBoundary(v) && v.s === b && !ds.has(it.id.client, it.id.clock + i)) return false;
+				}
 			}
 		}
 		scanFrameContent();
@@ -265,31 +358,6 @@ export const suggestOnly = (
 		}
 		return true;
 	};
-	/**
-	 * The `CONTENT_NODE` home block id where a legitimate merge-back `{ m: b }` for split-born
-	 * block `b` lands: the stream home of the live block currently owning the stream immediately
-	 * preceding `b` in `home`'s content (matching `sourceOf` + `claimInto`).
-	 */
-	const mergeTargetContent = (b: string, home: string): string | null => {
-		const v = view();
-		const o = v.own;
-		const s = o.streamOf(b);
-		if (s && s.home === home) {
-			const streams = o.streamsIn(home);
-			for (let i = streams.findIndex((x) => x.block === b) - 1; i >= 0; i--) {
-				const owner = o.ownerOf(streams[i]!.block);
-				if (typeof owner === 'string' && owner !== b && !v.blocks.get(owner)?.deleted) {
-					return o.streamOf(owner)?.home ?? owner;
-				}
-			}
-			return null;
-		}
-		// Split created in the same frame as merge: target is `home`'s current display owner's text.
-		const owner = o.ownerOf(home);
-		return typeof owner === 'string' && !v.blocks.get(owner)?.deleted
-			? (o.streamOf(owner)?.home ?? owner)
-			: home;
-	};
 	/** Whether `CONTENT_NODE` `home` holds a stream currently displayed by `owner`. */
 	const contentOwnedBy = (home: string, owner: string): boolean => {
 		const o = own();
@@ -297,13 +365,52 @@ export const suggestOnly = (
 		return o.streamsIn(home).some((st) => o.ownerOf(st.block) === owner);
 	};
 	/**
-	 * Pre-scan deleted own split boundaries and deleted own foreign-block claims in `ds`
-	 * so undo of a `splitAt` that relocated a foreign claim `{ m }` can restore `{ m }`
-	 * back to its prior holder's `CONTENT_NODE`.
+	 * Whether `targetHome` is a legitimate `CONTENT_NODE` target for merging split-born `b` back
+	 * into its preceding stream's owner (either the owner's own stream home or a `CONTENT_NODE`
+	 * inside that owner's display chain, walking past intermediate own split-born blocks when
+	 * `rejectAll` merges multiple consecutive own splits in one frame).
+	 */
+	const isAllowedMergeTarget = (
+		b: string,
+		home: string,
+		targetHome: string,
+		seen = new Set<string>()
+	): boolean => {
+		if (seen.has(b)) return false;
+		seen.add(b);
+		const v = view();
+		const o = v.own;
+		const s = o.streamOf(b);
+		if (s && s.home === home) {
+			const streams = o.streamsIn(home);
+			for (let i = streams.findIndex((x) => x.block === b) - 1; i >= 0; i--) {
+				const owner = o.ownerOf(streams[i]!.block);
+				if (typeof owner !== 'string' || owner === b || v.blocks.get(owner)?.deleted) continue;
+				const ownerHome = o.streamOf(owner)?.home ?? owner;
+				if (targetHome === ownerHome || contentOwnedBy(targetHome, owner)) return true;
+				if (ownBlock(owner)) {
+					const ownHome = foreignStreamHome(owner);
+					if (ownHome !== null && isAllowedMergeTarget(owner, ownHome, targetHome, seen)) {
+						return true;
+					}
+					continue;
+				}
+				return false;
+			}
+			return false;
+		}
+		const owner = o.ownerOf(home);
+		const prevOwner = typeof owner === 'string' && !v.blocks.get(owner)?.deleted ? owner : home;
+		const ownerHome = o.streamOf(prevOwner)?.home ?? prevOwner;
+		return targetHome === ownerHome || contentOwnedBy(targetHome, prevOwner);
+	};
+	/**
+	 * Pre-scan deleted own split boundaries and deleted own claims in `ds` in O(actual structs)
+	 * so undo of a `splitAt` that relocated a claim `{ m }` can restore `{ m }`.
 	 */
 	let undoScanDone = false;
 	const deletedOwnSplitHomes = new Map<string, string>(); // splitId -> home
-	const deletedOwnForeignClaims = new Set<string>(); // m
+	const deletedOwnClaims = new Set<string>(); // m
 	const scanUndoDeletes = () => {
 		if (undoScanDone) return;
 		undoScanDone = true;
@@ -311,29 +418,34 @@ export const suggestOnly = (
 		for (const [client, ranges] of ds.clients) {
 			if (!owns(client)) continue;
 			for (const { clock, len } of ranges.getIds()) {
-				for (let k = clock; k < clock + len; k++) {
-					const item = at({ client, clock: k });
-					if (!(item instanceof Y.Item)) continue;
+				eachItemInRange(client, clock, len, (item, startOff, endOff) => {
 					const p = placeIn(item.id);
-					if (!p) continue;
+					if (!p) return;
 					const home = contentBlockId(p.parent);
-					if (home === null) continue;
-					const v = item.content.getContent?.()[0];
-					if (isBoundary(v) && ownBlock(v.s)) deletedOwnSplitHomes.set(v.s, home);
-					else if (isClaimItem(v) && !ownBlock(v.m)) deletedOwnForeignClaims.add(v.m);
-				}
+					if (home === null) return;
+					if (item.content.str !== undefined || item.content.key !== undefined || item.content.type)
+						return;
+					const arr = item.content.getContent?.() ?? [];
+					for (let i = startOff; i < endOff && i < arr.length; i++) {
+						const v = arr[i];
+						if (isBoundary(v) && ownBlock(v.s)) deletedOwnSplitHomes.set(v.s, home);
+						else if (isClaimItem(v)) deletedOwnClaims.add(v.m);
+					}
+				});
 			}
 		}
 	};
 	/**
-	 * Whether writing a foreign-block merge claim `{ m }` into `CONTENT_NODE` `targetHome` is
-	 * legitimately relocating an already-claimed foreign block during an own `splitAt` or its undo.
+	 * Whether writing a merge claim `{ m }` into `CONTENT_NODE` `targetHome` is legitimately
+	 * relocating an ALREADY-claimed block `m` during an own `splitAt` or its undo.
 	 */
 	const allowedRelocatedClaim = (m: string, targetHome: string): boolean => {
 		const o = own();
 		const topHolder = o.top(m);
-		const curOwner = o.ownerOf(m);
-		if (topHolder === undefined || typeof curOwner !== 'string') return false;
+		if (topHolder === undefined) return false;
+		const rawOwner = o.ownerOf(m);
+		const curOwner = typeof rawOwner === 'string' ? rawOwner : o.ownerOf(topHolder);
+		if (typeof curOwner !== 'string') return false;
 		// Case 1: Forward `splitAt` — frame writes an own split boundary in `targetHome`,
 		// and `targetHome` belongs to `curOwner`'s display chain.
 		scanFrameContent();
@@ -344,13 +456,12 @@ export const suggestOnly = (
 			return true;
 		}
 		// Case 2: Undo of `splitAt` — frame deletes an own `{ m }` claim and deletes an own
-		// split boundary `{ s: oldSplit }` whose display currently holds `m`, restoring `{ m }`
-		// into `oldSplit`'s home or preceding owner's content.
+		// split boundary `{ s: oldSplit }` whose display currently holds `m`, restoring `{ m }`.
 		scanUndoDeletes();
-		if (deletedOwnForeignClaims.has(m)) {
+		if (deletedOwnClaims.has(m)) {
 			for (const [oldSplit, oldHome] of deletedOwnSplitHomes) {
 				if (curOwner !== oldSplit && topHolder !== oldSplit) continue;
-				if (targetHome === oldHome || targetHome === mergeTargetContent(oldSplit, oldHome)) {
+				if (targetHome === oldHome || isAllowedMergeTarget(oldSplit, oldHome, targetHome)) {
 					return true;
 				}
 			}
@@ -366,94 +477,127 @@ export const suggestOnly = (
 		return entry instanceof Y.Item && !entry.deleted;
 	};
 
-	const relocatedForeignClaims = new Map<string, string>(); // m -> curOwner (for non-stripped writes)
-	let needsPostCheck = false;
+	const relocatedForeignClaims = new Set<string>();
+	let needsPostCheck = doc.store.pendingStructs !== null;
+	let wroteClaim = false;
 
 	const allowed = (s: Struct & { content: Content }): boolean => {
+		const raw = s as unknown as { origin?: Id | null; rightOrigin?: Id | null };
+		if ((isId(raw.origin) && !at(raw.origin)) || (isId(raw.rightOrigin) && !at(raw.rightOrigin))) {
+			needsPostCheck = true;
+		}
 		const place = placeIn(s.id);
 		if (place === null) return false;
 		const parent = nodeOf(place.parent);
-		const value = s.content.getContent?.()[0] as
-			| { b?: unknown; m?: unknown; s?: unknown; n?: unknown }
-			| undefined;
-		if (parent.root === SUGGEST_ROOT || parent.root === ATTRIBUTION_ROOT) return true;
-		if (parent.name === 'suggestion') return !!parent.item && owns(parent.item.client);
-		if (parent.root === TEXT_DELETES_ROOT) {
-			const ids = s.content.ids ?? [];
-			return ids.every((v, i) => i % 3 !== 0 || owns(v));
+		// Never allow root-level ContentHold (YP20 hides text from ANY root!) outside TEXT_DELETES_ROOT,
+		// and never allow ContentMove (priority) anywhere for a suggest-only user.
+		if (s.content.priority !== undefined) return false;
+		if (s.content.ids !== undefined) {
+			if (parent.root === TEXT_DELETES_ROOT) {
+				return s.content.ids.every((v, i) => i % 3 !== 0 || owns(v));
+			}
+			// YP31: hold inside a nested `'suggestion'` record node holds nothing until accepted.
+			if (parent.name === 'suggestion') return !!parent.item && owns(parent.item.client);
+			return false;
 		}
+		if (parent.root === ATTRIBUTION_ROOT) return place.key !== null;
+		if (parent.root === SUGGEST_ROOT) {
+			if (place.key === null) return false;
+			const stored = suggestMap?.get(place.key);
+			return !stored || owns(stored.id.client);
+		}
+		if (parent.name === 'suggestion') return !!parent.item && owns(parent.item.client);
+		if (parent.root === TEXT_DELETES_ROOT) return false;
+
 		if (parent.name === CONTENT_NODE) {
-			// A mark (a format item: its key and value).
+			// 1. Format mark (ContentFormat): at least one neighbor must be owned.
 			if (s.content.key !== undefined) {
-				const { origin, rightOrigin } = s as unknown as {
-					origin: Id | null;
-					rightOrigin: Id | null;
-				};
 				return (
-					(isId(origin) && owns(origin.client)) || (isId(rightOrigin) && owns(rightOrigin.client))
+					(isId(raw.origin) && owns(raw.origin.client)) ||
+					(isId(raw.rightOrigin) && owns(raw.rightOrigin.client))
 				);
 			}
-			if (isBoundary(value)) {
-				needsPostCheck = true;
-				return ownBlock(value.s);
-			}
-			if (isClaimItem(value)) {
-				needsPostCheck = true;
-				const targetHome = contentBlockId(place.parent);
-				if (targetHome === null) return false;
-				if (ownBlock(value.m)) {
-					const home = foreignStreamHome(value.m);
-					return home === null || targetHome === mergeTargetContent(value.m, home);
+			// 2. Plain text (ContentString) — fast path, no post-check needed if origins resolved.
+			if (s.content.str !== undefined) return true;
+			// 3. Inline atom node (ContentType of INLINE_NODE).
+			if (s.content.type !== undefined) return s.content.type.name === INLINE_NODE;
+			// 4. ContentAny: EVERY element must be a valid own boundary or an allowed merge claim.
+			const arr = s.content.getContent?.();
+			if (!arr || arr.length === 0) return false;
+			const targetHome = contentBlockId(place.parent);
+			if (targetHome === null) return false;
+			needsPostCheck = true;
+			for (const v of arr) {
+				if (isBoundary(v)) {
+					if (!ownBlock(v.s)) return false;
+				} else if (isClaimItem(v)) {
+					wroteClaim = true;
+					if (ownBlock(v.m)) {
+						const relocated = allowedRelocatedClaim(v.m, targetHome);
+						if (relocated) relocatedForeignClaims.add(v.m);
+						const home = foreignStreamHome(v.m);
+						if (home !== null && !relocated && !isAllowedMergeTarget(v.m, home, targetHome)) {
+							return false;
+						}
+					} else if (allowedRelocatedClaim(v.m, targetHome)) {
+						relocatedForeignClaims.add(v.m);
+					} else {
+						return false;
+					}
+				} else {
+					// Reject arbitrary/malformed payloads ([7], [null], [{x:1}], etc.) that would brick the doc.
+					return false;
 				}
-				if (allowedRelocatedClaim(value.m, targetHome)) {
-					const curOwner = own().ownerOf(value.m);
-					if (typeof curOwner === 'string') relocatedForeignClaims.set(value.m, curOwner);
-					return true;
-				}
-				return false;
 			}
 			return true;
 		}
 		if (parent.name === INLINE_NODE) return !!parent.item && owns(parent.item.client);
 		if (parent.root === REGISTRY_KEY) {
 			needsPostCheck = true;
-			// A top-level home slot of its own block, or its own block's entry (never another's).
-			if (place.key === null) return ownBlock(value?.b);
+			if (place.key === null) {
+				const arr = s.content.getContent?.();
+				return (
+					!!arr &&
+					arr.length > 0 &&
+					arr.every((v) => v != null && typeof v === 'object' && ownBlock((v as { b?: unknown }).b))
+				);
+			}
 			const stored = registryMap?.get(place.key);
 			return !stored || owns(stored.id.client);
 		}
 		if (parent.name === BLOCK_NODE) {
-			if (s.content.priority !== undefined) return false;
-			if (place.key === null && value?.b !== undefined) {
-				needsPostCheck = true;
-				if (!ownBlock(value.b)) return false;
-				// Never nest a foreign-stream split-born block inside an own created block.
-				if (
-					foreignStreamHome(value.b as string) !== null &&
-					parent.item &&
-					owns(parent.item.client)
-				) {
-					return false;
+			needsPostCheck = true;
+			if (place.key === null) {
+				const arr = s.content.getContent?.();
+				if (!arr || arr.length === 0) return false;
+				for (const v of arr) {
+					const b = v != null && typeof v === 'object' ? (v as { b?: unknown }).b : undefined;
+					if (!ownBlock(b)) return false;
+					// Never nest a foreign-stream split-born block inside an own block.
+					if (foreignStreamHome(b as string) !== null && parent.item && owns(parent.item.client)) {
+						return false;
+					}
 				}
 				return true;
 			}
 			if (!parent.item || !owns(parent.item.client)) return false;
 			if (place.key === NONCE) {
-				needsPostCheck = true;
 				scanFrameContent();
 				const k = `${parent.item.client}:${parent.item.clock}`;
 				if (hasStoredNonce(parent.item) || (frameNonceCounts.get(k) ?? 0) > 1) return false;
 				return true;
 			}
-			if (place.key === CONTENT) {
-				needsPostCheck = true;
+			if (place.key === TYPE) {
+				const b = blockIdOf(parent.item);
+				if (b && foreignStreamHome(b) !== null) {
+					const t = s.content.getContent?.()[0];
+					if (typeof t !== 'string' || (lookups.rendersContent && !lookups.rendersContent(t))) {
+						return false;
+					}
+				}
 				return true;
 			}
-			if (
-				place.key !== null &&
-				(place.key.startsWith(DEL_PREFIX) || place.key.startsWith(WITHDRAW_PREFIX))
-			) {
-				needsPostCheck = true;
+			if (place.key.startsWith(DEL_PREFIX) || place.key.startsWith(WITHDRAW_PREFIX)) {
 				const b = blockIdOf(parent.item);
 				const home = b ? foreignStreamHome(b) : null;
 				if (home !== null && !boundaryDeleted(b!, home)) return false;
@@ -469,15 +613,20 @@ export const suggestOnly = (
 		if (client === replica || !owns(client) || !allowed(s as Struct & { content: Content }))
 			strip.add(client);
 	}
-	// If any client that wrote a relocated foreign claim was stripped, don't exempt its delete.
+
+	// Collect foreign claims actually written by non-stripped clients (checking every element!).
 	const liveRelocated = new Set<string>();
 	if (relocatedForeignClaims.size > 0) {
 		for (const s of structs) {
 			if (!(s instanceof Y.Item) || skip.has(s.id.client) || strip.has(s.id.client)) continue;
 			const p = placeIn(s.id);
 			if (!p || contentBlockId(p.parent) === null) continue;
-			const v = (s as Struct & { content: Content }).content.getContent?.()[0];
-			if (isClaimItem(v) && relocatedForeignClaims.has(v.m)) liveRelocated.add(v.m);
+			const content = (s as Struct & { content: Content }).content;
+			if (content.str !== undefined || content.key !== undefined || content.type !== undefined)
+				continue;
+			for (const v of content.getContent?.() ?? []) {
+				if (isClaimItem(v) && relocatedForeignClaims.has(v.m)) liveRelocated.add(v.m);
+			}
 		}
 	}
 
@@ -487,125 +636,186 @@ export const suggestOnly = (
 		const home = foreignStreamHome(b);
 		return home !== null && !boundaryDeleted(b, home);
 	};
+	let droppedForeignClaimDelete = false;
 	for (const [client, ranges] of ds.clients) {
 		const held = heldClock(doc, client);
 		if (!owns(client)) {
-			// Deletes of what another user wrote are dropped, except a stored `{ m }` claim
-			// legitimately relocated in this frame by an own split (`splitAt`).
+			// Deletes of what another user wrote are dropped, except stored `{ m }` claim elements
+			// legitimately relocated in this frame by an own split (`splitAt`). O(actual structs).
 			for (const { clock, len } of ranges.getIds()) {
 				if (clock >= held) continue;
 				const end = Math.min(clock + len, held);
 				if (liveRelocated.size === 0) {
-					deletes.add(client, clock, len);
+					deletes.add(client, clock, end - clock);
 					continue;
 				}
-				for (let k = clock; k < end; k++) {
-					const stored = storedStruct(doc, client, k) as (Struct & { content: Content }) | null;
-					const v = stored instanceof Y.Item ? stored.content.getContent?.()[0] : undefined;
-					if (
-						isClaimItem(v) &&
-						liveRelocated.has(v.m) &&
-						stored instanceof Y.Item &&
-						contentBlockId(stored.parent) !== null
-					) {
-						needsPostCheck = true;
-						continue;
+				let cursor = clock;
+				eachItemInRange(client, clock, end - clock, (item, startOff, endOff, inDoc) => {
+					if (!inDoc) return;
+					const absStart = item.id.clock + startOff;
+					if (absStart > cursor) deletes.add(client, cursor, absStart - cursor);
+					const inContent = item instanceof Y.Item && contentBlockId(item.parent) !== null;
+					const arr =
+						inContent &&
+						item.content.str === undefined &&
+						item.content.key === undefined &&
+						item.content.type === undefined
+							? (item.content.getContent?.() ?? [])
+							: null;
+					for (let i = startOff; i < endOff; i++) {
+						const v = arr?.[i];
+						if (isClaimItem(v) && liveRelocated.has(v.m)) {
+							needsPostCheck = true;
+						} else {
+							if (isClaimItem(v)) droppedForeignClaimDelete = true;
+							deletes.add(client, item.id.clock + i, 1);
+						}
 					}
-					deletes.add(client, k, 1);
-				}
-				if (clock + len > end) deletes.add(client, end, clock + len - end);
+					cursor = item.id.clock + endOff;
+				});
+				if (cursor < end) deletes.add(client, cursor, end - cursor);
 			}
 			continue;
 		}
-		// Own deletes: protect split-born block's structural entries while its boundary stands,
-		// and protect any foreign-block claim `{ m }` unless a replacement was written in this frame.
+		// Own deletes: O(actual structs), never looping over unbounded sender lengths.
 		for (const { clock, len } of ranges.getIds()) {
-			for (let k = clock; k < clock + len; k++) {
-				const item = at({ client, clock: k });
-				if (!(item instanceof Y.Item)) continue;
+			eachItemInRange(client, clock, len, (item, startOff, endOff, inDoc) => {
 				const p = placeIn(item.id);
-				if (!p) continue;
+				if (!p) return;
 				const pn = nodeOf(p.parent);
-				const v = item.content.getContent?.()[0] as { b?: unknown; m?: unknown } | undefined;
-				let drop = false;
+				let dropAll = false;
 				if (pn.root === REGISTRY_KEY) {
 					needsPostCheck = true;
-					if (p.key !== null && isProtectedSplitBlock(p.key)) drop = true;
-					else if (p.key === null && typeof v?.b === 'string' && isProtectedSplitBlock(v.b))
-						drop = true;
+					if (p.key !== null && isProtectedSplitBlock(p.key)) dropAll = true;
+					else if (p.key === null) {
+						const arr = item.content.getContent?.() ?? [];
+						for (let i = startOff; i < endOff && i < arr.length; i++) {
+							const v = arr[i] as { b?: unknown } | undefined;
+							if (typeof v?.b === 'string' && isProtectedSplitBlock(v.b)) {
+								if (inDoc) deletes.add(client, item.id.clock + i, 1);
+								else strip.add(client);
+							}
+						}
+					}
 				} else if (pn.name === BLOCK_NODE) {
 					needsPostCheck = true;
-					if (p.key === null && typeof v?.b === 'string' && isProtectedSplitBlock(v.b)) {
-						drop = true;
+					if (p.key === null) {
+						const arr = item.content.getContent?.() ?? [];
+						for (let i = startOff; i < endOff && i < arr.length; i++) {
+							const v = arr[i] as { b?: unknown } | undefined;
+							if (typeof v?.b === 'string' && isProtectedSplitBlock(v.b)) {
+								if (inDoc) deletes.add(client, item.id.clock + i, 1);
+								else strip.add(client);
+							}
+						}
 					} else if (
-						(p.key === NONCE || p.key === CONTENT) &&
+						(p.key === NONCE || p.key === CONTENT || p.key === TYPE) &&
 						isProtectedSplitBlock(blockIdOf(pn.item))
 					) {
-						drop = true;
+						dropAll = true;
 					}
 				} else if (pn.name === CONTENT_NODE) {
-					if (isBoundary(v)) needsPostCheck = true;
-					else if (isClaimItem(v)) {
-						needsPostCheck = true;
-						if (!ownBlock(v.m) && !liveRelocated.has(v.m)) drop = true;
+					if (
+						item.content.str === undefined &&
+						item.content.key === undefined &&
+						item.content.type === undefined
+					) {
+						const arr = item.content.getContent?.() ?? [];
+						for (let i = startOff; i < endOff && i < arr.length; i++) {
+							const v = arr[i];
+							if (isBoundary(v)) needsPostCheck = true;
+							else if (isClaimItem(v)) {
+								needsPostCheck = true;
+								if (!ownBlock(v.m) && !liveRelocated.has(v.m)) {
+									if (inDoc) deletes.add(client, item.id.clock + i, 1);
+									else strip.add(client);
+								}
+							}
+						}
 					}
 				}
-				if (drop) {
-					if (k < held) deletes.add(client, k, 1);
+				if (dropAll) {
+					if (inDoc) deletes.add(client, item.id.clock + startOff, endOff - startOff);
 					else strip.add(client);
 				}
-			}
+			});
 		}
 	}
 
-	// Defense-in-depth invariant: any admitted structural write/delete must preserve every
-	// currently displayed text/inline unit owned by another user.
-	if (needsPostCheck) {
-		const beforeForeign = visibleForeignUnits(doc, owns);
-		if (beforeForeign.size > 0) {
-			const stripAll = new Set([...skip, ...strip]);
-			let lost = false;
-			try {
-				const copy = crdt.createDoc();
-				Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
-				const candidate = withoutClients(
-					decoded,
-					stripAll,
-					doc,
-					deletes.isEmpty() ? undefined : deletes,
-					undefined,
-					undefined,
-					frame
-				);
-				Y.applyUpdate(copy, candidate);
-				const afterForeign = visibleForeignUnits(copy, owns);
-				for (const unit of beforeForeign) {
-					if (!afterForeign.has(unit)) {
-						lost = true;
-						break;
-					}
-				}
-			} catch {
-				lost = true;
-			}
-			if (lost) {
-				for (const s of structs) {
-					if (
-						s instanceof Y.Item &&
-						!skip.has(s.id.client) &&
-						storedStruct(doc, s.id.client, s.id.clock) === null
-					) {
-						strip.add(s.id.client);
-					}
-				}
-				for (const [client, ranges] of ds.clients) {
-					const held = heldClock(doc, client);
-					for (const { clock, len } of ranges.getIds()) {
-						if (clock < held) deletes.add(client, clock, len);
-					}
-				}
+	const rejectWholeFrame = () => {
+		for (const s of structs) {
+			if (
+				s instanceof Y.Item &&
+				!skip.has(s.id.client) &&
+				storedStruct(doc, s.id.client, s.id.clock) === null
+			) {
+				strip.add(s.id.client);
 			}
 		}
+		for (const [client, ranges] of ds.clients) {
+			const held = heldClock(doc, client);
+			for (const { clock, len } of ranges.getIds()) {
+				if (clock < held) deletes.add(client, clock, Math.min(len, held - clock));
+			}
+		}
+	};
+
+	// Never partially admit a split that wrote relocated claims while dropping a foreign claim delete.
+	if (droppedForeignClaimDelete && liveRelocated.size > 0) {
+		rejectWholeFrame();
+		return { strip, deletes };
+	}
+
+	// Defense-in-depth invariant: any non-plain-text frame (or frame with unresolved origins /
+	// pending structs) must integrate cleanly without leaving pending structs AND must preserve
+	// every displayed foreign text/inline unit in exact document order under the room's semantics.
+	if (needsPostCheck) {
+		const stripAll = new Set([...skip, ...strip]);
+		let bad = false;
+		const copy = crdt.createDoc();
+		Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+		const facade = crdt.doc.create(asEngineDoc(copy), lookups);
+		try {
+			const beforeForeign = visibleForeignSequence(copy, owns, lookups);
+			const candidate = withoutClients(
+				decoded,
+				stripAll,
+				doc,
+				deletes.isEmpty() ? undefined : deletes,
+				undefined,
+				undefined,
+				frame
+			);
+			Y.applyUpdate(copy, candidate);
+			if (copy.store.pendingStructs !== null) {
+				bad = true;
+			} else if (beforeForeign.length > 0) {
+				const afterForeign = visibleForeignSequence(copy, owns, lookups);
+				if (afterForeign.length !== beforeForeign.length) {
+					bad = true;
+				} else if (wroteClaim) {
+					for (let i = 0; i < beforeForeign.length; i++) {
+						if (afterForeign[i] !== beforeForeign[i]) {
+							bad = true;
+							break;
+						}
+					}
+				} else {
+					const afterSet = new Set(afterForeign);
+					for (const unit of beforeForeign) {
+						if (!afterSet.has(unit)) {
+							bad = true;
+							break;
+						}
+					}
+				}
+			}
+		} catch {
+			bad = true;
+		} finally {
+			facade.dispose();
+		}
+		if (bad) rejectWholeFrame();
 	}
 
 	return { strip, deletes };

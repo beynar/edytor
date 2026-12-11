@@ -8,7 +8,9 @@
 import { env } from 'cloudflare:workers';
 import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import type { DocumentRoom as Room } from '../../src/lib/cloudflare/index.js';
+import { attachRoom, type DocumentRoom as Room } from '../../src/lib/cloudflare/index.js';
+import { needsV8JsonMigration } from '../../src/lib/crdt/v9/migrate-json.js';
+import type { JSONDoc } from '../../src/lib/crdt/index.js';
 import type { HookedRoom } from './worker';
 import { E, RawClient } from './client';
 
@@ -148,5 +150,88 @@ describe('Phase 1 (9.2.0): One Document — DocumentRoom v9 read/onLoad & client
 
 		client.close();
 		doc.destroy();
+	});
+
+	it('P1-2: DocumentRoom.read() returns canonical v9 JsonDoc when onLoad returned a v8 JSONDoc', async () => {
+		const room = `v8-onload-${crypto.randomUUID()}`;
+		const stub = env.ROOM.getByName(room);
+		const legacyV8: JSONDoc = {
+			data: { title: 'Legacy v8' },
+			children: [
+				{
+					id: 'h1',
+					type: 'heading',
+					data: { level: 'h2' },
+					content: [{ text: 'V8 Title' }]
+				},
+				{
+					id: 'p1',
+					type: 'paragraph',
+					content: [
+						{ text: 'Colored', marks: { color: '#e11d48', bold: true } },
+						{ text: ' ' },
+						{ text: 'docs', marks: { link: { href: 'https://edytor.dev' } as unknown as string } },
+						{ text: ' ' },
+						{ id: 'ieq1', type: 'inlineEquation', data: { expression: 'E = mc^2' } }
+					]
+				},
+				{
+					id: 'b1',
+					type: 'bulleted-list-item',
+					content: [{ text: 'Legacy bullet' }]
+				},
+				{
+					id: 't1',
+					type: 'todo-item',
+					data: { checked: true },
+					content: [{ text: 'Legacy todo' }]
+				},
+				{
+					id: 'c1',
+					type: 'code',
+					data: { language: 'ts' },
+					children: [
+						{ id: 'cl1', type: 'codeLine', content: [{ text: 'const a = 1;' }] },
+						{ id: 'cl2', type: 'codeLine', content: [{ text: 'const b = 2;' }] }
+					]
+				}
+			]
+		};
+
+		const readDoc = await runInDurableObject(stub, async (_r, state) => {
+			const attached = attachRoom({ ctx: state } as never, {
+				tablePrefix: 'v8load_',
+				onLoad: () => legacyV8
+			});
+			await state.blockConcurrencyWhile(async () => {});
+			return attached.read();
+		});
+
+		expect(needsV8JsonMigration(readDoc)).toBe(false);
+		expect(readDoc).toEqual({
+			data: { title: 'Legacy v8' },
+			children: [
+				{ id: 'h1', type: 'heading', data: { level: 2 }, runs: [{ text: 'V8 Title' }] },
+				{
+					id: 'p1',
+					type: 'paragraph',
+					runs: [
+						{ text: 'Colored', marks: { textColor: '#e11d48', bold: true } },
+						{ text: ' ' },
+						{ text: 'docs', marks: { link: 'https://edytor.dev' } },
+						{ text: ' ' },
+						{ atom: true, id: 'ieq1', type: 'equation', data: { tex: 'E = mc^2' } }
+					]
+				},
+				{ id: 'b1', type: 'bullet', runs: [{ text: 'Legacy bullet' }] },
+				{ id: 't1', type: 'todo', data: { checked: true }, runs: [{ text: 'Legacy todo' }] },
+				{
+					id: 'c1',
+					type: 'code',
+					data: { language: 'ts' },
+					runs: [{ text: 'const a = 1;\nconst b = 2;' }]
+				}
+			]
+		});
 	});
 });

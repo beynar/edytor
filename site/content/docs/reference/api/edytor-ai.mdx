@@ -158,6 +158,9 @@ export type ProposalTarget = {
 
 ## streamMarkdownBlocks
 
+Parse markdown (or plain text) into canonical v9 `BlockSpec[]`, reusing
+Edytor's streaming markdown parser and v9 schema normalization.
+
 ```ts
 declare const streamMarkdownBlocks: (markdown: string, opts?: StreamMarkdownOptions) => BlockSpec[];
 ```

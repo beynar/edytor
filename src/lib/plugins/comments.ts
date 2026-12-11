@@ -119,8 +119,66 @@ export const createCommentsController = (
 	};
 	rememberAuthor(opts.user);
 	rememberAuthor(opts.me);
-	const store = new Map<string, CommentThread>(opts.initialThreads?.map((t) => [t.id, t]));
-	let localRev = (opts.initialThreads ?? []).reduce((max, t) => Math.max(max, t.rev), 0);
+	const normalizeThread = (raw: unknown): CommentThread => {
+		const t = (raw ?? {}) as Record<string, unknown>;
+		const legacyAuthor =
+			t.author && typeof t.author === 'object' ? (t.author as CommentAuthor) : undefined;
+		if (legacyAuthor && typeof legacyAuthor.id === 'string') rememberAuthor(legacyAuthor);
+		const createdBy =
+			typeof t.createdBy === 'string'
+				? t.createdBy
+				: typeof legacyAuthor?.id === 'string'
+					? legacyAuthor.id
+					: defaultUser.id;
+		const createdAt =
+			typeof t.createdAt === 'number' && Number.isFinite(t.createdAt) ? t.createdAt : 0;
+		const resolved =
+			t.resolved && typeof t.resolved === 'object'
+				? { ...(t.resolved as { by: string; at: number }) }
+				: t.resolved === true
+					? { by: createdBy, at: createdAt }
+					: null;
+		const comments: ThreadComment[] = Array.isArray(t.comments)
+			? t.comments.map((rawMsg) => {
+					const m = (rawMsg ?? {}) as Record<string, unknown>;
+					let author: string;
+					if (m.author && typeof m.author === 'object') {
+						const obj = m.author as CommentAuthor;
+						if (typeof obj.id === 'string') rememberAuthor(obj);
+						author = String(obj.id ?? createdBy);
+					} else {
+						author = String(m.author ?? createdBy);
+					}
+					return {
+						id: typeof m.id === 'string' ? m.id : nextId('cm'),
+						author,
+						body: typeof m.body === 'string' ? m.body : '',
+						createdAt:
+							typeof m.createdAt === 'number' && Number.isFinite(m.createdAt)
+								? m.createdAt
+								: createdAt
+					};
+				})
+			: [];
+		return {
+			id: typeof t.id === 'string' ? t.id : nextId('c'),
+			block:
+				typeof t.block === 'string' || t.block === null
+					? t.block
+					: typeof t.blockId === 'string'
+						? t.blockId
+						: null,
+			quote: typeof t.quote === 'string' ? t.quote : '',
+			createdBy,
+			createdAt,
+			resolved,
+			comments,
+			rev: typeof t.rev === 'number' && Number.isFinite(t.rev) ? t.rev : 0
+		};
+	};
+	const initial = opts.initialThreads?.map(normalizeThread) ?? [];
+	const store = new Map<string, CommentThread>(initial.map((t) => [t.id, t]));
+	let localRev = initial.reduce((max, t) => Math.max(max, Number.isFinite(t.rev) ? t.rev : 0), 0);
 	let activeThreadId: string | null = null;
 	let access: CommentsAccessLevel =
 		opts.access ?? (portsOf(editor).roomAccess as CommentsAccessLevel | undefined) ?? 'write';
@@ -163,7 +221,10 @@ export const createCommentsController = (
 	const authorOf = (userId: string): CommentAuthor => {
 		const known = authorsById.get(userId);
 		if (known) return known;
-		if (opts.displayName) return { id: userId, name: opts.displayName(userId) };
+		if (opts.displayName) {
+			const name = opts.displayName(userId);
+			if (typeof name === 'string') return { id: userId, name };
+		}
 		if (userId === defaultUser.id) return defaultUser;
 		return { id: userId, name: userId };
 	};

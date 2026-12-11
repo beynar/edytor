@@ -44,6 +44,7 @@ export const parseMarkdown = (markdown: string): JsonDoc => fromMarkdown(markdow
 - `SavedDocument.value` (passed to `onSave({ value, update, replicas })`) is now `JsonDoc` (was `JSONDoc`).
 - `documentSnapshot(options)` (exported from `edytor`, and via `bindCrdt(Y).providers.documentSnapshot` in `edytor/crdt/edytor` and `edytor/protocol`) now returns `Promise<JsonDoc | null>` (was `Promise<JSONDoc | null>`).
 - `LoadedDocument` / `onLoad` still accepts both v9 `JsonDoc` and legacy v8 `JSONDoc` seamlessly, and wire generation `12` remains compatible.
+- **Migrating legacy mark-based suggestions with `'accept'` on rooms:** `DocumentRoom.read()`, `onSave.value`, and `documentSnapshot()` always project accepted-base JSON (stripping unaccepted `suggestionInsert` marks). If you want to keep unaccepted legacy `suggestionInsert` marks (`suggestions: 'accept'`), run `migrateV8Doc(ydoc, { suggestions: 'accept' })` on the stored `YDoc` / update bytes directly before reading.
 
 ```ts title="Before (9.x)"
 // Server room
@@ -130,6 +131,7 @@ Removed the `ProtocolCommentThread` alias (from `edytor`, `edytor/core`, and `ed
 - Added `controller.authorOf(userId: string): CommentAuthor` to resolve display `name` and `color` for `thread.createdBy` and `comment.author`.
 - `controller.reply(threadId, body, author?)` now returns `ThreadComment | null` (was `CommentMessage | null`).
 - `CommentsControllerOptions.onReply` now receives `(thread: CommentThread, comment: ThreadComment) => void`.
+- **Stored 9.6 comment threads (`initialThreads`):** `createCommentsController` normalizes legacy 9.6 stored thread records (object `author`, `blockId`, boolean `resolved`, missing `rev`) on entry so existing persisted threads render cleanly in `CommentCard` without crashing, while new writes emit the canonical v10 `CommentThread` shape.
 
 ```ts title="Before (9.x)"
 import type { CommentThread, CommentMessage, ProtocolCommentThread } from 'edytor';
@@ -157,6 +159,13 @@ export function isResolved(thread: CommentThread): boolean {
 	return thread.resolved !== null;
 }
 ```
+
+#### 5. Starter & registry (`edytor-chrome`, `starter`)
+
+- Removed the `edytorPlugins({ suggestions })` option and the `edytor-chrome` `suggestionsPlugin` re-export; mount `reviewPlugin()` from `edytor/review` instead.
+- `<StarterEditor>` removed `plugins={{ suggestions: false }}` in favor of the `review` prop:
+  - In room mode (`room` set), `review` auto-enables only when an explicit `user` prop is provided with `user.id === authorize().userId`; pass `review={false}` to disable it.
+  - In local mode without a custom `backend`, `<StarterEditor />` keeps the lightweight zero-CRDT local backend by default; pass `review={true}` (or pass a CRDT `backend`) to enable track-changes review.
 
 ### New
 

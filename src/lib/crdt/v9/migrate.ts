@@ -52,6 +52,29 @@ const planBackendMigration = (
 	const report = makeReport();
 	const ops: Op[] = [];
 	const removedIds = new Set<BlockId>();
+	const flattenedCodeIds = new Set<BlockId>();
+	const suggestionMode = options.suggestions ?? 'reject';
+
+	const filterCodeRuns = (bid: BlockId): { text: string; hadSug: boolean } => {
+		const runs = doc.block(bid)?.runs ?? [];
+		let text = '';
+		let hadSug = false;
+		for (const run of runs) {
+			const marks = 'atom' in run ? (run as { marks?: Marks }).marks : run.marks;
+			const sug = classifySuggestionMarks(marks, suggestionMode);
+			if (sug.action === 'drop') {
+				report.suggestionsMigrated++;
+				hadSug = true;
+				continue;
+			}
+			if (sug.action === 'unwrap') {
+				report.suggestionsMigrated++;
+				hadSug = true;
+			}
+			if (!('atom' in run)) text += run.text;
+		}
+		return { text, hadSug };
+	};
 
 	const walkIds = doc.order();
 
@@ -65,19 +88,23 @@ const planBackendMigration = (
 
 		const parts: string[] = [];
 		const ownText = doc.textOf(id);
-		if (ownText) parts.push(ownText);
+		const { text: ownFiltered, hadSug: ownHadSug } = filterCodeRuns(id);
+		if (ownFiltered) parts.push(ownFiltered);
 		for (const cid of codeLineIds) {
-			parts.push(doc.textOf(cid));
+			parts.push(filterCodeRuns(cid).text);
 			removedIds.add(cid);
 		}
 		const joined = parts.join('\n');
-		if (ownText) {
+		if (ownText && (ownFiltered !== ownText || ownHadSug)) {
+			ops.push({ op: 'splice', block: id, offset: 0, del: ownText.length, ins: joined });
+		} else if (ownText) {
 			const tail = joined.slice(ownText.length);
 			if (tail) ops.push({ op: 'splice', block: id, offset: ownText.length, del: 0, ins: tail });
 		} else if (joined) {
 			ops.push({ op: 'splice', block: id, offset: 0, del: 0, ins: joined });
 		}
 		ops.push({ op: 'remove', ids: codeLineIds, promote: false });
+		flattenedCodeIds.add(id);
 		report.codeBlocksFlattened++;
 	}
 
@@ -211,9 +238,8 @@ const planBackendMigration = (
 			});
 		}
 
-		// Inline atoms & marks on runs (skip code blocks whose raw text is unformatted)
-		if (nextType !== 'code') {
-			const suggestionMode = options.suggestions ?? 'reject';
+		// Inline atoms & marks on runs (skip code containers already flattened in Pass 1)
+		if (!flattenedCodeIds.has(id)) {
 			const nonShrinkOps: Op[] = [];
 			const dropSpans: Array<{ offset: number; len: number }> = [];
 			let offset = 0;
@@ -227,29 +253,35 @@ const planBackendMigration = (
 						offset += 1;
 						continue;
 					}
-					if (sug.action === 'unwrap') {
-						report.suggestionsMigrated++;
-						const stripPatch: Marks = {};
-						for (const k of sug.stripKeys!) stripPatch[k] = null;
-						nonShrinkOps.push({ op: 'format', block: id, offset, len: 1, marks: stripPatch });
-					}
 					const isLegacyEq =
 						run.type === 'inlineEquation' ||
 						(run.type === 'equation' && 'expression' in (run.data ?? {}));
-					if (isLegacyEq) {
-						const nextData = { ...(run.data ?? {}) };
-						if (typeof nextData.tex !== 'string' && typeof nextData.expression === 'string') {
-							nextData.tex = nextData.expression;
+					if (sug.action === 'unwrap' || isLegacyEq) {
+						if (sug.action === 'unwrap') report.suggestionsMigrated++;
+						let nextAtomType = run.type;
+						const nextAtomData = { ...(run.data ?? {}) };
+						if (isLegacyEq) {
+							nextAtomType = 'equation';
+							if (
+								typeof nextAtomData.tex !== 'string' &&
+								typeof nextAtomData.expression === 'string'
+							) {
+								nextAtomData.tex = nextAtomData.expression;
+							}
+							delete nextAtomData.expression;
+							report.equationsNormalized++;
 						}
-						delete nextData.expression;
 						nonShrinkOps.push({
 							op: 'splice',
 							block: id,
 							offset,
 							del: 1,
-							ins: { id: run.id, type: 'equation', data: nextData }
+							ins: {
+								id: run.id,
+								type: nextAtomType,
+								...(Object.keys(nextAtomData).length ? { data: nextAtomData } : {})
+							}
 						});
-						report.equationsNormalized++;
 					}
 					offset += 1;
 					continue;

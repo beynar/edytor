@@ -1076,27 +1076,6 @@
 	border-bottom: none;
 	cursor: inherit;
 }
-.edytor-notion .v9-suggestion-insert {
-	text-decoration: none;
-	background: rgba(34, 197, 94, 0.16);
-	color: #15803d;
-	border-bottom: 2px solid #22c55e;
-	border-radius: 2px;
-}
-.edytor-notion .v9-suggestion-delete {
-	text-decoration: line-through;
-	background: rgba(239, 68, 68, 0.14);
-	color: #b91c1c;
-	border-radius: 2px;
-}
-:is(.dark, :root .dark) .edytor-notion .v9-suggestion-insert {
-	background: rgba(34, 197, 94, 0.22);
-	color: #86efac;
-}
-:is(.dark, :root .dark) .edytor-notion .v9-suggestion-delete {
-	background: rgba(239, 68, 68, 0.24);
-	color: #fca5a5;
-}
 .edytor-notion .v9-review-insert {
 	text-decoration: none;
 	background: rgba(34, 197, 94, 0.16);

@@ -141,10 +141,6 @@ export const diffText = (before: string, after: string): TextDiffPart[] => {
 	return out;
 };
 
-/**
- * Parse markdown (or plain text) into canonical v9 `BlockSpec[]`, reusing
- * Edytor's streaming markdown parser and v9 schema normalization.
- */
 const dropEmptyRuns = (b: BlockSpec): BlockSpec => {
 	const runs = b.runs?.filter((r) => 'atom' in r || r.text.length > 0);
 	const children = b.children?.map(dropEmptyRuns);
@@ -157,6 +153,10 @@ const dropEmptyRuns = (b: BlockSpec): BlockSpec => {
 	};
 };
 
+/**
+ * Parse markdown (or plain text) into canonical v9 `BlockSpec[]`, reusing
+ * Edytor's streaming markdown parser and v9 schema normalization.
+ */
 export const streamMarkdownBlocks = (
 	markdown: string,
 	opts?: StreamMarkdownOptions

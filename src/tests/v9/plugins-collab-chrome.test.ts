@@ -169,6 +169,92 @@ describe.each(backends)('v9 comments & APG chrome (%s backend)', (_name, makeBac
 			host.remove();
 			editor.destroy();
 		});
+
+		test('P1-3 + P2: normalizes legacy v9.6 initialThreads, remembers addThread/legacy authors, and guards displayName returning undefined', () => {
+			const editor = createEditor({
+				backend: makeBackend(),
+				plugins: [richTextPlugin(), commentsPlugin()],
+				initial: {
+					children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello legacy comments' }] }]
+				}
+			});
+
+			const legacyThread = {
+				id: 'legacy_1',
+				blockId: 'p1',
+				quote: 'legacy',
+				author: { id: 'u_ada', name: 'Ada', color: '#2563eb' },
+				createdAt: 1700000000000,
+				resolved: true,
+				comments: [
+					{
+						id: 'm_1',
+						author: { id: 'u_bob', name: 'Bob', color: '#10b981' },
+						body: 'Looks good',
+						createdAt: 1700000001000
+					}
+				]
+			};
+
+			const comments = createCommentsController(editor, {
+				user: { id: 'u_me', name: 'Me' },
+				initialThreads: [legacyThread as unknown as CommentThread],
+				displayName: ((id: string) => (id === 'u_known' ? 'Known User' : undefined)) as unknown as (
+					userId: string
+				) => string
+			});
+
+			// Legacy v9.6 thread normalized to canonical v10 CommentThread
+			const normalized = comments.getThread('legacy_1');
+			expect(normalized).toEqual({
+				id: 'legacy_1',
+				block: 'p1',
+				quote: 'legacy',
+				createdBy: 'u_ada',
+				createdAt: 1700000000000,
+				resolved: { by: 'u_ada', at: 1700000000000 },
+				comments: [
+					{
+						id: 'm_1',
+						author: 'u_bob',
+						body: 'Looks good',
+						createdAt: 1700000001000
+					}
+				],
+				rev: 0
+			});
+
+			// Legacy authors (both thread author & message author) remembered with colors
+			expect(comments.authorOf('u_ada')).toEqual({ id: 'u_ada', name: 'Ada', color: '#2563eb' });
+			expect(comments.authorOf('u_bob')).toEqual({ id: 'u_bob', name: 'Bob', color: '#10b981' });
+
+			// Subsequent reply() and resolve() cleanly increment rev to 1, 2 (never NaN)
+			const r1 = comments.reply('legacy_1', 'Follow up');
+			expect(r1?.author).toBe('u_me');
+			expect(comments.getThread('legacy_1')?.rev).toBe(1);
+
+			expect(comments.resolve('legacy_1', false)).toBe(true);
+			expect(comments.getThread('legacy_1')?.resolved).toBeNull();
+			expect(comments.getThread('legacy_1')?.rev).toBe(2);
+
+			// displayName returning undefined falls back cleanly (never { id, name: undefined })
+			expect(comments.authorOf('u_known')).toEqual({ id: 'u_known', name: 'Known User' });
+			expect(comments.authorOf('u_unknown')).toEqual({ id: 'u_unknown', name: 'u_unknown' });
+			expect(comments.authorOf('u_me')).toEqual({ id: 'u_me', name: 'Me' });
+
+			// addThread with explicit author remembers that author (including color) in authorOf
+			editor.setSelection(rangeSelection(point('p1', 0), point('p1', 5)));
+			const added = comments.addThread('note', {
+				id: 't_eve',
+				author: { id: 'eve', name: 'Eve', color: '#123456' }
+			});
+			expect(added?.createdBy).toBe('eve');
+			expect(added?.rev).toBe(3);
+			expect(comments.authorOf('eve')).toEqual({ id: 'eve', name: 'Eve', color: '#123456' });
+
+			comments.destroy();
+			editor.destroy();
+		});
 	});
 
 	describe('upgraded createToolbarController (RTL + blur anchor cache)', () => {

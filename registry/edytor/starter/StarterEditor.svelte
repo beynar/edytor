@@ -88,7 +88,7 @@
 		editor = $bindable(),
 		presence = $bindable(),
 		rootClass,
-		review = true,
+		review,
 		toolbar = true,
 		slashMenu = true,
 		blockHandles = true,
@@ -98,11 +98,8 @@
 		marquee = true
 	}: StarterEditorProps = $props();
 
-	const initialUser = untrack(() => {
-		if (!user) {
-			const first = people[0];
-			return first ? { id: first.id, name: first.label } : { id: 'anonymous', name: '' };
-		}
+	const explicitUser = untrack<CommentAuthor | undefined>(() => {
+		if (!user) return undefined;
 		if (typeof user === 'string') {
 			const match = people.find((p) => p.id === user);
 			return { id: user, name: match?.label ?? user };
@@ -110,9 +107,25 @@
 		return user;
 	});
 
-	const reviewEnabled = untrack(
-		() => Boolean(review) && (Boolean(room) || !backend || Boolean(backend.isCrdt))
-	);
+	const reviewEnabled = untrack(() => {
+		if (room) {
+			if (review === true && !explicitUser && typeof window !== 'undefined') {
+				console.warn(
+					'[edytor/starter] <StarterEditor room="..." review /> requires an explicit `user` prop whose `id` matches `authorize().userId`; review is disabled to avoid room attribution rejection.'
+				);
+			}
+			return review !== false && Boolean(explicitUser);
+		}
+		if (backend) return Boolean(backend.isCrdt) && review !== false;
+		return review === true;
+	});
+
+	const reviewUser = untrack<CommentAuthor>(() => {
+		if (explicitUser) return explicitUser;
+		const first = people[0];
+		return first ? { id: first.id, name: first.label } : { id: 'local', name: '' };
+	});
+
 	const ownedBackend = untrack(() =>
 		!room && !backend && reviewEnabled ? createCrdtBackend({ initial }) : undefined
 	);
@@ -133,7 +146,7 @@
 			? [
 					((ed) =>
 						ed.backend.isCrdt
-							? reviewPlugin({ user: initialUser })(ed)
+							? reviewPlugin({ user: reviewUser })(ed)
 							: {}) as import('edytor').Plugin
 				]
 			: [])
@@ -243,7 +256,7 @@
 
 	$effect(() => {
 		const ed = editor;
-		if (!ed || !review) {
+		if (!ed || !reviewEnabled) {
 			reviewCtrl = null;
 			reviewState = { suggesting: false, items: [] };
 			return;
@@ -272,6 +285,7 @@
 		const opts = typeof comments === 'object' ? comments : {};
 		const ctrl = createCommentsController(ed, {
 			user: untrack(() => resolvedUser),
+			displayName: (id) => people.find((p) => p.id === id)?.label ?? id,
 			...opts
 		});
 		commentsCtrl = ctrl;
@@ -400,7 +414,7 @@
 			{/if}
 		</div>
 
-		{#if review && editable && reviewCtrl}
+		{#if reviewEnabled && editable && reviewCtrl}
 			<div class="starter-review" role="toolbar" aria-label={words.suggestions.suggestion}>
 				<Button
 					variant={reviewState.suggesting ? 'secondary' : 'ghost'}

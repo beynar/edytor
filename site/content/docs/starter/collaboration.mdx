@@ -16,6 +16,7 @@ icon: users
 ```
 
 - **Auth token refresh.** Pass `token={() => getToken()}` and `connectSync` refreshes it automatically when the room closes with `4401`.
+- **Collaborative review (`reviewPlugin`).** To enable CRDT track-changes in a room, pass an explicit `user` prop whose `id` matches the `userId` returned by your Worker's `authorize()` hook (for example `user={{ id: session.userId, name: session.name }}`); pass `review={false}` to disable it. Without an explicit `user`, review stays off so suggestions can never be rejected by the room's attribution guard.
 - **Readonly viewers.** `readonly` shows the page and its properties without controls and keeps receiving the room's live updates.
 - **Saving locally.** Without `room`, bind `editor` and read `editor.doc.toJSON()` on `editor.onChange`: `doc.data` holds the title, icon, cover, and properties.
 - **Undo is per user.** Each user's page edits are their own history steps, just like block edits.

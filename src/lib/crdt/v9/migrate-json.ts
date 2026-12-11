@@ -482,21 +482,6 @@ const extractJsonRuns = (
 	return { runs, hadContentField };
 };
 
-const plainTextOfJsonBlock = (block: AnyBlock): string => {
-	const list = Array.isArray(block.runs)
-		? block.runs
-		: Array.isArray(block.content)
-			? block.content
-			: [];
-	let out = '';
-	for (const item of list) {
-		if (item && typeof item === 'object' && typeof (item as { text?: unknown }).text === 'string') {
-			out += (item as { text: string }).text;
-		}
-	}
-	return out;
-};
-
 const migrateJsonBlock = (
 	raw: AnyBlock,
 	options: V8MigrateOptions,
@@ -553,13 +538,16 @@ const migrateJsonBlock = (
 
 	// v8 code container (code -> codeLine[]) -> v9 single-block code island
 	if (type === 'code' && rawChildren.some((c) => c?.type === 'codeLine')) {
-		const { runs: ownRuns } = extractJsonRuns(raw, options, report);
+		const runsToText = (b: AnyBlock) =>
+			extractJsonRuns(b, options, report)
+				.runs.map((r) => ('atom' in r ? '' : r.text))
+				.join('');
 		const parts: string[] = [];
-		const ownText = ownRuns.map((r) => ('atom' in r ? '' : r.text)).join('');
+		const ownText = runsToText(raw);
 		if (ownText) parts.push(ownText);
 		const nonCodeChildren: BlockSpec[] = [];
 		for (const child of rawChildren) {
-			if (child?.type === 'codeLine') parts.push(plainTextOfJsonBlock(child));
+			if (child?.type === 'codeLine') parts.push(runsToText(child));
 			else nonCodeChildren.push(migrateJsonBlock(child, options, report));
 		}
 		const joined = parts.join('\n');

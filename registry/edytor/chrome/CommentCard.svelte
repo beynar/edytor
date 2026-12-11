@@ -74,7 +74,12 @@
 		}
 	};
 
-	const avatarInitial = (name: string) => (name.trim().slice(0, 1) || '?').toUpperCase();
+	const avatarInitial = (name: string | undefined) =>
+		(
+			String(name ?? '')
+				.trim()
+				.slice(0, 1) || '?'
+		).toUpperCase();
 </script>
 
 {#snippet composer()}

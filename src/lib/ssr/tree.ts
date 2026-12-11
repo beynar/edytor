@@ -105,6 +105,11 @@ const tryCall = <T>(fn: () => T, fallback: T): T => {
 	}
 };
 
+const tableColW = (e: unknown): number | undefined => {
+	const v = typeof e === 'number' ? e : isRec(e) ? e.width : 0;
+	return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+};
+
 const safeTag = (raw: unknown, fallback: string): string => {
 	const t = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
 	return t && SAFE_TAG.test(t) && !UNSAFE_TAG_RE.test(t) ? t : fallback;
@@ -709,13 +714,43 @@ export const staticTree = (doc: JsonDoc | null | undefined, kinds?: KindsInput):
 			}
 
 			if (type === 'table') {
+				const n = Array.isArray(childSpecs[0]?.children) ? childSpecs[0]!.children.length : 0;
+				const cols =
+					Array.isArray(data.columns) && data.columns.some(tableColW) ? data.columns : null;
+				const ws =
+					n && (cols || data.fullWidth === false)
+						? Array.from({ length: n }, (_, i) =>
+								Math.max(60, Math.round(tableColW(cols?.[i]) ?? 120))
+							)
+						: null;
 				const kids = renderBlocks(childSpecs, id || null, depth + 1);
+				if (ws) {
+					for (const r of kids) {
+						const rowWrap = typeof r !== 'string' ? r.children?.[0] : null;
+						const cells = rowWrap && typeof rowWrap !== 'string' ? rowWrap.children : null;
+						if (!cells) continue;
+						let i = 0;
+						for (const c of cells)
+							if (typeof c !== 'string' && c.attrs?.[`${ED}type`] === 'tableCell') {
+								const w = ws[i++] ?? 120;
+								const s = `width:${w}px;min-width:${w}px;max-width:${w}px`;
+								(c.attrs as Record<string, string>).style = c.attrs.style
+									? `${c.attrs.style};${s}`
+									: s;
+							}
+					}
+				}
+				const gridAttrs: Record<string, string> = {
+					[CHILDREN]: '',
+					[`${ED}table-grid`]: '',
+					...(ws ? { style: `width:${ws.reduce((a, b) => a + b, 0)}px` } : {})
+				};
 				out.push(
 					el('div', outerAttrs, [
 						el(
 							'div',
 							{ class: 'v9-table-scroll', [`${ED}table-scroll`]: '', style: 'position:relative' },
-							[el('div', { [CHILDREN]: '', [`${ED}table-grid`]: '' }, kids)]
+							[el('div', gridAttrs, kids)]
 						)
 					])
 				);

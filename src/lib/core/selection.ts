@@ -1,4 +1,4 @@
-import { clamp0 } from './local.js';
+import { clamp0, eq } from './local.js';
 import type { BlockId, DocView, Marks, Point, Selection } from './types.js';
 
 export const point = (block: BlockId, offset: number): Point => ({ block, offset });
@@ -7,7 +7,7 @@ export const rangeSelection = (anchor: Point, focus: Point, marks?: Marks): Sele
 	marks ? { kind: 'range', anchor, focus, marks } : { kind: 'range', anchor, focus };
 
 export const caret = (block: BlockId, offset: number, marks?: Marks): Selection =>
-	rangeSelection({ block, offset }, { block, offset }, marks);
+	rangeSelection(point(block, offset), point(block, offset), marks);
 
 export const blocksSelection = (ids: readonly BlockId[]): Selection =>
 	ids.length ? { kind: 'blocks', ids } : null;
@@ -23,25 +23,15 @@ export const isBlocks = (sel: Selection): sel is Extract<Selection, { kind: 'blo
 export const isCollapsed = (sel: Selection): boolean =>
 	isRange(sel) && samePoint(sel.anchor, sel.focus);
 
-const sameOptMarks = (a?: Marks, b?: Marks): boolean => {
-	if (a === b) return true;
-	if (!a || !b) return false;
-	const ka = Object.keys(a);
-	return ka.length === Object.keys(b).length && ka.every((k) => a[k] === b[k]);
-};
-
 export const sameSelection = (a: Selection, b: Selection): boolean => {
 	if (a === b) return true;
 	if (!a || !b || a.kind !== b.kind) return false;
-	if (isBlocks(a) && isBlocks(b))
-		return a.ids.length === b.ids.length && a.ids.every((id, i) => id === b.ids[i]);
-	return (
-		isRange(a) &&
-		isRange(b) &&
-		samePoint(a.anchor, b.anchor) &&
-		samePoint(a.focus, b.focus) &&
-		sameOptMarks(a.marks, b.marks)
-	);
+	if (isBlocks(a)) {
+		const bi = (b as typeof a).ids;
+		return a.ids.length === bi.length && a.ids.every((id, i) => id === bi[i]);
+	}
+	const br = b as typeof a;
+	return samePoint(a.anchor, br.anchor) && samePoint(a.focus, br.focus) && eq(a.marks, br.marks);
 };
 
 /** Compare two points in document display order. */
@@ -75,14 +65,14 @@ export const unhangRange = (
 	while (i > startIdx && isStop && !isStop(ord[i]!)) i--;
 	if (i < startIdx || !ord[i]) return r;
 	const prev = ord[i]!;
-	return { start: r.start, end: { block: prev, offset: doc.lengthOf(prev) } };
+	return { start: r.start, end: point(prev, doc.lengthOf(prev)) };
 };
 
 /** Clamp a point into a live block's valid offset range. */
 export const clampPoint = (doc: DocView, p: Point): Point | null => {
 	if (!doc.block(p.block)) return null;
 	const offset = clamp0(p.offset, doc.lengthOf(p.block));
-	return offset === p.offset ? p : { block: p.block, offset };
+	return offset === p.offset ? p : point(p.block, offset);
 };
 
 /** Repair a selection against the current document after deletions or remote updates. */

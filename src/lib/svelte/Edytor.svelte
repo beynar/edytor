@@ -71,12 +71,8 @@
 	editor = ed;
 	setEdytorContext(ed);
 
-	let lastReadonly = untrack(() => readonly);
 	$effect(() => {
-		if (readonly !== lastReadonly) {
-			lastReadonly = readonly;
-			ed.readonly = readonly;
-		}
+		ed.readonly = readonly;
 	});
 
 	const attach = (node: HTMLDivElement) => attachEdytor(ed, node, autocorrect, autocomplete);
@@ -87,7 +83,7 @@
 </script>
 
 <div
-	class={className}
+	class="{className}"
 	aria-label={ariaLabel}
 	{translate}
 	{spellcheck}

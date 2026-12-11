@@ -46,7 +46,7 @@ const INLINE_SPECS = /* @__PURE__ */ '**bold __bold ~~strike `code *italic _ital
 	});
 
 const applyShortcut = (tx: Tx, ops: Op[], selection: ReturnType<typeof caret>): true => {
-	tx.ops.splice(0, tx.ops.length, ...ops);
+	tx.ops.splice(0, 1 / 0, ...ops);
 	tx.selection = selection;
 	tx.origin = MARKDOWN_SHORTCUT_ORIGIN;
 	return true;
@@ -77,8 +77,11 @@ const replaceBlock = (
 	return applyShortcut(tx, ops, caret(pos ? afterId! : block, 0));
 };
 
-const tryEnterBlockRule = (tx: Tx, op: Op | null, defaultType: string): boolean => {
-	if (op?.op !== 'split' || tx.doc.block(op.block)?.type !== defaultType) return false;
+const tryEnterBlockRule = (
+	tx: Tx,
+	op: Extract<Op, { op: 'split' }>,
+	defaultType: string
+): boolean => {
 	const text = tx.doc.textOf(op.block);
 	if (op.offset !== text.length) return false;
 	if (text === '---')
@@ -96,21 +99,20 @@ const trySpaceBlockRule = (
 	defaultType: string,
 	beforeText: string
 ): boolean => {
-	if (!op.ins.endsWith(' ') || tx.doc.block(op.block)?.type !== defaultType) return false;
+	if (!op.ins.endsWith(' ')) return false;
 	const prefix = beforeText.slice(0, op.offset) + op.ins;
-	const hasTail = beforeText.length > op.offset;
 	for (const [re, type, dataFn, flags = 0] of SPACE_RULES) {
 		const m = prefix.match(re);
-		if (!m || (flags & 1 && hasTail)) continue;
-		return replaceBlock(
-			tx,
-			op.block,
-			op.offset,
-			type,
-			dataFn?.(m),
-			flags & 2 ? nextId('b') : undefined,
-			defaultType
-		);
+		if (m && !(flags & 1 && beforeText.length > op.offset))
+			return replaceBlock(
+				tx,
+				op.block,
+				op.offset,
+				type,
+				dataFn?.(m),
+				flags & 2 ? nextId('b') : undefined,
+				defaultType
+			);
 	}
 	return false;
 };
@@ -126,7 +128,7 @@ const tryInline = (
 	const { block, offset, ins } = op;
 	const blk = tx.doc.block(block);
 	const marksAt = (at: number) => tx.doc.marksAt({ block, offset: at });
-	if (!blk || blk.type === 'code' || op.marks?.code || (offset > 0 && marksAt(offset).code))
+	if (!blk || blk.type === 'code' || op.marks?.code || (offset && marksAt(offset).code))
 		return null;
 
 	const sp = (at: number, del: number, ins?: string | AtomSpec, marks?: Marks): Op => ({
@@ -145,7 +147,7 @@ const tryInline = (
 		marks
 	});
 	const baseWithout = (at: number, mark: string): Marks => {
-		const m: Marks = at > 0 ? { ...marksAt(at) } : {};
+		const m: Marks = at ? { ...marksAt(at) } : {};
 		delete m[mark];
 		return m;
 	};
@@ -155,11 +157,11 @@ const tryInline = (
 	if (hasEquationAtom && ins.endsWith('$')) {
 		const m = upToCaret.match(/\$\$([^$\n]+)\$\$$/);
 		const tex = m?.[1]?.trim();
-		if (m?.index !== undefined && tex)
+		if (m && tex)
 			return applyShortcut(
 				tx,
-				[sp(m.index, Math.max(0, offset - m.index), { type: 'equation', data: { tex } })],
-				caret(block, m.index + 1)
+				[sp(m.index!, Math.max(0, offset - m.index!), { type: 'equation', data: { tex } })],
+				caret(block, m.index! + 1)
 			);
 	}
 
@@ -185,14 +187,16 @@ const tryInline = (
 	for (const [trigger, pattern, len, mark] of INLINE_SPECS) {
 		if (trigger !== lastChar) continue;
 		const m = upToCaret.match(pattern);
-		if (m?.index === undefined) continue;
+		if (!m) continue;
 		const inner = m[1]!;
-		if (mark !== 'code' && !inner.trim().length) continue;
-		const matchStart = m.index;
+		if (mark !== 'code' && !inner.trim()) continue;
+		const matchStart = m.index!;
 		const diff = len - ins.length;
-		const nextOps: Op[] =
-			diff > 0 ? [sp(offset - diff, diff)] : diff < 0 ? [op, sp(offset - diff, len)] : [];
-		nextOps.push(sp(matchStart, len), fmt(matchStart, inner.length, { [mark]: true }));
+		const nextOps: Op[] = [
+			...(diff > 0 ? [sp(offset - diff, diff)] : diff < 0 ? [op, sp(offset - diff, len)] : []),
+			sp(matchStart, len),
+			fmt(matchStart, inner.length, { [mark]: true })
+		];
 		const landingOffset = matchStart + inner.length;
 		applyShortcut(tx, nextOps, caret(block, landingOffset, baseWithout(matchStart, mark)));
 		return { block, offset: landingOffset, mark };
@@ -252,8 +256,7 @@ const parseMarkdown = (plain: string, defaultType: string): BlockSpec[] | null =
 			let m: RegExpExecArray | null;
 			while ((m = INLINE_MD.exec(body))) {
 				if (m.index > last) runs.push({ text: body.slice(last, m.index) });
-				const k =
-					m[7] !== undefined ? -1 : INLINE_SPECS.findIndex((_, j) => m![j + 1] !== undefined);
+				const k = m[7] ? -1 : INLINE_SPECS.findIndex((_, j) => m![j + 1]);
 				runs.push(
 					k < 0
 						? { text: m[7]!, marks: { link: m[8]! } }
@@ -297,7 +300,7 @@ export const markdownShortcutsPlugin = (): Plugin => (editor) => {
 
 			const rawOp = tx.ops.length === 1 ? tx.ops[0]! : null;
 			const insOp =
-				rawOp?.op === 'splice' && !rawOp.del && typeof rawOp.ins === 'string' && rawOp.ins.length
+				rawOp?.op === 'splice' && !rawOp.del && typeof rawOp.ins === 'string' && rawOp.ins
 					? (rawOp as TextInsertOp)
 					: null;
 			if (
@@ -313,14 +316,22 @@ export const markdownShortcutsPlugin = (): Plugin => (editor) => {
 			}
 			pendingClear = null;
 
-			let hit: PendingMarkClear | boolean | null;
+			const defType = editor.defaultBlockType;
+			const bId = insOp ? insOp.block : rawOp?.op === 'split' ? rawOp.block : null;
+			const ok =
+				!!bId &&
+				tx.doc.block(bId)?.type === defType &&
+				(portsOf(editor).review as { canRetype?(id: string): boolean } | undefined)?.canRetype?.(
+					bId
+				) !== false;
+			let hit: PendingMarkClear | boolean | null = null;
 			if (insOp) {
-				const beforeText = tx.doc.textOf(insOp.block);
+				const beforeText = tx.doc.textOf(bId!);
 				hit =
-					trySpaceBlockRule(tx, insOp, editor.defaultBlockType, beforeText) ||
+					(ok && trySpaceBlockRule(tx, insOp, defType, beforeText)) ||
 					tryInline(tx, insOp, beforeText, editor.atoms.has('equation'));
-			} else {
-				hit = tryEnterBlockRule(tx, rawOp, editor.defaultBlockType);
+			} else if (ok) {
+				hit = tryEnterBlockRule(tx, rawOp as Extract<Op, { op: 'split' }>, defType);
 			}
 			if (hit) {
 				if (hit !== true) pendingClear = hit;

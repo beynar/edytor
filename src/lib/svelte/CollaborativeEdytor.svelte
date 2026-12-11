@@ -3,7 +3,7 @@
 	import { createCrdtBackend } from '../crdt/v9/backend.js';
 	import type { DocumentSemanticsConfig } from '../crdt/document.js';
 	import { createPresence, type PresenceHandle } from '../crdt/v9/presence.js';
-	import { connectSync } from '../crdt/v9/sync.js';
+	import { applyRoomAccess, connectSync, type RoomAccess } from '../crdt/v9/sync.js';
 	import type { BlockId, Editor, JsonDoc, KeyHandler, Plugin } from '../core/types.js';
 	import { BLOCK_ATTR, CONTENT_ATTR } from '../view/domSelection.js';
 	import { mountRemoteCarets } from '../view/remoteCarets.js';
@@ -24,6 +24,8 @@
 		semantics,
 		placeholder,
 		readonly = false,
+		initialAccess,
+		onAccess,
 		id,
 		'aria-label': ariaLabel,
 		'aria-labelledby': ariaLabelledby,
@@ -47,6 +49,8 @@
 		semantics?: DocumentSemanticsConfig;
 		placeholder?: string;
 		readonly?: boolean;
+		initialAccess?: RoomAccess;
+		onAccess?: (access: RoomAccess) => void;
 		id?: string;
 		'aria-label'?: string;
 		'aria-labelledby'?: string;
@@ -71,6 +75,7 @@
 			offline,
 			token,
 			user,
+			initialAccess,
 			onSynced: () => {
 				if (initial && backend.order().length === 0) backend.seed(initial);
 			},
@@ -136,6 +141,13 @@
 	});
 
 	$effect(() => {
+		const ed = editor;
+		const { sync } = session;
+		if (!ed) return;
+		return applyRoomAccess(ed, sync, { readonly, onAccess: (a) => untrack(() => onAccess)?.(a) });
+	});
+
+	$effect(() => {
 		if (!user) return;
 		const prev = session.sync.awareness.getLocalState()?.user as { color?: string } | undefined;
 		const color = user.color ?? (typeof prev?.color === 'string' ? prev.color : undefined);
@@ -161,7 +173,7 @@
 			{keymap}
 			{defaultBlockType}
 			{placeholder}
-			{readonly}
+			readonly={untrack(() => readonly || initialAccess === 'read' || initialAccess === 'comment')}
 			{id}
 			aria-label={ariaLabel}
 			aria-labelledby={ariaLabelledby}

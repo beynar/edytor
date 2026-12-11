@@ -23,9 +23,20 @@ export type SavedSel = {
 export type HistorySelSlot = { before?: SavedSel; after?: SavedSel };
 export type HistoryHook = { before?: SavedSel; last?: HistorySelSlot; restored?: SavedSel };
 
+const PORTS = Symbol();
 const portMaps = new WeakMap<object, Record<string, unknown>>();
-export const portsOf = (editor: object): Record<string, unknown> =>
-	portMaps.get(editor) ?? portMaps.set(editor, {}).get(editor)!;
+export const portsOf = (target: object): Record<string, unknown> => {
+	const m =
+		(target as { [PORTS]?: () => Record<string, unknown> })[PORTS]?.() ?? portMaps.get(target);
+	if (m) return m;
+	const map: Record<string, unknown> = {};
+	try {
+		Object.defineProperty(target, PORTS, { value: () => map });
+	} catch {
+		portMaps.set(target, map);
+	}
+	return map;
+};
 export const portSetter =
 	<T>(key: string) =>
 	(editor: object, val: T): void => {
@@ -39,8 +50,8 @@ export const trackableStep = (ops: readonly Op[]): UndoStepTrack => {
 	if (ops.length && ops.every((o) => o.op === 'format')) return 1;
 	const o = ops.length === 1 ? ops[0]! : null;
 	if (o?.op === 'splice') {
-		if (o.del > 0 && o.ins === undefined) return [3, o.block, o.offset];
-		if (!o.del && o.ins !== undefined)
+		if (o.del > 0 && o.ins == null) return [3, o.block, o.offset];
+		if (!o.del && o.ins != null)
 			return typeof o.ins === 'string'
 				? o.ins.includes('\n')
 					? 0
@@ -63,8 +74,7 @@ export const canCoalesce = (
 		const ok =
 			(next[0] === 2 && prev[0] !== 4 && offset === prev[2]) ||
 			(next[0] === 3 &&
-				((prev[0] === 3 && (offset + del === prev[2] || offset === prev[2])) ||
-					(prev[0] === 4 && offset + del === prev[2])));
+				(offset + del === prev[2] ? prev[0] >= 3 : prev[0] === 3 && offset === prev[2]));
 		return ok ? next : null;
 	}
 	return next;
@@ -147,7 +157,7 @@ export const cleanMarks = (m?: Marks): Marks | undefined => {
 	let out: Marks | undefined;
 	for (const k in m) {
 		const v = m[k];
-		if (v !== undefined && v !== null && v !== false) (out ??= {})[k] = v;
+		if (v != null && v !== false) (out ??= {})[k] = v;
 	}
 	return out;
 };
@@ -193,10 +203,11 @@ export const clamp0 = (n: number, max: number): number => (n < 0 ? 0 : n > max ?
 export const clone = <T>(v: T): T => structuredClone(v);
 const applyPatch = (t: Record<string, unknown>, p: Record<string, unknown>) => {
 	let ch = false;
-	for (const [k, v] of Object.entries(p))
-		v === undefined
-			? k in t && (delete t[k], (ch = true))
-			: !eq(t[k], v) && ((t[k] = clone(v)), (ch = true));
+	for (const k in p) {
+		const v = p[k];
+		if (v === undefined) k in t && (delete t[k], (ch = true));
+		else if (!eq(t[k], v)) ((t[k] = clone(v)), (ch = true));
+	}
 	return ch;
 };
 
@@ -708,7 +719,6 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		textOf: (id) => runsText(runsOf(id)),
 		marksAt: (p: Point): Marks => {
 			const runs = runsOf(p.block);
-			if (!runs.length) return {};
 			const target = Math.max(0, p.offset - 1);
 			let pos = 0;
 			const hit = runs.find((r) => target < (pos += runLen(r))) ?? runs.at(-1);

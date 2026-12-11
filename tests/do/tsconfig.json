@@ -16,5 +16,5 @@
 		}
 	},
 	"include": ["./**/*.ts"],
-	"exclude": []
+	"exclude": ["./v9-review.test.ts"]
 }

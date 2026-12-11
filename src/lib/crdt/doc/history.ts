@@ -277,16 +277,20 @@ export class UndoManager {
 				(!origin || !this.trackedOrigins.has(origin.constructor)))
 		)
 			return;
+		const own = ownTextIds.get(this.doc);
+		const inserts = own ? ops.diff(tr.insertSet, own) : tr.insertSet;
+		if (!inserts.clients.size && !tr.deleteSet.clients.size) return;
 		const { undoing, redoing } = this;
 		const stack = undoing ? this.redoStack : this.undoStack;
 		if (undoing) this.lastChange = 0;
 		else if (!redoing) this.#release(this.redoStack.splice(0));
 		const now = getUnixTime();
-		const open = this.#openStep(now);
+		const rawOpen = this.#openStep(now);
+		const open = rawOpen && rawOpen.writer === tr.writer ? rawOpen : undefined;
 		if (open) {
 			open.deletes = ops.merge([open.deletes, tr.deleteSet]);
-			open.inserts = ops.merge([open.inserts, tr.insertSet]);
-		} else stack.push(new StackItem(tr.insertSet, tr.deleteSet));
+			open.inserts = ops.merge([open.inserts, inserts]);
+		} else stack.push(new StackItem(inserts, tr.deleteSet));
 		if (!undoing && !redoing) this.lastChange = now;
 		if (!this.#marked)
 			for (const keys of tr.changed.values())
@@ -301,8 +305,6 @@ export class UndoManager {
 		});
 		const step = stack.at(-1)!;
 		if (tr.writer) step.writer = tr.writer;
-		const own = ownTextIds.get(this.doc);
-		if (own) step.inserts = ops.diff(step.inserts, own);
 		const over = this.undoStack.length - this.limit;
 		if (!open && !undoing && over > 0) this.#release(this.undoStack.splice(0, over));
 		const event: StepEvent = {
@@ -336,6 +338,8 @@ export class UndoManager {
 				tr.writer = writer;
 				while (stack.length > 0 && !this.currStackItem) {
 					const step = stack.pop()!;
+					this.doc.clientID = step.writer ?? local;
+					tr.writer = step.writer;
 					const restore = new Set<StoreStruct>();
 					const remove: StoreStruct[] = [];
 					const held: number[] = [];

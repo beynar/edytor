@@ -153,13 +153,10 @@ export type WebsocketProviderOptions = {
 };
 
 export type WebsocketProviderApi = InstanceType<
-	ReturnType<typeof bindWebsocketProvider>['WebsocketProvider']
+	ReturnType<typeof createWebsocketBinding>['WebsocketProvider']
 >;
 
-/**
- * Bind the websocket provider to the vendored v14 engine module.
- */
-export const bindWebsocketProvider = (Y: EngineApi) => {
+const createWebsocketBinding = (Y: EngineApi) => {
 	const syncProtocol: SyncProtocol = bindSync(Y);
 	type Provider = WebsocketProvider;
 
@@ -197,7 +194,10 @@ export const bindWebsocketProvider = (Y: EngineApi) => {
 							emitFailed(provider, new Error(`permission denied: ${reason}`));
 					},
 					() => provider._writes.deny(),
-					(access) => provider.emit('access', [access as 'read', provider]),
+					(access) => {
+						provider._access = access as 'write' | 'suggest' | 'comment' | 'read';
+						provider.emit('access', [access as 'read', provider]);
+					},
 					() => {
 						provider._rebasing = true;
 						send(
@@ -485,6 +485,7 @@ export const bindWebsocketProvider = (Y: EngineApi) => {
 		disableBc: boolean;
 		_bcSubscriber!: (data: ArrayBuffer | Uint8Array, origin: unknown) => void;
 		_fromTab = {};
+		_access: 'write' | 'suggest' | 'comment' | 'read' = 'write';
 		wsUnsuccessfulReconnects = 0;
 		wsLastMessageReceived = 0;
 		wsLastPingSent = 0;
@@ -552,14 +553,17 @@ export const bindWebsocketProvider = (Y: EngineApi) => {
 			this._unlisten = room.listen(this, (update, origin, _doc, tr) => {
 				if (origin === this) return;
 				const heard = origin === this._fromTab;
-				if (!this.readOnly) room.broadcastUpdate(this, update, heard ? send : broadcast);
+				if (!this.readOnly && this._access !== 'suggest')
+					room.broadcastUpdate(this, update, heard ? send : broadcast);
 				else if (!heard)
 					room.broadcastUpdate(
 						this,
 						update,
 						tr?.local !== false && origin !== ATTRIBUTION_ORIGIN ? broadcast : toTabs
 					);
-				if (origin === ATTRIBUTION_ORIGIN) return;
+				else return;
+				if (origin === ATTRIBUTION_ORIGIN || (this._access === 'suggest' && tr?.local === false))
+					return;
 				const decoded = Y.decodeUpdate(update);
 				this._writes.track(written(this.doc, decoded), decoded.ds);
 			});
@@ -638,4 +642,16 @@ export const bindWebsocketProvider = (Y: EngineApi) => {
 	}
 
 	return { WebsocketProvider, watchComments };
+};
+
+const boundWs = new WeakMap<EngineApi, ReturnType<typeof createWebsocketBinding>>();
+
+/**
+ * Bind the websocket provider to the vendored v14 engine module (memoized per engine instance so
+ * all callers sharing an engine share one provider/comments watcher registry).
+ */
+export const bindWebsocketProvider = (Y: EngineApi): ReturnType<typeof createWebsocketBinding> => {
+	let bound = boundWs.get(Y);
+	if (!bound) boundWs.set(Y, (bound = createWebsocketBinding(Y)));
+	return bound;
 };

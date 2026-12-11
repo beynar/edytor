@@ -9,6 +9,27 @@ icon: circle-arrow-up
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
 
+## 9.4.0
+
+Additive minor release delivering the full collaborative review layer (`edytor/review`), framework-free room access enforcement (`applyRoomAccess`), and live CRDT comments wired to `DocumentRoom`.
+
+### New
+
+- **Collaborative Review subpath (`edytor/review`).**
+  - Added `reviewPlugin({ backend, user, mode?, label?, via? })` and `getReviewController(editor)` bridging v9 `Editor` + `CrdtBackend` directly onto Edytor's wire-generation-12 CRDT shared-suggestions store (`SUGGEST_ROOT`), with pull-decoration rendering (`.v9-review-insert`, `.v9-review-delete`, `.v9-review-format`, `[data-review-block]`), author-isolated writer undo/redo, reviewer accept/reject, author self-rejection under `access: 'suggest'`, and `baseJSON()` returning the document without pending suggestions.
+  - Added anchor-based **format suggestions** (`proposeFormat` + automatic interception of formatting in suggest mode) stored on the writer's suggestion record node so `DocumentRoom(access: 'suggest')` admits them cleanly at wire generation 12.
+  - Updated `<EdytorChrome>` and `<SuggestionBar>` to accept both `ReviewController` and legacy `SuggestionsController` seamlessly.
+- **Room access enforcement (`edytor/collab`).**
+  - Extended `SyncHandle` with `access`, `onAccess(fn)`, and `watchComments(listener)` sharing the singleton WebSocket provider registry with `createCommentsClient`.
+  - Added framework-free `applyRoomAccess(editor, sync, opts?)` (and wired it automatically inside `<CollaborativeEdytor>`): enforces `'write'`, `'suggest'` (enables `reviewPlugin` when mounted, fails closed to `readonly` with a dev warning when absent), `'comment'`, and `'read'`.
+- **Live CRDT comments (`commentsPlugin` / `createCommentsController`).**
+  - `createCommentsController(editor, { client, me?, displayName?, access? })` now hydrates and syncs threads live over `CommentsClient` / `SyncHandle.watchComments` using store-first ordering (server-anchored in `'comment'`/`'suggest'` modes, local mark after persist in `'write'` mode), with `canComment` and `setAccess(access)`.
+  - Fixed `parseCommentIds` to recognize `{ id }` anchor payloads written by `DocumentRoom`, and exported `ProtocolCommentThread` and `CommentsAccessLevel`.
+
+### Deprecated
+
+- **`suggestionsPlugin` / `createSuggestionsController`:** deprecated in favor of `reviewPlugin` / `ReviewController` from `edytor/review`. Will be removed in `10.0.0` (with an `edytor/migrate` rule converting legacy suggestion marks).
+
 ## 9.3.0
 
 Additive minor release delivering collaborative stable column identities, O(1) atomic table normalization, native rectangular multi-cell selection & clipboard, and custom block HTML clipboard round-trips.

@@ -808,5 +808,6 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		}
 	};
 
+	portsOf(backend).semantics = semCfg;
 	return backend;
 };

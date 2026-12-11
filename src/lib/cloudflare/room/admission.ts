@@ -525,7 +525,8 @@ export class Admission {
 						stripped,
 						(client) => mayDelete(client),
 						attachment.replica,
-						frameCtx.runs
+						frameCtx.runs,
+						room.lookups
 					)
 				: null;
 		if (suggest && (suggest.strip.size > 0 || !suggest.deletes.isEmpty())) {

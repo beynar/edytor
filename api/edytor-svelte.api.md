@@ -534,6 +534,12 @@ export type RemotePeer = {
 };
 ```
 
+#### crdt/v9/sync.d.ts#RoomAccess
+
+```ts
+export type RoomAccess = 'write' | 'suggest' | 'comment' | 'read';
+```
+
 #### svelte/CollaborativeEdytor.svelte.d.ts#$$ComponentProps
 
 ```ts
@@ -555,6 +561,8 @@ type $$ComponentProps = {
     semantics?: DocumentSemanticsConfig;
     placeholder?: string;
     readonly?: boolean;
+    initialAccess?: RoomAccess;
+    onAccess?: (access: RoomAccess) => void;
     id?: string;
     'aria-label'?: string;
     'aria-labelledby'?: string;

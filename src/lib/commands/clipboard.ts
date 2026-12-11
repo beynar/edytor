@@ -28,6 +28,7 @@ import type {
 	ContentRun,
 	Editor,
 	Marks,
+	Op,
 	Point,
 	Tx
 } from '../core/types.js';
@@ -190,7 +191,9 @@ export const serializeSelection = (
 	};
 };
 
-const URL_RE = /^https?:\/\/\S+$/i;
+const runsOf = (s: BlockSpec) => (s.children?.length ? flattenRuns(s) : s.runs);
+const hasMerge = (ops: readonly Op[], from: BlockId, into: BlockId) =>
+	ops.some((o) => o.op === 'merge' && o.from === from && o.into === into);
 
 export const spliceRuns = (
 	tx: Tx,
@@ -276,31 +279,36 @@ const insertPastedInTx = (
 		let off = at.offset;
 		rawSpecs.forEach((l, i) => {
 			if (i) tx.splice(at.block, off++, 0, '\n');
-			off = spliceRuns(
-				tx,
-				at.block,
-				off,
-				l.children?.length ? flattenRuns(l) : l.runs,
-				blk?.type === 'code'
-			);
+			off = spliceRuns(tx, at.block, off, runsOf(l), blk?.type === 'code');
 		});
 		return finish({ block: at.block, offset: off });
 	}
 	const pos = d.positionOf(at.block);
 	const atLen = d.lengthOf(at.block);
 	const parent = pos?.parent ?? null;
-	if (isComplex || role?.void) {
+	const first = rawSpecs[0]!;
+	const isDef = blk?.type === def;
+	const retype =
+		!opts.selectRange &&
+		isDef &&
+		!at.offset &&
+		first.type !== def &&
+		(!atLen || rawSpecs.length > 1);
+	if (
+		isComplex ||
+		role?.void ||
+		(retype &&
+			(portsOf(editor).review as { canRetype?(id: string): boolean } | undefined)?.canRetype?.(
+				at.block
+			) === false)
+	) {
 		const endId = preRange?.end.block;
-		const mergedEnd =
-			!!endId &&
-			endId !== at.block &&
-			tx.ops.some((o) => o.op === 'merge' && o.from === endId && o.into === at.block);
 		const trailing =
-			preRange && (endId === at.block || mergedEnd) ? d.lengthOf(endId!) - preRange.end.offset : 0;
+			preRange && (endId === at.block || (endId && hasMerge(tx.ops, endId, at.block)))
+				? d.lengthOf(endId!) - preRange.end.offset
+				: 0;
 		const emptyDef =
-			blk?.type === def &&
-			(preRange ? !at.offset && !trailing : !atLen) &&
-			!d.children(at.block).length;
+			isDef && (preRange ? !at.offset && !trailing : !atLen) && !d.children(at.block).length;
 		const splitTailId =
 			!emptyDef && at.offset > 0 && trailing > 0 && !role?.void
 				? tx.split(at.block, at.offset)
@@ -313,15 +321,7 @@ const insertPastedInTx = (
 		return (selectTail(editor, tx, lastId, splitTailId), true);
 	}
 
-	const first = rawSpecs[0]!;
-	if (
-		!opts.selectRange &&
-		blk?.type === def &&
-		!at.offset &&
-		first.type !== def &&
-		(!atLen || rawSpecs.length > 1)
-	)
-		tx.patch(at.block, { type: first.type, ...(first.data ? { data: first.data } : {}) });
+	if (retype) tx.patch(at.block, { type: first.type, ...(first.data ? { data: first.data } : {}) });
 	const off = spliceRuns(tx, at.block, at.offset, first.runs);
 	if (rawSpecs.length === 1) return finish({ block: at.block, offset: off });
 	const last = rawSpecs.at(-1)!;
@@ -368,7 +368,8 @@ export const moveTextRange = (
 	editor.backend.stopCapturing();
 	const ok = !!editor.transact((tx) => {
 		if (!copy) deleteRangeInTx(tx, norm.start, norm.end, editor);
-		const merged = norm.start.block === norm.end.block || !tx.doc.block(norm.end.block);
+		const merged =
+			norm.start.block === norm.end.block || hasMerge(tx.ops, norm.end.block, norm.start.block);
 		const at = afterEnd
 			? {
 					block: merged ? norm.start.block : norm.end.block,
@@ -424,7 +425,7 @@ export const pasteDataTransfer = (
 	const { doc, selection: sel, defaultBlockType: defType } = editor;
 	if (
 		!plainOnly &&
-		URL_RE.test(trimmed) &&
+		/^https?:\/\/\S+$/i.test(trimmed) &&
 		(!html || html.replace(/<[^>]+>/g, '').trim() === trimmed) &&
 		isRange(sel)
 	) {
@@ -471,9 +472,7 @@ export const pasteDataTransfer = (
 						.map((text) => ({ type: defType, runs: text ? [{ text }] : [] }))
 				: []);
 	const lines = rawLines.map((s) =>
-		editor.blocks.has(s.type)
-			? s
-			: { type: defType, runs: s.children?.length ? flattenRuns(s) : s.runs }
+		editor.blocks.has(s.type) ? s : { type: defType, runs: runsOf(s) }
 	);
 	return !!lines.length && !!editor.transact((tx) => insertPastedInTx(editor, tx, lines));
 };

@@ -104,7 +104,9 @@ const PROBES = {
 	'export-frommarkdown':
 		"import { fromMarkdown } from 'edytor/export';\nconsole.log(fromMarkdown('# x', { components: { X: 'x' } }));\n",
 	'export-all':
-		"import { fromHTML, fromMarkdown, textToBlocks, toHTML, toMarkdown } from 'edytor/export';\nconsole.log(fromHTML, fromMarkdown, textToBlocks, toHTML, toMarkdown);\n"
+		"import { fromHTML, fromMarkdown, textToBlocks, toHTML, toMarkdown } from 'edytor/export';\nconsole.log(fromHTML, fromMarkdown, textToBlocks, toHTML, toMarkdown);\n",
+	review:
+		"import { reviewPlugin, getReviewController } from 'edytor/review';\nconsole.log(reviewPlugin, getReviewController);\n"
 };
 /** `--budget file`: each probe's most own minified bytes (`{ "minimal": 434000 }`). */
 const BUDGET = option('--budget') && JSON.parse(readFileSync(option('--budget'), 'utf8'));

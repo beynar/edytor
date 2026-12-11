@@ -1656,6 +1656,7 @@ declare const bindCrdt: (Y: EngineApi) => {
                 disableBc: boolean;
                 _bcSubscriber: (data: ArrayBuffer | Uint8Array, origin: unknown) => void;
                 _fromTab: {};
+                _access: "write" | "suggest" | "comment" | "read";
                 wsUnsuccessfulReconnects: number;
                 wsLastMessageReceived: number;
                 wsLastPingSent: number;
@@ -2283,6 +2284,7 @@ export type SuggestFacade = {
         suggestions?: boolean;
     }) => JSONDoc;
     dispose: () => void;
+    prepare?: Record<string, (...a: never[]) => Prepared>;
     apply: (p: Prepared, quiet?: boolean) => OpResult;
     transact: <R>(fn: () => R) => R;
     anchorAt: (id: BlockId, offset: number, affinity?: 'left' | 'right') => DocAnchor | null;
@@ -3057,6 +3059,7 @@ declare const bindProviders: (Y: EngineApi) => {
             disableBc: boolean;
             _bcSubscriber: (data: ArrayBuffer | Uint8Array, origin: unknown) => void;
             _fromTab: {};
+            _access: "write" | "suggest" | "comment" | "read";
             wsUnsuccessfulReconnects: number;
             wsLastMessageReceived: number;
             wsLastPingSent: number;

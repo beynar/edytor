@@ -135,8 +135,6 @@ type Unit = { client: number; clock: number; offset: number; char: string };
 type Pending = SuggestedChange[];
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
-/** What a suggestion refuses, unless on its author's own pending block (`sugg.refused`). */
-const REFUSE = ['mergeBlocks', 'setBlockType', 'patchData', 'formatRange'];
 /**
  * What a decision does with a change of each kind, accepted and rejected:
  * `1` settles its ids (it stays), `2` holds them (its text goes), `3`
@@ -182,6 +180,7 @@ export type SuggestFacade = {
 	part: SuggestContext;
 	toJSON: (options?: { suggestions?: boolean }) => JSONDoc;
 	dispose: () => void;
+	prepare?: Record<string, (...a: never[]) => Prepared>;
 	apply: (p: Prepared, quiet?: boolean) => OpResult;
 	transact: <R>(fn: () => R) => R;
 	anchorAt: (id: BlockId, offset: number, affinity?: 'left' | 'right') => DocAnchor | null;
@@ -374,7 +373,7 @@ const docSuggest = (f: SuggestFacade) => {
 	 * stream before `b`'s in its text (`null`: none
 	 * is shown; `undefined`: `b` was not split).
 	 */
-	const sourceOf = (b: BlockId) => {
+	const sourceBefore = (b: BlockId, exclude?: ReadonlySet<BlockId>): BlockId | null | undefined => {
 		const { own } = view();
 		const s = own.streamOf(b);
 		if (s === undefined || s.home === b) return undefined;
@@ -382,10 +381,12 @@ const docSuggest = (f: SuggestFacade) => {
 		for (let i = streams.findIndex((x) => x.block === b) - 1; i >= 0; i--) {
 			const owner = own.ownerOf(streams[i]!.block);
 			// Not itself: a block merged into it shows its stream there.
-			if (typeof owner === 'string' && owner !== b && c.live(owner)) return owner;
+			if (typeof owner === 'string' && owner !== b && c.live(owner) && !exclude?.has(owner))
+				return owner;
 		}
 		return null;
 	};
+	const sourceOf = (b: BlockId) => sourceBefore(b);
 
 	/** `b`'s pending changes, read from the state now (`null`: none). */
 	const compute = (b: BlockId): Pending | null => {
@@ -565,6 +566,33 @@ const docSuggest = (f: SuggestFacade) => {
 		const id = bornOf(b);
 		return !!id && ownPending(id.client, id.clock, w);
 	};
+	/** Block `b` was born by splitting another block's backing text. */
+	const isSplitBorn = (b: BlockId | undefined): boolean => {
+		if (b === undefined) return false;
+		const s = view().own.streamOf(b);
+		return s !== undefined && s.home !== b;
+	};
+	/** Block `b` is a freshly created (non-split) pending block of `w`'s author. */
+	const ownCreatedBlock = (b: BlockId | undefined, w: number): boolean =>
+		ownBlock(b, w) && !isSplitBorn(b);
+	/** Every displayed unit of `b` in `[offset, offset + length)` is a pending insertion of `w`'s author. */
+	const rangeIsOwnPending = (b: BlockId, offset: number, length: number, w: number): boolean => {
+		const units = unitsOf(b);
+		const end = Math.min(units.length, offset + length);
+		for (let i = Math.max(0, offset); i < end; i++) {
+			if (!ownPending(units[i]!.client, units[i]!.clock, w)) return false;
+		}
+		return true;
+	};
+	const isDescendant = (desc: BlockId, anc: BlockId): boolean => {
+		for (
+			let cur = c.positionOf(desc)?.parent ?? null;
+			cur !== null;
+			cur = c.positionOf(cur)?.parent ?? null
+		)
+			if (cur === anc) return true;
+		return false;
+	};
 
 	/** Append id list `ids` (YP31) to record `rec`'s list, as the current client. */
 	const entry = (rec: Rec, ids: number[]) => {
@@ -606,19 +634,60 @@ const docSuggest = (f: SuggestFacade) => {
 	): { result: OpResult; id?: string; at?: { block: BlockId; offset: number } } => {
 		if (!('writes' in p)) return { result: p };
 		const at = about(p);
-		const [writes, blocks]: [PlanStep[], number[]] = [[], []];
-		for (const s of p.writes)
+		const writes: PlanStep[] = [];
+		const blocks: number[] = [];
+		const splitDeletes: BlockId[] = [];
+		const ownCreatedDeletes: BlockId[] = [];
+		const foreignDeletes = new Set<BlockId>();
+		for (const s of p.writes) {
 			if (s.op === 'moveBlocks') return { result: refused('suggesting') };
-			else if (ownBlock(at(s), w) || (!REFUSE.includes(s.op) && s.op !== 'deleteBlock'))
+			if (s.op === 'formatRange') {
+				if (!ownBlock(at(s), w) || !rangeIsOwnPending(s.id, s.offset, s.length, w))
+					return { result: refused('suggesting') };
 				writes.push(s);
-			else if (s.op === 'deleteBlock')
+			} else if (s.op === 'mergeBlocks') {
+				const allowedMerge =
+					ownCreatedBlock(s.from, w) ||
+					(ownBlock(s.from, w) && isSplitBorn(s.from) && s.into === sourceOf(s.from));
+				if (!allowedMerge) return { result: refused('suggesting') };
+				writes.push(s);
+			} else if (s.op === 'setBlockType') {
+				if (ownBlock(at(s), w)) writes.push(s);
+				// A promoted child's retype follows its deletion: read again when it is accepted.
+				else if (at(s) === s.id) return { result: refused('suggesting') };
+			} else if (s.op === 'patchData') {
+				if (!ownBlock(at(s), w)) return { result: refused('suggesting') };
+				writes.push(s);
+			} else if (s.op === 'deleteBlock') {
+				const ownCreated: BlockId[] = [];
+				const ownSplit: BlockId[] = [];
+				const foreign: BlockId[] = [];
 				for (const r of s.removes) {
-					const { client, clock } = bornOf(r)!;
-					blocks.push(client, clock, 1);
+					if (ownCreatedBlock(r, w)) ownCreated.push(r);
+					else if (ownBlock(r, w) && isSplitBorn(r)) ownSplit.push(r);
+					else foreign.push(r);
 				}
-			// A promoted child's retype follows its deletion: read again when it is accepted.
-			else if (s.op !== 'setBlockType' || at(s) === s.id) return { result: refused('suggesting') };
+				if (ownSplit.length === 0 && foreign.length === 0) {
+					writes.push(s);
+				} else {
+					for (const r of foreign) {
+						foreignDeletes.add(r);
+						const born = bornOf(r);
+						if (born) blocks.push(born.client, born.clock, 1);
+					}
+					for (const r of ownSplit) splitDeletes.push(r);
+					for (const r of ownCreated) ownCreatedDeletes.push(r);
+				}
+			} else {
+				writes.push(s);
+			}
+		}
 		const rec = (id !== null && recOf(id)) || recOf(open({ writer: w }));
+		const applyStep = (ids: BlockId[], step: PlanStep) =>
+			f.apply(
+				{ ids, writes: [step], effect: effectOf([step]), version: runsView.version() } as Plan,
+				true
+			);
 		return as(w, (tr) => {
 			let result = NOOP;
 			let anchor: DocAnchor | null;
@@ -637,6 +706,49 @@ const docSuggest = (f: SuggestFacade) => {
 						{ ...p, writes, effect: effectOf(writes), version: runsView.version() } as Plan,
 						true
 					);
+				const ownCreatedSet = new Set(ownCreatedDeletes);
+				const proposeBlock = (r: BlockId) => {
+					const born = bornOf(r);
+					if (born) blocks.push(born.client, born.clock, 1);
+				};
+				if (splitDeletes.length) {
+					for (const r of [...new Set(splitDeletes)].sort((a, b) => c.compare(b, a))) {
+						if (!c.live(r)) continue;
+						const src = sourceBefore(r, ownCreatedSet);
+						if (src && c.live(src) && !isDescendant(src, r)) {
+							const len = c.displayLength(r);
+							if (len > 0) applyStep([r], { op: 'deleteText', id: r, offset: 0, length: len });
+							if (c.live(r) && c.live(src) && !isDescendant(src, r))
+								applyStep([src], {
+									op: 'mergeBlocks',
+									from: r,
+									into: src,
+									at: c.displayLength(src),
+									length: c.displayLength(r)
+								});
+							result = { status: 'applied', ids: p.ids };
+						} else proposeBlock(r);
+					}
+				}
+				if (ownCreatedDeletes.length) {
+					const hasKeptDescendant = (b: BlockId): boolean =>
+						(view().kids.get(b) ?? []).some(
+							(k) => foreignDeletes.has(k.id) || !ownCreatedSet.has(k.id) || hasKeptDescendant(k.id)
+						);
+					for (const r of [...new Set(ownCreatedDeletes)].sort((a, b) => c.compare(b, a))) {
+						if (!c.live(r)) continue;
+						if (hasKeptDescendant(r)) proposeBlock(r);
+						else {
+							applyStep([r], {
+								op: 'deleteBlock',
+								id: r,
+								marks: [...new Set(view().displays(r))],
+								removes: [r]
+							});
+							result = { status: 'applied', ids: p.ids };
+						}
+					}
+				}
 				anchor = p.at ? f.anchorAt(p.at.block, p.at.offset, 'right') : null;
 			} finally {
 				proposing.delete(doc);
@@ -666,7 +778,7 @@ const docSuggest = (f: SuggestFacade) => {
 			if (into !== null) return entry(recOf(into), ids);
 			doc.get(TEXT_DELETES_ROOT).hold(ids);
 			const actor = c.config.actor?.();
-			for (const b of actor ? blocks : []) {
+			for (const b of actor && !writers.has(doc.clientID) ? blocks : []) {
 				const node = c.nodeOf(b);
 				if (node) c.stampChange(node, b, actor!.id);
 			}
@@ -715,14 +827,23 @@ const docSuggest = (f: SuggestFacade) => {
 	 */
 	const run = (
 		parts: readonly DecisionPart[],
-		exec: (op: string, args: unknown[]) => unknown = (op, args) =>
-			(f[op] as (...a: unknown[]) => unknown)(...args),
+		exec?: (op: string, args: unknown[]) => unknown,
 		w = doc.clientID
 	) =>
 		as(w, () => {
 			bind(w);
+			const call =
+				exec ??
+				((op: string, args: unknown[]) => {
+					const prep = writers.has(w)
+						? (f.prepare?.[op] as ((...a: unknown[]) => Prepared) | undefined)
+						: undefined;
+					return prep
+						? f.apply(prep(...args), true)
+						: (f[op] as (...a: unknown[]) => unknown)(...args);
+				});
 			for (const part of parts)
-				if ('op' in part) for (const args of part.calls()) exec(part.op, args);
+				if ('op' in part) for (const args of part.calls()) call(part.op, args);
 				else hold(part);
 		});
 

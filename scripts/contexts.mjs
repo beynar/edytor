@@ -37,6 +37,7 @@ export const CONTEXTS = [
 	['root', /^(index|core-entry|collab-entry)\.ts$/],
 	['root', /^svelte\//],
 	['plugins', /^plugins\//],
+	['plugins', /^review\//],
 	['plugins', /^export\//]
 ];
 

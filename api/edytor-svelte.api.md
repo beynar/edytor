@@ -561,6 +561,7 @@ type $$ComponentProps = {
     semantics?: DocumentSemanticsConfig;
     placeholder?: string;
     readonly?: boolean;
+    ssr?: boolean;
     initialAccess?: RoomAccess;
     onAccess?: (access: RoomAccess) => void;
     id?: string;
@@ -596,6 +597,7 @@ type $$ComponentProps = {
     autocorrect?: 'on' | 'off';
     autocomplete?: 'on' | 'off';
     autocapitalize?: 'on' | 'off' | 'none' | 'characters' | 'sentences' | 'words';
+    ssr?: boolean;
     id?: string;
     'aria-label'?: string;
     'aria-labelledby'?: string;

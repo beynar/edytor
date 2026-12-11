@@ -33,8 +33,10 @@ const WORKER_SAFE = [
 	'src/lib/crdt/**/*.{js,ts}',
 	'src/lib/cloudflare/**/*.ts',
 	'src/lib/ai/agent.ts',
+	'src/lib/ssr/tree.ts',
 	'src/lib/core/{local,types}.ts',
 	'src/lib/utils/json.ts',
+	'src/lib/utils/sanitize.ts',
 	'src/lib/utils/dataPatch.ts',
 	'src/lib/utils/pageLeave.ts',
 	'src/lib/utils.ts',
@@ -44,8 +46,9 @@ const WORKER_SAFE_FILES = [
 	/^crdt\//,
 	/^cloudflare\//,
 	/^ai\/agent\.[jt]s$/,
+	/^ssr\/tree\.[jt]s$/,
 	/^core\/(local|types)\.[jt]s$/,
-	/^utils\/(json|dataPatch|pageLeave)\.[jt]s$/,
+	/^utils\/(json|sanitize|dataPatch|pageLeave)\.[jt]s$/,
 	/^utils\.[jt]s$/,
 	/^constants\.[jt]s$/
 ];
@@ -194,6 +197,7 @@ const HOST_WRITERS = [
 	'src/lib/view/overlay.ts',
 	'src/lib/view/remoteCarets.ts',
 	'src/lib/svelte/**',
+	'src/lib/react/**',
 	'src/lib/plugins/**',
 	'src/lib/ai/ghost.ts',
 	'src/lib/collaboration/**'

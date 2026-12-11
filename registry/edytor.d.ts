@@ -12,6 +12,9 @@ declare module 'edytor/core' {
 declare module 'edytor/svelte' {
 	export * from '$lib/svelte/index.js';
 }
+declare module 'edytor/react' {
+	export * from '$lib/react/index.js';
+}
 declare module 'edytor/collab' {
 	export * from '$lib/collab-entry.js';
 }

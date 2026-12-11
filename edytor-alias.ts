@@ -17,6 +17,10 @@ export const edytorAlias = [
 		replacement: fileURLToPath(new URL('./src/lib/svelte/index.ts', import.meta.url))
 	},
 	{
+		find: /^edytor\/react$/,
+		replacement: fileURLToPath(new URL('./src/lib/react/index.ts', import.meta.url))
+	},
+	{
 		find: /^edytor\/collab$/,
 		replacement: fileURLToPath(new URL('./src/lib/collab-entry.ts', import.meta.url))
 	},

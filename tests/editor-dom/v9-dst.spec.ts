@@ -128,7 +128,10 @@ test.describe('Edytor v9 real-browser DST & truth oracle', () => {
 			const pageErrors: string[] = [];
 			page.on('pageerror', (e) => pageErrors.push(e.message));
 			await page.goto(`/test/dom?scenario=${scenario}`);
-			await page.waitForSelector('[data-testid="editor-shell"] [data-edytor]');
+			await page.waitForSelector('[data-testid="editor-shell"] [data-edytor][role="textbox"]');
+			await page.waitForFunction(() =>
+				Boolean((window as unknown as Record<string, Record<string, unknown>>).__V9_DST__?.editor)
+			);
 
 			// Run 40 deterministic seeds inside real browser engine (real DOM + real Selection API)
 			const report = await page.evaluate(() => {
@@ -354,8 +357,12 @@ test.describe('Edytor v9 real-browser DST & truth oracle', () => {
 		const pageErrors: string[] = [];
 		page.on('pageerror', (e) => pageErrors.push(e.message));
 		await page.goto('/test/dom?scenario=collab-dst');
-		await page.waitForSelector('[data-testid="peer-a"] [data-edytor]');
-		await page.waitForSelector('[data-testid="peer-b"] [data-edytor]');
+		await page.waitForSelector('[data-testid="peer-a"] [data-edytor][role="textbox"]');
+		await page.waitForSelector('[data-testid="peer-b"] [data-edytor][role="textbox"]');
+		await page.waitForFunction(() => {
+			const api = (window as unknown as Record<string, Record<string, unknown>>).__V9_DST__;
+			return Boolean(api?.editorA && api?.editorB);
+		});
 
 		const report = await page.evaluate(() => {
 			const api = (window as unknown as Record<string, any>).__V9_DST__;
@@ -511,7 +518,10 @@ test.describe('Edytor v9 real-browser DST & truth oracle', () => {
 		const pageErrors: string[] = [];
 		page.on('pageerror', (e) => pageErrors.push(e.message));
 		await page.goto('/test/dom?scenario=dst-crdt');
-		await page.waitForSelector('[data-testid="editor-shell"] [data-edytor]');
+		await page.waitForSelector('[data-testid="editor-shell"] [data-edytor][role="textbox"]');
+		await page.waitForFunction(() =>
+			Boolean((window as unknown as Record<string, Record<string, unknown>>).__V9_DST__?.editor)
+		);
 
 		// Seed 200 blocks
 		await page.evaluate(() => {

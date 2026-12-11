@@ -1,7 +1,7 @@
 {
 	"name": "edytor",
 	"license": "MIT",
-	"version": "9.5.0",
+	"version": "9.6.0",
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/beynar/edytor.git"
@@ -72,6 +72,10 @@
 			"svelte": "./dist/svelte/index.js",
 			"default": "./dist/svelte/index.js"
 		},
+		"./react": {
+			"types": "./dist/react/index.d.ts",
+			"default": "./dist/react/index.js"
+		},
 		"./collab": {
 			"types": "./dist/collab-entry.d.ts",
 			"default": "./dist/collab-entry.js"
@@ -124,10 +128,21 @@
 	],
 	"peerDependencies": {
 		"katex": ">=0.16.0",
+		"react": "^18.0.0 || ^19.0.0",
+		"react-dom": "^18.0.0 || ^19.0.0",
 		"svelte": "^5.0.0"
 	},
 	"peerDependenciesMeta": {
 		"katex": {
+			"optional": true
+		},
+		"react": {
+			"optional": true
+		},
+		"react-dom": {
+			"optional": true
+		},
+		"svelte": {
 			"optional": true
 		}
 	},
@@ -148,6 +163,8 @@
 		"@tailwindcss/vite": "^4.2.4",
 		"@tanstack/oracles": "^0.0.1",
 		"@testing-library/svelte": "^5.3.1",
+		"@types/react": "^19.3.3",
+		"@types/react-dom": "^19.3.0",
 		"@typescript-eslint/eslint-plugin": "^8.58.0",
 		"@typescript-eslint/parser": "^8.58.0",
 		"@vitest/ui": "^4.1.2",
@@ -166,6 +183,8 @@
 		"prettier": "^3.8.1",
 		"prettier-plugin-svelte": "^3.5.1",
 		"publint": "^0.3.18",
+		"react": "^19.3.1",
+		"react-dom": "^19.3.1",
 		"shadcn-svelte": "^1.7.0",
 		"svelte": "5.55.1",
 		"svelte-check": "^4.4.6",

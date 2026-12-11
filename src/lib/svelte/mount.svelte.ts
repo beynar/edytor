@@ -4,7 +4,7 @@ import { createView } from '../view/view.js';
 import BlockIsland from './BlockIsland.svelte';
 import MarkIsland from './MarkIsland.svelte';
 
-const EDYTOR_CTX = Symbol('edytor');
+const EDYTOR_CTX = Symbol();
 
 export const useEdytor = (): Editor => {
 	const ed = getContext<Editor | undefined>(EDYTOR_CTX);
@@ -36,11 +36,8 @@ const adaptDefs = <T extends U & { snippet?: unknown; mount?: unknown }, U>(
 export const adaptMarks = (defs?: Record<string, SvelteMarkDef>) =>
 	adaptDefs<SvelteMarkDef, MarkDef>(defs, (def) => ({
 		...def,
-		mount: (host, { value, slot }) => {
-			const inst = mount(MarkIsland, {
-				target: host,
-				props: { snippet: def.snippet!, value, slot }
-			});
+		mount: (target, p) => {
+			const inst = mount(MarkIsland, { target, props: { ...p, snippet: def.snippet! } });
 			return () => void unmount(inst);
 		}
 	}));
@@ -48,18 +45,12 @@ export const adaptMarks = (defs?: Record<string, SvelteMarkDef>) =>
 export const adaptBlocks = (defs?: Record<string, SvelteBlockDef>) =>
 	adaptDefs<SvelteBlockDef, BlockDef>(defs, (def) => ({
 		...def,
-		mount: (host, { block, editor: ed, contentSlot, childrenSlot }) => {
-			const props = $state({
-				snippet: def.snippet!,
-				block,
-				editor: ed,
-				contentSlot,
-				childrenSlot
-			});
-			const inst = mount(BlockIsland, { target: host, props });
+		mount: (target, p) => {
+			const props = $state({ ...p, snippet: def.snippet! });
+			const inst = mount(BlockIsland, { target, props });
 			return {
-				update: (next) => {
-					props.block = next;
+				update: (block) => {
+					props.block = block;
 				},
 				destroy: () => void unmount(inst)
 			};
@@ -71,9 +62,8 @@ export const attachEdytor = (
 	node: HTMLDivElement,
 	autocorrect: string,
 	autocomplete: string
-) => {
-	node.setAttribute('autocorrect', autocorrect);
-	node.setAttribute('autocomplete', autocomplete);
-	const view = createView(ed, node);
-	return { destroy: () => view.destroy() };
-};
+) => (
+	node.setAttribute('autocorrect', autocorrect),
+	node.setAttribute('autocomplete', autocomplete),
+	createView(ed, node)
+);

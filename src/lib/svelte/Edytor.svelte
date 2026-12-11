@@ -3,9 +3,11 @@
 </script>
 
 <script lang="ts">
+	import { BROWSER } from 'esm-env';
 	import { onDestroy, untrack, type Snippet } from 'svelte';
 	import { createEditor } from '../core/editor.js';
 	import type { DocBackend, Editor, JsonDoc, KeyHandler, Plugin } from '../core/types.js';
+	import { staticTreeFromEditor } from '../ssr/tree.js';
 	import {
 		adaptBlocks,
 		adaptMarks,
@@ -14,6 +16,7 @@
 		type SvelteBlockDef,
 		type SvelteMarkDef
 	} from './mount.svelte.js';
+	import SsrNodes from './SsrNodes.svelte';
 
 	let {
 		backend,
@@ -30,6 +33,7 @@
 		autocorrect = 'off',
 		autocomplete = 'off',
 		autocapitalize,
+		ssr,
 		id,
 		'aria-label': ariaLabel,
 		'aria-labelledby': ariaLabelledby,
@@ -52,6 +56,7 @@
 		autocorrect?: 'on' | 'off';
 		autocomplete?: 'on' | 'off';
 		autocapitalize?: 'on' | 'off' | 'none' | 'characters' | 'sentences' | 'words';
+		ssr?: boolean;
 		id?: string;
 		'aria-label'?: string;
 		'aria-labelledby'?: string;
@@ -84,14 +89,13 @@
 
 	const attach = (node: HTMLDivElement) => attachEdytor(ed, node, autocorrect, autocomplete);
 
-	onDestroy(() => {
-		ed.destroy();
-	});
+	onDestroy(ed.destroy);
 </script>
 
 <div
 	{id}
 	class={className}
+	data-edytor=""
 	aria-label={ariaLabel}
 	aria-labelledby={ariaLabelledby}
 	aria-describedby={ariaDescribedby}
@@ -99,7 +103,11 @@
 	{spellcheck}
 	{autocapitalize}
 	use:attach
-></div>
+>
+	{#if !BROWSER && ssr !== false}
+		<SsrNodes nodes={staticTreeFromEditor(ed)} />
+	{/if}
+</div>
 {#if children}
 	{@render children({ editor: ed })}
 {/if}

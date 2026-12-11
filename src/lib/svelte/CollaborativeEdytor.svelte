@@ -1,10 +1,12 @@
 <script lang="ts">
+	import { BROWSER } from 'esm-env';
 	import { onDestroy, untrack, type Snippet } from 'svelte';
+	import { createLocalBackend } from '../core/local.js';
 	import { createCrdtBackend } from '../crdt/v9/backend.js';
 	import type { DocumentSemanticsConfig } from '../crdt/document.js';
 	import { createPresence, type PresenceHandle } from '../crdt/v9/presence.js';
 	import { applyRoomAccess, connectSync, type RoomAccess } from '../crdt/v9/sync.js';
-	import type { BlockId, Editor, JsonDoc, KeyHandler, Plugin } from '../core/types.js';
+	import type { BlockId, DocBackend, Editor, JsonDoc, KeyHandler, Plugin } from '../core/types.js';
 	import { BLOCK_ATTR, CONTENT_ATTR } from '../view/domSelection.js';
 	import { mountRemoteCarets } from '../view/remoteCarets.js';
 	import EdytorView, { type SvelteBlockDef, type SvelteMarkDef } from './EdytorView.svelte';
@@ -24,6 +26,7 @@
 		semantics,
 		placeholder,
 		readonly = false,
+		ssr,
 		initialAccess,
 		onAccess,
 		id,
@@ -49,6 +52,7 @@
 		semantics?: DocumentSemanticsConfig;
 		placeholder?: string;
 		readonly?: boolean;
+		ssr?: boolean;
 		initialAccess?: RoomAccess;
 		onAccess?: (access: RoomAccess) => void;
 		id?: string;
@@ -63,12 +67,58 @@
 
 	let generation = $state(0);
 	const roomKey = $derived(`${room}\0${url ?? ''}\0${offline ? 1 : 0}\0${generation}`);
+	let preview = $state.raw<DocBackend | null>(null);
 
-	const makeSession = () => {
+	const makeSession = (): {
+		backend: DocBackend;
+		sync: ReturnType<typeof connectSync> | null;
+		destroy: () => void;
+	} => {
+		if (!BROWSER) {
+			preview = null;
+			const backend = createLocalBackend({ initial });
+			return {
+				backend,
+				sync: null,
+				destroy: () => backend.destroy()
+			};
+		}
 		const backend = createCrdtBackend({
 			defaultType: defaultBlockType,
 			...(semantics !== undefined ? { semantics } : {})
 		});
+		let localPreview: DocBackend | null =
+			initial &&
+			Array.isArray(initial.children) &&
+			initial.children.length > 0 &&
+			ssr !== false &&
+			backend.order().length === 0
+				? createCrdtBackend({
+						initial,
+						defaultType: defaultBlockType,
+						...(semantics !== undefined ? { semantics } : {})
+					})
+				: null;
+		preview = localPreview;
+		let offChange: (() => void) | null = null;
+		let destroyed = false;
+
+		const finishPreview = () => {
+			if (destroyed || !localPreview) return;
+			offChange?.();
+			offChange = null;
+			const old = localPreview;
+			localPreview = null;
+			if (preview === old) preview = null;
+			queueMicrotask(() => old.destroy());
+		};
+
+		if (localPreview) {
+			offChange = backend.onChange(() => {
+				if (backend.order().length > 0) finishPreview();
+			});
+		}
+
 		const sync = connectSync(backend, {
 			room,
 			url,
@@ -78,12 +128,27 @@
 			initialAccess,
 			onSynced: () => {
 				if (initial && backend.order().length === 0) backend.seed(initial);
+				finishPreview();
 			},
 			onReseed: () => {
 				generation++;
 			}
 		});
-		return { backend, sync };
+		return {
+			backend,
+			sync,
+			destroy: () => {
+				destroyed = true;
+				offChange?.();
+				offChange = null;
+				const old = localPreview;
+				localPreview = null;
+				if (preview === old) preview = null;
+				old?.destroy();
+				sync.destroy();
+				backend.destroy();
+			}
+		};
 	};
 
 	let session = $state.raw(untrack(makeSession));
@@ -95,8 +160,7 @@
 		if (k === lastKey) return;
 		lastKey = k;
 		const prev = untrack(() => session);
-		prev.sync.destroy();
-		prev.backend.destroy();
+		prev.destroy();
 		session = untrack(makeSession);
 		lastToken = untrack(() => token);
 	});
@@ -105,7 +169,7 @@
 		const t = token;
 		if (t === lastToken) return;
 		lastToken = t;
-		untrack(() => session).sync.setToken(t);
+		untrack(() => session).sync?.setToken(t);
 	});
 
 	let wrapper = $state.raw<HTMLDivElement | undefined>(undefined);
@@ -123,7 +187,7 @@
 		const ed = editor;
 		const host = wrapper;
 		const { sync } = session;
-		if (!ed) return;
+		if (!ed || !sync) return;
 		const p = createPresence(
 			ed,
 			sync.awareness,
@@ -143,12 +207,15 @@
 	$effect(() => {
 		const ed = editor;
 		const { sync } = session;
-		if (!ed) return;
-		return applyRoomAccess(ed, sync, { readonly, onAccess: (a) => untrack(() => onAccess)?.(a) });
+		if (!ed || !sync) return;
+		return applyRoomAccess(ed, sync, {
+			readonly: readonly || !!preview,
+			onAccess: (a) => untrack(() => onAccess)?.(a)
+		});
 	});
 
 	$effect(() => {
-		if (!user) return;
+		if (!user || !session.sync) return;
 		const prev = session.sync.awareness.getLocalState()?.user as { color?: string } | undefined;
 		const color = user.color ?? (typeof prev?.color === 'string' ? prev.color : undefined);
 		session.sync.awareness.setLocalStateField('user', {
@@ -158,8 +225,7 @@
 	});
 
 	onDestroy(() => {
-		session.sync.destroy();
-		session.backend.destroy();
+		session.destroy();
 	});
 </script>
 
@@ -167,6 +233,7 @@
 	{#key session.backend}
 		<EdytorView
 			backend={session.backend}
+			previewBackend={preview}
 			{plugins}
 			{blocks}
 			{marks}
@@ -174,6 +241,8 @@
 			{defaultBlockType}
 			{placeholder}
 			readonly={untrack(() => readonly || initialAccess === 'read' || initialAccess === 'comment')}
+			{ssr}
+			ssrDoc={initial}
 			{id}
 			aria-label={ariaLabel}
 			aria-labelledby={ariaLabelledby}

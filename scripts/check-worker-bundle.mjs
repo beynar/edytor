@@ -36,7 +36,8 @@ const ENTRIES = [
 	path.join(ROOT, 'src/lib/cloudflare/index.ts'),
 	path.join(ROOT, 'src/lib/export/index.ts'),
 	path.join(ROOT, 'src/lib/crdt/v9/migrate.ts'),
-	path.join(ROOT, 'src/lib/ai/agent.ts')
+	path.join(ROOT, 'src/lib/ai/agent.ts'),
+	path.join(ROOT, 'src/lib/ssr/tree.ts')
 ];
 const RUNTIME = ['cloudflare:workers'];
 const LIB = path.join(ROOT, 'src/lib');
@@ -59,8 +60,9 @@ const WORKER_SAFE = [
 	/^crdt\//,
 	/^cloudflare\//,
 	/^ai\/agent\.[jt]s$/,
+	/^ssr\/tree\.[jt]s$/,
 	/^core\/(local|types)\.[jt]s$/,
-	/^utils\/(json|dataPatch|pageLeave)\.[jt]s$/,
+	/^utils\/(json|sanitize|dataPatch|pageLeave)\.[jt]s$/,
 	/^utils\.[jt]s$/,
 	/^constants\.[jt]s$/
 ];

@@ -323,7 +323,10 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			if (!id || !def || def.role?.container) continue;
 			const cEl = renderer.contentOf(id);
 			if (def.role?.void && (!def.hasCaption || !cEl?.contains(rec.target))) continue;
-			if (def.mount && cEl && host.contains(cEl) && !cEl.contains(rec.target) && rec.target !== cEl)
+			if (
+				def.mount &&
+				(!cEl || !host.contains(cEl) || (!cEl.contains(rec.target) && rec.target !== cEl))
+			)
 				continue;
 			dirty.add(id);
 		}
@@ -959,7 +962,6 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			'pointerdown',
 			((e: PointerEvent) => {
 				ctxMenu = false;
-				pointerFocusing = true;
 				lastCompCaret = null;
 				const el = comp ? elOf(e.target) : null;
 				if (
@@ -971,6 +973,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 					flushComp();
 			}) as EventListener
 		],
+		['mousedown', (e: Event) => void (pointerFocusing = !e.defaultPrevented)],
 		[
 			'focus',
 			() => {
@@ -983,10 +986,8 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				const atZero =
 					!domPt || (isCol(domPt) && domPt.anchor.block === d.order()[0] && !domPt.anchor.offset);
 				if (
-					(!fromPointer && atZero) ||
 					isBlocks(sel) ||
-					!domSel ||
-					(!isCollapsed(sel) && domSel.isCollapsed)
+					(!fromPointer && (!domSel || atZero || (!isCollapsed(sel) && domSel.isCollapsed)))
 				)
 					syncDomSelection();
 			}
@@ -1039,6 +1040,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			'keydown',
 			((e: KeyboardEvent) => e.target === doc && hasHostFocus() && onKeyDown(e)) as EventListener
 		],
+		['mouseup', () => void (pointerFocusing = false)],
 		['dragend', clearDrag]
 	]);
 

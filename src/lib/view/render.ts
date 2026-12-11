@@ -558,7 +558,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 				buildBlockView(block);
 				sync.add(block.parent).add(id);
 			} else {
-				if (isEditableDef(def) && !existing.el.contains(existing.contentEl)) {
+				if (isEditableDef(def) && !def?.mount && !existing.el.contains(existing.contentEl)) {
 					for (const n of [...existing.el.childNodes]) if (n !== existing.childrenEl) n.remove();
 					existing.el.insertBefore(existing.contentEl, existing.childrenEl);
 				}

@@ -38,6 +38,7 @@ export const CONTEXTS = [
 	['root', /^svelte\//],
 	['plugins', /^plugins\//],
 	['plugins', /^review\//],
+	['plugins', /^ai\//],
 	['plugins', /^export\//]
 ];
 

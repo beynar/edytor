@@ -31,6 +31,7 @@ export default defineMeta({
     "find",
     "marquee",
     "comments",
+    "ai",
     "mention",
     "page-link",
   ],

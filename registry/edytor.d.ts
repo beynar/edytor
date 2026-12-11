@@ -18,6 +18,12 @@ declare module 'edytor/collab' {
 declare module 'edytor/review' {
 	export * from '$lib/review/index.js';
 }
+declare module 'edytor/ai' {
+	export * from '$lib/ai/index.js';
+}
+declare module 'edytor/ai/agent' {
+	export * from '$lib/ai/agent.js';
+}
 declare module 'edytor/export' {
 	export * from '$lib/export/index.js';
 }

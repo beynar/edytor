@@ -1541,3 +1541,48 @@
 	color: white;
 	font: 500 11px/1.4 sans-serif;
 }
+
+/* ── AI proposals: inline diffs, replaced targets, and read-only ghost cards ── */
+.edytor-notion .edytor-ai-del,
+.edytor-notion [data-edytor-ai-del] {
+	border-radius: 2px;
+	background: var(--edytor-ai-delete-bg, rgba(235, 87, 87, 0.16));
+	text-decoration: line-through;
+	text-decoration-color: var(--edytor-ai-delete-color, rgba(207, 81, 72, 0.7));
+}
+.edytor-notion [data-edytor-ai-proposal] [data-edytor-before]::before,
+.edytor-notion [data-edytor-ai-proposal] [data-edytor-after]::after {
+	border-radius: 2px;
+	background: var(--edytor-ai-insert-bg, rgba(80, 148, 110, 0.14));
+	color: var(--edytor-ai-insert-color, #2f6f4e);
+	text-decoration: none;
+}
+.edytor-notion .edytor-ai-replace,
+.edytor-notion [data-edytor-ai-target] {
+	background: var(--edytor-ai-delete-bg, rgba(235, 87, 87, 0.08));
+	opacity: 0.65;
+}
+:is(.edytor-notion, .edytor-notion + [data-edytor-overlay]) [data-edytor-ai-ghost] {
+	box-sizing: border-box;
+	margin-top: 4px;
+	padding: 8px 12px;
+	border-left: 3px solid var(--edytor-ai-insert-color, #2f6f4e);
+	border-radius: 6px;
+	background: var(--edytor-ai-ghost-bg, #f2f8f4);
+	box-shadow: 0 2px 8px rgba(15, 15, 15, 0.08);
+	color: var(--edytor-ai-insert-color, #2f6f4e);
+	font-size: 14px;
+	line-height: 1.5;
+	white-space: pre-wrap;
+}
+:is(.edytor-notion, .edytor-notion + [data-edytor-overlay]) [data-edytor-ai-ghost-label] {
+	margin-bottom: 4px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+	opacity: 0.75;
+}
+:is(.edytor-notion, .edytor-notion + [data-edytor-overlay]) [data-edytor-ai-ghost-block] {
+	min-height: 1.2em;
+}

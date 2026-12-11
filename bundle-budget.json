@@ -2,5 +2,7 @@
 	"minimal": 77000,
 	"all": 177000,
 	"collab": 231000,
-	"review": 182000
+	"review": 182000,
+	"ai": 52000,
+	"ai-agent": 242000
 }

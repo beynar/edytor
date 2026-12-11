@@ -9,6 +9,25 @@ icon: circle-arrow-up
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
 
+## 9.2.0
+
+Additive minor release unifying the v9 document shape across `edytor/export`, `DocumentRoom`, `edytor/migrate`, and the CRDT client backend ("One Document"), plus zero-cost DX plugins and explicit ARIA prop forwarding.
+
+### New
+
+- **Seamless v9 `edytor/export` compatibility.**
+  - `toHTML` and `toMarkdown` now accept v9 `JsonDoc` (`runs`, `bullet`/`ordered`/`todo`, numeric heading levels, single-block `code`, `equation.data.tex`, string `link` marks, `textColor`/`backgroundColor`) as well as v8 `JSONDoc` with zero extra options.
+  - `fromHTML` and `fromMarkdown` add an optional `schema?: 8 | 9` option (default `8` in 9.x; pass `schema: 9` to receive canonical v9 `JsonDoc` without pulling Yjs into Worker bundles).
+  - Exported `kindsOf(editor)` and wired `options.kinds: editor` to read v9 `Editor` registries including custom `BlockDef.html`, `BlockDef.markdown`, and `BlockDef.parse` hooks.
+- **DocumentRoom v9 parity & client CRDT display roles.**
+  - `DocumentRoom.read({ schema: 9 })` returns canonical v9 `JsonDoc` (stripping pending mark-based suggestions cleanly), and `onLoad` now accepts v9 `JsonDoc` (`runs`) directly.
+  - `createCrdtBackend` adopts `defaultSemantics` display roles and mark edges by default (matching the room's layout dissolve, table column ordering, and `link`/`comment` mark boundaries; pass `semantics: {}` to opt out).
+- **Canonical `{ id, width? }` table column preservation in `edytor/migrate`.** `migrateV8Json`, `migrateV8Backend`, and `migrateV8Doc` preserve canonical `{ id, width? }[]` table columns and `cell.data.column` labels instead of flattening them to bare numbers (preparing for collaborative stable column IDs in `9.3.0`).
+- **DX plugins & accessibility.**
+  - Added tree-shakable `inputRulesPlugin(rules)`, WeakMap-backed `pluginKey<T>(name)`, and `announcerPlugin(options?)` (with `announce(editor, message)`), enabled by default in `StarterEditor` / `starterPlugins`.
+  - Added explicit `id`, `aria-labelledby`, and `aria-describedby` props on `<Edytor>`, `<EdytorView>`, and `<CollaborativeEdytor>`.
+- **Deprecations.** Marked v8 `JSONDoc`, `JSONBlock`, `JSONText`, and `JSONInlineBlock` `@deprecated` in JSDoc in favor of `JsonDoc`, `BlockSpec`, and `ContentRun`.
+
 ## 9.1.1
 
 Patch release fixing table preservation across the CRDT room/server facade and v9 clients, column resize handle stability, and a dual-backend undo coalescing edge case. Note: `9.1.0` was not published to npm due to a CI test flake, so npm users upgrading from `9.0.0` go directly to `9.1.1` (including everything listed under [9.1.0](#910) below).

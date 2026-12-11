@@ -29,6 +29,15 @@ import { existsSync } from 'node:fs';
 import { countFile } from './xloc.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const ALIASES = Object.entries(pkg.exports).map(([subpath, target]) => {
+	const specifier = subpath === '.' ? 'edytor' : `edytor/${subpath.slice(2)}`;
+	const file = typeof target === 'string' ? target : (target.svelte ?? target.default);
+	return {
+		find: new RegExp(`^${specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`),
+		replacement: join(root, file)
+	};
+});
 const require = createRequire(join(root, 'package.json'));
 const { build } = await import(require.resolve('vite'));
 const { svelte } = await import(require.resolve('@sveltejs/vite-plugin-svelte'));
@@ -163,10 +172,7 @@ for (const [app, source, isSvelte] of ENTRIES) {
 		plugins: isSvelte ? [svelte()] : [],
 		resolve: {
 			dedupe: ['svelte'],
-			alias: {
-				'edytor/export': join(root, 'dist/export/index.js'),
-				edytor: join(root, 'dist/index.js')
-			}
+			alias: ALIASES
 		},
 		build: {
 			outDir: join(dir, 'out'),

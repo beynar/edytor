@@ -533,7 +533,11 @@ export const stepLineEdge = (str: string, offset: number, dir: -1 | 1): number =
 export const stepWord = (str: string, offset: number, dir: -1 | 1): number => {
 	const back = dir < 0;
 	const edge = stepLineEdge(str, offset, dir);
-	if (edge === offset || (back ? offset <= 0 : offset >= str.length) || str.charCodeAt(back ? offset - 1 : offset) === 10)
+	if (
+		edge === offset ||
+		(back ? offset <= 0 : offset >= str.length) ||
+		str.charCodeAt(back ? offset - 1 : offset) === 10
+	)
 		return edge;
 	const raw = back ? str.slice(edge, offset) : str.slice(offset, edge);
 	const trimmed = back ? raw.replace(/[^\S\n]+$/, '') : raw.replace(/^[^\S\n]+/, '');
@@ -544,8 +548,7 @@ export const stepWord = (str: string, offset: number, dir: -1 | 1): number => {
 	const segs = [...wordSeg.segment(trimmed)];
 	if (back) segs.reverse();
 	const [a, b, c] = segs;
-	const pick =
-		a!.isWordLike && b && /['\u2019]/.test(b.segment) && c?.isWordLike ? c : a!;
+	const pick = a!.isWordLike && b && /['\u2019]/.test(b.segment) && c?.isWordLike ? c : a!;
 	return base + (back ? pick.index : pick.index + pick.segment.length);
 };
 

@@ -27,7 +27,18 @@ import {
 	ownedLength,
 	resolveAnchor as textResolveAnchor
 } from '../text/model.js';
-import { indexOf, type ContentRun as CrdtRun, type IndexReport } from '../text/runs.js';
+import {
+	indexOf,
+	type ContentRun as CrdtRun,
+	type DeclaredKinds,
+	type DisplayRoles,
+	type IndexReport,
+	type KindRole
+} from '../text/runs.js';
+import { setMarkEdges } from '../text/marks.js';
+import { defaultSemantics, facadeConfigOf } from '../semantics.js';
+import type { DocumentSemanticsConfig } from '../document.js';
+import { getOr } from '../../utils.js';
 import { patchWrites, readData, writeData, type DataPatch } from '../data.js';
 import { randOf, setDocRand } from '../rand.js';
 import { bindBlockAttribution } from '../attribution/block.js';
@@ -70,6 +81,8 @@ export type CrdtBackendOptions = {
 	ydoc?: YDoc;
 	initial?: JsonDoc;
 	defaultType?: string;
+	/** Structural roles and mark edges adopted by the CRDT index (defaults to {@link defaultSemantics}). */
+	semantics?: DocumentSemanticsConfig;
 };
 
 const normalizeMarksForCrdt = (marks: Marks): Record<string, unknown> => {
@@ -148,6 +161,9 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	const runsView = indexOf(doc);
 	const BA = bindBlockAttribution(Y);
 	const defaultType = options.defaultType ?? 'paragraph';
+	const semantics = options.semantics ?? defaultSemantics;
+	const semCfg = facadeConfigOf(semantics);
+	setMarkEdges(doc, semCfg.markEdge);
 
 	let disposed = false;
 	const stampMeta = (d: EngineDoc) => {
@@ -156,27 +172,49 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		meta.setAttr(SCHEMA.metaAttrs.version, SCHEMA_VERSION);
 		meta.setAttr(SCHEMA.metaAttrs.schema, SCHEMA_NAME);
 	};
-	const defaultRole = {
-		childless: false,
-		island: false,
-		container: false,
-		rendersContent: true,
-		child: defaultType
+	const kindsCache = new Map<string | null, KindRole>();
+	let declaredCache: DeclaredKinds | undefined;
+	const roles: DisplayRoles = {
+		of: (type) =>
+			getOr(kindsCache, type, () => {
+				const role = type === null ? undefined : semCfg.roleOf(type);
+				const own = type === null ? undefined : semCfg.defaultChildOf(type);
+				const renders = type === null || semCfg.rendersContent(type);
+				return {
+					childless: role?.void === true,
+					island: role?.island === true,
+					container: !renders && !role?.void && !role?.island,
+					rendersContent: renders,
+					child: own ?? defaultType,
+					line: role?.island && role.lines ? own : undefined,
+					layout: role?.layout ? own : undefined,
+					table: role?.table ? own : undefined
+				};
+			}),
+		declared: () =>
+			(declaredCache ??= (() => {
+				const names = [...semCfg.kinds()];
+				const all = names.map(roles.of);
+				const rows = new Map(
+					all.flatMap((k) => (k.table ? [[k.table, roles.of(k.table).child]] : []))
+				);
+				return {
+					lines: new Set(all.flatMap((k) => k.line ?? [])),
+					layouts: names.filter((t) => roles.of(t).layout !== undefined),
+					items: new Set(all.flatMap((k) => k.layout ?? [])),
+					rows,
+					cells: new Set(rows.values())
+				};
+			})())
 	};
-	const emptyDeclared = {
-		lines: new Set<string>(),
-		layouts: [],
-		items: new Set<string>(),
-		rows: new Map<string, string>(),
-		cells: new Set<string>()
-	};
+	if (semCfg.kinds().length > 0) runsView.roles(roles);
 	const { createUndoManager } = docHistory({
 		Y,
 		doc,
 		runsView,
-		roles: { of: () => defaultRole, declared: () => emptyDeclared },
-		roleOf: () => undefined,
-		rendersContentOf: () => true,
+		roles,
+		roleOf: semCfg.roleOf,
+		rendersContentOf: semCfg.rendersContent,
 		init: () => {},
 		write: (fn) => fn(),
 		disposed: () => disposed

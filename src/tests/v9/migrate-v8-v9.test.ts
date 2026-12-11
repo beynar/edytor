@@ -186,7 +186,7 @@ describe('edytor/migrate — JSON migration', () => {
 		expect(report.changed).toBe(true);
 		expect(report.blocksConverted).toBe(5); // bullet, ordered, todo, toggle-heading, stray codeLine
 		expect(report.codeBlocksFlattened).toBe(1);
-		expect(report.tablesNormalized).toBe(2);
+		expect(report.tablesNormalized).toBe(1);
 		expect(report.equationsNormalized).toBeGreaterThanOrEqual(2);
 		expect(report.marksNormalized).toBe(2);
 		expect(report.imagesCleared).toBe(1);
@@ -233,7 +233,11 @@ describe('edytor/migrate — JSON migration', () => {
 
 		// Table with explicit widths, out-of-order cells, sparse row, and extra unlisted column
 		const tbl1 = byId.get('tbl1')!;
-		expect(tbl1.data?.columns).toEqual([220, 140]);
+		expect(tbl1.data?.columns).toEqual([
+			{ id: 'colA', width: 220 },
+			{ id: 'colB', width: 140 },
+			{ id: 'colC' }
+		]);
 		const r1Cells = tbl1.children![0]!.children!;
 		const r2Cells = tbl1.children![1]!.children!;
 		expect(r1Cells.map((c) => (c.runs?.[0] && 'text' in c.runs[0] ? c.runs[0].text : ''))).toEqual([
@@ -247,14 +251,13 @@ describe('edytor/migrate — JSON migration', () => {
 			'C2'
 		]);
 		for (const row of tbl1.children!) {
-			for (const cell of row.children!) {
-				expect(cell.data?.column).toBeUndefined();
-			}
+			expect(row.children!.map((cell) => cell.data?.column)).toEqual(['colA', 'colB', 'colC']);
 		}
 
-		// Table without explicit widths deletes data.columns
+		// Already-canonical { id } table without explicit widths is preserved untouched
 		const tblNoWidth = byId.get('tbl_nowidth')!;
-		expect(tblNoWidth.data?.columns).toBeUndefined();
+		expect(tblNoWidth.data?.columns).toEqual([{ id: 'x' }, { id: 'y' }]);
+		expect(tblNoWidth.children![0]!.children!.map((cell) => cell.data?.column)).toEqual(['x', 'y']);
 
 		// Columns & column weight -> width
 		const cols1 = byId.get('cols1')!;
@@ -427,15 +430,14 @@ describe('edytor/migrate — live local DocBackend migration', () => {
 			{ atom: true, id: 'ie1', type: 'equation', data: { tex: 'a^2+b^2=c^2' } }
 		]);
 
-		// Table reordered + sparse row padded + column attr cleared
-		expect(backend.block('tbl1')?.data.columns).toEqual([200, 120]);
+		// Table reordered + sparse row padded while preserving canonical { id, width? } columns
+		expect(backend.block('tbl1')?.data.columns).toEqual([{ id: 'c1', width: 200 }, { id: 'c2' }]);
 		const r1Kids = backend.children('r1');
 		expect(r1Kids.map((id) => backend.textOf(id))).toEqual(['R1C1', 'R1C2']);
 		const r2Kids = backend.children('r2');
 		expect(r2Kids.map((id) => backend.textOf(id))).toEqual(['', 'R2C2']);
-		for (const cid of [...r1Kids, ...r2Kids]) {
-			expect(backend.block(cid)?.data.column).toBeUndefined();
-		}
+		expect(r1Kids.map((cid) => backend.block(cid)?.data.column)).toEqual(['c1', 'c2']);
+		expect(r2Kids.map((cid) => backend.block(cid)?.data.column)).toEqual(['c1', 'c2']);
 
 		// Columns & image
 		expect(backend.block('cols1')?.data.count).toBe(2);
@@ -459,7 +461,7 @@ describe('edytor/migrate — real v8 EdytorDocument / YDoc CRDT migration & v9 D
 		expect(report.changed).toBe(true);
 		expect(report.blocksConverted).toBe(5);
 		expect(report.codeBlocksFlattened).toBe(1);
-		expect(report.tablesNormalized).toBe(2);
+		expect(report.tablesNormalized).toBe(1);
 		expect(report.equationsNormalized).toBe(2);
 		expect(report.marksNormalized).toBe(2);
 		expect(report.imagesCleared).toBe(1);
@@ -563,7 +565,7 @@ describe('edytor/migrate — real v8 EdytorDocument / YDoc CRDT migration & v9 D
 		expect(report.changed).toBe(true);
 		expect(report.blocksConverted).toBe(5);
 		expect(report.codeBlocksFlattened).toBe(1);
-		expect(report.tablesNormalized).toBe(2);
+		expect(report.tablesNormalized).toBe(1);
 		expect(report.equationsNormalized).toBe(2);
 		expect(report.marksNormalized).toBe(2);
 		expect(report.imagesCleared).toBe(1);

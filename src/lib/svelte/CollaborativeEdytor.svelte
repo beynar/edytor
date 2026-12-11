@@ -22,7 +22,10 @@
 		defaultBlockType,
 		placeholder,
 		readonly = false,
+		id,
 		'aria-label': ariaLabel,
+		'aria-labelledby': ariaLabelledby,
+		'aria-describedby': ariaDescribedby,
 		class: className = '',
 		children,
 		editor = $bindable<Editor | undefined>(undefined),
@@ -41,7 +44,10 @@
 		defaultBlockType?: string;
 		placeholder?: string;
 		readonly?: boolean;
+		id?: string;
 		'aria-label'?: string;
+		'aria-labelledby'?: string;
+		'aria-describedby'?: string;
 		class?: string;
 		children?: Snippet<[{ editor: Editor }]>;
 		editor?: Editor;
@@ -150,7 +156,10 @@
 			{defaultBlockType}
 			{placeholder}
 			{readonly}
+			{id}
 			aria-label={ariaLabel}
+			aria-labelledby={ariaLabelledby}
+			aria-describedby={ariaDescribedby}
 			class={className}
 			{children}
 			bind:editor

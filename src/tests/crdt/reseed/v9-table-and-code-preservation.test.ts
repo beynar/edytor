@@ -467,8 +467,12 @@ describe('Phase 0 (9.1.1): v9 table and code preservation across room JSON, re-s
 		backend.applyUpdate(v8SeedDoc.encode(), 'remote');
 		const editor = createEditor({ backend, plugins: [richTextPlugin(), tablePlugin()] });
 
-		// v9 deletes column 0 (raw placement A1/A2): surviving column B1/B2 and the table must NOT vanish!
+		// With defaultSemantics active on v9 CrdtBackend, columns [c2, c1] display in column-id order (B, A).
+		// Deleting column 0 deletes c2 (B1/B2); surviving column A1/A2 and the table must agree on client & re-seed!
+		expect(editor.doc.children('r1').map((id) => editor.doc.textOf(id))).toEqual(['B1', 'A1']);
 		expect(deleteTableColumn(editor, 'T1', 0)).toBe(true);
+		expect(editor.doc.children('r1').map((id) => editor.doc.textOf(id))).toEqual(['A1']);
+		expect(editor.doc.children('r2').map((id) => editor.doc.textOf(id))).toEqual(['A2']);
 		const roomDoc = loadDocument(backend.encodeState(), {
 			actor: { id: 'room' },
 			semantics: defaultSemantics
@@ -476,7 +480,7 @@ describe('Phase 0 (9.1.1): v9 table and code preservation across room JSON, re-s
 		roomDoc.sync();
 		const { document: epoch } = cutDocument(asReplica(roomDoc), makeSeed);
 		expect(findByType(epoch.facade.toJSON(), 'table')).toHaveLength(1);
-		expect(collectTexts(epoch.facade.toJSON())).toEqual(['B1', 'B2']);
+		expect(collectTexts(epoch.facade.toJSON())).toEqual(['A1', 'A2']);
 
 		// Also verify moveTableColumn on a fresh {id} table with an added row keeps all rows aligned after re-seed
 		const v8MoveDoc = createDocument({

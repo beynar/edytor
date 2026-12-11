@@ -173,8 +173,9 @@ export const buildEditor = (
 
 	let savedRemote: SavedSel | null = null;
 	const dropRemote = () => {
-		const set = savedRemote && (portsOf(backend).anchors as Set<Anchor> | undefined);
-		if (set) (savedRemote.a && set.delete(savedRemote.a), savedRemote.f && set.delete(savedRemote.f));
+		const s = savedRemote;
+		const set = s && (portsOf(backend).anchors as Set<Anchor> | undefined);
+		if (s && set) (s.a && set.delete(s.a), s.f && set.delete(s.f));
 		savedRemote = null;
 	};
 	const runBeforeTransact = () => {
@@ -196,7 +197,9 @@ export const buildEditor = (
 		out = new Set<BlockId | null>()
 	): Set<BlockId | null> => {
 		const add = (id?: BlockId | null) => {
-			if (id !== undefined) (out.add(id), parents && id !== null && out.add(backend.parentOf(id)));
+			if (id === undefined) return;
+			out.add(id);
+			if (parents) for (let p = id && backend.parentOf(id); p; p = backend.parentOf(p)) out.add(p);
 		};
 		for (const o of list as readonly Record<string, unknown>[]) {
 			for (const k of ['block', 'from', 'into', 'target']) add(o[k] as BlockId | null | undefined);

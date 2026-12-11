@@ -4,6 +4,7 @@
  */
 import type { Snippet } from 'svelte';
 import type {
+	AnnouncerOptions,
 	CommentAuthor,
 	CommentsControllerOptions,
 	DocBackend,
@@ -121,6 +122,7 @@ export type StarterPluginOptions = {
 	dnd: true;
 	comments: true;
 	suggestions: true;
+	announcer: AnnouncerOptions;
 };
 
 /**

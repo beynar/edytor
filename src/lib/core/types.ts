@@ -1,5 +1,14 @@
-export type BlockId = string;
-export type Marks = Record<string, unknown>;
+import type {
+	AtomRun,
+	BlockId,
+	BlockSpec,
+	ContentRun,
+	JsonDoc,
+	Marks,
+	TextRun
+} from '../crdt/v9/json.js';
+
+export type { AtomRun, BlockId, BlockSpec, ContentRun, JsonDoc, Marks, TextRun };
 
 /** A single canonical address inside the document. Inline atoms occupy length 1 ('\uFFFC'). */
 export type Point = {
@@ -18,15 +27,6 @@ export type Selection =
 	| { readonly kind: 'blocks'; readonly ids: readonly BlockId[] }
 	| null;
 
-export type TextRun = { readonly text: string; readonly marks?: Marks };
-export type AtomRun = {
-	readonly atom: true;
-	readonly id: string;
-	readonly type: string;
-	readonly data?: Record<string, unknown>;
-};
-export type ContentRun = TextRun | AtomRun;
-
 export type BlockRecord = {
 	readonly id: BlockId;
 	readonly type: string;
@@ -35,23 +35,10 @@ export type BlockRecord = {
 	readonly runs: readonly ContentRun[];
 };
 
-export type BlockSpec = {
-	readonly id?: BlockId;
-	readonly type: string;
-	readonly data?: Record<string, unknown>;
-	readonly runs?: readonly ContentRun[];
-	readonly children?: readonly BlockSpec[];
-};
-
 export type AtomSpec = {
 	readonly id?: string;
 	readonly type: string;
 	readonly data?: Record<string, unknown>;
-};
-
-export type JsonDoc = {
-	readonly data?: Record<string, unknown>;
-	readonly children: readonly BlockSpec[];
 };
 
 /** The 8 atomic primitives understood by both the local backend and the Yjs v14 streams CRDT. */
@@ -226,6 +213,21 @@ export type BlockDef = {
 	defaultChild?: string;
 	/** Optional block-specific actions appended to the block menu when opened on this block kind. */
 	menu?: (editor: Editor, blockId: BlockId) => readonly BlockMenuAction[];
+	/** Optional HTML serializer used by `edytor/export` (`kinds: editor`) and clipboard export. */
+	html?: string | ((block: BlockSpec, content: string, children: string) => string);
+	/** Optional Markdown serializer used by `edytor/export` (`kinds: editor`). */
+	markdown?: (
+		block: BlockSpec,
+		content: string,
+		children: string,
+		context: {
+			index: number;
+			indent: (text: string, prefix: string) => string;
+			inline: (parts: readonly ContentRun[] | undefined) => string;
+		}
+	) => string;
+	/** Optional HTML element parser returning custom block `data` (or `undefined` to decline). */
+	parse?: (element: HTMLElement) => Record<string, unknown> | undefined;
 	/** Optional framework island mount: receives host, block record, editor, and imperative content/children slots. */
 	mount?: (
 		host: HTMLElement,

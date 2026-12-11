@@ -13,6 +13,7 @@ import { CLOSE } from '../../crdt/providers/room.js';
 import { asEngineDoc } from '../../crdt/structs.js';
 import { suggestionsOf, type SuggestedChange } from '../../crdt/doc/suggest.js';
 import { defaultSemantics, facadeConfigOf, semanticsDigest } from '../../crdt/semantics.js';
+import { toRuns, withoutMarkSuggestions, type JsonDoc } from '../../crdt/v9/json.js';
 import type {
 	DocumentSemanticsConfig,
 	EdytorDoc,
@@ -408,13 +409,19 @@ export class RoomContext {
 	}
 
 	/** The document as JSON, leaving pending suggestions out without cloning `Y.Doc` when possible. */
-	read(): JSONDoc {
+	read(): JSONDoc;
+	read(options: { schema: 9 }): JsonDoc;
+	read(options?: { schema?: 8 }): JSONDoc;
+	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc;
+	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc {
 		noTimers(() => this.storage.heal());
 		const facade = this.facade;
 		const pending = suggestionsOf(facade).changes();
-		if (pending.length === 0) return facade.toJSON({ suggestions: true });
-		const projected = projectBaseJSON(facade, pending);
-		return projected ?? facade.toJSON();
+		const base =
+			pending.length === 0
+				? facade.toJSON({ suggestions: true })
+				: (projectBaseJSON(facade, pending) ?? facade.toJSON());
+		return options?.schema === 9 ? withoutMarkSuggestions(toRuns(base)) : base;
 	}
 
 	requireDoc(): YDoc {

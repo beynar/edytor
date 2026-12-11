@@ -63,17 +63,20 @@ export type SerializableContent =
 	| number
 	| null;
 
+/** @deprecated Use JsonDoc / BlockSpec / ContentRun from 'edytor' (or 'edytor/core') instead. */
 export type JSONText = {
 	text: string;
 	marks?: Record<string, SerializableContent>;
 };
 
+/** @deprecated Use JsonDoc / BlockSpec / ContentRun from 'edytor' (or 'edytor/core') instead. */
 export type JSONInlineBlock = {
 	id?: string;
 	data?: any;
 	type: string;
 };
 
+/** @deprecated Use JsonDoc / BlockSpec / ContentRun from 'edytor' (or 'edytor/core') instead. */
 export type JSONBlock = {
 	type: string;
 	id?: string;
@@ -84,6 +87,7 @@ export type JSONBlock = {
 
 export type PartialJSONBlock = Omit<JSONBlock, 'children' | 'content'>;
 
+/** @deprecated Use JsonDoc / BlockSpec / ContentRun from 'edytor' (or 'edytor/core') instead. */
 export type JSONDoc = {
 	/** The document's own properties (`edytor.data`, `facade.docData()`); absent when it has none. */
 	data?: Record<string, SerializableContent>;

@@ -20,25 +20,36 @@ export type StreamMarkdownOptions = {
 	readonly markdown?: boolean;
 };
 
-const MAX_DIFF_TOKENS = 2000;
-const MAX_DIFF_CELLS = 400_000;
+const MAX_TOKENS = 2000;
+const MAX_CELLS = 400_000;
 const TOKEN_RE = /\s+|[\p{L}\p{N}_]+|\S/gu;
+const LONE_SURR_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-const tokenize = (text: string): string[] => text.match(TOKEN_RE) ?? [];
+/** Replace any unpaired UTF-16 surrogates with U+FFFD while preserving valid pairs. */
+export const toWellFormed = (s: string): string => {
+	const fn = (s as { toWellFormed?: () => string }).toWellFormed;
+	return typeof fn === 'function' ? fn.call(s) : s.replace(LONE_SURR_RE, '\uFFFD');
+};
 
-const pushPart = (out: TextDiffPart[], part: TextDiffPart): void => {
-	if (!part.text) return;
+const pushPart = (
+	out: TextDiffPart[],
+	kind: TextDiffPart['kind'],
+	text: string,
+	beforeStart: number,
+	beforeEnd: number
+) => {
+	if (!text) return;
 	const prev = out.at(-1);
-	if (prev && prev.kind === part.kind) {
+	if (prev?.kind === kind) {
 		out[out.length - 1] = {
-			kind: prev.kind,
-			text: prev.text + part.text,
+			kind,
+			text: prev.text + text,
 			beforeStart: prev.beforeStart,
-			beforeEnd: part.beforeEnd
+			beforeEnd
 		};
 		return;
 	}
-	out.push(part);
+	out.push({ kind, text, beforeStart, beforeEnd });
 };
 
 /**
@@ -49,174 +60,85 @@ const pushPart = (out: TextDiffPart[], part: TextDiffPart): void => {
  * when the middle diff exceeds bounded token limits.
  */
 export const diffText = (before: string, after: string): TextDiffPart[] => {
-	if (before === after) {
-		return before.length
-			? [{ kind: 'equal', text: before, beforeStart: 0, beforeEnd: before.length }]
-			: [];
-	}
-	if (!before) {
-		return [{ kind: 'insert', text: after, beforeStart: 0, beforeEnd: 0 }];
-	}
-	if (!after) {
-		return [{ kind: 'delete', text: before, beforeStart: 0, beforeEnd: before.length }];
-	}
-
+	before = toWellFormed(before);
+	after = toWellFormed(after);
 	const bl = before.length;
 	const al = after.length;
+	if (before === after)
+		return bl ? [{ kind: 'equal', text: before, beforeStart: 0, beforeEnd: bl }] : [];
+	if (!bl) return [{ kind: 'insert', text: after, beforeStart: 0, beforeEnd: 0 }];
+	if (!al) return [{ kind: 'delete', text: before, beforeStart: 0, beforeEnd: bl }];
+
 	const minLen = Math.min(bl, al);
+	let pre = 0;
+	while (pre < minLen && before.charCodeAt(pre) === after.charCodeAt(pre)) pre++;
+	if (isSurrSplit(before, pre) || isSurrSplit(after, pre)) pre--;
 
-	let prefix = 0;
-	while (prefix < minLen && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix++;
-	if (isSurrSplit(before, prefix) || isSurrSplit(after, prefix)) prefix--;
-
-	let suffix = 0;
-	const maxSuffix = minLen - prefix;
-	while (
-		suffix < maxSuffix &&
-		before.charCodeAt(bl - 1 - suffix) === after.charCodeAt(al - 1 - suffix)
-	) {
-		suffix++;
-	}
-	if (isSurrSplit(before, bl - suffix) || isSurrSplit(after, al - suffix)) suffix--;
+	let suf = 0;
+	while (suf < minLen - pre && before.charCodeAt(bl - 1 - suf) === after.charCodeAt(al - 1 - suf))
+		suf++;
+	if (isSurrSplit(before, bl - suf) || isSurrSplit(after, al - suf)) suf--;
 
 	const out: TextDiffPart[] = [];
-	if (prefix > 0) {
-		pushPart(out, {
-			kind: 'equal',
-			text: before.slice(0, prefix),
-			beforeStart: 0,
-			beforeEnd: prefix
-		});
-	}
+	const midEnd = bl - suf;
+	const bMid = before.slice(pre, midEnd);
+	const aMid = after.slice(pre, al - suf);
+	if (pre) pushPart(out, 'equal', before.slice(0, pre), 0, pre);
 
-	const beforeMidEnd = bl - suffix;
-	const beforeMid = before.slice(prefix, beforeMidEnd);
-	const afterMid = after.slice(prefix, al - suffix);
-
-	if (!beforeMid) {
-		pushPart(out, { kind: 'insert', text: afterMid, beforeStart: prefix, beforeEnd: prefix });
-	} else if (!afterMid) {
-		pushPart(out, {
-			kind: 'delete',
-			text: beforeMid,
-			beforeStart: prefix,
-			beforeEnd: beforeMidEnd
-		});
-	} else {
-		const aTokens = tokenize(beforeMid);
-		const bTokens = tokenize(afterMid);
-		const n = aTokens.length;
-		const m = bTokens.length;
-
-		if (n > MAX_DIFF_TOKENS || m > MAX_DIFF_TOKENS || n * m > MAX_DIFF_CELLS) {
-			pushPart(out, {
-				kind: 'delete',
-				text: beforeMid,
-				beforeStart: prefix,
-				beforeEnd: beforeMidEnd
-			});
-			pushPart(out, {
-				kind: 'insert',
-				text: afterMid,
-				beforeStart: beforeMidEnd,
-				beforeEnd: beforeMidEnd
-			});
+	if (!bMid) pushPart(out, 'insert', aMid, pre, pre);
+	else if (!aMid) pushPart(out, 'delete', bMid, pre, midEnd);
+	else {
+		const aToks = bMid.match(TOKEN_RE) ?? [];
+		const bToks = aMid.match(TOKEN_RE) ?? [];
+		const n = aToks.length;
+		const m = bToks.length;
+		if (n > MAX_TOKENS || m > MAX_TOKENS || n * m > MAX_CELLS) {
+			pushPart(out, 'delete', bMid, pre, midEnd);
+			pushPart(out, 'insert', aMid, midEnd, midEnd);
 		} else {
-			// Compute LCS table over token arrays (bottom-up from end so forward walk is natural).
 			const cols = m + 1;
 			const dp = new Int32Array((n + 1) * cols);
 			for (let i = n - 1; i >= 0; i--) {
-				const a = aTokens[i]!;
+				const a = aToks[i]!;
 				const row = i * cols;
-				const nextRow = (i + 1) * cols;
+				const nr = row + cols;
 				for (let j = m - 1; j >= 0; j--) {
-					if (a === bTokens[j]) {
-						dp[row + j] = dp[nextRow + j + 1]! + 1;
-					} else {
-						const down = dp[nextRow + j]!;
-						const right = dp[row + j + 1]!;
-						dp[row + j] = down >= right ? down : right;
-					}
+					dp[row + j] =
+						a === bToks[j] ? dp[nr + j + 1]! + 1 : Math.max(dp[nr + j]!, dp[row + j + 1]!);
 				}
 			}
-
-			// Walk matched anchors, emitting deletions before insertions for every unmatched hunk.
 			let i = 0;
 			let j = 0;
-			let bOff = prefix;
+			let bOff = pre;
 			let delBuf = '';
-			let delStart = bOff;
+			let delStart = pre;
 			let insBuf = '';
-
-			const flushHunk = () => {
-				if (delBuf) {
-					pushPart(out, {
-						kind: 'delete',
-						text: delBuf,
-						beforeStart: delStart,
-						beforeEnd: bOff
-					});
-					delBuf = '';
-				}
-				if (insBuf) {
-					pushPart(out, {
-						kind: 'insert',
-						text: insBuf,
-						beforeStart: bOff,
-						beforeEnd: bOff
-					});
-					insBuf = '';
-				}
+			const flush = () => {
+				if (delBuf) (pushPart(out, 'delete', delBuf, delStart, bOff), (delBuf = ''));
+				if (insBuf) (pushPart(out, 'insert', insBuf, bOff, bOff), (insBuf = ''));
 			};
-
-			while (i < n && j < m) {
-				if (aTokens[i] === bTokens[j]) {
-					flushHunk();
-					const tok = aTokens[i]!;
-					pushPart(out, {
-						kind: 'equal',
-						text: tok,
-						beforeStart: bOff,
-						beforeEnd: bOff + tok.length
-					});
-					bOff += tok.length;
-					i++;
-					j++;
-				} else if (dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!) {
-					if (!delBuf) delStart = bOff;
-					const tok = aTokens[i]!;
-					delBuf += tok;
-					bOff += tok.length;
-					i++;
-				} else {
-					insBuf += bTokens[j]!;
-					j++;
-				}
-			}
-			while (i < n) {
+			const takeDel = () => {
 				if (!delBuf) delStart = bOff;
-				const tok = aTokens[i]!;
-				delBuf += tok;
-				bOff += tok.length;
-				i++;
+				const t = aToks[i++]!;
+				delBuf += t;
+				bOff += t.length;
+			};
+			while (i < n && j < m) {
+				if (aToks[i] === bToks[j]) {
+					flush();
+					const t = aToks[i++]!;
+					j++;
+					pushPart(out, 'equal', t, bOff, (bOff += t.length));
+				} else if (dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!) takeDel();
+				else insBuf += bToks[j++]!;
 			}
-			while (j < m) {
-				insBuf += bTokens[j]!;
-				j++;
-			}
-			flushHunk();
+			while (i < n) takeDel();
+			while (j < m) insBuf += bToks[j++]!;
+			flush();
 		}
 	}
 
-	if (suffix > 0) {
-		pushPart(out, {
-			kind: 'equal',
-			text: before.slice(beforeMidEnd),
-			beforeStart: beforeMidEnd,
-			beforeEnd: bl
-		});
-	}
-
+	if (suf) pushPart(out, 'equal', before.slice(midEnd), midEnd, bl);
 	return out;
 };
 
@@ -229,11 +151,13 @@ export const streamMarkdownBlocks = (
 	opts?: StreamMarkdownOptions
 ): BlockSpec[] => {
 	if (!markdown) return [];
-	const raw = textToBlocks(markdown, {
-		streaming: opts?.streaming ?? false,
-		markdown: opts?.markdown ?? true
-	});
-	if (!raw.length) return [];
-	const migrated = migrateV8Json({ children: raw }).doc;
-	return [...toRuns(migrated).children];
+	const streaming = opts?.streaming ?? false;
+	const clean = toWellFormed(
+		streaming && (markdown.charCodeAt(markdown.length - 1) & 0xfc00) === 0xd800
+			? markdown.slice(0, -1)
+			: markdown
+	);
+	if (!clean) return [];
+	const raw = textToBlocks(clean, { streaming, markdown: opts?.markdown ?? true });
+	return raw.length ? [...toRuns(migrateV8Json({ children: raw }).doc).children] : [];
 };

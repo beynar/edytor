@@ -12,7 +12,14 @@ import type { DocumentRoom as Room } from '../../src/lib/cloudflare/index.js';
 import { createEditor } from '../../src/lib/core/editor.js';
 import type { BlockSpec, JsonDoc } from '../../src/lib/core/types.js';
 import { createCrdtBackend } from '../../src/lib/crdt/v9/backend.js';
-import { SUGGEST_ROOT } from '../../src/lib/crdt/schema.js';
+import { CLIENT_PREFIX } from '../../src/lib/crdt/attribution/attribution.js';
+import type { EngineDoc, EngineNode } from '../../src/lib/crdt/engine-api.js';
+import {
+	ATTRIBUTION_ROOT,
+	CONTENT,
+	REGISTRY_KEY,
+	SUGGEST_ROOT
+} from '../../src/lib/crdt/schema.js';
 import {
 	applyRoomAccess,
 	connectSync,
@@ -20,7 +27,7 @@ import {
 	type SyncHandle
 } from '../../src/lib/crdt/v9/sync.js';
 import { getReviewController, reviewPlugin } from '../../src/lib/review/index.js';
-import { SelfWebSocket } from './client';
+import { RawClient, SelfWebSocket } from './client';
 
 declare global {
 	namespace Cloudflare {
@@ -809,5 +816,392 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 		}
 
 		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(roomBeforeInvalid);
+	});
+
+	it('P0-1: real room surrogate guard blocks both honest agent split offsets and raw malicious suggest-only frames', async () => {
+		const room = `v9-ai-r1-p0-1-${crypto.randomUUID()}`;
+		const seed: JsonDoc = {
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hi 😀 there' }] }]
+		};
+		const human = await openHumanPeer({
+			room,
+			user: 'ada',
+			name: 'Ada',
+			initial: seed,
+			withReview: true
+		});
+
+		const agent = track(
+			createAgentPeer({
+				room,
+				url: peerWsUrl(`surr-agent-${room}`),
+				token: 'surr-tok',
+				actor: { id: 'ai-surr', name: 'AI Surr' },
+				params: { user: 'ai-surr', access: 'suggest' },
+				WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket
+			})
+		);
+
+		await agent.ready;
+		await vi.waitFor(() => {
+			expect(agent.access).toBe('suggest');
+			expect(blockText(agent.readBlock('p1'))).toBe('Hi 😀 there');
+		}, WAIT);
+
+		// Honest suggest-only agent rejects offset 4 (mid-😀: 0=H,1=i,2=' ',3=\uD83D,4=\uDE00)
+		const badRes = agent.propose([{ op: 'insertText', blockId: 'p1', offset: 4, text: 'X' }]);
+		expect(badRes).toMatchObject({ ok: false, reason: 'invalid-input' });
+		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(seed);
+
+		// Raw malicious suggest-only client bypassing agent.ts and inserting inside 😀
+		const raw = await RawClient.connect(room, undefined, {
+			user: 'mallory',
+			access: 'suggest',
+			replica: 1001
+		});
+		cleanups.push(() => raw.close());
+		await vi.waitFor(() => {
+			expect(raw.synced).toBe(true);
+			const p1 = (raw.doc as unknown as EngineDoc).get(REGISTRY_KEY).getAttr('p1');
+			expect(p1).toBeTruthy();
+		}, WAIT);
+
+		const malDoc = raw.doc as unknown as EngineDoc;
+		const writer = 2002;
+		const prevClient = malDoc.clientID;
+		malDoc.clientID = writer;
+		try {
+			malDoc.transact(() => {
+				malDoc.get(ATTRIBUTION_ROOT).setAttr(CLIENT_PREFIX + writer, 'mallory');
+				const p1Node = malDoc.get(REGISTRY_KEY).getAttr('p1') as EngineNode;
+				const p1Content = p1Node.getAttr(CONTENT) as EngineNode;
+				p1Content.insert(4, 'X');
+			});
+		} finally {
+			malDoc.clientID = prevClient;
+		}
+
+		// DocumentRoom strips the surrogate-splitting frame with 'suggest-only'
+		await vi.waitFor(async () => {
+			expect(raw.denied).toContain('suggest-only');
+			const refs = await inRoom(room, (r) =>
+				r.refusals.filter(
+					(x) =>
+						x.reason === 'suggest-only' &&
+						(x.detail as { user?: string } | undefined)?.user === 'mallory'
+				)
+			);
+			expect(refs.length).toBeGreaterThanOrEqual(1);
+		}, WAIT);
+
+		// Both room read({ schema: 9 }) and human peer keep 'Hi 😀 there' intact (zero \uFFFD)
+		const roomDoc = await inRoom(room, (r) => r.read({ schema: 9 }));
+		expect(roomDoc).toEqual(seed);
+		expect(blockText(roomDoc.children[0])).toBe('Hi 😀 there');
+		expect(blockText(roomDoc.children[0])).not.toContain('\uFFFD');
+		expect(human.editor.doc.toJSON()).toEqual(seed);
+		expect(human.editor.doc.textOf('p1')).toBe('Hi 😀 there');
+		expect(human.editor.doc.textOf('p1')).not.toContain('\uFFFD');
+	});
+
+	it('P1-1: real room atomic propose dry-run leaks zero text, blocks, or suggestion records on mid-batch refusal', async () => {
+		const room = `v9-ai-r1-p1-1-${crypto.randomUUID()}`;
+		const seed: JsonDoc = {
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Clean base' }] }]
+		};
+		const human = await openHumanPeer({
+			room,
+			user: 'ada',
+			name: 'Ada',
+			initial: seed,
+			withReview: true
+		});
+
+		const agent = track(
+			createAgentPeer({
+				room,
+				url: peerWsUrl(`dryrun-agent-${room}`),
+				token: 'dryrun-tok',
+				actor: { id: 'ai-dryrun', name: 'AI DryRun' },
+				params: { user: 'ai-dryrun', access: 'suggest' },
+				WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket
+			})
+		);
+
+		await agent.ready;
+		await vi.waitFor(() => {
+			expect(agent.access).toBe('suggest');
+			expect(blockText(agent.readBlock('p1'))).toBe('Clean base');
+		}, WAIT);
+
+		const res = agent.propose([
+			{ op: 'insertText', blockId: 'p1', offset: 0, text: 'LEAK ' },
+			{ op: 'insertBlock', index: 1, block: { id: 'v1', type: 'divider' } },
+			{ op: 'splitBlock', blockId: 'v1', offset: 0 }
+		]);
+		expect(res).toMatchObject({ ok: false, reason: 'refused' });
+
+		await agent.waitForSaved();
+
+		// Zero leaked text, zero divider, zero open suggestion records anywhere
+		expect(agent.read()).toEqual(seed);
+		expect(agent.listSuggestions()).toEqual([]);
+		expect(agent.pendingChanges()).toEqual([]);
+		expect(human.editor.doc.toJSON()).toEqual(seed);
+		expect(human.review!.list()).toEqual([]);
+		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(seed);
+		expect(await inRoom(room, (r) => [...(r.doc?.get(SUGGEST_ROOT).attrKeys() ?? [])].length)).toBe(
+			0
+		);
+	});
+
+	it('P1-4: real room readiness gate, actor.id mismatch denial rejects waitForSaved() promptly, and unseeded suggest room refuses cleanly', async () => {
+		const room = `v9-ai-r1-p1-4-${crypto.randomUUID()}`;
+		const seed: JsonDoc = {
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Guarded text' }] }]
+		};
+		await openHumanPeer({ room, user: 'ada', name: 'Ada', initial: seed });
+
+		// 1. Calling apply() BEFORE await agent.ready on read-access and suggest-access rooms returns readonly
+		const readAgent = track(
+			createAgentPeer({
+				room,
+				url: peerWsUrl(`early-read-${room}`),
+				token: 'read-tok',
+				actor: { id: 'ai-early-read' },
+				params: { user: 'ai-early-read', access: 'read' },
+				initialAccess: 'write',
+				WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket
+			})
+		);
+		expect(
+			readAgent.apply([{ op: 'insertText', blockId: 'p1', offset: 0, text: 'EARLY ' }])
+		).toMatchObject({ ok: false, reason: 'readonly' });
+
+		const suggestAgent = track(
+			createAgentPeer({
+				room,
+				url: peerWsUrl(`early-suggest-${room}`),
+				token: 'sug-tok',
+				actor: { id: 'ai-early-suggest' },
+				params: { user: 'ai-early-suggest', access: 'suggest' },
+				initialAccess: 'write',
+				WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket
+			})
+		);
+		expect(
+			suggestAgent.apply([{ op: 'insertText', blockId: 'p1', offset: 0, text: 'EARLY ' }])
+		).toMatchObject({ ok: false, reason: 'readonly' });
+
+		await Promise.all([readAgent.ready, suggestAgent.ready]);
+		await vi.waitFor(() => {
+			expect(readAgent.access).toBe('read');
+			expect(suggestAgent.access).toBe('suggest');
+		}, WAIT);
+		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(seed);
+
+		// 2. actor.id mismatching authenticated token user triggers permission-denied -> waitForSaved() rejects promptly & onRefused fires
+		const refusals: Array<{ code: number; reason: string }> = [];
+		const spoofAgent = track(
+			createAgentPeer({
+				room,
+				url: peerWsUrl(`spoof-agent-${room}`),
+				token: 'spoof-tok',
+				actor: { id: 'spoofed-actor-id', name: 'Spoof' },
+				params: { user: 'authenticated-user', access: 'suggest' },
+				onRefused: (r) => refusals.push(r),
+				WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket
+			})
+		);
+
+		await spoofAgent.ready;
+		await vi.waitFor(() => {
+			expect(spoofAgent.access).toBe('suggest');
+			expect(blockText(spoofAgent.readBlock('p1'))).toBe('Guarded text');
+		}, WAIT);
+
+		const spoofProp = spoofAgent.propose([
+			{ op: 'insertText', blockId: 'p1', offset: 0, text: 'Spoof ' }
+		]);
+		expect(spoofProp.ok).toBe(true);
+		await expect(spoofAgent.waitForSaved(5_000)).rejects.toThrow(/Permission denied/i);
+		expect(refusals).toEqual(
+			expect.arrayContaining([expect.objectContaining({ code: 4403, reason: 'suggest-only' })])
+		);
+		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(seed);
+
+		// 3. Suggest-only agent connected to a NEVER-seeded empty room refuses propose() without hanging waitForSaved()
+		const emptyRoom = `v9-ai-r1-unseeded-${crypto.randomUUID()}`;
+		const unseededAgent = track(
+			createAgentPeer({
+				room: emptyRoom,
+				url: peerWsUrl(`unseeded-${emptyRoom}`),
+				token: 'unseeded-tok',
+				actor: { id: 'ai-unseeded' },
+				params: { user: 'ai-unseeded', access: 'suggest' },
+				WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket
+			})
+		);
+
+		await unseededAgent.ready;
+		await vi.waitFor(() => expect(unseededAgent.access).toBe('suggest'), WAIT);
+
+		expect(
+			unseededAgent.propose([
+				{
+					op: 'insertBlock',
+					index: 0,
+					block: { id: 'p1', type: 'paragraph', runs: [{ text: 'Dangling' }] }
+				}
+			])
+		).toMatchObject({ ok: false, reason: 'refused' });
+		expect(unseededAgent.listSuggestions()).toEqual([]);
+		await expect(unseededAgent.waitForSaved(5_000)).resolves.toBeUndefined();
+	});
+
+	it('P1-5: 4410 re-seed with failing token refresher fires onRefused(4401), disconnects, and refuses subsequent writes', async () => {
+		const room = `v9-ai-r1-p1-5-${crypto.randomUUID()}`;
+		const seed: JsonDoc = {
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Before reseed failure' }] }]
+		};
+		await openHumanPeer({ room, user: 'ada', name: 'Ada', initial: seed });
+
+		let tokenCalls = 0;
+		const tokenGetter = vi.fn(async () => {
+			if (++tokenCalls === 1) return 'initial-ok-token';
+			throw new Error('token refresher unavailable');
+		});
+		const refusals: Array<{ code: number; reason: string }> = [];
+
+		const agent = track(
+			createAgentPeer({
+				room,
+				url: peerWsUrl(`reseed-fail-${room}`),
+				token: tokenGetter,
+				actor: { id: 'ai-reseed-fail', name: 'AI Reseed Fail' },
+				params: { user: 'ai-reseed-fail', access: 'write' },
+				onRefused: (r) => refusals.push(r),
+				WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket
+			})
+		);
+
+		await agent.ready;
+		await vi.waitFor(() => {
+			expect(agent.connected).toBe(true);
+			expect(blockText(agent.readBlock('p1'))).toBe('Before reseed failure');
+		}, WAIT);
+
+		// Trigger 4410 re-seed while the token getter will reject on reconnect
+		const epoch = await inRoom(room, (r) => r.reseed());
+		expect(epoch).toBe(1);
+
+		await vi.waitFor(() => {
+			expect(refusals).toEqual(
+				expect.arrayContaining([{ code: 4401, reason: 'token refresher unavailable' }])
+			);
+			expect(agent.connected).toBe(false);
+		}, WAIT);
+
+		// Subsequent apply() and propose() fail closed as refused (no zombie peer)
+		expect(
+			agent.apply([{ op: 'insertText', blockId: 'p1', offset: 0, text: 'Zombie ' }])
+		).toMatchObject({ ok: false, reason: 'refused' });
+		expect(
+			agent.propose([{ op: 'insertText', blockId: 'p1', offset: 0, text: 'Zombie ' }])
+		).toMatchObject({ ok: false, reason: 'refused' });
+	});
+
+	it('P1-6: real room streamed multi-chunk propose converges to "goodbye world" and refuses pre-reseed suggestionId after 4410', async () => {
+		const room = `v9-ai-r1-p1-6-${crypto.randomUUID()}`;
+		const seed: JsonDoc = {
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'hello world' }] }]
+		};
+		const human = await openHumanPeer({
+			room,
+			user: 'ada',
+			name: 'Ada',
+			initial: seed,
+			withReview: true
+		});
+		const review = human.review!;
+
+		let reseedCount = 0;
+		const agent = track(
+			createAgentPeer({
+				room,
+				url: peerWsUrl(`stream-p1-6-${room}`),
+				token: 'stream-tok',
+				actor: { id: 'ai-stream-p1-6', name: 'AI Stream' },
+				params: { user: 'ai-stream-p1-6', access: 'suggest' },
+				onReseed: () => {
+					reseedCount++;
+				},
+				WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket
+			})
+		);
+
+		await agent.ready;
+		await vi.waitFor(() => {
+			expect(agent.access).toBe('suggest');
+			expect(blockText(agent.readBlock('p1'))).toBe('hello world');
+		}, WAIT);
+
+		// Chunk 1: replace "hello" -> "good"
+		const c1 = agent.propose(
+			[{ op: 'replaceText', blockId: 'p1', offset: 0, length: 5, text: 'good' }],
+			{ label: 'Streamed rewrite' }
+		);
+		expect(c1.ok).toBe(true);
+		if (!c1.ok) throw new Error('expected chunk 1 to succeed');
+
+		// Chunk 2 (same suggestionId): insert "bye" at logical offset 4 -> "goodbye world"
+		const c2 = agent.propose([{ op: 'insertText', blockId: 'p1', offset: 4, text: 'bye' }], {
+			suggestionId: c1.suggestionId
+		});
+		expect(c2).toMatchObject({ ok: true, suggestionId: c1.suggestionId });
+		expect(blockText(agent.readBlock('p1'))).toBe('goodbye world');
+
+		await agent.waitForSaved();
+
+		await vi.waitFor(() => {
+			expect(review.list().some((it) => it.id === c1.suggestionId)).toBe(true);
+		}, WAIT);
+
+		// Human reviewer accepts -> room & both peers converge to "goodbye world"
+		expect(review.accept(c1.suggestionId)).toBe(true);
+
+		const expectedDoc: JsonDoc = {
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'goodbye world' }] }]
+		};
+		await vi.waitFor(async () => {
+			expect(human.editor.doc.toJSON()).toEqual(expectedDoc);
+			expect(agent.read()).toEqual(expectedDoc);
+			expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(expectedDoc);
+		}, WAIT);
+
+		// Propose a pre-reseed suggestion, then trigger 4410 re-seed
+		const pre = agent.propose([{ op: 'insertText', blockId: 'p1', offset: 13, text: '!' }], {
+			label: 'Before reseed'
+		});
+		expect(pre.ok).toBe(true);
+		if (!pre.ok) throw new Error('expected pre-reseed propose to succeed');
+		await agent.waitForSaved();
+
+		const epoch = await inRoom(room, (r) => r.reseed());
+		expect(epoch).toBe(1);
+
+		await vi.waitFor(() => {
+			expect(reseedCount).toBe(1);
+			expect(agent.connected).toBe(true);
+			expect(agent.access).toBe('suggest');
+			expect(blockText(agent.readBlock('p1'))).toContain('goodbye world');
+		}, WAIT);
+
+		// Reusing a pre-reseed suggestionId after 4410 re-seed must be refused
+		expect(
+			agent.propose([{ op: 'insertText', blockId: 'p1', offset: 0, text: 'Stale ' }], {
+				suggestionId: pre.suggestionId
+			})
+		).toMatchObject({ ok: false, reason: 'refused' });
 	});
 });

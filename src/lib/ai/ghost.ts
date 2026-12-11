@@ -22,24 +22,19 @@ export type GhostOverlay = {
 	destroy(): void;
 };
 
-const LAYER_NAME = 'ai-proposals';
+const G = 'data-edytor-ai-ghost';
+const sa = (el: Element, k: string, v = '') => el.setAttribute(k, v);
+const blockSel = (id: BlockId) =>
+	`[data-edytor-block="${typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id.replace(/["\\]/g, '\\$&')}"]`;
 
-const escapeAttrValue = (value: string): string =>
-	typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-		? CSS.escape(value)
-		: value.replace(/["\\]/g, '\\$&');
-
-const blockSelector = (id: BlockId): string => `[data-edytor-block="${escapeAttrValue(id)}"]`;
-
-const collectBlockLines = (
+const collectLines = (
 	specs: readonly BlockSpec[],
 	depth = 0,
-	out: { type: string; text: string; depth: number }[] = []
-): { type: string; text: string; depth: number }[] => {
-	for (const spec of specs) {
-		const text = spec.runs?.length ? runsText(spec.runs) : '';
-		out.push({ type: spec.type, text, depth });
-		if (spec.children?.length) collectBlockLines(spec.children, depth + 1, out);
+	out: [string, string, number][] = []
+) => {
+	for (const s of specs) {
+		out.push([s.type, s.runs?.length ? runsText(s.runs) : '', depth]);
+		if (s.children?.length) collectLines(s.children, depth + 1, out);
 	}
 	return out;
 };
@@ -53,11 +48,8 @@ const collectBlockLines = (
  */
 export const createGhostOverlay = (opts: GhostOverlayOptions = {}): GhostOverlay => {
 	if (typeof document === 'undefined') {
-		return {
-			attachHost: () => {},
-			render: () => {},
-			destroy: () => {}
-		};
+		const noop = () => {};
+		return { attachHost: noop, render: noop, destroy: noop };
 	}
 
 	let explicitHost: HTMLElement | null = opts.host ?? null;
@@ -67,101 +59,74 @@ export const createGhostOverlay = (opts: GhostOverlayOptions = {}): GhostOverlay
 	let lastEntries: readonly GhostOverlayEntry[] = [];
 	let destroyed = false;
 
-	const teardownOverlay = () => {
-		if (layer) layer.replaceChildren();
+	const teardown = () => {
+		layer?.replaceChildren();
 		overlay?.destroy();
-		overlay = null;
-		layer = null;
-		boundHost = null;
+		overlay = layer = boundHost = null;
 	};
 
 	const resolveHost = (entries: readonly GhostOverlayEntry[]): HTMLElement | null => {
-		if (explicitHost?.isConnected) return explicitHost;
 		if (explicitHost) return explicitHost;
-		for (const entry of entries) {
-			const el = document.querySelector(blockSelector(entry.anchorBlockId));
-			const host = el?.closest('[data-edytor]');
+		for (const e of entries) {
+			const host = document.querySelector(blockSel(e.anchorBlockId))?.closest('[data-edytor]');
 			if (host instanceof HTMLElement) return host;
 		}
 		return boundHost?.isConnected ? boundHost : null;
 	};
 
-	const ensureOverlay = (host: HTMLElement): { overlay: OverlayHandle; layer: HTMLElement } => {
-		if (boundHost !== host || !overlay || !layer) {
-			teardownOverlay();
-			boundHost = host;
-			overlay = createOverlay(host);
-			layer = overlay.layer(LAYER_NAME);
-		}
-		return { overlay, layer };
-	};
-
 	const render = (entries: readonly GhostOverlayEntry[]) => {
 		if (destroyed) return;
 		lastEntries = entries;
-		if (!entries.length) {
-			layer?.replaceChildren();
-			return;
-		}
-		const host = resolveHost(entries);
+		const host = entries.length ? resolveHost(entries) : null;
 		if (!host) {
 			layer?.replaceChildren();
 			return;
 		}
-
-		const { overlay: ov, layer: targetLayer } = ensureOverlay(host);
+		if (boundHost !== host || !overlay || !layer) {
+			teardown();
+			boundHost = host;
+			overlay = createOverlay(host);
+			layer = overlay.layer('ai-proposals');
+		}
 		const doc = host.ownerDocument;
+		const mk = () => doc.createElement('div');
 		const nodes: HTMLElement[] = [];
 
-		for (const entry of entries) {
-			const anchorEl =
-				host.querySelector(blockSelector(entry.anchorBlockId)) ??
-				doc.querySelector(blockSelector(entry.anchorBlockId));
-			if (!(anchorEl instanceof HTMLElement)) continue;
-
-			const rel = ov.rectRelative(anchorEl.getBoundingClientRect());
-			const card = doc.createElement('div');
-			card.setAttribute('data-edytor-ai-ghost', '');
-			card.setAttribute('data-edytor-ai-proposal', entry.id);
-			card.setAttribute('aria-hidden', 'true');
-			card.style.position = 'absolute';
-			card.style.pointerEvents = 'none';
-			card.style.top = `${rel.top + rel.height}px`;
-			card.style.left = `${rel.left}px`;
-			if (rel.width > 0) card.style.width = `${rel.width}px`;
-
-			if (entry.label) {
-				const header = doc.createElement('div');
-				header.setAttribute('data-edytor-ai-ghost-label', '');
-				header.textContent = entry.label;
-				card.appendChild(header);
+		for (const e of entries) {
+			const sel = blockSel(e.anchorBlockId);
+			const anchor = host.querySelector(sel) ?? doc.querySelector(sel);
+			if (!(anchor instanceof HTMLElement)) continue;
+			const rel = overlay.rectRelative(anchor.getBoundingClientRect());
+			const card = mk();
+			sa(card, G);
+			sa(card, 'data-edytor-ai-proposal', e.id);
+			sa(card, 'aria-hidden', 'true');
+			card.style.cssText = `position:absolute;pointer-events:none;top:${rel.top + rel.height}px;left:${rel.left}px${rel.width > 0 ? `;width:${rel.width}px` : ''}`;
+			if (e.label) {
+				const h = mk();
+				sa(h, `${G}-label`);
+				h.textContent = e.label;
+				card.appendChild(h);
 			}
-
-			const lines = collectBlockLines(entry.blocks);
-			for (const line of lines) {
-				const row = doc.createElement('div');
-				row.setAttribute('data-edytor-ai-ghost-block', '');
-				row.setAttribute('data-edytor-ai-ghost-type', line.type);
-				if (line.depth > 0) row.style.paddingInlineStart = `${line.depth * 16}px`;
-				row.textContent = line.type === 'divider' && !line.text ? '---' : line.text;
+			for (const [type, text, depth] of collectLines(e.blocks)) {
+				const row = mk();
+				sa(row, `${G}-block`);
+				sa(row, `${G}-type`, type);
+				if (depth > 0) row.style.paddingInlineStart = `${depth * 16}px`;
+				row.textContent = type === 'divider' && !text ? '---' : text;
 				card.appendChild(row);
 			}
-
 			nodes.push(card);
 		}
-
-		targetLayer.replaceChildren(...nodes);
+		layer.replaceChildren(...nodes);
 	};
 
 	return {
 		attachHost: (host) => {
 			if (destroyed) return;
 			explicitHost = host;
-			if (!host) {
-				teardownOverlay();
-				return;
-			}
-			render(lastEntries);
+			if (!host) teardown();
+			else render(lastEntries);
 		},
 		render,
 		destroy: () => {
@@ -169,7 +134,7 @@ export const createGhostOverlay = (opts: GhostOverlayOptions = {}): GhostOverlay
 			destroyed = true;
 			lastEntries = [];
 			explicitHost = null;
-			teardownOverlay();
+			teardown();
 		}
 	};
 };

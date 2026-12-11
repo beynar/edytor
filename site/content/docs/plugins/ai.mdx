@@ -146,8 +146,8 @@ export function parsePartialMarkdown(buffer: string) {
 
 `createAgentPeer(options)` connects a headless CRDT peer directly to a collaborative room (or attaches to a local `YDoc` when `url` is omitted). It imports zero DOM or Svelte APIs and runs in Cloudflare Workers, Node 22+, or browsers.
 
-- **Direct writes (`apply`) or tracked suggestions (`propose`):** under `'write'` access, an agent can write directly with `apply(ops)` or propose reviewable CRDT suggestions with `propose(ops)`. Under `'suggest'` access, `apply` returns `{ ok: false, reason: 'readonly' }` while `propose` writes tracked suggestions attributed to `actor` with `via: 'ai'`.
-- **Optimistic concurrency (`expect`):** pass `expect: { blockId, text }` (or an array of checks) to `apply` or `propose`. If any block has changed or been deleted since the agent read it, the call aborts cleanly with `{ ok: false, reason: 'stale', blockId }`.
+- **Direct writes (`apply`) or tracked suggestions (`propose`):** under `'write'` access, an agent can write directly with `apply(ops)` or propose reviewable CRDT suggestions with `propose(ops)`. Under `'suggest'` access, `apply` returns `{ ok: false, reason: 'readonly' }` while `propose` writes tracked suggestions attributed to `actor` with `via: 'ai'`. Set `actor.id` to match the authenticated user id in the room token; otherwise `DocumentRoom` refuses updates as forged or unauthorized.
+- **Optimistic concurrency (`expect`):** pass `expect: { blockId, text }` (or an array of checks) to `apply` or `propose`. Inline atoms count as `'\uFFFC'` in `text` (matching block UTF-16 offsets). If any block has changed or been deleted since the agent read it, the call aborts cleanly with `{ ok: false, reason: 'stale', blockId }`.
 - **Room lifecycle resilience:** disables `BroadcastChannel`, supports async token refreshers on `4401` expiry (`token: () => ...`), transparently rebuilds the peer session on `4410` room re-seed (`onReseed`), and exposes `waitForSaved(timeoutMs?)` so serverless jobs do not exit before updates are persisted.
 
 ```ts title="agent.ts" check
@@ -162,7 +162,7 @@ export async function runCopyEditor(
 	url: string,
 	room: string,
 	getAuthToken: () => Promise<string>
-): Promise<AgentToolDefinition[]> {
+): Promise<string | null> {
 	const peer = createAgentPeer({
 		url,
 		room,
@@ -170,13 +170,15 @@ export async function runCopyEditor(
 		actor: { id: 'agent:copy-editor', name: 'Copy Editor', color: '#6b4fbb' }
 	});
 
-	await peer.ready;
+	try {
+		await peer.ready;
 
-	const doc = peer.read();
-	const firstBlock = doc.children[0];
-	if (firstBlock?.id) {
+		const doc = peer.read();
+		const firstBlock = doc.children[0];
+		if (!firstBlock?.id) return null;
+
 		const currentText = (firstBlock.runs ?? [])
-			.map((run) => ('text' in run ? run.text : ''))
+			.map((run) => ('text' in run ? run.text : '\uFFFC'))
 			.join('');
 
 		const ops: AgentOp[] = [
@@ -192,12 +194,27 @@ export async function runCopyEditor(
 			label: 'Copy edit',
 			expect: { blockId: firstBlock.id, text: currentText }
 		});
-		if (res.ok) await peer.waitForSaved();
-	}
+		if (!res.ok) return null;
 
-	const tools = agentTools(peer);
-	peer.destroy();
-	return tools;
+		await peer.waitForSaved();
+		return res.suggestionId;
+	} finally {
+		peer.destroy();
+	}
+}
+
+export function createAgentToolSet(
+	url: string,
+	room: string,
+	token: string
+): { tools: AgentToolDefinition[]; destroy: () => void } {
+	const peer = createAgentPeer({
+		url,
+		room,
+		token,
+		actor: { id: 'agent:copy-editor', name: 'Copy Editor' }
+	});
+	return { tools: agentTools(peer), destroy: () => peer.destroy() };
 }
 ```
 

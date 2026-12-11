@@ -1,18 +1,21 @@
-import { clamp0, clone, nextId, portsOf, runsLen, runsText } from '../core/local.js';
+import { clamp0, clone, isSurrSplit, nextId, portsOf, runsLen, runsText } from '../core/local.js';
 import { caret } from '../core/selection.js';
 import type {
 	Anchor,
+	AtomRun,
 	BlockDecorator,
 	BlockDecorations,
 	BlockId,
 	BlockSpec,
 	ContentRun,
+	DocView,
 	Editor,
 	InlineDecoration,
+	Marks,
 	Plugin,
 	Tx
 } from '../core/types.js';
-import { diffText, streamMarkdownBlocks } from './diff.js';
+import { diffText, streamMarkdownBlocks, toWellFormed } from './diff.js';
 import { createGhostOverlay, type GhostOverlayEntry } from './ghost.js';
 
 /** Where an AI proposal applies in the document. */
@@ -87,13 +90,9 @@ export type ProposalsController = {
 	destroy(): void;
 };
 
-type BlockSnapshot = {
-	readonly id: BlockId;
-	readonly type: string;
-	readonly text: string;
-};
+type BlockSnap = readonly [id: BlockId, parent: BlockId | null, subtree: string];
 
-type InternalProposal = {
+type Entry = {
 	readonly id: string;
 	target: ProposalTarget;
 	readonly label?: string;
@@ -101,78 +100,227 @@ type InternalProposal = {
 	stale: boolean;
 	markdown: string;
 	blocks: BlockSpec[];
-	readonly useMarkdown: boolean;
+	readonly useMd: boolean;
 	readonly createdAt: number;
-	startAnchor: Anchor | null;
-	endAnchor: Anchor | null;
-	baselineText: string;
-	blockSnapshots: BlockSnapshot[];
+	a0: Anchor | null;
+	a1: Anchor | null;
+	bType: string;
+	bData: string;
+	bRuns: string;
+	snaps: BlockSnap[];
+	gaps: string;
 };
 
-const isActiveStatus = (status: ProposalStatus): boolean =>
-	status === 'streaming' || status === 'ready' || status === 'stale';
+const MAX_SETTLED = 64;
+const ST = 'streaming';
+const RD = 'ready';
+const SL = 'stale';
+const AC = 'accepted';
+const RJ = 'rejected';
+const RG = 'range';
+const BK = 'blocks';
+const PG = 'paragraph';
+const TC = 'tableCell';
+const TR = 'tableRow';
+const PFX = 'data-edytor-ai-';
+const PROP_ATTR = `${PFX}proposal`;
+const BLOCK_PREFIX_RE = /^[ \t]*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s|```|~~~|\|)/;
+const CHILD_OF: Record<string, string> = { table: TR, [TR]: TC, columns: 'column' };
+const STRUCT_RE = /^(?:tableRow|tableCell|column)$/;
 
-const isDecoratedStatus = (status: ProposalStatus): boolean =>
-	status === 'streaming' || status === 'ready';
+const isActive = (s: ProposalStatus) => s === ST || s === RD || s === SL;
+const isDeco = (s: ProposalStatus) => s === ST || s === RD;
+const isSettled = (s: ProposalStatus) => s === AC || s === RJ;
+const snapOffset = (text: string, off: number, dir: -1 | 1) =>
+	isSurrSplit(text, off) ? off + dir : off;
 
-const cloneSpec = (spec: BlockSpec, freshIds: boolean): BlockSpec => ({
-	...(freshIds ? { id: nextId('b') } : spec.id !== undefined ? { id: spec.id } : {}),
-	type: spec.type,
-	...(spec.data ? { data: clone(spec.data) } : {}),
-	...(spec.runs?.length
+const canon = (v: unknown): string =>
+	JSON.stringify(v, (_, x) =>
+		x && typeof x === 'object' && !Array.isArray(x)
+			? Object.fromEntries(
+					Object.keys(x as Record<string, unknown>)
+						.sort()
+						.map((k) => [k, (x as Record<string, unknown>)[k]])
+				)
+			: x
+	);
+
+const cleanM = (m?: Marks): Marks | undefined => {
+	let o: Marks | undefined;
+	for (const k in m) if (m[k] != null && m[k] !== false) (o ??= {})[k] = m[k];
+	return o;
+};
+
+const cutRuns = (runs: readonly ContentRun[], from: number, to: number): ContentRun[] => {
+	if (from >= to) return [];
+	const out: ContentRun[] = [];
+	let pos = 0;
+	for (const r of runs) {
+		const len = 'atom' in r ? 1 : r.text.length;
+		const end = pos + len;
+		if (end > from && pos < to)
+			out.push(
+				'atom' in r
+					? r
+					: { text: r.text.slice(Math.max(0, from - pos), Math.min(len, to - pos)), marks: r.marks }
+			);
+		if ((pos = end) >= to) break;
+	}
+	return out;
+};
+
+const serRuns = (rs: readonly ContentRun[]): string => {
+	const out: unknown[] = [];
+	for (const r of rs) {
+		if ('atom' in r) out.push([1, r.id, r.type, r.data ?? null]);
+		else if (r.text) {
+			const m = cleanM(r.marks) ?? null;
+			const prev = out.at(-1) as [number, string, unknown] | undefined;
+			if (prev && !prev[0] && canon(prev[2]) === canon(m)) prev[1] += r.text;
+			else out.push([0, r.text, m]);
+		}
+	}
+	return canon(out);
+};
+
+const serTree = (d: DocView, id: BlockId): string => {
+	const b = d.block(id);
+	return b
+		? canon([b.id, b.type, b.data, serRuns(b.runs), d.children(id).map((c) => serTree(d, c))])
+		: '';
+};
+
+const sibGaps = (d: DocView, p: BlockId | null, ids: readonly BlockId[]): string => {
+	const sibs = d.children(p);
+	const f = sibs.indexOf(ids[0]!);
+	return f < 0 ? '' : ids.map((id) => sibs.indexOf(id) - f).join(',');
+};
+
+const atomSpecOf = (r: AtomRun) => ({
+	id: r.id || nextId('a'),
+	type: r.type,
+	...(r.data ? { data: clone(r.data) } : {})
+});
+
+const cloneSpec = (s: BlockSpec, fresh: boolean): BlockSpec => ({
+	...(fresh ? { id: nextId('b') } : s.id !== undefined ? { id: s.id } : {}),
+	type: s.type,
+	...(s.data ? { data: clone(s.data) } : {}),
+	...(s.runs?.length
 		? {
-				runs: spec.runs.map((r) =>
-					'atom' in r && freshIds ? { ...clone(r), id: nextId('a') } : clone(r)
+				runs: s.runs.map((r) =>
+					'atom' in r
+						? fresh
+							? { ...clone(r), id: nextId('a') }
+							: clone(r)
+						: { ...clone(r), text: toWellFormed(r.text) }
 				)
 			}
 		: {}),
-	...(spec.children?.length ? { children: spec.children.map((c) => cloneSpec(c, freshIds)) } : {})
+	...(s.children?.length ? { children: s.children.map((c) => cloneSpec(c, fresh)) } : {})
 });
 
-const cloneSpecs = (specs: readonly BlockSpec[], freshIds = false): BlockSpec[] =>
-	specs.map((s) => cloneSpec(s, freshIds));
+const cloneSpecs = (specs: readonly BlockSpec[], fresh = false): BlockSpec[] =>
+	specs.map((s) => cloneSpec(s, fresh));
 
-const insertRunsIntoBlock = (
-	tx: Tx,
-	blockId: BlockId,
-	offset: number,
-	runs: readonly ContentRun[]
-): number => {
-	let cursor = offset;
+const insertRuns = (tx: Tx, bid: BlockId, off: number, runs: readonly ContentRun[]): number => {
+	let cur = off;
 	for (const r of runs) {
-		if ('atom' in r) {
-			tx.splice(blockId, cursor, 0, {
-				id: r.id || nextId('a'),
-				type: r.type,
-				...(r.data ? { data: clone(r.data) } : {})
-			});
-			cursor += 1;
-		} else if (r.text.length > 0) {
-			tx.splice(blockId, cursor, 0, r.text, r.marks ? clone(r.marks) : undefined);
-			cursor += r.text.length;
+		if ('atom' in r) tx.splice(bid, cur++, 0, atomSpecOf(r));
+		else if (r.text) {
+			const clean = toWellFormed(r.text);
+			tx.splice(bid, cur, 0, clean, r.marks ? clone(r.marks) : undefined);
+			cur += clean.length;
 		}
 	}
-	return cursor;
+	return cur;
 };
 
-const affectedBlockIdsOf = (target: ProposalTarget): BlockId[] => {
-	if (target.kind === 'blocks') return [...target.blockIds];
-	return [target.blockId];
+const applyInlineDiff = (
+	tx: Tx,
+	bid: BlockId,
+	from: number,
+	to: number,
+	propRuns: readonly ContentRun[]
+): number => {
+	const orig = tx.doc.block(bid)?.runs;
+	if (!orig) return from;
+	const propText = runsText(propRuns);
+	const raw = diffText(runsText(orig).slice(from, to), propText);
+	let a1 = propText.length;
+	for (let i = raw.length - 1; i >= 0; i--) {
+		const p = raw[i]!;
+		if (p.kind === 'delete') {
+			tx.splice(bid, from + p.beforeStart, p.beforeEnd - p.beforeStart);
+			continue;
+		}
+		const a0 = a1 - p.text.length;
+		const seg = cutRuns(propRuns, a0, a1);
+		a1 = a0;
+		if (p.kind === 'insert') {
+			const prev = raw[i - 1];
+			if (prev?.kind === 'delete') {
+				tx.splice(bid, from + prev.beforeStart, prev.beforeEnd - prev.beforeStart);
+				insertRuns(tx, bid, from + prev.beforeStart, seg);
+				i--;
+			} else insertRuns(tx, bid, from + p.beforeStart, seg);
+		} else {
+			let rel = 0;
+			for (const r of seg) {
+				const abs = from + p.beforeStart + rel;
+				if ('atom' in r) {
+					const ex = cutRuns(orig, abs, abs + 1)[0];
+					if (!ex || !('atom' in ex) || ex.type !== r.type || canon(ex.data) !== canon(r.data))
+						tx.splice(bid, abs, 1, atomSpecOf(r));
+					rel++;
+				} else {
+					const cm = cleanM(r.marks);
+					if (cm) {
+						const ex = cutRuns(orig, abs, abs + r.text.length);
+						const add: Marks = {};
+						let any = 0;
+						for (const [k, v] of Object.entries(cm))
+							if (
+								!ex.length ||
+								ex.some((er) => !('atom' in er) && canon(er.marks?.[k]) !== canon(v))
+							)
+								((add[k] = v), (any = 1));
+						if (any) tx.format(bid, abs, r.text.length, add);
+					}
+					rel += r.text.length;
+				}
+			}
+		}
+	}
+	return from + propText.length;
 };
 
-const toSnapshot = (entry: InternalProposal): Proposal => ({
-	id: entry.id,
-	target:
-		entry.target.kind === 'blocks'
-			? { kind: 'blocks', blockIds: [...entry.target.blockIds] }
-			: { ...entry.target },
-	...(entry.label !== undefined ? { label: entry.label } : {}),
-	status: entry.status,
-	stale: entry.stale,
-	markdown: entry.markdown,
-	blocks: entry.blocks,
-	createdAt: entry.createdAt
+const padEdge = (runs: ContentRun[], ws: string, end: boolean) => {
+	if (!ws || (end ? runsText(runs).endsWith(ws) : runsText(runs).startsWith(ws))) return;
+	const i = end ? runs.length - 1 : 0;
+	const r = runs[i];
+	if (r && !('atom' in r) && !cleanM(r.marks)) runs[i] = { text: end ? r.text + ws : ws + r.text };
+	else if (end) runs.push({ text: ws });
+	else runs.unshift({ text: ws });
+};
+
+const affectedOf = (t: ProposalTarget): BlockId[] =>
+	t.kind === BK ? [...t.blockIds] : [t.blockId];
+
+const toSnap = (e: Entry): Proposal => ({
+	id: e.id,
+	target: e.target.kind === BK ? { kind: BK, blockIds: [...e.target.blockIds] } : { ...e.target },
+	...(e.label !== undefined ? { label: e.label } : {}),
+	status: e.status,
+	stale: e.stale,
+	markdown: e.markdown,
+	blocks: e.blocks,
+	createdAt: e.createdAt
 });
+
+const selTail = (tx: Tx, ids: readonly BlockId[], specs: readonly BlockSpec[]) => {
+	if (ids.length) tx.select(caret(ids.at(-1)!, runsLen(specs.at(-1)!.runs ?? [])));
+};
 
 /** Retrieve the `ProposalsController` currently registered on `editor`, if any. */
 export const getProposals = (editor: Editor): ProposalsController | undefined =>
@@ -190,209 +338,258 @@ export const createProposals = (
 	editor: Editor,
 	opts: ProposalsOptions = {}
 ): ProposalsController => {
-	const entries = new Map<string, InternalProposal>();
+	const d = editor.doc;
+	const bk = editor.backend;
+	const entries = new Map<string, Entry>();
 	const listeners = new Set<(proposals: readonly Proposal[]) => void>();
 	if (opts.onChange) listeners.add(opts.onChange);
 
 	const overlay = createGhostOverlay({ host: opts.host });
 	let destroyed = false;
 	let acceptingId: string | null = null;
-	let decoratedBlocks = new Set<BlockId>();
+	let decoBlocks = new Set<BlockId>();
 
-	const releaseAnchors = (entry: InternalProposal) => {
-		const set = portsOf(editor.backend).anchors as Set<Anchor> | undefined;
+	const dropAnchors = (a0: Anchor | null, a1: Anchor | null) => {
+		const set = portsOf(bk).anchors as Set<Anchor> | undefined;
 		if (set) {
-			if (entry.startAnchor != null) set.delete(entry.startAnchor);
-			if (entry.endAnchor != null) set.delete(entry.endAnchor);
+			if (a0 != null) set.delete(a0);
+			if (a1 != null) set.delete(a1);
 		}
-		entry.startAnchor = null;
-		entry.endAnchor = null;
+	};
+	const releaseAnchors = (e: Entry) => (dropAnchors(e.a0, e.a1), (e.a0 = e.a1 = null));
+
+	const settle = (e: Entry, status: 'accepted' | 'rejected') => {
+		e.status = status;
+		releaseAnchors(e);
+		if (entries.get(e.id) === e) (entries.delete(e.id), entries.set(e.id, e));
+		const ks = [...entries.keys()].filter((k) => isSettled(entries.get(k)!.status));
+		while (ks.length > MAX_SETTLED) entries.delete(ks.shift()!);
 	};
 
-	const isInlineProposal = (entry: InternalProposal): boolean => {
-		if (entry.target.kind !== 'range') return false;
-		if (entry.blocks.length === 0) return true;
-		if (entry.blocks.length > 1) return false;
-		const only = entry.blocks[0]!;
-		return (
-			(!only.children || only.children.length === 0) &&
-			(only.type === 'paragraph' || only.type === editor.defaultBlockType)
+	const ptOf = (p: BlockId | null) => (p ? (d.block(p)?.type ?? null) : null);
+	const isStruct = (t: string) =>
+		t !== editor.defaultBlockType &&
+		(STRUCT_RE.test(t) ||
+			[...editor.blocks.values()].some((x) => x.role?.container && x.defaultChild === t));
+	const isLayout = (t: string) => t === 'columns' || !!editor.roleOf(t)?.layout;
+	const isInlineSpec = (s?: BlockSpec) =>
+		!!s && !s.children?.length && (s.type === PG || s.type === editor.defaultBlockType);
+	const isInline = (e: Entry) =>
+		e.target.kind === RG &&
+		(!e.blocks.length || (e.blocks.length === 1 && isInlineSpec(e.blocks[0])));
+
+	const canPlace = (pt: string | null, ct: string, inLay: boolean): boolean => {
+		if (inLay && isLayout(ct)) return false;
+		if (!pt) return !isStruct(ct);
+		const def = editor.blocks.get(pt);
+		const r = def?.role;
+		if (r?.void || r?.island || pt === TC) return false;
+		const req =
+			r?.container && def?.defaultChild && def.defaultChild !== editor.defaultBlockType
+				? def.defaultChild
+				: CHILD_OF[pt];
+		return req ? ct === req : !isStruct(ct);
+	};
+
+	const hasLayoutAnc = (p: BlockId | null): boolean => {
+		for (let c = p; c; c = d.parentOf(c)) {
+			const t = d.block(c)?.type;
+			if (t && isLayout(t)) return true;
+		}
+		return false;
+	};
+
+	const canPlaceTree = (pt: string | null, specs: readonly BlockSpec[], inLay: boolean): boolean =>
+		specs.every(
+			(s) =>
+				canPlace(pt, s.type, inLay) &&
+				(!s.children?.length || canPlaceTree(s.type, s.children, inLay || isLayout(s.type)))
 		);
+
+	const useMdOf = (t: ProposalTarget, o?: ProposalCreateOptions) =>
+		o?.markdown ?? !(t.kind === RG && d.block(t.blockId)?.type === 'code');
+
+	const parseMd = (
+		md: string,
+		t: ProposalTarget,
+		useMd: boolean,
+		streaming: boolean
+	): BlockSpec[] => {
+		if (!md) return [];
+		const src = toWellFormed(
+			streaming && (md.charCodeAt(md.length - 1) & 0xfc00) === 0xd800 ? md.slice(0, -1) : md
+		);
+		if (!src) return [];
+		if (t.kind === RG && ((!useMd && d.block(t.blockId)?.type === 'code') || /^[ \t]+$/.test(src)))
+			return [{ type: PG, runs: [{ text: src }] }];
+		const blocks = streamMarkdownBlocks(src, { streaming, markdown: useMd });
+		if (t.kind === RG && useMd && blocks.length === 1) {
+			const only = blocks[0]!;
+			if (only.type === PG && !only.children?.length && !BLOCK_PREFIX_RE.test(src)) {
+				const lead = /^([ \t]+)/.exec(src)?.[1] ?? '';
+				const trail = /(?<!\\)([ \t]+)$/.exec(src)?.[1] ?? '';
+				if (lead || trail) {
+					const runs: ContentRun[] = [...(only.runs ?? [])];
+					padEdge(runs, lead, false);
+					padEdge(runs, trail, true);
+					blocks[0] = { ...only, runs };
+				}
+			}
+		}
+		return blocks;
 	};
 
-	const resolveRange = (
-		entry: InternalProposal
-	): { blockId: BlockId; from: number; to: number } | null => {
-		if (entry.target.kind !== 'range' || !entry.startAnchor || !entry.endAnchor) return null;
-		const a = editor.backend.resolveAnchor(entry.startAnchor);
-		const b = editor.backend.resolveAnchor(entry.endAnchor);
-		if (!a || !b || a.block !== b.block || a.offset > b.offset || !editor.doc.block(a.block))
-			return null;
-		return { blockId: a.block, from: a.offset, to: b.offset };
+	const resolveRange = (e: Entry) => {
+		if (e.target.kind !== RG || !e.a0 || !e.a1) return null;
+		const a = bk.resolveAnchor(e.a0);
+		const b = bk.resolveAnchor(e.a1);
+		if (!a || !b || a.block !== b.block || a.offset > b.offset || !d.block(a.block)) return null;
+		const text = d.textOf(a.block);
+		const lo = clamp0(a.offset, text.length);
+		const hi = clamp0(b.offset, text.length);
+		const from = snapOffset(text, lo, -1);
+		return {
+			blockId: a.block,
+			from,
+			to: Math.max(from, lo === hi ? from : snapOffset(text, hi, 1))
+		};
 	};
 
-	const checkEntryStale = (entry: InternalProposal): boolean => {
-		if (entry.stale) return true;
-		if (entry.target.kind === 'range') {
-			const r = resolveRange(entry);
-			if (!r) return true;
-			const text = editor.doc.textOf(r.blockId);
-			if (text.slice(r.from, r.to) !== entry.baselineText) return true;
+	const checkStale = (e: Entry): boolean => {
+		if (e.stale) return true;
+		const t = e.target;
+		if (t.kind === RG) {
+			const r = resolveRange(e);
+			const b = r && d.block(r.blockId);
 			if (
-				entry.target.blockId !== r.blockId ||
-				entry.target.start !== r.from ||
-				entry.target.end !== r.to
-			) {
-				entry.target = { kind: 'range', blockId: r.blockId, start: r.from, end: r.to };
-			}
+				!r ||
+				!b ||
+				b.type !== e.bType ||
+				canon(b.data) !== e.bData ||
+				serRuns(cutRuns(b.runs, r.from, r.to)) !== e.bRuns
+			)
+				return true;
+			if (t.blockId !== r.blockId || t.start !== r.from || t.end !== r.to)
+				e.target = { kind: RG, blockId: r.blockId, start: r.from, end: r.to };
 			return false;
 		}
-		if (entry.target.kind === 'blocks') {
-			if (!entry.blockSnapshots.length) return true;
-			for (const snap of entry.blockSnapshots) {
-				const b = editor.doc.block(snap.id);
-				if (!b || b.type !== snap.type || editor.doc.textOf(snap.id) !== snap.text) return true;
-			}
-			return false;
+		if (t.kind === BK) {
+			if (!e.snaps.length) return true;
+			for (const [id, p, sub] of e.snaps)
+				if (!d.block(id) || d.parentOf(id) !== p || serTree(d, id) !== sub) return true;
+			return !!e.gaps && sibGaps(d, e.snaps[0]![1], t.blockIds) !== e.gaps;
 		}
-		return !editor.doc.block(entry.target.blockId);
+		return !d.block(t.blockId);
 	};
 
-	const activeSnapshots = (): Proposal[] => {
-		const out: Proposal[] = [];
-		for (const entry of entries.values()) {
-			if (isActiveStatus(entry.status)) out.push(toSnapshot(entry));
-		}
-		return out;
-	};
-
+	const activeSnaps = () => [...entries.values()].filter((e) => isActive(e.status)).map(toSnap);
 	const emit = () => {
-		if (!listeners.size) return;
-		const snap = activeSnapshots();
-		for (const fn of listeners) fn(snap);
+		if (listeners.size) {
+			const snap = activeSnaps();
+			for (const fn of listeners) fn(snap);
+		}
 	};
 
 	const syncOverlay = () => {
 		if (destroyed) return;
-		const ghostEntries: GhostOverlayEntry[] = [];
-		for (const entry of entries.values()) {
-			if (!isDecoratedStatus(entry.status)) continue;
-			if (isInlineProposal(entry)) continue;
-			if (!entry.blocks.length) continue;
-			const anchorBlockId =
-				entry.target.kind === 'blocks'
-					? entry.target.blockIds[entry.target.blockIds.length - 1]
-					: entry.target.blockId;
-			if (!anchorBlockId || !editor.doc.block(anchorBlockId)) continue;
-			ghostEntries.push({
-				id: entry.id,
-				anchorBlockId,
-				...(entry.label !== undefined ? { label: entry.label } : {}),
-				blocks: entry.blocks
-			});
+		const list: GhostOverlayEntry[] = [];
+		for (const e of entries.values()) {
+			if (!isDeco(e.status) || isInline(e) || !e.blocks.length) continue;
+			const anchorBlockId = e.target.kind === BK ? e.target.blockIds.at(-1) : e.target.blockId;
+			if (anchorBlockId && d.block(anchorBlockId))
+				list.push({
+					id: e.id,
+					anchorBlockId,
+					...(e.label !== undefined ? { label: e.label } : {}),
+					blocks: e.blocks
+				});
 		}
-		overlay.render(ghostEntries);
+		overlay.render(list);
 	};
 
-	const syncVisuals = (extraIds: readonly BlockId[] = []) => {
+	const syncVisuals = (extra: readonly BlockId[] = []) => {
 		if (destroyed) return;
 		const next = new Set<BlockId>();
-		for (const entry of entries.values()) {
-			if (!isDecoratedStatus(entry.status)) continue;
-			for (const id of affectedBlockIdsOf(entry.target)) next.add(id);
-		}
-		const toInvalidate = new Set<BlockId>([...decoratedBlocks, ...next, ...extraIds]);
-		decoratedBlocks = next;
-		if (toInvalidate.size) editor.invalidate([...toInvalidate]);
+		for (const e of entries.values())
+			if (isDeco(e.status)) for (const id of affectedOf(e.target)) next.add(id);
+		const inv = new Set<BlockId>([...decoBlocks, ...next, ...extra]);
+		decoBlocks = next;
+		if (inv.size) editor.invalidate([...inv]);
 		syncOverlay();
+	};
+
+	const markStale = (e: Entry) => {
+		const prev = affectedOf(e.target);
+		e.stale = true;
+		e.status = SL;
+		releaseAnchors(e);
+		syncVisuals(prev);
 	};
 
 	const decorator: BlockDecorator = (block): BlockDecorations | null => {
 		if (destroyed) return null;
 		const inlines: InlineDecoration[] = [];
 		let attrs: Record<string, string> | undefined;
-
 		const addAttr = (k: string, v: string) => {
 			attrs ??= {};
-			if (k === 'class' && attrs.class) attrs.class = `${attrs.class} ${v}`;
-			else attrs[k] = v;
+			attrs[k] = k === 'class' && attrs.class ? `${attrs.class} ${v}` : v;
 		};
-
+		const markReplace = (id: string) => (
+			addAttr('class', 'edytor-ai-replace'),
+			addAttr(PROP_ATTR, id),
+			addAttr(`${PFX}target`, '')
+		);
 		const blockText = runsText(block.runs);
-		const blockLen = blockText.length;
 
-		for (const entry of entries.values()) {
-			if (!isDecoratedStatus(entry.status)) continue;
-
-			if (entry.target.kind === 'range') {
-				const r = resolveRange(entry);
+		for (const e of entries.values()) {
+			if (!isDeco(e.status)) continue;
+			const t = e.target;
+			if (t.kind === RG) {
+				const r = resolveRange(e);
 				if (!r || r.blockId !== block.id) continue;
-
-				if (isInlineProposal(entry)) {
-					addAttr('data-edytor-ai-proposal', entry.id);
-					if (entry.status === 'streaming' && !entry.markdown) continue;
-					const newText = entry.blocks.length ? runsText(entry.blocks[0]!.runs ?? []) : '';
-					const currentSlice = blockText.slice(r.from, r.to);
-					const parts = diffText(currentSlice, newText);
-					for (let i = 0; i < parts.length; i++) {
-						const p = parts[i]!;
-						if (p.kind === 'equal') continue;
-						if (p.kind === 'delete') {
-							const next = parts[i + 1];
-							if (next && next.kind === 'insert') {
-								inlines.push({
-									from: r.from + p.beforeStart,
-									to: r.from + p.beforeEnd,
-									class: 'edytor-ai-del',
-									attrs: {
-										'data-edytor-ai-proposal': entry.id,
-										'data-edytor-ai-del': ''
-									},
-									after: next.text
-								});
-								i++;
-							} else if (p.beforeStart < p.beforeEnd) {
-								inlines.push({
-									from: r.from + p.beforeStart,
-									to: r.from + p.beforeEnd,
-									class: 'edytor-ai-del',
-									attrs: {
-										'data-edytor-ai-proposal': entry.id,
-										'data-edytor-ai-del': ''
-									}
-								});
-							}
-						} else {
-							const pos = r.from + p.beforeStart;
-							inlines.push(
-								pos === 0 && blockLen > 0
-									? { from: pos, to: pos, before: p.text }
-									: { from: pos, to: pos, after: p.text }
-							);
-						}
-					}
-				} else {
-					addAttr('class', 'edytor-ai-replace');
-					addAttr('data-edytor-ai-proposal', entry.id);
-					addAttr('data-edytor-ai-target', '');
+				if (!isInline(e)) {
+					markReplace(e.id);
+					continue;
 				}
-			} else if (entry.target.kind === 'blocks') {
-				if (!entry.target.blockIds.includes(block.id)) continue;
-				addAttr('class', 'edytor-ai-replace');
-				addAttr('data-edytor-ai-proposal', entry.id);
-				addAttr('data-edytor-ai-target', '');
-			} else if (entry.target.kind === 'after') {
-				if (entry.target.blockId !== block.id) continue;
-				addAttr('data-edytor-ai-proposal', entry.id);
-				addAttr('data-edytor-ai-after', '');
+				addAttr(PROP_ATTR, e.id);
+				if (e.status === ST && !e.markdown) continue;
+				const parts = diffText(
+					blockText.slice(r.from, r.to),
+					e.blocks.length ? runsText(e.blocks[0]!.runs ?? []) : ''
+				);
+				const delAttrs = { [PROP_ATTR]: e.id, [`${PFX}del`]: '' };
+				for (let i = 0; i < parts.length; i++) {
+					const p = parts[i]!;
+					if (p.kind === 'equal') continue;
+					if (p.kind === 'delete') {
+						const after = parts[i + 1]?.kind === 'insert' ? parts[++i]!.text : undefined;
+						if (after !== undefined || p.beforeStart < p.beforeEnd)
+							inlines.push({
+								from: r.from + p.beforeStart,
+								to: r.from + p.beforeEnd,
+								class: 'edytor-ai-del',
+								attrs: delAttrs,
+								...(after !== undefined ? { after } : {})
+							});
+					} else {
+						const pos = r.from + p.beforeStart;
+						inlines.push(
+							pos === 0 && blockText.length > 0
+								? { from: pos, to: pos, before: p.text }
+								: { from: pos, to: pos, after: p.text }
+						);
+					}
+				}
+			} else if (t.kind === BK) {
+				if (t.blockIds.includes(block.id)) markReplace(e.id);
+			} else if (t.blockId === block.id) {
+				addAttr(PROP_ATTR, e.id);
+				addAttr(`${PFX}after`, '');
 			}
 		}
-
-		if (!inlines.length && !attrs) return null;
-		return {
-			...(inlines.length ? { inline: inlines } : {}),
-			...(attrs ? { attrs } : {})
-		};
+		return inlines.length || attrs
+			? { ...(inlines.length ? { inline: inlines } : {}), ...(attrs ? { attrs } : {}) }
+			: null;
 	};
 
 	const decos = portsOf(editor).decos as Set<BlockDecorator> | undefined;
@@ -401,28 +598,20 @@ export const createProposals = (
 	const offChange = editor.onChange(() => {
 		if (destroyed) return;
 		let changed = false;
-		const extraIds: BlockId[] = [];
-		for (const entry of entries.values()) {
-			if (!isDecoratedStatus(entry.status)) continue;
-			if (entry.id === acceptingId) continue;
-			const prevIds = affectedBlockIdsOf(entry.target);
-			if (checkEntryStale(entry)) {
-				entry.stale = true;
-				entry.status = 'stale';
-				releaseAnchors(entry);
-				extraIds.push(...prevIds);
+		const extra: BlockId[] = [];
+		for (const e of entries.values()) {
+			if (!isDeco(e.status) || e.id === acceptingId) continue;
+			const prev = affectedOf(e.target);
+			if (checkStale(e)) {
+				e.stale = true;
+				e.status = SL;
+				releaseAnchors(e);
+				extra.push(...prev);
 				changed = true;
-			} else {
-				const nextIds = affectedBlockIdsOf(entry.target);
-				if (prevIds[0] !== nextIds[0]) extraIds.push(...prevIds, ...nextIds);
-			}
+			} else if (prev[0] !== affectedOf(e.target)[0]) extra.push(...prev, ...affectedOf(e.target));
 		}
-		if (changed || extraIds.length) {
-			syncVisuals(extraIds);
-			if (changed) emit();
-		} else {
-			syncOverlay();
-		}
+		if (changed || extra.length) (syncVisuals(extra), changed && emit());
+		else syncOverlay();
 	});
 
 	const createEntry = (
@@ -430,386 +619,344 @@ export const createProposals = (
 		status: 'streaming' | 'ready',
 		markdown: string,
 		blocks: BlockSpec[],
-		opts?: ProposalCreateOptions
-	): InternalProposal => {
-		const id = opts?.id ?? nextId('ai');
-		const existing = entries.get(id);
-		if (existing) {
-			releaseAnchors(existing);
-			entries.delete(id);
-		}
-
-		let normalizedTarget: ProposalTarget = target;
-		let startAnchor: Anchor | null = null;
-		let endAnchor: Anchor | null = null;
-		let baselineText = '';
-		let blockSnapshots: BlockSnapshot[] = [];
+		useMd: boolean,
+		co?: ProposalCreateOptions
+	): Entry => {
+		const id = co?.id ?? nextId('ai');
+		const old = entries.get(id);
+		if (old) ((old.status = RJ), releaseAnchors(old), entries.delete(id));
+		let norm: ProposalTarget = target;
+		let a0: Anchor | null = null;
+		let a1: Anchor | null = null;
+		let bType = '';
+		let bData = '';
+		let bRuns = '';
+		const snaps: BlockSnap[] = [];
+		let gaps = '';
 		let stale = false;
 
-		if (target.kind === 'range') {
-			const b = editor.doc.block(target.blockId);
-			if (!b) {
-				stale = true;
-			} else {
-				const text = editor.doc.textOf(target.blockId);
-				const lo = clamp0(Math.min(target.start, target.end), text.length);
-				const hi = clamp0(Math.max(target.start, target.end), text.length);
-				normalizedTarget = { kind: 'range', blockId: target.blockId, start: lo, end: hi };
-				startAnchor = editor.backend.anchorAt({ block: target.blockId, offset: lo });
-				endAnchor = editor.backend.anchorAt({ block: target.blockId, offset: hi });
-				baselineText = text.slice(lo, hi);
-				if (!startAnchor || !endAnchor) stale = true;
+		if (target.kind === RG) {
+			const b = d.block(target.blockId);
+			if (!b) stale = true;
+			else {
+				const text = d.textOf(target.blockId);
+				const r0 = clamp0(Math.min(target.start, target.end), text.length);
+				const r1 = clamp0(Math.max(target.start, target.end), text.length);
+				const lo = snapOffset(text, r0, -1);
+				const hi = Math.max(lo, r0 === r1 ? lo : snapOffset(text, r1, 1));
+				norm = { kind: RG, blockId: target.blockId, start: lo, end: hi };
+				a0 = bk.anchorAt({ block: target.blockId, offset: lo });
+				a1 = bk.anchorAt({ block: target.blockId, offset: hi });
+				bType = b.type;
+				bData = canon(b.data);
+				bRuns = serRuns(cutRuns(b.runs, lo, hi));
+				if (!a0 || !a1) stale = true;
 			}
-		} else if (target.kind === 'blocks') {
-			const uniqueIds = [...new Set(target.blockIds)];
-			normalizedTarget = { kind: 'blocks', blockIds: uniqueIds };
-			if (!uniqueIds.length) {
-				stale = true;
-			} else {
-				for (const bid of uniqueIds) {
-					const b = editor.doc.block(bid);
-					if (!b) {
+		} else if (target.kind === BK) {
+			const ids = [...new Set(target.blockIds)];
+			norm = { kind: BK, blockIds: ids };
+			if (!ids.length) stale = true;
+			else {
+				const fp = d.parentOf(ids[0]!);
+				let sameP = true;
+				for (const bid of ids) {
+					if (!d.block(bid)) {
 						stale = true;
 						break;
 					}
-					blockSnapshots.push({ id: bid, type: b.type, text: editor.doc.textOf(bid) });
+					const p = d.parentOf(bid);
+					if (p !== fp) sameP = false;
+					snaps.push([bid, p, serTree(d, bid)]);
 				}
+				if (!stale && sameP) gaps = sibGaps(d, fp, ids);
 			}
 		} else {
-			normalizedTarget = { kind: 'after', blockId: target.blockId };
-			if (!editor.doc.block(target.blockId)) stale = true;
+			norm = { kind: 'after', blockId: target.blockId };
+			if (!d.block(target.blockId)) stale = true;
 		}
 
-		const entry: InternalProposal = {
+		if (stale) dropAnchors(a0, a1);
+		const e: Entry = {
 			id,
-			target: normalizedTarget,
-			...(opts?.label !== undefined ? { label: opts.label } : {}),
-			status: stale ? 'stale' : status,
+			target: norm,
+			...(co?.label !== undefined ? { label: co.label } : {}),
+			status: stale ? SL : status,
 			stale,
 			markdown,
 			blocks,
-			useMarkdown: opts?.markdown ?? true,
+			useMd,
 			createdAt: Date.now(),
-			startAnchor: stale ? null : startAnchor,
-			endAnchor: stale ? null : endAnchor,
-			baselineText,
-			blockSnapshots
+			a0: stale ? null : a0,
+			a1: stale ? null : a1,
+			bType,
+			bData,
+			bRuns,
+			snaps,
+			gaps
 		};
-
-		if (stale) {
-			const set = portsOf(editor.backend).anchors as Set<Anchor> | undefined;
-			if (set) {
-				if (startAnchor != null) set.delete(startAnchor);
-				if (endAnchor != null) set.delete(endAnchor);
-			}
-		}
-
-		entries.set(id, entry);
-		syncVisuals(existing ? affectedBlockIdsOf(existing.target) : []);
+		entries.set(id, e);
+		syncVisuals(old ? affectedOf(old.target) : []);
 		emit();
-		return entry;
+		return e;
 	};
 
 	const reject = (id: string): boolean => {
-		if (destroyed) return false;
-		const entry = entries.get(id);
-		if (!entry || !isActiveStatus(entry.status)) return false;
-		const prevIds = affectedBlockIdsOf(entry.target);
-		entry.status = 'rejected';
-		releaseAnchors(entry);
-		syncVisuals(prevIds);
+		const e = !destroyed ? entries.get(id) : undefined;
+		if (!e || !isActive(e.status)) return false;
+		const prev = affectedOf(e.target);
+		settle(e, RJ);
+		syncVisuals(prev);
 		emit();
 		return true;
+	};
+
+	const canAccept = (
+		e: Entry,
+		cloned: readonly BlockSpec[],
+		range: ReturnType<typeof resolveRange>,
+		inline: boolean
+	): boolean => {
+		const t = e.target;
+		if (t.kind === RG) {
+			const b = range && d.block(range.blockId);
+			if (!range || !b) return false;
+			if (inline) return true;
+			if (b.type === TC || (!!editor.roleOf(b.type)?.island && isStruct(b.type))) return false;
+			const p = d.parentOf(range.blockId);
+			const pt = ptOf(p);
+			const inLay = hasLayoutAnc(p);
+			if (range.from === 0) return canPlaceTree(pt, cloned, inLay);
+			return (
+				canPlaceTree(pt, isInlineSpec(cloned[0]) ? cloned.slice(1) : cloned, inLay) &&
+				(range.to >= d.lengthOf(range.blockId) || canPlace(pt, b.type, inLay))
+			);
+		}
+		if (t.kind === BK) {
+			const ids = t.blockIds;
+			if (!ids.length || !d.block(ids[0]!)) return false;
+			const p = d.parentOf(ids[0]!);
+			if (ids.some((bid) => !d.block(bid) || d.parentOf(bid) !== p)) return false;
+			const pt = ptOf(p);
+			if (!canPlaceTree(pt, cloned, hasLayoutAnc(p))) return false;
+			if (!cloned.length) {
+				const set = new Set(ids);
+				const empties = d.children(p).every((c) => set.has(c));
+				if (!p) return !empties || canPlace(null, editor.defaultBlockType, false);
+				const r = pt ? editor.roleOf(pt) : undefined;
+				if (
+					pt === TR ||
+					(empties &&
+						!!pt &&
+						(pt in CHILD_OF ||
+							pt === 'column' ||
+							pt === TC ||
+							!!(r?.container || r?.table || r?.layout || r?.island)))
+				)
+					return false;
+			}
+			return true;
+		}
+		return (
+			!!d.block(t.blockId) &&
+			canPlaceTree(ptOf(d.parentOf(t.blockId)), cloned, hasLayoutAnc(d.parentOf(t.blockId)))
+		);
 	};
 
 	const accept = (id: string): boolean => {
 		if (destroyed || editor.readonly) return false;
-		const entry = entries.get(id);
-		if (!entry || (entry.status !== 'ready' && entry.status !== 'streaming')) return false;
-
-		if (entry.status === 'streaming') {
-			entry.blocks = streamMarkdownBlocks(entry.markdown, {
-				streaming: false,
-				markdown: entry.useMarkdown
-			});
+		const e = entries.get(id);
+		if (!e || !isDeco(e.status)) return false;
+		if (e.status === ST) {
+			if (!e.markdown && !e.blocks.length) return false;
+			e.blocks = parseMd(e.markdown, e.target, e.useMd, false);
 		}
-
-		if (checkEntryStale(entry)) {
-			const prevIds = affectedBlockIdsOf(entry.target);
-			entry.stale = true;
-			entry.status = 'stale';
-			releaseAnchors(entry);
-			syncVisuals(prevIds);
-			emit();
-			return false;
-		}
-
-		const prevIds = affectedBlockIdsOf(entry.target);
-		const cloned = cloneSpecs(entry.blocks, true);
-		const range = entry.target.kind === 'range' ? resolveRange(entry) : null;
-		const inlineRange = isInlineProposal(entry);
+		if (checkStale(e)) return (markStale(e), emit(), false);
+		const prev = affectedOf(e.target);
+		const cloned = cloneSpecs(e.blocks, true);
+		const range = e.target.kind === RG ? resolveRange(e) : null;
+		const inline = isInline(e);
+		if (!canAccept(e, cloned, range, inline)) return false;
 
 		let applied: boolean;
-		editor.backend.stopCapturing();
+		bk.stopCapturing();
 		acceptingId = id;
 		try {
-			const res = editor.transact((tx) => {
-				if (entry.target.kind === 'range') {
-					if (!range) return false;
-					const { blockId, from, to } = range;
-					const total = tx.doc.lengthOf(blockId);
-
-					if (inlineRange) {
+			applied =
+				editor.transact((tx) => {
+					const t = e.target;
+					if (t.kind === RG) {
+						if (!range) return false;
+						const { blockId, from, to } = range;
+						if (inline) {
+							tx.select(
+								caret(
+									blockId,
+									applyInlineDiff(
+										tx,
+										blockId,
+										from,
+										to,
+										cloned.length === 1 ? (cloned[0]!.runs ?? []) : []
+									)
+								)
+							);
+							return true;
+						}
+						const pos = tx.doc.positionOf(blockId);
+						if (!pos) return false;
+						const total = tx.doc.lengthOf(blockId);
+						if (from === 0) {
+							if (to < total) (to > 0 && tx.splice(blockId, 0, to), tx.split(blockId, 0));
+							const ins = cloned.length ? tx.insert(pos.parent, pos.index, cloned) : [];
+							tx.remove([blockId], tx.doc.children(blockId).length > 0);
+							selTail(tx, ins, cloned);
+							return true;
+						}
 						if (to > from) tx.splice(blockId, from, to - from);
-						const endCursor =
-							cloned.length === 1 && cloned[0]!.runs?.length
-								? insertRunsIntoBlock(tx, blockId, from, cloned[0]!.runs)
-								: from;
-						tx.select(caret(blockId, endCursor));
+						if (to < total) tx.split(blockId, from);
+						const head = isInlineSpec(cloned[0]) ? cloned[0]! : null;
+						const rest = head ? cloned.slice(1) : cloned;
+						const end = head?.runs?.length ? insertRuns(tx, blockId, from, head.runs) : from;
+						if (rest.length) selTail(tx, tx.insert(pos.parent, pos.index + 1, rest), rest);
+						else if (head) tx.select(caret(blockId, end));
 						return true;
 					}
-
-					const pos = tx.doc.positionOf(blockId);
+					if (t.kind === BK) {
+						const sorted = [...t.blockIds].sort((a, b) => tx.doc.indexOf(a) - tx.doc.indexOf(b));
+						const pos = sorted[0] ? tx.doc.positionOf(sorted[0]) : undefined;
+						if (!pos) return false;
+						const ins = cloned.length ? tx.insert(pos.parent, pos.index, cloned) : [];
+						tx.remove(sorted);
+						if (!ins.length && pos.parent === null) {
+							const set = new Set(sorted);
+							if (tx.doc.children(null).every((rid) => set.has(rid))) {
+								const [fb] = tx.insert(null, 0, [{ type: editor.defaultBlockType }]);
+								if (fb) tx.select(caret(fb, 0));
+							}
+						} else selTail(tx, ins, cloned);
+						return true;
+					}
+					const pos = tx.doc.positionOf(t.blockId);
 					if (!pos) return false;
-					const hasChildren = tx.doc.children(blockId).length > 0;
-
-					if (from === 0 && to === total) {
-						const inserted = cloned.length ? tx.insert(pos.parent, pos.index, cloned) : [];
-						tx.remove([blockId], hasChildren);
-						if (inserted.length) {
-							const lastSpec = cloned[cloned.length - 1]!;
-							tx.select(caret(inserted[inserted.length - 1]!, runsLen(lastSpec.runs ?? [])));
-						}
-						return true;
-					}
-
-					if (to > from) tx.splice(blockId, from, to - from);
-					const hasTail = to < total;
-					if (hasTail) tx.split(blockId, from);
-
-					if (from === 0) {
-						const inserted = tx.insert(pos.parent, pos.index, cloned);
-						tx.remove([blockId], hasChildren);
-						if (inserted.length) {
-							const lastSpec = cloned[cloned.length - 1]!;
-							tx.select(caret(inserted[inserted.length - 1]!, runsLen(lastSpec.runs ?? [])));
-						}
-						return true;
-					}
-
-					const first = cloned[0];
-					const firstInline =
-						!!first &&
-						(!first.children || !first.children.length) &&
-						(first.type === 'paragraph' || first.type === editor.defaultBlockType);
-
-					if (firstInline) {
-						const endFirst = first.runs?.length
-							? insertRunsIntoBlock(tx, blockId, from, first.runs)
-							: from;
-						const rest = cloned.slice(1);
-						if (rest.length) {
-							const inserted = tx.insert(pos.parent, pos.index + 1, rest);
-							const lastSpec = rest[rest.length - 1]!;
-							tx.select(caret(inserted[inserted.length - 1]!, runsLen(lastSpec.runs ?? [])));
-						} else {
-							tx.select(caret(blockId, endFirst));
-						}
-						return true;
-					}
-
-					const inserted = tx.insert(pos.parent, pos.index + 1, cloned);
-					if (inserted.length) {
-						const lastSpec = cloned[cloned.length - 1]!;
-						tx.select(caret(inserted[inserted.length - 1]!, runsLen(lastSpec.runs ?? [])));
-					}
+					if (cloned.length) selTail(tx, tx.insert(pos.parent, pos.index + 1, cloned), cloned);
 					return true;
-				}
-
-				if (entry.target.kind === 'blocks') {
-					const sortedIds = [...entry.target.blockIds].sort(
-						(a, b) => tx.doc.indexOf(a) - tx.doc.indexOf(b)
-					);
-					const firstId = sortedIds[0];
-					const pos = firstId ? tx.doc.positionOf(firstId) : undefined;
-					if (!pos) return false;
-
-					const inserted = cloned.length ? tx.insert(pos.parent, pos.index, cloned) : [];
-					tx.remove(sortedIds);
-
-					if (!inserted.length && pos.parent === null) {
-						const removedSet = new Set(sortedIds);
-						const allRootsRemoved = tx.doc.children(null).every((rid) => removedSet.has(rid));
-						if (allRootsRemoved) {
-							const [fallbackId] = tx.insert(null, 0, [{ type: editor.defaultBlockType }]);
-							if (fallbackId) tx.select(caret(fallbackId, 0));
-						}
-					} else if (inserted.length) {
-						const lastSpec = cloned[cloned.length - 1]!;
-						tx.select(caret(inserted[inserted.length - 1]!, runsLen(lastSpec.runs ?? [])));
-					}
-					return true;
-				}
-
-				// target.kind === 'after'
-				const pos = tx.doc.positionOf(entry.target.blockId);
-				if (!pos) return false;
-				if (cloned.length) {
-					const inserted = tx.insert(pos.parent, pos.index + 1, cloned);
-					const lastSpec = cloned[cloned.length - 1]!;
-					tx.select(caret(inserted[inserted.length - 1]!, runsLen(lastSpec.runs ?? [])));
-				}
-				return true;
-			}, 'ai-accept');
-			applied = res === true;
+				}, 'ai-accept') === true;
 		} finally {
 			acceptingId = null;
-			editor.backend.stopCapturing();
+			bk.stopCapturing();
 		}
-
 		if (!applied) return false;
-
-		entry.status = 'accepted';
-		releaseAnchors(entry);
-		syncVisuals(prevIds);
+		settle(e, AC);
+		syncVisuals(prev);
 		emit();
 		return true;
 	};
 
-	const sortKeyOf = (entry: InternalProposal): [number, number] => {
-		if (entry.target.kind === 'range') {
-			const r = resolveRange(entry);
-			const bid = r?.blockId ?? entry.target.blockId;
-			return [editor.doc.indexOf(bid), r?.from ?? entry.target.start];
+	const sortKey = (e: Entry): [number, number] => {
+		const t = e.target;
+		if (t.kind === RG) {
+			const r = resolveRange(e);
+			return [d.indexOf(r?.blockId ?? t.blockId), r?.from ?? t.start];
 		}
-		if (entry.target.kind === 'blocks') {
-			const indices = entry.target.blockIds.map((bid) => editor.doc.indexOf(bid));
-			return [Math.min(...indices), 0];
+		if (t.kind === BK) {
+			const idxs = t.blockIds.map((bid) => d.indexOf(bid));
+			return [idxs.length ? Math.max(...idxs) : -1, Number.MAX_SAFE_INTEGER - 1];
 		}
-		return [editor.doc.indexOf(entry.target.blockId), Number.MAX_SAFE_INTEGER];
+		return [d.indexOf(t.blockId), Number.MAX_SAFE_INTEGER];
 	};
 
 	const controller: ProposalsController = {
-		stream: (target, createOpts) => {
-			const entry = createEntry(target, 'streaming', '', [], createOpts);
-			const id = entry.id;
+		stream: (target, co) => {
+			const e = createEntry(target, ST, '', [], useMdOf(target, co), co);
+			const id = e.id;
+			const live = () => (!destroyed && entries.get(id) === e && e.status === ST ? e : null);
+			const pushMd = (cur: Entry) => {
+				cur.blocks = parseMd(cur.markdown, cur.target, cur.useMd, true);
+				syncVisuals();
+				emit();
+			};
 			return {
 				id,
 				append: (chunk) => {
-					if (destroyed || !chunk) return;
-					const cur = entries.get(id);
-					if (!cur || cur.status !== 'streaming') return;
-					cur.markdown += chunk;
-					cur.blocks = streamMarkdownBlocks(cur.markdown, {
-						streaming: true,
-						markdown: cur.useMarkdown
-					});
-					syncVisuals();
-					emit();
+					const cur = chunk ? live() : null;
+					if (cur) ((cur.markdown += chunk), pushMd(cur));
 				},
-				set: (markdown) => {
-					if (destroyed) return;
-					const cur = entries.get(id);
-					if (!cur || cur.status !== 'streaming') return;
-					cur.markdown = markdown;
-					cur.blocks = streamMarkdownBlocks(cur.markdown, {
-						streaming: true,
-						markdown: cur.useMarkdown
-					});
-					syncVisuals();
-					emit();
+				set: (md) => {
+					const cur = live();
+					if (cur) ((cur.markdown = md), pushMd(cur));
 				},
 				finish: () => {
-					if (destroyed) return;
-					const cur = entries.get(id);
-					if (!cur || cur.status !== 'streaming') return;
-					cur.blocks = streamMarkdownBlocks(cur.markdown, {
-						streaming: false,
-						markdown: cur.useMarkdown
-					});
-					if (checkEntryStale(cur)) {
-						cur.stale = true;
-						cur.status = 'stale';
-						releaseAnchors(cur);
-					} else {
-						cur.status = 'ready';
+					const cur = live();
+					if (!cur) return;
+					if (!cur.markdown && !cur.blocks.length) {
+						const prev = affectedOf(cur.target);
+						settle(cur, RJ);
+						syncVisuals(prev);
+						emit();
+						return;
 					}
-					syncVisuals();
+					cur.blocks = parseMd(cur.markdown, cur.target, cur.useMd, false);
+					if (checkStale(cur)) markStale(cur);
+					else ((cur.status = RD), syncVisuals());
 					emit();
 				},
 				abort: () => {
-					reject(id);
+					if (entries.get(id) === e) reject(id);
 				},
-				accept: () => accept(id),
-				reject: () => reject(id)
+				accept: () => (entries.get(id) === e ? accept(id) : false),
+				reject: () => (entries.get(id) === e ? reject(id) : false)
 			};
 		},
-		propose: (target, content, createOpts) => {
-			const isString = typeof content === 'string';
-			const markdown = isString ? content : '';
-			const blocks = isString
-				? streamMarkdownBlocks(content, {
-						streaming: false,
-						markdown: createOpts?.markdown ?? true
-					})
-				: cloneSpecs(content, false);
-			const entry = createEntry(target, 'ready', markdown, blocks, createOpts);
-			return toSnapshot(entry);
+		propose: (target, content, co) => {
+			const useMd = useMdOf(target, co);
+			const isStr = typeof content === 'string';
+			const blocks = isStr ? parseMd(content, target, useMd, false) : cloneSpecs(content);
+			return toSnap(createEntry(target, RD, isStr ? content : '', blocks, useMd, co));
 		},
 		get: (id) => {
-			const entry = entries.get(id);
-			return entry ? toSnapshot(entry) : undefined;
+			const e = entries.get(id);
+			return e ? toSnap(e) : undefined;
 		},
-		list: () => activeSnapshots(),
+		list: activeSnaps,
 		accept,
 		reject,
 		acceptAll: () => {
 			if (destroyed || editor.readonly) return 0;
-			const candidates = [...entries.values()]
-				.filter((e) => e.status === 'ready' || e.status === 'streaming')
+			const list = [...entries.values()]
+				.filter((e) => e.status === RD)
 				.sort((a, b) => {
-					const ka = sortKeyOf(a);
-					const kb = sortKeyOf(b);
+					const ka = sortKey(a);
+					const kb = sortKey(b);
 					return kb[0] !== ka[0] ? kb[0] - ka[0] : kb[1] - ka[1];
 				});
-			let count = 0;
-			for (const entry of candidates) {
-				if (accept(entry.id)) count++;
-			}
-			return count;
+			let n = 0;
+			for (const e of list) if (accept(e.id)) n++;
+			return n;
 		},
 		rejectAll: () => {
 			if (destroyed) return 0;
-			const active = [...entries.values()].filter((e) => isActiveStatus(e.status));
+			const active = [...entries.values()].filter((e) => isActive(e.status));
 			if (!active.length) return 0;
-			const invalidated = new Set<BlockId>();
-			for (const entry of active) {
-				for (const bid of affectedBlockIdsOf(entry.target)) invalidated.add(bid);
-				entry.status = 'rejected';
-				releaseAnchors(entry);
+			const inv = new Set<BlockId>();
+			for (const e of active) {
+				for (const bid of affectedOf(e.target)) inv.add(bid);
+				settle(e, RJ);
 			}
-			syncVisuals([...invalidated]);
+			syncVisuals([...inv]);
 			emit();
 			return active.length;
 		},
-		attachHost: (host) => {
-			overlay.attachHost(host);
-		},
-		subscribe: (fn) => {
-			listeners.add(fn);
-			return () => {
-				listeners.delete(fn);
-			};
-		},
+		attachHost: (host) => overlay.attachHost(host),
+		subscribe: (fn) => (listeners.add(fn), () => void listeners.delete(fn)),
 		destroy: () => {
 			if (destroyed) return;
 			destroyed = true;
 			offChange();
-			for (const entry of entries.values()) releaseAnchors(entry);
+			for (const e of entries.values()) releaseAnchors(e);
 			entries.clear();
 			decos?.delete(decorator);
-			if (decoratedBlocks.size) editor.invalidate([...decoratedBlocks]);
-			decoratedBlocks.clear();
+			if (decoBlocks.size) editor.invalidate([...decoBlocks]);
+			decoBlocks.clear();
 			overlay.destroy();
 			listeners.clear();
 			const p = portsOf(editor);
@@ -826,7 +973,5 @@ export const aiPlugin =
 	(opts?: ProposalsOptions): Plugin =>
 	(editor) => {
 		const ctrl = createProposals(editor, opts);
-		return {
-			onDestroy: () => ctrl.destroy()
-		};
+		return { onDestroy: () => ctrl.destroy() };
 	};

@@ -9,6 +9,27 @@ icon: circle-arrow-up
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
 
+## 9.6.0
+
+Additive minor release introducing built-in default SSR across Svelte and React, first-class React 18/19 bindings (`edytor/react`), optional peer dependencies for framework-free installs, and WCAG 2 AA dark-mode contrast improvements.
+
+### New
+
+- **Built-in SSR by default (Svelte & React).**
+  - `<Edytor>`, `<EdytorView>`, and `<CollaborativeEdytor>` in both Svelte (`edytor`, `edytor/svelte`) and React (`edytor/react`) now render semantic, XSS-safe static document markup during server-side rendering by default (`ssr={true}`), matching the live renderer's `data-edytor-*` structure and `edytor/themes/notion.css` layout rules with zero CLS and without raw HTML injection (`{@html}` or `dangerouslySetInnerHTML`).
+  - Pass `ssr={false}` on any editor component to opt out and render an empty host container until client mount. `<EdytorView>` and `<EdytorContent>` also accept `ssrDoc?: JsonDoc` for pre-rendered snapshots (wired automatically from `initial` on `<CollaborativeEdytor>`).
+- **First-class React 18/19 bindings (`edytor/react`).**
+  - Added the `edytor/react` entry point exporting `<Edytor>`, `<EdytorContent>`, `<CollaborativeEdytor>`, `useEdytor`, `useCollaborativeEdytor`, `useEditorState`, `useEdytorContext`, `reactBlock`, and `reactMark`.
+  - StrictMode-safe and SSR-safe out of the box: `<EdytorContent>` matches server markup on initial hydration with zero hydration warnings and swaps to the live imperative view before paint; `useEditorState` wraps `useSyncExternalStore` with cached snapshots and shallow equality so inline object selectors never loop in React 19; `useCollaborativeEdytor` uses an ephemeral read-only local editor on the server without opening WebSockets or IndexedDB.
+  - React applications import components and hooks from `edytor/react` and plugins/commands from `edytor/core` without installing Svelte.
+- **Optional peer dependencies.**
+  - Declared `svelte`, `react`, `react-dom`, and `katex` as optional `peerDependencies` (`peerDependenciesMeta.*.optional: true`) so Svelte, React, and headless consumers install only the runtime they need without peer-dependency warnings.
+
+### Fixed
+
+- **WCAG 2 AA dark-mode contrast & accessibility.**
+  - Tuned dark-mode foreground and background palette tokens, comment highlights, and suggestion/review deletion text colors in the Notion chrome tokens (`edytor-chrome`) and demo styles to meet WCAG 2.0 / 2.1 AA contrast ratios, verified by automated `@axe-core/playwright` accessibility audits across core editing, tables, columns, find bar, slash menu, formatting toolbar, block menu, and review/comment chrome states.
+
 ## 9.5.0
 
 Additive minor release introducing client-side streaming AI proposals (`edytor/ai`) and a Worker-safe headless CRDT agent peer with framework-agnostic JSON Schema tool definitions (`edytor/ai/agent`).

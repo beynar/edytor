@@ -44,6 +44,7 @@ Most props are read once when the component mounts. The **Live** column marks pr
 | `defaultBlockType` | `string` | `'paragraph'` | | Block type used for new default blocks. |
 | `placeholder` | `string` | `''` | | Placeholder shown on empty blocks of `defaultBlockType`. |
 | `readonly` | `boolean` | `false` | Yes | Render the document without editing. See [Readonly mode](/docs/editor/readonly). |
+| `ssr` | `boolean` | `true` | | Render semantic, XSS-safe static document markup during SSR for zero CLS; pass `ssr={false}` to render an empty host container until mount. See [Built-in SSR](#built-in-ssr). |
 | `aria-label` | `string` | | Yes | Accessible label on the host container. |
 | `class` | `string` | `''` | Yes | CSS class applied to the host container. |
 | `children` | `Snippet<[{ editor: Editor }]>` | | Yes | Child markup rendered alongside the editor (e.g. `<EdytorChrome />`). |
@@ -137,3 +138,28 @@ Pass Svelte 5 snippets directly in `<Edytor blocks={…} marks={…} />` via `Sv
 ```
 
 To define reusable framework-agnostic kinds inside a plugin, see [Custom blocks](/docs/customization/blocks).
+
+## Built-in SSR
+
+Server-side rendering is **enabled by default (`ssr={true}`)** across `<Edytor>`, `<EdytorView>`, and `<CollaborativeEdytor>` (as well as the React components in [`edytor/react`](/docs/getting-started/react)).
+
+On the server, Edytor builds a pure, deterministic, XSS-safe static element tree from the document matching the live renderer's `data-edytor-*` DOM structure and `edytor/themes/notion.css` layout rules—without `{@html}` or `dangerouslySetInnerHTML`, and without opening timers, IndexedDB databases, or WebSockets.
+
+- **Svelte 5 (`edytor`, `edytor/svelte`):** Static document nodes are emitted during SSR (`!BROWSER`) and replaced seamlessly when `createView` mounts on the host container in the browser, avoiding blank flashes and layout shift (CLS).
+- **React 18/19 (`edytor/react`):** `<EdytorContent>` renders the exact static React tree during SSR and the initial hydration pass for zero hydration warnings, then swaps to the live imperative view in `useLayoutEffect` before browser paint for zero CLS.
+- **Custom SSR snapshot (`ssrDoc`):** `<EdytorView>` and `<EdytorContent>` accept an optional `ssrDoc?: JsonDoc` prop when the live backend loads asynchronously on the client; `<CollaborativeEdytor>` wires `initial` to `ssrDoc` automatically.
+
+Pass `ssr={false}` to opt out and render an empty host container until the browser mounts:
+
+```svelte title="ClientOnly.svelte" check
+<script lang="ts">
+	import { Edytor, richTextPlugin, type JsonDoc } from 'edytor';
+
+	const initial: JsonDoc = {
+		children: [{ type: 'paragraph', runs: [{ text: 'Mounted on client only' }] }]
+	};
+	const plugins = [richTextPlugin()];
+</script>
+
+<Edytor {initial} {plugins} ssr={false} />
+```

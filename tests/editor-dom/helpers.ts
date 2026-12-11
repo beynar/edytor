@@ -115,6 +115,7 @@ export const waitForEditorReady = async (
 	page: Page,
 	options: { requireRuntime?: boolean } = {}
 ) => {
+	await expect(page.locator('[data-edytor][role="textbox"]').first()).toBeVisible();
 	await expect(page.locator('[data-edytor-block]').first()).toBeVisible();
 	await expect(page.locator('[data-edytor-content]').first()).toBeAttached();
 	if (!options.requireRuntime) {

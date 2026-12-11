@@ -1,0 +1,283 @@
+---
+title: React & SSR
+description: Use Edytor in React 18 and 19 with built-in server-side rendering, reactive hooks, collaboration, and custom React blocks without installing Svelte.
+icon: atom
+---
+
+Edytor ships first-class React 18 and 19 bindings under `edytor/react`. React projects do **not** need Svelte installed: `svelte`, `react`, `react-dom`, and `katex` are all optional peer dependencies.
+
+:::tip[Import paths for React]
+Import React components, hooks, and island adapters from `edytor/react`, and import plugins, commands, and headless controllers from `edytor/core`. Never import from the root `'edytor'` entry point in a React app, because root `'edytor'` re-exports Svelte 5 components.
+:::
+
+## Install
+
+Install `edytor` alongside `react` and `react-dom`:
+
+```package-install
+pnpm add edytor react react-dom
+```
+
+The optional Notion-style theme is pure CSS and works identically in React:
+
+```ts
+import 'edytor/themes/notion.css';
+```
+
+## Quick start
+
+Render `<Edytor>` from `edytor/react` and pass tree-shakable plugins from `edytor/core`:
+
+```tsx title="src/Editor.tsx"
+import { Edytor } from 'edytor/react';
+import { richTextPlugin, codePlugin, tablePlugin, type JsonDoc } from 'edytor/core';
+import 'edytor/themes/notion.css';
+
+const plugins = [richTextPlugin(), codePlugin(), tablePlugin()];
+
+const initial: JsonDoc = {
+	children: [
+		{ type: 'heading', data: { level: 1 }, runs: [{ text: 'Hello from React' }] },
+		{ type: 'paragraph', runs: [{ text: 'Edit directly with built-in SSR.' }] }
+	]
+};
+
+export function NoteEditor() {
+	return (
+		<div className="edytor-notion">
+			<Edytor initial={initial} plugins={plugins} placeholder="Write something…" />
+		</div>
+	);
+}
+```
+
+`<Edytor>` creates and manages one stable `Editor` instance for the component's lifetime, renders the host view via `<EdytorContent>`, and provides the `Editor` over React context to any descendant calling `useEdytorContext()`. It is safe under React 18 and 19 `<StrictMode>`.
+
+## Reading state with `useEditorState` and `useEdytorContext`
+
+Use `useEditorState(editor, selector, equals?)` to subscribe to a derived slice of editor state through `useSyncExternalStore`. Snapshots are cached by `editor.version`, `editor.selection`, and `editor.readonly`, and compared with shallow equality by default so inline object selectors never cause render loops in React 19:
+
+```tsx title="src/Toolbar.tsx"
+import { Edytor, useEditorState, useEdytorContext } from 'edytor/react';
+import { richTextPlugin, toggleMark } from 'edytor/core';
+
+const plugins = [richTextPlugin()];
+
+function FormatToolbar() {
+	const editor = useEdytorContext();
+	const state = useEditorState(editor, (ed) => ({
+		blockCount: ed.doc.order.length,
+		readonly: ed.readonly
+	}));
+
+	return (
+		<div role="toolbar" aria-label="Formatting">
+			<button type="button" onClick={() => toggleMark(editor, 'bold')} disabled={state?.readonly}>
+				Bold
+			</button>
+			<span>{state?.blockCount ?? 0} blocks</span>
+		</div>
+	);
+}
+
+export function EditorWithToolbar() {
+	return (
+		<Edytor plugins={plugins}>
+			<FormatToolbar />
+		</Edytor>
+	);
+}
+```
+
+`<Edytor>` also accepts a render-prop child (`children={(editor) => ...}`) and an `onEditor={(editor) => ...}` callback.
+
+## Headless hook + view (`useEdytor` & `<EdytorContent>`)
+
+When you want to hold the `Editor` instance in a parent component and place the editing surface separately from your toolbar or sidebar, pair `useEdytor(options)` with `<EdytorContent editor={editor} />`:
+
+```tsx title="src/SplitEditor.tsx"
+import { EdytorContent, useEdytor, useEditorState } from 'edytor/react';
+import { richTextPlugin, toggleMark } from 'edytor/core';
+
+const plugins = [richTextPlugin()];
+
+export function SplitEditor({ readonly = false }: { readonly?: boolean }) {
+	const editor = useEdytor({ plugins, readonly, placeholder: 'Start typing…' });
+	const canEdit = useEditorState(editor, (ed) => !ed.readonly);
+
+	return (
+		<div className="edytor-notion">
+			<button type="button" disabled={!canEdit} onClick={() => toggleMark(editor, 'italic')}>
+				Italic
+			</button>
+			<EdytorContent editor={editor} aria-label="Document editor" />
+		</div>
+	);
+}
+```
+
+Changing `options.readonly` passed to `useEdytor` updates `editor.readonly` automatically without recreating the editor.
+
+## Built-in SSR (Next.js, Remix, React Router, Vite SSR)
+
+Server-side rendering is **enabled by default (`ssr={true}`)** on `<Edytor>`, `<EdytorContent>`, and `<CollaborativeEdytor>`.
+
+- **Zero hydration warnings:** On the server and during the initial client hydration pass, `<EdytorContent>` renders a pure, deterministic, XSS-safe React element tree built from the document (with no `dangerouslySetInnerHTML`) matching the live renderer's `data-edytor-*` structure and `edytor/themes/notion.css` styles.
+- **Zero CLS:** Immediately after hydration and before the browser paints (`useLayoutEffect`), `<EdytorContent>` hands the host element over to Edytor's imperative DOM view (`createView`) so the rendered document never flashes blank or shifts layout.
+- **No browser globals on the server:** Neither `useEdytor` nor `useCollaborativeEdytor` opens timers, IndexedDB databases, or WebSockets during SSR. On the server, `useCollaborativeEdytor` creates an ephemeral read-only local editor seeded with `initial` so the page renders meaningful HTML immediately, then connects CRDT sync and remote carets on the client.
+- **Opting out:** Pass `ssr={false}` to render an empty host container until client mount:
+
+```tsx title="src/ClientOnlyEditor.tsx"
+import { Edytor } from 'edytor/react';
+import { richTextPlugin } from 'edytor/core';
+
+const plugins = [richTextPlugin()];
+
+export function ClientOnlyEditor() {
+	return <Edytor plugins={plugins} ssr={false} />;
+}
+```
+
+When mounting `<EdytorContent>` over a backend whose document loads asynchronously on the client, you can also pass `ssrDoc={snapshot}` to render a pre-fetched `JsonDoc` during SSR (which `<CollaborativeEdytor>` wires automatically from `initial`).
+
+In Next.js App Router, place `<Edytor>` inside a `'use client'` component; Next.js still pre-renders client components on the server, so default SSR works automatically.
+
+## Real-time collaboration (`<CollaborativeEdytor>` & `useCollaborativeEdytor`)
+
+`<CollaborativeEdytor>` connects a Yjs v14 CRDT backend, IndexedDB offline persistence, WebSocket sync, room access enforcement, presence awareness, and remote caret overlays:
+
+```tsx title="src/CollaborativeNote.tsx"
+import { CollaborativeEdytor } from 'edytor/react';
+import { richTextPlugin, type JsonDoc } from 'edytor/core';
+
+const plugins = [richTextPlugin()];
+
+export function CollaborativeNote({ room, initial }: { room: string; initial?: JsonDoc }) {
+	return (
+		<div className="edytor-notion">
+			<CollaborativeEdytor
+				room={room}
+				url="wss://rooms.example.com/rooms"
+				user={{ name: 'Ada', color: '#3b82f6' }}
+				initial={initial}
+				plugins={plugins}
+			>
+				{(_editor, { access, presence }) => (
+					<footer>
+						Access: {access} · Online: {presence ? presence.peers().length + 1 : 1}
+					</footer>
+				)}
+			</CollaborativeEdytor>
+		</div>
+	);
+}
+```
+
+For full control over layout and remote carets, call `useCollaborativeEdytor(options)` directly. It returns `{ editor, presence, access, sync }`, where `presence` and `sync` are `null` during SSR and populate once connected on the client.
+
+## Custom React blocks and marks (`reactBlock` & `reactMark`)
+
+Mount React components inside Edytor's imperative DOM using `reactBlock` and `reactMark`. Attach `contentRef` and `childrenRef` (or `slotRef` for marks) to host elements so Edytor keeps full native editing, selection, and CRDT ownership inside your React chrome:
+
+```tsx title="src/CustomKinds.tsx"
+import { Edytor, reactBlock, reactMark, type ReactBlockProps, type ReactMarkProps } from 'edytor/react';
+import { richTextPlugin } from 'edytor/core';
+
+function CalloutCard({ block, contentRef, childrenRef }: ReactBlockProps) {
+	const icon = typeof block.data.icon === 'string' ? block.data.icon : '💡';
+	return (
+		<aside className="custom-callout">
+			<span contentEditable={false}>{icon}</span>
+			<div ref={contentRef} />
+			<div ref={childrenRef} />
+		</aside>
+	);
+}
+
+function PillMark({ value, slotRef }: ReactMarkProps<string>) {
+	return <span className="pill" data-tone={value} ref={slotRef} />;
+}
+
+const blocks = {
+	callout: reactBlock(CalloutCard, { tag: 'div' })
+};
+
+const marks = {
+	pill: reactMark<string>(PillMark, { tag: 'span' })
+};
+
+const plugins = [richTextPlugin()];
+
+export function CustomEditor() {
+	return <Edytor plugins={plugins} blocks={blocks} marks={marks} />;
+}
+```
+
+## TypeScript verification example
+
+Every `edytor/react` component, hook, and adapter is strictly typed and composes directly with `edytor/core` without Svelte types:
+
+```ts title="src/editor-setup.ts" check
+import { createElement, type ReactNode } from 'react';
+import {
+	CollaborativeEdytor,
+	Edytor,
+	EdytorContent,
+	reactBlock,
+	reactMark,
+	useCollaborativeEdytor,
+	useEditorState,
+	useEdytor,
+	useEdytorContext,
+	type ReactBlockProps,
+	type ReactMarkProps
+} from 'edytor/react';
+import { richTextPlugin, type JsonDoc } from 'edytor/core';
+
+const plugins = [richTextPlugin()];
+const initial: JsonDoc = {
+	children: [{ type: 'paragraph', runs: [{ text: 'Typed React setup' }] }]
+};
+
+const CardBlock = ({ contentRef, childrenRef }: ReactBlockProps): ReactNode =>
+	createElement('div', null, createElement('div', { ref: contentRef }), createElement('div', { ref: childrenRef }));
+
+const BadgeMark = ({ slotRef }: ReactMarkProps<string>): ReactNode =>
+	createElement('span', { ref: slotRef });
+
+export const customBlocks = { card: reactBlock(CardBlock, { tag: 'div' }) };
+export const customMarks = { badge: reactMark<string>(BadgeMark, { tag: 'span' }) };
+
+export function LocalExample(): ReactNode {
+	const editor = useEdytor({ initial, plugins, blocks: customBlocks, marks: customMarks });
+	const count = useEditorState(editor, (ed) => ed.doc.order.length);
+	return createElement(
+		'section',
+		{ 'data-blocks': count },
+		createElement(EdytorContent, { editor, ssr: true })
+	);
+}
+
+export function AllInOneExample(): ReactNode {
+	return createElement(Edytor, { initial, plugins, ssr: true }, createElement(ContextReadout));
+}
+
+function ContextReadout(): ReactNode {
+	const editor = useEdytorContext();
+	const ro = useEditorState(editor, (ed) => ed.readonly);
+	return createElement('span', null, ro ? 'Read-only' : 'Editable');
+}
+
+export function CollabExample(): ReactNode {
+	const handle = useCollaborativeEdytor({ room: 'demo-doc', plugins, initial });
+	return createElement(CollaborativeEdytor, {
+		room: 'demo-doc',
+		initial,
+		plugins,
+		ssr: true,
+		'aria-label': `Room access: ${handle.access}`
+	});
+}
+```
+
+See the full [`edytor/react` API reference](/docs/reference/api/edytor-react) for every exported component, hook, and prop type.

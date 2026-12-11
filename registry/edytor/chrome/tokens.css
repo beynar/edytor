@@ -42,28 +42,37 @@
 	color: var(--foreground);
 }
 
-/* The block colours a dark page reads: Notion's dark palette. */
+/* The block colours a dark page reads: Notion's dark palette, tuned for WCAG AA contrast. */
 :is(.dark, :root .dark) .edytor-notion,
 :root .dark.edytor-notion {
-	--edytor-color-gray: #9b9b9b;
-	--edytor-color-brown: #ba856f;
-	--edytor-color-orange: #c77d48;
-	--edytor-color-yellow: #ca9849;
-	--edytor-color-green: #529e72;
-	--edytor-color-blue: #5e87c9;
-	--edytor-color-purple: #9d68d3;
-	--edytor-color-pink: #d15796;
-	--edytor-color-red: #df5452;
+	--edytor-color-gray: #b0b0b0;
+	--edytor-color-brown: #d9a794;
+	--edytor-color-orange: #f0a96e;
+	--edytor-color-yellow: #e8be6b;
+	--edytor-color-green: #74c995;
+	--edytor-color-blue: #8db6f2;
+	--edytor-color-purple: #c79ef0;
+	--edytor-color-pink: #f08ebf;
+	--edytor-color-red: #f78886;
 	--edytor-background-gray: #2f2f2f;
-	--edytor-background-brown: #4a3229;
-	--edytor-background-orange: #5c3b23;
-	--edytor-background-yellow: #564328;
-	--edytor-background-green: #243d30;
-	--edytor-background-blue: #143a4e;
-	--edytor-background-purple: #3c2d49;
-	--edytor-background-pink: #4e2c3c;
-	--edytor-background-red: #522e2a;
+	--edytor-background-brown: #3d2820;
+	--edytor-background-orange: #472c18;
+	--edytor-background-yellow: #45351c;
+	--edytor-background-green: #1c3629;
+	--edytor-background-blue: #143045;
+	--edytor-background-purple: #332440;
+	--edytor-background-pink: #422233;
+	--edytor-background-red: #472421;
 	color-scheme: dark;
+}
+:is(.dark, :root .dark) .edytor-notion .v9-comment {
+	background: rgba(250, 204, 21, 0.22);
+}
+:is(.dark, :root .dark) .edytor-notion .v9-comment[data-active='true'] {
+	background: rgba(250, 204, 21, 0.3);
+}
+:is(.dark, :root .dark) .edytor-notion :is(.v9-suggestion-delete, .v9-review-delete) {
+	color: #fecaca;
 }
 
 /* The theme's few literal colours, on the tokens. */

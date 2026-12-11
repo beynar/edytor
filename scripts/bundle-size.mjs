@@ -109,7 +109,9 @@ const PROBES = {
 		"import { reviewPlugin, getReviewController } from 'edytor/review';\nconsole.log(reviewPlugin, getReviewController);\n",
 	ai: "import { createProposals, getProposals, aiPlugin } from 'edytor/ai';\nconsole.log(createProposals, getProposals, aiPlugin);\n",
 	'ai-agent':
-		"import { createAgentPeer, agentTools } from 'edytor/ai/agent';\nconsole.log(createAgentPeer, agentTools);\n"
+		"import { createAgentPeer, agentTools } from 'edytor/ai/agent';\nconsole.log(createAgentPeer, agentTools);\n",
+	react:
+		"import { Edytor, EdytorContent, useEdytor, useEditorState, reactBlock, reactMark } from 'edytor/react';\nconsole.log(Edytor, EdytorContent, useEdytor, useEditorState, reactBlock, reactMark);\n"
 };
 /** `--budget file`: each probe's most own minified bytes (`{ "minimal": 434000 }`). */
 const BUDGET = option('--budget') && JSON.parse(readFileSync(option('--budget'), 'utf8'));
@@ -183,7 +185,8 @@ for (const [app, source, isSvelte] of ENTRIES) {
 			outDir: join(dir, 'out'),
 			emptyOutDir: true,
 			sourcemap: true,
-			reportCompressedSize: false
+			reportCompressedSize: false,
+			...(app === 'react' ? { rollupOptions: { external: [/^react(-dom)?(\/.*)?$/] } } : {})
 		}
 	});
 

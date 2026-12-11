@@ -5,6 +5,7 @@ export default defineMeta({
   icon: "braces",
   pages: [
     "edytor",
+    "edytor-react",
     "edytor-ai",
     "edytor-ai-agent",
     "edytor-cloudflare",

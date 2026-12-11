@@ -16,7 +16,7 @@ Additive minor release delivering collaborative stable column identities, O(1) a
 ### New
 
 - **Deterministic stable table column IDs.**
-  - `insertTable`, `addTableRow`, `addTableColumn`, `deleteTableColumn`, `moveTableColumn`, `setTableColumnWidths`, and table paste now write canonical `table.data.columns: TableColumn[]` (`{ id, width? }[]`) and `cell.data.column` labels, matching `DocumentRoom` and `edytor/migrate` across concurrent edits, column moves, and re-seeds.
+  - `table.data.columns` now writes canonical `TableColumn[]` (`{ id, width? }[]`) objects paired with `cell.data.column` labels across `insertTable`, `addTableRow`, `addTableColumn`, `deleteTableColumn`, `moveTableColumn`, `setTableColumnWidths`, and table paste, matching `DocumentRoom` and `edytor/migrate` across concurrent edits, column moves, and re-seeds. Reading legacy `number[]` tables remains fully backwards-compatible, upgrading automatically on the first structural or column-width edit.
   - Exported `tableColumns(doc, tableId)`, `ensureColumnIds(tx, tableId)`, `normalizeTable(editor, tableId)`, `normalizeTableInTx(tx, tableId)`, and types `TableColumn`, `TablePluginOptions`, and `CellRect`.
 - **Automatic O(1) table normalization (`tablePlugin({ normalize?: boolean })`).**
   - Enabled by default (`normalize: true`), repairing ragged rows, empty tables, and concurrent column additions/deletions inside the same local transaction using deterministic padded cell IDs (`(rowId, colId)`) so concurrent edits into a padded cell merge without data loss.

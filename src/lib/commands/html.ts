@@ -136,7 +136,8 @@ export const parseHtmlToBlocks = (
 				if (
 					text &&
 					(pre ||
-						!/^\s*[\r\n]\s*$/.test(text) ||
+						/\S/.test(text) ||
+						!/[\r\n]/.test(text) ||
 						(cur.length && !/^(?:body|ul|ol|div|blockquote)$/.test(tn(node.parentElement))))
 				)
 					pushText(text, marks);
@@ -159,7 +160,12 @@ export const parseHtmlToBlocks = (
 				return void cur.push({ atom: true, id: nextId('a'), type: atomType, data });
 			}
 			for (const [type, def] of parsers) {
-				const parsed = def.parse!(el as HTMLElement);
+				let parsed: unknown;
+				try {
+					parsed = def.parse!(el as HTMLElement);
+				} catch {
+					continue;
+				}
 				if (!isObj(parsed)) continue;
 				flush();
 				const data = hasKeys(parsed) ? parsed : undefined;
@@ -275,10 +281,10 @@ export const parseHtmlToBlocks = (
 			const style = ga(el, 'style');
 			const st: Record<string, string> = {};
 			if (style)
-				style.replace(
-					/(?:^|;)\s*([^:;]+?)\s*:\s*([^;]*)/g,
-					(_, k: string, v: string) => ((st[k.toLowerCase()] = v.trim()), '')
-				);
+				for (const p of style.split(';')) {
+					const i = p.indexOf(':');
+					if (i > 0) st[p.slice(0, i).trim().toLowerCase()] = p.slice(i + 1).trim();
+				}
 			const fw = st['font-weight'] ?? '';
 			const bg = safeCssColor(st[BG]);
 			if (TAG_TO_MARK[tag]) next[TAG_TO_MARK[tag]!] = true;

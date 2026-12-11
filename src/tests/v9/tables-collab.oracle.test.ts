@@ -56,7 +56,7 @@
 import fc from 'fast-check';
 import { oracleProperty, pass, scheduleFrom, violation } from '@tanstack/oracles';
 import { pasteDataTransfer, serializeSelection } from '../../lib/commands/clipboard.js';
-import { insertText, toggleMark } from '../../lib/commands/text.js';
+import { deleteBackward, insertText, toggleMark } from '../../lib/commands/text.js';
 import { createEditor } from '../../lib/core/editor.js';
 import { createLocalBackend } from '../../lib/core/local.js';
 import { blocksSelection, caret } from '../../lib/core/selection.js';
@@ -172,6 +172,8 @@ type DualOp =
 	| { kind: 'set-widths'; base: number }
 	| { kind: 'type'; r: number; c: number; text: string }
 	| { kind: 'rect-delete'; r0: number; c0: number; r1: number; c1: number }
+	| { kind: 'rect-delete-back'; r0: number; c0: number; r1: number; c1: number }
+	| { kind: 'rect-type'; r0: number; c0: number; r1: number; c1: number; text: string }
 	| { kind: 'rect-bold'; r0: number; c0: number; r1: number; c1: number }
 	| { kind: 'rect-copy-paste'; r0: number; c0: number; dr: number; dc: number }
 	| { kind: 'undo' }
@@ -213,6 +215,21 @@ const dualOpArb: fc.Arbitrary<DualOp> = fc.oneof(
 		c0: fc.integer({ min: 0, max: 2 }),
 		r1: fc.integer({ min: 0, max: 2 }),
 		c1: fc.integer({ min: 0, max: 2 })
+	}),
+	fc.record({
+		kind: fc.constant('rect-delete-back' as const),
+		r0: fc.integer({ min: 0, max: 2 }),
+		c0: fc.integer({ min: 0, max: 2 }),
+		r1: fc.integer({ min: 0, max: 2 }),
+		c1: fc.integer({ min: 0, max: 2 })
+	}),
+	fc.record({
+		kind: fc.constant('rect-type' as const),
+		r0: fc.integer({ min: 0, max: 2 }),
+		c0: fc.integer({ min: 0, max: 2 }),
+		r1: fc.integer({ min: 0, max: 2 }),
+		c1: fc.integer({ min: 0, max: 2 }),
+		text: safeTok
 	}),
 	fc.record({
 		kind: fc.constant('rect-bold' as const),
@@ -347,7 +364,7 @@ const runDualModel = (h: DualHistory): ModelTable => {
 			case 'set-widths': {
 				const next = cloneModel(cur)!;
 				next.widths = Array.from({ length: C }, (_, i) => Math.max(60, op.base + i * 20));
-				commit(next);
+				if (next.widths.some((w, i) => w !== cur!.widths[i])) commit(next);
 				break;
 			}
 			case 'type': {
@@ -359,7 +376,8 @@ const runDualModel = (h: DualHistory): ModelTable => {
 				commit(next);
 				break;
 			}
-			case 'rect-delete': {
+			case 'rect-delete':
+			case 'rect-delete-back': {
 				const r0 = Math.min(op.r0 % R, op.r1 % R);
 				const r1 = Math.max(op.r0 % R, op.r1 % R);
 				const c0 = Math.min(op.c0 % C, op.c1 % C);
@@ -375,6 +393,21 @@ const runDualModel = (h: DualHistory): ModelTable => {
 					}
 				}
 				if (any) commit(next);
+				break;
+			}
+			case 'rect-type': {
+				const r0 = Math.min(op.r0 % R, op.r1 % R);
+				const r1 = Math.max(op.r0 % R, op.r1 % R);
+				const c0 = Math.min(op.c0 % C, op.c1 % C);
+				const c1 = Math.max(op.c0 % C, op.c1 % C);
+				const next = cloneModel(cur)!;
+				for (let r = r0; r <= r1; r++) {
+					for (let c = c0; c <= c1; c++) {
+						next.rows[r]![c] = { text: '', bold: false };
+					}
+				}
+				next.rows[r0]![c0] = { text: op.text, bold: false };
+				commit(next);
 				break;
 			}
 			case 'rect-bold': {
@@ -511,14 +544,16 @@ const runDualDriver = (ed: Editor, h: DualHistory) => {
 				if (moveTableColumn(ed, tid, from, slot)) markCommit();
 				break;
 			}
-			case 'set-widths':
+			case 'set-widths': {
+				const vBefore = ed.doc.version;
 				setTableColumnWidths(
 					ed,
 					tid,
 					Array.from({ length: C }, (_, i) => Math.max(60, op.base + i * 20))
 				);
-				markCommit();
+				if (ed.doc.version !== vBefore) markCommit();
 				break;
+			}
 			case 'type': {
 				const cid = ed.doc.children(rows[op.r % R]!)[op.c % C]!;
 				ed.setSelection(caret(cid, ed.doc.lengthOf(cid)));
@@ -526,7 +561,8 @@ const runDualDriver = (ed: Editor, h: DualHistory) => {
 				markCommit();
 				break;
 			}
-			case 'rect-delete': {
+			case 'rect-delete':
+			case 'rect-delete-back': {
 				const r0 = Math.min(op.r0 % R, op.r1 % R);
 				const r1 = Math.max(op.r0 % R, op.r1 % R);
 				const c0 = Math.min(op.c0 % C, op.c1 % C);
@@ -541,8 +577,25 @@ const runDualDriver = (ed: Editor, h: DualHistory) => {
 					}
 				}
 				ed.setSelection(blocksSelection(ids));
-				runKey(ed, 'delete');
+				if (op.kind === 'rect-delete') runKey(ed, 'delete');
+				else deleteBackward(ed);
+				if (ids.some((id) => !ed.doc.block(id))) issue = `${op.kind} removed tableCell block`;
 				if (any) markCommit();
+				break;
+			}
+			case 'rect-type': {
+				const r0 = Math.min(op.r0 % R, op.r1 % R);
+				const r1 = Math.max(op.r0 % R, op.r1 % R);
+				const c0 = Math.min(op.c0 % C, op.c1 % C);
+				const c1 = Math.max(op.c0 % C, op.c1 % C);
+				const ids: BlockId[] = [];
+				for (let r = r0; r <= r1; r++) {
+					for (let c = c0; c <= c1; c++) ids.push(ed.doc.children(rows[r]!)[c]!);
+				}
+				ed.setSelection(blocksSelection(ids));
+				insertText(ed, op.text);
+				if (ids.some((id) => !ed.doc.block(id))) issue = 'rect-type removed tableCell block';
+				markCommit();
 				break;
 			}
 			case 'rect-bold': {
@@ -645,6 +698,10 @@ oracleProperty({
 						{ kind: 'type', r: 0, c: 0, text: 'hi' },
 						{ kind: 'type', r: 1, c: 1, text: 'xy' },
 						{ kind: 'rect-delete', r0: 0, c0: 0, r1: 1, c1: 1 },
+						{ kind: 'undo' },
+						{ kind: 'rect-type', r0: 0, c0: 0, r1: 1, c1: 1, text: 'z9' },
+						{ kind: 'undo' },
+						{ kind: 'rect-delete-back', r0: 0, c0: 0, r1: 1, c1: 1 },
 						{ kind: 'undo' }
 					]
 				})
@@ -988,6 +1045,7 @@ oracleProperty({
 		}
 
 		const writtenTokens: { cellId: BlockId; tok: string }[] = [];
+		const deletedColIds = new Set<string>();
 		const applyPeerOps = (pi: number, ops: readonly PeerTableOp[]) => {
 			const ed = editors[pi]!;
 			for (let oi = 0; oi < ops.length; oi++) {
@@ -1004,6 +1062,7 @@ oracleProperty({
 						addTableColumn(ed, 'T1', Math.min(op.idx, cols.length));
 						break;
 					case 'del-col':
+						deletedColIds.add(cols[op.idx % cols.length]!.id);
 						deleteTableColumn(ed, 'T1', op.idx % cols.length);
 						break;
 					case 'move-col':
@@ -1043,9 +1102,36 @@ oracleProperty({
 
 		let err: string | null = null;
 		let padMergeOk = true;
+		let preConverged = false;
+		let preRoomParity = false;
+		let preSurvivingOk = false;
+
+		const expectedSurvivingInitTexts = (): string[] => {
+			const out: string[] = [];
+			if (!deletedColIds.has('c1')) out.push('a1', 'a2');
+			if (!deletedColIds.has('c2')) out.push('b1', 'b2');
+			return out;
+		};
+
+		const checkSurviving = (
+			grid: readonly (readonly string[])[] | null,
+			room: readonly (readonly string[])[] | null
+		): boolean => {
+			const mustKeep = expectedSurvivingInitTexts();
+			if (!mustKeep.length) return true;
+			if (!grid || !room) return false;
+			const flatC = grid.flat();
+			const flatR = room.flat();
+			return mustKeep.every(
+				(tok) => flatC.some((s) => s.includes(tok)) && flatR.some((s) => s.includes(tok))
+			);
+		};
+
+		const activeOpLists = [h.ops0, h.ops1, h.ops2].slice(0, h.peers);
+		const hadStructOrWidth = activeOpLists.some((ops) => ops.some((o) => o.kind !== 'type-cell'));
+
 		try {
-			const opLists = [h.ops0, h.ops1, h.ops2];
-			for (let i = 0; i < h.peers; i++) applyPeerOps(i, opLists[i]!);
+			for (let i = 0; i < h.peers; i++) applyPeerOps(i, activeOpLists[i]!);
 
 			// Deliver incremental updates out of order & optionally duplicated via scheduleFrom
 			const sched = scheduleFrom(h.scheduleChoices);
@@ -1071,6 +1157,17 @@ oracleProperty({
 			}
 			await sched.waitIdle();
 			await Promise.all(deliveries);
+
+			// Check convergence, room parity & non-deleted surviving columns BEFORE any local normalize!
+			const preClientGrids = editors.map((ed) => clientTableTexts(ed.doc));
+			const preGridStrs = preClientGrids.map((g) => JSON.stringify(g));
+			const preColsAll = editors.map((ed) => JSON.stringify(tableColumns(ed.doc, 'T1')));
+			preConverged =
+				preGridStrs.every((g) => g === preGridStrs[0]) &&
+				preColsAll.every((c) => c === preColsAll[0]);
+			const preRoom = roomTableTexts(backends[0]!.encodeState());
+			preRoomParity = JSON.stringify(preRoom) === preGridStrs[0];
+			preSurvivingOk = checkSurviving(preClientGrids[0]!, preRoom);
 
 			// Concurrent independent deterministic padding test on peers 0 and 1
 			if (h.concurrentPad && editors[0]!.doc.block('T1') && editors[1]!.doc.block('T1')) {
@@ -1110,29 +1207,45 @@ oracleProperty({
 		}
 
 		const canonicalIssues = editors.map((ed) => {
-			if (!ed.doc.block('T1')) return null;
-			// Ensure canonical check only fails on real structural violations
+			const tbl = ed.doc.block('T1');
+			if (!tbl) return null;
+			const rawCols = tbl.data?.columns;
+			const isObjCols = Array.isArray(rawCols) && rawCols.some((c) => !!c && typeof c === 'object');
+			// Untouched legacy [120, 200] tables where peers only typed text intentionally keep numeric widths
+			if (h.seedKind === 'legacy-numeric' && !hadStructOrWidth && !isObjCols) {
+				const rows = ed.doc.children('T1');
+				if (rows.length !== 2 || rows.some((r) => ed.doc.children(r).length !== 2))
+					return 'legacy typing-only table lost rectangular shape';
+				return null;
+			}
 			return checkTableCanonical(ed.doc, 'T1');
 		});
-		const grids = editors.map((ed) => JSON.stringify(clientTableTexts(ed.doc)));
+		const postClientGrids = editors.map((ed) => clientTableTexts(ed.doc));
+		const grids = postClientGrids.map((g) => JSON.stringify(g));
 		const colsAll = editors.map((ed) => JSON.stringify(tableColumns(ed.doc, 'T1')));
 		const converged = grids.every((g) => g === grids[0]) && colsAll.every((c) => c === colsAll[0]);
 
-		// Verify zero text loss for tokens written to surviving cells
-		const survivingTextOk =
-			!editors[0]!.doc.block('T1') ||
-			writtenTokens.every(
-				(t) => !editors[0]!.doc.block(t.cellId) || editors[0]!.doc.textOf(t.cellId).includes(t.tok)
-			);
-
-		const roomGrid = JSON.stringify(roomTableTexts(backends[0]!.encodeState()));
+		const postRoom = roomTableTexts(backends[0]!.encodeState());
+		const roomGrid = JSON.stringify(postRoom);
 		const roomParity = roomGrid === grids[0];
+
+		// Verify zero text loss for non-deleted initial columns AND tokens written to surviving cells
+		const survivingTextOk =
+			checkSurviving(postClientGrids[0]!, postRoom) &&
+			(!editors[0]!.doc.block('T1') ||
+				writtenTokens.every(
+					(t) =>
+						!editors[0]!.doc.block(t.cellId) || editors[0]!.doc.textOf(t.cellId).includes(t.tok)
+				));
 
 		for (const ed of editors) ed.destroy();
 		for (const b of backends) b.destroy();
 
 		observe('collab-table', {
 			err,
+			preConverged,
+			preRoomParity,
+			preSurvivingOk,
 			converged,
 			canonicalIssue: canonicalIssues.find((x) => x !== null) ?? null,
 			survivingTextOk,
@@ -1145,6 +1258,9 @@ oracleProperty({
 		if (
 			o &&
 			!o.err &&
+			o.preConverged &&
+			o.preRoomParity &&
+			o.preSurvivingOk &&
 			o.converged &&
 			!o.canonicalIssue &&
 			o.survivingTextOk &&

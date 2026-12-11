@@ -301,4 +301,58 @@ describe('custom BlockDef.html and BlockDef.parse clipboard codec', () => {
 			}));
 		expect(normalize(fromClip)).toEqual(normalize(fromExport));
 	});
+
+	test('style attribute with thousands of spaces parses in linear time', () => {
+		const html = `<span style="${' '.repeat(4000)}">ok</span>`;
+		const start = performance.now();
+		const specs = parseHtmlToBlocks(html);
+		const elapsed = performance.now() - start;
+		expect(elapsed).toBeLessThan(50);
+		expect(specs).toEqual([{ type: 'paragraph', runs: [{ text: 'ok' }] }]);
+	});
+
+	test('text node with tens of thousands of newlines parses in linear time', () => {
+		const start = performance.now();
+		const empty = parseHtmlToBlocks(`<p>${'\n'.repeat(60000)}</p>`);
+		const withTail = parseHtmlToBlocks(`<p>${'\n'.repeat(60000)}x</p>`);
+		const elapsed = performance.now() - start;
+		expect(elapsed).toBeLessThan(100);
+		expect(empty).toEqual([{ type: 'paragraph', runs: [] }]);
+		expect(withTail).toEqual([{ type: 'paragraph', runs: [{ text: `${'\n'.repeat(60000)}x` }] }]);
+	});
+
+	test('throwing BlockDef.parse fails closed without aborting surrounding paste', () => {
+		const throwingDef: BlockDef = {
+			parse: (el) => {
+				if (el.localName === 'aside') throw new Error('broken custom parser');
+				return undefined;
+			}
+		};
+		const editor = createEditor({
+			backend: createLocalBackend(),
+			plugins: [
+				richTextPlugin(),
+				() => ({
+					blocks: {
+						broken: throwingDef
+					}
+				})
+			],
+			initial: { children: [{ id: 'p1', type: 'paragraph', runs: [] }] }
+		});
+		editor.setSelection(caret('p1', 0));
+
+		const ok = pasteDataTransfer(
+			editor,
+			htmlOnly('<p>Before</p><aside>Fallback</aside><p>After</p>')
+		);
+		expect(ok).toBe(true);
+		const texts = editor.doc.order().map((id) =>
+			editor.doc
+				.block(id)!
+				.runs.map((r) => ('text' in r ? r.text : ''))
+				.join('')
+		);
+		expect(texts).toEqual(['Before', 'Fallback', 'After']);
+	});
 });

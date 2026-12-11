@@ -25,6 +25,9 @@ import {
 	type WebSocketRoute
 } from '@playwright/test';
 import * as E from '../../src/lib/crdt/protocol.js';
+import { createAgentPeer } from '../../src/lib/ai/agent.js';
+import { CLIENT_PREFIX } from '../../src/lib/crdt/attribution/attribution.js';
+import { ATTRIBUTION_ROOT, SUGGEST_ROOT } from '../../src/lib/crdt/schema.js';
 import { attachDocument, type EngineApi } from '../../src/lib/crdt/index.js';
 import * as RawY from '../../src/lib/crdt/vendor/yjs/src/index.js';
 import {
@@ -836,5 +839,98 @@ test.describe('hosted room Durable Object — real browsers over real WebSockets
 		expect(c.frames.filter((f) => f.type === E.messageChunk).length).toBeGreaterThan(2);
 		expect(Math.max(...c.frames.map((f) => f.size))).toBeLessThanOrEqual(FRAME_BYTES);
 		for (const issue of issues) issue.assertClean();
+	});
+
+	test('ai agent peer: direct apply() and streamed via: "ai" propose() appear live in the real browser over the hosted DO room', async ({
+		browser
+	}, testInfo) => {
+		const room = roomName('ai-agent', testInfo.project.name);
+		const baseURL = testInfo.project.use.baseURL;
+		const a = await openPeer(browser, room, baseURL);
+		peers = [a];
+		const issue = trackPageIssues(a.page);
+		expect(await readTexts(a.page)).toEqual(SEED);
+
+		const writer = createAgentPeer({
+			room,
+			url: WS_SERVER,
+			actor: { id: 'ai-writer', name: 'Claude', color: '#7c3aed' },
+			params: { user: 'ai-writer', access: 'write' }
+		});
+		const suggester = createAgentPeer({
+			room,
+			url: WS_SERVER,
+			actor: { id: 'ai-suggester', name: 'Claude Suggest', color: '#16a34a' },
+			params: { user: 'ai-suggester', access: 'suggest' },
+			initialAccess: 'read'
+		});
+
+		try {
+			await Promise.all([writer.ready, suggester.ready]);
+			await expect.poll(() => writer.read().children.length).toBe(3);
+			await expect.poll(() => suggester.access).toBe('suggest');
+			await expect.poll(() => suggester.read().children.length).toBe(3);
+
+			// 1. Direct write via agent.apply() appears live in the real browser editor DOM
+			const applied = writer.apply(
+				[
+					{ op: 'replaceText', blockId: 'collab-b1', offset: 0, length: 5, text: 'alpha-ai' },
+					{
+						op: 'insertBlock',
+						index: 3,
+						block: { id: 'collab-b4', type: 'paragraph', runs: [{ text: 'delta-ai' }] }
+					}
+				],
+				{ expect: { blockId: 'collab-b1', text: 'alpha' } }
+			);
+			expect(applied.ok).toBe(true);
+			await writer.waitForSaved();
+
+			await expect.poll(() => readTexts(a.page)).toEqual(['alpha-ai', 'beta', 'gamma', 'delta-ai']);
+			await expect(a.page.locator('[data-edytor]')).toContainText('alpha-ai');
+			await expect(a.page.locator('[data-edytor]')).toContainText('delta-ai');
+
+			// 2. Streamed via: 'ai' proposal under access: 'suggest' appears live in the browser editor & ydoc
+			const proposed = suggester.propose(
+				[{ op: 'insertText', blockId: 'collab-b2', offset: 4, text: ' (AI note)' }],
+				{ label: 'AI suggestion' }
+			);
+			expect(proposed.ok).toBe(true);
+			if (!proposed.ok) throw new Error('expected propose to succeed');
+			await suggester.waitForSaved();
+
+			await expect(a.page.locator('[data-edytor]')).toContainText('beta (AI note)');
+			await expect
+				.poll(() =>
+					a.page.evaluate(
+						({ rootKey, attrKey, clientPrefix, sid }) => {
+							const ydoc = (window as any).__EDYTOR__?.backend?.ydoc;
+							const rec = ydoc?.get(rootKey)?.getAttr(sid);
+							if (!rec || typeof rec.getAttr !== 'function') return null;
+							const writer = rec._item?.id?.client;
+							const by =
+								typeof writer === 'number'
+									? ydoc?.get(attrKey)?.getAttr(clientPrefix + writer)
+									: undefined;
+							return {
+								via: rec.getAttr('via'),
+								label: rec.getAttr('lbl'),
+								by
+							};
+						},
+						{
+							rootKey: SUGGEST_ROOT,
+							attrKey: ATTRIBUTION_ROOT,
+							clientPrefix: CLIENT_PREFIX,
+							sid: proposed.suggestionId
+						}
+					)
+				)
+				.toEqual({ via: 'ai', label: 'AI suggestion', by: 'ai-suggester' });
+		} finally {
+			writer.destroy();
+			suggester.destroy();
+		}
+		issue.assertClean();
 	});
 });

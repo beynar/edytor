@@ -32,6 +32,7 @@ const LIB = path.join(ROOT, 'src/lib');
 const WORKER_SAFE = [
 	'src/lib/crdt/**/*.{js,ts}',
 	'src/lib/cloudflare/**/*.ts',
+	'src/lib/ai/agent.ts',
 	'src/lib/core/{local,types}.ts',
 	'src/lib/utils/json.ts',
 	'src/lib/utils/dataPatch.ts',
@@ -42,6 +43,7 @@ const WORKER_SAFE = [
 const WORKER_SAFE_FILES = [
 	/^crdt\//,
 	/^cloudflare\//,
+	/^ai\/agent\.[jt]s$/,
 	/^core\/(local|types)\.[jt]s$/,
 	/^utils\/(json|dataPatch|pageLeave)\.[jt]s$/,
 	/^utils\.[jt]s$/,
@@ -193,6 +195,7 @@ const HOST_WRITERS = [
 	'src/lib/view/remoteCarets.ts',
 	'src/lib/svelte/**',
 	'src/lib/plugins/**',
+	'src/lib/ai/ghost.ts',
 	'src/lib/collaboration/**'
 ];
 const hostWriterRules = {

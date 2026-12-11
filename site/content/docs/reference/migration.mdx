@@ -9,6 +9,22 @@ icon: circle-arrow-up
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
 
+## 9.5.0
+
+Additive minor release introducing client-side streaming AI proposals (`edytor/ai`) and a Worker-safe headless CRDT agent peer with framework-agnostic JSON Schema tool definitions (`edytor/ai/agent`).
+
+### New
+
+- **Client AI proposals (`edytor/ai`).**
+  - Added `aiPlugin(opts?)`, `createProposals(editor, opts?)`, and `getProposals(editor)` for streaming (`stream()`) and immediate (`propose()`) proposals targeting `range`, `blocks`, or `after` anchors. Pending proposals stay outside the document, CRDT, and undo stack until accepted.
+  - Inline single-paragraph `range` proposals render word-level diffs through Edytor's pull decoration system (`.edytor-ai-del`, `[data-edytor-before]`, `[data-edytor-after]`); multi-block `blocks` and trailing `after` proposals render in a read-only overlay (`[data-edytor-ai-ghost]`), with default styles shipped in `edytor/themes/notion.css`.
+  - Anchor-backed staleness tracking automatically marks proposals `stale` when underlying target content or blocks change; `accept(id)` and `acceptAll()` commit atomically with explicit undo capture boundaries, and `reject(id)` / `rejectAll()` clear previews without touching document history.
+  - Exported pure helpers `diffText(before, after)` (UTF-16 surrogate-safe word-level diff) and `streamMarkdownBlocks(markdown, opts?)` (streaming markdown to canonical v9 `BlockSpec[]`).
+- **Headless CRDT agent peer & tools (`edytor/ai/agent`).**
+  - Added `createAgentPeer(options)` — a DOM-free, Svelte-free, Cloudflare Worker-safe CRDT peer that attaches to a room over WebSocket or to a local `YDoc`, supporting `read()`, `readBlock()`, direct atomic writes via `apply(ops, { expect? })`, and tracked CRDT suggestions via `propose(ops, { suggestionId?, label?, expect? })` attributed with `via: 'ai'` for live review in `edytor/review`.
+  - Enforces room access levels (`write`, `suggest`, `comment`, `read`), validates all 10 `AgentOp` primitives before execution, guards against concurrent races with optimistic `expect` assertions, and handles `4401` async token refresh, `4410` room re-seed recovery (`onReseed`), and `waitForSaved()`.
+  - Added `agentTools(peer)` returning five zero-dependency JSON Schema `AgentToolDefinition` descriptors (`edytor_read`, `edytor_read_block`, `edytor_apply`, `edytor_propose`, `edytor_list_suggestions`) ready for MCP servers, OpenAI/Anthropic tool calling, and the Vercel AI SDK.
+
 ## 9.4.0
 
 Additive minor release delivering the full collaborative review layer (`edytor/review`), framework-free room access enforcement (`applyRoomAccess`), and live CRDT comments wired to `DocumentRoom`.

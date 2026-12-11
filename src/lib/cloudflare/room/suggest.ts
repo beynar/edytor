@@ -486,6 +486,31 @@ export const suggestOnly = (
 	const relocatedForeignClaims = new Set<string>();
 	let needsPostCheck = false;
 	let wroteClaim = false;
+	/** Whether splitting the `ContentString` item containing `id` (after `id` for `origin`, before `id` for `rightOrigin`) would cut a UTF-16 surrogate pair. */
+	const splitsSurrogate = (id: Id | null | undefined, after: boolean): boolean => {
+		if (!isId(id)) return false;
+		const target = at(id);
+		if (!(target instanceof Y.Item)) return false;
+		const str = target.content.str;
+		if (str === undefined) return false;
+		const idx = id.clock - target.id.clock + (after ? 1 : 0);
+		if (idx <= 0 || idx >= str.length) return false;
+		const prev = str.charCodeAt(idx - 1);
+		const next = str.charCodeAt(idx);
+		return prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+	};
+	/** Whether any `(client, clock, len)` range in a hold record cuts a UTF-16 surrogate pair in half. */
+	const holdSplitsSurrogate = (ids: readonly number[]): boolean => {
+		for (let i = 0; i + 2 < ids.length; i += 3) {
+			const c = ids[i]!,
+				k = ids[i + 1]!,
+				l = ids[i + 2]!;
+			if (l <= 0) continue;
+			if (splitsSurrogate({ client: c, clock: k }, false)) return true;
+			if (splitsSurrogate({ client: c, clock: k + l - 1 }, true)) return true;
+		}
+		return false;
+	};
 
 	const allowed = (s: Struct & { content: Content }): boolean => {
 		const raw = s as unknown as { origin?: Id | null; rightOrigin?: Id | null };
@@ -499,6 +524,7 @@ export const suggestOnly = (
 		// and never allow ContentMove (priority) anywhere for a suggest-only user.
 		if (s.content.priority !== undefined) return false;
 		if (s.content.ids !== undefined) {
+			if (holdSplitsSurrogate(s.content.ids)) return false;
 			if (parent.root === TEXT_DELETES_ROOT) {
 				return s.content.ids.every((v, i) => i % 3 !== 0 || owns(v));
 			}
@@ -626,6 +652,11 @@ export const suggestOnly = (
 	for (const s of structs) {
 		const { client, clock } = s.id;
 		if (!(s instanceof Y.Item) || skip.has(client) || strip.has(client)) continue;
+		const raw = s as unknown as { origin?: Id | null; rightOrigin?: Id | null };
+		if (splitsSurrogate(raw.origin, true) || splitsSurrogate(raw.rightOrigin, false)) {
+			strip.add(client);
+			continue;
+		}
 		if (storedStruct(doc, client, clock) !== null) {
 			// Held whole: nothing new. Else the engine integrates the unheld tail: only plain text in a block's content.
 			const end = clock + s.length;

@@ -25,6 +25,14 @@ export const edytorAlias = [
 		replacement: fileURLToPath(new URL('./src/lib/review/index.ts', import.meta.url))
 	},
 	{
+		find: /^edytor\/ai$/,
+		replacement: fileURLToPath(new URL('./src/lib/ai/index.ts', import.meta.url))
+	},
+	{
+		find: /^edytor\/ai\/agent$/,
+		replacement: fileURLToPath(new URL('./src/lib/ai/agent.ts', import.meta.url))
+	},
+	{
 		find: /^edytor\/export$/,
 		replacement: fileURLToPath(new URL('./src/lib/export/index.ts', import.meta.url))
 	},

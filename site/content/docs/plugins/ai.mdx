@@ -1,0 +1,345 @@
+---
+title: AI
+description: Streaming inline and multi-block AI proposals via edytor/ai, and a Worker-safe headless CRDT agent peer with JSON Schema tools via edytor/ai/agent.
+icon: sparkles
+---
+
+Edytor ships two dedicated subpath exports for AI editing workflows:
+
+- **`edytor/ai`** — client-side streaming and ephemeral proposals (`aiPlugin()`, `createProposals()`, `getProposals()`, `diffText()`, `streamMarkdownBlocks()`). Pending proposals stay completely outside the document, CRDT, and undo stack until accepted.
+- **`edytor/ai/agent`** — a DOM-free, Worker-safe headless CRDT peer (`createAgentPeer()`) and framework-agnostic JSON Schema tool definitions (`agentTools()`). Agents can read the document, apply atomic edits with optimistic concurrency checks, or propose live tracked CRDT suggestions (`via: 'ai'`) that human collaborators accept or reject through `edytor/review`.
+
+## Client streaming proposals (`edytor/ai`)
+
+Attach `aiPlugin()` to your editor (or call `createProposals(editor, options?)` directly) and read the controller with `getProposals(editor)`.
+
+- **Zero document or CRDT pollution:** while tokens stream in (`status: 'streaming'`) or wait for user review (`status: 'ready'`), the underlying document, CRDT state, and undo history are untouched.
+- **Native pull decorations & read-only overlay:** single-paragraph `range` proposals render word-level inline diffs via Edytor's pull decoration system (`.edytor-ai-del`, `[data-edytor-before]::before`, `[data-edytor-after]::after`). Multi-block `blocks` replacements and trailing `after` insertions render in a read-only overlay (`[data-edytor-ai-ghost]`) so the editor DOM stays clean.
+- **Anchor-tracked staleness:** `range` proposals pin CRDT/local anchors around the target span, and `blocks` proposals snapshot target text and types. If a local or remote edit modifies the targeted text or removes a targeted block, the proposal transitions to `status: 'stale'` (`stale: true`) and cannot be blindly accepted.
+- **Atomic single-undo accept:** calling `accept(id)` commits the replacement or insertion inside a single transaction with explicit history capture boundaries, so <kbd>Mod</kbd>+<kbd>Z</kbd> reverts the entire accepted edit in one step.
+
+```svelte title="AiEditor.svelte" check
+<script lang="ts">
+	import { Edytor, richTextPlugin, type Editor } from 'edytor';
+	import { aiPlugin, getProposals, type Proposal, type ProposalsController } from 'edytor/ai';
+
+	let editor = $state.raw<Editor | undefined>();
+	let wrapper = $state.raw<HTMLDivElement | undefined>();
+	let ctrl = $state.raw<ProposalsController | undefined>();
+	let proposals = $state<readonly Proposal[]>([]);
+
+	$effect(() => {
+		if (!editor) return;
+		const controller = getProposals(editor);
+		if (!controller) return;
+		ctrl = controller;
+		const host = wrapper?.querySelector('[data-edytor]') as HTMLElement | null;
+		controller.attachHost(host);
+		proposals = controller.list();
+		const off = controller.subscribe((next) => (proposals = next));
+		return () => {
+			off();
+			controller.attachHost(null);
+			ctrl = undefined;
+		};
+	});
+
+	async function rewriteSelection(chunks: AsyncIterable<string>) {
+		if (!editor || !ctrl) return;
+		const sel = editor.selection;
+		if (sel?.kind !== 'range' || sel.anchor.block !== sel.focus.block) return;
+		const start = Math.min(sel.anchor.offset, sel.focus.offset);
+		const end = Math.max(sel.anchor.offset, sel.focus.offset);
+		const stream = ctrl.stream(
+			{ kind: 'range', blockId: sel.anchor.block, start, end },
+			{ label: 'Rewrite selection' }
+		);
+		try {
+			for await (const chunk of chunks) stream.append(chunk);
+			stream.finish();
+		} catch {
+			stream.abort();
+		}
+	}
+
+	function suggestNextParagraph() {
+		if (!editor || !ctrl) return;
+		const lastId = editor.doc.order().at(-1);
+		if (!lastId) return;
+		ctrl.propose({ kind: 'after', blockId: lastId }, '## Summary\n\nKey takeaways from this draft.', {
+			label: 'Add summary'
+		});
+	}
+</script>
+
+<div bind:this={wrapper}>
+	<Edytor plugins={[richTextPlugin(), aiPlugin()]} bind:editor aria-label="AI editor" />
+</div>
+
+<div class="ai-actions">
+	<button type="button" onclick={suggestNextParagraph}>Draft summary</button>
+	{#if proposals.length > 1}
+		<button type="button" onclick={() => ctrl?.acceptAll()}>Accept all</button>
+		<button type="button" onclick={() => ctrl?.rejectAll()}>Reject all</button>
+	{/if}
+</div>
+
+{#each proposals as item (item.id)}
+	<div data-status={item.status}>
+		<span>{item.label ?? 'AI proposal'} ({item.status})</span>
+		{#if !item.stale}
+			<button type="button" onclick={() => ctrl?.accept(item.id)}>Accept</button>
+		{/if}
+		<button type="button" onclick={() => ctrl?.reject(item.id)}>Reject</button>
+	</div>
+{/each}
+```
+
+### Diff and streaming markdown utilities
+
+`edytor/ai` also exports the two pure primitives used internally by `createProposals`:
+
+- `diffText(before, after)` computes a UTF-16 surrogate-safe word-level diff returning `TextDiffPart[]` (`equal` | `delete` | `insert` anchored to `beforeStart`..`beforeEnd`).
+- `streamMarkdownBlocks(markdown, opts?)` parses markdown (or plain text when `markdown: false`) into canonical v9 `BlockSpec[]`, holding back incomplete trailing markdown markers when `streaming: true`.
+
+```ts title="diffPreview.ts" check
+import { diffText, streamMarkdownBlocks, type TextDiffPart } from 'edytor/ai';
+
+export function previewInlineChange(before: string, after: string): TextDiffPart[] {
+	return diffText(before, after);
+}
+
+export function parsePartialMarkdown(buffer: string) {
+	return streamMarkdownBlocks(buffer, { streaming: true });
+}
+```
+
+### Controller API (`ProposalsController`)
+
+<TypeTable
+  type={{
+    stream: { type: "(target: ProposalTarget, opts?: ProposalCreateOptions) => ProposalStream", description: "Start a streaming proposal without mutating the document. Returns a handle with append(chunk), set(markdown), finish(), abort(), accept(), and reject()." },
+    propose: { type: "(target: ProposalTarget, content: string | readonly BlockSpec[], opts?: ProposalCreateOptions) => Proposal", description: "Create an immediately ready proposal from markdown, plain text (markdown: false), or canonical BlockSpec[]." },
+    get: { type: "(id: string) => Proposal | undefined", description: "Return the immutable snapshot of a proposal by ID." },
+    list: { type: "() => readonly Proposal[]", description: "Return all active (streaming, ready, or stale) proposals." },
+    accept: { type: "(id: string) => boolean", description: "Atomically commit a ready or streaming proposal in one undoable transaction; returns false if readonly or stale." },
+    reject: { type: "(id: string) => boolean", description: "Discard an active proposal and clear its decorations and overlay." },
+    acceptAll: { type: "() => number", description: "Accept all ready or streaming proposals in reverse document order to preserve offsets, returning the accepted count." },
+    rejectAll: { type: "() => number", description: "Reject all active proposals and return the rejected count." },
+    attachHost: { type: "(host: HTMLElement | null) => void", description: "Bind or detach the editor host element used for multi-block and trailing ghost overlays." },
+    subscribe: { type: "(fn: (proposals: readonly Proposal[]) => void) => () => void", description: "Subscribe to active proposal list updates." },
+    destroy: { type: "() => void", description: "Release anchors, remove decorations, destroy the ghost overlay, and detach from the editor." },
+  }}
+/>
+
+### Proposal targets (`ProposalTarget`)
+
+<TypeTable
+  type={{
+    range: { type: "{ kind: 'range'; blockId: BlockId; start: number; end: number }", description: "Replace or insert within a text span of one block; renders inline word diffs for single-paragraph content or a ghost card for multi-block content." },
+    blocks: { type: "{ kind: 'blocks'; blockIds: readonly BlockId[] }", description: "Replace one or more blocks; dims the targeted blocks and displays the proposed replacement in the ghost overlay." },
+    after: { type: "{ kind: 'after'; blockId: BlockId }", description: "Insert proposed blocks immediately after blockId; previews the new blocks in the ghost overlay below the anchor block." },
+  }}
+/>
+
+## Headless CRDT agent peer (`edytor/ai/agent`)
+
+`createAgentPeer(options)` connects a headless CRDT peer directly to a collaborative room (or attaches to a local `YDoc` when `url` is omitted). It imports zero DOM or Svelte APIs and runs in Cloudflare Workers, Node 22+, or browsers.
+
+- **Direct writes (`apply`) or tracked suggestions (`propose`):** under `'write'` access, an agent can write directly with `apply(ops)` or propose reviewable CRDT suggestions with `propose(ops)`. Under `'suggest'` access, `apply` returns `{ ok: false, reason: 'readonly' }` while `propose` writes tracked suggestions attributed to `actor` with `via: 'ai'`. Set `actor.id` to match the authenticated user id in the room token; otherwise `DocumentRoom` refuses updates as forged or unauthorized.
+- **Optimistic concurrency (`expect`):** pass `expect: { blockId, text }` (or an array of checks) to `apply` or `propose`. Inline atoms count as `'\uFFFC'` in `text` (matching block UTF-16 offsets). If any block has changed or been deleted since the agent read it, the call aborts cleanly with `{ ok: false, reason: 'stale', blockId }`.
+- **Room lifecycle resilience:** disables `BroadcastChannel`, supports async token refreshers on `4401` expiry (`token: () => ...`), transparently rebuilds the peer session on `4410` room re-seed (`onReseed`), and exposes `waitForSaved(timeoutMs?)` so serverless jobs do not exit before updates are persisted.
+
+```ts title="agent.ts" check
+import {
+	agentTools,
+	createAgentPeer,
+	type AgentOp,
+	type AgentToolDefinition
+} from 'edytor/ai/agent';
+
+export async function runCopyEditor(
+	url: string,
+	room: string,
+	getAuthToken: () => Promise<string>
+): Promise<string | null> {
+	const peer = createAgentPeer({
+		url,
+		room,
+		token: getAuthToken,
+		actor: { id: 'agent:copy-editor', name: 'Copy Editor', color: '#6b4fbb' }
+	});
+
+	try {
+		await peer.ready;
+
+		const doc = peer.read();
+		const firstBlock = doc.children[0];
+		if (!firstBlock?.id) return null;
+
+		const currentText = (firstBlock.runs ?? [])
+			.map((run) => ('text' in run ? run.text : '\uFFFC'))
+			.join('');
+
+		const ops: AgentOp[] = [
+			{
+				op: 'insertText',
+				blockId: firstBlock.id,
+				offset: currentText.length,
+				text: ' (reviewed)'
+			}
+		];
+
+		const res = peer.propose(ops, {
+			label: 'Copy edit',
+			expect: { blockId: firstBlock.id, text: currentText }
+		});
+		if (!res.ok) return null;
+
+		await peer.waitForSaved();
+		return res.suggestionId;
+	} finally {
+		peer.destroy();
+	}
+}
+
+export function createAgentToolSet(
+	url: string,
+	room: string,
+	token: string
+): { tools: AgentToolDefinition[]; destroy: () => void } {
+	const peer = createAgentPeer({
+		url,
+		room,
+		token,
+		actor: { id: 'agent:copy-editor', name: 'Copy Editor' }
+	});
+	return { tools: agentTools(peer), destroy: () => peer.destroy() };
+}
+```
+
+### Reviewing agent suggestions with `edytor/review`
+
+Because `peer.propose(...)` writes directly into Edytor's shared CRDT suggestion store with `via: 'ai'`, human collaborators using `reviewPlugin` from `edytor/review` see the agent's changes live as tracked insertions, deletions, format suggestions, and block changes, and can accept or reject them individually or all at once:
+
+```svelte title="ReviewAi.svelte" check
+<script lang="ts">
+	import { CollaborativeEdytor, richTextPlugin, type Editor } from 'edytor';
+	import {
+		getReviewController,
+		reviewPlugin,
+		type ReviewController,
+		type ReviewItem
+	} from 'edytor/review';
+
+	let { room, url, token }: { room: string; url: string; token: string } = $props();
+
+	const user = { id: 'ada', name: 'Ada Lovelace', color: '#2f6f4e' };
+	let editor = $state.raw<Editor | undefined>();
+	let review = $state.raw<ReviewController | undefined>();
+	let aiItems = $state<readonly ReviewItem[]>([]);
+
+	$effect(() => {
+		if (!editor) return;
+		const ctrl = getReviewController(editor);
+		if (!ctrl) return;
+		review = ctrl;
+		aiItems = ctrl.list().filter((item) => item.via === 'ai');
+		return ctrl.subscribe((state) => {
+			aiItems = state.items.filter((item) => item.via === 'ai');
+		});
+	});
+</script>
+
+<CollaborativeEdytor
+	{room}
+	{url}
+	{token}
+	{user}
+	plugins={[richTextPlugin(), reviewPlugin({ user })]}
+	bind:editor
+/>
+
+{#each aiItems as item (item.id)}
+	<article>
+		<p><strong>{item.author?.name ?? 'AI'}:</strong> {item.label ?? item.kind}</p>
+		{#if item.canAccept}
+			<button type="button" onclick={() => review?.accept(item.id)}>Accept</button>
+		{/if}
+		{#if item.canReject}
+			<button type="button" onclick={() => review?.reject(item.id)}>Reject</button>
+		{/if}
+	</article>
+{/each}
+```
+
+### Agent operations (`AgentOp`)
+
+Every operation accepted by `peer.apply(ops)` and `peer.propose(ops)` is validated before execution:
+
+| Operation         | Fields                                                      | Effect                                                    |
+| ----------------- | ----------------------------------------------------------- | --------------------------------------------------------- |
+| `insertText`      | `blockId`, `offset`, `text`, `marks?`                       | Insert text at UTF-16 `offset` with optional marks        |
+| `deleteText`      | `blockId`, `offset`, `length`                               | Delete `length` code units starting at `offset`           |
+| `replaceText`     | `blockId`, `offset`, `length`, `text`, `marks?`             | Replace `length` code units at `offset` with `text`       |
+| `formatText`      | `blockId`, `offset`, `length`, `marks`                      | Apply or clear inline `marks` on a range                  |
+| `insertBlock`     | `parentId?`, `index`, `block`                               | Insert a canonical `BlockSpec` (with optional subtree)    |
+| `deleteBlock`     | `blockId`                                                   | Delete a block and its subtree                            |
+| `setBlockType`    | `blockId`, `type`, `data?`                                  | Change a block's type (and optionally patch `data`)       |
+| `updateBlockData` | `blockId`, `data`                                           | Patch key/value fields on a block's `data`                |
+| `splitBlock`      | `blockId`, `offset`, `newId?`                               | Split a block at `offset`, optionally naming the new ID   |
+| `mergeBlocks`     | `from`, `into`                                              | Merge block `from` into block `into`                      |
+
+### Framework-agnostic tool definitions (`agentTools`)
+
+`agentTools(peer)` returns five plain JSON Schema `AgentToolDefinition` objects (`{ name, description, inputSchema, execute }`) with zero AI SDK dependencies — wire them directly into MCP servers, OpenAI/Anthropic function calling, or the Vercel AI SDK:
+
+| Tool name                 | Description                                                                 |
+| ------------------------- | --------------------------------------------------------------------------- |
+| `edytor_read`             | Read the full document as canonical `JsonDoc`                               |
+| `edytor_read_block`       | Read a single block (runs and subtree) by `blockId`                         |
+| `edytor_apply`            | Apply atomic `AgentOp[]` directly (supports `expect`, requires `write`)     |
+| `edytor_propose`          | Propose `AgentOp[]` as a tracked AI suggestion (supports `expect` & `label`)|
+| `edytor_list_suggestions` | List all suggestion records currently stored in the document                |
+
+### Peer API (`AgentPeer`)
+
+<TypeTable
+  type={{
+    ready: { type: "Promise<void>", description: "Resolves after initial room sync completes (immediately when url is omitted)." },
+    access: { type: "RoomAccess", description: "Current effective room access level ('write' | 'suggest' | 'comment' | 'read')." },
+    connected: { type: "boolean", description: "Whether the WebSocket transport is currently open." },
+    ydoc: { type: "YDoc", description: "Active underlying YDoc (replaced with a fresh instance after a 4410 room re-seed)." },
+    read: { type: "() => JsonDoc", description: "Read the full document as canonical v9 JsonDoc." },
+    readBlock: { type: "(blockId: BlockId) => BlockSpec | null", description: "Read a single block with its runs and children, or null if absent." },
+    apply: { type: "(ops: readonly AgentOp[], opts?: { expect?: AgentExpect | readonly AgentExpect[] }) => AgentWriteResult", description: "Apply operations atomically to the document (requires 'write' access)." },
+    propose: { type: "(ops: readonly AgentOp[], opts?: { suggestionId?: string; label?: string; expect?: AgentExpect | readonly AgentExpect[] }) => AgentProposeResult", description: "Propose operations as a tracked CRDT suggestion attributed with via: 'ai'." },
+    listSuggestions: { type: "() => readonly SuggestionRecord[]", description: "List all suggestion records stored in the document, oldest first." },
+    pendingChanges: { type: "() => readonly SuggestedChange[]", description: "List all pending CRDT suggestion changes in document order." },
+    waitForSaved: { type: "(timeoutMs?: number) => Promise<void>", description: "Wait until all local updates are acknowledged as persisted by the room (default 10000ms)." },
+    setToken: { type: "(token?: string | (() => string | Promise<string>)) => void", description: "Update the auth token or async refresher for subsequent dials and reconnects." },
+    onUpdate: { type: "(fn: () => void) => () => void", description: "Subscribe to local or remote CRDT document updates." },
+    destroy: { type: "() => void", description: "Tear down transport, observers, and owned document state." },
+  }}
+/>
+
+## Styling
+
+`edytor/themes/notion.css` ships default styles for inline diffs, dimmed block targets, and ghost preview cards. Override them via selectors or CSS custom properties:
+
+| Selector / Property                                   | Purpose                                                                     |
+| ----------------------------------------------------- | --------------------------------------------------------------------------- |
+| `.edytor-ai-del`, `[data-edytor-ai-del]`              | Strikethrough highlight on inline text slated for deletion                  |
+| `[data-edytor-ai-proposal] [data-edytor-before]::before` / `[data-edytor-after]::after` | Inline ghost text preview for proposed insertions |
+| `.edytor-ai-replace`, `[data-edytor-ai-target]`       | Dimmed block highlight for targeted multi-block replacements                |
+| `[data-edytor-ai-after]`                              | Anchor block attribute for trailing `after` proposals                       |
+| `[data-edytor-ai-ghost]`                              | Read-only overlay preview card positioned below the anchor block            |
+| `[data-edytor-ai-ghost-label]`                        | Optional proposal label header inside the ghost card                        |
+| `[data-edytor-ai-ghost-block]`, `[data-edytor-ai-ghost-type]` | Individual preview block rows inside the ghost card                 |
+| `--edytor-ai-delete-bg`, `--edytor-ai-delete-color`   | Deletion highlight background and strikethrough color                       |
+| `--edytor-ai-insert-bg`, `--edytor-ai-insert-color`   | Insertion highlight background, text color, and ghost card accent border    |
+| `--edytor-ai-ghost-bg`                                | Background color of `[data-edytor-ai-ghost]` overlay cards                  |
+
+## API reference
+
+See the generated type references for [`edytor/ai`](/docs/reference/api/edytor-ai) and [`edytor/ai/agent`](/docs/reference/api/edytor-ai-agent).

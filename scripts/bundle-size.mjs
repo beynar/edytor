@@ -106,7 +106,10 @@ const PROBES = {
 	'export-all':
 		"import { fromHTML, fromMarkdown, textToBlocks, toHTML, toMarkdown } from 'edytor/export';\nconsole.log(fromHTML, fromMarkdown, textToBlocks, toHTML, toMarkdown);\n",
 	review:
-		"import { reviewPlugin, getReviewController } from 'edytor/review';\nconsole.log(reviewPlugin, getReviewController);\n"
+		"import { reviewPlugin, getReviewController } from 'edytor/review';\nconsole.log(reviewPlugin, getReviewController);\n",
+	ai: "import { createProposals, getProposals, aiPlugin } from 'edytor/ai';\nconsole.log(createProposals, getProposals, aiPlugin);\n",
+	'ai-agent':
+		"import { createAgentPeer, agentTools } from 'edytor/ai/agent';\nconsole.log(createAgentPeer, agentTools);\n"
 };
 /** `--budget file`: each probe's most own minified bytes (`{ "minimal": 434000 }`). */
 const BUDGET = option('--budget') && JSON.parse(readFileSync(option('--budget'), 'utf8'));

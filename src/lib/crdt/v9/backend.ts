@@ -342,6 +342,29 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		return captured;
 	};
 
+	const runHistory = (fn: () => unknown): ChangeReport | null => {
+		lastTrack = null;
+		let step: unknown;
+		const rep = captureReport(() => {
+			step = fn();
+		});
+		return (
+			rep ??
+			(step
+				? {
+						version: ++changeVersion,
+						local: true,
+						history: true,
+						origin: um,
+						dirty: new Set(),
+						orderChanged: new Set(),
+						removed: new Set(),
+						dataChanged: false
+					}
+				: null)
+		);
+	};
+
 	const commit = (
 		ops: readonly Op[],
 		origin: unknown = 'local',
@@ -707,8 +730,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		seed,
 		canUndo: () => um.canUndo(),
 		canRedo: () => um.canRedo(),
-		undo: () => (um.canUndo() ? ((lastTrack = null), captureReport(() => um.undo())) : null),
-		redo: () => (um.canRedo() ? ((lastTrack = null), captureReport(() => um.redo())) : null),
+		undo: () => (um.canUndo() ? runHistory(() => um.undo()) : null),
+		redo: () => (um.canRedo() ? runHistory(() => um.redo()) : null),
 		stopCapturing: () => {
 			lastTrack = null;
 			um.stopCapturing();

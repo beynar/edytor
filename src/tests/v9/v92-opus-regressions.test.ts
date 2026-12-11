@@ -15,9 +15,12 @@ import {
 	deleteTableColumn,
 	insertText,
 	moveTableColumn,
+	nestBlock,
 	pluginKey,
+	rangeSelection,
 	richTextPlugin,
 	tablePlugin,
+	unnestBlock,
 	type BlockSpec,
 	type Editor,
 	type JsonDoc,
@@ -498,6 +501,23 @@ describe('Phase 1 Opus adversarial regressions — P2 & P3', () => {
 			expect(edgeOf(backend.ydoc as never, 'comment')).toBe('exclusive');
 		} finally {
 			backend.destroy();
+		}
+	});
+
+	test('net-noop coalesced nest+unnest undo restores pre-nest selection identically on local and CRDT', () => {
+		const pair = makeBoth({ children: [P('b0', ' '), P('b1', ' ')] });
+		try {
+			pair.run((ed) => {
+				ed.setSelection(rangeSelection({ block: 'b1', offset: 0 }, { block: 'b0', offset: 0 }));
+				expect(nestBlock(ed, 'b1')).toBe(true);
+				ed.setSelection(rangeSelection({ block: 'b1', offset: 0 }, { block: 'b0', offset: 1 }));
+				expect(unnestBlock(ed, 'b1')).toBe(true);
+				expect(ed.undo()).toBe(true);
+			});
+			expect(pair.crdt.selection).toEqual(pair.local.selection);
+			expect(stripIds(pair.crdt.doc.toJSON())).toEqual(stripIds(pair.local.doc.toJSON()));
+		} finally {
+			pair.destroy();
 		}
 	});
 });

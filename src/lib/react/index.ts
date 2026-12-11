@@ -166,7 +166,11 @@ const mapStaticAttrs = (
 	if (!attrs) return props;
 	for (const [rawKey, value] of Object.entries(attrs)) {
 		const lower = rawKey.toLowerCase();
-		if (lower === 'data-edytor-block' || lower === 'data-edytor-atom') {
+		if (
+			lower === 'data-edytor-block' ||
+			lower === 'data-edytor-atom' ||
+			(tag === 'a' && lower === 'href' && value.startsWith('#'))
+		) {
 			props.suppressHydrationWarning = true;
 		}
 		if (lower === 'style') {
@@ -217,7 +221,7 @@ const renderStaticNode = (node: StaticNode, index: number): ReactNode => {
 	if (VOID_TAGS.has(tag) || !el.children?.length) {
 		return createElement(tag, props);
 	}
-	let preLeadingDone = tag !== 'pre' || el.children.length <= 1;
+	let preLeadingDone = tag !== 'pre';
 	const children = el.children.map((child, i) => {
 		if (!preLeadingDone) {
 			if (typeof child === 'string') {
@@ -317,7 +321,12 @@ export const useEdytor = (options?: EditorOptions): Editor => {
 		if (readonly === lastRoRef.current) return;
 		lastRoRef.current = readonly;
 		if (!stateRef.current!.destroyed) {
-			stateRef.current!.editor.readonly = Boolean(readonly);
+			mountingViews++;
+			try {
+				stateRef.current!.editor.readonly = Boolean(readonly);
+			} finally {
+				mountingViews--;
+			}
 		}
 	}, [readonly]);
 
@@ -416,6 +425,9 @@ type CollabSession = {
 	recreating: boolean;
 };
 
+const hasInitialBlocks = (doc?: JsonDoc): boolean =>
+	Boolean(doc && Array.isArray(doc.children) && doc.children.length > 0);
+
 const createCollabSession = (key: string, opts: UseCollaborativeEdytorOptions): CollabSession => {
 	if (typeof window === 'undefined') {
 		const editor = createEditor({
@@ -436,7 +448,10 @@ const createCollabSession = (key: string, opts: UseCollaborativeEdytorOptions): 
 		...(opts.semantics !== undefined ? { semantics: opts.semantics } : {})
 	});
 	const initialRo =
-		Boolean(opts.readonly) || opts.initialAccess === 'read' || opts.initialAccess === 'comment';
+		Boolean(opts.readonly) ||
+		opts.initialAccess === 'read' ||
+		opts.initialAccess === 'comment' ||
+		hasInitialBlocks(opts.initial);
 	const editor = buildEditor(
 		backend,
 		{
@@ -500,7 +515,7 @@ const useCollaborativeSession = (
 		const o = optsRef.current;
 		lastTokenRef.current = o.token;
 		const backend = current.backend;
-		let isReady = !o.initial || backend.order().length > 0;
+		let isReady = !hasInitialBlocks(o.initial) || backend.order().length > 0;
 		const markReady = () => {
 			if (isReady || !current.alive) return;
 			isReady = true;
@@ -583,18 +598,25 @@ const useCollaborativeSession = (
 
 	useEffect(() => {
 		if (!sync || session.destroyed) return;
-		return applyRoomAccess(session.editor, sync, {
-			readonly: options.readonly,
-			onAccess: (nextAccess) => {
-				setConnection((prev) =>
-					prev.session === session && prev.access !== nextAccess
-						? { ...prev, access: nextAccess }
-						: prev
-				);
-				optsRef.current.onAccess?.(nextAccess);
-			}
-		});
-	}, [session, sync, options.readonly]);
+		mountingViews++;
+		let off: (() => void) | undefined;
+		try {
+			off = applyRoomAccess(session.editor, sync, {
+				readonly: Boolean(options.readonly) || !ready,
+				onAccess: (nextAccess) => {
+					setConnection((prev) =>
+						prev.session === session && prev.access !== nextAccess
+							? { ...prev, access: nextAccess }
+							: prev
+					);
+					optsRef.current.onAccess?.(nextAccess);
+				}
+			});
+		} finally {
+			mountingViews--;
+		}
+		return off;
+	}, [session, sync, options.readonly, ready]);
 
 	useEffect(() => {
 		if (!sync || session.destroyed) {
@@ -785,7 +807,13 @@ const EdytorHost = ({
 
 	useIsomorphicLayoutEffect(() => {
 		const host = hostRef.current;
-		if (!live || !host || destroyedEditors.has(editor)) return;
+		if (!host || destroyedEditors.has(editor)) return;
+		if (!live) {
+			host.setAttribute('data-edytor', '');
+			host.setAttribute('role', 'textbox');
+			host.setAttribute('aria-multiline', 'true');
+			return;
+		}
 		mountingViews++;
 		let view: ReturnType<typeof createView>;
 		try {
@@ -1029,11 +1057,11 @@ export const CollaborativeEdytor = ({
 		return () => {
 			carets.destroy();
 		};
-	}, [handle.editor, handle.presence]);
+	}, [handle.editor, handle.presence, ready]);
 
 	const renderedChildren =
 		typeof children === 'function' ? children(handle.editor, handle) : children;
-	const holdSsr = !ready && Boolean(initial) && ssr !== false;
+	const holdSsr = !ready && hasInitialBlocks(initial) && ssr !== false;
 
 	return createElement(
 		EditorContext.Provider,
@@ -1100,21 +1128,20 @@ export const reactBlock = (
 		const childrenRef = makeSlotRef(childrenSlot);
 		let destroyed = false;
 
-		const render = (current: BlockRecord) => {
+		const render = (current: BlockRecord, sync: boolean) => {
 			if (destroyed) return;
-			renderRoot(
-				root,
-				createElement(
-					EditorContext.Provider,
-					{ value: editor },
-					createElement(Component, { block: current, editor, contentRef, childrenRef })
-				)
+			const el = createElement(
+				EditorContext.Provider,
+				{ value: editor },
+				createElement(Component, { block: current, editor, contentRef, childrenRef })
 			);
+			if (sync) renderRoot(root, el);
+			else root.render(el);
 		};
 
-		render(block);
+		render(block, true);
 		return {
-			update: render,
+			update: (next) => render(next, false),
 			destroy: () => {
 				if (destroyed) return;
 				destroyed = true;

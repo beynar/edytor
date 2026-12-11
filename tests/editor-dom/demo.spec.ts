@@ -42,7 +42,7 @@ const rootOrder = (page: Page) =>
 test.describe('document demo', () => {
 	test('keeps code block hover consistent with the code surface', async ({ page }) => {
 		const issues = trackPageIssues(page);
-		await page.goto(`/?doc=demo-code-${Date.now()}`);
+		await gotoDemo(page, 'demo-code');
 		const code = page.locator('[data-edytor-block="page-code"] [data-edytor-content]');
 		await expect(code).toBeVisible();
 		const background = await code.evaluate((node) => getComputedStyle(node).backgroundColor);
@@ -55,7 +55,7 @@ test.describe('document demo', () => {
 
 	test('the block menu keeps its block selected, then returns to text', async ({ page }) => {
 		const issues = trackPageIssues(page);
-		await page.goto(`/?doc=demo-menu-${Date.now()}`);
+		await gotoDemo(page, 'demo-menu');
 		const block = page.locator('[data-edytor-block="page-section-intro"]');
 		await openBlockMenu(page, 'page-section-intro');
 		await page.getByTestId('block-menu-turnInto').hover();
@@ -77,7 +77,7 @@ test.describe('document demo', () => {
 	// nesting step (24px) right of its text start (Notion's zones).
 	test('places a dragged block on a new line inside a bullet', async ({ page }) => {
 		const issues = trackPageIssues(page);
-		await page.goto(`/?doc=demo-bullet-${Date.now()}`);
+		await gotoDemo(page, 'demo-bullet');
 		const target = page.locator('[data-edytor-block="page-bullet-two"]');
 		await target.scrollIntoViewIfNeeded();
 		const targetBox = await target.boundingBox();
@@ -109,7 +109,7 @@ test.describe('document demo', () => {
 	]) {
 		test(`places a dragged block below ${name} content`, async ({ page }) => {
 			const issues = trackPageIssues(page);
-			await page.goto(`/?doc=demo-${name}-${Date.now()}`);
+			await gotoDemo(page, `demo-${name}`);
 			const target = page.locator(`[data-edytor-block="${blockId}"]`);
 			await target.scrollIntoViewIfNeeded();
 			const targetBox = await target.boundingBox();
@@ -219,7 +219,7 @@ test.describe('document demo', () => {
 			}
 		});
 
-		await page.goto(`/?doc=demo-hydrate-${Date.now()}`);
+		await gotoDemo(page, 'demo-hydrate');
 		await expect(page.locator('[data-edytor]')).toBeVisible();
 		await expect(page.getByRole('heading', { name: /A calmer place to think/ })).toBeVisible();
 		const textIndex = await page
@@ -317,7 +317,7 @@ test.describe('document demo', () => {
 
 	test('creates an editable code block from the slash menu', async ({ page }) => {
 		const issues = trackPageIssues(page);
-		await page.goto(`/?doc=demo-slash-code-${Date.now()}`);
+		await gotoDemo(page, 'demo-slash-code');
 		await page.locator('[data-edytor-block="page-end"] [data-edytor-content]').click();
 		await page.keyboard.type('/code');
 		await expect(page.getByTestId('slash-menu-item')).toHaveText('Code');
@@ -333,7 +333,7 @@ test.describe('document demo', () => {
 		test.skip(browserName !== 'chromium', 'Clipboard permission is verified in Chromium');
 		const issues = trackPageIssues(page);
 		await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-		await page.goto(`/?doc=demo-copy-${Date.now()}`);
+		await gotoDemo(page, 'demo-copy');
 		await expect(page.locator('#block-page-callout')).toHaveCount(1);
 
 		const copyBtn = page

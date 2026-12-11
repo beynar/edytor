@@ -986,9 +986,8 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				const atZero =
 					!domPt || (isCol(domPt) && domPt.anchor.block === d.order()[0] && !domPt.anchor.offset);
 				if (
-					!domSel ||
 					isBlocks(sel) ||
-					(!fromPointer && (atZero || (!isCollapsed(sel) && domSel.isCollapsed)))
+					(!fromPointer && (!domSel || atZero || (!isCollapsed(sel) && domSel.isCollapsed)))
 				)
 					syncDomSelection();
 			}

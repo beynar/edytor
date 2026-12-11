@@ -2757,4 +2757,59 @@ test.describe('browser selection behavior', () => {
 
 		issues.assertClean();
 	});
+
+	test('clicking another paragraph after focusing an external input does not overwrite the prior selection', async ({
+		page
+	}) => {
+		const issues = trackPageIssues(page);
+
+		await gotoSelectionFixture(page, '/test/dom?scenario=basic');
+		await expect.poll(() => readRootLines(page)).toEqual(['', 'note', 'tail']);
+
+		await page.evaluate(() => {
+			document.querySelector('[data-testid="ext-title-input"]')?.remove();
+			const input = document.createElement('input');
+			input.type = 'text';
+			input.setAttribute('data-testid', 'ext-title-input');
+			input.value = 'Page title';
+			document.body.prepend(input);
+		});
+
+		// 1. Select text in paragraph 1 ('note', offsets 0..4)
+		await setSelectionByTextIndex(page, 1, 0, 1, 4);
+		await expectSelection(page, {
+			startBlockPath: [1],
+			endBlockPath: [1],
+			yStart: 0,
+			yEnd: 4,
+			isCollapsed: false
+		});
+
+		// 2. Click the external <input> so focus leaves [data-edytor]
+		const extInput = page.getByTestId('ext-title-input');
+		await extInput.click();
+		await expect(extInput).toBeFocused();
+
+		// 3. Click inside paragraph 2 ('tail') and type 'ZZ'
+		await clickTextOffsetWithPointer(page, { textIndex: 2, offset: 2 });
+		await page.keyboard.type('ZZ');
+
+		// 4. Paragraph 1 ('note') must remain untouched and paragraph 2 ('tail') must contain 'ZZ'
+		await expect
+			.poll(async () => {
+				const lines = await readRootLines(page);
+				return { p1: lines[1], p2: lines[2] };
+			})
+			.toEqual({
+				p1: 'note',
+				p2: expect.stringContaining('ZZ')
+			});
+
+		const lines = await readRootLines(page);
+		expect(lines[1]).toBe('note');
+		expect(lines[2]).toContain('ZZ');
+		expect(lines[2]?.replace('ZZ', '')).toBe('tail');
+
+		issues.assertClean();
+	});
 });

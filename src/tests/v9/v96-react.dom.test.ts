@@ -5,6 +5,7 @@ import {
 	act,
 	createElement,
 	useEffect,
+	useLayoutEffect,
 	useState,
 	type ComponentType,
 	type ReactNode
@@ -23,6 +24,7 @@ import {
 	codePlugin,
 	columnsPlugin,
 	createEditor,
+	createView,
 	deleteBlocks,
 	insertText,
 	point,
@@ -33,6 +35,7 @@ import {
 	setMark,
 	splitBlock,
 	tablePlugin,
+	tocPlugin,
 	toggleMark,
 	type Editor,
 	type JsonDoc,
@@ -1609,6 +1612,581 @@ describe('v9.6 React SSR, hydration, hooks, collaboration & islands', () => {
 				root.unmount();
 			});
 			await flushMicrotasks();
+		}
+	});
+
+	// ── Opus Round-2 Hardened Regression Suite (B3, B4, P2s) ────────────────
+
+	test('B3: React remote carets survive room change (while unreachable & after syncing room 1) and <Activity> hide/show when initial is set', async () => {
+		const origWS = globalThis.WebSocket;
+		const { ControllableWS, sockets } = makeControllableWebSocket();
+		globalThis.WebSocket = ControllableWS as unknown as typeof WebSocket;
+
+		const doc: JsonDoc = {
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Remote carets body' }] }]
+		};
+
+		const RoomApp = ({ room }: { room: string }) =>
+			createElement(CollaborativeEdytor, {
+				room,
+				initial: doc,
+				url: 'ws://unreachable.invalid',
+				offline: false,
+				plugins: [richTextPlugin()]
+			});
+
+		try {
+			// Part A: room change while unreachable
+			const c1 = makeContainer();
+			const r1 = createRoot(c1);
+			await act(async () => {
+				r1.render(createElement(RoomApp, { room: 'b3-room-1' }));
+			});
+			await flushMicrotasks();
+
+			expect(c1.querySelectorAll('[data-edytor-remote-carets]').length).toBe(1);
+			expect(c1.querySelector('[data-edytor]')).not.toBeNull();
+
+			await act(async () => {
+				r1.render(createElement(RoomApp, { room: 'b3-room-2' }));
+			});
+			await flushMicrotasks();
+
+			expect(c1.querySelectorAll('[data-edytor-remote-carets]').length).toBe(1);
+			expect(c1.querySelector('[data-edytor]')).not.toBeNull();
+
+			await act(async () => {
+				r1.unmount();
+			});
+			await flushMicrotasks();
+
+			// Part B: room change AFTER syncing room 1 so view.destroy() runs and strips data-edytor
+			const c2 = makeContainer();
+			const r2 = createRoot(c2);
+			const wsBeforeSyncCase = sockets.length;
+			await act(async () => {
+				r2.render(createElement(RoomApp, { room: 'b3-room-1' }));
+			});
+			await flushMicrotasks();
+
+			expect(c2.querySelectorAll('[data-edytor-remote-carets]').length).toBe(1);
+			const room1Ws = sockets[wsBeforeSyncCase]!;
+			expect(room1Ws).toBeDefined();
+
+			await act(async () => {
+				room1Ws.completeSync();
+			});
+			await flushMicrotasks();
+
+			const liveHost = c2.querySelector('[data-edytor]') as HTMLElement;
+			expect(liveHost).not.toBeNull();
+			expect(liveHost.contentEditable).toBe('true');
+			expect(c2.querySelectorAll('[data-edytor-remote-carets]').length).toBe(1);
+
+			// Switch to room 2 (room 1's view.destroy() strips data-edytor; room 2 starts held)
+			await act(async () => {
+				r2.render(createElement(RoomApp, { room: 'b3-room-2' }));
+			});
+			await flushMicrotasks();
+
+			expect(c2.querySelector('[data-edytor]')).not.toBeNull();
+			expect(liveHost.hasAttribute('data-edytor')).toBe(true);
+			expect(c2.querySelectorAll('[data-edytor-remote-carets]').length).toBe(1);
+
+			// Completing sync on room 2 keeps exactly 1 remote carets layer
+			const room2Ws = sockets.at(-1)!;
+			expect(room2Ws).not.toBe(room1Ws);
+			await act(async () => {
+				room2Ws.completeSync();
+			});
+			await flushMicrotasks();
+			expect(c2.querySelector('[data-edytor]')).not.toBeNull();
+			expect(c2.querySelectorAll('[data-edytor-remote-carets]').length).toBe(1);
+
+			await act(async () => {
+				r2.unmount();
+			});
+			await flushMicrotasks();
+
+			// Part C: React 19 <Activity> visible -> hidden (+ microtask flush) -> visible
+			const ActivityCollab = ({ mode }: { mode: 'visible' | 'hidden' }) =>
+				createElement(Activity, {
+					mode,
+					children: createElement(CollaborativeEdytor, {
+						room: 'b3-act',
+						initial: doc,
+						offline: false,
+						plugins: [richTextPlugin()]
+					})
+				});
+
+			const c3 = makeContainer();
+			const r3 = createRoot(c3);
+			await act(async () => {
+				r3.render(createElement(ActivityCollab, { mode: 'visible' }));
+			});
+			await flushMicrotasks();
+
+			expect(c3.querySelector('[data-edytor]')).not.toBeNull();
+			expect(c3.querySelectorAll('[data-edytor-remote-carets]').length).toBe(1);
+
+			await act(async () => {
+				r3.render(createElement(ActivityCollab, { mode: 'hidden' }));
+			});
+			await flushMicrotasks();
+
+			await act(async () => {
+				r3.render(createElement(ActivityCollab, { mode: 'visible' }));
+			});
+			await flushMicrotasks();
+
+			expect(c3.querySelector('[data-edytor]')).not.toBeNull();
+			expect(c3.querySelectorAll('[data-edytor-remote-carets]').length).toBe(1);
+
+			await act(async () => {
+				r3.unmount();
+			});
+			await flushMicrotasks();
+		} finally {
+			globalThis.WebSocket = origWS;
+		}
+	});
+
+	test('B4: readonly toggles and app useLayoutEffect/useEffect edits on reactBlock emit 0 flushSync warnings and update cleanly', async () => {
+		const { errors, warnings } = spyConsole();
+
+		const CardBlock = ({ block, editor, contentRef }: ReactBlockProps) =>
+			createElement(
+				'aside',
+				{
+					className: 'b4-card',
+					'data-label': String(block.data.label ?? ''),
+					'data-readonly': String(editor.readonly)
+				},
+				createElement('div', { className: 'b4-card-content', ref: contentRef })
+			);
+
+		const blocks = { card: reactBlock(CardBlock, { tag: 'div' }) };
+		const doc: JsonDoc = {
+			children: [{ id: 'c1', type: 'card', data: { label: 'init' }, runs: [{ text: 'Hello' }] }]
+		};
+
+		const EffectDriver = ({ step }: { step: number }) => {
+			const ed = useEdytorContext();
+			useLayoutEffect(() => {
+				if (step !== 1) return;
+				setBlockData(ed, 'c1', { label: 'from-layout' });
+				ed.setSelection(caret('c1', ed.doc.lengthOf('c1')));
+				insertText(ed, ' L');
+			}, [ed, step]);
+			useEffect(() => {
+				if (step !== 2) return;
+				setBlockData(ed, 'c1', { label: 'from-effect' });
+				ed.setSelection(caret('c1', ed.doc.lengthOf('c1')));
+				insertText(ed, ' E');
+			}, [ed, step]);
+			return null;
+		};
+
+		let editor!: Editor;
+		const App = ({ ro, step }: { ro: boolean; step: number }) =>
+			createElement(
+				Edytor,
+				{
+					initial: doc,
+					plugins: [richTextPlugin()],
+					blocks,
+					readonly: ro,
+					onEditor: (ed) => {
+						editor = ed;
+					}
+				},
+				createElement(EffectDriver, { step })
+			);
+
+		const container = makeContainer();
+		const root = createRoot(container);
+
+		await act(async () => {
+			root.render(createElement(App, { ro: false, step: 0 }));
+		});
+		await flushMicrotasks();
+
+		expect(editor.readonly).toBe(false);
+		expect(container.querySelector('aside.b4-card')?.getAttribute('data-label')).toBe('init');
+		expect(container.querySelector('aside.b4-card')?.getAttribute('data-readonly')).toBe('false');
+
+		// Toggle readonly: false -> true -> false
+		await act(async () => {
+			root.render(createElement(App, { ro: true, step: 0 }));
+		});
+		await flushMicrotasks();
+		expect(editor.readonly).toBe(true);
+		expect(container.querySelector('aside.b4-card')?.getAttribute('data-readonly')).toBe('true');
+
+		await act(async () => {
+			root.render(createElement(App, { ro: false, step: 0 }));
+		});
+		await flushMicrotasks();
+		expect(editor.readonly).toBe(false);
+		expect(container.querySelector('aside.b4-card')?.getAttribute('data-readonly')).toBe('false');
+
+		// Run app useLayoutEffect edits (setBlockData + insertText) on reactBlock
+		await act(async () => {
+			root.render(createElement(App, { ro: false, step: 1 }));
+		});
+		await flushMicrotasks();
+		expect(editor.doc.textOf('c1')).toBe('Hello L');
+		expect(container.querySelector('aside.b4-card')?.getAttribute('data-label')).toBe(
+			'from-layout'
+		);
+		expect(container.querySelector('.b4-card-content')?.textContent).toBe('Hello L');
+
+		// Run app useEffect edits (setBlockData + insertText) on reactBlock
+		await act(async () => {
+			root.render(createElement(App, { ro: false, step: 2 }));
+		});
+		await flushMicrotasks();
+		expect(editor.doc.textOf('c1')).toBe('Hello L E');
+		expect(container.querySelector('aside.b4-card')?.getAttribute('data-label')).toBe(
+			'from-effect'
+		);
+		expect(container.querySelector('.b4-card-content')?.textContent).toBe('Hello L E');
+
+		await act(async () => {
+			root.unmount();
+		});
+		await flushMicrotasks();
+
+		const allMessages = [...errors, ...warnings].map((args) => args.map(String).join(' '));
+		expect(allMessages.filter((m) => m.includes('flushSync'))).toEqual([]);
+		expect(errors).toEqual([]);
+		expect(warnings).toEqual([]);
+	});
+
+	test('P2: open empty toggle hydration in React <CollaborativeEdytor> emits 0 console errors/warnings', async () => {
+		const { errors, warnings } = spyConsole();
+		const recoverable: unknown[] = [];
+		const uncaught: unknown[] = [];
+
+		const toggleDoc: JsonDoc = {
+			children: [{ id: 'tg1', type: 'toggle', data: { open: true }, runs: [{ text: 'Open' }] }]
+		};
+
+		// Simulate true Node SSR (typeof window === 'undefined') for renderToString
+		const origWindow = globalThis.window;
+		let ssrHtml: string;
+		try {
+			vi.stubGlobal('window', undefined);
+			ssrHtml = renderToString(
+				createElement(CollaborativeEdytor, {
+					room: 't-toggle',
+					plugins: [richTextPlugin()],
+					initial: toggleDoc
+				})
+			);
+		} finally {
+			vi.stubGlobal('window', origWindow);
+		}
+
+		expect(ssrHtml).toContain('Open');
+		expect(ssrHtml).not.toContain('data-edytor-empty-body');
+
+		const container = makeContainer();
+		container.innerHTML = ssrHtml;
+		let root!: Root;
+		await act(async () => {
+			root = hydrateRoot(
+				container,
+				createElement(CollaborativeEdytor, {
+					room: 't-toggle',
+					plugins: [richTextPlugin()],
+					initial: toggleDoc
+				}),
+				{
+					onRecoverableError: (e) => recoverable.push(e),
+					onUncaughtError: (e) => uncaught.push(e)
+				}
+			);
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain('Open');
+
+		await act(async () => {
+			root.unmount();
+		});
+		await flushMicrotasks();
+
+		expect(recoverable).toEqual([]);
+		expect(uncaught).toEqual([]);
+		expect(errors).toEqual([]);
+		expect(warnings).toEqual([]);
+	});
+
+	test('P2: React hold enforces editor.readonly === true so sneaky edits are no-ops and initial seeds cleanly on sync', async () => {
+		const origWS = globalThis.WebSocket;
+		const { ControllableWS, sockets } = makeControllableWebSocket();
+		globalThis.WebSocket = ControllableWS as unknown as typeof WebSocket;
+
+		const doc: JsonDoc = {
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Seeded intact' }] }]
+		};
+
+		let handle: CollaborativeEdytorHandle | null = null;
+		const container = makeContainer();
+		const root = createRoot(container);
+
+		try {
+			const wsStart = sockets.length;
+			await act(async () => {
+				root.render(
+					createElement(CollaborativeEdytor, {
+						room: 'p2-hold-readonly',
+						url: 'ws://unreachable.invalid',
+						offline: false,
+						initial: doc,
+						plugins: [richTextPlugin()],
+						children: (_ed, h) => {
+							handle = h;
+							return null;
+						}
+					})
+				);
+			});
+			await flushMicrotasks();
+
+			expect(handle).not.toBeNull();
+			expect(handle!.editor.readonly).toBe(true);
+			// Attempt to sneak a write while held must be a no-op
+			expect(insertText(handle!.editor, 'sneak')).toBe(false);
+			expect(handle!.editor.doc.order()).toEqual([]);
+
+			// Once sync arrives, initial must seed cleanly and editor becomes writable
+			const ws = sockets[wsStart]!;
+			expect(ws).toBeDefined();
+			await act(async () => {
+				ws.completeSync();
+			});
+			await flushMicrotasks();
+
+			expect(handle!.editor.readonly).toBe(false);
+			expect(handle!.editor.doc.textOf('p1')).toBe('Seeded intact');
+			act(() => {
+				handle!.editor.setSelection(caret('p1', handle!.editor.doc.lengthOf('p1')));
+				expect(insertText(handle!.editor, '!')).toBe(true);
+			});
+			expect(handle!.editor.doc.textOf('p1')).toBe('Seeded intact!');
+
+			await act(async () => {
+				root.unmount();
+			});
+			await flushMicrotasks();
+		} finally {
+			globalThis.WebSocket = origWS;
+		}
+	});
+
+	test('P2: initial={{ children: [] }} with unreachable server is immediately live (not stuck held blank)', async () => {
+		const origWS = globalThis.WebSocket;
+		const { ControllableWS } = makeControllableWebSocket();
+		globalThis.WebSocket = ControllableWS as unknown as typeof WebSocket;
+
+		let handle: CollaborativeEdytorHandle | null = null;
+		const container = makeContainer();
+		const root = createRoot(container);
+
+		try {
+			await act(async () => {
+				root.render(
+					createElement(CollaborativeEdytor, {
+						room: 'p2-empty-initial',
+						url: 'ws://unreachable.invalid',
+						offline: false,
+						initial: { children: [] },
+						plugins: [richTextPlugin()],
+						children: (_ed, h) => {
+							handle = h;
+							return null;
+						}
+					})
+				);
+			});
+			await flushMicrotasks();
+
+			const host = container.querySelector('[data-edytor]') as HTMLElement;
+			expect(host).not.toBeNull();
+			expect(host.contentEditable).toBe('true');
+			expect(host.getAttribute('aria-readonly')).toBe('false');
+			expect(handle!.editor.readonly).toBe(false);
+
+			// Confirm the immediately-live editor accepts edits without waiting for server sync
+			act(() => {
+				expect(insertText(handle!.editor, 'Typed offline')).toBe(true);
+			});
+			expect(host.textContent).toContain('Typed offline');
+
+			await act(async () => {
+				root.unmount();
+			});
+			await flushMicrotasks();
+		} finally {
+			globalThis.WebSocket = origWS;
+		}
+	});
+
+	test('P2: ID-less heading + toc hydration AND <pre> starting with \\r\\n hydrate with 0 errors/warnings', async () => {
+		const { errors, warnings } = spyConsole();
+		const recoverable: unknown[] = [];
+		const uncaught: unknown[] = [];
+		const hydrateOpts = {
+			onRecoverableError: (e: unknown) => recoverable.push(e),
+			onUncaughtError: (e: unknown) => uncaught.push(e)
+		};
+
+		// Part A: ID-less headings + TOC
+		const tocDoc: JsonDoc = {
+			children: [
+				{ type: 'toc' },
+				{ type: 'heading', data: { level: 1 }, runs: [{ text: 'Overview' }] },
+				{ type: 'heading', data: { level: 2 }, runs: [{ text: 'Details' }] }
+			]
+		};
+		const ssrToc = renderToString(
+			createElement(Edytor, {
+				initial: tocDoc,
+				plugins: [richTextPlugin(), tocPlugin()]
+			})
+		);
+		expect(ssrToc).toContain('data-edytor-toc');
+		expect(ssrToc).toContain('Overview');
+		expect(ssrToc).toContain('Details');
+
+		const containerToc = makeContainer();
+		containerToc.innerHTML = ssrToc;
+		let rootToc!: Root;
+		await act(async () => {
+			rootToc = hydrateRoot(
+				containerToc,
+				createElement(Edytor, {
+					initial: tocDoc,
+					plugins: [richTextPlugin(), tocPlugin()]
+				}),
+				hydrateOpts
+			);
+		});
+		await flushMicrotasks();
+		expect(containerToc.querySelector('[data-edytor-toc]')).not.toBeNull();
+
+		// Part B: <pre> starting with \r\n
+		const crlfDoc: JsonDoc = {
+			children: [
+				{
+					type: 'code',
+					data: { language: 'ts' },
+					runs: [{ text: '\r\nconst crlf = true;' }]
+				}
+			]
+		};
+		const ssrCrlf = renderToString(
+			createElement(Edytor, {
+				initial: crlfDoc,
+				plugins: [richTextPlugin(), codePlugin()]
+			})
+		);
+		expect(ssrCrlf).toContain('<pre');
+		expect(ssrCrlf).toContain('<span>');
+
+		const containerCrlf = makeContainer();
+		containerCrlf.innerHTML = ssrCrlf;
+		let rootCrlf!: Root;
+		await act(async () => {
+			rootCrlf = hydrateRoot(
+				containerCrlf,
+				createElement(Edytor, {
+					initial: crlfDoc,
+					plugins: [richTextPlugin(), codePlugin()]
+				}),
+				hydrateOpts
+			);
+		});
+		await flushMicrotasks();
+		expect(containerCrlf.querySelector('pre')?.textContent).toContain('const crlf = true;');
+
+		await act(async () => {
+			rootToc.unmount();
+			rootCrlf.unmount();
+		});
+		await flushMicrotasks();
+
+		expect(recoverable).toEqual([]);
+		expect(uncaught).toEqual([]);
+		expect(errors).toEqual([]);
+		expect(warnings).toEqual([]);
+	});
+
+	test('P2: render.ts !def?.mount guard preserves detached-slot custom mount block UI across setBlockData patch', () => {
+		let collapsedEl: HTMLElement | null = null;
+		let detachedContentSlot: HTMLElement | null = null;
+
+		const editor = createEditor({
+			initial: {
+				children: [
+					{
+						id: 'm1',
+						type: 'collapsible',
+						data: { count: 0 },
+						runs: [{ text: 'PRESERVE_TEXT' }]
+					}
+				]
+			},
+			blocks: {
+				collapsible: {
+					tag: 'div',
+					mount: (el, { block, contentSlot }) => {
+						// Intentionally keep contentSlot detached to represent a collapsed custom mount block
+						detachedContentSlot = contentSlot;
+						const em = document.createElement('em');
+						em.setAttribute('data-testid', 'collapsed-ui');
+						em.setAttribute('data-count', String(block.data.count ?? 0));
+						em.textContent = 'collapsed';
+						el.replaceChildren(em);
+						collapsedEl = em;
+						return {
+							update: (next) => {
+								em.setAttribute('data-count', String(next.data.count ?? 0));
+							}
+						};
+					}
+				}
+			}
+		});
+
+		const host = makeContainer();
+		const view = createView(editor, host);
+
+		try {
+			const blockEl = host.querySelector('[data-edytor-block="m1"]') as HTMLElement;
+			expect(blockEl).not.toBeNull();
+			expect(collapsedEl).not.toBeNull();
+			expect(detachedContentSlot).not.toBeNull();
+			expect(blockEl.contains(collapsedEl)).toBe(true);
+			expect(blockEl.contains(detachedContentSlot)).toBe(false);
+			expect(editor.doc.textOf('m1')).toBe('PRESERVE_TEXT');
+
+			// Patch block data -> invokes syncParents() in render.ts
+			setBlockData(editor, 'm1', { count: 1 });
+
+			// !def?.mount guard must NOT remove collapsed-ui or forcibly reattach contentSlot
+			const found = host.querySelector('[data-edytor-block="m1"] [data-testid="collapsed-ui"]');
+			expect(found).toBe(collapsedEl);
+			expect(found?.textContent).toBe('collapsed');
+			expect(found?.getAttribute('data-count')).toBe('1');
+			expect(blockEl.contains(detachedContentSlot)).toBe(false);
+			expect(editor.doc.textOf('m1')).toBe('PRESERVE_TEXT');
+		} finally {
+			view.destroy();
+			editor.destroy();
 		}
 	});
 });

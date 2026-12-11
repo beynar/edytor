@@ -775,7 +775,8 @@ export const staticTree = (doc: JsonDoc | null | undefined, kinds?: KindsInput):
 						const child = contentChildren[i]!;
 						if (typeof child !== 'string') break;
 						if (!child) continue;
-						if (child.startsWith('\n')) contentChildren[i] = el('span', undefined, [child]);
+						if (child.startsWith('\n') || child.startsWith('\r'))
+							contentChildren[i] = el('span', undefined, [child]);
 						break;
 					}
 				}

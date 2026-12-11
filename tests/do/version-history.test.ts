@@ -380,8 +380,8 @@ describe('H11 · two versions a day, only when changed', () => {
 const afternoon = async (room: string) => {
 	await clockTo(room, '2026-10-06T08:00:00Z');
 	const ada = await writer(room, 'ada');
-	await clockTo(room, '2026-10-06T12:00:00Z');
 	await vi.waitFor(async () => expect((await roomJSON(room)).children).toHaveLength(3));
+	await clockTo(room, '2026-10-06T12:00:00Z');
 	await fire(room);
 	const key = `history/${room}/2026-10-06-am`;
 	const morning = (await inRoom(room, (r) => r.readHistory(key)))!;

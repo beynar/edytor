@@ -220,7 +220,7 @@ describe('WU-06 · credential expiry', () => {
 		const room = 'timed-expiry-alarm';
 		const stub = env.TIMED.getByName(room);
 		// Pin the fake clock to tomorrow's UTC noon (> Date.now() so routeDocumentSocket accepts the
-		// dial, and 12h away from UTC midnight so the daily snapshot alarm cannot preempt `first`).
+		// dial, and 12h away from UTC midnight/next-noon history slot boundaries so they cannot preempt `first`).
 		const start = Math.floor(Date.now() / 86_400_000) * 86_400_000 + 36 * 3_600_000;
 		await runInDurableObject(stub, (_r, state) => setNow(state.storage.sql, start));
 		const first = start + 60_000;

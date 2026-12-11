@@ -63,11 +63,12 @@ pnpm check:size            # builds the minimal probe and compares it with bundl
 After `pnpm test:crdt`, restore `src/tests/crdt/random/failures/seed-37.json` and `seed-59.json`
 (`git checkout -- src/tests/crdt/random/failures`) and delete any stray `seed-*.doc.json`.
 
-**Browser lanes** (Chromium on every pull request, sharded in four; the rest nightly in
-`.github/workflows/nightly.yml`):
+**Browser lanes** (Chromium, sharded in four, and hosted Miniflare + 3 browsers on every pull
+request; the rest nightly in `.github/workflows/nightly.yml`):
 
 ```bash
 pnpm test:integration --project=chromium
+pnpm test:hosted --project=chromium   # real browsers through the room in Miniflare (ports 4195/4196)
 pnpm test:integration --project=firefox
 pnpm test:integration --project=webkit
 pnpm test:integration --project=mobile-chromium
@@ -84,7 +85,6 @@ rows are necessary, not sufficient.
 **Release lanes** (the maintainer runs them before a release; not in CI):
 
 ```bash
-pnpm test:hosted --project=chromium   # real browsers through the room in Miniflare (ports 4195/4196)
 tests/packed-consumer/run.sh          # the packed tarball: node, Worker, Svelte build, strict tsc
 pnpm bench:crdt                       # engine and facade timings, the scale workload included
 ```
@@ -177,9 +177,9 @@ ruleset (Settings → Rules → Rulesets):
   "Require status checks to pass before merging" with `CI passed`, "Require branches to be up to
   date before merging" and "Do not allow bypassing the above settings".)
 
-`publish.yml` runs on a `v*` tag: it calls `ci.yml` on the tagged commit with the Chromium lane
-and publishes to npm only when it passed (`next` for a `-next.N` pre-release, `latest` for a
-release candidate and a release). `nightly.yml` runs Firefox, WebKit, the mobile
+`publish.yml` runs on a `v*` tag: it calls `ci.yml` on the tagged commit with the Chromium and
+hosted Miniflare browser lanes and publishes to npm only when it passed (`next` for a `-next.N`
+pre-release, `latest` for a release candidate and a release). `nightly.yml` runs Firefox, WebKit, the mobile
 projects, CDP, DST and the registry install every night on `master` (WebKit's projects, CDP and DST on macOS:
 Apple's WebKit and the Mac keys the specs press; on another host the shared fixture makes an
 emulated Safari or iPhone report that host's platform, so `mod` is the key a spec presses); a

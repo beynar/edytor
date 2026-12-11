@@ -11,6 +11,7 @@
 	const readonly = params.get('readonly') === '1';
 	const dark = params.get('theme') === 'dark';
 	const comments = params.get('comments') === '1';
+	const review = params.get('review') === '1' || comments;
 	const people = [
 		{ id: 'ada', label: 'Ada Lovelace' },
 		{ id: 'alan', label: 'Alan Turing' }
@@ -71,6 +72,7 @@
 		{properties}
 		{upload}
 		{comments}
+		{review}
 		user="ada"
 		bind:editor
 	/>

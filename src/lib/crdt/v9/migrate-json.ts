@@ -4,7 +4,7 @@
  * Zero Yjs/engine or view imports: safe to import from `edytor/export`
  * (`fromHTML`/`fromMarkdown`) as well as `edytor/migrate`.
  */
-import type { AtomRun, BlockSpec, ContentRun, JsonDoc, Marks } from '../../core/types.js';
+import type { AtomRun, BlockSpec, ContentRun, JsonDoc, Marks } from './json.js';
 import type { JSONBlock, JSONDoc, JSONInlineBlock, JSONText } from '../../utils/json.js';
 
 export type V8MigrateOptions = {

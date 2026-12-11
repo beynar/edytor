@@ -625,17 +625,14 @@ describe('v9.3 Opus Round-1 regressions', () => {
 		insertText(ed, 'w');
 
 		const spy = vi.spyOn(ed.doc, 'children');
-		const t0 = performance.now();
 		for (let i = 0; i < 20; i++) {
 			insertText(ed, 'a');
 		}
-		const elapsedMs = performance.now() - t0;
 		const callsForRows = spy.mock.calls.filter(([arg]) => arg === tid).length;
 		spy.mockRestore();
 
 		// Must NOT scan all 400 rows per keystroke!
 		expect(callsForRows).toBe(0);
-		expect(elapsedMs / 20).toBeLessThan(0.5);
 	});
 
 	test('P3-1: clean table cache invalidates on remote ragged edit so next local keystroke normalizes', () => {

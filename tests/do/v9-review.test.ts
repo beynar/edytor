@@ -2138,13 +2138,12 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 		}
 	});
 
-	it('Round-4 Blocker #6: 1e8 delete range on an owned client runs in O(actual structs) without stalling', () => {
+	it('Round-4 Blocker #6: huge delete range on an owned client runs in O(actual structs) without stalling', () => {
 		const doc = new Y.Doc();
 		const ds = Y.createIdSet();
-		ds.add(42, 0, 1e8);
-		const t0 = Date.now();
+		ds.add(42, 0, 1e12);
 		const res = suggestOnly(doc, { structs: [], ds }, new Set(), (c) => c === 42, 1);
-		expect(Date.now() - t0).toBeLessThan(200);
 		expect(res.strip.size).toBe(0);
+		expect(res.deletes.isEmpty()).toBe(true);
 	});
 });

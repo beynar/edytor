@@ -219,7 +219,11 @@ describe('WU-06 · credential expiry', () => {
 	it('the alarm closes a silent socket at its expiry (4401) and re-arms for the next one', async () => {
 		const room = 'timed-expiry-alarm';
 		const stub = env.TIMED.getByName(room);
-		const first = Date.now() + 60_000;
+		// Pin the fake clock to tomorrow's UTC noon (> Date.now() so routeDocumentSocket accepts the
+		// dial, and 12h away from UTC midnight so the daily snapshot alarm cannot preempt `first`).
+		const start = Math.floor(Date.now() / 86_400_000) * 86_400_000 + 36 * 3_600_000;
+		await runInDurableObject(stub, (_r, state) => setNow(state.storage.sql, start));
+		const first = start + 60_000;
 		const second = first + 60_000;
 		const a = await writer(room, 'ada', { expires: first });
 		const b = await writer(room, 'bob', { expires: second });

@@ -155,7 +155,7 @@ and behaviour changes update the page that documents them in `site/content/docs`
 `ci.yml` runs on every push and pull request. Its last job needs every lane and fails when one
 failed or was cancelled. In a pull request run it is named **`CI passed`**, the one check to
 require; in every other run it carries its event (`CI passed (push)`, `CI passed
-(workflow_dispatch)`), because those runs skip the Chromium lane unless asked (`browsers`, a
+(workflow_dispatch)`), because those runs skip the Chromium and hosted Miniflare browser lanes unless asked (`browsers`, a
 boolean input of a manual run and of a `workflow_call`). A branch with an open pull request
 therefore runs the gate lanes twice per commit (its push run and its pull request run); only the
 pull request run decides the merge. When several runs report the same check name GitHub keeps the

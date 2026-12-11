@@ -116,6 +116,18 @@ describe('ci.yml — the gate on every push and pull request (D9)', () => {
 		expect(runs(job).join('\n')).toMatch(/--shard=\$\{\{ matrix\.shard \}\}\/\d/);
 	});
 
+	it('runs the hosted Miniflare + browser lane on a pull request (or when a caller asks) with all 3 engines', () => {
+		const hosted = jobs(ci).get('hosted');
+		expect(hosted).toBeDefined();
+		expect(hosted!).toMatch(
+			/^ {4}if: github\.event_name == 'pull_request' \|\| inputs\.browsers$/m
+		);
+		expect(runs(hosted!).join('\n')).toContain('pnpm test:hosted --project=chromium');
+		expect(runs(hosted!).join('\n')).toMatch(
+			/playwright install --with-deps chromium firefox webkit/
+		);
+	});
+
 	it("'CI passed' needs every other job and fails unless each succeeded or was skipped", () => {
 		const all = jobs(ci);
 		const [name, job] = [...all].find(([, job]) => /^ {4}name: .*CI passed/m.test(job))!;

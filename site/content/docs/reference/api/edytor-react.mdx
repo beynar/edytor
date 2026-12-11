@@ -169,7 +169,7 @@ Renders a static React element tree during SSR and the initial hydration pass fo
 warnings, then swaps seamlessly to the live imperative view before browser paint for zero CLS.
 
 ```ts
-declare const EdytorContent: ({ editor, ssr, ssrDoc, id, className, translate, spellCheck, autoCorrect, autoComplete, autoCapitalize, "aria-label": ariaLabel, "aria-labelledby": ariaLabelledby, "aria-describedby": ariaDescribedby }: EdytorContentProps) => ReactNode;
+declare const EdytorContent: (props: EdytorContentProps) => ReactNode;
 ```
 
 ## EdytorContentProps

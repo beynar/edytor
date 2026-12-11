@@ -45,7 +45,17 @@ type KindsInput =
 			readonly blocks?: KindMap<BlockDef>;
 			readonly marks?: KindMap<MarkDef>;
 			readonly atoms?: KindMap<AtomDef>;
+			readonly readonly?: boolean;
 	  };
+
+const MAX_DEPTH = 64;
+const ED = 'data-edytor-';
+const CONTENT = 'data-edytor-content';
+const CHILDREN = 'data-edytor-children';
+const CE = 'contenteditable';
+const NOOPENER = 'noopener noreferrer';
+const CAP_CLS = 'v9-caption';
+const UNTITLED = 'Untitled';
 
 const SAFE_TAG = /^[a-z][a-z0-9-]*$/i;
 const SAFE_ATTR_NAME = /^[a-z_:][a-z0-9_.:-]*$/i;
@@ -53,44 +63,15 @@ const SAFE_DATA_IMAGE = /^data:image\/(?!svg)[a-z0-9.+-]+[;,]/i;
 const UNSAFE_STYLE = /(?:url|expression)\s*\(|@import|behavior\s*:|-moz-binding|[<>]/i;
 const RTL_RE = /[\u0591-\u07FF\u200F\uFB1D-\uFDFD\uFE70-\uFEFC]/;
 const LTR_RE = /[A-Za-z\u00C0-\u02B8\u0370-\u0590\u0800-\u1FFF\u2C00-\uFB1C]/;
+const EMBED_ID_RE = /^[\w-]{1,128}$/;
 
-const UNSAFE_TAGS: Readonly<Record<string, 1>> = {
-	script: 1,
-	style: 1,
-	iframe: 1,
-	object: 1,
-	embed: 1,
-	link: 1,
-	meta: 1,
-	base: 1,
-	applet: 1,
-	form: 1,
-	frame: 1,
-	frameset: 1,
-	noscript: 1,
-	template: 1,
-	title: 1,
-	head: 1,
-	html: 1,
-	body: 1
-};
-
-const VOID_TAGS: Readonly<Record<string, 1>> = {
-	area: 1,
-	base: 1,
-	br: 1,
-	col: 1,
-	embed: 1,
-	hr: 1,
-	img: 1,
-	input: 1,
-	link: 1,
-	meta: 1,
-	param: 1,
-	source: 1,
-	track: 1,
-	wbr: 1
-};
+const UNSAFE_TAG_RE =
+	/^(?:script|style|iframe|object|embed|link|meta|base|applet|form|frame|frameset|noscript|template|title|head|html|body)$/;
+const VOID_TAG_RE = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
+const CONTAINER_RE = /^(?:table|tableRow|columns|column)$/;
+const VOID_TYPE_RE = /^(?:divider|image|video|audio|file|embed|bookmark|page|equation|toc)$/;
+const DIV_BLOCK_RE =
+	/^(?:bullet|bulleted-list-item|ordered|numbered-list-item|todo|todo-item|toggle|callout|tableCell)$/;
 
 const DEFAULT_MARK_TAGS: Readonly<Record<string, string>> = {
 	bold: 'strong',
@@ -102,29 +83,19 @@ const DEFAULT_MARK_TAGS: Readonly<Record<string, string>> = {
 	subscript: 'sub'
 };
 
-const DEFAULT_CONTAINER_TYPES: Readonly<Record<string, 1>> = {
-	table: 1,
-	tableRow: 1,
-	columns: 1,
-	column: 1
-};
-
-const DEFAULT_VOID_TYPES: Readonly<Record<string, 1>> = {
-	divider: 1,
-	image: 1,
-	video: 1,
-	audio: 1,
-	file: 1,
-	embed: 1,
-	bookmark: 1,
-	page: 1,
-	equation: 1
-};
-
 const hasOwn = (obj: Record<string, unknown>, key: string): boolean =>
 	Object.prototype.hasOwnProperty.call(obj, key);
 
+const isRec = (v: unknown): v is Record<string, unknown> =>
+	!!v && typeof v === 'object' && !Array.isArray(v);
+
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+const safeStr = (v: unknown): string =>
+	typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? `${v}` : '';
+
+const safeNum = (v: unknown): number =>
+	typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
 
 const tryCall = <T>(fn: () => T, fallback: T): T => {
 	try {
@@ -136,21 +107,18 @@ const tryCall = <T>(fn: () => T, fallback: T): T => {
 
 const safeTag = (raw: unknown, fallback: string): string => {
 	const t = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-	return t && SAFE_TAG.test(t) && !hasOwn(UNSAFE_TAGS, t) ? t : fallback;
+	return t && SAFE_TAG.test(t) && !UNSAFE_TAG_RE.test(t) ? t : fallback;
 };
 
 const sanitizeSrc = (raw: unknown): string | null => {
-	if (typeof raw !== 'string') return null;
-	const trimmed = raw.trim();
-	if (!trimmed) return null;
-	if (SAFE_DATA_IMAGE.test(trimmed)) return trimmed;
-	return sanitizeLinkHref(trimmed) ?? safeMediaSrc(trimmed);
+	const t = typeof raw === 'string' ? raw.trim() : '';
+	if (!t) return null;
+	return SAFE_DATA_IMAGE.test(t) ? t : (sanitizeLinkHref(t) ?? safeMediaSrc(t));
 };
 
 const sanitizeStyle = (raw: string): string | null => {
-	const trimmed = raw.trim();
-	if (!trimmed || UNSAFE_STYLE.test(trimmed)) return null;
-	return trimmed;
+	const t = raw.trim();
+	return t && !UNSAFE_STYLE.test(t) ? t : null;
 };
 
 const lookupKind = <T>(source: KindMap<T> | undefined, key: string): T | undefined => {
@@ -176,26 +144,23 @@ const applySafeAttrs = (
 			delete target[key];
 			continue;
 		}
-		const val = String(rawVal);
-		if (lower === 'href' || lower === 'xlink:href') {
-			const safe = sanitizeLinkHref(val);
-			if (safe) target[key] = safe;
-			else delete target[key];
-			continue;
-		}
-		if (lower === 'src') {
-			const safe = sanitizeSrc(val);
-			if (safe) target[key] = safe;
-			else delete target[key];
-			continue;
-		}
-		if (lower === 'style') {
-			const safe = sanitizeStyle(val);
-			if (safe) target[key] = safe;
-			else delete target[key];
-			continue;
-		}
-		target[key] = val;
+		const val =
+			typeof rawVal === 'string'
+				? rawVal
+				: typeof rawVal === 'number' || typeof rawVal === 'boolean'
+					? `${rawVal}`
+					: null;
+		if (val === null) continue;
+		const safe =
+			lower === 'href' || lower === 'xlink:href'
+				? sanitizeLinkHref(val)
+				: lower === 'src'
+					? sanitizeSrc(val)
+					: lower === 'style'
+						? sanitizeStyle(val)
+						: val;
+		if (safe !== null) target[key] = safe;
+		else delete target[key];
 	}
 };
 
@@ -205,17 +170,18 @@ const el = (
 	children?: readonly StaticNode[]
 ): StaticElementNode => {
 	const safe = safeTag(tag, 'div');
-	const hasAttrs = !!attrs && Object.keys(attrs).length > 0;
-	const hasChildren = !hasOwn(VOID_TAGS, safe) && !!children && children.length > 0;
 	return {
 		tag: safe,
-		...(hasAttrs ? { attrs } : {}),
-		...(hasChildren ? { children } : {})
+		...(attrs && Object.keys(attrs).length ? { attrs } : {}),
+		...(!VOID_TAG_RE.test(safe) && children?.length ? { children } : {})
 	};
 };
 
+const extA = (cls: string, href: string, kids: readonly StaticNode[]): StaticElementNode =>
+	el('a', { class: cls, href, rel: NOOPENER, target: '_blank' }, kids);
+
 const markEntries = (marks?: Marks): [string, unknown][] =>
-	marks
+	isRec(marks)
 		? Object.entries(marks)
 				.filter(([, v]) => v != null && v !== false)
 				.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -226,24 +192,26 @@ const headingLevel = (data: Record<string, unknown>): 1 | 2 | 3 => {
 	return v === 2 || v === 'h2' ? 2 : v === 3 || v === 'h3' ? 3 : 1;
 };
 
-const defaultBlockTag = (type: string, data: Record<string, unknown>): string => {
-	if (type === 'heading') return `h${headingLevel(data)}`;
-	if (type === 'quote') return 'blockquote';
-	if (type === 'code') return 'pre';
-	if (type === 'divider') return 'hr';
-	if (
-		type === 'bullet' ||
-		type === 'bulleted-list-item' ||
-		type === 'ordered' ||
-		type === 'numbered-list-item' ||
-		type === 'todo' ||
-		type === 'todo-item' ||
-		type === 'toggle' ||
-		type === 'callout' ||
-		type === 'tableCell'
-	)
-		return 'div';
-	return 'p';
+const defaultBlockTag = (type: string, data: Record<string, unknown>): string =>
+	type === 'heading'
+		? `h${headingLevel(data)}`
+		: type === 'quote'
+			? 'blockquote'
+			: type === 'code'
+				? 'pre'
+				: type === 'divider'
+					? 'hr'
+					: DIV_BLOCK_RE.test(type)
+						? 'div'
+						: 'p';
+
+const colorAttrs = (data: Record<string, unknown>): Record<string, string | null> => {
+	const out: Record<string, string | null> = {};
+	const c = sanitizeCssColorValue(data.color);
+	const bg = sanitizeCssColorValue(data.background);
+	if (c) out[`${ED}color`] = c;
+	if (bg) out[`${ED}background`] = bg;
+	return out;
 };
 
 const defaultBlockAttrs = (
@@ -251,12 +219,7 @@ const defaultBlockAttrs = (
 	data: Record<string, unknown>,
 	childCount: number
 ): Record<string, string | null> | undefined => {
-	const color = sanitizeCssColorValue(data.color);
-	const background = sanitizeCssColorValue(data.background);
-	const base: Record<string, string | null> = {};
-	if (color) base['data-edytor-color'] = color;
-	if (background) base['data-edytor-background'] = background;
-
+	const base = colorAttrs(data);
 	if (type === 'todo' || type === 'todo-item') base['data-checked'] = `${!!data.checked}`;
 	else if (type === 'toggle') base['data-open'] = `${!!data.open}`;
 	else if (type === 'callout') {
@@ -264,23 +227,21 @@ const defaultBlockAttrs = (
 		const tone = str(data.tone);
 		if (tone) base['data-tone'] = tone;
 	} else if (type === 'table') {
-		base['data-edytor-table'] = '';
-		if (data.headerRow) base['data-edytor-table-header-row'] = 'true';
-		if (data.headerColumn) base['data-edytor-table-header-column'] = 'true';
-		base['data-edytor-table-full-width'] = `${data.fullWidth !== false}`;
-	} else if (type === 'tableRow') base['data-edytor-table-row'] = '';
-	else if (type === 'tableCell') base['data-edytor-table-cell'] = '';
+		base[`${ED}table`] = '';
+		if (data.headerRow) base[`${ED}table-header-row`] = 'true';
+		if (data.headerColumn) base[`${ED}table-header-column`] = 'true';
+		base[`${ED}table-full-width`] = `${data.fullWidth !== false}`;
+	} else if (type === 'tableRow') base[`${ED}table-row`] = '';
+	else if (type === 'tableCell') base[`${ED}table-cell`] = '';
 	else if (type === 'columns') {
 		base.class = 'v9-columns';
-		base['data-edytor-columns'] = '';
-		const cnt = Number(data.count);
-		base['data-columns'] = String(
-			Number.isFinite(cnt) && cnt > 0 ? Math.floor(cnt) : childCount || 2
-		);
+		base[`${ED}columns`] = '';
+		const cnt = safeNum(data.count);
+		base['data-columns'] = `${Number.isFinite(cnt) && cnt > 0 ? Math.floor(cnt) : childCount || 2}`;
 	} else if (type === 'column') {
 		base.class = 'v9-column';
-		base['data-edytor-column'] = '';
-		const w = Number(data.width);
+		base[`${ED}column`] = '';
+		const w = safeNum(data.width);
 		if (Number.isFinite(w) && w > 0) base.style = `flex: ${w} 1 0`;
 	}
 	return Object.keys(base).length ? base : undefined;
@@ -290,12 +251,7 @@ const defaultContentAttrs = (
 	type: string,
 	data: Record<string, unknown>
 ): Record<string, string | null> | undefined => {
-	const attrs: Record<string, string | null> = {};
-	const color = sanitizeCssColorValue(data.color);
-	const background = sanitizeCssColorValue(data.background);
-	if (color) attrs['data-edytor-color'] = color;
-	if (background) attrs['data-edytor-background'] = background;
-
+	const attrs = colorAttrs(data);
 	if (type === 'heading') attrs['data-level'] = `${headingLevel(data)}`;
 	else if (type === 'bullet' || type === 'bulleted-list-item') attrs['data-list'] = 'bullet';
 	else if (type === 'ordered' || type === 'numbered-list-item') attrs['data-list'] = 'ordered';
@@ -318,50 +274,48 @@ const defaultContentAttrs = (
 };
 
 const renderAtom = (run: AtomRun, atoms: KindMap<AtomDef> | undefined): StaticElementNode => {
-	const def = lookupKind(atoms, run.type);
+	const atomType = str(run.type);
+	const def = lookupKind(atoms, atomType);
 	const tag = safeTag(def?.tag, 'span');
 	const attrs: Record<string, string> = {
-		'data-edytor-atom': str(run.id),
-		'data-edytor-atom-type': str(run.type),
-		contenteditable: 'false'
+		[`${ED}atom`]: str(run.id),
+		[`${ED}atom-type`]: atomType,
+		[CE]: 'false'
 	};
-	if (def?.class) attrs.class = def.class;
-	const d = run.data;
+	if (typeof def?.class === 'string' && def.class) attrs.class = def.class;
+	const d = isRec(run.data) ? run.data : undefined;
 
-	if (run.type === 'mention') {
+	if (atomType === 'mention') {
 		const id = str(d?.id);
 		if (id) attrs['data-mention-id'] = id;
-		const raw = d?.label ?? id;
-		const label = raw != null && String(raw) ? String(raw) : '';
+		const label = safeStr(d?.label) || id;
 		const text = label ? (label.startsWith('@') ? label : `@${label}`) : '';
 		return el(tag, attrs, text ? [text] : undefined);
 	}
 
-	if (run.type === 'pageLink') {
+	if (atomType === 'pageLink') {
 		const id = str(d?.id);
 		if (id) attrs['data-page-id'] = id;
-		const title = str(d?.title) || str(d?.label) || 'Untitled';
+		const title = str(d?.title) || str(d?.label) || UNTITLED;
 		const icon = typeof d?.icon === 'string' ? d.icon : '📄';
 		const href = sanitizeLinkHref(d?.href);
 		const kids: StaticNode[] = [];
 		if (icon) kids.push(el('span', { class: 'icon' }, [icon]), ' ');
 		kids.push(
-			el(
-				href ? 'a' : 'span',
-				href ? { class: 'title', href, rel: 'noopener noreferrer' } : { class: 'title' },
-				[title]
-			)
+			el(href ? 'a' : 'span', href ? { class: 'title', href, rel: NOOPENER } : { class: 'title' }, [
+				title
+			])
 		);
 		return el(tag, attrs, kids);
 	}
 
-	if (run.type === 'equation') {
-		attrs['data-edytor-inline-equation'] = '';
-		const tex = str(d?.tex ?? d?.expression);
+	if (atomType === 'equation') {
+		attrs[`${ED}inline-equation`] = '';
+		const tex = str(d?.tex) || str(d?.expression);
 		return el(tag, attrs, tex ? [tex] : undefined);
 	}
 
-	const label = d?.label != null ? String(d.label) : '';
+	const label = safeStr(d?.label);
 	return el(tag, attrs, label ? [label] : undefined);
 };
 
@@ -372,209 +326,308 @@ const renderRuns = (
 ): StaticNode[] => {
 	if (!runs.length) return [el('br')];
 	const out: StaticNode[] = [];
+	let lastRun: ContentRun | undefined;
 	for (const run of runs) {
+		if (!run || typeof run !== 'object') continue;
+		lastRun = run;
 		if ('atom' in run) {
 			if (run.atom) out.push(renderAtom(run, atoms));
 			continue;
 		}
-		const text = typeof run.text === 'string' ? run.text : '';
 		const active = markEntries(run.marks);
-		let node: StaticNode = text;
+		let node: StaticNode = typeof run.text === 'string' ? run.text : '';
 		for (let i = active.length - 1; i >= 0; i--) {
 			const [name, value] = active[i]!;
 			const def = lookupKind(marks, name) ?? lookupKind(marks, name.split(':')[0]!);
-			const attrs: Record<string, string> = { 'data-edytor-mark': name };
-			let tag: string;
+			const attrs: Record<string, string> = { [`${ED}mark`]: name };
+			let tag = 'span';
 			if (def) {
 				tag = safeTag(def.tag, 'span');
-				if (def.class) attrs.class = def.class;
-				if (def.attrs) {
-					const custom = tryCall(() => def.attrs!(value), undefined);
-					applySafeAttrs(attrs, custom);
-				}
+				if (typeof def.class === 'string' && def.class) attrs.class = def.class;
+				if (def.attrs)
+					applySafeAttrs(
+						attrs,
+						tryCall(() => def.attrs!(value), undefined)
+					);
 			} else if (name === 'link') {
 				tag = 'a';
-				const rawHref =
-					typeof value === 'string'
-						? value
-						: (value as { href?: unknown } | null | undefined)?.href;
-				const href = sanitizeLinkHref(rawHref);
-				if (href) {
-					attrs.href = href;
-					attrs.rel = 'noopener noreferrer';
-					attrs.target = '_blank';
-				}
-			} else if (name === 'highlight') {
-				tag = 'mark';
+				const href = sanitizeLinkHref(
+					typeof value === 'string' ? value : isRec(value) ? value.href : undefined
+				);
+				if (href) Object.assign(attrs, { href, rel: NOOPENER, target: '_blank' });
+			} else if (
+				name === 'highlight' ||
+				name === 'textColor' ||
+				name === 'color' ||
+				name === 'backgroundColor'
+			) {
+				if (name === 'highlight') tag = 'mark';
 				const c = sanitizeCssColorValue(value);
-				if (c) attrs.style = `background:${c}`;
-			} else if (name === 'textColor' || name === 'color') {
-				tag = 'span';
-				const c = sanitizeCssColorValue(value);
-				if (c) attrs.style = `color:${c}`;
-			} else if (name === 'backgroundColor') {
-				tag = 'span';
-				const c = sanitizeCssColorValue(value);
-				if (c) attrs.style = `background-color:${c}`;
+				if (c)
+					attrs.style = `${name === 'highlight' ? 'background' : name === 'backgroundColor' ? 'background-color' : 'color'}:${c}`;
 			} else {
 				tag = safeTag(
 					hasOwn(DEFAULT_MARK_TAGS, name) ? DEFAULT_MARK_TAGS[name] : undefined,
 					'span'
 				);
 			}
-			node = hasOwn(VOID_TAGS, tag) ? el(tag, attrs) : el(tag, attrs, [node]);
+			node = VOID_TAG_RE.test(tag) ? el(tag, attrs) : el(tag, attrs, [node]);
 		}
 		out.push(node);
 	}
-	const lastRun = runs.at(-1);
+	if (!out.length) return [el('br')];
 	if (
 		lastRun &&
 		!('atom' in lastRun) &&
 		typeof lastRun.text === 'string' &&
 		lastRun.text.endsWith('\n')
 	) {
-		out.push(el('br', { 'data-edytor-trailing-br': 'true' }));
+		out.push(el('br', { [`${ED}trailing-br`]: 'true' }));
 	}
 	return out;
 };
 
 const plainTextOf = (runs: readonly ContentRun[]): string => {
 	let s = '';
-	for (const r of runs) if (!('atom' in r) && typeof r.text === 'string') s += r.text;
+	for (const r of runs)
+		if (r && typeof r === 'object' && !('atom' in r) && typeof r.text === 'string') s += r.text;
 	return s;
 };
 
 const normalizeWidth = (v: unknown): number | null => {
-	const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
+	const n = safeNum(v);
 	return Number.isFinite(n) && n >= 48 ? Math.round(n) : null;
+};
+
+const fileNameOf = (src: string): string =>
+	tryCall(() => {
+		const last = new URL(src).pathname.split('/').filter(Boolean).at(-1);
+		return last ? tryCall(() => decodeURIComponent(last), last) : src;
+	}, src);
+
+const resolveEmbed = (raw: unknown): [string, string] | null => {
+	const href = safeWebUrl(raw);
+	const u = href ? tryCall(() => new URL(href), null) : null;
+	if (!u) return null;
+	const h = u.hostname,
+		p = u.pathname.split('/').filter(Boolean),
+		[a = '', b = '', c = ''] = p,
+		ratio = 'width:100%;aspect-ratio:16 / 9';
+	if (/^(?:(?:www|m|music)\.)?youtube\.com$|^youtu\.be$|^www\.youtube-nocookie\.com$/.test(h)) {
+		const id =
+			h === 'youtu.be'
+				? a
+				: a === 'watch'
+					? u.searchParams.get('v')
+					: /^(?:shorts|embed|live)$/.test(a)
+						? b
+						: '';
+		return id && /^[\w-]{11}$/.test(id) ? ['YouTube', ratio] : null;
+	}
+	if (/^(?:(?:www|player)\.)?vimeo\.com$/.test(h))
+		return /^\d{1,12}$/.test(h[0] === 'p' ? (a === 'video' ? b : '') : a) ? ['Vimeo', ratio] : null;
+	if (/^(?:www\.)?loom\.com$/.test(h))
+		return /^(?:share|embed)$/.test(a) && /^[\da-f]{32}$/i.test(b) ? ['Loom', ratio] : null;
+	if (/^(?:www\.)?figma\.com$/.test(h))
+		return /^(?:file|design|proto|board|slides|deck)$/.test(a) && EMBED_ID_RE.test(b)
+			? ['Figma', ratio]
+			: null;
+	if (h === 'codepen.io')
+		return EMBED_ID_RE.test(a) && /^(?:pen|embed)$/.test(b) && EMBED_ID_RE.test(c)
+			? ['CodePen', 'width:100%;height:400px']
+			: null;
+	if (h === 'open.spotify.com') {
+		const q = /^(?:embed|intl-[a-z-]+)$/i.test(a) ? p.slice(1) : p;
+		return /^(?:track|album|playlist|episode|show|artist)$/.test(q[0] ?? '') &&
+			/^[a-z\d]{1,64}$/i.test(q[1] ?? '')
+			? ['Spotify', 'width:100%;height:352px']
+			: null;
+	}
+	return null;
+};
+
+type TocHeading = { readonly id: string; readonly level: number; readonly text: string };
+
+const voidSlot = (
+	tag: string,
+	def: BlockDef | undefined,
+	record: BlockRecord,
+	defaultClass: string,
+	extra?: Record<string, string>,
+	kids?: readonly StaticNode[]
+): StaticElementNode => {
+	const attrs: Record<string, string> = { [CONTENT]: '', ...extra };
+	const cls = def ? (typeof def.class === 'string' ? def.class : '') : defaultClass;
+	if (cls) attrs.class = cls;
+	if (def?.attrs)
+		applySafeAttrs(
+			attrs,
+			tryCall(() => def.attrs!(record), undefined)
+		);
+	return el(tag, attrs, kids);
 };
 
 const renderSpecialVoid = (
 	type: string,
 	data: Record<string, unknown>,
 	runs: readonly ContentRun[],
-	kinds: KindsInput | undefined
+	kinds: KindsInput | undefined,
+	def: BlockDef | undefined,
+	record: BlockRecord,
+	getHeadings: () => readonly TocHeading[]
 ): StaticNode[] | null => {
 	if (type === 'image') {
 		const align = data.align === 'left' || data.align === 'right' ? data.align : 'center';
 		const src = sanitizeSrc(data.src);
-		const alt = str(data.alt);
 		const w = normalizeWidth(data.width);
 		const figKids: StaticNode[] = [];
 		if (src) {
-			const imgAttrs: Record<string, string> = { src, alt };
-			if (w) {
-				imgAttrs.width = `${w}`;
-				imgAttrs.style = `width:${w}px`;
-			}
+			const imgAttrs: Record<string, string> = { src, alt: str(data.alt) };
+			if (w) Object.assign(imgAttrs, { width: `${w}`, style: `width:${w}px` });
 			figKids.push(el('div', { class: 'v9-image-media' }, [el('img', imgAttrs)]));
 		}
 		if (runs.length) {
 			figKids.push(
-				el(
+				voidSlot(
 					'figcaption',
-					{ 'data-edytor-content': '', class: 'v9-caption', style: 'white-space:pre-wrap' },
+					def,
+					record,
+					CAP_CLS,
+					{ style: 'white-space:pre-wrap' },
 					renderRuns(runs, kinds?.marks, kinds?.atoms)
 				)
 			);
 		} else {
 			const cap = str(data.caption);
-			if (cap) figKids.push(el('figcaption', { class: 'v9-caption' }, [cap]));
+			const capCls = def ? (typeof def.class === 'string' ? def.class : '') : CAP_CLS;
+			if (cap) figKids.push(el('figcaption', capCls ? { class: capCls } : undefined, [cap]));
 		}
-		return [
-			el('figure', { class: 'v9-image', 'data-edytor-image': '', 'data-align': align }, figKids)
-		];
+		return [el('figure', { class: 'v9-image', [`${ED}image`]: '', 'data-align': align }, figKids)];
 	}
 
 	if (type === 'video' || type === 'audio') {
 		const src = sanitizeSrc(data.src);
 		const cap = str(data.caption);
 		const kids: StaticNode[] = [];
-		if (src) kids.push(el(type, { src, controls: '' }));
-		if (cap) kids.push(el('figcaption', { class: 'v9-caption' }, [cap]));
-		return [el('figure', { 'data-edytor-content': '' }, kids)];
+		if (src) kids.push(el(type, { src, controls: 'true' }));
+		if (cap) kids.push(el('figcaption', { class: CAP_CLS }, [cap]));
+		return [voidSlot('figure', def, record, `v9-${type}`, undefined, kids)];
 	}
 
 	if (type === 'file') {
 		const src = sanitizeLinkHref(data.src) ?? safeMediaSrc(data.src);
-		const name = str(data.name) || 'File';
+		const name = str(data.name) || (src ? fileNameOf(src) : '') || 'File';
 		return [
-			el(
+			voidSlot(
 				'div',
-				{ 'data-edytor-content': '' },
-				src
-					? [
-							el(
-								'a',
-								{ class: 'v9-file-link', href: src, rel: 'noopener noreferrer', target: '_blank' },
-								[name]
-							)
-						]
-					: undefined
+				def,
+				record,
+				'v9-file',
+				undefined,
+				src ? [extA('v9-file-link', src, [name])] : undefined
 			)
 		];
 	}
 
 	if (type === 'embed') {
-		const href = safeWebUrl(data.url ?? data.src);
+		const raw = data.url ?? data.src;
+		const resolved = resolveEmbed(raw);
+		const href = !resolved ? safeWebUrl(raw) : null;
 		return [
-			el(
+			voidSlot(
 				'figure',
-				{ 'data-edytor-content': '', 'data-edytor-embed': '' },
-				href
+				def,
+				record,
+				'v9-embed',
+				{ [`${ED}embed`]: '' },
+				resolved
 					? [
-							el(
-								'a',
-								{
-									class: 'v9-embed-fallback',
-									href,
-									rel: 'noopener noreferrer',
-									target: '_blank'
-								},
-								[href]
-							)
+							el('div', {
+								class: 'v9-embed-frame',
+								role: 'region',
+								'aria-label': resolved[0],
+								style: resolved[1]
+							})
 						]
-					: undefined
+					: href
+						? [extA('v9-embed-fallback', href, [href])]
+						: undefined
 			)
 		];
 	}
 
 	if (type === 'bookmark') {
 		const href = safeWebUrl(data.url);
-		if (!href) return [el('div', { 'data-edytor-content': '' })];
-		const title = str(data.title) || href;
+		if (!href) return [voidSlot('div', def, record, 'v9-bookmark')];
+		const aKids: StaticNode[] = [
+			el('span', { class: 'v9-bookmark-title' }, [str(data.title) || href])
+		];
 		const desc = str(data.description);
-		const aKids: StaticNode[] = [el('span', { class: 'v9-bookmark-title' }, [title])];
 		if (desc) aKids.push(el('span', { class: 'v9-bookmark-description' }, [desc]));
 		return [
-			el('div', { 'data-edytor-content': '' }, [
-				el(
-					'a',
-					{ class: 'v9-bookmark-link', href, rel: 'noopener noreferrer', target: '_blank' },
-					aKids
-				)
+			voidSlot('div', def, record, 'v9-bookmark', undefined, [
+				extA('v9-bookmark-link', href, aKids)
 			])
 		];
 	}
 
 	if (type === 'page') {
 		const icon = typeof data.icon === 'string' ? data.icon : '📄';
-		const title = str(data.title) || 'Untitled';
+		const title = str(data.title) || UNTITLED;
 		return [
-			el('div', { 'data-edytor-content': '' }, [
+			voidSlot('div', def, record, 'v9-page', undefined, [
 				el('button', { type: 'button', class: 'v9-page-btn' }, [icon ? `${icon} ${title}` : title])
 			])
 		];
 	}
 
 	if (type === 'equation') {
-		const tex = str(data.tex ?? data.expression);
+		const tex = str(data.tex) || str(data.expression);
 		return [
-			el(
+			voidSlot(
 				'div',
-				{ 'data-edytor-content': '', 'data-edytor-equation': '' },
-				tex ? [el('code', { 'data-edytor-equation-source': '' }, [tex])] : undefined
+				def,
+				record,
+				'v9-equation',
+				{ [`${ED}equation`]: '', 'data-tex': tex },
+				tex.trim()
+					? [
+							el('span', { class: 'katex-display', style: 'display:block;margin:1em 0' }, [
+								el('code', { class: 'v9-tex', [`${ED}equation-source`]: '' }, [tex])
+							])
+						]
+					: [
+							el('span', { [`${ED}equation-placeholder`]: '' }, [
+								el('span', { [`${ED}equation-icon`]: '' }, ['√x']),
+								el('span', undefined, ['Add a TeX equation'])
+							])
+						]
 			)
+		];
+	}
+
+	if (type === 'toc') {
+		return [
+			voidSlot('nav', def, record, '', { [`${ED}toc`]: '', 'aria-label': 'Table of contents' }, [
+				el(
+					'ul',
+					{ [`${ED}toc-list`]: '' },
+					getHeadings().map((h) => {
+						const lvl = `${h.level}`;
+						return el('li', { [`${ED}toc-item`]: '', 'data-level': lvl }, [
+							el(
+								'a',
+								{
+									href: `#${tryCall(() => encodeURIComponent(h.id), '')}`,
+									[`${ED}toc-link`]: h.id,
+									'data-level': lvl
+								},
+								[h.text || UNTITLED]
+							)
+						]);
+					})
+				)
+			])
 		];
 	}
 
@@ -585,39 +638,68 @@ const renderSpecialVoid = (
 export const staticTree = (doc: JsonDoc | null | undefined, kinds?: KindsInput): StaticNode[] => {
 	if (!doc || !Array.isArray(doc.children) || !doc.children.length) return [];
 
+	const isReadonly = !!(kinds && 'readonly' in kinds && kinds.readonly);
+	let cachedHeadings: TocHeading[] | null = null;
+	const collectHeadings = (
+		specs: readonly BlockSpec[] | undefined,
+		out: TocHeading[],
+		depth = 0
+	): void => {
+		if (depth >= MAX_DEPTH || !Array.isArray(specs)) return;
+		for (const spec of specs) {
+			if (!spec || typeof spec !== 'object') continue;
+			if (spec.type === 'heading') {
+				const data = isRec(spec.data) ? spec.data : {};
+				const n = safeNum(data.level ?? 1);
+				out.push({
+					id: str(spec.id),
+					level: Number.isFinite(n) ? Math.min(6, Math.max(1, Math.floor(n))) : 1,
+					text: Array.isArray(spec.runs) ? plainTextOf(spec.runs) : ''
+				});
+			}
+			if (Array.isArray(spec.children) && spec.children.length)
+				collectHeadings(spec.children, out, depth + 1);
+		}
+	};
+	const getHeadings = (): readonly TocHeading[] => {
+		if (!cachedHeadings) collectHeadings(doc.children, (cachedHeadings = []), 0);
+		return cachedHeadings;
+	};
+
 	const renderBlocks = (
 		specs: readonly BlockSpec[] | undefined,
-		parentId: string | null
+		parentId: string | null,
+		depth = 0
 	): StaticNode[] => {
-		if (!Array.isArray(specs) || !specs.length) return [];
+		if (depth >= MAX_DEPTH || !Array.isArray(specs) || !specs.length) return [];
 		const out: StaticNode[] = [];
 		for (const spec of specs) {
 			if (!spec || typeof spec !== 'object') continue;
 			const type = typeof spec.type === 'string' && spec.type ? spec.type : 'paragraph';
-			const id = typeof spec.id === 'string' ? spec.id : '';
-			const data = spec.data && typeof spec.data === 'object' ? spec.data : {};
+			const id = str(spec.id);
+			const data = isRec(spec.data) ? spec.data : {};
 			const rawRuns = Array.isArray(spec.runs) ? spec.runs : [];
 			const childSpecs = Array.isArray(spec.children) ? spec.children : [];
 
 			const def = lookupKind(kinds?.blocks, type);
 			const record: BlockRecord = { id, type, parent: parentId, data, runs: rawRuns };
 
-			const isContainer = !!def?.role?.container || (!def && hasOwn(DEFAULT_CONTAINER_TYPES, type));
-			const isVoid = !!def?.role?.void || (!def && hasOwn(DEFAULT_VOID_TYPES, type));
-			const hasCaption = !!def?.hasCaption || (!def && type === 'image');
-			const editable = !isContainer && (!isVoid || hasCaption);
+			const isContainer = !!def?.role?.container || (!def && CONTAINER_RE.test(type));
+			const isVoid = !!def?.role?.void || (!def && VOID_TYPE_RE.test(type));
+			const editable = !isContainer && (!isVoid || !!def?.hasCaption || (!def && type === 'image'));
 
 			const outerAttrs: Record<string, string> = {};
 			if (id) outerAttrs.id = `block-${id}`;
-			outerAttrs['data-edytor-block'] = id;
-			outerAttrs['data-edytor-type'] = type;
-			if (isVoid) outerAttrs.contenteditable = 'false';
+			outerAttrs[`${ED}block`] = id;
+			outerAttrs[`${ED}type`] = type;
+			if (isVoid) outerAttrs[CE] = 'false';
 
 			if (!def) applySafeAttrs(outerAttrs, defaultBlockAttrs(type, data, childSpecs.length));
-			else if (def.blockAttrs) {
-				const custom = tryCall(() => def.blockAttrs!(record), undefined);
-				applySafeAttrs(outerAttrs, custom);
-			}
+			else if (def.blockAttrs)
+				applySafeAttrs(
+					outerAttrs,
+					tryCall(() => def.blockAttrs!(record), undefined)
+				);
 
 			if (editable) {
 				const txt = plainTextOf(rawRuns);
@@ -627,17 +709,13 @@ export const staticTree = (doc: JsonDoc | null | undefined, kinds?: KindsInput):
 			}
 
 			if (type === 'table') {
-				const kids = renderBlocks(childSpecs, id || null);
+				const kids = renderBlocks(childSpecs, id || null, depth + 1);
 				out.push(
 					el('div', outerAttrs, [
 						el(
 							'div',
-							{
-								class: 'v9-table-scroll',
-								'data-edytor-table-scroll': '',
-								style: 'position:relative'
-							},
-							[el('div', { 'data-edytor-children': '', 'data-edytor-table-grid': '' }, kids)]
+							{ class: 'v9-table-scroll', [`${ED}table-scroll`]: '', style: 'position:relative' },
+							[el('div', { [CHILDREN]: '', [`${ED}table-grid`]: '' }, kids)]
 						)
 					])
 				);
@@ -645,13 +723,16 @@ export const staticTree = (doc: JsonDoc | null | undefined, kinds?: KindsInput):
 			}
 
 			if (isContainer) {
-				const kids = renderBlocks(childSpecs, id || null);
-				out.push(el('div', outerAttrs, [el('div', { 'data-edytor-children': '' }, kids)]));
+				out.push(
+					el('div', outerAttrs, [
+						el('div', { [CHILDREN]: '' }, renderBlocks(childSpecs, id || null, depth + 1))
+					])
+				);
 				continue;
 			}
 
 			if (isVoid && type !== 'divider') {
-				const special = renderSpecialVoid(type, data, rawRuns, kinds);
+				const special = renderSpecialVoid(type, data, rawRuns, kinds, def, record, getHeadings);
 				if (special) {
 					out.push(el('div', outerAttrs, special));
 					continue;
@@ -665,68 +746,99 @@ export const staticTree = (doc: JsonDoc | null | undefined, kinds?: KindsInput):
 				: defaultBlockTag(type, data);
 			const contentTag = safeTag(rawTag, 'p');
 
-			const contentAttrs: Record<string, string> = { 'data-edytor-content': '' };
-			if (def?.class) contentAttrs.class = def.class;
-			if (editable && !hasOwn(VOID_TAGS, contentTag)) contentAttrs.style = 'white-space:pre-wrap';
+			const contentAttrs: Record<string, string> = { [CONTENT]: '' };
+			if (typeof def?.class === 'string' && def.class) contentAttrs.class = def.class;
+			if (editable && !VOID_TAG_RE.test(contentTag)) contentAttrs.style = 'white-space:pre-wrap';
 
 			if (!def) applySafeAttrs(contentAttrs, defaultContentAttrs(type, data));
-			else if (def.attrs) {
-				const custom = tryCall(() => def.attrs!(record), undefined);
-				applySafeAttrs(contentAttrs, custom);
-			}
-			if (type === 'callout') contentAttrs['data-edytor-callout-title'] = '';
+			else if (def.attrs)
+				applySafeAttrs(
+					contentAttrs,
+					tryCall(() => def.attrs!(record), undefined)
+				);
+			if (type === 'callout') contentAttrs[`${ED}callout-title`] = '';
 
 			let contentChildren: StaticNode[] | undefined;
-			if (editable && !hasOwn(VOID_TAGS, contentTag)) {
-				const runs = def?.decorateRuns
+			if (editable && !VOID_TAG_RE.test(contentTag)) {
+				const decorated = def?.decorateRuns
 					? tryCall(() => def.decorateRuns!(record), rawRuns)
 					: rawRuns;
-				contentChildren = renderRuns(runs, kinds?.marks, kinds?.atoms);
+				contentChildren = renderRuns(
+					Array.isArray(decorated) ? decorated : rawRuns,
+					kinds?.marks,
+					kinds?.atoms
+				);
+				// HTML5 parser strips a single leading LF immediately inside `<pre>`; wrapping
+				// the leading text node in `<span>` preserves `\n` across SSR + React hydration.
+				if (contentTag === 'pre') {
+					for (let i = 0; i < contentChildren.length; i++) {
+						const child = contentChildren[i]!;
+						if (typeof child !== 'string') break;
+						if (!child) continue;
+						if (child.startsWith('\n')) contentChildren[i] = el('span', undefined, [child]);
+						break;
+					}
+				}
 			}
 
 			const inner: StaticNode[] = [];
 			if (type === 'todo' || type === 'todo-item') {
-				const cbAttrs: Record<string, string> = {
-					type: 'checkbox',
-					class: 'v9-todo-checkbox',
-					'data-edytor-todo-checkbox': '',
-					'aria-label': 'Toggle todo',
-					contenteditable: 'false',
-					disabled: ''
-				};
-				if (data.checked) cbAttrs.checked = '';
-				inner.push(el('input', cbAttrs));
+				inner.push(
+					el('input', {
+						type: 'checkbox',
+						class: 'v9-todo-checkbox',
+						[`${ED}todo-checkbox`]: '',
+						'aria-label': 'Toggle todo',
+						[CE]: 'false',
+						disabled: 'true',
+						...(data.checked ? { checked: 'true' } : {})
+					})
+				);
 			} else if (type === 'toggle') {
 				inner.push(
 					el('button', {
 						type: 'button',
 						class: 'v9-toggle-btn',
-						'data-edytor-toggle-btn': '',
+						[`${ED}toggle-btn`]: '',
 						'aria-label': 'Toggle section',
 						'aria-expanded': `${!!data.open}`,
-						contenteditable: 'false'
+						[CE]: 'false'
 					})
 				);
 			} else if (type === 'callout') {
 				const icon = typeof data.icon === 'string' ? data.icon : '💡';
-				const iconAttrs: Record<string, string> = {
-					type: 'button',
-					class: 'v9-callout-icon',
-					'data-edytor-callout-icon': '',
-					contenteditable: 'false',
-					disabled: ''
-				};
-				if (!icon) iconAttrs['data-empty'] = '';
-				inner.push(el('button', iconAttrs, icon ? [icon] : undefined));
+				inner.push(
+					el(
+						'button',
+						{
+							type: 'button',
+							class: 'v9-callout-icon',
+							[`${ED}callout-icon`]: '',
+							[CE]: 'false',
+							disabled: 'true',
+							...(!icon ? { 'data-empty': '' } : {})
+						},
+						icon ? [icon] : undefined
+					)
+				);
 			}
 
 			inner.push(el(contentTag, contentAttrs, contentChildren));
 
 			if (!isVoid && childSpecs.length) {
-				const kids = renderBlocks(childSpecs, id || null);
-				const kidsAttrs: Record<string, string> = { 'data-edytor-children': '' };
-				if (type === 'toggle' && !data.open) kidsAttrs.hidden = '';
-				inner.push(el('div', kidsAttrs, kids));
+				inner.push(
+					el(
+						'div',
+						{ [CHILDREN]: '', ...(type === 'toggle' && !data.open ? { hidden: 'true' } : {}) },
+						renderBlocks(childSpecs, id || null, depth + 1)
+					)
+				);
+			} else if (type === 'toggle' && !!data.open && !isReadonly) {
+				inner.push(
+					el('div', { [`${ED}empty-body`]: '', [CE]: 'false' }, [
+						'Empty toggle. Click or drop blocks inside.'
+					])
+				);
 			}
 
 			out.push(el('div', outerAttrs, inner));
@@ -734,7 +846,7 @@ export const staticTree = (doc: JsonDoc | null | undefined, kinds?: KindsInput):
 		return out;
 	};
 
-	return renderBlocks(doc.children, null);
+	return renderBlocks(doc.children, null, 0);
 };
 
 /** Build a pure, XSS-safe static render tree from a live `Editor` instance and its registered definitions. */

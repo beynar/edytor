@@ -67,21 +67,56 @@
 
 	let generation = $state(0);
 	const roomKey = $derived(`${room}\0${url ?? ''}\0${offline ? 1 : 0}\0${generation}`);
+	let ready = $state(true);
 
 	const makeSession = (): {
 		backend: DocBackend;
 		sync: ReturnType<typeof connectSync> | null;
+		readonly preview: DocBackend | null;
+		destroy: () => void;
 	} => {
 		if (!BROWSER) {
+			ready = true;
+			const backend = createLocalBackend({ initial });
 			return {
-				backend: createLocalBackend({ initial }),
-				sync: null
+				backend,
+				sync: null,
+				preview: null,
+				destroy: () => backend.destroy()
 			};
 		}
 		const backend = createCrdtBackend({
 			defaultType: defaultBlockType,
 			...(semantics !== undefined ? { semantics } : {})
 		});
+		let preview: DocBackend | null =
+			initial && ssr !== false && backend.order().length === 0
+				? createCrdtBackend({
+						initial,
+						defaultType: defaultBlockType,
+						...(semantics !== undefined ? { semantics } : {})
+					})
+				: null;
+		ready = !preview;
+		let offChange: (() => void) | null = null;
+		let destroyed = false;
+
+		const finishPreview = () => {
+			if (destroyed || !preview) return;
+			offChange?.();
+			offChange = null;
+			const old = preview;
+			preview = null;
+			ready = true;
+			old.destroy();
+		};
+
+		if (preview) {
+			offChange = backend.onChange(() => {
+				if (backend.order().length > 0) finishPreview();
+			});
+		}
+
 		const sync = connectSync(backend, {
 			room,
 			url,
@@ -91,15 +126,33 @@
 			initialAccess,
 			onSynced: () => {
 				if (initial && backend.order().length === 0) backend.seed(initial);
+				finishPreview();
 			},
 			onReseed: () => {
 				generation++;
 			}
 		});
-		return { backend, sync };
+		return {
+			backend,
+			sync,
+			get preview() {
+				return preview;
+			},
+			destroy: () => {
+				destroyed = true;
+				offChange?.();
+				offChange = null;
+				const old = preview;
+				preview = null;
+				old?.destroy();
+				sync.destroy();
+				backend.destroy();
+			}
+		};
 	};
 
 	let session = $state.raw(untrack(makeSession));
+	const activeBackend = $derived(ready ? session.backend : (session.preview ?? session.backend));
 	let lastKey = untrack(() => roomKey);
 	let lastToken = untrack(() => token);
 
@@ -108,8 +161,7 @@
 		if (k === lastKey) return;
 		lastKey = k;
 		const prev = untrack(() => session);
-		prev.sync?.destroy();
-		prev.backend.destroy();
+		prev.destroy();
 		session = untrack(makeSession);
 		lastToken = untrack(() => token);
 	});
@@ -156,7 +208,7 @@
 	$effect(() => {
 		const ed = editor;
 		const { sync } = session;
-		if (!ed || !sync) return;
+		if (!ed || !sync || !ready) return;
 		return applyRoomAccess(ed, sync, { readonly, onAccess: (a) => untrack(() => onAccess)?.(a) });
 	});
 
@@ -171,22 +223,22 @@
 	});
 
 	onDestroy(() => {
-		session.sync?.destroy();
-		session.backend.destroy();
+		session.destroy();
 	});
 </script>
 
 <div style="position:relative" bind:this={wrapper}>
-	{#key session.backend}
+	{#key activeBackend}
 		<EdytorView
-			backend={session.backend}
+			backend={activeBackend}
 			{plugins}
 			{blocks}
 			{marks}
 			{keymap}
 			{defaultBlockType}
 			{placeholder}
-			readonly={untrack(() => readonly || initialAccess === 'read' || initialAccess === 'comment')}
+			readonly={!ready ||
+				untrack(() => readonly || initialAccess === 'read' || initialAccess === 'comment')}
 			{ssr}
 			ssrDoc={initial}
 			{id}

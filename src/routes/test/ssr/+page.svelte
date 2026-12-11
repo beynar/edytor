@@ -2,11 +2,16 @@
 	import {
 		Edytor,
 		columnsPlugin,
+		equationPlugin,
+		mediaPlugin,
 		richTextPlugin,
 		tablePlugin,
+		tocPlugin,
 		type Editor,
 		type JsonDoc
 	} from '$lib/index.js';
+	import katex from 'katex';
+	import 'katex/dist/katex.min.css';
 	import '$lib/themes/notion.css';
 	import type { PageData } from './$types';
 
@@ -21,6 +26,10 @@
 				runs: [{ text: 'SSR Hydration Heading' }]
 			},
 			{
+				id: 'toc1',
+				type: 'toc'
+			},
+			{
 				id: 'p1',
 				type: 'paragraph',
 				runs: [
@@ -29,6 +38,35 @@
 					{ text: ' and ' },
 					{ text: 'Edytor', marks: { link: 'https://edytor.dev' } }
 				]
+			},
+			{
+				id: 'tg-closed',
+				type: 'toggle',
+				data: { open: false },
+				runs: [{ text: 'Closed toggle summary' }],
+				children: [
+					{
+						id: 'tg-closed-child',
+						type: 'paragraph',
+						runs: [{ text: 'Hidden toggle body content' }]
+					}
+				]
+			},
+			{
+				id: 'tg-open-empty',
+				type: 'toggle',
+				data: { open: true },
+				runs: [{ text: 'Empty open toggle summary' }]
+			},
+			{
+				id: 'yt1',
+				type: 'embed',
+				data: { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }
+			},
+			{
+				id: 'eq1',
+				type: 'equation',
+				data: { tex: 'E = mc^2' }
 			},
 			{
 				id: 't1',
@@ -77,11 +115,18 @@
 		]
 	};
 
-	const plugins = [richTextPlugin(), tablePlugin(), columnsPlugin()];
+	const plugins = [
+		richTextPlugin(),
+		tablePlugin(),
+		columnsPlugin(),
+		mediaPlugin(),
+		equationPlugin({ katex }),
+		tocPlugin()
+	];
 	let editor = $state.raw<Editor | undefined>();
 </script>
 
-<main style="max-width: 720px; margin: 0 auto; padding: 24px;">
+<main class="edytor-notion" style="max-width: 720px; margin: 0 auto; padding: 24px;">
 	<Edytor
 		initial={doc}
 		{plugins}

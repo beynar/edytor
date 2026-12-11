@@ -66,7 +66,7 @@ const plugins = [richTextPlugin()];
 function FormatToolbar() {
 	const editor = useEdytorContext();
 	const state = useEditorState(editor, (ed) => ({
-		blockCount: ed.doc.order.length,
+		blockCount: ed.doc.order().length,
 		readonly: ed.readonly
 	}));
 
@@ -250,7 +250,7 @@ export const customMarks = { badge: reactMark<string>(BadgeMark, { tag: 'span' }
 
 export function LocalExample(): ReactNode {
 	const editor = useEdytor({ initial, plugins, blocks: customBlocks, marks: customMarks });
-	const count = useEditorState(editor, (ed) => ed.doc.order.length);
+	const count = useEditorState(editor, (ed) => ed.doc.order().length);
 	return createElement(
 		'section',
 		{ 'data-blocks': count },
@@ -268,14 +268,23 @@ function ContextReadout(): ReactNode {
 	return createElement('span', null, ro ? 'Read-only' : 'Editable');
 }
 
+export function CollabHookExample(): ReactNode {
+	const handle = useCollaborativeEdytor({ room: 'hook-room', plugins, initial });
+	return createElement(EdytorContent, {
+		editor: handle.editor,
+		ssr: true,
+		ssrDoc: initial,
+		'aria-label': `Room access: ${handle.access}`
+	});
+}
+
 export function CollabExample(): ReactNode {
-	const handle = useCollaborativeEdytor({ room: 'demo-doc', plugins, initial });
 	return createElement(CollaborativeEdytor, {
-		room: 'demo-doc',
+		room: 'component-room',
 		initial,
 		plugins,
 		ssr: true,
-		'aria-label': `Room access: ${handle.access}`
+		children: (_editor, handle) => createElement('span', null, `Room access: ${handle.access}`)
 	});
 }
 ```

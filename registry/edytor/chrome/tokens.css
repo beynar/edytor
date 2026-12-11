@@ -65,11 +65,18 @@
 	--edytor-background-red: #472421;
 	color-scheme: dark;
 }
+:root .edytor-notion mark,
+:root .edytor-notion .v9-comment,
+[data-edytor] mark {
+	color: inherit;
+}
 :is(.dark, :root .dark) .edytor-notion .v9-comment {
 	background: rgba(250, 204, 21, 0.22);
+	color: inherit;
 }
 :is(.dark, :root .dark) .edytor-notion .v9-comment[data-active='true'] {
 	background: rgba(250, 204, 21, 0.3);
+	color: inherit;
 }
 :is(.dark, :root .dark) .edytor-notion :is(.v9-suggestion-delete, .v9-review-delete) {
 	color: #fecaca;

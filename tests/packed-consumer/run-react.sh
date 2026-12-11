@@ -245,6 +245,29 @@ export const doc = {
 		}
 	]
 };
+
+export const idlessDoc = {
+	children: [
+		{
+			type: 'heading',
+			data: { level: 1 },
+			runs: [{ text: 'Hello from React' }]
+		},
+		{
+			type: 'paragraph',
+			runs: [{ text: 'Edit directly with built-in SSR.' }]
+		},
+		{
+			type: 'code',
+			data: { language: 'ts' },
+			runs: [
+				{ text: '\nconst ' },
+				{ text: 'ok', marks: { bold: true } },
+				{ text: ' = true;' }
+			]
+		}
+	]
+};
 EOF
 
 cat >"$TMP/ssr.mjs" <<'EOF'
@@ -253,8 +276,8 @@ import { writeFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { Edytor, CollaborativeEdytor } from 'edytor/react';
-import { richTextPlugin, tablePlugin } from 'edytor/core';
-import { doc } from './doc.mjs';
+import { richTextPlugin, codePlugin, tablePlugin } from 'edytor/core';
+import { doc, idlessDoc } from './doc.mjs';
 
 assert.equal(typeof window, 'undefined', 'SSR must run in real Node without window');
 
@@ -339,9 +362,25 @@ assert.ok(
 	'CollaborativeEdytor ssr:false must omit block markup'
 );
 
+const idlessHtml = renderToString(
+	createElement(Edytor, {
+		initial: idlessDoc,
+		plugins: [richTextPlugin(), codePlugin(), tablePlugin()],
+		placeholder: 'Write something…'
+	})
+);
+assert.ok(
+	idlessHtml.includes('<h1') &&
+		idlessHtml.includes('Hello from React') &&
+		idlessHtml.includes('Edit directly with built-in SSR.') &&
+		idlessHtml.includes('<span>\nconst </span>'),
+	'ID-less quick-start SSR must render semantic heading, paragraph, and <pre> leading newline span'
+);
+
 writeFileSync('./ssr-edytor.html', edytorHtml, 'utf8');
+writeFileSync('./ssr-idless.html', idlessHtml, 'utf8');
 console.log(
-	`    Node SSR OK (Edytor: ${edytorHtml.length}B, CollaborativeEdytor: ${collabHtml.length}B)`
+	`    Node SSR OK (Edytor: ${edytorHtml.length}B, ID-less: ${idlessHtml.length}B, CollaborativeEdytor: ${collabHtml.length}B)`
 );
 EOF
 
@@ -471,10 +510,12 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 
 const ssrHtml = readFileSync('./ssr-edytor.html', 'utf8');
+const ssrIdlessHtml = readFileSync('./ssr-idless.html', 'utf8');
 assert.ok(ssrHtml.includes('data-edytor-block'), 'loaded SSR HTML must contain blocks');
+assert.ok(ssrIdlessHtml.includes('Hello from React'), 'loaded ID-less SSR HTML must contain content');
 
 const dom = new JSDOM(
-	'<!doctype html><html><body><div id="root"></div><div id="strict-root"></div></body></html>',
+	'<!doctype html><html><body><div id="root"></div><div id="strict-root"></div><div id="idless-root"></div></body></html>',
 	{ url: 'http://localhost/' }
 );
 const { window } = dom;
@@ -551,8 +592,8 @@ try {
 	const { StrictMode, act, createElement } = await import('react');
 	const { hydrateRoot } = await import('react-dom/client');
 	const { Edytor } = await import('edytor/react');
-	const { richTextPlugin, tablePlugin, insertText, caret } = await import('edytor/core');
-	const { doc } = await import('./doc.mjs');
+	const { richTextPlugin, codePlugin, tablePlugin, insertText, caret } = await import('edytor/core');
+	const { doc, idlessDoc } = await import('./doc.mjs');
 
 	const recoverableErrors = [];
 	const uncaughtErrors = [];
@@ -697,7 +738,68 @@ try {
 	assert.deepEqual(errors, [], `expected 0 console.error after StrictMode unmount, got: ${errors}`);
 	assert.deepEqual(warnings, [], `expected 0 console.warn after StrictMode unmount, got: ${warnings}`);
 
-	console.log('    React 19 hydrateRoot + live edit + StrictMode + teardown OK (0 errors, 0 warnings)');
+	// Pass C: P1-1 ID-less initial doc (react.mdx quick-start + <pre> leading \n) hydrateRoot
+	const idlessContainer = window.document.getElementById('idless-root');
+	idlessContainer.innerHTML = ssrIdlessHtml;
+
+	let idlessEditor = null;
+	let idlessRoot;
+	await act(async () => {
+		idlessRoot = hydrateRoot(
+			idlessContainer,
+			createElement(Edytor, {
+				initial: idlessDoc,
+				plugins: [richTextPlugin(), codePlugin(), tablePlugin()],
+				placeholder: 'Write something…',
+				onEditor: (ed) => {
+					idlessEditor = ed;
+				}
+			}),
+			hydrateOpts
+		);
+	});
+
+	assert.deepEqual(
+		recoverableErrors,
+		[],
+		`expected 0 onRecoverableError on ID-less doc, got: ${recoverableErrors}`
+	);
+	assert.deepEqual(
+		uncaughtErrors,
+		[],
+		`expected 0 onUncaughtError on ID-less doc, got: ${uncaughtErrors}`
+	);
+	assert.deepEqual(errors, [], `expected 0 console.error on ID-less doc, got: ${errors}`);
+	assert.deepEqual(warnings, [], `expected 0 console.warn on ID-less doc, got: ${warnings}`);
+	assert.ok(idlessEditor, 'ID-less onEditor must deliver live Editor');
+
+	const firstId = idlessEditor.doc.order()[0];
+	assert.ok(firstId, 'ID-less hydrated editor must have generated first block ID');
+	await act(async () => {
+		idlessEditor.setSelection(caret(firstId, idlessEditor.doc.lengthOf(firstId)));
+		const ok = insertText(idlessEditor, ' [idless]');
+		assert.equal(ok, true, 'insertText must succeed on ID-less hydrated editor');
+	});
+	assert.ok(
+		idlessEditor.doc.textOf(firstId).includes(' [idless]'),
+		'ID-less model must contain inserted text'
+	);
+	assert.ok(
+		idlessContainer.textContent.includes(' [idless]'),
+		'ID-less live DOM must reflect insertText mutation'
+	);
+
+	await act(async () => {
+		idlessRoot.unmount();
+	});
+	await new Promise((r) => setTimeout(r, 20));
+	assert.equal(idlessContainer.innerHTML, '', 'ID-less unmount must cleanly empty container');
+	assert.deepEqual(errors, [], `expected 0 console.error after ID-less unmount, got: ${errors}`);
+	assert.deepEqual(warnings, [], `expected 0 console.warn after ID-less unmount, got: ${warnings}`);
+
+	console.log(
+		'    React 19 hydrateRoot + live edit + StrictMode + ID-less quick-start + teardown OK (0 errors, 0 warnings)'
+	);
 } finally {
 	console.error = origError;
 	console.warn = origWarn;

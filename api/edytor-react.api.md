@@ -142,7 +142,7 @@ declare const Edytor: ({ backend, initial, plugins, blocks, marks, atoms, keymap
 
 ```ts
 // react/index.d.ts
-declare const EdytorContent: ({ editor, ssr, ssrDoc, id, className, translate, spellCheck, autoCorrect, autoComplete, autoCapitalize, "aria-label": ariaLabel, "aria-labelledby": ariaLabelledby, "aria-describedby": ariaDescribedby }: EdytorContentProps) => ReactNode;
+declare const EdytorContent: (props: EdytorContentProps) => ReactNode;
 ```
 
 ### EdytorContentProps

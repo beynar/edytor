@@ -68,7 +68,7 @@
  * children-wrapper parity checks container blocks and blocks with children.
  */
 import fc from 'fast-check';
-import { afterAll } from 'vitest';
+import { afterAll, describe, expect, test } from 'vitest';
 import { createServer, type ViteDevServer } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { differs, oracleProperty, pass, violation } from '@tanstack/oracles';
@@ -78,9 +78,12 @@ import {
 	createEditor,
 	createRenderer,
 	equationPlugin,
+	mediaPlugin,
 	mentionPlugin,
+	pageLinkPlugin,
 	richTextPlugin,
-	tablePlugin
+	tablePlugin,
+	tocPlugin
 } from '../../lib/core-entry.js';
 import type {
 	BlockDef,
@@ -1014,6 +1017,12 @@ type XssPayloadKind =
 	| 'vbscript-href'
 	| 'data-html-href'
 	| 'data-svg-img'
+	| 'bookmark-xss'
+	| 'embed-xss'
+	| 'file-xss'
+	| 'video-audio-xss'
+	| 'page-pagelink-xss'
+	| 'highlight-css-xss'
 	| 'malicious-block-def'
 	| 'malicious-mark-def'
 	| 'proto-keys';
@@ -1030,6 +1039,12 @@ const xssPayloadArb: fc.Arbitrary<XssPayloadKind> = fc.constantFrom(
 	'vbscript-href' as const,
 	'data-html-href' as const,
 	'data-svg-img' as const,
+	'bookmark-xss' as const,
+	'embed-xss' as const,
+	'file-xss' as const,
+	'video-audio-xss' as const,
+	'page-pagelink-xss' as const,
+	'highlight-css-xss' as const,
 	'malicious-block-def' as const,
 	'malicious-mark-def' as const,
 	'proto-keys' as const
@@ -1037,7 +1052,7 @@ const xssPayloadArb: fc.Arbitrary<XssPayloadKind> = fc.constantFrom(
 
 const xssHistoryArb: fc.Arbitrary<XssHistory> = fc.record({
 	token: safeWordArb,
-	payloads: fc.array(xssPayloadArb, { minLength: 1, maxLength: 5 })
+	payloads: fc.array(xssPayloadArb, { minLength: 1, maxLength: 8 })
 });
 
 const buildXssInputs = (
@@ -1094,6 +1109,89 @@ const buildXssInputs = (
 					id,
 					type: 'image',
 					data: { src: 'data:image/svg+xml,<svg onload=alert(1)>', alt: h.token }
+				});
+				break;
+			case 'bookmark-xss':
+				children.push({
+					id,
+					type: 'bookmark',
+					data: {
+						url: 'javascript:alert(1)',
+						icon: 'vbscript:msgbox(1)',
+						cover: 'data:text/html,<script>alert(1)</script>',
+						title: h.token
+					}
+				});
+				break;
+			case 'embed-xss':
+				children.push({
+					id,
+					type: 'embed',
+					data: { url: 'javascript:alert(1)', src: 'vbscript:msgbox(1)' }
+				});
+				children.push({
+					id: `${id}-src`,
+					type: 'embed',
+					data: { src: 'data:text/html,<script>alert(1)</script>' }
+				});
+				break;
+			case 'file-xss':
+				children.push({
+					id,
+					type: 'file',
+					data: { src: 'javascript:alert(1)', name: h.token }
+				});
+				break;
+			case 'video-audio-xss':
+				children.push({
+					id: `${id}-vid`,
+					type: 'video',
+					data: { src: 'javascript:alert(1)' }
+				});
+				children.push({
+					id: `${id}-aud`,
+					type: 'audio',
+					data: { src: 'data:text/html,<script>alert(1)</script>' }
+				});
+				break;
+			case 'page-pagelink-xss':
+				children.push({
+					id: `${id}-pg`,
+					type: 'page',
+					data: { title: h.token, href: 'javascript:alert(1)', url: 'vbscript:msgbox(1)' }
+				});
+				children.push({
+					id: `${id}-pl`,
+					type: 'paragraph',
+					runs: [
+						{
+							atom: true,
+							id: `pl-${i}`,
+							type: 'pageLink',
+							data: {
+								id: `p-${i}`,
+								title: h.token,
+								href: 'javascript:alert(1)',
+								url: 'data:text/html,<script>alert(1)</script>'
+							}
+						}
+					]
+				});
+				break;
+			case 'highlight-css-xss':
+				children.push({
+					id,
+					type: 'paragraph',
+					runs: [
+						{
+							text: h.token,
+							marks: { highlight: 'red;background-image:url(javascript:alert(1))' }
+						},
+						{
+							text: 'expr',
+							marks: { highlight: 'expression(alert(1))' }
+						}
+					]
 				});
 				break;
 			case 'malicious-block-def':
@@ -1228,8 +1326,13 @@ oracleProperty({
 		arbitrary: xssHistoryArb,
 		runs: 50,
 		fixedSeeds: [9602],
-		bases: 3,
-		states: ['raw-html-and-url-schemes', 'malicious-custom-defs', 'prototype-keys'],
+		bases: 4,
+		states: [
+			'raw-html-and-url-schemes',
+			'void-blocks-and-highlight-xss',
+			'malicious-custom-defs',
+			'prototype-keys'
+		],
 		constructed: [
 			{
 				name: 'raw-html-and-url-schemes',
@@ -1237,6 +1340,21 @@ oracleProperty({
 				build: (base): XssHistory => ({
 					...base,
 					payloads: ['raw-script', 'raw-img-onerror', 'js-href', 'vbscript-href', 'data-svg-img']
+				})
+			},
+			{
+				name: 'void-blocks-and-highlight-xss',
+				enters: ['void-blocks-and-highlight-xss'],
+				build: (base): XssHistory => ({
+					...base,
+					payloads: [
+						'bookmark-xss',
+						'embed-xss',
+						'file-xss',
+						'video-audio-xss',
+						'page-pagelink-xss',
+						'highlight-css-xss'
+					]
 				})
 			},
 			{
@@ -1265,6 +1383,15 @@ oracleProperty({
 			h.payloads.includes('data-svg-img')
 		)
 			s.add('raw-html-and-url-schemes');
+		if (
+			h.payloads.includes('bookmark-xss') &&
+			h.payloads.includes('embed-xss') &&
+			h.payloads.includes('file-xss') &&
+			h.payloads.includes('video-audio-xss') &&
+			h.payloads.includes('page-pagelink-xss') &&
+			h.payloads.includes('highlight-css-xss')
+		)
+			s.add('void-blocks-and-highlight-xss');
 		if (h.payloads.includes('malicious-block-def') && h.payloads.includes('malicious-mark-def'))
 			s.add('malicious-custom-defs');
 		if (h.payloads.includes('proto-keys')) s.add('prototype-keys');
@@ -1626,4 +1753,609 @@ oracleProperty({
 				}))
 		}
 	]
+});
+
+// ── Hardened Regression Suites (Opus Round-1: P1-5, P1-6 XSS mutants, P2) ───
+
+const collectElements = (nodes: readonly StaticNode[] | undefined): StaticElementNode[] => {
+	const out: StaticElementNode[] = [];
+	const walk = (list: readonly StaticNode[] | undefined) => {
+		if (!list) return;
+		for (const n of list) {
+			if (!isElementNode(n)) continue;
+			out.push(n);
+			walk(n.children);
+		}
+	};
+	walk(nodes);
+	return out;
+};
+
+const allAttrValues = (nodes: readonly StaticNode[]): string[] =>
+	collectElements(nodes).flatMap((el) => (el.attrs ? Object.values(el.attrs) : []));
+
+const findBlockNode = (nodes: readonly StaticNode[], id: string): StaticElementNode | undefined =>
+	collectElements(nodes).find((el) => el.attrs?.['data-edytor-block'] === id);
+
+const MALICIOUS_URLS = [
+	'javascript:alert(1)',
+	'vbscript:msgbox(1)',
+	'data:text/html,<script>alert(1)</script>'
+] as const;
+
+const MALICIOUS_COLORS = [
+	'red;background-image:url(javascript:alert(1))',
+	'expression(alert(1))'
+] as const;
+
+const createFullSsrEditor = () =>
+	createEditor({
+		plugins: [
+			richTextPlugin(),
+			codePlugin(),
+			tablePlugin(),
+			columnsPlugin(),
+			mediaPlugin(),
+			equationPlugin(),
+			tocPlugin(),
+			mentionPlugin({ search: () => [] }),
+			pageLinkPlugin({ search: () => [] })
+		]
+	});
+
+describe('P1-6: SSR XSS sanitizer mutants (reject malicious AND preserve safe)', () => {
+	const runBothModes = (doc: JsonDoc): StaticNode[][] => {
+		const editor = createFullSsrEditor();
+		try {
+			return [staticTree(doc), staticTree(doc, editor)];
+		} finally {
+			editor.destroy();
+		}
+	};
+
+	const assertNoMaliciousAttrs = (tree: readonly StaticNode[]) => {
+		const audit = auditStaticTreeSecurity(tree, []);
+		expect(audit.forbiddenTags).toEqual([]);
+		expect(audit.forbiddenAttrs).toEqual([]);
+		expect(audit.unsafeUrls).toEqual([]);
+		for (const v of allAttrValues(tree)) {
+			expect(v).not.toMatch(/javascript:|vbscript:|data:text\/html|expression\s*\(/i);
+		}
+	};
+
+	test('1. bookmark block strips malicious url/icon/cover and preserves safe https url', () => {
+		const doc: JsonDoc = {
+			children: [
+				...MALICIOUS_URLS.map((bad, i) => ({
+					id: `bm-bad-${i}`,
+					type: 'bookmark',
+					data: { url: bad, icon: bad, cover: bad, title: `Bad ${i}` }
+				})),
+				{
+					id: 'bm-safe',
+					type: 'bookmark',
+					data: {
+						url: 'https://edytor.dev/bookmark',
+						icon: 'javascript:alert(1)',
+						cover: 'vbscript:msgbox(1)',
+						title: 'Edytor Guide',
+						description: 'Safe bookmark'
+					}
+				}
+			]
+		};
+
+		for (const tree of runBothModes(doc)) {
+			assertNoMaliciousAttrs(tree);
+			for (let i = 0; i < MALICIOUS_URLS.length; i++) {
+				const badBlock = findBlockNode(tree, `bm-bad-${i}`);
+				expect(badBlock).toBeDefined();
+				expect(collectElements(badBlock!.children).filter((e) => e.tag === 'a')).toEqual([]);
+			}
+			const safeBlock = findBlockNode(tree, 'bm-safe');
+			const safeLinks = collectElements(safeBlock?.children).filter((e) => e.tag === 'a');
+			expect(safeLinks).toHaveLength(1);
+			expect(safeLinks[0]!.attrs?.href).toBe('https://edytor.dev/bookmark');
+			expect(safeLinks[0]!.attrs?.class).toBe('v9-bookmark-link');
+		}
+	});
+
+	test('2. embed block strips malicious url/src and preserves safe fallback https url/src', () => {
+		const doc: JsonDoc = {
+			children: [
+				...MALICIOUS_URLS.flatMap((bad, i) => [
+					{ id: `emb-bad-url-${i}`, type: 'embed', data: { url: bad } },
+					{ id: `emb-bad-src-${i}`, type: 'embed', data: { src: bad } }
+				]),
+				{ id: 'emb-safe-url', type: 'embed', data: { url: 'https://example.com/safe-embed' } },
+				{ id: 'emb-safe-src', type: 'embed', data: { src: 'https://example.com/safe-src' } }
+			]
+		};
+
+		for (const tree of runBothModes(doc)) {
+			assertNoMaliciousAttrs(tree);
+			for (let i = 0; i < MALICIOUS_URLS.length; i++) {
+				for (const id of [`emb-bad-url-${i}`, `emb-bad-src-${i}`]) {
+					const blk = findBlockNode(tree, id);
+					expect(blk).toBeDefined();
+					expect(collectElements(blk!.children).filter((e) => e.tag === 'a')).toEqual([]);
+					expect(collectElements(blk!.children).filter((e) => e.tag === 'iframe')).toEqual([]);
+				}
+			}
+			const safeUrlLinks = collectElements(findBlockNode(tree, 'emb-safe-url')?.children).filter(
+				(e) => e.tag === 'a'
+			);
+			expect(safeUrlLinks).toHaveLength(1);
+			expect(safeUrlLinks[0]!.attrs?.href).toBe('https://example.com/safe-embed');
+
+			const safeSrcLinks = collectElements(findBlockNode(tree, 'emb-safe-src')?.children).filter(
+				(e) => e.tag === 'a'
+			);
+			expect(safeSrcLinks).toHaveLength(1);
+			expect(safeSrcLinks[0]!.attrs?.href).toBe('https://example.com/safe-src');
+		}
+	});
+
+	test('3. file block strips malicious src and preserves safe https src', () => {
+		const doc: JsonDoc = {
+			children: [
+				...MALICIOUS_URLS.map((bad, i) => ({
+					id: `file-bad-${i}`,
+					type: 'file',
+					data: { src: bad, name: `bad-${i}.pdf` }
+				})),
+				{
+					id: 'file-safe',
+					type: 'file',
+					data: { src: 'https://edytor.dev/report.pdf', name: 'report.pdf' }
+				}
+			]
+		};
+
+		for (const tree of runBothModes(doc)) {
+			assertNoMaliciousAttrs(tree);
+			for (let i = 0; i < MALICIOUS_URLS.length; i++) {
+				const blk = findBlockNode(tree, `file-bad-${i}`);
+				expect(blk).toBeDefined();
+				expect(collectElements(blk!.children).filter((e) => e.tag === 'a')).toEqual([]);
+			}
+			const safeLinks = collectElements(findBlockNode(tree, 'file-safe')?.children).filter(
+				(e) => e.tag === 'a'
+			);
+			expect(safeLinks).toHaveLength(1);
+			expect(safeLinks[0]!.attrs?.href).toBe('https://edytor.dev/report.pdf');
+			expect(safeLinks[0]!.attrs?.class).toBe('v9-file-link');
+		}
+	});
+
+	test('4. video and audio blocks strip malicious src and preserve safe https src', () => {
+		const doc: JsonDoc = {
+			children: [
+				...MALICIOUS_URLS.flatMap((bad, i) => [
+					{ id: `vid-bad-${i}`, type: 'video', data: { src: bad } },
+					{ id: `aud-bad-${i}`, type: 'audio', data: { src: bad } }
+				]),
+				{ id: 'vid-safe', type: 'video', data: { src: 'https://edytor.dev/demo.mp4' } },
+				{ id: 'aud-safe', type: 'audio', data: { src: 'https://edytor.dev/clip.mp3' } }
+			]
+		};
+
+		for (const tree of runBothModes(doc)) {
+			assertNoMaliciousAttrs(tree);
+			for (let i = 0; i < MALICIOUS_URLS.length; i++) {
+				expect(
+					collectElements(findBlockNode(tree, `vid-bad-${i}`)?.children).filter(
+						(e) => e.tag === 'video'
+					)
+				).toEqual([]);
+				expect(
+					collectElements(findBlockNode(tree, `aud-bad-${i}`)?.children).filter(
+						(e) => e.tag === 'audio'
+					)
+				).toEqual([]);
+			}
+			const safeVids = collectElements(findBlockNode(tree, 'vid-safe')?.children).filter(
+				(e) => e.tag === 'video'
+			);
+			expect(safeVids).toHaveLength(1);
+			expect(safeVids[0]!.attrs?.src).toBe('https://edytor.dev/demo.mp4');
+
+			const safeAuds = collectElements(findBlockNode(tree, 'aud-safe')?.children).filter(
+				(e) => e.tag === 'audio'
+			);
+			expect(safeAuds).toHaveLength(1);
+			expect(safeAuds[0]!.attrs?.src).toBe('https://edytor.dev/clip.mp3');
+		}
+	});
+
+	test('5. page block and pageLink atom strip malicious href/url and preserve safe href', () => {
+		const doc: JsonDoc = {
+			children: [
+				...MALICIOUS_URLS.map((bad, i) => ({
+					id: `page-bad-${i}`,
+					type: 'page',
+					data: { title: `Bad Page ${i}`, href: bad, url: bad }
+				})),
+				{
+					id: 'page-safe',
+					type: 'page',
+					data: { title: 'Subpage', icon: '📘', href: 'https://edytor.dev/subpage' }
+				},
+				{
+					id: 'pl-bad',
+					type: 'paragraph',
+					runs: MALICIOUS_URLS.map((bad, i) => ({
+						atom: true as const,
+						id: `pl-bad-a-${i}`,
+						type: 'pageLink',
+						data: { id: `pg-${i}`, title: `Unsafe ${i}`, href: bad, url: bad }
+					}))
+				},
+				{
+					id: 'pl-safe',
+					type: 'paragraph',
+					runs: [
+						{
+							atom: true as const,
+							id: 'pl-safe-a',
+							type: 'pageLink',
+							data: { id: 'pg-ok', title: 'Safe Page', href: 'https://edytor.dev/pages/ok' }
+						}
+					]
+				}
+			]
+		};
+
+		for (const tree of runBothModes(doc)) {
+			assertNoMaliciousAttrs(tree);
+			for (let i = 0; i < MALICIOUS_URLS.length; i++) {
+				const pgBad = findBlockNode(tree, `page-bad-${i}`);
+				expect(pgBad).toBeDefined();
+				expect(
+					collectElements(pgBad!.children).filter((e) => e.attrs?.href || e.attrs?.src)
+				).toEqual([]);
+			}
+			const pgSafeBtns = collectElements(findBlockNode(tree, 'page-safe')?.children).filter(
+				(e) => e.tag === 'button' && e.attrs?.class === 'v9-page-btn'
+			);
+			expect(pgSafeBtns).toHaveLength(1);
+
+			const badPlLinks = collectElements(findBlockNode(tree, 'pl-bad')?.children).filter(
+				(e) => e.tag === 'a'
+			);
+			expect(badPlLinks).toEqual([]);
+
+			const safePlLinks = collectElements(findBlockNode(tree, 'pl-safe')?.children).filter(
+				(e) => e.tag === 'a'
+			);
+			expect(safePlLinks).toHaveLength(1);
+			expect(safePlLinks[0]!.attrs?.href).toBe('https://edytor.dev/pages/ok');
+		}
+	});
+
+	test('6. highlight mark strips malicious CSS colors and preserves safe CSS color', () => {
+		const doc: JsonDoc = {
+			children: [
+				{
+					id: 'hl-bad',
+					type: 'paragraph',
+					runs: MALICIOUS_COLORS.map((bad, i) => ({
+						text: `bad-${i}`,
+						marks: { highlight: bad }
+					}))
+				},
+				{
+					id: 'hl-safe',
+					type: 'paragraph',
+					runs: [{ text: 'highlighted', marks: { highlight: '#fef08a' } }]
+				}
+			]
+		};
+
+		for (const tree of runBothModes(doc)) {
+			assertNoMaliciousAttrs(tree);
+			const badMarks = collectElements(findBlockNode(tree, 'hl-bad')?.children).filter(
+				(e) => e.tag === 'mark'
+			);
+			expect(badMarks).toHaveLength(MALICIOUS_COLORS.length);
+			for (const m of badMarks) {
+				expect(m.attrs?.style).toBeUndefined();
+			}
+
+			const safeMarks = collectElements(findBlockNode(tree, 'hl-safe')?.children).filter(
+				(e) => e.tag === 'mark'
+			);
+			expect(safeMarks).toHaveLength(1);
+			expect(safeMarks[0]!.attrs?.style).toMatch(/^background:\s*#fef08a$/i);
+		}
+	});
+});
+
+describe('P1-5: SSR parity for embed, toggle, equation, toc, and renderSpecialVoid def.class', () => {
+	test('YouTube embed renders .v9-embed-frame with aspect-ratio:16 / 9, class v9-embed, and 0 iframes', () => {
+		const doc: JsonDoc = {
+			children: [
+				{
+					id: 'yt1',
+					type: 'embed',
+					data: { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }
+				}
+			]
+		};
+		const editor = createFullSsrEditor();
+		try {
+			for (const tree of [staticTree(doc), staticTree(doc, editor)]) {
+				const blk = findBlockNode(tree, 'yt1');
+				expect(blk).toBeDefined();
+				const els = collectElements(blk!.children);
+				expect(els.filter((e) => e.tag === 'iframe')).toEqual([]);
+				const content = findDirectStaticContent(blk!.children);
+				expect(content?.attrs?.class).toBe('v9-embed');
+				const frame = els.find((e) => e.attrs?.class === 'v9-embed-frame');
+				expect(frame).toBeDefined();
+				expect(frame!.attrs?.style).toContain('aspect-ratio:16 / 9');
+			}
+		} finally {
+			editor.destroy();
+		}
+	});
+
+	test('closed toggle emits hidden="true" in staticTree and hidden attribute in Svelte render(); empty open toggle emits [data-edytor-empty-body]', async () => {
+		const doc: JsonDoc = {
+			children: [
+				{
+					id: 'tg-closed',
+					type: 'toggle',
+					data: { open: false },
+					runs: [{ text: 'Closed summary' }],
+					children: [{ id: 'tg-child', type: 'paragraph', runs: [{ text: 'Hidden body' }] }]
+				},
+				{
+					id: 'tg-open-empty',
+					type: 'toggle',
+					data: { open: true },
+					runs: [{ text: 'Open empty summary' }]
+				}
+			]
+		};
+
+		const editor = createFullSsrEditor();
+		try {
+			for (const tree of [staticTree(doc), staticTree(doc, editor)]) {
+				const closed = findBlockNode(tree, 'tg-closed');
+				const closedKids = findDirectStaticChildren(closed?.children);
+				expect(closedKids).not.toBeNull();
+				expect(closedKids!.attrs?.hidden).toBe('true');
+
+				const openEmpty = findBlockNode(tree, 'tg-open-empty');
+				const emptyBody = collectElements(openEmpty?.children).find(
+					(e) => e.attrs && 'data-edytor-empty-body' in e.attrs
+				);
+				expect(emptyBody).toBeDefined();
+			}
+		} finally {
+			editor.destroy();
+		}
+
+		// Verify Svelte server render() outputs the HTML hidden attribute on the closed toggle's children
+		const rt = await loadSvelteSsrRuntime();
+		const svelteHtml = rt.render(rt.Edytor, {
+			props: { initial: doc, plugins: [rt.richTextPlugin()] }
+		}).body;
+		expect(svelteHtml).toMatch(/<div[^>]*data-edytor-children[^>]*\bhidden\b/);
+		expect(svelteHtml).toContain('data-edytor-empty-body');
+	});
+
+	test('equation preserves class="v9-equation", katex-display for non-empty tex, and placeholder for empty tex', () => {
+		const doc: JsonDoc = {
+			children: [
+				{ id: 'eq-full', type: 'equation', data: { tex: 'E = mc^2' } },
+				{ id: 'eq-empty', type: 'equation', data: { tex: '' } }
+			]
+		};
+		const editor = createFullSsrEditor();
+		try {
+			for (const tree of [staticTree(doc), staticTree(doc, editor)]) {
+				const full = findBlockNode(tree, 'eq-full');
+				const fullContent = findDirectStaticContent(full?.children);
+				expect(fullContent?.attrs?.class).toBe('v9-equation');
+				const katexDisplay = collectElements(full?.children).find(
+					(e) => e.attrs?.class === 'katex-display'
+				);
+				expect(katexDisplay).toBeDefined();
+
+				const empty = findBlockNode(tree, 'eq-empty');
+				const emptyContent = findDirectStaticContent(empty?.children);
+				expect(emptyContent?.attrs?.class).toBe('v9-equation');
+				const ph = collectElements(empty?.children).find(
+					(e) => e.attrs && 'data-edytor-equation-placeholder' in e.attrs
+				);
+				expect(ph).toBeDefined();
+			}
+		} finally {
+			editor.destroy();
+		}
+	});
+
+	test('toc renders <nav data-edytor-toc> listing all document headings in order', () => {
+		const doc: JsonDoc = {
+			children: [
+				{ id: 'toc1', type: 'toc' },
+				{ id: 'h-intro', type: 'heading', data: { level: 1 }, runs: [{ text: 'Introduction' }] },
+				{ id: 'h-details', type: 'heading', data: { level: 2 }, runs: [{ text: 'Details' }] }
+			]
+		};
+		const editor = createFullSsrEditor();
+		try {
+			for (const tree of [staticTree(doc), staticTree(doc, editor)]) {
+				const toc = findBlockNode(tree, 'toc1');
+				const nav = collectElements(toc?.children).find(
+					(e) => e.tag === 'nav' && e.attrs && 'data-edytor-toc' in e.attrs
+				);
+				expect(nav).toBeDefined();
+				const links = collectElements(nav!.children).filter(
+					(e) => e.tag === 'a' && e.attrs && 'data-edytor-toc-link' in e.attrs
+				);
+				expect(links.map((a) => a.attrs!['data-edytor-toc-link'])).toEqual([
+					'h-intro',
+					'h-details'
+				]);
+				expect(links.map((a) => a.children?.[0])).toEqual(['Introduction', 'Details']);
+			}
+		} finally {
+			editor.destroy();
+		}
+	});
+
+	test('renderSpecialVoid preserves def.class across plugin void blocks and custom overrides', () => {
+		const doc: JsonDoc = {
+			children: [
+				{ id: 'v1', type: 'video', data: { src: 'https://edytor.dev/a.mp4' } },
+				{ id: 'a1', type: 'audio', data: { src: 'https://edytor.dev/a.mp3' } },
+				{ id: 'f1', type: 'file', data: { src: 'https://edytor.dev/a.pdf', name: 'a.pdf' } },
+				{ id: 'b1', type: 'bookmark', data: { url: 'https://edytor.dev' } },
+				{
+					id: 'e1',
+					type: 'embed',
+					data: { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }
+				},
+				{ id: 'pg1', type: 'page', data: { title: 'Sub' } },
+				{ id: 'eq1', type: 'equation', data: { tex: 'x^2' } }
+			]
+		};
+
+		const expectedClasses: ReadonlyArray<readonly [string, string]> = [
+			['v1', 'v9-video'],
+			['a1', 'v9-audio'],
+			['f1', 'v9-file'],
+			['b1', 'v9-bookmark'],
+			['e1', 'v9-embed'],
+			['pg1', 'v9-page'],
+			['eq1', 'v9-equation']
+		];
+
+		const editor = createFullSsrEditor();
+		try {
+			for (const tree of [staticTree(doc), staticTree(doc, editor)]) {
+				for (const [id, cls] of expectedClasses) {
+					const content = findDirectStaticContent(findBlockNode(tree, id)?.children);
+					expect(content?.attrs?.class, `block ${id}`).toBe(cls);
+				}
+			}
+		} finally {
+			editor.destroy();
+		}
+
+		// Custom def.class override is also preserved by voidSlot
+		const customTree = staticTree(
+			{ children: [{ id: 'v-custom', type: 'video', data: { src: 'https://edytor.dev/a.mp4' } }] },
+			{ blocks: { video: { tag: 'figure', class: 'custom-video-cls', role: { void: true } } } }
+		);
+		expect(
+			findDirectStaticContent(findBlockNode(customTree, 'v-custom')?.children)?.attrs?.class
+		).toBe('custom-video-cls');
+	});
+});
+
+describe('P2: malformed data resilience, depth cap, and <pre> leading newline wrapping', () => {
+	test('staticTree never throws on null/primitive runs & children, { toString: 1 } fields, or 3,000 nested blocks', () => {
+		const hostileObj = { toString: 1 } as unknown as string;
+		const malformedDoc = {
+			children: [
+				null,
+				undefined,
+				42,
+				'primitive-block',
+				{
+					id: 'm-runs',
+					type: 'paragraph',
+					runs: [
+						null,
+						undefined,
+						123,
+						'str-run',
+						{ text: 'ok' },
+						{ atom: true, id: 'a1', type: 'mention', data: { label: hostileObj, id: hostileObj } },
+						{
+							atom: true,
+							id: 'a2',
+							type: 'pageLink',
+							data: { title: hostileObj, label: hostileObj, href: hostileObj, icon: hostileObj }
+						},
+						{ atom: true, id: 'a3', type: 'customAtom', data: { label: hostileObj } }
+					],
+					children: [null, 'bad-child', 99]
+				},
+				{
+					id: 'm-img',
+					type: 'image',
+					data: { src: hostileObj, alt: hostileObj, caption: hostileObj, width: hostileObj }
+				},
+				{ id: 'm-vid', type: 'video', data: { src: hostileObj, caption: hostileObj } },
+				{ id: 'm-file', type: 'file', data: { src: hostileObj, name: hostileObj } },
+				{ id: 'm-emb', type: 'embed', data: { url: hostileObj, src: hostileObj } },
+				{
+					id: 'm-bm',
+					type: 'bookmark',
+					data: { url: hostileObj, title: hostileObj, description: hostileObj }
+				},
+				{ id: 'm-pg', type: 'page', data: { title: hostileObj, icon: hostileObj } },
+				{ id: 'm-eq', type: 'equation', data: { tex: hostileObj, expression: hostileObj } },
+				{ id: 'm-toc', type: 'toc' }
+			]
+		} as unknown as JsonDoc;
+
+		let out!: StaticNode[];
+		expect(() => {
+			out = staticTree(malformedDoc);
+		}).not.toThrow();
+		expect(out.length).toBeGreaterThan(0);
+
+		// 3,000 nested blocks: must complete without stack overflow and cap depth <= 64
+		let deep: BlockSpec = { id: 'leaf', type: 'paragraph', runs: [{ text: 'bottom' }] };
+		for (let i = 2999; i >= 0; i--) {
+			deep = { id: `d-${i}`, type: 'paragraph', runs: [{ text: `L${i}` }], children: [deep] };
+		}
+		let deepTree!: StaticNode[];
+		expect(() => {
+			deepTree = staticTree({ children: [deep] });
+		}).not.toThrow();
+
+		const maxBlockDepth = (nodes: readonly StaticNode[] | undefined, depth = 0): number => {
+			if (!nodes) return depth;
+			let best = depth;
+			for (const n of nodes) {
+				if (!isElementNode(n)) continue;
+				const next = n.attrs && 'data-edytor-block' in n.attrs ? depth + 1 : depth;
+				const childDepth = maxBlockDepth(n.children, next);
+				if (childDepth > best) best = childDepth;
+			}
+			return best;
+		};
+		const observedDepth = maxBlockDepth(deepTree);
+		expect(observedDepth).toBeGreaterThan(0);
+		expect(observedDepth).toBeLessThanOrEqual(64);
+	});
+
+	test('code block starting with \\n followed by a marked run wraps the leading \\n text node in <span> inside <pre>', () => {
+		const doc: JsonDoc = {
+			children: [
+				{
+					id: 'code-nl',
+					type: 'code',
+					data: { language: 'ts' },
+					runs: [{ text: '\nconst ' }, { text: 'value', marks: { bold: true } }, { text: ' = 1;' }]
+				}
+			]
+		};
+
+		const tree = staticTree(doc);
+		const pre = findDirectStaticContent(findBlockNode(tree, 'code-nl')?.children);
+		expect(pre?.tag).toBe('pre');
+		expect(pre?.children?.length).toBeGreaterThanOrEqual(2);
+		const first = pre!.children![0]!;
+		expect(isElementNode(first)).toBe(true);
+		expect((first as StaticElementNode).tag).toBe('span');
+		expect((first as StaticElementNode).children).toEqual(['\nconst ']);
+	});
 });

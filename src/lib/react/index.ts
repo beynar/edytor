@@ -13,6 +13,7 @@ import {
 	type CSSProperties,
 	type ReactNode
 } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { buildEditor, createEditor, type EditorOptions } from '../core/editor.js';
 import type {
@@ -67,6 +68,24 @@ const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffec
 
 const NOOP = () => {};
 const WRAPPER_STYLE: CSSProperties = { position: 'relative' };
+
+let mountingViews = 0;
+const destroyedEditors = new WeakSet<Editor>();
+
+const renderRoot = (root: Root, element: ReactNode): void => {
+	if (mountingViews === 0) {
+		mountingViews++;
+		try {
+			flushSync(() => {
+				root.render(element);
+			});
+		} finally {
+			mountingViews--;
+		}
+	} else {
+		root.render(element);
+	}
+};
 
 // ── Static SSR Tree → React Elements ────────────────────────────────────────
 
@@ -147,6 +166,9 @@ const mapStaticAttrs = (
 	if (!attrs) return props;
 	for (const [rawKey, value] of Object.entries(attrs)) {
 		const lower = rawKey.toLowerCase();
+		if (lower === 'data-edytor-block' || lower === 'data-edytor-atom') {
+			props.suppressHydrationWarning = true;
+		}
 		if (lower === 'style') {
 			props.style = parseStyle(value);
 			continue;
@@ -195,7 +217,22 @@ const renderStaticNode = (node: StaticNode, index: number): ReactNode => {
 	if (VOID_TAGS.has(tag) || !el.children?.length) {
 		return createElement(tag, props);
 	}
-	return createElement(tag, props, ...el.children.map(renderStaticNode));
+	let preLeadingDone = tag !== 'pre' || el.children.length <= 1;
+	const children = el.children.map((child, i) => {
+		if (!preLeadingDone) {
+			if (typeof child === 'string') {
+				if (child.length === 0) return child;
+				preLeadingDone = true;
+				if (child.startsWith('\n') || child.startsWith('\r')) {
+					return createElement('span', { key: String(i) }, child);
+				}
+				return child;
+			}
+			preLeadingDone = true;
+		}
+		return renderStaticNode(child, i);
+	});
+	return createElement(tag, props, ...children);
 };
 
 const renderStaticNodes = (nodes: readonly StaticNode[]): ReactNode[] =>
@@ -255,12 +292,22 @@ export const useEdytorContext = (): Editor => {
  * Safe under React 18/19 StrictMode and SSR; synchronizes `options.readonly` updates automatically.
  */
 export const useEdytor = (options?: EditorOptions): Editor => {
-	const stateRef = useRef<{ editor: Editor; alive: boolean; destroyed: boolean } | null>(null);
+	const optsRef = useRef(options);
+	optsRef.current = options;
+
+	const [, forceRender] = useState(0);
+	const stateRef = useRef<{
+		editor: Editor;
+		alive: boolean;
+		destroyed: boolean;
+		snapshot: JsonDoc | null;
+	} | null>(null);
 	if (!stateRef.current) {
 		stateRef.current = {
 			editor: createEditor(options),
 			alive: true,
-			destroyed: false
+			destroyed: false,
+			snapshot: null
 		};
 	}
 
@@ -269,17 +316,32 @@ export const useEdytor = (options?: EditorOptions): Editor => {
 	useEffect(() => {
 		if (readonly === lastRoRef.current) return;
 		lastRoRef.current = readonly;
-		stateRef.current!.editor.readonly = Boolean(readonly);
+		if (!stateRef.current!.destroyed) {
+			stateRef.current!.editor.readonly = Boolean(readonly);
+		}
 	}, [readonly]);
 
 	useEffect(() => {
 		const state = stateRef.current!;
 		state.alive = true;
+		if (state.destroyed) {
+			const latestOpts = optsRef.current;
+			state.editor = createEditor({
+				...latestOpts,
+				initial: state.snapshot ?? latestOpts?.initial
+			});
+			state.destroyed = false;
+			state.snapshot = null;
+			lastRoRef.current = latestOpts?.readonly;
+			forceRender((n) => n + 1);
+		}
 		return () => {
 			state.alive = false;
 			queueMicrotask(() => {
 				if (!state.alive && !state.destroyed) {
+					state.snapshot = state.editor.doc.toJSON();
 					state.destroyed = true;
+					destroyedEditors.add(state.editor);
 					state.editor.destroy();
 				}
 			});
@@ -351,6 +413,7 @@ type CollabSession = {
 	editor: Editor;
 	alive: boolean;
 	destroyed: boolean;
+	recreating: boolean;
 };
 
 const createCollabSession = (key: string, opts: UseCollaborativeEdytorOptions): CollabSession => {
@@ -366,7 +429,7 @@ const createCollabSession = (key: string, opts: UseCollaborativeEdytorOptions): 
 			placeholder: opts.placeholder,
 			readonly: true
 		});
-		return { key, backend: null, editor, alive: true, destroyed: false };
+		return { key, backend: null, editor, alive: true, destroyed: false, recreating: false };
 	}
 	const backend = createCrdtBackend({
 		defaultType: opts.defaultBlockType,
@@ -388,17 +451,12 @@ const createCollabSession = (key: string, opts: UseCollaborativeEdytorOptions): 
 		},
 		false
 	);
-	return { key, backend, editor, alive: true, destroyed: false };
+	return { key, backend, editor, alive: true, destroyed: false, recreating: false };
 };
 
-/**
- * Create and manage a CRDT-backed collaborative {@link Editor} with sync, room access enforcement,
- * and awareness presence. Completely SSR-safe: creates an ephemeral read-only local editor on the
- * server without opening WebSockets or IndexedDB.
- */
-export const useCollaborativeEdytor = (
+const useCollaborativeSession = (
 	options: UseCollaborativeEdytorOptions
-): CollaborativeEdytorHandle => {
+): { handle: CollaborativeEdytorHandle; ready: boolean } => {
 	const [generation, setGeneration] = useState(0);
 	const offline = options.offline !== false;
 	const roomKey = `${options.room}\0${options.url ?? ''}\0${offline ? 1 : 0}\0${generation}`;
@@ -413,20 +471,54 @@ export const useCollaborativeEdytor = (
 	const session = sessionRef.current;
 
 	const [connection, setConnection] = useState<{
+		session: CollabSession | null;
 		sync: SyncHandle | null;
 		presence: PresenceHandle | null;
-	}>({ sync: null, presence: null });
-	const [access, setAccess] = useState<RoomAccess>(options.initialAccess ?? 'write');
+		access: RoomAccess;
+		ready: boolean;
+	}>(() => ({
+		session: null,
+		sync: null,
+		presence: null,
+		access: options.initialAccess ?? 'write',
+		ready: false
+	}));
 	const lastTokenRef = useRef(options.token);
 
 	useEffect(() => {
 		const current = session;
 		if (!current.backend) return;
+		if (current.destroyed) {
+			if (!current.recreating) {
+				current.recreating = true;
+				setGeneration((g) => g + 1);
+			}
+			return;
+		}
 		current.alive = true;
 
 		const o = optsRef.current;
 		lastTokenRef.current = o.token;
 		const backend = current.backend;
+		let isReady = !o.initial || backend.order().length > 0;
+		const markReady = () => {
+			if (isReady || !current.alive) return;
+			isReady = true;
+			setConnection((prev) =>
+				prev.session === current && !prev.ready ? { ...prev, ready: true } : prev
+			);
+		};
+		let offReady: (() => void) | null = null;
+		if (!isReady) {
+			offReady = backend.onChange(() => {
+				if (backend.order().length > 0) {
+					offReady?.();
+					offReady = null;
+					markReady();
+				}
+			});
+		}
+
 		const sync = connectSync(backend, {
 			room: o.room,
 			url: o.url,
@@ -440,6 +532,9 @@ export const useCollaborativeEdytor = (
 				if (init && backend.order().length === 0) {
 					backend.seed(init);
 				}
+				offReady?.();
+				offReady = null;
+				markReady();
 			},
 			onRefused: (refusal) => optsRef.current.onRefused?.(refusal),
 			onReseed: () => {
@@ -448,16 +543,29 @@ export const useCollaborativeEdytor = (
 			}
 		});
 		const presence = createPresence(current.editor, sync.awareness, o.user);
-		setAccess(sync.access);
-		setConnection({ sync, presence });
+		if (!isReady && backend.order().length > 0) {
+			isReady = true;
+			offReady?.();
+			offReady = null;
+		}
+		setConnection({
+			session: current,
+			sync,
+			presence,
+			access: sync.access,
+			ready: isReady
+		});
 
 		return () => {
+			offReady?.();
+			offReady = null;
 			presence.destroy();
 			sync.destroy();
 			current.alive = false;
 			queueMicrotask(() => {
 				if (!current.alive && !current.destroyed) {
 					current.destroyed = true;
+					destroyedEditors.add(current.editor);
 					current.editor.destroy();
 					current.backend?.destroy();
 				}
@@ -465,46 +573,67 @@ export const useCollaborativeEdytor = (
 		};
 	}, [session]);
 
-	const { sync, presence } = connection;
+	const activeConnection = connection.session === session ? connection : null;
+	const sync = activeConnection ? activeConnection.sync : null;
+	const presence = activeConnection ? activeConnection.presence : null;
+	const access = activeConnection ? activeConnection.access : (options.initialAccess ?? 'write');
+	const ready =
+		Boolean(activeConnection?.ready) ||
+		(session.backend !== null && !session.destroyed && session.backend.order().length > 0);
 
 	useEffect(() => {
-		if (!sync) return;
+		if (!sync || session.destroyed) return;
 		return applyRoomAccess(session.editor, sync, {
 			readonly: options.readonly,
 			onAccess: (nextAccess) => {
-				setAccess(nextAccess);
+				setConnection((prev) =>
+					prev.session === session && prev.access !== nextAccess
+						? { ...prev, access: nextAccess }
+						: prev
+				);
 				optsRef.current.onAccess?.(nextAccess);
 			}
 		});
-	}, [session.editor, sync, options.readonly]);
+	}, [session, sync, options.readonly]);
 
 	useEffect(() => {
-		if (!sync) {
+		if (!sync || session.destroyed) {
 			lastTokenRef.current = options.token;
 			return;
 		}
 		if (options.token === lastTokenRef.current) return;
 		lastTokenRef.current = options.token;
 		sync.setToken(options.token);
-	}, [sync, options.token]);
+	}, [session, sync, options.token]);
 
 	const userName = options.user?.name;
 	const userColor = options.user?.color;
 	useEffect(() => {
-		if (!sync || userName === undefined) return;
+		if (!sync || session.destroyed || userName === undefined) return;
 		const prev = sync.awareness.getLocalState()?.user as { color?: string } | undefined;
 		const color = userColor ?? (typeof prev?.color === 'string' ? prev.color : undefined);
 		sync.awareness.setLocalStateField('user', {
 			name: userName,
 			...(color ? { color } : {})
 		});
-	}, [sync, userName, userColor]);
+	}, [session, sync, userName, userColor]);
 
-	return useMemo(
+	const handle = useMemo(
 		() => ({ editor: session.editor, presence, access, sync }),
 		[session.editor, presence, access, sync]
 	);
+
+	return { handle, ready };
 };
+
+/**
+ * Create and manage a CRDT-backed collaborative {@link Editor} with sync, room access enforcement,
+ * and awareness presence. Completely SSR-safe: creates an ephemeral read-only local editor on the
+ * server without opening WebSockets or IndexedDB.
+ */
+export const useCollaborativeEdytor = (
+	options: UseCollaborativeEdytorOptions
+): CollaborativeEdytorHandle => useCollaborativeSession(options).handle;
 
 /**
  * Subscribe to a derived slice of {@link Editor} state using `useSyncExternalStore`.
@@ -622,15 +751,11 @@ export type EdytorContentProps = {
 	'aria-describedby'?: string;
 };
 
-/**
- * Mounts the imperative Edytor DOM view for an existing {@link Editor} instance.
- * Renders a static React element tree during SSR and the initial hydration pass for zero hydration
- * warnings, then swaps seamlessly to the live imperative view before browser paint for zero CLS.
- */
-export const EdytorContent = ({
+const EdytorHost = ({
 	editor,
 	ssr = true,
 	ssrDoc,
+	holdSsr = false,
 	id,
 	className,
 	translate = 'no',
@@ -641,7 +766,7 @@ export const EdytorContent = ({
 	'aria-label': ariaLabel,
 	'aria-labelledby': ariaLabelledby,
 	'aria-describedby': ariaDescribedby
-}: EdytorContentProps): ReactNode => {
+}: EdytorContentProps & { holdSsr?: boolean }): ReactNode => {
 	const hostRef = useRef<HTMLDivElement | null>(null);
 	const [mounted, setMounted] = useState(false);
 
@@ -649,28 +774,36 @@ export const EdytorContent = ({
 		setMounted(true);
 	}, []);
 
-	useIsomorphicLayoutEffect(() => {
-		const host = hostRef.current;
-		if (!mounted || !host) return;
-		host.setAttribute('autocorrect', autoCorrect);
-		host.setAttribute('autocomplete', autoComplete);
-	}, [mounted, autoCorrect, autoComplete]);
+	const live = mounted && !holdSsr;
 
 	useIsomorphicLayoutEffect(() => {
 		const host = hostRef.current;
-		if (!mounted || !host) return;
-		const view = createView(editor, host);
+		if (!live || !host) return;
+		host.setAttribute('autocorrect', autoCorrect);
+		host.setAttribute('autocomplete', autoComplete);
+	}, [live, autoCorrect, autoComplete]);
+
+	useIsomorphicLayoutEffect(() => {
+		const host = hostRef.current;
+		if (!live || !host || destroyedEditors.has(editor)) return;
+		mountingViews++;
+		let view: ReturnType<typeof createView>;
+		try {
+			view = createView(editor, host);
+		} finally {
+			mountingViews--;
+		}
 		return () => {
 			view.destroy();
 		};
-	}, [mounted, editor]);
+	}, [live, editor]);
 
-	const ssrChildren =
-		!mounted && ssr !== false
-			? renderStaticNodes(
-					ssrDoc !== undefined ? staticTree(ssrDoc, editor) : staticTreeFromEditor(editor)
-				)
-			: null;
+	const showSsr = (!mounted || holdSsr) && ssr !== false;
+	const ssrChildren = showSsr
+		? renderStaticNodes(
+				ssrDoc !== undefined ? staticTree(ssrDoc, editor) : staticTreeFromEditor(editor)
+			)
+		: null;
 
 	return createElement(
 		'div',
@@ -691,6 +824,14 @@ export const EdytorContent = ({
 		ssrChildren
 	);
 };
+
+/**
+ * Mounts the imperative Edytor DOM view for an existing {@link Editor} instance.
+ * Renders a static React element tree during SSR and the initial hydration pass for zero hydration
+ * warnings, then swaps seamlessly to the live imperative view before browser paint for zero CLS.
+ */
+export const EdytorContent = (props: EdytorContentProps): ReactNode =>
+	createElement(EdytorHost, props);
 
 /** Props for {@link Edytor}. */
 export type EdytorProps = EditorOptions &
@@ -747,6 +888,7 @@ export const Edytor = ({
 	const onEditorRef = useRef(onEditor);
 	onEditorRef.current = onEditor;
 	useEffect(() => {
+		if (destroyedEditors.has(editor)) return;
 		onEditorRef.current?.(editor);
 	}, [editor]);
 
@@ -834,7 +976,7 @@ export const CollaborativeEdytor = ({
 	onPresence,
 	children
 }: CollaborativeEdytorProps): ReactNode => {
-	const handle = useCollaborativeEdytor({
+	const { handle, ready } = useCollaborativeSession({
 		room,
 		url,
 		offline,
@@ -864,16 +1006,18 @@ export const CollaborativeEdytor = ({
 	onPresenceRef.current = onPresence;
 
 	useEffect(() => {
+		if (destroyedEditors.has(handle.editor)) return;
 		onEditorRef.current?.(handle.editor);
 	}, [handle.editor]);
 
 	useEffect(() => {
+		if (destroyedEditors.has(handle.editor)) return;
 		onPresenceRef.current?.(handle.presence);
-	}, [handle.presence]);
+	}, [handle.editor, handle.presence]);
 
 	useEffect(() => {
 		const host = wrapperRef.current;
-		if (!host || !handle.presence) return;
+		if (!host || !handle.presence || destroyedEditors.has(handle.editor)) return;
 		const editorEl = host.querySelector<HTMLElement>('[data-edytor]');
 		if (!editorEl) return;
 		const carets = mountRemoteCarets(
@@ -889,6 +1033,7 @@ export const CollaborativeEdytor = ({
 
 	const renderedChildren =
 		typeof children === 'function' ? children(handle.editor, handle) : children;
+	const holdSsr = !ready && Boolean(initial) && ssr !== false;
 
 	return createElement(
 		EditorContext.Provider,
@@ -896,10 +1041,11 @@ export const CollaborativeEdytor = ({
 		createElement(
 			'div',
 			{ ref: wrapperRef, style: WRAPPER_STYLE },
-			createElement(EdytorContent, {
+			createElement(EdytorHost, {
 				editor: handle.editor,
 				ssr,
 				ssrDoc: initial,
+				holdSsr,
 				id,
 				className,
 				translate,
@@ -956,7 +1102,8 @@ export const reactBlock = (
 
 		const render = (current: BlockRecord) => {
 			if (destroyed) return;
-			root.render(
+			renderRoot(
+				root,
 				createElement(
 					EditorContext.Provider,
 					{ value: editor },
@@ -1001,7 +1148,7 @@ export const reactMark = <T = unknown>(
 		const slotRef = makeSlotRef(slot);
 		let destroyed = false;
 
-		root.render(createElement(Component, { value: value as T, slotRef }));
+		renderRoot(root, createElement(Component, { value: value as T, slotRef }));
 		return () => {
 			if (destroyed) return;
 			destroyed = true;

@@ -323,7 +323,10 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			if (!id || !def || def.role?.container) continue;
 			const cEl = renderer.contentOf(id);
 			if (def.role?.void && (!def.hasCaption || !cEl?.contains(rec.target))) continue;
-			if (def.mount && cEl && host.contains(cEl) && !cEl.contains(rec.target) && rec.target !== cEl)
+			if (
+				def.mount &&
+				(!cEl || !host.contains(cEl) || (!cEl.contains(rec.target) && rec.target !== cEl))
+			)
 				continue;
 			dirty.add(id);
 		}
@@ -983,10 +986,9 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				const atZero =
 					!domPt || (isCol(domPt) && domPt.anchor.block === d.order()[0] && !domPt.anchor.offset);
 				if (
-					(!fromPointer && atZero) ||
-					isBlocks(sel) ||
 					!domSel ||
-					(!isCollapsed(sel) && domSel.isCollapsed)
+					isBlocks(sel) ||
+					(!fromPointer && (atZero || (!isCollapsed(sel) && domSel.isCollapsed)))
 				)
 					syncDomSelection();
 			}

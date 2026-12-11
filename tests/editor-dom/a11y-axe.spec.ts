@@ -60,6 +60,11 @@ const openStarter = async (page: Page, query = '') => {
 	await expect(page.locator('[data-edytor] [data-edytor-block]').first()).toBeVisible();
 };
 
+const contentIndexOf = (page: Page, blockId: string) =>
+	page
+		.locator(`[data-edytor-block="${blockId}"] [data-edytor-content]`)
+		.evaluate((node) => [...document.querySelectorAll('[data-edytor-content]')].indexOf(node));
+
 test.describe('WCAG 2 A/AA axe-core audit', () => {
 	test('1. Core rich-text editor (headings, lists, quote, code, links, inline marks)', async ({
 		page
@@ -286,8 +291,14 @@ test.describe('WCAG 2 A/AA axe-core audit', () => {
 		const issues = trackPageIssues(page);
 		await openStarter(page, '?comments=1');
 
+		const p1Index = await contentIndexOf(page, 'p1');
+		const p2Index = await contentIndexOf(page, 'p2');
+		const p1Content = page.locator('[data-edytor-block="p1"] [data-edytor-content]');
+		const p2Content = page.locator('[data-edytor-block="p2"] [data-edytor-content]');
+		const commentMark = page.locator('[data-edytor-block="p1"] mark.v9-comment');
+
 		// 7a. Open comment composer from formatting toolbar and audit draft composer state.
-		await page.locator('[data-edytor]').getByText('First block').dblclick();
+		await setSelectionByTextIndex(page, p1Index, 6, p1Index, 11);
 		await expect(page.getByTestId('toolbar-comment')).toBeVisible();
 		await page.getByTestId('toolbar-comment').click();
 
@@ -304,20 +315,27 @@ test.describe('WCAG 2 A/AA axe-core audit', () => {
 			.first();
 		await expect(threadCard).toBeVisible();
 		await expect(threadCard).toContainText('Please clarify this sentence.');
+		await expect(commentMark).toBeVisible();
+		await expect(commentMark).toHaveText('block');
 
-		// 7b. Enable suggesting mode and type a tracked suggestion so SuggestionBar renders.
+		// 7b. Enable suggesting mode and type a tracked suggestion into p2 so SuggestionBar renders.
 		const suggestToggle = page.locator('[data-edytor-starter-suggesting]');
 		await expect(suggestToggle).toBeVisible();
 		await suggestToggle.click();
 		await expect(suggestToggle).toHaveAttribute('aria-pressed', 'true');
 
-		await page.locator('[data-edytor-block="p2"] [data-edytor-content]').click();
-		await page.keyboard.press('End');
+		await setSelectionByTextIndex(page, p2Index, 'Second block'.length);
 		await page.keyboard.type(' proposed edit');
 
 		const suggestionBar = page.locator('[data-suggestion-bar]').first();
 		await expect(suggestionBar).toBeVisible();
 		await expect(page.locator('[data-edytor-starter-accept-all]')).toBeVisible();
+
+		// Ensure the commented <mark> in p1 stayed intact and p2 received the review suggestion.
+		await expect(commentMark).toBeVisible();
+		await expect(commentMark).toHaveText('block');
+		await expect(p1Content).toHaveText('First block');
+		await expect(p2Content).toHaveText('Second block proposed edit');
 
 		await expectNoA11yViolations(page, '[data-edytor-starter]');
 		issues.assertClean();
@@ -327,8 +345,15 @@ test.describe('WCAG 2 A/AA axe-core audit', () => {
 		const issues = trackPageIssues(page);
 		await openStarter(page, '?comments=1&theme=dark');
 
-		// Post a comment thread in dark mode.
-		await page.locator('[data-edytor]').getByText('First block').dblclick();
+		const p1Index = await contentIndexOf(page, 'p1');
+		const p2Index = await contentIndexOf(page, 'p2');
+		const p1Content = page.locator('[data-edytor-block="p1"] [data-edytor-content]');
+		const p2Content = page.locator('[data-edytor-block="p2"] [data-edytor-content]');
+		const commentMark = page.locator('[data-edytor-block="p1"] mark.v9-comment');
+
+		// Post a comment thread on "block" in p1 in dark mode.
+		await setSelectionByTextIndex(page, p1Index, 6, p1Index, 11);
+		await expect(page.getByTestId('toolbar-comment')).toBeVisible();
 		await page.getByTestId('toolbar-comment').click();
 		const composerField = page.locator('[data-edytor-comment-new] textarea');
 		await expect(composerField).toBeFocused();
@@ -337,13 +362,23 @@ test.describe('WCAG 2 A/AA axe-core audit', () => {
 		await expect(
 			page.locator('[data-edytor-comment-card]:not([data-edytor-comment-new])').first()
 		).toBeVisible();
+		await expect(commentMark).toBeVisible();
+		await expect(commentMark).toHaveText('block');
 
-		// Trigger a tracked suggestion in dark mode.
-		await page.locator('[data-edytor-starter-suggesting]').click();
-		await page.locator('[data-edytor-block="p2"] [data-edytor-content]').click();
-		await page.keyboard.press('End');
+		// Trigger a tracked suggestion in p2 in dark mode.
+		const suggestToggle = page.locator('[data-edytor-starter-suggesting]');
+		await suggestToggle.click();
+		await expect(suggestToggle).toHaveAttribute('aria-pressed', 'true');
+		await setSelectionByTextIndex(page, p2Index, 'Second block'.length);
 		await page.keyboard.type(' dark edit');
 		await expect(page.locator('[data-suggestion-bar]').first()).toBeVisible();
+
+		// Ensure the commented <mark> in p1 stayed intact (and is audited for dark-mode contrast)
+		// and p2 received the review suggestion.
+		await expect(commentMark).toBeVisible();
+		await expect(commentMark).toHaveText('block');
+		await expect(p1Content).toHaveText('First block');
+		await expect(p2Content).toHaveText('Second block dark edit');
 
 		await expectNoA11yViolations(page, '[data-edytor-starter]');
 		issues.assertClean();

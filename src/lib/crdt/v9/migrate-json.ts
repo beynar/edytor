@@ -2,9 +2,9 @@
  * Pure, Worker-safe v8 → v9 JSON document migration utilities.
  *
  * Zero Yjs/engine or view imports: safe to import from `edytor/export`
- * (`fromHTML`/`fromMarkdown` with `schema: 9`) as well as `edytor/migrate`.
+ * (`fromHTML`/`fromMarkdown`) as well as `edytor/migrate`.
  */
-import type { AtomRun, BlockSpec, ContentRun, JsonDoc, Marks } from '../../core/types.js';
+import type { AtomRun, BlockSpec, ContentRun, JsonDoc, Marks } from './json.js';
 import type { JSONBlock, JSONDoc, JSONInlineBlock, JSONText } from '../../utils/json.js';
 
 export type V8MigrateOptions = {
@@ -20,6 +20,16 @@ export type V8MigrateOptions = {
 	 * Default: `true`.
 	 */
 	clearUnsafeSvgImages?: boolean;
+	/**
+	 * How to resolve legacy mark-based suggestions (`suggestionInsert` /
+	 * `suggestionDelete`) from the removed `suggestionsPlugin`.
+	 * - `'reject'` (default): drop `suggestionInsert` spans and strip
+	 *   `suggestionDelete` marks (accepted-base projection, matching
+	 *   `withoutMarkSuggestions`).
+	 * - `'accept'`: drop `suggestionDelete` spans and strip
+	 *   `suggestionInsert` marks.
+	 */
+	suggestions?: 'reject' | 'accept';
 	/** Transaction origin stamped when migrating a live backend/YDoc (default: `'v8-migrate'`). */
 	origin?: unknown;
 };
@@ -32,6 +42,7 @@ export type V8MigrateReport = {
 	readonly equationsNormalized: number;
 	readonly marksNormalized: number;
 	readonly imagesCleared: number;
+	readonly suggestionsMigrated: number;
 };
 
 export type MutableReport = {
@@ -41,6 +52,7 @@ export type MutableReport = {
 	equationsNormalized: number;
 	marksNormalized: number;
 	imagesCleared: number;
+	suggestionsMigrated: number;
 	touched: boolean;
 };
 
@@ -87,6 +99,7 @@ export const makeReport = (): MutableReport => ({
 	equationsNormalized: 0,
 	marksNormalized: 0,
 	imagesCleared: 0,
+	suggestionsMigrated: 0,
 	touched: false
 });
 
@@ -98,13 +111,15 @@ export const finalizeReport = (r: MutableReport): V8MigrateReport => ({
 		r.tablesNormalized > 0 ||
 		r.equationsNormalized > 0 ||
 		r.marksNormalized > 0 ||
-		r.imagesCleared > 0,
+		r.imagesCleared > 0 ||
+		r.suggestionsMigrated > 0,
 	blocksConverted: r.blocksConverted,
 	codeBlocksFlattened: r.codeBlocksFlattened,
 	tablesNormalized: r.tablesNormalized,
 	equationsNormalized: r.equationsNormalized,
 	marksNormalized: r.marksNormalized,
-	imagesCleared: r.imagesCleared
+	imagesCleared: r.imagesCleared,
+	suggestionsMigrated: r.suggestionsMigrated
 });
 
 export const normalizeHeadingLevel = (raw: unknown): 1 | 2 | 3 | null => {
@@ -267,6 +282,60 @@ export const planTableMigration = <TCell>(
 	return { kind: 'canonical', columns, rows: plannedRows };
 };
 
+const isActiveMark = (v: unknown): boolean => v !== undefined && v !== null && v !== false;
+
+const shallowEqMarks = (a?: Marks, b?: Marks): boolean => {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	const ka = Object.keys(a);
+	const kb = Object.keys(b);
+	if (ka.length !== kb.length) return false;
+	for (const k of ka) {
+		const va = a[k];
+		const vb = b[k];
+		if (va !== vb) {
+			if (typeof va !== 'object' || typeof vb !== 'object' || va === null || vb === null)
+				return false;
+			if (JSON.stringify(va) !== JSON.stringify(vb)) return false;
+		}
+	}
+	return true;
+};
+
+export const classifySuggestionMarks = (
+	raw: Marks | undefined,
+	mode: 'reject' | 'accept' = 'reject'
+): {
+	action: 'none' | 'drop' | 'unwrap';
+	stripKeys?: readonly ('suggestionInsert' | 'suggestionDelete')[];
+} => {
+	if (!raw) return { action: 'none' };
+	const hasIns = isActiveMark(raw.suggestionInsert);
+	const hasDel = isActiveMark(raw.suggestionDelete);
+	if (!hasIns && !hasDel) return { action: 'none' };
+	if (mode === 'accept') {
+		if (hasDel) return { action: 'drop' };
+		return { action: 'unwrap', stripKeys: ['suggestionInsert'] };
+	}
+	if (hasIns) return { action: 'drop' };
+	return { action: 'unwrap', stripKeys: ['suggestionDelete'] };
+};
+
+export const stripSuggestionMarks = (
+	raw: Marks,
+	stripKeys: readonly ('suggestionInsert' | 'suggestionDelete')[]
+): Marks | undefined => {
+	const copy: Marks = {};
+	let count = 0;
+	for (const [k, v] of Object.entries(raw)) {
+		if (stripKeys.includes(k as 'suggestionInsert' | 'suggestionDelete')) continue;
+		if (v === undefined || v === null || v === false) continue;
+		copy[k] = v;
+		count++;
+	}
+	return count > 0 ? copy : undefined;
+};
+
 export const normalizeMarksObj = (
 	raw: Marks | undefined
 ): { next: Marks | undefined; patch: Marks | null; changed: boolean } => {
@@ -328,6 +397,7 @@ type AnyBlock = Record<string, unknown>;
 
 const extractJsonRuns = (
 	block: AnyBlock,
+	options: V8MigrateOptions,
 	report: MutableReport
 ): { runs: ContentRun[]; hadContentField: boolean } => {
 	const rawRuns = Array.isArray(block.runs)
@@ -337,6 +407,7 @@ const extractJsonRuns = (
 			: [];
 	const hadContentField = 'content' in block && !('runs' in block);
 	if (hadContentField) report.touched = true;
+	const suggestionMode = options.suggestions ?? 'reject';
 
 	const runs: ContentRun[] = [];
 	for (const item of rawRuns) {
@@ -347,6 +418,14 @@ const extractJsonRuns = (
 			rec.atom === true ||
 			(typeof rec.type === 'string' && !('text' in rec));
 		if (isInline) {
+			const sug = classifySuggestionMarks(rec.marks as Marks | undefined, suggestionMode);
+			if (sug.action === 'drop') {
+				report.suggestionsMigrated++;
+				continue;
+			}
+			if (sug.action === 'unwrap') {
+				report.suggestionsMigrated++;
+			}
 			if (rec.atom !== true) report.touched = true;
 			let atomType = typeof rec.type === 'string' ? rec.type : '';
 			const atomData =
@@ -376,27 +455,31 @@ const extractJsonRuns = (
 			continue;
 		}
 		if (typeof rec.text === 'string') {
-			const norm = normalizeMarksObj(rec.marks as Marks | undefined);
+			const rawMarks = rec.marks as Marks | undefined;
+			const sug = classifySuggestionMarks(rawMarks, suggestionMode);
+			if (sug.action === 'drop') {
+				report.suggestionsMigrated++;
+				continue;
+			}
+			let marksForNorm = rawMarks;
+			if (sug.action === 'unwrap') {
+				report.suggestionsMigrated++;
+				marksForNorm = stripSuggestionMarks(rawMarks!, sug.stripKeys!);
+			}
+			const norm = normalizeMarksObj(marksForNorm);
 			if (norm.changed) report.marksNormalized++;
-			runs.push(norm.next ? { text: rec.text, marks: norm.next } : { text: rec.text });
+			const finalMarks = norm.next;
+			const prev = runs[runs.length - 1];
+			if (prev && !('atom' in prev) && shallowEqMarks(prev.marks, finalMarks)) {
+				runs[runs.length - 1] = finalMarks
+					? { text: prev.text + rec.text, marks: finalMarks }
+					: { text: prev.text + rec.text };
+			} else {
+				runs.push(finalMarks ? { text: rec.text, marks: finalMarks } : { text: rec.text });
+			}
 		}
 	}
 	return { runs, hadContentField };
-};
-
-const plainTextOfJsonBlock = (block: AnyBlock): string => {
-	const list = Array.isArray(block.runs)
-		? block.runs
-		: Array.isArray(block.content)
-			? block.content
-			: [];
-	let out = '';
-	for (const item of list) {
-		if (item && typeof item === 'object' && typeof (item as { text?: unknown }).text === 'string') {
-			out += (item as { text: string }).text;
-		}
-	}
-	return out;
 };
 
 const migrateJsonBlock = (
@@ -455,13 +538,16 @@ const migrateJsonBlock = (
 
 	// v8 code container (code -> codeLine[]) -> v9 single-block code island
 	if (type === 'code' && rawChildren.some((c) => c?.type === 'codeLine')) {
-		const { runs: ownRuns } = extractJsonRuns(raw, report);
+		const runsToText = (b: AnyBlock) =>
+			extractJsonRuns(b, options, report)
+				.runs.map((r) => ('atom' in r ? '' : r.text))
+				.join('');
 		const parts: string[] = [];
-		const ownText = ownRuns.map((r) => ('atom' in r ? '' : r.text)).join('');
+		const ownText = runsToText(raw);
 		if (ownText) parts.push(ownText);
 		const nonCodeChildren: BlockSpec[] = [];
 		for (const child of rawChildren) {
-			if (child?.type === 'codeLine') parts.push(plainTextOfJsonBlock(child));
+			if (child?.type === 'codeLine') parts.push(runsToText(child));
 			else nonCodeChildren.push(migrateJsonBlock(child, options, report));
 		}
 		const joined = parts.join('\n');
@@ -539,7 +625,7 @@ const migrateJsonBlock = (
 		report.touched = true;
 	}
 
-	const { runs } = extractJsonRuns(raw, report);
+	const { runs } = extractJsonRuns(raw, options, report);
 	const children = rawChildren.map((c) => migrateJsonBlock(c, options, report));
 
 	return {

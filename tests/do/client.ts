@@ -391,10 +391,12 @@ export const para = (id: string, text: string) => ({
 });
 
 /** Strip what the edits do not author (empty data / children) for comparison. */
-export const shape = (json: { children: Array<Record<string, any>> }) => ({
+export const shape = (json: { children: readonly Record<string, any>[] }) => ({
 	children: json.children.map((b) => ({
 		id: b.id,
 		type: b.type,
-		text: ((b.content ?? []) as Array<{ text?: string }>).map((c) => c.text ?? '').join('')
+		text: ((b.runs ?? b.content ?? []) as Array<{ text?: string }>)
+			.map((c) => c.text ?? '')
+			.join('')
 	}))
 });

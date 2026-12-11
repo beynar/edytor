@@ -12,7 +12,6 @@
 		createCrdtBackend,
 		createEditor,
 		createPresence,
-		createSuggestionsController,
 		createView,
 		deleteBackward,
 		deleteForward,
@@ -42,7 +41,6 @@
 		scrollCaretIntoView,
 		setBlockType,
 		splitBlock,
-		suggestionsPlugin,
 		tablePlugin,
 		tocPlugin,
 		toggleMark,
@@ -66,6 +64,7 @@
 	import { bindWebsocketProvider } from '$lib/crdt/providers/websocket.js';
 	import { migrateV8Json, type JSONBlock, type JSONDoc } from '$lib/crdt/v9/migrate.js';
 	import { EdytorChrome } from '$registry/edytor/chrome/index.js';
+	import { getReviewController, reviewPlugin } from '$lib/review/index.js';
 	import type { PageData } from './$types';
 	import '$lib/themes/notion.css';
 	import '$registry/edytor/chrome/tokens.css';
@@ -428,6 +427,7 @@
 	const needsCrdt = $derived(
 		data.scenario === 'collab' ||
 			data.scenario === 'dst-crdt' ||
+			Boolean(data.shared) ||
 			Boolean(data.collab) ||
 			Boolean(data.collabws)
 	);
@@ -679,7 +679,9 @@
 				]
 			: []),
 		commentsPlugin(),
-		suggestionsPlugin()
+		...(data.shared || data.scenario === 'dst-crdt'
+			? [reviewPlugin({ user: { id: 'ada', name: 'Ada', color: '#2563eb' } })]
+			: [])
 	]);
 
 	const keymap = $derived.by<Record<string, KeyHandler> | undefined>(() => {
@@ -865,7 +867,8 @@
 			setBlockType,
 			pasteDataTransfer,
 			EDYTOR_FRAGMENT_MIME,
-			createSuggestionsController,
+			getReviewController,
+			reviewPlugin,
 			createCommentsController,
 			createEditor,
 			createView,
@@ -936,6 +939,7 @@
 					<EdytorChrome
 						blockHandles={data.handles}
 						find={data.find}
+						suggestions={data.shared && editor ? (getReviewController(editor) ?? null) : null}
 						marquee={data.marquee ? { container: '[data-testid="editor-shell"]' } : false}
 					/>
 				</Edytor>

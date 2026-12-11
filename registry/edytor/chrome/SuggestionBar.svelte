@@ -25,8 +25,8 @@
 	};
 
 	/**
-	 * Notion AI / review bar under a suggestion, wired to either v9's headless
-	 * `SuggestionsController` or `ReviewController`.
+	 * Notion AI / review bar under a suggestion, wired to `edytor/review`'s headless
+	 * `ReviewController` (or any compatible `BarController`).
 	 */
 	let {
 		controller,

@@ -291,7 +291,7 @@ describe('custom BlockDef.html and BlockDef.parse clipboard codec', () => {
 		expect(clipHtml).toBe(exportHtml);
 
 		const fromClip = parseHtmlToBlocks(clipHtml, editor.defaultBlockType, editor.blocks);
-		const fromExport = fromHTML(exportHtml, { kinds: editor, schema: 9 }).children;
+		const fromExport = fromHTML(exportHtml, { kinds: editor }).children;
 
 		const normalize = (list: readonly BlockSpec[]) =>
 			list.map(({ type, data, runs }) => ({

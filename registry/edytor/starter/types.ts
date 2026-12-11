@@ -121,7 +121,6 @@ export type StarterPluginOptions = {
 	find: true;
 	dnd: true;
 	comments: true;
-	suggestions: true;
 	announcer: AnnouncerOptions;
 };
 
@@ -258,7 +257,12 @@ export type StarterEditorProps = {
 	presence?: PresenceHandle;
 	/** A class on the starter's root element (`class` is the editing host's). */
 	rootClass?: string;
-	/** Show Editing / Suggesting review controls above the blocks (default `true`). */
+	/**
+	 * Enable CRDT track-changes review (`reviewPlugin`) and the Editing / Suggesting controls above the blocks.
+	 * - In room mode (`room` set): enabled by default only when an explicit `user` prop is provided (whose `id` must match `authorize().userId`); pass `false` to disable.
+	 * - In local mode with a custom CRDT `backend`: enabled by default unless `false`.
+	 * - In default local mode (no `room`, no `backend`): off by default so the zero-CRDT local backend is kept; pass `true` to opt into a local CRDT backend for track-changes.
+	 */
 	review?: boolean;
 	/** Chrome toggles forwarded to `<EdytorChrome />`. */
 	toolbar?: boolean;

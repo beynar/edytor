@@ -1,6 +1,5 @@
 import { isSurrSplit } from '../core/local.js';
 import type { BlockSpec } from '../core/types.js';
-import { toRuns } from '../crdt/v9/json.js';
 import { migrateV8Json } from '../crdt/v9/migrate-json.js';
 import { textToBlocks } from '../export/markdown.js';
 
@@ -142,6 +141,18 @@ export const diffText = (before: string, after: string): TextDiffPart[] => {
 	return out;
 };
 
+const dropEmptyRuns = (b: BlockSpec): BlockSpec => {
+	const runs = b.runs?.filter((r) => 'atom' in r || r.text.length > 0);
+	const children = b.children?.map(dropEmptyRuns);
+	return {
+		...(b.id ? { id: b.id } : {}),
+		type: b.type,
+		...(b.data && Object.keys(b.data).length ? { data: b.data } : {}),
+		...(runs?.length ? { runs } : {}),
+		...(children?.length ? { children } : {})
+	};
+};
+
 /**
  * Parse markdown (or plain text) into canonical v9 `BlockSpec[]`, reusing
  * Edytor's streaming markdown parser and v9 schema normalization.
@@ -159,5 +170,5 @@ export const streamMarkdownBlocks = (
 	);
 	if (!clean) return [];
 	const raw = textToBlocks(clean, { streaming, markdown: opts?.markdown ?? true });
-	return raw.length ? [...toRuns(migrateV8Json({ children: raw }).doc).children] : [];
+	return raw.length ? migrateV8Json({ children: raw }).doc.children.map(dropEmptyRuns) : [];
 };

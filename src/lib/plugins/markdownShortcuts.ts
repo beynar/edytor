@@ -290,11 +290,7 @@ export const markdownShortcutsPlugin = (): Plugin => (editor) => {
 
 	return {
 		onBeforeCommit: (tx) => {
-			if (
-				(portsOf(editor.keymap).sugBridge as { suggesting?: boolean } | undefined)?.suggesting ||
-				tx.origin === MARKDOWN_SHORTCUT_ORIGIN ||
-				tx.origin === 'dom-adopt'
-			) {
+			if (tx.origin === MARKDOWN_SHORTCUT_ORIGIN || tx.origin === 'dom-adopt') {
 				return;
 			}
 

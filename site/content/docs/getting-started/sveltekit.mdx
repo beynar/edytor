@@ -10,17 +10,15 @@ Edytor works in SvelteKit with no extra configuration: SvelteKit's Vite plugin c
 
 ```ts title="src/routes/rooms/[id]/+page.server.ts" check
 import { documentSnapshot } from 'edytor';
-import { migrateV8Json } from 'edytor/migrate';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ params, fetch }) => {
-	const raw = await documentSnapshot({
+	const snapshot = await documentSnapshot({
 		server: 'wss://rooms.example.com/rooms',
 		room: params.id,
 		fetch
 	});
-	const initial = raw ? migrateV8Json(raw).doc : undefined;
-	return { room: params.id, initial };
+	return { room: params.id, initial: snapshot ?? undefined };
 };
 ```
 
@@ -38,7 +36,7 @@ export const load: PageServerLoad = async ({ params, fetch }) => {
 />
 ```
 
-`documentSnapshot` returns the room's stored `JSONDoc` (or `null` if the room is empty); `migrateV8Json(raw).doc` converts it into a v9 `JsonDoc` for `initial`. When the browser mounts, `<CollaborativeEdytor>` syncs IndexedDB and dials `url`, seeding `initial` only if the room has no blocks yet.
+`documentSnapshot` returns the room's stored `JsonDoc` (or `null` if the room is empty), ready to pass directly to `initial`. When the browser mounts, `<CollaborativeEdytor>` syncs IndexedDB and dials `url`, seeding `initial` only if the room has no blocks yet.
 
 ## What runs on the server vs. browser
 

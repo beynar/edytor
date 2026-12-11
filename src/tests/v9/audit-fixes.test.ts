@@ -30,7 +30,7 @@ import { columnsPlugin } from '../../lib/plugins/columns.js';
 import { equationPlugin } from '../../lib/plugins/equation.js';
 import { markdownShortcutsPlugin } from '../../lib/plugins/markdownShortcuts.js';
 import { insertUploadedFiles, mediaPlugin } from '../../lib/plugins/media.js';
-import { createSuggestionsController, suggestionsPlugin } from '../../lib/plugins/suggestions.js';
+import { getReviewController, reviewPlugin } from '../../lib/review/index.js';
 import { createTocController } from '../../lib/plugins/toc.js';
 import { tablePlugin } from '../../lib/plugins/table.js';
 import { observeResize } from '../../lib/utils/dom.js';
@@ -55,43 +55,6 @@ const backends = [
 describe.each(backends)(
 	'Full-codebase adversarial audit fixes (%s backend)',
 	(_kind, makeBackend) => {
-		test('C1 & C2: suggesting mode preserves blocks on multi-block delete and direct typing never inherits suggestionDelete', () => {
-			const editor = createEditor({
-				backend: makeBackend(),
-				plugins: [richTextPlugin(), suggestionsPlugin()],
-				initial: {
-					children: [
-						{ id: 'a', type: 'paragraph', runs: [{ text: 'aaa' }] },
-						{ id: 'b', type: 'paragraph', runs: [{ text: 'MIDDLE' }] },
-						{ id: 'c', type: 'paragraph', runs: [{ text: 'ccc' }] }
-					]
-				}
-			});
-			cleanups.push(() => editor.destroy());
-			const sug = createSuggestionsController(editor, { suggesting: true });
-			cleanups.push(() => sug.destroy());
-
-			// C1: multi-block Backspace marks text deleted without removing block B or merging C
-			editor.setSelection(rangeSelection(point('a', 1), point('c', 1)));
-			deleteBackward(editor);
-			expect(editor.doc.order()).toEqual(['a', 'b', 'c']);
-			expect(sug.rejectAll()).toBe(true);
-			expect(editor.doc.order().map((id) => editor.doc.textOf(id))).toEqual([
-				'aaa',
-				'MIDDLE',
-				'ccc'
-			]);
-
-			// C2: typing directly after a pending suggestionDelete does not inherit suggestionDelete
-			editor.setSelection(rangeSelection(point('a', 1), point('a', 3)));
-			deleteBackward(editor);
-			sug.suggesting = false;
-			editor.setSelection(caret('a', 3));
-			insertText(editor, ' NEW');
-			expect(sug.acceptAll()).toBe(true);
-			expect(editor.doc.textOf('a')).toBe('a NEW');
-		});
-
 		test('H1, H2, H3: outdent preserves sibling order, merge into parent inserts grandchildren at index, range delete clears covered ancestor text', () => {
 			// H1: outdent of first nested child adopts following siblings
 			const e1 = createEditor({
@@ -447,16 +410,14 @@ describe.each(backends)('Round-2 re-check fixes (%s backend)', (_label, makeBack
 		});
 		const ed = createEditor({
 			backend,
-			plugins: [richTextPlugin(), suggestionsPlugin(), commentsPlugin()]
+			plugins: [richTextPlugin(), commentsPlugin()]
 		});
-		const sug = createSuggestionsController(ed);
 		const com = createCommentsController(ed);
 		const host = document.createElement('div');
 		document.body.appendChild(host);
 		const view = createView(ed, host);
 		cleanups.push(() => {
 			view.destroy();
-			sug.destroy();
 			com.destroy();
 			ed.destroy();
 			host.remove();
@@ -502,11 +463,7 @@ describe.each(backends)('Round-2 re-check fixes (%s backend)', (_label, makeBack
 		expect(ed.doc.textOf('p3')).toBe('hello world');
 		expect(ed.selection).toMatchObject({ kind: 'range', focus: { block: 'p3', offset: 5 } });
 
-		// Case 4: IME commit after suggestionDelete + comment does not inherit them
-		sug.suggesting = true;
-		ed.setSelection(rangeSelection(point('p4', 1), point('p4', 3)));
-		deleteBackward(ed);
-		sug.suggesting = false;
+		// Case 4: IME commit after comment mark does not inherit it
 		ed.setSelection(rangeSelection(point('p4', 0), point('p4', 3)));
 		com.addThread('note', { id: 'c1' });
 		ed.setSelection(caret('p4', 3));
@@ -514,28 +471,31 @@ describe.each(backends)('Round-2 re-check fixes (%s backend)', (_label, makeBack
 		const p4Content = view.renderer.contentOf('p4')!;
 		const lastTextNode = [...p4Content.querySelectorAll('*')]
 			.map((el) => el.firstChild)
-			.find((n) => n?.nodeType === 3 && n.textContent === 'aa') as Text;
-		lastTextNode.data = 'aaNEW';
+			.find((n) => n?.nodeType === 3 && n.textContent === 'aaa') as Text;
+		lastTextNode.data = 'aaaNEW';
 		host.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'NEW' }));
 		expect(ed.doc.textOf('p4')).toBe('aaaNEW');
-		expect(ed.doc.marksAt(point('p4', 6)).suggestionDelete).toBeUndefined();
 		expect(parseCommentIds(ed.doc.marksAt(point('p4', 6)))).toEqual([]);
-		sug.acceptAll();
-		expect(ed.doc.textOf('p4')).toBe('aNEW');
 	});
 
-	test('R2-2: markdown shortcuts do not drop space in suggesting mode', () => {
-		const backend = makeBackend();
-		backend.seed({ children: [{ id: 'p1', type: 'paragraph', runs: [] }] });
+	test('R2-2: markdown shortcuts do not drop space in reviewPlugin suggesting mode (CRDT)', () => {
+		const backend = createCrdtBackend({
+			initial: { children: [{ id: 'p1', type: 'paragraph', runs: [] }] }
+		});
 		const ed = createEditor({
 			backend,
-			plugins: [richTextPlugin(), markdownShortcutsPlugin(), suggestionsPlugin()]
+			plugins: [
+				richTextPlugin(),
+				markdownShortcutsPlugin(),
+				reviewPlugin({ backend, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })
+			]
 		});
-		const sug = createSuggestionsController(ed, { suggesting: true });
 		cleanups.push(() => {
-			sug.destroy();
 			ed.destroy();
+			backend.destroy();
 		});
+		const rev = getReviewController(ed)!;
+		expect(rev.suggesting).toBe(true);
 		ed.setSelection(caret('p1', 0));
 		insertText(ed, '#');
 		insertText(ed, ' ');

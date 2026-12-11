@@ -56,6 +56,7 @@ export type JSONText = {
 export type V8MigrateOptions = {
     mapImageSrc?: (src: string, blockId?: string) => string | undefined;
     clearUnsafeSvgImages?: boolean;
+    suggestions?: 'reject' | 'accept';
     origin?: unknown;
 };
 ```
@@ -72,6 +73,7 @@ export type V8MigrateReport = {
     readonly equationsNormalized: number;
     readonly marksNormalized: number;
     readonly imagesCleared: number;
+    readonly suggestionsMigrated: number;
 };
 ```
 

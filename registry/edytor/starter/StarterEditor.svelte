@@ -16,18 +16,22 @@
 <script lang="ts">
 	import 'edytor/themes/notion.css';
 	import '../chrome/tokens.css';
-	import { tick, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import {
 		CollaborativeEdytor,
 		Edytor,
 		caret,
 		createCommentsController,
-		createSuggestionsController,
+		createCrdtBackend,
 		type CommentAuthor,
-		type CommentsController,
-		type SuggestionsController,
-		type SuggestionsState
+		type CommentsController
 	} from 'edytor';
+	import {
+		getReviewController,
+		reviewPlugin,
+		type ReviewController,
+		type ReviewState
+	} from 'edytor/review';
 	import ImageIcon from '@lucide/svelte/icons/image';
 	import PencilIcon from '@lucide/svelte/icons/pencil-line';
 	import SmileIcon from '@lucide/svelte/icons/smile';
@@ -84,7 +88,7 @@
 		editor = $bindable(),
 		presence = $bindable(),
 		rootClass,
-		review = true,
+		review,
 		toolbar = true,
 		slashMenu = true,
 		blockHandles = true,
@@ -94,17 +98,59 @@
 		marquee = true
 	}: StarterEditorProps = $props();
 
+	const explicitUser = untrack<CommentAuthor | undefined>(() => {
+		if (!user) return undefined;
+		if (typeof user === 'string') {
+			const match = people.find((p) => p.id === user);
+			return { id: user, name: match?.label ?? user };
+		}
+		return user;
+	});
+
+	const reviewEnabled = untrack(() => {
+		if (room) {
+			if (review === true && !explicitUser && typeof window !== 'undefined') {
+				console.warn(
+					'[edytor/starter] <StarterEditor room="..." review /> requires an explicit `user` prop whose `id` matches `authorize().userId`; review is disabled to avoid room attribution rejection.'
+				);
+			}
+			return review !== false && Boolean(explicitUser);
+		}
+		if (backend) return Boolean(backend.isCrdt) && review !== false;
+		return review === true;
+	});
+
+	const reviewUser = untrack<CommentAuthor>(() => {
+		if (explicitUser) return explicitUser;
+		const first = people[0];
+		return first ? { id: first.id, name: first.label } : { id: 'local', name: '' };
+	});
+
+	const ownedBackend = untrack(() =>
+		!room && !backend && reviewEnabled ? createCrdtBackend({ initial }) : undefined
+	);
+	onDestroy(() => ownedBackend?.destroy());
+	const effectiveBackend = $derived(backend ?? ownedBackend);
+
 	// Read once, as `<Edytor>` reads its plugins.
-	const list = untrack(() =>
-		starterPlugins({
+	const list = untrack(() => [
+		...starterPlugins({
 			plugins,
 			extraPlugins,
 			upload,
 			people,
 			pages,
 			comments: Boolean(comments)
-		})
-	);
+		}),
+		...(reviewEnabled
+			? [
+					((ed) =>
+						ed.backend.isCrdt
+							? reviewPlugin({ user: reviewUser })(ed)
+							: {}) as import('edytor').Plugin
+				]
+			: [])
+	]);
 
 	const resolvedUser = $derived.by<CommentAuthor | undefined>(() => {
 		if (!user) {
@@ -201,30 +247,30 @@
 		root?.querySelector<HTMLElement>('[data-edytor]')?.focus();
 	};
 
-	// ── Optional suggestions controller (review bar) ───────────────────────
-	let suggestionsCtrl = $state.raw<SuggestionsController | null>(null);
-	let suggestionsState = $state<SuggestionsState>({ suggesting: false, items: [] });
+	// ── Optional CRDT review controller (review bar) ───────────────────────
+	let reviewCtrl = $state.raw<ReviewController | null>(null);
+	let reviewState = $state<Pick<ReviewState, 'suggesting' | 'items'>>({
+		suggesting: false,
+		items: []
+	});
 
 	$effect(() => {
 		const ed = editor;
-		if (!ed || !review || plugins?.suggestions === false) {
-			suggestionsCtrl = null;
-			suggestionsState = { suggesting: false, items: [] };
+		if (!ed || !reviewEnabled) {
+			reviewCtrl = null;
+			reviewState = { suggesting: false, items: [] };
 			return;
 		}
-		const ctrl = createSuggestionsController(ed, {
-			author: untrack(() => resolvedUser)
+		const ctrl = getReviewController(ed) ?? null;
+		reviewCtrl = ctrl;
+		if (!ctrl) {
+			reviewState = { suggesting: false, items: [] };
+			return;
+		}
+		reviewState = { suggesting: ctrl.state.suggesting, items: ctrl.state.items };
+		return ctrl.subscribe((next) => {
+			reviewState = { suggesting: next.suggesting, items: next.items };
 		});
-		suggestionsCtrl = ctrl;
-		suggestionsState = ctrl.state;
-		const off = ctrl.subscribe((next) => {
-			suggestionsState = next;
-		});
-		return () => {
-			off();
-			ctrl.destroy();
-			suggestionsCtrl = null;
-		};
 	});
 
 	// ── Optional comments controller ───────────────────────────────────────
@@ -239,6 +285,7 @@
 		const opts = typeof comments === 'object' ? comments : {};
 		const ctrl = createCommentsController(ed, {
 			user: untrack(() => resolvedUser),
+			displayName: (id) => people.find((p) => p.id === id)?.label ?? id,
 			...opts
 		});
 		commentsCtrl = ctrl;
@@ -367,35 +414,35 @@
 			{/if}
 		</div>
 
-		{#if review && editable && suggestionsCtrl}
+		{#if reviewEnabled && editable && reviewCtrl}
 			<div class="starter-review" role="toolbar" aria-label={words.suggestions.suggestion}>
 				<Button
-					variant={suggestionsState.suggesting ? 'secondary' : 'ghost'}
+					variant={reviewState.suggesting ? 'secondary' : 'ghost'}
 					size="sm"
-					aria-pressed={suggestionsState.suggesting}
+					aria-pressed={reviewState.suggesting}
 					data-edytor-starter-suggesting
 					onmousedown={(event) => event.preventDefault()}
 					onclick={() => {
-						if (suggestionsCtrl) suggestionsCtrl.suggesting = !suggestionsState.suggesting;
+						if (reviewCtrl) reviewCtrl.suggesting = !reviewState.suggesting;
 					}}
 				>
 					<PencilIcon />
-					{suggestionsState.suggesting ? words.suggestions.suggesting : words.suggestions.editing}
+					{reviewState.suggesting ? words.suggestions.suggesting : words.suggestions.editing}
 				</Button>
-				{#if suggestionsState.items.length > 0}
+				{#if reviewState.items.length > 0}
 					<Button
 						variant="ghost"
 						size="sm"
 						data-edytor-starter-accept-all
 						onmousedown={(event) => event.preventDefault()}
-						onclick={() => suggestionsCtrl?.acceptAll()}>{words.suggestions.acceptAll}</Button
+						onclick={() => reviewCtrl?.acceptAll()}>{words.suggestions.acceptAll}</Button
 					>
 					<Button
 						variant="ghost"
 						size="sm"
 						data-edytor-starter-reject-all
 						onmousedown={(event) => event.preventDefault()}
-						onclick={() => suggestionsCtrl?.rejectAll()}>{words.suggestions.rejectAll}</Button
+						onclick={() => reviewCtrl?.rejectAll()}>{words.suggestions.rejectAll}</Button
 					>
 				{/if}
 			</div>
@@ -432,14 +479,14 @@
 						{dnd}
 						marquee={marqueeOption}
 						comments={commentsCtrl}
-						suggestions={suggestionsCtrl}
+						suggestions={reviewCtrl}
 						{readonly}
 					/>
 				{/snippet}
 			</CollaborativeEdytor>
 		{:else}
 			<Edytor
-				{backend}
+				backend={effectiveBackend}
 				{initial}
 				plugins={list}
 				{blocks}
@@ -463,7 +510,7 @@
 						{dnd}
 						marquee={marqueeOption}
 						comments={commentsCtrl}
-						suggestions={suggestionsCtrl}
+						suggestions={reviewCtrl}
 						{readonly}
 					/>
 				{/snippet}

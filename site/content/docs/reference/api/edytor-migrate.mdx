@@ -107,12 +107,14 @@ declare const needsV8JsonMigration: (doc: JSONDoc | JsonDoc, options?: V8Migrate
 export type V8MigrateOptions = {
     mapImageSrc?: (src: string, blockId?: string) => string | undefined;
     clearUnsafeSvgImages?: boolean;
+    suggestions?: 'reject' | 'accept';
     origin?: unknown;
 };
 ```
 
 - `mapImageSrc`: Optional rewrite callback for `image` block `data.src` values.
 - `clearUnsafeSvgImages`: Clear legacy `data:image/svg+xml` image sources that v9's `safeImageSrc` blocks (so v9 renders its empty-media placeholder instead of a blank block).
+- `suggestions`: How to resolve legacy mark-based suggestions (`suggestionInsert` / `suggestionDelete`) from the removed `suggestionsPlugin`.
 - `origin`: Transaction origin stamped when migrating a live backend/YDoc (default: `'v8-migrate'`).
 
 ## V8MigrateReport
@@ -126,5 +128,6 @@ export type V8MigrateReport = {
     readonly equationsNormalized: number;
     readonly marksNormalized: number;
     readonly imagesCleared: number;
+    readonly suggestionsMigrated: number;
 };
 ```

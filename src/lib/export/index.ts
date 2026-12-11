@@ -246,26 +246,20 @@ export const toMarkdown = (
 };
 
 /**
- * Markdown as a document: {@link textToBlocks}'s reading, as a `JSONDoc`
- * (default `schema: 8`) or canonical v9 `JsonDoc` (`schema: 9`).
+ * Markdown as a canonical v9 `JsonDoc` (`runs`): {@link textToBlocks}'s
+ * reading migrated to canonical v9 schema.
  * With `components`, MDX-lite tags (`<Endpoint operationId="getPet" />`)
  * are blocks of the kinds they name; a tag it does not name, an
  * expression, an import or an export stays text and is told to `onUnknown`.
  *
  * ```ts
  * import { fromMarkdown } from 'edytor/export';
- * const value = fromMarkdown(source, { schema: 9 });
+ * const value = fromMarkdown(source);
  * ```
  */
-export const fromMarkdown: {
-	(source: string, options: MarkdownOptions & { schema: 9 }): JsonDoc;
-	(source: string, options?: MarkdownOptions & { schema?: 8 }): JSONDoc;
-} = ((source: string, options: MarkdownOptions & { schema?: 8 | 9 } = {}): JSONDoc | JsonDoc => {
+export const fromMarkdown = (source: string, options: MarkdownOptions = {}): JsonDoc => {
 	const parsed: JSONDoc = { children: textToBlocks(source, options) };
-	return options.schema === 9 ? migrateV8Json(parsed).doc : parsed;
-}) as {
-	(source: string, options: MarkdownOptions & { schema: 9 }): JsonDoc;
-	(source: string, options?: MarkdownOptions & { schema?: 8 }): JSONDoc;
+	return migrateV8Json(parsed).doc;
 };
 
 /** A parsed line's type resolved (its parent's default child), its empty data and children dropped. */
@@ -283,24 +277,21 @@ const settle = (
 };
 
 /**
- * HTML as a document, the paste's reading (`flow.html.*`): only the kinds,
- * marks and atoms of `kinds` survive (an unknown element is its text, a
- * `script` or `style` nothing), every value through its record's `parse`
- * hook (a link's href through the link sanitizer: `javascript:` drops the
- * link, an image's source through the image's), and nothing executes: the
- * parser only parses, no attribute is copied (`onerror`, `style`). Pass
- * `schema: 9` to return canonical v9 `JsonDoc` (`runs`).
+ * HTML as a canonical v9 `JsonDoc` (`runs`), the paste's reading
+ * (`flow.html.*`): only the kinds, marks and atoms of `kinds` survive (an
+ * unknown element is its text, a `script` or `style` nothing), every value
+ * through its record's `parse` hook (a link's href through the link
+ * sanitizer: `javascript:` drops the link, an image's source through the
+ * image's), and nothing executes: the parser only parses, no attribute is
+ * copied (`onerror`, `style`).
  *
  * ```ts
  * import { DOMParser } from 'linkedom'; // on a server; the browser has its own
  * import { fromHTML } from 'edytor/export';
- * const value = fromHTML(html, { DOMParser, schema: 9 });
+ * const value = fromHTML(html, { DOMParser });
  * ```
  */
-export const fromHTML: {
-	(html: string, options: ImportOptions & { schema: 9 }): JsonDoc;
-	(html: string, options?: ImportOptions & { schema?: 8 }): JSONDoc;
-} = ((html: string, options: ImportOptions & { schema?: 8 | 9 } = {}): JSONDoc | JsonDoc => {
+export const fromHTML = (html: string, options: ImportOptions = {}): JsonDoc => {
 	const records = recordsOf(options.kinds, bundledRead, {
 		blocks: parseExtras(),
 		marks: {},
@@ -328,8 +319,5 @@ export const fromHTML: {
 		: `<!doctype html><html><head></head><body>${html}</body></html>`;
 	const lines = linesOfHtml({ ...records, document: { defaultChild } }, whole, parser) ?? [];
 	const parsed: JSONDoc = { children: lines.map((line) => settle(line, null, defaultChild)) };
-	return options.schema === 9 ? migrateV8Json(parsed).doc : parsed;
-}) as {
-	(html: string, options: ImportOptions & { schema: 9 }): JsonDoc;
-	(html: string, options?: ImportOptions & { schema?: 8 }): JSONDoc;
+	return migrateV8Json(parsed).doc;
 };

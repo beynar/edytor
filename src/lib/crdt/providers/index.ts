@@ -1,5 +1,5 @@
 import type { EngineApi, YDoc } from '../engine-api.js';
-import type { JSONDoc } from '../../utils/json.js';
+import type { JsonDoc } from '../v9/json.js';
 import type { Awareness } from '../protocols/awareness.js';
 import { keepingReplaced } from '../incarnations.js';
 import { bindIndexeddbProvider, type IndexeddbProvider } from './indexeddb.js';
@@ -291,7 +291,7 @@ const query = async (caller: string, key: string, options: LastUpdatedOptions) =
 	const response = await (options.fetch ?? fetch)(url.toString());
 	if (!response.ok)
 		throw new Error(`${key} of ${room}: ${response.status} ${await response.text()}`);
-	return (await response.json()) as { lastUpdated: number | null; document?: JSONDoc };
+	return (await response.json()) as { lastUpdated: number | null; document?: JsonDoc };
 };
 
 /**
@@ -311,7 +311,7 @@ export const lastUpdated = async (options: LastUpdatedOptions): Promise<number |
  * view's own copy hydrates: `<Edytor snapshot>`. Throws on an HTTP error
  * (`403` refused, `401` expired).
  */
-export const documentSnapshot = async (options: LastUpdatedOptions): Promise<JSONDoc | null> => {
+export const documentSnapshot = async (options: LastUpdatedOptions): Promise<JsonDoc | null> => {
 	const { lastUpdated: at, document } = await query('documentSnapshot', 'snapshot', options);
 	return typeof at === 'number' ? document! : null;
 };

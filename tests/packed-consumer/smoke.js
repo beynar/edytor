@@ -349,13 +349,14 @@ assert.deepEqual(
 	const { DOMParser } = await import('linkedom');
 	const value = {
 		children: [
-			{ type: 'heading', data: { level: 'h2' }, content: [{ text: 'Plan' }] },
-			{ type: 'paragraph', content: [{ text: 'bold', marks: { bold: true } }] }
+			{ type: 'heading', data: { level: 2 }, runs: [{ text: 'Plan' }] },
+			{ type: 'paragraph', runs: [{ text: 'bold', marks: { bold: true } }] }
 		]
 	};
 	assert.equal(toHTML(value), '<h2>Plan</h2><p><strong>bold</strong></p>');
 	assert.equal(toMarkdown(value), '## Plan\n\n**bold**\n');
-	assert.deepEqual(textToBlocks(toMarkdown(value)), value.children);
+	assert.deepEqual(fromMarkdown(toMarkdown(value)).children, value.children);
+	assert.equal(textToBlocks(toMarkdown(value)).length, 2);
 	assert.deepEqual(
 		fromHTML('<h2>Plan</h2><p><b>bold</b><script>x()</script></p>', { DOMParser }).children,
 		value.children
@@ -364,7 +365,7 @@ assert.deepEqual(
 	const mdx = '<Endpoint operationId="getPet" />\n';
 	const components = { Endpoint: 'endpoint' };
 	assert.deepEqual(fromMarkdown(mdx, { components }).children, [
-		{ type: 'endpoint', data: { operationId: 'getPet' }, content: [] }
+		{ type: 'endpoint', data: { operationId: 'getPet' } }
 	]);
 	assert.equal(toMarkdown(fromMarkdown(mdx, { components }), { components }), mdx);
 }

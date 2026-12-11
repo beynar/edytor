@@ -71,13 +71,7 @@ export declare class AttachedDocument {
     get doc(): YDoc | null;
     get facade(): DocumentOperations;
     transact<T>(fn: (facade: DocumentOperations) => T): T;
-    read(): JSONDoc;
-    read(options: {
-        schema: 9;
-    }): JsonDoc;
-    read(options?: {
-        schema?: 8;
-    }): JSONDoc;
+    read(): JsonDoc;
     alarm(): Promise<void>;
     reset(): Promise<void>;
     records(only?: RowKind): StoredRecord[];
@@ -554,13 +548,7 @@ export declare class DocumentRoom<Env = DocumentRoomEnv> extends DurableObject<E
     };
     reset(): Promise<void>;
     transact<T>(fn: (facade: DocumentOperations) => T): T;
-    read(): JSONDoc;
-    read(options: {
-        schema: 9;
-    }): JsonDoc;
-    read(options?: {
-        schema?: 8;
-    }): JSONDoc;
+    read(): JsonDoc;
     get facade(): DocumentOperations;
     get doc(): YDoc | null;
     get failure(): Error | null;
@@ -1241,7 +1229,7 @@ declare const SOCKET_TAG = "edytor";
 ```ts
 // cloudflare/DocumentRoom.d.ts
 export type SavedDocument = {
-    value: JSONDoc;
+    value: JsonDoc;
     update: Uint8Array;
     replicas: ReplicaOwner[];
 };

@@ -4,10 +4,183 @@ description: What each release changed, breaking changes first, migrating from v
 icon: circle-arrow-up
 ---
 
-- **Upgrading from v8 to v9 (`9.0.0`)?** Start with [9.0.0](#900) below and use [`edytor/migrate`](#migrating-v8-documents-with-edytormigrate) to upgrade stored JSON, live backends, or Yjs v14 documents idempotently.
+- **Upgrading from 9.x to `10.0.0`?** Start with [10.0.0](#1000) below — wire generation 12 and `edytor/migrate` remain compatible, while JSON defaults flip to canonical v9 `JsonDoc`, deprecated mark-based suggestions are removed in favor of `edytor/review` + `edytor/ai`, and `CommentThread` is unified across all entry points.
+- **Upgrading from v8 to v9/v10?** Read [9.0.0](#900) and [10.0.0](#1000) and use [`edytor/migrate`](#migrating-v8-documents-with-edytormigrate) to upgrade stored JSON, live backends, or Yjs v14 documents idempotently.
 - **Upgrading between earlier releases?** Read [Upgrading between pre-releases](#upgrading-between-pre-releases), from the section named after your current version up.
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
+
+## 10.0.0
+
+Clean major release finalizing the v9 document model as the sole default across export, server rooms, and snapshots; removing the deprecated mark-based suggestions plugin; unifying `CommentThread` / `ThreadComment` across core, collaboration, and Cloudflare rooms; and adding legacy suggestion-mark migration to `edytor/migrate`.
+
+**Wire compatibility:** Yjs v14 wire generation (`12`) is unchanged. Existing Durable Object rooms, IndexedDB stores, and `onLoad` handlers accepting v8 `JSONDoc` or v9 `JsonDoc` continue to work without a wire cutover.
+
+### Breaking changes
+
+#### 1. `fromHTML` and `fromMarkdown` return canonical v9 `JsonDoc` directly (`edytor/export`)
+
+Removed the deprecated `schema?: 8 | 9` option and the `schema: 8` (`JSONDoc`) output mode from `fromHTML` and `fromMarkdown`. Both functions now always return canonical v9 `JsonDoc`. (`toHTML` and `toMarkdown` continue to accept both v9 `JsonDoc` and legacy v8 `JSONDoc`.)
+
+```ts title="Before (9.x)"
+import { fromHTML, fromMarkdown } from 'edytor/export';
+import type { JSONDoc } from 'edytor';
+
+const v8FromHtml: JSONDoc = fromHTML(html);
+const v9FromMd = fromMarkdown(markdown, { schema: 9 });
+```
+
+```ts title="src/lib/migrate-export.ts" check
+import { fromHTML, fromMarkdown } from 'edytor/export';
+import type { JsonDoc } from 'edytor';
+
+export const parseHtml = (html: string): JsonDoc => fromHTML(html);
+export const parseMarkdown = (markdown: string): JsonDoc => fromMarkdown(markdown);
+```
+
+#### 2. `DocumentRoom.read()`, `AttachedDocument.read()`, `SavedDocument.value`, and `documentSnapshot()` return `JsonDoc` (`edytor/cloudflare`, `edytor`, `edytor/crdt/edytor`, `edytor/protocol`)
+
+- `DocumentRoom.read()` and `AttachedDocument.read()` now return canonical v9 `JsonDoc` directly (removed the `schema?: 8 | 9` overloads).
+- `SavedDocument.value` (passed to `onSave({ value, update, replicas })`) is now `JsonDoc` (was `JSONDoc`).
+- `documentSnapshot(options)` (exported from `edytor`, and via `bindCrdt(Y).providers.documentSnapshot` in `edytor/crdt/edytor` and `edytor/protocol`) now returns `Promise<JsonDoc | null>` (was `Promise<JSONDoc | null>`).
+- `LoadedDocument` / `onLoad` still accepts both v9 `JsonDoc` and legacy v8 `JSONDoc` seamlessly, and wire generation `12` remains compatible.
+- **Migrating legacy mark-based suggestions with `'accept'` on rooms:** `DocumentRoom.read()`, `onSave.value`, and `documentSnapshot()` always project accepted-base JSON (stripping unaccepted `suggestionInsert` marks). If you want to keep unaccepted legacy `suggestionInsert` marks (`suggestions: 'accept'`), run `migrateV8Doc(ydoc, { suggestions: 'accept' })` on the stored `YDoc` / update bytes directly before reading.
+
+```ts title="Before (9.x)"
+// Server room
+const doc = this.read({ schema: 9 });
+
+// Client / SSR loader
+const raw = await documentSnapshot({ server, room, fetch });
+const initial = raw ? migrateV8Json(raw).doc : undefined;
+```
+
+```ts title="src/lib/migrate-room-read.ts" check
+import { documentSnapshot, type JsonDoc } from 'edytor';
+
+export async function loadInitial(room: string, customFetch: typeof fetch): Promise<JsonDoc | undefined> {
+	const snapshot = await documentSnapshot({
+		server: 'wss://rooms.example.com/rooms',
+		room,
+		fetch: customFetch
+	});
+	return snapshot ?? undefined;
+}
+```
+
+#### 3. Removed deprecated mark-based suggestions API (`edytor`, `edytor/core`)
+
+Removed the deprecated mark-based suggestions plugin and controller from `edytor` and `edytor/core`:
+
+- `suggestionsPlugin`
+- `createSuggestionsController`
+- `SuggestionsController`, `SuggestionsControllerOptions`, `SuggestionsState`
+- `Suggestion`, `SuggestionAuthor`, `SuggestionKind`, `SuggestionMode`, `AddSuggestionOptions`
+
+**Migrate to:**
+
+- **Collaborative track-changes (`edytor/review`):** use `reviewPlugin({ backend, user, mode? })` and `getReviewController(editor)` (`ReviewController`), backed by Edytor's wire-generation-12 CRDT shared-suggestions store (`SUGGEST_ROOT`) with server-enforced `access: 'suggest'` and format suggestions.
+- **Client-side AI drafts & streaming (`edytor/ai`):** use `aiPlugin()` and `getProposals(editor)` (or `createProposals(editor)`), keeping pending drafts outside the document, CRDT, and undo stack until accepted. For server/Worker AI agents, use `createAgentPeer` + `agentTools` from `edytor/ai/agent`.
+- **Clean up stored `suggestionInsert` / `suggestionDelete` marks (`edytor/migrate`):** run `migrateV8Json`, `migrateV8Backend`, or `migrateV8Doc` with `suggestions?: 'reject' | 'accept'` (default `'reject'`).
+
+```ts title="Before (9.x)"
+import { suggestionsPlugin, createSuggestionsController } from 'edytor';
+
+const plugins = [richTextPlugin(), suggestionsPlugin()];
+const ctrl = createSuggestionsController(editor, { author: { id: 'ada', name: 'Ada' } });
+ctrl.suggesting = true;
+```
+
+```ts title="src/lib/migrate-review-ai.ts" check
+import { createCrdtBackend } from 'edytor/collab';
+import { createEditor, richTextPlugin } from 'edytor/core';
+import { reviewPlugin, getReviewController } from 'edytor/review';
+import { aiPlugin, getProposals } from 'edytor/ai';
+
+export function setupEditor() {
+	const backend = createCrdtBackend();
+	const editor = createEditor({
+		backend,
+		plugins: [
+			richTextPlugin(),
+			reviewPlugin({ backend, user: { id: 'ada', name: 'Ada' }, mode: 'suggest' }),
+			aiPlugin()
+		]
+	});
+
+	const review = getReviewController(editor);
+	const proposals = getProposals(editor);
+	return { editor, review, proposals };
+}
+```
+
+#### 4. Unified `CommentThread` and `ThreadComment` (`edytor`, `edytor/core`, `edytor/collab`, `edytor/cloudflare`)
+
+Removed the `ProtocolCommentThread` alias (from `edytor`, `edytor/core`, and `edytor/collab`) and the divergent UI `CommentMessage` type (from `edytor` and `edytor/core`). Every entry point now shares the single canonical `CommentThread` and `ThreadComment` types (now exported directly from `edytor`, `edytor/core`, and `edytor/collab`):
+
+| Previous UI field (9.x) | Unified field (`10.0.0`) | Notes |
+| --- | --- | --- |
+| `thread.blockId` (`BlockId`) | `thread.block` (`string \| null`) | Hint block ID where the thread started (`null` if unknown). |
+| `thread.author` (`CommentAuthor`) | `thread.createdBy` (`string`) | Verified user ID; resolve display info via `controller.authorOf(thread.createdBy)`. |
+| `thread.resolved` (`boolean`) | `thread.resolved` (`{ by: string; at: number } \| null`) | `null` while open; truthy `{ by, at }` object when resolved. |
+| `thread.comments` (`readonly CommentMessage[]`) | `thread.comments` (`ThreadComment[]`) | Each comment's `author` is a `string` user ID; look up name/color via `controller.authorOf(comment.author)`. |
+| *(none)* | `thread.rev` (`number`) | Monotonic thread revision sequence number. |
+
+`CommentsController` and `CommentsControllerOptions` updates:
+
+- Added `controller.authorOf(userId: string): CommentAuthor` to resolve display `name` and `color` for `thread.createdBy` and `comment.author`.
+- `controller.reply(threadId, body, author?)` now returns `ThreadComment | null` (was `CommentMessage | null`).
+- `CommentsControllerOptions.onReply` now receives `(thread: CommentThread, comment: ThreadComment) => void`.
+- **Stored 9.6 comment threads (`initialThreads`):** `createCommentsController` normalizes legacy 9.6 stored thread records (object `author`, `blockId`, boolean `resolved`, missing `rev`) on entry so existing persisted threads render cleanly in `CommentCard` without crashing, while new writes emit the canonical v10 `CommentThread` shape.
+
+```ts title="Before (9.x)"
+import type { CommentThread, CommentMessage, ProtocolCommentThread } from 'edytor';
+
+function renderAuthor(msg: CommentMessage) {
+	return msg.author.name;
+}
+function blockOf(thread: CommentThread) {
+	return thread.blockId;
+}
+```
+
+```ts title="src/lib/migrate-comments.ts" check
+import type { CommentsController, CommentThread, ThreadComment } from 'edytor';
+
+export function renderAuthor(controller: CommentsController, comment: ThreadComment): string {
+	return controller.authorOf(comment.author).name;
+}
+
+export function blockOf(thread: CommentThread): string | null {
+	return thread.block;
+}
+
+export function isResolved(thread: CommentThread): boolean {
+	return thread.resolved !== null;
+}
+```
+
+#### 5. Starter & registry (`edytor-chrome`, `starter`)
+
+- Removed the `edytorPlugins({ suggestions })` option and the `edytor-chrome` `suggestionsPlugin` re-export; mount `reviewPlugin()` from `edytor/review` instead.
+- `<StarterEditor>` removed `plugins={{ suggestions: false }}` in favor of the `review` prop:
+  - In room mode (`room` set), `review` auto-enables only when an explicit `user` prop is provided with `user.id === authorize().userId`; pass `review={false}` to disable it.
+  - In local mode without a custom `backend`, `<StarterEditor />` keeps the lightweight zero-CRDT local backend by default; pass `review={true}` (or pass a CRDT `backend`) to enable track-changes review.
+
+### New
+
+- **Legacy suggestion-mark migration in `edytor/migrate`.**
+  - Added `suggestions?: 'reject' | 'accept'` (default `'reject'`) to `V8MigrateOptions` and `readonly suggestionsMigrated: number` to `V8MigrateReport`.
+  - Under `'reject'` (default), legacy `suggestionInsert` text is dropped and `suggestionDelete` marks are stripped (restoring original text); under `'accept'`, `suggestionDelete` text is dropped and `suggestionInsert` marks are stripped (committing proposed text). Works idempotently across `migrateV8Json`, `migrateV8Backend`, and `migrateV8Doc`.
+
+```ts title="src/lib/migrate-suggestions.ts" check
+import { migrateV8Json, type JSONDoc } from 'edytor/migrate';
+
+export function stripLegacySuggestions(legacy: JSONDoc) {
+	const { doc, report } = migrateV8Json(legacy, { suggestions: 'reject' });
+	return { doc, cleaned: report.suggestionsMigrated };
+}
+```
 
 ## 9.6.0
 
@@ -172,6 +345,7 @@ Options (`V8MigrateOptions`):
 
 - `mapImageSrc?: (src: string, blockId?: string) => string | undefined` — rewrite legacy image URLs (return `undefined` to clear `src`). Overrides `clearUnsafeSvgImages`.
 - `clearUnsafeSvgImages?: boolean` — clear legacy `data:image/svg+xml` image sources that `safeImageSrc` rejects (default `true`).
+- `suggestions?: 'reject' | 'accept'` — resolve legacy mark-based suggestions (`suggestionInsert` / `suggestionDelete` from the removed `suggestionsPlugin`) by rejecting or accepting them (default `'reject'`).
 - `origin?: unknown` — transaction origin stamped when migrating a live backend or `YDoc` (default `'v8-migrate'`).
 
 ```ts title="src/lib/migrate-v8.ts" check

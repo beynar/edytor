@@ -2003,9 +2003,9 @@ const canonicalThreads = (ctrl: CommentsController): CanonicalThread[] =>
 		.map((t) => ({
 			id: t.id,
 			quote: t.quote,
-			authorId: t.author.id,
-			resolved: t.resolved,
-			replies: t.comments.map((m) => ({ authorId: m.author.id, body: m.body }))
+			authorId: t.createdBy,
+			resolved: t.resolved !== null,
+			replies: t.comments.map((m) => ({ authorId: m.author, body: m.body }))
 		}))
 		.sort((a, b) => a.id.localeCompare(b.id));
 

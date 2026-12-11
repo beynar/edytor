@@ -142,7 +142,7 @@ describe('a user who may only suggest (room.access.suggest)', () => {
 		).toEqual([{ user: 'sam' }]);
 		expect(await refusals(name, 'suggest-only')).toEqual([]);
 		// Its document without the suggestion is the room's as it was.
-		expect(await inRoom(name, (r) => r.read().children[0]!.content)).toEqual([
+		expect(await inRoom(name, (r) => r.read().children[0]!.runs)).toEqual([
 			{ text: 'The quick brown fox' }
 		]);
 		ada.client.close();
@@ -346,7 +346,7 @@ describe('a version restore and the purge (sugg.restore, sugg.purge)', () => {
 		expect(await roomChanges(name)).toEqual([['insert', '!']]);
 		// The accepted text reads as ordinary text.
 		expect(await roomText(name)).toBe('Oh, The quick brown fox!');
-		expect(await inRoom(name, (r) => r.read().children[0]!.content)).toEqual([
+		expect(await inRoom(name, (r) => r.read().children[0]!.runs)).toEqual([
 			{ text: 'Oh, The quick brown fox' }
 		]);
 		ada.client.close();

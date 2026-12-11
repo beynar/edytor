@@ -7,6 +7,7 @@ import {
 	type AgentToolDefinition
 } from '../../lib/ai/agent.js';
 import { aiPlugin, createProposals, getProposals } from '../../lib/ai/proposals.js';
+import { streamMarkdownBlocks } from '../../lib/ai/diff.js';
 import { insertText } from '../../lib/commands/text.js';
 import { createEditor } from '../../lib/core/editor.js';
 import { createLocalBackend, portsOf, runsText } from '../../lib/core/local.js';
@@ -1447,6 +1448,48 @@ describe('v9.5 Opus Round-1 regressions (P0-1 through P2 + mutation checks)', ()
 			await expect(pendingReady).rejects.toThrow(/destroyed/i);
 			await expect(pendingSaved).rejects.toThrow(/destroyed/i);
 			await expect(peer.waitForSaved()).rejects.toThrow(/destroyed/i);
+		});
+
+		test('P3: streamMarkdownBlocks strips empty text runs recursively (tables with empty cells, dividers, images, empty list items)', () => {
+			const md = [
+				'| A |  |',
+				'| --- | --- |',
+				'|  | B |',
+				'',
+				'---',
+				'',
+				'![photo](https://example.com/photo.png)',
+				'',
+				'- ',
+				'- item'
+			].join('\n');
+
+			const blocks = streamMarkdownBlocks(md);
+			expect(blocks.length).toBeGreaterThanOrEqual(3);
+
+			let visited = 0;
+			const assertNoEmptyTextRuns = (list: readonly BlockSpec[]) => {
+				for (const b of list) {
+					visited++;
+					if (b.runs) {
+						expect(b.runs.length).toBeGreaterThan(0);
+						for (const r of b.runs) {
+							if (!('atom' in r)) {
+								expect(r.text.length, `block ${b.type} had empty text run`).toBeGreaterThan(0);
+							}
+						}
+					}
+					if (b.children) assertNoEmptyTextRuns(b.children);
+				}
+			};
+			assertNoEmptyTextRuns(blocks);
+			// Ensure nested table cells were actually inspected
+			const table = blocks.find((b) => b.type === 'table');
+			expect(table).toBeDefined();
+			const emptyCell = table?.children?.[0]?.children?.[1];
+			expect(emptyCell?.type).toBe('tableCell');
+			expect(emptyCell?.runs).toBeUndefined();
+			expect(visited).toBeGreaterThan(6);
 		});
 	});
 });

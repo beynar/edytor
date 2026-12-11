@@ -5,7 +5,8 @@ import type {
 	CommentChange,
 	CommentRequest,
 	CommentSnapshot,
-	CommentThread as ProtocolCommentThread
+	CommentThread,
+	ThreadComment
 } from '../crdt/protocols/comments.js';
 import type {
 	CommentDocument,
@@ -14,7 +15,7 @@ import type {
 	CommentsClient
 } from '../collaboration/comments/client.js';
 
-export type { ProtocolCommentThread };
+export type { CommentThread, ThreadComment };
 
 export type CommentsAccessLevel = 'write' | 'suggest' | 'comment' | 'read';
 
@@ -26,23 +27,6 @@ export type CommentAuthor = {
 	readonly color?: string;
 };
 
-export type CommentMessage = {
-	readonly id: string;
-	readonly author: CommentAuthor;
-	readonly body: string;
-	readonly createdAt: number;
-};
-
-export type CommentThread = {
-	readonly id: string;
-	readonly blockId: BlockId;
-	readonly quote: string;
-	readonly author: CommentAuthor;
-	readonly resolved: boolean;
-	readonly createdAt: number;
-	readonly comments: readonly CommentMessage[];
-};
-
 export type CommentsState = {
 	readonly threads: readonly CommentThread[];
 	readonly activeThreadId: string | null;
@@ -52,7 +36,7 @@ export type CommentsControllerOptions = {
 	user?: CommentAuthor;
 	initialThreads?: readonly CommentThread[];
 	onCreate?: (thread: CommentThread) => void;
-	onReply?: (thread: CommentThread, message: CommentMessage) => void;
+	onReply?: (thread: CommentThread, comment: ThreadComment) => void;
 	onResolve?: (thread: CommentThread, resolved: boolean) => void;
 	onDelete?: (threadId: string, thread: CommentThread) => void;
 	client?: CommentsClient;
@@ -66,11 +50,12 @@ export type CommentsController = {
 	readonly state: CommentsState;
 	readonly canComment: boolean;
 	setAccess(access: CommentsAccessLevel): void;
+	authorOf(userId: string): CommentAuthor;
 	addThread(
 		body: string,
 		opts?: { id?: string; author?: CommentAuthor; selection?: Selection }
 	): CommentThread | null;
-	reply(threadId: string, body: string, author?: CommentAuthor): CommentMessage | null;
+	reply(threadId: string, body: string, author?: CommentAuthor): ThreadComment | null;
 	resolve(threadId: string, resolved?: boolean): boolean;
 	removeThread(threadId: string): boolean;
 	selectThread(threadId: string | null): void;
@@ -128,7 +113,72 @@ export const createCommentsController = (
 ): CommentsController => {
 	const client = opts.client;
 	const defaultUser = opts.me ?? opts.user ?? { id: 'anonymous', name: '' };
-	const store = new Map<string, CommentThread>(opts.initialThreads?.map((t) => [t.id, t]));
+	const authorsById = new Map<string, CommentAuthor>();
+	const rememberAuthor = (author?: CommentAuthor) => {
+		if (author) authorsById.set(author.id, author);
+	};
+	rememberAuthor(opts.user);
+	rememberAuthor(opts.me);
+	const normalizeThread = (raw: unknown): CommentThread => {
+		const t = (raw ?? {}) as Record<string, unknown>;
+		const legacyAuthor =
+			t.author && typeof t.author === 'object' ? (t.author as CommentAuthor) : undefined;
+		if (legacyAuthor && typeof legacyAuthor.id === 'string') rememberAuthor(legacyAuthor);
+		const createdBy =
+			typeof t.createdBy === 'string'
+				? t.createdBy
+				: typeof legacyAuthor?.id === 'string'
+					? legacyAuthor.id
+					: defaultUser.id;
+		const createdAt =
+			typeof t.createdAt === 'number' && Number.isFinite(t.createdAt) ? t.createdAt : 0;
+		const resolved =
+			t.resolved && typeof t.resolved === 'object'
+				? { ...(t.resolved as { by: string; at: number }) }
+				: t.resolved === true
+					? { by: createdBy, at: createdAt }
+					: null;
+		const comments: ThreadComment[] = Array.isArray(t.comments)
+			? t.comments.map((rawMsg) => {
+					const m = (rawMsg ?? {}) as Record<string, unknown>;
+					let author: string;
+					if (m.author && typeof m.author === 'object') {
+						const obj = m.author as CommentAuthor;
+						if (typeof obj.id === 'string') rememberAuthor(obj);
+						author = String(obj.id ?? createdBy);
+					} else {
+						author = String(m.author ?? createdBy);
+					}
+					return {
+						id: typeof m.id === 'string' ? m.id : nextId('cm'),
+						author,
+						body: typeof m.body === 'string' ? m.body : '',
+						createdAt:
+							typeof m.createdAt === 'number' && Number.isFinite(m.createdAt)
+								? m.createdAt
+								: createdAt
+					};
+				})
+			: [];
+		return {
+			id: typeof t.id === 'string' ? t.id : nextId('c'),
+			block:
+				typeof t.block === 'string' || t.block === null
+					? t.block
+					: typeof t.blockId === 'string'
+						? t.blockId
+						: null,
+			quote: typeof t.quote === 'string' ? t.quote : '',
+			createdBy,
+			createdAt,
+			resolved,
+			comments,
+			rev: typeof t.rev === 'number' && Number.isFinite(t.rev) ? t.rev : 0
+		};
+	};
+	const initial = opts.initialThreads?.map(normalizeThread) ?? [];
+	const store = new Map<string, CommentThread>(initial.map((t) => [t.id, t]));
+	let localRev = initial.reduce((max, t) => Math.max(max, Number.isFinite(t.rev) ? t.rev : 0), 0);
 	let activeThreadId: string | null = null;
 	let access: CommentsAccessLevel =
 		opts.access ?? (portsOf(editor).roomAccess as CommentsAccessLevel | undefined) ?? 'write';
@@ -143,9 +193,13 @@ export const createCommentsController = (
 		const s = snapshot();
 		for (const fn of listeners) fn(s);
 	};
-	const mkMsg = (author: CommentAuthor, body: string, createdAt = Date.now()): CommentMessage => ({
+	const mkComment = (
+		author: CommentAuthor,
+		body: string,
+		createdAt = Date.now()
+	): ThreadComment => ({
 		id: nextId('cm'),
-		author,
+		author: author.id,
 		body,
 		createdAt
 	});
@@ -165,9 +219,14 @@ export const createCommentsController = (
 	};
 
 	const authorOf = (userId: string): CommentAuthor => {
-		if (opts.me && userId === opts.me.id) return opts.me;
-		if (opts.user && userId === opts.user.id) return opts.user;
-		return { id: userId, name: opts.displayName?.(userId) ?? userId };
+		const known = authorsById.get(userId);
+		if (known) return known;
+		if (opts.displayName) {
+			const name = opts.displayName(userId);
+			if (typeof name === 'string') return { id: userId, name };
+		}
+		if (userId === defaultUser.id) return defaultUser;
+		return { id: userId, name: userId };
 	};
 
 	const findAnchorInfo = (threadId: string): { blockId: BlockId; quote: string } | null => {
@@ -190,22 +249,18 @@ export const createCommentsController = (
 		return firstBlock ? { blockId: firstBlock, quote: parts.join('\n') } : null;
 	};
 
-	const mapThread = (pt: ProtocolCommentThread): CommentThread => {
+	const mapThread = (pt: CommentThread): CommentThread => {
 		const prev = store.get(pt.id);
 		const anchor = findAnchorInfo(pt.id);
 		return {
 			id: pt.id,
-			blockId: anchor?.blockId ?? pt.block ?? prev?.blockId ?? '',
+			block: anchor?.blockId ?? pt.block ?? prev?.block ?? null,
 			quote: anchor?.quote || pt.quote || prev?.quote || '',
-			author: authorOf(pt.createdBy),
-			resolved: pt.resolved !== null,
+			createdBy: pt.createdBy,
 			createdAt: pt.createdAt,
-			comments: pt.comments.map((c) => ({
-				id: c.id,
-				author: authorOf(c.author),
-				body: c.body,
-				createdAt: c.createdAt
-			}))
+			resolved: pt.resolved ? { ...pt.resolved } : null,
+			comments: pt.comments.map((c) => ({ ...c })),
+			rev: pt.rev
 		};
 	};
 
@@ -290,17 +345,19 @@ export const createCommentsController = (
 
 		const threadId = threadOpts?.id ?? nextId('c');
 		const author = threadOpts?.author ?? defaultUser;
+		if (threadOpts?.author) rememberAuthor(threadOpts.author);
 		const markKey = `${COMMENT_PREFIX}${threadId}`;
 		const now = Date.now();
-		const firstMsg = mkMsg(author, body, now);
+		const firstMsg = mkComment(author, body, now);
 		const thread: CommentThread = {
 			id: threadId,
-			blockId: r.start.block,
+			block: r.start.block,
 			quote,
-			author,
-			resolved: false,
+			createdBy: author.id,
 			createdAt: now,
-			comments: [firstMsg]
+			resolved: null,
+			comments: [firstMsg],
+			rev: ++localRev
 		};
 
 		if (!client) {
@@ -392,16 +449,18 @@ export const createCommentsController = (
 		return thread;
 	};
 
-	const reply = (
-		threadId: string,
-		body: string,
-		author: CommentAuthor = defaultUser
-	): CommentMessage | null => {
+	const reply = (threadId: string, body: string, author?: CommentAuthor): ThreadComment | null => {
 		if (client && !canComment()) return null;
 		const existing = store.get(threadId);
 		if (!existing) return null;
-		const message = mkMsg(author, body);
-		const updated: CommentThread = { ...existing, comments: [...existing.comments, message] };
+		const resolvedAuthor = author ?? defaultUser;
+		if (author) rememberAuthor(author);
+		const message = mkComment(resolvedAuthor, body);
+		const updated: CommentThread = {
+			...existing,
+			comments: [...existing.comments, message],
+			rev: client ? existing.rev : ++localRev
+		};
 		store.set(threadId, updated);
 		opts.onReply?.(updated, message);
 		emit();
@@ -435,8 +494,13 @@ export const createCommentsController = (
 		if (client && !canComment()) return false;
 		const existing = store.get(threadId);
 		if (!existing) return false;
-		if (existing.resolved === resolved) return true;
-		const updated: CommentThread = { ...existing, resolved };
+		if (Boolean(existing.resolved) === resolved) return true;
+		const nextResolved = resolved ? { by: defaultUser.id, at: Date.now() } : null;
+		const updated: CommentThread = {
+			...existing,
+			resolved: nextResolved,
+			rev: client ? existing.rev : ++localRev
+		};
 		store.set(threadId, updated);
 		opts.onResolve?.(updated, resolved);
 		emit();
@@ -453,7 +517,7 @@ export const createCommentsController = (
 					decPending(threadId);
 					if (destroyed) return;
 					const cur = store.get(threadId);
-					if (cur && cur.resolved === resolved)
+					if (cur && Boolean(cur.resolved) === resolved)
 						store.set(threadId, { ...cur, resolved: existing.resolved });
 					emit();
 				}
@@ -615,6 +679,7 @@ export const createCommentsController = (
 			access = next;
 			emit();
 		},
+		authorOf,
 		addThread,
 		reply,
 		resolve,

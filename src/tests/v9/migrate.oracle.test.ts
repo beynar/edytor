@@ -86,7 +86,8 @@ const ZERO_REPORT: V8MigrateReport = {
 	tablesNormalized: 0,
 	equationsNormalized: 0,
 	marksNormalized: 0,
-	imagesCleared: 0
+	imagesCleared: 0,
+	suggestionsMigrated: 0
 };
 
 const canonicalStripIds = (v: unknown): unknown => {

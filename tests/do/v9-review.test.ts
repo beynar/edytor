@@ -92,7 +92,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 
 		await vi.waitFor(() => expect(adaSynced).toBe(true));
 		await vi.waitFor(async () => {
-			const doc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+			const doc = await inRoom(roomName, (r) => r.read());
 			expect(doc.children[0]?.runs).toEqual([{ text: 'The quick brown fox' }]);
 		});
 
@@ -263,7 +263,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 			expect(samEditor.doc.toJSON().children).toEqual(adaEditor.doc.toJSON().children);
 		});
 		await vi.waitFor(async () => {
-			const roomDoc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+			const roomDoc = await inRoom(roomName, (r) => r.read());
 			expect(roomDoc.children).toEqual(adaEditor.doc.toJSON().children);
 		});
 
@@ -553,7 +553,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 
 		await vi.waitFor(() => expect(adaSynced).toBe(true));
 		await vi.waitFor(async () => {
-			const doc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+			const doc = await inRoom(roomName, (r) => r.read());
 			expect(doc.children[0]?.runs).toEqual([
 				{ text: 'The quick brown fox jumps over the lazy dog' }
 			]);
@@ -630,7 +630,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 
 		expect(adaComments.resolve('t_cal', true)).toBe(true);
 		await vi.waitFor(() => {
-			expect(calComments.getThread('t_cal')?.resolved).toBe(true);
+			expect(calComments.getThread('t_cal')?.resolved).toMatchObject({ by: 'ada' });
 		});
 
 		// 5. Cal (the creator) deletes t_cal -> both controllers drop it and comment:t_cal leaves the doc
@@ -641,7 +641,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 			expect(parseCommentIds(adaEditor.doc.marksAt(point('p1', 6)))).toEqual([]);
 			expect(parseCommentIds(calEditor.doc.marksAt(point('p1', 6)))).toEqual([]);
 		});
-		const afterCalDelete = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+		const afterCalDelete = await inRoom(roomName, (r) => r.read());
 		expect(afterCalDelete.children[0]?.runs).toEqual([
 			{ text: 'The quick brown fox jumps over the lazy dog' }
 		]);
@@ -664,7 +664,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 
 		expect(adaComments.resolve('t_ada', true)).toBe(true);
 		await vi.waitFor(() => {
-			expect(calComments.getThread('t_ada')?.resolved).toBe(true);
+			expect(calComments.getThread('t_ada')?.resolved).toMatchObject({ by: 'ada' });
 		});
 
 		expect(adaComments.removeThread('t_ada')).toBe(true);
@@ -674,7 +674,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 			expect(parseCommentIds(adaEditor.doc.marksAt(point('p1', 37)))).toEqual([]);
 			expect(parseCommentIds(calEditor.doc.marksAt(point('p1', 37)))).toEqual([]);
 		});
-		const afterAdaDelete = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+		const afterAdaDelete = await inRoom(roomName, (r) => r.read());
 		expect(afterAdaDelete.children[0]?.runs).toEqual([
 			{ text: 'The quick brown fox jumps over the lazy dog' }
 		]);
@@ -718,7 +718,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		});
 		await vi.waitFor(() => expect(ownerSynced).toBe(true));
 		await vi.waitFor(async () => {
-			const doc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+			const doc = await inRoom(roomName, (r) => r.read());
 			expect(doc.children[0]?.runs).toEqual([{ text: 'hello world' }]);
 		});
 
@@ -804,7 +804,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 			expect(rev1.changes().some((c) => c.text.includes('AAA'))).toBe(false);
 			expect(rev2.changes().some((c) => c.text.includes('AAA'))).toBe(false);
 		});
-		const baseRoomDoc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+		const baseRoomDoc = await inRoom(roomName, (r) => r.read());
 		expect(baseRoomDoc.children).toEqual(rev1.baseJSON().children);
 
 		// Owner accepts remaining suggestions -> both tabs AND room.read({ schema: 9 }) converge identically to 'hello worldBBBCCC'
@@ -816,7 +816,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 			expect(ed2.doc.textOf('p1')).toBe('hello worldBBBCCC');
 		});
 		await vi.waitFor(async () => {
-			const roomDoc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+			const roomDoc = await inRoom(roomName, (r) => r.read());
 			expect(roomDoc.children).toEqual(ed1.doc.toJSON().children);
 		});
 
@@ -968,7 +968,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		// Ada accepts sug2 -> room.read({ schema: 9 }) converges to 'The quick brown fox!'
 		expect(adaReview.acceptAll()).toBe(true);
 		await vi.waitFor(async () => {
-			const roomDoc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+			const roomDoc = await inRoom(roomName, (r) => r.read());
 			expect(roomDoc.children).toEqual(adaEditor.doc.toJSON().children);
 			expect(sam2Editor.doc.toJSON()).toEqual(adaEditor.doc.toJSON());
 		});
@@ -1067,7 +1067,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 
 		// Zero divergence between Sam, Ada, and DocumentRoom (base doc unchanged; both suggestions still pending)
 		await vi.waitFor(async () => {
-			const roomDoc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+			const roomDoc = await inRoom(roomName, (r) => r.read());
 			expect(roomDoc.children).toEqual(adaReview.baseJSON().children);
 			expect(samEditor.doc.toJSON()).toEqual(adaEditor.doc.toJSON());
 		});
@@ -1145,7 +1145,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 
 		await vi.waitFor(() => expect(adaSynced).toBe(true));
 		await vi.waitFor(async () => {
-			const roomDoc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+			const roomDoc = await inRoom(roomName, (r) => r.read());
 			expect(textsOf(roomDoc)).toEqual(expectedTexts);
 		});
 
@@ -1219,7 +1219,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 					);
 				});
 				expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'before',
 					'Hello World',
 					'after'
@@ -1231,7 +1231,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 					expect(peerReview.changes()).toEqual([]);
 					expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
 					expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
-					expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 						'before',
 						'Hello World',
 						'after'
@@ -1272,7 +1272,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 					expect(peerReview.changes()).toEqual([]);
 					expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello', 'after']);
 					expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'Hello', 'after']);
-					expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 						'before',
 						'Hello',
 						'after'
@@ -1309,7 +1309,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 				expect(deletedTexts).toContain('aft');
 			});
 			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
-			expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+			expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 				'before',
 				'Hello World',
 				'after'
@@ -1321,7 +1321,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 				expect(peerReview.changes()).toEqual([]);
 				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
 				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'before',
 					'Hello World',
 					'after'
@@ -1356,7 +1356,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 			expect(adaEditor.doc.textOf('p0')).not.toContain('World');
 			expect(adaEditor.doc.textOf('p0')).not.toContain('rld');
 			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
-			expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+			expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 				'before',
 				'Hello World',
 				'after'
@@ -1368,7 +1368,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 				expect(peerReview.changes()).toEqual([]);
 				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
 				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'before',
 					'Hello World',
 					'after'
@@ -1428,7 +1428,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 				});
 				expect(adaEditor.doc.block(splitId)).toBeTruthy();
 				expect(adaEditor.doc.textOf(splitId)).toBe(' World');
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'before',
 					'Hello World',
 					'after'
@@ -1437,7 +1437,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 				expect(adaReview.rejectAll()).toBe(true);
 				await vi.waitFor(async () => {
 					expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
-					expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 						'before',
 						'Hello World',
 						'after'
@@ -1485,7 +1485,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 				});
 				expect(adaEditor.doc.textOf('p0')).toBe('before');
 				expect(adaEditor.doc.textOf(splitId)).toBe(' World');
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'before',
 					'Hello World',
 					'after'
@@ -1494,7 +1494,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 				expect(adaReview.rejectAll()).toBe(true);
 				await vi.waitFor(async () => {
 					expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
-					expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 						'before',
 						'Hello World',
 						'after'
@@ -1545,7 +1545,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 					{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello World' }] }
 				]);
 				expect(peerEditor.doc.toJSON().children).toEqual(adaEditor.doc.toJSON().children);
-				expect((await inRoom(roomName, (r) => r.read({ schema: 9 }))).children).toEqual(
+				expect((await inRoom(roomName, (r) => r.read())).children).toEqual(
 					adaEditor.doc.toJSON().children
 				);
 			});
@@ -1587,7 +1587,7 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 				);
 				expect(peerEditor.doc.toJSON()).toEqual(adaEditor.doc.toJSON());
 			});
-			expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual(['Hello']);
+			expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual(['Hello']);
 			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
 		} finally {
 			cleanup();
@@ -1641,7 +1641,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 		const expectedTexts = textsOf(initial);
 		await vi.waitFor(() => expect(adaSynced).toBe(true));
 		await vi.waitFor(async () => {
-			expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual(expectedTexts);
+			expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual(expectedTexts);
 		});
 
 		const peerBackend = createCrdtBackend();
@@ -1886,7 +1886,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 				});
 
 				// Canonical room and Ada keep EVERY character of Ada's text.
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'before',
 					'Hello World',
 					'after'
@@ -1894,7 +1894,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 				expect(adaReview.rejectAll()).toBe(true);
 				await vi.waitFor(async () => {
 					expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
-					expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 						'before',
 						'Hello World',
 						'after'
@@ -1938,7 +1938,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 			await vi.waitFor(async () => {
 				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['beforeHello World', 'after']);
 				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['beforeHello World', 'after']);
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'beforeHello World',
 					'after'
 				]);
@@ -1956,7 +1956,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 			await vi.waitFor(async () => {
 				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['beforeHello World', 'after']);
 				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['beforeHello World', 'after']);
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'beforeHello World',
 					'after'
 				]);
@@ -1976,7 +1976,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 				expect(peerReview.changes().some((c) => c.kind === 'delete' && c.text === 'lo World')).toBe(
 					true
 				);
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'beforeHello World',
 					'after'
 				]);
@@ -2023,7 +2023,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 			await vi.waitFor(async () => {
 				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
 				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'before',
 					'Hello World',
 					'after'
@@ -2042,7 +2042,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 			await vi.waitFor(async () => {
 				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
 				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'before',
 					'Hello World',
 					'after'
@@ -2088,7 +2088,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 			await vi.waitFor(async () => {
 				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'H', 'ello World', 'after']);
 				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'H', 'ello World', 'after']);
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'before',
 					'Hello World',
 					'after'
@@ -2129,7 +2129,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 				await vi.waitFor(async () => {
 					expect(textsOf(adaEditor.doc.toJSON())).toEqual(['beforeHello Worldafter']);
 					expect(textsOf(peerEditor.doc.toJSON())).toEqual(['beforeHello Worldafter']);
-					expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 						'beforeHello Worldafter'
 					]);
 				});
@@ -2242,7 +2242,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 			expect(insertText(adaEditor, ' FUTURE')).toBe(true);
 			adaBackend.stopCapturing();
 			await vi.waitFor(async () => {
-				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 					'before FUTURE',
 					'Hello World',
 					'after'
@@ -2398,7 +2398,7 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 			});
 
 			// Canonical room and Ada remain completely intact and readable (no throw, no merge)
-			expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+			expect(textsOf(await inRoom(roomName, (r) => r.read()))).toEqual([
 				'before',
 				'Hello World',
 				'after'

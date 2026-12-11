@@ -74,7 +74,12 @@
 		}
 	};
 
-	const avatarInitial = (name: string) => (name.trim().slice(0, 1) || '?').toUpperCase();
+	const avatarInitial = (name: string | undefined) =>
+		(
+			String(name ?? '')
+				.trim()
+				.slice(0, 1) || '?'
+		).toUpperCase();
 </script>
 
 {#snippet composer()}
@@ -164,14 +169,15 @@
 			</div>
 			<ol data-edytor-comment-list>
 				{#each thread.comments as comment (comment.id)}
+					{@const authorInfo = controller.authorOf(comment.author)}
 					<li data-edytor-comment={comment.id}>
 						<div data-edytor-comment-meta>
 							<span
 								data-edytor-comment-avatar
-								style:background={comment.author.color ?? 'var(--primary)'}
-								aria-hidden="true">{avatarInitial(comment.author.name)}</span
+								style:background={authorInfo.color ?? 'var(--primary)'}
+								aria-hidden="true">{avatarInitial(authorInfo.name)}</span
 							>
-							<span data-edytor-comment-author>{comment.author.name || labels.you}</span>
+							<span data-edytor-comment-author>{authorInfo.name || labels.you}</span>
 							<time data-edytor-comment-time datetime={new Date(comment.createdAt).toISOString()}
 								>{labels.when(comment.createdAt)}</time
 							>

@@ -1,43 +1,40 @@
 ---
 title: Suggestions
-description: Propose ephemeral AI drafts or CRDT-replicated tracked suggestions with suggestionsPlugin and createSuggestionsController.
+description: Propose ephemeral AI drafts via edytor/ai or CRDT-native collaborative track-changes via edytor/review.
 icon: sparkles
 ---
 
-Edytor v9 unifies local ephemeral suggestions (such as streaming AI completions) and tracked CRDT suggestions (like Google Docs suggesting mode) behind one plugin (`suggestionsPlugin()`) and one headless controller (`createSuggestionsController(editor, options)`):
+Edytor separates local ephemeral AI drafts from collaborative CRDT track-changes into two dedicated, tree-shakeable entry points:
 
-- **Local suggestions (`mode: 'local'`)**: added programmatically with `controller.add(at, content, opts)` and streamed with `controller.append(id, chunk)` or `controller.update(id, content)`. They stay local to this view until `controller.accept(id)` writes them in one transaction and undo step (or `controller.reject(id)` drops them). Positions use CRDT anchors (`backend.anchorAt`), so they survive concurrent remote edits.
-- **Tracked suggestions (`mode: 'tracked'`)**: enabled by setting `controller.suggesting = true`. `suggestionsPlugin()` intercepts edits in `onBeforeCommit`, tagging insertions with `suggestionInsert` (`<ins>`) and deletions with `suggestionDelete` (`<del>`). Because they are standard CRDT marks, they sync automatically across collaborators via `<CollaborativeEdytor>`.
+- **Client AI drafts & streaming (`edytor/ai`)**: `aiPlugin()` + `getProposals(editor)` (or `createProposals(editor)`). Pending proposals stream via `controller.stream(target, opts)` or `controller.propose(target, content, opts)` and stay completely outside the document, CRDT, and undo stack until `controller.accept(id)` commits them in one atomic undo step. See [AI](/docs/plugins/ai) for the full client and agent guide.
+- **Collaborative track-changes (`edytor/review`)**: `reviewPlugin({ backend, user, mode? })` + `getReviewController(editor)`. Edits made in `'suggest'` mode write to Edytor's wire-generation-12 CRDT shared-suggestions store (`SUGGEST_ROOT`), supporting text insertions, deletions, block changes, format suggestions, author-isolated undo/redo, and server-enforced `access: 'suggest'` rooms.
 
-## Local AI drafts and streaming
+## Local AI drafts and streaming (`edytor/ai`)
 
 ```svelte title="Draft.svelte" check
 <script lang="ts">
-	import {
-		Edytor,
-		createSuggestionsController,
-		richTextPlugin,
-		suggestionsPlugin,
-		type Editor,
-		type SuggestionsController,
-		type SuggestionsState
-	} from 'edytor';
+	import { Edytor, richTextPlugin, type Editor } from 'edytor';
+	import { aiPlugin, getProposals, type Proposal, type ProposalsController } from 'edytor/ai';
 
-	const plugins = [richTextPlugin(), suggestionsPlugin()];
+	const plugins = [richTextPlugin(), aiPlugin()];
 	let editor = $state.raw<Editor | undefined>();
-	let ctrl = $state.raw<SuggestionsController | null>(null);
-	let sugState = $state<SuggestionsState>({ suggesting: false, items: [] });
+	let wrapper = $state.raw<HTMLDivElement | undefined>();
+	let ctrl = $state.raw<ProposalsController | null>(null);
+	let proposals = $state<readonly Proposal[]>([]);
 
 	$effect(() => {
 		const ed = editor;
 		if (!ed) return;
-		const next = createSuggestionsController(ed, { author: { id: 'ai', name: 'AI' } });
+		const next = getProposals(ed);
+		if (!next) return;
 		ctrl = next;
-		sugState = next.state;
-		const off = next.subscribe((s) => (sugState = s));
+		const host = wrapper?.querySelector('[data-edytor]') as HTMLElement | null;
+		next.attachHost(host);
+		proposals = next.list();
+		const off = next.subscribe((list) => (proposals = list));
 		return () => {
 			off();
-			next.destroy();
+			next.attachHost(null);
 			ctrl = null;
 		};
 	});
@@ -48,33 +45,40 @@ Edytor v9 unifies local ephemeral suggestions (such as streaming AI completions)
 		const blockId = sel?.kind === 'range' ? sel.focus.block : editor.doc.order()[0];
 		if (!blockId) return;
 		const offset = sel?.kind === 'range' ? sel.focus.offset : editor.doc.lengthOf(blockId);
-		ctrl.add({ block: blockId, offset }, 'Next steps: book the launch review.', {
-			meta: { label: 'AI' }
-		});
+		ctrl.propose(
+			{ kind: 'range', blockId, start: offset, end: offset },
+			'Next steps: book the launch review.',
+			{ label: 'AI' }
+		);
 	};
 </script>
 
 <button type="button" onmousedown={(e) => e.preventDefault()} onclick={propose}>Suggest</button>
-{#each sugState.items as item (item.id)}
+{#each proposals as item (item.id)}
 	<div>
-		<span>{item.content}</span>
-		<button type="button" onclick={() => ctrl?.accept(item.id)}>Accept</button>
+		<span>{item.label ?? 'AI'} ({item.status})</span>
+		{#if !item.stale}
+			<button type="button" onclick={() => ctrl?.accept(item.id)}>Accept</button>
+		{/if}
 		<button type="button" onclick={() => ctrl?.reject(item.id)}>Reject</button>
 	</div>
 {/each}
-<Edytor {plugins} bind:editor />
+<div bind:this={wrapper}>
+	<Edytor {plugins} bind:editor />
+</div>
 ```
 
 ### Streaming chunks from an API
 
-Stream response chunks directly into a local suggestion with `controller.append(id, chunk)`:
+Stream response chunks directly into a local AI proposal with `controller.stream(target, opts)`:
 
 ```ts title="src/lib/draft.ts" check
-import type { Editor, SuggestionsController } from 'edytor';
+import type { Editor } from 'edytor';
+import type { ProposalsController } from 'edytor/ai';
 
 export const streamDraft = async (
 	editor: Editor,
-	controller: SuggestionsController,
+	controller: ProposalsController,
 	prompt: string
 ) => {
 	const sel = editor.selection;
@@ -82,116 +86,142 @@ export const streamDraft = async (
 	if (!blockId) return;
 	const offset = sel?.kind === 'range' ? sel.focus.offset : editor.doc.lengthOf(blockId);
 
-	const sug = controller.add({ block: blockId, offset }, '', {
-		streaming: true,
-		author: { id: 'ai', name: 'AI' },
-		meta: { label: 'AI' }
-	});
+	const stream = controller.stream(
+		{ kind: 'range', blockId, start: offset, end: offset },
+		{ label: 'AI' }
+	);
 
 	const response = await fetch('/api/draft', { method: 'POST', body: JSON.stringify({ prompt }) });
 	if (!response.body) {
-		controller.reject(sug.id);
+		stream.abort();
 		return;
 	}
 	const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
 	for (;;) {
 		const { done, value } = await reader.read();
-		if (done || !controller.get(sug.id)) break;
-		controller.append(sug.id, value);
+		if (done) {
+			stream.finish();
+			break;
+		}
+		if (!controller.get(stream.id)) break;
+		stream.append(value);
 	}
 };
 ```
 
-## Tracked suggestions (suggesting mode)
+## Collaborative tracked suggestions (`edytor/review`)
 
-Toggle `controller.suggesting = true` to track user edits as CRDT-replicated `<ins>` / `<del>` suggestions, and use `accept`, `reject`, `acceptAll`, and `rejectAll` to review them:
+Attach `reviewPlugin({ backend, user })` alongside a `CrdtBackend` to track user edits as CRDT-native suggestions, toggle `review.suggesting = true` (or `review.setMode('suggest')`), and review them with `accept`, `reject`, `acceptAll`, and `rejectAll`:
 
 ```svelte title="Review.svelte" check
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import {
-		CollaborativeEdytor,
-		createSuggestionsController,
+		Edytor,
+		connectSync,
+		createCrdtBackend,
 		richTextPlugin,
-		suggestionsPlugin,
-		type Editor,
-		type SuggestionsController,
-		type SuggestionsState
+		type Editor
 	} from 'edytor';
+	import {
+		getReviewController,
+		reviewPlugin,
+		type ReviewController,
+		type ReviewState
+	} from 'edytor/review';
 
-	const plugins = [richTextPlugin(), suggestionsPlugin()];
+	const backend = createCrdtBackend();
+	const sync = connectSync(backend, {
+		room: 'doc-1',
+		url: 'wss://rooms.example.com/rooms'
+	});
+	const plugins = [
+		richTextPlugin(),
+		reviewPlugin({ backend, user: { id: 'ada', name: 'Ada' } })
+	];
+
 	let editor = $state.raw<Editor | undefined>();
-	let ctrl = $state.raw<SuggestionsController | null>(null);
-	let sugState = $state<SuggestionsState>({ suggesting: false, items: [] });
+	let ctrl = $state.raw<ReviewController | null>(null);
+	let reviewState = $state<ReviewState>({
+		mode: 'edit',
+		suggesting: false,
+		access: 'write',
+		items: [],
+		changes: []
+	});
 
 	$effect(() => {
 		const ed = editor;
 		if (!ed) return;
-		const next = createSuggestionsController(ed, { author: { id: 'ada', name: 'Ada' } });
+		const next = getReviewController(ed);
+		if (!next) return;
 		ctrl = next;
-		sugState = next.state;
-		const off = next.subscribe((s) => (sugState = s));
+		reviewState = next.state;
+		const off = next.subscribe((s) => (reviewState = s));
 		return () => {
 			off();
-			next.destroy();
 			ctrl = null;
 		};
+	});
+
+	onDestroy(() => {
+		sync.destroy();
+		backend.destroy();
 	});
 </script>
 
 <button
 	type="button"
-	aria-pressed={sugState.suggesting}
+	aria-pressed={reviewState.suggesting}
 	onmousedown={(e) => e.preventDefault()}
-	onclick={() => ctrl && (ctrl.suggesting = !sugState.suggesting)}
+	onclick={() => ctrl && (ctrl.suggesting = !reviewState.suggesting)}
 >
-	{sugState.suggesting ? 'Suggesting' : 'Editing'}
+	{reviewState.suggesting ? 'Suggesting' : 'Editing'}
 </button>
-{#if sugState.items.length > 0}
+{#if reviewState.items.length > 0}
 	<button type="button" onclick={() => ctrl?.acceptAll()}>Accept all</button>
 	<button type="button" onclick={() => ctrl?.rejectAll()}>Reject all</button>
 {/if}
-<CollaborativeEdytor
-	bind:editor
-	{plugins}
-	url="wss://rooms.example.com/rooms"
-	room="doc-1"
-	user={{ name: 'Ada' }}
-/>
+<Edytor {backend} {plugins} bind:editor />
 ```
 
-## Controller API (`SuggestionsController`)
+## Review controller API (`ReviewController`)
 
 | Member | Description |
 | --- | --- |
-| `suggesting` | Get/set tracked suggesting mode (`boolean`). |
-| `state` | Snapshot `{ suggesting: boolean; items: readonly Suggestion[] }`. |
-| `add(at, content, opts?)` | Create a local suggestion at `Point` (`opts`: `{ id?, replaceLength?, author?, streaming?, meta? }`). |
-| `update(id, content)` | Replace a local suggestion's content. |
-| `append(id, chunk)` | Append a streamed text chunk to a local suggestion. |
-| `accept(id)` / `reject(id)` | Accept or reject one local or tracked suggestion. |
-| `acceptAll()` / `rejectAll()` | Accept or reject all pending local and tracked suggestions. |
-| `list()` / `get(id)` | Read current suggestions in document order. |
-| `subscribe(fn)` | Subscribe to `SuggestionsState` updates (returns unsubscribe). |
-| `destroy()` | Clean up listeners and local suggestions. |
+| `mode` / `suggesting` | Get/set `'edit' \| 'suggest'` (or boolean `suggesting`). |
+| `access` / `setAccess(access)` | Current room access level (`'write' \| 'suggest' \| 'comment' \| 'read'`), synced automatically by `applyRoomAccess`. |
+| `state` | Snapshot `{ mode, suggesting, access, items, changes }`. |
+| `list()` / `changes()` / `changesIn(blockId)` | Read pending suggestions and granular changes in document order. |
+| `newSuggestion(opts?)` | Start a new logical suggestion group with optional `{ label?, via? }`. |
+| `proposeFormat(blockId, from, len, marks)` | Propose an anchor-based inline formatting change. |
+| `accept(id)` / `reject(id)` | Accept or reject one suggestion group. |
+| `acceptChange(change)` / `rejectChange(change)` | Accept or reject a single granular change. |
+| `acceptAll()` / `rejectAll()` | Accept or reject all pending suggestions. |
+| `baseJSON()` | Canonical `JsonDoc` of the document without pending suggestions. |
+| `subscribe(fn)` | Subscribe to `ReviewState` updates (returns unsubscribe). |
+| `destroy()` | Clean up listeners and resources. |
 
 ## Ready-made review UI
 
-If you installed `edytor-chrome`, pass `suggestions={ctrl}` to `<EdytorChrome />` to render `<SuggestionBar />` automatically for every pending suggestion. `<StarterEditor review />` wires the Editing / Suggesting toggle and Accept all / Reject all bar out of the box.
+If you installed `edytor-chrome`, pass `suggestions={ctrl}` (a `ReviewController`) to `<EdytorChrome />` to render `<SuggestionBar />` automatically for every pending suggestion. `<StarterEditor review />` wires the Editing / Suggesting toggle and Accept all / Reject all bar out of the box when connected to a room.
 
-## Parsing markdown to blocks (`edytor/export`)
+## Parsing markdown to blocks (`edytor/export` & `edytor/ai`)
 
-To parse Markdown (including streaming Markdown from an LLM) into blocks on a server or in the browser, use `textToBlocks` from `edytor/export`:
+To parse streaming Markdown from an LLM into canonical v9 `BlockSpec[]`, use `streamMarkdownBlocks` from `edytor/ai` (or `fromMarkdown` / `textToBlocks` from `edytor/export`):
 
 ```ts title="src/lib/markdown.ts" check
-import { textToBlocks } from 'edytor/export';
+import { streamMarkdownBlocks } from 'edytor/ai';
 
-const blocks = textToBlocks('## Plan\n- [ ] Ship it\nSee **[the notes](https://example.com)**');
+const blocks = streamMarkdownBlocks('## Plan\n- [ ] Ship it\nSee **[the notes](https://example.com)**', {
+	streaming: true
+});
 void blocks;
 ```
 
 ## Headless CRDT document helper
 
-On a server or Worker using `EdytorDocument` (`edytor/crdt/edytor`), `adoptSharedSuggestions(document)` filters pending legacy CRDT suggestions from `document.toJSON()`:
+On a server or Worker using `EdytorDocument` (`edytor/crdt/edytor`), `adoptSharedSuggestions(document)` filters pending CRDT suggestions from `document.toJSON()`:
 
 ```ts title="src/server/save.ts" check
 import { adoptSharedSuggestions, loadDocument } from 'edytor/crdt/edytor';

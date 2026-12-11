@@ -9,6 +9,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DOMParser as LinkedomParser } from 'linkedom';
 import { JSDOM } from 'jsdom';
+import { migrateV8Json } from '$lib/crdt/v9/migrate-json.js';
 import {
 	bundledForms,
 	escapeHtml,
@@ -393,7 +394,7 @@ describe('round trips', () => {
 				...(data && Object.keys(data).length > 0 && { data }),
 				...(children && { children: withContent(children) })
 			}));
-		expect(back).toEqual(withContent(corpus));
+		expect(back).toEqual(migrateV8Json({ children: withContent(corpus) }).doc.children);
 	});
 
 	test('HTML → blocks → HTML is stable', () => {
@@ -407,21 +408,28 @@ describe('fromHTML sanitizes', () => {
 
 	test('a script, a style and an event handler carry nothing', () => {
 		expect(read('<p onclick="alert(1)">Hi<script>alert(1)</script><style>p{}</style></p>')).toEqual(
-			[p({ text: 'Hi' })]
+			[{ type: 'paragraph', runs: [{ text: 'Hi' }] }]
 		);
 	});
 
 	test('an image with an onerror handler keeps only its safe source; a javascript: source is no image', () => {
 		expect(read('<img src="https://x.dev/a.png" onerror="alert(1)" alt="A">')).toEqual([
-			{ type: 'image', content: [], data: { src: 'https://x.dev/a.png', alt: 'A' } }
+			{ type: 'image', data: { src: 'https://x.dev/a.png', alt: 'A' } }
 		]);
-		expect(read('<p>a</p><img src="javascript:alert(1)">')).toEqual([p({ text: 'a' })]);
+		expect(read('<p>a</p><img src="javascript:alert(1)">')).toEqual([
+			{ type: 'paragraph', runs: [{ text: 'a' }] }
+		]);
 	});
 
 	test('a javascript: link is its text; a safe one keeps its href', () => {
 		expect(
 			read('<p><a href="javascript:alert(1)">bad</a> <a href=" https://x.dev ">ok</a></p>')
-		).toEqual([p({ text: 'bad ' }, { text: 'ok', marks: { link: { href: 'https://x.dev' } } })]);
+		).toEqual([
+			{
+				type: 'paragraph',
+				runs: [{ text: 'bad ' }, { text: 'ok', marks: { link: 'https://x.dev' } }]
+			}
+		]);
 	});
 
 	test('only the kinds and marks given survive: an allowlist', () => {
@@ -438,9 +446,9 @@ describe('fromHTML sanitizes', () => {
 				}
 			).children
 		).toEqual([
-			{ type: 'heading', content: [{ text: 'T' }], data: { level: 'h2' } },
-			p({ text: 'x ' }, { text: 'y', marks: { bold: true } }),
-			p({ text: 'c' })
+			{ type: 'heading', data: { level: 2 }, runs: [{ text: 'T' }] },
+			{ type: 'paragraph', runs: [{ text: 'x ' }, { text: 'y', marks: { bold: true } }] },
+			{ type: 'paragraph', runs: [{ text: 'c' }] }
 		]);
 	});
 
@@ -539,13 +547,12 @@ describe('MDX-lite', () => {
 		).toEqual([
 			{
 				type: 'endpoint',
-				data: { operationId: 'getPet', method: 'get', version: 2, deprecated: false, auth: true },
-				content: []
+				data: { operationId: 'getPet', method: 'get', version: 2, deprecated: false, auth: true }
 			},
 			{
 				type: 'callout',
 				data: { type: 'warning', title: 'x' },
-				content: [{ text: 'Read ' }, { text: 'this', marks: { bold: true } }]
+				runs: [{ text: 'Read ' }, { text: 'this', marks: { bold: true } }]
 			}
 		]);
 	});

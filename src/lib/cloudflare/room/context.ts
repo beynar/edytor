@@ -13,7 +13,8 @@ import { CLOSE } from '../../crdt/providers/room.js';
 import { asEngineDoc } from '../../crdt/structs.js';
 import { suggestionsOf, type SuggestedChange } from '../../crdt/doc/suggest.js';
 import { defaultSemantics, facadeConfigOf, semanticsDigest } from '../../crdt/semantics.js';
-import { toRuns, withoutMarkSuggestions, type JsonDoc } from '../../crdt/v9/json.js';
+import { toRuns, type JsonDoc } from '../../crdt/v9/json.js';
+import { migrateV8Json } from '../../crdt/v9/migrate-json.js';
 import type {
 	DocumentSemanticsConfig,
 	EdytorDoc,
@@ -408,12 +409,8 @@ export class RoomContext {
 		return bytes;
 	}
 
-	/** The document as JSON, leaving pending suggestions out without cloning `Y.Doc` when possible. */
-	read(): JSONDoc;
-	read(options: { schema: 9 }): JsonDoc;
-	read(options?: { schema?: 8 }): JSONDoc;
-	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc;
-	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc {
+	/** The document as canonical v9 `JsonDoc`, leaving pending suggestions out without cloning `Y.Doc` when possible. */
+	read(): JsonDoc {
 		noTimers(() => this.storage.heal());
 		const facade = this.facade;
 		const pending = suggestionsOf(facade).changes();
@@ -421,7 +418,7 @@ export class RoomContext {
 			pending.length === 0
 				? facade.toJSON({ suggestions: true })
 				: (projectBaseJSON(facade, pending) ?? facade.toJSON());
-		return options?.schema === 9 ? withoutMarkSuggestions(toRuns(base)) : base;
+		return toRuns(migrateV8Json(base, { clearUnsafeSvgImages: false }).doc);
 	}
 
 	requireDoc(): YDoc {

@@ -355,14 +355,12 @@ describe('room.comments.anchor', () => {
 		expect(marked()).toEqual(['quick']);
 		await vi.waitFor(async () =>
 			expect(
-				await inRoom(room, (r) =>
-					JSON.stringify(r.read().children[0]!.content).includes('comment:a1')
-				)
+				await inRoom(room, (r) => JSON.stringify(r.read().children[0]!.runs).includes('comment:a1'))
 			).toBe(true)
 		);
 		await changeOf(room, { op: 'delete', thread: 'a1' });
 		expect(
-			await inRoom(room, (r) => JSON.stringify(r.read().children[0]!.content).includes('comment:'))
+			await inRoom(room, (r) => JSON.stringify(r.read().children[0]!.runs).includes('comment:'))
 		).toBe(false);
 		await vi.waitFor(() => expect(marked()).toEqual([]));
 		expect(readFacade(author.doc, (facade) => facade.blockText('p1'))).toBe('the quick fox');

@@ -111,7 +111,7 @@ const openHumanPeer = async (opts: {
 	if (opts.initial) {
 		const expectedFirstId = opts.initial.children[0]?.id;
 		await vi.waitFor(async () => {
-			const doc = await inRoom(opts.room, (r) => r.read({ schema: 9 }));
+			const doc = await inRoom(opts.room, (r) => r.read());
 			expect(doc.children.length).toBeGreaterThanOrEqual(opts.initial!.children.length);
 			if (expectedFirstId) expect(doc.children[0]?.id).toBe(expectedFirstId);
 		}, WAIT);
@@ -185,7 +185,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 
 		await vi.waitFor(async () => {
 			expect(human.editor.doc.toJSON()).toEqual(expectedDoc);
-			const roomDoc = await inRoom(room, (r) => r.read({ schema: 9 }));
+			const roomDoc = await inRoom(room, (r) => r.read());
 			expect(roomDoc).toEqual(expectedDoc);
 		}, WAIT);
 		expect(agent.read()).toEqual(expectedDoc);
@@ -214,7 +214,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 		await agent.waitForSaved();
 		expect(agent.read()).toEqual(expectedDoc);
 		expect(human.editor.doc.toJSON()).toEqual(expectedDoc);
-		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(expectedDoc);
+		expect(await inRoom(room, (r) => r.read())).toEqual(expectedDoc);
 	});
 
 	it("access: 'suggest' — streams multi-chunk via: 'ai' proposal (replace, insert, block, format) with 0 room refusals and human accept converges", async () => {
@@ -347,7 +347,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 			expect(human.editor.doc.toJSON()).toEqual(acceptedDoc);
 			expect(agent.read()).toEqual(acceptedDoc);
 			expect(agent.pendingChanges()).toHaveLength(0);
-			expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(acceptedDoc);
+			expect(await inRoom(room, (r) => r.read())).toEqual(acceptedDoc);
 		}, WAIT);
 	});
 
@@ -428,7 +428,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 			expect(human.editor.doc.toJSON()).toEqual(seed);
 			expect(agent.read()).toEqual(seed);
 			expect(agent.pendingChanges()).toHaveLength(0);
-			expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(seed);
+			expect(await inRoom(room, (r) => r.read())).toEqual(seed);
 		}, WAIT);
 	});
 
@@ -479,7 +479,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 			).toMatchObject({ ok: false, reason: 'readonly' });
 		}
 
-		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(seed);
+		expect(await inRoom(room, (r) => r.read())).toEqual(seed);
 		const refusals = await inRoom(room, (r) =>
 			r.refusals.filter(
 				(x) =>
@@ -536,7 +536,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 		);
 		await agent.waitForSaved();
 		await vi.waitFor(async () => {
-			expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual({
+			expect(await inRoom(room, (r) => r.read())).toEqual({
 				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Before reseed!' }] }]
 			});
 		}, WAIT);
@@ -586,7 +586,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 		await agent.waitForSaved();
 
 		await vi.waitFor(async () => {
-			const doc = await inRoom(room, (r) => r.read({ schema: 9 }));
+			const doc = await inRoom(room, (r) => r.read());
 			expect(doc.children.map((b) => b.id)).toEqual(['p1', 'p2']);
 			expect(blockText(doc.children[1])).toBe('After reseed');
 		}, WAIT);
@@ -657,7 +657,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 		await agent.waitForSaved();
 
 		await vi.waitFor(async () => {
-			const doc = await inRoom(room, (r) => r.read({ schema: 9 }));
+			const doc = await inRoom(room, (r) => r.read());
 			expect(doc).toEqual({
 				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello refreshed' }] }]
 			});
@@ -745,12 +745,12 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 		await agent.waitForSaved();
 
 		await vi.waitFor(async () => {
-			const doc = await inRoom(room, (r) => r.read({ schema: 9 }));
+			const doc = await inRoom(room, (r) => r.read());
 			expect(doc.children.map((b) => b.id)).toEqual(['p1', 'p2']);
 			expect(blockText(doc.children[1])).toBe('Applied via tool');
 		}, WAIT);
 
-		const roomBeforeInvalid = await inRoom(room, (r) => r.read({ schema: 9 }));
+		const roomBeforeInvalid = await inRoom(room, (r) => r.read());
 
 		// Invalid LLM inputs must never throw or mutate the room
 		const badReadBlockInputs: unknown[] = [
@@ -816,7 +816,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 			});
 		}
 
-		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(roomBeforeInvalid);
+		expect(await inRoom(room, (r) => r.read())).toEqual(roomBeforeInvalid);
 	});
 
 	it('P0-1: real room surrogate guard blocks both honest agent split offsets and raw malicious suggest-only frames', async () => {
@@ -952,7 +952,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 		// Honest suggest-only agent rejects offset 4 (mid-😀: 0=H,1=i,2=' ',3=\uD83D,4=\uDE00)
 		const badRes = agent.propose([{ op: 'insertText', blockId: 'p1', offset: 4, text: 'X' }]);
 		expect(badRes).toMatchObject({ ok: false, reason: 'invalid-input' });
-		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(seed);
+		expect(await inRoom(room, (r) => r.read())).toEqual(seed);
 
 		// Raw suggest-only client as 'mallory'
 		const raw = await RawClient.connect(room, undefined, {
@@ -1201,7 +1201,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 		// Human accepts Mallory's legitimate suggestions ('Z' and 'X') — 😀 remains 100% intact!
 		expect(human.review!.acceptAll()).toBe(true);
 		await vi.waitFor(async () => {
-			const doc = await inRoom(room, (r) => r.read({ schema: 9 }));
+			const doc = await inRoom(room, (r) => r.read());
 			expect(blockText(doc.children[0])).toBe('XHiZ 😀 there');
 		}, WAIT);
 
@@ -1259,7 +1259,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 		expect(agent.pendingChanges()).toEqual([]);
 		expect(human.editor.doc.toJSON()).toEqual(seed);
 		expect(human.review!.list()).toEqual([]);
-		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(seed);
+		expect(await inRoom(room, (r) => r.read())).toEqual(seed);
 		expect(await inRoom(room, (r) => [...(r.doc?.get(SUGGEST_ROOT).attrKeys() ?? [])].length)).toBe(
 			0
 		);
@@ -1308,7 +1308,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 			expect(readAgent.access).toBe('read');
 			expect(suggestAgent.access).toBe('suggest');
 		}, WAIT);
-		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(seed);
+		expect(await inRoom(room, (r) => r.read())).toEqual(seed);
 
 		// 2. actor.id mismatching authenticated token user triggers permission-denied -> waitForSaved() rejects promptly & onRefused fires
 		const refusals: Array<{ code: number; reason: string }> = [];
@@ -1338,7 +1338,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 		expect(refusals).toEqual(
 			expect.arrayContaining([expect.objectContaining({ code: 4403, reason: 'suggest-only' })])
 		);
-		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(seed);
+		expect(await inRoom(room, (r) => r.read())).toEqual(seed);
 
 		// 3. Suggest-only agent connected to a NEVER-seeded empty room refuses propose() without hanging waitForSaved()
 		const emptyRoom = `v9-ai-r1-unseeded-${crypto.randomUUID()}`;
@@ -1486,7 +1486,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 		await vi.waitFor(async () => {
 			expect(human.editor.doc.toJSON()).toEqual(expectedDoc);
 			expect(agent.read()).toEqual(expectedDoc);
-			expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(expectedDoc);
+			expect(await inRoom(room, (r) => r.read())).toEqual(expectedDoc);
 		}, WAIT);
 
 		// Propose a pre-reseed suggestion, then trigger 4410 re-seed

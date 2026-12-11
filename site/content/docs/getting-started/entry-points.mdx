@@ -4,15 +4,19 @@ description: The package entry points of edytor, what each exports, and where ea
 icon: package
 ---
 
-The `edytor` package has ten code entry points and one stylesheet. Only `edytor` and `edytor/svelte` contain Svelte components; every other entry has zero Svelte in its import graph and runs in plain TypeScript, Node 22+, and Cloudflare Workers.
+The `edytor` package has fourteen code entry points and one stylesheet. Only `edytor` and `edytor/svelte` contain Svelte components; every other entry has zero Svelte in its import graph and runs in plain TypeScript, React, Node 22+, or Cloudflare Workers.
 
 | Import | Contains | Runs in |
 | --- | --- | --- |
 | `edytor` | `<Edytor>`, `<CollaborativeEdytor>`, `useEdytor`, `createEditor`, all bundled plugins & headless chrome controllers, `createCrdtBackend`, `connectSync`, `createPresence`, CRDT document API, sync factories | A Svelte bundler (SvelteKit, Vite) |
-| `edytor/core` | Framework-agnostic core (`createEditor`, `createLocalBackend`), selection & commands, imperative DOM view (`createView`), and all bundled v9 plugins & chrome controllers (0 KB Svelte) | Browser, Node 22+, Workers |
-| `edytor/svelte` | `<Edytor>`, `<CollaborativeEdytor>`, `useEdytor`, `SvelteBlockDef`, `SvelteMarkDef` | A Svelte bundler (SvelteKit, Vite) |
-| `edytor/collab` | `createCrdtBackend`, `connectSync`, `createPresence`, `mountRemoteCarets` (0 KB Svelte) | Browser, Node 22+, Workers |
-| `edytor/migrate` | Idempotent v8 → v9 migration utilities (`migrateV8Json`, `needsV8JsonMigration`, `migrateV8Backend`, `needsV8BackendMigration`, `migrateV8Doc`) | Browser, Node 22+, Workers |
+| `edytor/core` | Framework-agnostic core (`createEditor`, `createLocalBackend`), selection & commands, imperative DOM view (`createView`), and all bundled plugins & chrome controllers (0 KB Svelte) | Browser, Node 22+, Workers |
+| `edytor/svelte` | `<Edytor>`, `<EdytorView>`, `<CollaborativeEdytor>`, `useEdytor`, `SvelteBlockDef`, `SvelteMarkDef` | A Svelte bundler (SvelteKit, Vite) |
+| `edytor/react` | React 18/19 bindings (`<Edytor>`, `<EdytorContent>`, `<CollaborativeEdytor>`, `useEdytor`, `useCollaborativeEdytor`, `useEditorState`, `useEdytorContext`, `reactBlock`, `reactMark`) (0 KB Svelte) | React 18/19 (Browser & SSR) |
+| `edytor/collab` | `createCrdtBackend`, `connectSync`, `applyRoomAccess`, `createPresence`, `mountRemoteCarets` (0 KB Svelte) | Browser, Node 22+, Workers |
+| `edytor/review` | CRDT-native collaborative track-changes (`reviewPlugin`, `getReviewController`, `ReviewController`) | Browser, Node 22+, Workers |
+| `edytor/ai` | Client streaming AI proposals (`aiPlugin`, `createProposals`, `getProposals`, `diffText`, `streamMarkdownBlocks`) | Browser, Node 22+, Workers |
+| `edytor/ai/agent` | Headless Worker-safe CRDT agent peer and JSON Schema tools (`createAgentPeer`, `agentTools`) | Browser, Node 22+, Workers |
+| `edytor/migrate` | Idempotent v8 → v9/v10 migration utilities (`migrateV8Json`, `needsV8JsonMigration`, `migrateV8Backend`, `needsV8BackendMigration`, `migrateV8Doc`) | Browser, Node 22+, Workers |
 | `edytor/crdt/edytor` | Headless CRDT document API (`createDocument`, `loadDocument`, `attachDocument`, `EdytorDocument`), `bindCrdt`, awareness, attribution | Browser, Node 22+, Workers |
 | `edytor/export` | `toHTML`, `toMarkdown`, `fromHTML`, `fromMarkdown`, `textToBlocks`, `mdxComponent` and the bundled kinds' forms ([Import and export](/docs/editor/import-export)) | Browser, Node 22+, Workers |
 | `edytor/protocol` | The wire vocabulary: frames, message types, codecs, generation records, admission gates, raw provider classes (`WebsocketProvider`, `IndexeddbPersistence`) | Browser, Node 22+, Workers |
@@ -44,7 +48,6 @@ import {
 	tablePlugin,
 	columnsPlugin,
 	imagePlugin,
-	suggestionsPlugin,
 	commentsPlugin,
 	dndPlugin,
 	createSlashMenuController,

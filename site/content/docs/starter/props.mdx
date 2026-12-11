@@ -9,7 +9,7 @@ icon: list
 | Prop | Default | What it does |
 | --- | --- | --- |
 | `initial` | none | Initial v9 `JsonDoc` (blocks + optional `data` for cover, icon, title, properties). |
-| `backend` | local backend | Custom `DocBackend` (ignored when `room` is set). |
+| `backend` | local backend | Custom `DocBackend` (ignored when `room` is set). Default local `<StarterEditor />` uses the lightweight zero-CRDT local backend unless `review={true}` is passed. |
 | `room`, `url`, `offline`, `token` | none | Collaboration props passed to `<CollaborativeEdytor>`. |
 | `plugins` | every plugin on | `StarterPlugins` map: set any key to `false` to omit it, or pass its plugin options. |
 | `extraPlugins` | `[]` | Your own v9 `Plugin[]`, listed before the bundled ones. |
@@ -22,9 +22,9 @@ icon: list
 | `editableProperties` | `true` | Allow users to add/hide properties from the schema. |
 | `propertyList`, `propertyCells` | default | Snippets replacing the properties list or individual property type cells. |
 | `comments` | none | `true` or `CommentsControllerOptions` ([Comments](/docs/starter/comments)). |
-| `user` | first of `people` | Current user id among `people`, or a `CommentAuthor` object. |
+| `user` | first of `people` | Current user id among `people`, or a `CommentAuthor` object. Required explicitly (with `user.id === authorize().userId`) to enable `review` in room mode. |
 | `locale` | `'en-US'` | Locale for formatting `date` properties. |
-| `review` | `true` | Show the Editing / Suggesting toggle and Accept all / Reject all buttons above the blocks. |
+| `review` | mode-dependent | Show the Editing / Suggesting toggle and Accept all / Reject all buttons (`reviewPlugin`). Local `<StarterEditor />` keeps the lightweight local backend by default—pass `review` (`review={true}`) to opt into a local CRDT backend (or pass a CRDT `backend`, where review defaults on unless `review={false}`). Collaborative `<StarterEditor room="..." user={...} />` auto-enables `reviewPlugin` when `user` is explicitly passed (`user.id` must match `authorize().userId`); pass `review={false}` to disable it. |
 | `toolbar`, `slashMenu`, `blockHandles`, `blockMenu`, `find`, `dnd`, `marquee` | `true` | Forwarded to `<EdytorChrome />` (`slashMenu` also accepts `readonly SlashItem[]`). |
 | `rootClass`, `class` | none | `rootClass` styles the outer wrapper; `class` styles the editing host. |
 | `readonly` | `false` | Read-only mode. |
@@ -51,7 +51,7 @@ Every key of `StarterPlugins`:
 | `find` | `findPlugin()` | `boolean` |
 | `dnd` | `dndPlugin()` | `boolean` |
 | `comments` | `commentsPlugin()` | `boolean` |
-| `suggestions` | `suggestionsPlugin()` | `boolean` |
+| `announcer` | `announcerPlugin(options)` | `boolean \| AnnouncerOptions` |
 
 Configure bundled plugins with `plugins`, customize slash items with `slashMenu`, and register custom blocks with `extraPlugins`:
 

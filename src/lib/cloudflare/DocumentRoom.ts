@@ -260,8 +260,8 @@ export type RestoreResult = {
 
 /** The document as `onSave` receives it. */
 export type SavedDocument = {
-	/** The document as JSON. */
-	value: JSONDoc;
+	/** The document as canonical v9 `JsonDoc`. */
+	value: JsonDoc;
 	/** The full v14 state (`onLoad` takes it back). */
 	update: Uint8Array;
 	/**
@@ -889,12 +889,9 @@ export class AttachedDocument {
 		return this.room.transact(fn);
 	}
 
-	/** The document as JSON (`schema: 9` returns canonical v9 `JsonDoc` with `runs`; default `8` returns v8 `JSONDoc`). */
-	read(): JSONDoc;
-	read(options: { schema: 9 }): JsonDoc;
-	read(options?: { schema?: 8 }): JSONDoc;
-	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc {
-		return options?.schema === 9 ? this.room.read({ schema: 9 }) : this.room.read({ schema: 8 });
+	/** The document as canonical v9 `JsonDoc` (`runs`). */
+	read(): JsonDoc {
+		return this.room.read();
 	}
 
 	/**
@@ -1564,12 +1561,9 @@ export class DocumentRoom<
 	transact<T>(fn: (facade: DocumentOperations) => T): T {
 		return this.room.transact(fn);
 	}
-	/** The document as JSON (`schema: 9` returns canonical v9 `JsonDoc` with `runs`; default `8` returns v8 `JSONDoc`). */
-	read(): JSONDoc;
-	read(options: { schema: 9 }): JsonDoc;
-	read(options?: { schema?: 8 }): JSONDoc;
-	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc {
-		return options?.schema === 9 ? this.room.read({ schema: 9 }) : this.room.read({ schema: 8 });
+	/** The document as canonical v9 `JsonDoc` (`runs`). */
+	read(): JsonDoc {
+		return this.room.read();
 	}
 	get facade(): DocumentOperations {
 		return this.room.facade;

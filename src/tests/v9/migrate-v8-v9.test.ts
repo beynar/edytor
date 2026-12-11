@@ -582,3 +582,510 @@ describe('edytor/migrate — real v8 EdytorDocument / YDoc CRDT migration & v9 D
 		expect(backend.block('stray_cl')?.type).toBe('paragraph');
 	});
 });
+
+describe('edytor/migrate — legacy suggestion marks (suggestionInsert / suggestionDelete)', () => {
+	const makeSuggestionV8Json = (): JSONDoc => ({
+		children: [
+			{
+				id: 'p1',
+				type: 'paragraph',
+				content: [
+					{ text: 'Hello ', marks: { bold: true } },
+					{ text: 'draft ', marks: { suggestionInsert: true, color: '#ef4444' } },
+					{ text: 'world', marks: { bold: true, suggestionDelete: { id: 's1', author: 'ada' } } },
+					{ text: '!', marks: { bold: true } }
+				]
+			},
+			{
+				id: 'p2',
+				type: 'paragraph',
+				content: [
+					{ text: '😀 ' },
+					{ text: '🎉ins', marks: { suggestionInsert: 's2' } },
+					{
+						text: 'mid',
+						marks: {
+							suggestionDelete: true,
+							link: { href: 'https://edytor.dev' } as unknown as string
+						}
+					},
+					{ text: 'both', marks: { suggestionInsert: true, suggestionDelete: true } },
+					{ text: ' 🚀' }
+				]
+			},
+			{
+				id: 'p3',
+				type: 'paragraph',
+				content: [
+					{ text: 'Keep ' },
+					{
+						id: 'a1',
+						type: 'mention',
+						data: { label: 'Ada' },
+						marks: { suggestionInsert: true }
+					} as never,
+					{
+						id: 'a2',
+						type: 'mention',
+						data: { label: 'Grace' },
+						marks: { suggestionDelete: true }
+					} as never,
+					{ text: ' end' }
+				]
+			},
+			{
+				id: 'p4',
+				type: 'paragraph',
+				content: [{ text: 'Only inserted', marks: { suggestionInsert: true } }]
+			}
+		]
+	});
+
+	const makeSuggestionV9Json = (): JsonDoc => ({
+		children: [
+			{
+				id: 'p1',
+				type: 'paragraph',
+				runs: [
+					{ text: 'Hello ', marks: { bold: true } },
+					{ text: 'draft ', marks: { suggestionInsert: true, color: '#ef4444' } },
+					{ text: 'world', marks: { bold: true, suggestionDelete: true } },
+					{ text: '!', marks: { bold: true } }
+				]
+			},
+			{
+				id: 'p2',
+				type: 'paragraph',
+				runs: [
+					{ text: '😀 ' },
+					{ text: '🎉ins', marks: { suggestionInsert: true } },
+					{
+						text: 'mid',
+						marks: {
+							suggestionDelete: true,
+							link: { href: 'https://edytor.dev' } as unknown as string
+						}
+					},
+					{ text: 'both', marks: { suggestionInsert: true, suggestionDelete: true } },
+					{ text: ' 🚀' }
+				]
+			},
+			{
+				id: 'p3',
+				type: 'paragraph',
+				runs: [{ text: 'Only inserted', marks: { suggestionInsert: true } }]
+			}
+		]
+	});
+
+	test('v8 JSONDoc: default (reject) drops suggestionInsert + both-marked spans, unwraps suggestionDelete, coalesces runs, handles atoms, and is idempotent', () => {
+		const raw = makeSuggestionV8Json();
+		const snapshot = JSON.stringify(raw);
+		expect(needsV8JsonMigration(raw)).toBe(true);
+
+		const { doc, report } = migrateV8Json(raw);
+		expect(JSON.stringify(raw)).toBe(snapshot);
+		expect(report.changed).toBe(true);
+		// p1: draft (drop), world (unwrap); p2: 🎉ins (drop), mid (unwrap), both (drop); p3: a1 (drop), a2 (unwrap); p4: Only inserted (drop)
+		expect(report.suggestionsMigrated).toBe(8);
+		// Only 'mid' has legacy link normalized; 'draft' (with legacy color) was dropped so NOT counted in marksNormalized
+		expect(report.marksNormalized).toBe(1);
+
+		const byId = new Map(doc.children.map((b) => [b.id, b]));
+		// Adjacent bold runs ('Hello ', 'world', '!') coalesced into one run
+		expect(byId.get('p1')?.runs).toEqual([{ text: 'Hello world!', marks: { bold: true } }]);
+		expect(byId.get('p2')?.runs).toEqual([
+			{ text: '😀 ' },
+			{ text: 'mid', marks: { link: 'https://edytor.dev' } },
+			{ text: ' 🚀' }
+		]);
+		expect(byId.get('p3')?.runs).toEqual([
+			{ text: 'Keep ' },
+			{ atom: true, id: 'a2', type: 'mention', data: { label: 'Grace' } },
+			{ text: ' end' }
+		]);
+		expect(byId.get('p4')?.runs).toBeUndefined();
+
+		expect(needsV8JsonMigration(doc)).toBe(false);
+		const second = migrateV8Json(doc);
+		expect(second.report.changed).toBe(false);
+		expect(second.report.suggestionsMigrated).toBe(0);
+		expect(second.doc).toEqual(doc);
+	});
+
+	test('v8 JSONDoc: accept mode drops suggestionDelete + both-marked spans, unwraps suggestionInsert, coalesces runs, handles atoms, and is idempotent', () => {
+		const raw = makeSuggestionV8Json();
+		expect(needsV8JsonMigration(raw, { suggestions: 'accept' })).toBe(true);
+
+		const { doc, report } = migrateV8Json(raw, { suggestions: 'accept' });
+		expect(report.changed).toBe(true);
+		expect(report.suggestionsMigrated).toBe(8);
+		// 'draft' is kept so its legacy color mark IS normalized; 'mid' is dropped so its legacy link is NOT normalized
+		expect(report.marksNormalized).toBe(1);
+
+		const byId = new Map(doc.children.map((b) => [b.id, b]));
+		expect(byId.get('p1')?.runs).toEqual([
+			{ text: 'Hello ', marks: { bold: true } },
+			{ text: 'draft ', marks: { textColor: '#ef4444' } },
+			{ text: '!', marks: { bold: true } }
+		]);
+		// '😀 ', '🎉ins' (unwrapped), ' 🚀' all have no marks -> coalesced into one run
+		expect(byId.get('p2')?.runs).toEqual([{ text: '😀 🎉ins 🚀' }]);
+		expect(byId.get('p3')?.runs).toEqual([
+			{ text: 'Keep ' },
+			{ atom: true, id: 'a1', type: 'mention', data: { label: 'Ada' } },
+			{ text: ' end' }
+		]);
+		expect(byId.get('p4')?.runs).toEqual([{ text: 'Only inserted' }]);
+
+		expect(needsV8JsonMigration(doc, { suggestions: 'accept' })).toBe(false);
+		const second = migrateV8Json(doc, { suggestions: 'accept' });
+		expect(second.report.changed).toBe(false);
+		expect(second.report.suggestionsMigrated).toBe(0);
+		expect(second.doc).toEqual(doc);
+	});
+
+	test('v9 JsonDoc: reject and accept modes both work and are strictly idempotent', () => {
+		const raw = makeSuggestionV9Json();
+		expect(needsV8JsonMigration(raw)).toBe(true);
+
+		const rej = migrateV8Json(raw);
+		expect(rej.report.changed).toBe(true);
+		expect(rej.report.suggestionsMigrated).toBe(6);
+		expect(rej.report.marksNormalized).toBe(1);
+		expect(rej.doc.children[0]?.runs).toEqual([{ text: 'Hello world!', marks: { bold: true } }]);
+		expect(rej.doc.children[1]?.runs).toEqual([
+			{ text: '😀 ' },
+			{ text: 'mid', marks: { link: 'https://edytor.dev' } },
+			{ text: ' 🚀' }
+		]);
+		expect(rej.doc.children[2]?.runs).toBeUndefined();
+		expect(needsV8JsonMigration(rej.doc)).toBe(false);
+		expect(migrateV8Json(rej.doc).report.suggestionsMigrated).toBe(0);
+
+		const acc = migrateV8Json(raw, { suggestions: 'accept' });
+		expect(acc.report.changed).toBe(true);
+		expect(acc.report.suggestionsMigrated).toBe(6);
+		expect(acc.report.marksNormalized).toBe(1);
+		expect(acc.doc.children[0]?.runs).toEqual([
+			{ text: 'Hello ', marks: { bold: true } },
+			{ text: 'draft ', marks: { textColor: '#ef4444' } },
+			{ text: '!', marks: { bold: true } }
+		]);
+		expect(acc.doc.children[1]?.runs).toEqual([{ text: '😀 🎉ins 🚀' }]);
+		expect(acc.doc.children[2]?.runs).toEqual([{ text: 'Only inserted' }]);
+		expect(needsV8JsonMigration(acc.doc, { suggestions: 'accept' })).toBe(false);
+		expect(migrateV8Json(acc.doc, { suggestions: 'accept' }).report.suggestionsMigrated).toBe(0);
+	});
+
+	test.each(['reject', 'accept'] as const)(
+		'live LocalBackend, live CrdtBackend, and migrateV8Doc agree with migrateV8Json in %s mode (with emojis & interleaved marks)',
+		(mode) => {
+			const input = makeSuggestionV9Json();
+			const expected = migrateV8Json(input, { suggestions: mode });
+
+			// 1. LocalBackend
+			const local = createLocalBackend({ initial: input });
+			expect(needsV8BackendMigration(local, { suggestions: mode })).toBe(true);
+			const localReport = migrateV8Backend(local, { suggestions: mode });
+			expect(localReport).toEqual(expected.report);
+			expect(local.toJSON()).toEqual(expected.doc);
+			expect(needsV8BackendMigration(local, { suggestions: mode })).toBe(false);
+			const localSecond = migrateV8Backend(local, { suggestions: mode });
+			expect(localSecond.changed).toBe(false);
+			expect(localSecond.suggestionsMigrated).toBe(0);
+
+			// 2. CrdtBackend
+			const crdt = createCrdtBackend({ initial: input });
+			cleanups.push(() => crdt.destroy());
+			expect(needsV8BackendMigration(crdt, { suggestions: mode })).toBe(true);
+			const crdtReport = migrateV8Backend(crdt, { suggestions: mode });
+			expect(crdtReport).toEqual(expected.report);
+			expect(crdt.toJSON()).toEqual(expected.doc);
+			expect(needsV8BackendMigration(crdt, { suggestions: mode })).toBe(false);
+			const crdtSecond = migrateV8Backend(crdt, { suggestions: mode });
+			expect(crdtSecond.changed).toBe(false);
+			expect(crdtSecond.suggestionsMigrated).toBe(0);
+
+			// 3. migrateV8Doc on raw YDoc
+			const crdtForYdoc = createCrdtBackend({ initial: input });
+			const bytes = crdtForYdoc.encodeState();
+			crdtForYdoc.destroy();
+
+			const ydoc = new Y.Doc();
+			cleanups.push(() => ydoc.destroy());
+			Y.applyUpdate(ydoc, bytes);
+			const ydocReport = migrateV8Doc(ydoc, { suggestions: mode });
+			expect(ydocReport).toEqual(expected.report);
+
+			const verify = createCrdtBackend({ ydoc });
+			cleanups.push(() => verify.destroy());
+			expect(verify.toJSON()).toEqual(expected.doc);
+			expect(needsV8BackendMigration(verify, { suggestions: mode })).toBe(false);
+			const ydocSecond = migrateV8Doc(ydoc, { suggestions: mode });
+			expect(ydocSecond.changed).toBe(false);
+			expect(ydocSecond.suggestionsMigrated).toBe(0);
+		}
+	);
+
+	test('P1-1: v9 code blocks with suggestionInsert/suggestionDelete migrate across all 4 paths in default (reject) and accept modes', () => {
+		const input: JsonDoc = {
+			children: [
+				{
+					id: 'c1',
+					type: 'code',
+					data: { language: 'ts' },
+					runs: [
+						{ text: 'const ' },
+						{ text: 'newVar', marks: { suggestionInsert: 's1' } },
+						{ text: 'oldVar', marks: { suggestionDelete: 's1' } },
+						{ text: ' = 1;' }
+					]
+				}
+			]
+		};
+
+		for (const useDefault of [true, false] as const) {
+			const opts = useDefault ? undefined : ({ suggestions: 'accept' } as const);
+			const expectedText = useDefault ? 'const oldVar = 1;' : 'const newVar = 1;';
+
+			// 1. migrateV8Json
+			expect(needsV8JsonMigration(input, opts)).toBe(true);
+			const jsonRes = opts ? migrateV8Json(input, opts) : migrateV8Json(input);
+			expect(jsonRes.report.changed).toBe(true);
+			expect(jsonRes.report.suggestionsMigrated).toBe(2);
+			expect(jsonRes.doc.children[0]?.runs).toEqual([{ text: expectedText }]);
+			expect(needsV8JsonMigration(jsonRes.doc, opts)).toBe(false);
+			expect(
+				(opts ? migrateV8Json(jsonRes.doc, opts) : migrateV8Json(jsonRes.doc)).report.changed
+			).toBe(false);
+
+			// 2. LocalBackend
+			const local = createLocalBackend({ initial: input });
+			expect(needsV8BackendMigration(local, opts)).toBe(true);
+			const localRep = opts ? migrateV8Backend(local, opts) : migrateV8Backend(local);
+			expect(localRep.changed).toBe(true);
+			expect(localRep.suggestionsMigrated).toBe(2);
+			expect(local.textOf('c1')).toBe(expectedText);
+			expect(local.block('c1')?.runs).toEqual([{ text: expectedText }]);
+			expect(needsV8BackendMigration(local, opts)).toBe(false);
+			expect((opts ? migrateV8Backend(local, opts) : migrateV8Backend(local)).changed).toBe(false);
+
+			// 3. CrdtBackend
+			const crdt = createCrdtBackend({ initial: input });
+			cleanups.push(() => crdt.destroy());
+			expect(needsV8BackendMigration(crdt, opts)).toBe(true);
+			const crdtRep = opts ? migrateV8Backend(crdt, opts) : migrateV8Backend(crdt);
+			expect(crdtRep.changed).toBe(true);
+			expect(crdtRep.suggestionsMigrated).toBe(2);
+			expect(crdt.textOf('c1')).toBe(expectedText);
+			expect(crdt.block('c1')?.runs).toEqual([{ text: expectedText }]);
+			expect(needsV8BackendMigration(crdt, opts)).toBe(false);
+			expect((opts ? migrateV8Backend(crdt, opts) : migrateV8Backend(crdt)).changed).toBe(false);
+
+			// 4. migrateV8Doc
+			const seed = createCrdtBackend({ initial: input });
+			const bytes = seed.encodeState();
+			seed.destroy();
+			const ydoc = new Y.Doc();
+			cleanups.push(() => ydoc.destroy());
+			Y.applyUpdate(ydoc, bytes);
+			const ydocRep = opts ? migrateV8Doc(ydoc, opts) : migrateV8Doc(ydoc);
+			expect(ydocRep.changed).toBe(true);
+			expect(ydocRep.suggestionsMigrated).toBe(2);
+			const verify = createCrdtBackend({ ydoc });
+			cleanups.push(() => verify.destroy());
+			expect(verify.textOf('c1')).toBe(expectedText);
+			expect(verify.block('c1')?.runs).toEqual([{ text: expectedText }]);
+			expect(needsV8BackendMigration(verify, opts)).toBe(false);
+			expect((opts ? migrateV8Doc(ydoc, opts) : migrateV8Doc(ydoc)).changed).toBe(false);
+		}
+	});
+
+	test('P1-1: v8 code > codeLine containers with suggestions on BOTH own runs and codeLines migrate identically across all 4 paths', () => {
+		const inputV9: JsonDoc = {
+			children: [
+				{
+					id: 'code1',
+					type: 'code',
+					data: { language: 'ts' },
+					runs: [
+						{ text: '// ' },
+						{ text: 'ownIns', marks: { suggestionInsert: 's1' } },
+						{ text: 'ownDel', marks: { suggestionDelete: 's1' } }
+					],
+					children: [
+						{
+							id: 'cl1',
+							type: 'codeLine',
+							runs: [
+								{ text: 'const a = ' },
+								{ text: '2', marks: { suggestionInsert: 's2' } },
+								{ text: '1', marks: { suggestionDelete: 's2' } },
+								{ text: ';' }
+							]
+						},
+						{
+							id: 'cl2',
+							type: 'codeLine',
+							runs: [{ text: 'return a;' }]
+						}
+					]
+				}
+			]
+		};
+
+		for (const mode of ['reject', 'accept'] as const) {
+			const expectedText =
+				mode === 'reject'
+					? '// ownDel\nconst a = 1;\nreturn a;'
+					: '// ownIns\nconst a = 2;\nreturn a;';
+
+			// 1. migrateV8Json
+			const jsonRes = migrateV8Json(inputV9, { suggestions: mode });
+			expect(jsonRes.report.changed).toBe(true);
+			expect(jsonRes.report.codeBlocksFlattened).toBe(1);
+			expect(jsonRes.report.suggestionsMigrated).toBe(4);
+			expect(jsonRes.doc.children[0]).toEqual({
+				id: 'code1',
+				type: 'code',
+				data: { language: 'ts' },
+				runs: [{ text: expectedText }]
+			});
+			expect(needsV8JsonMigration(jsonRes.doc, { suggestions: mode })).toBe(false);
+
+			// 2. LocalBackend
+			const local = createLocalBackend({ initial: inputV9 });
+			expect(needsV8BackendMigration(local, { suggestions: mode })).toBe(true);
+			const localRep = migrateV8Backend(local, { suggestions: mode });
+			expect(localRep).toEqual(jsonRes.report);
+			expect(local.toJSON()).toEqual(jsonRes.doc);
+			expect(needsV8BackendMigration(local, { suggestions: mode })).toBe(false);
+
+			// 3. CrdtBackend
+			const crdt = createCrdtBackend({ initial: inputV9 });
+			cleanups.push(() => crdt.destroy());
+			expect(needsV8BackendMigration(crdt, { suggestions: mode })).toBe(true);
+			const crdtRep = migrateV8Backend(crdt, { suggestions: mode });
+			expect(crdtRep).toEqual(jsonRes.report);
+			expect(crdt.toJSON()).toEqual(jsonRes.doc);
+			expect(needsV8BackendMigration(crdt, { suggestions: mode })).toBe(false);
+
+			// 4. migrateV8Doc
+			const seed = createCrdtBackend({ initial: inputV9 });
+			const bytes = seed.encodeState();
+			seed.destroy();
+			const ydoc = new Y.Doc();
+			cleanups.push(() => ydoc.destroy());
+			Y.applyUpdate(ydoc, bytes);
+			const ydocRep = migrateV8Doc(ydoc, { suggestions: mode });
+			expect(ydocRep).toEqual(jsonRes.report);
+			const verify = createCrdtBackend({ ydoc });
+			cleanups.push(() => verify.destroy());
+			expect(verify.toJSON()).toEqual(jsonRes.doc);
+			expect(needsV8BackendMigration(verify, { suggestions: mode })).toBe(false);
+		}
+	});
+
+	test('live migrateV8Backend default (omitted options) rejects suggestionInsert and keeps suggestionDelete', () => {
+		const input: JsonDoc = {
+			children: [
+				{
+					id: 'p1',
+					type: 'paragraph',
+					runs: [
+						{ text: 'A ' },
+						{ text: 'inserted ', marks: { suggestionInsert: true } },
+						{ text: 'deleted', marks: { suggestionDelete: true } },
+						{ text: ' B' }
+					]
+				}
+			]
+		};
+
+		const local = createLocalBackend({ initial: input });
+		const localRep = migrateV8Backend(local);
+		expect(localRep.changed).toBe(true);
+		expect(localRep.suggestionsMigrated).toBe(2);
+		expect(local.textOf('p1')).toBe('A deleted B');
+		expect(local.block('p1')?.runs).toEqual([{ text: 'A deleted B' }]);
+		expect(needsV8BackendMigration(local)).toBe(false);
+
+		const crdt = createCrdtBackend({ initial: input });
+		cleanups.push(() => crdt.destroy());
+		const crdtRep = migrateV8Backend(crdt);
+		expect(crdtRep.changed).toBe(true);
+		expect(crdtRep.suggestionsMigrated).toBe(2);
+		expect(crdt.textOf('p1')).toBe('A deleted B');
+		expect(crdt.block('p1')?.runs).toEqual([{ text: 'A deleted B' }]);
+		expect(needsV8BackendMigration(crdt)).toBe(false);
+	});
+
+	test('P3: live LocalBackend marked atoms drop/unwrap cleanly and are strictly idempotent (no stuck marks)', () => {
+		const makeMarkedAtomDoc = (): JsonDoc => ({
+			children: [
+				{
+					id: 'p1',
+					type: 'paragraph',
+					runs: [
+						{ text: 'Keep ' },
+						{
+							atom: true,
+							id: 'a1',
+							type: 'mention',
+							data: { label: 'Ada' },
+							marks: { suggestionInsert: true }
+						} as never,
+						{
+							atom: true,
+							id: 'a2',
+							type: 'mention',
+							data: { label: 'Grace' },
+							marks: { suggestionDelete: true }
+						} as never,
+						{
+							atom: true,
+							id: 'ie1',
+							type: 'inlineEquation',
+							data: { expression: 'x^2' },
+							marks: { suggestionDelete: true }
+						} as never,
+						{ text: ' end' }
+					]
+				}
+			]
+		});
+
+		// Default (reject): drops a1 (suggestionInsert), unwraps a2 & ie1 (and normalizes ie1 -> equation/tex)
+		const localRej = createLocalBackend({ initial: makeMarkedAtomDoc() });
+		expect(needsV8BackendMigration(localRej)).toBe(true);
+		const rejRep = migrateV8Backend(localRej);
+		expect(rejRep.changed).toBe(true);
+		expect(rejRep.suggestionsMigrated).toBe(3);
+		expect(rejRep.equationsNormalized).toBe(1);
+		expect(localRej.block('p1')?.runs).toEqual([
+			{ text: 'Keep ' },
+			{ atom: true, id: 'a2', type: 'mention', data: { label: 'Grace' } },
+			{ atom: true, id: 'ie1', type: 'equation', data: { tex: 'x^2' } },
+			{ text: ' end' }
+		]);
+		// Strictly idempotent — marks were actually stripped from unwrapped atoms!
+		expect(needsV8BackendMigration(localRej)).toBe(false);
+		expect(migrateV8Backend(localRej).changed).toBe(false);
+
+		// Accept mode: unwraps a1, drops a2 & ie1
+		const localAcc = createLocalBackend({ initial: makeMarkedAtomDoc() });
+		expect(needsV8BackendMigration(localAcc, { suggestions: 'accept' })).toBe(true);
+		const accRep = migrateV8Backend(localAcc, { suggestions: 'accept' });
+		expect(accRep.changed).toBe(true);
+		expect(accRep.suggestionsMigrated).toBe(3);
+		expect(accRep.equationsNormalized).toBe(0);
+		expect(localAcc.block('p1')?.runs).toEqual([
+			{ text: 'Keep ' },
+			{ atom: true, id: 'a1', type: 'mention', data: { label: 'Ada' } },
+			{ text: ' end' }
+		]);
+		expect(needsV8BackendMigration(localAcc, { suggestions: 'accept' })).toBe(false);
+		expect(migrateV8Backend(localAcc, { suggestions: 'accept' }).changed).toBe(false);
+	});
+});

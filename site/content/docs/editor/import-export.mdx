@@ -10,27 +10,27 @@ icon: file-down
 | --- | --- |
 | `toHTML(doc, options?)` | HTML: each block by its kind's `html` form, a run of list items in its `ul` or `ol`, marks as their elements. |
 | `toMarkdown(doc, options?)` | Markdown (CommonMark with GFM tables, task lists and strikethrough). |
-| `fromHTML(html, options?)` | A `JSONDoc`, read the way a paste reads HTML. Safe: only known kinds and marks survive. |
-| `fromMarkdown(source, options?)` | A `JSONDoc` from markdown, MDX-lite tags included ([below](#mdx-lite)). |
-| `textToBlocks(text, options?)` | `JSONBlock[]` from markdown or plain text: the same reading as `fromMarkdown`, with GFM tables, code languages, nested marks and `streaming` ([details](/docs/editor/suggestions#text-to-blocks)). The editor's paste reads with a smaller one. |
+| `fromHTML(html, options?)` | A canonical `JsonDoc`, read the way a paste reads HTML. Safe: only known kinds and marks survive. |
+| `fromMarkdown(source, options?)` | A canonical `JsonDoc` from markdown, MDX-lite tags included ([below](#mdx-lite)). |
+| `textToBlocks(text, options?)` | `JSONBlock[]` from markdown or plain text: the same reading as `fromMarkdown`, with GFM tables, code languages, nested marks and `streaming`. The editor's paste reads with a smaller one. |
 | `mdxComponent(name, data, content?, children?)` | An MDX-lite tag, for a kind's `markdown` form ([below](#mdx-lite)). |
 
-`doc` is a `JSONDoc` (`{ children }`, what `onChange` hands you) or a `JSONBlock[]`.
+`doc` is a `JsonDoc` (or legacy `JSONDoc` / `JSONBlock[]`).
 
 ```ts title="src/lib/exportPage.ts" check
 import { fromHTML, fromMarkdown, toHTML, toMarkdown } from 'edytor/export';
-import type { JSONDoc } from 'edytor';
+import type { JsonDoc } from 'edytor';
 
-export const exportPage = (value: JSONDoc) => ({
+export const exportPage = (value: JsonDoc) => ({
 	html: toHTML(value),
 	markdown: toMarkdown(value)
 });
 
 /** A pasted or stored HTML string as a document, its markup sanitized. */
-export const importHtml = (html: string): JSONDoc => fromHTML(html);
+export const importHtml = (html: string): JsonDoc => fromHTML(html);
 
 /** A markdown file as a document. */
-export const importMarkdown = (markdown: string): JSONDoc => fromMarkdown(markdown);
+export const importMarkdown = (markdown: string): JsonDoc => fromMarkdown(markdown);
 ```
 
 ## JSON
@@ -105,7 +105,7 @@ Docs written in MDX use components: `<Endpoint operationId="getPet" />` for an A
 
 ```ts title="src/lib/apiDocs.ts" check
 import { fromMarkdown, toMarkdown } from 'edytor/export';
-import type { JSONDoc } from 'edytor';
+import type { JsonDoc } from 'edytor';
 
 /** Each tag and the kind it reads as. */
 export const components = { Endpoint: 'endpoint', Callout: 'callout' };
@@ -117,11 +117,11 @@ const source = `# Pets
 <Callout type="warning" title="Rate limits">At most **10** calls a second.</Callout>
 `;
 
-export const doc: JSONDoc = fromMarkdown(source, {
+export const doc: JsonDoc = fromMarkdown(source, {
 	components,
 	onUnknown: (issue) => console.warn(`kept as text (${issue.reason}): ${issue.source}`)
 });
-// doc.children[1]: { type: 'endpoint', data: { operationId: 'getPet', method: 'get', version: 2, deprecated: false }, content: [] }
+// doc.children[1]: { type: 'endpoint', data: { operationId: 'getPet', method: 'get', version: 2, deprecated: false }, runs: [] }
 
 export const back = toMarkdown(doc, { components }); // === source
 ```
@@ -148,7 +148,7 @@ A kind's `markdown` form says how its blocks are written: a function from the bl
 
 ```ts title="src/lib/apiDocsExport.ts" check
 import { bundledForms, mdxComponent, toMarkdown, type BlockForms } from 'edytor/export';
-import type { JSONDoc } from 'edytor';
+import type { JsonDoc } from 'edytor';
 
 /** An endpoint is its operation id in the source, and a curl sample under it. */
 const endpoint: BlockForms = {
@@ -162,7 +162,7 @@ const endpoint: BlockForms = {
 /** The bundled kinds' forms, with this one added. */
 const kinds = { blocks: { ...bundledForms.blocks, endpoint } };
 
-export const exportDocs = (doc: JSONDoc) => toMarkdown(doc, { kinds });
+export const exportDocs = (doc: JsonDoc) => toMarkdown(doc, { kinds });
 // <Endpoint operationId="getPet" />
 // ```bash
 // curl https://api.example.com/ops/getPet
@@ -211,7 +211,7 @@ Without `kinds`, the functions read the bundled kinds, marks and atoms, each wit
 
 ```ts title="src/lib/forms.ts" check
 import { bundledForms, escapeHtml, toHTML, toMarkdown, type BlockForms } from 'edytor/export';
-import type { JSONDoc } from 'edytor';
+import type { JsonDoc } from 'edytor';
 
 /** A `banner` kind's forms, as its kind record declares them. */
 const banner: BlockForms = {
@@ -224,7 +224,7 @@ const banner: BlockForms = {
 
 export const kinds = { blocks: { ...bundledForms.blocks, banner } };
 
-export const exportPage = (value: JSONDoc) => ({
+export const exportPage = (value: JsonDoc) => ({
 	html: toHTML(value, { kinds }),
 	markdown: toMarkdown(value, { kinds })
 });

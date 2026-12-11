@@ -91,12 +91,11 @@ if (changed !== null && changed > fetchedAt) {
 
 ## First paint from a snapshot
 
-A first visit to a room's document (nothing in the local copy yet) shows nothing until the room answers. Fetch the room's snapshot with `documentSnapshot` and normalize it to a v9 `JsonDoc` via `migrateV8Json` to pass as `initial` (or render static HTML with `toHTML` from `edytor/export` until the live editor syncs):
+A first visit to a room's document (nothing in the local copy yet) shows nothing until the room answers. Fetch the room's snapshot with `documentSnapshot` — it returns a canonical `JsonDoc` ready to pass directly as `initial` (or render static HTML with `toHTML` from `edytor/export` until the live editor syncs):
 
 ```svelte title="+page.svelte" check
 <script lang="ts">
 	import { CollaborativeEdytor, documentSnapshot } from 'edytor';
-	import { migrateV8Json } from 'edytor/migrate';
 
 	let { data }: { data: { token: string } } = $props();
 	const target = { server: 'wss://rooms.example.com/rooms', room: 'doc-42', params: { token: data.token } };
@@ -107,7 +106,7 @@ A first visit to a room's document (nothing in the local copy yet) shows nothing
 		url={target.server}
 		room={target.room}
 		token={data.token}
-		initial={snapshot ? migrateV8Json(snapshot).doc : undefined}
+		initial={snapshot ?? undefined}
 	/>
 {/await}
 ```

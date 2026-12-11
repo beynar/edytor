@@ -74,10 +74,10 @@ Pair both with `<EdytorChrome comments={ctrl} />` from the `edytor-chrome` regis
 </div>
 
 {#each commentsState.threads as thread (thread.id)}
-	<article data-resolved={thread.resolved}>
+	<article data-resolved={Boolean(thread.resolved)}>
 		<blockquote>{thread.quote}</blockquote>
 		{#each thread.comments as msg (msg.id)}
-			<p><strong>{msg.author.name}:</strong> {msg.body}</p>
+			<p><strong>{comments?.authorOf(msg.author).name ?? msg.author}:</strong> {msg.body}</p>
 		{/each}
 		<button type="button" onclick={() => comments?.resolve(thread.id, !thread.resolved)}>
 			{thread.resolved ? 'Re-open' : 'Resolve'}
@@ -149,7 +149,7 @@ Pass `initialThreads` to hydrate persisted threads on load, and wire `onCreate`,
 				“{thread.quote}” ({thread.comments.length})
 			</button>
 			{#each thread.comments as msg (msg.id)}
-				<p><strong>{msg.author.name}</strong>: {msg.body}</p>
+				<p><strong>{ctrl?.authorOf(msg.author).name ?? msg.author}</strong>: {msg.body}</p>
 			{/each}
 			{#if commentsState.activeThreadId === thread.id}
 				<input bind:value={replyText} placeholder="Reply…" aria-label="Reply" />
@@ -167,7 +167,7 @@ Pass `initialThreads` to hydrate persisted threads on load, and wire `onCreate`,
     user: { type: "CommentAuthor", description: "Default author ({ id, name, color? }) used when addThread() or reply() omits an explicit author." },
     initialThreads: { type: "readonly CommentThread[]", description: "Pre-existing threads loaded from your server or database." },
     onCreate: { type: "(thread: CommentThread) => void", description: "Called after addThread() applies the comment mark and creates a thread." },
-    onReply: { type: "(thread: CommentThread, message: CommentMessage) => void", description: "Called after reply() appends a message." },
+    onReply: { type: "(thread: CommentThread, comment: ThreadComment) => void", description: "Called after reply() appends a comment." },
     onResolve: { type: "(thread: CommentThread, resolved: boolean) => void", description: "Called after resolve() toggles a thread's resolved state." },
     onDelete: { type: "(threadId: string, thread: CommentThread) => void", description: "Called after removeThread() clears the mark and deletes the thread." },
   }}
@@ -179,8 +179,11 @@ Pass `initialThreads` to hydrate persisted threads on load, and wire `onCreate`,
   type={{
     activeThreadId: { type: "string | null", description: "Currently focused thread ID." },
     state: { type: "CommentsState", description: "Snapshot of { threads, activeThreadId }." },
+    canComment: { type: "boolean", description: "Whether the current room access level allows posting comments." },
+    setAccess: { type: "(access: CommentsAccessLevel) => void", description: "Update the controller's room access level ('write' | 'suggest' | 'comment' | 'read')." },
+    authorOf: { type: "(userId: string) => CommentAuthor", description: "Resolve display author metadata ({ id, name, color? }) for a thread creator or comment author user ID." },
     addThread: { type: "(body: string, opts?: { id?: string; author?: CommentAuthor; selection?: Selection }) => CommentThread | null", description: "Format the non-collapsed range with comment:<id> and create a new thread." },
-    reply: { type: "(threadId: string, body: string, author?: CommentAuthor) => CommentMessage | null", description: "Append a reply message to an existing thread." },
+    reply: { type: "(threadId: string, body: string, author?: CommentAuthor) => ThreadComment | null", description: "Append a reply comment to an existing thread." },
     resolve: { type: "(threadId: string, resolved?: boolean) => boolean", description: "Mark a thread resolved (default true) or re-open it (false)." },
     removeThread: { type: "(threadId: string) => boolean", description: "Clear the thread's comment mark across all blocks and remove the thread." },
     selectThread: { type: "(threadId: string | null) => void", description: "Set or clear the active thread ID." },

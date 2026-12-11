@@ -2,12 +2,14 @@ import { afterEach, describe, expect, test } from 'vitest';
 import { Y } from '../../lib/crdt/engine.js';
 import { createDocument, type EdytorDocument } from '../../lib/crdt/index.js';
 import { createCrdtBackend } from '../../lib/collab-entry.js';
+import { withoutMarkSuggestions } from '../../lib/crdt/v9/json.js';
+import { migrateV8Json } from '../../lib/crdt/v9/migrate.js';
+import { getReviewController, reviewPlugin } from '../../lib/review/index.js';
 import {
 	caret,
 	commentsPlugin,
 	createCommentsController,
 	createEditor,
-	createSuggestionsController,
 	deleteBackward,
 	insertText,
 	parseCommentIds,
@@ -15,7 +17,6 @@ import {
 	rangeSelection,
 	richTextPlugin,
 	splitBlock,
-	suggestionsPlugin,
 	toggleMark
 } from '../../lib/core-entry.js';
 
@@ -79,7 +80,7 @@ describe('v8 EdytorDocument ↔ v9 CrdtBackend live wire-format interop', () => 
 		const v9Backend = createCrdtBackend();
 		const v9 = createEditor({
 			backend: v9Backend,
-			plugins: [richTextPlugin(), commentsPlugin(), suggestionsPlugin()]
+			plugins: [richTextPlugin(), commentsPlugin()]
 		});
 		cleanups.push(() => {
 			v9.destroy();
@@ -105,7 +106,7 @@ describe('v8 EdytorDocument ↔ v9 CrdtBackend live wire-format interop', () => 
 		expect(p1V8.content[0]?.kind === 'text' && p1V8.content[0].marks?.italic).toBe(true);
 	});
 
-	test('concurrent v8 and v9 edits, comments, and tracked suggestions converge identically', () => {
+	test('concurrent v8 and v9 edits, comments, CRDT review, and legacy mark-suggestion migration converge cleanly', () => {
 		const v8 = createDocument({
 			value: {
 				children: [{ id: 'p1', type: 'paragraph', content: [{ text: 'Alpha Beta Gamma' }] }]
@@ -115,12 +116,15 @@ describe('v8 EdytorDocument ↔ v9 CrdtBackend live wire-format interop', () => 
 		v9Backend.applyUpdate(v8.encode(), 'remote');
 		const v9 = createEditor({
 			backend: v9Backend,
-			plugins: [richTextPlugin(), commentsPlugin(), suggestionsPlugin()]
+			plugins: [
+				richTextPlugin(),
+				commentsPlugin(),
+				reviewPlugin({ backend: v9Backend, user: { id: 'ada', name: 'Ada' } })
+			]
 		});
-		const com = createCommentsController(v9);
-		const sug = createSuggestionsController(v9);
+		const com = createCommentsController(v9, { user: { id: 'ada', name: 'Ada' } });
+		const rev = getReviewController(v9)!;
 		cleanups.push(() => {
-			sug.destroy();
 			com.destroy();
 			v9.destroy();
 			v9Backend.destroy();
@@ -132,41 +136,63 @@ describe('v8 EdytorDocument ↔ v9 CrdtBackend live wire-format interop', () => 
 		v8.insertText('p1', 0, '[v8] ');
 		v8.formatRange('p1', 5, 5, { 'comment:t-v8': true });
 
-		// v9 adds comment:t-v9 on "Beta" + tracked suggestion delete on "Gamma"
+		// v9 adds canonical CommentThread t-v9 on "Beta" + CRDT review deletion on "Gamma"
 		v9.setSelection(rangeSelection(point('p1', 6), point('p1', 10)));
-		com.addThread('from v9', { id: 't-v9' });
-		sug.suggesting = true;
+		const t = com.addThread('from v9', { id: 't-v9' })!;
+		expect(t.block).toBe('p1');
+		expect(t.createdBy).toBe('ada');
+		expect(t.resolved).toBeNull();
+		expect(t.comments[0]?.author).toBe('ada');
+		rev.suggesting = true;
 		v9.setSelection(rangeSelection(point('p1', 11), point('p1', 16)));
 		deleteBackward(v9);
-		sug.suggesting = false;
+		rev.suggesting = false;
 
 		// Exchange updates both ways
 		syncBoth(v8, v9Backend);
 
-		expect(v9Summary(v9Backend)).toEqual(v8Summary(v8));
 		expect(v9.doc.textOf('p1')).toBe('[v8] Alpha Beta Gamma');
 
 		// Both comment:<id> keys survived on both replicas
 		expect(parseCommentIds(v9.doc.marksAt(point('p1', 7)))).toEqual(['t-v8']);
 		expect(parseCommentIds(v9.doc.marksAt(point('p1', 13)))).toEqual(['t-v9']);
-		// Tracked suggestionDelete mark visible in v8 projection too
 		const v8Runs = v8.project().children[0]!.content;
-		expect(
-			v8Runs.some(
-				(r) => r.kind === 'text' && r.text === 'Gamma' && Boolean(r.marks?.suggestionDelete)
-			)
-		).toBe(true);
 		expect(
 			v8Runs.some(
 				(r) => r.kind === 'text' && r.text === 'Beta' && Boolean(r.marks?.['comment:t-v9'])
 			)
 		).toBe(true);
 
-		// v9 accepts suggestion → v8 converges identically
-		sug.acceptAll();
+		// v9 accepts CRDT review deletion → v8 converges identically
+		rev.acceptAll();
 		syncBoth(v8, v9Backend);
 		expect(v9.doc.textOf('p1')).toBe('[v8] Alpha Beta ');
 		expect(v9Summary(v9Backend)).toEqual(v8Summary(v8));
+
+		// Legacy mark-based suggestions in v8 JSON are stripped cleanly by migrateV8Json & withoutMarkSuggestions
+		const legacyV8 = {
+			children: [
+				{
+					id: 'p1',
+					type: 'paragraph',
+					content: [
+						{ text: 'Keep ' },
+						{ text: 'dropped', marks: { suggestionInsert: 's1' } },
+						{ text: 'restored', marks: { suggestionDelete: 's2', bold: true } }
+					]
+				}
+			]
+		};
+		const migrated = migrateV8Json(legacyV8).doc;
+		expect(withoutMarkSuggestions(migrated)).toEqual({
+			children: [
+				{
+					id: 'p1',
+					type: 'paragraph',
+					runs: [{ text: 'Keep ' }, { text: 'restored', marks: { bold: true } }]
+				}
+			]
+		});
 	});
 
 	test('v8 list block types (bulleted-list-item, numbered-list-item, todo-item) continue on Enter and render checkboxes', () => {

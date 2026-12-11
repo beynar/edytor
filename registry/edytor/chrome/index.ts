@@ -28,7 +28,6 @@ export {
 	tocPlugin,
 	dndPlugin,
 	commentsPlugin,
-	suggestionsPlugin,
 	type EdytorPluginsOptions
 } from './plugins.js';
 

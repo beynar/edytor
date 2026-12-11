@@ -20,7 +20,6 @@ import {
 	pageLinkPlugin,
 	pagePlugin,
 	richTextPlugin,
-	suggestionsPlugin,
 	tablePlugin,
 	tocPlugin,
 	videoPlugin,
@@ -90,7 +89,6 @@ export const starterPlugins = ({
 	on('toc', () => tocPlugin());
 	on('find', () => findPlugin());
 	on('dnd', () => dndPlugin());
-	on('suggestions', () => suggestionsPlugin());
 	on('announcer', (options) => announcerPlugin(options));
 
 	if (comments || plugins.comments === true) {

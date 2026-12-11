@@ -24,6 +24,7 @@ import {
 	type HistoryStore
 } from '../../src/lib/cloudflare/index.js';
 import { gunzip } from '../../src/lib/crdt/storage.js';
+import { toRuns, type JsonDoc } from '../../src/lib/crdt/v9/json.js';
 import type { JSONDoc } from '../../src/lib/crdt/index.js';
 import { E, RawClient, para } from './client';
 import { FakeKV, FakeR2, setNow, type TimedRoom } from './worker';
@@ -59,7 +60,7 @@ const dues = (room: string) =>
 				.map(({ key, value }) => [key, value])
 		)
 	);
-const shape = (json: JSONDoc) => JSON.parse(JSON.stringify(json));
+const shape = (json: JSONDoc | JsonDoc) => JSON.parse(JSON.stringify(toRuns(json))) as JsonDoc;
 const roomJSON = (room: string) => inRoom(room, (r) => shape(r.read()));
 
 const writer = async (room: string, user: string, text?: string) => {
@@ -199,7 +200,7 @@ describe('room.history.retention · expiry belongs to the room', () => {
 			await fire(room);
 			ada.document.transact(() => ada.document.facade.insertText('p1', 0, 'x'));
 			await vi.waitFor(async () =>
-				expect((await roomJSON(room)).children[0].content[0].text).toBe('xone')
+				expect((await roomJSON(room)).children[0].runs![0]).toEqual({ text: 'xone' })
 			);
 			await clockTo(room, '2026-10-07T00:00:00Z');
 			await fire(room);
@@ -331,10 +332,14 @@ describe('room.history.store · size caps', () => {
 		expect(await heldKeys(room, storeOfKind('sqlite'))).toEqual([am]);
 		ada.document.transact(() => ada.document.facade.insertText('p2', 0, noise(200, 9)));
 		await vi.waitFor(async () =>
-			expect((await roomJSON(room)).children[1].content[0].text).toContain('two')
+			expect((await roomJSON(room)).children[1].runs![0]).toMatchObject({
+				text: expect.stringContaining('two')
+			})
 		);
 		await vi.waitFor(async () =>
-			expect((await roomJSON(room)).children[1].content[0].text.length).toBeGreaterThan(200)
+			expect(
+				((await roomJSON(room)).children[1].runs![0] as { text: string }).text.length
+			).toBeGreaterThan(200)
 		);
 		await clockTo(room, '2026-10-07T00:00:00Z');
 		await fire(room);

@@ -472,8 +472,8 @@ oracleProperty<ExportV9Plan, ExportV9Plan>({
 		const v9 = ed.doc.toJSON();
 		const html = toHTML(v9, { kinds: ed });
 		const md = toMarkdown(v9, { kinds: ed });
-		const fromH = fromHTML(html, { DOMParser: DOMParserCtor, kinds: ed, schema: 9 });
-		const fromM = fromMarkdown(md, { schema: 9 });
+		const fromH = fromHTML(html, { DOMParser: DOMParserCtor, kinds: ed });
+		const fromM = fromMarkdown(md);
 
 		const localH = createLocalBackend({ initial: fromH });
 		const crdtH = createCrdtBackend({ initial: fromH });

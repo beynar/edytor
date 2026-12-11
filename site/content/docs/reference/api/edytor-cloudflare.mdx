@@ -45,13 +45,7 @@ export declare class AttachedDocument {
     get doc(): YDoc | null;
     get facade(): DocumentOperations;
     transact<T>(fn: (facade: DocumentOperations) => T): T;
-    read(): JSONDoc;
-    read(options: {
-        schema: 9;
-    }): JsonDoc;
-    read(options?: {
-        schema?: 8;
-    }): JSONDoc;
+    read(): JsonDoc;
     alarm(): Promise<void>;
     reset(): Promise<void>;
     records(only?: RowKind): StoredRecord[];
@@ -120,9 +114,7 @@ export declare class AttachedDocument {
 - `doc`: The live document; `null` when the stored container was refused.
 - `facade`: The facade over the live document.
 - `transact`: Manipulate: run `fn` on the facade in one transaction.
-- `read`: The document as JSON (`schema: 9` returns canonical v9 `JsonDoc` with `runs`; default `8` returns v8 `JSONDoc`).
-- `read`: The document as JSON (`schema: 9` returns canonical v9 `JsonDoc` with `runs`; default `8` returns v8 `JSONDoc`).
-- `read`: The document as JSON (`schema: 9` returns canonical v9 `JsonDoc` with `runs`; default `8` returns v8 `JSONDoc`).
+- `read`: The document as canonical v9 `JsonDoc` (`runs`).
 - `alarm`: The room's one alarm (`room.alarm.tasks`): every task due at its time runs — the history slot (`room.history.slots`), `onSave`, the purge (`room.purge.timing`) — each re-arming itself or clearing its due row; then the alarm is set to the earliest due time left.
 - `reset`: Generation cutover: drop the stored document (both tables) of a room whose storage belongs to another edytor generation, and start again from `onLoad` — reseed it from JSON.
 - `records`: Reassembled logical records in write order (of one kind, with `only`); a torn record throws.
@@ -793,13 +785,7 @@ export declare class DocumentRoom<Env = DocumentRoomEnv> extends DurableObject<E
     };
     reset(): Promise<void>;
     transact<T>(fn: (facade: DocumentOperations) => T): T;
-    read(): JSONDoc;
-    read(options: {
-        schema: 9;
-    }): JsonDoc;
-    read(options?: {
-        schema?: 8;
-    }): JSONDoc;
+    read(): JsonDoc;
     get facade(): DocumentOperations;
     get doc(): YDoc | null;
     get failure(): Error | null;
@@ -849,9 +835,7 @@ export declare class DocumentRoom<Env = DocumentRoomEnv> extends DurableObject<E
 - `dropWaitingDeletes`: Drop the stored waiting deletes, also over RPC — see `AttachedDocument.dropWaitingDeletes`.
 - `reset`: Generation cutover, also over RPC — see `AttachedDocument.reset`.
 - `transact`: Server-side edit — see `AttachedDocument.transact`.
-- `read`: The document as JSON (`schema: 9` returns canonical v9 `JsonDoc` with `runs`; default `8` returns v8 `JSONDoc`).
-- `read`: The document as JSON (`schema: 9` returns canonical v9 `JsonDoc` with `runs`; default `8` returns v8 `JSONDoc`).
-- `read`: The document as JSON (`schema: 9` returns canonical v9 `JsonDoc` with `runs`; default `8` returns v8 `JSONDoc`).
+- `read`: The document as canonical v9 `JsonDoc` (`runs`).
 
 ## DocumentRoomEnv
 
@@ -1820,13 +1804,13 @@ The document as `onSave` receives it.
 
 ```ts
 export type SavedDocument = {
-    value: JSONDoc;
+    value: JsonDoc;
     update: Uint8Array;
     replicas: ReplicaOwner[];
 };
 ```
 
-- `value`: The document as JSON.
+- `value`: The document as canonical v9 `JsonDoc`.
 - `update`: The full v14 state (`onLoad` takes it back).
 - `replicas`: Who owns each client id, read with `update`.
 

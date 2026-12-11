@@ -499,6 +499,18 @@ export const suggestOnly = (
 		const next = str.charCodeAt(idx);
 		return prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
 	};
+	/** Whether any `(client, clock, len)` range in a hold record cuts a UTF-16 surrogate pair in half. */
+	const holdSplitsSurrogate = (ids: readonly number[]): boolean => {
+		for (let i = 0; i + 2 < ids.length; i += 3) {
+			const c = ids[i]!,
+				k = ids[i + 1]!,
+				l = ids[i + 2]!;
+			if (l <= 0) continue;
+			if (splitsSurrogate({ client: c, clock: k }, false)) return true;
+			if (splitsSurrogate({ client: c, clock: k + l - 1 }, true)) return true;
+		}
+		return false;
+	};
 
 	const allowed = (s: Struct & { content: Content }): boolean => {
 		const raw = s as unknown as { origin?: Id | null; rightOrigin?: Id | null };
@@ -512,6 +524,7 @@ export const suggestOnly = (
 		// and never allow ContentMove (priority) anywhere for a suggest-only user.
 		if (s.content.priority !== undefined) return false;
 		if (s.content.ids !== undefined) {
+			if (holdSplitsSurrogate(s.content.ids)) return false;
 			if (parent.root === TEXT_DELETES_ROOT) {
 				return s.content.ids.every((v, i) => i % 3 !== 0 || owns(v));
 			}
@@ -529,9 +542,6 @@ export const suggestOnly = (
 		if (parent.root === TEXT_DELETES_ROOT) return isDeletedContent(s.content);
 
 		if (parent.name === CONTENT_NODE) {
-			if (splitsSurrogate(raw.origin, true) || splitsSurrogate(raw.rightOrigin, false)) {
-				return false;
-			}
 			if (isDeletedContent(s.content)) return true;
 			// 1. Format mark (ContentFormat): at least one neighbor must be owned.
 			if (s.content.key !== undefined) {
@@ -642,6 +652,11 @@ export const suggestOnly = (
 	for (const s of structs) {
 		const { client, clock } = s.id;
 		if (!(s instanceof Y.Item) || skip.has(client) || strip.has(client)) continue;
+		const raw = s as unknown as { origin?: Id | null; rightOrigin?: Id | null };
+		if (splitsSurrogate(raw.origin, true) || splitsSurrogate(raw.rightOrigin, false)) {
+			strip.add(client);
+			continue;
+		}
 		if (storedStruct(doc, client, clock) !== null) {
 			// Held whole: nothing new. Else the engine integrates the unheld tail: only plain text in a block's content.
 			const end = clock + s.length;

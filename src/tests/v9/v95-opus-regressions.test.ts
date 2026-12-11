@@ -496,7 +496,173 @@ describe('v9.5 Opus Round-1 regressions (P0-1 through P2 + mutation checks)', ()
 					editor.destroy();
 				}
 			});
+
+			test(`[${kind}] whitespace-only streams ('\\n', '\\n\\n', '   ', ' \\n ') cannot delete blocks and finish() settles as rejected`, () => {
+				const initial: JsonDoc = {
+					children: [{ id: 'p', type: 'paragraph', runs: [{ text: 'Keep me' }] }]
+				};
+				for (const payload of ['\n', '\n\n', '   ', ' \n '] as const) {
+					const { editor } = makeEditor(kind, initial);
+					const ai = createProposals(editor);
+					try {
+						const s = ai.stream({ kind: 'blocks', blockIds: ['p'] });
+						s.append(payload);
+
+						expect(s.accept(), `accept while streaming ${JSON.stringify(payload)}`).toBe(false);
+						expect(editor.doc.toJSON()).toEqual(initial);
+
+						expect(ai.acceptAll(), `acceptAll while streaming ${JSON.stringify(payload)}`).toBe(0);
+						expect(editor.doc.toJSON()).toEqual(initial);
+
+						s.finish();
+						expect(ai.get(s.id)?.status).toBe('rejected');
+						expect(ai.acceptAll()).toBe(0);
+						expect(s.accept()).toBe(false);
+						expect(editor.doc.toJSON()).toEqual(initial);
+					} finally {
+						ai.destroy();
+						editor.destroy();
+					}
+				}
+			});
 		}
+	});
+
+	// ── Round-2 Blocker 3: read() / apply() offset & expect parity after propose
+	describe('Round-2 Blocker 3: agent read() / apply() offset and expect parity after propose()', () => {
+		test('write agent apply() insertText with expect after propose() converges cleanly on both accept and reject', () => {
+			const initial: JsonDoc = {
+				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'hello world' }] }]
+			};
+			for (const action of ['accept', 'reject'] as const) {
+				const humanBackend = createCrdtBackend({ initial });
+				const humanEditor = createEditor({
+					backend: humanBackend,
+					plugins: [
+						richTextPlugin(),
+						reviewPlugin({
+							backend: humanBackend,
+							user: { id: 'ada', name: 'Ada', color: '#2563eb' },
+							mode: 'edit'
+						})
+					]
+				});
+				const review = getReviewController(humanEditor)!;
+
+				const agentYdoc = new Y.Doc();
+				Y.applyUpdate(agentYdoc, humanBackend.encodeState());
+				const peer = createAgentPeer({
+					room: `r2-b3-insert-${action}`,
+					ydoc: agentYdoc,
+					actor: { id: 'claude-ai', name: 'Claude' },
+					initialAccess: 'write'
+				});
+
+				try {
+					const prop = peer.propose([
+						{ op: 'replaceText', blockId: 'p1', offset: 0, length: 5, text: 'good' }
+					]);
+					expect(prop.ok).toBe(true);
+					if (!prop.ok) throw new Error('expected propose to succeed');
+
+					// read() and readBlock('p1') reflect the agent's logical view ('good world')
+					expect(blockText(peer.read().children[0])).toBe('good world');
+					expect(blockText(peer.readBlock('p1'))).toBe('good world');
+
+					// apply() uses the same logical offset space and expect text as read()
+					const applied = peer.apply([{ op: 'insertText', blockId: 'p1', offset: 10, text: '!' }], {
+						expect: { blockId: 'p1', text: 'good world' }
+					});
+					expect(applied).toMatchObject({ ok: true });
+					expect(blockText(peer.readBlock('p1'))).toBe('good world!');
+
+					syncYDocs(humanBackend.ydoc, agentYdoc);
+					if (action === 'accept') {
+						expect(review.accept(prop.suggestionId)).toBe(true);
+						syncYDocs(humanBackend.ydoc, agentYdoc);
+						expect(humanEditor.doc.textOf('p1')).toBe('good world!');
+						expect(blockText(peer.readBlock('p1'))).toBe('good world!');
+					} else {
+						expect(review.reject(prop.suggestionId)).toBe(true);
+						syncYDocs(humanBackend.ydoc, agentYdoc);
+						expect(humanEditor.doc.textOf('p1')).toBe('hello world!');
+						expect(blockText(peer.readBlock('p1'))).toBe('hello world!');
+					}
+				} finally {
+					peer.destroy();
+					agentYdoc.destroy();
+					humanEditor.destroy();
+					humanBackend.destroy();
+				}
+			}
+		});
+
+		test('write agent apply() replaceText spanning [2, 8) with pending deletions before and inside [2, 8) converges cleanly on accept and reject', () => {
+			const initial: JsonDoc = {
+				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'hello big world' }] }]
+			};
+			for (const action of ['accept', 'reject'] as const) {
+				const humanBackend = createCrdtBackend({ initial });
+				const humanEditor = createEditor({
+					backend: humanBackend,
+					plugins: [
+						richTextPlugin(),
+						reviewPlugin({
+							backend: humanBackend,
+							user: { id: 'ada', name: 'Ada', color: '#2563eb' },
+							mode: 'edit'
+						})
+					]
+				});
+				const review = getReviewController(humanEditor)!;
+
+				const agentYdoc = new Y.Doc();
+				Y.applyUpdate(agentYdoc, humanBackend.encodeState());
+				const peer = createAgentPeer({
+					room: `r2-b3-replace-${action}`,
+					ydoc: agentYdoc,
+					actor: { id: 'claude-ai', name: 'Claude' },
+					initialAccess: 'write'
+				});
+
+				try {
+					// Pending deletions: 'he' before [2, 8) and 'big ' inside [2, 8) -> logical 'llo world'
+					const prop = peer.propose([
+						{ op: 'deleteText', blockId: 'p1', offset: 0, length: 2 },
+						{ op: 'deleteText', blockId: 'p1', offset: 4, length: 4 }
+					]);
+					expect(prop.ok).toBe(true);
+					if (!prop.ok) throw new Error('expected propose to succeed');
+					expect(blockText(peer.readBlock('p1'))).toBe('llo world');
+
+					// Replace logical [2, 8) ('o worl') with 'X' -> logical 'llXd', preserving both pending deletions
+					const applied = peer.apply(
+						[{ op: 'replaceText', blockId: 'p1', offset: 2, length: 6, text: 'X' }],
+						{ expect: { blockId: 'p1', text: 'llo world' } }
+					);
+					expect(applied).toMatchObject({ ok: true });
+					expect(blockText(peer.readBlock('p1'))).toBe('llXd');
+
+					syncYDocs(humanBackend.ydoc, agentYdoc);
+					if (action === 'accept') {
+						expect(review.accept(prop.suggestionId)).toBe(true);
+						syncYDocs(humanBackend.ydoc, agentYdoc);
+						expect(humanEditor.doc.textOf('p1')).toBe('llXd');
+						expect(blockText(peer.readBlock('p1'))).toBe('llXd');
+					} else {
+						expect(review.reject(prop.suggestionId)).toBe(true);
+						syncYDocs(humanBackend.ydoc, agentYdoc);
+						expect(humanEditor.doc.textOf('p1')).toBe('hellbig Xd');
+						expect(blockText(peer.readBlock('p1'))).toBe('hellbig Xd');
+					}
+				} finally {
+					peer.destroy();
+					agentYdoc.destroy();
+					humanEditor.destroy();
+					humanBackend.destroy();
+				}
+			}
+		});
 	});
 
 	// ── P1-8: Inline range accept preserves marks, links, comment anchors & atoms
@@ -640,6 +806,47 @@ describe('v9.5 Opus Round-1 regressions (P0-1 through P2 + mutation checks)', ()
 					expect(ai.accept(pData.id)).toBe(false);
 					expect(editor.doc.textOf('p3')).toBe('Data block');
 					expect(editor.doc.block('p3')?.data.align).toBe('center');
+				} finally {
+					ai.destroy();
+					editor.destroy();
+				}
+			});
+
+			test(`[${kind}] marks blocks proposal stale when targeted siblings are reordered or separated`, () => {
+				const initial: JsonDoc = {
+					children: [
+						{ id: 'a', type: 'paragraph', runs: [{ text: 'Alpha' }] },
+						{ id: 'b', type: 'paragraph', runs: [{ text: 'Beta' }] },
+						{ id: 'c', type: 'paragraph', runs: [{ text: 'Gamma' }] }
+					]
+				};
+				const { editor } = makeEditor(kind, initial);
+				const ai = createProposals(editor);
+				try {
+					const prop = ai.propose({ kind: 'blocks', blockIds: ['a', 'b'] }, 'Combined');
+					expect(ai.get(prop.id)?.stale).toBe(false);
+
+					// Move 'b' before 'a' -> order becomes ['b', 'a', 'c']
+					editor.transact((tx) => {
+						tx.move(['b'], null, 0);
+					});
+					expect(editor.doc.order()).toEqual(['b', 'a', 'c']);
+					expect(ai.get(prop.id)?.stale).toBe(true);
+					expect(ai.get(prop.id)?.status).toBe('stale');
+					expect(ai.accept(prop.id)).toBe(false);
+					expect(editor.doc.order()).toEqual(['b', 'a', 'c']);
+					expect(editor.doc.textOf('a')).toBe('Alpha');
+					expect(editor.doc.textOf('b')).toBe('Beta');
+
+					// Also verify moving 'c' between 'b' and 'a' invalidates blocks: ['b', 'a']
+					const prop2 = ai.propose({ kind: 'blocks', blockIds: ['b', 'a'] }, 'Combined 2');
+					editor.transact((tx) => {
+						tx.move(['c'], null, 1);
+					});
+					expect(editor.doc.order()).toEqual(['b', 'c', 'a']);
+					expect(ai.get(prop2.id)?.stale).toBe(true);
+					expect(ai.accept(prop2.id)).toBe(false);
+					expect(editor.doc.order()).toEqual(['b', 'c', 'a']);
 				} finally {
 					ai.destroy();
 					editor.destroy();
@@ -883,30 +1090,54 @@ describe('v9.5 Opus Round-1 regressions (P0-1 through P2 + mutation checks)', ()
 				const { editor } = makeEditor(kind, initial);
 				const ai = createProposals(editor);
 				try {
-					// Step 1: type 'A' immediately before accept()
+					// Part A: user typing ('user' origin) -> two consecutive contiguous accepts -> user typing
 					editor.setSelection(caret('p1', 0));
 					expect(insertText(editor, 'A')).toBe(true);
 					expect(editor.doc.textOf('p1')).toBe('A');
 
-					// Step 2: accept() replaces 'A' with 'B' (must stopCapturing before AND after)
-					const prop = ai.propose({ kind: 'range', blockId: 'p1', start: 0, end: 1 }, 'B');
-					expect(ai.accept(prop.id)).toBe(true);
-					expect(editor.doc.textOf('p1')).toBe('B');
+					const p1 = ai.propose({ kind: 'range', blockId: 'p1', start: 1, end: 1 }, 'B');
+					expect(ai.accept(p1.id)).toBe(true);
+					expect(editor.doc.textOf('p1')).toBe('AB');
 
-					// Step 3: type 'C' immediately after accept() (no delay!)
-					editor.setSelection(caret('p1', 1));
+					const p2 = ai.propose({ kind: 'range', blockId: 'p1', start: 2, end: 2 }, 'D');
+					expect(ai.accept(p2.id)).toBe(true);
+					expect(editor.doc.textOf('p1')).toBe('ABD');
+
+					editor.setSelection(caret('p1', 3));
 					expect(insertText(editor, 'C')).toBe(true);
-					expect(editor.doc.textOf('p1')).toBe('BC');
+					expect(editor.doc.textOf('p1')).toBe('ABDC');
 
-					// 1st undo reverts ONLY 'C' (proves post-accept stopCapturing)
+					// 4 distinct undo steps: reverts 'C', then p2 ('D'), then p1 ('B'), then 'A'
 					expect(editor.undo()).toBe(true);
-					expect(editor.doc.textOf('p1')).toBe('B');
-
-					// 2nd undo reverts ONLY 'B' back to 'A' (proves pre-accept stopCapturing)
+					expect(editor.doc.textOf('p1')).toBe('ABD');
+					expect(editor.undo()).toBe(true);
+					expect(editor.doc.textOf('p1')).toBe('AB');
 					expect(editor.undo()).toBe(true);
 					expect(editor.doc.textOf('p1')).toBe('A');
+					expect(editor.undo()).toBe(true);
+					expect(editor.doc.textOf('p1')).toBe('');
 
-					// 3rd undo reverts 'A' back to ''
+					// Part B: same-origin ('ai-accept') contiguous inserts immediately before and after accept()
+					// kills removing EITHER the pre-accept stopCapturing() OR the post-accept stopCapturing() alone!
+					editor.transact((tx) => tx.splice('p1', 0, 0, '0'), 'ai-accept');
+					expect(editor.doc.textOf('p1')).toBe('0');
+
+					const pMid = ai.propose({ kind: 'range', blockId: 'p1', start: 1, end: 1 }, '1');
+					expect(ai.accept(pMid.id)).toBe(true);
+					expect(editor.doc.textOf('p1')).toBe('01');
+
+					editor.transact((tx) => tx.splice('p1', 2, 0, '2'), 'ai-accept');
+					expect(editor.doc.textOf('p1')).toBe('012');
+
+					// 1st undo reverts ONLY '2' (proves post-accept stopCapturing)
+					expect(editor.undo()).toBe(true);
+					expect(editor.doc.textOf('p1')).toBe('01');
+
+					// 2nd undo reverts ONLY '1' (proves pre-accept stopCapturing)
+					expect(editor.undo()).toBe(true);
+					expect(editor.doc.textOf('p1')).toBe('0');
+
+					// 3rd undo reverts ONLY '0'
 					expect(editor.undo()).toBe(true);
 					expect(editor.doc.textOf('p1')).toBe('');
 				} finally {
@@ -915,27 +1146,57 @@ describe('v9.5 Opus Round-1 regressions (P0-1 through P2 + mutation checks)', ()
 				}
 			});
 
-			test(`[${kind}] #3: acceptAll() accepts multiple non-overlapping proposals on the same block in reverse order`, () => {
+			test(`[${kind}] #3: acceptAll() accepts same-block and structural proposals in strict reverse order`, () => {
 				const initial: JsonDoc = {
 					children: [
 						{ id: 'p1', type: 'paragraph', runs: [{ text: 'foo bar' }] },
-						{ id: 'p2', type: 'paragraph', runs: [{ text: 'foo bar' }] }
+						{ id: 'p2', type: 'paragraph', runs: [{ text: 'foo bar' }] },
+						{ id: 'p3', type: 'paragraph', runs: [{ text: 'Replace me' }] },
+						{ id: 'p4', type: 'paragraph', runs: [{ text: 'abc' }] }
 					]
 				};
 				const { editor } = makeEditor(kind, initial);
 				const ai = createProposals(editor);
 				try {
-					// Same-length edits created in forward order
-					ai.propose({ kind: 'range', blockId: 'p1', start: 0, end: 3 }, 'FOO');
+					// 1. Multi-block range at [0, 3) + inline range at [4, 7) on the SAME block:
+					// reverse order runs [4, 7) BEFORE [0, 3) removes p1; forward order would lose 'BAR'!
+					ai.propose({ kind: 'range', blockId: 'p1', start: 0, end: 3 }, 'Line1\n\nLine2');
 					ai.propose({ kind: 'range', blockId: 'p1', start: 4, end: 7 }, 'BAR');
 
-					// Length-changing edits created in forward order (reverse order keeps offsets exact)
+					// 2. Length-changing edits created in forward order
 					ai.propose({ kind: 'range', blockId: 'p2', start: 0, end: 3 }, 'FOOOOO');
 					ai.propose({ kind: 'range', blockId: 'p2', start: 4, end: 7 }, 'BAR!');
 
-					expect(ai.acceptAll()).toBe(4);
-					expect(editor.doc.textOf('p1')).toBe('FOO BAR');
-					expect(editor.doc.textOf('p2')).toBe('FOOOOO BAR!');
+					// 3. blocks: ['p3'] + after: 'p3' on the SAME block:
+					// reverse order runs 'after' BEFORE 'blocks' removes p3; forward order would stale 'after'!
+					ai.propose({ kind: 'blocks', blockIds: ['p3'] }, 'Replaced');
+					ai.propose({ kind: 'after', blockId: 'p3' }, 'After');
+
+					// 4. Two proposals on 'abc' at insertion points [1, 1) and [3, 3) (same block, reverse offset order)
+					ai.propose({ kind: 'range', blockId: 'p4', start: 1, end: 1 }, 'X');
+					ai.propose({ kind: 'range', blockId: 'p4', start: 3, end: 3 }, 'Y');
+
+					expect(ai.acceptAll()).toBe(8);
+					expect(editor.doc.order().map((id) => editor.doc.textOf(id))).toEqual([
+						'Line1',
+						'Line2',
+						' BAR',
+						'FOOOOO BAR!',
+						'Replaced',
+						'After',
+						'aXbcY'
+					]);
+
+					// 5. Two proposals at the exact SAME insertion point [1, 1) on 'abc' remain deterministic
+					editor.transact((tx) => {
+						tx.insert(null, editor.doc.children(null).length, [
+							{ id: 'p5', type: 'paragraph', runs: [{ text: 'abc' }] }
+						]);
+					});
+					ai.propose({ kind: 'range', blockId: 'p5', start: 1, end: 1 }, 'X');
+					ai.propose({ kind: 'range', blockId: 'p5', start: 1, end: 1 }, 'Y');
+					expect(ai.acceptAll()).toBe(2);
+					expect(editor.doc.textOf('p5')).toBe('aYXbc');
 				} finally {
 					ai.destroy();
 					editor.destroy();
@@ -1051,81 +1312,99 @@ describe('v9.5 Opus Round-1 regressions (P0-1 through P2 + mutation checks)', ()
 			}
 		});
 
-		test('#6: multi-op propose() with deleteText + insertText + splitBlock accurately maps keptSpans/splitKept offsets', () => {
-			const initial: JsonDoc = {
-				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'alpha beta gamma delta' }] }]
-			};
+		test('#6: multi-op propose() with deleteText + splitBlock + insertText accurately maps keptSpans and splitKept onto right split half', () => {
+			const cases: ReadonlyArray<{
+				readonly name: string;
+				readonly text: string;
+				readonly ops: readonly AgentOp[];
+				readonly expectedP1: string;
+				readonly expectedP2: string;
+			}> = [
+				{
+					name: 'kept-left',
+					text: 'hello world',
+					ops: [
+						{ op: 'deleteText', blockId: 'p1', offset: 0, length: 6 },
+						{ op: 'splitBlock', blockId: 'p1', offset: 2, newId: 'p2' },
+						{ op: 'insertText', blockId: 'p2', offset: 3, text: '!' }
+					],
+					expectedP1: 'wo',
+					expectedP2: 'rld!'
+				},
+				{
+					// Pending deletion 'big ' at display [6, 4) moves onto right split half p2 at [4, 4);
+					// without splitKept, insertText('p2', 9, '!') would land at display 9 ('llo w!orld') instead of logical end ('llo world!')!
+					name: 'kept-right',
+					text: 'hello big world',
+					ops: [
+						{ op: 'deleteText', blockId: 'p1', offset: 6, length: 4 },
+						{ op: 'splitBlock', blockId: 'p1', offset: 2, newId: 'p2' },
+						{ op: 'insertText', blockId: 'p2', offset: 9, text: '!' }
+					],
+					expectedP1: 'he',
+					expectedP2: 'llo world!'
+				}
+			];
 
-			// Run both accept and reject paths to verify full CRDT convergence
-			for (const action of ['accept', 'reject'] as const) {
-				const humanBackend = createCrdtBackend({ initial });
-				const humanEditor = createEditor({
-					backend: humanBackend,
-					plugins: [
-						richTextPlugin(),
-						reviewPlugin({
-							backend: humanBackend,
-							user: { id: 'ada', name: 'Ada', color: '#2563eb' },
-							mode: 'edit'
-						})
-					]
-				});
-				const review = getReviewController(humanEditor)!;
+			for (const tc of cases) {
+				const initial: JsonDoc = {
+					children: [{ id: 'p1', type: 'paragraph', runs: [{ text: tc.text }] }]
+				};
+				for (const action of ['accept', 'reject'] as const) {
+					const humanBackend = createCrdtBackend({ initial });
+					const humanEditor = createEditor({
+						backend: humanBackend,
+						plugins: [
+							richTextPlugin(),
+							reviewPlugin({
+								backend: humanBackend,
+								user: { id: 'ada', name: 'Ada', color: '#2563eb' },
+								mode: 'edit'
+							})
+						]
+					});
+					const review = getReviewController(humanEditor)!;
 
-				const agentYdoc = new Y.Doc();
-				Y.applyUpdate(agentYdoc, humanBackend.encodeState());
-				const peer = createAgentPeer({
-					room: `p1-6-split-${action}`,
-					ydoc: agentYdoc,
-					actor: { id: 'claude-ai', name: 'Claude' },
-					initialAccess: 'suggest'
-				});
+					const agentYdoc = new Y.Doc();
+					Y.applyUpdate(agentYdoc, humanBackend.encodeState());
+					const peer = createAgentPeer({
+						room: `p1-6-split-${tc.name}-${action}`,
+						ydoc: agentYdoc,
+						actor: { id: 'claude-ai', name: 'Claude' },
+						initialAccess: 'suggest'
+					});
 
-				try {
-					const res = peer.propose(
-						[
-							// "alpha beta gamma delta" -> logical "beta gamma delta" (kept [0, 6])
-							{ op: 'deleteText', blockId: 'p1', offset: 0, length: 6 },
-							// logical "beta gamma delta" -> delete "gamma " at logical 5 -> logical "beta delta"
-							{ op: 'deleteText', blockId: 'p1', offset: 5, length: 6 },
-							// logical "beta delta" -> insert "MID " at logical 5 -> logical "beta MID delta"
-							{ op: 'insertText', blockId: 'p1', offset: 5, text: 'MID ' },
-							// split at logical 5 -> p1: "beta ", p2: "MID delta" (splitKept carries kept span onto p2)
-							{ op: 'splitBlock', blockId: 'p1', offset: 5, newId: 'p2' },
-							// insert "END " at logical 4 on p2 (right after "MID ") -> p2: "MID END delta"
-							{ op: 'insertText', blockId: 'p2', offset: 4, text: 'END ' }
-						],
-						{ label: 'Multi-op split' }
-					);
-					expect(res.ok).toBe(true);
-					if (!res.ok) throw new Error('expected multi-op propose to succeed');
+					try {
+						const res = peer.propose(tc.ops, { label: `Multi-op split (${tc.name})` });
+						expect(res.ok, `${tc.name}/${action}`).toBe(true);
+						if (!res.ok) throw new Error('expected multi-op propose to succeed');
 
-					// Logical view on agent matches exact expected text across both blocks
-					expect(blockText(peer.readBlock('p1'))).toBe('beta ');
-					expect(blockText(peer.readBlock('p2'))).toBe('MID END delta');
+						expect(blockText(peer.readBlock('p1'))).toBe(tc.expectedP1);
+						expect(blockText(peer.readBlock('p2'))).toBe(tc.expectedP2);
 
-					syncYDocs(humanBackend.ydoc, agentYdoc);
-					expect(review.baseJSON()).toEqual(initial);
-
-					if (action === 'accept') {
-						expect(review.accept(res.suggestionId)).toBe(true);
 						syncYDocs(humanBackend.ydoc, agentYdoc);
-						expect(humanEditor.doc.order()).toEqual(['p1', 'p2']);
-						expect(humanEditor.doc.textOf('p1')).toBe('beta ');
-						expect(humanEditor.doc.textOf('p2')).toBe('MID END delta');
-						expect(blockText(peer.readBlock('p1'))).toBe('beta ');
-						expect(blockText(peer.readBlock('p2'))).toBe('MID END delta');
-					} else {
-						expect(review.reject(res.suggestionId)).toBe(true);
-						syncYDocs(humanBackend.ydoc, agentYdoc);
-						expect(humanEditor.doc.toJSON()).toEqual(initial);
-						expect(peer.read()).toEqual(initial);
+						expect(review.baseJSON()).toEqual(initial);
+
+						if (action === 'accept') {
+							expect(review.accept(res.suggestionId)).toBe(true);
+							syncYDocs(humanBackend.ydoc, agentYdoc);
+							expect(humanEditor.doc.order()).toEqual(['p1', 'p2']);
+							expect(humanEditor.doc.textOf('p1')).toBe(tc.expectedP1);
+							expect(humanEditor.doc.textOf('p2')).toBe(tc.expectedP2);
+							expect(blockText(peer.readBlock('p1'))).toBe(tc.expectedP1);
+							expect(blockText(peer.readBlock('p2'))).toBe(tc.expectedP2);
+						} else {
+							expect(review.reject(res.suggestionId)).toBe(true);
+							syncYDocs(humanBackend.ydoc, agentYdoc);
+							expect(humanEditor.doc.toJSON()).toEqual(initial);
+							expect(peer.read()).toEqual(initial);
+						}
+					} finally {
+						peer.destroy();
+						agentYdoc.destroy();
+						humanEditor.destroy();
+						humanBackend.destroy();
 					}
-				} finally {
-					peer.destroy();
-					agentYdoc.destroy();
-					humanEditor.destroy();
-					humanBackend.destroy();
 				}
 			}
 		});

@@ -767,8 +767,8 @@ export const createProposals = (
 		const e = entries.get(id);
 		if (!e || !isDeco(e.status)) return false;
 		if (e.status === ST) {
-			if (!e.markdown && !e.blocks.length) return false;
 			e.blocks = parseMd(e.markdown, e.target, e.useMd, false);
+			if (!e.blocks.length) return false;
 		}
 		if (checkStale(e)) return (markStale(e), emit(), false);
 		const prev = affectedOf(e.target);
@@ -888,14 +888,14 @@ export const createProposals = (
 				finish: () => {
 					const cur = live();
 					if (!cur) return;
-					if (!cur.markdown && !cur.blocks.length) {
+					cur.blocks = parseMd(cur.markdown, cur.target, cur.useMd, false);
+					if (!cur.blocks.length) {
 						const prev = affectedOf(cur.target);
 						settle(cur, RJ);
 						syncVisuals(prev);
 						emit();
 						return;
 					}
-					cur.blocks = parseMd(cur.markdown, cur.target, cur.useMd, false);
 					if (checkStale(cur)) markStale(cur);
 					else ((cur.status = RD), syncVisuals());
 					emit();

@@ -11,6 +11,7 @@ import {
 import type { DocumentRoom as Room } from '../../src/lib/cloudflare/index.js';
 import { createEditor } from '../../src/lib/core/editor.js';
 import type { BlockSpec, JsonDoc } from '../../src/lib/core/types.js';
+import * as bin from '../../src/lib/crdt/bin.js';
 import { createCrdtBackend } from '../../src/lib/crdt/v9/backend.js';
 import { CLIENT_PREFIX } from '../../src/lib/crdt/attribution/attribution.js';
 import type { EngineDoc, EngineNode } from '../../src/lib/crdt/engine-api.js';
@@ -27,7 +28,7 @@ import {
 	type SyncHandle
 } from '../../src/lib/crdt/v9/sync.js';
 import { getReviewController, reviewPlugin } from '../../src/lib/review/index.js';
-import { RawClient, SelfWebSocket } from './client';
+import { E, RawClient, SelfWebSocket, Y, crdt, readFacade } from './client';
 
 declare global {
 	namespace Cloudflare {
@@ -819,6 +820,106 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 	});
 
 	it('P0-1: real room surrogate guard blocks both honest agent split offsets and raw malicious suggest-only frames', async () => {
+		const hasLoneSurrogate = (s: string): boolean => {
+			for (let i = 0; i < s.length; i++) {
+				const c = s.charCodeAt(i);
+				if (c >= 0xd800 && c <= 0xdbff) {
+					if (i + 1 >= s.length) return true;
+					const next = s.charCodeAt(i + 1);
+					if (next < 0xdc00 || next > 0xdfff) return true;
+					i++;
+				} else if (c >= 0xdc00 && c <= 0xdfff) {
+					return true;
+				}
+			}
+			return false;
+		};
+
+		const reloadRoomP1Text = async (roomName: string): Promise<string> => {
+			const bytes = await inRoom(roomName, (r) => Y.encodeStateAsUpdate(r.doc!));
+			const fresh = crdt.createDoc();
+			try {
+				Y.applyUpdate(fresh, bytes);
+				return readFacade(fresh, (f) =>
+					f
+						.runs('p1')
+						.map((r) => (r.kind === 'inline' ? '\uFFFC' : r.text))
+						.join('')
+				);
+			} finally {
+				fresh.destroy();
+			}
+		};
+
+		const malloryRefusals = (roomName: string) =>
+			inRoom(roomName, (r) =>
+				r.refusals.filter(
+					(x) =>
+						x.reason === 'suggest-only' &&
+						(x.detail as { user?: string } | undefined)?.user === 'mallory'
+				)
+			);
+
+		type DecodedStruct = ReturnType<typeof Y.decodeUpdate>['structs'][number];
+		const encodeStructs = (structs: readonly DecodedStruct[], ds = Y.createIdSet()): Uint8Array => {
+			const enc = new Y.UpdateEncoder();
+			const byClient = new Map<number, DecodedStruct[]>();
+			for (const s of structs) {
+				const list = byClient.get(s.id.client) ?? [];
+				list.push(s);
+				byClient.set(s.id.client, list);
+			}
+			bin.writeVarUint(enc.restEncoder, byClient.size);
+			for (const [c, run] of byClient) {
+				bin.writeVarUint(enc.restEncoder, run.length);
+				enc.writeClient(c);
+				bin.writeVarUint(enc.restEncoder, run[0]!.id.clock);
+				for (const s of run) s.write(enc, 0, 0);
+			}
+			Y.writeIdSet(enc, ds);
+			return enc.toUint8Array();
+		};
+
+		const cloneDoc = (src: typeof raw.doc) => {
+			const copy = crdt.createDoc();
+			Y.applyUpdate(copy, Y.encodeStateAsUpdate(src));
+			return copy;
+		};
+
+		const findUnitAt = (
+			doc: EngineDoc,
+			blockId: string,
+			targetOffset: number
+		): { client: number; clock: number; charCode: number } => {
+			const pNode = doc.get(REGISTRY_KEY).getAttr(blockId) as EngineNode;
+			const content = pNode.getAttr(CONTENT) as EngineNode & {
+				_start?: {
+					id: { client: number; clock: number };
+					deleted: boolean;
+					length: number;
+					right?: unknown;
+					content?: { str?: string };
+				} | null;
+			};
+			let pos = 0;
+			for (let it = content._start; it; it = it.right as typeof it) {
+				if (it.deleted) continue;
+				const str = it.content?.str;
+				if (str !== undefined) {
+					if (targetOffset < pos + str.length) {
+						const idx = targetOffset - pos;
+						return {
+							client: it.id.client,
+							clock: it.id.clock + idx,
+							charCode: str.charCodeAt(idx)
+						};
+					}
+					pos += str.length;
+				}
+			}
+			throw new Error(`Offset ${targetOffset} not found in ${blockId}`);
+		};
+
 		const room = `v9-ai-r1-p0-1-${crypto.randomUUID()}`;
 		const seed: JsonDoc = {
 			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hi 😀 there' }] }]
@@ -853,7 +954,7 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 		expect(badRes).toMatchObject({ ok: false, reason: 'invalid-input' });
 		expect(await inRoom(room, (r) => r.read({ schema: 9 }))).toEqual(seed);
 
-		// Raw malicious suggest-only client bypassing agent.ts and inserting inside 😀
+		// Raw suggest-only client as 'mallory'
 		const raw = await RawClient.connect(room, undefined, {
 			user: 'mallory',
 			access: 'suggest',
@@ -868,40 +969,249 @@ describe('v9.5 AI AgentPeer end-to-end with DocumentRoom (workerd)', () => {
 
 		const malDoc = raw.doc as unknown as EngineDoc;
 		const writer = 2002;
+		const sugId = 's-mallory';
+
+		// POSITIVE CONTROL FIRST: properly bind minted writer (ATTRIBUTION_ROOT + SUGGEST_ROOT)
+		// and insert 'Z' at harmless offset 2 -> 'HiZ 😀 there' with ZERO refusals!
 		const prevClient = malDoc.clientID;
 		malDoc.clientID = writer;
 		try {
 			malDoc.transact(() => {
 				malDoc.get(ATTRIBUTION_ROOT).setAttr(CLIENT_PREFIX + writer, 'mallory');
-				const p1Node = malDoc.get(REGISTRY_KEY).getAttr('p1') as EngineNode;
-				const p1Content = p1Node.getAttr(CONTENT) as EngineNode;
-				p1Content.insert(4, 'X');
+				const sugNode = new Y.Node('suggestion') as unknown as EngineNode;
+				malDoc.get(SUGGEST_ROOT).setAttr(sugId, sugNode);
+				(malDoc.get(SUGGEST_ROOT).getAttr(sugId) as EngineNode).setAttr('at', 1);
+				const p1Content = (malDoc.get(REGISTRY_KEY).getAttr('p1') as EngineNode).getAttr(
+					CONTENT
+				) as EngineNode;
+				p1Content.insert(2, 'Z');
 			});
 		} finally {
 			malDoc.clientID = prevClient;
 		}
 
-		// DocumentRoom strips the surrogate-splitting frame with 'suggest-only'
+		await vi.waitFor(() => {
+			expect(raw.stored()).toBe(true);
+			expect(human.editor.doc.textOf('p1')).toBe('HiZ 😀 there');
+		}, WAIT);
+		expect(raw.denied).toEqual([]);
+		expect(await malloryRefusals(room)).toEqual([]);
+		expect(await reloadRoomP1Text(room)).toBe('HiZ 😀 there');
+
+		// Locate high (\uD83D at offset 4) and low (\uDE00 at offset 5) surrogates of 😀 in 'HiZ 😀 there'
+		const highSurr = findUnitAt(malDoc, 'p1', 4);
+		const lowSurr = findUnitAt(malDoc, 'p1', 5);
+		expect(highSurr.charCode).toBe(0xd83d);
+		expect(lowSurr.charCode).toBe(0xde00);
+		expect(lowSurr.client).toBe(highSurr.client);
+		expect(lowSurr.clock).toBe(highSurr.clock + 1);
+		const lowSurrId = Y.createID(lowSurr.client, lowSurr.clock);
+
+		const sendUpdate = (update: Uint8Array) =>
+			raw.send(E.frame(E.messageSync, (e) => crdt.sync.writeUpdate(e, update)));
+
+		// ATTACK 1: Direct insert mid-😀 (offset 5 in 'HiZ 😀 there', origin=highSurr, rightOrigin=lowSurr)
+		{
+			const scratch = cloneDoc(raw.doc);
+			try {
+				const sv = Y.encodeStateVector(scratch);
+				const sDoc = scratch as unknown as EngineDoc;
+				const prev = sDoc.clientID;
+				sDoc.clientID = writer;
+				try {
+					sDoc.transact(() => {
+						const p1Content = (sDoc.get(REGISTRY_KEY).getAttr('p1') as EngineNode).getAttr(
+							CONTENT
+						) as EngineNode;
+						p1Content.insert(5, 'B');
+					});
+				} finally {
+					sDoc.clientID = prev;
+				}
+				sendUpdate(Y.encodeStateAsUpdate(scratch, sv));
+			} finally {
+				scratch.destroy();
+			}
+			await vi.waitFor(async () => {
+				expect((await malloryRefusals(room)).length).toBe(1);
+			}, WAIT);
+			const reloaded = await reloadRoomP1Text(room);
+			expect(reloaded).toBe('HiZ 😀 there');
+			expect(reloaded).not.toContain('\uFFFD');
+			expect(hasLoneSurrogate(reloaded)).toBe(false);
+		}
+
+		// ATTACK 2: Crafted item rewriting an attr on Mallory's own 'suggestion' record whose rightOrigin points mid-😀
+		{
+			const scratch = cloneDoc(raw.doc);
+			try {
+				const sv = Y.encodeStateVector(scratch);
+				const sDoc = scratch as unknown as EngineDoc;
+				const prev = sDoc.clientID;
+				sDoc.clientID = writer;
+				try {
+					sDoc.transact(() => {
+						(sDoc.get(SUGGEST_ROOT).getAttr(sugId) as EngineNode).setAttr('at', 2);
+					});
+				} finally {
+					sDoc.clientID = prev;
+				}
+				const dec = Y.decodeUpdate(Y.encodeStateAsUpdate(scratch, sv));
+				expect(dec.structs).toHaveLength(1);
+				(dec.structs[0] as unknown as { rightOrigin: unknown }).rightOrigin = lowSurrId;
+				sendUpdate(encodeStructs(dec.structs, dec.ds));
+			} finally {
+				scratch.destroy();
+			}
+			await vi.waitFor(async () => {
+				expect((await malloryRefusals(room)).length).toBe(2);
+			}, WAIT);
+			const reloaded = await reloadRoomP1Text(room);
+			expect(reloaded).toBe('HiZ 😀 there');
+			expect(reloaded).not.toContain('\uFFFD');
+			expect(hasLoneSurrogate(reloaded)).toBe(false);
+		}
+
+		// ATTACK 3: Crafted item rewriting Mallory's own c/<writer> binding in ATTRIBUTION_ROOT whose rightOrigin points mid-😀
+		{
+			const scratch = cloneDoc(raw.doc);
+			try {
+				const sv = Y.encodeStateVector(scratch);
+				const sDoc = scratch as unknown as EngineDoc;
+				const prev = sDoc.clientID;
+				sDoc.clientID = writer;
+				try {
+					sDoc.transact(() => {
+						sDoc.get(ATTRIBUTION_ROOT).setAttr(CLIENT_PREFIX + writer, 'mallory');
+					});
+				} finally {
+					sDoc.clientID = prev;
+				}
+				const dec = Y.decodeUpdate(Y.encodeStateAsUpdate(scratch, sv));
+				expect(dec.structs).toHaveLength(1);
+				(dec.structs[0] as unknown as { rightOrigin: unknown }).rightOrigin = lowSurrId;
+				sendUpdate(encodeStructs(dec.structs, dec.ds));
+			} finally {
+				scratch.destroy();
+			}
+			await vi.waitFor(async () => {
+				expect((await malloryRefusals(room)).length).toBe(3);
+			}, WAIT);
+			const reloaded = await reloadRoomP1Text(room);
+			expect(reloaded).toBe('HiZ 😀 there');
+			expect(reloaded).not.toContain('\uFFFD');
+			expect(hasLoneSurrogate(reloaded)).toBe(false);
+		}
+
+		// ATTACK 4: Overlapping resend ('X' stored at harmless offset 0, then 'XY' resent at same clock with rightOrigin mid-😀)
+		{
+			// First legitimately store 'X' at harmless offset 0 (non-adjacent to 'Z' so it has its own struct) -> 'XHiZ 😀 there' with 0 new refusals
+			const prev = malDoc.clientID;
+			malDoc.clientID = writer;
+			try {
+				malDoc.transact(() => {
+					const p1Content = (malDoc.get(REGISTRY_KEY).getAttr('p1') as EngineNode).getAttr(
+						CONTENT
+					) as EngineNode;
+					p1Content.insert(0, 'X');
+				});
+			} finally {
+				malDoc.clientID = prev;
+			}
+			await vi.waitFor(() => {
+				expect(raw.stored()).toBe(true);
+				expect(human.editor.doc.textOf('p1')).toBe('XHiZ 😀 there');
+			}, WAIT);
+			expect((await malloryRefusals(room)).length).toBe(3);
+
+			const xUnit = findUnitAt(malDoc, 'p1', 0);
+			expect(xUnit.client).toBe(writer);
+			expect(xUnit.charCode).toBe('X'.charCodeAt(0));
+
+			// Build pre-X doc (stripping writer's clocks >= xUnit.clock), write 'XY' at same clock, point rightOrigin mid-😀
+			const preX = crdt.createDoc();
+			try {
+				const fullDec = Y.decodeUpdate(Y.encodeStateAsUpdate(raw.doc));
+				const kept = fullDec.structs.filter(
+					(s) => !(s.id.client === writer && s.id.clock >= xUnit.clock)
+				);
+				Y.applyUpdate(preX, encodeStructs(kept));
+				const svPre = Y.encodeStateVector(preX);
+				const preDoc = preX as unknown as EngineDoc;
+				const prevPre = preDoc.clientID;
+				preDoc.clientID = writer;
+				try {
+					preDoc.transact(() => {
+						const p1Content = (preDoc.get(REGISTRY_KEY).getAttr('p1') as EngineNode).getAttr(
+							CONTENT
+						) as EngineNode;
+						p1Content.insert(0, 'XY');
+					});
+				} finally {
+					preDoc.clientID = prevPre;
+				}
+				const overlapDec = Y.decodeUpdate(Y.encodeStateAsUpdate(preX, svPre));
+				expect(overlapDec.structs).toHaveLength(1);
+				expect(overlapDec.structs[0]!.id.clock).toBe(xUnit.clock);
+				(overlapDec.structs[0] as unknown as { rightOrigin: unknown }).rightOrigin = lowSurrId;
+				sendUpdate(encodeStructs(overlapDec.structs));
+			} finally {
+				preX.destroy();
+			}
+			await vi.waitFor(async () => {
+				expect((await malloryRefusals(room)).length).toBe(4);
+			}, WAIT);
+			const reloaded = await reloadRoomP1Text(room);
+			expect(reloaded).toBe('XHiZ 😀 there');
+			expect(reloaded).not.toContain('\uFFFD');
+			expect(hasLoneSurrogate(reloaded)).toBe(false);
+		}
+
+		// ATTACK 5: Half-pair ContentHold in Mallory's own suggestion record proposing deletion of ONLY the high surrogate (len 1)
+		// (and also verify low-surrogate-only hold) — refused, and human acceptAll() does NOT corrupt 😀!
+		for (const [idx, target] of [highSurr, lowSurr].entries()) {
+			const scratch = cloneDoc(raw.doc);
+			try {
+				const sv = Y.encodeStateVector(scratch);
+				const sDoc = scratch as unknown as EngineDoc;
+				const prev = sDoc.clientID;
+				sDoc.clientID = writer;
+				try {
+					sDoc.transact(() => {
+						(sDoc.get(SUGGEST_ROOT).getAttr(sugId) as EngineNode).hold([
+							target.client,
+							target.clock,
+							1
+						]);
+					});
+				} finally {
+					sDoc.clientID = prev;
+				}
+				sendUpdate(Y.encodeStateAsUpdate(scratch, sv));
+			} finally {
+				scratch.destroy();
+			}
+			await vi.waitFor(async () => {
+				expect((await malloryRefusals(room)).length).toBe(5 + idx);
+			}, WAIT);
+		}
+
+		expect(raw.denied.filter((d) => d === 'suggest-only').length).toBe(6);
+
+		// Human accepts Mallory's legitimate suggestions ('Z' and 'X') — 😀 remains 100% intact!
+		expect(human.review!.acceptAll()).toBe(true);
 		await vi.waitFor(async () => {
-			expect(raw.denied).toContain('suggest-only');
-			const refs = await inRoom(room, (r) =>
-				r.refusals.filter(
-					(x) =>
-						x.reason === 'suggest-only' &&
-						(x.detail as { user?: string } | undefined)?.user === 'mallory'
-				)
-			);
-			expect(refs.length).toBeGreaterThanOrEqual(1);
+			const doc = await inRoom(room, (r) => r.read({ schema: 9 }));
+			expect(blockText(doc.children[0])).toBe('XHiZ 😀 there');
 		}, WAIT);
 
-		// Both room read({ schema: 9 }) and human peer keep 'Hi 😀 there' intact (zero \uFFFD)
-		const roomDoc = await inRoom(room, (r) => r.read({ schema: 9 }));
-		expect(roomDoc).toEqual(seed);
-		expect(blockText(roomDoc.children[0])).toBe('Hi 😀 there');
-		expect(blockText(roomDoc.children[0])).not.toContain('\uFFFD');
-		expect(human.editor.doc.toJSON()).toEqual(seed);
-		expect(human.editor.doc.textOf('p1')).toBe('Hi 😀 there');
+		const finalReloaded = await reloadRoomP1Text(room);
+		expect(finalReloaded).toBe('XHiZ 😀 there');
+		expect(finalReloaded).not.toContain('\uFFFD');
+		expect(hasLoneSurrogate(finalReloaded)).toBe(false);
+		expect(human.editor.doc.textOf('p1')).toBe('XHiZ 😀 there');
 		expect(human.editor.doc.textOf('p1')).not.toContain('\uFFFD');
+		expect(hasLoneSurrogate(human.editor.doc.textOf('p1'))).toBe(false);
 	});
 
 	it('P1-1: real room atomic propose dry-run leaks zero text, blocks, or suggestion records on mid-batch refusal', async () => {

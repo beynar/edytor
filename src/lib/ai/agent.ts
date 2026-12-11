@@ -1090,6 +1090,76 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 		return { ok: true };
 	};
 
+	const makeSpanTracker = (keptSpans: Map<BlockId, Span[]>) => {
+		const setSpans = (b: BlockId, raw: Span[]): void => {
+			const out = mergeSpans(raw);
+			if (out.length) keptSpans.set(b, out);
+			else keptSpans.delete(b);
+		};
+		const toDisplay = (b: BlockId, off: number, end = false): number => {
+			let d = off;
+			for (const [st, ln] of keptSpans.get(b) ?? []) {
+				if (end ? d > st : d >= st) d += ln;
+				else break;
+			}
+			return d;
+		};
+		const keptLenOf = (b: BlockId): number => {
+			let n = 0;
+			for (const [, ln] of keptSpans.get(b) ?? []) n += ln;
+			return n;
+		};
+		const updateKept = (
+			b: BlockId,
+			dOff: number,
+			del: number,
+			actDel: number,
+			kept: number,
+			ins: number
+		): void => {
+			const spans = keptSpans.get(b);
+			if (!spans?.length && kept <= 0) return;
+			const delEnd = dOff + del;
+			const delta = ins - actDel;
+			const next: Span[] = [];
+			for (const s of spans ?? []) {
+				const [st, ln] = s;
+				const sEnd = st + ln;
+				if (!del) {
+					if (st >= dOff) next.push([st + ins, ln]);
+					else if (sEnd > dOff) next.push([st, dOff - st], [dOff + ins, sEnd - dOff]);
+					else next.push(s);
+				} else if (sEnd <= dOff) next.push(s);
+				else if (st >= delEnd) next.push([st + delta, ln]);
+				else {
+					if (st < dOff) next.push([st, dOff - st]);
+					if (sEnd > delEnd) next.push([delEnd + delta, sEnd - delEnd]);
+				}
+			}
+			if (kept > 0) next.push([dOff, kept]);
+			setSpans(b, next);
+		};
+		const splitKept = (from: BlockId, dOff: number, into: BlockId): void => {
+			const spans = keptSpans.get(from);
+			if (!spans?.length) return;
+			const left: Span[] = [];
+			const right: Span[] = [];
+			for (const s of spans) {
+				const [st, ln] = s;
+				const sEnd = st + ln;
+				if (sEnd <= dOff) left.push(s);
+				else if (st >= dOff) right.push([st - dOff, ln]);
+				else {
+					left.push([st, dOff - st]);
+					right.push([0, sEnd - dOff]);
+				}
+			}
+			setSpans(from, left);
+			setSpans(into, right);
+		};
+		return { setSpans, toDisplay, keptLenOf, updateKept, splitKept };
+	};
+
 	const read = (): JsonDoc => {
 		if (destroyed) return { children: [] };
 		const raw = session.backend.toJSON();
@@ -1119,11 +1189,13 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 		if (opsErr) return fail('invalid-input', opsErr);
 		const expRes = validateExpectInput(opts?.expect);
 		if (!expRes.ok) return fail('invalid-input', expRes.error);
-		const expCheck = checkExpects(expRes.list, false);
+		const expCheck = checkExpects(expRes.list, true);
 		if (!expCheck.ok) return fail('stale', expCheck.error, expCheck.blockId);
 		if (!ops.length) return { ok: true, changed: [] };
 
 		const { backend } = session;
+		const keptSpans = ownPendingDeleteSpans(session.suggest);
+		const { setSpans, toDisplay, keptLenOf, updateKept, splitKept } = makeSpanTracker(keptSpans);
 		const created = new Set<BlockId>();
 		const deleted = new Set<BlockId>();
 		const simText = new Map<BlockId, string>();
@@ -1131,11 +1203,35 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 		const simParent = new Map<BlockId, BlockId | null>();
 		const simChildren = new Map<BlockId, BlockId[]>();
 
+		const visibleDisplaySegments = (b: BlockId, off: number, len: number): Span[] => {
+			if (len <= 0) return [];
+			const dStart = toDisplay(b, off, false);
+			const dEnd = toDisplay(b, off + len, true);
+			const spans = keptSpans.get(b);
+			if (!spans?.length) return [[dStart, dEnd - dStart]];
+			const segs: Span[] = [];
+			let cur = dStart;
+			for (const [st, ln] of spans) {
+				const sEnd = st + ln;
+				if (sEnd <= cur) continue;
+				if (st >= dEnd) break;
+				if (st > cur) segs.push([cur, st - cur]);
+				cur = Math.max(cur, sEnd);
+			}
+			if (cur < dEnd) segs.push([cur, dEnd - cur]);
+			return segs;
+		};
+
 		const isAlive = (id: BlockId): boolean =>
 			!deleted.has(id) && (created.has(id) || backend.block(id) !== undefined);
 		const getText = (id: BlockId): string => {
 			let t = simText.get(id);
-			if (t === undefined) simText.set(id, (t = backend.textOf(id)));
+			if (t === undefined) {
+				const raw = backend.textOf(id);
+				const spans = keptSpans.get(id);
+				t = spans?.length ? stripSpansFromText(raw, spans) : raw;
+				simText.set(id, t);
+			}
 			return t;
 		};
 		const getType = (id: BlockId): string | undefined => {
@@ -1161,6 +1257,7 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 		const markDeletedTree = (id: BlockId): void => {
 			if (deleted.has(id)) return;
 			deleted.add(id);
+			keptSpans.delete(id);
 			for (const c of getChildren(id)) markDeletedTree(c);
 		};
 		const registerSpecTree = (spec: BlockSpec, parent: BlockId | null): void => {
@@ -1214,26 +1311,49 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 						);
 						expectReport = true;
 					}
-					txOps.push({
-						op: 'splice',
-						block: op.blockId,
-						offset: op.offset,
-						del,
-						...(op.op !== 'deleteText' ? { ins: clean } : {}),
-						...(op.op !== 'deleteText' && op.marks ? { marks: op.marks } : {})
-					});
+					if (!keptSpans.has(op.blockId)) {
+						txOps.push({
+							op: 'splice',
+							block: op.blockId,
+							offset: op.offset,
+							del,
+							...(op.op !== 'deleteText' ? { ins: clean } : {}),
+							...(op.op !== 'deleteText' && op.marks ? { marks: op.marks } : {})
+						});
+					} else {
+						const segs = visibleDisplaySegments(op.blockId, op.offset, del);
+						for (let i = segs.length - 1; i >= 0; i--) {
+							const [sOff, sLen] = segs[i]!;
+							txOps.push({ op: 'splice', block: op.blockId, offset: sOff, del: sLen });
+							updateKept(op.blockId, sOff, sLen, sLen, 0, 0);
+						}
+						if (op.op !== 'deleteText' && clean.length > 0) {
+							const insOff = toDisplay(op.blockId, op.offset, false);
+							txOps.push({
+								op: 'splice',
+								block: op.blockId,
+								offset: insOff,
+								del: 0,
+								ins: clean,
+								...(op.marks ? { marks: op.marks } : {})
+							});
+							updateKept(op.blockId, insOff, 0, 0, 0, clean.length);
+						}
+					}
 					break;
 				}
 				case 'formatText': {
 					const chk = checkTextOp(op.blockId, op.offset, op.length);
 					if (!chk.ok) return chk;
-					txOps.push({
-						op: 'format',
-						block: op.blockId,
-						offset: op.offset,
-						len: op.length,
-						marks: op.marks
-					});
+					for (const [sOff, sLen] of visibleDisplaySegments(op.blockId, op.offset, op.length)) {
+						txOps.push({
+							op: 'format',
+							block: op.blockId,
+							offset: sOff,
+							len: sLen,
+							marks: op.marks
+						});
+					}
 					break;
 				}
 				case 'insertBlock': {
@@ -1291,13 +1411,15 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 					const newId = op.newId ?? nextId('b');
 					if (isAlive(newId) || session.facade.hasBlock(newId))
 						return fail('refused', `Block "${newId}" already exists`, newId);
+					const dOff = toDisplay(op.blockId, op.offset, false);
 					created.add(newId);
 					simText.set(op.blockId, chk.text.slice(0, op.offset));
 					simText.set(newId, chk.text.slice(op.offset));
 					simType.set(newId, bType ?? 'paragraph');
 					simParent.set(newId, getParent(op.blockId));
+					splitKept(op.blockId, dOff, newId);
 					expectReport = true;
-					txOps.push({ op: 'split', block: op.blockId, offset: op.offset, newId });
+					txOps.push({ op: 'split', block: op.blockId, offset: dOff, newId });
 					break;
 				}
 				case 'mergeBlocks': {
@@ -1314,7 +1436,16 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 					) {
 						return fail('refused', `Cannot merge "${op.from}" into "${op.into}"`, op.from);
 					}
+					const intoRawLen = getText(op.into).length + keptLenOf(op.into);
 					simText.set(op.into, getText(op.into) + getText(op.from));
+					const fromSpans = keptSpans.get(op.from);
+					if (fromSpans?.length) {
+						setSpans(op.into, [
+							...(keptSpans.get(op.into) ?? []),
+							...fromSpans.map(([st, ln]): Span => [st + intoRawLen, ln])
+						]);
+					}
+					keptSpans.delete(op.from);
 					const movedKids = [...getChildren(op.from)];
 					if (movedKids.length) {
 						simChildren.set(op.into, [...getChildren(op.into), ...movedKids]);
@@ -1398,72 +1529,7 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 				return suggest.records().find((r) => r.id === id)!;
 			})();
 
-		const toDisplay = (b: BlockId, off: number, end = false): number => {
-			let d = off;
-			for (const [st, ln] of keptSpans.get(b) ?? []) {
-				if (end ? d > st : d >= st) d += ln;
-				else break;
-			}
-			return d;
-		};
-		const keptLenOf = (b: BlockId): number => {
-			let n = 0;
-			for (const [, ln] of keptSpans.get(b) ?? []) n += ln;
-			return n;
-		};
-		const setSpans = (b: BlockId, raw: Span[]): void => {
-			const out = mergeSpans(raw);
-			if (out.length) keptSpans.set(b, out);
-			else keptSpans.delete(b);
-		};
-		const updateKept = (
-			b: BlockId,
-			dOff: number,
-			del: number,
-			actDel: number,
-			kept: number,
-			ins: number
-		): void => {
-			const spans = keptSpans.get(b);
-			if (!spans?.length && kept <= 0) return;
-			const delEnd = dOff + del;
-			const delta = ins - actDel;
-			const next: Span[] = [];
-			for (const s of spans ?? []) {
-				const [st, ln] = s;
-				const sEnd = st + ln;
-				if (!del) {
-					if (st >= dOff) next.push([st + ins, ln]);
-					else if (sEnd > dOff) next.push([st, dOff - st], [dOff + ins, sEnd - dOff]);
-					else next.push(s);
-				} else if (sEnd <= dOff) next.push(s);
-				else if (st >= delEnd) next.push([st + delta, ln]);
-				else {
-					if (st < dOff) next.push([st, dOff - st]);
-					if (sEnd > delEnd) next.push([delEnd + delta, sEnd - delEnd]);
-				}
-			}
-			if (kept > 0) next.push([dOff, kept]);
-			setSpans(b, next);
-		};
-		const splitKept = (from: BlockId, dOff: number, into: BlockId): void => {
-			const spans = keptSpans.get(from);
-			if (!spans?.length) return;
-			const left: Span[] = [];
-			const right: Span[] = [];
-			for (const s of spans) {
-				const [st, ln] = s;
-				const sEnd = st + ln;
-				if (sEnd <= dOff) left.push(s);
-				else if (st >= dOff) right.push([st - dOff, ln]);
-				else {
-					left.push([st, dOff - st]);
-					right.push([0, sEnd - dOff]);
-				}
-			}
-			setSpans(from, left);
-			setSpans(into, right);
-		};
+		const { setSpans, toDisplay, keptLenOf, updateKept, splitKept } = makeSpanTracker(keptSpans);
 
 		const changed = new Set<BlockId>();
 		let mutated = false;

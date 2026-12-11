@@ -14,6 +14,7 @@ import { nextId } from '../../core/local.js';
 import type { BlockId, BlockRecord, DocBackend, DocView, Op } from '../../core/types.js';
 import { Y } from '../engine.js';
 import type { EngineDoc, YDoc } from '../engine-api.js';
+import { getMarkEdges, setMarkEdges } from '../text/marks.js';
 import { indexOf } from '../text/runs.js';
 import { createCrdtBackend } from './backend.js';
 import {
@@ -257,11 +258,14 @@ const ydocOf = (doc: DocView): YDoc | undefined =>
 	'ydoc' in doc && (doc as { ydoc?: unknown }).ydoc ? (doc as { ydoc: YDoc }).ydoc : undefined;
 
 const needsYDocDirect = (ydoc: YDoc, options: V8MigrateOptions): boolean => {
+	const eng = ydoc as unknown as EngineDoc;
+	const prevEdges = getMarkEdges(eng);
 	const backend = createCrdtBackend({ ydoc, semantics: {} });
 	try {
 		return planBackendMigration(backend, options).ops.length > 0;
 	} finally {
 		backend.destroy();
+		setMarkEdges(eng, prevEdges);
 	}
 };
 
@@ -302,11 +306,14 @@ export const migrateV8Backend = (
 };
 
 const migrateYDocDirect = (ydoc: YDoc, options: V8MigrateOptions): V8MigrateReport => {
+	const eng = ydoc as unknown as EngineDoc;
+	const prevEdges = getMarkEdges(eng);
 	const backend = createCrdtBackend({ ydoc, semantics: {} });
 	try {
 		return migrateV8Backend(backend, options);
 	} finally {
 		backend.destroy();
+		setMarkEdges(eng, prevEdges);
 	}
 };
 

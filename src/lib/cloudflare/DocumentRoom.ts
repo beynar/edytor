@@ -893,9 +893,8 @@ export class AttachedDocument {
 	read(): JSONDoc;
 	read(options: { schema: 9 }): JsonDoc;
 	read(options?: { schema?: 8 }): JSONDoc;
-	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc;
 	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc {
-		return this.room.read(options);
+		return options?.schema === 9 ? this.room.read({ schema: 9 }) : this.room.read({ schema: 8 });
 	}
 
 	/**
@@ -1569,9 +1568,8 @@ export class DocumentRoom<
 	read(): JSONDoc;
 	read(options: { schema: 9 }): JsonDoc;
 	read(options?: { schema?: 8 }): JSONDoc;
-	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc;
 	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc {
-		return this.room.read(options);
+		return options?.schema === 9 ? this.room.read({ schema: 9 }) : this.room.read({ schema: 8 });
 	}
 	get facade(): DocumentOperations {
 		return this.room.facade;

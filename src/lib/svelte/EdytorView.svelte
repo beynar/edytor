@@ -76,8 +76,9 @@
 	editor = ed;
 	setEdytorContext(ed);
 
+	let lastRo = untrack(() => readonly);
 	$effect(() => {
-		ed.readonly = readonly;
+		if (readonly !== lastRo) ed.readonly = lastRo = readonly;
 	});
 
 	const attach = (node: HTMLDivElement) => attachEdytor(ed, node, autocorrect, autocomplete);

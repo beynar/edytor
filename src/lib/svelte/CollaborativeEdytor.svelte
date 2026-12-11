@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, untrack, type Snippet } from 'svelte';
 	import { createCrdtBackend } from '../crdt/v9/backend.js';
+	import type { DocumentSemanticsConfig } from '../crdt/document.js';
 	import { createPresence, type PresenceHandle } from '../crdt/v9/presence.js';
 	import { connectSync } from '../crdt/v9/sync.js';
 	import type { BlockId, Editor, JsonDoc, KeyHandler, Plugin } from '../core/types.js';
@@ -20,6 +21,7 @@
 		marks,
 		keymap,
 		defaultBlockType,
+		semantics,
 		placeholder,
 		readonly = false,
 		id,
@@ -42,6 +44,7 @@
 		marks?: Record<string, SvelteMarkDef>;
 		keymap?: Record<string, KeyHandler>;
 		defaultBlockType?: string;
+		semantics?: DocumentSemanticsConfig;
 		placeholder?: string;
 		readonly?: boolean;
 		id?: string;
@@ -58,7 +61,10 @@
 	const roomKey = $derived(`${room}\0${url ?? ''}\0${offline ? 1 : 0}\0${generation}`);
 
 	const makeSession = () => {
-		const backend = createCrdtBackend({ defaultType: defaultBlockType });
+		const backend = createCrdtBackend({
+			defaultType: defaultBlockType,
+			...(semantics !== undefined ? { semantics } : {})
+		});
 		const sync = connectSync(backend, {
 			room,
 			url,

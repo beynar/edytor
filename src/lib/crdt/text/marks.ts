@@ -34,8 +34,18 @@ const RIGHT = 1;
 const edges = new WeakMap<object, (mark: string) => MarkEdge | undefined>();
 
 /** Register the document's mark edges (the facade does, from its adopted semantics). */
-export const setMarkEdges = (doc: EngineDoc, edgeOf: (mark: string) => MarkEdge | undefined) =>
-	void edges.set(doc as object, edgeOf);
+export const setMarkEdges = (
+	doc: EngineDoc,
+	edgeOf: ((mark: string) => MarkEdge | undefined) | undefined
+) => {
+	if (edgeOf) edges.set(doc as object, edgeOf);
+	else edges.delete(doc as object);
+};
+
+/** Read the mark-edge lookup currently installed on `doc`, if any. */
+export const getMarkEdges = (
+	doc: EngineDoc
+): ((mark: string) => MarkEdge | undefined) | undefined => edges.get(doc as object);
 
 /** The record a mark key names: `comment:c1` → `comment` (a key of its own otherwise). */
 export const markName = (key: string): string => {

@@ -61,7 +61,6 @@ export type HtmlParser = new () => {
 // export/index.d.ts
 export type ImportOptions = ExportOptions & {
     DOMParser?: HtmlParser;
-    schema?: 8 | 9;
 };
 ```
 
@@ -115,9 +114,13 @@ export type MarkdownIssue = {
 ### MarkdownOptions
 
 ```ts
-// export/index.d.ts
-export type MarkdownOptions = BaseMarkdownOptions & {
-    schema?: 8 | 9;
+// export/markdown.d.ts
+export type MarkdownOptions = {
+    markdown?: boolean;
+    type?: string;
+    streaming?: boolean;
+    components?: MarkdownComponents;
+    onUnknown?: (issue: MarkdownIssue) => void;
 };
 ```
 
@@ -279,7 +282,6 @@ declare const fromHTML: {
     (html: string, options?: ImportOptions & {
         schema?: 8;
     }): JSONDoc;
-    (html: string, options?: ImportOptions): JSONDoc | JsonDoc;
 };
 ```
 
@@ -294,7 +296,6 @@ declare const fromMarkdown: {
     (source: string, options?: MarkdownOptions & {
         schema?: 8;
     }): JSONDoc;
-    (source: string, options?: MarkdownOptions): JSONDoc | JsonDoc;
 };
 ```
 
@@ -1074,18 +1075,6 @@ type V9BlockDefLike = {
 type V9MarkDefLike = {
     readonly tag?: string;
     readonly attrs?: (value: unknown) => Record<string, string | null | undefined>;
-};
-```
-
-#### export/markdown.d.ts#MarkdownOptions
-
-```ts
-export type MarkdownOptions = {
-    markdown?: boolean;
-    type?: string;
-    streaming?: boolean;
-    components?: MarkdownComponents;
-    onUnknown?: (issue: MarkdownIssue) => void;
 };
 ```
 

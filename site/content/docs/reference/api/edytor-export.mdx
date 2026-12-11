@@ -208,7 +208,6 @@ declare const fromHTML: {
     (html: string, options?: ImportOptions & {
         schema?: 8;
     }): JSONDoc;
-    (html: string, options?: ImportOptions): JSONDoc | JsonDoc;
 };
 ```
 
@@ -233,7 +232,6 @@ declare const fromMarkdown: {
     (source: string, options?: MarkdownOptions & {
         schema?: 8;
     }): JSONDoc;
-    (source: string, options?: MarkdownOptions): JSONDoc | JsonDoc;
 };
 ```
 
@@ -262,7 +260,6 @@ What `fromHTML` reads.
 ```ts
 export type ImportOptions = ExportOptions & {
     DOMParser?: HtmlParser;
-    schema?: 8 | 9;
 };
 ```
 
@@ -321,13 +318,21 @@ export type MarkdownIssue = {
 
 ## MarkdownOptions
 
-Options for `fromMarkdown` (extends `textToBlocks` options with `schema`).
-
 ```ts
-export type MarkdownOptions = BaseMarkdownOptions & {
-    schema?: 8 | 9;
+export type MarkdownOptions = {
+    markdown?: boolean;
+    type?: string;
+    streaming?: boolean;
+    components?: MarkdownComponents;
+    onUnknown?: (issue: MarkdownIssue) => void;
 };
 ```
+
+- `markdown`: Read markdown (default `true`); `false` keeps every character as text.
+- `type`: The kind of a paragraph (default `paragraph`).
+- `streaming`: The text is still arriving (default `false`): hold back an unfinished last line's block marker or unclosed inline marker, and a table header row without its separator yet, so a streamed preview never shows raw markdown that the next chunk turns into a kind or a mark.
+- `components`: MDX-lite: the tags to read, each as the kind it names (`{ Endpoint: 'endpoint', Callout: 'callout' }`).
+- `onUnknown`: Told of each tag, expression, import or export kept as text.
 
 ## MarkForms
 

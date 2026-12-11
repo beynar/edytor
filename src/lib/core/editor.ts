@@ -199,7 +199,11 @@ export const buildEditor = (
 		const add = (id?: BlockId | null) => {
 			if (id === undefined) return;
 			out.add(id);
-			if (parents) for (let p = id && backend.parentOf(id); p; p = backend.parentOf(p)) out.add(p);
+			if (parents && id !== null) {
+				let p = backend.parentOf(id);
+				for (; p; p = backend.parentOf(p)) out.add(p);
+				out.add(null);
+			}
 		};
 		for (const o of list as readonly Record<string, unknown>[]) {
 			for (const k of ['block', 'from', 'into', 'target']) add(o[k] as BlockId | null | undefined);

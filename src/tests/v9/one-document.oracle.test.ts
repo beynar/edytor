@@ -65,7 +65,8 @@ import { oracleProperty, pass, violation } from '@tanstack/oracles';
 import { createEditor } from '../../lib/core/editor.js';
 import { createLocalBackend } from '../../lib/core/local.js';
 import type { BlockSpec, ContentRun, JsonDoc, Marks } from '../../lib/core/types.js';
-import { attachDocument, defaultSemantics } from '../../lib/crdt/index.js';
+import { Y } from '../../lib/crdt/engine.js';
+import { defaultSemantics, loadDocument } from '../../lib/crdt/index.js';
 import { createCrdtBackend } from '../../lib/crdt/v9/backend.js';
 import { toContent, toFormShape, toRuns, withoutMarkSuggestions } from '../../lib/crdt/v9/json.js';
 import { fromHTML, fromMarkdown, toHTML, toMarkdown } from '../../lib/export/index.js';
@@ -73,6 +74,7 @@ import { richTextPlugin } from '../../lib/plugins/richText.js';
 import { codePlugin } from '../../lib/plugins/code.js';
 import { tablePlugin } from '../../lib/plugins/table.js';
 import { columnsPlugin } from '../../lib/plugins/columns.js';
+import { imagePlugin } from '../../lib/plugins/media.js';
 
 const DOMParserCtor = LinkedomDOMParser as unknown as NonNullable<
 	Parameters<typeof fromHTML>[1]
@@ -257,9 +259,15 @@ type ExportV9Plan = {
 	readonly heading: string;
 	readonly level: 1 | 2 | 3;
 	readonly bullet: string;
+	readonly linkText: string;
 	readonly todo: string;
 	readonly checked: boolean;
 	readonly code: string;
+	readonly cellA: string;
+	readonly cellB: string;
+	readonly colLeft: string;
+	readonly colRight: string;
+	readonly includeMedia: boolean;
 	readonly customLabel?: string;
 };
 
@@ -267,13 +275,55 @@ const exportV9PlanArb: fc.Arbitrary<ExportV9Plan> = fc.record({
 	heading: safeWord,
 	level: fc.constantFrom(1 as const, 2 as const, 3 as const),
 	bullet: safeWord,
+	linkText: safeWord,
 	todo: safeWord,
 	checked: fc.boolean(),
 	code: safeWord,
+	cellA: safeWord,
+	cellB: safeWord,
+	colLeft: safeWord,
+	colRight: safeWord,
+	includeMedia: fc.boolean(),
 	customLabel: fc.option(safeWord, { nil: undefined })
 });
 
-oracleProperty<ExportV9Plan, boolean>({
+const findBlocks = (doc: JsonDoc, type: string): BlockSpec[] => {
+	const out: BlockSpec[] = [];
+	const visit = (list: readonly BlockSpec[]) => {
+		for (const b of list) {
+			if (b.type === type) out.push(b);
+			if (b.children?.length) visit(b.children);
+		}
+	};
+	visit(doc.children);
+	return out;
+};
+
+const hasMark = (doc: JsonDoc, mark: string, expected?: unknown): boolean => {
+	const visit = (list: readonly BlockSpec[]): boolean => {
+		for (const b of list) {
+			for (const r of b.runs ?? []) {
+				if (!('atom' in r) && r.marks && mark in r.marks) {
+					if (expected === undefined || r.marks[mark] === expected) return true;
+				}
+			}
+			if (b.children?.length && visit(b.children)) return true;
+		}
+		return false;
+	};
+	return visit(doc.children);
+};
+
+type ExportObservation = {
+	readonly fromH: JsonDoc;
+	readonly fromM: JsonDoc;
+	readonly localHText: string;
+	readonly crdtHText: string;
+	readonly localMText: string;
+	readonly crdtMText: string;
+};
+
+oracleProperty<ExportV9Plan, ExportV9Plan>({
 	id: 'one-document-export-v9-roundtrip-and-custom-kinds',
 	owns: [
 		'src/lib/export/index.ts#toHTML',
@@ -284,46 +334,112 @@ oracleProperty<ExportV9Plan, boolean>({
 	],
 	law: {
 		statement:
-			'For every v9 document edited in a live editor (headings, lists, todos, code blocks, and custom BlockDef.html/markdown/parse kinds), toHTML -> fromHTML({ schema: 9 }) and toMarkdown -> fromMarkdown({ schema: 9 }) preserve visible text and load cleanly into both local and CRDT backends.',
+			'For every v9 document edited in a live editor (headings, bold/link marks, lists, todos, code blocks, { id } tables, columns, images, and custom BlockDef.html/markdown/parse kinds), toHTML -> fromHTML({ schema: 9 }) and toMarkdown -> fromMarkdown({ schema: 9 }) preserve block kinds, marks, table structure, media, and visible text across local and CRDT backends.',
 		authority: 'Phase 1 One Document contract in docs/archive/v10/edytor-v9x-to-v10-plan.md',
 		limits:
-			'Uses alphanumeric tokens to avoid markdown syntax escaping ambiguity; compares normalized visible text.'
+			'Uses alphanumeric tokens to avoid markdown syntax escaping ambiguity; compares canonical v9 block kinds, marks, and normalized visible text.'
 	},
 	histories: {
 		arbitrary: exportV9PlanArb,
 		runs: 30,
 		fixedSeeds: [2402],
 		bases: 3,
-		states: ['custom-block-def'],
+		states: ['custom-block-def', 'with-media'],
 		constructed: [
 			{
 				name: 'all-v9-blocks-and-custom-kind',
-				enters: ['custom-block-def'],
+				enters: ['custom-block-def', 'with-media'],
 				build: (): ExportV9Plan => ({
 					heading: 'Title',
 					level: 2,
 					bullet: 'ItemOne',
+					linkText: 'DocsLink',
 					todo: 'TaskTwo',
 					checked: true,
 					code: 'letx',
+					cellA: 'Alpha',
+					cellB: 'Beta',
+					colLeft: 'LeftCol',
+					colRight: 'RightCol',
+					includeMedia: true,
 					customLabel: 'Badge'
 				})
 			}
 		]
 	},
-	model: () => true,
+	model: (plan) => plan,
 	reached: (plan) => {
 		const tags = new Set<string>();
 		if (plan.customLabel) tags.add('custom-block-def');
+		if (plan.includeMedia) tags.add('with-media');
 		return tags;
 	},
 	driver: (plan, observe) => {
 		const initial: JsonDoc = {
 			children: [
 				{ id: 'h1', type: 'heading', data: { level: plan.level }, runs: [{ text: plan.heading }] },
-				{ id: 'b1', type: 'bullet', runs: [{ text: plan.bullet, marks: { bold: true } }] },
+				{
+					id: 'b1',
+					type: 'bullet',
+					runs: [
+						{ text: plan.bullet, marks: { bold: true } },
+						{ text: ' ' },
+						{ text: plan.linkText, marks: { link: 'https://edytor.dev' } }
+					]
+				},
 				{ id: 't1', type: 'todo', data: { checked: plan.checked }, runs: [{ text: plan.todo }] },
 				{ id: 'c1', type: 'code', data: { language: 'ts' }, runs: [{ text: plan.code }] },
+				{
+					id: 'tbl1',
+					type: 'table',
+					data: { columns: [{ id: 'cA', width: 140 }, { id: 'cB' }] },
+					children: [
+						{
+							id: 'r1',
+							type: 'tableRow',
+							children: [
+								{
+									id: 'ca',
+									type: 'tableCell',
+									data: { column: 'cA' },
+									runs: [{ text: plan.cellA }]
+								},
+								{
+									id: 'cb',
+									type: 'tableCell',
+									data: { column: 'cB' },
+									runs: [{ text: plan.cellB }]
+								}
+							]
+						}
+					]
+				},
+				{
+					id: 'cols1',
+					type: 'columns',
+					data: { count: 2 },
+					children: [
+						{
+							id: 'col1',
+							type: 'column',
+							children: [{ id: 'cp1', type: 'paragraph', runs: [{ text: plan.colLeft }] }]
+						},
+						{
+							id: 'col2',
+							type: 'column',
+							children: [{ id: 'cp2', type: 'paragraph', runs: [{ text: plan.colRight }] }]
+						}
+					]
+				},
+				...(plan.includeMedia
+					? [
+							{
+								id: 'img1',
+								type: 'image',
+								data: { src: 'https://example.com/pic.png', alt: 'Pic' }
+							}
+						]
+					: []),
 				...(plan.customLabel
 					? [
 							{
@@ -338,7 +454,7 @@ oracleProperty<ExportV9Plan, boolean>({
 		};
 		const ed = createEditor({
 			initial,
-			plugins: [richTextPlugin(), codePlugin(), tablePlugin(), columnsPlugin()],
+			plugins: [richTextPlugin(), codePlugin(), tablePlugin(), columnsPlugin(), imagePlugin()],
 			blocks: {
 				badge: {
 					tag: 'aside',
@@ -364,47 +480,83 @@ oracleProperty<ExportV9Plan, boolean>({
 		const localM = createLocalBackend({ initial: fromM });
 		const crdtM = createCrdtBackend({ initial: fromM });
 
-		const expectedTokens = [
-			plan.heading,
-			plan.bullet,
-			plan.todo,
-			plan.code,
-			...(plan.customLabel ? [plan.customLabel] : [])
-		];
-		const hText = normWS(textOfDoc(localH.toJSON()));
-		const mText = normWS(textOfDoc(localM.toJSON()));
-		const customPreserved =
-			!plan.customLabel ||
-			fromH.children.some((b) => b.type === 'badge' && b.data?.label === plan.customLabel);
-
-		const res = {
-			htmlTokensOk: expectedTokens.every((tok) => hText.includes(tok)),
-			mdTokensOk: expectedTokens.every((tok) => mText.includes(tok)),
-			htmlBackendParity: textOfDoc(localH.toJSON()) === textOfDoc(crdtH.toJSON()),
-			mdBackendParity: textOfDoc(localM.toJSON()) === textOfDoc(crdtM.toJSON()),
-			customPreserved
+		const obs: ExportObservation = {
+			fromH,
+			fromM,
+			localHText: normWS(textOfDoc(localH.toJSON())),
+			crdtHText: normWS(textOfDoc(crdtH.toJSON())),
+			localMText: normWS(textOfDoc(localM.toJSON())),
+			crdtMText: normWS(textOfDoc(crdtM.toJSON()))
 		};
 		localH.destroy();
 		crdtH.destroy();
 		localM.destroy();
 		crdtM.destroy();
 		ed.destroy();
-		observe('export-v9', res);
+		observe('export-v9', obs);
 	},
-	check: (_h, observations) => {
-		const o = observations[0]?.value as Record<string, boolean> | undefined;
+	check: (plan, observations) => {
+		const o = observations[0]?.value as ExportObservation | undefined;
+		if (!o) {
+			return violation(
+				'export-v9',
+				'Missing observation',
+				'one-document-export-v9-roundtrip-and-custom-kinds'
+			);
+		}
+		const expectedTokens = [
+			plan.heading,
+			plan.bullet,
+			plan.linkText,
+			plan.todo,
+			plan.code,
+			plan.cellA,
+			plan.cellB,
+			plan.colLeft,
+			plan.colRight,
+			...(plan.customLabel ? [plan.customLabel] : [])
+		];
+		const failures: string[] = [];
+		for (const tok of expectedTokens) {
+			if (!o.localHText.includes(tok)) failures.push(`html missing token ${tok}`);
+			if (!o.localMText.includes(tok)) failures.push(`md missing token ${tok}`);
+		}
+		if (o.localHText !== o.crdtHText) failures.push('html local/crdt mismatch');
+		if (o.localMText !== o.crdtMText) failures.push('md local/crdt mismatch');
+
+		// Structural & mark assertions on both HTML and Markdown round-trips
+		for (const [label, doc] of [
+			['html', o.fromH],
+			['md', o.fromM]
+		] as const) {
+			if (!findBlocks(doc, 'heading').some((h) => h.data?.level === plan.level))
+				failures.push(`${label} heading level ${plan.level} lost`);
+			if (!findBlocks(doc, 'bullet').length) failures.push(`${label} bullet lost`);
+			if (!findBlocks(doc, 'todo').some((t) => Boolean(t.data?.checked) === plan.checked))
+				failures.push(`${label} todo checked=${plan.checked} lost`);
+			if (!findBlocks(doc, 'code').length) failures.push(`${label} code block lost`);
+			if (!findBlocks(doc, 'table').length || findBlocks(doc, 'tableCell').length < 2)
+				failures.push(`${label} table cells lost`);
+			if (!hasMark(doc, 'bold', true)) failures.push(`${label} bold mark lost`);
+			if (!hasMark(doc, 'link', 'https://edytor.dev')) failures.push(`${label} link mark lost`);
+			if (
+				plan.includeMedia &&
+				!findBlocks(doc, 'image').some((img) => img.data?.src === 'https://example.com/pic.png')
+			)
+				failures.push(`${label} image src lost`);
+		}
+		if (findBlocks(o.fromH, 'columns').length < 1 || findBlocks(o.fromH, 'column').length < 2)
+			failures.push('html columns structure lost');
 		if (
-			o &&
-			o.htmlTokensOk &&
-			o.mdTokensOk &&
-			o.htmlBackendParity &&
-			o.mdBackendParity &&
-			o.customPreserved
+			plan.customLabel &&
+			!findBlocks(o.fromH, 'badge').some((b) => b.data?.label === plan.customLabel)
 		)
-			return pass;
+			failures.push('html custom badge block lost');
+
+		if (failures.length === 0) return pass;
 		return violation(
 			'export-v9',
-			`Export v9 round-trip failed: ${JSON.stringify(o)}`,
+			`Export v9 round-trip failed: ${failures.join('; ')}`,
 			'one-document-export-v9-roundtrip-and-custom-kinds'
 		);
 	},
@@ -414,18 +566,31 @@ oracleProperty<ExportV9Plan, boolean>({
 			history: { constructed: 'all-v9-blocks-and-custom-kind' },
 			law: 'one-document-export-v9-roundtrip-and-custom-kinds',
 			corrupt: (obs) =>
-				obs.map((o) => ({
-					...o,
-					value: { ...(o.value as Record<string, boolean>), customPreserved: false }
-				}))
+				obs.map((o) => {
+					const val = o.value as ExportObservation;
+					return {
+						...o,
+						value: {
+							...val,
+							fromH: {
+								...val.fromH,
+								children: val.fromH.children.filter((b) => b.type !== 'badge')
+							}
+						}
+					};
+				})
 		}
 	]
 });
 
-// ── Law 3: v9 CrdtBackend ↔ Headless Room Facade Role Parity ────────────────
+// ── Law 3: v9 CrdtBackend ↔ Headless Room Facade Role & Mark-Edge Parity ────
 
 type RoleParityPlan = {
-	readonly scenario: 'dissolve-2col' | 'hide-empty-3col' | 'table-col-reorder';
+	readonly scenario:
+		| 'dissolve-2col'
+		| 'hide-empty-3col'
+		| 'table-col-reorder'
+		| 'mark-edge-comment';
 	readonly textA: string;
 	readonly textB: string;
 };
@@ -434,7 +599,8 @@ const roleParityArb: fc.Arbitrary<RoleParityPlan> = fc.record({
 	scenario: fc.constantFrom(
 		'dissolve-2col' as const,
 		'hide-empty-3col' as const,
-		'table-col-reorder' as const
+		'table-col-reorder' as const,
+		'mark-edge-comment' as const
 	),
 	textA: safeWord,
 	textB: safeWord
@@ -444,26 +610,36 @@ const shapeOf = (doc: JsonDoc): unknown =>
 	doc.children.map((b) => ({
 		id: b.id,
 		type: b.type,
-		text: (b.runs ?? []).map((r) => ('atom' in r ? '\uFFFC' : r.text)).join(''),
+		runs: (b.runs ?? []).map((r) =>
+			'atom' in r
+				? { atom: r.type }
+				: { text: r.text, ...(r.marks && Object.keys(r.marks).length ? { marks: r.marks } : {}) }
+		),
 		children: shapeOf({ children: b.children ?? [] })
 	}));
+
+type RoleParityObs = {
+	readonly clientTree: unknown;
+	readonly roomTree: unknown;
+};
 
 oracleProperty<RoleParityPlan, boolean>({
 	id: 'one-document-client-and-room-role-parity',
 	owns: ['src/lib/crdt/v9/backend.ts#createCrdtBackend'],
 	law: {
 		statement:
-			'For every layout dissolve or { id } table column reorder on a shared YDoc, createCrdtBackend and headless attachDocument (defaultSemantics) project the exact same visible block tree and text.',
+			'For every layout dissolve, { id } table column reorder, or exclusive comment mark-edge edit synced across two independent YDocs, createCrdtBackend and headless loadDocument (defaultSemantics) project the exact same visible block tree, runs, and marks.',
 		authority:
-			'Phase 1 Step 3 client/room role parity in docs/archive/v10/edytor-v9x-to-v10-plan.md',
-		limits: 'Compares visible block id/type/text/children trees on shared defaultSemantics.'
+			'Phase 1 Step 3 client/room role and mark-edge parity in docs/archive/v10/edytor-v9x-to-v10-plan.md',
+		limits:
+			'Uses two independent YDocs synchronized strictly by encoded Yjs updates (never sharing a YDoc instance).'
 	},
 	histories: {
 		arbitrary: roleParityArb,
 		runs: 30,
 		fixedSeeds: [2403],
-		bases: 3,
-		states: ['dissolve-2col', 'hide-empty-3col', 'table-col-reorder'],
+		bases: 4,
+		states: ['dissolve-2col', 'hide-empty-3col', 'table-col-reorder', 'mark-edge-comment'],
 		constructed: [
 			{
 				name: 'dissolve-two-column-layout',
@@ -487,14 +663,23 @@ oracleProperty<RoleParityPlan, boolean>({
 					textA: 'First',
 					textB: 'Second'
 				})
+			},
+			{
+				name: 'exclusive-comment-mark-edge',
+				enters: ['mark-edge-comment'],
+				build: (): RoleParityPlan => ({
+					scenario: 'mark-edge-comment',
+					textA: 'Quoted',
+					textB: 'Tail'
+				})
 			}
 		]
 	},
 	model: () => true,
 	reached: (plan) => new Set([plan.scenario]),
 	driver: (plan, observe) => {
+		// Two completely independent YDocs synced ONLY via encoded updates!
 		const backend = createCrdtBackend({ semantics: defaultSemantics });
-		const roomDoc = attachDocument(backend.ydoc, { semantics: defaultSemantics });
 
 		if (plan.scenario === 'dissolve-2col') {
 			backend.seed({
@@ -547,7 +732,7 @@ oracleProperty<RoleParityPlan, boolean>({
 				]
 			});
 			backend.commit([{ op: 'remove', ids: ['p2'], promote: false }]);
-		} else {
+		} else if (plan.scenario === 'table-col-reorder') {
 			backend.seed({
 				children: [
 					{
@@ -577,24 +762,72 @@ oracleProperty<RoleParityPlan, boolean>({
 					}
 				]
 			});
-			// Reversing columns order in table.data.columns updates both views identically
 			backend.commit([
 				{ op: 'patch', target: 'T1', data: { columns: [{ id: 'colB' }, { id: 'colA' }] } }
 			]);
+		} else {
+			// Concurrent insert at the right edge of a `comment:t1` mark:
+			// `comment` has edge 'exclusive' in defaultSemantics, so typing at the end must stay OUTSIDE the mark.
+			backend.seed({
+				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: plan.textA }] }]
+			});
+			const peer = loadDocument(backend.encodeState(), {
+				actor: { id: 'room-peer' },
+				semantics: defaultSemantics
+			});
+			peer.sync();
+			// Client writes the comment mark over `textA` using its own mark-edge table
+			backend.commit([
+				{
+					op: 'format',
+					block: 'p1',
+					offset: 0,
+					len: plan.textA.length,
+					marks: { 'comment:t1': true }
+				}
+			]);
+			// Remote peer concurrently appends `textB` at the exact end of `textA`
+			peer.transact(() => {
+				peer.facade.insertText('p1', plan.textA.length, plan.textB);
+			});
+			// Exchange updates both ways across the two independent YDocs
+			const peerBytes = peer.encode();
+			Y.applyUpdate(peer.doc, backend.encodeState(), 'remote');
+			backend.applyUpdate(peerBytes, 'remote');
+			const clientTree = shapeOf(backend.toJSON());
+			const roomTree = shapeOf(toRuns(peer.toJSON()));
+			// Also check that `textB` did NOT absorb `comment:t1`
+			const runs = backend.block('p1')?.runs ?? [];
+			const tailRun = runs.at(-1);
+			const tailClean =
+				!!tailRun &&
+				!('atom' in tailRun) &&
+				tailRun.text === plan.textB &&
+				!tailRun.marks?.['comment:t1'];
+			peer.destroy();
+			backend.destroy();
+			observe('role-parity', {
+				clientTree,
+				roomTree: tailClean ? roomTree : { error: 'comment mark leaked onto concurrent tail', runs }
+			});
+			return;
 		}
 
+		// Sync client bytes into a brand-new, separate room YDoc via loadDocument
+		const roomDoc = loadDocument(backend.encodeState(), {
+			actor: { id: 'room' },
+			semantics: defaultSemantics
+		});
+		roomDoc.sync();
 		const clientTree = shapeOf(backend.toJSON());
 		const roomTree = shapeOf(toRuns(roomDoc.toJSON()));
-		const matched = JSON.stringify(clientTree) === JSON.stringify(roomTree);
 		roomDoc.destroy();
 		backend.destroy();
-		observe('role-parity', { matched, clientTree, roomTree });
+		observe('role-parity', { clientTree, roomTree });
 	},
 	check: (_h, observations) => {
-		const o = observations[0]?.value as
-			| { matched: boolean; clientTree: unknown; roomTree: unknown }
-			| undefined;
-		if (o?.matched) return pass;
+		const o = observations[0]?.value as RoleParityObs | undefined;
+		if (o && JSON.stringify(o.clientTree) === JSON.stringify(o.roomTree)) return pass;
 		return violation(
 			'role-parity',
 			`Client/room role parity mismatch:\nclient=${JSON.stringify(o?.clientTree)}\nroom=${JSON.stringify(o?.roomTree)}`,
@@ -607,10 +840,16 @@ oracleProperty<RoleParityPlan, boolean>({
 			history: { constructed: 'dissolve-two-column-layout' },
 			law: 'one-document-client-and-room-role-parity',
 			corrupt: (obs) =>
-				obs.map((o) => ({
-					...o,
-					value: { ...(o.value as Record<string, unknown>), matched: false }
-				}))
+				obs.map((o) => {
+					const val = o.value as RoleParityObs;
+					return {
+						...o,
+						value: {
+							clientTree: [{ id: 'L1', type: 'columns', runs: [], children: [] }],
+							roomTree: val.roomTree
+						}
+					};
+				})
 		}
 	]
 });

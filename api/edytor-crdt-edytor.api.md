@@ -1280,7 +1280,7 @@ declare const bindCrdt: (Y: EngineApi) => {
                     };
                 }) => boolean;
                 collides: (doc: import("./engine-api.js").EngineDoc, specs: readonly import("./index.js").BlockSpec[]) => boolean;
-                writeSplit: (doc: import("./engine-api.js").EngineDoc, id: import("./index.js").BlockId, offset: number, newId: import("./index.js").BlockId, tail: import("./placement/model.js").SplitTail, parent: import("./index.js").BlockId | null, index: number) => import("./placement/slots.js").Unit;
+                writeSplit: (doc: import("./engine-api.js").EngineDoc, id: import("./index.js").BlockId, offset: number, newId: import("./index.js").BlockId, tail: import("./placement/model.js").SplitTail, parent: import("./index.js").BlockId | null, index: number, v?: import("./placement/model.js").ModelView) => import("./placement/slots.js").Unit;
                 ownText: (doc: import("./engine-api.js").EngineDoc, id: import("./index.js").BlockId) => {
                     from: unknown;
                     to: number;
@@ -1508,7 +1508,7 @@ declare const bindCrdt: (Y: EngineApi) => {
                 };
             }) => boolean;
             collides: (doc: import("./engine-api.js").EngineDoc, specs: readonly import("./index.js").BlockSpec[]) => boolean;
-            writeSplit: (doc: import("./engine-api.js").EngineDoc, id: import("./index.js").BlockId, offset: number, newId: import("./index.js").BlockId, tail: import("./placement/model.js").SplitTail, parent: import("./index.js").BlockId | null, index: number) => import("./placement/slots.js").Unit;
+            writeSplit: (doc: import("./engine-api.js").EngineDoc, id: import("./index.js").BlockId, offset: number, newId: import("./index.js").BlockId, tail: import("./placement/model.js").SplitTail, parent: import("./index.js").BlockId | null, index: number, v?: import("./placement/model.js").ModelView) => import("./placement/slots.js").Unit;
             ownText: (doc: import("./engine-api.js").EngineDoc, id: import("./index.js").BlockId) => {
                 from: unknown;
                 to: number;
@@ -2513,7 +2513,7 @@ declare const bindEdytorDoc: (Y: EngineApi) => {
                 };
             }) => boolean;
             collides: (doc: EngineDoc, specs: readonly import("./index.js").BlockSpec[]) => boolean;
-            writeSplit: (doc: EngineDoc, id: BlockId, offset: number, newId: BlockId, tail: SplitTail, parent: BlockId | null, index: number) => import("./placement/slots.js").Unit;
+            writeSplit: (doc: EngineDoc, id: BlockId, offset: number, newId: BlockId, tail: SplitTail, parent: BlockId | null, index: number, v?: ModelView) => import("./placement/slots.js").Unit;
             ownText: (doc: EngineDoc, id: BlockId) => {
                 from: unknown;
                 to: number;
@@ -2741,7 +2741,7 @@ declare const bindEdytorDoc: (Y: EngineApi) => {
             };
         }) => boolean;
         collides: (doc: EngineDoc, specs: readonly import("./index.js").BlockSpec[]) => boolean;
-        writeSplit: (doc: EngineDoc, id: BlockId, offset: number, newId: BlockId, tail: SplitTail, parent: BlockId | null, index: number) => import("./placement/slots.js").Unit;
+        writeSplit: (doc: EngineDoc, id: BlockId, offset: number, newId: BlockId, tail: SplitTail, parent: BlockId | null, index: number, v?: ModelView) => import("./placement/slots.js").Unit;
         ownText: (doc: EngineDoc, id: BlockId) => {
             from: unknown;
             to: number;
@@ -3362,6 +3362,7 @@ export type RunView = {
     roles: (roles: DisplayRoles) => void;
     displayType: (id: BlockId) => string | undefined;
     dissolved: (id: BlockId) => boolean;
+    rawView: () => ModelView;
     track: () => {
         end: () => Folded;
         quiet: (write: () => void) => void;

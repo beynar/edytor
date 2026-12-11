@@ -47,6 +47,58 @@ const describeTx = (tx: Tx, labels: Required<AnnouncerLabels>): string | null =>
 	return null;
 };
 
+type HistoryTracker = {
+	dir: 'undo' | 'redo' | null;
+	refs: number;
+	origUndo: Editor['backend']['undo'];
+	origRedo: Editor['backend']['redo'];
+};
+
+const retainHistoryTracker = (backend: Editor['backend']): HistoryTracker => {
+	const bp = portsOf(backend);
+	let tracker = bp.announcerHist as HistoryTracker | undefined;
+	if (!tracker) {
+		const origUndo = backend.undo;
+		const origRedo = backend.redo;
+		const t: HistoryTracker = { dir: null, refs: 0, origUndo, origRedo };
+		backend.undo = () => {
+			t.dir = 'undo';
+			try {
+				return origUndo();
+			} finally {
+				t.dir = null;
+			}
+		};
+		backend.redo = () => {
+			t.dir = 'redo';
+			try {
+				return origRedo();
+			} finally {
+				t.dir = null;
+			}
+		};
+		bp.announcerHist = tracker = t;
+	}
+	tracker.refs++;
+	return tracker;
+};
+
+const releaseHistoryTracker = (backend: Editor['backend'], tracker: HistoryTracker): void => {
+	if (--tracker.refs > 0) return;
+	backend.undo = tracker.origUndo;
+	backend.redo = tracker.origRedo;
+	const bp = portsOf(backend);
+	if (bp.announcerHist === tracker) delete bp.announcerHist;
+};
+
+const mergeLabels = (overrides?: AnnouncerLabels): Required<AnnouncerLabels> => {
+	const out: Record<string, unknown> = { ...announcerLabels };
+	if (overrides) {
+		for (const [k, v] of Object.entries(overrides)) if (v !== undefined) out[k] = v;
+	}
+	return out as Required<AnnouncerLabels>;
+};
+
 /**
  * Screen-reader live region announcer plugin: mounts a visually hidden
  * `aria-live="polite"` status node and announces local structural edits and history steps.
@@ -54,7 +106,7 @@ const describeTx = (tx: Tx, labels: Required<AnnouncerLabels>): string | null =>
 export const announcerPlugin =
 	(options: AnnouncerOptions = {}): Plugin =>
 	(editor) => {
-		const labels: Required<AnnouncerLabels> = { ...announcerLabels, ...options.labels };
+		const labels = mergeLabels(options.labels);
 		const host = options.container ?? (typeof document !== 'undefined' ? document.body : null);
 		let el: HTMLDivElement | null = null;
 		if (host) {
@@ -80,27 +132,8 @@ export const announcerPlugin =
 		ports.announce = say;
 
 		let pending: string | null = null;
-		let historyDir: 'undo' | 'redo' | null = null;
-
 		const { backend } = editor;
-		const origUndo = backend.undo;
-		const origRedo = backend.redo;
-		backend.undo = () => {
-			historyDir = 'undo';
-			try {
-				return origUndo();
-			} finally {
-				historyDir = null;
-			}
-		};
-		backend.redo = () => {
-			historyDir = 'redo';
-			try {
-				return origRedo();
-			} finally {
-				historyDir = null;
-			}
-		};
+		const tracker = retainHistoryTracker(backend);
 
 		return {
 			onBeforeCommit: (tx) => {
@@ -110,7 +143,7 @@ export const announcerPlugin =
 				if (!change.local) return;
 				if (change.history) {
 					pending = null;
-					say(historyDir === 'redo' ? labels.redo : labels.undo);
+					say(tracker.dir === 'redo' ? labels.redo : labels.undo);
 					return;
 				}
 				if (pending) {
@@ -120,8 +153,7 @@ export const announcerPlugin =
 				}
 			},
 			onDestroy: () => {
-				backend.undo = origUndo;
-				backend.redo = origRedo;
+				releaseHistoryTracker(backend, tracker);
 				if (ports.announce === say) delete ports.announce;
 				el?.remove();
 				el = null;

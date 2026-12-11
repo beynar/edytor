@@ -12,6 +12,7 @@ export type PluginKey<T> = {
 type Slot<T> = {
 	has: boolean;
 	value: T | undefined;
+	rev: number;
 	subs: Set<(value: T | undefined) => void>;
 };
 
@@ -23,7 +24,19 @@ export const pluginKey = <T>(name = 'plugin'): PluginKey<T> => {
 	const store = new WeakMap<Editor, Slot<T>>();
 	const slotOf = (editor: Editor): Slot<T> =>
 		store.get(editor) ??
-		store.set(editor, { has: false, value: undefined, subs: new Set() }).get(editor)!;
+		store.set(editor, { has: false, value: undefined, rev: 0, subs: new Set() }).get(editor)!;
+	const notify = (slot: Slot<T>) => {
+		const rev = ++slot.rev;
+		const value = slot.value;
+		for (const fn of [...slot.subs]) {
+			if (slot.rev !== rev) return;
+			try {
+				fn(value);
+			} catch (e) {
+				console.error(e);
+			}
+		}
+	};
 
 	const key: PluginKey<T> = {
 		name,
@@ -32,7 +45,7 @@ export const pluginKey = <T>(name = 'plugin'): PluginKey<T> => {
 			const slot = slotOf(editor);
 			slot.has = true;
 			slot.value = value;
-			for (const fn of slot.subs) fn(value);
+			notify(slot);
 			return value;
 		},
 		update: (editor, fn) => key.set(editor, fn(key.get(editor))),
@@ -42,7 +55,7 @@ export const pluginKey = <T>(name = 'plugin'): PluginKey<T> => {
 			slot.has = false;
 			slot.value = undefined;
 			if (!slot.subs.size) store.delete(editor);
-			else for (const fn of slot.subs) fn(undefined);
+			else notify(slot);
 			return true;
 		},
 		subscribe: (editor, fn) => {

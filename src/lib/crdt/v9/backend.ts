@@ -263,7 +263,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			);
 	}
 
-	const view = () => runsView.view();
+	let inCommit = false;
+	const view = () => (inCommit ? runsView.rawView() : runsView.view());
 	const moveTo = (
 		v: ReturnType<typeof modelView>,
 		ids: readonly BlockId[],
@@ -308,7 +309,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	});
 
 	const needStream = (id: BlockId, claim = false) => {
-		const { own } = modelView(doc);
+		const { own } = view();
 		if (claim ? own.streamOf(id) !== undefined : (own.display(id) ?? []).length > 0) return;
 		const { from, to } = ownText(doc, id);
 		BA.retarget(doc, id, from, to);
@@ -316,7 +317,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 
 	const collectRemoved = (id: BlockId, out: BlockId[]) => {
 		out.push(id);
-		for (const kid of runsView.view().kids.get(id) ?? []) collectRemoved(kid.id, out);
+		for (const kid of view().kids.get(id) ?? []) collectRemoved(kid.id, out);
 	};
 
 	const applyData = (node: ReturnType<EngineDoc['get']>, data: Record<string, unknown>) => {
@@ -365,11 +366,12 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 				doc.transact(() => {
 					stampMeta(doc);
 					const frame = runsView.track();
+					inCommit = true;
 					try {
 						let batch: readonly Op[] = ops;
 						for (let pass = 0; batch.length && pass < 8; pass++) {
 							for (const op of batch) {
-								const v = modelView(doc);
+								const v = view();
 								const { blocks, own } = v;
 								switch (op.op) {
 									case 'splice': {
@@ -382,7 +384,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										if (del > 0) deleteRange(doc, blocks, own, op.block, off, del);
 										if (hasIns) {
 											needStream(op.block);
-											const v2 = modelView(doc);
+											const v2 = view();
 											insertIntoText(
 												doc,
 												v2.blocks,
@@ -441,12 +443,12 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 											? live.sort((a, b) => depthIn(v, b) - depthIn(v, a))
 											: live;
 										const markDeleted = (rid: BlockId) => {
-											for (const did of runsView.view().displays(rid))
+											for (const did of view().displays(rid))
 												blockNodeOf(doc, did)?.setAttr(delKey, true);
 										};
 										for (const id of order) {
 											if (op.promote) {
-												const v2 = modelView(doc);
+												const v2 = view();
 												const kids = (v2.kids.get(id) ?? [])
 													.map((k) => k.id)
 													.filter((k) => !remSet.has(k));
@@ -505,7 +507,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 									case 'split': {
 										if (!isLiveIn(v, op.block)) break;
 										needStream(op.block);
-										const v2 = modelView(doc);
+										const v2 = view();
 										const parent = slotOf(v2, op.block)?.parent ?? null;
 										const siblings = v2.kids.get(parent) ?? [];
 										const posIdx = siblings.findIndex((k) => k.id === op.block);
@@ -521,7 +523,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 													defaultType
 											},
 											parent,
-											posIdx >= 0 ? posIdx + 1 : siblings.length
+											posIdx >= 0 ? posIdx + 1 : siblings.length,
+											v2
 										);
 										break;
 									}
@@ -534,7 +537,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										)
 											break;
 										needStream(op.into, true);
-										const v2 = modelView(doc);
+										const v2 = view();
 										const kids = (v2.kids.get(op.from) ?? []).map((k) => k.id);
 										if (kids.length) {
 											const intoKids = v2.kids.get(op.into) ?? [];
@@ -544,7 +547,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 													: -1;
 											moveTo(v2, kids, op.into, fromIdx >= 0 ? fromIdx + 1 : intoKids.length);
 										}
-										frame.quiet(() => claimInto(modelView(doc).own, op.from, op.into));
+										frame.quiet(() => claimInto(view().own, op.from, op.into));
 										break;
 									}
 								}
@@ -554,6 +557,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 						}
 						if (next && batch.length) console.warn('[edytor] normalize cap');
 					} finally {
+						inCommit = false;
 						frame.end();
 					}
 				}, yOrigin);
@@ -616,7 +620,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	const childrenCache = new WeakMap<readonly { readonly id: BlockId }[], readonly BlockId[]>();
 	const EMPTY_IDS: readonly BlockId[] = [];
 	const childrenOf = (parent: BlockId | null): readonly BlockId[] => {
-		const list = runsView.view().kids.get(parent);
+		const list = view().kids.get(parent);
 		if (!list?.length) return EMPTY_IDS;
 		let ids = childrenCache.get(list);
 		if (!ids) childrenCache.set(list, (ids = list.map((k) => k.id)));
@@ -658,9 +662,9 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		docData: () => readData(doc.get(DOC_DATA_ROOT)) ?? {},
 		children: childrenOf,
 		block,
-		order: () => runsView.view().order.ids,
-		indexOf: (id) => runsView.view().order.at.get(id) ?? -1,
-		parentOf: (id) => slotOf(runsView.view(), id)?.parent ?? null,
+		order: () => view().order.ids,
+		indexOf: (id) => view().order.at.get(id) ?? -1,
+		parentOf: (id) => slotOf(view(), id)?.parent ?? null,
 		positionOf: (id) => {
 			const v = view();
 			const s = slotOf(v, id);

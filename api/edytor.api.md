@@ -4638,6 +4638,7 @@ type $$ComponentProps = {
     marks?: Record<string, SvelteMarkDef>;
     keymap?: Record<string, KeyHandler>;
     defaultBlockType?: string;
+    semantics?: DocumentSemanticsConfig;
     placeholder?: string;
     readonly?: boolean;
     id?: string;

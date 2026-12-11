@@ -6,8 +6,7 @@
  * kinds' forms ({@link bundledForms}); in a view, pass the editor
  * (`kinds: editor`) to read its own records, your kinds included.
  */
-import type { BlockSpec, JsonDoc } from '../core/types.js';
-import { toFormShape } from '../crdt/v9/json.js';
+import { toFormShape, type BlockSpec, type JsonDoc } from '../crdt/v9/json.js';
 import { migrateV8Json } from '../crdt/v9/migrate-json.js';
 import type { JSONBlock, JSONDoc } from '$lib/utils/json.js';
 import { blocksToHtml, type ExportKinds } from './helpers/serializeClipboardFragment.js';
@@ -36,18 +35,19 @@ import {
 	tocForms,
 	type KindForms
 } from './forms.js';
-import {
-	textToBlocks,
-	type MarkdownComponents,
-	type MarkdownOptions as BaseMarkdownOptions
-} from './markdown.js';
+import { textToBlocks, type MarkdownComponents, type MarkdownOptions } from './markdown.js';
 import { mdxComponent } from './mdx.js';
 import { iconOf } from './helpers/callouts.js';
 import type { BlockForms } from './forms.js';
 
 export { escapeHtml } from './helpers/serializeClipboardFragment.js';
 export { kindsOf, type V9EditorKinds } from './kinds.js';
-export { textToBlocks, type MarkdownComponents, type MarkdownIssue } from './markdown.js';
+export {
+	textToBlocks,
+	type MarkdownComponents,
+	type MarkdownIssue,
+	type MarkdownOptions
+} from './markdown.js';
 export { mdxComponent } from './mdx.js';
 export {
 	codeForms,
@@ -70,12 +70,6 @@ export {
 } from './forms.js';
 export type { ExportKinds, HtmlParser };
 export type { MarkdownContext } from './markdownWriter.js';
-
-/** Options for {@link fromMarkdown} (extends {@link textToBlocks} options with `schema`). */
-export type MarkdownOptions = BaseMarkdownOptions & {
-	/** Output JSON schema: `8` (`JSONDoc`, default in 9.x) or `9` (canonical v9 `JsonDoc`). */
-	schema?: 8 | 9;
-};
 
 /**
  * Every bundled kind's, mark's and atom's forms, with each plugin's
@@ -137,8 +131,6 @@ export type ImportOptions = ExportOptions & {
 	 * runs or loads.
 	 */
 	DOMParser?: HtmlParser;
-	/** Output JSON schema: `8` (`JSONDoc`, default in 9.x) or `9` (canonical v9 `JsonDoc`). */
-	schema?: 8 | 9;
 };
 
 const isView = (kinds: KindForms | ExportKinds | V9EditorKinds): kinds is ExportKinds =>
@@ -268,14 +260,12 @@ export const toMarkdown = (
 export const fromMarkdown: {
 	(source: string, options: MarkdownOptions & { schema: 9 }): JsonDoc;
 	(source: string, options?: MarkdownOptions & { schema?: 8 }): JSONDoc;
-	(source: string, options?: MarkdownOptions): JSONDoc | JsonDoc;
-} = ((source: string, options: MarkdownOptions = {}): JSONDoc | JsonDoc => {
+} = ((source: string, options: MarkdownOptions & { schema?: 8 | 9 } = {}): JSONDoc | JsonDoc => {
 	const parsed: JSONDoc = { children: textToBlocks(source, options) };
 	return options.schema === 9 ? migrateV8Json(parsed).doc : parsed;
 }) as {
 	(source: string, options: MarkdownOptions & { schema: 9 }): JsonDoc;
 	(source: string, options?: MarkdownOptions & { schema?: 8 }): JSONDoc;
-	(source: string, options?: MarkdownOptions): JSONDoc | JsonDoc;
 };
 
 /** A parsed line's type resolved (its parent's default child), its empty data and children dropped. */
@@ -310,8 +300,7 @@ const settle = (
 export const fromHTML: {
 	(html: string, options: ImportOptions & { schema: 9 }): JsonDoc;
 	(html: string, options?: ImportOptions & { schema?: 8 }): JSONDoc;
-	(html: string, options?: ImportOptions): JSONDoc | JsonDoc;
-} = ((html: string, options: ImportOptions = {}): JSONDoc | JsonDoc => {
+} = ((html: string, options: ImportOptions & { schema?: 8 | 9 } = {}): JSONDoc | JsonDoc => {
 	const records = recordsOf(options.kinds, bundledRead, {
 		blocks: parseExtras(),
 		marks: {},
@@ -343,5 +332,4 @@ export const fromHTML: {
 }) as {
 	(html: string, options: ImportOptions & { schema: 9 }): JsonDoc;
 	(html: string, options?: ImportOptions & { schema?: 8 }): JSONDoc;
-	(html: string, options?: ImportOptions): JSONDoc | JsonDoc;
 };

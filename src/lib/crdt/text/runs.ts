@@ -198,6 +198,8 @@ export type RunView = {
 	 * without a delete mark, its children shown in its slot.
 	 */
 	dissolved: (id: BlockId) => boolean;
+	/** Un-dissolved view (keeps table column order and real deletes/merges, omits transient shell hiding). */
+	rawView: () => ModelView;
 	/**
 	 * Track the folds from now on (the write funnel's frame): `end()` folds
 	 * what is pending and returns the facets every fold since `track()` saw

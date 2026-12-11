@@ -78,9 +78,6 @@ export declare class AttachedDocument {
     read(options?: {
         schema?: 8;
     }): JSONDoc;
-    read(options?: {
-        schema?: 8 | 9;
-    }): JSONDoc | JsonDoc;
     alarm(): Promise<void>;
     reset(): Promise<void>;
     records(only?: RowKind): StoredRecord[];
@@ -564,9 +561,6 @@ export declare class DocumentRoom<Env = DocumentRoomEnv> extends DurableObject<E
     read(options?: {
         schema?: 8;
     }): JSONDoc;
-    read(options?: {
-        schema?: 8 | 9;
-    }): JSONDoc | JsonDoc;
     get facade(): DocumentOperations;
     get doc(): YDoc | null;
     get failure(): Error | null;

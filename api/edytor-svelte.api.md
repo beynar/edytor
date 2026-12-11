@@ -418,6 +418,39 @@ export interface Tx {
 }
 ```
 
+#### crdt/doc/types.d.ts#BlockRole
+
+```ts
+export type BlockRole = {
+    void?: boolean;
+    island?: boolean;
+    lines?: boolean;
+    layout?: boolean;
+    table?: boolean;
+    atomic?: readonly (string | readonly string[])[];
+};
+```
+
+#### crdt/document.d.ts#DocumentSemanticsConfig
+
+```ts
+export type DocumentSemanticsConfig = {
+    roles?: Record<string, BlockRole>;
+    rendersContent?: Record<string, boolean>;
+    defaultChild?: Record<string, string>;
+    defaultType?: string;
+    marks?: Record<string, {
+        edge?: MarkEdge;
+    }>;
+};
+```
+
+#### crdt/text/marks.d.ts#MarkEdge
+
+```ts
+export type MarkEdge = 'inclusive' | 'exclusive' | 'side-dependent';
+```
+
 #### crdt/v9/json.d.ts#AtomRun
 
 ```ts
@@ -519,6 +552,7 @@ type $$ComponentProps = {
     marks?: Record<string, SvelteMarkDef>;
     keymap?: Record<string, KeyHandler>;
     defaultBlockType?: string;
+    semantics?: DocumentSemanticsConfig;
     placeholder?: string;
     readonly?: boolean;
     id?: string;

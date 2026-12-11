@@ -10,7 +10,13 @@ import { blocksSelection, caret, point, rangeSelection } from '../../src/lib/cor
 import type { JsonDoc } from '../../src/lib/core/types.js';
 import { CLIENT_PREFIX } from '../../src/lib/crdt/attribution/attribution.js';
 import type { EngineDoc, EngineNode } from '../../src/lib/crdt/engine-api.js';
-import { ATTRIBUTION_ROOT, CONTENT, DEL_PREFIX, REGISTRY_KEY } from '../../src/lib/crdt/schema.js';
+import {
+	ATTRIBUTION_ROOT,
+	CONTENT,
+	DEL_PREFIX,
+	NONCE,
+	REGISTRY_KEY
+} from '../../src/lib/crdt/schema.js';
 import { createCrdtBackend } from '../../src/lib/crdt/v9/backend.js';
 import { applyRoomAccess, connectSync, type RoomAccess } from '../../src/lib/crdt/v9/sync.js';
 import {
@@ -1576,6 +1582,377 @@ describe('v9.4 Opus Round-2 regressions through DocumentRoom(access: "suggest")'
 				expect(peerEditor.doc.toJSON()).toEqual(adaEditor.doc.toJSON());
 			});
 			expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual(['Hello']);
+			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
+		} finally {
+			cleanup();
+		}
+	});
+});
+
+describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: "suggest")', () => {
+	const suggestRefusals = async (roomName: string, user?: string) =>
+		inRoom(roomName, (r) =>
+			r.refusals.filter(
+				(x) =>
+					x.reason === 'suggest-only' &&
+					(user === undefined || (x.detail as { user?: string } | undefined)?.user === user)
+			)
+		);
+
+	const textsOf = (doc: JsonDoc): string[] =>
+		doc.children.map((b) => (b.runs ?? []).map((r) => ('text' in r ? r.text : '')).join(''));
+
+	const findMintedWriter = (ydoc: EngineDoc, userId: string): number => {
+		const attr = ydoc.get(ATTRIBUTION_ROOT);
+		for (const key of attr.attrKeys()) {
+			if (!key.startsWith(CLIENT_PREFIX)) continue;
+			if (attr.getAttr(key) !== userId) continue;
+			const w = Number(key.slice(CLIENT_PREFIX.length));
+			if (w !== ydoc.clientID) return w;
+		}
+		throw new Error(`No minted writer found for ${userId}`);
+	};
+
+	const setupRoom = async (roomName: string, tag: string, initial: JsonDoc, peerId = 'sam') => {
+		const adaBackend = createCrdtBackend({ initial });
+		const adaEditor = createEditor({
+			backend: adaBackend,
+			plugins: [reviewPlugin({ user: { id: 'ada', name: 'Ada' }, mode: 'edit' })]
+		});
+		const adaReview = getReviewController(adaEditor)!;
+		let adaSynced = false;
+		const adaSync = connectSync(adaBackend, {
+			room: roomName,
+			url: peerWsUrl(`ada-${tag}`),
+			offline: false,
+			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
+			params: { user: 'ada', access: 'write', replica: String(adaBackend.ydoc.clientID) },
+			onSynced: () => {
+				adaSynced = true;
+			}
+		});
+		const offAda = applyRoomAccess(adaEditor, adaSync);
+		const expectedTexts = textsOf(initial);
+		await vi.waitFor(() => expect(adaSynced).toBe(true));
+		await vi.waitFor(async () => {
+			expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual(expectedTexts);
+		});
+
+		const peerBackend = createCrdtBackend();
+		const peerEditor = createEditor({
+			backend: peerBackend,
+			plugins: [reviewPlugin({ user: { id: peerId, name: peerId }, mode: 'edit' })]
+		});
+		const peerReview = getReviewController(peerEditor)!;
+		let peerSynced = false;
+		const peerSync = connectSync(peerBackend, {
+			room: roomName,
+			url: peerWsUrl(`${peerId}-${tag}`),
+			offline: false,
+			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
+			params: { user: peerId, access: 'suggest', replica: String(peerBackend.ydoc.clientID) },
+			onSynced: () => {
+				peerSynced = true;
+			}
+		});
+		const offPeer = applyRoomAccess(peerEditor, peerSync);
+		await vi.waitFor(() => {
+			expect(peerSynced).toBe(true);
+			expect(peerSync.access).toBe('suggest');
+			expect(peerReview.mode).toBe('suggest');
+			expect(textsOf(peerEditor.doc.toJSON())).toEqual(expectedTexts);
+		});
+
+		const cleanup = () => {
+			offPeer();
+			offAda();
+			peerEditor.destroy();
+			adaEditor.destroy();
+			peerSync.destroy();
+			adaSync.destroy();
+			peerBackend.destroy();
+			adaBackend.destroy();
+		};
+		return { adaBackend, adaEditor, adaReview, peerBackend, peerEditor, peerReview, cleanup };
+	};
+
+	const baseInitial = (): JsonDoc => ({
+		children: [
+			{ id: 'p0', type: 'paragraph', runs: [{ text: 'before' }] },
+			{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello World' }] },
+			{ id: 'p2', type: 'paragraph', runs: [{ text: 'after' }] }
+		]
+	});
+
+	it('P0 bypasses 1-4: malicious suggest-only frames (registry delete, origin-before-boundary self-claim+del, nonce tamper, foreign split boundary) are all stripped and Ada keeps all text', async () => {
+		const attacks: Array<{
+			name: string;
+			needsSplit: boolean;
+			attack: (malDoc: EngineDoc, splitId: string | null, writer: number) => void;
+		}> = [
+			{
+				name: 'registry-delete',
+				needsSplit: true,
+				attack: (malDoc, splitId) => {
+					malDoc.transact(() => {
+						malDoc.get(REGISTRY_KEY).deleteAttr(splitId!);
+					});
+				}
+			},
+			{
+				name: 'self-claim-plus-del',
+				needsSplit: true,
+				attack: (malDoc, splitId, writer) => {
+					malDoc.transact(() => {
+						const p1Node = malDoc.get(REGISTRY_KEY).getAttr('p1') as EngineNode;
+						const p1Content = p1Node.getAttr(CONTENT) as EngineNode;
+						const splitNode = malDoc.get(REGISTRY_KEY).getAttr(splitId!) as EngineNode;
+						p1Content.insert(5, [{ m: splitId! }]);
+						splitNode.setAttr(`${DEL_PREFIX}${writer}`, true);
+					});
+				}
+			},
+			{
+				name: 'nonce-tamper',
+				needsSplit: true,
+				attack: (malDoc, splitId, writer) => {
+					malDoc.transact(() => {
+						const splitNode = malDoc.get(REGISTRY_KEY).getAttr(splitId!) as EngineNode;
+						splitNode.setAttr(NONCE, 999);
+						splitNode.setAttr(`${DEL_PREFIX}${writer}`, true);
+					});
+				}
+			},
+			{
+				name: 'nonce-delete',
+				needsSplit: true,
+				attack: (malDoc, splitId) => {
+					malDoc.transact(() => {
+						const splitNode = malDoc.get(REGISTRY_KEY).getAttr(splitId!) as EngineNode;
+						splitNode.deleteAttr(NONCE);
+					});
+				}
+			},
+			{
+				name: 'foreign-boundary',
+				needsSplit: false,
+				attack: (malDoc) => {
+					malDoc.transact(() => {
+						const p1Node = malDoc.get(REGISTRY_KEY).getAttr('p1') as EngineNode;
+						const p2Node = malDoc.get(REGISTRY_KEY).getAttr('p2') as EngineNode;
+						const p1Content = p1Node.getAttr(CONTENT) as EngineNode;
+						const p2Nonce = p2Node.getAttr(NONCE);
+						p1Content.insert(0, [{ s: 'p2', n: p2Nonce }]);
+					});
+				}
+			}
+		];
+
+		for (const { name, needsSplit, attack } of attacks) {
+			const roomName = `v9-review-r3-p0-${name}`;
+			const { adaEditor, adaReview, peerBackend, peerEditor, cleanup } = await setupRoom(
+				roomName,
+				`r3-${name}`,
+				baseInitial(),
+				'mallory'
+			);
+			try {
+				let splitId: string | null = null;
+				if (needsSplit) {
+					peerEditor.setSelection(caret('p1', 5));
+					expect(splitBlock(peerEditor)).toBe(true);
+					peerBackend.stopCapturing();
+					splitId = peerEditor.doc.order()[2]!;
+					await vi.waitFor(() => {
+						expect(adaEditor.doc.block(splitId!)).toBeTruthy();
+						expect(adaEditor.doc.textOf(splitId!)).toBe(' World');
+					});
+				} else {
+					// Mint a writer via an innocuous typing suggestion first so Mallory has a bound writer.
+					peerEditor.setSelection(caret('p0', 6));
+					expect(insertText(peerEditor, '!')).toBe(true);
+					peerBackend.stopCapturing();
+					await vi.waitFor(() => expect(adaEditor.doc.textOf('p0')).toBe('before!'));
+				}
+				expect(await suggestRefusals(roomName, 'mallory')).toEqual([]);
+
+				const malDoc = peerBackend.ydoc as unknown as EngineDoc;
+				const writer = findMintedWriter(malDoc, 'mallory');
+				const prevClient = malDoc.clientID;
+				malDoc.clientID = writer;
+				try {
+					attack(malDoc, splitId, writer);
+				} finally {
+					malDoc.clientID = prevClient;
+				}
+
+				await vi.waitFor(async () => {
+					const refs = await suggestRefusals(roomName, 'mallory');
+					expect(refs.length).toBeGreaterThanOrEqual(1);
+				});
+
+				// Canonical room and Ada keep EVERY character of Ada's text.
+				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					'before',
+					'Hello World',
+					'after'
+				]);
+				expect(adaReview.rejectAll()).toBe(true);
+				await vi.waitFor(async () => {
+					expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+					expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+						'before',
+						'Hello World',
+						'after'
+					]);
+				});
+			} finally {
+				cleanup();
+			}
+		}
+	});
+
+	it('P1-A: legitimate merge-back, split-delete, and self-reject succeed with 0 refusals after Ada previously merged p1 into p0', async () => {
+		const roomName = 'v9-review-r3-p1a-merged-source';
+		const { adaBackend, adaEditor, peerBackend, peerEditor, peerReview, cleanup } = await setupRoom(
+			roomName,
+			'r3-p1a',
+			baseInitial(),
+			'sam'
+		);
+		try {
+			// Ada Backspace-merges p1 into p0 -> "beforeHello World" / "after"
+			adaEditor.setSelection(caret('p1', 0));
+			expect(deleteBackward(adaEditor)).toBe(true);
+			adaBackend.stopCapturing();
+			await vi.waitFor(() => {
+				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['beforeHello World', 'after']);
+			});
+
+			// 1) Sam splits inside p1's stream (displayed in p0) at "beforeHel|lo World" then presses Backspace
+			peerEditor.setSelection(caret('p0', 9));
+			expect(splitBlock(peerEditor)).toBe(true);
+			peerBackend.stopCapturing();
+			const split1 = peerEditor.doc.order()[1]!;
+			await vi.waitFor(() => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['beforeHel', 'lo World', 'after']);
+			});
+			peerEditor.setSelection(caret(split1, 0));
+			expect(deleteBackward(peerEditor)).toBe(true);
+			peerBackend.stopCapturing();
+			await vi.waitFor(async () => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['beforeHello World', 'after']);
+				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['beforeHello World', 'after']);
+				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					'beforeHello World',
+					'after'
+				]);
+			});
+			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
+
+			// 2) Sam splits again and calls self rejectAll()
+			peerEditor.setSelection(caret('p0', 9));
+			expect(splitBlock(peerEditor)).toBe(true);
+			peerBackend.stopCapturing();
+			await vi.waitFor(() => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['beforeHel', 'lo World', 'after']);
+			});
+			expect(peerReview.rejectAll()).toBe(true);
+			await vi.waitFor(async () => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['beforeHello World', 'after']);
+				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['beforeHello World', 'after']);
+				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					'beforeHello World',
+					'after'
+				]);
+			});
+			// 3) Sam splits again and deletes the split block (must propose delete of "lo World" and merge back into p0 with 0 refusals)
+			peerEditor.setSelection(caret('p0', 9));
+			expect(splitBlock(peerEditor)).toBe(true);
+			peerBackend.stopCapturing();
+			const split3 = peerEditor.doc.order()[1]!;
+			await vi.waitFor(() => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['beforeHel', 'lo World', 'after']);
+			});
+			expect(deleteBlocks(peerEditor, [split3])).toBe(true);
+			peerBackend.stopCapturing();
+			await vi.waitFor(async () => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['beforeHello World', 'after']);
+				expect(peerReview.changes().some((c) => c.kind === 'delete' && c.text === 'lo World')).toBe(
+					true
+				);
+				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					'beforeHello World',
+					'after'
+				]);
+			});
+			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
+		} finally {
+			cleanup();
+		}
+	});
+
+	it('P1-B: splitting above an earlier merge by Ada (plus reject and undo) succeeds with 0 refusals and zero divergence', async () => {
+		const roomName = 'v9-review-r3-p1b-split-above-merge';
+		const { adaBackend, adaEditor, peerBackend, peerEditor, peerReview, cleanup } = await setupRoom(
+			roomName,
+			'r3-p1b',
+			baseInitial(),
+			'sam'
+		);
+		try {
+			// Ada presses Enter at "Hello| World", then Backspace (p1 now holds a live { m } claim)
+			adaEditor.setSelection(caret('p1', 5));
+			expect(splitBlock(adaEditor)).toBe(true);
+			adaBackend.stopCapturing();
+			const adaSplit = adaEditor.doc.order()[2]!;
+			adaEditor.setSelection(caret(adaSplit, 0));
+			expect(deleteBackward(adaEditor)).toBe(true);
+			adaBackend.stopCapturing();
+			await vi.waitFor(() => {
+				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+			});
+
+			// 1) Sam splits p1 ABOVE Ada's { m } claim at "He|llo World" -> splitAt relocates Ada's { m }
+			peerEditor.setSelection(caret('p1', 2));
+			expect(splitBlock(peerEditor)).toBe(true);
+			peerBackend.stopCapturing();
+			await vi.waitFor(() => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'He', 'llo World', 'after']);
+				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'He', 'llo World', 'after']);
+			});
+			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
+
+			// 2) Sam undoes the split -> restores Ada's { m } claim back onto p1 cleanly with 0 refusals
+			expect(peerEditor.undo()).toBe(true);
+			await vi.waitFor(async () => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					'before',
+					'Hello World',
+					'after'
+				]);
+			});
+			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
+
+			// 3) Sam splits above Ada's { m } claim again, then self-rejects via rejectAll()
+			peerEditor.setSelection(caret('p1', 2));
+			expect(splitBlock(peerEditor)).toBe(true);
+			peerBackend.stopCapturing();
+			await vi.waitFor(() => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'He', 'llo World', 'after']);
+			});
+			expect(peerReview.rejectAll()).toBe(true);
+			await vi.waitFor(async () => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+				expect(textsOf(peerEditor.doc.toJSON())).toEqual(['before', 'Hello World', 'after']);
+				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					'before',
+					'Hello World',
+					'after'
+				]);
+			});
 			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
 		} finally {
 			cleanup();

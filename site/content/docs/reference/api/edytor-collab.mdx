@@ -392,6 +392,7 @@ export type RemotePeer = {
 ```ts
 export type ReviewAccessTarget = {
     setMode(mode: 'edit' | 'suggest'): void;
+    setAccess?(access: RoomAccess): void;
 };
 ```
 
@@ -438,6 +439,7 @@ export type SyncOptions = {
     onReseed?: () => void;
     params?: Record<string, string>;
     WebSocketPolyfill?: WebsocketPolyfill;
+    initialAccess?: RoomAccess;
     onAccess?: (access: RoomAccess) => void;
 };
 ```
@@ -447,4 +449,5 @@ export type SyncOptions = {
 - `onReseed`: Called after a `4410` room re-seed has cleared local persistence so the caller can recreate the session.
 - `params`: Optional extra query parameters sent on every WebSocket dial (merged with `token`).
 - `WebSocketPolyfill`: Optional WebSocket constructor override (e.g.
+- `initialAccess`: Initial access level before the room grants one (defaults to `'write'`; pass `'read'` or `'suggest'` to fail closed before join).
 - `onAccess`: Called whenever the room's granted access level changes.

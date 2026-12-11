@@ -5,6 +5,8 @@
 	export type BarController = {
 		accept(id: string): boolean;
 		reject(id: string): boolean;
+		canAccept?(id?: string): boolean;
+		canReject?(id?: string): boolean;
 	};
 
 	export type BarSuggestion = {
@@ -18,6 +20,8 @@
 		readonly streaming?: boolean;
 		readonly label?: string;
 		readonly meta?: Record<string, unknown>;
+		readonly canAccept?: boolean;
+		readonly canReject?: boolean;
 	};
 
 	/**
@@ -50,6 +54,12 @@
 			? labels.author(suggestion.author.name || suggestion.author.id, undefined)
 			: undefined
 	);
+	const allowAccept = $derived(
+		!readonly && (suggestion.canAccept ?? controller.canAccept?.(suggestion.id) ?? true)
+	);
+	const allowReject = $derived(
+		!readonly && (suggestion.canReject ?? controller.canReject?.(suggestion.id) ?? true)
+	);
 </script>
 
 <div data-suggestion-bar>
@@ -60,7 +70,7 @@
 				? authorName
 				: (metaLabel ?? labels.suggestion)}</span
 	>
-	{#if !readonly}
+	{#if allowAccept}
 		<Button
 			variant="ghost"
 			data-edytor-suggestion-accept
@@ -69,6 +79,8 @@
 			>{labels.accept}
 			{#if !isTracked}<kbd>{isMac ? '⌘↵' : `${labels.ctrl}+↵`}</kbd>{/if}</Button
 		>
+	{/if}
+	{#if allowReject}
 		<Button
 			variant="ghost"
 			data-edytor-suggestion-reject={isTracked ? '' : undefined}
@@ -78,7 +90,8 @@
 			>{isTracked ? labels.reject : labels.discard}
 			{#if !isTracked}<kbd>{labels.escape}</kbd>{/if}</Button
 		>
-	{:else}
+	{/if}
+	{#if !allowAccept && !allowReject}
 		<span data-edytor-suggestion-pending>{labels.pending}</span>
 	{/if}
 	{#if onRetry && !readonly}

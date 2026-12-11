@@ -34,6 +34,8 @@ export type SyncOptions = {
 	params?: Record<string, string>;
 	/** Optional WebSocket constructor override (e.g. for Workers/Node tests). */
 	WebSocketPolyfill?: WebsocketPolyfill;
+	/** Initial access level before the room grants one (defaults to `'write'`; pass `'read'` or `'suggest'` to fail closed before join). */
+	initialAccess?: RoomAccess;
 	/** Called whenever the room's granted access level changes. */
 	onAccess?: (access: RoomAccess) => void;
 };
@@ -50,7 +52,10 @@ export type SyncHandle = {
 	destroy(): void;
 };
 
-export type ReviewAccessTarget = { setMode(mode: 'edit' | 'suggest'): void };
+export type ReviewAccessTarget = {
+	setMode(mode: 'edit' | 'suggest'): void;
+	setAccess?(access: RoomAccess): void;
+};
 export type CommentsAccessTarget = { setAccess?(access: RoomAccess): void };
 export type ApplyRoomAccessOptions = {
 	review?: ReviewAccessTarget | null;
@@ -70,7 +75,9 @@ export const applyRoomAccess = (
 	opts: ApplyRoomAccessOptions = {}
 ): (() => void) => {
 	let warnedSuggest = false;
+	let forcedSuggest = false;
 	const apply = (access: RoomAccess) => {
+		portsOf(editor).roomAccess = access;
 		const review =
 			opts.review !== undefined
 				? opts.review
@@ -79,26 +86,23 @@ export const applyRoomAccess = (
 			opts.comments !== undefined
 				? opts.comments
 				: (portsOf(editor).comments as CommentsAccessTarget | undefined);
-		if (opts.readonly) {
-			editor.readonly = true;
-		} else if (access === 'write') {
-			editor.readonly = false;
-			review?.setMode('edit');
-		} else if (access === 'suggest') {
-			if (review) {
-				editor.readonly = false;
+		const canSuggest = access === 'suggest' && !!review;
+		editor.readonly = !!opts.readonly || (access !== 'write' && !canSuggest);
+		if (!opts.readonly && access === 'suggest' && !review && DEV && !warnedSuggest) {
+			warnedSuggest = true;
+			console.warn(
+				'[edytor] Room granted "suggest" access without reviewPlugin mounted; failing closed to readonly. Mount reviewPlugin() from "edytor/review" to enable suggesting.'
+			);
+		}
+		review?.setAccess?.(access);
+		if (!opts.readonly) {
+			if (access === 'write' && forcedSuggest) {
+				forcedSuggest = false;
+				review?.setMode('edit');
+			} else if (canSuggest) {
+				forcedSuggest = true;
 				review.setMode('suggest');
-			} else {
-				editor.readonly = true;
-				if (DEV && !warnedSuggest) {
-					warnedSuggest = true;
-					console.warn(
-						'[edytor] Room granted "suggest" access without reviewPlugin mounted; failing closed to readonly. Mount reviewPlugin() from "edytor/review" to enable suggesting.'
-					);
-				}
 			}
-		} else {
-			editor.readonly = true;
 		}
 		comments?.setAccess?.(access);
 		opts.onAccess?.(access);
@@ -126,7 +130,7 @@ export const connectSync = (backend: CrdtBackend, options: SyncOptions): SyncHan
 	let destroyed = false;
 	let failed = false;
 	let syncedFired = false;
-	let access: RoomAccess = 'write';
+	let access: RoomAccess = options.initialAccess ?? 'write';
 	const accessListeners = new Set<(access: RoomAccess) => void>();
 	const commentUnsubs = new Set<() => void>();
 	const server = options.url ? options.url.replace(/\/+$/, '') : null;

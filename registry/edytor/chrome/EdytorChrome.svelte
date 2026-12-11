@@ -68,6 +68,8 @@
 		readonly state: ReviewStateLike;
 		accept(id: string): boolean;
 		reject(id: string): boolean;
+		canAccept?(id?: string): boolean;
+		canReject?(id?: string): boolean;
 		subscribe(fn: (s: ReviewStateLike) => void): () => void;
 	};
 

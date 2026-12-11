@@ -19,8 +19,10 @@ import type {
 	Editor,
 	InlineDecoration,
 	Marks,
+	Op,
 	Plugin
 } from '../core/types.js';
+import { sanitizeCssColorValue } from '../utils/sanitize.js';
 import {
 	captureSel,
 	createReviewBridge,
@@ -33,6 +35,7 @@ import {
 } from './bridge.js';
 
 export type ReviewMode = 'edit' | 'suggest';
+export type ReviewAccess = 'write' | 'suggest' | 'comment' | 'read';
 
 export type ReviewAuthor = {
 	readonly id: string;
@@ -70,28 +73,37 @@ export type ReviewItem = {
 	readonly label?: string;
 	readonly at: number;
 	readonly meta?: Record<string, unknown>;
+	readonly canAccept?: boolean;
+	readonly canReject?: boolean;
 	readonly changes: readonly ReviewChange[];
 };
 
 export type ReviewState = {
 	readonly mode: ReviewMode;
 	readonly suggesting: boolean;
+	readonly access: ReviewAccess;
 	readonly items: readonly ReviewItem[];
 	readonly changes: readonly ReviewChange[];
 };
 
 export type ReviewPluginOptions = {
-	readonly backend: CrdtBackend;
+	readonly backend?: CrdtBackend;
 	readonly user: ReviewAuthor;
 	readonly mode?: ReviewMode;
 	readonly label?: string;
 	readonly via?: string;
+	readonly onRefuse?: (reason: string, ops: readonly Op[]) => void;
 };
 
 export type ReviewController = {
 	mode: ReviewMode;
 	suggesting: boolean;
+	readonly access: ReviewAccess;
 	setMode(mode: ReviewMode): void;
+	setAccess(access: ReviewAccess): void;
+	canAccept(id?: string): boolean;
+	canReject(id?: string): boolean;
+	canRetype(blockId: BlockId): boolean;
 	readonly state: ReviewState;
 	list(): readonly ReviewItem[];
 	changes(): readonly ReviewChange[];
@@ -145,7 +157,8 @@ const resolveAuthor = (
 	const attr = doc.get(ATTRIBUTION_ROOT);
 	const profile = sanitizeProfile(attr.getAttr(ACTOR_PREFIX + by));
 	const name = profile.name ?? (by === localUser.id ? localUser.name : undefined);
-	const color = profile.color ?? (by === localUser.id ? localUser.color : undefined);
+	const rawColor = profile.color ?? (by === localUser.id ? localUser.color : undefined);
+	const color = sanitizeCssColorValue(rawColor);
 	return {
 		id: by,
 		...(name ? { name } : {}),
@@ -153,7 +166,11 @@ const resolveAuthor = (
 	};
 };
 
-const buildItems = (changes: readonly ReviewChange[]): ReviewItem[] => {
+const buildItems = (
+	changes: readonly ReviewChange[],
+	canAcceptItem: (id: string) => boolean,
+	canRejectItem: (id: string) => boolean
+): ReviewItem[] => {
 	const groups = new Map<string, ReviewChange[]>();
 	for (const ch of changes) {
 		let list = groups.get(ch.suggestion);
@@ -223,6 +240,8 @@ const buildItems = (changes: readonly ReviewChange[]): ReviewItem[] => {
 			...(first.label ? { label: first.label } : {}),
 			at: first.at,
 			...(meta ? { meta } : {}),
+			canAccept: canAcceptItem(id),
+			canReject: canRejectItem(id),
 			changes: list
 		});
 	}
@@ -239,9 +258,9 @@ const EMPTY_SNAPSHOT: Snapshot = {
 	fingerprint: ''
 };
 
-const fingerprintOf = (changes: readonly ReviewChange[]): string => {
+const fingerprintOf = (changes: readonly ReviewChange[], access: ReviewAccess): string => {
 	if (!changes.length) return '';
-	let out = '';
+	let out = `${access}\n`;
 	for (const c of changes) {
 		out += `${c.suggestion}|${c.kind}|${c.block}|${c.offset}|${c.length}|${c.text}|${c.formatId ?? ''}|${c.author?.id ?? ''}|${c.author?.name ?? ''}|${c.author?.color ?? ''}|${c.label ?? ''}|${c.via ?? ''}\n`;
 	}
@@ -259,9 +278,21 @@ export const getReviewController = (editor: Editor): ReviewController | undefine
  * pull decorations, undo/redo under minted writers, and `DocumentRoom(access: 'suggest')`.
  */
 export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
-	const { backend, user, label: defaultLabel, via: defaultVia } = options;
+	const { label: defaultLabel, via: defaultVia, onRefuse } = options;
+	const safeUserColor = sanitizeCssColorValue(options.user.color);
+	const user: ReviewAuthor = {
+		id: options.user.id,
+		...(options.user.name ? { name: options.user.name } : {}),
+		...(safeUserColor ? { color: safeUserColor } : {})
+	};
 
 	return (editor: Editor) => {
+		const backend = options.backend ?? (editor.backend as CrdtBackend | undefined);
+		if (!backend?.isCrdt || !('ydoc' in backend)) {
+			throw new TypeError(
+				'[edytor/review] reviewPlugin requires a CRDT backend (pass createCrdtBackend() to createEditor or options.backend).'
+			);
+		}
 		const doc = backend.ydoc as unknown as EngineDoc;
 		const semCfg = (portsOf(backend).semantics as EdytorDocConfig | undefined) ?? {};
 		const facade: DocFacade = makeFacade(doc, {
@@ -275,6 +306,7 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 		const suggest = suggestionsOf(facade);
 
 		let mode: ReviewMode = options.mode ?? 'edit';
+		let access: ReviewAccess = (portsOf(editor).roomAccess as ReviewAccess | undefined) ?? 'write';
 		let activeId: string | null = null;
 		let selfRejectWriter: number | null = null;
 		let destroyed = false;
@@ -284,6 +316,11 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 
 		const isOwnRecord = (rec: SuggestionRecord): boolean =>
 			rec.by === user.id || suggest.writers.has(rec.writer);
+
+		const isOwnRecordById = (id: string): boolean => {
+			const rec = suggest.records().find((r) => r.id === id);
+			return !!rec && isOwnRecord(rec);
+		};
 
 		const isOwnPendingBlock = (blockId: BlockId): boolean => {
 			const atBlock = suggest.at(blockId);
@@ -298,16 +335,12 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 		};
 
 		const getSelfRejectWriter = (excludeWriters: ReadonlySet<number>): number => {
-			if (selfRejectWriter !== null && !excludeWriters.has(selfRejectWriter)) {
+			if (
+				selfRejectWriter !== null &&
+				suggest.writers.has(selfRejectWriter) &&
+				!excludeWriters.has(selfRejectWriter)
+			) {
 				return selfRejectWriter;
-			}
-			// Prefer an existing suggestion writer of this author that is already registered in SUGGEST_ROOT
-			// (DocumentRoom's `selfBound` only claims fresh writers whose first frame writes a SUGGEST_ROOT record).
-			for (const rec of suggest.records()) {
-				if (isOwnRecord(rec) && !excludeWriters.has(rec.writer)) {
-					selfRejectWriter = rec.writer;
-					return rec.writer;
-				}
 			}
 			let w = suggest.writer();
 			while (excludeWriters.has(w)) w = suggest.writer();
@@ -363,6 +396,7 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 
 			// Walk pending format suggestions (`fmt/<fid>` without `fs/<fid> === 0 | 1`).
 			const suggestRoot = doc.get(SUGGEST_ROOT);
+			const order = editor.doc.order();
 			for (const rec of recs) {
 				const node = suggestRoot.getAttr(rec.id) as EngineNode | undefined;
 				if (!node || !isNodeLike(node)) continue;
@@ -376,28 +410,54 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 					if (!isFormatEntry(val)) continue;
 					const start = facade.resolveAnchor(val.s as DocAnchor);
 					const end = facade.resolveAnchor(val.e as DocAnchor);
-					if (
-						!start ||
-						!end ||
-						start.blockId !== end.blockId ||
-						end.offset <= start.offset ||
-						!editor.doc.block(start.blockId)
-					)
-						continue;
-					all.push({
-						suggestion: rec.id,
-						kind: 'format',
-						block: start.blockId,
-						offset: start.offset,
-						length: end.offset - start.offset,
-						text: editor.doc.textOf(start.blockId).slice(start.offset, end.offset),
-						marks: { ...val.m },
-						formatId: fid,
-						...(author ? { author } : {}),
-						...(rec.via ? { via: rec.via } : {}),
-						...(rec.label ? { label: rec.label } : {}),
-						at: rec.at
-					});
+					if (!start || !end) continue;
+					if (start.blockId === end.blockId) {
+						if (!editor.doc.block(start.blockId)) continue;
+						const text = editor.doc.textOf(start.blockId);
+						const from = Math.max(0, Math.min(start.offset, text.length));
+						const to = Math.max(0, Math.min(end.offset, text.length));
+						if (to <= from) continue;
+						all.push({
+							suggestion: rec.id,
+							kind: 'format',
+							block: start.blockId,
+							offset: from,
+							length: to - from,
+							text: text.slice(from, to),
+							marks: { ...val.m },
+							formatId: fid,
+							...(author ? { author } : {}),
+							...(rec.via ? { via: rec.via } : {}),
+							...(rec.label ? { label: rec.label } : {}),
+							at: rec.at
+						});
+					} else {
+						const si = editor.doc.indexOf(start.blockId);
+						const ei = editor.doc.indexOf(end.blockId);
+						if (si < 0 || ei < 0 || si >= ei) continue;
+						for (let i = si; i <= ei; i++) {
+							const bid = order[i]!;
+							if (!editor.doc.block(bid)) continue;
+							const text = editor.doc.textOf(bid);
+							const from = i === si ? Math.max(0, Math.min(start.offset, text.length)) : 0;
+							const to = i === ei ? Math.max(0, Math.min(end.offset, text.length)) : text.length;
+							if (to <= from) continue;
+							all.push({
+								suggestion: rec.id,
+								kind: 'format',
+								block: bid,
+								offset: from,
+								length: to - from,
+								text: text.slice(from, to),
+								marks: { ...val.m },
+								formatId: fid,
+								...(author ? { author } : {}),
+								...(rec.via ? { via: rec.via } : {}),
+								...(rec.label ? { label: rec.label } : {}),
+								at: rec.at
+							});
+						}
+					}
 				}
 			}
 
@@ -427,19 +487,32 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 				list.push(ch);
 			}
 
+			const canAcceptItem = () => access === 'write';
+			const canRejectItem = (id: string) => {
+				if (access === 'write') return true;
+				if (access === 'suggest') {
+					const r = recById.get(id);
+					return !!r && isOwnRecord(r);
+				}
+				return false;
+			};
+
 			return {
 				changes: all,
-				items: buildItems(all),
+				items: buildItems(all, canAcceptItem, canRejectItem),
 				byBlock,
 				blocks,
-				fingerprint: fingerprintOf(all)
+				fingerprint: fingerprintOf(all, access)
 			};
 		};
 
+		const stateKey = () => `${suggest.version()}:${editor.doc.version}:${access}`;
 		let snap: Snapshot = computeSnapshot();
+		let lastSyncedKey = stateKey();
 		let cachedState: ReviewState = {
 			mode,
 			suggesting: mode === 'suggest',
+			access,
 			items: snap.items,
 			changes: snap.changes
 		};
@@ -448,6 +521,7 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 			cachedState = {
 				mode,
 				suggesting: mode === 'suggest',
+				access,
 				items: snap.items,
 				changes: snap.changes
 			};
@@ -457,6 +531,9 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 		const syncState = (remote = false) => {
 			if (destroyed) return;
 			if (!suggest.any() && snap.blocks.size === 0) return;
+			const key = stateKey();
+			if (!remote && key === lastSyncedKey) return;
+			lastSyncedKey = key;
 			const next = computeSnapshot();
 			if (activeId !== null) {
 				const recExists = suggest.records().some((r) => r.id === activeId);
@@ -487,7 +564,9 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 			getMode: () => mode,
 			hasActive: () => activeId !== null,
 			ensureActive,
-			isOwnPendingBlock
+			isOwnPendingBlock,
+			isOwnRecord,
+			...(onRefuse ? { onRefuse } : {})
 		});
 
 		const offSuggest = suggest.onChange(() => syncState(false));
@@ -508,8 +587,15 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 			);
 		};
 
-		const settleChanges = (targets: readonly ReviewChange[], accept: boolean): boolean => {
-			if (destroyed || !targets.length) return false;
+		const settleChanges = (
+			targets: readonly ReviewChange[],
+			accept: boolean,
+			extraRecIds?: readonly string[]
+		): boolean => {
+			if (destroyed) return false;
+			if (access === 'read' || access === 'comment') return false;
+			if (access === 'suggest' && accept) return false;
+			if (!targets.length && !extraRecIds?.length) return false;
 			const liveCrdt = suggest.changes();
 			const suggestRoot = doc.get(SUGGEST_ROOT);
 
@@ -523,29 +609,39 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 			const seenFmt = new Set<string>();
 			const involvedRecIds = new Set<string>();
 
+			const addFmtTarget = (suggestion: string, formatId: string, node: EngineNode): void => {
+				const fk = `${suggestion}:${formatId}`;
+				if (seenFmt.has(fk)) return;
+				const settled = node.getAttr(FORMAT_SETTLED_PREFIX + formatId);
+				if (settled === 1 || settled === 0) return;
+				const val = node.getAttr(FORMAT_ATTR_PREFIX + formatId);
+				if (!isFormatEntry(val)) return;
+				seenFmt.add(fk);
+				fmtTargets.push({ suggestion, formatId, node, payload: val });
+				involvedRecIds.add(suggestion);
+			};
+
 			for (const ch of targets) {
 				if (ch.kind === 'format' && ch.formatId) {
-					const fk = `${ch.suggestion}:${ch.formatId}`;
-					if (seenFmt.has(fk)) continue;
 					const node = suggestRoot.getAttr(ch.suggestion) as EngineNode | undefined;
 					if (!node || !isNodeLike(node)) continue;
-					const settled = node.getAttr(FORMAT_SETTLED_PREFIX + ch.formatId);
-					if (settled === 1 || settled === 0) continue;
-					const val = node.getAttr(FORMAT_ATTR_PREFIX + ch.formatId);
-					if (!isFormatEntry(val)) continue;
-					seenFmt.add(fk);
-					fmtTargets.push({
-						suggestion: ch.suggestion,
-						formatId: ch.formatId,
-						node,
-						payload: val
-					});
-					involvedRecIds.add(ch.suggestion);
+					addFmtTarget(ch.suggestion, ch.formatId, node);
 				} else {
 					const raw = matchRawChange(ch, liveCrdt);
 					if (raw) {
 						crdtSet.add(raw);
 						involvedRecIds.add(raw.suggestion);
+					}
+				}
+			}
+
+			if (extraRecIds?.length) {
+				for (const recId of extraRecIds) {
+					const node = suggestRoot.getAttr(recId) as EngineNode | undefined;
+					if (!node || !isNodeLike(node)) continue;
+					for (const key of node.attrKeys()) {
+						if (!key.startsWith(FORMAT_ATTR_PREFIX)) continue;
+						addFmtTarget(recId, key.slice(FORMAT_ATTR_PREFIX.length), node);
 					}
 				}
 			}
@@ -569,6 +665,7 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 					}
 					involvedWriters.add(rec.writer);
 				}
+				if (access === 'suggest' && !allOwn) return false;
 				if (allOwn) {
 					writer = getSelfRejectWriter(involvedWriters);
 				}
@@ -594,19 +691,31 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 						if (accept) {
 							const start = facade.resolveAnchor(ft.payload.s as DocAnchor);
 							const end = facade.resolveAnchor(ft.payload.e as DocAnchor);
-							if (
-								start &&
-								end &&
-								start.blockId === end.blockId &&
-								end.offset > start.offset &&
-								facade.isVisibleBlock(start.blockId)
-							) {
-								facade.formatRange(
-									start.blockId,
-									start.offset,
-									end.offset - start.offset,
-									ft.payload.m
-								);
+							if (start && end) {
+								if (start.blockId === end.blockId) {
+									if (end.offset > start.offset && facade.isVisibleBlock(start.blockId)) {
+										facade.formatRange(
+											start.blockId,
+											start.offset,
+											end.offset - start.offset,
+											ft.payload.m
+										);
+									}
+								} else {
+									const ord = facade.order();
+									const si = ord.indexOf(start.blockId);
+									const ei = ord.indexOf(end.blockId);
+									if (si >= 0 && ei >= 0 && si < ei) {
+										for (let i = si; i <= ei; i++) {
+											const bid = ord[i]!;
+											if (!facade.isVisibleBlock(bid)) continue;
+											const len = facade.displayLength(bid);
+											const from = i === si ? Math.max(0, Math.min(start.offset, len)) : 0;
+											const to = i === ei ? Math.max(0, Math.min(end.offset, len)) : len;
+											if (to > from) facade.formatRange(bid, from, to - from, ft.payload.m);
+										}
+									}
+								}
 							}
 							ft.node.setAttr(FORMAT_SETTLED_PREFIX + ft.formatId, 1);
 						} else {
@@ -641,13 +750,37 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 			emitState();
 		};
 
+		const setAccess = (next: ReviewAccess) => {
+			if (destroyed || next === access) return;
+			access = next;
+			snap = computeSnapshot();
+			lastSyncedKey = stateKey();
+			emitState();
+		};
+
+		const canAccept = (): boolean => access === 'write';
+
+		const canReject = (id?: string): boolean => {
+			if (access === 'write') return true;
+			if (access === 'suggest') {
+				return id !== undefined
+					? isOwnRecordById(id)
+					: snap.items.some((it) => isOwnRecordById(it.id));
+			}
+			return false;
+		};
+
+		const canRetype = (blockId: BlockId): boolean =>
+			mode !== 'suggest' || isOwnPendingBlock(blockId);
+
 		const proposeFormat = (
 			blockId: BlockId,
 			from: number,
 			len: number,
 			marks: Marks
 		): string | null => {
-			if (destroyed || !facade.isVisibleBlock(blockId)) return null;
+			if (destroyed || access === 'read' || access === 'comment' || !facade.isVisibleBlock(blockId))
+				return null;
 			const total = facade.displayLength(blockId);
 			const clampedFrom = Math.max(0, Math.min(from, total));
 			const clampedLen = Math.min(Math.max(0, len), total - clampedFrom);
@@ -697,7 +830,14 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 			set suggesting(v: boolean) {
 				setMode(v ? 'suggest' : 'edit');
 			},
+			get access() {
+				return access;
+			},
 			setMode,
+			setAccess,
+			canAccept,
+			canReject,
+			canRetype,
 			get state() {
 				return cachedState;
 			},
@@ -721,17 +861,43 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 			accept: (id) =>
 				settleChanges(
 					snap.changes.filter((c) => c.suggestion === id),
-					true
+					true,
+					[id]
 				),
 			reject: (id) =>
 				settleChanges(
 					snap.changes.filter((c) => c.suggestion === id),
-					false
+					false,
+					[id]
 				),
 			acceptChange: (ch) => settleChanges([ch], true),
 			rejectChange: (ch) => settleChanges([ch], false),
-			acceptAll: () => settleChanges(snap.changes, true),
-			rejectAll: () => settleChanges(snap.changes, false),
+			acceptAll: () =>
+				settleChanges(
+					snap.changes,
+					true,
+					suggest.records().map((r) => r.id)
+				),
+			rejectAll: () => {
+				if (access === 'suggest') {
+					const ownIds = suggest
+						.records()
+						.filter(isOwnRecord)
+						.map((r) => r.id);
+					if (!ownIds.length) return false;
+					const ownSet = new Set(ownIds);
+					return settleChanges(
+						snap.changes.filter((c) => ownSet.has(c.suggestion)),
+						false,
+						ownIds
+					);
+				}
+				return settleChanges(
+					snap.changes,
+					false,
+					suggest.records().map((r) => r.id)
+				);
+			},
 			baseJSON: () => toRuns(facade.toJSON({ suggestions: false })),
 			subscribe: (fn) => (subscribers.add(fn), () => void subscribers.delete(fn)),
 			destroy: () => {

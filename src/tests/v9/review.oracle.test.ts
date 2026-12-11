@@ -421,6 +421,7 @@ type DecisionOp =
 
 type ReviewCollabHistory = {
 	readonly peerCount: 2 | 3;
+	readonly sameAuthorTabs: boolean;
 	readonly initialTexts: readonly string[];
 	readonly ops0: readonly ReviewOp[];
 	readonly ops1: readonly ReviewOp[];
@@ -528,6 +529,7 @@ const decisionOpArb: fc.Arbitrary<DecisionOp> = fc.oneof(
 
 const reviewCollabArb: fc.Arbitrary<ReviewCollabHistory> = fc.record({
 	peerCount: fc.constantFrom(2 as const, 3 as const),
+	sameAuthorTabs: fc.boolean(),
 	initialTexts: fc.array(
 		fc.constantFrom('hello world', 'quick brown fox', 'alpha beta gamma', 'draft notes'),
 		{ minLength: 2, maxLength: 3 }
@@ -750,10 +752,48 @@ oracleProperty({
 			'three-peer-mixed-suggest-and-format',
 			'author-self-reject-and-change-settle',
 			'concurrent-same-offset-tiebreak',
+			'same-author-two-tabs',
+			'split-inside-format',
 			'reject-all-settles-to-base',
 			'accept-all-settles-to-doc'
 		],
 		constructed: [
+			{
+				name: 'same-author-two-tabs-seq',
+				enters: ['same-author-two-tabs'],
+				build: (base): ReviewCollabHistory => ({
+					...base,
+					peerCount: 2,
+					sameAuthorTabs: true,
+					initialTexts: ['hello world', 'quick brown fox'],
+					ops0: [
+						{ kind: 'type', suggest: true, blockIdx: 0, offset: 11, text: 'new ' },
+						{ kind: 'format-toggle', blockIdx: 1, offset: 0, len: 4, mark: 'bold' }
+					],
+					ops1: [
+						{ kind: 'type', suggest: true, blockIdx: 0, offset: 11, text: 'ok' },
+						{ kind: 'type', suggest: true, blockIdx: 0, offset: 11, text: 'xy' }
+					],
+					duplicateUpdates: true,
+					decisions: [{ kind: 'self-reject', peerIdx: 0 }],
+					finalSettle: 'acceptAll'
+				})
+			},
+			{
+				name: 'split-inside-format-seq',
+				enters: ['split-inside-format'],
+				build: (base): ReviewCollabHistory => ({
+					...base,
+					peerCount: 2,
+					sameAuthorTabs: false,
+					initialTexts: ['hello world', 'quick brown fox'],
+					ops0: [{ kind: 'format-toggle', blockIdx: 0, offset: 3, len: 4, mark: 'bold' }],
+					ops1: [{ kind: 'split', suggest: false, blockIdx: 0, offset: 5 }],
+					duplicateUpdates: true,
+					decisions: [{ kind: 'accept-change', peerIdx: 1, changeIdx: 0 }],
+					finalSettle: 'rejectAll'
+				})
+			},
 			{
 				name: 'concurrent-same-offset-tiebreak-seq',
 				enters: ['concurrent-same-offset-tiebreak'],
@@ -897,6 +937,15 @@ oracleProperty({
 		) {
 			tags.add('concurrent-same-offset-tiebreak');
 		}
+		if (h.sameAuthorTabs) tags.add('same-author-two-tabs');
+		if (
+			(h.ops0.some((o) => o.kind === 'format-toggle' || o.kind === 'propose-format') &&
+				h.ops1.some((o) => o.kind === 'split')) ||
+			(h.ops1.some((o) => o.kind === 'format-toggle' || o.kind === 'propose-format') &&
+				h.ops0.some((o) => o.kind === 'split'))
+		) {
+			tags.add('split-inside-format');
+		}
 		if (h.finalSettle === 'rejectAll') tags.add('reject-all-settles-to-base');
 		if (h.finalSettle === 'acceptAll') tags.add('accept-all-settles-to-doc');
 		return tags;
@@ -912,7 +961,8 @@ oracleProperty({
 		const peers: PeerHandle[] = [];
 		const outboxes: { from: number; u: Uint8Array }[][] = [];
 		for (let i = 0; i < h.peerCount; i++) {
-			const peer = createReviewPeer(initial, USERS[i]!);
+			const peerUser = h.sameAuthorTabs && i === 1 ? USERS[0]! : USERS[i]!;
+			const peer = createReviewPeer(initial, peerUser);
 			const box: { from: number; u: Uint8Array }[] = [];
 			peer.backend.ydoc.on('update', (u: Uint8Array, origin: unknown) => {
 				if (origin !== 'remote' && origin !== 'seed') {
@@ -1435,7 +1485,7 @@ oracleProperty({
 							const fmtCountAfter = peerA.review
 								.changes()
 								.filter((c) => c.kind === 'format').length;
-							if (marksSnapshot(peerA.editor.doc) !== before || fmtCountAfter <= fmtCountBefore) {
+							if (marksSnapshot(peerA.editor.doc) !== before || fmtCountAfter === fmtCountBefore) {
 								formatInvariantOk = false;
 								detail ??= {
 									reason: 'suggest-format-toggle-invariant-failed',

@@ -130,7 +130,8 @@ export const createCommentsController = (
 	const defaultUser = opts.me ?? opts.user ?? { id: 'anonymous', name: '' };
 	const store = new Map<string, CommentThread>(opts.initialThreads?.map((t) => [t.id, t]));
 	let activeThreadId: string | null = null;
-	let access: CommentsAccessLevel = opts.access ?? 'write';
+	let access: CommentsAccessLevel =
+		opts.access ?? (portsOf(editor).roomAccess as CommentsAccessLevel | undefined) ?? 'write';
 	let destroyed = false;
 	const listeners = new Set<(state: CommentsState) => void>();
 
@@ -152,7 +153,9 @@ export const createCommentsController = (
 	// ── Live client state & protocol mapping ──────────────────────────────
 	const revById = new Map<string, number>();
 	const pending = new Map<string, number>();
+	const removedIds = new Set<string>();
 	let lastSeq = 0;
+	let snapshotSeq = -1;
 
 	const incPending = (id: string) => pending.set(id, (pending.get(id) ?? 0) + 1);
 	const decPending = (id: string) => {
@@ -212,9 +215,11 @@ export const createCommentsController = (
 		revById.set(change.thread.id, change.seq);
 		lastSeq = Math.max(lastSeq, change.seq);
 		if (change.type === 'removed') {
+			removedIds.add(change.thread.id);
 			store.delete(change.thread.id);
 			if (activeThreadId === change.thread.id) activeThreadId = null;
 		} else {
+			removedIds.delete(change.thread.id);
 			store.set(change.thread.id, mapThread(change.thread));
 		}
 		return true;
@@ -225,7 +230,9 @@ export const createCommentsController = (
 		const seen = new Set<string>();
 		for (const pt of snap.threads) {
 			seen.add(pt.id);
+			if (removedIds.has(pt.id) && pending.has(pt.id)) continue;
 			if (pt.rev > (revById.get(pt.id) ?? -1)) {
+				removedIds.delete(pt.id);
 				revById.set(pt.id, pt.rev);
 				store.set(pt.id, mapThread(pt));
 				changed = true;
@@ -235,6 +242,7 @@ export const createCommentsController = (
 			if (seen.has(id) || pending.has(id)) continue;
 			const known = revById.get(id) ?? 0;
 			if (known <= snap.seq) {
+				removedIds.add(id);
 				store.delete(id);
 				revById.set(id, snap.seq);
 				if (activeThreadId === id) activeThreadId = null;
@@ -242,6 +250,7 @@ export const createCommentsController = (
 			}
 		}
 		lastSeq = Math.max(lastSeq, snap.seq);
+		snapshotSeq = Math.max(snapshotSeq, snap.seq);
 		return changed;
 	};
 
@@ -334,6 +343,7 @@ export const createCommentsController = (
 			}
 		}
 
+		removedIds.delete(threadId);
 		store.set(threadId, thread);
 		activeThreadId = threadId;
 		incPending(threadId);
@@ -457,6 +467,7 @@ export const createCommentsController = (
 		if (client) {
 			if (!canComment() || !existing) return false;
 			const prevActive = activeThreadId;
+			removedIds.add(threadId);
 			store.delete(threadId);
 			if (activeThreadId === threadId) activeThreadId = null;
 			opts.onDelete?.(threadId, existing);
@@ -472,6 +483,7 @@ export const createCommentsController = (
 				() => {
 					decPending(threadId);
 					if (destroyed) return;
+					removedIds.delete(threadId);
 					if (!store.has(threadId)) {
 						store.set(threadId, existing);
 						if (prevActive === threadId && activeThreadId === null) activeThreadId = threadId;
@@ -567,7 +579,22 @@ export const createCommentsController = (
 		});
 		void client.list().then(
 			(snap) => {
-				if (!destroyed && snap.seq >= lastSeq && applyProtocolSnapshot(snap)) emit();
+				if (destroyed) return;
+				let changed = false;
+				if (snap.seq >= lastSeq) {
+					changed = applyProtocolSnapshot(snap);
+				} else if (snap.seq > snapshotSeq) {
+					for (const pt of snap.threads) {
+						if (store.has(pt.id) || removedIds.has(pt.id)) continue;
+						if (pt.rev > (revById.get(pt.id) ?? -1)) {
+							revById.set(pt.id, pt.rev);
+							store.set(pt.id, mapThread(pt));
+							changed = true;
+						}
+					}
+					lastSeq = Math.max(lastSeq, snap.seq);
+				}
+				if (changed) emit();
 			},
 			() => {}
 		);

@@ -182,6 +182,7 @@ export type SuggestFacade = {
 	part: SuggestContext;
 	toJSON: (options?: { suggestions?: boolean }) => JSONDoc;
 	dispose: () => void;
+	prepare?: Record<string, (...a: never[]) => Prepared>;
 	apply: (p: Prepared, quiet?: boolean) => OpResult;
 	transact: <R>(fn: () => R) => R;
 	anchorAt: (id: BlockId, offset: number, affinity?: 'left' | 'right') => DocAnchor | null;
@@ -715,14 +716,23 @@ const docSuggest = (f: SuggestFacade) => {
 	 */
 	const run = (
 		parts: readonly DecisionPart[],
-		exec: (op: string, args: unknown[]) => unknown = (op, args) =>
-			(f[op] as (...a: unknown[]) => unknown)(...args),
+		exec?: (op: string, args: unknown[]) => unknown,
 		w = doc.clientID
 	) =>
 		as(w, () => {
 			bind(w);
+			const call =
+				exec ??
+				((op: string, args: unknown[]) => {
+					const prep = writers.has(w)
+						? (f.prepare?.[op] as ((...a: unknown[]) => Prepared) | undefined)
+						: undefined;
+					return prep
+						? f.apply(prep(...args), true)
+						: (f[op] as (...a: unknown[]) => unknown)(...args);
+				});
 			for (const part of parts)
-				if ('op' in part) for (const args of part.calls()) exec(part.op, args);
+				if ('op' in part) for (const args of part.calls()) call(part.op, args);
 				else hold(part);
 		});
 

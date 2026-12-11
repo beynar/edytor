@@ -24,6 +24,7 @@
 		semantics,
 		placeholder,
 		readonly = false,
+		initialAccess,
 		onAccess,
 		id,
 		'aria-label': ariaLabel,
@@ -48,6 +49,7 @@
 		semantics?: DocumentSemanticsConfig;
 		placeholder?: string;
 		readonly?: boolean;
+		initialAccess?: RoomAccess;
 		onAccess?: (access: RoomAccess) => void;
 		id?: string;
 		'aria-label'?: string;
@@ -73,6 +75,7 @@
 			offline,
 			token,
 			user,
+			initialAccess,
 			onSynced: () => {
 				if (initial && backend.order().length === 0) backend.seed(initial);
 			},
@@ -170,7 +173,7 @@
 			{keymap}
 			{defaultBlockType}
 			{placeholder}
-			readonly={untrack(() => readonly)}
+			readonly={untrack(() => readonly || initialAccess === 'read' || initialAccess === 'comment')}
 			{id}
 			aria-label={ariaLabel}
 			aria-labelledby={ariaLabelledby}

@@ -561,6 +561,7 @@ type $$ComponentProps = {
     semantics?: DocumentSemanticsConfig;
     placeholder?: string;
     readonly?: boolean;
+    initialAccess?: RoomAccess;
     onAccess?: (access: RoomAccess) => void;
     id?: string;
     'aria-label'?: string;

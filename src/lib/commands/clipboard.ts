@@ -289,7 +289,22 @@ const insertPastedInTx = (
 	const pos = d.positionOf(at.block);
 	const atLen = d.lengthOf(at.block);
 	const parent = pos?.parent ?? null;
-	if (isComplex || role?.void) {
+	const first = rawSpecs[0]!;
+	const isDef = blk?.type === def;
+	const retype =
+		!opts.selectRange &&
+		isDef &&
+		!at.offset &&
+		first.type !== def &&
+		(!atLen || rawSpecs.length > 1);
+	if (
+		isComplex ||
+		role?.void ||
+		(retype &&
+			(portsOf(editor).review as { canRetype?(id: string): boolean } | undefined)?.canRetype?.(
+				at.block
+			) === false)
+	) {
 		const endId = preRange?.end.block;
 		const mergedEnd =
 			!!endId &&
@@ -298,9 +313,7 @@ const insertPastedInTx = (
 		const trailing =
 			preRange && (endId === at.block || mergedEnd) ? d.lengthOf(endId!) - preRange.end.offset : 0;
 		const emptyDef =
-			blk?.type === def &&
-			(preRange ? !at.offset && !trailing : !atLen) &&
-			!d.children(at.block).length;
+			isDef && (preRange ? !at.offset && !trailing : !atLen) && !d.children(at.block).length;
 		const splitTailId =
 			!emptyDef && at.offset > 0 && trailing > 0 && !role?.void
 				? tx.split(at.block, at.offset)
@@ -313,15 +326,7 @@ const insertPastedInTx = (
 		return (selectTail(editor, tx, lastId, splitTailId), true);
 	}
 
-	const first = rawSpecs[0]!;
-	if (
-		!opts.selectRange &&
-		blk?.type === def &&
-		!at.offset &&
-		first.type !== def &&
-		(!atLen || rawSpecs.length > 1)
-	)
-		tx.patch(at.block, { type: first.type, ...(first.data ? { data: first.data } : {}) });
+	if (retype) tx.patch(at.block, { type: first.type, ...(first.data ? { data: first.data } : {}) });
 	const off = spliceRuns(tx, at.block, at.offset, first.runs);
 	if (rawSpecs.length === 1) return finish({ block: at.block, offset: off });
 	const last = rawSpecs.at(-1)!;

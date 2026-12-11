@@ -281,6 +281,7 @@ export type RemotePeer = {
 // crdt/v9/sync.d.ts
 export type ReviewAccessTarget = {
     setMode(mode: 'edit' | 'suggest'): void;
+    setAccess?(access: RoomAccess): void;
 };
 ```
 
@@ -326,6 +327,7 @@ export type SyncOptions = {
     onReseed?: () => void;
     params?: Record<string, string>;
     WebSocketPolyfill?: WebsocketPolyfill;
+    initialAccess?: RoomAccess;
     onAccess?: (access: RoomAccess) => void;
 };
 ```

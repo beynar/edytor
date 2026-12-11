@@ -26,7 +26,7 @@ declare global {
 	}
 }
 
-const WS_ROOMS_URL = `${ORIGIN.replace('https', 'wss')}/rooms`;
+const peerWsUrl = (peer: string) => `wss://${peer}.test/rooms`;
 const COMMENTS_HTTP_URL = `${ORIGIN}/comments`;
 
 const inRoom = <T>(name: string, fn: (r: Room) => T) =>
@@ -63,7 +63,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		let adaSynced = false;
 		const adaSync = connectSync(adaBackend, {
 			room: roomName,
-			url: WS_ROOMS_URL,
+			url: peerWsUrl('ada-e2e'),
 			offline: false,
 			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
 			params: { user: 'ada', access: 'write', replica: String(adaBackend.ydoc.clientID) },
@@ -95,7 +95,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		let samSynced = false;
 		const samSync = connectSync(samBackend, {
 			room: roomName,
-			url: WS_ROOMS_URL,
+			url: peerWsUrl('sam-e2e'),
 			offline: false,
 			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
 			params: { user: 'sam', access: 'suggest', replica: String(samBackend.ydoc.clientID) },
@@ -289,7 +289,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		let adaSynced = false;
 		const adaSync = connectSync(adaBackend, {
 			room: roomName,
-			url: WS_ROOMS_URL,
+			url: peerWsUrl('ada-access'),
 			offline: false,
 			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
 			params: { user: 'ada', access: 'write', replica: String(adaBackend.ydoc.clientID) },
@@ -308,7 +308,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		});
 		const noRevSync = connectSync(noRevBackend, {
 			room: roomName,
-			url: WS_ROOMS_URL,
+			url: peerWsUrl('noreview-access'),
 			offline: false,
 			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
 			params: { user: 'noreview', access: 'suggest', replica: String(noRevBackend.ydoc.clientID) }
@@ -329,7 +329,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		});
 		const readerSync = connectSync(readerBackend, {
 			room: roomName,
-			url: WS_ROOMS_URL,
+			url: peerWsUrl('reader-access'),
 			offline: false,
 			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
 			params: { user: 'reader', access: 'read', replica: String(readerBackend.ydoc.clientID) }
@@ -337,6 +337,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		const readerClient = createCommentsClient({
 			server: COMMENTS_HTTP_URL,
 			room: roomName,
+			socket: peerWsUrl('reader-access'),
 			params: { user: 'reader', access: 'read' },
 			fetch: selfFetch
 		});
@@ -358,7 +359,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		});
 		const commenterSync = connectSync(commenterBackend, {
 			room: roomName,
-			url: WS_ROOMS_URL,
+			url: peerWsUrl('commenter-access'),
 			offline: false,
 			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
 			params: {
@@ -370,6 +371,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		const commenterClient = createCommentsClient({
 			server: COMMENTS_HTTP_URL,
 			room: roomName,
+			socket: peerWsUrl('commenter-access'),
 			params: { user: 'commenter', access: 'comment' },
 			fetch: selfFetch
 		});
@@ -409,6 +411,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		const dynClient = createCommentsClient({
 			server: COMMENTS_HTTP_URL,
 			room: roomName,
+			socket: peerWsUrl('dyn-access'),
 			params: () => ({ user: 'dyn', access: grantedAccess }),
 			fetch: selfFetch
 		});
@@ -419,7 +422,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		let dynSynced = false;
 		const dynSync = connectSync(dynBackend, {
 			room: roomName,
-			url: WS_ROOMS_URL,
+			url: peerWsUrl('dyn-access'),
 			offline: false,
 			WebSocketPolyfill: DynamicAccessSocket as unknown as typeof WebSocket,
 			params: { user: 'dyn', replica: String(dynBackend.ydoc.clientID) },
@@ -510,7 +513,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		let adaSynced = false;
 		const adaSync = connectSync(adaBackend, {
 			room: roomName,
-			url: WS_ROOMS_URL,
+			url: peerWsUrl('ada-comments'),
 			offline: false,
 			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
 			params: { user: 'ada', access: 'write', replica: String(adaBackend.ydoc.clientID) },
@@ -521,6 +524,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		const adaClient = createCommentsClient({
 			server: COMMENTS_HTTP_URL,
 			room: roomName,
+			socket: peerWsUrl('ada-comments'),
 			params: { user: 'ada', access: 'write' },
 			fetch: selfFetch
 		});
@@ -547,7 +551,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		let calSynced = false;
 		const calSync = connectSync(calBackend, {
 			room: roomName,
-			url: WS_ROOMS_URL,
+			url: peerWsUrl('cal-comments'),
 			offline: false,
 			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
 			params: { user: 'cal', access: 'comment', replica: String(calBackend.ydoc.clientID) },
@@ -558,6 +562,7 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		const calClient = createCommentsClient({
 			server: COMMENTS_HTTP_URL,
 			room: roomName,
+			socket: peerWsUrl('cal-comments'),
 			params: { user: 'cal', access: 'comment' },
 			fetch: selfFetch
 		});
@@ -666,6 +671,404 @@ describe('v9.4 review & comments end-to-end with DocumentRoom (workerd)', () => 
 		calSync.destroy();
 		adaSync.destroy();
 		calBackend.destroy();
+		adaBackend.destroy();
+	});
+
+	it('P0-1 through DocumentRoom: same author in two live tabs converges with 0 refusals after concurrent reject + typing', async () => {
+		const roomName = 'v9-review-do-p0-1';
+
+		// Owner seeds the document (with reviewPlugin so owner can settle after tabs converge)
+		const ownerBackend = createCrdtBackend({
+			initial: {
+				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'hello world' }] }]
+			}
+		});
+		const ownerEditor = createEditor({
+			backend: ownerBackend,
+			plugins: [reviewPlugin({ user: { id: 'owner', name: 'Owner' }, mode: 'edit' })]
+		});
+		const ownerReview = getReviewController(ownerEditor)!;
+		let ownerSynced = false;
+		const ownerSync = connectSync(ownerBackend, {
+			room: roomName,
+			url: peerWsUrl('owner-p01'),
+			offline: false,
+			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
+			params: { user: 'owner', access: 'write', replica: String(ownerBackend.ydoc.clientID) },
+			onSynced: () => {
+				ownerSynced = true;
+			}
+		});
+		await vi.waitFor(() => expect(ownerSynced).toBe(true));
+		await vi.waitFor(async () => {
+			const doc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+			expect(doc.children[0]?.runs).toEqual([{ text: 'hello world' }]);
+		});
+
+		// Ada tab 1 & Ada tab 2 connect with distinct hostnames (isolating BroadcastChannel) under access: 'suggest'
+		const adaUser = { id: 'ada', name: 'Ada', color: '#2563eb' };
+		const b1 = createCrdtBackend();
+		const ed1 = createEditor({
+			backend: b1,
+			plugins: [reviewPlugin({ user: adaUser, mode: 'edit' })]
+		});
+		const rev1 = getReviewController(ed1)!;
+		let s1Ready = false;
+		const s1 = connectSync(b1, {
+			room: roomName,
+			url: peerWsUrl('ada-tab-1'),
+			offline: false,
+			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
+			params: { user: 'ada', access: 'suggest', replica: String(b1.ydoc.clientID) },
+			onSynced: () => {
+				s1Ready = true;
+			}
+		});
+		const off1 = applyRoomAccess(ed1, s1);
+
+		const b2 = createCrdtBackend();
+		const ed2 = createEditor({
+			backend: b2,
+			plugins: [reviewPlugin({ user: adaUser, mode: 'edit' })]
+		});
+		const rev2 = getReviewController(ed2)!;
+		let s2Ready = false;
+		const s2 = connectSync(b2, {
+			room: roomName,
+			url: peerWsUrl('ada-tab-2'),
+			offline: false,
+			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
+			params: { user: 'ada', access: 'suggest', replica: String(b2.ydoc.clientID) },
+			onSynced: () => {
+				s2Ready = true;
+			}
+		});
+		const off2 = applyRoomAccess(ed2, s2);
+
+		await vi.waitFor(() => {
+			expect(s1Ready).toBe(true);
+			expect(s2Ready).toBe(true);
+			expect(s1.access).toBe('suggest');
+			expect(s2.access).toBe('suggest');
+			expect(ed1.doc.textOf('p1')).toBe('hello world');
+			expect(ed2.doc.textOf('p1')).toBe('hello world');
+		});
+
+		// Tab 1 suggests 'AAA', Tab 2 suggests 'BBB'; sync through DocumentRoom
+		ed1.setSelection(caret('p1', 11));
+		expect(insertText(ed1, 'AAA')).toBe(true);
+		b1.stopCapturing();
+
+		ed2.setSelection(caret('p1', 11));
+		expect(insertText(ed2, 'BBB')).toBe(true);
+		b2.stopCapturing();
+
+		await vi.waitFor(() => {
+			expect(rev1.list()).toHaveLength(2);
+			expect(rev2.list()).toHaveLength(2);
+			expect(ed1.doc.toJSON()).toEqual(ed2.doc.toJSON());
+		});
+
+		// Tab 1 rejects 'AAA' while Tab 2 concurrently types 'CCC'
+		const aaaItem = rev1.list().find((it) => it.content === 'AAA');
+		expect(aaaItem).toBeTruthy();
+		expect(rev1.reject(aaaItem!.id)).toBe(true);
+
+		ed2.setSelection(caret('p1', ed2.doc.lengthOf('p1')));
+		expect(insertText(ed2, 'CCC')).toBe(true);
+		b2.stopCapturing();
+
+		// Both tabs converge identically to 'hello worldBBBCCC' while room.read({ schema: 9 }) holds the base doc
+		await vi.waitFor(() => {
+			expect(ed1.doc.textOf('p1')).toBe('hello worldBBBCCC');
+			expect(ed2.doc.textOf('p1')).toBe('hello worldBBBCCC');
+			expect(ownerEditor.doc.textOf('p1')).toBe('hello worldBBBCCC');
+			expect(ed1.doc.toJSON()).toEqual(ed2.doc.toJSON());
+			expect(rev1.changes().some((c) => c.text.includes('AAA'))).toBe(false);
+			expect(rev2.changes().some((c) => c.text.includes('AAA'))).toBe(false);
+		});
+		const baseRoomDoc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+		expect(baseRoomDoc.children).toEqual(rev1.baseJSON().children);
+
+		// Owner accepts remaining suggestions -> both tabs AND room.read({ schema: 9 }) converge identically to 'hello worldBBBCCC'
+		expect(ownerReview.acceptAll()).toBe(true);
+		await vi.waitFor(() => {
+			expect(rev1.changes()).toEqual([]);
+			expect(rev2.changes()).toEqual([]);
+			expect(ed1.doc.textOf('p1')).toBe('hello worldBBBCCC');
+			expect(ed2.doc.textOf('p1')).toBe('hello worldBBBCCC');
+		});
+		await vi.waitFor(async () => {
+			const roomDoc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+			expect(roomDoc.children).toEqual(ed1.doc.toJSON().children);
+		});
+
+		const refusals = await inRoom(roomName, (r) =>
+			r.refusals.filter((x) => x.reason === 'suggest-only')
+		);
+		expect(refusals).toEqual([]);
+
+		off1();
+		off2();
+		ed1.destroy();
+		ed2.destroy();
+		ownerEditor.destroy();
+		s1.destroy();
+		s2.destroy();
+		ownerSync.destroy();
+		b1.destroy();
+		b2.destroy();
+		ownerBackend.destroy();
+	});
+
+	it('P1-2 through DocumentRoom(access: "suggest"): split + rejectAll and rejecting 1 of 2 prior-session suggestions succeed with 0 refusals', async () => {
+		const roomName = 'v9-review-do-p1-2';
+
+		// Ada (write) seeds the room
+		const adaBackend = createCrdtBackend({
+			initial: {
+				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'The quick brown fox' }] }]
+			}
+		});
+		const adaEditor = createEditor({
+			backend: adaBackend,
+			plugins: [reviewPlugin({ user: { id: 'ada', name: 'Ada' }, mode: 'edit' })]
+		});
+		const adaReview = getReviewController(adaEditor)!;
+		let adaSynced = false;
+		const adaSync = connectSync(adaBackend, {
+			room: roomName,
+			url: peerWsUrl('ada-p12'),
+			offline: false,
+			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
+			params: { user: 'ada', access: 'write', replica: String(adaBackend.ydoc.clientID) },
+			onSynced: () => {
+				adaSynced = true;
+			}
+		});
+		const offAda = applyRoomAccess(adaEditor, adaSync);
+		await vi.waitFor(() => expect(adaSynced).toBe(true));
+
+		// Sam session 1 (suggest) connects
+		const sam1Backend = createCrdtBackend();
+		const sam1Editor = createEditor({
+			backend: sam1Backend,
+			plugins: [reviewPlugin({ user: { id: 'sam', name: 'Sam' }, mode: 'edit' })]
+		});
+		const sam1Review = getReviewController(sam1Editor)!;
+		let sam1Synced = false;
+		const sam1Sync = connectSync(sam1Backend, {
+			room: roomName,
+			url: peerWsUrl('sam-p12-s1'),
+			offline: false,
+			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
+			params: { user: 'sam', access: 'suggest', replica: String(sam1Backend.ydoc.clientID) },
+			onSynced: () => {
+				sam1Synced = true;
+			}
+		});
+		const offSam1 = applyRoomAccess(sam1Editor, sam1Sync);
+
+		await vi.waitFor(() => {
+			expect(sam1Synced).toBe(true);
+			expect(sam1Sync.access).toBe('suggest');
+			expect(sam1Editor.doc.textOf('p1')).toBe('The quick brown fox');
+		});
+
+		// Part A: Sam splits Ada's paragraph, Ada sees the split, then Sam calls rejectAll()
+		sam1Editor.setSelection(caret('p1', 10));
+		expect(splitBlock(sam1Editor)).toBe(true);
+		sam1Backend.stopCapturing();
+
+		await vi.waitFor(() => {
+			expect(adaEditor.doc.order()).toHaveLength(2);
+			expect(adaReview.changes().some((c) => c.kind === 'split')).toBe(true);
+		});
+
+		expect(sam1Review.rejectAll()).toBe(true);
+		await vi.waitFor(() => {
+			expect(adaReview.changes()).toEqual([]);
+			expect(adaEditor.doc.order()).toHaveLength(1);
+			expect(adaEditor.doc.textOf('p1')).toBe('The quick brown fox');
+		});
+
+		// Part B: Sam session 1 creates 2 suggestions, then disconnects; Sam session 2 rejects 1 of the 2
+		const sug1 = sam1Review.newSuggestion({ label: 's1' });
+		sam1Editor.setSelection(caret('p1', 4));
+		expect(insertText(sam1Editor, 'very ')).toBe(true);
+		sam1Backend.stopCapturing();
+
+		const sug2 = sam1Review.newSuggestion({ label: 's2' });
+		sam1Editor.setSelection(caret('p1', sam1Editor.doc.lengthOf('p1')));
+		expect(insertText(sam1Editor, '!')).toBe(true);
+		sam1Backend.stopCapturing();
+
+		await vi.waitFor(() => {
+			const ids = adaReview.list().map((i) => i.id);
+			expect(ids).toContain(sug1);
+			expect(ids).toContain(sug2);
+		});
+
+		// End Sam session 1 and start a brand-new Sam session 2 (fresh clientID)
+		offSam1();
+		sam1Editor.destroy();
+		sam1Sync.destroy();
+		sam1Backend.destroy();
+
+		const sam2Backend = createCrdtBackend();
+		const sam2Editor = createEditor({
+			backend: sam2Backend,
+			plugins: [reviewPlugin({ user: { id: 'sam', name: 'Sam' }, mode: 'edit' })]
+		});
+		const sam2Review = getReviewController(sam2Editor)!;
+		let sam2Synced = false;
+		const sam2Sync = connectSync(sam2Backend, {
+			room: roomName,
+			url: peerWsUrl('sam-p12-s2'),
+			offline: false,
+			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
+			params: { user: 'sam', access: 'suggest', replica: String(sam2Backend.ydoc.clientID) },
+			onSynced: () => {
+				sam2Synced = true;
+			}
+		});
+		const offSam2 = applyRoomAccess(sam2Editor, sam2Sync);
+
+		await vi.waitFor(() => {
+			expect(sam2Synced).toBe(true);
+			expect(sam2Sync.access).toBe('suggest');
+			expect(sam2Review.list()).toHaveLength(2);
+		});
+
+		// Sam session 2 rejects only sug1; sug2 remains and Ada + Sam converge cleanly
+		expect(sam2Review.reject(sug1)).toBe(true);
+		await vi.waitFor(() => {
+			expect(adaReview.list().map((i) => i.id)).toEqual([sug2]);
+			expect(sam2Review.list().map((i) => i.id)).toEqual([sug2]);
+			expect(adaEditor.doc.textOf('p1')).toBe('The quick brown fox!');
+			expect(sam2Editor.doc.toJSON()).toEqual(adaEditor.doc.toJSON());
+		});
+		// Ada accepts sug2 -> room.read({ schema: 9 }) converges to 'The quick brown fox!'
+		expect(adaReview.acceptAll()).toBe(true);
+		await vi.waitFor(async () => {
+			const roomDoc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+			expect(roomDoc.children).toEqual(adaEditor.doc.toJSON().children);
+			expect(sam2Editor.doc.toJSON()).toEqual(adaEditor.doc.toJSON());
+		});
+
+		const refusals = await inRoom(roomName, (r) =>
+			r.refusals.filter((x) => x.reason === 'suggest-only')
+		);
+		expect(refusals).toEqual([]);
+
+		offSam2();
+		offAda();
+		sam2Editor.destroy();
+		adaEditor.destroy();
+		sam2Sync.destroy();
+		adaSync.destroy();
+		sam2Backend.destroy();
+		adaBackend.destroy();
+	});
+
+	it('P1-3 through DocumentRoom(access: "suggest"): acceptAll returns false with zero divergence across Sam, Ada, and DocumentRoom', async () => {
+		const roomName = 'v9-review-do-p1-3';
+
+		// Ada (write) seeds and adds a suggestion
+		const adaBackend = createCrdtBackend({
+			initial: {
+				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Shared contract' }] }]
+			}
+		});
+		const adaEditor = createEditor({
+			backend: adaBackend,
+			plugins: [reviewPlugin({ user: { id: 'ada', name: 'Ada' }, mode: 'suggest' })]
+		});
+		const adaReview = getReviewController(adaEditor)!;
+		let adaSynced = false;
+		const adaSync = connectSync(adaBackend, {
+			room: roomName,
+			url: peerWsUrl('ada-p13'),
+			offline: false,
+			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
+			params: { user: 'ada', access: 'write', replica: String(adaBackend.ydoc.clientID) },
+			onSynced: () => {
+				adaSynced = true;
+			}
+		});
+		const offAda = applyRoomAccess(adaEditor, adaSync);
+		await vi.waitFor(() => expect(adaSynced).toBe(true));
+
+		const adaSugId = adaReview.newSuggestion({ label: 'ada-sug' });
+		adaEditor.setSelection(caret('p1', 0));
+		expect(insertText(adaEditor, 'Ada: ')).toBe(true);
+		adaBackend.stopCapturing();
+
+		// Sam (suggest) connects and adds a suggestion
+		const samBackend = createCrdtBackend();
+		const samEditor = createEditor({
+			backend: samBackend,
+			plugins: [reviewPlugin({ user: { id: 'sam', name: 'Sam' }, mode: 'edit' })]
+		});
+		const samReview = getReviewController(samEditor)!;
+		let samSynced = false;
+		const samSync = connectSync(samBackend, {
+			room: roomName,
+			url: peerWsUrl('sam-p13'),
+			offline: false,
+			WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
+			params: { user: 'sam', access: 'suggest', replica: String(samBackend.ydoc.clientID) },
+			onSynced: () => {
+				samSynced = true;
+			}
+		});
+		const offSam = applyRoomAccess(samEditor, samSync);
+
+		await vi.waitFor(() => {
+			expect(samSynced).toBe(true);
+			expect(samSync.access).toBe('suggest');
+			expect(samReview.list().some((i) => i.id === adaSugId)).toBe(true);
+		});
+
+		const samSugId = samReview.newSuggestion({ label: 'sam-sug' });
+		samEditor.setSelection(caret('p1', samEditor.doc.lengthOf('p1')));
+		expect(insertText(samEditor, ' (Sam)')).toBe(true);
+		samBackend.stopCapturing();
+
+		await vi.waitFor(() => {
+			expect(adaReview.list()).toHaveLength(2);
+			expect(samReview.list()).toHaveLength(2);
+			expect(samEditor.doc.toJSON()).toEqual(adaEditor.doc.toJSON());
+		});
+
+		// Sam attempts acceptAll(), accept(), and reject(adaSugId) -> all return false with zero mutation
+		expect(samReview.canAccept()).toBe(false);
+		expect(samReview.acceptAll()).toBe(false);
+		expect(samReview.accept(adaSugId)).toBe(false);
+		expect(samReview.accept(samSugId)).toBe(false);
+		expect(samReview.reject(adaSugId)).toBe(false);
+
+		// Zero divergence between Sam, Ada, and DocumentRoom (base doc unchanged; both suggestions still pending)
+		await vi.waitFor(async () => {
+			const roomDoc = await inRoom(roomName, (r) => r.read({ schema: 9 }));
+			expect(roomDoc.children).toEqual(adaReview.baseJSON().children);
+			expect(samEditor.doc.toJSON()).toEqual(adaEditor.doc.toJSON());
+		});
+		expect(samReview.list()).toHaveLength(2);
+		expect(adaReview.list()).toHaveLength(2);
+
+		const refusals = await inRoom(roomName, (r) =>
+			r.refusals.filter((x) => x.reason === 'suggest-only')
+		);
+		expect(refusals).toEqual([]);
+
+		offSam();
+		offAda();
+		samEditor.destroy();
+		adaEditor.destroy();
+		samSync.destroy();
+		adaSync.destroy();
+		samBackend.destroy();
 		adaBackend.destroy();
 	});
 });

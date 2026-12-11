@@ -2284,6 +2284,7 @@ export type SuggestFacade = {
         suggestions?: boolean;
     }) => JSONDoc;
     dispose: () => void;
+    prepare?: Record<string, (...a: never[]) => Prepared>;
     apply: (p: Prepared, quiet?: boolean) => OpResult;
     transact: <R>(fn: () => R) => R;
     anchorAt: (id: BlockId, offset: number, affinity?: 'left' | 'right') => DocAnchor | null;

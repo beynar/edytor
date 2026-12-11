@@ -140,7 +140,7 @@ test.describe('Edytor v9 real-browser DST & truth oracle', () => {
 				const host = document.querySelector(
 					'[data-testid="editor-shell"] [data-edytor]'
 				) as HTMLElement;
-				const sug = api.createSuggestionsController(ed);
+				const rev = api.getReviewController?.(ed) ?? null;
 				const com = api.createCommentsController(ed);
 
 				const makeRng = (seed: number) => {
@@ -189,7 +189,7 @@ test.describe('Edytor v9 real-browser DST & truth oracle', () => {
 
 				for (let seed = 1; seed <= 100; seed++) {
 					const rand = makeRng(seed * 7919);
-					sug.suggesting = false;
+					if (rev) rev.suggesting = false;
 					if (ed.backend.isCrdt) {
 						// Reset to clean 3-block doc via transaction
 						const existing = [...ed.doc.children(null)];
@@ -280,15 +280,15 @@ test.describe('Edytor v9 real-browser DST & truth oracle', () => {
 								files: [],
 								getData: (m: string) => (m === api.EDYTOR_FRAGMENT_MIME ? frag : '')
 							});
-						} else if (op === 11) {
-							// Toggle suggesting mode + edit + accept/reject
-							sug.suggesting = !sug.suggesting;
+						} else if (op === 11 && rev) {
+							// Toggle CRDT review suggesting mode + edit + accept/reject
+							rev.suggesting = !rev.suggesting;
 							ed.setSelection(api.caret(id, off));
 							api.insertText(ed, 's');
 							if (rand() < 0.35) {
-								sug.suggesting = false;
-								if (rand() < 0.5) sug.acceptAll();
-								else sug.rejectAll();
+								rev.suggesting = false;
+								if (rand() < 0.5) rev.acceptAll();
+								else rev.rejectAll();
 							}
 						} else if (op === 12 && len > 0) {
 							const a = Math.floor(rand() * len);
@@ -321,13 +321,11 @@ test.describe('Edytor v9 real-browser DST & truth oracle', () => {
 
 						const err = verify(`seed=${seed} step=${step} op=${op}`);
 						if (err) {
-							sug.destroy();
 							com.destroy();
 							return { ok: false, err, totalOps };
 						}
 					}
 				}
-				sug.destroy();
 				com.destroy();
 				return { ok: true, err: null, totalOps };
 			});

@@ -408,12 +408,8 @@ export class RoomContext {
 		return bytes;
 	}
 
-	/** The document as JSON, leaving pending suggestions out without cloning `Y.Doc` when possible. */
-	read(): JSONDoc;
-	read(options: { schema: 9 }): JsonDoc;
-	read(options?: { schema?: 8 }): JSONDoc;
-	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc;
-	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc {
+	/** The document as canonical v9 `JsonDoc`, leaving pending suggestions out without cloning `Y.Doc` when possible. */
+	read(): JsonDoc {
 		noTimers(() => this.storage.heal());
 		const facade = this.facade;
 		const pending = suggestionsOf(facade).changes();
@@ -421,7 +417,7 @@ export class RoomContext {
 			pending.length === 0
 				? facade.toJSON({ suggestions: true })
 				: (projectBaseJSON(facade, pending) ?? facade.toJSON());
-		return options?.schema === 9 ? withoutMarkSuggestions(toRuns(base)) : base;
+		return withoutMarkSuggestions(toRuns(base));
 	}
 
 	requireDoc(): YDoc {

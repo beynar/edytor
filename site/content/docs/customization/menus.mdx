@@ -28,7 +28,7 @@ Every chrome controller follows the same minimal contract:
 | [Find and replace](#find-and-replace) | `createFindController(editor)` | `FindState` (`open`, `query`, `matches`, `activeIndex`, `active`, `error`) |
 | [Table of contents](#table-of-contents) | `createTocController(editor)` | `readonly TocEntry[]` + `jumpTo(id)` |
 | [Comments](#comments) | `createCommentsController(editor, opts?)` | `CommentsState` (`threads`, `activeThreadId`) |
-| [Suggestions](#suggestions) | `createSuggestionsController(editor, opts?)` | `SuggestionsState` (`suggesting`, `suggestions`) |
+| [Review & AI proposals](#suggestions) | `reviewPlugin` / `getReviewController` (`edytor/review`), `aiPlugin` / `getProposals` (`edytor/ai`) | `ReviewState` (`mode`, `suggesting`, `items`, `changes`) / `readonly Proposal[]` |
 | [Marquee selection](#marquee-selection) | `attachMarquee(editor, host, opts?)` | `MarqueeHandle` (`destroy()`) |
 
 ## Slash menu
@@ -484,7 +484,7 @@ Every chrome controller follows the same minimal contract:
 
 ## Suggestions
 
-`createSuggestionsController(editor, opts)` supports AI streaming insertions and track-changes review (`add`, `append`, `accept`, `reject`, `acceptAll`, `rejectAll`). See [Suggestions](/docs/editor/suggestions) for a complete walkthrough.
+Use `reviewPlugin` + `getReviewController(editor)` from `edytor/review` for collaborative CRDT track-changes (`accept`, `reject`, `acceptAll`, `rejectAll`, `baseJSON`), and `aiPlugin` + `getProposals(editor)` from `edytor/ai` for streaming local AI drafts (`stream`, `propose`, `accept`, `reject`). See [Suggestions](/docs/editor/suggestions) and [AI](/docs/plugins/ai) for complete walkthroughs.
 
 ## Marquee selection
 

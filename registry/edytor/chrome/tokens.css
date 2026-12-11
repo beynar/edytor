@@ -78,7 +78,10 @@
 	background: rgba(250, 204, 21, 0.3);
 	color: inherit;
 }
-:is(.dark, :root .dark) .edytor-notion :is(.v9-suggestion-delete, .v9-review-delete) {
+:root .edytor-notion .v9-review-insert {
+	color: #166534;
+}
+:is(.dark, :root .dark) .edytor-notion .v9-review-delete {
 	color: #fecaca;
 }
 

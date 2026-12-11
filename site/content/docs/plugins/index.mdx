@@ -95,7 +95,7 @@ Pass an array to the `plugins` prop of `<Edytor>` (or `createEditor({ plugins })
 {/if}
 ```
 
-Chrome (menus, toolbars, block handles, find bars, comment sidebars) is headless: `edytor` ships framework-agnostic controllers (`createToolbarController`, `createSlashMenuController`, `createBlockHandlesController`, `createBlockMenuController`, `createFindController`, `createCommentsController`, `createTocController`, `createTriggerController`, `createSuggestionsController`), and the `edytor-chrome` shadcn-svelte registry item ships `<EdytorChrome />` and ready-made Svelte components built on top of them ([Menus and handles](/docs/customization/menus)).
+Chrome (menus, toolbars, block handles, find bars, comment sidebars) is headless: `edytor` ships framework-agnostic controllers (`createToolbarController`, `createSlashMenuController`, `createBlockHandlesController`, `createBlockMenuController`, `createFindController`, `createCommentsController`, `createTocController`, `createTriggerController`), plus dedicated `edytor/review` (`reviewPlugin`, `getReviewController`) and `edytor/ai` (`aiPlugin`, `createProposals`) controllers, and the `edytor-chrome` shadcn-svelte registry item ships `<EdytorChrome />` and ready-made Svelte components built on top of them ([Menus and handles](/docs/customization/menus)).
 
 Plugins are read once when the editor is created. Changing the array afterwards has no effect.
 
@@ -156,6 +156,7 @@ When you want reactive Svelte markup for a custom block or mark, pass a Svelte s
 | [Mention](/docs/plugins/mention)                       | `mentionPlugin(opts)`                                                  | `@` trigger controller and `mention` inline atom                                                     |
 | [Page link](/docs/plugins/page-link)                   | `pageLinkPlugin(opts)`                                                 | `[[` trigger controller and `pageLink` inline atom                                                   |
 | [Equation](/docs/plugins/equation)                     | `equationPlugin(opts)`                                                 | Block and inline TeX equations rendered via KaTeX (CDN, lazy loader, direct renderer, or source-only) |
-| [Suggestions](/docs/editor/suggestions)                | `suggestionsPlugin()`, `createSuggestionsController`                   | Local AI streaming suggestions and CRDT-tracked suggesting mode                                      |
+| [Suggestions & Review](/docs/editor/suggestions)       | `reviewPlugin()`, `getReviewController` (`edytor/review`)              | CRDT-native collaborative track-changes and room `access: 'suggest'` review                          |
+| [AI proposals & agents](/docs/plugins/ai)              | `aiPlugin()`, `createProposals` (`edytor/ai`), `createAgentPeer` (`edytor/ai/agent`) | Local streaming AI drafts and Worker-safe headless CRDT agent peer                     |
 
 All exports are available from `edytor` and (without Svelte) from `edytor/core`. For the matching document look, import `edytor/themes/notion.css` ([Styling](/docs/customization/styling#notion-theme)).

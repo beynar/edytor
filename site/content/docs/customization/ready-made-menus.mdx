@@ -18,7 +18,7 @@ It requires Tailwind v4 and `npx shadcn-svelte@latest init` first (see [Starter 
 
 From `$lib/components/edytor/chrome/index.js`:
 
-- **`edytorPlugins(options?)`** and **`defaultSlashItems`**: the full bundle of v9 headless plugins (`richTextPlugin`, `markdownShortcutsPlugin`, `codePlugin`, `tablePlugin`, `columnsPlugin`, `mediaPlugin`, `equationPlugin`, `pagePlugin`, `tocPlugin`, `dndPlugin`, `findPlugin`, `commentsPlugin`, `suggestionsPlugin`, plus optional `mentionPlugin` and `pageLinkPlugin`).
+- **`edytorPlugins(options?)`** and **`defaultSlashItems`**: the full bundle of headless plugins (`richTextPlugin`, `markdownShortcutsPlugin`, `codePlugin`, `tablePlugin`, `columnsPlugin`, `mediaPlugin`, `equationPlugin`, `pagePlugin`, `tocPlugin`, `dndPlugin`, `findPlugin`, `commentsPlugin`, `announcerPlugin`, plus optional `mentionPlugin` and `pageLinkPlugin`).
 - **`<EdytorChrome />`**: mounts the floating toolbar, slash menu, block handles, block menu, find bar, mention/page-link trigger menus, and table/code/equation/image overlays inside `<Edytor>` via context (`useEdytor()`).
 - **Individual UI components**: `Toolbar`, `SlashMenu`, `BlockHandle`, `BlockMenu`, `FindBar`, `CodeHeader`, `LanguageMenu`, `TableChrome`, `ImageToolbar`, `MediaEmpty`, `CalloutIcons`, `EquationPanel`, `LinkCard`, `UrlPasteMenu`, `MentionMenu`, `PageLinkMenu`, `TriggerMenu`, `CommentCard`, `CommentsHeader`, `SuggestionBar`, `MarqueeBox`, and `HistoryPanel`.
 - **Localization and positioning helpers**: `words`, `setWords`, `englishWords`, `float`, `virtualAnchor`, `caretAnchor`, `PALETTE`, and `keepFocus`.

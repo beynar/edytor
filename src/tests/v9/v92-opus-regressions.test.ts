@@ -374,21 +374,16 @@ describe('Phase 1 Opus adversarial regressions — P0: CRDT roles mid-transactio
 });
 
 describe('Phase 1 Opus adversarial regressions — P2 & P3', () => {
-	test('P2-1: ImportOptions & MarkdownOptions stay strictly semver-additive (default return JSONDoc)', () => {
+	test('P2-1: fromHTML & fromMarkdown return canonical v9 JsonDoc with ImportOptions & MarkdownOptions', () => {
 		const htmlOpts: ImportOptions = { DOMParser: LinkedomDOMParser as never };
-		const htmlFn: (html: string, opts?: ImportOptions) => JSONDoc = fromHTML;
-		const doc8Html: JSONDoc = htmlFn('<p>Hello</p>', htmlOpts);
-		expect(doc8Html.children[0]?.content?.[0]).toEqual({ text: 'Hello' });
+		const htmlFn: (html: string, opts?: ImportOptions) => JsonDoc = fromHTML;
+		const docHtml: JsonDoc = htmlFn('<p>Hello</p>', htmlOpts);
+		expect(docHtml.children[0]?.runs?.[0]).toEqual({ text: 'Hello' });
 
 		const mdOpts: MarkdownOptions = {};
-		const mdFn: (source: string, opts?: MarkdownOptions) => JSONDoc = fromMarkdown;
-		const doc8Md: JSONDoc = mdFn('Hello', mdOpts);
-		expect(doc8Md.children[0]?.content?.[0]).toEqual({ text: 'Hello' });
-
-		const doc9Html: JsonDoc = fromHTML('<p>Hello</p>', { ...htmlOpts, schema: 9 });
-		const doc9Md: JsonDoc = fromMarkdown('Hello', { ...mdOpts, schema: 9 });
-		expect(doc9Html.children[0]?.runs?.[0]).toEqual({ text: 'Hello' });
-		expect(doc9Md.children[0]?.runs?.[0]).toEqual({ text: 'Hello' });
+		const mdFn: (source: string, opts?: MarkdownOptions) => JsonDoc = fromMarkdown;
+		const docMd: JsonDoc = mdFn('Hello', mdOpts);
+		expect(docMd.children[0]?.runs?.[0]).toEqual({ text: 'Hello' });
 	});
 
 	test('P2-2: normalize touched set still includes null when a root block is edited or removed', () => {

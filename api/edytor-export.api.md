@@ -275,28 +275,14 @@ declare const escapeHtml: (value: string) => string;
 
 ```ts
 // export/index.d.ts
-declare const fromHTML: {
-    (html: string, options: ImportOptions & {
-        schema: 9;
-    }): JsonDoc;
-    (html: string, options?: ImportOptions & {
-        schema?: 8;
-    }): JSONDoc;
-};
+declare const fromHTML: (html: string, options?: ImportOptions) => JsonDoc;
 ```
 
 ### fromMarkdown
 
 ```ts
 // export/index.d.ts
-declare const fromMarkdown: {
-    (source: string, options: MarkdownOptions & {
-        schema: 9;
-    }): JsonDoc;
-    (source: string, options?: MarkdownOptions & {
-        schema?: 8;
-    }): JSONDoc;
-};
+declare const fromMarkdown: (source: string, options?: MarkdownOptions) => JsonDoc;
 ```
 
 ### imageForms

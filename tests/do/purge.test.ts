@@ -21,7 +21,7 @@
 import { env } from 'cloudflare:workers';
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import type { JSONDoc } from '../../src/lib/crdt/index.js';
+import { toRuns, type JsonDoc } from '../../src/lib/crdt/v9/json.js';
 import { E, RawClient, Y, crdt, para } from './client';
 import { setNow, type TimedRoom } from './worker';
 
@@ -49,7 +49,7 @@ const advance = async (room: string, at: number) => {
 };
 
 const roomJSON = (room: string) =>
-	inRoom(room, (r) => JSON.parse(JSON.stringify(r.read())) as JSONDoc);
+	inRoom(room, (r) => JSON.parse(JSON.stringify(r.read())) as JsonDoc);
 
 /** What the room stored, as text: every record's bytes (a snapshot inflated). */
 const storedText = (room: string) =>
@@ -103,7 +103,7 @@ const converged = async (room: string, ...docs: E.YDoc[]) => {
 		for (const doc of docs) {
 			const facade = crdt.doc.create(doc as never);
 			try {
-				expect(JSON.parse(JSON.stringify(facade.toJSON()))).toEqual(json);
+				expect(JSON.parse(JSON.stringify(toRuns(facade.toJSON())))).toEqual(json);
 			} finally {
 				facade.dispose();
 			}
@@ -197,7 +197,7 @@ describe('H7 · the purge, on the room’s clock', () => {
 		expect(restored).toMatchObject({ status: 'applied', revived: 1 });
 		const json = await converged(room, ada.document.doc);
 		expect(json.children.map((b) => b.id)).toEqual(['p1', 'p2', 'p3']);
-		expect(json.children[1].content).toEqual([{ text: 'secret words' }]);
+		expect(json.children[1].runs).toEqual([{ text: 'secret words' }]);
 		ada.client.close();
 		ada.document.destroy();
 	});
@@ -273,9 +273,7 @@ describe('H7 · the purge, on the room’s clock', () => {
 		await vi.waitFor(() => expect(back.synced).toBe(true));
 		const json = await converged(room, carl.doc, ada.document.doc);
 		expect(json.children.map((b) => b.id).sort()).toEqual(['p1', 'p3']);
-		expect(json.children.find((b) => b.id === 'p1')!.content).toEqual([
-			{ text: 'Carl: keep this' }
-		]);
+		expect(json.children.find((b) => b.id === 'p1')!.runs).toEqual([{ text: 'Carl: keep this' }]);
 		expect(holds(carl.doc, 'secret')).toBe(false);
 		expect(holds(carl.doc, 'lost')).toBe(false);
 		// Nothing waits on the room, and no refusal: no stale-replica close exists.
@@ -302,7 +300,7 @@ describe('H7 · the purge, on the room’s clock', () => {
 		bob.document.transact(() => bob.document.facade.insertText('p3', 4, ' end'));
 		const json = await converged(room, ada.document.doc, bob.document.doc);
 		expect(json.children.map((b) => b.id)).toEqual(['p1', 'p3']);
-		expect(json.children[1].content).toEqual([{ text: 'tail end' }]);
+		expect(json.children[1].runs).toEqual([{ text: 'tail end' }]);
 		// p2 goes whole; p1b, which streams in p1's text, goes alone: its
 		// boundary stays and delimits the stretch the purge emptied.
 		expect(await inRoom(room, (r) => r.metrics().purge)).toMatchObject({ removed: 2, emptied: 0 });
@@ -368,7 +366,7 @@ describe('hist.release.end · a closed session’s deletes go at the next tick',
 		bob.document.history.undo();
 		let json = await converged(room, bob.document.doc);
 		expect(json.children.map((b) => b.id)).toEqual(['p1', 'p3']);
-		expect(json.children[1].content).toEqual([{ text: 'tail' }]);
+		expect(json.children[1].runs).toEqual([{ text: 'tail' }]);
 		// A later tick finds nothing more to purge, and writes nothing.
 		const rows = await inRoom(room, (_r, state) =>
 			state.storage.sql.exec('SELECT seq FROM rows').toArray()
@@ -385,8 +383,8 @@ describe('hist.release.end · a closed session’s deletes go at the next tick',
 		});
 		json = await converged(room, bob.document.doc);
 		expect(json.children.map((b) => b.id)).toEqual(['p1', 'p2', 'p3']);
-		expect(json.children[0].content).toEqual([{ text: 'keep this' }]);
-		expect(json.children[1].content).toEqual([{ text: 'secret words' }]);
+		expect(json.children[0].runs).toEqual([{ text: 'keep this' }]);
+		expect(json.children[1].runs).toEqual([{ text: 'secret words' }]);
 		bob.client.close();
 		bob.document.destroy();
 	});

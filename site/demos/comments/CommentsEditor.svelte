@@ -47,7 +47,7 @@
 				“{thread.quote}” ({thread.comments.length})
 			</button>
 			{#each thread.comments as msg (msg.id)}
-				<p><strong>{msg.author.name}</strong>: {msg.body}</p>
+				<p><strong>{ctrl?.authorOf(msg.author).name ?? msg.author}</strong>: {msg.body}</p>
 			{/each}
 			{#if commentsState.activeThreadId === thread.id}
 				<input bind:value={replyText} placeholder="Reply…" aria-label="Reply" />

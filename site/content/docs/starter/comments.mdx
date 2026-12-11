@@ -55,7 +55,7 @@ Pass `CommentsControllerOptions` callbacks (`onCreate`, `onReply`, `onResolve`, 
 				thread: thread.id,
 				body: thread.comments[0]?.body ?? '',
 				quote: thread.quote,
-				block: thread.blockId
+				block: thread.block
 			});
 		},
 		onReply: (thread, message) => {

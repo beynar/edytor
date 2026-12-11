@@ -34,7 +34,6 @@
 		type Selection,
 		type SlashItem,
 		type SlashMenuController,
-		type SuggestionsController,
 		type ToolbarController,
 		type TriggerController
 	} from 'edytor';
@@ -111,7 +110,7 @@
 		mentions?: boolean | TriggerController<MentionItem>;
 		pageLinks?: boolean | TriggerController<PageLinkItem>;
 		comments?: CommentsController | null;
-		suggestions?: SuggestionsController | ReviewControllerLike | null;
+		suggestions?: ReviewControllerLike | null;
 		readonly?: boolean;
 		upload?: MediaPluginOptions['upload'];
 	} = $props();
@@ -1406,7 +1405,7 @@
 		const threads = commentsState.threads;
 		const activeId = commentsState.activeThreadId;
 		if (!root || !ctrl) return;
-		const resolvedMap = new Map(threads.map((t) => [t.id, t.resolved]));
+		const resolvedMap = new Map(threads.map((t) => [t.id, Boolean(t.resolved)]));
 		for (const markEl of root.querySelectorAll<HTMLElement>('[data-comment-id]')) {
 			const ids = (markEl.getAttribute('data-comment-id') ?? '')
 				.split(',')

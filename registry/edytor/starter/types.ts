@@ -121,7 +121,6 @@ export type StarterPluginOptions = {
 	find: true;
 	dnd: true;
 	comments: true;
-	suggestions: true;
 	announcer: AnnouncerOptions;
 };
 

@@ -9,7 +9,6 @@ import { indexChecks } from '$lib/crdt/text/runs.js';
 import { insertColumns, columnsPlugin } from '$lib/plugins/columns.js';
 import { createFindController } from '$lib/plugins/find.js';
 import { richTextPlugin } from '$lib/plugins/richText.js';
-import { createSuggestionsController, suggestionsPlugin } from '$lib/plugins/suggestions.js';
 import { insertTable, tablePlugin } from '$lib/plugins/table.js';
 import { createView, type ViewHandle } from '$lib/view/view.js';
 
@@ -221,7 +220,7 @@ describe('Wave 1 & Wave 2 regressions and invariants', () => {
 		).not.toThrow();
 	});
 
-	test('P4: Find skips doc scan while closed and Suggestions incremental cache stays exact across edits and removals', () => {
+	test('P4: Find skips doc scan while closed and refreshes when reopened', () => {
 		const editor = createEditor({
 			backend: createLocalBackend({
 				initial: {
@@ -231,7 +230,7 @@ describe('Wave 1 & Wave 2 regressions and invariants', () => {
 					]
 				}
 			}),
-			plugins: [richTextPlugin(), suggestionsPlugin()]
+			plugins: [richTextPlugin()]
 		});
 		cleanups.push(() => editor.destroy());
 
@@ -248,24 +247,6 @@ describe('Wave 1 & Wave 2 regressions and invariants', () => {
 		expect(emitsWhileClosed).toBe(0);
 		find.open();
 		expect(find.state().matches.length).toBe(3);
-
-		// Suggestions: incremental trackedByBlock cache updates on edits, removals, and accepts
-		const sug = createSuggestionsController(editor, { suggesting: true });
-		cleanups.push(() => sug.destroy());
-		editor.setSelection(caret('p1', 0));
-		editor.transact((tx) => tx.splice('p1', 0, 0, 'NEW '));
-		editor.transact((tx) => tx.splice('p2', 0, 5));
-		expect(sug.list().map((s) => s.kind)).toEqual(['insert', 'delete']);
-
-		// Removing p2 (outside suggesting mode) removes its tracked suggestion immediately from cache
-		sug.suggesting = false;
-		editor.transact((tx) => tx.remove(['p2']));
-		expect(sug.list().length).toBe(1);
-		expect(sug.list()[0]?.blockId).toBe('p1');
-
-		// Accepting remaining suggestion clears cache
-		expect(sug.accept(sug.list()[0]!.id)).toBe(true);
-		expect(sug.list().length).toBe(0);
 	});
 
 	test('P3(a): CRDT bulk seed uses dense rebuildPlacements (linear counters, not quadratic)', () => {
@@ -342,69 +323,6 @@ describe('Wave 1 & Wave 2 regressions and invariants', () => {
 		host.dispatchEvent(new CompositionEvent('compositionend', { data: '' }));
 		expect(host.querySelector('#block-a')?.getAttribute('data-edytor-type')).toBe('heading');
 		expect(host.querySelector('#block-a [data-edytor-content]')?.tagName).toBe('H2');
-	});
-
-	test('H2 & M1: CRDT subtree remove/insert stays synced in suggestions cache and earlier onChange subscriber reads fresh offsets', () => {
-		const editor = createEditor({
-			backend: createCrdtBackend({
-				initial: {
-					children: [
-						{
-							id: 't1',
-							type: 'toggle',
-							data: { open: true },
-							runs: [{ text: 'T' }],
-							children: [
-								{
-									id: 'c1',
-									type: 'paragraph',
-									runs: [{ text: 'hi', marks: { suggestionInsert: 's1' } }]
-								}
-							]
-						}
-					]
-				}
-			}),
-			plugins: [richTextPlugin(), suggestionsPlugin()]
-		});
-		cleanups.push(() => editor.destroy());
-
-		// Earlier onChange listener calls sug.list() before sug's own listener runs
-		let seenOffset = -1;
-		let sugRef: ReturnType<typeof createSuggestionsController> | null = null;
-		editor.onChange(() => {
-			if (sugRef) seenOffset = sugRef.list()[0]?.offset ?? -1;
-		});
-		const sug = createSuggestionsController(editor);
-		sugRef = sug;
-		cleanups.push(() => sug.destroy());
-
-		editor.transact((tx) => tx.splice('c1', 0, 0, 'AB'));
-		expect(seenOffset).toBe(2);
-
-		// Subtree insert with nested suggestion mark is visible on CRDT
-		editor.transact((tx) =>
-			tx.insert(null, 1, [
-				{
-					id: 't2',
-					type: 'toggle',
-					data: { open: true },
-					runs: [{ text: 'T2' }],
-					children: [
-						{
-							id: 'c2',
-							type: 'paragraph',
-							runs: [{ text: 'new', marks: { suggestionInsert: 's2' } }]
-						}
-					]
-				}
-			])
-		);
-		expect(sug.list().map((s) => s.id)).toEqual(['s1', 's2']);
-
-		// Removing ancestor toggle t1 drops c1's suggestion (no ghost)
-		editor.transact((tx) => tx.remove(['t1']));
-		expect(sug.list().map((s) => s.id)).toEqual(['s2']);
 	});
 
 	test('M2: Find recomputes stale matches before replace/step after close()', () => {

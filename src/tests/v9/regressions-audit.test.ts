@@ -3,12 +3,13 @@ import {
 	blocksSelection,
 	caret,
 	columnsPlugin,
+	commentsPlugin,
 	createBlockMenuController,
+	createCommentsController,
 	createCrdtBackend,
 	createEditor,
 	createFindController,
 	createLocalBackend,
-	createSuggestionsController,
 	createToolbarController,
 	createView,
 	deleteBackward,
@@ -30,7 +31,6 @@ import {
 	richTextPlugin,
 	serializeSelection,
 	splitBlock,
-	suggestionsPlugin,
 	tablePlugin,
 	toggleMark,
 	getTriggerController,
@@ -54,7 +54,7 @@ const createFullEditor = (backendKind: 'local' | 'crdt', initial: JsonDoc): Edit
 			columnsPlugin(),
 			markdownShortcutsPlugin(),
 			findPlugin(),
-			suggestionsPlugin(),
+			commentsPlugin(),
 			mentionPlugin({ search: () => [{ id: 'ada', label: 'Ada Lovelace' }] })
 		]
 	});
@@ -254,12 +254,12 @@ describe.each(['local', 'crdt'] as const)('v9 regression audit (%s backend)', (b
 		expect(findControllerOf(proxied)).toBe(findControllerOf(raw));
 		expect(getTriggerController(proxied, '@')).toBe(getTriggerController(raw, '@'));
 
-		const sug = createSuggestionsController(proxied);
-		sug.suggesting = true;
-		raw.setSelection(caret('p1', 5));
-		insertText(raw, '!');
-		expect(sug.list().length).toBe(1);
-		sug.destroy();
+		const com = createCommentsController(proxied, { user: { id: 'ada', name: 'Ada' } });
+		raw.setSelection(rangeSelection({ block: 'p1', offset: 0 }, { block: 'p1', offset: 5 }));
+		const thread = com.addThread('Proxy comment');
+		expect(thread?.quote).toBe('Hello');
+		expect(com.threads().length).toBe(1);
+		com.destroy();
 
 		const find = findControllerOf(proxied) ?? createFindController(proxied);
 		const tb = createToolbarController(proxied);

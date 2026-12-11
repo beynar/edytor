@@ -31,7 +31,6 @@ import {
 	setBlockData,
 	setBlockType,
 	setHeadingLevel,
-	suggestionsPlugin,
 	tablePlugin,
 	tocPlugin,
 	videoPlugin,
@@ -62,7 +61,6 @@ export {
 	pageLinkPlugin,
 	pagePlugin,
 	richTextPlugin,
-	suggestionsPlugin,
 	tablePlugin,
 	tocPlugin,
 	videoPlugin
@@ -408,13 +406,12 @@ export type EdytorPluginsOptions = {
 	};
 	onOpenPage?: (blockId: string, data: Record<string, unknown>) => void;
 	comments?: boolean;
-	suggestions?: boolean;
 };
 
 /**
  * Full v9 headless plugin preset covering rich text, markdown shortcuts, code,
- * tables, columns, media, equations, TOC, find, DnD, comments, suggestions, and
- * optional mentions / page links.
+ * tables, columns, media, equations, TOC, find, DnD, comments, and optional
+ * mentions / page links.
  */
 export const edytorPlugins = (options: EdytorPluginsOptions = {}): Plugin[] => {
 	const list: Plugin[] = [
@@ -433,7 +430,6 @@ export const edytorPlugins = (options: EdytorPluginsOptions = {}): Plugin[] => {
 		dndPlugin()
 	];
 	if (options.comments !== false) list.push(commentsPlugin());
-	if (options.suggestions !== false) list.push(suggestionsPlugin());
 	if (options.mention) list.push(mentionPlugin(options.mention));
 	if (options.pageLink) list.push(pageLinkPlugin(options.pageLink));
 	return list;

@@ -11,19 +11,21 @@
  *   Cloudflare Durable Object room, or Node script) in place.
  */
 import { nextId } from '../../core/local.js';
-import type { BlockId, BlockRecord, DocBackend, DocView, Op } from '../../core/types.js';
+import type { BlockId, BlockRecord, DocBackend, DocView, Marks, Op } from '../../core/types.js';
 import { Y } from '../engine.js';
 import type { EngineDoc, YDoc } from '../engine-api.js';
 import { getMarkEdges, setMarkEdges } from '../text/marks.js';
 import { indexOf } from '../text/runs.js';
 import { createCrdtBackend } from './backend.js';
 import {
+	classifySuggestionMarks,
 	finalizeReport,
 	makeReport,
 	normalizeHeadingLevel,
 	normalizeMarksObj,
 	planTableMigration,
 	resolveImageSrc,
+	stripSuggestionMarks,
 	TYPE_MAP,
 	type TableRowInput,
 	type V8MigrateOptions,
@@ -211,9 +213,26 @@ const planBackendMigration = (
 
 		// Inline atoms & marks on runs (skip code blocks whose raw text is unformatted)
 		if (nextType !== 'code') {
+			const suggestionMode = options.suggestions ?? 'reject';
+			const nonShrinkOps: Op[] = [];
+			const dropSpans: Array<{ offset: number; len: number }> = [];
 			let offset = 0;
 			for (const run of blk.runs) {
 				if ('atom' in run) {
+					const atomMarks = (run as { marks?: Marks }).marks;
+					const sug = classifySuggestionMarks(atomMarks, suggestionMode);
+					if (sug.action === 'drop') {
+						report.suggestionsMigrated++;
+						dropSpans.push({ offset, len: 1 });
+						offset += 1;
+						continue;
+					}
+					if (sug.action === 'unwrap') {
+						report.suggestionsMigrated++;
+						const stripPatch: Marks = {};
+						for (const k of sug.stripKeys!) stripPatch[k] = null;
+						nonShrinkOps.push({ op: 'format', block: id, offset, len: 1, marks: stripPatch });
+					}
 					const isLegacyEq =
 						run.type === 'inlineEquation' ||
 						(run.type === 'equation' && 'expression' in (run.data ?? {}));
@@ -223,7 +242,7 @@ const planBackendMigration = (
 							nextData.tex = nextData.expression;
 						}
 						delete nextData.expression;
-						ops.push({
+						nonShrinkOps.push({
 							op: 'splice',
 							block: id,
 							offset,
@@ -235,18 +254,46 @@ const planBackendMigration = (
 					offset += 1;
 					continue;
 				}
-				const norm = normalizeMarksObj(run.marks);
-				if (norm.changed && norm.patch && run.text.length > 0) {
-					ops.push({
+				const len = run.text.length;
+				const sug = classifySuggestionMarks(run.marks, suggestionMode);
+				if (sug.action === 'drop') {
+					if (len > 0) {
+						dropSpans.push({ offset, len });
+						report.suggestionsMigrated++;
+					}
+					offset += len;
+					continue;
+				}
+				let marksForNorm = run.marks;
+				const formatPatch: Marks = {};
+				let hasFormatPatch = false;
+				if (sug.action === 'unwrap' && len > 0) {
+					report.suggestionsMigrated++;
+					marksForNorm = stripSuggestionMarks(run.marks!, sug.stripKeys!);
+					for (const k of sug.stripKeys!) formatPatch[k] = null;
+					hasFormatPatch = true;
+				}
+				const norm = normalizeMarksObj(marksForNorm);
+				if (norm.changed && norm.patch && len > 0) {
+					Object.assign(formatPatch, norm.patch);
+					hasFormatPatch = true;
+					report.marksNormalized++;
+				}
+				if (hasFormatPatch && len > 0) {
+					nonShrinkOps.push({
 						op: 'format',
 						block: id,
 						offset,
-						len: run.text.length,
-						marks: norm.patch
+						len,
+						marks: formatPatch
 					});
-					report.marksNormalized++;
 				}
-				offset += run.text.length;
+				offset += len;
+			}
+			for (const op of nonShrinkOps) ops.push(op);
+			for (let i = dropSpans.length - 1; i >= 0; i--) {
+				const span = dropSpans[i]!;
+				ops.push({ op: 'splice', block: id, offset: span.offset, del: span.len, ins: '' });
 			}
 		}
 	}

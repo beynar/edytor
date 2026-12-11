@@ -61,7 +61,7 @@ import fc from 'fast-check';
 import { DOMParser } from 'linkedom';
 import { differs, oracleProperty, pass, violation } from '@tanstack/oracles';
 import { fromHTML, fromMarkdown, kindsOf, toHTML, toMarkdown } from '../../lib/export/index.js';
-import type { AtomDef, BlockDef, JsonDoc, MarkDef } from '../../lib/core/types.js';
+import type { AtomDef, BlockDef, BlockSpec, JsonDoc, MarkDef } from '../../lib/core/types.js';
 import { needsV8JsonMigration } from '../../lib/crdt/v9/migrate-json.js';
 import type { JSONBlock, JSONDoc, JSONText } from '../../lib/utils/json.js';
 
@@ -77,11 +77,12 @@ const isSafeImg = (src: string): boolean => {
 	return /^(https?:|blob:)/i.test(t) || /^data:image\/(?!svg)[a-z0-9.+-]+[;,]/i.test(t);
 };
 
-const collectText = (blocks: readonly JSONBlock[]): string => {
+const collectText = (blocks: readonly (BlockSpec | JSONBlock)[]): string => {
 	const parts: string[] = [];
-	const walk = (list: readonly JSONBlock[]) => {
+	const walk = (list: readonly (BlockSpec | JSONBlock)[]) => {
 		for (const b of list) {
-			for (const p of b.content ?? []) {
+			const runs = (b as BlockSpec).runs ?? (b as JSONBlock).content ?? [];
+			for (const p of runs) {
 				if ('text' in p && typeof p.text === 'string') parts.push(p.text);
 			}
 			if (b.children?.length) walk(b.children);
@@ -91,9 +92,9 @@ const collectText = (blocks: readonly JSONBlock[]): string => {
 	return parts.join('\n');
 };
 
-const findViolationsInDoc = (doc: JSONDoc): string[] => {
+const findViolationsInDoc = (doc: JsonDoc | JSONDoc): string[] => {
 	const issues: string[] = [];
-	const walk = (blocks: readonly JSONBlock[]) => {
+	const walk = (blocks: readonly (BlockSpec | JSONBlock)[]) => {
 		for (const b of blocks) {
 			if (b.data) {
 				for (const [k, v] of Object.entries(b.data)) {
@@ -103,7 +104,8 @@ const findViolationsInDoc = (doc: JSONDoc): string[] => {
 					}
 				}
 			}
-			for (const p of b.content ?? []) {
+			const runs = (b as BlockSpec).runs ?? (b as JSONBlock).content ?? [];
+			for (const p of runs) {
 				if ('text' in p && p.marks?.link) {
 					const link = p.marks.link as { href?: string } | string;
 					const href = typeof link === 'string' ? link : link?.href;
@@ -310,7 +312,7 @@ oracleProperty({
 	},
 	driver: (h, observe) => {
 		const html = buildAttackHtml(h);
-		let doc: JSONDoc | null = null;
+		let doc: JsonDoc | null = null;
 		let err: string | null = null;
 		try {
 			doc = fromHTML(html, { DOMParser });
@@ -321,11 +323,11 @@ oracleProperty({
 		const text = doc ? collectText(doc.children) : '';
 		const hasPreservedSafeLink = Boolean(
 			doc?.children.some((b) =>
-				b.content?.some(
+				b.runs?.some(
 					(p) =>
 						'text' in p &&
-						typeof (p.marks?.link as { href?: string } | undefined)?.href === 'string' &&
-						(p.marks?.link as { href: string }).href.startsWith('https://edytor.dev/')
+						typeof p.marks?.link === 'string' &&
+						p.marks.link.startsWith('https://edytor.dev/')
 				)
 			)
 		);
@@ -717,7 +719,7 @@ const toExportDoc = (h: RoundTripHistory): JSONDoc => ({
 	})
 });
 
-const hasEmptyData = (blocks: readonly JSONBlock[]): boolean =>
+const hasEmptyData = (blocks: readonly (BlockSpec | JSONBlock)[]): boolean =>
 	blocks.some(
 		(b) =>
 			(b.data !== undefined && Object.keys(b.data).length === 0) ||
@@ -795,8 +797,8 @@ oracleProperty({
 		let h1 = '';
 		let h1Arr = '';
 		let h2 = '';
-		let d1: JSONDoc = { children: [] };
-		let d2: JSONDoc = { children: [] };
+		let d1: JsonDoc = { children: [] };
+		let d2: JsonDoc = { children: [] };
 		let textAfter = '';
 		let d1HasEmptyData = false;
 		let missingParserError = false;
@@ -998,8 +1000,8 @@ oracleProperty({
 		let err: string | null = null;
 		let m1 = '';
 		let m2 = '';
-		let d1: JSONDoc = { children: [] };
-		let d2: JSONDoc = { children: [] };
+		let d1: JsonDoc = { children: [] };
+		let d2: JsonDoc = { children: [] };
 		let textAfter = '';
 		let unsafeMdIssues: string[] = [];
 		try {
@@ -1472,8 +1474,8 @@ oracleProperty({
 
 		const html = toHTML(v9Doc);
 		const md = toMarkdown(v9Doc);
-		const parsedHtmlV9 = fromHTML(html, { DOMParser, schema: 9 });
-		const parsedMdV9 = fromMarkdown(md, { schema: 9 });
+		const parsedHtmlV9 = fromHTML(html, { DOMParser });
+		const parsedMdV9 = fromMarkdown(md);
 
 		// Custom v9 editor adapter test
 		let sawRunsInHtml = false;
@@ -1516,7 +1518,7 @@ oracleProperty({
 		const customHtml = toHTML(customDoc, { kinds: v9Editor });
 		const customHtmlViaKindsOf = toHTML(customDoc, { kinds: kindsOf(v9Editor) });
 		const customMd = toMarkdown(customDoc, { kinds: v9Editor }).trim();
-		const customParsedV9 = fromHTML(customHtml, { DOMParser, kinds: v9Editor, schema: 9 });
+		const customParsedV9 = fromHTML(customHtml, { DOMParser, kinds: v9Editor });
 
 		const mdTable = parsedMdV9.children.find((b) => b.type === 'table');
 		const mdTableCols = mdTable?.data?.columns;

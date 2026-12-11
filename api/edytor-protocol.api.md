@@ -897,7 +897,7 @@ declare const bindCrdt: (Y: EngineApi) => {
     providers: {
         prefetch: (options: PrefetchOptions) => Promise<import("./index.js").PrefetchResult>;
         lastUpdated: (options: import("./index.js").LastUpdatedOptions) => Promise<number | null>;
-        documentSnapshot: (options: import("./index.js").LastUpdatedOptions) => Promise<import("./index.js").JSONDoc | null>;
+        documentSnapshot: (options: import("./index.js").LastUpdatedOptions) => Promise<import("./v9/json.js").JsonDoc | null>;
         IndexeddbPersistence: {
             new (name: string, doc: YDoc, options?: import("./protocol.js").IndexeddbPersistenceOptions): {
                 doc: YDoc;

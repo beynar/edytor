@@ -4,14 +4,13 @@
 		Edytor,
 		createCrdtBackend,
 		createPresence,
-		createSuggestionsController,
 		createWebsocketSync,
 		mountRemoteCarets,
 		type BlockId,
 		type Editor,
-		type MediaPluginOptions,
-		type SuggestionsController
+		type MediaPluginOptions
 	} from 'edytor';
+	import { aiPlugin, getProposals, type Proposal, type ProposalsController } from 'edytor/ai';
 	import { Awareness } from 'edytor/crdt/edytor';
 	import { demoDocument } from './demo-document';
 	import { EdytorChrome, defaultSlashItems, edytorPlugins } from '$registry/edytor/chrome/index.js';
@@ -61,8 +60,36 @@
 	awareness.setLocalStateField('user', { name: actor.name, color: actor.color });
 
 	let editor = $state.raw<Editor | undefined>();
-	let suggestionsCtrl = $state.raw<SuggestionsController | null>(null);
+	let proposalsCtrl = $state.raw<ProposalsController | null>(null);
 	let editorContainer = $state.raw<HTMLDivElement | undefined>();
+
+	const toBarState = (list: readonly Proposal[]) => ({
+		suggesting: false,
+		items: list.map((p) => ({
+			id: p.id,
+			mode: 'local' as const,
+			streaming: p.status === 'streaming',
+			label: p.label ?? 'AI',
+			canAccept: !p.stale,
+			canReject: true
+		}))
+	});
+
+	const chromeSuggestions = $derived.by(() => {
+		const ctrl = proposalsCtrl;
+		if (!ctrl) return null;
+		return {
+			get state() {
+				return toBarState(ctrl.list());
+			},
+			accept: (id: string) => ctrl.accept(id),
+			reject: (id: string) => ctrl.reject(id),
+			canAccept: (id?: string) => (id ? !ctrl.get(id)?.stale : true),
+			canReject: () => true,
+			subscribe: (fn: (s: ReturnType<typeof toBarState>) => void) =>
+				ctrl.subscribe((list) => fn(toBarState(list)))
+		};
+	});
 
 	/** Everyone here, from presence: Notion's avatar stack. */
 	let people = $state<Array<{ id: number; name: string; color: string }>>([]);
@@ -112,13 +139,14 @@
 		const editorEl = host?.querySelector('[data-edytor]') as HTMLElement | null;
 		const carets =
 			host && editorEl ? mountRemoteCarets(ed, host, (id) => contentOf(editorEl, id), presence) : null;
-		const ctrl = createSuggestionsController(ed, { author: actor });
-		suggestionsCtrl = ctrl;
+		const ctrl = getProposals(ed) ?? null;
+		ctrl?.attachHost(editorEl);
+		proposalsCtrl = ctrl;
 		return () => {
 			carets?.destroy();
 			presence.destroy();
-			ctrl.destroy();
-			suggestionsCtrl = null;
+			ctrl?.attachHost(null);
+			proposalsCtrl = null;
 		};
 	});
 
@@ -143,11 +171,14 @@
 			reader.readAsDataURL(file);
 		});
 
-	const plugins = edytorPlugins({
-		upload: inlineImage,
-		comments: false
-	});
-	const slashItems = [...defaultSlashItems(), ...aiSlashItems(() => suggestionsCtrl)];
+	const plugins = [
+		...edytorPlugins({
+			upload: inlineImage,
+			comments: false
+		}),
+		aiPlugin()
+	];
+	const slashItems = [...defaultSlashItems(), ...aiSlashItems(() => proposalsCtrl)];
 </script>
 
 <div class="live-editor-frame edytor-notion">
@@ -169,14 +200,14 @@
 			class="live-ai"
 			title="A canned AI draft, shown only to you until you accept it"
 			onmousedown={(event) => event.preventDefault()}
-			onclick={() => editor && suggestionsCtrl && askAI(editor, suggestionsCtrl)}>✦ Ask AI</button
+			onclick={() => editor && proposalsCtrl && askAI(editor, proposalsCtrl)}>✦ Ask AI</button
 		>
 	</div>
 	<div class="live-editor" style="position:relative" bind:this={editorContainer}>
 		<Edytor {backend} {plugins} bind:editor aria-label="Edit this page with everyone">
 			<EdytorChrome
 				slashMenu={slashItems}
-				suggestions={suggestionsCtrl}
+				suggestions={chromeSuggestions}
 				marquee={{ container: '.live-editor' }}
 				upload={inlineImage}
 			/>

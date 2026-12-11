@@ -34,5 +34,6 @@ export type {
 	CommentChange,
 	CommentRequest,
 	CommentSnapshot,
-	CommentThread as ProtocolCommentThread
+	CommentThread,
+	ThreadComment
 } from './crdt/protocols/comments.js';

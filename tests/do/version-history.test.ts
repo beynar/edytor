@@ -29,6 +29,7 @@ import {
 	slotAt,
 	slotEnd
 } from '../../src/lib/cloudflare/history.js';
+import { toRuns, type JsonDoc } from '../../src/lib/crdt/v9/json.js';
 import type { JSONDoc } from '../../src/lib/crdt/index.js';
 import { E, ORIGIN, RawClient, crdt, para, readFacade } from './client';
 import { failReads, internals } from './internals';
@@ -94,7 +95,7 @@ const writer = async (room: string, user: string) => {
 };
 
 /** The visible document as compared across replicas. */
-const shape = (json: JSONDoc) => JSON.parse(JSON.stringify(json));
+const shape = (json: JSONDoc | JsonDoc) => JSON.parse(JSON.stringify(toRuns(json))) as JsonDoc;
 
 const roomJSON = (room: string) => inRoom(room, (r) => shape(r.read()));
 
@@ -166,7 +167,7 @@ describe('H11 · two versions a day, only when changed', () => {
 		const ada = await writer(room, 'ada');
 		ada.document.transact(() => ada.document.facade.insertText('p1', 3, '!'));
 		await vi.waitFor(async () =>
-			expect((await roomJSON(room)).children[0].content[0].text).toBe('one!')
+			expect((await roomJSON(room)).children[0].runs![0]).toEqual({ text: 'one!' })
 		);
 		// One alarm, the earliest task: the slot's end (local noon), before the purge tick.
 		const due = await dues(room);
@@ -189,7 +190,7 @@ describe('H11 · two versions a day, only when changed', () => {
 		});
 		// The value is the live state: it reads back as the document.
 		const json = await inRoom(room, (r) => r.readHistory(`history/${room}/2026-10-06-am`));
-		expect(json).toEqual(await roomJSON(room));
+		expect(shape(json!)).toEqual(await roomJSON(room));
 		// Nothing changed since: the evening writes nothing, and the alarm left is the purge tick.
 		expect(await dues(room)).toEqual({ 'due.purge': at('2026-10-07T07:00:00Z') });
 		await clockTo(room, '2026-10-07T07:00:00Z');
@@ -210,7 +211,7 @@ describe('H11 · two versions a day, only when changed', () => {
 		const b = E.attachDocument(bob.document.doc, { actor: { id: 'bob' } });
 		b.transact(() => b.facade.insertText('p2', 0, 'bob: '));
 		await vi.waitFor(async () =>
-			expect((await roomJSON(room)).children[1].content[0].text).toBe('bob: two')
+			expect((await roomJSON(room)).children[1].runs![0]).toEqual({ text: 'bob: two' })
 		);
 		await inRoom(room, (r) => r.historyWritten());
 		const morning = await inRoom(room, (r) => r.readHistory(`history/${room}/2026-10-06-am`));
@@ -287,7 +288,7 @@ describe('H11 · two versions a day, only when changed', () => {
 		}
 		ada.document.transact(() => ada.document.facade.insertText('p1', 0, text));
 		await vi.waitFor(async () =>
-			expect((await roomJSON(room)).children[0].content[0].text).toContain(text)
+			expect(((await roomJSON(room)).children[0].runs![0] as { text: string }).text).toContain(text)
 		);
 		await clockTo(room, '2026-10-06T12:00:00Z');
 		await fire(room);
@@ -326,7 +327,7 @@ describe('H11 · two versions a day, only when changed', () => {
 		expect(await inRoom(room, (r) => r.refusals.some((x) => x.reason === 'history'))).toBe(true);
 		ada.document.transact(() => ada.document.facade.insertText('p1', 0, 'x'));
 		await vi.waitFor(async () =>
-			expect((await roomJSON(room)).children[0].content[0].text).toBe('xone')
+			expect((await roomJSON(room)).children[0].runs![0]).toEqual({ text: 'xone' })
 		);
 		await clockTo(room, '2026-10-07T00:00:00Z');
 		await fire(room);
@@ -410,7 +411,7 @@ const afternoon = async (room: string) => {
 		const json = await roomJSON(room);
 		expect(json).toEqual(shape(ada.document.facade.toJSON()));
 		expect(json).toEqual(shape(bobClient.json()));
-		expect(json.children.map((block: { id: string }) => block.id)).toEqual(['p3', 'p1', 'p4']);
+		expect(json.children.map((block: { id?: string }) => block.id)).toEqual(['p3', 'p1', 'p4']);
 	});
 	return { ada, bob: b, bobClient, key, morning };
 };
@@ -454,7 +455,7 @@ describe('H11 · list, read, restore, undo', () => {
 		const restored = await converged(room, ada, bobClient);
 		expect(restored).toEqual(shape(morning));
 		// Ids are kept: p2 is the same block, revived; p3 kept the text it had in the morning.
-		expect(restored.children.map((block: { id: string }) => block.id)).toEqual(['p1', 'p2', 'p3']);
+		expect(restored.children.map((block: { id?: string }) => block.id)).toEqual(['p1', 'p2', 'p3']);
 		const undone = await inRoom(room, (r) => r.undoRestore({ user: 'carol' }));
 		expect(undone).toEqual({ status: 'applied' });
 		expect(await converged(room, ada, bobClient)).toEqual(before);
@@ -483,13 +484,13 @@ describe('H11 · list, read, restore, undo', () => {
 		await evictDurableObject(stub(room));
 		expect(await inRoom(room, (r) => r.undoRestore())).toEqual({ status: 'applied' });
 		const after = await converged(room, ada, bobClient);
-		const text = (json: JSONDoc, id: string) =>
+		const text = (json: JsonDoc, id: string) =>
 			json.children
 				.find((block) => block.id === id)
-				?.content?.map((c) => ('text' in c ? c.text : ''))
+				?.runs?.map((c) => ('text' in c ? c.text : ''))
 				.join('');
-		expect(after.children.map((block: { id: string }) => block.id)).toEqual(
-			before.children.map((block: { id: string }) => block.id)
+		expect(after.children.map((block: { id?: string }) => block.id)).toEqual(
+			before.children.map((block: { id?: string }) => block.id)
 		);
 		// Bob's '>' stays (where the engine orders it beside the restored text).
 		expect(text(after, 'p1')).toContain('>');
@@ -532,7 +533,7 @@ describe('H11 · list, read, restore, undo', () => {
 		expect(listed.status).toBe(200);
 		expect(((await listed.json()) as Array<{ key: string }>).map((v) => v.key)).toEqual([key]);
 		const read = await SELF.fetch(url(`user=ada&key=${encodeURIComponent(key)}`));
-		expect(await read.json()).toEqual(shape(morning));
+		expect(shape((await read.json()) as JSONDoc)).toEqual(shape(morning));
 		expect((await SELF.fetch(url('user=ada&key=nope'))).status).toBe(404);
 		// A read-only identity reads, never restores.
 		expect((await SELF.fetch(url('user=viewer&access=read'))).status).toBe(200);

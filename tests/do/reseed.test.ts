@@ -27,6 +27,7 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { CLOSE } from '../../src/lib/crdt/providers/room.js';
 import type { JSONDoc } from '../../src/lib/crdt/index.js';
+import { toRuns, type JsonDoc } from '../../src/lib/crdt/v9/json.js';
 import { E, ORIGIN, RawClient, SelfWebSocket, Y, crdt, para } from './client';
 import * as encoding from 'lib0-v14/encoding';
 // @ts-ignore -- untyped JS module; typed through the engine's declarations below
@@ -54,12 +55,12 @@ const inRoom = <T>(room: string, fn: (r: ReseedRoom, state: DurableObjectState) 
 const clockTo = (room: string, at: number) =>
 	inRoom(room, (_r, state) => setNow(state.storage.sql, at));
 const roomJSON = (room: string) =>
-	inRoom(room, (r) => JSON.parse(JSON.stringify(r.read())) as JSONDoc);
-const texts = (json: JSONDoc) =>
+	inRoom(room, (r) => JSON.parse(JSON.stringify(r.read())) as JsonDoc);
+const texts = (json: JsonDoc) =>
 	Object.fromEntries(
 		json.children.map((b) => [
 			b.id,
-			(b.content ?? []).map((c) => ('text' in c ? c.text : '')).join('')
+			(b.runs ?? []).map((c) => ('text' in c ? c.text : '')).join('')
 		])
 	);
 
@@ -123,7 +124,7 @@ describe('a re-seed (room.reseed.cut)', () => {
 			epoch: 1
 		});
 		await vi.waitFor(() => expect(fresh.synced).toBe(true));
-		expect(fresh.json()).toEqual(before);
+		expect(toRuns(fresh.json())).toEqual(before);
 		const synced = E.createDocument({ actor: { id: 'bob' } });
 		Y.applyUpdate(synced.doc, Y.encodeStateAsUpdate(fresh.doc));
 		synced.sync();

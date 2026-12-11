@@ -19,6 +19,10 @@ import {
 	createWebsocketSync,
 	clearDocument,
 	richTextPlugin,
+	commentsPlugin,
+	createCommentsController,
+	type CommentThread,
+	type ThreadComment,
 	type CrdtBackend,
 	type Editor,
 	type SyncHandle,
@@ -127,9 +131,16 @@ const IdbProvider: typeof IndexeddbPersistence = IndexeddbPersistence;
 const WsProvider: typeof WebsocketProvider = WebsocketProvider;
 const clearDoc: typeof clearDocument = clearDocument;
 const store: typeof storeState = storeState;
-const plugins: Plugin[] = [richTextPlugin()];
+const plugins: Plugin[] = [richTextPlugin(), commentsPlugin()];
 const v9Backend: CrdtBackend = createCrdtBackend();
 const v9Ed: Editor = createEditor({ backend: v9Backend, plugins });
+const v9Comments = createCommentsController(v9Ed, { user: { id: 'ada', name: 'Ada' } });
+const sampleThread: CommentThread | undefined = v9Comments.getThread('t1');
+const sampleComment: ThreadComment | undefined = sampleThread?.comments[0];
+const sampleAuthor = v9Comments.authorOf('ada');
+void sampleComment;
+void sampleAuthor;
+v9Comments.destroy();
 const v9Sync: SyncHandle = connectSync(v9Backend, { room: 'typecheck', offline: false });
 v9Sync.setToken('t');
 v9Sync.destroy();

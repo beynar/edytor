@@ -104,11 +104,50 @@ export class HookedRoom extends DocumentRoom<Env> {
 						type: 'paragraph',
 						runs: [
 							{ text: 'Normal ' },
-							{ text: 'bold', marks: { bold: true } },
+							{ text: 'bold', marks: { bold: true, textColor: '#e11d48' } },
+							{ text: ' ' },
+							{ text: 'docs', marks: { link: 'https://edytor.dev' } },
 							{ atom: true, id: 'a1', type: 'mention', data: { id: 'u1', label: 'Ada' } }
 						]
 					},
-					{ id: 'c1', type: 'code', data: { language: 'ts' }, runs: [{ text: 'const x = 1;' }] }
+					{
+						id: 'b1',
+						type: 'bullet',
+						runs: [{ text: 'First bullet' }],
+						children: [{ id: 'o1', type: 'ordered', runs: [{ text: 'Nested ordered' }] }]
+					},
+					{ id: 't1', type: 'todo', data: { checked: true }, runs: [{ text: 'Ship v10' }] },
+					{
+						id: 'c1',
+						type: 'code',
+						data: { language: 'ts' },
+						runs: [{ text: 'const x = 1;\nconst y = 2;' }]
+					},
+					{
+						id: 'tbl1',
+						type: 'table',
+						data: { columns: [{ id: 'colA', width: 200 }, { id: 'colB' }] },
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{
+										id: 'cellA',
+										type: 'tableCell',
+										data: { column: 'colA' },
+										runs: [{ text: 'A1' }]
+									},
+									{
+										id: 'cellB',
+										type: 'tableCell',
+										data: { column: 'colB' },
+										runs: [{ text: 'B1' }]
+									}
+								]
+							}
+						]
+					}
 				]
 			};
 		if (name.startsWith('hooked-restore')) {

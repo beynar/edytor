@@ -2,8 +2,8 @@ import { expect, test, type Page } from './editorTest';
 import { trackPageIssues, waitForEditorReady } from './helpers';
 
 /**
- * Suggestions (AI streaming + tracked-changes suggesting mode) in real browsers,
- * wired to v9's `suggestionsPlugin` + `createSuggestionsController`.
+ * Shared CRDT review suggestions & SuggestionBar in real browsers,
+ * wired to `edytor/review` (`reviewPlugin` + `getReviewController`) + `EdytorChrome`.
  */
 
 const children = [
@@ -18,10 +18,9 @@ const open = async (page: Page, blocks: unknown[] = children) => {
 	);
 	await waitForEditorReady(page, { requireRuntime: true });
 	await page.evaluate(() => {
-		const w = window as unknown as { __EDYTOR__: any; __V9_DST__: any; __SUGG__: any };
-		w.__SUGG__ = w.__V9_DST__.createSuggestionsController(w.__EDYTOR__, {
-			author: { id: 'ada', name: 'Ada' }
-		});
+		const w = window as unknown as { __EDYTOR__: any; __V9_DST__: any; __REV__: any };
+		w.__REV__ = w.__V9_DST__.getReviewController(w.__EDYTOR__);
+		if (!w.__REV__) throw new Error('missing ReviewController on /test/dom?shared=1');
 	});
 };
 
@@ -38,60 +37,70 @@ const clickText = async (page: Page, id: string, at: 'end' | 'start' = 'end') =>
 };
 
 test.describe('suggestions', () => {
-	test('AI suggestion add, stream append/update, accept and reject', async ({ page }) => {
-		const issues = trackPageIssues(page);
-		await open(page);
-		const id = await page.evaluate(() => {
-			const w = window as unknown as { __SUGG__: any };
-			const s = w.__SUGG__.add({ block: 'a', offset: 5 }, ' First', { streaming: true });
-			w.__SUGG__.append(s.id, ' draft');
-			return s.id as string;
-		});
-		await expect
-			.poll(() => page.evaluate((sid) => (window as any).__SUGG__.get(sid)?.content, id))
-			.toBe(' First draft');
-		// Not yet committed into the document before accept.
-		expect(await texts(page)).toEqual(['Alpha', 'Beta', 'Gamma']);
-
-		await page.evaluate((sid) => (window as any).__SUGG__.update(sid, ' Final'), id);
-		await page.evaluate((sid) => (window as any).__SUGG__.accept(sid), id);
-		await expect.poll(() => texts(page)).toEqual(['Alpha Final', 'Beta', 'Gamma']);
-
-		// Add another suggestion and reject it: document stays unchanged.
-		const id2 = await page.evaluate(() => {
-			const s = (window as any).__SUGG__.add({ block: 'b', offset: 4 }, ' Nope');
-			return s.id as string;
-		});
-		await page.evaluate((sid) => (window as any).__SUGG__.reject(sid), id2);
-		expect(await texts(page)).toEqual(['Alpha Final', 'Beta', 'Gamma']);
-		expect(await page.evaluate(() => (window as any).__SUGG__.list().length)).toBe(0);
-		issues.assertClean();
-	});
-
-	test('typing elsewhere while a suggestion streams leaves the stream and caret intact', async ({
+	test('CRDT review suggestion decorations and SuggestionBar accept/reject settle cleanly in DOM', async ({
 		page
 	}) => {
 		const issues = trackPageIssues(page);
 		await open(page);
-		await clickText(page, 'c');
-		const sid = await page.evaluate(() => {
-			const w = window as any;
-			const s = w.__SUGG__.add({ block: 'a', offset: 5 }, '', { streaming: true });
-			let n = 0;
-			const timer = setInterval(() => {
-				w.__SUGG__.append(s.id, `w${n} `);
-				if (++n === 10) clearInterval(timer);
-			}, 15);
-			return s.id as string;
+		await clickText(page, 'a');
+		await page.evaluate(() => {
+			(window as any).__REV__.suggesting = true;
 		});
-		await page.keyboard.type('typing', { delay: 20 });
-		const expectedStream = Array.from({ length: 10 }, (_, n) => `w${n} `).join('');
-		await expect
-			.poll(() => page.evaluate((id) => (window as any).__SUGG__.get(id)?.content, sid))
-			.toBe(expectedStream);
-		expect(await texts(page)).toEqual(['Alpha', 'Beta', 'Gammatyping']);
-		await page.evaluate((id) => (window as any).__SUGG__.accept(id), sid);
-		await expect.poll(() => texts(page)).toEqual([`Alpha${expectedStream}`, 'Beta', 'Gammatyping']);
+		await page.keyboard.type(' Final');
+		await expect(page.locator('[data-edytor-block="a"] .v9-review-insert')).toHaveText(' Final');
+		const bar = page.locator('[data-suggestion-bar]').first();
+		await expect(bar).toBeVisible();
+		await bar.locator('[data-edytor-suggestion-accept]').click();
+		await expect(page.locator('[data-edytor-block="a"] .v9-review-insert')).toHaveCount(0);
+		await expect(page.locator('[data-suggestion-bar]')).toHaveCount(0);
+		expect(await texts(page)).toEqual(['Alpha Final', 'Beta', 'Gamma']);
+
+		// Add a second suggestion on block b and reject it via SuggestionBar: document stays unchanged.
+		await clickText(page, 'b');
+		await page.keyboard.type(' Nope');
+		await expect(page.locator('[data-edytor-block="b"] .v9-review-insert')).toHaveText(' Nope');
+		const bar2 = page.locator('[data-suggestion-bar]').first();
+		await expect(bar2).toBeVisible();
+		await bar2.locator('[data-edytor-suggestion-reject]').click();
+		await expect(page.locator('[data-suggestion-bar]')).toHaveCount(0);
+		expect(await texts(page)).toEqual(['Alpha Final', 'Beta', 'Gamma']);
+		expect(await page.evaluate(() => (window as any).__REV__.list().length)).toBe(0);
+		issues.assertClean();
+	});
+
+	test('multiple grouped suggestions accept and reject independently without disturbing other blocks', async ({
+		page
+	}) => {
+		const issues = trackPageIssues(page);
+		await open(page);
+		await page.evaluate(() => {
+			(window as any).__REV__.suggesting = true;
+			(window as any).__REV__.newSuggestion({ label: 'edit-a' });
+		});
+		await clickText(page, 'a');
+		await page.keyboard.type(' one');
+
+		await page.evaluate(() => {
+			(window as any).__REV__.newSuggestion({ label: 'edit-c' });
+		});
+		await clickText(page, 'c');
+		await page.keyboard.type(' two');
+
+		await expect(page.locator('[data-suggestion-bar]')).toHaveCount(2);
+		// Accept first suggestion (a), reject second suggestion (c).
+		await page
+			.locator('[data-suggestion-bar]')
+			.first()
+			.locator('[data-edytor-suggestion-accept]')
+			.click();
+		await expect(page.locator('[data-suggestion-bar]')).toHaveCount(1);
+		await page
+			.locator('[data-suggestion-bar]')
+			.first()
+			.locator('[data-edytor-suggestion-reject]')
+			.click();
+		await expect(page.locator('[data-suggestion-bar]')).toHaveCount(0);
+		expect(await texts(page)).toEqual(['Alpha one', 'Beta', 'Gamma']);
 		issues.assertClean();
 	});
 
@@ -102,28 +111,28 @@ test.describe('suggestions', () => {
 		await open(page);
 		await clickText(page, 'a');
 		await page.evaluate(() => {
-			(window as any).__SUGG__.suggesting = true;
+			(window as any).__REV__.suggesting = true;
 		});
 		await page.keyboard.type(' one');
 		await expect(page.locator('[data-edytor-block="a"]')).toHaveText('Alpha one');
 		const insText = await page
-			.locator('[data-edytor-block="a"] ins')
+			.locator('[data-edytor-block="a"] .v9-review-insert')
 			.evaluateAll((nodes) => nodes.map((n) => n.textContent ?? '').join(''));
 		expect(insText).toBe(' one');
 
 		// Backspace removes own inserted text, then marks existing 'a' as deleted.
 		for (let i = 0; i < 5; i++) await page.keyboard.press('Backspace');
 		await expect(page.locator('[data-edytor-block="a"]')).toHaveText('Alpha');
-		await expect(page.locator('[data-edytor-block="a"] del')).toHaveText('a');
+		await expect(page.locator('[data-edytor-block="a"] .v9-review-delete')).toHaveText('a');
 
 		await page.keyboard.type('!');
 		await expect(page.locator('[data-edytor-block="a"]')).toHaveText('Alph!a');
 
 		// Accept all commits '!' and drops deleted 'a'.
-		await page.evaluate(() => (window as any).__SUGG__.acceptAll());
+		await page.evaluate(() => (window as any).__REV__.acceptAll());
 		await expect(page.locator('[data-edytor-block="a"]')).toHaveText('Alph!');
-		await expect(page.locator('[data-edytor-block="a"] ins')).toHaveCount(0);
-		await expect(page.locator('[data-edytor-block="a"] del')).toHaveCount(0);
+		await expect(page.locator('[data-edytor-block="a"] .v9-review-insert')).toHaveCount(0);
+		await expect(page.locator('[data-edytor-block="a"] .v9-review-delete')).toHaveCount(0);
 		expect(await texts(page)).toEqual(['Alph!', 'Beta', 'Gamma']);
 		issues.assertClean();
 	});
@@ -135,17 +144,17 @@ test.describe('suggestions', () => {
 		await open(page);
 		await clickText(page, 'a');
 		await page.evaluate(() => {
-			(window as any).__SUGG__.suggesting = true;
+			(window as any).__REV__.suggesting = true;
 		});
 		await page.keyboard.press('Backspace');
 		await page.keyboard.type('!');
-		await expect(page.locator('[data-edytor-block="a"] del')).toHaveText('a');
-		await expect(page.locator('[data-edytor-block="a"] ins')).toHaveText('!');
+		await expect(page.locator('[data-edytor-block="a"] .v9-review-delete')).toHaveText('a');
+		await expect(page.locator('[data-edytor-block="a"] .v9-review-insert')).toHaveText('!');
 
-		await page.evaluate(() => (window as any).__SUGG__.rejectAll());
+		await page.evaluate(() => (window as any).__REV__.rejectAll());
 		await expect(page.locator('[data-edytor-block="a"]')).toHaveText('Alpha');
-		await expect(page.locator('[data-edytor-block="a"] ins')).toHaveCount(0);
-		await expect(page.locator('[data-edytor-block="a"] del')).toHaveCount(0);
+		await expect(page.locator('[data-edytor-block="a"] .v9-review-insert')).toHaveCount(0);
+		await expect(page.locator('[data-edytor-block="a"] .v9-review-delete')).toHaveCount(0);
 		issues.assertClean();
 	});
 });

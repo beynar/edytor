@@ -65,7 +65,7 @@ const APPS = {
 	import {
 		Edytor, richTextPlugin, markdownShortcutsPlugin, tablePlugin, columnsPlugin, codePlugin,
 		mediaPlugin, equationPlugin, mentionPlugin, pageLinkPlugin, findPlugin, tocPlugin,
-		dndPlugin, commentsPlugin, suggestionsPlugin,
+		dndPlugin, commentsPlugin,
 		createToolbarController, createSlashMenuController, createBlockMenuController, createBlockHandlesController,
 		attachMarquee, attachBlockDnd
 	} from 'edytor';
@@ -74,7 +74,7 @@ const APPS = {
 		richTextPlugin(), markdownShortcutsPlugin(), tablePlugin(), columnsPlugin(), codePlugin(),
 		mediaPlugin({ upload }), equationPlugin(),
 		mentionPlugin({ search: () => [] }), pageLinkPlugin({ search: () => [] }),
-		findPlugin(), tocPlugin(), dndPlugin(), commentsPlugin(), suggestionsPlugin()
+		findPlugin(), tocPlugin(), dndPlugin(), commentsPlugin()
 	];
 	void [createToolbarController, createSlashMenuController, createBlockMenuController, createBlockHandlesController, attachMarquee, attachBlockDnd];
 </script>

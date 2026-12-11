@@ -112,26 +112,13 @@ export {
 	createCommentsController,
 	parseCommentIds,
 	type CommentAuthor,
-	type CommentMessage,
 	type CommentThread,
 	type CommentsAccessLevel,
 	type CommentsController,
 	type CommentsControllerOptions,
 	type CommentsState,
-	type ProtocolCommentThread
+	type ThreadComment
 } from './comments.js';
-export {
-	createSuggestionsController,
-	suggestionsPlugin,
-	type AddSuggestionOptions,
-	type Suggestion,
-	type SuggestionAuthor,
-	type SuggestionKind,
-	type SuggestionMode,
-	type SuggestionsController,
-	type SuggestionsControllerOptions,
-	type SuggestionsState
-} from './suggestions.js';
 export {
 	createBlockHandlesController,
 	createBlockMenuController,

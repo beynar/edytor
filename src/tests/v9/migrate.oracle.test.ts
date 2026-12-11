@@ -28,9 +28,11 @@
  *
  * Three moving parts govern the contract: the **schema normalizer** (block
  * types, heading levels, equations, marks, columns, and code flattening), the
- * **table normalizer** (rectangular slot ordering, cell `column` stripping,
- * and aligned width arrays), and the **image policy** (`mapImageSrc`
- * overriding `clearUnsafeSvgImages`).
+ * **table normalizer** (preserving canonical `number[]` or `{ id, width? }[]`
+ * tables untouched, and normalizing ragged/out-of-order/invalid object or
+ * cell-column tables into canonical `{ id, width? }[]` + rectangular rows with
+ * `cell.data.column`), and the **image policy** (`mapImageSrc` overriding
+ * `clearUnsafeSvgImages`).
  *
  * Laws:
  * - For every v8 or mixed `JsonDoc`, `migrateV8Json` does not mutate its
@@ -90,10 +92,12 @@ const ZERO_REPORT: V8MigrateReport = {
 const canonicalStripIds = (v: unknown): unknown => {
 	if (Array.isArray(v)) return v.map(canonicalStripIds);
 	if (v && typeof v === 'object') {
+		const rec = v as Record<string, unknown>;
+		const isBlockOrAtom = typeof rec.type === 'string';
 		const out: Record<string, unknown> = {};
-		for (const k of Object.keys(v as Record<string, unknown>).sort()) {
-			if (k === 'id') continue;
-			const val = (v as Record<string, unknown>)[k];
+		for (const k of Object.keys(rec).sort()) {
+			if (k === 'id' && isBlockOrAtom) continue;
+			const val = rec[k];
 			if (val !== undefined) out[k] = canonicalStripIds(val);
 		}
 		return out;
@@ -144,12 +148,57 @@ const findLegacyResidue = (doc: JsonDoc): string[] => {
 			}
 			if (b.type === 'table') {
 				const cols = b.data?.columns;
-				if (Array.isArray(cols) && cols.some((c) => typeof c !== 'number' || c < 60)) {
-					issues.push(`non-canonical table columns ${JSON.stringify(cols)}`);
-				}
-				for (const row of b.children ?? []) {
-					for (const cell of row.children ?? []) {
-						if (cell.data && 'column' in cell.data) issues.push('legacy tableCell column key');
+				const rows = b.children ?? [];
+				const anyCellHasCol = rows.some((row) =>
+					(row.children ?? []).some((cell) => cell.data && 'column' in cell.data)
+				);
+				if (Array.isArray(cols) && cols.some((c) => c !== null && typeof c === 'object')) {
+					const ids: string[] = [];
+					const seen = new Set<string>();
+					for (const c of cols) {
+						if (
+							c === null ||
+							typeof c !== 'object' ||
+							Array.isArray(c) ||
+							typeof (c as { id?: unknown }).id !== 'string' ||
+							!(c as { id: string }).id ||
+							seen.has((c as { id: string }).id)
+						) {
+							issues.push(`non-canonical table column object ${JSON.stringify(c)}`);
+							continue;
+						}
+						const rec = c as Record<string, unknown>;
+						if (
+							'width' in rec &&
+							(typeof rec.width !== 'number' || !Number.isFinite(rec.width) || rec.width < 60)
+						) {
+							issues.push(`non-canonical table column width ${JSON.stringify(c)}`);
+						}
+						seen.add(rec.id as string);
+						ids.push(rec.id as string);
+					}
+					for (const row of rows) {
+						const cells = row.children ?? [];
+						if (cells.length !== ids.length) {
+							issues.push(`ragged table row: ${cells.length} !== ${ids.length}`);
+						}
+						for (let i = 0; i < Math.min(cells.length, ids.length); i++) {
+							if (cells[i]?.data?.column !== ids[i]) {
+								issues.push(
+									`table cell column mismatch at ${i}: ${String(cells[i]?.data?.column)} !== ${ids[i]}`
+								);
+							}
+						}
+					}
+				} else {
+					if (
+						Array.isArray(cols) &&
+						cols.some((c) => typeof c !== 'number' || !Number.isFinite(c) || c < 60)
+					) {
+						issues.push(`non-canonical table columns ${JSON.stringify(cols)}`);
+					}
+					if (anyCellHasCol) {
+						issues.push('tableCell has column key without canonical object columns');
 					}
 				}
 			}
@@ -1289,6 +1338,436 @@ oracleProperty({
 				trace.map((obs) => ({
 					...obs,
 					value: { ...(obs.value as Record<string, unknown>), text: '' }
+				}))
+		}
+	]
+});
+
+// ── Law 5: Canonical `{ id, width? }[]` table preservation & normalization ───
+
+type TableVariant =
+	| 'canonical-objects'
+	| 'canonical-numbers'
+	| 'out-of-order-cells'
+	| 'clamped-width'
+	| 'mixed-cols'
+	| 'duplicate-col-id';
+
+type TableCanonicalHistory = {
+	variant: TableVariant;
+	aText: string;
+	bText: string;
+};
+
+const tableCanonicalArb: fc.Arbitrary<TableCanonicalHistory> = fc.record({
+	variant: fc.constantFrom(
+		'canonical-objects' as const,
+		'canonical-numbers' as const,
+		'out-of-order-cells' as const,
+		'clamped-width' as const,
+		'mixed-cols' as const,
+		'duplicate-col-id' as const
+	),
+	aText: wordArb,
+	bText: wordArb
+});
+
+const buildTableVariantDoc = (h: TableCanonicalHistory): JsonDoc => {
+	switch (h.variant) {
+		case 'canonical-objects':
+			return {
+				children: [
+					{
+						id: 't1',
+						type: 'table',
+						data: { columns: [{ id: 'colA', width: 120 }, { id: 'colB' }] },
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{
+										id: 'c1',
+										type: 'tableCell',
+										data: { column: 'colA' },
+										runs: [{ text: h.aText }]
+									},
+									{
+										id: 'c2',
+										type: 'tableCell',
+										data: { column: 'colB' },
+										runs: [{ text: h.bText }]
+									}
+								]
+							}
+						]
+					}
+				]
+			};
+		case 'canonical-numbers':
+			return {
+				children: [
+					{
+						id: 't1',
+						type: 'table',
+						data: { columns: [120, 180] },
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{ id: 'c1', type: 'tableCell', runs: [{ text: h.aText }] },
+									{ id: 'c2', type: 'tableCell', runs: [{ text: h.bText }] }
+								]
+							}
+						]
+					}
+				]
+			};
+		case 'out-of-order-cells':
+			return {
+				children: [
+					{
+						id: 't1',
+						type: 'table',
+						data: { columns: [{ id: 'colA', width: 120 }, { id: 'colB' }] },
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{
+										id: 'c2',
+										type: 'tableCell',
+										data: { column: 'colB' },
+										runs: [{ text: h.bText }]
+									},
+									{
+										id: 'c1',
+										type: 'tableCell',
+										data: { column: 'colA' },
+										runs: [{ text: h.aText }]
+									}
+								]
+							}
+						]
+					}
+				]
+			};
+		case 'clamped-width':
+			return {
+				children: [
+					{
+						id: 't1',
+						type: 'table',
+						data: {
+							columns: [
+								{ id: 'colA', width: 30 },
+								{ id: 'colB', width: 160 }
+							]
+						},
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{
+										id: 'c1',
+										type: 'tableCell',
+										data: { column: 'colA' },
+										runs: [{ text: h.aText }]
+									},
+									{
+										id: 'c2',
+										type: 'tableCell',
+										data: { column: 'colB' },
+										runs: [{ text: h.bText }]
+									}
+								]
+							}
+						]
+					}
+				]
+			};
+		case 'mixed-cols':
+			return {
+				children: [
+					{
+						id: 't1',
+						type: 'table',
+						data: { columns: [{ id: 'colA', width: 100 }, 150] },
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{
+										id: 'c1',
+										type: 'tableCell',
+										data: { column: 'colA' },
+										runs: [{ text: h.aText }]
+									},
+									{ id: 'c2', type: 'tableCell', runs: [{ text: h.bText }] }
+								]
+							}
+						]
+					}
+				]
+			};
+		case 'duplicate-col-id':
+			return {
+				children: [
+					{
+						id: 't1',
+						type: 'table',
+						data: {
+							columns: [
+								{ id: 'colA', width: 100 },
+								{ id: 'colA', width: 200 }
+							]
+						},
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{
+										id: 'c1',
+										type: 'tableCell',
+										data: { column: 'colA' },
+										runs: [{ text: h.aText }]
+									},
+									{
+										id: 'c2',
+										type: 'tableCell',
+										data: { column: 'colA' },
+										runs: [{ text: h.bText }]
+									}
+								]
+							}
+						]
+					}
+				]
+			};
+	}
+};
+
+oracleProperty({
+	id: 'migrate-table-canonical-preservation',
+	owns: [
+		'src/lib/crdt/v9/migrate-json.ts#migrateV8Json',
+		'src/lib/crdt/v9/migrate.ts#migrateV8Backend',
+		'src/lib/crdt/v9/migrate.ts#migrateV8Doc'
+	],
+	law: {
+		statement:
+			'For every table already using canonical { id, width? }[] columns with rectangular ordered cells or canonical number[] columns without cell.data.column, migrateV8Json, migrateV8Backend, and migrateV8Doc leave it untouched (changed: false, tablesNormalized: 0); for every non-canonical object/cell-column table (out-of-order, clamped width < 60, mixed objects/numbers, duplicate column IDs), all three paths normalize it identically to canonical { id, width? }[] + rectangular rows with cell.data.column and are idempotent on pass 2.',
+		authority: 'src/lib/crdt/v9/migrate-json.ts (planTableMigration).',
+		limits:
+			'Covers canonical and non-canonical 2-column table layouts across JSON, LocalBackend, and YDoc.'
+	},
+	histories: {
+		arbitrary: tableCanonicalArb,
+		runs: 40,
+		fixedSeeds: [909],
+		bases: 3,
+		states: [
+			'canonical-objects',
+			'canonical-numbers',
+			'out-of-order-cells',
+			'clamped-width',
+			'mixed-cols',
+			'duplicate-col-id'
+		],
+		constructed: [
+			{
+				name: 'canonical-object-table-untouched',
+				enters: ['canonical-objects'],
+				build: (): TableCanonicalHistory => ({
+					variant: 'canonical-objects',
+					aText: 'alpha',
+					bText: 'beta'
+				})
+			},
+			{
+				name: 'canonical-number-table-untouched',
+				enters: ['canonical-numbers'],
+				build: (): TableCanonicalHistory => ({
+					variant: 'canonical-numbers',
+					aText: 'alpha',
+					bText: 'beta'
+				})
+			},
+			{
+				name: 'out-of-order-normalized',
+				enters: ['out-of-order-cells'],
+				build: (): TableCanonicalHistory => ({
+					variant: 'out-of-order-cells',
+					aText: 'alpha',
+					bText: 'beta'
+				})
+			},
+			{
+				name: 'clamped-width-normalized',
+				enters: ['clamped-width'],
+				build: (): TableCanonicalHistory => ({
+					variant: 'clamped-width',
+					aText: 'alpha',
+					bText: 'beta'
+				})
+			},
+			{
+				name: 'mixed-cols-normalized',
+				enters: ['mixed-cols'],
+				build: (): TableCanonicalHistory => ({
+					variant: 'mixed-cols',
+					aText: 'alpha',
+					bText: 'beta'
+				})
+			},
+			{
+				name: 'duplicate-col-id-normalized',
+				enters: ['duplicate-col-id'],
+				build: (): TableCanonicalHistory => ({
+					variant: 'duplicate-col-id',
+					aText: 'alpha',
+					bText: 'beta'
+				})
+			}
+		]
+	},
+	model: (h) => ({
+		shouldChange: h.variant !== 'canonical-objects' && h.variant !== 'canonical-numbers',
+		expectedTexts: [h.aText, h.bText]
+	}),
+	reached: (h) => new Set([h.variant]),
+	driver: (h, observe) => {
+		const input = buildTableVariantDoc(h);
+		const local = createLocalBackend({ initial: input });
+		const crdt = createCrdtBackend({ initial: input });
+		try {
+			const rj = migrateV8Json(input);
+			const rj2 = migrateV8Json(rj.doc);
+			const rl = migrateV8Backend(local);
+			const ry = migrateV8Doc(crdt.ydoc);
+			observe('table-canonical', {
+				changedJson: rj.report.changed,
+				tablesJson: rj.report.tablesNormalized,
+				repLocal: rl,
+				repYdoc: ry,
+				repJson: rj.report,
+				repJson2: rj2.report,
+				jsonDoc: canonicalStripIds(rj.doc),
+				localDoc: canonicalStripIds(local.toJSON()),
+				ydocDoc: canonicalStripIds(crdt.toJSON()),
+				residue: findLegacyResidue(rj.doc),
+				texts: extractAllText(rj.doc)
+			});
+		} finally {
+			local.destroy();
+			crdt.destroy();
+		}
+	},
+	check: (_h, observations, expected) => {
+		const obs = observations[0];
+		if (!obs)
+			return violation(
+				'table-canonical',
+				'missing observation',
+				'migrate-table-canonical-preservation'
+			);
+		const val = obs.value as {
+			changedJson: boolean;
+			tablesJson: number;
+			repLocal: V8MigrateReport;
+			repYdoc: V8MigrateReport;
+			repJson: V8MigrateReport;
+			repJson2: V8MigrateReport;
+			jsonDoc: unknown;
+			localDoc: unknown;
+			ydocDoc: unknown;
+			residue: string[];
+			texts: string[];
+		};
+		if (val.residue.length > 0) {
+			return violation(
+				'table-canonical',
+				`table left non-canonical residue: ${val.residue.join('; ')}`,
+				'migrate-table-canonical-preservation',
+				{ actual: val.residue, expected: [] }
+			);
+		}
+		for (const t of expected.expectedTexts) {
+			if (!val.texts.includes(t)) {
+				return violation(
+					'table-canonical',
+					`table migration dropped text "${t}"`,
+					'migrate-table-canonical-preservation'
+				);
+			}
+		}
+		return (
+			differs(
+				'table-canonical',
+				'migrate-table-canonical-preservation',
+				val.changedJson,
+				expected.shouldChange,
+				'changed flag disagreed with table canonical status'
+			) ??
+			differs(
+				'table-canonical',
+				'migrate-table-canonical-preservation',
+				val.tablesJson,
+				expected.shouldChange ? 1 : 0,
+				'tablesNormalized counter mismatch'
+			) ??
+			differs(
+				'table-canonical',
+				'migrate-table-canonical-preservation',
+				val.repLocal,
+				val.repJson,
+				'local report diverged from JSON report'
+			) ??
+			differs(
+				'table-canonical',
+				'migrate-table-canonical-preservation',
+				val.repYdoc,
+				val.repJson,
+				'ydoc report diverged from JSON report'
+			) ??
+			differs(
+				'table-canonical',
+				'migrate-table-canonical-preservation',
+				val.localDoc,
+				val.jsonDoc,
+				'local doc diverged from JSON doc'
+			) ??
+			differs(
+				'table-canonical',
+				'migrate-table-canonical-preservation',
+				val.ydocDoc,
+				val.jsonDoc,
+				'ydoc doc diverged from JSON doc'
+			) ??
+			differs(
+				'table-canonical',
+				'migrate-table-canonical-preservation',
+				val.repJson2,
+				ZERO_REPORT,
+				'second pass not idempotent'
+			) ??
+			pass
+		);
+	},
+	calibrations: [
+		{
+			name: 'rejects-mutating-canonical-object-table',
+			law: 'migrate-table-canonical-preservation',
+			history: { constructed: 'canonical-object-table-untouched' },
+			corrupt: (trace) =>
+				trace.map((obs) => ({
+					...obs,
+					value: { ...(obs.value as Record<string, unknown>), changedJson: true, tablesJson: 1 }
 				}))
 		}
 	]

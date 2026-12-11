@@ -297,6 +297,16 @@ export const tableMenuLabels = {
 	resize: 'Resize column'
 };
 
+export const announcerLabels = /* @__PURE__ */ frozen({
+	blockTypeChanged: (type: string) => `Converted to ${type}`,
+	undo: 'Undone',
+	redo: 'Redone',
+	rowAdded: 'Table row added',
+	rowDeleted: 'Table row deleted',
+	columnAdded: 'Table column added',
+	columnDeleted: 'Table column deleted'
+});
+
 /** The `editor` section in English. */
 export const editorEnglish: EditorLabels = /* @__PURE__ */ frozen({
 	suggestion: 'Suggestion',

@@ -146,3 +146,11 @@ export {
 	type ToolbarControllerOptions,
 	type ToolbarState
 } from './chrome.js';
+export { inputRulesPlugin, type InputRule } from './inputRules.js';
+export { pluginKey, type PluginKey } from './state.js';
+export {
+	announce,
+	announcerPlugin,
+	type AnnouncerLabels,
+	type AnnouncerOptions
+} from './announcer.js';

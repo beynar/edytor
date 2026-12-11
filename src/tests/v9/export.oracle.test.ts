@@ -60,7 +60,9 @@
 import fc from 'fast-check';
 import { DOMParser } from 'linkedom';
 import { differs, oracleProperty, pass, violation } from '@tanstack/oracles';
-import { fromHTML, fromMarkdown, toHTML, toMarkdown } from '../../lib/export/index.js';
+import { fromHTML, fromMarkdown, kindsOf, toHTML, toMarkdown } from '../../lib/export/index.js';
+import type { AtomDef, BlockDef, JsonDoc, MarkDef } from '../../lib/core/types.js';
+import { needsV8JsonMigration } from '../../lib/crdt/v9/migrate-json.js';
 import type { JSONBlock, JSONDoc, JSONText } from '../../lib/utils/json.js';
 
 // ── Shared pure helpers (zero production runtime imports) ───────────────────
@@ -1271,6 +1273,435 @@ oracleProperty({
 				trace.map((obs) => ({
 					...obs,
 					value: { ...(obs.value as Record<string, unknown>), parsedType: 'paragraph' }
+				}))
+		}
+	]
+});
+
+// ── Law 6: v9 JsonDoc export, `schema: 9` import, `kindsOf(editor)`, table markdown ──
+
+type V9ExportHistory = {
+	headingLevel: 1 | 2 | 3;
+	title: string;
+	body: string;
+	codeLine1: string;
+	codeLine2: string;
+	tex: string;
+	customKind: string;
+	tableMode: 'canonical-ids' | 'numeric-widths' | 'ids-with-unlabelled';
+};
+
+const v9ExportArb: fc.Arbitrary<V9ExportHistory> = fc.record({
+	headingLevel: fc.constantFrom(1 as const, 2 as const, 3 as const),
+	title: safeWordArb,
+	body: safeWordArb,
+	codeLine1: safeWordArb,
+	codeLine2: safeWordArb,
+	tex: safeWordArb,
+	customKind: safeWordArb,
+	tableMode: fc.constantFrom(
+		'canonical-ids' as const,
+		'numeric-widths' as const,
+		'ids-with-unlabelled' as const
+	)
+});
+
+oracleProperty({
+	id: 'export-v9-schema-and-editor-kinds',
+	owns: [
+		'src/lib/export/index.ts#toHTML',
+		'src/lib/export/index.ts#toMarkdown',
+		'src/lib/export/index.ts#fromHTML',
+		'src/lib/export/index.ts#fromMarkdown',
+		'src/lib/export/kinds.ts#kindsOf'
+	],
+	law: {
+		statement:
+			'For every v9 JsonDoc (runs, bullet/ordered/todo, numeric heading level, single-block code, equation.data.tex, string link, textColor/backgroundColor, inline equation atom, and tables with canonical {id}[] / numeric widths / unlabelled cells), toHTML and toMarkdown export accurately with zero options; fromHTML and fromMarkdown with schema: 9 return canonical v9 JsonDoc needing zero migration (preserving table {id}[] columns and custom BlockDef.parse blocks); and kindsOf(editor) / { kinds: editor } adapts v9 BlockDef/MarkDef/AtomDef cleanly.',
+		authority: 'src/lib/export/index.ts and src/lib/export/kinds.ts (v9.2 One Document).',
+		limits:
+			'Tests v9 JsonDoc serialization, schema: 9 import, table markdown variants, and v9 editor kinds adapter.'
+	},
+	histories: {
+		arbitrary: v9ExportArb,
+		runs: 40,
+		fixedSeeds: [2026],
+		bases: 3,
+		states: ['canonical-ids', 'numeric-widths', 'ids-with-unlabelled'],
+		constructed: [
+			{
+				name: 'v9-table-canonical-ids',
+				enters: ['canonical-ids'],
+				build: (): V9ExportHistory => ({
+					headingLevel: 2,
+					title: 'Heading',
+					body: 'Body',
+					codeLine1: 'lineA',
+					codeLine2: 'lineB',
+					tex: 'x2',
+					customKind: 'tip',
+					tableMode: 'canonical-ids'
+				})
+			},
+			{
+				name: 'v9-table-numeric-widths',
+				enters: ['numeric-widths'],
+				build: (): V9ExportHistory => ({
+					headingLevel: 1,
+					title: 'NumTbl',
+					body: 'Text',
+					codeLine1: 'a',
+					codeLine2: 'b',
+					tex: 'y1',
+					customKind: 'warn',
+					tableMode: 'numeric-widths'
+				})
+			},
+			{
+				name: 'v9-table-ids-with-unlabelled',
+				enters: ['ids-with-unlabelled'],
+				build: (): V9ExportHistory => ({
+					headingLevel: 3,
+					title: 'Unlab',
+					body: 'Cell',
+					codeLine1: 'c1',
+					codeLine2: 'c2',
+					tex: 'ab',
+					customKind: 'info',
+					tableMode: 'ids-with-unlabelled'
+				})
+			}
+		]
+	},
+	model: (h) => ({
+		headingTag: `<h${h.headingLevel}>${h.title}</h${h.headingLevel}>`,
+		headingMd: `${'#'.repeat(h.headingLevel)} ${h.title}`,
+		expectedCustomTag: `<aside data-card="${h.customKind}">`,
+		expectedCustomMd: `[${h.customKind}] **${h.body}**`,
+		expectedUnlabelledCell: h.tableMode === 'ids-with-unlabelled' ? 'EXTRA' : null
+	}),
+	reached: (h) => new Set([h.tableMode]),
+	driver: (h, observe) => {
+		const tableBlockV9 =
+			h.tableMode === 'canonical-ids'
+				? {
+						type: 'table',
+						data: { columns: [{ id: 'c1', width: 120 }, { id: 'c2' }], headerRow: true },
+						children: [
+							{
+								type: 'tableRow',
+								children: [
+									{ type: 'tableCell', data: { column: 'c1' }, runs: [{ text: 'H1' }] },
+									{ type: 'tableCell', data: { column: 'c2' }, runs: [{ text: 'H2' }] }
+								]
+							},
+							{
+								type: 'tableRow',
+								children: [
+									{ type: 'tableCell', data: { column: 'c1' }, runs: [{ text: 'V1' }] },
+									{ type: 'tableCell', data: { column: 'c2' }, runs: [{ text: 'V2' }] }
+								]
+							}
+						]
+					}
+				: h.tableMode === 'numeric-widths'
+					? {
+							type: 'table',
+							data: { columns: [120, 200] },
+							children: [
+								{
+									type: 'tableRow',
+									children: [
+										{ type: 'tableCell', runs: [{ text: 'H1' }] },
+										{ type: 'tableCell', runs: [{ text: 'H2' }] }
+									]
+								},
+								{
+									type: 'tableRow',
+									children: [
+										{ type: 'tableCell', runs: [{ text: 'V1' }] },
+										{ type: 'tableCell', runs: [{ text: 'V2' }] }
+									]
+								}
+							]
+						}
+					: {
+							type: 'table',
+							data: { columns: [{ id: 'c1' }, { id: 'c2' }] },
+							children: [
+								{
+									type: 'tableRow',
+									children: [
+										{ type: 'tableCell', data: { column: 'c1' }, runs: [{ text: 'H1' }] },
+										{ type: 'tableCell', data: { column: 'c2' }, runs: [{ text: 'H2' }] },
+										{ type: 'tableCell', runs: [{ text: 'EXTRA' }] }
+									]
+								}
+							]
+						};
+
+		const v9Doc: JsonDoc = {
+			children: [
+				{ type: 'heading', data: { level: h.headingLevel }, runs: [{ text: h.title }] },
+				{
+					type: 'paragraph',
+					runs: [
+						{
+							text: h.body,
+							marks: {
+								link: 'https://edytor.dev/v9',
+								textColor: 'red',
+								backgroundColor: 'yellow'
+							}
+						},
+						{ atom: true, id: 'eq1', type: 'equation', data: { tex: h.tex } }
+					]
+				},
+				{ type: 'bullet', runs: [{ text: 'bitem' }] },
+				{ type: 'ordered', runs: [{ text: 'oitem' }] },
+				{ type: 'todo', data: { checked: true }, runs: [{ text: 'titem' }] },
+				{
+					type: 'code',
+					data: { language: 'ts' },
+					runs: [{ text: `${h.codeLine1}\n${h.codeLine2}` }]
+				},
+				{ type: 'equation', data: { tex: h.tex } },
+				tableBlockV9
+			]
+		};
+
+		const html = toHTML(v9Doc);
+		const md = toMarkdown(v9Doc);
+		const parsedHtmlV9 = fromHTML(html, { DOMParser, schema: 9 });
+		const parsedMdV9 = fromMarkdown(md, { schema: 9 });
+
+		// Custom v9 editor adapter test
+		let sawRunsInHtml = false;
+		const v9Editor = {
+			blocks: new Map<string, BlockDef>([
+				['paragraph', { tag: 'p' }],
+				['heading', { tag: () => 'h1' }],
+				[
+					'card',
+					{
+						tag: 'aside',
+						html: (block, content, children) => {
+							sawRunsInHtml = Array.isArray(block.runs);
+							return `<aside data-card="${String(block.data?.kind ?? '')}">${content}${children}</aside>`;
+						},
+						markdown: (block, _content, _children, ctx) =>
+							`[${String(block.data?.kind ?? '')}] ${ctx.inline(block.runs)}`,
+						parse: (el) =>
+							el.localName === 'aside' && el.hasAttribute('data-card')
+								? { kind: el.getAttribute('data-card')! }
+								: undefined
+					}
+				]
+			]),
+			marks: new Map<string, MarkDef>([
+				['bold', { tag: 'strong' }],
+				['badge', { tag: 'kbd', attrs: (v) => ({ 'data-v': typeof v === 'string' ? v : null }) }]
+			]),
+			atoms: new Map<string, AtomDef>()
+		};
+		const customDoc: JsonDoc = {
+			children: [
+				{
+					type: 'card',
+					data: { kind: h.customKind },
+					runs: [{ text: h.body, marks: { bold: true, badge: true } }]
+				}
+			]
+		};
+		const customHtml = toHTML(customDoc, { kinds: v9Editor });
+		const customHtmlViaKindsOf = toHTML(customDoc, { kinds: kindsOf(v9Editor) });
+		const customMd = toMarkdown(customDoc, { kinds: v9Editor }).trim();
+		const customParsedV9 = fromHTML(customHtml, { DOMParser, kinds: v9Editor, schema: 9 });
+
+		const mdTable = parsedMdV9.children.find((b) => b.type === 'table');
+		const mdTableCols = mdTable?.data?.columns;
+		const htmlTable = parsedHtmlV9.children.find((b) => b.type === 'table');
+		const htmlTableCols = htmlTable?.data?.columns;
+
+		observe('v9-export', {
+			html,
+			md,
+			parsedHtmlNeedsMig: needsV8JsonMigration(parsedHtmlV9),
+			parsedMdNeedsMig: needsV8JsonMigration(parsedMdV9),
+			mdTableColsPreserved:
+				Array.isArray(mdTableCols) &&
+				mdTableCols.length >= 2 &&
+				typeof (mdTableCols[0] as { id?: unknown })?.id === 'string',
+			htmlTableColsPreserved:
+				Array.isArray(htmlTableCols) &&
+				htmlTableCols.length >= 2 &&
+				typeof (htmlTableCols[0] as { id?: unknown })?.id === 'string',
+			sawRunsInHtml,
+			customHtml,
+			customHtmlViaKindsOf,
+			customMd,
+			customParsedType: customParsedV9.children[0]?.type ?? '',
+			customParsedKind: customParsedV9.children[0]?.data?.kind ?? ''
+		});
+	},
+	check: (h, observations, expected) => {
+		const obs = observations[0];
+		if (!obs)
+			return violation('v9-export', 'missing observation', 'export-v9-schema-and-editor-kinds');
+		const val = obs.value as {
+			html: string;
+			md: string;
+			parsedHtmlNeedsMig: boolean;
+			parsedMdNeedsMig: boolean;
+			mdTableColsPreserved: boolean;
+			htmlTableColsPreserved: boolean;
+			sawRunsInHtml: boolean;
+			customHtml: string;
+			customHtmlViaKindsOf: string;
+			customMd: string;
+			customParsedType: string;
+			customParsedKind: unknown;
+		};
+		if (!val.html.includes(expected.headingTag))
+			return violation(
+				'v9-export',
+				`toHTML missed v9 heading ${expected.headingTag}`,
+				'export-v9-schema-and-editor-kinds'
+			);
+		if (!val.html.includes('href="https://edytor.dev/v9"'))
+			return violation(
+				'v9-export',
+				'toHTML missed v9 string link mark',
+				'export-v9-schema-and-editor-kinds'
+			);
+		if (!val.html.includes('color: red;') || !val.html.includes('background-color: yellow;'))
+			return violation(
+				'v9-export',
+				'toHTML missed v9 textColor/backgroundColor marks',
+				'export-v9-schema-and-editor-kinds'
+			);
+		if (
+			!val.html.includes('<ul><li>bitem</li></ul>') ||
+			!val.html.includes('<ol><li>oitem</li></ol>')
+		)
+			return violation(
+				'v9-export',
+				'toHTML missed v9 bullet/ordered lists',
+				'export-v9-schema-and-editor-kinds'
+			);
+		if (!val.html.includes('data-edytor-todo-item="true"') || !val.html.includes('checked'))
+			return violation(
+				'v9-export',
+				'toHTML missed v9 todo block',
+				'export-v9-schema-and-editor-kinds'
+			);
+		if (!val.html.includes(`${h.codeLine1}\n${h.codeLine2}`))
+			return violation(
+				'v9-export',
+				'toHTML missed v9 single-block code content',
+				'export-v9-schema-and-editor-kinds'
+			);
+		if (
+			!val.md.includes(expected.headingMd) ||
+			!val.md.includes(`$${h.tex}$`) ||
+			!val.md.includes('| H1 | H2')
+		)
+			return violation(
+				'v9-export',
+				'toMarkdown missed v9 heading/equation/table',
+				'export-v9-schema-and-editor-kinds'
+			);
+		if (expected.expectedUnlabelledCell && !val.md.includes(expected.expectedUnlabelledCell))
+			return violation(
+				'v9-export',
+				'toMarkdown dropped unlabelled table cell',
+				'export-v9-schema-and-editor-kinds'
+			);
+		if (!val.customHtml.includes(expected.expectedCustomTag) || !val.customHtml.includes('<kbd>'))
+			return violation(
+				'v9-export',
+				'kinds: v9Editor toHTML mismatch',
+				'export-v9-schema-and-editor-kinds'
+			);
+		return (
+			differs(
+				'v9-export',
+				'export-v9-schema-and-editor-kinds',
+				val.parsedHtmlNeedsMig,
+				false,
+				'fromHTML schema: 9 still needed migration'
+			) ??
+			differs(
+				'v9-export',
+				'export-v9-schema-and-editor-kinds',
+				val.parsedMdNeedsMig,
+				false,
+				'fromMarkdown schema: 9 still needed migration'
+			) ??
+			differs(
+				'v9-export',
+				'export-v9-schema-and-editor-kinds',
+				val.mdTableColsPreserved,
+				true,
+				'fromMarkdown schema: 9 did not preserve canonical table {id}[] columns'
+			) ??
+			differs(
+				'v9-export',
+				'export-v9-schema-and-editor-kinds',
+				val.htmlTableColsPreserved,
+				true,
+				'fromHTML schema: 9 did not preserve canonical table {id}[] columns'
+			) ??
+			differs(
+				'v9-export',
+				'export-v9-schema-and-editor-kinds',
+				val.sawRunsInHtml,
+				true,
+				'BlockDef.html did not receive v9 BlockSpec with runs'
+			) ??
+			differs(
+				'v9-export',
+				'export-v9-schema-and-editor-kinds',
+				val.customHtmlViaKindsOf,
+				val.customHtml,
+				'kindsOf(editor) differed from kinds: editor'
+			) ??
+			differs(
+				'v9-export',
+				'export-v9-schema-and-editor-kinds',
+				val.customMd,
+				expected.expectedCustomMd,
+				'kinds: v9Editor toMarkdown mismatch'
+			) ??
+			differs(
+				'v9-export',
+				'export-v9-schema-and-editor-kinds',
+				val.customParsedType,
+				'card',
+				'fromHTML schema: 9 lost custom BlockDef.parse type'
+			) ??
+			differs(
+				'v9-export',
+				'export-v9-schema-and-editor-kinds',
+				val.customParsedKind,
+				h.customKind,
+				'fromHTML schema: 9 lost custom BlockDef.parse data'
+			) ??
+			pass
+		);
+	},
+	calibrations: [
+		{
+			name: 'rejects-dropped-unlabelled-table-cell',
+			law: 'export-v9-schema-and-editor-kinds',
+			history: { constructed: 'v9-table-ids-with-unlabelled' },
+			corrupt: (trace) =>
+				trace.map((obs) => ({
+					...obs,
+					value: {
+						...(obs.value as Record<string, unknown>),
+						md: String((obs.value as { md: string }).md).replace(/EXTRA/g, '')
+					}
 				}))
 		}
 	]

@@ -10,6 +10,7 @@ import { Y } from '../../crdt/engine.js';
 import * as E from '../../crdt/protocol.js';
 import { GENERATION_RECORD, isGenerationRecord } from '../../crdt/protocols/envelope.js';
 import { gunzip, isGzip, packed } from '../../crdt/storage.js';
+import { toContent, type JsonDoc } from '../../crdt/v9/json.js';
 import type { JSONDoc, YDoc } from '../../crdt/index.js';
 import type { Attachment, LoadedDocument, ReplicaOwner, StoredRecord } from '../DocumentRoom.js';
 import { SOCKET_TAG, noTimers } from './shared.js';
@@ -73,7 +74,7 @@ const loadedUpdate = (
 			if (Array.isArray(replicas) && replicas.every(valid))
 				return { update: found.update, replicas };
 		} else if ('children' in found && Array.isArray(found.children)) {
-			return { update: seed(found as JSONDoc), replicas: [] };
+			return { update: seed(toContent(found as JSONDoc | JsonDoc)), replicas: [] };
 		}
 	}
 	throw new TypeError('onLoad returned neither a JSONDoc, a v14 update nor { update, replicas }');

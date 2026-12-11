@@ -152,7 +152,7 @@ export const cleanMarks = (m?: Marks): Marks | undefined => {
 	return out;
 };
 
-const eq = (a: unknown, b: unknown): boolean =>
+export const eq = (a: unknown, b: unknown): boolean =>
 	a === b ||
 	(!!a &&
 		!!b &&

@@ -654,9 +654,9 @@ export const writeSplit = (
 	newId: BlockId,
 	tail: SplitTail,
 	parent: BlockId | null,
-	index: number
+	index: number,
+	v: ModelView = view(doc)
 ): Unit => {
-	const v = view(doc);
 	const n = nonceOf(doc);
 	const bound: Unit = { c: doc.clientID, k: storeOf(doc).getClock(doc.clientID) };
 	splitAt(doc, v.blocks, v.own, id, offset, newId, n);

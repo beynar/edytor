@@ -13,7 +13,9 @@ import {
 	view as modelView,
 	writeSplit,
 	type BlockSpec as CrdtBlockSpec,
-	type ContentItem as CrdtContentItem
+	type ChildSlot,
+	type ContentItem as CrdtContentItem,
+	type ModelView
 } from '../placement/model.js';
 import {
 	anchorAt as textAnchorAt,
@@ -27,7 +29,18 @@ import {
 	ownedLength,
 	resolveAnchor as textResolveAnchor
 } from '../text/model.js';
-import { indexOf, type ContentRun as CrdtRun, type IndexReport } from '../text/runs.js';
+import {
+	indexOf,
+	type ContentRun as CrdtRun,
+	type DeclaredKinds,
+	type DisplayRoles,
+	type IndexReport,
+	type KindRole
+} from '../text/runs.js';
+import { setMarkEdges } from '../text/marks.js';
+import { defaultSemantics, facadeConfigOf } from '../semantics.js';
+import type { DocumentSemanticsConfig } from '../document.js';
+import { getOr } from '../../utils.js';
 import { patchWrites, readData, writeData, type DataPatch } from '../data.js';
 import { randOf, setDocRand } from '../rand.js';
 import { bindBlockAttribution } from '../attribution/block.js';
@@ -70,6 +83,8 @@ export type CrdtBackendOptions = {
 	ydoc?: YDoc;
 	initial?: JsonDoc;
 	defaultType?: string;
+	/** Structural roles and mark edges adopted by the CRDT index (defaults to {@link defaultSemantics}). */
+	semantics?: DocumentSemanticsConfig;
 };
 
 const normalizeMarksForCrdt = (marks: Marks): Record<string, unknown> => {
@@ -148,6 +163,9 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	const runsView = indexOf(doc);
 	const BA = bindBlockAttribution(Y);
 	const defaultType = options.defaultType ?? 'paragraph';
+	const semantics = options.semantics ?? defaultSemantics;
+	const semCfg = facadeConfigOf(semantics);
+	setMarkEdges(doc, semCfg.markEdge);
 
 	let disposed = false;
 	const stampMeta = (d: EngineDoc) => {
@@ -156,27 +174,49 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		meta.setAttr(SCHEMA.metaAttrs.version, SCHEMA_VERSION);
 		meta.setAttr(SCHEMA.metaAttrs.schema, SCHEMA_NAME);
 	};
-	const defaultRole = {
-		childless: false,
-		island: false,
-		container: false,
-		rendersContent: true,
-		child: defaultType
+	const kindsCache = new Map<string | null, KindRole>();
+	let declaredCache: DeclaredKinds | undefined;
+	const roles: DisplayRoles = {
+		of: (type) =>
+			getOr(kindsCache, type, () => {
+				const role = type === null ? undefined : semCfg.roleOf(type);
+				const own = type === null ? undefined : semCfg.defaultChildOf(type);
+				const renders = type === null || semCfg.rendersContent(type);
+				return {
+					childless: role?.void === true,
+					island: role?.island === true,
+					container: !renders && !role?.void && !role?.island,
+					rendersContent: renders,
+					child: own ?? defaultType,
+					line: role?.island && role.lines ? own : undefined,
+					layout: role?.layout ? own : undefined,
+					table: role?.table ? own : undefined
+				};
+			}),
+		declared: () =>
+			(declaredCache ??= (() => {
+				const names = [...semCfg.kinds()];
+				const all = names.map(roles.of);
+				const rows = new Map(
+					all.flatMap((k) => (k.table ? [[k.table, roles.of(k.table).child]] : []))
+				);
+				return {
+					lines: new Set(all.flatMap((k) => k.line ?? [])),
+					layouts: names.filter((t) => roles.of(t).layout !== undefined),
+					items: new Set(all.flatMap((k) => k.layout ?? [])),
+					rows,
+					cells: new Set(rows.values())
+				};
+			})())
 	};
-	const emptyDeclared = {
-		lines: new Set<string>(),
-		layouts: [],
-		items: new Set<string>(),
-		rows: new Map<string, string>(),
-		cells: new Set<string>()
-	};
+	if (semCfg.kinds().length > 0) runsView.roles(roles);
 	const { createUndoManager } = docHistory({
 		Y,
 		doc,
 		runsView,
-		roles: { of: () => defaultRole, declared: () => emptyDeclared },
-		roleOf: () => undefined,
-		rendersContentOf: () => true,
+		roles,
+		roleOf: semCfg.roleOf,
+		rendersContentOf: semCfg.rendersContent,
 		init: () => {},
 		write: (fn) => fn(),
 		disposed: () => disposed
@@ -225,7 +265,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			);
 	}
 
-	const view = () => runsView.view();
+	let inCommit = false;
+	const view = () => (inCommit ? runsView.rawView() : runsView.view());
 	const moveTo = (
 		v: ReturnType<typeof modelView>,
 		ids: readonly BlockId[],
@@ -270,7 +311,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	});
 
 	const needStream = (id: BlockId, claim = false) => {
-		const { own } = modelView(doc);
+		const { own } = view();
 		if (claim ? own.streamOf(id) !== undefined : (own.display(id) ?? []).length > 0) return;
 		const { from, to } = ownText(doc, id);
 		BA.retarget(doc, id, from, to);
@@ -278,7 +319,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 
 	const collectRemoved = (id: BlockId, out: BlockId[]) => {
 		out.push(id);
-		for (const kid of runsView.view().kids.get(id) ?? []) collectRemoved(kid.id, out);
+		for (const kid of view().kids.get(id) ?? []) collectRemoved(kid.id, out);
 	};
 
 	const applyData = (node: ReturnType<EngineDoc['get']>, data: Record<string, unknown>) => {
@@ -301,6 +342,29 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			changeListeners.delete(cap);
 		}
 		return captured;
+	};
+
+	const runHistory = (fn: () => unknown): ChangeReport | null => {
+		lastTrack = null;
+		let step: unknown;
+		const rep = captureReport(() => {
+			step = fn();
+		});
+		return (
+			rep ??
+			(step
+				? {
+						version: ++changeVersion,
+						local: true,
+						history: true,
+						origin: um,
+						dirty: new Set(),
+						orderChanged: new Set(),
+						removed: new Set(),
+						dataChanged: false
+					}
+				: null)
+		);
 	};
 
 	const commit = (
@@ -327,11 +391,32 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 				doc.transact(() => {
 					stampMeta(doc);
 					const frame = runsView.track();
+					const curHidden = runsView.dissolvedIds();
+					const preHidden = curHidden.size ? new Set(curHidden) : null;
+					const placeView = (v: ModelView, pass: number): ModelView => {
+						if (pass > 0 || !preHidden) return v;
+						const kids = {
+							get(p: BlockId | null): readonly ChildSlot[] | undefined {
+								const raw = v.kids.get(p);
+								if (!raw || !raw.some((k) => preHidden.has(k.id))) return raw;
+								const out: ChildSlot[] = [];
+								const push = (list: readonly ChildSlot[]) => {
+									for (const k of list)
+										if (preHidden.has(k.id)) push(v.kids.get(k.id) ?? []);
+										else out.push(k);
+								};
+								push(raw);
+								return out;
+							}
+						} as ModelView['kids'];
+						return { ...v, kids };
+					};
+					inCommit = true;
 					try {
 						let batch: readonly Op[] = ops;
 						for (let pass = 0; batch.length && pass < 8; pass++) {
 							for (const op of batch) {
-								const v = modelView(doc);
+								const v = view();
 								const { blocks, own } = v;
 								switch (op.op) {
 									case 'splice': {
@@ -344,7 +429,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										if (del > 0) deleteRange(doc, blocks, own, op.block, off, del);
 										if (hasIns) {
 											needStream(op.block);
-											const v2 = modelView(doc);
+											const v2 = view();
 											insertIntoText(
 												doc,
 												v2.blocks,
@@ -386,7 +471,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										if (!op.blocks.length || (op.parent !== null && !isLiveIn(v, op.parent))) break;
 										insertSpecsAt(
 											doc,
-											v,
+											placeView(v, pass),
 											op.parent,
 											op.index,
 											op.blocks.map((s) => toCrdtSpec(s)),
@@ -403,12 +488,12 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 											? live.sort((a, b) => depthIn(v, b) - depthIn(v, a))
 											: live;
 										const markDeleted = (rid: BlockId) => {
-											for (const did of runsView.view().displays(rid))
+											for (const did of view().displays(rid))
 												blockNodeOf(doc, did)?.setAttr(delKey, true);
 										};
 										for (const id of order) {
 											if (op.promote) {
-												const v2 = modelView(doc);
+												const v2 = view();
 												const kids = (v2.kids.get(id) ?? [])
 													.map((k) => k.id)
 													.filter((k) => !remSet.has(k));
@@ -438,13 +523,14 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 											hasAncIn(v, op.parent, (c) => ids.includes(c))
 										)
 											break;
-										const siblings = v.kids.get(op.parent) ?? [];
+										const pv = placeView(v, pass);
+										const siblings = pv.kids.get(op.parent) ?? [];
 										const moving = new Set(ids);
 										const clamped = Math.max(0, Math.min(op.index, siblings.length));
 										let beforeMoving = 0;
 										for (let i = 0; i < clamped; i++)
 											if (moving.has(siblings[i]!.id)) beforeMoving++;
-										moveTo(v, ids, op.parent, clamped - beforeMoving);
+										moveTo(pv, ids, op.parent, clamped - beforeMoving);
 										break;
 									}
 									case 'patch': {
@@ -467,7 +553,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 									case 'split': {
 										if (!isLiveIn(v, op.block)) break;
 										needStream(op.block);
-										const v2 = modelView(doc);
+										const v2 = view();
 										const parent = slotOf(v2, op.block)?.parent ?? null;
 										const siblings = v2.kids.get(parent) ?? [];
 										const posIdx = siblings.findIndex((k) => k.id === op.block);
@@ -483,7 +569,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 													defaultType
 											},
 											parent,
-											posIdx >= 0 ? posIdx + 1 : siblings.length
+											posIdx >= 0 ? posIdx + 1 : siblings.length,
+											v2
 										);
 										break;
 									}
@@ -496,7 +583,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										)
 											break;
 										needStream(op.into, true);
-										const v2 = modelView(doc);
+										const v2 = view();
 										const kids = (v2.kids.get(op.from) ?? []).map((k) => k.id);
 										if (kids.length) {
 											const intoKids = v2.kids.get(op.into) ?? [];
@@ -506,7 +593,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 													: -1;
 											moveTo(v2, kids, op.into, fromIdx >= 0 ? fromIdx + 1 : intoKids.length);
 										}
-										frame.quiet(() => claimInto(modelView(doc).own, op.from, op.into));
+										frame.quiet(() => claimInto(view().own, op.from, op.into));
 										break;
 									}
 								}
@@ -516,6 +603,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 						}
 						if (next && batch.length) console.warn('[edytor] normalize cap');
 					} finally {
+						inCommit = false;
 						frame.end();
 					}
 				}, yOrigin);
@@ -578,7 +666,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	const childrenCache = new WeakMap<readonly { readonly id: BlockId }[], readonly BlockId[]>();
 	const EMPTY_IDS: readonly BlockId[] = [];
 	const childrenOf = (parent: BlockId | null): readonly BlockId[] => {
-		const list = runsView.view().kids.get(parent);
+		const list = view().kids.get(parent);
 		if (!list?.length) return EMPTY_IDS;
 		let ids = childrenCache.get(list);
 		if (!ids) childrenCache.set(list, (ids = list.map((k) => k.id)));
@@ -620,9 +708,9 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		docData: () => readData(doc.get(DOC_DATA_ROOT)) ?? {},
 		children: childrenOf,
 		block,
-		order: () => runsView.view().order.ids,
-		indexOf: (id) => runsView.view().order.at.get(id) ?? -1,
-		parentOf: (id) => slotOf(runsView.view(), id)?.parent ?? null,
+		order: () => view().order.ids,
+		indexOf: (id) => view().order.at.get(id) ?? -1,
+		parentOf: (id) => slotOf(view(), id)?.parent ?? null,
 		positionOf: (id) => {
 			const v = view();
 			const s = slotOf(v, id);
@@ -665,8 +753,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		seed,
 		canUndo: () => um.canUndo(),
 		canRedo: () => um.canRedo(),
-		undo: () => (um.canUndo() ? ((lastTrack = null), captureReport(() => um.undo())) : null),
-		redo: () => (um.canRedo() ? ((lastTrack = null), captureReport(() => um.redo())) : null),
+		undo: () => (um.canUndo() ? runHistory(() => um.undo()) : null),
+		redo: () => (um.canRedo() ? runHistory(() => um.redo()) : null),
 		stopCapturing: () => {
 			lastTrack = null;
 			um.stopCapturing();

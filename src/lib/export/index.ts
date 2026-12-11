@@ -3,13 +3,16 @@
  * as a document, by each kind's own forms (the clipboard's: `html`,
  * `plain`, `markdown`, `parse`). Svelte-free and Worker-safe: it runs in a
  * browser, in Node and in a Worker. Without `kinds` it reads the bundled
- * kinds' forms ({@link bundledForms}); in a view, pass the view
- * (`kinds: edytor`) to read its own records, your kinds included.
+ * kinds' forms ({@link bundledForms}); in a view, pass the editor
+ * (`kinds: editor`) to read its own records, your kinds included.
  */
+import { toFormShape, type BlockSpec, type JsonDoc } from '../crdt/v9/json.js';
+import { migrateV8Json } from '../crdt/v9/migrate-json.js';
 import type { JSONBlock, JSONDoc } from '$lib/utils/json.js';
 import { blocksToHtml, type ExportKinds } from './helpers/serializeClipboardFragment.js';
 import { blocksToMarkdown } from './markdownWriter.js';
 import { linesOfHtml, type HtmlParser, type ImportKinds } from './helpers/htmlFlow.js';
+import { adaptedEditorMeta, isV9Editor, kindsOf, type V9EditorKinds } from './kinds.js';
 import {
 	bundledMarkdown,
 	bundledRead,
@@ -38,6 +41,7 @@ import { iconOf } from './helpers/callouts.js';
 import type { BlockForms } from './forms.js';
 
 export { escapeHtml } from './helpers/serializeClipboardFragment.js';
+export { kindsOf, type V9EditorKinds } from './kinds.js';
 export {
 	textToBlocks,
 	type MarkdownComponents,
@@ -71,7 +75,7 @@ export type { MarkdownContext } from './markdownWriter.js';
  * Every bundled kind's, mark's and atom's forms, with each plugin's
  * default options: what `toHTML`, `toMarkdown` and `fromHTML` read when
  * given no `kinds` (each its own direction of them). A view's own records
- * (`kinds: edytor`) carry its options (its callout icon, its embed
+ * (`kinds: editor`) carry its options (its callout icon, its embed
  * providers, its page links).
  */
 export const bundledForms = /* @__PURE__ */ (() => {
@@ -102,12 +106,13 @@ export const bundledForms = /* @__PURE__ */ (() => {
 /** Which forms a conversion reads. */
 export type ExportOptions = {
 	/**
-	 * The kinds, marks and atoms to read: a view (`edytor`, its own records),
-	 * or forms by name. A section left out is the bundled one; listed, it is
-	 * exactly those (`{ blocks: { ...bundledForms.blocks, mine } }` adds yours;
-	 * a shorter list allows only those). Default {@link bundledForms}.
+	 * The kinds, marks and atoms to read: a v9 editor (`editor`), a v8 view
+	 * (`ExportKinds`), or forms by name (`KindForms`). A section left out is
+	 * the bundled one; listed, it is exactly those
+	 * (`{ blocks: { ...bundledForms.blocks, mine } }` adds yours; a shorter
+	 * list allows only those). Default {@link bundledForms}.
 	 */
-	kinds?: KindForms | ExportKinds;
+	kinds?: KindForms | ExportKinds | V9EditorKinds;
 	/**
 	 * MDX-lite, for `toMarkdown`: the tags to write, each the kind it stands
 	 * for (`{ Endpoint: 'endpoint' }`), the map `fromMarkdown` reads. A block
@@ -128,8 +133,8 @@ export type ImportOptions = ExportOptions & {
 	DOMParser?: HtmlParser;
 };
 
-const isView = (kinds: KindForms | ExportKinds): kinds is ExportKinds =>
-	kinds.blocks instanceof Map;
+const isView = (kinds: KindForms | ExportKinds | V9EditorKinds): kinds is ExportKinds =>
+	kinds.blocks instanceof Map && !isV9Editor(kinds);
 
 /** A direction's default records (`bundledWrite`, …) as the records the conversions read. */
 type Defaults = Required<KindForms>;
@@ -140,25 +145,48 @@ type Defaults = Required<KindForms>;
  * direction's bundled one.
  */
 const recordsOf = (
-	kinds: KindForms | ExportKinds | undefined,
+	kinds: KindForms | ExportKinds | V9EditorKinds | undefined,
 	defaults: () => Defaults,
 	extras: Defaults
 ) => {
-	const own = kinds && isView(kinds) ? kinds : undefined;
+	const adapted = kinds && isV9Editor(kinds) ? kindsOf(kinds) : undefined;
+	const own = adapted ?? (kinds && isView(kinds) ? kinds : undefined);
+	const fromV9Editor = !!own && adaptedEditorMeta(own) !== undefined;
 	const forms = (kinds ?? {}) as KindForms;
 	let bundled: Defaults | undefined;
-	const section = <K extends keyof Defaults>(key: K) =>
-		new Map(
+	const section = <K extends keyof Defaults>(key: K) => {
+		const base = fromV9Editor ? (bundled ??= defaults())[key] : undefined;
+		return new Map(
 			[...(own?.[key] ?? Object.entries(forms[key] ?? (bundled ??= defaults())[key]))].map(
-				([name, form]) => [
-					name,
-					{
-						...(Object.hasOwn(extras[key], name) && extras[key][name]),
-						...Object.fromEntries(Object.entries(form).filter(([, value]) => value !== undefined))
+				([name, form]) => {
+					const bundledForm = base && Object.hasOwn(base, name) ? base[name] : undefined;
+					const extraForm = Object.hasOwn(extras[key], name) ? extras[key][name] : undefined;
+					const definedForm = Object.fromEntries(
+						Object.entries(form).filter(([, value]) => value !== undefined)
+					);
+					const merged = {
+						...bundledForm,
+						...extraForm,
+						...definedForm
+					};
+					if (
+						fromV9Editor &&
+						key === 'blocks' &&
+						!bundledForm &&
+						!extraForm &&
+						name !== 'paragraph' &&
+						!('parse' in merged) &&
+						!('presets' in merged) &&
+						(typeof (merged as BlockForms).html === 'string' ||
+							typeof (merged as BlockForms).element === 'string')
+					) {
+						(merged as BlockForms).presets = [{}];
 					}
-				]
+					return [name, merged];
+				}
 			)
 		) as Map<string, NonNullable<Defaults[K][string]>>;
+	};
 	return {
 		blocks: section('blocks'),
 		marks: section('marks'),
@@ -166,22 +194,23 @@ const recordsOf = (
 	};
 };
 
-const blocksOf = (doc: JSONDoc | readonly JSONBlock[]) =>
-	(Array.isArray(doc) ? doc : (doc as JSONDoc).children) ?? [];
+const blocksOf = (doc: JsonDoc | JSONDoc | readonly (BlockSpec | JSONBlock)[]): JSONBlock[] =>
+	doc ? toFormShape(doc).children : [];
 
 /**
  * A document (or blocks) as HTML: each block by its kind's `html` form, a
  * run of list items in their list's element, text by its marks' elements.
+ * Accepts both v9 `JsonDoc` (`runs`) and v8 `JSONDoc` (`content`) seamlessly.
  * Values are escaped and links through the link sanitizer; ids and empty
  * data are never written.
  *
  * ```ts
  * import { toHTML } from 'edytor/export';
- * const html = toHTML(value);
+ * const html = toHTML(editor.doc.toJSON());
  * ```
  */
 export const toHTML = (
-	doc: JSONDoc | readonly JSONBlock[],
+	doc: JsonDoc | JSONDoc | readonly (BlockSpec | JSONBlock)[],
 	options: ExportOptions = {}
 ): string => {
 	const records = recordsOf(options.kinds, bundledWrite, {
@@ -189,18 +218,19 @@ export const toHTML = (
 		marks: {},
 		inlineBlocks: {}
 	});
-	return blocksToHtml([...blocksOf(doc)], records, listSiblings(records));
+	return blocksToHtml(blocksOf(doc), records, listSiblings(records));
 };
 
 /**
  * A document (or blocks) as Markdown (CommonMark with GFM tables, task
  * lists and strikethrough): each block by its kind's `markdown` form (else
  * its `plain` form), marks by theirs, atoms by theirs (else their `plain`
- * form). A toggle is a `<details>` disclosure, a callout a `> [!NOTE]`
+ * form). Accepts both v9 `JsonDoc` (`runs`) and v8 `JSONDoc` (`content`)
+ * seamlessly. A toggle is a `<details>` disclosure, a callout a `> [!NOTE]`
  * alert; `textToBlocks` reads both back.
  */
 export const toMarkdown = (
-	doc: JSONDoc | readonly JSONBlock[],
+	doc: JsonDoc | JSONDoc | readonly (BlockSpec | JSONBlock)[],
 	options: ExportOptions = {}
 ): string => {
 	const records = recordsOf(options.kinds, bundledMarkdown, markdownExtras());
@@ -211,24 +241,32 @@ export const toMarkdown = (
 			markdown: (block: JSONBlock, content: string, children: string) =>
 				mdxComponent(tag, block.data, content, children)
 		});
-	const md = blocksToMarkdown([...blocksOf(doc)], records);
+	const md = blocksToMarkdown(blocksOf(doc), records);
 	return md ? `${md}\n` : '';
 };
 
 /**
- * Markdown as a document: {@link textToBlocks}'s reading, as a `JSONDoc`.
+ * Markdown as a document: {@link textToBlocks}'s reading, as a `JSONDoc`
+ * (default `schema: 8`) or canonical v9 `JsonDoc` (`schema: 9`).
  * With `components`, MDX-lite tags (`<Endpoint operationId="getPet" />`)
  * are blocks of the kinds they name; a tag it does not name, an
  * expression, an import or an export stays text and is told to `onUnknown`.
  *
  * ```ts
  * import { fromMarkdown } from 'edytor/export';
- * const value = fromMarkdown(source, { components: { Endpoint: 'endpoint' } });
+ * const value = fromMarkdown(source, { schema: 9 });
  * ```
  */
-export const fromMarkdown = (source: string, options: MarkdownOptions = {}): JSONDoc => ({
-	children: textToBlocks(source, options)
-});
+export const fromMarkdown: {
+	(source: string, options: MarkdownOptions & { schema: 9 }): JsonDoc;
+	(source: string, options?: MarkdownOptions & { schema?: 8 }): JSONDoc;
+} = ((source: string, options: MarkdownOptions & { schema?: 8 | 9 } = {}): JSONDoc | JsonDoc => {
+	const parsed: JSONDoc = { children: textToBlocks(source, options) };
+	return options.schema === 9 ? migrateV8Json(parsed).doc : parsed;
+}) as {
+	(source: string, options: MarkdownOptions & { schema: 9 }): JsonDoc;
+	(source: string, options?: MarkdownOptions & { schema?: 8 }): JSONDoc;
+};
 
 /** A parsed line's type resolved (its parent's default child), its empty data and children dropped. */
 const settle = (
@@ -250,25 +288,35 @@ const settle = (
  * `script` or `style` nothing), every value through its record's `parse`
  * hook (a link's href through the link sanitizer: `javascript:` drops the
  * link, an image's source through the image's), and nothing executes: the
- * parser only parses, no attribute is copied (`onerror`, `style`).
+ * parser only parses, no attribute is copied (`onerror`, `style`). Pass
+ * `schema: 9` to return canonical v9 `JsonDoc` (`runs`).
  *
  * ```ts
  * import { DOMParser } from 'linkedom'; // on a server; the browser has its own
  * import { fromHTML } from 'edytor/export';
- * const value = fromHTML(html, { DOMParser });
+ * const value = fromHTML(html, { DOMParser, schema: 9 });
  * ```
  */
-export const fromHTML = (html: string, options: ImportOptions = {}): JSONDoc => {
+export const fromHTML: {
+	(html: string, options: ImportOptions & { schema: 9 }): JsonDoc;
+	(html: string, options?: ImportOptions & { schema?: 8 }): JSONDoc;
+} = ((html: string, options: ImportOptions & { schema?: 8 | 9 } = {}): JSONDoc | JsonDoc => {
 	const records = recordsOf(options.kinds, bundledRead, {
 		blocks: parseExtras(),
 		marks: {},
 		inlineBlocks: {}
 	});
 	const own = (options.kinds as { document?: ImportKinds['document'] } | undefined)?.document;
+	const rootDefault =
+		(options.kinds && isV9Editor(options.kinds)
+			? options.kinds.defaultBlockType
+			: options.kinds && isView(options.kinds)
+				? adaptedEditorMeta(options.kinds)?.defaultBlockType
+				: undefined) || 'paragraph';
 	const defaultChild =
 		own?.defaultChild.bind(own) ??
 		((parent: string | null) =>
-			(parent !== null && records.blocks.get(parent)?.defaultChild) || 'paragraph');
+			(parent !== null && records.blocks.get(parent)?.defaultChild) || rootDefault);
 	const parser = options.DOMParser ?? globalThis.DOMParser;
 	if (!parser)
 		throw new Error(
@@ -279,5 +327,9 @@ export const fromHTML = (html: string, options: ImportOptions = {}): JSONDoc => 
 		? html
 		: `<!doctype html><html><head></head><body>${html}</body></html>`;
 	const lines = linesOfHtml({ ...records, document: { defaultChild } }, whole, parser) ?? [];
-	return { children: lines.map((line) => settle(line, null, defaultChild)) };
+	const parsed: JSONDoc = { children: lines.map((line) => settle(line, null, defaultChild)) };
+	return options.schema === 9 ? migrateV8Json(parsed).doc : parsed;
+}) as {
+	(html: string, options: ImportOptions & { schema: 9 }): JsonDoc;
+	(html: string, options?: ImportOptions & { schema?: 8 }): JSONDoc;
 };

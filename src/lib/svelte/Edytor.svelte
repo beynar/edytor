@@ -30,7 +30,10 @@
 		autocorrect = 'off',
 		autocomplete = 'off',
 		autocapitalize,
+		id,
 		'aria-label': ariaLabel,
+		'aria-labelledby': ariaLabelledby,
+		'aria-describedby': ariaDescribedby,
 		class: className = '',
 		children,
 		editor = $bindable<Editor | undefined>(undefined)
@@ -49,7 +52,10 @@
 		autocorrect?: 'on' | 'off';
 		autocomplete?: 'on' | 'off';
 		autocapitalize?: 'on' | 'off' | 'none' | 'characters' | 'sentences' | 'words';
+		id?: string;
 		'aria-label'?: string;
+		'aria-labelledby'?: string;
+		'aria-describedby'?: string;
 		class?: string;
 		children?: Snippet<[{ editor: Editor }]>;
 		editor?: Editor;
@@ -71,12 +77,9 @@
 	editor = ed;
 	setEdytorContext(ed);
 
-	let lastReadonly = untrack(() => readonly);
+	let lastRo = untrack(() => readonly);
 	$effect(() => {
-		if (readonly !== lastReadonly) {
-			lastReadonly = readonly;
-			ed.readonly = readonly;
-		}
+		if (readonly !== lastRo) ed.readonly = lastRo = readonly;
 	});
 
 	const attach = (node: HTMLDivElement) => attachEdytor(ed, node, autocorrect, autocomplete);
@@ -87,8 +90,11 @@
 </script>
 
 <div
+	{id}
 	class={className}
 	aria-label={ariaLabel}
+	aria-labelledby={ariaLabelledby}
+	aria-describedby={ariaDescribedby}
 	{translate}
 	{spellcheck}
 	{autocapitalize}

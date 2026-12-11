@@ -52,7 +52,7 @@ export type JSONText = {
 ### V8MigrateOptions
 
 ```ts
-// crdt/v9/migrate.d.ts
+// crdt/v9/migrate-json.d.ts
 export type V8MigrateOptions = {
     mapImageSrc?: (src: string, blockId?: string) => string | undefined;
     clearUnsafeSvgImages?: boolean;
@@ -63,7 +63,7 @@ export type V8MigrateOptions = {
 ### V8MigrateReport
 
 ```ts
-// crdt/v9/migrate.d.ts
+// crdt/v9/migrate-json.d.ts
 export type V8MigrateReport = {
     readonly changed: boolean;
     readonly blocksConverted: number;
@@ -92,7 +92,7 @@ declare const migrateV8Doc: (ydoc: YDoc, options?: V8MigrateOptions) => V8Migrat
 ### migrateV8Json
 
 ```ts
-// crdt/v9/migrate.d.ts
+// crdt/v9/migrate-json.d.ts
 declare const migrateV8Json: (doc: JSONDoc | JsonDoc, options?: V8MigrateOptions) => {
     doc: JsonDoc;
     report: V8MigrateReport;
@@ -109,7 +109,7 @@ declare const needsV8BackendMigration: (doc: DocView, options?: V8MigrateOptions
 ### needsV8JsonMigration
 
 ```ts
-// crdt/v9/migrate.d.ts
+// crdt/v9/migrate-json.d.ts
 declare const needsV8JsonMigration: (doc: JSONDoc | JsonDoc, options?: V8MigrateOptions) => boolean;
 ```
 
@@ -119,17 +119,6 @@ declare const needsV8JsonMigration: (doc: JSONDoc | JsonDoc, options?: V8Migrate
 
 ```ts
 export type Anchor = unknown;
-```
-
-#### core/types.d.ts#AtomRun
-
-```ts
-export type AtomRun = {
-    readonly atom: true;
-    readonly id: string;
-    readonly type: string;
-    readonly data?: Record<string, unknown>;
-};
 ```
 
 #### core/types.d.ts#AtomSpec
@@ -142,12 +131,6 @@ export type AtomSpec = {
 };
 ```
 
-#### core/types.d.ts#BlockId
-
-```ts
-export type BlockId = string;
-```
-
 #### core/types.d.ts#BlockRecord
 
 ```ts
@@ -157,18 +140,6 @@ export type BlockRecord = {
     readonly parent: BlockId | null;
     readonly data: Record<string, unknown>;
     readonly runs: readonly ContentRun[];
-};
-```
-
-#### core/types.d.ts#BlockSpec
-
-```ts
-export type BlockSpec = {
-    readonly id?: BlockId;
-    readonly type: string;
-    readonly data?: Record<string, unknown>;
-    readonly runs?: readonly ContentRun[];
-    readonly children?: readonly BlockSpec[];
 };
 ```
 
@@ -185,12 +156,6 @@ export type ChangeReport = {
     readonly removed: ReadonlySet<BlockId>;
     readonly dataChanged: boolean;
 };
-```
-
-#### core/types.d.ts#ContentRun
-
-```ts
-export type ContentRun = TextRun | AtomRun;
 ```
 
 #### core/types.d.ts#DocBackend
@@ -233,21 +198,6 @@ export interface DocView {
     marksAt(point: Point): Marks;
     toJSON(): JsonDoc;
 }
-```
-
-#### core/types.d.ts#JsonDoc
-
-```ts
-export type JsonDoc = {
-    readonly data?: Record<string, unknown>;
-    readonly children: readonly BlockSpec[];
-};
-```
-
-#### core/types.d.ts#Marks
-
-```ts
-export type Marks = Record<string, unknown>;
 ```
 
 #### core/types.d.ts#Op
@@ -307,19 +257,69 @@ export type Point = {
 };
 ```
 
-#### core/types.d.ts#TextRun
+#### crdt/engine-api.d.ts#YDoc
+
+```ts
+export type YDoc = InstanceType<typeof Y.Doc>;
+```
+
+#### crdt/v9/json.d.ts#AtomRun
+
+```ts
+export type AtomRun = {
+    readonly atom: true;
+    readonly id: string;
+    readonly type: string;
+    readonly data?: Record<string, unknown>;
+};
+```
+
+#### crdt/v9/json.d.ts#BlockId
+
+```ts
+export type BlockId = string;
+```
+
+#### crdt/v9/json.d.ts#BlockSpec
+
+```ts
+export type BlockSpec = {
+    readonly id?: BlockId;
+    readonly type: string;
+    readonly data?: Record<string, unknown>;
+    readonly runs?: readonly ContentRun[];
+    readonly children?: readonly BlockSpec[];
+};
+```
+
+#### crdt/v9/json.d.ts#ContentRun
+
+```ts
+export type ContentRun = TextRun | AtomRun;
+```
+
+#### crdt/v9/json.d.ts#JsonDoc
+
+```ts
+export type JsonDoc = {
+    readonly data?: Record<string, unknown>;
+    readonly children: readonly BlockSpec[];
+};
+```
+
+#### crdt/v9/json.d.ts#Marks
+
+```ts
+export type Marks = Record<string, unknown>;
+```
+
+#### crdt/v9/json.d.ts#TextRun
 
 ```ts
 export type TextRun = {
     readonly text: string;
     readonly marks?: Marks;
 };
-```
-
-#### crdt/engine-api.d.ts#YDoc
-
-```ts
-export type YDoc = InstanceType<typeof Y.Doc>;
 ```
 
 #### utils/json.d.ts#SerializableContent

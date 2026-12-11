@@ -1,4 +1,4 @@
-import { isMac, isMacPlatform } from '../core/editor.js';
+import { isMacPlatform } from '../core/editor.js';
 import { isSurrSplit } from '../core/local.js';
 import { isCollapsed, isRange } from '../core/selection.js';
 import type { BlockId, Point, Selection } from '../core/types.js';
@@ -14,7 +14,7 @@ export const CONTROL_ATTR = edAttr('control');
 export const EMPTY_ATTR = edAttr('empty');
 export const RTL_RE = /[\u0591-\u07FF\u200F\uFB1D-\uFDFD\uFE70-\uFEFC]/;
 export const LTR_RE = /[A-Za-z\u00C0-\u02B8\u0370-\u0590\u0800-\u1FFF\u2C00-\uFB1C]/;
-export { elOf, isMac, isMacPlatform };
+export { elOf, isMacPlatform };
 
 const B_SEL = `[${BLOCK_ATTR}]`;
 const C_SEL = `[${CONTENT_ATTR}]`;

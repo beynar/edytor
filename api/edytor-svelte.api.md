@@ -85,17 +85,6 @@ export type AtomDef = {
 };
 ```
 
-#### core/types.d.ts#AtomRun
-
-```ts
-export type AtomRun = {
-    readonly atom: true;
-    readonly id: string;
-    readonly type: string;
-    readonly data?: Record<string, unknown>;
-};
-```
-
 #### core/types.d.ts#AtomSpec
 
 ```ts
@@ -135,6 +124,13 @@ export type BlockDef = {
     role?: BlockRole;
     defaultChild?: string;
     menu?: (editor: Editor, blockId: BlockId) => readonly BlockMenuAction[];
+    html?: string | ((block: BlockSpec, content: string, children: string) => string);
+    markdown?: (block: BlockSpec, content: string, children: string, context: {
+        index: number;
+        indent: (text: string, prefix: string) => string;
+        inline: (parts: readonly ContentRun[] | undefined) => string;
+    }) => string;
+    parse?: (element: HTMLElement) => Record<string, unknown> | undefined;
     mount?: (host: HTMLElement, props: {
         block: BlockRecord;
         editor: Editor;
@@ -145,12 +141,6 @@ export type BlockDef = {
         destroy?: () => void;
     } | (() => void) | void;
 };
-```
-
-#### core/types.d.ts#BlockId
-
-```ts
-export type BlockId = string;
 ```
 
 #### core/types.d.ts#BlockMenuAction
@@ -191,18 +181,6 @@ export type BlockRole = {
 };
 ```
 
-#### core/types.d.ts#BlockSpec
-
-```ts
-export type BlockSpec = {
-    readonly id?: BlockId;
-    readonly type: string;
-    readonly data?: Record<string, unknown>;
-    readonly runs?: readonly ContentRun[];
-    readonly children?: readonly BlockSpec[];
-};
-```
-
 #### core/types.d.ts#ChangeReport
 
 ```ts
@@ -216,12 +194,6 @@ export type ChangeReport = {
     readonly removed: ReadonlySet<BlockId>;
     readonly dataChanged: boolean;
 };
-```
-
-#### core/types.d.ts#ContentRun
-
-```ts
-export type ContentRun = TextRun | AtomRun;
 ```
 
 #### core/types.d.ts#DecorationAttrs
@@ -315,15 +287,6 @@ export type InlineDecoration = {
 };
 ```
 
-#### core/types.d.ts#JsonDoc
-
-```ts
-export type JsonDoc = {
-    readonly data?: Record<string, unknown>;
-    readonly children: readonly BlockSpec[];
-};
-```
-
 #### core/types.d.ts#KeyHandler
 
 ```ts
@@ -342,12 +305,6 @@ export type MarkDef = {
         slot: HTMLElement;
     }) => (() => void) | void;
 };
-```
-
-#### core/types.d.ts#Marks
-
-```ts
-export type Marks = Record<string, unknown>;
 ```
 
 #### core/types.d.ts#Op
@@ -437,15 +394,6 @@ export type Selection = {
 } | null;
 ```
 
-#### core/types.d.ts#TextRun
-
-```ts
-export type TextRun = {
-    readonly text: string;
-    readonly marks?: Marks;
-};
-```
-
 #### core/types.d.ts#Tx
 
 ```ts
@@ -468,6 +416,98 @@ export interface Tx {
     merge(from: BlockId, into: BlockId): void;
     select(sel: Selection): void;
 }
+```
+
+#### crdt/doc/types.d.ts#BlockRole
+
+```ts
+export type BlockRole = {
+    void?: boolean;
+    island?: boolean;
+    lines?: boolean;
+    layout?: boolean;
+    table?: boolean;
+    atomic?: readonly (string | readonly string[])[];
+};
+```
+
+#### crdt/document.d.ts#DocumentSemanticsConfig
+
+```ts
+export type DocumentSemanticsConfig = {
+    roles?: Record<string, BlockRole>;
+    rendersContent?: Record<string, boolean>;
+    defaultChild?: Record<string, string>;
+    defaultType?: string;
+    marks?: Record<string, {
+        edge?: MarkEdge;
+    }>;
+};
+```
+
+#### crdt/text/marks.d.ts#MarkEdge
+
+```ts
+export type MarkEdge = 'inclusive' | 'exclusive' | 'side-dependent';
+```
+
+#### crdt/v9/json.d.ts#AtomRun
+
+```ts
+export type AtomRun = {
+    readonly atom: true;
+    readonly id: string;
+    readonly type: string;
+    readonly data?: Record<string, unknown>;
+};
+```
+
+#### crdt/v9/json.d.ts#BlockId
+
+```ts
+export type BlockId = string;
+```
+
+#### crdt/v9/json.d.ts#BlockSpec
+
+```ts
+export type BlockSpec = {
+    readonly id?: BlockId;
+    readonly type: string;
+    readonly data?: Record<string, unknown>;
+    readonly runs?: readonly ContentRun[];
+    readonly children?: readonly BlockSpec[];
+};
+```
+
+#### crdt/v9/json.d.ts#ContentRun
+
+```ts
+export type ContentRun = TextRun | AtomRun;
+```
+
+#### crdt/v9/json.d.ts#JsonDoc
+
+```ts
+export type JsonDoc = {
+    readonly data?: Record<string, unknown>;
+    readonly children: readonly BlockSpec[];
+};
+```
+
+#### crdt/v9/json.d.ts#Marks
+
+```ts
+export type Marks = Record<string, unknown>;
+```
+
+#### crdt/v9/json.d.ts#TextRun
+
+```ts
+export type TextRun = {
+    readonly text: string;
+    readonly marks?: Marks;
+};
 ```
 
 #### crdt/v9/presence.d.ts#PresenceHandle
@@ -512,9 +552,13 @@ type $$ComponentProps = {
     marks?: Record<string, SvelteMarkDef>;
     keymap?: Record<string, KeyHandler>;
     defaultBlockType?: string;
+    semantics?: DocumentSemanticsConfig;
     placeholder?: string;
     readonly?: boolean;
+    id?: string;
     'aria-label'?: string;
+    'aria-labelledby'?: string;
+    'aria-describedby'?: string;
     class?: string;
     children?: Snippet<[
         {
@@ -544,7 +588,10 @@ type $$ComponentProps = {
     autocorrect?: 'on' | 'off';
     autocomplete?: 'on' | 'off';
     autocapitalize?: 'on' | 'off' | 'none' | 'characters' | 'sentences' | 'words';
+    id?: string;
     'aria-label'?: string;
+    'aria-labelledby'?: string;
+    'aria-describedby'?: string;
     class?: string;
     children?: Snippet<[
         {

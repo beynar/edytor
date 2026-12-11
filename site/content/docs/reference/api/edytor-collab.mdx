@@ -34,8 +34,11 @@ export type CrdtBackendOptions = {
     ydoc?: YDoc;
     initial?: JsonDoc;
     defaultType?: string;
+    semantics?: DocumentSemanticsConfig;
 };
 ```
+
+- `semantics`: Structural roles and mark edges adopted by the CRDT index (defaults to `defaultSemantics`).
 
 ## createCrdtBackend
 

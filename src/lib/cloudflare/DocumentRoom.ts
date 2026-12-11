@@ -127,6 +127,7 @@ import type {
 	MoveNamespace
 } from './move.js';
 import type { AwarenessEntry } from '../crdt/protocol.js';
+import type { JsonDoc } from '../crdt/v9/json.js';
 import type {
 	DocumentSemanticsConfig,
 	DocumentOperations,
@@ -271,8 +272,12 @@ export type SavedDocument = {
 	replicas: ReplicaOwner[];
 };
 
-/** What `onLoad` may return: JSON, a bare v14 update, or `{ update, replicas }` (a `SavedDocument`). */
-export type LoadedDocument = JSONDoc | Uint8Array | Pick<SavedDocument, 'update' | 'replicas'>;
+/** What `onLoad` may return: JSON (v8 `JSONDoc` or v9 `JsonDoc`), a bare v14 update, or `{ update, replicas }` (a `SavedDocument`). */
+export type LoadedDocument =
+	| JSONDoc
+	| JsonDoc
+	| Uint8Array
+	| Pick<SavedDocument, 'update' | 'replicas'>;
 
 /**
  * Optional knobs (strings, as `vars` arrive): row size, outgoing frame
@@ -884,9 +889,12 @@ export class AttachedDocument {
 		return this.room.transact(fn);
 	}
 
-	/** The document as JSON. */
-	read(): JSONDoc {
-		return this.room.read();
+	/** The document as JSON (`schema: 9` returns canonical v9 `JsonDoc` with `runs`; default `8` returns v8 `JSONDoc`). */
+	read(): JSONDoc;
+	read(options: { schema: 9 }): JsonDoc;
+	read(options?: { schema?: 8 }): JSONDoc;
+	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc {
+		return options?.schema === 9 ? this.room.read({ schema: 9 }) : this.room.read({ schema: 8 });
 	}
 
 	/**
@@ -1556,9 +1564,12 @@ export class DocumentRoom<
 	transact<T>(fn: (facade: DocumentOperations) => T): T {
 		return this.room.transact(fn);
 	}
-	/** The document as JSON. */
-	read(): JSONDoc {
-		return this.room.read();
+	/** The document as JSON (`schema: 9` returns canonical v9 `JsonDoc` with `runs`; default `8` returns v8 `JSONDoc`). */
+	read(): JSONDoc;
+	read(options: { schema: 9 }): JsonDoc;
+	read(options?: { schema?: 8 }): JSONDoc;
+	read(options?: { schema?: 8 | 9 }): JSONDoc | JsonDoc {
+		return options?.schema === 9 ? this.room.read({ schema: 9 }) : this.room.read({ schema: 8 });
 	}
 	get facade(): DocumentOperations {
 		return this.room.facade;

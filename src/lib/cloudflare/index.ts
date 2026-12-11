@@ -73,6 +73,7 @@ export {
 	type KVLike,
 	type R2BucketLike
 } from './history.js';
+export type { JsonDoc } from '../crdt/v9/json.js';
 export { type PurgeReport } from '../crdt/purge.js';
 export {
 	COMMENT_ROW_BYTES,

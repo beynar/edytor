@@ -64,8 +64,6 @@ export const normalizeChord = (chord: string): string => {
 export const isMacPlatform = (): boolean =>
 	typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
 
-export const isMac = isMacPlatform();
-
 export const isEditableDef = (def: BlockDef | undefined): boolean =>
 	!def?.role?.container && (!def?.role?.void || !!def.hasCaption);
 
@@ -80,26 +78,26 @@ export const isCompKey = (e: KeyboardEvent): boolean =>
 	e.isComposing || e.keyCode === 229 || e.key === 'Process';
 
 export const eventChord = (e: KeyboardEvent): string => {
-	if (isCompKey(e) || e.key === 'Dead') return '';
-	if (e.getModifierState?.('AltGraph') && e.key.length === 1) return '';
+	const k = e.key;
+	if (isCompKey(e) || k === 'Dead' || (e.getModifierState?.('AltGraph') && k.length === 1))
+		return '';
 	const mac = isMacPlatform();
 	const mods: string[] = [];
 	if (e.metaKey || (!mac && e.ctrlKey)) mods.push('mod');
 	if (mac && e.ctrlKey) mods.push('ctrl');
 	if (e.altKey) mods.push('alt');
-	const isBackTab = e.key === 'BackTab' || e.key === 'ISO_Left_Tab';
+	const isBackTab = k === 'BackTab' || k === 'ISO_Left_Tab';
 	if (e.shiftKey || isBackTab) mods.push('shift');
-	let key = isBackTab ? 'tab' : e.key.toLowerCase();
+	let key = isBackTab ? 'tab' : k.toLowerCase();
 	const code = e.code ?? '';
 	if (mac && e.altKey && /^Digit\d$/.test(code)) key = code[5]!;
 	else if (
 		(e.metaKey || (e.ctrlKey && !e.altKey)) &&
 		/^Key[A-Z]$/.test(code) &&
 		!/^[a-z]$/.test(key)
-	) {
+	)
 		key = code[3]!.toLowerCase();
-	}
-	return [...mods, key].join('+');
+	return (mods.push(key), mods.join('+'));
 };
 
 export const buildEditor = (
@@ -113,10 +111,6 @@ export const buildEditor = (
 		const pa = a ? backend.resolveAnchor(a) : null;
 		const pf = f ? backend.resolveAnchor(f) : null;
 		return pa && pf ? rangeSelection(pa, pf, marks) : null;
-	};
-	const dropSaved = (s: SavedSel | null) => {
-		const set = s && (portsOf(backend).anchors as Set<Anchor> | undefined);
-		if (set) (s.a && set.delete(s.a), s.f && set.delete(s.f));
 	};
 	let remoteSeq = 0;
 	const captureSel = (sel: Selection, withAnchors = true): SavedSel =>
@@ -178,9 +172,15 @@ export const buildEditor = (
 	};
 
 	let savedRemote: SavedSel | null = null;
+	const dropRemote = () => {
+		const s = savedRemote;
+		const set = s && (portsOf(backend).anchors as Set<Anchor> | undefined);
+		if (s && set) (s.a && set.delete(s.a), s.f && set.delete(s.f));
+		savedRemote = null;
+	};
 	const runBeforeTransact = () => {
 		for (const fn of (portsOf(editor).beforeTx as Set<() => void> | undefined) ?? []) fn();
-		dropSaved(savedRemote);
+		dropRemote();
 		savedRemote = isRange(selection) ? captureSel(selection) : null;
 	};
 	const offBeforeRemote = backend.onBeforeRemote?.(() => {
@@ -197,7 +197,13 @@ export const buildEditor = (
 		out = new Set<BlockId | null>()
 	): Set<BlockId | null> => {
 		const add = (id?: BlockId | null) => {
-			if (id !== undefined) (out.add(id), parents && id !== null && out.add(backend.parentOf(id)));
+			if (id === undefined) return;
+			out.add(id);
+			if (parents && id !== null) {
+				let p = backend.parentOf(id);
+				for (; p; p = backend.parentOf(p)) out.add(p);
+				out.add(null);
+			}
 		};
 		for (const o of list as readonly Record<string, unknown>[]) {
 			for (const k of ['block', 'from', 'into', 'target']) add(o[k] as BlockId | null | undefined);
@@ -257,8 +263,7 @@ export const buildEditor = (
 						)
 					: sanitizeSel(selection);
 		pendingTxSelection = undefined;
-		dropSaved(savedRemote);
-		savedRemote = null;
+		dropRemote();
 		const selChanged = !sameSelection(nextSel, selection);
 		if (selChanged) selection = nextSel;
 		for (const fn of changeListeners) fn(change);
@@ -317,8 +322,7 @@ export const buildEditor = (
 			committed = backend.commit(ops, eff, next);
 		} finally {
 			pendingTxSelection = prevPending;
-			dropSaved(savedRemote);
-			savedRemote = null;
+			dropRemote();
 		}
 		if (!committed && tx.selection !== undefined) setSelection(tx.selection);
 		const last = (historyHook as HistoryHook).last;
@@ -419,8 +423,7 @@ export const buildEditor = (
 			return readonly;
 		},
 		set readonly(v: boolean) {
-			readonly = v;
-			notifyAny();
+			if (v !== readonly) ((readonly = v), notifyAny());
 		},
 		get selection() {
 			return selection;

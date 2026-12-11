@@ -693,16 +693,34 @@ const mdForms = (): Record<string, BlockMarkdown> => {
 		codeLine: textOf,
 		table: (b, _, __, { inline }) => {
 			const listed = b.data?.columns;
-			const cols = (Array.isArray(listed) ? (listed as { id?: unknown }[]) : [])
-				.map((c) => c?.id)
-				.filter((id) => typeof id === 'string');
+			const rawCols = Array.isArray(listed) ? listed : [];
+			const allHaveId =
+				rawCols.length > 0 &&
+				rawCols.every(
+					(c) =>
+						c !== null &&
+						typeof c === 'object' &&
+						typeof (c as { id?: unknown }).id === 'string' &&
+						(c as { id: string }).id.length > 0
+				);
+			const cols = allHaveId ? [...new Set((rawCols as { id: string }[]).map((c) => c.id))] : [];
 			const rows = (b.children ?? []).map((r) => {
 				const cs = r.children ?? [];
-				return (
-					cols.length
-						? cols.map((id) => cs.find((x) => x.data?.column === id)?.content)
-						: cs.map((x) => x.content)
-				).map((c) =>
+				let ordered: (JSONBlock['content'] | undefined)[];
+				if (cols.length) {
+					const used = new Set<JSONBlock>();
+					ordered = cols.map((id) => {
+						const match = cs.find((x) => !used.has(x) && x.data?.column === id);
+						if (match) used.add(match);
+						return match?.content;
+					});
+					for (const x of cs) {
+						if (!used.has(x)) ordered.push(x.content);
+					}
+				} else {
+					ordered = cs.map((x) => x.content);
+				}
+				return ordered.map((c) =>
 					inline(c ?? [])
 						.replace(/\|/g, '\\|')
 						.replace(/\\\n/g, '<br>')

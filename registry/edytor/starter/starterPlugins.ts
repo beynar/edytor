@@ -3,6 +3,7 @@
  * each toggled on/off or configured by its key in `plugins`.
  */
 import {
+	announcerPlugin,
 	audioPlugin,
 	bookmarkPlugin,
 	codePlugin,
@@ -90,6 +91,7 @@ export const starterPlugins = ({
 	on('find', () => findPlugin());
 	on('dnd', () => dndPlugin());
 	on('suggestions', () => suggestionsPlugin());
+	on('announcer', (options) => announcerPlugin(options));
 
 	if (comments || plugins.comments === true) {
 		on('comments', () => commentsPlugin());

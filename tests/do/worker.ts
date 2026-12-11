@@ -94,6 +94,23 @@ export class HookedRoom extends DocumentRoom<Env> {
 		if (name.startsWith('hooked-badjson')) return { children: 'x' } as unknown as JSONDoc;
 		if (name.startsWith('hooked-data'))
 			return { ...LOADED, data: { title: 'Loaded', meta: { v: 1 } } };
+		if (name.startsWith('hooked-v9'))
+			return {
+				data: { title: 'V9 Seed' },
+				children: [
+					{ id: 'h1', type: 'heading', data: { level: 2 }, runs: [{ text: 'Hello' }] },
+					{
+						id: 'p1',
+						type: 'paragraph',
+						runs: [
+							{ text: 'Normal ' },
+							{ text: 'bold', marks: { bold: true } },
+							{ atom: true, id: 'a1', type: 'mention', data: { id: 'u1', label: 'Ada' } }
+						]
+					},
+					{ id: 'c1', type: 'code', data: { language: 'ts' }, runs: [{ text: 'const x = 1;' }] }
+				]
+			};
 		if (name.startsWith('hooked-restore')) {
 			const saved = lastSaved(sql);
 			if (saved) return name.startsWith('hooked-restore-bare') ? saved.update : saved;

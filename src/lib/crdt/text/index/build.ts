@@ -2162,6 +2162,29 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		displays,
 		accepted: (id) => (ensurePlacements(), rejected.has(id) ? null : (edges.get(id) ?? null))
 	};
+	const rawCtx: ModelView & { readonly slots: typeof slots0 } = {
+		blocks,
+		own: own0,
+		get placements() {
+			ensurePlacements();
+			return placementsMap;
+		},
+		get kids() {
+			ensurePlacements();
+			return kids0;
+		},
+		get slots() {
+			ensurePlacements();
+			return slots0;
+		},
+		get order() {
+			ensurePlacements();
+			return documentOrder(kids0);
+		},
+		intern,
+		displays,
+		accepted: (id) => (ensurePlacements(), rejected.has(id) ? null : (edges.get(id) ?? null))
+	};
 
 	// ── initial scan ─────────────────────────────────────────────
 	const initNamed = new Set<BlockId>();
@@ -2200,6 +2223,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			if (tr !== undefined && !committed.has(tr as Tx)) syncPending(tr as Tx);
 			return ctx;
 		},
+		rawView: (): ModelView => (syncAll(), rawCtx),
 		displayType: (id) => {
 			if (!roles) return undefined;
 			syncAll();
@@ -2208,6 +2232,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			return shown === blocks.get(id)?.type ? undefined : shown;
 		},
 		dissolved: (id) => (syncAll(), ensurePlacements(), dissolved.has(id)),
+		dissolvedIds: () => (syncAll(), ensurePlacements(), dissolved),
 		project: (root?: BlockId): ProjectedBlock[] => {
 			syncAll();
 			ensurePlacements();

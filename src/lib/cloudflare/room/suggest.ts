@@ -74,6 +74,11 @@ type SeqItem = {
 type Lookups = ReturnType<typeof facadeConfigOf>;
 
 const DEFAULT_LOOKUPS: Lookups = facadeConfigOf(defaultSemantics);
+/** `ContentDeleted` wire tags (`1` plain deleted, `13` classed deleted, YP29). */
+const isDeletedContent = (c: unknown): boolean => {
+	const ref = (c as { getRef?: () => number } | undefined)?.getRef?.();
+	return ref === 1 || ref === 13;
+};
 
 /**
  * Collect every displayed text/inline unit id (`client:clock`) NOT owned by `owns`,
@@ -297,6 +302,8 @@ export const suggestOnly = (
 			const p = placeIn(s.id);
 			if (!p) continue;
 			const pn = nodeOf(p.parent);
+			const content = (s as Struct & { content: Content }).content;
+			if (isDeletedContent(content)) continue;
 			if (pn.name === BLOCK_NODE && p.key === NONCE && pn.item) {
 				const k = `${pn.item.client}:${pn.item.clock}`;
 				frameNonceCounts.set(k, (frameNonceCounts.get(k) ?? 0) + 1);
@@ -304,7 +311,6 @@ export const suggestOnly = (
 			}
 			const home = contentBlockId(p.parent);
 			if (home === null) continue;
-			const content = (s as Struct & { content: Content }).content;
 			if (content.str !== undefined || content.key !== undefined || content.type !== undefined)
 				continue;
 			const items = content.getContent?.() ?? [];
@@ -478,7 +484,7 @@ export const suggestOnly = (
 	};
 
 	const relocatedForeignClaims = new Set<string>();
-	let needsPostCheck = doc.store.pendingStructs !== null;
+	let needsPostCheck = false;
 	let wroteClaim = false;
 
 	const allowed = (s: Struct & { content: Content }): boolean => {
@@ -507,9 +513,10 @@ export const suggestOnly = (
 			return !stored || owns(stored.id.client);
 		}
 		if (parent.name === 'suggestion') return !!parent.item && owns(parent.item.client);
-		if (parent.root === TEXT_DELETES_ROOT) return false;
+		if (parent.root === TEXT_DELETES_ROOT) return isDeletedContent(s.content);
 
 		if (parent.name === CONTENT_NODE) {
+			if (isDeletedContent(s.content)) return true;
 			// 1. Format mark (ContentFormat): at least one neighbor must be owned.
 			if (s.content.key !== undefined) {
 				return (
@@ -554,6 +561,12 @@ export const suggestOnly = (
 		if (parent.name === INLINE_NODE) return !!parent.item && owns(parent.item.client);
 		if (parent.root === REGISTRY_KEY) {
 			needsPostCheck = true;
+			if (isDeletedContent(s.content))
+				return (
+					place.key === null ||
+					!registryMap?.get(place.key) ||
+					owns(registryMap.get(place.key)!.id.client)
+				);
 			if (place.key === null) {
 				const arr = s.content.getContent?.();
 				return (
@@ -568,6 +581,7 @@ export const suggestOnly = (
 		if (parent.name === BLOCK_NODE) {
 			needsPostCheck = true;
 			if (place.key === null) {
+				if (isDeletedContent(s.content)) return true;
 				const arr = s.content.getContent?.();
 				if (!arr || arr.length === 0) return false;
 				for (const v of arr) {
@@ -581,6 +595,7 @@ export const suggestOnly = (
 				return true;
 			}
 			if (!parent.item || !owns(parent.item.client)) return false;
+			if (isDeletedContent(s.content)) return true;
 			if (place.key === NONCE) {
 				scanFrameContent();
 				const k = `${parent.item.client}:${parent.item.clock}`;
@@ -600,7 +615,9 @@ export const suggestOnly = (
 			if (place.key.startsWith(DEL_PREFIX) || place.key.startsWith(WITHDRAW_PREFIX)) {
 				const b = blockIdOf(parent.item);
 				const home = b ? foreignStreamHome(b) : null;
-				if (home !== null && !boundaryDeleted(b!, home)) return false;
+				if (home !== null && !ds.has(s.id.client, s.id.clock) && !boundaryDeleted(b!, home)) {
+					return false;
+				}
 			}
 			return true;
 		}
@@ -640,15 +657,15 @@ export const suggestOnly = (
 	for (const [client, ranges] of ds.clients) {
 		const held = heldClock(doc, client);
 		if (!owns(client)) {
-			// Deletes of what another user wrote are dropped, except stored `{ m }` claim elements
-			// legitimately relocated in this frame by an own split (`splitAt`). O(actual structs).
+			// Deletes of what another user wrote (including future clocks past `held`!) are
+			// dropped, except stored `{ m }` claim elements legitimately relocated in this frame
+			// by an own split (`splitAt`). O(actual structs).
 			for (const { clock, len } of ranges.getIds()) {
-				if (clock >= held) continue;
-				const end = Math.min(clock + len, held);
-				if (liveRelocated.size === 0) {
-					deletes.add(client, clock, end - clock);
+				if (clock >= held || liveRelocated.size === 0) {
+					deletes.add(client, clock, len);
 					continue;
 				}
+				const end = Math.min(clock + len, held);
 				let cursor = clock;
 				eachItemInRange(client, clock, end - clock, (item, startOff, endOff, inDoc) => {
 					if (!inDoc) return;
@@ -673,7 +690,7 @@ export const suggestOnly = (
 					}
 					cursor = item.id.clock + endOff;
 				});
-				if (cursor < end) deletes.add(client, cursor, end - cursor);
+				if (cursor < clock + len) deletes.add(client, cursor, clock + len - cursor);
 			}
 			continue;
 		}
@@ -754,8 +771,10 @@ export const suggestOnly = (
 		}
 		for (const [client, ranges] of ds.clients) {
 			const held = heldClock(doc, client);
+			const foreign = !owns(client);
 			for (const { clock, len } of ranges.getIds()) {
-				if (clock < held) deletes.add(client, clock, Math.min(len, held - clock));
+				if (foreign) deletes.add(client, clock, len);
+				else if (clock < held) deletes.add(client, clock, Math.min(len, held - clock));
 			}
 		}
 	};
@@ -787,9 +806,24 @@ export const suggestOnly = (
 				frame
 			);
 			Y.applyUpdate(copy, candidate);
-			if (copy.store.pendingStructs !== null) {
-				bad = true;
-			} else if (beforeForeign.length > 0) {
+			// Ensure every admitted new struct from THIS frame actually integrated (never adds
+			// pendingStructs, while tolerating pre-existing pendingStructs from other editors).
+			for (const s of structs) {
+				if (
+					s instanceof Y.Item &&
+					!stripAll.has(s.id.client) &&
+					storedStruct(doc, s.id.client, s.id.clock) === null &&
+					storedStruct(copy, s.id.client, s.id.clock) === null
+				) {
+					bad = true;
+					break;
+				}
+			}
+			if (!bad) {
+				// Ensure server reads (`room.read()` / `facade.toJSON()`) never throw after this frame.
+				facade.toJSON();
+			}
+			if (!bad && beforeForeign.length > 0) {
 				const afterForeign = visibleForeignSequence(copy, owns, lookups);
 				if (afterForeign.length !== beforeForeign.length) {
 					bad = true;

@@ -21,6 +21,7 @@ import {
 } from '../../src/lib/crdt/schema.js';
 import { Y } from '../../src/lib/crdt/engine.js';
 import { suggestOnly } from '../../src/lib/cloudflare/room/suggest.js';
+import { deletesUpdate } from '../../src/lib/cloudflare/room/updates.js';
 import { createCrdtBackend } from '../../src/lib/crdt/v9/backend.js';
 import { applyRoomAccess, connectSync, type RoomAccess } from '../../src/lib/crdt/v9/sync.js';
 import {
@@ -29,7 +30,7 @@ import {
 	parseCommentIds
 } from '../../src/lib/plugins/comments.js';
 import { getReviewController, reviewPlugin } from '../../src/lib/review/index.js';
-import { ORIGIN, RawClient, SelfWebSocket } from './client';
+import { ORIGIN, RawClient, SelfWebSocket, crdt, E } from './client';
 import type { CommentRoom } from './worker';
 
 declare global {
@@ -2145,5 +2146,163 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 		const res = suggestOnly(doc, { structs: [], ds }, new Set(), (c) => c === 42, 1);
 		expect(res.strip.size).toBe(0);
 		expect(res.deletes.isEmpty()).toBe(true);
+	});
+
+	it('Round-5 #1: offline type+undo+type AND offline split+undo+redo reconnect with 0 refusals', async () => {
+		const roomName = 'v9-review-r5-offline-undo-redo';
+		const { adaEditor, peerBackend, cleanup } = await setupRoom(
+			roomName,
+			'r5-offline',
+			baseInitial(),
+			'sam'
+		);
+		const offBackend = createCrdtBackend();
+		Y.applyUpdate(offBackend.ydoc, Y.encodeStateAsUpdate(peerBackend.ydoc), 'remote');
+		const offEditor = createEditor({
+			backend: offBackend,
+			plugins: [reviewPlugin({ user: { id: 'sam', name: 'Sam' }, mode: 'suggest' })]
+		});
+		getReviewController(offEditor)!.setAccess('suggest');
+		try {
+			// Offline 1: type 'abc', undo, type 'xyz'
+			offEditor.setSelection(caret('p0', 6));
+			expect(insertText(offEditor, 'abc')).toBe(true);
+			offBackend.stopCapturing();
+			expect(offEditor.undo()).toBe(true);
+			offEditor.setSelection(caret('p0', 6));
+			expect(insertText(offEditor, 'xyz')).toBe(true);
+			offBackend.stopCapturing();
+
+			// Offline 2: split 'Hello| World', undo, redo
+			offEditor.setSelection(caret('p1', 5));
+			expect(splitBlock(offEditor)).toBe(true);
+			offBackend.stopCapturing();
+			expect(offEditor.undo()).toBe(true);
+			expect(offEditor.redo()).toBe(true);
+
+			let synced = false;
+			const offSync = connectSync(offBackend, {
+				room: roomName,
+				url: peerWsUrl('sam-r5-offline-reconn'),
+				offline: false,
+				WebSocketPolyfill: SelfWebSocket as unknown as typeof WebSocket,
+				params: { user: 'sam', access: 'suggest', replica: String(offBackend.ydoc.clientID) },
+				onSynced: () => {
+					synced = true;
+				}
+			});
+			try {
+				await vi.waitFor(() => {
+					expect(synced).toBe(true);
+					expect(textsOf(adaEditor.doc.toJSON())).toEqual([
+						'beforexyz',
+						'Hello',
+						' World',
+						'after'
+					]);
+				});
+				expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
+			} finally {
+				offSync.destroy();
+			}
+		} finally {
+			offEditor.destroy();
+			offBackend.destroy();
+			cleanup();
+		}
+	});
+
+	it('Round-5 #2 (P0): future foreign delete range past held clock is dropped and never deletes Ada next typing', async () => {
+		const roomName = 'v9-review-r5-future-foreign-del';
+		const { adaBackend, adaEditor, cleanup } = await setupRoom(
+			roomName,
+			'r5-future-del',
+			baseInitial(),
+			'mallory'
+		);
+		const raw = await RawClient.connect(roomName, undefined, {
+			user: 'mallory',
+			access: 'suggest'
+		});
+		try {
+			await vi.waitFor(() => expect(raw.synced).toBe(true));
+			const adaClient = adaBackend.ydoc.clientID;
+			const adaClock =
+				Y.decodeStateVector(Y.encodeStateVector(adaBackend.ydoc)).get(adaClient) ?? 0;
+			const ds = Y.createIdSet();
+			ds.add(adaClient, adaClock, 100_000);
+			raw.send(E.frame(E.messageSync, (e) => crdt.sync.writeUpdate(e, deletesUpdate(ds))));
+
+			await vi.waitFor(async () => {
+				expect((await suggestRefusals(roomName, 'mallory')).length).toBeGreaterThanOrEqual(1);
+			});
+
+			adaEditor.setSelection(caret('p0', 6));
+			expect(insertText(adaEditor, ' FUTURE')).toBe(true);
+			adaBackend.stopCapturing();
+			await vi.waitFor(async () => {
+				expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+					'before FUTURE',
+					'Hello World',
+					'after'
+				]);
+			});
+			expect(adaEditor.doc.textOf('p0')).toBe('before FUTURE');
+		} finally {
+			raw.close();
+			cleanup();
+		}
+	});
+
+	it('Round-5 #3: waiting pendingStructs from another editor do NOT block suggest-only typing or splits', async () => {
+		const roomName = 'v9-review-r5-editor-pending';
+		const { adaBackend, adaEditor, peerBackend, peerEditor, cleanup } = await setupRoom(
+			roomName,
+			'r5-pending',
+			baseInitial(),
+			'sam'
+		);
+		const adaRaw = await RawClient.connect(roomName, undefined, {
+			user: 'ada',
+			access: 'write'
+		});
+		try {
+			await vi.waitFor(() => expect(adaRaw.synced).toBe(true));
+			const offlineAda = crdt.createDoc();
+			Y.applyUpdate(offlineAda, Y.encodeStateAsUpdate(adaBackend.ydoc));
+			offlineAda.transact(() => {
+				const p2Content = (offlineAda.get(REGISTRY_KEY).getAttr('p2') as EngineNode).getAttr(
+					CONTENT
+				) as EngineNode;
+				p2Content.insert(5, '1');
+			});
+			const sv1 = Y.encodeStateVector(offlineAda);
+			offlineAda.transact(() => {
+				const p2Content = (offlineAda.get(REGISTRY_KEY).getAttr('p2') as EngineNode).getAttr(
+					CONTENT
+				) as EngineNode;
+				p2Content.insert(6, '2');
+			});
+			const u2 = Y.encodeStateAsUpdate(offlineAda, sv1);
+			adaRaw.send(E.frame(E.messageSync, (e) => crdt.sync.writeUpdate(e, u2)));
+			await vi.waitFor(async () => {
+				expect(await inRoom(roomName, (r) => r.doc?.store.pendingStructs !== null)).toBe(true);
+			});
+
+			peerEditor.setSelection(caret('p0', 6));
+			expect(insertText(peerEditor, ' OK')).toBe(true);
+			peerBackend.stopCapturing();
+			peerEditor.setSelection(caret('p1', 5));
+			expect(splitBlock(peerEditor)).toBe(true);
+			peerBackend.stopCapturing();
+
+			await vi.waitFor(() => {
+				expect(textsOf(adaEditor.doc.toJSON())).toEqual(['before OK', 'Hello', ' World', 'after']);
+			});
+			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
+		} finally {
+			adaRaw.close();
+			cleanup();
+		}
 	});
 });

@@ -626,7 +626,31 @@ export const suggestOnly = (
 	for (const s of structs) {
 		const { client, clock } = s.id;
 		if (!(s instanceof Y.Item) || skip.has(client) || strip.has(client)) continue;
-		if (storedStruct(doc, client, clock) !== null) continue;
+		if (storedStruct(doc, client, clock) !== null) {
+			// Held whole: nothing new. Else the engine integrates the unheld tail: only plain text in a block's content.
+			const end = clock + s.length;
+			let cur = clock;
+			for (
+				let st = storedStruct(doc, client, cur);
+				st && cur < end;
+				st = storedStruct(doc, client, cur)
+			) {
+				cur = st.id.clock + st.length;
+			}
+			if (cur >= end) continue;
+			const p = s.parent !== null ? { key: s.parentSub, parent: s.parent } : placeIn(s.id);
+			if (
+				!owns(client) ||
+				client === replica ||
+				(s.content as Content).str === undefined ||
+				!p ||
+				p.key !== null ||
+				nodeOf(p.parent).name !== CONTENT_NODE
+			) {
+				strip.add(client);
+			}
+			continue;
+		}
 		if (client === replica || !owns(client) || !allowed(s as Struct & { content: Content }))
 			strip.add(client);
 	}

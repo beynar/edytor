@@ -19,6 +19,7 @@ import {
 	SUGGEST_ROOT,
 	TYPE
 } from '../../src/lib/crdt/schema.js';
+import * as bin from '../../src/lib/crdt/bin.js';
 import { Y } from '../../src/lib/crdt/engine.js';
 import { suggestOnly } from '../../src/lib/cloudflare/room/suggest.js';
 import { deletesUpdate } from '../../src/lib/cloudflare/room/updates.js';
@@ -2302,6 +2303,133 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 			expect(await suggestRefusals(roomName, 'sam')).toEqual([]);
 		} finally {
 			adaRaw.close();
+			cleanup();
+		}
+	});
+
+	it('Round-6 (P0): overlapping struct tail bypass (["x", 7] / ["x", {m:"p1"}]) is stripped while honest overlapping text passes', async () => {
+		const roomName = 'v9-review-r6-overlap-tail';
+		const { adaEditor, peerBackend, peerEditor, cleanup } = await setupRoom(
+			roomName,
+			'r6-overlap',
+			baseInitial(),
+			'mallory'
+		);
+		const raw = await RawClient.connect(roomName, undefined, {
+			user: 'mallory',
+			access: 'suggest'
+		});
+		try {
+			await vi.waitFor(() => expect(raw.synced).toBe(true));
+			// Mallory types one character 'x' so the room holds (writer, clock)
+			peerEditor.setSelection(caret('p0', 6));
+			expect(insertText(peerEditor, 'x')).toBe(true);
+			peerBackend.stopCapturing();
+			await vi.waitFor(() => expect(adaEditor.doc.textOf('p0')).toBe('beforex'));
+			expect(await suggestRefusals(roomName, 'mallory')).toEqual([]);
+
+			const malDoc = peerBackend.ydoc as unknown as EngineDoc;
+			const writer = findMintedWriter(malDoc, 'mallory');
+			// Find the clock of Mallory's 'x' in p0's content
+			const p0Content = (malDoc.get(REGISTRY_KEY).getAttr('p0') as EngineNode).getAttr(
+				CONTENT
+			) as EngineNode & {
+				_start?: {
+					id: { client: number; clock: number };
+					right?: unknown;
+					content?: { str?: string };
+				} | null;
+			};
+			let xClock: number | null = null;
+			for (let it: typeof p0Content._start = p0Content._start; it; it = it.right as typeof it) {
+				if (it.id.client === writer && it.content?.str === 'x') {
+					xClock = it.id.clock;
+					break;
+				}
+			}
+			expect(xClock).not.toBeNull();
+
+			const buildPreXDoc = () => {
+				const preDoc = crdt.createDoc();
+				const dec = Y.decodeUpdate(Y.encodeStateAsUpdate(raw.doc));
+				const kept = dec.structs.filter((s) => !(s.id.client === writer && s.id.clock >= xClock!));
+				const encBase = new Y.UpdateEncoder();
+				const byClient = new Map<number, typeof kept>();
+				for (const s of kept) {
+					const list = byClient.get(s.id.client) ?? [];
+					list.push(s);
+					byClient.set(s.id.client, list);
+				}
+				bin.writeVarUint(encBase.restEncoder, byClient.size);
+				for (const [c, run] of byClient) {
+					bin.writeVarUint(encBase.restEncoder, run.length);
+					encBase.writeClient(c);
+					bin.writeVarUint(encBase.restEncoder, run[0]!.id.clock);
+					for (const s of run) s.write(encBase, 0, 0);
+				}
+				Y.writeIdSet(encBase, Y.createIdSet());
+				Y.applyUpdate(preDoc, encBase.toUint8Array());
+				return preDoc;
+			};
+
+			// Craft two malicious overlapping ContentAny items starting at xClock (same clock as 'x'!):
+			// (1) ['x', 7] (brick payload) and (2) ['x', { m: 'p1' }] (hidden merge)
+			for (const tail of [7, { m: 'p1' }] as const) {
+				const preDoc = buildPreXDoc();
+				const svPre = Y.encodeStateVector(preDoc);
+				const prevC = preDoc.clientID;
+				preDoc.clientID = writer;
+				try {
+					preDoc.transact(() => {
+						const cNode = (preDoc.get(REGISTRY_KEY).getAttr('p0') as EngineNode).getAttr(
+							CONTENT
+						) as EngineNode;
+						cNode.insert(6, ['x', tail]);
+					});
+				} finally {
+					preDoc.clientID = prevC;
+				}
+				const evilUpdate = Y.encodeStateAsUpdate(preDoc, svPre);
+				raw.send(E.frame(E.messageSync, (e) => crdt.sync.writeUpdate(e, evilUpdate)));
+			}
+
+			await vi.waitFor(async () => {
+				expect((await suggestRefusals(roomName, 'mallory')).length).toBeGreaterThanOrEqual(2);
+			});
+
+			// Canonical room and Ada remain completely intact and readable (no throw, no merge)
+			expect(textsOf(await inRoom(roomName, (r) => r.read({ schema: 9 })))).toEqual([
+				'before',
+				'Hello World',
+				'after'
+			]);
+			expect(textsOf(adaEditor.doc.toJSON())).toEqual(['beforex', 'Hello World', 'after']);
+
+			// Honest overlapping plain-text frame ('xy' at xClock) STILL passes with 0 new refusals!
+			const beforeRefs = (await suggestRefusals(roomName, 'mallory')).length;
+			const preDoc = buildPreXDoc();
+			const svPre = Y.encodeStateVector(preDoc);
+			const prevC = preDoc.clientID;
+			preDoc.clientID = writer;
+			try {
+				preDoc.transact(() => {
+					const cNode = (preDoc.get(REGISTRY_KEY).getAttr('p0') as EngineNode).getAttr(
+						CONTENT
+					) as EngineNode;
+					cNode.insert(6, 'xy');
+				});
+			} finally {
+				preDoc.clientID = prevC;
+			}
+			raw.send(
+				E.frame(E.messageSync, (e) =>
+					crdt.sync.writeUpdate(e, Y.encodeStateAsUpdate(preDoc, svPre))
+				)
+			);
+			await vi.waitFor(() => expect(adaEditor.doc.textOf('p0')).toBe('beforexy'));
+			expect((await suggestRefusals(roomName, 'mallory')).length).toBe(beforeRefs);
+		} finally {
+			raw.close();
 			cleanup();
 		}
 	});

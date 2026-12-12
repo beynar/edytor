@@ -568,7 +568,7 @@
 
 	// ── Marquee selection ──────────────────────────────────────────────────
 	$effect(() => {
-		if (!ed || !hostEl || !marquee || noHover) return;
+		if (!ed || !hostEl || !marquee) return;
 		let container: HTMLElement | undefined;
 		let threshold: number | undefined;
 		if (typeof marquee === 'object') {

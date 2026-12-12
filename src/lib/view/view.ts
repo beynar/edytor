@@ -73,12 +73,14 @@ const sameEndpoints = (a: Selection, b: Selection): boolean =>
 const isNativeControl = (t: EventTarget | null): boolean =>
 	!!elOf(t)?.closest(`input,textarea,select,option,[${CONTROL_ATTR}]`);
 
+const CE = 'contenteditable';
+const PLAIN = 'text/plain';
 const isExternalTarget = (host: HTMLElement, target: EventTarget | null): boolean => {
 	if (isNativeControl(target) || isNativeControl(activeElOf(host))) return true;
 	if (target === host) return false;
 	const el = elOf(target);
-	const ce = el && host.contains(el) ? el.closest('[contenteditable]') : null;
-	return !!ce && ce !== host && !hasAttr(ce, CONTENT_ATTR) && ga(ce, 'contenteditable') === 'true';
+	const ce = el && host.contains(el) ? el.closest(`[${CE}]`) : null;
+	return !!ce && ce !== host && !hasAttr(ce, CONTENT_ATTR) && ga(ce, CE) === 'true';
 };
 
 const lineBreak = (ed: Editor) => insertText(ed, '\n');
@@ -98,7 +100,6 @@ const INPUT_OPS: Record<string, InputOp> = {
 	insertLineBreak: lineBreak,
 	deleteContent: (ed) => deleteForward(ed),
 	deleteByCut: delBack,
-	deleteByComposition: delBack,
 	historyUndo: (ed) => ed.undo(),
 	historyRedo: (ed) => ed.redo(),
 	insertLink: (ed, e) => void (e.data && setMark(ed, 'link', e.data)),
@@ -148,6 +149,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	let suppressSelectionChange = false;
 	let pastePlainNext = false;
 	let pointerFocusing = false;
+	let touchBlocksDown = false;
 	let ctxMenu = false;
 	let lastProjected: Selection = null;
 	let lastCompEnd = 0;
@@ -390,7 +392,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 						}
 					});
 				}
-				renderer.reconcileBlock(id);
+				rec(id);
 			}
 		});
 	});
@@ -405,7 +407,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const offInvalidate = editor.onInvalidate((ids) => {
 		adoptPendingRace();
 		withSync(() => {
-			for (const id of ids ?? d.order()) if (id !== comp?.b) renderer.reconcileBlock(id);
+			for (const id of ids ?? d.order()) if (id !== comp?.b) rec(id);
 		});
 	});
 	const offSel = editor.onSelection(
@@ -436,8 +438,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			return onCompositionEnd(ie as unknown as CompositionEvent);
 		if (!comp && it === 'insertCompositionText' && now() - lastCompEnd < 100) {
 			const id = blockIdOf(host, e.target);
-			if (id && d.block(id)) withSync(() => rec(id));
-			return;
+			return void (id && d.block(id) && withSync(() => rec(id)));
 		}
 		if (be && !editor.readonly) return be();
 		if (p && !p[0].defaultPrevented && it === 'insertText' && ie.data === p[1]) {
@@ -471,14 +472,14 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			return;
 		}
 		if (comp || e.isComposing || type === 'insertCompositionText') return;
-		if (type === 'insertParagraph' && lastBackDown && now() - lastBackDown < 100)
-			type = 'deleteContentBackward';
+		const backAsPara = type === 'insertParagraph' && now() - lastBackDown < 100;
+		if (backAsPara) type = 'deleteContentBackward';
 		lastBackDown = 0;
 
 		const cancel = e.cancelable;
 		const sel0 = editor.selection;
 		const dt = e.dataTransfer;
-		const dataText = e.data ?? dt?.getData('text/plain') ?? '';
+		const dataText = e.data ?? dt?.getData(PLAIN) ?? '';
 		let trExp = false;
 		if (cancel) {
 			const rawTr = firstTargetRange(e);
@@ -534,7 +535,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 								og: isIns && !cancel ? 'local' : undefined,
 								su: isDel
 							});
-						renderer.reconcileBlock(id0);
+						rec(id0);
 					}),
 				false,
 				andBack ? 0 : 80,
@@ -552,6 +553,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			const txt = id0 ? d.textOf(id0) : '';
 			if (
 				!cancel &&
+				!backAsPara &&
 				delM[1] === 'Content' &&
 				!expOrBlk &&
 				(!r ||
@@ -580,8 +582,8 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				return e.preventDefault();
 			const isRep = type === 'insertReplacementText';
 			const col = isCol(sel);
-			if (!cancel && !expOrBlk) return adoptLocal();
-			if (cancel && isRep && e.data !== null && !trExp && col) return adoptLocal();
+			if ((!cancel && !expOrBlk) || (cancel && isRep && e.data !== null && !trExp && col))
+				return adoptLocal();
 			if (dataText) {
 				if (cancel && col) {
 					const bid = sel.anchor.block;
@@ -746,12 +748,11 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		const isBlk = isBlocks(editor.selection);
 		if (isBlk && (chord === 'mod+c' || chord === 'mod+x')) {
 			didNativeCopy = false;
-			const isCut = chord === 'mod+x';
 			const snap = serializeSelection(editor);
 			return queueMicrotask(() => {
 				if (didNativeCopy || !snap) return;
 				void doc.defaultView?.navigator?.clipboard?.writeText?.(snap.plain).catch(() => {});
-				if (isCut && !editor.readonly) deleteBackward(editor);
+				if (chord === 'mod+x' && !editor.readonly) deleteBackward(editor);
 			});
 		}
 		if (chord === 'mod+z' || chord === 'mod+shift+z' || (!mac && chord === 'mod+y'))
@@ -873,7 +874,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const writeSelectionTransfer = (dt: DataTransfer | null): boolean => {
 		const data = dt && serializeSelection(editor);
 		if (!data) return false;
-		dt.setData('text/plain', data.plain);
+		dt.setData(PLAIN, data.plain);
 		dt.setData('text/html', data.html);
 		if (data.fragment) dt.setData(EDYTOR_FRAGMENT_MIME, data.fragment);
 		return true;
@@ -898,9 +899,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const isExtDrop = (dt: DataTransfer | null) => {
 		const t = [...(dt?.types ?? [])];
 		const has = (k: string) => t.includes(k);
-		return (
-			!has('application/x-v9-blocks') && !has('Files') && (has('text/html') || has('text/plain'))
-		);
+		return !has('application/x-v9-blocks') && !has('Files') && (has('text/html') || has(PLAIN));
 	};
 	const flushComp = () => {
 		if (!comp) return;
@@ -910,7 +909,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (c.b)
 			withSync(() => {
 				if (!c.d && dt !== null && dt !== c.t) adoptCompDom(c, c.b!, dt);
-				renderer.reconcileBlock(c.b!);
+				rec(c.b);
 			}, false);
 	};
 
@@ -996,12 +995,14 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			((e: PointerEvent) => {
 				ctxMenu = false;
 				snapGuard = null;
+				touchBlocksDown =
+					e.pointerType === 'touch' && isBlocks(editor.selection) && !e.defaultPrevented;
 				clearPending();
 				const el = comp ? elOf(e.target) : null;
 				if (
 					el &&
 					(el.closest(`[${ATOM_ATTR}]`) ||
-						(ga(el.closest(`[${BLOCK_ATTR}]`), 'contenteditable') === 'false' &&
+						(ga(el.closest(`[${BLOCK_ATTR}]`), CE) === 'false' &&
 							!isInEditableCaption(host, e.target)))
 				)
 					flushComp();
@@ -1011,10 +1012,16 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		[
 			'click',
 			(e: Event) => {
-				if (!e.defaultPrevented && isBlocks(editor.selection) && !ext(e.target)) {
+				if (
+					touchBlocksDown &&
+					!e.defaultPrevented &&
+					isBlocks(editor.selection) &&
+					!ext(e.target)
+				) {
 					const next = readDomSelection(host);
 					if (isRange(next)) syncSel(next, true);
 				}
+				touchBlocksDown = false;
 			}
 		],
 		[
@@ -1039,6 +1046,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			'blur',
 			(e: Event) => {
 				pointerFocusing = false;
+				touchBlocksDown = false;
 				flushComp();
 				const rel = (e as FocusEvent).relatedTarget;
 				if (rel instanceof Node && !host.contains(rel))
@@ -1103,10 +1111,15 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			clearPending();
 			txHooks.delete(adoptPendingRace);
 			mo.disconnect();
-			for (const off of [offChange, offInvalidate, offSel, offAny, offPointer, offHost, offDoc])
-				off();
+			offChange();
+			offInvalidate();
+			offSel();
+			offAny();
+			offPointer();
+			offHost();
+			offDoc();
 			renderer.destroy();
-			for (const k of 'contenteditable role aria-multiline aria-readonly data-edytor data-edytor-composing inputmode'.split(
+			for (const k of `${CE} role aria-multiline aria-readonly data-edytor ${edAttr('composing')}`.split(
 				' '
 			))
 				attr(host, k);

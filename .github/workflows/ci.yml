@@ -215,7 +215,7 @@ jobs:
     needs: [static, unit, oracles, crdt, dom, dom-async, do, size, chromium, mobile, hosted]
     runs-on: ubuntu-latest
     steps:
-      - name: Every lane passed (the Chromium lane is skipped unless a pull request or a caller asks)
+      - name: Every lane passed (browser lanes are skipped unless a pull request or a caller asks)
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |

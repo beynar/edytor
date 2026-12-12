@@ -128,7 +128,9 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 	const { doc: d, blocks } = editor;
 	const views = new Map<BlockId, BlockView>();
 	const decos = () => portsOf(editor).decos as ReadonlySet<BlockDecorator> | undefined;
+	const IM = 'inputmode';
 	let placeholderEl: HTMLElement | null = null;
+	let hidIm = false;
 	const doc = host.ownerDocument;
 
 	const disposeSlot = (slot: RunSlot) => slot.cleanups.splice(0).forEach((fn) => fn());
@@ -478,7 +480,8 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 				if (bv) nextSel.add(bv.el);
 			}
 		prevSelected = diffAttr(prevSelected, nextSel, edAttr('selected'));
-		attr(host, 'inputmode', isBlocks(sel) ? 'none' : null);
+		if (isBlocks(sel) ? !hidIm && ga(host, IM) === null : hidIm)
+			((hidIm = !hidIm), attr(host, IM, hidIm ? 'none' : null));
 
 		const cId = isRange(sel) && isCollapsed(sel) ? sel.anchor.block : null;
 		const tBv = cId ? views.get(cId) : undefined;
@@ -585,6 +588,7 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 	};
 	const destroy = () => {
 		clearViews();
+		if (hidIm) (attr(host, IM), (hidIm = false));
 		placeholderEl?.remove();
 		placeholderEl = null;
 	};

@@ -101,7 +101,13 @@ export const float =
 	(node) => {
 		const reference = anchor();
 		if (!reference) return;
-		Object.assign(node.style, { position: 'fixed', left: '0px', top: '0px' });
+		Object.assign(node.style, {
+			position: 'fixed',
+			left: '0px',
+			top: '0px',
+			visibility: '',
+			pointerEvents: ''
+		});
 		const root = node.ownerDocument.documentElement;
 		const header = parseFloat(getComputedStyle(root).scrollPaddingTop) || 0;
 		const padding = { top: 8 + header, right: 8, bottom: 8, left: 8 };
@@ -151,6 +157,8 @@ export const float =
 		});
 		return () => {
 			disposed = true;
+			node.style.visibility = '';
+			node.style.pointerEvents = '';
 			stop();
 		};
 	};

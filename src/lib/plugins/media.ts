@@ -30,15 +30,16 @@ const uploadersOf = (ed: Editor) => ports(ed).uploaders as EditorUploaders | und
 const uploadsOf = (ed: Editor) => ports(ed).uploads as UploadMap | undefined;
 
 const classifyFile = (file: File, map: EditorUploaders): MediaKind | null => {
-	const m = /^(image|video|audio)\//.exec((file.type || '').toLowerCase());
-	const k = m?.[1] as MediaKind | undefined;
+	const k = /^(image|video|audio)\//.exec(strVal(file.type).toLowerCase())?.[1] as
+		| MediaKind
+		| undefined;
 	return k && map[k] ? k : map.file ? F : null;
 };
 
 /** True when at least one registered media plugin on `editor` accepts the file's MIME type. */
 export const canUploadFile = (editor: Editor, file: File): boolean => {
 	const map = uploadersOf(editor);
-	return !!map && classifyFile(file, map) !== null;
+	return !!map && !!classifyFile(file, map);
 };
 
 /** Return the upload callback registered for `kind` on `editor`, if any. */
@@ -49,9 +50,6 @@ export const mediaUploaderOf = (editor: Editor, kind: MediaKind): MediaUploadFn 
 export const isMediaUploading = (editor: Editor, blockId: BlockId): boolean =>
 	!!uploadsOf(editor)?.has(blockId);
 
-const safeSrcFor = (kind: MediaKind, url: unknown) =>
-	(kind === I ? safeImageSrc : safeMediaSrc)(url);
-
 const patchMedia = (
 	ed: Editor,
 	id: BlockId,
@@ -61,7 +59,7 @@ const patchMedia = (
 	rm?: 1,
 	origin?: string
 ) => {
-	const safe = safeSrcFor(kind, url);
+	const safe = (kind === I ? safeImageSrc : safeMediaSrc)(url);
 	if (safe || rm)
 		ed.transact((tx) => {
 			const cur = tx.doc.block(id);
@@ -190,10 +188,15 @@ export const safeImageSrc = (value: unknown): string | null => {
 	return /^\/(?!\/)|^data:image\/(?!svg)[a-z0-9.+-]+[;,]/i.test(t) ? t : null;
 };
 
-const re = (p: RegExp, s?: string | null) => !!s && p.test(s);
+const re = (p: RegExp, s?: string | false | null) => !!s && p.test(s);
 const segs = (url: URL) => url.pathname.split('/').filter(Boolean);
 
-type ProviderSpec = readonly [string, RegExp, (p: string[], url: URL) => string | null, number?];
+type ProviderSpec = readonly [
+	string,
+	RegExp,
+	(p: string[], u: URL, h: string, q: URLSearchParams) => string | false | null | undefined,
+	number?
+];
 
 /** Allowlisted embed providers: YouTube, Vimeo, Loom, Figma, CodePen, Spotify. */
 export const EMBED_PROVIDERS: readonly EmbedProvider[] = /* @__PURE__ */ Object.freeze(
@@ -202,55 +205,51 @@ export const EMBED_PROVIDERS: readonly EmbedProvider[] = /* @__PURE__ */ Object.
 			[
 				'YouTube',
 				/^((www|m|music)\.)?youtube\.com$|^youtu\.be$|^www\.youtube-nocookie\.com$/,
-				([a = '', b], u) => {
-					const q = u.searchParams;
+				([a = '', b], _u, h, q) => {
 					const id =
-						u.hostname === 'youtu.be'
-							? a
-							: a === 'watch'
-								? q.get('v')
-								: re(/^(shorts|embed|live)$/, a)
-									? b
-									: null;
+						h === 'youtu.be' ? a : a === 'watch' ? q.get('v') : re(/^(shorts|embed|live)$/, a) && b;
 					const t = q.get('t') ?? q.get('start');
-					return re(/^[\w-]{11}$/, id)
-						? `www.youtube-nocookie.com/embed/${id}${re(/^\d{1,6}s?$/, t) ? `?start=${parseInt(t!)}` : ''}`
-						: null;
+					return (
+						re(/^[\w-]{11}$/, id) &&
+						`www.youtube-nocookie.com/embed/${id}${re(/^\d{1,6}s?$/, t) ? `?start=${parseInt(t!)}` : ''}`
+					);
 				}
 			],
 			[
 				'Vimeo',
 				/^((www|player)\.)?vimeo\.com$/,
-				(p, u) => {
-					if (u.hostname[0] === 'p' && p.shift() !== 'video') return null;
-					const [id, hash] = p;
-					const h = re(HASH_RE, hash) ? hash : u.searchParams.get('h');
-					return re(/^\d{1,12}$/, id)
-						? `player.vimeo.com/video/${id}${re(HASH_RE, h) ? `?h=${h}` : ''}`
-						: null;
+				(p, _u, h, q) => {
+					if (h[0] === 'p' && p.shift() !== 'video') return;
+					const [id, hash] = p,
+						tk = re(HASH_RE, hash) ? hash : q.get('h');
+					return (
+						re(/^\d{1,12}$/, id) &&
+						`player.vimeo.com/video/${id}${re(HASH_RE, tk) ? `?h=${tk}` : ''}`
+					);
 				}
 			],
 			[
 				'Loom',
 				/^(www\.)?loom\.com$/,
 				([k, id]) =>
-					re(/^(share|embed)$/, k) && re(/^[\da-f]{32}$/i, id) ? `www.loom.com/embed/${id}` : null
+					re(/^(share|embed)$/, k) && re(/^[\da-f]{32}$/i, id) && `www.loom.com/embed/${id}`
 			],
 			[
 				'Figma',
 				/^(www\.)?figma\.com$/,
 				([k, key], u) =>
-					re(ID_RE, key) && re(/^(file|design|proto|board|slides|deck)$/, k)
-						? `www.figma.com/embed?embed_host=edytor&url=${encodeURIComponent(u.href)}`
-						: null
+					re(ID_RE, key) &&
+					re(/^(file|design|proto|board|slides|deck)$/, k) &&
+					`www.figma.com/embed?embed_host=edytor&url=${encodeURIComponent(u.href)}`
 			],
 			[
 				'CodePen',
 				/^codepen\.io$/,
 				([u, k, id]) =>
-					re(ID_RE, u) && re(/^(pen|embed)$/, k) && re(ID_RE, id)
-						? `codepen.io/${u}/embed/${id}?default-tab=result`
-						: null,
+					re(ID_RE, u) &&
+					re(/^(pen|embed)$/, k) &&
+					re(ID_RE, id) &&
+					`codepen.io/${u}/embed/${id}?default-tab=result`,
 				400
 			],
 			[
@@ -259,20 +258,26 @@ export const EMBED_PROVIDERS: readonly EmbedProvider[] = /* @__PURE__ */ Object.
 				(p) => {
 					if (re(/^(embed|intl-[a-z-]+)$/i, p[0])) p.shift();
 					const [k, id] = p;
-					return re(/^(track|album|playlist|episode|show|artist)$/, k) && re(/^[a-z\d]{1,64}$/i, id)
-						? `open.spotify.com/embed/${k}/${id}`
-						: null;
+					return (
+						re(/^(track|album|playlist|episode|show|artist)$/, k) &&
+						re(/^[a-z\d]{1,64}$/i, id) &&
+						`open.spotify.com/embed/${k}/${id}`
+					);
 				},
 				352
 			]
 		] as readonly ProviderSpec[]
-	).map(([name, host, fn, height]): EmbedProvider => {
-		const embed: EmbedProvider['embed'] = (u) => {
-			const s = host.test(u.hostname) ? fn(segs(u), u) : null;
-			return s && `https://${s}`;
-		};
-		return height ? { name, embed, height } : { name, embed };
-	})
+	).map(
+		([name, host, fn, height]): EmbedProvider => ({
+			name,
+			...(height && { height }),
+			embed: (u) => {
+				const h = u.hostname,
+					s = host.test(h) && fn(segs(u), u, h, u.searchParams);
+				return s ? `https://${s}` : null;
+			}
+		})
+	)
 );
 
 /** Resolve an untrusted URL into a safe allowlisted `https:` embed player URL. */
@@ -280,13 +285,12 @@ export const embedSourceOf = (
 	value: unknown,
 	providers: readonly EmbedProvider[] = EMBED_PROVIDERS
 ): { src: string; provider: EmbedProvider } | null => {
-	const href = safeWebUrl(value),
-		url = href ? parseUrl(href) : undefined;
-	if (!url) return null;
+	const href = safeWebUrl(value);
+	if (!href) return null;
 	for (const provider of providers) {
 		let src: string | null;
 		try {
-			src = provider.embed(url);
+			src = provider.embed(new URL(href));
 		} catch {
 			continue;
 		}
@@ -312,7 +316,7 @@ const fileNameOf = (src: string): string => {
 };
 
 const normalizeWidth = (w: unknown): number | undefined =>
-	typeof w === 'number' && Number.isFinite(w) && w > 0 ? Math.max(48, round(w)) : undefined;
+	Number.isFinite(w) && (w as number) > 0 ? Math.max(48, round(w as number)) : undefined;
 
 const optStr = (v: unknown) => strVal(v) || undefined;
 const insertVoid = (editor: Editor, type: string, data: Record<string, unknown>) =>
@@ -369,7 +373,7 @@ export const insertFile = (
 ): BlockId | undefined =>
 	insertChecked(editor, 'file', 'src', safeMediaSrc(a.src), {
 		name: optStr(a.name),
-		size: typeof a.size === 'number' && Number.isFinite(a.size) && a.size >= 0 ? a.size : undefined
+		size: Number.isFinite(a.size) && a.size! >= 0 ? a.size : undefined
 	});
 
 /** Insert an `embed` void block for an allowlisted provider URL. */
@@ -476,7 +480,7 @@ export const imagePlugin = (opts: MediaPluginOptions = {}): Plugin =>
 	voidPlugin(
 		I,
 		'figcaption',
-		(contentSlot, ed, cleanups, _block, host, addUpload) => {
+		(contentSlot, ed, cleanups, { id }, host, addUpload) => {
 			const figure = addEl(host, 'figure', { class: 'v9-image', [edAttr(I)]: '' }),
 				mediaWrap = addEl(figure, 'div', { class: 'v9-image-media' });
 			figure.appendChild(contentSlot);
@@ -490,7 +494,7 @@ export const imagePlugin = (opts: MediaPluginOptions = {}): Plugin =>
 					ds = figure.dataset,
 					al = d?.align;
 				ds.align = al === 'left' || al === 'right' ? al : 'center';
-				const pending = uploadsOf(ed)?.get(b.id),
+				const pending = uploadsOf(ed)?.get(id),
 					src = safeImageSrc(d?.src) ?? (pending || null),
 					key = `${src ?? ''}\0${+ro}`;
 				if (key !== renderedKey) {
@@ -503,10 +507,8 @@ export const imagePlugin = (opts: MediaPluginOptions = {}): Plugin =>
 						if (!ro) {
 							const drag: { c: (() => void) | null } = { c: null };
 							cleanups.push(() => drag.c?.());
-							for (const [side, sign] of [
-								['left', -1],
-								['right', 1]
-							] as const) {
+							for (const sign of [-1, 1]) {
+								const side = sign < 0 ? 'left' : 'right';
 								addResizeHandle(
 									mediaWrap,
 									{
@@ -520,7 +522,7 @@ export const imagePlugin = (opts: MediaPluginOptions = {}): Plugin =>
 									(e) => {
 										const startW =
 												rect(img).width ||
-												normalizeWidth((ed.doc.block(b.id) ?? b).data?.width) ||
+												normalizeWidth((ed.doc.block(id) ?? b).data?.width) ||
 												320,
 											st = img.style,
 											origStyle = st.width,
@@ -537,8 +539,8 @@ export const imagePlugin = (opts: MediaPluginOptions = {}): Plugin =>
 												commit && !ed.readonly && latestW !== initW
 													? ed.transact(
 															(tx) =>
-																tx.doc.block(b.id)?.type === I &&
-																tx.patch(b.id, { data: { width: latestW } })
+																tx.doc.block(id)?.type === I &&
+																tx.patch(id, { data: { width: latestW } })
 														)
 													: (st.width = origStyle)
 										};
@@ -548,7 +550,7 @@ export const imagePlugin = (opts: MediaPluginOptions = {}): Plugin =>
 								);
 							}
 						}
-					} else addUpload(mediaWrap, b.id);
+					} else addUpload(mediaWrap, id);
 				}
 				if (imgEl) {
 					imgEl.alt = strVal(d?.alt);
@@ -630,8 +632,7 @@ export const embedPlugin = (opts: EmbedPluginOptions = {}): Plugin => {
 			if (raw === renderedRaw) return;
 			renderedRaw = raw;
 			setKids(slot);
-			const r = embedSourceOf(raw, providers),
-				fb = !r && safeWebUrl(raw);
+			const r = embedSourceOf(raw, providers);
 			if (r) {
 				const p = r.provider;
 				addEl(slot, 'iframe', {
@@ -644,7 +645,10 @@ export const embedPlugin = (opts: EmbedPluginOptions = {}): Plugin => {
 					referrerpolicy: 'no-referrer',
 					style: p.height ? `height:${p.height}px` : `aspect-ratio:${p.aspectRatio ?? '16 / 9'}`
 				});
-			} else if (fb) addLink(slot, 'embed-fallback', fb, fb);
+			} else {
+				const fb = safeWebUrl(raw);
+				if (fb) addLink(slot, 'embed-fallback', fb, fb);
+			}
 		};
 	});
 };

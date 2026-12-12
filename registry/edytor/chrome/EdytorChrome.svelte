@@ -1210,8 +1210,23 @@
 			tableSpanAction = null;
 			return;
 		}
+		// A text edit confined to the same nonempty anchor cannot change its
+		// resolved span. Invalidate on structural edits or changes to other cells.
+		let active: { id: BlockId; cols: unknown; rows: unknown; filled: boolean } | undefined;
+		const offChange = editor.onChange((change) => {
+			if (
+				change.orderChanged.size ||
+				change.removed.size ||
+				change.dirty.size !== 1 ||
+				!active ||
+				!change.dirty.has(active.id)
+			)
+				active = undefined;
+		});
 		const update = () => {
 			const sel = editor.selection;
+			const previous = active;
+			active = undefined;
 			// Never overlap the formatting toolbar during an expanded text selection inside a cell.
 			if (
 				sel?.kind === 'range' &&
@@ -1219,6 +1234,25 @@
 			) {
 				tableSpanAction = null;
 				return;
+			}
+			if (sel?.kind === 'range') {
+				const id = sel.anchor.block;
+				const cell = editor.doc.block(id);
+				const cols = cell?.data.colspan,
+					rows = cell?.data.rowspan;
+				if (cell?.type !== 'tableCell' || (!cols && !rows)) {
+					tableSpanAction = null;
+					return;
+				}
+				const filled = editor.doc.lengthOf(id) > 0;
+				active = { id, cols, rows, filled };
+				if (
+					previous?.id === id &&
+					previous.cols === cols &&
+					previous.rows === rows &&
+					previous.filled === filled
+				)
+					return;
 			}
 			const canMerge = canMergeTableCells(editor);
 			const canSplit = canSplitTableCell(editor);
@@ -1256,7 +1290,11 @@
 			tableSpanAction = null;
 		};
 		update();
-		return editor.subscribe(update);
+		const off = editor.subscribe(update);
+		return () => {
+			off();
+			offChange();
+		};
 	});
 
 	const tableSpanAnchor = $derived.by(() => {

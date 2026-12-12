@@ -93,30 +93,29 @@ const tokenCache = /* @__PURE__ */ new Map<string, InlineDecoration[]>();
 const loading = /* @__PURE__ */ new Set<string>();
 const grammarListeners = /* @__PURE__ */ new Set<() => void>();
 
-const loadGrammar = ({ grammar, load }: CodeLanguage): void => {
-	if (!grammar || !load || grammars.has(grammar) || loading.has(grammar)) return;
-	loading.add(grammar);
-	void load().then(
-		(defs) => {
-			for (const d of defs) grammars.set(d.name, d);
-			highlighter = createHighlighter({ languages: [...grammars.values()] });
-			tokenCache.clear();
-			for (const fn of grammarListeners) fn();
-		},
-		() => loading.delete(grammar)
-	);
-};
-
 const resolveLanguage = (id: unknown): CodeLanguage => {
 	const raw = str(id).trim().toLowerCase();
 	const aliased = raw === 'js' ? 'javascript' : raw === 'ts' ? 'typescript' : raw;
 	return CODE_LANGUAGES.find((l) => l.id === aliased) ?? CODE_LANGUAGES[8]!;
 };
 
-const tokenize = (text: string, language: CodeLanguage): readonly InlineDecoration[] => {
-	const grammar = language.grammar;
-	if (!text || !grammar || !grammars.has(grammar))
-		return (text && grammar && loadGrammar(language), []);
+const tokenize = (text: string, { grammar, load }: CodeLanguage): readonly InlineDecoration[] => {
+	if (!text || !grammar) return [];
+	if (!grammars.has(grammar)) {
+		if (load && !loading.has(grammar)) {
+			loading.add(grammar);
+			void load().then(
+				(defs) => {
+					for (const d of defs) grammars.set(d.name, d);
+					highlighter = createHighlighter({ languages: [...grammars.values()] });
+					tokenCache.clear();
+					for (const fn of grammarListeners) fn();
+				},
+				() => loading.delete(grammar)
+			);
+		}
+		return [];
+	}
 	const key = text.length <= 20_000 ? `${grammar}\0${text}` : '';
 	let out = key ? tokenCache.get(key) : undefined;
 	if (!out) {

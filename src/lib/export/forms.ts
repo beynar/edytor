@@ -286,36 +286,41 @@ const parseTable = (t: HTMLElement) => {
 		hasSpan = rows.some((tr) =>
 			cellsOf(tr).some((c) => htmlSpan(c, 'colspan') > 1 || htmlSpan(c, 'rowspan') > 1)
 		),
-		rawMax = Math.max(0, ...rows.map((tr) => cellsOf(tr).length)),
-		availCols = R ? Math.floor(rem / R) - (R > 1 ? rawMax : 0) : 0,
-		maxC = hasSpan && availCols >= 2 ? Math.min(1000, availCols) : 0;
+		cap = R ? Math.floor(rem / R) : 0,
+		maxC = hasSpan && cap >= 2 ? Math.min(1000, cap) : 0;
 	const th = (c: Element | undefined) => c?.localName === 'th';
 	const col0Th: boolean[] = [];
-	let w = 1;
+	let w = 1,
+		lit = 0;
 	if (maxC >= 2) {
 		const occ: boolean[][] = Array.from({ length: R }, () => []);
 		rows.forEach((tr, ri) => {
-			const r = occ[ri]!;
+			const r = occ[ri]!,
+				cells = cellsOf(tr);
+			lit += cells.length;
 			let ci = 0;
-			for (const c of cellsOf(tr)) {
+			cells.forEach((c, k) => {
 				while (r[ci]) ci++;
-				const cs = ci < maxC ? Math.min(htmlSpan(c, 'colspan'), maxC - ci) : 1,
-					rs = ci < maxC ? Math.min(htmlSpan(c, 'rowspan'), R - ri) : 1;
+				const lim = maxC - ci - (cells.length - 1 - k),
+					cs = lim >= 2 ? Math.min(htmlSpan(c, 'colspan'), lim) : 1,
+					rs = lim >= 1 && ci < maxC ? Math.min(htmlSpan(c, 'rowspan'), R - ri) : 1;
 				for (let dr = 0; dr < rs; dr++) {
 					if (ci === 0 && th(c)) col0Th[ri + dr] = true;
 					for (let dc = 0; dc < cs; dc++) occ[ri + dr]![ci + dc] = true;
 				}
 				ci += cs;
-			}
+			});
 			if (r.length > w) w = r.length;
 		});
-		spanBudget.set(docKey, Math.max(0, rem - R * w));
+		spanBudget.set(docKey, Math.max(0, rem - (R * w <= rem ? R * w : lit)));
 	} else {
 		rows.forEach((tr, ri) => {
 			const cs = cellsOf(tr);
+			lit += cs.length;
 			if (th(cs[0])) col0Th[ri] = true;
 			if (cs.length > w) w = cs.length;
 		});
+		spanBudget.set(docKey, Math.max(0, rem - lit));
 	}
 	const headerRow = rows.length > 1 && cellsOf(rows[0]).every(th);
 	const headerColumn =

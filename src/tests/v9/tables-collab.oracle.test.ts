@@ -1868,7 +1868,9 @@ const roomFullTableState = (state: Uint8Array): FullTableSnap => {
 			(r.children ?? []).map((c) => {
 				const text = (c.content ?? []).map((x) => ('text' in x ? x.text : '\uFFFC')).join('');
 				const cid = typeof c.data?.column === 'string' ? c.data.column : '';
-				if (text.length > 0 && cid && !seen.has(cid)) unlisted.push(cid);
+				const sc = Array.isArray(c.data?.spanCols) ? c.data.spanCols : null;
+				const rescued = sc?.some((x) => typeof x === 'string' && seen.has(x));
+				if (text.length > 0 && cid && !seen.has(cid) && !rescued) unlisted.push(cid);
 				return {
 					text,
 					cs: spanNum(c.data?.colspan),

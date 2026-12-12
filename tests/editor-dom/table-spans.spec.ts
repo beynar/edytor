@@ -686,8 +686,56 @@ test.describe('table spans: CSS Grid colspan & rowspan', () => {
 			.toBe('hidden');
 		await expect(splitBtn).not.toBeVisible();
 
-		// Scroll back -> split bar visible again; Alt+F10 focuses Split button, Enter splits & restores focus to editor (P2 #10)
+		// Round-2 P2 #7: while toolbar is clipped hidden on offscreen cell A, clicking a DIFFERENT visible merged cell C must immediately unhide the reused toolbar
+		await page.evaluate(() => {
+			const ed = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
+			// Add a second merged table near the bottom so C2 is visible while A is still offscreen
+			ed.transact((tx: any) => {
+				tx.insert(null, ed.doc.children(null).length, [
+					{
+						id: 'T2',
+						type: 'table',
+						data: {
+							fullWidth: false,
+							columns: [
+								{ id: 'x1', width: 120 },
+								{ id: 'x2', width: 120 }
+							]
+						},
+						children: [
+							{
+								id: 'T2R1',
+								type: 'tableRow',
+								children: [
+									{
+										id: 'C2',
+										type: 'tableCell',
+										data: { column: 'x1', colspan: 2 },
+										runs: [{ text: 'BottomMerged' }]
+									},
+									{ id: 'D2', type: 'tableCell', data: { column: 'x2' }, runs: [] }
+								]
+							}
+						]
+					}
+				]);
+			});
+		});
+		await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+		await clickCellEnd(page, 'C2');
+		await expect(splitBtn).toBeVisible();
+		await expect
+			.poll(() =>
+				page.evaluate(() => {
+					const bar = document.querySelector<HTMLElement>('[data-edytor-table-span-bar]');
+					return bar ? getComputedStyle(bar).visibility : 'gone';
+				})
+			)
+			.toBe('visible');
+
+		// Scroll back to A -> split bar visible again; Alt+F10 focuses Split button, Enter splits & restores focus to editor (P2 #10)
 		await page.locator('[data-edytor-block="A"]').scrollIntoViewIfNeeded();
+		await clickCellEnd(page, 'A');
 		await expect(splitBtn).toBeVisible();
 		await page.locator('[data-edytor]').focus();
 		await page.keyboard.press('Alt+F10');

@@ -129,6 +129,7 @@ export type DisplayOwnership = Ownership & {
 	passes?: (b: BlockId) => boolean;
 	sheds?: (owner: BlockId, child: BlockId) => boolean;
 	slotRank?: (owner: BlockId, id: BlockId, rank: string) => string | undefined;
+	rescue?: (id: BlockId, deadParent: BlockId) => BlockId | undefined;
 };
 
 /** One entry of a children list: `reset` — the island it displays out of ({@link displaySlotOf}). */

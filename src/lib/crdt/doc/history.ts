@@ -109,300 +109,46 @@ const isUnit = (it: StoreStruct): boolean => {
 	);
 };
 
-/**
- * A document's undo manager: the undo and redo stacks of the tracked local
- * transactions in its scope. `undo()`/`redo()` replay the top step and
- * return it (`null`: nothing changed); `stopCapturing()` closes the open
- * step; `clear()` drops every step and releases what they kept.
- */
-export class UndoManager {
-	undoStack: StackItem[] = [];
-	redoStack: StackItem[] = [];
-	/** Whether an `undo()` is replaying (its transaction is captured into the redo stack). */
-	undoing = false;
-	redoing = false;
-	/** The step a replay applies, while its transaction runs. */
-	currStackItem: StackItem | null = null;
-	/** When the open step last took a transaction (ms since the epoch; 0: no open step). */
-	lastChange = 0;
-	captureTimeout: number;
-	readonly trackedOrigins: Set<unknown>;
-	captureTransaction: (tr: { local?: boolean; origin?: unknown }) => boolean;
-	readonly limit: number;
-	readonly doc: EngineDoc;
-	readonly #rules: Rules;
-	readonly #ops: ReturnType<typeof engineOps>;
-	readonly #observers = new Set<(event: StepEvent, added: boolean) => void>();
-	/** What dropped steps released (an item is released once every step that deleted it is gone). */
-	readonly #released: IdSetOf;
-	readonly #horizon: EngineNode;
-	/** A captured step wrote a block's delete or withdraw mark: the session's end records its release. */
-	#marked = false;
-	/** The session ended (`end()`): nothing more is released. */
-	#ended = false;
+const hasId = (set: IdSetOf, id: { client: number; clock: number }): boolean =>
+	set.has(id.client, id.clock);
 
-	constructor(rules: Rules, options: HistoryOptions = {}) {
-		this.#rules = rules;
-		this.#ops = engineOps(rules.Y);
-		this.#released = this.#ops.idSet();
-		this.doc = rules.doc;
-		this.#horizon = rules.doc.get(HORIZON_ROOT);
-		this.captureTimeout = options.captureTimeout ?? 500;
-		this.limit = options.limit ?? DEFAULT_HISTORY_LIMIT;
-		this.captureTransaction = options.captureTransaction ?? (() => true);
-		this.trackedOrigins = options.trackedOrigins ?? new Set([null]);
-		this.trackedOrigins.add(this);
-		this.#ops.on(rules.doc, 'afterTransaction', this.#afterTransaction);
-		this.#ops.on(rules.doc, 'destroy', this.destroy);
-		getOr(openSteps, rules.doc, () => new Set()).add(this.#open);
-	}
+type HistoryImpl = {
+	observe: (f: (event: StepEvent, added: boolean) => void) => () => void;
+	replay: (redo: boolean) => StackItem | null;
+	clear: () => void;
+	end: () => void;
+	destroy: () => void;
+};
 
-	#openStep(now = getUnixTime()): StackItem | undefined {
-		const top = this.undoStack.at(-1);
+const impls = new WeakMap<UndoManager, HistoryImpl>();
+
+const bindHistory = (self: UndoManager, rules: Rules): HistoryImpl => {
+	const { Y, doc, scope, records, withdraw, repair } = rules;
+	const ops = engineOps(Y);
+	const observers = new Set<(event: StepEvent, added: boolean) => void>();
+	const released = ops.idSet();
+	const horizon = doc.get(HORIZON_ROOT);
+	let marked = false;
+	let ended = false;
+
+	const stacks = () => [self.undoStack, self.redoStack];
+	const drain = (): StackItem[] => stacks().flatMap((s) => s.splice(0));
+	const inScope = (item: StoreStruct): boolean => scope.some((node) => ops.inside(node, item));
+
+	const openStep = (now = getUnixTime()): StackItem | undefined => {
+		const top = self.undoStack.at(-1);
 		return top &&
-			!this.undoing &&
-			!this.redoing &&
-			this.lastChange > 0 &&
-			now - this.lastChange < this.captureTimeout
+			!self.undoing &&
+			!self.redoing &&
+			self.lastChange > 0 &&
+			now - self.lastChange < self.captureTimeout
 			? top
 			: undefined;
-	}
-
-	/** What the step still capturing inserted (`null`: none is open): a text delete there removes. */
-	#open = (): IdSetOf | null => this.#openStep()?.inserts ?? null;
-
-	/** Be told of every step taken into a stack (added, or the open one updated). Returns the unsubscribe. */
-	observe(f: (event: StepEvent, added: boolean) => void): () => void {
-		this.#observers.add(f);
-		return () => this.#observers.delete(f);
-	}
-
-	/** The next transaction starts a step of its own. */
-	stopCapturing(): void {
-		this.lastChange = 0;
-	}
-
-	canUndo(): boolean {
-		return this.undoStack.length > 0;
-	}
-
-	canRedo(): boolean {
-		return this.redoStack.length > 0;
-	}
-
-	#replay(redo: boolean): StackItem | null {
-		if (redo) this.redoing = true;
-		else this.undoing = true;
-		try {
-			return this.#pop(redo ? this.redoStack : this.undoStack);
-		} finally {
-			this.undoing = this.redoing = false;
-		}
-	}
-
-	/** Replay the top undo step; the step, or `null` when nothing changed. */
-	undo(): StackItem | null {
-		return this.#replay(false);
-	}
-
-	/** Replay the top redo step; the step, or `null` when nothing changed. */
-	redo(): StackItem | null {
-		return this.#replay(true);
-	}
-
-	#drain(): StackItem[] {
-		return [...this.undoStack.splice(0), ...this.redoStack.splice(0)];
-	}
-
-	/** Drop every step (undo and redo) and release what they kept for their replay. */
-	clear(): void {
-		this.#release(this.#drain());
-	}
-
-	/**
-	 * The session ends: its page left for good (`hist.release.end`). Every
-	 * step is dropped and released as a dropped step is (`#release`: what
-	 * they kept is collected, the text this writer's records hold is
-	 * deleted for good), in one transaction that, when a step marked a block
-	 * deleted or withdrawn, also appends one release record (the
-	 * {@link RELEASE_ROOT} list): its id names this writer and the clock the
-	 * history ended at, so the room's purge removes what those marks hide at
-	 * its next tick, past the horizon or not. Then the manager stops
-	 * capturing (it is destroyed; the document attaches a fresh one if asked).
-	 * A history that captured nothing writes nothing. Only for a page that
-	 * cannot come back: a page the back/forward cache keeps, or one that
-	 * only lost its connection, keeps its history.
-	 */
-	end(): void {
-		if (this.#ended) return;
-		this.#ended = true;
-		const dropped = this.#drain();
-		const marked = this.#marked;
-		if (dropped.length || marked)
-			this.doc.transact(() => {
-				this.#release(dropped);
-				if (marked) {
-					const records = this.doc.get(RELEASE_ROOT);
-					records.insert(records.length, [true]);
-				}
-			}, HISTORY_TRIM);
-		this.destroy();
-	}
-
-	destroy = (): void => {
-		this.trackedOrigins.delete(this);
-		openSteps.get(this.doc)?.delete(this.#open);
-		this.#ops.off(this.doc, 'afterTransaction', this.#afterTransaction);
-		this.#ops.off(this.doc, 'destroy', this.destroy);
-		this.#observers.clear();
 	};
+	const open = (): IdSetOf | null => openStep()?.inserts ?? null;
 
-	#inScope(item: StoreStruct): boolean {
-		return this.#rules.scope.some((node) => this.#ops.inside(node, item));
-	}
-
-	#afterTransaction = (transaction: unknown): void => {
-		const tr = transaction as Tr;
-		this.#capture(tr);
-		if (tr.changed.has(this.#horizon)) this.#prune();
-	};
-
-	#capture(tr: Tr): void {
-		const ops = this.#ops;
-		const origin = tr.origin as { constructor?: unknown } | null;
-		if (
-			!this.captureTransaction(tr) ||
-			!changedUnder(tr, this.#rules.scope) ||
-			(!this.trackedOrigins.has(origin) &&
-				(!origin || !this.trackedOrigins.has(origin.constructor)))
-		)
-			return;
-		const own = ownTextIds.get(this.doc);
-		const inserts = own ? ops.diff(tr.insertSet, own) : tr.insertSet;
-		if (!inserts.clients.size && !tr.deleteSet.clients.size) return;
-		const { undoing, redoing } = this;
-		const stack = undoing ? this.redoStack : this.undoStack;
-		if (undoing) this.lastChange = 0;
-		else if (!redoing) this.#release(this.redoStack.splice(0));
-		const now = getUnixTime();
-		const rawOpen = this.#openStep(now);
-		const open = rawOpen && rawOpen.writer === tr.writer ? rawOpen : undefined;
-		if (open) {
-			open.deletes = ops.merge([open.deletes, tr.deleteSet]);
-			open.inserts = ops.merge([open.inserts, inserts]);
-		} else stack.push(new StackItem(inserts, tr.deleteSet));
-		if (!undoing && !redoing) this.lastChange = now;
-		if (!this.#marked)
-			for (const keys of tr.changed.values())
-				for (const key of keys)
-					if (
-						typeof key === 'string' &&
-						(key.startsWith(DEL_PREFIX) || key.startsWith(WITHDRAW_PREFIX))
-					)
-						this.#marked = true;
-		ops.iterate(tr, tr.deleteSet, (item) => {
-			if (ops.isItem(item) && this.#inScope(item)) ops.keep(item);
-		});
-		const step = stack.at(-1)!;
-		if (tr.writer) step.writer = tr.writer;
-		const over = this.undoStack.length - this.limit;
-		if (!open && !undoing && over > 0) this.#release(this.undoStack.splice(0, over));
-		const event: StepEvent = {
-			stackItem: step,
-			origin: tr.origin,
-			type: undoing ? 'redo' : 'undo'
-		};
-		for (const f of this.#observers) f(event, !open);
-	}
-
-	/**
-	 * Replay the top step of `stack` in one transaction (origin: this
-	 * manager): what it inserted is deleted (text: held by a record of this
-	 * writer; a block: withdrawn), what it deleted comes back (a text delete
-	 * was a record: deleting it shows the text), the overwritten attrs are
-	 * repaired. A step that changes nothing is skipped for the one below.
-	 */
-	#pop(stack: StackItem[]): StackItem | null {
-		const ops = this.#ops;
-		const { records, withdraw, repair } = this.#rules;
-		const deletedByHistory = (id: { client: number; clock: number }) =>
-			[this.undoStack, this.redoStack].some((s) =>
-				s.some((step) => step.deletes.has(id.client, id.clock))
-			);
-		const local = this.doc.clientID;
-		const writer = stack.at(-1)?.writer;
-		this.doc.clientID = writer ?? local;
-		try {
-			this.doc.transact((transaction: unknown) => {
-				const tr = transaction as Tr;
-				tr.writer = writer;
-				while (stack.length > 0 && !this.currStackItem) {
-					const step = stack.pop()!;
-					this.doc.clientID = step.writer ?? local;
-					tr.writer = step.writer;
-					const restore = new Set<StoreStruct>();
-					const remove: StoreStruct[] = [];
-					const held: number[] = [];
-					let changed = false;
-					ops.iterate(tr, step.inserts, (struct) => {
-						if (!ops.isItem(struct)) return;
-						const item = ops.latest(tr, struct);
-						const atom = (item.parent as EngineNode | undefined)?._item;
-						if (
-							atom?.id &&
-							isUnit(atom as StoreStruct) &&
-							step.inserts.has(atom.id.client, atom.id.clock)
-						)
-							return;
-						if (!item.deleted && this.#inScope(item)) remove.push(item);
-					});
-					ops.iterate(tr, step.deletes, (struct) => {
-						if (
-							ops.isItem(struct) &&
-							this.#inScope(struct) &&
-							!step.inserts.has(struct.id.client, struct.id.clock) &&
-							!(struct.holds ?? 0)
-						)
-							restore.add(struct);
-					});
-					for (const item of restore)
-						changed =
-							ops.redo(tr, item, restore, step.inserts, deletedByHistory) !== null || changed;
-					for (let i = remove.length - 1; i >= 0; i--) {
-						const item = remove[i]!;
-						if (isUnit(item)) held.push(item.id.client, item.id.clock, item.length);
-						else if (!withdraw(item, step)) ops.remove(tr, item);
-						changed = true;
-					}
-					records.hold(held);
-					this.currStackItem = changed ? step : null;
-					if (changed) repair(step);
-				}
-				for (const [node, keys] of tr.changed) if (keys.has(null)) dropSearchMarkers(node);
-			}, this);
-		} finally {
-			this.doc.clientID = local;
-		}
-		const step = this.currStackItem;
-		this.currStackItem = null;
-		return step;
-	}
-
-	/**
-	 * Release what dropped steps kept for their replay: the engine collects
-	 * that content now, as it would have at the delete without a history
-	 * (the doc's `gcFilter` still decides), and the text their hold records
-	 * hold is deleted for good. An item is released only
-	 * once every step that deleted part of it was dropped (the engine merges
-	 * deleted items across steps): never split, so the store keeps its
-	 * merged items. Only the items themselves are released: a kept
-	 * container's flag may guard a newer step's items inside it.
-	 */
-	#release(dropped: StackItem[]): void {
+	const release = (dropped: StackItem[]): void => {
 		if (!dropped.length) return;
-		const { Y, doc, records } = this.#rules;
-		const ops = this.#ops;
-		const released = this.#released;
 		for (const step of dropped) ops.insertInto(released, step.deletes);
 		const gc = collects(doc);
 		doc.transact((tr: unknown) => {
@@ -444,18 +190,12 @@ export class UndoManager {
 				dropSearchMarkers(it.parent);
 			});
 		}, HISTORY_TRIM);
-	}
+	};
 
-	/**
-	 * The purge horizon (`hist.purge.horizon`): every step all of whose
-	 * inserts the room stored before it is dropped and released — a replay
-	 * of it would bring back content the purge removed. A step that inserted
-	 * nothing is kept.
-	 */
-	#prune(): void {
-		const horizon = readHorizon(this.doc);
-		if (!horizon) return;
-		const sv = this.#rules.Y.decodeStateVector(horizon.sv) as Map<number, number>;
+	const prune = (): void => {
+		const h = readHorizon(doc);
+		if (!h) return;
+		const sv = Y.decodeStateVector(h.sv) as Map<number, number>;
 		const past = (step: StackItem): boolean => {
 			let any = false;
 			for (const [client, ranges] of step.inserts.clients)
@@ -466,9 +206,239 @@ export class UndoManager {
 			return any;
 		};
 		const dropped: StackItem[] = [];
-		for (const stack of [this.undoStack, this.redoStack])
+		for (const stack of stacks())
 			stack.splice(0, stack.length, ...stack.filter((step) => !past(step) || !dropped.push(step)));
-		this.#release(dropped);
+		release(dropped);
+	};
+
+	const capture = (tr: Tr): void => {
+		const origin = tr.origin as { constructor?: unknown } | null;
+		if (
+			!self.captureTransaction(tr) ||
+			!changedUnder(tr, scope) ||
+			(!self.trackedOrigins.has(origin) &&
+				(!origin || !self.trackedOrigins.has(origin.constructor)))
+		)
+			return;
+		const own = ownTextIds.get(doc);
+		const inserts = own ? ops.diff(tr.insertSet, own) : tr.insertSet;
+		if (!inserts.clients.size && !tr.deleteSet.clients.size) return;
+		const { undoing, redoing } = self;
+		const stack = undoing ? self.redoStack : self.undoStack;
+		if (undoing) self.lastChange = 0;
+		else if (!redoing) release(self.redoStack.splice(0));
+		const now = getUnixTime();
+		const rawOpen = openStep(now);
+		const openItem = rawOpen && rawOpen.writer === tr.writer ? rawOpen : undefined;
+		if (openItem) {
+			openItem.deletes = ops.merge([openItem.deletes, tr.deleteSet]);
+			openItem.inserts = ops.merge([openItem.inserts, inserts]);
+		} else stack.push(new StackItem(inserts, tr.deleteSet));
+		if (!undoing && !redoing) self.lastChange = now;
+		if (!marked)
+			for (const keys of tr.changed.values())
+				for (const key of keys)
+					if (
+						typeof key === 'string' &&
+						(key.startsWith(DEL_PREFIX) || key.startsWith(WITHDRAW_PREFIX))
+					)
+						marked = true;
+		ops.iterate(tr, tr.deleteSet, (item) => {
+			if (ops.isItem(item) && inScope(item)) ops.keep(item);
+		});
+		const step = stack.at(-1)!;
+		if (tr.writer) step.writer = tr.writer;
+		const over = self.undoStack.length - self.limit;
+		if (!openItem && !undoing && over > 0) release(self.undoStack.splice(0, over));
+		const event: StepEvent = {
+			stackItem: step,
+			origin: tr.origin,
+			type: undoing ? 'redo' : 'undo'
+		};
+		for (const f of observers) f(event, !openItem);
+	};
+
+	const pop = (stack: StackItem[]): StackItem | null => {
+		const deletedByHistory = (id: { client: number; clock: number }) =>
+			stacks().some((s) => s.some((step) => hasId(step.deletes, id)));
+		const local = doc.clientID;
+		const writer = stack.at(-1)?.writer;
+		doc.clientID = writer ?? local;
+		try {
+			doc.transact((transaction: unknown) => {
+				const tr = transaction as Tr;
+				tr.writer = writer;
+				while (stack.length > 0 && !self.currStackItem) {
+					const step = stack.pop()!;
+					doc.clientID = step.writer ?? local;
+					tr.writer = step.writer;
+					const restore = new Set<StoreStruct>();
+					const remove: StoreStruct[] = [];
+					const held: number[] = [];
+					let changed = false;
+					ops.iterate(tr, step.inserts, (struct) => {
+						if (!ops.isItem(struct)) return;
+						const item = ops.latest(tr, struct);
+						const atom = (item.parent as EngineNode | undefined)?._item;
+						if (atom?.id && isUnit(atom as StoreStruct) && hasId(step.inserts, atom.id)) return;
+						if (!item.deleted && inScope(item)) remove.push(item);
+					});
+					ops.iterate(tr, step.deletes, (struct) => {
+						if (
+							ops.isItem(struct) &&
+							inScope(struct) &&
+							!hasId(step.inserts, struct.id) &&
+							!(struct.holds ?? 0)
+						)
+							restore.add(struct);
+					});
+					for (const item of restore)
+						changed =
+							ops.redo(tr, item, restore, step.inserts, deletedByHistory) !== null || changed;
+					for (let i = remove.length - 1; i >= 0; i--) {
+						const item = remove[i]!;
+						if (isUnit(item)) held.push(item.id.client, item.id.clock, item.length);
+						else if (!withdraw(item, step)) ops.remove(tr, item);
+						changed = true;
+					}
+					records.hold(held);
+					self.currStackItem = changed ? step : null;
+					if (changed) repair(step);
+				}
+				for (const [node, keys] of tr.changed) if (keys.has(null)) dropSearchMarkers(node);
+			}, self);
+		} finally {
+			doc.clientID = local;
+		}
+		const step = self.currStackItem;
+		self.currStackItem = null;
+		return step;
+	};
+
+	const afterTransaction = (transaction: unknown): void => {
+		const tr = transaction as Tr;
+		capture(tr);
+		if (tr.changed.has(horizon)) prune();
+	};
+
+	const destroy = (): void => {
+		self.trackedOrigins.delete(self);
+		openSteps.get(doc)?.delete(open);
+		ops.off(doc, 'afterTransaction', afterTransaction);
+		ops.off(doc, 'destroy', destroy);
+		observers.clear();
+	};
+
+	ops.on(doc, 'afterTransaction', afterTransaction);
+	ops.on(doc, 'destroy', destroy);
+	getOr(openSteps, doc, () => new Set()).add(open);
+
+	return {
+		observe: (f) => (observers.add(f), () => observers.delete(f)),
+		replay: (redo) => {
+			if (redo) self.redoing = true;
+			else self.undoing = true;
+			try {
+				return pop(redo ? self.redoStack : self.undoStack);
+			} finally {
+				self.undoing = self.redoing = false;
+			}
+		},
+		clear: () => release(drain()),
+		end: () => {
+			if (ended) return;
+			ended = true;
+			const dropped = drain();
+			if (dropped.length || marked)
+				doc.transact(() => {
+					release(dropped);
+					if (marked) {
+						const rel = doc.get(RELEASE_ROOT);
+						rel.insert(rel.length, [true]);
+					}
+				}, HISTORY_TRIM);
+			destroy();
+		},
+		destroy
+	};
+};
+
+/**
+ * A document's undo manager: the undo and redo stacks of the tracked local
+ * transactions in its scope. `undo()`/`redo()` replay the top step and
+ * return it (`null`: nothing changed); `stopCapturing()` closes the open
+ * step; `clear()` drops every step and releases what they kept.
+ */
+export class UndoManager {
+	undoStack: StackItem[] = [];
+	redoStack: StackItem[] = [];
+	/** Whether an `undo()` is replaying (its transaction is captured into the redo stack). */
+	undoing = false;
+	redoing = false;
+	/** The step a replay applies, while its transaction runs. */
+	currStackItem: StackItem | null = null;
+	/** When the open step last took a transaction (ms since the epoch; 0: no open step). */
+	lastChange = 0;
+	captureTimeout: number;
+	readonly trackedOrigins: Set<unknown>;
+	captureTransaction: (tr: { local?: boolean; origin?: unknown }) => boolean;
+	readonly limit: number;
+	readonly doc: EngineDoc;
+	destroy: () => void;
+
+	constructor(rules: Rules, options: HistoryOptions = {}) {
+		this.doc = rules.doc;
+		this.captureTimeout = options.captureTimeout ?? 500;
+		this.limit = options.limit ?? DEFAULT_HISTORY_LIMIT;
+		this.captureTransaction = options.captureTransaction ?? (() => true);
+		this.trackedOrigins = options.trackedOrigins ?? new Set([null]);
+		this.trackedOrigins.add(this);
+		const impl = bindHistory(this, rules);
+		impls.set(this, impl);
+		this.destroy = impl.destroy;
+	}
+
+	/** Be told of every step taken into a stack (added, or the open one updated). Returns the unsubscribe. */
+	observe(f: (event: StepEvent, added: boolean) => void): () => void {
+		return impls.get(this)!.observe(f);
+	}
+
+	/** The next transaction starts a step of its own. */
+	stopCapturing(): void {
+		this.lastChange = 0;
+	}
+
+	canUndo(): boolean {
+		return this.undoStack.length > 0;
+	}
+
+	canRedo(): boolean {
+		return this.redoStack.length > 0;
+	}
+
+	/** Replay the top undo step; the step, or `null` when nothing changed. */
+	undo(): StackItem | null {
+		return impls.get(this)!.replay(false);
+	}
+
+	/** Replay the top redo step; the step, or `null` when nothing changed. */
+	redo(): StackItem | null {
+		return impls.get(this)!.replay(true);
+	}
+
+	/** Drop every step (undo and redo) and release what they kept for their replay. */
+	clear(): void {
+		impls.get(this)!.clear();
+	}
+
+	/**
+	 * The session ends: its page left for good (`hist.release.end`). Every
+	 * step is dropped and released as a dropped step is, in one transaction
+	 * that, when a step marked a block deleted or withdrawn, also appends one
+	 * release record (the {@link RELEASE_ROOT} list).
+	 */
+	end(): void {
+		impls.get(this)!.end();
 	}
 }
 
@@ -500,7 +470,7 @@ export const historyRules = (Y: EngineApi, doc: EngineDoc): Rules => {
 				if (
 					typeof key !== 'string' ||
 					(!key.startsWith(DATA_LEAF_PREFIX) && !REPAIRED[node?.name]?.includes(key)) ||
-					step.inserts.has(s.id.client, s.id.clock)
+					hasId(step.inserts, s.id)
 				)
 					return;
 				getOr(lost, node, () => new Map()).set(

@@ -27,11 +27,12 @@ export const scanText = (home: BlockId, text: EngineNode): TextRow => {
 		const arr = it.content.arr;
 		if (arr !== undefined) {
 			for (let j = 0; j < it.length; j++) {
-				const v = arr[j];
-				const [c, k] = [it.id.client, it.id.clock + j];
-				if (isBoundary(v)) bounds.push({ s: v.s, n: v.n, at: at + j, key: `${c}:${k}` });
-				else if (isClaimItem(v))
-					bounds.push({ m: v.m, stamp: { c, k }, at: at + j, key: `${c}:${k}` });
+				const v = arr[j],
+					c = it.id.client,
+					k = it.id.clock + j,
+					key = `${c}:${k}`;
+				if (isBoundary(v)) bounds.push({ s: v.s, n: v.n, at: at + j, key });
+				else if (isClaimItem(v)) bounds.push({ m: v.m, stamp: { c, k }, at: at + j, key });
 			}
 		}
 		at += it.length;
@@ -174,12 +175,11 @@ export const ownedLength = (segs: readonly Seg[]): number =>
 export const locate = (segs: readonly Seg[], k: number, side: 'left' | 'right' = 'left') => {
 	let acc = 0;
 	for (let i = 0; i < segs.length; i++) {
-		const len = segs[i].i1 - segs[i].i0;
-		const last = i === segs.length - 1;
-		if (side === 'left' ? k <= acc + len : k < acc + len || (last && k === acc + len)) {
-			return { seg: segs[i], idx: segs[i].i0 + Math.max(0, k - acc) };
-		}
-		acc += len;
+		const s = segs[i],
+			end = acc + s.i1 - s.i0;
+		if (side === 'left' ? k <= end : k < end || (i === segs.length - 1 && k === end))
+			return { seg: s, idx: s.i0 + Math.max(0, k - acc) };
+		acc = end;
 	}
 	return null;
 };

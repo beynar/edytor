@@ -3,6 +3,7 @@ import type { BlockDef, BlockRecord, BlockSpec, ContentRun, Marks } from '../cor
 import { clamp } from '../utils/dom.js';
 import { escHtml, flattenRuns, isObj, SAFE_HREF } from './clipboard.js';
 
+const { max, min } = Math;
 const SAFE_IMG = /^(?:https?:|blob:|\/(?!\/)|data:image\/(?!svg)[a-z0-9.+-]+[;,])/i;
 const BG = 'background-color';
 const ATOM = 'data-edytor-atom-';
@@ -44,7 +45,7 @@ export const sliceRichToHtmlPlain = (b: BlockRecord, from: number, to: number) =
 						? typeof d.tex === 'string'
 							? `$${d.tex}$`
 							: ''
-						: String(d.title ?? d.label ?? '');
+						: `${d.title ?? d.label ?? ''}`;
 			plain += label;
 			html += elHtml(
 				'span',
@@ -96,7 +97,7 @@ export const wrapRichHtml = (
 				: t === 'code'
 					? elHtml('pre', elHtml('code', inner), at(DL, str(d.language)))
 					: /^(?:bullet|ordered|todo)$/.test(t)
-						? elHtml('li', inner, at(LIST, t) + (t === 'todo' ? at(CHK, String(!!d.checked)) : ''))
+						? elHtml('li', inner, at(LIST, t) + (t === 'todo' ? at(CHK, `${!!d.checked}`) : ''))
 						: elHtml('p', inner);
 };
 
@@ -111,17 +112,18 @@ export const parseHtmlToBlocks = (
 	const tn = (e: Node | null) => (e as Element | null)?.localName ?? '';
 	const isApp = (e: Element) => e.classList?.contains('Apple-interchange-newline');
 	const parsers = blocks ? [...blocks].filter(([, d]) => d.parse) : [];
-	let spanLeft = 1e4;
+
 	const parse = (root: Node, dt = defaultType): BlockSpec[] => {
 		const out: BlockSpec[] = [];
 		let cur: ContentRun[] = [];
 		const pushText = (text: string, marks?: Marks) =>
 			cur.push(hasKeys(marks) ? { text, marks: { ...marks } } : { text });
+		const add = (type: string, data?: Record<string, unknown>, extra?: Partial<BlockSpec>) =>
+			void out.push({ type, ...(hasKeys(data) && { data }), ...extra });
 		const flush = (type = dt, data?: Record<string, unknown>, forceEmpty = false) => {
 			const runs = normalizeRuns(cur);
 			cur = [];
-			if (runs.length || forceEmpty)
-				out.push(hasKeys(data) ? { type, data, runs } : { type, runs });
+			if (runs.length || forceEmpty) add(type, data, { runs });
 		};
 		const walkKids = (n: Node, marks: Marks, pre?: boolean) => {
 			for (const c of n.childNodes) walk(c, marks, pre);
@@ -130,9 +132,10 @@ export const parseHtmlToBlocks = (
 			node: Node,
 			marks: Marks,
 			pre = false,
-			inherit?: { type: string; data?: Record<string, unknown> }
+			inherit?: readonly [string, Record<string, unknown> | undefined]
 		) => {
-			if (node.nodeType === 3) {
+			const nt = node.nodeType;
+			if (nt === 3) {
 				const text = node.textContent ?? '';
 				if (
 					text &&
@@ -144,7 +147,7 @@ export const parseHtmlToBlocks = (
 					pushText(text, marks);
 				return;
 			}
-			if (node.nodeType !== 1) return;
+			if (nt !== 1) return;
 			const el = node as Element;
 			const tag = el.localName;
 			if (/^(?:script|style|meta|svg|iframe|object|embed|template|noscript|title|head)$/.test(tag))
@@ -169,22 +172,19 @@ export const parseHtmlToBlocks = (
 				}
 				if (!isObj(parsed)) continue;
 				flush();
-				const data = hasKeys(parsed) ? parsed : undefined;
-				if (def.role?.void) return void out.push(data ? { type, data } : { type });
-				const kids = parse(el, def.defaultChild ?? dt);
-				const runs = def.role?.container
-					? null
-					: normalizeRuns(flattenRuns({ type, children: kids }));
-				const body = runs ? runs.length && { runs } : kids.length && { children: kids };
-				if (data || body) out.push({ type, ...(data ? { data } : {}), ...(body || {}) });
+				const role = def.role;
+				if (role?.void) return add(type, parsed);
+				const kids = parse(el, def.defaultChild ?? dt),
+					list = role?.container ? kids : normalizeRuns(flattenRuns({ type, children: kids })),
+					body = list.length ? { [role?.container ? 'children' : 'runs']: list } : undefined;
+				if (hasKeys(parsed) || body) add(type, parsed, body);
 				return;
 			}
-			if (tag === 'hr') return (flush(), void out.push({ type: 'divider' }));
+			if (tag === 'hr') return (flush(), add('divider'));
 			if (tag === 'img') {
 				const src = ga(el, 'src').trim(),
 					alt = ga(el, 'alt');
-				if (SAFE_IMG.test(src))
-					(flush(), out.push({ type: 'image', data: alt ? { src, alt } : { src } }));
+				if (SAFE_IMG.test(src)) (flush(), add('image', alt ? { src, alt } : { src }));
 				return;
 			}
 			if (tag === 'br') {
@@ -199,7 +199,7 @@ export const parseHtmlToBlocks = (
 					}
 				}
 				if (pre) pushText('\n');
-				else if (!el.parentElement || /^(?:body|div)$/.test(tn(el.parentElement))) flush();
+				else if (/^(?:|body|div)$/.test(tn(el.parentElement))) flush();
 				return;
 			}
 			if (tag === 'table') {
@@ -207,51 +207,52 @@ export const parseHtmlToBlocks = (
 				const trCells = [...el.querySelectorAll('tr')]
 					.filter((tr) => tr.closest('table') === el)
 					.map((tr) => [...tr.children].filter((c) => /^t[dh]$/.test(tn(c))));
-				const { max, min } = Math,
-					R = trCells.length,
+				spanLeft += trCells.reduce((n, r) => n + r.length, 0);
+				const R = trCells.length,
 					span = (c: Element, k: string) => {
 						const n = parseInt(ga(c, `${k}span`), 10);
-						return n > 1 ? min(1e3, n) | 0 : 1;
+						return n > 1 ? min(1e3, n) : 1;
 					},
 					rawMax = max(0, ...trCells.map((cs) => cs.length)),
-					avail = R ? ((spanLeft / R) | 0) - (R > 1 ? rawMax : 0) : 0,
-					maxC = avail >= 2 ? min(1e3, avail) : 0,
+					cap = R ? (spanLeft / R) | 0 : 0,
+					maxC = cap >= 2 ? min(1e3, cap) : 0,
 					grid: ([Element, number, number] | null)[][] = trCells.map(() => []);
-				let cols = 0,
-					hadSpan = 0;
+				let cols = 0;
 				trCells.forEach((cells, ri) => {
 					const row = grid[ri]!;
 					let ci = 0;
-					for (const c of cells) {
+					cells.forEach((c, k) => {
 						while (row[ci] !== undefined) ci++;
-						const cs = ci < maxC ? min(span(c, 'col'), maxC - ci) : 1,
-							rs = ci < maxC ? min(span(c, 'row'), R - ri) : 1;
-						if (cs > 1 || rs > 1) hadSpan = 1;
+						const rawRs = ci < maxC ? min(span(c, 'row'), R - ri) : 1,
+							rest = max(cells.length - 1 - k, rawRs > 1 ? rawMax - ci : 0),
+							lim = maxC - ci - rest,
+							cs = lim >= 2 ? min(span(c, 'col'), lim) : 1,
+							rs = lim >= 1 ? rawRs : 1;
 						for (let dr = 0; dr < rs; dr++)
 							for (let dc = 0; dc < cs; dc++)
 								grid[ri + dr]![ci + dc] = dr || dc ? null : [c, cs, rs];
 						ci += cs;
-					}
+					});
 					cols = max(cols, row.length);
 				});
-				if (hadSpan) spanLeft = max(0, spanLeft - R * cols);
-				const rows = grid.filter((r) => r.length);
-				if (rows.length) {
+				const rows = grid.filter((r) => r.length),
+					rn = rows.length,
+					full = rn * cols,
+					padRow = full <= spanLeft;
+				spanLeft -= padRow ? full : rows.reduce((s, r) => s + r.length, 0);
+				if (rn) {
 					const fc = trCells[0]!,
 						hdr =
 							!!el.querySelector(':scope>thead tr') ||
 							(!!fc.length && fc.every((c) => tn(c) === 'th'));
-					out.push({
-						type: 'table',
-						...(hdr && { data: { headerRow: true } }),
+					add('table', hdr ? { headerRow: true } : undefined, {
 						children: rows.map((row, ri) => ({
 							type: 'tableRow',
-							children: Array.from({ length: cols }, (_, ci) => {
-								const cell = row[ci];
-								if (!cell) return { type: 'tableCell' };
-								const [c, cs, rawRs] = cell,
-									runs = flattenRuns({ type: '', children: parse(c) }),
-									rs = min(rawRs, rows.length - ri),
+							children: Array.from({ length: padRow ? cols : row.length }, (_, ci) => {
+								const cell = row[ci],
+									runs = cell ? flattenRuns({ type: '', children: parse(cell[0]) }) : [],
+									cs = cell ? cell[1] : 1,
+									rs = cell ? min(cell[2], rn - ri) : 1,
 									data: Record<string, number> = {};
 								if (cs > 1) data.colspan = cs;
 								if (rs > 1) data.rowspan = rs;
@@ -272,7 +273,7 @@ export const parseHtmlToBlocks = (
 				const isPre = tag === 'pre';
 				let type = dt;
 				let data: Record<string, unknown> | undefined;
-				if (tag[0] === 'h') ((type = 'heading'), (data = { level: Math.min(3, +tag[1]!) }));
+				if (tag[0] === 'h') ((type = 'heading'), (data = { level: min(3, +tag[1]!) }));
 				else if (tag === 'blockquote') type = 'quote';
 				else if (isPre) {
 					const lang = ga(el, DL);
@@ -282,11 +283,12 @@ export const parseHtmlToBlocks = (
 					const lk = ga(el, LIST);
 					if (lk === 'todo') ((type = 'todo'), (data = { checked: ga(el, CHK) === 'true' }));
 					else type = lk === 'ordered' || tn(el.parentElement) === 'ol' ? 'ordered' : 'bullet';
-				} else if (inherit) ({ type, data } = inherit);
+				} else if (inherit) [type, data] = inherit;
 				const before = out.length;
-				let inh = tag === 'li' || tag === 'blockquote' ? { type, data } : undefined;
+				let inh: readonly [string, Record<string, unknown> | undefined] | undefined =
+					tag === 'li' || tag === 'blockquote' ? [type, data] : undefined;
 				for (const c of el.childNodes) {
-					const pass = inh && c.nodeType === 1 && BLOCK_TAG_RE.test(tn(c)) ? inh : undefined;
+					const pass = inh && BLOCK_TAG_RE.test(tn(c)) ? inh : undefined;
 					if (pass) inh = undefined;
 					walk(c, isPre ? {} : marks, isPre, pass);
 				}
@@ -302,12 +304,9 @@ export const parseHtmlToBlocks = (
 			const next: Marks = { ...marks },
 				style = ga(el, 'style'),
 				st: Record<string, string> = {};
-			if (style)
-				for (const p of style.split(';')) {
-					const i = p.indexOf(':');
-					if (i > 0) st[p.slice(0, i).trim().toLowerCase()] = p.slice(i + 1).trim();
-				}
-			const fw = st['font-weight'] ?? '',
+			for (const [, k, v] of style.matchAll(/([^:;]+):([^;]+)/g))
+				st[k!.trim().toLowerCase()] = v!.trim();
+			const fw = st['font-weight']!,
 				bg = safeCssColor(st[BG]),
 				tm = TAG_TO_MARK[tag];
 			if (tm) next[tm] = true;
@@ -326,8 +325,8 @@ export const parseHtmlToBlocks = (
 			}
 			if (style) {
 				if (/^(?:bold|bolder)$/i.test(fw) || +fw >= 600) next.bold = true;
-				if (/^(?:italic|oblique)$/i.test(st['font-style'] ?? '')) next.italic = true;
-				const td = st['text-decoration'] || st['text-decoration-line'] || '';
+				if (/^(?:italic|oblique)$/i.test(st['font-style']!)) next.italic = true;
+				const td = (st['text-decoration'] || st['text-decoration-line'])!;
 				if (/underline/i.test(td)) next.underline = true;
 				if (/line-through/i.test(td)) next.strike = true;
 				if (tag !== 'mark') {
@@ -342,10 +341,11 @@ export const parseHtmlToBlocks = (
 		flush();
 		return out;
 	};
-	return parse(
-		new DOMParser().parseFromString(
-			/^\s*<t(?:[rdh]|body|head|foot)\b/i.test(html) ? `<table>${html}</table>` : html,
-			'text/html'
-		).body
-	);
+	const body = new DOMParser().parseFromString(
+		/^\s*<t(?:[rdh]|body|head|foot)\b/i.test(html) ? `<table>${html}</table>` : html,
+		'text/html'
+	).body;
+	// Reserve literal cells in later tables before spending the expansion budget.
+	let spanLeft = 1e4 - body.querySelectorAll('tr>td,tr>th').length;
+	return parse(body);
 };

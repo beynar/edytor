@@ -93,30 +93,29 @@ const tokenCache = /* @__PURE__ */ new Map<string, InlineDecoration[]>();
 const loading = /* @__PURE__ */ new Set<string>();
 const grammarListeners = /* @__PURE__ */ new Set<() => void>();
 
-const loadGrammar = ({ grammar, load }: CodeLanguage): void => {
-	if (!grammar || !load || grammars.has(grammar) || loading.has(grammar)) return;
-	loading.add(grammar);
-	void load().then(
-		(defs) => {
-			for (const d of defs) grammars.set(d.name, d);
-			highlighter = createHighlighter({ languages: [...grammars.values()] });
-			tokenCache.clear();
-			for (const fn of grammarListeners) fn();
-		},
-		() => loading.delete(grammar)
-	);
-};
-
 const resolveLanguage = (id: unknown): CodeLanguage => {
 	const raw = str(id).trim().toLowerCase();
 	const aliased = raw === 'js' ? 'javascript' : raw === 'ts' ? 'typescript' : raw;
 	return CODE_LANGUAGES.find((l) => l.id === aliased) ?? CODE_LANGUAGES[8]!;
 };
 
-const tokenize = (text: string, language: CodeLanguage): readonly InlineDecoration[] => {
-	const grammar = language.grammar;
-	if (!text || !grammar || !grammars.has(grammar))
-		return (text && grammar && loadGrammar(language), []);
+const tokenize = (text: string, { grammar, load }: CodeLanguage): readonly InlineDecoration[] => {
+	if (!text || !grammar) return [];
+	if (!grammars.has(grammar)) {
+		if (load && !loading.has(grammar)) {
+			loading.add(grammar);
+			void load().then(
+				(defs) => {
+					for (const d of defs) grammars.set(d.name, d);
+					highlighter = createHighlighter({ languages: [...grammars.values()] });
+					tokenCache.clear();
+					for (const fn of grammarListeners) fn();
+				},
+				() => loading.delete(grammar)
+			);
+		}
+		return [];
+	}
 	const key = text.length <= 20_000 ? `${grammar}\0${text}` : '';
 	let out = key ? tokenCache.get(key) : undefined;
 	if (!out) {
@@ -363,17 +362,17 @@ export const codePlugin = (): Plugin => (editor) => {
 				return void (delSpace = [block, offset, now]);
 			// Prevent macOS/iOS double-space period substitution inside code blocks
 			const rawIns =
-				len === 1
-					? ins
-					: len === 2 &&
-						  !ins &&
-						  op2!.op === 'splice' &&
-						  op2!.block === block &&
-						  op2!.offset === offset &&
-						  !op2!.del
-						? op2!.ins
-						: undefined;
-			const rep = del ? text.slice(offset, offset + del) : '';
+					len === 1
+						? ins
+						: len === 2 &&
+							  !ins &&
+							  op2!.op === 'splice' &&
+							  op2!.block === block &&
+							  op2!.offset === offset &&
+							  !op2!.del
+							? op2!.ins
+							: undefined,
+				rep = del ? text.slice(offset, offset + del) : '';
 			if (rep.endsWith(' ')) {
 				const pre = rep.slice(0, -1);
 				if (isPer(rawIns, pre)) return void set(offset + del + 1, `${rep} `);
@@ -382,11 +381,11 @@ export const codePlugin = (): Plugin => (editor) => {
 			if (!del && isPer(rawIns) && ds?.[0] === block && ds[1] === offset && now - ds[2] < 150)
 				return void set(offset + 2, '  ');
 			if (len !== 1 || del || typeof ins !== 'string' || ins.length !== 1) return;
-			const next = text[offset] ?? '';
+			const next = text[offset] ?? '',
+				close = PAIRS[ins];
 			if (tx.origin === 'dom-adopt')
 				return void (ins === '.' && next === ' ' && set(offset + 2, ' '));
 			if (CLOSERS.includes(ins) && next === ins) return void set(offset + 1);
-			const close = PAIRS[ins];
 			if (close && !/\w/.test((close === ins ? (text[offset - 1] ?? '') : '') + next))
 				set(offset + 1, ins + close);
 		},

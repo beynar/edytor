@@ -4,6 +4,7 @@ import { isCollapsed, isRange } from '../core/selection.js';
 import type { BlockId, Point, Selection } from '../core/types.js';
 import { elOf, rect as rectOf, styleOf } from '../utils/dom.js';
 
+/* @__NO_SIDE_EFFECTS__ */
 export const edAttr = (s: string) => `data-edytor-${s}`;
 export const BLOCK_ATTR = edAttr('block');
 export const CONTENT_ATTR = edAttr('content');

@@ -7,7 +7,6 @@ import {
 	blockNodeOf,
 	buildInline,
 	insertSpecsAt,
-	isLiveIn,
 	moveBlocksTo,
 	ownText,
 	view as modelView,
@@ -116,14 +115,22 @@ const slotOf = (
 		v as typeof v & { readonly slots: ReadonlyMap<BlockId, { readonly parent: BlockId | null }> }
 	).slots.get(id);
 
+// Both index views keep a slot exactly for each live block. Inserting after
+// a missing reference appends, including when a merge crosses parents.
+const afterBlock = (v: ModelView, parent: BlockId | null, id: BlockId): number => {
+	const siblings = v.kids.get(parent) ?? [];
+	const index = slotOf(v, id)?.parent === parent ? siblings.findIndex((k) => k.id === id) : -1;
+	return index < 0 ? siblings.length : index + 1;
+};
+
 const hashSeedWriter = (raw: string): number => {
 	let h = 0x811c9dc5;
 	for (let i = 0; i < raw.length; i++) h = Math.imul(h ^ raw.charCodeAt(i), 0x01000193);
 	return h >>> 6 || 1;
 };
 
-const toCrdtSpec = (spec: BlockSpec, mint?: (p: string) => string): CrdtBlockSpec => ({
-	id: spec.id ?? (mint ? mint('b') : nextId('b')),
+const toCrdtSpec = (spec: BlockSpec, mint: (p: string) => string = nextId): CrdtBlockSpec => ({
+	id: spec.id ?? mint('b'),
 	type: spec.type,
 	...(spec.data ? { data: spec.data } : {}),
 	...(spec.runs?.length
@@ -133,7 +140,7 @@ const toCrdtSpec = (spec: BlockSpec, mint?: (p: string) => string): CrdtBlockSpe
 						'atom' in r
 							? {
 									kind: 'inline',
-									id: r.id ?? (mint ? mint('a') : nextId('a')),
+									id: r.id ?? mint('a'),
 									type: r.type,
 									data: r.data ?? {}
 								}
@@ -289,7 +296,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		const removed = new Set<BlockId>();
 		const expandRemoved = (id: BlockId) => {
 			removed.add(id);
-			for (const cid of prevKids.get(id) ?? []) if (!isLiveIn(v, cid)) expandRemoved(cid);
+			for (const cid of prevKids.get(id) ?? []) if (!slotOf(v, cid)) expandRemoved(cid);
 		};
 		for (const id of rep.removed) expandRemoved(id);
 		for (const [p, ids] of rep.order) {
@@ -420,7 +427,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 								const { blocks, own } = v;
 								switch (op.op) {
 									case 'splice': {
-										if (!isLiveIn(v, op.block)) break;
+										if (!slotOf(v, op.block)) break;
 										const total = ownedLength(displayOf(op.block, blocks, own, undefined, true)!);
 										const off = Math.max(0, Math.min(op.offset, total));
 										const del = Math.min(Math.max(0, op.del), total - off);
@@ -451,7 +458,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										break;
 									}
 									case 'format': {
-										if (!isLiveIn(v, op.block) || op.len <= 0) break;
+										if (!slotOf(v, op.block) || op.len <= 0) break;
 										const total = ownedLength(displayOf(op.block, blocks, own, undefined, true)!);
 										const off = Math.max(0, Math.min(op.offset, total));
 										const len = Math.min(op.len, total - off);
@@ -468,7 +475,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										break;
 									}
 									case 'insert': {
-										if (!op.blocks.length || (op.parent !== null && !isLiveIn(v, op.parent))) break;
+										if (!op.blocks.length || (op.parent !== null && !slotOf(v, op.parent))) break;
 										insertSpecsAt(
 											doc,
 											placeView(v, pass),
@@ -481,7 +488,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 									}
 									case 'remove': {
 										const delKey = DEL_PREFIX + doc.clientID;
-										const live = [...new Set(op.ids.filter((id) => isLiveIn(v, id)))];
+										const live = [...new Set(op.ids.filter((id) => slotOf(v, id)))];
 										if (!live.length) break;
 										const remSet = new Set(live);
 										const order = op.promote
@@ -499,9 +506,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 													.filter((k) => !remSet.has(k));
 												const pos = slotOf(v2, id);
 												if (kids.length && pos) {
-													const siblings = v2.kids.get(pos.parent) ?? [];
-													const idx = siblings.findIndex((k) => k.id === id);
-													moveTo(v2, kids, pos.parent, idx >= 0 ? idx + 1 : siblings.length);
+													moveTo(v2, kids, pos.parent, afterBlock(v2, pos.parent, id));
 												}
 												markDeleted(id);
 											} else {
@@ -514,12 +519,12 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 									}
 									case 'move': {
 										const ids = pruneMoveIds(
-											op.ids.filter((id) => isLiveIn(v, id)),
+											op.ids.filter((id) => slotOf(v, id)),
 											(id) => slotOf(v, id)?.parent ?? null
 										);
 										if (
 											!ids.length ||
-											(op.parent !== null && !isLiveIn(v, op.parent)) ||
+											(op.parent !== null && !slotOf(v, op.parent)) ||
 											hasAncIn(v, op.parent, (c) => ids.includes(c))
 										)
 											break;
@@ -537,7 +542,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										const node =
 											op.target === null
 												? doc.get(DOC_DATA_ROOT)
-												: isLiveIn(v, op.target)
+												: slotOf(v, op.target)
 													? blockNodeOf(doc, op.target)
 													: undefined;
 										if (!node) break;
@@ -551,12 +556,10 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										break;
 									}
 									case 'split': {
-										if (!isLiveIn(v, op.block)) break;
+										if (!slotOf(v, op.block)) break;
 										needStream(op.block);
 										const v2 = view();
 										const parent = slotOf(v2, op.block)?.parent ?? null;
-										const siblings = v2.kids.get(parent) ?? [];
-										const posIdx = siblings.findIndex((k) => k.id === op.block);
 										writeSplit(
 											doc,
 											op.block,
@@ -569,15 +572,15 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 													defaultType
 											},
 											parent,
-											posIdx >= 0 ? posIdx + 1 : siblings.length,
+											afterBlock(v2, parent, op.block),
 											v2
 										);
 										break;
 									}
 									case 'merge': {
 										if (
-											!isLiveIn(v, op.from) ||
-											!isLiveIn(v, op.into) ||
+											!slotOf(v, op.from) ||
+											!slotOf(v, op.into) ||
 											op.from === op.into ||
 											hasAncIn(v, slotOf(v, op.into)?.parent ?? null, (c) => c === op.from)
 										)
@@ -586,12 +589,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 										const v2 = view();
 										const kids = (v2.kids.get(op.from) ?? []).map((k) => k.id);
 										if (kids.length) {
-											const intoKids = v2.kids.get(op.into) ?? [];
-											const fromIdx =
-												slotOf(v2, op.from)?.parent === op.into
-													? intoKids.findIndex((k) => k.id === op.from)
-													: -1;
-											moveTo(v2, kids, op.into, fromIdx >= 0 ? fromIdx + 1 : intoKids.length);
+											moveTo(v2, kids, op.into, afterBlock(v2, op.into, op.from));
 										}
 										frame.quiet(() => claimInto(view().own, op.from, op.into));
 										break;
@@ -676,12 +674,12 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	const block = (id: BlockId): BlockRecord | undefined => {
 		const v = view();
 		const rec = v.blocks.get(id);
-		if (!rec || !isLiveIn(v, id)) return undefined;
 		const slot = slotOf(v, id);
+		if (!rec || !slot) return undefined;
 		return {
 			id,
 			type: runsView.displayType(id) ?? rec.type,
-			parent: slot?.parent ?? null,
+			parent: slot.parent,
 			data: readData(rec.node) ?? {},
 			runs: runsView.runs(id).map(fromCrdtRun)
 		};
@@ -782,7 +780,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			if (i === null) return null;
 			const s = own.streamAt(anchor.b, i);
 			const owner = s === undefined ? DEAD : own.ownerOf(s.block);
-			if (typeof owner !== 'string' || !isLiveIn(v, owner)) return null;
+			if (typeof owner !== 'string' || !slotOf(v, owner)) return null;
 			let offset = 0;
 			for (const seg of own.display(owner) ?? []) {
 				if (seg.block === s!.block && seg.i0 <= i && i <= seg.i1)

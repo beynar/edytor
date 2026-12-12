@@ -45,6 +45,7 @@ import {
 export const EDYTOR_FRAGMENT_MIME = 'application/x-edytor-fragment';
 export const SAFE_HREF = /^(?:https?:|mailto:|\/(?!\/)|#)/i;
 export const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
+const isArr = Array.isArray;
 
 export const registerFilePasteHandler =
 	portSetter<(editor: Editor, files: readonly File[]) => boolean>('filePaste');
@@ -112,7 +113,7 @@ export const cloneSpec = (
 		(!isStructuralChild(editor, raw) ||
 			(parentType !== null && editor.blocks.get(parentType)?.defaultChild === raw));
 	const type = ok ? raw : editor.defaultBlockType;
-	const runs = Array.isArray(spec?.runs)
+	const runs = isArr(spec?.runs)
 		? spec.runs.flatMap((r): ContentRun[] => {
 				if (!isObj(r)) return [];
 				if (r.atom)
@@ -130,15 +131,15 @@ export const cloneSpec = (
 				return [hasKeys(marks) ? { text, marks } : { text }];
 			})
 		: undefined;
-	const children = Array.isArray(spec?.children)
+	const children = isArr(spec?.children)
 		? spec.children.map((c) => cloneSpec(editor, c, type))
 		: undefined;
 	return {
 		id: nextId('b'),
 		type,
-		...(ok && isObj(spec.data) ? { data: clone(spec.data) } : {}),
-		...(runs?.length ? { runs } : {}),
-		...(children?.length ? { children } : {})
+		...(ok && isObj(spec.data) && { data: clone(spec.data) }),
+		...(runs?.length && { runs }),
+		...(children?.length && { children })
 	};
 };
 
@@ -187,7 +188,7 @@ export const serializeSelection = (
 	return {
 		plain: plains.join('\n'),
 		html: htmls.join(''),
-		...(specs.length ? { fragment: JSON.stringify(specs) } : {})
+		...(specs.length && { fragment: JSON.stringify(specs) })
 	};
 };
 
@@ -358,8 +359,8 @@ export const moveTextRange = (
 		return [
 			{
 				type: b.type,
-				...(hasKeys(b.data) ? { data: { ...b.data } } : {}),
-				...(runs.length ? { runs } : {})
+				...(hasKeys(b.data) && { data: { ...b.data } }),
+				...(runs.length && { runs })
 			}
 		];
 	});
@@ -404,7 +405,7 @@ export const pasteDataTransfer = (
 	if (rawFrag) {
 		try {
 			const parsedFrag = JSON.parse(rawFrag);
-			if (Array.isArray(parsedFrag) && parsedFrag.length)
+			if (isArr(parsedFrag) && parsedFrag.length)
 				return !!editor.transact((tx) =>
 					insertPastedInTx(editor, tx, parsedFrag as BlockSpec[], { asBlocks: true })
 				);

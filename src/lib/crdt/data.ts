@@ -62,6 +62,7 @@ type Entry_ = { id?: string; keep?: boolean; value?: unknown };
 type EditCtx = { rand?: () => number; client: number; out?: SlotWrite[] };
 
 const tree = (p = '', v?: unknown): Tree => ({ p, v, k: new Map() });
+const EMPTY_TREE = tree();
 const kid = (t: Tree, s: string): Tree => getOr(t.k, s, () => tree(t.p ? `${t.p}/${s}` : s));
 const enc = (k: string) => k.replace(/~/g, '~0').replace(/\//g, '~1');
 const dec = (s: string) => s.replace(/~1/g, '/').replace(/~0/g, '~');
@@ -79,12 +80,12 @@ const itemsOf = (t: Tree): string[] => t.items ?? [];
 const isArr = (t: Tree) => Array.isArray(t.v) || itemsOf(t).length > 0;
 /** The item `seg` names among `items`: by its id (`~…`) or by its index. */
 const itemAt = (items: string[], seg: string): string | undefined =>
-	itemish(seg) ? items.find((i) => i === seg) : items[index(seg)];
+	itemish(seg) ? (items.includes(seg) ? seg : undefined) : items[index(seg)];
 
 /** Whether `t` holds a non-empty object or array as one leaf (no subtree under it). */
 const closed = (t: Tree): boolean =>
-	t.k.size === 0 &&
-	itemsOf(t).length === 0 &&
+	!t.k.size &&
+	!itemsOf(t).length &&
 	t.v !== null &&
 	typeof t.v === 'object' &&
 	Object.keys(t.v).length > 0;
@@ -104,7 +105,7 @@ const open = (t: Tree): Tree => {
 const valueOf = (t: Tree): unknown => {
 	if (closed(t)) return valueOf(open(tree(t.p, t.v)));
 	const items = itemsOf(t);
-	if (items.length) return items.map((id) => valueOf(t.k.get(id) ?? tree()) ?? null);
+	if (items.length) return items.map((id) => valueOf(t.k.get(id) ?? EMPTY_TREE) ?? null);
 	const keys: [string, unknown][] = [];
 	for (const [s, c] of t.k) {
 		if (itemish(s)) continue;
@@ -244,7 +245,7 @@ const lay = (ctx: EditCtx, t: Tree, entries: Entry_[]): void => {
 const assign = (ctx: EditCtx, t: Tree, value: unknown): void => {
 	if (Array.isArray(value) && itemsOf(open(t)).length) {
 		const old = itemsOf(t);
-		const was = old.map((id) => canonKey(valueOf(t.k.get(id) ?? tree()) ?? null));
+		const was = old.map((id) => canonKey(valueOf(t.k.get(id) ?? EMPTY_TREE) ?? null));
 		const entries: Entry_[] = [];
 		let i = 0;
 		let j = 0;
@@ -280,15 +281,13 @@ const assign = (ctx: EditCtx, t: Tree, value: unknown): void => {
 const walk = (t: Tree | undefined, path: readonly string[], create?: boolean): Tree | undefined => {
 	for (const k of path) {
 		if (!t) return;
-		if (isArr(open(t))) {
-			const item = itemAt(itemsOf(t), k);
-			t = item === undefined ? undefined : create ? kid(t, item) : t.k.get(item);
-		} else if (itemish(k)) return;
-		else {
+		let s: string | undefined;
+		if (isArr(open(t))) s = itemAt(itemsOf(t), k);
+		else if (!itemish(k)) {
 			if (create) t.v = undefined;
-			const s = enc(segmentKey(k));
-			t = create ? kid(t, s) : t.k.get(s);
+			s = enc(segmentKey(k));
 		}
+		t = s === undefined ? undefined : create ? kid(t, s) : t.k.get(s);
 	}
 	return t && open(t);
 };
@@ -328,7 +327,7 @@ const applyOne = (ctx: EditCtx, root: Tree, { path, value, splice, order }: Data
 	} else if (!items) {
 		if (itemish(k)) return false;
 		const s = enc(segmentKey(k));
-		if (value !== undefined) assign(ctx, walk(at, [k], true)!, value);
+		if (value !== undefined) ((at.v = undefined), assign(ctx, open(kid(at, s)), value));
 		else {
 			const gone = at.k.get(s);
 			if (gone) drop(ctx, gone);
@@ -347,6 +346,10 @@ const applyOne = (ctx: EditCtx, root: Tree, { path, value, splice, order }: Data
 	return true;
 };
 
+const applyAll = (ctx: EditCtx, root: Tree, patches: readonly DataPatch[]) =>
+	patches.every((p) => applyOne(ctx, root, p));
+const docOf = (node: EngineNode) => asEngineDoc(node.doc as never);
+
 const leavesOf = (node: EngineNode): Map<string, unknown> => {
 	const out = new Map<string, unknown>();
 	for (const key of node.attrKeys())
@@ -359,7 +362,7 @@ const slotsOf = (node: EngineNode): { slots: Slots; entries: Map<string, Entry[]
 	const slots: Slots = new Map();
 	const entries = new Map<string, Entry[]>();
 	if (node.doc == null) return { slots, entries };
-	for (const e of entriesOf(asEngineDoc(node.doc as never), node)) {
+	for (const e of entriesOf(docOf(node), node)) {
 		if (!isDataSlot(e.value)) continue;
 		const { p, i } = e.value;
 		const key = `${p}\u0000${i}`;
@@ -381,13 +384,7 @@ const readNode = (node?: EngineNode) => {
 
 /** A new node's data, as the writes that give it (its leaves and its arrays' slots). */
 export const dataWrites = (data: unknown): DataWrite[] => {
-	if (!isObject(data)) return [];
-	let any = false;
-	for (const _ in data) {
-		any = true;
-		break;
-	}
-	if (!any) return [];
+	if (!isObject(data) || !Object.keys(data).length) return [];
 	const t = tree();
 	const out: SlotWrite[] = [];
 	assign({ client: 0, out }, t, data);
@@ -409,7 +406,7 @@ const collapse = (root: Tree, atomic: readonly string[]) => {
 	for (const key of atomic) {
 		let t: Tree | undefined = root;
 		for (const s of slotPath(key).split('/')) t = t?.k.get(s);
-		if (!t || (t.k.size === 0 && itemsOf(t).length === 0)) continue;
+		if (!t || (!t.k.size && !itemsOf(t).length)) continue;
 		t.v = valueOf(t);
 		t.k.clear();
 		t.items = t.unslotted = undefined;
@@ -426,14 +423,9 @@ const underAtomic = (path: string, atomic: readonly string[]): boolean =>
 
 /** `node`'s data (`undefined` when it has none). */
 export const readData = (node: EngineNode): JsonObj | undefined => {
-	let hasLeaf = false;
-	for (const key of node.attrKeys())
-		if (key.startsWith(DATA_LEAF_PREFIX)) {
-			hasLeaf = true;
-			break;
-		}
-	if (!hasLeaf && firstItem(node) === null) return undefined;
-	return valueOf(readNode(node).root) as JsonObj | undefined;
+	const now = leavesOf(node);
+	if (!now.size && firstItem(node) === null) return undefined;
+	return valueOf(treeOf(now, slotsOf(node).slots)) as JsonObj | undefined;
 };
 
 /**
@@ -441,7 +433,7 @@ export const readData = (node: EngineNode): JsonObj | undefined => {
  * in `node`'s data, in order; `[]` where no array is.
  */
 export const itemIds = (node: EngineNode, path: readonly string[]): string[] =>
-	itemsOf(walk(readNode(node).root, path) ?? tree());
+	itemsOf(walk(readNode(node).root, path) ?? EMPTY_TREE);
 
 /**
  * `node`'s data as it reads once `patches` are applied (nothing written),
@@ -454,11 +446,11 @@ export const previewData = (
 	patches: readonly DataPatch[]
 ): { data: JsonObj; ids: (path: readonly string[]) => string[] } | null => {
 	const { slots, root } = readNode(node);
-	if (!patches.every((p) => applyOne(DERIVED, root, p))) return null;
+	if (!applyAll(DERIVED, root, patches)) return null;
 	const known = new Set([...slots.values()].flat());
 	return {
 		data: (valueOf(root) as JsonObj | undefined) ?? {},
-		ids: (path) => itemsOf(walk(root, path) ?? tree()).map((id) => (known.has(id) ? id : ''))
+		ids: (path) => itemsOf(walk(root, path) ?? EMPTY_TREE).map((id) => (known.has(id) ? id : ''))
 	};
 };
 
@@ -466,8 +458,7 @@ export const previewData = (
 export const applyPatch = (data: JsonObj, patches: readonly DataPatch[]): JsonObj | null => {
 	const root = tree();
 	assign(DERIVED, root, data);
-	if (!patches.every((p) => applyOne(DERIVED, root, p))) return null;
-	return (valueOf(root) as JsonObj | undefined) ?? {};
+	return applyAll(DERIVED, root, patches) ? ((valueOf(root) as JsonObj | undefined) ?? {}) : null;
 };
 
 /**
@@ -489,8 +480,7 @@ export const patchWrites = (
 	const { now, root } = readNode(node);
 	const before = valueOf(root);
 	const seq: SlotWrite[] = [];
-	const ctx: EditCtx = { rand, client, out: seq };
-	if (!patches.every((p) => applyOne(ctx, root, p))) return null;
+	if (!applyAll({ rand, client, out: seq }, root, patches)) return null;
 	if (jsonEquals(before, valueOf(root))) return [];
 	const want = collapse(root, atomic);
 	const leaves: LeafWrite[] = [];
@@ -523,7 +513,7 @@ export const writeData = (node: EngineNode, writes: Iterable<DataWrite>): void =
 			}
 			continue;
 		}
-		const doc = asEngineDoc(node.doc as never);
+		const doc = docOf(node);
 		const { slots, entries } = slotsOf(node);
 		const of = (id: string | undefined): Entry[] => entries.get(`${path}\u0000${id}`) ?? [];
 		if (seq === 'remove') {

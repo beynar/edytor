@@ -155,20 +155,18 @@ const boundIn = (row: LiveRow, it: RowItem, first: boolean): number => {
  * walk finds a boundary the row does not hold (the caller rescans).
  */
 export const gapOfItem = (row: LiveRow, it: RowItem): number => {
-	if (row.bounds.length === 0) return 0;
-	let l = it.left ?? null;
-	let r = it.right ?? null;
-	while (l !== null || r !== null) {
-		if (l !== null) {
+	if (!row.bounds.length) return 0;
+	let l = it.left ?? null,
+		r = it.right ?? null;
+	while (l || r) {
+		if (l) {
 			const j = boundIn(row, l, false);
-			if (j === -2) return -1;
-			if (j >= 0) return j + 1;
+			if (j !== -1) return j === -2 ? -1 : j + 1;
 			l = l.left ?? null;
 		}
-		if (r !== null) {
+		if (r) {
 			const j = boundIn(row, r, true);
-			if (j === -2) return -1;
-			if (j >= 0) return j;
+			if (j !== -1) return j === -2 ? -1 : j;
 			r = r.right ?? null;
 		}
 	}
@@ -216,11 +214,16 @@ export const segmentOfCut = (row: LiveRow, cut: string | null): number => {
 export const headOf = (row: LiveRow, k: number): BlockId | null =>
 	k === 0 ? row.head : row.heads[k - 1];
 
+const segBounds = (row: LiveRow, k: number): [number, number] => [
+	k ? row.cuts[k - 1] : -1,
+	k < row.cuts.length ? row.cuts[k] : row.bounds.length
+];
+
 /** The claims of segment `k`: its claim items, in text order. */
 export const segmentClaims = (row: LiveRow, k: number): Claim[] => {
-	const out: Claim[] = [];
-	const hi = k < row.cuts.length ? row.cuts[k] : row.bounds.length;
-	for (let j = k === 0 ? 0 : row.cuts[k - 1] + 1; j < hi; j++) {
+	const out: Claim[] = [],
+		[lo, hi] = segBounds(row, k);
+	for (let j = lo + 1; j < hi; j++) {
 		const b = row.bounds[j];
 		if (b.m !== undefined) out.push({ m: b.m, stamp: b.stamp });
 	}
@@ -229,11 +232,10 @@ export const segmentClaims = (row: LiveRow, k: number): Claim[] => {
 
 /** Segment `k` as a {@link Stream} of `block`. */
 export const streamOfSegment = (row: LiveRow, k: number, block: BlockId): Stream => {
-	const lo = k === 0 ? -1 : row.cuts[k - 1];
-	const hi = k < row.cuts.length ? row.cuts[k] : row.bounds.length;
-	const start = lo < 0 ? 0 : boundAt(row, lo) + 1;
-	const end = hi === row.bounds.length ? rowLength(row) : boundAt(row, hi);
-	const inert: number[] = [];
+	const [lo, hi] = segBounds(row, k),
+		start = lo < 0 ? 0 : boundAt(row, lo) + 1,
+		end = hi === row.bounds.length ? rowLength(row) : boundAt(row, hi),
+		inert: number[] = [];
 	for (let j = lo + 1; j < hi; j++) inert.push(boundAt(row, j));
 	return { block, home: row.home, text: row.text, start, end, inert };
 };

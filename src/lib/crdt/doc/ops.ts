@@ -195,7 +195,7 @@ export type OpsHost = {
 	blockDataOf: (id: BlockId) => JsonObj | undefined;
 	childrenIds: (parent: BlockId | null) => BlockId[];
 	positionOf: (id: BlockId) => Destination | null;
-	parentOf?: (id: BlockId) => BlockId | null;
+	parentOf: (id: BlockId) => BlockId | null;
 	ancestorsOf: (id: BlockId) => BlockId[];
 	next: (id: BlockId) => BlockId | null;
 	previous: (id: BlockId) => BlockId | null;
@@ -219,26 +219,32 @@ export const PART = { head: 0, kept: 1, with: 2, self: 3, after: 4 } as const;
 export type NewInline = Omit<InlineSpec, 'id'> & { id?: string };
 
 /** The prepared ops of one facade over its reads. */
-export const docOps = (c: OpsHost) => {
+export const docOps = (c: OpsHost & RolePreds) => {
 	const {
 		roles,
 		collides,
 		blockTypeOf,
 		childrenIds,
 		positionOf,
+		parentOf,
 		ancestorsOf,
 		displayLength,
 		live,
-		contentTarget
+		contentTarget,
+		isVoid,
+		isIsland,
+		isLines,
+		islandOf,
+		insideIsland,
+		insideItem,
+		isCellKind
 	} = c;
-	const parentOf = c.parentOf ?? ((id: BlockId): BlockId | null => positionOf(id)?.parent ?? null);
-	const rp = rolePreds(roles, blockTypeOf, parentOf, ancestorsOf, childrenIds);
-	const { isVoid, isIsland, isLines, islandOf, insideIsland, insideItem, isCellKind } = rp;
 	const chainOf = (id: BlockId | null): BlockId[] => (id === null ? [] : [id, ...ancestorsOf(id)]);
 	const specIds = (list: readonly BlockSpec[]) => list.map((s) => s.id);
-
-	const isContainer = (id: BlockId): boolean => roles.of(blockTypeOf(id) ?? '').container;
-	const rendersContent = (id: BlockId): boolean => roles.of(blockTypeOf(id) ?? '').rendersContent;
+	const roleOfId = (id: BlockId) => roles.of(blockTypeOf(id) ?? '');
+	const isContainer = (id: BlockId): boolean => roleOfId(id).container;
+	const rendersContent = (id: BlockId): boolean => roleOfId(id).rendersContent;
+	const holds = (id: BlockId): boolean => contentTarget(id) && rendersContent(id);
 	const defaultChild = (parent: BlockId | null): string =>
 		roles.of(parent === null ? null : (blockTypeOf(parent) ?? null)).child;
 	const kindToCopy = (id: BlockId): string => blockTypeOf(id) ?? defaultChild(parentOf(id));
@@ -269,13 +275,13 @@ export const docOps = (c: OpsHost) => {
 		const to = parent == null ? parent : ref(parent);
 		for (const id of list) {
 			if (!live(id) || insideIsland(id) || isCellKind(blockTypeOf(id))) return false;
-			if (to !== undefined && rp.isRowKind(blockTypeOf(id)) && (to === null || parentOf(id) !== to))
+			if (to !== undefined && c.isRowKind(blockTypeOf(id)) && (to === null || parentOf(id) !== to))
 				return false;
 		}
 		if (to == null) return true;
 		if (!live(to) || isVoid(to)) return false;
 		if (!list.every((id) => parentOf(id) === to || fits(to, kindOf(id)))) return false;
-		if (insideItem(to) && list.some(rp.holdsLayout)) return false;
+		if (insideItem(to) && list.some(c.holdsLayout)) return false;
 		return !chainOf(to).some((a) => isIsland(a) || list.includes(a));
 	};
 
@@ -293,14 +299,11 @@ export const docOps = (c: OpsHost) => {
 	const canMerge = (fromId: BlockId, intoId: BlockId): boolean => {
 		fromId = ref(fromId);
 		intoId = ref(intoId);
+		const ok = (id: BlockId) => live(id) && !isVoid(id) && !isCellKind(blockTypeOf(id));
 		if (
 			fromId === intoId ||
-			!live(fromId) ||
-			!live(intoId) ||
-			isVoid(fromId) ||
-			isVoid(intoId) ||
-			isCellKind(blockTypeOf(fromId)) ||
-			isCellKind(blockTypeOf(intoId)) ||
+			!ok(fromId) ||
+			!ok(intoId) ||
 			!rendersContent(intoId) ||
 			!(rendersContent(fromId) || isIsland(fromId))
 		)
@@ -419,7 +422,7 @@ export const docOps = (c: OpsHost) => {
 			const f = get?.() ?? null;
 			if (f !== fac) {
 				fac = f;
-				inst = f ? f({ ...c, ...rp }, helpers) : null;
+				inst = f ? f(c, helpers) : null;
 			}
 			return inst;
 		};
@@ -516,8 +519,8 @@ export const docOps = (c: OpsHost) => {
 	// ── placement ops ────────────────────────────────────────────
 	const insertBlocks = (dest: Destination, specs: readonly (BlockSpec | JSONBlock)[]): Prepared => {
 		const parent = ref(dest.parent);
-		const clean = specs.map((spec) => sanitizeSpec(spec));
-		if (parent !== null && (isVoid(parent) || rp.isLine(parent))) return REFUSED;
+		const clean = specs.map(sanitizeSpec);
+		if (parent !== null && (isVoid(parent) || c.isLine(parent))) return REFUSED;
 		if (!clean.length) return plan([], []);
 		return (parent !== null && !live(parent)) || collides(clean)
 			? REFUSED
@@ -597,9 +600,10 @@ export const docOps = (c: OpsHost) => {
 			if (run && kids0.indexOf(run.at(-1)!) + 1 === kids0.indexOf(id)) run.push(id);
 			else runs.push([id]);
 		}
+		const ins0 = (s: BlockSpec[]) => insertAt(levels[0]!, home, s);
 		const writes: PlanStep[] = [
-			...insertAt(levels[0]!, home, specs),
-			...(head ? insertAt(levels[0]!, home, [head]) : []),
+			...ins0(specs),
+			...(head ? ins0([head]) : []),
 			...place(specIds(specs), stands, part),
 			...runs.reverse().flatMap((run) => place(run, run[0]!, PART.self)),
 			...(head ? place([head.id], moved[0] ?? last, keep ? PART.with : PART.head) : [])
@@ -773,7 +777,7 @@ export const docOps = (c: OpsHost) => {
 			return !childrenIds(id).length && !displayLength(id) ? mergeForward(id) : REFUSED;
 		if (isContainer(prev) && !childrenIds(prev).length) return gone(id, prev);
 		if (prev === parentOf(id)) {
-			if (rp.isLayoutItem(prev)) {
+			if (c.isLayoutItem(prev)) {
 				const layout = parentOf(prev)!;
 				let into = c.previous(prev);
 				if (into === layout) into = c.previous(layout);
@@ -819,9 +823,9 @@ export const docOps = (c: OpsHost) => {
 			for (const kid of childrenIds(id)) (set.add(kid), whole(kid));
 		};
 		for (const id of [...set]) {
-			if (subtree || rp.isTable(id) || rp.isTableRow(id)) whole(id);
-			else if (rp.isLayout(id))
-				for (const kid of childrenIds(id)) if (rp.isLayoutItem(kid)) set.add(kid);
+			if (subtree || c.isTable(id) || c.isTableRow(id)) whole(id);
+			else if (c.isLayout(id))
+				for (const kid of childrenIds(id)) if (c.isLayoutItem(kid)) set.add(kid);
 		}
 		const roots = [...set].filter((id) => !set.has(parentOf(id)!));
 		const promoting = new Set<BlockId>();
@@ -839,7 +843,7 @@ export const docOps = (c: OpsHost) => {
 			walk(root);
 			members.push(...chunk);
 			if (kept.length) promoting.add(root);
-			const item = parent === null ? undefined : rp.itemKindOf(parent);
+			const item = parent === null ? undefined : c.itemKindOf(parent);
 			return [
 				...kept.flatMap((k) =>
 					settle(
@@ -954,7 +958,7 @@ export const docOps = (c: OpsHost) => {
 	): Prepared => {
 		id = ref(id);
 		const content = value.content?.map(sanitizeContentItem);
-		const children = value.children?.map((child) => sanitizeSpec(child));
+		const children = value.children?.map(sanitizeSpec);
 		if (!live(id) || (content !== undefined && !contentTarget(id))) return REFUSED;
 		const type = value.type === undefined ? undefined : ref(value.type);
 		if (children?.length && (type === undefined ? isVoid(id) : roles.of(type).childless))
@@ -1051,6 +1055,8 @@ export const docOps = (c: OpsHost) => {
 		return atom ? plan([id], [{ op: 'removeInline', id, offset: atom.at, inlineId }]) : REFUSED;
 	};
 
+	const atPos = (block: BlockId, offset = 0): DocPosition => ({ block, offset });
+
 	// ── range deletion ───────────────────────────────────────────
 	const delRange = (
 		from: DocPosition,
@@ -1059,19 +1065,19 @@ export const docOps = (c: OpsHost) => {
 		keepHead: boolean,
 		headSpent = false
 	): Prepared => {
-		const holds = (id: BlockId) => contentTarget(id) && rendersContent(id);
 		const [sb, eb] = [ref(from.block), ref(to.block)];
 		if (!holds(sb) || !holds(eb)) return REFUSED;
-		let s: DocPosition = { block: sb, offset: clamp(sb, from.offset)[0] };
-		let e: DocPosition = { block: eb, offset: clamp(eb, to.offset)[0] };
+		let s = atPos(sb, clamp(sb, from.offset)[0]);
+		let e = atPos(eb, clamp(eb, to.offset)[0]);
 		const { ids, at } = c.orderInfo();
 		let [atS, atE] = [at.get(sb)!, at.get(eb)!];
 		if (atS > atE || (sb === eb && s.offset > e.offset)) [s, e, atS, atE] = [e, s, atE, atS];
 		const [S, E] = [s.block, e.block];
 		if (S === E) return plan([S], cutText(S, s.offset, e.offset - s.offset), s);
-		if (rp.isTableCell(S) || rp.isTableCell(E)) return getTable()?.inTables(s, e, view) ?? REFUSED;
+		if (c.isTableCell(S) || c.isTableCell(E)) return getTable()?.inTables(s, e, view) ?? REFUSED;
 
 		const chain = ancestorsOf(E);
+		const chainSet = new Set(chain);
 		const headDies = !keepHead && s.offset === 0;
 		const goneHead = new Set(headDies || headSpent ? [S] : []);
 		const between = ids.slice(atS + 1, atE).filter((id) => !view.hidden?.(id, goneHead));
@@ -1085,10 +1091,9 @@ export const docOps = (c: OpsHost) => {
 		);
 		const top = partial.at(-1);
 		const sealed = top !== undefined && chain.slice(0, chain.indexOf(top) + 1).some(isIsland);
-		const spared = new Set(sealed ? chain : []);
-		const doomed = new Set(between.filter((id) => !spared.has(id) && !chain.includes(id)));
-		if (!sealed) partial.forEach((a) => doomed.add(a));
-		if (headDies && !spared.has(S)) doomed.add(S);
+		const doomed = new Set(between.filter((id) => !chainSet.has(id)));
+		if (!sealed) for (const a of partial) doomed.add(a);
+		if (headDies && !(sealed && chainSet.has(S))) doomed.add(S);
 		if (tailDies) doomed.add(E);
 
 		const home = sealed || top === undefined ? (tailGone ? E : undefined) : top;
@@ -1118,7 +1123,7 @@ export const docOps = (c: OpsHost) => {
 			island !== null &&
 			isLines(island) &&
 			doomed.has(island) &&
-			chain.includes(island)
+			chainSet.has(island)
 		)
 			return delRange(from, to, view, true, headDies);
 
@@ -1136,23 +1141,17 @@ export const docOps = (c: OpsHost) => {
 			);
 		const kept = [...rescued, ...(merges ? [E] : [])];
 		for (const id of doomed) if (!doomed.has(parentOf(id)!)) writes.push(remove(id, kept));
-		const allGone = new Set(doomed);
-		if (merges) allGone.add(E);
+		const allGone = new Set(merges ? [...doomed, E] : doomed);
 		writes.push(...dissolving(allGone, rescued, writes));
 
-		let caret: DocPosition | null = null;
-		if (!doomed.has(S)) caret = s;
-		else if (!gone(E)) caret = { block: E, offset: 0 };
-		else {
+		let caret: DocPosition | null = !doomed.has(S) ? s : !gone(E) ? atPos(E) : null;
+		if (!caret) {
 			const survives = (id: BlockId | null): boolean =>
 				id === null || rescued.includes(id) || (!gone(id) && survives(parentOf(id)));
 			const shown = (id: BlockId) => survives(id) && holds(id) && !view.hidden?.(id, allGone);
 			const prev = ids.slice(0, atE).findLast(shown);
-			if (prev !== undefined) caret = { block: prev, offset: displayLength(prev) };
-			else {
-				const after = ids.slice(atE + 1).find(shown);
-				if (after !== undefined) caret = { block: after, offset: 0 };
-			}
+			const hit = prev ?? ids.slice(atE + 1).find(shown);
+			if (hit !== undefined) caret = atPos(hit, prev !== undefined ? displayLength(prev) : 0);
 		}
 		return caret ? plan([caret.block], writes, caret) : delRange(from, to, view, true, headDies);
 	};
@@ -1191,11 +1190,7 @@ export const docOps = (c: OpsHost) => {
 			const p = insertBlocks(dest, placed);
 			const last = lines.at(-1)!;
 			return 'writes' in p
-				? plan(
-						p.ids,
-						[...p.writes, ...pre],
-						endOfList(placed) ?? { block: last.id, offset: lengthOf(last) }
-					)
+				? plan(p.ids, [...p.writes, ...pre], endOfList(placed) ?? atPos(last.id, lengthOf(last)))
 				: p;
 		};
 		if ('replace' in target || 'slot' in target) {
@@ -1222,14 +1217,14 @@ export const docOps = (c: OpsHost) => {
 			return atSlot(slot, pre);
 		}
 		const B = ref(target.block);
-		if (!contentTarget(B) || !rendersContent(B)) return REFUSED;
+		if (!holds(B)) return REFUSED;
 		const len = displayLength(B);
 		const [o] = clamp(B, target.offset);
 		const { parent, index } = positionOf(B)!;
 		unwrap(B);
 		const empty = !len && !childrenIds(B).length;
 		const inLines = parent !== null && isLines(parent);
-		const cell = rp.isTableCell(B);
+		const cell = c.isTableCell(B);
 		if (inLines || cell) lines = lines.flatMap(plainLine);
 		const apart = (l: FlowLine, under: BlockId | null) => {
 			const kind = l.type && fit(under, l.type);
@@ -1241,7 +1236,7 @@ export const docOps = (c: OpsHost) => {
 		const inside =
 			o === len && !inLines && !flow.whole && header === true && !(empty && apart(lines[0]!, B));
 		const home = inside ? B : parent;
-		if (!lines.length) return plan([B], [], { block: B, offset: o });
+		if (!lines.length) return plan([B], [], atPos(B, o));
 		if (flow.whole && !inLines && !cell)
 			return atSlot({ parent, index: index + 1 }, empty ? [remove(B)] : []);
 		if (isVoid(B) || cell) {
@@ -1253,8 +1248,9 @@ export const docOps = (c: OpsHost) => {
 				}
 			];
 		}
-		if (shut && lines[0]!.children?.length && !apart(lines[0]!, home))
-			lines = [{ ...lines[0]!, children: undefined }, ...lines[0]!.children!, ...lines.slice(1)];
+		const f0 = lines[0]!;
+		if (shut && f0.children?.length && !apart(f0, home))
+			lines = [{ ...f0, children: undefined }, ...f0.children, ...lines.slice(1)];
 		const first = lines[0]!;
 		const lastLine = lines.at(-1)!;
 		const joinsHead = !apart(first, home);
@@ -1293,18 +1289,14 @@ export const docOps = (c: OpsHost) => {
 				const at = join(lastLine, 0);
 				const after = shut ? specs(parent, lastLine.children ?? []) : [];
 				writes.push(...insertAt(parent, index + placed.length + 1, after));
-				return plan(
-					[...ids, B, ...specIds(after)],
-					writes,
-					endOfList(after) ?? { block: B, offset: at }
-				);
+				return plan([...ids, B, ...specIds(after)], writes, endOfList(after) ?? atPos(B, at));
 			}
 			return empty && end
 				? plan(ids, [...writes, remove(B)], end)
-				: plan([...ids, B], writes, end ?? { block: B, offset: 0 });
+				: plan([...ids, B], writes, end ?? atPos(B));
 		}
 		const head = joinsHead ? join(first, o) : o;
-		if (lines.length === 1 && joinsHead) return plan([B], writes, { block: B, offset: head });
+		if (lines.length === 1 && joinsHead) return plan([B], writes, atPos(B, head));
 		const moved = inside ? [] : childrenIds(B).filter((id) => !view.hidden?.(id));
 		if (!joinsTail && o === len && !moved.length && end) {
 			place(slot);
@@ -1332,9 +1324,7 @@ export const docOps = (c: OpsHost) => {
 		return plan(
 			[B, ...ids, T],
 			writes,
-			joinsTail
-				? { block: T, offset: writeContent(writes, T, 0, lastLine.content) }
-				: (end ?? { block: T, offset: 0 })
+			joinsTail ? atPos(T, writeContent(writes, T, 0, lastLine.content)) : (end ?? atPos(T))
 		);
 	};
 
@@ -1384,20 +1374,7 @@ export const docOps = (c: OpsHost) => {
 			),
 			version: Math.min(...(parts as Plan[]).map((p) => p.version))
 		};
-	const publicPreds = {
-		isVoid,
-		isIsland,
-		isLines,
-		isLayout: rp.isLayout,
-		isLayoutItem: rp.isLayoutItem,
-		islandOf,
-		isTable: rp.isTable,
-		isTableRow: rp.isTableRow,
-		isTableCell: rp.isTableCell,
-		tableOf: rp.tableOf,
-		insideIsland
-	};
-	const api = {
+	return {
 		besideAt,
 		canPlace,
 		canMerge,
@@ -1405,16 +1382,8 @@ export const docOps = (c: OpsHost) => {
 		nestParent,
 		landingOf,
 		compose,
-		prepare
-	};
-
-	return {
-		preds: rp,
-		publicPreds,
-		api,
-		plan,
-		defaultChild,
-		...api
+		prepare,
+		defaultChild
 	};
 };
 

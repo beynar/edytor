@@ -14,6 +14,10 @@ import {
 } from '../../lib/core/selection.js';
 import type { BlockId, DocView, Editor, JsonDoc } from '../../lib/core/types.js';
 import { createCrdtBackend } from '../../lib/crdt/v9/backend.js';
+import { defaultSemantics, loadDocument } from '../../lib/crdt/index.js';
+import type { EngineDoc } from '../../lib/crdt/engine-api.js';
+import { indexOf } from '../../lib/crdt/text/runs.js';
+import { embedSourceOf } from '../../lib/plugins/media.js';
 import {
 	bundledForms,
 	fromHTML,
@@ -35,6 +39,7 @@ import {
 	mergeTableCells,
 	moveTableColumn,
 	moveTableRow,
+	normalizeTable,
 	splitTableCell,
 	tableColumns,
 	tablePlugin
@@ -1452,5 +1457,908 @@ describe('HTML & Markdown export/import with table spans', () => {
 			'| Line1<br>Line2 | Mid | End |',
 			'|  | Bot1 | Bot2 |'
 		]);
+	});
+});
+
+describe('v10.1.1 adversarial hardening regressions (Astra findings #1-#13)', () => {
+	it('P0 #1: concurrent deletion of merged anchor row and column preserves all merged content (both ID orders)', () => {
+		for (const ids of [
+			{ c00: 'c00', c01: 'c01', c10: 'c10', c11: 'c11' },
+			{ c00: 'z00', c01: 'z01', c10: 'a10', c11: 'a11' }
+		]) {
+			const initial: JsonDoc = {
+				children: [
+					{
+						id: 'T1',
+						type: 'table',
+						data: { columns: [{ id: 'c1' }, { id: 'c2' }] },
+						children: [
+							{
+								id: 'R0',
+								type: 'tableRow',
+								children: [
+									{
+										id: ids.c00,
+										type: 'tableCell',
+										data: { column: 'c1' },
+										runs: [{ text: 'Alpha' }]
+									},
+									{
+										id: ids.c01,
+										type: 'tableCell',
+										data: { column: 'c2' },
+										runs: [{ text: 'Beta' }]
+									}
+								]
+							},
+							{
+								id: 'R1',
+								type: 'tableRow',
+								children: [
+									{
+										id: ids.c10,
+										type: 'tableCell',
+										data: { column: 'c1' },
+										runs: [{ text: 'Gamma' }]
+									},
+									{
+										id: ids.c11,
+										type: 'tableCell',
+										data: { column: 'c2' },
+										runs: [{ text: 'Delta' }]
+									}
+								]
+							}
+						]
+					}
+				]
+			};
+			const bA = createCrdtBackend({ initial });
+			const bB = createCrdtBackend({ initial });
+			const eA = createEditor({ backend: bA, plugins: [richTextPlugin(), tablePlugin()] });
+			const eB = createEditor({ backend: bB, plugins: [richTextPlugin(), tablePlugin()] });
+			try {
+				selectBox(eA, 'T1', 0, 0, 1, 1);
+				expect(mergeTableCells(eA)).toBe(true);
+				bB.applyUpdate(bA.encodeState(), 'remote');
+				bA.applyUpdate(bB.encodeState(), 'remote');
+
+				// Concurrent anchor row delete on A and anchor column delete on B
+				expect(deleteTableRow(eA, 'R0')).toBe(true);
+				expect(deleteTableColumn(eB, 'T1', 0)).toBe(true);
+
+				const sA = bA.encodeState();
+				const sB = bB.encodeState();
+				bA.applyUpdate(sB, 'remote');
+				bB.applyUpdate(sA, 'remote');
+
+				normalizeTable(eA, 'T1');
+				bB.applyUpdate(bA.encodeState(), 'remote');
+				normalizeTable(eB, 'T1');
+				bA.applyUpdate(bB.encodeState(), 'remote');
+
+				const rowsA = eA.doc.children('T1');
+				const rowsB = eB.doc.children('T1');
+				expect(rowsA).toHaveLength(1);
+				expect(rowsB).toHaveLength(1);
+				const cellsA = eA.doc.children(rowsA[0]!);
+				const cellsB = eB.doc.children(rowsB[0]!);
+				expect(cellsA).toHaveLength(1);
+				expect(cellsB).toHaveLength(1);
+				expect(cellsA[0]).toBe(cellsB[0]);
+				const txt = eA.doc.textOf(cellsA[0]!);
+				expect(eB.doc.textOf(cellsB[0]!)).toBe(txt);
+				for (const tok of ['Alpha', 'Beta', 'Gamma', 'Delta']) expect(txt).toContain(tok);
+			} finally {
+				eA.destroy();
+				eB.destroy();
+				bA.destroy();
+				bB.destroy();
+			}
+		}
+	});
+
+	it('P1 #4: identical concurrent merges never duplicate covered cell content', () => {
+		const initial: JsonDoc = {
+			children: [
+				{
+					id: 'T1',
+					type: 'table',
+					data: { columns: [{ id: 'c1' }, { id: 'c2' }] },
+					children: [
+						{
+							id: 'R0',
+							type: 'tableRow',
+							children: [
+								{ id: 'A', type: 'tableCell', data: { column: 'c1' }, runs: [{ text: 'Alpha' }] },
+								{ id: 'B', type: 'tableCell', data: { column: 'c2' }, runs: [{ text: 'Beta' }] }
+							]
+						}
+					]
+				}
+			]
+		};
+		const bA = createCrdtBackend({ initial });
+		const bB = createCrdtBackend({ initial });
+		const eA = createEditor({ backend: bA, plugins: [richTextPlugin(), tablePlugin()] });
+		const eB = createEditor({ backend: bB, plugins: [richTextPlugin(), tablePlugin()] });
+		try {
+			selectBox(eA, 'T1', 0, 0, 0, 1);
+			selectBox(eB, 'T1', 0, 0, 0, 1);
+			expect(mergeTableCells(eA)).toBe(true);
+			expect(mergeTableCells(eB)).toBe(true);
+
+			const sA = bA.encodeState();
+			const sB = bB.encodeState();
+			bA.applyUpdate(sB, 'remote');
+			bB.applyUpdate(sA, 'remote');
+			normalizeTable(eA, 'T1');
+			bB.applyUpdate(bA.encodeState(), 'remote');
+
+			const txtA = eA.doc.textOf(cellAt(eA.doc, 'T1', 0, 0));
+			const txtB = eB.doc.textOf(cellAt(eB.doc, 'T1', 0, 0));
+			expect(txtA).toBe(txtB);
+			expect(txtA.match(/Alpha/g)).toHaveLength(1);
+			expect(txtA.match(/Beta/g)).toHaveLength(1);
+		} finally {
+			eA.destroy();
+			eB.destroy();
+			bA.destroy();
+			bB.destroy();
+		}
+	});
+
+	it('P1 #5: remote merge redirects local caret out of newly covered cell', () => {
+		const initial: JsonDoc = {
+			children: [
+				{
+					id: 'T1',
+					type: 'table',
+					data: { columns: [{ id: 'c1' }, { id: 'c2' }] },
+					children: [
+						{
+							id: 'R0',
+							type: 'tableRow',
+							children: [
+								{ id: 'A', type: 'tableCell', data: { column: 'c1' }, runs: [{ text: 'First' }] },
+								{ id: 'B', type: 'tableCell', data: { column: 'c2' }, runs: [] }
+							]
+						}
+					]
+				}
+			]
+		};
+		const bA = createCrdtBackend({ initial });
+		const bB = createCrdtBackend({ initial });
+		const eA = createEditor({ backend: bA, plugins: [richTextPlugin(), tablePlugin()] });
+		const eB = createEditor({ backend: bB, plugins: [richTextPlugin(), tablePlugin()] });
+		try {
+			// Peer B places caret inside empty cell B
+			eB.setSelection(caret('B', 0));
+			expect(isRange(eB.selection) && eB.selection.anchor.block).toBe('B');
+
+			// Peer A merges A + B and syncs to B
+			selectBox(eA, 'T1', 0, 0, 0, 1);
+			expect(mergeTableCells(eA)).toBe(true);
+			bB.applyUpdate(bA.encodeState(), 'remote');
+
+			// Peer B's caret must redirect to visible owner A, and typing appends to A without breaking merge
+			expect(isRange(eB.selection) && eB.selection.anchor.block).toBe('A');
+			insertText(eB, '!');
+			expect(eB.doc.textOf('A')).toBe('!First');
+			expect(eB.doc.textOf('B')).toBe('');
+			expect(spanAt(eB.doc, 'T1', 0, 0)).toMatchObject({ cs: 2, rs: 1 });
+		} finally {
+			eA.destroy();
+			eB.destroy();
+			bA.destroy();
+			bB.destroy();
+		}
+	});
+
+	it('P1 #6: non-cancelable beforeinput(historyUndo/Redo) paired with input executes once, standalone input still works', () => {
+		const ed = createEditor({
+			backend: createLocalBackend({
+				initial: { children: [{ id: 'p0', type: 'paragraph', runs: [] }] }
+			}),
+			plugins: [richTextPlugin()]
+		});
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(ed, host);
+		try {
+			ed.setSelection(caret('p0', 0));
+			insertText(ed, 'X');
+			ed.backend.stopCapturing();
+			insertText(ed, 'Y');
+			ed.backend.stopCapturing();
+			expect(ed.doc.textOf('p0')).toBe('XY');
+
+			// Paired non-cancelable beforeinput + input -> must undo ONCE to 'X'
+			host.dispatchEvent(
+				new InputEvent('beforeinput', {
+					bubbles: true,
+					cancelable: false,
+					inputType: 'historyUndo'
+				})
+			);
+			host.dispatchEvent(
+				new InputEvent('input', { bubbles: true, cancelable: false, inputType: 'historyUndo' })
+			);
+			expect(ed.doc.textOf('p0')).toBe('X');
+
+			// Paired non-cancelable beforeinput + input redo -> restores 'XY' once
+			host.dispatchEvent(
+				new InputEvent('beforeinput', {
+					bubbles: true,
+					cancelable: false,
+					inputType: 'historyRedo'
+				})
+			);
+			host.dispatchEvent(
+				new InputEvent('input', { bubbles: true, cancelable: false, inputType: 'historyRedo' })
+			);
+			expect(ed.doc.textOf('p0')).toBe('XY');
+
+			// Standalone input(historyUndo) without beforeinput still undoes once
+			host.dispatchEvent(
+				new InputEvent('input', { bubbles: true, cancelable: false, inputType: 'historyUndo' })
+			);
+			expect(ed.doc.textOf('p0')).toBe('X');
+		} finally {
+			view.destroy();
+			ed.destroy();
+			host.remove();
+		}
+	});
+
+	it('P2 #11: ragged spanned HTML tables strictly honor the 10,000 materialized cell budget across both parsers', () => {
+		// Row 0 has rowspan="100" colspan="100"; rows 1..99 each have 2 literal cells (102 cols * 100 rows = 10,200 if unbudgeted)
+		const rows = [
+			'<tr><td rowspan="100" colspan="100">A</td></tr>',
+			...Array.from({ length: 99 }, (_, i) => `<tr><td>R${i}A</td><td>R${i}B</td></tr>`)
+		].join('');
+		const html = `<table>${rows}</table>`;
+
+		const parsedBlocks = parseHtmlToBlocks(html);
+		const tbl1 = parsedBlocks.find((b) => b.type === 'table')!;
+		const total1 = (tbl1.children ?? []).reduce((n, r) => n + (r.children?.length ?? 0), 0);
+		expect(total1).toBeLessThanOrEqual(10_000);
+
+		const exportedDoc = fromHTML(html);
+		const tbl2 = exportedDoc.children.find((b) => b.type === 'table')!;
+		const total2 = (tbl2.children ?? []).reduce((n, r) => n + (r.children?.length ?? 0), 0);
+		expect(total2).toBeLessThanOrEqual(10_000);
+	});
+
+	it('P2 #12: plain-text TSV clipboard serialization preserves covered tab slots and quotes multiline cells', () => {
+		const ed = makeEditor('local');
+		try {
+			const tid = seedTable(ed, 2, 3);
+			selectBox(ed, tid, 0, 0, 0, 1);
+			expect(mergeTableCells(ed)).toBe(true);
+			selectBox(ed, tid, 0, 0, 1, 2);
+			const ser = serializeSelection(ed);
+			expect(ser).not.toBeNull();
+			expect(ser!.plain).toBe('"r0c0\nr0c1"\t\tr0c2\nr1c0\tr1c1\tr1c2');
+		} finally {
+			ed.destroy();
+		}
+	});
+
+	it('P2 #13: fromHTML -> toHTML round-trip preserves multiple paragraphs and marks inside a table cell', () => {
+		const doc = fromHTML(
+			'<table><tr><td><p><strong>Alpha</strong></p><p>Beta</p></td><td>Single</td></tr></table>'
+		);
+		const tbl = doc.children.find((b) => b.type === 'table')!;
+		const c0 = tbl.children![0]!.children![0]!;
+		expect(c0.children).toBeUndefined();
+		const out = toHTML(doc);
+		expect(out).toContain('<strong>Alpha</strong>');
+		expect(out).toContain('Beta');
+		expect(out).toContain('Single');
+	});
+
+	it('Round-2 P0-1a: sparse merged content (empty anchor z00, text in c01, empty survivor a11) survives concurrent anchor row+col delete across peers and room', () => {
+		const initial: JsonDoc = {
+			children: [
+				{
+					id: 'T1',
+					type: 'table',
+					data: { columns: [{ id: 'c0' }, { id: 'c1' }] },
+					children: [
+						{
+							id: 'R0',
+							type: 'tableRow',
+							children: [
+								{ id: 'z00', type: 'tableCell', data: { column: 'c0' }, runs: [] },
+								{ id: 'c01', type: 'tableCell', data: { column: 'c1' }, runs: [{ text: 'ONLY' }] }
+							]
+						},
+						{
+							id: 'R1',
+							type: 'tableRow',
+							children: [
+								{ id: 'a10', type: 'tableCell', data: { column: 'c0' }, runs: [] },
+								{ id: 'a11', type: 'tableCell', data: { column: 'c1' }, runs: [] }
+							]
+						}
+					]
+				}
+			]
+		};
+		const bA = createCrdtBackend({ initial });
+		const bB = createCrdtBackend({ initial });
+		const eA = createEditor({ backend: bA, plugins: [richTextPlugin(), tablePlugin()] });
+		const eB = createEditor({ backend: bB, plugins: [richTextPlugin(), tablePlugin()] });
+		try {
+			selectBox(eA, 'T1', 0, 0, 1, 1);
+			expect(mergeTableCells(eA)).toBe(true);
+			bB.applyUpdate(bA.encodeState(), 'remote');
+
+			expect(deleteTableRow(eA, 'R0')).toBe(true);
+			expect(deleteTableColumn(eB, 'T1', 0)).toBe(true);
+			const sA = bA.encodeState(),
+				sB = bB.encodeState();
+			bA.applyUpdate(sB, 'remote');
+			bB.applyUpdate(sA, 'remote');
+
+			// Verify pre-normalize room parity AND post-normalize convergence
+			const readRoom = (state: Uint8Array) => {
+				const room = loadDocument(state, { actor: { id: 'r' }, semantics: defaultSemantics });
+				try {
+					room.sync();
+					return JSON.stringify(room.facade.toJSON());
+				} finally {
+					room.destroy();
+				}
+			};
+			expect(readRoom(bA.encodeState())).toContain('ONLY');
+			normalizeTable(eA, 'T1');
+			bB.applyUpdate(bA.encodeState(), 'remote');
+			expect(eA.doc.textOf(cellAt(eA.doc, 'T1', 0, 0))).toBe('ONLY');
+			expect(eB.doc.textOf(cellAt(eB.doc, 'T1', 0, 0))).toBe('ONLY');
+			expect(readRoom(bA.encodeState())).toContain('ONLY');
+		} finally {
+			eA.destroy();
+			eB.destroy();
+			bA.destroy();
+			bB.destroy();
+		}
+	});
+
+	it('Round-2 P0-1b: 3x3 concurrent adjacent row deletes (R0 & R1) AND col deletes (c0 & c1) preserve all merged content across peers and room', () => {
+		const readRoomText = (state: Uint8Array) => {
+			const room = loadDocument(state, { actor: { id: 'r' }, semantics: defaultSemantics });
+			try {
+				room.sync();
+				return JSON.stringify(room.facade.toJSON());
+			} finally {
+				room.destroy();
+			}
+		};
+		for (const rev of [false, true]) {
+			const cid = (r: number, c: number) =>
+				`${rev ? (r === 0 && c === 0 ? 'z' : 'a') : 'c'}${r}${c}`;
+			const initial: JsonDoc = {
+				children: [
+					{
+						id: 'T1',
+						type: 'table',
+						data: { columns: [{ id: 'c0' }, { id: 'c1' }, { id: 'c2' }] },
+						children: [0, 1, 2].map((r) => ({
+							id: `R${r}`,
+							type: 'tableRow',
+							children: [0, 1, 2].map((c) => ({
+								id: cid(r, c),
+								type: 'tableCell',
+								data: { column: `c${c}` },
+								runs: [{ text: `V${r}${c}` }]
+							}))
+						}))
+					}
+				]
+			};
+			for (const split of [false, true])
+				for (const axis of ['row', 'col'] as const) {
+					const bA = createCrdtBackend({ initial });
+					const bB = createCrdtBackend({ initial });
+					const eA = createEditor({ backend: bA, plugins: [richTextPlugin(), tablePlugin()] });
+					const eB = createEditor({ backend: bB, plugins: [richTextPlugin(), tablePlugin()] });
+					try {
+						selectBox(eA, 'T1', 0, 0, 2, 2);
+						expect(mergeTableCells(eA)).toBe(true);
+						bB.applyUpdate(bA.encodeState(), 'remote');
+
+						let splitState: Uint8Array | undefined;
+						if (split) {
+							const bC = createCrdtBackend({ initial });
+							const eC = createEditor({ backend: bC, plugins: [richTextPlugin(), tablePlugin()] });
+							try {
+								bC.applyUpdate(bA.encodeState(), 'remote');
+								eC.setSelection(caret(cid(0, 0), 0));
+								expect(splitTableCell(eC)).toBe(true);
+								eC.setSelection(caret(cellAt(eC.doc, 'T1', 2, 2), 0));
+								insertText(eC, 'EXTRA');
+								splitState = bC.encodeState();
+							} finally {
+								eC.destroy();
+								bC.destroy();
+							}
+						}
+						if (axis === 'row') {
+							expect(deleteTableRow(eA, 'R0')).toBe(true);
+							expect(deleteTableRow(eB, 'R1')).toBe(true);
+						} else {
+							expect(deleteTableColumn(eA, 'T1', 0)).toBe(true);
+							expect(deleteTableColumn(eB, 'T1', 1)).toBe(true);
+						}
+						const sA = bA.encodeState(),
+							sB = bB.encodeState();
+						bA.applyUpdate(sB, 'remote');
+						bB.applyUpdate(sA, 'remote');
+
+						if (splitState) {
+							bA.applyUpdate(splitState, 'remote');
+							bB.applyUpdate(splitState, 'remote');
+							expect(readRoomText(bA.encodeState())).toContain('EXTRA');
+						}
+						const preRoom = readRoomText(bA.encodeState());
+						for (let r = 0; r < 3; r++)
+							for (let c = 0; c < 3; c++) expect(preRoom).toContain(`V${r}${c}`);
+
+						normalizeTable(eA, 'T1');
+						bB.applyUpdate(bA.encodeState(), 'remote');
+						const txtA = eA.doc
+							.order()
+							.map((id) => eA.doc.textOf(id))
+							.join('\n');
+						const txtB = eB.doc
+							.order()
+							.map((id) => eB.doc.textOf(id))
+							.join('\n');
+						expect(txtA).toBe(txtB);
+						const postRoom = readRoomText(bA.encodeState());
+						for (let r = 0; r < 3; r++)
+							for (let c = 0; c < 3; c++) {
+								expect(txtA).toContain(`V${r}${c}`);
+								expect(postRoom).toContain(`V${r}${c}`);
+							}
+					} finally {
+						eA.destroy();
+						eB.destroy();
+						bA.destroy();
+						bB.destroy();
+					}
+				}
+		}
+	});
+
+	it.each([true, false])(
+		'drops only merge separators after concurrent row deletion (user newline %s)',
+		(user) => {
+			const a = makeEditor('crdt');
+			const tid = seedTable(a, 2, 2);
+			if (user)
+				a.transact((tx) => {
+					for (const id of gridOf(a.doc, tid)[0]!) tx.splice(id, 0, 4, '');
+					tx.splice(cellAt(a.doc, tid, 1, 0), 0, 0, '\n');
+				});
+			const ba = a.backend as ReturnType<typeof createCrdtBackend>;
+			const bb = createCrdtBackend();
+			bb.applyUpdate(ba.encodeState(), 'remote');
+			const b = createEditor({ backend: bb, plugins: [richTextPlugin(), tablePlugin()] });
+			try {
+				selectBox(a, tid, 0, 0, 1, 1);
+				expect(mergeTableCells(a)).toBe(true);
+				expect(deleteTableRow(b, b.doc.children(tid)[0]!)).toBe(true);
+				const state = bb.encodeState();
+				bb.applyUpdate(ba.encodeState(), 'remote');
+				ba.applyUpdate(state, 'remote');
+				for (const e of [a, b])
+					for (const c of [0, 1])
+						expect(e.doc.textOf(cellAt(e.doc, tid, 0, c))).toBe(
+							(user && !c ? '\n' : '') + 'r1c' + c
+						);
+			} finally {
+				a.destroy();
+				b.destroy();
+				bb.destroy();
+			}
+		}
+	);
+	it('Round-2 P0-1c: 3-peer concurrent del-row + del-col + split-and-edit preserves BOTH merged text and EXTRA across peers and room', () => {
+		for (const ids of [
+			['c00', 'c01', 'c10', 'c11'],
+			['z00', 'a01', 'a10', 'a11']
+		] as const) {
+			const [id00, id01, id10, id11] = ids;
+			const initial: JsonDoc = {
+				children: [
+					{
+						id: 'T1',
+						type: 'table',
+						data: { columns: [{ id: 'c0' }, { id: 'c1' }] },
+						children: [
+							{
+								id: 'R0',
+								type: 'tableRow',
+								children: [
+									{
+										id: id00,
+										type: 'tableCell',
+										data: { column: 'c0' },
+										runs: [{ text: 'Alpha' }]
+									},
+									{ id: id01, type: 'tableCell', data: { column: 'c1' }, runs: [{ text: 'Beta' }] }
+								]
+							},
+							{
+								id: 'R1',
+								type: 'tableRow',
+								children: [
+									{
+										id: id10,
+										type: 'tableCell',
+										data: { column: 'c0' },
+										runs: [{ text: 'Gamma' }]
+									},
+									{ id: id11, type: 'tableCell', data: { column: 'c1' }, runs: [{ text: 'Delta' }] }
+								]
+							}
+						]
+					}
+				]
+			};
+			const bs = [0, 1, 2].map(() => createCrdtBackend({ initial }));
+			const eds = bs.map((backend) =>
+				createEditor({ backend, plugins: [richTextPlugin(), tablePlugin()] })
+			);
+			try {
+				selectBox(eds[0]!, 'T1', 0, 0, 1, 1);
+				expect(mergeTableCells(eds[0]!)).toBe(true);
+				const mergedState = bs[0]!.encodeState();
+				bs[1]!.applyUpdate(mergedState, 'remote');
+				bs[2]!.applyUpdate(mergedState, 'remote');
+
+				expect(deleteTableRow(eds[0]!, 'R0')).toBe(true);
+				expect(deleteTableColumn(eds[1]!, 'T1', 0)).toBe(true);
+				eds[2]!.setSelection(caret(id00, 0));
+				expect(splitTableCell(eds[2]!)).toBe(true);
+				const survCell = cellAt(eds[2]!.doc, 'T1', 1, 1);
+				eds[2]!.setSelection(caret(survCell, 0));
+				insertText(eds[2]!, 'EXTRA');
+
+				const states = bs.map((b) => b.encodeState());
+				for (let i = 0; i < 3; i++)
+					for (let j = 0; j < 3; j++) if (i !== j) bs[i]!.applyUpdate(states[j]!, 'remote');
+
+				const room = loadDocument(bs[0]!.encodeState(), {
+					actor: { id: 'room' },
+					semantics: defaultSemantics
+				});
+				try {
+					room.sync();
+					const roomJson = JSON.stringify(room.facade.toJSON());
+					for (const tok of ['Alpha', 'Beta', 'Gamma', 'Delta', 'EXTRA'])
+						expect(roomJson).toContain(tok);
+				} finally {
+					room.destroy();
+				}
+
+				const texts = eds.map((e) =>
+					e.doc
+						.order()
+						.map((id) => e.doc.textOf(id))
+						.join('\n')
+				);
+				expect(texts[0]).toBe(texts[1]);
+				expect(texts[1]).toBe(texts[2]);
+				for (const tok of ['Alpha', 'Beta', 'Gamma', 'Delta', 'EXTRA'])
+					expect(texts[0]).toContain(tok);
+			} finally {
+				for (const e of eds) e.destroy();
+				for (const b of bs) b.destroy();
+			}
+		}
+	});
+
+	it('Round-2 P1 #4: 2-peer and 3-peer identical concurrent merges emit a single newline separator and survive undo/redo', () => {
+		const initial: JsonDoc = {
+			children: [
+				{
+					id: 'T1',
+					type: 'table',
+					data: { columns: [{ id: 'c1' }, { id: 'c2' }] },
+					children: [
+						{
+							id: 'R0',
+							type: 'tableRow',
+							children: [
+								{ id: 'A', type: 'tableCell', data: { column: 'c1' }, runs: [{ text: 'Alpha' }] },
+								{ id: 'B', type: 'tableCell', data: { column: 'c2' }, runs: [{ text: 'Beta' }] }
+							]
+						}
+					]
+				}
+			]
+		};
+		const bs = [0, 1, 2].map(() => createCrdtBackend({ initial }));
+		const eds = bs.map((backend) =>
+			createEditor({ backend, plugins: [richTextPlugin(), tablePlugin()] })
+		);
+		try {
+			for (const e of eds) {
+				selectBox(e, 'T1', 0, 0, 0, 1);
+				expect(mergeTableCells(e)).toBe(true);
+				e.backend.stopCapturing();
+			}
+			const syncAll = () => {
+				const ss = bs.map((b) => b.encodeState());
+				for (let i = 0; i < 3; i++)
+					for (let j = 0; j < 3; j++) if (i !== j) bs[i]!.applyUpdate(ss[j]!, 'remote');
+			};
+			syncAll();
+			expect(eds[0]!.doc.textOf('A')).toBe('Alpha\nBeta');
+			expect(eds[1]!.doc.textOf('A')).toBe('Alpha\nBeta');
+			expect(eds[2]!.doc.textOf('A')).toBe('Alpha\nBeta');
+
+			// Undo on peer 2 (winning claimer) and sync -> still single newline!
+			eds[2]!.backend.undo();
+			syncAll();
+			expect(eds[0]!.doc.textOf('A')).toBe('Alpha\nBeta');
+			expect(eds[2]!.doc.textOf('A')).toBe('Alpha\nBeta');
+
+			// Redo on peer 2 -> still single newline and span restored!
+			eds[2]!.backend.redo();
+			syncAll();
+			expect(eds[0]!.doc.textOf('A')).toBe('Alpha\nBeta');
+			expect(eds[2]!.doc.textOf('A')).toBe('Alpha\nBeta');
+			expect(spanAt(eds[0]!.doc, 'T1', 0, 0)).toMatchObject({ cs: 2, rs: 1 });
+		} finally {
+			for (const e of eds) e.destroy();
+			for (const b of bs) b.destroy();
+		}
+	});
+
+	it('Round-2 P1 #5: range anchored outside table redirects covered focus endpoint on remote merge and explicit setSelection', () => {
+		const initial: JsonDoc = {
+			children: [
+				{ id: 'P', type: 'paragraph', runs: [{ text: 'outside' }] },
+				{
+					id: 'T1',
+					type: 'table',
+					data: { columns: [{ id: 'c1' }, { id: 'c2' }] },
+					children: [
+						{
+							id: 'R0',
+							type: 'tableRow',
+							children: [
+								{ id: 'A', type: 'tableCell', data: { column: 'c1' }, runs: [{ text: 'First' }] },
+								{ id: 'z11', type: 'tableCell', data: { column: 'c2' }, runs: [] }
+							]
+						}
+					]
+				}
+			]
+		};
+		const bA = createCrdtBackend({ initial });
+		const bB = createCrdtBackend({ initial });
+		const eA = createEditor({ backend: bA, plugins: [richTextPlugin(), tablePlugin()] });
+		const eB = createEditor({ backend: bB, plugins: [richTextPlugin(), tablePlugin()] });
+		try {
+			eB.setSelection(rangeSelection(point('P', 2), point('z11', 0)));
+			selectBox(eA, 'T1', 0, 0, 0, 1);
+			expect(mergeTableCells(eA)).toBe(true);
+			bB.applyUpdate(bA.encodeState(), 'remote');
+
+			expect(isRange(eB.selection)).toBe(true);
+			if (isRange(eB.selection)) {
+				expect(eB.selection.anchor).toEqual({ block: 'P', offset: 2 });
+				expect(eB.selection.focus).toEqual({ block: 'A', offset: 0 });
+			}
+			// Explicit setSelection targeting covered cell also redirects focus
+			eB.setSelection(rangeSelection(point('P', 1), point('z11', 0)));
+			expect(isRange(eB.selection) && eB.selection.focus.block).toBe('A');
+		} finally {
+			eA.destroy();
+			eB.destroy();
+			bA.destroy();
+			bB.destroy();
+		}
+	});
+
+	it('Round-2 P1 #11: hostile colspan + 100 sibling cells + 100 rows AND 9x1000-cell shared budget never exceed 10,000 materialized cells', () => {
+		const countAllCells = (
+			blocks: readonly { type: string; children?: readonly any[] }[]
+		): number => {
+			let n = 0;
+			for (const b of blocks) {
+				if (b.type === 'tableCell') n++;
+				if (b.children) n += countAllCells(b.children);
+			}
+			return n;
+		};
+		const edge =
+			'<table><tr><td colspan="998">A</td><td rowspan="2">B</td></tr><tr><td colspan="998">C</td></tr></table>';
+		for (const table of [parseHtmlToBlocks(edge)[0], fromHTML(edge).children[0]])
+			expect(table?.children?.[0]?.children?.[998]?.data?.rowspan).toBe(2);
+		const later =
+			'<table><tr><td colspan="1000" rowspan="10">A</td></tr>' +
+			'<tr><td>B</td></tr>'.repeat(9) +
+			'</table><table><tr><td>Z</td></tr></table>';
+		for (const tables of [parseHtmlToBlocks(later), fromHTML(later).children]) {
+			expect(countAllCells(tables)).toBeLessThanOrEqual(10000);
+			expect(JSON.stringify(tables[1])).toContain('Z');
+		}
+		// Case 1: 101 rows, row 0 has colspan="9999" + 100 ordinary cells, rows 1..100 have 1 cell each
+		const hostile1 =
+			'<table><tr><td colspan="9999">H</td>' +
+			Array.from({ length: 100 }, (_, i) => `<td>C${i}</td>`).join('') +
+			'</tr>' +
+			Array.from({ length: 100 }, (_, i) => `<tr><td>R${i}</td></tr>`).join('') +
+			'</table>';
+		expect(countAllCells(parseHtmlToBlocks(hostile1))).toBeLessThanOrEqual(10_000);
+		expect(countAllCells(fromHTML(hostile1).children)).toBeLessThanOrEqual(10_000);
+
+		// Case 2: Nine 1,000-cell tables followed by a spanning cell + sibling
+		const oneK =
+			'<table>' +
+			Array.from(
+				{ length: 100 },
+				() => '<tr>' + Array.from({ length: 10 }, () => '<td>x</td>').join('') + '</tr>'
+			).join('') +
+			'</table>';
+		const hostile2 =
+			Array.from({ length: 9 }, () => oneK).join('') +
+			'<table><tr><td colspan="9999">S</td><td>T</td></tr></table>';
+		expect(countAllCells(parseHtmlToBlocks(hostile2))).toBeLessThanOrEqual(10_000);
+		expect(countAllCells(fromHTML(hostile2).children)).toBeLessThanOrEqual(10_000);
+	});
+
+	it('Round-2 P2-build: 400x10 CRDT table triggers 0 placement/redissolve passes on first-char insert & last-char delete, and clearing reversed-ID merge preserves span', () => {
+		const initial400: JsonDoc = {
+			children: [
+				{
+					id: 'T400',
+					type: 'table',
+					data: { columns: Array.from({ length: 10 }, (_, c) => ({ id: `c${c}` })) },
+					children: Array.from({ length: 400 }, (_, r) => ({
+						id: `R${r}`,
+						type: 'tableRow',
+						children: Array.from({ length: 10 }, (_, c) => ({
+							id: `C_${r}_${c}`,
+							type: 'tableCell',
+							data: { column: `c${c}` },
+							runs: []
+						}))
+					}))
+				}
+			]
+		};
+		const b = createCrdtBackend({ initial: initial400 });
+		const ed = createEditor({ backend: b, plugins: [richTextPlugin(), tablePlugin()] });
+		try {
+			// Warm up index & reset debug counters
+			const rv = indexOf(b.ydoc as unknown as EngineDoc);
+			ed.doc.order();
+			rv.debug.reset();
+			ed.setSelection(caret('C_0_0', 0));
+			insertText(ed, 'a');
+			ed.doc.order();
+			expect(rv.debug.placements).toBe(0);
+			ed.transact((tx) => tx.splice('C_0_0', 0, 1, ''));
+			ed.doc.order();
+			expect(rv.debug.placements).toBe(0);
+		} finally {
+			ed.destroy();
+			b.destroy();
+		}
+
+		// Clearing a reversed-ID surviving merge keeps its span and caret inside the table
+		const revInit: JsonDoc = {
+			children: [
+				{
+					id: 'T1',
+					type: 'table',
+					data: { columns: [{ id: 'c0' }, { id: 'c1' }, { id: 'c2' }] },
+					children: [
+						{
+							id: 'R0',
+							type: 'tableRow',
+							children: [
+								{ id: 'z00', type: 'tableCell', data: { column: 'c0' }, runs: [{ text: 'X' }] },
+								{ id: 'a01', type: 'tableCell', data: { column: 'c1' }, runs: [] },
+								{ id: 'a02', type: 'tableCell', data: { column: 'c2' }, runs: [] }
+							]
+						},
+						{
+							id: 'R1',
+							type: 'tableRow',
+							children: [
+								{ id: 'a10', type: 'tableCell', data: { column: 'c0' }, runs: [] },
+								{ id: 'a11', type: 'tableCell', data: { column: 'c1' }, runs: [] },
+								{ id: 'a12', type: 'tableCell', data: { column: 'c2' }, runs: [] }
+							]
+						}
+					]
+				}
+			]
+		};
+		const bA = createCrdtBackend({ initial: revInit });
+		const bB = createCrdtBackend({ initial: revInit });
+		const eA = createEditor({ backend: bA, plugins: [richTextPlugin(), tablePlugin()] });
+		const eB = createEditor({ backend: bB, plugins: [richTextPlugin(), tablePlugin()] });
+		try {
+			selectBox(eA, 'T1', 0, 0, 1, 2);
+			expect(mergeTableCells(eA)).toBe(true);
+			bB.applyUpdate(bA.encodeState(), 'remote');
+			expect(deleteTableRow(eA, 'R0')).toBe(true);
+			expect(deleteTableColumn(eB, 'T1', 0)).toBe(true);
+			const sA = bA.encodeState(),
+				sB = bB.encodeState();
+			bA.applyUpdate(sB, 'remote');
+			bB.applyUpdate(sA, 'remote');
+
+			// z00 survives in R1 with colspan: 2; clearing z00 must keep z00, its colspan, and caret
+			expect(eA.doc.block('z00')?.data.colspan).toBe(2);
+			eA.setSelection(caret('z00', 1));
+			eA.transact((tx) => tx.splice('z00', 0, 1, ''));
+			expect(eA.doc.block('z00')?.data.colspan).toBe(2);
+			expect(isRange(eA.selection) && eA.selection.anchor.block).toBe('z00');
+		} finally {
+			eA.destroy();
+			eB.destroy();
+			bA.destroy();
+			bB.destroy();
+		}
+	});
+
+	it('Round-2 P2 #12, #13, media: bare CR TSV quoting, nested list/tail/pre in td, and isolated URL per embed provider', () => {
+		// P2 #12: bare CR is quoted in TSV
+		const ed = makeEditor('local');
+		try {
+			const tid = seedTable(ed, 1, 2);
+			const c0 = cellAt(ed.doc, tid, 0, 0);
+			ed.transact((tx) => tx.splice(c0, 0, ed.doc.lengthOf(c0), 'g\rh'));
+			selectBox(ed, tid, 0, 0, 0, 1);
+			expect(serializeSelection(ed)!.plain).toBe('"g\rh"\tr0c1');
+		} finally {
+			ed.destroy();
+		}
+
+		// P2 #13: nested lists, trailing inline text, and pre whitespace inside <td>
+		const doc1 = fromHTML('<table><tr><td><p>A</p><ul><li>B</li><li>C</li></ul></td></tr></table>');
+		const cell1 = doc1.children[0]!.children![0]!.children![0]!;
+		expect(cell1.runs?.map((r) => ('text' in r ? r.text : '')).join('')).toBe('A\nB\nC');
+
+		const doc2 = fromHTML('<table><tr><td><p>A</p>tail</td></tr></table>');
+		const cell2 = doc2.children[0]!.children![0]!.children![0]!;
+		expect(cell2.runs?.map((r) => ('text' in r ? r.text : '')).join('')).toBe('A\ntail');
+
+		const doc3 = fromHTML('<table><tr><td><p>A</p><pre>  x  \n  y</pre></td></tr></table>');
+		const cell3 = doc3.children[0]!.children![0]!.children![0]!;
+		expect(cell3.runs?.map((r) => ('text' in r ? r.text : '')).join('')).toBe('A\n  x  \n  y');
+
+		// P2 media: mutating URL in first provider does not leak to second provider
+		let seenPath = '';
+		const hit = embedSourceOf('https://example.com/original', [
+			{
+				name: 'mutator',
+				embed: (u) => {
+					u.pathname = '/mutated';
+					return null;
+				}
+			},
+			{
+				name: 'reader',
+				embed: (u) => {
+					seenPath = u.pathname;
+					return `https://player.example.org${u.pathname}`;
+				}
+			}
+		]);
+		expect(seenPath).toBe('/original');
+		expect(hit?.src).toBe('https://player.example.org/original');
 	});
 });

@@ -3,14 +3,10 @@ import type { EngineApi, EngineDoc, EngineNode } from '../engine-api.js';
 import { DOC_DATA_ROOT, TYPE } from '../schema.js';
 import {
 	blockNodeOf,
-	displayParentOf,
 	displaySlotOf,
-	isLive,
-	isLiveIn,
 	positionInView,
 	positionOf as modelPositionOf,
 	type BlockId,
-	type ContentItem,
 	type Destination,
 	type ModelView
 } from '../placement/model.js';
@@ -56,13 +52,14 @@ export const docReads = (c: DocBase) => {
 		return dataNode(id && ref(id), atom && ref(atom));
 	};
 
-	const blockTypeOf = (id: BlockId): string | undefined => {
-		const raw = view().blocks.get(id)?.type;
+	const typeIn = (v: ModelView, id: BlockId): string | undefined => {
+		const raw = v.blocks.get(id)?.type;
 		const t =
 			runsView.displayType(id) ??
 			(raw && raw !== 'unknown' ? raw : blockNodeOf(doc, id)?.getAttr(TYPE));
 		return typeof t === 'string' ? t : undefined;
 	};
+	const blockTypeOf = (id: BlockId): string | undefined => typeIn(view(), id);
 
 	const blockDataOf = (id: BlockId): Record<string, unknown> | undefined => {
 		const node = blockNodeOf(doc, id);
@@ -70,7 +67,7 @@ export const docReads = (c: DocBase) => {
 		return d != null ? (cloneJsonSafe(d) as JsonObj) : undefined;
 	};
 
-	const docData = (): JsonObj => cloneJsonSafe(readData(doc.get(DOC_DATA_ROOT)) ?? {});
+	const docData = (): JsonObj => cloneJsonSafe(readData(dataNode()!) ?? {});
 
 	const dataItemIds = (target: DataTarget, path: readonly string[]): string[] => {
 		const node = targetNode(target);
@@ -85,17 +82,14 @@ export const docReads = (c: DocBase) => {
 
 	const blockJSONIn = (v: ModelView, id: BlockId): JSONBlock => {
 		const rec = v.blocks.get(id);
-		const raw = rec?.type;
-		const type =
-			runsView.displayType(id) ??
-			(raw && raw !== 'unknown' ? raw : blockNodeOf(doc, id)?.getAttr(TYPE));
-		if (DEV && typeof type !== 'string' && blockNodeOf(doc, id) !== null && !holdsPending(doc))
+		const type = typeIn(v, id);
+		if (DEV && type === undefined && blockNodeOf(doc, id) !== null && !holdsPending(doc))
 			throw new Error(`[edytor-doc] block ${id} has no type`);
 		const content = runsView.contentJSON(id) as JSONBlock['content'] & unknown[];
 		const kids = v.kids.get(id);
 		const data = rec ? (rec.data != null ? cloneJsonSafe(rec.data) : {}) : (blockDataOf(id) ?? {});
 		return {
-			type: typeof type === 'string' ? type : '',
+			type: type ?? '',
 			id,
 			data: data as JSONBlock['data'],
 			...(content.length && { content }),
@@ -104,12 +98,10 @@ export const docReads = (c: DocBase) => {
 	};
 	const blockJSON = (id: BlockId): JSONBlock => blockJSONIn(view(), id);
 
+	const slotsOf = (v: ModelView) =>
+		(v as { slots?: ReadonlyMap<BlockId, { parent: BlockId | null }> }).slots!;
 	const positionOf = (id: BlockId): Destination | null => modelPositionOf(doc, id);
-	const parentOf = (id: BlockId): BlockId | null => {
-		const v = view();
-		const slots = (v as { slots?: ReadonlyMap<BlockId, { parent: BlockId | null }> }).slots;
-		return slots ? (slots.get(id)?.parent ?? null) : (positionInView(v, id)?.parent ?? null);
-	};
+	const parentOf = (id: BlockId): BlockId | null => slotsOf(view()).get(id)?.parent ?? null;
 
 	const pathOf = (id: BlockId): number[] | null => {
 		const v = view();
@@ -124,18 +116,10 @@ export const docReads = (c: DocBase) => {
 	};
 
 	const ancestorsOf = (id: BlockId, v: ModelView = view()): BlockId[] => {
-		const out: BlockId[] = [];
-		const slots = (v as { slots?: ReadonlyMap<BlockId, { parent: BlockId | null }> }).slots;
-		if (slots) {
-			for (let p = slots.get(id)?.parent ?? null; p !== null; p = slots.get(p)?.parent ?? null)
-				out.push(p);
-			return out;
-		}
-		if (!isLiveIn(v, id)) return out;
-		for (let p = displayParentOf(v.own, v.placements.get(id)!, v.placements, id); p !== null; ) {
-			out.push(p as BlockId);
-			p = displayParentOf(v.own, v.placements.get(p as BlockId)!, v.placements, p as BlockId);
-		}
+		const out: BlockId[] = [],
+			slots = slotsOf(v);
+		for (let p = slots.get(id)?.parent ?? null; p !== null; p = slots.get(p)?.parent ?? null)
+			out.push(p);
 		return out;
 	};
 
@@ -149,6 +133,7 @@ export const docReads = (c: DocBase) => {
 
 	const rp = rolePreds(roles, blockTypeOf, parentOf, ancestorsOf, childrenIds);
 	const { isIsland, isTable, isTableRow } = rp;
+
 	const islandOf = (id: BlockId, v: ModelView = view()): BlockId | null =>
 		ancestorsOf(id, v).find(isIsland) ?? null;
 	const insideIsland = (id: BlockId, v?: ModelView): boolean => islandOf(id, v) !== null;
@@ -186,8 +171,11 @@ export const docReads = (c: DocBase) => {
 		const shown = rows.map((id) => {
 			const by = new Map<string, BlockId>();
 			for (const cell of childrenIds(id)) {
-				const col = blockDataOf(cell)?.column;
-				if (typeof col === 'string' && !by.has(col)) by.set(col, cell);
+				const d = blockDataOf(cell);
+				let col = typeof d?.column === 'string' ? d.column : undefined;
+				if (col && !ids.has(col) && Array.isArray(d?.spanCols))
+					col = (d.spanCols as string[]).find((x) => ids.has(x)) ?? col;
+				if (col && !by.has(col)) by.set(col, cell);
 			}
 			return { id, by };
 		});
@@ -221,10 +209,8 @@ export const docReads = (c: DocBase) => {
 	const next = (id: BlockId, policy?: OrderPolicy) => step(id, 1, policy);
 	const previous = (id: BlockId, policy?: OrderPolicy) => step(id, -1, policy);
 	const displayLength = (id: BlockId): number => ownedLength(view().own.display(id) ?? []);
-	const contentItems = (id: BlockId): ContentItem[] => runsView.contentItems(id);
 	const hasBlock = (id: BlockId): boolean => blockNodeOf(doc, id) !== null;
-	const live = (id: BlockId): boolean => isLive(doc, id);
-	const contentTarget = (id: BlockId): boolean => live(id) && view().blocks.has(id);
+	const live = (id: BlockId): boolean => slotsOf(view()).has(id);
 
 	return {
 		dataNode,
@@ -237,6 +223,7 @@ export const docReads = (c: DocBase) => {
 		dataPreview,
 		childrenIds,
 		positionOf,
+		parentOf,
 		pathOf,
 		ancestorsOf,
 		slotOf,
@@ -251,10 +238,10 @@ export const docReads = (c: DocBase) => {
 		next,
 		previous,
 		displayLength,
-		contentItems,
+		contentItems: runsView.contentItems,
 		hasBlock,
 		live,
-		contentTarget
+		contentTarget: live
 	};
 };
 

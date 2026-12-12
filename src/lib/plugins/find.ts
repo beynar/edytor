@@ -218,59 +218,53 @@ export const createFindController = (editor: Editor): FindController => {
 		);
 	};
 
-	const ready = () => (stale && recompute(), matches.length);
+	const ready = () => (stale && recompute(), matches.length),
+		syncEmit = () => (syncDecos(), emit());
 
 	const step = (delta: 1 | -1): FindMatch | null => {
 		if (destroyed || !ready()) return null;
-		const prevBlock = matches[activeIndex]?.block;
-		const len = matches.length;
+		const prevBlock = matches[activeIndex]?.block,
+			len = matches.length;
 		activeIndex = activeIndex < 0 ? (delta > 0 ? 0 : len - 1) : (activeIndex + delta + len) % len;
-		const m = matches[activeIndex]!;
-		const opened = reveal(m.block);
+		const m = matches[activeIndex]!,
+			opened = reveal(m.block);
 		selectMatch(m);
-		if (opened) syncDecos();
-		else editor.invalidate(prevBlock && prevBlock !== m.block ? [prevBlock, m.block] : [m.block]);
-		emit();
-		return m;
+		opened
+			? syncDecos()
+			: editor.invalidate(prevBlock && prevBlock !== m.block ? [prevBlock, m.block] : [m.block]);
+		return (emit(), m);
 	};
 
 	const applyReplace = (all: boolean, rep: string) => {
-		if (destroyed || editor.readonly) return 0;
-		ready();
-		const cur = matches[activeIndex];
-		const targets = all ? matches : cur ? [cur] : [];
+		if (destroyed || editor.readonly || !ready()) return 0;
+		const cur = matches[activeIndex],
+			targets = all ? matches : cur ? [cur] : [];
 		if (!targets.length) return 0;
 		let after: { block: BlockId; offset: number } | undefined;
 		stopCap(editor);
-		const re = options.regex ? compile(query, options, false)[0] : null;
-		const res = txInternal((tx) => {
-			for (let i = targets.length; i--; ) {
-				const m = targets[i]!,
-					text = re ? m.text.replace(re, rep) : rep;
-				tx.splice(
-					m.block,
-					m.start,
-					m.end - m.start,
-					text || undefined,
-					d.marksAt({ block: m.block, offset: m.start + 1 })
-				);
-				if (!i) {
-					const off = m.start + text.length;
-					if (!all) after = { block: m.block, offset: off };
-					tx.select(caret(m.block, off));
+		const re = options.regex ? compile(query, options, false)[0] : null,
+			res = txInternal((tx) => {
+				for (let i = targets.length; i--; ) {
+					const m = targets[i]!,
+						text = re ? m.text.replace(re, rep) : rep;
+					tx.splice(
+						m.block,
+						m.start,
+						m.end - m.start,
+						text || undefined,
+						d.marksAt({ block: m.block, offset: m.start + 1 })
+					);
+					if (!i) {
+						const off = m.start + text.length;
+						if (!all) after = { block: m.block, offset: off };
+						tx.select(caret(m.block, off));
+					}
 				}
-			}
-			return targets.length;
-		});
+				return targets.length;
+			});
 		stopCap(editor);
-		if (!res) return 0;
-		cache.clear();
-		recompute(after);
-		syncEmit();
-		return res;
+		return res ? (cache.clear(), recompute(after), syncEmit(), res) : 0;
 	};
-
-	const syncEmit = () => (syncDecos(), emit());
 
 	const controller: FindController = {
 		open: () => {

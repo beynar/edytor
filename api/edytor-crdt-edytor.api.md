@@ -1332,12 +1332,11 @@ declare const bindCrdt: (Y: EngineApi) => {
             api: object;
         } & {
             prepare: {
-                nestBlock: (id: import("./index.js").BlockId, parent: import("./index.js").BlockId) => import("./edytor-doc.js").Prepared;
-                deleteBlocks: (ids: readonly import("./index.js").BlockId[]) => import("./edytor-doc.js").Prepared;
                 insertBlocks: (dest: import("./index.js").Destination, specs: readonly (import("./index.js").BlockSpec | import("./index.js").JSONBlock)[]) => import("./edytor-doc.js").Prepared;
                 moveBlocks: (ids: readonly import("./index.js").BlockId[], dest: import("./index.js").Destination) => import("./edytor-doc.js").Prepared;
                 unNestBlocks: (ids: readonly import("./index.js").BlockId[]) => import("./edytor-doc.js").Prepared;
                 unNestBlock: (id: import("./index.js").BlockId) => import("./edytor-doc.js").Prepared;
+                nestBlock: (id: import("./index.js").BlockId, parent: import("./index.js").BlockId) => import("./edytor-doc.js").Prepared;
                 liftOut: (id: import("./index.js").BlockId, kind: string, { keep, after }?: {
                     keep?: boolean;
                     after?: readonly import("./index.js").BlockSpec[];
@@ -1349,6 +1348,7 @@ declare const bindCrdt: (Y: EngineApi) => {
                 mergeBlocks: (fromId: import("./index.js").BlockId, intoId: import("./index.js").BlockId) => import("./edytor-doc.js").Prepared;
                 mergeBackward: (id: import("./index.js").BlockId) => import("./edytor-doc.js").Prepared;
                 mergeForward: (id: import("./index.js").BlockId) => import("./edytor-doc.js").Prepared;
+                deleteBlocks: (ids: readonly import("./index.js").BlockId[]) => import("./edytor-doc.js").Prepared;
                 deleteBlock: (id: import("./index.js").BlockId, opts?: {
                     keepChildren?: boolean;
                 }) => import("./edytor-doc.js").Prepared;
@@ -1374,12 +1374,11 @@ declare const bindCrdt: (Y: EngineApi) => {
             compose: (...parts: import("./edytor-doc.js").Prepared[]) => import("./edytor-doc.js").Prepared;
             transact: <R>(fn: () => R, origin?: unknown) => R;
             version: number;
-            nestBlock: (id: string, parent: string) => import("./edytor-doc.js").OpResult;
-            deleteBlocks: (ids: readonly string[]) => import("./edytor-doc.js").OpResult;
             insertBlocks: (dest: import("./index.js").Destination, specs: readonly (import("./index.js").JSONBlock | import("./index.js").BlockSpec)[]) => import("./edytor-doc.js").OpResult;
             moveBlocks: (ids: readonly string[], dest: import("./index.js").Destination) => import("./edytor-doc.js").OpResult;
             unNestBlocks: (ids: readonly string[]) => import("./edytor-doc.js").OpResult;
             unNestBlock: (id: string) => import("./edytor-doc.js").OpResult;
+            nestBlock: (id: string, parent: string) => import("./edytor-doc.js").OpResult;
             liftOut: (id: string, kind: string, args_2?: {
                 keep?: boolean;
                 after?: readonly import("./index.js").BlockSpec[];
@@ -1391,6 +1390,7 @@ declare const bindCrdt: (Y: EngineApi) => {
             mergeBlocks: (fromId: string, intoId: string) => import("./edytor-doc.js").OpResult;
             mergeBackward: (id: string) => import("./edytor-doc.js").OpResult;
             mergeForward: (id: string) => import("./edytor-doc.js").OpResult;
+            deleteBlocks: (ids: readonly string[]) => import("./edytor-doc.js").OpResult;
             deleteBlock: (id: string, opts?: {
                 keepChildren?: boolean;
             } | undefined) => import("./edytor-doc.js").OpResult;
@@ -2221,7 +2221,7 @@ declare const docReads: (c: DocBase) => {
     next: (id: BlockId, policy?: OrderPolicy) => string | null;
     previous: (id: BlockId, policy?: OrderPolicy) => string | null;
     displayLength: (id: BlockId) => number;
-    contentItems: (id: BlockId) => ContentItem[];
+    contentItems: (id: BlockId) => import("../index.js").ContentItem[];
     hasBlock: (id: BlockId) => boolean;
     live: (id: BlockId) => boolean;
     contentTarget: (id: BlockId) => boolean;
@@ -2255,6 +2255,7 @@ declare const docReads: (c: DocBase) => {
     } | null;
     childrenIds: (parent: BlockId | null) => BlockId[];
     positionOf: (id: BlockId) => Destination | null;
+    parentOf: (id: BlockId) => BlockId | null;
     pathOf: (id: BlockId) => number[] | null;
     ancestorsOf: (id: BlockId, v?: ModelView) => BlockId[];
     slotOf: (id: BlockId) => {
@@ -2567,12 +2568,11 @@ declare const bindEdytorDoc: (Y: EngineApi) => {
         api: object;
     } & {
         prepare: {
-            nestBlock: (id: BlockId, parent: BlockId) => Prepared;
-            deleteBlocks: (ids: readonly BlockId[]) => Prepared;
             insertBlocks: (dest: import("./index.js").Destination, specs: readonly (import("./index.js").BlockSpec | JSONBlock)[]) => Prepared;
             moveBlocks: (ids: readonly BlockId[], dest: import("./index.js").Destination) => Prepared;
             unNestBlocks: (ids: readonly BlockId[]) => Prepared;
             unNestBlock: (id: BlockId) => Prepared;
+            nestBlock: (id: BlockId, parent: BlockId) => Prepared;
             liftOut: (id: BlockId, kind: string, { keep, after }?: {
                 keep?: boolean;
                 after?: readonly import("./index.js").BlockSpec[];
@@ -2584,6 +2584,7 @@ declare const bindEdytorDoc: (Y: EngineApi) => {
             mergeBlocks: (fromId: BlockId, intoId: BlockId) => Prepared;
             mergeBackward: (id: BlockId) => Prepared;
             mergeForward: (id: BlockId) => Prepared;
+            deleteBlocks: (ids: readonly BlockId[]) => Prepared;
             deleteBlock: (id: BlockId, opts?: {
                 keepChildren?: boolean;
             }) => Prepared;
@@ -2609,12 +2610,11 @@ declare const bindEdytorDoc: (Y: EngineApi) => {
         compose: (...parts: Prepared[]) => Prepared;
         transact: <R>(fn: () => R, origin?: unknown) => R;
         version: number;
-        nestBlock: (id: string, parent: string) => OpResult;
-        deleteBlocks: (ids: readonly string[]) => OpResult;
         insertBlocks: (dest: import("./index.js").Destination, specs: readonly (JSONBlock | import("./index.js").BlockSpec)[]) => OpResult;
         moveBlocks: (ids: readonly string[], dest: import("./index.js").Destination) => OpResult;
         unNestBlocks: (ids: readonly string[]) => OpResult;
         unNestBlock: (id: string) => OpResult;
+        nestBlock: (id: string, parent: string) => OpResult;
         liftOut: (id: string, kind: string, args_2?: {
             keep?: boolean;
             after?: readonly import("./index.js").BlockSpec[];
@@ -2626,6 +2626,7 @@ declare const bindEdytorDoc: (Y: EngineApi) => {
         mergeBlocks: (fromId: string, intoId: string) => OpResult;
         mergeBackward: (id: string) => OpResult;
         mergeForward: (id: string) => OpResult;
+        deleteBlocks: (ids: readonly string[]) => OpResult;
         deleteBlock: (id: string, opts?: {
             keepChildren?: boolean;
         } | undefined) => OpResult;
@@ -2867,6 +2868,7 @@ export type DisplayOwnership = Ownership & {
     passes?: (b: BlockId) => boolean;
     sheds?: (owner: BlockId, child: BlockId) => boolean;
     slotRank?: (owner: BlockId, id: BlockId, rank: string) => string | undefined;
+    rescue?: (id: BlockId, deadParent: BlockId) => BlockId | undefined;
 };
 ```
 

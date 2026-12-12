@@ -162,6 +162,7 @@ const byRef =
 	<I extends BlockId | null, A extends unknown[], R>(f: (id: I, ...rest: A) => R) =>
 	(id: I, ...rest: A): R =>
 		f(ref(id), ...rest);
+const NO = () => undefined;
 
 export const docFacade = <L extends Layers>(
 	Y: EngineApi,
@@ -177,13 +178,11 @@ export const docFacade = <L extends Layers>(
 		curLayout: typeof layoutOps | null = ext?.layoutOps ?? null,
 		curTable: typeof tableOps | null = ext?.tableOps ?? null
 	) => {
-		let installedLayout = curLayout;
-		let installedTable = curTable;
 		adoptRules(doc);
-		setMarkEdges(doc, config.markEdge ?? (() => undefined));
-		const roleOf = config.roleOf ?? (() => undefined);
+		setMarkEdges(doc, config.markEdge ?? NO);
+		const roleOf = config.roleOf ?? NO;
 		const defaultType = config.defaultType ?? 'paragraph';
-		const defaultChildOf = config.defaultChildOf ?? (() => undefined);
+		const defaultChildOf = config.defaultChildOf ?? NO;
 		const rendersContentOf = config.rendersContent ?? (() => true);
 		const runsView: RunView = indexOf(doc);
 		let kinds = new Map<string | null, KindRole>();
@@ -214,7 +213,7 @@ export const docFacade = <L extends Layers>(
 					);
 					return {
 						lines: new Set(all.flatMap((k) => k.line ?? [])),
-						layouts: names.filter((t) => roles.of(t).layout !== undefined),
+						layouts: names.filter((_, i) => all[i].layout !== undefined),
 						items: new Set(all.flatMap((k) => k.layout ?? [])),
 						rows,
 						cells: new Set(rows.values())
@@ -226,16 +225,10 @@ export const docFacade = <L extends Layers>(
 		const base: DocBase = { Y, doc, runsView, roles, roleOf, rendersContentOf };
 		const r = docReads(base);
 		const reads = { ...base, ...r };
-		const parentOf = (id: BlockId): BlockId | null => {
-			const v = r.view();
-			const slots = (v as { slots?: ReadonlyMap<BlockId, { parent: BlockId | null }> }).slots;
-			return slots ? (slots.get(id)?.parent ?? null) : (r.positionOf(id)?.parent ?? null);
-		};
 		const ops = docOps({
 			...r,
-			parentOf,
-			layoutOps: () => installedLayout,
-			tableOps: () => installedTable,
+			layoutOps: () => curLayout,
+			tableOps: () => curTable,
 			roles,
 			version: () => runsView.version(),
 			orderInfo: () => r.view().order,
@@ -271,23 +264,14 @@ export const docFacade = <L extends Layers>(
 		const events = docEvents({ runsView });
 		const { createUndoManager } = docHistory({ ...base, ...funnel, init });
 		const { anchorAt, followUndo, resolveAnchor } = docAnchors(reads);
-
-		const prepare = {
-			...ops.prepare,
-			nestBlock: ops.api.prepare.nestBlock,
-			deleteBlocks: ops.api.prepare.deleteBlocks
-		};
-		const { compose } = ops.api;
+		const { prepare, compose } = ops;
 
 		const part: SuggestContext = {
 			...reads,
 			config,
-			create: ((copy, cfg) =>
-				make(copy, cfg, installedLayout, installedTable)) as SuggestContext['create'],
+			create: ((copy, cfg) => make(copy, cfg, curLayout, curTable)) as SuggestContext['create'],
 			v: 0,
-			base: undefined
-		};
-		Object.assign(part, {
+			base: undefined,
 			nodeOf: (id: BlockId) => blockNodeOf(doc, id),
 			nonce: () => nonceOf(doc),
 			structs: {
@@ -307,7 +291,7 @@ export const docFacade = <L extends Layers>(
 			},
 			stampChange: (node: EngineNode, id: BlockId, actorId: string) =>
 				BA.stampChange(doc, node, id, actorId)
-		});
+		} as SuggestContext;
 
 		const toJSON = (options?: { suggestions?: boolean }): JSONDoc => {
 			const baseDoc =
@@ -317,7 +301,6 @@ export const docFacade = <L extends Layers>(
 			const children = (r.view().kids.get(null) ?? []).map((k) => r.blockJSON(k.id));
 			return Object.keys(data).length ? { data: data as JSONDoc['data'], children } : { children };
 		};
-
 		const api = {
 			project: () => project(doc),
 			toJSON,
@@ -325,7 +308,7 @@ export const docFacade = <L extends Layers>(
 			childrenIds: byRef(r.childrenIds),
 			positionOf: byRef(r.positionOf),
 			pathOf: byRef(r.pathOf),
-			parentOf: byRef(parentOf),
+			parentOf: byRef(r.parentOf),
 			ancestorsOf: byRef((id: BlockId) => r.ancestorsOf(id)),
 			listBlockIds: () => listBlockIds(doc),
 			blockText: byRef((id: BlockId) => blockText(doc, id)),
@@ -413,10 +396,10 @@ export const docFacade = <L extends Layers>(
 		(facade as { _installLayout?: (e: { ops: typeof layoutOps }) => void })._installLayout = (
 			e
 		) => {
-			installedLayout = e.ops;
+			curLayout = e.ops;
 		};
 		(facade as { _installTable?: (e: { ops: typeof tableOps }) => void })._installTable = (e) => {
-			installedTable = e.ops;
+			curTable = e.ops;
 		};
 		return facade;
 	};

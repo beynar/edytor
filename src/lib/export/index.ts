@@ -266,52 +266,72 @@ export const fromMarkdown = (source: string, options: MarkdownOptions = {}): Jso
 const expandTableSpans = (block: JSONBlock, budget: { left: number }): JSONBlock => {
 	const rows = block.children;
 	if (!rows?.length) return block;
+	const litCount = rows.reduce((s, r) => s + (r.children?.length ?? 0), 0);
 	const hasAnySpan = rows.some((r) =>
 		(r.children ?? []).some((c) => spanNum(c.data?.colspan) > 1 || spanNum(c.data?.rowspan) > 1)
 	);
 	if (!hasAnySpan) return block;
+	budget.left += litCount;
 	const R = rows.length,
-		maxC = budget.left >= 2 * R ? Math.min(1000, Math.floor(budget.left / R)) : 0;
-	if (maxC < 2) {
+		rawMax = Math.max(0, ...rows.map((r) => r.children?.length ?? 0)),
+		cap = Math.floor(budget.left / R),
+		maxC = cap >= 2 ? Math.min(1000, cap) : 0;
+	const stripTable = (): JSONBlock => {
+		const nextData = block.data ? { ...block.data } : undefined;
+		if (nextData) delete nextData.columns;
 		return {
 			...block,
+			...(nextData && Object.keys(nextData).length ? { data: nextData } : { data: undefined }),
 			children: rows.map((r) => ({
 				...r,
 				children: (r.children ?? []).map((c) => {
-					if (!c.data || (c.data.colspan === undefined && c.data.rowspan === undefined)) return c;
-					const nextData = { ...c.data };
-					delete nextData.colspan;
-					delete nextData.rowspan;
-					return { ...c, data: nextData };
+					if (!c.data) return c;
+					const d = { ...c.data };
+					delete d.colspan;
+					delete d.rowspan;
+					delete d.column;
+					return { ...c, data: Object.keys(d).length ? d : undefined };
 				})
 			}))
 		};
+	};
+	if (maxC < 2 || R * rawMax > budget.left) {
+		budget.left -= litCount;
+		return stripTable();
 	}
-	const grid: (JSONBlock | null)[][] = Array.from({ length: R }, () => []);
+	const grid: ([JSONBlock, number, number] | null)[][] = Array.from({ length: R }, () => []);
 	let cols = 0;
 	rows.forEach((r, ri) => {
-		const row = grid[ri]!;
+		const row = grid[ri]!,
+			cells = r.children ?? [];
 		let ci = 0;
-		for (const c of r.children ?? []) {
+		cells.forEach((c, k) => {
 			while (row[ci] !== undefined) ci++;
-			const cs = ci < maxC ? Math.min(spanNum(c.data?.colspan), maxC - ci) : 1,
-				rs = ci < maxC ? Math.min(spanNum(c.data?.rowspan), R - ri) : 1;
+			const rawRs = ci < maxC ? Math.min(spanNum(c.data?.rowspan), R - ri) : 1,
+				rest = Math.max(cells.length - 1 - k, rawRs > 1 ? rawMax - ci : 0),
+				lim = maxC - ci - rest,
+				cs = lim >= 2 ? Math.min(spanNum(c.data?.colspan), lim) : 1,
+				rs = lim >= 1 ? rawRs : 1;
 			for (let dr = 0; dr < rs; dr++)
-				for (let dc = 0; dc < cs; dc++) grid[ri + dr]![ci + dc] = dr || dc ? null : c;
+				for (let dc = 0; dc < cs; dc++) grid[ri + dr]![ci + dc] = dr || dc ? null : [c, cs, rs];
 			ci += cs;
-		}
+		});
 		if (row.length > cols) cols = row.length;
 	});
+	const padRow = R * cols <= budget.left;
+	if (!padRow) {
+		budget.left -= litCount;
+		return stripTable();
+	}
 	budget.left = Math.max(0, budget.left - R * cols);
 	const colDefs = Array.from({ length: Math.max(1, cols) }, (_, i) => ({ id: `c${i + 1}` }));
-	const outRows: JSONBlock[] = grid.map((row, ri) => ({
+	const outRows: JSONBlock[] = grid.map((row) => ({
 		type: 'tableRow',
 		content: [],
 		children: colDefs.map((col, ci): JSONBlock => {
-			const src = row[ci];
-			if (!src) return { type: 'tableCell', data: { column: col.id }, content: [] };
-			const cs = ci < maxC ? Math.min(spanNum(src.data?.colspan), Math.min(maxC, cols) - ci) : 1,
-				rs = ci < maxC ? Math.min(spanNum(src.data?.rowspan), R - ri) : 1;
+			const entry = row[ci];
+			if (!entry) return { type: 'tableCell', data: { column: col.id }, content: [] };
+			const [src, cs, rs] = entry;
 			const nextData: Record<string, import('$lib/utils/json.js').SerializableContent> = {
 				...src.data,
 				column: col.id
@@ -387,7 +407,12 @@ export const fromHTML = (html: string, options: ImportOptions = {}): JsonDoc => 
 		? html
 		: `<!doctype html><html><head></head><body>${html}</body></html>`;
 	const lines = linesOfHtml({ ...records, document: { defaultChild } }, whole, parser) ?? [];
-	const budget = { left: 10_000 };
+	const literals = (rows: readonly JSONBlock[]): number =>
+		rows.reduce(
+			(n, b) => n + (b.type === 'tableCell' ? 1 : 0) + (b.children ? literals(b.children) : 0),
+			0
+		);
+	const budget = { left: 10_000 - literals(lines) };
 	const parsed: JSONDoc = {
 		children: lines.map((line) => settle(line, null, defaultChild, budget))
 	};

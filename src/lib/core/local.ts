@@ -37,6 +37,7 @@ export const portsOf = (target: object): Record<string, unknown> => {
 	}
 	return map;
 };
+/* @__NO_SIDE_EFFECTS__ */
 export const portSetter =
 	<T>(key: string) =>
 	(editor: object, val: T): void => {

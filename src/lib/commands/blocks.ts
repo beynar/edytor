@@ -94,10 +94,8 @@ export const moveBlocksStep = (
 	if (ids.some((id) => doc.parentOf(id) !== parent)) return false;
 	const siblings = doc.children(parent);
 	const first = siblings.indexOf(ids[0]!);
-	const last = siblings.indexOf(ids.at(-1)!);
-	if (first < 0 || last < 0) return false;
 	if (dir < 0) return first > 0 && moveBlocks(editor, ids, parent, first - 1);
-	if (last >= siblings.length - 1) return false;
+	if (siblings.indexOf(ids.at(-1)!) >= siblings.length - 1) return false;
 	const idSet = new Set(ids);
 	const runs: [number, number][] = [];
 	for (let i = 0; i < siblings.length; i++) {

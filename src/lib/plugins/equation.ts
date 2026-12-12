@@ -49,10 +49,12 @@ const cdnCache = new Map<string, KatexRenderer | Promise<KatexRenderer | null>>(
 
 const isK = (v: unknown): v is KatexRenderer =>
 	typeof (v as KatexRenderer | null | undefined)?.renderToString === 'function';
-const extractKatex = (mod: unknown): KatexRenderer | null => {
-	const d = (mod as { default?: unknown } | null)?.default;
-	return isK(mod) ? mod : isK(d) ? d : null;
-};
+const extractKatex = (mod: unknown): KatexRenderer | null =>
+	isK(mod)
+		? mod
+		: isK((mod as { default?: unknown } | null)?.default)
+			? (mod as { default: KatexRenderer }).default
+			: null;
 const loadMod = (p: Promise<unknown>, done: (r: KatexRenderer | null) => void) =>
 	p.then(extractKatex, () => null).then((r) => (done(r), r));
 const texOf = (d?: Record<string, unknown>): string => str(d?.tex) || str(d?.expression);
@@ -84,24 +86,28 @@ export const equationPlugin =
 
 		const resolveKatex = (doc: Document): KatexRenderer | Promise<KatexRenderer | null> | null => {
 			if (k || opt === false) return k;
-			if (typeof opt === 'function') {
-				if (!pending)
-					try {
-						pending = loadMod(Promise.resolve(opt()), (r) => (r ? (k = r) : (pending = null)));
-					} catch {
-						return null;
-					}
-				return pending;
-			}
+			if (typeof opt === 'function')
+				return (
+					pending ??
+					(() => {
+						try {
+							return (pending = loadMod(Promise.resolve(opt()), (r) =>
+								r ? (k = r) : (pending = null)
+							));
+						} catch {
+							return null;
+						}
+					})()
+				);
 			if (!doc.defaultView || uaMatches(/jsdom/i)) return null;
-			const isUndef = opt === undefined;
-			const g = isUndef ? extractKatex((globalThis as { katex?: unknown }).katex) : null;
+			const isUndef = opt === undefined,
+				g = isUndef ? extractKatex((globalThis as { katex?: unknown }).katex) : null;
 			if (g) return (k = g);
-			const raw = (typeof opt === 'string' ? opt : isUndef ? KATEX_CDN : '').trim();
-			const root = SAFE_BASE_RE.test(raw) ? raw.replace(/\/?$/, '/') : '';
+			const raw = (typeof opt === 'string' ? opt : isUndef ? KATEX_CDN : '').trim(),
+				root = SAFE_BASE_RE.test(raw) ? raw.replace(/\/?$/, '/') : '';
 			if (!root) return null;
-			const href = `${root}katex.min.css`;
-			const head = doc.head;
+			const href = `${root}katex.min.css`,
+				head = doc.head;
 			if (head && !head.querySelector(`link[${KATEX_ATTR}][href="${href.replace(/"/g, '\\"')}"]`))
 				addEl(head, 'link', { rel: 'stylesheet', href, [KATEX_ATTR]: '' });
 			let hit = cdnCache.get(root);

@@ -19,11 +19,7 @@ const enclosingTopShell = (editor: Editor, doc: DocView, id: BlockId): BlockId |
 };
 
 const tableOf = (editor: Editor, doc: DocView, id: BlockId): BlockId | null =>
-	findAncestor(
-		doc,
-		id,
-		(c, b) => b?.type === 'table' || b?.type === 'tableRow' || !!roleOfBlock(editor, c, doc)?.table
-	);
+	findAncestor(doc, id, (c, b) => b?.type === 'tableRow' || !!roleOfBlock(editor, c, doc)?.table);
 
 const SHELL_PORT: ShellDeletePort = {
 	edgeShell(editor, d, id, otherId, atEdge, dir) {

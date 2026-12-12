@@ -34,7 +34,7 @@ import {
 } from './dom.js';
 
 const isListType = (t?: string) =>
-	!!t && /^(bullet|ordered|todo|(bullet|number)ed-list-item|todo-item)$/.test(t);
+	!!t && /^(ordered|todo(-item)?|(bullet|number)ed-list-item|bullet)$/.test(t);
 const RESET_TODO = { checked: undefined };
 const RESET_BLOCK_DATA: Record<string, Record<string, undefined>> = {
 	todo: RESET_TODO,
@@ -45,6 +45,7 @@ const RESET_BLOCK_DATA: Record<string, Record<string, undefined>> = {
 	code: { language: undefined }
 };
 const isTodoType = (t?: string) => t === 'todo' || t === 'todo-item';
+const isToggle = (t?: string) => t === 'toggle';
 
 const toggleList = (ed: Editor, target: string) => {
 	const sel = ed.selection;
@@ -56,17 +57,20 @@ const toggleList = (ed: Editor, target: string) => {
 };
 
 /** Notion-style block palette names (`null` resets to default). */
-export const BLOCK_COLORS = [
-	'gray',
-	'brown',
-	'orange',
-	'yellow',
-	'green',
-	'blue',
-	'purple',
-	'pink',
-	'red'
-] as const;
+export const BLOCK_COLORS =
+	/* @__PURE__ */ 'gray brown orange yellow green blue purple pink red'.split(
+		' '
+	) as unknown as readonly [
+		'gray',
+		'brown',
+		'orange',
+		'yellow',
+		'green',
+		'blue',
+		'purple',
+		'pink',
+		'red'
+	];
 
 export type BlockColor = (typeof BLOCK_COLORS)[number];
 export type BlockColorField = 'color' | 'background';
@@ -146,7 +150,7 @@ export const toggleTodo = (editor: Editor, id: BlockId): boolean =>
 
 /** Toggle the `open` state of a `toggle` block. */
 export const toggleOpen = (editor: Editor, id: BlockId): boolean =>
-	toggleField(editor, id, (t) => t === 'toggle', 'open');
+	toggleField(editor, id, isToggle, 'open');
 
 /** Turn a block into a `heading` with level `1 | 2 | 3` (or change its existing heading level). */
 export const setHeadingLevel = (editor: Editor, id: BlockId, level: HeadingLevel): boolean =>
@@ -159,8 +163,7 @@ const colorBlock = (
 	tag: BlockDef['tag'],
 	placeholder: BlockDef['placeholder'],
 	extraAttrs?: BlockDef['attrs'],
-	extra?: Partial<BlockDef>,
-	onlyContentAttrs?: boolean
+	extra?: Partial<BlockDef> | 1
 ): BlockDef => {
 	const merged: BlockDef['attrs'] = extraAttrs
 		? (b) => ({ ...extraAttrs(b), ...colorAttrs(b) })
@@ -168,9 +171,9 @@ const colorBlock = (
 	return {
 		tag,
 		placeholder,
-		blockAttrs: onlyContentAttrs ? colorAttrs : merged,
+		blockAttrs: extra === 1 ? colorAttrs : merged,
 		attrs: merged,
-		...extra
+		...(extra !== 1 && extra)
 	};
 };
 
@@ -266,7 +269,7 @@ const TOGGLE_DEF = /* @__PURE__ */ ctrlBlock(
 			update,
 			(e) => {
 				e.preventDefault();
-				if (!editor.readonly) toggleField(editor, block.id, (t) => t === 'toggle', 'open');
+				if (!editor.readonly) toggleField(editor, block.id, isToggle, 'open');
 			},
 			editor.onChange((c) => {
 				const cur = c.orderChanged.has(block.id) && editor.doc.block(block.id);
@@ -377,7 +380,7 @@ const indentSelection = (ed: Editor, indent: boolean): boolean => {
 							.slice(0, pos.index)
 							.findLast((s) => !idSet.has(s)),
 					pb = prev && d.block(prev);
-				if (pb && isFlat(prev) && (pb.type !== 'toggle' || pb.data.open)) k = dest = prev;
+				if (pb && isFlat(prev) && (!isToggle(pb.type) || pb.data.open)) k = dest = prev;
 			} else {
 				const parent = nonContainerParent(ed, d, id),
 					pp = parent && d.positionOf(parent);
@@ -394,7 +397,7 @@ const indentSelection = (ed: Editor, indent: boolean): boolean => {
 	return moved || ids.some((id) => isListType(d0.block(id)?.type));
 };
 
-const colorMark = (tag: string, prop: string) => ({
+const colorMark = (prop: string, tag = 'span') => ({
 	tag,
 	attrs: (v: unknown) => {
 		const c = safeCssColor(v);
@@ -416,30 +419,33 @@ export const richTextPlugin = (): Plugin => (editor) => {
 		insertHorizontalRule: (ed) =>
 			void (blocks.has('divider') && insertVoidAfterSelection(ed, { type: 'divider' }))
 	});
+	const sel0 = (
+		tx: Parameters<Parameters<Editor['transact']>[0]>[0],
+		id: BlockId,
+		marks?: Record<string, unknown>
+	) => tx.select(caret(id, 0, marks));
 	registerTextRules(editor, {
 		resetData: RESET_BLOCK_DATA,
-		split(ed, tx, at, blk, len, nextType, keepMarks) {
-			const d = tx.doc;
-			const def = ed.defaultBlockType;
-			const { block: id, offset } = at;
-			const bt = blk.type;
-			const isList = isListType(bt);
-			const todoData = (t: string) => (isTodoType(t) ? { checked: false } : undefined);
+		split(ed, tx, { block: id, offset }, blk, len, nextType, keepMarks) {
+			const d = tx.doc,
+				def = ed.defaultBlockType,
+				bt = blk.type,
+				isList = isListType(bt),
+				todoData = (t: string) => (isTodoType(t) ? { checked: false } : undefined);
 			if (!nextType) {
 				if (!len && (isList || bt === 'quote' || bt === 'callout')) {
 					if (!(nonContainerParent(ed, d, id) && outdentInTx(ed, tx, id)))
 						tx.patch(id, { type: def, data: RESET_BLOCK_DATA[bt] });
-					return (tx.select(caret(id, 0)), true);
+					return (sel0(tx, id), true);
 				}
 				const kids = d.children(id);
 				if (
 					offset === len &&
-					((bt === 'toggle' && blk.data?.open) || bt === 'callout') &&
+					((isToggle(bt) && blk.data.open) || bt === 'callout') &&
 					(len || kids.length)
 				) {
 					const k0 = kids[0];
-					if (k0 && !d.lengthOf(k0)) tx.select(caret(k0, 0));
-					else insertDefaultInTx(ed, tx, id, 0, def);
+					k0 && !d.lengthOf(k0) ? sel0(tx, k0) : insertDefaultInTx(ed, tx, id, 0, def);
 					return true;
 				}
 				if (
@@ -450,22 +456,25 @@ export const richTextPlugin = (): Plugin => (editor) => {
 					const pos = d.positionOf(id);
 					if (pos) {
 						const above = isList ? bt : def;
-						tx.insert(pos.parent, pos.index, [{ type: above, data: todoData(above) }]);
-						return (tx.select(caret(id, 0, keepMarks)), true);
+						return (
+							tx.insert(pos.parent, pos.index, [{ type: above, data: todoData(above) }]),
+							sel0(tx, id, keepMarks),
+							true
+						);
 					}
 				}
 			}
-			const type = nextType ?? (isList ? bt : undefined);
+			const type = nextType ?? (isList && bt);
 			return type ? { type, data: todoData(type) } : false;
 		},
 		backIsland: (ed, tx, { block: id }, blk) =>
 			blk.type === 'code' &&
 			!tx.doc.lengthOf(id) &&
 			(tx.patch(id, { type: ed.defaultBlockType, data: RESET_BLOCK_DATA.code }),
-			tx.select(caret(id, 0)),
+			sel0(tx, id),
 			true),
 		canMergeForward: (tx, p, blk) =>
-			!(blk.type === 'toggle' && !blk.data.open && tx.doc.children(p.block).length)
+			!(isToggle(blk.type) && !blk.data.open && tx.doc.children(p.block).length)
 	});
 	// Upgrade the core's bare default `paragraph` so it inherits block color attributes
 	// without overwriting a user-provided custom `paragraph` definition.
@@ -473,7 +482,7 @@ export const richTextPlugin = (): Plugin => (editor) => {
 	if (existing && !existing.attrs && !existing.mount) blocks.set('paragraph', PARAGRAPH_DEF);
 
 	const listDef = (kind: string): BlockDef =>
-		colorBlock('div', PH.list, () => ({ 'data-list': kind }), undefined, true);
+		colorBlock('div', PH.list, () => ({ 'data-list': kind }), 1);
 	const bulletDef = listDef('bullet');
 	const orderedDef = listDef('ordered');
 
@@ -488,9 +497,9 @@ export const richTextPlugin = (): Plugin => (editor) => {
 				return { href, rel: href ? EXT_REL : null, target: href ? '_blank' : null };
 			}
 		},
-		highlight: colorMark('mark', 'background'),
-		textColor: colorMark('span', 'color'),
-		backgroundColor: colorMark('span', 'background-color')
+		highlight: colorMark('background', 'mark'),
+		textColor: colorMark('color'),
+		backgroundColor: colorMark('background-color')
 	};
 	for (const [k, tag] of MARK_TAGS) marks[k] = { tag };
 
@@ -525,8 +534,7 @@ export const richTextPlugin = (): Plugin => (editor) => {
 				(b) => `h${headingLevel(b)}`,
 				(b) => PH.heading(headingLevel(b)),
 				(b) => ({ 'data-level': `${headingLevel(b)}` }),
-				undefined,
-				true
+				1
 			),
 			quote: colorBlock('blockquote', PH.quote),
 			bullet: bulletDef,

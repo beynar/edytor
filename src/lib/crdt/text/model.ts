@@ -180,6 +180,50 @@ export type Owner = BlockId | typeof DEAD;
  * claimed block's max-stamp live claimer. Claims held by deleted blocks are
  * inert (a concurrent merge into a deleted block is voided).
  */
+/** Resolve and cache `owner(b)` in `owners` over `blocks` and `top`. */
+export const resolveOwner = (
+	b: BlockId,
+	blocks: ReadonlyMap<BlockId, Pick<TextBlockRec, 'deleted'>>,
+	top: ReadonlyMap<BlockId, { claimer: BlockId; stamp: Stamp }>,
+	owners: Map<BlockId, Owner>
+): Owner => {
+	const path: BlockId[] = [];
+	let cur = b;
+	let result: Owner;
+	for (;;) {
+		const known = owners.get(cur);
+		if (known !== undefined) {
+			result = known;
+			break;
+		}
+		const rec = blocks.get(cur);
+		if (!rec || rec.deleted) {
+			result = DEAD;
+			break;
+		}
+		const at = path.indexOf(cur);
+		if (at >= 0) {
+			let best = top.get(path[at])!;
+			for (let i = at + 1; i < path.length; i++) {
+				const t = top.get(path[i])!;
+				if (cmpStamp(t.stamp, best.stamp) > 0) best = t;
+			}
+			result = best.claimer;
+			break;
+		}
+		const t = top.get(cur);
+		if (!t) {
+			result = cur;
+			break;
+		}
+		path.push(cur);
+		cur = t.claimer;
+	}
+	if (blocks.has(cur)) owners.set(cur, result);
+	for (const p of path) owners.set(p, result);
+	return result;
+};
+
 export const claimGraph = (blocks: ReadonlyMap<BlockId, TextBlockRec>) => {
 	const top = new Map<BlockId, { claimer: BlockId; stamp: Stamp }>();
 	for (const [holder, rec] of blocks) {
@@ -191,44 +235,7 @@ export const claimGraph = (blocks: ReadonlyMap<BlockId, TextBlockRec>) => {
 		}
 	}
 	const owners = new Map<BlockId, Owner>();
-	const ownerOf = (b: BlockId): Owner => {
-		const path: BlockId[] = [];
-		let cur = b;
-		let result: Owner;
-		for (;;) {
-			const known = owners.get(cur);
-			if (known !== undefined) {
-				result = known;
-				break;
-			}
-			const rec = blocks.get(cur);
-			if (!rec || rec.deleted) {
-				result = DEAD;
-				break;
-			}
-			const at = path.indexOf(cur);
-			if (at >= 0) {
-				let best = top.get(path[at])!;
-				for (const member of path.slice(at)) {
-					const t = top.get(member)!;
-					if (cmpStamp(t.stamp, best.stamp) > 0) best = t;
-				}
-				result = best.claimer;
-				break;
-			}
-			const t = top.get(cur);
-			if (t === undefined) {
-				result = cur;
-				break;
-			}
-			path.push(cur);
-			cur = t.claimer;
-		}
-		owners.set(cur, result);
-		for (const p of path) owners.set(p, result);
-		return result;
-	};
-	for (const id of blocks.keys()) ownerOf(id);
+	for (const id of blocks.keys()) resolveOwner(id, blocks, top, owners);
 	return { owners, top: new Map([...top].map(([m, t]) => [m, t.claimer])) };
 };
 
@@ -398,6 +405,13 @@ export const blockTextOf = (b: BlockId, blocks: unknown, own: Ownership): string
  * before those attached to the text after it); text then shows exactly
  * `marks` (an operation for each mark its gap gave it otherwise).
  */
+const hitAt = (b: BlockId, own: Ownership, offset: number) => {
+	const segs = own.display(b) ?? [];
+	const hit = locate(segs, Math.max(0, Math.min(offset, ownedLength(segs))));
+	if (!hit) throw new Error(`"${b}" has no stream`);
+	return hit;
+};
+
 export const insertIntoText = (
 	doc: EngineDoc,
 	blocks: unknown,
@@ -407,9 +421,8 @@ export const insertIntoText = (
 	payload: string | EngineNode,
 	marks?: Record<string, unknown>
 ): void => {
-	const segs = flatten(b, blocks, own);
-	const hit = locate(segs, Math.max(0, Math.min(offset, ownedLength(segs))));
-	if (hit === null) throw new Error(`insertIntoText: "${b}" has no stream`);
+	void blocks;
+	const hit = hitAt(b, own, offset);
 	const text = hit.seg.text as EngineNode & {
 		insertInGap(index: number, content: string | unknown[]): void;
 	};
@@ -509,10 +522,7 @@ export const splitAt = (
 	newId: BlockId,
 	n: number
 ): void => {
-	const segs = flatten(b, blocks, own);
-	const hit = locate(segs, Math.max(0, Math.min(offset, ownedLength(segs))));
-	if (hit === null) throw new Error(`splitAt: "${b}" has no stream`);
-	const { seg, idx } = hit;
+	const { seg, idx } = hitAt(b, own, offset);
 	const moved = [...blocks.get(seg.block)!.claims];
 	for (let i = seg.path.length - 1; i >= 0; i--)
 		moved.push(...blocks.get(seg.path[i].holder)!.claims.slice(seg.path[i].entry + 1));
@@ -588,10 +598,8 @@ export const ownText = (doc: EngineDoc, rec: TextBlockRec): { from: unknown; to:
 	} finally {
 		doc.clientID = local;
 	}
-	const ids = ownTextIds.get(doc) ?? ops.idSet();
-	ownTextIds.set(doc, ids);
-	const clock = store.getClock(writer);
-	ids.add(writer, clock - 2, 2);
+	const ids = getOr(ownTextIds, doc, () => ops.idSet());
+	ids.add(writer, store.getClock(writer) - 2, 2);
 	return { from: rec.n, to };
 };
 

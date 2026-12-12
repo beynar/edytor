@@ -180,20 +180,20 @@ export const createTriggerController = <T>(
 		if (needsSearch) runSearch(q);
 	};
 
-	const offs: (() => void)[] = [editor.subscribe(syncFromEditor)];
-	const km = editor.keymap;
+	const offs: (() => void)[] = [editor.subscribe(syncFromEditor)],
+		km = editor.keymap;
 	for (const [chord, fn] of [
 		['arrowdown', () => move(1)],
 		['arrowup', () => move(-1)],
 		['enter', choose],
 		['escape', close]
 	] as [string, () => boolean | void][]) {
-		const h: KeyHandler = () => st.open && (fn() ?? true);
-		(km.get(chord) ?? km.set(chord, []).get(chord)!).push(h);
+		const h: KeyHandler = () => st.open && (fn() ?? true),
+			list = km.get(chord) ?? km.set(chord, []).get(chord)!;
+		list.push(h);
 		offs.push(() => {
-			const list = km.get(chord);
-			const i = list?.indexOf(h) ?? -1;
-			if (i >= 0 && (list!.splice(i, 1), !list!.length)) km.delete(chord);
+			const i = list.indexOf(h);
+			if (i >= 0 && (list.splice(i, 1), !list.length)) km.delete(chord);
 		});
 	}
 	syncFromEditor();

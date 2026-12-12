@@ -14,26 +14,30 @@ export type MarqueeHandle = {
 	destroy(): void;
 };
 
+const E = 'data-edytor-';
+const { min, max } = Math;
+
 const isBlockTextTarget = (host: HTMLElement, target: EventTarget | null): boolean => {
 	const el = elOf(target);
 	if (!el) return false;
-	if (el.closest('[data-edytor-drag-handle], input, textarea, button, select, a')) return true;
-	const content = el.closest(`[${CONTENT_ATTR}]`);
-	return !!content && host.contains(content);
+	if (
+		el.closest(`[${E}drag-handle],[${E}table-scroll],[${E}control],input,textarea,button,select,a`)
+	)
+		return true;
+	const c = el.closest(`[${CONTENT_ATTR}]`);
+	return !!c && host.contains(c);
 };
 
-const intersects = (
-	a: { left: number; top: number; right: number; bottom: number },
-	b: { left: number; top: number; right: number; bottom: number }
-): boolean => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+type Box = { left: number; top: number; right: number; bottom: number };
+const intersects = (a: Box, b: Box) =>
+	a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
 const ownRowBox = (el: HTMLElement, r: DOMRect) => {
-	const kids = el.querySelector<HTMLElement>(':scope > [data-edytor-children]');
-	if (!kids || kids.hidden || !kids.childElementCount) return r;
-	const kr = rect(kids);
-	return kr.top > r.top && kr.top < r.bottom
-		? { left: r.left, top: r.top, right: r.right, bottom: kr.top }
-		: r;
+	const k = el.querySelector<HTMLElement>(`:scope>[${E}children]`);
+	if (!k || k.hidden || !k.childElementCount) return r;
+	const { left, top, right, bottom } = r,
+		kt = rect(k).top;
+	return kt > top && kt < bottom ? { left, top, right, bottom: kt } : r;
 };
 
 /**
@@ -46,112 +50,103 @@ export const attachMarquee = (
 	host: HTMLElement,
 	opts: MarqueeOptions = {}
 ): MarqueeHandle => {
-	const doc = host.ownerDocument;
-	const win = doc.defaultView;
-	const surface = opts.container ?? host;
-	const threshold = opts.threshold ?? 4;
-	const overlay = createOverlay(host);
-	const layer = overlay.layer('marquee');
+	const doc = host.ownerDocument,
+		win = doc.defaultView,
+		surface = opts.container ?? host,
+		threshold = opts.threshold ?? 4,
+		overlay = createOverlay(host),
+		layer = overlay.layer('marquee');
 
-	let armed = false;
-	let active = false;
-	let cancelled = false;
-	let startPageX = 0;
-	let startPageY = 0;
-	let lastClientX = 0;
-	let lastClientY = 0;
-	let prevSelection: Selection = null;
-	let shiftBaseIds: readonly BlockId[] = [];
-	let boxEl: HTMLElement | null = null;
-	let suppressClick = false;
-	let scrollRaf: number | null = null;
-	let destroyed = false;
+	let armed = false,
+		active = false,
+		cancelled = false,
+		sx0 = 0,
+		sy0 = 0,
+		lx = 0,
+		ly = 0,
+		prevSel: Selection = null,
+		shiftIds: readonly BlockId[] = [],
+		boxEl: HTMLElement | null = null,
+		suppressClick = false,
+		raf: number | null = null,
+		destroyed = false;
 
-	const sx = () => win?.scrollX ?? 0;
-	const sy = () => win?.scrollY ?? 0;
-	const stopScroll = () => {
-		if (scrollRaf !== null) (win?.cancelAnimationFrame?.(scrollRaf), (scrollRaf = null));
-	};
-	const removeBox = () => {
-		boxEl?.remove();
-		boxEl = null;
-	};
+	const sx = () => win?.scrollX ?? 0,
+		sy = () => win?.scrollY ?? 0,
+		stopScroll = () => {
+			if (raf !== null) (win?.cancelAnimationFrame?.(raf), (raf = null));
+		},
+		removeBox = () => (boxEl?.remove(), (boxEl = null));
 
-	const updateBoxAndSelection = (clientX: number, clientY: number) => {
-		lastClientX = clientX;
-		lastClientY = clientY;
-		const anchorX = startPageX - sx();
-		const anchorY = startPageY - sy();
-		const left = Math.min(anchorX, clientX);
-		const top = Math.min(anchorY, clientY);
-		const right = Math.max(anchorX, clientX);
-		const bottom = Math.max(anchorY, clientY);
-		const box = { left, top, right, bottom, width: right - left, height: bottom - top };
+	const updateBoxAndSelection = (cx: number, cy: number) => {
+		lx = cx;
+		ly = cy;
+		const ax = sx0 - sx(),
+			ay = sy0 - sy(),
+			left = min(ax, cx),
+			top = min(ay, cy),
+			right = max(ax, cx),
+			bottom = max(ay, cy),
+			box = { left, top, right, bottom, width: right - left, height: bottom - top };
 
-		boxEl ??= layer.appendChild(domEl(doc, 'div', { 'data-edytor-marquee': '' }));
+		boxEl ??= layer.appendChild(domEl(doc, 'div', { [`${E}marquee`]: '' }));
 		const rel = overlay.rectRelative(box);
 		boxEl.style.cssText =
 			`position:absolute;left:${rel.left}px;top:${rel.top}px;width:${rel.width}px;height:${rel.height}px;` +
-			'border:1px solid rgba(59,130,246,0.8);background:rgba(59,130,246,0.12);border-radius:2px;pointer-events:none;box-sizing:border-box;';
+			'border:1px solid rgba(59,130,246,.8);background:rgba(59,130,246,.12);border-radius:2px;pointer-events:none;box-sizing:border-box';
 
-		const edDoc = editor.doc;
-		const hitSet = new Set<BlockId>(shiftBaseIds);
-		const blockElById = new Map<BlockId, HTMLElement>();
+		const edDoc = editor.doc,
+			hitSet = new Set<BlockId>(shiftIds),
+			els = new Map<BlockId, HTMLElement>();
 		for (const el of host.querySelectorAll<HTMLElement>(`[${BLOCK_ATTR}]`)) {
 			const id = ga(el, BLOCK_ATTR);
-			if (id) blockElById.set(id, el);
+			if (id) els.set(id, el);
 		}
-		const isClosedToggle = (id: BlockId) => {
+		const closed = (id: BlockId) => {
 			const b = edDoc.block(id);
 			return b?.type === 'toggle' && !b.data?.open;
 		};
-		const addShownSubtree = (id: BlockId) => {
+		const addSub = (id: BlockId) => {
 			hitSet.add(id);
-			if (isClosedToggle(id)) return;
-			for (const cid of edDoc.children(id)) addShownSubtree(cid);
+			if (!closed(id)) for (const cid of edDoc.children(id)) addSub(cid);
 		};
-		const walk = (parentId: BlockId | null) => {
-			for (const id of edDoc.children(parentId)) {
-				const el = blockElById.get(id);
-				const b = edDoc.block(id);
+		const walk = (pid: BlockId | null) => {
+			for (const id of edDoc.children(pid)) {
+				const el = els.get(id),
+					b = edDoc.block(id);
 				if (!el || !b) continue;
-				const role = editor.roleOf(b.type);
-				const r = rect(el);
-				const hasBox = r.right > r.left || r.bottom > r.top;
+				const role = editor.roleOf(b.type),
+					r = rect(el),
+					has = r.right > r.left || r.bottom > r.top;
 				if (role?.layout || (role?.container && !role.table)) {
-					if (!hasBox || intersects(r, box)) walk(id);
+					if (!has || intersects(r, box)) walk(id);
 					continue;
 				}
-				if (!hasBox || !intersects(r, box)) continue;
-				if (role?.table || role?.void || role?.island) {
-					hitSet.add(id);
-					continue;
-				}
-				if (intersects(ownRowBox(el, r), box)) addShownSubtree(id);
-				else if (!isClosedToggle(id)) walk(id);
+				if (!has || !intersects(r, box)) continue;
+				if (role?.table || role?.void || role?.island) hitSet.add(id);
+				else if (intersects(ownRowBox(el, r), box)) addSub(id);
+				else if (!closed(id)) walk(id);
 			}
 		};
 		walk(null);
-		// Order matched IDs in canonical document display order
 		editor.setSelection(blocksSelection(edDoc.order().filter((id) => hitSet.has(id))));
 	};
 
 	const tickScroll = () => {
-		scrollRaf = null;
+		raf = null;
 		if (!active || destroyed || !win) return;
-		const vh = win.innerHeight || 0;
-		const zone = 48;
-		const dy =
-			lastClientY < zone
-				? -Math.ceil(((zone - lastClientY) / zone) * 14)
-				: vh > 0 && lastClientY > vh - zone
-					? Math.ceil(((lastClientY - (vh - zone)) / zone) * 14)
-					: 0;
-		if (dy) {
-			win.scrollBy?.(0, dy);
-			updateBoxAndSelection(lastClientX, lastClientY);
-			scrollRaf = win.requestAnimationFrame?.(tickScroll) ?? null;
-		}
+		const vh = win.innerHeight || 0,
+			z = 48,
+			dy =
+				ly < z
+					? -Math.ceil(((z - ly) / z) * 14)
+					: vh > 0 && ly > vh - z
+						? Math.ceil(((ly - (vh - z)) / z) * 14)
+						: 0;
+		if (dy)
+			(win.scrollBy?.(0, dy),
+				updateBoxAndSelection(lx, ly),
+				(raf = win.requestAnimationFrame?.(tickScroll) ?? null));
 	};
 
 	const onPointerDown = (e: MouseEvent) => {
@@ -165,32 +160,28 @@ export const attachMarquee = (
 			return;
 		armed = true;
 		active = cancelled = false;
-		prevSelection = editor.selection;
-		shiftBaseIds = e.shiftKey && isBlocks(editor.selection) ? [...editor.selection.ids] : [];
-		startPageX = (lastClientX = e.clientX) + sx();
-		startPageY = (lastClientY = e.clientY) + sy();
+		prevSel = editor.selection;
+		shiftIds = e.shiftKey && isBlocks(prevSel) ? [...prevSel.ids] : [];
+		sx0 = (lx = e.clientX) + sx();
+		sy0 = (ly = e.clientY) + sy();
 	};
 
 	const onDocPointerDown = (e: MouseEvent) => {
-		const target = e.target;
+		const t = e.target;
 		if (
 			destroyed ||
 			e.button !== 0 ||
 			!isBlocks(editor.selection) ||
-			!(target instanceof Node) ||
-			host.contains(target)
+			!(t instanceof Node) ||
+			host.contains(t)
 		)
 			return;
-		if (e.shiftKey) {
-			if (surface === host || !surface.contains(target)) e.preventDefault();
-			return;
-		}
+		if (e.shiftKey) return void ((surface === host || !surface.contains(t)) && e.preventDefault());
 		if (
-			elOf(target)?.closest(
-				'[data-edytor-keep-selection], [data-edytor-block-handle], [data-edytor-table-chrome], [role="menu"], [role="dialog"], [role="toolbar"]'
+			elOf(t)?.closest(
+				`[${E}keep-selection],[${E}block-handle],[${E}table-chrome],[role="menu"],[role="dialog"],[role="toolbar"]`
 			) ||
-			// Outside click clears block selection cleanly (unless a marquee drag starts on the outer surface)
-			(surface !== host && surface.contains(target))
+			(surface !== host && surface.contains(t))
 		)
 			return;
 		editor.setSelection(null);
@@ -200,15 +191,13 @@ export const attachMarquee = (
 		if (cancelled) return e.preventDefault();
 		if (!armed || destroyed) return;
 		if (!active) {
-			if (Math.hypot(e.clientX + sx() - startPageX, e.clientY + sy() - startPageY) < threshold)
-				return;
+			if (Math.hypot(e.clientX + sx() - sx0, e.clientY + sy() - sy0) < threshold) return;
 			active = true;
 			getSelectionFor(host)?.removeAllRanges();
 		}
 		e.preventDefault();
 		updateBoxAndSelection(e.clientX, e.clientY);
-		if (scrollRaf === null && win?.requestAnimationFrame)
-			scrollRaf = win.requestAnimationFrame(tickScroll);
+		if (raf === null && win?.requestAnimationFrame) raf = win.requestAnimationFrame(tickScroll);
 	};
 
 	const finish = (cancel = false) => {
@@ -219,52 +208,40 @@ export const attachMarquee = (
 			active = false;
 			removeBox();
 			suppressClick = true;
-			if (cancel) {
-				cancelled = true;
-				editor.setSelection(prevSelection);
-			} else {
-				if (isBlocks(editor.selection) && editor.selection.ids.length > 0)
+			if (cancel) ((cancelled = true), editor.setSelection(prevSel));
+			else {
+				if (isBlocks(editor.selection) && editor.selection.ids.length)
 					host.focus({ preventScroll: true });
 				queueMicrotask(() => (suppressClick = false));
 			}
 		}
-		shiftBaseIds = [];
+		shiftIds = [];
 	};
 
 	const onPointerUp = (e: MouseEvent) => {
-		if (cancelled) {
-			cancelled = false;
-			e.preventDefault();
-			editor.setSelection(prevSelection);
-			queueMicrotask(() => {
-				suppressClick = false;
-				editor.setSelection(prevSelection);
-			});
-			return;
-		}
-		finish(false);
+		if (!cancelled) return finish();
+		cancelled = false;
+		e.preventDefault();
+		editor.setSelection(prevSel);
+		queueMicrotask(() => ((suppressClick = false), editor.setSelection(prevSel)));
 	};
 
-	const onClickCapture = (e: MouseEvent) => {
-		if (suppressClick) ((suppressClick = false), stopEv(e));
-	};
-
-	const onKeyDown = (e: KeyboardEvent) => {
-		if (active && e.key === 'Escape') (stopEv(e), finish(true));
-	};
-
-	const cleanups: (() => void)[] = [];
-	const cap = { capture: true };
+	const cleanups: (() => void)[] = [],
+		cap = { capture: true };
 	on(surface, 'pointerdown', onPointerDown as EventListener, cleanups);
-	for (const [ev, fn, opts] of [
-		['pointerdown', onDocPointerDown as EventListener],
-		['pointermove', onPointerMove as EventListener],
-		['pointerup', onPointerUp as EventListener],
+	for (const [ev, fn, o] of [
+		['pointerdown', onDocPointerDown],
+		['pointermove', onPointerMove],
+		['pointerup', onPointerUp],
 		['pointercancel', () => finish(true)],
-		['click', onClickCapture as EventListener, cap],
-		['keydown', onKeyDown as EventListener, cap]
-	] as [string, EventListener, AddEventListenerOptions?][])
-		on(doc, ev, fn, cleanups, opts);
+		['click', (e: MouseEvent) => suppressClick && ((suppressClick = false), stopEv(e)), cap],
+		[
+			'keydown',
+			(e: KeyboardEvent) => active && e.key === 'Escape' && (stopEv(e), finish(true)),
+			cap
+		]
+	] as unknown as [string, EventListener, AddEventListenerOptions?][])
+		on(doc, ev, fn, cleanups, o);
 
 	return {
 		destroy() {

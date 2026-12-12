@@ -72,7 +72,7 @@ const lineSlot = (
 	)
 		return null;
 	const slot = displaySlotOf(own, placements, pl, b);
-	return slot.parent !== null && slot.parent !== DEAD && own.lined?.(slot.parent)
+	return typeof slot.parent === 'string' && own.lined?.(slot.parent)
 		? { parent: slot.parent, rank: slot.rank }
 		: null;
 };
@@ -121,17 +121,22 @@ export const displaySlotOf = (
 	pl: ResolvedPlacement,
 	id: BlockId
 ): { parent: Owner | null; rank: string; reset: BlockId | null } => {
-	let { parent, rank } = pl;
-	let reset: BlockId | null = null;
-	let promoted: BlockId | null = null;
-	const resets = (b: BlockId) => own.island?.(b) === true || own.container?.(b) === true;
+	let { parent, rank } = pl,
+		reset: BlockId | null = null,
+		promoted: BlockId | null = null;
+	const resets = (b: BlockId) => !!(own.island?.(b) || own.container?.(b));
 	for (let hops = 0; parent !== null; hops++) {
-		const owner = own.ownerOf(parent);
-		if (reset === null && owner !== parent && resets(parent)) reset = parent;
-		const out = owner === DEAD ? parent : owner;
-		const shows =
-			owner !== DEAD && !own.childless?.(owner) && !own.passes?.(owner) && !own.sheds?.(owner, id);
-		const line = own.lined && lineSlot(own, placements, shows ? owner : out, shows);
+		let owner = own.ownerOf(parent);
+		if (owner === DEAD && !hops) {
+			const r = own.rescue?.(id, parent);
+			if (r !== undefined) owner = own.ownerOf((parent = r));
+		}
+		if (owner !== parent && resets(parent)) reset ??= parent;
+		const live = owner === DEAD ? null : owner,
+			out = live ?? parent,
+			shed = live !== null && !!own.sheds?.(live, id),
+			shows = live !== null && !own.childless?.(live) && !own.passes?.(live) && !shed,
+			line = own.lined && lineSlot(own, placements, shows ? live : out, shows);
 		if (line) {
 			const slot = displaySlotOf(own, placements, placements.get(line.parent)!, line.parent);
 			return {
@@ -141,20 +146,20 @@ export const displaySlotOf = (
 			};
 		}
 		if (shows) {
-			if (reset === null && promoted !== null && own.container?.(owner)) reset = promoted;
+			if (promoted !== null && own.container?.(live)) reset ??= promoted;
 			return {
-				parent: owner,
+				parent: live,
 				rank:
-					owner !== parent
-						? claimedRank(claimPath(own, owner, parent), rank)
-						: (own.slotRank?.(owner, id, rank) ?? rank),
+					live !== parent
+						? claimedRank(claimPath(own, live, parent), rank)
+						: (own.slotRank?.(live, id, rank) ?? rank),
 				reset
 			};
 		}
 		promoted ??= out;
 		const up = placements.get(out);
 		if (!up || hops > placements.size) return { parent: DEAD, rank, reset };
-		if (reset === null && resets(out)) reset = out;
+		if (resets(out) || shed) reset ??= out;
 		rank = promotedRank(up.rank, rank);
 		parent = up.parent;
 	}

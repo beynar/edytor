@@ -267,14 +267,37 @@ export const linesOfHtml = (
 		const childType = claim ? kinds.document.defaultChild(claim.type) : type;
 		const pre = el.localName === 'pre';
 		const c = collector(() => ({ type: lineType, data, content: [] }), type, true);
+		const islandFlat = Boolean(claim?.kind.island && !claim.kind.lines);
 		let led = false;
+		let needNl = false;
+		const emitInline = (n: Node, inPre: boolean) => {
+			if (n.nodeType === 3 && !inPre && !n.nodeValue?.trim()) {
+				if (!needNl) inline(n, c.at, undefined, inPre);
+				return;
+			}
+			if (needNl) {
+				const cur = c.at.line();
+				if (cur.content.length) text(cur, '\n', undefined, true);
+				needNl = false;
+			}
+			inline(n, c.at, undefined, inPre);
+		};
+		const flat = (n: Node, inPre: boolean) => {
+			if (!isBlock(n)) return emitInline(n, inPre);
+			if (c.at.line().content.length) needNl = true;
+			const nextPre = inPre || (isElement(n) && n.localName === 'pre');
+			walkChildren(n, (child) => flat(child, nextPre));
+			if (c.at.line().content.length) needNl = true;
+		};
 		walkChildren(el, (node) => {
 			const nc = isElement(node) ? kindOf(node) : undefined;
 			if (nc?.kind.void) c.at.apart(node as HTMLElement, nc);
-			else if (!isBlock(node)) inline(node, c.at, undefined, pre);
+			else if (!isBlock(node))
+				islandFlat ? emitInline(node, pre) : inline(node, c.at, undefined, pre);
 			else {
 				const cur = c.at.line();
-				if (!led && !cur.content.length && !cur.children?.length && !nc && !wraps(node)) {
+				if (islandFlat) ((led = true), flat(node, pre));
+				else if (!led && !cur.content.length && !cur.children?.length && !nc && !wraps(node)) {
 					led = true;
 					walkChildren(node, (child) => inline(child, c.at, undefined, pre));
 				} else (cur.children ??= []).push(...blockOf(node, childType, nc));

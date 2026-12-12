@@ -3,7 +3,7 @@ import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
 import { UNTITLED } from '../labels.js';
 import { clamp, closest } from '../utils/dom.js';
 import { bindEvents, blockElOf, edAttr, ga } from '../view/domSelection.js';
-import { domEl, stopEv } from './dom.js';
+import { addEl, createEmitter, hostOf, setKids, stopEv } from './dom.js';
 
 export type TocEntry = {
 	readonly id: BlockId;
@@ -41,10 +41,10 @@ const entryOf = (doc: DocView, id: BlockId): TocEntry | null => {
 
 /** Derive Table of Contents entries from all `heading` blocks in document display order. */
 export const tocEntries = (doc: DocView): TocEntry[] =>
-	doc.order().flatMap((id) => {
-		const e = entryOf(doc, id);
-		return e ? [e] : [];
-	});
+	doc
+		.order()
+		.map((id) => entryOf(doc, id))
+		.filter(Boolean) as TocEntry[];
 
 /** Headless Table of Contents controller that updates heading entries incrementally in O(|dirty| + |headings|). */
 export const createTocController = (editor: Editor): TocController => {
@@ -53,7 +53,7 @@ export const createTocController = (editor: Editor): TocController => {
 	const ordered = () =>
 		[...headingMap.values()].sort((a, b) => doc.indexOf(a.id) - doc.indexOf(b.id));
 	let current = ordered();
-	const listeners = new Set<(entries: readonly TocEntry[]) => void>();
+	const [emit, subscribe, clearListeners] = createEmitter(() => current);
 
 	const offChange = editor.onChange((change) => {
 		let touched = false;
@@ -71,14 +71,14 @@ export const createTocController = (editor: Editor): TocController => {
 		const next = ordered();
 		if (current.length === next.length && current.every((e, i) => sameEntry(e, next[i]!))) return;
 		current = next;
-		for (const fn of listeners) fn(current);
+		emit();
 	});
 
 	return {
 		entries: () => current,
 		jumpTo: (id) => !!doc.block(id) && (editor.setSelection(caret(id, 0)), scrollTo(id)),
-		subscribe: (fn) => (listeners.add(fn), () => listeners.delete(fn)),
-		destroy: () => (offChange(), headingMap.clear(), listeners.clear())
+		subscribe,
+		destroy: () => (offChange(), headingMap.clear(), clearListeners())
 	};
 };
 
@@ -89,45 +89,39 @@ export const tocPlugin = (): Plugin => () => ({
 			tag: 'nav',
 			role: { void: true },
 			mount(host, { editor }) {
-				const doc = host.ownerDocument;
-				const nav = domEl(doc, 'nav', { [TOC]: '', 'aria-label': 'Table of contents' });
-				const list = nav.appendChild(domEl(doc, 'ul', { [`${TOC}-list`]: '' }));
-				host.appendChild(nav);
+				const nav = addEl(host, 'nav', { [TOC]: '', 'aria-label': 'Table of contents' }),
+					list = addEl(nav, 'ul', { [`${TOC}-list`]: '' }),
+					ctrl = createTocController(editor),
+					linkOf = (t: EventTarget | null) => closest(t, `[${LINK}]`),
+					stop = (e: Event) => void (linkOf(e.target) && stopEv(e)),
+					offEv = bindEvents(list, [
+						['pointerdown', stop],
+						['mousedown', stop],
+						[
+							'click',
+							(e) => {
+								const id = ga(linkOf(e.target), LINK);
+								if (id)
+									(stopEv(e),
+										editor.setSelection(caret(id, 0)),
+										scrollTo(id, hostOf(host) ?? host.ownerDocument));
+							}
+						]
+					]);
 
-				const ctrl = createTocController(editor);
-				const linkOf = (t: EventTarget | null) => closest(t, `[${LINK}]`);
-				const stop = (e: Event) => void (linkOf(e.target) && stopEv(e));
-				const offEv = bindEvents(list, [
-					['pointerdown', stop],
-					['mousedown', stop],
-					[
-						'click',
-						(e) => {
-							const id = ga(linkOf(e.target), LINK);
-							if (id)
-								(stopEv(e),
-									editor.setSelection(caret(id, 0)),
-									scrollTo(id, host.closest('[data-edytor]') ?? doc));
-						}
-					]
-				]);
-
-				const render = (items: readonly TocEntry[]) =>
-					list.replaceChildren(
-						...items.map((item) => {
-							const lvl = String(item.level);
-							const li = domEl(doc, 'li', { [`${TOC}-item`]: '', 'data-level': lvl });
-							li.appendChild(
-								domEl(
-									doc,
-									'a',
-									{ href: `#${encodeURIComponent(item.id)}`, [LINK]: item.id, 'data-level': lvl },
-									item.text || UNTITLED
-								)
-							);
-							return li;
-						})
-					);
+				const render = (items: readonly TocEntry[]) => {
+					setKids(list);
+					for (const item of items) {
+						const lvl = `${item.level}`,
+							li = addEl(list, 'li', { [`${TOC}-item`]: '', 'data-level': lvl });
+						addEl(
+							li,
+							'a',
+							{ href: `#${encodeURIComponent(item.id)}`, [LINK]: item.id, 'data-level': lvl },
+							item.text || UNTITLED
+						);
+					}
+				};
 
 				const off = ctrl.subscribe(render);
 				render(ctrl.entries());

@@ -597,6 +597,10 @@ describe('Notion parity — Lot 3: editing, HTML tables, and markdown', () => {
 			['P', 'Q', 'R'],
 			['', 'S', 'nested']
 		]);
+		expect(specs[0]!.children![0]!.children![0]!.data).toEqual({ colspan: 2 });
+		expect(specs[0]!.children![0]!.children![1]!.data).toBeUndefined();
+		expect(specs[0]!.children![1]!.children![0]!.data).toEqual({ rowspan: 2 });
+		expect(specs[0]!.children![2]!.children![0]!.data).toBeUndefined();
 	});
 
 	it('inserts void media after the end of a multi-block range, guards Mod+Shift+E in code, and tracks media uploads', async () => {

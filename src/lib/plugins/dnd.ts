@@ -39,15 +39,22 @@ export type BlockDndHandle = {
 };
 
 const DND_MIME = 'application/x-v9-blocks';
-const B_SEL = `[${BLOCK_ATTR}]`;
-const COL_ATTR = edAttr('column');
-const COLS_ATTR = edAttr('columns');
-const DRAGGING_ATTR = edAttr('dragging');
-const HANDLE_ATTR = edAttr('drag-handle');
-const BACKDROP_ATTR = edAttr('drop-backdrop');
-const NESTABLE_TYPES = /* @__PURE__ */ new Set(
-	'paragraph heading toggle callout bullet ordered todo quote'.split(' ')
-);
+const B_SEL = /* @__PURE__ */ (() => `[${BLOCK_ATTR}]`)();
+const COL_ATTR = /* @__PURE__ */ edAttr('column');
+const COLS_ATTR = /* @__PURE__ */ edAttr('columns');
+const DRAGGING_ATTR = /* @__PURE__ */ edAttr('dragging');
+const HANDLE_ATTR = /* @__PURE__ */ edAttr('drag-handle');
+const BACKDROP_ATTR = /* @__PURE__ */ edAttr('drop-backdrop');
+const NESTABLE_TYPES = /* @__PURE__ */ new Set([
+	'paragraph',
+	'heading',
+	'toggle',
+	'callout',
+	'bullet',
+	'ordered',
+	'todo',
+	'quote'
+]);
 const isTablePart = (t: string) => t === 'tableCell' || t === 'tableRow';
 const isColPart = (t: string) => t === 'columns' || t === 'column';
 const isBeside = (p: DropPlacement): p is 'left' | 'right' => p === 'left' || p === 'right';
@@ -173,13 +180,11 @@ const dropReachPx = (host: HTMLElement): number => {
 };
 
 const selectedRootIds = (editor: Editor): BlockId[] => {
-	const sel = !editor.readonly ? editor.selection : null;
+	const sel = !editor.readonly ? editor.selection : null,
+		d = editor.doc;
 	if (!sel) return [];
-	const r = isRange(sel) ? orderedRange(editor.doc, sel) : null;
-	return rootBlockIds(
-		editor.doc,
-		isBlocks(sel) ? sel.ids : r ? blocksInRange(editor.doc, r.start, r.end) : []
-	);
+	const r = isRange(sel) ? orderedRange(d, sel) : null;
+	return rootBlockIds(d, isBlocks(sel) ? sel.ids : r ? blocksInRange(d, r.start, r.end) : []);
 };
 
 /** Move the currently selected block(s) up (-1) or down (+1) among their siblings. */

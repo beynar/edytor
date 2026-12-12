@@ -979,15 +979,18 @@
 	opacity: 1;
 }
 .edytor-notion [data-edytor-table] [data-edytor-table-grid] {
-	display: table;
+	display: grid;
 	width: 100%;
-	table-layout: fixed;
+	box-sizing: border-box;
 	padding-inline-start: 0;
 	border-top: 1px solid var(--edytor-table-border-color);
 	border-left: 1px solid var(--edytor-table-border-color);
 }
+.edytor-notion [data-edytor-table] [data-edytor-table-grid][style*='width:'] {
+	box-sizing: content-box;
+}
 .edytor-notion [data-edytor-table-row] {
-	display: table-row;
+	display: contents;
 	margin: 0;
 	padding: 0;
 	border-radius: 0;
@@ -997,14 +1000,18 @@
 	padding-inline-start: 0;
 }
 .edytor-notion :is([data-edytor-table-cell], [data-edytor-table-pad]) {
-	display: table-cell;
-	vertical-align: top;
+	display: block;
+	min-width: 0;
 	min-height: 33px;
 	margin: 0;
 	padding: 7px 9px;
+	box-sizing: border-box;
 	border-radius: 0;
 	border-right: 1px solid var(--edytor-table-border-color);
 	border-bottom: 1px solid var(--edytor-table-border-color);
+}
+.edytor-notion [data-edytor-table-cell][data-edytor-table-covered='true'] {
+	display: none;
 }
 /* A header row's or header column's cells: Notion's gray, a little bolder. */
 .edytor-notion [data-edytor-table-cell][data-edytor-table-header='true'],

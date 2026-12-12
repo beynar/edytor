@@ -4,11 +4,33 @@ description: What each release changed, breaking changes first, migrating from v
 icon: circle-arrow-up
 ---
 
+- **Upgrading from `10.0` to `10.1.0`?** Start with [10.1.0](#1010) below — 100% wire generation 12 compatible with zero breaking changes.
 - **Upgrading from 9.x to `10.0.0`?** Start with [10.0.0](#1000) below — wire generation 12 and `edytor/migrate` remain compatible, while JSON defaults flip to canonical v9 `JsonDoc`, deprecated mark-based suggestions are removed in favor of `edytor/review` + `edytor/ai`, and `CommentThread` is unified across all entry points.
 - **Upgrading from v8 to v9/v10?** Read [9.0.0](#900) and [10.0.0](#1000) and use [`edytor/migrate`](#migrating-v8-documents-with-edytormigrate) to upgrade stored JSON, live backends, or Yjs v14 documents idempotently.
 - **Upgrading between earlier releases?** Read [Upgrading between pre-releases](#upgrading-between-pre-releases), from the section named after your current version up.
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
+
+## 10.1.0
+
+Additive minor release introducing native CRDT-safe `colspan` and `rowspan` merged cells in `tablePlugin()` along with mobile input and touch chrome fixes.
+
+**Wire compatibility:** 100% compatible with Yjs v14 wire generation `12` with zero breaking changes from `10.0`. Existing Durable Object rooms, IndexedDB stores, and stored documents continue to work without migration.
+
+### New
+
+- **Native CRDT-safe `colspan` & `rowspan` in `tablePlugin()` (`edytor`, `edytor/core`, `edytor/export`):**
+  - Exported `mergeTableCells`, `splitTableCell`, `canMergeTableCells`, and `canSplitTableCell` alongside `cellRect` for merging and splitting rectangular cell selections in a single undoable transaction.
+  - Covered cells stay in the `tableRow` grid and resolve deterministically in row-major order: earlier anchors win concurrent overlaps, and non-empty cells refuse to be hidden so concurrent edits are never lost.
+  - Switched table layout to CSS Grid (`display: grid` on `[data-edytor-table-grid]`, `display: contents` on `[data-edytor-table-row]`) with matching SSR output for zero layout shift.
+  - Preserved `colspan` and `rowspan` across `toHTML` / `fromHTML` export/import, editor HTML paste, and multi-cell clipboard copy/paste.
+  - Added **Merge cells** and **Split cell** actions to the table block menu and `TableChrome.svelte` grip menus, plus `TableLabels.mergeCells` and `TableLabels.splitCell` (apps that type a full custom dictionary as `Labels` should add those two strings).
+
+### Fixed
+
+- **Mobile input, touch chrome, and PR CI:**
+  - Fixed mobile `beforeinput`, composition, touch selection, and touch chrome interactions across Android and iOS emulation suites.
+  - Added the `mobile (chromium Pixel 5)` suite to run on every pull request in CI.
 
 ## 10.0.0
 

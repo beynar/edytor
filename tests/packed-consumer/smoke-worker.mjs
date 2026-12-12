@@ -74,7 +74,7 @@ const VIEW =
 	/\/dist\/(components|plugins|selection|surface|session|events|block|text|hotkeys|clipboard|collaboration|dnd)\/|\/dist\/index\.js$|\/dist\/edytor[^/]*$|\.svelte(\.[jt]s)?$/;
 // The Worker-safe module set (WORKER_SAFE in the repo's eslint.config.js).
 const WORKER_SAFE =
-	/\/dist\/(crdt\/.*|cloudflare\/.*|utils\/(json|dataPatch|pageLeave)\.js|utils\.js|constants\.js)$/;
+	/\/dist\/(crdt\/.*|cloudflare\/.*|utils\/(json|dataPatch|pageLeave|tableSpan)\.js|utils\.js|constants\.js)$/;
 // `edytor/export` and the kinds' pure form modules it reads (the repo's check:worker EXPORT_SAFE).
 const EXPORT_SAFE =
 	/\/dist\/(export\/.*|utils\/sanitize\.js|clipboard\/(serializeClipboardFragment|htmlFlow|textBlocks|types)\.js|block\/(contentRange|colors)\.js|plugins\/(richtext\/callouts|image\/image|media\/sources|page\/page|equation\/tex)\.js)$/;

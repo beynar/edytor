@@ -44,7 +44,7 @@ The document's JSON is the lossless format: store `onChange`'s value and give it
 - a paragraph is a `<p>`, a heading an `<h1>` to `<h3>`, a quote a `<blockquote>`, a divider an `<hr>`;
 - list items next to each other are one `<ul>` (bulleted items and to-dos) or `<ol>` (numbered items), nested items inside their item; a to-do's `<li>` holds a checkbox;
 - a code block is one `<pre>` with its language (`<pre data-language="ts"><code class="language-ts">`);
-- a table is a `<table>`, its header row's cells `<th>`; a toggle a `<details>` with its `<summary>`; a callout a `<div data-edytor-callout>` naming its icon; an image a `<figure>` with its caption;
+- a table is a `<table>`, its header row's cells `<th>` and merged cells carrying `colspan` / `rowspan`; a toggle a `<details>` with its `<summary>`; a callout a `<div data-edytor-callout>` naming its icon; an image a `<figure>` with its caption;
 - marks are their elements: `<strong>`, `<em>`, `<a href>`, `<code>`, `<s>`, a color's `<span style>`; a block's colours are classes (`block-color-red`).
 
 The clipboard writes the same forms, except three that only `edytor/export` holds: a toggle's `<details>` (a copy writes its text, then its body), a code block's one `<pre>` naming its language (a copy writes a `<pre>` per line), and the `<ul>`/`<ol>` around sibling items (a copy writes the `<li>`s). They stay out of the editor's bundle.

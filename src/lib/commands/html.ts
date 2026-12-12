@@ -210,7 +210,7 @@ export const parseHtmlToBlocks = (
 					.map((tr) => [...tr.children].filter((c) => /^t[dh]$/.test(tn(c))));
 				const grid: (Element | null)[][] = [];
 				let cols = 0;
-				const span = (c: Element, k: string) => Math.max(1, +ga(c, `${k}span`) || 1);
+				const span = (c: Element, k: string) => Math.max(1, Math.trunc(+ga(c, `${k}span`)) || 1);
 				trCells.forEach((cells, ri) => {
 					const row = (grid[ri] ??= []);
 					let ci = 0;
@@ -233,11 +233,22 @@ export const parseHtmlToBlocks = (
 					out.push({
 						type: 'table',
 						...(hdr ? { data: { headerRow: true } } : {}),
-						children: rows.map((row) => ({
+						children: rows.map((row, ri) => ({
 							type: 'tableRow',
 							children: Array.from({ length: cols }, (_, ci) => {
-								const runs = row[ci] ? flattenRuns({ type: '', children: parse(row[ci]!) }) : [];
-								return runs.length ? { type: 'tableCell', runs } : { type: 'tableCell' };
+								const c = row[ci];
+								if (!c) return { type: 'tableCell' };
+								const runs = flattenRuns({ type: '', children: parse(c) }),
+									cs = Math.min(span(c, 'col'), cols - ci),
+									rs = Math.min(span(c, 'row'), rows.length - ri),
+									data: Record<string, number> = {};
+								if (cs > 1) data.colspan = cs;
+								if (rs > 1) data.rowspan = rs;
+								return {
+									type: 'tableCell',
+									...(cs > 1 || rs > 1 ? { data } : {}),
+									...(runs.length ? { runs } : {})
+								};
 							})
 						}))
 					});

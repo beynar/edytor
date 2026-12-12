@@ -3,7 +3,7 @@ import { portsOf, runsText } from '../core/local.js';
 import { caret, comparePoint, rangeSelection } from '../core/selection.js';
 import type { BlockDecorator, BlockId, DocView, Editor, Plugin, Tx } from '../core/types.js';
 import { edAttr } from '../view/domSelection.js';
-import { escapeRegex } from './dom.js';
+import { createEmitter, escapeRegex, stopCap } from './dom.js';
 
 export type FindOptions = {
 	readonly caseSensitive?: boolean;
@@ -56,14 +56,14 @@ const compile = (
 	const core = opts.regex ? query : escapeRegex(query);
 	try {
 		return [
-			new RegExp(
+			RegExp(
 				opts.wholeWord ? `\\b(?:${core})\\b` : core,
 				(global ? 'g' : '') + (opts.caseSensitive ? '' : 'i')
 			),
 			null
 		];
 	} catch (err) {
-		return [null, err instanceof Error ? err.message : String(err)];
+		return [null, err instanceof Error ? err.message : `${err}`];
 	}
 };
 
@@ -71,7 +71,7 @@ const scanBlock = (block: BlockId, text: string, re: RegExp): FindMatch[] => {
 	if (!text) return [];
 	const out: FindMatch[] = [];
 	re.lastIndex = 0;
-	for (let m: RegExpExecArray | null; (m = re.exec(text)) !== null; )
+	for (let m: RegExpExecArray | null; (m = re.exec(text)); )
 		m[0].length
 			? out.push({ block, start: m.index, end: m.index + m[0].length, text: m[0] })
 			: re.lastIndex++;
@@ -90,7 +90,8 @@ export const findControllerOf = (editor: Editor): FindController | undefined =>
 
 /** Headless Find & Replace controller (dual-backend compatible, inline decoration highlights). */
 export const createFindController = (editor: Editor): FindController => {
-	const { doc: d } = editor;
+	const { doc: d } = editor,
+		km = portsOf(editor.keymap);
 	let isOpen = false;
 	let query = '';
 	let options: Required<FindOptions> = { caseSensitive: false, wholeWord: false, regex: false };
@@ -106,7 +107,6 @@ export const createFindController = (editor: Editor): FindController => {
 	let lit = new Set<BlockId>();
 	let mountCount = 0;
 	let mountOwned = false;
-	const listeners = new Set<(state: FindState) => void>();
 	const cleanups = new Set<() => void>();
 
 	const scan = (id: BlockId, text: string): FindMatch[] => {
@@ -117,25 +117,26 @@ export const createFindController = (editor: Editor): FindController => {
 		return (cache.set(id, [text, list]), list);
 	};
 
+	const pt = (m: FindMatch, end?: 1) => ({ block: m.block, offset: end ? m.end : m.start });
 	const deco: BlockDecorator = (block) => {
 		if (!isOpen || !compiled || isHiddenInToggle(d, block.id)) return null;
 		const list = scan(block.id, runsText(block.runs));
 		if (!list.length) return null;
 		const base = Math.max(
-			0,
-			matches.findIndex((m) => m.block === block.id)
-		);
-		const act = matches[activeIndex];
+				0,
+				matches.findIndex((m) => m.block === block.id)
+			),
+			act = matches[activeIndex];
 		return {
-			inline: list.map((m, i) => {
-				const on = act?.block === m.block && act.start === m.start && act.end === m.end;
+			inline: list.map(({ block: b, start, end }, i) => {
+				const on = act?.block === b && act.start === start && act.end === end;
 				return {
-					from: m.start,
-					to: m.end,
+					from: start,
+					to: end,
 					attrs: {
 						[`${FP}match`]: '',
-						[`${FP}block`]: m.block,
-						[`${FP}index`]: String(base + i),
+						[`${FP}block`]: b,
+						[`${FP}index`]: `${base + i}`,
 						[`${FP}active`]: on ? 'true' : null,
 						style: `border-radius:2px;background:rgba(${on ? '249,115,22,.45' : '250,204,21,.35'})`
 					}
@@ -154,12 +155,9 @@ export const createFindController = (editor: Editor): FindController => {
 		active: matches[activeIndex] ?? null,
 		error
 	});
-	const emit = () => {
-		const s = snapshot();
-		for (const fn of listeners) fn(s);
-	};
+	const [emit, subscribe, clearListeners] = createEmitter(snapshot);
 
-	const syncDecos = (defer = false) => {
+	const syncDecos = (defer?: 1) => {
 		const next = new Set(isOpen ? matches.map((m) => m.block) : []);
 		for (const id of next) lit.add(id);
 		const ids = [...lit];
@@ -168,31 +166,29 @@ export const createFindController = (editor: Editor): FindController => {
 			defer ? queueMicrotask(() => !destroyed && editor.invalidate(ids)) : editor.invalidate(ids);
 	};
 
-	const recompute = (preferAfter?: { block: BlockId; offset: number }, recompile = true) => {
+	const recompute = (
+		preferAfter?: { block: BlockId; offset: number },
+		recompile?: boolean | number
+	) => {
 		stale = false;
 		if (recompile) (([compiled, error] = compile(query, options)), cache.clear());
 		matches = compiled ? d.order().flatMap((id) => scan(id, d.textOf(id))) : [];
 		if (!matches.length) return void (activeIndex = -1);
 		const idx = preferAfter
-			? matches.findIndex(
-					(m) => comparePoint(d, { block: m.block, offset: m.start }, preferAfter) >= 0
-				)
+			? matches.findIndex((m) => comparePoint(d, pt(m), preferAfter) >= 0)
 			: activeIndex;
 		activeIndex = idx < 0 ? 0 : Math.min(idx, matches.length - 1);
 	};
 
-	const selectMatch = (m: FindMatch) =>
-		editor.setSelection(
-			rangeSelection({ block: m.block, offset: m.start }, { block: m.block, offset: m.end })
-		);
+	const selectMatch = (m: FindMatch) => editor.setSelection(rangeSelection(pt(m), pt(m, 1)));
 
 	const offChange = editor.onChange((c) => {
 		if (destroyed || internal || !query) return;
 		for (const id of [...c.removed, ...c.dirty]) cache.delete(id);
 		if (!isOpen) return void (stale = true);
-		recompute(undefined, false);
+		recompute();
 		emit();
-		syncDecos(true);
+		syncDecos(1);
 	});
 
 	const txInternal = <T>(fn: (tx: Tx) => T, origin?: string): T | undefined => {
@@ -222,7 +218,7 @@ export const createFindController = (editor: Editor): FindController => {
 		);
 	};
 
-	const ready = () => (stale && recompute(undefined, false), matches.length);
+	const ready = () => (stale && recompute(), matches.length);
 
 	const step = (delta: 1 | -1): FindMatch | null => {
 		if (destroyed || !ready()) return null;
@@ -245,18 +241,18 @@ export const createFindController = (editor: Editor): FindController => {
 		const targets = all ? matches : cur ? [cur] : [];
 		if (!targets.length) return 0;
 		let after: { block: BlockId; offset: number } | undefined;
-		editor.backend.stopCapturing();
+		stopCap(editor);
 		const re = options.regex ? compile(query, options, false)[0] : null;
 		const res = txInternal((tx) => {
-			for (let i = targets.length - 1; i >= 0; i--) {
-				const m = targets[i]!;
-				const text = re ? m.text.replace(re, rep) : rep;
+			for (let i = targets.length; i--; ) {
+				const m = targets[i]!,
+					text = re ? m.text.replace(re, rep) : rep;
 				tx.splice(
 					m.block,
 					m.start,
 					m.end - m.start,
 					text || undefined,
-					tx.doc.marksAt({ block: m.block, offset: m.start + +(m.end > m.start) })
+					d.marksAt({ block: m.block, offset: m.start + 1 })
 				);
 				if (!i) {
 					const off = m.start + text.length;
@@ -266,19 +262,15 @@ export const createFindController = (editor: Editor): FindController => {
 			}
 			return targets.length;
 		});
-		editor.backend.stopCapturing();
+		stopCap(editor);
 		if (!res) return 0;
 		cache.clear();
-		recompute(after, false);
+		recompute(after);
 		syncEmit();
 		return res;
 	};
 
 	const syncEmit = () => (syncDecos(), emit());
-	const subscribe = (fn: (state: FindState) => void): (() => void) => (
-		listeners.add(fn),
-		() => listeners.delete(fn)
-	);
 
 	const controller: FindController = {
 		open: () => {
@@ -302,7 +294,7 @@ export const createFindController = (editor: Editor): FindController => {
 			query = q;
 			if (opts) options = { ...options, ...opts };
 			activeIndex = -1;
-			recompute();
+			recompute(undefined, 1);
 			syncEmit();
 		},
 		next: () => step(1),
@@ -339,26 +331,26 @@ export const createFindController = (editor: Editor): FindController => {
 			if (lit.size) editor.invalidate([...lit]);
 			lit.clear();
 			cache.clear();
-			listeners.clear();
-			const p = portsOf(editor.keymap);
-			if (p.find === controller) delete p.find;
+			clearListeners();
+			if (km.find === controller) delete km.find;
 		}
 	};
 
-	portsOf(editor.keymap).find = controller;
+	km.find = controller;
 	portsOf(controller).deco = deco;
 	return controller;
 };
 
 /** Plugin registering a WeakMap-backed Find & Replace controller bound to `Mod+F` (and `Escape` when open). */
 export const findPlugin = (): Plugin => (editor) => {
-	const ctrl = findControllerOf(editor) ?? createFindController(editor);
+	const ctrl =
+		(portsOf(editor.keymap).find as FindController | undefined) ?? createFindController(editor);
 	return {
 		keymap: {
 			'mod+f': () => (ctrl.open(), true),
 			escape: () => ctrl.state().open && (ctrl.close(), true)
 		},
 		decorate: portsOf(ctrl).deco as BlockDecorator,
-		onDestroy: () => ctrl.destroy()
+		onDestroy: ctrl.destroy
 	};
 };

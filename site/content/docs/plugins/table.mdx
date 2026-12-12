@@ -1,10 +1,10 @@
 ---
 title: Table
-description: The table plugin adds simple tables with Tab/Shift+Tab/Arrow cell navigation, column resizing, header rows/columns, and programmatic row/column commands.
+description: The table plugin adds simple tables with CRDT-safe colspan/rowspan merged cells, rectangular cell selection, CSS Grid layout, Tab/Arrow navigation, column resizing, and HTML export/import round-trip.
 icon: table
 ---
 
-`tablePlugin()` adds Notion-style simple tables: a `table` container holding `tableRow` children, each holding `tableCell` text islands. It includes keyboard navigation (<kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd>, <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Enter</kbd> for line breaks, <kbd>Mod</kbd>+<kbd>Enter</kbd> to exit below), drag-to-resize column handles, and table-specific block menu actions (Insert/Delete row or column, Distribute columns, Header row, Header column, Full width).
+`tablePlugin()` adds Notion-style simple tables: a `table` container holding `tableRow` children, each holding `tableCell` text islands. It supports CRDT-safe `colspan` and `rowspan` merged cells, rectangular cell selection (drag, <kbd>Shift</kbd>+Click, or <kbd>Shift</kbd>+Arrows), CSS Grid rendering with matching SSR output, HTML paste and export round-trip, keyboard navigation (<kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd>, <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Enter</kbd> for line breaks, <kbd>Mod</kbd>+<kbd>Enter</kbd> to exit below), drag-to-resize column handles, and table-specific block menu actions (Insert/Delete row or column, Merge cells, Split cell, Distribute columns, Header row, Header column, Full width).
 
 ```svelte title="Editor.svelte" check
 <script lang="ts">
@@ -85,9 +85,9 @@ Wire custom table controls directly to the tree-shakable table commands (`insert
 
 | Type        | Attrs                        | Data                                                                          | Role                                                        |
 | ----------- | ---------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `table`     | `[data-edytor-table]`        | `{ headerRow?: boolean, headerColumn?: boolean, fullWidth?: boolean, columns?: number[] }` | `{ container: true, table: true }`, `defaultChild: 'tableRow'` |
+| `table`     | `[data-edytor-table]`        | `{ headerRow?: boolean, headerColumn?: boolean, fullWidth?: boolean, columns?: (number \| TableColumn)[] }` | `{ container: true, table: true }`, `defaultChild: 'tableRow'` |
 | `tableRow`  | `[data-edytor-table-row]`    | none                                                                          | `{ container: true }`, `defaultChild: 'tableCell'`          |
-| `tableCell` | `[data-edytor-table-cell]`   | none                                                                          | `{ island: true }`                                          |
+| `tableCell` | `[data-edytor-table-cell]`   | `{ column?: string, colspan?: number, rowspan?: number }`                     | `{ island: true }`                                          |
 
 ```ts title="tableSeed.ts" check
 import type { JsonDoc } from 'edytor';
@@ -134,10 +134,21 @@ Inside a `tableCell`:
 | <kbd>Mod</kbd>+<kbd>Enter</kbd> | Insert a new paragraph directly below the table and move the caret there      |
 | <kbd>Backspace</kbd> at `0` / <kbd>Delete</kbd> at end | Guarded so cells never merge across boundaries                       |
 
+## Merged cells (`colspan` & `rowspan`)
+
+Tables support CRDT-safe horizontal (`colspan`) and vertical (`rowspan`) cell merging without removing covered cells from the underlying grid:
+
+- **Rectangular cell selection:** Drag across cells, <kbd>Shift</kbd>+Click another cell, or press <kbd>Shift</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd>/<kbd>←</kbd>/<kbd>→</kbd> to select a rectangular range of cells (expanding automatically to include any partially crossed merged cell). Read the active rectangle programmatically with `cellRect(editor)`.
+- **Merge & split:** Call `mergeTableCells(editor)` when `canMergeTableCells(editor)` is `true` to merge the selected rectangle into its top-left cell (joining non-empty cell runs with `\n` in one undoable transaction). Call `splitTableCell(editor)` when `canSplitTableCell(editor)` is `true` to restore the active merged cell—or every merged cell in the selected rectangle—back to `1×1` cells in one undoable transaction.
+- **CRDT-safe resolution:** Every `tableRow` keeps its full cell count, and covered cells stay in the document as empty cells hidden from layout. Spans resolve deterministically in row-major order: earlier anchors win concurrent overlaps, and a non-empty cell refuses to be hidden so concurrent edits from another peer are never lost.
+- **CSS Grid rendering & SSR parity:** `[data-edytor-table-grid]` renders as `display: grid` with `[data-edytor-table-row]` set to `display: contents`, positioning spanned cells with `grid-column` / `grid-row` and hiding covered cells with `[data-edytor-table-covered="true"]` (`aria-hidden="true"`, `contenteditable="false"`). Server-side rendering emits the same grid track widths and span placement for zero layout shift.
+- **HTML & clipboard round-trip:** `toHTML` / `fromHTML` (`edytor/export`), editor HTML paste, and multi-cell clipboard copy preserve `colspan` and `rowspan` attributes.
+- **Structural edits:** Inserting or deleting a row or column automatically expands or shrinks crossing spans (moving text to the next cell if a span's leading row/column is deleted). Moving a row or column across an active span returns `false`.
+
 ## Column resizing & block menu actions
 
 - Dragging any `[data-edytor-table-resize]` handle previews the column width live (minimum `60px`) and commits `setTableColumnWidths(editor, tableId, widths)` on release in one undo step (<kbd>Escape</kbd> cancels).
-- Opening `createBlockMenuController` on a table (or any cell inside it) appends: **Insert row above**, **Insert row below**, **Insert column left**, **Insert column right**, **Delete row**, **Delete column**, **Distribute columns**, **Header row**, **Header column**, and **Full width**.
+- Opening `createBlockMenuController` on a table (or any cell inside it) appends: **Insert row above**, **Insert row below**, **Insert column left**, **Insert column right**, **Delete row**, **Delete column**, **Merge cells** (when a multi-cell rectangle is selected), **Split cell** (when a merged cell is active or inside the selection), **Distribute columns**, **Header row**, **Header column**, and **Full width**. The ready-made `TableChrome.svelte` row/column grip menu exposes **Merge cells** and **Split cell** as well.
 
 ## Commands
 
@@ -145,14 +156,20 @@ Inside a `tableCell`:
 import {
 	addTableColumn,
 	addTableRow,
+	blocksSelection,
+	canMergeTableCells,
+	canSplitTableCell,
+	cellRect,
 	createEditor,
 	deleteTableColumn,
 	deleteTableRow,
 	insertTable,
+	mergeTableCells,
 	moveTableColumn,
 	moveTableRow,
 	richTextPlugin,
 	setTableColumnWidths,
+	splitTableCell,
 	tablePlugin
 } from 'edytor';
 
@@ -165,6 +182,16 @@ export function editTableProgrammatically() {
 		moveTableColumn(editor, tableId, 0, 2); // move col 0 to slot 2
 		moveTableRow(editor, tableId, 2, 0); // move row 2 to top
 		setTableColumnWidths(editor, tableId, [160, 200, 160]);
+
+		// Select the first two cells in row 0, merge them, then split back
+		const firstRowId = editor.doc.children(tableId)[0];
+		const firstRowCells = firstRowId ? editor.doc.children(firstRowId) : [];
+		if (firstRowCells.length >= 2) {
+			editor.setSelection(blocksSelection([firstRowCells[0]!, firstRowCells[1]!]));
+			if (cellRect(editor) && canMergeTableCells(editor)) mergeTableCells(editor);
+			if (canSplitTableCell(editor)) splitTableCell(editor);
+		}
+
 		deleteTableColumn(editor, tableId, 2);
 		if (rowId) deleteTableRow(editor, rowId);
 	}
@@ -172,24 +199,30 @@ export function editTableProgrammatically() {
 }
 ```
 
-| Export                                                  | What it does                                                          |
-| ------------------------------------------------------- | --------------------------------------------------------------------- |
-| `insertTable(editor, rows = 3, cols = 3)`               | Inserts a table and places the caret in its first cell                |
-| `addTableRow(editor, tableId, index?)`                  | Inserts a row matching the table's column count                       |
-| `addTableColumn(editor, tableId, index?)`               | Inserts a cell at `index` across every row                            |
-| `deleteTableRow(editor, rowId)`                         | Deletes a row (or the whole table if it is the last row)              |
-| `deleteTableColumn(editor, tableId, colIndex)`          | Deletes a column across every row (or the table if it is the last)    |
-| `moveTableRow(editor, tableId, fromIndex, toIndex)`     | Reorders a row within the table                                       |
-| `moveTableColumn(editor, tableId, fromIndex, toIndex)`  | Reorders a column across every row                                    |
-| `setTableColumnWidths(editor, tableId, widths)`         | Stores pixel widths (`>= 60`) in `data.columns` in one undo step      |
+| Export                                                  | What it does                                                                         |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `insertTable(editor, rows = 3, cols = 3)`               | Inserts a table and places the caret in its first cell                               |
+| `addTableRow(editor, tableId, index?)`                  | Inserts a row matching the table's column count                                      |
+| `addTableColumn(editor, tableId, index?)`               | Inserts a cell at `index` across every row                                           |
+| `deleteTableRow(editor, rowId)`                         | Deletes a row (or the whole table if it is the last row)                             |
+| `deleteTableColumn(editor, tableId, colIndex)`          | Deletes a column across every row (or the table if it is the last)                   |
+| `moveTableRow(editor, tableId, fromIndex, toIndex)`     | Reorders a row within the table (returns `false` if it crosses a span)               |
+| `moveTableColumn(editor, tableId, fromIndex, toIndex)`  | Reorders a column across every row (returns `false` if it crosses a span)            |
+| `setTableColumnWidths(editor, tableId, widths)`         | Stores pixel widths (`>= 60`) in `data.columns` in one undo step                     |
+| `cellRect(editor)`                                      | Returns the active rectangular multi-cell selection (`CellRect`) or `null`           |
+| `canMergeTableCells(editor)`                            | Returns `true` when the active selection is a mergeable multi-cell rectangle         |
+| `mergeTableCells(editor)`                               | Merges the selected rectangle into its top-left cell in one undoable transaction     |
+| `canSplitTableCell(editor)`                             | Returns `true` when the active cell or rectangle contains a spanned cell to split    |
+| `splitTableCell(editor)`                                | Splits the active merged cell (or spanned cells in the selection) back to `1×1`      |
 
 ## Styling
 
-| Selector                            | Matches                                                               |
-| ----------------------------------- | --------------------------------------------------------------------- |
-| `[data-edytor-table]`               | Table wrapper (`data-edytor-table-header-row`, `data-edytor-table-header-column`, `data-edytor-table-full-width`) |
-| `[data-edytor-table-scroll]`        | Horizontal scroll container                                           |
-| `[data-edytor-table-grid]`          | Grid element holding rows                                             |
-| `[data-edytor-table-row]`           | Row element                                                           |
-| `[data-edytor-table-cell]`          | Cell element                                                          |
-| `[data-edytor-table-resize]`        | Vertical column resize separator (`data-dragging="true"` while active) |
+| Selector                               | Matches                                                                                              |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `[data-edytor-table]`                  | Table wrapper (`data-edytor-table-header-row`, `data-edytor-table-header-column`, `data-edytor-table-full-width`) |
+| `[data-edytor-table-scroll]`           | Horizontal scroll container                                                                          |
+| `[data-edytor-table-grid]`             | CSS Grid element (`display: grid`) holding rows                                                      |
+| `[data-edytor-table-row]`              | Row wrapper (`display: contents` so cells participate directly in the CSS Grid)                      |
+| `[data-edytor-table-cell]`             | Cell element (`data-edytor-table-colspan`, `data-edytor-table-rowspan` when `> 1`)                   |
+| `[data-edytor-table-covered="true"]`   | Hidden cell covered by a spanning anchor (`display: none`, `aria-hidden="true"`)                     |
+| `[data-edytor-table-resize]`           | Vertical column resize separator (`data-dragging="true"` while active)                               |

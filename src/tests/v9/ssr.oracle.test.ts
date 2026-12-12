@@ -95,6 +95,7 @@ import type {
 	Marks,
 	Plugin
 } from '../../lib/core/types.js';
+import { createCrdtBackend } from '../../lib/crdt/v9/backend.js';
 import {
 	staticTree,
 	staticTreeFromEditor,
@@ -193,10 +194,19 @@ type TableWidthMode =
 	| 'mixed-invalid'
 	| 'ragged';
 
+type TableSpanMode =
+	| 'none'
+	| 'colspan'
+	| 'rowspan'
+	| 'merged-2x2'
+	| 'overlapping-spans'
+	| 'non-empty-covered';
+
 type StructureHistory = {
 	blocks: readonly GeneratedBlockPlan[];
 	includeTable: boolean;
 	tableMode: TableWidthMode;
+	tableSpan: TableSpanMode;
 	tableCells: readonly [string, string, string, string];
 	includeColumns: boolean;
 	columnTexts: readonly [string, string];
@@ -254,10 +264,20 @@ const tableWidthModeArb: fc.Arbitrary<TableWidthMode> = fc.constantFrom(
 	'ragged' as const
 );
 
+const tableSpanModeArb: fc.Arbitrary<TableSpanMode> = fc.constantFrom(
+	'none' as const,
+	'colspan' as const,
+	'rowspan' as const,
+	'merged-2x2' as const,
+	'overlapping-spans' as const,
+	'non-empty-covered' as const
+);
+
 const structureHistoryArb: fc.Arbitrary<StructureHistory> = fc.record({
 	blocks: fc.array(blockPlanArb, { minLength: 1, maxLength: 6 }),
 	includeTable: fc.boolean(),
 	tableMode: tableWidthModeArb,
+	tableSpan: tableSpanModeArb,
 	tableCells: fc.tuple(safeWordArb, safeWordArb, safeWordArb, safeWordArb),
 	includeColumns: fc.boolean(),
 	columnTexts: fc.tuple(safeWordArb, safeWordArb)
@@ -391,14 +411,21 @@ const buildDocFromStructureHistory = (h: StructureHistory): JsonDoc => {
 	});
 
 	if (h.includeTable) {
+		const needsThreeCols =
+			h.tableMode === 'ragged' ||
+			h.tableSpan === 'merged-2x2' ||
+			h.tableSpan === 'overlapping-spans' ||
+			h.tableSpan === 'non-empty-covered';
+		const c3 = needsThreeCols ? [{ id: 'c3' }] : [];
 		const tableDataByMode: Record<TableWidthMode, Record<string, unknown>> = {
-			'full-default': { columns: [{ id: 'c1' }, { id: 'c2' }], headerRow: true },
-			'full-false': { columns: [{ id: 'c1' }, { id: 'c2' }], headerRow: true, fullWidth: false },
+			'full-default': { columns: [{ id: 'c1' }, { id: 'c2' }, ...c3], headerRow: true },
+			'full-false': {
+				columns: [{ id: 'c1' }, { id: 'c2' }, ...c3],
+				headerRow: true,
+				fullWidth: false
+			},
 			'id-widths': {
-				columns: [
-					{ id: 'c1', width: 190 },
-					{ id: 'c2', width: 110 }
-				],
+				columns: [{ id: 'c1', width: 190 }, { id: 'c2', width: 110 }, ...c3],
 				headerRow: true
 			},
 			'numeric-widths': { columns: [160, 210], fullWidth: true },
@@ -411,64 +438,165 @@ const buildDocFromStructureHistory = (h: StructureHistory): JsonDoc => {
 				fullWidth: true
 			},
 			ragged: {
-				columns: [
-					{ id: 'c1', width: 150 },
-					{ id: 'c2', width: 180 }
-				],
+				columns: [{ id: 'c1', width: 150 }, { id: 'c2', width: 180 }, { id: 'c3' }],
 				headerRow: false
 			}
 		};
-		const row1Cells: BlockSpec[] = [
-			{
-				id: 'tc2',
-				type: 'tableCell',
-				data: { column: 'c1' },
-				runs: [{ text: h.tableCells[2] }]
-			},
-			{
-				id: 'tc3',
-				type: 'tableCell',
-				data: { column: 'c2' },
-				runs: [{ text: h.tableCells[3] }]
+		const cell = (
+			id: string,
+			col: string,
+			text: string | null,
+			span?: { colspan?: number; rowspan?: number }
+		): BlockSpec => ({
+			id,
+			type: 'tableCell',
+			data: { column: col, ...(span ?? {}) },
+			...(text !== null ? { runs: [{ text }] } : {})
+		});
+		let tableRows: BlockSpec[];
+		switch (h.tableSpan) {
+			case 'colspan':
+				tableRows = [
+					{
+						id: 'tr0',
+						type: 'tableRow',
+						children: [cell('tc0', 'c1', h.tableCells[0], { colspan: 2 }), cell('tc1', 'c2', null)]
+					},
+					{
+						id: 'tr1',
+						type: 'tableRow',
+						children: [
+							cell('tc2', 'c1', h.tableCells[2]),
+							cell('tc3', 'c2', h.tableCells[3]),
+							...(h.tableMode === 'ragged' ? [cell('tc4', 'c3', h.tableCells[1])] : [])
+						]
+					}
+				];
+				break;
+			case 'rowspan':
+				tableRows = [
+					{
+						id: 'tr0',
+						type: 'tableRow',
+						children: [
+							cell('tc0', 'c1', h.tableCells[0], { rowspan: 2 }),
+							cell('tc1', 'c2', h.tableCells[1])
+						]
+					},
+					{
+						id: 'tr1',
+						type: 'tableRow',
+						children: [
+							cell('tc2', 'c1', null),
+							cell('tc3', 'c2', h.tableCells[3]),
+							...(h.tableMode === 'ragged' ? [cell('tc4', 'c3', h.tableCells[2])] : [])
+						]
+					}
+				];
+				break;
+			case 'merged-2x2':
+				tableRows = [
+					{
+						id: 'tr0',
+						type: 'tableRow',
+						children: [
+							cell('tc0', 'c1', h.tableCells[0], { colspan: 2, rowspan: 2 }),
+							cell('tc1', 'c2', null),
+							cell('tc2', 'c3', h.tableCells[1])
+						]
+					},
+					{
+						id: 'tr1',
+						type: 'tableRow',
+						children: [
+							cell('tc3', 'c1', null),
+							cell('tc4', 'c2', null),
+							cell('tc5', 'c3', h.tableCells[2])
+						]
+					},
+					{
+						id: 'tr2',
+						type: 'tableRow',
+						children: [
+							cell('tc6', 'c1', h.tableCells[3]),
+							cell('tc7', 'c2', h.tableCells[0]),
+							cell('tc8', 'c3', h.tableCells[1])
+						]
+					}
+				];
+				break;
+			case 'overlapping-spans':
+				tableRows = [
+					{
+						id: 'tr0',
+						type: 'tableRow',
+						children: [
+							cell('tc0', 'c1', h.tableCells[0], { colspan: 2 }),
+							cell('tc1', 'c2', null, { colspan: 2, rowspan: 2 }),
+							cell('tc2', 'c3', h.tableCells[1], { rowspan: 2 })
+						]
+					},
+					{
+						id: 'tr1',
+						type: 'tableRow',
+						children: [
+							cell('tc3', 'c1', h.tableCells[2]),
+							cell('tc4', 'c2', h.tableCells[3], { colspan: 2 }),
+							cell('tc5', 'c3', null)
+						]
+					}
+				];
+				break;
+			case 'non-empty-covered':
+				tableRows = [
+					{
+						id: 'tr0',
+						type: 'tableRow',
+						children: [
+							cell('tc0', 'c1', h.tableCells[0], { colspan: 2, rowspan: 2 }),
+							cell('tc1', 'c2', h.tableCells[1]),
+							cell('tc2', 'c3', h.tableCells[2], { rowspan: 2 })
+						]
+					},
+					{
+						id: 'tr1',
+						type: 'tableRow',
+						children: [
+							cell('tc3', 'c1', null),
+							cell('tc4', 'c2', h.tableCells[3]),
+							cell('tc5', 'c3', h.tableCells[0])
+						]
+					}
+				];
+				break;
+			default: {
+				const row1Cells: BlockSpec[] = [
+					cell('tc2', 'c1', h.tableCells[2]),
+					cell('tc3', 'c2', h.tableCells[3])
+				];
+				if (h.tableMode === 'ragged') {
+					row1Cells.push(cell('tc4', 'c3', h.tableCells[0]));
+				}
+				tableRows = [
+					{
+						id: 'tr0',
+						type: 'tableRow',
+						children: [cell('tc0', 'c1', h.tableCells[0]), cell('tc1', 'c2', h.tableCells[1])]
+					},
+					{
+						id: 'tr1',
+						type: 'tableRow',
+						children: row1Cells
+					}
+				];
+				break;
 			}
-		];
-		if (h.tableMode === 'ragged') {
-			row1Cells.push({
-				id: 'tc4',
-				type: 'tableCell',
-				data: { column: 'c3' },
-				runs: [{ text: h.tableCells[0] }]
-			});
 		}
 		children.push({
 			id: 'tbl',
 			type: 'table',
 			data: tableDataByMode[h.tableMode],
-			children: [
-				{
-					id: 'tr0',
-					type: 'tableRow',
-					children: [
-						{
-							id: 'tc0',
-							type: 'tableCell',
-							data: { column: 'c1' },
-							runs: [{ text: h.tableCells[0] }]
-						},
-						{
-							id: 'tc1',
-							type: 'tableCell',
-							data: { column: 'c2' },
-							runs: [{ text: h.tableCells[1] }]
-						}
-					]
-				},
-				{
-					id: 'tr1',
-					type: 'tableRow',
-					children: row1Cells
-				}
-			]
+			children: tableRows
 		});
 	}
 
@@ -507,19 +635,73 @@ type BlockSummary = {
 	atoms: { id: string; type: string }[];
 	dir: 'rtl' | null;
 	tableGridWidth: string | null;
-	cellWidth: string | null;
+	tableGridColumns: string | null;
+	colspan: string | null;
+	rowspan: string | null;
+	covered: boolean;
+	ariaHidden: string | null;
+	cellContenteditable: string | null;
+	gridColumn: string | null;
+	gridRow: string | null;
 };
 
-const extractCssWidth = (style: string | undefined | null): string | null => {
+const extractCssProp = (style: string | undefined | null, prop: string): string | null => {
 	if (!style) return null;
-	const m = /(?:^|;)\s*width\s*:\s*([^;]+)/i.exec(style);
+	const re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i');
+	const m = re.exec(style);
 	return m ? m[1]!.trim() : null;
 };
 
-const expectedTableColWidths = (spec: BlockSpec): number[] | null => {
-	const r0 = spec.children?.[0];
-	const n = r0?.children?.length ?? 0;
-	if (!n) return null;
+const normGridExpr = (v: string | null | undefined): string | null =>
+	v ? v.trim().replace(/\s*([,/])\s*/g, '$1') : null;
+
+type ExpectedTableLayout = {
+	gridWidth: string | null;
+	gridColumns: string | null;
+	hasSpans: boolean;
+	spans: Map<BlockSpec, { r: number; c: number; cs: number; rs: number }>;
+	covered: Set<BlockSpec>;
+};
+
+const expectedTableLayout = (spec: BlockSpec): ExpectedTableLayout => {
+	const rows = (spec.children ?? []).map((r) => r.children ?? []);
+	const R = rows.length;
+	let cols = 0;
+	for (const row of rows) if (row.length > cols) cols = row.length;
+	const owner: (BlockSpec | undefined)[][] = Array.from({ length: R }, () => Array(cols));
+	const spans = new Map<BlockSpec, { r: number; c: number; cs: number; rs: number }>();
+	const covered = new Set<BlockSpec>();
+	const parseSpan = (v: unknown) =>
+		typeof v === 'number' && Number.isFinite(v) && v >= 2 ? Math.trunc(v) : 1;
+	const isEmptyCell = (c: BlockSpec) =>
+		!(Array.isArray(c.runs) && c.runs.some((r) => ('atom' in r ? true : !!r.text)));
+	let hasSpans = false;
+	for (let r = 0; r < R; r++) {
+		const row = rows[r]!;
+		for (let c = 0; c < row.length; c++) {
+			const cell = row[c]!;
+			if (owner[r]![c] !== undefined) {
+				covered.add(cell);
+				continue;
+			}
+			const mcs = Math.min(parseSpan(cell.data?.colspan), row.length - c);
+			const mrs = Math.min(parseSpan(cell.data?.rowspan), R - r);
+			let cs = 1;
+			let rs = 1;
+			while (cs < mcs && owner[r]![c + cs] === undefined && isEmptyCell(row[c + cs]!)) cs++;
+			outer: while (rs < mrs) {
+				for (let dc = 0; dc < cs; dc++) {
+					const nb = rows[r + rs]![c + dc];
+					if (nb === undefined || owner[r + rs]![c + dc] !== undefined || !isEmptyCell(nb))
+						break outer;
+				}
+				rs++;
+			}
+			if (cs > 1 || rs > 1) hasSpans = true;
+			spans.set(cell, { r, c, cs, rs });
+			for (let dr = 0; dr < rs; dr++) for (let dc = 0; dc < cs; dc++) owner[r + dr]![c + dc] = cell;
+		}
+	}
 	const raw = spec.data?.columns;
 	const colW = (e: unknown): number | undefined => {
 		const v =
@@ -530,9 +712,24 @@ const expectedTableColWidths = (spec: BlockSpec): number[] | null => {
 					: undefined;
 		return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
 	};
-	const cols = Array.isArray(raw) && raw.some(colW) ? raw : null;
-	if (!cols && spec.data?.fullWidth !== false) return null;
-	return Array.from({ length: n }, (_, i) => Math.max(60, Math.round(colW(cols?.[i]) ?? 120)));
+	const explicitCols = Array.isArray(raw) && raw.some(colW) ? raw : null;
+	const ws =
+		cols && (explicitCols || spec.data?.fullWidth === false)
+			? Array.from({ length: cols }, (_, i) =>
+					Math.max(60, Math.round(colW(explicitCols?.[i]) ?? 120))
+				)
+			: null;
+	return {
+		gridWidth: ws ? `${ws.reduce((a, b) => a + b, 0)}px` : null,
+		gridColumns: ws
+			? ws.map((w) => `${w}px`).join(' ')
+			: cols
+				? `repeat(${cols},minmax(0,1fr))`
+				: null,
+		hasSpans,
+		spans,
+		covered
+	};
 };
 
 /** Pure independent expectation derived solely from the `JsonDoc` plan. */
@@ -559,8 +756,8 @@ const expectedBlockSummaries = (doc: JsonDoc): BlockSummary[] => {
 		return 'p';
 	};
 
-	const walk = (specs: readonly BlockSpec[], activeTableWidths: number[] | null = null) => {
-		specs.forEach((spec, idx) => {
+	const walk = (specs: readonly BlockSpec[], activeTable: ExpectedTableLayout | null = null) => {
+		specs.forEach((spec) => {
 			const runs = spec.runs ?? [];
 			let plainText = '';
 			const atoms: { id: string; type: string }[] = [];
@@ -571,12 +768,15 @@ const expectedBlockSummaries = (doc: JsonDoc): BlockSummary[] => {
 			const childSpecs = spec.children ?? [];
 			const isContainer = CONTAINER_TYPES.has(spec.type);
 			const isVoid = spec.type === 'divider';
-			const nextTableWidths =
+			const nextTable =
 				spec.type === 'table'
-					? expectedTableColWidths(spec)
+					? expectedTableLayout(spec)
 					: spec.type === 'tableRow'
-						? activeTableWidths
+						? activeTable
 						: null;
+			const isCell = spec.type === 'tableCell' && activeTable !== null;
+			const covered = isCell && activeTable.hasSpans && activeTable.covered.has(spec);
+			const sp = isCell && activeTable.hasSpans && !covered ? activeTable.spans.get(spec) : null;
 			out.push({
 				id: spec.id ?? '',
 				type: spec.type,
@@ -586,16 +786,17 @@ const expectedBlockSummaries = (doc: JsonDoc): BlockSummary[] => {
 				plainText: isContainer || isVoid ? '' : plainText,
 				atoms: isContainer || isVoid ? [] : atoms,
 				dir: !isContainer && !isVoid ? expectedDirOf(plainText) : null,
-				tableGridWidth:
-					spec.type === 'table' && nextTableWidths
-						? `${nextTableWidths.reduce((a, b) => a + b, 0)}px`
-						: null,
-				cellWidth:
-					spec.type === 'tableCell' && activeTableWidths
-						? `${activeTableWidths[idx] ?? 120}px`
-						: null
+				tableGridWidth: spec.type === 'table' && nextTable ? nextTable.gridWidth : null,
+				tableGridColumns: spec.type === 'table' && nextTable ? nextTable.gridColumns : null,
+				colspan: sp && sp.cs > 1 ? `${sp.cs}` : null,
+				rowspan: sp && sp.rs > 1 ? `${sp.rs}` : null,
+				covered,
+				ariaHidden: covered ? 'true' : null,
+				cellContenteditable: covered ? 'false' : null,
+				gridColumn: sp ? `${sp.c + 1}/span ${sp.cs}` : null,
+				gridRow: sp ? `${sp.r + 1}/span ${sp.rs}` : null
 			});
-			if (!isVoid && childSpecs.length) walk(childSpecs, nextTableWidths);
+			if (!isVoid && childSpecs.length) walk(childSpecs, nextTable);
 		});
 	};
 	walk(doc.children);
@@ -677,6 +878,7 @@ const summarizeStaticTree = (nodes: readonly StaticNode[]): BlockSummary[] => {
 				}
 				const { plainText, atoms } = collectStaticPlainTextAndAtoms(contentEl);
 				const type = n.attrs['data-edytor-type'] ?? '';
+				const isCell = type === 'tableCell';
 				out.push({
 					id: n.attrs['data-edytor-block'] ?? '',
 					type,
@@ -686,8 +888,19 @@ const summarizeStaticTree = (nodes: readonly StaticNode[]): BlockSummary[] => {
 					plainText,
 					atoms,
 					dir: n.attrs.dir === 'rtl' ? 'rtl' : null,
-					tableGridWidth: type === 'table' ? extractCssWidth(childrenEl?.attrs?.style) : null,
-					cellWidth: type === 'tableCell' ? extractCssWidth(n.attrs.style) : null
+					tableGridWidth:
+						type === 'table' ? extractCssProp(childrenEl?.attrs?.style, 'width') : null,
+					tableGridColumns:
+						type === 'table'
+							? normGridExpr(extractCssProp(childrenEl?.attrs?.style, 'grid-template-columns'))
+							: null,
+					colspan: isCell ? (n.attrs['data-edytor-table-colspan'] ?? null) : null,
+					rowspan: isCell ? (n.attrs['data-edytor-table-rowspan'] ?? null) : null,
+					covered: isCell && n.attrs['data-edytor-table-covered'] === 'true',
+					ariaHidden: isCell ? (n.attrs['aria-hidden'] ?? null) : null,
+					cellContenteditable: isCell ? (n.attrs.contenteditable ?? null) : null,
+					gridColumn: isCell ? normGridExpr(extractCssProp(n.attrs.style, 'grid-column')) : null,
+					gridRow: isCell ? normGridExpr(extractCssProp(n.attrs.style, 'grid-row')) : null
 				});
 				if (childrenEl) walk(childrenEl.children);
 			} else {
@@ -756,6 +969,9 @@ const summarizeRenderedDom = (host: Element): BlockSummary[] => {
 		};
 		walkDom(contentEl);
 		const isContainer = CONTAINER_TYPES.has(type);
+		const isCell = type === 'tableCell';
+		const gridStyle = (childrenEl as HTMLElement | null)?.style;
+		const cellStyle = (blockEl as HTMLElement).style;
 		out.push({
 			id,
 			type,
@@ -767,9 +983,29 @@ const summarizeRenderedDom = (host: Element): BlockSummary[] => {
 			plainText,
 			atoms,
 			dir: blockEl.getAttribute('dir') === 'rtl' ? 'rtl' : null,
-			tableGridWidth:
-				type === 'table' ? (childrenEl as HTMLElement | null)?.style?.width || null : null,
-			cellWidth: type === 'tableCell' ? (blockEl as HTMLElement).style?.width || null : null
+			tableGridWidth: type === 'table' ? gridStyle?.width || null : null,
+			tableGridColumns:
+				type === 'table'
+					? normGridExpr(
+							gridStyle?.gridTemplateColumns ||
+								extractCssProp(childrenEl?.getAttribute('style'), 'grid-template-columns')
+						)
+					: null,
+			colspan: isCell ? blockEl.getAttribute('data-edytor-table-colspan') : null,
+			rowspan: isCell ? blockEl.getAttribute('data-edytor-table-rowspan') : null,
+			covered: isCell && blockEl.getAttribute('data-edytor-table-covered') === 'true',
+			ariaHidden: isCell ? blockEl.getAttribute('aria-hidden') : null,
+			cellContenteditable: isCell ? blockEl.getAttribute('contenteditable') : null,
+			gridColumn: isCell
+				? normGridExpr(
+						cellStyle?.gridColumn || extractCssProp(blockEl.getAttribute('style'), 'grid-column')
+					)
+				: null,
+			gridRow: isCell
+				? normGridExpr(
+						cellStyle?.gridRow || extractCssProp(blockEl.getAttribute('style'), 'grid-row')
+					)
+				: null
 		});
 	}
 	return out;
@@ -811,7 +1047,7 @@ const getDomWindow = async (): Promise<{ win: JsdomWindow; ephemeralGlobals: boo
 	return { win: cachedJsdom.window, ephemeralGlobals: true };
 };
 
-const renderWithCreateRenderer = async (doc: JsonDoc): Promise<BlockSummary[]> => {
+const renderWithCreateRenderer = async (doc: JsonDoc, useCrdt = false): Promise<BlockSummary[]> => {
 	const { win, ephemeralGlobals } = await getDomWindow();
 	const g = globalThis as Record<string, unknown>;
 	const prev = ephemeralGlobals
@@ -824,7 +1060,9 @@ const renderWithCreateRenderer = async (doc: JsonDoc): Promise<BlockSummary[]> =
 		g.document = win.document;
 	}
 	const host = win.document.createElement('div');
-	const editor = createEditor({ initial: doc, plugins: fullPlugins() });
+	const editor = useCrdt
+		? createEditor({ backend: createCrdtBackend({ initial: doc }), plugins: fullPlugins() })
+		: createEditor({ initial: doc, plugins: fullPlugins() });
 	const renderer = createRenderer(editor, host);
 	try {
 		renderer.renderAll();
@@ -848,6 +1086,7 @@ type StructureObs = {
 	defaultKindsCount: number;
 	voidWithChildren: string[];
 	rendererSummary: BlockSummary[];
+	crdtRendererSummary: BlockSummary[];
 };
 
 oracleProperty({
@@ -865,7 +1104,7 @@ oracleProperty({
 		runs: 40,
 		fixedSeeds: [9601],
 		bases: 3,
-		states: ['rich-blocks-and-marks', 'table-and-columns', 'atoms-and-rtl'],
+		states: ['rich-blocks-and-marks', 'table-and-columns', 'table-spans', 'atoms-and-rtl'],
 		constructed: [
 			{
 				name: 'rich-blocks-and-marks',
@@ -966,7 +1205,30 @@ oracleProperty({
 						}
 					],
 					includeTable: true,
+					tableSpan: 'none',
 					includeColumns: true
+				})
+			},
+			{
+				name: 'table-spans',
+				enters: ['table-spans'],
+				build: (base): StructureHistory => ({
+					...base,
+					blocks: [
+						{
+							kind: 'paragraph',
+							text: 'Before',
+							mark: 'none',
+							flag: false,
+							hasNested: false,
+							nestedText: 'n',
+							withAtom: 'none',
+							rtl: false
+						}
+					],
+					includeTable: true,
+					tableSpan: base.tableSpan === 'none' ? 'merged-2x2' : base.tableSpan,
+					includeColumns: false
 				})
 			},
 			{
@@ -1013,6 +1275,7 @@ oracleProperty({
 		)
 			s.add('rich-blocks-and-marks');
 		if (h.includeTable && h.includeColumns) s.add('table-and-columns');
+		if (h.includeTable && h.tableSpan !== 'none') s.add('table-spans');
 		if (h.blocks.some((b) => b.withAtom !== 'none') && h.blocks.some((b) => b.rtl))
 			s.add('atoms-and-rtl');
 		return s;
@@ -1025,7 +1288,8 @@ oracleProperty({
 			editorStaticMatches: true,
 			defaultKindsCount: expected.length,
 			voidWithChildren: [] as string[],
-			rendererSummary: expected
+			rendererSummary: expected,
+			crdtRendererSummary: expected
 		};
 	},
 	driver: async (h, observe) => {
@@ -1040,13 +1304,15 @@ oracleProperty({
 		} finally {
 			editor.destroy();
 		}
-		const rendererSummary = await renderWithCreateRenderer(doc);
+		const rendererSummary = await renderWithCreateRenderer(doc, false);
+		const crdtRendererSummary = await renderWithCreateRenderer(doc, true);
 		observe('result', {
 			staticSummary: summarizeStaticTree(treeDirect),
 			editorStaticMatches: JSON.stringify(treeDirect) === JSON.stringify(treeFromEd),
 			defaultKindsCount: summarizeStaticTree(defaultTree).length,
 			voidWithChildren: findVoidWithChildren(treeDirect),
-			rendererSummary
+			rendererSummary,
+			crdtRendererSummary
 		});
 	},
 	check: (_h, observations, expected) => {
@@ -1085,7 +1351,14 @@ oracleProperty({
 				'ssr-static-tree-structure-and-parity',
 				actual.staticSummary,
 				actual.rendererSummary,
-				'staticTree matches createRenderer DOM 1-to-1'
+				'staticTree matches createRenderer LocalBackend DOM 1-to-1'
+			) ??
+			differs(
+				'result',
+				'ssr-static-tree-structure-and-parity',
+				actual.staticSummary,
+				actual.crdtRendererSummary,
+				'staticTree matches createRenderer CrdtBackend DOM 1-to-1'
 			) ??
 			differs(
 				'result',
@@ -2528,26 +2801,154 @@ describe('P2: malformed data resilience, depth cap, and <pre> leading newline wr
 				: undefined;
 		};
 
-		// Explicit widths: 190 + 110 + default 120 = 420px
-		expect(gridOf('tbl-sized')?.attrs?.style).toBe('width:420px');
-		expect(findBlockNode(tree, 'a1')?.attrs?.style).toBe(
-			'width:190px;min-width:190px;max-width:190px'
+		// Explicit widths: 190 + 110 + default 120 = 420px on grid, no inline width on unspanned cells
+		expect(gridOf('tbl-sized')?.attrs?.style).toBe(
+			'width:420px;grid-template-columns:190px 110px 120px'
 		);
-		expect(findBlockNode(tree, 'b1')?.attrs?.style).toBe(
-			'width:110px;min-width:110px;max-width:110px'
-		);
-		expect(findBlockNode(tree, 'c1c')?.attrs?.style).toBe(
-			'width:120px;min-width:120px;max-width:120px'
-		);
+		expect(findBlockNode(tree, 'a1')?.attrs?.style).toBeUndefined();
+		expect(findBlockNode(tree, 'b1')?.attrs?.style).toBeUndefined();
+		expect(findBlockNode(tree, 'c1c')?.attrs?.style).toBeUndefined();
 
-		// fullWidth: false without explicit widths: 2 * 120 = 240px
-		expect(gridOf('tbl-auto')?.attrs?.style).toBe('width:240px');
-		expect(findBlockNode(tree, 'a2')?.attrs?.style).toBe(
-			'width:120px;min-width:120px;max-width:120px'
-		);
+		// fullWidth: false without explicit widths: 2 * 120 = 240px on grid
+		expect(gridOf('tbl-auto')?.attrs?.style).toBe('width:240px;grid-template-columns:120px 120px');
+		expect(findBlockNode(tree, 'a2')?.attrs?.style).toBeUndefined();
 
-		// Full-width table without explicit widths: no inline width override
-		expect(gridOf('tbl-full')?.attrs?.style).toBeUndefined();
+		// Full-width table without explicit widths: repeat(2,minmax(0,1fr)), no fixed width
+		expect(gridOf('tbl-full')?.attrs?.style).toBe('grid-template-columns:repeat(2,minmax(0,1fr))');
 		expect(findBlockNode(tree, 'a3')?.attrs?.style).toBeUndefined();
+	});
+
+	test('merged tables (colspan, rowspan, 2x2, overlapping, non-empty covered) achieve 100% SSR vs live LocalBackend & CrdtBackend parity', async () => {
+		const doc: JsonDoc = {
+			children: [
+				{
+					id: 'tbl-merged',
+					type: 'table',
+					data: {
+						columns: [{ id: 'c1', width: 150 }, { id: 'c2', width: 200 }, { id: 'c3' }],
+						headerRow: true
+					},
+					children: [
+						{
+							id: 'mr0',
+							type: 'tableRow',
+							children: [
+								{
+									id: 'mc00',
+									type: 'tableCell',
+									data: { column: 'c1', colspan: 2, rowspan: 2 },
+									runs: [{ text: 'Merged2x2' }]
+								},
+								{
+									id: 'mc01',
+									type: 'tableCell',
+									data: { column: 'c2', colspan: 2 }
+								},
+								{
+									id: 'mc02',
+									type: 'tableCell',
+									data: { column: 'c3', rowspan: 2 },
+									runs: [{ text: 'RightTall' }]
+								}
+							]
+						},
+						{
+							id: 'mr1',
+							type: 'tableRow',
+							children: [
+								{ id: 'mc10', type: 'tableCell', data: { column: 'c1' } },
+								{ id: 'mc11', type: 'tableCell', data: { column: 'c2', rowspan: 2 } },
+								{ id: 'mc12', type: 'tableCell', data: { column: 'c3' } }
+							]
+						},
+						{
+							id: 'mr2',
+							type: 'tableRow',
+							children: [
+								{
+									id: 'mc20',
+									type: 'tableCell',
+									data: { column: 'c1', colspan: 2 },
+									runs: [{ text: 'Blocked' }]
+								},
+								{
+									id: 'mc21',
+									type: 'tableCell',
+									data: { column: 'c2' },
+									runs: [{ text: 'NonEmptyRefusesCover' }]
+								},
+								{
+									id: 'mc22',
+									type: 'tableCell',
+									data: { column: 'c3' },
+									runs: [{ text: 'Corner' }]
+								}
+							]
+						}
+					]
+				}
+			]
+		};
+
+		const tree = staticTree(doc);
+		const editor = createEditor({ initial: doc, plugins: fullPlugins() });
+		let treeFromEd: StaticNode[];
+		try {
+			treeFromEd = staticTreeFromEditor(editor);
+		} finally {
+			editor.destroy();
+		}
+
+		// Grid style: 150 + 200 + 120 = 470px
+		const tbl = findBlockNode(tree, 'tbl-merged');
+		const scroll = tbl?.children?.[0] as StaticElementNode | undefined;
+		const grid = scroll?.children?.[0] as StaticElementNode | undefined;
+		expect(grid?.attrs?.['data-edytor-table-grid']).toBe('');
+		expect(grid?.attrs?.style).toBe('width:470px;grid-template-columns:150px 200px 120px');
+
+		// 2x2 anchor cell
+		const mc00 = findBlockNode(tree, 'mc00')!.attrs!;
+		expect(mc00['data-edytor-table-colspan']).toBe('2');
+		expect(mc00['data-edytor-table-rowspan']).toBe('2');
+		expect(mc00.style).toBe('grid-column:1/span 2;grid-row:1/span 2');
+		expect(mc00['data-edytor-table-covered']).toBeUndefined();
+
+		// Vertical span anchor cell
+		const mc02 = findBlockNode(tree, 'mc02')!.attrs!;
+		expect(mc02['data-edytor-table-colspan']).toBeUndefined();
+		expect(mc02['data-edytor-table-rowspan']).toBe('2');
+		expect(mc02.style).toBe('grid-column:3/span 1;grid-row:1/span 2');
+
+		// Covered cells (including overlapping spans on mc01 and mc11)
+		for (const covId of ['mc01', 'mc10', 'mc11', 'mc12']) {
+			const attrs = findBlockNode(tree, covId)!.attrs!;
+			expect(attrs['data-edytor-table-covered'], covId).toBe('true');
+			expect(attrs['aria-hidden'], covId).toBe('true');
+			expect(attrs.contenteditable, covId).toBe('false');
+			expect(attrs['data-edytor-table-colspan'], covId).toBeUndefined();
+			expect(attrs['data-edytor-table-rowspan'], covId).toBeUndefined();
+			expect(attrs.style, covId).toBeUndefined();
+		}
+
+		// Non-empty neighbor refuses to be covered: mc20 colspan clamped to 1, mc21 stays visible
+		const mc20 = findBlockNode(tree, 'mc20')!.attrs!;
+		expect(mc20['data-edytor-table-colspan']).toBeUndefined();
+		expect(mc20.style).toBe('grid-column:1/span 1;grid-row:3/span 1');
+		const mc21 = findBlockNode(tree, 'mc21')!.attrs!;
+		expect(mc21['data-edytor-table-covered']).toBeUndefined();
+		expect(mc21['aria-hidden']).toBeUndefined();
+		expect(mc21.contenteditable).toBeUndefined();
+		expect(mc21.style).toBe('grid-column:2/span 1;grid-row:3/span 1');
+
+		// 100% parity across staticTree, staticTreeFromEditor, live LocalBackend, and live CrdtBackend
+		const expected = expectedBlockSummaries(doc);
+		const staticSum = summarizeStaticTree(tree);
+		const fromEdSum = summarizeStaticTree(treeFromEd);
+		const localSum = await renderWithCreateRenderer(doc, false);
+		const crdtSum = await renderWithCreateRenderer(doc, true);
+		expect(staticSum).toEqual(expected);
+		expect(fromEdSum).toEqual(expected);
+		expect(localSum).toEqual(expected);
+		expect(crdtSum).toEqual(expected);
 	});
 });

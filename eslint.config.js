@@ -39,6 +39,7 @@ const WORKER_SAFE = [
 	'src/lib/utils/sanitize.ts',
 	'src/lib/utils/dataPatch.ts',
 	'src/lib/utils/pageLeave.ts',
+	'src/lib/utils/tableSpan.ts',
 	'src/lib/utils.ts',
 	'src/lib/constants.ts'
 ];
@@ -48,7 +49,7 @@ const WORKER_SAFE_FILES = [
 	/^ai\/agent\.[jt]s$/,
 	/^ssr\/tree\.[jt]s$/,
 	/^core\/(local|types)\.[jt]s$/,
-	/^utils\/(json|sanitize|dataPatch|pageLeave)\.[jt]s$/,
+	/^utils\/(json|sanitize|dataPatch|pageLeave|tableSpan)\.[jt]s$/,
 	/^utils\.[jt]s$/,
 	/^constants\.[jt]s$/
 ];

@@ -9,6 +9,7 @@
 import { toFormShape, type BlockSpec, type JsonDoc } from '../crdt/v9/json.js';
 import { migrateV8Json } from '../crdt/v9/migrate-json.js';
 import type { JSONBlock, JSONDoc } from '$lib/utils/json.js';
+import { spanNum } from '$lib/utils/tableSpan.js';
 import { blocksToHtml, type ExportKinds } from './helpers/serializeClipboardFragment.js';
 import { blocksToMarkdown } from './markdownWriter.js';
 import { linesOfHtml, type HtmlParser, type ImportKinds } from './helpers/htmlFlow.js';
@@ -262,6 +263,56 @@ export const fromMarkdown = (source: string, options: MarkdownOptions = {}): Jso
 	return migrateV8Json(parsed).doc;
 };
 
+const expandTableSpans = (block: JSONBlock): JSONBlock => {
+	const rows = block.children;
+	if (!rows?.length) return block;
+	const hasAnySpan = rows.some((r) =>
+		(r.children ?? []).some((c) => spanNum(c.data?.colspan) > 1 || spanNum(c.data?.rowspan) > 1)
+	);
+	if (!hasAnySpan) return block;
+	const grid: (JSONBlock | null)[][] = [];
+	let cols = 0;
+	rows.forEach((r, ri) => {
+		const row = (grid[ri] ??= []);
+		let ci = 0;
+		for (const c of r.children ?? []) {
+			while (row[ci] !== undefined) ci++;
+			const cs = spanNum(c.data?.colspan),
+				rs = spanNum(c.data?.rowspan);
+			for (let dr = 0; dr < rs; dr++)
+				for (let dc = 0; dc < cs; dc++) (grid[ri + dr] ??= [])[ci + dc] = dr || dc ? null : c;
+			ci += cs;
+		}
+		if (row.length > cols) cols = row.length;
+	});
+	const R = grid.length;
+	const colDefs = Array.from({ length: Math.max(1, cols) }, (_, i) => ({ id: `c${i + 1}` }));
+	const outRows: JSONBlock[] = grid.map((row, ri) => ({
+		type: 'tableRow',
+		content: [],
+		children: colDefs.map((col, ci): JSONBlock => {
+			const src = row[ci];
+			if (!src) return { type: 'tableCell', data: { column: col.id }, content: [] };
+			const cs = Math.min(spanNum(src.data?.colspan), cols - ci),
+				rs = Math.min(spanNum(src.data?.rowspan), R - ri);
+			const nextData: Record<string, import('$lib/utils/json.js').SerializableContent> = {
+				...src.data,
+				column: col.id
+			};
+			if (cs > 1) nextData.colspan = cs;
+			else delete nextData.colspan;
+			if (rs > 1) nextData.rowspan = rs;
+			else delete nextData.rowspan;
+			return { ...src, data: nextData };
+		})
+	}));
+	return {
+		...block,
+		data: { ...block.data, columns: colDefs },
+		children: outRows
+	};
+};
+
 /** A parsed line's type resolved (its parent's default child), its empty data and children dropped. */
 const settle = (
 	line: JSONBlock,
@@ -273,7 +324,7 @@ const settle = (
 	if (line.data && Object.keys(line.data).length) block.data = line.data;
 	if (line.children?.length)
 		block.children = line.children.map((child) => settle(child, type, defaultChild));
-	return block;
+	return type === 'table' ? expandTableSpans(block) : block;
 };
 
 /**

@@ -192,6 +192,8 @@ export type TableLabels = {
 	insertColumnRight: string;
 	deleteRow: string;
 	deleteColumn: string;
+	mergeCells: string;
+	splitCell: string;
 	distributeColumns: string;
 	/** A column's resize band. */
 	resize: string;
@@ -293,6 +295,8 @@ export const tableMenuLabels = {
 	insertColumnRight: 'Insert column right',
 	deleteRow: 'Delete row',
 	deleteColumn: 'Delete column',
+	mergeCells: 'Merge cells',
+	splitCell: 'Split cell',
 	distributeColumns: 'Distribute columns',
 	resize: 'Resize column'
 };

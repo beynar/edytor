@@ -1852,16 +1852,34 @@ const roomFullTableState = (state: Uint8Array): FullTableSnap => {
 		const tbl = json.children.find((b) => b.id === 'T1');
 		if (!tbl) return null;
 		const rawCols = Array.isArray(tbl.data?.columns) ? tbl.data.columns : [];
-		const cols = rawCols
-			.map((c) => (c && typeof c === 'object' ? String((c as { id?: unknown }).id ?? '') : ''))
-			.filter(Boolean);
+		const seen = new Set<string>();
+		const cols: string[] = [];
+		for (const c of rawCols) {
+			const id = c && typeof c === 'object' ? String((c as { id?: unknown }).id ?? '') : '';
+			if (id && !seen.has(id)) {
+				seen.add(id);
+				cols.push(id);
+			}
+		}
+		const unlisted: string[] = [];
 		const rows = (tbl.children ?? []).map((r) =>
-			(r.children ?? []).map((c) => ({
-				text: (c.content ?? []).map((x) => ('text' in x ? x.text : '\uFFFC')).join(''),
-				cs: spanNum(c.data?.colspan),
-				rs: spanNum(c.data?.rowspan)
-			}))
+			(r.children ?? []).map((c) => {
+				const text = (c.content ?? []).map((x) => ('text' in x ? x.text : '\uFFFC')).join('');
+				const cid = typeof c.data?.column === 'string' ? c.data.column : '';
+				if (text.length > 0 && cid && !seen.has(cid)) unlisted.push(cid);
+				return {
+					text,
+					cs: spanNum(c.data?.colspan),
+					rs: spanNum(c.data?.rowspan)
+				};
+			})
 		);
+		for (const cid of unlisted.sort()) {
+			if (!seen.has(cid)) {
+				seen.add(cid);
+				cols.push(cid);
+			}
+		}
 		return { cols, rows };
 	} finally {
 		room.destroy();
@@ -2054,6 +2072,27 @@ oracleProperty({
 					ops2: [{ kind: 'del-col', idx: 1 }],
 					concurrentNormalize: true
 				})
+			},
+			{
+				name: 'concurrent-move-col-dup-columns-parity',
+				enters: [],
+				build: (base): CollabSpanHistory => ({
+					...base,
+					seedFilled: false,
+					peers: 2,
+					ops0: [
+						{ kind: 'move-col', from: 0, to: 3 },
+						{ kind: 'move-col', from: 0, to: 2 }
+					],
+					ops1: [
+						{ kind: 'move-col', from: 2, to: 0 },
+						{ kind: 'split', r: 0, c: 0 }
+					],
+					ops2: [],
+					scheduleChoices: [0, 0],
+					duplicateUpdates: false,
+					concurrentNormalize: false
+				})
 			}
 		]
 	},
@@ -2142,8 +2181,17 @@ oracleProperty({
 				switch (op.kind) {
 					case 'merge':
 						if (selectSpanBox(ed, op.r0, op.c0, op.r1, op.c1)) {
-							mergeTableCells(ed);
-							ed.backend.stopCapturing();
+							const selIds = ed.selection?.kind === 'blocks' ? [...ed.selection.ids] : [];
+							if (mergeTableCells(ed)) {
+								if (selIds.length > 1) {
+									const anchor = selIds[0]!;
+									const moved = new Set(selIds);
+									for (const t of typedTokens) {
+										if (t.peer === pi && moved.has(t.cellId)) t.cellId = anchor;
+									}
+								}
+								ed.backend.stopCapturing();
+							}
 						}
 						break;
 					case 'split': {

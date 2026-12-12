@@ -264,6 +264,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 							const curWeights = getWeights(colIds),
 								wSum = sumNums(curWeights) || 1,
 								commitWidths = (ws: readonly number[]) => {
+									if (ws.some((w) => !posNum(+w))) return;
 									stopCap(ed);
 									ed.transact((tx) => {
 										const cs = colsOf();

@@ -208,21 +208,28 @@ export const parseHtmlToBlocks = (
 				const trCells = [...el.querySelectorAll('tr')]
 					.filter((tr) => tr.closest('table') === el)
 					.map((tr) => [...tr.children].filter((c) => /^t[dh]$/.test(tn(c))));
-				const grid: (Element | null)[][] = [];
+				const { max, min } = Math,
+					R = trCells.length,
+					maxC = max(1, min(1e3, (1e4 / max(1, R)) | 0)),
+					grid: (Element | null)[][] = Array.from({ length: R }, () => []);
 				let cols = 0;
-				const span = (c: Element, k: string) => Math.max(1, Math.trunc(+ga(c, `${k}span`)) || 1);
+				const span = (c: Element, k: string) => {
+					const n = +ga(c, `${k}span`);
+					return Number.isFinite(n) && n > 1 ? min(1e3, n) | 0 : 1;
+				};
 				trCells.forEach((cells, ri) => {
-					const row = (grid[ri] ??= []);
+					const row = grid[ri]!;
 					let ci = 0;
 					for (const c of cells) {
 						while (row[ci] !== undefined) ci++;
-						const cs = span(c, 'col'),
-							rs = span(c, 'row');
+						if (ci >= maxC) break;
+						const cs = min(span(c, 'col'), maxC - ci),
+							rs = min(span(c, 'row'), R - ri);
 						for (let dr = 0; dr < rs; dr++)
-							for (let dc = 0; dc < cs; dc++) (grid[ri + dr] ??= [])[ci + dc] = dr || dc ? null : c;
+							for (let dc = 0; dc < cs; dc++) grid[ri + dr]![ci + dc] = dr || dc ? null : c;
 						ci += cs;
 					}
-					cols = Math.max(cols, row.length);
+					cols = max(cols, row.length);
 				});
 				const rows = grid.filter((r) => r.length);
 				if (rows.length) {

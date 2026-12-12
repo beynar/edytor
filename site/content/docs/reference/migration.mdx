@@ -22,15 +22,14 @@ Additive minor release introducing native CRDT-safe `colspan` and `rowspan` merg
 - **Native CRDT-safe `colspan` & `rowspan` in `tablePlugin()` (`edytor`, `edytor/core`, `edytor/export`):**
   - Exported `mergeTableCells`, `splitTableCell`, `canMergeTableCells`, and `canSplitTableCell` alongside `cellRect` for merging and splitting rectangular cell selections in a single undoable transaction.
   - Covered cells stay in the `tableRow` grid and resolve deterministically in row-major order: earlier anchors win concurrent overlaps, and non-empty cells refuse to be hidden so concurrent edits are never lost.
-  - Switched table layout to CSS Grid (`display: grid` on `[data-edytor-table-grid]`, `display: contents` on `[data-edytor-table-row]`) with matching SSR output for zero layout shift.
+  - Switched table layout to CSS Grid (`display: grid` on `[data-edytor-table-grid]`, `display: contents` on `[data-edytor-table-row]`) with matching SSR output for zero layout shift. Apps using a custom theme instead of `edytor/themes/notion.css` should apply `display: grid` to `[data-edytor-table-grid]`, `display: contents` to `[data-edytor-table-row]`, and `display: none` to `[data-edytor-table-covered="true"]`.
   - Preserved `colspan` and `rowspan` across `toHTML` / `fromHTML` export/import, editor HTML paste, and multi-cell clipboard copy/paste.
   - Added **Merge cells** and **Split cell** actions to the table block menu and `TableChrome.svelte` grip menus, plus `TableLabels.mergeCells` and `TableLabels.splitCell` (apps that type a full custom dictionary as `Labels` should add those two strings).
 
 ### Fixed
 
-- **Mobile input, touch chrome, and PR CI:**
+- **Mobile input and touch chrome:**
   - Fixed mobile `beforeinput`, composition, touch selection, and touch chrome interactions across Android and iOS emulation suites.
-  - Added the `mobile (chromium Pixel 5)` suite to run on every pull request in CI.
 
 ## 10.0.0
 

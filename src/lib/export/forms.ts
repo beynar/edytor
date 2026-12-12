@@ -8,6 +8,7 @@ import {
 import { resolveTableSpans, spanNum } from '$lib/utils/tableSpan.js';
 import {
 	escapeHtml,
+	renderedChildren,
 	type AtomForms,
 	type BlockForms,
 	type ExportKinds,
@@ -236,58 +237,65 @@ const cellHasContent = (c: JSONBlock) =>
 	!!c.content?.some((p) => ('type' in p ? true : p.text.length > 0));
 const tableHtml = (b: JSONBlock, rows: string) => {
 	const d = b.data ?? {};
-	const grid = (b.children ?? []).map((r) => r.children ?? []);
+	const rowBlocks = b.children ?? [];
+	const grid = rowBlocks.map((r) => r.children ?? []);
 	const g = resolveTableSpans(
 		grid,
 		(c) => [spanNum(c.data?.colspan), spanNum(c.data?.rowspan)],
 		(c) => !cellHasContent(c)
 	);
-	if (!g.hasSpans) {
-		let h = rows;
-		if (d.headerColumn === true) h = h.replace(/<tr><td>([\s\S]*?)<\/td>/g, '<tr><th>$1</th>');
-		if (d.headerRow === true)
-			h = h.replace(/^<tr>[\s\S]*?<\/tr>/, (r) => r.replace(/<(\/?)td>/g, '<$1th>'));
-		return `<table><tbody>${h}</tbody></table>`;
-	}
-	const trMatches = [...rows.matchAll(/<tr>([\s\S]*?)<\/tr>/g)];
-	const outRows = grid.map((row, ri) => {
-		const tdMatches = [...(trMatches[ri]?.[1] ?? '').matchAll(/<td>([\s\S]*?)<\/td>/g)];
+	const rowHtmls = renderedChildren.get(b);
+	if (!rowHtmls) return `<table><tbody>${rows}</tbody></table>`;
+	const outRows = rowBlocks.map((rowBlock, ri) => {
+		const cellHtmls = renderedChildren.get(rowBlock);
+		const trOpen = rowHtmls[ri]?.match(/^<tr\b[^>]*>/)?.[0] ?? '<tr>';
 		const cells: string[] = [];
-		row.forEach((cell, ci) => {
+		(rowBlock.children ?? []).forEach((cell, ci) => {
 			if (g.covered.has(cell)) return;
 			const sp = g.spans.get(cell);
-			const t =
-				(d.headerRow === true && ri === 0) || (d.headerColumn === true && ci === 0) ? 'th' : 'td';
-			const cs = sp && sp.cs > 1 ? ` colspan="${sp.cs}"` : '';
-			const rs = sp && sp.rs > 1 ? ` rowspan="${sp.rs}"` : '';
-			cells.push(`<${t}${cs}${rs}>${tdMatches[ci]?.[1] ?? ''}</${t}>`);
+			const isTh = (d.headerRow === true && ri === 0) || (d.headerColumn === true && ci === 0);
+			const attrs =
+				(sp && sp.cs > 1 ? ` colspan="${sp.cs}"` : '') +
+				(sp && sp.rs > 1 ? ` rowspan="${sp.rs}"` : '');
+			const raw = cellHtmls?.[ci] ?? '<td></td>';
+			if (!isTh && !attrs) {
+				cells.push(raw);
+				return;
+			}
+			const t = isTh ? 'th' : 'td';
+			cells.push(
+				raw.replace(/^<t[dh]\b([^>]*)>/, `<${t}$1${attrs}>`).replace(/<\/t[dh]>$/, `</${t}>`)
+			);
 		});
-		return `<tr>${cells.join('')}</tr>`;
+		return `${trOpen}${cells.join('')}</tr>`;
 	});
 	return `<table><tbody>${outRows.join('')}</tbody></table>`;
 };
 const cellsOf = (r: Element | null | undefined) =>
 	[...(r?.children ?? [])].filter((c) => /^t[dh]$/.test(c.localName));
 const htmlSpan = (c: Element, attr: string) => {
-	const n = Math.trunc(Number(c.getAttribute(attr)) || 1);
-	return Number.isFinite(n) && n > 1 ? n : 1;
+	const n = Math.trunc(Number(c.getAttribute(attr)));
+	return Number.isFinite(n) && n > 1 ? Math.min(1000, n) : 1;
 };
 const parseTable = (t: HTMLElement) => {
 	const rows = [...t.querySelectorAll('tr')].filter((tr) => tr.closest('table') === t);
+	const R = rows.length,
+		maxC = Math.max(1, Math.min(1000, Math.floor(10_000 / Math.max(1, R))));
 	const th = (c: Element | undefined) => c?.localName === 'th';
-	const occ: boolean[][] = [],
+	const occ: boolean[][] = Array.from({ length: R }, () => []),
 		col0Th: boolean[] = [];
 	let w = 1;
 	rows.forEach((tr, ri) => {
-		const r = (occ[ri] ??= []);
+		const r = occ[ri]!;
 		let ci = 0;
 		for (const c of cellsOf(tr)) {
 			while (r[ci]) ci++;
-			const cs = htmlSpan(c, 'colspan'),
-				rs = htmlSpan(c, 'rowspan');
+			if (ci >= maxC) break;
+			const cs = Math.min(htmlSpan(c, 'colspan'), maxC - ci),
+				rs = Math.min(htmlSpan(c, 'rowspan'), R - ri);
 			for (let dr = 0; dr < rs; dr++) {
 				if (ci === 0 && th(c)) col0Th[ri + dr] = true;
-				for (let dc = 0; dc < cs; dc++) (occ[ri + dr] ??= [])[ci + dc] = true;
+				for (let dc = 0; dc < cs; dc++) occ[ri + dr]![ci + dc] = true;
 			}
 			ci += cs;
 		}

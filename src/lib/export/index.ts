@@ -270,22 +270,24 @@ const expandTableSpans = (block: JSONBlock): JSONBlock => {
 		(r.children ?? []).some((c) => spanNum(c.data?.colspan) > 1 || spanNum(c.data?.rowspan) > 1)
 	);
 	if (!hasAnySpan) return block;
-	const grid: (JSONBlock | null)[][] = [];
+	const R = rows.length,
+		maxC = Math.max(1, Math.min(1000, Math.floor(10_000 / R)));
+	const grid: (JSONBlock | null)[][] = Array.from({ length: R }, () => []);
 	let cols = 0;
 	rows.forEach((r, ri) => {
-		const row = (grid[ri] ??= []);
+		const row = grid[ri]!;
 		let ci = 0;
 		for (const c of r.children ?? []) {
 			while (row[ci] !== undefined) ci++;
-			const cs = spanNum(c.data?.colspan),
-				rs = spanNum(c.data?.rowspan);
+			if (ci >= maxC) break;
+			const cs = Math.min(spanNum(c.data?.colspan), maxC - ci),
+				rs = Math.min(spanNum(c.data?.rowspan), R - ri);
 			for (let dr = 0; dr < rs; dr++)
-				for (let dc = 0; dc < cs; dc++) (grid[ri + dr] ??= [])[ci + dc] = dr || dc ? null : c;
+				for (let dc = 0; dc < cs; dc++) grid[ri + dr]![ci + dc] = dr || dc ? null : c;
 			ci += cs;
 		}
 		if (row.length > cols) cols = row.length;
 	});
-	const R = grid.length;
 	const colDefs = Array.from({ length: Math.max(1, cols) }, (_, i) => ({ id: `c${i + 1}` }));
 	const outRows: JSONBlock[] = grid.map((row, ri) => ({
 		type: 'tableRow',

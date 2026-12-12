@@ -1,5 +1,5 @@
 import { DOMParser as LinkedomParser } from 'linkedom';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { pasteDataTransfer, serializeSelection } from '../../lib/commands/clipboard.js';
 import { parseHtmlToBlocks } from '../../lib/commands/html.js';
 import { insertAtom, insertText, setMark, toggleMark } from '../../lib/commands/text.js';
@@ -15,6 +15,7 @@ import {
 import type { BlockId, DocView, Editor, JsonDoc } from '../../lib/core/types.js';
 import { createCrdtBackend } from '../../lib/crdt/v9/backend.js';
 import { fromHTML, toHTML, toMarkdown, type HtmlParser } from '../../lib/export/index.js';
+import { columnsPlugin } from '../../lib/plugins/columns.js';
 import { richTextPlugin } from '../../lib/plugins/richText.js';
 import {
 	addTableColumn,
@@ -33,6 +34,7 @@ import {
 	tablePlugin
 } from '../../lib/plugins/table.js';
 import { resolveTableSpans, spanNum } from '../../lib/utils/tableSpan.js';
+import { createView } from '../../lib/view/view.js';
 
 type BackendKind = 'local' | 'crdt';
 const BACKENDS: readonly BackendKind[] = ['local', 'crdt'];
@@ -369,7 +371,7 @@ describe.each(BACKENDS)('table spans (%s backend)', (backend) => {
 				const mergeAction = ed.blocks.get('table')!.menu!(ed, tid).find(
 					(a) => a.id === 'table.merge-cells'
 				)!;
-				expect(mergeAction.run(ed, tid)).toBe(true);
+				expect(mergeAction.run?.(ed, tid)).toBe(true);
 				expect(spanAt(ed.doc, tid, 0, 0)).toMatchObject({ cs: 2, rs: 1 });
 				expect(menuIds()).not.toContain('table.merge-cells');
 				expect(menuIds()).toContain('table.split-cell');
@@ -378,7 +380,7 @@ describe.each(BACKENDS)('table spans (%s backend)', (backend) => {
 				const splitAction = ed.blocks.get('table')!.menu!(ed, tid).find(
 					(a) => a.id === 'table.split-cell'
 				)!;
-				expect(splitAction.run(ed, tid)).toBe(true);
+				expect(splitAction.run?.(ed, tid)).toBe(true);
 				expect(spanAt(ed.doc, tid, 0, 0)).toMatchObject({ cs: 1, rs: 1 });
 			} finally {
 				ed.destroy();
@@ -1048,12 +1050,267 @@ describe('HTML & Markdown export/import with table spans', () => {
 			'<table><tbody><tr><td colspan="2" rowspan="2">Big</td><td>X</td></tr><tr><td>Y</td></tr></tbody></table>'
 		);
 
-		// parseHtmlToBlocks also clamps spans beyond table bounds
+		// parseHtmlToBlocks clamps rowspan to actual <tr> count (no phantom rows) and preserves colspan
 		const clampedSpecs = parseHtmlToBlocks(
 			'<table><tr><td colspan="9" rowspan="9">One</td></tr></table>'
 		);
 		expect(clampedSpecs).toHaveLength(1);
-		expect(clampedSpecs[0]!.children).toHaveLength(9);
+		expect(clampedSpecs[0]!.children).toHaveLength(1);
+		expect(clampedSpecs[0]!.children![0]!.children).toHaveLength(9);
+		expect(clampedSpecs[0]!.children![0]!.children![0]!.data).toEqual({ colspan: 9 });
+	});
+
+	it('bounds hostile huge/Infinity colspan & rowspan in fromHTML and parseHtmlToBlocks (P0-1 / P1-3)', () => {
+		const cases = [
+			'<table><tr><td colspan="100000" rowspan="100000">Big</td></tr></table>',
+			'<table><tr><td colspan="1000" rowspan="65534">SpecMax</td></tr></table>',
+			'<table><tr><td colspan="Infinity" rowspan="Infinity">Inf</td><td>Next</td></tr></table>',
+			'<table><tr><td colspan="3000000000" rowspan="3000000000">Int32</td></tr></table>',
+			`<table>${'<tr><td colspan="2000" rowspan="2000">Many</td></tr>'.repeat(200)}</table>`
+		];
+		for (const html of cases) {
+			const doc = fromHTML(html, { DOMParser: linkedomParser });
+			const tbl = doc.children[0]!;
+			expect(tbl.type).toBe('table');
+			const totalFromHtml = (tbl.children ?? []).reduce((s, r) => s + (r.children?.length ?? 0), 0);
+			expect(totalFromHtml).toBeGreaterThan(0);
+			expect(totalFromHtml).toBeLessThanOrEqual(10_000);
+			expect(tbl.children![0]!.children![0]!.runs?.[0]).toBeTruthy();
+
+			const pasted = parseHtmlToBlocks(html);
+			expect(pasted).toHaveLength(1);
+			const totalPasted = (pasted[0]!.children ?? []).reduce(
+				(s, r) => s + (r.children?.length ?? 0),
+				0
+			);
+			expect(totalPasted).toBeGreaterThan(0);
+			expect(totalPasted).toBeLessThanOrEqual(10_000);
+		}
+		// Infinity span degrades cleanly to 1x1 without dropping sibling cells
+		const infPasted = parseHtmlToBlocks(
+			'<table><tr><td colspan="Infinity" rowspan="Infinity">Inf</td><td>Next</td></tr></table>'
+		);
+		expect(infPasted[0]!.children![0]!.children).toHaveLength(2);
+		expect(infPasted[0]!.children![0]!.children![0]!.data).toBeUndefined();
+	});
+
+	it('toHTML preserves colored cells, colored rows, headers, marks, and custom atoms inside merged tables (P0-2)', () => {
+		const doc: JsonDoc = {
+			children: [
+				{
+					id: 't1',
+					type: 'table',
+					data: { columns: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }], headerRow: true },
+					children: [
+						{
+							id: 'r0',
+							type: 'tableRow',
+							data: { background: 'gray' },
+							children: [
+								{
+									id: 'c00',
+									type: 'tableCell',
+									data: { column: 'c1', colspan: 2, color: 'red' },
+									runs: [{ text: 'Merged Header', marks: { bold: true } }]
+								},
+								{ id: 'c01', type: 'tableCell', data: { column: 'c2' }, runs: [] },
+								{
+									id: 'c02',
+									type: 'tableCell',
+									data: { column: 'c3', background: 'yellow' },
+									runs: [{ text: 'Right' }]
+								}
+							]
+						},
+						{
+							id: 'r1',
+							type: 'tableRow',
+							children: [
+								{
+									id: 'c10',
+									type: 'tableCell',
+									data: { column: 'c1', rowspan: 2, color: 'blue' },
+									runs: [{ text: 'Tall' }]
+								},
+								{
+									id: 'c11',
+									type: 'tableCell',
+									data: { column: 'c2', color: 'green' },
+									runs: [{ text: 'Mid' }]
+								},
+								{
+									id: 'c12',
+									type: 'tableCell',
+									data: { column: 'c3' },
+									runs: [{ text: 'End' }]
+								}
+							]
+						},
+						{
+							id: 'r2',
+							type: 'tableRow',
+							children: [
+								{ id: 'c20', type: 'tableCell', data: { column: 'c1' }, runs: [] },
+								{
+									id: 'c21',
+									type: 'tableCell',
+									data: { column: 'c2', background: 'pink' },
+									runs: [{ text: 'Bottom' }]
+								},
+								{ id: 'c22', type: 'tableCell', data: { column: 'c3' }, runs: [{ text: 'Last' }] }
+							]
+						}
+					]
+				}
+			]
+		};
+
+		const html = toHTML(doc);
+		expect(html).toContain('<tr class="block-color-gray_background">');
+		expect(html).toContain(
+			'<th class="block-color-red" colspan="2"><strong>Merged Header</strong></th>'
+		);
+		expect(html).toContain('<th class="block-color-yellow_background">Right</th>');
+		expect(html).toContain('<td class="block-color-blue" rowspan="2">Tall</td>');
+		expect(html).toContain('<td class="block-color-green">Mid</td>');
+		expect(html).toContain('<td class="block-color-pink_background">Bottom</td>');
+		expect(html).toContain('<td>Last</td>');
+
+		// Round-trip via fromHTML preserves every visible cell's text and spans
+		const rt = fromHTML(html, { DOMParser: linkedomParser });
+		const rows = rt.children[0]!.children!;
+		expect(rows[0]!.children![0]!.runs).toEqual([{ text: 'Merged Header', marks: { bold: true } }]);
+		expect(rows[0]!.children![0]!.data).toMatchObject({ colspan: 2 });
+		expect(rows[0]!.children![2]!.runs).toEqual([{ text: 'Right' }]);
+		expect(rows[1]!.children![0]!.runs).toEqual([{ text: 'Tall' }]);
+		expect(rows[1]!.children![0]!.data).toMatchObject({ rowspan: 2 });
+		expect(rows[1]!.children![1]!.runs).toEqual([{ text: 'Mid' }]);
+		expect(rows[2]!.children![1]!.runs).toEqual([{ text: 'Bottom' }]);
+		expect(rows[2]!.children![2]!.runs).toEqual([{ text: 'Last' }]);
+	});
+
+	it('Escape bubbles out of a merged table when not in a rectangular cell selection, and collapses when in one (P1-2)', () => {
+		for (const backend of BACKENDS) {
+			const ed = makeEditor(backend);
+			try {
+				const tid = seedTable(ed, 2, 3);
+				selectBox(ed, tid, 0, 0, 0, 1);
+				expect(mergeTableCells(ed)).toBe(true);
+
+				// Caret inside unmerged cell (1, 1) at offset 2 -> Escape MUST return false and NOT move caret
+				const c11 = cellAt(ed.doc, tid, 1, 1);
+				ed.setSelection(caret(c11, 2));
+				expect(runKey(ed, 'escape')).toBe(false);
+				expect(ed.selection).toEqual(caret(c11, 2));
+
+				// Caret inside merged anchor cell (0, 0) at offset 3 -> Escape MUST return false and NOT move caret
+				const c00 = cellAt(ed.doc, tid, 0, 0);
+				ed.setSelection(caret(c00, 3));
+				expect(runKey(ed, 'escape')).toBe(false);
+				expect(ed.selection).toEqual(caret(c00, 3));
+
+				// Rectangular cell selection -> Escape MUST return true and collapse to first cell
+				selectBox(ed, tid, 0, 0, 1, 1);
+				expect(cellRect(ed)).not.toBeNull();
+				expect(runKey(ed, 'escape')).toBe(true);
+				expect(ed.selection).toEqual(caret(c00, 0));
+			} finally {
+				ed.destroy();
+			}
+		}
+	});
+
+	it('columns keyboard resize refuses non-positive column widths (P2-a)', async () => {
+		const initial: JsonDoc = {
+			children: [
+				{
+					id: 'cols1',
+					type: 'columns',
+					children: [
+						{
+							id: 'col0',
+							type: 'column',
+							data: { width: 20 },
+							children: [{ id: 'p0', type: 'paragraph', runs: [{ text: 'A' }] }]
+						},
+						{
+							id: 'col1',
+							type: 'column',
+							data: { width: 1 },
+							children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'B' }] }]
+						},
+						{
+							id: 'col2',
+							type: 'column',
+							data: { width: 1 },
+							children: [{ id: 'p2', type: 'paragraph', runs: [{ text: 'C' }] }]
+						}
+					]
+				}
+			]
+		};
+		const ed = createEditor({
+			backend: createLocalBackend({ initial }),
+			plugins: [richTextPlugin(), columnsPlugin()]
+		});
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(ed, host);
+		try {
+			await Promise.resolve();
+			const seps = host.querySelectorAll<HTMLElement>('[data-edytor-column-resize]');
+			expect(seps.length).toBe(2);
+			seps[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+			const ws = ['col0', 'col1', 'col2'].map((id) => Number(ed.doc.block(id)!.data.width));
+			expect(ws.every((w) => w > 0)).toBe(true);
+			expect(ws).toEqual([20, 1, 1]);
+		} finally {
+			view.destroy();
+			ed.destroy();
+			host.remove();
+		}
+	});
+
+	it('typing in normal or anchor cells of a merged table skips full-table span DOM scans (P2-b)', () => {
+		const ed = createEditor({
+			backend: createLocalBackend({
+				initial: { children: [{ id: 'p0', type: 'paragraph', runs: [] }] }
+			}),
+			plugins: [richTextPlugin(), tablePlugin()]
+		});
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(ed, host);
+		try {
+			const tid = seedTable(ed, 4, 3);
+			selectBox(ed, tid, 0, 0, 0, 1);
+			expect(mergeTableCells(ed)).toBe(true);
+			const gridSlot = host.querySelector<HTMLElement>('[data-edytor-table-grid]')!;
+			const spy = vi.spyOn(gridSlot, 'querySelectorAll');
+
+			// Typing in an uncovered non-anchor cell does NOT scan table cells
+			const c22 = cellAt(ed.doc, tid, 2, 2);
+			ed.setSelection(caret(c22, 0));
+			insertText(ed, 'hello');
+			expect(spy).not.toHaveBeenCalled();
+
+			// Typing in the merged anchor cell itself also does NOT scan table cells
+			const c00 = cellAt(ed.doc, tid, 0, 0);
+			ed.setSelection(caret(c00, 0));
+			insertText(ed, 'anchor');
+			expect(spy).not.toHaveBeenCalled();
+
+			// Typing into a covered cell (simulating concurrent CRDT edit) DOES re-scan & reveal it
+			const c01 = cellAt(ed.doc, tid, 0, 1);
+			ed.transact((tx) => tx.splice(c01, 0, 0, 'concurrent'));
+			expect(spy).toHaveBeenCalled();
+			const c01El = gridSlot.querySelector<HTMLElement>(`[data-edytor-block="${c01}"]`)!;
+			expect(c01El.getAttribute('data-edytor-table-covered')).toBeNull();
+		} finally {
+			view.destroy();
+			ed.destroy();
+			host.remove();
+		}
 	});
 
 	it('toMarkdown degrades merged tables gracefully into valid GFM tables without losing text', () => {

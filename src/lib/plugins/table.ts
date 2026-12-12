@@ -859,7 +859,7 @@ export const tablePlugin =
 					return selRect(a, g.owner[tr]?.[tc] ?? f);
 				}
 				const s = pluginEditor.selection;
-				if (!isRange(s) || (!extend && !isCollapsed(s))) return false;
+				if ((!dr && !dc) || !isRange(s) || (!extend && !isCollapsed(s))) return false;
 				const p = extend ? s.focus : s.anchor,
 					loc = cOf(p.block);
 				if (!loc) return false;
@@ -1068,8 +1068,13 @@ export const tablePlugin =
 								]
 							]);
 
-						let hadSpans = false;
-						const applyW = (ws: number[] | null, nCols: number) => {
+						let hadSpans = false,
+							blocked = false,
+							covIds = new Set<BlockId>(),
+							ancSpan = new Map<BlockId, number>();
+						const encSpan = (cs: number, rs: number) => (cs - 1) * 1e5 + rs - 1,
+							rawKey = (id: BlockId) => encSpan(...rawSpan(blkOf(d, id)?.data)),
+							applyW = (ws: number[] | null, nCols: number) => {
 								const st = childrenSlot.style;
 								st.width = ws ? `${sumNums(ws)}px` : '';
 								st.gridTemplateColumns = ws
@@ -1077,12 +1082,22 @@ export const tablePlugin =
 									: `repeat(${nCols},minmax(0,1fr))`;
 							},
 							applySpans = (g: SpanGrid) => {
+								const prev = hadSpans;
 								hadSpans = g.hasSpans;
+								covIds = g.covered;
+								ancSpan = new Map();
+								blocked = false;
+								for (const [cid, sp] of g.spans) {
+									const k = rawKey(cid);
+									if (k) ancSpan.set(cid, k);
+									if (k !== encSpan(sp.cs, sp.rs)) blocked = true;
+								}
+								if (!prev && !hadSpans) return;
 								const sa = (v?: number) => (v! > 1 ? `${v}` : null);
 								for (const el of childrenSlot.querySelectorAll<HTMLElement>(CELL_SEL)) {
 									const cid = ga(el, BLOCK_ATTR);
 									if (!cid) continue;
-									const cov = g.covered.has(cid),
+									const cov = covIds.has(cid),
 										sp = g.spans.get(cid),
 										ca = cov ? 'true' : null,
 										st = el.style,
@@ -1115,7 +1130,9 @@ export const tablePlugin =
 									if (
 										rid &&
 										parOf(d, rid) === tid &&
-										(hadSpans || max(...rawSpan(blkOf(d, id)?.data)) > 1)
+										(covIds.has(id) ||
+											(blocked && !lenOf(d, id)) ||
+											rawKey(id) !== (ancSpan.get(id) ?? 0))
 									)
 										return true;
 								}

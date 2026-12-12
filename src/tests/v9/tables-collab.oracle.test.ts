@@ -2217,6 +2217,7 @@ oracleProperty({
 		}[] = [];
 		const deletedRowIds = new Set<BlockId>();
 		const deletedColIds = new Set<string>();
+		let preMergeSplit = false;
 		const peerHadUndo = new Set<number>();
 
 		const applySpanOps = (pi: number, ops: readonly SpanPeerOp[]) => {
@@ -2258,7 +2259,11 @@ oracleProperty({
 						if (!cells.length) break;
 						const cid = cells[op.c % cells.length]!;
 						ed.setSelection(caret(cid, 0));
-						if (splitTableCell(ed)) ed.backend.stopCapturing();
+						const splitTarget = ed.selection?.kind === 'range' ? ed.selection.anchor.block : cid;
+						if (splitTableCell(ed)) {
+							if (splitTarget === 'C00') preMergeSplit = true;
+							ed.backend.stopCapturing();
+						}
 						break;
 					}
 					case 'type': {
@@ -2417,13 +2422,19 @@ oracleProperty({
 					break;
 				}
 			}
-			// P0 #1: pre-merged anchor tokens must survive when at least one row (R0/R1) and one col (c1/c2) of the 2x2 span survived and no peer undid
+			// P0 #1: pre-merged anchor tokens must survive when the anchor's surviving span covers at least one surviving row and col (or R0+c1 if split back to 1x1) and no peer undid
+			const preMergeRowSurvived = preMergeSplit
+				? !deletedRowIds.has('R0')
+				: !(deletedRowIds.has('R0') && deletedRowIds.has('R1'));
+			const preMergeColSurvived = preMergeSplit
+				? !deletedColIds.has('c1')
+				: !(deletedColIds.has('c1') && deletedColIds.has('c2'));
 			if (
 				preMergedTokens.length &&
 				visibleTextPreserved &&
 				!peerHadUndo.size &&
-				!(deletedRowIds.has('R0') && deletedRowIds.has('R1')) &&
-				!(deletedColIds.has('c1') && deletedColIds.has('c2'))
+				preMergeRowSurvived &&
+				preMergeColSurvived
 			) {
 				const allVis = visibleTexts.join('\n');
 				if (!preMergedTokens.every((tok) => allVis.includes(tok))) visibleTextPreserved = false;

@@ -52,6 +52,29 @@ export const isMediaUploading = (editor: Editor, blockId: BlockId): boolean =>
 const safeSrcFor = (kind: MediaKind, url: unknown) =>
 	(kind === I ? safeImageSrc : safeMediaSrc)(url);
 
+const patchMedia = (
+	ed: Editor,
+	id: BlockId,
+	kind: MediaKind,
+	url: unknown,
+	file?: File,
+	rm?: 1,
+	origin?: string
+) => {
+	const safe = safeSrcFor(kind, url);
+	if (safe || rm)
+		ed.transact((tx) => {
+			const cur = tx.doc.block(id);
+			if (cur)
+				safe
+					? tx.patch(id, {
+							data:
+								file && kind === F ? { src: safe, name: file.name, size: file.size } : { src: safe }
+						})
+					: !cur.data?.src && tx.remove([id]);
+		}, origin);
+};
+
 /**
  * Insert one or more dropped/pasted external `File`s in a single atomic undo step,
  * using optimistic `blob:` previews and updating `src` silently when each upload resolves.
@@ -92,11 +115,7 @@ export const insertUploadedFiles = (
 		const finish = (url?: unknown) => {
 			uploads.delete(id);
 			if (preview) URL.revokeObjectURL(preview);
-			const safe = safeSrcFor(kind, url);
-			editor.transact((tx) => {
-				const cur = tx.doc.block(id);
-				if (cur) safe ? tx.patch(id, { data: { src: safe } }) : !cur.data?.src && tx.remove([id]);
-			}, 'media-upload');
+			patchMedia(editor, id, kind, url, undefined, 1, 'media-upload');
 		};
 		void Promise.resolve(map[kind]!(file)).then(finish, () => finish());
 	}
@@ -261,12 +280,13 @@ export const embedSourceOf = (
 	value: unknown,
 	providers: readonly EmbedProvider[] = EMBED_PROVIDERS
 ): { src: string; provider: EmbedProvider } | null => {
-	const href = safeWebUrl(value);
-	if (!href) return null;
+	const href = safeWebUrl(value),
+		url = href ? parseUrl(href) : undefined;
+	if (!url) return null;
 	for (const provider of providers) {
 		let src: string | null;
 		try {
-			src = provider.embed(new URL(href));
+			src = provider.embed(url);
 		} catch {
 			continue;
 		}
@@ -435,20 +455,9 @@ const voidPlugin =
 							() => {
 								const file = input.files?.[0];
 								if (!file || ed.readonly) return;
-								void Promise.resolve(upload(file)).then((url) => {
-									const safe = safeSrcFor(type as MediaKind, url);
-									if (safe)
-										ed.transact(
-											(tx) =>
-												tx.doc.block(id) &&
-												tx.patch(id, {
-													data:
-														type === F
-															? { src: safe, name: file.name, size: file.size }
-															: { src: safe }
-												})
-										);
-								});
+								void Promise.resolve(upload(file)).then((url) =>
+									patchMedia(ed, id, type as MediaKind, url, file)
+								);
 							},
 							cleanups
 						);
@@ -544,9 +553,10 @@ export const imagePlugin = (opts: MediaPluginOptions = {}): Plugin =>
 				if (imgEl) {
 					imgEl.alt = strVal(d?.alt);
 					if (!('resizing' in ds)) {
-						const w = normalizeWidth(d?.width);
-						imgEl.style.width = w ? `${w}px` : '';
-						attr(imgEl, 'width', w ? `${w}` : null);
+						const w = normalizeWidth(d?.width),
+							ws = w ? `${w}` : '';
+						imgEl.style.width = ws && `${ws}px`;
+						attr(imgEl, 'width', ws || null);
 					}
 				}
 				attr(figure, 'data-uploading', pending !== undefined ? 'true' : null);

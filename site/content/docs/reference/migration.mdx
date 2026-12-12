@@ -4,12 +4,31 @@ description: What each release changed, breaking changes first, migrating from v
 icon: circle-arrow-up
 ---
 
-- **Upgrading from `10.0` to `10.1.0`?** Start with [10.1.0](#1010) below — 100% wire generation 12 compatible with zero breaking changes.
+- **Upgrading from `10.0` to `10.1.1`?** Start with [10.1.1](#1011) and [10.1.0](#1010) below — 100% wire generation 12 compatible with zero breaking changes.
 - **Upgrading from 9.x to `10.0.0`?** Start with [10.0.0](#1000) below — wire generation 12 and `edytor/migrate` remain compatible, while JSON defaults flip to canonical v9 `JsonDoc`, deprecated mark-based suggestions are removed in favor of `edytor/review` + `edytor/ai`, and `CommentThread` is unified across all entry points.
 - **Upgrading from v8 to v9/v10?** Read [9.0.0](#900) and [10.0.0](#1000) and use [`edytor/migrate`](#migrating-v8-documents-with-edytormigrate) to upgrade stored JSON, live backends, or Yjs v14 documents idempotently.
 - **Upgrading between earlier releases?** Read [Upgrading between pre-releases](#upgrading-between-pre-releases), from the section named after your current version up.
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
+
+## 10.1.1
+
+Patch release hardening collaborative table spans, table floating chrome UX, marquee selection, mobile undo/redo, and HTML/TSV table interchange.
+
+**Wire compatibility:** 100% compatible with Yjs v14 wire generation `12` with zero breaking changes.
+
+### Fixed
+
+- **Collaborative table spans (`tablePlugin()`, CRDT index):**
+  - Preserved merged anchor block identity when concurrently deleting a merged cell's anchor row and anchor column (with per-axis span patches and non-empty cell precedence in the CRDT display resolver so merged content never disappears on either peer).
+  - Made `mergeTableCells` transfer covered cell streams via CRDT-idempotent `tx.merge` so identical concurrent merges never duplicate cell text.
+  - Redirected local carets out of covered cells on remote merges (`onChange`), preventing edits inside newly hidden cells.
+- **Table chrome, accessibility, and marquee (`edytor-chrome`, `marqueePlugin()`):**
+  - Moved **Merge cells** and **Split cell** into a dedicated floating corner toolbar (`TableChrome mode="span"`) with `Alt+F10` keyboard focus, focus restoration back to the editor, visible labels and accessible names, automatic suppression while text is selected (no overlap with the formatting toolbar), cached boundary anchors clipped to the scroll container and viewport, and immediate grip dismissal when a hovered cell becomes covered.
+  - Prevented the marquee lasso from triggering when dragging inside `[data-edytor-table-scroll]`.
+- **Mobile undo/redo and HTML/TSV interchange:**
+  - Prevented non-cancelable `beforeinput(historyUndo/Redo)` paired with `input` from executing history twice while preserving standalone `input` fallback.
+  - Strictly bounded materialized cells (including rectangular padding) to `10,000` in `parseHtmlToBlocks` and `fromHTML`, preserved covered tab slots and RFC-4180 multiline quoting in TSV clipboard serialization, and flattened multi-paragraph `<td>` HTML imports without dropping paragraphs.
 
 ## 10.1.0
 

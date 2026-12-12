@@ -238,7 +238,9 @@ const english = {
 		addRow: 'Add a row',
 		addColumn: 'Add a column',
 		rowMenu: 'Row options',
-		columnMenu: 'Column options'
+		columnMenu: 'Column options',
+		mergeCells: 'Merge cells',
+		splitCell: 'Split cell'
 	} as Record<string, string>,
 	equation: { editor: 'Equation', placeholder: 'E = mc^2', done: 'Done' },
 	history: {

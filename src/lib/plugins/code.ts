@@ -363,17 +363,17 @@ export const codePlugin = (): Plugin => (editor) => {
 				return void (delSpace = [block, offset, now]);
 			// Prevent macOS/iOS double-space period substitution inside code blocks
 			const rawIns =
-				len === 1
-					? ins
-					: len === 2 &&
-						  !ins &&
-						  op2!.op === 'splice' &&
-						  op2!.block === block &&
-						  op2!.offset === offset &&
-						  !op2!.del
-						? op2!.ins
-						: undefined;
-			const rep = del ? text.slice(offset, offset + del) : '';
+					len === 1
+						? ins
+						: len === 2 &&
+							  !ins &&
+							  op2!.op === 'splice' &&
+							  op2!.block === block &&
+							  op2!.offset === offset &&
+							  !op2!.del
+							? op2!.ins
+							: undefined,
+				rep = del ? text.slice(offset, offset + del) : '';
 			if (rep.endsWith(' ')) {
 				const pre = rep.slice(0, -1);
 				if (isPer(rawIns, pre)) return void set(offset + del + 1, `${rep} `);
@@ -382,11 +382,11 @@ export const codePlugin = (): Plugin => (editor) => {
 			if (!del && isPer(rawIns) && ds?.[0] === block && ds[1] === offset && now - ds[2] < 150)
 				return void set(offset + 2, '  ');
 			if (len !== 1 || del || typeof ins !== 'string' || ins.length !== 1) return;
-			const next = text[offset] ?? '';
+			const next = text[offset] ?? '',
+				close = PAIRS[ins];
 			if (tx.origin === 'dom-adopt')
 				return void (ins === '.' && next === ' ' && set(offset + 2, ' '));
 			if (CLOSERS.includes(ins) && next === ins) return void set(offset + 1);
-			const close = PAIRS[ins];
 			if (close && !/\w/.test((close === ins ? (text[offset - 1] ?? '') : '') + next))
 				set(offset + 1, ins + close);
 		},

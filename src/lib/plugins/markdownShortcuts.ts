@@ -214,12 +214,12 @@ const MD_LINES: readonly BlockRule[] = [
 ];
 
 const parseMarkdown = (plain: string, defaultType: string): BlockSpec[] | null => {
-	const lines = plain.split(/\r\n?|\n/);
-	const out: BlockSpec[] = [];
+	const lines = plain.split(/\r\n?|\n/),
+		out: BlockSpec[] = [];
 	let hit = false;
 	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i]!;
-		const fence = line.match(/^```([\w-]*)\s*$/);
+		const line = lines[i]!,
+			fence = line.match(/^```([\w-]*)\s*$/);
 		if (fence) {
 			hit = true;
 			const code: string[] = [];
@@ -229,20 +229,16 @@ const parseMarkdown = (plain: string, defaultType: string): BlockSpec[] | null =
 			continue;
 		}
 		if (/^---+\s*$/.test(line)) {
-			hit = true;
-			out.push({ type: 'divider' });
+			((hit = true), out.push({ type: 'divider' }));
 			continue;
 		}
-		let type = defaultType;
-		let body = line;
-		let data: Record<string, unknown> | undefined;
+		let type = defaultType,
+			body = line,
+			data: Record<string, unknown> | undefined;
 		for (const [re, t, dataFn] of MD_LINES) {
 			const m = line.match(re);
 			if (m) {
-				type = t;
-				body = m.at(-1)!;
-				data = dataFn?.(m);
-				hit = true;
+				((type = t), (body = m.at(-1)!), (data = dataFn?.(m)), (hit = true));
 				break;
 			}
 		}

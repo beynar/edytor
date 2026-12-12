@@ -1,6 +1,6 @@
 /** Parse a valid integer span (`>= 2`, else `1`). */
 export const spanNum = (v: unknown): number =>
-	typeof v === 'number' && Number.isFinite(v) && v >= 2 ? Math.trunc(v) : 1;
+	Number.isFinite(v) && (v as number) >= 2 ? Math.trunc(v as number) : 1;
 
 export type SpanCell = {
 	readonly r: number;
@@ -31,10 +31,11 @@ export const resolveTableSpans = <T>(
 		covered = new Set<T>();
 	let hasSpans = false;
 	for (let r = 0; r < R; r++) {
-		const row = grid[r]!;
+		const row = grid[r]!,
+			own = owner[r]!;
 		for (let c = 0; c < row.length; c++) {
 			const cell = row[c]!;
-			if (owner[r]![c] !== undefined) {
+			if (own[c] !== undefined) {
 				covered.add(cell);
 				continue;
 			}
@@ -43,11 +44,13 @@ export const resolveTableSpans = <T>(
 				mrs = Math.min(rrs, R - r);
 			let cs = 1,
 				rs = 1;
-			while (cs < mcs && owner[r]![c + cs] === undefined && isEmpty(row[c + cs]!)) cs++;
+			while (cs < mcs && own[c + cs] === undefined && isEmpty(row[c + cs]!)) cs++;
 			outer: while (rs < mrs) {
+				const gr = grid[r + rs]!,
+					or = owner[r + rs]!;
 				for (let dc = 0; dc < cs; dc++) {
-					const nb = grid[r + rs]![c + dc];
-					if (nb === undefined || owner[r + rs]![c + dc] !== undefined || !isEmpty(nb)) break outer;
+					const nb = gr[c + dc];
+					if (nb === undefined || or[c + dc] !== undefined || !isEmpty(nb)) break outer;
 				}
 				rs++;
 			}

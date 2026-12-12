@@ -267,14 +267,23 @@ export const linesOfHtml = (
 		const childType = claim ? kinds.document.defaultChild(claim.type) : type;
 		const pre = el.localName === 'pre';
 		const c = collector(() => ({ type: lineType, data, content: [] }), type, true);
+		const islandFlat = Boolean(claim?.kind.island && !claim.kind.lines);
 		let led = false;
+		const flat = (cur: Line, n: Node) => {
+			if (!isBlock(n)) inline(n, c.at, undefined, pre);
+			else {
+				if (cur.content.length) text(cur, '\n', undefined, true);
+				walkChildren(n, (child) => flat(cur, child));
+			}
+		};
 		walkChildren(el, (node) => {
 			const nc = isElement(node) ? kindOf(node) : undefined;
 			if (nc?.kind.void) c.at.apart(node as HTMLElement, nc);
 			else if (!isBlock(node)) inline(node, c.at, undefined, pre);
 			else {
 				const cur = c.at.line();
-				if (!led && !cur.content.length && !cur.children?.length && !nc && !wraps(node)) {
+				if (islandFlat) ((led = true), flat(cur, node));
+				else if (!led && !cur.content.length && !cur.children?.length && !nc && !wraps(node)) {
 					led = true;
 					walkChildren(node, (child) => inline(child, c.at, undefined, pre));
 				} else (cur.children ??= []).push(...blockOf(node, childType, nc));

@@ -7,7 +7,7 @@ import {
 	spliceRuns
 } from '../commands/clipboard.js';
 import { deleteBackward, insertDefaultInTx, insertText } from '../commands/text.js';
-import { clamp0, nextId, str, UNTRACKED_ORIGIN } from '../core/local.js';
+import { clamp0, hasKeys, nextId, str, UNTRACKED_ORIGIN } from '../core/local.js';
 import { blocksSelection, caret, isBlocks, isCollapsed, isRange } from '../core/selection.js';
 import type {
 	BlockId,
@@ -18,6 +18,7 @@ import type {
 	Editor,
 	Op,
 	Plugin,
+	Selection,
 	Tx
 } from '../core/types.js';
 import { tableMenuLabels } from '../labels.js';
@@ -25,7 +26,7 @@ import { closest, styleOf } from '../utils/dom.js';
 import { resolveTableSpans, spanNum } from '../utils/tableSpan.js';
 import { BLOCK_ATTR, CONTROL_ATTR, bindEvents, edAttr, ga } from '../view/domSelection.js';
 import { exitContainerVertical, isOnVisualEdge } from '../view/navigation.js';
-import { applyAttrs } from '../view/render.js';
+import { applyAttrs, attr } from '../view/render.js';
 import {
 	addEl,
 	createResizeLayer,
@@ -115,12 +116,8 @@ const wipeCell = (tx: Tx, id: BlockId) => {
 };
 const rawSpan = (data?: Record<string, unknown>) =>
 	[spanNum(data?.colspan), spanNum(data?.rowspan)] as const;
-const spanData = (cs: number, rs: number) => {
-	const o: Record<string, number> = {};
-	if (cs > 1) o.colspan = cs;
-	if (rs > 1) o.rowspan = rs;
-	return cs > 1 || rs > 1 ? o : undefined;
-};
+const spanData = (cs: number, rs: number) =>
+	cs > 1 || rs > 1 ? { ...(cs > 1 && { colspan: cs }), ...(rs > 1 && { rowspan: rs }) } : undefined;
 const stepAxis = (pos: number, sz: number, d: -1 | 0 | 1) => pos + (d > 0 ? sz : d);
 const spanGrid = (d: DocView, tid: BlockId) => {
 	const grid = kids(d, tid).map((r) => kids(d, r));
@@ -141,16 +138,20 @@ const spanRect = (g: SpanGrid, ids: Iterable<BlockId>, expand?: 1) => {
 		r1 = -1,
 		c0 = 1e9,
 		c1 = -1;
+	const grow = (sp: { r: number; c: number; rs: number; cs: number }) => {
+		const er = sp.r + sp.rs - 1,
+			ec = sp.c + sp.cs - 1,
+			hit = sp.r < r0 || er > r1 || sp.c < c0 || ec > c1;
+		if (hit) ((r0 = min(r0, sp.r)), (r1 = max(r1, er)), (c0 = min(c0, sp.c)), (c1 = max(c1, ec)));
+		return hit;
+	};
 	for (const id of ids) {
 		const sp = g.spans.get(id);
 		if (!sp) {
 			if (expand) return null;
 			continue;
 		}
-		r0 = min(r0, sp.r);
-		r1 = max(r1, sp.r + sp.rs - 1);
-		c0 = min(c0, sp.c);
-		c1 = max(c1, sp.c + sp.cs - 1);
+		grow(sp);
 	}
 	if (r1 < r0 || c1 < c0) return null;
 	let seen!: Set<BlockId>,
@@ -163,18 +164,8 @@ const spanRect = (g: SpanGrid, ids: Iterable<BlockId>, expand?: 1) => {
 			for (let c = c0; c <= c1; c++) {
 				const own = g.owner[r]?.[c],
 					sp = own && g.spans.get(own);
-				if (!own) complete = false;
-				else seen.add(own);
-				if (sp) {
-					const er = sp.r + sp.rs - 1,
-						ec = sp.c + sp.cs - 1;
-					if (sp.r < r0 || er > r1 || sp.c < c0 || ec > c1)
-						((r0 = min(r0, sp.r)),
-							(r1 = max(r1, er)),
-							(c0 = min(c0, sp.c)),
-							(c1 = max(c1, ec)),
-							(grew = 1));
-				}
+				own ? seen.add(own) : (complete = false);
+				if (sp && grow(sp)) grew = 1;
 			}
 	}
 	return { r0, r1, c0, c1, ids: expand ? [...seen] : [], complete };
@@ -182,9 +173,11 @@ const spanRect = (g: SpanGrid, ids: Iterable<BlockId>, expand?: 1) => {
 const patchSpan = (tx: Tx, id: BlockId, cs = 1, rs = 1) => {
 	const cur = blkOf(tx.doc, id)?.data,
 		wCs = cs > 1 ? cs : undefined,
-		wRs = rs > 1 ? rs : undefined;
-	if (cur?.colspan !== wCs || cur?.rowspan !== wRs)
-		tx.patch(id, { data: { colspan: wCs, rowspan: wRs } });
+		wRs = rs > 1 ? rs : undefined,
+		data: Record<string, number | undefined> = {};
+	if (cur?.colspan !== wCs) data.colspan = wCs;
+	if (cur?.rowspan !== wRs) data.rowspan = wRs;
+	if (hasKeys(data)) tx.patch(id, { data });
 };
 const reconcileSpans = (tx: Tx, tid: BlockId) => {
 	const g = spanGrid(tx.doc, tid);
@@ -202,9 +195,18 @@ const crossesSpan = (d: DocView, tid: BlockId, col: 0 | 1, at: number, slot: num
 	}
 	return false;
 };
-const shiftSpans = (tx: Tx, tid: BlockId, col: 0 | 1, at: number, mode: -1 | 1): void => {
+const shiftSpans = (
+	tx: Tx,
+	tid: BlockId,
+	col: 0 | 1,
+	at: number,
+	mode: -1 | 1,
+	cols?: readonly TableColumn[],
+	cellCol?: Map<BlockId, string>
+): void => {
 	const d = tx.doc,
-		g = spanGrid(d, tid);
+		g = spanGrid(d, tid),
+		rows = kids(d, tid);
 	if (!g.hasSpans) return;
 	const set = (id: BlockId, sp: { cs: number; rs: number }, dm: number) =>
 		patchSpan(tx, id, sp.cs + (col ? dm : 0), sp.rs + (col ? 0 : dm));
@@ -214,7 +216,17 @@ const shiftSpans = (tx: Tx, tid: BlockId, col: 0 | 1, at: number, mode: -1 | 1):
 		if (pos < at && pos + sz > at) set(id, sp, mode);
 		else if (mode < 0 && pos === at && sz > 1) {
 			const nb = col ? g.grid[sp.r]?.[at + 1] : g.grid[at + 1]?.[sp.c];
-			if (nb) (spliceRuns(tx, nb, 0, blkOf(d, id)?.runs), set(nb, sp, -1));
+			if (!nb) continue;
+			if (col) {
+				const nc = cols?.[at + 1]?.id;
+				rm1(tx, nb);
+				if (nc) (tx.patch(id, { data: { column: nc } }), cellCol?.set(id, nc));
+			} else {
+				const nr = rows[at + 1]!;
+				tx.move([id], nr, kids(d, nr).indexOf(nb) + 1);
+				rm1(tx, nb);
+			}
+			set(id, sp, -1);
 		}
 	}
 };
@@ -222,7 +234,7 @@ const sync = (
 	tx: Tx,
 	tid: BlockId,
 	pad?: 1
-): [TableColumn[], Map<BlockId, string>, (readonly BlockId[])[]?, number?] => {
+): [TableColumn[], Map<BlockId, string>, (readonly BlockId[])[]?] => {
 	const d = tx.doc,
 		cols: TableColumn[] = [],
 		cellCol = new Map<BlockId, string>(),
@@ -253,19 +265,26 @@ const sync = (
 			.map((cid) => (lenOf(d, cid) ? colOf(cid) : ''))
 			.sort())
 			if (id && !seen.has(id)) (add(id), (dirty = true));
-	} else {
+	} else
 		for (let i = 0, n = pad ? mc : max(mc, arr?.length ?? 0); i < n; i++)
 			add(`c${i + 1}`, colW(arr?.[i]));
-	}
 	rows.forEach((rid, ri) => {
 		const cs = grid[ri]!,
-			used = new Set<string>(),
+			used = new Map<string, BlockId>(),
 			unlab: number[] = [],
-			bind = (cid: BlockId, id: string) => (used.add(id), cellCol.set(cid, id));
+			bind = (cid: BlockId, id: string) => (used.set(id, cid), cellCol.set(cid, id)),
+			drop = (cid: BlockId) => pad && canon && (rm1(tx, cid), len--);
 		let len = cs.length;
 		cs.forEach((cid, ci) => {
-			const c = colOf(cid);
-			c ? (seen.has(c) ? bind(cid, c) : pad && canon && (rm1(tx, cid), len--)) : unlab.push(ci);
+			const c = colOf(cid),
+				prev = c && used.get(c);
+			!c
+				? unlab.push(ci)
+				: seen.has(c) && !prev
+					? bind(cid, c)
+					: prev && !lenOf(d, prev) && lenOf(d, cid)
+						? (bind(cid, c), drop(prev))
+						: (!seen.has(c) || !lenOf(d, cid)) && drop(cid);
 		});
 		for (const ci of unlab) {
 			let id: string | undefined = cols[ci]?.id;
@@ -288,7 +307,7 @@ const sync = (
 	});
 	if (dirty && cols.length) patchCols(tx, tid, cols);
 	if (pad) reconcileSpans(tx, tid);
-	return [cols, cellCol, grid, mc];
+	return [cols, cellCol, grid];
 };
 
 /** Read the canonical ordered column definitions (`{ id, width? }[]`) of a table. */
@@ -404,28 +423,29 @@ export const mergeTableCells = (editor: Editor): boolean => {
 	const rect = !editor.readonly ? cellRect(editor) : null;
 	if (!rect || rect.cellIds.length < 2) return false;
 	const { tableId, r0, r1, c0, c1 } = rect;
-	return !!withTable(editor, tableId, (tx, _, d) => {
-		sync(tx, tableId);
-		const g = spanGrid(d, tableId),
+	return !!withTable(editor, tableId, (tx, rows, d) => {
+		const [cols] = sync(tx, tableId),
+			g = spanGrid(d, tableId),
 			anchor = g.owner[r0]?.[c0],
 			cs = c1 - c0 + 1,
 			rs = r1 - r0 + 1;
 		if (!anchor || (cs < 2 && rs < 2)) return false;
-		const aLen = lenOf(d, anchor),
-			extra: ContentRun[] = [];
-		for (let r = r0; r <= r1; r++)
+		const aLen = lenOf(d, anchor);
+		let curLen = aLen;
+		for (let r = r0; r <= r1; r++) {
+			const rid = rows[r]!;
 			for (let c = c0; c <= c1; c++) {
 				const cid = g.grid[r]?.[c];
 				if (!cid || cid === anchor) continue;
 				const n = lenOf(d, cid);
 				if (n) {
-					if (extra.length || aLen) extra.push({ text: '\n' });
-					extra.push(...blkOf(d, cid)!.runs);
-					tx.splice(cid, 0, n);
-				}
-				patchSpan(tx, cid);
+					if (curLen > 0) (tx.splice(anchor, curLen, 0, '\n'), curLen++);
+					tx.insert(rid, kids(d, rid).indexOf(cid) + 1, [mkCell(cols[c]!.id)]);
+					tx.merge(cid, anchor);
+					curLen += n;
+				} else patchSpan(tx, cid);
 			}
-		if (extra.length) spliceRuns(tx, anchor, aLen, extra);
+		}
 		patchSpan(tx, anchor, cs, rs);
 		selTx(tx, anchor, aLen);
 		return true;
@@ -509,6 +529,11 @@ export const addTableColumn = (
 		return rows.map((r, ri) => tx.insert(r, clamp0(at, grid![ri]!.length), [mkCell(cid)])[0]!);
 	}) ?? [];
 
+const focusFb = (tx: Tx, fb: BlockId, bad: (own: BlockId) => boolean) => {
+	const own = visOwner(tx.doc, fb);
+	selTx(tx, bad(own) ? fb : own);
+};
+
 /** Delete a table row (or the whole table if it is the last remaining row). */
 export const deleteTableRow = (editor: Editor, rowId: BlockId): boolean => {
 	const tid = parOf(editor.doc, rowId);
@@ -520,10 +545,7 @@ export const deleteTableRow = (editor: Editor, rowId: BlockId): boolean => {
 		rm1(tx, fb ? rowId : tid!);
 		if (fb && activeCell(editor)?.[1] === rowId) {
 			const fc = kids(d, fb)[0];
-			if (fc) {
-				const own = visOwner(d, fc);
-				selTx(tx, parOf(d, own) === rowId ? fc : own);
-			}
+			if (fc) focusFb(tx, fc, (own) => parOf(d, own) === rowId);
 		}
 		return true;
 	});
@@ -531,11 +553,11 @@ export const deleteTableRow = (editor: Editor, rowId: BlockId): boolean => {
 
 /** Delete column `colIndex` from every row of `tableId` (or remove the table if it is the last column). */
 export const deleteTableColumn = (editor: Editor, tableId: BlockId, colIndex: number): boolean =>
-	!!withTable(editor, tableId, (tx, _, d) => {
+	!!withTable(editor, tableId, (tx) => {
 		const [cols, cellCol, grid] = sync(tx, tableId);
 		if (!grid!.length || !cols[colIndex]) return false;
 		if (cols.length < 2) return (rm1(tx, tableId), true);
-		shiftSpans(tx, tableId, 1, colIndex, -1);
+		shiftSpans(tx, tableId, 1, colIndex, -1, cols, cellCol);
 		const cid = cols.splice(colIndex, 1)[0]!.id,
 			sb = activeCell(editor)?.[2];
 		let fb: BlockId | undefined;
@@ -544,10 +566,7 @@ export const deleteTableColumn = (editor: Editor, tableId: BlockId, colIndex: nu
 				if (cellCol.get(c) === cid) (rm1(tx, c), sb === c && (fb = cs[i + 1] ?? cs[i - 1]));
 			});
 		patchCols(tx, tableId, cols);
-		if (fb) {
-			const own = visOwner(d, fb);
-			selTx(tx, cellCol.get(own) === cid ? fb : own);
-		}
+		if (fb) focusFb(tx, fb, (own) => cellCol.get(own) === cid);
 		return true;
 	});
 
@@ -650,17 +669,21 @@ export const tablePlugin =
 			);
 		};
 
+		const fixCaret = (s: Selection) => {
+			const a = isRange(s) ? s.anchor.block : null;
+			if (typeOf(d, a) !== TC) return;
+			const own = visOwner(d, a!),
+				f = (s as Extract<Selection, { kind: 'range' }>).focus.block;
+			own !== a || visOwner(d, f) !== f ? go(own) : (lastCell = a);
+		};
 		const offSel = pluginEditor.onSelection((s) => {
-			if (isRange(s) && typeOf(d, s.anchor.block) === TC) {
-				const own = visOwner(d, s.anchor.block);
-				if (own !== s.anchor.block) return void go(own);
-				lastCell = s.anchor.block;
-			}
+			fixCaret(s);
 			if (!isBlocks(s)) rs = null;
 		});
 		const offChg = pluginEditor.onChange((c) => {
 			if (!c.local || c.history || c.orderChanged.size || c.removed.size) clean.clear();
 			else for (const id of c.dirty) clean.delete(id);
+			fixCaret(pluginEditor.selection);
 		});
 
 		registerTableClipboard(pluginEditor, {
@@ -677,10 +700,10 @@ export const tablePlugin =
 						: [];
 				if (pRows.length) {
 					const [tableId, , , r0, c0, rows] = ctx;
-					const [cols, , grid, mc] = sync(tx, tableId);
+					const [cols, , grid] = sync(tx, tableId);
 					const pW = max(...pRows.map((r) => r.length)),
 						pEnd = r0 + pRows.length,
-						need = max(cols.length, mc!, c0 + pW);
+						need = max(cols.length, c0 + pW);
 					for (const [id, sp] of spanGrid(d, tableId).spans)
 						if (sp.r < pEnd && sp.r + sp.rs > r0 && sp.c < c0 + pW && sp.c + sp.cs > c0)
 							patchSpan(tx, id);
@@ -755,6 +778,7 @@ export const tablePlugin =
 						const own = g.owner[r]?.[c];
 						if (!own || !idSet.has(own)) continue;
 						if (emitted.has(own)) {
+							pr.push('');
 							fr.push({ type: TC });
 							continue;
 						}
@@ -763,7 +787,7 @@ export const tablePlugin =
 							cs = min(sp.cs - (c - sp.c), c1 - c + 1),
 							rs = min(sp.rs - (r - sp.r), r1 - r + 1),
 							sl = sliceId(own);
-						pr.push(sl.plain);
+						pr.push(/["\t\n]/.test(sl.plain) ? `"${sl.plain.replace(/"/g, '""')}"` : sl.plain);
 						hr.push(
 							`<td${cs > 1 ? ` colspan="${cs}"` : ''}${rs > 1 ? ` rowspan="${rs}"` : ''}>${sl.html}</td>`
 						);
@@ -834,7 +858,11 @@ export const tablePlugin =
 				}
 				push('distributeColumns', () => patch(1));
 			}
-			for (const k of ['headerRow', 'headerColumn', 'fullWidth'] as const) {
+			for (const k of 'headerRow headerColumn fullWidth'.split(' ') as (
+				| 'headerRow'
+				| 'headerColumn'
+				| 'fullWidth'
+			)[]) {
 				const fw = k === 'fullWidth',
 					onV = fw ? blk.data[k] !== false : !!blk.data[k];
 				push(k, () => patch(fw, { [k]: !onV }), '', onV);
@@ -993,15 +1021,12 @@ export const tablePlugin =
 					role: { container: true, table: true },
 					defaultChild: TR,
 					menu: tableMenu,
-					blockAttrs: ({ data }) => {
-						const H = `${DT}-header-`;
-						return {
-							[DT]: '',
-							[`${H}row`]: data.headerRow ? 'true' : null,
-							[`${H}column`]: data.headerColumn ? 'true' : null,
-							[`${DT}-full-width`]: `${data.fullWidth !== false}`
-						};
-					},
+					blockAttrs: ({ data: dt }) => ({
+						[DT]: '',
+						[`${DT}-header-row`]: dt.headerRow ? 'true' : null,
+						[`${DT}-header-column`]: dt.headerColumn ? 'true' : null,
+						[`${DT}-full-width`]: `${dt.fullWidth !== false}`
+					}),
 					mount: (host, { block, childrenSlot }) => {
 						const doc = host.ownerDocument,
 							tid = block.id,
@@ -1010,7 +1035,7 @@ export const tablePlugin =
 								[`${DT}-scroll`]: '',
 								style: 'position:relative'
 							});
-						childrenSlot.setAttribute(`${DT}-grid`, '');
+						attr(childrenSlot, `${DT}-grid`, '');
 						let lastSig = '';
 						const dragOffs: (() => void)[] = [],
 							stopDrag = () => flushFns(dragOffs),
@@ -1070,9 +1095,9 @@ export const tablePlugin =
 
 						let hadSpans = false,
 							blocked = false,
-							covIds = new Set<BlockId>(),
-							ancSpan = new Map<BlockId, number>();
-						const encSpan = (cs: number, rs: number) => (cs - 1) * 1e5 + rs - 1,
+							covIds = new Set<BlockId>();
+						const ancSpan = new Map<BlockId, number>(),
+							encSpan = (cs: number, rs: number) => (cs - 1) * 1e5 + rs - 1,
 							rawKey = (id: BlockId) => encSpan(...rawSpan(blkOf(d, id)?.data)),
 							applyW = (ws: number[] | null, nCols: number) => {
 								const st = childrenSlot.style;
@@ -1085,7 +1110,7 @@ export const tablePlugin =
 								const prev = hadSpans;
 								hadSpans = g.hasSpans;
 								covIds = g.covered;
-								ancSpan = new Map();
+								ancSpan.clear();
 								blocked = false;
 								for (const [cid, sp] of g.spans) {
 									const k = rawKey(cid);
@@ -1093,7 +1118,8 @@ export const tablePlugin =
 									if (k !== encSpan(sp.cs, sp.rs)) blocked = true;
 								}
 								if (!prev && !hadSpans) return;
-								const sa = (v?: number) => (v! > 1 ? `${v}` : null);
+								const gridPos = (p: number, s: number) => `${p + 1}/span ${s}`,
+									sa = (v?: number) => (v! > 1 ? `${v}` : null);
 								for (const el of childrenSlot.querySelectorAll<HTMLElement>(CELL_SEL)) {
 									const cid = ga(el, BLOCK_ATTR);
 									if (!cid) continue;
@@ -1109,8 +1135,8 @@ export const tablePlugin =
 										[`${DT}-colspan`]: sa(sp?.cs),
 										[`${DT}-rowspan`]: sa(sp?.rs)
 									});
-									st.gridColumn = has ? `${sp.c + 1}/span ${sp.cs}` : '';
-									st.gridRow = has ? `${sp.r + 1}/span ${sp.rs}` : '';
+									st.gridColumn = has ? gridPos(sp.c, sp.cs) : '';
+									st.gridRow = has ? gridPos(sp.r, sp.rs) : '';
 								}
 							};
 

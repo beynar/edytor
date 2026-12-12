@@ -3,7 +3,10 @@
 	import {
 		attachBlockDnd,
 		attachMarquee,
+		canMergeTableCells,
+		canSplitTableCell,
 		caret,
+		cellRect,
 		createBlockHandlesController,
 		createBlockMenuController,
 		createFindController,
@@ -1194,6 +1197,138 @@
 	};
 	let tableHover = $state<TableHover | null>(null);
 	let tableRect = $state<{ width: number; height: number } | null>(null);
+	let tableSpanAction = $state<{
+		tableId: BlockId;
+		cornerIds: readonly BlockId[];
+		canMerge: boolean;
+		canSplit: boolean;
+	} | null>(null);
+
+	$effect(() => {
+		const editor = ed;
+		if (!editor || isReadonly) {
+			tableSpanAction = null;
+			return;
+		}
+		const update = () => {
+			const sel = editor.selection;
+			// Never overlap the formatting toolbar during an expanded text selection inside a cell.
+			if (
+				sel?.kind === 'range' &&
+				(sel.anchor.block !== sel.focus.block || sel.anchor.offset !== sel.focus.offset)
+			) {
+				tableSpanAction = null;
+				return;
+			}
+			const canMerge = canMergeTableCells(editor);
+			const canSplit = canSplitTableCell(editor);
+			if (!canMerge && !canSplit) {
+				tableSpanAction = null;
+				return;
+			}
+			const rect = cellRect(editor);
+			if (rect) {
+				// Pick at most 4 boundary cells from the rectangular selection for O(1) frame measurements.
+				const rows = editor.doc.children(rect.tableId);
+				const topRow = rows[rect.r0] ? editor.doc.children(rows[rect.r0]!) : [];
+				const botRow = rows[rect.r1] ? editor.doc.children(rows[rect.r1]!) : [];
+				const rawCorners = [
+					rect.cellIds[0],
+					topRow[rect.c0],
+					topRow[rect.c1],
+					botRow[rect.c0],
+					botRow[rect.c1],
+					rect.cellIds[rect.cellIds.length - 1]
+				];
+				const cornerIds = [...new Set(rawCorners.filter((id): id is BlockId => Boolean(id)))];
+				tableSpanAction = { tableId: rect.tableId, cornerIds, canMerge, canSplit };
+				return;
+			}
+			if (sel?.kind === 'range') {
+				const cid = sel.anchor.block;
+				const rid = editor.doc.parentOf(cid);
+				const tid = rid ? editor.doc.parentOf(rid) : null;
+				if (tid && editor.doc.block(tid)?.type === 'table') {
+					tableSpanAction = { tableId: tid, cornerIds: [cid], canMerge, canSplit };
+					return;
+				}
+			}
+			tableSpanAction = null;
+		};
+		update();
+		return editor.subscribe(update);
+	});
+
+	const tableSpanAnchor = $derived.by(() => {
+		const act = tableSpanAction;
+		const root = hostEl;
+		if (!act || !root) return null;
+		// Resolve the boundary DOM elements once per selection change (0 querySelector calls per frame).
+		const els: HTMLElement[] = [];
+		for (const id of act.cornerIds) {
+			const safe = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
+			const el = root.querySelector<HTMLElement>(
+				`[data-edytor-block="${safe}"]:not([data-edytor-table-covered="true"])`
+			);
+			if (el) els.push(el);
+		}
+		if (!els.length) return null;
+		const scrollEl = els[0]!.closest<HTMLElement>('[data-edytor-table-scroll]');
+		const win = root.ownerDocument.defaultView;
+		const zero = {
+			left: 0,
+			top: 0,
+			right: 0,
+			bottom: 0,
+			width: 0,
+			height: 0,
+			x: 0,
+			y: 0,
+			toJSON: () => ({})
+		};
+		return virtualAnchor(() => {
+			let left = Infinity;
+			let top = Infinity;
+			let right = -Infinity;
+			let bottom = -Infinity;
+			for (const el of els) {
+				if (!el.isConnected || el.getAttribute('data-edytor-table-covered') === 'true') continue;
+				const r = el.getBoundingClientRect();
+				if (r.width === 0 && r.height === 0) continue;
+				if (r.left < left) left = r.left;
+				if (r.top < top) top = r.top;
+				if (r.right > right) right = r.right;
+				if (r.bottom > bottom) bottom = r.bottom;
+			}
+			if (!Number.isFinite(left)) return zero;
+			// Clip against the table's scroll container and the viewport so off-screen bars hide cleanly.
+			if (scrollEl?.isConnected) {
+				const sr = scrollEl.getBoundingClientRect();
+				if (sr.left > left) left = sr.left;
+				if (sr.top > top) top = sr.top;
+				if (sr.right < right) right = sr.right;
+				if (sr.bottom < bottom) bottom = sr.bottom;
+			}
+			if (win) {
+				if (left < 0) left = 0;
+				if (top < 0) top = 0;
+				if (right > win.innerWidth) right = win.innerWidth;
+				if (bottom > win.innerHeight) bottom = win.innerHeight;
+			}
+			if (right <= left || bottom <= top) return zero;
+			return {
+				left,
+				top,
+				right,
+				bottom,
+				width: right - left,
+				height: bottom - top,
+				x: left,
+				y: top,
+				toJSON: () => ({})
+			};
+		});
+	});
 
 	$effect(() => {
 		const th = tableHover;
@@ -1234,6 +1369,13 @@
 		ro?.observe(el);
 		win?.addEventListener('resize', schedule, { passive: true });
 		const offChange = editor.onChange((c) => {
+			if (
+				!th.cellEl.isConnected ||
+				th.cellEl.getAttribute('data-edytor-table-covered') === 'true'
+			) {
+				tableHover = null;
+				return;
+			}
 			if (c.dirty.has(th.tableId) || c.orderChanged.has(th.tableId)) schedule();
 		});
 		return () => {
@@ -1784,6 +1926,17 @@
 			mode="menu"
 			anchor={tableMenu.anchor}
 			onClose={() => (tableMenu = null)}
+		/>
+	{/if}
+	{#if tableSpanAction && tableSpanAnchor && !isReadonly && !tableDragging && !tableMenu}
+		<TableChrome
+			editor={ed}
+			tableId={tableSpanAction.tableId}
+			mode="span"
+			anchor={tableSpanAnchor}
+			host={hostEl}
+			canMerge={tableSpanAction.canMerge}
+			canSplit={tableSpanAction.canSplit}
 		/>
 	{/if}
 	{#if findCtrl}

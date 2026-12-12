@@ -433,7 +433,8 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		clearPending();
 		const ie = e as InputEvent;
 		const it = ie.inputType;
-		if (it === 'historyUndo' || it === 'historyRedo') return (INPUT_OPS[it]!(editor, ie), scroll());
+		if (!be && (it === 'historyUndo' || it === 'historyRedo'))
+			return (INPUT_OPS[it]!(editor, ie), scroll());
 		if (it === 'insertFromComposition' && comp)
 			return onCompositionEnd(ie as unknown as CompositionEvent);
 		if (!comp && it === 'insertCompositionText' && now() - lastCompEnd < 100) {

@@ -181,12 +181,10 @@ export const parseHtmlToBlocks = (
 			}
 			if (tag === 'hr') return (flush(), void out.push({ type: 'divider' }));
 			if (tag === 'img') {
-				const src = ga(el, 'src').trim();
-				if (SAFE_IMG.test(src)) {
-					flush();
-					const alt = ga(el, 'alt');
-					out.push({ type: 'image', data: alt ? { src, alt } : { src } });
-				}
+				const src = ga(el, 'src').trim(),
+					alt = ga(el, 'alt');
+				if (SAFE_IMG.test(src))
+					(flush(), out.push({ type: 'image', data: alt ? { src, alt } : { src } }));
 				return;
 			}
 			if (tag === 'br') {
@@ -215,8 +213,10 @@ export const parseHtmlToBlocks = (
 						const n = parseInt(ga(c, `${k}span`), 10);
 						return n > 1 ? min(1e3, n) | 0 : 1;
 					},
-					maxC = spanLeft >= 2 * R ? min(1e3, (spanLeft / max(1, R)) | 0) : 0,
-					grid: ([Element, number, number] | null)[][] = Array.from({ length: R }, () => []);
+					rawMax = max(0, ...trCells.map((cs) => cs.length)),
+					avail = R ? ((spanLeft / R) | 0) - (R > 1 ? rawMax : 0) : 0,
+					maxC = avail >= 2 ? min(1e3, avail) : 0,
+					grid: ([Element, number, number] | null)[][] = trCells.map(() => []);
 				let cols = 0,
 					hadSpan = 0;
 				trCells.forEach((cells, ri) => {
@@ -237,13 +237,13 @@ export const parseHtmlToBlocks = (
 				if (hadSpan) spanLeft = max(0, spanLeft - R * cols);
 				const rows = grid.filter((r) => r.length);
 				if (rows.length) {
-					const fc = trCells[0]!;
-					const hdr =
-						!!el.querySelector(':scope>thead tr') ||
-						(!!fc.length && fc.every((c) => tn(c) === 'th'));
+					const fc = trCells[0]!,
+						hdr =
+							!!el.querySelector(':scope>thead tr') ||
+							(!!fc.length && fc.every((c) => tn(c) === 'th'));
 					out.push({
 						type: 'table',
-						...(hdr ? { data: { headerRow: true } } : {}),
+						...(hdr && { data: { headerRow: true } }),
 						children: rows.map((row, ri) => ({
 							type: 'tableRow',
 							children: Array.from({ length: cols }, (_, ci) => {
@@ -257,8 +257,8 @@ export const parseHtmlToBlocks = (
 								if (rs > 1) data.rowspan = rs;
 								return {
 									type: 'tableCell',
-									...(cs > 1 || rs > 1 ? { data } : {}),
-									...(runs.length ? { runs } : {})
+									...(hasKeys(data) && { data }),
+									...(runs.length && { runs })
 								};
 							})
 						}))
@@ -299,17 +299,18 @@ export const parseHtmlToBlocks = (
 							(tag === 'div' && el.childNodes.length === 1 && tn(el.firstChild) === 'br'))
 				);
 			}
-			const next: Marks = { ...marks };
-			const style = ga(el, 'style');
-			const st: Record<string, string> = {};
+			const next: Marks = { ...marks },
+				style = ga(el, 'style'),
+				st: Record<string, string> = {};
 			if (style)
 				for (const p of style.split(';')) {
 					const i = p.indexOf(':');
 					if (i > 0) st[p.slice(0, i).trim().toLowerCase()] = p.slice(i + 1).trim();
 				}
-			const fw = st['font-weight'] ?? '';
-			const bg = safeCssColor(st[BG]);
-			if (TAG_TO_MARK[tag]) next[TAG_TO_MARK[tag]!] = true;
+			const fw = st['font-weight'] ?? '',
+				bg = safeCssColor(st[BG]),
+				tm = TAG_TO_MARK[tag];
+			if (tm) next[tm] = true;
 			else if (
 				tag === 'b' &&
 				!el.id.startsWith('docs-internal-guid') &&

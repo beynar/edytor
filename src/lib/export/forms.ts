@@ -286,8 +286,9 @@ const parseTable = (t: HTMLElement) => {
 		hasSpan = rows.some((tr) =>
 			cellsOf(tr).some((c) => htmlSpan(c, 'colspan') > 1 || htmlSpan(c, 'rowspan') > 1)
 		),
-		maxC =
-			hasSpan && rem >= 2 * Math.max(1, R) ? Math.min(1000, Math.floor(rem / Math.max(1, R))) : 0;
+		rawMax = Math.max(0, ...rows.map((tr) => cellsOf(tr).length)),
+		availCols = R ? Math.floor(rem / R) - (R > 1 ? rawMax : 0) : 0,
+		maxC = hasSpan && availCols >= 2 ? Math.min(1000, availCols) : 0;
 	const th = (c: Element | undefined) => c?.localName === 'th';
 	const col0Th: boolean[] = [];
 	let w = 1;

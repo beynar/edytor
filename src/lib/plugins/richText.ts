@@ -56,17 +56,20 @@ const toggleList = (ed: Editor, target: string) => {
 };
 
 /** Notion-style block palette names (`null` resets to default). */
-export const BLOCK_COLORS = [
-	'gray',
-	'brown',
-	'orange',
-	'yellow',
-	'green',
-	'blue',
-	'purple',
-	'pink',
-	'red'
-] as const;
+export const BLOCK_COLORS =
+	/* @__PURE__ */ 'gray brown orange yellow green blue purple pink red'.split(
+		' '
+	) as unknown as readonly [
+		'gray',
+		'brown',
+		'orange',
+		'yellow',
+		'green',
+		'blue',
+		'purple',
+		'pink',
+		'red'
+	];
 
 export type BlockColor = (typeof BLOCK_COLORS)[number];
 export type BlockColorField = 'color' | 'background';
@@ -418,13 +421,12 @@ export const richTextPlugin = (): Plugin => (editor) => {
 	});
 	registerTextRules(editor, {
 		resetData: RESET_BLOCK_DATA,
-		split(ed, tx, at, blk, len, nextType, keepMarks) {
-			const d = tx.doc;
-			const def = ed.defaultBlockType;
-			const { block: id, offset } = at;
-			const bt = blk.type;
-			const isList = isListType(bt);
-			const todoData = (t: string) => (isTodoType(t) ? { checked: false } : undefined);
+		split(ed, tx, { block: id, offset }, blk, len, nextType, keepMarks) {
+			const d = tx.doc,
+				def = ed.defaultBlockType,
+				bt = blk.type,
+				isList = isListType(bt),
+				todoData = (t: string) => (isTodoType(t) ? { checked: false } : undefined);
 			if (!nextType) {
 				if (!len && (isList || bt === 'quote' || bt === 'callout')) {
 					if (!(nonContainerParent(ed, d, id) && outdentInTx(ed, tx, id)))
@@ -438,8 +440,7 @@ export const richTextPlugin = (): Plugin => (editor) => {
 					(len || kids.length)
 				) {
 					const k0 = kids[0];
-					if (k0 && !d.lengthOf(k0)) tx.select(caret(k0, 0));
-					else insertDefaultInTx(ed, tx, id, 0, def);
+					k0 && !d.lengthOf(k0) ? tx.select(caret(k0, 0)) : insertDefaultInTx(ed, tx, id, 0, def);
 					return true;
 				}
 				if (
@@ -450,8 +451,11 @@ export const richTextPlugin = (): Plugin => (editor) => {
 					const pos = d.positionOf(id);
 					if (pos) {
 						const above = isList ? bt : def;
-						tx.insert(pos.parent, pos.index, [{ type: above, data: todoData(above) }]);
-						return (tx.select(caret(id, 0, keepMarks)), true);
+						return (
+							tx.insert(pos.parent, pos.index, [{ type: above, data: todoData(above) }]),
+							tx.select(caret(id, 0, keepMarks)),
+							true
+						);
 					}
 				}
 			}

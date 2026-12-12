@@ -7,12 +7,18 @@ test('the starter page fits a phone and edits there', async ({ page }) => {
 		() => (window as unknown as { __edytor?: { synced: boolean } }).__edytor?.synced === true
 	);
 	await page.evaluate(() => {
-		const view = (window as unknown as { __edytor: { data: Record<string, unknown> } }).__edytor;
-		view.data.cover = {
-			url: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg"/%3E',
-			position: 50
-		};
-		view.data.icon = { emoji: '🌱' };
+		const view = (window as unknown as { __edytor: { editor: any } }).__edytor;
+		view.editor.transact((tx: any) => {
+			tx.patch(null, {
+				data: {
+					cover: {
+						url: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg"/%3E',
+						position: 50
+					},
+					icon: { emoji: '🌱' }
+				}
+			});
+		});
 	});
 	await expect(page.locator('[data-edytor-starter-cover]')).toBeVisible();
 	const overflow = await page.evaluate(

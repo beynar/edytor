@@ -287,7 +287,7 @@ test.describe('mobile browser composition behavior', () => {
 				}>(page, 'value');
 				return stripIds(value.children[0]?.content);
 			})
-			.toEqual([{ type: 'mention', data: {} }, { text: 'étail' }]);
+			.toEqual([{ type: 'mention' }, { text: 'étail' }]);
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],
@@ -325,7 +325,7 @@ test.describe('mobile browser composition behavior', () => {
 				}>(page, 'value');
 				return stripIds(value.children[0]?.content);
 			})
-			.toEqual([{ text: 'é' }, { type: 'mention', data: {} }, { text: 'tail' }]);
+			.toEqual([{ text: 'é' }, { type: 'mention' }, { text: 'tail' }]);
 		await expectSelection(page, {
 			startBlockPath: [0],
 			endBlockPath: [0],

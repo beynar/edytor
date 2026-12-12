@@ -60,11 +60,11 @@ test.describe('the block chrome under a finger', () => {
 				return [style.opacity, style.pointerEvents];
 			});
 		await expect.poll(() => shown('A')).toEqual(['1', 'auto']);
-		expect(await shown('B')).toEqual(['0', 'none']);
+		await expect(grip(page, 'B')).toHaveCount(0);
 		// The caret moves on: its block's handle shows instead.
 		await setSelectionByTextIndex(page, 1, 1);
 		await expect.poll(() => shown('B')).toEqual(['1', 'auto']);
-		expect(await shown('A')).toEqual(['0', 'none']);
+		await expect(grip(page, 'A')).toHaveCount(0);
 		await setSelectionByTextIndex(page, 0, 1);
 		await expect.poll(() => shown('A')).toEqual(['1', 'auto']);
 		await grip(page, 'A').tap();
@@ -75,14 +75,8 @@ test.describe('the block chrome under a finger', () => {
 		// A touch leaves a hover behind: it shows no handle (iOS Safari takes a touch whose
 		// hover reveals content as a hover only, and sends no click).
 		await page.locator('[data-edytor-content]').nth(2).hover();
-		await expect
-			.poll(() =>
-				page
-					.locator('[data-edytor-block-handle-host][data-block-id="C"][data-visible="true"]')
-					.count()
-			)
-			.toBe(1);
-		expect(await shown('C')).toEqual(['0', 'none']);
+		await expect(grip(page, 'C')).toHaveCount(0);
+		await expect(grip(page, 'A')).toBeVisible();
 		issues.assertClean();
 	});
 
@@ -114,7 +108,7 @@ test.describe('the block chrome under a finger', () => {
 		const code = {
 			id: 'K',
 			type: 'code',
-			children: [{ id: 'L', type: 'codeLine', content: [{ text: 'let x = 1;' }] }]
+			runs: [{ text: 'let x = 1;' }]
 		};
 		await open(page, [...DOC, code]);
 		const copy = page.locator('[data-edytor-code-copy]');
@@ -138,20 +132,16 @@ test.describe('the block chrome under a finger', () => {
 		await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
 		await expect
 			.poll(() =>
-				page.evaluate(
-					() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection.value.kind
-				)
+				page.evaluate(() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection?.kind)
 			)
 			.toBe('blocks');
 		await expect(host).toHaveAttribute('inputmode', 'none');
 		await page.locator('[data-edytor-content]', { hasText: 'after image' }).tap();
 		await expect
 			.poll(() =>
-				page.evaluate(
-					() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection.value.kind
-				)
+				page.evaluate(() => (window as Window & { __EDYTOR__?: any }).__EDYTOR__?.selection?.kind)
 			)
-			.toBe('text');
+			.toBe('range');
 		await expect(host).not.toHaveAttribute('inputmode');
 		issues.assertClean();
 	});

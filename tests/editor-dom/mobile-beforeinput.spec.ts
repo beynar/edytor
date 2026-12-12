@@ -94,13 +94,53 @@ const readBlockTexts = async (page: Parameters<typeof readJsonByTestId>[0]) => {
 
 const readCodeLines = async (page: Parameters<typeof readJsonByTestId>[0]) => {
 	const value = await readJsonByTestId<{
-		children: Array<{ children?: Array<{ content?: Array<{ text?: string }> }> }>;
+		children: Array<{ content?: Array<{ text?: string }> }>;
 	}>(page, 'value');
-	return (
-		value.children[0]?.children?.map(
-			(block) => block.content?.map((part) => part.text ?? '').join('') ?? ''
-		) ?? []
-	);
+	const text = value.children[0]?.content?.map((part) => part.text ?? '').join('') ?? '';
+	return text ? text.split('\n') : [];
+};
+
+const setSelectionAroundInlineAtom = async (
+	page: Parameters<typeof readJsonByTestId>[0],
+	payload: {
+		blockIndex: number;
+		startSide: 'before' | 'after';
+		startOffset: number;
+		endSide?: 'before' | 'after';
+		endOffset?: number;
+	}
+) => {
+	await page.evaluate(({ blockIndex, startSide, startOffset, endSide, endOffset }) => {
+		const block = document.querySelectorAll<HTMLElement>('[data-edytor-block]')[blockIndex];
+		const content = block?.querySelector<HTMLElement>('[data-edytor-content]');
+		const atom = content?.querySelector<HTMLElement>('[data-edytor-atom]');
+		if (!block || !content || !atom) {
+			throw new Error(`Missing inline block ${blockIndex} or atom`);
+		}
+		const textNodes = Array.from(content.childNodes).filter(
+			(n): n is Text => n.nodeType === Node.TEXT_NODE
+		);
+		const pick = (side: 'before' | 'after') => {
+			const node = textNodes.find((n) =>
+				side === 'before'
+					? Boolean(n.compareDocumentPosition(atom) & Node.DOCUMENT_POSITION_FOLLOWING)
+					: Boolean(atom.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING)
+			);
+			if (!node) throw new Error(`Missing ${side} text node in block ${blockIndex}`);
+			return node;
+		};
+		const sNode = pick(startSide);
+		const eNode = pick(endSide ?? startSide);
+		const range = document.createRange();
+		range.setStart(sNode, startOffset);
+		range.setEnd(eNode, endOffset ?? startOffset);
+		const host = content.closest<HTMLElement>('[data-edytor]');
+		host?.focus();
+		const selection = window.getSelection();
+		selection?.removeAllRanges();
+		selection?.addRange(range);
+		document.dispatchEvent(new Event('selectionchange'));
+	}, payload);
 };
 
 const dispatchStructuralDeleteWithNativeDomDrift = async (
@@ -224,11 +264,31 @@ const dispatchCrossParagraphDeleteWithNativeSelectionDrift = async (
 		});
 
 		editor.dispatchEvent(beforeInput);
-		const valueAfterBeforeInput = JSON.parse(
-			JSON.stringify(
-				(window as Window & { __EDYTOR__?: { value: unknown } }).__EDYTOR__?.value ?? {}
-			)
-		);
+		const readLiveDoc = () => {
+			const ed = (
+				window as Window & {
+					__EDYTOR__?: { doc?: { toJSON: () => { children: any[] } } };
+				}
+			).__EDYTOR__;
+			const conv = (spec: any): any => ({
+				...(spec.id ? { id: spec.id } : {}),
+				type: spec.type,
+				data: spec.data ?? {},
+				...(spec.runs?.length
+					? {
+							content: spec.runs.map((r: any) =>
+								'atom' in r
+									? { id: r.id, type: r.type, ...(r.data ? { data: r.data } : {}) }
+									: { text: r.text, ...(r.marks ? { marks: r.marks } : {}) }
+							)
+						}
+					: {}),
+				...(spec.children?.length ? { children: spec.children.map(conv) } : {})
+			});
+			const j = ed?.doc?.toJSON();
+			return j ? { type: 'root', children: j.children.map(conv) } : {};
+		};
+		const valueAfterBeforeInput = readLiveDoc();
 
 		await Promise.resolve();
 		await Promise.resolve();
@@ -629,11 +689,28 @@ const dispatchNonCancelableInsertTextWithNativeDomDrift = async (
 				}
 			});
 			editor.dispatchEvent(beforeInput);
-			const valueAfterBeforeInput = JSON.parse(
-				JSON.stringify(
-					(window as Window & { __EDYTOR__?: { value: unknown } }).__EDYTOR__?.value ?? {}
-				)
-			);
+			const ed = (
+				window as Window & {
+					__EDYTOR__?: { doc?: { toJSON: () => { children: any[] } } };
+				}
+			).__EDYTOR__;
+			const conv = (spec: any): any => ({
+				...(spec.id ? { id: spec.id } : {}),
+				type: spec.type,
+				data: spec.data ?? {},
+				...(spec.runs?.length
+					? {
+							content: spec.runs.map((r: any) =>
+								'atom' in r
+									? { id: r.id, type: r.type, ...(r.data ? { data: r.data } : {}) }
+									: { text: r.text, ...(r.marks ? { marks: r.marks } : {}) }
+							)
+						}
+					: {}),
+				...(spec.children?.length ? { children: spec.children.map(conv) } : {})
+			});
+			const j = ed?.doc?.toJSON();
+			const valueAfterBeforeInput = j ? { type: 'root', children: j.children.map(conv) } : {};
 
 			const text =
 				typeof globalTextIndex === 'number'
@@ -768,8 +845,6 @@ test.describe('mobile browser beforeinput behavior', () => {
 			await page.keyboard.press(`${modKey}+A`);
 			await page.keyboard.press(`${modKey}+A`);
 			await expectSelection(page, {
-				startBlockPath: [1],
-				endBlockPath: [1],
 				selectedBlockPaths: [[1]]
 			});
 
@@ -1030,7 +1105,13 @@ test.describe('mobile browser beforeinput behavior', () => {
 
 		await page.goto('/test/dom?scenario=inline');
 		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 2, 2, 3, 2);
+		await setSelectionAroundInlineAtom(page, {
+			blockIndex: 1,
+			startSide: 'before',
+			startOffset: 2,
+			endSide: 'after',
+			endOffset: 2
+		});
 
 		const result = await dispatchNonCancelableInsertTextWithNativeDomDrift(page, {
 			blockIndex: 1,
@@ -1259,9 +1340,13 @@ test.describe('mobile browser beforeinput behavior', () => {
 		});
 		expect(backwardWasPrevented).toBe(false);
 
-		await expect.poll(() => readBlockTexts(page)).toEqual(['caption', 'after image']);
+		await expect.poll(() => readBlockTexts(page)).toEqual(['after image']);
 		await expectSelection(page, {
-			selectedBlockPaths: [[0]]
+			startBlockPath: [0],
+			endBlockPath: [0],
+			yStart: 0,
+			yEnd: 0,
+			isCollapsed: true
 		});
 
 		await page.goto('/test/dom?scenario=void');
@@ -1386,11 +1471,7 @@ test.describe('mobile browser beforeinput behavior', () => {
 				{
 					type: 'paragraph',
 					data: {},
-					content: [{ text: 'Hello' }]
-				},
-				{
-					type: 'paragraph',
-					data: {},
+					content: [{ text: 'Hello' }],
 					children: [
 						{
 							type: 'paragraph',
@@ -1403,6 +1484,10 @@ test.describe('mobile browser beforeinput behavior', () => {
 							content: [{ text: 'Nested tail' }]
 						}
 					]
+				},
+				{
+					type: 'paragraph',
+					data: {}
 				},
 				{
 					type: 'paragraph',
@@ -1428,18 +1513,20 @@ test.describe('mobile browser beforeinput behavior', () => {
 
 		await page.goto('/test/dom?scenario=code');
 		await waitForEditorReady(page, { requireRuntime: true });
-		await setSelectionByTextIndex(page, 0, 'const '.length);
+		await setSelectionByTextIndex(page, 0, 'caption\nconst '.length);
 
 		const wasPrevented = await dispatchNonCancelableEnterWithNativeDomDrift(page);
 		expect(wasPrevented).toBe(false);
 
-		await expect.poll(() => readCodeLines(page)).toEqual(['const ', 'a = 1;', 'return a;']);
+		await expect
+			.poll(() => readCodeLines(page))
+			.toEqual(['caption', 'const ', 'a = 1;', 'return a;']);
 		await expect.poll(() => page.locator('[data-test-native-paragraph]').count()).toBe(0);
 		await expectSelection(page, {
-			startBlockPath: [0, 1],
-			endBlockPath: [0, 1],
-			yStart: 0,
-			yEnd: 0,
+			startBlockPath: [0],
+			endBlockPath: [0],
+			yStart: 'caption\nconst \n'.length,
+			yEnd: 'caption\nconst \n'.length,
 			isCollapsed: true
 		});
 
@@ -1453,18 +1540,20 @@ test.describe('mobile browser beforeinput behavior', () => {
 
 		await page.goto('/test/dom?scenario=code');
 		await waitForEditorReady(page, { requireRuntime: true });
-		await setSelectionByTextIndex(page, 0, 'const '.length);
+		await setSelectionByTextIndex(page, 0, 'caption\nconst '.length);
 
 		const wasPrevented = await dispatchNonCancelableLineBreakWithNativeBrDrift(page);
 		expect(wasPrevented).toBe(false);
 
-		await expect.poll(() => readCodeLines(page)).toEqual(['const ', 'a = 1;', 'return a;']);
+		await expect
+			.poll(() => readCodeLines(page))
+			.toEqual(['caption', 'const ', 'a = 1;', 'return a;']);
 		await expect.poll(() => page.locator('[data-test-native-line-break]').count()).toBe(0);
 		await expectSelection(page, {
-			startBlockPath: [0, 1],
-			endBlockPath: [0, 1],
-			yStart: 0,
-			yEnd: 0,
+			startBlockPath: [0],
+			endBlockPath: [0],
+			yStart: 'caption\nconst \n'.length,
+			yEnd: 'caption\nconst \n'.length,
 			isCollapsed: true
 		});
 
@@ -1615,14 +1704,14 @@ test.describe('mobile browser beforeinput behavior', () => {
 		});
 
 		const wasPrevented = await dispatchNonCancelableLineBreakWithNativeBrDrift(page, {
-			textIndex: 3
+			textIndex: 1
 		});
 		expect(wasPrevented).toBe(false);
 
 		await expect(page.locator('[data-test-native-line-break]')).toHaveCount(0);
 		await expect
 			.poll(() => readSecondInlineContent(page))
-			.toEqual([{ text: 'lead ' }, { type: 'mention', data: {} }, { text: '\n end' }]);
+			.toEqual([{ text: 'lead ' }, { type: 'mention' }, { text: '\n end' }]);
 		await expectSelection(page, {
 			startBlockPath: [1],
 			endBlockPath: [1],
@@ -1666,7 +1755,11 @@ test.describe('mobile browser beforeinput behavior', () => {
 
 		await page.goto('/test/dom?scenario=inline');
 		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 3, 0);
+		await setSelectionAroundInlineAtom(page, {
+			blockIndex: 1,
+			startSide: 'after',
+			startOffset: 0
+		});
 
 		const backwardWasPrevented = await dispatchBeforeInput(page, {
 			inputType: 'deleteContentBackward',
@@ -1685,7 +1778,11 @@ test.describe('mobile browser beforeinput behavior', () => {
 
 		await page.goto('/test/dom?scenario=inline');
 		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 2, 5);
+		await setSelectionAroundInlineAtom(page, {
+			blockIndex: 1,
+			startSide: 'before',
+			startOffset: 5
+		});
 
 		const forwardWasPrevented = await dispatchBeforeInput(page, {
 			inputType: 'deleteContentForward',
@@ -1712,7 +1809,11 @@ test.describe('mobile browser beforeinput behavior', () => {
 
 		await page.goto('/test/dom?scenario=inline');
 		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 3, 0);
+		await setSelectionAroundInlineAtom(page, {
+			blockIndex: 1,
+			startSide: 'after',
+			startOffset: 0
+		});
 
 		const backwardWasPrevented = await dispatchStructuralDeleteWithNativeDomDrift(
 			page,
@@ -1732,7 +1833,11 @@ test.describe('mobile browser beforeinput behavior', () => {
 
 		await page.goto('/test/dom?scenario=inline');
 		await waitForEditorReady(page);
-		await setSelectionByTextIndex(page, 2, 5);
+		await setSelectionAroundInlineAtom(page, {
+			blockIndex: 1,
+			startSide: 'before',
+			startOffset: 5
+		});
 
 		const forwardWasPrevented = await dispatchStructuralDeleteWithNativeDomDrift(
 			page,

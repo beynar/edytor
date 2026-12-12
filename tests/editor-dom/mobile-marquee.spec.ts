@@ -19,7 +19,7 @@ const open = async (page: Page) => {
 const selected = (page: Page) =>
 	page.evaluate(() => {
 		const edytor = (window as unknown as { __EDYTOR__: any }).__EDYTOR__;
-		return [...edytor.selection.selectedBlocks].map((block: { id: string }) => block.id);
+		return edytor.selection?.kind === 'blocks' ? edytor.selection.ids : [];
 	});
 
 test('a touch drag from the margin or from below the last block selects no block', async ({
@@ -72,7 +72,7 @@ test('a touch drag from the margin or from below the last block selects no block
 	await page.touchscreen.tap(c.x + 60, c.y + c.height + 14);
 	expect(await selected(page)).toEqual([]);
 	const count = await page.evaluate(
-		() => (window as unknown as { __EDYTOR__: any }).__EDYTOR__.value.children.length
+		() => (window as unknown as { __EDYTOR__: any }).__EDYTOR__.doc.children(null).length
 	);
 	expect(count).toBe(3);
 	await expect(page.locator('[data-edytor-marquee]')).toHaveCount(0);

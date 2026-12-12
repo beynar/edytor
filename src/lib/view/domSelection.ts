@@ -133,10 +133,11 @@ const findLeafOffset = (
 };
 
 const edgeBlockEl = (root: HTMLElement, last = false): HTMLElement | null => {
-	const list = root.querySelectorAll<HTMLElement>(C_SEL);
-	if (list.length) return (last ? list[list.length - 1]! : list[0]!).closest<HTMLElement>(B_SEL);
-	const bs = root.querySelectorAll<HTMLElement>(B_SEL);
-	return bs.length ? (last ? bs[bs.length - 1]! : bs[0]!) : null;
+	const pick = (s: string) => {
+		const l = root.querySelectorAll<HTMLElement>(s);
+		return l[last ? l.length - 1 : 0] ?? null;
+	};
+	return pick(C_SEL)?.closest<HTMLElement>(B_SEL) ?? pick(B_SEL);
 };
 
 /** Resolve a DOM `(node, offset)` inside `host` to a single canonical `Point = { block, offset }`. */

@@ -6,7 +6,8 @@
  * a retry).
  *
  * - `ci.yml` runs on every push and pull request: the static checks, the
- *   unit, crdt, dom and room lanes and the bundle size budget always, Playwright Chromium sharded on a
+ *   unit, crdt, dom and room lanes and the bundle size budget always, Playwright Chromium sharded,
+ *   mobile Chromium (Pixel 5), and hosted Miniflare on a
  *   pull request (and when a caller or a manual run asks, `browsers`); its
  *   gate job needs every other job, and only the pull request run's is
  *   named `CI passed`, the one check branch protection requires (a push run
@@ -114,6 +115,16 @@ describe('ci.yml — the gate on every push and pull request (D9)', () => {
 		expect(name).toBeDefined();
 		expect(job).toMatch(/^ {4}if: github\.event_name == 'pull_request' \|\| inputs\.browsers$/m);
 		expect(runs(job).join('\n')).toMatch(/--shard=\$\{\{ matrix\.shard \}\}\/\d/);
+	});
+
+	it('runs Playwright mobile Chromium on a pull request (or when a caller asks)', () => {
+		const mobile = jobs(ci).get('mobile');
+		expect(mobile).toBeDefined();
+		expect(mobile!).toMatch(
+			/^ {4}if: github\.event_name == 'pull_request' \|\| inputs\.browsers$/m
+		);
+		expect(runs(mobile!).join('\n')).toContain('pnpm test:integration --project=mobile-chromium');
+		expect(runs(mobile!).join('\n')).toMatch(/playwright install --with-deps chromium/);
 	});
 
 	it('runs the hosted Miniflare + browser lane on a pull request (or when a caller asks) with all 3 engines', () => {

@@ -71,7 +71,7 @@ test.describe('mobile input rules and trigger menus', () => {
 		await softType(page, 'hi @tur');
 		await expect(items(page)).toHaveCount(1);
 		await items(page).first().tap();
-		await expect(page.locator('[data-edytor-mention]')).toHaveText('@Alan Turing');
+		await expect(page.locator('.edytor-mention')).toHaveText('@Alan Turing');
 		await expect.poll(() => firstBlock(page)).toBe('hi [mention:Alan Turing]');
 		issues.assertClean();
 	});

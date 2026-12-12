@@ -395,6 +395,22 @@
 		return null;
 	};
 
+	let noHover = $state(false);
+	$effect(() => {
+		const win = hostEl?.ownerDocument.defaultView;
+		if (!win?.matchMedia) {
+			noHover = false;
+			return;
+		}
+		const mq = win.matchMedia('(hover: none)');
+		noHover = mq.matches;
+		const onChange = (event: MediaQueryListEvent) => {
+			noHover = event.matches;
+		};
+		mq.addEventListener?.('change', onChange);
+		return () => mq.removeEventListener?.('change', onChange);
+	});
+
 	let handleHovering = $state(false);
 	let handleCloseTimer: ReturnType<typeof setTimeout> | null = null;
 	const cancelHandleClose = () => {
@@ -417,12 +433,15 @@
 	$effect(() => {
 		const ctrl = handlesCtrl;
 		const root = hostEl;
-		if (!ctrl || !root) {
+		if (!ctrl || !root || noHover) {
+			cancelHandleClose();
 			handleHovering = false;
+			ctrl?.hover(null);
 			return;
 		}
 		const doc = root.ownerDocument;
 		const onMove = (event: PointerEvent) => {
+			if (event.pointerType === 'touch') return;
 			// Never move the block handle while a block menu is open or a block drag is active.
 			if (blockMenuOpen || dndActive) return;
 			if (!(event.target instanceof Node)) {
@@ -993,7 +1012,12 @@
 		root.setAttribute('data-edytor-chrome-active', 'true');
 		const codeMounts = new Map<
 			BlockId,
-			{ slot: HTMLElement; header: HTMLElement; inst: Record<string, unknown> }
+			{
+				slot: HTMLElement;
+				header: HTMLElement;
+				fallbackCopy: HTMLElement | null;
+				inst: Record<string, unknown>;
+			}
 		>();
 		const mediaMounts = new Map<
 			BlockId,
@@ -1013,6 +1037,9 @@
 			if (!entry) return;
 			void unmount(entry.inst);
 			entry.slot.remove();
+			if (entry.fallbackCopy?.isConnected) {
+				entry.fallbackCopy.setAttribute('data-edytor-code-copy', '');
+			}
 			codeMounts.delete(id);
 			if (codeLangTarget?.blockId === id) codeLangTarget = null;
 		};
@@ -1044,6 +1071,10 @@
 					return;
 				}
 				if (prev) dropCode(id);
+				const fallbackCopy = header.querySelector(
+					':scope > .edytor-code-copy-btn'
+				) as HTMLElement | null;
+				fallbackCopy?.removeAttribute('data-edytor-code-copy');
 				const slot = root.ownerDocument.createElement('div');
 				slot.className = 'edytor-code-header-slot';
 				slot.setAttribute('data-edytor-control', '');
@@ -1060,7 +1091,7 @@
 						}
 					}
 				});
-				codeMounts.set(id, { slot, header, inst });
+				codeMounts.set(id, { slot, header, fallbackCopy, inst });
 				return;
 			}
 			dropCode(id);
@@ -1137,6 +1168,9 @@
 			for (const entry of codeMounts.values()) {
 				void unmount(entry.inst);
 				entry.slot.remove();
+				if (entry.fallbackCopy?.isConnected) {
+					entry.fallbackCopy.setAttribute('data-edytor-code-copy', '');
+				}
 			}
 			codeMounts.clear();
 			for (const entry of mediaMounts.values()) {
@@ -1495,7 +1529,7 @@
 			draggable={Boolean(dnd)}
 			readonly={isReadonly}
 			pinnedBlockId={blockMenuOpen ? blockMenuBlockId : null}
-			hidden={dndActive || (!handleHovering && !blockMenuOpen)}
+			hidden={dndActive || (!noHover && !handleHovering && !blockMenuOpen)}
 			onAdd={slashCtrl ? openPlusInsertMenu : undefined}
 			onOpenMenu={openBlockMenu}
 		/>

@@ -155,7 +155,13 @@ export const attachMarquee = (
 	};
 
 	const onPointerDown = (e: MouseEvent) => {
-		if (destroyed || e.button !== 0 || e.defaultPrevented || isBlockTextTarget(host, e.target))
+		if (
+			destroyed ||
+			e.button !== 0 ||
+			e.defaultPrevented ||
+			(e as PointerEvent).pointerType === 'touch' ||
+			isBlockTextTarget(host, e.target)
+		)
 			return;
 		armed = true;
 		active = cancelled = false;

@@ -185,9 +185,10 @@ test.describe('table spans: CSS Grid colspan & rowspan', () => {
 		await page.mouse.up();
 		await expect.poll(() => selectedCellIds(page)).toEqual(['A', 'B', 'D', 'E']);
 
-		// Open the real TableChrome row grip menu and click "Merge cells"
-		await openGripMenu(page, 'row', 'A');
-		const mergeBtn = page.locator('[data-testid="table-menu-merge-cells"]');
+		// Floating Merge cells corner pill appears automatically with accessible toolbar & button names (P1 #3)
+		const spanBar = page.getByRole('toolbar', { name: 'Table cell actions' });
+		await expect(spanBar).toBeVisible();
+		const mergeBtn = spanBar.getByRole('button', { name: 'Merge cells' });
 		await expect(mergeBtn).toBeVisible();
 		await mergeBtn.click();
 
@@ -196,14 +197,18 @@ test.describe('table spans: CSS Grid colspan & rowspan', () => {
 		await expect(cellA).toHaveAttribute('data-edytor-table-colspan', '2');
 		await expect(cellA).toHaveAttribute('data-edytor-table-rowspan', '2');
 
-		for (const cid of ['B', 'D', 'E']) {
-			const covered = page.locator(`[data-edytor-block="${cid}"]`);
-			await expect(covered).toHaveAttribute('data-edytor-table-covered', 'true');
+		const coveredAfterMerge = page.locator(
+			'[data-edytor-block="T"] [data-edytor-table-covered="true"]'
+		);
+		await expect(coveredAfterMerge).toHaveCount(3);
+		for (let i = 0; i < 3; i++) {
+			const covered = coveredAfterMerge.nth(i);
 			await expect(covered).toHaveAttribute('aria-hidden', 'true');
-			expect(await covered.evaluate((el) => getComputedStyle(el).display), `${cid} display`).toBe(
-				'none'
-			);
-			expect(await covered.boundingBox(), `${cid} boundingBox`).toBeNull();
+			expect(
+				await covered.evaluate((el) => getComputedStyle(el).display),
+				`covered[${i}] display`
+			).toBe('none');
+			expect(await covered.boundingBox(), `covered[${i}] boundingBox`).toBeNull();
 		}
 
 		await expect
@@ -257,36 +262,39 @@ test.describe('table spans: CSS Grid colspan & rowspan', () => {
 		await page.keyboard.press('ArrowUp');
 		await expect.poll(async () => (await caret(page)).block).toBe('A');
 
-		// Open TableChrome row grip menu on A and click "Split cell"
-		await openGripMenu(page, 'row', 'A');
-		const splitBtn = page.locator('[data-testid="table-menu-split-cell"]');
+		// Floating Split cell corner pill appears with accessible button name when caret is inside merged A
+		const splitBtn = page.getByRole('button', { name: 'Split cell' });
 		await expect(splitBtn).toBeVisible();
 		await splitBtn.click();
 
-		// All 4 cells visible again (~120px wide), span & covered attributes removed
+		// All 9 cells visible again (~120px wide), span & covered attributes removed, editor retains focus (P2 #10)
 		await expect(cellA).not.toHaveAttribute('data-edytor-table-colspan');
 		await expect(cellA).not.toHaveAttribute('data-edytor-table-rowspan');
-		for (const cid of ['A', 'B', 'D', 'E']) {
-			const el = page.locator(`[data-edytor-block="${cid}"]`);
-			await expect(el).not.toHaveAttribute('data-edytor-table-covered');
-			const b = await el.boundingBox();
-			expect(b, `${cid} visible after split`).not.toBeNull();
+		await expect(
+			page.locator('[data-edytor-block="T"] [data-edytor-table-covered="true"]')
+		).toHaveCount(0);
+		const allCellsAfterSplit = page.locator(
+			'[data-edytor-block="T"] [data-edytor-type="tableCell"]'
+		);
+		await expect(allCellsAfterSplit).toHaveCount(9);
+		for (let i = 0; i < 9; i++) {
+			const b = await allCellsAfterSplit.nth(i).boundingBox();
+			expect(b, `cell[${i}] visible after split`).not.toBeNull();
 			expect(Math.abs(b!.width - 120)).toBeLessThanOrEqual(3);
 		}
 
-		// Ensure editor host holds focus for Mod+Z / Mod+Shift+Z
-		await page.locator('[data-edytor]').focus();
+		// Editor host automatically holds focus after Split click (P2 #10)
+		expect(
+			await page.evaluate(() => document.activeElement === document.querySelector('[data-edytor]'))
+		).toBe(true);
 
-		// Mod+Z #1: undoes Split -> restores 2×2 merged state (~240px wide, B/D/E hidden)
+		// Mod+Z #1: undoes Split -> restores 2×2 merged state (~240px wide, 3 covered cells hidden)
 		await page.keyboard.press(`${modKey}+z`);
 		await expect(cellA).toHaveAttribute('data-edytor-table-colspan', '2');
 		await expect(cellA).toHaveAttribute('data-edytor-table-rowspan', '2');
-		for (const cid of ['B', 'D', 'E']) {
-			await expect(page.locator(`[data-edytor-block="${cid}"]`)).toHaveAttribute(
-				'data-edytor-table-covered',
-				'true'
-			);
-			expect(await page.locator(`[data-edytor-block="${cid}"]`).boundingBox()).toBeNull();
+		await expect(coveredAfterMerge).toHaveCount(3);
+		for (let i = 0; i < 3; i++) {
+			expect(await coveredAfterMerge.nth(i).boundingBox()).toBeNull();
 		}
 		expect(Math.abs((await blockBox(page, 'A')).width - 240)).toBeLessThanOrEqual(3);
 
@@ -329,8 +337,9 @@ test.describe('table spans: CSS Grid colspan & rowspan', () => {
 				['G', 'H', 'I']
 			]);
 		expect(Math.abs((await blockBox(page, 'A')).width - 240)).toBeLessThanOrEqual(3);
-		for (const cid of ['B', 'D', 'E']) {
-			expect(await page.locator(`[data-edytor-block="${cid}"]`).boundingBox()).toBeNull();
+		await expect(coveredAfterMerge).toHaveCount(3);
+		for (let i = 0; i < 3; i++) {
+			expect(await coveredAfterMerge.nth(i).boundingBox()).toBeNull();
 		}
 
 		issues.assertClean();
@@ -621,6 +630,100 @@ test.describe('table spans: CSS Grid colspan & rowspan', () => {
 		expect(Math.abs(boxA.x - boxD.x)).toBeLessThanOrEqual(2);
 		expect(Math.abs(boxC.x - boxF.x)).toBeLessThanOrEqual(2);
 		expect(boxC.x).toBeGreaterThanOrEqual(boxA.x + boxA.width - 2);
+
+		issues.assertClean();
+	});
+
+	test('P1 #2 + P2 #7 + P2 #8 + P2 #10 + P3 #14: expanded text hides split bar, offscreen hides bar, scroll wrapper blocks marquee, Alt+F10 keyboard access, grips hide on merge', async ({
+		page
+	}) => {
+		const issues = trackPageIssues(page);
+		await open(page, [
+			...Array.from({ length: 18 }, (_, i) => paragraph(`top${i}`, `filler line ${i}`)),
+			makeTable([
+				{
+					id: 'R1',
+					cells: [
+						{ id: 'A', col: 'c1', text: 'HelloWorld', rowspan: 2 },
+						{ id: 'B', col: 'c2', text: 'B' },
+						{ id: 'C', col: 'c3', text: 'C' }
+					]
+				},
+				{
+					id: 'R2',
+					cells: [
+						{ id: 'D', col: 'c1', text: '' },
+						{ id: 'E', col: 'c2', text: 'E' },
+						{ id: 'F', col: 'c3', text: 'F' }
+					]
+				}
+			]),
+			...Array.from({ length: 24 }, (_, i) => paragraph(`bot${i}`, `bottom line ${i}`))
+		]);
+
+		// Scroll table into view
+		await page.locator('[data-edytor-block="A"]').scrollIntoViewIfNeeded();
+
+		// P1 #2: double-click word inside merged 120px cell -> formatting toolbar opens, split bar is hidden
+		const contentA = page.locator('[data-edytor-block="A"] [data-edytor-content]').first();
+		await contentA.dblclick();
+		await expect(page.getByRole('toolbar', { name: 'Text formatting' })).toBeVisible();
+		await expect(page.locator('[data-testid="table-span-split"]')).toHaveCount(0);
+
+		// Collapse caret inside A -> split bar appears, then scroll table completely offscreen (P2 #7)
+		await page.keyboard.press('ArrowRight');
+		const splitBtn = page.getByRole('button', { name: 'Split cell' });
+		await expect(splitBtn).toBeVisible();
+
+		await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+		await expect
+			.poll(() =>
+				page.evaluate(() => {
+					const bar = document.querySelector<HTMLElement>('[data-edytor-table-span-bar]');
+					return bar ? getComputedStyle(bar).visibility : 'gone';
+				})
+			)
+			.toBe('hidden');
+		await expect(splitBtn).not.toBeVisible();
+
+		// Scroll back -> split bar visible again; Alt+F10 focuses Split button, Enter splits & restores focus to editor (P2 #10)
+		await page.locator('[data-edytor-block="A"]').scrollIntoViewIfNeeded();
+		await expect(splitBtn).toBeVisible();
+		await page.locator('[data-edytor]').focus();
+		await page.keyboard.press('Alt+F10');
+		await expect(splitBtn).toBeFocused();
+		await page.keyboard.press('Enter');
+		await expect(page.locator('[data-edytor-block="A"]')).not.toHaveAttribute(
+			'data-edytor-table-rowspan'
+		);
+		expect(
+			await page.evaluate(() => document.activeElement === document.querySelector('[data-edytor]'))
+		).toBe(true);
+
+		// P2 #8: drag from .v9-table-scroll beside fixed-width table into cell C -> no marquee box
+		const scrollBox = (await page.locator('[data-edytor-table-scroll]').first().boundingBox())!;
+		const boxC = await blockBox(page, 'C');
+		const rightEdgeX = Math.min(scrollBox.x + scrollBox.width - 8, boxC.x + boxC.width + 24);
+		if (rightEdgeX > boxC.x + boxC.width + 2) {
+			await page.mouse.move(rightEdgeX, boxC.y + boxC.height / 2);
+			await page.mouse.down();
+			await page.mouse.move(boxC.x + boxC.width / 2, boxC.y + boxC.height / 2, { steps: 4 });
+			await expect(page.locator('[data-edytor-marquee]')).toHaveCount(0);
+			await page.mouse.up();
+		}
+
+		// P3 #14: drag-select B..E (hover ends on E so grips anchor to E), merge -> grips hide immediately (never jump to y=8/x=8)
+		const boxB = await blockBox(page, 'B');
+		const boxE = await blockBox(page, 'E');
+		await page.mouse.move(boxB.x + boxB.width / 2, boxB.y + boxB.height / 2);
+		await page.mouse.down();
+		await page.mouse.move(boxE.x + boxE.width / 2, boxE.y + boxE.height / 2, { steps: 5 });
+		await page.mouse.up();
+		const mergeBtn = page.getByRole('button', { name: 'Merge cells' });
+		await expect(mergeBtn).toBeVisible();
+		await mergeBtn.click();
+		await expect(page.locator('[data-edytor-table-grip="row"]')).toHaveCount(0);
+		await expect(page.locator('[data-edytor-table-grip="column"]')).toHaveCount(0);
 
 		issues.assertClean();
 	});

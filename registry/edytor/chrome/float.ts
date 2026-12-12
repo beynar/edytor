@@ -24,6 +24,8 @@ export type FloatOptions = {
 	gap?: OffsetOptions;
 	/** Where it goes when `placement` has no room (default: the opposite side). */
 	fallback?: Placement[];
+	/** Hide the floating node when the anchor rectangle has zero width or height (e.g. scrolled out of view). */
+	clip?: boolean;
 };
 
 export type RectLike = {
@@ -94,7 +96,7 @@ export const caretAnchor = (host?: () => HTMLElement | null | undefined): Virtua
 export const float =
 	(
 		anchor: () => VirtualElement | Element | null | undefined,
-		{ placement = 'bottom-start', gap = 8, fallback }: FloatOptions = {}
+		{ placement = 'bottom-start', gap = 8, fallback, clip = false }: FloatOptions = {}
 	): Attachment<HTMLElement> =>
 	(node) => {
 		const reference = anchor();
@@ -106,8 +108,25 @@ export const float =
 		let disposed = false;
 		let lastX = '';
 		let lastY = '';
+		let hidden = false;
 		const update = () => {
 			if (disposed) return;
+			if (clip) {
+				const rr = reference.getBoundingClientRect();
+				if (rr.width <= 0 || rr.height <= 0) {
+					if (!hidden) {
+						hidden = true;
+						node.style.visibility = 'hidden';
+						node.style.pointerEvents = 'none';
+					}
+					return;
+				}
+				if (hidden) {
+					hidden = false;
+					node.style.visibility = '';
+					node.style.pointerEvents = '';
+				}
+			}
 			void computePosition(reference, node, {
 				strategy: 'fixed',
 				placement,

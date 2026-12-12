@@ -1699,6 +1699,7 @@ type SpanPeerOp =
 
 type CollabSpanHistory = {
 	readonly seedFilled: boolean;
+	readonly preMerge: boolean;
 	readonly peers: 2 | 3;
 	readonly ops0: readonly SpanPeerOp[];
 	readonly ops1: readonly SpanPeerOp[];
@@ -1786,6 +1787,7 @@ const spanPeerOpArb: fc.Arbitrary<SpanPeerOp> = fc.oneof(
 
 const collabSpanArb: fc.Arbitrary<CollabSpanHistory> = fc.record({
 	seedFilled: fc.boolean(),
+	preMerge: fc.boolean(),
 	peers: fc.constantFrom(2 as const, 3 as const),
 	ops0: fc.array(spanPeerOpArb, { minLength: 1, maxLength: 5 }),
 	ops1: fc.array(spanPeerOpArb, { minLength: 1, maxLength: 5 }),
@@ -2005,7 +2007,9 @@ oracleProperty({
 			'merge-vs-concurrent-type',
 			'concurrent-colspan-vs-rowspan',
 			'concurrent-l-shape-overlap',
-			'concurrent-delete-vs-merge'
+			'concurrent-delete-vs-merge',
+			'concurrent-identical-merge',
+			'concurrent-anchor-row-and-col-delete'
 		],
 		constructed: [
 			{
@@ -2014,6 +2018,7 @@ oracleProperty({
 				build: (base): CollabSpanHistory => ({
 					...base,
 					seedFilled: true,
+					preMerge: false,
 					peers: 2,
 					ops0: [{ kind: 'merge', r0: 0, c0: 0, r1: 0, c1: 1 }],
 					ops1: [{ kind: 'type', r: 0, c: 1, text: 'hello' }],
@@ -2027,6 +2032,7 @@ oracleProperty({
 				build: (base): CollabSpanHistory => ({
 					...base,
 					seedFilled: false,
+					preMerge: false,
 					peers: 2,
 					ops0: [{ kind: 'merge', r0: 0, c0: 0, r1: 0, c1: 1 }],
 					ops1: [{ kind: 'merge', r0: 0, c0: 1, r1: 1, c1: 1 }],
@@ -2040,6 +2046,7 @@ oracleProperty({
 				build: (base): CollabSpanHistory => ({
 					...base,
 					seedFilled: true,
+					preMerge: false,
 					peers: 2,
 					ops0: [{ kind: 'merge', r0: 0, c0: 0, r1: 0, c1: 1 }],
 					ops1: [{ kind: 'merge', r0: 0, c0: 1, r1: 1, c1: 1 }],
@@ -2053,6 +2060,7 @@ oracleProperty({
 				build: (base): CollabSpanHistory => ({
 					...base,
 					seedFilled: false,
+					preMerge: false,
 					peers: 2,
 					ops0: [{ kind: 'merge', r0: 0, c0: 1, r1: 1, c1: 1 }],
 					ops1: [{ kind: 'merge', r0: 1, c0: 0, r1: 1, c1: 1 }],
@@ -2066,6 +2074,7 @@ oracleProperty({
 				build: (base): CollabSpanHistory => ({
 					...base,
 					seedFilled: true,
+					preMerge: false,
 					peers: 3,
 					ops0: [{ kind: 'merge', r0: 0, c0: 0, r1: 2, c1: 1 }, { kind: 'undo' }, { kind: 'redo' }],
 					ops1: [{ kind: 'del-row', idx: 2 }],
@@ -2079,6 +2088,7 @@ oracleProperty({
 				build: (base): CollabSpanHistory => ({
 					...base,
 					seedFilled: false,
+					preMerge: false,
 					peers: 2,
 					ops0: [
 						{ kind: 'move-col', from: 0, to: 3 },
@@ -2092,6 +2102,34 @@ oracleProperty({
 					scheduleChoices: [0, 0],
 					duplicateUpdates: false,
 					concurrentNormalize: false
+				})
+			},
+			{
+				name: 'concurrent-identical-merge-no-dup',
+				enters: ['concurrent-identical-merge'],
+				build: (base): CollabSpanHistory => ({
+					...base,
+					seedFilled: true,
+					preMerge: false,
+					peers: 2,
+					ops0: [{ kind: 'merge', r0: 0, c0: 0, r1: 0, c1: 1 }],
+					ops1: [{ kind: 'merge', r0: 0, c0: 0, r1: 0, c1: 1 }],
+					ops2: [],
+					concurrentNormalize: true
+				})
+			},
+			{
+				name: 'concurrent-anchor-row-and-col-delete',
+				enters: ['concurrent-anchor-row-and-col-delete'],
+				build: (base): CollabSpanHistory => ({
+					...base,
+					seedFilled: true,
+					preMerge: true,
+					peers: 2,
+					ops0: [{ kind: 'del-row', idx: 0 }],
+					ops1: [{ kind: 'del-col', idx: 0 }],
+					ops2: [],
+					concurrentNormalize: true
 				})
 			}
 		]
@@ -2125,6 +2163,14 @@ oracleProperty({
 				const aVert = a.r1 > a.r0 && a.c1 === a.c0;
 				const bHoriz = b.c1 > b.c0 && b.r1 === b.r0;
 				const bVert = b.r1 > b.r0 && b.c1 === b.c0;
+				if (
+					a.r0 === b.r0 &&
+					a.r1 === b.r1 &&
+					a.c0 === b.c0 &&
+					a.c1 === b.c1 &&
+					(a.r1 > a.r0 || a.c1 > a.c0)
+				)
+					s.add('concurrent-identical-merge');
 				if ((aHoriz && bVert) || (aVert && bHoriz)) {
 					const hBox = aHoriz ? a : b;
 					const vBox = aVert ? a : b;
@@ -2138,6 +2184,12 @@ oracleProperty({
 			(hasMerge(h.ops1) && (hasDel(h.ops0) || hasDel(h.ops2)))
 		)
 			s.add('concurrent-delete-vs-merge');
+		if (
+			h.preMerge &&
+			h.ops0.some((o) => o.kind === 'del-row') &&
+			h.ops1.some((o) => o.kind === 'del-col')
+		)
+			s.add('concurrent-anchor-row-and-col-delete');
 		return s;
 	},
 	driver: async (h, observe) => {
@@ -2156,7 +2208,13 @@ oracleProperty({
 		}
 
 		// Track tokens typed by peers whose cells were NOT deleted by any peer (must survive visibly!)
-		const typedTokens: { cellId: BlockId; tok: string; peer: number }[] = [];
+		const typedTokens: {
+			cellId: BlockId;
+			origRowId: BlockId | null;
+			origColId: string;
+			tok: string;
+			peer: number;
+		}[] = [];
 		const deletedRowIds = new Set<BlockId>();
 		const deletedColIds = new Set<string>();
 		const peerHadUndo = new Set<number>();
@@ -2211,9 +2269,11 @@ oracleProperty({
 						const tok = `${op.text}_${pi}_${oi}`;
 						ed.setSelection(caret(cid, ed.doc.lengthOf(cid)));
 						const actualCell = ed.selection?.kind === 'range' ? ed.selection.anchor.block : cid;
+						const origRowId = ed.doc.parentOf(actualCell);
+						const origColId = String(ed.doc.block(actualCell)?.data.column ?? '');
 						insertText(ed, tok);
 						ed.backend.stopCapturing();
-						typedTokens.push({ cellId: actualCell, tok, peer: pi });
+						typedTokens.push({ cellId: actualCell, origRowId, origColId, tok, peer: pi });
 						break;
 					}
 					case 'add-row':
@@ -2264,8 +2324,17 @@ oracleProperty({
 		let preRoomParity = false;
 
 		const activeOpLists = [h.ops0, h.ops1, h.ops2].slice(0, h.peers);
+		const preMergedTokens: string[] = [];
 
 		try {
+			if (h.preMerge) {
+				if (selectSpanBox(editors[0]!, 0, 0, 1, 1) && mergeTableCells(editors[0]!)) {
+					editors[0]!.backend.stopCapturing();
+					fullSync();
+					for (const box of outboxes) box.length = 0;
+					if (h.seedFilled) preMergedTokens.push('v00', 'v01', 'v10', 'v11');
+				}
+			}
 			for (let i = 0; i < h.peers; i++) applySpanOps(i, activeOpLists[i]!);
 
 			// Deliver incremental updates out of order & optionally duplicated via scheduleFrom
@@ -2336,6 +2405,8 @@ oracleProperty({
 			const visibleTexts = [...g0.spans.keys()].map((id) => d0.textOf(id));
 			for (const t of typedTokens) {
 				if (peerHadUndo.has(t.peer)) continue;
+				if ((t.origRowId && deletedRowIds.has(t.origRowId)) || deletedColIds.has(t.origColId))
+					continue;
 				const blk = d0.block(t.cellId);
 				if (!blk) continue;
 				const rid = d0.parentOf(t.cellId);
@@ -2344,6 +2415,28 @@ oracleProperty({
 				if (!visibleTexts.some((txt) => txt.includes(t.tok))) {
 					visibleTextPreserved = false;
 					break;
+				}
+			}
+			// P0 #1: pre-merged anchor tokens must survive when at least one row (R0/R1) and one col (c1/c2) of the 2x2 span survived and no peer undid
+			if (
+				preMergedTokens.length &&
+				visibleTextPreserved &&
+				!peerHadUndo.size &&
+				!(deletedRowIds.has('R0') && deletedRowIds.has('R1')) &&
+				!(deletedColIds.has('c1') && deletedColIds.has('c2'))
+			) {
+				const allVis = visibleTexts.join('\n');
+				if (!preMergedTokens.every((tok) => allVis.includes(tok))) visibleTextPreserved = false;
+			}
+			// P1 #4 multiplicity law: when seeded filled, no seed token (v{r}{c}) may ever appear more than once!
+			if (h.seedFilled && visibleTextPreserved) {
+				const allVis = visibleTexts.join('\n');
+				for (const m of allVis.matchAll(/\bv[0-2][0-2]\b/g)) {
+					const tok = m[0]!;
+					if (allVis.split(tok).length - 1 > 1) {
+						visibleTextPreserved = false;
+						break;
+					}
 				}
 			}
 		}

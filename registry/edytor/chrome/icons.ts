@@ -142,6 +142,10 @@ const ICONS: Record<string, string> = {
 	'table.header-column': table('M7.5 3.5v13', 'M3 4h4.5v12H3z'),
 	'table.full-width': table('M5.5 10h9M7.5 8l-2 2 2 2M12.5 8l2 2-2 2'),
 	'table.distribute-columns': table('M7.5 3.5v13M12.5 3.5v13'),
+	'table.merge-cells': table('M4.5 10h4M6.8 8l1.7 2-1.7 2M15.5 10h-4M13.2 8L11.5 10l1.7 2'),
+	'table.split-cell': table(
+		'M10 3.5v13M8 10H4.5M6.2 8.2L4.5 10l1.7 1.8M12 10h3.5M13.8 8.2L15.5 10l-1.7 1.8'
+	),
 	'table.left': arrow(-90),
 	'table.right': arrow(90),
 	'columns.2': columns(2),

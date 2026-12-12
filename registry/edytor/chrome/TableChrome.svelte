@@ -10,9 +10,7 @@
 		'move-left': 'table.left',
 		'move-right': 'table.right',
 		'delete-row': 'action.delete',
-		'delete-column': 'action.delete',
-		'merge-cells': 'table.merge-cells',
-		'split-cell': 'table.split-cell'
+		'delete-column': 'action.delete'
 	};
 </script>
 
@@ -21,8 +19,6 @@
 	import {
 		addTableColumn,
 		addTableRow,
-		canMergeTableCells,
-		canSplitTableCell,
 		deleteTableColumn,
 		deleteTableRow,
 		mergeTableCells,
@@ -54,6 +50,9 @@
 		kind = 'row',
 		mode = 'menu',
 		anchor = null,
+		host = null,
+		canMerge = false,
+		canSplit = false,
 		onOpenMenu,
 		onDragChange,
 		onClose
@@ -65,12 +64,28 @@
 		rowIndex?: number;
 		colIndex?: number;
 		kind?: 'row' | 'column';
-		mode?: 'grip' | 'menu' | 'add';
+		mode?: 'grip' | 'menu' | 'add' | 'span';
 		anchor?: Element | VirtualElement | null;
+		host?: HTMLElement | null;
+		canMerge?: boolean;
+		canSplit?: boolean;
 		onOpenMenu?: (trigger: HTMLElement) => void;
 		onDragChange?: (dragging: boolean) => void;
 		onClose?: () => void;
 	} = $props();
+
+	let spanBarEl = $state<HTMLElement | null>(null);
+	$effect(() => {
+		if (mode !== 'span' || !host) return;
+		const onHostKey = (e: KeyboardEvent) => {
+			if (e.altKey && e.key === 'F10' && spanBarEl) {
+				e.preventDefault();
+				spanBarEl.querySelector<HTMLElement>('button')?.focus();
+			}
+		};
+		host.addEventListener('keydown', onHostKey);
+		return () => host.removeEventListener('keydown', onHostKey);
+	});
 
 	let selectedIndex = $state(0);
 	let dragging = $state(false);
@@ -289,35 +304,8 @@
 		return rows.length ? editor.doc.children(rows[0]!).length : 0;
 	});
 
-	const spanItems = $derived<MenuAction[]>([
-		...(canMergeTableCells(editor)
-			? [
-					{
-						id: 'merge-cells',
-						label: 'Merge cells',
-						run: () => {
-							mergeTableCells(editor);
-							onClose?.();
-						}
-					}
-				]
-			: []),
-		...(canSplitTableCell(editor)
-			? [
-					{
-						id: 'split-cell',
-						label: 'Split cell',
-						run: () => {
-							splitTableCell(editor);
-							onClose?.();
-						}
-					}
-				]
-			: [])
-	]);
-
-	const items = $derived<MenuAction[]>([
-		...(kind === 'row'
+	const items = $derived<MenuAction[]>(
+		kind === 'row'
 			? [
 					{
 						id: 'insert-above',
@@ -401,9 +389,8 @@
 							onClose?.();
 						}
 					}
-				]),
-		...spanItems
-	]);
+				]
+	);
 
 	const labelFor = (item: MenuAction) =>
 		words.table[item.id.replace(/-./g, (m) => m[1]!.toUpperCase())] ?? item.label ?? item.id;
@@ -463,6 +450,52 @@
 				>{labelFor(item)}</Button
 			>
 		{/each}
+	</div>
+{:else if mode === 'span'}
+	<div
+		class="table-span-bar"
+		data-edytor-table-span-bar
+		role="toolbar"
+		tabindex="-1"
+		aria-label="Table cell actions"
+		bind:this={spanBarEl}
+		onmousedown={keepFocus}
+		onkeydown={(e) => {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				host?.focus({ preventScroll: true });
+			}
+		}}
+		{@attach anchor ? float(() => anchor, { placement: 'top-end', gap: 6, clip: true }) : () => {}}
+	>
+		{#if canMerge}
+			<Button
+				variant="ghost"
+				class="table-span-btn"
+				data-testid="table-span-merge"
+				onmousedown={keepFocus}
+				onclick={() => {
+					mergeTableCells(editor);
+					host?.focus({ preventScroll: true });
+				}}
+				style={css({ '--table-span-icon': iconOf('table.merge-cells') })}
+				>{words.table.mergeCells}</Button
+			>
+		{/if}
+		{#if canSplit}
+			<Button
+				variant="ghost"
+				class="table-span-btn"
+				data-testid="table-span-split"
+				onmousedown={keepFocus}
+				onclick={() => {
+					splitTableCell(editor);
+					host?.focus({ preventScroll: true });
+				}}
+				style={css({ '--table-span-icon': iconOf('table.split-cell') })}
+				>{words.table.splitCell}</Button
+			>
+		{/if}
 	</div>
 {:else if mode === 'add'}
 	<Button
@@ -550,29 +583,77 @@
 			0 9px 24px var(--border);
 		pointer-events: auto;
 	}
+	.table-span-bar {
+		z-index: 44;
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		padding: 2px;
+		border-radius: 7px;
+		background: var(--edytor-menu-background, var(--popover));
+		box-shadow:
+			0 0 0 1px var(--border),
+			0 4px 12px rgba(0, 0, 0, 0.08);
+		pointer-events: auto;
+	}
+	:global(.table-span-btn) {
+		display: inline-flex;
+		align-items: center;
+		justify-content: flex-start;
+		gap: 5px;
+		height: 24px;
+		padding: 0 8px;
+		border: none;
+		border-radius: 5px;
+		background: transparent;
+		color: var(--popover-foreground);
+		font: inherit;
+		font-size: 12px;
+		font-weight: 500;
+		line-height: 1;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	:global(.table-span-btn[style*='--table-span-icon']::before) {
+		content: '';
+		flex: none;
+		width: 15px;
+		height: 15px;
+		background: currentColor;
+		-webkit-mask: var(--table-span-icon) center / 15px no-repeat;
+		mask: var(--table-span-icon) center / 15px no-repeat;
+	}
+	:global(.table-span-btn:hover),
+	:global(.table-span-btn:focus-visible) {
+		background: var(--accent);
+		outline: none;
+	}
 	:global(.table-menu-row) {
 		display: flex;
 		align-items: center;
+		justify-content: flex-start;
 		gap: 8px;
 		width: 100%;
+		height: 30px;
 		padding: 4px 8px;
 		border: none;
 		border-radius: 6px;
 		background: transparent;
 		color: var(--popover-foreground);
 		font: inherit;
-		font-size: 14px;
+		font-size: 13.5px;
+		font-weight: 400;
 		text-align: start;
 		cursor: pointer;
 	}
-	:global(.table-menu-row::before) {
+	:global(.table-menu-row[style*='--table-menu-icon']::before) {
 		content: '';
 		flex: none;
-		width: 20px;
-		height: 20px;
+		width: 18px;
+		height: 18px;
 		background: var(--popover-foreground);
-		-webkit-mask: var(--table-menu-icon) center / 20px no-repeat;
-		mask: var(--table-menu-icon) center / 20px no-repeat;
+		-webkit-mask: var(--table-menu-icon) center / 18px no-repeat;
+		mask: var(--table-menu-icon) center / 18px no-repeat;
 	}
 	.table-menu:focus {
 		outline: none;

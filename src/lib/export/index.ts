@@ -271,7 +271,9 @@ const expandTableSpans = (block: JSONBlock, budget: { left: number }): JSONBlock
 	);
 	if (!hasAnySpan) return block;
 	const R = rows.length,
-		maxC = budget.left >= 2 * R ? Math.min(1000, Math.floor(budget.left / R)) : 0;
+		rawMax = Math.max(0, ...rows.map((r) => r.children?.length ?? 0)),
+		availCols = Math.floor(budget.left / R) - (R > 1 ? rawMax : 0),
+		maxC = availCols >= 2 ? Math.min(1000, availCols) : 0;
 	if (maxC < 2) {
 		return {
 			...block,

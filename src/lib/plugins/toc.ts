@@ -111,14 +111,13 @@ export const tocPlugin = (): Plugin => () => ({
 
 				const render = (items: readonly TocEntry[]) => {
 					setKids(list);
-					for (const item of items) {
-						const lvl = `${item.level}`,
-							li = addEl(list, 'li', { [`${TOC}-item`]: '', 'data-level': lvl });
+					for (const { id, level, text } of items) {
+						const lvl = `${level}`;
 						addEl(
-							li,
+							addEl(list, 'li', { [`${TOC}-item`]: '', 'data-level': lvl }),
 							'a',
-							{ href: `#${encodeURIComponent(item.id)}`, [LINK]: item.id, 'data-level': lvl },
-							item.text || UNTITLED
+							{ href: `#${encodeURIComponent(id)}`, [LINK]: id, 'data-level': lvl },
+							text || UNTITLED
 						);
 					}
 				};

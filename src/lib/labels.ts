@@ -255,6 +255,7 @@ const isGroup = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** `value` frozen down to its nested groups. */
+/* @__NO_SIDE_EFFECTS__ */
 const frozen = <T extends object>(value: T): T => {
 	for (const entry of Object.values(value)) if (isGroup(entry)) frozen(entry);
 	return Object.freeze(value);
@@ -264,10 +265,12 @@ export const UNTITLED = 'Untitled';
 /** An empty body's hint (`body.hint`). */
 /* @__NO_SIDE_EFFECTS__ */
 const emptyBody = (kind: string) => `Empty ${kind}. Click or drop blocks inside.`;
+/* @__NO_SIDE_EFFECTS__ */
 const heading = (level: number) => `Heading ${level}`;
+/* @__NO_SIDE_EFFECTS__ */
 const toggleHeading = (level: number) => `Toggle heading ${level}`;
 
-export const TOGGLE_EMPTY_BODY = /* @__PURE__ */ emptyBody('toggle');
+export const TOGGLE_EMPTY_BODY = 'Empty toggle. Click or drop blocks inside.';
 export const CALLOUT_CHANGE_ICON = 'Change icon';
 export const CAPTION_PLACEHOLDER = 'Write a caption…';
 export const IMAGE_LABEL = 'Image';

@@ -1,7 +1,8 @@
 # The gate (decision D9, CONTRIBUTING.md): every push and pull request runs
 # the static checks, the unit, crdt, dom and room (`do`) lanes and the
 # bundle size budget; a pull request also runs the Playwright Chromium lane, sharded,
-# and the hosted Miniflare + browser room lane (`hosted`). The pull request
+# the mobile Chromium (Pixel 5) lane (`mobile`), and the hosted Miniflare + browser room
+# lane (`hosted`). The pull request
 # run's last job is the only check named `CI passed`, the one check branch
 # protection requires: every other run's gate job carries its event in its
 # name (`CI passed (push)`), so a push run on the same commit, which skips
@@ -155,6 +156,32 @@ jobs:
             test-results/
           retention-days: 7
 
+  mobile:
+    name: mobile (chromium Pixel 5)
+    if: github.event_name == 'pull_request' || inputs.browsers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Playwright version
+        id: playwright
+        run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:integration --project=mobile-chromium
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mobile-chromium-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+
   hosted:
     name: hosted (Miniflare + browsers)
     if: github.event_name == 'pull_request' || inputs.browsers
@@ -185,7 +212,7 @@ jobs:
   passed:
     name: ${{ github.event_name == 'pull_request' && 'CI passed' || format('CI passed ({0})', github.event_name) }}
     if: always()
-    needs: [static, unit, oracles, crdt, dom, dom-async, do, size, chromium, hosted]
+    needs: [static, unit, oracles, crdt, dom, dom-async, do, size, chromium, mobile, hosted]
     runs-on: ubuntu-latest
     steps:
       - name: Every lane passed (the Chromium lane is skipped unless a pull request or a caller asks)

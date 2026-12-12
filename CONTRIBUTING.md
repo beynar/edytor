@@ -63,8 +63,8 @@ pnpm check:size            # builds the minimal probe and compares it with bundl
 After `pnpm test:crdt`, restore `src/tests/crdt/random/failures/seed-37.json` and `seed-59.json`
 (`git checkout -- src/tests/crdt/random/failures`) and delete any stray `seed-*.doc.json`.
 
-**Browser lanes** (Chromium, sharded in four, and hosted Miniflare + 3 browsers on every pull
-request; the rest nightly in `.github/workflows/nightly.yml`):
+**Browser lanes** (Chromium, sharded in four, mobile Chromium Pixel 5, and hosted Miniflare + 3
+browsers on every pull request; the rest nightly in `.github/workflows/nightly.yml`):
 
 ```bash
 pnpm test:integration --project=chromium
@@ -155,7 +155,7 @@ and behaviour changes update the page that documents them in `site/content/docs`
 `ci.yml` runs on every push and pull request. Its last job needs every lane and fails when one
 failed or was cancelled. In a pull request run it is named **`CI passed`**, the one check to
 require; in every other run it carries its event (`CI passed (push)`, `CI passed
-(workflow_dispatch)`), because those runs skip the Chromium and hosted Miniflare browser lanes unless asked (`browsers`, a
+(workflow_dispatch)`), because those runs skip the Chromium, mobile Chromium, and hosted Miniflare browser lanes unless asked (`browsers`, a
 boolean input of a manual run and of a `workflow_call`). A branch with an open pull request
 therefore runs the gate lanes twice per commit (its push run and its pull request run); only the
 pull request run decides the merge. When several runs report the same check name GitHub keeps the
@@ -177,8 +177,8 @@ ruleset (Settings → Rules → Rulesets):
   "Require status checks to pass before merging" with `CI passed`, "Require branches to be up to
   date before merging" and "Do not allow bypassing the above settings".)
 
-`publish.yml` runs on a `v*` tag: it calls `ci.yml` on the tagged commit with the Chromium and
-hosted Miniflare browser lanes and publishes to npm only when it passed (`next` for a `-next.N`
+`publish.yml` runs on a `v*` tag: it calls `ci.yml` on the tagged commit with the Chromium, mobile
+Chromium, and hosted Miniflare browser lanes and publishes to npm only when it passed (`next` for a `-next.N`
 pre-release, `latest` for a release candidate and a release). `nightly.yml` runs Firefox, WebKit, the mobile
 projects, CDP, DST and the registry install every night on `master` (WebKit's projects, CDP and DST on macOS:
 Apple's WebKit and the Mac keys the specs press; on another host the shared fixture makes an

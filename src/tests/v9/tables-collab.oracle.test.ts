@@ -72,13 +72,16 @@ import {
 	deleteTableRow,
 	ensureColumnIds,
 	insertTable,
+	mergeTableCells,
 	moveTableColumn,
 	moveTableRow,
 	normalizeTable,
 	setTableColumnWidths,
+	splitTableCell,
 	tableColumns,
 	tablePlugin
 } from '../../lib/plugins/table.js';
+import { resolveTableSpans, spanNum } from '../../lib/utils/tableSpan.js';
 
 // ── Shared pure helpers ─────────────────────────────────────────────────────
 
@@ -1674,6 +1677,728 @@ oracleProperty({
 				obs.map((o) => ({
 					...o,
 					value: { ...(o.value as Record<string, unknown>), modelMatch: false }
+				}))
+		}
+	]
+});
+
+// ── Law 4: Multi-peer CRDT table span convergence & room parity ─────────────
+
+type SpanPeerOp =
+	| { kind: 'merge'; r0: number; c0: number; r1: number; c1: number }
+	| { kind: 'split'; r: number; c: number }
+	| { kind: 'type'; r: number; c: number; text: string }
+	| { kind: 'add-row'; idx: number }
+	| { kind: 'add-col'; idx: number }
+	| { kind: 'del-row'; idx: number }
+	| { kind: 'del-col'; idx: number }
+	| { kind: 'move-row'; from: number; to: number }
+	| { kind: 'move-col'; from: number; to: number }
+	| { kind: 'undo' }
+	| { kind: 'redo' };
+
+type CollabSpanHistory = {
+	readonly seedFilled: boolean;
+	readonly peers: 2 | 3;
+	readonly ops0: readonly SpanPeerOp[];
+	readonly ops1: readonly SpanPeerOp[];
+	readonly ops2: readonly SpanPeerOp[];
+	readonly scheduleChoices: readonly number[];
+	readonly duplicateUpdates: boolean;
+	readonly concurrentNormalize: boolean;
+};
+
+const spanPeerOpArb: fc.Arbitrary<SpanPeerOp> = fc.oneof(
+	{
+		weight: 3,
+		arbitrary: fc.record({
+			kind: fc.constant('merge' as const),
+			r0: fc.integer({ min: 0, max: 2 }),
+			c0: fc.integer({ min: 0, max: 2 }),
+			r1: fc.integer({ min: 0, max: 2 }),
+			c1: fc.integer({ min: 0, max: 2 })
+		})
+	},
+	{
+		weight: 2,
+		arbitrary: fc.record({
+			kind: fc.constant('split' as const),
+			r: fc.integer({ min: 0, max: 2 }),
+			c: fc.integer({ min: 0, max: 2 })
+		})
+	},
+	{
+		weight: 3,
+		arbitrary: fc.record({
+			kind: fc.constant('type' as const),
+			r: fc.integer({ min: 0, max: 2 }),
+			c: fc.integer({ min: 0, max: 2 }),
+			text: fc.constantFrom('hello', 'X', 'Y', 'Z')
+		})
+	},
+	{
+		weight: 2,
+		arbitrary: fc.record({
+			kind: fc.constant('add-row' as const),
+			idx: fc.integer({ min: 0, max: 3 })
+		})
+	},
+	{
+		weight: 2,
+		arbitrary: fc.record({
+			kind: fc.constant('add-col' as const),
+			idx: fc.integer({ min: 0, max: 3 })
+		})
+	},
+	{
+		weight: 2,
+		arbitrary: fc.record({
+			kind: fc.constant('del-row' as const),
+			idx: fc.integer({ min: 0, max: 3 })
+		})
+	},
+	{
+		weight: 2,
+		arbitrary: fc.record({
+			kind: fc.constant('del-col' as const),
+			idx: fc.integer({ min: 0, max: 3 })
+		})
+	},
+	{
+		weight: 1,
+		arbitrary: fc.record({
+			kind: fc.constant('move-row' as const),
+			from: fc.integer({ min: 0, max: 3 }),
+			to: fc.integer({ min: 0, max: 4 })
+		})
+	},
+	{
+		weight: 1,
+		arbitrary: fc.record({
+			kind: fc.constant('move-col' as const),
+			from: fc.integer({ min: 0, max: 3 }),
+			to: fc.integer({ min: 0, max: 4 })
+		})
+	},
+	{ weight: 1, arbitrary: fc.record({ kind: fc.constant('undo' as const) }) },
+	{ weight: 1, arbitrary: fc.record({ kind: fc.constant('redo' as const) }) }
+);
+
+const collabSpanArb: fc.Arbitrary<CollabSpanHistory> = fc.record({
+	seedFilled: fc.boolean(),
+	peers: fc.constantFrom(2 as const, 3 as const),
+	ops0: fc.array(spanPeerOpArb, { minLength: 1, maxLength: 5 }),
+	ops1: fc.array(spanPeerOpArb, { minLength: 1, maxLength: 5 }),
+	ops2: fc.array(spanPeerOpArb, { minLength: 0, maxLength: 3 }),
+	scheduleChoices: fc.array(fc.integer({ min: 0, max: 15 }), { minLength: 2, maxLength: 16 }),
+	duplicateUpdates: fc.boolean(),
+	concurrentNormalize: fc.boolean()
+});
+
+const makeSpanSeedTable = (filled: boolean): JsonDoc => ({
+	children: [
+		{ id: 'p0', type: 'paragraph', runs: [{ text: 'lead' }] },
+		{
+			id: 'T1',
+			type: 'table',
+			data: { columns: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }] },
+			children: [0, 1, 2].map((r) => ({
+				id: `R${r}`,
+				type: 'tableRow',
+				children: [0, 1, 2].map((c) => ({
+					id: `C${r}${c}`,
+					type: 'tableCell',
+					data: { column: `c${c + 1}` },
+					runs: filled ? [{ text: `v${r}${c}` }] : []
+				}))
+			}))
+		}
+	]
+});
+
+type FullCellSnap = {
+	readonly text: string;
+	readonly cs: number;
+	readonly rs: number;
+};
+type FullTableSnap = {
+	readonly cols: readonly string[];
+	readonly rows: readonly (readonly FullCellSnap[])[];
+} | null;
+
+const clientFullTableState = (doc: DocView): FullTableSnap => {
+	const tbl = doc.block('T1');
+	if (!tbl) return null;
+	return {
+		cols: tableColumns(doc, 'T1').map((c) => c.id),
+		rows: doc.children('T1').map((rid) =>
+			doc.children(rid).map((cid) => {
+				const d = doc.block(cid)!.data;
+				return {
+					text: doc.textOf(cid),
+					cs: spanNum(d.colspan),
+					rs: spanNum(d.rowspan)
+				};
+			})
+		)
+	};
+};
+
+const roomFullTableState = (state: Uint8Array): FullTableSnap => {
+	const room = loadDocument(state, { actor: { id: 'room' }, semantics: defaultSemantics });
+	try {
+		room.sync();
+		const json = room.facade.toJSON();
+		const tbl = json.children.find((b) => b.id === 'T1');
+		if (!tbl) return null;
+		const rawCols = Array.isArray(tbl.data?.columns) ? tbl.data.columns : [];
+		const seen = new Set<string>();
+		const cols: string[] = [];
+		for (const c of rawCols) {
+			const id = c && typeof c === 'object' ? String((c as { id?: unknown }).id ?? '') : '';
+			if (id && !seen.has(id)) {
+				seen.add(id);
+				cols.push(id);
+			}
+		}
+		const unlisted: string[] = [];
+		const rows = (tbl.children ?? []).map((r) =>
+			(r.children ?? []).map((c) => {
+				const text = (c.content ?? []).map((x) => ('text' in x ? x.text : '\uFFFC')).join('');
+				const cid = typeof c.data?.column === 'string' ? c.data.column : '';
+				if (text.length > 0 && cid && !seen.has(cid)) unlisted.push(cid);
+				return {
+					text,
+					cs: spanNum(c.data?.colspan),
+					rs: spanNum(c.data?.rowspan)
+				};
+			})
+		);
+		for (const cid of unlisted.sort()) {
+			if (!seen.has(cid)) {
+				seen.add(cid);
+				cols.push(cid);
+			}
+		}
+		return { cols, rows };
+	} finally {
+		room.destroy();
+	}
+};
+
+const checkTableSpansClean = (doc: DocView, tableId: BlockId): string | null => {
+	const canon = checkTableCanonical(doc, tableId);
+	if (canon) return canon;
+	if (!doc.block(tableId)) return null;
+	const grid = doc.children(tableId).map((r) => doc.children(r));
+	const g = resolveTableSpans(
+		grid,
+		(id) => [spanNum(doc.block(id)?.data.colspan), spanNum(doc.block(id)?.data.rowspan)],
+		(id) => !doc.lengthOf(id)
+	);
+	const R = grid.length;
+	for (let r = 0; r < R; r++) {
+		const row = grid[r]!;
+		for (let c = 0; c < row.length; c++) {
+			const cid = row[c]!;
+			const d = doc.block(cid)!.data;
+			if (
+				d.colspan !== undefined &&
+				(typeof d.colspan !== 'number' || !Number.isInteger(d.colspan) || d.colspan < 2)
+			)
+				return `cell ${cid} has invalid raw colspan=${String(d.colspan)}`;
+			if (
+				d.rowspan !== undefined &&
+				(typeof d.rowspan !== 'number' || !Number.isInteger(d.rowspan) || d.rowspan < 2)
+			)
+				return `cell ${cid} has invalid raw rowspan=${String(d.rowspan)}`;
+			if (g.covered.has(cid)) {
+				if (doc.lengthOf(cid) > 0) return `covered cell ${cid} is non-empty!`;
+				if (d.colspan !== undefined || d.rowspan !== undefined)
+					return `covered cell ${cid} retained stale span (${String(d.colspan)}, ${String(d.rowspan)})`;
+			} else {
+				const sp = g.spans.get(cid);
+				if (!sp) return `uncovered cell ${cid} missing from resolved spans`;
+				const rawCs = spanNum(d.colspan);
+				const rawRs = spanNum(d.rowspan);
+				if (rawCs !== sp.cs || rawRs !== sp.rs)
+					return `cell ${cid} stale/out-of-bounds/overlapping span raw=(${rawCs},${rawRs}) resolved=(${sp.cs},${sp.rs})`;
+				if (sp.c + sp.cs > g.cols || sp.r + sp.rs > R)
+					return `cell ${cid} span out of bounds (${sp.r}+${sp.rs}>${R} or ${sp.c}+${sp.cs}>${g.cols})`;
+				for (let dr = 0; dr < sp.rs; dr++) {
+					for (let dc = 0; dc < sp.cs; dc++) {
+						if (g.owner[sp.r + dr]?.[sp.c + dc] !== cid)
+							return `cell ${cid} overlaps another owner at (${sp.r + dr},${sp.c + dc})`;
+					}
+				}
+			}
+		}
+	}
+	return null;
+};
+
+const selectSpanBox = (ed: Editor, r0: number, c0: number, r1: number, c1: number): boolean => {
+	if (!ed.doc.block('T1')) return false;
+	const grid = ed.doc.children('T1').map((r) => ed.doc.children(r));
+	if (!grid.length || !grid[0]!.length) return false;
+	const g = resolveTableSpans(
+		grid,
+		(id) => [spanNum(ed.doc.block(id)?.data.colspan), spanNum(ed.doc.block(id)?.data.rowspan)],
+		(id) => !ed.doc.lengthOf(id)
+	);
+	const R = grid.length;
+	const C = g.cols;
+	const loR = Math.min(r0 % R, r1 % R);
+	const hiR = Math.max(r0 % R, r1 % R);
+	const loC = Math.min(c0 % C, c1 % C);
+	const hiC = Math.max(c0 % C, c1 % C);
+	// Expand bounding box to fixpoint over existing spans so cellRect accepts it
+	let aR = loR;
+	let bR = hiR;
+	let aC = loC;
+	let bC = hiC;
+	let owners = new Set<BlockId>();
+	for (let grew = true; grew; ) {
+		grew = false;
+		owners = new Set<BlockId>();
+		for (let r = aR; r <= bR; r++) {
+			for (let c = aC; c <= bC; c++) {
+				const own = g.owner[r]?.[c];
+				if (!own) return false;
+				owners.add(own);
+				const sp = g.spans.get(own);
+				if (sp) {
+					const er = sp.r + sp.rs - 1;
+					const ec = sp.c + sp.cs - 1;
+					if (sp.r < aR || er > bR || sp.c < aC || ec > bC) {
+						aR = Math.min(aR, sp.r);
+						bR = Math.max(bR, er);
+						aC = Math.min(aC, sp.c);
+						bC = Math.max(bC, ec);
+						grew = true;
+					}
+				}
+			}
+		}
+	}
+	if (owners.size < 2) return false;
+	ed.setSelection(blocksSelection([...owners]));
+	return true;
+};
+
+oracleProperty({
+	id: 'table-spans-crdt-convergence',
+	owns: ['src/lib/plugins/table.ts', 'src/lib/utils/tableSpan.ts'],
+	law: {
+		statement:
+			'For every 2–3 peer CRDT history mixing mergeTableCells, splitTableCell, typing, row/column add/delete/move, and undo/redo under delayed/reordered/duplicated delivery (including concurrent merge-vs-type, crossing colspan-vs-rowspan, L-shape overlaps, and delete-vs-merge), all peers and a headless loadDocument room reader converge 100% identically after sync + normalizeTable, preserve concurrently typed text visibly with zero data loss, maintain canonical rows, and leave zero stale, out-of-bounds, or overlapping spans.',
+		authority: 'CRDT-safe native colspan & rowspan convergence and data-preservation contract',
+		limits:
+			'Tests 2–3 in-process CRDT peers with scheduled incremental update delivery and headless room reader.'
+	},
+	histories: {
+		arbitrary: collabSpanArb,
+		runs: 60,
+		fixedSeeds: [3404],
+		bases: 2,
+		states: [
+			'merge-vs-concurrent-type',
+			'concurrent-colspan-vs-rowspan',
+			'concurrent-l-shape-overlap',
+			'concurrent-delete-vs-merge'
+		],
+		constructed: [
+			{
+				name: 'merge-vs-concurrent-type-zero-loss',
+				enters: ['merge-vs-concurrent-type'],
+				build: (base): CollabSpanHistory => ({
+					...base,
+					seedFilled: true,
+					peers: 2,
+					ops0: [{ kind: 'merge', r0: 0, c0: 0, r1: 0, c1: 1 }],
+					ops1: [{ kind: 'type', r: 0, c: 1, text: 'hello' }],
+					ops2: [],
+					concurrentNormalize: true
+				})
+			},
+			{
+				name: 'concurrent-colspan-vs-rowspan-overlap',
+				enters: ['concurrent-colspan-vs-rowspan'],
+				build: (base): CollabSpanHistory => ({
+					...base,
+					seedFilled: false,
+					peers: 2,
+					ops0: [{ kind: 'merge', r0: 0, c0: 0, r1: 0, c1: 1 }],
+					ops1: [{ kind: 'merge', r0: 0, c0: 1, r1: 1, c1: 1 }],
+					ops2: [],
+					concurrentNormalize: true
+				})
+			},
+			{
+				name: 'concurrent-colspan-vs-rowspan-filled',
+				enters: ['concurrent-colspan-vs-rowspan'],
+				build: (base): CollabSpanHistory => ({
+					...base,
+					seedFilled: true,
+					peers: 2,
+					ops0: [{ kind: 'merge', r0: 0, c0: 0, r1: 0, c1: 1 }],
+					ops1: [{ kind: 'merge', r0: 0, c0: 1, r1: 1, c1: 1 }],
+					ops2: [],
+					concurrentNormalize: true
+				})
+			},
+			{
+				name: 'concurrent-l-shape-overlap',
+				enters: ['concurrent-l-shape-overlap'],
+				build: (base): CollabSpanHistory => ({
+					...base,
+					seedFilled: false,
+					peers: 2,
+					ops0: [{ kind: 'merge', r0: 0, c0: 1, r1: 1, c1: 1 }],
+					ops1: [{ kind: 'merge', r0: 1, c0: 0, r1: 1, c1: 1 }],
+					ops2: [],
+					concurrentNormalize: false
+				})
+			},
+			{
+				name: 'concurrent-delete-vs-merge-3p',
+				enters: ['concurrent-delete-vs-merge'],
+				build: (base): CollabSpanHistory => ({
+					...base,
+					seedFilled: true,
+					peers: 3,
+					ops0: [{ kind: 'merge', r0: 0, c0: 0, r1: 2, c1: 1 }, { kind: 'undo' }, { kind: 'redo' }],
+					ops1: [{ kind: 'del-row', idx: 2 }],
+					ops2: [{ kind: 'del-col', idx: 1 }],
+					concurrentNormalize: true
+				})
+			},
+			{
+				name: 'concurrent-move-col-dup-columns-parity',
+				enters: [],
+				build: (base): CollabSpanHistory => ({
+					...base,
+					seedFilled: false,
+					peers: 2,
+					ops0: [
+						{ kind: 'move-col', from: 0, to: 3 },
+						{ kind: 'move-col', from: 0, to: 2 }
+					],
+					ops1: [
+						{ kind: 'move-col', from: 2, to: 0 },
+						{ kind: 'split', r: 0, c: 0 }
+					],
+					ops2: [],
+					scheduleChoices: [0, 0],
+					duplicateUpdates: false,
+					concurrentNormalize: false
+				})
+			}
+		]
+	},
+	model: () => true,
+	reached: (h) => {
+		const s = new Set<string>();
+		const hasMerge = (ops: readonly SpanPeerOp[]) => ops.some((o) => o.kind === 'merge');
+		const hasType = (ops: readonly SpanPeerOp[]) => ops.some((o) => o.kind === 'type');
+		const hasDel = (ops: readonly SpanPeerOp[]) =>
+			ops.some((o) => o.kind === 'del-row' || o.kind === 'del-col');
+		if ((hasMerge(h.ops0) && hasType(h.ops1)) || (hasMerge(h.ops1) && hasType(h.ops0)))
+			s.add('merge-vs-concurrent-type');
+		const normBox = (m: Extract<SpanPeerOp, { kind: 'merge' }>) => ({
+			r0: Math.min(m.r0, m.r1),
+			r1: Math.max(m.r0, m.r1),
+			c0: Math.min(m.c0, m.c1),
+			c1: Math.max(m.c0, m.c1)
+		});
+		const merges0 = h.ops0
+			.filter((o): o is Extract<SpanPeerOp, { kind: 'merge' }> => o.kind === 'merge')
+			.map(normBox);
+		const merges1 = h.ops1
+			.filter((o): o is Extract<SpanPeerOp, { kind: 'merge' }> => o.kind === 'merge')
+			.map(normBox);
+		for (const a of merges0) {
+			for (const b of merges1) {
+				const overlap = a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1;
+				if (!overlap) continue;
+				const aHoriz = a.c1 > a.c0 && a.r1 === a.r0;
+				const aVert = a.r1 > a.r0 && a.c1 === a.c0;
+				const bHoriz = b.c1 > b.c0 && b.r1 === b.r0;
+				const bVert = b.r1 > b.r0 && b.c1 === b.c0;
+				if ((aHoriz && bVert) || (aVert && bHoriz)) {
+					const hBox = aHoriz ? a : b;
+					const vBox = aVert ? a : b;
+					if (vBox.r0 < hBox.r0) s.add('concurrent-l-shape-overlap');
+					else s.add('concurrent-colspan-vs-rowspan');
+				}
+			}
+		}
+		if (
+			(hasMerge(h.ops0) && (hasDel(h.ops1) || hasDel(h.ops2))) ||
+			(hasMerge(h.ops1) && (hasDel(h.ops0) || hasDel(h.ops2)))
+		)
+			s.add('concurrent-delete-vs-merge');
+		return s;
+	},
+	driver: async (h, observe) => {
+		const initial = makeSpanSeedTable(h.seedFilled);
+		const backends: CrdtBackend[] = Array.from({ length: h.peers }, () =>
+			createCrdtBackend({ initial })
+		);
+		const editors = backends.map((backend) =>
+			createEditor({ backend, plugins: [richTextPlugin(), tablePlugin()] })
+		);
+		const outboxes: Uint8Array[][] = Array.from({ length: h.peers }, () => []);
+		for (let i = 0; i < h.peers; i++) {
+			backends[i]!.ydoc.on('update', (u: Uint8Array, origin: unknown) => {
+				if (origin !== 'remote' && origin !== 'seed') outboxes[i]!.push(new Uint8Array(u));
+			});
+		}
+
+		// Track tokens typed by peers whose cells were NOT deleted by any peer (must survive visibly!)
+		const typedTokens: { cellId: BlockId; tok: string; peer: number }[] = [];
+		const deletedRowIds = new Set<BlockId>();
+		const deletedColIds = new Set<string>();
+		const peerHadUndo = new Set<number>();
+
+		const applySpanOps = (pi: number, ops: readonly SpanPeerOp[]) => {
+			const ed = editors[pi]!;
+			for (let oi = 0; oi < ops.length; oi++) {
+				const op = ops[oi]!;
+				if (op.kind === 'undo') {
+					peerHadUndo.add(pi);
+					ed.undo();
+					continue;
+				}
+				if (op.kind === 'redo') {
+					ed.redo();
+					continue;
+				}
+				if (!ed.doc.block('T1')) break;
+				const rows = ed.doc.children('T1');
+				const cols = tableColumns(ed.doc, 'T1');
+				if (!rows.length || !cols.length) break;
+				switch (op.kind) {
+					case 'merge':
+						if (selectSpanBox(ed, op.r0, op.c0, op.r1, op.c1)) {
+							const selIds = ed.selection?.kind === 'blocks' ? [...ed.selection.ids] : [];
+							if (mergeTableCells(ed)) {
+								if (selIds.length > 1) {
+									const anchor = selIds[0]!;
+									const moved = new Set(selIds);
+									for (const t of typedTokens) {
+										if (t.peer === pi && moved.has(t.cellId)) t.cellId = anchor;
+									}
+								}
+								ed.backend.stopCapturing();
+							}
+						}
+						break;
+					case 'split': {
+						const r = rows[op.r % rows.length]!;
+						const cells = ed.doc.children(r);
+						if (!cells.length) break;
+						const cid = cells[op.c % cells.length]!;
+						ed.setSelection(caret(cid, 0));
+						if (splitTableCell(ed)) ed.backend.stopCapturing();
+						break;
+					}
+					case 'type': {
+						const r = rows[op.r % rows.length]!;
+						const cells = ed.doc.children(r);
+						if (!cells.length) break;
+						const cid = cells[op.c % cells.length]!;
+						const tok = `${op.text}_${pi}_${oi}`;
+						ed.setSelection(caret(cid, ed.doc.lengthOf(cid)));
+						const actualCell = ed.selection?.kind === 'range' ? ed.selection.anchor.block : cid;
+						insertText(ed, tok);
+						ed.backend.stopCapturing();
+						typedTokens.push({ cellId: actualCell, tok, peer: pi });
+						break;
+					}
+					case 'add-row':
+						addTableRow(ed, 'T1', Math.min(op.idx, rows.length));
+						ed.backend.stopCapturing();
+						break;
+					case 'add-col':
+						addTableColumn(ed, 'T1', Math.min(op.idx, cols.length));
+						ed.backend.stopCapturing();
+						break;
+					case 'del-row': {
+						const rid = rows[op.idx % rows.length]!;
+						deletedRowIds.add(rid);
+						deleteTableRow(ed, rid);
+						ed.backend.stopCapturing();
+						break;
+					}
+					case 'del-col': {
+						const ci = op.idx % cols.length;
+						deletedColIds.add(cols[ci]!.id);
+						deleteTableColumn(ed, 'T1', ci);
+						ed.backend.stopCapturing();
+						break;
+					}
+					case 'move-row':
+						if (moveTableRow(ed, 'T1', op.from % rows.length, Math.min(op.to, rows.length)))
+							ed.backend.stopCapturing();
+						break;
+					case 'move-col':
+						if (moveTableColumn(ed, 'T1', op.from % cols.length, Math.min(op.to, cols.length)))
+							ed.backend.stopCapturing();
+						break;
+				}
+			}
+		};
+
+		const fullSync = () => {
+			const states = backends.map((b) => b.encodeState());
+			for (let i = 0; i < h.peers; i++) {
+				for (let j = 0; j < h.peers; j++) {
+					if (i !== j) backends[i]!.applyUpdate(states[j]!, 'remote');
+				}
+			}
+		};
+
+		let err: string | null = null;
+		let preConverged = false;
+		let preRoomParity = false;
+
+		const activeOpLists = [h.ops0, h.ops1, h.ops2].slice(0, h.peers);
+
+		try {
+			for (let i = 0; i < h.peers; i++) applySpanOps(i, activeOpLists[i]!);
+
+			// Deliver incremental updates out of order & optionally duplicated via scheduleFrom
+			const sched = scheduleFrom(h.scheduleChoices);
+			const deliveries: Promise<void>[] = [];
+			for (let from = 0; from < h.peers; from++) {
+				for (let k = 0; k < outboxes[from]!.length; k++) {
+					const pkt = outboxes[from]![k]!;
+					for (let to = 0; to < h.peers; to++) {
+						if (to === from) continue;
+						const deliver = () => backends[to]!.applyUpdate(pkt, 'remote');
+						deliveries.push(
+							sched.schedule(undefined, `sp${from}->p${to}#${k}`, `sq${from}_${to}`).then(deliver)
+						);
+						if (h.duplicateUpdates) {
+							deliveries.push(
+								sched
+									.schedule(undefined, `sdup_p${from}->p${to}#${k}`, `sd${from}_${to}`)
+									.then(deliver)
+							);
+						}
+					}
+				}
+			}
+			await sched.waitIdle();
+			await Promise.all(deliveries);
+
+			// Pre-normalize convergence & room parity
+			const preStates = editors.map((ed) => JSON.stringify(clientFullTableState(ed.doc)));
+			preConverged = preStates.every((s) => s === preStates[0]);
+			const preRoom = JSON.stringify(roomFullTableState(backends[0]!.encodeState()));
+			preRoomParity = preRoom === preStates[0];
+
+			// Normalize table (either concurrently across peers or on peer 0) and sync
+			if (h.concurrentNormalize) {
+				for (const ed of editors) {
+					if (ed.doc.block('T1')) normalizeTable(ed, 'T1');
+				}
+			} else if (editors[0]!.doc.block('T1')) {
+				normalizeTable(editors[0]!, 'T1');
+			}
+			fullSync();
+			// One final normalize pass on peer 0 + sync in case concurrent normalizations raced with padding
+			if (editors[0]!.doc.block('T1') && normalizeTable(editors[0]!, 'T1')) fullSync();
+		} catch (e) {
+			err = e instanceof Error ? e.message : String(e);
+		}
+
+		const postClientObjs = editors.map((ed) => clientFullTableState(ed.doc));
+		const postStates = postClientObjs.map((s) => JSON.stringify(s));
+		const converged = postStates.every((s) => s === postStates[0]);
+		const postRoom = JSON.stringify(roomFullTableState(backends[0]!.encodeState()));
+		const roomParity = postRoom === postStates[0];
+
+		const cleanIssues = editors.map((ed) => checkTableSpansClean(ed.doc, 'T1'));
+		const cleanIssue = cleanIssues.find((x) => x !== null) ?? null;
+
+		// Verify concurrently typed tokens on non-deleted, non-undone cells survive VISIBLY (never hidden under a span!)
+		let visibleTextPreserved = true;
+		if (editors[0]!.doc.block('T1')) {
+			const d0 = editors[0]!.doc;
+			const grid0 = d0.children('T1').map((r) => d0.children(r));
+			const g0 = resolveTableSpans(
+				grid0,
+				(id) => [spanNum(d0.block(id)?.data.colspan), spanNum(d0.block(id)?.data.rowspan)],
+				(id) => !d0.lengthOf(id)
+			);
+			const visibleTexts = [...g0.spans.keys()].map((id) => d0.textOf(id));
+			for (const t of typedTokens) {
+				if (peerHadUndo.has(t.peer)) continue;
+				const blk = d0.block(t.cellId);
+				if (!blk) continue;
+				const rid = d0.parentOf(t.cellId);
+				const colId = String(blk.data.column ?? '');
+				if ((rid && deletedRowIds.has(rid)) || deletedColIds.has(colId)) continue;
+				if (!visibleTexts.some((txt) => txt.includes(t.tok))) {
+					visibleTextPreserved = false;
+					break;
+				}
+			}
+		}
+
+		for (const ed of editors) ed.destroy();
+		for (const b of backends) b.destroy();
+
+		observe('collab-spans', {
+			err,
+			preConverged,
+			preRoomParity,
+			converged,
+			roomParity,
+			cleanIssue,
+			visibleTextPreserved
+		});
+	},
+	check: (_h, observations) => {
+		const o = observations[0]?.value as Record<string, unknown> | undefined;
+		if (
+			o &&
+			!o.err &&
+			o.preConverged &&
+			o.preRoomParity &&
+			o.converged &&
+			o.roomParity &&
+			!o.cleanIssue &&
+			o.visibleTextPreserved
+		)
+			return pass;
+		return violation(
+			'collab-spans',
+			`Collaborative table spans law failed: ${JSON.stringify(o)}`,
+			'table-spans-crdt-convergence'
+		);
+	},
+	calibrations: [
+		{
+			name: 'detects-span-overlap-or-stale-span',
+			history: { constructed: 'concurrent-colspan-vs-rowspan-overlap' },
+			law: 'table-spans-crdt-convergence',
+			corrupt: (obs) =>
+				obs.map((o) => ({
+					...o,
+					value: { ...(o.value as Record<string, unknown>), cleanIssue: 'injected overlap' }
+				}))
+		},
+		{
+			name: 'detects-concurrent-typed-text-loss',
+			history: { constructed: 'merge-vs-concurrent-type-zero-loss' },
+			law: 'table-spans-crdt-convergence',
+			corrupt: (obs) =>
+				obs.map((o) => ({
+					...o,
+					value: { ...(o.value as Record<string, unknown>), visibleTextPreserved: false }
 				}))
 		}
 	]

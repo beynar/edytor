@@ -111,6 +111,7 @@ export const parseHtmlToBlocks = (
 	const tn = (e: Node | null) => (e as Element | null)?.localName ?? '';
 	const isApp = (e: Element) => e.classList?.contains('Apple-interchange-newline');
 	const parsers = blocks ? [...blocks].filter(([, d]) => d.parse) : [];
+	let spanLeft = 1e4;
 	const parse = (root: Node, dt = defaultType): BlockSpec[] => {
 		const out: BlockSpec[] = [];
 		let cur: ContentRun[] = [];
@@ -208,22 +209,32 @@ export const parseHtmlToBlocks = (
 				const trCells = [...el.querySelectorAll('tr')]
 					.filter((tr) => tr.closest('table') === el)
 					.map((tr) => [...tr.children].filter((c) => /^t[dh]$/.test(tn(c))));
-				const grid: (Element | null)[][] = [];
-				let cols = 0;
-				const span = (c: Element, k: string) => Math.max(1, +ga(c, `${k}span`) || 1);
+				const { max, min } = Math,
+					R = trCells.length,
+					span = (c: Element, k: string) => {
+						const n = parseInt(ga(c, `${k}span`), 10);
+						return n > 1 ? min(1e3, n) | 0 : 1;
+					},
+					maxC = spanLeft >= 2 * R ? min(1e3, (spanLeft / max(1, R)) | 0) : 0,
+					grid: ([Element, number, number] | null)[][] = Array.from({ length: R }, () => []);
+				let cols = 0,
+					hadSpan = 0;
 				trCells.forEach((cells, ri) => {
-					const row = (grid[ri] ??= []);
+					const row = grid[ri]!;
 					let ci = 0;
 					for (const c of cells) {
 						while (row[ci] !== undefined) ci++;
-						const cs = span(c, 'col'),
-							rs = span(c, 'row');
+						const cs = ci < maxC ? min(span(c, 'col'), maxC - ci) : 1,
+							rs = ci < maxC ? min(span(c, 'row'), R - ri) : 1;
+						if (cs > 1 || rs > 1) hadSpan = 1;
 						for (let dr = 0; dr < rs; dr++)
-							for (let dc = 0; dc < cs; dc++) (grid[ri + dr] ??= [])[ci + dc] = dr || dc ? null : c;
+							for (let dc = 0; dc < cs; dc++)
+								grid[ri + dr]![ci + dc] = dr || dc ? null : [c, cs, rs];
 						ci += cs;
 					}
-					cols = Math.max(cols, row.length);
+					cols = max(cols, row.length);
 				});
+				if (hadSpan) spanLeft = max(0, spanLeft - R * cols);
 				const rows = grid.filter((r) => r.length);
 				if (rows.length) {
 					const fc = trCells[0]!;
@@ -233,11 +244,22 @@ export const parseHtmlToBlocks = (
 					out.push({
 						type: 'table',
 						...(hdr ? { data: { headerRow: true } } : {}),
-						children: rows.map((row) => ({
+						children: rows.map((row, ri) => ({
 							type: 'tableRow',
 							children: Array.from({ length: cols }, (_, ci) => {
-								const runs = row[ci] ? flattenRuns({ type: '', children: parse(row[ci]!) }) : [];
-								return runs.length ? { type: 'tableCell', runs } : { type: 'tableCell' };
+								const cell = row[ci];
+								if (!cell) return { type: 'tableCell' };
+								const [c, cs, rawRs] = cell,
+									runs = flattenRuns({ type: '', children: parse(c) }),
+									rs = min(rawRs, rows.length - ri),
+									data: Record<string, number> = {};
+								if (cs > 1) data.colspan = cs;
+								if (rs > 1) data.rowspan = rs;
+								return {
+									type: 'tableCell',
+									...(cs > 1 || rs > 1 ? { data } : {}),
+									...(runs.length ? { runs } : {})
+								};
 							})
 						}))
 					});

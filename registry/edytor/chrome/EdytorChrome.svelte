@@ -1619,7 +1619,30 @@
 			data-edytor-table-chrome
 			onpointerenter={cancelTableClose}
 			onpointerleave={scheduleTableClose}
-			{@attach float(() => tableHover?.rowEl ?? null, { placement: 'left', gap: -9 })}
+			{@attach float(
+				() => {
+					const th = tableHover;
+					if (!th) return null;
+					return {
+						getBoundingClientRect: () => {
+							const tr = th.tableEl.getBoundingClientRect();
+							const cr = th.cellEl.getBoundingClientRect();
+							return {
+								top: cr.top,
+								bottom: cr.bottom,
+								left: tr.left,
+								right: tr.left,
+								width: 0,
+								height: cr.height,
+								x: tr.left,
+								y: cr.top,
+								toJSON: () => ({})
+							};
+						}
+					};
+				},
+				{ placement: 'left', gap: -9 }
+			)}
 		>
 			<TableChrome
 				editor={ed}

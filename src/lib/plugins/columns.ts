@@ -1,7 +1,7 @@
 import { findAncestor, isDescendantOf } from '../commands/text.js';
 import { nextId } from '../core/local.js';
 import { caret, isRange } from '../core/selection.js';
-import type { BlockId, BlockSpec, DocView, Editor, Plugin, Tx } from '../core/types.js';
+import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
 import { COLUMNS_RESIZE } from '../labels.js';
 import { clamp } from '../utils/dom.js';
 import {
@@ -14,15 +14,16 @@ import {
 } from '../view/domSelection.js';
 import { exitContainerVertical, registerVerticalExit } from '../view/navigation.js';
 import { attr } from '../view/render.js';
-import { createResizeLayer, flowInsertPos, on, rect, sumNums } from './dom.js';
+import { createResizeLayer, flowInsertPos, on, rect, stopCap, sumNums } from './dom.js';
 import { ensureShellDelete } from './shellDelete.js';
 
-const COL_ATTR = edAttr('column');
+const COL = 'column';
+const COL_ATTR = edAttr(COL);
 const RATTR = `${COL_ATTR}-resize`;
+const { round } = Math;
+const flex = (w: number) => `${w} 1 0`;
 const isCols = (b?: { type: string }) => b?.type === 'columns';
 const posNum = (v: unknown) => (Number.isFinite(v) && (v as number) > 0 ? (v as number) : 0);
-const colsPos = (d: DocView, id: BlockId | null) =>
-	id && isCols(d.block(id)) ? d.positionOf(id) : null;
 const unwrapCols = (
 	tx: Tx,
 	layoutId: BlockId,
@@ -40,11 +41,11 @@ export const normalizeColumnsInTx = (
 	tx: Tx,
 	layoutId: BlockId | null
 ): readonly BlockId[] | null => {
-	const d = tx.doc;
-	const pos = colsPos(d, layoutId);
+	const d = tx.doc,
+		pos = layoutId && isCols(d.block(layoutId)) ? d.positionOf(layoutId) : null;
 	if (!pos) return null;
 	const cols = d.children(layoutId!);
-	if (cols.some((cid) => d.block(cid)?.type !== 'column')) return null;
+	if (cols.some((cid) => d.block(cid)?.type !== COL)) return null;
 	const empty: BlockId[] = [];
 	const live: BlockId[] = [];
 	for (const cid of cols) (d.children(cid).length ? live : empty).push(cid);
@@ -108,10 +109,10 @@ export const setColumnWidths = (
 	layoutId: BlockId,
 	widths: readonly number[]
 ): boolean => {
-	editor.backend.stopCapturing();
+	stopCap(editor);
 	const ok = !!editor.transact((tx) => {
-		const d = tx.doc;
-		const cols = isCols(d.block(layoutId)) ? d.children(layoutId) : null;
+		const d = tx.doc,
+			cols = isCols(d.block(layoutId)) ? d.children(layoutId) : null;
 		if (
 			!cols ||
 			cols.length < 2 ||
@@ -119,12 +120,10 @@ export const setColumnWidths = (
 			widths.some((w) => !posNum(+w))
 		)
 			return false;
-		cols.forEach((cid, i) =>
-			tx.patch(cid, { data: { width: Math.round(widths[i]! * 1e4) / 1e4 } })
-		);
+		cols.forEach((cid, i) => tx.patch(cid, { data: { width: round(widths[i]! * 1e4) / 1e4 } }));
 		return true;
 	});
-	if (ok) editor.backend.stopCapturing();
+	if (ok) stopCap(editor);
 	return ok;
 };
 
@@ -147,8 +146,8 @@ const selectPromoted = (
 /** Promote all blocks inside every column out to the layout's parent and remove the `columns` wrapper. */
 export const dissolveColumns = (editor: Editor, layoutId: BlockId): boolean =>
 	!!editor.transact((tx) => {
-		const d = tx.doc;
-		const pos = colsPos(d, layoutId);
+		const d = tx.doc,
+			pos = isCols(d.block(layoutId)) ? d.positionOf(layoutId) : null;
 		if (!pos) return false;
 		const colIds = d.children(layoutId);
 		selectPromoted(editor, tx, unwrapCols(tx, layoutId, pos, colIds), layoutId, colIds);
@@ -159,14 +158,12 @@ export const dissolveColumns = (editor: Editor, layoutId: BlockId): boolean =>
 export const columnsPlugin = (): Plugin => (editor) => {
 	ensureShellDelete(editor);
 	registerVerticalExit(editor, (ed, ord, edgeBlock, idx, dir, extend, onEdge, adjIdx, anchor) => {
-		const d = ed.doc;
-		const col = findAncestor(d, edgeBlock, (_, b) => b?.type === 'column');
-		const layout = col ? d.parentOf(col) : null;
-		return !col ||
-			!layout ||
+		const d = ed.doc,
+			col = onEdge ? findAncestor(d, edgeBlock, (_, b) => b?.type === COL) : null,
+			layout = col && d.parentOf(col);
+		return !layout ||
 			!isCols(d.block(layout)) ||
-			!onEdge ||
-			(ord[adjIdx] && isDescendantOf(d, ord[adjIdx]!, col))
+			(ord[adjIdx] && isDescendantOf(d, ord[adjIdx]!, col!))
 			? null
 			: exitContainerVertical(ed, ord, layout, idx, dir, extend, anchor);
 	});
@@ -175,39 +172,38 @@ export const columnsPlugin = (): Plugin => (editor) => {
 			columns: {
 				tag: 'div',
 				role: { container: true, layout: true },
-				defaultChild: 'column',
+				defaultChild: COL,
 				blockAttrs: (b) => ({
 					class: 'v9-columns',
 					[`${COL_ATTR}s`]: '',
-					'data-columns': String(b.data.count ?? 2)
+					'data-columns': `${b.data.count ?? 2}`
 				}),
 				mount: (host, { block, editor: ed, childrenSlot }) => {
-					const doc = host.ownerDocument;
+					const d = ed.doc;
 					host.style.position = 'relative';
-					host.appendChild(childrenSlot);
 
-					let isNarrow = false;
-					let lastCols = '';
-					const colsOf = () => ed.doc.children(block.id);
-					const getWeights = (colIds: readonly BlockId[]) =>
-						colIds.map((id) => posNum(ed.doc.block(id)?.data.width) || 1 / colIds.length);
-					const colElsOf = () => [
-						...childrenSlot.querySelectorAll<HTMLElement>(`:scope > [${COL_ATTR}]`)
-					];
-					const midX = (l: HTMLElement, r: HTMLElement, hostLeft = 0) => {
-						const [lr, rr] = [rect(l), rect(r)];
-						return lr.width > 0 && rr.width > 0 ? (lr.right + rr.left) / 2 - hostLeft : -1;
-					};
+					let isNarrow = false,
+						lastCols = '';
+					const colsOf = () => d.children(block.id),
+						getWeights = (colIds: readonly BlockId[]) =>
+							colIds.map((id) => posNum(d.block(id)?.data.width) || 1 / colIds.length),
+						colElsOf = () => [
+							...childrenSlot.querySelectorAll<HTMLElement>(`:scope > [${COL_ATTR}]`)
+						],
+						midX = (l: HTMLElement, r: HTMLElement, hostLeft = 0) => {
+							const lr = rect(l),
+								rr = rect(r);
+							return lr.width > 0 && rr.width > 0 ? (lr.right + rr.left) / 2 - hostLeft : -1;
+						};
 
 					// Clamp Chromium flex-gap selection when dragging into the left half of a column gap.
 					let gapRow: [HTMLElement, HTMLElement] | null = null;
 					const clampGap = () => {
 						const s = gapRow && getSelectionFor(host);
-						const has = (n: Node | null) => !!n && gapRow![0].contains(n);
-						if (s && has(s.anchorNode) && !has(s.focusNode))
+						if (s && gapRow![0].contains(s.anchorNode) && !gapRow![0].contains(s.focusNode))
 							s.extend(gapRow![1], gapRow![1].childNodes.length);
 					};
-					const onGapMove = (e: MouseEvent) => {
+					const offGap1 = on(host, 'mousemove', ((e: MouseEvent) => {
 						gapRow = null;
 						const s = e.buttons === 1 && !rh.isDragging() ? getSelectionFor(host) : null;
 						if (!s?.anchorNode) return;
@@ -226,15 +222,13 @@ export const columnsPlugin = (): Plugin => (editor) => {
 								}
 							}
 						}
-					};
-					const offGap1 = on(host, 'mousemove', onGapMove as EventListener);
-					const offGap2 = bindEvents(doc, [
+					}) as EventListener);
+					const offGap2 = bindEvents(host.ownerDocument, [
 						['selectionchange', clampGap],
 						['mouseup', () => (gapRow = null)]
 					]);
 
 					const rh = createResizeLayer(
-						doc,
 						'v9-column-resize-layer',
 						host,
 						ed,
@@ -242,86 +236,98 @@ export const columnsPlugin = (): Plugin => (editor) => {
 							c.orderChanged.has(block.id) ||
 							(!!c.dirty.size && colsOf().some((id) => c.dirty.has(id))),
 						(force, clearHandles, handlesLayer, handleCleanups, addHandle) => {
-							const w = host.clientWidth;
-							const nextNarrow = w > 0 && (isNarrow ? w < 500 : w < 480);
+							const w = host.clientWidth,
+								nextNarrow = w > 0 && w < (isNarrow ? 500 : 480);
 							if (nextNarrow !== isNarrow)
 								((isNarrow = nextNarrow), attr(host, 'data-narrow', isNarrow ? 'true' : null));
-							handlesLayer.hidden = isNarrow || ed.readonly;
-							const colIds = colsOf();
-							if (handlesLayer.hidden || colIds.length < 2)
+							const colIds = colsOf(),
+								n = colIds.length - 1;
+							if ((handlesLayer.hidden = isNarrow || ed.readonly) || n < 1)
 								return (clearHandles(), void (lastCols = ''));
 							const colEls = colElsOf();
 							if (colEls.length !== colIds.length) return;
-							const hr = rect(host);
-							const midAt = (i: number) => {
-								const x = midX(colEls[i]!, colEls[i + 1]!, hr.left);
-								return Math.round(x >= 0 ? x : ((i + 1) / colIds.length) * (hr.width || 100));
-							};
-							const key = `${colIds}`;
+							const hr = rect(host),
+								midAt = (i: number) => {
+									const x = midX(colEls[i]!, colEls[i + 1]!, hr.left);
+									return round(x >= 0 ? x : ((i + 1) / colIds.length) * (hr.width || 100));
+								},
+								key = `${colIds}`;
 							if (!force && key === lastCols) {
-								for (let i = 0; i < colIds.length - 1; i++)
+								for (let i = 0; i < n; i++)
 									(handlesLayer.children[i] as HTMLElement).style.left = `${midAt(i)}px`;
 								return;
 							}
 							lastCols = key;
-							const act = activeElOf(host);
-							const focused = act && handlesLayer.contains(act) ? ga(act, RATTR) : null;
+							const act = activeElOf(host),
+								focused = act && handlesLayer.contains(act) ? ga(act, RATTR) : null;
 							clearHandles();
-							const curWeights = getWeights(colIds);
-							const wSum = sumNums(curWeights) || 1;
-							for (let i = 0; i < colIds.length - 1; i++) {
-								const [leftEl, rightEl] = [colEls[i]!, colEls[i + 1]!];
-								const flexPair = (l: string, r: string) => (
-									(leftEl.style.flex = l),
-									(rightEl.style.flex = r)
-								);
-								const idx = String(i);
-								const sep = addHandle(
-									{
-										[RATTR]: idx,
-										tabindex: '0',
-										'aria-valuemin': '10',
-										'aria-valuemax': '90',
-										'aria-valuenow': String(Math.round((curWeights[i]! / wSum) * 100)),
-										'aria-label': COLUMNS_RESIZE,
-										style: `left:${midAt(i)}px`
-									},
-									(e) => {
-										const curIds = colsOf();
-										if (i >= curIds.length - 1) return null;
-										const startWeights = getWeights(curIds);
-										const totalPx =
-											sumNums(colEls.map((el) => rect(el).width)) || rect(host).width || 600;
-										const [origL, origR] = [leftEl.style.flex, rightEl.style.flex];
-										let latest = startWeights;
-										let moved = false;
-										return {
-											onMove: (me) => {
-												if (ed.readonly) return rh.cancel();
-												latest = resizePair(startWeights, i, (me.clientX - e.clientX) / totalPx);
-												moved = true;
-												flexPair(`${latest[i]} 1 0`, `${latest[i + 1]} 1 0`);
-												const x = midX(leftEl, rightEl, rect(host).left);
-												if (x >= 0) sep.style.left = `${x}px`;
-											},
-											onEnd: (commit) =>
-												commit && moved && !ed.readonly
-													? setColumnWidths(ed, block.id, latest)
-													: (flexPair(origL, origR), rh.run(true))
-										};
-									}
-								);
+							const curWeights = getWeights(colIds),
+								wSum = sumNums(curWeights) || 1,
+								commitWidths = (ws: readonly number[]) => {
+									if (ws.some((w) => !posNum(+w))) return;
+									stopCap(ed);
+									ed.transact((tx) => {
+										const cs = colsOf();
+										if (cs.length === ws.length)
+											cs.forEach((cid, j) =>
+												tx.patch(cid, { data: { width: round(ws[j]! * 1e4) / 1e4 } })
+											);
+									});
+									stopCap(ed);
+								};
+							for (let i = 0; i < n; i++) {
+								const leftEl = colEls[i]!,
+									rightEl = colEls[i + 1]!,
+									flexPair = (l: string, r: string) => (
+										(leftEl.style.flex = l),
+										(rightEl.style.flex = r)
+									),
+									idx = `${i}`,
+									sep = addHandle(
+										{
+											[RATTR]: idx,
+											tabindex: '0',
+											'aria-valuemin': '10',
+											'aria-valuemax': '90',
+											'aria-valuenow': `${round((curWeights[i]! / wSum) * 100)}`,
+											'aria-label': COLUMNS_RESIZE,
+											style: `left:${midAt(i)}px`
+										},
+										(e) => {
+											const curIds = colsOf();
+											if (i >= curIds.length - 1) return null;
+											const startWeights = getWeights(curIds),
+												totalPx =
+													sumNums(colEls.map((el) => rect(el).width)) || rect(host).width || 600,
+												origL = leftEl.style.flex,
+												origR = rightEl.style.flex;
+											let latest = startWeights;
+											return {
+												onMove: (me) => {
+													if (ed.readonly) return rh.cancel();
+													latest = resizePair(startWeights, i, (me.clientX - e.clientX) / totalPx);
+													flexPair(flex(latest[i]!), flex(latest[i + 1]!));
+													const x = midX(leftEl, rightEl, rect(host).left);
+													if (x >= 0) sep.style.left = `${x}px`;
+												},
+												onEnd: (commit) =>
+													commit && latest !== startWeights && !ed.readonly
+														? commitWidths(latest)
+														: (flexPair(origL, origR), rh.run(true))
+											};
+										}
+									);
 								on(
 									sep,
 									'keydown',
 									((ke: KeyboardEvent) => {
-										const step = ke.shiftKey ? 0.05 : 0.02;
-										const d = ke.key === 'ArrowLeft' ? -step : ke.key === 'ArrowRight' ? step : 0;
-										if (!d || ed.readonly) return;
+										const step = ke.shiftKey ? 0.05 : 0.02,
+											delta = ke.key === 'ArrowLeft' ? -step : ke.key === 'ArrowRight' ? step : 0;
+										if (!delta || ed.readonly) return;
 										ke.preventDefault();
 										const curIds = colsOf();
 										if (i < curIds.length - 1)
-											setColumnWidths(ed, block.id, resizePair(getWeights(curIds), i, d));
+											commitWidths(resizePair(getWeights(curIds), i, delta));
 									}) as EventListener,
 									handleCleanups
 								);
@@ -330,11 +336,11 @@ export const columnsPlugin = (): Plugin => (editor) => {
 						},
 						() => (offGap1(), offGap2())
 					);
-					host.appendChild(rh.layer);
+					host.append(childrenSlot, rh.layer);
 					return rh.lifecycle;
 				}
 			},
-			column: {
+			[COL]: {
 				tag: 'div',
 				role: { container: true },
 				defaultChild: 'paragraph',
@@ -343,7 +349,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 					return {
 						class: 'v9-column',
 						[COL_ATTR]: '',
-						style: w ? `flex: ${w} 1 0` : null
+						style: w ? `flex: ${flex(w)}` : null
 					};
 				}
 			}

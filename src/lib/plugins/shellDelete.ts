@@ -22,8 +22,7 @@ const tableOf = (editor: Editor, doc: DocView, id: BlockId): BlockId | null =>
 	findAncestor(
 		doc,
 		id,
-		(c, b) =>
-			!!b && (b.type === 'table' || b.type === 'tableRow' || !!roleOfBlock(editor, c, doc)?.table)
+		(c, b) => b?.type === 'table' || b?.type === 'tableRow' || !!roleOfBlock(editor, c, doc)?.table
 	);
 
 const SHELL_PORT: ShellDeletePort = {

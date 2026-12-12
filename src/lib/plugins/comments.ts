@@ -1,4 +1,4 @@
-import { nextId, portsOf, runLen } from '../core/local.js';
+import { nextId, portsOf, runLen, str } from '../core/local.js';
 import { blocksInRange, isCollapsed, orderedRange } from '../core/selection.js';
 import type { Anchor, BlockId, Editor, Plugin, Selection, Tx } from '../core/types.js';
 import type {
@@ -69,22 +69,18 @@ const COMMENT_PREFIX = `${COMMENT_MARK}:`;
 
 /** Parse a `comment` mark value (string id list, `{ id }` object) or a `Marks` record (`comment:<id>` keys) into unique thread IDs. */
 export const parseCommentIds = (value: unknown): string[] => {
-	const out = new Set<string>();
-	const push = (v: unknown) => {
-		const raw = typeof v === 'string' ? v : (v as { id?: string })?.id;
-		if (typeof raw === 'string')
-			for (const p of raw.split(',')) {
+	const out = new Set<string>(),
+		push = (v: unknown) => {
+			for (const p of str(typeof v === 'string' ? v : (v as { id?: string })?.id).split(',')) {
 				const id = p.trim();
 				if (id) out.add(id);
 			}
-	};
+		};
 	push(value);
 	if (value && typeof value === 'object')
 		for (const [k, v] of Object.entries(value))
-			if (v) {
-				if (k === COMMENT_MARK) push(v);
-				else if (k.startsWith(COMMENT_PREFIX)) push(typeof v === 'string' ? v : k.slice(8));
-			}
+			if (v)
+				k === COMMENT_MARK ? push(v) : k.startsWith(COMMENT_PREFIX) && push(str(v) || k.slice(8));
 	return [...out];
 };
 

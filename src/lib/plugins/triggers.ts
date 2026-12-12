@@ -1,9 +1,9 @@
 import { portsOf, str } from '../core/local.js';
-import { caret, isCollapsed, isRange } from '../core/selection.js';
+import { caret, isCollapsed, isRange, samePoint } from '../core/selection.js';
 import type { AtomDef, BlockId, Editor, KeyHandler, Plugin } from '../core/types.js';
 import { UNTITLED } from '../labels.js';
 import { attr } from '../view/render.js';
-import { domEl, escapeRegex, flushFns, on } from './dom.js';
+import { addEl, createEmitter, escapeRegex, EXT_REL, flushFns, on, setKids } from './dom.js';
 
 export type TriggerRange = {
 	readonly block: BlockId;
@@ -86,7 +86,7 @@ export const createTriggerController = <T>(
 ): TriggerController<T> => {
 	const { trigger } = opts;
 	const pattern = trigger
-		? new RegExp(`(?:^|[\\s\\uFFFC])${escapeRegex(trigger)}([^\\s\\uFFFC]*)$`)
+		? RegExp(`(?:^|[\\s\\uFFFC])${escapeRegex(trigger)}([^\\s\\uFFFC]*)$`)
 		: null;
 
 	const CLOSED: TriggerState<T> = {
@@ -102,17 +102,13 @@ export const createTriggerController = <T>(
 	let requestId = 0;
 	let destroyed = false;
 
-	const listeners = new Set<(state: TriggerState<T>) => void>();
-	const snapshot = (): TriggerState<T> => ({ ...st });
-	const emit = () => {
-		const s = snapshot();
-		for (const fn of listeners) fn(s);
-	};
+	const snapshot = (): TriggerState<T> => ({ ...st }),
+		[emit, subscribe, clearListeners] = createEmitter(snapshot);
 	const patch = (p: Partial<TriggerState<T>>) => ((st = { ...st, ...p }), emit());
 	const settle = (next: readonly T[]) =>
 		patch({ items: [...next], loading: false, selectedIndex: 0 });
 
-	const resetClosed = (recordDismissed: boolean) => {
+	const resetClosed = (recordDismissed?: boolean | number) => {
 		dismissed = recordDismissed ? (at ?? dismissed) : null;
 		if (!st.open && !st.loading) return;
 		requestId++;
@@ -122,7 +118,7 @@ export const createTriggerController = <T>(
 	};
 
 	const close = () => {
-		if (st.open) resetClosed(true);
+		if (st.open) resetClosed(1);
 	};
 
 	const move = (delta: number) => {
@@ -141,7 +137,7 @@ export const createTriggerController = <T>(
 			isRange(sel) && sel.anchor.block === block
 				? sel.anchor.offset
 				: from + trigger.length + st.query.length;
-		resetClosed(false);
+		resetClosed();
 		opts.onSelect(editor, item, { block, from, to });
 		return true;
 	};
@@ -165,22 +161,22 @@ export const createTriggerController = <T>(
 
 	const syncFromEditor = () => {
 		if (destroyed || !pattern) return;
-		const { doc, selection: sel } = editor;
-		const anc = !editor.readonly && isRange(sel) && isCollapsed(sel) ? sel.anchor : null;
-		const blk = anc ? doc.block(anc.block) : undefined;
-		const match =
-			blk && blk.type !== 'code' && !editor.roleOf(blk.type)?.void
-				? pattern.exec(doc.textOf(anc!.block).slice(0, anc!.offset))
-				: null;
-		if (!match) return resetClosed(false);
-		const q = match[1] ?? '';
-		const from = anc!.offset - q.length - trigger.length;
-		if (dismissed?.block === anc!.block && dismissed.offset === from) return;
+		const { doc, selection: sel } = editor,
+			anc = !editor.readonly && isRange(sel) && isCollapsed(sel) ? sel.anchor : null,
+			blkId = anc?.block,
+			blk = blkId && doc.block(blkId),
+			match =
+				blk && blk.type !== 'code' && !editor.roleOf(blk.type)?.void
+					? pattern.exec(doc.textOf(blkId!).slice(0, anc!.offset))
+					: null;
+		if (!match) return resetClosed();
+		const q = match[1] ?? '',
+			nextAt = { block: blkId!, offset: anc!.offset - q.length - trigger.length };
+		if (dismissed && samePoint(dismissed, nextAt)) return;
 		dismissed = null;
-		const needsSearch =
-			!st.open || st.query !== q || at?.block !== anc!.block || at.offset !== from;
+		const needsSearch = !st.open || st.query !== q || !at || !samePoint(at, nextAt);
 		st = { ...st, open: true, query: q };
-		at = { block: anc!.block, offset: from };
+		at = nextAt;
 		if (needsSearch) runSearch(q);
 	};
 
@@ -209,16 +205,13 @@ export const createTriggerController = <T>(
 		move,
 		choose,
 		close,
-		subscribe: (fn: (state: TriggerState<T>) => void) => (
-			listeners.add(fn),
-			() => listeners.delete(fn)
-		),
+		subscribe,
 		destroy: () => {
 			if (destroyed) return;
 			destroyed = true;
 			requestId++;
 			flushFns(offs);
-			listeners.clear();
+			clearListeners();
 		}
 	} as unknown as TriggerController<T>;
 	for (const k of Object.keys(CLOSED))
@@ -250,13 +243,13 @@ const atomTriggerPlugin = <T>(
 			search: opts.search,
 			onSelect:
 				opts.onSelect ??
-				((ed, item, r) =>
+				((ed, item, { block, from, to }) =>
 					ed.transact((tx) => {
-						tx.splice(r.block, r.from, Math.max(0, r.to - r.from), {
+						tx.splice(block, from, Math.max(0, to - from), {
 							type: atomName,
 							data: toData(item)
 						});
-						tx.select(caret(r.block, r.from + 1));
+						tx.select(caret(block, from + 1));
 					}, origin))
 		});
 		const map = (portsOf(editor.keymap).triggers ??= new Map()) as TriggerMap;
@@ -281,15 +274,15 @@ export const mentionPlugin = <T extends MentionItem = MentionItem>(
 		'@',
 		'mention',
 		opts,
-		(item) => ({
-			id: item.id,
-			label: item.label,
-			...(str(item.avatar) ? { avatar: item.avatar } : {})
+		({ id, label, avatar }) => ({
+			id,
+			label,
+			...(str(avatar) ? { avatar } : {})
 		}),
 		(host, { atom }) => {
 			const id = str(atom.data?.id);
 			if (id) attr(host, 'data-mention-id', id);
-			host.textContent = `@${String(atom.data?.label ?? id)}`;
+			host.textContent = `@${atom.data?.label ?? id}`;
 		}
 	);
 
@@ -302,33 +295,27 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 		'[[',
 		'page-link',
 		opts,
-		(item) => ({
-			id: item.id,
-			title: item.title,
-			...(typeof item.icon === 'string' ? { icon: item.icon } : {}),
-			...(str(item.href) ? { href: item.href } : {})
+		({ id, title, icon, href }) => ({
+			id,
+			title,
+			...(typeof icon === 'string' ? { icon } : {}),
+			...(str(href) ? { href } : {})
 		}),
 		(host, { atom }) => {
-			const doc = host.ownerDocument;
-			const d = atom.data;
-			const id = str(d?.id);
-			const title = String(d?.title ?? d?.label ?? UNTITLED);
-			const icon = typeof d?.icon === 'string' ? d.icon : '📄';
-			const href = str(d?.href);
+			const d = atom.data,
+				id = str(d?.id),
+				title = `${d?.title ?? d?.label ?? UNTITLED}`,
+				icon = typeof d?.icon === 'string' ? d.icon : '📄',
+				href = str(d?.href),
+				isLink = /^(https?:|\/(?!\/)|#)/i.test(href);
 			if (id) attr(host, 'data-page-id', id);
-			const isLink = /^(?:https?:|\/(?!\/)|#)/i.test(href);
-			host.replaceChildren(
-				...(icon ? [domEl(doc, 'span', { class: 'icon' }, icon), ' '] : []),
-				domEl(
-					doc,
-					isLink ? 'a' : 'span',
-					{
-						class: 'title',
-						href: isLink ? href : null,
-						rel: isLink ? 'noopener noreferrer' : null
-					},
-					title
-				)
+			setKids(host);
+			if (icon) (addEl(host, 'span', { class: 'icon' }, icon), host.append(' '));
+			addEl(
+				host,
+				isLink ? 'a' : 'span',
+				{ class: 'title', href: isLink ? href : null, rel: isLink ? EXT_REL : null },
+				title
 			);
 			if (opts.onOpen)
 				return on(

@@ -10,7 +10,9 @@
 		'move-left': 'table.left',
 		'move-right': 'table.right',
 		'delete-row': 'action.delete',
-		'delete-column': 'action.delete'
+		'delete-column': 'action.delete',
+		'merge-cells': 'table.merge-cells',
+		'split-cell': 'table.split-cell'
 	};
 </script>
 
@@ -19,10 +21,14 @@
 	import {
 		addTableColumn,
 		addTableRow,
+		canMergeTableCells,
+		canSplitTableCell,
 		deleteTableColumn,
 		deleteTableRow,
+		mergeTableCells,
 		moveTableColumn,
 		moveTableRow,
+		splitTableCell,
 		type BlockId,
 		type Editor
 	} from 'edytor';
@@ -133,8 +139,13 @@
 						}
 					}
 				} else if (rows[sourceIdx]) {
-					rows[sourceIdx]!.style.opacity = '0.45';
-					dimmedEls.push(rows[sourceIdx]!);
+					const rCells = rows[sourceIdx]!.querySelectorAll<HTMLElement>(
+						'[data-edytor-type="tableCell"]:not([data-edytor-table-covered="true"])'
+					);
+					for (const c of rCells) {
+						c.style.opacity = '0.45';
+						dimmedEls.push(c);
+					}
 				}
 				lineEl = doc.createElement('div');
 				lineEl.setAttribute('data-edytor-table-drop-line', kind);
@@ -160,16 +171,34 @@
 			}
 
 			if (kind === 'column') {
-				const firstCells = Array.from(
-					rows[0]!.querySelectorAll<HTMLElement>('[data-edytor-type="tableCell"]')
-				);
-				if (!firstCells.length) return;
-				const rects = firstCells.map((c) => c.getBoundingClientRect());
-				const boundaries: number[] = [rects[0]!.left];
-				for (let i = 0; i < rects.length - 1; i++) {
-					boundaries.push((rects[i]!.right + rects[i + 1]!.left) / 2);
+				const gridEl = tableEl.querySelector<HTMLElement>('[data-edytor-table-grid]');
+				const rawTracks = gridEl
+					? (doc.defaultView?.getComputedStyle?.(gridEl).gridTemplateColumns ?? '')
+							.split(/\s+/)
+							.map(parseFloat)
+							.filter((v) => Number.isFinite(v) && v > 0)
+					: [];
+				const boundaries: number[] = [];
+				if (gridEl && rawTracks.length) {
+					const gr = gridEl.getBoundingClientRect();
+					let acc = gr.left;
+					boundaries.push(acc);
+					for (const w of rawTracks) {
+						acc += w;
+						boundaries.push(acc);
+					}
+				} else {
+					const firstCells = Array.from(
+						rows[0]!.querySelectorAll<HTMLElement>('[data-edytor-type="tableCell"]')
+					);
+					if (!firstCells.length) return;
+					const rects = firstCells.map((c) => c.getBoundingClientRect());
+					boundaries.push(rects[0]!.left);
+					for (let i = 0; i < rects.length - 1; i++) {
+						boundaries.push((rects[i]!.right + rects[i + 1]!.left) / 2);
+					}
+					boundaries.push(rects[rects.length - 1]!.right);
 				}
-				boundaries.push(rects[rects.length - 1]!.right);
 				let bestSlot = 0;
 				let bestDist = Infinity;
 				for (let i = 0; i < boundaries.length; i++) {
@@ -189,7 +218,22 @@
 					`position:fixed;display:block;left:${x - 2}px;top:${tr.top}px;width:4px;height:${Math.max(16, tr.height)}px;` +
 					'background:var(--edytor-table-drop-color,rgba(35,131,226,0.65));border-radius:2px;pointer-events:none;z-index:50;';
 			} else {
-				const rects = rows.map((r) => r.getBoundingClientRect());
+				const rowRect = (r: HTMLElement) => {
+					const rr = r.getBoundingClientRect();
+					if (rr.height > 0) return rr;
+					const cs = Array.from(
+						r.querySelectorAll<HTMLElement>(
+							'[data-edytor-type="tableCell"]:not([data-edytor-table-covered="true"])'
+						)
+					);
+					if (!cs.length) return rr;
+					const tops = cs.map((c) => c.getBoundingClientRect().top);
+					const bots = cs.map((c) => c.getBoundingClientRect().bottom);
+					const top = Math.min(...tops);
+					const bottom = Math.max(...bots);
+					return { top, bottom };
+				};
+				const rects = rows.map(rowRect);
 				const boundaries: number[] = [rects[0]!.top];
 				for (let i = 0; i < rects.length - 1; i++) {
 					boundaries.push((rects[i]!.bottom + rects[i + 1]!.top) / 2);
@@ -245,8 +289,35 @@
 		return rows.length ? editor.doc.children(rows[0]!).length : 0;
 	});
 
-	const items = $derived<MenuAction[]>(
-		kind === 'row'
+	const spanItems = $derived<MenuAction[]>([
+		...(canMergeTableCells(editor)
+			? [
+					{
+						id: 'merge-cells',
+						label: 'Merge cells',
+						run: () => {
+							mergeTableCells(editor);
+							onClose?.();
+						}
+					}
+				]
+			: []),
+		...(canSplitTableCell(editor)
+			? [
+					{
+						id: 'split-cell',
+						label: 'Split cell',
+						run: () => {
+							splitTableCell(editor);
+							onClose?.();
+						}
+					}
+				]
+			: [])
+	]);
+
+	const items = $derived<MenuAction[]>([
+		...(kind === 'row'
 			? [
 					{
 						id: 'insert-above',
@@ -330,8 +401,9 @@
 							onClose?.();
 						}
 					}
-				]
-	);
+				]),
+		...spanItems
+	]);
 
 	const labelFor = (item: MenuAction) =>
 		words.table[item.id.replace(/-./g, (m) => m[1]!.toUpperCase())] ?? item.label ?? item.id;

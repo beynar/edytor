@@ -150,6 +150,9 @@ export type SiblingsHtml = (
 	parent?: BlockForms['html']
 ) => string;
 
+/** Rendered child HTML strings captured per container block during `blockOf` (used by `tableForms` to emit spans without re-parsing HTML). */
+export const renderedChildren = new WeakMap<JSONBlock, readonly string[]>();
+
 /** A block and its subtree as HTML (its colours as Notion's classes), or as plain text. */
 const blockOf = (
 	block: JSONBlock,
@@ -168,6 +171,7 @@ const blockOf = (
 	}
 	const form = kind?.html;
 	const children = wrap ? wrap(block.children ?? [], kids, form) : kids.join('');
+	if (kids.length) renderedChildren.set(block, kids);
 	const out = !form
 		? `<p>${content}</p>${children}`
 		: typeof form === 'string'

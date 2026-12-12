@@ -5,8 +5,10 @@ import {
 	safeMediaSrc,
 	safeWebUrl
 } from '$lib/utils/sanitize.js';
+import { resolveTableSpans, spanNum } from '$lib/utils/tableSpan.js';
 import {
 	escapeHtml,
+	renderedChildren,
 	type AtomForms,
 	type BlockForms,
 	type ExportKinds,
@@ -231,32 +233,109 @@ export const richTextMarkForms = {
 const codeLineWrite: Form = { html: (_, c) => `<pre><code>${c}</code></pre>` };
 export const codeForms = (): Rows => ({ code: codeKinds.code, codeLine: codeLineWrite });
 
-const tableHtml = (d: Record<string, unknown>, rows: string) => {
-	let h = rows;
-	if (d.headerColumn === true) h = h.replace(/<tr><td>([\s\S]*?)<\/td>/g, '<tr><th>$1</th>');
-	if (d.headerRow === true)
-		h = h.replace(/^<tr>[\s\S]*?<\/tr>/, (r) => r.replace(/<(\/?)td>/g, '<$1th>'));
-	return `<table><tbody>${h}</tbody></table>`;
+const cellHasContent = (c: JSONBlock) =>
+	!!c.content?.some((p) => ('type' in p ? true : p.text.length > 0));
+const tableHtml = (b: JSONBlock, rows: string) => {
+	const d = b.data ?? {};
+	const rowBlocks = b.children ?? [];
+	const grid = rowBlocks.map((r) => r.children ?? []);
+	const g = resolveTableSpans(
+		grid,
+		(c) => [spanNum(c.data?.colspan), spanNum(c.data?.rowspan)],
+		(c) => !cellHasContent(c)
+	);
+	const rowHtmls = renderedChildren.get(b);
+	if (!rowHtmls) return `<table><tbody>${rows}</tbody></table>`;
+	const outRows = rowBlocks.map((rowBlock, ri) => {
+		const cellHtmls = renderedChildren.get(rowBlock);
+		const trOpen = rowHtmls[ri]?.match(/^<tr\b[^>]*>/)?.[0] ?? '<tr>';
+		const cells: string[] = [];
+		(rowBlock.children ?? []).forEach((cell, ci) => {
+			if (g.covered.has(cell)) return;
+			const sp = g.spans.get(cell);
+			const isTh = (d.headerRow === true && ri === 0) || (d.headerColumn === true && ci === 0);
+			const attrs =
+				(sp && sp.cs > 1 ? ` colspan="${sp.cs}"` : '') +
+				(sp && sp.rs > 1 ? ` rowspan="${sp.rs}"` : '');
+			const raw = cellHtmls?.[ci] ?? '<td></td>';
+			if (!isTh && !attrs) {
+				cells.push(raw);
+				return;
+			}
+			const t = isTh ? 'th' : 'td';
+			cells.push(
+				raw.replace(/^<t[dh]\b([^>]*)>/, `<${t}$1${attrs}>`).replace(/<\/t[dh]>$/, `</${t}>`)
+			);
+		});
+		return `${trOpen}${cells.join('')}</tr>`;
+	});
+	return `<table><tbody>${outRows.join('')}</tbody></table>`;
 };
 const cellsOf = (r: Element | null | undefined) =>
 	[...(r?.children ?? [])].filter((c) => /^t[dh]$/.test(c.localName));
+const htmlSpan = (c: Element, attr: string) => {
+	const n = parseInt(c.getAttribute(attr) ?? '', 10);
+	return n > 1 ? Math.min(1000, n) | 0 : 1;
+};
+const spanBudget = new WeakMap<object, number>();
 const parseTable = (t: HTMLElement) => {
 	const rows = [...t.querySelectorAll('tr')].filter((tr) => tr.closest('table') === t);
-	const w = Math.max(1, ...rows.map((tr) => cellsOf(tr).length));
+	const R = rows.length,
+		docKey = t.ownerDocument ?? t,
+		rem = spanBudget.get(docKey) ?? 10_000,
+		hasSpan = rows.some((tr) =>
+			cellsOf(tr).some((c) => htmlSpan(c, 'colspan') > 1 || htmlSpan(c, 'rowspan') > 1)
+		),
+		maxC =
+			hasSpan && rem >= 2 * Math.max(1, R) ? Math.min(1000, Math.floor(rem / Math.max(1, R))) : 0;
 	const th = (c: Element | undefined) => c?.localName === 'th';
+	const col0Th: boolean[] = [];
+	let w = 1;
+	if (maxC >= 2) {
+		const occ: boolean[][] = Array.from({ length: R }, () => []);
+		rows.forEach((tr, ri) => {
+			const r = occ[ri]!;
+			let ci = 0;
+			for (const c of cellsOf(tr)) {
+				while (r[ci]) ci++;
+				const cs = ci < maxC ? Math.min(htmlSpan(c, 'colspan'), maxC - ci) : 1,
+					rs = ci < maxC ? Math.min(htmlSpan(c, 'rowspan'), R - ri) : 1;
+				for (let dr = 0; dr < rs; dr++) {
+					if (ci === 0 && th(c)) col0Th[ri + dr] = true;
+					for (let dc = 0; dc < cs; dc++) occ[ri + dr]![ci + dc] = true;
+				}
+				ci += cs;
+			}
+			if (r.length > w) w = r.length;
+		});
+		spanBudget.set(docKey, Math.max(0, rem - R * w));
+	} else {
+		rows.forEach((tr, ri) => {
+			const cs = cellsOf(tr);
+			if (th(cs[0])) col0Th[ri] = true;
+			if (cs.length > w) w = cs.length;
+		});
+	}
 	const headerRow = rows.length > 1 && cellsOf(rows[0]).every(th);
 	const headerColumn =
-		rows.length > 0 && rows.slice(headerRow ? 1 : 0).every((tr) => th(cellsOf(tr)[0]));
+		rows.length > 0 &&
+		rows.slice(headerRow ? 1 : 0).every((_, idx) => !!col0Th[idx + (headerRow ? 1 : 0)]);
 	return {
 		columns: Array.from({ length: w }, (_, i) => ({ id: `c${i + 1}` })),
 		...(headerRow && { headerRow: true }),
 		...(headerColumn && !headerRow && { headerColumn: true })
 	};
 };
-const parseCell = (c: HTMLElement) => ({
-	column: `c${Math.max(0, cellsOf(c.parentElement).indexOf(c)) + 1}`
-});
-const tableWrite: Form = { html: (b, _, r) => tableHtml(b.data ?? {}, r), plain: children };
+const parseCell = (c: HTMLElement) => {
+	const cs = htmlSpan(c, 'colspan'),
+		rs = htmlSpan(c, 'rowspan');
+	return {
+		column: `c${Math.max(0, cellsOf(c.parentElement).indexOf(c)) + 1}`,
+		...(cs > 1 ? { colspan: cs } : {}),
+		...(rs > 1 ? { rowspan: rs } : {})
+	};
+};
+const tableWrite: Form = { html: (b, _, r) => tableHtml(b, r), plain: children };
 const tableRead: Form = { parse: claims('table', parseTable) };
 const rowWrite: Form = {
 	html: (_, __, c) => wrap('tr', c),

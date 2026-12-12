@@ -6,7 +6,7 @@ import { EQ_BLOCK_PH, EQ_INLINE_PH } from '../labels.js';
 import { uaMatches } from '../utils/dom.js';
 import { edAttr, ga } from '../view/domSelection.js';
 import { attr } from '../view/render.js';
-import { dispatchHost, domEl, insertVoidAfterSelection } from './dom.js';
+import { addEl, dispatchHost, insertVoidAfterSelection, setKids, stopCap } from './dom.js';
 
 export const KATEX_VERSION = '0.18.7';
 export const KATEX_CDN = `https://cdn.jsdelivr.net/npm/katex@${KATEX_VERSION}/dist/`;
@@ -44,7 +44,7 @@ const EQ = edAttr(EQ_TYPE);
 const TEX = 'data-tex';
 const KATEX_ATTR = edAttr('katex');
 const OPEN_EV = 'edytor:open-equation';
-const SAFE_BASE_RE = /^(?:https:\/\/|\/(?!\/))/i;
+const SAFE_BASE_RE = /^(https:\/\/|\/(?!\/))/i;
 const cdnCache = new Map<string, KatexRenderer | Promise<KatexRenderer | null>>();
 
 const isK = (v: unknown): v is KatexRenderer =>
@@ -103,7 +103,7 @@ export const equationPlugin =
 			const href = `${root}katex.min.css`;
 			const head = doc.head;
 			if (head && !head.querySelector(`link[${KATEX_ATTR}][href="${href.replace(/"/g, '\\"')}"]`))
-				head.appendChild(domEl(doc, 'link', { rel: 'stylesheet', href, [KATEX_ATTR]: '' }));
+				addEl(head, 'link', { rel: 'stylesheet', href, [KATEX_ATTR]: '' });
 			let hit = cdnCache.get(root);
 			if (!hit)
 				cdnCache.set(
@@ -122,22 +122,20 @@ export const equationPlugin =
 		) => {
 			const tex = texOf(data);
 			attr(el, TEX, tex);
-			const doc = el.ownerDocument;
 			if (!tex.trim()) {
-				const ph = domEl(
-					doc,
+				setKids(el);
+				const ph = addEl(
+					el,
 					'span',
 					{ [`${EQ}-placeholder`]: '' },
 					displayMode ? undefined : EQ_INLINE_PH
 				);
 				if (displayMode)
-					ph.append(
-						domEl(doc, 'span', { [`${EQ}-icon`]: '' }, '√x'),
-						domEl(doc, 'span', undefined, EQ_BLOCK_PH)
-					);
-				return el.replaceChildren(ph);
+					(addEl(ph, 'span', { [`${EQ}-icon`]: '' }, '√x'),
+						addEl(ph, 'span', undefined, EQ_BLOCK_PH));
+				return;
 			}
-			const hit = resolveKatex(doc);
+			const hit = resolveKatex(el.ownerDocument);
 			const apply = (r: KatexRenderer) => {
 				try {
 					el.innerHTML = r.renderToString(tex, {
@@ -153,7 +151,8 @@ export const equationPlugin =
 				}
 			};
 			if (isK(hit) && apply(hit)) return;
-			el.replaceChildren(domEl(doc, 'code', { class: 'v9-tex', [`${EQ}-source`]: '' }, tex));
+			setKids(el);
+			addEl(el, 'code', { class: 'v9-tex', [`${EQ}-source`]: '' }, tex);
 			if (hit && !isK(hit))
 				void hit.then((r) => r && el.isConnected && ga(el, TEX) === tex && apply(r));
 		};
@@ -206,7 +205,7 @@ export const equationPlugin =
 									.slice(so, r.end.offset)
 									.replace(/\uFFFC/g, '')
 							: '';
-					ed.backend.stopCapturing();
+					stopCap(ed);
 					const atomId = nextId('a');
 					if (!insertAtom(ed, { id: atomId, type: EQ_TYPE, data: { tex } })) return false;
 					if (isRange(ed.selection))

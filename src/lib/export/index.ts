@@ -9,6 +9,7 @@
 import { toFormShape, type BlockSpec, type JsonDoc } from '../crdt/v9/json.js';
 import { migrateV8Json } from '../crdt/v9/migrate-json.js';
 import type { JSONBlock, JSONDoc } from '$lib/utils/json.js';
+import { spanNum } from '$lib/utils/tableSpan.js';
 import { blocksToHtml, type ExportKinds } from './helpers/serializeClipboardFragment.js';
 import { blocksToMarkdown } from './markdownWriter.js';
 import { linesOfHtml, type HtmlParser, type ImportKinds } from './helpers/htmlFlow.js';
@@ -262,18 +263,86 @@ export const fromMarkdown = (source: string, options: MarkdownOptions = {}): Jso
 	return migrateV8Json(parsed).doc;
 };
 
+const expandTableSpans = (block: JSONBlock, budget: { left: number }): JSONBlock => {
+	const rows = block.children;
+	if (!rows?.length) return block;
+	const hasAnySpan = rows.some((r) =>
+		(r.children ?? []).some((c) => spanNum(c.data?.colspan) > 1 || spanNum(c.data?.rowspan) > 1)
+	);
+	if (!hasAnySpan) return block;
+	const R = rows.length,
+		maxC = budget.left >= 2 * R ? Math.min(1000, Math.floor(budget.left / R)) : 0;
+	if (maxC < 2) {
+		return {
+			...block,
+			children: rows.map((r) => ({
+				...r,
+				children: (r.children ?? []).map((c) => {
+					if (!c.data || (c.data.colspan === undefined && c.data.rowspan === undefined)) return c;
+					const nextData = { ...c.data };
+					delete nextData.colspan;
+					delete nextData.rowspan;
+					return { ...c, data: nextData };
+				})
+			}))
+		};
+	}
+	const grid: (JSONBlock | null)[][] = Array.from({ length: R }, () => []);
+	let cols = 0;
+	rows.forEach((r, ri) => {
+		const row = grid[ri]!;
+		let ci = 0;
+		for (const c of r.children ?? []) {
+			while (row[ci] !== undefined) ci++;
+			const cs = ci < maxC ? Math.min(spanNum(c.data?.colspan), maxC - ci) : 1,
+				rs = ci < maxC ? Math.min(spanNum(c.data?.rowspan), R - ri) : 1;
+			for (let dr = 0; dr < rs; dr++)
+				for (let dc = 0; dc < cs; dc++) grid[ri + dr]![ci + dc] = dr || dc ? null : c;
+			ci += cs;
+		}
+		if (row.length > cols) cols = row.length;
+	});
+	budget.left = Math.max(0, budget.left - R * cols);
+	const colDefs = Array.from({ length: Math.max(1, cols) }, (_, i) => ({ id: `c${i + 1}` }));
+	const outRows: JSONBlock[] = grid.map((row, ri) => ({
+		type: 'tableRow',
+		content: [],
+		children: colDefs.map((col, ci): JSONBlock => {
+			const src = row[ci];
+			if (!src) return { type: 'tableCell', data: { column: col.id }, content: [] };
+			const cs = ci < maxC ? Math.min(spanNum(src.data?.colspan), Math.min(maxC, cols) - ci) : 1,
+				rs = ci < maxC ? Math.min(spanNum(src.data?.rowspan), R - ri) : 1;
+			const nextData: Record<string, import('$lib/utils/json.js').SerializableContent> = {
+				...src.data,
+				column: col.id
+			};
+			if (cs > 1) nextData.colspan = cs;
+			else delete nextData.colspan;
+			if (rs > 1) nextData.rowspan = rs;
+			else delete nextData.rowspan;
+			return { ...src, data: nextData };
+		})
+	}));
+	return {
+		...block,
+		data: { ...block.data, columns: colDefs },
+		children: outRows
+	};
+};
+
 /** A parsed line's type resolved (its parent's default child), its empty data and children dropped. */
 const settle = (
 	line: JSONBlock,
 	parent: string | null,
-	defaultChild: (parent: string | null) => string
+	defaultChild: (parent: string | null) => string,
+	budget: { left: number }
 ): JSONBlock => {
 	const type = line.type ?? defaultChild(parent);
 	const block: JSONBlock = { type, content: line.content ?? [] };
 	if (line.data && Object.keys(line.data).length) block.data = line.data;
 	if (line.children?.length)
-		block.children = line.children.map((child) => settle(child, type, defaultChild));
-	return block;
+		block.children = line.children.map((child) => settle(child, type, defaultChild, budget));
+	return type === 'table' ? expandTableSpans(block, budget) : block;
 };
 
 /**
@@ -318,6 +387,9 @@ export const fromHTML = (html: string, options: ImportOptions = {}): JsonDoc => 
 		? html
 		: `<!doctype html><html><head></head><body>${html}</body></html>`;
 	const lines = linesOfHtml({ ...records, document: { defaultChild } }, whole, parser) ?? [];
-	const parsed: JSONDoc = { children: lines.map((line) => settle(line, null, defaultChild)) };
+	const budget = { left: 10_000 };
+	const parsed: JSONDoc = {
+		children: lines.map((line) => settle(line, null, defaultChild, budget))
+	};
 	return migrateV8Json(parsed).doc;
 };

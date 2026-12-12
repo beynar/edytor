@@ -263,7 +263,7 @@ export const fromMarkdown = (source: string, options: MarkdownOptions = {}): Jso
 	return migrateV8Json(parsed).doc;
 };
 
-const expandTableSpans = (block: JSONBlock): JSONBlock => {
+const expandTableSpans = (block: JSONBlock, budget: { left: number }): JSONBlock => {
 	const rows = block.children;
 	if (!rows?.length) return block;
 	const hasAnySpan = rows.some((r) =>
@@ -271,7 +271,22 @@ const expandTableSpans = (block: JSONBlock): JSONBlock => {
 	);
 	if (!hasAnySpan) return block;
 	const R = rows.length,
-		maxC = Math.max(1, Math.min(1000, Math.floor(10_000 / R)));
+		maxC = budget.left >= 2 * R ? Math.min(1000, Math.floor(budget.left / R)) : 0;
+	if (maxC < 2) {
+		return {
+			...block,
+			children: rows.map((r) => ({
+				...r,
+				children: (r.children ?? []).map((c) => {
+					if (!c.data || (c.data.colspan === undefined && c.data.rowspan === undefined)) return c;
+					const nextData = { ...c.data };
+					delete nextData.colspan;
+					delete nextData.rowspan;
+					return { ...c, data: nextData };
+				})
+			}))
+		};
+	}
 	const grid: (JSONBlock | null)[][] = Array.from({ length: R }, () => []);
 	let cols = 0;
 	rows.forEach((r, ri) => {
@@ -279,15 +294,15 @@ const expandTableSpans = (block: JSONBlock): JSONBlock => {
 		let ci = 0;
 		for (const c of r.children ?? []) {
 			while (row[ci] !== undefined) ci++;
-			if (ci >= maxC) break;
-			const cs = Math.min(spanNum(c.data?.colspan), maxC - ci),
-				rs = Math.min(spanNum(c.data?.rowspan), R - ri);
+			const cs = ci < maxC ? Math.min(spanNum(c.data?.colspan), maxC - ci) : 1,
+				rs = ci < maxC ? Math.min(spanNum(c.data?.rowspan), R - ri) : 1;
 			for (let dr = 0; dr < rs; dr++)
 				for (let dc = 0; dc < cs; dc++) grid[ri + dr]![ci + dc] = dr || dc ? null : c;
 			ci += cs;
 		}
 		if (row.length > cols) cols = row.length;
 	});
+	budget.left = Math.max(0, budget.left - R * cols);
 	const colDefs = Array.from({ length: Math.max(1, cols) }, (_, i) => ({ id: `c${i + 1}` }));
 	const outRows: JSONBlock[] = grid.map((row, ri) => ({
 		type: 'tableRow',
@@ -295,8 +310,8 @@ const expandTableSpans = (block: JSONBlock): JSONBlock => {
 		children: colDefs.map((col, ci): JSONBlock => {
 			const src = row[ci];
 			if (!src) return { type: 'tableCell', data: { column: col.id }, content: [] };
-			const cs = Math.min(spanNum(src.data?.colspan), cols - ci),
-				rs = Math.min(spanNum(src.data?.rowspan), R - ri);
+			const cs = ci < maxC ? Math.min(spanNum(src.data?.colspan), Math.min(maxC, cols) - ci) : 1,
+				rs = ci < maxC ? Math.min(spanNum(src.data?.rowspan), R - ri) : 1;
 			const nextData: Record<string, import('$lib/utils/json.js').SerializableContent> = {
 				...src.data,
 				column: col.id
@@ -319,14 +334,15 @@ const expandTableSpans = (block: JSONBlock): JSONBlock => {
 const settle = (
 	line: JSONBlock,
 	parent: string | null,
-	defaultChild: (parent: string | null) => string
+	defaultChild: (parent: string | null) => string,
+	budget: { left: number }
 ): JSONBlock => {
 	const type = line.type ?? defaultChild(parent);
 	const block: JSONBlock = { type, content: line.content ?? [] };
 	if (line.data && Object.keys(line.data).length) block.data = line.data;
 	if (line.children?.length)
-		block.children = line.children.map((child) => settle(child, type, defaultChild));
-	return type === 'table' ? expandTableSpans(block) : block;
+		block.children = line.children.map((child) => settle(child, type, defaultChild, budget));
+	return type === 'table' ? expandTableSpans(block, budget) : block;
 };
 
 /**
@@ -371,6 +387,9 @@ export const fromHTML = (html: string, options: ImportOptions = {}): JsonDoc => 
 		? html
 		: `<!doctype html><html><head></head><body>${html}</body></html>`;
 	const lines = linesOfHtml({ ...records, document: { defaultChild } }, whole, parser) ?? [];
-	const parsed: JSONDoc = { children: lines.map((line) => settle(line, null, defaultChild)) };
+	const budget = { left: 10_000 };
+	const parsed: JSONDoc = {
+		children: lines.map((line) => settle(line, null, defaultChild, budget))
+	};
 	return migrateV8Json(parsed).doc;
 };

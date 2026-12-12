@@ -274,33 +274,48 @@ const tableHtml = (b: JSONBlock, rows: string) => {
 const cellsOf = (r: Element | null | undefined) =>
 	[...(r?.children ?? [])].filter((c) => /^t[dh]$/.test(c.localName));
 const htmlSpan = (c: Element, attr: string) => {
-	const n = Math.trunc(Number(c.getAttribute(attr)));
-	return Number.isFinite(n) && n > 1 ? Math.min(1000, n) : 1;
+	const n = parseInt(c.getAttribute(attr) ?? '', 10);
+	return n > 1 ? Math.min(1000, n) | 0 : 1;
 };
+const spanBudget = new WeakMap<object, number>();
 const parseTable = (t: HTMLElement) => {
 	const rows = [...t.querySelectorAll('tr')].filter((tr) => tr.closest('table') === t);
 	const R = rows.length,
-		maxC = Math.max(1, Math.min(1000, Math.floor(10_000 / Math.max(1, R))));
+		docKey = t.ownerDocument ?? t,
+		rem = spanBudget.get(docKey) ?? 10_000,
+		hasSpan = rows.some((tr) =>
+			cellsOf(tr).some((c) => htmlSpan(c, 'colspan') > 1 || htmlSpan(c, 'rowspan') > 1)
+		),
+		maxC =
+			hasSpan && rem >= 2 * Math.max(1, R) ? Math.min(1000, Math.floor(rem / Math.max(1, R))) : 0;
 	const th = (c: Element | undefined) => c?.localName === 'th';
-	const occ: boolean[][] = Array.from({ length: R }, () => []),
-		col0Th: boolean[] = [];
+	const col0Th: boolean[] = [];
 	let w = 1;
-	rows.forEach((tr, ri) => {
-		const r = occ[ri]!;
-		let ci = 0;
-		for (const c of cellsOf(tr)) {
-			while (r[ci]) ci++;
-			if (ci >= maxC) break;
-			const cs = Math.min(htmlSpan(c, 'colspan'), maxC - ci),
-				rs = Math.min(htmlSpan(c, 'rowspan'), R - ri);
-			for (let dr = 0; dr < rs; dr++) {
-				if (ci === 0 && th(c)) col0Th[ri + dr] = true;
-				for (let dc = 0; dc < cs; dc++) occ[ri + dr]![ci + dc] = true;
+	if (maxC >= 2) {
+		const occ: boolean[][] = Array.from({ length: R }, () => []);
+		rows.forEach((tr, ri) => {
+			const r = occ[ri]!;
+			let ci = 0;
+			for (const c of cellsOf(tr)) {
+				while (r[ci]) ci++;
+				const cs = ci < maxC ? Math.min(htmlSpan(c, 'colspan'), maxC - ci) : 1,
+					rs = ci < maxC ? Math.min(htmlSpan(c, 'rowspan'), R - ri) : 1;
+				for (let dr = 0; dr < rs; dr++) {
+					if (ci === 0 && th(c)) col0Th[ri + dr] = true;
+					for (let dc = 0; dc < cs; dc++) occ[ri + dr]![ci + dc] = true;
+				}
+				ci += cs;
 			}
-			ci += cs;
-		}
-		if (r.length > w) w = r.length;
-	});
+			if (r.length > w) w = r.length;
+		});
+		spanBudget.set(docKey, Math.max(0, rem - R * w));
+	} else {
+		rows.forEach((tr, ri) => {
+			const cs = cellsOf(tr);
+			if (th(cs[0])) col0Th[ri] = true;
+			if (cs.length > w) w = cs.length;
+		});
+	}
 	const headerRow = rows.length > 1 && cellsOf(rows[0]).every(th);
 	const headerColumn =
 		rows.length > 0 &&

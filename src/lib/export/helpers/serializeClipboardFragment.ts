@@ -171,7 +171,7 @@ const blockOf = (
 	}
 	const form = kind?.html;
 	const children = wrap ? wrap(block.children ?? [], kids, form) : kids.join('');
-	if (typeof form === 'function') renderedChildren.set(block, kids);
+	if (kids.length) renderedChildren.set(block, kids);
 	const out = !form
 		? `<p>${content}</p>${children}`
 		: typeof form === 'string'

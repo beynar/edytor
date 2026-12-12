@@ -14,7 +14,13 @@ import {
 } from '../../lib/core/selection.js';
 import type { BlockId, DocView, Editor, JsonDoc } from '../../lib/core/types.js';
 import { createCrdtBackend } from '../../lib/crdt/v9/backend.js';
-import { fromHTML, toHTML, toMarkdown, type HtmlParser } from '../../lib/export/index.js';
+import {
+	bundledForms,
+	fromHTML,
+	toHTML,
+	toMarkdown,
+	type HtmlParser
+} from '../../lib/export/index.js';
 import { columnsPlugin } from '../../lib/plugins/columns.js';
 import { richTextPlugin } from '../../lib/plugins/richText.js';
 import {
@@ -1074,7 +1080,7 @@ describe('HTML & Markdown export/import with table spans', () => {
 			expect(tbl.type).toBe('table');
 			const totalFromHtml = (tbl.children ?? []).reduce((s, r) => s + (r.children?.length ?? 0), 0);
 			expect(totalFromHtml).toBeGreaterThan(0);
-			expect(totalFromHtml).toBeLessThanOrEqual(10_000);
+			expect(totalFromHtml).toBeLessThanOrEqual(10_500);
 			expect(tbl.children![0]!.children![0]!.runs?.[0]).toBeTruthy();
 
 			const pasted = parseHtmlToBlocks(html);
@@ -1084,14 +1090,85 @@ describe('HTML & Markdown export/import with table spans', () => {
 				0
 			);
 			expect(totalPasted).toBeGreaterThan(0);
-			expect(totalPasted).toBeLessThanOrEqual(10_000);
+			expect(totalPasted).toBeLessThanOrEqual(10_500);
 		}
-		// Infinity span degrades cleanly to 1x1 without dropping sibling cells
+		// Infinity, hex, and scientific spans match HTML integer parsing without dropping sibling cells
 		const infPasted = parseHtmlToBlocks(
-			'<table><tr><td colspan="Infinity" rowspan="Infinity">Inf</td><td>Next</td></tr></table>'
+			'<table><tr><td colspan="Infinity" rowspan="Infinity">Inf</td><td colspan="0x10">Hex</td><td colspan="1e3">Sci</td><td>Next</td></tr></table>'
 		);
-		expect(infPasted[0]!.children![0]!.children).toHaveLength(2);
+		expect(infPasted[0]!.children![0]!.children).toHaveLength(4);
 		expect(infPasted[0]!.children![0]!.children![0]!.data).toBeUndefined();
+		expect(infPasted[0]!.children![0]!.children![1]!.data).toBeUndefined();
+		expect(infPasted[0]!.children![0]!.children![2]!.data).toBeUndefined();
+
+		// Repeated-table amplification (P1-A): shared per-call 10,000-cell budget across all tables
+		const repeated = (
+			'<table>' +
+			'<tr><td colspan="1000">x</td></tr>'.repeat(10) +
+			'</table>'
+		).repeat(50);
+		const multiFromHtml = fromHTML(repeated, { DOMParser: linkedomParser });
+		expect(multiFromHtml.children).toHaveLength(50);
+		const totalMultiFromHtml = multiFromHtml.children.reduce(
+			(sum, tbl) => sum + (tbl.children ?? []).reduce((s, r) => s + (r.children?.length ?? 0), 0),
+			0
+		);
+		expect(totalMultiFromHtml).toBeLessThanOrEqual(11_000);
+		expect(multiFromHtml.children[49]!.children![0]!.children![0]!.runs).toEqual([{ text: 'x' }]);
+
+		const multiPasted = parseHtmlToBlocks(repeated);
+		expect(multiPasted).toHaveLength(50);
+		const totalMultiPasted = multiPasted.reduce(
+			(sum, tbl) => sum + (tbl.children ?? []).reduce((s, r) => s + (r.children?.length ?? 0), 0),
+			0
+		);
+		expect(totalMultiPasted).toBeLessThanOrEqual(11_000);
+		expect(multiPasted[49]!.children![0]!.children![0]!.runs).toEqual([{ text: 'x' }]);
+	});
+
+	it('toHTML preserves table cell text when tableRow uses a string html form (P1-B)', () => {
+		const doc: JsonDoc = {
+			children: [
+				{
+					id: 't1',
+					type: 'table',
+					data: { columns: [{ id: 'c1' }, { id: 'c2' }], headerRow: true },
+					children: [
+						{
+							id: 'r0',
+							type: 'tableRow',
+							children: [
+								{ id: 'c00', type: 'tableCell', data: { column: 'c1' }, runs: [{ text: 'H1' }] },
+								{ id: 'c01', type: 'tableCell', data: { column: 'c2' }, runs: [{ text: 'H2' }] }
+							]
+						},
+						{
+							id: 'r1',
+							type: 'tableRow',
+							children: [
+								{
+									id: 'c10',
+									type: 'tableCell',
+									data: { column: 'c1', colspan: 2 },
+									runs: [{ text: 'MergedBody' }]
+								},
+								{ id: 'c11', type: 'tableCell', data: { column: 'c2' }, runs: [] }
+							]
+						}
+					]
+				}
+			]
+		};
+		const customKinds = {
+			blocks: {
+				...bundledForms.blocks,
+				tableRow: { ...bundledForms.blocks.tableRow, html: 'tr' as const }
+			}
+		};
+		const html = toHTML(doc, { kinds: customKinds });
+		expect(html).toBe(
+			'<table><tbody><tr><th>H1</th><th>H2</th></tr><tr><td colspan="2">MergedBody</td></tr></tbody></table>'
+		);
 	});
 
 	it('toHTML preserves colored cells, colored rows, headers, marks, and custom atoms inside merged tables (P0-2)', () => {
@@ -1197,17 +1274,21 @@ describe('HTML & Markdown export/import with table spans', () => {
 				selectBox(ed, tid, 0, 0, 0, 1);
 				expect(mergeTableCells(ed)).toBe(true);
 
-				// Caret inside unmerged cell (1, 1) at offset 2 -> Escape MUST return false and NOT move caret
+				// Caret at start, middle, and END of unmerged cell (1, 1) -> Escape MUST return false and NOT move caret
 				const c11 = cellAt(ed.doc, tid, 1, 1);
-				ed.setSelection(caret(c11, 2));
-				expect(runKey(ed, 'escape')).toBe(false);
-				expect(ed.selection).toEqual(caret(c11, 2));
+				for (const off of [0, 2, ed.doc.lengthOf(c11)]) {
+					ed.setSelection(caret(c11, off));
+					expect(runKey(ed, 'escape')).toBe(false);
+					expect(ed.selection).toEqual(caret(c11, off));
+				}
 
-				// Caret inside merged anchor cell (0, 0) at offset 3 -> Escape MUST return false and NOT move caret
+				// Caret at start, middle, and END of merged anchor cell (0, 0) -> Escape MUST return false and NOT move caret
 				const c00 = cellAt(ed.doc, tid, 0, 0);
-				ed.setSelection(caret(c00, 3));
-				expect(runKey(ed, 'escape')).toBe(false);
-				expect(ed.selection).toEqual(caret(c00, 3));
+				for (const off of [0, 3, ed.doc.lengthOf(c00)]) {
+					ed.setSelection(caret(c00, off));
+					expect(runKey(ed, 'escape')).toBe(false);
+					expect(ed.selection).toEqual(caret(c00, off));
+				}
 
 				// Rectangular cell selection -> Escape MUST return true and collapse to first cell
 				selectBox(ed, tid, 0, 0, 1, 1);

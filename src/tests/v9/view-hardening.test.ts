@@ -1066,4 +1066,83 @@ describe('v9 browser view hardening', () => {
 			else delete (navigator as unknown as { userAgent?: string }).userAgent;
 		}
 	});
+
+	test('touch tap and fallback click beside a mention-only block focus it with a visible caret anchor', () => {
+		const origPos = (document as Document & { caretPositionFromPoint?: unknown })
+			.caretPositionFromPoint;
+		try {
+			const { editor, host, view } = mountView({
+				children: [
+					{ id: 'b1', type: 'paragraph', runs: [{ text: 'First' }] },
+					{
+						id: 'b2',
+						type: 'paragraph',
+						runs: [{ atom: true, id: 'm1', type: 'mention', data: { id: 'u1', label: 'Ada' } }]
+					},
+					{ id: 'b3', type: 'paragraph', runs: [{ text: 'Third' }] }
+				]
+			});
+			host.tabIndex = 0;
+			const b2Content = view.renderer.contentOf('b2')!;
+			const b3Text = view.renderer.contentOf('b3')!.firstChild as Text;
+			editor.setSelection(caret('b1', 5));
+
+			// 1. Touch tap beside the sole mention: pointerdown(touch) -> pointerup -> mousedown -> click
+			// Even when caretPositionFromPoint points at (b2Content, 1) (right after contenteditable=false),
+			// mousedown places a collapsed caret at b2:1 and parks a caretAnchor for a visible iOS caret.
+			(
+				document as Document & {
+					caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number };
+				}
+			).caretPositionFromPoint = () => ({ offsetNode: b2Content, offset: 1 });
+
+			const pd = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
+			Object.defineProperty(pd, 'pointerType', { value: 'touch' });
+			b2Content.dispatchEvent(pd);
+			document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true }));
+			const md = new MouseEvent('mousedown', {
+				bubbles: true,
+				cancelable: true,
+				button: 0,
+				detail: 1
+			});
+			b2Content.dispatchEvent(md);
+			expect(md.defaultPrevented).toBe(true);
+			expect(document.activeElement).toBe(host);
+			expect(editor.selection).toEqual(caret('b2', 1));
+			expect(b2Content.querySelector('[data-edytor-caret-anchor="true"]')).not.toBeNull();
+
+			// Typing inserts after the mention and preserves the atom.
+			beforeInput(host, 'insertText', ' hi');
+			expect(editor.doc.textOf('b2')).toBe('\uFFFC hi');
+
+			// 2. Desktop click rescue: if the browser placed DOM selection in another block (b3)
+			// on a click inside an atom-containing block, click rescues the caret into that block.
+			editor.transact((tx) => {
+				tx.splice('b2', 1, 3);
+				tx.select(caret('b3', 2));
+			});
+			const pdMouse = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
+			Object.defineProperty(pdMouse, 'pointerType', { value: 'mouse' });
+			b2Content.dispatchEvent(pdMouse);
+			const sel = window.getSelection()!;
+			sel.setBaseAndExtent(b3Text, 2, b3Text, 2);
+			document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true }));
+			const clk = new MouseEvent('click', {
+				bubbles: true,
+				cancelable: true,
+				button: 0,
+				detail: 1
+			});
+			b2Content.dispatchEvent(clk);
+			expect(clk.defaultPrevented).toBe(true);
+			expect(editor.selection).toEqual(caret('b2', 1));
+		} finally {
+			if (origPos === undefined)
+				delete (document as Document & { caretPositionFromPoint?: unknown }).caretPositionFromPoint;
+			else
+				(document as Document & { caretPositionFromPoint?: unknown }).caretPositionFromPoint =
+					origPos;
+		}
+	});
 });

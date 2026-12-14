@@ -369,12 +369,16 @@ export const writeDomSelection = (
 			f = collapsed ? a : pointToDom(contentOf, focus);
 		if (!a || !f) return;
 		pts = [a.node, a.offset, f.node, f.offset];
-		if (withMarks && caretAnchor) {
+		if (collapsed && caretAnchor) {
 			const content = contentOf(anchor.block)!,
 				[an, ao] = pts,
 				inContent = an === content,
 				kids = kidsOf(content);
-			if ((inContent && kids[0]) || (isTextNode(an) && !ao && an.data[0] === '\n')) {
+			if (
+				inContent
+					? kids[0] && (withMarks || !isBr(kids[0]))
+					: withMarks && isTextNode(an) && !ao && an.data[0] === '\n'
+			) {
 				const t = caretAnchor.place(
 					inContent ? content : parentOf(an)!,
 					inContent ? (kids[ao] ?? null) : an

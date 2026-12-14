@@ -70,6 +70,7 @@ import {
 	isRange,
 	orderedRange,
 	rangeSelection,
+	sameEndpoints,
 	samePoint,
 	point
 } from '../core/selection.js';
@@ -150,9 +151,6 @@ export type ViewHandle = {
 	destroy(): void;
 };
 
-const sameEndpoints = (a: Selection, b: Selection): boolean =>
-	isRange(a) && isRange(b) && samePoint(a.anchor, b.anchor) && samePoint(a.focus, b.focus);
-
 const isNativeControl = (t: EventTarget | null) =>
 	closest(t, `input,textarea,select,option,[${CONTROL_ATTR}]`);
 
@@ -215,7 +213,9 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		insertTranspose: insData,
 		insertFromYank: insData
 	};
-	const done = (e: Event) => (prevent(e), scrollCaretIntoView(host));
+	const done = (e: Event) => (prevent(e), scrollCaret()),
+		scrollCaret = () => scrollCaretIntoView(host),
+		readSel = () => readDomSelection(host);
 	const editableDef = (id: BlockId | null, def = blockDef(editor, getBlock(id)?.type)) =>
 		def && isEditableDef(def) && def;
 	const ext = (t: EventTarget | null) => {
@@ -500,13 +500,13 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		)
 			setSelection(next, emit);
 	};
-	const adoptDomSel = (next = readDomSelection(host)) => {
+	const adoptDomSel = (next = readSel()) => {
 		if (!isBlkSel() || isExpanded(next)) syncSel(next);
 	};
 
 	const adoptPendingRace = () => {
 		if (comp || syncDepth || !hasHostFocus() || isBlkSel()) return;
-		const live = readDomSelection(host);
+		const live = readSel();
 		if (live && lastProjected && !sameEndpoints(live, lastProjected))
 			((lastProjected = live), quietSel(live));
 	};
@@ -595,7 +595,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			dirty.add(id!);
 		}
 		if (!dirty.size && !rebuild) return;
-		const domSelBefore = readDomSelection(host);
+		const domSelBefore = readSel();
 		withSync(() => {
 			if (rebuild) renderAll();
 			for (const id of dirty) {
@@ -729,7 +729,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		pendingNativeInsert = null;
 		clearPending();
 		const histOp = !be && it.startsWith('history') && inputOps[it];
-		if (histOp) return (histOp(editor, e), scrollCaretIntoView(host));
+		if (histOp) return (histOp(editor, e), scrollCaret());
 		// Some IMEs create a sibling instead of writing into the parked node.
 		// Retire only the unused marker. Leave the composing node in place.
 		if (
@@ -829,7 +829,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			isRep = type === 'insertReplacementText',
 			isIns = type === INS_TEXT || isRep,
 			finish = (ok = true) => {
-				if (ok) scrollCaretIntoView(host);
+				if (ok) scrollCaret();
 				if (cancel) prevent(e);
 				else {
 					const s1 = selection(),
@@ -860,7 +860,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 							)
 						),
 					false,
-					mt0 && (() => readBlockDom(id0) === mt0 && (del(), scrollCaretIntoView(host)))
+					mt0 && (() => readBlockDom(id0) === mt0 && (del(), scrollCaret()))
 				);
 
 		if (delM) {
@@ -1321,7 +1321,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				runs = cRuns,
 				end = resolve(cEnd),
 				domText = readBlockDom(b),
-				rawSel = !blur && readDomSelection(host),
+				rawSel = !blur && readSel(),
 				domRange = isRange(rawSel as Selection)
 					? (rawSel as Extract<Selection, { kind: 'range' }>)
 					: null,
@@ -1436,7 +1436,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				const ok = commitNonLive();
 				endDef(!ok);
 				if (!ok) syncRec(targetBlock, false);
-				scrollCaretIntoView(host);
+				scrollCaret();
 			} else if (!hadStep || !selection()) quietSel(baseSel);
 		}
 		reselect?.();
@@ -1521,7 +1521,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 						? to && moveTextRange(editor, drag.start, drag.end, to, e.altKey)
 						: (to && setSelection(caretPt(to)), pasteDataTransfer(editor, dt!))
 				)
-					scrollCaretIntoView(host);
+					scrollCaret();
 			}) as EventListener,
 			contextmenu: () => ((ctxMenu = true), adoptDomSel()),
 
@@ -1539,7 +1539,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 
 			click: (e: Event) => {
 				if (touchBlocksDown && !defPrev(e) && isBlkSel() && !extEv(e)) {
-					const next = readDomSelection(host);
+					const next = readSel();
 					if (isRange(next)) syncSel(next, true);
 				}
 				touchBlocksDown = false;
@@ -1551,7 +1551,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				// selection here clears Firefox's click before pointerup can read it.
 				if (!sel) return;
 				const dom = hostDomSel(),
-					domPt = !isBlocks(sel) && dom && readDomSelection(host);
+					domPt = !isBlocks(sel) && dom && readSel();
 				if (
 					!domPt ||
 					(isCaret(domPt) && samePoint(domPt.anchor, point(firstId()!, 0))) ||
@@ -1571,7 +1571,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 				pendingNativeInsert = null;
 				const ae = activeElOf(host);
 				if (comp || suppressSelectionChange || syncDepth || pendingEdit || ext(ae)) return;
-				const next = readDomSelection(host),
+				const next = readSel(),
 					cur = selection();
 				if (!next)
 					return (

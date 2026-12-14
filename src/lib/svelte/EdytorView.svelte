@@ -6,12 +6,19 @@
 	import { BROWSER } from 'esm-env';
 	import { onDestroy, untrack, type Snippet } from 'svelte';
 	import { buildEditor } from '../core/editor.js';
-	import type { DocBackend, Editor, JsonDoc, KeyHandler, Plugin } from '../core/types.js';
+	import type {
+		BlockDef,
+		DocBackend,
+		Editor,
+		JsonDoc,
+		KeyHandler,
+		MarkDef,
+		Plugin
+	} from '../core/types.js';
 	import { staticTree, staticTreeFromEditor } from '../ssr/tree.js';
 	import { createRenderer } from '../view/render.js';
 	import {
-		adaptBlocks,
-		adaptMarks,
+		adaptDefs,
 		attachEdytor,
 		setEdytorContext,
 		type SvelteBlockDef,
@@ -78,8 +85,8 @@
 			buildEditor(backend, {
 				initial,
 				plugins,
-				blocks: adaptBlocks(blocks),
-				marks: adaptMarks(marks),
+				blocks: adaptDefs<SvelteBlockDef, BlockDef>(blocks, true),
+				marks: adaptDefs<SvelteMarkDef, MarkDef>(marks),
 				keymap,
 				defaultBlockType,
 				placeholder,

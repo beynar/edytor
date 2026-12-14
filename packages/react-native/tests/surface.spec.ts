@@ -1141,7 +1141,7 @@ test.describe('touch long-press drag and drop', () => {
 		page
 	}) => {
 		const surface = await mountSurface(page);
-		const fillers = Array.from({ length: 18 }, (_, i) =>
+		const fillers = Array.from({ length: 30 }, (_, i) =>
 			paragraph(`f${i}`, `Filler paragraph ${i} with enough text to make the viewport scroll.`)
 		);
 		await surface.open({
@@ -1222,6 +1222,93 @@ test.describe('touch long-press drag and drop', () => {
 		// 5. Typing at the off-screen caret STILL reveals the caret as expected.
 		surface.client.command({ name: 'insertText', text: '!' });
 		await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThan(scrolledY - 100);
+		expect(surface.pageErrors).toEqual([]);
+	});
+
+	test('tapping beside a mention-only or mention-ending block focuses it instead of jumping blocks', async ({
+		page,
+		hasTouch
+	}) => {
+		const surface = await mountSurface(page);
+		await surface.open({
+			docKey: 'mention-only-focus',
+			doc: {
+				children: [
+					paragraph('b1', 'First paragraph'),
+					{
+						id: 'b2',
+						type: 'paragraph',
+						runs: [{ atom: true, id: 'm1', type: 'mention', data: { id: 'u1', label: 'Ada' } }]
+					},
+					{
+						id: 'ends',
+						type: 'paragraph',
+						runs: [
+							{ text: 'Hi ' },
+							{ atom: true, id: 'm2', type: 'mention', data: { id: 'u1', label: 'Ada' } }
+						]
+					},
+					paragraph('b3', 'Third paragraph')
+				]
+			},
+			plugins: { mention: true }
+		});
+		await page.waitForSelector('[data-edytor-block="b2"] [data-edytor-atom]');
+
+		const tapOrClick = (x: number, y: number) =>
+			hasTouch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+		const atomBox = (await page
+			.locator('[data-edytor-block="b2"] [data-edytor-atom]')
+			.boundingBox())!;
+		const rightOfMention = { x: atomBox.x + atomBox.width + 40, y: atomBox.y + atomBox.height / 2 };
+
+		// 1. Tap right of the sole mention while blurred -> focuses b2 with a collapsed caret.
+		await tapOrClick(rightOfMention.x, rightOfMention.y);
+		await expect
+			.poll(() => surface.client.getState().selection)
+			.toMatchObject({ kind: 'caret', blockId: 'b2' });
+		expect(surface.client.getState().doc.focused).toBe(true);
+
+		// 2. Tap b1, then tap right of the sole mention -> must land in b2 (not jump to b3/ends).
+		const b1Box = (await page
+			.locator('[data-edytor-block="b1"] [data-edytor-content]')
+			.boundingBox())!;
+		await tapOrClick(b1Box.x + 20, b1Box.y + b1Box.height / 2);
+		await expect
+			.poll(() => surface.client.getState().selection)
+			.toMatchObject({ kind: 'caret', blockId: 'b1' });
+		await tapOrClick(rightOfMention.x, rightOfMention.y);
+		await expect
+			.poll(() => surface.client.getState().selection)
+			.toMatchObject({ kind: 'caret', blockId: 'b2' });
+
+		// 3. Tap right of a block ending with a mention ("Hi @Ada") -> must land in "ends".
+		const endsBox = (await page
+			.locator('[data-edytor-block="ends"] [data-edytor-content]')
+			.boundingBox())!;
+		await tapOrClick(endsBox.x + 150, endsBox.y + endsBox.height / 2);
+		await expect
+			.poll(() => surface.client.getState().selection)
+			.toMatchObject({ kind: 'caret', blockId: 'ends' });
+
+		// 4. Tap directly on the mention (selects [0..1]), then tap right of it and type -> keeps the mention.
+		await tapOrClick(atomBox.x + atomBox.width / 2, atomBox.y + atomBox.height / 2);
+		await expect
+			.poll(() => surface.client.getState().selection)
+			.toMatchObject({ kind: 'range', blockId: 'b2' });
+		await tapOrClick(rightOfMention.x, rightOfMention.y);
+		await expect
+			.poll(() => surface.client.getState().selection)
+			.toMatchObject({ kind: 'caret', blockId: 'b2' });
+		await page.keyboard.type(' ok');
+		await expect
+			.poll(() =>
+				page.evaluate(
+					() =>
+						document.querySelector('[data-edytor-block="b2"] [data-edytor-content]')?.textContent
+				)
+			)
+			.toBe('@Ada ok');
 		expect(surface.pageErrors).toEqual([]);
 	});
 });

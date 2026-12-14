@@ -19,7 +19,7 @@ Type `:smile:`, `->` or `(c)` in the empty line, then press <kbd>Mod</kbd>+<kbd>
 
 ## Input rules
 
-An input rule inspects single-op text inserts (`op.op === 'splice' && op.del === 0 && typeof op.ins === 'string'`) in `onBeforeCommit(tx)` and replaces the matched text in place:
+An input rule inspects a single text insertion in `onBeforeCommit(tx)` and can replace the match in place. During IME composition, Edytor waits for confirmation before running a matching rule's handler. This also applies when the confirmed text replaces a live preview.
 
 ```ts title="emoji.ts" check
 import { caret, type Plugin } from 'edytor';

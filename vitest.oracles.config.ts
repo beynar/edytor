@@ -14,7 +14,7 @@ export default defineConfig({
 		]
 	},
 	test: {
-		include: ['src/tests/v9/**/*.oracle.test.ts'],
+		include: ['src/tests/v9/**/*.oracle.{test,node}.ts'],
 		environment: 'node',
 		testTimeout: 120000
 	}

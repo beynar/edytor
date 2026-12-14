@@ -1,3 +1,5 @@
+import { suggestionsOf } from '../../src/lib/crdt/doc/suggest.js';
+import { defaultSemantics, loadDocument } from '../../src/lib/crdt/index.js';
 import { env } from 'cloudflare:workers';
 import { SELF, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
@@ -2433,4 +2435,57 @@ describe('v9.4 Opus Round-3 room-guard regressions through DocumentRoom(access: 
 			cleanup();
 		}
 	});
+});
+
+it('suggest-only accepts a marked append to the end of a merged cell', () => {
+	const a = createCrdtBackend({
+		initial: {
+			children: [
+				{
+					id: 't',
+					type: 'table',
+					data: { columns: [{ id: 'x' }, { id: 'y' }] },
+					children: [
+						{
+							id: 'r',
+							type: 'tableRow',
+							children: ['x', 'y'].map((id) => ({
+								id,
+								type: 'tableCell',
+								data: { column: id },
+								runs: [{ text: id }]
+							}))
+						}
+					]
+				}
+			]
+		}
+	});
+	a.commit([{ op: 'merge', from: 'y', into: 'x' }]);
+	const room = loadDocument(a.encodeState(), {
+		actor: { id: 'writer' },
+		semantics: defaultSemantics
+	});
+	try {
+		expect(room.facade.blockText('x')).toBe('xy');
+		const s = suggestionsOf(room.facade);
+		const id = s.open({ label: 'review' });
+		s.apply(id, room.facade.prepare.insertText('x', 2, 'Y', { bold: true }));
+		const frame = Y.decodeUpdate(Y.encodeStateAsUpdate(room.doc, Y.encodeStateVector(a.ydoc)));
+		const writer = s.records().find((r) => r.id === id)!.writer;
+		const checked = suggestOnly(
+			a.ydoc,
+			frame,
+			new Set(),
+			(client) => client === writer,
+			room.doc.clientID
+		);
+		expect(frame.structs.some((item) => item.id.client === writer)).toBe(true);
+		expect(checked.strip.has(writer)).toBe(false);
+
+		expect(room.facade.blockText('x')).toBe('xyY');
+	} finally {
+		room.destroy();
+		a.destroy();
+	}
 });

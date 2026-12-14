@@ -1,3 +1,11 @@
+import {
+	entries as objEntries,
+	isArr as isArray,
+	keys as objKeys,
+	max,
+	newMap,
+	newSet
+} from '../utils/collections.js';
 import type { EngineNode } from './engine-api.js';
 import { DATA_LEAF_PREFIX } from './schema.js';
 import { hash32 } from './rand.js';
@@ -44,7 +52,7 @@ export type SlotWrite =
 export type DataWrite = LeafWrite | SlotWrite;
 
 export const isObject = (v: unknown): v is JsonObj =>
-	v !== null && typeof v === 'object' && !Array.isArray(v);
+	v !== null && typeof v === 'object' && !isArray(v);
 
 /**
  * A path of the data as a tree: its leaf (`v`), its segments' subtrees, its
@@ -61,7 +69,7 @@ type Tree = {
 type Entry_ = { id?: string; keep?: boolean; value?: unknown };
 type EditCtx = { rand?: () => number; client: number; out?: SlotWrite[] };
 
-const tree = (p = '', v?: unknown): Tree => ({ p, v, k: new Map() });
+const tree = (p = '', v?: unknown): Tree => ({ p, v, k: newMap() });
 const EMPTY_TREE = tree();
 const kid = (t: Tree, s: string): Tree => getOr(t.k, s, () => tree(t.p ? `${t.p}/${s}` : s));
 const enc = (k: string) => k.replace(/~/g, '~0').replace(/\//g, '~1');
@@ -77,7 +85,7 @@ export const segmentKey = (s: string) => (s.startsWith('~0') ? `~${s.slice(2)}` 
 const index = (k: string) => (/^(0|[1-9]\d*)$/.test(k) ? Number(k) : -1);
 /** `t`'s live items in order. */
 const itemsOf = (t: Tree): string[] => t.items ?? [];
-const isArr = (t: Tree) => Array.isArray(t.v) || itemsOf(t).length > 0;
+const isArr = (t: Tree) => isArray(t.v) || itemsOf(t).length > 0;
 /** The item `seg` names among `items`: by its id (`~…`) or by its index. */
 const itemAt = (items: string[], seg: string): string | undefined =>
 	itemish(seg) ? (items.includes(seg) ? seg : undefined) : items[index(seg)];
@@ -88,7 +96,7 @@ const closed = (t: Tree): boolean =>
 	!itemsOf(t).length &&
 	t.v !== null &&
 	typeof t.v === 'object' &&
-	Object.keys(t.v).length > 0;
+	objKeys(t.v).length > 0;
 
 /** `t` with a container leaf's value as its subtree: its keys, or derived items (slotless until written). */
 const open = (t: Tree): Tree => {
@@ -96,16 +104,18 @@ const open = (t: Tree): Tree => {
 		const value = t.v;
 		t.v = undefined;
 		assign(DERIVED, t, value);
-		if (t.items) t.unslotted = new Set(t.items);
+		if (t.items) t.unslotted = newSet(t.items);
 	}
 	return t;
 };
+
+const itemVal = (t: Tree, id: string): unknown => valueOf(t.k.get(id) ?? EMPTY_TREE) ?? null;
 
 /** The JSON `t` reads as (`undefined` for nothing): a fresh value. */
 const valueOf = (t: Tree): unknown => {
 	if (closed(t)) return valueOf(open(tree(t.p, t.v)));
 	const items = itemsOf(t);
-	if (items.length) return items.map((id) => valueOf(t.k.get(id) ?? EMPTY_TREE) ?? null);
+	if (items.length) return items.map((id) => itemVal(t, id));
 	const keys: [string, unknown][] = [];
 	for (const [s, c] of t.k) {
 		if (itemish(s)) continue;
@@ -121,11 +131,11 @@ type Slots = Map<string, string[]>;
 const treeOf = (leaves: Map<string, unknown>, slots: Slots): Tree => {
 	const root = tree();
 	for (const [key, v] of [...leaves].sort(([a], [b]) => (a < b ? -1 : 1)))
-		key.slice(DATA_LEAF_PREFIX.length).split('/').reduce(kid, root).v = v;
+		slotPath(key).split('/').reduce(kid, root).v = v;
 	for (const [p, ids] of slots) (p ? p.split('/').reduce(kid, root) : root).items = ids;
 	return root;
 };
-const leavesFrom = (t: Tree, prefix = DATA_LEAF_PREFIX, out = new Map<string, unknown>()) => {
+const leavesFrom = (t: Tree, prefix = DATA_LEAF_PREFIX, out = newMap<string, unknown>()) => {
 	for (const [s, c] of t.k) {
 		if (c.v !== undefined) out.set(prefix + s, c.v);
 		leavesFrom(c, `${prefix}${s}/`, out);
@@ -156,7 +166,7 @@ export const common = (a: readonly string[], b: readonly string[]): [number, num
 	while (n > start && m > start && a[n - 1] === b[m - 1]) (n--, m--);
 	const out: [number, number][] = [];
 	for (let k = 0; k < start; k++) out.push([k, k]);
-	const at = new Map<string, number[]>();
+	const at = newMap<string, number[]>();
 	for (let i = n - 1; i >= start; i--) getOr(at, a[i]!, () => []).push(i);
 	let pairs = 0;
 	for (let j = start; j < m; j++) pairs += at.get(b[j]!)?.length ?? 0;
@@ -242,15 +252,17 @@ const lay = (ctx: EditCtx, t: Tree, entries: Entry_[]): void => {
 	t.items = ids;
 };
 
+const isNonEmptyObj = (v: unknown): v is JsonObj => isObject(v) && objKeys(v).length > 0;
+
 const assign = (ctx: EditCtx, t: Tree, value: unknown): void => {
-	if (Array.isArray(value) && itemsOf(open(t)).length) {
+	if (isArray(value) && itemsOf(open(t)).length) {
 		const old = itemsOf(t);
-		const was = old.map((id) => canonKey(valueOf(t.k.get(id) ?? EMPTY_TREE) ?? null));
+		const was = old.map((id) => canonKey(itemVal(t, id)));
 		const entries: Entry_[] = [];
 		let i = 0;
 		let j = 0;
 		for (const [mi, mj] of [...common(was, value.map(canonKey)), [old.length, value.length]]) {
-			for (let n = 0; n < Math.max(mi - i, mj - j); n++) {
+			for (let n = 0; n < max(mi - i, mj - j); n++) {
 				const o = i + n < mi ? old[i + n] : undefined;
 				if (j + n >= mj) remove(ctx, t, o!);
 				else if (o === undefined) entries.push({ value: value[j + n] });
@@ -266,16 +278,16 @@ const assign = (ctx: EditCtx, t: Tree, value: unknown): void => {
 		t.v = [];
 		return lay(ctx, t, entries);
 	}
-	const object = isObject(value) && Object.keys(value).length > 0;
+	const object = isNonEmptyObj(value);
 	for (const id of itemsOf(t)) remove(ctx, t, id);
-	for (const [s, c] of [...t.k])
+	for (const [s, c] of t.k)
 		if (!object || itemish(s) || !Object.hasOwn(value, dec(s))) {
 			drop(ctx, c);
 			t.k.delete(s);
 		}
-	t.v = object ? undefined : Array.isArray(value) ? [] : value;
-	if (object) for (const [k, v] of Object.entries(value)) assign(ctx, kid(t, enc(k)), v);
-	if (Array.isArray(value)) lay({ client: hash32(canonKey(value)), out: ctx.out }, t, added(value));
+	t.v = object ? undefined : isArray(value) ? [] : value;
+	if (object) for (const [k, v] of objEntries(value)) assign(ctx, kid(t, enc(k)), v);
+	if (isArray(value)) lay({ client: hash32(canonKey(value)), out: ctx.out }, t, added(value));
 };
 
 const walk = (t: Tree | undefined, path: readonly string[], create?: boolean): Tree | undefined => {
@@ -296,28 +308,23 @@ const applyOne = (ctx: EditCtx, root: Tree, { path, value, splice, order }: Data
 	const at = walk(root, splice || order ? path : path.slice(0, -1), true);
 	if (!at) return false;
 	const items = isArr(at) ? itemsOf(at) : undefined;
-	const list: Entry_[] = items?.map((id) => ({ id, keep: true })) ?? [];
+	let list: Entry_[] = items?.map((id) => ({ id, keep: true })) ?? [];
 	const k = path.at(-1);
 	if (order) {
-		const ids = Array.isArray(order) ? order.map((i) => list[i]?.id) : [];
+		const ids = isArray(order) ? order.map((i) => items?.[i]) : [];
 		if (
 			!items ||
-			ids.length !== list.length ||
-			new Set(ids).size !== list.length ||
+			ids.length !== items.length ||
+			newSet(ids).size !== items.length ||
 			ids.includes(undefined)
 		)
 			return false;
-		const kept = new Set(
-			common(
-				list.map((e) => e.id!),
-				ids as string[]
-			).map(([, p]) => p)
-		);
-		list.splice(0, list.length, ...ids.map((id, p) => ({ id, keep: kept.has(p) })));
+		const kept = newSet(common(items, ids as string[]).map(([, p]) => p));
+		list = ids.map((id, p) => ({ id, keep: kept.has(p) }));
 	} else if (splice) {
-		const [start, count, ...values] = Array.isArray(splice) ? splice : [];
-		if (!items || !Number.isInteger(start) || (splice.length > 1 && !Number.isInteger(count)))
-			return false;
+		const [start, count, ...values] = isArray(splice) ? splice : [];
+		const isInt = Number.isInteger;
+		if (!items || !isInt(start) || (splice.length > 1 && !isInt(count))) return false;
 		const removed =
 			splice.length > 1 ? list.splice(start!, count!, ...added(values)) : list.splice(start!);
 		for (const e of removed) remove(ctx, at, e.id!);
@@ -335,10 +342,11 @@ const applyOne = (ctx: EditCtx, root: Tree, { path, value, splice, order }: Data
 		}
 		return true;
 	} else {
-		const i = itemish(k) ? list.findIndex((e) => e.id === k) : index(k);
+		const i = itemish(k) ? items.indexOf(k) : index(k);
 		if (i < 0) return false;
-		if (value === undefined) list.splice(i, 1).forEach((e) => remove(ctx, at, e.id!));
-		else if (i < list.length) assign(ctx, kid(at, list[i]!.id!), value);
+		if (value === undefined) {
+			if (i < list.length) remove(ctx, at, list.splice(i, 1)[0]!.id!);
+		} else if (i < list.length) assign(ctx, kid(at, list[i]!.id!), value);
 		else list.push(...added([...Array(i - list.length).fill(null), value]));
 	}
 	at.v = [];
@@ -350,18 +358,19 @@ const applyAll = (ctx: EditCtx, root: Tree, patches: readonly DataPatch[]) =>
 	patches.every((p) => applyOne(ctx, root, p));
 const docOf = (node: EngineNode) => asEngineDoc(node.doc as never);
 
-const leavesOf = (node: EngineNode): Map<string, unknown> => {
-	const out = new Map<string, unknown>();
-	for (const key of node.attrKeys())
-		if (key.startsWith(DATA_LEAF_PREFIX)) out.set(key, node.getAttr(key));
+const leavesOf = (node?: EngineNode): Map<string, unknown> => {
+	const out = newMap<string, unknown>();
+	if (node)
+		for (const key of node.attrKeys())
+			if (key.startsWith(DATA_LEAF_PREFIX)) out.set(key, node.getAttr(key));
 	return out;
 };
 
 /** The data slots of `node`'s sequence as displayed: per array path, its item ids in order (an id once), and each id's entries. */
-const slotsOf = (node: EngineNode): { slots: Slots; entries: Map<string, Entry[]> } => {
-	const slots: Slots = new Map();
-	const entries = new Map<string, Entry[]>();
-	if (node.doc == null) return { slots, entries };
+const slotsOf = (node?: EngineNode): { slots: Slots; entries: Map<string, Entry[]> } => {
+	const slots: Slots = newMap();
+	const entries = newMap<string, Entry[]>();
+	if (node?.doc == null) return { slots, entries };
 	for (const e of entriesOf(docOf(node), node)) {
 		if (!isDataSlot(e.value)) continue;
 		const { p, i } = e.value;
@@ -377,14 +386,14 @@ const slotsOf = (node: EngineNode): { slots: Slots; entries: Map<string, Entry[]
 };
 
 const readNode = (node?: EngineNode) => {
-	const now = node ? leavesOf(node) : new Map<string, unknown>();
-	const { slots } = node ? slotsOf(node) : { slots: new Map() as Slots };
+	const now = leavesOf(node);
+	const { slots } = slotsOf(node);
 	return { now, slots, root: treeOf(now, slots) };
 };
 
 /** A new node's data, as the writes that give it (its leaves and its arrays' slots). */
 export const dataWrites = (data: unknown): DataWrite[] => {
-	if (!isObject(data) || !Object.keys(data).length) return [];
+	if (!isNonEmptyObj(data)) return [];
 	const t = tree();
 	const out: SlotWrite[] = [];
 	assign({ client: 0, out }, t, data);
@@ -447,7 +456,7 @@ export const previewData = (
 ): { data: JsonObj; ids: (path: readonly string[]) => string[] } | null => {
 	const { slots, root } = readNode(node);
 	if (!applyAll(DERIVED, root, patches)) return null;
-	const known = new Set([...slots.values()].flat());
+	const known = newSet([...slots.values()].flat());
 	return {
 		data: (valueOf(root) as JsonObj | undefined) ?? {},
 		ids: (path) => itemsOf(walk(root, path) ?? EMPTY_TREE).map((id) => (known.has(id) ? id : ''))
@@ -484,7 +493,7 @@ export const patchWrites = (
 	if (jsonEquals(before, valueOf(root))) return [];
 	const want = collapse(root, atomic);
 	const leaves: LeafWrite[] = [];
-	for (const key of new Set([...now.keys(), ...want.keys()]))
+	for (const key of newSet([...now.keys(), ...want.keys()]))
 		if (!jsonEquals(now.get(key), want.get(key))) leaves.push([key, want.get(key)]);
 	return [...leaves, ...seq.filter((w) => !underAtomic(w.path, atomic))];
 };
@@ -498,7 +507,7 @@ export const patchWrites = (
 export const writeData = (node: EngineNode, writes: Iterable<DataWrite>): void => {
 	let appended = 0;
 	for (const w of writes) {
-		if (Array.isArray(w)) {
+		if (isArray(w)) {
 			const [key, value] = w as LeafWrite;
 			if (value === undefined) node.deleteAttr(key);
 			else node.setAttr(key, value);
@@ -520,20 +529,20 @@ export const writeData = (node: EngineNode, writes: Iterable<DataWrite>): void =
 			for (const id of ids) for (const e of of(id)) removeUnit(doc, e.unit);
 			continue;
 		}
+		const first = (id: string | undefined) => of(id)[0] ?? null;
 		const { after } = w as SlotWrite & { after: string | null };
 		placeAfter(
 			doc,
 			node,
-			after === null ? null : (of(after)[0] ?? null),
-			after === null ? (of(slots.get(path)?.[0])[0] ?? null) : null,
+			after === null ? null : first(after),
+			after === null ? first(slots.get(path)?.[0]) : null,
 			seq === 'insert' ? payloads : null,
 			seq === 'move'
 				? triples(
-						ids.flatMap((id) =>
-							of(id)
-								.slice(0, 1)
-								.map((e) => e.unit)
-						)
+						ids.flatMap((id) => {
+							const e = first(id);
+							return e ? [e.unit] : [];
+						})
 					)
 				: null
 		);

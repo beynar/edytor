@@ -1,5 +1,15 @@
+import { isString } from '../utils/collections.js';
+import {
+	blockPosition,
+	parentOfBlock,
+	childrenOf,
+	blockOf,
+	selectionOf,
+	roleFor
+} from '../core/access.js';
 import { moveBlocksStep, nestBlock, rootBlockIds, unnestBlock } from '../commands/blocks.js';
-import { findAncestor } from '../commands/text.js';
+import { findAncestor, stopCap } from '../commands/text.js';
+import { eventChord, historyAction, isMacPlatform, isReadonly } from '../core/editor.js';
 import { clamp0, nextId } from '../core/local.js';
 import {
 	blocksInRange,
@@ -10,7 +20,7 @@ import {
 	orderedRange
 } from '../core/selection.js';
 import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
-import { clamp, elOf, selfAndAll, styleOf } from '../utils/dom.js';
+import { prevent, clamp, elOf, selfAndAll, styleOf } from '../utils/dom.js';
 import {
 	BLOCK_ATTR,
 	blockElOf,
@@ -43,6 +53,9 @@ const B_SEL = /* @__PURE__ */ (() => `[${BLOCK_ATTR}]`)();
 const COL_ATTR = /* @__PURE__ */ edAttr('column');
 const COLS_ATTR = /* @__PURE__ */ edAttr('columns');
 const DRAGGING_ATTR = /* @__PURE__ */ edAttr('dragging');
+const DND_ATTR = /* @__PURE__ */ edAttr('dnd');
+const EDITOR_SEL = '[data-edytor]';
+const HOSTS = `${EDITOR_SEL},[${DND_ATTR}]`;
 const HANDLE_ATTR = /* @__PURE__ */ edAttr('drag-handle');
 const BACKDROP_ATTR = /* @__PURE__ */ edAttr('drop-backdrop');
 const NESTABLE_TYPES = /* @__PURE__ */ new Set([
@@ -77,7 +90,7 @@ const commitMove = (
 	preIndex: number,
 	selectMoved = false
 ): boolean => {
-	if (editor.readonly) return false;
+	if (isReadonly(editor)) return false;
 	const { doc } = editor;
 	const ids = rootBlockIds(doc, rawIds);
 	const moving = new Set(ids);
@@ -87,7 +100,7 @@ const commitMove = (
 		(parent && isSelfOrDescendant(doc, parent, moving))
 	)
 		return false;
-	const siblings = doc.children(parent);
+	const siblings = childrenOf(doc, parent);
 	const clampedPre = clamp0(preIndex, siblings.length);
 	let postIndex = clampedPre;
 	for (let i = 0; i < clampedPre; i++) if (moving.has(siblings[i]!)) postIndex--;
@@ -103,11 +116,11 @@ const commitMove = (
 };
 
 const hasLayoutInSubtree = (editor: Editor, id: BlockId): boolean => {
-	const b = editor.doc.block(id);
+	const b = blockOf(editor.doc, id);
 	return (
 		!!b &&
-		(!!editor.roleOf(b.type)?.layout ||
-			editor.doc.children(id).some((kid) => hasLayoutInSubtree(editor, kid)))
+		(!!roleFor(editor, b.type)?.layout ||
+			childrenOf(editor.doc, id).some((kid) => hasLayoutInSubtree(editor, kid)))
 	);
 };
 
@@ -124,10 +137,10 @@ const commitBesideMove = (
 	targetId: BlockId,
 	side: 'left' | 'right'
 ): boolean => {
-	if (editor.readonly) return false;
+	if (isReadonly(editor)) return false;
 	const { doc } = editor;
 	const ids = rootBlockIds(doc, rawIds);
-	const targetBlk = doc.block(targetId);
+	const targetBlk = blockOf(doc, targetId);
 	if (
 		!canBesideIds(editor, ids) ||
 		!targetBlk ||
@@ -137,13 +150,14 @@ const commitBesideMove = (
 		return false;
 
 	return !!editor.transact((tx) => {
-		const targetPos = tx.doc.positionOf(targetId);
+		const targetPos = blockPosition(tx.doc, targetId);
 		if (!targetPos) return false;
 
 		// If target is already inside a column of a `columns` layout, add a new column beside it.
-		const parentBlock = targetPos.parent ? tx.doc.block(targetPos.parent) : undefined;
-		const colPos = parentBlock?.type === 'column' ? tx.doc.positionOf(parentBlock.id) : undefined;
-		const layout = colPos?.parent ? tx.doc.block(colPos.parent) : undefined;
+		const parentBlock = targetPos.parent ? blockOf(tx.doc, targetPos.parent) : undefined;
+		const colPos =
+			parentBlock?.type === 'column' ? blockPosition(tx.doc, parentBlock.id) : undefined;
+		const layout = colPos?.parent ? blockOf(tx.doc, colPos.parent) : undefined;
 		if (colPos && layout?.type === 'columns') {
 			const newColId = nextId('b');
 			tx.insert(layout.id, colPos.index + (side === 'left' ? 0 : 1), [
@@ -180,10 +194,10 @@ const dropReachPx = (host: HTMLElement): number => {
 };
 
 const selectedRootIds = (editor: Editor): BlockId[] => {
-	const sel = !editor.readonly ? editor.selection : null,
+	const sel = !isReadonly(editor) ? selectionOf(editor) : null,
 		d = editor.doc;
 	if (!sel) return [];
-	const r = isRange(sel) ? orderedRange(d, sel) : null;
+	const r = orderedRange(d, sel);
 	return rootBlockIds(d, isBlocks(sel) ? sel.ids : r ? blocksInRange(d, r.start, r.end) : []);
 };
 
@@ -219,7 +233,7 @@ export const computeDropTarget = (
 	const resolveDropBlockEl = (cand: HTMLElement | null): HTMLElement | null => {
 		for (let cur = cand; cur && host.contains(cur); ) {
 			const id = ga(cur, BLOCK_ATTR);
-			const b = id ? doc.block(id) : undefined;
+			const b = id ? blockOf(doc, id) : undefined;
 			if (!b) return null;
 			// Table cells/rows are inside a table island/container: climb to the enclosing table.
 			if (isTablePart(b.type)) {
@@ -262,13 +276,13 @@ export const computeDropTarget = (
 		for (const el of host.querySelectorAll<HTMLElement>(B_SEL)) {
 			const id = ga(el, BLOCK_ATTR);
 			if (!id || isSelfOrDescendant(doc, id, moving)) continue;
-			const b = doc.block(id);
+			const b = blockOf(doc, id);
 			if (b && (isColPart(b.type) || isTablePart(b.type))) continue;
 			const r = ownRowRect(el);
 			if (r.height <= 0 && r.width <= 0) continue;
 			// If pointer is vertically inside this block's band (and horizontally aligned in columns), prefer it.
-			const pId = clientX !== undefined && b ? doc.parentOf(id) : null;
-			if (pId && doc.block(pId)?.type === 'column') {
+			const pId = clientX !== undefined && b ? parentOfBlock(doc, id) : null;
+			if (pId && blockOf(doc, pId)?.type === 'column') {
 				colReach ??= clamp(dropReachPx(host) / 2, 48, 120);
 				if (clientX! < r.left - colReach || clientX! > r.left + r.width + colReach) continue;
 			}
@@ -281,13 +295,13 @@ export const computeDropTarget = (
 	}
 
 	const blockId = ga(blockEl, BLOCK_ATTR);
-	const blk = blockId ? doc.block(blockId) : undefined;
-	const pos = blockId ? doc.positionOf(blockId) : undefined;
+	const blk = blockId ? blockOf(doc, blockId) : undefined;
+	const pos = blockId ? blockPosition(doc, blockId) : undefined;
 	if (!blockEl || !blockId || !blk || !pos || isSelfOrDescendant(doc, blockId, moving)) return null;
 
 	const rowRect = ownRowRect(blockEl);
 	const ratio = (clientY - rowRect.top) / (rowRect.height || 1);
-	const role = editor.roleOf(blk.type);
+	const role = roleFor(editor, blk.type);
 	const flat = !!(role?.void || role?.island || role?.table);
 	const canInside = !draggingIds.length || editor.canPlace(draggingIds, blockId);
 
@@ -319,7 +333,7 @@ export const computeDropTarget = (
 		placement = ratio < 0.25 ? 'before' : ratio > 0.75 ? 'after' : canInside ? 'inside' : 'after';
 
 	let parent = placement === 'inside' ? blockId : pos.parent;
-	const kidsLen = doc.children(blockId).length;
+	const kidsLen = childrenOf(doc, blockId).length;
 	let index =
 		placement === 'inside'
 			? // Lower half of an expanded parent with existing visible children inserts before the first child (`index: 0`)
@@ -333,13 +347,13 @@ export const computeDropTarget = (
 	// sliding the pointer left past a parent's indent edge outdents to that ancestor's level.
 	if (placement === 'after' && clientX !== undefined && parent !== null) {
 		for (let curId: BlockId = blockId, curParent: BlockId | null = parent; curParent !== null; ) {
-			const pBlk = doc.block(curParent);
-			if (!pBlk || editor.roleOf(pBlk.type)?.container) break;
-			if (doc.children(curParent).at(-1) !== curId) break;
+			const pBlk = blockOf(doc, curParent);
+			if (!pBlk || roleFor(editor, pBlk.type)?.container) break;
+			if (childrenOf(doc, curParent).at(-1) !== curId) break;
 			const curEl = blockElOf(host, curId);
 			const pEl = blockElOf(host, curParent);
 			if (!curEl || !pEl || clientX >= (rect(curEl).left + rect(pEl).left) / 2) break;
-			const pPos = doc.positionOf(curParent);
+			const pPos = blockPosition(doc, curParent);
 			if (!pPos) break;
 			curId = curParent;
 			parent = curParent = pPos.parent;
@@ -367,6 +381,7 @@ export const computeDropTarget = (
  * and imperative `startDrag(blockId)`. Renders `[data-edytor-drop-line]` on the overlay.
  */
 export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandle => {
+	const model = editor.doc;
 	const doc = host.ownerDocument;
 	const win = doc.defaultView;
 	const overlay = createOverlay(host);
@@ -401,10 +416,20 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		lastTarget = null;
 	};
 
-	const commitTarget = (ids: readonly BlockId[], target: DropTarget): boolean =>
-		isBeside(target.placement)
+	// A grip can move a block before the host ever receives focus. Focusing
+	// contenteditable would let Blink invent a caret on undo. Keep only the
+	// drop's history shortcuts until the next interaction changes the target.
+	let dropHistory: number | undefined;
+	const releaseDrop = () => {
+		dropHistory = undefined;
+	};
+	const commitTarget = (ids: readonly BlockId[], target: DropTarget) => {
+		stopCap(editor);
+		const moved = isBeside(target.placement)
 			? commitBesideMove(editor, ids, target.blockId, target.placement)
 			: commitMove(editor, ids, target.parent, target.index, true);
+		if (moved && doc.activeElement === doc.body) dropHistory = model.version;
+	};
 
 	const renderIndicator = (target: DropTarget) => {
 		lineEl ??= layer.appendChild(doc.createElement('div'));
@@ -449,7 +474,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 				4
 			);
 		} else {
-			const siblings = editor.doc.children(target.parent);
+			const siblings = model.children(target.parent);
 			const prevRel = target.index > 0 ? relRect(findBlockEl(siblings[target.index - 1]!)) : null;
 			const nextRel =
 				target.index < siblings.length ? relRect(findBlockEl(siblings[target.index]!)) : null;
@@ -474,18 +499,18 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 
 	const startDrag = (input: BlockId | readonly BlockId[]): readonly BlockId[] => {
 		reset();
-		if (editor.readonly) return [];
-		let list: readonly BlockId[] = typeof input === 'string' ? [input] : input;
-		if (typeof input === 'string') {
-			const sel = editor.selection;
+		if (isReadonly(editor)) return [];
+		let list: readonly BlockId[] = isString(input) ? [input] : input;
+		if (isString(input)) {
+			const sel = selectionOf(editor);
 			if (isBlocks(sel) && sel.ids.includes(input)) list = sel.ids;
 			else if (isRange(sel) && !isCollapsed(sel)) {
-				const r = orderedRange(editor.doc, sel);
-				const spanned = r ? blocksInRange(editor.doc, r.start, r.end) : [];
+				const r = orderedRange(model, sel);
+				const spanned = r ? blocksInRange(model, r.start, r.end) : [];
 				if (spanned.length > 1 && spanned.includes(input)) list = spanned;
 			}
 		}
-		draggingIds = rootBlockIds(editor.doc, list);
+		draggingIds = rootBlockIds(model, list);
 		if (draggingIds.length) {
 			host.setAttribute(edAttr('dnd-active'), 'true');
 			for (const id of draggingIds) findBlockEl(id)?.setAttribute(DRAGGING_ATTR, 'true');
@@ -493,22 +518,41 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		return draggingIds;
 	};
 
+	const instanceId = nextId('dnd');
+	host.setAttribute(DND_ATTR, instanceId);
+	// A public DnD host can be the editor itself or a wrapper around it.
+	const ownsRoot = (root: Element) =>
+		root === host ||
+		(!host.matches(EDITOR_SEL) &&
+			!root.hasAttribute(DND_ATTR) &&
+			host.querySelector(EDITOR_SEL) === root);
 	const resolveDragStartId = (target: EventTarget | null, handleOnly = false): BlockId | null => {
 		const el = elOf(target);
 		if (!el) return null;
 		const handle = el.closest(`[${HANDLE_ATTR}]`);
-		if (handle) return ga(handle, HANDLE_ATTR) || ga(handle.closest(B_SEL), BLOCK_ATTR);
-		if (handleOnly) return null;
-		const blockEl = el.closest<HTMLElement>(B_SEL);
-		return blockEl && (blockEl.draggable || ga(blockEl, 'draggable') === 'true')
-			? ga(blockEl, BLOCK_ATTR)
-			: null;
+		const block = el.closest<HTMLElement>(B_SEL);
+		if (!handle && (handleOnly || !block?.draggable)) return null;
+		const id = ga(handle, HANDLE_ATTR) || ga(block, BLOCK_ATTR);
+		if (!id) return null;
+		const owner = ga(handle, edAttr('drag-owner'));
+		if (owner) return owner === instanceId ? id : null;
+		const root = el.closest(HOSTS);
+		if (root) return ownsRoot(root) ? id : null;
+		// Legacy external handles have only a block ID. Resolve it in the
+		// nearest editor scope. A stale ID must never widen the search.
+		for (let scope = el.parentElement; scope; scope = scope.parentElement) {
+			const roots = scope.querySelectorAll<HTMLElement>(HOSTS);
+			if (!roots.length) continue;
+			const matches = [...roots].filter(
+				(candidate) => blockElOf(candidate, id)?.closest(HOSTS) === candidate
+			);
+			return matches.length === 1 && ownsRoot(matches[0]!) ? id : null;
+		}
+		return null;
 	};
 
-	const instanceId = nextId('dnd');
-
 	const onDragStart = (e: DragEvent) => {
-		if (destroyed || editor.readonly) return;
+		if (destroyed || isReadonly(editor)) return;
 		const blockId = resolveDragStartId(e.target);
 		// Scope document-level dragstart strictly to blocks belonging to this editor's host
 		const blockEl = blockId ? findBlockEl(blockId) : null;
@@ -518,7 +562,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			dt.effectAllowed = 'move';
 			try {
 				dt.setData(DND_MIME, JSON.stringify({ inst: instanceId, ids: draggingIds }));
-				dt.setData('text/plain', editor.doc.textOf(blockId) || blockId);
+				dt.setData('text/plain', model.textOf(blockId) || blockId);
 				dt.setDragImage?.(blockEl, 16, 16);
 			} catch {
 				// Ignore synthetic DataTransfer restrictions
@@ -532,7 +576,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			const raw = e.dataTransfer?.getData(DND_MIME);
 			const parsed = raw && JSON.parse(raw);
 			if (parsed?.inst === instanceId && Array.isArray(parsed.ids))
-				return parsed.ids.filter((x: unknown): x is BlockId => typeof x === 'string');
+				return parsed.ids.filter(isString);
 		} catch {
 			// Ignore invalid transfer payloads
 		}
@@ -614,15 +658,19 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	const applyTarget = (target: DropTarget | null) =>
 		target ? ((lastTarget = target), renderIndicator(target), true) : (clearDrop(), false);
 
+	// Only block drags have an extended drop zone. Files belong to the
+	// same editor that owns the element under the pointer.
+	const fileTarget = (e: DragEvent) => {
+		const root = elOf(e.target)?.closest(HOSTS);
+		return root && ownsRoot(root);
+	};
 	const onDragOver = (e: DragEvent) => {
-		if (destroyed || editor.readonly) return;
+		if (destroyed || isReadonly(editor)) return;
 		const ids = readTransferIds(e);
 		const isFileDrag = !ids.length && hasExternalFiles(e.dataTransfer);
 		if (!ids.length && !isFileDrag) return;
 		if (
-			(isFileDrag
-				? !(e.target instanceof Node && host.contains(e.target))
-				: !isWithinReach(e.clientX, e.clientY, e.target)) ||
+			(isFileDrag ? !fileTarget(e) : !isWithinReach(e.clientX, e.clientY, e.target)) ||
 			!applyTarget(
 				computeDropTarget(
 					editor,
@@ -635,7 +683,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			)
 		)
 			return void clearDrop();
-		e.preventDefault();
+		prevent(e);
 		if (e.dataTransfer) e.dataTransfer.dropEffect = isFileDrag ? 'copy' : 'move';
 	};
 
@@ -645,12 +693,14 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	};
 
 	const onDrop = (e: DragEvent) => {
-		if (destroyed || editor.readonly) return;
+		if (destroyed || isReadonly(editor)) return;
 		const ids = readTransferIds(e);
 		const files = !ids.length && e.dataTransfer?.files?.length ? [...e.dataTransfer.files] : [];
 		if (
 			(!ids.length && !files.length) ||
-			(!isWithinReach(e.clientX, e.clientY, e.target) && !lastTarget)
+			(files.length
+				? !fileTarget(e)
+				: !isWithinReach(e.clientX, e.clientY, e.target) && !lastTarget)
 		)
 			return;
 		const hasCoords =
@@ -691,7 +741,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 
 	const onPointerDown = (e: PointerEvent) => {
 		suppressClick = false;
-		if (destroyed || editor.readonly || e.button !== 0) return;
+		if (destroyed || isReadonly(editor) || e.button !== 0) return;
 		const blockId = resolveDragStartId(e.target, true);
 		if (!blockId || !findBlockEl(blockId)) return;
 		ptrArmedId = blockId;
@@ -779,7 +829,18 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	};
 
 	const onKeyDown = (e: KeyboardEvent) => {
-		if (e.key === 'Escape' && ptrDragging) (e.preventDefault(), finishPointerDrag(false));
+		const act =
+			dropHistory !== undefined &&
+			e.target === doc.body &&
+			!e.defaultPrevented &&
+			dropHistory === model.version
+				? historyAction(eventChord(e))
+				: null;
+		if (act && editor[act]()) {
+			prevent(e);
+			if (dropHistory !== undefined) dropHistory = model.version;
+		}
+		if (e.key === 'Escape' && ptrDragging) (prevent(e), finishPointerDrag(false));
 	};
 	const onCaptureClick = (e: MouseEvent) => {
 		if (suppressClick) ((suppressClick = false), stopEv(e));
@@ -791,6 +852,8 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		['dragover', onDragOver as EventListener],
 		['drop', onDrop as EventListener],
 		['dragend', reset],
+		['pointerdown', releaseDrop, true],
+		['focusin', releaseDrop, true],
 		['pointerdown', onPointerDown as EventListener],
 		['pointermove', onPointerMove as EventListener],
 		['pointerup', () => finishPointerDrag(true)],
@@ -807,6 +870,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		destroy() {
 			if (destroyed) return;
 			destroyed = true;
+			if (ga(host, DND_ATTR) === instanceId) host.removeAttribute(DND_ATTR);
 			finishPointerDrag(false);
 			reset();
 			flushFns(cleanups);
@@ -823,12 +887,26 @@ const indentOrOutdentSelected = (editor: Editor, dir: -1 | 1): boolean => {
 	return moved;
 };
 
-/** Plugin adding `Alt+ArrowUp/Down/Left/Right` keyboard block move & nest/outdent commands. */
-export const dndPlugin = (): Plugin => () => ({
-	keymap: {
-		'alt+arrowup': (editor) => moveSelectedBlocks(editor, -1),
-		'alt+arrowdown': (editor) => moveSelectedBlocks(editor, 1),
-		'alt+arrowleft': (editor) => indentOrOutdentSelected(editor, -1),
-		'alt+arrowright': (editor) => indentOrOutdentSelected(editor, 1)
-	}
-});
+/** Move blocks with Alt+Up/Down. For a block selection on Apple platforms,
+ * Option+Left/Right navigates by word, so Control+Option indents instead. */
+export const dndPlugin = (): Plugin => () => {
+	const mac = isMacPlatform();
+	const horizontal =
+		(dir: -1 | 1, reserveWord = false) =>
+		(editor: Editor) =>
+			!(reserveWord && isBlocks(selectionOf(editor))) && indentOrOutdentSelected(editor, dir);
+	return {
+		keymap: {
+			'alt+arrowup': (editor) => moveSelectedBlocks(editor, -1),
+			'alt+arrowdown': (editor) => moveSelectedBlocks(editor, 1),
+			'alt+arrowleft': horizontal(-1, mac),
+			'alt+arrowright': horizontal(1, mac),
+			...(mac
+				? {
+						'ctrl+alt+arrowleft': horizontal(-1),
+						'ctrl+alt+arrowright': horizontal(1)
+					}
+				: {})
+		}
+	};
+};

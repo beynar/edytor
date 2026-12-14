@@ -1,3 +1,4 @@
+import { max, min, newSet } from '../../utils/collections.js';
 import type { EngineApi, EngineDoc, EngineItemRef, EngineNode } from '../engine-api.js';
 import {
 	BLOCK_NODE,
@@ -19,6 +20,12 @@ import { Y } from '../engine.js';
 import { writeRunMarks } from '../text/marks.js';
 import {
 	blockTextOf,
+	insertAt,
+	locate,
+	ownedLength,
+	claimInto,
+	keepBacking,
+	writerClock,
 	DEAD,
 	deleteClaims,
 	newNode,
@@ -30,7 +37,7 @@ import {
 import { cloneJsonSafe } from '../../utils/json.js';
 import { dataWrites, patchWrites, writeData } from '../data.js';
 import { incarnationNode, isIncarnationId } from '../incarnations.js';
-import { engineOps, firstItem, storeOf } from '../structs.js';
+import { engineOps, firstItem } from '../structs.js';
 import {
 	anchorOf,
 	isBlockSlot,
@@ -122,6 +129,13 @@ export type ResolvedPlacement = { parent: BlockId | null; rank: string };
  * (pure engine behavior).
  */
 export type DisplayOwnership = Ownership & {
+	/** @internal */
+	cell?: (b: BlockId) => boolean;
+	/** @internal Visit the exact units hidden by the display before purging a cell claim. */
+	cellSeparators?: (
+		b: BlockId,
+		visit: (client: number, clock: number, claimClock: number) => void
+	) => void;
 	childless?: (b: BlockId) => boolean;
 	island?: (b: BlockId) => boolean;
 	container?: (b: BlockId) => boolean;
@@ -227,13 +241,14 @@ export const withdrawOnUndo =
 		stackItem: { inserts: { has(client: number, clock: number): boolean } }
 	): boolean => {
 		const registry = registryOf(doc);
+		const inInserts = (id?: { client: number; clock: number }) =>
+			!!id && stackItem.inserts.has(id.client, id.clock);
 		const seq = item as { parentSub?: string | null; content?: { arr?: unknown[] } } | null;
 		if (seq?.parentSub === null && seq.content?.arr)
 			return seq.content.arr.every((v) => {
 				if (!isBlockSlot(v)) return false;
 				const node = registry.getAttr(v.b);
-				const entry = isNodeLike(node) ? node._item : null;
-				return !!entry?.id && stackItem.inserts.has(entry.id.client, entry.id.clock);
+				return inInserts(isNodeLike(node) ? node._item?.id : undefined);
 			});
 		let below: EngineItemRef = null;
 		let cur = item;
@@ -242,8 +257,7 @@ export const withdrawOnUndo =
 			cur = (cur?.parent as EngineNode | undefined)?._item ?? null;
 			if (!cur) return false;
 		}
-		if (!cur.id || cur.parentSub === null || !stackItem.inserts.has(cur.id.client, cur.id.clock))
-			return false;
+		if (cur.parentSub === null || !inInserts(cur.id)) return false;
 		if (!below) {
 			(cur as { content: { type: EngineNode } }).content.type.setAttr(
 				WITHDRAW_PREFIX + doc.clientID,
@@ -282,7 +296,7 @@ export const isSelfOrDescendant = (
 	maybeAncestor: BlockId
 ): boolean => {
 	let cur: BlockId | null = id;
-	const seen = new Set<BlockId>();
+	const seen = newSet<BlockId>();
 	while (cur !== null && !seen.has(cur)) {
 		if (cur === maybeAncestor) return true;
 		seen.add(cur);
@@ -381,27 +395,20 @@ export const placeBlocks = (
 	part = 0,
 	at: Unit | null = null
 ): void => {
-	const shown = (r: SeqItem) => shownIn(doc, v, r);
-	const chain = (first: Unit) => unitChain(doc, v, at ?? first);
 	const l = left === null ? null : anchorIn(doc, v, left);
 	const r = l || right === null ? null : anchorIn(doc, v, right);
+	const target = l ?? r;
 	placeAfter(
 		doc,
-		l
-			? nodeOf(doc, l)
-			: r
-				? nodeOf(doc, r)
-				: parent === null
-					? registryOf(doc)
-					: blockNodeOf(doc, parent)!,
-		l ?? (r ? beforeIn(doc, v, r) : null),
+		target ? nodeOf(doc, target) : parent === null ? registryOf(doc) : blockNodeOf(doc, parent)!,
+		l ?? (r && beforeIn(doc, v, r)),
 		r,
 		slots,
 		moved,
 		side,
 		part,
-		chain,
-		shown
+		(first) => unitChain(doc, v, at ?? first),
+		(it) => shownIn(doc, v, it)
 	);
 };
 
@@ -418,8 +425,16 @@ const around = (
 ): [BlockId | null, BlockId | null] => {
 	const all = v.kids.get(parent) ?? [];
 	const list = exclude.length ? all.filter((k) => !exclude.includes(k.id)) : all;
-	const i = Math.max(0, Math.min(index, list.length));
-	return [list[i - 1]?.id ?? null, list[i]?.id ?? null];
+	const i = max(0, min(index, list.length));
+	// A rescued anchor still lives in the deleted row's sequence. Attaching
+	// new neighbours there would delete them from the visible grid as well.
+	const neighbour = (k: number) => {
+		const id = list[k]?.id;
+		if (!id) return null;
+		const raw = v.placements.get(id)?.parent;
+		return raw && raw !== parent && v.own.rescue?.(id, raw) === parent ? null : id;
+	};
+	return [neighbour(i - 1), neighbour(i)];
 };
 
 /**
@@ -489,12 +504,15 @@ const markText = (doc: EngineDoc, content: EngineNode, items: readonly ContentIt
  * when the node integrates (the registry write comes last). The block's own
  * home slot is the caller's ({@link placeBlocks}).
  */
+const toSlots = (specs: readonly BlockSpec[], split?: Unit | null): BlockSlot[] =>
+	specs.map((sp) => (split ? { b: sp.id, s: [split.c, split.k] } : { b: sp.id }));
+
 const createBlock = (
 	doc: EngineDoc,
 	sp: BlockSpec,
-	items: readonly ContentItem[] | null,
+	items: readonly ContentItem[] | null = sp.content ?? [],
 	n: number = nonceOf(doc)
-): void => {
+) => {
 	const node = newNode(BLOCK_NODE);
 	node.setAttr(NONCE, n);
 	node.setAttr(TYPE, sp.type);
@@ -502,14 +520,51 @@ const createBlock = (
 	const content = items === null ? null : textOf(items);
 	if (content) node.setAttr(CONTENT, content);
 	const children = sp.children ?? [];
-	if (children.length)
-		node.insert(
-			node.length,
-			children.map((c): BlockSlot => ({ b: c.id }))
-		);
-	for (const child of children) createBlock(doc, child, child.content ?? []);
+	if (children.length) node.insert(node.length, toSlots(children));
+	for (const child of children) createBlock(doc, child);
 	registryOf(doc).setAttr(sp.id, node);
 	if (content && items!.some((i) => i.kind === 'text' && i.marks)) markText(doc, content, items!);
+	return content;
+};
+
+// A continuation has no slot. Only the anchor claims it. Keep this empty
+// backing and its link out of history just like ownText, so undoing the
+// first writer cannot also hide text subsequently appended by another.
+const cellTail = (doc: EngineDoc, own: Ownership, anchor: BlockRec) => {
+	const writer = doc.clientID,
+		start = writerClock(doc, writer);
+	let id = 'tail.' + writer + '.' + start;
+	while (blockNodeOf(doc, id)) id += '.';
+	const text = createBlock(doc, { id, type: anchor.type })!;
+	claimInto(own, id, anchor.id);
+	keepBacking(doc, writer, start);
+	return text;
+};
+
+// A merged display ends in another cell's stream. Appending there
+// ties the new text to a different row if the original merge is undone.
+// Reuse only a continuation directly claimed by this anchor.
+export const insertDisplay = (
+	doc: EngineDoc,
+	v: ModelView,
+	id: BlockId,
+	offset: number,
+	payload: string | EngineNode,
+	marks?: Record<string, unknown>
+) => {
+	const segs = v.own.display(id)!;
+	const last = segs.at(-1)!;
+	const end = ownedLength(segs);
+	let text: EngineNode, idx: number;
+	if (last.block !== id && v.own.cell?.(id) && offset >= end) {
+		if (last.path.length === 1 && !v.blocks.get(last.block)?.home) ({ text, i1: idx } = last);
+		else ((text = cellTail(doc, v.own, v.blocks.get(id)!)), (idx = 0));
+	} else
+		({
+			seg: { text },
+			idx
+		} = locate(segs, min(offset, end))!);
+	insertAt(doc, text, idx, payload, marks);
 };
 
 /**
@@ -529,15 +584,8 @@ export const insertSpecsAt = (
 ): void => {
 	if (!specs.length) return;
 	const [left, right] = around(v, parent, index);
-	for (const sp of specs) createBlock(doc, sp, sp.content ?? []);
-	placeBlocks(
-		doc,
-		v,
-		parent,
-		left,
-		right,
-		specs.map((sp): BlockSlot => (split ? { b: sp.id, s: [split.c, split.k] } : { b: sp.id }))
-	);
+	for (const sp of specs) createBlock(doc, sp);
+	placeBlocks(doc, v, parent, left, right, toSlots(specs, split));
 };
 
 /**
@@ -556,7 +604,7 @@ export const insertSpecsAt = (
 export const restoreBlocks = (doc: EngineDoc, specs: BlockSpec[]): void =>
 	doc.transact(() => {
 		const { blocks, own } = view(doc);
-		const keep = new Set<BlockId>();
+		const keep = newSet<BlockId>();
 		const restore = (list: BlockSpec[], parent: BlockId | null): void => {
 			let left: BlockId | null = null;
 			for (const sp of list) {
@@ -578,9 +626,10 @@ export const restoreBlocks = (doc: EngineDoc, specs: BlockSpec[]): void =>
 					if (key.startsWith(DEL_PREFIX) || key.startsWith(WITHDRAW_PREFIX)) node.deleteAttr(key);
 				if (node.getAttr(TYPE) !== sp.type) node.setAttr(TYPE, sp.type);
 				writeData(node, patchWrites(node, [{ path: [], value: sp.data ?? {} }]) ?? []);
-				const text = textOf(sp.content ?? []);
+				const items = sp.content ?? [];
+				const text = textOf(items);
 				node.setAttr(CONTENT, text);
-				markText(doc, text, sp.content ?? []);
+				markText(doc, text, items);
 				left = sp.id;
 				restore(sp.children ?? [], sp.id);
 			}
@@ -598,7 +647,7 @@ export const restoreBlocks = (doc: EngineDoc, specs: BlockSpec[]): void =>
  * id, so writing a taken id would replace that block in place.
  */
 export const collides = (doc: EngineDoc, specs: readonly BlockSpec[]): boolean => {
-	const seen = new Set<BlockId>();
+	const seen = newSet<BlockId>();
 	const stack = [...specs];
 	while (stack.length) {
 		const sp = stack.pop()!;
@@ -624,11 +673,8 @@ export const insertBlocks = (doc: EngineDoc, dest: Destination, specs: BlockSpec
 		doc.transact(() => {
 			const reg = registryOf(doc);
 			if (dest.parent === null && reg.length === 0 && reg.attrKeys().next().done) {
-				for (const sp of specs) createBlock(doc, sp, sp.content ?? []);
-				reg.insert(
-					0,
-					specs.map((sp): BlockSlot => ({ b: sp.id }))
-				);
+				for (const sp of specs) createBlock(doc, sp);
+				reg.insert(0, toSlots(specs));
 			} else insertSpecsAt(doc, view(doc), dest.parent, dest.index, specs);
 			return true;
 		}));
@@ -659,7 +705,7 @@ export const writeSplit = (
 	v: ModelView = view(doc)
 ): Unit => {
 	const n = nonceOf(doc);
-	const bound: Unit = { c: doc.clientID, k: storeOf(doc).getClock(doc.clientID) };
+	const bound: Unit = { c: doc.clientID, k: writerClock(doc, doc.clientID) };
 	splitAt(doc, v.blocks, v.own, id, offset, newId, n);
 	createBlock(
 		doc,
@@ -804,3 +850,5 @@ export const bindModel = (_Y: EngineApi) => ({
 });
 
 export type PlacementModel = ReturnType<typeof bindModel>;
+
+export const toIds = (xs: readonly { id: BlockId }[]) => xs.map((x) => x.id);

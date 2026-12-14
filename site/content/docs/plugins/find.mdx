@@ -155,6 +155,8 @@ Add case sensitivity, whole-word, regex toggles, Replace / Replace all, and acti
 
 ## Searching & replacing behavior
 
+If a plugin edits the text while opening a closed toggle, search refreshes the match positions before selecting or replacing text. Replacement skips matches containing inline objects such as mentions.
+
 - **Whole document:** scans every block in display order (`doc.order()`), including nested blocks, table cells, code blocks, and closed toggles.
 - **Closed toggles:** stepping to (`next()` / `prev()`) or closing on a match inside a closed `toggle` automatically opens its ancestor toggles so the match is visible and selected.
 - **Options:** `caseSensitive`, `wholeWord`, and `regex` (`state.error` reports invalid regex syntax without throwing).

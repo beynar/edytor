@@ -61,8 +61,8 @@ const WORKER_SAFE = [
 	/^cloudflare\//,
 	/^ai\/agent\.[jt]s$/,
 	/^ssr\/tree\.[jt]s$/,
-	/^core\/(local|types)\.[jt]s$/,
-	/^utils\/(json|sanitize|dataPatch|pageLeave|tableSpan)\.[jt]s$/,
+	/^core\/(access|local|types)\.[jt]s$/,
+	/^utils\/(json|sanitize|dataPatch|pageLeave|tableSpan|collections)\.[jt]s$/,
 	/^utils\.[jt]s$/,
 	/^constants\.[jt]s$/
 ];

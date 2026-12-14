@@ -36,6 +36,9 @@ export const buildPackage = (out) => {
 	);
 	execFileSync(process.execPath, [bin, '--input', 'src/lib', '--output', out], {
 		cwd: ROOT,
+		// svelte-package empties kit.outDir/__package__ even with a custom
+		// --output. Keep the docs and API checks out of each other's staging tree.
+		env: { ...process.env, EDYTOR_DECLARATION_DIR: path.dirname(out) },
 		stdio: ['ignore', 'ignore', 'inherit']
 	});
 };

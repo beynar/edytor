@@ -27,20 +27,20 @@
 		keymap,
 		defaultBlockType,
 		placeholder,
-		readonly = false,
-		translate = 'no',
-		spellcheck = true,
-		autocorrect = 'off',
-		autocomplete = 'off',
+		readonly,
+		translate,
+		spellcheck,
+		autocorrect,
+		autocomplete,
 		autocapitalize,
 		ssr,
 		id,
 		'aria-label': ariaLabel,
 		'aria-labelledby': ariaLabelledby,
 		'aria-describedby': ariaDescribedby,
-		class: className = '',
+		class: className,
 		children,
-		editor = $bindable<Editor | undefined>(undefined)
+		editor = $bindable<Editor | undefined>()
 	}: {
 		backend?: DocBackend;
 		initial?: JsonDoc;
@@ -66,43 +66,48 @@
 		editor?: Editor;
 	} = $props();
 
-	const ed = untrack(() =>
-		createEditor({
-			backend,
-			initial,
-			plugins,
-			blocks: adaptBlocks(blocks),
-			marks: adaptMarks(marks),
-			keymap,
-			defaultBlockType,
-			placeholder,
-			readonly
-		})
+	let lastRo!: boolean;
+	const ed = untrack(
+		() => (
+			(lastRo = !!readonly),
+			createEditor({
+				backend,
+				initial,
+				plugins,
+				blocks: adaptBlocks(blocks),
+				marks: adaptMarks(marks),
+				keymap,
+				defaultBlockType,
+				placeholder,
+				readonly: lastRo
+			})
+		)
 	);
 	editor = ed;
 	setEdytorContext(ed);
 
-	let lastRo = untrack(() => readonly);
 	$effect(() => {
-		if (readonly !== lastRo) ed.readonly = lastRo = readonly;
+		const ro = !!readonly;
+		if (ro !== lastRo) ed.readonly = lastRo = ro;
 	});
 
-	const attach = (node: HTMLDivElement) => attachEdytor(ed, node, autocorrect, autocomplete);
+	const attach = (node: HTMLDivElement) =>
+		untrack(() => attachEdytor(ed, node, autocorrect, autocomplete));
 
 	onDestroy(ed.destroy);
 </script>
 
 <div
 	{id}
-	class={className}
+	class={className ?? ''}
 	data-edytor=""
 	aria-label={ariaLabel}
 	aria-labelledby={ariaLabelledby}
 	aria-describedby={ariaDescribedby}
-	{translate}
-	{spellcheck}
+	translate={translate ?? 'no'}
+	spellcheck={spellcheck ?? true}
 	{autocapitalize}
-	use:attach
+	{@attach attach}
 >
 	{#if !BROWSER && ssr !== false}
 		<SsrNodes nodes={staticTreeFromEditor(ed)} />

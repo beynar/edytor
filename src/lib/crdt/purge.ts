@@ -15,6 +15,7 @@
  * whatever its time: a delete or withdraw mark, a text hold record of that
  * writer below the record's clock. A move or a merge waits for the horizon.
  */
+import { newMap, newSet } from '../utils/collections.js';
 import type { EngineApi, EngineDoc, EngineNode } from './engine-api.js';
 import {
 	recordsOf,
@@ -104,7 +105,7 @@ const clockOf = (rec: SuggestionRecord): number => (rec as { start?: number }).s
  * it is released).
  */
 export const releasesOf = (doc: EngineDoc): Map<number, number> => {
-	const out = new Map<number, number>();
+	const out = newMap<number, number>();
 	for (let it = firstItem<Item>(doc.get(RELEASE_ROOT)); it; it = it.right) {
 		if (it.deleted) continue;
 		const { client, clock } = it.id;
@@ -220,7 +221,7 @@ export const bindPurge = (Y: EngineApi) => {
 		};
 		const vector =
 			horizon === null
-				? new Map<number, number>()
+				? newMap<number, number>()
 				: (Y.decodeStateVector(horizon.sv) as Map<number, number>);
 		const old = (client: number, clock: number) => clock < (vector.get(client) ?? 0);
 		// A delete of an ended session is past the horizon (`hist.release.end`).
@@ -255,7 +256,7 @@ export const bindPurge = (Y: EngineApi) => {
 		};
 		/** The paired mark items of `s`'s region whose start and end both lie in it. */
 		const regionMarks = (s: Stream): Item[] => {
-			const opened = new Map<string, Item>();
+			const opened = newMap<string, Item>();
 			const out: Item[] = [];
 			let at = 0;
 			let inside = s.start === 0;
@@ -278,7 +279,7 @@ export const bindPurge = (Y: EngineApi) => {
 			}
 			return out;
 		};
-		const dead = new Set<BlockId>();
+		const dead = newSet<BlockId>();
 		const shells: BlockId[] = [];
 		for (const [id, rec] of blocks) {
 			if (!rec.deleted) continue;
@@ -287,13 +288,16 @@ export const bindPurge = (Y: EngineApi) => {
 				if (del.some(oldItem)) dead.add(id);
 				continue;
 			}
+			// A live promoted cell can claim a withdrawn placeholder. Its
+			// claim keeps the displaced cell visible after merge undo.
+			if (own.cell?.(id) && own.top(id)) continue;
 			// A withdrawn block that holds nothing (`hist.undo.withdraw`).
 			if (marks(rec.node, WITHDRAW_PREFIX).some(oldItem)) shells.push(id);
 		}
 		// A withdrawn block is hidden since it last held something: what its
 		// stream held was deleted, and its children left (the move that took
 		// them is old), before the horizon.
-		const children = new Map<BlockId, BlockId[]>();
+		const children = newMap<BlockId, BlockId[]>();
 		const add = (map: Map<BlockId, BlockId[]>, key: BlockId, id: BlockId) => {
 			const list = map.get(key);
 			if (list === undefined) map.set(key, [id]);
@@ -309,13 +313,24 @@ export const bindPurge = (Y: EngineApi) => {
 			const r = home ? (unitOf(doc, home)?.item.mover ?? null) : null;
 			return r === null ? true : old(r.id.client, r.id.clock);
 		};
-		const holds = shells.length > 0 ? holdsOf(doc) : [];
+		const tailClaims = (id: BlockId) =>
+			blocks
+				.get(id)!
+				.claims.filter(
+					({ m }) => m.startsWith('tail.') && blocks.get(m)?.home === null && !own.top(m)
+				);
+		const holds = shells.length > 0 || dead.size > 0 ? holdsOf(doc) : [];
+		const streamHeld = (id: BlockId) => {
+			const s = own.streamOf(id);
+			return s === undefined || heldBefore(holds, regionSpans(s), freed);
+		};
+		const tailsOld = (id: BlockId) =>
+			tailClaims(id).every(({ m, stamp }) => old(stamp.c, stamp.k) && streamHeld(m));
 		for (let grew = true; grew; ) {
 			grew = false;
 			for (const id of shells) {
 				if (dead.has(id)) continue;
-				const s = own.streamOf(id);
-				if (s !== undefined && !heldBefore(holds, regionSpans(s), freed)) continue;
+				if (!streamHeld(id) || !tailsOld(id)) continue;
 				const left = (children.get(id) ?? []).every((child) =>
 					placements.get(child)?.parent === id ? dead.has(child) : edgeOld(child)
 				);
@@ -323,6 +338,12 @@ export const bindPurge = (Y: EngineApi) => {
 				dead.add(id);
 				grew = true;
 			}
+		}
+		// A concurrent deletion cannot name a continuation it never saw.
+		// Retain the holder until its link and text holds are past the horizon.
+		for (const id of dead) {
+			if (!tailsOld(id)) dead.delete(id);
+			else for (const { m } of tailClaims(id)) dead.add(m);
 		}
 		// A losing incarnation dies with its key's block too.
 		for (const id of blocks.keys()) if (isIncarnationId(id) && dead.has(baseIdOf(id))) dead.add(id);
@@ -334,7 +355,7 @@ export const bindPurge = (Y: EngineApi) => {
 		// another's text, owning none, goes alone when one boundary names it:
 		// that boundary stays and delimits the stream the purge empties, which
 		// nobody shows (a removed key's, `text/streams.ts` `removedKeys`).
-		const parent = new Map<BlockId, BlockId>();
+		const parent = newMap<BlockId, BlockId>();
 		const root = (id: BlockId): BlockId => {
 			let r = id;
 			while (parent.get(r) !== undefined && parent.get(r) !== r) r = parent.get(r)!;
@@ -351,20 +372,20 @@ export const bindPurge = (Y: EngineApi) => {
 			// A key's block and its losing incarnations go together or stay together.
 			if (isIncarnationId(id)) join(id, baseIdOf(id));
 		}
-		const families = new Map<BlockId, BlockId[]>();
+		const families = newMap<BlockId, BlockId[]>();
 		for (const id of blocks.keys()) add(families, root(id), id);
-		const removable = new Set<BlockId>();
+		const removable = newSet<BlockId>();
 		for (const family of families.values())
 			if (family.every((id) => dead.has(id))) for (const id of family) removable.add(id);
 		// The live boundaries naming each block, and the keys with losing incarnations.
-		const naming = new Map<BlockId, number>();
+		const naming = newMap<BlockId, number>();
 		for (const rec of blocks.values())
 			if (rec.content)
 				for (const b of scanText(rec.id, rec.content).bounds)
 					if (b.m === undefined) naming.set(b.s, (naming.get(b.s) ?? 0) + 1);
-		const incarnated = new Set<BlockId>();
+		const incarnated = newSet<BlockId>();
 		for (const id of blocks.keys()) if (isIncarnationId(id)) incarnated.add(baseIdOf(id));
-		const lone = new Set<BlockId>();
+		const lone = newSet<BlockId>();
 		for (const id of dead) {
 			if (removable.has(id) || isIncarnationId(id) || incarnated.has(id)) continue;
 			const s = own.streamOf(id);
@@ -390,6 +411,19 @@ export const bindPurge = (Y: EngineApi) => {
 			}
 		}
 
+		// A dead holder's claim also hides the LF it inserted in a surviving
+		// source. Collect that exact unit before removing the claim, otherwise
+		// the next load treats it as user text.
+		const separators: { c: number; k: number }[] = [];
+		for (const id of dead) {
+			for (const { m, stamp } of blocks.get(id)!.claims) {
+				if (!dead.has(m))
+					own.cellSeparators?.(m, (c, k, ck) => {
+						if (c === stamp.c && ck === stamp.k) separators.push({ c, k });
+					});
+			}
+		}
+
 		// ── The writes ────────────────────────────────────────────────────
 		// A deleted block that stays: its stream's text (boundaries kept), its
 		// data leaves and its claims; a block that goes alone: its stream's
@@ -404,6 +438,7 @@ export const bindPurge = (Y: EngineApi) => {
 		const tr = (doc as { _transaction?: unknown })._transaction;
 		for (const s of purged) for (const item of regionMarks(s)) item.delete(tr);
 		purgeStreams(purged.filter((s) => s.end - s.start > s.inert.length));
+		for (const unit of separators) removeUnit(doc, unit);
 		for (const id of lone) deleteClaims(doc, blocks.get(id)!.claims);
 		for (const id of emptied) {
 			const rec = blocks.get(id)!;
@@ -447,7 +482,7 @@ export const bindPurge = (Y: EngineApi) => {
 		// shown by the block that claims them, every claim on them old. Their
 		// own attribution records go (no history reaches a step below the
 		// horizon to split them out again); their registry entries stay.
-		const claimsOn = new Map<BlockId, Claim[]>();
+		const claimsOn = newMap<BlockId, Claim[]>();
 		for (const rec of blocks.values()) {
 			if (rec.deleted) continue;
 			for (const c of rec.claims) {
@@ -500,9 +535,9 @@ export const bindPurge = (Y: EngineApi) => {
 		const suggest = facade.part && suggestionsOf(facade as SuggestFacade);
 		const records = suggest?.records() ?? [];
 		if (records.length > 0) {
-			const pending = new Set(suggest!.changes().map((c) => c.suggestion));
+			const pending = newSet(suggest!.changes().map((c) => c.suggestion));
 			const root = doc.get(SUGGEST_ROOT);
-			const seen = new Set<number>();
+			const seen = newSet<number>();
 			for (const rec of [...records].sort((a, b) => clockOf(a) - clockOf(b))) {
 				if (seen.has(rec.writer)) continue;
 				seen.add(rec.writer);

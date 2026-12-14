@@ -1,4 +1,4 @@
-import { rect as rectOf } from '../utils/dom.js';
+import { docOf, rect as rectOf } from '../utils/dom.js';
 import { domEl } from './render.js';
 
 export type RelativeRect = {
@@ -17,61 +17,68 @@ export type OverlayHandle = {
 	destroy(): void;
 };
 
-type SharedOverlay = {
-	root: HTMLElement;
-	layers: Map<string, { el: HTMLElement; refs: number }>;
-	refs: number;
-};
+type LayerEntry = [el: HTMLElement, refs: number];
+type SharedOverlay = [root: HTMLElement, layers: Map<string, LayerEntry>, refs: number];
 
 const overlays = new WeakMap<HTMLElement, SharedOverlay>();
 const BASE_CSS =
 	'position:absolute;top:0;left:0;width:0;height:0;pointer-events:none;overflow:visible;';
 
-const attachRoot = (host: HTMLElement, root: HTMLElement) => {
-	if (host.hasAttribute('data-edytor') && host.parentElement) {
-		if (root.parentElement !== host.parentElement || root.previousElementSibling !== host)
-			host.after(root);
-	} else if (!root.isConnected) host.appendChild(root);
-};
-
 export const createOverlay = (host: HTMLElement): OverlayHandle => {
-	const doc = host.ownerDocument;
-	let shared: SharedOverlay | undefined = overlays.get(host);
-	if (!shared) {
-		const root = domEl(doc, 'div', {
-			'aria-hidden': 'true',
-			'data-edytor-overlay': '',
-			style: `${BASE_CSS}z-index:20;`
-		});
-		overlays.set(host, (shared = { root, layers: new Map(), refs: 0 }));
-	}
-	shared.refs++;
+	const doc = docOf(host);
+	let shared = overlays.get(host);
+	if (!shared)
+		overlays.set(
+			host,
+			(shared = [
+				domEl(doc, 'div', {
+					'aria-hidden': 'true',
+					'data-edytor-overlay': '',
+					style: `${BASE_CSS}z-index:20;`
+				}),
+				new Map(),
+				0
+			])
+		);
+	const [root, layers] = shared;
+	shared[2]++;
 	const ownedLayers = new Set<string>();
 	let destroyed = false;
-	const sync = () => !destroyed && attachRoot(host, shared!.root);
+	const sync = () => {
+		if (destroyed) return;
+		if (host.hasAttribute('data-edytor') && host.parentElement) {
+			if (root.previousElementSibling !== host) host.after(root);
+		} else if (!root.isConnected) host.appendChild(root);
+	};
 	sync();
 
 	return {
-		root: shared.root,
+		root,
 		layer: (name) => {
 			sync();
-			let entry = shared!.layers.get(name);
-			if (!entry) {
-				const el = domEl(doc, 'div', { 'data-edytor-overlay-layer': name, style: BASE_CSS });
-				shared!.root.appendChild(el);
-				shared!.layers.set(name, (entry = { el, refs: 0 }));
-			}
-			if (!ownedLayers.has(name)) (ownedLayers.add(name), entry.refs++);
-			return entry.el;
+			let entry = layers.get(name);
+			if (!entry)
+				layers.set(
+					name,
+					(entry = [
+						root.appendChild(
+							domEl(doc, 'div', { 'data-edytor-overlay-layer': name, style: BASE_CSS })
+						),
+						0
+					])
+				);
+			if (!ownedLayers.has(name)) (ownedLayers.add(name), entry[1]++);
+			return entry[0];
 		},
 		rectRelative: (rect) => {
 			sync();
-			const rr = rectOf(shared!.root);
-			const nz = !!(rr.top || rr.left || rr.width || rr.height);
-			const origin =
-				!nz && shared!.root.parentElement === host && !doc.documentElement.clientHeight
-					? rectOf(host)
-					: rr;
+			const rr = rectOf(root),
+				origin =
+					!(rr.top || rr.left || rr.width || rr.height) &&
+					root.parentElement === host &&
+					!doc.documentElement.clientHeight
+						? rectOf(host)
+						: rr;
 			return {
 				top: rect.top - origin.top,
 				left: rect.left - origin.left,
@@ -83,14 +90,11 @@ export const createOverlay = (host: HTMLElement): OverlayHandle => {
 			if (destroyed) return;
 			destroyed = true;
 			for (const name of ownedLayers) {
-				const entry: { el: HTMLElement; refs: number } | undefined = shared!.layers.get(name);
-				if (entry && --entry.refs <= 0) (entry.el.remove(), shared!.layers.delete(name));
+				const entry = layers.get(name)!;
+				if (!--entry[1]) (entry[0].remove(), layers.delete(name));
 			}
 			ownedLayers.clear();
-			if (--shared!.refs <= 0) {
-				shared!.root.remove();
-				if (overlays.get(host) === shared) overlays.delete(host);
-			}
+			if (!--shared[2]) (root.remove(), overlays.delete(host));
 		}
 	};
 };

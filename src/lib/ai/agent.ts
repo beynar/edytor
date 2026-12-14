@@ -1,3 +1,6 @@
+import { entries, isArr, isString, max, min, newMap, newSet } from '../utils/collections.js';
+import { getOr } from '../utils.js';
+import { cloneJsonSafe, isRecord, sanitizeWireString } from '../utils/json.js';
 import {
 	ACTOR_PREFIX,
 	bindAttribution,
@@ -21,10 +24,6 @@ import { bindEdytorDoc, type DocFacade } from '../crdt/edytor-doc.js';
 import { Y } from '../crdt/engine.js';
 import type { EngineDoc, EngineNode, YDoc } from '../crdt/engine-api.js';
 import { keepingReplaced } from '../crdt/incarnations.js';
-import type {
-	BlockSpec as CrdtBlockSpec,
-	ContentItem as CrdtContentItem
-} from '../crdt/placement/model.js';
 import { READ_ONLY_DENIAL } from '../crdt/protocols/auth.js';
 import { Awareness } from '../crdt/protocols/awareness.js';
 import { CLOSE, SyncRefusedError } from '../crdt/providers/room.js';
@@ -36,9 +35,14 @@ import {
 import { ATTRIBUTION_ROOT, isNodeLike, SUGGEST_ROOT } from '../crdt/schema.js';
 import { defaultSemantics, facadeConfigOf } from '../crdt/semantics.js';
 import { asEngineDoc } from '../crdt/structs.js';
-import { createCrdtBackend, type CrdtBackend } from '../crdt/v9/backend.js';
+import {
+	createCrdtBackend,
+	normalizeMarksForCrdt,
+	toCrdtSpec,
+	type CrdtBackend
+} from '../crdt/v9/backend.js';
 import type { RoomAccess } from '../crdt/v9/sync.js';
-import { blockToSpec, hasKeys, nextId } from '../core/local.js';
+import { blockToSpec, clamp0, hasKeys, nextId } from '../core/local.js';
 import type { BlockId, BlockSpec, ContentRun, JsonDoc, Marks, Op } from '../core/types.js';
 
 export type { RoomAccess, SuggestedChange, SuggestionRecord };
@@ -280,58 +284,24 @@ type ProposeCtx = {
 	readonly access: RoomAccess;
 };
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> =>
-	typeof v === 'object' && v !== null && !Array.isArray(v);
-
-const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+const isNonEmptyString = (v: unknown): v is string => isString(v) && v.length > 0;
 
 const isNonNegInt = (v: unknown): v is number =>
 	typeof v === 'number' && Number.isInteger(v) && v >= 0;
 
-const isHighSurr = (c: number): boolean => c >= 0xd800 && c <= 0xdbff;
-const isLowSurr = (c: number): boolean => c >= 0xdc00 && c <= 0xdfff;
-
 const isSurrogateSplit = (text: string, offset: number): boolean =>
-	offset > 0 &&
-	offset < text.length &&
-	isHighSurr(text.charCodeAt(offset - 1)) &&
-	isLowSurr(text.charCodeAt(offset));
+	text.codePointAt(offset - 1)! > 65535;
 
-const toWellFormed = (s: string): string => {
-	const native = (s as { toWellFormed?: () => string }).toWellFormed;
-	if (typeof native === 'function') return native.call(s);
-	let out = '';
-	for (let i = 0; i < s.length; i++) {
-		const c = s.charCodeAt(i);
-		if (isHighSurr(c)) {
-			if (i + 1 < s.length && isLowSurr(s.charCodeAt(i + 1))) {
-				out += s[i]! + s[i + 1]!;
-				i++;
-			} else {
-				out += '\uFFFD';
-			}
-		} else if (isLowSurr(c)) {
-			out += '\uFFFD';
-		} else {
-			out += s[i]!;
-		}
-	}
-	return out;
-};
+const toErr = (e: unknown): Error => (e instanceof Error ? e : new Error(String(e)));
+const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 const validateData = (v: unknown, depth = 0): string | null => {
 	if (depth > MAX_DATA_DEPTH) return 'Block data exceeds max nesting depth';
-	if (v === null || typeof v !== 'object') return null;
-	if (Array.isArray(v)) {
-		for (let i = 0; i < v.length; i++) {
-			const err = validateData(v[i], depth + 1);
+	if (v !== null && typeof v === 'object') {
+		for (const val of isArr(v) ? v : Object.values(v)) {
+			const err = validateData(val, depth + 1);
 			if (err) return err;
 		}
-		return null;
-	}
-	for (const val of Object.values(v as Record<string, unknown>)) {
-		const err = validateData(val, depth + 1);
-		if (err) return err;
 	}
 	return null;
 };
@@ -339,14 +309,8 @@ const validateData = (v: unknown, depth = 0): string | null => {
 const isAtomRun = (r: ContentRun): r is Extract<ContentRun, { atom: true }> =>
 	(r as { atom?: unknown }).atom === true;
 
-const normalizeMarksForCrdt = (marks: Marks): Record<string, unknown> => {
-	const out: Record<string, unknown> = {};
-	for (const [k, v] of Object.entries(marks)) out[k] = v === false || v === undefined ? null : v;
-	return out;
-};
-
 const toDataPatches = (data: Record<string, unknown>): DataPatch[] =>
-	Object.entries(data).map(([k, v]) =>
+	entries(data).map(([k, v]) =>
 		v === undefined ? { path: [keySegment(k)] } : { path: [keySegment(k)], value: v }
 	);
 
@@ -386,44 +350,10 @@ const assignSpecIds = (spec: BlockSpec, created?: Set<BlockId>): BlockSpec => {
 	return {
 		...spec,
 		id,
-		...(spec.runs?.length
-			? {
-					runs: spec.runs.map((r) => (isAtomRun(r) ? r : { ...r, text: toWellFormed(r.text) }))
-				}
-			: {}),
-		...(spec.children?.length
-			? { children: spec.children.map((c) => assignSpecIds(c, created)) }
-			: {})
-	};
-};
-
-const toCrdtSpec = (spec: BlockSpec, created?: Set<BlockId>): CrdtBlockSpec => {
-	const id = spec.id ?? nextId('b');
-	created?.add(id);
-	return {
-		id,
-		type: spec.type,
-		...(spec.data ? { data: spec.data } : {}),
-		...(spec.runs?.length
-			? {
-					content: spec.runs.map(
-						(r): CrdtContentItem =>
-							isAtomRun(r)
-								? {
-										kind: 'inline',
-										id: r.id ?? nextId('a'),
-										type: r.type,
-										data: r.data ?? {}
-									}
-								: {
-										kind: 'text',
-										text: toWellFormed(r.text),
-										...(r.marks ? { marks: normalizeMarksForCrdt(r.marks) } : {})
-									}
-					)
-				}
-			: {}),
-		...(spec.children?.length ? { children: spec.children.map((c) => toCrdtSpec(c, created)) } : {})
+		...(spec.runs?.length && {
+			runs: spec.runs.map((r) => (isAtomRun(r) ? r : { ...r, text: sanitizeWireString(r.text) }))
+		}),
+		...(spec.children?.length && { children: spec.children.map((c) => assignSpecIds(c, created)) })
 	};
 };
 
@@ -445,82 +375,63 @@ const mergeSpans = (raw: Span[]): Span[] => {
 	for (const [st, ln] of raw) {
 		if (ln <= 0) continue;
 		const prev = out.at(-1);
-		if (prev && prev[0] + prev[1] >= st) prev[1] = Math.max(prev[0] + prev[1], st + ln) - prev[0];
+		if (prev && prev[0] + prev[1] >= st) prev[1] = max(prev[0] + prev[1], st + ln) - prev[0];
 		else out.push([st, ln]);
 	}
 	return out;
 };
 
 const ownPendingDeleteSpans = (suggest: DocSuggest): Map<BlockId, Span[]> => {
-	const map = new Map<BlockId, Span[]>();
-	if (suggest.writers.size === 0) return map;
-	const ownIds = new Set<string>();
-	for (const r of suggest.records()) {
-		if (suggest.writers.has(r.writer)) ownIds.add(r.id);
-	}
-	if (ownIds.size === 0) return map;
+	const map = newMap<BlockId, Span[]>();
+	if (!suggest.writers.size) return map;
+	const ownIds = newSet(
+		suggest
+			.records()
+			.filter((r) => suggest.writers.has(r.writer))
+			.map((r) => r.id)
+	);
+	if (!ownIds.size) return map;
 	for (const ch of suggest.changes()) {
-		if (ch.kind !== 'delete' || !ownIds.has(ch.suggestion) || ch.length <= 0) continue;
-		let list = map.get(ch.block);
-		if (!list) map.set(ch.block, (list = []));
-		list.push([ch.offset, ch.length]);
+		if (ch.kind === 'delete' && ownIds.has(ch.suggestion) && ch.length > 0)
+			getOr(map, ch.block, () => []).push([ch.offset, ch.length]);
 	}
 	for (const [blk, raw] of map) map.set(blk, mergeSpans(raw));
 	return map;
 };
 
-const stripSpansFromText = (text: string, spans: readonly Span[]): string => {
-	if (!spans.length || !text.length) return text;
-	let out = '';
-	let cur = 0;
-	for (const [st, ln] of spans) {
-		if (st >= text.length) break;
+const stripSpansFromText = (text: string, spans: readonly Span[], base = 0): string => {
+	if (!spans.length || !text) return text;
+	let out = '',
+		cur = 0;
+	const end = text.length;
+	for (const [s0, ln] of spans) {
+		const st = s0 - base;
+		if (st >= end) break;
+		if (st + ln <= cur) continue;
 		if (st > cur) out += text.slice(cur, st);
-		cur = Math.min(text.length, st + ln);
+		cur = min(end, st + ln);
 	}
-	if (cur < text.length) out += text.slice(cur);
-	return out;
+	return cur < end ? out + text.slice(cur) : out;
 };
 
 const stripSpansFromRuns = (runs: readonly ContentRun[], spans: readonly Span[]): ContentRun[] => {
 	if (!spans.length || !runs.length) return [...runs];
 	const out: ContentRun[] = [];
 	let pos = 0;
-	let si = 0;
 	for (const run of runs) {
-		const len = isAtomRun(run) ? 1 : run.text.length;
-		const end = pos + len;
-		while (si < spans.length && spans[si]![0] + spans[si]![1] <= pos) si++;
 		if (isAtomRun(run)) {
-			const covered =
-				si < spans.length && spans[si]![0] <= pos && spans[si]![0] + spans[si]![1] > pos;
-			if (!covered) out.push(run);
-			pos = end;
+			if (stripSpansFromText('x', spans, pos)) out.push(run);
+			pos++;
 			continue;
 		}
-		let cur = pos;
-		let k = si;
-		let kept = '';
-		while (cur < end) {
-			if (k >= spans.length || spans[k]![0] >= end) {
-				kept += run.text.slice(cur - pos);
-				break;
-			}
-			const [st, ln] = spans[k]!;
-			const sEnd = st + ln;
-			if (st > cur) kept += run.text.slice(cur - pos, st - pos);
-			cur = Math.min(end, sEnd);
-			if (sEnd <= end) k++;
-		}
-		if (kept.length > 0) {
+		const kept = stripSpansFromText(run.text, spans, pos);
+		if (kept) {
 			const prev = out.at(-1);
-			if (prev && !isAtomRun(prev) && !prev.marks && !run.marks) {
+			if (prev && !isAtomRun(prev) && !prev.marks && !run.marks)
 				out[out.length - 1] = { text: prev.text + kept };
-			} else {
-				out.push(run.marks ? { text: kept, marks: run.marks } : { text: kept });
-			}
+			else out.push(run.marks ? { text: kept, marks: run.marks } : { text: kept });
 		}
-		pos = end;
+		pos += run.text.length;
 	}
 	return out;
 };
@@ -530,45 +441,28 @@ const stripSpansFromBlock = (
 	spansByBlock: ReadonlyMap<BlockId, readonly Span[]>
 ): BlockSpec => {
 	const spans = spec.id ? spansByBlock.get(spec.id) : undefined;
-	const nextRuns =
+	const runs =
 		spans?.length && spec.runs?.length ? stripSpansFromRuns(spec.runs, spans) : spec.runs;
-	const nextChildren = spec.children?.length
+	const children = spec.children?.length
 		? spec.children.map((c) => stripSpansFromBlock(c, spansByBlock))
 		: spec.children;
-	if (
-		nextRuns === spec.runs &&
-		(!nextChildren || nextChildren.every((c, i) => c === spec.children![i]))
-	) {
+	if (runs === spec.runs && (!children || children.every((c, i) => c === spec.children![i])))
 		return spec;
-	}
-	const rest = { ...spec };
-	delete (rest as { runs?: unknown }).runs;
-	delete (rest as { children?: unknown }).children;
-	return {
-		...rest,
-		...(nextRuns?.length ? { runs: nextRuns } : {}),
-		...(nextChildren?.length ? { children: nextChildren } : {})
-	};
-};
-
-const clonePlainValue = (v: unknown, depth = 0): unknown => {
-	if (depth > MAX_DATA_DEPTH || v === null || typeof v !== 'object') return v;
-	if (Array.isArray(v)) return v.map((x) => clonePlainValue(x, depth + 1));
-	const out: Record<string, unknown> = {};
-	for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
-		if (val !== undefined) out[k] = clonePlainValue(val, depth + 1);
-	}
+	const out: { runs?: readonly ContentRun[]; children?: readonly BlockSpec[] } & Omit<
+		BlockSpec,
+		'runs' | 'children'
+	> = { ...spec };
+	if (runs?.length) out.runs = runs;
+	else delete out.runs;
+	if (children?.length) out.children = children;
+	else delete out.children;
 	return out;
 };
 
 const isFormatEntry = (
 	v: unknown
 ): v is { readonly s: DocAnchor; readonly e: DocAnchor; readonly m: Record<string, unknown> } =>
-	isPlainObject(v) &&
-	isPlainObject(v.s) &&
-	isPlainObject(v.e) &&
-	isPlainObject(v.m) &&
-	hasKeys(v.m);
+	isRecord(v) && isRecord(v.s) && isRecord(v.e) && isRecord(v.m) && hasKeys(v.m);
 
 const fail = (
 	reason: AgentFailureReason,
@@ -582,142 +476,122 @@ const fail = (
 } => ({
 	ok: false,
 	reason,
-	...(blockId ? { blockId } : {}),
+	...(blockId && { blockId }),
 	error
 });
 
+const opt =
+	(fn: (v: unknown, n: string) => string | null) =>
+	(v: unknown, n: string): string | null =>
+		v === undefined ? null : fn(v, n);
+const req = (ok: boolean, n: string, what: string): string | null =>
+	ok ? null : `${n} must be ${what}`;
 const reqStr = (v: unknown, n: string): string | null =>
-	isNonEmptyString(v) ? null : `${n} must be a non-empty string`;
+	req(isNonEmptyString(v), n, 'a non-empty string');
+const optStr = opt(reqStr);
+const reqText = (v: unknown, n: string): string | null => req(isString(v), n, 'a string');
+const optText = opt(reqText);
 const reqInt = (v: unknown, n: string): string | null =>
-	isNonNegInt(v) ? null : `${n} must be a non-negative integer`;
-const optRec = (v: unknown, n: string): string | null =>
-	v === undefined ? null : isPlainObject(v) ? validateData(v) : `${n} must be a plain object`;
+	req(isNonNegInt(v), n, 'a non-negative integer');
 const reqRec = (v: unknown, n: string): string | null =>
-	isPlainObject(v) ? validateData(v) : `${n} must be a plain object`;
+	isRecord(v) ? validateData(v) : `${n} must be a plain object`;
+const optRec = opt(reqRec);
+const missingBlock = (id: BlockId) => fail('refused', `Block "${id}" not found`, id);
+const existsBlock = (id: BlockId) => fail('refused', `Block "${id}" already exists`, id);
 
 const validateBlockSpec = (raw: unknown, depth = 0): string | null => {
 	if (depth > MAX_BLOCK_DEPTH) return 'Block nesting exceeds maximum depth';
-	if (!isPlainObject(raw)) return 'Block spec must be an object';
+	if (!isRecord(raw)) return 'Block spec must be an object';
 	const err =
-		reqStr(raw.type, 'Block type') ??
-		(raw.id !== undefined ? reqStr(raw.id, 'Block id') : null) ??
-		optRec(raw.data, 'Block data');
+		reqStr(raw.type, 'Block type') ?? optStr(raw.id, 'Block id') ?? optRec(raw.data, 'Block data');
 	if (err) return err;
 	if (raw.runs !== undefined) {
-		if (!Array.isArray(raw.runs)) return 'Block runs must be an array';
+		if (!isArr(raw.runs)) return 'Block runs must be an array';
 		for (let i = 0; i < raw.runs.length; i++) {
-			const r = raw.runs[i];
-			if (!isPlainObject(r)) return `run[${i}] must be an object`;
-			if ('atom' in r) {
-				if (r.atom !== true) return `run[${i}].atom must be true`;
-				const ae =
-					reqStr(r.type, `run[${i}].type`) ??
-					(r.id !== undefined && typeof r.id !== 'string'
-						? `run[${i}].id must be a string`
-						: null) ??
-					optRec(r.data, `run[${i}].data`);
-				if (ae) return ae;
-			} else {
-				if (typeof r.text !== 'string') return `run[${i}].text must be a string`;
-				const me = optRec(r.marks, `run[${i}].marks`);
-				if (me) return me;
-			}
+			const r = raw.runs[i],
+				rp = `run[${i}]`;
+			if (!isRecord(r)) return `${rp} must be an object`;
+			const re =
+				'atom' in r
+					? ((r.atom !== true ? `${rp}.atom must be true` : null) ??
+						reqStr(r.type, `${rp}.type`) ??
+						optText(r.id, `${rp}.id`) ??
+						optRec(r.data, `${rp}.data`))
+					: (reqText(r.text, `${rp}.text`) ?? optRec(r.marks, `${rp}.marks`));
+			if (re) return re;
 		}
 	}
 	if (raw.children !== undefined) {
-		if (!Array.isArray(raw.children)) return 'Block children must be an array';
-		for (let i = 0; i < raw.children.length; i++) {
-			const ce = validateBlockSpec(raw.children[i], depth + 1);
+		if (!isArr(raw.children)) return 'Block children must be an array';
+		for (const c of raw.children) {
+			const ce = validateBlockSpec(c, depth + 1);
 			if (ce) return ce;
 		}
 	}
 	return null;
 };
 
-const validateExpectInput = (
-	raw: unknown
-): { ok: true; list: readonly AgentExpect[] } | { ok: false; error: string } => {
-	if (raw === undefined) return { ok: true, list: [] };
-	const items = Array.isArray(raw) ? raw : [raw];
+const validateExpectInput = (raw: unknown): readonly AgentExpect[] | string => {
+	if (raw === undefined) return [];
+	const items = isArr(raw) ? raw : [raw];
 	const list: AgentExpect[] = [];
 	for (let i = 0; i < items.length; i++) {
-		const item = items[i];
-		if (!isPlainObject(item)) return { ok: false, error: `expect[${i}] must be an object` };
-		const be = reqStr(item.blockId, `expect[${i}].blockId`);
-		if (be) return { ok: false, error: be };
-		if (typeof item.text !== 'string')
-			return { ok: false, error: `expect[${i}].text must be a string` };
-		list.push({ blockId: item.blockId as BlockId, text: item.text });
+		const item = items[i],
+			ep = `expect[${i}]`;
+		if (!isRecord(item)) return `${ep} must be an object`;
+		const err = reqStr(item.blockId, `${ep}.blockId`) ?? reqText(item.text, `${ep}.text`);
+		if (err) return err;
+		list.push({ blockId: item.blockId as BlockId, text: item.text as string });
 	}
-	return { ok: true, list };
+	return list;
+};
+
+const validateProposeOpts = (o?: { suggestionId?: unknown; label?: unknown }): string | null =>
+	optStr(o?.suggestionId, 'suggestionId') ?? optText(o?.label, 'label');
+
+// Shared declarative field specs for both runtime validation (`validateOp`) and JSON Schema (`AGENT_OP_SCHEMA`).
+// Kind codes: s=req non-empty string, o=opt non-empty string, p=opt/null non-empty string,
+// i=req non-neg int, t=req string, R=req record, O=opt record, b=req BlockSpec.
+const OP_SPECS: Record<string, string> = {
+	insertText: 's:blockId,i:offset,t:text,O:marks',
+	deleteText: 's:blockId,i:offset,i:length',
+	replaceText: 's:blockId,i:offset,i:length,t:text,O:marks',
+	formatText: 's:blockId,i:offset,i:length,R:marks',
+	insertBlock: 'p:parentId,i:index,b:block',
+	deleteBlock: 's:blockId',
+	setBlockType: 's:blockId,s:type,O:data',
+	updateBlockData: 's:blockId,R:data',
+	splitBlock: 's:blockId,i:offset,o:newId',
+	mergeBlocks: 's:from,s:into'
+};
+
+const FIELD_VALIDATORS: Record<string, (v: unknown, n: string) => string | null> = {
+	s: reqStr,
+	o: optStr,
+	p: (v, n) => (v === null ? null : optStr(v, n)),
+	i: reqInt,
+	t: reqText,
+	R: reqRec,
+	O: optRec,
+	b: (v) => validateBlockSpec(v)
 };
 
 const validateOp = (raw: unknown, idx: number): string | null => {
-	if (!isPlainObject(raw)) return `ops[${idx}] must be an object`;
 	const p = `ops[${idx}]`;
+	if (!isRecord(raw)) return `${p} must be an object`;
 	if (!isNonEmptyString(raw.op)) return `${p}.op must be a non-empty string`;
-	switch (raw.op) {
-		case 'insertText':
-			return (
-				reqStr(raw.blockId, `${p}.blockId`) ??
-				reqInt(raw.offset, `${p}.offset`) ??
-				(typeof raw.text !== 'string' ? `${p}.text must be a string` : null) ??
-				optRec(raw.marks, `${p}.marks`)
-			);
-		case 'deleteText':
-			return (
-				reqStr(raw.blockId, `${p}.blockId`) ??
-				reqInt(raw.offset, `${p}.offset`) ??
-				reqInt(raw.length, `${p}.length`)
-			);
-		case 'replaceText':
-			return (
-				reqStr(raw.blockId, `${p}.blockId`) ??
-				reqInt(raw.offset, `${p}.offset`) ??
-				reqInt(raw.length, `${p}.length`) ??
-				(typeof raw.text !== 'string' ? `${p}.text must be a string` : null) ??
-				optRec(raw.marks, `${p}.marks`)
-			);
-		case 'formatText':
-			return (
-				reqStr(raw.blockId, `${p}.blockId`) ??
-				reqInt(raw.offset, `${p}.offset`) ??
-				reqInt(raw.length, `${p}.length`) ??
-				reqRec(raw.marks, `${p}.marks`)
-			);
-		case 'insertBlock':
-			return (
-				(raw.parentId !== undefined && raw.parentId !== null
-					? reqStr(raw.parentId, `${p}.parentId`)
-					: null) ??
-				reqInt(raw.index, `${p}.index`) ??
-				validateBlockSpec(raw.block)
-			);
-		case 'deleteBlock':
-			return reqStr(raw.blockId, `${p}.blockId`);
-		case 'setBlockType':
-			return (
-				reqStr(raw.blockId, `${p}.blockId`) ??
-				reqStr(raw.type, `${p}.type`) ??
-				optRec(raw.data, `${p}.data`)
-			);
-		case 'updateBlockData':
-			return reqStr(raw.blockId, `${p}.blockId`) ?? reqRec(raw.data, `${p}.data`);
-		case 'splitBlock':
-			return (
-				reqStr(raw.blockId, `${p}.blockId`) ??
-				reqInt(raw.offset, `${p}.offset`) ??
-				(raw.newId !== undefined ? reqStr(raw.newId, `${p}.newId`) : null)
-			);
-		case 'mergeBlocks':
-			return reqStr(raw.from, `${p}.from`) ?? reqStr(raw.into, `${p}.into`);
-		default:
-			return `${p}: unsupported op "${raw.op}"`;
+	const spec = Object.hasOwn(OP_SPECS, raw.op) ? OP_SPECS[raw.op] : undefined;
+	if (!spec) return `${p}: unsupported op "${raw.op}"`;
+	for (const part of spec.split(',')) {
+		const [kind, field] = part.split(':') as [string, string];
+		const err = FIELD_VALIDATORS[kind]!(raw[field], `${p}.${field}`);
+		if (err) return err;
 	}
+	return null;
 };
 
 const validateOps = (raw: unknown): string | null => {
-	if (!Array.isArray(raw)) return 'ops must be an array';
+	if (!isArr(raw)) return 'ops must be an array';
 	for (let i = 0; i < raw.length; i++) {
 		const err = validateOp(raw[i], i);
 		if (err) return err;
@@ -734,6 +608,17 @@ const collectSpecIds = (spec: BlockSpec, out: Set<BlockId>): BlockId | null => {
 		const dup = collectSpecIds(c, out);
 		if (dup !== null) return dup;
 	}
+	return null;
+};
+
+const checkNewSpecIds = (
+	spec: BlockSpec,
+	exists: (id: BlockId) => boolean
+): ReturnType<typeof fail> | null => {
+	const ids = newSet<BlockId>();
+	const dup = collectSpecIds(spec, ids);
+	if (dup !== null) return fail('invalid-input', `Duplicate block id "${dup}"`, dup);
+	for (const bid of ids) if (exists(bid)) return existsBlock(bid);
 	return null;
 };
 
@@ -754,8 +639,13 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 
 	const actor: AgentActor = {
 		id: options.actor.id,
-		...(options.actor.name !== undefined ? { name: options.actor.name } : {}),
-		...(options.actor.color !== undefined ? { color: options.actor.color } : {})
+		...(options.actor.name !== undefined && { name: options.actor.name }),
+		...(options.actor.color !== undefined && { color: options.actor.color })
+	};
+	const actorMeta: AgentActor = {
+		id: actor.id,
+		...(actor.name && { name: actor.name }),
+		...(actor.color && { color: actor.color })
 	};
 	const semantics = options.semantics ?? defaultSemantics;
 	const semCfg = facadeConfigOf(semantics);
@@ -768,11 +658,11 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 	let terminalRefusal: string | null = null;
 	let access: RoomAccess = options.initialAccess ?? (options.url ? 'read' : 'write');
 	let tokenSource = options.token;
-	let latestToken = typeof options.token === 'string' ? options.token : undefined;
-	const ownSuggestions = new Set<string>();
-	const invalidatedSuggestions = new Set<string>();
+	let latestToken = isString(options.token) ? options.token : undefined;
+	const ownSuggestions = newSet<string>();
+	const invalidatedSuggestions = newSet<string>();
 
-	const tableCellTypes = new Set<string>();
+	const tableCellTypes = newSet<string>();
 	for (const k of semCfg.kinds()) {
 		if (semCfg.roleOf(k)?.table) {
 			const row = semCfg.defaultChildOf(k);
@@ -780,15 +670,14 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 			if (cell) tableCellTypes.add(cell);
 		}
 	}
+	const isVoidType = (type: string | undefined): boolean =>
+		type !== undefined && semCfg.roleOf(type)?.void === true;
 	const canHoldText = (type: string | undefined): boolean =>
 		type !== undefined && semCfg.rendersContent(type);
 	const canSplitType = (type: string | undefined): boolean =>
-		type !== undefined &&
-		semCfg.rendersContent(type) &&
-		!semCfg.roleOf(type)?.void &&
-		!tableCellTypes.has(type);
+		canHoldText(type) && !isVoidType(type) && !tableCellTypes.has(type!);
 
-	const updateListeners = new Set<() => void>();
+	const updateListeners = newSet<() => void>();
 	if (options.onUpdate) updateListeners.add(options.onUpdate);
 	const emitUpdate = () => {
 		if (destroyed) return;
@@ -801,19 +690,13 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 		}
 	};
 
-	const savedWaiters = new Set<SavedWaiter>();
-	const flushSavedWaiters = () => {
+	const savedWaiters = newSet<SavedWaiter>();
+	const settleSavedWaiters = (err?: Error) => {
 		for (const w of [...savedWaiters]) {
 			savedWaiters.delete(w);
 			if (w.timer !== undefined) clearTimeout(w.timer);
-			w.resolve();
-		}
-	};
-	const rejectSavedWaiters = (err: Error) => {
-		for (const w of [...savedWaiters]) {
-			savedWaiters.delete(w);
-			if (w.timer !== undefined) clearTimeout(w.timer);
-			w.reject(err);
+			if (err) w.reject(err);
+			else w.resolve();
 		}
 	};
 
@@ -821,7 +704,7 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 		if (destroyed || next === access) return;
 		access = next;
 		if (next === 'read' || next === 'comment') {
-			rejectSavedWaiters(new Error(`Access downgraded to "${next}"`));
+			settleSavedWaiters(new Error(`Access downgraded to "${next}"`));
 		}
 		options.onAccess?.(next);
 	};
@@ -835,15 +718,19 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 	});
 	ready.catch(() => {});
 
-	const settleReadyOk = () => {
+	const settleReady = (err?: unknown) => {
 		if (readySettled) return;
 		readySettled = true;
-		resolveReady();
+		if (err !== undefined) rejectReady(toErr(err));
+		else resolveReady();
 	};
-	const settleReadyErr = (err: unknown) => {
-		if (readySettled) return;
-		readySettled = true;
-		rejectReady(err instanceof Error ? err : new Error(String(err)));
+
+	const failTerminal = (err: Error, reason: string, refusal?: { code: number; reason: string }) => {
+		synced = false;
+		terminalRefusal = reason;
+		settleReady(err);
+		settleSavedWaiters(err);
+		if (refusal) options.onRefused?.(refusal);
 	};
 
 	const applyTokenToProvider = (provider: WebsocketProviderApi | null, t?: string) => {
@@ -862,7 +749,7 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 			.then(() => fn())
 			.then(
 				(t) => {
-					if (!destroyed) onVal(typeof t === 'string' ? t : undefined);
+					if (!destroyed) onVal(isString(t) ? t : undefined);
 				},
 				(err) => {
 					if (!destroyed) onErr?.(err);
@@ -872,14 +759,26 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 
 	const handleTokenFailure = (sess: PeerSession, err: unknown) => {
 		if (session !== sess || destroyed) return;
-		const error = err instanceof Error ? err : new Error(String(err));
+		const error = toErr(err);
 		const reason = error.message || 'Token refresh failed';
-		terminalRefusal = reason;
-		synced = false;
 		sess.provider?.disconnect();
-		settleReadyErr(error);
-		rejectSavedWaiters(error);
-		options.onRefused?.({ code: 4401, reason });
+		failTerminal(error, reason, { code: 4401, reason });
+	};
+
+	const attachFacade = (doc: EngineDoc) => {
+		const facade = edytorDoc.create(doc, { ...semCfg, actor: () => actorMeta });
+		const suggest = suggestionsOf(facade);
+		const attribution = attributionBinding.attach(doc, { actor: actorMeta });
+		return {
+			facade,
+			suggest,
+			attribution,
+			dispose: () => {
+				attribution.destroy();
+				suggest.dispose();
+				facade.dispose();
+			}
+		};
 	};
 
 	const createSession = (initialYdoc?: YDoc): PeerSession => {
@@ -887,22 +786,7 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 		const ydoc: YDoc = keepingReplaced(initialYdoc ?? new Y.Doc());
 		const doc = asEngineDoc(ydoc);
 		const backend = createCrdtBackend({ ydoc, semantics });
-		const facade = edytorDoc.create(doc, {
-			...semCfg,
-			actor: () => ({
-				id: actor.id,
-				...(actor.name ? { name: actor.name } : {}),
-				...(actor.color ? { color: actor.color } : {})
-			})
-		});
-		const suggest = suggestionsOf(facade);
-		const attribution = attributionBinding.attach(doc, {
-			actor: {
-				id: actor.id,
-				...(actor.name ? { name: actor.name } : {}),
-				...(actor.color ? { color: actor.color } : {})
-			}
-		});
+		const { facade, suggest, attribution, dispose } = attachFacade(doc);
 
 		const onDocUpdate = () => emitUpdate();
 		ydoc.on('update', onDocUpdate);
@@ -926,9 +810,7 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 				provider?.destroy();
 				awareness?.destroy();
 				ydoc.off('update', onDocUpdate);
-				attribution.destroy();
-				suggest.dispose();
-				facade.dispose();
+				dispose();
 				backend.destroy();
 				if (ownsDoc) ydoc.destroy();
 			}
@@ -936,27 +818,23 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 
 		if (options.url && wsBinding) {
 			awareness = new Awareness(ydoc);
-			awareness.setLocalStateField('actor', {
-				id: actor.id,
-				...(actor.name ? { name: actor.name } : {}),
-				...(actor.color ? { color: actor.color } : {})
-			});
+			awareness.setLocalStateField('actor', actorMeta);
 			if (actor.name || actor.color) {
 				awareness.setLocalStateField('user', {
 					name: actor.name ?? actor.id,
-					...(actor.color ? { color: actor.color } : {})
+					...(actor.color && { color: actor.color })
 				});
 			}
 
 			const params: Record<string, string> = {
 				...options.params,
-				...(latestToken ? { token: latestToken } : {})
+				...(latestToken && { token: latestToken })
 			};
 			provider = new wsBinding.WebsocketProvider(options.url, options.room, ydoc, {
 				awareness,
-				...(Object.keys(params).length ? { params } : {}),
-				...(options.WebSocketPolyfill ? { WebSocketPolyfill: options.WebSocketPolyfill } : {}),
-				...(options.connectTimeout !== undefined ? { connectTimeout: options.connectTimeout } : {}),
+				...(hasKeys(params) && { params }),
+				...(options.WebSocketPolyfill && { WebSocketPolyfill: options.WebSocketPolyfill }),
+				...(options.connectTimeout !== undefined && { connectTimeout: options.connectTimeout }),
 				disableBc: true,
 				connect: false
 			});
@@ -964,44 +842,38 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 			(sess as { awareness: Awareness | null }).awareness = awareness;
 			(sess as { provider: WebsocketProviderApi | null }).provider = provider;
 
-			provider.on('access', (granted) => {
-				if (session !== sess) return;
-				setAccess(granted);
-			});
-			provider.on('permission-denied', (reason) => {
-				if (session !== sess || destroyed) return;
+			const on: WebsocketProviderApi['on'] = ((ev: string, fn: (...a: unknown[]) => void) =>
+				(provider!.on as (e: string, cb: (...a: unknown[]) => void) => void)(ev, (...a) => {
+					if (session === sess && !destroyed) fn(...a);
+				})) as WebsocketProviderApi['on'];
+
+			on('access', setAccess);
+			on('permission-denied', (reason) => {
 				if (reason === READ_ONLY_DENIAL) setAccess('read');
-				rejectSavedWaiters(new Error(`Permission denied: ${reason}`));
+				settleSavedWaiters(new Error(`Permission denied: ${reason}`));
 				options.onRefused?.({ code: 4403, reason });
 			});
-			provider.on('synced', (ok) => {
-				if (session !== sess || !ok) return;
+			on('synced', (ok) => {
+				if (!ok) return;
 				synced = true;
-				settleReadyOk();
-				if (provider!.saved) flushSavedWaiters();
+				settleReady();
+				if (provider!.saved) settleSavedWaiters();
 			});
-			provider.on('saved', (state) => {
-				if (session !== sess) return;
-				if (state.saved || state.unsaved === 0) flushSavedWaiters();
+			on('saved', (state) => {
+				if (state.saved || state.unsaved === 0) settleSavedWaiters();
 			});
-			provider.on('message-error', (error) => {
-				if (session !== sess || destroyed) return;
-				rejectSavedWaiters(error instanceof Error ? error : new Error(String(error)));
+			on('message-error', (error) => settleSavedWaiters(toErr(error)));
+			on('expired', () => {
+				if (typeof tokenSource !== 'function') return;
+				resolveTokenAsync(
+					tokenSource,
+					(t) => {
+						if (session === sess) applyTokenToProvider(provider, t);
+					},
+					(err) => handleTokenFailure(sess, err)
+				);
 			});
-			provider.on('expired', () => {
-				if (session !== sess || destroyed) return;
-				if (typeof tokenSource === 'function') {
-					resolveTokenAsync(
-						tokenSource,
-						(t) => {
-							if (session === sess) applyTokenToProvider(provider, t);
-						},
-						(err) => handleTokenFailure(sess, err)
-					);
-				}
-			});
-			provider.on('refused', (refusal) => {
-				if (session !== sess || destroyed) return;
+			on('refused', (refusal) => {
 				if (refusal.code === CLOSE.reseeded) {
 					sess.reseeding = true;
 					synced = false;
@@ -1015,22 +887,19 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 					return;
 				}
 				sess.refusedHandled = true;
-				synced = false;
-				terminalRefusal = refusal.reason || `Refused (${refusal.code})`;
-				settleReadyErr(refusal);
-				rejectSavedWaiters(refusal);
-				options.onRefused?.({ code: refusal.code, reason: refusal.reason });
+				failTerminal(refusal, refusal.reason || `Refused (${refusal.code})`, {
+					code: refusal.code,
+					reason: refusal.reason
+				});
 			});
-			provider.on('failed', (error) => {
-				if (session !== sess || sess.reseeding || sess.refusedHandled) return;
-				const err = error instanceof Error ? error : new Error(String(error));
-				synced = false;
-				terminalRefusal = err.message || 'Sync failed';
-				settleReadyErr(err);
-				rejectSavedWaiters(err);
-				if (error instanceof SyncRefusedError) {
-					options.onRefused?.({ code: error.code, reason: error.reason });
-				}
+			on('failed', (error) => {
+				if (sess.reseeding || sess.refusedHandled) return;
+				const err = toErr(error);
+				failTerminal(
+					err,
+					err.message || 'Sync failed',
+					error instanceof SyncRefusedError ? { code: error.code, reason: error.reason } : undefined
+				);
 			});
 		}
 
@@ -1057,38 +926,79 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 	};
 
 	let session = createSession(options.ydoc);
-	if (options.url) {
-		dialSession(session);
-	} else {
-		settleReadyOk();
-	}
+	if (options.url) dialSession(session);
+	else settleReady();
 
-	const checkExpects = (
-		expects: readonly AgentExpect[],
-		logical: boolean
-	): { ok: true } | { ok: false; blockId: BlockId; error: string } => {
-		const spansByBlock = logical ? ownPendingDeleteSpans(session.suggest) : null;
-		for (const ex of expects) {
-			if (!session.backend.block(ex.blockId)) {
-				return {
-					ok: false,
-					blockId: ex.blockId,
-					error: `Expected block "${ex.blockId}" no longer exists`
-				};
-			}
-			const raw = session.backend.textOf(ex.blockId);
-			const spans = spansByBlock?.get(ex.blockId);
-			const actual = spans?.length ? stripSpansFromText(raw, spans) : raw;
-			if (actual !== ex.text) {
-				return {
-					ok: false,
-					blockId: ex.blockId,
-					error: `Expected text mismatch on block "${ex.blockId}"`
-				};
-			}
+	const checkExpects = (expects: readonly AgentExpect[]): ReturnType<typeof fail> | null => {
+		if (!expects.length) return null;
+		const spansByBlock = ownPendingDeleteSpans(session.suggest);
+		for (const { blockId, text } of expects) {
+			if (!session.backend.block(blockId))
+				return fail('stale', `Expected block "${blockId}" no longer exists`, blockId);
+			if (
+				stripSpansFromText(session.backend.textOf(blockId), spansByBlock.get(blockId) ?? []) !==
+				text
+			)
+				return fail('stale', `Expected text mismatch on block "${blockId}"`, blockId);
 		}
-		return { ok: true };
+		return null;
 	};
+
+	const checkGate = (writeOnly: boolean): ReturnType<typeof fail> | null => {
+		if (destroyed) return fail('destroyed', 'Agent peer is destroyed');
+		if (terminalRefusal !== null) return fail('refused', terminalRefusal);
+		if (options.url && !synced) return fail('readonly', 'Agent peer is not synced with room yet');
+		if (writeOnly ? access !== 'write' : access !== 'write' && access !== 'suggest') {
+			return fail(
+				'readonly',
+				writeOnly
+					? `Direct write requires "write" access (current: "${access}")`
+					: `Proposing requires "write" or "suggest" access (current: "${access}")`
+			);
+		}
+		return null;
+	};
+
+	const checkInputs = (
+		ops: readonly AgentOp[],
+		expect?: AgentExpect | readonly AgentExpect[]
+	): ReturnType<typeof fail> | null => {
+		const opsErr = validateOps(ops);
+		if (opsErr) return fail('invalid-input', opsErr);
+		const exp = validateExpectInput(expect);
+		return isString(exp) ? fail('invalid-input', exp) : checkExpects(exp);
+	};
+
+	const checkTextRange = (
+		blk: BlockId,
+		type: string | undefined,
+		text: string,
+		logicalLen: number,
+		off: number,
+		len: number,
+		a: number,
+		b: number
+	): ReturnType<typeof fail> | null =>
+		!canHoldText(type)
+			? fail('refused', `Block "${blk}" does not accept text operations`, blk)
+			: off > logicalLen || off + len > logicalLen
+				? fail('invalid-input', `Offset out of range (length ${logicalLen})`, blk)
+				: isSurrogateSplit(text, a) || (b !== a && isSurrogateSplit(text, b))
+					? fail('invalid-input', 'Offset splits a UTF-16 surrogate pair', blk)
+					: null;
+
+	const checkInsertParent = (
+		parent: BlockId | null,
+		alive: (id: BlockId) => boolean,
+		isVoid: (id: BlockId) => boolean
+	): ReturnType<typeof fail> | null =>
+		parent === null
+			? null
+			: !alive(parent)
+				? fail('refused', `Parent "${parent}" not found`, parent)
+				: isVoid(parent)
+					? fail('refused', `Cannot insert under void block "${parent}"`, parent)
+					: null;
 
 	const makeSpanTracker = (keptSpans: Map<BlockId, Span[]>) => {
 		const setSpans = (b: BlockId, raw: Span[]): void => {
@@ -1119,17 +1029,13 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 		): void => {
 			const spans = keptSpans.get(b);
 			if (!spans?.length && kept <= 0) return;
-			const delEnd = dOff + del;
-			const delta = ins - actDel;
-			const next: Span[] = [];
+			const delEnd = dOff + del,
+				delta = ins - actDel,
+				next: Span[] = [];
 			for (const s of spans ?? []) {
-				const [st, ln] = s;
-				const sEnd = st + ln;
-				if (!del) {
-					if (st >= dOff) next.push([st + ins, ln]);
-					else if (sEnd > dOff) next.push([st, dOff - st], [dOff + ins, sEnd - dOff]);
-					else next.push(s);
-				} else if (sEnd <= dOff) next.push(s);
+				const [st, ln] = s,
+					sEnd = st + ln;
+				if (sEnd <= dOff) next.push(s);
 				else if (st >= delEnd) next.push([st + delta, ln]);
 				else {
 					if (st < dOff) next.push([st, dOff - st]);
@@ -1142,11 +1048,11 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 		const splitKept = (from: BlockId, dOff: number, into: BlockId): void => {
 			const spans = keptSpans.get(from);
 			if (!spans?.length) return;
-			const left: Span[] = [];
-			const right: Span[] = [];
+			const left: Span[] = [],
+				right: Span[] = [];
 			for (const s of spans) {
-				const [st, ln] = s;
-				const sEnd = st + ln;
+				const [st, ln] = s,
+					sEnd = st + ln;
 				if (sEnd <= dOff) left.push(s);
 				else if (st >= dOff) right.push([st - dOff, ln]);
 				else {
@@ -1157,15 +1063,26 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 			setSpans(from, left);
 			setSpans(into, right);
 		};
-		return { setSpans, toDisplay, keptLenOf, updateKept, splitKept };
+		const mergeKept = (from: BlockId, into: BlockId, intoLen: number): void => {
+			const fromSpans = keptSpans.get(from);
+			keptSpans.delete(from);
+			if (fromSpans?.length) {
+				setSpans(into, [
+					...(keptSpans.get(into) ?? []),
+					...fromSpans.map(([st, ln]): Span => [st + intoLen, ln])
+				]);
+			}
+		};
+		return { toDisplay, keptLenOf, updateKept, splitKept, mergeKept };
 	};
 
 	const read = (): JsonDoc => {
 		if (destroyed) return { children: [] };
 		const raw = session.backend.toJSON();
 		const spans = ownPendingDeleteSpans(session.suggest);
-		if (spans.size === 0) return raw;
-		return { ...raw, children: raw.children.map((b) => stripSpansFromBlock(b, spans)) };
+		return spans.size
+			? { ...raw, children: raw.children.map((b) => stripSpansFromBlock(b, spans)) }
+			: raw;
 	};
 
 	const readBlock = (blockId: BlockId): BlockSpec | null => {
@@ -1173,41 +1090,32 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 		const raw = blockToSpec(session.backend, blockId, true);
 		if (!raw) return null;
 		const spans = ownPendingDeleteSpans(session.suggest);
-		return spans.size === 0 ? raw : stripSpansFromBlock(raw, spans);
+		return spans.size ? stripSpansFromBlock(raw, spans) : raw;
 	};
 
 	const apply = (
 		ops: readonly AgentOp[],
 		opts?: { expect?: AgentExpect | readonly AgentExpect[] }
 	): AgentWriteResult => {
-		if (destroyed) return fail('destroyed', 'Agent peer is destroyed');
-		if (terminalRefusal !== null) return fail('refused', terminalRefusal);
-		if (options.url && !synced) return fail('readonly', 'Agent peer is not synced with room yet');
-		if (access !== 'write')
-			return fail('readonly', `Direct write requires "write" access (current: "${access}")`);
-		const opsErr = validateOps(ops);
-		if (opsErr) return fail('invalid-input', opsErr);
-		const expRes = validateExpectInput(opts?.expect);
-		if (!expRes.ok) return fail('invalid-input', expRes.error);
-		const expCheck = checkExpects(expRes.list, true);
-		if (!expCheck.ok) return fail('stale', expCheck.error, expCheck.blockId);
+		const gateErr = checkGate(true) ?? checkInputs(ops, opts?.expect);
+		if (gateErr) return gateErr;
 		if (!ops.length) return { ok: true, changed: [] };
 
 		const { backend } = session;
 		const keptSpans = ownPendingDeleteSpans(session.suggest);
-		const { setSpans, toDisplay, keptLenOf, updateKept, splitKept } = makeSpanTracker(keptSpans);
-		const created = new Set<BlockId>();
-		const deleted = new Set<BlockId>();
-		const simText = new Map<BlockId, string>();
-		const simType = new Map<BlockId, string>();
-		const simParent = new Map<BlockId, BlockId | null>();
-		const simChildren = new Map<BlockId, BlockId[]>();
+		const { toDisplay, keptLenOf, updateKept, splitKept, mergeKept } = makeSpanTracker(keptSpans);
+		const created = newSet<BlockId>();
+		const deleted = newSet<BlockId>();
+		const simText = newMap<BlockId, string>();
+		const simType = newMap<BlockId, string>();
+		const simParent = newMap<BlockId, BlockId | null>();
+		const simChildren = newMap<BlockId, BlockId[]>();
 
 		const visibleDisplaySegments = (b: BlockId, off: number, len: number): Span[] => {
 			if (len <= 0) return [];
-			const dStart = toDisplay(b, off, false);
-			const dEnd = toDisplay(b, off + len, true);
-			const spans = keptSpans.get(b);
+			const dStart = toDisplay(b, off),
+				dEnd = toDisplay(b, off + len, true),
+				spans = keptSpans.get(b);
 			if (!spans?.length) return [[dStart, dEnd - dStart]];
 			const segs: Span[] = [];
 			let cur = dStart;
@@ -1216,7 +1124,7 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 				if (sEnd <= cur) continue;
 				if (st >= dEnd) break;
 				if (st > cur) segs.push([cur, st - cur]);
-				cur = Math.max(cur, sEnd);
+				cur = max(cur, sEnd);
 			}
 			if (cur < dEnd) segs.push([cur, dEnd - cur]);
 			return segs;
@@ -1224,28 +1132,11 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 
 		const isAlive = (id: BlockId): boolean =>
 			!deleted.has(id) && (created.has(id) || backend.block(id) !== undefined);
-		const getText = (id: BlockId): string => {
-			let t = simText.get(id);
-			if (t === undefined) {
-				const raw = backend.textOf(id);
-				const spans = keptSpans.get(id);
-				t = spans?.length ? stripSpansFromText(raw, spans) : raw;
-				simText.set(id, t);
-			}
-			return t;
-		};
-		const getType = (id: BlockId): string | undefined => {
-			if (simType.has(id)) return simType.get(id);
-			const t = backend.block(id)?.type;
-			if (t !== undefined) simType.set(id, t);
-			return t;
-		};
-		const getParent = (id: BlockId): BlockId | null => {
-			if (simParent.has(id)) return simParent.get(id)!;
-			const p = backend.parentOf(id);
-			simParent.set(id, p);
-			return p;
-		};
+		const getText = (id: BlockId): string =>
+			getOr(simText, id, () => stripSpansFromText(backend.textOf(id), keptSpans.get(id) ?? []));
+		const getType = (id: BlockId): string | undefined => simType.get(id) ?? backend.block(id)?.type;
+		const getParent = (id: BlockId): BlockId | null =>
+			getOr(simParent, id, () => backend.parentOf(id));
 		const getChildren = (id: BlockId): readonly BlockId[] =>
 			simChildren.get(id) ?? backend.children(id);
 		const isDescendant = (node: BlockId, anc: BlockId): boolean => {
@@ -1261,35 +1152,26 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 			for (const c of getChildren(id)) markDeletedTree(c);
 		};
 		const registerSpecTree = (spec: BlockSpec, parent: BlockId | null): void => {
-			const id = spec.id!;
+			const id = spec.id!,
+				kids = spec.children ?? [];
 			simText.set(id, specPlainText(spec));
 			simType.set(id, spec.type);
 			simParent.set(id, parent);
 			simChildren.set(
 				id,
-				(spec.children ?? []).map((c) => c.id!)
+				kids.map((c) => c.id!)
 			);
-			if (parent !== null) {
-				const list = simChildren.get(parent) ?? [...backend.children(parent)];
-				list.push(id);
-				simChildren.set(parent, list);
-			}
-			for (const c of spec.children ?? []) registerSpecTree(c, id);
+			if (parent !== null) getOr(simChildren, parent, () => [...backend.children(parent)]).push(id);
+			for (const c of kids) registerSpecTree(c, id);
 		};
 		const checkTextOp = (
-			blockId: BlockId,
-			offset: number,
+			blk: BlockId,
+			off: number,
 			len: number
-		): { ok: true; text: string } | Extract<AgentWriteResult, { ok: false }> => {
-			if (!isAlive(blockId)) return fail('refused', `Block "${blockId}" not found`, blockId);
-			if (!canHoldText(getType(blockId)))
-				return fail('refused', `Block "${blockId}" does not accept text operations`, blockId);
-			const cur = getText(blockId);
-			if (offset > cur.length || offset + len > cur.length)
-				return fail('invalid-input', `Offset out of range (length ${cur.length})`, blockId);
-			if (isSurrogateSplit(cur, offset) || (len > 0 && isSurrogateSplit(cur, offset + len)))
-				return fail('invalid-input', 'Offset splits a UTF-16 surrogate pair', blockId);
-			return { ok: true, text: cur };
+		): string | Extract<AgentWriteResult, { ok: false }> => {
+			if (!isAlive(blk)) return missingBlock(blk);
+			const cur = getText(blk);
+			return checkTextRange(blk, getType(blk), cur, cur.length, off, len, off, off + len) ?? cur;
 		};
 
 		const txOps: Op[] = [];
@@ -1301,50 +1183,36 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 				case 'deleteText':
 				case 'replaceText': {
 					const del = op.op === 'insertText' ? 0 : op.length;
-					const chk = checkTextOp(op.blockId, op.offset, del);
-					if (!chk.ok) return chk;
-					const clean = op.op === 'deleteText' ? '' : toWellFormed(op.text);
+					const cur = checkTextOp(op.blockId, op.offset, del);
+					if (!isString(cur)) return cur;
+					const clean = op.op === 'deleteText' ? '' : sanitizeWireString(op.text);
 					if (del > 0 || clean.length > 0) {
-						simText.set(
-							op.blockId,
-							chk.text.slice(0, op.offset) + clean + chk.text.slice(op.offset + del)
-						);
+						simText.set(op.blockId, cur.slice(0, op.offset) + clean + cur.slice(op.offset + del));
 						expectReport = true;
 					}
-					if (!keptSpans.has(op.blockId)) {
+					const segs = visibleDisplaySegments(op.blockId, op.offset, del);
+					for (let i = segs.length - 1; i >= 0; i--) {
+						const [sOff, sLen] = segs[i]!;
+						txOps.push({ op: 'splice', block: op.blockId, offset: sOff, del: sLen });
+						updateKept(op.blockId, sOff, sLen, sLen, 0, 0);
+					}
+					if (op.op !== 'deleteText' && clean.length > 0) {
+						const insOff = toDisplay(op.blockId, op.offset);
 						txOps.push({
 							op: 'splice',
 							block: op.blockId,
-							offset: op.offset,
-							del,
-							...(op.op !== 'deleteText' ? { ins: clean } : {}),
-							...(op.op !== 'deleteText' && op.marks ? { marks: op.marks } : {})
+							offset: insOff,
+							del: 0,
+							ins: clean,
+							...(op.marks && { marks: op.marks })
 						});
-					} else {
-						const segs = visibleDisplaySegments(op.blockId, op.offset, del);
-						for (let i = segs.length - 1; i >= 0; i--) {
-							const [sOff, sLen] = segs[i]!;
-							txOps.push({ op: 'splice', block: op.blockId, offset: sOff, del: sLen });
-							updateKept(op.blockId, sOff, sLen, sLen, 0, 0);
-						}
-						if (op.op !== 'deleteText' && clean.length > 0) {
-							const insOff = toDisplay(op.blockId, op.offset, false);
-							txOps.push({
-								op: 'splice',
-								block: op.blockId,
-								offset: insOff,
-								del: 0,
-								ins: clean,
-								...(op.marks ? { marks: op.marks } : {})
-							});
-							updateKept(op.blockId, insOff, 0, 0, 0, clean.length);
-						}
+						updateKept(op.blockId, insOff, 0, 0, 0, clean.length);
 					}
 					break;
 				}
 				case 'formatText': {
-					const chk = checkTextOp(op.blockId, op.offset, op.length);
-					if (!chk.ok) return chk;
+					const cur = checkTextOp(op.blockId, op.offset, op.length);
+					if (!isString(cur)) return cur;
 					for (const [sOff, sLen] of visibleDisplaySegments(op.blockId, op.offset, op.length)) {
 						txOps.push({
 							op: 'format',
@@ -1358,19 +1226,10 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 				}
 				case 'insertBlock': {
 					const parent = op.parentId ?? null;
-					if (parent !== null) {
-						if (!isAlive(parent)) return fail('refused', `Parent "${parent}" not found`, parent);
-						const pType = getType(parent);
-						if (pType !== undefined && semCfg.roleOf(pType)?.void === true)
-							return fail('refused', `Cannot insert under void block "${parent}"`, parent);
-					}
-					const explicitIds = new Set<BlockId>();
-					const dup = collectSpecIds(op.block, explicitIds);
-					if (dup !== null) return fail('invalid-input', `Duplicate block id "${dup}"`, dup);
-					for (const bid of explicitIds) {
-						if (isAlive(bid) || session.facade.hasBlock(bid))
-							return fail('refused', `Block "${bid}" already exists`, bid);
-					}
+					const err =
+						checkInsertParent(parent, isAlive, (id) => isVoidType(getType(id))) ??
+						checkNewSpecIds(op.block, (bid) => isAlive(bid) || session.facade.hasBlock(bid));
+					if (err) return err;
 					const withIds = assignSpecIds(op.block, created);
 					registerSpecTree(withIds, parent);
 					expectReport = true;
@@ -1378,43 +1237,35 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 					break;
 				}
 				case 'deleteBlock':
-					if (!isAlive(op.blockId))
-						return fail('refused', `Block "${op.blockId}" not found`, op.blockId);
+					if (!isAlive(op.blockId)) return missingBlock(op.blockId);
 					markDeletedTree(op.blockId);
 					expectReport = true;
 					txOps.push({ op: 'remove', ids: [op.blockId] });
 					break;
 				case 'setBlockType':
-					if (!isAlive(op.blockId))
-						return fail('refused', `Block "${op.blockId}" not found`, op.blockId);
-					simType.set(op.blockId, op.type);
+				case 'updateBlockData':
+					if (!isAlive(op.blockId)) return missingBlock(op.blockId);
+					if (op.op === 'setBlockType') simType.set(op.blockId, op.type);
 					txOps.push({
 						op: 'patch',
 						target: op.blockId,
-						type: op.type,
-						...(op.data ? { data: op.data } : {})
+						...(op.op === 'setBlockType' && { type: op.type }),
+						...(op.data && { data: op.data })
 					});
 					break;
-				case 'updateBlockData':
-					if (!isAlive(op.blockId))
-						return fail('refused', `Block "${op.blockId}" not found`, op.blockId);
-					txOps.push({ op: 'patch', target: op.blockId, data: op.data });
-					break;
 				case 'splitBlock': {
-					const bType = isAlive(op.blockId) ? getType(op.blockId) : undefined;
-					if (!isAlive(op.blockId))
-						return fail('refused', `Block "${op.blockId}" not found`, op.blockId);
+					if (!isAlive(op.blockId)) return missingBlock(op.blockId);
+					const bType = getType(op.blockId);
 					if (!canSplitType(bType))
 						return fail('refused', `Block "${op.blockId}" cannot be split`, op.blockId);
-					const chk = checkTextOp(op.blockId, op.offset, 0);
-					if (!chk.ok) return chk;
+					const cur = checkTextOp(op.blockId, op.offset, 0);
+					if (!isString(cur)) return cur;
 					const newId = op.newId ?? nextId('b');
-					if (isAlive(newId) || session.facade.hasBlock(newId))
-						return fail('refused', `Block "${newId}" already exists`, newId);
-					const dOff = toDisplay(op.blockId, op.offset, false);
+					if (isAlive(newId) || session.facade.hasBlock(newId)) return existsBlock(newId);
+					const dOff = toDisplay(op.blockId, op.offset);
 					created.add(newId);
-					simText.set(op.blockId, chk.text.slice(0, op.offset));
-					simText.set(newId, chk.text.slice(op.offset));
+					simText.set(op.blockId, cur.slice(0, op.offset));
+					simText.set(newId, cur.slice(op.offset));
 					simType.set(newId, bType ?? 'paragraph');
 					simParent.set(newId, getParent(op.blockId));
 					splitKept(op.blockId, dOff, newId);
@@ -1423,30 +1274,23 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 					break;
 				}
 				case 'mergeBlocks': {
-					if (!isAlive(op.from)) return fail('refused', `Block "${op.from}" not found`, op.from);
-					if (!isAlive(op.into)) return fail('refused', `Block "${op.into}" not found`, op.into);
-					const fromType = getType(op.from);
-					const intoType = getType(op.into);
+					if (!isAlive(op.from)) return missingBlock(op.from);
+					if (!isAlive(op.into)) return missingBlock(op.into);
+					const fromType = getType(op.from),
+						intoType = getType(op.into);
 					if (
 						op.from === op.into ||
 						isDescendant(op.into, op.from) ||
 						!canHoldText(intoType) ||
-						(fromType !== undefined && semCfg.roleOf(fromType)?.void === true) ||
-						(intoType !== undefined && semCfg.roleOf(intoType)?.void === true)
+						isVoidType(fromType) ||
+						isVoidType(intoType)
 					) {
 						return fail('refused', `Cannot merge "${op.from}" into "${op.into}"`, op.from);
 					}
 					const intoRawLen = getText(op.into).length + keptLenOf(op.into);
 					simText.set(op.into, getText(op.into) + getText(op.from));
-					const fromSpans = keptSpans.get(op.from);
-					if (fromSpans?.length) {
-						setSpans(op.into, [
-							...(keptSpans.get(op.into) ?? []),
-							...fromSpans.map(([st, ln]): Span => [st + intoRawLen, ln])
-						]);
-					}
-					keptSpans.delete(op.from);
-					const movedKids = [...getChildren(op.from)];
+					mergeKept(op.from, op.into, intoRawLen);
+					const movedKids = getChildren(op.from);
 					if (movedKids.length) {
 						simChildren.set(op.into, [...getChildren(op.into), ...movedKids]);
 						for (const k of movedKids) simParent.set(k, op.into);
@@ -1462,12 +1306,10 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 
 		const report = backend.commit(txOps, 'ai-agent');
 		if (expectReport && !report) return fail('refused', 'Operations were not applied by backend');
-		const changed = new Set<BlockId>();
-		if (report) {
-			for (const id of report.dirty) changed.add(id);
-			for (const id of report.removed) changed.add(id);
-		}
-		return { ok: true, changed: [...changed] };
+		return {
+			ok: true,
+			changed: report ? [...newSet<BlockId>([...report.dirty, ...report.removed])] : []
+		};
 	};
 
 	const runProposeBatch = (
@@ -1477,18 +1319,16 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 	): AgentProposeResult => {
 		const { doc, facade, suggest, access: curAccess } = ctx;
 
-		let existingRec: SuggestionRecord | undefined;
+		let rec: SuggestionRecord | undefined;
 		if (opts?.suggestionId !== undefined) {
 			const found = suggest.records().find((r) => r.id === opts.suggestionId);
 			if (found) {
 				if (!suggest.writers.has(found.writer))
 					return fail('refused', `Suggestion "${opts.suggestionId}" belongs to another writer`);
-				existingRec = found;
+				rec = found;
 			}
 		}
 
-		const isOwnRecord = (r: SuggestionRecord): boolean =>
-			r.by === actor.id || suggest.writers.has(r.writer);
 		const isOwnPendingBlock = (blockId: BlockId): boolean => {
 			const atBlock = suggest.at(blockId);
 			if (!atBlock.length) return false;
@@ -1496,21 +1336,22 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 			return atBlock.some((ch) => {
 				if (ch.kind !== 'block' && ch.kind !== 'split') return false;
 				const r = recs.find((x) => x.id === ch.suggestion);
-				return !!r && isOwnRecord(r);
+				return !!r && (r.by === actor.id || suggest.writers.has(r.writer));
 			});
 		};
-		const isSplitBorn = (id: BlockId): boolean => {
-			const s = facade.part.view().own.streamOf(id);
-			return !!s && s.home !== id;
+		const splitStreamOf = (id: BlockId) => {
+			const { own } = facade.part.view(),
+				s = own.streamOf(id);
+			return s && s.home !== id ? { own, s } : undefined;
 		};
 		const sourceOf = (id: BlockId): BlockId | null | undefined => {
-			const { own } = facade.part.view();
-			const s = own.streamOf(id);
-			if (!s || s.home === id) return undefined;
-			const streams = own.streamsIn(s.home);
+			const hit = splitStreamOf(id);
+			if (!hit) return undefined;
+			const { own, s } = hit,
+				streams = own.streamsIn(s.home);
 			for (let i = streams.findIndex((x) => x.block === id) - 1; i >= 0; i--) {
 				const owner = own.ownerOf(streams[i]!.block);
-				if (typeof owner === 'string' && owner !== id && facade.isVisibleBlock(owner)) return owner;
+				if (isString(owner) && owner !== id && facade.isVisibleBlock(owner)) return owner;
 			}
 			return null;
 		};
@@ -1518,315 +1359,212 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 		if (curAccess === 'write' && !facade.isInitialized()) doc.transact(() => stampSchema(doc));
 
 		const keptSpans = ownPendingDeleteSpans(suggest);
-		const rec: SuggestionRecord =
-			existingRec ??
-			(() => {
-				const id = suggest.open({
-					...(opts?.suggestionId ? { id: opts.suggestionId } : {}),
-					...(opts?.label ? { label: opts.label } : {}),
-					via: 'ai'
-				});
-				return suggest.records().find((r) => r.id === id)!;
-			})();
+		if (!rec) {
+			const id = suggest.open({
+				...(opts?.suggestionId && { id: opts.suggestionId }),
+				...(opts?.label && { label: opts.label }),
+				via: 'ai'
+			});
+			rec = suggest.records().find((r) => r.id === id)!;
+		}
+		const activeRec = rec;
+		const { toDisplay, keptLenOf, updateKept, splitKept, mergeKept } = makeSpanTracker(keptSpans);
 
-		const { setSpans, toDisplay, keptLenOf, updateKept, splitKept } = makeSpanTracker(keptSpans);
-
-		const changed = new Set<BlockId>();
+		const changed = newSet<BlockId>();
 		let mutated = false;
 		let failure: AgentProposeResult | null = null;
 		const setFail = (reason: AgentFailureReason, error: string, blockId?: BlockId): false => {
 			failure = fail(reason, error, blockId);
 			return false;
 		};
+		const requireVisible = (blk: BlockId): boolean =>
+			facade.isVisibleBlock(blk) || ((failure = missingBlock(blk)), false);
 
 		const runPlan = (p: Prepared, blockId?: BlockId, allowEmpty = false): boolean => {
 			if (!('writes' in p)) return setFail('refused', p.reason ?? 'Operation refused', blockId);
 			if (allowEmpty && !p.writes.length) return true;
-			const applied = suggest.apply(rec.id, p, rec.writer);
+			const applied = suggest.apply(activeRec.id, p, activeRec.writer);
 			if (applied.result.status === 'refused')
 				return setFail('refused', applied.result.reason ?? 'Operation refused', blockId);
 			if (applied.result.status === 'applied') mutated = true;
 			return true;
 		};
 
-		const resolveCheckedRange = (
-			blk: BlockId,
-			offset: number,
-			len: number
-		): { dOff: number; dEnd: number; displayLen: number } | null => {
-			if (!facade.isVisibleBlock(blk)) {
-				setFail('refused', `Block "${blk}" not found`, blk);
-				return null;
-			}
-			if (!canHoldText(facade.blockTypeOf(blk))) {
-				setFail('refused', `Block "${blk}" does not accept text operations`, blk);
-				return null;
-			}
-			const displayText = displayTextOf(facade, blk);
-			const displayLen = displayText.length;
-			const logicalLen = Math.max(0, displayLen - keptLenOf(blk));
-			if (offset > logicalLen || offset + len > logicalLen) {
-				setFail('invalid-input', `Offset out of range (length ${logicalLen})`, blk);
-				return null;
-			}
+		const resolveCheckedRange = (blk: BlockId, offset: number, len: number) => {
+			if (!requireVisible(blk)) return null;
+			const text = displayTextOf(facade, blk);
 			const dOff = toDisplay(blk, offset);
 			const dEnd = len > 0 ? toDisplay(blk, offset + len, true) : dOff;
-			if (
-				isSurrogateSplit(displayText, dOff) ||
-				(dEnd !== dOff && isSurrogateSplit(displayText, dEnd))
-			) {
-				setFail('invalid-input', 'Offset splits a UTF-16 surrogate pair', blk);
-				return null;
-			}
-			return { dOff, dEnd, displayLen };
+			const err = checkTextRange(
+				blk,
+				facade.blockTypeOf(blk),
+				text,
+				max(0, text.length - keptLenOf(blk)),
+				offset,
+				len,
+				dOff,
+				dEnd
+			);
+			return err ? ((failure = err), null) : { dOff, dEnd, displayLen: text.length };
 		};
 
-		const applyTextSplice = (
-			blk: BlockId,
-			offset: number,
-			delLen: number,
-			insText: string,
-			marks?: Marks
-		): boolean => {
-			const range = resolveCheckedRange(blk, offset, delLen);
-			if (!range) return false;
-			const { dOff, dEnd, displayLen } = range;
-			const del = dEnd - dOff;
-			const cleanText = toWellFormed(insText);
-			const hasIns = cleanText.length > 0;
-			if (del <= 0 && !hasIns) return true;
+		const execOp = (op: AgentOp): boolean => {
+			switch (op.op) {
+				case 'insertText':
+				case 'deleteText':
+				case 'replaceText': {
+					const blk = op.blockId;
+					const range = resolveCheckedRange(blk, op.offset, op.op === 'insertText' ? 0 : op.length);
+					if (!range) return false;
+					const { dOff, dEnd, displayLen } = range;
+					const del = dEnd - dOff;
+					const cleanText = op.op === 'deleteText' ? '' : sanitizeWireString(op.text);
+					const hasIns = cleanText.length > 0;
+					if (del <= 0 && !hasIns) return true;
 
-			const steps: PlanStep[] = [];
-			if (del > 0) steps.push({ op: 'deleteText', id: blk, offset: dOff, length: del });
-			if (hasIns) {
-				const norm = marks ? normalizeMarksForCrdt(marks) : undefined;
-				steps.push({
-					op: 'insertText',
-					id: blk,
-					offset: dOff,
-					text: cleanText,
-					...(norm && hasKeys(norm) ? { marks: norm } : {})
-				});
+					const steps: PlanStep[] = [];
+					if (del > 0) steps.push({ op: 'deleteText', id: blk, offset: dOff, length: del });
+					if (hasIns) {
+						const norm =
+							op.op !== 'deleteText' && op.marks ? normalizeMarksForCrdt(op.marks) : undefined;
+						steps.push({
+							op: 'insertText',
+							id: blk,
+							offset: dOff,
+							text: cleanText,
+							...(norm && hasKeys(norm) && { marks: norm })
+						});
+					}
+					const plan: Plan = {
+						ids: [blk],
+						writes: steps,
+						effect: effectOf(steps),
+						version: facade.runsView.version(),
+						...(hasIns && { at: { block: blk, offset: dOff + cleanText.length } })
+					};
+					if (!runPlan(plan, blk)) return false;
+					const actualDel = max(0, displayLen + cleanText.length - facade.displayLength(blk));
+					updateKept(blk, dOff, del, actualDel, max(0, del - actualDel), cleanText.length);
+					mutated = true;
+					changed.add(blk);
+					return true;
+				}
+				case 'formatText': {
+					const blk = op.blockId;
+					const range = resolveCheckedRange(blk, op.offset, op.length);
+					if (!range) return false;
+					const { dOff: dFrom, dEnd } = range,
+						dLen = dEnd - dFrom;
+					if (dLen <= 0 || !hasKeys(op.marks)) return true;
+					const norm = normalizeMarksForCrdt(op.marks);
+					const direct = facade.prepare.formatRange(blk, dFrom, dLen, norm);
+					if ('writes' in direct && !direct.writes.length) return true;
+					if (
+						!('writes' in direct) ||
+						suggest.apply(activeRec.id, direct, activeRec.writer).result.status === 'refused'
+					) {
+						const s = facade.anchorAt(blk, dFrom, 'right'),
+							e = facade.anchorAt(blk, dEnd, 'left'),
+							recNode = doc.get(SUGGEST_ROOT).getAttr(activeRec.id);
+						if (!s || !e || !isNodeLike(recNode))
+							return setFail('refused', 'Unable to anchor format suggestion', blk);
+						runAsWriter(facade, doc, activeRec.writer, () => {
+							ensureWriterBound(doc, activeRec.writer, actor);
+							(recNode as EngineNode).setAttr(FORMAT_ATTR_PREFIX + nextId('f'), { s, e, m: norm });
+						});
+					}
+					mutated = true;
+					changed.add(blk);
+					return true;
+				}
+				case 'insertBlock': {
+					const parent = op.parentId ?? null;
+					const err =
+						checkInsertParent(parent, facade.isVisibleBlock, facade.isVoid) ??
+						checkNewSpecIds(op.block, facade.hasBlock);
+					if (err) return ((failure = err), false);
+					const addedIds = newSet<BlockId>();
+					const spec = toCrdtSpec(assignSpecIds(op.block, addedIds), nextId, true);
+					if (!runPlan(facade.prepare.insertBlocks({ parent, index: op.index }, [spec]), spec.id))
+						return false;
+					for (const id of addedIds) changed.add(id);
+					return true;
+				}
+				case 'deleteBlock':
+					if (
+						!requireVisible(op.blockId) ||
+						!runPlan(facade.prepare.deleteBlock(op.blockId, { keepChildren: false }), op.blockId)
+					)
+						return false;
+					changed.add(op.blockId);
+					return true;
+				case 'setBlockType':
+				case 'updateBlockData': {
+					const blk = op.blockId;
+					if (!requireVisible(blk)) return false;
+					if (!isOwnPendingBlock(blk))
+						return setFail('refused', `Cannot propose ${op.op} on non-pending block "${blk}"`, blk);
+					if (
+						op.op === 'setBlockType' &&
+						splitStreamOf(blk) &&
+						!facade.part.rendersContentOf(op.type)
+					)
+						return setFail('refused', `Cannot retype split-born block "${blk}"`, blk);
+					const before = mutated;
+					if (
+						op.op === 'setBlockType' &&
+						!runPlan(facade.prepare.setBlockType(blk, op.type), blk, true)
+					)
+						return false;
+					if (op.data && !runPlan(facade.prepare.patchData(blk, toDataPatches(op.data)), blk, true))
+						return false;
+					if (mutated && !before) changed.add(blk);
+					return true;
+				}
+				case 'splitBlock': {
+					const blk = op.blockId;
+					const range = resolveCheckedRange(blk, op.offset, 0);
+					if (!range) return false;
+					if (
+						!canSplitType(facade.blockTypeOf(blk)) ||
+						facade.isTableCell(blk) ||
+						facade.childrenIds(blk).length > 0
+					)
+						return setFail('refused', `Block "${blk}" cannot be split`, blk);
+					const newId = op.newId ?? nextId('b');
+					if (facade.hasBlock(newId)) return ((failure = existsBlock(newId)), false);
+					if (!runPlan(facade.prepare.splitBlock(blk, range.dOff, newId), blk)) return false;
+					splitKept(blk, range.dOff, newId);
+					changed.add(blk);
+					changed.add(newId);
+					return true;
+				}
+				case 'mergeBlocks': {
+					if (!requireVisible(op.from) || !requireVisible(op.into)) return false;
+					const src = sourceOf(op.from);
+					if (
+						op.from === op.into ||
+						!isOwnPendingBlock(op.from) ||
+						(src !== undefined && op.into !== src)
+					)
+						return setFail('refused', `Cannot propose mergeBlocks from "${op.from}"`, op.from);
+					const intoLenBefore = facade.displayLength(op.into);
+					if (!runPlan(facade.prepare.mergeBlocks(op.from, op.into), op.from)) return false;
+					mergeKept(op.from, op.into, intoLenBefore);
+					changed.add(op.from);
+					changed.add(op.into);
+					return true;
+				}
 			}
-			const plan: Plan = {
-				ids: [blk],
-				writes: steps,
-				effect: effectOf(steps),
-				version: facade.runsView.version(),
-				...(hasIns ? { at: { block: blk, offset: dOff + cleanText.length } } : {})
-			};
-			const res = suggest.apply(rec.id, plan, rec.writer);
-			if (res.result.status === 'refused')
-				return setFail('refused', res.result.reason ?? 'Text operation refused', blk);
-			const actualDel = Math.max(0, displayLen + cleanText.length - facade.displayLength(blk));
-			updateKept(blk, dOff, del, actualDel, Math.max(0, del - actualDel), cleanText.length);
-			mutated = true;
-			changed.add(blk);
-			return true;
 		};
 
 		facade.transact(() => {
-			for (const op of ops) {
-				if (failure !== null) break;
-				switch (op.op) {
-					case 'insertText':
-						applyTextSplice(op.blockId, op.offset, 0, op.text, op.marks);
-						break;
-					case 'deleteText':
-						applyTextSplice(op.blockId, op.offset, op.length, '');
-						break;
-					case 'replaceText':
-						applyTextSplice(op.blockId, op.offset, op.length, op.text, op.marks);
-						break;
-					case 'formatText': {
-						const blk = op.blockId;
-						const range = resolveCheckedRange(blk, op.offset, op.length);
-						if (!range) break;
-						const dFrom = range.dOff;
-						const dLen = range.dEnd - dFrom;
-						if (dLen <= 0 || !hasKeys(op.marks)) break;
-						const norm = normalizeMarksForCrdt(op.marks);
-						if (!hasKeys(norm)) break;
-						const directPlan = facade.prepare.formatRange(blk, dFrom, dLen, norm);
-						let formattedDirectly = false;
-						if ('writes' in directPlan) {
-							if (!directPlan.writes.length) break;
-							formattedDirectly =
-								suggest.apply(rec.id, directPlan, rec.writer).result.status !== 'refused';
-						}
-						if (!formattedDirectly) {
-							const s: DocAnchor | null = facade.anchorAt(blk, dFrom, 'right');
-							const e: DocAnchor | null = facade.anchorAt(blk, dFrom + dLen, 'left');
-							const recNode = doc.get(SUGGEST_ROOT).getAttr(rec.id);
-							if (!s || !e || !isNodeLike(recNode)) {
-								setFail('refused', 'Unable to anchor format suggestion', blk);
-								break;
-							}
-							runAsWriter(facade, doc, rec.writer, () => {
-								ensureWriterBound(doc, rec.writer, actor);
-								(recNode as EngineNode).setAttr(FORMAT_ATTR_PREFIX + nextId('f'), {
-									s,
-									e,
-									m: norm
-								});
-							});
-						}
-						mutated = true;
-						changed.add(blk);
-						break;
-					}
-					case 'insertBlock': {
-						const parent = op.parentId ?? null;
-						if (parent !== null) {
-							if (!facade.isVisibleBlock(parent)) {
-								setFail('refused', `Parent "${parent}" not found`, parent);
-								break;
-							}
-							if (facade.isVoid(parent)) {
-								setFail('refused', `Cannot insert under void block "${parent}"`, parent);
-								break;
-							}
-						}
-						const explicitIds = new Set<BlockId>();
-						const dup = collectSpecIds(op.block, explicitIds);
-						if (dup !== null) {
-							setFail('invalid-input', `Duplicate block id "${dup}"`, dup);
-							break;
-						}
-						let exists: BlockId | null = null;
-						for (const bid of explicitIds) {
-							if (facade.hasBlock(bid)) {
-								exists = bid;
-								break;
-							}
-						}
-						if (exists !== null) {
-							setFail('refused', `Block "${exists}" already exists`, exists);
-							break;
-						}
-						const addedIds = new Set<BlockId>();
-						const spec = toCrdtSpec(op.block, addedIds);
-						const p = facade.prepare.insertBlocks({ parent, index: op.index }, [spec]);
-						if (!runPlan(p, spec.id)) break;
-						for (const id of addedIds) changed.add(id);
-						break;
-					}
-					case 'deleteBlock': {
-						if (!facade.isVisibleBlock(op.blockId)) {
-							setFail('refused', `Block "${op.blockId}" not found`, op.blockId);
-							break;
-						}
-						const p = facade.prepare.deleteBlock(op.blockId, { keepChildren: false });
-						if (!runPlan(p, op.blockId)) break;
-						changed.add(op.blockId);
-						break;
-					}
-					case 'setBlockType': {
-						const blk = op.blockId;
-						if (!facade.isVisibleBlock(blk)) {
-							setFail('refused', `Block "${blk}" not found`, blk);
-							break;
-						}
-						if (!isOwnPendingBlock(blk)) {
-							setFail('refused', `Cannot propose setBlockType on non-pending block "${blk}"`, blk);
-							break;
-						}
-						if (isSplitBorn(blk) && !facade.part.rendersContentOf(op.type)) {
-							setFail('refused', `Cannot retype split-born block "${blk}"`, blk);
-							break;
-						}
-						const before = mutated;
-						if (!runPlan(facade.prepare.setBlockType(blk, op.type), blk, true)) break;
-						if (
-							op.data &&
-							!runPlan(facade.prepare.patchData(blk, toDataPatches(op.data)), blk, true)
-						)
-							break;
-						if (mutated && !before) changed.add(blk);
-						break;
-					}
-					case 'updateBlockData': {
-						const blk = op.blockId;
-						if (!facade.isVisibleBlock(blk)) {
-							setFail('refused', `Block "${blk}" not found`, blk);
-							break;
-						}
-						if (!isOwnPendingBlock(blk)) {
-							setFail(
-								'refused',
-								`Cannot propose updateBlockData on non-pending block "${blk}"`,
-								blk
-							);
-							break;
-						}
-						const before = mutated;
-						if (!runPlan(facade.prepare.patchData(blk, toDataPatches(op.data)), blk, true)) break;
-						if (mutated && !before) changed.add(blk);
-						break;
-					}
-					case 'splitBlock': {
-						const blk = op.blockId;
-						const range = resolveCheckedRange(blk, op.offset, 0);
-						if (!range) break;
-						if (
-							!canSplitType(facade.blockTypeOf(blk)) ||
-							facade.isVoid(blk) ||
-							facade.isTableCell(blk) ||
-							facade.childrenIds(blk).length > 0
-						) {
-							setFail('refused', `Block "${blk}" cannot be split`, blk);
-							break;
-						}
-						const newId = op.newId ?? nextId('b');
-						if (facade.hasBlock(newId)) {
-							setFail('refused', `Block "${newId}" already exists`, newId);
-							break;
-						}
-						const dOff = range.dOff;
-						if (!runPlan(facade.prepare.splitBlock(blk, dOff, newId), blk)) break;
-						splitKept(blk, dOff, newId);
-						changed.add(blk);
-						changed.add(newId);
-						break;
-					}
-					case 'mergeBlocks': {
-						if (!facade.isVisibleBlock(op.from)) {
-							setFail('refused', `Block "${op.from}" not found`, op.from);
-							break;
-						}
-						if (!facade.isVisibleBlock(op.into)) {
-							setFail('refused', `Block "${op.into}" not found`, op.into);
-							break;
-						}
-						const canMerge =
-							op.from !== op.into &&
-							isOwnPendingBlock(op.from) &&
-							(!isSplitBorn(op.from) || op.into === sourceOf(op.from));
-						if (!canMerge) {
-							setFail('refused', `Cannot propose mergeBlocks from "${op.from}"`, op.from);
-							break;
-						}
-						const intoLenBefore = facade.displayLength(op.into);
-						const fromSpans = keptSpans.get(op.from);
-						if (!runPlan(facade.prepare.mergeBlocks(op.from, op.into), op.from)) break;
-						keptSpans.delete(op.from);
-						if (fromSpans?.length) {
-							setSpans(op.into, [
-								...(keptSpans.get(op.into) ?? []),
-								...fromSpans.map(([st, ln]): Span => [st + intoLenBefore, ln])
-							]);
-						}
-						changed.add(op.from);
-						changed.add(op.into);
-						break;
-					}
-				}
-			}
+			for (const op of ops) if (!execOp(op)) break;
 		});
 
 		if (failure !== null) return failure;
 		if (!mutated || changed.size === 0) return fail('refused', 'No-op proposal');
-		return { ok: true, suggestionId: rec.id, changed: [...changed] };
+		return { ok: true, suggestionId: activeRec.id, changed: [...changed] };
 	};
 
 	const propose = (
@@ -1837,63 +1575,38 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 			expect?: AgentExpect | readonly AgentExpect[];
 		}
 	): AgentProposeResult => {
-		if (destroyed) return fail('destroyed', 'Agent peer is destroyed');
-		if (terminalRefusal !== null) return fail('refused', terminalRefusal);
-		if (options.url && !synced) return fail('readonly', 'Agent peer is not synced with room yet');
-		if (access !== 'write' && access !== 'suggest')
-			return fail(
-				'readonly',
-				`Proposing requires "write" or "suggest" access (current: "${access}")`
-			);
+		const gateErr = checkGate(false);
+		if (gateErr) return gateErr;
 		if (access === 'suggest' && session.backend.order().length === 0)
 			return fail('refused', 'Cannot propose into an unseeded empty room under suggest access');
-		if (opts?.suggestionId !== undefined && !isNonEmptyString(opts.suggestionId))
-			return fail('invalid-input', 'suggestionId must be a non-empty string');
-		if (opts?.label !== undefined && typeof opts.label !== 'string')
-			return fail('invalid-input', 'label must be a string');
-		const opsErr = validateOps(ops);
-		if (opsErr) return fail('invalid-input', opsErr);
-		const expRes = validateExpectInput(opts?.expect);
-		if (!expRes.ok) return fail('invalid-input', expRes.error);
-		const expCheck = checkExpects(expRes.list, true);
-		if (!expCheck.ok) return fail('stale', expCheck.error, expCheck.blockId);
+		const optErr = validateProposeOpts(opts);
+		if (optErr) return fail('invalid-input', optErr);
+		const inputErr = checkInputs(ops, opts?.expect);
+		if (inputErr) return inputErr;
 		if (opts?.suggestionId !== undefined && invalidatedSuggestions.has(opts.suggestionId))
 			return fail('refused', 'Suggestion id invalidated by room re-seed');
 		if (!ops.length) return fail('refused', 'No-op proposal');
 
 		// Atomic dry-run on an isolated scratch copy so refusals/errors/no-ops write zero bytes.
-		const actorMeta = {
-			id: actor.id,
-			...(actor.name ? { name: actor.name } : {}),
-			...(actor.color ? { color: actor.color } : {})
-		};
-		const scratchYdoc: YDoc = keepingReplaced(new Y.Doc());
-		let scratchFacade: DocFacade | null = null;
-		let scratchSuggest: DocSuggest | null = null;
-		let scratchAttr: AttributionController | null = null;
 		try {
-			Y.applyUpdate(scratchYdoc, Y.encodeStateAsUpdate(session.ydoc));
-			const scratchDoc = asEngineDoc(scratchYdoc);
-			scratchFacade = edytorDoc.create(scratchDoc, { ...semCfg, actor: () => actorMeta });
-			scratchSuggest = suggestionsOf(scratchFacade);
-			for (const w of session.suggest.writers) scratchSuggest.writers.add(w);
-			scratchAttr = attributionBinding.attach(scratchDoc, { actor: actorMeta });
-			const dry = runProposeBatch(
-				{ doc: scratchDoc, facade: scratchFacade, suggest: scratchSuggest, access },
-				ops,
-				opts
-			);
-			if (!dry.ok) return dry;
-		} catch (err) {
-			return fail('refused', err instanceof Error ? err.message : String(err));
-		} finally {
-			scratchAttr?.destroy();
-			scratchSuggest?.dispose();
-			scratchFacade?.dispose();
-			scratchYdoc.destroy();
-		}
+			const scratchYdoc: YDoc = keepingReplaced(new Y.Doc());
+			let scratch: ReturnType<typeof attachFacade> | null = null;
+			try {
+				Y.applyUpdate(scratchYdoc, Y.encodeStateAsUpdate(session.ydoc));
+				const scratchDoc = asEngineDoc(scratchYdoc);
+				scratch = attachFacade(scratchDoc);
+				for (const w of session.suggest.writers) scratch.suggest.writers.add(w);
+				const dry = runProposeBatch(
+					{ doc: scratchDoc, facade: scratch.facade, suggest: scratch.suggest, access },
+					ops,
+					opts
+				);
+				if (!dry.ok) return dry;
+			} finally {
+				scratch?.dispose();
+				scratchYdoc.destroy();
+			}
 
-		try {
 			const res = runProposeBatch(
 				{ doc: session.doc, facade: session.facade, suggest: session.suggest, access },
 				ops,
@@ -1902,43 +1615,40 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 			if (res.ok) ownSuggestions.add(res.suggestionId);
 			return res;
 		} catch (err) {
-			return fail('refused', err instanceof Error ? err.message : String(err));
+			return fail('refused', errMsg(err));
 		}
 	};
 
-	const listSuggestions = (): readonly AgentSuggestion[] => {
-		if (destroyed) return [];
-		return session.suggest.records().map((r) => ({
-			id: r.id,
-			by: r.by,
-			via: r.via,
-			label: r.label,
-			at: r.at
-		}));
-	};
+	const listSuggestions = (): readonly AgentSuggestion[] =>
+		destroyed
+			? []
+			: session.suggest.records().map(({ id, by, via, label, at }) => ({ id, by, via, label, at }));
 
 	const pendingChanges = (): readonly AgentPendingChange[] => {
 		if (destroyed) return [];
-		const out: AgentPendingChange[] = session.suggest.changes().map((c) => ({
-			suggestion: c.suggestion,
-			kind: c.kind,
-			block: c.block,
-			offset: c.offset,
-			length: c.length,
-			text: c.text
-		}));
+		const out: AgentPendingChange[] = session.suggest
+			.changes()
+			.map(({ suggestion, kind, block, offset, length, text }) => ({
+				suggestion,
+				kind,
+				block,
+				offset,
+				length,
+				text
+			}));
 		const suggestRoot = session.doc.get(SUGGEST_ROOT);
 		const order = session.backend.order();
-		const orderIdx = new Map<BlockId, number>(order.map((id, i) => [id, i]));
+		const orderIdx = newMap<BlockId, number>(order.map((id, i) => [id, i]));
 		for (const rec of session.suggest.records()) {
-			const node = suggestRoot.getAttr(rec.id);
-			if (!isNodeLike(node)) continue;
-			for (const key of (node as EngineNode).attrKeys()) {
+			const rawNode = suggestRoot.getAttr(rec.id);
+			if (!isNodeLike(rawNode)) continue;
+			const node = rawNode as EngineNode;
+			for (const key of node.attrKeys()) {
 				if (!key.startsWith(FORMAT_ATTR_PREFIX)) continue;
 				const fid = key.slice(FORMAT_ATTR_PREFIX.length);
-				const settled = (node as EngineNode).getAttr(FORMAT_SETTLED_PREFIX + fid);
+				const settled = node.getAttr(FORMAT_SETTLED_PREFIX + fid);
 				if (settled === 1 || settled === 0) continue;
-				const val = (node as EngineNode).getAttr(key);
+				const val = node.getAttr(key);
 				if (!isFormatEntry(val)) continue;
 				const rs = session.facade.resolveAnchor(val.s);
 				const re = session.facade.resolveAnchor(val.e);
@@ -1946,12 +1656,12 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 				const si = orderIdx.get(rs.blockId);
 				const ei = orderIdx.get(re.blockId);
 				if (si === undefined || ei === undefined || si > ei) continue;
-				const marks = clonePlainValue(val.m) as Marks;
+				const marks = cloneJsonSafe(val.m) as Marks;
 				for (let i = si; i <= ei; i++) {
 					const bid = order[i]!;
 					const txt = displayTextOf(session.facade, bid);
-					const from = i === si ? Math.max(0, Math.min(rs.offset, txt.length)) : 0;
-					const to = i === ei ? Math.max(0, Math.min(re.offset, txt.length)) : txt.length;
+					const from = i === si ? clamp0(rs.offset, txt.length) : 0;
+					const to = i === ei ? clamp0(re.offset, txt.length) : txt.length;
 					if (to <= from) continue;
 					out.push({
 						suggestion: rec.id,
@@ -1977,7 +1687,7 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 		if (destroyed) return Promise.reject(new Error('Agent peer is destroyed'));
 		if (terminalRefusal !== null) return Promise.reject(new Error(terminalRefusal));
 		const provider = session.provider;
-		if (provider && provider.hasSynced && provider.saved) return Promise.resolve();
+		if (provider?.hasSynced && provider.saved) return Promise.resolve();
 		return new Promise<void>((resolve, reject) => {
 			const waiter: SavedWaiter = {
 				resolve,
@@ -1988,7 +1698,7 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 								savedWaiters.delete(waiter);
 								reject(new Error(`Timed out after ${timeoutMs}ms waiting for updates to be saved`));
 							},
-							Math.max(0, timeoutMs)
+							max(0, timeoutMs)
 						)
 					: undefined
 			};
@@ -1999,27 +1709,23 @@ export const createAgentPeer = (options: AgentPeerOptions): AgentPeer => {
 	const setToken = (next?: string | (() => string | Promise<string>)): void => {
 		if (destroyed) return;
 		tokenSource = next;
-		if (typeof next === 'function') {
+		if (typeof next === 'function')
 			resolveTokenAsync(next, (t) => applyTokenToProvider(session.provider, t));
-		} else {
-			applyTokenToProvider(session.provider, next);
-		}
+		else applyTokenToProvider(session.provider, next);
 	};
 
 	const onUpdate = (fn: () => void): (() => void) => {
 		if (destroyed) return () => {};
 		updateListeners.add(fn);
-		return () => {
-			updateListeners.delete(fn);
-		};
+		return () => void updateListeners.delete(fn);
 	};
 
 	const destroy = (): void => {
 		if (destroyed) return;
 		destroyed = true;
 		const err = new Error('Agent peer destroyed');
-		settleReadyErr(err);
-		rejectSavedWaiters(err);
+		settleReady(err);
+		settleSavedWaiters(err);
 		updateListeners.clear();
 		session.destroy();
 	};
@@ -2057,9 +1763,10 @@ const S_REC = { type: 'object', additionalProperties: true } as const;
 const objSchema = (properties: Record<string, unknown>, required?: readonly string[]) => ({
 	type: 'object',
 	properties,
-	...(required ? { required } : {}),
+	...(required && { required }),
 	additionalProperties: false
 });
+const EMPTY_SCHEMA = objSchema({});
 
 const EXPECT_ITEM_SCHEMA = objSchema({ blockId: S_NE, text: S_STR }, ['blockId', 'text']);
 const EXPECT_SCHEMA = {
@@ -2083,63 +1790,71 @@ const BLOCK_SPEC_SCHEMA = objSchema(
 	},
 	['type']
 );
-const opSchema = (
-	name: string,
-	props: Record<string, unknown>,
-	req: readonly string[]
-): Record<string, unknown> => objSchema({ op: { const: name }, ...props }, ['op', ...req]);
-
-const AGENT_OP_SCHEMA = {
-	oneOf: [
-		opSchema('insertText', { blockId: S_NE, offset: S_INT, text: S_STR, marks: S_REC }, [
-			'blockId',
-			'offset',
-			'text'
-		]),
-		opSchema('deleteText', { blockId: S_NE, offset: S_INT, length: S_INT }, [
-			'blockId',
-			'offset',
-			'length'
-		]),
-		opSchema(
-			'replaceText',
-			{ blockId: S_NE, offset: S_INT, length: S_INT, text: S_STR, marks: S_REC },
-			['blockId', 'offset', 'length', 'text']
-		),
-		opSchema('formatText', { blockId: S_NE, offset: S_INT, length: S_INT, marks: S_REC }, [
-			'blockId',
-			'offset',
-			'length',
-			'marks'
-		]),
-		opSchema(
-			'insertBlock',
-			{ parentId: { type: ['string', 'null'] }, index: S_INT, block: BLOCK_SPEC_SCHEMA },
-			['index', 'block']
-		),
-		opSchema('deleteBlock', { blockId: S_NE }, ['blockId']),
-		opSchema('setBlockType', { blockId: S_NE, type: S_NE, data: S_REC }, ['blockId', 'type']),
-		opSchema('updateBlockData', { blockId: S_NE, data: S_REC }, ['blockId', 'data']),
-		opSchema('splitBlock', { blockId: S_NE, offset: S_INT, newId: S_NE }, ['blockId', 'offset']),
-		opSchema('mergeBlocks', { from: S_NE, into: S_NE }, ['from', 'into'])
-	]
+const FIELD_SCHEMAS: Record<string, unknown> = {
+	s: S_NE,
+	o: S_NE,
+	p: { type: ['string', 'null'] },
+	i: S_INT,
+	t: S_STR,
+	R: S_REC,
+	O: S_REC,
+	b: BLOCK_SPEC_SCHEMA
 };
 
-const safeExec =
-	<R>(fn: (input: unknown) => R) =>
-	(
-		input: unknown
-	): R | { readonly ok: false; readonly reason: 'invalid-input'; readonly error: string } => {
+const OPS_PROP = {
+	type: 'array',
+	items: {
+		oneOf: entries(OP_SPECS).map(([name, spec]) => {
+			const props: Record<string, unknown> = { op: { const: name } };
+			const req = ['op'];
+			for (const part of spec.split(',')) {
+				const [kind, field] = part.split(':') as [string, string];
+				props[field] = FIELD_SCHEMAS[kind];
+				if (kind !== 'o' && kind !== 'p' && kind !== 'O') req.push(field);
+			}
+			return objSchema(props, req);
+		})
+	}
+};
+
+const makeTool = (
+	name: string,
+	description: string,
+	inputSchema: Record<string, unknown>,
+	fn: (input: unknown) => unknown
+): AgentToolDefinition => ({
+	name,
+	description,
+	inputSchema,
+	execute: (input) => {
 		try {
 			return fn(input);
 		} catch (err) {
-			return fail('invalid-input', err instanceof Error ? err.message : String(err)) as {
-				readonly ok: false;
-				readonly reason: 'invalid-input';
-				readonly error: string;
-			};
+			return fail('invalid-input', errMsg(err));
 		}
-	};
+	}
+});
+
+const runWriteTool = <R>(
+	input: unknown,
+	isPropose: boolean,
+	run: (
+		ops: readonly AgentOp[],
+		opts?: { expect?: readonly AgentExpect[]; suggestionId?: string; label?: string }
+	) => R
+): R | ReturnType<typeof fail> => {
+	if (!isRecord(input)) return fail('invalid-input', 'Input must be a JSON object');
+	const err = validateOps(input.ops) ?? (isPropose ? validateProposeOpts(input) : null);
+	if (err) return fail('invalid-input', err);
+	const exp = validateExpectInput(input.expect);
+	if (isString(exp)) return fail('invalid-input', exp);
+	return run(input.ops as readonly AgentOp[], {
+		...(input.expect !== undefined && { expect: exp }),
+		...(isPropose &&
+			input.suggestionId !== undefined && { suggestionId: input.suggestionId as string }),
+		...(isPropose && input.label !== undefined && { label: input.label as string })
+	});
+};
 
 /**
  * Create framework-agnostic JSON Schema tool definitions bound to an {@link AgentPeer}
@@ -2147,53 +1862,33 @@ const safeExec =
  * Compatible with MCP servers, OpenAI/Anthropic function calling, and the Vercel AI SDK with zero SDK dependencies.
  */
 export const agentTools = (peer: AgentPeer): AgentToolDefinition[] => [
-	{
-		name: 'edytor_read',
-		description:
-			'Read the full Edytor document as canonical JSON (block IDs, types, data, inline runs, and nested children).',
-		inputSchema: objSchema({}),
-		execute: safeExec(() => peer.read())
-	},
-	{
-		name: 'edytor_read_block',
-		description: 'Read a single block (with its runs and subtree) by blockId, or null if absent.',
-		inputSchema: objSchema({ blockId: { ...S_NE, description: 'ID of the block to read.' } }, [
-			'blockId'
-		]),
-		execute: safeExec((input: unknown) => {
-			if (!isPlainObject(input) || !isNonEmptyString(input.blockId)) {
-				return fail('invalid-input', 'Input must be an object with a non-empty string "blockId"');
-			}
-			return peer.readBlock(input.blockId);
-		})
-	},
-	{
-		name: 'edytor_apply',
-		description:
-			'Apply one or more atomic operations directly to the document (requires write access). Supports optimistic concurrency checks via expect.',
-		inputSchema: objSchema(
-			{ ops: { type: 'array', items: AGENT_OP_SCHEMA }, expect: EXPECT_SCHEMA },
-			['ops']
-		),
-		execute: safeExec((input: unknown): AgentWriteResult => {
-			if (!isPlainObject(input)) return fail('invalid-input', 'Input must be a JSON object');
-			const opsErr = validateOps(input.ops);
-			if (opsErr) return fail('invalid-input', opsErr);
-			const expRes = validateExpectInput(input.expect);
-			if (!expRes.ok) return fail('invalid-input', expRes.error);
-			return peer.apply(
-				input.ops as readonly AgentOp[],
-				input.expect !== undefined ? { expect: expRes.list } : undefined
-			);
-		})
-	},
-	{
-		name: 'edytor_propose',
-		description:
-			'Propose one or more operations as a tracked CRDT suggestion attributed to the AI agent (works with both write and suggest access).',
-		inputSchema: objSchema(
+	makeTool(
+		'edytor_read',
+		'Read the full Edytor document as canonical JSON (block IDs, types, data, inline runs, and nested children).',
+		EMPTY_SCHEMA,
+		() => peer.read()
+	),
+	makeTool(
+		'edytor_read_block',
+		'Read a single block (with its runs and subtree) by blockId, or null if absent.',
+		objSchema({ blockId: { ...S_NE, description: 'ID of the block to read.' } }, ['blockId']),
+		(input) =>
+			isRecord(input) && isNonEmptyString(input.blockId)
+				? peer.readBlock(input.blockId)
+				: fail('invalid-input', 'Input must be an object with a non-empty string "blockId"')
+	),
+	makeTool(
+		'edytor_apply',
+		'Apply one or more atomic operations directly to the document (requires write access). Supports optimistic concurrency checks via expect.',
+		objSchema({ ops: OPS_PROP, expect: EXPECT_SCHEMA }, ['ops']),
+		(input) => runWriteTool(input, false, (ops, opts) => peer.apply(ops, opts))
+	),
+	makeTool(
+		'edytor_propose',
+		'Propose one or more operations as a tracked CRDT suggestion attributed to the AI agent (works with both write and suggest access).',
+		objSchema(
 			{
-				ops: { type: 'array', items: AGENT_OP_SCHEMA },
+				ops: OPS_PROP,
 				suggestionId: {
 					...S_NE,
 					description: 'Optional existing suggestion ID to append chunks to, or custom ID to open.'
@@ -2203,27 +1898,12 @@ export const agentTools = (peer: AgentPeer): AgentToolDefinition[] => [
 			},
 			['ops']
 		),
-		execute: safeExec((input: unknown): AgentProposeResult => {
-			if (!isPlainObject(input)) return fail('invalid-input', 'Input must be a JSON object');
-			const opsErr = validateOps(input.ops);
-			if (opsErr) return fail('invalid-input', opsErr);
-			if (input.suggestionId !== undefined && !isNonEmptyString(input.suggestionId))
-				return fail('invalid-input', '"suggestionId" must be a non-empty string');
-			if (input.label !== undefined && typeof input.label !== 'string')
-				return fail('invalid-input', '"label" must be a string');
-			const expRes = validateExpectInput(input.expect);
-			if (!expRes.ok) return fail('invalid-input', expRes.error);
-			return peer.propose(input.ops as readonly AgentOp[], {
-				...(input.suggestionId !== undefined ? { suggestionId: input.suggestionId } : {}),
-				...(input.label !== undefined ? { label: input.label } : {}),
-				...(input.expect !== undefined ? { expect: expRes.list } : {})
-			});
-		})
-	},
-	{
-		name: 'edytor_list_suggestions',
-		description: 'List all suggestion records currently stored in the document.',
-		inputSchema: objSchema({}),
-		execute: safeExec(() => peer.listSuggestions())
-	}
+		(input) => runWriteTool(input, true, (ops, opts) => peer.propose(ops, opts))
+	),
+	makeTool(
+		'edytor_list_suggestions',
+		'List all suggestion records currently stored in the document.',
+		EMPTY_SCHEMA,
+		() => peer.listSuggestions()
+	)
 ];

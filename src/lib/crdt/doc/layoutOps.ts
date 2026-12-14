@@ -1,3 +1,4 @@
+import { newSet } from '../../utils/collections.js';
 import { id as genId } from '../../utils.js';
 import { sanitizeSpec } from '../../utils/json.js';
 import type { BlockId, BlockSpec } from '../placement/model.js';
@@ -107,7 +108,7 @@ export const layoutOps = (c: OpsHost & RolePreds, h: LayoutOpsHelpers): LayoutOp
 				emptied(
 					moved,
 					[...insertAt(layout, index, [fresh]), ...moveTo(moved, fresh.id, 0)],
-					new Set([fresh.id, ...landing(layout)])
+					newSet([fresh.id, ...landing(layout)])
 				)
 			);
 		const pos = positionOf(at)!;
@@ -122,7 +123,7 @@ export const layoutOps = (c: OpsHost & RolePreds, h: LayoutOpsHelpers): LayoutOp
 					...moveTo([at], host.id, 0),
 					...moveTo(moved, fresh.id, 0)
 				],
-				new Set([wrapper.id, host.id, fresh.id, ...landing(pos.parent)])
+				newSet([wrapper.id, host.id, fresh.id, ...landing(pos.parent)])
 			)
 		);
 	};
@@ -167,7 +168,7 @@ export const layoutOps = (c: OpsHost & RolePreds, h: LayoutOpsHelpers): LayoutOp
 					...insertAt(parent, positionOf(ordered[0]!)!.index, [wrapper]),
 					...ordered.flatMap((id, i) => moveTo([id], items[i]!.id, 0))
 				],
-				new Set([wrapper.id, ...items.map((it) => it.id), ...landing(parent)])
+				newSet([wrapper.id, ...items.map((it) => it.id), ...landing(parent)])
 			)
 		);
 	};
@@ -177,8 +178,8 @@ export const layoutOps = (c: OpsHost & RolePreds, h: LayoutOpsHelpers): LayoutOp
 		leaving: readonly BlockId[],
 		writes: readonly PlanStep[]
 	): PlanStep[] => {
-		const away = new Set([...gone, ...leaving]);
-		const layouts = new Set<BlockId>();
+		const away = newSet([...gone, ...leaving]);
+		const layouts = newSet<BlockId>();
 		for (const id of away) {
 			const p = parentOf(id);
 			if (p !== null && isLayout(p)) layouts.add(p);

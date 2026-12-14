@@ -1,3 +1,5 @@
+import { newMap, newSet } from '../utils/collections.js';
+import { PREVIEW, type PreviewTx } from '../core/editor.js';
 import {
 	ACTOR_PREFIX,
 	CLIENT_PREFIX,
@@ -139,7 +141,7 @@ const toDataPatches = (data: Record<string, unknown>): DataPatch[] =>
 	);
 
 const pruneAncestors = (facade: DocFacade, ids: readonly BlockId[]): BlockId[] => {
-	const set = new Set(ids);
+	const set = newSet(ids);
 	return ids.filter((id) => {
 		for (let p = facade.parentOf(id); p !== null; p = facade.parentOf(p)) {
 			if (set.has(p)) return false;
@@ -300,6 +302,8 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 
 	const onBeforeCommit = (tx: Tx): boolean | void => {
 		if (ctx.getMode() !== 'suggest') return undefined;
+		// The bridge writes immediately. Only the confirmed input may create a proposal.
+		if ((tx as PreviewTx)[PREVIEW]) return false;
 		if (!tx.ops.length) return undefined;
 		if (tx.origin != null && SKIP_REVIEW_ORIGIN.test(String(tx.origin))) return undefined;
 
@@ -309,8 +313,8 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 		};
 
 		// Pre-validate before opening a suggestion record or mutating undo capture state.
-		const willCreateFresh = new Set<BlockId>();
-		const willSplit = new Map<BlockId, BlockId>();
+		const willCreateFresh = newSet<BlockId>();
+		const willSplit = newMap<BlockId, BlockId>();
 		const willExist = (id: BlockId): boolean => willCreateFresh.has(id) || willSplit.has(id);
 		const isOwnSplitSource = (from: BlockId, into: BlockId) =>
 			ctx.isOwnPendingBlock(from) && isSplitBorn(from) && into === sourceOf(from);
@@ -394,11 +398,11 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 		}
 
 		const rec = ctx.ensureActive();
-		const createdFreshInTx = new Set<BlockId>();
-		const splitInTx = new Set<BlockId>();
+		const createdFreshInTx = newSet<BlockId>();
+		const splitInTx = newSet<BlockId>();
 		type Span = [number, number];
-		const keptSpans = new Map<BlockId, Span[]>();
-		const virtualTail = new Map<BlockId, { block: BlockId; start: number }[]>();
+		const keptSpans = newMap<BlockId, Span[]>();
+		const virtualTail = newMap<BlockId, { block: BlockId; start: number }[]>();
 		const logicalLen = (b: BlockId) =>
 			Math.max(0, facade.displayLength(b) - (keptSpans.get(b)?.reduce((a, s) => a + s[1], 0) ?? 0));
 		const resolveVirtual = (block: BlockId, offset: number) => {
@@ -606,7 +610,7 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 					}
 					case 'insert': {
 						if (!op.blocks.length) break;
-						const addedIds = new Set<BlockId>();
+						const addedIds = newSet<BlockId>();
 						const p = facade.prepare.insertBlocks(
 							{ parent: op.parent, index: op.index },
 							op.blocks.map((s) => toCrdtSpec(s, addedIds))
@@ -634,7 +638,7 @@ export const createReviewBridge = (ctx: ReviewBridgeContext): ReviewBridge => {
 						break;
 					}
 					case 'remove': {
-						const liveIds = [...new Set(op.ids.filter((id) => facade.isVisibleBlock(id)))];
+						const liveIds = [...newSet(op.ids.filter((id) => facade.isVisibleBlock(id)))];
 						if (!liveIds.length) break;
 						if (op.promote) {
 							runPlan(facade.prepare.deleteBlocks(liveIds), 'remove');

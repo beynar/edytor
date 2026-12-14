@@ -439,13 +439,12 @@ export const expectConverged = async (a: Page, b: Page, timeout = 15000) => {
 	return readValue(a);
 };
 
-/** A peer write through its own facade (travels to the user over the socket). */
+/** A peer write through its own editor (travels to the user over the socket). */
 export const peerInsertText = (peer: Page, blockId: string, offset: number, text: string) =>
 	peer.evaluate(
 		({ blockId, offset, text }) => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			if (!edytor?.facade) throw new Error('Missing edytor facade');
-			return edytor.facade.insertText(blockId, offset, text);
+			edytor.transact((tx: any) => tx.splice(blockId, offset, 0, text));
 		},
 		{ blockId, offset, text }
 	);

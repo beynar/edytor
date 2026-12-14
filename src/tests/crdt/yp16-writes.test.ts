@@ -38,11 +38,11 @@
  */
 // @ts-nocheck -- drives two engines' plain JS directly.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import * as F from '../../lib/crdt/vendor/yjs/src/index.js';
 import { toDelta } from './harness/delta.js';
 import { bool, int, mulberry32, pick } from './harness/rng.js';
@@ -67,12 +67,15 @@ const hasBefore = (() => {
 	}
 })();
 const beforeYP16 = async () => {
-	const dir = join(ROOT, 'node_modules/.cache/edytor-yp16-baseline');
-	rmSync(dir, { recursive: true, force: true });
-	mkdirSync(dir, { recursive: true });
-	execFileSync('tar', ['-x', '-C', dir], {
-		input: git('archive', BEFORE, 'src/lib/crdt/vendor/yjs/src')
-	});
+	// Unit and CRDT suites can read this baseline concurrently. Give each
+	// run its own tree and let tar read a file rather than a live stdin pipe.
+	const cache = join(ROOT, 'node_modules/.cache');
+	mkdirSync(cache, { recursive: true });
+	const dir = mkdtempSync(join(cache, 'edytor-yp16-'));
+	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+	const archive = join(dir, 'before.tar');
+	git('archive', '-o', archive, BEFORE, 'src/lib/crdt/vendor/yjs/src');
+	execFileSync('tar', ['-xf', archive, '-C', dir]);
 	return import(
 		/* @vite-ignore */ pathToFileURL(join(dir, 'src/lib/crdt/vendor/yjs/src/index.js')).href
 	);

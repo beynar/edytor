@@ -34,8 +34,9 @@ const WORKER_SAFE = [
 	'src/lib/cloudflare/**/*.ts',
 	'src/lib/ai/agent.ts',
 	'src/lib/ssr/tree.ts',
-	'src/lib/core/{local,types}.ts',
+	'src/lib/core/{access,local,types}.ts',
 	'src/lib/utils/json.ts',
+	'src/lib/utils/collections.ts',
 	'src/lib/utils/sanitize.ts',
 	'src/lib/utils/dataPatch.ts',
 	'src/lib/utils/pageLeave.ts',
@@ -48,8 +49,8 @@ const WORKER_SAFE_FILES = [
 	/^cloudflare\//,
 	/^ai\/agent\.[jt]s$/,
 	/^ssr\/tree\.[jt]s$/,
-	/^core\/(local|types)\.[jt]s$/,
-	/^utils\/(json|sanitize|dataPatch|pageLeave|tableSpan)\.[jt]s$/,
+	/^core\/(access|local|types)\.[jt]s$/,
+	/^utils\/(json|sanitize|dataPatch|pageLeave|tableSpan|collections)\.[jt]s$/,
 	/^utils\.[jt]s$/,
 	/^constants\.[jt]s$/
 ];

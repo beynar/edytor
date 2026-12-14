@@ -94,20 +94,18 @@ export const tocPlugin = (): Plugin => () => ({
 					ctrl = createTocController(editor),
 					linkOf = (t: EventTarget | null) => closest(t, `[${LINK}]`),
 					stop = (e: Event) => void (linkOf(e.target) && stopEv(e)),
-					offEv = bindEvents(list, [
-						['pointerdown', stop],
-						['mousedown', stop],
-						[
-							'click',
-							(e) => {
-								const id = ga(linkOf(e.target), LINK);
-								if (id)
-									(stopEv(e),
-										editor.setSelection(caret(id, 0)),
-										scrollTo(id, hostOf(host) ?? host.ownerDocument));
-							}
-						]
-					]);
+					offEv = bindEvents(list, {
+						pointerdown: stop,
+						mousedown: stop,
+
+						click: (e) => {
+							const id = ga(linkOf(e.target), LINK);
+							if (id)
+								(stopEv(e),
+									editor.setSelection(caret(id, 0)),
+									scrollTo(id, hostOf(host) ?? host.ownerDocument));
+						}
+					});
 
 				const render = (items: readonly TocEntry[]) => {
 					setKids(list);

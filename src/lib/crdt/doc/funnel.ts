@@ -1,8 +1,10 @@
+import { newSet } from '../../utils/collections.js';
 import type { Unit } from '../placement/slots.js';
 import {
 	blockNodeOf,
 	buildInline,
 	insertSpecsAt,
+	insertDisplay,
 	moveBlocksTo,
 	ownText,
 	view as modelView,
@@ -16,7 +18,7 @@ import { writeData } from '../data.js';
 import { NOOP } from './plan.js';
 import type { EdytorDocConfig, OpResult, PlanStep, Prepared } from './types.js';
 import type { DocBase, DocReads } from './reads.js';
-import { claimInto, deleteRange, formatRangeIn, insertIntoText } from '../text/model.js';
+import { claimInto, deleteRange, formatRangeIn } from '../text/model.js';
 
 /**
  * Raised when an operation runs against a torn-down document: every attach
@@ -37,7 +39,7 @@ export class DocumentDestroyedError extends Error {
 export type FunnelContext = DocBase &
 	DocReads & { BA: BlockAttributionApi; config: EdytorDocConfig };
 
-const SKIP_CHANGE = new Set([ENTRY_FACET, SEQ_FACET, ID, LAST_CHANGED_ATTR]);
+const SKIP_CHANGE = newSet([ENTRY_FACET, SEQ_FACET, ID, LAST_CHANGED_ATTR]);
 
 /** The write funnel of one facade. */
 export const writeFunnel = ({ doc, runsView, dataNode, BA, config }: FunnelContext) => {
@@ -59,8 +61,8 @@ export const writeFunnel = ({ doc, runsView, dataNode, BA, config }: FunnelConte
 	const close = (f: Frame, folded: Folded): void => {
 		const actor = config.actor?.();
 		if (!actor || !folded.wrote) return;
-		const created = new Set<BlockId>();
-		const changed = new Set<BlockId>();
+		const created = newSet<BlockId>();
+		const changed = newSet<BlockId>();
 		for (const [id, facets] of folded.touched) {
 			if (facets.has(ENTRY_FACET) && blockNodeOf(doc, id)) created.add(id);
 			else
@@ -128,9 +130,9 @@ export const writeFunnel = ({ doc, runsView, dataNode, BA, config }: FunnelConte
 			case 'patchData':
 				return writeData(dataNode(w.id, w.inlineId)!, w.writes);
 			case 'insertText':
-				return insertIntoText(doc, blocks, own, w.id, w.offset, w.text, w.marks);
+				return insertDisplay(doc, v, w.id, w.offset, w.text, w.marks);
 			case 'insertInline':
-				return insertIntoText(doc, blocks, own, w.id, w.offset, buildInline(w.atom));
+				return insertDisplay(doc, v, w.id, w.offset, buildInline(w.atom));
 			case 'deleteText':
 			case 'removeInline':
 				return deleteRange(doc, blocks, own, w.id, w.offset, 'length' in w ? w.length : 1);

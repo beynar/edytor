@@ -28,6 +28,7 @@ import {
 	armSpy,
 	expectConverged,
 	installSpy,
+	peerInsertText,
 	openIme,
 	openImePeerPair,
 	pinComposingNode,
@@ -41,45 +42,79 @@ import { setSelectionByTextIndex, trackPageIssues } from './helpers';
 /** Delay between two IME updates: a fast human typist on a real IME. */
 const KEY_PACE_MS = 100;
 
-type Part = { text?: string; type?: string; id?: string };
-type Block = { type: string; content?: Part[]; children?: Block[] };
+type Editor = import('../../src/lib/core/types').Editor;
+type Block = import('../../src/lib/core/types').BlockSpec;
 
 /** Root blocks as `type:text` (atoms as `@<id>`, nested children in braces). */
 const readShape = (page: Page) =>
 	page.evaluate(() => {
-		const edytor = (window as Window & { __EDYTOR__?: { value: { children: Block[] } } })
-			.__EDYTOR__;
+		const editor = (window as Window & { __EDYTOR__: Editor }).__EDYTOR__;
 		const walk = (block: Block): string => {
-			const text = (block.content ?? []).map((part) => part.text ?? `@${part.id}`).join('');
+			const text = (block.runs ?? [])
+				.map((part) => ('atom' in part ? '@' + part.id : part.text))
+				.join('');
 			const kids = block.children?.length ? `{${block.children.map(walk).join(', ')}}` : '';
 			return `${block.type}:${text}${kids}`;
 		};
-		return (edytor?.value.children ?? []).map(walk);
+		return editor.doc.toJSON().children.map(walk);
 	});
 
-/** A facade op on `page`; returns its status. */
-const op = (page: Page, name: string, ...args: unknown[]) =>
-	page.evaluate(
-		({ name, args }) => {
-			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			return edytor.facade[name](...args).status as string;
-		},
-		{ name, args }
-	);
+const op = (
+	page: Page,
+	...args:
+		| ['insertInline', string, number, { id: string; type: string; data: Record<string, unknown> }]
+		| ['removeInline' | 'setBlockType' | 'nestBlock', string, string]
+		| ['deleteBlock' | 'mergeBackward', string]
+		| ['moveBlocks', string[], { parent: null; index: number }]
+) =>
+	page.evaluate((args) => {
+		const ed = (window as Window & { __EDYTOR__: Editor }).__EDYTOR__;
+		const version = ed.doc.version;
+		ed.transact((tx) => {
+			switch (args[0]) {
+				case 'insertInline':
+					return tx.splice(args[1], args[2], 0, args[3]);
+				case 'removeInline': {
+					let pos = 0;
+					for (const run of ed.doc.block(args[1])!.runs) {
+						if ('atom' in run && run.id === args[2]) return tx.splice(args[1], pos, 1);
+						pos += 'atom' in run ? 1 : run.text.length;
+					}
+					throw Error('Missing inline atom');
+				}
+				case 'deleteBlock':
+					return tx.remove([args[1]]);
+				case 'setBlockType':
+					return tx.patch(args[1], { type: args[2] });
+				case 'nestBlock':
+					return tx.move([args[1]], args[2], 0);
+				case 'mergeBackward':
+					return tx.merge(args[1], 'collab-b1');
+				case 'moveBlocks':
+					return tx.move(args[1], args[2].parent, args[2].index);
+			}
+		});
+		return ed.doc.version !== version ? 'applied' : 'unchanged';
+	}, args);
 
 const isComposing = (page: Page) =>
-	page.evaluate(() => Boolean((window as Window & { __EDYTOR__?: any }).__EDYTOR__?.isComposing));
+	page.evaluate(() => !!document.querySelector('[data-edytor-composing]'));
 
-/** The DOM text of `collab-b2`'s text elements (atoms excluded). */
+/** Read text segments separated by atoms inside the single v9 content host. */
 const hostTexts = (page: Page) =>
-	page.evaluate(() =>
-		Array.from(
-			document.querySelectorAll('[data-edytor-block="collab-b2"] [data-edytor-content]')
-		).map((element) => (element.textContent ?? '').replace(/\u200B/g, ''))
-	);
+	page.evaluate(() => {
+		const content = document.querySelector('[data-edytor-block="collab-b2"] [data-edytor-content]');
+		if (!content) return [];
+		const segments = [''];
+		for (const node of content.childNodes) {
+			if (node instanceof Element && node.hasAttribute('data-edytor-atom')) segments.push('');
+			else segments[segments.length - 1] += node.textContent ?? '';
+		}
+		return segments;
+	});
 const hostAtoms = (page: Page) =>
 	page.evaluate(
-		() => document.querySelectorAll('[data-edytor-block="collab-b2"] span[data-edytor-atom]').length
+		() => document.querySelectorAll('[data-edytor-block="collab-b2"] [data-edytor-atom]').length
 	);
 
 const withPair = async (
@@ -120,7 +155,14 @@ const compose = async (
 	during: () => Promise<void>,
 	then?: (ime: Awaited<ReturnType<typeof openIme>>) => Promise<void>
 ) => {
-	await setSelectionByTextIndex(user, textIndex, offset);
+	if (textIndex === 1 && (await hostAtoms(user))) {
+		await user.evaluate((offset) => {
+			const atom = document.querySelector('[data-edytor-block="collab-b2"] [data-edytor-atom]')!;
+			const node = atom.nextSibling!;
+			document.querySelector<HTMLElement>('[data-edytor]')!.focus();
+			window.getSelection()!.collapse(node.nodeType === 3 ? node : node.firstChild!, offset);
+		}, offset);
+	} else await setSelectionByTextIndex(user, textIndex, offset);
 	const ime = await openIme(user);
 	await installSpy(user);
 	await armSpy(user);
@@ -169,7 +211,7 @@ test.describe('I4 — the pin freezes the host cell’s segment list (cdp)', () 
 		await withPair(browser, testInfo, async (pair) => {
 			await withAtom(pair);
 			// Text elements: alpha | be | ta | gamma — compose at `t|a`.
-			const observed = await compose(pair, 2, 1, async () => {
+			const observed = await compose(pair, 1, 1, async () => {
 				expect(
 					await op(pair.peer, 'insertInline', 'collab-b2', 1, {
 						id: 'p',
@@ -192,7 +234,7 @@ test.describe('I4 — the pin freezes the host cell’s segment list (cdp)', () 
 		await withPair(browser, testInfo, async (pair) => {
 			await withAtom(pair);
 			// Compose at `ta|`; the peer inserts between `t` and `a` (offset 4).
-			const observed = await compose(pair, 2, 2, async () => {
+			const observed = await compose(pair, 1, 2, async () => {
 				expect(
 					await op(pair.peer, 'insertInline', 'collab-b2', 4, {
 						id: 'p',
@@ -218,7 +260,7 @@ test.describe('I4 — the pin freezes the host cell’s segment list (cdp)', () 
 	}, testInfo) => {
 		await withPair(browser, testInfo, async (pair) => {
 			await withAtom(pair);
-			const observed = await compose(pair, 2, 0, async () => {
+			const observed = await compose(pair, 1, 0, async () => {
 				expect(await op(pair.peer, 'removeInline', 'collab-b2', 'm')).toBe('applied');
 				await expect.poll(async () => (await readShape(pair.user))[1]).not.toContain('@m');
 			});
@@ -320,4 +362,25 @@ test.describe('I4 — D-20: a peer’s structural change commits the live sessio
 			});
 		});
 	}
+});
+
+test('late IME confirmation after retype cannot erase another peer insertion', async ({
+	browser
+}, testInfo) => {
+	await withPair(browser, testInfo, async (pair) => {
+		await compose(
+			pair,
+			1,
+			4,
+			async () => {
+				expect(await op(pair.peer, 'setBlockType', 'collab-b2', 'quote')).toBe('applied');
+				await expect.poll(async () => (await readShape(pair.peer))[1]).toBe('quote:betan');
+				await peerInsertText(pair.peer, 'collab-b2', 4, 'X');
+				await expect.poll(async () => (await readShape(pair.user))[1]).toBe('quote:betaXn');
+			},
+			async (ime) => ime.commit('n')
+		);
+		await expectConverged(pair.user, pair.peer);
+		expect((await readShape(pair.user))[1]).toBe('quote:betaXn');
+	});
 });

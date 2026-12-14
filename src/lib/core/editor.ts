@@ -1,15 +1,32 @@
+import { max, newMap, newSet } from '../utils/collections.js';
 import {
+	defaultTypeOf,
+	blockOf,
+	blockOrder,
+	blockText,
+	childrenOf,
+	parentOfBlock
+} from './access.js';
+import {
+	addListener,
+	cleanMarks,
+	eq,
+	hasAncestor,
+	lowerCase,
+	stringify,
 	createLocalBackend,
 	nextId,
 	portsOf,
 	textDiff,
 	type HistoryHook,
+	type HistorySelSlot,
 	type SavedSel
 } from './local.js';
 import {
 	blocksSelection,
 	caret,
-	isCollapsed,
+	point,
+	samePoint,
 	isRange,
 	rangeSelection,
 	repairSelection,
@@ -18,7 +35,6 @@ import {
 import type {
 	Anchor,
 	AtomDef,
-	AtomSpec,
 	BlockDecorator,
 	BlockDef,
 	BlockId,
@@ -33,6 +49,7 @@ import type {
 	Marks,
 	Op,
 	Plugin,
+	Point,
 	Selection,
 	Tx
 } from './types.js';
@@ -50,19 +67,25 @@ export type EditorOptions = {
 	readonly?: boolean;
 };
 
+const MODS = ['mod', 'ctrl', 'alt', 'shift'];
+const joinChord = (has: (m: string, i: number) => unknown, key: string) =>
+	[...MODS.filter(has), lowerCase(key)].join('+');
+
+const TX_OPS =
+	'splice block offset del ins marks|format block offset len marks|remove ids promote|move ids parent index|merge from into'
+		.split('|')
+		.map((s) => s.split(' '));
+
 /** Normalize a key chord string such as `Mod+Shift+B` into canonical `mod+shift+b`. */
 export const normalizeChord = (chord: string): string => {
-	const parts = chord
-		.toLowerCase()
-		.split('+')
-		.map((p) => p.trim())
-		.filter(Boolean);
-	const key = parts.pop() ?? '';
-	return [...['mod', 'ctrl', 'alt', 'shift'].filter((m) => parts.includes(m)), key].join('+');
+	const parts: string[] = lowerCase(chord).match(/[^+\s]+/g) ?? [];
+	return joinChord((m) => parts.includes(m), parts.pop() ?? '');
 };
 
 export const isMacPlatform = (): boolean =>
-	typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '');
+	/mac|ip(hone|ad)/i.test(globalThis.navigator?.platform as string);
+
+export const isReadonly = (editor: Editor) => editor.readonly;
 
 export const isEditableDef = (def: BlockDef | undefined): boolean =>
 	!def?.role?.container && (!def?.role?.void || !!def.hasCaption);
@@ -71,7 +94,7 @@ export const isStructuralChild = (
 	editor: Pick<Editor, 'blocks' | 'defaultBlockType'>,
 	type: string
 ): boolean =>
-	type !== editor.defaultBlockType &&
+	type !== defaultTypeOf(editor) &&
 	[...editor.blocks.values()].some((d) => d.role?.container && d.defaultChild === type);
 
 export const isCompKey = (e: KeyboardEvent): boolean =>
@@ -79,109 +102,110 @@ export const isCompKey = (e: KeyboardEvent): boolean =>
 
 export const eventChord = (e: KeyboardEvent): string => {
 	const k = e.key;
-	if (isCompKey(e) || k === 'Dead' || (e.getModifierState?.('AltGraph') && k.length === 1))
-		return '';
-	const mac = isMacPlatform();
-	const mods: string[] = [];
-	if (e.metaKey || (!mac && e.ctrlKey)) mods.push('mod');
-	if (mac && e.ctrlKey) mods.push('ctrl');
-	if (e.altKey) mods.push('alt');
-	const isBackTab = k === 'BackTab' || k === 'ISO_Left_Tab';
-	if (e.shiftKey || isBackTab) mods.push('shift');
-	let key = isBackTab ? 'tab' : k.toLowerCase();
-	const code = e.code ?? '';
-	if (mac && e.altKey && /^Digit\d$/.test(code)) key = code[5]!;
-	else if (
-		(e.metaKey || (e.ctrlKey && !e.altKey)) &&
-		/^Key[A-Z]$/.test(code) &&
-		!/^[a-z]$/.test(key)
-	)
-		key = code[3]!.toLowerCase();
-	return (mods.push(key), mods.join('+'));
+	if (isCompKey(e) || k === 'Dead' || (e.getModifierState?.('AltGraph') && k && !k[1])) return '';
+	const mac = isMacPlatform(),
+		{ metaKey: m, ctrlKey: c, altKey: a, shiftKey: s, code } = e,
+		isBackTab = /^(Back|ISO_Left_)Tab$/.test(k),
+		on = [m || (!mac && c), mac && c, a, s || isBackTab],
+		raw = isBackTab ? 'tab' : k;
+	return joinChord(
+		(_, i) => on[i],
+		(mac && a && /^Digit\d$/.test(code)) ||
+			((m || (c && !a)) && /^Key[A-Z]$/.test(code) && !/^[a-z]$/i.test(raw))
+			? code.at(-1)!
+			: raw
+	);
 };
+
+export const historyAction = (chord: string) =>
+	chord === 'mod+z'
+		? 'undo'
+		: chord === 'mod+shift+z' || (chord === 'mod+y' && !isMacPlatform())
+			? 'redo'
+			: undefined;
 
 export const buildEditor = (
 	backend: DocBackend,
 	options: Omit<EditorOptions, 'backend'> = {},
-	ownsBackend = false
+	ownsBackend?: boolean
 ): Editor => {
-	const isCrdt = !!backend.isCrdt;
 	const historyHook: HistoryHook = {};
-	const resolveAnchors = (a?: Anchor | null, f?: Anchor | null, marks?: Marks): Selection => {
-		const pa = a ? backend.resolveAnchor(a) : null;
-		const pf = f ? backend.resolveAnchor(f) : null;
-		return pa && pf ? rangeSelection(pa, pf, marks) : null;
+	const resolveAnchors = ({ a, f, sel }: SavedSel, remote?: boolean): Selection => {
+		const res = (x?: Anchor | null) =>
+				(x && backend.resolveAnchor(x)) as ReturnType<DocBackend['resolveAnchor']>,
+			pa = res(a),
+			pf = res(f);
+		return (pa &&
+			pf &&
+			rangeSelection(
+				pa,
+				pf,
+				((remote ? samePoint(pa, pf) && selection : sel) as { marks?: Marks } | null)?.marks
+			)) as Selection;
 	};
 	let remoteSeq = 0;
-	const captureSel = (sel: Selection, withAnchors = true): SavedSel =>
-		withAnchors && isRange(sel)
-			? { sel, a: backend.anchorAt(sel.anchor), f: backend.anchorAt(sel.focus), remoteSeq }
-			: { sel, remoteSeq };
-	const restoreSel = (saved: SavedSel): Selection =>
-		(isRange(saved.sel) &&
-			saved.remoteSeq !== remoteSeq &&
-			resolveAnchors(saved.a, saved.f, saved.sel.marks)) ||
-		saved.sel;
-	portsOf(backend).hist = historyHook;
-	if (!ownsBackend && options.initial && !backend.children(null).length)
-		backend.seed(options.initial);
+	const captureSel = (withAnchors = backend.isCrdt): SavedSel => ({
+		sel: selection,
+		remoteSeq,
+		...(withAnchors &&
+			isRange(selection) && {
+				a: backend.anchorAt(selection.anchor),
+				f: backend.anchorAt(selection.focus)
+			})
+	});
+	const bPorts = portsOf(backend);
+	bPorts.hist = historyHook;
+	if (!ownsBackend && options.initial && !childrenOf(backend)[0]) backend.seed(options.initial);
 
-	const blocks = new Map<string, BlockDef>([['paragraph', { tag: 'p' }]]);
-	const marks = new Map<string, MarkDef>();
-	const atoms = new Map<string, AtomDef>();
-	const keymap = new Map<string, KeyHandler[]>();
-	const beforeCommitHooks: ((tx: Tx) => boolean | void)[] = [];
-	const normalizeHooks: ((tx: Tx, touched: ReadonlySet<BlockId | null>) => void)[] = [];
-	const decos = new Set<BlockDecorator>();
-	const destroyHooks: (() => void)[] = [];
-	const changeListeners = new Set<(c: ChangeReport) => void>();
-	const selListeners = new Set<(s: Selection) => void>();
-	const anyListeners = new Set<() => void>();
-	const invalidateListeners = new Set<(ids: readonly string[] | null) => void>();
+	const DEF = 'paragraph',
+		blocks = newMap<string, BlockDef>([[DEF, { tag: 'p' }]]);
+	const keymap = newMap<string, KeyHandler[]>();
+	const beforeCommitHooks = newSet<(tx: Tx) => boolean | void>();
+	const normalizeHooks = newSet<(tx: Tx, touched: ReadonlySet<BlockId | null>) => void>();
+	const decos = newSet<BlockDecorator>();
+	const destroyHooks = newSet<() => void>();
+	const changeListeners = newSet<(c: ChangeReport) => void>();
+	const selListeners = newSet<(s: Selection) => void>();
+	const anyListeners = newSet<() => void>();
+	const invalidateListeners = newSet<(ids: readonly string[] | null) => void>();
 
-	const defaultBlockType = options.defaultBlockType ?? 'paragraph';
+	const defaultBlockType = options.defaultBlockType ?? DEF;
 	let selection: Selection = null;
-	let readonly = options.readonly ?? false;
+	let readonly = !!options.readonly;
 	let version = 0;
 
+	const fire = <A extends unknown[]>(list?: Set<(...a: A) => void>, ...a: A) =>
+		list?.forEach((fn) => fn(...a));
 	const notifyAny = () => {
 		version++;
-		for (const fn of anyListeners) fn();
+		fire(anyListeners);
 	};
 
-	const isEdBlock = (id: string) => isEditableDef(blocks.get(backend.block(id)?.type ?? ''));
-	const sanitizeSel = (raw: Selection): Selection => {
-		const repaired = repairSelection(backend, raw);
-		if (!isRange(repaired) || isEdBlock(repaired.anchor.block)) return repaired;
-		const firstEd = backend.order().find(isEdBlock);
-		return firstEd
-			? caret(firstEd, 0)
-			: roleAt(repaired.anchor.block)?.void
-				? blocksSelection([repaired.anchor.block])
-				: null;
-	};
-
+	const isEdBlock = (id: string) => isEditableDef(defAt(id));
 	const setSelection = (next: Selection, emit = true) => {
-		const repaired = sanitizeSel(next);
+		let repaired = repairSelection(backend, next);
+		const b = isRange(repaired) && repaired.anchor.block;
+		if (b && !isEdBlock(b)) {
+			const firstEd = blockOrder(backend).find(isEdBlock);
+			repaired = firstEd ? caret(firstEd, 0) : roleAt(b)?.void ? blocksSelection([b]) : null;
+		}
 		if (sameSelection(selection, repaired)) return;
 		selection = repaired;
-		if (emit) {
-			for (const fn of selListeners) fn(selection);
-			notifyAny();
-		}
+		if (emit) (fire(selListeners, selection), notifyAny());
 	};
 
-	let savedRemote: SavedSel | null = null;
+	const isDef = (v: unknown) => v !== undefined;
+	let savedRemote: SavedSel | null | undefined;
 	const dropRemote = () => {
-		const s = savedRemote;
-		const set = s && (portsOf(backend).anchors as Set<Anchor> | undefined);
-		if (s && set) (s.a && set.delete(s.a), s.f && set.delete(s.f));
+		const s = savedRemote,
+			set = s && (bPorts.anchors as Set<Anchor> | undefined);
+		if (set) (set.delete(s.a!), set.delete(s.f!));
 		savedRemote = null;
 	};
 	const runBeforeTransact = () => {
-		for (const fn of (portsOf(editor).beforeTx as Set<() => void> | undefined) ?? []) fn();
+		fire(ePorts.beforeTx as Set<() => void> | undefined);
 		dropRemote();
-		savedRemote = isRange(selection) ? captureSel(selection) : null;
+		savedRemote = isRange(selection) ? captureSel(true) : null;
 	};
 	const offBeforeRemote = backend.onBeforeRemote?.(() => {
 		remoteSeq++;
@@ -189,233 +213,307 @@ export const buildEditor = (
 	});
 
 	let pendingTxSelection: Selection | undefined;
-	let inNorm = false;
+	let inNorm: boolean | undefined;
+	let inBeforeCommit = 0;
 
 	const touchedOf = (
 		list: readonly Op[],
 		parents: boolean,
-		out = new Set<BlockId | null>()
+		out = newSet<BlockId | null>()
 	): Set<BlockId | null> => {
-		const add = (id?: BlockId | null) => {
-			if (id === undefined) return;
-			out.add(id);
-			if (parents && id !== null) {
-				let p = backend.parentOf(id);
-				for (; p; p = backend.parentOf(p)) out.add(p);
-				out.add(null);
-			}
-		};
+		const add = (id?: BlockId | null) => isDef(id) && out.add(id);
 		for (const o of list as readonly Record<string, unknown>[]) {
-			for (const k of ['block', 'from', 'into', 'target']) add(o[k] as BlockId | null | undefined);
-			if (o.newId) out.add(o.newId as BlockId);
-			if ('parent' in o) out.add(o.parent as BlockId | null);
-			for (const id of (o.ids as BlockId[] | undefined) ?? []) add(id);
-			for (const b of (o.blocks as BlockSpec[] | undefined) ?? []) if (b.id) out.add(b.id);
+			for (const id of [o.block, o.from, o.into, o.target, ...((o.ids as BlockId[]) ?? [])] as (
+				| BlockId
+				| null
+				| undefined
+			)[])
+				add(id) && parents && hasAncestor(backend, id!, (_, p) => (out.add(p), false));
+			add(o.newId as BlockId);
+			add(o.parent as BlockId | null);
+			(o.blocks as BlockSpec[] | undefined)?.forEach((b) => add(b.id));
 		}
 		return out;
 	};
 
-	const makeTx = (ops: Op[], origin: unknown, sel?: Selection): Tx => {
-		const push = (op: Op) => ops.push(op);
-		const tx: Tx = {
-			doc: backend,
-			ops,
-			selection: sel,
-			origin,
-			push,
-			splice: (block, offset, del, ins?: string | AtomSpec, m?: Marks) =>
-				push({ op: 'splice', block, offset, del, ins, marks: m }),
-			format: (block, offset, len, m) => push({ op: 'format', block, offset, len, marks: m }),
-			insert: (parent, index, specs: readonly BlockSpec[]) => {
-				const withIds = specs.map((s) => (s.id ? s : { ...s, id: nextId('b') }));
-				push({ op: 'insert', parent, index, blocks: withIds });
-				return withIds.map((s) => s.id!);
-			},
-			remove: (ids, promote) => push({ op: 'remove', ids, promote }),
-			move: (ids, parent, index) => push({ op: 'move', ids, parent, index }),
-			patch: (target, change) => push({ op: 'patch', target, ...change }),
-			split: (block, offset, type, newId = nextId('b')) => (
-				push({ op: 'split', block, offset, newId, type }),
-				newId
-			),
-			merge: (from, into) => push({ op: 'merge', from, into }),
-			select: (s) => void (tx.selection = s)
-		};
-		return tx;
+	const makeTx = (origin: unknown, sel?: Selection): Tx => {
+		const ops: Op[] = [],
+			push = (op: Op) => ops.push(op),
+			tx = {
+				doc: backend,
+				ops,
+				selection: sel,
+				origin,
+				push,
+				insert(parent: BlockId | null, index: number, specs: readonly BlockSpec[]) {
+					const blocks = specs.map((s) => (s.id ? s : { ...s, id: nextId() }));
+					return (push({ op: 'insert', parent, index, blocks }), blocks.map((s) => s.id!));
+				},
+				patch: (target: BlockId, change: Record<string, unknown>) =>
+					push({ op: 'patch', target, ...change } as Op),
+				split: (block: BlockId, offset: number, type?: string, newId = nextId()) => (
+					push({ op: 'split', block, offset, newId, type }),
+					newId
+				),
+				select: (s: Selection) => (tx.selection = s)
+			} as Record<string, unknown>;
+		for (const [op, ...ks] of TX_OPS)
+			tx[op!] = (...args: unknown[]) =>
+				push(
+					ks.reduce((o, k, i) => ((o[k] = args[i]), o), { op } as Record<string, unknown>) as Op
+				);
+		return tx as unknown as Tx;
 	};
 
+	const deferredSels = new WeakMap<
+		ChangeReport,
+		[Selection | undefined, HistorySelSlot | undefined]
+	>();
 	const offBackend = backend.onChange((change) => {
 		if (change.origin === 'remote') remoteSeq++;
-		const r =
-			pendingTxSelection === undefined && savedRemote
-				? resolveAnchors(savedRemote.a, savedRemote.f)
-				: null;
-		const nextSel =
-			pendingTxSelection !== undefined
-				? sanitizeSel(pendingTxSelection)
-				: isRange(r)
-					? rangeSelection(
-							r.anchor,
-							r.focus,
-							isRange(selection) && selection.marks !== undefined && isCollapsed(r)
-								? selection.marks
-								: undefined
-						)
-					: sanitizeSel(selection);
-		pendingTxSelection = undefined;
+		const prev = selection,
+			def = deferredSels.get(change),
+			loc = !def && change.local,
+			txSel = def ? def[0] : loc ? pendingTxSelection : undefined,
+			slot = def ? def[1] : loc && !change.history ? historyHook.last : undefined;
+		if (loc) pendingTxSelection = undefined;
+		setSelection(
+			isDef(txSel) ? txSel : ((savedRemote && resolveAnchors(savedRemote, true)) ?? selection),
+			false
+		);
+		if (slot) ((slot.after = captureSel()), !def && (historyHook.last = undefined));
 		dropRemote();
-		const selChanged = !sameSelection(nextSel, selection);
-		if (selChanged) selection = nextSel;
-		for (const fn of changeListeners) fn(change);
-		if (selChanged) for (const fn of selListeners) fn(selection);
+		const selChanged = selection !== prev;
+		fire(changeListeners, change);
+		if (selChanged) fire(selListeners, selection);
 		notifyAny();
 	});
 
 	const transact = <R = void>(fn: (tx: Tx) => R, origin: unknown = 'local'): R | undefined => {
 		if (inNorm) throw new Error('transact inside normalize');
-		if (readonly) return undefined;
-		const ops: Op[] = [];
-		const tx = makeTx(ops, origin);
-		const res = fn(tx);
-		for (const hook of beforeCommitHooks) if (hook(tx) === false) return undefined;
-		if (!ops.length) return (tx.selection !== undefined && setSelection(tx.selection), res);
-		if (tx.selection === undefined) runBeforeTransact();
-		const prevPending = pendingTxSelection;
-		pendingTxSelection = tx.selection;
-		historyHook.before = captureSel(selection, isCrdt);
+		if (readonly) return;
+		const tx = makeTx(origin),
+			{ ops } = tx,
+			res = fn(tx);
+		if (beforeCommitHooks.size) {
+			// Rewritten input belongs to the final commit. A provisional
+			// insertion needs exact offsets for its next replacement.
+			const pv = (tx as PreviewTx)[PREVIEW],
+				lastSp = (list: readonly Op[]) => list.findLastIndex((o) => o.op === 'splice');
+			let expected: string | undefined,
+				expectedSel: Selection | undefined,
+				baseOps: Op[] | undefined;
+			const snap = () => (
+				(expected = stringify(ops)),
+				(expectedSel = tx.selection),
+				(baseOps = ops.slice())
+			);
+			if (pv) snap();
+			inBeforeCommit++;
+			try {
+				for (const hook of beforeCommitHooks) {
+					const hv = backend.version;
+					if (hook(tx) === false || pv?.alive?.() === false) return;
+					if (pv && backend.version !== hv) {
+						const same =
+								stringify(ops) === expected &&
+								sameSelection(tx.selection ?? null, expectedSel ?? null),
+							bi = lastSp(baseOps!);
+						if (same || bi >= 0) {
+							const t = same ? ((ops.length = 0), (tx.selection = undefined), tx) : makeTx(origin);
+							if ((fn(t) as unknown) === false) return;
+							if (same) snap();
+							else {
+								const lo = t.ops,
+									ni = lastSp(lo);
+								if (ni >= 0) {
+									let insAt = 0;
+									const idxs: number[] = [],
+										dropKey = (o: Op) =>
+											o.op === 'splice'
+												? [o.block, o.offset, o.del, o.ins ?? '', cleanMarks(o.marks)]
+												: stringify(o);
+									for (let i = 0, k = 0; i < bi; i++) {
+										while (ops[k] && !eq(dropKey(ops[k]!), dropKey(baseOps![i]!))) k++;
+										if (ops[k]) idxs.push(k++);
+									}
+									if (bi && idxs.length === bi) {
+										insAt = idxs[0]!;
+										for (let i = bi; i--; ) ops.splice(idxs[i]!, 1);
+									}
+									const {
+											block: fromB,
+											offset: bo,
+											del: bd
+										} = baseOps![bi] as Extract<Op, { op: 'splice' }>,
+										{ block: toB, offset: no, del: nd } = lo[ni] as Extract<Op, { op: 'splice' }>,
+										sh = (n: number, d = no - bo) => max(0, n + d),
+										sp = (p: Point) => (p.block === fromB ? point(toB, sh(p.offset)) : p);
+									for (const o of ops as {
+										block?: BlockId;
+										target?: BlockId;
+										offset?: number;
+										del?: number;
+									}[]) {
+										if (o.target === fromB) o.target = toB;
+										if (o.block === fromB) {
+											const oo = o.offset!;
+											if (oo <= bo && oo + o.del! >= bo + bd) o.del = sh(o.del!, nd - bd);
+											o.block = toB;
+											o.offset = sh(oo);
+										}
+									}
+									ops.splice(insAt, 0, ...lo.slice(0, ni));
+									const s = tx.selection;
+									if (isRange(s!))
+										tx.selection = rangeSelection(sp(s.anchor), sp(s.focus), s.marks);
+									baseOps = lo;
+								}
+							}
+						}
+					}
+				}
+			} finally {
+				inBeforeCommit--;
+			}
+			if (pv && !pv.final && (tx.origin !== origin || expected !== stringify(ops))) return;
+		}
+		const sel = tx.selection,
+			hasSel = isDef(sel);
+		if (!ops[0]) return (hasSel && setSelection(sel), res);
+		if (!hasSel) runBeforeTransact();
+		const prevPending = pendingTxSelection,
+			prevBefore = historyHook.before,
+			prevLast = historyHook.last;
+		pendingTxSelection = sel;
+		historyHook.before = captureSel();
 		historyHook.last = undefined;
 		const eff = tx.origin ?? origin;
 		let pre =
-			normalizeHooks.length && !/^(?:remote|seed|history|suggestion)$/.test(String(eff))
-				? touchedOf(ops, true)
-				: null;
-		const next = pre
-			? (batch: readonly Op[]): readonly Op[] => {
-					const touched = touchedOf(
-						batch,
-						batch.some((o) => 'ids' in o || 'newId' in o || 'from' in o || 'blocks' in o),
-						pre!
-					);
-					const out: Op[] = [];
-					inNorm = true;
-					try {
+			normalizeHooks.size &&
+			!/^(remote|seed|history|suggestion)$/.test(String(eff)) &&
+			touchedOf(ops, true);
+		let committed: ChangeReport | null;
+		const saved = inBeforeCommit && [bPorts.seal, bPorts.coalesce];
+		if (saved) bPorts.seal = bPorts.coalesce = undefined;
+		let deferredSel: Selection | undefined, last: HistorySelSlot | undefined;
+		try {
+			committed = backend.commit(
+				ops,
+				eff,
+				(pre &&
+					((batch: readonly Op[]): readonly Op[] => {
+						const touched = touchedOf(
+								batch,
+								(batch as readonly Record<string, unknown>[]).some(
+									(o) => (o.ids || o.newId || o.from || o.blocks) as boolean
+								),
+								pre as Set<BlockId | null>
+							),
+							out: Op[] = [];
+						inNorm = true;
 						for (const hook of normalizeHooks) {
-							const nOps: Op[] = [];
-							const nTx = makeTx(nOps, eff, pendingTxSelection);
+							const nTx = makeTx(eff, pendingTxSelection);
 							try {
 								hook(nTx, touched);
+								if (nTx.ops[0]) (out.push(...nTx.ops), (pendingTxSelection = nTx.selection));
 							} catch (e) {
 								console.error(e);
-								continue;
 							}
-							if (nOps.length) (out.push(...nOps), (pendingTxSelection = nTx.selection));
 						}
-					} finally {
-						inNorm = false;
-					}
-					pre = out.length ? touchedOf(out, true) : new Set();
-					return out;
-				}
-			: undefined;
-		let committed: ChangeReport | null;
-		try {
-			committed = backend.commit(ops, eff, next);
+						return ((inNorm = false), (pre = touchedOf(out, true)), out);
+					})) as ((applied: readonly Op[]) => readonly Op[]) | undefined
+			);
+			last = (historyHook as HistoryHook).last;
+			deferredSel = pendingTxSelection;
 		} finally {
+			if (saved) [bPorts.seal, bPorts.coalesce] = saved;
 			pendingTxSelection = prevPending;
+			historyHook.before = prevBefore;
+			historyHook.last = prevLast;
 			dropRemote();
 		}
-		if (!committed && tx.selection !== undefined) setSelection(tx.selection);
-		const last = (historyHook as HistoryHook).last;
-		if (last) last.after = captureSel(selection, isCrdt);
+		if (committed) {
+			if (isDef(deferredSel) || last) deferredSels.set(committed, [deferredSel, last]);
+		} else {
+			if (hasSel) setSelection(sel);
+			if (last) last.after = captureSel();
+		}
 		return res;
 	};
 
-	const roleOf = (type: string): BlockRole | undefined => blocks.get(type)?.role;
-	const roleAt = (id: string | null) => (id ? roleOf(backend.block(id)?.type ?? '') : undefined);
+	const get = (id?: string | null) =>
+		(id && blockOf(backend, id)) as ReturnType<DocBackend['block']>;
+	const defAt = (id?: string | null) => blocks.get(get(id)?.type!);
+	const roleAt = (id?: string | null) => defAt(id)?.role;
 	const holdsLayout = (id: string): boolean =>
-		!!backend.block(id) && (!!roleAt(id)?.layout || backend.children(id).some(holdsLayout));
-	const someAncestor = (
-		start: string | null,
-		pred: (id: string, parent: string | null) => boolean
-	): boolean => {
-		for (let cur = start; cur; cur = backend.parentOf(cur))
-			if (pred(cur, backend.parentOf(cur))) return true;
-		return false;
-	};
-
-	const fitsIn = (parentId: string | null, childType: string): boolean => {
-		if (!parentId) return !isStructuralChild(editor, childType);
-		const p = backend.block(parentId);
-		const pDef = p && blocks.get(p.type);
-		const pr = pDef?.role;
-		return (
-			!!p &&
-			!pr?.void &&
-			!pr?.island &&
-			(pr?.container && pDef?.defaultChild && pDef.defaultChild !== defaultBlockType
-				? childType === pDef.defaultChild
-				: !isStructuralChild(editor, childType))
-		);
-	};
+		!!roleAt(id)?.layout || childrenOf(backend, id).some(holdsLayout);
 
 	const canPlace = (ids: readonly string[], parent?: string | null): boolean => {
-		if (!ids.length) return false;
-		const seen = new Set<string>();
-		const isIsland = (c: string) => !!roleAt(c)?.island;
+		const pDef = defAt(parent),
+			pr = pDef?.role,
+			dc = pr?.container && pDef!.defaultChild,
+			req = dc !== defaultBlockType && dc;
+		if (!ids[0] || (parent && (!get(parent) || pr?.void))) return false;
+		const seen = newSet<string>(),
+			isIsland = (c: string) => roleAt(c)?.island as boolean;
 		for (const id of ids) {
-			const b = !seen.has(id) && backend.block(id);
-			const curParent = backend.parentOf(id);
-			if (!b || someAncestor(curParent, isIsland)) return false;
+			const b = !seen.has(id) && get(id),
+				curParent = parentOfBlock(backend, id);
+			if (!b || hasAncestor(backend, curParent, isIsland)) return false;
 			seen.add(id);
-			if (isStructuralChild(editor, b.type)) {
-				const pr = roleAt(curParent);
-				if (
-					(pr?.container && !pr.table && !pr.layout) ||
-					(parent !== undefined && parent !== curParent)
-				)
-					return false;
-			}
+			const struct = isStructuralChild(editor, b.type),
+				cpr = (struct && roleAt(curParent)) as BlockRole | undefined;
+			if (
+				(isDef(parent) && (req ? b.type !== req || (struct && parent !== curParent) : struct)) ||
+				(cpr?.container && !cpr.table && !cpr.layout)
+			)
+				return false;
 		}
-		if (parent === undefined) return true;
 		return (
-			(!parent ||
-				(!!backend.block(parent) &&
-					!someAncestor(parent, (c) => seen.has(c) || isIsland(c)) &&
-					!(someAncestor(parent, (_, p) => !!roleAt(p)?.layout) && ids.some(holdsLayout)))) &&
-			ids.every((id) => fitsIn(parent, backend.block(id)!.type))
+			!parent ||
+			!hasAncestor(
+				backend,
+				parent,
+				(c, p) =>
+					(seen.has(c) || isIsland(c) || (roleAt(p)?.layout && ids.some(holdsLayout))) as boolean
+			)
 		);
 	};
 
-	const addListener =
-		<T>(set: Set<T>) =>
-		(fn: T) => (set.add(fn), () => set.delete(fn));
-	const setDefs = <T>(map: Map<string, T>, src?: Record<string, T>, keep = false) => {
-		for (const [k, v] of Object.entries(src ?? {})) if (!keep || !map.has(k)) map.set(k, v);
-	};
-
-	const runHistory = (fn: () => ChangeReport | null): boolean => {
-		if (readonly) return false;
-		const id = isRange(selection) ? selection.anchor.block : null;
-		const before = id ? backend.textOf(id) : null;
+	let histSeq = 0;
+	const runHistory = (key: 'undo' | 'redo'): boolean => {
+		const mySeq = ++histSeq,
+			id = isRange(selection) && selection.anchor.block,
+			before = id && blockText(backend, id);
 		historyHook.restored = undefined;
-		const rep = fn();
+		const rep = backend[key]();
 		if (!rep) return false;
-		const restored = historyHook.restored;
+		const restored = (historyHook as HistoryHook).restored;
 		historyHook.restored = undefined;
-		if (restored !== undefined) return (setSelection(restoreSel(restored)), true);
-		if (id && before !== null && rep.dirty.size === 1 && rep.dirty.has(id) && backend.block(id)) {
-			const after = backend.textOf(id);
-			if (after !== before) setSelection(caret(id, after.length - textDiff(before, after).suffix));
+		if (histSeq !== mySeq) return true;
+		if (restored)
+			setSelection(
+				((isRange(restored.sel) &&
+					(restored.remoteSeq !== remoteSeq || bPorts.resolveSel) &&
+					resolveAnchors(restored)) ||
+					restored.sel) as Selection
+			);
+		else if (id && rep.dirty.size === 1 && rep.dirty.has(id) && get(id)) {
+			const after = blockText(backend, id);
+			if (after !== before)
+				setSelection(caret(id, after.length - textDiff(before as string, after).suffix));
 		}
 		return true;
 	};
 
+	const undo = () => runHistory('undo');
 	const editor: Editor = {
 		doc: backend,
 		backend,
 		blocks,
-		marks,
-		atoms,
+		marks: newMap(),
+		atoms: newMap(),
 		keymap,
 		defaultBlockType,
 		placeholder: options.placeholder ?? '',
@@ -433,28 +531,30 @@ export const buildEditor = (
 		},
 		setSelection,
 		transact,
-		undo: () => runHistory(() => backend.undo()),
-		redo: () => runHistory(() => backend.redo()),
+		undo: () =>
+			!readonly && ((bPorts.previewUndo as (() => boolean | undefined) | undefined)?.() ?? undo()),
+		redo: () => !readonly && runHistory('redo'),
 		onChange: addListener(changeListeners),
 		onSelection: addListener(selListeners),
 		subscribe: addListener(anyListeners),
-		invalidate: (ids) => {
-			const payload = ids ? [...ids] : null;
-			for (const fn of invalidateListeners) fn(payload);
-		},
+		invalidate: (ids) => fire(invalidateListeners, ids ? [...ids] : null),
 		onInvalidate: addListener(invalidateListeners),
-		roleOf,
+		roleOf: (type: string): BlockRole | undefined => blocks.get(type)?.role,
 		canPlace,
-		destroy: () => {
-			for (const fn of destroyHooks) fn();
+		destroy() {
+			fire(destroyHooks);
 			offBeforeRemote?.();
 			offBackend();
 			if (ownsBackend) backend.destroy();
-			for (const s of [changeListeners, selListeners, anyListeners, invalidateListeners, decos])
-				s.clear();
+			[changeListeners, selListeners, anyListeners, invalidateListeners, decos].forEach((s) =>
+				s.clear()
+			);
 		}
 	};
-	portsOf(editor).decos = decos;
+	const ePorts = portsOf(editor);
+	ePorts.decos = decos;
+	// Revocation restores the pre-composition selection even if the view became read-only.
+	ePorts.revoke = undo;
 
 	const applyDefs = (
 		src: {
@@ -463,32 +563,41 @@ export const buildEditor = (
 			atoms?: Record<string, AtomDef>;
 			keymap?: Record<string, KeyHandler>;
 		},
-		keep = false
+		keep?: boolean
 	) => {
-		setDefs(blocks, src.blocks, keep);
-		setDefs(marks, src.marks, keep);
-		setDefs(atoms, src.atoms, keep);
-		for (const [chord, fn] of Object.entries(src.keymap ?? {})) {
+		for (const n of ['blocks', 'marks', 'atoms'] as const) {
+			const s = src[n],
+				m = editor[n];
+			for (const k in s) if (!keep || !m.has(k)) m.set(k, s[k]! as never);
+		}
+		for (const chord in src.keymap) {
 			const k = normalizeChord(chord);
-			(keymap.get(k) ?? keymap.set(k, []).get(k)!).push(fn);
+			(keymap.get(k) ?? keymap.set(k, []).get(k)!).push(src.keymap[chord]!);
 		}
 	};
 	applyDefs(options);
-	for (const plugin of options.plugins ?? []) {
+	const hookMap: Record<string, Set<unknown>> = {
+		onBeforeCommit: beforeCommitHooks as Set<unknown>,
+		normalize: normalizeHooks as Set<unknown>,
+		decorate: decos as Set<unknown>,
+		onChange: changeListeners as Set<unknown>,
+		onDestroy: destroyHooks as Set<unknown>
+	};
+	options.plugins?.forEach((plugin) => {
 		const res = plugin(editor);
-		if (!res) continue;
+		if (!res) return;
 		applyDefs(res, true);
-		if (res.onBeforeCommit) beforeCommitHooks.push(res.onBeforeCommit);
-		if (res.normalize) normalizeHooks.push(res.normalize);
-		if (res.decorate) decos.add(res.decorate);
-		if (res.onChange) changeListeners.add(res.onChange);
-		if (res.onDestroy) destroyHooks.push(res.onDestroy);
-	}
+		for (const k in hookMap) {
+			const fn = (res as Record<string, unknown>)[k];
+			if (fn) hookMap[k]!.add(fn);
+		}
+	});
 
 	return editor;
 };
 
-export const createEditor = (options: EditorOptions = {}): Editor => {
-	const backend = options.backend ?? createLocalBackend({ initial: options.initial });
-	return buildEditor(backend, options, !options.backend);
-};
+export const createEditor = (options: EditorOptions = {}): Editor =>
+	buildEditor(options.backend ?? createLocalBackend(options), options, !options.backend);
+
+export const PREVIEW = Symbol();
+export type PreviewTx = Tx & { [PREVIEW]?: { final: boolean; alive?: () => boolean } };

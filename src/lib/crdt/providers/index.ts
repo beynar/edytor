@@ -134,9 +134,11 @@ export const bindProviders = (Y: EngineApi) => {
 				disableBc: disableBc || !!local,
 				connect: !local
 			});
+			let hydrated = false;
 			const dial = () => provider._destroyed || provider.connect();
 			provider.on('refused', ({ code }) => {
-				if (code === CLOSE.reseeded && loaded) {
+				if (local && !hydrated) access?.('read');
+				if (code === CLOSE.reseeded && hydrated) {
 					void release?.();
 					void idb.clearDocument(persistName!);
 				}
@@ -171,7 +173,7 @@ export const bindProviders = (Y: EngineApi) => {
 					(p: EdytorSyncPayload) =>
 						local({
 							...p,
-							synced: (x) => (p.synced(x), dial()),
+							synced: (x) => ((hydrated = true), p.synced(x), dial()),
 							failed: (error, x) => (p.failed?.(error, x), dial())
 						}),
 					local

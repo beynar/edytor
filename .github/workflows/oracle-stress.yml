@@ -1,0 +1,40 @@
+name: Oracle stress
+
+on:
+  schedule:
+    - cron: '47 3 * * *'
+    - cron: '23 5 * * 0'
+  workflow_dispatch:
+    inputs:
+      profile:
+        type: choice
+        options: [nightly, weekly]
+        default: nightly
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PROFILE: ${{ github.event.schedule == '23 5 * * 0' && 'weekly' || inputs.profile || 'nightly' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - if: env.PROFILE == 'weekly'
+        run: pnpm exec playwright install --with-deps chromium firefox webkit
+      - name: Run and record the replay commands and shrunk failures
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/oracle-stress.mjs "$PROFILE" "$(( (GITHUB_RUN_NUMBER - 1) * 2048 ))" 2>&1 | tee oracle-stress.log
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: oracle-stress-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            oracle-stress.log
+            .artifacts/
+          retention-days: 30

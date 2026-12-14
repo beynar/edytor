@@ -224,7 +224,8 @@ const addDefaultAttrs = (
 		if (data.headerColumn) out[`${ED}table-header-column`] = 'true';
 		out[`${ED}table-full-width`] = `${data.fullWidth !== false}`;
 	} else if (type === 'tableRow' || type === 'tableCell') {
-		out[`${ED}table-${type === 'tableRow' ? 'row' : 'cell'}`] = '';
+		out.role = type === 'tableRow' ? 'row' : 'cell';
+		out[`${ED}table-${out.role}`] = '';
 	} else if (type === 'columns' || type === 'column') {
 		out.class = `v9-${type}`;
 		out[`${ED}${type}`] = '';
@@ -620,8 +621,10 @@ export const staticTree = (doc: JsonDoc | null | undefined, kinds?: KindsInput):
 				} else {
 					const sp = tableGrid.spans.get(spec);
 					if (sp) {
-						if (sp.cs > 1) outerAttrs[`${ED}table-colspan`] = `${sp.cs}`;
-						if (sp.rs > 1) outerAttrs[`${ED}table-rowspan`] = `${sp.rs}`;
+						if (sp.cs > 1)
+							outerAttrs['aria-colspan'] = outerAttrs[`${ED}table-colspan`] = `${sp.cs}`;
+						if (sp.rs > 1)
+							outerAttrs['aria-rowspan'] = outerAttrs[`${ED}table-rowspan`] = `${sp.rs}`;
 						const s = `grid-column:${sp.c + 1}/span ${sp.cs};grid-row:${sp.r + 1}/span ${sp.rs}`;
 						outerAttrs.style = outerAttrs.style ? `${outerAttrs.style};${s}` : s;
 					}
@@ -674,6 +677,7 @@ export const staticTree = (doc: JsonDoc | null | undefined, kinds?: KindsInput):
 									{
 										[CHILDREN]: '',
 										[`${ED}table-grid`]: '',
+										role: 'table',
 										...(gridStyle ? { style: gridStyle } : {})
 									},
 									renderBlocks(childSpecs, id || null, depth + 1, g.hasSpans ? g : undefined)

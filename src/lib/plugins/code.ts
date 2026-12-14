@@ -1,3 +1,4 @@
+import { isString } from '../utils/collections.js';
 import {
 	createHighlighter,
 	type Highlighter,
@@ -5,9 +6,16 @@ import {
 } from '@tanstack/highlight/core';
 import { jsx } from '@tanstack/highlight/languages/jsx';
 import { insertDefaultInTx, insertText } from '../commands/text.js';
-import { isMacPlatform } from '../core/editor.js';
+import { isMacPlatform, isReadonly } from '../core/editor.js';
 import { runsText, str } from '../core/local.js';
-import { caret, isCollapsed, isRange, orderedRange, rangeSelection } from '../core/selection.js';
+import {
+	caret,
+	isCollapsed,
+	isRange,
+	orderedRange,
+	rangeSelection,
+	point
+} from '../core/selection.js';
 import type {
 	BlockDef,
 	BlockId,
@@ -225,7 +233,7 @@ export const codePlugin = (): Plugin => (editor) => {
 				select,
 				'change',
 				() =>
-					!ed.readonly &&
+					!isReadonly(ed) &&
 					ed.transact(
 						(tx) =>
 							tx.doc.block(block.id)?.type === CODE &&
@@ -240,7 +248,7 @@ export const codePlugin = (): Plugin => (editor) => {
 			});
 			const sync = (b: BlockRecord) => {
 				select.value = resolveLanguage(b.data.language).id;
-				select.disabled = ed.readonly;
+				select.disabled = isReadonly(ed);
 			};
 			sync(block);
 			host.append(contentSlot, childrenSlot);
@@ -271,9 +279,7 @@ export const codePlugin = (): Plugin => (editor) => {
 				to = off > ind || (off === ls && ind > ls) ? ind : ls;
 			return (
 				stopCap(ed),
-				ed.setSelection(
-					extend ? rangeSelection(sel.anchor, { block: id, offset: to }) : caret(id, to)
-				),
+				ed.setSelection(extend ? rangeSelection(sel.anchor, point(id, to)) : caret(id, to)),
 				true
 			);
 		});
@@ -305,7 +311,7 @@ export const codePlugin = (): Plugin => (editor) => {
 			'mod+shift+arrowleft': smartHome(1, 1),
 			tab: withCode((ed) => insertText(ed, '  ')),
 			'shift+tab': withCode((ed, id, sel, text) => {
-				if (ed.readonly) return false;
+				if (isReadonly(ed)) return false;
 				const r = orderedRange(ed.doc, sel)!,
 					cuts: [number, number][] = [];
 				for (let ls = lineStart(text, r.start.offset), p: number; ; ls = p + 1) {
@@ -380,7 +386,7 @@ export const codePlugin = (): Plugin => (editor) => {
 			}
 			if (!del && isPer(rawIns) && ds?.[0] === block && ds[1] === offset && now - ds[2] < 150)
 				return void set(offset + 2, '  ');
-			if (len !== 1 || del || typeof ins !== 'string' || ins.length !== 1) return;
+			if (len !== 1 || del || !isString(ins) || ins.length !== 1) return;
 			const next = text[offset] ?? '',
 				close = PAIRS[ins];
 			if (tx.origin === 'dom-adopt')

@@ -16,11 +16,9 @@
 		childrenSlot: HTMLElement;
 	} = $props();
 
-	const attach = (node: HTMLElement, target: HTMLElement) => {
-		node.replaceChildren(target);
-	};
+	const put = (target: HTMLElement) => (node: HTMLElement) => void node.replaceChildren(target);
 </script>
 
-{#snippet content()}<span style="display:contents" use:attach={contentSlot}></span>{/snippet}
-{#snippet children()}<span style="display:contents" use:attach={childrenSlot}></span>{/snippet}
+{#snippet content()}<span style="display:contents" {@attach put(contentSlot)}></span>{/snippet}
+{#snippet children()}<span style="display:contents" {@attach put(childrenSlot)}></span>{/snippet}
 {@render snippet({ block, editor, content, children })}

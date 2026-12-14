@@ -105,27 +105,40 @@ test.describe('undo and redo right after a mouse gesture', () => {
 		issues.assertClean();
 	});
 
-	test('P dragged below Z by its grip, then Mod+Z and Mod+Shift+Z', async ({ page }) => {
-		const issues = trackPageIssues(page);
-		await open(page);
-		await page.locator('[data-edytor]').focus();
-		const at = await reachGrip(page, 'P');
-		await page.mouse.down();
-		const z = await textBox(page, 'Z');
-		await walk(page, at, { x: z.x + 8, y: z.y + z.height * 0.85 }, 6);
-		await expect(indicator(page)).toHaveAttribute('data-position', 'after');
-		await page.mouse.up();
-		await expect.poll(() => tree(page)).toEqual([LAYOUT, 'Z', 'P']);
-		expect(await selected(page)).toEqual(['P']);
+	for (const focused of [true, false])
+		test(`P dragged below Z by its grip, then Mod+Z and Mod+Shift+Z (focused=${focused})`, async ({
+			page
+		}) => {
+			const issues = trackPageIssues(page);
+			await open(page);
+			if (focused) await page.locator('[data-edytor]').focus();
+			const at = await reachGrip(page, 'P');
+			await page.mouse.down();
+			const z = await textBox(page, 'Z');
+			await walk(page, at, { x: z.x + 8, y: z.y + z.height * 0.85 }, 6);
+			await expect(indicator(page)).toHaveAttribute('data-position', 'after');
+			await page.mouse.up();
+			await expect.poll(() => tree(page)).toEqual([LAYOUT, 'Z', 'P']);
+			expect(await selected(page)).toEqual(['P']);
 
-		await page.keyboard.press('ControlOrMeta+z');
-		await expect.poll(() => tree(page)).toEqual(['P', LAYOUT, 'Z']);
-		await page.keyboard.press('ControlOrMeta+Shift+z');
-		await expect.poll(() => tree(page)).toEqual([LAYOUT, 'Z', 'P']);
-		await page.keyboard.press('ControlOrMeta+z');
-		await expect.poll(() => tree(page)).toEqual(['P', LAYOUT, 'Z']);
-		issues.assertClean();
-	});
+			await page.keyboard.press('ControlOrMeta+z');
+			await expect.poll(() => tree(page)).toEqual(['P', LAYOUT, 'Z']);
+			await page.keyboard.press('ControlOrMeta+Shift+z');
+			await expect.poll(() => tree(page)).toEqual([LAYOUT, 'Z', 'P']);
+			await page.keyboard.press('ControlOrMeta+z');
+			await expect.poll(() => tree(page)).toEqual(['P', LAYOUT, 'Z']);
+			if (!focused) {
+				await page.evaluate(() => {
+					const input = document.body.appendChild(document.createElement('input'));
+					input.focus();
+					input.blur();
+				});
+				await page.keyboard.press('ControlOrMeta+Shift+z');
+				await frames(page);
+				expect(await tree(page)).toEqual(['P', LAYOUT, 'Z']);
+			}
+			issues.assertClean();
+		});
 
 	test('B dragged out of its column (the layout dissolves), then Mod+Z and Mod+Shift+Z', async ({
 		page

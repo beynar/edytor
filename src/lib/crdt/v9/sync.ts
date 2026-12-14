@@ -205,8 +205,11 @@ export const connectSync = (backend: CrdtBackend, options: SyncOptions): SyncHan
 			provider.on('failed', markFailed);
 			provider.on('refused', (refusal) => {
 				failed = true;
+				// Neither transport can retain new edits after a failed local
+				// load and a terminal refusal. Leave the unread store untouched.
+				if (local && !local.synced) setAccess('read');
 				options.onRefused?.(refusal);
-				if (refusal.code === 4410) {
+				if (refusal.code === 4410 && (!local || local.synced)) {
 					void Promise.resolve(
 						idbApi && idb?.destroy().then(() => idbApi.clearDocument(persistName))
 					).finally(() => !destroyed && options.onReseed?.());

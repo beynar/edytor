@@ -1,6 +1,7 @@
+import { selectionOf, roleFor } from '../core/access.js';
 import { blocksSelection, isBlocks } from '../core/selection.js';
 import type { BlockId, Editor, Selection } from '../core/types.js';
-import { elOf } from '../utils/dom.js';
+import { prevent, elOf } from '../utils/dom.js';
 import { BLOCK_ATTR, CONTENT_ATTR, ga, getSelectionFor } from '../view/domSelection.js';
 import { createOverlay } from '../view/overlay.js';
 import { domEl, flushFns, on, rect, stopEv } from './dom.js';
@@ -115,7 +116,7 @@ export const attachMarquee = (
 				const el = els.get(id),
 					b = edDoc.block(id);
 				if (!el || !b) continue;
-				const role = editor.roleOf(b.type),
+				const role = roleFor(editor, b.type),
 					r = rect(el),
 					has = r.right > r.left || r.bottom > r.top;
 				if (role?.layout || (role?.container && !role.table)) {
@@ -160,7 +161,7 @@ export const attachMarquee = (
 			return;
 		armed = true;
 		active = cancelled = false;
-		prevSel = editor.selection;
+		prevSel = selectionOf(editor);
 		shiftIds = e.shiftKey && isBlocks(prevSel) ? [...prevSel.ids] : [];
 		sx0 = (lx = e.clientX) + sx();
 		sy0 = (ly = e.clientY) + sy();
@@ -171,12 +172,12 @@ export const attachMarquee = (
 		if (
 			destroyed ||
 			e.button !== 0 ||
-			!isBlocks(editor.selection) ||
+			!isBlocks(selectionOf(editor)) ||
 			!(t instanceof Node) ||
 			host.contains(t)
 		)
 			return;
-		if (e.shiftKey) return void ((surface === host || !surface.contains(t)) && e.preventDefault());
+		if (e.shiftKey) return void ((surface === host || !surface.contains(t)) && prevent(e));
 		if (
 			elOf(t)?.closest(
 				`[${E}keep-selection],[${E}block-handle],[${E}table-chrome],[role="menu"],[role="dialog"],[role="toolbar"]`
@@ -188,14 +189,14 @@ export const attachMarquee = (
 	};
 
 	const onPointerMove = (e: MouseEvent) => {
-		if (cancelled) return e.preventDefault();
+		if (cancelled) return prevent(e);
 		if (!armed || destroyed) return;
 		if (!active) {
 			if (Math.hypot(e.clientX + sx() - sx0, e.clientY + sy() - sy0) < threshold) return;
 			active = true;
 			getSelectionFor(host)?.removeAllRanges();
 		}
-		e.preventDefault();
+		prevent(e);
 		updateBoxAndSelection(e.clientX, e.clientY);
 		if (raf === null && win?.requestAnimationFrame) raf = win.requestAnimationFrame(tickScroll);
 	};
@@ -221,7 +222,7 @@ export const attachMarquee = (
 	const onPointerUp = (e: MouseEvent) => {
 		if (!cancelled) return finish();
 		cancelled = false;
-		e.preventDefault();
+		prevent(e);
 		editor.setSelection(prevSel);
 		queueMicrotask(() => ((suppressClick = false), editor.setSelection(prevSel)));
 	};

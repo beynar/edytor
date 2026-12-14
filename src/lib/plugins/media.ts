@@ -1,3 +1,5 @@
+import { isString } from '../utils/collections.js';
+import { isReadonly } from '../core/editor.js';
 import { registerFilePasteHandler } from '../commands/clipboard.js';
 import { nextId, portsOf, str as strVal } from '../core/local.js';
 import { blocksSelection, isBlocks } from '../core/selection.js';
@@ -183,7 +185,7 @@ export const safeMediaSrc = (value: unknown): string | null => {
 /** Allow `http(s):`, `blob:`, safe same-origin `/...` paths, or safe raster `data:image/*` (excluding `svg`) URLs. */
 export const safeImageSrc = (value: unknown): string | null => {
 	const media = safeMediaSrc(value);
-	if (media || typeof value !== 'string') return media;
+	if (media || !isString(value)) return media;
 	const t = value.trim();
 	return /^\/(?!\/)|^data:image\/(?!svg)[a-z0-9.+-]+[;,]/i.test(t) ? t : null;
 };
@@ -334,7 +336,7 @@ const insertChecked = (
 
 /** Insert an `image` void block after the selection (rejects unsafe URLs). */
 export const insertImage = (editor: Editor, input: string | ImageAttrs): BlockId | undefined => {
-	const a: ImageAttrs = typeof input === 'string' ? { src: input } : input;
+	const a: ImageAttrs = isString(input) ? { src: input } : input;
 	return insertChecked(editor, 'image', 'src', safeImageSrc(a.src), {
 		alt: optStr(a.alt),
 		caption: optStr(a.caption),
@@ -458,7 +460,7 @@ const voidPlugin =
 							'change',
 							() => {
 								const file = input.files?.[0];
-								if (!file || ed.readonly) return;
+								if (!file || isReadonly(ed)) return;
 								void Promise.resolve(upload(file)).then((url) =>
 									patchMedia(ed, id, type as MediaKind, url, file)
 								);
@@ -490,7 +492,7 @@ export const imagePlugin = (opts: MediaPluginOptions = {}): Plugin =>
 
 			return (b) => {
 				const d = b.data,
-					ro = ed.readonly,
+					ro = isReadonly(ed),
 					ds = figure.dataset,
 					al = d?.align;
 				ds.align = al === 'left' || al === 'right' ? al : 'center';
@@ -536,7 +538,7 @@ export const imagePlugin = (opts: MediaPluginOptions = {}): Plugin =>
 												st.width = `${latestW}px`;
 											},
 											onEnd: (commit) =>
-												commit && !ed.readonly && latestW !== initW
+												commit && !isReadonly(ed) && latestW !== initW
 													? ed.transact(
 															(tx) =>
 																tx.doc.block(id)?.type === I &&
@@ -687,7 +689,7 @@ export const pagePlugin = (opts: PagePluginOptions = {}): Plugin =>
 			return (b) => {
 				block = b;
 				const d = b.data,
-					icon = typeof d?.icon === 'string' ? d.icon : '📄',
+					icon = isString(d?.icon) ? d.icon : '📄',
 					title = strVal(d?.title) || UNTITLED;
 				btn.textContent = icon ? `${icon} ${title}` : title;
 			};

@@ -28,11 +28,11 @@
 		keymap,
 		defaultBlockType,
 		placeholder,
-		readonly = false,
-		translate = 'no',
-		spellcheck = true,
-		autocorrect = 'off',
-		autocomplete = 'off',
+		readonly,
+		translate,
+		spellcheck,
+		autocorrect,
+		autocomplete,
 		autocapitalize,
 		ssr,
 		ssrDoc,
@@ -41,9 +41,9 @@
 		'aria-label': ariaLabel,
 		'aria-labelledby': ariaLabelledby,
 		'aria-describedby': ariaDescribedby,
-		class: className = '',
+		class: className,
 		children,
-		editor = $bindable<Editor | undefined>(undefined)
+		editor = $bindable<Editor | undefined>()
 	}: {
 		backend: DocBackend;
 		initial?: JsonDoc;
@@ -71,70 +71,54 @@
 		editor?: Editor;
 	} = $props();
 
-	const ed = untrack(() =>
-		buildEditor(backend, {
-			initial,
-			plugins,
-			blocks: adaptBlocks(blocks),
-			marks: adaptMarks(marks),
-			keymap,
-			defaultBlockType,
-			placeholder,
-			readonly
-		})
+	let lastRo!: boolean;
+	const ed = untrack(
+		() => (
+			(lastRo = !!readonly),
+			buildEditor(backend, {
+				initial,
+				plugins,
+				blocks: adaptBlocks(blocks),
+				marks: adaptMarks(marks),
+				keymap,
+				defaultBlockType,
+				placeholder,
+				readonly: lastRo
+			})
+		)
 	);
 	editor = ed;
 	setEdytorContext(ed);
 
-	let lastRo = untrack(() => readonly);
 	$effect(() => {
-		if (readonly !== lastRo) ed.readonly = lastRo = readonly;
+		const ro = !!readonly;
+		if (ro !== lastRo) ed.readonly = lastRo = ro;
 	});
 
-	const attach = (node: HTMLDivElement, pb: DocBackend | null) => {
-		let cleanup: (() => void) | undefined;
-		const mountMode = (next: DocBackend | null) => {
-			cleanup?.();
+	const from = Object.fromEntries;
+	const activePreview = $derived(previewBackend ?? null);
+	const attach = (node: HTMLDivElement) => {
+		const next = activePreview;
+		return untrack(() => {
 			if (next) {
-				const ped = untrack(() =>
-					buildEditor(next, {
-						blocks: Object.fromEntries(ed.blocks),
-						marks: Object.fromEntries(ed.marks),
-						atoms: Object.fromEntries(ed.atoms),
-						defaultBlockType,
-						readonly: true
-					})
-				);
+				const ped = buildEditor(next, {
+					blocks: from(ed.blocks),
+					marks: from(ed.marks),
+					atoms: from(ed.atoms),
+					defaultBlockType,
+					readonly: true
+				});
+				node.setAttribute('data-edytor', '');
 				node.contentEditable = 'false';
 				const r = createRenderer(ped, node);
 				r.renderAll();
-				cleanup = () => {
+				return () => {
 					r.destroy();
 					ped.destroy();
 				};
-			} else {
-				const handle = attachEdytor(
-					ed,
-					node,
-					untrack(() => autocorrect),
-					untrack(() => autocomplete)
-				);
-				cleanup = () => handle.destroy();
 			}
-		};
-		mountMode(pb);
-		return {
-			update: (next: DocBackend | null) => {
-				if (next !== pb) {
-					pb = next;
-					mountMode(pb);
-				}
-			},
-			destroy: () => {
-				cleanup?.();
-				cleanup = undefined;
-			}
-		};
+			return attachEdytor(ed, node, autocorrect, autocomplete);
+		});
 	};
 
 	onDestroy(ed.destroy);
@@ -142,16 +126,16 @@
 
 <div
 	{id}
-	class={className}
+	class={className ?? ''}
 	data-edytor=""
 	aria-busy={previewBackend ? true : undefined}
 	aria-label={ariaLabel}
 	aria-labelledby={ariaLabelledby}
 	aria-describedby={ariaDescribedby}
-	{translate}
-	{spellcheck}
+	translate={translate ?? 'no'}
+	spellcheck={spellcheck ?? true}
 	{autocapitalize}
-	use:attach={previewBackend}
+	{@attach attach}
 >
 	{#if !BROWSER && ssr !== false}
 		<SsrNodes nodes={ssrDoc ? staticTree(ssrDoc, ed) : staticTreeFromEditor(ed)} />

@@ -614,7 +614,11 @@
 		};
 	};
 
+	const keepBlocks: Plugin = (editor) => ({
+		onBeforeCommit: () => editor.selection?.kind !== 'blocks'
+	});
 	const plugins = $derived<Plugin[]>([
+		...(data.keepBlocks ? [keepBlocks] : []),
 		richTextPlugin(),
 		markdownShortcutsPlugin(),
 		codePlugin(),

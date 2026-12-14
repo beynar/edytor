@@ -175,15 +175,24 @@ test.describe('table: keys in a cell', () => {
 	// offset that is also the next line's start). Linux's fonts wrap the page's
 	// that way too: shown there, the browser's own ArrowUp left the cell for
 	// the row's other cell (DOM order).
-	for (const font of ['', 'monospace'])
-		test(`a wrapped cell: the arrows move through its lines, and leave it only from its edge lines${font ? ` (${font})` : ''}`, async ({
+	for (const [font, bold] of [
+		['', false],
+		['monospace', false],
+		['monospace', true]
+	] as const)
+		test(`a wrapped cell: the arrows move through its lines, and leave it only from its edge lines${font ? ` (${font})` : ''}${bold ? ' mixed marks' : ''}`, async ({
 			page
 		}) => {
 			const issues = trackPageIssues(page);
 			await open(page);
 			if (font) await page.addStyleTag({ content: `[data-edytor-table] { font-family: ${font} }` });
 			await clickEnd(page, 'C');
+			if (bold) await page.keyboard.press('ControlOrMeta+b');
 			await page.keyboard.type(' and then a long sentence that wraps over several lines here');
+			if (bold)
+				await expect(
+					page.locator('[data-edytor-block="C"] strong, [data-edytor-block="C"] b')
+				).toContainText('and then');
 			/** The offsets where `id`'s line boxes start (the first at 0), from its characters' boxes. */
 			const starts = () =>
 				page.evaluate(() => {
@@ -198,7 +207,9 @@ test.describe('table: keys in a cell', () => {
 						for (let i = 0; i < length; i++) {
 							range.setStart(leaf, i);
 							range.setEnd(leaf, i + 1);
-							const rect = range.getClientRects()[0];
+							// At a soft wrap WebKit can prepend a zero-width box on the
+							// previous line. Measure the box that actually paints the glyph.
+							const rect = [...range.getClientRects()].find((box) => box.width > 0);
 							if (rect && rect.top > top + rect.height / 2) {
 								out.push(at + i);
 								top = rect.top;

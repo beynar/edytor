@@ -1,19 +1,24 @@
+import { prevent } from '../utils/dom.js';
+import { isReadonly } from '../core/editor.js';
 import {
 	deleteBlocks,
 	duplicateBlock,
 	duplicateBlocks,
 	moveBlocksStep
 } from '../commands/blocks.js';
-import { toggleMark as toggleMarkCmd } from '../commands/text.js';
+import { stopCap, toggleMark as toggleMarkCmd } from '../commands/text.js';
 import { pruneMoveIds, sameMarks } from '../core/local.js';
 import {
 	blocksInRange,
 	caret,
 	isBlocks,
 	isCollapsed,
+	isExpanded,
+	isCaret,
 	isRange,
 	orderedRange,
-	sameSelection
+	sameSelection,
+	point
 } from '../core/selection.js';
 import type { BlockId, BlockRole, Editor, KeyHandler, Marks, Selection } from '../core/types.js';
 import { blockMenuEnglish, codeEnglish, richTextEnglish } from '../labels.js';
@@ -136,19 +141,17 @@ const readToolbarState = (
 	if (collapsed) {
 		marks = { ...(sel.marks ?? editor.doc.marksAt(r.start)) };
 	} else if (r.start.offset < editor.doc.lengthOf(r.start.block)) {
-		marks = editor.doc.marksAt({ block: r.start.block, offset: r.start.offset + 1 });
+		marks = editor.doc.marksAt(point(r.start.block, r.start.offset + 1));
 	} else {
 		const nonEmpty = blocksInRange(editor.doc, r.start, r.end).find(
 			(id, i) => i > 0 && editor.doc.lengthOf(id) > 0
 		);
-		marks = nonEmpty
-			? editor.doc.marksAt({ block: nonEmpty, offset: 1 })
-			: editor.doc.marksAt(r.start);
+		marks = nonEmpty ? editor.doc.marksAt(point(nonEmpty, 1)) : editor.doc.marksAt(r.start);
 	}
 
 	return {
 		visible:
-			!editor.readonly && !collapsed && !dismissed && !findControllerOf(editor)?.state().open,
+			!isReadonly(editor) && !collapsed && !dismissed && !findControllerOf(editor)?.state().open,
 		marks,
 		blockType: editor.doc.block(r.start.block)?.type ?? null,
 		collapsed,
@@ -204,7 +207,7 @@ export const createToolbarController = (
 		if (!sameSelection(sel, lastSelection)) {
 			lastSelection = sel;
 			dismissed = false;
-			if (!isRange(sel) || isCollapsed(sel)) cachedRect = null;
+			if (!isExpanded(sel)) cachedRect = null;
 		}
 		emitIfChanged();
 	});
@@ -220,7 +223,7 @@ export const createToolbarController = (
 	const handleKeyDown = (e: KeyboardEvent, dir?: TextDirection, itemCount?: number): boolean => {
 		const direction = dir ?? opts.dir ?? 'ltr';
 		if (e.key === 'Escape') {
-			e.preventDefault();
+			prevent(e);
 			dismissed = true;
 			opts.onEscape?.();
 			emitIfChanged();
@@ -252,7 +255,7 @@ export const createToolbarController = (
 						? wrap(activeIndex + delta, count)
 						: Math.max(0, activeIndex + delta);
 
-		e.preventDefault();
+		prevent(e);
 		activeIndex = nextIndex;
 		controls[nextIndex]?.focus();
 		emitIfChanged();
@@ -261,7 +264,7 @@ export const createToolbarController = (
 
 	const anchorRect = (host: HTMLElement): AnchorRect | null => {
 		const sel = editor.selection;
-		if (!isRange(sel) || isCollapsed(sel)) return (cachedRect = null);
+		if (!isExpanded(sel)) return (cachedRect = null);
 
 		const dom = getSelectionFor(host);
 		if (dom && dom.rangeCount > 0 && dom.anchorNode && host.contains(dom.anchorNode)) {
@@ -409,13 +412,12 @@ export const createSlashMenuController = (
 
 	const close = () => {
 		if (!st.open) return;
-		if (triggerBlock !== null && !insertMode)
-			dismissed = { block: triggerBlock, offset: triggerOffset };
+		if (triggerBlock !== null && !insertMode) dismissed = point(triggerBlock, triggerOffset);
 		resetSlash();
 	};
 
 	const openInsert = (blockId: BlockId, place: 'before' | 'after' = 'after') => {
-		if (editor.readonly || !editor.doc.block(blockId)) return;
+		if (isReadonly(editor) || !editor.doc.block(blockId)) return;
 		insertMode = { blockId, place };
 		st.open = true;
 		st.query = '';
@@ -455,7 +457,7 @@ export const createSlashMenuController = (
 
 		resetSlash(true);
 
-		editor.backend.stopCapturing();
+		stopCap(editor);
 		let targetId = blockId;
 		if (pendingInsert) {
 			const pos = editor.doc.positionOf(pendingInsert.blockId);
@@ -477,14 +479,14 @@ export const createSlashMenuController = (
 		}
 
 		item.run(editor, targetId);
-		editor.backend.stopCapturing();
+		stopCap(editor);
 		return true;
 	};
 
 	const syncFromEditor = () => {
 		if (insertMode) return;
 		const sel = editor.selection;
-		if (editor.readonly || !isRange(sel) || !isCollapsed(sel)) return resetSlash(true);
+		if (isReadonly(editor) || !isCaret(sel)) return resetSlash(true);
 
 		const { block: blockId, offset } = sel.anchor;
 		if (!isColorableBlock(editor, blockId)) return resetSlash(true);
@@ -950,7 +952,7 @@ export const createBlockMenuController = (
 	};
 
 	const open = (id: BlockId, trigger?: HTMLElement | null): boolean => {
-		if (editor.readonly) return false;
+		if (isReadonly(editor)) return false;
 		let targetId: BlockId | null = id;
 		while (targetId) {
 			const b = editor.doc.block(targetId);
@@ -1007,7 +1009,7 @@ export const createBlockMenuController = (
 	};
 
 	const activate = (actionId: string): boolean => {
-		if (!st.isOpen || !st.blockId || editor.readonly) return false;
+		if (!st.isOpen || !st.blockId || isReadonly(editor)) return false;
 		const item = findItemById(actionId);
 		if (!item || item.disabled) return false;
 		if (item.submenu && !item.run) return openSubmenu(item.submenu);
@@ -1037,7 +1039,7 @@ export const createBlockMenuController = (
 		const cur = inSub ? st.submenuIndex : st.selectedIndex;
 
 		if (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Home' || k === 'End') {
-			e.preventDefault();
+			prevent(e);
 			const next =
 				k === 'Home'
 					? firstEnabledIndex(list)
@@ -1050,7 +1052,7 @@ export const createBlockMenuController = (
 			return true;
 		}
 		if (k === 'Escape' || (inSub && k === closeSubKey)) {
-			e.preventDefault();
+			prevent(e);
 			if (inSub) closeSubmenu();
 			else close('escape');
 			return true;
@@ -1058,11 +1060,11 @@ export const createBlockMenuController = (
 		if (!inSub && k === openSubKey) {
 			const active = list[cur];
 			return active?.submenu && !active.disabled
-				? (e.preventDefault(), openSubmenu(active.submenu))
+				? (prevent(e), openSubmenu(active.submenu))
 				: false;
 		}
 		if (k === 'Enter' || k === ' ') {
-			e.preventDefault();
+			prevent(e);
 			const active = list[cur];
 			if (!active || active.disabled) return false;
 			return !inSub && active.submenu ? openSubmenu(active.submenu) : activate(active.id);

@@ -121,6 +121,10 @@ test.describe('the first press after a handle drag-and-drop, on the chrome', () 
 		await expect(menu).toHaveCount(1);
 
 		// First press outside the menu closes it cleanly.
+		// The intro can be above the viewport after centering the quote.
+		await page.locator('[data-edytor-block="page-section-intro"]').scrollIntoViewIfNeeded();
+		await frames(page);
+		await expect(menu).toHaveCount(1);
 		const t = await textBox(page, 'page-section-intro');
 		const end: Point = { x: t.x + t.width - 1, y: t.y + t.height / 2 };
 		await walk(page, { x: end.x - 19, y: end.y - 6 }, end, 3);

@@ -1,3 +1,4 @@
+import { isArr, isString, max, newMap, newSet } from '../../utils/collections.js';
 import { DEV } from 'esm-env';
 import type { EngineApi, EngineDoc, EngineNode } from '../engine-api.js';
 import { DOC_DATA_ROOT, TYPE } from '../schema.js';
@@ -38,12 +39,15 @@ export type DocBase = {
 export const docReads = (c: DocBase) => {
 	const { doc, runsView, roles } = c;
 	const view = (): ModelView => runsView.view();
+	const nodeOf = (id: BlockId) => blockNodeOf(doc, id);
+	const clone = (d: unknown): JsonObj | undefined =>
+		d != null ? (cloneJsonSafe(d) as JsonObj) : undefined;
 
 	const dataNode = (id?: BlockId, inlineId?: string): EngineNode | undefined =>
 		id === undefined
 			? doc.get(DOC_DATA_ROOT)
 			: inlineId === undefined
-				? (blockNodeOf(doc, id) ?? undefined)
+				? (nodeOf(id) ?? undefined)
 				: (findAtom(view().own, id, inlineId)?.node as EngineNode | undefined);
 
 	const targetNode = (target: DataTarget): EngineNode | undefined => {
@@ -55,23 +59,21 @@ export const docReads = (c: DocBase) => {
 	const typeIn = (v: ModelView, id: BlockId): string | undefined => {
 		const raw = v.blocks.get(id)?.type;
 		const t =
-			runsView.displayType(id) ??
-			(raw && raw !== 'unknown' ? raw : blockNodeOf(doc, id)?.getAttr(TYPE));
-		return typeof t === 'string' ? t : undefined;
+			runsView.displayType(id) ?? (raw && raw !== 'unknown' ? raw : nodeOf(id)?.getAttr(TYPE));
+		return isString(t) ? t : undefined;
 	};
 	const blockTypeOf = (id: BlockId): string | undefined => typeIn(view(), id);
 
 	const blockDataOf = (id: BlockId): Record<string, unknown> | undefined => {
-		const node = blockNodeOf(doc, id);
-		const d = node && readData(node);
-		return d != null ? (cloneJsonSafe(d) as JsonObj) : undefined;
+		const node = nodeOf(id);
+		return node ? clone(readData(node)) : undefined;
 	};
 
-	const docData = (): JsonObj => cloneJsonSafe(readData(dataNode()!) ?? {});
+	const docData = (): JsonObj => clone(readData(dataNode()!)) ?? {};
 
 	const dataItemIds = (target: DataTarget, path: readonly string[]): string[] => {
 		const node = targetNode(target);
-		return node && Array.isArray(path) ? itemIds(node, path) : [];
+		return node && isArr(path) ? itemIds(node, path) : [];
 	};
 
 	const dataPreview = (target: DataTarget, pending: readonly DataPatch[]) =>
@@ -83,11 +85,11 @@ export const docReads = (c: DocBase) => {
 	const blockJSONIn = (v: ModelView, id: BlockId): JSONBlock => {
 		const rec = v.blocks.get(id);
 		const type = typeIn(v, id);
-		if (DEV && type === undefined && blockNodeOf(doc, id) !== null && !holdsPending(doc))
+		if (DEV && type === undefined && nodeOf(id) !== null && !holdsPending(doc))
 			throw new Error(`[edytor-doc] block ${id} has no type`);
 		const content = runsView.contentJSON(id) as JSONBlock['content'] & unknown[];
 		const kids = v.kids.get(id);
-		const data = rec ? (rec.data != null ? cloneJsonSafe(rec.data) : {}) : (blockDataOf(id) ?? {});
+		const data = (rec ? clone(rec.data) : blockDataOf(id)) ?? {};
 		return {
 			type: type ?? '',
 			id,
@@ -98,10 +100,10 @@ export const docReads = (c: DocBase) => {
 	};
 	const blockJSON = (id: BlockId): JSONBlock => blockJSONIn(view(), id);
 
-	const slotsOf = (v: ModelView) =>
-		(v as { slots?: ReadonlyMap<BlockId, { parent: BlockId | null }> }).slots!;
+	type Slotted = ModelView & { slots: ReadonlyMap<BlockId, { parent: BlockId | null }> };
 	const positionOf = (id: BlockId): Destination | null => modelPositionOf(doc, id);
-	const parentOf = (id: BlockId): BlockId | null => slotsOf(view()).get(id)?.parent ?? null;
+	const parentOf = (id: BlockId): BlockId | null =>
+		(view() as Slotted).slots.get(id)?.parent ?? null;
 
 	const pathOf = (id: BlockId): number[] | null => {
 		const v = view();
@@ -117,7 +119,7 @@ export const docReads = (c: DocBase) => {
 
 	const ancestorsOf = (id: BlockId, v: ModelView = view()): BlockId[] => {
 		const out: BlockId[] = [],
-			slots = slotsOf(v);
+			{ slots } = v as Slotted;
 		for (let p = slots.get(id)?.parent ?? null; p !== null; p = slots.get(p)?.parent ?? null)
 			out.push(p);
 		return out;
@@ -132,13 +134,10 @@ export const docReads = (c: DocBase) => {
 	};
 
 	const rp = rolePreds(roles, blockTypeOf, parentOf, ancestorsOf, childrenIds);
-	const { isIsland, isTable, isTableRow } = rp;
-
-	const islandOf = (id: BlockId, v: ModelView = view()): BlockId | null =>
-		ancestorsOf(id, v).find(isIsland) ?? null;
-	const insideIsland = (id: BlockId, v?: ModelView): boolean => islandOf(id, v) !== null;
-	const insideItem = (id: BlockId, v?: ModelView): boolean =>
-		rp.isLayoutItem(id) || ancestorsOf(id, v).some(rp.isLayoutItem);
+	const { isTable, isTableRow } = rp;
+	const islandOf = rp.islandOf as (id: BlockId, v?: ModelView) => BlockId | null;
+	const insideIsland = rp.insideIsland as (id: BlockId, v?: ModelView) => boolean;
+	const insideItem = rp.insideItem as (id: BlockId, v?: ModelView) => boolean;
 
 	const tableColumns = (table: BlockId): { id: string; width?: number }[] | null => {
 		const data = blockDataOf(table);
@@ -147,7 +146,7 @@ export const docReads = (c: DocBase) => {
 			ids &&
 			listedColumns(data)!.map((id) => {
 				const w = (data!.columns as { width?: unknown }[])[ids.indexOf(id)].width;
-				return typeof w === 'number' && Number.isFinite(w) ? { id, width: w } : { id };
+				return Number.isFinite(w) ? { id, width: w as number } : { id };
 			})
 		);
 	};
@@ -159,7 +158,7 @@ export const docReads = (c: DocBase) => {
 		const rows = childrenIds(table).filter(isTableRow);
 		if (!listed) {
 			const cells = rows.map(childrenIds);
-			const columns = Array.from({ length: Math.max(0, ...cells.map((c) => c.length)) }, (_, i) =>
+			const columns = Array.from({ length: max(0, ...cells.map((c) => c.length)) }, (_, i) =>
 				String(i)
 			);
 			return {
@@ -167,13 +166,13 @@ export const docReads = (c: DocBase) => {
 				rows: rows.map((id, i) => ({ id, cells: columns.map((_, j) => cells[i]![j] ?? null) }))
 			};
 		}
-		const ids = new Set(listed.map((c) => c.id));
+		const ids = newSet(listed.map((c) => c.id));
 		const shown = rows.map((id) => {
-			const by = new Map<string, BlockId>();
+			const by = newMap<string, BlockId>();
 			for (const cell of childrenIds(id)) {
 				const d = blockDataOf(cell);
-				let col = typeof d?.column === 'string' ? d.column : undefined;
-				if (col && !ids.has(col) && Array.isArray(d?.spanCols))
+				let col = isString(d?.column) ? d.column : undefined;
+				if (col && !ids.has(col) && isArr(d?.spanCols))
 					col = (d.spanCols as string[]).find((x) => ids.has(x)) ?? col;
 				if (col && !by.has(col)) by.set(col, cell);
 			}
@@ -199,7 +198,7 @@ export const docReads = (c: DocBase) => {
 		const { ids, at } = v.order;
 		const i = at.get(id);
 		if (i === undefined) return null;
-		const open = policy?.sealed ? new Set(ancestorsOf(id, v)) : null;
+		const open = policy?.sealed ? newSet(ancestorsOf(id, v)) : null;
 		for (let j = i + dir; j >= 0 && j < ids.length; j += dir) {
 			const island = open && islandOf(ids[j], v);
 			if (!island || open!.has(island)) return ids[j];
@@ -209,8 +208,8 @@ export const docReads = (c: DocBase) => {
 	const next = (id: BlockId, policy?: OrderPolicy) => step(id, 1, policy);
 	const previous = (id: BlockId, policy?: OrderPolicy) => step(id, -1, policy);
 	const displayLength = (id: BlockId): number => ownedLength(view().own.display(id) ?? []);
-	const hasBlock = (id: BlockId): boolean => blockNodeOf(doc, id) !== null;
-	const live = (id: BlockId): boolean => slotsOf(view()).has(id);
+	const hasBlock = (id: BlockId): boolean => nodeOf(id) !== null;
+	const live = (id: BlockId): boolean => (view() as Slotted).slots.has(id);
 
 	return {
 		dataNode,

@@ -1,5 +1,7 @@
+import { isString } from '../utils/collections.js';
+import { prevent } from '../utils/dom.js';
 import { portsOf, str } from '../core/local.js';
-import { caret, isCollapsed, isRange, samePoint } from '../core/selection.js';
+import { caret, isCaret, isRange, samePoint, point } from '../core/selection.js';
 import type { AtomDef, BlockId, Editor, KeyHandler, Plugin } from '../core/types.js';
 import { UNTITLED } from '../labels.js';
 import { attr } from '../view/render.js';
@@ -162,7 +164,7 @@ export const createTriggerController = <T>(
 	const syncFromEditor = () => {
 		if (destroyed || !pattern) return;
 		const { doc, selection: sel } = editor,
-			anc = !editor.readonly && isRange(sel) && isCollapsed(sel) ? sel.anchor : null,
+			anc = !editor.readonly && isCaret(sel) ? sel.anchor : null,
 			blkId = anc?.block,
 			blk = blkId && doc.block(blkId),
 			match =
@@ -171,7 +173,7 @@ export const createTriggerController = <T>(
 					: null;
 		if (!match) return resetClosed();
 		const q = match[1] ?? '',
-			nextAt = { block: blkId!, offset: anc!.offset - q.length - trigger.length };
+			nextAt = point(blkId!, anc!.offset - q.length - trigger.length);
 		if (dismissed && samePoint(dismissed, nextAt)) return;
 		dismissed = null;
 		const needsSearch = !st.open || st.query !== q || !at || !samePoint(at, nextAt);
@@ -298,14 +300,14 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 		({ id, title, icon, href }) => ({
 			id,
 			title,
-			...(typeof icon === 'string' ? { icon } : {}),
+			...(isString(icon) ? { icon } : {}),
 			...(str(href) ? { href } : {})
 		}),
 		(host, { atom }) => {
 			const d = atom.data,
 				id = str(d?.id),
 				title = `${d?.title ?? d?.label ?? UNTITLED}`,
-				icon = typeof d?.icon === 'string' ? d.icon : '📄',
+				icon = isString(d?.icon) ? d.icon : '📄',
 				href = str(d?.href),
 				isLink = /^(https?:|\/(?!\/)|#)/i.test(href);
 			if (id) attr(host, 'data-page-id', id);
@@ -322,7 +324,7 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 					host,
 					'click',
 					((e: MouseEvent) => (
-						href && e.preventDefault(),
+						href && prevent(e),
 						opts.onOpen!({ id, title, ...(href ? { href } : {}) })
 					)) as EventListener
 				);

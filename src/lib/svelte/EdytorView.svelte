@@ -133,7 +133,7 @@
 
 <div
 	{id}
-	class={className ?? ''}
+	class={`${className ?? ''}`}
 	data-edytor=""
 	aria-busy={previewBackend ? true : undefined}
 	aria-label={ariaLabel}

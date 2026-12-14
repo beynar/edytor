@@ -1136,8 +1136,11 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 				const prevCancel = window.cancelAnimationFrame;
 				const scrolled: number[] = [];
 				let rafCb: FrameRequestCallback | null = null;
+				const flushRaf = (ts: number) => rafCb?.(ts);
 				Object.defineProperty(window, 'innerHeight', { value: 660, configurable: true });
-				window.scrollBy = ((_x: number, y: number) => scrolled.push(y)) as typeof window.scrollBy;
+				window.scrollBy = ((_x: number, y?: number) => {
+					if (typeof y === 'number') scrolled.push(y);
+				}) as unknown as typeof window.scrollBy;
 				window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
 					rafCb = cb;
 					return 1;
@@ -1152,11 +1155,11 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 					vi.advanceTimersByTime(440);
 					// Effective bottom = 660 - 90 = 570; 96px hot zone starts at 474 -> y=540 scrolls down!
 					document.dispatchEvent(touchEv('touchmove', 180, 540));
-					rafCb?.(16);
+					flushRaf(16);
 					expect(scrolled.at(-1)).toBeGreaterThan(0);
 					// Dragging to top edge (y=24 inside 96px top hot zone) scrolls up!
 					document.dispatchEvent(touchEv('touchmove', 180, 24));
-					rafCb?.(32);
+					flushRaf(32);
 					expect(scrolled.at(-1)).toBeLessThan(0);
 					document.dispatchEvent(touchEv('touchend', 180, 24, 0));
 				} finally {
@@ -1166,6 +1169,25 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 					window.requestAnimationFrame = prevRaf;
 					window.cancelAnimationFrame = prevCancel;
 				}
+
+				// 6. If the long-pressed block is removed concurrently before the 440ms timer fires,
+				// host.contentEditable must NOT get stuck at 'false'.
+				vi.advanceTimersByTime(500);
+				expect(host.contentEditable).toBe('true');
+				el1.dispatchEvent(touchEv('touchstart', 180, 140));
+				editor.transact((tx) => tx.remove(['b1']));
+				vi.advanceTimersByTime(440);
+				expect(host.contentEditable).toBe('true');
+				document.dispatchEvent(touchEv('touchend', 180, 140, 0));
+
+				// 7. If editor.readonly flips to true mid-drag, releasing the touch drag keeps contentEditable='false'.
+				vi.advanceTimersByTime(500);
+				el3.dispatchEvent(touchEv('touchstart', 180, 80));
+				vi.advanceTimersByTime(440);
+				editor.readonly = true;
+				document.dispatchEvent(touchEv('touchend', 180, 80, 0));
+				expect(host.contentEditable).toBe('false');
+				editor.readonly = false;
 			} finally {
 				vi.useRealTimers();
 			}

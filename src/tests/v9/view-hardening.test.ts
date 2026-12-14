@@ -1106,11 +1106,11 @@ describe('v9 browser view hardening', () => {
 			// 1. Touch tap beside the sole mention: pointerdown(touch) -> pointerup -> mousedown -> click
 			// Even when caretPositionFromPoint points at (b2Content, 1) (right after contenteditable=false),
 			// mousedown places a collapsed caret at b2:1 and parks a caretAnchor for a visible iOS caret.
-			(
-				document as Document & {
-					caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number };
-				}
-			).caretPositionFromPoint = () => ({ offsetNode: b2Content, offset: 1 });
+			Object.defineProperty(document, 'caretPositionFromPoint', {
+				value: () => ({ offsetNode: b2Content, offset: 1, getClientRect: () => null }),
+				configurable: true,
+				writable: true
+			});
 
 			const pd = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
 			Object.defineProperty(pd, 'pointerType', { value: 'touch' });
@@ -1155,10 +1155,16 @@ describe('v9 browser view hardening', () => {
 			expect(editor.selection).toEqual(caret('b2', 1));
 		} finally {
 			if (origPos === undefined)
-				delete (document as Document & { caretPositionFromPoint?: unknown }).caretPositionFromPoint;
+				Reflect.deleteProperty(
+					document as unknown as Record<string, unknown>,
+					'caretPositionFromPoint'
+				);
 			else
-				(document as Document & { caretPositionFromPoint?: unknown }).caretPositionFromPoint =
-					origPos;
+				Object.defineProperty(document, 'caretPositionFromPoint', {
+					value: origPos,
+					configurable: true,
+					writable: true
+				});
 		}
 	});
 });

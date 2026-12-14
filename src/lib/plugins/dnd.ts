@@ -796,7 +796,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			bs?.removeProperty('cursor');
 			host.style.removeProperty('touch-action');
 			if (savedCe !== null) {
-				host.contentEditable = savedCe;
+				host.contentEditable = isReadonly(editor) ? 'false' : savedCe;
 				savedCe = null;
 			}
 		}
@@ -826,10 +826,11 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		}
 	};
 	const beginVisualDrag = (blockId: BlockId, x: number, y: number, touch: boolean): boolean => {
+		if (!startDrag(blockId).length) return false;
 		if (touch) {
 			const curSel = selectionOf(editor);
 			if (!(isBlocks(curSel) && curSel.ids.includes(blockId)))
-				editor.setSelection(blocksSelection([blockId]));
+				editor.setSelection(blocksSelection([...draggingIds]));
 			// Cancel any in-flight text selection drag in view/pointer.ts and disarm iOS's 500ms text loupe.
 			host.dispatchEvent(new Event('pointercancel'));
 			if (host.contentEditable === 'true') {
@@ -838,7 +839,6 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 			}
 			if (doc.activeElement === host) host.blur();
 		}
-		if (!startDrag(blockId).length) return false;
 		ptrDragging = true;
 		ptrMoved = !touch;
 		ptrTouch = touch;
@@ -955,9 +955,10 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 
 	const onTouchStart = (e: TouchEvent) => {
 		clearLp();
-		if (destroyed || isReadonly(editor) || e.touches.length !== 1) return;
 		// Recover cleanly if a previous touch drag lost its touchend (e.g. OS gesture / overlay).
 		if (ptrDragging) finishPointerDrag(false);
+		else if (ptrTouch) ((ptrArmedId = null), (ptrTouch = false));
+		if (destroyed || isReadonly(editor) || e.touches.length !== 1) return;
 		const nowTs = Date.now();
 		const isMultiTap = nowTs - lastTouchStartAt < 450;
 		lastTouchStartAt = nowTs;

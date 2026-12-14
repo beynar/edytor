@@ -105,7 +105,7 @@
 
 <div
 	{id}
-	class={className ?? ''}
+	class={`${className ?? ''}`}
 	data-edytor=""
 	aria-label={ariaLabel}
 	aria-labelledby={ariaLabelledby}

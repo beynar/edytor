@@ -1,3 +1,5 @@
+import { isString } from '../utils/collections.js';
+import { PREVIEW, type PreviewTx } from '../core/editor.js';
 import type { BlockId, Editor, Plugin, Tx } from '../core/types.js';
 
 export type InputRule = {
@@ -24,9 +26,21 @@ export const inputRulesPlugin =
 	(rules: readonly InputRule[]): Plugin =>
 	(editor) => ({
 		onBeforeCommit: (tx) => {
-			if (tx.ops.length !== 1) return;
-			const op = tx.ops[0]!;
-			if (op.op !== 'splice' || op.del !== 0 || typeof op.ins !== 'string' || !op.ins.length)
+			const ime = (tx as PreviewTx)[PREVIEW];
+			const op = tx.ops.at(-1);
+			if (!op || op.op !== 'splice' || (op.del && !ime) || !isString(op.ins) || !op.ins.length)
+				return;
+			if (
+				tx.ops.length !== 1 &&
+				tx.ops
+					.slice(0, -1)
+					.some(
+						(o) =>
+							o.op !== 'splice' ||
+							o.ins !== undefined ||
+							(!ime && (o.block !== op.block || o.offset < op.offset))
+					)
+			)
 				return;
 			const block = tx.doc.block(op.block);
 			if (!block) return;
@@ -38,6 +52,8 @@ export const inputRulesPlugin =
 				if (rule.match.global || rule.match.sticky) rule.match.lastIndex = 0;
 				const match = rule.match.exec(text);
 				if (!match) continue;
+				// Leave matching input in the native draft until confirmation.
+				if (ime && !ime.final) return false;
 				if (rule.handler({ editor, tx, blockId: op.block, match, from: match.index, to }) !== false)
 					return;
 			}

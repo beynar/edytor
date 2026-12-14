@@ -18,7 +18,12 @@
  */
 // @ts-nocheck -- tests import vendored engine JS directly (excluded lane).
 import 'fake-indexeddb/auto';
-import { describe, expect, test } from 'vitest';
+import { bindProviders } from '../../../lib/crdt/providers/index.js';
+import { Awareness } from '../../../lib/crdt/protocols/awareness.js';
+import { createEditor } from '../../../lib/core/editor.js';
+import { applyRoomAccess, connectSync } from '../../../lib/crdt/v9/sync.js';
+import { createCrdtBackend } from '../../../lib/crdt/v9/backend.js';
+import { describe, expect, test, vi } from 'vitest';
 import * as Y from '../../../lib/crdt/vendor/yjs/src/index.js';
 import { bindIndexeddbProvider } from '../../../lib/crdt/providers/indexeddb.js';
 import { bindSync } from '../../../lib/crdt/protocols/sync.js';
@@ -128,6 +133,115 @@ describe('failure channel (D4) — IndexeddbPersistence', () => {
 		expect(failed.length).toBe(1);
 	});
 
+	test('an aborted generation stamp leaves a new store reopenable', async () => {
+		const name = uniqueName('stamp');
+		const doc = new Y.Doc();
+		doc.get('content').insert(0, 'offline');
+		const count = IDBObjectStore.prototype.count;
+		let calls = 0;
+		const spy = vi.spyOn(IDBObjectStore.prototype, 'count').mockImplementation(function () {
+			const req = count.call(this);
+			if (++calls === 2) req.addEventListener('success', () => this.transaction.abort());
+			return req;
+		});
+		const first = new providers.IndexeddbPersistence(name, doc, { disableBc: true });
+		try {
+			await expect(first.whenSynced).rejects.toThrow();
+		} finally {
+			await first.destroy();
+			spy.mockRestore();
+		}
+		expect(await readRows(name)).toEqual([]);
+		const next = new providers.IndexeddbPersistence(name, doc, { disableBc: true });
+		try {
+			await next.whenSynced;
+			expect(doc.get('content').length).toBe(7);
+		} finally {
+			await next.destroy();
+			doc.destroy();
+		}
+	});
+	test('an aborted startup snapshot cannot suppress durable offline edits', async () => {
+		const name = uniqueName('startup');
+		const doc = new Y.Doc();
+		const first = new providers.IndexeddbPersistence(name, doc, { disableBc: true });
+		await first.whenSynced;
+		doc.transact(() => doc.get('content').setAttr('offline', 'edit'));
+		await readRows(name);
+		await first.destroy();
+		doc.destroy();
+		const add = IDBObjectStore.prototype.add;
+		const spy = vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementationOnce(function (value) {
+			const req = add.call(this, value);
+			req.addEventListener('success', () => this.transaction.abort());
+			return req;
+		});
+		const restored = new Y.Doc();
+		const p = new providers.IndexeddbPersistence(name, restored, { disableBc: true });
+		const errors = [];
+		p.on('message-error', (e) => errors.push(e));
+		try {
+			await p.whenSynced;
+			expect(restored.get('content').getAttr('offline')).toBe('edit');
+			await until(() => errors.length > 0);
+			expect(errors).toHaveLength(1);
+		} finally {
+			spy.mockRestore();
+			await p.destroy();
+			restored.destroy();
+		}
+	});
+	test.each(['quota', 'abort', 'queued', 'close', 'doc-close'])(
+		'reports %s and retains the live edit for a retry',
+		async (mode) => {
+			const name = uniqueName(mode);
+			const doc = new Y.Doc();
+			const p = new providers.IndexeddbPersistence(name, doc, { disableBc: true });
+			await p.whenSynced;
+			const before = await readRows(name);
+			const errors = [];
+			p.on('message-error', (e) => errors.push(e));
+			const add = IDBObjectStore.prototype.add;
+			let done;
+			const finished = new Promise((resolve) => {
+				done = resolve;
+			});
+			const spy = vi
+				.spyOn(IDBObjectStore.prototype, 'add')
+				.mockImplementationOnce(function (value) {
+					if (mode === 'quota') {
+						done();
+						throw new DOMException('full', 'QuotaExceededError');
+					}
+					const req = add.call(this, value);
+					this.transaction.addEventListener('abort', done);
+					req.addEventListener('success', () => this.transaction.abort());
+					return req;
+				});
+			try {
+				doc.transact(() => doc.get('content').setAttr('draft', 'unsaved'));
+				const queued = mode === 'queued' || mode.endsWith('close');
+				if (queued) doc.transact(() => doc.get('content').setAttr('next', 'saved'));
+				if (mode === 'doc-close') doc.destroy();
+				if (mode.endsWith('close')) await p.destroy();
+				await finished;
+				await until(() => errors.length > 0);
+				expect(doc.get('content').getAttr('draft')).toBe('unsaved');
+				if (!queued) expect(await readRows(name)).toEqual(before);
+				expect(errors).toHaveLength(1);
+				if (!queued) doc.transact(() => doc.get('content').setAttr('next', 'saved'));
+				const recovered = new Y.Doc();
+				for (const row of await readRows(name)) Y.applyUpdate(recovered, new Uint8Array(row));
+				expect(recovered.get('content').getAttr('draft')).toBe('unsaved');
+				expect(recovered.get('content').getAttr('next')).toBe('saved');
+				recovered.destroy();
+			} finally {
+				spy.mockRestore();
+				await p.destroy();
+				doc.destroy();
+			}
+		}
+	);
 	test('destroy after sync emits no failure', async () => {
 		const name = uniqueName('fail-after-sync');
 		const p = new providers.IndexeddbPersistence(name, new Y.Doc());
@@ -353,4 +467,281 @@ describe('BroadcastChannel room lifecycle', () => {
 		await pA.destroy();
 		await pB.destroy();
 	});
+});
+test('a later compaction cannot delete the other tab snapshot when decoding previously failed', async () => {
+	const name = uniqueName('compact-decode');
+	const provider = async () => {
+		const doc = new Y.Doc(),
+			p = new providers.IndexeddbPersistence(name, doc, { disableBc: true });
+		await p.whenSynced;
+		return p;
+	};
+	const a = await provider(),
+		b = await provider();
+	b.doc.get('content').insert(0, 'A'.repeat(5000));
+	await providers.storeState(b);
+	await b.destroy();
+	vi.stubGlobal(
+		'DecompressionStream',
+		class {
+			constructor() {
+				throw new Error('injected temporary failure');
+			}
+		}
+	);
+	try {
+		await expect(providers.storeState(a)).rejects.toThrow('injected temporary failure');
+	} finally {
+		vi.unstubAllGlobals();
+	}
+	await providers.storeState(a);
+	await a.destroy();
+	const r = await provider();
+	try {
+		expect(r.doc.get('content').length).toBe(5000);
+	} finally {
+		await r.destroy();
+	}
+});
+
+test.each(['sync', 'factory'])(
+	'4410 must not erase a store that %s could not load',
+	async (mode) => {
+		const server = 'ws://test',
+			room = uniqueName('failed-reseed'),
+			name = 'edytor:' + server + '/' + room;
+		const update = makeUnversionedUpdate();
+		await seedGenerationDb(name, [update], {
+			[GENERATION_KEY]: { engine: 'yjs-v13', protocol: 13 }
+		});
+		const sockets = [];
+		class Socket {
+			readyState = 0;
+			constructor() {
+				sockets.push(this);
+			}
+			close() {}
+		}
+		const backend = createCrdtBackend();
+		const awareness = new Awareness(backend.ydoc);
+		const access = vi.fn();
+		const options = { server, url: server, room, WebSocketPolyfill: Socket, onAccess: access };
+		const editor = createEditor({ backend });
+		const sync = mode === 'sync' ? connectSync(backend, options) : null;
+		const unbind = sync && applyRoomAccess(editor, sync);
+		const release =
+			sync?.destroy ??
+			bindProviders(Y).createWebsocketSync(options)({
+				doc: backend.ydoc,
+				awareness,
+				access,
+				synced: () => {}
+			});
+		const deletion = vi.spyOn(indexedDB, 'deleteDatabase');
+		try {
+			await until(() => sockets.length > 0);
+			for (let i = 0; i < 2; i++) sockets.at(-1).onclose?.({ code: 4410, reason: 'reseeded' });
+			await nextTick();
+			expect(deletion).not.toHaveBeenCalledWith(generationDbName(name));
+			expect(access).toHaveBeenCalledWith('read');
+			if (sync) {
+				expect(editor.readonly).toBe(true);
+				const edit = vi.fn();
+				editor.transact(edit);
+				expect(edit).not.toHaveBeenCalled();
+			}
+		} finally {
+			deletion.mockRestore();
+			unbind?.();
+			editor.destroy();
+			await release();
+			awareness.destroy();
+			backend.destroy();
+		}
+		expect(await readRows(name)).toEqual([
+			update.buffer.slice(update.byteOffset, update.byteOffset + update.byteLength)
+		]);
+	}
+);
+
+test.each(['opening', 'replay'])(
+	'closing during %s flushes a local edit after stamp verification',
+	async (mode) => {
+		const name = uniqueName('close-' + mode);
+		const first = new Y.Doc();
+		const initial = new providers.IndexeddbPersistence(name, first, { disableBc: true });
+		await initial.whenSynced;
+		first.get('content').setAttr('old', 'present');
+		await initial.destroy();
+		first.destroy();
+		const b = new Y.Doc();
+		const p = new providers.IndexeddbPersistence(name, b, { disableBc: true });
+		if (mode === 'replay') await new Promise((resolve) => b.on('update', () => resolve()));
+		expect(p.synced).toBe(false);
+		b.get('content').setAttr('new', 'draft');
+		const closing = p.destroy();
+		b.get('content').setAttr('late', 'elsewhere');
+		b.destroy();
+		await closing;
+		const c = new Y.Doc();
+		const reopened = new providers.IndexeddbPersistence(name, c, { disableBc: true });
+		try {
+			await reopened.whenSynced;
+			const node = c.get('content');
+			expect(node.getAttr('old')).toBe('present');
+			expect(node.getAttr('new')).toBe('draft');
+			expect(node.getAttr('late')).toBeUndefined();
+		} finally {
+			await reopened.destroy();
+			c.destroy();
+		}
+	}
+);
+
+test('persistent quota failures bound full snapshots and retain the closing edit', async () => {
+	const name = uniqueName('full');
+	const encode = vi.fn(Y.encodeStateAsUpdate);
+	const { IndexeddbPersistence } = bindIndexeddbProvider({ ...Y, encodeStateAsUpdate: encode });
+	const b = new Y.Doc();
+	const p = new IndexeddbPersistence(name, b, { disableBc: true });
+	await p.whenSynced;
+	await readRows(name);
+	encode.mockClear();
+	const add = vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(() => {
+		throw new DOMException('full', 'QuotaExceededError');
+	});
+	try {
+		for (let i = 0; i < 20; i++) b.get('content').setAttr('draft', i);
+		expect(encode.mock.calls.length).toBeLessThanOrEqual(1);
+	} finally {
+		add.mockRestore();
+		await p.destroy();
+		b.destroy();
+	}
+	const c = new Y.Doc();
+	for (const row of await readRows(name)) Y.applyUpdate(c, new Uint8Array(row));
+	expect(c.get('content').getAttr('draft')).toBe(19);
+	c.destroy();
+});
+
+test('closing directly from the first change notification freezes nested edits', async () => {
+	const room = uniqueName('inside-replay');
+	const initial = { children: [{ id: 'p', type: 'paragraph', runs: [{ text: 'A' }] }] };
+	const a = createCrdtBackend({ initial });
+	const first = new providers.IndexeddbPersistence(room, a.ydoc, { disableBc: true });
+	await first.whenSynced;
+	await first.destroy();
+	a.destroy();
+	const b = createCrdtBackend();
+	await new Promise((resolve) => {
+		const sync = connectSync(b, { room });
+		const off = b.onChange(() => {
+			off();
+			b.commit([{ op: 'splice', block: 'p', offset: 1, del: 0, ins: 'draft' }]);
+			sync.destroy();
+			b.destroy();
+			resolve();
+		});
+	});
+	const c = createCrdtBackend();
+	const last = new providers.IndexeddbPersistence(room, c.ydoc, { disableBc: true });
+	try {
+		await last.whenSynced;
+		expect(c.textOf('p')).toBe('Adraft');
+	} finally {
+		await last.destroy();
+		c.destroy();
+	}
+});
+
+test('closing inside onChange preserves a post-hydration edit (with or without pending startup snapshot)', async () => {
+	for (const waitStartup of [true, false]) {
+		const room = uniqueName('onchange-close-' + waitStartup);
+		const initial = { children: [{ id: 'p', type: 'paragraph', runs: [{ text: 'A' }] }] };
+		const seed = createCrdtBackend({ initial });
+		const p0 = new providers.IndexeddbPersistence(room, seed.ydoc, { disableBc: true });
+		await p0.whenSynced;
+		await p0.destroy();
+		seed.destroy();
+
+		const b = createCrdtBackend();
+		const p = new providers.IndexeddbPersistence(room, b.ydoc, { disableBc: true });
+		await p.whenSynced;
+		if (waitStartup) await readRows(room);
+
+		let closing: Promise<void> | undefined;
+		const off = b.onChange(() => {
+			off();
+			closing = p.destroy();
+		});
+		b.commit([{ op: 'splice', block: 'p', offset: 1, del: 0, ins: 'draft' }]);
+		await closing;
+		b.destroy();
+
+		const c = createCrdtBackend();
+		const reopened = new providers.IndexeddbPersistence(room, c.ydoc, { disableBc: true });
+		try {
+			await reopened.whenSynced;
+			expect(c.textOf('p')).toBe('Adraft');
+		} finally {
+			await reopened.destroy();
+			c.destroy();
+		}
+	}
+});
+
+test('backoff retryAt clears when a queued write commits so the repair snapshot persists without destroy', async () => {
+	const name = uniqueName('retry-backoff');
+	const doc = new Y.Doc();
+	const p = new providers.IndexeddbPersistence(name, doc, { disableBc: true });
+	await p.whenSynced;
+	await readRows(name);
+
+	let n = 0;
+	const origAdd = IDBObjectStore.prototype.add;
+	const addSpy = vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(function (
+		this: IDBObjectStore,
+		...args: Parameters<IDBObjectStore['add']>
+	) {
+		const req = origAdd.apply(this, args);
+		if (this.name === 'updates' && ++n <= 2) this.transaction.abort();
+		return req;
+	});
+	try {
+		doc.get('content').insert(0, 'A');
+		await nextTick(20);
+		doc.get('content').insert(1, 'B');
+		doc.get('content').insert(2, 'C');
+		await nextTick(100);
+		const probe = new Y.Doc();
+		for (const r of await readRows(name)) Y.applyUpdate(probe, new Uint8Array(r));
+		const text = probe.get('content').toString();
+		probe.destroy();
+		expect(text).toBe('ABC');
+	} finally {
+		addSpy.mockRestore();
+		await p.destroy();
+		doc.destroy();
+	}
+});
+
+test('destroying during fetchUpdates without local edits appends no empty row', async () => {
+	const name = uniqueName('early-destroy-no-edit');
+	const seed = new Y.Doc();
+	const p0 = new providers.IndexeddbPersistence(name, seed, { disableBc: true });
+	await p0.whenSynced;
+	seed.get('content').setAttr('k', 'v');
+	await p0.destroy();
+	seed.destroy();
+	const before = (await readRows(name)).length;
+
+	const doc = new Y.Doc();
+	const p = new providers.IndexeddbPersistence(name, doc, { disableBc: true });
+	await new Promise<void>((resolve) => {
+		doc.on('update', () => {
+			void p.destroy().then(resolve);
+		});
+	});
+	doc.destroy();
+	expect((await readRows(name)).length).toBe(before);
 });

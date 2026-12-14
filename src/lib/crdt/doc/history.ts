@@ -1,3 +1,4 @@
+import { isString, newMap, newSet } from '../../utils/collections.js';
 import type { EngineApi, EngineDoc, EngineNode } from '../engine-api.js';
 import { openSteps, ownTextIds } from '../text/model.js';
 import { readHorizon } from '../purge.js';
@@ -18,11 +19,13 @@ import {
 } from '../schema.js';
 import {
 	changedUnder,
+	clientsOf,
 	collectable,
 	collectNow,
 	collects,
 	dropSearchMarkers,
 	engineOps,
+	structAt,
 	walkIdSet,
 	type IdSetOf,
 	type StoreStruct
@@ -42,7 +45,7 @@ const HISTORY_TRIM = Symbol('edytor.history.trim');
 /** One undo or redo step: what its transactions inserted and deleted, and what the views keep on it. */
 export class StackItem {
 	/** Per-view metadata (`session/history.ts`: the selections around the step). */
-	readonly meta = new Map<string, unknown>();
+	readonly meta = newMap<string, unknown>();
 	/**
 	 * The client it was written under when that is not the replica's own (a
 	 * suggestion's writer: its transaction's `writer`): it replays under it,
@@ -99,20 +102,32 @@ const REPAIRED: Record<string, readonly string[]> = {
 	[INLINE_NODE]: [TYPE]
 };
 
+const inContent = (it: StoreStruct) =>
+	it.parentSub === null && (it.parent as { name?: string } | undefined)?.name === CONTENT_NODE;
+
 /** A unit of a block's text: a character or an inline atom (what a hold record holds). */
 const isUnit = (it: StoreStruct): boolean => {
 	const content = (it as { content?: { str?: unknown; type?: { name?: string } } }).content;
-	return (
-		it.parentSub === null &&
-		(it.parent as { name?: string } | undefined)?.name === CONTENT_NODE &&
-		(typeof content?.str === 'string' || content?.type?.name === INLINE_NODE)
-	);
+	return inContent(it) && (isString(content?.str) || content?.type?.name === INLINE_NODE);
+};
+
+const claimArr = (it: StoreStruct) =>
+	inContent(it) ? (it.content as { arr?: { m?: unknown }[] } | undefined)?.arr : undefined;
+
+const isClaim = (v?: { m?: unknown }) => isString(v?.m);
+
+const addIds = (set: IdSetOf, st: StoreStruct): boolean => {
+	const ids = (st as { content?: { ids?: number[] } }).content?.ids;
+	if (!ids) return false;
+	for (let i = 0; i < ids.length; i += 3) set.add(ids[i]!, ids[i + 1]!, ids[i + 2]!);
+	return true;
 };
 
 const hasId = (set: IdSetOf, id: { client: number; clock: number }): boolean =>
 	set.has(id.client, id.clock);
 
 type HistoryImpl = {
+	release: (steps: StackItem[]) => void;
 	observe: (f: (event: StepEvent, added: boolean) => void) => () => void;
 	replay: (redo: boolean) => StackItem | null;
 	clear: () => void;
@@ -122,10 +137,12 @@ type HistoryImpl = {
 
 const impls = new WeakMap<UndoManager, HistoryImpl>();
 
+export const releaseSteps = (manager: UndoManager, steps: StackItem[]) =>
+	impls.get(manager)!.release(steps);
 const bindHistory = (self: UndoManager, rules: Rules): HistoryImpl => {
 	const { Y, doc, scope, records, withdraw, repair } = rules;
 	const ops = engineOps(Y);
-	const observers = new Set<(event: StepEvent, added: boolean) => void>();
+	const observers = newSet<(event: StepEvent, added: boolean) => void>();
 	const released = ops.idSet();
 	const horizon = doc.get(HORIZON_ROOT);
 	let marked = false;
@@ -179,10 +196,7 @@ const bindHistory = (self: UndoManager, rules: Rules): HistoryImpl => {
 			}
 			const held = ops.idSet();
 			ops.iterate(tr, own, (st) => {
-				const ids = (st as { content?: { ids?: number[] } }).content?.ids;
-				if (st.deleted || !ids) return;
-				for (let i = 0; i < ids.length; i += 3) held.add(ids[i], ids[i + 1], ids[i + 2]);
-				ops.remove(tr, st);
+				if (!st.deleted && addIds(held, st)) ops.remove(tr, st);
 			});
 			ops.iterate(tr, held, (it) => {
 				if (it.removed !== false) return;
@@ -223,13 +237,15 @@ const bindHistory = (self: UndoManager, rules: Rules): HistoryImpl => {
 		const own = ownTextIds.get(doc);
 		const inserts = own ? ops.diff(tr.insertSet, own) : tr.insertSet;
 		if (!inserts.clients.size && !tr.deleteSet.clients.size) return;
-		const { undoing, redoing } = self;
+		const isSelf = tr.origin === self,
+			undoing = isSelf && self.undoing,
+			redoing = isSelf && self.redoing;
 		const stack = undoing ? self.redoStack : self.undoStack;
 		if (undoing) self.lastChange = 0;
 		else if (!redoing) release(self.redoStack.splice(0));
 		const now = getUnixTime();
 		const rawOpen = openStep(now);
-		const openItem = rawOpen && rawOpen.writer === tr.writer ? rawOpen : undefined;
+		const openItem = rawOpen?.writer === tr.writer ? rawOpen : undefined;
 		if (openItem) {
 			openItem.deletes = ops.merge([openItem.deletes, tr.deleteSet]);
 			openItem.inserts = ops.merge([openItem.inserts, inserts]);
@@ -238,10 +254,7 @@ const bindHistory = (self: UndoManager, rules: Rules): HistoryImpl => {
 		if (!marked)
 			for (const keys of tr.changed.values())
 				for (const key of keys)
-					if (
-						typeof key === 'string' &&
-						(key.startsWith(DEL_PREFIX) || key.startsWith(WITHDRAW_PREFIX))
-					)
+					if (isString(key) && (key.startsWith(DEL_PREFIX) || key.startsWith(WITHDRAW_PREFIX)))
 						marked = true;
 		ops.iterate(tr, tr.deleteSet, (item) => {
 			if (ops.isItem(item) && inScope(item)) ops.keep(item);
@@ -261,28 +274,67 @@ const bindHistory = (self: UndoManager, rules: Rules): HistoryImpl => {
 	const pop = (stack: StackItem[]): StackItem | null => {
 		const deletedByHistory = (id: { client: number; clock: number }) =>
 			stacks().some((s) => s.some((step) => hasId(step.deletes, id)));
-		const local = doc.clientID;
+		const local = doc.clientID,
+			prevItem = self.currStackItem;
 		const writer = stack.at(-1)?.writer;
+		let popped: StackItem | null = null;
+		self.currStackItem = null;
 		doc.clientID = writer ?? local;
 		try {
 			doc.transact((transaction: unknown) => {
 				const tr = transaction as Tr;
 				tr.writer = writer;
-				while (stack.length > 0 && !self.currStackItem) {
+				while (stack.length > 0 && !popped) {
 					const step = stack.pop()!;
 					doc.clientID = step.writer ?? local;
 					tr.writer = step.writer;
-					const restore = new Set<StoreStruct>();
+					const restore = newSet<StoreStruct>();
 					const remove: StoreStruct[] = [];
 					const held: number[] = [];
+					const claims = step.meta.get('claims') as [number, number, string][] | undefined;
+					const ime = step.meta.get('ime');
+					const clients = claims ? clientsOf(doc) : null;
+					const structOf = (c: number, k: number) => structAt(Y, clients!.get(c) ?? [], k);
+					const unheld = self.redoing && claims ? ops.idSet() : null;
+					const pushClaims = (item: StoreStruct, arr: { m?: unknown }[]) => {
+						for (let j = 0; j < arr.length; j++)
+							if (isClaim(arr[j])) held.push(item.id.client, item.id.clock + j, 1);
+					};
 					let changed = false;
+					const redoOne = (item: StoreStruct, set: Set<StoreStruct>) => {
+						if (ops.redo(tr, item, set, step.inserts, deletedByHistory) !== null) changed = true;
+					};
+					const removeItem = (item: StoreStruct) => {
+						if (withdraw(item, step)) return;
+						if (unheld && item.parent === records) addIds(unheld, item);
+						ops.remove(tr, item);
+					};
 					ops.iterate(tr, step.inserts, (struct) => {
 						if (!ops.isItem(struct)) return;
 						const item = ops.latest(tr, struct);
 						const atom = (item.parent as EngineNode | undefined)?._item;
 						if (atom?.id && isUnit(atom as StoreStruct) && hasId(step.inserts, atom.id)) return;
-						if (!item.deleted && inScope(item)) remove.push(item);
+						if (!inScope(item)) return;
+						if (!item.deleted) remove.push(item);
+						else if ((ime || (atom?.id && hasId(step.inserts, atom.id))) && isUnit(item))
+							held.push(item.id.client, item.id.clock, item.length);
+						else if (self.undoing) {
+							const arr = claimArr(item);
+							if (arr) pushClaims(item, arr);
+						}
 					});
+					if (claims && self.undoing) {
+						for (const [c, k] of claims) {
+							const st = structOf(c, k);
+							if (
+								st &&
+								(st.deleted || (ops.isItem(st) && inScope(st) && !step.inserts.has(c, k)))
+							) {
+								held.push(c, k, 1);
+								if (!st.deleted) changed = true;
+							}
+						}
+					}
 					ops.iterate(tr, step.deletes, (struct) => {
 						if (
 							ops.isItem(struct) &&
@@ -292,27 +344,77 @@ const bindHistory = (self: UndoManager, rules: Rules): HistoryImpl => {
 						)
 							restore.add(struct);
 					});
-					for (const item of restore)
-						changed =
-							ops.redo(tr, item, restore, step.inserts, deletedByHistory) !== null || changed;
-					for (let i = remove.length - 1; i >= 0; i--) {
-						const item = remove[i]!;
-						if (isUnit(item)) held.push(item.id.client, item.id.clock, item.length);
-						else if (!withdraw(item, step)) ops.remove(tr, item);
+					for (const item of restore) redoOne(item, restore);
+					for (let i = remove.length; i--; ) {
+						const item = remove[i]!,
+							{ client, clock } = item.id;
+						let isMergeSep = false;
+						if (item.length === 1 && (item.content as { str?: unknown }).str === '\n') {
+							let j = i + 1,
+								want = clock + 1;
+							while (
+								remove[j]?.id.client === client &&
+								remove[j]!.id.clock === want &&
+								isString((remove[j]!.content as { key?: unknown }).key)
+							)
+								want += remove[j++]!.length;
+							const next = remove[j];
+							isMergeSep =
+								next?.id.client === client &&
+								next.id.clock === want &&
+								isClaim((next.content as { arr?: { m?: unknown }[] }).arr?.[0]);
+						}
+						const arr = self.undoing && ime ? claimArr(item) : undefined;
+						if (isUnit(item) && !isMergeSep) held.push(client, clock, item.length);
+						else if (arr?.some(isClaim)) {
+							if (arr.every(isClaim)) held.push(client, clock, item.length);
+							else {
+								pushClaims(item, arr);
+								removeItem(item);
+							}
+						} else removeItem(item);
 						changed = true;
 					}
-					records.hold(held);
-					self.currStackItem = changed ? step : null;
+					if (unheld?.clients.size && claims) {
+						const byM = newMap<string, [number, number][]>();
+						for (const [c, k, m] of claims) getOr(byM, m, () => []).push([c, k]);
+						for (const list of byM.values()) {
+							let alive = false;
+							let target: StoreStruct | undefined;
+							for (const [c, k] of list) {
+								const st = structOf(c, k);
+								if (!st) continue;
+								if (!st.deleted) {
+									alive = true;
+									break;
+								}
+								if (
+									!target &&
+									unheld.has(c, k) &&
+									ops.isItem(st) &&
+									inScope(st) &&
+									!(st.holds ?? 0) &&
+									!st.redone
+								)
+									target = st;
+							}
+							if (!alive && target) redoOne(target, newSet([target]));
+						}
+					}
+					if (held.length) {
+						records.hold(held);
+						changed = true;
+					}
+					popped = self.currStackItem = changed ? step : null;
 					if (changed) repair(step);
 				}
 				for (const [node, keys] of tr.changed) if (keys.has(null)) dropSearchMarkers(node);
 			}, self);
 		} finally {
 			doc.clientID = local;
+			self.currStackItem = prevItem;
 		}
-		const step = self.currStackItem;
-		self.currStackItem = null;
-		return step;
+		return popped;
 	};
 
 	const afterTransaction = (transaction: unknown): void => {
@@ -331,17 +433,21 @@ const bindHistory = (self: UndoManager, rules: Rules): HistoryImpl => {
 
 	ops.on(doc, 'afterTransaction', afterTransaction);
 	ops.on(doc, 'destroy', destroy);
-	getOr(openSteps, doc, () => new Set()).add(open);
+	getOr(openSteps, doc, newSet).add(open);
 
 	return {
+		release,
 		observe: (f) => (observers.add(f), () => observers.delete(f)),
 		replay: (redo) => {
-			if (redo) self.redoing = true;
-			else self.undoing = true;
+			const pu = self.undoing,
+				pr = self.redoing;
+			self.undoing = !redo;
+			self.redoing = redo;
 			try {
 				return pop(redo ? self.redoStack : self.undoStack);
 			} finally {
-				self.undoing = self.redoing = false;
+				self.undoing = pu;
+				self.redoing = pr;
 			}
 		},
 		clear: () => release(drain()),
@@ -391,7 +497,7 @@ export class UndoManager {
 		this.captureTimeout = options.captureTimeout ?? 500;
 		this.limit = options.limit ?? DEFAULT_HISTORY_LIMIT;
 		this.captureTransaction = options.captureTransaction ?? (() => true);
-		this.trackedOrigins = options.trackedOrigins ?? new Set([null]);
+		this.trackedOrigins = options.trackedOrigins ?? newSet([null]);
 		this.trackedOrigins.add(this);
 		const impl = bindHistory(this, rules);
 		impls.set(this, impl);
@@ -463,17 +569,17 @@ export const historyRules = (Y: EngineApi, doc: EngineDoc): Rules => {
 		records,
 		withdraw: withdrawOnUndo(doc),
 		repair: (step) => {
-			const lost = new Map<EngineNode, Map<string, unknown>>();
+			const lost = newMap<EngineNode, Map<string, unknown>>();
 			walkIdSet(Y, doc, step.deletes, (s) => {
 				const node = s.parent as EngineNode;
 				const key = s.parentSub;
 				if (
-					typeof key !== 'string' ||
+					!isString(key) ||
 					(!key.startsWith(DATA_LEAF_PREFIX) && !REPAIRED[node?.name]?.includes(key)) ||
 					hasId(step.inserts, s.id)
 				)
 					return;
-				getOr(lost, node, () => new Map()).set(
+				getOr(lost, node, newMap).set(
 					key,
 					(s as StoreStruct & { content: { getContent(): unknown[] } }).content.getContent().at(-1)
 				);

@@ -1,3 +1,4 @@
+import { isString } from '../utils/collections.js';
 import { nextId, portsOf, runLen, str } from '../core/local.js';
 import { blocksInRange, isCollapsed, orderedRange } from '../core/selection.js';
 import type { Anchor, BlockId, Editor, Plugin, Selection, Tx } from '../core/types.js';
@@ -71,7 +72,7 @@ const COMMENT_PREFIX = `${COMMENT_MARK}:`;
 export const parseCommentIds = (value: unknown): string[] => {
 	const out = new Set<string>(),
 		push = (v: unknown) => {
-			for (const p of str(typeof v === 'string' ? v : (v as { id?: string })?.id).split(',')) {
+			for (const p of str(isString(v) ? v : (v as { id?: string })?.id).split(',')) {
 				const id = p.trim();
 				if (id) out.add(id);
 			}
@@ -115,19 +116,18 @@ export const createCommentsController = (
 	};
 	rememberAuthor(opts.user);
 	rememberAuthor(opts.me);
+	const finite = (n: unknown, fallback = 0) => (Number.isFinite(n) ? (n as number) : fallback);
 	const normalizeThread = (raw: unknown): CommentThread => {
 		const t = (raw ?? {}) as Record<string, unknown>;
 		const legacyAuthor =
 			t.author && typeof t.author === 'object' ? (t.author as CommentAuthor) : undefined;
-		if (legacyAuthor && typeof legacyAuthor.id === 'string') rememberAuthor(legacyAuthor);
-		const createdBy =
-			typeof t.createdBy === 'string'
-				? t.createdBy
-				: typeof legacyAuthor?.id === 'string'
-					? legacyAuthor.id
-					: defaultUser.id;
-		const createdAt =
-			typeof t.createdAt === 'number' && Number.isFinite(t.createdAt) ? t.createdAt : 0;
+		if (legacyAuthor && isString(legacyAuthor.id)) rememberAuthor(legacyAuthor);
+		const createdBy = isString(t.createdBy)
+			? t.createdBy
+			: isString(legacyAuthor?.id)
+				? legacyAuthor.id
+				: defaultUser.id;
+		const createdAt = finite(t.createdAt);
 		const resolved =
 			t.resolved && typeof t.resolved === 'object'
 				? { ...(t.resolved as { by: string; at: number }) }
@@ -140,41 +140,34 @@ export const createCommentsController = (
 					let author: string;
 					if (m.author && typeof m.author === 'object') {
 						const obj = m.author as CommentAuthor;
-						if (typeof obj.id === 'string') rememberAuthor(obj);
+						if (isString(obj.id)) rememberAuthor(obj);
 						author = String(obj.id ?? createdBy);
 					} else {
 						author = String(m.author ?? createdBy);
 					}
 					return {
-						id: typeof m.id === 'string' ? m.id : nextId('cm'),
+						id: isString(m.id) ? m.id : nextId('cm'),
 						author,
-						body: typeof m.body === 'string' ? m.body : '',
-						createdAt:
-							typeof m.createdAt === 'number' && Number.isFinite(m.createdAt)
-								? m.createdAt
-								: createdAt
+						body: str(m.body),
+						createdAt: finite(m.createdAt, createdAt)
 					};
 				})
 			: [];
 		return {
-			id: typeof t.id === 'string' ? t.id : nextId('c'),
+			id: isString(t.id) ? t.id : nextId('c'),
 			block:
-				typeof t.block === 'string' || t.block === null
-					? t.block
-					: typeof t.blockId === 'string'
-						? t.blockId
-						: null,
-			quote: typeof t.quote === 'string' ? t.quote : '',
+				isString(t.block) || t.block === null ? t.block : isString(t.blockId) ? t.blockId : null,
+			quote: str(t.quote),
 			createdBy,
 			createdAt,
 			resolved,
 			comments,
-			rev: typeof t.rev === 'number' && Number.isFinite(t.rev) ? t.rev : 0
+			rev: finite(t.rev)
 		};
 	};
 	const initial = opts.initialThreads?.map(normalizeThread) ?? [];
 	const store = new Map<string, CommentThread>(initial.map((t) => [t.id, t]));
-	let localRev = initial.reduce((max, t) => Math.max(max, Number.isFinite(t.rev) ? t.rev : 0), 0);
+	let localRev = initial.reduce((max, t) => Math.max(max, t.rev), 0);
 	let activeThreadId: string | null = null;
 	let access: CommentsAccessLevel =
 		opts.access ?? (portsOf(editor).roomAccess as CommentsAccessLevel | undefined) ?? 'write';
@@ -219,7 +212,7 @@ export const createCommentsController = (
 		if (known) return known;
 		if (opts.displayName) {
 			const name = opts.displayName(userId);
-			if (typeof name === 'string') return { id: userId, name };
+			if (isString(name)) return { id: userId, name };
 		}
 		if (userId === defaultUser.id) return defaultUser;
 		return { id: userId, name: userId };

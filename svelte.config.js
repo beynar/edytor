@@ -20,6 +20,7 @@ const config = {
 
 	kit: {
 		...(asyncBuild ? { outDir: '.svelte-kit-async' } : {}),
+		...(process.env.EDYTOR_DECLARATION_DIR ? { outDir: process.env.EDYTOR_DECLARATION_DIR } : {}),
 		// The shadcn-svelte registry's source (`registry/`, outside the
 		// package). Its `edytor` imports resolve to src/lib in Vite
 		// (`vite.config.ts`) and in TypeScript (`registry/edytor.d.ts`): not a

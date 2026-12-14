@@ -32,8 +32,7 @@ const peerDeleteText = (peer: Page, blockId: string, offset: number, length: num
 	peer.evaluate(
 		({ blockId, offset, length }) => {
 			const edytor = (window as Window & { __EDYTOR__?: any }).__EDYTOR__;
-			if (!edytor?.facade) throw new Error('Missing edytor facade');
-			return edytor.facade.deleteText(blockId, offset, length);
+			edytor.transact((tx: any) => tx.splice(blockId, offset, length));
 		},
 		{ blockId, offset, length }
 	);

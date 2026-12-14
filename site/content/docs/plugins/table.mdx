@@ -145,6 +145,12 @@ Tables support CRDT-safe horizontal (`colspan`) and vertical (`rowspan`) cell me
 - **HTML & clipboard round-trip:** `toHTML` / `fromHTML` (`edytor/export`), editor HTML paste, and multi-cell clipboard copy preserve `colspan` and `rowspan` attributes.
 - **Structural edits:** Inserting or deleting a row or column automatically expands or shrinks crossing spans (moving text to the next cell if a span's leading row/column is deleted). Moving a row or column across an active span returns `false`.
 
+## Pasting tab-separated text
+
+Select a rectangle of cells to paste a spreadsheet. Tabs separate fields and newlines separate rows. Double quotes protect tabs and line breaks inside a field. In a single selected column, one line per selected cell also works. A text caret inside a cell keeps tabs literal.
+
+Edytor checks how much the table would grow before filling gaps. If a paste would add more than 10,000 cells and more cells than the number of fields supplied, it pastes the original text into the first selected cell.
+
 ## Column resizing & block menu actions
 
 - Dragging any `[data-edytor-table-resize]` handle previews the column width live (minimum `60px`) and commits `setTableColumnWidths(editor, tableId, widths)` on release in one undo step (<kbd>Escape</kbd> cancels).

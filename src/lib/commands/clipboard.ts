@@ -1,12 +1,31 @@
+import { isArr, newSet } from '../utils/collections.js';
+import {
+	blockDef,
+	defaultTypeOf,
+	edDoc,
+	selectionOf,
+	roleFor,
+	runCommand,
+	blockLength,
+	blockOf,
+	blockOrder,
+	blockPosition,
+	childrenOf,
+	parentOfBlock
+} from '../core/access.js';
 import { isStructuralChild } from '../core/editor.js';
 import {
+	addListener,
+	stringify,
 	blockToSpec,
 	clone,
 	hasKeys,
+	isObj,
 	nextId,
 	portSetter,
 	portsOf,
 	pruneMoveIds,
+	runsLen,
 	sliceRuns,
 	str
 } from '../core/local.js';
@@ -19,38 +38,52 @@ import {
 	isCollapsed,
 	isRange,
 	orderedRange,
-	rangeSelection
+	rangeSelection,
+	selectCaret,
+	point
 } from '../core/selection.js';
 import type {
 	BlockId,
 	BlockRecord,
 	BlockSpec,
 	ContentRun,
+	DocView,
 	Editor,
 	Marks,
 	Op,
 	Point,
+	Selection,
 	Tx
 } from '../core/types.js';
 import {
+	blockType,
 	deleteRangeInTx,
 	deleteSelectionInTx,
 	ensureCaretInTx,
 	inheritableMarks,
-	roleOfBlock,
+	isAtomRun,
+	isEmptyLeaf,
+	isSpecialRole,
+	removedIds,
+	runIsolated,
 	setMark,
+	spanBounds,
+	txRm,
 	unhangEditorRange
 } from './text.js';
 
 export const EDYTOR_FRAGMENT_MIME = 'application/x-edytor-fragment';
-export const SAFE_HREF = /^(?:https?:|mailto:|\/(?!\/)|#)/i;
-export const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
-const isArr = Array.isArray;
+const MIME_PLAIN = 'text/plain';
+const MIME_HTML = 'text/html';
+const FRAG_MIME = EDYTOR_FRAGMENT_MIME;
+export const SAFE_HREF = /^(https?:|mailto:|\/(?!\/)|#)/i;
+export { isObj };
 
 export const registerFilePasteHandler =
 	portSetter<(editor: Editor, files: readonly File[]) => boolean>('filePaste');
 
 export type TableClipboardPort = {
+	parsePlain?(text: string): BlockSpec[] | undefined;
 	paste(
 		editor: Editor,
 		tx: Tx,
@@ -65,15 +98,13 @@ export type TableClipboardPort = {
 	): { plain: string; html: string; fragment?: string } | null;
 };
 export const registerTableClipboard = portSetter<TableClipboardPort>('tblClip');
+const getTblClip = (p: Record<string, unknown>) => p.tblClip as TableClipboardPort | undefined;
 export const registerPlainPasteParser =
 	portSetter<(plain: string, defaultType: string) => BlockSpec[] | null>('plainParse');
 
 type UrlPasteListener = (detail: { blockId: BlockId; url: string }) => void;
-export const onUrlPaste = (editor: Editor, fn: UrlPasteListener): (() => void) => {
-	const set = (portsOf(editor).urlPaste ??= new Set()) as Set<UrlPasteListener>;
-	set.add(fn);
-	return () => set.delete(fn);
-};
+export const onUrlPaste = (editor: Editor, fn: UrlPasteListener): (() => void) =>
+	addListener((portsOf(editor).urlPaste ??= newSet()) as Set<UrlPasteListener>)(fn);
 
 export type HtmlCodecPort = {
 	parse(html: string, defaultType: string): BlockSpec[];
@@ -82,64 +113,51 @@ export type HtmlCodecPort = {
 };
 export const registerHtmlCodec = portSetter<HtmlCodecPort>('html');
 
-const ESC: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
-export const escHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ESC[c]!);
+export const escHtml = (s: string) =>
+	s.replace(/[&<>"]/g, (c) => `&${{ '&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot' }[c]};`);
 
-export const flattenRuns = (spec: BlockSpec): ContentRun[] => {
-	const out: ContentRun[] = [];
-	const visit = (s: BlockSpec) => {
-		if (s.runs?.length) (out.length && out.push({ text: '\n' }), out.push(...s.runs));
-		for (const c of s.children ?? []) visit(c);
-	};
-	visit(spec);
-	return out;
-};
+export const flattenRuns = (spec: BlockSpec, out: ContentRun[] = []): ContentRun[] => (
+	spec.runs?.[0] && (out[0] && out.push({ text: '\n' }), out.push(...spec.runs)),
+	spec.children?.forEach((c) => flattenRuns(c, out)),
+	out
+);
 
-const plainSlice = (b: BlockRecord, from: number, to: number) => {
-	const plain = sliceRuns(b.runs, from, to)
-		.map((r) => ('atom' in r ? String(r.data?.title ?? r.data?.label ?? '') : r.text))
-		.join('');
-	return { plain, html: escHtml(plain) };
-};
+const unhangSel = (editor: Editor, doc: DocView, sel: Selection) =>
+	unhangEditorRange(editor, orderedRange(doc, sel)!);
 
 export const cloneSpec = (
 	editor: Editor,
 	spec: BlockSpec,
-	parentType: string | null = null
+	parentType?: string | null
 ): BlockSpec => {
-	const raw = str(spec?.type) || editor.defaultBlockType;
-	const ok =
-		editor.blocks.has(raw) &&
-		(!isStructuralChild(editor, raw) ||
-			(parentType !== null && editor.blocks.get(parentType)?.defaultChild === raw));
-	const type = ok ? raw : editor.defaultBlockType;
-	const runs = isArr(spec?.runs)
-		? spec.runs.flatMap((r): ContentRun[] => {
-				if (!isObj(r)) return [];
+	const { type: rt, runs: sr, children: ch, data } = spec ?? {},
+		def = defaultTypeOf(editor),
+		raw = str(rt) || def,
+		ok =
+			blockDef(editor, raw) &&
+			(!isStructuralChild(editor, raw) ||
+				blockDef(editor, parentType as string)?.defaultChild === raw),
+		type = ok ? raw : def,
+		runs =
+			isArr(sr) &&
+			sr.filter(isObj).map((r): ContentRun => {
 				if (r.atom)
-					return [
-						{
-							atom: true,
-							id: nextId('a'),
-							type: str(r.type),
-							data: isObj(r.data) ? clone(r.data) : {}
-						}
-					];
-				const marks = isObj(r.marks) ? inheritableMarks(r.marks as Marks) : {};
-				if (marks.link !== undefined && !SAFE_HREF.test(str(marks.link))) delete marks.link;
-				const text = str(r.text);
-				return [hasKeys(marks) ? { text, marks } : { text }];
-			})
-		: undefined;
-	const children = isArr(spec?.children)
-		? spec.children.map((c) => cloneSpec(editor, c, type))
-		: undefined;
+					return {
+						atom: true,
+						id: nextId('a'),
+						type: str(r.type),
+						data: isObj(r.data) ? clone(r.data) : {}
+					};
+				const marks = inheritableMarks((isObj(r.marks) && r.marks) as Marks);
+				if (marks.link && !SAFE_HREF.test(str(marks.link))) delete marks.link;
+				return { text: str(r.text), ...(hasKeys(marks) && { marks }) };
+			});
 	return {
-		id: nextId('b'),
+		id: nextId(),
 		type,
-		...(ok && isObj(spec.data) && { data: clone(spec.data) }),
-		...(runs?.length && { runs }),
-		...(children?.length && { children })
+		...(ok && isObj(data) && { data: clone(data) }),
+		...((runs as ContentRun[] | undefined)?.[0] && { runs: runs as ContentRun[] }),
+		...(isArr(ch) && ch[0] && { children: ch.map((c) => cloneSpec(editor, c, type)) })
 	};
 };
 
@@ -147,65 +165,71 @@ export const cloneSpec = (
 export const serializeSelection = (
 	editor: Editor
 ): { plain: string; html: string; fragment?: string } | null => {
-	const { doc, selection: sel } = editor;
+	const doc = edDoc(editor),
+		sel = selectionOf(editor);
 	if (!sel) return null;
-	const isBlk = isBlocks(sel);
-	const r = isBlk ? null : unhangEditorRange(editor, orderedRange(doc, sel)!, doc);
-	const ids = isBlk
-		? pruneMoveIds(sel.ids, (x) => doc.parentOf(x))
-		: blocksInRange(doc, r!.start, r!.end);
-	const ports = portsOf(editor);
-	const codec = ports.html as HtmlCodecPort | undefined;
-	const sliceId = (id: BlockId) => {
-		const b = doc.block(id)!;
-		const len = doc.lengthOf(id);
-		const from = r && id === r.start.block ? r.start.offset : 0;
-		const to = r && id === r.end.block ? r.end.offset : len;
-		return { b, len, from, to, ...(codec ? codec.slice(b, from, to) : plainSlice(b, from, to)) };
-	};
-	const tblSer = (ports.tblClip as TableClipboardPort | undefined)?.serialize(editor, ids, sliceId);
-	if (tblSer) return tblSer;
-
-	const plains: string[] = [];
-	const htmls: string[] = [];
-	const specs: BlockSpec[] = [];
-	for (const id of ids) {
-		if (!doc.block(id)) continue;
-		const s = sliceId(id);
-		plains.push(s.plain);
-		htmls.push(
-			isBlk || ids.length > 1 || (!s.from && s.to === s.len && s.b.type !== editor.defaultBlockType)
-				? codec
-					? codec.wrap(s.b, s.html)
-					: `<p>${s.html}</p>`
-				: s.html
-		);
-		if (isBlk) {
-			const sp = blockToSpec(doc, id);
-			if (sp) specs.push(sp);
+	const isBlk = isBlocks(sel),
+		r = isBlk ? null : unhangSel(editor, doc, sel),
+		ids = isBlk
+			? pruneMoveIds(sel.ids, (x) => parentOfBlock(doc, x))
+			: blocksInRange(doc, r!.start, r!.end),
+		ports = portsOf(editor),
+		codec = ports.html as HtmlCodecPort | undefined,
+		def = defaultTypeOf(editor),
+		sliceId = (id: BlockId) => {
+			const b = blockOf(doc, id)!,
+				len = blockLength(doc, id),
+				[from, to] = spanBounds(r, id, len);
+			let plain: string;
+			return {
+				b,
+				w: isBlk || ids[1] || (!from && to === len && b.type !== def),
+				...(codec
+					? codec.slice(b, from, to)
+					: {
+							plain: (plain = sliceRuns(b.runs, from, to)
+								.map((x) => (isAtomRun(x) ? (x.data?.title ?? x.data?.label) : x.text))
+								.join('')),
+							html: escHtml(plain)
+						})
+			};
+		};
+	let parts: ReturnType<typeof sliceId>[];
+	return (
+		getTblClip(ports)?.serialize(editor, ids, sliceId) ?? {
+			plain: (parts = ids.map(sliceId)).map((s) => s.plain).join('\n'),
+			html: parts
+				.map(({ b, w, html }) => (w ? (codec?.wrap(b, html) ?? `<p>${html}</p>`) : html))
+				.join(''),
+			...(isBlk && ids[0] && { fragment: stringify(ids.map((id) => blockToSpec(doc, id)!)) })
 		}
-	}
-	return {
-		plain: plains.join('\n'),
-		html: htmls.join(''),
-		...(specs.length && { fragment: JSON.stringify(specs) })
-	};
+	);
 };
 
-const runsOf = (s: BlockSpec) => (s.children?.length ? flattenRuns(s) : s.runs);
+export const writeSelectionToTransfer = (editor: Editor, dt?: DataTransfer | null): boolean => {
+	const data = dt && serializeSelection(editor);
+	if (!data) return false;
+	dt.setData(MIME_PLAIN, data.plain);
+	dt.setData(MIME_HTML, data.html);
+	if (data.fragment) dt.setData(FRAG_MIME, data.fragment);
+	return true;
+};
+
 const hasMerge = (ops: readonly Op[], from: BlockId, into: BlockId) =>
-	ops.some((o) => o.op === 'merge' && o.from === from && o.into === into);
+	ops.some(
+		(o) => (o as { from?: BlockId }).from === from && (o as { into?: BlockId }).into === into
+	);
 
 export const spliceRuns = (
 	tx: Tx,
 	id: BlockId,
 	off: number,
 	runs?: readonly ContentRun[],
-	strip = false
+	strip?: boolean
 ): number => {
 	for (const r of runs ?? []) {
-		if ('atom' in r) {
-			if (!strip) tx.splice(id, off++, 0, { id: r.id, type: r.type, data: r.data });
+		if (isAtomRun(r)) {
+			if (!strip) tx.splice(id, off++, 0, r);
 		} else {
 			tx.splice(id, off, 0, r.text, strip ? undefined : r.marks);
 			off += r.text.length;
@@ -214,124 +238,128 @@ export const spliceRuns = (
 	return off;
 };
 
+const findInsertOp = (tx: Tx, id: BlockId) =>
+	!blockOf(tx.doc, id)
+		? (tx.ops.find((o) => o.op === 'insert' && o.blocks.some((b) => b.id === id)) as
+				| Extract<Op, { op: 'insert' }>
+				| undefined)
+		: undefined;
+
 export const selectTail = (
 	editor: Editor,
 	tx: Tx,
 	lastId?: BlockId,
 	splitTailId?: BlockId | null
-) => {
-	if (!lastId) return;
-	const r = roleOfBlock(editor, lastId, tx.doc);
-	tx.select(
-		r?.void && splitTailId
-			? caret(splitTailId, 0)
-			: r?.void || r?.container
-				? blocksSelection([lastId])
-				: caret(lastId, tx.doc.lengthOf(lastId))
-	);
+): true => {
+	if (lastId) {
+		const d = tx.doc,
+			spec = findInsertOp(tx, lastId)?.blocks.find((b) => b.id === lastId),
+			r = roleFor(editor, (spec?.type ?? blockType(d, lastId))!);
+		tx.select(
+			r?.void && splitTailId
+				? caret(splitTailId, 0)
+				: isSpecialRole(r)
+					? blocksSelection([lastId])
+					: caret(lastId, spec ? runsLen(spec.runs ?? []) : blockLength(d, lastId))
+		);
+	}
+	return true;
 };
 
 const insertPastedInTx = (
 	editor: Editor,
 	tx: Tx,
 	rawSpecs: readonly BlockSpec[],
-	opts: { asBlocks?: boolean; selectRange?: boolean; at?: Point } = {}
+	asBlocks?: boolean,
+	optAt?: Point
 ): boolean => {
-	const d = tx.doc;
-	const def = editor.defaultBlockType;
-	const sel = editor.selection;
-	const cloneFor = (p: BlockId | null) => {
-		const pt = p ? (d.block(p)?.type ?? null) : null;
-		return rawSpecs.map((s) => cloneSpec(editor, s, pt));
-	};
-	const isComplex =
-		!!opts.asBlocks ||
-		rawSpecs.some(
-			(s) => s.children?.length || editor.roleOf(s.type)?.void || editor.roleOf(s.type)?.container
+	const d = tx.doc,
+		def = defaultTypeOf(editor),
+		sel = selectionOf(editor),
+		ports = portsOf(editor),
+		cloneFor = (p: BlockId | null) => rawSpecs.map((s) => cloneSpec(editor, s, blockType(d, p))),
+		isComplex =
+			asBlocks || rawSpecs.some((s) => s.children?.[0] || isSpecialRole(roleFor(editor, s.type))),
+		tblPaste = (id: BlockId) => getTblClip(ports)?.paste(editor, tx, id, rawSpecs, isComplex);
+	if (!optAt && isBlocks(sel)) {
+		const id0 = blockOrder(d).find((id) => sel.ids.includes(id)) ?? sel.ids[0]!;
+		if (tblPaste(id0)) return true;
+		const p = blockPosition(d, id0)!;
+		return (
+			txRm(tx, sel.ids),
+			selectTail(
+				editor,
+				tx,
+				tx.insert(p.parent, p.index, asBlocks ? cloneFor(p.parent) : rawSpecs).at(-1)
+			)
 		);
-	const tblClip = portsOf(editor).tblClip as TableClipboardPort | undefined;
-	if (!opts.at && !opts.selectRange && isBlocks(sel) && sel.ids.length) {
-		if (tblClip?.paste(editor, tx, sel.ids[0]!, rawSpecs, isComplex)) return true;
-		const p = d.positionOf(sel.ids[0]!);
-		if (p)
-			return (
-				tx.remove(sel.ids, false),
-				selectTail(
-					editor,
-					tx,
-					tx.insert(p.parent, p.index, opts.asBlocks ? cloneFor(p.parent) : rawSpecs).at(-1)
-				),
-				true
-			);
 	}
-	const preRange =
-		!opts.at && isRange(sel) ? unhangEditorRange(editor, orderedRange(d, sel)!, d) : null;
-	const at = opts.at ?? ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx, true));
-	const blk = d.block(at.block);
-	const role = blk && editor.roleOf(blk.type);
+	const preEnd = !optAt && sel && unhangSel(editor, d, sel).end,
+		at = optAt ?? ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx, true));
+	let { block: ab, offset: ao } = at;
+	const insOp = findInsertOp(tx, ab),
+		bt = insOp ? insOp.blocks[0]!.type : blockType(d, ab),
+		bDef = blockDef(editor, bt),
+		role = bDef?.role,
+		isVoid = role?.void;
 
-	if (tblClip?.paste(editor, tx, at.block, rawSpecs, isComplex)) return true;
+	if (tblPaste(ab)) return true;
 
-	const finish = (end: Point) => (
-		tx.select(opts.selectRange ? rangeSelection(at, end) : caret(end.block, end.offset)),
+	const finish = (b: BlockId, o: number): true => (
+		tx.select(optAt ? rangeSelection(at, point(b, o)) : caret(b, o)),
 		true
 	);
-	if (role?.island || (role?.void && editor.blocks.get(blk!.type)?.hasCaption)) {
-		let off = at.offset;
+	if (role?.island || (isVoid && bDef?.hasCaption)) {
 		rawSpecs.forEach((l, i) => {
-			if (i) tx.splice(at.block, off++, 0, '\n');
-			off = spliceRuns(tx, at.block, off, runsOf(l), blk?.type === 'code');
+			if (i) tx.splice(ab, ao++, 0, '\n');
+			ao = spliceRuns(tx, ab, ao, flattenRuns(l), bt === 'code');
 		});
-		return finish({ block: at.block, offset: off });
+		return finish(ab, ao);
 	}
-	const pos = d.positionOf(at.block);
-	const atLen = d.lengthOf(at.block);
-	const parent = pos?.parent ?? null;
-	const first = rawSpecs[0]!;
-	const isDef = blk?.type === def;
-	const retype =
-		!opts.selectRange &&
-		isDef &&
-		!at.offset &&
-		first.type !== def &&
-		(!atLen || rawSpecs.length > 1);
+	const pos = blockPosition(d, ab),
+		parent = (insOp ?? pos)?.parent ?? null,
+		rmSet = pos ? removedIds(tx) : undefined,
+		posIdx = insOp
+			? insOp.index
+			: pos
+				? pos.index -
+					childrenOf(d, parent)
+						.slice(0, pos.index)
+						.filter((c) => rmSet!.has(c)).length
+				: -1,
+		atLen = blockLength(d, ab),
+		afterIdx = posIdx < 0 ? childrenOf(d).length : posIdx + 1,
+		first = rawSpecs[0]!,
+		isDef = bt === def,
+		retype = !optAt && isDef && !ao && first.type !== def && (!atLen || rawSpecs[1]);
 	if (
 		isComplex ||
-		role?.void ||
+		isVoid ||
 		(retype &&
-			(portsOf(editor).review as { canRetype?(id: string): boolean } | undefined)?.canRetype?.(
-				at.block
-			) === false)
+			(ports.review as { canRetype?(id: string): boolean } | undefined)?.canRetype?.(ab) === false)
 	) {
-		const endId = preRange?.end.block;
-		const trailing =
-			preRange && (endId === at.block || (endId && hasMerge(tx.ops, endId, at.block)))
-				? d.lengthOf(endId!) - preRange.end.offset
-				: 0;
-		const emptyDef =
-			isDef && (preRange ? !at.offset && !trailing : !atLen) && !d.children(at.block).length;
-		const splitTailId =
-			!emptyDef && at.offset > 0 && trailing > 0 && !role?.void
-				? tx.split(at.block, at.offset)
-				: null;
-		const idx = pos
-			? pos.index + +!(emptyDef || (!at.offset && trailing > 0))
-			: d.children(null).length;
-		const lastId = tx.insert(parent, idx, cloneFor(parent)).at(-1);
-		if (emptyDef) tx.remove([at.block], false);
-		return (selectTail(editor, tx, lastId, splitTailId), true);
+		const endId = preEnd && preEnd.block,
+			trailing =
+				endId && (endId === ab || hasMerge(tx.ops, endId, ab))
+					? blockLength(d, endId) - preEnd.offset
+					: 0,
+			emptyDef = isDef && (preEnd ? !ao && !trailing : !atLen) && !childrenOf(d, ab)[0],
+			splitTailId = (ao && trailing && !isVoid && tx.split(ab, ao)) as BlockId | undefined,
+			idx = posIdx >= 0 && (emptyDef || (!ao && trailing)) ? posIdx : afterIdx,
+			lastId = tx.insert(parent, idx, cloneFor(parent)).at(-1);
+		if (emptyDef) txRm(tx, [ab]);
+		return selectTail(editor, tx, lastId, splitTailId);
 	}
 
-	if (retype) tx.patch(at.block, { type: first.type, ...(first.data ? { data: first.data } : {}) });
-	const off = spliceRuns(tx, at.block, at.offset, first.runs);
-	if (rawSpecs.length === 1) return finish({ block: at.block, offset: off });
-	const last = rawSpecs.at(-1)!;
-	const tail = off < atLen;
-	const tailId = tx.split(at.block, off, !tail && last.type ? last.type : def);
-	if (!tail && hasKeys(last.data)) tx.patch(tailId, { data: last.data });
-	const mid = rawSpecs.slice(1, -1);
-	if (mid.length) tx.insert(parent, pos ? pos.index + 1 : d.children(null).length, mid);
-	return finish({ block: tailId, offset: spliceRuns(tx, tailId, 0, last.runs) });
+	if (retype) tx.patch(ab, { type: first.type, data: first.data });
+	ao = spliceRuns(tx, ab, ao, first.runs);
+	if (!rawSpecs[1]) return finish(ab, ao);
+	const last = rawSpecs.at(-1)!,
+		atEnd = ao >= atLen,
+		tailId = tx.split(ab, ao, (atEnd && last.type) || def);
+	if (atEnd && hasKeys(last.data)) tx.patch(tailId, { data: last.data });
+	if (rawSpecs[2]) tx.insert(parent, afterIdx, rawSpecs.slice(1, -1));
+	return finish(tailId, spliceRuns(tx, tailId, 0, last.runs));
 };
 
 /** Move (or with `copy`, duplicate) a text range to `to` in one atomic undoable transaction, selecting the result. */
@@ -340,47 +368,32 @@ export const moveTextRange = (
 	start: Point,
 	end: Point,
 	to: Point,
-	copy = false
+	copy?: boolean
 ): boolean => {
-	const { doc } = editor;
-	if (![start, end, to].every((p) => doc.block(p.block))) return false;
-	const norm = unhangEditorRange(editor, { start, end }, doc);
-	if (!copy && comparePoint(doc, norm.start, to) <= 0 && comparePoint(doc, to, norm.end) <= 0)
-		return false;
-	const lines = blocksInRange(doc, norm.start, norm.end).flatMap((id): BlockSpec[] => {
-		const b = doc.block(id);
-		if (!b || editor.roleOf(b.type)?.container) return [];
-		const sliced = sliceRuns(
-			b.runs,
-			id === norm.start.block ? norm.start.offset : 0,
-			id === norm.end.block ? norm.end.offset : doc.lengthOf(id)
-		);
-		const runs = copy ? sliced.map((r) => ('atom' in r ? { ...r, id: nextId('a') } : r)) : sliced;
-		return [
-			{
-				type: b.type,
-				...(hasKeys(b.data) && { data: { ...b.data } }),
-				...(runs.length && { runs })
-			}
-		];
+	const doc = edDoc(editor);
+	if (![start, end, to].every((p) => blockOf(doc, p.block))) return false;
+	const r = unhangEditorRange(editor, { start, end }),
+		{ start: ns, end: ne } = r,
+		sb = ns.block,
+		{ block: eb, offset: eo } = ne;
+	if (!copy && comparePoint(doc, ns, to) <= 0 && comparePoint(doc, to, ne) <= 0) return false;
+	const lines = blocksInRange(doc, ns, ne).flatMap((id): BlockSpec[] => {
+		const { type, data, runs: br } = blockOf(doc, id)!;
+		if (roleFor(editor, type)?.container) return [];
+		const sliced = sliceRuns(br, ...spanBounds(r, id, blockLength(doc, id))),
+			runs = copy ? sliced.map((x) => (isAtomRun(x) ? { ...x, id: nextId('a') } : x)) : sliced;
+		return [{ type, ...(hasKeys(data) && { data }), runs }];
 	});
-	if (!lines.length || (lines.length === 1 && !lines[0]!.runs?.length)) return false;
-	const afterEnd = !copy && to.block === norm.end.block && to.offset > norm.end.offset;
-	editor.backend.stopCapturing();
-	const ok = !!editor.transact((tx) => {
-		if (!copy) deleteRangeInTx(tx, norm.start, norm.end, editor);
-		const merged =
-			norm.start.block === norm.end.block || hasMerge(tx.ops, norm.end.block, norm.start.block);
-		const at = afterEnd
-			? {
-					block: merged ? norm.start.block : norm.end.block,
-					offset: to.offset + (merged ? norm.start.offset : 0) - norm.end.offset
-				}
-			: to;
-		return insertPastedInTx(editor, tx, lines, { at, selectRange: true });
+	if (!lines[1] && !lines[0]?.runs?.[0]) return false;
+	return runIsolated(editor, (tx) => {
+		if (!copy) deleteRangeInTx(tx, ns, ne, editor);
+		const merged = sb === eb || hasMerge(tx.ops, eb, sb),
+			at =
+				!copy && to.block === eb && to.offset > eo
+					? point(merged ? sb : eb, to.offset + (merged ? ns.offset : 0) - eo)
+					: to;
+		return insertPastedInTx(editor, tx, lines, false, at);
 	});
-	editor.backend.stopCapturing();
-	return ok;
 };
 
 /** Paste plain text, HTML, lossless Edytor fragments, URLs, or files from a DataTransfer. */
@@ -389,91 +402,89 @@ export const pasteDataTransfer = (
 	dt: DataTransfer,
 	opts?: { plainOnly?: boolean }
 ): boolean => {
-	const ports = portsOf(editor);
-	const plainOnly = !!opts?.plainOnly;
+	const ports = portsOf(editor),
+		rich = !opts?.plainOnly,
+		paste = (specs: readonly BlockSpec[], asBlocks?: boolean) =>
+			runCommand(editor, (tx) => insertPastedInTx(editor, tx, specs, asBlocks));
+	const files = dt.files;
 	if (
-		!plainOnly &&
-		dt.files?.length &&
+		rich &&
+		files?.[0] &&
 		(ports.filePaste as ((e: Editor, f: readonly File[]) => boolean) | undefined)?.(editor, [
-			...dt.files
+			...files
 		])
 	)
 		return true;
 
-	const get = (t: string) => dt.getData(t);
-	const rawFrag = plainOnly ? '' : get(EDYTOR_FRAGMENT_MIME);
+	const get = (t: string) => dt.getData(t),
+		rawFrag = rich && get(FRAG_MIME);
 	if (rawFrag) {
 		try {
 			const parsedFrag = JSON.parse(rawFrag);
-			if (isArr(parsedFrag) && parsedFrag.length)
-				return !!editor.transact((tx) =>
-					insertPastedInTx(editor, tx, parsedFrag as BlockSpec[], { asBlocks: true })
-				);
+			if (isArr(parsedFrag) && parsedFrag[0]) return paste(parsedFrag as BlockSpec[], true);
 		} catch {
 			/* fall through */
 		}
 	}
 
-	const html = plainOnly ? '' : get('text/html');
-	const plain =
-		get('text/plain') ||
-		get('text/uri-list')
-			.split(/\r?\n/)
-			.map((l) => l.trim())
-			.find((l) => l && l[0] !== '#') ||
-		'';
-	const trimmed = plain.trim();
-	const { doc, selection: sel, defaultBlockType: defType } = editor;
+	const html = rich && get(MIME_HTML),
+		plain = get(MIME_PLAIN) || get('text/uri-list').match(/^\s*([^#\s].*?)\s*$/m)?.[1] || '',
+		trimmed = plain.trim(),
+		doc = edDoc(editor),
+		sel = selectionOf(editor),
+		defType = defaultTypeOf(editor);
 	if (
-		!plainOnly &&
+		rich &&
 		/^https?:\/\/\S+$/i.test(trimmed) &&
 		(!html || html.replace(/<[^>]+>/g, '').trim() === trimmed) &&
 		isRange(sel)
 	) {
-		const r = orderedRange(doc, sel);
-		const blk = r ? doc.block(r.start.block) : undefined;
-		if (blk && blk.type !== 'code') {
+		const bt = blockType(doc, orderedRange(doc, sel)!.start.block);
+		if (bt && bt !== 'code') {
 			if (!isCollapsed(sel)) return setMark(editor, 'link', trimmed);
-			const wasEmpty =
-				blk.type === defType && !doc.lengthOf(blk.id) && !doc.children(blk.id).length;
-			const targetId = editor.transact((tx) => {
-				const at = ensureCaretInTx(editor, tx, deleteSelectionInTx(editor, tx, true));
-				tx.splice(at.block, at.offset, 0, trimmed, { link: trimmed });
-				tx.select(caret(at.block, at.offset + trimmed.length, {}));
-				return at.block;
-			});
-			if (wasEmpty && targetId)
-				(ports.urlPaste as Set<UrlPasteListener> | undefined)?.forEach((fn) =>
-					fn({ blockId: targetId, url: trimmed })
+			const { block: b, offset: o } = sel.anchor,
+				wasEmpty = bt === defType && isEmptyLeaf(doc, b),
+				ok = runCommand(
+					editor,
+					(tx) => (
+						tx.splice(b, o, 0, trimmed, { link: trimmed }),
+						selectCaret(tx, b, o + trimmed.length, {})
+					)
 				);
-			return !!targetId;
+			if (wasEmpty && ok)
+				(ports.urlPaste as Set<UrlPasteListener> | undefined)?.forEach((fn) =>
+					fn({ blockId: b, url: trimmed })
+				);
+			return ok;
 		}
 	}
 
-	const codec = ports.html as HtmlCodecPort | undefined;
-	const parsed = html && codec ? codec.parse(html, defType) : [];
-	const fallbackText =
-		!codec && !plain && html && typeof DOMParser !== 'undefined'
-			? (new DOMParser().parseFromString(html, 'text/html').body.textContent ?? '')
-			: plain;
-	const inCode = isRange(sel) && doc.block(sel.anchor.block)?.type === 'code';
-	const rawLines: BlockSpec[] = parsed.length
-		? parsed
-		: (!plainOnly &&
-				!inCode &&
-				fallbackText &&
-				(ports.plainParse as ((p: string, d: string) => BlockSpec[] | null) | undefined)?.(
-					fallbackText,
-					defType
-				)) ||
-			(fallbackText
-				? fallbackText
-						.replace(/\r\n?/g, '\n')
-						.split('\n')
-						.map((text) => ({ type: defType, runs: text ? [{ text }] : [] }))
-				: []);
-	const lines = rawLines.map((s) =>
-		editor.blocks.has(s.type) ? s : { type: defType, runs: runsOf(s) }
+	const codec = ports.html as HtmlCodecPort | undefined,
+		parsed = html && codec?.parse(html, defType),
+		DP = globalThis.DOMParser,
+		fallbackText =
+			plain || (!codec && html && DP && new DP().parseFromString(html, MIME_HTML).body.textContent),
+		rawLines = (((parsed as BlockSpec[] | undefined)?.[0] && parsed) ||
+			(fallbackText &&
+				(getTblClip(ports)?.parsePlain?.(fallbackText) ||
+					(rich &&
+						blockType(doc, (sel as { anchor?: Point } | null)?.anchor?.block) !== 'code' &&
+						(ports.plainParse as ((p: string, d: string) => BlockSpec[] | null) | undefined)?.(
+							fallbackText,
+							defType
+						)) ||
+					fallbackText
+						.split(/\r\n?|\n/)
+						.map((text) => ({ type: defType, runs: text ? [{ text }] : [] }))))) as
+			| BlockSpec[]
+			| false
+			| '';
+	return (
+		!!(rawLines as BlockSpec[])?.[0] &&
+		paste(
+			(rawLines as BlockSpec[]).map((s) =>
+				blockDef(editor, s.type) ? s : { type: defType, runs: flattenRuns(s) }
+			)
+		)
 	);
-	return !!lines.length && !!editor.transact((tx) => insertPastedInTx(editor, tx, lines));
 };

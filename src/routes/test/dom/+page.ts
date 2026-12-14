@@ -23,6 +23,7 @@ export const load: PageLoad = ({ url }) => {
 	return {
 		scenario: url.searchParams.get('scenario') ?? 'basic',
 		dstDocument: readDstDocument(url.searchParams.get('dst')),
+		keepBlocks: url.searchParams.get('keepBlocks') === '1',
 		empty: url.searchParams.get('empty'),
 		// `media=1` lists the embed and bookmark plugins (their paste menu).
 		media: url.searchParams.get('media') === '1',

@@ -26,7 +26,7 @@ test.describe('P8 — IME on a large page', () => {
 		await expect
 			.poll(() =>
 				page.evaluate(
-					() => (window as unknown as { __edytor: any }).__edytor.selection.value.focus?.b
+					() => (window as unknown as { __edytor: any }).__edytor.selection?.focus?.block
 				)
 			)
 			.toBe('b4999');
@@ -39,11 +39,7 @@ test.describe('P8 — IME on a large page', () => {
 			await expect
 				.poll(() =>
 					page.evaluate(
-						() =>
-							(window as unknown as { __edytor: any }).__edytor.value.children
-								.at(-1)
-								.content.map((c: { text?: string }) => c.text ?? '')
-								.join('') as string
+						() => (window as unknown as { __edytor: any }).__edytor.doc.textOf('b4999') as string
 					)
 				)
 				.toBe(`${before}日本`);

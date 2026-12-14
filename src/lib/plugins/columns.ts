@@ -1,9 +1,11 @@
+import { childrenOf, blockOf, selectionOf, roleFor } from '../core/access.js';
+import { isReadonly } from '../core/editor.js';
 import { findAncestor, isDescendantOf } from '../commands/text.js';
 import { nextId } from '../core/local.js';
 import { caret, isRange } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
 import { COLUMNS_RESIZE } from '../labels.js';
-import { clamp } from '../utils/dom.js';
+import { prevent, clamp } from '../utils/dom.js';
 import {
 	activeElOf,
 	bindEvents,
@@ -30,7 +32,7 @@ const unwrapCols = (
 	pos: { parent: BlockId | null; index: number },
 	cols: readonly BlockId[]
 ) => {
-	const promoted = cols.flatMap((c) => tx.doc.children(c));
+	const promoted = cols.flatMap((c) => childrenOf(tx.doc, c));
 	if (promoted.length) tx.move(promoted, pos.parent, pos.index);
 	tx.remove([layoutId], false);
 	return promoted;
@@ -80,7 +82,7 @@ export const insertColumns = (editor: Editor, count = 2): BlockId | undefined =>
 		const layoutId = nextId('b');
 		const cols = Array.from({ length: n }, () => makeCol(editor.defaultBlockType));
 		const { parent, index } = flowInsertPos(editor, tx, (_bt, pt) => {
-			const r = pt ? editor.roleOf(pt) : undefined;
+			const r = pt ? roleFor(editor, pt) : undefined;
 			return !!pt && (/^(?:columns?|table(?:Row)?)$/.test(pt) || !!(r?.island || r?.layout));
 		});
 		tx.insert(parent, index, [
@@ -134,11 +136,11 @@ const selectPromoted = (
 	layoutId: BlockId,
 	colIds: readonly BlockId[]
 ) => {
-	const sel = tx.selection ?? editor.selection;
+	const sel = tx.selection ?? selectionOf(editor);
 	const b = isRange(sel) ? sel.anchor.block : null;
 	if (
 		promoted.length &&
-		(!sel || (b && (b === layoutId || colIds.includes(b) || !tx.doc.block(b))))
+		(!sel || (b && (b === layoutId || colIds.includes(b) || !blockOf(tx.doc, b))))
 	)
 		tx.select(caret(promoted[0]!, 0));
 };
@@ -223,10 +225,10 @@ export const columnsPlugin = (): Plugin => (editor) => {
 							}
 						}
 					}) as EventListener);
-					const offGap2 = bindEvents(host.ownerDocument, [
-						['selectionchange', clampGap],
-						['mouseup', () => (gapRow = null)]
-					]);
+					const offGap2 = bindEvents(host.ownerDocument, {
+						selectionchange: clampGap,
+						mouseup: () => (gapRow = null)
+					});
 
 					const rh = createResizeLayer(
 						'v9-column-resize-layer',
@@ -242,7 +244,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 								((isNarrow = nextNarrow), attr(host, 'data-narrow', isNarrow ? 'true' : null));
 							const colIds = colsOf(),
 								n = colIds.length - 1;
-							if ((handlesLayer.hidden = isNarrow || ed.readonly) || n < 1)
+							if ((handlesLayer.hidden = isNarrow || isReadonly(ed)) || n < 1)
 								return (clearHandles(), void (lastCols = ''));
 							const colEls = colElsOf();
 							if (colEls.length !== colIds.length) return;
@@ -304,14 +306,14 @@ export const columnsPlugin = (): Plugin => (editor) => {
 											let latest = startWeights;
 											return {
 												onMove: (me) => {
-													if (ed.readonly) return rh.cancel();
+													if (isReadonly(ed)) return rh.cancel();
 													latest = resizePair(startWeights, i, (me.clientX - e.clientX) / totalPx);
 													flexPair(flex(latest[i]!), flex(latest[i + 1]!));
 													const x = midX(leftEl, rightEl, rect(host).left);
 													if (x >= 0) sep.style.left = `${x}px`;
 												},
 												onEnd: (commit) =>
-													commit && latest !== startWeights && !ed.readonly
+													commit && latest !== startWeights && !isReadonly(ed)
 														? commitWidths(latest)
 														: (flexPair(origL, origR), rh.run(true))
 											};
@@ -323,8 +325,8 @@ export const columnsPlugin = (): Plugin => (editor) => {
 									((ke: KeyboardEvent) => {
 										const step = ke.shiftKey ? 0.05 : 0.02,
 											delta = ke.key === 'ArrowLeft' ? -step : ke.key === 'ArrowRight' ? step : 0;
-										if (!delta || ed.readonly) return;
-										ke.preventDefault();
+										if (!delta || isReadonly(ed)) return;
+										prevent(ke);
 										const curIds = colsOf();
 										if (i < curIds.length - 1)
 											commitWidths(resizePair(getWeights(curIds), i, delta));

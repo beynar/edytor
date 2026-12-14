@@ -1,3 +1,4 @@
+import { entries } from '../../utils/collections.js';
 import type { BlockId, BlockSpec } from '../placement/model.js';
 import type { OpResult, PlanEffect, PlanStep, Prepared } from './types.js';
 import { sanitizeWireString } from '../../utils/json.js';
@@ -21,7 +22,7 @@ export const applied = <P extends Record<string, (...args: never[]) => Prepared>
 	apply: (p: Prepared) => OpResult
 ): Applied<P> =>
 	Object.fromEntries(
-		Object.entries(prepare).map(([name, op]) => [name, (...args: never[]) => apply(op(...args))])
+		entries(prepare).map(([name, op]) => [name, (...args: never[]) => apply(op(...args))])
 	) as Applied<P>;
 
 /** The effect summary of `writes`. */

@@ -127,4 +127,4 @@ Build your own handle UI directly on top of `createBlockHandlesController(editor
 | `left` / `right` | When `columnsPlugin()` is registered, create or extend a `columns` layout beside the target |
 | External files   | When a media plugin has an `upload` handler, drops files at the indicator in one undo step |
 
-Every drop commits in a single atomic undo step and normalizes any emptied `columns` layouts automatically.
+Each drop starts a separate undo step, even when two drops happen in quick succession. Edytor normalizes any emptied `columns` layouts automatically. Only the editor that contains the file drop target runs its upload handler. The extended drop zone applies to block moves.

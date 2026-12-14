@@ -40,6 +40,7 @@
  * from-scratch ownership (`computeOwnership`) is the oracle the index is
  * checked against: only the public binding and the tests reach it.
  */
+import { isString, max, min, newMap } from '../../utils/collections.js';
 import type { EngineApi, EngineDoc, EngineNode } from '../engine-api.js';
 import { Y } from '../engine.js';
 import {
@@ -219,13 +220,13 @@ export const resolveOwner = (
 		path.push(cur);
 		cur = t.claimer;
 	}
-	if (blocks.has(cur)) owners.set(cur, result);
+	if (blocks.has(cur)) path.push(cur);
 	for (const p of path) owners.set(p, result);
 	return result;
 };
 
 export const claimGraph = (blocks: ReadonlyMap<BlockId, TextBlockRec>) => {
-	const top = new Map<BlockId, { claimer: BlockId; stamp: Stamp }>();
+	const top = newMap<BlockId, { claimer: BlockId; stamp: Stamp }>();
 	for (const [holder, rec] of blocks) {
 		if (rec.deleted) continue;
 		for (const c of rec.claims) {
@@ -234,9 +235,9 @@ export const claimGraph = (blocks: ReadonlyMap<BlockId, TextBlockRec>) => {
 				top.set(c.m, { claimer: holder, stamp: c.stamp });
 		}
 	}
-	const owners = new Map<BlockId, Owner>();
+	const owners = newMap<BlockId, Owner>();
 	for (const id of blocks.keys()) resolveOwner(id, blocks, top, owners);
-	return { owners, top: new Map([...top].map(([m, t]) => [m, t.claimer])) };
+	return { owners, top: newMap([...top].map(([m, t]) => [m, t.claimer])) };
 };
 
 /** `owner(b)` for every block (see {@link claimGraph}). */
@@ -304,6 +305,9 @@ const ops = engineOps(Y);
 /** Construct a detached v14 node, viewed through the structural interface. */
 export const newNode = (name: string): EngineNode => makeNode(Y, name);
 
+const indexOfId = (doc: EngineDoc, c: number, k: number, assoc?: number) =>
+	Y.indexOfId(asYDoc(doc), Y.createID(c, k), assoc);
+
 /** Anchor → live index in `text`, or `null` when its item is not integrated here. */
 export const resolveAnchor = (doc: EngineDoc, text: EngineNode, anchor: Anchor): number | null => {
 	const item = text._item as { id?: unknown; content?: { type?: unknown } } | null;
@@ -311,7 +315,7 @@ export const resolveAnchor = (doc: EngineDoc, text: EngineNode, anchor: Anchor):
 	if (anchor.i === null)
 		return !item?.id || item.content?.type === text ? (anchor.a < 0 ? 0 : text.length) : null;
 	if (!item?.id) return null;
-	return Y.indexOfId(asYDoc(doc), Y.createID(anchor.i.c, anchor.i.k), anchor.a)?.index ?? null;
+	return indexOfId(doc, anchor.i.c, anchor.i.k, anchor.a)?.index ?? null;
 };
 
 /**
@@ -334,7 +338,7 @@ export const itemsOfRange = (text: EngineNode, i0: number, i1: number): RangeIte
 /** The items of `segs`, one cursor per backing text. */
 export const readSegs = (segs: readonly Seg[], stats?: RangeReadStats): RangeItem[] => {
 	const out: RangeItem[] = [];
-	const cursors = new Map<EngineNode, RangeCursor>();
+	const cursors = newMap<EngineNode, RangeCursor>();
 	for (const seg of segs) {
 		const cur = getOr(cursors, seg.text, () => openRangeCursor(seg.text));
 		readRange(cur, seg.i0, seg.i1, stats, out);
@@ -351,16 +355,16 @@ export const computeOwnership = (doc: EngineDoc, given: ReadonlyMap<BlockId, Tex
 	const rows: TextRow[] = [];
 	for (const rec of given.values()) if (rec.content) rows.push(scanText(rec.id, rec.content));
 	const delim = delimiters(given, rows, removedKeys(doc.get(SCHEMA.roots.registry)));
-	const streams = new Map<BlockId, Stream>();
-	const inText = new Map<BlockId, Stream[]>();
-	const rowOf = new Map<EngineNode, TextRow>();
+	const streams = newMap<BlockId, Stream>();
+	const inText = newMap<BlockId, Stream[]>();
+	const rowOf = newMap<EngineNode, TextRow>();
 	for (const row of rows) {
 		const list = placeText(row, delim, (s) => !given.has(s));
 		inText.set(row.home, list);
 		rowOf.set(row.text, row);
 		for (const s of list) streams.set(s.block, s);
 	}
-	const blocks = new Map<BlockId, TextBlockRec>();
+	const blocks = newMap<BlockId, TextBlockRec>();
 	for (const [id, rec] of given) {
 		const s = streams.get(id);
 		const items = s === undefined ? [] : claimsIn(rowOf.get(s.text)!, s);
@@ -407,7 +411,7 @@ export const blockTextOf = (b: BlockId, blocks: unknown, own: Ownership): string
  */
 const hitAt = (b: BlockId, own: Ownership, offset: number) => {
 	const segs = own.display(b) ?? [];
-	const hit = locate(segs, Math.max(0, Math.min(offset, ownedLength(segs))));
+	const hit = locate(segs, max(0, min(offset, ownedLength(segs))));
 	if (!hit) throw new Error(`"${b}" has no stream`);
 	return hit;
 };
@@ -423,14 +427,24 @@ export const insertIntoText = (
 ): void => {
 	void blocks;
 	const hit = hitAt(b, own, offset);
-	const text = hit.seg.text as EngineNode & {
+	insertAt(doc, hit.seg.text, hit.idx, payload, marks);
+};
+
+export const insertAt = (
+	doc: EngineDoc,
+	target: EngineNode,
+	idx: number,
+	payload: string | EngineNode,
+	marks?: Record<string, unknown>
+) => {
+	const text = target as EngineNode & {
 		insertInGap(index: number, content: string | unknown[]): void;
 	};
-	if (typeof payload !== 'string') return text.insertInGap(hit.idx, [payload]);
-	text.insertInGap(hit.idx, payload);
-	const at = openRangeCursor(text).read(hit.idx, hit.idx + payload.length);
+	if (!isString(payload)) return text.insertInGap(idx, [payload]);
+	text.insertInGap(idx, payload);
+	const at = openRangeCursor(text).read(idx, idx + payload.length);
 	const have = at.find((p) => !p.deleted && p.len > 0)?.formats;
-	fitMarks(doc, text, hit.idx, payload.length, have, marks);
+	fitMarks(doc, text, idx, payload.length, have, marks);
 };
 
 /**
@@ -556,7 +570,7 @@ export const deleteClaims = (doc: EngineDoc, claims: readonly Claim[]): void => 
 	const store = storeOf(doc);
 	for (const { stamp } of claims) {
 		if (stamp.c < 0 || store.getItem({ client: stamp.c, clock: stamp.k }).deleted) continue;
-		const at = Y.indexOfId(asYDoc(doc), Y.createID(stamp.c, stamp.k))!;
+		const at = indexOfId(doc, stamp.c, stamp.k)!;
 		(at.type as unknown as EngineNode).delete(at.index, 1);
 	}
 };
@@ -585,10 +599,9 @@ export const ownText = (doc: EngineDoc, rec: TextBlockRec): { from: unknown; to:
 	].join('|');
 	const writer = hash53(seed) || 1;
 	const to = hash32(`${seed}|n`);
-	const store = storeOf(doc);
 	// The derivation is fresh per incarnation: a writer that already wrote
 	// here is another block's (a hash collision, the known residual class).
-	if (DEV && store.getClock(writer) !== 0)
+	if (DEV && writerClock(doc, writer) !== 0)
 		console.warn(`[edytor] own-text writer ${writer} of block ${rec.id} collides`);
 	const local = doc.clientID;
 	doc.clientID = writer;
@@ -598,9 +611,14 @@ export const ownText = (doc: EngineDoc, rec: TextBlockRec): { from: unknown; to:
 	} finally {
 		doc.clientID = local;
 	}
-	const ids = getOr(ownTextIds, doc, () => ops.idSet());
-	ids.add(writer, store.getClock(writer) - 2, 2);
+	keepBacking(doc, writer, writerClock(doc, writer) - 2);
 	return { from: rec.n, to };
+};
+
+export const writerClock = (doc: EngineDoc, writer: number) => storeOf(doc).getClock(writer);
+
+export const keepBacking = (doc: EngineDoc, writer: number, start: number) => {
+	getOr(ownTextIds, doc, ops.idSet).add(writer, start, writerClock(doc, writer) - start);
 };
 
 /**
@@ -641,13 +659,18 @@ export const openSteps = new WeakMap<EngineDoc, Set<() => IdSetOf | null>>();
  * that peer's writes, never fresh here.
  */
 const openInserts = (doc: EngineDoc): IdSetOf | null => {
+	const writer = doc.clientID;
 	let fresh: IdSetOf | null = null;
-	for (const open of openSteps.get(doc) ?? []) {
-		const ranges = open()?.clients.get(doc.clientID);
-		if (ranges === undefined) continue;
+	const include = (step?: IdSetOf | null) => {
+		const ranges = step?.clients.get(writer);
+		if (!ranges) return;
 		fresh ??= ops.idSet();
-		for (const r of ranges.getIds()) fresh.add(doc.clientID, r.clock, r.len);
-	}
+		for (const r of ranges.getIds()) fresh.add(writer, r.clock, r.len);
+	};
+	// A later splice in one transaction can replace text before history
+	// captures the step. Undo must not release that intermediate text.
+	include((doc._transaction as { insertSet: IdSetOf } | null)?.insertSet);
+	for (const open of openSteps.get(doc) ?? []) include(open());
 	return fresh;
 };
 

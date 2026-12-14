@@ -169,6 +169,23 @@ describe('resolveTableSpans & spanNum', () => {
 });
 
 describe.each(BACKENDS)('table spans (%s backend)', (backend) => {
+	it('does not materialize a clean table record on each keystroke', () => {
+		const ed = makeEditor(backend);
+		const tid = seedTable(ed, 2, 2);
+		const cell = cellAt(ed.doc, tid, 0, 0);
+		ed.setSelection(caret(cell, 0));
+		insertText(ed, 'x');
+		const read = vi.spyOn(ed.doc, 'block');
+		try {
+			insertText(ed, 'y');
+			expect(read).not.toHaveBeenCalledWith(tid);
+			expect(ed.doc.textOf(cell)).toBe('xyr0c0');
+		} finally {
+			read.mockRestore();
+			ed.destroy();
+		}
+	});
+
 	describe('mergeTableCells, splitTableCell, canMergeTableCells, canSplitTableCell', () => {
 		it('supports horizontal (1x2, 1x3), vertical (2x1, 3x1), rectangular (2x2), and fixpoint-expanded merges', () => {
 			const ed = makeEditor(backend);
@@ -1372,6 +1389,9 @@ describe('HTML & Markdown export/import with table spans', () => {
 			selectBox(ed, tid, 0, 0, 0, 1);
 			expect(mergeTableCells(ed)).toBe(true);
 			const gridSlot = host.querySelector<HTMLElement>('[data-edytor-table-grid]')!;
+			expect(gridSlot.closest('[role="table"]')).toBeTruthy();
+			expect(gridSlot.querySelectorAll('[role="row"]')).toHaveLength(4);
+			expect(gridSlot.querySelector('[role="cell"]')?.getAttribute('aria-colspan')).toBe('2');
 			const spy = vi.spyOn(gridSlot, 'querySelectorAll');
 
 			// Typing in an uncovered non-anchor cell does NOT scan table cells
@@ -2360,5 +2380,62 @@ describe('v10.1.1 adversarial hardening regressions (Astra findings #1-#13)', ()
 		]);
 		expect(seenPath).toBe('/original');
 		expect(hit?.src).toBe('https://player.example.org/original');
+	});
+
+	it('nested merge + split + delete clears absorbed span metadata so surviving cells stay 1x1 (Neon P1-2)', () => {
+		for (const kind of ['local', 'crdt'] as const) {
+			// 1x3 horizontal nested merge: merge(c1,c2) -> merge(c0,c1) -> split(c0) -> delete col 0
+			{
+				const backend = kind === 'crdt' ? createCrdtBackend() : undefined;
+				const ed = createEditor({ backend, plugins: [richTextPlugin(), tablePlugin()] });
+				try {
+					const tid = seedTable(ed, 1, 3);
+					selectBox(ed, tid, 0, 1, 0, 2);
+					expect(mergeTableCells(ed)).toBe(true);
+					selectBox(ed, tid, 0, 0, 0, 1);
+					expect(mergeTableCells(ed)).toBe(true);
+					ed.setSelection(caret(cellAt(ed.doc, tid, 0, 0), 0));
+					expect(splitTableCell(ed)).toBe(true);
+					expect(deleteTableColumn(ed, tid, 0)).toBe(true);
+					const row = ed.doc.children(tid)[0]!;
+					const cells = ed.doc.children(row);
+					expect(cells).toHaveLength(2);
+					for (const cid of cells) {
+						const d = ed.doc.block(cid)?.data;
+						expect(d?.colspan ?? 1).toBe(1);
+						expect(d?.rowspan ?? 1).toBe(1);
+					}
+				} finally {
+					ed.destroy();
+					backend?.destroy();
+				}
+			}
+			// 2x2 nested merge: merge(b0,b1) -> merge(a0,a1,b0) -> split(a0) -> delete row 0
+			{
+				const backend = kind === 'crdt' ? createCrdtBackend() : undefined;
+				const ed = createEditor({ backend, plugins: [richTextPlugin(), tablePlugin()] });
+				try {
+					const tid = seedTable(ed, 2, 2);
+					selectBox(ed, tid, 1, 0, 1, 1);
+					expect(mergeTableCells(ed)).toBe(true);
+					selectBox(ed, tid, 0, 0, 1, 1);
+					expect(mergeTableCells(ed)).toBe(true);
+					ed.setSelection(caret(cellAt(ed.doc, tid, 0, 0), 0));
+					expect(splitTableCell(ed)).toBe(true);
+					expect(deleteTableRow(ed, ed.doc.children(tid)[0]!)).toBe(true);
+					const row = ed.doc.children(tid)[0]!;
+					const cells = ed.doc.children(row);
+					expect(cells).toHaveLength(2);
+					for (const cid of cells) {
+						const d = ed.doc.block(cid)?.data;
+						expect(d?.colspan ?? 1).toBe(1);
+						expect(d?.rowspan ?? 1).toBe(1);
+					}
+				} finally {
+					ed.destroy();
+					backend?.destroy();
+				}
+			}
+		}
 	});
 });

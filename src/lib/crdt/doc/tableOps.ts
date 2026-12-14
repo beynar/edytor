@@ -1,3 +1,4 @@
+import { newSet } from '../../utils/collections.js';
 import type { BlockId, BlockSpec } from '../placement/model.js';
 import type { FlowLine } from '../flow.js';
 import type { DocPosition, RangeView } from '../rangeDelete.js';
@@ -43,10 +44,10 @@ export const tableOps = (c: OpsHost & RolePreds, h: TableOpsHelpers): TableOps =
 	const inTables = (s: DocPosition, e: DocPosition, view: RangeView): Prepared => {
 		const { ids, at } = orderInfo();
 		const [S, E] = [s.block, e.block];
-		const kept = new Set(ancestorsOf(E));
+		const kept = newSet(ancestorsOf(E));
 		const [tableS, tableE] = [tableOf(S), tableOf(E)];
 		const writes: PlanStep[] = [...cutText(S, s.offset, displayLength(S) - s.offset)];
-		const doomed = new Set<BlockId>();
+		const doomed = newSet<BlockId>();
 		for (const id of ids.slice(at.get(S)! + 1, at.get(E)!)) {
 			if (view.hidden?.(id)) continue;
 			const table = tableOf(id);
@@ -57,7 +58,7 @@ export const tableOps = (c: OpsHost & RolePreds, h: TableOpsHelpers): TableOps =
 		writes.push(...cutText(E, 0, e.offset));
 		const roots = [...doomed].filter((id) => !doomed.has(parentOf(id)!));
 		for (const id of roots) writes.push(remove(id));
-		writes.push(...dissolving(new Set(roots), [], writes));
+		writes.push(...dissolving(newSet(roots), [], writes));
 		return plan([S], writes, s);
 	};
 
@@ -122,7 +123,7 @@ export const localTableExt = {
 				rows: rows.map((id, i) => ({ id, cells: columns.map((_, j) => cells[i]![j] ?? null) }))
 			};
 		}
-		const ids = new Set(listed.map((c) => c.id));
+		const ids = newSet(listed.map((c) => c.id));
 		const shown = rows.map((id) => ({ id, by: rowCellMap(childrenIds(id), getBlock) }));
 		const columns = [
 			...ids,

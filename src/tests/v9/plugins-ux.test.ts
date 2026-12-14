@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createCrdtBackend } from '../../lib/collab-entry.js';
 import {
 	blocksSelection,
@@ -21,6 +21,7 @@ import {
 	setBlockData,
 	tablePlugin
 } from '../../lib/core-entry.js';
+import { filePlugin } from '../../lib/plugins/media.js';
 import { attachBlockDnd, dndPlugin } from '../../lib/plugins/dnd.js';
 import {
 	createFindController,
@@ -649,6 +650,157 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 	});
 
 	describe('attachBlockDnd & dndPlugin', () => {
+		const mountDrop = (top: number) => {
+			const host = document.body.appendChild(document.createElement('div'));
+			const upload = vi.fn(() => new Promise<string>(() => {}));
+			const ids = ['A', 'B', 'C'];
+			const editor = createEditor({
+				backend: makeBackend(),
+				initial: { children: ids.map((id) => ({ id, type: 'paragraph', runs: [{ text: id }] })) },
+				plugins: [richTextPlugin(), filePlugin({ upload })]
+			});
+			const view = createView(editor, host);
+			const dnd = attachBlockDnd(editor, host);
+			mockRect(host, rect(0, top, 400, 60));
+			for (const id of ids)
+				view.renderer.blockOf(id)!.getBoundingClientRect = () =>
+					rect(0, top + editor.doc.indexOf(id) * 20, 400, 20);
+			cleanups.push(() => {
+				dnd.destroy();
+				view.destroy();
+				editor.destroy();
+				host.remove();
+			});
+			return { host, editor, view, upload };
+		};
+		test('a file dropped near another editor belongs to its target only', () => {
+			const upper = mountDrop(0),
+				lower = mountDrop(70);
+			const transfer = makeDataTransfer();
+			transfer.setData('Files', '');
+			Object.defineProperty(transfer, 'files', {
+				value: [new File(['test'], 'file.txt', { type: 'text/plain' })]
+			});
+			for (const type of ['dragover', 'drop'])
+				upper.view.renderer
+					.blockOf('B')!
+					.dispatchEvent(makeDragEvent(type, { clientX: 8, clientY: 38, dataTransfer: transfer }));
+			expect(upper.upload).toHaveBeenCalledTimes(1);
+			expect(lower.upload).not.toHaveBeenCalled();
+			expect(lower.editor.doc.children(null)).toEqual(['A', 'B', 'C']);
+		});
+		test('two fast pointer drops keep separate history steps on body', () => {
+			const { host, editor, view } = mountDrop(0);
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(100000);
+			cleanups.push(() => clock.mockRestore());
+			const handle = host.appendChild(document.createElement('button'));
+			handle.setAttribute('data-edytor-drag-handle', 'A');
+			for (const id of ['B', 'C']) {
+				host.append(handle);
+				handle.dispatchEvent(
+					new PointerEvent('pointerdown', {
+						bubbles: true,
+						clientX: 2,
+						clientY: 5 + 20 * editor.doc.indexOf('A')
+					})
+				);
+				for (const type of ['pointermove', 'pointerup'])
+					view.renderer.blockOf(id)!.dispatchEvent(
+						new PointerEvent(type, {
+							bubbles: true,
+							clientX: 8,
+							clientY: 18 + 20 * editor.doc.indexOf(id)
+						})
+					);
+			}
+			expect(editor.doc.children(null)).toEqual(['B', 'C', 'A']);
+			expect(dispatchKey(document.body, 'z', modKey()).defaultPrevented).toBe(true);
+			expect(editor.doc.children(null)).toEqual(['B', 'A', 'C']);
+			expect(dispatchKey(document.body, 'z', modKey()).defaultPrevented).toBe(true);
+			expect(editor.doc.children(null)).toEqual(['A', 'B', 'C']);
+		});
+		test.each(['inside', 'outside', 'legacy', 'wrapper', 'legacy-wrapper'])(
+			'%s handle moves and undoes only in its own editor when block IDs overlap',
+			(placement) => {
+				const inside = placement === 'inside' || placement === 'wrapper';
+				const mount = (ids: string[], top: number) => {
+					const wrapper = document.body.appendChild(document.createElement('div'));
+					const shell = wrapper.appendChild(document.createElement('div'));
+					const host = shell.appendChild(document.createElement('div'));
+					const editor = createEditor({
+						backend: makeBackend(),
+						initial: {
+							children: ids.map((id) => ({ id, type: 'paragraph', runs: [{ text: id }] }))
+						}
+					});
+					const view = createView(editor, host);
+					const root = placement.endsWith('wrapper') ? shell : host;
+					const dnd = attachBlockDnd(editor, root);
+					mockRect(root, rect(0, top, 400, 60));
+					ids.forEach((id, i) =>
+						mockRect(view.renderer.blockOf(id)!, rect(0, top + i * 20, 400, 20))
+					);
+					cleanups.push(() => {
+						dnd.destroy();
+						view.destroy();
+						editor.destroy();
+						wrapper.remove();
+					});
+					return { wrapper, host, editor, view, dnd };
+				};
+				const lower = mount(['X', 'A', 'B'], 70);
+				const upper = mount(['A', 'B', 'X'], 0);
+				const handle = (inside ? upper.host : upper.wrapper).appendChild(
+					document.createElement('button')
+				);
+				handle.setAttribute('data-edytor-drag-handle', 'A');
+				if (placement === 'outside')
+					handle.setAttribute(
+						'data-edytor-drag-owner',
+						upper.host.getAttribute('data-edytor-dnd')!
+					);
+				// Explicit ownership survives a portal into another editor.
+				if (placement === 'outside') lower.host.append(handle);
+				const dt = makeDataTransfer();
+				handle.dispatchEvent(makeDragEvent('dragstart', { dataTransfer: dt }));
+				expect(upper.view.renderer.blockOf('A')!.hasAttribute('data-edytor-dragging')).toBe(true);
+				expect(lower.view.renderer.blockOf('A')!.hasAttribute('data-edytor-dragging')).toBe(false);
+				handle.dispatchEvent(makeDragEvent('dragend'));
+				const target = upper.view.renderer.blockOf('B')!;
+				handle.dispatchEvent(
+					new PointerEvent('pointerdown', { bubbles: true, clientX: 2, clientY: 5 })
+				);
+				for (const type of ['pointermove', 'pointerup'])
+					target.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 8, clientY: 38 }));
+				expect(upper.editor.doc.children(null)).toEqual(['B', 'A', 'X']);
+				expect(lower.editor.doc.children(null)).toEqual(['X', 'A', 'B']);
+				expect(dispatchKey(document.body, 'z', modKey()).defaultPrevented).toBe(true);
+				expect(upper.editor.doc.children(null)).toEqual(['A', 'B', 'X']);
+				expect(lower.editor.backend.canUndo()).toBe(false);
+				if (inside) upper.host.append(handle);
+				const transfer = makeDataTransfer();
+				handle.dispatchEvent(makeDragEvent('dragstart', { dataTransfer: transfer }));
+				for (const type of ['dragover', 'drop'])
+					target.dispatchEvent(
+						makeDragEvent(type, { clientX: 8, clientY: 38, dataTransfer: transfer })
+					);
+				handle.dispatchEvent(makeDragEvent('dragend'));
+				expect(upper.editor.doc.children(null)).toEqual(['B', 'A', 'X']);
+				expect(dispatchKey(document.body, 'z', modKey()).defaultPrevented).toBe(true);
+				expect(upper.editor.doc.children(null)).toEqual(['A', 'B', 'X']);
+				if (placement === 'legacy') {
+					upper.editor.transact((tx) => tx.remove(['A']));
+					handle.dispatchEvent(makeDragEvent('dragstart', { dataTransfer: makeDataTransfer() }));
+					expect(lower.view.renderer.blockOf('A')!.hasAttribute('data-edytor-dragging')).toBe(
+						false
+					);
+				}
+				upper.dnd.destroy();
+				if (inside) upper.host.append(handle);
+				handle.dispatchEvent(makeDragEvent('dragstart', { dataTransfer: makeDataTransfer() }));
+				expect(lower.view.renderer.blockOf('A')!.hasAttribute('data-edytor-dragging')).toBe(false);
+			}
+		);
 		test('native HTML5 drag-and-drop computes before/after/inside targets, renders [data-edytor-drop-line], and commits moveBlocks', () => {
 			const wrapper = document.createElement('div');
 			const host = document.createElement('div');
@@ -747,6 +899,36 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			expect(editor.doc.children('b2')).toEqual(['b3']);
 		});
 
+		test('Control+Option indents a Mac block selection and Option navigates', () => {
+			const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+			cleanups.push(() => platform.mockRestore());
+			const host = document.createElement('div');
+			document.body.appendChild(host);
+			const editor = createEditor({
+				backend: makeBackend(),
+				plugins: [richTextPlugin(), dndPlugin()],
+				initial: {
+					children: ['a', 'b'].map((id) => ({ id, type: 'paragraph', runs: [{ text: id }] }))
+				}
+			});
+			const view = createView(editor, host);
+			cleanups.push(() => {
+				view.destroy();
+				editor.destroy();
+				host.remove();
+			});
+			const chord = { altKey: true, ctrlKey: true };
+			editor.setSelection(blocksSelection(['b']));
+			dispatchKey(host, 'ArrowRight', chord);
+			expect(editor.doc.children('a')).toEqual(['b']);
+			editor.setSelection(blocksSelection(['b']));
+			dispatchKey(host, 'ArrowLeft', chord);
+			expect(editor.doc.children(null)).toEqual(['a', 'b']);
+			editor.setSelection(blocksSelection(['b']));
+			dispatchKey(host, 'ArrowRight', { altKey: true });
+			expect(editor.doc.children(null)).toEqual(['a', 'b']);
+			expect(editor.selection?.kind).toBe('range');
+		});
 		test('dndPlugin Alt+ArrowUp / Alt+ArrowDown moves single and multi-block selections cleanly', () => {
 			const host = document.createElement('div');
 			document.body.appendChild(host);

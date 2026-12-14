@@ -1,4 +1,12 @@
-import { hasKeys, nextId, normalizeRuns, sliceRuns, str } from '../core/local.js';
+import {
+	lowerCase,
+	stringify,
+	hasKeys,
+	nextId,
+	normalizeRuns,
+	sliceRuns,
+	str
+} from '../core/local.js';
 import type { BlockDef, BlockRecord, BlockSpec, ContentRun, Marks } from '../core/types.js';
 import { clamp } from '../utils/dom.js';
 import { escHtml, flattenRuns, isObj, SAFE_HREF } from './clipboard.js';
@@ -50,7 +58,7 @@ export const sliceRichToHtmlPlain = (b: BlockRecord, from: number, to: number) =
 			html += elHtml(
 				'span',
 				escHtml(label),
-				at(`${ATOM}type`, r.type) + at(`${ATOM}data`, JSON.stringify(d))
+				at(`${ATOM}type`, r.type) + at(`${ATOM}data`, stringify(d))
 			);
 		} else {
 			plain += r.text;
@@ -305,7 +313,7 @@ export const parseHtmlToBlocks = (
 				style = ga(el, 'style'),
 				st: Record<string, string> = {};
 			for (const [, k, v] of style.matchAll(/([^:;]+):([^;]+)/g))
-				st[k!.trim().toLowerCase()] = v!.trim();
+				st[lowerCase(k!.trim())] = v!.trim();
 			const fw = st['font-weight']!,
 				bg = safeCssColor(st[BG]),
 				tm = TAG_TO_MARK[tag];

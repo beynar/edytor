@@ -33,6 +33,7 @@
  * the document's `toJSON()` leaves its pending suggestions out. A document
  * no one built it over reads its suggestions' content as plain content.
  */
+import { isString, max, newMap, newSet } from '../../utils/collections.js';
 import type { EngineDoc, EngineNode } from '../engine-api.js';
 import {
 	ATTRIBUTION_ROOT,
@@ -196,7 +197,7 @@ const parts = new WeakMap<SuggestContext, DocSuggest>();
  * from then on, its `toJSON()` leaves the pending ones out (`sugg.json.base`).
  */
 export const suggestionsOf = (facade: SuggestFacade): DocSuggest =>
-	parts.get(facade.part) ?? parts.set(facade.part, docSuggest(facade)).get(facade.part)!;
+	getOr(parts, facade.part, () => docSuggest(facade));
 
 /**
  * Build the shared suggestions over `document`, a document read without a
@@ -225,23 +226,15 @@ const docSuggest = (f: SuggestFacade) => {
 		copy: () => EngineDoc & { destroy(): void };
 		stampChange: (node: EngineNode, id: BlockId, actorId: string) => void;
 	};
-	const { Y, doc, runsView, view } = c;
-	const {
-		changedUnder,
-		clientsOf,
-		engineOps,
-		firstItem,
-		itemOf,
-		newNode: makeNode,
-		rangeCursorOf,
-		storeOf
-	} = c.structs;
-	const ops = engineOps(Y);
+	const { Y, doc, runsView, view, live, nodeOf, compare, displayLength, positionOf, config } = c;
+	const S = c.structs;
+	const ops = S.engineOps(Y);
 	const { idSet } = ops;
 	const root = (): EngineNode => doc.get(SUGGEST_ROOT);
+	const clockOf = (w: number) => S.storeOf(doc).getClock(w);
 	const strAttr = (n: EngineNode, k: string): string | undefined => {
 		const v = n.getAttr(k);
-		return typeof v === 'string' ? v : undefined;
+		return isString(v) ? v : undefined;
 	};
 	const actorOf = (client: number) => strAttr(doc.get(ATTRIBUTION_ROOT), CLIENT_PREFIX + client);
 	/**
@@ -263,7 +256,7 @@ const docSuggest = (f: SuggestFacade) => {
 			})
 		);
 	/** The writers this replica minted: client ids it writes suggestions under besides its own. */
-	const writers = new Set<number>();
+	const writers = newSet<number>();
 
 	// ── the records ─────────────────────────────────────────────────────
 
@@ -283,16 +276,16 @@ const docSuggest = (f: SuggestFacade) => {
 
 	const records = (): Table => {
 		if (table?.v === version) return table.t;
-		const t: Table = { recs: [], byWriter: new Map(), proposing: [] };
+		const t: Table = { recs: [], byWriter: newMap(), proposing: [] };
 		const r = root();
 		for (const id of r.attrKeys()) {
 			const node = r.getAttr(id) as EngineNode;
-			const item = isNodeLike(node) ? itemOf<Item>(node) : null;
+			const item = isNodeLike(node) ? S.itemOf<Item>(node) : null;
 			if (!item) continue;
 			const writer = item.id.client;
 			const settled = idSet();
 			const proposed = idSet();
-			for (let it = firstItem<Item>(node); it; it = it.right) {
+			for (let it = S.firstItem<Item>(node); it; it = it.right) {
 				const ids = !it.deleted && it.content.ids;
 				if (ids)
 					for (let i = 0; i < ids.length; i += 3)
@@ -331,15 +324,15 @@ const docSuggest = (f: SuggestFacade) => {
 			?.findLast((r) => r.start <= clock);
 		return rec && !rec.settled.has(client, clock) ? rec : undefined;
 	};
+	const isProposed = (r: Rec, client: number, clock: number) =>
+		r.proposed.has(client, clock) && !r.settled.has(client, clock);
 	/** The records proposing to delete unit `client:clock` (not settled there). */
 	const proposersOf = (client: number, clock: number) =>
-		records().proposing.filter(
-			(r) => r.proposed.has(client, clock) && !r.settled.has(client, clock)
-		);
+		records().proposing.filter((r) => isProposed(r, client, clock));
 	/** The id of block `b`'s node: what its creation and a proposal of its deletion name. */
 	const bornOf = (b: BlockId | undefined) => {
-		const node = b === undefined ? null : c.nodeOf(b);
-		return node && itemOf<Item>(node)!.id;
+		const node = b === undefined ? null : nodeOf(b);
+		return node && S.itemOf<Item>(node)!.id;
 	};
 
 	// ── what is pending ─────────────────────────────────────────────────
@@ -352,7 +345,7 @@ const docSuggest = (f: SuggestFacade) => {
 		const out: Unit[] = [];
 		debug.computes++;
 		for (const seg of view().own.display(b) ?? [])
-			for (const piece of rangeCursorOf<RangeCursor>(Y, seg.text).read(seg.i0, seg.i1)) {
+			for (const piece of S.rangeCursorOf<RangeCursor>(Y, seg.text).read(seg.i0, seg.i1)) {
 				const { str } = piece.content;
 				const arr = str === undefined ? piece.content.getContent?.() : null;
 				for (let j = 0; !piece.deleted && j < piece.len; j++)
@@ -368,35 +361,39 @@ const docSuggest = (f: SuggestFacade) => {
 		return out;
 	};
 
+	/** The stream of split-born block `b` (`undefined` when `b` owns its home text). */
+	const splitStream = (b: BlockId) => {
+		const s = view().own.streamOf(b);
+		return s && s.home !== b ? s : undefined;
+	};
+
 	/**
 	 * The block a split-born `b` was split from: the one showing the nearest
 	 * stream before `b`'s in its text (`null`: none
 	 * is shown; `undefined`: `b` was not split).
 	 */
 	const sourceBefore = (b: BlockId, exclude?: ReadonlySet<BlockId>): BlockId | null | undefined => {
+		const s = splitStream(b);
+		if (!s) return undefined;
 		const { own } = view();
-		const s = own.streamOf(b);
-		if (s === undefined || s.home === b) return undefined;
 		const streams = own.streamsIn(s.home);
 		for (let i = streams.findIndex((x) => x.block === b) - 1; i >= 0; i--) {
 			const owner = own.ownerOf(streams[i]!.block);
 			// Not itself: a block merged into it shows its stream there.
-			if (typeof owner === 'string' && owner !== b && c.live(owner) && !exclude?.has(owner))
-				return owner;
+			if (isString(owner) && owner !== b && live(owner) && !exclude?.has(owner)) return owner;
 		}
 		return null;
 	};
-	const sourceOf = (b: BlockId) => sourceBefore(b);
 
 	/** `b`'s pending changes, read from the state now (`null`: none). */
 	const compute = (b: BlockId): Pending | null => {
 		const units = unitsOf(b);
 		const born = bornOf(b);
 		// A split whose source is gone is no longer one: its writer's text is an insertion.
-		const split = sourceOf(b);
+		const split = sourceBefore(b);
 		const maker = born && split !== null ? pendingIn(born.client, born.clock) : undefined;
 		const out: SuggestedChange[] = [];
-		const runs = new Map<string, Mutable<SuggestedChange> & { ids: number[] }>();
+		const runs = newMap<string, Mutable<SuggestedChange> & { ids: number[] }>();
 		/** Its maker's units: shown as the block's change, in one piece. */
 		const made: number[] = [];
 		const add = (rec: Rec, kind: 'insert' | 'delete', u: Unit) => {
@@ -445,14 +442,15 @@ const docSuggest = (f: SuggestFacade) => {
 	/** Every block the records' writers and proposals are in (a proposal naming a block's node included). */
 	const candidates = (): Set<BlockId> => {
 		const t = records();
-		const out = new Set<BlockId>();
-		const texts = new Set<EngineNode>();
-		const clients = clientsOf(doc) as unknown as Map<number, Item[]>;
+		const out = newSet<BlockId>();
+		const texts = newSet<EngineNode>();
+		const clients = S.clientsOf(doc) as unknown as Map<number, Item[]>;
+		const registry = doc.get(REGISTRY_KEY);
 		/** Note where the structs of `client` from `from` to `to` (exclusive) are. */
 		const each = (client: number, from: number, to: number) => {
 			const structs = clients.get(client) ?? [];
 			// Past what this replica holds: nothing.
-			if (from >= storeOf(doc).getClock(client)) return;
+			if (from >= clockOf(client)) return;
 			for (
 				let k = Y.findIndexSS(structs as never[], from);
 				k < structs.length && structs[k]!.id.clock < to;
@@ -462,7 +460,7 @@ const docSuggest = (f: SuggestFacade) => {
 				const parent = st.parent as EngineNode;
 				if (st.deleted || !isNodeLike(parent)) continue;
 				if (parent.name === CONTENT_NODE) texts.add(parent);
-				else if (st.parentSub && parent === doc.get(REGISTRY_KEY)) out.add(st.parentSub);
+				else if (st.parentSub && parent === registry) out.add(st.parentSub);
 			}
 		};
 		for (const [writer, recs] of t.byWriter) each(writer, recs[0]!.start, Infinity);
@@ -474,7 +472,7 @@ const docSuggest = (f: SuggestFacade) => {
 			const home = (text._item?.parent as EngineNode | undefined)?._item?.parentSub;
 			for (const b of home ? [home, ...own.streamsIn(home).map((s) => s.block)] : []) {
 				const owner = own.ownerOf(b);
-				if (typeof owner === 'string') out.add(owner);
+				if (isString(owner)) out.add(owner);
 			}
 		}
 		return out;
@@ -485,18 +483,18 @@ const docSuggest = (f: SuggestFacade) => {
 	const pending = (): Map<BlockId, Pending> => {
 		const v = `${version}.${runsView.version()}`;
 		if (memo?.v === v) return memo.map;
-		const map = new Map<BlockId, Pending>();
+		const map = newMap<BlockId, Pending>();
 		if (records().recs.length)
 			for (const b of candidates()) {
-				const p = c.live(b) ? compute(b) : null;
+				const p = live(b) ? compute(b) : null;
 				if (p) map.set(b, p);
 			}
 		return (memo = { v, map }).map;
 	};
 
-	const listeners = new Set<() => void>();
+	const listeners = newSet<() => void>();
 	const onCommit = (tr: never) => {
-		if (!changedUnder(tr, [root()])) return;
+		if (!S.changedUnder(tr, [root()])) return;
 		bump();
 		for (const f of listeners) f();
 	};
@@ -507,7 +505,7 @@ const docSuggest = (f: SuggestFacade) => {
 	/** A fresh writer this replica writes suggestions under. */
 	const writer = (): number => {
 		let w = 0;
-		while (!w || w === doc.clientID || storeOf(doc).getClock(w)) w = (c.nonce() | 0x4000000) >>> 0;
+		while (!w || w === doc.clientID || clockOf(w)) w = (c.nonce() | 0x4000000) >>> 0;
 		writers.add(w);
 		return w;
 	};
@@ -518,14 +516,14 @@ const docSuggest = (f: SuggestFacade) => {
 	 * differs: inside the writer's first transaction.
 	 */
 	const bind = (w: number) => {
-		const actor = c.config.actor?.();
+		const actor = config.actor?.();
 		const attr = doc.get(ATTRIBUTION_ROOT);
 		if (!actor || !writers.has(w) || attr.getAttr(CLIENT_PREFIX + w) !== undefined) return;
 		attr.setAttr(CLIENT_PREFIX + w, actor.id);
 		const next = profileOf(actor);
-		const stored = sanitizeProfile(attr.getAttr(ACTOR_PREFIX + actor.id));
-		if (stored.name !== next.name || stored.color !== next.color)
-			attr.setAttr(ACTOR_PREFIX + actor.id, next);
+		const key = ACTOR_PREFIX + actor.id;
+		const stored = sanitizeProfile(attr.getAttr(key));
+		if (stored.name !== next.name || stored.color !== next.color) attr.setAttr(key, next);
 	};
 
 	/**
@@ -538,17 +536,18 @@ const docSuggest = (f: SuggestFacade) => {
 		f.transact(() => {
 			const w = options.writer ?? writer();
 			const id = options.id ?? mint('s');
-			const from = storeOf(doc).getClock(w);
+			const from = clockOf(w);
 			as(w, () => {
 				bind(w);
-				root().setAttr(id, makeNode(Y, 'suggestion'));
-				const rec = root().getAttr(id) as EngineNode;
+				const r = root();
+				r.setAttr(id, S.newNode(Y, 'suggestion'));
+				const rec = r.getAttr(id) as EngineNode;
 				rec.setAttr('at', options.at ?? Date.now());
 				if (options.via) rec.setAttr('via', options.via);
 				if (options.label) rec.setAttr('lbl', options.label);
 			});
 			// No history step captures the record's creation: its clocks stay its own.
-			getOr(ownTextIds, doc, idSet).add(w, from, storeOf(doc).getClock(w) - from);
+			getOr(ownTextIds, doc, idSet).add(w, from, clockOf(w) - from);
 			bump();
 			return id;
 		});
@@ -566,29 +565,11 @@ const docSuggest = (f: SuggestFacade) => {
 		const id = bornOf(b);
 		return !!id && ownPending(id.client, id.clock, w);
 	};
-	/** Block `b` was born by splitting another block's backing text. */
-	const isSplitBorn = (b: BlockId | undefined): boolean => {
-		if (b === undefined) return false;
-		const s = view().own.streamOf(b);
-		return s !== undefined && s.home !== b;
-	};
-	/** Block `b` is a freshly created (non-split) pending block of `w`'s author. */
-	const ownCreatedBlock = (b: BlockId | undefined, w: number): boolean =>
-		ownBlock(b, w) && !isSplitBorn(b);
-	/** Every displayed unit of `b` in `[offset, offset + length)` is a pending insertion of `w`'s author. */
-	const rangeIsOwnPending = (b: BlockId, offset: number, length: number, w: number): boolean => {
-		const units = unitsOf(b);
-		const end = Math.min(units.length, offset + length);
-		for (let i = Math.max(0, offset); i < end; i++) {
-			if (!ownPending(units[i]!.client, units[i]!.clock, w)) return false;
-		}
-		return true;
-	};
 	const isDescendant = (desc: BlockId, anc: BlockId): boolean => {
 		for (
-			let cur = c.positionOf(desc)?.parent ?? null;
+			let cur = positionOf(desc)?.parent ?? null;
 			cur !== null;
-			cur = c.positionOf(cur)?.parent ?? null
+			cur = positionOf(cur)?.parent ?? null
 		)
 			if (cur === anc) return true;
 		return false;
@@ -598,20 +579,6 @@ const docSuggest = (f: SuggestFacade) => {
 	const entry = (rec: Rec, ids: number[]) => {
 		rec.node.hold(ids);
 		bump();
-	};
-
-	/**
-	 * The block each step of plan `p` is about: a merge's, the block it
-	 * merges away; a retype of a child a block deletion of `p` promotes, the
-	 * deleted block (it follows that deletion: written with it, or read again
-	 * when the deletion is accepted).
-	 */
-	const about = (p: Plan) => {
-		const removed = new Set(p.writes.flatMap((s) => (s.op === 'deleteBlock' ? s.removes : [])));
-		return (s: PlanStep): BlockId | undefined => {
-			const up = s.op === 'setBlockType' ? c.positionOf(s.id)?.parent : null;
-			return up && removed.has(up) ? up : 'from' in s ? s.from : 'id' in s ? s.id : undefined;
-		};
 	};
 
 	/**
@@ -633,119 +600,112 @@ const docSuggest = (f: SuggestFacade) => {
 		w = recOf(id!).writer
 	): { result: OpResult; id?: string; at?: { block: BlockId; offset: number } } => {
 		if (!('writes' in p)) return { result: p };
-		const at = about(p);
+		const removed = newSet(p.writes.flatMap((s) => (s.op === 'deleteBlock' ? s.removes : [])));
 		const writes: PlanStep[] = [];
 		const blocks: number[] = [];
 		const splitDeletes: BlockId[] = [];
 		const ownCreatedDeletes: BlockId[] = [];
-		const foreignDeletes = new Set<BlockId>();
+		const foreignDeletes = newSet<BlockId>();
+		const deny = () => ({ result: refused('suggesting') });
+		const proposeBlock = (r: BlockId) => {
+			const born = bornOf(r);
+			if (born) blocks.push(born.client, born.clock, 1);
+		};
 		for (const s of p.writes) {
-			if (s.op === 'moveBlocks') return { result: refused('suggesting') };
-			if (s.op === 'formatRange') {
-				if (!ownBlock(at(s), w) || !rangeIsOwnPending(s.id, s.offset, s.length, w))
-					return { result: refused('suggesting') };
-				writes.push(s);
-			} else if (s.op === 'mergeBlocks') {
-				const allowedMerge =
-					ownCreatedBlock(s.from, w) ||
-					(ownBlock(s.from, w) && isSplitBorn(s.from) && s.into === sourceOf(s.from));
-				if (!allowedMerge) return { result: refused('suggesting') };
-				writes.push(s);
-			} else if (s.op === 'setBlockType') {
-				if (ownBlock(at(s), w)) writes.push(s);
-				// A promoted child's retype follows its deletion: read again when it is accepted.
-				else if (at(s) === s.id) return { result: refused('suggesting') };
-			} else if (s.op === 'patchData') {
-				if (!ownBlock(at(s), w)) return { result: refused('suggesting') };
-				writes.push(s);
-			} else if (s.op === 'deleteBlock') {
+			const { op } = s;
+			if (op === 'moveBlocks') return deny();
+			if (op === 'deleteBlock') {
 				const ownCreated: BlockId[] = [];
 				const ownSplit: BlockId[] = [];
 				const foreign: BlockId[] = [];
-				for (const r of s.removes) {
-					if (ownCreatedBlock(r, w)) ownCreated.push(r);
-					else if (ownBlock(r, w) && isSplitBorn(r)) ownSplit.push(r);
-					else foreign.push(r);
+				for (const r of s.removes)
+					(ownBlock(r, w) ? (splitStream(r) ? ownSplit : ownCreated) : foreign).push(r);
+				if (ownSplit.length || foreign.length) {
+					for (const r of foreign) (foreignDeletes.add(r), proposeBlock(r));
+					splitDeletes.push(...ownSplit);
+					ownCreatedDeletes.push(...ownCreated);
+					continue;
 				}
-				if (ownSplit.length === 0 && foreign.length === 0) {
-					writes.push(s);
-				} else {
-					for (const r of foreign) {
-						foreignDeletes.add(r);
-						const born = bornOf(r);
-						if (born) blocks.push(born.client, born.clock, 1);
-					}
-					for (const r of ownSplit) splitDeletes.push(r);
-					for (const r of ownCreated) ownCreatedDeletes.push(r);
+			} else if (
+				op === 'formatRange' ||
+				op === 'mergeBlocks' ||
+				op === 'setBlockType' ||
+				op === 'patchData'
+			) {
+				const up = op === 'setBlockType' ? positionOf(s.id)?.parent : null;
+				const target = up && removed.has(up) ? up : op === 'mergeBlocks' ? s.from : s.id;
+				if (!ownBlock(target, w)) {
+					// A promoted child's retype follows its deletion: read again when it is accepted.
+					if (op === 'setBlockType' && target !== s.id) continue;
+					return deny();
 				}
-			} else {
-				writes.push(s);
+				if (
+					(op === 'formatRange' &&
+						!unitsOf(s.id)
+							.slice(max(0, s.offset), max(0, s.offset + s.length))
+							.every((u) => ownPending(u.client, u.clock, w))) ||
+					(op === 'mergeBlocks' && splitStream(s.from) && s.into !== sourceBefore(s.from))
+				)
+					return deny();
 			}
+			writes.push(s);
 		}
 		const rec = (id !== null && recOf(id)) || recOf(open({ writer: w }));
-		const applyStep = (ids: BlockId[], step: PlanStep) =>
+		const applyWrites = (base: Plan, steps: PlanStep[]) =>
 			f.apply(
-				{ ids, writes: [step], effect: effectOf([step]), version: runsView.version() } as Plan,
+				{ ...base, writes: steps, effect: effectOf(steps), version: runsView.version() },
 				true
 			);
+		const applyStep = (ids: BlockId[], step: PlanStep) =>
+			applyWrites({ ids } as unknown as Plan, [step]);
+		const revUniq = (xs: BlockId[]) => [...newSet(xs)].sort((a, b) => compare(b, a));
+		const canMergeInto = (r: BlockId, src: BlockId | null | undefined): src is BlockId =>
+			!!src && live(src) && !isDescendant(src, r);
 		return as(w, (tr) => {
 			let result = NOOP;
 			let anchor: DocAnchor | null;
+			const markApplied = () => (result = { status: 'applied', ids: p.ids });
 			proposing.set(doc, {
 				into: rec.node,
 				sort: (client, clock) =>
-					ownPending(client, clock, w)
-						? 1
-						: rec.proposed.has(client, clock) && !rec.settled.has(client, clock)
-							? 3
-							: 2
+					ownPending(client, clock, w) ? 1 : isProposed(rec, client, clock) ? 3 : 2
 			});
 			try {
-				if (writes.length)
-					result = f.apply(
-						{ ...p, writes, effect: effectOf(writes), version: runsView.version() } as Plan,
-						true
-					);
-				const ownCreatedSet = new Set(ownCreatedDeletes);
-				const proposeBlock = (r: BlockId) => {
-					const born = bornOf(r);
-					if (born) blocks.push(born.client, born.clock, 1);
-				};
-				if (splitDeletes.length) {
-					for (const r of [...new Set(splitDeletes)].sort((a, b) => c.compare(b, a))) {
-						if (!c.live(r)) continue;
-						const src = sourceBefore(r, ownCreatedSet);
-						if (src && c.live(src) && !isDescendant(src, r)) {
-							const len = c.displayLength(r);
-							if (len > 0) applyStep([r], { op: 'deleteText', id: r, offset: 0, length: len });
-							if (c.live(r) && c.live(src) && !isDescendant(src, r))
-								applyStep([src], {
-									op: 'mergeBlocks',
-									from: r,
-									into: src,
-									at: c.displayLength(src),
-									length: c.displayLength(r)
-								});
-							result = { status: 'applied', ids: p.ids };
-						} else proposeBlock(r);
-					}
+				if (writes.length) result = applyWrites(p, writes);
+				const ownCreatedSet = newSet(ownCreatedDeletes);
+				for (const r of revUniq(splitDeletes)) {
+					if (!live(r)) continue;
+					const src = sourceBefore(r, ownCreatedSet);
+					if (canMergeInto(r, src)) {
+						const len = displayLength(r);
+						if (len > 0) applyStep([r], { op: 'deleteText', id: r, offset: 0, length: len });
+						if (live(r) && canMergeInto(r, src))
+							applyStep([src], {
+								op: 'mergeBlocks',
+								from: r,
+								into: src,
+								at: displayLength(src),
+								length: displayLength(r)
+							});
+						markApplied();
+					} else proposeBlock(r);
 				}
 				if (ownCreatedDeletes.length) {
 					const hasKeptDescendant = (b: BlockId): boolean =>
 						(view().kids.get(b) ?? []).some(
 							(k) => foreignDeletes.has(k.id) || !ownCreatedSet.has(k.id) || hasKeptDescendant(k.id)
 						);
-					for (const r of [...new Set(ownCreatedDeletes)].sort((a, b) => c.compare(b, a))) {
-						if (!c.live(r)) continue;
+					for (const r of revUniq(ownCreatedDeletes)) {
+						if (!live(r)) continue;
 						if (hasKeptDescendant(r)) proposeBlock(r);
 						else {
 							applyStep([r], {
 								op: 'deleteBlock',
 								id: r,
-								marks: [...new Set(view().displays(r))],
+								marks: view().displays(r) as BlockId[],
 								removes: [r]
 							});
-							result = { status: 'applied', ids: p.ids };
+							markApplied();
 						}
 					}
 				}
@@ -756,7 +716,7 @@ const docSuggest = (f: SuggestFacade) => {
 			}
 			if (blocks.length) {
 				entry(rec, blocks);
-				result = { status: 'applied', ids: p.ids };
+				markApplied();
 			}
 			bump();
 			const caret = anchor && f.resolveAnchor(anchor);
@@ -777,9 +737,9 @@ const docSuggest = (f: SuggestFacade) => {
 		f.transact(() => {
 			if (into !== null) return entry(recOf(into), ids);
 			doc.get(TEXT_DELETES_ROOT).hold(ids);
-			const actor = c.config.actor?.();
+			const actor = config.actor?.();
 			for (const b of actor && !writers.has(doc.clientID) ? blocks : []) {
-				const node = c.nodeOf(b);
+				const node = nodeOf(b);
 				if (node) c.stampChange(node, b, actor!.id);
 			}
 		});
@@ -791,32 +751,31 @@ const docSuggest = (f: SuggestFacade) => {
 	 * the block deletes, each reading its arguments when it runs.
 	 */
 	const decide = (changes: readonly SuggestedChange[], accept: boolean): DecisionPart[] => {
-		const lists = new Map<string | null, number[]>();
-		const gone = new Set<BlockId>();
-		const [merges, deletes]: DecisionPart[][] = [[], []];
+		const lists = newMap<string | null, number[]>();
+		const gone = newSet<BlockId>();
+		const merges: DecisionPart[] = [];
+		const deletes: DecisionPart[] = [];
 		for (const { kind, block: b, suggestion, ids } of changes) {
 			const act = DECIDE[kind][accept ? 0 : 1];
 			if (act === 2) gone.add(b);
-			if (act === 3) deletes.push({ op: 'deleteBlock', calls: () => (c.live(b) ? [[b]] : []) });
+			if (act === 3) deletes.push({ op: 'deleteBlock', calls: () => (live(b) ? [[b]] : []) });
 			else listOf(lists, act === 1 ? suggestion : null).push(...(act === 4 ? ids.slice(3) : ids));
 			if (act === 4)
 				merges.push({
 					op: 'mergeBlocks',
 					calls: () => {
-						const into = sourceOf(b);
-						return into && c.live(b) ? [[b, into]] : [];
+						const into = sourceBefore(b);
+						return into && live(b) ? [[b, into]] : [];
 					}
 				});
 		}
-		return [
-			...[...lists].map(([into, ids]) => ({
+		return (
+			[...lists].map(([into, ids]) => ({
 				into,
 				ids,
 				...(into === null && { blocks: [...gone] })
-			})),
-			...merges,
-			...deletes
-		];
+			})) as DecisionPart[]
+		).concat(merges, deletes);
 	};
 
 	/**
@@ -850,8 +809,10 @@ const docSuggest = (f: SuggestFacade) => {
 	/** Every pending change, in document order. */
 	const changes = (): SuggestedChange[] => {
 		const map = pending();
-		return [...map.keys()].sort(c.compare).flatMap((b) => map.get(b)!);
+		return [...map.keys()].sort(compare).flatMap((b) => map.get(b)!);
 	};
+
+	const any = (): boolean => !root().attrKeys().next().done;
 
 	/**
 	 * The document without its pending suggestions (`sugg.json.base`), read
@@ -859,9 +820,9 @@ const docSuggest = (f: SuggestFacade) => {
 	 * none is pending.
 	 */
 	const base = <T>(read: (other: SuggestFacade) => T): T | undefined => {
-		if (root().attrKeys().next().done || !changes().length) return;
+		if (!any() || !changes().length) return;
 		const copy = c.copy();
-		const other = c.create(copy, { ...c.config, actor: undefined });
+		const other = c.create(copy, { ...config, actor: undefined });
 		const all = suggestionsOf(other);
 		all.run(all.decide(all.changes(), false));
 		const out = read(other);
@@ -884,7 +845,7 @@ const docSuggest = (f: SuggestFacade) => {
 		/** The suggestions the document holds, oldest first. */
 		records: (): SuggestionRecord[] => records().recs,
 		/** Whether the document holds any suggestion record. */
-		any: (): boolean => !root().attrKeys().next().done,
+		any,
 		/** Every pending change, in document order. */
 		changes,
 		/** The pending changes of block `b` (`[]`: none). */

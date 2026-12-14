@@ -9,6 +9,7 @@ import {
 	readBlockContent,
 	readBlockText,
 	readBlockTexts,
+	readValue,
 	readDomSelection,
 	readDomText,
 	readPinnedNode,
@@ -696,9 +697,10 @@ const composeOverBlocks = async (
 	await waitForEditorReady(page, { requireRuntime: true });
 	await prepare?.();
 	const before = await readBlockTexts(page);
+	const original = await readValue(page);
 	await select();
 	await expect
-		.poll(() => page.evaluate(() => (window as any).__EDYTOR__.selection.selectedBlocks.size))
+		.poll(() => page.evaluate(() => (window as any).__EDYTOR__.selection?.ids?.length ?? 0))
 		.toBeGreaterThan(0);
 	const ime = await openIme(page);
 	await ime.compose('に');
@@ -709,13 +711,14 @@ const composeOverBlocks = async (
 	await ime.detach();
 	await expect.poll(() => readBlockTexts(page)).toEqual(expected);
 	const at = expected.indexOf('日本');
-	await expect.poll(() => readDomText(page, at === 0 ? 0 : 1)).toBe('日本');
+	await expect.poll(() => readDomText(page, at)).toBe('日本');
 	await expectSelection(page, { yStart: 2, yEnd: 2, isCollapsed: true });
 	// Nothing else reached the document: a moment later it still holds only that.
 	await page.waitForTimeout(300);
 	expect(await readBlockTexts(page)).toEqual(expected);
 	await page.keyboard.press(`${modKey}+Z`);
 	await expect.poll(() => readBlockTexts(page)).toEqual(before);
+	await expect.poll(() => readValue(page)).toEqual(original);
 	issues.assertClean();
 };
 
@@ -724,7 +727,7 @@ test.describe('cdp IME — composition over a block selection (EW-01)', () => {
 		page
 	}) => {
 		await composeOverBlocks(page, async () => {
-			await setSelectionByTextIndex(page, 1, 3); // aft|er divider
+			await setSelectionByTextIndex(page, 2, 3); // aft|er divider
 			await page.keyboard.press(`${modKey}+A`);
 			await page.keyboard.press(`${modKey}+A`);
 		}, ['before divider', '', '日本']);
@@ -734,17 +737,19 @@ test.describe('cdp IME — composition over a block selection (EW-01)', () => {
 		page
 	}) => {
 		await composeOverBlocks(page, async () => {
-			await setSelectionByTextIndex(page, 1, 3);
+			await setSelectionByTextIndex(page, 2, 3);
 			await page.keyboard.press(`${modKey}+A`);
 			await page.keyboard.press(`${modKey}+A`);
 			await page.keyboard.press(`${modKey}+A`);
 		}, ['日本']);
 	});
 
-	test('over a divider Backspace selected: the composed text takes its place', async ({ page }) => {
+	test('over a divider selected with ArrowLeft: the composed text takes its place', async ({
+		page
+	}) => {
 		await composeOverBlocks(page, async () => {
-			await setSelectionByTextIndex(page, 1, 0); // |after divider
-			await page.keyboard.press('Backspace');
+			await setSelectionByTextIndex(page, 2, 0); // |after divider
+			await page.keyboard.press('ArrowLeft');
 		}, ['before divider', '日本', 'after divider']);
 	});
 
@@ -752,17 +757,12 @@ test.describe('cdp IME — composition over a block selection (EW-01)', () => {
 		page
 	}) => {
 		const issues = trackPageIssues(page);
-		await page.goto('/test/dom?scenario=divider');
+		await page.goto('/test/dom?scenario=divider&keepBlocks=1');
 		await waitForEditorReady(page, { requireRuntime: true });
-		await page.evaluate(() =>
-			(window as any).__EDYTOR__.plugins.push({
-				onDeleteSelectedBlocks: ({ prevent }: { prevent: () => void }) => prevent()
-			})
-		);
-		await setSelectionByTextIndex(page, 1, 0); // |after divider
-		await page.keyboard.press('Backspace');
+		await setSelectionByTextIndex(page, 2, 0); // |after divider
+		await page.keyboard.press('ArrowLeft');
 		await expect
-			.poll(() => page.evaluate(() => (window as any).__EDYTOR__.selection.selectedBlocks.size))
+			.poll(() => page.evaluate(() => (window as any).__EDYTOR__.selection?.ids?.length ?? 0))
 			.toBe(1);
 		const ime = await openIme(page);
 		await ime.compose('に');
@@ -772,7 +772,7 @@ test.describe('cdp IME — composition over a block selection (EW-01)', () => {
 		await page.waitForTimeout(300);
 		expect(await readBlockTexts(page)).toEqual(['before divider', '', 'after divider']);
 		await expect.poll(() => readDomText(page, 0)).toBe('before divider');
-		await expect.poll(() => readDomText(page, 1)).toBe('after divider');
+		await expect.poll(() => readDomText(page, 2)).toBe('after divider');
 		issues.assertClean();
 	});
 
@@ -783,11 +783,16 @@ test.describe('cdp IME — composition over a block selection (EW-01)', () => {
 		await page.goto('/test/dom?scenario=inline');
 		await waitForEditorReady(page, { requireRuntime: true });
 		const before = await readBlockContent(page, 1);
-		await setSelectionByTextIndex(page, 2, 5); // lead |@ end
+		await setSelectionByTextIndex(page, 1, 5); // lead |@ end
 		await page.keyboard.press('Shift+ArrowRight');
 		await expect
 			.poll(() =>
-				page.evaluate(() => (window as any).__EDYTOR__.selection.selectedInlineBlock.size)
+				page.evaluate(() => {
+					const { anchor, focus } = (window as any).__EDYTOR__.selection;
+					return anchor.block === focus.block && anchor.offset === 5
+						? focus.offset - anchor.offset
+						: 0;
+				})
 			)
 			.toBe(1);
 		const ime = await openIme(page);
@@ -796,7 +801,7 @@ test.describe('cdp IME — composition over a block selection (EW-01)', () => {
 		await ime.commit('日本');
 		await ime.detach();
 		await expect.poll(() => readBlockTexts(page)).toEqual(['tail', 'lead 日本 end']);
-		await expect.poll(() => readDomText(page, 2)).toBe('lead 日本 end');
+		await expect.poll(() => readDomText(page, 1)).toBe('lead 日本 end');
 		await expectSelection(page, { yStart: 7, yEnd: 7, isCollapsed: true });
 		await page.keyboard.press(`${modKey}+Z`);
 		await expect.poll(() => readBlockContent(page, 1)).toEqual(before);
@@ -829,12 +834,14 @@ const composeEarlier = (page: Page) => async () => {
 };
 
 test.describe('cdp IME — composition over a block selection after an earlier composition (DR-behavior-1)', () => {
-	test('over a divider Backspace selected: the composed text takes its place', async ({ page }) => {
+	test('over a divider selected with ArrowLeft: the composed text takes its place', async ({
+		page
+	}) => {
 		await composeOverBlocks(
 			page,
 			async () => {
-				await setSelectionByTextIndex(page, 1, 0); // |after divider
-				await page.keyboard.press('Backspace');
+				await setSelectionByTextIndex(page, 2, 0); // |after divider
+				await page.keyboard.press('ArrowLeft');
 			},
 			['before dividerか', '日本', 'after divider'],
 			composeEarlier(page)
@@ -858,7 +865,7 @@ test.describe('cdp IME — composition over a block selection after an earlier c
 		await composeOverBlocks(
 			page,
 			async () => {
-				await setSelectionByTextIndex(page, 1, 3);
+				await setSelectionByTextIndex(page, 2, 3);
 				await page.keyboard.press(`${modKey}+A`);
 				await page.keyboard.press(`${modKey}+A`);
 				await page.keyboard.press(`${modKey}+A`);
@@ -901,6 +908,35 @@ const domTexts = (page: Page) =>
 	);
 
 test.describe('cdp IME — composition over a text range (SW14-ime-1)', () => {
+	for (const across of [false, true])
+		test(`a paused composition restores the original structure in one undo (across=${across})`, async ({
+			page
+		}) => {
+			const issues = trackPageIssues(page);
+			await threeLines(page);
+			const original = await readValue(page);
+			if (across) await setSelectionByTextIndex(page, 0, 2, 2, 2);
+			else await setSelectionByTextIndex(page, 0, 1, 0, 4);
+			const expected = (input: string) =>
+				across ? [`fi${input}st`] : [`f${input}t`, 'second', 'last'];
+			const ime = await openIme(page);
+			await ime.compose('に');
+			await page.waitForTimeout(IME_GAP_MS);
+			expect(await domTexts(page)).toEqual(expected('に'));
+			await ime.compose('にほ');
+			expect(await domTexts(page)).toEqual(expected('にほ'));
+			await ime.commit('日本');
+			await ime.detach();
+			await expect.poll(() => readBlockTexts(page)).toEqual(expected('日本'));
+			expect(await domTexts(page)).toEqual(expected('日本'));
+			await page.keyboard.press(`${modKey}+Z`);
+			await expect.poll(() => readValue(page)).toEqual(original);
+			expect(await domTexts(page)).toEqual(['first', 'second', 'last']);
+			await page.keyboard.press(`${modKey}+Shift+Z`);
+			await expect.poll(() => readBlockTexts(page)).toEqual(expected('日本'));
+			expect(await domTexts(page)).toEqual(expected('日本'));
+			issues.assertClean();
+		});
 	test('over a word: the live preview replaces the word on screen', async ({ page }) => {
 		const issues = trackPageIssues(page);
 		await threeLines(page);
@@ -928,8 +964,8 @@ test.describe('cdp IME — composition over a text range (SW14-ime-1)', () => {
 		await page.waitForTimeout(KEY_PACE_MS);
 		await ime.cancel();
 		await ime.detach();
-		await expect.poll(() => readBlockTexts(page)).toEqual(['fist']);
-		await expect.poll(() => domTexts(page)).toEqual(['fist']);
+		await expect.poll(() => readBlockTexts(page)).toEqual(['first', 'second', 'last']);
+		await expect.poll(() => domTexts(page)).toEqual(['first', 'second', 'last']);
 		await page.keyboard.type('X');
 		await expect.poll(() => readBlockTexts(page)).toEqual(['fiXst']);
 		await expect.poll(() => domTexts(page)).toEqual(['fiXst']);
@@ -1015,7 +1051,11 @@ test.describe('cdp IME — composition over a text range (SW14-ime-1)', () => {
 			`/test/dom?${new URLSearchParams({ scenario: 'dst', dst: JSON.stringify(doc) })}`
 		);
 		await waitForEditorReady(page, { requireRuntime: true });
-		await setSelectionByTextIndex(page, 0, 2, 1, 2); // fi[rst @ la]st
+		const width = await page
+			.locator('[data-edytor-atom]')
+			.first()
+			.evaluate((n) => n.textContent!.length);
+		await setSelectionByTextIndex(page, 0, 2, 0, 5 + width + 2); // fi[rst @ la]st
 		const ime = await openIme(page);
 		const line = () =>
 			page.evaluate(() =>

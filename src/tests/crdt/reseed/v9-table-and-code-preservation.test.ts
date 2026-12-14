@@ -1,3 +1,5 @@
+import { blocksSelection, caret } from '../../../lib/core/selection.js';
+import { insertText } from '../../../lib/commands/text.js';
 /**
  * Phase 0 (9.1.1) P0 regression tests:
  * 1. v9 table with numeric `data.columns` widths (`[120, 200]`) survives room `toJSON()`,
@@ -16,6 +18,7 @@ import {
 	addTableRow,
 	deleteTableColumn,
 	insertTable,
+	mergeTableCells,
 	moveTableColumn,
 	setTableColumnWidths,
 	tablePlugin
@@ -71,6 +74,55 @@ const makeSeed = (json: JSONDoc) => {
 };
 
 describe('Phase 0 (9.1.1): v9 table and code preservation across room JSON, re-seed, and restore', () => {
+	it('keeps a marked merged-cell append through re-seed and restore without exposing a backing cell', () => {
+		const backend = createCrdtBackend({
+			initial: { children: [{ id: 'p', type: 'paragraph', runs: [] }] }
+		});
+		const editor = createEditor({ backend, plugins: [richTextPlugin(), tablePlugin()] });
+		try {
+			const t = insertTable(editor, 1, 2)!;
+			const ids = editor.doc.children(editor.doc.children(t)[0]!);
+			const a = ids[0]!,
+				b = ids[1]!;
+			editor.transact((tx) => {
+				tx.splice(a, 0, 0, 'A');
+				tx.splice(b, 0, 0, 'B', { bold: true });
+			});
+			editor.setSelection(blocksSelection(ids));
+			expect(mergeTableCells(editor)).toBe(true);
+			editor.setSelection(caret(a, editor.doc.lengthOf(a)));
+			expect(insertText(editor, 'x')).toBe(true);
+			expect(insertText(editor, 'y')).toBe(true);
+			expect(editor.doc.textOf(a)).toBe('A\nBxy');
+			expect(editor.doc.marksAt({ block: a, offset: 5 }).bold).toBe(true);
+			const room = loadDocument(backend.encodeState(), {
+				actor: { id: 'room' },
+				semantics: defaultSemantics
+			});
+			const target = createDocument({
+				value: { children: [{ id: 'p0', type: 'paragraph', content: [] }] },
+				actor: { id: 'room' },
+				semantics: defaultSemantics
+			});
+			try {
+				const json = room.toJSON();
+				const { document: epoch } = cutDocument(asReplica(room), makeSeed);
+				target.doc.transact(() => crdt.doc.restoreTo(target.doc, target.facade, json));
+				for (const value of [json, epoch.facade.toJSON(), target.toJSON()]) {
+					const cells = findByType(value, 'tableCell');
+					expect(cells).toHaveLength(2);
+					expect(collectTexts(value)).toEqual(['A\nBxy']);
+					expect(cells[0]!.content?.at(-1)).toMatchObject({ marks: { bold: true } });
+				}
+			} finally {
+				target.destroy();
+				room.destroy();
+			}
+		} finally {
+			editor.destroy();
+			backend.destroy();
+		}
+	});
 	it('preserves a v9 table with numeric data.columns widths across room toJSON, cutDocument, and restoreDocument', () => {
 		const backend = createCrdtBackend({
 			initial: { children: [{ id: 'p0', type: 'paragraph', runs: [{ text: 'intro' }] }] }

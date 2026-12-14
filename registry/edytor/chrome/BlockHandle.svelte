@@ -198,6 +198,7 @@
 			data-testid="block-handle"
 			data-block-id={activeBlockId}
 			data-edytor-drag-handle={draggable ? activeBlockId : undefined}
+			data-edytor-drag-owner={draggable ? host?.getAttribute('data-edytor-dnd') : undefined}
 			aria-label={labels.grip(blockLabel)}
 			aria-haspopup="menu"
 			aria-expanded={Boolean(pinnedBlockId && pinnedBlockId === activeBlockId)}

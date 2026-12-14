@@ -1,9 +1,20 @@
+import { entries, isString, min, newMap, newSet } from '../../utils/collections.js';
 import { Y } from '../engine.js';
 import type { EngineDoc, YDoc } from '../engine-api.js';
 import { keepingReplaced } from '../incarnations.js';
-import { DEL_PREFIX, DOC_DATA_ROOT, SCHEMA, TYPE } from '../schema.js';
+import {
+	CONTENT_NODE,
+	DEL_PREFIX,
+	DOC_DATA_ROOT,
+	INLINE_NODE,
+	SCHEMA,
+	TEXT_DELETES_ROOT,
+	TYPE
+} from '../schema.js';
 import { META_KEY, registryEmpty, SCHEMA_NAME, SCHEMA_VERSION } from '../doc/gate.js';
 import {
+	toIds,
+	insertDisplay,
 	blockNodeOf,
 	buildInline,
 	insertSpecsAt,
@@ -20,14 +31,15 @@ import {
 	anchorAt as textAnchorAt,
 	claimInto,
 	DEAD,
+	deleteClaims,
 	deleteRange,
 	displayOf,
 	formatRangeIn,
-	insertIntoText,
 	locate,
 	ownedLength,
 	resolveAnchor as textResolveAnchor
 } from '../text/model.js';
+import { clientsOf, engineOps, structAt, walkIdSet } from '../structs.js';
 import {
 	indexOf,
 	type ContentRun as CrdtRun,
@@ -41,9 +53,9 @@ import { defaultSemantics, facadeConfigOf } from '../semantics.js';
 import type { DocumentSemanticsConfig } from '../document.js';
 import { getOr } from '../../utils.js';
 import { patchWrites, readData, writeData, type DataPatch } from '../data.js';
-import { randOf, setDocRand } from '../rand.js';
+import { hash32, randOf, setDocRand } from '../rand.js';
 import { bindBlockAttribution } from '../attribution/block.js';
-import { docHistory } from '../doc/history.js';
+import { docHistory, releaseSteps } from '../doc/history.js';
 import type { DocAnchor } from '../doc/types.js';
 import { onPageLeave } from '../../utils/pageLeave.js';
 import {
@@ -51,6 +63,8 @@ import {
 	hasKeys,
 	portsOf,
 	type HistoryHook,
+	clamp0,
+	blockToSpec,
 	nextId,
 	pruneMoveIds,
 	trackableStep,
@@ -86,24 +100,27 @@ export type CrdtBackendOptions = {
 	semantics?: DocumentSemanticsConfig;
 };
 
-const normalizeMarksForCrdt = (marks: Marks): Record<string, unknown> => {
+/** @internal */
+export const normalizeMarksForCrdt = (marks: Marks): Record<string, unknown> => {
 	const out: Record<string, unknown> = {};
-	for (const [k, v] of Object.entries(marks)) out[k] = v === false || v === undefined ? null : v;
+	for (const [k, v] of entries(marks)) out[k] = v === false || v === undefined ? null : v;
 	return out;
 };
 
+const kidsIn = (v: ModelView, parent: BlockId | null) => v.kids.get(parent) ?? [];
+const parentIn = (v: ReturnType<typeof modelView>, id: BlockId) => slotOf(v, id)?.parent ?? null;
 const hasAncIn = (
 	v: ReturnType<typeof modelView>,
 	start: BlockId | null,
 	match: (id: BlockId) => boolean
 ): boolean => {
-	for (let cur = start; cur; cur = slotOf(v, cur)?.parent ?? null) if (match(cur)) return true;
+	for (let cur = start; cur; cur = parentIn(v, cur)) if (match(cur)) return true;
 	return false;
 };
 
 const depthIn = (v: ReturnType<typeof modelView>, id: BlockId): number => {
 	let d = 0;
-	for (let cur = slotOf(v, id)?.parent ?? null; cur; cur = slotOf(v, cur)?.parent ?? null) d++;
+	for (let cur = parentIn(v, id); cur; cur = parentIn(v, cur)) d++;
 	return d;
 };
 
@@ -118,37 +135,31 @@ const slotOf = (
 // Both index views keep a slot exactly for each live block. Inserting after
 // a missing reference appends, including when a merge crosses parents.
 const afterBlock = (v: ModelView, parent: BlockId | null, id: BlockId): number => {
-	const siblings = v.kids.get(parent) ?? [];
+	const siblings = kidsIn(v, parent);
 	const index = slotOf(v, id)?.parent === parent ? siblings.findIndex((k) => k.id === id) : -1;
 	return index < 0 ? siblings.length : index + 1;
 };
 
-const hashSeedWriter = (raw: string): number => {
-	let h = 0x811c9dc5;
-	for (let i = 0; i < raw.length; i++) h = Math.imul(h ^ raw.charCodeAt(i), 0x01000193);
-	return h >>> 6 || 1;
-};
-
-const toCrdtSpec = (spec: BlockSpec, mint: (p: string) => string = nextId): CrdtBlockSpec => ({
+/** @internal */
+export const toCrdtSpec = (
+	spec: BlockSpec,
+	mint: (p: string) => string = nextId,
+	normMarks = false
+): CrdtBlockSpec => ({
 	id: spec.id ?? mint('b'),
 	type: spec.type,
-	...(spec.data ? { data: spec.data } : {}),
-	...(spec.runs?.length
-		? {
-				content: spec.runs.map(
-					(r): CrdtContentItem =>
-						'atom' in r
-							? {
-									kind: 'inline',
-									id: r.id ?? mint('a'),
-									type: r.type,
-									data: r.data ?? {}
-								}
-							: { kind: 'text', text: r.text, ...(r.marks ? { marks: r.marks } : {}) }
-				)
-			}
-		: {}),
-	...(spec.children?.length ? { children: spec.children.map((c) => toCrdtSpec(c, mint)) } : {})
+	data: spec.data,
+	content: spec.runs?.map(
+		(r): CrdtContentItem =>
+			'atom' in r
+				? { kind: 'inline', id: r.id ?? mint('a'), type: r.type, data: r.data ?? {} }
+				: {
+						kind: 'text',
+						text: r.text,
+						marks: normMarks && r.marks ? normalizeMarksForCrdt(r.marks) : r.marks
+					}
+	),
+	children: spec.children?.map((c) => toCrdtSpec(c, mint, normMarks))
 });
 
 const fromCrdtRun = (r: CrdtRun): ContentRun =>
@@ -181,17 +192,17 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		meta.setAttr(SCHEMA.metaAttrs.version, SCHEMA_VERSION);
 		meta.setAttr(SCHEMA.metaAttrs.schema, SCHEMA_NAME);
 	};
-	const kindsCache = new Map<string | null, KindRole>();
+	const kindsCache = newMap<string | null, KindRole>();
 	let declaredCache: DeclaredKinds | undefined;
 	const roles: DisplayRoles = {
 		of: (type) =>
 			getOr(kindsCache, type, () => {
-				const role = type === null ? undefined : semCfg.roleOf(type);
-				const own = type === null ? undefined : semCfg.defaultChildOf(type);
-				const renders = type === null || semCfg.rendersContent(type);
+				const role = type === null ? undefined : semCfg.roleOf(type),
+					own = type === null ? undefined : semCfg.defaultChildOf(type),
+					renders = type === null || semCfg.rendersContent(type);
 				return {
-					childless: role?.void === true,
-					island: role?.island === true,
+					childless: !!role?.void,
+					island: !!role?.island,
 					container: !renders && !role?.void && !role?.island,
 					rendersContent: renders,
 					child: own ?? defaultType,
@@ -202,17 +213,15 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			}),
 		declared: () =>
 			(declaredCache ??= (() => {
-				const names = [...semCfg.kinds()];
-				const all = names.map(roles.of);
-				const rows = new Map(
-					all.flatMap((k) => (k.table ? [[k.table, roles.of(k.table).child]] : []))
-				);
+				const names = semCfg.kinds(),
+					all = names.map(roles.of),
+					rows = newMap(all.flatMap((k) => (k.table ? [[k.table, roles.of(k.table).child]] : [])));
 				return {
-					lines: new Set(all.flatMap((k) => k.line ?? [])),
-					layouts: names.filter((t) => roles.of(t).layout !== undefined),
-					items: new Set(all.flatMap((k) => k.layout ?? [])),
+					lines: newSet(all.flatMap((k) => k.line ?? [])),
+					layouts: names.filter((_, i) => all[i]!.layout !== undefined),
+					items: newSet(all.flatMap((k) => k.layout ?? [])),
 					rows,
-					cells: new Set(rows.values())
+					cells: newSet(rows.values())
 				};
 			})())
 	};
@@ -228,24 +237,172 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		write: (fn) => fn(),
 		disposed: () => disposed
 	});
-	const um = createUndoManager({ trackedOrigins: new Set<unknown>([null, 'local']) });
-	const offLeave = onPageLeave(() => um.end(), 'write');
-	const offUm = um.observe((ev, added) => {
-		const h = portsOf(backend).hist as HistoryHook | undefined;
-		if (!h) return;
-		if (ev.origin === um) {
-			const s = um.currStackItem?.meta.get('sel') as HistorySelSlot | undefined;
-			if (s) {
-				ev.stackItem.meta.set('sel', s);
-				h.restored = ev.type === 'redo' ? s.before : s.after;
+	// An update without a provider origin also has origin null. Only local
+	// transactions belong to this session's undo stack, including raw writes.
+	const PREVIEW_ORIGIN = Symbol();
+	const um = createUndoManager({
+		trackedOrigins: newSet<unknown>([null, 'local', PREVIEW_ORIGIN]),
+		captureTransaction: (tr) => tr.local !== false
+	});
+	let previewTarget: (typeof um.undoStack)[number] | null = null;
+	let inPreview = false;
+	let inCommitTx = 0;
+	let flushing = false;
+	let ownReport: ChangeReport | null = null;
+	const pendingReports: [ChangeReport, boolean][] = [];
+	let activePreviewStep: (typeof um.undoStack)[number] | null = null;
+	let lastPreviewInserts: (typeof um.undoStack)[number]['inserts'] | null = null;
+	const ops = engineOps(Y);
+	const structFor = (c: number, k: number) => structAt(Y, clientsOf(doc).get(c) ?? [], k);
+	const claimSteps = newSet<(typeof um.undoStack)[number]>();
+	const walkContent = (
+		set: (typeof um.undoStack)[number]['inserts'],
+		key: 'm' | 's',
+		fn: (client: number, clock: number, val: BlockId, parent: unknown) => void
+	) =>
+		walkIdSet(Y, doc, set, (st, from, to) => {
+			if (
+				st.parentSub !== null ||
+				(st.parent as { name?: string } | undefined)?.name !== CONTENT_NODE
+			)
+				return;
+			const c = (st as { content?: { getContent?: () => unknown[] } }).content?.getContent?.();
+			if (!c) return;
+			for (let k = from, b = st.id.clock; k < to; k++) {
+				const v = (c[k - b] as Record<string, unknown> | undefined)?.[key];
+				if (isString(v)) fn(st.id.client, k, v, st.parent);
 			}
-		} else if (ev.type === 'undo') {
-			if (added) {
-				const s: HistorySelSlot = { before: h.before };
-				ev.stackItem.meta.set('sel', s);
-				h.last = s;
+		});
+	const walkClaims = (
+		set: (typeof um.undoStack)[number]['inserts'],
+		fn: (client: number, clock: number, m: BlockId, parent: unknown) => void
+	) => walkContent(set, 'm', fn);
+	const addStepClaims = (
+		target: (typeof um.undoStack)[number],
+		items: [number, number, BlockId][],
+		addInserts = false
+	) => {
+		if (!items.length) return;
+		const list = (target.meta.get('claims') as [number, number, BlockId][] | undefined) ?? [],
+			extra = addInserts ? ops.idSet() : null;
+		for (const [c, k, m] of items) {
+			const st = structFor(c, k);
+			if (st && ops.isItem(st)) ops.keep(st);
+			if (!list.some(([ec, ek]) => ec === c && ek === k)) list.push([c, k, m]);
+			if (extra && !target.inserts.has(c, k)) extra.add(c, k, 1);
+		}
+		target.meta.set('claims', list);
+		claimSteps.add(target);
+		if (extra?.clients.size) target.inserts = mergeIdSets([target.inserts, extra]);
+	};
+	const recordClaims = (
+		target: (typeof um.undoStack)[number],
+		src: (typeof um.undoStack)[number],
+		seed?: [number, number, BlockId][]
+	) => {
+		const found: [number, number, BlockId][] = seed ? seed.map((x) => [...x]) : [];
+		walkClaims(src.inserts, (c, k, m) => found.push([c, k, m]));
+		addStepClaims(target, found);
+	};
+	const onAfterTx = (tr: {
+		origin?: unknown;
+		insertSet: (typeof um.undoStack)[number]['inserts'];
+		deleteSet: (typeof um.undoStack)[number]['deletes'];
+	}) => {
+		if (!claimSteps.size || !tr.insertSet.clients.size || tr.origin === 'history') return;
+		let splitParents: Map<number, Set<unknown>> | undefined,
+			undoSplitParents: Map<number, Set<unknown>> | undefined;
+		const scanSplits = (set: (typeof um.undoStack)[number]['inserts']) => {
+			const map = newMap<number, Set<unknown>>();
+			walkContent(set, 's', (c, _, __, p) => getOr(map, c, newSet).add(p));
+			return map;
+		};
+		const splitsOf = (client: number) => (splitParents ??= scanSplits(tr.insertSet)).get(client),
+			undoSplitsOf = (client: number) =>
+				(undoSplitParents ??= scanSplits(tr.deleteSet)).get(client);
+		for (const step of claimSteps) {
+			const inRedo = um.redoStack.includes(step);
+			if (
+				tr.origin !== um &&
+				step !== activePreviewStep &&
+				!inRedo &&
+				!um.undoStack.includes(step)
+			) {
+				claimSteps.delete(step);
+				continue;
+			}
+			if (step === um.currStackItem) continue;
+			const list = step.meta.get('claims') as [number, number, BlockId][] | undefined;
+			if (!list?.length) continue;
+			const relocated = newSet<BlockId>(),
+				delParents = newMap<BlockId, Set<unknown>>();
+			for (const [c, k, m] of list) {
+				const st = structFor(c, k);
+				if (!st) continue;
+				if (tr.deleteSet.has(c, k)) relocated.add(m);
+				if (st.deleted) getOr(delParents, m, newSet).add(st.parent);
+			}
+			if (!delParents.size && !relocated.size) continue;
+			const found: [number, number, BlockId][] = [];
+			walkClaims(tr.insertSet, (c, k, m, parent) => {
+				if (
+					(relocated.has(m) && splitsOf(c)?.has(parent)) ||
+					(delParents.get(m)?.has(parent) && undoSplitsOf(c)?.has(parent))
+				)
+					found.push([c, k, m]);
+			});
+			if (found.length) addStepClaims(step, found, step !== activePreviewStep && !inRedo);
+		}
+	};
+	ydoc.on('afterTransaction', onAfterTx as never);
+	const offLeave = onPageLeave(() => um.end(), 'write');
+	const dropUndo = (item: (typeof um.undoStack)[number]) => {
+		const idx = um.undoStack.indexOf(item);
+		if (idx >= 0) um.undoStack.splice(idx, 1);
+	};
+	const mergeIdSets = Y.mergeIdSets as unknown as <T>(sets: [T, T]) => T;
+	const offUm = um.observe((ev, added) => {
+		const ports = portsOf(backend),
+			h = ports.hist as HistoryHook | undefined,
+			si = ev.stackItem;
+		if (ev.origin === PREVIEW_ORIGIN) {
+			dropUndo(si);
+			lastPreviewInserts = si.inserts;
+			if (previewTarget) {
+				const t = previewTarget;
+				previewTarget = null;
+				t.inserts = mergeIdSets([t.inserts, si.inserts]);
+				t.deletes = mergeIdSets([t.deletes, si.deletes]);
+				recordClaims(t, si);
+				if (h) h.last = t.meta.get('sel') as HistorySelSlot | undefined;
 			} else {
-				h.last = ev.stackItem.meta.get('sel') as HistorySelSlot | undefined;
+				ports.sealed = activePreviewStep = si;
+				si.meta.set('ime', true);
+				recordClaims(si, si);
+				if (h) si.meta.set('sel', (h.last = { before: h.before }));
+			}
+			return um.stopCapturing();
+		}
+		if (inPreview && ev.type === 'undo') um.stopCapturing();
+		if (ev.origin === um) {
+			const cur = um.currStackItem;
+			if (cur) {
+				if (cur.meta.get('ime')) si.meta.set('ime', true);
+				const cl = cur.meta.get('claims') as [number, number, BlockId][] | undefined;
+				if (cl?.length || cur.meta.get('ime')) recordClaims(si, si, cl);
+				const s = cur.meta.get('sel') as HistorySelSlot | undefined;
+				if (s) {
+					si.meta.set('sel', s);
+					if (h) h.restored = ev.type === 'redo' ? s.before : s.after;
+				}
+			}
+			return;
+		}
+		if (ev.type === 'undo') {
+			recordClaims(si, si);
+			if (h) {
+				if (added) si.meta.set('sel', (h.last = { before: h.before }));
+				else h.last = si.meta.get('sel') as HistorySelSlot | undefined;
 			}
 		}
 	});
@@ -255,21 +412,17 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	let commitOrigin: unknown = UNSET;
 
 	let changeVersion = 0;
-	const changeListeners = new Set<(c: ChangeReport) => void>();
-	const beforeRemoteListeners = new Set<() => void>();
+	const changeListeners = newSet<(c: ChangeReport) => void>();
+	const beforeRemoteListeners = newSet<() => void>();
 
 	const onBeforeTx = (tr: { local?: boolean }) => {
 		if (!tr.local) for (const fn of beforeRemoteListeners) fn();
 	};
 	ydoc.on('beforeTransaction', onBeforeTx as never);
 
-	const prevKids = new Map<BlockId, readonly BlockId[]>();
+	const prevKids = newMap<BlockId, readonly BlockId[]>();
 	for (const [p, list] of runsView.view().kids) {
-		if (p !== null && list.length)
-			prevKids.set(
-				p,
-				list.map((k) => k.id)
-			);
+		if (p !== null && list.length) prevKids.set(p, toIds(list));
 	}
 
 	let inCommit = false;
@@ -280,9 +433,31 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		parent: BlockId | null,
 		index: number
 	) => moveBlocksTo(doc, v, ids, parent, index, 0, 0, null);
+	const makeReport = (
+		local: boolean,
+		origin: unknown,
+		dirty: Set<BlockId>,
+		orderChanged: Set<BlockId | null>,
+		removed: Set<BlockId>,
+		dataChanged: boolean
+	): ChangeReport => ({
+		version: ++changeVersion,
+		local,
+		history: origin === um,
+		origin: local && commitOrigin !== UNSET ? commitOrigin : origin,
+		dirty,
+		orderChanged,
+		removed,
+		dataChanged
+	});
+	const emitReport = (report: ChangeReport) => {
+		for (const fn of changeListeners) fn(report);
+	};
+	const lenOf = (x: ModelView, id: BlockId) =>
+		ownedLength(displayOf(id, x.blocks, x.own, undefined, true)!);
 	const offReport = runsView.onReport((rep: IndexReport, origin: unknown, local: boolean) => {
 		const v = view();
-		const dirty = new Set<BlockId>([...rep.meta.keys(), ...rep.content.keys()]);
+		const dirty = newSet<BlockId>([...rep.meta.keys(), ...rep.content.keys()]);
 		const addTree = (b: {
 			readonly id: BlockId;
 			readonly children: readonly { readonly id: BlockId; readonly children: readonly unknown[] }[];
@@ -292,8 +467,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		};
 		for (const b of rep.added.values()) addTree(b);
 
-		const orderChanged = new Set<BlockId | null>(rep.order.keys());
-		const removed = new Set<BlockId>();
+		const orderChanged = newSet<BlockId | null>(rep.order.keys());
+		const removed = newSet<BlockId>();
 		const expandRemoved = (id: BlockId) => {
 			removed.add(id);
 			for (const cid of prevKids.get(id) ?? []) if (!slotOf(v, cid)) expandRemoved(cid);
@@ -304,17 +479,15 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			if (ids.length) prevKids.set(p, ids);
 			else prevKids.delete(p);
 		}
-		const report: ChangeReport = {
-			version: ++changeVersion,
-			local,
-			history: origin === um,
-			origin: commitOrigin !== UNSET ? commitOrigin : origin,
-			dirty,
-			orderChanged,
-			removed,
-			dataChanged: rep.data !== undefined
-		};
-		for (const fn of changeListeners) fn(report);
+		const report = makeReport(local, origin, dirty, orderChanged, removed, rep.data !== undefined);
+		if (inCommitTx > 0 && local) ownReport ??= report;
+		pendingReports.push([report, inCommitTx > 0 && inPreview && origin === PREVIEW_ORIGIN]);
+		if (
+			!inCommitTx &&
+			!flushing &&
+			!(ydoc as { _transactionCleanups?: unknown[] })._transactionCleanups?.length
+		)
+			flushReports();
 	});
 
 	const needStream = (id: BlockId, claim = false) => {
@@ -324,13 +497,29 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		BA.retarget(doc, id, from, to);
 	};
 
-	const collectRemoved = (id: BlockId, out: BlockId[]) => {
-		out.push(id);
-		for (const kid of view().kids.get(id) ?? []) collectRemoved(kid.id, out);
+	// Freeze display ownership before marking the first ancestor. Deleting a
+	// row can hide its spans and their claimed streams during the same commit.
+	// Claimed source table cells keep their own slot alive (holding only their
+	// visible text) when their home row survives, so a concurrent peer edit in
+	// a surviving row/col is never lost.
+	const collectRemoved = (
+		v: ModelView,
+		id: BlockId,
+		out: Set<BlockId>,
+		claimed: [BlockId, BlockId, BlockId][]
+	) => {
+		out.add(id);
+		for (const did of v.displays(id)) {
+			if (did === id) continue;
+			const home = v.own.cell?.(did) ? v.blocks.get(did)?.home?.parent : null;
+			if (home) claimed.push([id, did, home]);
+			else out.add(did);
+		}
+		for (const kid of kidsIn(v, id)) collectRemoved(v, kid.id, out, claimed);
 	};
 
 	const applyData = (node: ReturnType<EngineDoc['get']>, data: Record<string, unknown>) => {
-		const patches: DataPatch[] = Object.entries(data).map(([key, value]) =>
+		const patches: DataPatch[] = entries(data).map(([key, value]) =>
 			value === undefined ? { op: 'del', path: [key] } : { op: 'set', path: [key], value }
 		);
 		const writes = patchWrites(node, patches, doc.clientID, randOf(doc), []);
@@ -338,40 +527,47 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	};
 
 	const captureReport = (step: () => void): ChangeReport | null => {
-		let captured: ChangeReport | null = null;
-		const cap = (r: ChangeReport) => {
-			captured = r;
-		};
-		changeListeners.add(cap);
+		const prev = ownReport;
+		ownReport = null;
 		try {
 			step();
+			return ownReport;
 		} finally {
-			changeListeners.delete(cap);
+			ownReport = prev;
 		}
-		return captured;
 	};
 
+	const flushReports = () => {
+		if (inCommitTx || flushing || !pendingReports.length) return;
+		flushing = true;
+		try {
+			while (pendingReports.length) {
+				const [rep, own] = pendingReports.shift()!;
+				if (own) {
+					const ports = portsOf(backend),
+						cb = ports.onWritten as ((ver: number) => void) | undefined;
+					if (cb) (delete ports.onWritten, cb(rep.version));
+				}
+				emitReport(rep);
+			}
+		} finally {
+			flushing = false;
+		}
+	};
+	ydoc.on('afterAllTransactions', flushReports as never);
 	const runHistory = (fn: () => unknown): ChangeReport | null => {
 		lastTrack = null;
 		let step: unknown;
 		const rep = captureReport(() => {
-			step = fn();
+			inCommitTx++;
+			try {
+				step = fn();
+			} finally {
+				inCommitTx--;
+			}
+			flushReports();
 		});
-		return (
-			rep ??
-			(step
-				? {
-						version: ++changeVersion,
-						local: true,
-						history: true,
-						origin: um,
-						dirty: new Set(),
-						orderChanged: new Set(),
-						removed: new Set(),
-						dataChanged: false
-					}
-				: null)
-		);
+		return rep ?? (step ? makeReport(true, um, newSet(), newSet(), newSet(), false) : null);
 	};
 
 	const commit = (
@@ -380,26 +576,43 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		next?: (applied: readonly Op[]) => readonly Op[]
 	): ChangeReport | null => {
 		if (!ops.length || disposed) return null;
+		const ports = portsOf(backend);
 		const isUntracked = origin === um || UNTRACKED_ORIGIN.test(String(origin));
+		const sealing = !isUntracked && !!ports.seal;
+		const coalescing = !isUntracked
+			? (ports.coalesce as (typeof um.undoStack)[number] | undefined)
+			: undefined;
+		if (sealing) delete ports.seal;
+		if (coalescing) delete ports.coalesce;
+		const isPreview = sealing || !!coalescing;
 		const nextTrack = canCoalesce(lastTrack, ops);
 		const hasSplit = ops.some((o) => o.op === 'split');
-		if (!isUntracked && (origin !== lastTrackedOrigin || nextTrack === null)) {
+		if (!isUntracked && (isPreview || origin !== lastTrackedOrigin || nextTrack === null)) {
 			um.stopCapturing();
 		}
 		if (!isUntracked) {
 			lastTrackedOrigin = origin;
-			lastTrack = nextTrack ?? trackableStep(ops);
+			lastTrack = isPreview ? null : (nextTrack ?? trackableStep(ops));
 		}
-		const yOrigin = isUntracked ? origin : 'local';
+		const yOrigin = isUntracked ? origin : isPreview ? PREVIEW_ORIGIN : 'local';
 		const report = captureReport(() => {
-			const prevOrigin = commitOrigin;
+			const prevOrigin = commitOrigin,
+				prevInPreview = inPreview,
+				prevTarget = previewTarget;
 			commitOrigin = origin;
+			inPreview = isPreview;
+			previewTarget = isPreview ? (coalescing ?? null) : null;
+			inCommitTx++;
 			try {
 				doc.transact(() => {
+					if (coalescing) {
+						um.undoStack.push(coalescing);
+						um.lastChange = Date.now();
+					}
 					stampMeta(doc);
 					const frame = runsView.track();
 					const curHidden = runsView.dissolvedIds();
-					const preHidden = curHidden.size ? new Set(curHidden) : null;
+					const preHidden = curHidden.size ? newSet(curHidden) : null;
 					const placeView = (v: ModelView, pass: number): ModelView => {
 						if (pass > 0 || !preHidden) return v;
 						const kids = {
@@ -409,7 +622,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 								const out: ChildSlot[] = [];
 								const push = (list: readonly ChildSlot[]) => {
 									for (const k of list)
-										if (preHidden.has(k.id)) push(v.kids.get(k.id) ?? []);
+										if (preHidden.has(k.id)) push(kidsIn(v, k.id));
 										else out.push(k);
 								};
 								push(raw);
@@ -423,153 +636,151 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 						let batch: readonly Op[] = ops;
 						for (let pass = 0; batch.length && pass < 8; pass++) {
 							for (const op of batch) {
-								const v = view();
-								const { blocks, own } = v;
+								const v = view(),
+									{ blocks, own } = v;
 								switch (op.op) {
 									case 'splice': {
-										if (!slotOf(v, op.block)) break;
-										const total = ownedLength(displayOf(op.block, blocks, own, undefined, true)!);
-										const off = Math.max(0, Math.min(op.offset, total));
-										const del = Math.min(Math.max(0, op.del), total - off);
-										const hasIns = op.ins !== undefined && op.ins !== '';
+										const { block, offset, ins, marks } = op;
+										if (!slotOf(v, block)) break;
+										const total = lenOf(v, block),
+											off = clamp0(offset, total),
+											del = clamp0(op.del, total - off),
+											hasIns = ins !== undefined && ins !== '';
 										if (del <= 0 && !hasIns) break;
-										if (del > 0) deleteRange(doc, blocks, own, op.block, off, del);
+										if (del > 0) deleteRange(doc, blocks, own, block, off, del);
 										if (hasIns) {
-											needStream(op.block);
-											const v2 = view();
-											insertIntoText(
+											needStream(block);
+											insertDisplay(
 												doc,
-												v2.blocks,
-												v2.own,
-												op.block,
+												view(),
+												block,
 												off,
-												typeof op.ins === 'string'
-													? op.ins
+												isString(ins)
+													? ins
 													: buildInline({
-															id: op.ins.id ?? nextId('a'),
-															type: op.ins.type,
-															data: op.ins.data ?? {}
+															id: ins.id ?? nextId('a'),
+															type: ins.type,
+															data: ins.data ?? {}
 														}),
-												typeof op.ins === 'string' && op.marks
-													? normalizeMarksForCrdt(op.marks)
-													: undefined
+												isString(ins) && marks ? normalizeMarksForCrdt(marks) : undefined
 											);
 										}
 										break;
 									}
 									case 'format': {
-										if (!slotOf(v, op.block) || op.len <= 0) break;
-										const total = ownedLength(displayOf(op.block, blocks, own, undefined, true)!);
-										const off = Math.max(0, Math.min(op.offset, total));
-										const len = Math.min(op.len, total - off);
+										const { block, offset, marks } = op;
+										if (!slotOf(v, block) || op.len <= 0) break;
+										const total = lenOf(v, block),
+											off = clamp0(offset, total),
+											len = min(op.len, total - off);
 										if (len > 0)
 											formatRangeIn(
 												doc,
 												blocks,
 												own,
-												op.block,
+												block,
 												off,
 												len,
-												normalizeMarksForCrdt(op.marks)
+												normalizeMarksForCrdt(marks)
 											);
 										break;
 									}
 									case 'insert': {
-										if (!op.blocks.length || (op.parent !== null && !slotOf(v, op.parent))) break;
+										const { parent, index, blocks: specs } = op;
+										if (!specs.length || (parent !== null && !slotOf(v, parent))) break;
 										insertSpecsAt(
 											doc,
 											placeView(v, pass),
-											op.parent,
-											op.index,
-											op.blocks.map((s) => toCrdtSpec(s)),
+											parent,
+											index,
+											specs.map((s) => toCrdtSpec(s)),
 											null
 										);
 										break;
 									}
 									case 'remove': {
-										const delKey = DEL_PREFIX + doc.clientID;
-										const live = [...new Set(op.ids.filter((id) => slotOf(v, id)))];
+										const delKey = DEL_PREFIX + doc.clientID,
+											live = [...newSet(op.ids.filter((id) => slotOf(v, id)))];
 										if (!live.length) break;
-										const remSet = new Set(live);
-										const order = op.promote
-											? live.sort((a, b) => depthIn(v, b) - depthIn(v, a))
-											: live;
-										const markDeleted = (rid: BlockId) => {
-											for (const did of view().displays(rid))
-												blockNodeOf(doc, did)?.setAttr(delKey, true);
+										const markDeleted = (ids: Iterable<BlockId>) => {
+											for (const did of ids) blockNodeOf(doc, did)?.setAttr(delKey, true);
 										};
-										for (const id of order) {
-											if (op.promote) {
-												const v2 = view();
-												const kids = (v2.kids.get(id) ?? [])
-													.map((k) => k.id)
-													.filter((k) => !remSet.has(k));
-												const pos = slotOf(v2, id);
-												if (kids.length && pos) {
-													moveTo(v2, kids, pos.parent, afterBlock(v2, pos.parent, id));
-												}
-												markDeleted(id);
-											} else {
-												const all: BlockId[] = [];
-												collectRemoved(id, all);
-												for (const rid of all) markDeleted(rid);
+										if (!op.promote) {
+											const all = newSet<BlockId>(),
+												hold = newSet<BlockId>(),
+												claimed: [BlockId, BlockId, BlockId][] = [];
+											for (const id of live) collectRemoved(v, id, all, claimed);
+											for (const [id, did, home] of claimed)
+												all.has(home) ? all.add(did) : hold.add(id);
+											for (const id of hold) {
+												const v2 = view(),
+													total = lenOf(v2, id);
+												if (total > 0) deleteRange(doc, v2.blocks, v2.own, id, 0, total);
 											}
+											markDeleted(all);
+											break;
+										}
+										const remSet = newSet(live);
+										for (const id of live.sort((a, b) => depthIn(v, b) - depthIn(v, a))) {
+											const v2 = view(),
+												kids = toIds(kidsIn(v2, id)).filter((k) => !remSet.has(k)),
+												pos = slotOf(v2, id);
+											if (kids.length && pos)
+												moveTo(v2, kids, pos.parent, afterBlock(v2, pos.parent, id));
+											markDeleted(view().displays(id));
 										}
 										break;
 									}
 									case 'move': {
-										const ids = pruneMoveIds(
-											op.ids.filter((id) => slotOf(v, id)),
-											(id) => slotOf(v, id)?.parent ?? null
-										);
+										const { parent, index } = op,
+											ids = pruneMoveIds(
+												op.ids.filter((id) => slotOf(v, id)),
+												(id) => parentIn(v, id)
+											);
 										if (
 											!ids.length ||
-											(op.parent !== null && !slotOf(v, op.parent)) ||
-											hasAncIn(v, op.parent, (c) => ids.includes(c))
+											(parent !== null && !slotOf(v, parent)) ||
+											hasAncIn(v, parent, (c) => ids.includes(c))
 										)
 											break;
-										const pv = placeView(v, pass);
-										const siblings = pv.kids.get(op.parent) ?? [];
-										const moving = new Set(ids);
-										const clamped = Math.max(0, Math.min(op.index, siblings.length));
+										const pv = placeView(v, pass),
+											siblings = kidsIn(pv, parent),
+											moving = newSet(ids),
+											clamped = clamp0(index, siblings.length);
 										let beforeMoving = 0;
 										for (let i = 0; i < clamped; i++)
 											if (moving.has(siblings[i]!.id)) beforeMoving++;
-										moveTo(pv, ids, op.parent, clamped - beforeMoving);
+										moveTo(pv, ids, parent, clamped - beforeMoving);
 										break;
 									}
 									case 'patch': {
-										const node =
-											op.target === null
-												? doc.get(DOC_DATA_ROOT)
-												: slotOf(v, op.target)
-													? blockNodeOf(doc, op.target)
-													: undefined;
+										const { target, type, data } = op,
+											node =
+												target === null
+													? doc.get(DOC_DATA_ROOT)
+													: slotOf(v, target)
+														? blockNodeOf(doc, target)
+														: undefined;
 										if (!node) break;
-										if (
-											op.target !== null &&
-											op.type !== undefined &&
-											op.type !== node.getAttr(TYPE)
-										)
-											node.setAttr(TYPE, op.type);
-										if (op.data) applyData(node, op.data);
+										if (target !== null && type !== undefined && type !== node.getAttr(TYPE))
+											node.setAttr(TYPE, type);
+										if (data) applyData(node, data);
 										break;
 									}
 									case 'split': {
-										if (!slotOf(v, op.block)) break;
-										needStream(op.block);
-										const v2 = view();
-										const parent = slotOf(v2, op.block)?.parent ?? null;
+										const { block, offset, newId, type } = op;
+										if (!slotOf(v, block)) break;
+										needStream(block);
+										const v2 = view(),
+											parent = parentIn(v2, block);
 										writeSplit(
 											doc,
-											op.block,
-											op.offset,
-											op.newId,
+											block,
+											offset,
+											newId,
 											{
 												type:
-													op.type ??
-													(blockNodeOf(doc, op.block)?.getAttr(TYPE) as string) ??
-													defaultType
+													type ?? (blockNodeOf(doc, block)?.getAttr(TYPE) as string) ?? defaultType
 											},
 											parent,
 											afterBlock(v2, parent, op.block),
@@ -582,12 +793,12 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 											!slotOf(v, op.from) ||
 											!slotOf(v, op.into) ||
 											op.from === op.into ||
-											hasAncIn(v, slotOf(v, op.into)?.parent ?? null, (c) => c === op.from)
+											hasAncIn(v, parentIn(v, op.into), (c) => c === op.from)
 										)
 											break;
 										needStream(op.into, true);
 										const v2 = view();
-										const kids = (v2.kids.get(op.from) ?? []).map((k) => k.id);
+										const kids = toIds(kidsIn(v2, op.from));
 										if (kids.length) {
 											moveTo(v2, kids, op.into, afterBlock(v2, op.into, op.from));
 										}
@@ -603,11 +814,19 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 					} finally {
 						inCommit = false;
 						frame.end();
+						if (coalescing) {
+							dropUndo(coalescing);
+							um.stopCapturing();
+						}
 					}
 				}, yOrigin);
 			} finally {
+				inCommitTx--;
 				commitOrigin = prevOrigin;
+				inPreview = prevInPreview;
+				previewTarget = prevTarget;
 			}
+			flushReports();
 		});
 		if (!isUntracked && (hasSplit || lastTrack === 1)) {
 			um.stopCapturing();
@@ -619,9 +838,8 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 	const seed = (initial: JsonDoc) => {
 		if (disposed || !registryEmpty(doc) || runsView.view().order.ids.length > 0) return;
 		if (!initial.children.length && !initial.data) return;
-		const writer = hashSeedWriter(
-			`yjs-v14/${SCHEMA_NAME}@${SCHEMA_VERSION}:${JSON.stringify(initial)}`
-		);
+		const writer =
+			hash32(`yjs-v14/${SCHEMA_NAME}@${SCHEMA_VERSION}:${JSON.stringify(initial)}`) >>> 6 || 1;
 		let seq = 0;
 		const mint = (p: string) => `${p}${writer.toString(36)}.${seq++}`;
 		const specs = initial.children.map((c) => toCrdtSpec(c, mint));
@@ -667,7 +885,7 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		const list = view().kids.get(parent);
 		if (!list?.length) return EMPTY_IDS;
 		let ids = childrenCache.get(list);
-		if (!ids) childrenCache.set(list, (ids = list.map((k) => k.id)));
+		if (!ids) childrenCache.set(list, (ids = toIds(list)));
 		return ids;
 	};
 
@@ -685,18 +903,6 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		};
 	};
 
-	const toSpec = (id: BlockId): BlockSpec => {
-		const b = block(id)!;
-		const kids = childrenOf(id);
-		return {
-			id: b.id,
-			type: b.type,
-			...(hasKeys(b.data) ? { data: b.data } : {}),
-			...(b.runs.length ? { runs: b.runs } : {}),
-			...(kids.length ? { children: kids.map(toSpec) } : {})
-		};
-	};
-
 	const backend: CrdtBackend = {
 		isCrdt: true,
 		ydoc,
@@ -708,12 +914,12 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		block,
 		order: () => view().order.ids,
 		indexOf: (id) => view().order.at.get(id) ?? -1,
-		parentOf: (id) => slotOf(view(), id)?.parent ?? null,
+		parentOf: (id) => parentIn(view(), id),
 		positionOf: (id) => {
 			const v = view();
 			const s = slotOf(v, id);
 			if (!s) return undefined;
-			const index = (v.kids.get(s.parent) ?? []).findIndex((k) => k.id === id);
+			const index = kidsIn(v, s.parent).findIndex((k) => k.id === id);
 			return index < 0 ? undefined : { parent: s.parent, index };
 		},
 		lengthOf: (id) => {
@@ -728,23 +934,21 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 				.map((r) => (r.kind === 'inline' ? '\uFFFC' : r.text))
 				.join(''),
 		marksAt: (p: Point): Marks => {
-			const runs = runsView.runs(p.block);
-			if (!runs.length) return {};
-			const target = Math.max(0, p.offset - 1);
+			const runs = runsView.runs(p.block),
+				target = Math.max(0, p.offset - 1),
+				marksOf = (r?: CrdtRun): Marks => (r && r.kind !== 'inline' ? { ...r.marks } : {});
 			let pos = 0;
 			for (const r of runs) {
-				const len = r.kind === 'inline' ? 1 : r.text.length;
-				if (target < pos + len) return r.kind === 'inline' ? {} : { ...r.marks };
-				pos += len;
+				pos += r.kind === 'inline' ? 1 : r.text.length;
+				if (target < pos) return marksOf(r);
 			}
-			const last = runs.at(-1);
-			return last && last.kind !== 'inline' ? { ...last.marks } : {};
+			return marksOf(runs.at(-1));
 		},
 		toJSON: (): JsonDoc => {
 			const data = backend.docData();
 			return {
 				...(hasKeys(data) ? { data } : {}),
-				children: childrenOf(null).map(toSpec)
+				children: childrenOf(null).map((id) => blockToSpec(backend, id, true, false, true)!)
 			};
 		},
 		commit,
@@ -758,29 +962,30 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			um.stopCapturing();
 		},
 		anchorAt: (p: Point): Anchor | null => {
-			const { blocks, own } = runsView.view();
-			if (!blocks.has(p.block)) return null;
-			const segs = displayOf(p.block, blocks, own, undefined, true)!;
-			const hit = locate(segs, Math.max(0, Math.min(p.offset, ownedLength(segs))), 'left');
-			if (hit === null) return { b: p.block, a: { i: null, a: -1 } } satisfies DocAnchor;
-			return { b: hit.seg.t, a: textAnchorAt(hit.seg.text, hit.idx, -1) } satisfies DocAnchor;
+			const { block, offset } = p,
+				{ blocks, own } = runsView.view();
+			if (!blocks.has(block)) return null;
+			const segs = displayOf(block, blocks, own, undefined, true)!,
+				hit = locate(segs, clamp0(offset, ownedLength(segs)), 'left');
+			return {
+				b: hit ? hit.seg.t : block,
+				a: hit ? textAnchorAt(hit.seg.text, hit.idx, -1) : { i: null, a: -1 }
+			} satisfies DocAnchor;
 		},
 		resolveAnchor: (a: Anchor): Point | null => {
 			const anchor = a as DocAnchor | null;
 			if (!anchor) return null;
-			const v = view();
-			const { blocks, own } = v;
-			const text = blocks.get(anchor.b)?.content;
-			if (text === undefined) {
-				return anchor.a.i === null && own.display(anchor.b)?.length === 0
-					? { block: anchor.b, offset: 0 }
-					: null;
-			}
-			const i = textResolveAnchor(doc, text, anchor.a);
+			const { b, a: ta } = anchor,
+				v = view(),
+				{ blocks, own } = v,
+				text = blocks.get(b)?.content;
+			if (text === undefined)
+				return ta.i === null && own.display(b)?.length === 0 ? { block: b, offset: 0 } : null;
+			const i = textResolveAnchor(doc, text, ta);
 			if (i === null) return null;
-			const s = own.streamAt(anchor.b, i);
-			const owner = s === undefined ? DEAD : own.ownerOf(s.block);
-			if (typeof owner !== 'string' || !slotOf(v, owner)) return null;
+			const s = own.streamAt(b, i),
+				owner = s === undefined ? DEAD : own.ownerOf(s.block);
+			if (!isString(owner) || !slotOf(v, owner)) return null;
 			let offset = 0;
 			for (const seg of own.display(owner) ?? []) {
 				if (seg.block === s!.block && seg.i0 <= i && i <= seg.i1)
@@ -800,12 +1005,135 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			um.destroy();
 			offReport();
 			ydoc.off('beforeTransaction', onBeforeTx as never);
+			ydoc.off('afterTransaction', onAfterTx as never);
+			ydoc.off('afterAllTransactions', flushReports as never);
+			activePreviewStep = null;
+			claimSteps.clear();
 			changeListeners.clear();
 			beforeRemoteListeners.clear();
 			if (ownsDoc) ydoc.destroy();
 		}
 	};
 
-	portsOf(backend).semantics = semCfg;
+	const syncClaims = (
+		step: (typeof um.undoStack)[number],
+		other: (typeof um.undoStack)[number][],
+		redo: (typeof um.undoStack)[number][],
+		confirm: boolean | 'discard' = false
+	) => {
+		const finalIns = activePreviewStep === step ? lastPreviewInserts : null;
+		if (activePreviewStep === step) activePreviewStep = lastPreviewInserts = null;
+		if (confirm === 'discard') return void claimSteps.delete(step);
+		if (!confirm) claimSteps.delete(step);
+		const revoked = newSet<BlockId>(),
+			dropIds = ops.idSet(),
+			dropM = newMap<string, BlockId>(),
+			live = newMap<string, { m: BlockId; stamp: { c: number; k: number } }>(),
+			walkBoth = (
+				e: (typeof um.undoStack)[number],
+				fn: (client: number, clock: number, m: BlockId) => void
+			) => {
+				walkClaims(e.deletes, fn);
+				walkClaims(e.inserts, fn);
+			},
+			addLineage = (client: number, clock: number, m: BlockId) => {
+				for (let c = client, k = clock; ; ) {
+					if (!dropIds.has(c, k)) dropIds.add(c, k, 1);
+					if (m) dropM.set(`${c}:${k}`, m);
+					const st = structFor(c, k);
+					if (!st) break;
+					if (!st.deleted) live.set(`${c}:${k}`, { m, stamp: { c, k } });
+					if (!st.redone) break;
+					k += st.redone.clock - st.id.clock;
+					c = st.redone.client;
+				}
+			},
+			noteOrig = (c: number, k: number, m: BlockId) => {
+				revoked.add(m);
+				addLineage(c, k, m);
+			};
+		for (const [c, k, m] of (step.meta.get('claims') as [number, number, BlockId][] | undefined) ??
+			[])
+			noteOrig(c, k, m);
+		walkClaims(step.inserts, (c, k, m) => !dropIds.has(c, k) && noteOrig(c, k, m));
+		const held: number[] = [],
+			holdSet = confirm && finalIns ? ops.diff(step.inserts, finalIns) : step.inserts;
+		walkIdSet(Y, doc, holdSet, (st, from, to) => {
+			if (
+				st.deleted &&
+				st.parentSub === null &&
+				(st.parent as { name?: string } | undefined)?.name === CONTENT_NODE
+			) {
+				const content = (st as { content?: { str?: unknown; type?: { name?: string } } }).content;
+				if (typeof content?.str === 'string' || content?.type?.name === INLINE_NODE)
+					held.push(st.id.client, from, to - from);
+			}
+		});
+		if (revoked.size) {
+			const all = [...other, ...redo],
+				touched = newSet<(typeof um.undoStack)[number]>();
+			for (let changed = true; changed; ) {
+				changed = false;
+				for (const e of all) {
+					let hit = false;
+					walkBoth(e, (c, k) => {
+						if (dropIds.has(c, k)) hit = true;
+					});
+					if (!hit) continue;
+					touched.add(e);
+					walkBoth(e, (c, k, m) => {
+						if (!revoked.has(m) || dropIds.has(c, k)) return;
+						addLineage(c, k, m);
+						changed = true;
+					});
+				}
+			}
+			for (const e of touched) {
+				e.deletes = ops.diff(e.deletes, dropIds);
+				e.inserts = ops.diff(e.inserts, dropIds);
+			}
+		}
+		const extraClaims: [number, number, BlockId][] = [],
+			postHeld: number[] = [];
+		walkIdSet(Y, doc, dropIds, (st, from, to) => {
+			if (!confirm) {
+				if (!st.deleted && step.inserts.has(st.id.client, from))
+					postHeld.push(st.id.client, from, to - from);
+				else held.push(st.id.client, from, to - from);
+			} else if (st.deleted)
+				for (let k = from; k < to; k++)
+					extraClaims.push([st.id.client, k, dropM.get(`${st.id.client}:${k}`) ?? '']);
+		});
+		const toAct = [...live.values()].filter((x) => !step.inserts.has(x.stamp.c, x.stamp.k)),
+			histTx = (fn: () => void) => doc.transact(fn, 'history'),
+			hold = (ids: number[]) => doc.get(TEXT_DELETES_ROOT).hold(ids);
+		if (confirm) {
+			if (extraClaims.length) addStepClaims(step, extraClaims);
+			if (toAct.length)
+				addStepClaims(
+					step,
+					toAct.map((x) => [x.stamp.c, x.stamp.k, x.m] as [number, number, BlockId]),
+					true
+				);
+			if (step.meta.get('claims')) claimSteps.add(step);
+			if (held.length) histTx(() => hold(held));
+		} else {
+			if (toAct.length || held.length)
+				histTx(() => {
+					if (toAct.length) deleteClaims(doc, toAct);
+					if (held.length) hold(held);
+				});
+			if (postHeld.length) return () => histTx(() => hold(postHeld));
+		}
+	};
+	const bp = portsOf(backend);
+	bp.draft = [
+		um.undoStack,
+		um.redoStack,
+		um.limit,
+		(steps: typeof um.redoStack) => releaseSteps(um, steps),
+		syncClaims
+	];
+	bp.semantics = semCfg;
 	return backend;
 };

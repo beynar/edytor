@@ -876,7 +876,8 @@ declare const dissolveColumns: (editor: Editor, layoutId: BlockId) => boolean;
 
 ## dndPlugin
 
-Plugin adding `Alt+ArrowUp/Down/Left/Right` keyboard block move & nest/outdent commands.
+Move blocks with Alt+Up/Down. For a block selection on Apple platforms,
+Option+Left/Right navigates by word, so Control+Option indents instead.
 
 ```ts
 declare const dndPlugin: () => Plugin;

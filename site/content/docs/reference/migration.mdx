@@ -4,12 +4,32 @@ description: What each release changed, breaking changes first, migrating from v
 icon: circle-arrow-up
 ---
 
-- **Upgrading from `10.0` to `10.1.1`?** Start with [10.1.1](#1011) and [10.1.0](#1010) below — 100% wire generation 12 compatible with zero breaking changes.
+- **Upgrading from `10.0` or `10.1` to `10.2.0`?** Start with [10.2.0](#1020) below — 100% wire generation 12 compatible with zero data migration (Svelte peer floor raised to `^5.29.0` for `{@attach}`).
 - **Upgrading from 9.x to `10.0.0`?** Start with [10.0.0](#1000) below — wire generation 12 and `edytor/migrate` remain compatible, while JSON defaults flip to canonical v9 `JsonDoc`, deprecated mark-based suggestions are removed in favor of `edytor/review` + `edytor/ai`, and `CommentThread` is unified across all entry points.
 - **Upgrading from v8 to v9/v10?** Read [9.0.0](#900) and [10.0.0](#1000) and use [`edytor/migrate`](#migrating-v8-documents-with-edytormigrate) to upgrade stored JSON, live backends, or Yjs v14 documents idempotently.
 - **Upgrading between earlier releases?** Read [Upgrading between pre-releases](#upgrading-between-pre-releases), from the section named after your current version up.
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
+
+## 10.2.0
+
+Reliability hardening release across IME composition, collaborative tables, CRDT claim lineage and purge, offline IndexedDB persistence, search, drag-and-drop, and Svelte 5 `{@attach}` components.
+
+**Wire and data compatibility:** 100% compatible with Yjs v14 wire generation `12`, existing Durable Object rooms, IndexedDB stores, and JSON documents. **No data migration is required.**
+
+**Peer dependency:** `svelte` peer dependency raised from `^5.0.0` to `^5.29.0` to use Svelte 5 `{@attach}` attachments in the shipped `.svelte` components.
+
+### Fixed & Changed
+
+- The CRDT backend now excludes incoming updates from the local undo stack even when no origin is supplied. Loading a saved document with `backend.applyUpdate(bytes)` starts with no undo step for that import. Use a local transaction for changes that the user should be able to undo.
+- On Apple platforms, Option+Left and Option+Right now navigate by word from a block selection with `dndPlugin()`. Use Control+Option+Left or Control+Option+Right to outdent or indent selected blocks. VoiceOver can reserve those keys. With `richTextPlugin()`, Shift+Tab and Tab also outdent and indent ordinary paragraphs. The existing caret shortcuts are unchanged.
+- After a grip drag in an unfocused editor, Undo and Redo can reverse the move without placing a text caret. When multiple editors share block IDs, external handles should copy the host's `data-edytor-dnd` value to `data-edytor-drag-owner`. The updated registry chrome does this automatically. An older handle without an owner must have a unique matching editor in its nearest enclosing scope.
+- Whole-word search recognizes Unicode letters and combining marks. Regex search uses Unicode mode where supported and retries legacy syntax on compilation failure. Replacements skip inline objects and unchanged text.
+- Pasting plain TSV into selected table cells preserves field boundaries. A caret inside a cell keeps ordinary tabs in the text. Sparse data that would create more than 10,000 new cells and more cells than supplied fields stays literal.
+- IME confirmation preserves adjacent characters across input rules, cross-block selections, table cells, nested ancestors, and concurrent paragraph splits. Suggestion mode records only the confirmed text. Cancelling an inline or cross-block draft preserves the previous undo history and selection.
+- Merged cells keep surviving content visible after concurrent row or column removal, including after a purge and undo/redo cycles. Search refreshes match positions when opening a toggle changes its content.
+- Each block drop has its own undo step. Only the editor under a file drop handles its upload.
+- Offline storage flushes edits accepted during opening when the session closes and backs off after repeated write failures. If local loading fails and the room refuses the connection, the session reports read-only access and keeps the unread copy. Bind [room access](/docs/collaboration/persistence#offline-behavior) when using a custom editor.
 
 ## 10.1.1
 

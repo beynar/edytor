@@ -10,11 +10,8 @@
 		value: unknown;
 		slot: HTMLElement;
 	} = $props();
-
-	const attachSlot = (el: HTMLElement) => {
-		el.replaceChildren(slot);
-	};
 </script>
 
-{#snippet children()}<span style="display:contents" use:attachSlot></span>{/snippet}
+{#snippet children()}<span style="display:contents" {@attach (el) => void el.replaceChildren(slot)}
+	></span>{/snippet}
 {@render snippet({ value, children })}

@@ -26,44 +26,52 @@ export type SvelteBlockDef = BlockDef & {
 
 const adaptDefs = <T extends U & { snippet?: unknown; mount?: unknown }, U>(
 	defs: Record<string, T> | undefined,
-	wrap: (def: T) => U
+	Island: typeof MarkIsland | typeof BlockIsland,
+	reactive?: boolean
 ): Record<string, U> | undefined =>
 	defs &&
 	Object.fromEntries(
-		Object.entries(defs).map(([k, d]) => [k, d.snippet && !d.mount ? wrap(d) : d])
+		Object.entries(defs).map(([k, def]) => [
+			k,
+			def.snippet && !def.mount
+				? {
+						...def,
+						mount: (target: HTMLElement, p: Record<string, unknown>) => {
+							let props: Record<string, unknown> = { ...p, snippet: def.snippet! };
+							if (reactive) {
+								const s = $state(props);
+								props = s;
+							}
+							const inst = mount(Island as never, { target, props: props as never }),
+								destroy = () => void unmount(inst);
+							return reactive
+								? {
+										update: (block: BlockRecord) => {
+											(props as { block: BlockRecord }).block = block;
+										},
+										destroy
+									}
+								: destroy;
+						}
+					}
+				: def
+		])
 	);
 
 export const adaptMarks = (defs?: Record<string, SvelteMarkDef>) =>
-	adaptDefs<SvelteMarkDef, MarkDef>(defs, (def) => ({
-		...def,
-		mount: (target, p) => {
-			const inst = mount(MarkIsland, { target, props: { ...p, snippet: def.snippet! } });
-			return () => void unmount(inst);
-		}
-	}));
+	adaptDefs<SvelteMarkDef, MarkDef>(defs, MarkIsland);
 
 export const adaptBlocks = (defs?: Record<string, SvelteBlockDef>) =>
-	adaptDefs<SvelteBlockDef, BlockDef>(defs, (def) => ({
-		...def,
-		mount: (target, p) => {
-			const props = $state({ ...p, snippet: def.snippet! });
-			const inst = mount(BlockIsland, { target, props });
-			return {
-				update: (block) => {
-					props.block = block;
-				},
-				destroy: () => void unmount(inst)
-			};
-		}
-	}));
+	adaptDefs<SvelteBlockDef, BlockDef>(defs, BlockIsland, true);
 
 export const attachEdytor = (
 	ed: Editor,
 	node: HTMLDivElement,
-	autocorrect: string,
-	autocomplete: string
-) => (
-	node.setAttribute('autocorrect', autocorrect),
-	node.setAttribute('autocomplete', autocomplete),
-	createView(ed, node)
-);
+	autocorrect = 'off',
+	autocomplete = 'off'
+) => {
+	node.setAttribute('autocorrect', autocorrect);
+	node.setAttribute('autocomplete', autocomplete);
+	const view = createView(ed, node);
+	return () => view.destroy();
+};

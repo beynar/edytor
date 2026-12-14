@@ -1,3 +1,7 @@
+import { isString } from '../utils/collections.js';
+import { blockLength, childrenOf, blockOf, selectionOf, roleFor } from '../core/access.js';
+import { prevent } from '../utils/dom.js';
+import { isReadonly } from '../core/editor.js';
 import { duplicateBlocks, moveBlocksStep, prepareCodeInTx } from '../commands/blocks.js';
 import { registerHtmlCodec } from '../commands/clipboard.js';
 import {
@@ -52,7 +56,7 @@ const toggleList = (ed: Editor, target: string) => {
 	const id = isRange(sel) ? sel.anchor.block : sel?.ids[0];
 	if (id && ed.blocks.has(target))
 		ed.transact((tx) =>
-			tx.patch(id, { type: tx.doc.block(id)?.type === target ? ed.defaultBlockType : target })
+			tx.patch(id, { type: blockOf(tx.doc, id)?.type === target ? ed.defaultBlockType : target })
 		);
 };
 
@@ -107,7 +111,7 @@ const colorAttrs = (b: BlockRecord): Record<string, string | null> => ({
 });
 
 const selectedBlockIds = (editor: Editor): readonly BlockId[] => {
-	const sel = editor.selection,
+	const sel = selectionOf(editor),
 		d = editor.doc;
 	if (!sel) return [];
 	if (isBlocks(sel)) return sel.ids;
@@ -126,9 +130,9 @@ export const setBlockColor = (
 	const next = value === null ? undefined : safeCssColor(value);
 	if (value !== null && next === null) return false;
 	return !!editor.transact((tx) => {
-		const blk = tx.doc.block(id);
+		const blk = blockOf(tx.doc, id);
 		return (
-			!!blk && !editor.roleOf(blk.type)?.void && (tx.patch(id, { data: { [field]: next } }), true)
+			!!blk && !roleFor(editor, blk.type)?.void && (tx.patch(id, { data: { [field]: next } }), true)
 		);
 	});
 };
@@ -140,7 +144,7 @@ const toggleField = (
 	field: string
 ): boolean =>
 	!!editor.transact((tx) => {
-		const blk = tx.doc.block(id);
+		const blk = blockOf(tx.doc, id);
 		return match(blk?.type) && (tx.patch(id, { data: { [field]: !blk!.data?.[field] } }), true);
 	});
 
@@ -156,7 +160,7 @@ export const toggleOpen = (editor: Editor, id: BlockId): boolean =>
 export const setHeadingLevel = (editor: Editor, id: BlockId, level: HeadingLevel): boolean =>
 	(level === 1 || level === 2 || level === 3) &&
 	!!editor.transact(
-		(tx) => !!tx.doc.block(id) && (tx.patch(id, { type: 'heading', data: { level } }), true)
+		(tx) => !!blockOf(tx.doc, id) && (tx.patch(id, { type: 'heading', data: { level } }), true)
 	);
 
 const colorBlock = (
@@ -236,10 +240,10 @@ const TODO_DEF = /* @__PURE__ */ ctrlBlock(
 	(cb, block, editor) => [
 		(b) => {
 			cb.checked = !!b.data?.checked;
-			cb.disabled = editor.readonly;
+			cb.disabled = isReadonly(editor);
 		},
 		() => {
-			if (editor.readonly) cb.checked = !!editor.doc.block(block.id)?.data?.checked;
+			if (isReadonly(editor)) cb.checked = !!blockOf(editor.doc, block.id)?.data?.checked;
 			else toggleField(editor, block.id, isTodoType, 'checked');
 		}
 	],
@@ -263,16 +267,16 @@ const TOGGLE_DEF = /* @__PURE__ */ ctrlBlock(
 			const open = !!b.data?.open;
 			attr(btn, 'aria-expanded', `${open}`);
 			childrenSlot.hidden = !open;
-			emptyBody.hidden = !open || !!editor.doc.children(b.id).length || editor.readonly;
+			emptyBody.hidden = !open || !!childrenOf(editor.doc, b.id).length || isReadonly(editor);
 		};
 		return [
 			update,
 			(e) => {
-				e.preventDefault();
-				if (!editor.readonly) toggleField(editor, block.id, isToggle, 'open');
+				prevent(e);
+				if (!isReadonly(editor)) toggleField(editor, block.id, isToggle, 'open');
 			},
 			editor.onChange((c) => {
-				const cur = c.orderChanged.has(block.id) && editor.doc.block(block.id);
+				const cur = c.orderChanged.has(block.id) && blockOf(editor.doc, block.id);
 				if (cur) update(cur);
 			})
 		];
@@ -281,7 +285,7 @@ const TOGGLE_DEF = /* @__PURE__ */ ctrlBlock(
 );
 
 const calloutIcon = (b: BlockRecord) =>
-	typeof b.data?.icon === 'string' ? b.data.icon : DEFAULT_CALLOUT_ICON;
+	isString(b.data?.icon) ? b.data.icon : DEFAULT_CALLOUT_ICON;
 
 const CALLOUT_DEF = /* @__PURE__ */ ctrlBlock(
 	PH.callout,
@@ -295,12 +299,12 @@ const CALLOUT_DEF = /* @__PURE__ */ ctrlBlock(
 			(b) => {
 				const icon = calloutIcon(b);
 				iconEl.textContent = icon;
-				iconEl.disabled = editor.readonly;
+				iconEl.disabled = isReadonly(editor);
 				attr(iconEl, 'data-empty', icon ? null : '');
 			},
 			(e) => {
 				stopEv(e);
-				if (!editor.readonly)
+				if (!isReadonly(editor))
 					dispatchHost(e, 'edytor:callout-icon', { blockId: block.id, anchor: iconEl });
 			}
 		];
@@ -338,15 +342,15 @@ const patchSelectionBlocks = (
 	data?: Record<string, unknown>
 ): boolean => {
 	const ids = selectedBlockIds(editor).filter((id) => {
-		const b = editor.doc.block(id);
-		const r = b && editor.roleOf(b.type);
+		const b = blockOf(editor.doc, id);
+		const r = b && roleFor(editor, b.type);
 		return !!b && !r?.void && !r?.container && b.type !== 'tableCell';
 	});
 	return (
 		!!ids.length &&
 		!!editor.transact((tx) => {
 			for (const id of ids) {
-				const blk = tx.doc.block(id)!,
+				const blk = blockOf(tx.doc, id)!,
 					reset = blk.type !== type ? RESET_BLOCK_DATA[blk.type] : undefined;
 				if (type === 'code') prepareCodeInTx(editor, tx, id, true);
 				tx.patch(id, { type, data: reset ? { ...reset, ...data } : data });
@@ -469,12 +473,12 @@ export const richTextPlugin = (): Plugin => (editor) => {
 		},
 		backIsland: (ed, tx, { block: id }, blk) =>
 			blk.type === 'code' &&
-			!tx.doc.lengthOf(id) &&
+			!blockLength(tx.doc, id) &&
 			(tx.patch(id, { type: ed.defaultBlockType, data: RESET_BLOCK_DATA.code }),
 			sel0(tx, id),
 			true),
 		canMergeForward: (tx, p, blk) =>
-			!(isToggle(blk.type) && !blk.data.open && tx.doc.children(p.block).length)
+			!(isToggle(blk.type) && !blk.data.open && childrenOf(tx.doc, p.block).length)
 	});
 	// Upgrade the core's bare default `paragraph` so it inherits block color attributes
 	// without overwriting a user-provided custom `paragraph` definition.
@@ -493,7 +497,7 @@ export const richTextPlugin = (): Plugin => (editor) => {
 		link: {
 			tag: 'a',
 			attrs: (v) => {
-				const href = safeLinkHref(typeof v === 'string' ? v : (v as { href?: unknown })?.href);
+				const href = safeLinkHref(isString(v) ? v : (v as { href?: unknown })?.href);
 				return { href, rel: href ? EXT_REL : null, target: href ? '_blank' : null };
 			}
 		},

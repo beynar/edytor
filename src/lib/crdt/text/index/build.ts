@@ -1,6 +1,8 @@
+import { isArr, isString, max, min, newMap, newSet } from '../../../utils/collections.js';
 import { DEV } from 'esm-env';
 import type { EngineDoc, EngineNode, EngineTransaction } from '../../engine-api.js';
 import {
+	toIds,
 	type BlockId,
 	type BlockRec,
 	bySlot,
@@ -31,6 +33,7 @@ import {
 	itemOf,
 	queuedTransactions,
 	sequenceLength,
+	storeOf,
 	type StoreStruct,
 	walkRange
 } from '../../structs.js';
@@ -230,9 +233,13 @@ const indexes = new WeakMap<EngineDoc, RunView>();
 /** The doc's index — built on first use, torn down when the doc is destroyed. */
 export const indexOf = (doc: EngineDoc): RunView => getOr(indexes, doc, () => buildIndex(doc));
 
+// A parent or a resolved owner can also be the root or a sentinel.
 const NOOP = () => {};
-const newSet = <T>() => new Set<T>();
+const freeze = Object.freeze;
 const newArr = <T>(): T[] => [];
+const addAll = <T>(s: Set<T>, xs?: Iterable<T>): void => {
+	if (xs) for (const x of xs) s.add(x);
+};
 const toggle = <T>(s: Set<T>, x: T, on: boolean) => (on ? s.add(x) : s.delete(x));
 const put = <K, V>(m: Map<K, V>, k: K, v: V | undefined) =>
 	v === undefined ? m.delete(k) : m.set(k, v);
@@ -247,78 +254,118 @@ const K_CELL = 16;
 const K_TABLEISH = K_TABLE | K_ROW | K_CELL;
 
 const buildIndex = (doc: EngineDoc): RunView => {
-	let kids0 = new Map<BlockId | null, ChildSlot[]>();
-	let slots0 = new Map<BlockId, Slot>();
+	let kids0 = newMap<BlockId | null, ChildSlot[]>();
+	let slots0 = newMap<BlockId, Slot>();
 	const registry = doc.get(REGISTRY_KEY);
 	const dataRoot = doc.get(DOC_DATA_ROOT);
 
-	const blocks = new Map<BlockId, BlockRec>();
-	const shells = new Set<BlockId>();
-	const cellFilled = new Set<BlockId>();
-	const spanCells = new Set<BlockId>();
-	let promotedCells = new Set<BlockId>();
-	const textConsumers = new Map<BlockId, Set<BlockId>>();
-	const listConsumers = new Map<BlockId, Set<BlockId>>();
+	const blocks = newMap<BlockId, BlockRec>();
+	const recordOf = (id: BlockId) => blocks.get(id);
+	const shells = newSet<BlockId>();
+	const cellFilled = newSet<BlockId>();
+	const spanCells = newSet<BlockId>();
+	let promotedCells = newSet<BlockId>();
+	const textConsumers = newMap<BlockId, Set<BlockId>>();
+	const listConsumers = newMap<BlockId, Set<BlockId>>();
 
-	const displaysMap = new Map<BlockId, Set<BlockId>>();
-	const ownerSeeds = new Set<BlockId>();
-	const ownerChanged = new Set<BlockId>();
+	const displaysMap = newMap<BlockId, Set<BlockId>>();
+	const ownerSeeds = newSet<BlockId>();
+	const queueSpans = () => addAll(ownerSeeds, spanCells);
+	const ownerChanged = newSet<BlockId>();
 
-	const rows = new Map<BlockId, LiveRow>();
-	const delim = new Map<BlockId, string>();
-	const streamIx = new Map<BlockId, { home: BlockId; cut: string | null }>();
-	const placed = new Map<BlockId, Placed>();
-	const reclaim = new Set<BlockId>();
+	const rows = newMap<BlockId, LiveRow>();
+	const delim = newMap<BlockId, string>();
+	const streamIx = newMap<BlockId, { home: BlockId; cut: string | null }>();
+	const placed = newMap<BlockId, Placed>();
+	const reclaim = newSet<BlockId>();
 
 	let roles: DisplayRoles | null = null;
 	let retyped = false;
 
-	let dissolved = new Set<BlockId>();
-	const placementsMap = new Map<BlockId, ResolvedPlacement>();
+	let dissolved = newSet<BlockId>();
+	const placementsMap = newMap<BlockId, ResolvedPlacement>();
+	const placementOf = (id: BlockId) => placementsMap.get(id);
 	let seqEpoch = 0;
-	const slotsByBlock = new Map<BlockId, SlotRef[]>();
-	const rawOrder = new Map<BlockId | null, ChildSlot[]>();
-	const edges = new Map<BlockId, Edge | null>();
-	const fallen = new Set<BlockId>();
-	const rejected = new Set<BlockId>();
+	const slotsByBlock = newMap<BlockId, SlotRef[]>();
+	const rawOrder = newMap<BlockId | null, ChildSlot[]>();
+	const edges = newMap<BlockId, Edge | null>();
+	const edgeOf = (id: BlockId) => edges.get(id);
+	const fallen = newSet<BlockId>();
+	const rejected = newSet<BlockId>();
 	let kidsMap = kids0;
 	let slots = slots0;
-	const following = new Set<BlockId>();
+	const following = newSet<BlockId>();
 	let kidsVersion = 0;
-	const dirtyLists = new Set<BlockId | null>();
-	const leftLists = new Set<BlockId>();
+	const dirtyLists = newSet<BlockId | null>();
+	const leftLists = newSet<BlockId>();
 	let allListsDirty = true;
 	let placementFull = true;
-	const placementSeeds = new Set<BlockId>();
-	const stateSeeds = new Set<BlockId>();
-	const kindBits = new Map<BlockId, number>();
-	let itemKinds = new Set<string>();
-	let rowKinds = new Map<string, string>();
-	let cellKinds = new Set<string>();
-	let lineKinds = new Set<string>();
+	const placementSeeds = newSet<BlockId>();
+	const stateSeeds = newSet<BlockId>();
+	const kindBits = newMap<BlockId, number>();
+	let itemKinds = newSet<string>();
+	let rowKinds = newMap<string, string>();
+	let cellKinds = newSet<string>();
+	let lineKinds = newSet<string>();
 	let specialBlocks = 0;
 	let layoutMode = false;
 
-	const incarnations = new Map<BlockId, string[]>();
-	const cache = new Map<BlockId, Cached>();
-	const dirty = new Set<BlockId>();
+	const incarnations = newMap<BlockId, string[]>();
+	const cache = newMap<BlockId, Cached>();
+	const dirty = newSet<BlockId>();
 	let version = 0;
-	const frames = new Set<Folded>();
-	const candidates = new Set<BlockId>();
+	const frames = newSet<Folded>();
+	const candidates = newSet<BlockId>();
 	let reporting = false;
 
 	// ── claim graph ──────────────────────────────────────────────
-	const owners = new Map<BlockId, Owner>();
-	const topOf = new Map<BlockId, { claimer: BlockId; stamp: Stamp }>();
-	const topInv = new Map<BlockId, Set<BlockId>>();
-	const claimersOf = new Map<BlockId, Set<BlockId>>();
-	const claimTargets = new Map<BlockId, Set<BlockId>>();
-	const effects = new Map<BlockId, Set<BlockId>>();
+	const owners = newMap<BlockId, Owner>();
+	const topOf = newMap<BlockId, { claimer: BlockId; stamp: Stamp }>();
+	const claimersOf = newMap<BlockId, Set<BlockId>>();
+	const effects = newMap<BlockId, Set<BlockId>>();
 
+	// A merge puts the tail of the visible cell in the source stream.
+	// A concurrent row/column deletion can remove that source from the
+	// grid but cannot discard the stream while a live anchor owns it.
+	// Follow nested merges to a live holder. A cycle of deleted cells
+	// cannot rescue itself, even if it had an owner in the last fold.
+	const tombstones = new WeakSet<BlockRec>();
+	const claimers = (id: BlockId) => claimersOf.get(id) ?? [];
+	// Ignore a new holder in a row or column another writer removed.
+	// A surviving span or a moved cell may still own the merged text.
+	const inactive = (r: BlockRec) => {
+		if (tombstones.has(r)) return true;
+		const id = r.id;
+		if (!spanCells.has(id)) return false;
+		const row = edgeParent(id);
+		if (!row) return false;
+		if (
+			recordOf(row)?.deleted &&
+			!(shells.has(row) && !shells.has(id)) &&
+			spanList(id, 'spanRows')?.every((x) => recordOf(x)?.deleted)
+		)
+			return true;
+		const table = edgeParent(row);
+		const columns = columnsOf(table);
+		return !!columns && !shells.has(id) && !columns.has(effectiveColOf(id, columns)!);
+	};
+	const isCell = (id: BlockId) => !!(bit(id) & K_CELL);
+	const claimed = (id: BlockId) => {
+		const seen = newSet([id]);
+		for (const x of seen)
+			for (const h of claimers(x)) {
+				const r = recordOf(h);
+				if (r && isCell(h)) {
+					if (inactive(r)) seen.add(h);
+					else if (!r.deleted) return true;
+				}
+			}
+		return false;
+	};
 	const topClaim = (m: BlockId): { claimer: BlockId; stamp: Stamp } | undefined => {
 		let best: { claimer: BlockId; stamp: Stamp } | undefined;
-		for (const holder of claimersOf.get(m) ?? []) {
-			const rec = blocks.get(holder);
+		for (const holder of claimers(m)) {
+			const rec = recordOf(holder);
 			if (!rec || rec.deleted) continue;
 			for (const c of rec.claims)
 				if (c.m === m && (!best || cmpStamp(c.stamp, best.stamp) > 0))
@@ -326,50 +373,69 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		}
 		return best;
 	};
-	const setTop = (m: BlockId, t: { claimer: BlockId; stamp: Stamp } | undefined): boolean => {
-		const old = topOf.get(m);
-		if (old?.claimer === t?.claimer && (!old || cmpStamp(old.stamp, t!.stamp) === 0)) return false;
-		if (old && t && bit(m) & K_CELL) dirty.add(t.claimer);
-		if (old) dropFrom(topInv, old.claimer, m);
-		put(topOf, m, t);
-		if (t) addTo(topInv, t.claimer, m);
-		return true;
+	const setDeleted = (rec: BlockRec, del: boolean, ctx?: FoldCtx | null) => {
+		const id = rec.id;
+		if (rec.deleted === del) return;
+		rec.deleted = del;
+		ownerSeeds.add(id);
+		if (bit(id) & (K_ROW | K_TABLE)) queueSpans();
+		if (ctx) invalidateBlock(id, ctx);
+		else addConsumers(id, dirty);
+		// Incarnations follow the effective base deletion, independently
+		// of whether their records were loaded before or after a rescue.
+		for (const v of incarnations.get(id) ?? []) {
+			const inc = recordOf(v);
+			if (inc) setDeleted(inc, hasDeleteMark(inc.node) || del, ctx);
+		}
 	};
-	const ensureOwners = (): void => {
+	const ensureOwners = (ctx?: FoldCtx) => {
 		if (!ownerSeeds.size) return;
-		const affected = new Set<BlockId>();
-		const stack: BlockId[] = [];
+		// Traverse outgoing claims once. Wake non-inactive blocks before
+		// checking inactive ones so liveness does not depend on seed order.
 		const seeds = [...ownerSeeds];
-		const checkTop = (m: BlockId) => setTop(m, topClaim(m)) && stack.push(m);
 		for (const x of ownerSeeds) {
-			stack.push(x);
-			for (const m of claimTargets.get(x) ?? []) checkTop(m);
-			for (const c of blocks.get(x)?.claims ?? []) checkTop(c.m);
+			const r = recordOf(x);
+			if (!r) continue;
+			if (!inactive(r) && r.deleted && !shells.has(x) && !isIncarnationId(x))
+				setDeleted(r, false, ctx);
+			for (const c of r.claims) ownerSeeds.add(c.m);
 		}
-		clearAll(ownerSeeds, claimTargets);
-		for (let x = stack.pop(); x !== undefined; x = stack.pop()) {
-			if (affected.has(x)) continue;
-			affected.add(x);
-			for (const m of topInv.get(x) ?? []) stack.push(m);
+		for (const x of ownerSeeds) {
+			const r = recordOf(x);
+			if (r && inactive(r))
+				setDeleted(r, !isCell(x) || !claimed(x) || (shells.has(x) && r.deleted), ctx);
 		}
-		const before = new Map<BlockId, Owner | undefined>();
-		for (const x of affected) {
+		const before = newMap<BlockId, Owner | undefined>();
+		for (const x of ownerSeeds) {
+			const old = topOf.get(x),
+				next = topClaim(x);
+			if (
+				isCell(x) &&
+				(old?.claimer !== next?.claimer || (old && next && cmpStamp(old.stamp, next.stamp)))
+			) {
+				dirty.add(x);
+				if (next) dirty.add(next.claimer);
+				ctx?.invalidated.add(x);
+				ownerChanged.add(x);
+			}
+			put(topOf, x, next);
 			before.set(x, owners.get(x));
 			owners.delete(x);
 		}
-		for (const x of affected) if (blocks.has(x)) resolveOwner(x, blocks, topOf, owners);
+		for (const x of ownerSeeds) if (blocks.has(x)) resolveOwner(x, blocks, topOf, owners);
+		ownerSeeds.clear();
 		for (const [x, was] of before) {
 			const now = owners.get(x);
 			if (now === was) continue;
-			if (typeof was === 'string') dropFrom(displaysMap, was, x);
-			if (typeof now === 'string') addTo(displaysMap, now, x);
+			if (isString(was)) dropFrom(displaysMap, was, x);
+			if (isString(now)) addTo(displaysMap, now, x);
 			ownerChanged.add(x);
 		}
 		for (const x of seeds) {
 			if (!blocks.has(x)) continue;
 			ownerChanged.add(x);
 			const o = owners.get(x);
-			if (typeof o === 'string' && o !== x) ownerChanged.add(o);
+			if (isString(o) && o !== x) ownerChanged.add(o);
 		}
 	};
 	const ownerOf = (b: BlockId): Owner => (ensureOwners(), owners.get(b) ?? DEAD);
@@ -381,15 +447,15 @@ const buildIndex = (doc: EngineDoc): RunView => {
 
 	const noteClaims = (id: BlockId, before: readonly Claim[], after: readonly Claim[]): void => {
 		const fx = getOr(effects, id, newSet);
-		const was = new Set(before.map((c) => c.m));
-		const now = new Set(after.map((c) => c.m));
-		for (const m of was) if (!now.has(m)) (dropFrom(claimersOf, m, id), addTo(claimTargets, id, m));
+		const was = newSet(before.map((c) => c.m));
+		const now = newSet(after.map((c) => c.m));
+		for (const m of was) if (!now.has(m)) (dropFrom(claimersOf, m, id), ownerSeeds.add(m));
 		for (const m of now) (fx.add(m), !was.has(m) && addTo(claimersOf, m, id));
 		ownerSeeds.add(id);
 	};
 	const addConsumers = (id: BlockId, out: Set<BlockId>): void => {
 		out.add(id);
-		for (const c of listConsumers.get(id) ?? []) out.add(c);
+		addAll(out, listConsumers.get(id));
 	};
 	const invalidateBlock = (id: BlockId, ctx: FoldCtx, claimsBefore: Claim[] = []): void => {
 		addConsumers(id, ctx.invalidated);
@@ -398,7 +464,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	};
 
 	// ── stream table ─────────────────────────────────────────────
-	const boundsBy = new Map<BlockId, Map<string, { home: BlockId; n: unknown }>>();
+	const boundsBy = newMap<BlockId, Map<string, { home: BlockId; n: unknown }>>();
 	const segOf = (b: BlockId): [LiveRow, number] | undefined => {
 		const at = streamIx.get(b);
 		const row = at && rows.get(at.home);
@@ -439,19 +505,19 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		}
 		for (const b of row?.bounds ?? []) {
 			if (b.m !== undefined || old?.keyIndex.has(b.key)) continue;
-			getOr(boundsBy, b.s, () => new Map()).set(b.key, { home, n: b.n });
+			getOr(boundsBy, b.s, newMap).set(b.key, { home, n: b.n });
 			named.add(b.s);
 		}
 	};
 	const scanRow = (home: BlockId): LiveRow | undefined => {
-		const text = blocks.get(home)?.content;
+		const text = recordOf(home)?.content;
 		return text ? rowOf(scanText(home, text)) : undefined;
 	};
 	const removed = removedKeys(registry);
 	const nobody = (s: BlockId): boolean => !blocks.has(s);
 	const refreshDelims = (named: Iterable<BlockId>, homes: Set<BlockId>): void => {
 		for (const s of named) {
-			const rec = blocks.get(s),
+			const rec = recordOf(s),
 				gone = !rec && removed(s),
 				by = boundsBy.get(s),
 				addHome = (k: string | undefined) => {
@@ -473,17 +539,18 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			if (rows.has(s) || placed.has(s)) homes.add(s);
 		}
 	};
+	const emptyPlaced = (): Placed => ({ head: null, keys: [], blocks: [] });
 	const placeHome = (home: BlockId, invalidated: Set<BlockId>): void => {
 		const row = rows.get(home);
-		const before = placed.get(home) ?? { head: null, keys: [], blocks: [] };
-		const now: Placed = { head: null, keys: [], blocks: [] };
+		const before = placed.get(home) ?? emptyPlaced();
+		let now: Placed = emptyPlaced();
 		if (row) {
 			placeRow(row, delim, nobody);
-			now.head = row.head;
-			row.cuts.forEach((j, k) => {
-				now.keys.push(row.bounds[j].key);
-				now.blocks.push(row.heads[k]);
-			});
+			now = {
+				head: row.head,
+				keys: row.cuts.map((j) => row.bounds[j].key),
+				blocks: row.heads
+			};
 			placed.set(home, now);
 		} else placed.delete(home);
 		for (const x of [before, now]) {
@@ -518,12 +585,12 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	const claimsOf = (b: BlockId): Claim[] => {
 		const s = segOf(b),
 			items = s ? segmentClaims(s[0], s[1]) : [],
-			implicit = blocks.get(b)?.implicit;
+			implicit = recordOf(b)?.implicit;
 		return implicit?.length ? [...implicit, ...items] : items;
 	};
 	const applyReclaims = (ctx: FoldCtx | null): void => {
 		for (const b of reclaim) {
-			const rec = blocks.get(b);
+			const rec = recordOf(b);
 			if (!rec) continue;
 			const before = rec.claims;
 			const after = claimsOf(b);
@@ -537,45 +604,40 @@ const buildIndex = (doc: EngineDoc): RunView => {
 
 	// ── layout and table rules ───────────────────────────────────
 	const kindOf = (b: BlockId): KindRole | undefined => {
-		const type = blocks.get(b)?.type;
+		const type = recordOf(b)?.type;
 		return roles && type !== undefined ? roles.of(type) : undefined;
 	};
-	const cellKind = (b: BlockId): string | undefined => rowKinds.get(blocks.get(b)?.type ?? '');
+	const cellKind = (b: BlockId): string | undefined => rowKinds.get(recordOf(b)?.type ?? '');
 	const columnsMemo = new WeakMap<object, Map<string, number> | null>();
-	const columnsOf = (table: BlockId): Map<string, number> | null => {
-		if (kindOf(table)?.table === undefined) return null;
-		const data = blocks.get(table)?.data;
+	const columnsOf = (table: BlockId | null | undefined): Map<string, number> | null => {
+		if (!table || !(bit(table) & K_TABLE)) return null;
+		const data = recordOf(table)?.data;
 		if (!data || typeof data !== 'object') return null;
 		let index = columnsMemo.get(data);
 		if (index === undefined) {
 			const ids = listedColumns(data);
-			columnsMemo.set(data, (index = ids && new Map(ids.map((id, i) => [id, i]))));
+			columnsMemo.set(data, (index = ids && newMap(ids.map((id, i) => [id, i]))));
 		}
 		return index;
 	};
 	const cellData = (cell: BlockId) =>
-		blocks.get(cell)?.data as Record<string, unknown> | null | undefined;
+		recordOf(cell)?.data as Record<string, unknown> | null | undefined;
 	const columnOf = (cell: BlockId): string | undefined => {
 		const c = cellData(cell)?.column;
-		return typeof c === 'string' ? c : undefined;
+		return isString(c) ? c : undefined;
 	};
 	const spanOf = (
 		d: Record<string, unknown> | null | undefined,
 		key: 'spanRows' | 'spanCols'
 	): readonly string[] | undefined => {
 		const a = d?.[key];
-		return Array.isArray(a) && a.length ? (a as readonly string[]) : undefined;
+		return isArr(a) && a.length ? (a as readonly string[]) : undefined;
 	};
 	const spanList = (cell: BlockId, key: 'spanRows' | 'spanCols') => spanOf(cellData(cell), key);
 	const cellHasSpan = (cell: BlockId): boolean => {
+		if (spanCells.has(cell)) return true;
 		const d = cellData(cell);
-		return (
-			!!d &&
-			((d.colspan as number) > 1 ||
-				(d.rowspan as number) > 1 ||
-				!!spanOf(d, 'spanRows') ||
-				!!spanOf(d, 'spanCols'))
-		);
+		return (d?.colspan as number) > 1 || (d?.rowspan as number) > 1;
 	};
 	const noteSpanCell = (id: BlockId): void => {
 		const d = bit(id) & K_CELL ? cellData(id) : undefined;
@@ -588,30 +650,29 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			: (spanList(cell, 'spanCols')?.find((c) => index.has(c)) ?? col);
 	};
 	const bit = (id: BlockId) => kindBits.get(id) ?? 0;
-	const tableFacts = (b: BlockId, data: unknown): string => {
+	const tableFacts = (b: BlockId): string => {
+		const data = cellData(b);
 		if (!data || typeof data !== 'object') return '';
 		const bits = bit(b),
 			d = data as Record<string, unknown>;
 		if (bits & K_TABLE) return JSON.stringify(listedColumns(data));
 		if (!(bits & K_CELL)) return '';
-		const col = typeof d.column === 'string' ? d.column : '';
+		const col = columnOf(b) ?? '';
 		return d.colspan || d.rowspan || d.spanRows || d.spanCols
 			? `${col}|${JSON.stringify([d.colspan, d.rowspan, d.spanRows, d.spanCols])}`
 			: col;
 	};
 	const rescue = (id: BlockId, deadParent: BlockId): BlockId | undefined => {
 		const sr = bit(id) & K_CELL ? spanList(id, 'spanRows') : undefined,
-			tbl = sr && placementsMap.get(deadParent)?.parent;
-		if (typeof tbl !== 'string' || !(bit(tbl) & K_TABLE)) return undefined;
-		return sr!.find(
-			(r) => bit(r) & K_ROW && ownerOf(r) === r && placementsMap.get(r)?.parent === tbl
-		);
+			tbl = sr && placementOf(deadParent)?.parent;
+		if (!isString(tbl) || !(bit(tbl) & K_TABLE)) return undefined;
+		return sr!.find((r) => bit(r) & K_ROW && ownerOf(r) === r && placementOf(r)?.parent === tbl);
 	};
 	const cellRank = (row: BlockId, id: BlockId, rank: string): string | undefined => {
 		const cell = cellKind(row);
-		if (cell === undefined || blocks.get(id)?.type !== cell) return undefined;
-		const table = placementsMap.get(row)?.parent;
-		const index = typeof table === 'string' ? columnsOf(table) : null;
+		if (cell === undefined || recordOf(id)?.type !== cell) return undefined;
+		const table = placementOf(row)?.parent;
+		const index = columnsOf(table);
 		if (!index) return undefined;
 		const column = effectiveColOf(id, index);
 		const at = column === undefined ? undefined : index.get(column);
@@ -620,10 +681,9 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		return at === undefined ? LAST_CELL + rank : cellKey(at);
 	};
 
-	const toIds = (xs: readonly { id: BlockId }[]) => xs.map((x) => x.id);
 	type Shown = { id: BlockId; kids: BlockId[] };
 	type TableCtx =
-		| { table: BlockId }
+		| BlockId
 		| {
 				columns: Map<string, number> | null;
 				seen: Set<string>;
@@ -632,94 +692,106 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		  }
 		| null;
 	const cellScore = (id: BlockId) => (cellHasContent(id) ? 2 : 0) + (cellHasSpan(id) ? 1 : 0);
+	// A promotion, split/merge placeholder or withdrawn shell kept alive by a
+	// peer's edit can collide with a restored merge source. Keep both visible.
 	const cellFromSpan = (id: BlockId) =>
-		cellHasSpan(id) || (displaysMap.get(id)?.size ?? 0) > 1 || !!edges.get(id)?.via;
-	const dissolveVisit = (
+		id.startsWith('tp_') ||
+		id.startsWith('tc_') ||
+		shells.has(id) ||
+		cellHasSpan(id) ||
+		(displaysMap.get(id)?.size ?? 0) > 1 ||
+		!!edgeOf(id)?.via ||
+		(shells.size > 0 && recordOf(id)?.claims.some((c) => shells.has(c.m)));
+	const runDissolve = (
 		kids: Map<BlockId | null, ChildSlot[]>,
-		out: Set<BlockId>,
-		ids: readonly BlockId[],
-		layout: boolean,
-		ctx: TableCtx = null,
+		roots: readonly BlockId[],
+		rootLayout: boolean,
 		prom?: Set<BlockId>
-	): Shown[] => {
-		const shown: Shown[] = [];
-		for (const id of ids) {
-			const bits = bit(id),
-				childIds = toIds(kids.get(id) ?? []);
-			if (bits & K_TABLEISH) {
-				const table = ctx && 'table' in ctx ? ctx.table : null;
-				let nextCtx: TableCtx = null;
-				if (bits & K_TABLE) nextCtx = { table: id };
-				else if (bits & K_ROW && table !== null) {
-					const columns = columnsOf(table),
-						best = new Map<string, number>(),
-						merged = new Set<string>();
-					if (columns)
-						for (const cid of childIds) {
-							const c = effectiveColOf(cid, columns);
-							if (c !== undefined && (columns.has(c) || shells.has(cid))) {
-								const sc = cellScore(cid);
-								if (sc > (best.get(c) ?? -1)) best.set(c, sc);
-								if (cellFromSpan(cid)) merged.add(c);
+	): Set<BlockId> => {
+		const out = newSet<BlockId>();
+		const visit = (ids: readonly BlockId[], layout: boolean, ctx: TableCtx = null): Shown[] => {
+			const shown: Shown[] = [];
+			for (const id of ids) {
+				const bits = bit(id),
+					childIds = toIds(kids.get(id) ?? []);
+				if (bits & K_TABLEISH) {
+					const table = isString(ctx) ? ctx : null;
+					let nextCtx: TableCtx = null;
+					if (bits & K_TABLE) nextCtx = id;
+					else if (bits & K_ROW && table !== null) {
+						const columns = columnsOf(table),
+							best = newMap<string, number>(),
+							merged = newSet<string>();
+						if (columns)
+							for (const cid of childIds) {
+								const c = effectiveColOf(cid, columns);
+								if (c !== undefined && (columns.has(c) || shells.has(cid))) {
+									const sc = cellScore(cid);
+									if (sc > (best.get(c) ?? -1)) best.set(c, sc);
+									if (cellFromSpan(cid)) merged.add(c);
+								}
 							}
+						nextCtx = { columns, seen: newSet(), best, merged };
+					}
+					const sub = visit(childIds, false, nextCtx);
+					let shows = false;
+					let promoted = false;
+					if (bits & K_TABLE) shows = sub.some((x) => bit(x.id) & K_ROW);
+					else if (bits & K_ROW) shows = table !== null && sub.some((x) => bit(x.id) & K_CELL);
+					else if (ctx && !isString(ctx)) {
+						const col = ctx.columns ? effectiveColOf(id, ctx.columns) : undefined;
+						if (col === undefined) shows = true;
+						else if (ctx.columns!.has(col) || shells.has(id)) {
+							if (!ctx.seen.has(col) && cellScore(id) === ctx.best.get(col))
+								((shows = true), ctx.seen.add(col));
+							else if (ctx.merged.has(col) && cellHasContent(id))
+								((promoted = true), prom?.add(id));
 						}
-					nextCtx = { columns, seen: new Set(), best, merged };
-				}
-				const sub = dissolveVisit(kids, out, childIds, false, nextCtx, prom);
-				let shows = false;
-				let promoted = false;
-				if (bits & K_TABLE) shows = sub.some((x) => !!(bit(x.id) & K_ROW));
-				else if (bits & K_ROW) shows = table !== null && sub.some((x) => !!(bit(x.id) & K_CELL));
-				else if (ctx && 'columns' in ctx) {
-					const col = ctx.columns ? effectiveColOf(id, ctx.columns) : undefined;
-					if (col === undefined) shows = true;
-					else if (ctx.columns!.has(col) || shells.has(id)) {
-						if (!ctx.seen.has(col) && cellScore(id) === ctx.best.get(col))
-							((shows = true), ctx.seen.add(col));
-						else if (ctx.merged.has(col) && cellHasContent(id)) ((promoted = true), prom?.add(id));
 					}
+					if (shows) shown.push({ id, kids: toIds(sub) });
+					else if (!promoted) {
+						out.add(id);
+						for (const x of sub) if (!(bit(x.id) & K_TABLEISH)) shown.push(x);
+					}
+					continue;
 				}
-				if (shows) shown.push({ id, kids: toIds(sub) });
-				else if (!promoted) {
+				const own = (bits & K_LAYOUT) !== 0;
+				const sub = visit(childIds, own);
+				if (own) {
+					if (sub.length > 1) shown.push({ id, kids: [] });
+					else {
+						out.add(id);
+						for (const k of sub) {
+							out.add(k.id);
+							for (const kid of k.kids) shown.push({ id: kid, kids: [] });
+						}
+					}
+				} else if (bits & K_ITEM && (!layout || !sub.length)) {
 					out.add(id);
-					for (const x of sub) if (!(bit(x.id) & K_TABLEISH)) shown.push(x);
-				}
-				continue;
+					shown.push(...sub);
+				} else shown.push({ id, kids: toIds(sub) });
 			}
-			const own = (bits & K_LAYOUT) !== 0;
-			const sub = dissolveVisit(kids, out, childIds, own, null, prom);
-			if (own) {
-				if (sub.length > 1) shown.push({ id, kids: [] });
-				else {
-					out.add(id);
-					for (const k of sub) {
-						out.add(k.id);
-						for (const kid of k.kids) shown.push({ id: kid, kids: [] });
-					}
-				}
-			} else if (bits & K_ITEM && (!layout || !sub.length)) {
-				out.add(id);
-				shown.push(...sub);
-			} else shown.push({ id, kids: toIds(sub) });
-		}
-		return shown;
+			return shown;
+		};
+		return (visit(roots, rootLayout), out);
 	};
-	const dissolve = (kids: Map<BlockId | null, ChildSlot[]>, prom?: Set<BlockId>): Set<BlockId> => {
-		const out = new Set<BlockId>();
-		return (dissolveVisit(kids, out, toIds(kids.get(null) ?? []), false, null, prom), out);
-	};
+	const dissolve = (kids: Map<BlockId | null, ChildSlot[]>, prom?: Set<BlockId>): Set<BlockId> =>
+		runDissolve(kids, toIds(kids.get(null) ?? []), false, prom);
 	const redissolve = (
 		changed: Map<BlockId, [BlockId | null | undefined, BlockId | null | undefined]>,
 		kinds: Iterable<BlockId>
 	): Set<BlockId> => {
-		const flips = new Set<BlockId>(),
-			roots = new Set<BlockId>(),
-			drop = (id: BlockId) => +dissolved.delete(id) | +promotedCells.delete(id) && flips.add(id),
+		const flips = newSet<BlockId>(),
+			roots = newSet<BlockId>(),
 			syncSet = (set: Set<BlockId>, has: boolean, x: BlockId) =>
 				has !== set.has(x) && (toggle(set, x, has), flips.add(x)),
+			sync = (x: BlockId, d: boolean, p: boolean) => (
+				syncSet(dissolved, d, x),
+				syncSet(promotedCells, p, x)
+			),
 			climb = (b: BlockId | null | undefined): void => {
 				let top: BlockId | undefined;
-				for (let x = b; typeof x === 'string' && bit(x); x = slots0.get(x)?.parent) top = x;
+				for (let x = b; isString(x) && bit(x); x = slots0.get(x)?.parent) top = x;
 				if (top !== undefined) roots.add(top);
 			};
 		for (const [id, [from, to]] of changed) (climb(id), climb(from), climb(to));
@@ -727,89 +799,101 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			climb(id);
 			climb(slots0.get(id)?.parent);
 			for (const k of kids0.get(id) ?? []) climb(k.id);
-			if (!bit(id)) drop(id);
+			if (!bit(id)) sync(id, false, false);
 		}
 		for (const root of roots) {
 			const s = slots0.get(root);
 			if (!s) continue;
 			const nodes: BlockId[] = [],
 				stack = [root],
-				out = new Set<BlockId>(),
-				prom = new Set<BlockId>();
+				prom = newSet<BlockId>();
 			for (let x = stack.pop(); x !== undefined; x = stack.pop()) {
 				nodes.push(x);
 				for (const k of kids0.get(x) ?? []) stack.push(k.id);
 			}
-			dissolveVisit(
+			const out = runDissolve(
 				kids0,
-				out,
 				[root],
-				s.parent !== null && kindOf(s.parent)?.layout !== undefined,
-				null,
+				s.parent !== null && !!(bit(s.parent) & K_LAYOUT),
 				prom
 			);
-			for (const x of nodes)
-				(syncSet(dissolved, out.has(x), x), syncSet(promotedCells, prom.has(x), x));
+			for (const x of nodes) sync(x, out.has(x), prom.has(x));
 		}
-		for (const id of changed.keys()) if (!slots0.has(id)) drop(id);
+		for (const id of changed.keys()) if (!slots0.has(id)) sync(id, false, false);
 		return flips;
 	};
 
 	// ── placements and children index ────────────────────────────
 	const kept = engineOps(Y).isKeptReplaced;
 	let orderCache: DocOrder | null = null;
-	const cellStreamOf = (x: BlockId): Stream | undefined => {
+	const sepClockOf = (c: number, k: number): number => {
+		const store = storeOf(doc),
+			arr = store.clients.get(c);
+		let at = k - 1;
+		while (arr?.length && at >= arr[0]!.id.clock && at < store.getClock(c)) {
+			const it = store.getItem({ client: c, clock: at }) as {
+				id: { clock: number };
+				content?: { key?: unknown };
+			};
+			if (!isString(it?.content?.key)) break;
+			at = it.id.clock - 1;
+		}
+		return at;
+	};
+	const cellStreamOf = (
+		x: BlockId,
+		separator?: (client: number, clock: number, claimClock: number) => void
+	) => {
 		const s = streamOf(x),
-			cs = s && bit(x) & K_CELL ? claimersOf.get(x) : undefined;
+			cs = s && isCell(x) ? claimersOf.get(x) : undefined;
 		if (!cs?.size) return s;
 		// A deleted destination has no winning claim. Its separator must
 		// disappear too when the source becomes visible again.
-		const winner = topOf.get(x)?.stamp.c,
-			lose = new Map<number, number>();
-		for (const h of cs) {
-			const rec = blocks.get(h);
-			if (rec)
-				for (const c of rec.claims)
-					if (c.m === x && c.stamp.c !== winner) lose.set(c.stamp.c, c.stamp.k - 1);
-		}
-		if (!lose.size) return s;
-		const inertSet = new Set(s!.inert),
-			extra: number[] = [];
-		let at = 0;
-		outer: for (
-			let it = firstItem<TextItem>(s!.text);
-			it && at < s!.end && lose.size;
-			it = it.right
-		) {
-			if (it.deleted) continue;
-			const len = it.length,
-				str = at + len > s!.start ? it.content.str : null;
-			if (typeof str === 'string') {
-				for (let i = Math.max(0, s!.start - at); i < len && at + i < s!.end; i++) {
-					if (inertSet.has(at + i)) continue;
-					if (str[i] !== '\n') break outer;
-					// Redo reissues the claim but releases the original separator.
-					// Without a winner, only hide the LF directly preceding the claim.
-					if (
-						(winner !== undefined || lose.get(it.id.client) === it.id.clock + i) &&
-						lose.delete(it.id.client)
-					)
-						extra.push(at + i);
+		const win = topOf.get(x)?.stamp,
+			lose = newMap<number, Map<number, number>>();
+		let left = 0;
+		for (const h of cs)
+			for (const c of recordOf(h)?.claims ?? []) {
+				const { c: cc, k: ck } = c.stamp;
+				if (c.m === x && (cc !== win?.c || ck !== win?.k)) {
+					const sk = sepClockOf(cc, ck),
+						ks = getOr(lose, cc, newMap<number, number>);
+					if (!ks.has(sk)) (ks.set(sk, ck), left++);
 				}
 			}
+		if (!left) return s;
+		const { start, end, inert } = s!,
+			inertSet = newSet(inert),
+			extra: number[] = [];
+		let at = 0;
+		for (let it = firstItem<TextItem>(s!.text); it && at < end && left; it = it.right) {
+			if (it.deleted || !it.countable) continue;
+			const len = it.length,
+				str = at + len > start ? it.content.str : null,
+				{ client, clock } = it.id,
+				need = isString(str) ? lose.get(client) : undefined;
+			if (need)
+				for (let i = max(0, start - at); i < len && at + i < end; i++) {
+					if (inertSet.has(at + i) || str![i] !== '\n') continue;
+					const k = clock + i,
+						ck = need.get(k);
+					if (ck !== undefined)
+						(need.delete(k), left--, extra.push(at + i), separator?.(client, k, ck));
+				}
 			at += len;
 		}
-		return extra.length ? { ...s!, inert: [...s!.inert, ...extra].sort((a, b) => a - b) } : s;
+		return extra.length ? { ...s!, inert: [...inert, ...extra].sort((a, b) => a - b) } : s;
 	};
 	const hasKind = (k: 'childless' | 'island' | 'container' | 'line') => (b: BlockId) =>
 		!!kindOf(b)?.[k];
 	const shedsBase = (owner: BlockId, child: BlockId) => {
 		const k = kindOf(owner);
 		const only = k?.layout ?? k?.table ?? cellKind(owner);
-		return only !== undefined && blocks.get(child)?.type !== only;
+		return only !== undefined && recordOf(child)?.type !== only;
 	};
 	const ownShim: DisplayOwnership = {
 		ownerOf,
+		cell: isCell,
 		hidden: (b) => ownerOf(b) !== b || dissolved.has(b),
 		childless: hasKind('childless'),
 		island: hasKind('island'),
@@ -821,8 +905,9 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		slotRank: cellRank,
 		rescue,
 		top,
-		claimIndex: (holder, m) => blocks.get(holder)?.claims.findIndex((c) => c.m === m) ?? -1,
-		streamOf: cellStreamOf,
+		claimIndex: (holder, m) => recordOf(holder)?.claims.findIndex((c) => c.m === m) ?? -1,
+		streamOf: (id) => cellStreamOf(id),
+		cellSeparators: cellStreamOf,
 		streamsIn,
 		streamAt,
 		display: (b) => displayOf(b, blocks, ownShim)
@@ -835,7 +920,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	};
 	const noteKind = (id: BlockId): void => {
 		const old = bit(id),
-			type = blocks.get(id)?.type;
+			type = recordOf(id)?.type;
 		let bits = 0;
 		if (type !== undefined) {
 			const k = roles?.of(type);
@@ -859,7 +944,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		if (layoutMode !== specialBlocks > 0) placementFull = true;
 	};
 	const slotIn = (own: DisplayOwnership, id: BlockId): Slot | undefined => {
-		const pl = placementsMap.get(id);
+		const pl = placementOf(id);
 		if (!pl || !blocks.has(id) || own.hidden(id)) return undefined;
 		const { parent, rank, reset } = displaySlotOf(own, placementsMap, pl, id);
 		return parent === DEAD
@@ -890,8 +975,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	const buildKids = (
 		own: DisplayOwnership
 	): [Map<BlockId | null, ChildSlot[]>, Map<BlockId, Slot>] => {
-		const kids = new Map<BlockId | null, ChildSlot[]>();
-		const at = new Map<BlockId, Slot>();
+		const kids = newMap<BlockId | null, ChildSlot[]>();
+		const at = newMap<BlockId, Slot>();
 		for (const id of placementsMap.keys()) {
 			const s = slotIn(own, id);
 			if (!s) continue;
@@ -907,23 +992,16 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		own: DisplayOwnership,
 		affected: Iterable<BlockId>
 	): Map<BlockId, [BlockId | null | undefined, BlockId | null | undefined]> => {
-		const changed = new Map<BlockId, [BlockId | null | undefined, BlockId | null | undefined]>();
-		const copies = new Map<BlockId | null, ChildSlot[]>();
-		const rem = new Map<BlockId | null, [BlockId, string][]>();
-		const ins = new Map<BlockId | null, ChildSlot[]>();
+		const changed = newMap<BlockId, [BlockId | null | undefined, BlockId | null | undefined]>();
+		const copies = newMap<BlockId | null, ChildSlot[]>();
+		const rem = newMap<BlockId | null, [BlockId, string][]>();
+		const ins = newMap<BlockId | null, ChildSlot[]>();
 		const list = (p: BlockId | null): ChildSlot[] =>
 			getOr(copies, p, () => [...(kids.get(p) ?? [])]);
 		for (const id of affected) {
 			const old = slotMap.get(id),
 				next = slotIn(own, id);
-			if (
-				old === next ||
-				(old &&
-					next &&
-					old.parent === next.parent &&
-					old.rank === next.rank &&
-					old.reset === next.reset)
-			)
+			if (old?.parent === next?.parent && old?.rank === next?.rank && old?.reset === next?.reset)
 				continue;
 			if (old) getOr(rem, old.parent, newArr).push([id, old.rank]);
 			if (next) {
@@ -939,7 +1017,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			const l = list(p);
 			if (drops.length <= 8) for (const [id, rank] of drops) dropSlot(l, id, rank);
 			else {
-				const s = new Set(drops.map(([id]) => id));
+				const s = newSet(drops.map(([id]) => id));
 				copies.set(
 					p,
 					l.filter((x) => !s.has(x.id))
@@ -958,7 +1036,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		return changed;
 	};
 	const reach = (seeds: Iterable<BlockId>): Set<BlockId> => {
-		const out = new Set<BlockId>();
+		const out = newSet<BlockId>();
 		const stack = [...seeds];
 		for (let x = stack.pop(); x !== undefined; x = stack.pop()) {
 			if (out.has(x)) continue;
@@ -977,7 +1055,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			slot !== undefined &&
 				(slot.reset !== undefined ||
 					(slot.parent !== null && kindOf(slot.parent)?.line !== undefined) ||
-					lineKinds.has(blocks.get(id)?.type ?? ''))
+					lineKinds.has(recordOf(id)?.type ?? ''))
 		);
 	};
 
@@ -1006,7 +1084,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		!slotsRead && readSlots(),
 		homeOf(registry, kept, slotsByBlock, id)
 	);
-	const homeOfBlock = (id: BlockId) => blocks.get(id)?.home ?? homeFor(id);
+	const homeOfBlock = (id: BlockId) => recordOf(id)?.home ?? homeFor(id);
 	const reslot = (node: EngineNode): void => {
 		if (!slotsRead) return;
 		const owner = nodeOwner(node);
@@ -1015,8 +1093,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 				if (via !== null) continue;
 				const b = (value as BlockSlot).b;
 				putSlot(b, unit, owner === undefined ? null : { parent: owner, ...unit });
-				for (const id of new Set([b, slotOf(b, unit.c)])) {
-					const rec = blocks.get(id);
+				for (const id of newSet([b, slotOf(b, unit.c)])) {
+					const rec = recordOf(id);
 					if (rec) rec.home = homeFor(id);
 					placementSeeds.add(id);
 				}
@@ -1038,7 +1116,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	const setPlacement = (id: BlockId, pl: ResolvedPlacement | undefined): void => {
 		debug.placements++;
 		placedEpoch++;
-		const old = placementsMap.get(id);
+		const old = placementOf(id);
 		if (keyed && old) {
 			const l = rawList(old.parent);
 			dropSlot(l, id, old.rank);
@@ -1054,8 +1132,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			const h = homeOfBlock(b);
 			if (!h || !sameUnit(h, e.unit)) continue;
 			place(b);
-			const pl = placementsMap.get(b);
-			if (pl && pl.parent === edge.parent && !rejected.has(b) && edges.get(b)?.via === e.via)
+			const pl = placementOf(b);
+			if (pl && pl.parent === edge.parent && !rejected.has(b) && edgeOf(b)?.via === e.via)
 				return pl.rank;
 		}
 		return undefined;
@@ -1071,7 +1149,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		}
 	};
 	const stamped = (ids: Iterable<BlockId>) =>
-		[...ids].map((x) => ({ id: x, stamp: edges.get(x)?.stamp ?? NO_SLOT })).sort(byTail);
+		[...ids].map((x) => ({ id: x, stamp: edgeOf(x)?.stamp ?? NO_SLOT })).sort(byTail);
 	const tailKey = (id: BlockId, stamp: SlotStamp): string => {
 		const tail = stamped(rejected).filter((x) => x.id !== id);
 		const list = rawOrder.get(null) ?? [];
@@ -1079,10 +1157,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		let at = 0;
 		while (at < tail.length && byTail(tail[at]!, me) < 0) at++;
 		const prev =
-			at > 0
-				? placementsMap.get(tail[at - 1]!.id)?.rank
-				: list[list.length - tail.length - 1]?.rank;
-		return keyBetween(prev, at < tail.length ? placementsMap.get(tail[at]!.id)?.rank : undefined);
+			at > 0 ? placementOf(tail[at - 1]!.id)?.rank : list[list.length - tail.length - 1]?.rank;
+		return keyBetween(prev, at < tail.length ? placementOf(tail[at]!.id)?.rank : undefined);
 	};
 	const reject = (id: BlockId, edge: Edge | null): void => {
 		edges.set(id, edge);
@@ -1095,19 +1171,18 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		a.parent === b.parent && a.via === b.via && cmpSlotStamp(a.stamp, b.stamp) === 0;
 	const edgeAt = (cands: Edge[], now: Edge | null | undefined) =>
 		now ? cands.findIndex((c) => sameEdge(c, now)) : -1;
-	const admits = (id: BlockId, edge: Edge): { ok: boolean; drop: BlockId | null } => {
+	const admits = (id: BlockId, edge: Edge): BlockId | null | false => {
 		const parent = edge.parent;
-		if (parent === undefined || (parent !== null && !blocks.has(parent)))
-			return { ok: false, drop: null };
+		if (parent === undefined || (parent !== null && !blocks.has(parent))) return false;
 		const cycle = cycleThrough(placementsMap, ownerOf, id, parent);
-		if (!cycle) return { ok: true, drop: null };
-		let min = id;
-		let minStamp = edge.stamp;
+		if (!cycle) return null;
+		let min = id,
+			minStamp = edge.stamp;
 		for (const m of cycle) {
-			const e = m === id ? edge : edges.get(m);
+			const e = m === id ? edge : edgeOf(m);
 			if (m !== id && e && cmpSlotStamp(e.stamp, minStamp) < 0) [min, minStamp] = [m, e.stamp];
 		}
-		return min === id ? { ok: false, drop: null } : { ok: true, drop: min };
+		return min === id ? false : min;
 	};
 	const settle = (id: BlockId, place: (b: BlockId) => void, from = 0): BlockId[] => {
 		const changed = [id];
@@ -1115,15 +1190,14 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		for (let n = from; n < cands.length; n++) {
 			const edge = cands[n]!;
 			const rank = keyed ? keyFor(id, edge, place) : '';
-			const { ok, drop } = admits(id, edge);
-			if (!ok) continue;
+			const drop = admits(id, edge);
+			if (drop === false) continue;
 			edges.set(id, edge);
 			rejected.delete(id);
 			toggle(fallen, id, n > 0);
-			if (placementsMap.has(id)) setPlacement(id, undefined);
 			setPlacement(id, { parent: edge.parent as BlockId | null, rank });
 			if (drop !== null)
-				changed.push(...settle(drop, NOOP, edgeAt(candidatesFor(drop), edges.get(drop)) + 1));
+				changed.push(...settle(drop, NOOP, edgeAt(candidatesFor(drop), edgeOf(drop)) + 1));
 			return changed;
 		}
 		reject(id, cands[0] ?? null);
@@ -1136,17 +1210,11 @@ const buildIndex = (doc: EngineDoc): RunView => {
 				.map((x) => ({ id: x, stamp: candidatesFor(x)[0]?.stamp ?? NO_SLOT }))
 				.sort((a, b) => -byTail(a, b));
 			for (const { id } of below) {
-				const cands = candidatesFor(id);
-				const at = rejected.has(id) ? -1 : edgeAt(cands, edges.get(id));
-				const lim = at < 0 ? cands.length : at;
-				let rises = false;
-				for (let n = 0; n < lim; n++)
-					if (admits(id, cands[n]!).ok) {
-						rises = true;
-						break;
-					}
-				if (!rises) continue;
-				for (const x of settle(id, NOOP)) moved.add(x);
+				const cands = candidatesFor(id),
+					at = rejected.has(id) ? -1 : edgeAt(cands, edgeOf(id));
+				if (!cands.slice(0, at < 0 ? cands.length : at).some((c) => admits(id, c) !== false))
+					continue;
+				addAll(moved, settle(id, NOOP));
 				changed = true;
 			}
 			if (!changed) break;
@@ -1156,9 +1224,9 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		placementFull = false;
 		clearAll(placementSeeds, stateSeeds, ownerChanged);
 		const declared = roles?.declared();
-		itemKinds = new Set(declared?.items);
-		lineKinds = new Set(declared?.lines);
-		rowKinds = new Map(declared?.rows);
+		itemKinds = newSet(declared?.items);
+		lineKinds = newSet(declared?.lines);
+		rowKinds = newMap(declared?.rows);
 		if (roles)
 			for (const { type } of blocks.values()) {
 				const k = roles.of(type);
@@ -1166,10 +1234,20 @@ const buildIndex = (doc: EngineDoc): RunView => {
 				if (k.line !== undefined) lineKinds.add(k.line);
 				if (k.table !== undefined) rowKinds.set(k.table, roles.of(k.table).child);
 			}
-		cellKinds = new Set(rowKinds.values());
+		cellKinds = newSet(rowKinds.values());
 		kindBits.clear();
 		specialBlocks = 0;
 		for (const b of blocks.keys()) noteKind(b);
+		queueSpans();
+		// A reader may already have cached runs before table roles were
+		// adopted. Re-fold the holders as well as their claimed sources.
+		for (const [x, { claimer }] of topOf) {
+			ownerSeeds.add(x);
+			dirty.add(claimer);
+		}
+		for (const id of cache.keys()) if (bit(id) & K_CELL) (dirty.add(id), candidates.add(id));
+		settleAndOwn(shells, null);
+		for (const id of kindBits.keys()) syncCellFilled(id);
 		placementFull = false;
 		const {
 			slots: found,
@@ -1181,25 +1259,31 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		clearAll(placementsMap, edges, rawOrder, fallen, rejected);
 		[keyed, known] = [false, items];
 		for (const id of blocks.keys()) settle(id, NOOP);
-		if (fallen.size + rejected.size > 0) retryFallen(new Set());
+		if (fallen.size + rejected.size > 0) retryFallen(newSet());
 		[keyed, known] = [true, null];
 		for (const [owner, list] of places)
 			for (const e of list) {
 				const b = slotOf((e.value as BlockSlot).b, e.unit.c);
-				const pl = placementsMap.get(b);
-				const h = blocks.get(b)?.home;
-				if (pl?.parent !== owner || rejected.has(b) || !h || !sameUnit(h, e.unit)) continue;
-				if (edges.get(b)?.via !== e.via) continue;
+				const pl = placementOf(b);
+				const h = recordOf(b)?.home;
+				if (
+					pl?.parent !== owner ||
+					rejected.has(b) ||
+					!h ||
+					!sameUnit(h, e.unit) ||
+					edgeOf(b)?.via !== e.via
+				)
+					continue;
 				const l = rawList(owner);
 				pl.rank = denseKey(l.length);
 				l.push({ id: b, rank: pl.rank });
 			}
 		const tail = stamped(rejected);
 		rejected.clear();
-		for (const { id } of tail) reject(id, edges.get(id) ?? null);
+		for (const { id } of tail) reject(id, edgeOf(id) ?? null);
 		layoutMode = specialBlocks > 0;
-		dissolved = new Set();
-		promotedCells = new Set();
+		dissolved = newSet();
+		promotedCells = newSet();
 		[kids0, slots0] = buildKids(own0);
 		if (layoutMode) {
 			dissolved = dissolve(kids0, promotedCells);
@@ -1216,9 +1300,9 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		if (placementFull || (placementSeeds.size > 64 && placementSeeds.size >= placementsMap.size))
 			return rebuildPlacements();
 		if (!(placementSeeds.size + stateSeeds.size + ownerChanged.size)) return;
-		const moved = new Set<BlockId>();
-		const seeds = new Set(placementSeeds);
-		const done = new Set<BlockId>();
+		const moved = newSet<BlockId>();
+		const seeds = newSet(placementSeeds);
+		const done = newSet<BlockId>();
 		const place = (id: BlockId): void => {
 			if (done.has(id) || !seeds.has(id)) return;
 			done.add(id);
@@ -1233,7 +1317,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 				return;
 			}
 			const topEdge = candidatesFor(id)[0] ?? null;
-			const old = edges.get(id);
+			const old = edgeOf(id);
 			if (
 				topEdge &&
 				old &&
@@ -1243,24 +1327,24 @@ const buildIndex = (doc: EngineDoc): RunView => {
 				sameEdge(topEdge, old)
 			)
 				return;
-			for (const x of settle(id, place)) moved.add(x);
+			addAll(moved, settle(id, place));
 		};
 		for (const id of seeds) place(id);
 		for (const o of ownerChanged)
 			for (const c of [...(rawOrder.get(o) ?? [])]) {
-				const edge = edges.get(c.id);
+				const edge = edgeOf(c.id);
 				if (
 					edge &&
 					!rejected.has(c.id) &&
 					edge.parent !== undefined &&
 					cycleThrough(placementsMap, ownerOf, c.id, edge.parent)
 				)
-					for (const x of settle(c.id, NOOP)) moved.add(x);
+					addAll(moved, settle(c.id, NOOP));
 			}
 		if (rejected.size + fallen.size > 0 && (moved.size > 0 || ownerChanged.size > 0))
 			retryFallen(moved);
-		const seeds2 = new Set<BlockId>([...moved, ...stateSeeds, ...ownerChanged]);
-		for (const o of ownerChanged) if (bit(o) & K_CELL) syncCellFilled(o);
+		const seeds2 = newSet([...moved, ...stateSeeds, ...ownerChanged]);
+		for (const o of ownerChanged) syncCellFilled(o);
 		const kinds = [...stateSeeds];
 		if (seeds2.size) for (const id of spanCells) (seeds2.add(id), kinds.push(id));
 		clearAll(placementSeeds, stateSeeds, ownerChanged);
@@ -1282,7 +1366,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	};
 
 	const typeOf = (id: BlockId): string => {
-		const stored = blocks.get(id)?.type ?? 'unknown';
+		const stored = recordOf(id)?.type ?? 'unknown';
 		const slot = slots.get(id);
 		if (!roles || !slot) return stored;
 		const ro = roles.of;
@@ -1290,7 +1374,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		const line = under === null || !lineKinds.size ? undefined : kindOf(under)?.line;
 		if (line !== undefined) return line;
 		const lined = lineKinds.has(stored);
-		const from = reset === undefined ? undefined : (blocks.get(reset)?.type ?? null);
+		const from = reset === undefined ? undefined : (recordOf(reset)?.type ?? null);
 		const plain = ro(null).child;
 		if (!lined && (from === undefined || stored !== ro(from).child)) {
 			if (stored === plain && under !== null) {
@@ -1299,7 +1383,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			}
 			return stored;
 		}
-		if (!lined && typeof from === 'string' && ro(from).container)
+		if (!lined && isString(from) && ro(from).container)
 			for (let u = under; u !== null; u = slots.get(u)?.parent ?? null) {
 				const t = ro(typeOf(u));
 				if (t.container && t.child === stored && stored !== plain) return stored;
@@ -1319,7 +1403,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	const buildRec = (id: BlockId, node: EngineNode): BlockRec => {
 		const content = node.getAttr(CONTENT);
 		const derived = isIncarnationId(id);
-		const keyDeleted = derived ? (blocks.get(baseIdOf(id))?.deleted ?? true) : false;
+		const keyDeleted = derived ? (recordOf(baseIdOf(id))?.deleted ?? true) : false;
 		const implicit: Claim[] = derived
 			? []
 			: incarnationsOf(registry, id, kept).map((x, i) => ({
@@ -1340,37 +1424,39 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		};
 	};
 	const noteShell = (id: BlockId): void => {
-		const rec = blocks.get(id),
+		const rec = recordOf(id),
 			was = shells.has(id);
 		toggle(shells, id, !isIncarnationId(id) && !!rec && !rec.deleted && hasWithdrawMark(rec.node));
 		if (was !== shells.has(id) && rec && cellKinds.has(rec.type)) stateSeeds.add(id);
 	};
 	const updateBlockRec = (id: BlockId): void => {
-		const old = blocks.get(id);
+		const old = recordOf(id);
 		const node = nodeAt(id);
 		if (!isNodeLike(node)) blocks.delete(id);
 		else {
 			const rec = buildRec(id, node);
+			if (rec.deleted && !isIncarnationId(id)) tombstones.add(rec);
 			blocks.set(id, rec);
 			rec.claims = claimsOf(id);
 			reclaim.add(id);
 		}
-		const rec = blocks.get(id);
+		const rec = recordOf(id);
 		if (old?.node !== rec?.node) {
 			if (old) reslot(old.node);
 			if (rec) reslot(rec.node);
 		}
+		if (old?.type !== rec?.type) {
+			noteKind(id);
+			if (!old || !rec || !roles || !sameShape(roles, old.type, rec.type)) stateSeeds.add(id);
+		}
 		noteShell(id);
 		noteSpanCell(id);
+		if (bit(id) & K_TABLE || (bit(id) & K_ROW && old?.deleted !== rec?.deleted)) queueSpans();
 		noteClaims(id, old?.claims ?? [], rec?.claims ?? []);
 		placementSeeds.add(id);
 		if (!old !== !rec) {
 			stateSeeds.add(id);
 			for (const c of rawOrder.get(id) ?? []) placementSeeds.add(c.id);
-		}
-		if (old?.type !== rec?.type) {
-			noteKind(id);
-			if (!old || !rec || !roles || !sameShape(roles, old.type, rec.type)) stateSeeds.add(id);
 		}
 	};
 	const syncIncarnations = (id: BlockId): string[] => {
@@ -1378,14 +1464,14 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		const before = incarnations.get(id) ?? [];
 		const now = incarnationsOf(registry, id, kept).map((x) => x.id);
 		put(incarnations, id, now.length ? now : undefined);
-		const all = [...new Set([...before, ...now])];
+		const all = [...newSet([...before, ...now])];
 		for (const v of all) updateBlockRec(v);
 		return all;
 	};
 
 	// ── run cache ────────────────────────────────────────────────
 	const rangeStats: RangeReadStats = { items: 0, markers: 0 };
-	const internMap = new Map<string, unknown>();
+	const internMap = newMap<string, unknown>();
 	const debug: RunViewDebug & {
 		folds: number;
 		foldedPairs: number;
@@ -1393,7 +1479,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		placements: number;
 	} = {
 		recomputes: 0,
-		recomputed: new Set<BlockId>(),
+		recomputed: newSet<BlockId>(),
 		folds: 0,
 		foldedPairs: 0,
 		foldedStructs: 0,
@@ -1432,12 +1518,12 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		for (const k of deps.lists) addTo(listConsumers, k, b);
 	};
 	const computeFresh = (b: BlockId): { fresh: ContentRun[]; deps: Deps } => {
-		const deps: Deps = { texts: new Set(), lists: new Set([b]) };
+		const deps: Deps = { texts: newSet(), lists: newSet([b]) };
 		const segs =
 			displayOf(b, blocks, ownShim, (x, home) => {
 				deps.lists.add(x);
 				if (home !== undefined) deps.texts.add(home);
-				for (const c of blocks.get(x)?.claims ?? []) deps.lists.add(c.m);
+				for (const c of recordOf(x)?.claims ?? []) deps.lists.add(c.m);
 			}) ?? [];
 		const fresh: ContentRun[] = [];
 		for (const item of readSegs(segs, rangeStats)) {
@@ -1462,19 +1548,20 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		old: readonly ContentRun[] | undefined,
 		fresh: ContentRun[]
 	): readonly ContentRun[] => {
-		if (!old) return Object.freeze(fresh.map((r) => Object.freeze(r)));
+		if (!old) return freeze(fresh.map((r) => freeze(r)));
 		let s = 0;
-		const n = Math.min(old.length, fresh.length);
+		const n = min(old.length, fresh.length);
 		while (s < n && runEquals(old[s], fresh[s])) s++;
 		if (s === old.length && s === fresh.length) return old;
 		let eo = old.length - 1;
 		let ef = fresh.length - 1;
 		while (eo >= s && ef >= s && runEquals(old[eo], fresh[ef])) (eo--, ef--);
-		const out: ContentRun[] = new Array(fresh.length);
-		for (let i = 0; i < s; i++) out[i] = old[i];
-		for (let i = s; i <= ef; i++) out[i] = Object.freeze(fresh[i]);
-		for (let i = eo + 1; i < old.length; i++) out[fresh.length - (old.length - i)] = old[i];
-		return Object.freeze(out);
+		return freeze(
+			old.slice(0, s).concat(
+				fresh.slice(s, ef + 1).map((r) => freeze(r)),
+				old.slice(eo + 1)
+			)
+		);
 	};
 	const computeRuns = (b: BlockId): void => {
 		const { fresh, deps } = computeFresh(b);
@@ -1487,7 +1574,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	};
 
 	// ── fold ─────────────────────────────────────────────────────
-	const NO_EDITS: TextEdits = Object.freeze({ edits: [], scan: false, opaque: false }) as TextEdits;
+	const textEdits = (): TextEdits => ({ edits: [], scan: false, opaque: false });
+	const NO_EDITS: TextEdits = freeze(textEdits()) as TextEdits;
 	const holdsBoundary = (s: StoreStruct, from: number, to: number): boolean => {
 		const arr = s.content?.arr;
 		if (!arr) return false;
@@ -1502,12 +1590,12 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		[from, seen]: Cursor,
 		pairs?: Map<EngineNode, Set<string | null>>
 	) => {
-		const texts = new Map<EngineNode, TextEdits>();
-		const seqs = new Map<EngineNode, SeqChange>();
-		const rehome = new Set<BlockId>();
+		const texts = newMap<EngineNode, TextEdits>();
+		const seqs = newMap<EngineNode, SeqChange>();
+		const rehome = newSet<BlockId>();
 		let structs = 0;
 		const seqOf = (node: EngineNode): SeqChange =>
-			getOr(seqs, node, () => ({ blocks: new Set(), data: false }));
+			getOr(seqs, node, () => ({ blocks: newSet(), data: false }));
 		const note = (s: StoreStruct): void => {
 			if (pairs && isNodeLike(s.parent)) getOr(pairs, s.parent, newSet).add(s.parentSub);
 		};
@@ -1540,7 +1628,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 				if (s.parentSub !== null || !isNodeLike(parent) || !it.content) return;
 				if (parent.name === CONTENT_NODE) {
 					if (kind > 1) return;
-					const e = getOr(texts, parent, () => ({ edits: [], scan: false, opaque: false }));
+					const e = getOr(texts, parent, textEdits);
 					if (s.countable !== true) e.opaque = true;
 					else if (holdsBoundary(s, a, b)) e.scan = true;
 					else e.edits.push({ item: s as RowItem, n: n < 0 ? a - b : b - a });
@@ -1576,12 +1664,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		return cache.get(b)?.runs ?? EMPTY_RUNS;
 	};
 	const noteText = (ctx: FoldCtx, id: BlockId, e: TextEdits | null): void => {
-		const t = getOr(ctx.texts, id, () => ({
-			edits: [],
-			scan: false,
-			opaque: false,
-			seen: new Set<TextEdits>()
-		}));
+		const t = getOr(ctx.texts, id, () => ({ ...textEdits(), seen: newSet<TextEdits>() }));
 		if (!e) t.scan = t.opaque = true;
 		else if (!t.seen.has(e)) {
 			t.seen.add(e);
@@ -1602,35 +1685,40 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		for (const x of facets) f |= x === ENTRY_FACET ? 33 : (FACET_BITS[facetOf(x)] ?? 0);
 		const addParent = () => {
 			const p = shells.size ? edgeParent(id) : undefined;
-			if (typeof p === 'string') ctx.parents.add(p);
+			if (isString(p)) ctx.parents.add(p);
 		};
 		addParent();
 		if (f & 3) {
-			const [claimsBefore, typeBefore] = [blocks.get(id)?.claims, blocks.get(id)?.type];
+			const old = recordOf(id),
+				claimsBefore = old?.claims,
+				typeBefore = old?.type;
 			const markTable = (b: BlockId) => (
 				(ctx.table = true),
 				ctx.named.add(b),
 				noteText(ctx, b, null)
 			);
 			updateBlockRec(id);
-			if (typeBefore !== undefined && blocks.get(id)?.type !== typeBefore) retyped = true;
+			if (typeBefore !== undefined && recordOf(id)?.type !== typeBefore) retyped = true;
 			if (f & 1 || facets.has(NONCE) || facets.has(CONTENT_ATTR)) markTable(id);
 			for (const v of syncIncarnations(id)) (markTable(v), invalidateBlock(v, ctx));
 			invalidateBlock(id, ctx, claimsBefore);
 		} else {
 			if (!blocks.has(id)) updateBlockRec(id);
-			const rec = blocks.get(id);
+			const rec = recordOf(id);
 			if (rec && (f & 4 || (f & 16 && editsOf.seqs.get(rec.node)?.data))) {
 				const was = rec.type;
-				const facts = tableFacts(id, rec.data);
+				const facts = tableFacts(id);
 				rec.type = typeAttr(rec.node);
 				rec.data = readData(rec.node);
 				if (rec.type !== was) {
 					retyped = true;
 					noteKind(id);
 				} else noteSpanCell(id);
-				if (tableFacts(id, rec.data) !== facts || (roles && !sameShape(roles, was, rec.type)))
+				if (tableFacts(id) !== facts || (roles && !sameShape(roles, was, rec.type))) {
 					stateSeeds.add(id);
+					if (bit(id) & K_TABLE) queueSpans();
+					ownerSeeds.add(id);
+				}
 			}
 		}
 		addParent();
@@ -1638,10 +1726,10 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		return (f & 32) !== 0;
 	};
 	const foldTexts = (ctx: FoldCtx): void => {
-		const homes = new Set<BlockId>();
-		const gapsOf = new Map<BlockId, number[] | null>();
+		const homes = newSet<BlockId>();
+		const gapsOf = newMap<BlockId, number[] | null>();
 		for (const [home, t] of ctx.texts) {
-			const text = blocks.get(home)?.content,
+			const text = recordOf(home)?.content,
 				row = rows.get(home),
 				scanGaps = (r: LiveRow, shift: boolean): number[] | null => {
 					const out: number[] = [];
@@ -1667,9 +1755,12 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		refreshDelims(ctx.named, homes);
 		if (homes.size) ctx.table = true;
 		for (const home of homes) placeHome(home, ctx.invalidated);
+		// Reading an edited gap can resolve nested cell claims before
+		// the end of this fold. Keep their invalidation in the same report.
+		if (gapsOf.size && ownerSeeds.size) ensureOwners(ctx);
 		for (const [home, gaps] of gapsOf) {
 			if (!gaps) {
-				for (const c of textConsumers.get(home) ?? []) ctx.invalidated.add(c);
+				addAll(ctx.invalidated, textConsumers.get(home));
 				continue;
 			}
 			const row = rows.get(home);
@@ -1677,19 +1768,19 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			for (const gap of gaps) {
 				const b = headOf(row, segmentOfGap(row, gap));
 				const owner = b === null ? DEAD : ownerOf(b);
-				if (typeof owner === 'string') ctx.invalidated.add(owner);
+				if (isString(owner)) ctx.invalidated.add(owner);
 			}
 		}
 	};
 	const streamHolds = (id: BlockId): boolean => {
-		const st = streamOf(id);
+		const st = cellStreamOf(id);
 		return st !== undefined && st.end - st.start > st.inert.length;
 	};
 	const holdsUnit = (id: BlockId): boolean =>
 		streamHolds(id) || (incarnations.get(id)?.some(streamHolds) ?? false);
 	const cellHasContent = (id: BlockId): boolean => {
-		if (holdsUnit(id)) return true;
 		ensureOwners();
+		if (holdsUnit(id)) return true;
 		const ds = displaysMap.get(id);
 		if (!ds || ds.size < 2) return false;
 		for (const d of ds) if (d !== id && holdsUnit(d)) return true;
@@ -1697,9 +1788,9 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	};
 	const hasDupCol = (id: BlockId): boolean => {
 		const p = slots0.get(id)?.parent;
-		if (typeof p !== 'string' || !(bit(p) & K_ROW)) return false;
+		if (!isString(p) || !(bit(p) & K_ROW)) return false;
 		const t = slots0.get(p)?.parent;
-		const cols = typeof t === 'string' ? columnsOf(t) : null;
+		const cols = columnsOf(t);
 		const col = effectiveColOf(id, cols);
 		if (col === undefined) return false;
 		for (const k of kids0.get(p) ?? [])
@@ -1714,28 +1805,41 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			if (hasDupCol(id)) stateSeeds.add(id);
 		}
 	};
-	const settleShells = (affected: Iterable<BlockId>, ctx: FoldCtx | null): void => {
-		if (!shells.size) return;
+	const shellHolds = (id: BlockId): boolean =>
+		holdsUnit(id) || !!recordOf(id)?.claims.some((c) => !recordOf(c.m)?.home && holdsUnit(c.m));
+	const settleShells = (affected: Iterable<BlockId>, ctx: FoldCtx | null): boolean => {
+		if (!shells.size) return false;
+		const dirtyShell = (id: BlockId) =>
+			shells.has(id) && (recordOf(id)?.deleted !== false || !shellHolds(id));
 		let quiet = true;
-		for (const x of affected) {
+		outer: for (const x of affected) {
 			const id = baseIdOf(x);
-			if (shells.has(id) && (blocks.get(id)?.deleted !== false || !holdsUnit(id))) {
+			if (
+				dirtyShell(id) ||
+				(spanCells.size && bit(id) & K_TABLEISH) ||
+				recordOf(id)?.claims.length
+			) {
 				quiet = false;
 				break;
 			}
+			for (const h of claimers(id))
+				if (dirtyShell(h)) {
+					quiet = false;
+					break outer;
+				}
 		}
-		if (quiet) return;
-		const alive = new Set<BlockId>(),
+		if (quiet) return false;
+		const alive = newSet<BlockId>(),
 			up: BlockId[] = [],
 			hold = (id: BlockId) => !alive.has(id) && (alive.add(id), up.push(id));
-		for (const id of shells) if (holdsUnit(id)) hold(id);
+		for (const id of shells) if (shellHolds(id)) hold(id);
 		for (const s of shells) {
-			const node = alive.has(s) ? undefined : blocks.get(s)?.node;
+			const node = alive.has(s) ? undefined : recordOf(s)?.node;
 			if (!node) continue;
 			for (let it = firstItem<SeqItem>(node); it && !alive.has(s); it = it.right)
 				for (const e of positionsOfItem(doc, it)) {
 					const b = slotOf((e.value as BlockSlot).b, e.unit.c),
-						rec = blocks.get(b);
+						rec = recordOf(b);
 					if (rec && !rec.deleted && !shells.has(b) && edgeParent(b) === s) {
 						hold(s);
 						break;
@@ -1744,35 +1848,38 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		}
 		for (let id = up.pop(); id !== undefined; id = up.pop()) {
 			const p = edgeParent(id);
-			if (typeof p === 'string' && shells.has(p)) hold(p);
+			if (isString(p) && shells.has(p)) hold(p);
 		}
-		const flipDel = (id: BlockId, rec: BlockRec, del: boolean) => {
-			if (rec.deleted === del) return;
-			rec.deleted = del;
-			ownerSeeds.add(id);
-			if (ctx) invalidateBlock(id, ctx);
-		};
+		let flipped = false;
 		for (const id of shells) {
-			const rec = blocks.get(id)!,
-				del = !alive.has(id);
+			const rec = recordOf(id)!,
+				del = !alive.has(id) || (inactive(rec) && !(isCell(id) && claimed(id)));
 			if (rec.deleted === del) continue;
-			flipDel(id, rec, del);
-			for (const v of incarnations.get(id) ?? []) {
-				const inc = blocks.get(v);
-				if (inc) flipDel(v, inc, hasDeleteMark(inc.node) || del);
-			}
+			setDeleted(rec, del, ctx);
+			flipped = true;
 		}
+		return flipped;
+	};
+	const settleAndOwn = (affected: Iterable<BlockId>, ctx: FoldCtx | null): void => {
+		const c = ctx ?? undefined;
+		ensureOwners(c);
+		for (
+			let list: Iterable<BlockId> = affected, n = 0;
+			n <= shells.size && settleShells(list, ctx);
+			n++
+		)
+			(ensureOwners(c), (list = shells));
 	};
 
 	const locate = (type: EngineNode, sub: string | null): [BlockId, string, boolean] | null => {
-		if (type === registry) return typeof sub === 'string' ? [sub, ENTRY_FACET, false] : null;
+		if (type === registry) return isString(sub) ? [sub, ENTRY_FACET, false] : null;
 		let below: EngineNode | null = null;
 		for (let cur = type; ; ) {
 			const it = cur._item;
 			const parent = it?.parent as EngineNode | undefined;
 			if (parent === registry) {
 				let id = it!.parentSub;
-				if (typeof id !== 'string') return null;
+				if (!isString(id)) return null;
 				if (it!.deleted && kept(it)) {
 					const item = itemOf(cur)!;
 					if (item.id.client < LIVE_WRITERS) return null;
@@ -1793,8 +1900,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		changed: Map<unknown, Set<string | null>>,
 		editsOf: EditLookup
 	): Map<BlockId, Set<string>> => {
-		const touched = new Map<BlockId, Set<string>>();
-		const edits = new Map<BlockId, (TextEdits | null)[]>();
+		const touched = newMap<BlockId, Set<string>>();
+		const edits = newMap<BlockId, (TextEdits | null)[]>();
 		let derived = changed.has(dataRoot);
 		debug.folds++;
 		for (const [type, subs] of changed) {
@@ -1811,18 +1918,21 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			}
 		}
 		const ctx: FoldCtx = {
-			invalidated: new Set(),
-			texts: new Map(),
-			named: new Set(),
+			invalidated: newSet(),
+			texts: newMap(),
+			named: newSet(),
 			table: false,
-			parents: new Set()
+			parents: newSet()
 		};
 		for (const [node, ch] of editsOf.seqs) {
 			seqEpoch++;
-			for (const b of ch.blocks) placementSeeds.add(b);
+			for (const b of ch.blocks) {
+				placementSeeds.add(b);
+				if (spanCells.has(b)) ownerSeeds.add(b);
+			}
 			if (ch.blocks.size || ch.data) derived = true;
 			const owner = nodeOwner(node);
-			if (typeof owner === 'string') {
+			if (isString(owner)) {
 				const facets = getOr(touched, owner, newSet);
 				facets.add(SEQ_FACET);
 				if (ch.data) facets.add(DATA_SEQ_FACET);
@@ -1830,7 +1940,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		}
 		for (const b of editsOf.rehome)
 			for (const id of [b, ...(incarnations.get(b) ?? [])]) {
-				const rec = blocks.get(id);
+				const rec = recordOf(id);
 				if (!rec) continue;
 				const home = homeFor(id);
 				if (home?.c !== rec.home?.c || home?.k !== rec.home?.k) placementSeeds.add(id);
@@ -1840,24 +1950,22 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			if (foldBlock(id, facets, edits.get(id) ?? [], ctx, editsOf)) derived = true;
 		foldTexts(ctx);
 		if (reclaim.size) applyReclaims(ctx);
-		if (shells.size)
-			settleShells(
-				ctx.table
-					? shells
-					: [
-							...touched.keys(),
-							...ctx.parents,
-							...[...ctx.texts.keys()].flatMap((home) => streamsIn(home).map((st) => st.block))
-						],
-				ctx
-			);
+		settleAndOwn(
+			ctx.table
+				? shells
+				: [
+						...touched.keys(),
+						...ctx.parents,
+						...[...ctx.texts.keys()].flatMap((home) => streamsIn(home).map((st) => st.block))
+					],
+			ctx
+		);
 		for (const b of ctx.invalidated) (dirty.add(b), syncCellFilled(b));
 		if (DEV && indexChecks.on) checker().check();
 		if (derived) version++;
-		if (reporting) for (const id of [...touched.keys(), ...ctx.invalidated]) candidates.add(id);
+		if (reporting) (addAll(candidates, touched.keys()), addAll(candidates, ctx.invalidated));
 		for (const f of frames)
-			for (const [id, facets] of touched)
-				for (const x of facets) getOr(f.touched, id, newSet).add(x);
+			for (const [id, facets] of touched) addAll(getOr(f.touched, id, newSet), facets);
 		return touched;
 	};
 
@@ -1873,7 +1981,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		if (!log || !past(log, cursor)) return false;
 		cursors.set(tr!, [log.length, log[log.length - 1]]);
 		for (const f of frames) f.wrote = true;
-		const pairs = new Map<EngineNode, Set<string | null>>();
+		const pairs = newMap<EngineNode, Set<string | null>>();
 		const edits = makeEditIndex(log, cursor, pairs);
 		debug.foldedStructs += edits.structs;
 		fold(pairs, edits);
@@ -1891,7 +1999,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		const cursor = cursors.get(tr) ?? NONE;
 		cursors.delete(tr);
 		committed.add(tr);
-		fold(tr.changed ?? new Map(), makeEditIndex(tr.log ?? [], cursor));
+		fold(tr.changed ?? newMap(), makeEditIndex(tr.log ?? [], cursor));
 	};
 
 	// ── change report ────────────────────────────────────────────
@@ -1901,31 +2009,31 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	const projectBlock = (id: BlockId): ProjectedBlock => ({
 		id,
 		type: typeOf(id),
-		data: dataOf(blocks.get(id)!),
+		data: dataOf(recordOf(id)!),
 		content: itemsOf(id),
 		children: (kidsMap.get(id) ?? []).map((k) => projectBlock(k.id))
 	});
 
 	let published: Published | null = null;
-	const reportSubs = new Set<(r: IndexReport, origin: unknown, local: boolean) => void>();
+	const reportSubs = newSet<(r: IndexReport, origin: unknown, local: boolean) => void>();
 
 	const ready = (): void => (syncAll(), ensurePlacements());
 	const pubNode = (id: BlockId, parent: BlockId | null, index: number) => ({
 		parent,
 		index,
 		type: typeOf(id),
-		data: blocks.get(id)!.data,
+		data: recordOf(id)!.data,
 		runs: runs(id)
 	});
 	const reachable = (prev?: Published['nodes']): Published => {
 		ensurePlacements();
-		const nodes: Published['nodes'] = new Map();
-		const orderMap: Published['order'] = new Map();
+		const nodes: Published['nodes'] = newMap();
+		const orderMap: Published['order'] = newMap();
 		const stack: (BlockId | null)[] = [null];
 		for (let parent = stack.pop(); parent !== undefined; parent = stack.pop()) {
 			const ks = kidsMap.get(parent) ?? [];
 			if (!ks.length) continue;
-			orderMap.set(parent, Object.freeze(toIds(ks)));
+			orderMap.set(parent, freeze(toIds(ks)));
 			for (let i = ks.length - 1; i >= 0; i--) stack.push(ks[i].id);
 			ks.forEach(({ id }, index) => {
 				const old = prev?.get(id);
@@ -1949,14 +2057,9 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			return true;
 		};
 		const setOrder = (p: BlockId | null, ids: readonly BlockId[] | null) => {
-			if (ids) {
-				const f = Object.freeze(ids);
-				orderMap.set(p, f);
-				r.order.set(p, f);
-			} else {
-				orderMap.delete(p);
-				r.order.set(p, EMPTY_IDS);
-			}
+			const f = ids ? freeze(ids) : EMPTY_IDS;
+			put(orderMap, p, ids ? f : undefined);
+			r.order.set(p, f);
 		};
 		const drop = (id: BlockId): void => {
 			const ks = orderMap.get(id);
@@ -1972,7 +2075,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			if (shown(o.parent)) r.removed.add(id);
 			drop(id);
 		}
-		const fresh = new Map<BlockId, { parent: BlockId | null; index: number }>();
+		const fresh = newMap<BlockId, [BlockId | null, number]>();
 		for (const p of lists) {
 			if (!shown(p)) continue;
 			const ks = kidsMap.get(p) ?? [];
@@ -1985,7 +2088,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			if (!prev || !sameItems(prev, ids)) setOrder(p, ids);
 			ks.forEach(({ id }, index) => {
 				const n = nodes.get(id);
-				if (!n) fresh.set(id, { parent: p, index });
+				if (!n) fresh.set(id, [p, index]);
 				else if (n.parent !== p || n.index !== index) {
 					r.moved.add(id);
 					if (n.parent !== p) reparented.add(id);
@@ -2008,7 +2111,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			if (c !== null || covered.has(id)) continue;
 			const b = projectBlock(id);
 			r.added.set(id, b);
-			add(b, at.parent, at.index);
+			add(b, at[0], at[1]);
 		}
 	};
 
@@ -2018,12 +2121,12 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		const pub = published!;
 		ready();
 		const r: IndexReport = {
-			added: new Map(),
-			removed: new Set(),
-			moved: new Set(),
-			meta: new Map(),
-			content: new Map(),
-			order: new Map()
+			added: newMap(),
+			removed: newSet(),
+			moved: newSet(),
+			meta: newMap(),
+			content: newMap(),
+			order: newMap()
 		};
 		if (dataChanged) {
 			dataChanged = false;
@@ -2032,8 +2135,8 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			if (key !== dataKey) [r.data, dataKey] = [data, key];
 		}
 		if (kidsVersion === pub.kids && !candidates.size) return r.data ? r : null;
-		const covered = new Set<BlockId>();
-		const reparented = new Set<BlockId>();
+		const covered = newSet<BlockId>();
+		const reparented = newSet<BlockId>();
 		const kidsChanged = kidsVersion !== pub.kids;
 		if (kidsChanged)
 			advance(
@@ -2041,11 +2144,11 @@ const buildIndex = (doc: EngineDoc): RunView => {
 				r,
 				covered,
 				reparented,
-				allListsDirty ? new Set([...pub.order.keys(), ...kidsMap.keys()]) : [...dirtyLists],
+				allListsDirty ? newSet([...pub.order.keys(), ...kidsMap.keys()]) : dirtyLists,
 				allListsDirty ? [...pub.nodes.keys()] : leftLists
 			);
 		const meta = (id: BlockId, n: NonNullable<ReturnType<typeof pub.nodes.get>>) => {
-			const rec = blocks.get(id)!;
+			const rec = recordOf(id)!;
 			const type = typeOf(id);
 			r.meta.set(id, { type, data: dataOf(rec) });
 			n.type = type;
@@ -2058,7 +2161,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		for (const id of candidates) {
 			const n = pub.nodes.get(id);
 			if (!n || covered.has(id)) continue;
-			const rec = blocks.get(id)!;
+			const rec = recordOf(id)!;
 			if (typeOf(id) !== n.type || keyOf(rec.data) !== keyOf(n.data)) meta(id, n);
 			const next = runs(id);
 			if (next !== n.runs) {
@@ -2178,25 +2281,24 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		},
 		intern,
 		displays,
-		accepted: (id) => (ensurePlacements(), rejected.has(id) ? null : (edges.get(id) ?? null))
+		accepted: (id) => (ensurePlacements(), rejected.has(id) ? null : (edgeOf(id) ?? null))
 	});
 	const ctx = makeView(false),
 		rawCtx = makeView(true);
 
 	// ── initial scan ─────────────────────────────────────────────
-	const initNamed = new Set<BlockId>();
+	const initNamed = newSet<BlockId>();
 	registry.forEachAttr((v: unknown, id: string) => {
 		if (!isNodeLike(v)) return;
 		updateBlockRec(id);
 		for (const b of [id, ...syncIncarnations(id)]) setRow(b, scanRow(b), initNamed);
 	});
-	const initHomes = new Set<BlockId>(rows.keys());
+	const initHomes = newSet(rows.keys());
 	refreshDelims(initNamed, initHomes);
-	for (const home of initHomes) placeHome(home, new Set());
+	for (const home of initHomes) placeHome(home, newSet());
 	applyReclaims(null);
-	settleShells(shells, null);
-	ensureOwners();
-	for (const [id, bits] of kindBits) if (bits & K_CELL && cellHasContent(id)) cellFilled.add(id);
+	settleAndOwn(shells, null);
+	for (const id of kindBits.keys()) syncCellFilled(id);
 
 	doc.on('commit', onCommit);
 	const teardown = (): void => {
@@ -2210,7 +2312,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 	return {
 		version: () => (syncAll(), version),
 		runs,
-		contentItems: (b) => (syncAll(), blocks.get(b)?.deleted === false ? itemsOf(b) : []),
+		contentItems: (b) => (syncAll(), recordOf(b)?.deleted === false ? itemsOf(b) : []),
 		contentJSON: (b) =>
 			runs(b).map((r) =>
 				r.kind === 'text'
@@ -2227,7 +2329,7 @@ const buildIndex = (doc: EngineDoc): RunView => {
 			if (!roles) return undefined;
 			ready();
 			const shown = blocks.has(id) ? typeOf(id) : undefined;
-			return shown === blocks.get(id)?.type ? undefined : shown;
+			return shown === recordOf(id)?.type ? undefined : shown;
 		},
 		dissolved: (id) => (ready(), dissolved.has(id)),
 		dissolvedIds: () => (ready(), dissolved),
@@ -2240,12 +2342,14 @@ const buildIndex = (doc: EngineDoc): RunView => {
 		roles: (next) => {
 			roles = next;
 			placementFull = true;
+			// A cold load can have claims, shells or span cells before table kinds are known.
+			if (blocks.size) ensurePlacements();
 			version++;
 			if (reportSubs.size && !doc._transaction) publish(null, false);
 		},
 		track: () => {
 			syncAll();
-			const newFrame = (): Folded => ({ touched: new Map(), wrote: false }),
+			const newFrame = (): Folded => ({ touched: newMap(), wrote: false }),
 				f = newFrame();
 			frames.add(f);
 			return {

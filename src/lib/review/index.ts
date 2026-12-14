@@ -1,3 +1,4 @@
+import { newMap, newSet } from '../utils/collections.js';
 import { ACTOR_PREFIX, sanitizeProfile } from '../crdt/attribution/attribution.js';
 import {
 	suggestionsOf,
@@ -161,7 +162,7 @@ const buildItems = (
 	canAcceptItem: (id: string) => boolean,
 	canRejectItem: (id: string) => boolean
 ): ReviewItem[] => {
-	const groups = new Map<string, ReviewChange[]>();
+	const groups = newMap<string, ReviewChange[]>();
 	for (const ch of changes) {
 		const list = groups.get(ch.suggestion) ?? [];
 		if (!list.length) groups.set(ch.suggestion, list);
@@ -248,8 +249,8 @@ const walkAnchorRange = (
 const EMPTY_SNAPSHOT: Snapshot = {
 	changes: [],
 	items: [],
-	byBlock: new Map(),
-	blocks: new Set(),
+	byBlock: newMap(),
+	blocks: newSet(),
 	fingerprint: ''
 };
 
@@ -305,7 +306,7 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 		let selfRejectWriter: number | null = null;
 		let destroyed = false;
 
-		const subscribers = new Set<(state: ReviewState) => void>();
+		const subscribers = newSet<(state: ReviewState) => void>();
 		const rawChangeMap = new WeakMap<ReviewChange, SuggestedChange>();
 
 		const suggestNode = (id: string): EngineNode | undefined => {
@@ -365,8 +366,8 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 			if (!suggest.any()) return EMPTY_SNAPSHOT;
 			const recs = suggest.records();
 			if (!recs.length) return EMPTY_SNAPSHOT;
-			const recById = new Map<string, SuggestionRecord>();
-			const authorById = new Map<string, ReviewAuthor | undefined>();
+			const recById = newMap<string, SuggestionRecord>();
+			const authorById = newMap<string, ReviewAuthor | undefined>();
 			for (const r of recs) {
 				recById.set(r.id, r);
 				authorById.set(r.id, resolveAuthor(doc, suggest, r, user));
@@ -433,8 +434,8 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 					a.length - b.length
 			);
 
-			const byBlock = new Map<BlockId, ReviewChange[]>();
-			const blocks = new Set<BlockId>();
+			const byBlock = newMap<BlockId, ReviewChange[]>();
+			const blocks = newSet<BlockId>();
 			for (const ch of all) {
 				blocks.add(ch.block);
 				let list = byBlock.get(ch.block);
@@ -504,7 +505,7 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 				}
 			}
 			if (next.fingerprint === snap.fingerprint) return;
-			const affected = new Set<BlockId>(snap.blocks);
+			const affected = newSet<BlockId>(snap.blocks);
 			for (const b of next.blocks) affected.add(b);
 			snap = next;
 			if (affected.size > 0) editor.invalidate([...affected]);
@@ -564,15 +565,15 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 			if (!targets.length && !extraRecIds?.length) return false;
 			const liveCrdt = suggest.changes();
 
-			const crdtSet = new Set<SuggestedChange>();
+			const crdtSet = newSet<SuggestedChange>();
 			const fmtTargets: {
 				readonly suggestion: string;
 				readonly formatId: string;
 				readonly node: EngineNode;
 				readonly payload: FormatSuggestionEntry;
 			}[] = [];
-			const seenFmt = new Set<string>();
-			const involvedRecIds = new Set<string>();
+			const seenFmt = newSet<string>();
+			const involvedRecIds = newSet<string>();
 
 			const addFmtTarget = (suggestion: string, formatId: string, node: EngineNode): void => {
 				const fk = `${suggestion}:${formatId}`;
@@ -613,7 +614,7 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 			let writer = doc.clientID;
 			if (!accept) {
 				const recs = suggest.records();
-				const involvedWriters = new Set<number>();
+				const involvedWriters = newSet<number>();
 				let allOwn = involvedRecIds.size > 0;
 				for (const sid of involvedRecIds) {
 					const rec = recs.find((r) => r.id === sid);
@@ -787,7 +788,7 @@ export const reviewPlugin = (options: ReviewPluginOptions): Plugin => {
 					.filter((r) => access !== 'suggest' || isOwnRecord(r))
 					.map((r) => r.id);
 				if (access === 'suggest' && !ids.length) return false;
-				const ownSet = access === 'suggest' ? new Set(ids) : null;
+				const ownSet = access === 'suggest' ? newSet(ids) : null;
 				return settleChanges(
 					ownSet ? snap.changes.filter((c) => ownSet.has(c.suggestion)) : snap.changes,
 					false,

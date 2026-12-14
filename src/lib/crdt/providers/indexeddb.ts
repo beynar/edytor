@@ -64,18 +64,22 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 		broadcast: (p, buf) => p.broadcastMessage(buf)
 	});
 
-	const fetchUpdates = async (
-		p: IdbPersistenceLike,
-		before: (store: IDBObjectStore) => void = () => {},
-		after: () => void = () => {}
-	): Promise<void> => {
-		const [updatesStore, customStore] = storesOf(p.db!, [updatesStoreName, customStoreName]);
+	// A request may succeed and still be rolled back at commit (e.g. quota).
+	const committed = (store: IDBObjectStore) =>
+		new Promise<void>((resolve, reject) => {
+			const tx = store.transaction;
+			tx.oncomplete = () => resolve();
+			tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+		});
+	const fetchUpdates = async (p: IdbPersistenceLike, db = p.db!): Promise<void> => {
+		const [updatesStore, customStore] = storesOf(db, [updatesStoreName, customStoreName]);
 		await verifyOrStamp(p.name, updatesStore, customStore);
 		const rows = await rtop(updatesStore.getAll(IDBKeyRange.lowerBound(p._dbref, false)));
-		if (!p._destroyed) before(updatesStore);
-		const [last, cnt] = await Promise.all([lastKey(updatesStore), rtop(updatesStore.count())]);
-		p._dbref = Number(last) + 1;
-		p._dbsize = cnt;
+		const [last, cnt] = await Promise.all([
+			lastKey(updatesStore),
+			rtop(updatesStore.count()),
+			committed(updatesStore)
+		]);
 		const updates = await Promise.all(rows.map(readRow));
 		if (p._destroyed) return;
 		Y.transact(
@@ -86,7 +90,9 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 			p,
 			false
 		);
-		after();
+		// Only applied rows are safe to delete at the next compaction.
+		p._dbref = Number(last) + 1;
+		p._dbsize = cnt;
 	};
 
 	const storeState = async (
@@ -103,27 +109,17 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 		const row = await snapshotRow(Y.encodeStateAsUpdate(idbPersistence.doc));
 		if (idbPersistence._destroyed) return undefined;
 		const [store] = storesOf(idbPersistence.db!, [updatesStoreName]);
-		const tx = store.transaction;
-		const done = new Promise<void>((resolve, reject) => {
-			tx.addEventListener('complete', () => resolve());
-			tx.addEventListener('abort', () =>
-				reject(new Error(`IndexedDB transaction aborted${tx.error ? `: ${String(tx.error)}` : ''}`))
-			);
-		});
-		await Promise.all([
-			rtop(store.add(row))
-				.then(() => rtop(store.delete(IDBKeyRange.upperBound(below, true))))
-				.then(() => rtop(store.count()))
-				.then((cnt) => (idbPersistence._dbsize = cnt)),
-			done
-		]);
+		// Requests execute in order and roll back together on any failure.
+		store.add(row);
+		store.delete(IDBKeyRange.upperBound(below, true));
+		const count = store.count();
+		await committed(store);
+		idbPersistence._dbsize = count.result;
 		return undefined;
 	};
 
 	const clearDocument = (name: string): Promise<void> =>
 		rtop(indexedDB.deleteDatabase(generationDbName(name))).then(() => undefined);
-
-	const destroyWithDoc = new WeakMap<object, () => void>();
 
 	class IndexeddbPersistence extends IsolatedObservable<{
 		synced: (provider: IndexeddbPersistence) => void;
@@ -171,7 +167,9 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 			this._ownsAwareness = !options.awareness;
 			this.disableBc = options.disableBc === true;
 			this._db = openContainer(this.dbName);
-			this.destroy = this.destroy.bind(this);
+			const close = this.destroy.bind(this);
+			let closed: Promise<void> | undefined;
+			this.destroy = () => (closed ??= close());
 			initLifecycle(this, this.destroy, () => room.depart(this));
 
 			const onLoadError = (error: unknown) => {
@@ -180,47 +178,86 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 				emitFailed(this, error);
 			};
 
-			this._db
+			const loaded = this._db
 				.then(async (db) => {
-					if (this._destroyed) return void db.close();
+					if (this._destroyed && !retry) return;
+					await fetchUpdates(this, db);
 					this.db = db;
-					await fetchUpdates(
-						this,
-						(store) => {
-							if (!quarantined(doc))
-								rtop(store.add(encodeRow(Y.encodeStateAsUpdate(doc)))).catch((e) => fault(this, e));
-						},
-						() => {
-							if (this._destroyed) return;
-							if (!this.disableBc) this.connectBc();
-							if (markSynced(this)) this.emit('synced', [this]);
-						}
-					);
+					if (this._destroyed) return;
+					if (!quarantined(doc)) persist();
+					if (!this.disableBc) this.connectBc();
+					if (markSynced(this)) this.emit('synced', [this]);
 				})
 				.catch(onLoadError);
 
-			this._unlisten = room.listen(this, (update, origin) => {
-				if (origin === this || quarantined(doc)) return;
-				if (this.db) {
-					try {
-						const [store] = storesOf(this.db, [updatesStoreName]);
-						rtop(store.add(encodeRow(update))).catch((e) => fault(this, e));
-						if (++this._dbsize >= PREFERRED_TRIM_SIZE) {
-							if (this._storeTimeoutId !== null) clearTimeout(this._storeTimeoutId);
-							this._storeTimeoutId = setTimeout(() => {
-								this._storeTimeoutId = null;
-								storeState(this, false).catch((e) => fault(this, e));
-							}, this._storeTimeout);
-						}
-					} catch (error) {
-						fault(this, error);
-					}
+			// Later deltas may depend on the missing clock. Repair the gap on
+			// the next write, and re-arm recovery if that transaction also fails.
+			let pending: Promise<void> | undefined;
+			let retry = false;
+			let retryAt = 0;
+			const append = async (update?: Uint8Array) => {
+				const recovery = retry;
+				try {
+					const [store] = storesOf(this.db!, [updatesStoreName]);
+					store.add(encodeRow(update ?? Y.encodeStateAsUpdate(doc)));
+					retry = false;
+					await committed(store);
+					retryAt = 0;
+					return true;
+				} catch (e) {
+					// When even the catch-up snapshot fails, avoid serializing the
+					// entire document on each keystroke. Close always retries.
+					if (recovery) retryAt = Date.now() + this._storeTimeout;
+					retry = true;
+					fault(this, e);
+					return false;
 				}
+			};
+			const persist = (update?: Uint8Array) => {
+				if (this._destroyed) return;
+				if (!this.db) {
+					retry = true;
+					return;
+				}
+				if (retry && Date.now() < retryAt) return;
+				// The last transaction settles after its predecessors. A previous
+				// abort needs one catch-up snapshot, never a loop on full storage.
+				const write = (pending = append(retry ? undefined : update).then((ok) => {
+					if (pending === write) {
+						pending = undefined;
+						if (ok && retry && !quarantined(doc)) persist();
+					}
+				}));
+				if (++this._dbsize >= PREFERRED_TRIM_SIZE) {
+					if (this._storeTimeoutId !== null) clearTimeout(this._storeTimeoutId);
+					this._storeTimeoutId = setTimeout(() => {
+						this._storeTimeoutId = null;
+						storeState(this, false).catch((e) => fault(this, e));
+					}, this._storeTimeout);
+				}
+			};
+			const unlisten = room.listen(this, (update, origin) => {
+				if (origin === this || quarantined(doc)) return;
+				persist(update);
 				room.broadcastUpdate(this, update);
 			});
-			const onDocDestroy = () => void this.destroy();
-			destroyWithDoc.set(this, onDocDestroy);
-			doc.on('destroy', onDocDestroy);
+			const onDestroy = () => void this.destroy();
+			this._unlisten = () => {
+				unlisten();
+				doc.off('destroy', onDestroy);
+				if (doc._transactionCleanups.some((t) => t.origin !== this)) retry = true;
+				if ((!pending && !retry) || quarantined(doc)) return;
+				// Freeze the closing session before its owner can reuse the doc.
+				// Writes on the same store settle in transaction order.
+				const snapshot = Y.encodeStateAsUpdate(doc);
+				this._db = this._db.then(async (db) => {
+					await loaded;
+					await pending;
+					if (this.db && retry) await append(snapshot);
+					return db;
+				});
+			};
+			doc.on('destroy', onDestroy);
 		}
 
 		readMessage = (buf: Uint8Array, emitSynced: boolean): encoding.Encoder =>
@@ -238,12 +275,10 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 			if (!beginDestroy(this, `IndexeddbPersistence "${this.name}"`)) return Promise.resolve();
 			if (this._storeTimeoutId) clearTimeout(this._storeTimeoutId);
 			this._unlisten();
-			const onDocDestroy = destroyWithDoc.get(this);
-			if (onDocDestroy) this.doc.off('destroy', onDocDestroy);
 			this.disconnectBc();
 			if (this._ownsAwareness) this.awareness.destroy();
 			return this._db.then(
-				(db) => void db.close(),
+				(db) => db.close(),
 				() => {}
 			);
 		}

@@ -1,4 +1,6 @@
-import { blocksSelection, isBlocks, isRange, orderedRange } from '../core/selection.js';
+import { isString } from '../utils/collections.js';
+import { isReadonly } from '../core/editor.js';
+import { blocksSelection, isBlocks, orderedRange } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Tx } from '../core/types.js';
 import { closest, observeResize, rect, startDrag, stopEv } from '../utils/dom.js';
 import { CONTROL_ATTR } from '../view/domSelection.js';
@@ -8,7 +10,7 @@ export { domEl, rect, stopEv };
 export const hostOf = (t: EventTarget | null | undefined) =>
 	closest<HTMLElement>(t, '[data-edytor]');
 export const EXT_REL = 'noopener noreferrer';
-export const stopCap = (ed: Editor) => ed.backend.stopCapturing();
+export { stopCap } from '../commands/text.js';
 export const setKids = (el: Element, ...kids: (Node | string)[]) => el.replaceChildren(...kids);
 export const addEl = <K extends keyof HTMLElementTagNameMap>(
 	parent: Element,
@@ -90,7 +92,7 @@ export const createResizeLayer = (
 		isDragging: () => !!drag.c,
 		cancel,
 		lifecycle: {
-			update: () => (ed.readonly && cancel(), run(1)),
+			update: () => (isReadonly(ed) && cancel(), run(1)),
 			destroy: () => (cancel(), clear(), extraDestroy?.(), offResize(), offChange())
 		}
 	};
@@ -98,7 +100,7 @@ export const createResizeLayer = (
 
 /** Strip control chars and outer whitespace from a candidate URL/href string. */
 export const cleanHref = (value: unknown): string =>
-	typeof value === 'string'
+	isString(value)
 		? // eslint-disable-next-line no-control-regex
 			value.replace(/[\t\n\r]/g, '').replace(/^[\u0000- ]+|[\u0000- ]+$/g, '')
 		: '';
@@ -163,7 +165,7 @@ export const flowInsertPos = (
 ): { parent: BlockId | null; index: number } => {
 	const sel = editor.selection,
 		d = tx.doc,
-		r = isRange(sel) ? orderedRange(d, sel) : null;
+		r = orderedRange(d, sel);
 	let id: BlockId | null = r?.end.block ?? (isBlocks(sel) ? (sel.ids.at(-1) ?? null) : null);
 	while (id && climb) {
 		const p = d.parentOf(id);

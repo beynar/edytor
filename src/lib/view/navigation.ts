@@ -1,11 +1,29 @@
+import { keys, max, min } from '../utils/collections.js';
 import {
+	defaultTypeOf,
+	edDoc,
+	selectionOf,
+	setSelOf,
+	roleFor,
+	marksAtPoint,
+	blockIndex,
+	blockLength,
+	blockOf,
+	blockOrder,
+	blockText,
+	childrenOf
+} from '../core/access.js';
+import { isReadonly } from '../core/editor.js';
+import {
+	stopCap,
 	findAncestor,
 	insertDefaultInTx,
 	isContainer,
 	isDescendantOf,
-	isHiddenInToggle,
+	isSpecialRole,
 	isVoidBlock,
 	roleOfBlock,
+	runIsolated,
 	skipNonStops,
 	stepGrapheme,
 	stepWord
@@ -13,188 +31,164 @@ import {
 import { portSetter, portsOf } from '../core/local.js';
 import {
 	blocksSelection,
-	caret,
 	isBlocks,
+	isExpanded,
 	isCollapsed,
 	isRange,
 	orderedRange,
-	rangeSelection
+	rangeSelection,
+	point
 } from '../core/selection.js';
-import type { BlockId, Editor, Marks, Point, Selection } from '../core/types.js';
-import { rect as rectOf, styleOf } from '../utils/dom.js';
+import type { BlockId, DocView, Editor, Marks, Point, Selection } from '../core/types.js';
+import { closestAttr, rect as rectOf, styleOf } from '../utils/dom.js';
 import {
 	blockElOf,
 	CHILDREN_ATTR,
 	CONTENT_ATTR,
 	focusCaretRect,
+	ga,
 	hasAttr,
 	LTR_RE,
+	qsAttr,
 	RTL_RE
 } from './domSelection.js';
-
-const hasExitMark = (a: Marks, b: Marks): boolean =>
-	Object.entries(a).some(([k, v]) => v && b[k] !== v);
-const isEditable = (editor: Editor, id: BlockId): boolean =>
-	!isVoidBlock(editor, id) && !isContainer(editor, editor.doc, id);
-
-const isRtl = (el: HTMLElement): boolean =>
-	styleOf(el)?.direction === 'rtl' ||
-	(el.style.direction !== 'ltr' &&
-		el.closest('[dir]')?.getAttribute('dir')?.toLowerCase() === 'rtl');
 
 const findEditable = (
 	editor: Editor,
 	ord: readonly BlockId[],
 	from: number,
 	dir: -1 | 1
-): BlockId | null => {
-	for (let i = from; i >= 0 && i < ord.length; i += dir) {
-		const id = ord[i]!;
-		if (isEditable(editor, id) && !isHiddenInToggle(editor.doc, id)) return id;
-	}
-	return null;
+): BlockId | undefined => {
+	for (let id; (id = ord[(from = skipNonStops(editor, ord, from, dir))]); from += dir)
+		if (!isVoidBlock(editor, id)) return id;
 };
 
-const edgePoint = (editor: Editor, id: BlockId, toStart: boolean): Point => ({
-	block: id,
-	offset: toStart ? 0 : editor.doc.lengthOf(id)
-});
+const edgePoint = (editor: Editor, id: BlockId, toStart: boolean): Point =>
+	point(id, toStart ? 0 : blockLength(edDoc(editor), id));
 
-const ptSel = (pt: Point, extend?: boolean, anchor?: Point): Selection =>
-	extend && anchor ? rangeSelection(anchor, pt) : caret(pt.block, pt.offset);
+const ptSel = (pt: Point, anchor?: Point | null | false, marks?: Marks | false): Selection =>
+	rangeSelection(anchor || pt, pt, marks as Marks);
 
-const stopSel = (editor: Editor, id: BlockId, toStart: boolean): Selection =>
-	isVoidBlock(editor, id) ? blocksSelection([id]) : ptSel(edgePoint(editor, id, toStart));
+export const edgeSel = (
+	editor: Editor,
+	id: BlockId,
+	toStart: boolean,
+	anchor?: Point | boolean | null
+): Selection =>
+	ptSel(edgePoint(editor, id, toStart), anchor === true ? edgePoint(editor, id, !toStart) : anchor);
 
-const setSel = (editor: Editor, sel: Selection): true => (editor.setSelection(sel), true);
-const setStop = (editor: Editor, sel: Selection): true => (
-	editor.backend.stopCapturing(),
-	setSel(editor, sel)
+export const stopSel = (
+	editor: Editor,
+	id: BlockId,
+	toStart: boolean,
+	anchor?: Point | null | false
+): Selection =>
+	isVoidBlock(editor, id) ? blocksSelection([id]) : edgeSel(editor, id, toStart, anchor);
+
+const navCtx = (editor: Editor) => {
+	const doc = edDoc(editor);
+	return [doc, blockOrder(doc), selectionOf(editor)] as const;
+};
+const setSel = (editor: Editor, sel: Selection, stop?: boolean): true => (
+	stop && stopCap(editor),
+	setSelOf(editor, sel),
+	true
 );
 
-export const crossBlock = (
+const crossBlock = (
 	editor: Editor,
 	ord: readonly BlockId[],
 	idx: number,
 	dir: -1 | 1,
-	extend: boolean,
-	anchor?: Point,
-	prevIds?: readonly BlockId[]
+	anchor?: Point | false
 ): boolean => {
-	const adjIdx = skipNonStops(editor, ord, idx + dir, dir);
-	const adj = ord[adjIdx];
-	if (!adj) return !!prevIds;
-	if (isVoidBlock(editor, adj)) {
-		if (!extend || !anchor)
-			return setSel(
-				editor,
-				blocksSelection(extend && prevIds ? [...new Set([...prevIds, adj])] : [adj])
-			);
-		const nextEd = findEditable(editor, ord, adjIdx + dir, dir);
-		return !!nextEd && setSel(editor, rangeSelection(anchor, edgePoint(editor, nextEd, dir > 0)));
-	}
-	return setSel(editor, ptSel(edgePoint(editor, adj, dir > 0), extend, anchor));
+	const adjIdx = skipNonStops(editor, ord, idx + dir, dir),
+		t = anchor ? findEditable(editor, ord, adjIdx, dir) : ord[adjIdx];
+	return !!t && setSel(editor, stopSel(editor, t, dir > 0, anchor));
 };
 
-const sortedIndices = (editor: Editor, ids: readonly BlockId[]) =>
-	ids
-		.map((id) => editor.doc.indexOf(id))
-		.filter((i) => i >= 0)
-		.sort((a, b) => a - b);
-
+// Navigation only needs the two extremes, even for a reversed selection.
+const bounds = (editor: Editor, doc: DocView, ids: readonly BlockId[], editable?: boolean) => {
+	let first = Infinity,
+		last = -1;
+	for (const id of ids) {
+		const i = blockIndex(doc, id);
+		if (i >= 0 && (!editable || !isSpecialRole(roleOfBlock(editor, id, doc)))) {
+			first = min(first, i);
+			last = max(last, i);
+		}
+	}
+	return last >= 0 && ([first, last] as const);
+};
 const stepBlocks = (
 	editor: Editor,
+	doc: DocView,
+	ord: readonly BlockId[],
 	ids: readonly BlockId[],
 	dir: -1 | 1,
 	extend: boolean,
-	word = false
+	word?: boolean
 ): boolean => {
-	const ord = editor.doc.order();
-	const indices = sortedIndices(editor, ids);
-	if (!indices.length) return false;
-	const edgeIdx = dir < 0 ? indices[0]! : indices.at(-1)!;
+	stopCap(editor);
+	const indices = bounds(editor, doc, ids, word);
+	if (!indices) return !!word;
+	const back = dir < 0,
+		edgeIdx = indices[+!back];
 	if (word) {
-		const editable = indices.map((i) => ord[i]!).filter((id) => isEditable(editor, id));
-		if (!editable.length) return true;
-		const [firstEd, lastEd] = [editable[0]!, editable.at(-1)!];
-		const edgeBlock = dir < 0 ? firstEd : lastEd;
-		const pt = edgePoint(editor, edgeBlock, dir < 0);
-		if (!extend) return setSel(editor, caret(pt.block, pt.offset));
-		const anchor = edgePoint(editor, dir < 0 ? lastEd : firstEd, dir > 0);
+		const anchor = extend && edgePoint(editor, ord[indices[+back]]!, !back);
 		return (
-			crossBlock(editor, ord, editor.doc.indexOf(edgeBlock), dir, true, anchor) ||
-			setSel(editor, rangeSelection(anchor, pt))
+			(anchor && crossBlock(editor, ord, edgeIdx, dir, anchor)) ||
+			setSel(editor, edgeSel(editor, ord[edgeIdx]!, back, anchor))
 		);
 	}
 	if (extend) {
 		const adj = ord[skipNonStops(editor, ord, edgeIdx + dir, dir)];
 		if (adj) {
 			const rest = ids.filter((x) => x !== adj);
-			editor.setSelection(blocksSelection(dir < 0 ? [adj, ...rest] : [...rest, adj]));
+			setSelOf(editor, blocksSelection(back ? [adj, ...rest] : [...rest, adj]));
 		}
-		return true;
-	}
-	return crossBlock(editor, ord, edgeIdx, dir, false, undefined, ids);
+	} else crossBlock(editor, ord, edgeIdx, dir);
+	return true;
 };
 
 /** Handle Home / End / PageUp / PageDown over block selections, document boundaries, and Shift+End. */
 export const stepEdge = (
 	editor: Editor,
-	key: 'Home' | 'End' | 'PageUp' | 'PageDown',
+	toStart: boolean,
+	page: boolean,
 	extend: boolean
 ): boolean => {
-	const ord = editor.doc.order();
-	const sel = editor.selection;
-	if (!ord.length || !sel) return false;
-	const toStart = key === 'Home' || key === 'PageUp';
-	const isPage = key[0] === 'P';
-	const indices = isBlocks(sel) ? sortedIndices(editor, sel.ids) : null;
-	if (indices && !indices.length) return false;
-
-	if (isPage) {
-		const dir: -1 | 1 = toStart ? 1 : -1;
-		const edgeIdx = skipNonStops(editor, ord, toStart ? 0 : ord.length - 1, dir);
-		const target = ord[edgeIdx];
+	const [doc, ord, sel] = navCtx(editor);
+	if (!ord[0] || !sel) return false;
+	let indices: readonly [number, number] | false | undefined,
+		id: BlockId | undefined,
+		next: Selection | false | '' | undefined;
+	if (isBlocks(sel) && !(indices = bounds(editor, doc, sel.ids))) return false;
+	if (page) {
+		const dir: -1 | 1 = toStart ? 1 : -1,
+			edgeIdx = skipNonStops(editor, ord, toStart ? 0 : ord.length - 1, dir),
+			target = ord[edgeIdx];
 		if (!target) return !!indices;
-		if (!extend) return setStop(editor, stopSel(editor, target, toStart));
-		if (indices)
-			return setStop(
-				editor,
-				blocksSelection(
-					ord
-						.slice(Math.min(edgeIdx, indices[0]!), Math.max(edgeIdx, indices.at(-1)!) + 1)
-						.filter((id) => !isContainer(editor, editor.doc, id))
-				)
+		if (!extend) next = stopSel(editor, target, toStart);
+		else if (indices)
+			next = blocksSelection(
+				ord
+					.slice(min(edgeIdx, indices[0]), max(edgeIdx, indices[1]) + 1)
+					.filter((b) => !isContainer(editor, doc, b))
 			);
-		const edTarget = isVoidBlock(editor, target)
-			? findEditable(editor, ord, edgeIdx + dir, dir)
-			: target;
-		return (
-			!!edTarget &&
-			setStop(
-				editor,
-				rangeSelection(
-					(sel as Extract<Selection, { kind: 'range' }>).anchor,
-					edgePoint(editor, edTarget, toStart)
-				)
-			)
-		);
-	}
-
-	if (indices) {
-		const edgeId = ord[toStart ? indices[0]! : indices.at(-1)!]!;
-		return (
-			isVoidBlock(editor, edgeId) ||
-			setStop(
-				editor,
-				ptSel(edgePoint(editor, edgeId, toStart), extend, edgePoint(editor, edgeId, !toStart))
-			)
-		);
-	}
-	const rSel = sel as Extract<Selection, { kind: 'range' }>;
+		else id = findEditable(editor, ord, edgeIdx, dir);
+	} else if (indices) {
+		if (isVoidBlock(editor, (id = ord[indices[+!toStart]]!))) return true;
+	} else if (extend) id = (sel as Extract<Selection, { kind: 'range' }>).focus.block;
 	return (
-		extend &&
-		setStop(editor, rangeSelection(rSel.anchor, edgePoint(editor, rSel.focus.block, toStart)))
+		!!(next ??=
+			id &&
+			edgeSel(
+				editor,
+				id,
+				toStart,
+				indices ? extend : (sel as Extract<Selection, { kind: 'range' }>).anchor
+			)) && setSel(editor, next as Selection, true)
 	);
 };
 
@@ -204,87 +198,86 @@ export const stepHorizontal = (
 	host: HTMLElement,
 	dir: -1 | 1,
 	extend: boolean,
-	word = false
+	word?: boolean
 ): boolean => {
-	const { doc } = editor;
-	const ord = doc.order();
-	if (!ord.length) return false;
-	const sel = editor.selection;
-	const activeId = isRange(sel) ? sel.focus.block : isBlocks(sel) ? sel.ids[0] : ord[0];
-	const d: -1 | 1 = isRtl((activeId ? blockElOf(host, activeId) : null) ?? host)
-		? (-dir as -1 | 1)
-		: dir;
+	const [doc, ord, sel] = navCtx(editor);
+	if (!ord[0]) return false;
+	const rtlEl =
+			blockElOf(host, isRange(sel) ? sel.focus.block : isBlocks(sel) ? sel.ids[0]! : ord[0]!) ||
+			host,
+		d: -1 | 1 =
+			styleOf(rtlEl)?.direction === 'rtl' ||
+			(rtlEl.style.direction !== 'ltr' && /^rtl$/i.test(ga(closestAttr(rtlEl, 'dir'), 'dir')!))
+				? (-dir as -1 | 1)
+				: dir,
+		back = d < 0;
 
-	if (!sel) return setStop(editor, stopSel(editor, d > 0 ? ord[0]! : ord.at(-1)!, d > 0));
-	if (isBlocks(sel))
-		return (editor.backend.stopCapturing(), stepBlocks(editor, sel.ids, d, extend, word));
+	if (!sel) return setSel(editor, stopSel(editor, ord.at(back ? -1 : 0)!, !back), true);
+	if (isBlocks(sel)) return stepBlocks(editor, doc, ord, sel.ids, d, extend, word);
 
-	const after = (block: BlockId, t: string, off: number): Marks =>
-		d > 0 && off < t.length && t.charCodeAt(off) !== 10
-			? doc.marksAt({ block, offset: off + 1 })
-			: {};
+	const { anchor, focus } = sel,
+		{ block: fb, offset: fo } = focus,
+		text = blockText(doc, fb);
 
-	if (!extend && !isCollapsed(sel)) {
-		const r = orderedRange(doc, sel)!;
-		const pt = d < 0 ? r.start : r.end;
-		const endMarks = d > 0 ? doc.marksAt(pt) : {};
-		const afterMarks = after(pt.block, doc.textOf(pt.block), pt.offset);
-		const exit = (endMarks.code && !afterMarks.code) || (endMarks.link && !afterMarks.link);
-		return setStop(editor, caret(pt.block, pt.offset, exit ? afterMarks : undefined));
+	if (!extend) {
+		const collapsed = isCollapsed(sel),
+			pt = orderedRange(doc, sel)![back ? 'start' : 'end'],
+			{ block: pb, offset: po } = pt,
+			ch = blockText(doc, pb)[po],
+			next: Marks = !back && ch && ch !== '\n' ? marksAtPoint(doc, point(pb, po + 1)) : {},
+			cur =
+				(collapsed ? !word && (!back || !fo || text[fo - 1] === '\n') : !back) &&
+				((collapsed && sel.marks) || marksAtPoint(doc, pt)),
+			exit =
+				cur &&
+				(collapsed
+					? keys(cur).some((k) => cur[k] && next[k] !== cur[k])
+					: (cur.code && !next.code) || (cur.link && !next.link));
+		if (!collapsed || exit)
+			return setSel(editor, ptSel(pt, false, (exit && next) as Marks | false), true);
 	}
-
-	const focus = sel.focus;
-	const text = doc.textOf(focus.block);
-	if (!extend && !word) {
-		const cur = sel.marks ?? doc.marksAt(focus);
-		const atNl = text.charCodeAt(focus.offset - (d < 0 ? 1 : 0)) === 10;
-		const next = atNl ? {} : after(focus.block, text, focus.offset);
-		if ((d > 0 || !focus.offset || atNl) && hasExitMark(cur, next))
-			return setStop(editor, caret(focus.block, focus.offset, next));
-	}
-	editor.backend.stopCapturing();
-	if (d < 0 ? focus.offset <= 0 : focus.offset >= text.length) {
-		const idx = doc.indexOf(focus.block);
-		return idx >= 0 && crossBlock(editor, ord, idx, d, extend, sel.anchor);
+	stopCap(editor);
+	if (back ? !fo : fo >= text.length) {
+		const idx = blockIndex(doc, fb);
+		return idx >= 0 && crossBlock(editor, ord, idx, d, extend && anchor);
 	}
 	if (!word && !text.includes('\uFFFC') && RTL_RE.test(text) && LTR_RE.test(text)) return false;
-	const pt: Point = {
-		block: focus.block,
-		offset: (word ? stepWord : stepGrapheme)(text, focus.offset, d)
-	};
-	return setSel(editor, ptSel(pt, extend, sel.anchor));
+	return setSel(
+		editor,
+		ptSel(point(fb, (word ? stepWord : stepGrapheme)(text, fo, d)), extend && anchor)
+	);
 };
 
-export const isOnVisualEdge = (
+// A possible first soft wrap needs a second measurement only for table
+// navigation. The browser handles this ambiguity in ordinary paragraphs.
+export const visualEdge = (
 	host: HTMLElement | undefined,
 	blockId: BlockId,
 	text: string,
 	offset: number,
 	dir: -1 | 1
-): boolean => {
-	if (dir < 0 ? text.lastIndexOf('\n', offset - 1) !== -1 : text.indexOf('\n', offset) !== -1)
-		return false;
-	const cEl = host && blockElOf(host, blockId)?.querySelector<HTMLElement>(`[${CONTENT_ATTR}]`);
-	const cr = cEl && host ? focusCaretRect(host) : null;
-	if (!cEl || !cr) return true;
-	const br = rectOf(cEl);
-	const cs = styleOf(cEl);
-	const top = br.top + (parseFloat(cs?.paddingTop ?? '') || 0);
-	const bot = br.bottom - (parseFloat(cs?.paddingBottom ?? '') || 0);
-	return (
-		bot - top <= cr.height * 1.6 || (dir < 0 ? cr.top - top : bot - cr.bottom) <= cr.height * 0.9
-	);
+): boolean | HTMLElement => {
+	const back = dir < 0;
+	if (text.slice(back ? 0 : offset, back ? offset : 1 / 0).includes('\n')) return false;
+	const cEl = host && qsAttr(blockElOf(host, blockId), CONTENT_ATTR),
+		cr = cEl && focusCaretRect(host);
+	if (!cr) return true;
+	const br = rectOf(cEl),
+		cs = styleOf(cEl),
+		pad = (v?: string) => parseFloat(v!) || 0,
+		top = br.top + pad(cs?.paddingTop),
+		bot = br.bottom - pad(cs?.paddingBottom),
+		h = cr.height,
+		gap = back ? cr.top - top : bot - cr.bottom;
+	return bot - top <= h * 1.6 || gap <= h * 0.9 || (back && gap < h * 2.5 && cEl);
 };
 
-export const edgeParagraph = (editor: Editor, dir: -1 | 1): boolean => {
-	if (editor.readonly) return false;
-	editor.backend.stopCapturing();
-	const ok = !!editor.transact(
-		(tx) => !!insertDefaultInTx(editor, tx, null, dir < 0 ? 0 : tx.doc.children(null).length)
+export const edgeParagraph = (editor: Editor, dir: -1 | 1): boolean =>
+	!isReadonly(editor) &&
+	runIsolated(
+		editor,
+		(tx) => !!insertDefaultInTx(editor, tx, null, dir < 0 ? 0 : childrenOf(tx.doc, null).length)
 	);
-	editor.backend.stopCapturing();
-	return ok;
-};
 
 export const exitContainerVertical = (
 	editor: Editor,
@@ -295,13 +288,15 @@ export const exitContainerVertical = (
 	extend: boolean,
 	anchor: Point
 ): boolean => {
-	let i = fromIdx + dir;
-	while (ord[i] && (ord[i] === containerId || isDescendantOf(editor.doc, ord[i]!, containerId)))
-		i += dir;
-	i = skipNonStops(editor, ord, i, dir);
-	return ord[i]
-		? crossBlock(editor, ord, i - dir, dir, extend, anchor)
-		: !extend && (dir > 0 || isCollapsed(editor.selection)) && edgeParagraph(editor, dir);
+	const doc = edDoc(editor);
+	for (
+		let id;
+		(id = ord[(fromIdx += dir)]) && (id === containerId || isDescendantOf(doc, id, containerId));
+	);
+	return (
+		crossBlock(editor, ord, fromIdx - dir, dir, extend && anchor) ||
+		(!extend && (dir > 0 || isCollapsed(selectionOf(editor))) && edgeParagraph(editor, dir))
+	);
 };
 
 type VerticalExitFn = (
@@ -317,13 +312,16 @@ type VerticalExitFn = (
 ) => boolean | null;
 export const registerVerticalExit = portSetter<VerticalExitFn>('vExit');
 
-const isEdgeBlock = (editor: Editor, id: BlockId, lead: boolean) => {
-	const b = editor.doc.block(id);
-	if (!b) return false;
-	if (editor.doc.parentOf(id) !== null) return true;
-	if (!lead) return b.type !== editor.defaultBlockType;
-	const r = editor.roleOf(b.type);
-	return !!(r?.void || r?.container || r?.island) || b.type === 'callout';
+const isEdgeBlock = (editor: Editor, doc: DocView, id: BlockId, lead: boolean) => {
+	const b = blockOf(doc, id),
+		t = b?.type;
+	return (
+		t &&
+		(b.parent ||
+			(lead
+				? isSpecialRole(roleFor(editor, t), true) || t === 'callout'
+				: t !== defaultTypeOf(editor)))
+	);
 };
 
 /** Vertical boundary navigation: crosses block boundaries cleanly at block start/end, exits columns/last-stops, or steps across void blocks. */
@@ -333,119 +331,111 @@ export const stepVertical = (
 	extend: boolean,
 	host?: HTMLElement
 ): boolean => {
-	const { doc } = editor;
-	const ord = doc.order();
-	const sel = editor.selection;
-	if (!ord.length || !sel) return false;
+	const [doc, ord, sel] = navCtx(editor);
+	if (!ord[0] || !sel) return false;
+	const back = dir < 0;
 	if (isBlocks(sel)) {
-		const indices = sortedIndices(editor, sel.ids);
+		const ids = sel.ids,
+			id = ids[0]!;
 		if (
-			dir < 0 &&
+			back &&
 			!extend &&
-			sel.ids.length === 1 &&
-			indices.length &&
-			skipNonStops(editor, ord, indices[0]! - 1, -1) < 0 &&
-			isEdgeBlock(editor, ord[indices[0]!]!, true)
+			!ids[1] &&
+			skipNonStops(editor, ord, blockIndex(doc, id) - 1, -1) < 0 &&
+			isEdgeBlock(editor, doc, id, true)
 		)
 			return edgeParagraph(editor, -1);
-		return (editor.backend.stopCapturing(), stepBlocks(editor, sel.ids, dir, extend));
+		return stepBlocks(editor, doc, ord, ids, dir, extend);
 	}
 
-	const r = orderedRange(doc, sel)!;
-	const edge = extend ? sel.focus : dir < 0 ? r.start : r.end;
-	const atBoundary = dir < 0 ? edge.offset <= 0 : edge.offset >= doc.lengthOf(edge.block);
-	const idx = doc.indexOf(edge.block);
+	const { anchor, focus } = sel,
+		edgePt = extend ? focus : orderedRange(doc, sel)![back ? 'start' : 'end'],
+		{ block: eb, offset: eo } = edgePt,
+		atBoundary = back ? !eo : eo >= blockLength(doc, eb),
+		idx = blockIndex(doc, eb);
 	if (idx < 0) return false;
 
-	const onEdge =
-		atBoundary || isOnVisualEdge(host, edge.block, doc.textOf(edge.block), edge.offset, dir);
-	const adjIdx = skipNonStops(editor, ord, idx + dir, dir);
+	const onEdge = atBoundary || visualEdge(host, eb, blockText(doc, eb), eo, dir) === true,
+		adjIdx = skipNonStops(editor, ord, idx + dir, dir),
+		exitRes = (portsOf(editor).vExit as VerticalExitFn | undefined)?.(
+			editor,
+			ord,
+			eb,
+			idx,
+			dir,
+			extend,
+			onEdge,
+			adjIdx,
+			anchor
+		);
+	if (exitRes != null) return exitRes;
+	if (!onEdge) return false;
+	const collapsed = isCollapsed(sel),
+		adj = ord[adjIdx],
+		// Extending from a paragraph boundary onto a void selects that block.
+		// A pre-existing text range continues across it to the next text stop.
+		adjacent = adj && isVoidBlock(editor, adj);
 
-	const exitRes = (portsOf(editor).vExit as VerticalExitFn | undefined)?.(
-		editor,
-		ord,
-		edge.block,
-		idx,
-		dir,
-		extend,
-		onEdge,
-		adjIdx,
-		sel.anchor
-	);
-	if (exitRes !== undefined && exitRes !== null) return exitRes;
-
-	if (!extend && onEdge && (dir > 0 ? adjIdx >= ord.length : adjIdx < 0 && isCollapsed(sel))) {
-		if (isEdgeBlock(editor, edge.block, dir < 0)) return edgeParagraph(editor, dir);
+	if (!extend && !adj && (!back || collapsed)) {
+		if (isEdgeBlock(editor, doc, eb, back)) return edgeParagraph(editor, dir);
 		if (!atBoundary) return false;
 	}
 
-	if (!atBoundary) {
-		if (!host || !onEdge) return false;
-		const bEl = blockElOf(host, edge.block);
-		if (
-			![...(bEl?.children ?? [])].some(
-				(c) => !hasAttr(c, CONTENT_ATTR) && !hasAttr(c, CHILDREN_ATTR)
-			) &&
-			(!ord[adjIdx] || !isVoidBlock(editor, ord[adjIdx]!))
-		)
-			return false;
-	}
+	if (
+		!atBoundary &&
+		(!host ||
+			(!adjacent &&
+				![...(blockElOf(host, eb)?.children ?? [])].some(
+					(c) => !hasAttr(c, CONTENT_ATTR) && !hasAttr(c, CHILDREN_ATTR)
+				)))
+	)
+		return false;
 
-	editor.backend.stopCapturing();
+	stopCap(editor);
 	return (
-		crossBlock(editor, ord, idx, dir, extend, sel.anchor) ||
-		(!extend && !isCollapsed(sel) && setSel(editor, caret(edge.block, edge.offset)))
+		crossBlock(editor, ord, idx, dir, extend && !(collapsed && atBoundary && adjacent) && anchor) ||
+		(!extend && !collapsed && setSel(editor, ptSel(edgePt)))
 	);
 };
 
 /** Progressive Mod+A ladder: block text → block/table → layout/table container → all blocks (`sel.blocks.exact`). */
 export const selectAll = (editor: Editor): boolean => {
-	const { doc } = editor;
-	const ord = doc.order();
-	if (!ord.length) return false;
-	const sel = editor.selection;
-	let target: BlockId | null = null;
-	let expand = false;
-	if (isRange(sel) && sel.anchor.block === sel.focus.block) {
-		const id = sel.anchor.block;
-		const len = doc.lengthOf(id);
-		const r = orderedRange(doc, sel)!;
-		if (len > 0 && (r.start.offset || r.end.offset !== len))
-			return setSel(editor, rangeSelection({ block: id, offset: 0 }, { block: id, offset: len }));
-		target = findAncestor(doc, id, (c) => !!roleOfBlock(editor, c)?.table) ?? id;
-		expand = target !== id;
-	} else if (isBlocks(sel) && sel.ids[0]) {
-		target = findAncestor(doc, sel.ids[0], (c) => {
+	const [doc, ord, sel] = navCtx(editor);
+	if (!ord[0]) return false;
+	const a = isRange(sel) && sel.anchor,
+		rb = a && a.block,
+		inBlk = !!rb && rb === sel.focus.block,
+		sIds = (inBlk ? [rb] : isBlocks(sel) && sel.ids) as readonly BlockId[] | undefined;
+	if (inBlk) {
+		const ao = a.offset,
+			fo = sel.focus.offset,
+			len = blockLength(doc, rb);
+		if (len && (min(ao, fo) || max(ao, fo) !== len))
+			return setSel(editor, edgeSel(editor, rb, false, true));
+	}
+	const anc =
+		sIds?.[0] &&
+		findAncestor(doc, sIds[0], (c) => {
 			const r = roleOfBlock(editor, c);
 			return (
-				(!!r?.layout || !!r?.table || (!r?.container && sel.ids.length > 1)) &&
-				sel.ids.every((id) => isDescendantOf(doc, id, c))
+				!!(r?.table || (!inBlk && (r?.layout || (!r?.container && sIds[1])))) &&
+				sIds.every((id) => isDescendantOf(doc, id, c))
 			);
 		});
-		expand = !!target;
-	}
-	let ids: readonly BlockId[] = target ? [target] : ord;
-	if (target && expand) {
-		const sub = [target];
-		for (let i = 0; i < sub.length; i++) sub.splice(i + 1, 0, ...doc.children(sub[i]!));
-		ids = sub;
-	}
-	return setSel(editor, blocksSelection(ids));
+	return setSel(
+		editor,
+		blocksSelection(
+			anc ? ord.filter((id) => id === anc || isDescendantOf(doc, id, anc)) : inBlk ? sIds! : ord
+		)
+	);
 };
 
 /** Escape: collapses block/expanded selection to a caret, or blurs host when already collapsed. */
 export const handleEscape = (editor: Editor, host: HTMLElement): boolean => {
-	const sel = editor.selection;
-	if (isBlocks(sel)) {
-		const { doc } = editor;
-		const ord = doc.order();
-		const idx = doc.indexOf(sel.ids[0]!);
-		const next = findEditable(editor, ord, idx, 1);
-		const prev = next ? null : findEditable(editor, ord, idx - 1, -1);
-		const to = next ? caret(next, 0) : prev ? caret(prev, doc.lengthOf(prev)) : null;
-		editor.setSelection(to);
-		if (!to) host.blur();
-		return true;
-	}
-	return !(isRange(sel) && !isCollapsed(sel)) && (host.blur(), true);
+	const [doc, ord, sel] = navCtx(editor);
+	if (!isBlocks(sel)) return !isExpanded(sel) && (host.blur(), true);
+	const idx = blockIndex(doc, sel.ids[0]!),
+		next = findEditable(editor, ord, idx, 1),
+		hit = next || findEditable(editor, ord, idx - 1, -1);
+	return setSel(editor, hit ? edgeSel(editor, hit, !!next) : (host.blur(), null));
 };

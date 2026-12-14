@@ -346,6 +346,8 @@ describe.each(backends)('ProseMirror & Slate parity (%s backend)', (backendName,
 		expect(moveBlocksStep(ed, ['a', 'c'], 1)).toBe(true);
 		// Both 'a' and 'c' move down 1 slot without dragging 'b'
 		expect(ed.doc.children(null)).toEqual(['b', 'a', 'd', 'c']);
+		expect(moveBlocksStep(ed, ['a', 'c'], -1)).toBe(true);
+		expect(ed.doc.children(null)).toEqual(['a', 'b', 'c', 'd']);
 		ed.destroy();
 	});
 

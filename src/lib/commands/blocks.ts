@@ -1,7 +1,18 @@
+import { newSet } from '../utils/collections.js';
+import {
+	roleFor,
+	runCommand,
+	blockIndex,
+	blockLength,
+	blockOf,
+	blockPosition,
+	childrenOf,
+	parentOfBlock
+} from '../core/access.js';
 import { blockToSpec, hasKeys, pruneMoveIds } from '../core/local.js';
 import { blocksSelection, caret } from '../core/selection.js';
 import type { BlockId, BlockSpec, Editor, Marks, Tx } from '../core/types.js';
-import { NON_INHERIT_MARK, outdentInTx, resetDataOf } from './text.js';
+import { clearMarksPatch, isSpecialRole, outdentInTx, resetDataOf } from './text.js';
 
 export { outdentInTx };
 
@@ -13,10 +24,7 @@ export const insertBlocks = (
 ): readonly BlockId[] => editor.transact((tx) => tx.insert(parent, index, specs)) ?? [];
 
 export const deleteBlocks = (editor: Editor, ids: readonly BlockId[], promote = false): boolean =>
-	!!editor.transact((tx) => {
-		tx.remove(ids, promote);
-		return true;
-	});
+	runCommand(editor, (tx) => (tx.remove(ids, promote), true));
 
 export const moveBlocks = (
 	editor: Editor,
@@ -24,62 +32,61 @@ export const moveBlocks = (
 	parent: BlockId | null,
 	index: number
 ): boolean =>
-	editor.canPlace(ids, parent) && !!editor.transact((tx) => (tx.move(ids, parent, index), true));
+	editor.canPlace(ids, parent) && runCommand(editor, (tx) => (tx.move(ids, parent, index), true));
 
 export const prepareCodeInTx = (editor: Editor, tx: Tx, id: BlockId, fromRuns = false): void => {
-	const d = tx.doc;
-	const blk = d.block(id);
+	const d = tx.doc,
+		blk = blockOf(d, id);
 	if (!blk) return;
-	const kids = d.children(id);
-	const pos = d.positionOf(id);
-	if (kids.length && pos) tx.move(kids, pos.parent, pos.index + 1);
-	const len = d.lengthOf(id);
+	const kids = childrenOf(d, id),
+		pos = blockPosition(d, id);
+	if (kids[0] && pos) tx.move(kids, pos.parent, pos.index + 1);
+	const len = blockLength(d, id);
 	if (!len) return;
-	const clear: Marks = {};
-	if (fromRuns) {
-		for (const r of blk.runs)
-			if (!('atom' in r) && r.marks) for (const k in r.marks) clear[k] = null;
-	} else {
-		for (const k of editor.marks.keys()) if (!NON_INHERIT_MARK.test(k)) clear[k] = null;
-	}
+	const clear: Marks = fromRuns ? {} : clearMarksPatch(editor);
+	if (fromRuns)
+		for (const r of blk.runs) if (!('atom' in r)) for (const k in r.marks) clear[k] = null;
 	if (hasKeys(clear)) tx.format(id, 0, len, clear);
 };
 
 export const setBlockType = (editor: Editor, id: BlockId, type: string): boolean =>
-	!!editor.transact((tx) => {
-		const blk = tx.doc.block(id);
-		if (!blk) return false;
-		const reset = blk.type !== type ? resetDataOf(editor, blk.type) : undefined;
-		if (type === 'code' && blk.type !== 'code') prepareCodeInTx(editor, tx, id);
-		return (tx.patch(id, { type, ...(reset ? { data: reset } : {}) }), true);
+	runCommand(editor, (tx) => {
+		const bt = blockOf(tx.doc, id)?.type;
+		if (!bt) return;
+		let data: Record<string, unknown> | undefined;
+		if (bt !== type) {
+			if (type === 'code') prepareCodeInTx(editor, tx, id);
+			data = resetDataOf(editor, bt);
+		}
+		return (tx.patch(id, { type, ...(data && { data }) }), true);
 	});
 
 export const setBlockData = (
 	editor: Editor,
 	id: BlockId | null,
 	data: Record<string, unknown>
-): boolean => !!editor.transact((tx) => (tx.patch(id, { data }), true));
+): boolean => runCommand(editor, (tx) => (tx.patch(id, { data }), true));
 
 /** Indent a block under its previous sibling. */
 export const nestBlock = (editor: Editor, id: BlockId): boolean =>
-	!!editor.transact((tx) => {
-		const d = tx.doc;
-		const pos = d.positionOf(id);
-		const prev = pos && pos.index > 0 ? d.children(pos.parent)[pos.index - 1] : undefined;
+	runCommand(editor, (tx) => {
+		const d = tx.doc,
+			pos = blockPosition(d, id),
+			prev = pos?.index && childrenOf(d, pos.parent)[pos.index - 1];
 		return (
-			!!prev && editor.canPlace([id], prev) && (tx.move([id], prev, d.children(prev).length), true)
+			prev && editor.canPlace([id], prev) && (tx.move([id], prev, childrenOf(d, prev).length), true)
 		);
 	});
 
 /** Outdent a block to sit right after its parent, adopting any following siblings as its children. */
 export const unnestBlock = (editor: Editor, id: BlockId): boolean =>
-	!!editor.transact((tx) => outdentInTx(editor, tx, id));
+	runCommand(editor, (tx) => outdentInTx(editor, tx, id));
 
 export const rootBlockIds = (doc: Editor['doc'], raw: readonly BlockId[]): BlockId[] =>
 	pruneMoveIds(
-		raw.filter((id) => doc.block(id) !== undefined),
-		(id) => doc.parentOf(id)
-	).sort((a, b) => doc.indexOf(a) - doc.indexOf(b));
+		raw.filter((id) => blockOf(doc, id)),
+		(id) => parentOfBlock(doc, id)
+	).sort((a, b) => blockIndex(doc, a) - blockIndex(doc, b));
 
 /** Move one or more sibling blocks up (`-1`) or down (`1`) by one slot. */
 export const moveBlocksStep = (
@@ -87,52 +94,47 @@ export const moveBlocksStep = (
 	rawIds: readonly BlockId[],
 	dir: -1 | 1
 ): boolean => {
-	const { doc } = editor;
-	const ids = rootBlockIds(doc, rawIds);
-	if (!ids.length) return false;
-	const parent = doc.parentOf(ids[0]!);
-	if (ids.some((id) => doc.parentOf(id) !== parent)) return false;
-	const siblings = doc.children(parent);
-	const first = siblings.indexOf(ids[0]!);
-	if (dir < 0) return first > 0 && moveBlocks(editor, ids, parent, first - 1);
-	if (siblings.indexOf(ids.at(-1)!) >= siblings.length - 1) return false;
-	const idSet = new Set(ids);
-	const runs: [number, number][] = [];
-	for (let i = 0; i < siblings.length; i++) {
-		if (!idSet.has(siblings[i]!)) continue;
-		const start = i;
-		while (i + 1 < siblings.length && idSet.has(siblings[i + 1]!)) i++;
-		runs.push([start, i]);
-	}
-	return !!editor.transact((tx) => {
-		let moved = false;
-		for (let r = runs.length - 1; r >= 0; r--) {
-			const [start, end] = runs[r]!;
-			const nextSib = siblings[end + 1];
-			if (nextSib && editor.canPlace([nextSib], parent))
-				(tx.move([nextSib], parent, start), (moved = true));
+	const { doc } = editor,
+		ids = rootBlockIds(doc, rawIds);
+	if (!ids[0]) return false;
+	const parent = parentOfBlock(doc, ids[0]),
+		siblings = childrenOf(doc, parent),
+		selected = newSet(ids),
+		up = dir < 0;
+	if (
+		ids.some((id) => parentOfBlock(doc, id) !== parent) ||
+		selected.has(siblings.at(up ? 0 : -1)!)
+	)
+		return false;
+	// Move each contiguous run past its neighbour. Disjoint runs occupy
+	// independent slots, so no intermediate index correction is necessary.
+	return runCommand(editor, (tx) => {
+		for (let i = 0; siblings[i]; i++) {
+			if (!selected.has(siblings[i]!)) continue;
+			const start = i;
+			while (selected.has(siblings[i + 1]!)) i++;
+			const moving = up ? siblings.slice(start, i + 1) : [siblings[i + 1]!];
+			if (editor.canPlace(moving, parent)) tx.move(moving, parent, start - +up);
 		}
-		return moved;
+		return tx.ops[0];
 	});
 };
 
 /** Duplicate one or more blocks (with their subtrees) right below the last selected block. */
 export const duplicateBlocks = (editor: Editor, rawIds: readonly BlockId[]): readonly BlockId[] =>
 	editor.transact((tx) => {
-		const d = tx.doc;
-		const ids = rootBlockIds(d, rawIds);
-		const lastPos = ids.length ? d.positionOf(ids.at(-1)!) : null;
-		if (!lastPos || !editor.canPlace(ids, lastPos.parent)) return [];
-		const specs = ids.map((id) => blockToSpec(d, id, false, true)).filter(Boolean) as BlockSpec[];
-		const created = tx.insert(lastPos.parent, lastPos.index + 1, specs);
-		if (created.length) {
-			const r = editor.roleOf(specs[0]!.type);
+		const d = tx.doc,
+			ids = rootBlockIds(d, rawIds),
+			lastPos = ids[0] && blockPosition(d, ids.at(-1)!);
+		if (!lastPos || !editor.canPlace(ids, lastPos.parent)) return;
+		const specs = ids.map((id) => blockToSpec(d, id, false, true)!),
+			created = tx.insert(lastPos.parent, lastPos.index + 1, specs);
+		if (created[0])
 			tx.select(
-				created.length === 1 && !r?.void && !r?.container
-					? caret(created[0]!, 0)
-					: blocksSelection(created)
+				created[1] || isSpecialRole(roleFor(editor, specs[0]!.type))
+					? blocksSelection(created)
+					: caret(created[0], 0)
 			);
-		}
 		return created;
 	}) ?? [];
 

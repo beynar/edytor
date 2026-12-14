@@ -1,6 +1,7 @@
+import { isReadonly } from '../core/editor.js';
 import { findAncestor, isHiddenInToggle } from '../commands/text.js';
-import { portsOf, runsText } from '../core/local.js';
-import { caret, comparePoint, rangeSelection } from '../core/selection.js';
+import { portsOf } from '../core/local.js';
+import { caret, comparePoint, rangeSelection, point } from '../core/selection.js';
 import type { BlockDecorator, BlockId, DocView, Editor, Plugin, Tx } from '../core/types.js';
 import { edAttr } from '../view/domSelection.js';
 import { createEmitter, escapeRegex, stopCap } from './dom.js';
@@ -54,27 +55,32 @@ const compile = (
 ): [RegExp | null, string | null] => {
 	if (!query) return [null, null];
 	const core = opts.regex ? query : escapeRegex(query);
+	const flags = (global ? 'g' : 'y') + (opts.caseSensitive ? '' : 'i');
+	const word = '[\\p{L}\\p{M}\\p{N}\\p{Pc}]';
 	try {
-		return [
-			RegExp(
-				opts.wholeWord ? `\\b(?:${core})\\b` : core,
-				(global ? 'g' : '') + (opts.caseSensitive ? '' : 'i')
-			),
-			null
-		];
+		try {
+			return [
+				RegExp(opts.wholeWord ? `(?<!${word})(?:${core})(?!${word})` : core, flags + 'u'),
+				null
+			];
+		} catch {
+			// Legacy patterns may use identity escapes or unmatched literal brackets.
+			return [RegExp(opts.wholeWord ? `\\b(?:${core})\\b` : core, flags), null];
+		}
 	} catch (err) {
-		return [null, err instanceof Error ? err.message : `${err}`];
+		return [null, (err as SyntaxError).message];
 	}
 };
 
+const unsafeText = /[\uFFFC\uD800-\uDFFF]/u;
+
 const scanBlock = (block: BlockId, text: string, re: RegExp): FindMatch[] => {
-	if (!text) return [];
 	const out: FindMatch[] = [];
-	re.lastIndex = 0;
-	for (let m: RegExpExecArray | null; (m = re.exec(text)); )
-		m[0].length
-			? out.push({ block, start: m.index, end: m.index + m[0].length, text: m[0] })
-			: re.lastIndex++;
+	// A zero-length match still has to advance by one complete code point.
+	for (let m; (m = re.exec(text)); ) {
+		if (m[0]) out.push({ block, start: m.index, end: re.lastIndex, text: m[0] });
+		else re.lastIndex += text.codePointAt(m.index)! > 65535 ? 2 : 1;
+	}
 	return out;
 };
 
@@ -103,33 +109,20 @@ export const createFindController = (editor: Editor): FindController => {
 	let stale = false;
 	let destroyed = false;
 
-	const cache = new Map<BlockId, [string, FindMatch[]]>();
+	const cache = new Map<BlockId, [string, FindMatch[], number]>();
 	let lit = new Set<BlockId>();
-	let mountCount = 0;
+
 	let mountOwned = false;
 	const cleanups = new Set<() => void>();
 
-	const scan = (id: BlockId, text: string): FindMatch[] => {
-		if (!compiled || !text) return [];
-		const hit = cache.get(id);
-		if (hit?.[0] === text) return hit[1];
-		const list = scanBlock(id, text, compiled);
-		return (cache.set(id, [text, list]), list);
-	};
-
-	const pt = (m: FindMatch, end?: 1) => ({ block: m.block, offset: end ? m.end : m.start });
+	const pt = (m: FindMatch, end?: 1) => point(m.block, end ? m.end : m.start);
 	const deco: BlockDecorator = (block) => {
-		if (!isOpen || !compiled || isHiddenInToggle(d, block.id)) return null;
-		const list = scan(block.id, runsText(block.runs));
-		if (!list.length) return null;
-		const base = Math.max(
-				0,
-				matches.findIndex((m) => m.block === block.id)
-			),
-			act = matches[activeIndex];
+		const entry = isOpen && cache.get(block.id);
+		if (!entry || !entry[1].length || isHiddenInToggle(d, block.id)) return null;
+		const [, list, base] = entry;
 		return {
 			inline: list.map(({ block: b, start, end }, i) => {
-				const on = act?.block === b && act.start === start && act.end === end;
+				const on = base + i === activeIndex;
 				return {
 					from: start,
 					to: end,
@@ -145,7 +138,7 @@ export const createFindController = (editor: Editor): FindController => {
 		};
 	};
 
-	const decos = () => portsOf(editor).decos as Set<BlockDecorator> | undefined;
+	const decos = portsOf(editor).decos as Set<BlockDecorator> | undefined;
 	const snapshot = (): FindState => ({
 		open: isOpen,
 		query,
@@ -171,8 +164,19 @@ export const createFindController = (editor: Editor): FindController => {
 		recompile?: boolean | number
 	) => {
 		stale = false;
-		if (recompile) (([compiled, error] = compile(query, options)), cache.clear());
-		matches = compiled ? d.order().flatMap((id) => scan(id, d.textOf(id))) : [];
+		if (recompile) [compiled, error] = compile(query, options);
+		matches = [];
+		if (compiled)
+			for (const id of d.order()) {
+				let entry = cache.get(id);
+				if (recompile || !entry) {
+					const text = entry?.[0] ?? d.textOf(id);
+					cache.set(id, (entry = [text, scanBlock(id, text, compiled), 0]));
+				}
+				entry[2] = matches.length;
+				for (const hit of entry[1]) matches.push(hit);
+			}
+		else cache.clear();
 		if (!matches.length) return void (activeIndex = -1);
 		const idx = preferAfter
 			? matches.findIndex((m) => comparePoint(d, pt(m), preferAfter) >= 0)
@@ -183,9 +187,9 @@ export const createFindController = (editor: Editor): FindController => {
 	const selectMatch = (m: FindMatch) => editor.setSelection(rangeSelection(pt(m), pt(m, 1)));
 
 	const offChange = editor.onChange((c) => {
-		if (destroyed || internal || !query) return;
+		if (!compiled) return;
 		for (const id of [...c.removed, ...c.dirty]) cache.delete(id);
-		if (!isOpen) return void (stale = true);
+		if (internal || !isOpen) return void (stale = true);
 		recompute();
 		emit();
 		syncDecos(1);
@@ -202,20 +206,20 @@ export const createFindController = (editor: Editor): FindController => {
 
 	const reveal = (blockId: BlockId) => {
 		const closed: BlockId[] = [];
-		if (!editor.readonly)
+		if (!isReadonly(editor))
 			findAncestor(
 				d,
 				blockId,
 				(cur, b) => (b?.type === 'toggle' && !b.data?.open && closed.push(cur), false)
 			);
-		return (
-			!!closed.length &&
-			(txInternal(
-				(tx) => closed.forEach((id) => tx.patch(id, { data: { open: true } })),
-				'find-reveal'
-			),
-			true)
+		if (!closed.length) return false;
+		txInternal(
+			(tx) => closed.forEach((id) => tx.patch(id, { data: { open: true } })),
+			'find-reveal'
 		);
+		// A hook can change text or remove the match while opening its parent.
+		ready();
+		return true;
 	};
 
 	const ready = () => (stale && recompute(), matches.length),
@@ -225,9 +229,10 @@ export const createFindController = (editor: Editor): FindController => {
 		if (destroyed || !ready()) return null;
 		const prevBlock = matches[activeIndex]?.block,
 			len = matches.length;
-		activeIndex = activeIndex < 0 ? (delta > 0 ? 0 : len - 1) : (activeIndex + delta + len) % len;
-		const m = matches[activeIndex]!,
-			opened = reveal(m.block);
+		activeIndex = (activeIndex + delta + len) % len;
+		const opened = reveal(matches[activeIndex]!.block),
+			m = matches[activeIndex];
+		if (!m) return (syncEmit(), null);
 		selectMatch(m);
 		opened
 			? syncDecos()
@@ -236,51 +241,69 @@ export const createFindController = (editor: Editor): FindController => {
 	};
 
 	const applyReplace = (all: boolean, rep: string) => {
-		if (destroyed || editor.readonly || !ready()) return 0;
-		const cur = matches[activeIndex],
-			targets = all ? matches : cur ? [cur] : [];
-		if (!targets.length) return 0;
+		if (destroyed || isReadonly(editor) || !ready()) return 0;
+		const targets = all ? matches : [matches[activeIndex]!];
 		let after: { block: BlockId; offset: number } | undefined;
 		stopCap(editor);
-		const re = options.regex ? compile(query, options, false)[0] : null,
+		const re = options.regex && rep.includes('$') ? compile(query, options, false)[0] : null,
+			context = /\(\?<?[!=]|\\[bB]|[$^]/.test(query) || /\$['`]/.test(rep),
 			res = txInternal((tx) => {
+				let count = 0;
 				for (let i = targets.length; i--; ) {
-					const m = targets[i]!,
-						text = re ? m.text.replace(re, rep) : rep;
+					const m = targets[i]!;
+					// A text substitution cannot reconstruct an inline object from its placeholder.
+					if ((re && rep === '$&') || unsafeText.test(m.text)) continue;
+					let text = rep;
+					if (re) {
+						// Only assertions and prefix/suffix replacements need the original block.
+						const source = context ? cache.get(m.block)![0] : m.text;
+						const at = (re.lastIndex = context ? m.start : 0);
+						text = source.replace(re, rep);
+						if (context) text = text.slice(at, text.length - source.length + m.end);
+					}
+					if (text === m.text || unsafeText.test(text)) continue;
+					count++;
 					tx.splice(
 						m.block,
 						m.start,
 						m.end - m.start,
 						text || undefined,
-						d.marksAt({ block: m.block, offset: m.start + 1 })
+						d.marksAt(point(m.block, m.start + 1))
 					);
 					if (!i) {
 						const off = m.start + text.length;
-						if (!all) after = { block: m.block, offset: off };
+						if (!all) after = point(m.block, off);
 						tx.select(caret(m.block, off));
 					}
 				}
-				return targets.length;
+				return count;
 			});
 		stopCap(editor);
-		return res ? (cache.clear(), recompute(after), syncEmit(), res) : 0;
+		if (res) {
+			recompute(after);
+			syncEmit();
+		} else if (!all) step(1);
+		return res ?? 0;
 	};
 
 	const controller: FindController = {
 		open: () => {
 			if (destroyed) return;
-			const was = isOpen;
-			isOpen = true;
-			recompute(undefined, !compiled && !!query);
-			syncDecos();
-			if (!was || matches.length) emit();
+			if (!isOpen || matches.length) {
+				isOpen = true;
+				recompute();
+				syncEmit();
+			}
 		},
 		close: () => {
 			if (destroyed || !isOpen) return;
 			const m = matches[activeIndex];
 			isOpen = false;
 			syncDecos();
-			if (m) (reveal(m.block), selectMatch(m));
+			if (m) {
+				reveal(m.block);
+				if (matches[activeIndex]) selectMatch(matches[activeIndex]!);
+			}
 			emit();
 		},
 		setQuery: (q, opts) => {
@@ -298,10 +321,9 @@ export const createFindController = (editor: Editor): FindController => {
 		state: snapshot,
 		subscribe,
 		mountHighlights: (_host, contentOf) => {
-			const set = decos();
-			if (!mountCount++ && set && !set.has(deco)) (set.add(deco), (mountOwned = true));
+			if (!cleanups.size && decos && !decos.has(deco)) (decos.add(deco), (mountOwned = true));
 			const scroll = () => {
-				const act = isOpen ? matches[activeIndex] : null;
+				const act = isOpen && matches[activeIndex];
 				act &&
 					contentOf(act.block)
 						?.querySelector(`[${FP}active]`)
@@ -312,7 +334,7 @@ export const createFindController = (editor: Editor): FindController => {
 			const cleanup = () => {
 				if (!cleanups.delete(cleanup)) return;
 				off();
-				if (!--mountCount && mountOwned) ((mountOwned = false), set?.delete(deco), syncDecos());
+				if (!cleanups.size && mountOwned) ((mountOwned = false), decos?.delete(deco), syncDecos());
 			};
 			return (cleanups.add(cleanup), cleanup);
 		},
@@ -321,9 +343,9 @@ export const createFindController = (editor: Editor): FindController => {
 			destroyed = true;
 			offChange();
 			cleanups.forEach((fn) => fn());
-			decos()?.delete(deco);
-			if (lit.size) editor.invalidate([...lit]);
-			lit.clear();
+			decos?.delete(deco);
+			isOpen = false;
+			syncDecos();
 			cache.clear();
 			clearListeners();
 			if (km.find === controller) delete km.find;
@@ -337,8 +359,7 @@ export const createFindController = (editor: Editor): FindController => {
 
 /** Plugin registering a WeakMap-backed Find & Replace controller bound to `Mod+F` (and `Escape` when open). */
 export const findPlugin = (): Plugin => (editor) => {
-	const ctrl =
-		(portsOf(editor.keymap).find as FindController | undefined) ?? createFindController(editor);
+	const ctrl = findControllerOf(editor) ?? createFindController(editor);
 	return {
 		keymap: {
 			'mod+f': () => (ctrl.open(), true),

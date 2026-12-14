@@ -761,6 +761,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	let ptrTouch = false;
 	let savedCe: string | null = null;
 	let lpTimer: ReturnType<typeof setTimeout> | null = null;
+	let lastTouchStartAt = 0;
 	let lastTargetKey = '';
 	let suppressClick = false;
 	let ghostEl: HTMLElement | null = null;
@@ -934,13 +935,33 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		updateDropAt(e.clientX, e.clientY, e.target);
 	};
 
+	const isVoidTouchBlock = (id: BlockId): boolean => {
+		const b = blockOf(model, id);
+		return !!(b && roleFor(editor, b.type)?.void);
+	};
+	const canTouchLongPress = (id: BlockId): boolean => {
+		const sel = selectionOf(editor);
+		// Never hijack an active expanded text selection (model or DOM handles).
+		if (isRange(sel) && !isCollapsed(sel)) return false;
+		const domSel = getSelectionFor(host);
+		if (domSel && domSel.rangeCount > 0 && !domSel.isCollapsed) return false;
+		// While actively editing text (host focused / soft keyboard open), reserve long-press on text
+		// blocks for native iOS/Android word selection & loupe; void blocks remain draggable anytime.
+		if (doc.activeElement === host && !isBlocks(sel) && !isVoidTouchBlock(id)) return false;
+		return true;
+	};
+
 	const onTouchStart = (e: TouchEvent) => {
 		clearLp();
 		if (destroyed || isReadonly(editor) || e.touches.length !== 1) return;
 		// Recover cleanly if a previous touch drag lost its touchend (e.g. OS gesture / overlay).
 		if (ptrDragging) finishPointerDrag(false);
+		const nowTs = Date.now();
+		const isMultiTap = nowTs - lastTouchStartAt < 450;
+		lastTouchStartAt = nowTs;
+		if (isMultiTap) return;
 		const blockId = resolveTouchBlockId(e.target);
-		if (!blockId || !findBlockEl(blockId)) return;
+		if (!blockId || !findBlockEl(blockId) || !canTouchLongPress(blockId)) return;
 		const t = e.touches[0]!;
 		ptrArmedId = blockId;
 		ptrStartX = t.clientX;
@@ -950,12 +971,16 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		ptrTouch = true;
 		lpTimer = setTimeout(() => {
 			lpTimer = null;
-			if (destroyed || ptrArmedId !== blockId || ptrDragging) return;
+			if (destroyed || ptrArmedId !== blockId || ptrDragging || !canTouchLongPress(blockId)) {
+				ptrArmedId = null;
+				ptrTouch = false;
+				return;
+			}
 			if (!beginVisualDrag(blockId, ptrStartX, ptrStartY, true)) {
 				ptrArmedId = null;
 				ptrTouch = false;
 			}
-		}, 340);
+		}, 440);
 	};
 
 	const onTouchMove = (e: TouchEvent) => {
@@ -967,7 +992,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		}
 		const t = e.touches[0]!;
 		if (!ptrDragging) {
-			if (ptrTouch && Math.hypot(t.clientX - ptrStartX, t.clientY - ptrStartY) > 8) {
+			if (ptrTouch && Math.hypot(t.clientX - ptrStartX, t.clientY - ptrStartY) > 6) {
 				clearLp();
 				ptrArmedId = null;
 				ptrTouch = false;

@@ -1102,7 +1102,7 @@ test.describe('touch long-press drag and drop', () => {
 		const b1Box = (await page.locator('[data-edytor-block="b1"]').boundingBox())!;
 		const b3Box = (await page.locator('[data-edytor-block="b3"]').boundingBox())!;
 
-		// Simulate a real touch long-press (>340ms) on b1, drag vertically down to the bottom of b3, and release.
+		// Simulate a real touch long-press (>440ms) on b1, drag vertically down to the bottom of b3, and release.
 		await page.evaluate(
 			async ({ startX, startY, endY }) => {
 				const b1 = document.querySelector('[data-edytor-block="b1"]')!;
@@ -1114,7 +1114,7 @@ test.describe('touch long-press drag and drop', () => {
 					return ev;
 				};
 				b1.dispatchEvent(mk('touchstart', startX, startY, true));
-				await new Promise((r) => setTimeout(r, 390));
+				await new Promise((r) => setTimeout(r, 490));
 				document.dispatchEvent(mk('touchmove', startX, endY, true));
 				document.dispatchEvent(mk('touchend', startX, endY, false));
 			},

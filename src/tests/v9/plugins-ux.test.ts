@@ -1042,17 +1042,46 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 					phases.push((ev as CustomEvent<{ phase: string }>).detail.phase);
 				});
 
-				// 1. Moving > 8px before 340ms cancels long-press (normal scroll).
+				// 1. Moving > 6px before 440ms cancels long-press (normal scroll).
 				el1.dispatchEvent(touchEv('touchstart', 180, 25));
 				document.dispatchEvent(touchEv('touchmove', 180, 45));
-				vi.advanceTimersByTime(400);
+				vi.advanceTimersByTime(500);
 				expect(phases).toEqual([]);
 				expect(host.hasAttribute('data-edytor-dnd-active')).toBe(false);
 				document.dispatchEvent(touchEv('touchend', 180, 45, 0));
 
-				// 2. Stationary long-press selects the block, disarms contentEditable, and keeps selection on release.
+				// 1b. Double-tap / double-tap-and-hold (<450ms) never triggers block DnD.
+				vi.advanceTimersByTime(500);
 				el1.dispatchEvent(touchEv('touchstart', 180, 25));
-				vi.advanceTimersByTime(340);
+				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
+				vi.advanceTimersByTime(150);
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				vi.advanceTimersByTime(500);
+				expect(phases).toEqual([]);
+				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
+
+				// 1c. Expanded text selection or focused text-editing mode reserves long-press for text selection.
+				vi.advanceTimersByTime(500);
+				editor.setSelection(rangeSelection({ block: 'b1', offset: 0 }, { block: 'b1', offset: 5 }));
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				vi.advanceTimersByTime(500);
+				expect(phases).toEqual([]);
+				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
+				editor.setSelection(caret('b1', 2));
+				host.tabIndex = 0;
+				host.focus();
+				expect(document.activeElement).toBe(host);
+				vi.advanceTimersByTime(500);
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				vi.advanceTimersByTime(500);
+				expect(phases).toEqual([]);
+				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
+				host.blur();
+
+				// 2. Stationary long-press (440ms) in browsing mode selects the block, disarms contentEditable, and keeps selection on release.
+				vi.advanceTimersByTime(500);
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				vi.advanceTimersByTime(440);
 				expect(editor.selection).toEqual(blocksSelection(['b1']));
 				expect(host.getAttribute('data-edytor-dnd-active')).toBe('true');
 				expect(host.contentEditable).toBe('false');
@@ -1067,8 +1096,9 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 
 				// 3. Long-press + vertical drag down center of screen (x=180) reorders AFTER b3 (not nested!).
 				phases.length = 0;
+				vi.advanceTimersByTime(500);
 				el1.dispatchEvent(touchEv('touchstart', 180, 25));
-				vi.advanceTimersByTime(340);
+				vi.advanceTimersByTime(440);
 				const moveEv = touchEv('touchmove', 180, 155);
 				document.dispatchEvent(moveEv);
 				expect(moveEv.defaultPrevented).toBe(true);
@@ -1080,6 +1110,7 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 
 				// 4. Long-press + rightward drag (dx >= 44) nests inside the target block.
 				phases.length = 0;
+				vi.advanceTimersByTime(500);
 				el2.getBoundingClientRect = () =>
 					({ top: 0, left: 16, right: 344, bottom: 50, width: 328, height: 50 }) as DOMRect;
 				el3.getBoundingClientRect = () =>
@@ -1087,7 +1118,7 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 				el1.getBoundingClientRect = () =>
 					({ top: 120, left: 16, right: 344, bottom: 170, width: 328, height: 50 }) as DOMRect;
 				el2.dispatchEvent(touchEv('touchstart', 120, 25));
-				vi.advanceTimersByTime(340);
+				vi.advanceTimersByTime(440);
 				document.dispatchEvent(touchEv('touchmove', 200, 95));
 				document.dispatchEvent(touchEv('touchend', 200, 95, 0));
 				expect(editor.doc.children('b3')).toEqual(['b2']);
@@ -1111,8 +1142,9 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 				};
 				document.documentElement.style.setProperty('--edytor-kb-inset', '90px');
 				try {
+					vi.advanceTimersByTime(500);
 					el3.dispatchEvent(touchEv('touchstart', 180, 300));
-					vi.advanceTimersByTime(340);
+					vi.advanceTimersByTime(440);
 					// Effective bottom = 660 - 90 = 570; 96px hot zone starts at 474 -> y=540 scrolls down!
 					document.dispatchEvent(touchEv('touchmove', 180, 540));
 					rafCb?.(16);

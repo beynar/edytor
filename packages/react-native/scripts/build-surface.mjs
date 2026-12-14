@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * Builds WebView surfaces: self-contained HTML documents exported as TypeScript
  * modules (zero network requests, zero Svelte/React runtime).
@@ -11,7 +12,8 @@
  *   node scripts/build-surface.mjs --entry ./edytor.surface.ts --out ./src/surfaceHtml.ts --name CUSTOM_SURFACE_HTML --css ./editor.css
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -44,13 +46,15 @@ export const DEFAULT_SURFACE_CSP = [
 const inlineScript = (js) => js.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--');
 const inlineStyle = (css) => css.replace(/<\/(style)/gi, '<\\/$1');
 
+const attrEscape = (value) => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+
 const wrapHtml = ({ js, css }, mode, csp = DEFAULT_SURFACE_CSP) =>
 	[
 		'<!doctype html>',
-		`<html lang="en" class="edytor-surface __EDYTOR_INIT_CLASS__" data-edytor-surface="${mode}">`,
+		`<html lang="en" class="edytor-surface __EDYTOR_INIT_CLASS__" data-edytor-surface="${attrEscape(mode)}">`,
 		'<head>',
 		'<meta charset="utf-8">',
-		`<meta http-equiv="Content-Security-Policy" content="${csp}">`,
+		`<meta http-equiv="Content-Security-Policy" content="${attrEscape(csp)}">`,
 		'<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">',
 		'<meta name="format-detection" content="telephone=no,date=no,address=no,email=no">',
 		'<title>Edytor</title>',
@@ -83,6 +87,9 @@ const literal = (text) =>
 	);
 
 const resolveAliases = (distDir) => {
+	const protocolEntry = existsSync(path.join(pkg, 'src/protocol.ts'))
+		? path.join(pkg, 'src/protocol.ts')
+		: path.join(pkg, 'dist/protocol.js');
 	const list = [
 		{
 			find: /^@edytor\/react-native\/surface$/,
@@ -90,7 +97,7 @@ const resolveAliases = (distDir) => {
 		},
 		{
 			find: /^@edytor\/react-native\/protocol$/,
-			replacement: path.join(pkg, 'src/protocol.ts')
+			replacement: protocolEntry
 		}
 	];
 	if (distDir && existsSync(path.join(distDir, 'core-entry.js'))) {
@@ -107,6 +114,33 @@ const resolveAliases = (distDir) => {
 		);
 	}
 	return list;
+};
+
+const resolveEdytorVersion = (cwd) => {
+	try {
+		const req = createRequire(path.join(cwd, 'package.json'));
+		let dir = path.dirname(req.resolve('edytor/core'));
+		for (let i = 0; i < 4; i++) {
+			const pj = path.join(dir, 'package.json');
+			if (existsSync(pj)) {
+				const data = JSON.parse(readFileSync(pj, 'utf8'));
+				if (data?.name === 'edytor' && typeof data.version === 'string') return data.version;
+			}
+			dir = path.dirname(dir);
+		}
+	} catch {
+		// Fall back to monorepo root.
+	}
+	for (const candidate of [path.join(root, 'package.json'), path.join(pkg, 'package.json')]) {
+		if (!existsSync(candidate)) continue;
+		try {
+			const data = JSON.parse(readFileSync(candidate, 'utf8'));
+			if (data?.name === 'edytor' && typeof data.version === 'string') return data.version;
+		} catch {
+			// Ignore malformed package.json
+		}
+	}
+	return '0.0.0';
 };
 
 /**
@@ -126,16 +160,24 @@ export const buildCustomSurface = async (options) => {
 		version: explicitVersion
 	} = options;
 	const resolvedEntry = path.resolve(cwd, entry);
-	const version =
-		explicitVersion ??
-		(existsSync(path.join(root, 'package.json'))
-			? JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version
-			: '0.0.0');
+	const version = explicitVersion ?? resolveEdytorVersion(cwd);
+
+	const resolveLocalSrcPlugin = {
+		name: 'edytor-rn-local-src',
+		resolveId(source, importer) {
+			if (!importer || !importer.startsWith(path.join(pkg, 'surface'))) return null;
+			const m = /^\.\.\/src\/(.+)\.js$/.exec(source);
+			if (!m) return null;
+			const tsPath = path.join(pkg, 'src', `${m[1]}.ts`);
+			return existsSync(tsPath) ? tsPath : path.join(pkg, 'dist', `${m[1]}.js`);
+		}
+	};
 
 	const result = await build({
 		configFile: false,
 		root: cwd,
 		logLevel: 'warn',
+		plugins: [resolveLocalSrcPlugin],
 		resolve: { alias: resolveAliases(edytorDist) },
 		define: { __EDYTOR_VERSION__: JSON.stringify(version) },
 		build: {
@@ -206,8 +248,14 @@ export const buildCustomSurface = async (options) => {
 	return { html, meta };
 };
 
-const isCli =
-	process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+const isCli = (() => {
+	if (!process.argv[1]) return false;
+	try {
+		return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+	} catch {
+		return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+	}
+})();
 
 if (isCli) {
 	const argv = process.argv.slice(2);

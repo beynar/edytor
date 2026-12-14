@@ -40,7 +40,7 @@ import {
 	type TriggerController,
 	type ViewHandle
 } from 'edytor/core';
-import { defaultSlashItems } from '../../../registry/edytor/chrome/plugins.js';
+import { defaultSlashItems } from './slashItems.js';
 import type {
 	BridgeRect,
 	CollabUser,

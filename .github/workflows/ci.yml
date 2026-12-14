@@ -209,10 +209,56 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
+  react-native:
+    name: react-native (@edytor/react-native)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - run: pnpm package
+      - run: pnpm --dir packages/react-native build
+      - run: pnpm --dir packages/react-native typecheck
+      - run: pnpm --dir packages/react-native test
+      - run: pnpm exec publint packages/react-native --strict
+      - name: Playwright version
+        if: github.event_name == 'pull_request' || inputs.browsers
+        id: playwright
+        run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        if: github.event_name == 'pull_request' || inputs.browsers
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-rn-surface
+      - if: github.event_name == 'pull_request' || inputs.browsers
+        run: pnpm exec playwright install --with-deps chromium webkit
+      - if: github.event_name == 'pull_request' || inputs.browsers
+        run: pnpm --dir packages/react-native test:surface
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: react-native-surface-report
+          path: packages/react-native/test-results/
+          retention-days: 7
+
   passed:
     name: ${{ github.event_name == 'pull_request' && 'CI passed' || format('CI passed ({0})', github.event_name) }}
     if: always()
-    needs: [static, unit, oracles, crdt, dom, dom-async, do, size, chromium, mobile, hosted]
+    needs:
+      [
+        static,
+        unit,
+        oracles,
+        crdt,
+        dom,
+        dom-async,
+        do,
+        size,
+        chromium,
+        mobile,
+        hosted,
+        react-native
+      ]
     runs-on: ubuntu-latest
     steps:
       - name: Every lane passed (browser lanes are skipped unless a pull request or a caller asks)

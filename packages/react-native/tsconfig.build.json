@@ -1,7 +1,8 @@
 {
-	// `pnpm build`: `src/` to `dist/` (JSX kept for Metro, declarations beside it).
+	// `pnpm build`: `src/` to `dist/` (standard ESM JS via react-jsx + declarations beside it).
 	"extends": "./tsconfig.json",
 	"compilerOptions": {
+		"jsx": "react-jsx",
 		"noEmit": false,
 		"declaration": true,
 		"outDir": "dist",

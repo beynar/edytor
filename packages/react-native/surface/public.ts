@@ -8,7 +8,7 @@
  * API as Svelte and React.
  */
 import 'edytor/themes/notion.css';
-import '../../../registry/edytor/chrome/tokens.css';
+import './tokens.css';
 import './styles.css';
 
 export {

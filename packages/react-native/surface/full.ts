@@ -3,7 +3,7 @@
  * two sync modes and suggesting mode (`edytor/review`).
  */
 import 'edytor/themes/notion.css';
-import '../../../registry/edytor/chrome/tokens.css';
+import './tokens.css';
 import './styles.css';
 import { createCollabSession } from './collab.js';
 import { bootSurface } from './runtime.js';

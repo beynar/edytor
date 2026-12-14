@@ -662,4 +662,26 @@ describe('intents', () => {
 		expect(subscribed).toHaveBeenCalledTimes(2);
 		expect(onDndEvent).toHaveBeenCalledTimes(3);
 	});
+
+	it('sends host.flush on flushDoc() and guards intent.openLink and malformed crdt.update', () => {
+		const onOpenLink = vi.fn();
+		const onCrdtUpdate = vi.fn();
+		const h = open({ onOpenLink, onCrdtUpdate });
+		h.client.flushDoc();
+		expect(h.types()).toEqual(['host.flush']);
+
+		h.post(
+			1,
+			{ type: 'intent.openLink', href: 'javascript:alert(1)' },
+			{ type: 'intent.openLink', href: 'file:///etc/passwd' },
+			{ type: 'intent.openLink', href: 'https://edytor.dev/docs' },
+			{ type: 'intent.openLink', href: 'mailto:hello@edytor.dev' },
+			{ type: 'crdt.update', updates: ['!!!invalid-base64!!!'] }
+		);
+		expect(onOpenLink.mock.calls).toEqual([
+			['https://edytor.dev/docs'],
+			['mailto:hello@edytor.dev']
+		]);
+		expect(onCrdtUpdate).not.toHaveBeenCalled();
+	});
 });

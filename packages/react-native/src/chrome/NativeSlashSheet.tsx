@@ -17,6 +17,8 @@ export type NativeSlashSheetProps = ChromeProps & {
 	readonly maxHeight?: number;
 	/** After a pick or a close. `<EdytorChrome>` hands the focus back to the editor. */
 	readonly onDone?: (picked: boolean) => void;
+	/** Intercept an item pick before running it in the surface (e.g. native media picker). Return `true` to handle it on the host. */
+	readonly onInterceptPick?: (itemId: string) => boolean;
 	readonly testID?: string;
 };
 
@@ -54,6 +56,11 @@ export const NativeSlashSheet = (props: NativeSlashSheetProps) => {
 						defaultValue={slash.query}
 						onChangeText={slash.setQuery}
 						onSubmitEditing={() => {
+							const active = slash.items[slash.selectedIndex];
+							if (active && props.onInterceptPick?.(active.id)) {
+								slash.close();
+								return;
+							}
 							slash.choose();
 							props.onDone?.(true);
 						}}
@@ -94,6 +101,10 @@ export const NativeSlashSheet = (props: NativeSlashSheetProps) => {
 							selected={index === slash.selectedIndex}
 							testID={`edytor-slash-item-${item.id}`}
 							onPress={() => {
+								if (props.onInterceptPick?.(item.id)) {
+									slash.close();
+									return;
+								}
 								slash.choose(item.id);
 								props.onDone?.(true);
 							}}

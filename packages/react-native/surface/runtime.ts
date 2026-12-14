@@ -111,6 +111,7 @@ type Session = {
 	onMessage(message: HostToSurfaceMessage): void;
 	/** Publish the state and the layout now; `reveal` scrolls the caret clear of the keyboard. */
 	publishNow(reveal?: boolean): void;
+	flushDoc(): void;
 	setWatchLayout(enabled: boolean): void;
 	destroy(): void;
 };
@@ -366,7 +367,10 @@ export const bootSurface = (options: BootOptions): void => {
 		};
 		const onScroll = () => markLayoutDirty();
 		const onHidden = () => {
-			if (document.visibilityState === 'hidden') retain();
+			if (document.visibilityState === 'hidden') {
+				retain();
+				bridge.flush();
+			}
 		};
 		/** A link is opened by the host, never by the page. */
 		const onClick = (event: MouseEvent) => {
@@ -395,6 +399,10 @@ export const bootSurface = (options: BootOptions): void => {
 			controllers,
 			collab,
 			publishNow,
+			flushDoc() {
+				retain();
+				bridge.flush();
+			},
 			setWatchLayout(enabled) {
 				const next = enabled || !!init.watchLayout || !!init.autoHeight;
 				if (watchLayout === next) return;
@@ -523,6 +531,8 @@ export const bootSurface = (options: BootOptions): void => {
 			case 'host.watchLayout':
 				hostWatchingLayout = message.enabled;
 				return session?.setWatchLayout(message.enabled);
+			case 'host.flush':
+				return session?.flushDoc();
 			case 'host.cmd':
 				if (!session) {
 					if (message.reqId !== undefined)

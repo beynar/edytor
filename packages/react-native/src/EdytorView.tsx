@@ -14,7 +14,7 @@ import {
 	useState,
 	useSyncExternalStore
 } from 'react';
-import { Platform, type StyleProp, type ViewStyle } from 'react-native';
+import { AppState, Platform, type StyleProp, type ViewStyle } from 'react-native';
 import { WebView, type WebViewProps } from 'react-native-webview';
 import {
 	createBridgeClient,
@@ -23,17 +23,18 @@ import {
 	type DocumentInit,
 	type DocumentRef
 } from './bridgeClient.js';
-import type {
-	CollabInitConfig,
-	CollabUser,
-	EdytorTheme,
-	ExportFormat,
-	HostCommand,
-	JsonDoc,
-	PluginPresetConfig,
-	SurfaceStateSnapshot,
-	TriggerItemSnapshot,
-	ViewportInsets
+import {
+	isSafeOpenHref,
+	type CollabInitConfig,
+	type CollabUser,
+	type EdytorTheme,
+	type ExportFormat,
+	type HostCommand,
+	type JsonDoc,
+	type PluginPresetConfig,
+	type SurfaceStateSnapshot,
+	type TriggerItemSnapshot,
+	type ViewportInsets
 } from './protocol.js';
 import { isSurfaceUrl, SURFACE_BASE_URL, SURFACE_CORE_HTML } from './surfaces.js';
 import { injectInitTheme, resolveTheme, sameTheme } from './theme.js';
@@ -154,6 +155,8 @@ export type EdytorViewRef = {
 	applyCrdtUpdate(update: Uint8Array | readonly Uint8Array[]): void;
 	/** Mode A: the room's token. */
 	setToken(token: string | null): void;
+	/** Flush any pending debounced document/CRDT snapshot to the host immediately. */
+	flushDoc(): void;
 	/** Reload the page and rebuild the document from the last posted one. */
 	reload(): void;
 };
@@ -281,10 +284,14 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 
 		useEffect(() => {
 			mounted.current = true;
+			const sub = AppState?.addEventListener?.('change', (next) => {
+				if (next !== 'active') bridge.flushDoc();
+			});
 			return () => {
+				sub?.remove();
 				mounted.current = false;
 			};
-		}, []);
+		}, [bridge]);
 
 		const recover = () => {
 			bridge.handleCrash();
@@ -316,6 +323,7 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 				getState: () => bridge.getState(),
 				applyCrdtUpdate: (update) => bridge.applyCrdtUpdate(update),
 				setToken: (token) => bridge.setToken(token),
+				flushDoc: () => bridge.flushDoc(),
 				reload: recover
 			}),
 			[bridge]
@@ -328,13 +336,21 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 			ZERO
 		);
 
+		const originWhitelist = useMemo(
+			() =>
+				baseUrl.startsWith('http://')
+					? ['https://*', 'http://*', 'about:blank']
+					: ['https://*', 'about:blank'],
+			[baseUrl]
+		);
+
 		return (
 			<WebView
 				key={generation}
 				ref={webRef}
 				testID={props.testID}
 				source={source}
-				originWhitelist={['*']}
+				originWhitelist={originWhitelist}
 				javaScriptEnabled
 				domStorageEnabled
 				style={[
@@ -344,9 +360,10 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 				]}
 				onMessage={(event) => bridge.handleMessage(event.nativeEvent.data)}
 				onShouldStartLoadWithRequest={(request) => {
-					// A frame inside the page (an embed) loads on its own; the page itself never leaves.
-					if (request.isTopFrame === false || isSurfaceUrl(request.url, baseUrl)) return true;
-					propsRef.current.onOpenLink?.(request.url);
+					if (isSurfaceUrl(request.url, baseUrl)) return true;
+					// Subframes (embeds) may only load https: or about:blank, matching the surface CSP.
+					if (request.isTopFrame === false) return /^(https:\/\/|about:blank$)/i.test(request.url);
+					if (isSafeOpenHref(request.url)) propsRef.current.onOpenLink?.(request.url);
 					return false;
 				}}
 				onContentProcessDidTerminate={recover}

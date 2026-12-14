@@ -592,7 +592,11 @@ test.describe('trigger menus', () => {
 		await surface.state((s) => s.doc.focused, 'the editor focused');
 		await page.keyboard.type('@gr');
 		const open = await surface.state(
-			(s) => s.trigger.open && !s.trigger.loading && s.trigger.items.length === 1,
+			(s) =>
+				s.trigger.open &&
+				s.trigger.query === 'gr' &&
+				!s.trigger.loading &&
+				s.trigger.items.length === 1,
 			'the mention menu with one match'
 		);
 		expect(open.trigger).toMatchObject({ trigger: '@', query: 'gr' });
@@ -869,6 +873,43 @@ test.describe('full surface', () => {
 		await client.request({ name: 'scrollToCaret' });
 		expect(await client.exportDoc('json')).toEqual({ children: [paragraph('p1', 'Hello world?')] });
 		expect(out.length).toBe(sent);
+	});
+
+	test('Mode B: flushDoc() flushes debounced CRDT state before crash/reload without waiting for retainDelayMs', async ({
+		page
+	}) => {
+		const hydrated: Array<{ recovered: boolean; epoch: number }> = [];
+		const surface = await mountSurface(page, {
+			mode: 'full',
+			events: { onHydrated: (info) => hydrated.push(info) }
+		});
+		const { client } = surface;
+		// Long 60s retain delay: only an explicit flushDoc() (as triggered by AppState backgrounding)
+		// can persist the edit before the WebView crashes and reloads.
+		await surface.open({
+			docKey: 'bg-flush',
+			doc: HELLO,
+			collab: { mode: 'host' },
+			retainDelayMs: 60_000
+		});
+		client.command(range('p1', 11, 11));
+		await client.request({ name: 'insertText', text: ' flushed!' });
+		// Still within the 60s debounce window: host hasn't received surface.doc yet.
+		expect(client.getDoc()?.children.map(textOf)).toEqual(['Hello world']);
+
+		client.flushDoc();
+		await expect
+			.poll(() => client.getDoc()?.children.map(textOf))
+			.toEqual(['Hello world flushed!']);
+
+		// Simulate WKWebView process termination + reload.
+		client.handleCrash();
+		await page.reload();
+		await surface.state((s) => s.doc.version > 0, 'recovered full CRDT document');
+		expect(hydrated.at(-1)).toMatchObject({ recovered: true, epoch: 2 });
+		expect((await client.exportDoc('json')).children.map(textOf)).toEqual(['Hello world flushed!']);
+		expect((await client.exportDoc('yjs')).length).toBeGreaterThan(0);
+		expect(surface.pageErrors).toEqual([]);
 	});
 
 	test('suggesting mode: an edit is a suggestion the host can accept', async ({ page }) => {
@@ -1563,6 +1604,131 @@ test.describe('touch long-press drag and drop', () => {
 			draggingCount: 0,
 			cloneMarginTop: '0px'
 		});
+		expect(surface.pageErrors).toEqual([]);
+	});
+
+	test('wide tables scroll horizontally without widening the viewport or triggering touch DnD, and table commands work', async ({
+		page
+	}) => {
+		const dndEvents: Array<{ phase: string }> = [];
+		const surface = await mountSurface(page, {
+			events: { onDndEvent: (event) => dndEvents.push(event) }
+		});
+		await surface.open({
+			docKey: 'wide-table-mobile',
+			doc: {
+				children: [
+					{
+						id: 'tbl1',
+						type: 'table',
+						data: {
+							columns: [
+								{ width: 150 },
+								{ width: 150 },
+								{ width: 150 },
+								{ width: 150 },
+								{ width: 150 }
+							]
+						},
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{ id: 'c11', type: 'tableCell', runs: [{ text: 'Col 1' }] },
+									{ id: 'c12', type: 'tableCell', runs: [{ text: 'Col 2' }] },
+									{ id: 'c13', type: 'tableCell', runs: [{ text: 'Col 3' }] },
+									{ id: 'c14', type: 'tableCell', runs: [{ text: 'Col 4' }] },
+									{ id: 'c15', type: 'tableCell', runs: [{ text: 'Col 5' }] }
+								]
+							},
+							{
+								id: 'r2',
+								type: 'tableRow',
+								children: [
+									{ id: 'c21', type: 'tableCell', runs: [{ text: 'A' }] },
+									{ id: 'c22', type: 'tableCell', runs: [{ text: 'B' }] },
+									{ id: 'c23', type: 'tableCell', runs: [{ text: 'C' }] },
+									{ id: 'c24', type: 'tableCell', runs: [{ text: 'D' }] },
+									{ id: 'c25', type: 'tableCell', runs: [{ text: 'E' }] }
+								]
+							}
+						]
+					}
+				]
+			}
+		});
+		await page.waitForSelector('.v9-table-scroll');
+
+		const metrics = await page.evaluate(() => {
+			const sc = document.querySelector<HTMLElement>('.v9-table-scroll')!;
+			return {
+				pageOverflows: document.documentElement.scrollWidth > window.innerWidth,
+				tableScrollWidth: sc.scrollWidth,
+				tableClientWidth: sc.clientWidth
+			};
+		});
+		expect(metrics.pageOverflows).toBe(false);
+		if (metrics.tableClientWidth < 700) {
+			expect(metrics.tableScrollWidth).toBeGreaterThan(metrics.tableClientWidth);
+		}
+
+		// Horizontal touch swipe inside a table cell must NOT trigger touch DnD.
+		const cellBox = (await page.locator('[data-edytor-block="c11"]').boundingBox())!;
+		await page.evaluate(
+			async ({ x, y }) => {
+				const cell = document.querySelector('[data-edytor-block="c11"]')!;
+				const mk = (type: string, cx: number, cy: number, active: boolean) => {
+					const ev = new Event(type, { bubbles: true, cancelable: true });
+					Object.defineProperty(ev, 'touches', {
+						value: active ? [{ clientX: cx, clientY: cy }] : []
+					});
+					return ev;
+				};
+				cell.dispatchEvent(mk('touchstart', x, y, true));
+				await new Promise((r) => setTimeout(r, 80));
+				document.dispatchEvent(mk('touchmove', x - 80, y, true));
+				await new Promise((r) => setTimeout(r, 450));
+				document.dispatchEvent(mk('touchend', x - 80, y, false));
+			},
+			{ x: cellBox.x + cellBox.width / 2, y: cellBox.y + cellBox.height / 2 }
+		);
+		expect(dndEvents).toEqual([]);
+
+		// Focusing a cell enables table actions; adding a row updates the snapshot and document.
+		surface.client.focus();
+		surface.client.command(range('c11', 2, 2));
+		await surface.state((s) => s.table.active && s.table.rows === 2 && s.table.cols === 5);
+		await surface.client.request({ name: 'table.addRow', where: 'below' });
+		await surface.state((s) => s.table.rows === 3 && s.table.cols === 5);
+		expect(surface.pageErrors).toEqual([]);
+	});
+
+	test('inserting an image block via insertBlocks (onPickMedia flow) renders cleanly within the mobile viewport', async ({
+		page
+	}) => {
+		const surface = await mountSurface(page);
+		await surface.open({ docKey: 'media-pick', doc: HELLO });
+		surface.client.command(range('p1', 5, 5));
+		const dataUri =
+			'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR42mNgoCMAAADIAAGq88R6AAAAAElFTkSuQmCC';
+		await surface.client.request({
+			name: 'insertBlocks',
+			blocks: [{ type: 'image', data: { src: dataUri, alt: 'Picked photo', caption: 'Demo' } }]
+		});
+		const img = page.locator('#edytor-root img');
+		await expect(img).toHaveCount(1);
+		await expect(img).toHaveAttribute('alt', 'Picked photo');
+		const fits = await page.evaluate(() => {
+			const el = document.querySelector<HTMLImageElement>('#edytor-root img')!;
+			return {
+				pageOverflows: document.documentElement.scrollWidth > window.innerWidth,
+				imgWidth: el.getBoundingClientRect().width,
+				vw: window.innerWidth
+			};
+		});
+		expect(fits.pageOverflows).toBe(false);
+		expect(fits.imgWidth).toBeLessThanOrEqual(fits.vw);
 		expect(surface.pageErrors).toEqual([]);
 	});
 });

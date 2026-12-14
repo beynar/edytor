@@ -35,6 +35,7 @@ const GLYPHS: Record<string, string> = {
 	insert: '+',
 	blockActions: '⋯',
 	table: '▦',
+	image: '🖼',
 	find: '⌕',
 	dismissKeyboard: '⌄',
 	close: '✕',

@@ -13,6 +13,8 @@ export {
 	type EdytorChromeProps,
 	type FindBarSlotProps,
 	type LinkSheetSlotProps,
+	type MediaKind,
+	type PickedMedia,
 	type SlashSheetSlotProps,
 	type TableSheetSlotProps,
 	type ToolbarSlotProps,

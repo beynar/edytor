@@ -222,6 +222,15 @@ declare module 'react-native' {
 		export const View: ComponentType<ViewProps & { ref?: Ref<unknown> }>;
 	}
 
+	export type AppStateStatus = 'active' | 'background' | 'inactive' | 'unknown' | 'extension';
+	export const AppState: {
+		readonly currentState: AppStateStatus;
+		addEventListener(
+			type: 'change',
+			listener: (state: AppStateStatus) => void
+		): EmitterSubscription;
+	};
+
 	export function useColorScheme(): 'light' | 'dark' | null | undefined;
 }
 

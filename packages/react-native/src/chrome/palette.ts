@@ -202,6 +202,7 @@ export type ChromeLabels = {
 	readonly insert: string;
 	readonly blockActions: string;
 	readonly table: string;
+	readonly image: string;
 	readonly find: string;
 	readonly dismissKeyboard: string;
 	readonly close: string;
@@ -252,6 +253,7 @@ export const englishLabels: ChromeLabels = {
 	insert: 'Insert',
 	blockActions: 'Block actions',
 	table: 'Table',
+	image: 'Image',
 	find: 'Find',
 	dismissKeyboard: 'Hide keyboard',
 	close: 'Close',

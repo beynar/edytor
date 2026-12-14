@@ -8,6 +8,7 @@ import {
 	envelope,
 	INITIAL_STATE,
 	injectionScript,
+	isSafeOpenHref,
 	isUrgent,
 	parseHostEnvelope,
 	parseSurfaceEnvelope,
@@ -250,5 +251,21 @@ describe('slice diffing', () => {
 		});
 		const patch = diffSlices(INITIAL_STATE, target);
 		expect(applySlices(INITIAL_STATE, patch!)).toEqual(target);
+	});
+});
+
+describe('isSafeOpenHref', () => {
+	it('allows only http, https, mailto, and tel URLs without control characters', () => {
+		expect(isSafeOpenHref('https://edytor.dev/docs')).toBe(true);
+		expect(isSafeOpenHref('http://localhost:3000')).toBe(true);
+		expect(isSafeOpenHref('mailto:team@edytor.dev')).toBe(true);
+		expect(isSafeOpenHref('tel:+33123456789')).toBe(true);
+		expect(isSafeOpenHref('javascript:alert(1)')).toBe(false);
+		expect(isSafeOpenHref('JAVASCRIPT:alert(1)')).toBe(false);
+		expect(isSafeOpenHref('data:text/html,<script>alert(1)</script>')).toBe(false);
+		expect(isSafeOpenHref('file:///etc/passwd')).toBe(false);
+		expect(isSafeOpenHref('https://edytor.dev/\nfoo')).toBe(false);
+		expect(isSafeOpenHref('')).toBe(false);
+		expect(isSafeOpenHref(null)).toBe(false);
 	});
 });

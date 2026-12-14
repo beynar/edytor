@@ -17,6 +17,7 @@ import {
 	injectionScript,
 	INITIAL_LAYOUT,
 	INITIAL_STATE,
+	isSafeOpenHref,
 	parseSurfaceEnvelope,
 	SESSIONLESS,
 	type CollabUser,
@@ -125,6 +126,8 @@ export type BridgeClient = {
 	setTheme(theme: ResolvedThemeVars): void;
 	setReadonly(readonly: boolean): void;
 	setInsets(insets: ViewportInsets): void;
+	/** Ask the surface to flush any pending debounced `surface.doc` snapshot immediately (e.g. on app backgrounding). */
+	flushDoc(): void;
 	/** Mode B: apply the peers' updates. */
 	applyCrdtUpdate(update: Uint8Array | readonly Uint8Array[]): void;
 	/** Mode A: the room's token, or `null` for none. */
@@ -282,7 +285,13 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 			}
 			case 'crdt.update': {
 				const ref = refOf(frameEpoch);
-				return ref ? events.onCrdtUpdate?.(message.updates.map(decodeBase64), ref) : undefined;
+				if (!ref || !Array.isArray(message.updates)) return;
+				try {
+					const updates = message.updates.map((u) => decodeBase64(String(u)));
+					return events.onCrdtUpdate?.(updates, ref);
+				} catch {
+					return;
+				}
 			}
 			default:
 		}
@@ -325,7 +334,7 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 				return;
 			}
 			case 'intent.openLink':
-				return events.onOpenLink?.(message.href);
+				return isSafeOpenHref(message.href) ? events.onOpenLink?.(message.href.trim()) : undefined;
 			case 'intent.openPage':
 				return events.onOpenPage?.(message.blockId, message.data);
 			case 'intent.token':
@@ -438,6 +447,7 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 			if (wanted) {
 				epoch++;
 				docKeys.set(epoch, wanted.docKey);
+				for (const old of docKeys.keys()) if (old < epoch - 8) docKeys.delete(old);
 			}
 		},
 
@@ -473,6 +483,9 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 		setInsets(insets) {
 			live.insets = insets;
 			send({ type: 'host.insets', insets });
+		},
+		flushDoc() {
+			send({ type: 'host.flush' });
 		},
 		applyCrdtUpdate(update) {
 			const updates = (update instanceof Uint8Array ? [update] : [...update]).map(encodeBase64);

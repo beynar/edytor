@@ -258,9 +258,37 @@ The page posts every local update and applies the ones you hand it; the bytes cr
 
 Suggesting mode works in both, and alone: `plugins={{ review: { mode: 'suggest' } }}`.
 
+## Native media & image picker
+
+`<EdytorChrome>` exposes an optional `onPickMedia(kind)` hook (`'image' | 'video' | 'audio' | 'file'`) with zero native dependencies of its own. When provided, tapping the `'image'` toolbar action or picking **Image / Video / Audio / File** from the slash menu invokes your picker and inserts the returned block into the editor:
+
+```tsx
+import * as ImagePicker from 'expo-image-picker';
+import { DEFAULT_TOOLBAR, EdytorChrome } from '@edytor/react-native/chrome';
+
+<EdytorChrome
+	bridge={bridge}
+	toolbar={[...DEFAULT_TOOLBAR.slice(0, 12), 'image', ...DEFAULT_TOOLBAR.slice(12)]}
+	onPickMedia={async (kind) => {
+		if (kind !== 'image') return null;
+		const res = await ImagePicker.launchImageLibraryAsync({
+			mediaTypes: ['images'],
+			base64: true,
+			quality: 0.85
+		});
+		if (res.canceled || !res.assets[0]) return null;
+		const asset = res.assets[0];
+		// Upload `asset.uri` to your CDN and return `{ src: uploadedUrl }`,
+		// or inline as a data URI for local/offline drafts:
+		const src = asset.base64 ? `data:image/jpeg;base64,${asset.base64}` : asset.uri;
+		return { src, alt: asset.fileName ?? 'Photo' };
+	}}
+/>;
+```
+
 ## Recovery
 
-iOS and Android can kill a WebView's process under memory pressure. The view notices, reloads the page and rebuilds the document from the last content it reported (a Mode B document from its CRDT state, a Mode A document from its room). `onRecovered` tells you it happened. Set `retainDoc={false}` to opt out for very large documents.
+iOS and Android can kill a WebView's process under memory pressure. `<EdytorView>` flushes pending edits automatically when the app moves to the background (`AppState` → `inactive`/`background`, or call `ref.current?.flushDoc()`), and on process termination reloads the page and rebuilds the document from the last content it reported (a Mode B document from its CRDT state, a Mode A document from its room). `onRecovered` tells you it happened. Set `retainDoc={false}` to opt out for very large documents.
 
 ## Debugging
 
@@ -276,7 +304,7 @@ In the console, `window.__edytorRecv` is the bridge's receiving end, and the pag
 ## Limits
 
 - **Equations** show their source: KaTeX is not bundled and the page loads nothing.
-- **Media uploads** are not wired: images and files are inserted by URL (`insertBlocks`).
+- **Media uploads** are host-owned via `onPickMedia` on `<EdytorChrome>` (or `insertBlocks`): upload files on the native side and return `https:` or `data:` URLs.
 - **Comments** (`plugins={{ comments: true }}`) are kept in the page's memory; there is no thread store on the host yet.
 - **Presence** is Mode A only.
 

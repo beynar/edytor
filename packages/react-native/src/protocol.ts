@@ -577,6 +577,7 @@ export type HostToSurfaceMessage =
 	| { readonly type: 'host.readonly'; readonly readonly: boolean }
 	| { readonly type: 'host.insets'; readonly insets: ViewportInsets }
 	| { readonly type: 'host.watchLayout'; readonly enabled: boolean }
+	| { readonly type: 'host.flush' }
 	| { readonly type: 'host.cmd'; readonly cmd: HostCommand; readonly reqId?: number }
 	| {
 			readonly type: 'host.triggerResults';
@@ -669,6 +670,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set<HostMessageType>([
 	'host.readonly',
 	'host.insets',
 	'host.watchLayout',
+	'host.flush',
 	'host.cmd',
 	'host.triggerResults',
 	'crdt.apply',
@@ -742,6 +744,21 @@ const parse = <M>(raw: unknown, types: ReadonlySet<string>): BridgeEnvelope<M> |
  */
 export const parseSurfaceEnvelope = (raw: unknown): BridgeEnvelope<SurfaceToHostMessage> | null =>
 	parse<SurfaceToHostMessage>(raw, SURFACE_TYPES);
+
+const hasControlChar = (text: string): boolean => {
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		if (code <= 0x1f || code === 0x7f) return true;
+	}
+	return false;
+};
+
+/** Whether an external link URL is safe to hand to the host (`http:`, `https:`, `mailto:`, `tel:`). */
+export const isSafeOpenHref = (href: unknown): href is string =>
+	typeof href === 'string' &&
+	href.length > 0 &&
+	!hasControlChar(href) &&
+	/^(https?:|mailto:|tel:)/i.test(href.trim());
 
 /** Parse a frame the host sent (see `parseSurfaceEnvelope`). */
 export const parseHostEnvelope = (raw: unknown): BridgeEnvelope<HostToSurfaceMessage> | null =>

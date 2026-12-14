@@ -148,6 +148,12 @@ body {
 	max-width: 100%;
 }
 
+/* Wide tables scroll smoothly horizontally inside the block without widening the page. */
+[data-edytor] .v9-table-scroll {
+	-webkit-overflow-scrolling: touch;
+	overscroll-behavior-x: contain;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	* {
 		scroll-behavior: auto !important;

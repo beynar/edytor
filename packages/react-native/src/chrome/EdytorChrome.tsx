@@ -45,6 +45,21 @@ import { useKeyboardAnimation } from './parts.js';
 
 // ── Tier 3: Full panel replacement prop contracts ────────────────────────────
 
+export type MediaKind = 'image' | 'video' | 'audio' | 'file';
+
+export type PickedMedia = {
+	/** `https:`, `data:` or `blob:` URL (uploaded URL or base64 data URI). */
+	readonly src: string;
+	readonly type?: MediaKind;
+	readonly alt?: string;
+	readonly caption?: string;
+	readonly width?: number;
+	readonly name?: string;
+	readonly size?: number;
+};
+
+const MEDIA_KINDS: ReadonlySet<string> = new Set<MediaKind>(['image', 'video', 'audio', 'file']);
+
 export type ToolbarSlotProps = {
 	readonly bridge: BridgeClient;
 	readonly chrome: ChromeContext;
@@ -55,6 +70,7 @@ export type ToolbarSlotProps = {
 	readonly items: readonly ToolbarItem[];
 	readonly onLinkPress: () => void;
 	readonly onTablePress: () => void;
+	readonly onImagePress?: () => void;
 	readonly onInsertPress: () => void;
 };
 
@@ -139,6 +155,13 @@ export type EdytorChromeProps = Omit<ChromeProps, 'components'> & {
 	readonly manageInsets?: boolean;
 	/** Open a link from the link sheet. */
 	readonly onOpenLink?: (href: string) => void;
+	/**
+	 * Optional native media picker hook (e.g. `expo-image-picker` or a document picker).
+	 * Wired to the `'image'` toolbar action and the `image` / `video` / `audio` / `file` slash items.
+	 */
+	readonly onPickMedia?: (
+		kind: MediaKind
+	) => PickedMedia | null | undefined | Promise<PickedMedia | null | undefined>;
 	readonly sheetMaxHeight?: number;
 	readonly style?: StyleProp<ViewStyle>;
 	readonly testID?: string;
@@ -153,6 +176,7 @@ const CustomToolbarHost = ({
 	items,
 	onLinkPress,
 	onTablePress,
+	onImagePress,
 	onInsertPress
 }: {
 	Component: ComponentType<ToolbarSlotProps>;
@@ -161,6 +185,7 @@ const CustomToolbarHost = ({
 	items: readonly ToolbarItem[];
 	onLinkPress: () => void;
 	onTablePress: () => void;
+	onImagePress?: () => void;
 	onInsertPress: () => void;
 }) => {
 	const toolbar = useEdytorToolbar(bridge);
@@ -178,6 +203,7 @@ const CustomToolbarHost = ({
 			items={items}
 			onLinkPress={onLinkPress}
 			onTablePress={onTablePress}
+			{...(onImagePress ? { onImagePress } : {})}
 			onInsertPress={onInsertPress}
 		/>
 	);
@@ -406,6 +432,35 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 	const sheetProps = props.sheetMaxHeight !== undefined ? { maxHeight: props.sheetMaxHeight } : {};
 	const onLinkPress = () => setPanel((open) => (open === 'link' ? null : 'link'));
 	const onTablePress = () => setPanel((open) => (open === 'table' ? null : 'table'));
+	const handlePickMedia = (kind: MediaKind) => {
+		const picker = props.onPickMedia;
+		if (!picker) return;
+		setPanel(null);
+		void Promise.resolve()
+			.then(() => picker(kind))
+			.then((picked) => {
+				if (!picked?.src) return;
+				const type = picked.type ?? kind;
+				const data: Record<string, unknown> = { src: picked.src };
+				if (picked.alt !== undefined) data.alt = picked.alt;
+				if (picked.caption !== undefined) data.caption = picked.caption;
+				if (picked.width !== undefined) data.width = picked.width;
+				if (picked.name !== undefined) data.name = picked.name;
+				if (picked.size !== undefined) data.size = picked.size;
+				bridge.command({ name: 'insertBlocks', blocks: [{ type, data }] });
+				chrome.haptic('success');
+			})
+			.catch(() => {})
+			.finally(back);
+	};
+	const onImagePress = props.onPickMedia ? () => handlePickMedia('image') : undefined;
+	const onInterceptSlash = props.onPickMedia
+		? (itemId: string) => {
+				if (!MEDIA_KINDS.has(itemId)) return false;
+				handlePickMedia(itemId as MediaKind);
+				return true;
+			}
+		: undefined;
 	const onInsertPress = () => {
 		setPanel(null);
 		setSearching(true);
@@ -514,7 +569,13 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 						onDone={back}
 					/>
 				) : (
-					<NativeSlashSheet {...shared} {...sheetProps} searchable={searching} onDone={back} />
+					<NativeSlashSheet
+						{...shared}
+						{...sheetProps}
+						searchable={searching}
+						{...(onInterceptSlash ? { onInterceptPick: onInterceptSlash } : {})}
+						onDone={back}
+					/>
 				)
 			) : null}
 			{findOpen || readonly ? null : components.Toolbar ? (
@@ -525,6 +586,7 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 					items={props.toolbar ?? DEFAULT_TOOLBAR}
 					onLinkPress={onLinkPress}
 					onTablePress={onTablePress}
+					{...(onImagePress ? { onImagePress } : {})}
 					onInsertPress={onInsertPress}
 				/>
 			) : (
@@ -533,6 +595,7 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 					{...(props.toolbar ? { items: props.toolbar } : {})}
 					onLinkPress={onLinkPress}
 					onTablePress={onTablePress}
+					{...(onImagePress ? { onImagePress } : {})}
 					onInsertPress={onInsertPress}
 				/>
 			)}

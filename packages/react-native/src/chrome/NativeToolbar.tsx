@@ -19,6 +19,7 @@ export type ToolbarAction =
 	| 'insert'
 	| 'blockActions'
 	| 'table'
+	| 'image'
 	| 'find'
 	| 'dismissKeyboard'
 	| 'divider';
@@ -71,6 +72,8 @@ export type NativeToolbarProps = ChromeProps & {
 	readonly onLinkPress?: () => void;
 	/** The table button was pressed, with the caret in a table or not. */
 	readonly onTablePress?: () => void;
+	/** The image button was pressed (wired to `onPickMedia('image')` on `<EdytorChrome>`). */
+	readonly onImagePress?: () => void;
 	/** The insert button was pressed. Default: open the surface's insert menu. */
 	readonly onInsertPress?: () => void;
 	readonly testID?: string;
@@ -134,6 +137,10 @@ export const NativeToolbar = (props: NativeToolbarProps) => {
 				return button('table', () => props.onTablePress?.(), {
 					active: inTable,
 					disabled: locked || !props.onTablePress || (!inTable && noSelection)
+				});
+			case 'image':
+				return button('image', () => props.onImagePress?.(), {
+					disabled: locked || noSelection || !props.onImagePress
 				});
 			case 'find':
 				return findAvailable ? button('find', () => bridge.command({ name: 'find.open' })) : null;

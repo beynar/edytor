@@ -297,4 +297,32 @@ describe('injectInitTheme', () => {
 		expect(written).toBe(themeCss(resolveTheme()));
 		expect(written).not.toContain('$');
 	});
+
+	it('rejects forged font weight, style, or family fields in isResolvedTheme', () => {
+		const base = resolveTheme();
+		const validFont = {
+			family: 'Inter',
+			src: 'https://cdn.example/inter.woff2',
+			weight: '400',
+			style: 'normal' as const
+		};
+		expect(isResolvedTheme({ ...base, fonts: [validFont] })).toBe(true);
+		const forgedWeight = {
+			...base,
+			fonts: [{ ...validFont, weight: '400}body{background:red}' }]
+		};
+		const forgedStyle = {
+			...base,
+			fonts: [{ ...validFont, style: 'normal}body{color:red}' }]
+		};
+		const forgedFamily = {
+			...base,
+			fonts: [{ ...validFont, family: ' Inter ' }]
+		};
+		expect(isResolvedTheme(forgedWeight)).toBe(false);
+		expect(isResolvedTheme(forgedStyle)).toBe(false);
+		expect(isResolvedTheme(forgedFamily)).toBe(false);
+		const html = injectInitTheme(SURFACE_CORE_HTML, forgedWeight as never);
+		expect(html).not.toContain('background:red');
+	});
 });

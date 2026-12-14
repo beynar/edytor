@@ -181,12 +181,21 @@ export const isResolvedTheme = (theme: unknown): theme is ResolvedThemeVars => {
 	if (sanitizeCssValue(t.background) !== t.background) return false;
 	if (sanitizeCssValue(t.foreground) !== t.foreground) return false;
 	if (typeof t.vars !== 'object' || t.vars === null || !Array.isArray(t.fonts)) return false;
-	for (const [name, value] of Object.entries(t.vars as Record<string, unknown>)) {
+	const entries = Object.entries(t.vars as Record<string, unknown>);
+	if (entries.length > MAX_VARS || t.fonts.length > 16) return false;
+	for (const [name, value] of entries) {
 		if (!sanitizeCssVarName(name) || sanitizeCssValue(value) !== value) return false;
 	}
 	return t.fonts.every((font) => {
 		const clean = sanitizeFont(font);
-		return !!clean && clean.src === (font as { src?: unknown }).src;
+		const f = font as Record<string, unknown>;
+		return (
+			!!clean &&
+			clean.family === f.family &&
+			clean.src === f.src &&
+			clean.weight === f.weight &&
+			clean.style === f.style
+		);
 	});
 };
 

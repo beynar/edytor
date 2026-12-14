@@ -30,6 +30,9 @@ import {
 import { NOTION_SURFACE_HTML } from './src/notionSurface';
 import { INITIAL_PAGES, WORKSPACE_USERS, type WorkspacePage } from './src/pages';
 
+/** Increment on every Expo preview deploy so IRL devices can confirm the loaded build. */
+const BUILD_VERSION = 'v3';
+
 type StatusKey = 'on-track' | 'at-risk' | 'shipped';
 
 type EditingCard = {
@@ -219,6 +222,15 @@ function NotionWorkspace() {
 				>
 					<Text numberOfLines={1} style={[styles.breadcrumbText, { color: colors.text }]}>
 						{activePage.icon} {activePage.title || 'Untitled'}
+					</Text>
+					<Text
+						testID="notion-build-version"
+						style={[
+							styles.buildBadge,
+							{ color: colors.accent, backgroundColor: colors.raised, borderColor: colors.border }
+						]}
+					>
+						{BUILD_VERSION}
 					</Text>
 					{hydrateMs !== null ? (
 						<Text style={[styles.msBadge, { color: colors.muted }]}>{hydrateMs} ms</Text>
@@ -610,6 +622,16 @@ const styles = StyleSheet.create({
 		paddingHorizontal: 6
 	},
 	breadcrumbText: { fontSize: 15, fontWeight: '600', flexShrink: 1 },
+	buildBadge: {
+		fontSize: 11,
+		fontWeight: '700',
+		fontVariant: ['tabular-nums'],
+		paddingHorizontal: 5,
+		paddingVertical: 1,
+		borderRadius: 5,
+		borderWidth: 1,
+		overflow: 'hidden'
+	},
 	msBadge: { fontSize: 11, fontVariant: ['tabular-nums'] },
 	pageHeader: {
 		flexDirection: 'row',

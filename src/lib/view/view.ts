@@ -994,7 +994,8 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 	const onKeyDown = (e: KeyboardEvent) => {
 		const { key: k, shiftKey: sh, altKey: alt, ctrlKey: ct, metaKey: mt } = e,
 			isBack = k === 'Backspace',
-			isDel = k === 'Delete';
+			isDel = k === 'Delete',
+			isEnter = k === 'Enter';
 		if (extEv(e) || isCompKey(e)) return;
 		if (comp) {
 			if (!((isBack || isDel) && isBlkSel())) return;
@@ -1006,8 +1007,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		if (ignorePostCompEnter) {
 			ignorePostCompEnter = false;
 			if (
-				(k === 'Enter' ||
-					(isBack && hostDomSel()?.isCollapsed && uaMatches(/WebKit/, /Chrom|Edg/))) &&
+				(isEnter || (isBack && hostDomSel()?.isCollapsed && uaMatches(/WebKit/, /Chrom|Edg/))) &&
 				recent(lastCompEnd)
 			)
 				return prevent(e);
@@ -1049,19 +1049,20 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			return (
 				snap &&
 				queueMicrotask(() => {
-					if (didNativeCopy) return;
-					doc.defaultView?.navigator?.clipboard?.writeText?.(snap.plain).catch(() => {});
-					if (chord[4] === 'x' && !locked()) del();
+					if (!didNativeCopy) {
+						doc.defaultView?.navigator?.clipboard?.writeText?.(snap.plain).catch(() => {});
+						if (chord[4] === 'x' && !locked()) del();
+					}
 				})
 			);
 		}
 		const history = historyAction(chord);
 		if (history) return (editor[history](), done(e));
 		if (locked()) return;
-		if (!isBlk && isBack && noMod && !sh && uaMatches(/Android|iPad|Mobile/i))
-			return (lastBackDown = now());
+		if (!isBlk && noMod && !sh && (isBack || isEnter) && uaMatches(/Android|iPad|Mobile/i))
+			return (lastBackDown = isBack ? now() : 0);
 		if (
-			k === 'Enter' && noMod
+			noMod && isEnter
 				? (sh ? insertText(editor, '\n') : splitBlock(editor), true)
 				: (isBack || isDel) && (isBlk || (noMod && (isBack || !sh)))
 					? (del(isBack), true)

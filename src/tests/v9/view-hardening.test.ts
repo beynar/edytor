@@ -1022,4 +1022,48 @@ describe('v9 browser view hardening', () => {
 		host.dispatchEvent(dropAfterEnd);
 		expect(dropAfterEnd.defaultPrevented).toBe(false);
 	});
+
+	test('mobile plain Enter defers to beforeinput insertParagraph without misclassifying after Backspace', () => {
+		const origDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgent');
+		const setUa = (ua: string) =>
+			Object.defineProperty(navigator, 'userAgent', { value: ua, configurable: true });
+		try {
+			const { editor, host } = mountView({
+				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello' }] }]
+			});
+			editor.setSelection(caret('p1', 5));
+
+			// 1. Mobile UA: plain Enter is not preventDefaulted on keydown (lets iOS flip Shift/autocapitalize),
+			// and splits when beforeinput(insertParagraph) arrives — even immediately after a Backspace keydown.
+			setUa(
+				'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'
+			);
+			const backDown = keyDown(host, 'Backspace');
+			expect(backDown.defaultPrevented).toBe(false);
+
+			const enterDown = keyDown(host, 'Enter');
+			expect(enterDown.defaultPrevented).toBe(false);
+			expect(editor.doc.order()).toEqual(['p1']);
+
+			const bi = beforeInput(host, 'insertParagraph');
+			expect(bi.defaultPrevented).toBe(true);
+			expect(editor.doc.order().length).toBe(2);
+			expect(editor.doc.textOf('p1')).toBe('Hello');
+			expect(editor.doc.textOf(editor.doc.order()[1]!)).toBe('');
+
+			// 2. Shift+Enter on mobile still inserts a soft newline on keydown.
+			const shiftEnter = keyDown(host, 'Enter', { shiftKey: true });
+			expect(shiftEnter.defaultPrevented).toBe(true);
+			expect(editor.doc.textOf(editor.doc.order()[1]!)).toBe('\n');
+
+			// 3. Desktop UA keeps synchronous keydown Enter split.
+			setUa('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0');
+			const desktopEnter = keyDown(host, 'Enter');
+			expect(desktopEnter.defaultPrevented).toBe(true);
+			expect(editor.doc.order().length).toBe(3);
+		} finally {
+			if (origDesc) Object.defineProperty(navigator, 'userAgent', origDesc);
+			else delete (navigator as unknown as { userAgent?: string }).userAgent;
+		}
+	});
 });

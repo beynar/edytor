@@ -311,10 +311,13 @@ export const createRenderer = (editor: Editor, host: HTMLElement) => {
 				txt = runsText(runs),
 				els: Node[] = nextSlots.map((s) => s.el);
 			if (empty || txt.endsWith('\n')) {
-				const last = contentEl.lastChild,
-					br = isBr(last) ? (last as HTMLElement) : mk('br');
-				attr(br, edAttr('trailing-br'), empty ? null : 'true');
-				els.push(br);
+				const trBr = edAttr('trailing-br'),
+					last = contentEl.lastChild as HTMLElement | null;
+				els.push(
+					isBr(last) && last!.attributes.length === +!empty && (empty || ga(last, trBr) === 'true')
+						? last!
+						: mk('br', empty ? undefined : { [trBr]: 'true' })
+				);
 			}
 			reconcileKids(contentEl, els);
 

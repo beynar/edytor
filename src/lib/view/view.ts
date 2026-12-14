@@ -831,7 +831,11 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 			finish = (ok = true) => {
 				if (ok) scrollCaretIntoView(host);
 				if (cancel) prevent(e);
-				else armPending(() => withSync(renderAll), true);
+				else {
+					const s1 = selection(),
+						id1 = isRange(s1) && s1.anchor.block;
+					armPending(() => withSync(() => (renderAll(), rec(id0), id1 !== id0 && rec(id1))), true);
+				}
 			},
 			adoptLocal = (mt0?: string | false) =>
 				id0 &&

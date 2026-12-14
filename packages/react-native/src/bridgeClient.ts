@@ -20,6 +20,7 @@ import {
 	parseSurfaceEnvelope,
 	SESSIONLESS,
 	type CollabUser,
+	type DndEvent,
 	type ExportFormat,
 	type HostCommand,
 	type HostToSurfaceMessage,
@@ -73,6 +74,8 @@ export type BridgeEvents = {
 	onRefused?(refusal: { code: number; reason: string }): void;
 	/** A custom surface block, Web Component or plugin emitted `ctx.emit(event, payload)`. */
 	onCustomEvent?(event: string, payload: unknown): void;
+	/** Touch long-press block selection / drag-and-drop feedback from the surface. */
+	onDndEvent?(event: DndEvent): void;
 	onError?(error: { message: string; stack?: string }): void;
 };
 
@@ -132,6 +135,8 @@ export type BridgeClient = {
 	subscribe(listener: () => void): () => void;
 	getLayout(): SurfaceLayoutSnapshot;
 	subscribeLayout(listener: () => void): () => void;
+	/** Subscribe to drag-and-drop lifecycle events (pickup, target change, drop, select, cancel). */
+	subscribeDnd(listener: (event: DndEvent) => void): () => void;
 
 	/** The open document as last posted by the surface, if any. */
 	getDoc(): JsonDoc | null;
@@ -165,6 +170,7 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 	let layout = INITIAL_LAYOUT;
 	const stateListeners = new Set<() => void>();
 	const layoutListeners = new Set<() => void>();
+	const dndListeners = new Set<(event: DndEvent) => void>();
 	const notify = (listeners: Set<() => void>) => {
 		for (const fn of [...listeners]) fn();
 	};
@@ -330,6 +336,17 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 				return events.onRefused?.({ code: message.code, reason: message.reason });
 			case 'intent.custom':
 				return events.onCustomEvent?.(message.event, message.payload);
+			case 'intent.dnd': {
+				const dndEvent: DndEvent = {
+					phase: message.phase,
+					blockIds: message.blockIds,
+					...(message.targetBlockId !== undefined ? { targetBlockId: message.targetBlockId } : {}),
+					...(message.placement !== undefined ? { placement: message.placement } : {})
+				};
+				events.onDndEvent?.(dndEvent);
+				for (const fn of [...dndListeners]) fn(dndEvent);
+				return;
+			}
 			case 'intent.triggerSearch': {
 				const { searchId, trigger, query } = message;
 				const answer = (items: readonly TriggerItemSnapshot[]) => {
@@ -490,6 +507,10 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 				if (layoutListeners.size === 0) send({ type: 'host.watchLayout', enabled: false });
 			};
 		},
+		subscribeDnd: (listener) => (
+			dndListeners.add(listener),
+			() => void dndListeners.delete(listener)
+		),
 
 		getDoc: () => retainedDoc ?? wanted?.doc ?? null,
 		get ready() {
@@ -508,6 +529,7 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 			inject = null;
 			stateListeners.clear();
 			layoutListeners.clear();
+			dndListeners.clear();
 		}
 	};
 };

@@ -54,6 +54,14 @@ export const INITIAL_PAGES: WorkspacePage[] = [
 					type: 'todo',
 					data: { checked: false },
 					runs: [
+						{ text: 'Long-press any block', marks: { bold: true } },
+						{ text: ' to select it and drag & drop it anywhere' }
+					]
+				},
+				{
+					type: 'todo',
+					data: { checked: false },
+					runs: [
 						{ text: 'Tap the ' },
 						{ text: 'Status Card', marks: { bold: true } },
 						{ text: ' above to edit a live Custom Web Component from a native sheet' }

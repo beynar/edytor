@@ -6,6 +6,7 @@
  * reloads the WebView. Everything else is a message routed to the live session.
  */
 import {
+	attachBlockDnd,
 	createEditor,
 	createView,
 	type AtomDef,
@@ -20,6 +21,8 @@ import {
 import {
 	createSliceDiffer,
 	PROTOCOL_VERSION,
+	type DndPhase,
+	type DndPlacement,
 	type HostToSurfaceMessage,
 	type SurfaceInit,
 	type SurfaceLayoutSnapshot,
@@ -156,6 +159,26 @@ export const bootSurface = (options: BootOptions): void => {
 		host.setAttribute('autocorrect', 'on');
 		wrapper.replaceChildren(host);
 		const view = createView(editor, host);
+		const dnd = init.plugins?.dnd === false ? null : attachBlockDnd(editor, host);
+		const onDndEvent = (event: Event) => {
+			const detail = (
+				event as CustomEvent<{
+					phase: DndPhase;
+					ids: readonly string[];
+					target?: { blockId: string; placement: DndPlacement } | null;
+				}>
+			).detail;
+			if (!detail) return;
+			post({
+				type: 'intent.dnd',
+				phase: detail.phase,
+				blockIds: detail.ids,
+				...(detail.target
+					? { targetBlockId: detail.target.blockId, placement: detail.target.placement }
+					: {})
+			});
+		};
+		if (dnd) host.addEventListener('edytor:dnd', onDndEvent);
 		collab?.attach(editor, host, view.renderer.contentOf);
 
 		const controllers = createControllers({
@@ -401,6 +424,10 @@ export const bootSurface = (options: BootOptions): void => {
 				window.removeEventListener('resize', onScroll);
 				document.removeEventListener('visibilitychange', onHidden);
 				wrapper.removeEventListener('click', onClick);
+				if (dnd) {
+					host.removeEventListener('edytor:dnd', onDndEvent);
+					dnd.destroy();
+				}
 				search.destroy();
 				controllers.destroy();
 				view.destroy();

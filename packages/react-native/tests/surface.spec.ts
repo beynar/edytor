@@ -1075,3 +1075,65 @@ test.describe('120fps scroll performance & custom surface extensions', () => {
 		}
 	});
 });
+
+test.describe('touch long-press drag and drop', () => {
+	test('long-pressing a block selects it, drags it below another block, and emits intent.dnd', async ({
+		page
+	}) => {
+		const dndEvents: Array<{
+			phase: string;
+			blockIds: readonly string[];
+			placement?: string | null;
+		}> = [];
+		const surface = await mountSurface(page, {
+			events: { onDndEvent: (event) => dndEvents.push(event) }
+		});
+		await surface.open({
+			docKey: 'touch-dnd',
+			doc: {
+				children: [
+					paragraph('b1', 'First block'),
+					paragraph('b2', 'Second block'),
+					paragraph('b3', 'Third block')
+				]
+			}
+		});
+
+		const b1Box = (await page.locator('[data-edytor-block="b1"]').boundingBox())!;
+		const b3Box = (await page.locator('[data-edytor-block="b3"]').boundingBox())!;
+
+		// Simulate a real touch long-press (>340ms) on b1, drag vertically down to the bottom of b3, and release.
+		await page.evaluate(
+			async ({ startX, startY, endY }) => {
+				const b1 = document.querySelector('[data-edytor-block="b1"]')!;
+				const mk = (type: string, x: number, y: number, active: boolean) => {
+					const ev = new Event(type, { bubbles: true, cancelable: true });
+					Object.defineProperty(ev, 'touches', {
+						value: active ? [{ clientX: x, clientY: y }] : []
+					});
+					return ev;
+				};
+				b1.dispatchEvent(mk('touchstart', startX, startY, true));
+				await new Promise((r) => setTimeout(r, 390));
+				document.dispatchEvent(mk('touchmove', startX, endY, true));
+				document.dispatchEvent(mk('touchend', startX, endY, false));
+			},
+			{
+				startX: b1Box.x + b1Box.width / 2,
+				startY: b1Box.y + b1Box.height / 2,
+				endY: b3Box.y + b3Box.height - 2
+			}
+		);
+
+		await expect.poll(() => dndEvents.map((e) => e.phase)).toEqual(['pickup', 'target', 'drop']);
+		expect(dndEvents[0]!.blockIds).toEqual(['b1']);
+		expect(dndEvents[2]!.placement).toBe('after');
+		const exported = await surface.client.exportDoc('json');
+		expect(exported.children.map((c) => c.id)).toEqual(['b2', 'b3', 'b1']);
+		expect(surface.client.getState().selection).toMatchObject({
+			kind: 'blocks',
+			blockIds: ['b1']
+		});
+		expect(surface.pageErrors).toEqual([]);
+	});
+});

@@ -983,6 +983,120 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			expect(editor.doc.children(null)).toEqual(['b1', 'b2', 'b3']);
 		});
 
+		test('touch long-press selects block, vertical drag reorders without accidental nesting, and rightward drag nests', () => {
+			vi.useFakeTimers();
+			try {
+				const wrapper = document.createElement('div');
+				const host = document.createElement('div');
+				wrapper.appendChild(host);
+				document.body.appendChild(wrapper);
+				cleanups.push(() => wrapper.remove());
+
+				const editor = createEditor({
+					backend: makeBackend(),
+					plugins: [richTextPlugin(), dndPlugin()],
+					initial: {
+						children: [
+							{ id: 'b1', type: 'paragraph', runs: [{ text: 'First' }] },
+							{ id: 'b2', type: 'paragraph', runs: [{ text: 'Second' }] },
+							{ id: 'b3', type: 'paragraph', runs: [{ text: 'Third' }] }
+						]
+					}
+				});
+				const view = createView(editor, host);
+				const dnd = attachBlockDnd(editor, host);
+				cleanups.push(() => {
+					dnd.destroy();
+					view.destroy();
+					editor.destroy();
+				});
+
+				const el1 = view.renderer.blockOf('b1')!;
+				const el2 = view.renderer.blockOf('b2')!;
+				const el3 = view.renderer.blockOf('b3')!;
+				host.getBoundingClientRect = () =>
+					({
+						top: 0,
+						left: 0,
+						right: 360,
+						bottom: 180,
+						width: 360,
+						height: 180
+					}) as DOMRect;
+				el1.getBoundingClientRect = () =>
+					({ top: 0, left: 16, right: 344, bottom: 50, width: 328, height: 50 }) as DOMRect;
+				el2.getBoundingClientRect = () =>
+					({ top: 60, left: 16, right: 344, bottom: 110, width: 328, height: 50 }) as DOMRect;
+				el3.getBoundingClientRect = () =>
+					({ top: 120, left: 16, right: 344, bottom: 170, width: 328, height: 50 }) as DOMRect;
+
+				const touchEv = (type: string, x: number, y: number, count = 1) => {
+					const ev = new Event(type, { bubbles: true, cancelable: true }) as TouchEvent;
+					const touches = count ? [{ clientX: x, clientY: y }] : [];
+					Object.defineProperty(ev, 'touches', { value: touches });
+					return ev;
+				};
+
+				const phases: string[] = [];
+				host.addEventListener('edytor:dnd', (ev) => {
+					phases.push((ev as CustomEvent<{ phase: string }>).detail.phase);
+				});
+
+				// 1. Moving > 8px before 340ms cancels long-press (normal scroll).
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				document.dispatchEvent(touchEv('touchmove', 180, 45));
+				vi.advanceTimersByTime(400);
+				expect(phases).toEqual([]);
+				expect(host.hasAttribute('data-edytor-dnd-active')).toBe(false);
+				document.dispatchEvent(touchEv('touchend', 180, 45, 0));
+
+				// 2. Stationary long-press selects the block, disarms contentEditable, and keeps selection on release.
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				vi.advanceTimersByTime(340);
+				expect(editor.selection).toEqual(blocksSelection(['b1']));
+				expect(host.getAttribute('data-edytor-dnd-active')).toBe('true');
+				expect(host.contentEditable).toBe('false');
+				expect(document.querySelector('[data-edytor-drag-preview="touch"]')).not.toBeNull();
+				expect(phases).toEqual(['pickup']);
+
+				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
+				expect(host.contentEditable).toBe('true');
+				expect(editor.selection).toEqual(blocksSelection(['b1']));
+				expect(editor.doc.children(null)).toEqual(['b1', 'b2', 'b3']);
+				expect(phases).toEqual(['pickup', 'select']);
+
+				// 3. Long-press + vertical drag down center of screen (x=180) reorders AFTER b3 (not nested!).
+				phases.length = 0;
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				vi.advanceTimersByTime(340);
+				const moveEv = touchEv('touchmove', 180, 155);
+				document.dispatchEvent(moveEv);
+				expect(moveEv.defaultPrevented).toBe(true);
+				document.dispatchEvent(touchEv('touchend', 180, 155, 0));
+				expect(editor.doc.children(null)).toEqual(['b2', 'b3', 'b1']);
+				expect(editor.doc.children('b3')).toEqual([]);
+				expect(editor.selection).toEqual(blocksSelection(['b1']));
+				expect(phases).toEqual(['pickup', 'target', 'drop']);
+
+				// 4. Long-press + rightward drag (dx >= 44) nests inside the target block.
+				phases.length = 0;
+				el2.getBoundingClientRect = () =>
+					({ top: 0, left: 16, right: 344, bottom: 50, width: 328, height: 50 }) as DOMRect;
+				el3.getBoundingClientRect = () =>
+					({ top: 60, left: 16, right: 344, bottom: 110, width: 328, height: 50 }) as DOMRect;
+				el1.getBoundingClientRect = () =>
+					({ top: 120, left: 16, right: 344, bottom: 170, width: 328, height: 50 }) as DOMRect;
+				el2.dispatchEvent(touchEv('touchstart', 120, 25));
+				vi.advanceTimersByTime(340);
+				document.dispatchEvent(touchEv('touchmove', 200, 95));
+				document.dispatchEvent(touchEv('touchend', 200, 95, 0));
+				expect(editor.doc.children('b3')).toEqual(['b2']);
+				expect(phases).toEqual(['pickup', 'target', 'drop']);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		test('canPlace & island invariants block dropping/moving/pasting/converting blocks inside table, code, columns, and void blocks', () => {
 			const wrapper = document.createElement('div');
 			const host = document.createElement('div');

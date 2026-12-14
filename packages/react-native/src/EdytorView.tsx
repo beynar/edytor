@@ -116,6 +116,8 @@ export type EdytorViewProps = {
 	onOpenPage?: BridgeEvents['onOpenPage'];
 	/** A custom block, Web Component or plugin in the surface emitted `ctx.emit(event, payload)`. */
 	onCustomEvent?: BridgeEvents['onCustomEvent'];
+	/** Touch long-press block selection & drag-and-drop lifecycle events (for haptics, indicators, etc.). */
+	onDndEvent?: BridgeEvents['onDndEvent'];
 	/** Mode A: the room refused the token; answer with `ref.setToken(...)`. */
 	onTokenRequest?: BridgeEvents['onTokenRequest'];
 	onReseed?: BridgeEvents['onReseed'];
@@ -214,6 +216,7 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 				onOpenLink: (href) => propsRef.current.onOpenLink?.(href),
 				onOpenPage: (blockId, data) => propsRef.current.onOpenPage?.(blockId, data),
 				onCustomEvent: (event, payload) => propsRef.current.onCustomEvent?.(event, payload),
+				onDndEvent: (event) => propsRef.current.onDndEvent?.(event),
 				onTokenRequest: () => propsRef.current.onTokenRequest?.(),
 				onReseed: () => propsRef.current.onReseed?.(),
 				onRefused: (refusal) => propsRef.current.onRefused?.(refusal),

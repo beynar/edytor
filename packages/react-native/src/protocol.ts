@@ -165,6 +165,8 @@ export type PluginPresetConfig = {
 	readonly equation?: boolean;
 	readonly toc?: boolean;
 	readonly find?: boolean;
+	/** Touch long-press block selection & drag-and-drop (`dndPlugin` + `attachBlockDnd`). Default `true`. */
+	readonly dnd?: boolean;
 	/** `@` mentions, searched by the host (`intent.triggerSearch`). Default `false`. */
 	readonly mention?: boolean | { readonly trigger?: string };
 	/** `[[` page links, searched by the host. Default `false`. */
@@ -631,7 +633,23 @@ export type SurfaceToHostMessage =
 	| { readonly type: 'intent.reseed' }
 	| { readonly type: 'intent.refused'; readonly code: number; readonly reason: string }
 	| { readonly type: 'intent.custom'; readonly event: string; readonly payload?: unknown }
+	| {
+			readonly type: 'intent.dnd';
+			readonly phase: DndPhase;
+			readonly blockIds: readonly string[];
+			readonly targetBlockId?: string | null;
+			readonly placement?: DndPlacement | null;
+	  }
 	| { readonly type: 'crdt.update'; readonly updates: readonly string[] };
+
+export type DndPhase = 'pickup' | 'target' | 'drop' | 'select' | 'cancel';
+export type DndPlacement = 'before' | 'after' | 'inside' | 'left' | 'right';
+export type DndEvent = {
+	readonly phase: DndPhase;
+	readonly blockIds: readonly string[];
+	readonly targetBlockId?: string | null;
+	readonly placement?: DndPlacement | null;
+};
 
 export type HostMessageType = HostToSurfaceMessage['type'];
 export type SurfaceMessageType = SurfaceToHostMessage['type'];
@@ -673,6 +691,7 @@ const SURFACE_TYPES: ReadonlySet<string> = new Set<SurfaceMessageType>([
 	'intent.reseed',
 	'intent.refused',
 	'intent.custom',
+	'intent.dnd',
 	'crdt.update'
 ]);
 

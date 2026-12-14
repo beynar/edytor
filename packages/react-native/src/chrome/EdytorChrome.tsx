@@ -346,6 +346,7 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 				: 0;
 
 	const focused = useEdytorState(bridge, (s) => s.doc.focused);
+	const blocksSelected = useEdytorState(bridge, (s) => s.selection.kind === 'blocks');
 	const readonly = useEdytorState(bridge, (s) => s.doc.readonly);
 	const slashOpen = useEdytorState(bridge, (s) => s.slash.open);
 	const triggerOpen = useEdytorState(bridge, (s) => s.trigger.open);
@@ -358,6 +359,14 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 	const [height, setHeight] = useState(0);
 
 	useEffect(() => {
+		return bridge.subscribeDnd((event) => {
+			if (event.phase === 'pickup') chrome.haptic('impact');
+			else if (event.phase === 'target' || event.phase === 'select') chrome.haptic('selection');
+			else if (event.phase === 'drop') chrome.haptic('success');
+		});
+	}, [bridge, chrome]);
+
+	useEffect(() => {
 		if (!slashOpen) setSearching(false);
 	}, [slashOpen]);
 	useEffect(() => {
@@ -368,8 +377,10 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 	// chrome stays while one is up, whatever the editor's focus says.
 	const fieldPanel = panel === 'link' || findOpen || (slashOpen && searching);
 	const sheet = panel !== null || slashOpen || blockMenuOpen;
-	// Another input's keyboard is not the editor's: only the editor's focus and its own panels count.
-	const visible = !!props.alwaysShowToolbar || focused || fieldPanel || sheet || triggerOpen;
+	// Another input's keyboard is not the editor's: only the editor's focus, a block
+	// selection (e.g. after long-press select/drop), and its own panels count.
+	const visible =
+		!!props.alwaysShowToolbar || focused || blocksSelected || fieldPanel || sheet || triggerOpen;
 	const covered = visible ? height + numericKeyboard : 0;
 
 	useEffect(() => {

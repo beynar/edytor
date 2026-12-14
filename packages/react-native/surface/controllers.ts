@@ -17,6 +17,7 @@ import {
 	createCommentsController,
 	createSlashMenuController,
 	createToolbarController,
+	dndPlugin,
 	equationPlugin,
 	findControllerOf,
 	findPlugin,
@@ -164,6 +165,7 @@ export const buildPlugins = (
 	if (enabled(config.equation, true)) list.push(equationPlugin({ katex: false }));
 	if (enabled(config.toc, true)) list.push(tocPlugin());
 	if (enabled(config.find, true)) list.push(findPlugin());
+	if (enabled(config.dnd, true)) list.push(dndPlugin());
 	if (enabled(config.comments, false)) list.push(commentsPlugin());
 	if (enabled(config.mention, false)) {
 		const trigger = triggerOf(config.mention, '@');

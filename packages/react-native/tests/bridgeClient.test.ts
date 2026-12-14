@@ -632,4 +632,34 @@ describe('intents', () => {
 		expect(order).toEqual(['requestFocus', 'inject']);
 		expect(h.commands().map((msg) => msg.cmd)).toEqual([{ name: 'focus' }]);
 	});
+
+	it('delivers intent.dnd events to both onDndEvent and subscribeDnd listeners', () => {
+		const onDndEvent = vi.fn();
+		const subscribed = vi.fn();
+		const h = open({ onDndEvent });
+		const off = h.client.subscribeDnd(subscribed);
+		h.post(
+			1,
+			{ type: 'intent.dnd', phase: 'pickup', blockIds: ['b1'] },
+			{
+				type: 'intent.dnd',
+				phase: 'drop',
+				blockIds: ['b1'],
+				targetBlockId: 'b2',
+				placement: 'after'
+			}
+		);
+		expect(onDndEvent).toHaveBeenNthCalledWith(1, { phase: 'pickup', blockIds: ['b1'] });
+		expect(onDndEvent).toHaveBeenNthCalledWith(2, {
+			phase: 'drop',
+			blockIds: ['b1'],
+			targetBlockId: 'b2',
+			placement: 'after'
+		});
+		expect(subscribed).toHaveBeenCalledTimes(2);
+		off();
+		h.post(1, { type: 'intent.dnd', phase: 'select', blockIds: ['b1'] });
+		expect(subscribed).toHaveBeenCalledTimes(2);
+		expect(onDndEvent).toHaveBeenCalledTimes(3);
+	});
 });

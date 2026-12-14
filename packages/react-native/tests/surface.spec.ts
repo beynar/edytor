@@ -1,0 +1,889 @@
+import { expect, test, type Page } from '@playwright/test';
+import type { BlockSpec, JsonDoc, MenuItemSnapshot } from '../src/protocol.js';
+import { SURFACE_BASE_URL, surfaceMeta } from '../src/surfaces.js';
+import { mountSurface, pageHtml, paragraph, serve } from './harness.js';
+
+const HELLO: JsonDoc = { children: [paragraph('p1', 'Hello world')] };
+
+const range = (block: string, from: number, to: number) =>
+	({
+		name: 'setSelection',
+		selection: { kind: 'range', anchor: { block, offset: from }, focus: { block, offset: to } }
+	}) as const;
+
+const background = (page: Page) =>
+	page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+
+/** Every block of a document, depth first. */
+const flat = (blocks: readonly BlockSpec[]): BlockSpec[] =>
+	blocks.flatMap((block) => [block, ...flat(block.children ?? [])]);
+
+const textOf = (block: BlockSpec) =>
+	(block.runs ?? []).map((run) => ('text' in run ? run.text : '')).join('');
+
+test.describe('boot', () => {
+	test('ready, init, hydrated: the document renders with no request but the page', async ({
+		page
+	}) => {
+		const hydrated: unknown[] = [];
+		const surface = await mountSurface(page, {
+			events: { onHydrated: (info) => hydrated.push(info) }
+		});
+		await surface.open({ docKey: 'a', doc: HELLO });
+
+		const types = surface.received.map((entry) => entry.msg.type);
+		expect(types[0]).toBe('surface.ready');
+		expect(types.indexOf('surface.hydrated')).toBeGreaterThan(0);
+		expect(types.indexOf('surface.state')).toBeGreaterThan(types.indexOf('surface.hydrated'));
+		expect(surface.received[0]!.msg).toMatchObject({
+			type: 'surface.ready',
+			mode: 'core',
+			protocol: 1,
+			edytor: surfaceMeta('core').edytor
+		});
+		expect(hydrated).toEqual([
+			expect.objectContaining({ docKey: 'a', epoch: 1, blocks: 1, recovered: false })
+		]);
+
+		expect(await surface.text()).toContain('Hello world');
+		expect(surface.client.getState().doc).toMatchObject({
+			blocks: 1,
+			empty: false,
+			readonly: false
+		});
+		expect(surface.client.getState().find.available).toBe(true);
+		await expect(page.locator('#edytor-root [contenteditable="true"]')).toHaveCount(1);
+
+		// One string, nothing fetched: no script, style, font or image request.
+		expect(surface.requests).toEqual([SURFACE_BASE_URL]);
+		expect(surface.pageErrors).toEqual([]);
+	});
+
+	test('the page is self-contained markup', async ({ page }) => {
+		for (const mode of ['core', 'full'] as const) {
+			const html = pageHtml(mode);
+			await serve(page, html);
+			await page.goto(SURFACE_BASE_URL);
+			expect(
+				await page.evaluate(() => ({
+					external: document.querySelectorAll('script[src], link[href], img[src], iframe').length,
+					scripts: document.scripts.length,
+					csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]') !== null
+				}))
+			).toEqual({ external: 0, scripts: 1, csp: true });
+			expect(new TextEncoder().encode(html).length).toBeGreaterThan(surfaceMeta(mode).bytes);
+		}
+	});
+
+	test('an idle editor posts nothing', async ({ page }) => {
+		const surface = await mountSurface(page);
+		await surface.open({ docKey: 'a', doc: HELLO });
+		await surface.client.request({ name: 'scrollToCaret' });
+		const before = surface.received.length;
+		for (let frame = 0; frame < 30; frame++)
+			await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
+		const later = surface.received.slice(before).map((entry) => entry.msg.type);
+		// The retained document may still arrive (its debounce); state and layout must not.
+		expect(later.filter((type) => type !== 'surface.doc')).toEqual([]);
+	});
+});
+
+test.describe('theme', () => {
+	test('a dark theme is in the first paint, before any script runs', async ({ browser }) => {
+		// With JavaScript off the page is only what the HTML string paints.
+		const context = await browser.newContext({ javaScriptEnabled: false });
+		const page = await context.newPage();
+		await serve(page, pageHtml('core', { scheme: 'dark' }));
+		await page.goto(SURFACE_BASE_URL);
+		await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+		await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(25, 25, 25)');
+		await expect(page.locator('body')).toHaveCSS('color', 'rgb(230, 230, 229)');
+		await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+
+		await serve(page, pageHtml('core', { scheme: 'dark', background: '#0b1020' }));
+		await page.goto(SURFACE_BASE_URL);
+		await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(11, 16, 32)');
+		await context.close();
+	});
+
+	test('the first frame a script sees is already dark, and stays dark once hydrated', async ({
+		page
+	}) => {
+		await page.addInitScript(() => {
+			// The background at the first moments a flash could show.
+			const seen: string[] = [];
+			const read = () => seen.push(getComputedStyle(document.documentElement).backgroundColor);
+			document.addEventListener('DOMContentLoaded', read);
+			requestAnimationFrame(read);
+			(window as unknown as { __seen: string[] }).__seen = seen;
+		});
+		const surface = await mountSurface(page, { theme: { scheme: 'dark' } });
+		await surface.open({ docKey: 'a', doc: HELLO, theme: undefined });
+		const seen = await page.evaluate(() => (window as unknown as { __seen: string[] }).__seen);
+		expect(seen.length).toBeGreaterThan(0);
+		expect(new Set(seen)).toEqual(new Set(['rgb(25, 25, 25)']));
+		expect(await background(page)).toBe('rgb(25, 25, 25)');
+	});
+
+	test('host.theme restyles the page in place, and refuses a forged theme', async ({ page }) => {
+		const { resolveTheme } = await import('../src/theme.js');
+		const surface = await mountSurface(page, { theme: { scheme: 'dark' } });
+		await surface.open({ docKey: 'a', doc: HELLO, theme: resolveTheme({ scheme: 'dark' }) });
+		await page.evaluate(() => (window.__marker = 1));
+
+		surface.client.setTheme(resolveTheme({ scheme: 'light', colors: { primary: '#ff0066' } }));
+		await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+		await expect(page.locator('html')).toHaveClass(/\blight\b/);
+		expect(
+			await page.evaluate(() =>
+				getComputedStyle(document.querySelector('.edytor-notion')!).getPropertyValue('--primary')
+			)
+		).toBe('#ff0066');
+
+		// A value that would leave its declaration never reaches a style element.
+		surface.client.setTheme({
+			...resolveTheme({ scheme: 'dark' }),
+			background: 'red;} body{display:none'
+		});
+		await surface.client.request({ name: 'scrollToCaret' });
+		await expect(page.locator('body')).toBeVisible();
+		// The page keeps the last theme that passed.
+		await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+		expect(
+			await page.evaluate(() =>
+				[...document.querySelectorAll('style')].some((style) =>
+					(style.textContent ?? '').includes('red;}')
+				)
+			)
+		).toBe(false);
+		expect(await page.evaluate(() => window.__marker)).toBe(1);
+	});
+});
+
+test.describe('host.cmd', () => {
+	test('toggleMark: the toolbar slice and the document follow', async ({ page }) => {
+		const surface = await mountSurface(page);
+		await surface.open({ docKey: 'a', doc: HELLO });
+		const { client } = surface;
+
+		client.command(range('p1', 0, 5));
+		await surface.state((s) => s.selection.kind === 'range', 'a range selection');
+		expect(client.getState().toolbar.marks).toEqual({});
+		expect(client.getState().link.canLink).toBe(true);
+
+		expect(await client.request({ name: 'toggleMark', mark: 'bold' })).toBe(true);
+		await surface.state((s) => s.toolbar.marks.bold === true, 'bold on');
+		await expect(page.locator('#edytor-root strong, #edytor-root b')).toHaveText('Hello');
+		expect(await client.exportDoc('json')).toEqual({
+			children: [
+				{
+					id: 'p1',
+					type: 'paragraph',
+					runs: [{ text: 'Hello', marks: { bold: true } }, { text: ' world' }]
+				}
+			]
+		});
+
+		await client.request({ name: 'toggleMark', mark: 'bold' });
+		await surface.state((s) => !s.toolbar.marks.bold, 'bold off');
+		expect(await client.exportDoc('json')).toEqual(HELLO);
+	});
+
+	test('setBlockType, then undo and redo with their flags', async ({ page }) => {
+		const surface = await mountSurface(page);
+		await surface.open({ docKey: 'a', doc: HELLO });
+		const { client } = surface;
+		client.command(range('p1', 3, 3));
+		await surface.state((s) => s.selection.kind === 'caret', 'a caret');
+		expect(client.getState().doc).toMatchObject({ canUndo: false, canRedo: false });
+
+		await client.request({ name: 'setBlockType', type: 'quote' });
+		await surface.state((s) => s.selection.blockType === 'quote', 'a quote');
+		expect(client.getState().doc).toMatchObject({ canUndo: true, canRedo: false });
+		expect((await client.exportDoc('json')).children[0]).toMatchObject({ id: 'p1', type: 'quote' });
+
+		await client.request({ name: 'undo' });
+		await surface.state((s) => s.selection.blockType === 'paragraph', 'the paragraph back');
+		expect(client.getState().doc).toMatchObject({ canUndo: false, canRedo: true });
+		expect(await client.exportDoc('json')).toEqual(HELLO);
+
+		await client.request({ name: 'redo' });
+		await surface.state((s) => s.doc.canUndo && !s.doc.canRedo, 'redone');
+		expect((await client.exportDoc('json')).children[0]).toMatchObject({ type: 'quote' });
+	});
+
+	test('insertText writes at the caret', async ({ page }) => {
+		const surface = await mountSurface(page);
+		await surface.open({ docKey: 'a', doc: HELLO });
+		surface.client.command(range('p1', 5, 5));
+		await surface.client.request({ name: 'insertText', text: ', dear' });
+		expect(await surface.text()).toContain('Hello, dear world');
+	});
+
+	test('slash: the insert menu opens, filters and inserts what was chosen', async ({ page }) => {
+		const surface = await mountSurface(page);
+		await surface.open({ docKey: 'a', doc: HELLO });
+		const { client } = surface;
+		client.command(range('p1', 11, 11));
+
+		await client.request({ name: 'slash.openInsert' });
+		const open = await surface.state((s) => s.slash.open, 'the slash menu');
+		const ids = open.slash.items.map((item: MenuItemSnapshot) => item.id);
+		expect(ids).toEqual(expect.arrayContaining(['paragraph', 'heading1', 'bullet', 'table']));
+		expect(open.slash.items.every((item) => item.label.length > 0)).toBe(true);
+
+		// The controller filters: the host only sends the query.
+		await client.request({ name: 'slash.setQuery', query: 'head' });
+		const filtered = await surface.state(
+			(s) => s.slash.open && s.slash.items.length < ids.length,
+			'a filtered menu'
+		);
+		expect(filtered.slash.query).toBe('head');
+		expect(filtered.slash.items.length).toBeGreaterThan(0);
+		// Labels and keywords both match: what matches is the controller's rule.
+		const filteredIds = filtered.slash.items.map((item) => item.id);
+		expect(filteredIds).toEqual(expect.arrayContaining(['heading1', 'heading2', 'heading3']));
+		expect(filteredIds).not.toContain('paragraph');
+		expect(filteredIds).not.toContain('bullet');
+
+		await client.request({ name: 'slash.move', delta: 1 });
+		await surface.state((s) => s.slash.selectedIndex === 1, 'the second item highlighted');
+
+		expect(await client.request({ name: 'slash.choose', id: 'heading2' })).toBe(true);
+		await surface.state((s) => !s.slash.open, 'the menu closed');
+		const doc = await client.exportDoc('json');
+		expect(doc.children).toHaveLength(2);
+		expect(doc.children[0]).toEqual(HELLO.children[0]);
+		expect(doc.children[1]!.type).not.toBe('paragraph');
+		expect(JSON.stringify(doc.children[1])).toMatch(/heading/);
+
+		// A closed menu chooses nothing: the controller's answer, and no second block.
+		expect(await client.request({ name: 'slash.choose', id: 'heading2' })).toBe(false);
+		expect((await client.exportDoc('json')).children).toHaveLength(2);
+		await expect(
+			client.request({ name: 'slash.choose', id: 'no-such-item' })
+		).rejects.toMatchObject({ code: 'command' });
+	});
+
+	test('block menu: its items, its submenu, and an action', async ({ page }) => {
+		const surface = await mountSurface(page);
+		await surface.open({
+			docKey: 'a',
+			doc: { children: [paragraph('p1', 'One'), paragraph('p2', 'Two')] }
+		});
+		const { client } = surface;
+		client.command(range('p1', 0, 0));
+		await client.request({ name: 'blockMenu.open' });
+		const open = await surface.state((s) => s.blockMenu.open, 'the block menu');
+		expect(open.blockMenu.blockId).toBe('p1');
+		const item = (id: string) => open.blockMenu.items.find((entry) => entry.id === id);
+		expect(item('turnInto')).toMatchObject({ submenu: 'turnInto' });
+		expect(item('delete')).toMatchObject({ danger: true });
+		// The first block cannot move up: the controller says so, not the sheet.
+		expect(item('moveUp')).toMatchObject({ disabled: true });
+		expect(item('moveDown')?.disabled).toBeFalsy();
+
+		await client.request({ name: 'blockMenu.openSubmenu', id: 'turnInto' });
+		const sub = await surface.state((s) => s.blockMenu.submenu === 'turnInto', 'the submenu');
+		expect(sub.blockMenu.submenuItems.map((entry) => entry.id)).toContain('turnInto:quote');
+
+		await client.request({ name: 'blockMenu.activate', id: 'turnInto:quote' });
+		await surface.state((s) => !s.blockMenu.open, 'the menu closed');
+		expect((await client.exportDoc('json')).children.map((block) => block.type)).toEqual([
+			'quote',
+			'paragraph'
+		]);
+
+		await client.request({ name: 'blockMenu.open', blockId: 'p2' });
+		await surface.state((s) => s.blockMenu.open && s.blockMenu.blockId === 'p2', 'p2 menu');
+		await client.request({ name: 'blockMenu.activate', id: 'delete' });
+		await surface.state((s) => s.doc.blocks === 1, 'one block left');
+		expect((await client.exportDoc('json')).children.map((block) => block.id)).toEqual(['p1']);
+	});
+
+	test('table: insert, rows and columns, merge and split', async ({ page }) => {
+		const surface = await mountSurface(page);
+		await surface.open({ docKey: 'a', doc: HELLO });
+		const { client } = surface;
+		client.command(range('p1', 11, 11));
+		expect(client.getState().table.active).toBe(false);
+
+		const tableId = await client.request<string>({ name: 'table.insert', rows: 2, cols: 3 });
+		expect(typeof tableId).toBe('string');
+		const tableOf = async () => {
+			const doc = await client.exportDoc('json');
+			const table = flat(doc.children).find((block) => block.id === tableId)!;
+			return { table, rows: table.children ?? [] };
+		};
+		let { rows } = await tableOf();
+		expect(rows).toHaveLength(2);
+		expect(rows.map((row) => row.children?.length)).toEqual([3, 3]);
+		await expect(page.locator('#edytor-root [data-edytor-table]')).toHaveCount(1);
+		await expect(page.locator('#edytor-root [data-edytor-table-cell]')).toHaveCount(6);
+
+		// A caret in the first cell: the table slice says where it stands.
+		const first = rows[0]!.children![0]!;
+		const caretBlock = flat([first]).at(-1)!.id!;
+		client.command(range(caretBlock, 0, 0));
+		const active = await surface.state((s) => s.table.active, 'the caret in the table');
+		expect(active.table).toMatchObject({
+			tableId,
+			rowIndex: 0,
+			colIndex: 0,
+			rows: 2,
+			cols: 3,
+			canMerge: false
+		});
+
+		await client.request({ name: 'table.addRow', where: 'below' });
+		await client.request({ name: 'table.addColumn', where: 'right' });
+		await surface.state((s) => s.table.rows === 3 && s.table.cols === 4, '3 × 4');
+		({ rows } = await tableOf());
+		expect(rows.map((row) => row.children?.length)).toEqual([4, 4, 4]);
+		// The caret's row stays first: the new one went below it.
+		expect(rows[0]!.children![0]!.id).toBe(first.id);
+
+		// The row the caret stands in moves; where the caret stands is the surface's answer.
+		const from = client.getState().table.rowIndex;
+		expect(from).toBeLessThan(2);
+		const movedRow = rows[from]!.id;
+		await client.request({ name: 'table.moveRow', delta: 1 });
+		await surface.state((s) => s.table.rowIndex === from + 1, 'the row moved down');
+		({ rows } = await tableOf());
+		expect(rows[from + 1]!.id).toBe(movedRow);
+		await client.request({ name: 'table.moveRow', delta: -1 });
+		await surface.state((s) => s.table.rowIndex === from, 'the row moved back up');
+		({ rows } = await tableOf());
+		expect(rows[from]!.id).toBe(movedRow);
+
+		const column = client.getState().table.colIndex;
+		const movedCell = rows[from]!.children![column]!.id;
+		await client.request({ name: 'table.moveColumn', delta: 1 });
+		await surface.state((s) => s.table.colIndex === column + 1, 'the column moved right');
+		({ rows } = await tableOf());
+		expect(rows[from]!.children![column + 1]!.id).toBe(movedCell);
+
+		// Two cells of one row, selected as blocks, merge into one and split back.
+		const [a, b] = rows[0]!.children!;
+		await client.request({ name: 'table.selectCells', ids: [a!.id!, b!.id!] });
+		await surface.state((s) => s.table.canMerge, 'two cells that can merge');
+		expect(await client.request({ name: 'table.merge' })).toBeTruthy();
+		const merged = await surface.state((s) => s.table.canSplit, 'a merged cell');
+		expect(merged.table.canMerge).toBe(false);
+		const mergedDoc = JSON.stringify((await tableOf()).table);
+
+		expect(await client.request({ name: 'table.split' })).toBeTruthy();
+		await surface.state((s) => s.table.active && !s.table.canSplit, 'the cell split');
+		expect(JSON.stringify((await tableOf()).table)).not.toBe(mergedDoc);
+		expect((await tableOf()).rows.map((row) => row.children?.length)).toEqual([4, 4, 4]);
+
+		await client.request({ name: 'table.deleteColumn' });
+		await surface.state((s) => s.table.cols === 3, 'three columns');
+		await client.request({ name: 'table.deleteRow' });
+		await surface.state((s) => !s.table.active || s.table.rows === 2, 'two rows');
+		({ rows } = await tableOf());
+		expect(rows.map((row) => row.children?.length)).toEqual([3, 3]);
+	});
+
+	test('a table command with no table is an error the host can catch', async ({ page }) => {
+		const surface = await mountSurface(page);
+		await surface.open({ docKey: 'a', doc: HELLO });
+		surface.client.command(range('p1', 0, 0));
+		await expect(surface.client.request({ name: 'table.addRow' })).rejects.toMatchObject({
+			name: 'BridgeError',
+			code: 'command'
+		});
+		expect(await surface.client.exportDoc('json')).toEqual(HELLO);
+	});
+
+	test('find: matches, navigation, replace and replace all', async ({ page }) => {
+		const surface = await mountSurface(page);
+		await surface.open({
+			docKey: 'a',
+			doc: { children: [paragraph('p1', 'one two one'), paragraph('p2', 'One more')] }
+		});
+		const { client } = surface;
+		await client.request({ name: 'find.open' });
+		await client.request({ name: 'find.setQuery', query: 'one' });
+		const found = await surface.state((s) => s.find.open && s.find.count === 3, 'three matches');
+		expect(found.find).toMatchObject({ query: 'one', caseSensitive: false, error: null });
+		const start = found.find.activeIndex;
+
+		await client.request({ name: 'find.next' });
+		const next = await surface.state((s) => s.find.activeIndex !== start, 'the next match');
+		await client.request({ name: 'find.prev' });
+		await surface.state((s) => s.find.activeIndex !== next.find.activeIndex, 'the previous one');
+
+		await client.request({ name: 'find.setQuery', query: 'one', options: { caseSensitive: true } });
+		await surface.state((s) => s.find.caseSensitive && s.find.count === 2, 'two exact matches');
+
+		await client.request({ name: 'find.replace', replacement: '1' });
+		await surface.state((s) => s.find.count === 1, 'one match left');
+		expect(await client.request({ name: 'find.replaceAll', replacement: '1' })).toBe(1);
+		await surface.state((s) => s.find.count === 0, 'no match left');
+		const doc = await client.exportDoc('json');
+		expect(doc.children.map(textOf)).toEqual(['1 two 1', 'One more']);
+
+		await client.request({ name: 'find.setQuery', query: '(', options: { regex: true } });
+		await surface.state((s) => s.find.error !== null, 'a regex error');
+		await client.request({ name: 'find.close' });
+		await surface.state((s) => !s.find.open, 'find closed');
+	});
+
+	test('link: set on a range, reported at the caret, removed', async ({ page }) => {
+		const surface = await mountSurface(page);
+		await surface.open({ docKey: 'a', doc: HELLO });
+		const { client } = surface;
+		client.command(range('p1', 0, 5));
+		await client.request({ name: 'link.set', href: 'https://example.com/a' });
+		await expect(page.locator('#edytor-root a')).toHaveText('Hello');
+
+		client.command(range('p1', 2, 2));
+		const linked = await surface.state((s) => s.link.active, 'a caret in the link');
+		expect(linked.link.href).toBe('https://example.com/a');
+
+		await client.request({ name: 'link.remove' });
+		await surface.state((s) => !s.link.active, 'no link');
+		await expect(page.locator('#edytor-root a')).toHaveCount(0);
+		expect((await client.exportDoc('json')).children.map(textOf)).toEqual(['Hello world']);
+	});
+
+	test('a native field takes the focus: the selection and the open menu survive it', async ({
+		page
+	}) => {
+		const surface = await mountSurface(page);
+		await surface.open({ docKey: 'a', doc: HELLO });
+		const { client } = surface;
+		// What the link sheet's field does to the page: its editable loses the focus.
+		const blur = async () => {
+			await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+			await surface.state((s) => !s.doc.focused, 'the editor blurred');
+		};
+
+		client.command(range('p1', 0, 5));
+		await client.request({ name: 'focus' });
+		await surface.state((s) => s.doc.focused && s.link.canLink, 'a focused range');
+		await blur();
+		await client.request({ name: 'link.set', href: 'https://example.com/a' });
+		await expect(page.locator('#edytor-root a')).toHaveText('Hello');
+
+		// The insert menu's search field: the query comes from the host while the page is blurred.
+		client.command(range('p1', 11, 11));
+		await client.request({ name: 'focus' });
+		await client.request({ name: 'slash.openInsert' });
+		await surface.state((s) => s.slash.open, 'the insert menu');
+		await blur();
+		expect(client.getState().slash.open).toBe(true);
+		await client.request({ name: 'slash.setQuery', query: 'quote' });
+		await surface.state((s) => s.slash.open && s.slash.items[0]?.id === 'quote', 'quote first');
+		expect(await client.request({ name: 'slash.choose' })).toBe(true);
+		const doc = await client.exportDoc('json');
+		expect(doc.children.map((block) => block.type)).toEqual(['paragraph', 'quote']);
+
+		// Handing the focus back puts the caret in the editor again.
+		await client.request({ name: 'focus' });
+		await surface.state((s) => s.doc.focused, 'the editor focused again');
+	});
+
+	test('a tapped link is an intent, never a navigation', async ({ page }) => {
+		const opened: string[] = [];
+		const surface = await mountSurface(page, {
+			events: { onOpenLink: (href) => opened.push(href) }
+		});
+		await surface.open({
+			docKey: 'a',
+			readonly: true,
+			doc: {
+				children: [
+					{
+						id: 'p1',
+						type: 'paragraph',
+						runs: [{ text: 'site', marks: { link: 'https://example.com/x' } }]
+					}
+				]
+			}
+		});
+		await page.locator('#edytor-root a').click();
+		await expect.poll(() => opened).toEqual(['https://example.com/x']);
+		expect(page.url()).toBe(SURFACE_BASE_URL);
+		expect(surface.requests).toEqual([SURFACE_BASE_URL]);
+	});
+
+	test('export: json, html and markdown of the same document', async ({ page }) => {
+		const surface = await mountSurface(page);
+		const doc: JsonDoc = {
+			children: [
+				{
+					id: 'h',
+					type: 'paragraph',
+					runs: [{ text: 'Bold', marks: { bold: true } }, { text: ' text' }]
+				},
+				paragraph('p', 'Second <b>&</b> line')
+			]
+		};
+		await surface.open({ docKey: 'a', doc });
+		expect(await surface.client.exportDoc('json')).toEqual(doc);
+		const html = await surface.client.exportDoc('html');
+		expect(html).toMatch(/<(strong|b)>Bold<\/(strong|b)> text/);
+		expect(html).toContain('Second &lt;b&gt;&amp;&lt;/b&gt; line');
+		const markdown = await surface.client.exportDoc('markdown');
+		expect(markdown).toContain('**Bold** text');
+		expect(markdown).toContain('Second');
+		// A local document has no CRDT state to export.
+		await expect(surface.client.exportDoc('yjs')).rejects.toMatchObject({ code: 'command' });
+	});
+
+	test('readonly: the page is not editable and a write changes nothing', async ({ page }) => {
+		const surface = await mountSurface(page);
+		await surface.open({ docKey: 'a', doc: HELLO, readonly: true });
+		await expect(page.locator('#edytor-root [contenteditable="true"]')).toHaveCount(0);
+		expect(surface.client.getState().doc.readonly).toBe(true);
+
+		surface.client.setReadonly(false);
+		await surface.state((s) => !s.doc.readonly, 'editable');
+		await expect(page.locator('#edytor-root [contenteditable="true"]')).toHaveCount(1);
+		surface.client.setReadonly(true);
+		await surface.state((s) => s.doc.readonly, 'readonly again');
+		surface.client.command(range('p1', 5, 5));
+		await surface.client.request({ name: 'insertText', text: '!!!' }).catch(() => undefined);
+		expect(await surface.client.exportDoc('json')).toEqual(HELLO);
+	});
+
+	test('typing with the keyboard reaches the document and the retained copy', async ({ page }) => {
+		const docs: JsonDoc[] = [];
+		const surface = await mountSurface(page, { events: { onDocChange: (doc) => docs.push(doc) } });
+		await surface.open({ docKey: 'a', doc: HELLO });
+		surface.client.command(range('p1', 11, 11));
+		await surface.client.request({ name: 'focus' });
+		await surface.state((s) => s.doc.focused, 'the editor focused');
+		await page.keyboard.type('!');
+		await surface.state((s) => s.doc.canUndo, 'an edit');
+		expect(await surface.text()).toContain('Hello world!');
+		await expect.poll(() => docs.at(-1)?.children.map(textOf)).toEqual(['Hello world!']);
+		expect(surface.client.getDoc()?.children.map(textOf)).toEqual(['Hello world!']);
+	});
+});
+
+test.describe('trigger menus', () => {
+	test('@ asks the host for its items and inserts the chosen one', async ({ page }) => {
+		const searches: [string, string][] = [];
+		const surface = await mountSurface(page, {
+			events: {
+				onTriggerSearch: (trigger, query) => {
+					searches.push([trigger, query]);
+					return [
+						{ id: 'u1', label: 'Ada Lovelace' },
+						{ id: 'u2', label: 'Grace Hopper' }
+					].filter((user) => user.label.toLowerCase().includes(query.toLowerCase()));
+				}
+			}
+		});
+		await surface.open({
+			docKey: 'a',
+			doc: { children: [paragraph('p1', '')] },
+			plugins: { mention: true }
+		});
+		surface.client.command(range('p1', 0, 0));
+		await surface.client.request({ name: 'focus' });
+		await surface.state((s) => s.doc.focused, 'the editor focused');
+		await page.keyboard.type('@gr');
+		const open = await surface.state(
+			(s) => s.trigger.open && !s.trigger.loading && s.trigger.items.length === 1,
+			'the mention menu with one match'
+		);
+		expect(open.trigger).toMatchObject({ trigger: '@', query: 'gr' });
+		expect(open.trigger.items[0]).toMatchObject({ id: 'u2', label: 'Grace Hopper' });
+		expect(searches.at(-1)).toEqual(['@', 'gr']);
+
+		await surface.client.request({ name: 'trigger.choose', index: 0 });
+		await surface.state((s) => !s.trigger.open, 'the menu closed');
+		const doc = await surface.client.exportDoc('json');
+		expect(JSON.stringify(doc)).toContain('Grace Hopper');
+		expect(await surface.text()).not.toContain('@gr');
+	});
+});
+
+test.describe('host.reset', () => {
+	test('opens another document in the same page, with no reload', async ({ page }) => {
+		const left: { doc: JsonDoc; docKey: string }[] = [];
+		const surface = await mountSurface(page, {
+			events: { onDocChange: (doc, ref) => left.push({ doc, docKey: ref.docKey }) }
+		});
+		const { client } = surface;
+		let navigations = 0;
+		page.on('framenavigated', () => navigations++);
+
+		await surface.open({ docKey: 'a', doc: HELLO });
+		await page.evaluate(() => (window.__marker = 42));
+		client.command(range('p1', 0, 5));
+		await client.request({ name: 'toggleMark', mark: 'bold' });
+		await client.request({ name: 'find.open' });
+		await client.request({ name: 'find.setQuery', query: 'world' });
+		await surface.state((s) => s.find.count === 1 && s.doc.canUndo, 'a used document');
+
+		const next: JsonDoc = { children: [paragraph('q1', 'Second document'), paragraph('q2', 'x')] };
+		await surface.open({ docKey: 'b', doc: next });
+
+		// The same page: its globals survive, nothing was requested, nothing navigated.
+		expect(await page.evaluate(() => window.__marker)).toBe(42);
+		expect(navigations).toBe(0);
+		expect(surface.requests).toEqual([SURFACE_BASE_URL]);
+		expect(surface.received.filter((entry) => entry.msg.type === 'surface.ready')).toHaveLength(1);
+		expect(client.current).toEqual({ docKey: 'b', epoch: 2 });
+
+		// A new document: content, history, selection and every controller start over.
+		expect(await surface.text()).toContain('Second document');
+		expect(await surface.text()).not.toContain('Hello world');
+		expect(client.getState()).toMatchObject({
+			doc: { blocks: 2, canUndo: false, canRedo: false },
+			selection: { kind: 'none' },
+			toolbar: { marks: {} },
+			find: { open: false, query: '', count: 0 }
+		});
+		expect(await client.exportDoc('json')).toEqual(next);
+		await expect(page.locator('#edytor-root [contenteditable="true"]')).toHaveCount(1);
+
+		// What was written in the document just left was delivered, under its own name.
+		expect(left.filter((entry) => entry.docKey === 'a').at(-1)?.doc.children[0]).toMatchObject({
+			runs: [{ text: 'Hello', marks: { bold: true } }, { text: ' world' }]
+		});
+		expect(
+			left.every(
+				(entry) => entry.docKey !== 'b' || textOf(entry.doc.children[0]!) !== 'Hello world'
+			)
+		).toBe(true);
+
+		// The new document takes commands; undo never reaches into the old one.
+		client.command(range('q1', 0, 6));
+		await client.request({ name: 'toggleMark', mark: 'italic' });
+		await client.request({ name: 'undo' });
+		await client.request({ name: 'undo' });
+		expect(await client.exportDoc('json')).toEqual(next);
+		expect(surface.pageErrors).toEqual([]);
+	});
+
+	test('twenty resets leave one editor and no listeners behind', async ({ page }) => {
+		const surface = await mountSurface(page);
+		for (let i = 0; i < 20; i++)
+			await surface.open({
+				docKey: `doc-${i}`,
+				doc: { children: [paragraph(`p${i}`, `Doc ${i}`)] }
+			});
+		await expect(page.locator('#edytor-root [contenteditable]')).toHaveCount(1);
+		expect(await surface.text()).toContain('Doc 19');
+		expect(surface.client.current?.epoch).toBe(20);
+		surface.client.command(range('p19', 0, 3));
+		await surface.client.request({ name: 'toggleMark', mark: 'bold' });
+		// One state per change, not one per editor that ever lived.
+		const before = surface.received.length;
+		await surface.client.request({ name: 'toggleMark', mark: 'bold' });
+		await surface.state((s) => !s.toolbar.marks.bold, 'bold off');
+		const states = surface.received
+			.slice(before)
+			.filter((entry) => entry.msg.type === 'surface.state');
+		expect(states.length).toBeLessThanOrEqual(2);
+		expect(surface.pageErrors).toEqual([]);
+	});
+
+	test("a reload (the WebView's process died) rebuilds the last posted document", async ({
+		page
+	}) => {
+		const hydrated: { recovered: boolean }[] = [];
+		const surface = await mountSurface(page, {
+			events: { onHydrated: (info) => hydrated.push(info) }
+		});
+		const { client } = surface;
+		await surface.open({ docKey: 'a', doc: HELLO });
+		client.command(range('p1', 11, 11));
+		await client.request({ name: 'insertText', text: ' again' });
+		await expect.poll(() => client.getDoc()?.children.map(textOf)).toEqual(['Hello world again']);
+
+		client.handleCrash();
+		await page.reload();
+		await surface.state((s) => s.doc.version > 0, 'the rebuilt document');
+		expect(hydrated.at(-1)).toMatchObject({ recovered: true, docKey: 'a', epoch: 2 });
+		expect(await surface.text()).toContain('Hello world again');
+		expect(await client.exportDoc('json')).toEqual({
+			children: [paragraph('p1', 'Hello world again')]
+		});
+	});
+});
+
+test.describe('full surface', () => {
+	test('boots like the core one, with a CRDT state to export', async ({ page }) => {
+		const surface = await mountSurface(page, { mode: 'full' });
+		await surface.open({ docKey: 'a', doc: HELLO, collab: { mode: 'host' } });
+		expect(surface.received[0]!.msg).toMatchObject({ type: 'surface.ready', mode: 'full' });
+		expect(await surface.text()).toContain('Hello world');
+		expect(surface.client.getState().collab).toMatchObject({ mode: 'host', synced: true });
+		const state = await surface.client.exportDoc('yjs');
+		expect(state).toBeInstanceOf(Uint8Array);
+		expect(state.length).toBeGreaterThan(0);
+		expect(surface.requests).toEqual([SURFACE_BASE_URL]);
+		expect(surface.pageErrors).toEqual([]);
+	});
+
+	test('Mode B: two surfaces converge through updates their hosts relay', async ({ browser }) => {
+		const contextA = await browser.newContext();
+		const contextB = await browser.newContext();
+		const pageA = await contextA.newPage();
+		const pageB = await contextB.newPage();
+
+		// Each host relays what its surface posts to the other's, like a transport would.
+		// `link` is off for the concurrent part: updates queue up as on a slow network.
+		let linked = true;
+		const toB: Uint8Array[] = [];
+		const toA: Uint8Array[] = [];
+		let relayed = 0;
+		const a = await mountSurface(pageA, {
+			mode: 'full',
+			events: {
+				onCrdtUpdate: (updates) => {
+					relayed += updates.length;
+					if (linked) b.client.applyCrdtUpdate(updates);
+					else toB.push(...updates);
+				}
+			}
+		});
+		const b = await mountSurface(pageB, {
+			mode: 'full',
+			events: {
+				onCrdtUpdate: (updates) => {
+					relayed += updates.length;
+					if (linked) a.client.applyCrdtUpdate(updates);
+					else toA.push(...updates);
+				}
+			}
+		});
+
+		// A seeds the document; B starts from A's state, as a peer that joins.
+		await a.open({
+			docKey: 'shared',
+			doc: { children: [paragraph('p1', 'Hello world'), paragraph('p2', 'Second')] },
+			collab: { mode: 'host', user: { name: 'Ada' } }
+		});
+		const seed = await a.client.exportDoc('yjs');
+		const { encodeBase64 } = await import('../src/protocol.js');
+		await b.open({
+			docKey: 'shared',
+			collab: { mode: 'host', state: encodeBase64(seed), user: { name: 'Grace' } }
+		});
+		expect(await b.client.exportDoc('json')).toEqual(await a.client.exportDoc('json'));
+		// Joining from a state is not an edit: B has nothing to tell A.
+		const afterJoin = relayed;
+
+		const settle = async () => {
+			await expect
+				.poll(async () => JSON.stringify(await b.client.exportDoc('json')), { timeout: 10_000 })
+				.toBe(JSON.stringify(await a.client.exportDoc('json')));
+			return a.client.exportDoc('json');
+		};
+
+		// A writes, B sees it.
+		a.client.command(range('p1', 0, 5));
+		await a.client.request({ name: 'toggleMark', mark: 'bold' });
+		a.client.command(range('p1', 11, 11));
+		await a.client.request({ name: 'insertText', text: '!' });
+		let doc = await settle();
+		expect(doc.children[0]).toMatchObject({
+			runs: [{ text: 'Hello', marks: { bold: true } }, { text: ' world!' }]
+		});
+		expect(relayed).toBeGreaterThan(afterJoin);
+		await expect(pageB.locator('#edytor-root strong, #edytor-root b')).toHaveText('Hello');
+		expect(await b.text()).toContain('Hello world!');
+
+		// B writes, A sees it; an applied update is not echoed back as B's own.
+		b.client.command(range('p2', 6, 6));
+		await b.client.request({ name: 'insertText', text: ' line' });
+		await b.client.request({ name: 'setBlockType', type: 'quote' });
+		doc = await settle();
+		expect(doc.children[1]).toMatchObject({ type: 'quote', runs: [{ text: 'Second line' }] });
+		expect(await a.text()).toContain('Second line');
+
+		// Both write the same paragraph while apart, then exchange what they missed.
+		linked = false;
+		a.client.command(range('p1', 0, 0));
+		await a.client.request({ name: 'insertText', text: 'A:' });
+		b.client.command(range('p1', 12, 12));
+		await b.client.request({ name: 'insertText', text: ':B' });
+		b.client.command(range('p2', 0, 0));
+		await b.client.request({ name: 'table.insert', rows: 2, cols: 2 });
+		await expect.poll(() => toB.length).toBeGreaterThan(0);
+		await expect.poll(() => toA.length).toBeGreaterThan(0);
+		expect(textOf((await a.client.exportDoc('json')).children[0]!)).toBe('A:Hello world!');
+		expect(textOf((await b.client.exportDoc('json')).children[0]!)).toBe('Hello world!:B');
+
+		linked = true;
+		// Delivered out of order and twice: a CRDT update is idempotent and commutative.
+		a.client.applyCrdtUpdate([...toA].reverse());
+		a.client.applyCrdtUpdate(toA);
+		b.client.applyCrdtUpdate(toB);
+		doc = await settle();
+		expect(textOf(doc.children[0]!)).toBe('A:Hello world!:B');
+		expect(flat(doc.children).some((block) => block.type === 'table')).toBe(true);
+		await expect(pageA.locator('#edytor-root [data-edytor-table]')).toHaveCount(1);
+		await expect(pageB.locator('#edytor-root [data-edytor-table]')).toHaveCount(1);
+
+		// A's undo takes back A's edit only.
+		a.client.command(range('p1', 0, 0));
+		await a.client.request({ name: 'undo' });
+		doc = await settle();
+		expect(textOf(doc.children[0]!)).toBe('Hello world!:B');
+
+		// The shared document grew past its seed: the edits are in its CRDT state.
+		expect((await a.client.exportDoc('yjs')).length).toBeGreaterThan(seed.length);
+		expect(a.pageErrors).toEqual([]);
+		expect(b.pageErrors).toEqual([]);
+		expect(a.requests).toEqual([SURFACE_BASE_URL]);
+		expect(b.requests).toEqual([SURFACE_BASE_URL]);
+		await contextA.close();
+		await contextB.close();
+	});
+
+	test('Mode B: a crashed surface comes back from its CRDT state and keeps syncing', async ({
+		page
+	}) => {
+		const out: Uint8Array[] = [];
+		const surface = await mountSurface(page, {
+			mode: 'full',
+			events: { onCrdtUpdate: (updates) => out.push(...updates) }
+		});
+		const { client } = surface;
+		await surface.open({ docKey: 'a', doc: HELLO, collab: { mode: 'host' } });
+		client.command(range('p1', 11, 11));
+		await client.request({ name: 'insertText', text: '?' });
+		const before = await client.exportDoc('yjs');
+		await expect.poll(() => client.getDoc()?.children.map(textOf)).toEqual(['Hello world?']);
+
+		client.handleCrash();
+		await page.reload();
+		await surface.state((s) => s.doc.version > 0, 'the rebuilt document');
+		expect(await client.exportDoc('json')).toEqual({ children: [paragraph('p1', 'Hello world?')] });
+		// The same CRDT document, not a new one seeded from JSON: a peer still merges with it.
+		const sent = out.length;
+		client.applyCrdtUpdate(before);
+		await client.request({ name: 'scrollToCaret' });
+		expect(await client.exportDoc('json')).toEqual({ children: [paragraph('p1', 'Hello world?')] });
+		expect(out.length).toBe(sent);
+	});
+
+	test('suggesting mode: an edit is a suggestion the host can accept', async ({ page }) => {
+		const surface = await mountSurface(page, { mode: 'full' });
+		const { client } = surface;
+		await surface.open({
+			docKey: 'a',
+			doc: HELLO,
+			plugins: { review: { mode: 'suggest' } },
+			user: { id: 'u1', name: 'Ada' }
+		});
+		expect(client.getState().review).toMatchObject({ available: true, mode: 'suggest' });
+		client.command(range('p1', 11, 11));
+		await client.request({ name: 'insertText', text: ' again' });
+		const pending = await surface.state((s) => s.review.items.length > 0, 'a suggestion');
+		expect(pending.review.items[0]).toMatchObject({ blockId: 'p1', canAccept: true });
+
+		await client.request({ name: 'review.acceptAll' });
+		await surface.state((s) => s.review.items.length === 0, 'no suggestion left');
+		expect((await client.exportDoc('json')).children.map(textOf)).toEqual(['Hello world again']);
+	});
+});

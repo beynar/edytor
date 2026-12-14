@@ -1,0 +1,18 @@
+{
+	// The tests. The DOM library covers what the Playwright file runs in the page and the
+	// few web globals the unit files use (`btoa`, `TextEncoder`): no Node typings needed.
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "ESNext",
+		"moduleResolution": "bundler",
+		"lib": ["ES2022", "DOM", "DOM.Iterable"],
+		"types": [],
+		"strict": true,
+		"noUncheckedIndexedAccess": true,
+		"isolatedModules": true,
+		"forceConsistentCasingInFileNames": true,
+		"skipLibCheck": true,
+		"noEmit": true
+	},
+	"include": ["tests/**/*.ts", "vitest.config.ts", "playwright.config.ts", "src/generated/*.ts"]
+}

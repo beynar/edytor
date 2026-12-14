@@ -1,0 +1,90 @@
+/**
+ * `<NativeLinkSheet>`: set, change or remove the link at the selection.
+ *
+ * The field starts with the link the surface reports at the selection. What a
+ * link is written on (the range, or the link around the caret) is the surface's
+ * rule; the sheet sends the address and nothing else.
+ */
+import { useState } from 'react';
+import { TextInput, View } from 'react-native';
+import { useEdytorLink } from '../hooks.js';
+import { useChrome, type ChromeProps } from './palette.js';
+import { Sheet, styles, TextButton } from './parts.js';
+
+export type NativeLinkSheetProps = ChromeProps & {
+	readonly onClose: () => void;
+	/** Open the link (the Open button shows only with it). */
+	readonly onOpenLink?: (href: string) => void;
+	readonly testID?: string;
+};
+
+export const NativeLinkSheet = (props: NativeLinkSheetProps) => {
+	const chrome = useChrome(props);
+	const link = useEdytorLink(props.bridge);
+	const { colors, words } = chrome;
+	const [href, setHref] = useState(link.href ?? '');
+	const value = href.trim();
+	const apply = () => {
+		if (!value) return;
+		link.setLink(value);
+		chrome.haptic('success');
+		props.onClose();
+	};
+	return (
+		<Sheet
+			chrome={chrome}
+			title={words.link}
+			onClose={props.onClose}
+			testID={props.testID ?? 'edytor-link-sheet'}
+		>
+			<View style={styles.fieldRow}>
+				<TextInput
+					testID="edytor-link-input"
+					accessibilityLabel={words.linkUrl}
+					autoFocus
+					autoCapitalize="none"
+					autoCorrect={false}
+					keyboardType="url"
+					returnKeyType="done"
+					keyboardAppearance={chrome.dark ? 'dark' : 'light'}
+					placeholder={words.linkUrl}
+					placeholderTextColor={colors.muted}
+					value={href}
+					onChangeText={setHref}
+					onSubmitEditing={apply}
+					style={[styles.field, { backgroundColor: colors.raised, color: colors.text }]}
+				/>
+				<TextButton
+					chrome={chrome}
+					label={words.linkApply}
+					tone="accent"
+					disabled={!value}
+					onPress={apply}
+					testID="edytor-link-apply"
+				/>
+			</View>
+			{link.active ? (
+				<View style={[styles.fieldRow, { paddingTop: 0 }]}>
+					{props.onOpenLink && link.href ? (
+						<TextButton
+							chrome={chrome}
+							label={words.linkOpen}
+							onPress={() => props.onOpenLink?.(link.href!)}
+							testID="edytor-link-open"
+						/>
+					) : null}
+					<TextButton
+						chrome={chrome}
+						label={words.linkRemove}
+						tone="danger"
+						onPress={() => {
+							link.removeLink();
+							props.onClose();
+						}}
+						testID="edytor-link-remove"
+					/>
+				</View>
+			) : null}
+		</Sheet>
+	);
+};

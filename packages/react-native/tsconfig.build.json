@@ -1,0 +1,11 @@
+{
+	// `pnpm build`: `src/` to `dist/` (JSX kept for Metro, declarations beside it).
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"noEmit": false,
+		"declaration": true,
+		"outDir": "dist",
+		"rootDir": "src"
+	},
+	"include": ["src/**/*.ts", "src/**/*.tsx", "types/*.d.ts"]
+}

@@ -251,7 +251,9 @@ const repoConfig = [
 			'bench/vendor-baseline/**',
 			// agent worktrees (each lints itself) and the upstream watch's report
 			'.claude/**',
-			'upstream-report/**'
+			'upstream-report/**',
+			// the built WebView surfaces of @edytor/react-native (scripts/build-surface.mjs)
+			'packages/react-native/src/generated/**'
 		]
 	},
 	js.configs.recommended,

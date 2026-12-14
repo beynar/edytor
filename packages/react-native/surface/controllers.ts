@@ -1,0 +1,548 @@
+/**
+ * Wires Edytor's headless controllers to one editor and serializes their state.
+ *
+ * Every rule stays in its controller: which items a slash query keeps, which
+ * marks a selection holds, whether cells can merge. This file only mounts them
+ * and copies their state into plain JSON slices (`SurfaceStateSnapshot`) the
+ * native chrome draws.
+ */
+import {
+	canMergeTableCells,
+	canSplitTableCell,
+	cellRect,
+	codePlugin,
+	columnsPlugin,
+	commentsPlugin,
+	createBlockMenuController,
+	createCommentsController,
+	createSlashMenuController,
+	createToolbarController,
+	equationPlugin,
+	findControllerOf,
+	findPlugin,
+	getTriggerController,
+	markdownShortcutsPlugin,
+	mediaPlugin,
+	mentionPlugin,
+	pageLinkPlugin,
+	richTextPlugin,
+	tableColumns,
+	tablePlugin,
+	tocPlugin,
+	type BlockMenuItem,
+	type CommentsController,
+	type Editor,
+	type FindController,
+	type Plugin,
+	type SlashItem,
+	type TriggerController,
+	type ViewHandle
+} from 'edytor/core';
+import { defaultSlashItems } from '../../../registry/edytor/chrome/plugins.js';
+import type {
+	BridgeRect,
+	CollabUser,
+	MenuItemSnapshot,
+	PluginPresetConfig,
+	SurfaceLayoutSnapshot,
+	SurfaceStateSnapshot,
+	SurfaceToHostMessage,
+	TriggerItemSnapshot
+} from '../src/protocol.js';
+
+/** The review controller's surface, as far as the bridge reads it (`edytor/review`). */
+export type ReviewPort = {
+	readonly state: {
+		readonly mode: 'edit' | 'suggest';
+		readonly access: SurfaceStateSnapshot['review']['access'];
+		readonly items: readonly {
+			readonly id: string;
+			readonly kind: string;
+			readonly blockId: string;
+			readonly content: string;
+			readonly deletedText?: string;
+			readonly author?: { readonly id: string; readonly name?: string; readonly color?: string };
+			readonly canAccept?: boolean;
+			readonly canReject?: boolean;
+		}[];
+	};
+	setMode(mode: 'edit' | 'suggest'): void;
+	accept(id: string): boolean;
+	reject(id: string): boolean;
+	acceptAll(): boolean;
+	rejectAll(): boolean;
+	subscribe(fn: (state: unknown) => void): () => void;
+};
+
+/** What a collab session tells the state (`surface/collab.ts`). */
+export type CollabPort = {
+	state(): SurfaceStateSnapshot['collab'];
+	subscribe(fn: () => void): () => void;
+};
+
+type Post = (message: SurfaceToHostMessage) => void;
+
+type HostItem = TriggerItemSnapshot & { readonly [key: string]: unknown };
+
+const SEARCH_TIMEOUT_MS = 10_000;
+
+/**
+ * The host's answer to a trigger's query. The controller that asks
+ * (`createTriggerController`, through the mention and page link plugins) only
+ * sees a promise: it already drops an answer that is no longer the latest.
+ */
+export const createTriggerSearch = (post: Post) => {
+	let seq = 0;
+	const pending = new Map<
+		number,
+		{ resolve: (items: readonly HostItem[]) => void; timer: ReturnType<typeof setTimeout> }
+	>();
+	const settle = (searchId: number, items: readonly HostItem[]) => {
+		const entry = pending.get(searchId);
+		if (!entry) return;
+		pending.delete(searchId);
+		clearTimeout(entry.timer);
+		entry.resolve(items);
+	};
+	return {
+		search: (trigger: string, query: string): Promise<readonly HostItem[]> =>
+			new Promise((resolve) => {
+				const searchId = ++seq;
+				// A host that never answers leaves an empty menu, not a spinner forever.
+				const timer = setTimeout(() => settle(searchId, []), SEARCH_TIMEOUT_MS);
+				pending.set(searchId, { resolve, timer });
+				post({ type: 'intent.triggerSearch', searchId, trigger, query });
+			}),
+		resolve: (searchId: number, items: readonly TriggerItemSnapshot[]) =>
+			settle(searchId, Array.isArray(items) ? (items as readonly HostItem[]) : []),
+		destroy: () => {
+			for (const id of [...pending.keys()]) settle(id, []);
+		}
+	};
+};
+
+export type TriggerSearch = ReturnType<typeof createTriggerSearch>;
+
+const enabled = (flag: unknown, fallback: boolean): boolean =>
+	flag === undefined || flag === null ? fallback : !!flag;
+
+const triggerOf = (flag: unknown, fallback: string): string => {
+	const custom = typeof flag === 'object' && flag ? (flag as { trigger?: unknown }).trigger : null;
+	return typeof custom === 'string' && custom ? custom : fallback;
+};
+
+/** The triggers a preset mounts, in the order the state reads them. */
+export const presetTriggers = (config: PluginPresetConfig = {}): string[] => [
+	...(enabled(config.mention, false) ? [triggerOf(config.mention, '@')] : []),
+	...(enabled(config.pageLink, false) ? [triggerOf(config.pageLink, '[[')] : [])
+];
+
+/** The bundled plugins a preset mounts. `extra` (the review plugin) comes last. */
+export const buildPlugins = (
+	config: PluginPresetConfig = {},
+	search: TriggerSearch,
+	post: Post,
+	extra: readonly Plugin[] = []
+): Plugin[] => {
+	const list: Plugin[] = [];
+	if (enabled(config.richText, true)) list.push(richTextPlugin());
+	if (enabled(config.markdownShortcuts, true)) list.push(markdownShortcutsPlugin());
+	if (enabled(config.code, true)) list.push(codePlugin());
+	if (enabled(config.table, true)) list.push(tablePlugin());
+	if (enabled(config.columns, true)) list.push(columnsPlugin());
+	if (enabled(config.media, true))
+		list.push(
+			mediaPlugin({
+				onOpen: (blockId, data) => post({ type: 'intent.openPage', blockId, data })
+			})
+		);
+	// KaTeX is not bundled and the page loads nothing: an equation shows its source.
+	if (enabled(config.equation, true)) list.push(equationPlugin({ katex: false }));
+	if (enabled(config.toc, true)) list.push(tocPlugin());
+	if (enabled(config.find, true)) list.push(findPlugin());
+	if (enabled(config.comments, false)) list.push(commentsPlugin());
+	if (enabled(config.mention, false)) {
+		const trigger = triggerOf(config.mention, '@');
+		list.push(
+			mentionPlugin({
+				trigger,
+				search: (query) => search.search(trigger, query)
+			})
+		);
+	}
+	if (enabled(config.pageLink, false)) {
+		const trigger = triggerOf(config.pageLink, '[[');
+		list.push(
+			pageLinkPlugin({
+				trigger,
+				search: async (query) =>
+					(await search.search(trigger, query)).map((item) => ({
+						...item,
+						title: item.label
+					})),
+				onOpen: ({ id, href }) =>
+					href
+						? post({ type: 'intent.openLink', href })
+						: post({ type: 'intent.openPage', blockId: id, data: { pageId: id } })
+			})
+		);
+	}
+	return [...list, ...extra];
+};
+
+const text = (value: unknown): string | undefined =>
+	typeof value === 'string' && value ? value : undefined;
+
+const menuItem = (item: BlockMenuItem | SlashItem): MenuItemSnapshot => {
+	const src = item as BlockMenuItem & SlashItem;
+	return {
+		id: src.id,
+		label: src.label,
+		...(text(src.group) ? { group: src.group } : {}),
+		...(text(src.description) ? { description: src.description } : {}),
+		...(text(src.icon) ? { icon: src.icon } : {}),
+		...(src.disabled ? { disabled: true } : {}),
+		...(src.checked !== undefined ? { checked: !!src.checked } : {}),
+		...(src.danger ? { danger: true } : {}),
+		...(text(src.submenu) ? { submenu: src.submenu } : {})
+	};
+};
+
+const triggerItem = (raw: unknown, index: number): TriggerItemSnapshot => {
+	const item = (typeof raw === 'object' && raw ? raw : {}) as Record<string, unknown>;
+	const label = text(item.label) ?? text(item.title) ?? text(item.id) ?? '';
+	return {
+		id: text(item.id) ?? String(index),
+		label,
+		...(text(item.description) ? { description: item.description as string } : {}),
+		...(text(item.icon) ? { icon: item.icon as string } : {}),
+		...(text(item.avatar) ? { avatar: item.avatar as string } : {}),
+		...(text(item.href) ? { href: item.href as string } : {})
+	};
+};
+
+const rectOf = (r: DOMRect | undefined | null): BridgeRect | null =>
+	r && Number.isFinite(r.top) && Number.isFinite(r.left) && (r.width > 0 || r.height > 0)
+		? {
+				top: r.top,
+				left: r.left,
+				right: r.right,
+				bottom: r.bottom,
+				width: r.width,
+				height: r.height
+			}
+		: null;
+
+const round = (value: number): number => Math.round(value * 2) / 2;
+
+const roundRect = (r: BridgeRect | null): BridgeRect | null =>
+	r && {
+		top: round(r.top),
+		left: round(r.left),
+		right: round(r.right),
+		bottom: round(r.bottom),
+		width: round(r.width),
+		height: round(r.height)
+	};
+
+/**
+ * The caret's rectangle, viewport-relative. A collapsed range has no box in
+ * some engines when it sits at a line's start or in an empty block: the block's
+ * own content box stands in for it then.
+ */
+const caretRectOf = (editor: Editor, view: ViewHandle): BridgeRect | null => {
+	const sel = editor.selection;
+	if (!sel || sel.kind !== 'range') return null;
+	const dom = document.getSelection();
+	if (dom && dom.rangeCount && dom.focusNode && view.host.contains(dom.focusNode)) {
+		const range = document.createRange();
+		try {
+			range.setStart(dom.focusNode, dom.focusOffset);
+			range.collapse(true);
+			const hit = rectOf(range.getClientRects()[0]) ?? rectOf(range.getBoundingClientRect());
+			if (hit) return hit;
+		} catch {
+			// A stale DOM point: fall through to the block.
+		}
+	}
+	const content = view.renderer.contentOf(sel.focus.block);
+	const box = content?.getBoundingClientRect();
+	if (!box) return null;
+	const lineHeight = parseFloat(getComputedStyle(content!).lineHeight) || box.height;
+	return rectOf(new DOMRect(box.left, box.top, 1, Math.min(box.height || lineHeight, lineHeight)));
+};
+
+export type SessionControllers = {
+	readonly toolbar: ReturnType<typeof createToolbarController>;
+	readonly slash: ReturnType<typeof createSlashMenuController>;
+	readonly blockMenu: ReturnType<typeof createBlockMenuController>;
+	readonly find: FindController | null;
+	readonly comments: CommentsController | null;
+	readonly review: ReviewPort | null;
+	/** The open trigger menu's controller, if any. */
+	activeTrigger(): TriggerController<unknown> | null;
+	snapshot(): SurfaceStateSnapshot;
+	layout(): SurfaceLayoutSnapshot;
+	/** Called whenever a controller's state may have changed. */
+	subscribe(fn: () => void): () => void;
+	setFocused(focused: boolean): void;
+	destroy(): void;
+};
+
+export type ControllerOptions = {
+	readonly editor: Editor;
+	readonly view: ViewHandle;
+	readonly wrapper: HTMLElement;
+	readonly plugins: PluginPresetConfig;
+	readonly user?: CollabUser;
+	readonly review?: ReviewPort | null;
+	readonly collab?: CollabPort | null;
+};
+
+export const createControllers = (options: ControllerOptions): SessionControllers => {
+	const { editor, view, wrapper, plugins, review = null, collab = null } = options;
+	const { doc } = editor;
+	const listeners = new Set<() => void>();
+	const offs: (() => void)[] = [];
+	const notify = () => {
+		for (const fn of [...listeners]) fn();
+	};
+	let focused = false;
+
+	const toolbar = createToolbarController(editor);
+	const slash = createSlashMenuController(editor, defaultSlashItems());
+	const blockMenu = createBlockMenuController(editor, {
+		focusReturn: 'document',
+		editorHost: view.host,
+		focusEditor: () => view.focus()
+	});
+	// The find plugin owns its controller (and destroys it with the editor).
+	const find = findControllerOf(editor) ?? null;
+	const offHighlights = find?.mountHighlights(view.host, view.renderer.contentOf);
+	const comments = enabled(plugins.comments, false)
+		? createCommentsController(editor, {
+				me: { id: options.user?.id ?? options.user?.name ?? 'me', name: options.user?.name ?? '' }
+			})
+		: null;
+	const triggers = presetTriggers(plugins)
+		.map((trigger) => [trigger, getTriggerController(editor, trigger)] as const)
+		.filter((entry): entry is readonly [string, TriggerController<unknown>] => !!entry[1]);
+
+	offs.push(
+		editor.subscribe(notify),
+		toolbar.subscribe(notify),
+		slash.subscribe(notify),
+		blockMenu.subscribe(notify),
+		...(find ? [find.subscribe(notify)] : []),
+		...(comments ? [comments.subscribe(notify)] : []),
+		...(review ? [review.subscribe(notify)] : []),
+		...(collab ? [collab.subscribe(notify)] : []),
+		...triggers.map(([, controller]) => controller.subscribe(notify))
+	);
+
+	const activeTriggerEntry = () => triggers.find(([, controller]) => controller.state.open) ?? null;
+
+	const tableSlice = (): SurfaceStateSnapshot['table'] => {
+		const sel = editor.selection;
+		const start = sel ? (sel.kind === 'range' ? sel.anchor.block : sel.ids[0]) : undefined;
+		let cell: string | null = null;
+		for (let cur = start ?? null; cur; cur = doc.parentOf(cur)) {
+			if (doc.block(cur)?.type === 'tableCell') {
+				cell = cur;
+				break;
+			}
+		}
+		const row = cell && doc.parentOf(cell);
+		const tableId = row && doc.parentOf(row);
+		if (!cell || !row || !tableId || doc.block(tableId)?.type !== 'table') {
+			return {
+				active: false,
+				tableId: null,
+				rowIndex: -1,
+				colIndex: -1,
+				rows: 0,
+				cols: 0,
+				canMerge: false,
+				canSplit: false
+			};
+		}
+		// A multi-cell selection is its rectangle's first cell; a caret is its own cell.
+		const rect = cellRect(editor);
+		const rows = doc.children(tableId);
+		return {
+			active: true,
+			tableId,
+			rowIndex: rect ? rect.r0 : rows.indexOf(row),
+			colIndex: rect ? rect.c0 : doc.children(row).indexOf(cell),
+			rows: rows.length,
+			cols: tableColumns(doc, tableId).length,
+			canMerge: canMergeTableCells(editor),
+			canSplit: canSplitTableCell(editor)
+		};
+	};
+
+	const linkSlice = (): SurfaceStateSnapshot['link'] => {
+		const value = toolbar.state.marks.link;
+		const href =
+			typeof value === 'string'
+				? value
+				: typeof (value as { href?: unknown } | null)?.href === 'string'
+					? (value as { href: string }).href
+					: null;
+		const sel = editor.selection;
+		return {
+			active: href !== null,
+			href,
+			canLink: !editor.readonly && !!sel && sel.kind === 'range'
+		};
+	};
+
+	const snapshot = (): SurfaceStateSnapshot => {
+		const sel = editor.selection;
+		const order = doc.order();
+		const first = order[0];
+		const anchorId = sel ? (sel.kind === 'range' ? sel.anchor.block : (sel.ids[0] ?? null)) : null;
+		const tb = toolbar.state;
+		const sl = slash.state;
+		const bm = blockMenu.state;
+		const fs = find?.state();
+		const trig = activeTriggerEntry();
+		const ts = trig?.[1].state;
+		const rs = review?.state;
+		return {
+			doc: {
+				version: doc.version,
+				blocks: order.length,
+				empty: order.length === 0 || (order.length === 1 && doc.lengthOf(first!) === 0),
+				readonly: editor.readonly,
+				focused,
+				canUndo: editor.backend.canUndo(),
+				canRedo: editor.backend.canRedo()
+			},
+			selection: {
+				kind: !sel
+					? 'none'
+					: sel.kind === 'blocks'
+						? 'blocks'
+						: sel.anchor.block === sel.focus.block && sel.anchor.offset === sel.focus.offset
+							? 'caret'
+							: 'range',
+				blockId: anchorId,
+				blockType: anchorId ? (doc.block(anchorId)?.type ?? null) : null,
+				blockIds: sel?.kind === 'blocks' ? [...sel.ids] : []
+			},
+			toolbar: {
+				visible: tb.visible,
+				marks: tb.marks,
+				blockType: tb.blockType,
+				collapsed: tb.collapsed
+			},
+			slash: {
+				open: sl.open,
+				query: sl.query,
+				items: sl.open ? sl.items.map(menuItem) : [],
+				selectedIndex: sl.selectedIndex
+			},
+			trigger: {
+				open: !!ts?.open,
+				trigger: trig?.[0] ?? null,
+				query: ts?.query ?? '',
+				items: ts?.open ? ts.items.map(triggerItem) : [],
+				selectedIndex: ts?.selectedIndex ?? 0,
+				loading: !!ts?.loading
+			},
+			blockMenu: {
+				open: bm.isOpen,
+				blockId: bm.blockId,
+				items: bm.isOpen ? bm.items.map(menuItem) : [],
+				selectedIndex: bm.selectedIndex,
+				submenu: bm.submenu,
+				submenuItems: bm.isOpen ? bm.submenuItems.map(menuItem) : [],
+				submenuIndex: bm.submenuIndex
+			},
+			find: {
+				available: !!find,
+				open: !!fs?.open,
+				query: fs?.query ?? '',
+				caseSensitive: !!fs?.options.caseSensitive,
+				wholeWord: !!fs?.options.wholeWord,
+				regex: !!fs?.options.regex,
+				count: fs?.matches.length ?? 0,
+				activeIndex: fs?.activeIndex ?? -1,
+				error: fs?.error ?? null
+			},
+			table: tableSlice(),
+			link: linkSlice(),
+			review: {
+				available: !!review,
+				mode: rs?.mode ?? 'edit',
+				access: rs?.access ?? 'write',
+				items: (rs?.items ?? []).map((item) => ({
+					id: item.id,
+					kind: item.kind,
+					blockId: item.blockId,
+					content: item.content,
+					...(item.deletedText ? { deletedText: item.deletedText } : {}),
+					...(item.author ? { author: item.author } : {}),
+					canAccept: item.canAccept !== false,
+					canReject: item.canReject !== false
+				}))
+			},
+			comments: {
+				available: !!comments,
+				canComment: !!comments?.canComment,
+				activeThreadId: comments?.activeThreadId ?? null,
+				threads: (comments?.threads() ?? []).map((thread) => ({
+					id: thread.id,
+					resolved: !!thread.resolved,
+					comments: thread.comments.map((comment) => ({
+						id: comment.id,
+						author: comments!.authorOf(comment.author).name || comment.author,
+						body: comment.body,
+						at: comment.createdAt
+					}))
+				}))
+			},
+			collab: collab?.state() ?? { mode: 'none', synced: false, access: 'write', peers: [] }
+		};
+	};
+
+	const layout = (): SurfaceLayoutSnapshot => {
+		const caret = roundRect(caretRectOf(editor, view));
+		const scrollY = round(window.scrollY);
+		return {
+			contentHeight: Math.ceil(wrapper.getBoundingClientRect().height),
+			viewportHeight: Math.round(window.innerHeight),
+			scrollY,
+			caretRect: caret,
+			caretDocY: caret ? round(caret.top + scrollY) : null
+		};
+	};
+
+	return {
+		toolbar,
+		slash,
+		blockMenu,
+		find,
+		comments,
+		review,
+		activeTrigger: () => activeTriggerEntry()?.[1] ?? null,
+		snapshot,
+		layout,
+		subscribe: (fn) => (listeners.add(fn), () => void listeners.delete(fn)),
+		setFocused: (next) => {
+			if (focused === next) return;
+			focused = next;
+			notify();
+		},
+		destroy: () => {
+			for (const off of offs.splice(0)) off();
+			listeners.clear();
+			offHighlights?.();
+			comments?.destroy();
+			blockMenu.destroy();
+			slash.destroy();
+			toolbar.destroy();
+		}
+	};
+};

@@ -1,0 +1,27 @@
+{
+	// The React Native side (`src/`): no DOM, the peers' types from `types/`.
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "ESNext",
+		"moduleResolution": "bundler",
+		"lib": ["ES2022"],
+		"types": [],
+		"jsx": "react-native",
+		"strict": true,
+		"noUncheckedIndexedAccess": true,
+		"noImplicitOverride": true,
+		"noFallthroughCasesInSwitch": true,
+		"exactOptionalPropertyTypes": false,
+		"isolatedModules": true,
+		"verbatimModuleSyntax": true,
+		"forceConsistentCasingInFileNames": true,
+		"skipLibCheck": true,
+		"noEmit": true,
+		"baseUrl": ".",
+		"paths": {
+			"react-native": ["./types/react-native.d.ts"],
+			"react-native-webview": ["./types/react-native-webview.d.ts"]
+		}
+	},
+	"include": ["src/**/*.ts", "src/**/*.tsx", "types/*.d.ts"]
+}

@@ -32,5 +32,6 @@ dist-code
 # the upstream watch report (scripts/upstream-check.mjs)
 upstream-report
 
-# the built WebView surfaces of @edytor/react-native (scripts/build-surface.mjs)
+# the built WebView surfaces and Expo example app of @edytor/react-native
 packages/react-native/src/generated
+packages/react-native/example

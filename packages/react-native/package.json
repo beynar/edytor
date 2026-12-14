@@ -50,7 +50,12 @@
 		"builder.d.mts",
 		"README.md"
 	],
-	"sideEffects": false,
+	"sideEffects": [
+		"**/*.css",
+		"surface/public.ts",
+		"surface/index.ts",
+		"surface/full.ts"
+	],
 	"scripts": {
 		"build:surface": "node scripts/build-surface.mjs",
 		"build": "node scripts/build-surface.mjs && node scripts/run.mjs tsc -p tsconfig.build.json",

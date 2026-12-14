@@ -252,8 +252,9 @@ const repoConfig = [
 			// agent worktrees (each lints itself) and the upstream watch's report
 			'.claude/**',
 			'upstream-report/**',
-			// the built WebView surfaces of @edytor/react-native (scripts/build-surface.mjs)
-			'packages/react-native/src/generated/**'
+			// the built WebView surfaces and Expo example app of @edytor/react-native
+			'packages/react-native/src/generated/**',
+			'packages/react-native/example/**'
 		]
 	},
 	js.configs.recommended,

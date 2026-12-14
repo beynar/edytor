@@ -1,0 +1,108 @@
+/* Notion mobile polish + custom <notion-status-card> Web Component styles */
+:root .edytor-notion.edytor-notion {
+	--notion-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+	line-height: 1.55;
+}
+
+#edytor-root {
+	max-width: 720px;
+	margin: 0 auto;
+}
+
+[data-edytor] h1 {
+	font-size: 1.75em;
+	font-weight: 700;
+	letter-spacing: -0.02em;
+	margin-top: 0.4em;
+}
+
+[data-edytor] h2 {
+	font-size: 1.35em;
+	font-weight: 650;
+	letter-spacing: -0.015em;
+}
+
+[data-edytor] h3 {
+	font-size: 1.12em;
+	font-weight: 600;
+}
+
+notion-status-card {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 12px 14px;
+	margin: 6px 0;
+	border-radius: 10px;
+	border: 1px solid var(--border);
+	background: var(--muted);
+	cursor: pointer;
+	user-select: none;
+	-webkit-user-select: none;
+	transition: opacity 120ms ease;
+}
+
+notion-status-card:active {
+	opacity: 0.72;
+}
+
+notion-status-card .nsc-icon {
+	font-size: 20px;
+	line-height: 1;
+	flex-shrink: 0;
+}
+
+notion-status-card .nsc-body {
+	flex: 1;
+	min-width: 0;
+}
+
+notion-status-card .nsc-title {
+	font-weight: 600;
+	font-size: 15px;
+	color: var(--foreground);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+notion-status-card .nsc-meta {
+	font-size: 12px;
+	color: var(--muted-foreground);
+	margin-top: 2px;
+}
+
+notion-status-card .nsc-pill {
+	font-size: 12px;
+	font-weight: 600;
+	padding: 3px 9px;
+	border-radius: 999px;
+	flex-shrink: 0;
+}
+
+notion-status-card[data-status='on-track'] .nsc-pill {
+	background: rgba(16, 185, 129, 0.16);
+	color: #059669;
+}
+
+:root.dark notion-status-card[data-status='on-track'] .nsc-pill {
+	color: #34d399;
+}
+
+notion-status-card[data-status='at-risk'] .nsc-pill {
+	background: rgba(245, 158, 11, 0.18);
+	color: #d97706;
+}
+
+:root.dark notion-status-card[data-status='at-risk'] .nsc-pill {
+	color: #fbbf24;
+}
+
+notion-status-card[data-status='shipped'] .nsc-pill {
+	background: rgba(35, 131, 226, 0.16);
+	color: #2383e2;
+}
+
+:root.dark notion-status-card[data-status='shipped'] .nsc-pill {
+	color: #60a5fa;
+}

@@ -15,7 +15,7 @@
  * (`translateY`, `useNativeDriver: true`), or accepts an external `Animated.Value`.
  */
 import { useEffect, useState, type ComponentType } from 'react';
-import { Animated, Platform, type StyleProp, type ViewStyle } from 'react-native';
+import { Animated, Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { BridgeClient } from '../bridgeClient.js';
 import {
 	useEdytorBlockMenu,
@@ -394,6 +394,8 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 			? { bottom: keyboardHeight }
 			: { bottom: 0, transform: [{ translateY: keyboardHeight }] };
 
+	const safeBottom = numericKeyboard > 0 || kb.height > 0 ? 0 : bottomInset;
+
 	return (
 		<Animated.View
 			testID={props.testID ?? 'edytor-chrome'}
@@ -406,8 +408,7 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 				{
 					position: 'absolute',
 					left: 0,
-					right: 0,
-					paddingBottom: numericKeyboard > 0 || kb.height > 0 ? 0 : bottomInset
+					right: 0
 				},
 				positionStyle,
 				chrome.styles.container,
@@ -510,6 +511,9 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 					onInsertPress={onInsertPress}
 				/>
 			)}
+			{safeBottom > 0 ? (
+				<View style={{ height: safeBottom, backgroundColor: chrome.colors.surface }} />
+			) : null}
 		</Animated.View>
 	);
 };

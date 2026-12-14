@@ -1022,6 +1022,8 @@ test.describe('120fps scroll performance & custom surface extensions', () => {
 				mode: 'core',
 				css: 'metric-badge { display: inline-block; padding: 4px 10px; border-radius: 999px; color: rgb(12, 34, 56); }'
 			});
+			// Regression guard: `@edytor/react-native/surface` must keep `notion.css` & `styles.css` (not tree-shaken).
+			expect(built.meta.styleBytes).toBeGreaterThan(30_000);
 			const events: { event: string; payload: unknown }[] = [];
 			const surface = await mountSurface(page, {
 				html: built.html,

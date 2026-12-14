@@ -1,0 +1,13 @@
+{
+	"extends": "expo/tsconfig.base",
+	"compilerOptions": {
+		"strict": true,
+		"paths": {
+			"@edytor/react-native": ["../dist/index.d.ts"],
+			"@edytor/react-native/chrome": ["../dist/chrome/index.d.ts"],
+			"@edytor/react-native/full": ["../dist/full.d.ts"],
+			"@edytor/react-native/protocol": ["../dist/protocol.d.ts"]
+		}
+	},
+	"exclude": ["edytor.surface.ts"]
+}

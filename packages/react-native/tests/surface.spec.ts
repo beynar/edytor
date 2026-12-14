@@ -1136,4 +1136,92 @@ test.describe('touch long-press drag and drop', () => {
 		});
 		expect(surface.pageErrors).toEqual([]);
 	});
+
+	test('checking a checkbox, toggling a toggle, patching data, or shrinking insets never yanks scroll back to an off-screen caret', async ({
+		page
+	}) => {
+		const surface = await mountSurface(page);
+		const fillers = Array.from({ length: 18 }, (_, i) =>
+			paragraph(`f${i}`, `Filler paragraph ${i} with enough text to make the viewport scroll.`)
+		);
+		await surface.open({
+			docKey: 'no-scroll-jump',
+			doc: {
+				children: [
+					paragraph('top', 'Top focused block'),
+					...fillers,
+					{ id: 't1', type: 'todo', data: { checked: false }, runs: [{ text: 'Bottom task' }] },
+					{
+						id: 'tg1',
+						type: 'toggle',
+						data: { open: false },
+						runs: [{ text: 'Bottom toggle' }],
+						children: [paragraph('tg1c', 'Hidden child')]
+					},
+					paragraph('after1', 'Trailing space 1'),
+					paragraph('after2', 'Trailing space 2'),
+					paragraph('after3', 'Trailing space 3'),
+					paragraph('after4', 'Trailing space 4')
+				]
+			}
+		});
+		// Focus the top block with an active bottom chrome inset, then scroll to the bottom.
+		surface.client.setInsets({ keyboard: 90 });
+		surface.client.focus();
+		await expect.poll(() => surface.client.getState().doc.focused).toBe(true);
+
+		const scrolledY = await page.evaluate(() => {
+			// Scroll partway down (leaving >100px below so shrinking bottom padding doesn't clamp maxScrollY).
+			const target = Math.max(
+				220,
+				document.documentElement.scrollHeight - window.innerHeight - 120
+			);
+			window.scrollTo(0, target);
+			return window.scrollY;
+		});
+		expect(scrolledY).toBeGreaterThan(200);
+
+		// 1. Checking and unchecking the bottom todo checkbox must NOT scroll back to top.
+		const checkbox = page.locator('[data-edytor-block="t1"] [data-edytor-todo-checkbox]');
+		await checkbox.click();
+		await expect(checkbox).toBeChecked();
+		await page.waitForTimeout(80);
+		expect(Math.abs((await page.evaluate(() => window.scrollY)) - scrolledY)).toBeLessThanOrEqual(
+			2
+		);
+
+		await checkbox.click();
+		await expect(checkbox).not.toBeChecked();
+		await page.waitForTimeout(80);
+		expect(Math.abs((await page.evaluate(() => window.scrollY)) - scrolledY)).toBeLessThanOrEqual(
+			2
+		);
+
+		// 2. Opening a toggle block must NOT scroll back to top.
+		const toggleBtn = page.locator('[data-edytor-block="tg1"] [data-edytor-toggle-btn]');
+		await toggleBtn.click();
+		await page.waitForTimeout(80);
+		expect(Math.abs((await page.evaluate(() => window.scrollY)) - scrolledY)).toBeLessThanOrEqual(
+			2
+		);
+
+		// 3. Patching block data from host must NOT scroll back to top.
+		await surface.client.request({ name: 'block.patch', blockId: 't1', data: { checked: true } });
+		await page.waitForTimeout(80);
+		expect(Math.abs((await page.evaluate(() => window.scrollY)) - scrolledY)).toBeLessThanOrEqual(
+			2
+		);
+
+		// 4. Shrinking keyboard/chrome inset (closing keyboard or sheet) must NOT scroll back to top.
+		surface.client.setInsets({ keyboard: 48 });
+		await page.waitForTimeout(80);
+		expect(Math.abs((await page.evaluate(() => window.scrollY)) - scrolledY)).toBeLessThanOrEqual(
+			2
+		);
+
+		// 5. Typing at the off-screen caret STILL reveals the caret as expected.
+		surface.client.command({ name: 'insertText', text: '!' });
+		await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThan(scrolledY - 100);
+		expect(surface.pageErrors).toEqual([]);
+	});
 });

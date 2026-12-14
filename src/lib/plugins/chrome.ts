@@ -947,7 +947,7 @@ export const createBlockMenuController = (
 			editor.setSelection(caret(savedBlockId, editor.doc.lengthOf(savedBlockId)));
 		}
 		if (focusReturn === 'trigger' && savedTrigger && savedTrigger.isConnected !== false)
-			savedTrigger.focus();
+			savedTrigger.focus({ preventScroll: true });
 		else focusDocument(savedTrigger?.ownerDocument);
 	};
 

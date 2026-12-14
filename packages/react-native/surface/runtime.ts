@@ -224,7 +224,22 @@ export const bootSurface = (options: BootOptions): void => {
 		let stateDirty = true;
 		let layoutDirty = false;
 		let watchLayout = hostWatchingLayout || !!init.watchLayout || !!init.autoHeight;
-		let lastCaretKey = '';
+		let lastSelKey = '';
+		let lastCaretText: string | null = null;
+		let caretNeedsReveal = false;
+
+		const selKeyOf = () => {
+			const sel = editor.selection;
+			return sel === null
+				? 'null'
+				: sel.kind === 'blocks'
+					? `b:${sel.ids.join(',')}`
+					: `r:${sel.anchor.block}:${sel.anchor.offset}:${sel.focus.block}:${sel.focus.offset}`;
+		};
+		const caretTextOf = () => {
+			const sel = editor.selection;
+			return sel?.kind === 'range' ? editor.doc.textOf(sel.focus.block) : null;
+		};
 
 		/** Keep the caret above the keyboard and the native chrome docked on it. */
 		const revealCaret = (layout: SurfaceLayoutSnapshot) => {
@@ -259,18 +274,17 @@ export const bootSurface = (options: BootOptions): void => {
 				const patch = controllers.dirtyPatch(stateDiffer);
 				if (patch) post({ type: 'surface.state', patch });
 			}
-			// The caret is revealed when it moved or the text changed, never while only scrolling.
-			const sel = editor.selection;
-			const caretKey =
-				sel === null
-					? `${editor.doc.version}|null`
-					: sel.kind === 'blocks'
-						? `${editor.doc.version}|b:${sel.ids.join(',')}`
-						: `${editor.doc.version}|r:${sel.anchor.block}:${sel.anchor.offset}:${sel.focus.block}:${sel.focus.offset}`;
-			const caretMoved = caretKey !== lastCaretKey;
-			lastCaretKey = caretKey;
-			if (reveal || caretMoved || (didLayout && watchLayout)) {
-				publishLayout(reveal || caretMoved);
+			// Reveal only when the local caret moved or its own block's text/structure was edited —
+			// never on checkbox/toggle/data patches, remote peer edits, or passive scrolling.
+			const selKey = selKeyOf();
+			const caretText = caretTextOf();
+			const selMoved = selKey !== lastSelKey && editor.selection?.kind === 'range';
+			lastSelKey = selKey;
+			lastCaretText = caretText;
+			const shouldReveal = reveal || selMoved || caretNeedsReveal;
+			caretNeedsReveal = false;
+			if (shouldReveal || (didLayout && watchLayout)) {
+				publishLayout(shouldReveal);
 			}
 		};
 
@@ -310,15 +324,42 @@ export const bootSurface = (options: BootOptions): void => {
 				...(collab ? { state: collab.encodeState() } : {})
 			});
 		};
-		const offChange = editor.onChange(() => {
+		const offChange = editor.onChange((change) => {
+			if (!change.local) {
+				// Absorb remote offset shifts so a peer's edit never yanks the local viewport.
+				lastSelKey = selKeyOf();
+				lastCaretText = caretTextOf();
+			} else if (editor.selection?.kind === 'range') {
+				const focusBlock = editor.selection.focus.block;
+				const nextText = editor.doc.textOf(focusBlock);
+				if (
+					(change.dirty.has(focusBlock) && nextText !== lastCaretText) ||
+					change.orderChanged.size > 0
+				) {
+					caretNeedsReveal = true;
+				}
+			}
 			if (!shouldRetain) return;
 			retainPending = true;
 			if (retainTimer !== undefined) clearTimeout(retainTimer);
 			retainTimer = setTimeout(retain, retainDelay);
 		});
 
-		const onFocusIn = () => controllers.setFocused(true);
-		const onFocusOut = () => controllers.setFocused(false);
+		const isInnerControl = (target: EventTarget | null) =>
+			target instanceof Element &&
+			target !== host &&
+			!!target.closest('input,button,select,textarea,[data-edytor-control]');
+		const onFocusIn = (event: FocusEvent) => {
+			if (!isInnerControl(event.target)) controllers.setFocused(true);
+		};
+		const onFocusOut = (event: FocusEvent) => {
+			if (
+				!host.contains(event.relatedTarget as Node | null) ||
+				isInnerControl(event.relatedTarget)
+			) {
+				controllers.setFocused(false);
+			}
+		};
 		const onSelectionChange = () => {
 			controllers.markSelectionDirty();
 			markStateDirty();
@@ -473,10 +514,12 @@ export const bootSurface = (options: BootOptions): void => {
 			}
 			case 'host.theme':
 				return theme.apply(message.theme);
-			case 'host.insets':
+			case 'host.insets': {
+				const grew = (message.insets.keyboard ?? 0) > (insets.keyboard ?? 0);
 				theme.insets((insets = message.insets));
-				// The caret may now sit under the keyboard: reveal it, and publish where it is.
-				return session?.publishNow(true);
+				// Reveal only when the bottom inset actually grew (keyboard/sheet rose over the caret).
+				return session?.publishNow(grew);
+			}
 			case 'host.watchLayout':
 				hostWatchingLayout = message.enabled;
 				return session?.setWatchLayout(message.enabled);

@@ -177,6 +177,7 @@ declare module 'react-native' {
 	export interface KeyboardEvent {
 		endCoordinates: { screenX: number; screenY: number; width: number; height: number };
 		duration?: number;
+		easing?: string;
 	}
 	export type KeyboardEventName =
 		| 'keyboardWillShow'
@@ -192,6 +193,34 @@ declare module 'react-native' {
 		): EmitterSubscription;
 		dismiss(): void;
 	};
+
+	export const Easing: {
+		readonly bezier: (x1: number, y1: number, x2: number, y2: number) => (t: number) => number;
+		readonly out: (easing: (t: number) => number) => (t: number) => number;
+		readonly cubic: (t: number) => number;
+	};
+
+	export namespace Animated {
+		export class Value {
+			constructor(value: number);
+			setValue(value: number): void;
+			stopAnimation(callback?: (value: number) => void): void;
+		}
+		export interface CompositeAnimation {
+			start(callback?: (result: { finished: boolean }) => void): void;
+			stop(): void;
+		}
+		export function timing(
+			value: Value,
+			config: {
+				toValue: number;
+				duration?: number;
+				easing?: (t: number) => number;
+				useNativeDriver: boolean;
+			}
+		): CompositeAnimation;
+		export const View: ComponentType<ViewProps & { ref?: Ref<unknown> }>;
+	}
 
 	export function useColorScheme(): 'light' | 'dark' | null | undefined;
 }

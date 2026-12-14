@@ -33,6 +33,7 @@ export type CommandContext = {
 	readonly editor: Editor;
 	readonly view: ViewHandle;
 	readonly controllers: SessionControllers;
+	readonly runCustom?: (action: string, payload: unknown) => unknown;
 };
 
 type CrdtBackendLike = DocBackend & { encodeState?: () => Uint8Array };
@@ -286,6 +287,18 @@ export const runCommand = (cmd: HostCommand, ctx: CommandContext): unknown => {
 			return need(controllers.comments, 'Comments').removeThread(cmd.threadId);
 		case 'comments.select':
 			return void need(controllers.comments, 'Comments').selectThread(cmd.threadId);
+
+		case 'block.patch': {
+			const block = need(doc.block(cmd.blockId), `Block "${cmd.blockId}"`);
+			editor.transact((tx) => {
+				tx.patch(block.id, { data: { ...block.data, ...cmd.data } });
+			});
+			return true;
+		}
+		case 'custom': {
+			if (!ctx.runCustom) throw new CommandError(`Unknown custom command "${cmd.action}"`);
+			return ctx.runCustom(cmd.action, cmd.payload);
+		}
 
 		default: {
 			const unknown: never = cmd;

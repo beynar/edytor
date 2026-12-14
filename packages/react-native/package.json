@@ -12,10 +12,17 @@
 	"main": "./dist/index.js",
 	"types": "./dist/index.d.ts",
 	"react-native": "./dist/index.js",
+	"bin": {
+		"edytor-rn-surface": "./scripts/build-surface.mjs"
+	},
 	"exports": {
 		".": {
 			"types": "./dist/index.d.ts",
 			"default": "./dist/index.js"
+		},
+		"./full": {
+			"types": "./dist/full.d.ts",
+			"default": "./dist/full.js"
 		},
 		"./chrome": {
 			"types": "./dist/chrome/index.d.ts",
@@ -25,10 +32,22 @@
 			"types": "./dist/protocol.d.ts",
 			"default": "./dist/protocol.js"
 		},
+		"./surface": {
+			"types": "./surface/public.ts",
+			"default": "./surface/public.ts"
+		},
+		"./builder": {
+			"types": "./builder.d.mts",
+			"default": "./builder.mjs"
+		},
 		"./package.json": "./package.json"
 	},
 	"files": [
 		"dist",
+		"surface",
+		"scripts/build-surface.mjs",
+		"builder.mjs",
+		"builder.d.mts",
 		"README.md"
 	],
 	"sideEffects": false,

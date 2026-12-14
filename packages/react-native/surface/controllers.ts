@@ -21,6 +21,7 @@ import {
 	findControllerOf,
 	findPlugin,
 	getTriggerController,
+	insertBlocks,
 	markdownShortcutsPlugin,
 	mediaPlugin,
 	mentionPlugin,
@@ -42,8 +43,11 @@ import { defaultSlashItems } from '../../../registry/edytor/chrome/plugins.js';
 import type {
 	BridgeRect,
 	CollabUser,
+	CustomSlashItemConfig,
 	MenuItemSnapshot,
 	PluginPresetConfig,
+	SliceDiffer,
+	StateSlice,
 	SurfaceLayoutSnapshot,
 	SurfaceStateSnapshot,
 	SurfaceToHostMessage,
@@ -282,10 +286,15 @@ export type SessionControllers = {
 	/** The open trigger menu's controller, if any. */
 	activeTrigger(): TriggerController<unknown> | null;
 	snapshot(): SurfaceStateSnapshot;
+	/** Compute and diff only the slices whose owners changed since the last call. */
+	dirtyPatch(differ: SliceDiffer<SurfaceStateSnapshot>): Partial<SurfaceStateSnapshot> | null;
+	readonly focused: boolean;
 	layout(): SurfaceLayoutSnapshot;
 	/** Called whenever a controller's state may have changed. */
 	subscribe(fn: () => void): () => void;
 	setFocused(focused: boolean): void;
+	/** Mark core document/selection slices dirty (e.g. after DOM selection change). */
+	markSelectionDirty(): void;
 	destroy(): void;
 };
 
@@ -294,23 +303,93 @@ export type ControllerOptions = {
 	readonly view: ViewHandle;
 	readonly wrapper: HTMLElement;
 	readonly plugins: PluginPresetConfig;
+	readonly post: Post;
+	readonly extraSlashItems?: readonly SlashItem[];
 	readonly user?: CollabUser;
 	readonly review?: ReviewPort | null;
 	readonly collab?: CollabPort | null;
 };
 
+const toSlashItem = (item: CustomSlashItemConfig, post: Post): SlashItem => ({
+	id: item.id,
+	label: item.label,
+	...(item.group ? { group: item.group } : {}),
+	...(item.description ? { description: item.description } : {}),
+	...(item.icon ? { icon: item.icon } : {}),
+	...(item.keywords ? { keywords: [...item.keywords] } : {}),
+	run: (editor) => {
+		if (item.blockType) {
+			const sel = editor.selection;
+			const anchor = sel ? (sel.kind === 'range' ? sel.anchor.block : sel.ids[0]) : undefined;
+			const current = anchor ? editor.doc.block(anchor) : undefined;
+			if (current && current.type === 'paragraph' && editor.doc.lengthOf(current.id) === 0) {
+				editor.transact((tx) => {
+					tx.patch(current.id, {
+						type: item.blockType!,
+						...(item.data ? { data: item.data } : {})
+					});
+				});
+			} else {
+				const pos = anchor ? editor.doc.positionOf(anchor) : undefined;
+				insertBlocks(
+					editor,
+					pos ? pos.parent : null,
+					pos ? pos.index + 1 : editor.doc.children(null).length,
+					[{ type: item.blockType, ...(item.data ? { data: item.data } : {}) }]
+				);
+			}
+		}
+		if (item.customEvent) {
+			post({
+				type: 'intent.custom',
+				event: item.customEvent,
+				...(item.payload !== undefined ? { payload: item.payload } : {})
+			});
+		}
+	}
+});
+
 export const createControllers = (options: ControllerOptions): SessionControllers => {
-	const { editor, view, wrapper, plugins, review = null, collab = null } = options;
+	const {
+		editor,
+		view,
+		wrapper,
+		plugins,
+		post,
+		extraSlashItems = [],
+		review = null,
+		collab = null
+	} = options;
 	const { doc } = editor;
 	const listeners = new Set<() => void>();
 	const offs: (() => void)[] = [];
-	const notify = () => {
+	const dirty = new Set<StateSlice>([
+		'doc',
+		'selection',
+		'toolbar',
+		'slash',
+		'trigger',
+		'blockMenu',
+		'find',
+		'table',
+		'link',
+		'review',
+		'comments',
+		'collab'
+	]);
+	const notify = (...slices: StateSlice[]) => {
+		for (const slice of slices) dirty.add(slice);
 		for (const fn of [...listeners]) fn();
 	};
 	let focused = false;
 
 	const toolbar = createToolbarController(editor);
-	const slash = createSlashMenuController(editor, defaultSlashItems());
+	const slashItems: SlashItem[] = [
+		...defaultSlashItems(),
+		...extraSlashItems,
+		...(plugins.slashItems ?? []).map((item) => toSlashItem(item, post))
+	];
+	const slash = createSlashMenuController(editor, slashItems);
 	const blockMenu = createBlockMenuController(editor, {
 		focusReturn: 'document',
 		editorHost: view.host,
@@ -329,15 +408,15 @@ export const createControllers = (options: ControllerOptions): SessionController
 		.filter((entry): entry is readonly [string, TriggerController<unknown>] => !!entry[1]);
 
 	offs.push(
-		editor.subscribe(notify),
-		toolbar.subscribe(notify),
-		slash.subscribe(notify),
-		blockMenu.subscribe(notify),
-		...(find ? [find.subscribe(notify)] : []),
-		...(comments ? [comments.subscribe(notify)] : []),
-		...(review ? [review.subscribe(notify)] : []),
-		...(collab ? [collab.subscribe(notify)] : []),
-		...triggers.map(([, controller]) => controller.subscribe(notify))
+		editor.subscribe(() => notify('doc', 'selection', 'table', 'link')),
+		toolbar.subscribe(() => notify('toolbar', 'link')),
+		slash.subscribe(() => notify('slash')),
+		blockMenu.subscribe(() => notify('blockMenu')),
+		...(find ? [find.subscribe(() => notify('find'))] : []),
+		...(comments ? [comments.subscribe(() => notify('comments'))] : []),
+		...(review ? [review.subscribe(() => notify('review'))] : []),
+		...(collab ? [collab.subscribe(() => notify('collab'))] : []),
+		...triggers.map(([, controller]) => controller.subscribe(() => notify('trigger')))
 	);
 
 	const activeTriggerEntry = () => triggers.find(([, controller]) => controller.state.open) ?? null;
@@ -397,20 +476,11 @@ export const createControllers = (options: ControllerOptions): SessionController
 		};
 	};
 
-	const snapshot = (): SurfaceStateSnapshot => {
-		const sel = editor.selection;
-		const order = doc.order();
-		const first = order[0];
-		const anchorId = sel ? (sel.kind === 'range' ? sel.anchor.block : (sel.ids[0] ?? null)) : null;
-		const tb = toolbar.state;
-		const sl = slash.state;
-		const bm = blockMenu.state;
-		const fs = find?.state();
-		const trig = activeTriggerEntry();
-		const ts = trig?.[1].state;
-		const rs = review?.state;
-		return {
-			doc: {
+	const sliceReaders: { [K in StateSlice]: () => SurfaceStateSnapshot[K] } = {
+		doc: () => {
+			const order = doc.order();
+			const first = order[0];
+			return {
 				version: doc.version,
 				blocks: order.length,
 				empty: order.length === 0 || (order.length === 1 && doc.lengthOf(first!) === 0),
@@ -418,8 +488,16 @@ export const createControllers = (options: ControllerOptions): SessionController
 				focused,
 				canUndo: editor.backend.canUndo(),
 				canRedo: editor.backend.canRedo()
-			},
-			selection: {
+			};
+		},
+		selection: () => {
+			const sel = editor.selection;
+			const anchorId = sel
+				? sel.kind === 'range'
+					? sel.anchor.block
+					: (sel.ids[0] ?? null)
+				: null;
+			return {
 				kind: !sel
 					? 'none'
 					: sel.kind === 'blocks'
@@ -430,28 +508,41 @@ export const createControllers = (options: ControllerOptions): SessionController
 				blockId: anchorId,
 				blockType: anchorId ? (doc.block(anchorId)?.type ?? null) : null,
 				blockIds: sel?.kind === 'blocks' ? [...sel.ids] : []
-			},
-			toolbar: {
+			};
+		},
+		toolbar: () => {
+			const tb = toolbar.state;
+			return {
 				visible: tb.visible,
 				marks: tb.marks,
 				blockType: tb.blockType,
 				collapsed: tb.collapsed
-			},
-			slash: {
+			};
+		},
+		slash: () => {
+			const sl = slash.state;
+			return {
 				open: sl.open,
 				query: sl.query,
 				items: sl.open ? sl.items.map(menuItem) : [],
 				selectedIndex: sl.selectedIndex
-			},
-			trigger: {
+			};
+		},
+		trigger: () => {
+			const trig = activeTriggerEntry();
+			const ts = trig?.[1].state;
+			return {
 				open: !!ts?.open,
 				trigger: trig?.[0] ?? null,
 				query: ts?.query ?? '',
 				items: ts?.open ? ts.items.map(triggerItem) : [],
 				selectedIndex: ts?.selectedIndex ?? 0,
 				loading: !!ts?.loading
-			},
-			blockMenu: {
+			};
+		},
+		blockMenu: () => {
+			const bm = blockMenu.state;
+			return {
 				open: bm.isOpen,
 				blockId: bm.blockId,
 				items: bm.isOpen ? bm.items.map(menuItem) : [],
@@ -459,8 +550,11 @@ export const createControllers = (options: ControllerOptions): SessionController
 				submenu: bm.submenu,
 				submenuItems: bm.isOpen ? bm.submenuItems.map(menuItem) : [],
 				submenuIndex: bm.submenuIndex
-			},
-			find: {
+			};
+		},
+		find: () => {
+			const fs = find?.state();
+			return {
 				available: !!find,
 				open: !!fs?.open,
 				query: fs?.query ?? '',
@@ -470,10 +564,13 @@ export const createControllers = (options: ControllerOptions): SessionController
 				count: fs?.matches.length ?? 0,
 				activeIndex: fs?.activeIndex ?? -1,
 				error: fs?.error ?? null
-			},
-			table: tableSlice(),
-			link: linkSlice(),
-			review: {
+			};
+		},
+		table: tableSlice,
+		link: linkSlice,
+		review: () => {
+			const rs = review?.state;
+			return {
 				available: !!review,
 				mode: rs?.mode ?? 'edit',
 				access: rs?.access ?? 'write',
@@ -487,24 +584,51 @@ export const createControllers = (options: ControllerOptions): SessionController
 					canAccept: item.canAccept !== false,
 					canReject: item.canReject !== false
 				}))
-			},
-			comments: {
-				available: !!comments,
-				canComment: !!comments?.canComment,
-				activeThreadId: comments?.activeThreadId ?? null,
-				threads: (comments?.threads() ?? []).map((thread) => ({
-					id: thread.id,
-					resolved: !!thread.resolved,
-					comments: thread.comments.map((comment) => ({
-						id: comment.id,
-						author: comments!.authorOf(comment.author).name || comment.author,
-						body: comment.body,
-						at: comment.createdAt
-					}))
+			};
+		},
+		comments: () => ({
+			available: !!comments,
+			canComment: !!comments?.canComment,
+			activeThreadId: comments?.activeThreadId ?? null,
+			threads: (comments?.threads() ?? []).map((thread) => ({
+				id: thread.id,
+				resolved: !!thread.resolved,
+				comments: thread.comments.map((comment) => ({
+					id: comment.id,
+					author: comments!.authorOf(comment.author).name || comment.author,
+					body: comment.body,
+					at: comment.createdAt
 				}))
-			},
-			collab: collab?.state() ?? { mode: 'none', synced: false, access: 'write', peers: [] }
-		};
+			}))
+		}),
+		collab: () => collab?.state() ?? { mode: 'none', synced: false, access: 'write', peers: [] }
+	};
+
+	const snapshot = (): SurfaceStateSnapshot => ({
+		doc: sliceReaders.doc(),
+		selection: sliceReaders.selection(),
+		toolbar: sliceReaders.toolbar(),
+		slash: sliceReaders.slash(),
+		trigger: sliceReaders.trigger(),
+		blockMenu: sliceReaders.blockMenu(),
+		find: sliceReaders.find(),
+		table: sliceReaders.table(),
+		link: sliceReaders.link(),
+		review: sliceReaders.review(),
+		comments: sliceReaders.comments(),
+		collab: sliceReaders.collab()
+	});
+
+	const dirtyPatch = (
+		differ: SliceDiffer<SurfaceStateSnapshot>
+	): Partial<SurfaceStateSnapshot> | null => {
+		if (!dirty.size) return null;
+		const partial: Partial<SurfaceStateSnapshot> = {};
+		for (const slice of dirty) {
+			(partial as Record<string, unknown>)[slice] = sliceReaders[slice]();
+		}
+		dirty.clear();
+		return differ.diff(partial as SurfaceStateSnapshot);
 	};
 
 	const layout = (): SurfaceLayoutSnapshot => {
@@ -528,16 +652,22 @@ export const createControllers = (options: ControllerOptions): SessionController
 		review,
 		activeTrigger: () => activeTriggerEntry()?.[1] ?? null,
 		snapshot,
+		dirtyPatch,
+		get focused() {
+			return focused;
+		},
 		layout,
 		subscribe: (fn) => (listeners.add(fn), () => void listeners.delete(fn)),
 		setFocused: (next) => {
 			if (focused === next) return;
 			focused = next;
-			notify();
+			notify('doc');
 		},
+		markSelectionDirty: () => notify('selection', 'table', 'link'),
 		destroy: () => {
 			for (const off of offs.splice(0)) off();
 			listeners.clear();
+			dirty.clear();
 			offHighlights?.();
 			comments?.destroy();
 			blockMenu.destroy();

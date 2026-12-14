@@ -23,20 +23,26 @@ export const NativeTriggerMenu = (props: NativeTriggerMenuProps) => {
 		<View
 			testID={props.testID ?? 'edytor-trigger-menu'}
 			accessibilityRole="menu"
-			style={[styles.bar, { backgroundColor: colors.surface, borderTopColor: colors.border }]}
+			style={[
+				styles.bar,
+				{ backgroundColor: colors.surface, borderTopColor: colors.border },
+				chrome.styles.triggerBar
+			]}
 		>
 			<ScrollView
 				horizontal
 				keyboardShouldPersistTaps="always"
 				showsHorizontalScrollIndicator={false}
-				contentContainerStyle={styles.barContent}
+				contentContainerStyle={[styles.barContent, chrome.styles.toolbarContent]}
 				style={{ flex: 1 }}
 			>
 				{trigger.loading ? (
 					<ActivityIndicator size="small" color={colors.muted} style={{ marginHorizontal: 12 }} />
 				) : null}
 				{!trigger.loading && trigger.items.length === 0 ? (
-					<Text style={[styles.empty, { color: colors.muted }]}>{words.noResults}</Text>
+					<Text style={[styles.empty, { color: colors.muted }, chrome.styles.empty]}>
+						{words.noResults}
+					</Text>
 				) : null}
 				{trigger.items.map((item, index) => (
 					<Pressable
@@ -52,13 +58,22 @@ export const NativeTriggerMenu = (props: NativeTriggerMenuProps) => {
 						style={({ pressed }) => [
 							styles.textButton,
 							{
+								borderRadius: chrome.tokens.radius.md,
 								backgroundColor:
 									pressed || index === trigger.selectedIndex ? colors.active : colors.raised,
 								marginHorizontal: 3
-							}
+							},
+							chrome.styles.triggerChip,
+							(pressed || index === trigger.selectedIndex) && chrome.styles.triggerChipActive
 						]}
 					>
-						<Text numberOfLines={1} style={{ color: colors.text, fontSize: 15 }}>
+						<Text
+							numberOfLines={1}
+							style={[
+								{ color: colors.text, fontSize: chrome.tokens.typography.labelSize },
+								chrome.styles.triggerChipLabel
+							]}
+						>
 							{item.icon ? `${item.icon} ` : ''}
 							{item.label}
 						</Text>

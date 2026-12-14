@@ -26,7 +26,17 @@ export const NativeFindBar = (props: NativeFindBarProps) => {
 	const [replacement, setReplacement] = useState('');
 	if (!find.available || !find.open) return null;
 	const none = find.count === 0;
-	const field = [styles.field, { backgroundColor: colors.raised, color: colors.text }];
+	const field = [
+		styles.field,
+		{
+			backgroundColor: colors.raised,
+			color: colors.text,
+			borderRadius: chrome.tokens.radius.md,
+			fontSize: chrome.tokens.typography.fontSize
+		},
+		chrome.styles.field
+	];
+	const rowStyle = [styles.fieldRow, { padding: chrome.tokens.spacing.sm }, chrome.styles.fieldRow];
 	const toggle = (name: 'caseSensitive' | 'wholeWord' | 'regex', glyph: string, label: string) => (
 		<TextButton
 			chrome={chrome}
@@ -41,13 +51,16 @@ export const NativeFindBar = (props: NativeFindBarProps) => {
 		<View
 			testID={props.testID ?? 'edytor-find-bar'}
 			accessibilityRole="search"
-			style={{
-				backgroundColor: colors.surface,
-				borderTopColor: colors.border,
-				borderTopWidth: styles.bar.borderTopWidth as number
-			}}
+			style={[
+				{
+					backgroundColor: colors.surface,
+					borderTopColor: colors.border,
+					borderTopWidth: styles.bar.borderTopWidth as number
+				},
+				chrome.styles.findBar
+			]}
 		>
-			<View style={styles.fieldRow}>
+			<View style={rowStyle}>
 				<TextInput
 					testID="edytor-find-input"
 					accessibilityLabel={words.findPlaceholder}
@@ -65,7 +78,10 @@ export const NativeFindBar = (props: NativeFindBarProps) => {
 				/>
 				<Text
 					testID="edytor-find-count"
-					style={{ color: find.error ? colors.danger : colors.muted, fontSize: 13, minWidth: 44 }}
+					style={[
+						{ color: find.error ? colors.danger : colors.muted, fontSize: 13, minWidth: 44 },
+						chrome.styles.findCount
+					]}
 				>
 					{find.error ? '!' : `${none ? 0 : find.activeIndex + 1}/${find.count}`}
 				</Text>
@@ -94,14 +110,14 @@ export const NativeFindBar = (props: NativeFindBarProps) => {
 				/>
 			</View>
 			{props.options === false ? null : (
-				<View style={[styles.fieldRow, { paddingTop: 0 }]}>
+				<View style={[rowStyle, { paddingTop: 0 }]}>
 					{toggle('caseSensitive', 'Aa', words.matchCase)}
 					{toggle('wholeWord', '“ab”', words.wholeWord)}
 					{toggle('regex', '.*', words.regex)}
 				</View>
 			)}
 			{props.replace === false ? null : (
-				<View style={[styles.fieldRow, { paddingTop: 0 }]}>
+				<View style={[rowStyle, { paddingTop: 0 }]}>
 					<TextInput
 						testID="edytor-replace-input"
 						accessibilityLabel={words.replacePlaceholder}

@@ -64,8 +64,12 @@ export const useEdytorLayout: LayoutHook = <T>(
 	);
 
 const pickToolbar = (s: SurfaceStateSnapshot) => s.toolbar;
-const pickDoc = (s: SurfaceStateSnapshot) => s.doc;
-const pickSelection = (s: SurfaceStateSnapshot) => s.selection;
+const pickCanUndo = (s: SurfaceStateSnapshot) => s.doc.canUndo;
+const pickCanRedo = (s: SurfaceStateSnapshot) => s.doc.canRedo;
+const pickReadonly = (s: SurfaceStateSnapshot) => s.doc.readonly;
+const pickFocused = (s: SurfaceStateSnapshot) => s.doc.focused;
+const pickHasSelection = (s: SurfaceStateSnapshot) => s.selection.kind !== 'none';
+const pickSelectionBlockType = (s: SurfaceStateSnapshot) => s.selection.blockType;
 const pickSlash = (s: SurfaceStateSnapshot) => s.slash;
 const pickTrigger = (s: SurfaceStateSnapshot) => s.trigger;
 const pickBlockMenu = (s: SurfaceStateSnapshot) => s.blockMenu;
@@ -73,11 +77,20 @@ const pickTable = (s: SurfaceStateSnapshot) => s.table;
 const pickFind = (s: SurfaceStateSnapshot) => s.find;
 const pickLink = (s: SurfaceStateSnapshot) => s.link;
 
-/** Marks, block type and history of the selection, and the commands a toolbar runs. */
+/**
+ * Marks, block type and history of the selection, and the commands a toolbar runs.
+ *
+ * Uses primitive selectors for `doc` and `selection` so ordinary typing
+ * (`doc.version` increments) causes zero React re-renders of the toolbar.
+ */
 export const useEdytorToolbar = (bridge: BridgeClient) => {
 	const toolbar = useEdytorState(bridge, pickToolbar);
-	const doc = useEdytorState(bridge, pickDoc);
-	const selection = useEdytorState(bridge, pickSelection);
+	const canUndo = useEdytorState(bridge, pickCanUndo);
+	const canRedo = useEdytorState(bridge, pickCanRedo);
+	const readonly = useEdytorState(bridge, pickReadonly);
+	const focused = useEdytorState(bridge, pickFocused);
+	const hasSelection = useEdytorState(bridge, pickHasSelection);
+	const selectionBlockType = useEdytorState(bridge, pickSelectionBlockType);
 	const actions = useMemo(
 		() => ({
 			toggleMark: (mark: string, value?: unknown) =>
@@ -97,15 +110,15 @@ export const useEdytorToolbar = (bridge: BridgeClient) => {
 		...actions,
 		marks: toolbar.marks,
 		/** The type of the selection's first block. */
-		blockType: toolbar.blockType ?? selection.blockType,
+		blockType: toolbar.blockType ?? selectionBlockType,
 		/** The selection is collapsed (a caret). */
 		collapsed: toolbar.collapsed,
 		isActive: (mark: string) => !!toolbar.marks[mark],
-		canUndo: doc.canUndo,
-		canRedo: doc.canRedo,
-		readonly: doc.readonly,
-		focused: doc.focused,
-		hasSelection: selection.kind !== 'none'
+		canUndo,
+		canRedo,
+		readonly,
+		focused,
+		hasSelection
 	};
 };
 

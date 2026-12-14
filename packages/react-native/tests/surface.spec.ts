@@ -1,7 +1,11 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
+import { buildCustomSurface } from '../builder.mjs';
 import type { BlockSpec, JsonDoc, MenuItemSnapshot } from '../src/protocol.js';
-import { SURFACE_BASE_URL, surfaceMeta } from '../src/surfaces.js';
-import { mountSurface, pageHtml, paragraph, serve } from './harness.js';
+import { SURFACE_BASE_URL } from '../src/surfaces.js';
+import { metaForMode, mountSurface, pageHtml, paragraph, serve } from './harness.js';
 
 const HELLO: JsonDoc = { children: [paragraph('p1', 'Hello world')] };
 
@@ -39,7 +43,7 @@ test.describe('boot', () => {
 			type: 'surface.ready',
 			mode: 'core',
 			protocol: 1,
-			edytor: surfaceMeta('core').edytor
+			edytor: metaForMode('core').edytor
 		});
 		expect(hydrated).toEqual([
 			expect.objectContaining({ docKey: 'a', epoch: 1, blocks: 1, recovered: false })
@@ -71,7 +75,7 @@ test.describe('boot', () => {
 					csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]') !== null
 				}))
 			).toEqual({ external: 0, scripts: 1, csp: true });
-			expect(new TextEncoder().encode(html).length).toBeGreaterThan(surfaceMeta(mode).bytes);
+			expect(new TextEncoder().encode(html).length).toBeGreaterThan(metaForMode(mode).bytes);
 		}
 	});
 
@@ -885,5 +889,187 @@ test.describe('full surface', () => {
 		await client.request({ name: 'review.acceptAll' });
 		await surface.state((s) => s.review.items.length === 0, 'no suggestion left');
 		expect((await client.exportDoc('json')).children.map(textOf)).toEqual(['Hello world again']);
+	});
+});
+
+test.describe('120fps scroll performance & custom surface extensions', () => {
+	test('scrolling sends zero bridge messages when no layout listener is active', async ({
+		page
+	}) => {
+		const longDoc: JsonDoc = {
+			children: Array.from({ length: 80 }, (_, i) =>
+				paragraph(`p${i}`, `Paragraph ${i} — enough content to make the document scroll cleanly.`)
+			)
+		};
+		const surface = await mountSurface(page);
+		await surface.open({ docKey: 'scroll', doc: longDoc });
+
+		const before = surface.received.length;
+		for (let y = 100; y <= 800; y += 100) {
+			await page.evaluate((top) => window.scrollTo(0, top), y);
+			await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
+		}
+		const duringScroll = surface.received
+			.slice(before)
+			.map((entry) => entry.msg.type)
+			.filter((t) => t !== 'surface.doc');
+		expect(duringScroll).toEqual([]);
+
+		// Subscribing to layout immediately opts into `surface.layout` updates on scroll.
+		const layouts: number[] = [];
+		const off = surface.client.subscribeLayout(() => {
+			layouts.push(surface.client.getLayout().scrollY);
+		});
+		await expect.poll(() => surface.client.getLayout().contentHeight).toBeGreaterThan(400);
+		await page.evaluate(() => window.scrollTo(0, 200));
+		await expect.poll(() => surface.client.getLayout().scrollY).toBeGreaterThan(0);
+		expect(layouts.length).toBeGreaterThan(0);
+		off();
+	});
+
+	test('declarative custom slash items insert blocks and emit custom events', async ({ page }) => {
+		const events: { event: string; payload: unknown }[] = [];
+		const surface = await mountSurface(page, {
+			events: { onCustomEvent: (event, payload) => events.push({ event, payload }) }
+		});
+		await surface.open({
+			docKey: 'custom-slash',
+			doc: { children: [paragraph('p1', '')] },
+			plugins: {
+				slashItems: [
+					{
+						id: 'ai-draft',
+						label: 'AI Draft',
+						group: 'Custom',
+						icon: '✨',
+						customEvent: 'openAiComposer',
+						payload: { source: 'slash' }
+					}
+				]
+			}
+		});
+		surface.client.command(range('p1', 0, 0));
+		await surface.client.request({ name: 'slash.openInsert' });
+		const open = await surface.state((s) => s.slash.open, 'slash open');
+		expect(open.slash.items.some((item) => item.id === 'ai-draft')).toBe(true);
+		await surface.client.request({ name: 'slash.choose', id: 'ai-draft' });
+		await expect
+			.poll(() => events)
+			.toEqual([{ event: 'openAiComposer', payload: { source: 'slash' } }]);
+	});
+
+	test('buildCustomSurface: custom Web Component block, custom CSS, block.patch & custom RPC', async ({
+		page
+	}) => {
+		const dir = mkdtempSync(path.join(tmpdir(), 'edytor-rn-custom-'));
+		try {
+			const entry = path.join(dir, 'custom.surface.ts');
+			writeFileSync(
+				entry,
+				[
+					"import { bootSurface } from '@edytor/react-native/surface';",
+					"import type { BlockDef } from 'edytor/core';",
+					'',
+					'class MetricBadge extends HTMLElement {',
+					'  set metric(value: { label: string; count: number }) {',
+					'    this.textContent = `${value.label}: ${value.count}`;',
+					'  }',
+					'}',
+					"if (!customElements.get('metric-badge')) customElements.define('metric-badge', MetricBadge);",
+					'',
+					'const metricBlock: BlockDef = {',
+					"  tag: 'div',",
+					'  role: { void: true },',
+					'  mount(el, { block }) {',
+					"    const badge = document.createElement('metric-badge') as MetricBadge;",
+					'    const sync = (b: typeof block) => {',
+					"      badge.metric = { label: String(b.data?.label ?? 'Score'), count: Number(b.data?.count ?? 0) };",
+					'    };',
+					'    sync(block);',
+					'    el.replaceChildren(badge);',
+					'    return { update: sync };',
+					'  }',
+					'};',
+					'',
+					'bootSurface({',
+					"  mode: 'core',",
+					'  extend: {',
+					'    blocks: { metric: metricBlock },',
+					'    commands: {',
+					'      ping: (payload, ctx) => {',
+					"        ctx.emit('pong', { received: payload, blocks: ctx.editor.doc.order().length });",
+					'        return { ok: true, echo: payload };',
+					'      }',
+					'    },',
+					'    setup(ctx) {',
+					'      const onClick = (e: MouseEvent) => {',
+					"        const badge = (e.target as Element | null)?.closest?.('metric-badge');",
+					"        const blockEl = badge?.closest?.('[data-edytor-block]');",
+					'        if (blockEl) {',
+					"          ctx.emit('metric.tap', { blockId: blockEl.getAttribute('data-edytor-block') });",
+					'        }',
+					'      };',
+					"      ctx.view.host.addEventListener('click', onClick);",
+					"      return () => ctx.view.host.removeEventListener('click', onClick);",
+					'    }',
+					'  }',
+					'});',
+					''
+				].join('\n')
+			);
+			const built = await buildCustomSurface({
+				entry,
+				mode: 'core',
+				css: 'metric-badge { display: inline-block; padding: 4px 10px; border-radius: 999px; color: rgb(12, 34, 56); }'
+			});
+			const events: { event: string; payload: unknown }[] = [];
+			const surface = await mountSurface(page, {
+				html: built.html,
+				events: { onCustomEvent: (event, payload) => events.push({ event, payload }) }
+			});
+			await surface.open({
+				docKey: 'custom-wc',
+				doc: {
+					children: [
+						paragraph('p1', 'Intro'),
+						{ id: 'm1', type: 'metric', data: { label: 'FPS', count: 120 } }
+					]
+				}
+			});
+
+			const badge = page.locator('metric-badge');
+			await expect(badge).toHaveText('FPS: 120');
+			await expect(badge).toHaveCSS('color', 'rgb(12, 34, 56)');
+
+			await badge.click();
+			await expect
+				.poll(() => events)
+				.toContainEqual({
+					event: 'metric.tap',
+					payload: { blockId: 'm1' }
+				});
+
+			// Host patches custom block data -> Web Component updates in place!
+			await surface.client.request({
+				name: 'block.patch',
+				blockId: 'm1',
+				data: { count: 240 }
+			});
+			await expect(badge).toHaveText('FPS: 240');
+
+			// Host invokes custom surface RPC -> receives ack + custom event!
+			const reply = await surface.client.requestCustom<{ ok: boolean; echo: unknown }>('ping', {
+				hello: 'rn'
+			});
+			expect(reply).toEqual({ ok: true, echo: { hello: 'rn' } });
+			expect(events).toContainEqual({
+				event: 'pong',
+				payload: { received: { hello: 'rn' }, blocks: 2 }
+			});
+			expect(surface.pageErrors).toEqual([]);
+			expect(surface.requests).toEqual([SURFACE_BASE_URL]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

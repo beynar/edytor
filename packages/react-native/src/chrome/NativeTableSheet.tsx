@@ -53,7 +53,13 @@ export const NativeTableSheet = (props: NativeTableSheetProps) => {
 		>
 			<ScrollView keyboardShouldPersistTaps="always">
 				{table.active ? (
-					<View style={styles.grid}>
+					<View
+						style={[
+							styles.grid,
+							{ padding: chrome.tokens.spacing.sm, gap: chrome.tokens.spacing.sm },
+							chrome.styles.grid
+						]}
+					>
 						{tile('row-above', words.rowAbove, () => table.addRow('above'))}
 						{tile('row-below', words.rowBelow, () => table.addRow('below'))}
 						{tile('column-left', words.columnLeft, () => table.addColumn('left'))}
@@ -76,7 +82,13 @@ export const NativeTableSheet = (props: NativeTableSheetProps) => {
 						{tile('delete-column', words.deleteColumn, table.deleteColumn, { danger: true })}
 					</View>
 				) : (
-					<View style={styles.grid}>
+					<View
+						style={[
+							styles.grid,
+							{ padding: chrome.tokens.spacing.sm, gap: chrome.tokens.spacing.sm },
+							chrome.styles.grid
+						]}
+					>
 						{tile('insert', words.insertTable, () => {
 							table.insert(props.insertSize?.rows, props.insertSize?.cols);
 							props.onClose();
@@ -84,7 +96,7 @@ export const NativeTableSheet = (props: NativeTableSheetProps) => {
 					</View>
 				)}
 				{table.active ? null : (
-					<Text style={[styles.empty, { color: colors.muted }]}>
+					<Text style={[styles.empty, { color: colors.muted }, chrome.styles.empty]}>
 						{`${props.insertSize?.rows ?? 3} × ${props.insertSize?.cols ?? 3}`}
 					</Text>
 				)}

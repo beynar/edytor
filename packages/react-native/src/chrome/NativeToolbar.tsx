@@ -23,8 +23,26 @@ export type ToolbarAction =
 	| 'dismissKeyboard'
 	| 'divider';
 
-/** A mark's name (`bold`, `italic`, …, or one of your own) or a bar action. */
-export type ToolbarItem = ToolbarAction | { readonly mark: string; readonly label?: string };
+/**
+ * A bar action, a mark toggle, a block-type toggle, or an arbitrary custom button.
+ */
+export type ToolbarItem =
+	| ToolbarAction
+	| { readonly mark: string; readonly label?: string; readonly icon?: string }
+	| {
+			readonly blockType: string;
+			readonly data?: Record<string, unknown>;
+			readonly label?: string;
+			readonly icon?: string;
+	  }
+	| {
+			readonly id: string;
+			readonly label: string;
+			readonly icon?: string;
+			readonly onPress: () => void;
+			readonly active?: boolean;
+			readonly disabled?: boolean;
+	  };
 
 export const DEFAULT_TOOLBAR: readonly ToolbarItem[] = [
 	'insert',
@@ -136,30 +154,65 @@ export const NativeToolbar = (props: NativeToolbarProps) => {
 		<View
 			testID={props.testID ?? 'edytor-toolbar'}
 			accessibilityRole="toolbar"
-			style={[styles.bar, { backgroundColor: colors.surface, borderTopColor: colors.border }]}
+			style={[
+				styles.bar,
+				{ backgroundColor: colors.surface, borderTopColor: colors.border },
+				chrome.styles.toolbar
+			]}
 		>
 			<ScrollView
 				horizontal
 				keyboardShouldPersistTaps="always"
 				showsHorizontalScrollIndicator={false}
-				contentContainerStyle={styles.barContent}
+				contentContainerStyle={[
+					styles.barContent,
+					{ paddingHorizontal: chrome.tokens.spacing.xs + 2 },
+					chrome.styles.toolbarContent
+				]}
 			>
-				{items.map((item, index) =>
-					typeof item === 'string' ? (
-						action(item, index)
-					) : (
+				{items.map((item, index) => {
+					if (typeof item === 'string') return action(item, index);
+					if ('mark' in item) {
+						return (
+							<BarButton
+								key={index}
+								chrome={chrome}
+								name={item.icon ?? item.mark}
+								label={item.label ?? (words as Record<string, string>)[item.mark] ?? item.mark}
+								active={toolbar.isActive(item.mark)}
+								disabled={locked || noSelection}
+								onPress={() => toolbar.toggleMark(item.mark)}
+								testID={`edytor-toolbar-${item.mark}`}
+							/>
+						);
+					}
+					if ('blockType' in item) {
+						return (
+							<BarButton
+								key={index}
+								chrome={chrome}
+								name={item.icon ?? item.blockType}
+								label={item.label ?? item.blockType}
+								active={toolbar.blockType === item.blockType}
+								disabled={locked || noSelection}
+								onPress={() => toolbar.setBlockType(item.blockType, item.data)}
+								testID={`edytor-toolbar-block-${item.blockType}`}
+							/>
+						);
+					}
+					return (
 						<BarButton
-							key={index}
+							key={item.id}
 							chrome={chrome}
-							name={item.mark}
-							label={item.label ?? (words as Record<string, string>)[item.mark] ?? item.mark}
-							active={toolbar.isActive(item.mark)}
-							disabled={locked || noSelection}
-							onPress={() => toolbar.toggleMark(item.mark)}
-							testID={`edytor-toolbar-${item.mark}`}
+							name={item.icon ?? item.id}
+							label={item.label}
+							active={!!item.active}
+							disabled={!!item.disabled}
+							onPress={item.onPress}
+							testID={`edytor-toolbar-custom-${item.id}`}
 						/>
-					)
-				)}
+					);
+				})}
 			</ScrollView>
 		</View>
 	);

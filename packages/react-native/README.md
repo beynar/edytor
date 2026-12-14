@@ -6,12 +6,12 @@
 - **The chrome is native.** The toolbar, the slash menu, the block menu, the table, link and find sheets are React Native views. They draw the state the editor reports and send commands back. They hold no editing rule of their own, so they cannot disagree with the editor.
 - **One WebView per screen, reused.** Changing `docKey` opens another document in the same page in a few milliseconds, without a reload.
 
-|                                                      | Raw      | Gzip     |
-| ---------------------------------------------------- | -------- | -------- |
-| `core` surface (local documents)                     | 279.5 KB | 103.6 KB |
-| `full` surface (adds CRDT, sync and suggesting mode) | 500.3 KB | 183.9 KB |
+|                                                                       | Raw      | Gzip     |
+| --------------------------------------------------------------------- | -------- | -------- |
+| `@edytor/react-native` (`core` surface — local documents)             | 282.6 KB | 104.6 KB |
+| `@edytor/react-native/full` (`full` surface — CRDT, sync, suggesting) | 503.4 KB | 185.0 KB |
 
-Both surfaces hold no Svelte and no React. The numbers are for Edytor 10.2.0; `pnpm build:surface` prints them again.
+Both surfaces hold no Svelte and no React, and the default entry only imports `core` (local apps never bundle `full`). The numbers are for Edytor 10.2.0; `pnpm build:surface` prints them again.
 
 ## Install
 
@@ -76,44 +76,103 @@ The first WebView of an app pays for starting the web content process and compil
 import { EdytorPrewarmer } from '@edytor/react-native';
 
 // At the app's root, or on the screen before the editor's.
-<EdytorPrewarmer mode="core" onWarm={() => setWarm(true)} />;
+// Pass `autoRelease` to free the hidden WebView's RAM once warm.
+<EdytorPrewarmer autoRelease onWarm={() => setWarm(true)} />;
 ```
 
-It mounts a hidden 1×1 WebView that loads the same surface. Use the `mode` and `baseUrl` the editor will use, and unmount it once the editor is on screen. Inside one screen nothing else is needed: a `docKey` change reuses the live page.
+It mounts a hidden 1×1 WebView that loads `SURFACE_CORE_HTML` (or `FullEdytorPrewarmer` from `@edytor/react-native/full`, or your custom `surfaceHtml`). Inside one screen nothing else is needed: a `docKey` change reuses the live page.
 
-## Theming and dark mode
+## Custom blocks, Web Components & plugins
+
+Build your own surface entry with the exact same `edytor/core` API as Svelte and React (`BlockDef`, `MarkDef`, `AtomDef`, `Plugin`, `SlashItem`, HTML Custom Elements via `customElements.define`, and full CSS):
+
+```ts
+// edytor.surface.ts
+import { bootSurface } from '@edytor/react-native/surface';
+import type { BlockDef } from 'edytor/core';
+
+class MetricBadge extends HTMLElement {
+	set metric(v: { label: string; count: number }) {
+		this.textContent = `${v.label}: ${v.count}`;
+	}
+}
+customElements.define('metric-badge', MetricBadge);
+
+const metricBlock: BlockDef = {
+	tag: 'div',
+	role: { void: true },
+	mount(el, { block }) {
+		const badge = document.createElement('metric-badge') as MetricBadge;
+		const sync = (b: typeof block) => {
+			badge.metric = { label: String(b.data?.label ?? ''), count: Number(b.data?.count ?? 0) };
+		};
+		sync(block);
+		el.replaceChildren(badge);
+		return { update: sync };
+	}
+};
+
+bootSurface({
+	mode: 'core',
+	extend: {
+		blocks: { metric: metricBlock },
+		commands: {
+			refreshMetric: (payload, ctx) => {
+				ctx.emit('metricRefreshed', payload);
+				return { ok: true };
+			}
+		}
+	}
+});
+```
+
+Compile it to a single zero-network HTML string with the CLI or JS API (`@edytor/react-native/builder`):
+
+```sh
+npx edytor-rn-surface --entry ./edytor.surface.ts --css ./editor.css --out ./src/customSurface.ts --name CUSTOM_SURFACE_HTML
+```
+
+Then pass it to `<EdytorView>` and talk to it via `onCustomEvent`, `ref.patchBlock`, and `ref.requestCustom`:
 
 ```tsx
-const scheme = useColorScheme();
-
 <EdytorView
-	theme={{
-		scheme: scheme === 'dark' ? 'dark' : 'light',
-		background: scheme === 'dark' ? '#0b1020' : '#ffffff',
-		colors: { primary: '#7c3aed' },
-		fontFamily: '-apple-system, Roboto, sans-serif',
-		fontSize: 17,
-		paddingHorizontal: 20,
-		vars: { '--notion-radius': '10px' }
+	surfaceHtml={CUSTOM_SURFACE_HTML}
+	onCustomEvent={(event, payload) => {
+		/* open a native RN sheet */
 	}}
+/>
+```
+
+## Three-tier theming & Chrome customization
+
+1. **Tier 1 — Unified tokens (`EdytorTheme`):** pass one shared `theme` object (colours, `spacing`, `radius`, `typography`, `vars`, `fonts`) to both `<EdytorView>` and `<EdytorChrome>`. Both match automatically with zero dark-mode flash.
+2. **Tier 2 — Full stylesheets:** pass `styles` (`ChromeStyles`, a `StyleSheet.create` map of every bar, button, sheet, row and input slot) to `<EdytorChrome>` and pass `--css` / `css` to `buildCustomSurface` for full surface CSS.
+3. **Tier 3 — Full component replacement:** pass `components` (`ChromeComponents`) to `<EdytorChrome>` to replace any panel (`Toolbar`, `SlashSheet`, `TriggerMenu`, `BlockActionSheet`, `TableSheet`, `LinkSheet`, `FindBar`) or atomic primitive (`ToolbarButton`, `MenuRow`, `Sheet`, `TextButton`) — each receives strongly-typed controller state, ready-to-call actions and the resolved `chrome` context.
+
+```tsx
+const theme: EdytorTheme = {
+	scheme: scheme === 'dark' ? 'dark' : 'light',
+	background: scheme === 'dark' ? '#0b1020' : '#ffffff',
+	colors: { primary: '#7c3aed' },
+	spacing: { sm: 8, md: 12, lg: 20 },
+	radius: { sm: 6, md: 10, lg: 14 },
+	typography: { fontFamily: 'Inter', fontSize: 17 }
+};
+
+<EdytorView bridge={bridge} theme={theme} />;
+<EdytorChrome
+	bridge={bridge}
+	theme={theme}
+	styles={myChromeStyles}
+	components={{ Toolbar: MyCustomToolbar }}
+	onHaptic={(kind) => kind === 'selection' && Haptics.selectionAsync()}
+	renderIcon={(name, color, size) => <MyIcon name={name} color={color} size={size} />}
 />;
-<EdytorChrome bridge={bridge} scheme={scheme === 'dark' ? 'dark' : 'light'} />;
 ```
 
 - **No flash.** The theme is written into the HTML string before the WebView loads it, and the WebView's own background takes the same colour: the first frame is already dark. A later change goes over the bridge and restyles the page in place.
-- **Tokens.** `background`, `foreground` and `colors` (`muted`, `mutedForeground`, `accent`, `border`, `ring`, `primary`, `destructive`, `popover`) are the editor's tokens; `vars` sets any other CSS custom property by its `--name`.
-- **Fonts.** `fonts: [{ family, src }]` declares a font; `src` is a `data:font/woff2;base64,…` URL (no network) or an `https://` URL.
-- **Safe values only.** Every value passes a sanitizer on the host and again in the page. A value that could leave its declaration (`;`, `}`, `<`, a comment, `url(`) is dropped and the default kept. A theme can come from user settings.
-
-The chrome's colours are its own props: `scheme`, or `palette` to override single colours. `labels` replaces its words, `renderIcon` draws your icons in place of the text glyphs, and `onHaptic` is called at each tap worth a haptic:
-
-```tsx
-<EdytorChrome
-	bridge={bridge}
-	onHaptic={(kind) => kind === 'selection' && Haptics.selectionAsync()}
-	renderIcon={(name, color, size) => <MyIcon name={name} color={color} size={size} />}
-/>
-```
+- **Safe values only.** Every runtime theme value passes a sanitizer on the host and again in the page. A value that could leave its declaration (`;`, `}`, `<`, a comment, `url(`) is dropped and the default kept.
+- **120fps performance.** Scrolling emits zero bridge messages unless `autoHeight` or `useEdytorLayout` is active; ordinary typing never re-renders `<NativeToolbar>`; iOS keyboard motion runs on the native UI thread (`useNativeDriver: true`).
 
 ## Native chrome
 
@@ -156,19 +215,20 @@ Also `useEdytorTrigger`, `useEdytorBlockMenu`, `useEdytorTable`, `useEdytorFind`
 
 ## Collaboration
 
-Collaboration needs the `full` surface: `<EdytorView mode="full" collab={…} />`. There are two ways to connect it.
+Collaboration uses `@edytor/react-native/full` (`FullEdytorView`, or `<EdytorView surfaceHtml={SURFACE_FULL_HTML} collab={…} />`). There are two ways to connect it.
 
 ### Mode A: the WebView owns the connection
 
 ```tsx
-<EdytorView
+import { FullEdytorView } from '@edytor/react-native/full';
+
+<FullEdytorView
 	ref={ref}
-	mode="full"
 	docKey={roomId}
 	collab={{ mode: 'webview', room: roomId, url: 'wss://rooms.example.com', token }}
 	user={{ id: me.id, name: me.name, color: '#7c3aed' }}
 	onTokenRequest={async () => ref.current?.setToken(await refreshToken())}
-/>
+/>;
 ```
 
 The page dials the Edytor room over `WebSocket` and keeps an offline copy in `IndexedDB`, exactly as the web editor does. You get presence, remote carets, the room's access levels and reconnection with nothing to write. Use it when the app talks to an Edytor room (`edytor/cloudflare`).
@@ -176,9 +236,8 @@ The page dials the Edytor room over `WebSocket` and keeps an offline copy in `In
 ### Mode B: the app owns the connection
 
 ```tsx
-<EdytorView
+<FullEdytorView
 	ref={ref}
-	mode="full"
 	docKey={docId}
 	collab={{ mode: 'host', state: savedStateBase64 }}
 	onCrdtUpdate={(updates) => updates.forEach((update) => transport.send(update))}
@@ -220,7 +279,6 @@ In the console, `window.__edytorRecv` is the bridge's receiving end, and the pag
 - **Media uploads** are not wired: images and files are inserted by URL (`insertBlocks`).
 - **Comments** (`plugins={{ comments: true }}`) are kept in the page's memory; there is no thread store on the host yet.
 - **Presence** is Mode A only.
-- The main entry imports both surfaces, about 0.8 MB of string in the app's JavaScript bundle, whichever `mode` is used.
 
 ## Protocol
 

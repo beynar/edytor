@@ -1,11 +1,23 @@
 /**
- * `@edytor/react-native/chrome`: the native chrome.
+ * `@edytor/react-native/chrome`: the 100% native chrome with 3 customization tiers.
  *
- * Every component is a view over the surface's state (`bridge.getState()`) that
- * sends commands: none holds a rule about the selection, the menus' items or
- * what a format does. Use `<EdytorChrome>` for all of it, or compose the parts.
+ * - Tier 1 (tokens): pass a shared `EdytorTheme` (`theme`), `scheme`, `palette`.
+ * - Tier 2 (stylesheets): pass `styles` (`ChromeStyles`) for every visual slot.
+ * - Tier 3 (full component replacement): pass `components` (`ChromeComponents`)
+ *   with strongly-typed controller state and action props.
  */
-export { EdytorChrome, type EdytorChromeProps } from './EdytorChrome.js';
+export {
+	EdytorChrome,
+	type BlockActionSheetSlotProps,
+	type ChromeComponents,
+	type EdytorChromeProps,
+	type FindBarSlotProps,
+	type LinkSheetSlotProps,
+	type SlashSheetSlotProps,
+	type TableSheetSlotProps,
+	type ToolbarSlotProps,
+	type TriggerMenuSlotProps
+} from './EdytorChrome.js';
 export {
 	DEFAULT_TOOLBAR,
 	NativeToolbar,
@@ -23,12 +35,28 @@ export { NativeTableSheet, type NativeTableSheetProps } from './NativeTableSheet
 export { NativeLinkSheet, type NativeLinkSheetProps } from './NativeLinkSheet.js';
 export { NativeFindBar, type NativeFindBarProps } from './NativeFindBar.js';
 export {
+	DEFAULT_RADIUS,
+	DEFAULT_SPACING,
+	DEFAULT_TYPOGRAPHY,
 	darkPalette,
 	englishLabels,
 	lightPalette,
+	tokensFromTheme,
+	useChrome,
+	type ChromeContext,
 	type ChromeLabels,
 	type ChromePalette,
+	type ChromePrimitiveComponents,
 	type ChromeProps,
-	type HapticKind
+	type ChromeRadius,
+	type ChromeSpacing,
+	type ChromeStyles,
+	type ChromeTokens,
+	type ChromeTypography,
+	type HapticKind,
+	type MenuRowSlotProps,
+	type SheetSlotProps,
+	type TextButtonSlotProps,
+	type ToolbarButtonSlotProps
 } from './palette.js';
-export { useKeyboardHeight } from './parts.js';
+export { useKeyboardAnimation, useKeyboardHeight } from './parts.js';

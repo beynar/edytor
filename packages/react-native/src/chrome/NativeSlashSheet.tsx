@@ -38,7 +38,9 @@ export const NativeSlashSheet = (props: NativeSlashSheetProps) => {
 			{...(props.maxHeight !== undefined ? { maxHeight: props.maxHeight } : {})}
 		>
 			{props.searchable ? (
-				<View style={styles.fieldRow}>
+				<View
+					style={[styles.fieldRow, { padding: chrome.tokens.spacing.sm }, chrome.styles.fieldRow]}
+				>
 					<TextInput
 						testID="edytor-slash-search"
 						accessibilityLabel={words.search}
@@ -55,7 +57,16 @@ export const NativeSlashSheet = (props: NativeSlashSheetProps) => {
 							slash.choose();
 							props.onDone?.(true);
 						}}
-						style={[styles.field, { backgroundColor: colors.raised, color: colors.text }]}
+						style={[
+							styles.field,
+							{
+								backgroundColor: colors.raised,
+								color: colors.text,
+								borderRadius: chrome.tokens.radius.md,
+								fontSize: chrome.tokens.typography.fontSize
+							},
+							chrome.styles.field
+						]}
 					/>
 				</View>
 			) : null}
@@ -66,12 +77,16 @@ export const NativeSlashSheet = (props: NativeSlashSheetProps) => {
 				extraData={slash.selectedIndex}
 				initialNumToRender={12}
 				ListEmptyComponent={
-					<Text style={[styles.empty, { color: colors.muted }]}>{words.noResults}</Text>
+					<Text style={[styles.empty, { color: colors.muted }, chrome.styles.empty]}>
+						{words.noResults}
+					</Text>
 				}
 				renderItem={({ item, index }) => (
 					<>
 						{item.group && item.group !== slash.items[index - 1]?.group ? (
-							<Text style={[styles.group, { color: colors.muted }]}>{item.group}</Text>
+							<Text style={[styles.group, { color: colors.muted }, chrome.styles.group]}>
+								{item.group}
+							</Text>
 						) : null}
 						<MenuRow
 							chrome={chrome}

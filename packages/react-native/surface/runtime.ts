@@ -5,7 +5,18 @@
  * it down and builds the next in the same page, so switching documents never
  * reloads the WebView. Everything else is a message routed to the live session.
  */
-import { createEditor, createView, type DocBackend, type Editor, type Plugin } from 'edytor/core';
+import {
+	createEditor,
+	createView,
+	type AtomDef,
+	type BlockDef,
+	type DocBackend,
+	type Editor,
+	type MarkDef,
+	type Plugin,
+	type SlashItem,
+	type ViewHandle
+} from 'edytor/core';
 import {
 	createSliceDiffer,
 	PROTOCOL_VERSION,
@@ -55,9 +66,38 @@ export type CollabFactory = (
 	hooks: { reseed(): void }
 ) => CollabSession | null;
 
+/** Live session hooks given to custom surface extensions (`bootSurface({ extend })`). */
+export type SurfaceExtensionContext = {
+	readonly editor: Editor;
+	readonly view: ViewHandle;
+	readonly init: SurfaceInit;
+	/** Emit a custom event to React Native (`onCustomEvent` on `<EdytorView>` / `BridgeClient`). */
+	emit(event: string, payload?: unknown): void;
+	/** Register a custom command handler invoked by `bridge.command({ name: 'custom', action, payload })`. */
+	onCommand(action: string, handler: (payload: unknown) => unknown): () => void;
+};
+
+/**
+ * Custom blocks, marks, atoms, plugins, slash items and commands registered in
+ * a custom-built WebView surface (full parity with Svelte/React `edytor/core`).
+ */
+export type SurfaceExtension = {
+	readonly plugins?: readonly Plugin[];
+	readonly blocks?: Readonly<Record<string, BlockDef>>;
+	readonly marks?: Readonly<Record<string, MarkDef>>;
+	readonly atoms?: Readonly<Record<string, AtomDef>>;
+	readonly slashItems?: readonly SlashItem[];
+	readonly commands?: Readonly<
+		Record<string, (payload: unknown, ctx: SurfaceExtensionContext) => unknown>
+	>;
+	readonly setup?: (ctx: SurfaceExtensionContext) => (() => void) | void;
+};
+
 export type BootOptions = {
 	readonly mode: SurfaceMode;
 	readonly collab?: CollabFactory;
+	/** Custom blocks, marks, atoms, Web Components, plugins, slash items and bridge commands. */
+	readonly extend?: SurfaceExtension | ((init: SurfaceInit) => SurfaceExtension);
 };
 
 type Session = {
@@ -68,11 +108,12 @@ type Session = {
 	onMessage(message: HostToSurfaceMessage): void;
 	/** Publish the state and the layout now; `reveal` scrolls the caret clear of the keyboard. */
 	publishNow(reveal?: boolean): void;
+	setWatchLayout(enabled: boolean): void;
 	destroy(): void;
 };
 
 /** The pause after the last change before the document is posted for crash recovery. */
-const RETAIN_DELAY_MS = 600;
+const DEFAULT_RETAIN_DELAY_MS = 1200;
 /** The gap kept between the caret and the keyboard's edge. */
 const CARET_MARGIN = 12;
 
@@ -83,20 +124,28 @@ export const bootSurface = (options: BootOptions): void => {
 	const theme = createThemeApplier(wrapper);
 	let session: Session | null = null;
 	let insets: ViewportInsets = {};
+	let hostWatchingLayout = false;
 
 	const bridge = createSurfaceBridge((message) => onMessage(message));
 	const post = (message: SurfaceToHostMessage) => bridge.post(message);
 
 	const createSession = (init: SurfaceInit): Session => {
+		const ext = typeof options.extend === 'function' ? options.extend(init) : options.extend;
 		const search = createTriggerSearch(post);
 		const collab =
 			options.collab?.(init, bridge, {
 				reseed: () => queueMicrotask(() => session?.init === init && rebuild(init))
 			}) ?? null;
-		const plugins = buildPlugins(init.plugins, search, post, collab?.plugins);
+		const plugins = buildPlugins(init.plugins, search, post, [
+			...(collab?.plugins ?? []),
+			...(ext?.plugins ?? [])
+		]);
 		const editor = createEditor({
 			...(collab ? { backend: collab.backend } : { initial: init.doc }),
 			plugins,
+			...(ext?.blocks ? { blocks: { ...ext.blocks } } : {}),
+			...(ext?.marks ? { marks: { ...ext.marks } } : {}),
+			...(ext?.atoms ? { atoms: { ...ext.atoms } } : {}),
 			...(init.placeholder ? { placeholder: init.placeholder } : {}),
 			readonly: !!init.readonly
 		});
@@ -114,15 +163,44 @@ export const bootSurface = (options: BootOptions): void => {
 			view,
 			wrapper,
 			plugins: init.plugins ?? {},
+			post,
+			...(ext?.slashItems ? { extraSlashItems: ext.slashItems } : {}),
 			...(init.user ? { user: init.user } : {}),
 			review: collab?.review() ?? null,
 			collab: collab?.port ?? null
 		});
 
+		const customHandlers = new Map<string, (payload: unknown) => unknown>();
+		const extCtx: SurfaceExtensionContext = {
+			editor,
+			view,
+			init,
+			emit: (event, payload) =>
+				post({
+					type: 'intent.custom',
+					event,
+					...(payload !== undefined ? { payload } : {})
+				}),
+			onCommand: (action, handler) => {
+				customHandlers.set(action, handler);
+				return () => {
+					if (customHandlers.get(action) === handler) customHandlers.delete(action);
+				};
+			}
+		};
+		if (ext?.commands) {
+			for (const [action, handler] of Object.entries(ext.commands)) {
+				customHandlers.set(action, (payload) => handler(payload, extCtx));
+			}
+		}
+		const cleanupExt = ext?.setup?.(extCtx);
+
 		const stateDiffer = createSliceDiffer<SurfaceStateSnapshot>();
 		const layoutDiffer = createSliceDiffer<SurfaceLayoutSnapshot>();
 		let alive = true;
-		let dirty = false;
+		let stateDirty = true;
+		let layoutDirty = false;
+		let watchLayout = hostWatchingLayout || !!init.watchLayout || !!init.autoHeight;
 		let lastCaretKey = '';
 
 		/** Keep the caret above the keyboard and the native chrome docked on it. */
@@ -136,39 +214,66 @@ export const bootSurface = (options: BootOptions): void => {
 		};
 
 		const publishLayout = (reveal: boolean) => {
+			if (!watchLayout && !(reveal && controllers.focused && (insets.keyboard ?? 0) > 0)) return;
 			let layout = controllers.layout();
-			if (reveal && controllers.snapshot().doc.focused) {
+			if (reveal && controllers.focused) {
 				const before = window.scrollY;
 				revealCaret(layout);
 				if (window.scrollY !== before) layout = controllers.layout();
 			}
+			if (!watchLayout) return;
 			const patch = layoutDiffer.diff(layout);
 			if (patch) post({ type: 'surface.layout', patch });
 		};
 
 		const publish = (reveal = false) => {
 			if (!alive) return;
-			dirty = false;
-			const state = controllers.snapshot();
-			const patch = stateDiffer.diff(state);
-			if (patch) post({ type: 'surface.state', patch });
+			const didState = stateDirty;
+			const didLayout = layoutDirty;
+			stateDirty = false;
+			layoutDirty = false;
+			if (didState) {
+				const patch = controllers.dirtyPatch(stateDiffer);
+				if (patch) post({ type: 'surface.state', patch });
+			}
 			// The caret is revealed when it moved or the text changed, never while only scrolling.
-			const caretKey = `${state.doc.version}|${JSON.stringify(editor.selection)}`;
-			publishLayout(reveal || caretKey !== lastCaretKey);
+			const sel = editor.selection;
+			const caretKey =
+				sel === null
+					? `${editor.doc.version}|null`
+					: sel.kind === 'blocks'
+						? `${editor.doc.version}|b:${sel.ids.join(',')}`
+						: `${editor.doc.version}|r:${sel.anchor.block}:${sel.anchor.offset}:${sel.focus.block}:${sel.focus.offset}`;
+			const caretMoved = caretKey !== lastCaretKey;
 			lastCaretKey = caretKey;
+			if (reveal || caretMoved || (didLayout && watchLayout)) {
+				publishLayout(reveal || caretMoved);
+			}
 		};
 
 		const offFlush = bridge.beforeFlush(() => {
-			if (dirty) publish();
+			if (stateDirty || layoutDirty) publish();
 		});
 		const publishNow = (reveal?: boolean) => publish(reveal);
-		const markDirty = () => {
+		const markStateDirty = () => {
 			if (!alive) return;
-			dirty = true;
+			stateDirty = true;
 			bridge.schedule();
 		};
-		const offControllers = controllers.subscribe(markDirty);
+		const markLayoutDirty = () => {
+			if (!alive || !watchLayout) return;
+			layoutDirty = true;
+			bridge.schedule();
+		};
+		const offControllers = controllers.subscribe(markStateDirty);
 
+		// Mode A with offline IndexedDB already persists locally in the WebView.
+		const modeAOffline = init.collab?.mode === 'webview' && init.collab.offline !== false;
+		const shouldRetain = init.retainDoc !== undefined ? init.retainDoc : !modeAOffline;
+		const retainDelay =
+			typeof init.retainDelayMs === 'number' && init.retainDelayMs >= 0
+				? init.retainDelayMs
+				: DEFAULT_RETAIN_DELAY_MS;
 		let retainTimer: ReturnType<typeof setTimeout> | undefined;
 		let retainPending = false;
 		const retain = () => {
@@ -183,16 +288,19 @@ export const bootSurface = (options: BootOptions): void => {
 			});
 		};
 		const offChange = editor.onChange(() => {
-			if (init.retainDoc === false) return;
+			if (!shouldRetain) return;
 			retainPending = true;
 			if (retainTimer !== undefined) clearTimeout(retainTimer);
-			retainTimer = setTimeout(retain, RETAIN_DELAY_MS);
+			retainTimer = setTimeout(retain, retainDelay);
 		});
 
 		const onFocusIn = () => controllers.setFocused(true);
 		const onFocusOut = () => controllers.setFocused(false);
-		const onSelectionChange = () => markDirty();
-		const onScroll = () => markDirty();
+		const onSelectionChange = () => {
+			controllers.markSelectionDirty();
+			markStateDirty();
+		};
+		const onScroll = () => markLayoutDirty();
 		const onHidden = () => {
 			if (document.visibilityState === 'hidden') retain();
 		};
@@ -214,7 +322,7 @@ export const bootSurface = (options: BootOptions): void => {
 		window.addEventListener('resize', onScroll);
 		document.addEventListener('visibilitychange', onHidden);
 		wrapper.addEventListener('click', onClick);
-		const resize = new ResizeObserver(markDirty);
+		const resize = new ResizeObserver(markLayoutDirty);
 		resize.observe(wrapper);
 
 		return {
@@ -223,20 +331,39 @@ export const bootSurface = (options: BootOptions): void => {
 			controllers,
 			collab,
 			publishNow,
+			setWatchLayout(enabled) {
+				const next = enabled || !!init.watchLayout || !!init.autoHeight;
+				if (watchLayout === next) return;
+				watchLayout = next;
+				if (watchLayout) {
+					layoutDirty = true;
+					publish();
+					bridge.flush();
+				}
+			},
 			onMessage(message) {
 				if (collab?.onMessage(message)) return;
 				switch (message.type) {
 					case 'host.readonly':
 						if (collab) collab.setReadonly(message.readonly);
 						else editor.readonly = message.readonly;
-						return markDirty();
+						return markStateDirty();
 					case 'host.triggerResults':
 						return search.resolve(message.searchId, message.items);
 					case 'host.cmd': {
 						let result: unknown;
 						let error: string | undefined;
 						try {
-							result = runCommand(message.cmd, { editor, view, controllers });
+							result = runCommand(message.cmd, {
+								editor,
+								view,
+								controllers,
+								runCustom: (action, payload) => {
+									const handler = customHandlers.get(action);
+									if (!handler) throw new CommandError(`Unknown custom command "${action}"`);
+									return handler(payload);
+								}
+							});
 						} catch (thrown) {
 							error = thrown instanceof Error ? thrown.message : String(thrown);
 							if (!(thrown instanceof CommandError) && message.reqId === undefined) throw thrown;
@@ -258,9 +385,11 @@ export const bootSurface = (options: BootOptions): void => {
 			},
 			destroy() {
 				// What the host has not seen of this document leaves under its own session number.
-				if (dirty) publish();
+				if (stateDirty || layoutDirty) publish();
 				retain();
 				alive = false;
+				cleanupExt?.();
+				customHandlers.clear();
 				offFlush();
 				offControllers();
 				offChange();
@@ -321,6 +450,9 @@ export const bootSurface = (options: BootOptions): void => {
 				theme.insets((insets = message.insets));
 				// The caret may now sit under the keyboard: reveal it, and publish where it is.
 				return session?.publishNow(true);
+			case 'host.watchLayout':
+				hostWatchingLayout = message.enabled;
+				return session?.setWatchLayout(message.enabled);
 			case 'host.cmd':
 				if (!session) {
 					if (message.reqId !== undefined)

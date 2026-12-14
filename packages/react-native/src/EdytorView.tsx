@@ -31,17 +31,36 @@ import type {
 	HostCommand,
 	JsonDoc,
 	PluginPresetConfig,
-	SurfaceMode,
 	SurfaceStateSnapshot,
 	TriggerItemSnapshot,
 	ViewportInsets
 } from './protocol.js';
-import { isSurfaceUrl, SURFACE_BASE_URL, surfaceHtml } from './surfaces.js';
-import { injectInitTheme, resolveTheme } from './theme.js';
+import { isSurfaceUrl, SURFACE_BASE_URL, SURFACE_CORE_HTML } from './surfaces.js';
+import { injectInitTheme, resolveTheme, sameTheme } from './theme.js';
+
+const NOOP_SUBSCRIBE = () => () => {};
+const ZERO = () => 0;
+
+const sameInsets = (a: ViewportInsets | undefined, b: ViewportInsets | undefined): boolean =>
+	a === b ||
+	(!!a &&
+		!!b &&
+		a.top === b.top &&
+		a.right === b.right &&
+		a.bottom === b.bottom &&
+		a.left === b.left &&
+		a.keyboard === b.keyboard);
+
+const sameUser = (a: CollabUser | undefined, b: CollabUser | undefined): boolean =>
+	a === b || (!!a && !!b && a.id === b.id && a.name === b.name && a.color === b.color);
 
 export type EdytorViewProps = {
-	/** Which surface to load: `core` (local documents) or `full` (CRDT, sync, review). */
-	mode?: SurfaceMode;
+	/**
+	 * Custom or full surface HTML string (e.g. `SURFACE_FULL_HTML` from
+	 * `@edytor/react-native/full`, or built with `buildCustomSurface`).
+	 * Defaults to `SURFACE_CORE_HTML`.
+	 */
+	surfaceHtml?: string;
 	/** A bridge made with `useEdytorBridge()`, to share with the native chrome. */
 	bridge?: BridgeClient;
 	/**
@@ -65,8 +84,12 @@ export type EdytorViewProps = {
 	autoHeight?: boolean;
 	minHeight?: number;
 	autoFocus?: boolean;
-	/** Keep the last posted document to rebuild a crashed page from. Default `true`. */
+	/** Keep the last posted document to rebuild a crashed page from. Default `true` (off in Mode A with IndexedDB). */
 	retainDoc?: boolean;
+	/** Debounce delay in ms before posting `surface.doc`. Default `1200`. */
+	retainDelayMs?: number;
+	/** Arbitrary JSON-serializable options passed to custom surface extensions (`bootSurface({ extend })`). */
+	custom?: Readonly<Record<string, unknown>>;
 	/** The page's origin. Default `https://edytor.local/`. */
 	baseUrl?: string;
 	/** Allow Safari Web Inspector / `chrome://inspect`. Default `__DEV__`. */
@@ -91,6 +114,8 @@ export type EdytorViewProps = {
 	/** A link was tapped, or the page tried to navigate. Nothing opens unless you open it. */
 	onOpenLink?: (href: string) => void;
 	onOpenPage?: BridgeEvents['onOpenPage'];
+	/** A custom block, Web Component or plugin in the surface emitted `ctx.emit(event, payload)`. */
+	onCustomEvent?: BridgeEvents['onCustomEvent'];
 	/** Mode A: the room refused the token; answer with `ref.setToken(...)`. */
 	onTokenRequest?: BridgeEvents['onTokenRequest'];
 	onReseed?: BridgeEvents['onReseed'];
@@ -109,6 +134,12 @@ export type EdytorViewRef = {
 	toggleMark(mark: string, value?: unknown): void;
 	setBlockType(type: string, data?: Record<string, unknown>): void;
 	insertText(text: string): void;
+	/** Patch any block's `data` object (built-in or custom block). */
+	patchBlock(blockId: string, data: Record<string, unknown>): void;
+	/** Send a custom command handled by a custom surface extension (`bootSurface({ extend })`). */
+	sendCustom(action: string, payload?: unknown): void;
+	/** Send a custom command and await its return value. */
+	requestCustom<T = unknown>(action: string, payload?: unknown): Promise<T>;
 	exportDoc(format: 'json'): Promise<JsonDoc>;
 	exportDoc(format: 'html' | 'markdown'): Promise<string>;
 	exportDoc(format: 'yjs'): Promise<Uint8Array>;
@@ -128,7 +159,7 @@ export type EdytorViewRef = {
 export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 	function EdytorView(props, ref) {
 		const {
-			mode = 'core',
+			surfaceHtml: rawHtml = SURFACE_CORE_HTML,
 			docKey = 'default',
 			baseUrl = SURFACE_BASE_URL,
 			autoHeight = false,
@@ -147,15 +178,20 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 		/** A new key mounts a new WebView: how Android replaces one whose renderer is gone. */
 		const [generation, setGeneration] = useState(0);
 
-		const theme = useMemo(() => resolveTheme(props.theme), [JSON.stringify(props.theme ?? null)]);
-		const themeRef = useRef(theme);
-		themeRef.current = theme;
+		// Structural comparison avoids running `JSON.stringify` on megabyte base64 fonts per render.
+		const lastRawTheme = useRef<EdytorTheme | undefined>(undefined);
+		const resolvedThemeRef = useRef<ReturnType<typeof resolveTheme> | null>(null);
+		if (!resolvedThemeRef.current || !sameTheme(lastRawTheme.current, props.theme)) {
+			lastRawTheme.current = props.theme;
+			resolvedThemeRef.current = resolveTheme(props.theme);
+		}
+		const theme = resolvedThemeRef.current;
 
 		// The page's HTML carries the theme it first paints with. It is computed once
 		// per surface: a later theme goes over the bridge, never through a reload.
 		const source = useMemo(
-			() => ({ html: injectInitTheme(surfaceHtml(mode), themeRef.current), baseUrl }),
-			[mode, baseUrl]
+			() => ({ html: injectInitTheme(rawHtml, resolvedThemeRef.current!), baseUrl }),
+			[rawHtml, baseUrl]
 		);
 
 		useEffect(() => {
@@ -177,6 +213,7 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 					propsRef.current.onTriggerSearch?.(trigger, query) ?? [],
 				onOpenLink: (href) => propsRef.current.onOpenLink?.(href),
 				onOpenPage: (blockId, data) => propsRef.current.onOpenPage?.(blockId, data),
+				onCustomEvent: (event, payload) => propsRef.current.onCustomEvent?.(event, payload),
 				onTokenRequest: () => propsRef.current.onTokenRequest?.(),
 				onReseed: () => propsRef.current.onReseed?.(),
 				onRefused: (refusal) => propsRef.current.onRefused?.(refusal),
@@ -199,7 +236,7 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 			const p = propsRef.current;
 			const init: DocumentInit = {
 				docKey,
-				theme: themeRef.current,
+				theme: resolvedThemeRef.current!,
 				readonly: !!p.readonly,
 				autoHeight,
 				...(p.initialDoc ? { doc: p.initialDoc } : {}),
@@ -209,7 +246,9 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 				...(p.user ? { user: p.user } : {}),
 				...(p.insets ? { insets: p.insets } : {}),
 				...(p.autoFocus ? { autoFocus: true } : {}),
-				...(p.retainDoc === false ? { retainDoc: false } : {})
+				...(p.retainDoc !== undefined ? { retainDoc: p.retainDoc } : {}),
+				...(p.retainDelayMs !== undefined ? { retainDelayMs: p.retainDelayMs } : {}),
+				...(p.custom ? { custom: p.custom } : {})
 			};
 			bridge.open(init);
 		}, [bridge, docKey, autoHeight]);
@@ -222,14 +261,21 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 		useEffect(() => {
 			if (mounted.current) bridge.setReadonly(readonly);
 		}, [bridge, readonly]);
-		const insetsKey = JSON.stringify(props.insets ?? null);
+
+		const lastInsets = useRef<ViewportInsets | undefined>(props.insets);
+		if (!sameInsets(lastInsets.current, props.insets)) lastInsets.current = props.insets;
+		const stableInsets = lastInsets.current;
 		useEffect(() => {
-			if (mounted.current && propsRef.current.insets) bridge.setInsets(propsRef.current.insets);
-		}, [bridge, insetsKey]);
-		const userKey = JSON.stringify(props.user ?? null);
+			if (mounted.current && stableInsets) bridge.setInsets(stableInsets);
+		}, [bridge, stableInsets]);
+
+		const lastUser = useRef<CollabUser | undefined>(props.user);
+		if (!sameUser(lastUser.current, props.user)) lastUser.current = props.user;
+		const stableUser = lastUser.current;
 		useEffect(() => {
-			if (mounted.current && propsRef.current.user) bridge.setUser(propsRef.current.user);
-		}, [bridge, userKey]);
+			if (mounted.current && stableUser) bridge.setUser(stableUser);
+		}, [bridge, stableUser]);
+
 		useEffect(() => {
 			mounted.current = true;
 			return () => {
@@ -257,6 +303,9 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 				setBlockType: (type, data) =>
 					bridge.command({ name: 'setBlockType', type, ...(data ? { data } : {}) }),
 				insertText: (text) => bridge.command({ name: 'insertText', text }),
+				patchBlock: (blockId, data) => bridge.patchBlock(blockId, data),
+				sendCustom: (action, payload) => bridge.sendCustom(action, payload),
+				requestCustom: (action, payload) => bridge.requestCustom(action, payload),
 				exportDoc: ((format: ExportFormat) =>
 					bridge.exportDoc(format as 'json')) as EdytorViewRef['exportDoc'],
 				sendCommand: (cmd) => bridge.command(cmd),
@@ -269,10 +318,11 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 			[bridge]
 		);
 
+		// Only subscribe to layout updates when `autoHeight` is active: keeps scroll at 0 bridge msgs/sec.
 		const contentHeight = useSyncExternalStore(
-			bridge.subscribeLayout,
-			() => (autoHeight ? bridge.getLayout().contentHeight : 0),
-			() => 0
+			autoHeight ? bridge.subscribeLayout : NOOP_SUBSCRIBE,
+			autoHeight ? () => bridge.getLayout().contentHeight : ZERO,
+			ZERO
 		);
 
 		return (

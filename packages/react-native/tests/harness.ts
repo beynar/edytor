@@ -17,8 +17,15 @@ import {
 	type SurfaceStateSnapshot,
 	type SurfaceToHostMessage
 } from '../src/protocol.js';
-import { SURFACE_BASE_URL, surfaceHtml } from '../src/surfaces.js';
+import { SURFACE_FULL_HTML, SURFACE_FULL_META } from '../src/generated/surfaceFullHtml.js';
+import { SURFACE_BASE_URL, SURFACE_CORE_HTML, SURFACE_CORE_META } from '../src/surfaces.js';
 import { injectInitTheme, resolveTheme } from '../src/theme.js';
+
+export const htmlForMode = (mode: SurfaceMode): string =>
+	mode === 'full' ? SURFACE_FULL_HTML : SURFACE_CORE_HTML;
+
+export const metaForMode = (mode: SurfaceMode) =>
+	mode === 'full' ? SURFACE_FULL_META : SURFACE_CORE_META;
 
 declare global {
 	interface Window {
@@ -49,8 +56,8 @@ export type Surface = {
 };
 
 /** The served page: the built string with the first paint's theme written in. */
-export const pageHtml = (mode: SurfaceMode, theme?: EdytorTheme): string =>
-	injectInitTheme(surfaceHtml(mode), resolveTheme(theme));
+export const pageHtml = (mode: SurfaceMode, theme?: EdytorTheme, customHtml?: string): string =>
+	injectInitTheme(customHtml ?? htmlForMode(mode), resolveTheme(theme));
 
 export const serve = (page: Page, html: string) =>
 	page.route(`${SURFACE_BASE_URL}**`, (route) =>
@@ -59,7 +66,12 @@ export const serve = (page: Page, html: string) =>
 
 export const mountSurface = async (
 	page: Page,
-	options: { mode?: SurfaceMode; theme?: EdytorTheme; events?: BridgeClientOptions } = {}
+	options: {
+		mode?: SurfaceMode;
+		html?: string;
+		theme?: EdytorTheme;
+		events?: BridgeClientOptions;
+	} = {}
 ): Promise<Surface> => {
 	const mode = options.mode ?? 'core';
 	const client = createBridgeClient(options.events);
@@ -79,7 +91,7 @@ export const mountSurface = async (
 	});
 	// `injectJavaScript`: the script runs in the page, outside its content policy.
 	client.attach((script) => void page.evaluate(script).catch(() => undefined));
-	await serve(page, pageHtml(mode, options.theme));
+	await serve(page, pageHtml(mode, options.theme, options.html));
 	await page.goto(SURFACE_BASE_URL);
 
 	const waitFor = async <T>(read: () => T | undefined, what: string): Promise<T> => {

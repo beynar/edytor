@@ -137,13 +137,15 @@ export const resolveTheme = (theme: EdytorTheme | null | undefined = {}): Resolv
 	set('--foreground', input.foreground);
 	const colors = (input.colors ?? {}) as Record<string, unknown>;
 	for (const key of Object.keys(COLOR_TOKENS)) set(COLOR_TOKENS[key]!, colors[key]);
-	set('--edytor-rn-font', input.fontFamily);
-	set('--edytor-rn-mono', input.monoFontFamily);
-	const size = px(input.fontSize, 8, 64);
+	set('--edytor-rn-font', input.typography?.fontFamily ?? input.fontFamily);
+	set('--edytor-rn-mono', input.typography?.monoFontFamily ?? input.monoFontFamily);
+	const size = px(input.typography?.fontSize ?? input.fontSize, 8, 64);
 	if (size) vars['--edytor-rn-font-size'] = size;
-	const padX = px(input.paddingHorizontal, 0, 256);
+	const radius = px(input.radius?.md, 0, 64);
+	if (radius) vars['--radius'] = radius;
+	const padX = px(input.paddingHorizontal ?? input.spacing?.lg, 0, 256);
 	if (padX) vars['--edytor-rn-pad-x'] = padX;
-	const padY = px(input.paddingVertical, 0, 256);
+	const padY = px(input.paddingVertical ?? input.spacing?.lg, 0, 256);
 	if (padY) vars['--edytor-rn-pad-y'] = padY;
 
 	let count = 0;
@@ -214,6 +216,64 @@ export const themeCss = (theme: ResolvedThemeVars): string => {
 		fontFaceCss(theme);
 	// The sanitizer already excludes these; a theme that still holds one is not written at all.
 	return /<|\\|@(?!font-face\{)/.test(css) ? '' : css;
+};
+
+const sameRecord = (
+	a: Readonly<Record<string, unknown>> | undefined,
+	b: Readonly<Record<string, unknown>> | undefined
+): boolean => {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	const ka = Object.keys(a);
+	const kb = Object.keys(b);
+	if (ka.length !== kb.length) return false;
+	for (const k of ka) if (a[k] !== b[k]) return false;
+	return true;
+};
+
+/**
+ * Fast structural equality for `EdytorTheme`: never runs `JSON.stringify` on
+ * multi-megabyte base64 font payloads during React renders.
+ */
+export const sameTheme = (
+	a: EdytorTheme | null | undefined,
+	b: EdytorTheme | null | undefined
+): boolean => {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	if (
+		a.scheme !== b.scheme ||
+		a.background !== b.background ||
+		a.foreground !== b.foreground ||
+		a.fontFamily !== b.fontFamily ||
+		a.monoFontFamily !== b.monoFontFamily ||
+		a.fontSize !== b.fontSize ||
+		a.paddingHorizontal !== b.paddingHorizontal ||
+		a.paddingVertical !== b.paddingVertical
+	)
+		return false;
+	if (
+		!sameRecord(a.colors, b.colors) ||
+		!sameRecord(a.spacing, b.spacing) ||
+		!sameRecord(a.radius, b.radius) ||
+		!sameRecord(a.typography, b.typography) ||
+		!sameRecord(a.vars, b.vars)
+	)
+		return false;
+	const fa = a.fonts;
+	const fb = b.fonts;
+	if (fa === fb) return true;
+	if (!fa || !fb || fa.length !== fb.length) return false;
+	for (let i = 0; i < fa.length; i++) {
+		const x = fa[i]!;
+		const y = fb[i]!;
+		if (
+			x !== y &&
+			(x.family !== y.family || x.weight !== y.weight || x.style !== y.style || x.src !== y.src)
+		)
+			return false;
+	}
+	return true;
 };
 
 /**

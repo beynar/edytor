@@ -37,7 +37,9 @@ export const NativeLinkSheet = (props: NativeLinkSheetProps) => {
 			onClose={props.onClose}
 			testID={props.testID ?? 'edytor-link-sheet'}
 		>
-			<View style={styles.fieldRow}>
+			<View
+				style={[styles.fieldRow, { padding: chrome.tokens.spacing.sm }, chrome.styles.fieldRow]}
+			>
 				<TextInput
 					testID="edytor-link-input"
 					accessibilityLabel={words.linkUrl}
@@ -52,7 +54,16 @@ export const NativeLinkSheet = (props: NativeLinkSheetProps) => {
 					value={href}
 					onChangeText={setHref}
 					onSubmitEditing={apply}
-					style={[styles.field, { backgroundColor: colors.raised, color: colors.text }]}
+					style={[
+						styles.field,
+						{
+							backgroundColor: colors.raised,
+							color: colors.text,
+							borderRadius: chrome.tokens.radius.md,
+							fontSize: chrome.tokens.typography.fontSize
+						},
+						chrome.styles.field
+					]}
 				/>
 				<TextButton
 					chrome={chrome}
@@ -64,7 +75,13 @@ export const NativeLinkSheet = (props: NativeLinkSheetProps) => {
 				/>
 			</View>
 			{link.active ? (
-				<View style={[styles.fieldRow, { paddingTop: 0 }]}>
+				<View
+					style={[
+						styles.fieldRow,
+						{ padding: chrome.tokens.spacing.sm, paddingTop: 0 },
+						chrome.styles.fieldRow
+					]}
+				>
 					{props.onOpenLink && link.href ? (
 						<TextButton
 							chrome={chrome}

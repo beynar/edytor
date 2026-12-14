@@ -1,11 +1,12 @@
 /**
  * `@edytor/react-native`: the Edytor editor in a React Native app.
  *
- * The editor itself (the engine, its view and every headless controller) runs in
- * a WebView that loads one inlined HTML string, with no network. What this entry
- * exports is the host's side: the view, its bridge, and hooks over the state the
- * surface reports. The native chrome is `@edytor/react-native/chrome`; the wire
- * format is `@edytor/react-native/protocol`.
+ * The default entry bundles only the `core` WebView surface (~280 KB / ~103 KB gz).
+ * For CRDT collaboration and suggesting mode, import `FullEdytorView` or
+ * `SURFACE_FULL_HTML` from `@edytor/react-native/full`.
+ * For custom blocks, Web Components, marks, atoms, plugins and custom CSS, build
+ * a custom surface with `@edytor/react-native/builder` + `@edytor/react-native/surface`
+ * and pass it to `<EdytorView surfaceHtml={...} />`.
  */
 export { EdytorView, type EdytorViewProps, type EdytorViewRef } from './EdytorView.js';
 export { EdytorPrewarmer, type EdytorPrewarmerProps } from './pool.js';
@@ -31,8 +32,14 @@ export {
 	useEdytorToolbar,
 	useEdytorTrigger
 } from './hooks.js';
-export { SURFACE_BASE_URL, surfaceHtml, surfaceMeta } from './surfaces.js';
-export { injectInitTheme, resolveTheme, sanitizeCssValue, themeCss } from './theme.js';
+export {
+	SURFACE_BASE_URL,
+	SURFACE_CORE_HTML,
+	SURFACE_CORE_META,
+	surfaceHtml,
+	surfaceMeta
+} from './surfaces.js';
+export { injectInitTheme, resolveTheme, sameTheme, sanitizeCssValue, themeCss } from './theme.js';
 export type {
 	BlockSpec,
 	BridgeRect,
@@ -40,6 +47,7 @@ export type {
 	CollabInitConfig,
 	CollabUser,
 	CommentThreadSnapshot,
+	CustomSlashItemConfig,
 	EdytorTheme,
 	ExportFormat,
 	HostCommand,

@@ -7,12 +7,24 @@
 		"moduleResolution": "bundler",
 		"lib": ["ES2022", "DOM", "DOM.Iterable"],
 		"types": [],
+		"jsx": "react-native",
 		"strict": true,
 		"noUncheckedIndexedAccess": true,
 		"isolatedModules": true,
 		"forceConsistentCasingInFileNames": true,
 		"skipLibCheck": true,
-		"noEmit": true
+		"noEmit": true,
+		"baseUrl": ".",
+		"paths": {
+			"react-native": ["./types/react-native.d.ts"],
+			"react-native-webview": ["./types/react-native-webview.d.ts"]
+		}
 	},
-	"include": ["tests/**/*.ts", "vitest.config.ts", "playwright.config.ts", "src/generated/*.ts"]
+	"include": [
+		"tests/**/*.ts",
+		"vitest.config.ts",
+		"playwright.config.ts",
+		"src/generated/*.ts",
+		"types/*.d.ts"
+	]
 }

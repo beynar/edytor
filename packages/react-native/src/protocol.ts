@@ -66,23 +66,50 @@ export type ThemeFont = {
 	readonly style?: 'normal' | 'italic';
 };
 
-/** What an app passes as `theme`: a scheme plus optional overrides. */
+/** What an app passes as `theme`: a scheme plus optional unified tokens for both surface and chrome. */
 export type EdytorTheme = {
 	readonly scheme?: ThemeScheme;
 	/** The page background. Also the WebView's own background, so nothing flashes. */
 	readonly background?: string;
 	/** The text colour. */
 	readonly foreground?: string;
-	/** Named colours, mapped onto the surface's tokens. */
+	/** Named colours, mapped onto both the surface's CSS variables and the native chrome's palette. */
 	readonly colors?: {
+		readonly surface?: string;
+		readonly raised?: string;
 		readonly muted?: string;
 		readonly mutedForeground?: string;
 		readonly accent?: string;
+		readonly active?: string;
+		readonly activeText?: string;
 		readonly border?: string;
 		readonly ring?: string;
 		readonly primary?: string;
 		readonly destructive?: string;
 		readonly popover?: string;
+		readonly scrim?: string;
+	};
+	/** Spacing scale in px (used by native chrome and optional surface padding). */
+	readonly spacing?: {
+		readonly xs?: number;
+		readonly sm?: number;
+		readonly md?: number;
+		readonly lg?: number;
+	};
+	/** Border radius scale in px (`md` also maps to `--radius` on the surface). */
+	readonly radius?: {
+		readonly sm?: number;
+		readonly md?: number;
+		readonly lg?: number;
+	};
+	/** Typography tokens shared between surface and chrome. */
+	readonly typography?: {
+		readonly fontFamily?: string;
+		readonly monoFontFamily?: string;
+		readonly fontSize?: number;
+		readonly labelSize?: number;
+		readonly descriptionSize?: number;
+		readonly titleSize?: number;
 	};
 	readonly fontFamily?: string;
 	readonly monoFontFamily?: string;
@@ -111,6 +138,22 @@ export type ResolvedThemeVars = {
 	}[];
 };
 
+/** A declarative slash menu item appended without rebuilding the surface. */
+export type CustomSlashItemConfig = {
+	readonly id: string;
+	readonly label: string;
+	readonly group?: string;
+	readonly description?: string;
+	readonly icon?: string;
+	readonly keywords?: readonly string[];
+	/** Turn the current block into / insert this block type (works for built-in and custom surface blocks). */
+	readonly blockType?: string;
+	readonly data?: Record<string, unknown>;
+	/** Fire `intent.custom` on the host instead of (or after) inserting a block. */
+	readonly customEvent?: string;
+	readonly payload?: unknown;
+};
+
 /** Which bundled plugins a document mounts. Every flag defaults to `true` unless noted. */
 export type PluginPresetConfig = {
 	readonly richText?: boolean;
@@ -130,6 +173,8 @@ export type PluginPresetConfig = {
 	readonly comments?: boolean;
 	/** Suggesting mode (`reviewPlugin`); `full` surface only. Default `false`. */
 	readonly review?: boolean | { readonly mode?: 'edit' | 'suggest' };
+	/** Extra slash items registered in the surface's slash controller. */
+	readonly slashItems?: readonly CustomSlashItemConfig[];
 };
 
 export type RoomAccess = 'write' | 'suggest' | 'comment' | 'read';
@@ -193,10 +238,16 @@ export type SurfaceInit = {
 	readonly insets?: ViewportInsets;
 	/** The page grows with its content and never scrolls itself. */
 	readonly autoHeight?: boolean;
+	/** Emit `surface.layout` updates on scroll/resize. Default `false` unless `autoHeight` or a host listener is active. */
+	readonly watchLayout?: boolean;
 	readonly autoFocus?: boolean;
-	/** Post the document back (`surface.doc`) after changes, for crash recovery. Default `true`. */
+	/** Post the document back (`surface.doc`) after changes, for crash recovery. Default `true` (off by default in Mode A with offline IndexedDB). */
 	readonly retainDoc?: boolean;
+	/** Debounce delay in ms before posting `surface.doc`. Default 1200 ms. */
+	readonly retainDelayMs?: number;
 	readonly user?: CollabUser;
+	/** Arbitrary JSON-serializable options forwarded to custom surface extensions (`bootSurface({ extend })`). */
+	readonly custom?: Readonly<Record<string, unknown>>;
 };
 
 // ── The state the native chrome draws ───────────────────────────────────────
@@ -505,7 +556,13 @@ export type HostCommand =
 			readonly resolved?: boolean;
 	  }
 	| { readonly name: 'comments.remove'; readonly threadId: string }
-	| { readonly name: 'comments.select'; readonly threadId: string | null };
+	| { readonly name: 'comments.select'; readonly threadId: string | null }
+	| {
+			readonly name: 'block.patch';
+			readonly blockId: string;
+			readonly data: Record<string, unknown>;
+	  }
+	| { readonly name: 'custom'; readonly action: string; readonly payload?: unknown };
 
 export type HostCommandName = HostCommand['name'];
 
@@ -517,6 +574,7 @@ export type HostToSurfaceMessage =
 	| { readonly type: 'host.theme'; readonly theme: ResolvedThemeVars }
 	| { readonly type: 'host.readonly'; readonly readonly: boolean }
 	| { readonly type: 'host.insets'; readonly insets: ViewportInsets }
+	| { readonly type: 'host.watchLayout'; readonly enabled: boolean }
 	| { readonly type: 'host.cmd'; readonly cmd: HostCommand; readonly reqId?: number }
 	| {
 			readonly type: 'host.triggerResults';
@@ -572,6 +630,7 @@ export type SurfaceToHostMessage =
 	| { readonly type: 'intent.token' }
 	| { readonly type: 'intent.reseed' }
 	| { readonly type: 'intent.refused'; readonly code: number; readonly reason: string }
+	| { readonly type: 'intent.custom'; readonly event: string; readonly payload?: unknown }
 	| { readonly type: 'crdt.update'; readonly updates: readonly string[] };
 
 export type HostMessageType = HostToSurfaceMessage['type'];
@@ -591,6 +650,7 @@ const HOST_TYPES: ReadonlySet<string> = new Set<HostMessageType>([
 	'host.theme',
 	'host.readonly',
 	'host.insets',
+	'host.watchLayout',
 	'host.cmd',
 	'host.triggerResults',
 	'crdt.apply',
@@ -612,6 +672,7 @@ const SURFACE_TYPES: ReadonlySet<string> = new Set<SurfaceMessageType>([
 	'intent.token',
 	'intent.reseed',
 	'intent.refused',
+	'intent.custom',
 	'crdt.update'
 ]);
 

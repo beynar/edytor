@@ -71,6 +71,8 @@ export type BridgeEvents = {
 	onTokenRequest?(): void;
 	onReseed?(): void;
 	onRefused?(refusal: { code: number; reason: string }): void;
+	/** A custom surface block, Web Component or plugin emitted `ctx.emit(event, payload)`. */
+	onCustomEvent?(event: string, payload: unknown): void;
 	onError?(error: { message: string; stack?: string }): void;
 };
 
@@ -107,6 +109,12 @@ export type BridgeClient = {
 	focus(): void;
 	/** Run a command and wait for what it returns. */
 	request<T = unknown>(cmd: HostCommand): Promise<T>;
+	/** Patch a block's `data` object (built-in or custom block). */
+	patchBlock(blockId: string, data: Record<string, unknown>): void;
+	/** Fire a custom command handled by a custom surface extension (`bootSurface({ extend })`). */
+	sendCustom(action: string, payload?: unknown): void;
+	/** Call a custom command and await its return value. */
+	requestCustom<T = unknown>(action: string, payload?: unknown): Promise<T>;
 	exportDoc(format: 'json'): Promise<JsonDoc>;
 	exportDoc(format: 'html' | 'markdown'): Promise<string>;
 	exportDoc(format: 'yjs'): Promise<Uint8Array>;
@@ -206,6 +214,7 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 			...(live.theme ? { theme: live.theme } : {}),
 			...(live.readonly !== undefined ? { readonly: live.readonly } : {}),
 			...(live.insets ? { insets: live.insets } : {}),
+			...(layoutListeners.size > 0 ? { watchLayout: true } : {}),
 			// A room (Mode A) restores itself; anything else is restored from the last post.
 			...(recovering && retainedDoc && collab?.mode !== 'webview' ? { doc: retainedDoc } : {}),
 			...(recovering && hostMode && retainedState
@@ -319,6 +328,8 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 				return events.onReseed?.();
 			case 'intent.refused':
 				return events.onRefused?.({ code: message.code, reason: message.reason });
+			case 'intent.custom':
+				return events.onCustomEvent?.(message.event, message.payload);
 			case 'intent.triggerSearch': {
 				const { searchId, trigger, query } = message;
 				const answer = (items: readonly TriggerItemSnapshot[]) => {
@@ -423,6 +434,15 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 			dispatch({ name: 'focus' });
 		},
 		request,
+		patchBlock: (blockId, data) => {
+			if (!destroyed) dispatch({ name: 'block.patch', blockId, data });
+		},
+		sendCustom: (action, payload) => {
+			if (!destroyed)
+				dispatch({ name: 'custom', action, ...(payload !== undefined ? { payload } : {}) });
+		},
+		requestCustom: <T = unknown>(action: string, payload?: unknown) =>
+			request<T>({ name: 'custom', action, ...(payload !== undefined ? { payload } : {}) }),
 		exportDoc,
 
 		setTheme(theme) {
@@ -461,10 +481,15 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 			() => void stateListeners.delete(listener)
 		),
 		getLayout: () => layout,
-		subscribeLayout: (listener) => (
-			layoutListeners.add(listener),
-			() => void layoutListeners.delete(listener)
-		),
+		subscribeLayout: (listener) => {
+			const had = layoutListeners.size > 0;
+			layoutListeners.add(listener);
+			if (!had) send({ type: 'host.watchLayout', enabled: true });
+			return () => {
+				layoutListeners.delete(listener);
+				if (layoutListeners.size === 0) send({ type: 'host.watchLayout', enabled: false });
+			};
+		},
 
 		getDoc: () => retainedDoc ?? wanted?.doc ?? null,
 		get ready() {

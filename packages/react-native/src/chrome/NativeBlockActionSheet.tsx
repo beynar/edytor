@@ -48,7 +48,9 @@ export const NativeBlockActionSheet = (props: NativeBlockActionSheetProps) => {
 				renderItem={({ item, index }) => (
 					<>
 						{item.group && item.group !== items[index - 1]?.group ? (
-							<Text style={[styles.group, { color: colors.muted }]}>{item.group}</Text>
+							<Text style={[styles.group, { color: colors.muted }, chrome.styles.group]}>
+								{item.group}
+							</Text>
 						) : null}
 						<MenuRow
 							chrome={chrome}

@@ -1402,7 +1402,9 @@ test.describe('touch long-press drag and drop', () => {
 				children: [
 					{ id: 't1', type: 'todo', data: { checked: false }, runs: [{ text: 'Task 1' }] },
 					{ id: 'b1', type: 'bullet', runs: [{ text: 'Bullet 1' }] },
-					{ id: 'o1', type: 'ordered', runs: [{ text: 'Order 1' }] }
+					{ id: 'o1', type: 'ordered', runs: [{ text: 'Order 1' }] },
+					{ id: 'ws1', type: 'todo', data: { checked: false }, runs: [{ text: ' ' }] },
+					{ id: 'nl1', type: 'todo', data: { checked: false }, runs: [{ text: '\n' }] }
 				]
 			}
 		});
@@ -1454,6 +1456,24 @@ test.describe('touch long-press drag and drop', () => {
 				.poll(async () => {
 					const doc = await surface.client.exportDoc('json');
 					const blk = doc.children.find((c) => c.id === emptyItemId);
+					return blk ? { type: blk.type, text: textOf(blk) } : null;
+				})
+				.toEqual({ type: 'paragraph', text: '' });
+		}
+
+		// Whitespace-only todo items (' ' or '\n' at offset 0) must ALSO exit cleanly to an empty
+		// paragraph rather than splitting at offset 0 into infinite empty checkboxes.
+		for (const id of ['ws1', 'nl1'] as const) {
+			surface.client.focus();
+			surface.client.command(range(id, 0, 0));
+			await expect
+				.poll(() => surface.client.getState().selection)
+				.toMatchObject({ kind: 'caret', blockId: id });
+			expect(await pressIosAutoShiftReturn()).toBe('beforeinput-handled');
+			await expect
+				.poll(async () => {
+					const doc = await surface.client.exportDoc('json');
+					const blk = doc.children.find((c) => c.id === id);
 					return blk ? { type: blk.type, text: textOf(blk) } : null;
 				})
 				.toEqual({ type: 'paragraph', text: '' });

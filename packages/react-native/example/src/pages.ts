@@ -95,14 +95,15 @@ export const INITIAL_PAGES: WorkspacePage[] = [
 				},
 				{
 					type: 'table',
-					data: { columns: [{ width: 120 }, { width: 130 }, { width: 110 }] },
+					data: { columns: [{ width: 130 }, { width: 140 }, { width: 130 }, { width: 140 }] },
 					children: [
 						{
 							type: 'tableRow',
 							children: [
 								{ type: 'tableCell', runs: [{ text: 'Layer', marks: { bold: true } }] },
 								{ type: 'tableCell', runs: [{ text: 'Owner', marks: { bold: true } }] },
-								{ type: 'tableCell', runs: [{ text: 'Target', marks: { bold: true } }] }
+								{ type: 'tableCell', runs: [{ text: 'Target', marks: { bold: true } }] },
+								{ type: 'tableCell', runs: [{ text: 'Status', marks: { bold: true } }] }
 							]
 						},
 						{
@@ -110,7 +111,8 @@ export const INITIAL_PAGES: WorkspacePage[] = [
 							children: [
 								{ type: 'tableCell', runs: [{ text: 'Editor & IME' }] },
 								{ type: 'tableCell', runs: [{ text: 'WebView surface' }] },
-								{ type: 'tableCell', runs: [{ text: '120 fps scroll' }] }
+								{ type: 'tableCell', runs: [{ text: '120 fps scroll' }] },
+								{ type: 'tableCell', runs: [{ text: 'Verified' }] }
 							]
 						},
 						{
@@ -118,7 +120,8 @@ export const INITIAL_PAGES: WorkspacePage[] = [
 							children: [
 								{ type: 'tableCell', runs: [{ text: 'Chrome & Sheets' }] },
 								{ type: 'tableCell', runs: [{ text: 'React Native' }] },
-								{ type: 'tableCell', runs: [{ text: 'Native driver' }] }
+								{ type: 'tableCell', runs: [{ text: 'Native driver' }] },
+								{ type: 'tableCell', runs: [{ text: 'Verified' }] }
 							]
 						}
 					]

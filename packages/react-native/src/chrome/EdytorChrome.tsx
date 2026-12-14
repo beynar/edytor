@@ -357,12 +357,25 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 	/** The insert menu was opened from the toolbar: it takes its query from a field. */
 	const [searching, setSearching] = useState(false);
 	const [height, setHeight] = useState(0);
+	/** True while the user is actively dragging a block on touch — lets touches pass through to the WebView edge scroll zone. */
+	const [dndDragging, setDndDragging] = useState(false);
 
 	useEffect(() => {
 		return bridge.subscribeDnd((event) => {
-			if (event.phase === 'pickup') chrome.haptic('impact');
-			else if (event.phase === 'target' || event.phase === 'select') chrome.haptic('selection');
-			else if (event.phase === 'drop') chrome.haptic('success');
+			if (event.phase === 'pickup') {
+				setDndDragging(true);
+				chrome.haptic('impact');
+			} else if (event.phase === 'target') {
+				chrome.haptic('selection');
+			} else if (event.phase === 'select') {
+				setDndDragging(false);
+				chrome.haptic('selection');
+			} else if (event.phase === 'drop') {
+				setDndDragging(false);
+				chrome.haptic('success');
+			} else {
+				setDndDragging(false);
+			}
 		});
 	}, [bridge, chrome]);
 
@@ -410,7 +423,7 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 	return (
 		<Animated.View
 			testID={props.testID ?? 'edytor-chrome'}
-			pointerEvents="box-none"
+			pointerEvents={dndDragging ? 'none' : 'box-none'}
 			onLayout={(event) => {
 				const next = Math.round(event.nativeEvent.layout.height);
 				setHeight((prev) => (prev === next ? prev : next));
@@ -419,7 +432,8 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 				{
 					position: 'absolute',
 					left: 0,
-					right: 0
+					right: 0,
+					opacity: dndDragging ? 0.45 : 1
 				},
 				positionStyle,
 				chrome.styles.container,

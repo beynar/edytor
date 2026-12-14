@@ -620,6 +620,10 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	let autoScrollRaf: number | null = null;
 	let autoScrollX = 0;
 	let autoScrollY = 0;
+	const cssPx = (prop: string): number => {
+		const n = Number.parseFloat(styleOf(doc.documentElement)?.getPropertyValue(prop) ?? '');
+		return Number.isFinite(n) && n > 0 ? n : 0;
+	};
 	const stopAutoScroll = () => {
 		if (autoScrollRaf !== null)
 			(win?.cancelAnimationFrame?.(autoScrollRaf), (autoScrollRaf = null));
@@ -628,20 +632,28 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		autoScrollRaf = null;
 		if (destroyed || !ptrDragging || !win) return;
 		const scroller = findScrollParent();
-		const zone = 56;
+		const zone = ptrTouch ? 96 : 56;
 		const sr = scroller && rect(scroller);
-		const top = sr?.top ?? 0;
-		const bottom = sr?.bottom ?? (win.innerHeight || 0);
+		const topInset = scroller ? 0 : cssPx('--edytor-inset-top');
+		const bottomInset = scroller
+			? 0
+			: Math.max(cssPx('--edytor-kb-inset'), cssPx('--edytor-inset-bottom'));
+		const viewH = win.visualViewport?.height || win.innerHeight || 0;
+		const top = (sr?.top ?? 0) + topInset;
+		const bottom = Math.max(top + 32, (sr?.bottom ?? viewH) - bottomInset);
+		const maxSpeed = ptrTouch ? 18 : 14;
+		const upRatio = clamp((top + zone - autoScrollY) / zone, 0, 1.25);
+		const downRatio = bottom > 0 ? clamp((autoScrollY - (bottom - zone)) / zone, 0, 1.25) : 0;
 		const delta =
-			autoScrollY < top + zone
-				? -Math.ceil(((top + zone - autoScrollY) / zone) * 14)
-				: bottom > 0 && autoScrollY > bottom - zone
-					? Math.ceil(((autoScrollY - (bottom - zone)) / zone) * 14)
+			upRatio > 0
+				? -Math.max(2, Math.ceil(Math.pow(upRatio, 1.35) * maxSpeed))
+				: downRatio > 0
+					? Math.max(2, Math.ceil(Math.pow(downRatio, 1.35) * maxSpeed))
 					: 0;
 		if (!delta) return;
 		if (scroller) scroller.scrollTop += delta;
 		else win.scrollBy?.(0, delta);
-		if (ptrMoved) updateDropAt(autoScrollX, autoScrollY, null);
+		if (ptrMoved) updateDropAt(autoScrollX, clamp(autoScrollY, top + 6, bottom - 6), null);
 		autoScrollRaf = win.requestAnimationFrame?.(tickAutoScroll) ?? null;
 	};
 	const updateAutoScroll = (clientX: number, clientY: number) => {
@@ -924,7 +936,9 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 
 	const onTouchStart = (e: TouchEvent) => {
 		clearLp();
-		if (destroyed || isReadonly(editor) || ptrDragging || e.touches.length !== 1) return;
+		if (destroyed || isReadonly(editor) || e.touches.length !== 1) return;
+		// Recover cleanly if a previous touch drag lost its touchend (e.g. OS gesture / overlay).
+		if (ptrDragging) finishPointerDrag(false);
 		const blockId = resolveTouchBlockId(e.target);
 		if (!blockId || !findBlockEl(blockId)) return;
 		const t = e.touches[0]!;
@@ -1031,6 +1045,13 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		if (ptrDragging || suppressClick) prevent(e);
 	};
 
+	const onTouchCancel = () => {
+		if (ptrTouch) finishPointerDrag(false);
+	};
+	const onAbortDrag = () => {
+		if (ptrDragging) finishPointerDrag(false);
+	};
+
 	const cleanups: (() => void)[] = [];
 	const docListeners: [string, EventListener, boolean?][] = [
 		['dragstart', onDragStart as EventListener],
@@ -1043,14 +1064,16 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		['pointermove', onPointerMove as EventListener],
 		['pointerup', () => !ptrTouch && finishPointerDrag(true)],
 		['pointercancel', () => !ptrTouch && finishPointerDrag(false)],
-		['touchend', onTouchEnd as EventListener],
-		['touchcancel', () => ptrTouch && finishPointerDrag(false)],
+		['touchend', onTouchEnd as EventListener, true],
+		['touchcancel', onTouchCancel, true],
+		['visibilitychange', onAbortDrag],
 		['contextmenu', onContextMenu, true],
 		['keydown', onKeyDown as EventListener],
 		['click', onCaptureClick as EventListener, true]
 	];
 	for (const [ev, fn, cap] of docListeners)
 		on(doc, ev, fn, cleanups, cap ? { capture: true } : undefined);
+	if (win) on(win, 'blur', onAbortDrag, cleanups);
 	on(doc, 'touchmove', onTouchMove as EventListener, cleanups, { passive: false });
 	on(host, 'touchstart', onTouchStart as EventListener, cleanups, { passive: true });
 	on(host, 'dragleave', onDragLeave as EventListener, cleanups);

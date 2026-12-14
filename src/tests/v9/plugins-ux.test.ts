@@ -1092,6 +1092,43 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 				document.dispatchEvent(touchEv('touchend', 200, 95, 0));
 				expect(editor.doc.children('b3')).toEqual(['b2']);
 				expect(phases).toEqual(['pickup', 'target', 'drop']);
+
+				// 5. Inset-aware touch edge auto-scroll triggers above the bottom chrome (--edytor-kb-inset) and at the top edge.
+				const prevH = window.innerHeight;
+				const prevScrollBy = window.scrollBy;
+				const prevRaf = window.requestAnimationFrame;
+				const prevCancel = window.cancelAnimationFrame;
+				const scrolled: number[] = [];
+				let rafCb: FrameRequestCallback | null = null;
+				Object.defineProperty(window, 'innerHeight', { value: 660, configurable: true });
+				window.scrollBy = ((_x: number, y: number) => scrolled.push(y)) as typeof window.scrollBy;
+				window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+					rafCb = cb;
+					return 1;
+				}) as typeof window.requestAnimationFrame;
+				window.cancelAnimationFrame = () => {
+					rafCb = null;
+				};
+				document.documentElement.style.setProperty('--edytor-kb-inset', '90px');
+				try {
+					el3.dispatchEvent(touchEv('touchstart', 180, 300));
+					vi.advanceTimersByTime(340);
+					// Effective bottom = 660 - 90 = 570; 96px hot zone starts at 474 -> y=540 scrolls down!
+					document.dispatchEvent(touchEv('touchmove', 180, 540));
+					rafCb?.(16);
+					expect(scrolled.at(-1)).toBeGreaterThan(0);
+					// Dragging to top edge (y=24 inside 96px top hot zone) scrolls up!
+					document.dispatchEvent(touchEv('touchmove', 180, 24));
+					rafCb?.(32);
+					expect(scrolled.at(-1)).toBeLessThan(0);
+					document.dispatchEvent(touchEv('touchend', 180, 24, 0));
+				} finally {
+					document.documentElement.style.removeProperty('--edytor-kb-inset');
+					Object.defineProperty(window, 'innerHeight', { value: prevH, configurable: true });
+					window.scrollBy = prevScrollBy;
+					window.requestAnimationFrame = prevRaf;
+					window.cancelAnimationFrame = prevCancel;
+				}
 			} finally {
 				vi.useRealTimers();
 			}

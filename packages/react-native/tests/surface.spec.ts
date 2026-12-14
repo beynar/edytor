@@ -1460,4 +1460,89 @@ test.describe('touch long-press drag and drop', () => {
 		}
 		expect(surface.pageErrors).toEqual([]);
 	});
+
+	test('touch drag preview preserves block theme styles (quote, checked todo, heading) without selection tint', async ({
+		page
+	}) => {
+		const surface = await mountSurface(page);
+		await surface.open({
+			docKey: 'touch-drag-preview-styles',
+			doc: {
+				children: [
+					{ id: 'q1', type: 'quote', runs: [{ text: 'Quoted text' }] },
+					{ id: 't1', type: 'todo', data: { checked: true }, runs: [{ text: 'Done item' }] },
+					{ id: 'h1', type: 'heading', data: { level: 1 }, runs: [{ text: 'Heading one' }] }
+				]
+			}
+		});
+
+		const inspectPreview = async (blockId: string) => {
+			const box = (await page.locator(`[data-edytor-block="${blockId}"]`).boundingBox())!;
+			return page.evaluate(
+				async ({ id, x, y }) => {
+					const el = document.querySelector(`[data-edytor-block="${id}"]`)!;
+					const mk = (type: string, active: boolean) => {
+						const ev = new Event(type, { bubbles: true, cancelable: true });
+						Object.defineProperty(ev, 'touches', {
+							value: active ? [{ clientX: x, clientY: y }] : []
+						});
+						return ev;
+					};
+					el.dispatchEvent(mk('touchstart', true));
+					await new Promise((r) => setTimeout(r, 490));
+					const preview = document.querySelector<HTMLElement>('[data-edytor-drag-preview="touch"]');
+					const clone = preview?.firstElementChild as HTMLElement | null;
+					const bq = clone?.querySelector('blockquote');
+					const cb = clone?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+					const res = {
+						hasNotionClass: preview?.classList.contains('edytor-notion') ?? false,
+						selectedCount: preview?.querySelectorAll('[data-edytor-selected]').length ?? -1,
+						draggingCount: preview?.querySelectorAll('[data-edytor-dragging]').length ?? -1,
+						cloneDisplay: clone ? getComputedStyle(clone).display : '',
+						cloneBorderLeft: clone ? getComputedStyle(clone).borderLeftWidth : '',
+						cloneMarginTop: clone ? getComputedStyle(clone).marginTop : '',
+						blockquoteMarginLeft: bq ? getComputedStyle(bq).marginLeft : null,
+						checkboxChecked: cb ? cb.checked : null
+					};
+					document.dispatchEvent(mk('touchend', false));
+					return res;
+				},
+				{ id: blockId, x: box.x + box.width / 2, y: box.y + box.height / 2 }
+			);
+		};
+
+		// 1. Quote: inherits .edytor-notion -> 3px left bar, 0px blockquote margin, no selection tint.
+		const quote = await inspectPreview('q1');
+		expect(quote).toMatchObject({
+			hasNotionClass: true,
+			selectedCount: 0,
+			draggingCount: 0,
+			cloneBorderLeft: '3px',
+			blockquoteMarginLeft: '0px'
+		});
+
+		await page.waitForTimeout(480);
+
+		// 2. Checked todo: keeps grid layout and checked checkbox property.
+		const todo = await inspectPreview('t1');
+		expect(todo).toMatchObject({
+			hasNotionClass: true,
+			selectedCount: 0,
+			draggingCount: 0,
+			cloneDisplay: 'grid',
+			checkboxChecked: true
+		});
+
+		await page.waitForTimeout(480);
+
+		// 3. Heading: strips top margin inside the floating preview card.
+		const heading = await inspectPreview('h1');
+		expect(heading).toMatchObject({
+			hasNotionClass: true,
+			selectedCount: 0,
+			draggingCount: 0,
+			cloneMarginTop: '0px'
+		});
+		expect(surface.pageErrors).toEqual([]);
+	});
 });

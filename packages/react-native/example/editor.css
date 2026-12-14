@@ -9,20 +9,24 @@
 	margin: 0 auto;
 }
 
-[data-edytor] h1 {
+:is([data-edytor], [data-edytor-drag-preview]) h1 {
 	font-size: 1.75em;
 	font-weight: 700;
 	letter-spacing: -0.02em;
 	margin-top: 0.4em;
 }
 
-[data-edytor] h2 {
+[data-edytor-drag-preview] h1 {
+	margin-top: 0;
+}
+
+:is([data-edytor], [data-edytor-drag-preview]) h2 {
 	font-size: 1.35em;
 	font-weight: 650;
 	letter-spacing: -0.015em;
 }
 
-[data-edytor] h3 {
+:is([data-edytor], [data-edytor-drag-preview]) h3 {
 	font-size: 1.12em;
 	font-weight: 600;
 }

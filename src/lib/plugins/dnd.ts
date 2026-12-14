@@ -864,25 +864,36 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 				? 'opacity:0.94;border-radius:10px;padding:6px 10px;background:var(--popover,var(--background,#fff));' +
 					'box-shadow:0 14px 32px rgba(0,0,0,0.22),0 2px 8px rgba(0,0,0,0.12);border:1px solid var(--border,rgba(0,0,0,0.1));'
 				: 'opacity:0.65;';
+			const cls = new Set(host.classList);
+			for (const c of ['edytor-notion', 'dark']) if (host.closest(`.${c}`)) cls.add(c);
 			const wrapper = domEl(doc, 'div', {
 				[edAttr('drag-preview')]: touch ? 'touch' : 'true',
+				class: [...cls].join(' ') || null,
+				dir: cs?.direction || null,
 				'aria-hidden': 'true',
 				style:
-					`position:fixed;left:${x - ghostOffX}px;top:${y - ghostOffY}px;` +
+					`position:fixed;left:${x - ghostOffX}px;top:${y - ghostOffY}px;box-sizing:border-box;` +
 					`width:${Math.min(r.width || 320, 560)}px;max-height:320px;overflow:hidden;pointer-events:none;z-index:9999;` +
 					`transform:scale(${scale});transform-origin:top left;${card}${font}`
 			});
+			const selAttr = edAttr('selected');
 			for (const pid of draggingIds.slice(0, 6)) {
 				const pel = findBlockEl(pid);
 				if (!pel) continue;
 				const clone = pel.cloneNode(true) as HTMLElement;
-				clone.removeAttribute(DRAGGING_ATTR);
 				const srcSelects = pel.querySelectorAll('select');
 				const cloneSelects = clone.querySelectorAll('select');
 				for (let i = 0; i < srcSelects.length && i < cloneSelects.length; i++)
 					cloneSelects[i]!.value = srcSelects[i]!.value;
-				for (const node of selfAndAll(clone, '[contenteditable]'))
+				const srcInputs = pel.querySelectorAll('input');
+				const cloneInputs = clone.querySelectorAll('input');
+				for (let i = 0; i < srcInputs.length && i < cloneInputs.length; i++)
+					cloneInputs[i]!.checked = srcInputs[i]!.checked;
+				for (const node of selfAndAll(clone, `[contenteditable],[${DRAGGING_ATTR}],[${selAttr}]`)) {
 					node.removeAttribute('contenteditable');
+					node.removeAttribute(DRAGGING_ATTR);
+					node.removeAttribute(selAttr);
+				}
 				wrapper.appendChild(clone);
 			}
 			doc.body?.appendChild(wrapper);

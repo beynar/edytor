@@ -1389,4 +1389,75 @@ test.describe('touch long-press drag and drop', () => {
 			.toBe('@Ada ok');
 		expect(surface.pageErrors).toEqual([]);
 	});
+
+	test('pressing Return twice in todo/bullet/ordered lists exits to a paragraph even when iOS auto-shift sets shiftKey on keydown', async ({
+		page,
+		isMobile
+	}) => {
+		test.skip(!isMobile, 'iOS/mobile soft keyboard auto-shift path applies to mobile user agents');
+		const surface = await mountSurface(page);
+		await surface.open({
+			docKey: 'mobile-list-exit',
+			doc: {
+				children: [
+					{ id: 't1', type: 'todo', data: { checked: false }, runs: [{ text: 'Task 1' }] },
+					{ id: 'b1', type: 'bullet', runs: [{ text: 'Bullet 1' }] },
+					{ id: 'o1', type: 'ordered', runs: [{ text: 'Order 1' }] }
+				]
+			}
+		});
+
+		const pressIosAutoShiftReturn = () =>
+			page.evaluate(() => {
+				const host = document.querySelector<HTMLElement>('[data-edytor]')!;
+				const kd = new KeyboardEvent('keydown', {
+					key: 'Enter',
+					shiftKey: true,
+					bubbles: true,
+					cancelable: true
+				});
+				host.dispatchEvent(kd);
+				if (kd.defaultPrevented) return 'keydown-intercepted';
+				const bi = new InputEvent('beforeinput', {
+					inputType: 'insertParagraph',
+					bubbles: true,
+					cancelable: true
+				});
+				host.dispatchEvent(bi);
+				return bi.defaultPrevented ? 'beforeinput-handled' : 'ignored';
+			});
+
+		for (const [id, text] of [
+			['t1', 'Task 1'],
+			['b1', 'Bullet 1'],
+			['o1', 'Order 1']
+		] as const) {
+			surface.client.focus();
+			surface.client.command(range(id, text.length, text.length));
+			await expect
+				.poll(() => surface.client.getState().selection)
+				.toMatchObject({ kind: 'caret', blockId: id });
+			// 1st Return creates a new empty list item of the same kind.
+			await page.keyboard.press('Enter');
+			await expect
+				.poll(() => {
+					const sel = surface.client.getState().selection;
+					return sel?.kind === 'caret' && sel.blockId !== id ? sel.blockId : null;
+				})
+				.not.toBeNull();
+			const emptyItemId = (surface.client.getState().selection as { blockId: string }).blockId;
+
+			// 2nd Return on iOS has shiftKey:true from auto-capitalize + beforeinput(insertParagraph).
+			// It must convert the empty list item into a paragraph, NOT insert a soft break '\n'.
+			expect(await pressIosAutoShiftReturn()).toBe('beforeinput-handled');
+			await expect
+				.poll(async () => {
+					const doc = await surface.client.exportDoc('json');
+					const blk = doc.children.find((c) => c.id === emptyItemId);
+					return blk ? { type: blk.type, text: textOf(blk) } : null;
+				})
+				.toEqual({ type: 'paragraph', text: '' });
+		}
+		expect(surface.pageErrors).toEqual([]);
+	});
 });

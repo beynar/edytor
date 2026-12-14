@@ -1051,16 +1051,32 @@ describe('v9 browser view hardening', () => {
 			expect(editor.doc.textOf('p1')).toBe('Hello');
 			expect(editor.doc.textOf(editor.doc.order()[1]!)).toBe('');
 
-			// 2. Shift+Enter on mobile still inserts a soft newline on keydown.
-			const shiftEnter = keyDown(host, 'Enter', { shiftKey: true });
-			expect(shiftEnter.defaultPrevented).toBe(true);
-			expect(editor.doc.textOf(editor.doc.order()[1]!)).toBe('\n');
+			// 2. Mobile Enter with shiftKey=true (iOS auto-capitalize Shift on an empty new block)
+			// must ALSO defer to beforeinput so Return exits empty lists / splits via insertParagraph
+			// while hardware Shift+Enter still inserts a soft break via insertLineBreak.
+			const autoShiftEnter = keyDown(host, 'Enter', { shiftKey: true });
+			expect(autoShiftEnter.defaultPrevented).toBe(false);
+			expect(editor.doc.textOf(editor.doc.order()[1]!)).toBe('');
 
-			// 3. Desktop UA keeps synchronous keydown Enter split.
+			const biPara = beforeInput(host, 'insertParagraph');
+			expect(biPara.defaultPrevented).toBe(true);
+			expect(editor.doc.order().length).toBe(3);
+			expect(editor.doc.textOf(editor.doc.order()[1]!)).toBe('');
+
+			const hwShiftEnter = keyDown(host, 'Enter', { shiftKey: true });
+			expect(hwShiftEnter.defaultPrevented).toBe(false);
+			const biLine = beforeInput(host, 'insertLineBreak');
+			expect(biLine.defaultPrevented).toBe(true);
+			expect(editor.doc.textOf(editor.doc.order()[2]!)).toBe('\n');
+
+			// 3. Desktop UA keeps synchronous keydown Enter and Shift+Enter handling.
 			setUa('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0');
 			const desktopEnter = keyDown(host, 'Enter');
 			expect(desktopEnter.defaultPrevented).toBe(true);
-			expect(editor.doc.order().length).toBe(3);
+			expect(editor.doc.order().length).toBe(4);
+			const desktopShiftEnter = keyDown(host, 'Enter', { shiftKey: true });
+			expect(desktopShiftEnter.defaultPrevented).toBe(true);
+			expect(editor.doc.textOf(editor.doc.order()[3]!)).toBe('\n');
 		} finally {
 			if (origDesc) Object.defineProperty(navigator, 'userAgent', origDesc);
 			else delete (navigator as unknown as { userAgent?: string }).userAgent;

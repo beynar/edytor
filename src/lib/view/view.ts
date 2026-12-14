@@ -1059,7 +1059,7 @@ export const createView = (editor: Editor, host: HTMLElement): ViewHandle => {
 		const history = historyAction(chord);
 		if (history) return (editor[history](), done(e));
 		if (locked()) return;
-		if (!isBlk && noMod && !sh && (isBack || isEnter) && uaMatches(/Android|iPad|Mobile/i))
+		if (!isBlk && noMod && (isBack || isEnter) && uaMatches(/Android|iPad|Mobile/i))
 			return (lastBackDown = isBack ? now() : 0);
 		if (
 			noMod && isEnter

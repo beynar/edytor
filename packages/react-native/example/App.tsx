@@ -31,7 +31,7 @@ import { NOTION_SURFACE_HTML } from './src/notionSurface';
 import { INITIAL_PAGES, WORKSPACE_USERS, type WorkspacePage } from './src/pages';
 
 /** Increment on every Expo preview deploy so IRL devices can confirm the loaded build. */
-const BUILD_VERSION = 'v4';
+const BUILD_VERSION = 'v5';
 
 type StatusKey = 'on-track' | 'at-risk' | 'shipped';
 

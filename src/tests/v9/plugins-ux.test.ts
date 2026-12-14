@@ -1060,25 +1060,30 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 				expect(phases).toEqual([]);
 				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
 
-				// 1c. Expanded text selection or focused text-editing mode reserves long-press for text selection.
+				// 1c. Expanded text selection prevents block DnD, while a focused collapsed caret still allows it.
 				vi.advanceTimersByTime(500);
 				editor.setSelection(rangeSelection({ block: 'b1', offset: 0 }, { block: 'b1', offset: 5 }));
 				el1.dispatchEvent(touchEv('touchstart', 180, 25));
 				vi.advanceTimersByTime(500);
 				expect(phases).toEqual([]);
 				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
+
+				// Expanding selection mid-hold (native word selection) cancels the pending long-press.
+				editor.setSelection(caret('b1', 2));
+				vi.advanceTimersByTime(500);
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				vi.advanceTimersByTime(200);
+				editor.setSelection(rangeSelection({ block: 'b1', offset: 0 }, { block: 'b1', offset: 4 }));
+				document.dispatchEvent(new Event('selectionchange'));
+				vi.advanceTimersByTime(400);
+				expect(phases).toEqual([]);
+				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
+
+				// 2. Stationary long-press (440ms) with a focused collapsed caret selects the block, disarms contentEditable, and keeps selection on release.
 				editor.setSelection(caret('b1', 2));
 				host.tabIndex = 0;
 				host.focus();
 				expect(document.activeElement).toBe(host);
-				vi.advanceTimersByTime(500);
-				el1.dispatchEvent(touchEv('touchstart', 180, 25));
-				vi.advanceTimersByTime(500);
-				expect(phases).toEqual([]);
-				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
-				host.blur();
-
-				// 2. Stationary long-press (440ms) in browsing mode selects the block, disarms contentEditable, and keeps selection on release.
 				vi.advanceTimersByTime(500);
 				el1.dispatchEvent(touchEv('touchstart', 180, 25));
 				vi.advanceTimersByTime(440);

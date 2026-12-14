@@ -935,20 +935,11 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		updateDropAt(e.clientX, e.clientY, e.target);
 	};
 
-	const isVoidTouchBlock = (id: BlockId): boolean => {
-		const b = blockOf(model, id);
-		return !!(b && roleFor(editor, b.type)?.void);
-	};
-	const canTouchLongPress = (id: BlockId): boolean => {
+	const hasExpandedTextSel = (): boolean => {
 		const sel = selectionOf(editor);
-		// Never hijack an active expanded text selection (model or DOM handles).
-		if (isRange(sel) && !isCollapsed(sel)) return false;
+		if (isRange(sel) && !isCollapsed(sel)) return true;
 		const domSel = getSelectionFor(host);
-		if (domSel && domSel.rangeCount > 0 && !domSel.isCollapsed) return false;
-		// While actively editing text (host focused / soft keyboard open), reserve long-press on text
-		// blocks for native iOS/Android word selection & loupe; void blocks remain draggable anytime.
-		if (doc.activeElement === host && !isBlocks(sel) && !isVoidTouchBlock(id)) return false;
-		return true;
+		return !!(domSel && domSel.rangeCount > 0 && !domSel.isCollapsed);
 	};
 
 	const onTouchStart = (e: TouchEvent) => {
@@ -961,7 +952,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		lastTouchStartAt = nowTs;
 		if (isMultiTap) return;
 		const blockId = resolveTouchBlockId(e.target);
-		if (!blockId || !findBlockEl(blockId) || !canTouchLongPress(blockId)) return;
+		if (!blockId || !findBlockEl(blockId) || hasExpandedTextSel()) return;
 		const t = e.touches[0]!;
 		ptrArmedId = blockId;
 		ptrStartX = t.clientX;
@@ -971,7 +962,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		ptrTouch = true;
 		lpTimer = setTimeout(() => {
 			lpTimer = null;
-			if (destroyed || ptrArmedId !== blockId || ptrDragging || !canTouchLongPress(blockId)) {
+			if (destroyed || ptrArmedId !== blockId || ptrDragging || hasExpandedTextSel()) {
 				ptrArmedId = null;
 				ptrTouch = false;
 				return;
@@ -1076,6 +1067,13 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	const onAbortDrag = () => {
 		if (ptrDragging) finishPointerDrag(false);
 	};
+	const onSelChange = () => {
+		if (ptrArmedId && ptrTouch && !ptrDragging && hasExpandedTextSel()) {
+			clearLp();
+			ptrArmedId = null;
+			ptrTouch = false;
+		}
+	};
 
 	const cleanups: (() => void)[] = [];
 	const docListeners: [string, EventListener, boolean?][] = [
@@ -1091,6 +1089,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		['pointercancel', () => !ptrTouch && finishPointerDrag(false)],
 		['touchend', onTouchEnd as EventListener, true],
 		['touchcancel', onTouchCancel, true],
+		['selectionchange', onSelChange],
 		['visibilitychange', onAbortDrag],
 		['contextmenu', onContextMenu, true],
 		['keydown', onKeyDown as EventListener],

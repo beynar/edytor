@@ -1137,6 +1137,84 @@ test.describe('touch long-press drag and drop', () => {
 		expect(surface.pageErrors).toEqual([]);
 	});
 
+	test('touch long-press works while editing with a collapsed caret, and is blocked only on expanded text selection', async ({
+		page
+	}) => {
+		const dndEvents: Array<{ phase: string; blockIds: readonly string[] }> = [];
+		const surface = await mountSurface(page, {
+			events: { onDndEvent: (event) => dndEvents.push(event) }
+		});
+		await surface.open({
+			docKey: 'touch-dnd-editing',
+			doc: {
+				children: [
+					paragraph('b1', 'First block'),
+					paragraph('b2', 'Second block'),
+					paragraph('b3', 'Third block')
+				]
+			}
+		});
+
+		const b1Box = (await page.locator('[data-edytor-block="b1"]').boundingBox())!;
+		const b3Box = (await page.locator('[data-edytor-block="b3"]').boundingBox())!;
+
+		const longPressAndDrag = (endY: number) =>
+			page.evaluate(
+				async ({ startX, startY, endY }) => {
+					const b1 = document.querySelector('[data-edytor-block="b1"]')!;
+					const mk = (type: string, x: number, y: number, active: boolean) => {
+						const ev = new Event(type, { bubbles: true, cancelable: true });
+						Object.defineProperty(ev, 'touches', {
+							value: active ? [{ clientX: x, clientY: y }] : []
+						});
+						return ev;
+					};
+					b1.dispatchEvent(mk('touchstart', startX, startY, true));
+					await new Promise((r) => setTimeout(r, 490));
+					document.dispatchEvent(mk('touchmove', startX, endY, true));
+					document.dispatchEvent(mk('touchend', startX, endY, false));
+				},
+				{
+					startX: b1Box.x + b1Box.width / 2,
+					startY: b1Box.y + b1Box.height / 2,
+					endY
+				}
+			);
+
+		// 1. Focus editor with an expanded text selection -> touch long-press must NOT start DnD.
+		surface.client.focus();
+		await expect.poll(() => surface.client.getState().doc.focused).toBe(true);
+		surface.client.command(range('b1', 0, 5));
+		await expect
+			.poll(() => surface.client.getState().selection)
+			.toMatchObject({ kind: 'range', blockId: 'b1' });
+		await longPressAndDrag(b3Box.y + b3Box.height - 2);
+		expect(dndEvents).toEqual([]);
+		expect((await surface.client.exportDoc('json')).children.map((c) => c.id)).toEqual([
+			'b1',
+			'b2',
+			'b3'
+		]);
+
+		// 2. Collapse caret while staying focused in editing mode -> wait past double-tap window,
+		// then touch long-press MUST pick up and reorder the block.
+		surface.client.command(range('b1', 2, 2));
+		await expect
+			.poll(() => surface.client.getState().selection)
+			.toMatchObject({ kind: 'caret', blockId: 'b1' });
+		expect(surface.client.getState().doc.focused).toBe(true);
+		await page.waitForTimeout(480);
+		await longPressAndDrag(b3Box.y + b3Box.height - 2);
+
+		await expect.poll(() => dndEvents.map((e) => e.phase)).toEqual(['pickup', 'target', 'drop']);
+		expect((await surface.client.exportDoc('json')).children.map((c) => c.id)).toEqual([
+			'b2',
+			'b3',
+			'b1'
+		]);
+		expect(surface.pageErrors).toEqual([]);
+	});
+
 	test('checking a checkbox, toggling a toggle, patching data, or shrinking insets never yanks scroll back to an off-screen caret', async ({
 		page
 	}) => {

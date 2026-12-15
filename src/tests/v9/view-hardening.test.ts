@@ -519,22 +519,63 @@ describe('v9 browser view hardening', () => {
 		expect(editor.doc.textOf('p1')).toBe('I love the ');
 		expect(editor.selection).toEqual(caret('p1', 11));
 
-		// scrollCaretIntoView safely no-ops in jsdom (empty rects) and scrolls when caret rect is off-screen
-		const scrollSpy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
+		// scrollCaretIntoView safely no-ops in jsdom (empty rects) and scrolls via absolute scrollTo when off-screen
+		const scrollSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
 		scrollCaretIntoView(host);
 		expect(scrollSpy).not.toHaveBeenCalled();
 
 		const origCreateRange = document.createRange.bind(document);
+		let stubRect = { top: 2000, bottom: 2020, left: 0, right: 2, width: 2, height: 20 } as DOMRect;
 		vi.spyOn(document, 'createRange').mockImplementation(() => {
 			const r = origCreateRange();
-			r.getClientRects = () =>
-				[
-					{ top: 2000, bottom: 2020, left: 0, right: 2, width: 2, height: 20 } as DOMRect
-				] as unknown as DOMRectList;
+			r.getClientRects = () => [stubRect] as unknown as DOMRectList;
 			return r;
 		});
 		scrollCaretIntoView(host);
-		expect(scrollSpy).toHaveBeenCalled();
+		expect(scrollSpy).toHaveBeenCalledTimes(1);
+
+		// iOS WKWebView regressions: visualViewport.offsetTop=335 with pageTop===scrollY,
+		// collapsed innerHeight=429 vs stable clientHeight=764, and dead zone next to toolbar.
+		scrollSpy.mockClear();
+		const prevScrollY = Object.getOwnPropertyDescriptor(window, 'scrollY');
+		const prevInnerH = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+		const prevClientH = Object.getOwnPropertyDescriptor(document.documentElement, 'clientHeight');
+		const prevVv = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+		Object.defineProperty(window, 'scrollY', { value: 600, configurable: true });
+		Object.defineProperty(window, 'innerHeight', { value: 429, configurable: true });
+		Object.defineProperty(document.documentElement, 'clientHeight', {
+			value: 764,
+			configurable: true
+		});
+		Object.defineProperty(window, 'visualViewport', {
+			value: { offsetTop: 335, pageTop: 600, height: 429 },
+			configurable: true
+		});
+		document.documentElement.style.setProperty('--edytor-kb-inset', '379px');
+		try {
+			// Visible caret at y=153 must NOT jump upward despite visualViewport.offsetTop=335.
+			stubRect = { top: 153, bottom: 173, left: 0, right: 2, width: 2, height: 20 } as DOMRect;
+			scrollCaretIntoView(host);
+			expect(scrollSpy).not.toHaveBeenCalled();
+
+			// Visible caret right above the toolbar (bottom=380 <= 764-379=385) stays put (dead zone).
+			stubRect = { top: 360, bottom: 380, left: 0, right: 2, width: 2, height: 20 } as DOMRect;
+			scrollCaretIntoView(host);
+			expect(scrollSpy).not.toHaveBeenCalled();
+
+			// Caret covered by keyboard/toolbar (bottom=420 > 385) scrolls absolutely to scrollY + (420 - 385 + 24) = 659.
+			stubRect = { top: 400, bottom: 420, left: 0, right: 2, width: 2, height: 20 } as DOMRect;
+			scrollCaretIntoView(host);
+			expect(scrollSpy).toHaveBeenCalledWith(0, 659);
+		} finally {
+			document.documentElement.style.removeProperty('--edytor-kb-inset');
+			if (prevScrollY) Object.defineProperty(window, 'scrollY', prevScrollY);
+			if (prevInnerH) Object.defineProperty(window, 'innerHeight', prevInnerH);
+			if (prevClientH) Object.defineProperty(document.documentElement, 'clientHeight', prevClientH);
+			else Reflect.deleteProperty(document.documentElement, 'clientHeight');
+			if (prevVv) Object.defineProperty(window, 'visualViewport', prevVv);
+			else Reflect.deleteProperty(window, 'visualViewport');
+		}
 		vi.restoreAllMocks();
 	});
 

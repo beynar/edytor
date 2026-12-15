@@ -428,7 +428,13 @@ export const scrollCaretIntoView = (host: HTMLElement): void => {
 	const edges = (r: DOMRect) => [r.top, r.bottom, r.left, r.right],
 		pos = edges(rect),
 		delta = (a: number, lo: number, hi: number, pad = a ? 16 : 24) =>
-			pos[a]! < (lo += pad) ? pos[a]! - lo : pos[a + 1]! > (hi -= pad) ? pos[a + 1]! - hi : 0;
+			lo >= hi
+				? 0
+				: pos[a]! < lo
+					? pos[a]! - lo - pad
+					: pos[a + 1]! > hi
+						? pos[a + 1]! - hi + pad
+						: 0;
 	for (
 		let sc: HTMLElement | null | undefined = host;
 		!isDocRoot(doc, sc);
@@ -447,9 +453,15 @@ export const scrollCaretIntoView = (host: HTMLElement): void => {
 				((pos[a]! -= ap), (pos[a + 1]! -= ap));
 			}
 	}
-	const vv = win.visualViewport,
-		vpTop = vv?.offsetTop ?? 0,
-		h = vv?.height ?? (win.innerHeight || doc.documentElement.clientHeight),
-		dy = h > 0 && delta(0, vpTop, vpTop + h);
-	if (dy) win.scrollBy?.(0, dy);
+	const { visualViewport: vv, scrollY: y } = win,
+		root = doc.documentElement,
+		cs = styleOf(root),
+		inset = (k: string) => parseFloat(cs?.getPropertyValue(`--edytor-${k}`)!) || 0,
+		top = max(0, vv ? vv.pageTop - y : 0),
+		dy = delta(
+			0,
+			top + inset('inset-top'),
+			min(vv ? top + vv.height : 1e9, (root.clientHeight || win.innerHeight) - inset('kb-inset'))
+		);
+	if (dy) win.scrollTo?.(0, y + dy);
 };

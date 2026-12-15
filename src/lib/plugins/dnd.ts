@@ -638,9 +638,13 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		const bottomInset = scroller
 			? 0
 			: Math.max(cssPx('--edytor-kb-inset'), cssPx('--edytor-inset-bottom'));
-		const viewH = win.visualViewport?.height || win.innerHeight || 0;
+		const vvH = win.visualViewport?.height;
+		const docH = doc.documentElement.clientHeight || win.innerHeight || 0;
 		const top = (sr?.top ?? 0) + topInset;
-		const bottom = Math.max(top + 32, (sr?.bottom ?? viewH) - bottomInset);
+		const bottom = Math.max(
+			top + 32,
+			scroller ? sr!.bottom : Math.min(vvH || 1e9, docH - bottomInset)
+		);
 		const maxSpeed = ptrTouch ? 18 : 14;
 		const upRatio = clamp((top + zone - autoScrollY) / zone, 0, 1.25);
 		const downRatio = bottom > 0 ? clamp((autoScrollY - (bottom - zone)) / zone, 0, 1.25) : 0;

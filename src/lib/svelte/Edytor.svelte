@@ -98,8 +98,6 @@
 		if (ro !== lastRo) ed.readonly = lastRo = ro;
 	});
 
-	const attach = (node: HTMLDivElement) => attachEdytor(ed, node, autocorrect, autocomplete);
-
 	onDestroy(ed.destroy);
 </script>
 
@@ -113,7 +111,7 @@
 	translate={translate ?? 'no'}
 	spellcheck={spellcheck ?? true}
 	{autocapitalize}
-	{@attach attach}
+	{@attach (node) => attachEdytor(ed, node, autocorrect, autocomplete)}
 >
 	{#if !BROWSER && ssr !== false}
 		<SsrNodes nodes={staticTreeFromEditor(ed)} />

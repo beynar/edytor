@@ -9,6 +9,7 @@ import {
 	attachBlockDnd,
 	createEditor,
 	createView,
+	scrollCaretIntoView,
 	type AtomDef,
 	type BlockDef,
 	type DocBackend,
@@ -118,8 +119,6 @@ type Session = {
 
 /** The pause after the last change before the document is posted for crash recovery. */
 const DEFAULT_RETAIN_DELAY_MS = 1200;
-/** The gap kept between the caret and the keyboard's edge. */
-const CARET_MARGIN = 12;
 
 export const bootSurface = (options: BootOptions): void => {
 	const wrapper = document.getElementById('edytor-root');
@@ -242,26 +241,13 @@ export const bootSurface = (options: BootOptions): void => {
 			return sel?.kind === 'range' ? editor.doc.textOf(sel.focus.block) : null;
 		};
 
-		/** Keep the caret above the keyboard and the native chrome docked on it. */
-		const revealCaret = (layout: SurfaceLayoutSnapshot) => {
-			const caret = layout.caretRect;
-			if (!caret || root.classList.contains('edytor-auto-height')) return;
-			const top = (insets.top ?? 0) + CARET_MARGIN;
-			const bottom = window.innerHeight - (insets.keyboard ?? 0) - CARET_MARGIN;
-			if (caret.bottom > bottom) window.scrollBy(0, caret.bottom - bottom);
-			else if (caret.top < top) window.scrollBy(0, caret.top - top);
-		};
-
 		const publishLayout = (reveal: boolean) => {
-			if (!watchLayout && !(reveal && controllers.focused && (insets.keyboard ?? 0) > 0)) return;
-			let layout = controllers.layout();
-			if (reveal && controllers.focused) {
-				const before = window.scrollY;
-				revealCaret(layout);
-				if (window.scrollY !== before) layout = controllers.layout();
-			}
+			const doReveal =
+				reveal && controllers.focused && !root.classList.contains('edytor-auto-height');
+			if (!watchLayout && !doReveal) return;
+			if (doReveal) scrollCaretIntoView(host);
 			if (!watchLayout) return;
-			const patch = layoutDiffer.diff(layout);
+			const patch = layoutDiffer.diff(controllers.layout());
 			if (patch) post({ type: 'surface.layout', patch });
 		};
 
@@ -350,6 +336,26 @@ export const bootSurface = (options: BootOptions): void => {
 			target instanceof Element &&
 			target !== host &&
 			!!target.closest('input,button,select,textarea,[data-edytor-control]');
+		// Pre-focus with preventScroll on touch taps (registered after createView so
+		// view.ts already flagged pointerFocusing) to stop WebKit from scrolling a
+		// visible caret on tap-focus.
+		let touchFocus = false;
+		const onTouchPointerDown = (event: PointerEvent) => {
+			touchFocus = event.pointerType === 'touch';
+		};
+		const onTouchMouseDown = (event: MouseEvent) => {
+			if (
+				!touchFocus ||
+				editor.readonly ||
+				event.defaultPrevented ||
+				host.contains(document.activeElement) ||
+				isInnerControl(event.target)
+			)
+				return;
+			if ((event.target as Element | null)?.closest('[contenteditable]') !== host) return;
+			document.getSelection()?.removeAllRanges();
+			host.focus({ preventScroll: true });
+		};
 		const onFocusIn = (event: FocusEvent) => {
 			if (!isInnerControl(event.target)) controllers.setFocused(true);
 		};
@@ -383,6 +389,8 @@ export const bootSurface = (options: BootOptions): void => {
 			if (!href.startsWith('#'))
 				post({ type: 'intent.openLink', href: (link as HTMLAnchorElement).href });
 		};
+		host.addEventListener('pointerdown', onTouchPointerDown);
+		host.addEventListener('mousedown', onTouchMouseDown);
 		host.addEventListener('focusin', onFocusIn);
 		host.addEventListener('focusout', onFocusOut);
 		document.addEventListener('selectionchange', onSelectionChange);
@@ -466,6 +474,8 @@ export const bootSurface = (options: BootOptions): void => {
 				offControllers();
 				offChange();
 				resize.disconnect();
+				host.removeEventListener('pointerdown', onTouchPointerDown);
+				host.removeEventListener('mousedown', onTouchMouseDown);
 				host.removeEventListener('focusin', onFocusIn);
 				host.removeEventListener('focusout', onFocusOut);
 				document.removeEventListener('selectionchange', onSelectionChange);

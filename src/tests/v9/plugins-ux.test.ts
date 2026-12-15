@@ -1314,10 +1314,17 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			expect(editor.doc.children('r1')).toEqual(['c1', 'c2']);
 			expect(editor.doc.textOf('c1')).toBe('Aone\ntwo\nthree');
 
-			// 5. SlashMenu never opens inside tableCell; Toolbar.setBlockType refuses converting tableCell
+			// 5. SlashMenu typing never opens inside tableCell; Toolbar.setBlockType refuses converting tableCell;
+			// explicit openInsert from inside a tableCell climbs to the enclosing table and inserts after it.
 			editor.setSelection(caret('c2', 1));
 			insertText(editor, ' /');
 			expect(slash.open).toBe(false);
+			slash.openInsert?.('c2', 'after');
+			expect(slash.open).toBe(true);
+			expect(slash.choose()).toBe(true);
+			const afterTbl = editor.doc.children(null);
+			expect(afterTbl[afterTbl.indexOf('tbl') + 1]).toBeTruthy();
+			editor.undo();
 			editor.setSelection(rangeSelection({ block: 'c2', offset: 0 }, { block: 'c2', offset: 1 }));
 			toolbar.setBlockType('heading', { level: 1 });
 			expect(editor.doc.block('c2')?.type).toBe('tableCell');

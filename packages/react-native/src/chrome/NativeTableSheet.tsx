@@ -76,8 +76,8 @@ export const NativeTableSheet = (props: NativeTableSheetProps) => {
 						{tile('column-after', words.moveColumnRight, () => table.moveColumn(1), {
 							disabled: table.colIndex >= table.cols - 1
 						})}
-						{tile('merge', words.mergeCells, table.merge, { disabled: !table.canMerge })}
-						{tile('split', words.splitCell, table.split, { disabled: !table.canSplit })}
+						{table.canMerge ? tile('merge', words.mergeCells, table.merge) : null}
+						{table.canSplit ? tile('split', words.splitCell, table.split) : null}
 						{tile('delete-row', words.deleteRow, table.deleteRow, { danger: true })}
 						{tile('delete-column', words.deleteColumn, table.deleteColumn, { danger: true })}
 					</View>

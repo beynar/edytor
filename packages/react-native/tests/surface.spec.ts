@@ -1662,38 +1662,77 @@ test.describe('touch long-press drag and drop', () => {
 
 		const metrics = await page.evaluate(() => {
 			const sc = document.querySelector<HTMLElement>('.v9-table-scroll')!;
+			const cell = document.querySelector<HTMLElement>('[data-edytor-block="c11"]')!;
 			return {
 				pageOverflows: document.documentElement.scrollWidth > window.innerWidth,
 				tableScrollWidth: sc.scrollWidth,
-				tableClientWidth: sc.clientWidth
+				tableClientWidth: sc.clientWidth,
+				cellRadius: getComputedStyle(cell).borderRadius
 			};
 		});
 		expect(metrics.pageOverflows).toBe(false);
+		expect(metrics.cellRadius).toBe('0px');
 		if (metrics.tableClientWidth < 700) {
 			expect(metrics.tableScrollWidth).toBeGreaterThan(metrics.tableClientWidth);
 		}
 
-		// Horizontal touch swipe inside a table cell must NOT trigger touch DnD.
+		// Touch drag across table cells must NOT trigger multi-cell selection or touch DnD.
 		const cellBox = (await page.locator('[data-edytor-block="c11"]').boundingBox())!;
+		const cell2Box = (await page.locator('[data-edytor-block="c12"]').boundingBox())!;
 		await page.evaluate(
-			async ({ x, y }) => {
+			async ({ x1, y1, x2, y2 }) => {
 				const cell = document.querySelector('[data-edytor-block="c11"]')!;
-				const mk = (type: string, cx: number, cy: number, active: boolean) => {
+				const mkTouch = (type: string, cx: number, cy: number, active: boolean) => {
 					const ev = new Event(type, { bubbles: true, cancelable: true });
 					Object.defineProperty(ev, 'touches', {
 						value: active ? [{ clientX: cx, clientY: cy }] : []
 					});
 					return ev;
 				};
-				cell.dispatchEvent(mk('touchstart', x, y, true));
+				cell.dispatchEvent(
+					new PointerEvent('pointerdown', {
+						bubbles: true,
+						cancelable: true,
+						pointerType: 'touch',
+						button: 0,
+						clientX: x1,
+						clientY: y1
+					})
+				);
+				cell.dispatchEvent(mkTouch('touchstart', x1, y1, true));
 				await new Promise((r) => setTimeout(r, 80));
-				document.dispatchEvent(mk('touchmove', x - 80, y, true));
+				document.dispatchEvent(
+					new PointerEvent('pointermove', {
+						bubbles: true,
+						cancelable: true,
+						pointerType: 'touch',
+						clientX: x2,
+						clientY: y2
+					})
+				);
+				document.dispatchEvent(mkTouch('touchmove', x1 - 80, y1, true));
 				await new Promise((r) => setTimeout(r, 450));
-				document.dispatchEvent(mk('touchend', x - 80, y, false));
+				document.dispatchEvent(
+					new PointerEvent('pointerup', {
+						bubbles: true,
+						cancelable: true,
+						pointerType: 'touch',
+						clientX: x2,
+						clientY: y2
+					})
+				);
+				document.dispatchEvent(mkTouch('touchend', x1 - 80, y1, false));
 			},
-			{ x: cellBox.x + cellBox.width / 2, y: cellBox.y + cellBox.height / 2 }
+			{
+				x1: cellBox.x + cellBox.width / 2,
+				y1: cellBox.y + cellBox.height / 2,
+				x2: cell2Box.x + cell2Box.width / 2,
+				y2: cell2Box.y + cell2Box.height / 2
+			}
 		);
 		expect(dndEvents).toEqual([]);
+		expect(surface.client.getState().selection.kind).not.toBe('blocks');
+		expect(surface.client.getState().table.canMerge).toBe(false);
 
 		// Focusing a cell enables table actions; adding a row updates the snapshot and document.
 		surface.client.focus();
@@ -1701,6 +1740,70 @@ test.describe('touch long-press drag and drop', () => {
 		await surface.state((s) => s.table.active && s.table.rows === 2 && s.table.cols === 5);
 		await surface.client.request({ name: 'table.addRow', where: 'below' });
 		await surface.state((s) => s.table.rows === 3 && s.table.cols === 5);
+
+		// Opening insert menu (+) from inside a table cell inserts a fresh paragraph AFTER the table.
+		await surface.client.request({ name: 'slash.openInsert', place: 'after' });
+		await surface.state((s) => s.slash.open);
+		await surface.client.request({ name: 'slash.choose', id: 'paragraph' });
+		await surface.state(
+			(s) => !s.slash.open && s.selection.blockType === 'paragraph' && !s.table.active
+		);
+		const afterInsert = await surface.client.exportDoc('json');
+		expect(afterInsert.children.map((b) => b.type)).toEqual(['table', 'paragraph']);
+		expect(surface.pageErrors).toEqual([]);
+	});
+
+	test('tapping below a trailing table or island block appends and focuses a new paragraph', async ({
+		page
+	}) => {
+		const surface = await mountSurface(page);
+		await surface.open({
+			docKey: 'trailing-table',
+			doc: {
+				children: [
+					{
+						id: 't1',
+						type: 'table',
+						children: [
+							{
+								id: 'r1',
+								type: 'tableRow',
+								children: [
+									{ id: 'c1', type: 'tableCell', runs: [{ text: 'Cell 1' }] },
+									{ id: 'c2', type: 'tableCell', runs: [{ text: 'Cell 2' }] }
+								]
+							}
+						]
+					}
+				]
+			}
+		});
+		const tblBox = (await page.locator('[data-edytor-block="t1"]').boundingBox())!;
+		await page.mouse.click(tblBox.x + 24, tblBox.y + tblBox.height + 36);
+		await surface.state(
+			(s) => s.selection.kind === 'caret' && s.selection.blockType === 'paragraph' && s.doc.focused
+		);
+		const doc1 = await surface.client.exportDoc('json');
+		expect(doc1.children.map((b) => b.type)).toEqual(['table', 'paragraph']);
+
+		// Same for a trailing void / island block (divider).
+		await surface.open({
+			docKey: 'trailing-divider',
+			doc: {
+				children: [paragraph('p1', 'Top'), { id: 'd1', type: 'divider' }]
+			}
+		});
+		const divBox = (await page.locator('[data-edytor-block="d1"]').boundingBox())!;
+		await page.mouse.click(divBox.x + 24, divBox.y + divBox.height + 36);
+		await surface.state(
+			(s) =>
+				s.selection.kind === 'caret' &&
+				s.selection.blockType === 'paragraph' &&
+				s.selection.blockId !== 'p1' &&
+				s.doc.focused
+		);
+		const doc2 = await surface.client.exportDoc('json');
+		expect(doc2.children.map((b) => b.type)).toEqual(['paragraph', 'divider', 'paragraph']);
 		expect(surface.pageErrors).toEqual([]);
 	});
 

@@ -82,21 +82,28 @@ body {
 }
 
 /* The page: the safe area around it, and room for the keyboard and the native
-   chrome below it, so the last line can always scroll above them. */
+   chrome below it, so the last line can always scroll above them.
+   Padding lives on [data-edytor] (not #edytor-root) with a generous bottom tap
+   zone so tapping below a trailing table, image, code block or custom island
+   always hits the editor host and appends a fresh paragraph. */
 #edytor-root {
+	display: flex;
+	flex-direction: column;
 	min-height: 100vh;
 	min-height: 100dvh;
-	padding-top: calc(var(--edytor-rn-pad-y, 16px) + var(--edytor-inset-top));
-	padding-right: calc(var(--edytor-rn-pad-x, 16px) + var(--edytor-inset-right));
-	padding-bottom: calc(
-		var(--edytor-rn-pad-y, 16px) + var(--edytor-inset-bottom) + var(--edytor-kb-inset, 0px)
-	);
-	padding-left: calc(var(--edytor-rn-pad-x, 16px) + var(--edytor-inset-left));
 }
 
 [data-edytor] {
+	flex: 1 0 auto;
 	outline: none;
 	min-height: 1.5em;
+	padding-top: calc(var(--edytor-rn-pad-y, 16px) + var(--edytor-inset-top));
+	padding-right: calc(var(--edytor-rn-pad-x, 16px) + var(--edytor-inset-right));
+	padding-bottom: calc(
+		max(var(--edytor-rn-pad-y, 16px), 120px) + var(--edytor-inset-bottom) +
+			var(--edytor-kb-inset, 0px)
+	);
+	padding-left: calc(var(--edytor-rn-pad-x, 16px) + var(--edytor-inset-left));
 	-webkit-user-select: text;
 	user-select: text;
 	caret-color: var(--primary);
@@ -116,11 +123,10 @@ body {
 }
 
 [data-edytor] [data-edytor-block] {
-	border-radius: 6px;
 	transition: opacity 140ms ease;
 }
 
-[data-edytor] [data-edytor-block][data-edytor-selected='true'] {
+[data-edytor] [data-edytor-block][data-edytor-selected='true']:not([data-edytor-table-cell]) {
 	box-shadow: inset 0 0 0 1.5px var(--ring);
 }
 
@@ -141,6 +147,11 @@ body {
 
 :root.edytor-auto-height #edytor-root {
 	min-height: 0;
+}
+
+:root.edytor-auto-height [data-edytor] {
+	flex: 0 0 auto;
+	padding-bottom: calc(var(--edytor-rn-pad-y, 16px) + 40px);
 }
 
 /* Images and embeds never widen the page on a phone. */

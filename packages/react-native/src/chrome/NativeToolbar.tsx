@@ -76,6 +76,8 @@ export type NativeToolbarProps = ChromeProps & {
 	readonly onImagePress?: () => void;
 	/** The insert button was pressed. Default: open the surface's insert menu. */
 	readonly onInsertPress?: () => void;
+	/** Called when the pinned dismiss-keyboard / unfocus button is pressed. */
+	readonly onDismissPress?: () => void;
 	readonly testID?: string;
 };
 
@@ -148,14 +150,19 @@ export const NativeToolbar = (props: NativeToolbarProps) => {
 				return button(
 					'dismissKeyboard',
 					() => {
+						bridge.command({ name: 'setSelection', selection: null });
 						toolbar.blur();
+						props.onDismissPress?.();
 						// Android keeps the keyboard up after the page's blur until the app asks.
 						Keyboard.dismiss();
 					},
-					{ disabled: !toolbar.focused }
+					{ disabled: !(toolbar.focused || toolbar.hasSelection) }
 				);
 		}
 	};
+
+	const hasDismiss = items.includes('dismissKeyboard');
+	const scrollItems = hasDismiss ? items.filter((item) => item !== 'dismissKeyboard') : items;
 
 	return (
 		<View
@@ -169,6 +176,7 @@ export const NativeToolbar = (props: NativeToolbarProps) => {
 		>
 			<ScrollView
 				horizontal
+				style={{ flex: 1 }}
 				keyboardShouldPersistTaps="always"
 				showsHorizontalScrollIndicator={false}
 				contentContainerStyle={[
@@ -177,7 +185,7 @@ export const NativeToolbar = (props: NativeToolbarProps) => {
 					chrome.styles.toolbarContent
 				]}
 			>
-				{items.map((item, index) => {
+				{scrollItems.map((item, index) => {
 					if (typeof item === 'string') return action(item, index);
 					if ('mark' in item) {
 						return (
@@ -221,6 +229,18 @@ export const NativeToolbar = (props: NativeToolbarProps) => {
 					);
 				})}
 			</ScrollView>
+			{hasDismiss ? (
+				<View
+					style={{
+						flexDirection: 'row',
+						alignItems: 'center',
+						paddingRight: chrome.tokens.spacing.xs + 2
+					}}
+				>
+					<Divider chrome={chrome} />
+					{action('dismissKeyboard', items.length)}
+				</View>
+			) : null}
 		</View>
 	);
 };

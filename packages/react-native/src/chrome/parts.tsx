@@ -51,7 +51,8 @@ const GLYPH_STYLE: Record<string, Record<string, unknown>> = {
 	bold: { fontWeight: '700' },
 	italic: { fontStyle: 'italic' },
 	underline: { textDecorationLine: 'underline' },
-	strike: { textDecorationLine: 'line-through' }
+	strike: { textDecorationLine: 'line-through' },
+	dismissKeyboard: { fontSize: 22, fontWeight: '600', marginTop: -4 }
 };
 
 export const Icon = ({

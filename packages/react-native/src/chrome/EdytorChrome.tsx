@@ -72,6 +72,7 @@ export type ToolbarSlotProps = {
 	readonly onTablePress: () => void;
 	readonly onImagePress?: () => void;
 	readonly onInsertPress: () => void;
+	readonly onDismissPress?: () => void;
 };
 
 export type SlashSheetSlotProps = {
@@ -177,7 +178,8 @@ const CustomToolbarHost = ({
 	onLinkPress,
 	onTablePress,
 	onImagePress,
-	onInsertPress
+	onInsertPress,
+	onDismissPress
 }: {
 	Component: ComponentType<ToolbarSlotProps>;
 	bridge: BridgeClient;
@@ -187,6 +189,7 @@ const CustomToolbarHost = ({
 	onTablePress: () => void;
 	onImagePress?: () => void;
 	onInsertPress: () => void;
+	onDismissPress?: () => void;
 }) => {
 	const toolbar = useEdytorToolbar(bridge);
 	const link = useEdytorLink(bridge);
@@ -205,6 +208,7 @@ const CustomToolbarHost = ({
 			onTablePress={onTablePress}
 			{...(onImagePress ? { onImagePress } : {})}
 			onInsertPress={onInsertPress}
+			{...(onDismissPress ? { onDismissPress } : {})}
 		/>
 	);
 };
@@ -466,6 +470,13 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 		setSearching(true);
 		bridge.command({ name: 'slash.openInsert' });
 	};
+	const onDismissPress = () => {
+		setPanel(null);
+		setSearching(false);
+		if (slashOpen) bridge.command({ name: 'slash.close' });
+		if (blockMenuOpen) bridge.command({ name: 'blockMenu.close' });
+		if (triggerOpen) bridge.command({ name: 'trigger.close' });
+	};
 
 	const positionStyle: ViewStyle = autoKeyboard
 		? { bottom: 0, transform: [{ translateY: kb.translateY }] }
@@ -588,6 +599,7 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 					onTablePress={onTablePress}
 					{...(onImagePress ? { onImagePress } : {})}
 					onInsertPress={onInsertPress}
+					onDismissPress={onDismissPress}
 				/>
 			) : (
 				<NativeToolbar
@@ -597,6 +609,7 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 					onTablePress={onTablePress}
 					{...(onImagePress ? { onImagePress } : {})}
 					onInsertPress={onInsertPress}
+					onDismissPress={onDismissPress}
 				/>
 			)}
 			{safeBottom > 0 ? (

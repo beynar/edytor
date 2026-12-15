@@ -209,7 +209,7 @@ export const attachPointer = (
 			touchTap = e.pointerType === 'touch';
 			const id = blockIdOf(host, t),
 				special = hitVoid(id, t) || (detail >= 3 && id);
-			if (special || belowLast(e, id)) return special && handleSpecial(e);
+			if (special || belowLast(e, id)) return special && !touchTap && handleSpecial(e);
 			dragging = true;
 			dragAnchor = cpOf(e) || selAnchor();
 		}),

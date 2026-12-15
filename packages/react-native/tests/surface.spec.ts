@@ -1807,6 +1807,56 @@ test.describe('touch long-press drag and drop', () => {
 		expect(surface.pageErrors).toEqual([]);
 	});
 
+	test('touch scroll starting on a void block does not select it, while a tap still selects it', async ({
+		page
+	}) => {
+		const surface = await mountSurface(page);
+		await surface.open({
+			docKey: 'void-touch-scroll',
+			doc: {
+				children: [paragraph('p1', 'Intro'), { id: 'd1', type: 'divider' }, paragraph('p2', 'End')]
+			}
+		});
+		const box = (await page.locator('[data-edytor-block="d1"]').boundingBox())!;
+		// Touch scroll: pointerdown(touch) followed by pointercancel (no mousedown/click).
+		await page.evaluate(
+			({ x, y }) => {
+				const el = document.querySelector('[data-edytor-block="d1"]')!;
+				el.dispatchEvent(
+					new PointerEvent('pointerdown', {
+						bubbles: true,
+						cancelable: true,
+						pointerType: 'touch',
+						button: 0,
+						clientX: x,
+						clientY: y
+					})
+				);
+				el.dispatchEvent(
+					new PointerEvent('pointercancel', {
+						bubbles: true,
+						pointerType: 'touch',
+						clientX: x,
+						clientY: y - 40
+					})
+				);
+			},
+			{ x: box.x + box.width / 2, y: box.y + box.height / 2 }
+		);
+		await page.waitForTimeout(80);
+		expect(surface.client.getState().selection.kind).toBe('none');
+
+		// Genuine tap on the void block selects it, and dismiss (setSelection(null) + blur) clears it.
+		await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+		await surface.state(
+			(s) => s.selection.kind === 'blocks' && s.selection.blockIds.includes('d1')
+		);
+		surface.client.command({ name: 'setSelection', selection: null });
+		surface.client.command({ name: 'blur' });
+		await surface.state((s) => s.selection.kind === 'none' && !s.doc.focused);
+		expect(surface.pageErrors).toEqual([]);
+	});
+
 	test('inserting an image block via insertBlocks (onPickMedia flow) renders cleanly within the mobile viewport', async ({
 		page
 	}) => {

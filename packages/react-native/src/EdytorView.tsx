@@ -87,8 +87,10 @@ export type EdytorViewProps = {
 	autoFocus?: boolean;
 	/** Keep the last posted document to rebuild a crashed page from. Default `true` (off in Mode A with IndexedDB). */
 	retainDoc?: boolean;
-	/** Debounce delay in ms before posting `surface.doc`. Default `1200`. */
+	/** Debounce delay in ms before posting `surface.doc`. Default `300`. */
 	retainDelayMs?: number;
+	/** Maximum wait in ms before posting `surface.doc` during continuous typing. Default `1000`. */
+	retainMaxWaitMs?: number;
 	/** Arbitrary JSON-serializable options passed to custom surface extensions (`bootSurface({ extend })`). */
 	custom?: Readonly<Record<string, unknown>>;
 	/** The page's origin. Default `https://edytor.local/`. */
@@ -155,8 +157,11 @@ export type EdytorViewRef = {
 	applyCrdtUpdate(update: Uint8Array | readonly Uint8Array[]): void;
 	/** Mode A: the room's token. */
 	setToken(token: string | null): void;
-	/** Flush any pending debounced document/CRDT snapshot to the host immediately. */
-	flushDoc(): void;
+	/**
+	 * Flush any pending debounced document/CRDT snapshot to the host immediately and
+	 * resolve with the latest `JsonDoc` (await before navigating away / in `beforeRemove`).
+	 */
+	flushDoc(): Promise<JsonDoc | null>;
 	/** Reload the page and rebuild the document from the last posted one. */
 	reload(): void;
 };
@@ -231,6 +236,7 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 			);
 			const off = client.subscribe(() => propsRef.current.onStateChange?.(client.getState()));
 			return () => {
+				void client.flushDoc();
 				off();
 				client.detach();
 				client.setEvents({});
@@ -254,6 +260,7 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 				...(p.autoFocus ? { autoFocus: true } : {}),
 				...(p.retainDoc !== undefined ? { retainDoc: p.retainDoc } : {}),
 				...(p.retainDelayMs !== undefined ? { retainDelayMs: p.retainDelayMs } : {}),
+				...(p.retainMaxWaitMs !== undefined ? { retainMaxWaitMs: p.retainMaxWaitMs } : {}),
 				...(p.custom ? { custom: p.custom } : {})
 			};
 			bridge.open(init);
@@ -285,7 +292,7 @@ export const EdytorView = forwardRef<EdytorViewRef, EdytorViewProps>(
 		useEffect(() => {
 			mounted.current = true;
 			const sub = AppState?.addEventListener?.('change', (next) => {
-				if (next !== 'active') bridge.flushDoc();
+				if (next !== 'active') void bridge.flushDoc();
 			});
 			return () => {
 				sub?.remove();

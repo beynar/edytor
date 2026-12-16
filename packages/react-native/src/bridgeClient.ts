@@ -126,8 +126,12 @@ export type BridgeClient = {
 	setTheme(theme: ResolvedThemeVars): void;
 	setReadonly(readonly: boolean): void;
 	setInsets(insets: ViewportInsets): void;
-	/** Ask the surface to flush any pending debounced `surface.doc` snapshot immediately (e.g. on app backgrounding). */
-	flushDoc(): void;
+	/**
+	 * Ask the surface to flush any pending debounced `surface.doc` snapshot immediately
+	 * (e.g. on app backgrounding or before navigating away) and resolve with the latest doc.
+	 * Never rejects: falls back to `getDoc()` if the page is not ready, detached, or crashes.
+	 */
+	flushDoc(): Promise<JsonDoc | null>;
 	/** Mode B: apply the peers' updates. */
 	applyCrdtUpdate(update: Uint8Array | readonly Uint8Array[]): void;
 	/** Mode A: the room's token, or `null` for none. */
@@ -484,8 +488,28 @@ export const createBridgeClient = (options: BridgeClientOptions = {}): BridgeCli
 			live.insets = insets;
 			send({ type: 'host.insets', insets });
 		},
-		flushDoc() {
-			send({ type: 'host.flush' });
+		flushDoc(): Promise<JsonDoc | null> {
+			const fallback = () => retainedDoc ?? wanted?.doc ?? null;
+			if (destroyed || !ready || !hydrated || !inject) return Promise.resolve(fallback());
+			return new Promise<JsonDoc | null>((resolve) => {
+				const reqId = nextReqId++;
+				const finish = (value?: unknown) =>
+					resolve(value && typeof value === 'object' ? (value as JsonDoc) : fallback());
+				const timer = setTimeout(() => {
+					pending.delete(reqId);
+					finish();
+				}, timeoutMs);
+				pending.set(reqId, {
+					resolve: finish,
+					reject: () => finish(),
+					timer
+				});
+				if (!send({ type: 'host.flush', reqId })) {
+					pending.delete(reqId);
+					clearTimeout(timer);
+					finish();
+				}
+			});
 		},
 		applyCrdtUpdate(update) {
 			const updates = (update instanceof Uint8Array ? [update] : [...update]).map(encodeBase64);

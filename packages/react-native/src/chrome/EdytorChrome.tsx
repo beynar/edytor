@@ -14,8 +14,8 @@
  * Animates keyboard motion at 120fps on the native UI thread via `Animated.View`
  * (`translateY`, `useNativeDriver: true`), or accepts an external `Animated.Value`.
  */
-import { useEffect, useState, type ComponentType } from 'react';
-import { Animated, Platform, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useEffect, useRef, useState, type ComponentType } from 'react';
+import { Animated, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import type { BridgeClient } from '../bridgeClient.js';
 import {
 	useEdytorBlockMenu,
@@ -145,7 +145,8 @@ export type EdytorChromeProps = Omit<ChromeProps, 'components'> & {
 	 * The height the keyboard covers under the chrome, in points, or a native-driven
 	 * `Animated.Value` (negative or positive; positive values move the bar upward).
 	 * `'auto'` (default) animates smoothly on iOS using `keyboardWillShow`/`Hide`
-	 * with `useNativeDriver: true` and is 0 on Android (`adjustResize`).
+	 * with `useNativeDriver: true` and measures the real keyboard overlap on Android
+	 * so both `adjustResize` and edge-to-edge (Expo 58 / Android 15+) work automatically.
 	 */
 	readonly keyboardHeight?: number | Animated.Value | 'auto';
 	/** The safe-area bottom inset, used while the keyboard is closed. */
@@ -365,15 +366,10 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 	const shared = chromeProps(props);
 	const chrome = useChrome(shared);
 	const autoKeyboard = keyboardHeight === 'auto';
-	const kb = useKeyboardAnimation(autoKeyboard);
+	const anchorRef = useRef<ViewInstance | null>(null);
+	const kb = useKeyboardAnimation(autoKeyboard, anchorRef);
 	const numericKeyboard =
-		typeof keyboardHeight === 'number'
-			? keyboardHeight
-			: autoKeyboard
-				? Platform.OS === 'ios'
-					? kb.height
-					: 0
-				: 0;
+		typeof keyboardHeight === 'number' ? keyboardHeight : autoKeyboard ? kb.height : 0;
 
 	const focused = useEdytorState(bridge, (s) => s.doc.focused);
 	const blocksSelected = useEdytorState(bridge, (s) => s.selection.kind === 'blocks');
@@ -430,7 +426,17 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 		if (manageInsets) bridge.setInsets({ keyboard: covered });
 	}, [bridge, manageInsets, covered]);
 
-	if (!visible) return null;
+	const anchor = autoKeyboard ? (
+		<View
+			ref={anchorRef}
+			collapsable={false}
+			pointerEvents="none"
+			onLayout={kb.remeasure}
+			style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 0 }}
+		/>
+	) : null;
+
+	if (!visible) return anchor;
 
 	const back = () => bridge.focus();
 	const sheetProps = props.sheetMaxHeight !== undefined ? { maxHeight: props.sheetMaxHeight } : {};
@@ -487,134 +493,137 @@ export const EdytorChrome = (props: EdytorChromeProps) => {
 	const safeBottom = numericKeyboard > 0 || kb.height > 0 ? 0 : bottomInset;
 
 	return (
-		<Animated.View
-			testID={props.testID ?? 'edytor-chrome'}
-			pointerEvents={dndDragging ? 'none' : 'box-none'}
-			onLayout={(event) => {
-				const next = Math.round(event.nativeEvent.layout.height);
-				setHeight((prev) => (prev === next ? prev : next));
-			}}
-			style={[
-				{
-					position: 'absolute',
-					left: 0,
-					right: 0,
-					opacity: dndDragging ? 0.45 : 1
-				},
-				positionStyle,
-				chrome.styles.container,
-				props.style
-			]}
-		>
-			{components.TriggerMenu ? (
-				<CustomTriggerHost Component={components.TriggerMenu} bridge={bridge} chrome={chrome} />
-			) : (
-				<NativeTriggerMenu {...shared} />
-			)}
-			{findOpen ? (
-				components.FindBar ? (
-					<CustomFindHost
-						Component={components.FindBar}
+		<>
+			{anchor}
+			<Animated.View
+				testID={props.testID ?? 'edytor-chrome'}
+				pointerEvents={dndDragging ? 'none' : 'box-none'}
+				onLayout={(event) => {
+					const next = Math.round(event.nativeEvent.layout.height);
+					setHeight((prev) => (prev === next ? prev : next));
+				}}
+				style={[
+					{
+						position: 'absolute',
+						left: 0,
+						right: 0,
+						opacity: dndDragging ? 0.45 : 1
+					},
+					positionStyle,
+					chrome.styles.container,
+					props.style
+				]}
+			>
+				{components.TriggerMenu ? (
+					<CustomTriggerHost Component={components.TriggerMenu} bridge={bridge} chrome={chrome} />
+				) : (
+					<NativeTriggerMenu {...shared} />
+				)}
+				{findOpen ? (
+					components.FindBar ? (
+						<CustomFindHost
+							Component={components.FindBar}
+							bridge={bridge}
+							chrome={chrome}
+							replace={!readonly}
+							onClose={back}
+						/>
+					) : (
+						<NativeFindBar {...shared} replace={!readonly} onClose={back} />
+					)
+				) : panel === 'link' ? (
+					components.LinkSheet ? (
+						<CustomLinkHost
+							Component={components.LinkSheet}
+							bridge={bridge}
+							chrome={chrome}
+							onClose={() => {
+								setPanel(null);
+								back();
+							}}
+							{...(props.onOpenLink ? { onOpenLink: props.onOpenLink } : {})}
+						/>
+					) : (
+						<NativeLinkSheet
+							{...shared}
+							onClose={() => {
+								setPanel(null);
+								back();
+							}}
+							{...(props.onOpenLink ? { onOpenLink: props.onOpenLink } : {})}
+						/>
+					)
+				) : panel === 'table' ? (
+					components.TableSheet ? (
+						<CustomTableHost
+							Component={components.TableSheet}
+							bridge={bridge}
+							chrome={chrome}
+							{...sheetProps}
+							onClose={() => setPanel(null)}
+						/>
+					) : (
+						<NativeTableSheet {...shared} {...sheetProps} onClose={() => setPanel(null)} />
+					)
+				) : blockMenuOpen ? (
+					components.BlockActionSheet ? (
+						<CustomBlockHost
+							Component={components.BlockActionSheet}
+							bridge={bridge}
+							chrome={chrome}
+							{...sheetProps}
+							onDone={back}
+						/>
+					) : (
+						<NativeBlockActionSheet {...shared} {...sheetProps} onDone={back} />
+					)
+				) : slashOpen ? (
+					components.SlashSheet ? (
+						<CustomSlashHost
+							Component={components.SlashSheet}
+							bridge={bridge}
+							chrome={chrome}
+							{...sheetProps}
+							searchable={searching}
+							onDone={back}
+						/>
+					) : (
+						<NativeSlashSheet
+							{...shared}
+							{...sheetProps}
+							searchable={searching}
+							{...(onInterceptSlash ? { onInterceptPick: onInterceptSlash } : {})}
+							onDone={back}
+						/>
+					)
+				) : null}
+				{findOpen || readonly ? null : components.Toolbar ? (
+					<CustomToolbarHost
+						Component={components.Toolbar}
 						bridge={bridge}
 						chrome={chrome}
-						replace={!readonly}
-						onClose={back}
+						items={props.toolbar ?? DEFAULT_TOOLBAR}
+						onLinkPress={onLinkPress}
+						onTablePress={onTablePress}
+						{...(onImagePress ? { onImagePress } : {})}
+						onInsertPress={onInsertPress}
+						onDismissPress={onDismissPress}
 					/>
 				) : (
-					<NativeFindBar {...shared} replace={!readonly} onClose={back} />
-				)
-			) : panel === 'link' ? (
-				components.LinkSheet ? (
-					<CustomLinkHost
-						Component={components.LinkSheet}
-						bridge={bridge}
-						chrome={chrome}
-						onClose={() => {
-							setPanel(null);
-							back();
-						}}
-						{...(props.onOpenLink ? { onOpenLink: props.onOpenLink } : {})}
-					/>
-				) : (
-					<NativeLinkSheet
+					<NativeToolbar
 						{...shared}
-						onClose={() => {
-							setPanel(null);
-							back();
-						}}
-						{...(props.onOpenLink ? { onOpenLink: props.onOpenLink } : {})}
+						{...(props.toolbar ? { items: props.toolbar } : {})}
+						onLinkPress={onLinkPress}
+						onTablePress={onTablePress}
+						{...(onImagePress ? { onImagePress } : {})}
+						onInsertPress={onInsertPress}
+						onDismissPress={onDismissPress}
 					/>
-				)
-			) : panel === 'table' ? (
-				components.TableSheet ? (
-					<CustomTableHost
-						Component={components.TableSheet}
-						bridge={bridge}
-						chrome={chrome}
-						{...sheetProps}
-						onClose={() => setPanel(null)}
-					/>
-				) : (
-					<NativeTableSheet {...shared} {...sheetProps} onClose={() => setPanel(null)} />
-				)
-			) : blockMenuOpen ? (
-				components.BlockActionSheet ? (
-					<CustomBlockHost
-						Component={components.BlockActionSheet}
-						bridge={bridge}
-						chrome={chrome}
-						{...sheetProps}
-						onDone={back}
-					/>
-				) : (
-					<NativeBlockActionSheet {...shared} {...sheetProps} onDone={back} />
-				)
-			) : slashOpen ? (
-				components.SlashSheet ? (
-					<CustomSlashHost
-						Component={components.SlashSheet}
-						bridge={bridge}
-						chrome={chrome}
-						{...sheetProps}
-						searchable={searching}
-						onDone={back}
-					/>
-				) : (
-					<NativeSlashSheet
-						{...shared}
-						{...sheetProps}
-						searchable={searching}
-						{...(onInterceptSlash ? { onInterceptPick: onInterceptSlash } : {})}
-						onDone={back}
-					/>
-				)
-			) : null}
-			{findOpen || readonly ? null : components.Toolbar ? (
-				<CustomToolbarHost
-					Component={components.Toolbar}
-					bridge={bridge}
-					chrome={chrome}
-					items={props.toolbar ?? DEFAULT_TOOLBAR}
-					onLinkPress={onLinkPress}
-					onTablePress={onTablePress}
-					{...(onImagePress ? { onImagePress } : {})}
-					onInsertPress={onInsertPress}
-					onDismissPress={onDismissPress}
-				/>
-			) : (
-				<NativeToolbar
-					{...shared}
-					{...(props.toolbar ? { items: props.toolbar } : {})}
-					onLinkPress={onLinkPress}
-					onTablePress={onTablePress}
-					{...(onImagePress ? { onImagePress } : {})}
-					onInsertPress={onInsertPress}
-					onDismissPress={onDismissPress}
-				/>
-			)}
-			{safeBottom > 0 ? (
-				<View style={{ height: safeBottom, backgroundColor: chrome.colors.surface }} />
-			) : null}
-		</Animated.View>
+				)}
+				{safeBottom > 0 ? (
+					<View style={{ height: safeBottom, backgroundColor: chrome.colors.surface }} />
+				) : null}
+			</Animated.View>
+		</>
 	);
 };

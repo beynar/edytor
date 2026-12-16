@@ -897,10 +897,9 @@ test.describe('full surface', () => {
 		// Still within the 60s debounce window: host hasn't received surface.doc yet.
 		expect(client.getDoc()?.children.map(textOf)).toEqual(['Hello world']);
 
-		client.flushDoc();
-		await expect
-			.poll(() => client.getDoc()?.children.map(textOf))
-			.toEqual(['Hello world flushed!']);
+		const flushedDoc = await client.flushDoc();
+		expect(flushedDoc?.children.map(textOf)).toEqual(['Hello world flushed!']);
+		expect(client.getDoc()?.children.map(textOf)).toEqual(['Hello world flushed!']);
 
 		// Simulate WKWebView process termination + reload.
 		client.handleCrash();
@@ -909,6 +908,33 @@ test.describe('full surface', () => {
 		expect(hydrated.at(-1)).toMatchObject({ recovered: true, epoch: 2 });
 		expect((await client.exportDoc('json')).children.map(textOf)).toEqual(['Hello world flushed!']);
 		expect((await client.exportDoc('yjs')).length).toBeGreaterThan(0);
+		expect(surface.pageErrors).toEqual([]);
+	});
+
+	test('continuous typing still persists via retainMaxWaitMs without waiting for a typing pause', async ({
+		page
+	}) => {
+		const saved: JsonDoc[] = [];
+		const surface = await mountSurface(page, {
+			events: { onDocChange: (doc) => saved.push(doc) }
+		});
+		await surface.open({
+			docKey: 'max-wait',
+			doc: HELLO,
+			retainDelayMs: 400,
+			retainMaxWaitMs: 600
+		});
+		surface.client.command(range('p1', 11, 11));
+		// Type every 150ms (< 400ms trailing debounce) for ~900ms (> 600ms maxWait).
+		for (let i = 0; i < 6; i++) {
+			await surface.client.request({ name: 'insertText', text: String(i) });
+			await page.waitForTimeout(150);
+		}
+		expect(saved.length).toBeGreaterThan(0);
+		// Awaiting flushDoc() immediately delivers the final characters too.
+		const finalDoc = await surface.client.flushDoc();
+		expect(finalDoc?.children.map(textOf)).toEqual(['Hello world012345']);
+		expect(saved.at(-1)?.children.map(textOf)).toEqual(['Hello world012345']);
 		expect(surface.pageErrors).toEqual([]);
 	});
 

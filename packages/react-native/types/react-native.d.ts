@@ -66,7 +66,12 @@ declare module 'react-native' {
 		onLayout?: (event: LayoutChangeEvent) => void;
 		collapsable?: boolean;
 	}
-	export const View: ComponentType<ViewProps & { ref?: Ref<unknown> }>;
+	export interface ViewInstance {
+		measureInWindow?: (
+			callback: (x: number, y: number, width: number, height: number) => void
+		) => void;
+	}
+	export const View: ComponentType<ViewProps & { ref?: Ref<ViewInstance> }>;
 
 	export interface TextProps extends AccessibilityProps {
 		children?: ReactNode;
@@ -165,6 +170,15 @@ declare module 'react-native' {
 		flatten<T>(style: StyleProp<T>): T;
 	};
 
+	export const Dimensions: {
+		get(dim: 'window' | 'screen'): {
+			readonly width: number;
+			readonly height: number;
+			readonly scale: number;
+			readonly fontScale: number;
+		};
+	};
+
 	export const Platform: {
 		readonly OS: 'ios' | 'android' | 'web' | 'windows' | 'macos';
 		readonly Version: number | string;
@@ -219,7 +233,12 @@ declare module 'react-native' {
 				useNativeDriver: boolean;
 			}
 		): CompositeAnimation;
-		export const View: ComponentType<ViewProps & { ref?: Ref<unknown> }>;
+		export interface ViewInstance {
+			measureInWindow?: (
+				callback: (x: number, y: number, width: number, height: number) => void
+			) => void;
+		}
+		export const View: ComponentType<ViewProps & { ref?: Ref<ViewInstance> }>;
 	}
 
 	export type AppStateStatus = 'active' | 'background' | 'inactive' | 'unknown' | 'extension';

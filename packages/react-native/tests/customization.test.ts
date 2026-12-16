@@ -7,6 +7,7 @@ vi.mock('react-native', () => ({
 	useColorScheme: () => 'light',
 	StyleSheet: { create: <T>(s: T) => s, hairlineWidth: 1 },
 	Platform: { OS: 'ios' },
+	Dimensions: { get: () => ({ width: 400, height: 800, scale: 3, fontScale: 1 }) },
 	Animated: { Value: class {}, View: () => null, timing: () => ({ start() {}, stop() {} }) },
 	Easing: { bezier: () => (t: number) => t, out: () => (t: number) => t, cubic: (t: number) => t },
 	Keyboard: { addListener: () => ({ remove() {} }), dismiss() {} }
@@ -14,6 +15,7 @@ vi.mock('react-native', () => ({
 
 import { createBridgeClient } from '../src/bridgeClient.js';
 import {
+	computeKeyboardOverlap,
 	darkPalette,
 	lightPalette,
 	tokensFromTheme,
@@ -216,5 +218,28 @@ describe('120fps layout opt-in & custom bridge channel', () => {
 
 		expect(await pending).toEqual({ count: 4 });
 		expect(events).toEqual([{ event: 'cardTapped', payload: { id: 'b1' } }]);
+	});
+});
+
+describe('computeKeyboardOverlap (iOS + Android adjustResize + Android edge-to-edge)', () => {
+	it('returns 0 when Android adjustResize already shrank the container above the keyboard', () => {
+		expect(computeKeyboardOverlap(500, { screenY: 500, height: 300 }, 800)).toBe(0);
+		expect(computeKeyboardOverlap(480, { screenY: 500, height: 300 }, 800)).toBe(0);
+	});
+
+	it('returns full keyboard height on Android 15+ / Expo edge-to-edge when the window does not resize', () => {
+		expect(computeKeyboardOverlap(800, { screenY: 500, height: 300 }, 800)).toBe(300);
+	});
+
+	it('subtracts bottom tab bars automatically when containerBottom sits above screen bottom', () => {
+		expect(computeKeyboardOverlap(740, { screenY: 500, height: 300 }, 800)).toBe(240);
+	});
+
+	it('handles iOS full-screen keyboards, closed keyboards, and unmeasured anchors safely', () => {
+		expect(computeKeyboardOverlap(852, { screenY: 516, height: 336 }, 852)).toBe(336);
+		expect(computeKeyboardOverlap(852, { screenY: 852, height: 0 }, 852)).toBe(0);
+		expect(computeKeyboardOverlap(null, { screenY: 516, height: 336 }, 852)).toBe(336);
+		// Fallback when OEM Android reports screenY=0 with valid height
+		expect(computeKeyboardOverlap(800, { screenY: 0, height: 300 }, 800)).toBe(300);
 	});
 });

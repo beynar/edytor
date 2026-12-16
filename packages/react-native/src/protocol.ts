@@ -245,8 +245,10 @@ export type SurfaceInit = {
 	readonly autoFocus?: boolean;
 	/** Post the document back (`surface.doc`) after changes, for crash recovery. Default `true` (off by default in Mode A with offline IndexedDB). */
 	readonly retainDoc?: boolean;
-	/** Debounce delay in ms before posting `surface.doc`. Default 1200 ms. */
+	/** Debounce delay in ms before posting `surface.doc`. Default 300 ms. */
 	readonly retainDelayMs?: number;
+	/** Maximum wait in ms before posting `surface.doc` during continuous typing. Default 1000 ms. */
+	readonly retainMaxWaitMs?: number;
 	readonly user?: CollabUser;
 	/** Arbitrary JSON-serializable options forwarded to custom surface extensions (`bootSurface({ extend })`). */
 	readonly custom?: Readonly<Record<string, unknown>>;
@@ -577,7 +579,7 @@ export type HostToSurfaceMessage =
 	| { readonly type: 'host.readonly'; readonly readonly: boolean }
 	| { readonly type: 'host.insets'; readonly insets: ViewportInsets }
 	| { readonly type: 'host.watchLayout'; readonly enabled: boolean }
-	| { readonly type: 'host.flush' }
+	| { readonly type: 'host.flush'; readonly reqId?: number }
 	| { readonly type: 'host.cmd'; readonly cmd: HostCommand; readonly reqId?: number }
 	| {
 			readonly type: 'host.triggerResults';

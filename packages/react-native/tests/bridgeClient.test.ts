@@ -663,15 +663,36 @@ describe('intents', () => {
 		expect(onDndEvent).toHaveBeenCalledTimes(3);
 	});
 
-	it('sends host.flush on flushDoc() and guards intent.openLink and malformed crdt.update', () => {
+	it('sends host.flush with reqId on flushDoc(), resolves with the latest doc, and falls back safely on crash', async () => {
 		const onOpenLink = vi.fn();
 		const onCrdtUpdate = vi.fn();
-		const h = open({ onOpenLink, onCrdtUpdate });
-		h.client.flushDoc();
-		expect(h.types()).toEqual(['host.flush']);
-
+		const onDocChange = vi.fn();
+		const h = open({ onOpenLink, onCrdtUpdate, onDocChange });
+		const flushed = h.client.flushDoc();
+		const flushMsg = h.sent.at(-1)?.msg;
+		expect(flushMsg).toMatchObject({ type: 'host.flush', reqId: expect.any(Number) });
+		const reqId = (flushMsg as { reqId: number }).reqId;
+		const nextDoc = { children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Saved!' }] }] };
 		h.post(
 			1,
+			{ type: 'surface.doc', doc: nextDoc },
+			{ type: 'surface.ack', reqId, ok: true, result: nextDoc }
+		);
+		expect(await flushed).toEqual(nextDoc);
+		expect(onDocChange).toHaveBeenCalledWith(nextDoc, { docKey: 'a', epoch: 1 });
+
+		// Even if the WebView crashes mid-flush, flushDoc() never rejects and returns the last known doc.
+		const crashFlush = h.client.flushDoc();
+		h.client.handleCrash();
+		expect(await crashFlush).toEqual(nextDoc);
+		// Calling flushDoc() while unhydrated/crashed resolves immediately with the last known doc.
+		expect(await h.client.flushDoc()).toEqual(nextDoc);
+
+		// Rehydrate to verify security guards on openLink & crdt.update.
+		h.ready();
+		h.hydrate(2, 'a');
+		h.post(
+			2,
 			{ type: 'intent.openLink', href: 'javascript:alert(1)' },
 			{ type: 'intent.openLink', href: 'file:///etc/passwd' },
 			{ type: 'intent.openLink', href: 'https://edytor.dev/docs' },

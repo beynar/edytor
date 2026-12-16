@@ -6,16 +6,18 @@
  * (`chrome.styles`), and delegates to Tier 3 overrides (`chrome.components`)
  * when provided.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
 	Animated,
+	Dimensions,
 	Easing,
 	Keyboard,
 	Platform,
 	Pressable,
 	StyleSheet,
 	Text,
-	View
+	View,
+	type ViewInstance
 } from 'react-native';
 import type { MenuItemSnapshot } from '../protocol.js';
 import type { ChromeContext } from './palette.js';
@@ -357,26 +359,77 @@ export const useKeyboardHeight = (): number => {
 };
 
 /**
- * 120fps native-driver keyboard animation hook: tracks keyboard height and
- * animates a negative `translateY` `Animated.Value` synchronized with iOS
- * `keyboardWillShow`/`keyboardWillHide` duration on the UI thread.
+ * Compute how many points of the software keyboard actually overlap the bottom
+ * of `<EdytorChrome>`'s parent container.
+ *
+ * Works identically across:
+ * - iOS (container stays full height → overlap equals keyboard height minus any bottom tab bar)
+ * - Android `adjustResize` (window shrinks above keyboard → `containerBottom <= screenY` → `0`)
+ * - Android 15+ / Expo edge-to-edge (window does NOT shrink → `containerBottom - screenY === height`)
+ */
+export const computeKeyboardOverlap = (
+	containerBottom: number | null,
+	keyboard: { readonly screenY: number; readonly height: number },
+	windowHeight?: number
+): number => {
+	if (!Number.isFinite(keyboard.height) || keyboard.height <= 0) return 0;
+	if (containerBottom === null || !Number.isFinite(containerBottom))
+		return Math.round(keyboard.height);
+	const keyboardTop =
+		Number.isFinite(keyboard.screenY) && keyboard.screenY > 0
+			? keyboard.screenY
+			: typeof windowHeight === 'number' && Number.isFinite(windowHeight) && windowHeight > 0
+				? windowHeight - keyboard.height
+				: containerBottom - keyboard.height;
+	return Math.max(
+		0,
+		Math.min(Math.round(keyboard.height), Math.round(containerBottom - keyboardTop))
+	);
+};
+
+/**
+ * 120fps native-driver keyboard animation hook: tracks the actual overlap
+ * between the software keyboard and `<EdytorChrome>`'s bottom anchor, animating
+ * a negative `translateY` `Animated.Value` synchronized with iOS
+ * `keyboardWillShow`/`keyboardWillHide` and adapting dynamically to Android
+ * both in `adjustResize` and edge-to-edge modes.
  */
 export const useKeyboardAnimation = (
-	enabled: boolean
-): { readonly height: number; readonly translateY: Animated.Value } => {
+	enabled: boolean,
+	anchorRef?: RefObject<ViewInstance | null>
+): {
+	readonly height: number;
+	readonly translateY: Animated.Value;
+	readonly remeasure: () => void;
+} => {
 	const [height, setHeight] = useState(0);
 	const translateY = useRef(new Animated.Value(0)).current;
-	useEffect(() => {
-		if (!enabled) {
-			translateY.setValue(0);
-			setHeight(0);
-			return;
-		}
-		const ios = Platform.OS === 'ios';
-		const animateTo = (nextHeight: number, duration?: number) => {
-			setHeight(nextHeight);
-			const target = ios ? -nextHeight : 0;
-			if (ios && typeof duration === 'number' && duration > 0) {
+	const containerBottomRef = useRef<number | null>(null);
+	const lastKbRef = useRef<{ screenY: number; height: number } | null>(null);
+	const enabledRef = useRef(enabled);
+	enabledRef.current = enabled;
+
+	const applyOverlap = useCallback(
+		(kb: { screenY: number; height: number } | null, duration?: number) => {
+			if (!enabledRef.current || !kb || kb.height <= 0) {
+				setHeight(0);
+				if (Platform.OS === 'ios' && typeof duration === 'number' && duration > 0) {
+					Animated.timing(translateY, {
+						toValue: 0,
+						duration,
+						easing: Easing.bezier(0.38, 0.7, 0.125, 1),
+						useNativeDriver: true
+					}).start();
+				} else {
+					translateY.setValue(0);
+				}
+				return;
+			}
+			const winH = Dimensions?.get?.('window')?.height;
+			const overlap = computeKeyboardOverlap(containerBottomRef.current, kb, winH);
+			setHeight(overlap);
+			const target = -overlap;
+			if (Platform.OS === 'ios' && typeof duration === 'number' && duration > 0) {
 				Animated.timing(translateY, {
 					toValue: target,
 					duration,
@@ -386,19 +439,61 @@ export const useKeyboardAnimation = (
 			} else {
 				translateY.setValue(target);
 			}
+		},
+		[translateY]
+	);
+
+	const remeasure = useCallback(() => {
+		anchorRef?.current?.measureInWindow?.((_x, y, _w, h) => {
+			const nextBottom = y + h;
+			if (!Number.isFinite(nextBottom)) return;
+			containerBottomRef.current = nextBottom;
+			if (lastKbRef.current) applyOverlap(lastKbRef.current);
+		});
+	}, [anchorRef, applyOverlap]);
+
+	useEffect(() => {
+		if (!enabled) {
+			lastKbRef.current = null;
+			translateY.setValue(0);
+			setHeight(0);
+			return;
+		}
+		const ios = Platform.OS === 'ios';
+		const onShow = (event: {
+			endCoordinates: { screenY: number; height: number };
+			duration?: number;
+		}) => {
+			const kb = {
+				screenY: event.endCoordinates.screenY,
+				height: event.endCoordinates.height
+			};
+			lastKbRef.current = kb;
+			// Measure the anchor right away if available so Android adjustResize vs edge-to-edge is exact.
+			const measure = anchorRef?.current?.measureInWindow;
+			if (measure) {
+				measure.call(anchorRef.current, (_x, y, _w, h) => {
+					const bottom = y + h;
+					if (Number.isFinite(bottom)) containerBottomRef.current = bottom;
+					applyOverlap(kb, event.duration);
+				});
+			} else {
+				applyOverlap(kb, event.duration);
+			}
 		};
-		const show = Keyboard.addListener(ios ? 'keyboardWillShow' : 'keyboardDidShow', (event) =>
-			animateTo(event.endCoordinates.height, event.duration)
-		);
-		const hide = Keyboard.addListener(ios ? 'keyboardWillHide' : 'keyboardDidHide', (event) =>
-			animateTo(0, event.duration)
-		);
+		const onHide = (event: { duration?: number }) => {
+			lastKbRef.current = null;
+			applyOverlap(null, event.duration);
+		};
+		const show = Keyboard.addListener(ios ? 'keyboardWillShow' : 'keyboardDidShow', onShow);
+		const hide = Keyboard.addListener(ios ? 'keyboardWillHide' : 'keyboardDidHide', onHide);
 		return () => {
 			show.remove();
 			hide.remove();
 		};
-	}, [enabled, translateY]);
-	return { height, translateY };
+	}, [enabled, anchorRef, applyOverlap, translateY]);
+
+	return { height, translateY, remeasure };
 };
 
 export const styles = StyleSheet.create({

@@ -61,4 +61,4 @@ export {
 	type TextButtonSlotProps,
 	type ToolbarButtonSlotProps
 } from './palette.js';
-export { useKeyboardAnimation, useKeyboardHeight } from './parts.js';
+export { computeKeyboardOverlap, useKeyboardAnimation, useKeyboardHeight } from './parts.js';

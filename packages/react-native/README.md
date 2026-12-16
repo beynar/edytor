@@ -200,7 +200,7 @@ const blocks = useEdytorState(bridge, (state) => state.doc.blocks);
 
 Also `useEdytorTrigger`, `useEdytorBlockMenu`, `useEdytorTable`, `useEdytorFind`, `useEdytorLink` and `useEdytorLayout`. Each re-renders only when its own slice changes.
 
-**Keyboard.** `EdytorChrome` reads React Native's keyboard events on iOS and assumes `adjustResize` on Android. If something else moves your layout (`react-native-keyboard-controller`, `adjustNothing`), pass the covered height yourself with `keyboardHeight`. Pass `bottomInset` from `react-native-safe-area-context` for the home indicator. The chrome tells the page how much of its bottom is covered, so the caret scrolls into view above it.
+**Keyboard.** `EdytorChrome` tracks React Native's keyboard events on iOS (animated at 120fps on the native UI thread) and measures the real keyboard overlap against its container bottom on Android, so both classic `adjustResize` and edge-to-edge windows (Android 15+ / Expo 58) work automatically. If something else moves your layout (`react-native-keyboard-controller`), pass the covered height yourself with `keyboardHeight`. Pass `bottomInset` from `react-native-safe-area-context` for the home indicator. The chrome tells the page how much of its bottom is covered, so the caret scrolls into view above it.
 
 **Mentions and page links.** Turn them on with `plugins={{ mention: true, pageLink: true }}` and answer the searches:
 
@@ -286,9 +286,23 @@ import { DEFAULT_TOOLBAR, EdytorChrome } from '@edytor/react-native/chrome';
 />;
 ```
 
-## Recovery
+## Recovery & saving before leaving a screen
 
-iOS and Android can kill a WebView's process under memory pressure. `<EdytorView>` flushes pending edits automatically when the app moves to the background (`AppState` → `inactive`/`background`, or call `ref.current?.flushDoc()`), and on process termination reloads the page and rebuilds the document from the last content it reported (a Mode B document from its CRDT state, a Mode A document from its room). `onRecovered` tells you it happened. Set `retainDoc={false}` to opt out for very large documents.
+Edits are posted to `onDocChange` after a short `300 ms` pause (configurable via `retainDelayMs`) and at least once every `1000 ms` during continuous typing (`retainMaxWaitMs`).
+
+iOS and Android can kill a WebView's process under memory pressure. `<EdytorView>` flushes pending edits automatically when the app moves to the background (`AppState` → `inactive`/`background`, plus `visibilitychange`/`pagehide`), and on process termination reloads the page and rebuilds the document from the last content it reported (a Mode B document from its CRDT state, a Mode A document from its room). `onRecovered` tells you it happened. Set `retainDoc={false}` to opt out for very large documents.
+
+Because React Native tears down the native WebView immediately when a screen unmounts, await `ref.current?.flushDoc()` before navigating away (for example in React Navigation's `beforeRemove` listener) if you must guarantee zero loss of the last 300 ms of typing:
+
+```tsx
+useEffect(() => {
+	const unsub = navigation.addListener('beforeRemove', (e) => {
+		e.preventDefault();
+		void editorRef.current?.flushDoc().finally(() => navigation.dispatch(e.data.action));
+	});
+	return unsub;
+}, [navigation]);
+```
 
 ## Debugging
 

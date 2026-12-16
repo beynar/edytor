@@ -112,13 +112,15 @@ type Session = {
 	onMessage(message: HostToSurfaceMessage): void;
 	/** Publish the state and the layout now; `reveal` scrolls the caret clear of the keyboard. */
 	publishNow(reveal?: boolean): void;
-	flushDoc(): void;
+	flushDoc(reqId?: number): void;
 	setWatchLayout(enabled: boolean): void;
 	destroy(): void;
 };
 
 /** The pause after the last change before the document is posted for crash recovery. */
-const DEFAULT_RETAIN_DELAY_MS = 1200;
+const DEFAULT_RETAIN_DELAY_MS = 300;
+/** Maximum delay before posting `surface.doc` during continuous typing. */
+const DEFAULT_RETAIN_MAX_WAIT_MS = 1000;
 
 export const bootSurface = (options: BootOptions): void => {
 	const wrapper = document.getElementById('edytor-root');
@@ -298,18 +300,34 @@ export const bootSurface = (options: BootOptions): void => {
 			typeof init.retainDelayMs === 'number' && init.retainDelayMs >= 0
 				? init.retainDelayMs
 				: DEFAULT_RETAIN_DELAY_MS;
+		const retainMaxWait =
+			typeof init.retainMaxWaitMs === 'number' && init.retainMaxWaitMs >= retainDelay
+				? init.retainMaxWaitMs
+				: Math.max(retainDelay, DEFAULT_RETAIN_MAX_WAIT_MS);
 		let retainTimer: ReturnType<typeof setTimeout> | undefined;
+		let retainMaxTimer: ReturnType<typeof setTimeout> | undefined;
 		let retainPending = false;
+		const clearRetainTimers = () => {
+			if (retainTimer !== undefined) {
+				clearTimeout(retainTimer);
+				retainTimer = undefined;
+			}
+			if (retainMaxTimer !== undefined) {
+				clearTimeout(retainMaxTimer);
+				retainMaxTimer = undefined;
+			}
+		};
 		const retain = () => {
-			if (retainTimer !== undefined) clearTimeout(retainTimer);
-			retainTimer = undefined;
-			if (!alive || !retainPending) return;
+			clearRetainTimers();
+			if (!alive || !retainPending) return null;
 			retainPending = false;
+			const doc = editor.doc.toJSON();
 			post({
 				type: 'surface.doc',
-				doc: editor.doc.toJSON(),
+				doc,
 				...(collab ? { state: collab.encodeState() } : {})
 			});
+			return doc;
 		};
 		const offChange = editor.onChange((change) => {
 			if (!change.local) {
@@ -330,6 +348,7 @@ export const bootSurface = (options: BootOptions): void => {
 			retainPending = true;
 			if (retainTimer !== undefined) clearTimeout(retainTimer);
 			retainTimer = setTimeout(retain, retainDelay);
+			if (retainMaxTimer === undefined) retainMaxTimer = setTimeout(retain, retainMaxWait);
 		});
 
 		const isInnerControl = (target: EventTarget | null) =>
@@ -378,6 +397,10 @@ export const bootSurface = (options: BootOptions): void => {
 				bridge.flush();
 			}
 		};
+		const onPageHide = () => {
+			retain();
+			bridge.flush();
+		};
 		/** A link is opened by the host, never by the page. */
 		const onClick = (event: MouseEvent) => {
 			const link = (event.target as Element | null)?.closest?.('a[href]');
@@ -397,6 +420,7 @@ export const bootSurface = (options: BootOptions): void => {
 		window.addEventListener('scroll', onScroll, { passive: true });
 		window.addEventListener('resize', onScroll);
 		document.addEventListener('visibilitychange', onHidden);
+		window.addEventListener('pagehide', onPageHide);
 		wrapper.addEventListener('click', onClick);
 		const resize = new ResizeObserver(markLayoutDirty);
 		resize.observe(wrapper);
@@ -407,8 +431,16 @@ export const bootSurface = (options: BootOptions): void => {
 			controllers,
 			collab,
 			publishNow,
-			flushDoc() {
-				retain();
+			flushDoc(reqId) {
+				const flushed = retain();
+				if (reqId !== undefined) {
+					post({
+						type: 'surface.ack',
+						reqId,
+						ok: true,
+						result: flushed ?? editor.doc.toJSON()
+					});
+				}
 				bridge.flush();
 			},
 			setWatchLayout(enabled) {
@@ -482,6 +514,7 @@ export const bootSurface = (options: BootOptions): void => {
 				window.removeEventListener('scroll', onScroll);
 				window.removeEventListener('resize', onScroll);
 				document.removeEventListener('visibilitychange', onHidden);
+				window.removeEventListener('pagehide', onPageHide);
 				wrapper.removeEventListener('click', onClick);
 				if (dnd) {
 					host.removeEventListener('edytor:dnd', onDndEvent);
@@ -542,7 +575,10 @@ export const bootSurface = (options: BootOptions): void => {
 				hostWatchingLayout = message.enabled;
 				return session?.setWatchLayout(message.enabled);
 			case 'host.flush':
-				return session?.flushDoc();
+				if (session) return session.flushDoc(message.reqId);
+				if (message.reqId !== undefined)
+					post({ type: 'surface.ack', reqId: message.reqId, ok: true, result: null });
+				return;
 			case 'host.cmd':
 				if (!session) {
 					if (message.reqId !== undefined)

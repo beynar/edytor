@@ -4,12 +4,30 @@ description: What each release changed, breaking changes first, migrating from v
 icon: circle-arrow-up
 ---
 
+- **Upgrading from `10.0`–`10.2` to `10.3.0`?** Start with [10.3.0](#1030) below — 100% wire generation 12 compatible with zero data migration and zero breaking changes.
 - **Upgrading from `10.0` or `10.1` to `10.2.0`?** Start with [10.2.0](#1020) below — 100% wire generation 12 compatible with zero data migration (Svelte peer floor raised to `^5.29.0` for `{@attach}`).
 - **Upgrading from 9.x to `10.0.0`?** Start with [10.0.0](#1000) below — wire generation 12 and `edytor/migrate` remain compatible, while JSON defaults flip to canonical v9 `JsonDoc`, deprecated mark-based suggestions are removed in favor of `edytor/review` + `edytor/ai`, and `CommentThread` is unified across all entry points.
 - **Upgrading from v8 to v9/v10?** Read [9.0.0](#900) and [10.0.0](#1000) and use [`edytor/migrate`](#migrating-v8-documents-with-edytormigrate) to upgrade stored JSON, live backends, or Yjs v14 documents idempotently.
 - **Upgrading between earlier releases?** Read [Upgrading between pre-releases](#upgrading-between-pre-releases), from the section named after your current version up.
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
+
+## 10.3.0
+
+Touch & mobile editing polish, long-press drag-and-drop, CRDT claim lineage hardening, and the initial release candidate of `@edytor/react-native`.
+
+**Wire and data compatibility:** 100% compatible with Yjs v14 wire generation `12`, existing Durable Object rooms, IndexedDB stores, and JSON documents. **No data migration is required.**
+
+### New
+
+- **`@edytor/react-native` (release candidate):** Official React Native package hosting the real Edytor surface in a prewarmed local WebView with 100% native React Native chrome (toolbar, block menu, slash/mention/link sheets, table actions, custom block extension API, and optional WebView/native-bridge collaboration).
+- **Touch long-press drag-and-drop (`dndPlugin()`):** Long-pressing a block on touch devices lifts it cleanly into a block drag with edge auto-scroll, without colliding with expanded text selection or vertical page scrolling.
+
+### Fixed
+
+- **Mobile & iOS WKWebView input, focus, and scroll:** Fixed autocapitalization on new blocks, empty list item Enter exit on mobile virtual keyboards, focusing blocks containing only an inline mention/atom, spurious scroll jumps when checking checkboxes or opening the virtual keyboard, and unwanted void-block or multi-cell table selection during touch scrolls.
+- **Tables & drag previews:** Crisp outer table corners without inner cell rounding artifacts, clean trailing paragraph insertion below tables and island blocks, and accurate drag previews across block types.
+- **CRDT undo & claim lineage:** Prevented split-step claim relocations and merged remote updates from attributing an independent peer's merge+split claim to another peer's undo step.
 
 ## 10.2.0
 

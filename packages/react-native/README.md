@@ -11,7 +11,7 @@
 | `@edytor/react-native` (`core` surface — local documents)             | 282.6 KB | 104.6 KB |
 | `@edytor/react-native/full` (`full` surface — CRDT, sync, suggesting) | 503.4 KB | 185.0 KB |
 
-Both surfaces hold no Svelte and no React, and the default entry only imports `core` (local apps never bundle `full`). The numbers are for Edytor 10.2.0; `pnpm build:surface` prints them again.
+Both surfaces hold no Svelte and no React, and the default entry only imports `core` (local apps never bundle `full`). The numbers are for Edytor 10.3.0; `pnpm build:surface` prints them again.
 
 ## Install
 

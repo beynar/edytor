@@ -1,6 +1,6 @@
 {
 	"name": "@edytor/react-native",
-	"version": "0.1.0",
+	"version": "0.1.0-rc.1",
 	"description": "Edytor for React Native: the real editor in a prewarmed local WebView, with 100% native chrome.",
 	"license": "MIT",
 	"type": "module",
@@ -65,7 +65,7 @@
 		"prepack": "node scripts/build-surface.mjs && node scripts/run.mjs tsc -p tsconfig.build.json"
 	},
 	"peerDependencies": {
-		"edytor": ">=10.2.0",
+		"edytor": ">=10.3.0 <11",
 		"expo-haptics": "*",
 		"react": "^18.2.0 || ^19.0.0",
 		"react-native": ">=0.74.0",

@@ -437,7 +437,11 @@ export const richTextPlugin = (): Plugin => (editor) => {
 				isList = isListType(bt),
 				todoData = (t: string) => (isTodoType(t) ? { checked: false } : undefined);
 			if (!nextType) {
-				if (!len && (isList || bt === 'quote' || bt === 'callout')) {
+				if (
+					(!len || (isList && !/\S/.test(d.textOf(id)))) &&
+					(isList || bt === 'quote' || bt === 'callout')
+				) {
+					if (len) tx.splice(id, 0, len);
 					if (!(nonContainerParent(ed, d, id) && outdentInTx(ed, tx, id)))
 						tx.patch(id, { type: def, data: RESET_BLOCK_DATA[bt] });
 					return (sel0(tx, id), true);

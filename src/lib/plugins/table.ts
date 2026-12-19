@@ -1149,7 +1149,7 @@ export const tablePlugin =
 									if (!e.button && e.shiftKey && box()?.tableId === tid) stopEv(e);
 								}) as EventListener,
 								[`${PE}down`]: ((e: PointerEvent) => {
-									const start = !e.button ? cellIdOf(e.target) : null;
+									const start = !e.button && e.pointerType !== 'touch' ? cellIdOf(e.target) : null;
 									if (!start) return;
 									if (e.shiftKey) {
 										const ids = rectCells(),

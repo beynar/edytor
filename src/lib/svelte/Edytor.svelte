@@ -6,11 +6,18 @@
 	import { BROWSER } from 'esm-env';
 	import { onDestroy, untrack, type Snippet } from 'svelte';
 	import { createEditor } from '../core/editor.js';
-	import type { DocBackend, Editor, JsonDoc, KeyHandler, Plugin } from '../core/types.js';
+	import type {
+		BlockDef,
+		DocBackend,
+		Editor,
+		JsonDoc,
+		KeyHandler,
+		MarkDef,
+		Plugin
+	} from '../core/types.js';
 	import { staticTreeFromEditor } from '../ssr/tree.js';
 	import {
-		adaptBlocks,
-		adaptMarks,
+		adaptDefs,
 		attachEdytor,
 		setEdytorContext,
 		type SvelteBlockDef,
@@ -74,8 +81,8 @@
 				backend,
 				initial,
 				plugins,
-				blocks: adaptBlocks(blocks),
-				marks: adaptMarks(marks),
+				blocks: adaptDefs<SvelteBlockDef, BlockDef>(blocks, true),
+				marks: adaptDefs<SvelteMarkDef, MarkDef>(marks),
 				keymap,
 				defaultBlockType,
 				placeholder,
@@ -91,15 +98,12 @@
 		if (ro !== lastRo) ed.readonly = lastRo = ro;
 	});
 
-	const attach = (node: HTMLDivElement) =>
-		untrack(() => attachEdytor(ed, node, autocorrect, autocomplete));
-
 	onDestroy(ed.destroy);
 </script>
 
 <div
 	{id}
-	class={className ?? ''}
+	class={`${className ?? ''}`}
 	data-edytor=""
 	aria-label={ariaLabel}
 	aria-labelledby={ariaLabelledby}
@@ -107,7 +111,7 @@
 	translate={translate ?? 'no'}
 	spellcheck={spellcheck ?? true}
 	{autocapitalize}
-	{@attach attach}
+	{@attach (node) => attachEdytor(ed, node, autocorrect, autocomplete)}
 >
 	{#if !BROWSER && ssr !== false}
 		<SsrNodes nodes={staticTreeFromEditor(ed)} />

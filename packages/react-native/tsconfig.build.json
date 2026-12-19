@@ -1,0 +1,12 @@
+{
+	// `pnpm build`: `src/` to `dist/` (standard ESM JS via react-jsx + declarations beside it).
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"jsx": "react-jsx",
+		"noEmit": false,
+		"declaration": true,
+		"outDir": "dist",
+		"rootDir": "src"
+	},
+	"include": ["src/**/*.ts", "src/**/*.tsx", "types/*.d.ts"]
+}

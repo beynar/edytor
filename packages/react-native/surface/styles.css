@@ -1,0 +1,172 @@
+/*
+ * The surface's own CSS: the tokens the Notion theme reads, and the resets a
+ * full-screen mobile WebView needs. `edytor/themes/notion.css` and the chrome's
+ * `tokens.css` come before it in the bundle; the host's theme comes after it, in
+ * `<style id="edytor-init-theme">`.
+ */
+:root {
+	color-scheme: light;
+	--background: #ffffff;
+	--foreground: #2c2c2b;
+	--popover: #ffffff;
+	--muted: #f5f5f4;
+	--muted-foreground: #6f6e69;
+	--accent: #f0efed;
+	--border: #e6e5e2;
+	--ring: #2383e2;
+	--primary: #2383e2;
+	--destructive: #d4443b;
+	--radius: 10px;
+	--edytor-kb-inset: 0px;
+	--edytor-inset-top: 0px;
+	--edytor-inset-right: 0px;
+	--edytor-inset-bottom: 0px;
+	--edytor-inset-left: 0px;
+}
+
+:root.dark {
+	color-scheme: dark;
+	--background: #191919;
+	--foreground: #e6e6e5;
+	--popover: #252525;
+	--muted: #262626;
+	--muted-foreground: #9b9a97;
+	--accent: #2f2f2f;
+	--border: #373737;
+	--ring: #4c9eeb;
+	--primary: #4c9eeb;
+	--destructive: #f0655d;
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+html {
+	height: 100%;
+	-webkit-text-size-adjust: 100%;
+	text-size-adjust: 100%;
+	background: var(--background);
+}
+
+body {
+	min-height: 100%;
+	margin: 0;
+	padding: 0;
+	background: var(--background);
+	color: var(--foreground);
+	overscroll-behavior: none;
+	-webkit-tap-highlight-color: transparent;
+	-webkit-touch-callout: none;
+	word-break: break-word;
+	overflow-wrap: anywhere;
+}
+
+/* The host's font and size, when its theme sets them. */
+:root .edytor-notion.edytor-notion {
+	--notion-font: var(
+		--edytor-rn-font,
+		ui-sans-serif,
+		-apple-system,
+		BlinkMacSystemFont,
+		'Segoe UI',
+		Roboto,
+		Helvetica,
+		Arial,
+		sans-serif
+	);
+	--notion-mono: var(--edytor-rn-mono, ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace);
+	font-size: var(--edytor-rn-font-size, 16px);
+}
+
+/* The page: the safe area around it, and room for the keyboard and the native
+   chrome below it, so the last line can always scroll above them.
+   Padding lives on [data-edytor] (not #edytor-root) with a generous bottom tap
+   zone so tapping below a trailing table, image, code block or custom island
+   always hits the editor host and appends a fresh paragraph. */
+#edytor-root {
+	display: flex;
+	flex-direction: column;
+	min-height: 100vh;
+	min-height: 100dvh;
+}
+
+[data-edytor] {
+	flex: 1 0 auto;
+	outline: none;
+	min-height: 1.5em;
+	padding-top: calc(var(--edytor-rn-pad-y, 16px) + var(--edytor-inset-top));
+	padding-right: calc(var(--edytor-rn-pad-x, 16px) + var(--edytor-inset-right));
+	padding-bottom: calc(
+		max(var(--edytor-rn-pad-y, 16px), 120px) + var(--edytor-inset-bottom) +
+			var(--edytor-kb-inset, 0px)
+	);
+	padding-left: calc(var(--edytor-rn-pad-x, 16px) + var(--edytor-inset-left));
+	-webkit-user-select: text;
+	user-select: text;
+	caret-color: var(--primary);
+}
+
+/* A touch on an editor's own control is a tap, never a double-tap zoom. */
+[data-edytor] :is(button, input, select, label, [role='button']) {
+	touch-action: manipulation;
+}
+
+/* Touch long-press block selection & drag-and-drop feedback. */
+[data-edytor][data-edytor-dnd-active='true'] {
+	-webkit-user-select: none;
+	user-select: none;
+	-webkit-touch-callout: none;
+	touch-action: none;
+}
+
+[data-edytor] [data-edytor-block] {
+	transition: opacity 140ms ease;
+}
+
+[data-edytor] [data-edytor-block][data-edytor-selected='true']:not([data-edytor-table-cell]) {
+	box-shadow: inset 0 0 0 1.5px var(--ring);
+}
+
+[data-edytor-drag-preview='touch'] {
+	will-change: left, top;
+	-webkit-user-select: none;
+	user-select: none;
+	-webkit-touch-callout: none;
+}
+
+/* Auto height: the native view takes the content's height, the page never scrolls. */
+:root.edytor-auto-height,
+:root.edytor-auto-height body {
+	height: auto;
+	min-height: 0;
+	overflow: hidden;
+}
+
+:root.edytor-auto-height #edytor-root {
+	min-height: 0;
+}
+
+:root.edytor-auto-height [data-edytor] {
+	flex: 0 0 auto;
+	padding-bottom: calc(var(--edytor-rn-pad-y, 16px) + 40px);
+}
+
+/* Images and embeds never widen the page on a phone. */
+[data-edytor] :is(img, video, iframe) {
+	max-width: 100%;
+}
+
+/* Wide tables scroll smoothly horizontally inside the block without widening the page. */
+[data-edytor] .v9-table-scroll {
+	-webkit-overflow-scrolling: touch;
+	overscroll-behavior-x: contain;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	* {
+		scroll-behavior: auto !important;
+	}
+}

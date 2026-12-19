@@ -34,12 +34,14 @@ import {
 	bindEvents,
 	BLOCK_ATTR,
 	blockIdOf,
+	CHILDREN_ATTR,
 	CONTENT_ATTR,
 	CONTROL_ATTR,
 	domToPoint,
 	edAttr,
 	elOf,
 	EMPTY_ATTR,
+	ga,
 	hostAttr,
 	hostClosest,
 	isCe,
@@ -61,6 +63,7 @@ type DocCaret = Document & {
 };
 
 const LINK_SEL = 'a[href]';
+const OBJ = '\uFFFC';
 const INTERACTIVE_SEL =
 	`button,input,select,textarea,[${CONTROL_ATTR}],` +
 	'button,link,checkbox,switch,tab,menuitem,option,slider'.replace(/\w+/g, '[role="$&"]');
@@ -90,9 +93,14 @@ export const attachPointer = (
 	contentOf: (id: BlockId) => HTMLElement | undefined
 ): (() => void) => {
 	const doc = edDoc(editor),
-		d0 = docOf(host);
+		d0 = docOf(host),
+		cpOf = (e: MouseEvent) => caretPointFromEvent(host, e),
+		readSel = () => readDomSelection(host),
+		lastBlk = () => blockOrder(doc).at(-1),
+		hAttr = (t: EventTarget | null, a: string) => hostAttr(host, t, a);
 	let dragging: boolean | undefined,
 		justDragged: boolean | undefined,
+		touchTap: boolean | undefined,
 		dragAnchor: Point | null | false | undefined;
 
 	const hitVoid = (id: BlockId | null, target: EventTarget | null) =>
@@ -105,7 +113,7 @@ export const attachPointer = (
 			const el = elOf(e.target);
 			if (closestAttr(el, EMPTY_ATTR)) return true;
 			if (id || !contains(host, el)) return false;
-			const lastId = blockOrder(doc).at(-1),
+			const lastId = lastBlk(),
 				lastEl = lastId && closestAttr(contentOf(lastId), BLOCK_ATTR),
 				r = lastEl && rectOf(lastEl);
 			return !r || (!r.height && !r.bottom) || e.clientY >= r.bottom;
@@ -117,8 +125,7 @@ export const attachPointer = (
 			return (
 				closest(t, INTERACTIVE_SEL) ||
 				((a = closest(t, LINK_SEL)) &&
-					(!(c = hostAttr(host, a, CONTENT_ATTR)) ||
-						(!isCe(c) && closest(a, '[contenteditable="false"]'))))
+					(!(c = hAttr(a, CONTENT_ATTR)) || (!isCe(c) && closest(a, '[contenteditable="false"]'))))
 			);
 		};
 
@@ -126,21 +133,22 @@ export const attachPointer = (
 		const { target: t, shiftKey, detail } = e,
 			finish = (sel?: Selection | false | ''): true => {
 				stopCap(editor);
-				if (sel) setSelOf(editor, sel);
 				prevent(e);
 				focusNoScroll(host);
+				if (sel) setSelOf(editor, sel);
 				return true;
 			};
 		const anchor = shiftKey && selAnchor(),
 			ro = isReadonly(editor),
 			id = blockIdOf(host, t);
-		if (!ro && id && hostAttr(host, t, edAttr('empty-body'))) {
+		if (!ro && id && hAttr(t, edAttr('empty-body'))) {
 			const first = childrenOf(doc, id)[0];
 			if (!first) insertDefault(id, 0);
 			return finish(first && edgeSel(editor, first, true));
 		}
 		if (hitVoid(id, t)) return finish(stopSel(editor, id!, true));
-		const atomEl = id && detail < 2 && hostAttr(host, t, ATOM_ATTR),
+		const ok = id && detail < 2,
+			atomEl = ok && hAttr(t, ATOM_ATTR),
 			pt = atomEl && domToPoint(host, atomEl, 0);
 		if (pt)
 			return (
@@ -150,7 +158,7 @@ export const attachPointer = (
 		if (detail >= 3 && id) return finish(edgeSel(editor, id, false, true));
 
 		if (belowLast(e, id)) {
-			const lastId = blockOrder(doc).at(-1),
+			const lastId = lastBlk(),
 				topKids = childrenOf(doc),
 				lastTop = topKids.at(-1),
 				needNew =
@@ -162,11 +170,35 @@ export const attachPointer = (
 			if (needNew) insertDefault(null, topKids.length, lastId ? undefined : 'materialize');
 			return finish(!needNew && lastId && stopSel(editor, lastId, false, anchor));
 		}
-		const shiftPt = allowShift && anchor && caretPointFromEvent(host, e);
+		// WebKit touch taps beside a trailing/sole inline atom (contenteditable=false)
+		// skip the block entirely; Mobile Chromium can keep a stale atom selection.
+		const txt =
+			ok &&
+			!shiftKey &&
+			(touchTap || !allowShift) &&
+			ga(elOf(t), CHILDREN_ATTR) == null &&
+			blockText(doc, id);
+		if (txt && txt.includes(OBJ)) {
+			const cp = cpOf(e),
+				inBlk = cp?.block === id,
+				o = cp?.offset!;
+			let s: Selection;
+			if (
+				touchTap
+					? !inBlk || txt[o - 1] === OBJ || txt[o] === OBJ
+					: !isRange((s = readSel())) || s.focus.block !== id
+			)
+				return finish(inBlk ? rangeSelection(cp!, cp!) : edgeSel(editor, id!, false));
+		}
+		const shiftPt = allowShift && anchor && cpOf(e);
 		return !!shiftPt && finish(rangeSelection(anchor, shiftPt));
 	};
 
-	const cancelDrag = () => ((dragging = false), (dragAnchor = null)),
+	const cancelDrag = (ev?: unknown) => (
+			(dragging = false),
+			(dragAnchor = null),
+			ev && (touchTap = false)
+		),
 		primary = <E extends MouseEvent>(fn: (e: E) => unknown): EventListener =>
 			((e: E) => !e.button && !isCtrl(e.target) && fn(e)) as EventListener;
 
@@ -174,11 +206,12 @@ export const attachPointer = (
 		pointerdown: primary((e: PointerEvent) => {
 			const { target: t, detail } = e;
 			dragging = justDragged = false;
+			touchTap = e.pointerType === 'touch';
 			const id = blockIdOf(host, t),
 				special = hitVoid(id, t) || (detail >= 3 && id);
-			if (special || belowLast(e, id)) return special && handleSpecial(e);
+			if (special || belowLast(e, id)) return special && !touchTap && handleSpecial(e);
 			dragging = true;
-			dragAnchor = caretPointFromEvent(host, e) || selAnchor();
+			dragAnchor = cpOf(e) || selAnchor();
 		}),
 		pointercancel: cancelDrag,
 		dragstart: cancelDrag,
@@ -194,7 +227,7 @@ export const attachPointer = (
 			} else handleSpecial(e);
 		}),
 		dblclick: primary(() => {
-			const r = orderedRange(doc, readDomSelection(host) ?? selectionOf(editor));
+			const r = orderedRange(doc, readSel() ?? selectionOf(editor));
 			if (!r) return;
 			const { start, end } = r,
 				sb = start.block;
@@ -221,8 +254,8 @@ export const attachPointer = (
 			const anchor = dragAnchor;
 			cancelDrag();
 			stopCap(editor);
-			const domSel = readDomSelection(host),
-				endPt = !isExpanded(domSel) && anchor && caretPointFromEvent(host, e),
+			const domSel = readSel(),
+				endPt = !isExpanded(domSel) && anchor && cpOf(e),
 				next = endPt && endPt.block !== anchor!.block ? rangeSelection(anchor!, endPt) : domSel;
 			if (next || (isReadonly(editor) && selAnchor())) {
 				setSelOf(editor, next);

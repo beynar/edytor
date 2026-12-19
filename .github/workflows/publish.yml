@@ -1,14 +1,14 @@
-# Publishes the package to npm when a version tag (`v0.1.0-next.14`) is pushed.
+# Publishes `edytor` on `v*` tags and `@edytor/react-native` on `rn-v*` tags.
 # Trusted publishing (OIDC): npm trusts this workflow of beynar/edytor, no token.
-# A pre-release (`-next.N`) goes under the `next` dist-tag; a release
-# candidate (`-rc.N`) and a release under `latest`. Nothing is published unless CI (`ci.yml`, called here on
-# the tagged commit with the Chromium lane) passed: the gate lanes count
-# operations instead of timing them (CC-05), so they hold on shared runners.
+# For `edytor`: `-next.N` goes under `next`; `-rc.N` and stable under `latest`.
+# For `@edytor/react-native`: `-rc.N` goes under `rc`, `-next.N` under `next`, stable under `latest`.
+# Nothing is published unless CI (`ci.yml`, called here on the tagged commit with
+# browsers enabled) passed.
 name: Publish
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'rn-v*']
 
 permissions:
   contents: read
@@ -21,6 +21,7 @@ jobs:
       browsers: true
 
   publish:
+    if: startsWith(github.ref_name, 'v')
     needs: ci
     runs-on: ubuntu-latest
     permissions:
@@ -43,3 +44,35 @@ jobs:
         run: |
           tag=$(node -p '/-next\./.test(require("./package.json").version) ? "next" : "latest"')
           npm publish --tag "$tag"
+
+  publish-react-native:
+    if: startsWith(github.ref_name, 'rn-v')
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+      - name: The tag names @edytor/react-native's version
+        run: test "$GITHUB_REF_NAME" = "rn-v$(node -p 'require("./packages/react-native/package.json").version')"
+      - name: Build, lint, and dry-run pack @edytor/react-native
+        run: |
+          pnpm package
+          pnpm --dir packages/react-native build
+          pnpm exec publint packages/react-native --strict
+          npm --prefix packages/react-native pack --dry-run
+      - name: Publish @edytor/react-native
+        working-directory: packages/react-native
+        run: |
+          tag=$(node -p 'const v = require("./package.json").version; /-rc\./.test(v) ? "rc" : /-next\./.test(v) ? "next" : "latest"')
+          npm publish --access public --tag "$tag"

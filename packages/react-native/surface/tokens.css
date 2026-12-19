@@ -1,0 +1,152 @@
+/*
+ * The editor on shadcn's tokens: `edytor/themes/notion.css`'s variables
+ * (`--notion-*`, `--edytor-*`) read your app's shadcn-svelte theme
+ * (`--background`, `--foreground`, `--popover`, `--muted`, `--accent`,
+ * `--border`, `--ring`, `--primary`, `--destructive`, `--radius`), so one
+ * token set, in `:root` and `.dark`, paints the page, the blocks and every
+ * menu, panel and card. Edit the tokens in your app's CSS, not here.
+ *
+ * `:root .edytor-notion` outranks the theme's own `.edytor-notion`, whatever
+ * order the two files load in.
+ */
+:root .edytor-notion {
+	--notion-text: var(--foreground);
+	--notion-text-secondary: var(--muted-foreground);
+	--notion-placeholder: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+	--notion-border: var(--border);
+	--notion-hover: var(--accent);
+	--notion-panel: var(--muted);
+	--notion-code-panel: var(--muted);
+	--notion-page: var(--background);
+	--notion-inline-code: #9c2118;
+	--notion-blue: #2383e2;
+	--notion-text-selection: color-mix(in oklab, var(--ring) 35%, transparent);
+	--notion-block-selection: rgba(35, 131, 226, 0.14);
+	--edytor-table-border: var(--border);
+	--edytor-table-header-background: var(--muted);
+	--edytor-drop-indicator-color: color-mix(in oklab, var(--ring) 60%, transparent);
+	--edytor-drop-backdrop-color: color-mix(in oklab, var(--ring) 18%, transparent);
+	--edytor-table-drop-color: color-mix(in oklab, var(--ring) 60%, transparent);
+	--edytor-table-resize-color: color-mix(in oklab, var(--ring) 60%, transparent);
+	--edytor-column-resize-color: color-mix(in oklab, var(--ring) 60%, transparent);
+	--edytor-columns-resize-color: var(--border);
+	--edytor-marquee-background: color-mix(in oklab, var(--ring) 18%, transparent);
+	--edytor-marquee-border: 1px solid color-mix(in oklab, var(--ring) 50%, transparent);
+	--edytor-suggestion-accent: var(--primary);
+	--edytor-suggestion-background: color-mix(in oklab, var(--ring) 10%, transparent);
+	--edytor-menu-background: var(--popover);
+	--edytor-image-toolbar-background: var(--popover);
+	--edytor-suggestion-bar-background: var(--popover);
+	--edytor-table-grip-background: var(--popover);
+	background: var(--background);
+	color: var(--foreground);
+}
+
+/* The block colours a dark page reads: Notion's dark palette, tuned for WCAG AA contrast. */
+:is(.dark, :root .dark) .edytor-notion,
+:root .dark.edytor-notion {
+	--edytor-color-gray: #b0b0b0;
+	--edytor-color-brown: #d9a794;
+	--edytor-color-orange: #f0a96e;
+	--edytor-color-yellow: #e8be6b;
+	--edytor-color-green: #74c995;
+	--edytor-color-blue: #8db6f2;
+	--edytor-color-purple: #c79ef0;
+	--edytor-color-pink: #f08ebf;
+	--edytor-color-red: #f78886;
+	--edytor-background-gray: #2f2f2f;
+	--edytor-background-brown: #3d2820;
+	--edytor-background-orange: #472c18;
+	--edytor-background-yellow: #45351c;
+	--edytor-background-green: #1c3629;
+	--edytor-background-blue: #143045;
+	--edytor-background-purple: #332440;
+	--edytor-background-pink: #422233;
+	--edytor-background-red: #472421;
+	color-scheme: dark;
+}
+:root .edytor-notion mark,
+:root .edytor-notion .v9-comment,
+[data-edytor] mark {
+	color: inherit;
+}
+:is(.dark, :root .dark) .edytor-notion .v9-comment {
+	background: rgba(250, 204, 21, 0.22);
+	color: inherit;
+}
+:is(.dark, :root .dark) .edytor-notion .v9-comment[data-active='true'] {
+	background: rgba(250, 204, 21, 0.3);
+	color: inherit;
+}
+:root .edytor-notion .v9-review-insert {
+	color: #166534;
+}
+:is(.dark, :root .dark) .edytor-notion .v9-review-delete {
+	color: #fecaca;
+}
+
+/* The theme's few literal colours, on the tokens. */
+:root .edytor-notion :is([data-edytor-embed], [data-edytor-equation]:hover) {
+	background: var(--accent);
+}
+:root .edytor-notion [data-edytor-bookmark] a:hover,
+:root .edytor-notion :is([data-edytor-embed-unsupported], [data-edytor-file]) a:hover {
+	background: var(--accent);
+}
+:root .edytor-notion [data-edytor-bookmark] a {
+	box-shadow: inset 0 0 0 1px var(--border);
+}
+:root .edytor-notion [data-edytor-equation-placeholder] {
+	color: var(--foreground);
+}
+:root .edytor-notion [data-edytor-equation] [data-edytor-equation-placeholder] {
+	background: var(--muted);
+}
+:root .edytor-notion [data-edytor-equation-error] {
+	color: var(--destructive);
+}
+:root .edytor-notion .edytor-page-link .title {
+	border-bottom-color: var(--border);
+}
+:root .edytor-notion code:not(pre code) {
+	background: color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+:root .edytor-notion a {
+	text-decoration-color: color-mix(in oklab, var(--foreground) 40%, transparent);
+}
+:root .edytor-notion [data-edytor-todo-checkbox] {
+	box-shadow: inset 0 0 0 1.5px var(--muted-foreground);
+}
+:root .edytor-notion [data-edytor-todo-checkbox]:checked {
+	box-shadow: none;
+}
+:root
+	.edytor-notion
+	:is([data-edytor-type='todo'], [data-edytor-type='todo-item']):has(
+		> [data-edytor-todo-checkbox]:checked
+	)
+	> :is([data-edytor-content], div:first-of-type) {
+	text-decoration-color: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
+}
+
+/* The code blocks' syntax colours on a dark page (light on the dark panel). */
+:is(.dark, :root .dark) .edytor-notion :is(.th-comment, .th-meta) {
+	color: #8b949e;
+}
+:is(.dark, :root .dark) .edytor-notion :is(.th-keyword, .th-link) {
+	color: #79c0ff;
+}
+:is(.dark, :root .dark) .edytor-notion :is(.th-string, .th-attr, .th-selector, .th-inserted) {
+	color: #a5d6a7;
+}
+:is(.dark, :root .dark) .edytor-notion :is(.th-function, .th-type) {
+	color: #f497b0;
+}
+:is(.dark, :root .dark)
+	.edytor-notion
+	:is(.th-number, .th-literal, .th-tag, .th-property, .th-deleted) {
+	color: #e3a6d8;
+}
+:is(.dark, :root .dark) .edytor-notion :is(.th-variable, .th-operator) {
+	color: #e0b97a;
+}

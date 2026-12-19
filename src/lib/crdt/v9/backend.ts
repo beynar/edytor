@@ -301,7 +301,14 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		seed?: [number, number, BlockId][]
 	) => {
 		const found: [number, number, BlockId][] = seed ? seed.map((x) => [...x]) : [];
-		walkClaims(src.inserts, (c, k, m) => found.push([c, k, m]));
+		const reloc = newSet<BlockId>();
+		if (!seed)
+			walkClaims(src.deletes, (c, k, m) => {
+				if (!target.inserts.has(c, k)) reloc.add(m);
+			});
+		walkClaims(src.inserts, (c, k, m) => {
+			if (!reloc.has(m)) found.push([c, k, m]);
+		});
 		addStepClaims(target, found);
 	};
 	const onAfterTx = (tr: {
@@ -320,6 +327,32 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 		const splitsOf = (client: number) => (splitParents ??= scanSplits(tr.insertSet)).get(client),
 			undoSplitsOf = (client: number) =>
 				(undoSplitParents ??= scanSplits(tr.deleteSet)).get(client);
+		const isOtherReloc = (c: number, k: number, m: BlockId, ours: Set<string>) => {
+			const st = structFor(c, k);
+			let mInSt = 0;
+			for (const v of st?.content?.arr ?? [])
+				if ((v as { m?: unknown } | undefined)?.m === m) mInSt++;
+			let cur = st,
+				otherHits = 0;
+			while (cur?.origin) {
+				cur = structFor(cur.origin.client, cur.origin.clock);
+				const arr = cur?.content?.arr;
+				if (!cur || !arr) break;
+				let mark = false;
+				for (let j = 0; j < arr.length; j++) {
+					const o = arr[j] as { m?: unknown; s?: unknown } | undefined;
+					if (isString(o?.s)) mark = true;
+					if (!isString(o?.m)) continue;
+					mark = true;
+					if (o.m !== m) continue;
+					const ck = cur.id.clock + j;
+					if (ours.has(`${cur.id.client}:${ck}`)) return false;
+					if (tr.deleteSet.has(cur.id.client, ck)) otherHits++;
+				}
+				if (!mark) break;
+			}
+			return otherHits >= (mInSt || 1);
+		};
 		for (const step of claimSteps) {
 			const inRedo = um.redoStack.includes(step);
 			if (
@@ -334,19 +367,20 @@ export const createCrdtBackend = (options: CrdtBackendOptions = {}): CrdtBackend
 			if (step === um.currStackItem) continue;
 			const list = step.meta.get('claims') as [number, number, BlockId][] | undefined;
 			if (!list?.length) continue;
-			const relocated = newSet<BlockId>(),
+			const relocated = newMap<BlockId, Set<string>>(),
 				delParents = newMap<BlockId, Set<unknown>>();
 			for (const [c, k, m] of list) {
 				const st = structFor(c, k);
 				if (!st) continue;
-				if (tr.deleteSet.has(c, k)) relocated.add(m);
+				if (tr.deleteSet.has(c, k)) getOr(relocated, m, newSet).add(`${c}:${k}`);
 				if (st.deleted) getOr(delParents, m, newSet).add(st.parent);
 			}
 			if (!delParents.size && !relocated.size) continue;
 			const found: [number, number, BlockId][] = [];
 			walkClaims(tr.insertSet, (c, k, m, parent) => {
+				const ours = relocated.get(m);
 				if (
-					(relocated.has(m) && splitsOf(c)?.has(parent)) ||
+					(ours && splitsOf(c)?.has(parent) && !isOtherReloc(c, k, m, ours)) ||
 					(delParents.get(m)?.has(parent) && undoSplitsOf(c)?.has(parent))
 				)
 					found.push([c, k, m]);

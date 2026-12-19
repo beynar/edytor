@@ -460,7 +460,17 @@ export const createSlashMenuController = (
 		stopCap(editor);
 		let targetId = blockId;
 		if (pendingInsert) {
-			const pos = editor.doc.positionOf(pendingInsert.blockId);
+			let anchorId: BlockId | null = pendingInsert.blockId;
+			while (anchorId) {
+				const b = editor.doc.block(anchorId);
+				if (!b) return false;
+				if (b.type === 'tableCell' || b.type === 'tableRow' || b.type === 'column') {
+					anchorId = editor.doc.parentOf(anchorId);
+					continue;
+				}
+				break;
+			}
+			const pos = anchorId ? editor.doc.positionOf(anchorId) : null;
 			if (!pos) return false;
 			const created = editor.transact((tx) => {
 				const [id] = tx.insert(pos.parent, pos.index + (pendingInsert.place === 'before' ? 0 : 1), [
@@ -947,7 +957,7 @@ export const createBlockMenuController = (
 			editor.setSelection(caret(savedBlockId, editor.doc.lengthOf(savedBlockId)));
 		}
 		if (focusReturn === 'trigger' && savedTrigger && savedTrigger.isConnected !== false)
-			savedTrigger.focus();
+			savedTrigger.focus({ preventScroll: true });
 		else focusDocument(savedTrigger?.ownerDocument);
 	};
 

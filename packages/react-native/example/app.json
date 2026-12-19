@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "Edytor Mobile",
+    "slug": "edytor-mobile",
+    "owner": "beynar",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "dev.edytor.mobile"
+    },
+    "android": {
+      "package": "dev.edytor.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "runtimeVersion": {
+      "policy": "sdkVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/325165a1-8211-47c3-9c7d-5198ea55e7c8"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "325165a1-8211-47c3-9c7d-5198ea55e7c8"
+      }
+    }
+  }
+}

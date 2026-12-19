@@ -223,7 +223,8 @@ export const computeDropTarget = (
 	eventTarget: EventTarget | null,
 	clientY: number,
 	draggingIds: readonly BlockId[],
-	clientX?: number
+	clientX?: number,
+	nestMinX?: number
 ): DropTarget | null => {
 	const { doc } = editor;
 	const moving = new Set(draggingIds);
@@ -325,7 +326,12 @@ export const computeDropTarget = (
 		else if (canBeside && inVertBand && clientX < leftAnchor - 44 && clientX >= leftAnchor - 140)
 			placement = 'left';
 		else if (ratio < 0.5) placement = 'before';
-		else if (!flat && NESTABLE_TYPES.has(blk.type) && clientX > rowRect.left + 28 && canInside)
+		else if (
+			!flat &&
+			NESTABLE_TYPES.has(blk.type) &&
+			clientX > Math.max(rowRect.left + 28, nestMinX ?? -Infinity) &&
+			canInside
+		)
 			placement = 'inside';
 		else placement = 'after';
 	} else if (flat) placement = ratio < 0.5 ? 'before' : 'after';
@@ -612,7 +618,12 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	};
 
 	let autoScrollRaf: number | null = null;
+	let autoScrollX = 0;
 	let autoScrollY = 0;
+	const cssPx = (prop: string): number => {
+		const n = Number.parseFloat(styleOf(doc.documentElement)?.getPropertyValue(prop) ?? '');
+		return Number.isFinite(n) && n > 0 ? n : 0;
+	};
 	const stopAutoScroll = () => {
 		if (autoScrollRaf !== null)
 			(win?.cancelAnimationFrame?.(autoScrollRaf), (autoScrollRaf = null));
@@ -621,22 +632,36 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		autoScrollRaf = null;
 		if (destroyed || !ptrDragging || !win) return;
 		const scroller = findScrollParent();
-		const zone = 56;
+		const zone = ptrTouch ? 96 : 56;
 		const sr = scroller && rect(scroller);
-		const top = sr?.top ?? 0;
-		const bottom = sr?.bottom ?? (win.innerHeight || 0);
+		const topInset = scroller ? 0 : cssPx('--edytor-inset-top');
+		const bottomInset = scroller
+			? 0
+			: Math.max(cssPx('--edytor-kb-inset'), cssPx('--edytor-inset-bottom'));
+		const vvH = win.visualViewport?.height;
+		const docH = doc.documentElement.clientHeight || win.innerHeight || 0;
+		const top = (sr?.top ?? 0) + topInset;
+		const bottom = Math.max(
+			top + 32,
+			scroller ? sr!.bottom : Math.min(vvH || 1e9, docH - bottomInset)
+		);
+		const maxSpeed = ptrTouch ? 18 : 14;
+		const upRatio = clamp((top + zone - autoScrollY) / zone, 0, 1.25);
+		const downRatio = bottom > 0 ? clamp((autoScrollY - (bottom - zone)) / zone, 0, 1.25) : 0;
 		const delta =
-			autoScrollY < top + zone
-				? -Math.ceil(((top + zone - autoScrollY) / zone) * 14)
-				: bottom > 0 && autoScrollY > bottom - zone
-					? Math.ceil(((autoScrollY - (bottom - zone)) / zone) * 14)
+			upRatio > 0
+				? -Math.max(2, Math.ceil(Math.pow(upRatio, 1.35) * maxSpeed))
+				: downRatio > 0
+					? Math.max(2, Math.ceil(Math.pow(downRatio, 1.35) * maxSpeed))
 					: 0;
 		if (!delta) return;
 		if (scroller) scroller.scrollTop += delta;
 		else win.scrollBy?.(0, delta);
+		if (ptrMoved) updateDropAt(autoScrollX, clamp(autoScrollY, top + 6, bottom - 6), null);
 		autoScrollRaf = win.requestAnimationFrame?.(tickAutoScroll) ?? null;
 	};
-	const updateAutoScroll = (clientY: number) => {
+	const updateAutoScroll = (clientX: number, clientY: number) => {
+		autoScrollX = clientX;
 		autoScrollY = clientY;
 		if (autoScrollRaf === null && win?.requestAnimationFrame)
 			autoScrollRaf = win.requestAnimationFrame(tickAutoScroll);
@@ -728,103 +753,306 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		else if (target) commitTarget(ids, target);
 	};
 
-	// Pointer-driven handle drag: reliable across Chrome/Safari/Firefox/touch
-	// even on <button data-edytor-drag-handle>, while preserving <4px click for BlockMenu.
+	// Pointer-driven handle drag + touch long-press block selection & drag:
+	// reliable across Chrome/Safari/Firefox/iOS WKWebView while preserving <4px click for BlockMenu
+	// and native touch scrolling/tapping before the 380ms long-press threshold.
+	const TOUCH_SKIP = `button,input,select,textarea,[${edAttr('control')}],[${HANDLE_ATTR}]`;
 	let ptrArmedId: BlockId | null = null;
 	let ptrStartX = 0;
 	let ptrStartY = 0;
 	let ptrDragging = false;
+	let ptrMoved = false;
+	let ptrTouch = false;
+	let savedCe: string | null = null;
+	let lpTimer: ReturnType<typeof setTimeout> | null = null;
+	let lastTouchStartAt = 0;
+	let lastTargetKey = '';
 	let suppressClick = false;
 	let ghostEl: HTMLElement | null = null;
 	let ghostOffX = 8;
 	let ghostOffY = 10;
 
+	const emitDnd = (
+		phase: 'pickup' | 'target' | 'drop' | 'select' | 'cancel',
+		ids: readonly BlockId[],
+		target?: DropTarget | null
+	) => {
+		if (typeof CustomEvent === 'function')
+			host.dispatchEvent(
+				new CustomEvent('edytor:dnd', { detail: { phase, ids, target: target ?? null } })
+			);
+	};
+	const clearLp = () => {
+		if (lpTimer !== null) (clearTimeout(lpTimer), (lpTimer = null));
+	};
+	const setDragStyles = (onDrag: boolean) => {
+		const bs = doc.body?.style;
+		if (onDrag) {
+			bs?.setProperty('user-select', 'none');
+			bs?.setProperty('-webkit-user-select', 'none');
+			bs?.setProperty('-webkit-touch-callout', 'none');
+			bs?.setProperty('cursor', 'grabbing');
+			host.style.setProperty('touch-action', 'none');
+		} else {
+			bs?.removeProperty('user-select');
+			bs?.removeProperty('-webkit-user-select');
+			bs?.removeProperty('-webkit-touch-callout');
+			bs?.removeProperty('cursor');
+			host.style.removeProperty('touch-action');
+			if (savedCe !== null) {
+				host.contentEditable = isReadonly(editor) ? 'false' : savedCe;
+				savedCe = null;
+			}
+		}
+	};
+	const updateDropAt = (x: number, y: number, target: EventTarget | null) => {
+		if (!isWithinReach(x, y, target)) {
+			clearDrop();
+			lastTargetKey = '';
+			return;
+		}
+		// On touch, dragging vertically in the middle of the screen reorders; nesting requires dragging right.
+		const nestMinX = ptrTouch ? ptrStartX + 44 : undefined;
+		const next = computeDropTarget(editor, host, target, y, draggingIds, x, nestMinX);
+		applyTarget(next);
+		if (ptrTouch) {
+			const key = next ? `${next.blockId}:${next.placement}:${next.index}` : '';
+			if (key && key !== lastTargetKey) {
+				lastTargetKey = key;
+				emitDnd('target', draggingIds, next);
+			}
+		}
+	};
+	const moveGhost = (x: number, y: number) => {
+		if (ghostEl) {
+			ghostEl.style.left = `${x - ghostOffX}px`;
+			ghostEl.style.top = `${y - ghostOffY}px`;
+		}
+	};
+	const beginVisualDrag = (blockId: BlockId, x: number, y: number, touch: boolean): boolean => {
+		if (!startDrag(blockId).length) return false;
+		if (touch) {
+			const curSel = selectionOf(editor);
+			if (!(isBlocks(curSel) && curSel.ids.includes(blockId)))
+				editor.setSelection(blocksSelection([...draggingIds]));
+			// Cancel any in-flight text selection drag in view/pointer.ts and disarm iOS's 500ms text loupe.
+			host.dispatchEvent(new Event('pointercancel'));
+			if (host.contentEditable === 'true') {
+				savedCe = 'true';
+				host.contentEditable = 'false';
+			}
+			if (doc.activeElement === host) host.blur();
+		}
+		ptrDragging = true;
+		ptrMoved = !touch;
+		ptrTouch = touch;
+		lastTargetKey = '';
+		setDragStyles(true);
+		// Clear blinking DOM caret so it doesn't stay stuck inside the dragged block.
+		try {
+			getSelectionFor(host)?.removeAllRanges();
+		} catch {
+			// Ignore selection errors
+		}
+		const srcEl = findBlockEl(blockId);
+		if (srcEl) {
+			const r = rect(srcEl);
+			const scale = touch ? 0.94 : 0.85;
+			ghostOffX = clamp((x - r.left) * scale, -16, touch ? 48 : 24);
+			ghostOffY = clamp((y - r.top) * scale + (touch ? 12 : 0), touch ? 16 : 4, touch ? 56 : 24);
+			const cs = styleOf(host);
+			const font = cs
+				? `font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};color:${cs.color};`
+				: '';
+			const card = touch
+				? 'opacity:0.94;border-radius:10px;padding:6px 10px;background:var(--popover,var(--background,#fff));' +
+					'box-shadow:0 14px 32px rgba(0,0,0,0.22),0 2px 8px rgba(0,0,0,0.12);border:1px solid var(--border,rgba(0,0,0,0.1));'
+				: 'opacity:0.65;';
+			const cls = new Set(host.classList);
+			for (const c of ['edytor-notion', 'dark']) if (host.closest(`.${c}`)) cls.add(c);
+			const wrapper = domEl(doc, 'div', {
+				[edAttr('drag-preview')]: touch ? 'touch' : 'true',
+				class: [...cls].join(' ') || null,
+				dir: cs?.direction || null,
+				'aria-hidden': 'true',
+				style:
+					`position:fixed;left:${x - ghostOffX}px;top:${y - ghostOffY}px;box-sizing:border-box;` +
+					`width:${Math.min(r.width || 320, 560)}px;max-height:320px;overflow:hidden;pointer-events:none;z-index:9999;` +
+					`transform:scale(${scale});transform-origin:top left;${card}${font}`
+			});
+			const selAttr = edAttr('selected');
+			for (const pid of draggingIds.slice(0, 6)) {
+				const pel = findBlockEl(pid);
+				if (!pel) continue;
+				const clone = pel.cloneNode(true) as HTMLElement;
+				const srcSelects = pel.querySelectorAll('select');
+				const cloneSelects = clone.querySelectorAll('select');
+				for (let i = 0; i < srcSelects.length && i < cloneSelects.length; i++)
+					cloneSelects[i]!.value = srcSelects[i]!.value;
+				const srcInputs = pel.querySelectorAll('input');
+				const cloneInputs = clone.querySelectorAll('input');
+				for (let i = 0; i < srcInputs.length && i < cloneInputs.length; i++)
+					cloneInputs[i]!.checked = srcInputs[i]!.checked;
+				for (const node of selfAndAll(clone, `[contenteditable],[${DRAGGING_ATTR}],[${selAttr}]`)) {
+					node.removeAttribute('contenteditable');
+					node.removeAttribute(DRAGGING_ATTR);
+					node.removeAttribute(selAttr);
+				}
+				wrapper.appendChild(clone);
+			}
+			doc.body?.appendChild(wrapper);
+			ghostEl = wrapper;
+		}
+		if (touch) {
+			win?.navigator?.vibrate?.(12);
+			emitDnd('pickup', draggingIds);
+		}
+		return true;
+	};
+	const resolveTouchBlockId = (target: EventTarget | null): BlockId | null => {
+		const el = elOf(target);
+		if (!el || !host.contains(el) || el.closest(TOUCH_SKIP)) return null;
+		for (let cur = el.closest<HTMLElement>(B_SEL); cur && host.contains(cur); ) {
+			const id = ga(cur, BLOCK_ATTR);
+			const b = id ? blockOf(model, id) : undefined;
+			if (!b) return null;
+			if (isTablePart(b.type)) {
+				cur = cur.parentElement?.closest<HTMLElement>(B_SEL) ?? null;
+				continue;
+			}
+			return isColPart(b.type) ? null : id;
+		}
+		return null;
+	};
+
 	const onPointerDown = (e: PointerEvent) => {
 		suppressClick = false;
-		if (destroyed || isReadonly(editor) || e.button !== 0) return;
+		if (destroyed || isReadonly(editor) || e.button !== 0 || ptrTouch) return;
 		const blockId = resolveDragStartId(e.target, true);
 		if (!blockId || !findBlockEl(blockId)) return;
+		clearLp();
 		ptrArmedId = blockId;
 		ptrStartX = e.clientX;
 		ptrStartY = e.clientY;
 		ptrDragging = false;
+		ptrMoved = false;
 	};
 
 	const onPointerMove = (e: PointerEvent) => {
-		if (destroyed || !ptrArmedId) return;
+		if (destroyed || !ptrArmedId || ptrTouch) return;
 		if (!ptrDragging) {
 			if (Math.hypot(e.clientX - ptrStartX, e.clientY - ptrStartY) < 4) return;
-			if (!startDrag(ptrArmedId).length) return void (ptrArmedId = null);
-			ptrDragging = true;
-			doc.body?.style.setProperty('user-select', 'none');
-			doc.body?.style.setProperty('cursor', 'grabbing');
-			// Clear blinking DOM caret so it doesn't stay stuck inside the dragged block.
-			try {
-				getSelectionFor(host)?.removeAllRanges();
-			} catch {
-				// Ignore selection errors
-			}
-			const srcEl = findBlockEl(ptrArmedId);
-			if (srcEl) {
-				const r = rect(srcEl);
-				const scale = 0.85;
-				ghostOffX = clamp((e.clientX - r.left) * scale, -16, 24);
-				ghostOffY = clamp((e.clientY - r.top) * scale, 4, 24);
-				const cs = styleOf(host);
-				const font = cs
-					? `font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};color:${cs.color};`
-					: '';
-				const wrapper = domEl(doc, 'div', {
-					[edAttr('drag-preview')]: 'true',
-					'aria-hidden': 'true',
-					style:
-						`position:fixed;left:${e.clientX - ghostOffX}px;top:${e.clientY - ghostOffY}px;` +
-						`width:${Math.min(r.width || 320, 560)}px;max-height:320px;overflow:hidden;opacity:0.65;pointer-events:none;z-index:9999;` +
-						`transform:scale(${scale});transform-origin:top left;${font}`
-				});
-				for (const pid of draggingIds.slice(0, 6)) {
-					const pel = findBlockEl(pid);
-					if (!pel) continue;
-					const clone = pel.cloneNode(true) as HTMLElement;
-					clone.removeAttribute(DRAGGING_ATTR);
-					const srcSelects = pel.querySelectorAll('select');
-					const cloneSelects = clone.querySelectorAll('select');
-					for (let i = 0; i < srcSelects.length && i < cloneSelects.length; i++)
-						cloneSelects[i]!.value = srcSelects[i]!.value;
-					for (const node of selfAndAll(clone, '[contenteditable]'))
-						node.removeAttribute('contenteditable');
-					wrapper.appendChild(clone);
-				}
-				doc.body?.appendChild(wrapper);
-				ghostEl = wrapper;
-			}
+			if (!beginVisualDrag(ptrArmedId, e.clientX, e.clientY, false))
+				return void (ptrArmedId = null);
 		}
-		if (ghostEl) {
-			ghostEl.style.left = `${e.clientX - ghostOffX}px`;
-			ghostEl.style.top = `${e.clientY - ghostOffY}px`;
+		moveGhost(e.clientX, e.clientY);
+		updateAutoScroll(e.clientX, e.clientY);
+		updateDropAt(e.clientX, e.clientY, e.target);
+	};
+
+	const hasExpandedTextSel = (): boolean => {
+		const sel = selectionOf(editor);
+		if (isRange(sel) && !isCollapsed(sel)) return true;
+		const domSel = getSelectionFor(host);
+		return !!(domSel && domSel.rangeCount > 0 && !domSel.isCollapsed);
+	};
+
+	const onTouchStart = (e: TouchEvent) => {
+		clearLp();
+		// Recover cleanly if a previous touch drag lost its touchend (e.g. OS gesture / overlay).
+		if (ptrDragging) finishPointerDrag(false);
+		else if (ptrTouch) ((ptrArmedId = null), (ptrTouch = false));
+		if (destroyed || isReadonly(editor) || e.touches.length !== 1) return;
+		const nowTs = Date.now();
+		const isMultiTap = nowTs - lastTouchStartAt < 450;
+		lastTouchStartAt = nowTs;
+		if (isMultiTap) return;
+		const blockId = resolveTouchBlockId(e.target);
+		if (!blockId || !findBlockEl(blockId) || hasExpandedTextSel()) return;
+		const t = e.touches[0]!;
+		ptrArmedId = blockId;
+		ptrStartX = t.clientX;
+		ptrStartY = t.clientY;
+		ptrDragging = false;
+		ptrMoved = false;
+		ptrTouch = true;
+		lpTimer = setTimeout(() => {
+			lpTimer = null;
+			if (destroyed || ptrArmedId !== blockId || ptrDragging || hasExpandedTextSel()) {
+				ptrArmedId = null;
+				ptrTouch = false;
+				return;
+			}
+			if (!beginVisualDrag(blockId, ptrStartX, ptrStartY, true)) {
+				ptrArmedId = null;
+				ptrTouch = false;
+			}
+		}, 440);
+	};
+
+	const onTouchMove = (e: TouchEvent) => {
+		if (destroyed || !ptrArmedId) return;
+		if (e.touches.length !== 1) {
+			if (ptrDragging) finishPointerDrag(false);
+			else (clearLp(), (ptrArmedId = null), (ptrTouch = false));
+			return;
 		}
-		updateAutoScroll(e.clientY);
-		if (!isWithinReach(e.clientX, e.clientY, e.target)) clearDrop();
-		else applyTarget(computeDropTarget(editor, host, e.target, e.clientY, draggingIds, e.clientX));
+		const t = e.touches[0]!;
+		if (!ptrDragging) {
+			if (ptrTouch && Math.hypot(t.clientX - ptrStartX, t.clientY - ptrStartY) > 6) {
+				clearLp();
+				ptrArmedId = null;
+				ptrTouch = false;
+			}
+			return;
+		}
+		prevent(e);
+		if (!ptrTouch) return;
+		if (!ptrMoved && Math.hypot(t.clientX - ptrStartX, t.clientY - ptrStartY) >= 8) ptrMoved = true;
+		if (ptrMoved) {
+			moveGhost(t.clientX, t.clientY);
+			updateAutoScroll(t.clientX, t.clientY);
+			updateDropAt(t.clientX, t.clientY, null);
+		}
+	};
+
+	const onTouchEnd = (e: TouchEvent) => {
+		clearLp();
+		if (!ptrTouch) return;
+		if (ptrDragging) {
+			prevent(e);
+			finishPointerDrag(true);
+		} else {
+			ptrArmedId = null;
+			ptrTouch = false;
+		}
 	};
 
 	const finishPointerDrag = (commit: boolean) => {
+		clearLp();
 		stopAutoScroll();
 		if (!ptrArmedId) return;
 		const wasDragging = ptrDragging;
+		const wasMoved = ptrMoved;
+		const wasTouch = ptrTouch;
 		const ids = [...draggingIds];
 		const target = lastTarget;
 		ptrArmedId = null;
 		ptrDragging = false;
+		ptrMoved = false;
+		ptrTouch = false;
+		lastTargetKey = '';
 		ghostEl?.remove();
 		ghostEl = null;
-		doc.body?.style.removeProperty('user-select');
-		doc.body?.style.removeProperty('cursor');
+		setDragStyles(false);
 		if (wasDragging) {
 			suppressClick = true;
-			setTimeout(() => (suppressClick = false), 100);
+			setTimeout(() => (suppressClick = false), wasTouch ? 300 : 100);
 			reset();
-			if (commit && target && ids.length) commitTarget(ids, target);
+			if (commit && wasMoved && target && ids.length) {
+				commitTarget(ids, target);
+				if (wasTouch) emitDnd('drop', ids, target);
+			} else if (wasTouch) emitDnd(commit ? 'select' : 'cancel', ids);
 		}
 	};
 
@@ -845,6 +1073,23 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	const onCaptureClick = (e: MouseEvent) => {
 		if (suppressClick) ((suppressClick = false), stopEv(e));
 	};
+	const onContextMenu = (e: Event) => {
+		if (ptrDragging || suppressClick) prevent(e);
+	};
+
+	const onTouchCancel = () => {
+		if (ptrTouch) finishPointerDrag(false);
+	};
+	const onAbortDrag = () => {
+		if (ptrDragging) finishPointerDrag(false);
+	};
+	const onSelChange = () => {
+		if (ptrArmedId && ptrTouch && !ptrDragging && hasExpandedTextSel()) {
+			clearLp();
+			ptrArmedId = null;
+			ptrTouch = false;
+		}
+	};
 
 	const cleanups: (() => void)[] = [];
 	const docListeners: [string, EventListener, boolean?][] = [
@@ -856,13 +1101,21 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		['focusin', releaseDrop, true],
 		['pointerdown', onPointerDown as EventListener],
 		['pointermove', onPointerMove as EventListener],
-		['pointerup', () => finishPointerDrag(true)],
-		['pointercancel', () => finishPointerDrag(false)],
+		['pointerup', () => !ptrTouch && finishPointerDrag(true)],
+		['pointercancel', () => !ptrTouch && finishPointerDrag(false)],
+		['touchend', onTouchEnd as EventListener, true],
+		['touchcancel', onTouchCancel, true],
+		['selectionchange', onSelChange],
+		['visibilitychange', onAbortDrag],
+		['contextmenu', onContextMenu, true],
 		['keydown', onKeyDown as EventListener],
 		['click', onCaptureClick as EventListener, true]
 	];
 	for (const [ev, fn, cap] of docListeners)
 		on(doc, ev, fn, cleanups, cap ? { capture: true } : undefined);
+	if (win) on(win, 'blur', onAbortDrag, cleanups);
+	on(doc, 'touchmove', onTouchMove as EventListener, cleanups, { passive: false });
+	on(host, 'touchstart', onTouchStart as EventListener, cleanups, { passive: true });
 	on(host, 'dragleave', onDragLeave as EventListener, cleanups);
 
 	return {

@@ -120,9 +120,8 @@ export const beginPreview = (
 		finish = (cancel: boolean | 'discard', allowOverlap?: boolean) => {
 			if (done) return true;
 			if (!cancel && pendingUndo.length) {
-				const f = pendingUndo.shift();
+				if (!pendingUndo[0]) pendingUndo.shift();
 				cancel = true;
-				if (f) pendingUndo.unshift(1);
 			}
 			done = true;
 			clearUndo();
@@ -153,7 +152,7 @@ export const beginPreview = (
 			return true;
 		},
 		onUndo = (force?: boolean): boolean | undefined => {
-			if (writeDepth) return (pendingUndo.push(force ? 1 : 0), true);
+			if (writeDepth) return (pendingUndo.push(+!!force as 0 | 1), true);
 			if (force || !hasUndoAfter()) return (onCancel(), true);
 			hadAfter = true;
 			if (conflicts(top())) onCancel();
@@ -734,6 +733,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 								data: ins.data && clone(ins.data)
 							}
 				];
+	const mkSets = () => [newSet<BlockId>(), newSet<BlockId | null>(), newSet<BlockId>()] as const;
 	const commit = (
 		ops: readonly Op[],
 		origin: unknown = 'local',
@@ -742,9 +742,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		if (!ops[0]) return null;
 		const activePv =
 			curPv && origin !== ORIGIN_HISTORY && origin !== ORIGIN_SEED ? curPv : undefined;
-		const dirty = newSet<BlockId>(),
-			orderChanged = newSet<BlockId | null>(),
-			removed = newSet<BlockId>();
+		const [dirty, orderChanged, removed] = mkSets();
 		let dataChanged = false;
 
 		const beforeNodes = newMap<BlockId, Node | null>();
@@ -1383,9 +1381,7 @@ export const createLocalBackend = (options: LocalBackendOptions = {}): DocBacken
 		if (!entry) return null;
 
 		lastTrack = null;
-		const dirty = newSet<BlockId>(),
-			orderChanged = newSet<BlockId | null>(),
-			removed = newSet<BlockId>(),
+		const [dirty, orderChanged, removed] = mkSets(),
 			snap = entry[1],
 			[sNodes, sRoots, sData] = snap;
 		if (sData) ((snap[2] = docData), (docData = sData));

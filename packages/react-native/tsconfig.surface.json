@@ -1,0 +1,29 @@
+{
+	// The WebView side (`surface/`): the DOM, and `edytor` as its published build
+	// (`../../dist`, made by `pnpm package` at the repository root).
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "ESNext",
+		"moduleResolution": "bundler",
+		"lib": ["ES2022", "DOM", "DOM.Iterable"],
+		"types": [],
+		"strict": true,
+		"noUncheckedIndexedAccess": true,
+		"noImplicitOverride": true,
+		"noFallthroughCasesInSwitch": true,
+		"isolatedModules": true,
+		"verbatimModuleSyntax": true,
+		"forceConsistentCasingInFileNames": true,
+		"skipLibCheck": true,
+		"noEmit": true,
+		"baseUrl": ".",
+		"paths": {
+			"edytor": ["../../dist/core-entry.d.ts"],
+			"edytor/core": ["../../dist/core-entry.d.ts"],
+			"edytor/collab": ["../../dist/collab-entry.d.ts"],
+			"edytor/review": ["../../dist/review/index.d.ts"],
+			"edytor/export": ["../../dist/export/index.d.ts"]
+		}
+	},
+	"include": ["surface/**/*.ts", "src/protocol.ts", "src/theme.ts"]
+}

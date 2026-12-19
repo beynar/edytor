@@ -1,0 +1,94 @@
+{
+	"name": "@edytor/react-native",
+	"version": "0.1.0-rc.1",
+	"description": "Edytor for React Native: the real editor in a prewarmed local WebView, with 100% native chrome.",
+	"license": "MIT",
+	"type": "module",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/beynar/edytor.git",
+		"directory": "packages/react-native"
+	},
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"react-native": "./dist/index.js",
+	"bin": {
+		"edytor-rn-surface": "./scripts/build-surface.mjs"
+	},
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./full": {
+			"types": "./dist/full.d.ts",
+			"default": "./dist/full.js"
+		},
+		"./chrome": {
+			"types": "./dist/chrome/index.d.ts",
+			"default": "./dist/chrome/index.js"
+		},
+		"./protocol": {
+			"types": "./dist/protocol.d.ts",
+			"default": "./dist/protocol.js"
+		},
+		"./surface": {
+			"types": "./surface/public.ts",
+			"default": "./surface/public.ts"
+		},
+		"./builder": {
+			"types": "./builder.d.mts",
+			"default": "./builder.mjs"
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"dist",
+		"surface",
+		"scripts/build-surface.mjs",
+		"builder.mjs",
+		"builder.d.mts",
+		"README.md"
+	],
+	"sideEffects": [
+		"**/*.css",
+		"surface/public.ts",
+		"surface/index.ts",
+		"surface/full.ts"
+	],
+	"scripts": {
+		"build:surface": "node scripts/build-surface.mjs",
+		"build": "node scripts/build-surface.mjs && node scripts/run.mjs tsc -p tsconfig.build.json",
+		"typecheck": "node scripts/build-surface.mjs --if-missing && node scripts/run.mjs tsc -p tsconfig.json --noEmit && node scripts/run.mjs tsc -p tsconfig.surface.json --noEmit && node scripts/run.mjs tsc -p tsconfig.tests.json --noEmit",
+		"test": "node scripts/build-surface.mjs --if-missing && node scripts/run.mjs vitest --run --config vitest.config.ts",
+		"test:surface": "node scripts/build-surface.mjs --if-missing && node scripts/run.mjs playwright test -c playwright.config.ts",
+		"prepack": "node scripts/build-surface.mjs && node scripts/run.mjs tsc -p tsconfig.build.json"
+	},
+	"peerDependencies": {
+		"edytor": ">=10.3.0 <11",
+		"expo-haptics": "*",
+		"react": "^18.2.0 || ^19.0.0",
+		"react-native": ">=0.74.0",
+		"react-native-keyboard-controller": "*",
+		"react-native-safe-area-context": "*",
+		"react-native-webview": ">=13.0.0",
+		"vite": ">=6.0.0"
+	},
+	"peerDependenciesMeta": {
+		"edytor": {
+			"optional": true
+		},
+		"expo-haptics": {
+			"optional": true
+		},
+		"react-native-keyboard-controller": {
+			"optional": true
+		},
+		"react-native-safe-area-context": {
+			"optional": true
+		},
+		"vite": {
+			"optional": true
+		}
+	}
+}

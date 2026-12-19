@@ -1,3 +1,4 @@
+import { max, min } from '../utils/collections.js';
 import { blockIndex, blockLength, blockOf, blockOrder } from './access.js';
 import { clamp0, eq } from './local.js';
 import type { BlockId, DocView, Marks, Point, Selection, Tx } from './types.js';
@@ -38,15 +39,15 @@ export const isCollapsed = (sel: Selection): boolean =>
 type Range = Extract<Selection, { kind: 'range' }>;
 export const isCaret = isCollapsed as (sel: Selection) => sel is Range;
 export const isExpanded = (sel: Selection): sel is Range => isRange(sel) && !isCollapsed(sel);
+export const sameEndpoints = (a: Selection, b: Selection): boolean =>
+	isRange(a) && isRange(b) && samePoint(a.anchor, b.anchor) && samePoint(a.focus, b.focus);
 export const sameSelection = (a: Selection, b: Selection): boolean =>
 	a === b ||
 	(!!a &&
 		!!b &&
 		a.kind === b.kind &&
 		(isRange(a)
-			? samePoint(a.anchor, (b as Range).anchor) &&
-				samePoint(a.focus, (b as Range).focus) &&
-				eq(a.marks, (b as Range).marks)
+			? sameEndpoints(a, b) && eq(a.marks, (b as Range).marks)
 			: eq(a.ids, (b as Extract<Selection, { kind: 'blocks' }>).ids)));
 
 /** Compare two points in document display order. */
@@ -119,7 +120,5 @@ export const blocksInRange = (doc: DocView, start: Point, end: Point): BlockId[]
 	if (sb === eb) return [sb];
 	const i0 = blockIndex(doc, sb),
 		i1 = blockIndex(doc, eb);
-	return i0 < 0 || i1 < 0
-		? []
-		: (blockOrder(doc).slice(i0 < i1 ? i0 : i1, (i0 > i1 ? i0 : i1) + 1) as BlockId[]);
+	return i0 < 0 || i1 < 0 ? [] : (blockOrder(doc).slice(min(i0, i1), max(i0, i1) + 1) as BlockId[]);
 };

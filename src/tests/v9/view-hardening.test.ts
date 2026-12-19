@@ -519,22 +519,63 @@ describe('v9 browser view hardening', () => {
 		expect(editor.doc.textOf('p1')).toBe('I love the ');
 		expect(editor.selection).toEqual(caret('p1', 11));
 
-		// scrollCaretIntoView safely no-ops in jsdom (empty rects) and scrolls when caret rect is off-screen
-		const scrollSpy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
+		// scrollCaretIntoView safely no-ops in jsdom (empty rects) and scrolls via absolute scrollTo when off-screen
+		const scrollSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
 		scrollCaretIntoView(host);
 		expect(scrollSpy).not.toHaveBeenCalled();
 
 		const origCreateRange = document.createRange.bind(document);
+		let stubRect = { top: 2000, bottom: 2020, left: 0, right: 2, width: 2, height: 20 } as DOMRect;
 		vi.spyOn(document, 'createRange').mockImplementation(() => {
 			const r = origCreateRange();
-			r.getClientRects = () =>
-				[
-					{ top: 2000, bottom: 2020, left: 0, right: 2, width: 2, height: 20 } as DOMRect
-				] as unknown as DOMRectList;
+			r.getClientRects = () => [stubRect] as unknown as DOMRectList;
 			return r;
 		});
 		scrollCaretIntoView(host);
-		expect(scrollSpy).toHaveBeenCalled();
+		expect(scrollSpy).toHaveBeenCalledTimes(1);
+
+		// iOS WKWebView regressions: visualViewport.offsetTop=335 with pageTop===scrollY,
+		// collapsed innerHeight=429 vs stable clientHeight=764, and dead zone next to toolbar.
+		scrollSpy.mockClear();
+		const prevScrollY = Object.getOwnPropertyDescriptor(window, 'scrollY');
+		const prevInnerH = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+		const prevClientH = Object.getOwnPropertyDescriptor(document.documentElement, 'clientHeight');
+		const prevVv = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+		Object.defineProperty(window, 'scrollY', { value: 600, configurable: true });
+		Object.defineProperty(window, 'innerHeight', { value: 429, configurable: true });
+		Object.defineProperty(document.documentElement, 'clientHeight', {
+			value: 764,
+			configurable: true
+		});
+		Object.defineProperty(window, 'visualViewport', {
+			value: { offsetTop: 335, pageTop: 600, height: 429 },
+			configurable: true
+		});
+		document.documentElement.style.setProperty('--edytor-kb-inset', '379px');
+		try {
+			// Visible caret at y=153 must NOT jump upward despite visualViewport.offsetTop=335.
+			stubRect = { top: 153, bottom: 173, left: 0, right: 2, width: 2, height: 20 } as DOMRect;
+			scrollCaretIntoView(host);
+			expect(scrollSpy).not.toHaveBeenCalled();
+
+			// Visible caret right above the toolbar (bottom=380 <= 764-379=385) stays put (dead zone).
+			stubRect = { top: 360, bottom: 380, left: 0, right: 2, width: 2, height: 20 } as DOMRect;
+			scrollCaretIntoView(host);
+			expect(scrollSpy).not.toHaveBeenCalled();
+
+			// Caret covered by keyboard/toolbar (bottom=420 > 385) scrolls absolutely to scrollY + (420 - 385 + 24) = 659.
+			stubRect = { top: 400, bottom: 420, left: 0, right: 2, width: 2, height: 20 } as DOMRect;
+			scrollCaretIntoView(host);
+			expect(scrollSpy).toHaveBeenCalledWith(0, 659);
+		} finally {
+			document.documentElement.style.removeProperty('--edytor-kb-inset');
+			if (prevScrollY) Object.defineProperty(window, 'scrollY', prevScrollY);
+			if (prevInnerH) Object.defineProperty(window, 'innerHeight', prevInnerH);
+			if (prevClientH) Object.defineProperty(document.documentElement, 'clientHeight', prevClientH);
+			else Reflect.deleteProperty(document.documentElement, 'clientHeight');
+			if (prevVv) Object.defineProperty(window, 'visualViewport', prevVv);
+			else Reflect.deleteProperty(window, 'visualViewport');
+		}
 		vi.restoreAllMocks();
 	});
 
@@ -1021,5 +1062,150 @@ describe('v9 browser view hardening', () => {
 		const dropAfterEnd = dragEvent('drop', cancelDt);
 		host.dispatchEvent(dropAfterEnd);
 		expect(dropAfterEnd.defaultPrevented).toBe(false);
+	});
+
+	test('mobile plain Enter defers to beforeinput insertParagraph without misclassifying after Backspace', () => {
+		const origDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgent');
+		const setUa = (ua: string) =>
+			Object.defineProperty(navigator, 'userAgent', { value: ua, configurable: true });
+		try {
+			const { editor, host } = mountView({
+				children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'Hello' }] }]
+			});
+			editor.setSelection(caret('p1', 5));
+
+			// 1. Mobile UA: plain Enter is not preventDefaulted on keydown (lets iOS flip Shift/autocapitalize),
+			// and splits when beforeinput(insertParagraph) arrives — even immediately after a Backspace keydown.
+			setUa(
+				'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'
+			);
+			const backDown = keyDown(host, 'Backspace');
+			expect(backDown.defaultPrevented).toBe(false);
+
+			const enterDown = keyDown(host, 'Enter');
+			expect(enterDown.defaultPrevented).toBe(false);
+			expect(editor.doc.order()).toEqual(['p1']);
+
+			const bi = beforeInput(host, 'insertParagraph');
+			expect(bi.defaultPrevented).toBe(true);
+			expect(editor.doc.order().length).toBe(2);
+			expect(editor.doc.textOf('p1')).toBe('Hello');
+			expect(editor.doc.textOf(editor.doc.order()[1]!)).toBe('');
+
+			// 2. Mobile Enter with shiftKey=true (iOS auto-capitalize Shift on an empty new block)
+			// must ALSO defer to beforeinput so Return exits empty lists / splits via insertParagraph
+			// while hardware Shift+Enter still inserts a soft break via insertLineBreak.
+			const autoShiftEnter = keyDown(host, 'Enter', { shiftKey: true });
+			expect(autoShiftEnter.defaultPrevented).toBe(false);
+			expect(editor.doc.textOf(editor.doc.order()[1]!)).toBe('');
+
+			const biPara = beforeInput(host, 'insertParagraph');
+			expect(biPara.defaultPrevented).toBe(true);
+			expect(editor.doc.order().length).toBe(3);
+			expect(editor.doc.textOf(editor.doc.order()[1]!)).toBe('');
+
+			const hwShiftEnter = keyDown(host, 'Enter', { shiftKey: true });
+			expect(hwShiftEnter.defaultPrevented).toBe(false);
+			const biLine = beforeInput(host, 'insertLineBreak');
+			expect(biLine.defaultPrevented).toBe(true);
+			expect(editor.doc.textOf(editor.doc.order()[2]!)).toBe('\n');
+
+			// 3. Desktop UA keeps synchronous keydown Enter and Shift+Enter handling.
+			setUa('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0');
+			const desktopEnter = keyDown(host, 'Enter');
+			expect(desktopEnter.defaultPrevented).toBe(true);
+			expect(editor.doc.order().length).toBe(4);
+			const desktopShiftEnter = keyDown(host, 'Enter', { shiftKey: true });
+			expect(desktopShiftEnter.defaultPrevented).toBe(true);
+			expect(editor.doc.textOf(editor.doc.order()[3]!)).toBe('\n');
+		} finally {
+			if (origDesc) Object.defineProperty(navigator, 'userAgent', origDesc);
+			else delete (navigator as unknown as { userAgent?: string }).userAgent;
+		}
+	});
+
+	test('touch tap and fallback click beside a mention-only block focus it with a visible caret anchor', () => {
+		const origPos = (document as Document & { caretPositionFromPoint?: unknown })
+			.caretPositionFromPoint;
+		try {
+			const { editor, host, view } = mountView({
+				children: [
+					{ id: 'b1', type: 'paragraph', runs: [{ text: 'First' }] },
+					{
+						id: 'b2',
+						type: 'paragraph',
+						runs: [{ atom: true, id: 'm1', type: 'mention', data: { id: 'u1', label: 'Ada' } }]
+					},
+					{ id: 'b3', type: 'paragraph', runs: [{ text: 'Third' }] }
+				]
+			});
+			host.tabIndex = 0;
+			const b2Content = view.renderer.contentOf('b2')!;
+			const b3Text = view.renderer.contentOf('b3')!.firstChild as Text;
+			editor.setSelection(caret('b1', 5));
+
+			// 1. Touch tap beside the sole mention: pointerdown(touch) -> pointerup -> mousedown -> click
+			// Even when caretPositionFromPoint points at (b2Content, 1) (right after contenteditable=false),
+			// mousedown places a collapsed caret at b2:1 and parks a caretAnchor for a visible iOS caret.
+			Object.defineProperty(document, 'caretPositionFromPoint', {
+				value: () => ({ offsetNode: b2Content, offset: 1, getClientRect: () => null }),
+				configurable: true,
+				writable: true
+			});
+
+			const pd = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
+			Object.defineProperty(pd, 'pointerType', { value: 'touch' });
+			b2Content.dispatchEvent(pd);
+			document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true }));
+			const md = new MouseEvent('mousedown', {
+				bubbles: true,
+				cancelable: true,
+				button: 0,
+				detail: 1
+			});
+			b2Content.dispatchEvent(md);
+			expect(md.defaultPrevented).toBe(true);
+			expect(document.activeElement).toBe(host);
+			expect(editor.selection).toEqual(caret('b2', 1));
+			expect(b2Content.querySelector('[data-edytor-caret-anchor="true"]')).not.toBeNull();
+
+			// Typing inserts after the mention and preserves the atom.
+			beforeInput(host, 'insertText', ' hi');
+			expect(editor.doc.textOf('b2')).toBe('\uFFFC hi');
+
+			// 2. Desktop click rescue: if the browser placed DOM selection in another block (b3)
+			// on a click inside an atom-containing block, click rescues the caret into that block.
+			editor.transact((tx) => {
+				tx.splice('b2', 1, 3);
+				tx.select(caret('b3', 2));
+			});
+			const pdMouse = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
+			Object.defineProperty(pdMouse, 'pointerType', { value: 'mouse' });
+			b2Content.dispatchEvent(pdMouse);
+			const sel = window.getSelection()!;
+			sel.setBaseAndExtent(b3Text, 2, b3Text, 2);
+			document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true }));
+			const clk = new MouseEvent('click', {
+				bubbles: true,
+				cancelable: true,
+				button: 0,
+				detail: 1
+			});
+			b2Content.dispatchEvent(clk);
+			expect(clk.defaultPrevented).toBe(true);
+			expect(editor.selection).toEqual(caret('b2', 1));
+		} finally {
+			if (origPos === undefined)
+				Reflect.deleteProperty(
+					document as unknown as Record<string, unknown>,
+					'caretPositionFromPoint'
+				);
+			else
+				Object.defineProperty(document, 'caretPositionFromPoint', {
+					value: origPos,
+					configurable: true,
+					writable: true
+				});
+		}
 	});
 });

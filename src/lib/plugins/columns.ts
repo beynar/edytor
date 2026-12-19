@@ -333,7 +333,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 									}) as EventListener,
 									handleCleanups
 								);
-								if (focused === idx) sep.focus();
+								if (focused === idx) sep.focus({ preventScroll: true });
 							}
 						},
 						() => (offGap1(), offGap2())

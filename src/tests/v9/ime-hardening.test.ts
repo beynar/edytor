@@ -8042,3 +8042,143 @@ test('local IME preserves cleared middle table cells and nested ancestors, and 0
 		}
 	}
 });
+
+test('CRDT undo of merge does not remove an independent peer merge+split relocated claim', () => {
+	const initial: JsonDoc = {
+		children: [
+			{ id: 'p', type: 'paragraph', runs: [{ text: 'abc' }] },
+			{ id: 'q', type: 'paragraph', runs: [{ text: 'xyz' }] }
+		]
+	};
+	const a = createCrdtBackend({ initial });
+	const b = createCrdtBackend();
+	const c = createCrdtBackend();
+	const sync = (
+		x: ReturnType<typeof createCrdtBackend>,
+		y: ReturnType<typeof createCrdtBackend>
+	) => {
+		y.applyUpdate(x.encodeState(), 'remote');
+		x.applyUpdate(y.encodeState(), 'remote');
+	};
+	sync(a, b);
+	sync(a, c);
+	const ea = createEditor({ backend: a });
+	const eb = createEditor({ backend: b });
+	const ec = createEditor({ backend: c });
+
+	// 1. C independently merges q -> p, stops capturing, then splits p:3 -> t (withheld)
+	ec.transact((tx) => tx.merge('q', 'p'));
+	c.stopCapturing();
+	ec.transact((tx) => tx.split('p', 3, 'paragraph', 't'));
+
+	// 2. A merges q -> p; sync A and B
+	ea.transact((tx) => tx.merge('q', 'p'));
+	sync(a, b);
+
+	// 3. B splits p:2 -> s; sync A and B
+	eb.transact((tx) => tx.split('p', 2, 'paragraph', 's'));
+	sync(a, b);
+
+	// 4. Deliver C's state to A
+	a.applyUpdate(c.encodeState(), 'remote');
+
+	// 5. A undoes its merge; sync A and B
+	expect(ea.undo()).toBe(true);
+	sync(a, b);
+
+	// 6. B undoes its split; synchronize all peers
+	expect(eb.undo()).toBe(true);
+	sync(a, b);
+	sync(a, c);
+	sync(b, c);
+
+	for (const peer of [a, b, c]) {
+		expect(peer.textOf('p')).toBe('abc');
+		expect(peer.textOf('t')).toBe('xyz');
+	}
+	const cold = createCrdtBackend();
+	cold.applyUpdate(a.encodeState(), 'remote');
+	expect(cold.textOf('p')).toBe('abc');
+	expect(cold.textOf('t')).toBe('xyz');
+
+	// Variant 2: IME cancellation variant (A cancels cross-block IME instead of undoing raw merge)
+	{
+		const a2 = createCrdtBackend({ initial });
+		const b2 = createCrdtBackend();
+		const c2 = createCrdtBackend();
+		sync(a2, b2);
+		sync(a2, c2);
+		const ea2 = createEditor({ backend: a2 });
+		const eb2 = createEditor({ backend: b2 });
+		const ec2 = createEditor({ backend: c2 });
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const view = createView(ea2, host);
+		try {
+			ec2.transact((tx) => tx.merge('q', 'p'));
+			c2.stopCapturing();
+			ec2.transact((tx) => tx.split('p', 3, 'paragraph', 't'));
+			ea2.setSelection(rangeSelection(point('p', 1), point('q', 2)));
+			host.dispatchEvent(new CompositionEvent('compositionstart'));
+			host.dispatchEvent(
+				new InputEvent('beforeinput', {
+					inputType: 'insertCompositionText',
+					data: 'n',
+					cancelable: true
+				})
+			);
+			host.dispatchEvent(
+				new InputEvent('input', { inputType: 'insertCompositionText', data: 'n' })
+			);
+			sync(a2, b2);
+			eb2.transact((tx) => tx.split('p', 2, 'paragraph', 's'));
+			sync(a2, b2);
+			a2.applyUpdate(c2.encodeState(), 'remote');
+			host.dispatchEvent(new CompositionEvent('compositionend', { data: '' }));
+			sync(a2, b2);
+			expect(eb2.undo()).toBe(true);
+			sync(a2, b2);
+			sync(a2, c2);
+			sync(b2, c2);
+			for (const peer of [a2, b2, c2]) {
+				expect(peer.textOf('p')).toBe('abc');
+				expect(peer.textOf('t')).toBe('xyz');
+			}
+		} finally {
+			view.destroy();
+			host.remove();
+		}
+	}
+
+	// Variant 3: Merged update [B_split, C_merge+split] delivered to A in one transaction before A undoes
+	{
+		const a3 = createCrdtBackend({ initial });
+		const b3 = createCrdtBackend();
+		const c3 = createCrdtBackend();
+		sync(a3, b3);
+		sync(a3, c3);
+		const ea3 = createEditor({ backend: a3 });
+		const eb3 = createEditor({ backend: b3 });
+		const ec3 = createEditor({ backend: c3 });
+		ec3.transact((tx) => tx.merge('q', 'p'));
+		c3.stopCapturing();
+		ec3.transact((tx) => tx.split('p', 3, 'paragraph', 't'));
+		ea3.transact((tx) => tx.merge('q', 'p'));
+		sync(a3, b3);
+		eb3.transact((tx) => tx.split('p', 2, 'paragraph', 's'));
+		a3.applyUpdate(
+			Y.mergeUpdates([
+				b3.encodeState() as Uint8Array<ArrayBuffer>,
+				c3.encodeState() as Uint8Array<ArrayBuffer>
+			]),
+			'remote'
+		);
+		expect(ea3.undo()).toBe(true);
+		sync(a3, b3);
+		sync(a3, c3);
+		sync(b3, c3);
+		for (const peer of [a3, b3, c3]) {
+			expect(peer.textOf('t')).toBe('xyz');
+		}
+	}
+});

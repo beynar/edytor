@@ -158,16 +158,28 @@ export const buildEditor = (
 	if (!ownsBackend && options.initial && !childrenOf(backend)[0]) backend.seed(options.initial);
 
 	const DEF = 'paragraph',
-		blocks = newMap<string, BlockDef>([[DEF, { tag: 'p' }]]);
-	const keymap = newMap<string, KeyHandler[]>();
-	const beforeCommitHooks = newSet<(tx: Tx) => boolean | void>();
-	const normalizeHooks = newSet<(tx: Tx, touched: ReadonlySet<BlockId | null>) => void>();
-	const decos = newSet<BlockDecorator>();
-	const destroyHooks = newSet<() => void>();
-	const changeListeners = newSet<(c: ChangeReport) => void>();
-	const selListeners = newSet<(s: Selection) => void>();
-	const anyListeners = newSet<() => void>();
-	const invalidateListeners = newSet<(ids: readonly string[] | null) => void>();
+		blocks = newMap<string, BlockDef>([[DEF, { tag: 'p' }]]),
+		keymap = newMap<string, KeyHandler[]>(),
+		sets = Array.from({ length: 8 }, () => newSet()),
+		[
+			beforeCommitHooks,
+			normalizeHooks,
+			decos,
+			destroyHooks,
+			changeListeners,
+			selListeners,
+			anyListeners,
+			invalidateListeners
+		] = sets as [
+			Set<(tx: Tx) => boolean | void>,
+			Set<(tx: Tx, touched: ReadonlySet<BlockId | null>) => void>,
+			Set<BlockDecorator>,
+			Set<() => void>,
+			Set<(c: ChangeReport) => void>,
+			Set<(s: Selection) => void>,
+			Set<() => void>,
+			Set<(ids: readonly string[] | null) => void>
+		];
 
 	const defaultBlockType = options.defaultBlockType ?? DEF;
 	let selection: Selection = null;
@@ -546,9 +558,7 @@ export const buildEditor = (
 			offBeforeRemote?.();
 			offBackend();
 			if (ownsBackend) backend.destroy();
-			[changeListeners, selListeners, anyListeners, invalidateListeners, decos].forEach((s) =>
-				s.clear()
-			);
+			sets.forEach((s) => s.clear());
 		}
 	};
 	const ePorts = portsOf(editor);
@@ -576,21 +586,15 @@ export const buildEditor = (
 		}
 	};
 	applyDefs(options);
-	const hookMap: Record<string, Set<unknown>> = {
-		onBeforeCommit: beforeCommitHooks as Set<unknown>,
-		normalize: normalizeHooks as Set<unknown>,
-		decorate: decos as Set<unknown>,
-		onChange: changeListeners as Set<unknown>,
-		onDestroy: destroyHooks as Set<unknown>
-	};
+	const hookKeys = 'onBeforeCommit normalize decorate onDestroy onChange'.split(' ');
 	options.plugins?.forEach((plugin) => {
 		const res = plugin(editor);
 		if (!res) return;
 		applyDefs(res, true);
-		for (const k in hookMap) {
+		hookKeys.forEach((k, i) => {
 			const fn = (res as Record<string, unknown>)[k];
-			if (fn) hookMap[k]!.add(fn);
-		}
+			if (fn) sets[i]!.add(fn as never);
+		});
 	});
 
 	return editor;

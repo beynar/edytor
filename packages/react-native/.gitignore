@@ -1,0 +1,6 @@
+# built by `scripts/build-surface.mjs` from the root package's `dist/`
+src/generated/*.ts
+# `tsc -p tsconfig.build.json`
+dist
+test-results
+playwright-report

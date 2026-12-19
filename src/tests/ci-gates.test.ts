@@ -143,10 +143,11 @@ describe('ci.yml — the gate on every push and pull request (D9)', () => {
 		const all = jobs(ci);
 		const [name, job] = [...all].find(([, job]) => /^ {4}name: .*CI passed/m.test(job))!;
 		expect(job).toMatch(/^ {4}if: always\(\)$/m);
-		const needs = /^ {4}needs: \[([^\]]*)\]$/m
+		const needs = /^ {4}needs:\s*\[([^\]]*)\]/m
 			.exec(job)![1]!
 			.split(',')
-			.map((s) => s.trim());
+			.map((s) => s.trim())
+			.filter(Boolean);
 		expect(needs.sort()).toEqual([...all.keys()].filter((k) => k !== name).sort());
 		expect(job).toContain('success | skipped) ;;');
 	});

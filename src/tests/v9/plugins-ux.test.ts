@@ -983,6 +983,216 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			expect(editor.doc.children(null)).toEqual(['b1', 'b2', 'b3']);
 		});
 
+		test('touch long-press selects block, vertical drag reorders without accidental nesting, and rightward drag nests', () => {
+			vi.useFakeTimers();
+			try {
+				const wrapper = document.createElement('div');
+				const host = document.createElement('div');
+				wrapper.appendChild(host);
+				document.body.appendChild(wrapper);
+				cleanups.push(() => wrapper.remove());
+
+				const editor = createEditor({
+					backend: makeBackend(),
+					plugins: [richTextPlugin(), dndPlugin()],
+					initial: {
+						children: [
+							{ id: 'b1', type: 'paragraph', runs: [{ text: 'First' }] },
+							{ id: 'b2', type: 'paragraph', runs: [{ text: 'Second' }] },
+							{ id: 'b3', type: 'paragraph', runs: [{ text: 'Third' }] }
+						]
+					}
+				});
+				const view = createView(editor, host);
+				const dnd = attachBlockDnd(editor, host);
+				cleanups.push(() => {
+					dnd.destroy();
+					view.destroy();
+					editor.destroy();
+				});
+
+				const el1 = view.renderer.blockOf('b1')!;
+				const el2 = view.renderer.blockOf('b2')!;
+				const el3 = view.renderer.blockOf('b3')!;
+				host.getBoundingClientRect = () =>
+					({
+						top: 0,
+						left: 0,
+						right: 360,
+						bottom: 180,
+						width: 360,
+						height: 180
+					}) as DOMRect;
+				el1.getBoundingClientRect = () =>
+					({ top: 0, left: 16, right: 344, bottom: 50, width: 328, height: 50 }) as DOMRect;
+				el2.getBoundingClientRect = () =>
+					({ top: 60, left: 16, right: 344, bottom: 110, width: 328, height: 50 }) as DOMRect;
+				el3.getBoundingClientRect = () =>
+					({ top: 120, left: 16, right: 344, bottom: 170, width: 328, height: 50 }) as DOMRect;
+
+				const touchEv = (type: string, x: number, y: number, count = 1) => {
+					const ev = new Event(type, { bubbles: true, cancelable: true }) as TouchEvent;
+					const touches = count ? [{ clientX: x, clientY: y }] : [];
+					Object.defineProperty(ev, 'touches', { value: touches });
+					return ev;
+				};
+
+				const phases: string[] = [];
+				host.addEventListener('edytor:dnd', (ev) => {
+					phases.push((ev as CustomEvent<{ phase: string }>).detail.phase);
+				});
+
+				// 1. Moving > 6px before 440ms cancels long-press (normal scroll).
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				document.dispatchEvent(touchEv('touchmove', 180, 45));
+				vi.advanceTimersByTime(500);
+				expect(phases).toEqual([]);
+				expect(host.hasAttribute('data-edytor-dnd-active')).toBe(false);
+				document.dispatchEvent(touchEv('touchend', 180, 45, 0));
+
+				// 1b. Double-tap / double-tap-and-hold (<450ms) never triggers block DnD.
+				vi.advanceTimersByTime(500);
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
+				vi.advanceTimersByTime(150);
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				vi.advanceTimersByTime(500);
+				expect(phases).toEqual([]);
+				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
+
+				// 1c. Expanded text selection prevents block DnD, while a focused collapsed caret still allows it.
+				vi.advanceTimersByTime(500);
+				editor.setSelection(rangeSelection({ block: 'b1', offset: 0 }, { block: 'b1', offset: 5 }));
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				vi.advanceTimersByTime(500);
+				expect(phases).toEqual([]);
+				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
+
+				// Expanding selection mid-hold (native word selection) cancels the pending long-press.
+				editor.setSelection(caret('b1', 2));
+				vi.advanceTimersByTime(500);
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				vi.advanceTimersByTime(200);
+				editor.setSelection(rangeSelection({ block: 'b1', offset: 0 }, { block: 'b1', offset: 4 }));
+				document.dispatchEvent(new Event('selectionchange'));
+				vi.advanceTimersByTime(400);
+				expect(phases).toEqual([]);
+				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
+
+				// 2. Stationary long-press (440ms) with a focused collapsed caret selects the block, disarms contentEditable, and keeps selection on release.
+				editor.setSelection(caret('b1', 2));
+				host.tabIndex = 0;
+				host.focus();
+				expect(document.activeElement).toBe(host);
+				vi.advanceTimersByTime(500);
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				vi.advanceTimersByTime(440);
+				expect(editor.selection).toEqual(blocksSelection(['b1']));
+				expect(host.getAttribute('data-edytor-dnd-active')).toBe('true');
+				expect(host.contentEditable).toBe('false');
+				expect(document.querySelector('[data-edytor-drag-preview="touch"]')).not.toBeNull();
+				expect(phases).toEqual(['pickup']);
+
+				document.dispatchEvent(touchEv('touchend', 180, 25, 0));
+				expect(host.contentEditable).toBe('true');
+				expect(editor.selection).toEqual(blocksSelection(['b1']));
+				expect(editor.doc.children(null)).toEqual(['b1', 'b2', 'b3']);
+				expect(phases).toEqual(['pickup', 'select']);
+
+				// 3. Long-press + vertical drag down center of screen (x=180) reorders AFTER b3 (not nested!).
+				phases.length = 0;
+				vi.advanceTimersByTime(500);
+				el1.dispatchEvent(touchEv('touchstart', 180, 25));
+				vi.advanceTimersByTime(440);
+				const moveEv = touchEv('touchmove', 180, 155);
+				document.dispatchEvent(moveEv);
+				expect(moveEv.defaultPrevented).toBe(true);
+				document.dispatchEvent(touchEv('touchend', 180, 155, 0));
+				expect(editor.doc.children(null)).toEqual(['b2', 'b3', 'b1']);
+				expect(editor.doc.children('b3')).toEqual([]);
+				expect(editor.selection).toEqual(blocksSelection(['b1']));
+				expect(phases).toEqual(['pickup', 'target', 'drop']);
+
+				// 4. Long-press + rightward drag (dx >= 44) nests inside the target block.
+				phases.length = 0;
+				vi.advanceTimersByTime(500);
+				el2.getBoundingClientRect = () =>
+					({ top: 0, left: 16, right: 344, bottom: 50, width: 328, height: 50 }) as DOMRect;
+				el3.getBoundingClientRect = () =>
+					({ top: 60, left: 16, right: 344, bottom: 110, width: 328, height: 50 }) as DOMRect;
+				el1.getBoundingClientRect = () =>
+					({ top: 120, left: 16, right: 344, bottom: 170, width: 328, height: 50 }) as DOMRect;
+				el2.dispatchEvent(touchEv('touchstart', 120, 25));
+				vi.advanceTimersByTime(440);
+				document.dispatchEvent(touchEv('touchmove', 200, 95));
+				document.dispatchEvent(touchEv('touchend', 200, 95, 0));
+				expect(editor.doc.children('b3')).toEqual(['b2']);
+				expect(phases).toEqual(['pickup', 'target', 'drop']);
+
+				// 5. Inset-aware touch edge auto-scroll triggers above the bottom chrome (--edytor-kb-inset) and at the top edge.
+				const prevH = window.innerHeight;
+				const prevScrollBy = window.scrollBy;
+				const prevRaf = window.requestAnimationFrame;
+				const prevCancel = window.cancelAnimationFrame;
+				const scrolled: number[] = [];
+				let rafCb: FrameRequestCallback | null = null;
+				const flushRaf = (ts: number) => rafCb?.(ts);
+				Object.defineProperty(window, 'innerHeight', { value: 660, configurable: true });
+				window.scrollBy = ((_x: number, y?: number) => {
+					if (typeof y === 'number') scrolled.push(y);
+				}) as unknown as typeof window.scrollBy;
+				window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+					rafCb = cb;
+					return 1;
+				}) as typeof window.requestAnimationFrame;
+				window.cancelAnimationFrame = () => {
+					rafCb = null;
+				};
+				document.documentElement.style.setProperty('--edytor-kb-inset', '90px');
+				try {
+					vi.advanceTimersByTime(500);
+					el3.dispatchEvent(touchEv('touchstart', 180, 300));
+					vi.advanceTimersByTime(440);
+					// Effective bottom = 660 - 90 = 570; 96px hot zone starts at 474 -> y=540 scrolls down!
+					document.dispatchEvent(touchEv('touchmove', 180, 540));
+					flushRaf(16);
+					expect(scrolled.at(-1)).toBeGreaterThan(0);
+					// Dragging to top edge (y=24 inside 96px top hot zone) scrolls up!
+					document.dispatchEvent(touchEv('touchmove', 180, 24));
+					flushRaf(32);
+					expect(scrolled.at(-1)).toBeLessThan(0);
+					document.dispatchEvent(touchEv('touchend', 180, 24, 0));
+				} finally {
+					document.documentElement.style.removeProperty('--edytor-kb-inset');
+					Object.defineProperty(window, 'innerHeight', { value: prevH, configurable: true });
+					window.scrollBy = prevScrollBy;
+					window.requestAnimationFrame = prevRaf;
+					window.cancelAnimationFrame = prevCancel;
+				}
+
+				// 6. If the long-pressed block is removed concurrently before the 440ms timer fires,
+				// host.contentEditable must NOT get stuck at 'false'.
+				vi.advanceTimersByTime(500);
+				expect(host.contentEditable).toBe('true');
+				el1.dispatchEvent(touchEv('touchstart', 180, 140));
+				editor.transact((tx) => tx.remove(['b1']));
+				vi.advanceTimersByTime(440);
+				expect(host.contentEditable).toBe('true');
+				document.dispatchEvent(touchEv('touchend', 180, 140, 0));
+
+				// 7. If editor.readonly flips to true mid-drag, releasing the touch drag keeps contentEditable='false'.
+				vi.advanceTimersByTime(500);
+				el3.dispatchEvent(touchEv('touchstart', 180, 80));
+				vi.advanceTimersByTime(440);
+				editor.readonly = true;
+				document.dispatchEvent(touchEv('touchend', 180, 80, 0));
+				expect(host.contentEditable).toBe('false');
+				editor.readonly = false;
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		test('canPlace & island invariants block dropping/moving/pasting/converting blocks inside table, code, columns, and void blocks', () => {
 			const wrapper = document.createElement('div');
 			const host = document.createElement('div');
@@ -1104,10 +1314,17 @@ describe.each(backends)('v9 UX plugins (%s backend)', (_name, makeBackend) => {
 			expect(editor.doc.children('r1')).toEqual(['c1', 'c2']);
 			expect(editor.doc.textOf('c1')).toBe('Aone\ntwo\nthree');
 
-			// 5. SlashMenu never opens inside tableCell; Toolbar.setBlockType refuses converting tableCell
+			// 5. SlashMenu typing never opens inside tableCell; Toolbar.setBlockType refuses converting tableCell;
+			// explicit openInsert from inside a tableCell climbs to the enclosing table and inserts after it.
 			editor.setSelection(caret('c2', 1));
 			insertText(editor, ' /');
 			expect(slash.open).toBe(false);
+			slash.openInsert?.('c2', 'after');
+			expect(slash.open).toBe(true);
+			expect(slash.choose()).toBe(true);
+			const afterTbl = editor.doc.children(null);
+			expect(afterTbl[afterTbl.indexOf('tbl') + 1]).toBeTruthy();
+			editor.undo();
 			editor.setSelection(rangeSelection({ block: 'c2', offset: 0 }, { block: 'c2', offset: 1 }));
 			toolbar.setBlockType('heading', { level: 1 });
 			expect(editor.doc.block('c2')?.type).toBe('tableCell');

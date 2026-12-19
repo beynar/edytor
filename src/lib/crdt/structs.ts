@@ -35,6 +35,7 @@ export type StoreStruct = {
 	parent: unknown;
 	left?: StoreStruct | null;
 	right?: StoreStruct | null;
+	origin?: { client: number; clock: number } | null;
 	content?: { arr?: unknown[] };
 	countable?: boolean;
 	keep?: boolean;

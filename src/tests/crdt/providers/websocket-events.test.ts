@@ -176,6 +176,33 @@ describe('websocket options + socket events', () => {
 		pB.destroy();
 	});
 
+	test('a constructor error stops retries and allows an explicit reconnect', async () => {
+		let attempts = 0;
+		const provider = new providers.WebsocketProvider(uniqueUrl(), 'room', new Y.Doc(), {
+			connect: false,
+			createSocket(url) {
+				if (++attempts === 1) throw new Error('No ticket');
+				return new FakeWebSocket(url);
+			}
+		});
+		const events: string[] = [];
+		provider.on('status', (e) => events.push(e.status));
+		provider.on('connection-error', (e) => events.push(e.type));
+		provider.on('failed', () => events.push('failed'));
+		try {
+			provider.connect();
+			expect(events).toEqual(['disconnected', 'error']);
+			expect(provider.shouldConnect).toBe(false);
+			expect(provider.bcconnected).toBe(false);
+			provider.connect();
+			await until(() => provider.wsconnected);
+			expect(attempts).toBe(2);
+			expect(events).toEqual(['disconnected', 'error', 'connecting', 'connected']);
+		} finally {
+			provider.destroy();
+		}
+	});
+
 	test('connection-error fires on a socket error event', async () => {
 		const url = uniqueUrl();
 		const p = new providers.WebsocketProvider(url, 'room', new Y.Doc(), {

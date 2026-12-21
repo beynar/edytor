@@ -3,8 +3,8 @@
  * root and on the editor's wrapper (the Notion theme declares its own there),
  * the `dark` class, and the custom fonts.
  */
-import type { ResolvedThemeVars, ViewportInsets } from '../src/protocol.js';
-import { fontFaceCss, isResolvedTheme } from '../src/theme.js';
+import type { ResolvedThemeVars, ViewportInsets } from '@edytor/react-native/protocol';
+import { fontFaceCss, isResolvedTheme } from '@edytor/react-native/theme';
 
 const FONT_STYLE_ID = 'edytor-theme-fonts';
 

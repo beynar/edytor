@@ -11,6 +11,7 @@ import { createBridgeClient, type BridgeClient, type BridgeClientOptions } from 
 import {
 	INITIAL_LAYOUT,
 	INITIAL_STATE,
+	type DocumentDataSnapshot,
 	type FindOptionsPatch,
 	type SurfaceLayoutSnapshot,
 	type SurfaceStateSnapshot
@@ -27,6 +28,14 @@ export const useEdytorBridge = (options?: BridgeClientOptions): BridgeClient => 
 	// ref, and a bridge with no WebView attached holds nothing but plain objects.
 	return ref.current;
 };
+
+// Remount drafts and active items for each document, including a same-key reseed.
+export const useEpoch = (bridge: BridgeClient) =>
+	useSyncExternalStore(
+		bridge.subscribe,
+		() => bridge.current?.epoch,
+		() => undefined
+	);
 
 type StateHook = {
 	(bridge: BridgeClient): SurfaceStateSnapshot;
@@ -50,6 +59,14 @@ export const useEdytorState: StateHook = <T>(
 		bridge.subscribe,
 		() => (selector ? selector(bridge.getState()) : bridge.getState()),
 		() => (selector ? selector(INITIAL_STATE) : INITIAL_STATE)
+	);
+
+export const useEdytorDocumentData = <T = DocumentDataSnapshot>(
+	bridge: BridgeClient,
+	selector?: (metadata: DocumentDataSnapshot) => T
+): T =>
+	useEdytorState(bridge, (state) =>
+		selector ? selector(state.documentData) : (state.documentData as T)
 	);
 
 /** The page's layout: content height, scroll offset and the caret's rectangle. */

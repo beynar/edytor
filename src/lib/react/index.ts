@@ -368,6 +368,8 @@ export type UseCollaborativeEdytorOptions = {
 	url?: string;
 	/** Persist document updates locally in IndexedDB (defaults to `true`). */
 	offline?: boolean;
+	/** Separate cached copies by signed-in account and organisation. */
+	storageNamespace?: string;
 	/** Auth token string or async token getter passed to the sync server. */
 	token?: string | (() => string | Promise<string>);
 	/** Local collaborator identity published to awareness. */
@@ -392,7 +394,7 @@ export type UseCollaborativeEdytorOptions = {
 	placeholder?: string;
 	/** Force read-only mode regardless of room access level. */
 	readonly?: boolean;
-	/** Initial access level before the server grants one (defaults to `'write'`). */
+	/** Initial access before the server grant. Rooms default to read and local sessions to write. */
 	initialAccess?: RoomAccess;
 	/** Called whenever the room's granted access level changes. */
 	onAccess?: (access: RoomAccess) => void;
@@ -449,6 +451,7 @@ const createCollabSession = (key: string, opts: UseCollaborativeEdytorOptions): 
 	});
 	const initialRo =
 		Boolean(opts.readonly) ||
+		(!!opts.url && !opts.initialAccess) ||
 		opts.initialAccess === 'read' ||
 		opts.initialAccess === 'comment' ||
 		hasInitialBlocks(opts.initial);
@@ -474,7 +477,7 @@ const useCollaborativeSession = (
 ): { handle: CollaborativeEdytorHandle; ready: boolean } => {
 	const [generation, setGeneration] = useState(0);
 	const offline = options.offline !== false;
-	const roomKey = `${options.room}\0${options.url ?? ''}\0${offline ? 1 : 0}\0${generation}`;
+	const roomKey = `${options.room}\0${options.url ?? ''}\0${offline ? 1 : 0}\0${options.storageNamespace ?? ''}\0${generation}`;
 
 	const optsRef = useRef(options);
 	optsRef.current = options;
@@ -495,7 +498,7 @@ const useCollaborativeSession = (
 		session: null,
 		sync: null,
 		presence: null,
-		access: options.initialAccess ?? 'write',
+		access: options.initialAccess ?? (options.url ? 'read' : 'write'),
 		ready: false
 	}));
 	const lastTokenRef = useRef(options.token);
@@ -538,13 +541,14 @@ const useCollaborativeSession = (
 			room: o.room,
 			url: o.url,
 			offline: o.offline,
+			storageNamespace: o.storageNamespace,
 			token: o.token,
 			user: o.user,
 			initialAccess: o.initialAccess,
 			params: o.params,
 			onSynced: () => {
 				const init = optsRef.current.initial;
-				if (init && backend.order().length === 0) {
+				if (init && sync.access === 'write' && backend.order().length === 0) {
 					backend.seed(init);
 				}
 				offReady?.();
@@ -591,7 +595,9 @@ const useCollaborativeSession = (
 	const activeConnection = connection.session === session ? connection : null;
 	const sync = activeConnection ? activeConnection.sync : null;
 	const presence = activeConnection ? activeConnection.presence : null;
-	const access = activeConnection ? activeConnection.access : (options.initialAccess ?? 'write');
+	const access = activeConnection
+		? activeConnection.access
+		: (options.initialAccess ?? (options.url ? 'read' : 'write'));
 	const ready =
 		Boolean(activeConnection?.ready) ||
 		(session.backend !== null && !session.destroyed && session.backend.order().length > 0);
@@ -972,6 +978,7 @@ export const CollaborativeEdytor = ({
 	room,
 	url,
 	offline,
+	storageNamespace,
 	token,
 	user,
 	initial,
@@ -1008,6 +1015,7 @@ export const CollaborativeEdytor = ({
 		room,
 		url,
 		offline,
+		storageNamespace,
 		token,
 		user,
 		initial,

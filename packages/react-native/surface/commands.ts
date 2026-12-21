@@ -1,3 +1,5 @@
+import { insertAtBlock, isEditableKind, type InsertAnchor } from './edits.js';
+import { CommandResult } from './native.js';
 /**
  * Runs the host's commands (`host.cmd`).
  *
@@ -26,13 +28,16 @@ import {
 	type ViewHandle
 } from 'edytor/core';
 import { toHTML, toMarkdown } from 'edytor/export';
-import { encodeBase64, type HostCommand } from '../src/protocol.js';
+import { encodeBase64, type HostCommand } from '@edytor/react-native/protocol';
 import type { SessionControllers } from './controllers.js';
 
 export type CommandContext = {
 	readonly editor: Editor;
 	readonly view: ViewHandle;
 	readonly controllers: SessionControllers;
+	readonly insertions: Map<number, InsertAnchor>;
+	readonly requestId: number | undefined;
+	readonly signal?: AbortSignal;
 	readonly runCustom?: (action: string, payload: unknown) => unknown;
 };
 
@@ -107,8 +112,28 @@ export const runCommand = (cmd: HostCommand, ctx: CommandContext): unknown => {
 	const { editor, view, controllers } = ctx;
 	const { toolbar, slash, blockMenu } = controllers;
 	const { doc } = editor;
-
+	// Review decisions write directly to the CRDT and bypass editor.transact.
+	if (editor.readonly && cmd.name.startsWith('review.') && cmd.name !== 'review.select')
+		return false;
+	const reveal = (block: string | null, offset: number, length: number) => {
+		if (!block || !doc.positionOf(block)) return false;
+		const from = Math.min(doc.lengthOf(block), Math.max(0, offset));
+		editor.setSelection(
+			rangeSelection(
+				{ block, offset: from },
+				{ block, offset: Math.min(doc.lengthOf(block), from + length) }
+			)
+		);
+		view.renderer.contentOf(block)?.scrollIntoView({ block: 'center' });
+		return true;
+	};
 	switch (cmd.name) {
+		case 'document.data':
+			return controllers.documentData();
+		case 'document.patch': {
+			editor.transact((tx) => tx.patch(null, { data: cmd.patch }));
+			return controllers.documentData();
+		}
 		case 'focus':
 			return void view.focus();
 		case 'blur':
@@ -175,13 +200,59 @@ export const runCommand = (cmd: HostCommand, ctx: CommandContext): unknown => {
 				controllers.snapshot().selection.blockId ?? doc.order().at(-1),
 				'A block'
 			);
-			return void slash.openInsert?.(blockId, cmd.place ?? 'after');
+			const place = cmd.place ?? 'after';
+			let anchorId: string | null = blockId;
+			while (anchorId) {
+				const b = doc.block(anchorId);
+				if (!b) break;
+				if (b.type === 'tableCell' || b.type === 'tableRow' || b.type === 'column') {
+					anchorId = doc.parentOf(anchorId);
+					continue;
+				}
+				break;
+			}
+			slash.openInsert?.(blockId, place);
+			controllers.setPendingInsert(anchorId ? { blockId: anchorId, place } : null);
+			return;
 		}
 		case 'slash.setQuery':
 			return void slash.setQuery?.(cmd.query);
 		case 'slash.move':
 			return void slash.move(cmd.delta);
+		case 'insertion.begin':
 		case 'slash.choose': {
+			if (cmd.name === 'insertion.begin') {
+				const key = need(ctx.requestId, 'Insertion request');
+				if (editor.readonly) throw new CommandError('Read only');
+				const sel = editor.selection;
+				let anchor: InsertAnchor | null =
+					sel?.kind === 'range'
+						? { blockId: sel.focus.block }
+						: sel?.ids.at(-1)
+							? { blockId: sel.ids.at(-1)! }
+							: null;
+				if (cmd.itemId !== undefined) {
+					const index = slash.state.items.findIndex((item) => item.id === cmd.itemId);
+					if (!slash.open || index < 0) throw new CommandError('Expired slash action');
+					const pending = controllers.pendingInsert;
+					if (pending) {
+						slash.close();
+						anchor = pending;
+					} else {
+						slash.move(index - slash.state.selectedIndex);
+						if (
+							!slash.choose((_ed, id) => {
+								anchor = { blockId: id };
+							})
+						)
+							throw new CommandError('Slash action rejected');
+					}
+				}
+				if (!anchor || !doc.positionOf(anchor.blockId))
+					throw new CommandError('No insertion target');
+				ctx.insertions.set(key, anchor);
+				return key;
+			}
 			const { items, selectedIndex } = slash.state;
 			const index =
 				cmd.id !== undefined ? items.findIndex((item) => item.id === cmd.id) : cmd.index;
@@ -189,7 +260,21 @@ export const runCommand = (cmd: HostCommand, ctx: CommandContext): unknown => {
 				if (index < 0 || index >= items.length) throw new CommandError('No such slash item');
 				slash.move(index - selectedIndex);
 			}
+			const chosen = slash.state.items[slash.state.selectedIndex];
+			const pending = controllers.pendingInsert;
+			if (pending && chosen && controllers.edits && isEditableKind(chosen.id)) {
+				slash.close();
+				controllers.edits.launch(pending.blockId, undefined, chosen.id, pending.place);
+				return true;
+			}
 			return slash.choose();
+		}
+		case 'insertion.cancel':
+			return ctx.insertions.delete(cmd.anchor);
+		case 'insertion.commit': {
+			const target = need(ctx.insertions.get(cmd.anchor), 'Insertion anchor');
+			ctx.insertions.delete(cmd.anchor);
+			return insertAtBlock(editor, target.blockId, cmd.block, target.place);
 		}
 		case 'slash.close':
 			return void slash.close();
@@ -266,6 +351,14 @@ export const runCommand = (cmd: HostCommand, ctx: CommandContext): unknown => {
 		case 'table.split':
 			return splitTableCell(editor);
 
+		case 'review.select': {
+			const item = need(
+				controllers.review?.state.items.find((i) => i.id === cmd.id),
+				'Suggestion'
+			);
+			const change = need(item.changes[cmd.change ?? 0], 'Change');
+			return reveal(change.block, change.offset, change.kind === 'delete' ? 0 : change.length);
+		}
 		case 'review.setMode':
 			return void need(controllers.review, 'Review').setMode(cmd.mode);
 		case 'review.accept':
@@ -277,23 +370,62 @@ export const runCommand = (cmd: HostCommand, ctx: CommandContext): unknown => {
 		case 'review.rejectAll':
 			return need(controllers.review, 'Review').rejectAll();
 
+		case 'comments.reload':
+			return need(controllers.store, 'Comments store').reload();
+		case 'comments.select': {
+			const comments = need(controllers.comments, 'Comments');
+			const id = cmd.threadId;
+			if (!id) {
+				comments.selectThread(null);
+				return true;
+			}
+			const thread = need(comments.getThread(id), 'Comment');
+			comments.selectThread(id);
+			const target = controllers.commentRange(id, thread.block);
+			return reveal(target.blockId, target.offset, target.length);
+		}
 		case 'comments.add':
-			return need(controllers.comments, 'Comments').addThread(cmd.body)?.id ?? null;
 		case 'comments.reply':
-			return need(controllers.comments, 'Comments').reply(cmd.threadId, cmd.body)?.id ?? null;
 		case 'comments.resolve':
-			return need(controllers.comments, 'Comments').resolve(cmd.threadId, cmd.resolved ?? true);
-		case 'comments.remove':
-			return need(controllers.comments, 'Comments').removeThread(cmd.threadId);
-		case 'comments.select':
-			return void need(controllers.comments, 'Comments').selectThread(cmd.threadId);
-
+		case 'comments.remove': {
+			const comments = need(controllers.comments, 'Comments');
+			if (!comments.canComment) throw new CommandError('Comments are read only');
+			const write = () => {
+				if (cmd.name === 'comments.add') return comments.addThread(cmd.body)?.id ?? null;
+				const id = cmd.threadId;
+				const access = controllers.permissions(id);
+				if (cmd.name === 'comments.reply' && access.canReply)
+					return comments.reply(id, cmd.body)?.id ?? null;
+				if (cmd.name === 'comments.resolve' && access.canResolve)
+					return comments.resolve(id, cmd.resolved ?? true);
+				if (cmd.name === 'comments.remove' && access.canDelete) return comments.removeThread(id);
+				throw new CommandError('Comment action refused');
+			};
+			if (controllers.store) return controllers.store.run(write, ctx.requestId, ctx.signal);
+			const beforeResolved =
+				cmd.name === 'comments.resolve'
+					? Boolean(comments.getThread(cmd.threadId)?.resolved)
+					: null;
+			const res = write();
+			const changed =
+				cmd.name === 'comments.resolve'
+					? res === true && beforeResolved !== (cmd.resolved ?? true)
+					: res !== null && res !== false;
+			return new CommandResult(res, changed);
+		}
+		case 'block.edit':
+			return need(controllers.edits, 'Native block editor').edit(
+				cmd.blockId,
+				cmd.atomId,
+				undefined,
+				ctx.signal,
+				ctx.requestId
+			);
 		case 'block.patch': {
 			const block = need(doc.block(cmd.blockId), `Block "${cmd.blockId}"`);
-			editor.transact((tx) => {
-				tx.patch(block.id, { data: { ...block.data, ...cmd.data } });
-			});
-			return true;
+			const before = doc.version;
+			editor.transact((tx) => tx.patch(block.id, { data: cmd.data }));
+			return doc.version !== before;
 		}
 		case 'custom': {
 			if (!ctx.runCustom) throw new CommandError(`Unknown custom command "${cmd.action}"`);

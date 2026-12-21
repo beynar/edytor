@@ -41,6 +41,8 @@ export type CommentsControllerOptions = {
 	onResolve?: (thread: CommentThread, resolved: boolean) => void;
 	onDelete?: (threadId: string, thread: CommentThread) => void;
 	client?: CommentsClient;
+	/** Remove marks on acknowledged thread deletion for stores that do not edit the document. */
+	clearRemovedMarks?: boolean;
 	me?: CommentAuthor;
 	displayName?: (userId: string) => string;
 	access?: CommentsAccessLevel;
@@ -253,15 +255,53 @@ export const createCommentsController = (
 		};
 	};
 
+	const clearMarks = (threadId: string) => {
+		let clearedMark = false;
+		const markKey = `${COMMENT_PREFIX}${threadId}`;
+		if (!editor.readonly) {
+			editor.transact((tx) => {
+				for (const blockId of tx.doc.order()) {
+					const blk = tx.doc.block(blockId);
+					if (!blk) continue;
+					let pos = 0;
+					for (const run of blk.runs) {
+						const len = runLen(run);
+						if (!('atom' in run)) {
+							if (run.marks?.[markKey]) {
+								tx.format(blockId, pos, len, { [markKey]: null });
+								clearedMark = true;
+							}
+							const legacy = parseCommentIds(run.marks?.[COMMENT_MARK]);
+							if (legacy.includes(threadId)) {
+								const kept = legacy.filter((id) => id !== threadId);
+								tx.format(blockId, pos, len, {
+									[COMMENT_MARK]: kept.length ? kept.join(',') : null
+								});
+								clearedMark = true;
+							}
+						}
+						pos += len;
+					}
+				}
+			}, 'comments');
+		}
+
+		return clearedMark;
+	};
+	const removeRemote = (id: string) => {
+		removedIds.add(id);
+		store.delete(id);
+		if (activeThreadId === id) activeThreadId = null;
+		if (opts.clearRemovedMarks && access === 'write') clearMarks(id);
+	};
+
 	const applyProtocolChange = (change: CommentChange): boolean => {
-		const known = revById.get(change.thread.id) ?? -1;
+		const known = Math.max(revById.get(change.thread.id) ?? -1, snapshotSeq);
 		if (change.seq <= known) return false;
 		revById.set(change.thread.id, change.seq);
 		lastSeq = Math.max(lastSeq, change.seq);
 		if (change.type === 'removed') {
-			removedIds.add(change.thread.id);
-			store.delete(change.thread.id);
-			if (activeThreadId === change.thread.id) activeThreadId = null;
+			removeRemote(change.thread.id);
 		} else {
 			removedIds.delete(change.thread.id);
 			store.set(change.thread.id, mapThread(change.thread));
@@ -270,6 +310,7 @@ export const createCommentsController = (
 	};
 
 	const applyProtocolSnapshot = (snap: CommentSnapshot): boolean => {
+		if (snap.seq < snapshotSeq) return false;
 		let changed = false;
 		const seen = new Set<string>();
 		for (const pt of snap.threads) {
@@ -286,12 +327,13 @@ export const createCommentsController = (
 			if (seen.has(id) || pending.has(id)) continue;
 			const known = revById.get(id) ?? 0;
 			if (known <= snap.seq) {
-				removedIds.add(id);
-				store.delete(id);
+				removeRemote(id);
 				revById.set(id, snap.seq);
-				if (activeThreadId === id) activeThreadId = null;
 				changed = true;
 			}
+		}
+		for (const id of removedIds) {
+			if (!seen.has(id) && (revById.get(id) ?? 0) <= snap.seq) revById.set(id, snap.seq);
 		}
 		lastSeq = Math.max(lastSeq, snap.seq);
 		snapshotSeq = Math.max(snapshotSeq, snap.seq);
@@ -301,7 +343,8 @@ export const createCommentsController = (
 	const applyResult = (res: CommentResult): boolean => {
 		if (res.status === 'applied') return applyProtocolChange(res.change);
 		const pt = res.thread;
-		if (pt.rev > (revById.get(pt.id) ?? -1)) {
+		const floor = Math.max(revById.get(pt.id) ?? -1, snapshotSeq);
+		if (pt.rev > floor) {
 			revById.set(pt.id, pt.rev);
 			lastSeq = Math.max(lastSeq, pt.rev);
 			store.set(pt.id, mapThread(pt));
@@ -405,19 +448,33 @@ export const createCommentsController = (
 			comment: firstMsg.id,
 			...(reqAnchors.length ? { anchors: reqAnchors } : {})
 		};
-		const writeMarkLocally = !sendAnchors;
+		const done = () => {
+			decPending(threadId);
+			const anchors = portsOf(editor.backend).anchors as Set<Anchor | null> | undefined;
+			if (anchors)
+				for (const { start, end } of capturedAnchors) {
+					anchors.delete(start);
+					anchors.delete(end);
+				}
+		};
 		void client.send(req).then(
 			(res) => {
-				decPending(threadId);
+				done();
 				if (destroyed) return;
-				if (writeMarkLocally && !editor.readonly) {
+				if (
+					!sendAnchors &&
+					access === 'write' &&
+					!editor.readonly &&
+					!removedIds.has(threadId) &&
+					res.status === 'applied'
+				) {
 					editor.transact((tx) => {
 						for (const s of capturedAnchors) {
 							const a = s.start ? editor.backend.resolveAnchor(s.start) : null;
 							const b = s.end ? editor.backend.resolveAnchor(s.end) : null;
 							if (a && b && a.block === b.block && b.offset > a.offset) {
 								tx.format(a.block, a.offset, b.offset - a.offset, { [markKey]: threadId });
-							} else if (tx.doc.block(s.block)) {
+							} else if (!s.start && !s.end && tx.doc.block(s.block)) {
 								tx.format(s.block, s.from, s.len, { [markKey]: threadId });
 							}
 						}
@@ -426,7 +483,7 @@ export const createCommentsController = (
 				if (applyResult(res)) emit();
 			},
 			() => {
-				decPending(threadId);
+				done();
 				if (destroyed) return;
 				if (!revById.has(threadId)) {
 					store.delete(threadId);
@@ -520,6 +577,7 @@ export const createCommentsController = (
 		if (client) {
 			if (!canComment() || !existing) return false;
 			const prevActive = activeThreadId;
+			const revBefore = revById.get(threadId) ?? -1;
 			removedIds.add(threadId);
 			store.delete(threadId);
 			if (activeThreadId === threadId) activeThreadId = null;
@@ -536,6 +594,10 @@ export const createCommentsController = (
 				() => {
 					decPending(threadId);
 					if (destroyed) return;
+					if ((revById.get(threadId) ?? -1) > revBefore && removedIds.has(threadId)) {
+						emit();
+						return;
+					}
 					removedIds.delete(threadId);
 					if (!store.has(threadId)) {
 						store.set(threadId, existing);
@@ -547,36 +609,7 @@ export const createCommentsController = (
 			return true;
 		}
 
-		let clearedMark = false;
-		const markKey = `${COMMENT_PREFIX}${threadId}`;
-		if (!editor.readonly) {
-			editor.transact((tx) => {
-				for (const blockId of tx.doc.order()) {
-					const blk = tx.doc.block(blockId);
-					if (!blk) continue;
-					let pos = 0;
-					for (const run of blk.runs) {
-						const len = runLen(run);
-						if (!('atom' in run)) {
-							if (run.marks?.[markKey]) {
-								tx.format(blockId, pos, len, { [markKey]: null });
-								clearedMark = true;
-							}
-							const legacy = parseCommentIds(run.marks?.[COMMENT_MARK]);
-							if (legacy.includes(threadId)) {
-								const kept = legacy.filter((id) => id !== threadId);
-								tx.format(blockId, pos, len, {
-									[COMMENT_MARK]: kept.length ? kept.join(',') : null
-								});
-								clearedMark = true;
-							}
-						}
-						pos += len;
-					}
-				}
-			}, 'comments');
-		}
-
+		const clearedMark = clearMarks(threadId);
 		if (!existing && !clearedMark) return false;
 		if (existing) store.delete(threadId);
 		if (activeThreadId === threadId) activeThreadId = null;
@@ -646,6 +679,7 @@ export const createCommentsController = (
 						}
 					}
 					lastSeq = Math.max(lastSeq, snap.seq);
+					snapshotSeq = Math.max(snapshotSeq, snap.seq);
 				}
 				if (changed) emit();
 			},
@@ -690,7 +724,7 @@ export const createCommentsController = (
 		}
 	};
 
-	if (client) portsOf(editor).comments = controller;
+	portsOf(editor).comments = controller;
 
 	return controller;
 };

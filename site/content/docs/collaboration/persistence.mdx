@@ -55,6 +55,39 @@ const sync = createWebsocketSync({
 
 Where there is no `indexedDB` (Node, Workers, SSR), the store is skipped and the sync is the socket alone. With a store, the socket dials once the store has loaded: the dial names the epoch of the document the copy holds ([re-seeds](/docs/server/room#re-seeding)), so a copy of an earlier epoch is handed over, never merged into the room's.
 
+## Account-scoped storage
+
+For `connectSync` from `edytor/collab`, pass a stable `storageNamespace` for the account and organisation. Two namespaces can open the same server and room on one origin while keeping separate offline copies. The React and Svelte collaborative components accept the same option. Web apps that omit it retain the earlier server-and-room name. The [React Native preset](/docs/editor/react-native) disables offline storage when the namespace is absent.
+
+```ts
+import { clearDocument, clearNamespace, connectSync, createCrdtBackend } from 'edytor/collab';
+
+const storageNamespace = JSON.stringify(['workspace-42', 'account-7']);
+const storage = { storageNamespace, room: 'minutes', url: 'wss://rooms.example.com' };
+const backend = createCrdtBackend();
+const sync = connectSync(backend, {
+  ...storage,
+  onState: state => console.log(state.persistenceState, state.pendingWrites),
+  onStorageError: error => console.error(error)
+});
+
+// Before removing a local copy, settle the room writes the app wants to retain.
+await sync.flushLocal();
+await sync.destroy();
+backend.destroy();
+await clearDocument(storage);
+// To remove all local rooms of this account instead, use
+// await clearNamespace(storageNamespace);
+```
+
+`flushLocal()` waits for the IndexedDB commit and rejects unsuccessful persistence. `status.saved` tracks server acknowledgement separately. Keep the logical `storageUrl` fixed across endpoint rotation and supply that URL to `clearDocument`. Close sessions before deleting. An optional second argument reports blocked deletions. `clearNamespace` enumerates this origin's databases for the current wire generation and requires `indexedDB.databases()`. Where enumeration is unavailable, clear each known room explicitly.
+
+A scoped name starts a new cache. Before switching existing users, reconcile any outstanding edits in their old, unscoped copies under the correct identity. Avoid importing an unscoped store into an arbitrary account on a shared device.
+
+### Room access at startup
+
+The default access of a server-backed `connectSync` session is read-only until the room grants access. `accessConfirmed` reports `pending` until that frame arrives, including on reconnect. Local sessions without a server default to write. An explicit `initialAccess` can opt a web integration into a different startup policy. Use `applyRoomAccess` for a headless integration or the collaborative components to enforce the grant in the view.
+
 ## Offline behavior
 
 - **Starting offline.** When the local copy holds the document, the document is ready at once from it, with no server. When the store is empty, the document waits for the store's answer, then for the server's answer or the readiness bound (1 s), before it seeds `value`. The bound starts when the socket opens or first fails to, so a slow or cold server (one still loading the room when you dial) is waited for, up to the connect timeout (`connectTimeout`, 10 s by default), and its content hydrates the document instead of racing a seed. Raise `connectTimeout` for rooms that take longer to load.

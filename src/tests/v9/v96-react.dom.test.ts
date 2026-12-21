@@ -42,6 +42,8 @@ import {
 	type Marks
 } from '../../lib/core-entry.js';
 import { Y } from '../../lib/crdt/engine.js';
+import { writeAccess } from '../../lib/crdt/protocols/auth.js';
+import { messageAuth } from '../../lib/crdt/providers/room.js';
 import { frame } from '../../lib/crdt/protocols/envelope.js';
 import { bindSync } from '../../lib/crdt/protocols/sync.js';
 import {
@@ -710,6 +712,10 @@ describe('v9.6 React SSR, hydration, hooks, collaboration & islands', () => {
 			completeSync() {
 				this.readyState = 1;
 				this.onopen?.();
+				// The room grants access separately from the Yjs sync handshake.
+				this.onmessage?.({
+					data: frame(messageAuth, (e) => writeAccess(e, 'write')).slice().buffer
+				} as MessageEvent);
 				const buf = syncStep2Frame.slice().buffer;
 				this.onmessage?.({ data: buf } as MessageEvent);
 			}
@@ -1988,53 +1994,55 @@ describe('v9.6 React SSR, hydration, hooks, collaboration & islands', () => {
 		}
 	});
 
-	test('P2: initial={{ children: [] }} with unreachable server is immediately live (not stuck held blank)', async () => {
-		const origWS = globalThis.WebSocket;
-		const { ControllableWS } = makeControllableWebSocket();
-		globalThis.WebSocket = ControllableWS as unknown as typeof WebSocket;
+	test.each([undefined, 'write'] as const)(
+		'empty room before the grant, initialAccess=%s',
+		async (initialAccess) => {
+			const origWS = globalThis.WebSocket;
+			const { ControllableWS } = makeControllableWebSocket();
+			globalThis.WebSocket = ControllableWS as unknown as typeof WebSocket;
 
-		let handle: CollaborativeEdytorHandle | null = null;
-		const container = makeContainer();
-		const root = createRoot(container);
+			let handle: CollaborativeEdytorHandle | null = null;
+			const container = makeContainer();
+			const root = createRoot(container);
 
-		try {
-			await act(async () => {
-				root.render(
-					createElement(CollaborativeEdytor, {
-						room: 'p2-empty-initial',
-						url: 'ws://unreachable.invalid',
-						offline: false,
-						initial: { children: [] },
-						plugins: [richTextPlugin()],
-						children: (_ed, h) => {
-							handle = h;
-							return null;
-						}
-					})
-				);
-			});
-			await flushMicrotasks();
+			try {
+				await act(async () => {
+					root.render(
+						createElement(CollaborativeEdytor, {
+							room: 'p2-empty-initial',
+							initialAccess,
+							url: 'ws://unreachable.invalid',
+							offline: false,
+							initial: { children: [] },
+							plugins: [richTextPlugin()],
+							children: (_ed, h) => {
+								handle = h;
+								return null;
+							}
+						})
+					);
+				});
+				await flushMicrotasks();
 
-			const host = container.querySelector('[data-edytor]') as HTMLElement;
-			expect(host).not.toBeNull();
-			expect(host.contentEditable).toBe('true');
-			expect(host.getAttribute('aria-readonly')).toBe('false');
-			expect(handle!.editor.readonly).toBe(false);
-
-			// Confirm the immediately-live editor accepts edits without waiting for server sync
-			act(() => {
-				expect(insertText(handle!.editor, 'Typed offline')).toBe(true);
-			});
-			expect(host.textContent).toContain('Typed offline');
-
-			await act(async () => {
-				root.unmount();
-			});
-			await flushMicrotasks();
-		} finally {
-			globalThis.WebSocket = origWS;
+				const host = container.querySelector('[data-edytor]') as HTMLElement;
+				expect(host).not.toBeNull();
+				const explicit = initialAccess === 'write';
+				expect(host.contentEditable).toBe(String(explicit));
+				expect(host.getAttribute('aria-readonly')).toBe(String(!explicit));
+				expect(handle!.editor.readonly).toBe(!explicit);
+				act(() => {
+					expect(!!insertText(handle!.editor, 'Typed offline')).toBe(explicit);
+				});
+				expect(host.textContent?.includes('Typed offline')).toBe(explicit);
+				await act(async () => {
+					root.unmount();
+				});
+				await flushMicrotasks();
+			} finally {
+				globalThis.WebSocket = origWS;
+			}
 		}
-	});
+	);
 
 	test('P2: ID-less heading + toc hydration AND <pre> starting with \\r\\n hydrate with 0 errors/warnings', async () => {
 		const { errors, warnings } = spyConsole();

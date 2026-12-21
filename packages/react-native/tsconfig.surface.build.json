@@ -1,0 +1,19 @@
+{
+	"extends": "./tsconfig.surface.json",
+	"compilerOptions": {
+		"noEmit": false,
+		"declaration": true,
+		"rootDir": "surface",
+		"outDir": "dist/surface",
+		"paths": {
+			"@edytor/react-native/protocol": ["dist/protocol.d.ts"],
+			"@edytor/react-native/theme": ["dist/theme.d.ts"],
+			"edytor": ["../../dist/core-entry.d.ts"],
+			"edytor/core": ["../../dist/core-entry.d.ts"],
+			"edytor/collab": ["../../dist/collab-entry.d.ts"],
+			"edytor/review": ["../../dist/review/index.d.ts"],
+			"edytor/export": ["../../dist/export/index.d.ts"]
+		}
+	},
+	"include": ["surface/public.ts", "surface/*.d.ts"]
+}

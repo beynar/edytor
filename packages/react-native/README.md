@@ -1,17 +1,13 @@
 # @edytor/react-native
 
-[Edytor](https://edytor.dev) in a React Native app: the real editor in a local WebView, with chrome made of native views.
+[Edytor](https://edytor.dev) runs its editing engine, DOM, IME handling, tables and selection in one local WebView. React Native draws the toolbar, menus and sheets. Changing `docKey` reuses the loaded page and starts a new session.
 
-- **The editor is the web one.** The engine, its view, IME handling, tables, find, undo and every headless controller run in a WebView that loads one inlined HTML string. No server, no network request, no asset to host.
-- **The chrome is native.** The toolbar, the slash menu, the block menu, the table, link and find sheets are React Native views. They draw the state the editor reports and send commands back. They hold no editing rule of their own, so they cannot disagree with the editor.
-- **One WebView per screen, reused.** Changing `docKey` opens another document in the same page in a few milliseconds, without a reload.
+| Entry                       | Includes                       |      HTML |      Gzip |
+| --------------------------- | ------------------------------ | --------: | --------: |
+| `@edytor/react-native`      | Local editor                   | 321.3 KiB | 119.4 KiB |
+| `@edytor/react-native/full` | CRDT, collaboration and review | 546.3 KiB | 201.6 KiB |
 
-|                                                                       | Raw      | Gzip     |
-| --------------------------------------------------------------------- | -------- | -------- |
-| `@edytor/react-native` (`core` surface — local documents)             | 282.6 KB | 104.6 KB |
-| `@edytor/react-native/full` (`full` surface — CRDT, sync, suggesting) | 503.4 KB | 185.0 KB |
-
-Both surfaces hold no Svelte and no React, and the default entry only imports `core` (local apps never bundle `full`). The numbers are for Edytor 10.3.0; `pnpm build:surface` prints them again.
+The measurements cover the inlined HTML built with Edytor 10.4.0. Run `pnpm build:surface` to measure a local build. The default entry imports only the local surface. Both pages start offline without a server or a remote asset.
 
 ## Install
 
@@ -19,58 +15,118 @@ Both surfaces hold no Svelte and no React, and the default entry only imports `c
 npm install @edytor/react-native react-native-webview
 ```
 
-`react-native-webview` 13 or later, React Native 0.74 or later. With Expo: `npx expo install react-native-webview`. The package has no runtime dependency.
+Use React Native 0.74 or newer and react-native-webview 13 or newer. In Expo, use `npx expo install react-native-webview` for the native peer. The built-in pages include the engine. A custom build needs `edytor` 10.4 or newer in the 10.x series and Vite 6 or newer.
+
+**Upgrading from rc.1** — rebuild custom surfaces and ship the new host and HTML together. `flushDoc()` now rejects on failure. Rooms start locked even with `initialAccess="write"`. Supply a stable, account-specific `storageNamespace` to enable IndexedDB. Long presses in text select words by default.
 
 ## Quickstart
 
 ```tsx
-import { useState } from 'react';
-import { Linking, View } from 'react-native';
+import { View } from 'react-native';
 import { EdytorView, useEdytorBridge, type JsonDoc } from '@edytor/react-native';
 import { EdytorChrome } from '@edytor/react-native/chrome';
 
-const initialDoc: JsonDoc = {
-	children: [{ type: 'paragraph', runs: [{ text: 'Hello from React Native' }] }]
-};
-
-export function NoteScreen({ noteId }: { noteId: string }) {
+export function NoteScreen({ noteId, initialDoc }: { noteId: string; initialDoc?: JsonDoc }) {
 	const bridge = useEdytorBridge();
-	const [doc, setDoc] = useState(initialDoc);
 	return (
 		<View style={{ flex: 1 }}>
 			<EdytorView
 				bridge={bridge}
 				docKey={noteId}
-				initialDoc={doc}
-				placeholder="Write something…"
-				onDocChange={setDoc}
-				onOpenLink={(href) => Linking.openURL(href)}
+				ready={initialDoc !== undefined}
+				initialDoc={initialDoc}
+				locale="fr-FR"
+				placeholder="Écrivez ici…"
 			/>
-			<EdytorChrome bridge={bridge} />
+			<EdytorChrome bridge={bridge} locale="fr-FR" />
 		</View>
 	);
 }
 ```
 
-`initialDoc` is read when `docKey` changes: the view owns the document while it is open and reports it with `onDocChange` (debounced, and once more when the document is left). `EdytorChrome` goes last in the view that holds the editor: it docks itself at the bottom, above the keyboard.
+`ready={false}` keeps the page mounted without an open session. Supply the correct `initialDoc` before setting it to true. A session reads `initialDoc`, `plugins`, `collab`, locale and extension options once. Include account, organisation, document and any immutable configuration identity in `docKey`. Treat switching that key or setting `ready` to false as leaving a document. Save first as shown below. `autoHeight`, `theme`, `readonly`, `insets` and presence updates apply in place. Keep `surfaceHtml`, `surfaceCsp` and `baseUrl` stable for the lifetime of the page.
 
-### The view's handle
+### Strict delivery and navigation
+
+`bridge.flush()` resolves with `{ status: 'fresh', docKey, epoch, revision, doc, barrier }`. `flushDoc()` returns only the fresh JSON. A bridge-only snapshot is unavailable while an offline copy is loading. Both methods reject with `BridgeError` if the view is unavailable, the injection fails, the session changes, the process exits, a command fails or the request times out. Handle `error.code` and `error.ref` when present. `bridge.getDoc()` is a cached preview and may be stale. The default request timeout is 8 seconds, configurable via `useEdytorBridge({ timeoutMs })`.
+
+| Stage                                       | What success proves                                                                                                                                                          |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Editor                                      | The surface finishes any active composition before taking the snapshot. If it cannot settle the IME, delivery fails.                                                         |
+| `flush()` or `flush({ barrier: 'bridge' })` | The host received that session's current JSON and revision. Await your own database write separately.                                                                        |
+| `flush({ barrier: 'local' })`               | Mode A also completed the IndexedDB transaction for that revision. Requires enabled storage.                                                                                 |
+| `flush({ barrier: 'server' })`              | Mode A also reached the WebSocket provider's `saved` state with a writable or suggesting grant and a synced room. It can fail on disconnect, revocation, refusal or timeout. |
+
+Local persistence and room acknowledgement are independent. If both are required, freeze input with `prepareToClose({ barrier: 'local' })` and then await a server flush for the same session. A revision is local to one epoch. In Mode B the app owns its own transport acknowledgements.
+
+`prepareToClose(options)` freezes editing, waits for pending comment writes and performs the selected flush. Call `resumeEditing()` if you abandon the transition. To permanently dispose of the view, `await bridge.flushAndDetach(options)` also waits for the surface's close acknowledgement before disconnecting. Use `prepareToClose` while you still need to save, retry, switch documents or delete local storage. Neither React cleanup nor a background callback can guarantee a final write if the OS kills the process.
+
+This example uses [Expo Router's removal guard](https://docs.expo.dev/router/advanced/prevent-screen-removal/) in SDK 58 and newer. `save` is the application's durable write for a local JSON document. Serialize writes per key and deduplicate by revision within the session if also using autosave.
 
 ```tsx
-const ref = useRef<EdytorViewRef>(null);
+import { useRef, useState } from 'react';
+import { usePreventRemove } from 'expo-router';
+import type { BridgeClient, FlushReceipt } from '@edytor/react-native';
 
-ref.current?.focus();
-ref.current?.toggleMark('bold');
-ref.current?.setBlockType('quote');
-const markdown = await ref.current?.exportDoc('markdown'); // 'json' | 'html' | 'markdown' | 'yjs'
-ref.current?.sendCommand({ name: 'table.insert', rows: 3, cols: 3 });
+function useDocumentExit(
+	bridge: BridgeClient,
+	save: (snapshot: FlushReceipt) => Promise<void>,
+	report: (error: unknown) => void
+) {
+	const [guard, setGuard] = useState(true);
+	const leaving = useRef(false);
+
+	async function leave(proceed: () => void) {
+		if (leaving.current) return;
+		const session = bridge.session;
+		if (!session) return proceed();
+		leaving.current = true;
+		try {
+			const snapshot = await bridge.prepareToClose();
+			if (session.signal.aborted) return;
+			await save(snapshot);
+			if (!session.signal.aborted) proceed();
+		} catch (error) {
+			if (!session.signal.aborted) bridge.resumeEditing();
+			report(error);
+		} finally {
+			leaving.current = false;
+		}
+	}
+
+	usePreventRemove(guard, ({ repeat }) => {
+		void leave(() => {
+			setGuard(false);
+			repeat();
+		});
+	});
+	return leave;
+}
 ```
 
-`sendCommand` takes any command of the protocol (`HostCommand`); `request` does the same and resolves with what the command returned, or rejects with a `BridgeError` (`timeout`, `reset`, `crashed`, `destroyed`, `command`).
+For an in-place switch, call `const leave = useDocumentExit(bridge, save, report)` and run `void leave(() => setActiveNote(nextNote))`. Replace the key and loaded data together. On routers using [React Navigation's hook](https://reactnavigation.org/docs/use-prevent-remove/), replay `navigation.dispatch(data.action)` from the callback's `data` after the same barrier succeeds.
+
+`onDocChange(doc, { docKey, epoch })` can deliver a final update from the outgoing session. Route it by the supplied identity, including in an async completion. The normal debounce is 300 ms with a 1000 ms maximum wait (`retainDelayMs` and `retainMaxWaitMs`). Mode A with IndexedDB turns these snapshots off by default. `retainDoc` overrides the default. A renderer restart aborts previous work, changes the epoch and uses the latest retained JSON or CRDT state, local storage and the room as applicable. `onRecovered` reports a completed recovery. Edits that reached none of these stores can be lost.
+
+### Commands and document metadata
+
+```tsx
+import { useEdytorDocumentData } from '@edytor/react-native';
+
+const title = useEdytorDocumentData(bridge, (snapshot) => snapshot.data.title);
+const snapshot = await bridge.getDocumentData();
+const receipt = await bridge.patchDocumentData({ title: 'Rapport', icon: '📄' });
+if (!receipt.committed) showUnchanged(receipt.result.access);
+const result = await bridge.execute({ name: 'toggleMark', mark: 'bold' });
+```
+
+The hook selects from `{ data, changedKeys, origin, revision, access }`. `execute(command)` returns `{ docKey, epoch, committed, revision, result }`. A read, a navigation, a veto or a no-op can return `committed: false`. Check the result for commands that do not edit the document. Errors reject. A commit describes the editing transaction. Use a flush barrier when you need delivery or persistence. `request(command)` returns just the result. `command(command)` sends without waiting.
+
+The imperative `EdytorViewRef` exposes the bridge plus `focus`, `blur`, `toggleMark`, `setBlockType`, `insertText`, `patchBlock`, `undo`, `redo`, `sendCommand`, `execute`, the metadata and close methods, and `exportDoc('json' | 'html' | 'markdown' | 'yjs')`. Use the full surface for CRDT export.
 
 ## Prewarming
 
-The first WebView of an app pays for starting the web content process and compiling the editor's script. `<EdytorPrewarmer>` pays it early, off screen:
+Use `EdytorPrewarmer` to start the web content process and compile the script off screen.
 
 ```tsx
 import { EdytorPrewarmer } from '@edytor/react-native';
@@ -84,7 +140,7 @@ It mounts a hidden 1×1 WebView that loads `SURFACE_CORE_HTML` (or `FullEdytorPr
 
 ## Custom blocks, Web Components & plugins
 
-Build your own surface entry with the exact same `edytor/core` API as Svelte and React (`BlockDef`, `MarkDef`, `AtomDef`, `Plugin`, `SlashItem`, HTML Custom Elements via `customElements.define`, and full CSS):
+Build your surface entry with the definitions from `edytor/core`. This example renders a custom metric block as a Web Component.
 
 ```ts
 // edytor.surface.ts
@@ -126,13 +182,13 @@ bootSurface({
 });
 ```
 
-Compile it to a single zero-network HTML string with the CLI or JS API (`@edytor/react-native/builder`):
+Compile one HTML string with the CLI or `buildCustomSurface` from `@edytor/react-native/builder`.
 
 ```sh
 npx edytor-rn-surface --entry ./edytor.surface.ts --css ./editor.css --out ./src/customSurface.ts --name CUSTOM_SURFACE_HTML
 ```
 
-Then pass it to `<EdytorView>` and talk to it via `onCustomEvent`, `ref.patchBlock`, and `ref.requestCustom`:
+Pass the HTML to `EdytorView` and use `onCustomEvent`, `ref.patchBlock` and `ref.requestCustom` to communicate with your extension. Synchronous edits inside a custom command are attributed automatically; async handlers that mutate the document after an `await` should return `commandResult(value, committed)` from `@edytor/react-native/surface` so concurrent typing or overlapping commands cannot affect the command's `committed` receipt.
 
 ```tsx
 <EdytorView
@@ -143,11 +199,9 @@ Then pass it to `<EdytorView>` and talk to it via `onCustomEvent`, `ref.patchBlo
 />
 ```
 
-## Three-tier theming & Chrome customization
+## Theme and native chrome
 
-1. **Tier 1 — Unified tokens (`EdytorTheme`):** pass one shared `theme` object (colours, `spacing`, `radius`, `typography`, `vars`, `fonts`) to both `<EdytorView>` and `<EdytorChrome>`. Both match automatically with zero dark-mode flash.
-2. **Tier 2 — Full stylesheets:** pass `styles` (`ChromeStyles`, a `StyleSheet.create` map of every bar, button, sheet, row and input slot) to `<EdytorChrome>` and pass `--css` / `css` to `buildCustomSurface` for full surface CSS.
-3. **Tier 3 — Full component replacement:** pass `components` (`ChromeComponents`) to `<EdytorChrome>` to replace any panel (`Toolbar`, `SlashSheet`, `TriggerMenu`, `BlockActionSheet`, `TableSheet`, `LinkSheet`, `FindBar`) or atomic primitive (`ToolbarButton`, `MenuRow`, `Sheet`, `TextButton`) — each receives strongly-typed controller state, ready-to-call actions and the resolved `chrome` context.
+Pass the same theme to the view and chrome. The host writes the initial colours into the HTML before the first paint. Later changes update the page in place. Use `styles` for individual visual slots or `components` for panels and primitives. Each replacement receives the controller state and actions.
 
 ```tsx
 const theme: EdytorTheme = {
@@ -170,28 +224,10 @@ const theme: EdytorTheme = {
 />;
 ```
 
-- **No flash.** The theme is written into the HTML string before the WebView loads it, and the WebView's own background takes the same colour: the first frame is already dark. A later change goes over the bridge and restyles the page in place.
-- **Safe values only.** Every runtime theme value passes a sanitizer on the host and again in the page. A value that could leave its declaration (`;`, `}`, `<`, a comment, `url(`) is dropped and the default kept.
-- **120fps performance.** Scrolling emits zero bridge messages unless `autoHeight` or `useEdytorLayout` is active; ordinary typing never re-renders `<NativeToolbar>`; iOS keyboard motion runs on the native UI thread (`useNativeDriver: true`).
-
-## Native chrome
-
-`<EdytorChrome>` shows the right panel for what the editor is doing. Each part is also exported, for a layout of your own:
-
-| Component                | Shows                                                         |
-| ------------------------ | ------------------------------------------------------------- |
-| `NativeToolbar`          | marks, link, indent, insert, block actions, table, undo, find |
-| `NativeSlashSheet`       | the slash menu's filtered items                               |
-| `NativeTriggerMenu`      | `@` mentions and `[[` page links                              |
-| `NativeBlockActionSheet` | the block menu and its submenus (turn into, colour)           |
-| `NativeTableSheet`       | rows, columns, merge and split                                |
-| `NativeLinkSheet`        | set, open and remove a link                                   |
-| `NativeFindBar`          | find and replace                                              |
-
-The same state is available as hooks, to build chrome from scratch:
+Use hooks to subscribe only to the slices your app needs. In an app using `FullEdytorView` or a custom surface HTML, import hooks from `@edytor/react-native/full` or `@edytor/react-native/hooks` (never from the package root) so Metro/Hermes bundles only one HTML surface.
 
 ```tsx
-import { useEdytorToolbar, useEdytorSlash, useEdytorState } from '@edytor/react-native';
+import { useEdytorToolbar, useEdytorSlash, useEdytorState } from '@edytor/react-native/hooks';
 
 const toolbar = useEdytorToolbar(bridge); // marks, isActive, canUndo, toggleMark, undo, …
 const slash = useEdytorSlash(bridge); // open, items, selectedIndex, setQuery, choose, …
@@ -200,144 +236,241 @@ const blocks = useEdytorState(bridge, (state) => state.doc.blocks);
 
 Also `useEdytorTrigger`, `useEdytorBlockMenu`, `useEdytorTable`, `useEdytorFind`, `useEdytorLink` and `useEdytorLayout`. Each re-renders only when its own slice changes.
 
-**Keyboard.** `EdytorChrome` tracks React Native's keyboard events on iOS (animated at 120fps on the native UI thread) and measures the real keyboard overlap against its container bottom on Android, so both classic `adjustResize` and edge-to-edge windows (Android 15+ / Expo 58) work automatically. If something else moves your layout (`react-native-keyboard-controller`), pass the covered height yourself with `keyboardHeight`. Pass `bottomInset` from `react-native-safe-area-context` for the home indicator. The chrome tells the page how much of its bottom is covered, so the caret scrolls into view above it.
+## Collaboration and storage
 
-**Mentions and page links.** Turn them on with `plugins={{ mention: true, pageLink: true }}` and answer the searches:
+Use `FullEdytorView` (and hooks / `FullEdytorPrewarmer`) from `@edytor/react-native/full`, or supply your custom full HTML to `EdytorViewBase` from `@edytor/react-native/view` so neither default surface HTML is bundled. Turn on `plugins={{ review: true }}` if a room can grant suggestion access.
 
-```tsx
-<EdytorView
-	plugins={{ mention: true }}
-	onTriggerSearch={async (trigger, query) =>
-		(await searchUsers(query)).map((user) => ({ id: user.id, label: user.name }))
-	}
-/>
-```
-
-## Collaboration
-
-Collaboration uses `@edytor/react-native/full` (`FullEdytorView`, or `<EdytorView surfaceHtml={SURFACE_FULL_HTML} collab={…} />`). There are two ways to connect it.
-
-### Mode A: the WebView owns the connection
+### Mode A lets the WebView own the connection
 
 ```tsx
 import { FullEdytorView } from '@edytor/react-native/full';
 
+const storageNamespace = JSON.stringify([organisationId, accountId]);
+const docKey = JSON.stringify([organisationId, accountId, roomId]);
+
 <FullEdytorView
-	ref={ref}
-	docKey={roomId}
-	collab={{ mode: 'webview', room: roomId, url: 'wss://rooms.example.com', token }}
+	bridge={bridge}
+	ready={ticket !== undefined}
+	docKey={docKey}
+	locale="fr"
+	plugins={{ review: true, mention: true, pageLink: true }}
+	collab={{
+		mode: 'webview',
+		room: roomId,
+		storageNamespace,
+		url: ticket?.url,
+		token: ticket?.token,
+		expiresAt: ticket?.expiresAt,
+		storageUrl: stableServerUrl,
+		reseed: 'preserve',
+		quota: 'manual'
+	}}
 	user={{ id: me.id, name: me.name, color: '#7c3aed' }}
-	onTokenRequest={async () => ref.current?.setToken(await refreshToken())}
+	onTokenRequest={({ docKey, signal }) => refreshTicket(docKey, signal)}
+	onRefused={(refusal, session) => showRefusal(session.docKey, refusal)}
 />;
 ```
 
-The page dials the Edytor room over `WebSocket` and keeps an offline copy in `IndexedDB`, exactly as the web editor does. You get presence, remote carets, the room's access levels and reconnection with nothing to write. Use it when the app talks to an Edytor room (`edytor/cloudflare`).
+An online room starts read-only, even when there is no seed. Wait for `accessConfirmed` and `roomSynced` before offering edits. The effective grant also respects the host's `readonly` prop. A server-backed session ignores `initialAccess`. An offline-only session omits `url` and uses local access. Keep `ready` false while awaiting the first ticket to avoid opening an offline-only session by mistake.
 
-### Mode B: the app owns the connection
+Read `useEdytorState(bridge, s => s.collab)` for the following independent signals.
+
+| Field                           | Meaning                                                                                                                  |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `localReady`                    | The offline copy loaded, or the session has no local provider.                                                           |
+| `persistenceState`              | `disabled`, `loading`, `ready`, `saving`, `blocked`, `error` or `clearing`. Check this even when the network is healthy. |
+| `accessConfirmed`               | `pending` until a grant arrives, then `read`, `comment`, `suggest` or `write`. Resets on disconnect.                     |
+| `access`                        | Effective access in this editor.                                                                                         |
+| `connectionState`, `roomSynced` | Connection lifecycle and initial sync of the current socket.                                                             |
+| `pendingWrites`, `saved`        | The provider's unacknowledged writes and its acknowledgement state for a synced, writable or suggesting room.            |
+| `refusal`                       | The server's refusal code and reason, or `null`.                                                                         |
+
+**Storage isolation.** Without a nonempty `storageNamespace`, the RN preset disables IndexedDB. Use a stable, unambiguous organisation and account identity. `offline: false` also disables storage. `storageUrl` is the logical server identity for cache keys across ticket endpoint changes. It defaults to the first URL. Keep tickets out of this identifier. No legacy unscoped database is imported automatically. Sync any unsent legacy edits under the original identity before migrating a shared device.
+
+Before signing out, stop all sessions using the account. Keep the full WebView and its bridge attached until deletion completes. A blocked delete waits for open database connections and reports the blockage. Treat a timeout as an unconfirmed deletion. On engines without `indexedDB.databases()` use `clearDocument` for each known room.
+
+```ts
+await bridge.prepareToClose({ barrier: 'server' }); // Choose the durability required by the app.
+bridge.close();
+await bridge.clearNamespace(storageNamespace);
+// To clear a single document instead, use
+// await bridge.clearDocument({ storageNamespace, url: stableServerUrl, room: roomId });
+```
+
+The corresponding web helpers are `clearNamespace(namespace, onBlocked?)` and `clearDocument({ storageNamespace, url, room }, onBlocked?)` from `edytor/collab`. They target this wire generation and origin. A local quota failure rejects the local barrier. Free space and retry it to write a complete snapshot.
+
+**Ticket rotation.** The stock socket uses a query token. For a subprotocol ticket use the factory below. The host can return `{ url, token, expiresAt }` from `onTokenRequest(session)` or call `bridge.setCredentials(credentials, session)`. `expiresAt` is Unix time in milliseconds. Expiry or a 4401 response pauses reconnection until credentials arrive. A manual rotation supersedes a pending async result. Failed refreshes leave the room locked.
+
+**Refusals.** With `reseed: 'clear'` (the default), a 4410 clears the successfully loaded local room and opens a new epoch with the latest settings. A failed local read prevents that deletion. With `'preserve'`, export or reconcile the old state and start a new session yourself. A 4413 pauses editing. `quota: 'manual'` lets the app call `bridge.retrySync()` after resolving the room quota issue. `quota: 'readonly'` requires a new session.
+
+### Custom transport, French menus and business atoms
+
+Functions live in the custom surface entry. The app supplies only serializable settings across the bridge. The factory keeps presence, remote carets, review, persistence, the handshake and command routing. Pass `backend` options including the same custom semantics as the room, or use `createCollabFactory(init => options)` for per-session choices.
+
+```ts
+import { bootSurface, createCollabFactory } from '@edytor/react-native/surface';
+import { defaultSemantics, mergeSemantics } from 'edytor/crdt/edytor';
+
+const semantics = mergeSemantics(defaultSemantics, { roles: { metric: { void: true } } });
+
+bootSurface({
+	mode: 'full',
+	collab: createCollabFactory({
+		backend: { semantics }, // Use the same roles as your room.
+		createSocket(url, credentials) {
+			// The server and app agree on the subprotocol and ticket encoding.
+			if (!credentials.token) throw new Error('Ticket required');
+			return new WebSocket(url, ['edytor', credentials.token]);
+		},
+		onStorageError: (error) => console.warn('Local persistence failed', error)
+	}),
+	extend: {
+		locale: 'fr',
+		slashItems: (defaults) =>
+			defaults
+				.filter((item) => item.id !== 'page')
+				.map((item) => (item.id === 'todo' ? { ...item, keywords: ['tâche', 'action'] } : item)),
+		blockMenu: (defaults, { editor }) =>
+			editor.readonly ? defaults.filter((item) => item.id === 'copyLink') : defaults,
+		mention: {
+			atomName: 'person',
+			render: (el, { atom }) => {
+				el.textContent = String(atom.data?.name ?? '');
+			},
+			onSelect: (editor, item, { block, from, to }) =>
+				editor.transact((tx) => {
+					tx.splice(block, from, to - from, {
+						type: 'person',
+						data: { id: item.id, name: item.label }
+					});
+				})
+		}
+	}
+});
+```
+
+Build this entry with `--mode full` and the builder above. When `createSocket` is supplied, the factory passes the ticket separately from the dial URL. If the constructor throws synchronously, the session reports a disconnected state and stays read-only. Supply valid credentials with `bridge.setCredentials` to reconnect in the same epoch. Use a WebSocket-compatible transport or `WebSocketPolyfill` for custom headers. Browser WebSockets support subprotocols and cannot set arbitrary request headers. `onState` and `onStorageError` run in the page.
+
+Use `locale="fr"` on the view, chrome and standalone sheets. This sets HTML language on the page and translates the slash catalogue, colour items, block menus, native actions and editor controls. Slash filtering folds accents before the host receives items. Both `/tâche` and `/tache` find the task. Override individual strings with `labels`. A slash array appends items. A function replaces the catalogue and receives the localized defaults and session context. `blockMenu(items, context)` receives the target `blockId`, current `editor.selection` via `editor` and session signal.
+
+Enable `plugins={{ mention: true, pageLink: true }}` on the view. Supply `onTriggerSearch(trigger, query, session)` returning items with `id` and `label`. The extension's `mention` and `pageLink` options support custom search, `atomName`, `onSelect` and rendering. Choose the canonical atom inside the selection transaction so the suggestion itself contains it. `onOpenPageLink(page, session)` handles page navigation.
+
+### Mode B lets the app own sync
+
+Use `collab={{ mode: 'host', state: savedStateBase64 }}` for a native transport. Route `onCrdtUpdate(updates, ref)` to the transport for `ref.docKey`. Detach the receiving subscription on `bridge.session.signal` abort, and check the captured epoch before calling `bridge.applyCrdtUpdate(bytes)`. Use `await bridge.exportDoc('yjs')` for a full binary snapshot. The app owns persistence, authorization, presence and acknowledgement in this mode. Review also works on the full surface without a network provider.
+
+## Native review and comments
 
 ```tsx
+import { NativeCommentsSheet, NativeReviewSheet } from '@edytor/react-native/chrome';
+
 <FullEdytorView
-	ref={ref}
-	docKey={docId}
-	collab={{ mode: 'host', state: savedStateBase64 }}
-	onCrdtUpdate={(updates) => updates.forEach((update) => transport.send(update))}
+	bridge={bridge}
+	docKey={docKey}
+	locale="fr"
+	plugins={{ review: { mode: 'suggest' }, comments: true }}
+	commentsStore={store}
 />;
-
-transport.onMessage((update: Uint8Array) => ref.current?.applyCrdtUpdate(update));
+{
+	showReview && <NativeReviewSheet bridge={bridge} locale="fr" onClose={close} />;
+}
+{
+	showComments && <NativeCommentsSheet bridge={bridge} locale="fr" onClose={close} />;
+}
 ```
 
-The page posts every local update and applies the ones you hand it; the bytes cross the bridge as base64. The transport, the storage and the authentication are yours (your own socket, a native SDK, Bluetooth, a file). Updates are idempotent and commutative: deliver them in any order, more than once. `exportDoc('yjs')` returns the full state to store or to seed a peer with.
+Mount each standalone sheet in the app's overlay. The review sheet navigates to changes, switches edit/suggest mode where permitted and exposes individual decisions including rejection of one's own suggestions. The comments sheet handles creation, replies, resolve/reopen and deletion. The `review` and `comments` bridge slices expose change details, offsets, active items and per-item permissions for custom views.
 
-|                     | Mode A (`webview`)            | Mode B (`host`)                  |
-| ------------------- | ----------------------------- | -------------------------------- |
-| Transport           | the page's `WebSocket`        | yours                            |
-| Offline copy        | the page's `IndexedDB`        | yours                            |
-| Presence and carets | yes                           | no                               |
-| Works in background | no (the WebView is suspended) | yes (the app can queue and send) |
-| Server              | an Edytor room                | anything that relays bytes       |
+Implement `CommentsStore` on the host. `list(session)` returns `{ seq, threads }`. `send(request, session)` persists `add`, `reply`, `resolve`, `reopen` or `delete`, returning `{ status: 'applied', change }` or `{ status: 'noop', thread }`. Reject on failure so the optimistic update rolls back. `subscribe(receive, session)` returns an unsubscribe function and can deliver snapshots and sequenced changes. Use `displayName(authorId, session)` and `permissions(thread, session)` for names and actions. Enforce permissions on the server too. Without a store the built-in controller holds threads in memory for the session.
 
-Suggesting mode works in both, and alone: `plugins={{ review: { mode: 'suggest' } }}`.
+## Keyboard, selection and links
 
-## Native media & image picker
+`EdytorChrome` listens to keyboard show, hide and frame changes. It measures the overlap with its container, ignores superseded measurements and combines keyboard and visible chrome height into the editor inset. Pass `onChromeLayout={({ chromeVisible, coveredHeight, keyboardHeight, panel }) => …}` to position app overlays. A link or table sheet keeps the chrome visible even when a native field has focus.
 
-`<EdytorChrome>` exposes an optional `onPickMedia(kind)` hook (`'image' | 'video' | 'audio' | 'file'`) with zero native dependencies of its own. When provided, tapping the `'image'` toolbar action or picking **Image / Video / Audio / File** from the slash menu invokes your picker and inserts the returned block into the editor:
+For [react-native-keyboard-controller](https://kirillzyusko.github.io/react-native-keyboard-controller/docs/guides/first-animation), wrap the application with `KeyboardProvider`. In a full-height edge-to-edge container, feed both the animated translation and a numeric overlap to the chrome.
 
 ```tsx
-import * as ImagePicker from 'expo-image-picker';
-import { DEFAULT_TOOLBAR, EdytorChrome } from '@edytor/react-native/chrome';
+import { useEffect, useState } from 'react';
+import { useKeyboardAnimation } from 'react-native-keyboard-controller';
+
+const { height } = useKeyboardAnimation();
+const [overlap, setOverlap] = useState(0);
+useEffect(() => {
+	const id = height.addListener(({ value }: { value: number }) => setOverlap(Math.abs(value)));
+	return () => height.removeListener(id);
+}, [height]);
 
 <EdytorChrome
 	bridge={bridge}
-	toolbar={[...DEFAULT_TOOLBAR.slice(0, 12), 'image', ...DEFAULT_TOOLBAR.slice(12)]}
-	onPickMedia={async (kind) => {
-		if (kind !== 'image') return null;
-		const res = await ImagePicker.launchImageLibraryAsync({
-			mediaTypes: ['images'],
-			base64: true,
-			quality: 0.85
-		});
-		if (res.canceled || !res.assets[0]) return null;
-		const asset = res.assets[0];
-		// Upload `asset.uri` to your CDN and return `{ src: uploadedUrl }`,
-		// or inline as a data URI for local/offline drafts:
-		const src = asset.base64 ? `data:image/jpeg;base64,${asset.base64}` : asset.uri;
-		return { src, alt: asset.fileName ?? 'Photo' };
-	}}
+	locale="fr"
+	keyboardHeight={{ translateY: height, height: overlap }}
+	onChromeLayout={setOverlayGeometry}
 />;
 ```
 
-## Recovery & saving before leaving a screen
+If Android already shrinks the view via `adjustResize`, subtract the resize from the overlap or leave keyboard handling on `'auto'`. Pass `manageInsets={false}` when your screen already accounts for the complete covered area.
 
-Edits are posted to `onDocChange` after a short `300 ms` pause (configurable via `retainDelayMs`) and at least once every `1000 ms` during continuous typing (`retainMaxWaitMs`).
+Touch dragging uses `plugins={{ dnd: { handleOnly: true } }}` by default. Long presses in text remain available for native word selection. To opt in to a long press on the body use `handleOnly: false` and tune `longPressMs`, `touchSlop` and `dragThreshold`. An expanded text selection cancels touch pickup. The block menu also offers move up and down.
 
-iOS and Android can kill a WebView's process under memory pressure. `<EdytorView>` flushes pending edits automatically when the app moves to the background (`AppState` → `inactive`/`background`, plus `visibilitychange`/`pagehide`), and on process termination reloads the page and rebuilds the document from the last content it reported (a Mode B document from its CRDT state, a Mode A document from its room). `onRecovered` tells you it happened. Set `retainDoc={false}` to opt out for very large documents.
+Route `onOpenPageLink(page, session)` to your page router, `onOpenInternalLink(href, session)` to your relative routes, and `onOpenExternalLink(href, session)` to the operating system according to your app policy. `onOpenLink` remains an external-link fallback. Provide `onCopyBlockLink(blockId, session)` to build the canonical document URL and write it to the native clipboard. Never use the WebView's base URL for a share link.
 
-Because React Native tears down the native WebView immediately when a screen unmounts, await `ref.current?.flushDoc()` before navigating away (for example in React Navigation's `beforeRemove` listener) if you must guarantee zero loss of the last 300 ms of typing:
+## Native insertion and protected media
 
 ```tsx
-useEffect(() => {
-	const unsub = navigation.addListener('beforeRemove', (e) => {
-		e.preventDefault();
-		void editorRef.current?.flushDoc().finally(() => navigation.dispatch(e.data.action));
-	});
-	return unsub;
-}, [navigation]);
+<EdytorChrome
+	bridge={bridge}
+	locale="fr"
+	onPickMedia={async (kind, { docKey, signal }) => {
+		const asset = await pickAsset(kind);
+		if (!asset || signal.aborted) return null;
+		const saved = await uploadToDocument(docKey, asset, signal);
+		return { src: saved.canonicalPath, name: asset.name };
+	}}
+	onPickerError={report}
+/>;
+
+<EdytorView
+	bridge={bridge}
+	docKey={docKey}
+	mediaResolver={async ({ src }, { docKey, signal, progress }) => {
+		if (!src.startsWith('/files/')) return validatePublicSource(src);
+		return files.temporaryUrl(docKey, src, { signal, progress });
+	}}
+	onOpenMedia={(media, session) => openAttachment(session.docKey, media.src)}
+/>;
 ```
 
-## Debugging
+The picker accepts `image`, `video`, `audio` and `file`, and returns a canonical source or `null` to cancel. A slash pick consumes its trigger before the native picker opens. The supplied handle captures the block, key, epoch and abort signal. Returning a value asks the chrome to insert it once. Moving the caret does not redirect the insertion. Switching documents, deleting the target or losing write access prevents the write.
 
-`debug` (default: `__DEV__`) makes the page inspectable.
+For your own asynchronous command, use `const handle = await bridge.beginInsertion(slashItemId)` while the menu is open, then `await handle.insert(block)` in a `try` block and `handle.cancel()` in `finally`. Omit the item ID for a toolbar action.
 
-- **iOS**: Safari → Settings → Advanced → _Show features for web developers_. Run the app in the simulator or on a device, then **Develop → [device] → Edytor**. On a device, also enable Settings → Safari → Advanced → _Web Inspector_.
-- **Android**: open `chrome://inspect` in desktop Chrome with the device or emulator connected, then **inspect** the WebView listed under the app.
+The resolver receives the canonical `src` or bookmark `url` and reports progress in [0, 1]. Return a signed HTTPS URL, a WebView-readable blob URL or supported data URL (raster image, audio, video, PDF or binary attachment). The surface creates and revokes temporary object URLs for inline attachments. A rejected request shows Retry. Source changes and teardown abort outstanding work. Keep authorization headers in the native file client and restrict it to your trusted endpoints. The stored document and exports keep the original reference. Returning a picker preview URL as the canonical source would persist it.
 
-In the console, `window.__edytorRecv` is the bridge's receiving end, and the page posts its frames through `window.ReactNativeWebView.postMessage`. `onError` reports the page's uncaught errors to the app.
+For a custom web editor, register `mediaPlugin({ mediaResolver: createMediaResolver({ resolve, onOpen }) })` from `edytor/core`. Relative file, audio, video and bookmark sources use that resolver. In React Native, `surfaceCsp="offline"` blocks network connections and frames, including sockets. Supply a complete CSP string for an allowlisted server. Disable iframe playback with `plugins={{ embeds: false }}`, restrict it with a list of provider names, or define providers in `extend.embeds`.
 
-**Local servers.** The page's origin is `https://edytor.local/`, so a Mode A room on `ws://` (a development server) is blocked as mixed content. In development, pass `baseUrl="http://localhost/"` (and allow cleartext traffic on Android).
+### Equations, bookmarks and embeds
 
-## Limits
+Supply `onEditBlock(edit, session)` on the view to present a native form. Return `{ tex }` for equations, `{ url, title?, description? }` for bookmarks, `{ url }` for embeds, or `null` to cancel. `onLinkPreview(url, session)` can return a title and description. `onBlockEdited(result, session)` reports completion, cancellation or error. To edit an existing block, use `await bridge.execute({ name: 'block.edit', blockId })`. Include `atomId` for an inline equation.
 
-- **Equations** show their source: KaTeX is not bundled and the page loads nothing.
-- **Media uploads** are host-owned via `onPickMedia` on `<EdytorChrome>` (or `insertBlocks`): upload files on the native side and return `https:` or `data:` URLs.
-- **Comments** (`plugins={{ comments: true }}`) are kept in the page's memory; there is no thread store on the host yet.
-- **Presence** is Mode A only.
+The standard page displays TeX without downloading a renderer. For offline math add `katex` to your custom build, import `katex` and `'katex/dist/katex.min.css'` in the entry, and pass `extend: { equation: { katex } }`. The builder includes the fonts in the HTML.
 
-## Protocol
+## Imports and diagnostics
 
-`@edytor/react-native/protocol` is the wire format, with no React in it: the `v: 1` envelope, the message and command unions, the state snapshot types, and the base64 codec. Use it to drive a surface from something other than this package's view.
+The `/surface` subpath ships ESM with declarations. Import `createBridgeClient` from `@edytor/react-native/bridge`, hooks from `@edytor/react-native/hooks`, `EdytorViewBase`/`EdytorPrewarmerBase` from `@edytor/react-native/view`, and `resolveTheme` or `withSurfaceCsp` from `@edytor/react-native/theme` in Node, Bun, or custom-surface apps to avoid loading default surface HTML or native views. `@edytor/react-native/protocol` provides the v1 envelope, commands, state types and binary codec. Frames carry `docKey` and `epoch`. A callback that can do async work receives a session signal. Check it before applying late results.
+
+`debug` defaults to `__DEV__`. Use Safari's Web Inspector on iOS or `chrome://inspect` on Android. `onError` reports surface errors. The default origin is `https://edytor.local/`. Use a secure room endpoint for that origin.
 
 ## Development
 
-The package lives in the Edytor repository and uses its toolchain; it has no install of its own.
+From this repository run `pnpm install` and `pnpm package` at the root. In `packages/react-native` run the following against the resulting engine.
 
 ```sh
-pnpm install            # at the repository root
-cd packages/react-native
-pnpm build:surface      # build both surfaces against the root dist/ (runs `pnpm package` if absent)
-pnpm typecheck          # the React Native side, the surface, the tests
-pnpm test               # unit tests (protocol, theme, bridge client)
-pnpm test:surface --project=chromium --project=mobile-chromium   # the built HTML in real browsers
-pnpm build              # dist/
+pnpm build:surface
+pnpm typecheck
+pnpm test
+pnpm test:surface
+pnpm build
+pnpm test:packed
 ```
 
-The surface tests load the exact HTML strings an app's WebView loads, with `window.ReactNativeWebView.postMessage` wired to the package's own bridge client. `--project=webkit` runs them in WKWebView's engine.
+The browser tests load the generated HTML on Chromium and WebKit with the actual protocol and a simulated React Native message channel. The packed consumer installs both npm archives outside the repository, typechecks and bundles a custom surface, and loads pure subpaths with Node and Bun. Real platform keyboard behaviour and native file pickers still need device testing.

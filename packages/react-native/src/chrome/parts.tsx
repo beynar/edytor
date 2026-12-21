@@ -17,6 +17,7 @@ import {
 	StyleSheet,
 	Text,
 	View,
+	type KeyboardEvent,
 	type ViewInstance
 } from 'react-native';
 import type { MenuItemSnapshot } from '../protocol.js';
@@ -340,21 +341,30 @@ export const Sheet = ({
  * The height the keyboard covers, from React Native's own keyboard events.
  * iOS announces the keyboard before it moves; Android only once it has.
  */
+const keyboardEvents = (
+	frame: (event: KeyboardEvent) => void,
+	hide: (event: KeyboardEvent) => void
+) => {
+	const ios = Platform.OS === 'ios';
+	const subscriptions = [
+		Keyboard.addListener(ios ? 'keyboardWillShow' : 'keyboardDidShow', frame),
+		Keyboard.addListener(ios ? 'keyboardWillHide' : 'keyboardDidHide', hide),
+		Keyboard.addListener('keyboardWillChangeFrame', frame),
+		Keyboard.addListener('keyboardDidChangeFrame', frame)
+	];
+	return () => subscriptions.forEach((sub) => sub.remove());
+};
 export const useKeyboardHeight = (): number => {
 	const [height, setHeight] = useState(0);
-	useEffect(() => {
-		const ios = Platform.OS === 'ios';
-		const show = Keyboard.addListener(ios ? 'keyboardWillShow' : 'keyboardDidShow', (event) =>
-			setHeight(event.endCoordinates.height)
-		);
-		const hide = Keyboard.addListener(ios ? 'keyboardWillHide' : 'keyboardDidHide', () =>
-			setHeight(0)
-		);
-		return () => {
-			show.remove();
-			hide.remove();
-		};
-	}, []);
+	useEffect(
+		() =>
+			keyboardEvents(
+				({ endCoordinates }) =>
+					setHeight(computeKeyboardOverlap(Dimensions.get('window').height, endCoordinates)),
+				() => setHeight(0)
+			),
+		[]
+	);
 	return height;
 };
 
@@ -373,18 +383,22 @@ export const computeKeyboardOverlap = (
 	windowHeight?: number
 ): number => {
 	if (!Number.isFinite(keyboard.height) || keyboard.height <= 0) return 0;
-	if (containerBottom === null || !Number.isFinite(containerBottom))
-		return Math.round(keyboard.height);
+	const hasWin =
+		typeof windowHeight === 'number' && Number.isFinite(windowHeight) && windowHeight > 0;
+	const bottom =
+		containerBottom !== null && Number.isFinite(containerBottom)
+			? containerBottom
+			: hasWin
+				? windowHeight
+				: null;
+	if (bottom === null) return Math.round(keyboard.height);
 	const keyboardTop =
 		Number.isFinite(keyboard.screenY) && keyboard.screenY > 0
 			? keyboard.screenY
-			: typeof windowHeight === 'number' && Number.isFinite(windowHeight) && windowHeight > 0
+			: hasWin
 				? windowHeight - keyboard.height
-				: containerBottom - keyboard.height;
-	return Math.max(
-		0,
-		Math.min(Math.round(keyboard.height), Math.round(containerBottom - keyboardTop))
-	);
+				: bottom - keyboard.height;
+	return Math.max(0, Math.min(Math.round(keyboard.height), Math.round(bottom - keyboardTop)));
 };
 
 /**
@@ -411,23 +425,12 @@ export const useKeyboardAnimation = (
 
 	const applyOverlap = useCallback(
 		(kb: { screenY: number; height: number } | null, duration?: number) => {
-			if (!enabledRef.current || !kb || kb.height <= 0) {
-				setHeight(0);
-				if (Platform.OS === 'ios' && typeof duration === 'number' && duration > 0) {
-					Animated.timing(translateY, {
-						toValue: 0,
-						duration,
-						easing: Easing.bezier(0.38, 0.7, 0.125, 1),
-						useNativeDriver: true
-					}).start();
-				} else {
-					translateY.setValue(0);
-				}
-				return;
-			}
 			const winH = Dimensions?.get?.('window')?.height;
-			const overlap = computeKeyboardOverlap(containerBottomRef.current, kb, winH);
-			setHeight(overlap);
+			const overlap =
+				!enabledRef.current || !kb || kb.height <= 0
+					? 0
+					: computeKeyboardOverlap(containerBottomRef.current, kb, winH);
+			setHeight((prev) => (prev === overlap ? prev : overlap));
 			const target = -overlap;
 			if (Platform.OS === 'ios' && typeof duration === 'number' && duration > 0) {
 				Animated.timing(translateY, {
@@ -443,55 +446,49 @@ export const useKeyboardAnimation = (
 		[translateY]
 	);
 
-	const remeasure = useCallback(() => {
-		anchorRef?.current?.measureInWindow?.((_x, y, _w, h) => {
-			const nextBottom = y + h;
-			if (!Number.isFinite(nextBottom)) return;
-			containerBottomRef.current = nextBottom;
-			if (lastKbRef.current) applyOverlap(lastKbRef.current);
-		});
-	}, [anchorRef, applyOverlap]);
+	const measurement = useRef(0);
+	const measure = useCallback(
+		(duration?: number) => {
+			const revision = ++measurement.current;
+			const anchor = anchorRef?.current;
+			const keyboard = lastKbRef.current;
+			if (!anchor?.measureInWindow || !keyboard) return applyOverlap(keyboard, duration);
+			anchor.measureInWindow((_x, y, _w, h) => {
+				if (
+					measurement.current !== revision ||
+					!enabledRef.current ||
+					anchorRef?.current !== anchor
+				)
+					return;
+				if (Number.isFinite(y + h)) containerBottomRef.current = y + h;
+				applyOverlap(keyboard, duration);
+			});
+		},
+		[anchorRef, applyOverlap]
+	);
+	const remeasure = useCallback(() => measure(), [measure]);
 
 	useEffect(() => {
 		if (!enabled) {
 			lastKbRef.current = null;
-			translateY.setValue(0);
-			setHeight(0);
+			applyOverlap(null);
 			return;
 		}
-		const ios = Platform.OS === 'ios';
-		const onShow = (event: {
-			endCoordinates: { screenY: number; height: number };
-			duration?: number;
-		}) => {
-			const kb = {
-				screenY: event.endCoordinates.screenY,
-				height: event.endCoordinates.height
-			};
-			lastKbRef.current = kb;
-			// Measure the anchor right away if available so Android adjustResize vs edge-to-edge is exact.
-			const measure = anchorRef?.current?.measureInWindow;
-			if (measure) {
-				measure.call(anchorRef.current, (_x, y, _w, h) => {
-					const bottom = y + h;
-					if (Number.isFinite(bottom)) containerBottomRef.current = bottom;
-					applyOverlap(kb, event.duration);
-				});
-			} else {
-				applyOverlap(kb, event.duration);
+		const remove = keyboardEvents(
+			({ endCoordinates, duration }) => {
+				lastKbRef.current = endCoordinates;
+				measure(duration);
+			},
+			({ duration }) => {
+				lastKbRef.current = null;
+				measure(duration);
 			}
-		};
-		const onHide = (event: { duration?: number }) => {
-			lastKbRef.current = null;
-			applyOverlap(null, event.duration);
-		};
-		const show = Keyboard.addListener(ios ? 'keyboardWillShow' : 'keyboardDidShow', onShow);
-		const hide = Keyboard.addListener(ios ? 'keyboardWillHide' : 'keyboardDidHide', onHide);
+		);
 		return () => {
-			show.remove();
-			hide.remove();
+			measurement.current++;
+			remove();
 		};
-	}, [enabled, anchorRef, applyOverlap, translateY]);
+	}, [enabled, measure, applyOverlap]);
 
 	return { height, translateY, remeasure };
 };

@@ -6,7 +6,14 @@ import { EQ_BLOCK_PH, EQ_INLINE_PH } from '../labels.js';
 import { uaMatches } from '../utils/dom.js';
 import { edAttr, ga } from '../view/domSelection.js';
 import { attr } from '../view/render.js';
-import { addEl, dispatchHost, insertVoidAfterSelection, setKids, stopCap } from './dom.js';
+import {
+	controlText,
+	addEl,
+	dispatchHost,
+	insertVoidAfterSelection,
+	setKids,
+	stopCap
+} from './dom.js';
 
 export const KATEX_VERSION = '0.18.7';
 export const KATEX_CDN = `https://cdn.jsdelivr.net/npm/katex@${KATEX_VERSION}/dist/`;
@@ -79,7 +86,7 @@ const openEqBlock = (ed: Editor, ev: KeyboardEvent | undefined, id: BlockId | un
 /** Equation plugin: registers `equation` void block and `equation` / `inlineEquation` inline atoms with KaTeX rendering. */
 export const equationPlugin =
 	(opts: EquationPluginOptions = {}): Plugin =>
-	() => {
+	(editor) => {
 		const { katex: opt, macros } = opts;
 		let k: KatexRenderer | null = typeof opt === 'object' ? extractKatex(opt) : null;
 		let pending: Promise<KatexRenderer | null> | null = null;
@@ -134,11 +141,11 @@ export const equationPlugin =
 					el,
 					'span',
 					{ [`${EQ}-placeholder`]: '' },
-					displayMode ? undefined : EQ_INLINE_PH
+					displayMode ? undefined : controlText(editor, EQ_INLINE_PH)
 				);
 				if (displayMode)
 					(addEl(ph, 'span', { [`${EQ}-icon`]: '' }, '√x'),
-						addEl(ph, 'span', undefined, EQ_BLOCK_PH));
+						addEl(ph, 'span', undefined, controlText(editor, EQ_BLOCK_PH)));
 				return;
 			}
 			const hit = resolveKatex(el.ownerDocument);

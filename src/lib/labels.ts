@@ -262,6 +262,13 @@ const frozen = <T extends object>(value: T): T => {
 };
 
 export const UNTITLED = 'Untitled';
+export const TOGGLE_TODO = 'Toggle todo';
+export const TOGGLE_SECTION = 'Toggle section';
+export const CODE_LANGUAGE = 'Code language';
+export const PLAIN_TEXT = 'Plain text';
+export const COPY_CODE = 'Copy';
+export const COPIED_CODE = 'Copied';
+export const TABLE_OF_CONTENTS = 'Table of contents';
 /** An empty body's hint (`body.hint`). */
 /* @__NO_SIDE_EFFECTS__ */
 const emptyBody = (kind: string) => `Empty ${kind}. Click or drop blocks inside.`;
@@ -275,6 +282,7 @@ export const CALLOUT_CHANGE_ICON = 'Change icon';
 export const CAPTION_PLACEHOLDER = 'Write a caption…';
 export const IMAGE_LABEL = 'Image';
 export const COLUMNS_RESIZE = 'Resize columns';
+export const TABLE_RESIZE = 'Resize column';
 export const EQ_BLOCK_PH = 'Add a TeX equation';
 export const EQ_INLINE_PH = 'New equation';
 
@@ -301,7 +309,29 @@ export const tableMenuLabels = {
 	mergeCells: 'Merge cells',
 	splitCell: 'Split cell',
 	distributeColumns: 'Distribute columns',
-	resize: 'Resize column'
+	resize: TABLE_RESIZE
+};
+
+// The opt-in control catalogue uses the same strings as the renderers, so
+// English-only bundles keep just the words of the plugins they use.
+export const controlEnglish = {
+	toggleTodo: TOGGLE_TODO,
+	toggleList: TOGGLE_SECTION,
+	changeIcon: CALLOUT_CHANGE_ICON,
+	toggleEmpty: TOGGLE_EMPTY_BODY,
+	codeLanguage: CODE_LANGUAGE,
+	copy: COPY_CODE,
+	copied: COPIED_CODE,
+	plainText: PLAIN_TEXT,
+	toc: TABLE_OF_CONTENTS,
+	untitled: UNTITLED,
+	resizeColumns: COLUMNS_RESIZE,
+	resizeColumn: TABLE_RESIZE,
+	imageLeft: IMAGE_LABEL + ' (left)',
+	imageRight: IMAGE_LABEL + ' (right)',
+	caption: CAPTION_PLACEHOLDER,
+	blockEquation: EQ_BLOCK_PH,
+	newEquation: EQ_INLINE_PH
 };
 
 export const announcerLabels = /* @__PURE__ */ frozen({
@@ -363,11 +393,10 @@ export const richTextEnglish: RichTextLabels = /* @__PURE__ */ frozen({
 		callout: emptyBody('callout')
 	},
 	calloutIcon: { change: CALLOUT_CHANGE_ICON, add: 'Add icon' },
-	placeholders: {
-		...richTextPlaceholders,
+	placeholders: /* @__PURE__ */ Object.assign({}, richTextPlaceholders, {
 		toggleHeading,
 		caption: CAPTION_PLACEHOLDER
-	}
+	})
 });
 
 /** The `blockMenu` section in English. */
@@ -426,7 +455,7 @@ export const pageEnglish: PageLabels = /* @__PURE__ */ frozen({ page: 'Page', un
 
 /** The `toc` section in English. */
 export const tocEnglish: TocLabels = /* @__PURE__ */ frozen({
-	toc: 'Table of contents',
+	toc: TABLE_OF_CONTENTS,
 	untitled: UNTITLED,
 	empty: 'Add headings to create a table of contents.'
 });
@@ -441,11 +470,9 @@ export const commentsEnglish: CommentsLabels = /* @__PURE__ */ frozen({
 });
 
 /** The `table` section in English. */
-export const tableEnglish: TableLabels = /* @__PURE__ */ frozen({
-	table: 'Table',
-	...tableMenuLabels,
-	emptyCell: 'Empty cell'
-});
+export const tableEnglish: TableLabels = /* @__PURE__ */ frozen(
+	/* @__PURE__ */ Object.assign({ table: 'Table' }, tableMenuLabels, { emptyCell: 'Empty cell' })
+);
 
 /** The `equation` section in English. */
 export const equationEnglish: EquationLabels = /* @__PURE__ */ frozen({

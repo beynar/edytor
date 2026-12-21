@@ -745,3 +745,494 @@ test('destroying during fetchUpdates without local edits appends no empty row', 
 	doc.destroy();
 	expect((await readRows(name)).length).toBe(before);
 });
+
+test('one offline room is isolated per account and organisation', async () => {
+	const room = uniqueName('shared');
+	const open = async (storageNamespace, text) => {
+		const backend = createCrdtBackend(
+			text ? { initial: { children: [{ id: 'p', type: 'paragraph', runs: [{ text }] }] } } : {}
+		);
+		const handle = await new Promise((resolve) => {
+			const handle = connectSync(backend, {
+				room,
+				storageNamespace,
+				onSynced: () => resolve(handle)
+			});
+		});
+		const content = backend.textOf('p');
+		await handle.destroy();
+		backend.destroy();
+		return content;
+	};
+	const a = 'org:a/user',
+		b = 'org:a/user:2';
+	await open(a, 'private');
+	expect(await open(b)).toBe('');
+	await open(b, 'other');
+	expect(await open(a)).toBe('private');
+	expect(await open(b)).toBe('other');
+});
+
+test('a local flush must report quota failure and retry a complete snapshot when space returns', async () => {
+	const backend = createCrdtBackend();
+	const room = uniqueName('quota-flush');
+	const status = [];
+	const errors = [];
+	const handle = connectSync(backend, {
+		room,
+		storageNamespace: 'org',
+		onState: (s) => status.push(s.persistenceState),
+		onStorageError: (e) => errors.push(e)
+	});
+	await until(() => handle.status.localReady);
+	await handle.flushLocal();
+	const spy = vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(() => {
+		throw new DOMException('full', 'QuotaExceededError');
+	});
+	try {
+		backend.seed({ children: [{ id: 'p', type: 'paragraph', runs: [{ text: 'recover me' }] }] });
+		await expect(handle.flushLocal()).rejects.toMatchObject({ name: 'QuotaExceededError' });
+		expect(handle.status.persistenceState).toBe('error');
+		expect(errors.length).toBeGreaterThan(0);
+	} finally {
+		spy.mockRestore();
+	}
+	await handle.flushLocal();
+	expect(status.at(-1)).toBe('ready');
+	await handle.destroy();
+	backend.destroy();
+	const reloaded = createCrdtBackend();
+	const verified = connectSync(reloaded, { room, storageNamespace: 'org' });
+	await until(() => verified.status.localReady);
+	expect(reloaded.textOf('p')).toBe('recover me');
+	await verified.destroy();
+	reloaded.destroy();
+});
+
+test('P0: throwing or reentrant onState/onSaving still commits IndexedDB before flushLocal resolves', async () => {
+	const backend = createCrdtBackend({
+		initial: { children: [{ id: 'p', type: 'paragraph', runs: [{ text: 'initial' }] }] }
+	});
+	const room = uniqueName('observer-throw');
+	let threw = false;
+	let reentered = false;
+	const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+	const handle = connectSync(backend, {
+		room,
+		storageNamespace: 'org',
+		onState: (s) => {
+			if (s.persistenceState === 'saving' && !threw && backend.textOf('p') === 'saved-title') {
+				threw = true;
+				throw new Error('boom in onState');
+			}
+			if (s.persistenceState === 'saving' && !reentered && backend.textOf('p') === 'reentrant-1') {
+				reentered = true;
+				backend.commit([{ op: 'splice', block: 'p', offset: 11, del: 0, ins: '-2' }]);
+			}
+		}
+	});
+	try {
+		await until(() => handle.status.localReady);
+		await handle.flushLocal();
+
+		// 1. Throwing onState on 'saving' must not break the edit or drop persistence.
+		expect(() =>
+			backend.commit([{ op: 'splice', block: 'p', offset: 0, del: 7, ins: 'saved-title' }])
+		).not.toThrow();
+		expect(threw).toBe(true);
+		await handle.flushLocal();
+		expect(handle.status.persistenceState).toBe('ready');
+
+		// Verify from a SECOND live IndexedDB connection BEFORE closing the first.
+		const reader = createCrdtBackend();
+		const second = connectSync(reader, { room, storageNamespace: 'org' });
+		try {
+			await until(() => second.status.localReady);
+			expect(reader.textOf('p')).toBe('saved-title');
+		} finally {
+			await second.destroy();
+			reader.destroy();
+		}
+
+		// 2. Reentrant edit inside onState('saving') must also flush completely.
+		backend.commit([{ op: 'splice', block: 'p', offset: 0, del: 11, ins: 'reentrant-1' }]);
+		expect(reentered).toBe(true);
+		await handle.flushLocal();
+	} finally {
+		await handle.destroy();
+		backend.destroy();
+		errSpy.mockRestore();
+	}
+
+	// Verify after full close & reopen.
+	const cold = createCrdtBackend();
+	const reopened = connectSync(cold, { room, storageNamespace: 'org' });
+	try {
+		await until(() => reopened.status.localReady);
+		expect(cold.textOf('p')).toBe('reentrant-1-2');
+	} finally {
+		await reopened.destroy();
+		cold.destroy();
+	}
+});
+
+test('P0: throwing options.onAccess on write->read still notifies applyRoomAccess subscribers', async () => {
+	const backend = createCrdtBackend();
+	const sockets = [];
+	const createSocket = (url) => {
+		const sock = {
+			url,
+			readyState: 0,
+			binaryType: 'arraybuffer',
+			send: () => {},
+			close: () => {
+				sock.readyState = 3;
+			},
+			addEventListener: () => {},
+			removeEventListener: () => {}
+		};
+		sockets.push(sock);
+		return sock;
+	};
+	const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+	const seen = [];
+	const handle = connectSync(backend, {
+		room: uniqueName('access-throw'),
+		url: 'wss://rooms.example.com',
+		offline: false,
+		createSocket,
+		onAccess: (level) => {
+			if (level === 'read') throw new Error('boom in onAccess');
+		}
+	});
+	const unsub = handle.onAccess((level) => seen.push(level));
+	try {
+		await until(() => sockets.length === 1);
+		const s = sockets[0];
+		s.readyState = 1;
+		s.onopen?.();
+		const sendAccess = (level) => {
+			const e = encoding.createEncoder();
+			writeProtocolVersion(e);
+			encoding.writeVarUint(e, 2); // messageAuth
+			encoding.writeVarUint(e, 2); // messageAccess
+			encoding.writeVarString(e, level);
+			s.onmessage?.({ data: encoding.toUint8Array(e).buffer });
+		};
+		sendAccess('write');
+		expect(seen).toEqual(['write']);
+		expect(() => sendAccess('read')).not.toThrow();
+		expect(handle.access).toBe('read');
+		expect(seen).toEqual(['write', 'read']);
+	} finally {
+		unsub();
+		await handle.destroy();
+		backend.destroy();
+		errSpy.mockRestore();
+	}
+});
+
+test('P1 transport: pause cancels in-flight token getter, reconnect resumes from paused or rejected getter', async () => {
+	const mkSock = (urls) => (url) => {
+		urls.push(url);
+		return {
+			url,
+			readyState: 0,
+			binaryType: 'arraybuffer',
+			send: () => {},
+			close: () => {},
+			addEventListener: () => {},
+			removeEventListener: () => {}
+		};
+	};
+
+	// (a) In-flight async token getter + pause() opens zero sockets when getter resolves
+	{
+		const backend = createCrdtBackend();
+		const urls = [];
+		let resolveToken;
+		const handle = connectSync(backend, {
+			room: uniqueName('tr-pause'),
+			url: 'wss://rooms.example.com',
+			offline: false,
+			createSocket: mkSock(urls),
+			token: () => new Promise((r) => (resolveToken = r))
+		});
+		try {
+			await nextTick(5);
+			handle.pause();
+			resolveToken('late-token');
+			await nextTick(20);
+			expect(urls).toHaveLength(0);
+		} finally {
+			await handle.destroy();
+			backend.destroy();
+		}
+	}
+
+	// (b) paused: true then reconnect() dials with configured token
+	{
+		const backend = createCrdtBackend();
+		const urls = [];
+		const handle = connectSync(backend, {
+			room: uniqueName('tr-paused-resume'),
+			url: 'wss://rooms.example.com',
+			offline: false,
+			paused: true,
+			token: 'tok-1',
+			createSocket: mkSock(urls)
+		});
+		try {
+			await nextTick(15);
+			expect(urls).toHaveLength(0);
+			handle.reconnect();
+			await until(() => urls.length === 1);
+			expect(urls[0]).toContain('token=tok-1');
+		} finally {
+			await handle.destroy();
+			backend.destroy();
+		}
+	}
+
+	// (c) Rejected token getter once, then reconnect() retries getter and dials
+	{
+		const backend = createCrdtBackend();
+		const urls = [];
+		let calls = 0;
+		const handle = connectSync(backend, {
+			room: uniqueName('tr-retry-getter'),
+			url: 'wss://rooms.example.com',
+			offline: false,
+			createSocket: mkSock(urls),
+			token: async () => {
+				calls++;
+				if (calls === 1) throw new Error('temp failure');
+				return 'tok-2';
+			}
+		});
+		try {
+			await until(() => calls === 1 && handle.status.connectionState === 'disconnected');
+			expect(urls).toHaveLength(0);
+			handle.reconnect();
+			await until(() => urls.length === 1);
+			expect(calls).toBe(2);
+			expect(urls[0]).toContain('token=tok-2');
+		} finally {
+			await handle.destroy();
+			backend.destroy();
+		}
+	}
+
+	// (d) Direct setToken(asyncGetter) during a 4413 refusal keeps connectionState 'refused' until reconnect()
+	{
+		const backend = createCrdtBackend();
+		const urls: string[] = [];
+		const sockets: Array<{
+			url: string;
+			readyState: number;
+			binaryType: string;
+			send: () => void;
+			close: () => void;
+			onopen?: () => void;
+			onclose?: (ev: { code: number; reason: string }) => void;
+		}> = [];
+		let getterCalls = 0;
+		const handle = connectSync(backend, {
+			room: uniqueName('tr-settoken-refused'),
+			url: 'wss://rooms.example.com',
+			offline: false,
+			token: 'tok-init',
+			createSocket: (url) => {
+				urls.push(url);
+				const s = {
+					url,
+					readyState: 0,
+					binaryType: 'arraybuffer',
+					send: () => {},
+					close: () => {},
+					addEventListener: () => {},
+					removeEventListener: () => {}
+				};
+				sockets.push(s);
+				queueMicrotask(() => {
+					s.readyState = 1;
+					(s as { onopen?: () => void }).onopen?.();
+				});
+				return s as unknown as WebSocket;
+			}
+		});
+		try {
+			await until(() => sockets.length === 1 && handle.status.connectionState === 'connected');
+			sockets[0]!.readyState = 3;
+			sockets[0]!.onclose?.({ code: 4413, reason: 'quota' });
+			await until(() => handle.status.connectionState === 'refused');
+			handle.setToken(async () => {
+				getterCalls++;
+				return 'tok-after-refusal';
+			});
+			await nextTick(15);
+			expect(handle.status.connectionState).toBe('refused');
+			expect(getterCalls).toBe(0);
+			expect(urls).toHaveLength(1);
+			handle.reconnect();
+			await until(() => urls.length === 2);
+			expect(getterCalls).toBe(1);
+			expect(urls[1]).toContain('token=tok-after-refusal');
+		} finally {
+			await handle.destroy();
+			backend.destroy();
+		}
+	}
+
+	// (e) In-flight async token getter + refusal (4403/4413) + setToken(undefined) + reconnect() never deadlocks
+	for (const code of [4403, 4413] as const) {
+		const backend = createCrdtBackend();
+		const urls: string[] = [];
+		const sockets: Array<{
+			readyState: number;
+			onopen?: () => void;
+			onclose?: (ev: { code: number; reason: string }) => void;
+		}> = [];
+		let resolveGetter: ((v?: string) => void) | undefined;
+		let rejectGetter: ((err: Error) => void) | undefined;
+		const handle = connectSync(backend, {
+			room: uniqueName(`tr-inflight-refused-${code}`),
+			url: 'wss://rooms.example.com',
+			offline: false,
+			token: 'tok-initial',
+			createSocket: (url) => {
+				urls.push(url);
+				const s = {
+					url,
+					readyState: 0,
+					binaryType: 'arraybuffer',
+					send: () => {},
+					close: () => {},
+					addEventListener: () => {},
+					removeEventListener: () => {}
+				};
+				sockets.push(s);
+				queueMicrotask(() => {
+					s.readyState = 1;
+					(s as { onopen?: () => void }).onopen?.();
+				});
+				return s as unknown as WebSocket;
+			}
+		});
+		try {
+			await until(() => sockets.length === 1 && handle.status.connectionState === 'connected');
+			// Start deferred token getter (resolving = true)
+			handle.setToken(
+				() =>
+					new Promise<string | undefined>((res, rej) => {
+						resolveGetter = res;
+						rejectGetter = rej;
+					})
+			);
+			await nextTick(5);
+			// Socket closes with refusal while getter is in flight
+			sockets[0]!.readyState = 3;
+			sockets[0]!.onclose?.({ code, reason: 'refused' });
+			await until(() => handle.status.connectionState === 'refused');
+
+			// On 4403 clear token to undefined; on 4413 reject stale getter first then clear token
+			if (code === 4413) {
+				rejectGetter!(new Error('stale getter failed'));
+				await nextTick(5);
+				expect(handle.status.connectionState).toBe('refused');
+				handle.setToken(undefined);
+			} else {
+				handle.setToken(undefined);
+				resolveGetter!('stale-token');
+				await nextTick(5);
+			}
+			expect(handle.status.connectionState).toBe('refused');
+			expect(urls).toHaveLength(1);
+
+			// reconnect() must open a second socket with no stale token param
+			handle.reconnect();
+			await until(() => urls.length === 2);
+			expect(urls[1]).not.toContain('token=');
+		} finally {
+			await handle.destroy();
+			backend.destroy();
+		}
+	}
+});
+
+test('P0: synchronous QuotaExceededError with reentrant write + aborted tx never falsely resolves flushLocal', async () => {
+	const room = uniqueName('p0-reentrant-quota');
+	const backend = createCrdtBackend();
+	const originalAdd = IDBObjectStore.prototype.add;
+	let addCalls = 0;
+	let nestedFlush: Promise<void> | undefined;
+	let triggered = false;
+
+	const handle = connectSync(backend, {
+		room,
+		storageNamespace: 'ns-p0',
+		disableBc: true,
+		onState: (st) => {
+			if (st.persistenceState === 'error' && !triggered) {
+				triggered = true;
+				// Reentrant write + flushLocal inside synchronous failure notification
+				backend.commit([{ op: 'splice', block: 'p1', offset: 0, del: 0, ins: 'REENTRANT-' }]);
+				nestedFlush = handle.flushLocal();
+			}
+		}
+	});
+	try {
+		await until(() => handle.status.localReady);
+		IDBObjectStore.prototype.add = function (...args: Parameters<typeof originalAdd>) {
+			addCalls++;
+			if (addCalls === 1) {
+				throw new DOMException('Quota exceeded', 'QuotaExceededError');
+			}
+			const req = originalAdd.apply(this, args);
+			if (addCalls === 2) {
+				const tx = this.transaction;
+				queueMicrotask(() => {
+					try {
+						tx.abort();
+					} catch {
+						// already finished
+					}
+				});
+			}
+			return req;
+		};
+
+		backend.seed({
+			children: [{ id: 'p1', type: 'paragraph', runs: [{ text: 'FIRST' }] }]
+		});
+
+		expect(nestedFlush).toBeDefined();
+		await expect(nestedFlush!).rejects.toThrow();
+
+		// Restore normal storage and verify a follow-up flushLocal actually persists REENTRANT
+		IDBObjectStore.prototype.add = originalAdd;
+		await handle.flushLocal();
+
+		const reader = createCrdtBackend();
+		const readerHandle = connectSync(reader, {
+			room,
+			storageNamespace: 'ns-p0',
+			disableBc: true
+		});
+		try {
+			await until(() => readerHandle.status.localReady);
+			const text = reader
+				.order()
+				.map((id) => reader.textOf(id))
+				.join('');
+			expect(text).toContain('REENTRANT');
+		} finally {
+			await readerHandle.destroy();
+			reader.destroy();
+		}
+	} finally {
+		IDBObjectStore.prototype.add = originalAdd;
+		await handle.destroy();
+		backend.destroy();
+	}
+});

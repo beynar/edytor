@@ -218,8 +218,14 @@ declare module 'react-native' {
 		export class Value {
 			constructor(value: number);
 			setValue(value: number): void;
+			addListener(fn: (event: { value: number }) => void): string;
+			removeListener(id: string): void;
 			stopAnimation(callback?: (value: number) => void): void;
 		}
+		export function multiply(
+			a: Value | number,
+			b: Value | number
+		): Pick<Value, 'addListener' | 'removeListener'>;
 		export interface CompositeAnimation {
 			start(callback?: (result: { finished: boolean }) => void): void;
 			stop(): void;

@@ -30,6 +30,7 @@ export const metaForMode = (mode: SurfaceMode) =>
 declare global {
 	interface Window {
 		ReactNativeWebView?: { postMessage(data: string): void };
+		__edytorRecv?: (frame: unknown) => void;
 		__rnPost?: (data: string) => void;
 		__early?: string[];
 		__marker?: number;

@@ -381,12 +381,27 @@ export const computeDropTarget = (
 	};
 };
 
+export type BlockDndOptions = {
+	/** Only a drag handle starts a drag. Text keeps its native selection gesture. */
+	handleOnly?: boolean;
+	/** Stationary touch delay in milliseconds (default 440). */
+	longPressMs?: number;
+	/** Maximum motion in CSS pixels before a held press is cancelled (default 6). */
+	touchSlop?: number;
+	/** Movement required to reorder after pickup (default 8 CSS pixels). */
+	dragThreshold?: number;
+};
+
 /**
  * Attaches native HTML5 Drag-and-Drop block reordering onto `host`.
  * Supports `[data-edytor-drag-handle]`, draggable `[data-edytor-block]` elements,
  * and imperative `startDrag(blockId)`. Renders `[data-edytor-drop-line]` on the overlay.
  */
-export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandle => {
+export const attachBlockDnd = (
+	editor: Editor,
+	host: HTMLElement,
+	{ handleOnly, longPressMs = 440, touchSlop = 6, dragThreshold = 8 }: BlockDndOptions = {}
+): BlockDndHandle => {
 	const model = editor.doc;
 	const doc = host.ownerDocument;
 	const win = doc.defaultView;
@@ -532,12 +547,15 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		(!host.matches(EDITOR_SEL) &&
 			!root.hasAttribute(DND_ATTR) &&
 			host.querySelector(EDITOR_SEL) === root);
-	const resolveDragStartId = (target: EventTarget | null, handleOnly = false): BlockId | null => {
+	const resolveDragStartId = (
+		target: EventTarget | null,
+		requireHandle = handleOnly
+	): BlockId | null => {
 		const el = elOf(target);
 		if (!el) return null;
 		const handle = el.closest(`[${HANDLE_ATTR}]`);
 		const block = el.closest<HTMLElement>(B_SEL);
-		if (!handle && (handleOnly || !block?.draggable)) return null;
+		if (!handle && (requireHandle || !block?.draggable)) return null;
 		const id = ga(handle, HANDLE_ATTR) || ga(block, BLOCK_ATTR);
 		if (!id) return null;
 		const owner = ga(handle, edAttr('drag-owner'));
@@ -755,7 +773,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 
 	// Pointer-driven handle drag + touch long-press block selection & drag:
 	// reliable across Chrome/Safari/Firefox/iOS WKWebView while preserving <4px click for BlockMenu
-	// and native touch scrolling/tapping before the 380ms long-press threshold.
+	// and native touch scrolling/tapping before the long-press threshold.
 	const TOUCH_SKIP = `button,input,select,textarea,[${edAttr('control')}],[${HANDLE_ATTR}]`;
 	let ptrArmedId: BlockId | null = null;
 	let ptrStartX = 0;
@@ -925,9 +943,18 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		return null;
 	};
 
+	let sawTouch = !!win && ('ontouchstart' in win || (win.navigator?.maxTouchPoints ?? 0) > 0);
+
 	const onPointerDown = (e: PointerEvent) => {
 		suppressClick = false;
-		if (destroyed || isReadonly(editor) || e.button !== 0 || ptrTouch) return;
+		if (
+			destroyed ||
+			isReadonly(editor) ||
+			e.button !== 0 ||
+			ptrTouch ||
+			(e.pointerType === 'touch' && (sawTouch || hasExpandedTextSel()))
+		)
+			return;
 		const blockId = resolveDragStartId(e.target, true);
 		if (!blockId || !findBlockEl(blockId)) return;
 		clearLp();
@@ -939,7 +966,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	};
 
 	const onPointerMove = (e: PointerEvent) => {
-		if (destroyed || !ptrArmedId || ptrTouch) return;
+		if (destroyed || !ptrArmedId || ptrTouch || (e.pointerType === 'touch' && sawTouch)) return;
 		if (!ptrDragging) {
 			if (Math.hypot(e.clientX - ptrStartX, e.clientY - ptrStartY) < 4) return;
 			if (!beginVisualDrag(ptrArmedId, e.clientX, e.clientY, false))
@@ -958,16 +985,17 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 	};
 
 	const onTouchStart = (e: TouchEvent) => {
+		sawTouch = true;
 		clearLp();
 		// Recover cleanly if a previous touch drag lost its touchend (e.g. OS gesture / overlay).
 		if (ptrDragging) finishPointerDrag(false);
-		else if (ptrTouch) ((ptrArmedId = null), (ptrTouch = false));
+		else ((ptrArmedId = null), (ptrTouch = false));
 		if (destroyed || isReadonly(editor) || e.touches.length !== 1) return;
 		const nowTs = Date.now();
 		const isMultiTap = nowTs - lastTouchStartAt < 450;
 		lastTouchStartAt = nowTs;
 		if (isMultiTap) return;
-		const blockId = resolveTouchBlockId(e.target);
+		const blockId = handleOnly ? resolveDragStartId(e.target, true) : resolveTouchBlockId(e.target);
 		if (!blockId || !findBlockEl(blockId) || hasExpandedTextSel()) return;
 		const t = e.touches[0]!;
 		ptrArmedId = blockId;
@@ -987,7 +1015,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 				ptrArmedId = null;
 				ptrTouch = false;
 			}
-		}, 440);
+		}, longPressMs);
 	};
 
 	const onTouchMove = (e: TouchEvent) => {
@@ -999,7 +1027,7 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		}
 		const t = e.touches[0]!;
 		if (!ptrDragging) {
-			if (ptrTouch && Math.hypot(t.clientX - ptrStartX, t.clientY - ptrStartY) > 6) {
+			if (ptrTouch && Math.hypot(t.clientX - ptrStartX, t.clientY - ptrStartY) > touchSlop) {
 				clearLp();
 				ptrArmedId = null;
 				ptrTouch = false;
@@ -1008,7 +1036,8 @@ export const attachBlockDnd = (editor: Editor, host: HTMLElement): BlockDndHandl
 		}
 		prevent(e);
 		if (!ptrTouch) return;
-		if (!ptrMoved && Math.hypot(t.clientX - ptrStartX, t.clientY - ptrStartY) >= 8) ptrMoved = true;
+		if (!ptrMoved && Math.hypot(t.clientX - ptrStartX, t.clientY - ptrStartY) >= dragThreshold)
+			ptrMoved = true;
 		if (ptrMoved) {
 			moveGhost(t.clientX, t.clientY);
 			updateAutoScroll(t.clientX, t.clientY);

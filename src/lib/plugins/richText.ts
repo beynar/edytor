@@ -23,11 +23,18 @@ import {
 import { pruneMoveIds, str } from '../core/local.js';
 import { blocksInRange, caret, isBlocks, isRange, orderedRange } from '../core/selection.js';
 import type { BlockDef, BlockId, BlockRecord, Editor, Plugin } from '../core/types.js';
-import { CALLOUT_CHANGE_ICON, richTextPlaceholders as PH, TOGGLE_EMPTY_BODY } from '../labels.js';
+import {
+	TOGGLE_TODO,
+	TOGGLE_SECTION,
+	CALLOUT_CHANGE_ICON,
+	richTextPlaceholders as PH,
+	TOGGLE_EMPTY_BODY
+} from '../labels.js';
 import { blockElOf, edAttr } from '../view/domSelection.js';
 import { attr } from '../view/render.js';
 import { registerInputOps } from '../view/view.js';
 import {
+	controlText,
 	addEl,
 	cleanHref,
 	dispatchHost,
@@ -192,7 +199,7 @@ const ctrlBlock = <K extends 'input' | 'button'>(
 	extraAttrs: BlockDef['attrs'],
 	cls: string,
 	tag: K,
-	ctrlKey: string,
+	ctrlKey: 'todo-checkbox' | 'toggle-btn' | 'callout-icon',
 	setup: (
 		ctrl: HTMLElementTagNameMap[K],
 		block: BlockRecord,
@@ -201,7 +208,7 @@ const ctrlBlock = <K extends 'input' | 'button'>(
 		childrenSlot: HTMLElement,
 		host: HTMLElement
 	) => [update: (b: BlockRecord) => void, onEvent: (e: Event) => void, onDestroy?: () => void],
-	ariaLabel?: string,
+	ariaLabel: string,
 	extraDef?: Partial<BlockDef>
 ): BlockDef =>
 	colorBlock('div', placeholder, extraAttrs, {
@@ -213,7 +220,7 @@ const ctrlBlock = <K extends 'input' | 'button'>(
 					type: isIn ? 'checkbox' : 'button',
 					class: `v9-${ctrlKey}`,
 					[edAttr(ctrlKey)]: '',
-					'aria-label': ariaLabel ?? null,
+					'aria-label': controlText(editor, ariaLabel),
 					contenteditable: 'false'
 				});
 			host.append(contentSlot, childrenSlot);
@@ -247,7 +254,7 @@ const TODO_DEF = /* @__PURE__ */ ctrlBlock(
 			else toggleField(editor, block.id, isTodoType, 'checked');
 		}
 	],
-	'Toggle todo'
+	TOGGLE_TODO
 );
 
 const TOGGLE_DEF = /* @__PURE__ */ ctrlBlock(
@@ -261,7 +268,7 @@ const TOGGLE_DEF = /* @__PURE__ */ ctrlBlock(
 			host,
 			'div',
 			{ [edAttr('empty-body')]: '', contenteditable: 'false' },
-			TOGGLE_EMPTY_BODY
+			controlText(editor, TOGGLE_EMPTY_BODY)
 		);
 		const update = (b: BlockRecord) => {
 			const open = !!b.data?.open;
@@ -281,7 +288,7 @@ const TOGGLE_DEF = /* @__PURE__ */ ctrlBlock(
 			})
 		];
 	},
-	'Toggle section'
+	TOGGLE_SECTION
 );
 
 const calloutIcon = (b: BlockRecord) =>
@@ -309,7 +316,7 @@ const CALLOUT_DEF = /* @__PURE__ */ ctrlBlock(
 			}
 		];
 	},
-	undefined,
+	CALLOUT_CHANGE_ICON,
 	{
 		menu: (_ed, id) => {
 			const act = 'callout.icon';

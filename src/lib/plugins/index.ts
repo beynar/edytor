@@ -1,3 +1,4 @@
+export { controlLabelsPlugin, type ControlLabels } from './dom.js';
 export {
 	BLOCK_COLORS,
 	CALLOUT_ICONS,
@@ -67,6 +68,8 @@ export {
 	safeWebUrl,
 	setImageWidth,
 	videoPlugin,
+	type MediaBundleOptions,
+	type EmbedProvider,
 	type MediaPluginOptions
 } from './media.js';
 export {
@@ -86,6 +89,9 @@ export {
 	getTriggerController,
 	mentionPlugin,
 	pageLinkPlugin,
+	type MentionPluginOptions,
+	type PageLinkPluginOptions,
+	type TriggerRange,
 	type MentionItem,
 	type PageLinkItem,
 	type TriggerController,
@@ -110,7 +116,13 @@ export {
 	type TocEntry
 } from './toc.js';
 export { attachMarquee, type MarqueeHandle, type MarqueeOptions } from './marquee.js';
-export { attachBlockDnd, dndPlugin, type BlockDndHandle, type DropTarget } from './dnd.js';
+export {
+	attachBlockDnd,
+	dndPlugin,
+	type BlockDndHandle,
+	type BlockDndOptions,
+	type DropTarget
+} from './dnd.js';
 export {
 	commentsPlugin,
 	createCommentsController,
@@ -155,3 +167,12 @@ export {
 	type AnnouncerLabels,
 	type AnnouncerOptions
 } from './announcer.js';
+
+export {
+	createMediaResolver,
+	type MediaRequest,
+	type MediaRenderer,
+	type MediaResolverOptions,
+	type MediaResolutionContext,
+	type MediaResolver
+} from './mediaResolver.js';

@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import {
 	caret,
 	createEditor,
+	createMediaResolver,
 	createLocalBackend,
 	createView,
 	insertText,
@@ -81,6 +82,36 @@ const dispatchKey = (
 };
 
 describe('pure URL, color, and embed resolvers', () => {
+	test.each(backends)('%s keeps protected paths canonical only with a resolver', (_, make) => {
+		const backend = make();
+		const editor = createEditor({
+			backend,
+			plugins: [mediaPlugin({ mediaResolver: createMediaResolver({ resolve: () => '' }) })]
+		});
+		const bare = createEditor({ plugins: [mediaPlugin()] });
+		for (const src of ['/files/documents/a/résumé.pdf', 'files/x', './media/sound']) {
+			for (const insert of [insertAudio, insertVideo, insertFile]) {
+				expect(insert(bare, { src })).toBeUndefined();
+				const id = insert(editor, { src })!;
+				expect(editor.doc.block(id)?.data.src).toBe(src);
+			}
+			expect(editor.doc.block(insertImage(editor, src)!)?.data.src).toBe(src);
+			expect(editor.doc.block(insertBookmark(editor, { url: src })!)?.data.url).toBe(src);
+			expect(insertBookmark(bare, { url: src })).toBeUndefined();
+		}
+		for (const src of [
+			'//example.org/file',
+			'mailto:hello',
+			'\\\\host/file',
+			'data:text/plain,x'
+		]) {
+			expect(insertVideo(editor, { src })).toBeUndefined();
+			expect(insertBookmark(editor, { url: src })).toBeUndefined();
+		}
+		bare.destroy();
+		editor.destroy();
+		backend.destroy();
+	});
 	test('safeLinkHref and safeCssColor sanitize untrusted values', () => {
 		expect(safeLinkHref('https://edytor.dev/docs')).toBe('https://edytor.dev/docs');
 		expect(safeLinkHref('http://example.com')).toBe('http://example.com');

@@ -1157,6 +1157,7 @@ test.describe('touch long-press drag and drop', () => {
 		});
 		await surface.open({
 			docKey: 'touch-dnd',
+			plugins: { dnd: { handleOnly: false } },
 			doc: {
 				children: [
 					paragraph('b1', 'First block'),
@@ -1213,6 +1214,7 @@ test.describe('touch long-press drag and drop', () => {
 		});
 		await surface.open({
 			docKey: 'touch-dnd-editing',
+			plugins: { dnd: { handleOnly: false } },
 			doc: {
 				children: [
 					paragraph('b1', 'First block'),
@@ -1554,6 +1556,7 @@ test.describe('touch long-press drag and drop', () => {
 		const surface = await mountSurface(page);
 		await surface.open({
 			docKey: 'touch-drag-preview-styles',
+			plugins: { dnd: { handleOnly: false } },
 			doc: {
 				children: [
 					{ id: 'q1', type: 'quote', runs: [{ text: 'Quoted text' }] },
@@ -1911,3 +1914,109 @@ test.describe('touch long-press drag and drop', () => {
 		expect(surface.pageErrors).toEqual([]);
 	});
 });
+
+test('webview access stays pending and readonly before the server grants it', async ({ page }) => {
+	await page.routeWebSocket('wss://room.example/**', () => {});
+	const surface = await mountSurface(page, { mode: 'full' });
+	await surface.open({
+		docKey: 'a',
+		collab: { mode: 'webview', room: 'doc', url: 'wss://room.example' }
+	});
+	expect(surface.client.getState().doc.readonly).toBe(true);
+	expect(surface.client.getState().collab).toMatchObject({
+		accessConfirmed: 'pending',
+		roomSynced: false,
+		saved: false
+	});
+});
+
+for (const mode of ['core', 'full'] as const)
+	test(mode + ' hot layout, acknowledged metadata and a close barrier', async ({ page }) => {
+		const surface = await mountSurface(page, { mode });
+		const { client } = surface;
+		await surface.open({
+			docKey: 'a',
+			doc: { ...HELLO, data: { title: 'start', icon: 'keep' } },
+			...(mode === 'full' ? { collab: { mode: 'host' as const } } : {})
+		});
+		const initial = client.current;
+		const changed = await client.patchDocumentData({ title: 'changed' });
+		expect(changed).toMatchObject({
+			committed: true,
+			...initial,
+			result: { data: { title: 'changed', icon: 'keep' }, changedKeys: ['title'], access: 'write' }
+		});
+		expect(client.getState().documentData).toEqual(changed.result);
+		expect(await client.getDocumentData()).toEqual(changed.result);
+		client.setAutoHeight(true);
+		await expect(page.locator('html')).toHaveClass(/edytor-auto-height/);
+		client.setAutoHeight(false);
+		await expect(page.locator('html')).not.toHaveClass(/edytor-auto-height/);
+		expect(client.current).toEqual(initial);
+		client.command(range('p1', 11, 11));
+		await client.request({ name: 'insertText', text: ' after' });
+		const close = await client.prepareToClose();
+		expect(close.doc.children.map(textOf)).toEqual(['Hello world after']);
+		expect(close.doc.data?.title).toBe('changed');
+		expect((await client.patchDocumentData({ icon: 'wrong' })).committed).toBe(false);
+		expect((await client.execute({ name: 'insertText', text: 'no' })).committed).toBe(false);
+		client.resumeEditing();
+		await surface.state((s) => !s.doc.readonly);
+		await expect(client.prepareToClose({ barrier: 'local' })).rejects.toMatchObject({
+			code: 'command'
+		});
+		await surface.state((s) => !s.doc.readonly);
+		expect((await client.getDocumentData()).data.icon).toBe('keep');
+		await surface.open({ docKey: 'b', doc: HELLO });
+		await page.evaluate(() =>
+			window.__edytorRecv?.(
+				JSON.stringify({
+					v: 1,
+					epoch: 1,
+					docKey: 'a',
+					msgs: [{ type: 'host.cmd', cmd: { name: 'document.patch', patch: { title: 'old' } } }]
+				})
+			)
+		);
+		expect((await client.getDocumentData()).data.title).toBeUndefined();
+		expect(surface.pageErrors).toEqual([]);
+	});
+
+for (const mode of ['core', 'full'] as const)
+	test(mode + ' preparing a close commits the IME preview before delivery', async ({ page }) => {
+		const surface = await mountSurface(page, { mode });
+		const { client } = surface;
+		await surface.open({
+			docKey: 'ime',
+			doc: HELLO,
+			retainDelayMs: 60000,
+			...(mode === 'full' ? { collab: { mode: 'host' as const } } : {})
+		});
+		await client.request(range('p1', 5, 5));
+		await client.request({ name: 'focus' });
+		await page.evaluate(() => {
+			const host = document.querySelector<HTMLElement>('[data-edytor]')!;
+			host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+			if (!host.hasAttribute('data-edytor-composing')) throw new Error('Missing composition');
+			const node = window.getSelection()!.focusNode as Text;
+			node.insertData(5, '日本');
+			window.getSelection()!.collapse(node, 7);
+			host.dispatchEvent(
+				new InputEvent('input', {
+					bubbles: true,
+					inputType: 'insertCompositionText',
+					data: '日本',
+					isComposing: true
+				})
+			);
+		});
+		const receipt = await client.prepareToClose();
+		expect(textOf(receipt.doc.children[0]!)).toBe('Hello日本 world');
+		await expect(page.locator('[data-edytor-composing]')).toHaveCount(0);
+		await surface.state((s) => s.doc.readonly);
+		client.resumeEditing();
+		await surface.state((s) => !s.doc.readonly);
+		expect(textOf((await client.flushAndDetach()).doc.children[0]!)).toBe('Hello日本 world');
+		await expect(page.locator('[data-edytor]')).toHaveCount(0);
+		expect(surface.pageErrors).toEqual([]);
+	});

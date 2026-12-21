@@ -58,6 +58,8 @@ Most props are read once when the component mounts. The **Live** column marks pr
 | --- | --- | --- | --- | --- |
 | `room` | `string` | required | Yes | Document id, 1 to 256 characters of any kind except `.`, `..`, or a string with a lone surrogate (percent-encoded into one path segment when dialing `url`). Alone, persists locally in IndexedDB. |
 | `url` | `string` | | Yes | Sync server base URL (`wss://…/rooms`). Joins `<url>/<room>` over WebSocket. |
+| `storageNamespace` | `string` | | Yes | Isolate the offline copy by account and organisation. See [storage and cleanup](/docs/collaboration/persistence#account-scoped-storage). |
+| `initialAccess` | `RoomAccess` | `read` with a server, `write` locally | | Effective access before the room grants a level. |
 | `offline` | `boolean` | `true` | Yes | Keep a local IndexedDB copy beside the WebSocket connection. |
 | `token` | `string \| (() => string \| Promise<string>)` | | Yes | Auth token or async token getter. Automatically refreshed on `4401` (`expired`) and updated in place without reconnecting. |
 | `user` | `{ name: string; color?: string }` | | Yes | Local collaborator name and color published to presence. |

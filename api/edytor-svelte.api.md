@@ -547,6 +547,7 @@ type $$ComponentProps = {
     room: string;
     url?: string;
     offline?: boolean;
+    storageNamespace?: string;
     token?: string | (() => string | Promise<string>);
     user?: {
         name: string;

@@ -1,11 +1,36 @@
 import { isString } from '../utils/collections.js';
 import { isReadonly } from '../core/editor.js';
 import { blocksSelection, isBlocks, orderedRange } from '../core/selection.js';
-import type { BlockId, BlockSpec, Editor, Tx } from '../core/types.js';
+import { controlEnglish } from '../labels.js';
+import { portsOf } from '../core/local.js';
+import type { BlockDef, BlockId, BlockSpec, Editor, Plugin, Tx } from '../core/types.js';
 import { closest, observeResize, rect, startDrag, stopEv } from '../utils/dom.js';
 import { CONTROL_ATTR } from '../view/domSelection.js';
 import { attr, domEl } from '../view/render.js';
 export { domEl, rect, stopEv };
+
+export type ControlLabels = Partial<typeof controlEnglish> & {
+	/** Override a registered kind's placeholder for this editor only. */
+	placeholders?: Readonly<Record<string, BlockDef['placeholder']>>;
+};
+export const controlText = (ed: Editor, english: string) =>
+	(portsOf(ed).controls as Map<string, string> | undefined)?.get(english) ?? english;
+
+/** Install after the block plugins to localize control text and per-kind placeholders. */
+export const controlLabelsPlugin =
+	(labels: ControlLabels): Plugin =>
+	(editor) => {
+		const words = new Map<string, string>();
+		for (const key of Object.keys(controlEnglish) as (keyof typeof controlEnglish)[]) {
+			const value = labels[key];
+			if (value !== undefined) words.set(controlEnglish[key], value);
+		}
+		portsOf(editor).controls = words;
+		for (const [id, placeholder] of Object.entries(labels.placeholders ?? {})) {
+			const def = editor.blocks.get(id);
+			if (def && placeholder !== undefined) editor.blocks.set(id, { ...def, placeholder });
+		}
+	};
 
 export const hostOf = (t: EventTarget | null | undefined) =>
 	closest<HTMLElement>(t, '[data-edytor]');

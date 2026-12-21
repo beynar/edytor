@@ -10,10 +10,13 @@ export {
 	EdytorChrome,
 	type BlockActionSheetSlotProps,
 	type ChromeComponents,
+	type ChromeLayout,
+	type KeyboardMotion,
 	type EdytorChromeProps,
 	type FindBarSlotProps,
 	type LinkSheetSlotProps,
 	type MediaKind,
+	type MediaPicker,
 	type PickedMedia,
 	type SlashSheetSlotProps,
 	type TableSheetSlotProps,
@@ -42,6 +45,7 @@ export {
 	DEFAULT_TYPOGRAPHY,
 	darkPalette,
 	englishLabels,
+	frenchLabels,
 	lightPalette,
 	tokensFromTheme,
 	useChrome,
@@ -62,3 +66,9 @@ export {
 	type ToolbarButtonSlotProps
 } from './palette.js';
 export { computeKeyboardOverlap, useKeyboardAnimation, useKeyboardHeight } from './parts.js';
+export {
+	NativeReviewSheet,
+	NativeCommentsSheet,
+	type NativeCommentsSheetProps,
+	type NativeReviewSheetProps
+} from './discussion.js';

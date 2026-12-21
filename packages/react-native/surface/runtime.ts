@@ -1,3 +1,5 @@
+import { editorVersion } from './version.js';
+import type { InsertAnchor } from './edits.js';
 /**
  * The surface's runtime: one page, one bridge, one document session at a time.
  *
@@ -12,6 +14,13 @@ import {
 	scrollCaretIntoView,
 	type AtomDef,
 	type BlockDef,
+	type BlockMenuItem,
+	type MediaResolver,
+	type MediaRequest,
+	type EmbedProvider,
+	type MentionPluginOptions,
+	type PageLinkPluginOptions,
+	type EquationPluginOptions,
 	type DocBackend,
 	type Editor,
 	type MarkDef,
@@ -21,17 +30,22 @@ import {
 } from 'edytor/core';
 import {
 	createSliceDiffer,
+	isInternalHref,
 	PROTOCOL_VERSION,
 	type DndPhase,
+	type FlushBarrier,
 	type DndPlacement,
 	type HostToSurfaceMessage,
 	type SurfaceInit,
 	type SurfaceLayoutSnapshot,
 	type SurfaceMode,
+	type StorageTarget,
 	type SurfaceStateSnapshot,
 	type SurfaceToHostMessage,
 	type ViewportInsets
-} from '../src/protocol.js';
+} from '@edytor/react-native/protocol';
+import { nativeActions, CommandResult } from './native.js';
+import { surfaceLabels, type Labels } from './locale.js';
 import { createSurfaceBridge } from './bridge.js';
 import { CommandError, runCommand } from './commands.js';
 import {
@@ -61,23 +75,34 @@ export type CollabSession = {
 	setReadonly(readonly: boolean): void;
 	/** The full CRDT state, base64. */
 	encodeState(): string;
-	destroy(): void;
+	/** Wait for the selected persistence barrier, or reject if not provided. */
+	waitFor?(barrier: Exclude<FlushBarrier, 'bridge'>, signal: AbortSignal): Promise<void>;
+	destroy(): void | Promise<void>;
 };
 
-export type CollabFactory = (
-	init: SurfaceInit,
-	bridge: ReturnType<typeof createSurfaceBridge>,
-	hooks: { reseed(): void }
-) => CollabSession | null;
+export type CollabFactory = {
+	clear?: (target: StorageTarget | string, blocked: () => void) => Promise<void>;
+	(
+		init: SurfaceInit,
+		bridge: ReturnType<typeof createSurfaceBridge>,
+		hooks: { reseed(): void }
+	): CollabSession | null;
+};
 
 /** Live session hooks given to custom surface extensions (`bootSurface({ extend })`). */
 export type SurfaceExtensionContext = {
 	readonly editor: Editor;
 	readonly view: ViewHandle;
+	readonly signal: AbortSignal;
 	readonly init: SurfaceInit;
 	/** Emit a custom event to React Native (`onCustomEvent` on `<EdytorView>` / `BridgeClient`). */
 	emit(event: string, payload?: unknown): void;
-	/** Register a custom command handler invoked by `bridge.command({ name: 'custom', action, payload })`. */
+	/**
+	 * Register a custom command handler invoked by `bridge.command({ name: 'custom', action, payload })`.
+	 * Synchronous edits made before returning (or before the first `await`) are attributed
+	 * automatically; async handlers that mutate the document after an `await` must return
+	 * `commandResult(value, committed)` for exact commit attribution.
+	 */
 	onCommand(action: string, handler: (payload: unknown) => unknown): () => void;
 };
 
@@ -85,12 +110,34 @@ export type SurfaceExtensionContext = {
  * Custom blocks, marks, atoms, plugins, slash items and commands registered in
  * a custom-built WebView surface (full parity with Svelte/React `edytor/core`).
  */
+export type MenuContext = Pick<
+	SurfaceExtensionContext,
+	'editor' | 'view' | 'signal' | 'init' | 'emit'
+> & { locale: string; labels: Labels };
 export type SurfaceExtension = {
 	readonly plugins?: readonly Plugin[];
 	readonly blocks?: Readonly<Record<string, BlockDef>>;
 	readonly marks?: Readonly<Record<string, MarkDef>>;
 	readonly atoms?: Readonly<Record<string, AtomDef>>;
-	readonly slashItems?: readonly SlashItem[];
+	readonly locale?: string;
+	readonly labels?: Labels;
+	readonly slashItems?:
+		| readonly SlashItem[]
+		| ((defaults: readonly SlashItem[], context: MenuContext) => readonly SlashItem[]);
+	readonly blockMenu?: (
+		defaults: readonly BlockMenuItem[],
+		context: MenuContext & { blockId: string }
+	) => readonly BlockMenuItem[];
+	readonly mention?: Partial<MentionPluginOptions>;
+	readonly pageLink?: Partial<PageLinkPluginOptions>;
+	readonly equation?: EquationPluginOptions;
+	readonly mediaResolver?: MediaResolver;
+	readonly onOpenMedia?: (media: MediaRequest) => void;
+	readonly embeds?: false | readonly EmbedProvider[];
+	/**
+	 * Custom commands invoked by `bridge.command({ name: 'custom', action, payload })`.
+	 * Async handlers that mutate after an `await` must return `commandResult(value, committed)`.
+	 */
 	readonly commands?: Readonly<
 		Record<string, (payload: unknown, ctx: SurfaceExtensionContext) => unknown>
 	>;
@@ -112,9 +159,8 @@ type Session = {
 	onMessage(message: HostToSurfaceMessage): void;
 	/** Publish the state and the layout now; `reveal` scrolls the caret clear of the keyboard. */
 	publishNow(reveal?: boolean): void;
-	flushDoc(reqId?: number): void;
 	setWatchLayout(enabled: boolean): void;
-	destroy(): void;
+	destroy(): void | Promise<void>;
 };
 
 /** The pause after the last change before the document is posted for crash recovery. */
@@ -128,6 +174,7 @@ export const bootSurface = (options: BootOptions): void => {
 	const root = document.documentElement;
 	const theme = createThemeApplier(wrapper);
 	let session: Session | null = null;
+	const closing = new Set<Promise<void>>();
 	let insets: ViewportInsets = {};
 	let hostWatchingLayout = false;
 
@@ -135,24 +182,59 @@ export const bootSurface = (options: BootOptions): void => {
 	const post = (message: SurfaceToHostMessage) => bridge.post(message);
 
 	const createSession = (init: SurfaceInit): Session => {
+		const lifecycle = new AbortController();
+		let alive = true;
+		// Delayed extension callbacks must not acquire the new bridge epoch.
+		const post = (message: SurfaceToHostMessage) => {
+			if (alive && bridge.epoch === init.epoch) bridge.post(message);
+		};
 		const ext = typeof options.extend === 'function' ? options.extend(init) : options.extend;
+		const locale = init.locale ?? ext?.locale ?? 'en';
+		document.documentElement.lang = locale;
+		const labels = surfaceLabels(locale, ext?.labels, init.labels);
+		const config = { ...init.plugins };
+		if (init.native?.comments) config.comments ??= true;
+		for (const key of ['mention', 'pageLink'] as const) {
+			const flag = config[key];
+			const extra = ext?.[key];
+			if (extra && flag !== false)
+				config[key] = extra.trigger ? { trigger: extra.trigger } : (flag ?? true);
+		}
 		const search = createTriggerSearch(post);
 		const collab =
 			options.collab?.(init, bridge, {
-				reseed: () => queueMicrotask(() => session?.init === init && rebuild(init))
+				// The host holds the live credentials and owns epoch allocation.
+				reseed: () => queueMicrotask(() => post({ type: 'intent.reseed', reopen: true }))
 			}) ?? null;
-		const plugins = buildPlugins(init.plugins, search, post, [
-			...(collab?.plugins ?? []),
-			...(ext?.plugins ?? [])
-		]);
+		if (init.collab && !collab) throw new Error('Collaboration needs a full surface');
+		const native = nativeActions(post, lifecycle.signal);
+		const plugins = buildPlugins(
+			config,
+			search,
+			post,
+			[...(collab?.plugins ?? []), ...(ext?.plugins ?? [])],
+			{
+				...ext,
+				...(init.native?.media
+					? {
+							mediaResolver: (media, ctx) =>
+								native.request<string>({ kind: 'resolveMedia', media }, ctx.signal, ctx.progress)
+						}
+					: {}),
+				...(init.native?.openMedia
+					? { onOpenMedia: (media) => post({ type: 'intent.openMedia', media }) }
+					: {})
+			},
+			labels
+		);
 		const editor = createEditor({
 			...(collab ? { backend: collab.backend } : { initial: init.doc }),
 			plugins,
 			...(ext?.blocks ? { blocks: { ...ext.blocks } } : {}),
 			...(ext?.marks ? { marks: { ...ext.marks } } : {}),
 			...(ext?.atoms ? { atoms: { ...ext.atoms } } : {}),
-			...(init.placeholder ? { placeholder: init.placeholder } : {}),
-			readonly: !!init.readonly
+			placeholder: init.placeholder ?? labels.empty ?? '',
+			readonly: init.collab?.mode === 'webview' || !!init.readonly
 		});
 
 		const host = document.createElement('div');
@@ -161,7 +243,13 @@ export const bootSurface = (options: BootOptions): void => {
 		host.setAttribute('autocorrect', 'on');
 		wrapper.replaceChildren(host);
 		const view = createView(editor, host);
-		const dnd = init.plugins?.dnd === false ? null : attachBlockDnd(editor, host);
+		const dnd =
+			init.plugins?.dnd === false
+				? null
+				: attachBlockDnd(editor, host, {
+						handleOnly: true,
+						...(typeof config.dnd === 'object' ? config.dnd : {})
+					});
 		const onDndEvent = (event: Event) => {
 			const detail = (
 				event as CustomEvent<{
@@ -183,20 +271,12 @@ export const bootSurface = (options: BootOptions): void => {
 		if (dnd) host.addEventListener('edytor:dnd', onDndEvent);
 		collab?.attach(editor, host, view.renderer.contentOf);
 
-		const controllers = createControllers({
-			editor,
-			view,
-			wrapper,
-			plugins: init.plugins ?? {},
-			post,
-			...(ext?.slashItems ? { extraSlashItems: ext.slashItems } : {}),
-			...(init.user ? { user: init.user } : {}),
-			review: collab?.review() ?? null,
-			collab: collab?.port ?? null
-		});
-
-		const customHandlers = new Map<string, (payload: unknown) => unknown>();
+		const customHandlers = new Map<
+			string,
+			(payload: unknown, ctx: SurfaceExtensionContext) => unknown
+		>();
 		const extCtx: SurfaceExtensionContext = {
+			signal: lifecycle.signal,
 			editor,
 			view,
 			init,
@@ -207,25 +287,49 @@ export const bootSurface = (options: BootOptions): void => {
 					...(payload !== undefined ? { payload } : {})
 				}),
 			onCommand: (action, handler) => {
-				customHandlers.set(action, handler);
+				customHandlers.set(action, (payload) => handler(payload));
 				return () => {
-					if (customHandlers.get(action) === handler) customHandlers.delete(action);
+					customHandlers.delete(action);
 				};
 			}
 		};
+		const insertions = new Map<number, InsertAnchor>();
+		const cmdCancels = new Map<number, () => void>();
+		const controllers = createControllers({
+			editor,
+			view,
+			wrapper,
+			plugins: config,
+			post,
+			native,
+			extend: ext ?? {},
+			context: { ...extCtx, locale, labels },
+			...(init.user ? { user: init.user } : {}),
+			review: collab?.review() ?? null,
+			collab: collab?.port ?? null
+		});
+
 		if (ext?.commands) {
 			for (const [action, handler] of Object.entries(ext.commands)) {
-				customHandlers.set(action, (payload) => handler(payload, extCtx));
+				customHandlers.set(action, handler);
 			}
 		}
 		const cleanupExt = ext?.setup?.(extCtx);
 
 		const stateDiffer = createSliceDiffer<SurfaceStateSnapshot>();
 		const layoutDiffer = createSliceDiffer<SurfaceLayoutSnapshot>();
-		let alive = true;
 		let stateDirty = true;
 		let layoutDirty = false;
-		let watchLayout = hostWatchingLayout || !!init.watchLayout || !!init.autoHeight;
+		let autoHeight = !!init.autoHeight;
+		let watchLayout = hostWatchingLayout || autoHeight;
+		let readonly = !!init.readonly;
+		let closeRequest: number | undefined;
+		const setReadonly = () => {
+			const locked = readonly || closeRequest !== undefined;
+			if (collab) collab.setReadonly(locked);
+			else editor.readonly = locked;
+			controllers.markAccessDirty();
+		};
 		let lastSelKey = '';
 		let lastCaretText: string | null = null;
 		let caretNeedsReveal = false;
@@ -293,8 +397,10 @@ export const bootSurface = (options: BootOptions): void => {
 		};
 		const offControllers = controllers.subscribe(markStateDirty);
 
-		// Mode A with offline IndexedDB already persists locally in the WebView.
-		const modeAOffline = init.collab?.mode === 'webview' && init.collab.offline !== false;
+		// Mode A with active IndexedDB already persists locally in the WebView.
+		// If IndexedDB is unavailable (`persistenceState === 'disabled'`), retain the CRDT state.
+		const modeAOffline =
+			init.collab?.mode === 'webview' && collab?.port.state().persistenceState !== 'disabled';
 		const shouldRetain = init.retainDoc !== undefined ? init.retainDoc : !modeAOffline;
 		const retainDelay =
 			typeof init.retainDelayMs === 'number' && init.retainDelayMs >= 0
@@ -391,6 +497,12 @@ export const bootSurface = (options: BootOptions): void => {
 			markStateDirty();
 		};
 		const onScroll = () => markLayoutDirty();
+		const finishInput = () => {
+			// Blur takes the editor's normal IME commit path, including a live preview.
+			if (host.hasAttribute('data-edytor-composing')) host.blur();
+			if (host.hasAttribute('data-edytor-composing'))
+				throw new Error('Composition is still active');
+		};
 		const onHidden = () => {
 			if (document.visibilityState === 'hidden') {
 				retain();
@@ -404,13 +516,16 @@ export const bootSurface = (options: BootOptions): void => {
 		/** A link is opened by the host, never by the page. */
 		const onClick = (event: MouseEvent) => {
 			const link = (event.target as Element | null)?.closest?.('a[href]');
-			if (!link || !wrapper.contains(link)) return;
+			if (event.defaultPrevented || !link || !wrapper.contains(link)) return;
 			const href = link.getAttribute('href') ?? '';
 			const island = !(link as HTMLElement).isContentEditable;
 			if (!href || !(editor.readonly || island)) return;
 			event.preventDefault();
 			if (!href.startsWith('#'))
-				post({ type: 'intent.openLink', href: (link as HTMLAnchorElement).href });
+				post({
+					type: isInternalHref(href) ? 'intent.openInternalLink' : 'intent.openExternalLink',
+					href
+				});
 		};
 		host.addEventListener('pointerdown', onTouchPointerDown);
 		host.addEventListener('mousedown', onTouchMouseDown);
@@ -425,26 +540,74 @@ export const bootSurface = (options: BootOptions): void => {
 		const resize = new ResizeObserver(markLayoutDirty);
 		resize.observe(wrapper);
 
+		const barriers = new Map<number, AbortController>();
+		const flushDoc = async (message: Extract<HostToSurfaceMessage, { type: 'host.flush' }>) => {
+			const { reqId, barrier = 'bridge', close } = message;
+			const controller = new AbortController();
+			if (reqId !== undefined) barriers.set(reqId, controller);
+			try {
+				finishInput();
+				if (controllers.store?.status.pendingWrites) {
+					await controllers.store.drain();
+					if (!alive || controller.signal.aborted) return;
+					finishInput();
+				}
+				if (close && reqId !== undefined) {
+					if (closeRequest !== undefined) throw new Error('Already closing');
+					closeRequest = reqId;
+					setReadonly();
+				}
+				if (barrier !== 'bridge') {
+					if (!collab?.waitFor || reqId === undefined)
+						throw new Error('Persistence barrier unavailable');
+					// The receipt and the completed write must cover the same revision.
+					let revision;
+					do {
+						revision = editor.doc.version;
+						await collab.waitFor(barrier, controller.signal);
+						if (!alive || controller.signal.aborted) return;
+						finishInput();
+					} while (revision !== editor.doc.version);
+				}
+				clearRetainTimers();
+				const shouldDeliver = alive && retainPending;
+				retainPending = false;
+				const doc = editor.doc.toJSON();
+				const crdtState = shouldDeliver && collab ? collab.encodeState() : undefined;
+				if (reqId !== undefined) {
+					post({
+						type: 'surface.ack',
+						reqId,
+						ok: true,
+						result: doc,
+						revision: editor.doc.version,
+						...(shouldDeliver ? { retain: true } : {}),
+						...(crdtState !== undefined ? { state: crdtState } : {})
+					});
+				} else if (shouldDeliver) {
+					post({
+						type: 'surface.doc',
+						doc,
+						...(crdtState !== undefined ? { state: crdtState } : {})
+					});
+				}
+				bridge.flush();
+			} catch (error) {
+				if (reqId !== undefined)
+					post({ type: 'surface.ack', reqId, ok: false, error: String(error) });
+			} finally {
+				if (reqId !== undefined) barriers.delete(reqId);
+			}
+		};
+
 		return {
 			init,
 			editor,
 			controllers,
 			collab,
 			publishNow,
-			flushDoc(reqId) {
-				const flushed = retain();
-				if (reqId !== undefined) {
-					post({
-						type: 'surface.ack',
-						reqId,
-						ok: true,
-						result: flushed ?? editor.doc.toJSON()
-					});
-				}
-				bridge.flush();
-			},
 			setWatchLayout(enabled) {
-				const next = enabled || !!init.watchLayout || !!init.autoHeight;
+				const next = enabled || autoHeight;
 				if (watchLayout === next) return;
 				watchLayout = next;
 				if (watchLayout) {
@@ -454,41 +617,94 @@ export const bootSurface = (options: BootOptions): void => {
 				}
 			},
 			onMessage(message) {
+				if (message.type === 'host.comments') return controllers.store?.receive(message.message);
+				if (message.type === 'host.result') return native.receive(message);
 				if (collab?.onMessage(message)) return;
 				switch (message.type) {
+					case 'host.flush':
+						return void flushDoc(message);
+					case 'host.resume':
+						if (message.reqId !== undefined) barriers.get(message.reqId)?.abort();
+						if (message.reqId === undefined || message.reqId === closeRequest) {
+							closeRequest = undefined;
+							setReadonly();
+						}
+						return;
 					case 'host.readonly':
-						if (collab) collab.setReadonly(message.readonly);
-						else editor.readonly = message.readonly;
-						return markStateDirty();
+						readonly = message.readonly;
+						return setReadonly();
+					case 'host.autoHeight':
+						autoHeight = message.enabled;
+						root.classList.toggle('edytor-auto-height', autoHeight);
+						this.setWatchLayout(hostWatchingLayout);
+						return;
 					case 'host.triggerResults':
 						return search.resolve(message.searchId, message.items);
+					case 'host.cancel':
+						cmdCancels.get(message.reqId)?.();
+						return;
 					case 'host.cmd': {
-						let result: unknown;
-						let error: string | undefined;
+						const revision = editor.doc.version;
+						let committed = false;
+						const cmdAbort = message.reqId !== undefined ? new AbortController() : undefined;
+						const abortCmd = cmdAbort ? () => cmdAbort.abort() : undefined;
+						const cleanupCmd = () => {
+							if (message.reqId !== undefined) cmdCancels.delete(message.reqId);
+							if (abortCmd) lifecycle.signal.removeEventListener('abort', abortCmd);
+						};
+						if (cmdAbort && abortCmd && message.reqId !== undefined) {
+							cmdCancels.set(message.reqId, () => {
+								cleanupCmd();
+								cmdAbort.abort();
+							});
+							lifecycle.signal.addEventListener('abort', abortCmd, { once: true });
+						}
+						const reply = (value?: unknown, error?: string) => {
+							cleanupCmd();
+							const result = value instanceof CommandResult ? value.result : value;
+							if (error !== undefined) committed = false;
+							else if (value instanceof CommandResult) committed = value.committed;
+							if (!alive || cmdAbort?.signal.aborted) return;
+							publish();
+							if (message.reqId !== undefined)
+								post({
+									type: 'surface.ack',
+									reqId: message.reqId,
+									ok: error === undefined,
+									revision: editor.doc.version,
+									committed,
+									...(error === undefined ? { result } : { error })
+								});
+							else if (error !== undefined) post({ type: 'surface.error', message: error });
+						};
+						const reject = (error: unknown) =>
+							reply(undefined, error instanceof Error ? error.message : String(error));
 						try {
-							result = runCommand(message.cmd, {
+							const result = runCommand(message.cmd, {
+								insertions,
+								requestId: message.reqId,
+								signal: cmdAbort?.signal,
 								editor,
 								view,
 								controllers,
 								runCustom: (action, payload) => {
 									const handler = customHandlers.get(action);
 									if (!handler) throw new CommandError(`Unknown custom command "${action}"`);
-									return handler(payload);
+									return handler(payload, {
+										...extCtx,
+										signal: cmdAbort?.signal ?? lifecycle.signal
+									});
 								}
 							});
+							// Synchronous edits are attributed directly; async handlers that mutate after an
+							// await return commandResult(value, committed) so concurrent input cannot corrupt acks.
+							committed = revision !== editor.doc.version;
+							if (result instanceof Promise) void result.then((value) => reply(value), reject);
+							else reply(result);
 						} catch (thrown) {
-							error = thrown instanceof Error ? thrown.message : String(thrown);
-							if (!(thrown instanceof CommandError) && message.reqId === undefined) throw thrown;
+							cleanupCmd();
+							if (message.reqId !== undefined || !(thrown instanceof CommandError)) reject(thrown);
 						}
-						// The state a command changed reaches the host before its answer does.
-						publish();
-						if (message.reqId !== undefined)
-							post({
-								type: 'surface.ack',
-								reqId: message.reqId,
-								ok: error === undefined,
-								...(error === undefined ? (result === undefined ? {} : { result }) : { error })
-							});
 						return;
 					}
 					default:
@@ -496,12 +712,17 @@ export const bootSurface = (options: BootOptions): void => {
 				}
 			},
 			destroy() {
+				// Complete native input while the session and its change listeners still exist.
+				if (host.hasAttribute('data-edytor-composing')) host.blur();
 				// What the host has not seen of this document leaves under its own session number.
 				if (stateDirty || layoutDirty) publish();
 				retain();
 				alive = false;
-				cleanupExt?.();
+				lifecycle.abort();
+				for (const controller of barriers.values()) controller.abort();
+				if (typeof cleanupExt === 'function') cleanupExt();
 				customHandlers.clear();
+				cmdCancels.clear();
 				offFlush();
 				offControllers();
 				offChange();
@@ -523,10 +744,18 @@ export const bootSurface = (options: BootOptions): void => {
 				search.destroy();
 				controllers.destroy();
 				view.destroy();
-				collab?.destroy();
+				const closed = collab?.destroy();
+				if (closed) {
+					closing.add(closed);
+					void closed.then(
+						() => closing.delete(closed),
+						() => closing.delete(closed)
+					);
+				}
 				editor.destroy();
 				if (collab) collab.backend.destroy();
 				host.remove();
+				return closed;
 			}
 		};
 	};
@@ -536,7 +765,8 @@ export const bootSurface = (options: BootOptions): void => {
 		session?.destroy();
 		session = null;
 		bridge.flush();
-		bridge.setEpoch(init.epoch);
+		bridge.setEpoch(init.epoch, init.docKey);
+		hostWatchingLayout = !!init.watchLayout;
 
 		theme.apply(init.theme);
 		theme.insets((insets = init.insets ?? insets));
@@ -574,11 +804,46 @@ export const bootSurface = (options: BootOptions): void => {
 			case 'host.watchLayout':
 				hostWatchingLayout = message.enabled;
 				return session?.setWatchLayout(message.enabled);
-			case 'host.flush':
-				if (session) return session.flushDoc(message.reqId);
-				if (message.reqId !== undefined)
-					post({ type: 'surface.ack', reqId: message.reqId, ok: true, result: null });
+			case 'host.purge': {
+				const { target, reqId } = message;
+				const epoch = bridge.epoch;
+				const purge = async () => {
+					if (session || !options.collab?.clear)
+						throw new Error('Close the document on a full surface before clearing storage');
+					await Promise.all(closing);
+					if (bridge.epoch !== epoch) return;
+					await options.collab.clear(target, () =>
+						post({ type: 'surface.error', message: 'Storage deletion blocked' })
+					);
+				};
+				const done = (ok: boolean, error?: unknown) => {
+					if (bridge.epoch === epoch)
+						post({ type: 'surface.ack', ok, reqId, error: ok ? undefined : String(error) });
+				};
+				return void purge().then(
+					() => done(true),
+					(error) => done(false, error)
+				);
+			}
+			case 'host.close': {
+				const { reqId } = message;
+				const epoch = bridge.epoch;
+				const closed = session?.destroy();
+				session = null;
+				bridge.flush();
+				if (reqId !== undefined) {
+					const ack = (ok: boolean, error?: unknown) => {
+						if (bridge.epoch === epoch)
+							post({ type: 'surface.ack', ok, reqId, error: ok ? undefined : String(error) });
+					};
+					void Promise.resolve(closed).then(
+						() => ack(true),
+						(error) => ack(false, error)
+					);
+				}
 				return;
+			}
+			case 'host.flush':
 			case 'host.cmd':
 				if (!session) {
 					if (message.reqId !== undefined)
@@ -600,6 +865,6 @@ export const bootSurface = (options: BootOptions): void => {
 		type: 'surface.ready',
 		mode: options.mode,
 		protocol: PROTOCOL_VERSION,
-		edytor: __EDYTOR_VERSION__
+		edytor: editorVersion
 	});
 };

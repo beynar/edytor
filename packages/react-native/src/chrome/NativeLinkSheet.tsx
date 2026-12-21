@@ -13,7 +13,7 @@ import { Sheet, styles, TextButton } from './parts.js';
 
 export type NativeLinkSheetProps = ChromeProps & {
 	readonly onClose: () => void;
-	/** Open the link (the Open button shows only with it). */
+	/** Override the external link handler. Internal routes use the bridge. */
 	readonly onOpenLink?: (href: string) => void;
 	readonly testID?: string;
 };
@@ -21,6 +21,7 @@ export type NativeLinkSheetProps = ChromeProps & {
 export const NativeLinkSheet = (props: NativeLinkSheetProps) => {
 	const chrome = useChrome(props);
 	const link = useEdytorLink(props.bridge);
+	const open = props.bridge.linkAction(link.href, props.onOpenLink);
 	const { colors, words } = chrome;
 	const [href, setHref] = useState(link.href ?? '');
 	const value = href.trim();
@@ -82,11 +83,11 @@ export const NativeLinkSheet = (props: NativeLinkSheetProps) => {
 						chrome.styles.fieldRow
 					]}
 				>
-					{props.onOpenLink && link.href ? (
+					{open ? (
 						<TextButton
 							chrome={chrome}
 							label={words.linkOpen}
-							onPress={() => props.onOpenLink?.(link.href!)}
+							onPress={open}
 							testID="edytor-link-open"
 						/>
 					) : null}

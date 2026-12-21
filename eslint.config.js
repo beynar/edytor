@@ -225,6 +225,7 @@ const repoConfig = [
 	{
 		ignores: [
 			'.DS_Store',
+			'.artifacts/**',
 			'.codex/**',
 			'.playwright-mcp/**',
 			'.svelte-kit/**',

@@ -1,0 +1,55 @@
+---
+title: React Native
+description: Use Edytor in Expo and React Native with native controls, strict save receipts, ticket refresh, private offline copies and custom WebView surfaces.
+icon: smartphone
+---
+
+Use `@edytor/react-native` and `react-native-webview` for local editing. Import `FullEdytorView` from `@edytor/react-native/full` when you need CRDT storage or suggestions. The built-in surface ships as HTML in the package and boots without downloading assets.
+
+```tsx
+import { View } from 'react-native';
+import { EdytorView, useEdytorBridge, type JsonDoc } from '@edytor/react-native';
+import { EdytorChrome } from '@edytor/react-native/chrome';
+
+export function Note({ id, doc }: { id: string; doc?: JsonDoc }) {
+  const bridge = useEdytorBridge();
+  return (
+    <View style={{ flex: 1 }}>
+      <EdytorView bridge={bridge} docKey={id} ready={!!doc} initialDoc={doc} locale="fr" />
+      <EdytorChrome bridge={bridge} locale="fr" />
+    </View>
+  );
+}
+```
+
+The WebView owns editing, IME composition, filtering and selection. Native controls use the bridge's state and commands. The [package guide](https://github.com/beynar/edytor/tree/master/packages/react-native#readme) includes Expo Router, keyboard animation, authenticated files and custom surface examples.
+
+## Leave a document safely
+
+Keep `ready` false until you know the initial document, identity and transport. Await `bridge.prepareToClose()` while the WebView is still mounted. Persist the returned `{ docKey, epoch, revision, doc }`, then allow navigation or change `docKey`. Resume with `bridge.resumeEditing()` if the transition fails. React cleanup cannot await delivery. Use [Expo Router's removal guard](https://docs.expo.dev/router/advanced/prevent-screen-removal/) to defer the route action.
+
+| Call | Receipt |
+| --- | --- |
+| `bridge.flush()` | The editor settled composition and the host received a fresh snapshot in this epoch. |
+| `bridge.flush({ barrier: 'local' })` | The WebView's IndexedDB write also committed. |
+| `bridge.flush({ barrier: 'server' })` | The connected room also acknowledged pending writes. |
+| `bridge.flushAndDetach(options)` | The chosen barrier succeeded and the surface acknowledged closing before detachment. |
+
+The local and server barriers are independent. `flushDoc()` returns fresh JSON and rejects failures. `getDoc()` is a cached preview. `onDocChange` and `onCrdtUpdate` receive the originating key and epoch. Check the session's abort signal in async callbacks. Changing the theme, insets, read-only state or height policy keeps the document open.
+
+## Collaboration
+
+For `collab.mode = 'webview'`, provide a room URL and `storageNamespace` derived from the account and organisation. Omitting the namespace disables the native preset's IndexedDB store. Each connection waits for explicit access and initial room sync. Track `accessConfirmed`, `roomSynced`, `localReady`, `pendingWrites` and `saved` separately. See [local persistence](/docs/collaboration/persistence#account-scoped-storage) for cleanup and migration.
+
+Use `onTokenRequest(session)` to return an atomic `{ url, token, expiresAt }` after expiration or a 4401. Reconnects stay paused during refresh. `createCollabFactory` in `@edytor/react-native/surface` lets a custom entry set CRDT semantics and construct sockets for a ticket subprotocol. Choose `reseed: 'preserve'` for application-managed 4410 recovery. After resolving a 4413 quota refusal, `bridge.retrySync()` resumes the manual retry policy. For a native transport choose `collab.mode = 'host'` and manage delivery, persistence and authorization yourself.
+
+## Adapt the UI
+
+- Use `locale="fr"` on the view and native controls to translate and filter slash items before posting them. Override `slashItems`, `blockMenu`, `mention` and `pageLink` in a custom surface.
+- Return a canonical file source from `onPickMedia(kind, handle)`. The handle binds the insertion to the original block and epoch. `mediaResolver` supplies temporary display URLs. Use `onOpenMedia` for native activation.
+- Supply `onEditBlock` for equations, bookmarks and embeds and `onLinkPreview` for bookmark metadata. Delegate navigation with `onOpenInternalLink`, `onOpenPageLink` and `onOpenExternalLink`. Build and copy canonical URLs in `onCopyBlockLink`.
+- Read `useEdytorDocumentData(bridge, selector)` and await `patchDocumentData` for metadata writes. `execute(command)` includes a commit flag and revision in its receipt.
+- Mount `NativeReviewSheet` and `NativeCommentsSheet` from the chrome entry. Supply `commentsStore` to persist threads and subscribe to remote updates.
+- Touch drag starts at a handle by default. `onChromeLayout` reports the covered height for native overlays. For custom keyboard animation, supply both `translateY` and measured `height`.
+
+Import `@edytor/react-native/bridge` or `@edytor/react-native/theme` for pure helpers in Node or Bun. The `/surface` subpath ships ESM and declarations. Use `/builder` with a compatible 10.x core from 10.4 onward for custom bundles.

@@ -26,7 +26,7 @@ export const LIB = path.join(ROOT, 'src/lib');
  */
 export const CONTEXTS = [
 	['sync', /^crdt\/(providers|protocols)\//],
-	['sync', /^crdt\/v9\/(presence|sync)\.ts$/],
+	['sync', /^crdt\/v9\/(presence|sync|storage)\.ts$/],
 	['sync', /^cloudflare\//],
 	['doc', /^crdt\//],
 	['shared', /^(utils|constants|labels)(\/|\.[jt]s$)/],

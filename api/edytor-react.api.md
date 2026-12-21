@@ -56,7 +56,7 @@ export type BlockRecord = {
 
 ```ts
 // react/index.d.ts
-declare const CollaborativeEdytor: ({ room, url, offline, token, user, initial, plugins, blocks, marks, atoms, keymap, defaultBlockType, semantics, placeholder, readonly, initialAccess, onAccess, onReseed, onRefused, params, ssr, id, className, translate, spellCheck, autoCorrect, autoComplete, autoCapitalize, "aria-label": ariaLabel, "aria-labelledby": ariaLabelledby, "aria-describedby": ariaDescribedby, onEditor, onPresence, children }: CollaborativeEdytorProps) => ReactNode;
+declare const CollaborativeEdytor: ({ room, url, offline, storageNamespace, token, user, initial, plugins, blocks, marks, atoms, keymap, defaultBlockType, semantics, placeholder, readonly, initialAccess, onAccess, onReseed, onRefused, params, ssr, id, className, translate, spellCheck, autoCorrect, autoComplete, autoCapitalize, "aria-label": ariaLabel, "aria-labelledby": ariaLabelledby, "aria-describedby": ariaDescribedby, onEditor, onPresence, children }: CollaborativeEdytorProps) => ReactNode;
 ```
 
 ### CollaborativeEdytorHandle
@@ -290,6 +290,7 @@ export type UseCollaborativeEdytorOptions = {
     room: string;
     url?: string;
     offline?: boolean;
+    storageNamespace?: string;
     token?: string | (() => string | Promise<string>);
     user?: PresenceUser;
     initial?: JsonDoc;

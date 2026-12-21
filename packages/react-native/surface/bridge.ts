@@ -13,7 +13,7 @@ import {
 	parseHostEnvelope,
 	type HostToSurfaceMessage,
 	type SurfaceToHostMessage
-} from '../src/protocol.js';
+} from '@edytor/react-native/protocol';
 
 export type SurfaceBridge = {
 	post(message: SurfaceToHostMessage): void;
@@ -24,7 +24,7 @@ export type SurfaceBridge = {
 	/** Runs before each flush: a collector posts what it gathered since the last one. */
 	beforeFlush(fn: () => void): () => void;
 	/** The session every later frame is stamped with. */
-	setEpoch(epoch: number): void;
+	setEpoch(epoch: number, docKey: string): void;
 	readonly epoch: number;
 };
 
@@ -40,6 +40,7 @@ export const createSurfaceBridge = (
 ): SurfaceBridge => {
 	let outbox: SurfaceToHostMessage[] = [];
 	let epoch = 0;
+	let key: string | undefined;
 	let frame = 0;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let flushing = false;
@@ -58,7 +59,7 @@ export const createSurfaceBridge = (
 			flushing = false;
 		}
 		if (!outbox.length) return;
-		const frameOut = JSON.stringify(envelope(outbox, epoch));
+		const frameOut = JSON.stringify(envelope(outbox, epoch, key));
 		outbox = [];
 		window.ReactNativeWebView?.postMessage(frameOut);
 	};
@@ -87,6 +88,19 @@ export const createSurfaceBridge = (
 		const frameIn = parseHostEnvelope(raw);
 		if (!frameIn) return fail(new Error('Unreadable bridge frame'));
 		for (const message of frameIn.msgs) {
+			// A delayed injection must never act on the next document.
+			if (message.type === 'host.init' || message.type === 'host.reset') {
+				if (
+					message.epoch <= epoch ||
+					frameIn.epoch !== message.epoch ||
+					(frameIn.docKey !== undefined && frameIn.docKey !== message.docKey)
+				)
+					continue;
+			} else if (
+				frameIn.epoch !== epoch ||
+				(frameIn.docKey !== undefined && frameIn.docKey !== key)
+			)
+				continue;
 			try {
 				onMessage(message);
 			} catch (error) {
@@ -107,7 +121,8 @@ export const createSurfaceBridge = (
 		schedule,
 		flush,
 		beforeFlush: (fn) => (collectors.add(fn), () => void collectors.delete(fn)),
-		setEpoch: (next) => {
+		setEpoch: (next, docKey) => {
+			key = docKey;
 			epoch = next;
 		},
 		get epoch() {

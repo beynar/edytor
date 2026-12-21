@@ -18,6 +18,8 @@
 		"noEmit": true,
 		"baseUrl": ".",
 		"paths": {
+			"@edytor/react-native/protocol": ["src/protocol.ts"],
+			"@edytor/react-native/theme": ["src/theme.ts"],
 			"edytor": ["../../dist/core-entry.d.ts"],
 			"edytor/core": ["../../dist/core-entry.d.ts"],
 			"edytor/collab": ["../../dist/collab-entry.d.ts"],

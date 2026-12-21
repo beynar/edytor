@@ -221,6 +221,8 @@ jobs:
       - run: pnpm --dir packages/react-native typecheck
       - run: pnpm --dir packages/react-native test
       - run: pnpm exec publint packages/react-native --strict
+      - uses: oven-sh/setup-bun@v2
+      - run: pnpm --dir packages/react-native test:packed
       - name: Playwright version
         if: github.event_name == 'pull_request' || inputs.browsers
         id: playwright

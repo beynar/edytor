@@ -298,3 +298,24 @@ export const injectInitTheme = (html: string, theme: EdytorTheme | ResolvedTheme
 		.replace(INIT_THEME_PLACEHOLDER, () => css)
 		.replace(INIT_CLASS_PLACEHOLDER, () => (resolved.scheme === 'dark' ? 'dark' : 'light'));
 };
+
+/** Change the CSP before any surface script can run. Never interpolate unescaped markup. */
+export const withSurfaceCsp = (html: string, policy?: string): string => {
+	if (policy === undefined) return html;
+	const csp =
+		policy === 'offline'
+			? "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+			: policy.trim();
+	const tag = /<meta http-equiv="Content-Security-Policy" content="[^"]*">/i;
+	if (!csp || !tag.test(html))
+		throw new Error('The surface must contain a Content-Security-Policy meta tag');
+	const escaped = csp
+		.replace(/&/g, '&amp;')
+		.replace(/"/g, '&quot;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;');
+	return html.replace(
+		tag,
+		() => '<meta http-equiv="Content-Security-Policy" content="' + escaped + '">'
+	);
+};

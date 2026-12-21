@@ -189,6 +189,27 @@ export type ChromeStyles = {
 export type HapticKind = 'selection' | 'impact' | 'success' | 'warning';
 
 export type ChromeLabels = {
+	readonly review: string;
+	readonly comments: string;
+	readonly editMode: string;
+	readonly suggestMode: string;
+	readonly previous: string;
+	readonly next: string;
+	readonly accept: string;
+	readonly reject: string;
+	readonly reply: string;
+	readonly addComment: string;
+	readonly resolve: string;
+	readonly reopen: string;
+	readonly remove: string;
+	readonly goTo: string;
+	readonly retry: string;
+	readonly failed: string;
+	readonly noSuggestions: string;
+	readonly noComments: string;
+	readonly commentBody: string;
+	readonly newThread: string;
+
 	readonly undo: string;
 	readonly redo: string;
 	readonly bold: string;
@@ -240,6 +261,26 @@ export type ChromeLabels = {
 };
 
 export const englishLabels: ChromeLabels = {
+	review: 'Review',
+	comments: 'Comments',
+	editMode: 'Edit',
+	suggestMode: 'Suggest',
+	previous: 'Previous',
+	next: 'Next',
+	accept: 'Accept',
+	reject: 'Reject',
+	reply: 'Reply',
+	addComment: 'Add comment',
+	resolve: 'Resolve',
+	reopen: 'Reopen',
+	remove: 'Delete',
+	goTo: 'Go to',
+	retry: 'Retry',
+	failed: 'Could not save this action',
+	noSuggestions: 'No suggestions',
+	noComments: 'No comments',
+	commentBody: 'Write a comment',
+	newThread: 'New thread',
 	undo: 'Undo',
 	redo: 'Redo',
 	bold: 'Bold',
@@ -288,6 +329,77 @@ export const englishLabels: ChromeLabels = {
 	mergeCells: 'Merge cells',
 	splitCell: 'Split cell',
 	insertTable: 'Insert table'
+};
+
+export const frenchLabels: ChromeLabels = {
+	review: 'Révision',
+	comments: 'Commentaires',
+	editMode: 'Modifier',
+	suggestMode: 'Suggérer',
+	previous: 'Précédent',
+	next: 'Suivant',
+	accept: 'Accepter',
+	reject: 'Rejeter',
+	reply: 'Répondre',
+	addComment: 'Commenter',
+	resolve: 'Résoudre',
+	reopen: 'Rouvrir',
+	remove: 'Supprimer',
+	goTo: 'Voir le passage',
+	retry: 'Réessayer',
+	failed: 'Enregistrement impossible',
+	noSuggestions: 'Aucune suggestion',
+	noComments: 'Aucun commentaire',
+	commentBody: 'Écrire un commentaire',
+	newThread: 'Nouveau fil',
+	undo: 'Annuler',
+	redo: 'Rétablir',
+	bold: 'Gras',
+	italic: 'Italique',
+	underline: 'Souligné',
+	strike: 'Barré',
+	code: 'Code',
+	link: 'Lien',
+	indent: 'Augmenter le retrait',
+	outdent: 'Réduire le retrait',
+	insert: 'Insérer',
+	blockActions: 'Actions du bloc',
+	table: 'Tableau',
+	image: 'Image',
+	find: 'Rechercher',
+	dismissKeyboard: 'Masquer le clavier',
+	close: 'Fermer',
+	back: 'Retour',
+	done: 'Terminé',
+	search: 'Rechercher',
+	noResults: 'Aucun résultat',
+	loading: 'Chargement…',
+	linkUrl: 'Coller ou saisir un lien',
+	linkApply: 'Appliquer',
+	linkRemove: 'Supprimer le lien',
+	linkOpen: 'Ouvrir',
+	findPlaceholder: 'Rechercher',
+	replacePlaceholder: 'Remplacer par',
+	findPrevious: 'Occurrence précédente',
+	findNext: 'Occurrence suivante',
+	replace: 'Remplacer',
+	replaceAll: 'Tout remplacer',
+	matchCase: 'Respecter la casse',
+	wholeWord: 'Mot entier',
+	regex: 'Expression régulière',
+	rowAbove: 'Insérer une ligne au-dessus',
+	rowBelow: 'Insérer une ligne en dessous',
+	columnLeft: 'Insérer une colonne à gauche',
+	columnRight: 'Insérer une colonne à droite',
+	moveRowUp: 'Monter la ligne',
+	moveRowDown: 'Descendre la ligne',
+	moveColumnLeft: 'Déplacer la colonne à gauche',
+	moveColumnRight: 'Déplacer la colonne à droite',
+	deleteRow: 'Supprimer la ligne',
+	deleteColumn: 'Supprimer la colonne',
+	mergeCells: 'Fusionner les cellules',
+	splitCell: 'Scinder la cellule',
+	insertTable: 'Insérer un tableau'
 };
 
 // ── Tier 3: Primitive replacement slot props ─────────────────────────────────
@@ -352,6 +464,7 @@ export type ChromeProps = {
 	readonly styles?: ChromeStyles;
 	/** Tier 3 — replace reusable primitives (`ToolbarButton`, `MenuRow`, `Sheet`, `TextButton`). */
 	readonly components?: ChromePrimitiveComponents;
+	readonly locale?: string;
 	readonly labels?: Partial<ChromeLabels>;
 	/** Called at each tap worth a haptic; the package plays none itself. */
 	readonly onHaptic?: (kind: HapticKind) => void;
@@ -378,20 +491,20 @@ export const useChrome = (props: ChromeProps): ChromeContext => {
 	const device = useColorScheme();
 	const scheme = props.scheme ?? props.theme?.scheme ?? (device === 'dark' ? 'dark' : 'light');
 	const dark = scheme === 'dark';
-	const { theme, palette, styles, components, labels, onHaptic, renderIcon } = props;
+	const { theme, palette, styles, components, locale, labels, onHaptic, renderIcon } = props;
 	return useMemo(() => {
 		const tokens = tokensFromTheme(theme, scheme, palette);
 		return {
 			tokens,
 			colors: tokens.colors,
-			words: { ...englishLabels, ...labels },
+			words: { ...(/^fr($|-)/i.test(locale ?? '') ? frenchLabels : englishLabels), ...labels },
 			styles: styles ?? {},
 			components: components ?? {},
 			dark,
 			haptic: (kind) => onHaptic?.(kind),
 			icon: (name, color, size) => renderIcon?.(name, color, size) ?? null
 		};
-	}, [theme, scheme, dark, palette, styles, components, labels, onHaptic, renderIcon]);
+	}, [theme, scheme, dark, palette, styles, components, locale, labels, onHaptic, renderIcon]);
 };
 
 /** The props a composed chrome passes down to its parts. */
@@ -402,6 +515,7 @@ export const chromeProps = (props: ChromeProps): ChromeProps => ({
 	...(props.palette ? { palette: props.palette } : {}),
 	...(props.styles ? { styles: props.styles } : {}),
 	...(props.components ? { components: props.components } : {}),
+	...(props.locale ? { locale: props.locale } : {}),
 	...(props.labels ? { labels: props.labels } : {}),
 	...(props.onHaptic ? { onHaptic: props.onHaptic } : {}),
 	...(props.renderIcon ? { renderIcon: props.renderIcon } : {})

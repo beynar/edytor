@@ -1,6 +1,6 @@
 {
 	"name": "@edytor/react-native",
-	"version": "0.1.0-rc.1",
+	"version": "0.1.0-rc.2",
 	"description": "Edytor for React Native: the real editor in a prewarmed local WebView, with 100% native chrome.",
 	"license": "MIT",
 	"type": "module",
@@ -32,40 +32,53 @@
 			"types": "./dist/protocol.d.ts",
 			"default": "./dist/protocol.js"
 		},
-		"./surface": {
-			"types": "./surface/public.ts",
-			"default": "./surface/public.ts"
-		},
 		"./builder": {
 			"types": "./builder.d.mts",
 			"default": "./builder.mjs"
 		},
-		"./package.json": "./package.json"
+		"./package.json": "./package.json",
+		"./bridge": {
+			"types": "./dist/bridgeClient.d.ts",
+			"default": "./dist/bridgeClient.js"
+		},
+		"./theme": {
+			"types": "./dist/theme.d.ts",
+			"default": "./dist/theme.js"
+		},
+		"./hooks": {
+			"types": "./dist/hooks.d.ts",
+			"default": "./dist/hooks.js"
+		},
+		"./view": {
+			"types": "./dist/view.d.ts",
+			"default": "./dist/view.js"
+		},
+		"./surface": {
+			"types": "./dist/surface/public.d.ts",
+			"default": "./dist/surface/public.js"
+		}
 	},
 	"files": [
 		"dist",
-		"surface",
 		"scripts/build-surface.mjs",
 		"builder.mjs",
 		"builder.d.mts",
 		"README.md"
 	],
 	"sideEffects": [
-		"**/*.css",
-		"surface/public.ts",
-		"surface/index.ts",
-		"surface/full.ts"
+		"**/*.css"
 	],
 	"scripts": {
 		"build:surface": "node scripts/build-surface.mjs",
-		"build": "node scripts/build-surface.mjs && node scripts/run.mjs tsc -p tsconfig.build.json",
+		"build": "node scripts/build.mjs",
 		"typecheck": "node scripts/build-surface.mjs --if-missing && node scripts/run.mjs tsc -p tsconfig.json --noEmit && node scripts/run.mjs tsc -p tsconfig.surface.json --noEmit && node scripts/run.mjs tsc -p tsconfig.tests.json --noEmit",
 		"test": "node scripts/build-surface.mjs --if-missing && node scripts/run.mjs vitest --run --config vitest.config.ts",
 		"test:surface": "node scripts/build-surface.mjs --if-missing && node scripts/run.mjs playwright test -c playwright.config.ts",
-		"prepack": "node scripts/build-surface.mjs && node scripts/run.mjs tsc -p tsconfig.build.json"
+		"prepack": "node scripts/build.mjs",
+		"test:packed": "node scripts/test-packed.mjs"
 	},
 	"peerDependencies": {
-		"edytor": ">=10.3.0 <11",
+		"edytor": ">=10.4.0 <11",
 		"expo-haptics": "*",
 		"react": "^18.2.0 || ^19.0.0",
 		"react-native": ">=0.74.0",

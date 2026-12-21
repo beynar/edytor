@@ -1,10 +1,12 @@
 import * as encoding from '../bin.js';
+import { callEach } from '../../utils.js';
 import { Awareness } from '../protocols/awareness.js';
 import { IsolatedObservable } from '../protocols/observable.js';
 import { bindSync, type SyncProtocol } from '../protocols/sync.js';
 import { generationDbName } from '../protocols/envelope.js';
 import {
 	CUSTOM as customStoreName,
+	deleteContainer,
 	encodeRow,
 	lastKey,
 	openContainer,
@@ -45,6 +47,8 @@ type IdbPersistenceLike = {
 
 export type IndexeddbPersistenceOptions = {
 	awareness?: Awareness;
+	onBlocked?: () => void;
+	onSaving?: (pending: boolean) => void;
 	/** Stay off the BroadcastChannel room (no cross-tab sync): storage only. */
 	disableBc?: boolean;
 };
@@ -118,8 +122,8 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 		return undefined;
 	};
 
-	const clearDocument = (name: string): Promise<void> =>
-		rtop(indexedDB.deleteDatabase(generationDbName(name))).then(() => undefined);
+	const clearDocument = (name: string, blocked?: () => void) =>
+		deleteContainer(generationDbName(name), blocked);
 
 	class IndexeddbPersistence extends IsolatedObservable<{
 		synced: (provider: IndexeddbPersistence) => void;
@@ -143,6 +147,8 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 		_settleSynced!: LifecycleHost['_settleSynced'];
 		_leave!: () => void;
 		loadError: unknown = null;
+		/** Await the store's transaction commit, including a catch-up snapshot after an abort. */
+		flush: () => Promise<void>;
 		_storeTimeout = 1000;
 		_storeTimeoutId: ReturnType<typeof setTimeout> | null = null;
 		/** @internal */
@@ -165,18 +171,12 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 			this.dbName = generationDbName(name);
 			this.awareness = options.awareness ?? new Awareness(doc);
 			this._ownsAwareness = !options.awareness;
-			this.disableBc = options.disableBc === true;
-			this._db = openContainer(this.dbName);
+			this.disableBc = !!options.disableBc;
+			this._db = openContainer(this.dbName, options.onBlocked);
 			const close = this.destroy.bind(this);
 			let closed: Promise<void> | undefined;
 			this.destroy = () => (closed ??= close());
 			initLifecycle(this, this.destroy, () => room.depart(this));
-
-			const onLoadError = (error: unknown) => {
-				this.loadError = error;
-				this.emit('load-error', [error, this]);
-				emitFailed(this, error);
-			};
 
 			const loaded = this._db
 				.then(async (db) => {
@@ -188,53 +188,82 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 					if (!this.disableBc) this.connectBc();
 					if (markSynced(this)) this.emit('synced', [this]);
 				})
-				.catch(onLoadError);
+				.catch((error: unknown) => {
+					this.loadError = error;
+					this.emit('load-error', [error, this]);
+					emitFailed(this, error);
+				});
 
 			// Later deltas may depend on the missing clock. Repair the gap on
 			// the next write, and re-arm recovery if that transaction also fails.
-			let pending: Promise<void> | undefined;
+			const writes = new Set<Promise<void>>();
 			let retry = false;
+			let writeError: unknown;
 			let retryAt = 0;
-			const append = async (update?: Uint8Array) => {
-				const recovery = retry;
-				try {
-					const [store] = storesOf(this.db!, [updatesStoreName]);
-					store.add(encodeRow(update ?? Y.encodeStateAsUpdate(doc)));
-					retry = false;
-					await committed(store);
-					retryAt = 0;
-					return true;
-				} catch (e) {
-					// When even the catch-up snapshot fails, avoid serializing the
-					// entire document on each keystroke. Close always retries.
-					if (recovery) retryAt = Date.now() + this._storeTimeout;
-					retry = true;
-					fault(this, e);
-					return false;
-				}
+			const notifySaving = (busy: boolean) =>
+				options.onSaving && callEach('indexeddb', [options.onSaving], busy);
+			const failWrite = (e: unknown, recovery?: boolean) => {
+				if (recovery) retryAt = Date.now() + this._storeTimeout;
+				retry = true;
+				writeError = e;
+				fault(this, e);
+			};
+			const addRow = (data: Uint8Array) => {
+				const [store] = storesOf(this.db!, [updatesStoreName]);
+				store.add(encodeRow(data));
+				retry = false;
+				return store;
+			};
+			const drain = async () => {
+				while (writes.size) await Promise.all(writes);
 			};
 			const persist = (update?: Uint8Array) => {
-				if (this._destroyed) return;
-				if (!this.db) {
-					retry = true;
-					return;
+				if (this._destroyed || (retry && Date.now() < retryAt)) return;
+				if (!this.db) return void (retry = true);
+				const recovery = retry;
+				let store: IDBObjectStore;
+				try {
+					store = addRow((recovery ? undefined : update) ?? Y.encodeStateAsUpdate(doc));
+				} catch (e) {
+					return failWrite(e, recovery);
 				}
-				if (retry && Date.now() < retryAt) return;
-				// The last transaction settles after its predecessors. A previous
-				// abort needs one catch-up snapshot, never a loop on full storage.
-				const write = (pending = append(retry ? undefined : update).then((ok) => {
-					if (pending === write) {
-						pending = undefined;
-						if (ok && retry && !quarantined(doc)) persist();
+				// Register the write before notifying any observer so throwing or
+				// reentrant callbacks never drop persistence or fake flush().
+				const write = committed(store).then(
+					() => {
+						retryAt = 0;
+						writes.delete(write);
+						if (!writes.size) {
+							if (retry && !quarantined(doc)) persist();
+							else notifySaving(false);
+						}
+					},
+					(e) => {
+						writes.delete(write);
+						failWrite(e, recovery);
 					}
-				}));
+				);
+				writes.add(write);
 				if (++this._dbsize >= PREFERRED_TRIM_SIZE) {
-					if (this._storeTimeoutId !== null) clearTimeout(this._storeTimeoutId);
+					clearTimeout(this._storeTimeoutId ?? undefined);
 					this._storeTimeoutId = setTimeout(() => {
 						this._storeTimeoutId = null;
 						storeState(this, false).catch((e) => fault(this, e));
 					}, this._storeTimeout);
 				}
+				notifySaving(true);
+			};
+			this.flush = async () => {
+				await loaded;
+				if (this.loadError) throw this.loadError;
+				if (!writes.size && retry && !quarantined(doc)) {
+					retryAt = 0;
+					persist();
+				}
+				await drain();
+				if (this._destroyed || !this.synced || quarantined(doc))
+					throw new Error('Storage unavailable');
+				if (retry) throw writeError;
 			};
 			const unlisten = room.listen(this, (update, origin) => {
 				if (origin === this || quarantined(doc)) return;
@@ -246,14 +275,20 @@ export const bindIndexeddbProvider = (Y: EngineApi) => {
 				unlisten();
 				doc.off('destroy', onDestroy);
 				if (doc._transactionCleanups.some((t) => t.origin !== this)) retry = true;
-				if ((!pending && !retry) || quarantined(doc)) return;
+				if ((!writes.size && !retry) || quarantined(doc)) return;
 				// Freeze the closing session before its owner can reuse the doc.
 				// Writes on the same store settle in transaction order.
 				const snapshot = Y.encodeStateAsUpdate(doc);
 				this._db = this._db.then(async (db) => {
 					await loaded;
-					await pending;
-					if (this.db && retry) await append(snapshot);
+					await drain();
+					if (this.db && retry) {
+						try {
+							await committed(addRow(snapshot));
+						} catch (e) {
+							failWrite(e);
+						}
+					}
 					return db;
 				});
 			};

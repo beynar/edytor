@@ -6,3 +6,13 @@
  */
 declare function setTimeout(handler: () => void, ms?: number): number;
 declare function clearTimeout(handle: number | undefined): void;
+
+interface AbortSignal {
+	readonly aborted: boolean;
+	addEventListener(type: 'abort', handler: () => void, options?: { once?: boolean }): void;
+	removeEventListener(type: 'abort', handler: () => void): void;
+}
+declare class AbortController {
+	readonly signal: AbortSignal;
+	abort(): void;
+}

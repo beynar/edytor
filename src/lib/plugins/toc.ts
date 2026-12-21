@@ -1,9 +1,9 @@
 import { caret } from '../core/selection.js';
 import type { BlockId, DocView, Editor, Plugin } from '../core/types.js';
-import { UNTITLED } from '../labels.js';
+import { TABLE_OF_CONTENTS, UNTITLED } from '../labels.js';
 import { clamp, closest } from '../utils/dom.js';
 import { bindEvents, blockElOf, edAttr, ga } from '../view/domSelection.js';
-import { addEl, createEmitter, hostOf, setKids, stopEv } from './dom.js';
+import { controlText, addEl, createEmitter, hostOf, setKids, stopEv } from './dom.js';
 
 export type TocEntry = {
 	readonly id: BlockId;
@@ -89,7 +89,10 @@ export const tocPlugin = (): Plugin => () => ({
 			tag: 'nav',
 			role: { void: true },
 			mount(host, { editor }) {
-				const nav = addEl(host, 'nav', { [TOC]: '', 'aria-label': 'Table of contents' }),
+				const nav = addEl(host, 'nav', {
+						[TOC]: '',
+						'aria-label': controlText(editor, TABLE_OF_CONTENTS)
+					}),
 					list = addEl(nav, 'ul', { [`${TOC}-list`]: '' }),
 					ctrl = createTocController(editor),
 					linkOf = (t: EventTarget | null) => closest(t, `[${LINK}]`),
@@ -115,7 +118,7 @@ export const tocPlugin = (): Plugin => () => ({
 							addEl(list, 'li', { [`${TOC}-item`]: '', 'data-level': lvl }),
 							'a',
 							{ href: `#${encodeURIComponent(id)}`, [LINK]: id, 'data-level': lvl },
-							text || UNTITLED
+							text || controlText(editor, UNTITLED)
 						);
 					}
 				};

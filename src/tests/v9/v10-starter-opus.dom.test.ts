@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
+import { writeAccess, writeReadOnly } from '../../lib/crdt/protocols/auth.js';
+import { messageAuth } from '../../lib/crdt/providers/room.js';
+import { frame } from '../../lib/crdt/protocols/envelope.js';
 import { createCrdtBackend } from '../../lib/collab-entry.js';
 import {
 	commentsPlugin,
@@ -37,7 +40,9 @@ class StubWebSocket {
 	onmessage: ((ev: MessageEvent) => void) | null = null;
 	onerror: ((ev: Event) => void) | null = null;
 	onclose: ((ev: CloseEvent) => void) | null = null;
+	static last: StubWebSocket;
 	constructor(url: string) {
+		StubWebSocket.last = this;
 		this.url = url;
 	}
 	send() {}
@@ -138,7 +143,25 @@ describe('v10 StarterEditor & CommentCard Opus regressions (DOM)', () => {
 		await flush();
 
 		expect(getReviewController(ed3)).toBeDefined();
+		expect(ed3.readonly).toBe(true);
+		expect(c3.querySelector('[data-edytor-starter-suggesting]')).toBeNull();
+		const ws = StubWebSocket.last;
+		ws.readyState = StubWebSocket.OPEN;
+		ws.onopen?.(new Event('open'));
+		ws.onmessage?.(
+			new MessageEvent('message', {
+				data: frame(messageAuth, (e) => writeAccess(e, 'write')).slice().buffer
+			})
+		);
+		await flush();
+		expect(ed3.readonly).toBe(false);
 		expect(c3.querySelector('[data-edytor-starter-suggesting]')).toBeTruthy();
+		ws.onmessage?.(
+			new MessageEvent('message', { data: frame(messageAuth, writeReadOnly).slice().buffer })
+		);
+		await flush();
+		expect(ed3.readonly).toBe(true);
+		expect(c3.querySelector('[data-edytor-starter-suggesting]')).toBeNull();
 
 		// 4. Room mode with explicit user + review={false} -> disables reviewPlugin
 		const c4 = mountContainer();

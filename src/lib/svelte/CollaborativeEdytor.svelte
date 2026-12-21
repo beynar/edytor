@@ -15,6 +15,7 @@
 		room,
 		url,
 		offline = true,
+		storageNamespace,
 		token,
 		user,
 		initial,
@@ -41,6 +42,8 @@
 		room: string;
 		url?: string;
 		offline?: boolean;
+		/** Separate cached copies by signed-in account and organisation. */
+		storageNamespace?: string;
 		token?: string | (() => string | Promise<string>);
 		user?: { name: string; color?: string };
 		initial?: JsonDoc;
@@ -66,7 +69,9 @@
 	} = $props();
 
 	let generation = $state(0);
-	const roomKey = $derived(`${room}\0${url ?? ''}\0${offline ? 1 : 0}\0${generation}`);
+	const roomKey = $derived(
+		`${room}\0${url ?? ''}\0${offline ? 1 : 0}\0${storageNamespace ?? ''}\0${generation}`
+	);
 	let preview = $state.raw<DocBackend | null>(null);
 
 	const makeSession = (): {
@@ -123,11 +128,13 @@
 			room,
 			url,
 			offline,
+			storageNamespace,
 			token,
 			user,
 			initialAccess,
 			onSynced: () => {
-				if (initial && backend.order().length === 0) backend.seed(initial);
+				if (initial && sync.access === 'write' && backend.order().length === 0)
+					backend.seed(initial);
 				finishPreview();
 			},
 			onReseed: () => {
@@ -240,7 +247,13 @@
 			{keymap}
 			{defaultBlockType}
 			{placeholder}
-			readonly={untrack(() => readonly || initialAccess === 'read' || initialAccess === 'comment')}
+			readonly={untrack(
+				() =>
+					readonly ||
+					(!!url && !initialAccess) ||
+					initialAccess === 'read' ||
+					initialAccess === 'comment'
+			)}
 			{ssr}
 			ssrDoc={initial}
 			{id}

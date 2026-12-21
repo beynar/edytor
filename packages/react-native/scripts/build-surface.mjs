@@ -23,6 +23,8 @@ const pkg = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.resolve(pkg, '../..');
 const defaultDist = path.join(root, 'dist');
 const out = path.join(pkg, 'src/generated');
+const source = existsSync(path.join(pkg, 'surface/public.ts'));
+const surfaceDir = path.join(pkg, source ? 'surface' : 'dist/surface');
 
 /**
  * The page's policy: it runs its own inline script and styles and loads no
@@ -87,24 +89,19 @@ const literal = (text) =>
 	);
 
 const resolveAliases = (distDir) => {
-	const protocolEntry = existsSync(path.join(pkg, 'src/protocol.ts'))
-		? path.join(pkg, 'src/protocol.ts')
-		: path.join(pkg, 'dist/protocol.js');
-	const list = [
-		{
-			find: /^@edytor\/react-native\/surface$/,
-			replacement: path.join(pkg, 'surface/public.ts')
-		},
-		{
-			find: /^@edytor\/react-native\/protocol$/,
-			replacement: protocolEntry
-		}
-	];
+	const list = ['surface', 'theme', 'protocol'].map((name) => ({
+		find: '@edytor/react-native/' + name,
+		replacement:
+			name === 'surface'
+				? path.join(surfaceDir, source ? 'public.ts' : 'public.js')
+				: path.join(pkg, source ? 'src' : 'dist', name + (source ? '.ts' : '.js'))
+	}));
 	if (distDir && existsSync(path.join(distDir, 'core-entry.js'))) {
 		list.push(
 			{ find: /^edytor$/, replacement: path.join(distDir, 'core-entry.js') },
 			{ find: /^edytor\/core$/, replacement: path.join(distDir, 'core-entry.js') },
 			{ find: /^edytor\/collab$/, replacement: path.join(distDir, 'collab-entry.js') },
+			{ find: /^edytor\/crdt\/edytor$/, replacement: path.join(distDir, 'crdt/index.js') },
 			{ find: /^edytor\/review$/, replacement: path.join(distDir, 'review/index.js') },
 			{ find: /^edytor\/export$/, replacement: path.join(distDir, 'export/index.js') },
 			{
@@ -154,22 +151,33 @@ export const buildCustomSurface = async (options) => {
 		css: extraCss,
 		outFile,
 		exportName = 'SURFACE_HTML',
-		cwd = pkg,
+		cwd = process.cwd(),
 		edytorDist = defaultDist,
 		csp = DEFAULT_SURFACE_CSP,
 		version: explicitVersion
 	} = options;
-	const resolvedEntry = path.resolve(cwd, entry);
+	const resolvedEntry = realpathSync(path.resolve(cwd, entry));
 	const version = explicitVersion ?? resolveEdytorVersion(cwd);
 
-	const resolveLocalSrcPlugin = {
-		name: 'edytor-rn-local-src',
-		resolveId(source, importer) {
-			if (!importer || !importer.startsWith(path.join(pkg, 'surface'))) return null;
-			const m = /^\.\.\/src\/(.+)\.js$/.exec(source);
-			if (!m) return null;
-			const tsPath = path.join(pkg, 'src', `${m[1]}.ts`);
-			return existsSync(tsPath) ? tsPath : path.join(pkg, 'dist', `${m[1]}.js`);
+	// The public ESM graph is also usable in Node and Bun. CSS belongs to the HTML build.
+	const surfacePlugin = {
+		name: 'edytor-react-native-page',
+		enforce: 'pre',
+		resolveId(id, importer) {
+			if (id === './version.js' && importer && path.dirname(importer) === surfaceDir)
+				return '\0edytor-version';
+		},
+		load(id) {
+			if (id === '\0edytor-version') return 'export const editorVersion=' + literal(version);
+		},
+		transform(code, id) {
+			if (path.normalize(id) !== resolvedEntry) return;
+			const styles = [
+				'edytor/themes/notion.css',
+				path.join(surfaceDir, 'tokens.css'),
+				path.join(surfaceDir, 'styles.css')
+			];
+			return styles.map((s) => 'import ' + literal(s) + ';').join('\n') + '\n' + code;
 		}
 	};
 
@@ -177,9 +185,8 @@ export const buildCustomSurface = async (options) => {
 		configFile: false,
 		root: cwd,
 		logLevel: 'warn',
-		plugins: [resolveLocalSrcPlugin],
+		plugins: [surfacePlugin],
 		resolve: { alias: resolveAliases(edytorDist) },
-		define: { __EDYTOR_VERSION__: JSON.stringify(version) },
 		build: {
 			write: false,
 			minify: true,

@@ -1,7 +1,7 @@
 /**
  * `@edytor/react-native`: the Edytor editor in a React Native app.
  *
- * The default entry bundles only the `core` WebView surface (~280 KB / ~103 KB gz).
+ * The default entry bundles only the `core` WebView surface (see README for measured sizes).
  * For CRDT collaboration and suggesting mode, import `FullEdytorView` or
  * `SURFACE_FULL_HTML` from `@edytor/react-native/full`.
  * For custom blocks, Web Components, marks, atoms, plugins and custom CSS, build
@@ -18,11 +18,18 @@ export {
 	type BridgeErrorCode,
 	type BridgeEvents,
 	type DocumentInit,
-	type DocumentRef
+	type DocumentRef,
+	type SessionRef,
+	type InsertionHandle,
+	type MediaResolver,
+	type CommandReceipt,
+	type FlushOptions,
+	type FlushReceipt
 } from './bridgeClient.js';
 export {
 	useEdytorBlockMenu,
 	useEdytorBridge,
+	useEdytorDocumentData,
 	useEdytorFind,
 	useEdytorLayout,
 	useEdytorLink,
@@ -52,6 +59,8 @@ export type {
 	DndPhase,
 	DndPlacement,
 	EdytorTheme,
+	DocumentDataSnapshot,
+	FlushBarrier,
 	ExportFormat,
 	HostCommand,
 	JsonDoc,
@@ -60,6 +69,8 @@ export type {
 	ResolvedThemeVars,
 	ReviewItemSnapshot,
 	RoomAccess,
+	RoomCredentials,
+	StorageTarget,
 	SurfaceLayoutSnapshot,
 	SurfaceMode,
 	SurfaceStateSnapshot,
@@ -68,3 +79,23 @@ export type {
 	TriggerItemSnapshot,
 	ViewportInsets
 } from './protocol.js';
+export type {
+	EditableKind,
+	BlockEditResult,
+	BlockEditRequest,
+	BlockEditValue,
+	LinkPreview,
+	MediaRequest,
+	ReviewChangeSnapshot
+} from './protocol.js';
+export type {
+	CommentsStore,
+	CommentSnapshot,
+	CommentResult,
+	CommentFeed,
+	CommentRequest,
+	StoredThread,
+	StoredComment,
+	CommentPermissions,
+	CommentChange
+} from './comments.js';

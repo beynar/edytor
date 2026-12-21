@@ -25,8 +25,9 @@ import type {
 	Plugin,
 	Selection
 } from '../core/types.js';
+import { CODE_LANGUAGE, PLAIN_TEXT, COPY_CODE, COPIED_CODE } from '../labels.js';
 import { CONTROL_ATTR, edAttr } from '../view/domSelection.js';
-import { addEl, on, stopCap } from './dom.js';
+import { controlText, addEl, on, stopCap } from './dom.js';
 
 export type CodeLanguage = {
 	readonly id: string;
@@ -71,7 +72,7 @@ const lang = (
 };
 
 export const CODE_LANGUAGES: readonly CodeLanguage[] = /* @__PURE__ */ [
-	lang('plaintext', 0, 'Plain text'),
+	lang('plaintext', 0, PLAIN_TEXT),
 	lang('bash', () => import('@tanstack/highlight/languages/shell'), 0, 'shell'),
 	lang('cpp', () => import('@tanstack/highlight/languages/cpp'), 'C++'),
 	lang('css', css, 1),
@@ -218,10 +219,11 @@ export const codePlugin = (): Plugin => (editor) => {
 				}),
 				select = addEl(header, 'select', {
 					class: 'edytor-code-lang-select',
-					'aria-label': 'Code language'
+					'aria-label': controlText(ed, CODE_LANGUAGE)
 				});
-			for (const l of CODE_LANGUAGES) addEl(select, 'option', { value: l.id }, l.label);
-			const C = 'Copy',
+			for (const l of CODE_LANGUAGES)
+				addEl(select, 'option', { value: l.id }, controlText(ed, l.label));
+			const C = controlText(ed, COPY_CODE),
 				copyBtn = addEl(
 					header,
 					'button',
@@ -242,7 +244,7 @@ export const codePlugin = (): Plugin => (editor) => {
 			);
 			const off2 = on(copyBtn, 'click', () => {
 				void navigator.clipboard?.writeText?.(ed.doc.textOf(block.id)).catch(() => {});
-				copyBtn.textContent = 'Copied';
+				copyBtn.textContent = controlText(ed, COPIED_CODE);
 				clearTimeout(t!);
 				t = setTimeout(() => (copyBtn.textContent = C), 1500);
 			});

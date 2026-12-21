@@ -35,9 +35,10 @@ export const lastKey = (store: IDBObjectStore): Promise<IDBValidKey | null> =>
 	rtop(store.openKeyCursor(null, 'prev')).then((cursor) => cursor?.key ?? null);
 
 /** Open (creating when absent) a container with its two stores; it closes when another version opens. */
-export const openContainer = (dbName: string): Promise<IDBDatabase> =>
+export const openContainer = (dbName: string, blocked?: () => void): Promise<IDBDatabase> =>
 	new Promise((resolve, reject) => {
 		const request = indexedDB.open(dbName);
+		if (blocked) request.onblocked = blocked;
 		request.onupgradeneeded = () => {
 			request.result.createObjectStore(UPDATES, { autoIncrement: true });
 			request.result.createObjectStore(CUSTOM);
@@ -49,6 +50,12 @@ export const openContainer = (dbName: string): Promise<IDBDatabase> =>
 			resolve(db);
 		};
 	});
+
+export const deleteContainer = async (name: string, blocked?: () => void) => {
+	const request = indexedDB.deleteDatabase(name);
+	if (blocked) request.onblocked = blocked;
+	await rtop(request);
+};
 
 /** A row is the update's bytes in a buffer of their own. */
 export const encodeRow = (update: Uint8Array): ArrayBuffer => update.slice().buffer;

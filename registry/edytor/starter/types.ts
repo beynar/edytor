@@ -210,6 +210,8 @@ export type StarterEditorProps = {
 	url?: string;
 	/** Enable IndexedDB offline persistence when `room` is set (default `true`). */
 	offline?: boolean;
+	/** Isolate cached documents by account and organisation. */
+	storageNamespace?: string;
 	/** Auth token (or async getter) sent when connecting to `url`. */
 	token?: string | (() => string | Promise<string>);
 	/** Additional block definitions. */

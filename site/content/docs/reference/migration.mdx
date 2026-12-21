@@ -12,6 +12,15 @@ icon: circle-arrow-up
 - **Upgrading from 0.0.11?** Start with [Upgrading from 0.0.11](#upgrading-from-0011). The [complete list](#complete-list-of-changes) names every public change since, by area.
 - **Documents stored by 0.0.11's v13 engine** no longer import: export their JSON with 0.0.11 and create the document from it.
 
+## 10.4.0
+
+This release prepares the core for the second React Native release candidate. The existing document format and wire generation 12 remain compatible.
+
+- **Room startup changed.** Server-backed `connectSync` sessions and the React and Svelte collaborative views default to read-only while waiting for an access grant. Custom rooms must send an explicit grant. The [storage guide](/docs/collaboration/persistence#account-scoped-storage) covers the optional namespace, outstanding edits in an older cache and asynchronous deletion.
+- **Sync lifecycle.** `ConnectedSync` exposes connection, access, storage and server acknowledgement separately. Use `flushLocal` for IndexedDB durability. Socket factories can transport tickets separately from the dial URL. Pause, replace credentials and reconnect without rebuilding the editor.
+- **Mobile integration.** [React Native](/docs/editor/react-native) adds strict close receipts, session-scoped pickers and commands, editable metadata, native review and discussion sheets, French menus and protected media. Rebuild any custom HTML with the new surface entry. The old fallback behaviour of `flushDoc()` has been removed. Catch rejections before navigating.
+- **Extensions.** Slash search folds accents. Block menus accept item transforms. Trigger plugins support custom atom names and renderers. Media plugins accept a resolver for protected paths. Control labels are per editor. Touch drag can be restricted to handles.
+
 ## 10.3.0
 
 Touch & mobile editing polish, long-press drag-and-drop, CRDT claim lineage hardening, and the initial release candidate of `@edytor/react-native`.
@@ -1930,6 +1939,8 @@ Every public change since 0.0.11, by area.
 
 ### Plugins and the extension API
 
+- **Mobile surfaces.** `controlLabelsPlugin`, custom trigger atom rendering, `BlockMenuOptions.transformItems`, accent-insensitive slash filtering and the override for `choose` let hosts customize controls while retaining the editor's selection and transaction rules. `attachBlockDnd` accepts `handleOnly`, `longPressMs`, `touchSlop` and `dragThreshold`. `createMediaResolver` can display protected media without changing stored paths. Set `clearRemovedMarks` in the comments controller to remove obsolete local marks when the backing store confirms a deletion.
+
 - **Mention kinds.** `createMentionPlugin({ kind })` (default `mention`) defines one inline kind per instance, rendered and copied with its `char`, with the kind in `data-edytor-mention` and an HTML form that pastes back; `Trigger.name` names a trigger's menu (`controller.trigger.name`).
 - **Private plumbing.** A controller's or handle's member read only inside its own class is a `#private` field (`BlockHandleController.activateBlock` and `handleKeyDown`, `BlockMenuController.matchingKinds`, the trigger menus' `activeRange`, `InlineBlock._def` among them).
 - **One factory per plugin.** Every bundled plugin is a factory, called with or without options (`createRichTextPlugin()`, `createMarkdownShortcutsPlugin()`, …); the plugin constants and `isImagePlugin`, `isSuggestionsPlugin`, `isColumnsPlugin` and `isTablePlugin` are gone.
@@ -2045,6 +2056,8 @@ Every public change since 0.0.11, by area.
 - **Drag and drop without dependencies.** The block handles and table grips run Atlassian's Pragmatic drag and drop from a copy inside the editor (the element adapter, its drag preview, the list item hitbox and the auto-scroll), no longer from its packages.
 
 ### Collaboration and providers
+
+- **Account isolation and readiness.** Server-backed `connectSync` starts with read access by default. `status`, `onState`, `onStorageError`, `pause`, `reconnect` and `flushLocal` expose the connection and persistence lifecycle. Supply `storageNamespace` to isolate accounts and use `clearDocument` or `clearNamespace` for asynchronous cleanup. The returned handle's `destroy()` can be awaited.
 
 - **Presence wire.** `selections[viewKey] = { start, end, collapsed, reversed, t }` for text (`DocAnchor`s), `{ blocks, t }` for a block set, `{ atom, block, t }` for an atom; the legacy `selection` mirror, `startTextId`/`yStart` fields and numeric fallbacks are gone. A view writes only its own key and clears it on destroy. `publishPresence` replaces `createAwarenessSelection`/`publishAwarenessSelection`/`clearAwarenessSelection`; `attachDocumentSync` is removed (use `document.attachSync`). A lost socket clears remote carets in that tab only.
 - **Who is online.** `edytor.presence.peers` (`PresencePeer`): the other clients by client id, `{ clientId, …user }`, reactive, listening only while read.

@@ -70,7 +70,7 @@ All-in-one collaborative React editor combining `useCollaborativeEdytor`,
 `EdytorContent`, remote caret overlays, and `EditorContext`.
 
 ```ts
-declare const CollaborativeEdytor: ({ room, url, offline, token, user, initial, plugins, blocks, marks, atoms, keymap, defaultBlockType, semantics, placeholder, readonly, initialAccess, onAccess, onReseed, onRefused, params, ssr, id, className, translate, spellCheck, autoCorrect, autoComplete, autoCapitalize, "aria-label": ariaLabel, "aria-labelledby": ariaLabelledby, "aria-describedby": ariaDescribedby, onEditor, onPresence, children }: CollaborativeEdytorProps) => ReactNode;
+declare const CollaborativeEdytor: ({ room, url, offline, storageNamespace, token, user, initial, plugins, blocks, marks, atoms, keymap, defaultBlockType, semantics, placeholder, readonly, initialAccess, onAccess, onReseed, onRefused, params, ssr, id, className, translate, spellCheck, autoCorrect, autoComplete, autoCapitalize, "aria-label": ariaLabel, "aria-labelledby": ariaLabelledby, "aria-describedby": ariaDescribedby, onEditor, onPresence, children }: CollaborativeEdytorProps) => ReactNode;
 ```
 
 ## CollaborativeEdytorHandle
@@ -374,6 +374,7 @@ export type UseCollaborativeEdytorOptions = {
     room: string;
     url?: string;
     offline?: boolean;
+    storageNamespace?: string;
     token?: string | (() => string | Promise<string>);
     user?: PresenceUser;
     initial?: JsonDoc;
@@ -400,6 +401,7 @@ export type UseCollaborativeEdytorOptions = {
 - `room`: Room identifier for collaboration and local persistence.
 - `url`: Optional WebSocket server base URL.
 - `offline`: Persist document updates locally in IndexedDB (defaults to `true`).
+- `storageNamespace`: Separate cached copies by signed-in account and organisation.
 - `token`: Auth token string or async token getter passed to the sync server.
 - `user`: Local collaborator identity published to awareness.
 - `initial`: Initial document seeded once when the room has no blocks after syncing.
@@ -412,7 +414,7 @@ export type UseCollaborativeEdytorOptions = {
 - `semantics`: Structural roles and mark edges adopted by the CRDT index.
 - `placeholder`: Placeholder text shown when the document or default block is empty.
 - `readonly`: Force read-only mode regardless of room access level.
-- `initialAccess`: Initial access level before the server grants one (defaults to `'write'`).
+- `initialAccess`: Initial access before the server grant.
 - `onAccess`: Called whenever the room's granted access level changes.
 - `onReseed`: Called when the server triggers a room re-seed (`4410`) and the session rebuilds.
 - `onRefused`: Called when the server refuses a connection (e.g.

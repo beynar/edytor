@@ -1,3 +1,4 @@
+import type { CommentFeed, CommentPayload, CommentRequest } from './comments.js';
 /**
  * The bridge protocol between the React Native host and the WebView surface
  * (`@edytor/react-native/protocol`), version 1.
@@ -162,11 +163,20 @@ export type PluginPresetConfig = {
 	readonly table?: boolean;
 	readonly columns?: boolean;
 	readonly media?: boolean;
+	/** Restrict embeds to these provider names, or disable all iframe players. */
+	readonly embeds?: false | readonly string[];
 	readonly equation?: boolean;
 	readonly toc?: boolean;
 	readonly find?: boolean;
 	/** Touch long-press block selection & drag-and-drop (`dndPlugin` + `attachBlockDnd`). Default `true`. */
-	readonly dnd?: boolean;
+	readonly dnd?:
+		| boolean
+		| {
+				readonly handleOnly?: boolean;
+				readonly longPressMs?: number;
+				readonly touchSlop?: number;
+				readonly dragThreshold?: number;
+		  };
 	/** `@` mentions, searched by the host (`intent.triggerSearch`). Default `false`. */
 	readonly mention?: boolean | { readonly trigger?: string };
 	/** `[[` page links, searched by the host. Default `false`. */
@@ -181,6 +191,16 @@ export type PluginPresetConfig = {
 
 export type RoomAccess = 'write' | 'suggest' | 'comment' | 'read';
 
+export type RoomCredentials = {
+	readonly url: string;
+	readonly token?: string;
+	readonly expiresAt?: number;
+};
+export type StorageTarget = {
+	readonly storageNamespace: string;
+	readonly url?: string;
+	readonly room: string;
+};
 export type CollabUser = {
 	readonly id?: string;
 	readonly name: string;
@@ -202,7 +222,15 @@ export type CollabInitConfig =
 			/** The room server's base URL. Omit for offline-only persistence. */
 			readonly url?: string;
 			readonly token?: string;
-			/** Persist to IndexedDB (default `true`). */
+			readonly expiresAt?: number;
+			/** Without a nonempty account and organisation scope, IndexedDB is disabled. */
+			readonly storageNamespace?: string;
+			/** Stable storage server identity across endpoint rotation. */
+			readonly storageUrl?: string;
+			readonly reseed?: 'clear' | 'preserve';
+			/** 'manual' allows retry on demand, 'readonly' requires a new session. */
+			readonly quota?: 'manual' | 'readonly';
+			/** Set false to disable IndexedDB even with a namespace. */
 			readonly offline?: boolean;
 			readonly params?: Readonly<Record<string, string>>;
 			readonly user?: CollabUser;
@@ -225,7 +253,38 @@ export type ViewportInsets = {
 	readonly keyboard?: number;
 };
 
+export type MediaRequest = {
+	readonly kind: 'image' | 'file' | 'audio' | 'video' | 'bookmark';
+	readonly blockId: string;
+	readonly src: string;
+	readonly data: Readonly<Record<string, unknown>>;
+};
+export type EditableKind = 'equation' | 'inlineEquation' | 'bookmark' | 'embed';
+export type BlockEditRequest = {
+	readonly kind: EditableKind;
+	readonly blockId: string;
+	readonly atomId?: string;
+	readonly inserting: boolean;
+	readonly data: Readonly<Record<string, unknown>>;
+};
+export type LinkPreview = { readonly title?: string; readonly description?: string };
+export type BlockEditValue = { readonly tex: string } | ({ readonly url: string } & LinkPreview);
+export type BlockEditResult = {
+	readonly edit: BlockEditRequest;
+	readonly blockId: string;
+	readonly committed: boolean;
+	readonly revision: number;
+	readonly error?: string;
+};
+export type NativeRequest =
+	| { readonly kind: 'edit'; readonly edit: BlockEditRequest }
+	| { readonly kind: 'comments.list' }
+	| { readonly kind: 'comments.send'; readonly request: CommentRequest }
+	| { readonly kind: 'resolveMedia'; readonly media: MediaRequest };
 export type SurfaceInit = {
+	/** Last posted CRDT state, only when recovering the same session after a renderer exit. */
+	readonly recoveryState?: string;
+	readonly native?: { media?: boolean; openMedia?: boolean; comments?: boolean; edit?: boolean };
 	/** The session's number: the surface echoes it, the host drops older sessions' messages. */
 	readonly epoch: number;
 	/** The app's name for the document. */
@@ -235,6 +294,8 @@ export type SurfaceInit = {
 	readonly theme?: ResolvedThemeVars;
 	readonly readonly?: boolean;
 	readonly placeholder?: string;
+	readonly locale?: string;
+	readonly labels?: Readonly<Record<string, string>>;
 	readonly plugins?: PluginPresetConfig;
 	readonly collab?: CollabInitConfig;
 	readonly insets?: ViewportInsets;
@@ -278,7 +339,18 @@ export type TriggerItemSnapshot = {
 	readonly href?: string;
 };
 
+export type ReviewChangeSnapshot = {
+	readonly kind: string;
+	readonly block: string;
+	readonly offset: number;
+	readonly length: number;
+	readonly text: string;
+	readonly marks?: Readonly<Record<string, unknown>>;
+	readonly at: number;
+};
 export type ReviewItemSnapshot = {
+	readonly offset: number;
+	readonly changes: readonly ReviewChangeSnapshot[];
 	readonly id: string;
 	readonly kind: string;
 	readonly blockId: string;
@@ -290,11 +362,20 @@ export type ReviewItemSnapshot = {
 };
 
 export type CommentThreadSnapshot = {
+	readonly blockId: string | null;
+	readonly offset: number;
+	readonly length: number;
+	readonly quote: string;
+	readonly rev: number;
+	readonly canReply: boolean;
+	readonly canResolve: boolean;
+	readonly canDelete: boolean;
 	readonly id: string;
 	readonly resolved: boolean;
 	readonly comments: readonly {
 		readonly id: string;
 		readonly author: string;
+		readonly authorId: string;
 		readonly body: string;
 		readonly at: number;
 	}[];
@@ -304,7 +385,18 @@ export type CommentThreadSnapshot = {
  * One slice per headless controller. Each is replaced whole when it changes, and
  * only changed slices cross the bridge (`diffSlices`).
  */
+export type FlushBarrier = 'bridge' | 'local' | 'server';
+
+export type DocumentDataSnapshot = {
+	readonly data: Readonly<Record<string, unknown>>;
+	readonly changedKeys: readonly string[];
+	readonly origin: string | null;
+	readonly revision: number;
+	readonly access: RoomAccess | 'pending';
+};
+
 export type SurfaceStateSnapshot = {
+	readonly documentData: DocumentDataSnapshot;
 	readonly doc: {
 		readonly version: number;
 		readonly blocks: number;
@@ -386,12 +478,36 @@ export type SurfaceStateSnapshot = {
 	readonly comments: {
 		readonly available: boolean;
 		readonly canComment: boolean;
+		readonly loading: boolean;
+		readonly pendingWrites: number;
+		readonly error?: string;
 		readonly activeThreadId: string | null;
 		readonly threads: readonly CommentThreadSnapshot[];
 	};
 	readonly collab: {
 		readonly mode: 'none' | 'webview' | 'host';
 		readonly synced: boolean;
+		readonly connectionState:
+			| 'offline'
+			| 'connecting'
+			| 'connected'
+			| 'disconnected'
+			| 'refreshing'
+			| 'refused';
+		readonly persistenceState:
+			| 'disabled'
+			| 'loading'
+			| 'ready'
+			| 'saving'
+			| 'blocked'
+			| 'error'
+			| 'clearing';
+		readonly localReady: boolean;
+		readonly roomSynced: boolean;
+		readonly accessConfirmed: RoomAccess | 'pending';
+		readonly pendingWrites: number;
+		readonly saved: boolean;
+		readonly refusal: { readonly code: number; readonly reason: string } | null;
 		readonly access: RoomAccess;
 		readonly peers: readonly {
 			readonly clientId: number;
@@ -404,6 +520,7 @@ export type SurfaceStateSnapshot = {
 export type StateSlice = keyof SurfaceStateSnapshot;
 
 export const INITIAL_STATE: SurfaceStateSnapshot = {
+	documentData: { data: {}, changedKeys: [], origin: null, revision: 0, access: 'pending' },
 	doc: {
 		version: 0,
 		blocks: 0,
@@ -449,8 +566,28 @@ export const INITIAL_STATE: SurfaceStateSnapshot = {
 	},
 	link: { active: false, href: null, canLink: false },
 	review: { available: false, mode: 'edit', access: 'write', items: [] },
-	comments: { available: false, canComment: false, activeThreadId: null, threads: [] },
-	collab: { mode: 'none', synced: false, access: 'write', peers: [] }
+	comments: {
+		loading: false,
+		pendingWrites: 0,
+		available: false,
+		canComment: false,
+		activeThreadId: null,
+		threads: []
+	},
+	collab: {
+		mode: 'none',
+		synced: false,
+		access: 'write',
+		peers: [],
+		connectionState: 'offline',
+		persistenceState: 'disabled',
+		localReady: true,
+		roomSynced: false,
+		accessConfirmed: 'write',
+		pendingWrites: 0,
+		saved: false,
+		refusal: null
+	}
 };
 
 export type BridgeRect = {
@@ -493,6 +630,8 @@ export type FindOptionsPatch = {
 
 /** Every action the host can ask for. Each names an editor command or a controller action. */
 export type HostCommand =
+	| { readonly name: 'document.data' }
+	| { readonly name: 'document.patch'; readonly patch: Record<string, unknown> }
 	| { readonly name: 'focus' }
 	| { readonly name: 'blur' }
 	| { readonly name: 'undo' }
@@ -513,6 +652,9 @@ export type HostCommand =
 	| { readonly name: 'export'; readonly format: ExportFormat }
 	| { readonly name: 'link.set'; readonly href: string }
 	| { readonly name: 'link.remove' }
+	| { readonly name: 'insertion.begin'; readonly itemId?: string }
+	| { readonly name: 'insertion.cancel'; readonly anchor: number }
+	| { readonly name: 'insertion.commit'; readonly anchor: number; readonly block: BlockSpec }
 	| { readonly name: 'slash.openInsert'; readonly place?: 'before' | 'after' }
 	| { readonly name: 'slash.setQuery'; readonly query: string }
 	| { readonly name: 'slash.move'; readonly delta: number }
@@ -547,6 +689,9 @@ export type HostCommand =
 	| { readonly name: 'table.selectCells'; readonly ids: readonly string[] }
 	| { readonly name: 'table.merge' }
 	| { readonly name: 'table.split' }
+	| { readonly name: 'review.select'; readonly id: string; readonly change?: number }
+	| { readonly name: 'block.edit'; readonly blockId: string; readonly atomId?: string }
+	| { readonly name: 'comments.reload' }
 	| { readonly name: 'review.setMode'; readonly mode: 'edit' | 'suggest' }
 	| { readonly name: 'review.accept'; readonly id: string }
 	| { readonly name: 'review.reject'; readonly id: string }
@@ -573,13 +718,30 @@ export type HostCommandName = HostCommand['name'];
 // ── Messages ────────────────────────────────────────────────────────────────
 
 export type HostToSurfaceMessage =
+	| { readonly type: 'host.comments'; readonly message: CommentPayload<CommentFeed> }
+	| {
+			readonly type: 'host.result';
+			readonly id: number;
+			readonly progress?: number;
+			readonly value?: unknown;
+			readonly error?: string;
+	  }
 	| ({ readonly type: 'host.init' } & SurfaceInit)
 	| ({ readonly type: 'host.reset' } & SurfaceInit)
 	| { readonly type: 'host.theme'; readonly theme: ResolvedThemeVars }
 	| { readonly type: 'host.readonly'; readonly readonly: boolean }
 	| { readonly type: 'host.insets'; readonly insets: ViewportInsets }
 	| { readonly type: 'host.watchLayout'; readonly enabled: boolean }
-	| { readonly type: 'host.flush'; readonly reqId?: number }
+	| { readonly type: 'host.autoHeight'; readonly enabled: boolean }
+	| { readonly type: 'host.close'; readonly reqId?: number }
+	| { readonly type: 'host.resume'; readonly reqId?: number }
+	| { readonly type: 'host.cancel'; readonly reqId: number }
+	| {
+			readonly type: 'host.flush';
+			readonly reqId?: number;
+			readonly barrier?: FlushBarrier;
+			readonly close?: boolean;
+	  }
 	| { readonly type: 'host.cmd'; readonly cmd: HostCommand; readonly reqId?: number }
 	| {
 			readonly type: 'host.triggerResults';
@@ -587,10 +749,22 @@ export type HostToSurfaceMessage =
 			readonly items: readonly TriggerItemSnapshot[];
 	  }
 	| { readonly type: 'crdt.apply'; readonly updates: readonly string[] }
+	| { readonly type: 'collab.setCredentials'; readonly credentials: RoomCredentials }
+	| { readonly type: 'collab.retry' }
+	| { readonly type: 'host.purge'; readonly target: StorageTarget | string; readonly reqId: number }
 	| { readonly type: 'collab.setToken'; readonly token: string | null }
 	| { readonly type: 'collab.setUser'; readonly user: CollabUser };
 
 export type SurfaceToHostMessage =
+	| {
+			readonly type: 'intent.native';
+			readonly id: number;
+			readonly action: NativeRequest;
+			readonly reqId?: number;
+	  }
+	| { readonly type: 'intent.abort'; readonly id: number }
+	| { readonly type: 'intent.edited'; readonly result: BlockEditResult }
+	| { readonly type: 'intent.openMedia'; readonly media: MediaRequest }
 	| {
 			readonly type: 'surface.ready';
 			readonly mode: SurfaceMode;
@@ -616,11 +790,23 @@ export type SurfaceToHostMessage =
 			readonly type: 'surface.ack';
 			readonly reqId: number;
 			readonly ok: boolean;
+			readonly committed?: boolean;
+			readonly revision?: number;
+			readonly retain?: boolean;
+			readonly state?: string;
 			readonly result?: unknown;
 			readonly error?: string;
 	  }
 	| { readonly type: 'surface.error'; readonly message: string; readonly stack?: string }
-	| { readonly type: 'intent.openLink'; readonly href: string }
+	| {
+			readonly type: 'intent.openLink' | 'intent.openInternalLink' | 'intent.openExternalLink';
+			readonly href: string;
+	  }
+	| {
+			readonly type: 'intent.openPageLink';
+			readonly page: { id: string; title: string; href?: string };
+	  }
+	| { readonly type: 'intent.copyBlockLink'; readonly blockId: string }
 	| {
 			readonly type: 'intent.openPage';
 			readonly blockId: string;
@@ -633,7 +819,7 @@ export type SurfaceToHostMessage =
 			readonly query: string;
 	  }
 	| { readonly type: 'intent.token' }
-	| { readonly type: 'intent.reseed' }
+	| { readonly type: 'intent.reseed'; readonly reopen?: boolean }
 	| { readonly type: 'intent.refused'; readonly code: number; readonly reason: string }
 	| { readonly type: 'intent.custom'; readonly event: string; readonly payload?: unknown }
 	| {
@@ -659,6 +845,7 @@ export type SurfaceMessageType = SurfaceToHostMessage['type'];
 
 /** One transport frame: every message a side sends in one go. */
 export type BridgeEnvelope<M> = {
+	readonly docKey?: string;
 	readonly v: typeof PROTOCOL_VERSION;
 	/** The sender's session (`SurfaceInit.epoch`); `0` before the first `host.init`. */
 	readonly epoch: number;
@@ -672,10 +859,19 @@ const HOST_TYPES: ReadonlySet<string> = new Set<HostMessageType>([
 	'host.readonly',
 	'host.insets',
 	'host.watchLayout',
+	'host.autoHeight',
+	'host.close',
+	'host.resume',
+	'host.cancel',
 	'host.flush',
 	'host.cmd',
 	'host.triggerResults',
+	'host.result',
+	'host.comments',
 	'crdt.apply',
+	'collab.setCredentials',
+	'collab.retry',
+	'host.purge',
 	'collab.setToken',
 	'collab.setUser'
 ]);
@@ -688,7 +884,15 @@ const SURFACE_TYPES: ReadonlySet<string> = new Set<SurfaceMessageType>([
 	'surface.doc',
 	'surface.ack',
 	'surface.error',
+	'intent.native',
+	'intent.abort',
+	'intent.openMedia',
+	'intent.edited',
 	'intent.openLink',
+	'intent.openInternalLink',
+	'intent.openExternalLink',
+	'intent.openPageLink',
+	'intent.copyBlockLink',
 	'intent.openPage',
 	'intent.triggerSearch',
 	'intent.token',
@@ -713,7 +917,8 @@ export const isUrgent = (type: string): boolean =>
 	type === 'surface.error' ||
 	type.startsWith('intent.');
 
-export const envelope = <M>(msgs: readonly M[], epoch = 0): BridgeEnvelope<M> => ({
+export const envelope = <M>(msgs: readonly M[], epoch = 0, docKey?: string): BridgeEnvelope<M> => ({
+	...(docKey !== undefined ? { docKey } : {}),
 	v: PROTOCOL_VERSION,
 	epoch,
 	msgs
@@ -736,7 +941,7 @@ const parse = <M>(raw: unknown, types: ReadonlySet<string>): BridgeEnvelope<M> |
 	const msgs = value.msgs.filter(
 		(msg): msg is M => isObject(msg) && typeof msg.type === 'string' && types.has(msg.type)
 	);
-	return { v: PROTOCOL_VERSION, epoch, msgs };
+	return envelope(msgs, epoch, typeof value.docKey === 'string' ? value.docKey : undefined);
 };
 
 /**
@@ -761,6 +966,13 @@ export const isSafeOpenHref = (href: unknown): href is string =>
 	href.length > 0 &&
 	!hasControlChar(href) &&
 	/^(https?:|mailto:|tel:)/i.test(href.trim());
+
+/** Relative app routes only. Never reinterpret a scheme or authority as an internal path. */
+export const isInternalHref = (href: unknown): href is string =>
+	typeof href === 'string' &&
+	!!href.trim() &&
+	!hasControlChar(href) &&
+	!/^(?:[a-z][\w+.-]*:|\/\/)|\\/i.test(href.trim());
 
 /** Parse a frame the host sent (see `parseSurfaceEnvelope`). */
 export const parseHostEnvelope = (raw: unknown): BridgeEnvelope<HostToSurfaceMessage> | null =>
@@ -978,3 +1190,12 @@ export const applySlices = <T extends object>(prev: T, patch: Partial<T>): T => 
 	}
 	return next ?? prev;
 };
+
+export type {
+	CommentFeed,
+	CommentPayload,
+	CommentPermissions,
+	CommentRequest,
+	CommentResult,
+	CommentSnapshot
+} from './comments.js';

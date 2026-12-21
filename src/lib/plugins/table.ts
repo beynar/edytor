@@ -54,6 +54,7 @@ import {
 import { exitContainerVertical, visualEdge } from '../view/navigation.js';
 import { applyAttrs } from '../view/render.js';
 import {
+	controlText,
 	addEl,
 	createResizeLayer,
 	flowInsertPos,
@@ -1282,7 +1283,7 @@ export const tablePlugin =
 									const el = addHandle(
 										{
 											[`${DT}-resize`]: `${i}`,
-											'aria-label': tableMenuLabels.resize,
+											'aria-label': controlText(pluginEditor, tableMenuLabels.resize),
 											style: `left:${x}px;height:${gh}px`
 										},
 										(e) => {

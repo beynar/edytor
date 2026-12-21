@@ -16,7 +16,15 @@ import {
 } from '../view/domSelection.js';
 import { exitContainerVertical, registerVerticalExit } from '../view/navigation.js';
 import { attr } from '../view/render.js';
-import { createResizeLayer, flowInsertPos, on, rect, stopCap, sumNums } from './dom.js';
+import {
+	controlText,
+	createResizeLayer,
+	flowInsertPos,
+	on,
+	rect,
+	stopCap,
+	sumNums
+} from './dom.js';
 import { ensureShellDelete } from './shellDelete.js';
 
 const COL = 'column';
@@ -292,7 +300,7 @@ export const columnsPlugin = (): Plugin => (editor) => {
 											'aria-valuemin': '10',
 											'aria-valuemax': '90',
 											'aria-valuenow': `${round((curWeights[i]! / wSum) * 100)}`,
-											'aria-label': COLUMNS_RESIZE,
+											'aria-label': controlText(ed, COLUMNS_RESIZE),
 											style: `left:${midAt(i)}px`
 										},
 										(e) => {

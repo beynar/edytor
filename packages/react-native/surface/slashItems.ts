@@ -85,7 +85,7 @@ const insertVoidAt = (
 	});
 };
 
-export const defaultSlashItems = (): readonly SlashItem[] => [
+export const defaultSlashItems = (untitled = 'Untitled'): readonly SlashItem[] => [
 	{
 		id: 'paragraph',
 		label: 'Text',
@@ -188,7 +188,7 @@ export const defaultSlashItems = (): readonly SlashItem[] => [
 		label: 'Page',
 		group: 'Basic blocks',
 		keywords: ['subpage', 'page', 'link'],
-		run: (ed, id) => insertVoidAt(ed, id, 'page', { title: 'Untitled' })
+		run: (ed, id) => insertVoidAt(ed, id, 'page', { title: untitled })
 	},
 	{
 		id: 'code',

@@ -292,6 +292,8 @@ export type IndexeddbPersistenceApi = InstanceType<IndexeddbProvider['IndexeddbP
 // crdt/providers/indexeddb.d.ts
 export type IndexeddbPersistenceOptions = {
     awareness?: Awareness;
+    onBlocked?: () => void;
+    onSaving?: (pending: boolean) => void;
     disableBc?: boolean;
 };
 ```
@@ -464,6 +466,7 @@ export type WebsocketProviderOptions = {
     awareness?: Awareness;
     params?: Record<string, string>;
     WebSocketPolyfill?: WebsocketPolyfill;
+    createSocket?: (url: string) => WebSocket;
     resyncInterval?: number;
     maxBackoffTime?: number;
     connectTimeout?: number;
@@ -914,6 +917,7 @@ declare const bindCrdt: (Y: EngineApi) => {
                 _settleSynced: import("./providers/room.js").LifecycleHost["_settleSynced"];
                 _leave: () => void;
                 loadError: unknown;
+                flush: () => Promise<void>;
                 _storeTimeout: number;
                 _storeTimeoutId: ReturnType<typeof setTimeout> | null;
                 _unlisten: () => void;
@@ -972,7 +976,7 @@ declare const bindCrdt: (Y: EngineApi) => {
             };
         };
         WebsocketProvider: {
-            new (serverUrl: string, roomname: string, doc: YDoc, { connect, awareness, params, WebSocketPolyfill, resyncInterval, maxBackoffTime, connectTimeout, disableBc, maxFrameBytes }?: import("./protocol.js").WebsocketProviderOptions): {
+            new (serverUrl: string, roomname: string, doc: YDoc, { connect, createSocket, awareness, params, WebSocketPolyfill, resyncInterval, maxBackoffTime, connectTimeout, disableBc, maxFrameBytes }?: import("./protocol.js").WebsocketProviderOptions): {
                 serverUrl: string;
                 roomname: string;
                 doc: YDoc;
@@ -982,6 +986,7 @@ declare const bindCrdt: (Y: EngineApi) => {
                 connectTimeout: number;
                 maxFrameBytes: number;
                 _WS: import("./protocol.js").WebsocketPolyfill;
+                createSocket?: import("./protocol.js").WebsocketProviderOptions["createSocket"];
                 shouldConnect: boolean;
                 ws: WebSocket | null;
                 wsconnected: boolean;
@@ -1050,7 +1055,7 @@ declare const bindCrdt: (Y: EngineApi) => {
             _dbsize: number;
             _destroyed: boolean;
         }, forceStore?: boolean) => Promise<undefined>;
-        clearDocument: (name: string) => Promise<void>;
+        clearDocument: (name: string, blocked?: () => void) => Promise<void>;
         PREFERRED_TRIM_SIZE: number;
         createIndexeddbSync: (name: string) => import("./index.js").EdytorSync;
         createWebsocketSync: (options: import("./index.js").WebsocketSyncOptions) => import("./index.js").WebsocketSync;
@@ -1605,6 +1610,7 @@ declare const bindProviders: (Y: EngineApi) => {
             _settleSynced: import("./room.js").LifecycleHost["_settleSynced"];
             _leave: () => void;
             loadError: unknown;
+            flush: () => Promise<void>;
             _storeTimeout: number;
             _storeTimeoutId: ReturnType<typeof setTimeout> | null;
             _unlisten: () => void;
@@ -1663,7 +1669,7 @@ declare const bindProviders: (Y: EngineApi) => {
         };
     };
     WebsocketProvider: {
-        new (serverUrl: string, roomname: string, doc: YDoc, { connect, awareness, params, WebSocketPolyfill, resyncInterval, maxBackoffTime, connectTimeout, disableBc, maxFrameBytes }?: import("./websocket.js").WebsocketProviderOptions): {
+        new (serverUrl: string, roomname: string, doc: YDoc, { connect, createSocket, awareness, params, WebSocketPolyfill, resyncInterval, maxBackoffTime, connectTimeout, disableBc, maxFrameBytes }?: import("./websocket.js").WebsocketProviderOptions): {
             serverUrl: string;
             roomname: string;
             doc: YDoc;
@@ -1673,6 +1679,7 @@ declare const bindProviders: (Y: EngineApi) => {
             connectTimeout: number;
             maxFrameBytes: number;
             _WS: import("./websocket.js").WebsocketPolyfill;
+            createSocket?: import("./websocket.js").WebsocketProviderOptions["createSocket"];
             shouldConnect: boolean;
             ws: WebSocket | null;
             wsconnected: boolean;
@@ -1741,7 +1748,7 @@ declare const bindProviders: (Y: EngineApi) => {
         _dbsize: number;
         _destroyed: boolean;
     }, forceStore?: boolean) => Promise<undefined>;
-    clearDocument: (name: string) => Promise<void>;
+    clearDocument: (name: string, blocked?: () => void) => Promise<void>;
     PREFERRED_TRIM_SIZE: number;
     createIndexeddbSync: (name: string) => EdytorSync;
     createWebsocketSync: (options: WebsocketSyncOptions) => WebsocketSync;
@@ -1787,6 +1794,7 @@ declare const bindIndexeddbProvider: (Y: EngineApi) => {
             _settleSynced: LifecycleHost["_settleSynced"];
             _leave: () => void;
             loadError: unknown;
+            flush: () => Promise<void>;
             _storeTimeout: number;
             _storeTimeoutId: ReturnType<typeof setTimeout> | null;
             _unlisten: () => void;
@@ -1845,7 +1853,7 @@ declare const bindIndexeddbProvider: (Y: EngineApi) => {
         };
     };
     storeState: (idbPersistence: IdbPersistenceLike, forceStore?: boolean) => Promise<undefined>;
-    clearDocument: (name: string) => Promise<void>;
+    clearDocument: (name: string, blocked?: () => void) => Promise<void>;
     PREFERRED_TRIM_SIZE: number;
 };
 ```

@@ -130,6 +130,7 @@ export type WebsocketProviderOptions = {
 	/** Query parameters (auth tokens), read at every dial. */
 	params?: Record<string, string>;
 	WebSocketPolyfill?: WebsocketPolyfill;
+	createSocket?: (url: string) => WebSocket;
 	/**
 	 * Re-send a Step1 every `resyncInterval` ms on the live socket (off by
 	 * default): heals frames a test harness drops; the join rule needs no timer.
@@ -188,14 +189,20 @@ const createWebsocketBinding = (Y: EngineApi) => {
 					provider.doc,
 					(_ydoc, reason) => {
 						const readOnly = reason === READ_ONLY_DENIAL;
-						if (readOnly) provider._writes.deny();
+						// Revoke write access before clearing pending writes. A denial is not a save.
 						provider.emit('permission-denied', [reason, provider]);
+						if (readOnly) provider._writes.deny();
 						if (!readOnly && reason !== SUGGEST_ONLY_DENIAL)
 							emitFailed(provider, new Error(`permission denied: ${reason}`));
 					},
-					() => provider._writes.deny(),
+					() => {
+						provider._access = 'read';
+						provider.emit('access', ['read', provider]);
+						provider._writes.deny();
+					},
 					(access) => {
 						provider._access = access as 'write' | 'suggest' | 'comment' | 'read';
+						if (access === 'write' || access === 'suggest') provider._writes.allow();
 						provider.emit('access', [access as 'read', provider]);
 					},
 					() => {
@@ -434,7 +441,19 @@ const createWebsocketBinding = (Y: EngineApi) => {
 
 	const setupWS = (provider: Provider) => {
 		if (!provider.shouldConnect || provider.ws !== null) return;
-		const ws = new provider._WS(provider.url);
+		let ws: WebSocket;
+		try {
+			ws = provider.createSocket
+				? provider.createSocket(provider.url)
+				: new provider._WS(provider.url);
+		} catch {
+			// A rejected URL or subprotocol fails before a socket can emit events.
+			// Keep the session usable for explicit reconnect with new credentials.
+			provider.shouldConnect = false;
+			provider.emit('status', [{ status: 'disconnected' }]);
+			provider.emit('connection-error', [new Event('error'), provider]);
+			return;
+		}
 		ws.binaryType = 'arraybuffer';
 		provider.ws = ws;
 		provider.wsconnected = provider.synced = false;
@@ -444,6 +463,7 @@ const createWebsocketBinding = (Y: EngineApi) => {
 				if (!provider.wsconnected) closeWebsocketConnection(provider, ws, null);
 			}, provider.connectTimeout);
 		ws.onmessage = (event) => {
+			if (provider.ws !== ws) return;
 			provider.wsLastMessageReceived = Date.now();
 			if (event.data === 'pong') return;
 			try {
@@ -457,6 +477,7 @@ const createWebsocketBinding = (Y: EngineApi) => {
 		ws.onerror = (event) => provider.emit('connection-error', [event, provider]);
 		ws.onclose = (event) => closeWebsocketConnection(provider, ws, event);
 		ws.onopen = () => {
+			if (provider.ws !== ws) return;
 			clearTimeout(provider._connectTimer);
 			provider.wsLastMessageReceived = Date.now();
 			provider.wsconnected = true;
@@ -477,6 +498,7 @@ const createWebsocketBinding = (Y: EngineApi) => {
 		connectTimeout: number;
 		maxFrameBytes: number;
 		_WS: WebsocketPolyfill;
+		createSocket?: WebsocketProviderOptions['createSocket'];
 		shouldConnect: boolean;
 		ws: WebSocket | null = null;
 		wsconnected = false;
@@ -513,9 +535,10 @@ const createWebsocketBinding = (Y: EngineApi) => {
 			doc: YDoc,
 			{
 				connect = true,
+				createSocket,
 				awareness = new Awareness(doc),
 				params = {},
-				WebSocketPolyfill = WebSocket as unknown as WebsocketPolyfill,
+				WebSocketPolyfill = globalThis.WebSocket as unknown as WebsocketPolyfill,
 				resyncInterval = 0,
 				maxBackoffTime = 2500,
 				connectTimeout = defaultConnectTimeout,
@@ -537,6 +560,7 @@ const createWebsocketBinding = (Y: EngineApi) => {
 			this.maxFrameBytes =
 				Number.isInteger(maxFrameBytes) && maxFrameBytes > 64 ? maxFrameBytes : MAX_FRAME_BYTES;
 			this._WS = WebSocketPolyfill;
+			this.createSocket = createSocket;
 			this.shouldConnect = connect;
 			initLifecycle(
 				this,
@@ -636,7 +660,7 @@ const createWebsocketBinding = (Y: EngineApi) => {
 			this.shouldConnect = true;
 			if (!this.wsconnected && this.ws === null) {
 				setupWS(this);
-				if (!this.disableBc) room.connectBc(this);
+				if (this.shouldConnect && !this.disableBc) room.connectBc(this);
 			}
 		}
 	}

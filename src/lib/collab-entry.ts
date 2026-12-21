@@ -4,6 +4,8 @@ export {
 	connectSync,
 	applyRoomAccess,
 	type SyncHandle,
+	type ConnectedSync,
+	type SyncStatus,
 	type SyncOptions,
 	type RoomAccess,
 	type ApplyRoomAccessOptions,
@@ -37,3 +39,4 @@ export type {
 	CommentThread,
 	ThreadComment
 } from './crdt/protocols/comments.js';
+export { clearDocument, clearNamespace, type SyncStorage } from './crdt/v9/storage.js';

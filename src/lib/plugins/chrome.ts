@@ -341,7 +341,8 @@ export type SlashMenuState = {
 export type SlashMenuController = SlashMenuState & {
 	readonly state: SlashMenuState;
 	move(delta: number): void;
-	choose(): boolean;
+	/** Run the item or a host continuation after the controller consumes its trigger. */
+	choose(run?: SlashItem['run']): boolean;
 	close(): void;
 	/** Open in searchable insert mode relative to `blockId` (no doc mutation until an item is chosen). */
 	openInsert?(blockId: BlockId, place?: 'before' | 'after'): void;
@@ -351,26 +352,35 @@ export type SlashMenuController = SlashMenuState & {
 	destroy(): void;
 };
 
+const fold = (text: string) =>
+	text
+		.toLowerCase()
+		.normalize('NFD')
+		.replace(/[\u0300-\u036f]/g, '');
+
 const filterSlashItems = (all: readonly SlashItem[], query: string): SlashItem[] => {
-	const needle = query.trim().toLowerCase();
+	const needle = fold(query.trim());
 	if (!needle) return [...all];
-	const score = (item: SlashItem): number => {
-		const label = item.label.toLowerCase();
-		const id = item.id.toLowerCase();
-		if (label.startsWith(needle) || id.startsWith(needle)) return 3;
-		const kws = item.keywords?.map((kw) => kw.toLowerCase());
-		if (kws?.some((kw) => kw.startsWith(needle))) return 2;
-		return label.includes(needle) || id.includes(needle) || kws?.some((kw) => kw.includes(needle))
-			? 1
-			: 0;
-	};
-	return all
-		.flatMap((item, idx) => {
-			const s = score(item);
-			return s ? [[s, idx, item] as const] : [];
-		})
-		.sort((a, b) => b[0] - a[0] || a[1] - b[1])
-		.map((e) => e[2]);
+	// Three stable buckets avoid sorting and preserve catalogue order on ties.
+	const prefix: SlashItem[] = [],
+		keywords: SlashItem[] = [],
+		contains: SlashItem[] = [];
+	for (const item of all) {
+		const label = fold(item.label),
+			id = fold(item.id);
+		if (label.startsWith(needle) || id.startsWith(needle)) prefix.push(item);
+		else {
+			const kws = item.keywords?.map(fold);
+			if (kws?.some((k) => k.startsWith(needle))) keywords.push(item);
+			else if (
+				label.includes(needle) ||
+				id.includes(needle) ||
+				kws?.some((k) => k.includes(needle))
+			)
+				contains.push(item);
+		}
+	}
+	return prefix.concat(keywords, contains);
 };
 
 /**
@@ -397,21 +407,23 @@ export const createSlashMenuController = (
 	const snapshot = (): SlashMenuState => ({ ...st });
 	const emit = () => subs.emit(snapshot());
 
+	const show = (block: BlockId | null, query = '', offset = 0) => {
+		st.open = block !== null;
+		st.query = query;
+		st.items = filterSlashItems(allItems, query);
+		st.selectedIndex = 0;
+		triggerBlock = block;
+		triggerOffset = offset;
+		emit();
+	};
 	const resetSlash = (clearDismiss = false) => {
 		if (clearDismiss) dismissed = null;
 		if (!st.open) return;
-		st.open = false;
 		insertMode = null;
-		st.query = '';
-		st.items = [...allItems];
-		st.selectedIndex = 0;
-		triggerBlock = null;
-		triggerOffset = 0;
-		emit();
+		show(null);
 	};
 
 	const close = () => {
-		if (!st.open) return;
 		if (triggerBlock !== null && !insertMode) dismissed = point(triggerBlock, triggerOffset);
 		resetSlash();
 	};
@@ -419,22 +431,12 @@ export const createSlashMenuController = (
 	const openInsert = (blockId: BlockId, place: 'before' | 'after' = 'after') => {
 		if (isReadonly(editor) || !editor.doc.block(blockId)) return;
 		insertMode = { blockId, place };
-		st.open = true;
-		st.query = '';
-		st.items = [...allItems];
-		st.selectedIndex = 0;
-		triggerBlock = blockId;
-		triggerOffset = 0;
 		dismissed = null;
-		emit();
+		show(blockId);
 	};
 
 	const setQuery = (nextQuery: string) => {
-		if (!st.open) return;
-		st.query = nextQuery;
-		st.items = filterSlashItems(allItems, nextQuery);
-		st.selectedIndex = 0;
-		emit();
+		if (st.open) show(triggerBlock, nextQuery, triggerOffset);
 	};
 
 	const move = (delta: number) => {
@@ -445,9 +447,9 @@ export const createSlashMenuController = (
 		emit();
 	};
 
-	const choose = (): boolean => {
+	const choose = (run?: SlashItem['run']): boolean => {
 		const item = st.open && triggerBlock !== null ? st.items[st.selectedIndex] : undefined;
-		if (!item || triggerBlock === null) return false;
+		if (!item || triggerBlock === null || isReadonly(editor)) return false;
 		const blockId = triggerBlock;
 		const from = triggerOffset;
 		const pendingInsert = insertMode;
@@ -482,13 +484,17 @@ export const createSlashMenuController = (
 			if (!created) return false;
 			targetId = created;
 		} else {
-			editor.transact((tx) => {
-				if (to > from) tx.splice(blockId, from, to - from);
-				tx.select(caret(blockId, from));
-			});
+			if (
+				!editor.transact((tx) => {
+					if (to > from) tx.splice(blockId, from, to - from);
+					tx.select(caret(blockId, from));
+					return true;
+				})
+			)
+				return false;
 		}
 
-		item.run(editor, targetId);
+		(run ?? item.run)(editor, targetId);
 		stopCap(editor);
 		return true;
 	};
@@ -512,27 +518,12 @@ export const createSlashMenuController = (
 		if (dismissed && dismissed.block === blockId && dismissed.offset === slashOffset) return;
 		dismissed = null;
 
-		const nextFiltered = filterSlashItems(allItems, q);
-		const nextSelected =
-			q !== st.query || !st.open || triggerBlock !== blockId
-				? 0
-				: Math.min(st.selectedIndex, Math.max(0, nextFiltered.length - 1));
-
-		const changed =
-			!st.open ||
-			st.query !== q ||
-			triggerBlock !== blockId ||
-			triggerOffset !== slashOffset ||
-			st.selectedIndex !== nextSelected ||
-			st.items.length !== nextFiltered.length;
-
-		st.open = true;
-		st.query = q;
-		st.items = nextFiltered;
-		st.selectedIndex = nextSelected;
-		triggerBlock = blockId;
-		triggerOffset = slashOffset;
-		if (changed) emit();
+		if (triggerBlock !== blockId || st.query !== q) show(blockId, q, slashOffset);
+		else if (triggerOffset !== slashOffset) {
+			// A peer moved the query, but the filtered catalogue and selection are unchanged.
+			triggerOffset = slashOffset;
+			emit();
+		}
 	};
 
 	const offEditor = editor.subscribe(syncFromEditor);
@@ -697,6 +688,8 @@ export type BlockMenuOptions = {
 	focusEditor?: () => void;
 	editorHost?: HTMLElement | (() => HTMLElement | null);
 	items?: readonly BlockMenuItem[];
+	/** Adapt the current actions with their live permissions, submenus and selection. */
+	transformItems?: (items: readonly BlockMenuItem[], blockId: BlockId) => readonly BlockMenuItem[];
 	dir?: TextDirection;
 };
 
@@ -850,24 +843,13 @@ const buildDefaultBlockMenuItems = (
 	}
 ];
 
-const firstEnabledIndex = (list: readonly BlockMenuItem[]): number =>
-	Math.max(
-		0,
-		list.findIndex((i) => !i.disabled)
-	);
-
-const lastEnabledIndex = (list: readonly BlockMenuItem[]): number => {
-	for (let i = list.length; i--; ) if (!list[i]!.disabled) return i;
-	return 0;
-};
-
 const stepEnabledIndex = (list: readonly BlockMenuItem[], cur: number, delta: 1 | -1): number => {
 	const len = list.length;
 	for (let step = 1; step <= len; step++) {
 		const idx = wrap(cur + delta * step, len);
 		if (!list[idx]!.disabled) return idx;
 	}
-	return len ? cur : 0;
+	return len && cur > 0 ? cur : 0;
 };
 
 /**
@@ -879,6 +861,7 @@ export const createBlockMenuController = (
 	editor: Editor,
 	opts: BlockMenuOptions = {}
 ): BlockMenuController => {
+	const firstEnabledIndex = (list: readonly BlockMenuItem[]) => stepEnabledIndex(list, -1, 1);
 	const focusReturn: BlockMenuFocusReturn = opts.focusReturn ?? 'trigger';
 	const st = {
 		isOpen: false,
@@ -903,27 +886,26 @@ export const createBlockMenuController = (
 		const sameParent =
 			moveIds.length > 0 && moveIds.every((id) => editor.doc.parentOf(id) === parent);
 		const sibs = sameParent ? editor.doc.children(parent) : [];
-		const indices = sameParent ? moveIds.map((id) => sibs.indexOf(id)).sort((a, b) => a - b) : [];
 		const blk = ids.length === 1 ? editor.doc.block(st.blockId) : undefined;
-		return buildDefaultBlockMenuItems(
-			sameParent && indices.length > 0 && indices[0]! > 0,
-			sameParent && indices.length > 0 && indices.at(-1)! < sibs.length - 1,
+		const items = buildDefaultBlockMenuItems(
+			sameParent && !moveIds.includes(sibs[0]!),
+			sameParent && !moveIds.includes(sibs.at(-1)!),
 			ids.some((id) => isConvertibleBlock(editor, id)),
 			ids.some((id) => isColorableBlock(editor, id)),
 			blk ? (editor.blocks.get(blk.type)?.menu?.(editor, st.blockId) ?? []) : []
 		);
+		return opts.transformItems?.(items, st.blockId) ?? items;
 	};
 
-	const getSubmenuItems = (
-		sub: BlockMenuSubmenuId | null = st.submenu
-	): readonly BlockMenuItem[] =>
-		sub ? (getRootItems().find((i) => i.submenu === sub || i.id === sub)?.children ?? []) : [];
+	const getSubmenuItems = (items = getRootItems()): readonly BlockMenuItem[] =>
+		st.submenu
+			? (items.find((i) => i.submenu === st.submenu || i.id === st.submenu)?.children ?? [])
+			: [];
 
-	const snapshot = (): BlockMenuState => ({
-		...st,
-		items: getRootItems(),
-		submenuItems: getSubmenuItems()
-	});
+	const snapshot = (): BlockMenuState => {
+		const items = getRootItems();
+		return { ...st, items, submenuItems: getSubmenuItems(items) };
+	};
 	const emit = () => subs.emit(snapshot());
 
 	const focusDocument = (docRef?: Document | null) => {
@@ -948,12 +930,7 @@ export const createBlockMenuController = (
 		emit();
 
 		if (reason === 'blur') return;
-		if (
-			(reason === 'action' || reason === 'escape') &&
-			focusReturn === 'document' &&
-			savedBlockId &&
-			blockAllows(editor, savedBlockId)
-		) {
+		if (focusReturn === 'document' && savedBlockId && blockAllows(editor, savedBlockId)) {
 			editor.setSelection(caret(savedBlockId, editor.doc.lengthOf(savedBlockId)));
 		}
 		if (focusReturn === 'trigger' && savedTrigger && savedTrigger.isConnected !== false)
@@ -993,7 +970,7 @@ export const createBlockMenuController = (
 		if (!st.isOpen) return false;
 		const root = getRootItems();
 		const idx = root.findIndex((i) => i.submenu === id || i.id === id);
-		const parent = idx >= 0 ? root[idx]! : undefined;
+		const parent = root[idx];
 		if (!parent || parent.disabled || !parent.children?.length) return false;
 		st.selectedIndex = idx;
 		st.submenu = parent.submenu ?? id;
@@ -1045,7 +1022,7 @@ export const createBlockMenuController = (
 		if (inTextInput && (k === ' ' || k === 'ArrowLeft' || k === 'ArrowRight')) return false;
 
 		const inSub = st.submenu !== null;
-		const list = inSub ? getSubmenuItems(st.submenu) : getRootItems();
+		const list = inSub ? getSubmenuItems() : getRootItems();
 		const cur = inSub ? st.submenuIndex : st.selectedIndex;
 
 		if (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Home' || k === 'End') {
@@ -1054,7 +1031,7 @@ export const createBlockMenuController = (
 				k === 'Home'
 					? firstEnabledIndex(list)
 					: k === 'End'
-						? lastEnabledIndex(list)
+						? stepEnabledIndex(list, 0, -1)
 						: stepEnabledIndex(list, cur, k === 'ArrowDown' ? 1 : -1);
 			if (inSub) st.submenuIndex = next;
 			else st.selectedIndex = next;
@@ -1093,7 +1070,7 @@ export const createBlockMenuController = (
 			open,
 			close,
 			items: getRootItems,
-			submenuItems: () => getSubmenuItems(),
+			submenuItems: getSubmenuItems,
 			openSubmenu,
 			closeSubmenu,
 			handleKeyDown,

@@ -7,17 +7,16 @@
  * bridge commands and full CSS stylesheets — with the exact same `edytor/core`
  * API as Svelte and React.
  */
-import 'edytor/themes/notion.css';
-import './tokens.css';
-import './styles.css';
 
 export {
 	bootSurface,
 	type BootOptions,
+	type MenuContext,
 	type CollabFactory,
 	type CollabSession,
 	type SurfaceExtension,
 	type SurfaceExtensionContext
 } from './runtime.js';
-export { createCollabSession } from './collab.js';
+export { createCollabSession, createCollabFactory, type CollabOptions } from './collab.js';
 export { CommandError } from './commands.js';
+export { CommandResult, commandResult } from './native.js';

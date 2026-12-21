@@ -61,6 +61,7 @@
 		room,
 		url,
 		offline = true,
+		storageNamespace,
 		token,
 		blocks,
 		marks,
@@ -186,7 +187,17 @@
 		});
 	});
 
-	const editable = $derived(!readonly && Boolean(editor) && !editor!.readonly);
+	// Room access can change without a document edit or a new editor instance.
+	let writable = $state(false);
+	$effect(() => {
+		const ed = editor;
+		const update = () => {
+			writable = !!ed && !ed.readonly;
+		};
+		update();
+		return ed?.subscribe(update);
+	});
+	const editable = $derived(!readonly && writable);
 
 	const patchPageData = (patch: Record<string, unknown>) => {
 		if (!editable || !editor) return;
@@ -453,6 +464,7 @@
 				{room}
 				{url}
 				{offline}
+				{storageNamespace}
 				{token}
 				user={presenceUser}
 				{initial}

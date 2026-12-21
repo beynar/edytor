@@ -5,7 +5,16 @@ import { caret, isCaret, isRange, samePoint, point } from '../core/selection.js'
 import type { AtomDef, BlockId, Editor, KeyHandler, Plugin } from '../core/types.js';
 import { UNTITLED } from '../labels.js';
 import { attr } from '../view/render.js';
-import { addEl, createEmitter, escapeRegex, EXT_REL, flushFns, on, setKids } from './dom.js';
+import {
+	controlText,
+	addEl,
+	createEmitter,
+	escapeRegex,
+	EXT_REL,
+	flushFns,
+	on,
+	setKids
+} from './dom.js';
 
 export type TriggerRange = {
 	readonly block: BlockId;
@@ -46,6 +55,8 @@ export type MentionItem = {
 export type MentionPluginOptions<T extends MentionItem = MentionItem> = {
 	readonly search: (query: string) => readonly T[] | Promise<readonly T[]>;
 	readonly trigger?: string;
+	readonly atomName?: string;
+	readonly render?: AtomDef['mount'];
 	readonly onSelect?: (editor: Editor, item: T, range: TriggerRange) => void;
 	readonly onController?: (controller: TriggerController<T>) => void;
 };
@@ -61,6 +72,8 @@ export type PageLinkItem = {
 export type PageLinkPluginOptions<T extends PageLinkItem = PageLinkItem> = {
 	readonly search: (query: string) => readonly T[] | Promise<readonly T[]>;
 	readonly trigger?: string;
+	readonly atomName?: string;
+	readonly render?: AtomDef['mount'];
 	readonly onSelect?: (editor: Editor, item: T, range: TriggerRange) => void;
 	readonly onOpen?: (item: { id: string; title: string; href?: string }) => void;
 	readonly onController?: (controller: TriggerController<T>) => void;
@@ -232,6 +245,8 @@ const atomTriggerPlugin = <T>(
 	opts: {
 		search: TriggerOptions<T>['search'];
 		trigger?: string;
+		atomName?: string;
+		render?: AtomDef['mount'];
 		onSelect?: TriggerOptions<T>['onSelect'];
 		onController?: (c: TriggerController<T>) => void;
 	},
@@ -239,6 +254,8 @@ const atomTriggerPlugin = <T>(
 	mount: AtomDef['mount']
 ): Plugin => {
 	const trigger = opts.trigger ?? defaultTrigger;
+	atomName = opts.atomName ?? atomName;
+	mount = opts.render ?? mount;
 	return (editor) => {
 		const controller = createTriggerController<T>(editor, {
 			trigger,
@@ -303,10 +320,10 @@ export const pageLinkPlugin = <T extends PageLinkItem = PageLinkItem>(
 			...(isString(icon) ? { icon } : {}),
 			...(str(href) ? { href } : {})
 		}),
-		(host, { atom }) => {
+		(host, { atom, editor }) => {
 			const d = atom.data,
 				id = str(d?.id),
-				title = `${d?.title ?? d?.label ?? UNTITLED}`,
+				title = `${d?.title ?? d?.label ?? controlText(editor, UNTITLED)}`,
 				icon = isString(d?.icon) ? d.icon : '📄',
 				href = str(d?.href),
 				isLink = /^(https?:|\/(?!\/)|#)/i.test(href);

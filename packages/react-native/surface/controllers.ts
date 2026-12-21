@@ -1,3 +1,6 @@
+import { blockEdits, canReplaceEmptyBlock, type InsertAnchor } from './edits.js';
+import { connectComments, createCommentAnchorIndex, type CommentConnection } from './comments.js';
+import type { NativeActions } from './native.js';
 /**
  * Wires Edytor's headless controllers to one editor and serializes their state.
  *
@@ -6,6 +9,8 @@
  * and copies their state into plain JSON slices (`SurfaceStateSnapshot`) the
  * native chrome draws.
  */
+import type { SurfaceExtension, MenuContext } from './runtime.js';
+import { translateBlocks, localizedControls, translateSlash } from './locale.js';
 import {
 	canMergeTableCells,
 	canSplitTableCell,
@@ -25,6 +30,8 @@ import {
 	insertBlocks,
 	markdownShortcutsPlugin,
 	mediaPlugin,
+	createMediaResolver,
+	EMBED_PROVIDERS,
 	mentionPlugin,
 	pageLinkPlugin,
 	richTextPlugin,
@@ -40,6 +47,7 @@ import {
 	type TriggerController,
 	type ViewHandle
 } from 'edytor/core';
+import { INITIAL_STATE } from '@edytor/react-native/protocol';
 import { defaultSlashItems } from './slashItems.js';
 import type {
 	BridgeRect,
@@ -53,7 +61,7 @@ import type {
 	SurfaceStateSnapshot,
 	SurfaceToHostMessage,
 	TriggerItemSnapshot
-} from '../src/protocol.js';
+} from '@edytor/react-native/protocol';
 
 /** The review controller's surface, as far as the bridge reads it (`edytor/review`). */
 export type ReviewPort = {
@@ -64,6 +72,8 @@ export type ReviewPort = {
 			readonly id: string;
 			readonly kind: string;
 			readonly blockId: string;
+			readonly offset: number;
+			readonly changes: SurfaceStateSnapshot['review']['items'][number]['changes'];
 			readonly content: string;
 			readonly deletedText?: string;
 			readonly author?: { readonly id: string; readonly name?: string; readonly color?: string };
@@ -147,22 +157,40 @@ export const buildPlugins = (
 	config: PluginPresetConfig = {},
 	search: TriggerSearch,
 	post: Post,
-	extra: readonly Plugin[] = []
+	extra: readonly Plugin[] = [],
+	ext?: SurfaceExtension,
+	labels: Readonly<Record<string, string>> = {}
 ): Plugin[] => {
 	const list: Plugin[] = [];
+	// The first block definition wins. Install the code renderer before rich text's bare fallback.
+	if (enabled(config.code, true)) list.push(codePlugin());
 	if (enabled(config.richText, true)) list.push(richTextPlugin());
 	if (enabled(config.markdownShortcuts, true)) list.push(markdownShortcutsPlugin());
-	if (enabled(config.code, true)) list.push(codePlugin());
 	if (enabled(config.table, true)) list.push(tablePlugin());
 	if (enabled(config.columns, true)) list.push(columnsPlugin());
 	if (enabled(config.media, true))
 		list.push(
 			mediaPlugin({
+				providers:
+					config.embeds === false || ext?.embeds === false
+						? []
+						: (ext?.embeds ?? EMBED_PROVIDERS).filter(
+								(p) => !config.embeds || config.embeds.includes(p.name)
+							),
+				...(ext?.mediaResolver || ext?.onOpenMedia
+					? {
+							mediaResolver: createMediaResolver({
+								...(ext.mediaResolver ? { resolve: ext.mediaResolver } : {}),
+								...(ext.onOpenMedia ? { onOpen: ext.onOpenMedia } : {}),
+								retryLabel: labels.retry ?? 'Retry'
+							})
+						}
+					: {}),
 				onOpen: (blockId, data) => post({ type: 'intent.openPage', blockId, data })
 			})
 		);
 	// KaTeX is not bundled and the page loads nothing: an equation shows its source.
-	if (enabled(config.equation, true)) list.push(equationPlugin({ katex: false }));
+	if (enabled(config.equation, true)) list.push(equationPlugin({ katex: false, ...ext?.equation }));
 	if (enabled(config.toc, true)) list.push(tocPlugin());
 	if (enabled(config.find, true)) list.push(findPlugin());
 	if (enabled(config.dnd, true)) list.push(dndPlugin());
@@ -172,7 +200,8 @@ export const buildPlugins = (
 		list.push(
 			mentionPlugin({
 				trigger,
-				search: (query) => search.search(trigger, query)
+				search: (query) => search.search(trigger, query),
+				...ext?.mention
 			})
 		);
 	}
@@ -186,14 +215,12 @@ export const buildPlugins = (
 						...item,
 						title: item.label
 					})),
-				onOpen: ({ id, href }) =>
-					href
-						? post({ type: 'intent.openLink', href })
-						: post({ type: 'intent.openPage', blockId: id, data: { pageId: id } })
+				onOpen: (page) => post({ type: 'intent.openPageLink', page }),
+				...ext?.pageLink
 			})
 		);
 	}
-	return [...list, ...extra];
+	return [...list, ...extra, ...(Object.keys(labels).length ? [localizedControls(labels)] : [])];
 };
 
 const text = (value: unknown): string | undefined =>
@@ -279,11 +306,21 @@ const caretRectOf = (editor: Editor, view: ViewHandle): BridgeRect | null => {
 };
 
 export type SessionControllers = {
+	documentData(): SurfaceStateSnapshot['documentData'];
 	readonly toolbar: ReturnType<typeof createToolbarController>;
 	readonly slash: ReturnType<typeof createSlashMenuController>;
 	readonly blockMenu: ReturnType<typeof createBlockMenuController>;
 	readonly find: FindController | null;
 	readonly comments: CommentsController | null;
+	readonly store: CommentConnection | null;
+	readonly edits: ReturnType<typeof blockEdits> | null;
+	readonly pendingInsert: InsertAnchor | null;
+	setPendingInsert(anchor: InsertAnchor | null): void;
+	commentRange(
+		id: string,
+		hint: string | null
+	): { blockId: string | null; offset: number; length: number };
+	permissions(id: string): { canReply: boolean; canResolve: boolean; canDelete: boolean };
 	readonly review: ReviewPort | null;
 	/** The open trigger menu's controller, if any. */
 	activeTrigger(): TriggerController<unknown> | null;
@@ -297,6 +334,7 @@ export type SessionControllers = {
 	setFocused(focused: boolean): void;
 	/** Mark core document/selection slices dirty (e.g. after DOM selection change). */
 	markSelectionDirty(): void;
+	markAccessDirty(): void;
 	destroy(): void;
 };
 
@@ -306,7 +344,9 @@ export type ControllerOptions = {
 	readonly wrapper: HTMLElement;
 	readonly plugins: PluginPresetConfig;
 	readonly post: Post;
-	readonly extraSlashItems?: readonly SlashItem[];
+	readonly native: NativeActions;
+	readonly extend: SurfaceExtension;
+	readonly context: MenuContext;
 	readonly user?: CollabUser;
 	readonly review?: ReviewPort | null;
 	readonly collab?: CollabPort | null;
@@ -324,7 +364,7 @@ const toSlashItem = (item: CustomSlashItemConfig, post: Post): SlashItem => ({
 			const sel = editor.selection;
 			const anchor = sel ? (sel.kind === 'range' ? sel.anchor.block : sel.ids[0]) : undefined;
 			const current = anchor ? editor.doc.block(anchor) : undefined;
-			if (current && current.type === 'paragraph' && editor.doc.lengthOf(current.id) === 0) {
+			if (current && canReplaceEmptyBlock(editor, current.id)) {
 				editor.transact((tx) => {
 					tx.patch(current.id, {
 						type: item.blockType!,
@@ -358,7 +398,8 @@ export const createControllers = (options: ControllerOptions): SessionController
 		wrapper,
 		plugins,
 		post,
-		extraSlashItems = [],
+		extend,
+		context,
 		review = null,
 		collab = null
 	} = options;
@@ -366,6 +407,7 @@ export const createControllers = (options: ControllerOptions): SessionController
 	const listeners = new Set<() => void>();
 	const offs: (() => void)[] = [];
 	const dirty = new Set<StateSlice>([
+		'documentData',
 		'doc',
 		'selection',
 		'toolbar',
@@ -384,15 +426,63 @@ export const createControllers = (options: ControllerOptions): SessionController
 		for (const fn of [...listeners]) fn();
 	};
 	let focused = false;
+	let data = doc.docData();
+	let metadata: SurfaceStateSnapshot['documentData'] = {
+		data,
+		changedKeys: [],
+		revision: doc.version,
+		origin: null,
+		access: 'pending'
+	};
+	offs.push(
+		editor.onChange((change) => {
+			if (anchors?.update(change)) notify('comments');
+			if (!change.dataChanged) return;
+			const next = doc.docData();
+			const keys = new Set([...Object.keys(data), ...Object.keys(next)]);
+			metadata = {
+				data: next,
+				changedKeys: [...keys].filter((k) => JSON.stringify(data[k]) !== JSON.stringify(next[k])),
+				origin: typeof change.origin === 'string' ? change.origin : change.local ? null : 'remote',
+				revision: doc.version,
+				access: metadata.access
+			};
+			data = next;
+			notify('documentData');
+		})
+	);
 
 	const toolbar = createToolbarController(editor);
-	const slashItems: SlashItem[] = [
-		...defaultSlashItems(),
-		...extraSlashItems,
+	const bookmarkPath =
+		extend.mediaResolver || context.init.native?.media
+			? createMediaResolver({ resolve: () => '' }).path
+			: undefined;
+	const edits = context.init.native?.edit
+		? blockEdits(
+				editor,
+				view.host,
+				options.native,
+				context.signal,
+				(result) => post({ type: 'intent.edited', result }),
+				bookmarkPath
+			)
+		: null;
+	const items = defaultSlashItems(context.labels.untitled);
+	const defaults = translateSlash(edits ? items.map(edits.decorate) : items, context.labels);
+	const catalogue = extend.slashItems;
+	const slash = createSlashMenuController(editor, [
+		...(typeof catalogue === 'function'
+			? catalogue(defaults, context)
+			: [...defaults, ...(catalogue ?? [])]),
 		...(plugins.slashItems ?? []).map((item) => toSlashItem(item, post))
-	];
-	const slash = createSlashMenuController(editor, slashItems);
+	]);
 	const blockMenu = createBlockMenuController(editor, {
+		transformItems: (items, blockId) => {
+			const defaults = translateBlocks(items, context.labels, (id) =>
+				post({ type: 'intent.copyBlockLink', blockId: id })
+			);
+			return extend.blockMenu?.(defaults, { ...context, blockId }) ?? defaults;
+		},
 		focusReturn: 'document',
 		editorHost: view.host,
 		focusEditor: () => view.focus()
@@ -400,24 +490,66 @@ export const createControllers = (options: ControllerOptions): SessionController
 	// The find plugin owns its controller (and destroys it with the editor).
 	const find = findControllerOf(editor) ?? null;
 	const offHighlights = find?.mountHighlights(view.host, view.renderer.contentOf);
+	const effectiveAccess = () => {
+		const state = collab?.state();
+		if (state?.accessConfirmed === 'pending') return 'pending';
+		if (editor.readonly && state?.access !== 'comment') return 'read';
+		return state?.access ?? 'write';
+	};
+	const commentAccess = () => {
+		const next = effectiveAccess();
+		return next === 'pending' ? 'read' : next;
+	};
+	const store =
+		plugins.comments && context.init.native?.comments
+			? connectComments(options.native, () => notify('comments'))
+			: null;
 	const comments = enabled(plugins.comments, false)
 		? createCommentsController(editor, {
+				...store?.options,
+				clearRemovedMarks: !!store && context.init.collab?.mode !== 'webview',
+				access: commentAccess(),
 				me: { id: options.user?.id ?? options.user?.name ?? 'me', name: options.user?.name ?? '' }
 			})
 		: null;
+	const anchors = comments ? createCommentAnchorIndex(editor) : null;
+	const permissions = (id: string) => {
+		const enabled = !!comments?.canComment;
+		const grant = store?.grants(id);
+		return {
+			canReply: enabled && grant?.canReply !== false,
+			canResolve: enabled && grant?.canResolve !== false,
+			canDelete: enabled && grant?.canDelete !== false
+		};
+	};
+	let lastAccess = effectiveAccess();
 	const triggers = presetTriggers(plugins)
 		.map((trigger) => [trigger, getTriggerController(editor, trigger)] as const)
 		.filter((entry): entry is readonly [string, TriggerController<unknown>] => !!entry[1]);
 
+	let pendingInsert: InsertAnchor | null = null;
 	offs.push(
 		editor.subscribe(() => notify('doc', 'selection', 'table', 'link')),
 		toolbar.subscribe(() => notify('toolbar', 'link')),
-		slash.subscribe(() => notify('slash')),
+		slash.subscribe(() => {
+			if (!slash.state.open) pendingInsert = null;
+			notify('slash');
+		}),
 		blockMenu.subscribe(() => notify('blockMenu')),
 		...(find ? [find.subscribe(() => notify('find'))] : []),
 		...(comments ? [comments.subscribe(() => notify('comments'))] : []),
 		...(review ? [review.subscribe(() => notify('review'))] : []),
-		...(collab ? [collab.subscribe(() => notify('collab'))] : []),
+		...(collab
+			? [
+					collab.subscribe(() => {
+						const next = effectiveAccess();
+						if (next === lastAccess) return notify('collab');
+						lastAccess = next;
+						comments?.setAccess(commentAccess());
+						notify('collab', 'documentData', 'doc', 'review', 'comments');
+					})
+				]
+			: []),
 		...triggers.map(([, controller]) => controller.subscribe(() => notify('trigger')))
 	);
 
@@ -479,6 +611,7 @@ export const createControllers = (options: ControllerOptions): SessionController
 	};
 
 	const sliceReaders: { [K in StateSlice]: () => SurfaceStateSnapshot[K] } = {
+		documentData: () => ({ ...metadata, access: effectiveAccess() }),
 		doc: () => {
 			const order = doc.order();
 			const first = order[0];
@@ -580,33 +713,44 @@ export const createControllers = (options: ControllerOptions): SessionController
 					id: item.id,
 					kind: item.kind,
 					blockId: item.blockId,
+					offset: item.offset,
+					changes: item.changes,
 					content: item.content,
 					...(item.deletedText ? { deletedText: item.deletedText } : {}),
 					...(item.author ? { author: item.author } : {}),
-					canAccept: item.canAccept !== false,
-					canReject: item.canReject !== false
+					canAccept: !editor.readonly && item.canAccept === true,
+					canReject: !editor.readonly && item.canReject === true
 				}))
 			};
 		},
 		comments: () => ({
 			available: !!comments,
+			...(store?.status ?? { loading: false, pendingWrites: 0 }),
 			canComment: !!comments?.canComment,
 			activeThreadId: comments?.activeThreadId ?? null,
 			threads: (comments?.threads() ?? []).map((thread) => ({
 				id: thread.id,
+				...permissions(thread.id),
+				...(anchors
+					? anchors.rangeOf(thread.id, thread.block)
+					: { blockId: thread.block, offset: 0, length: 0 }),
+				quote: thread.quote,
+				rev: thread.rev,
 				resolved: !!thread.resolved,
 				comments: thread.comments.map((comment) => ({
 					id: comment.id,
+					authorId: comment.author,
 					author: comments!.authorOf(comment.author).name || comment.author,
 					body: comment.body,
 					at: comment.createdAt
 				}))
 			}))
 		}),
-		collab: () => collab?.state() ?? { mode: 'none', synced: false, access: 'write', peers: [] }
+		collab: () => collab?.state() ?? INITIAL_STATE.collab
 	};
 
 	const snapshot = (): SurfaceStateSnapshot => ({
+		documentData: sliceReaders.documentData(),
 		doc: sliceReaders.doc(),
 		selection: sliceReaders.selection(),
 		toolbar: sliceReaders.toolbar(),
@@ -651,9 +795,21 @@ export const createControllers = (options: ControllerOptions): SessionController
 		blockMenu,
 		find,
 		comments,
+		store,
+		permissions,
+		commentRange: (id: string, hint: string | null) =>
+			anchors ? anchors.rangeOf(id, hint) : { blockId: hint, offset: 0, length: 0 },
+		edits,
+		get pendingInsert() {
+			return pendingInsert;
+		},
+		setPendingInsert: (next: InsertAnchor | null) => {
+			pendingInsert = next;
+		},
 		review,
 		activeTrigger: () => activeTriggerEntry()?.[1] ?? null,
 		snapshot,
+		documentData: sliceReaders.documentData,
 		dirtyPatch,
 		get focused() {
 			return focused;
@@ -664,6 +820,11 @@ export const createControllers = (options: ControllerOptions): SessionController
 			if (focused === next) return;
 			focused = next;
 			notify('doc');
+		},
+		markAccessDirty: () => {
+			lastAccess = effectiveAccess();
+			comments?.setAccess(commentAccess());
+			notify('doc', 'documentData', 'comments', 'review');
 		},
 		markSelectionDirty: () => notify('selection', 'table', 'link'),
 		destroy: () => {

@@ -18,3 +18,6 @@ declare module 'node:path' {
 declare module 'node:url' {
 	export function fileURLToPath(url: string): string;
 }
+declare module 'node:buffer' {
+	export const Buffer: { from(bytes: Uint8Array): Uint8Array };
+}
